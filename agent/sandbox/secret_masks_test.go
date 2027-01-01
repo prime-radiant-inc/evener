@@ -1,13 +1,16 @@
 package sandbox
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 
+	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/gittest"
+	"primeradiant.com/evener/internal/testperm"
 )
 
 type credentialRootFixture struct {
@@ -509,5 +512,456 @@ func TestDenylistRemoveUnmasksTheRelocatedConfigRoot(t *testing.T) {
 	rp := mustResolve(t, SandboxPolicy{Mode: ModeReadOnly, Network: new(true), DenylistRemove: []string{"/xdg/evener"}}, host, root)
 	if !rp.FileToolCanRead("/xdg/evener/hub.toml") {
 		t.Errorf("removing /xdg/evener from the denylist must unmask it: %v", rp.MaskedPaths)
+	}
+}
+
+func TestMCPOAuthStoreMaskMatchesStoreRootWhitespace(t *testing.T) {
+	// Not parallel: t.Setenv mutates process-wide environment state.
+	stateHome := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", stateHome)
+	defaultRoot := filepath.Join(stateHome, "evener", "mcp-oauth")
+	rawRoot := filepath.Join(canonicalTempDir(t), "mcp-oauth") + " "
+	if err := os.MkdirAll(filepath.Join(rawRoot, "tokens"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cwd := mainRepo(t)
+
+	t.Run("trailing whitespace opens and masks the same path", func(t *testing.T) {
+		t.Setenv("EVENER_MCP_OAUTH_STORE_ROOT", rawRoot)
+		opened, err := mcpauth.StoreRootFromEnv()
+		if err != nil {
+			t.Fatalf("StoreRootFromEnv: %v", err)
+		}
+		host := bwrapHost()
+		host.EvenerSecretPaths = userdirs.StateCredentialPaths(filepath.Join(stateHome, "evener"))
+		host.AddSessionCredentialDirs(rawRoot, "")
+		rp := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, cwd)
+		record := filepath.Join(opened, "tokens", "credential.json")
+		if rp.FileToolCanRead(record) || !rp.Masks(record) || !rp.MasksWrite(record) {
+			t.Fatalf("sandbox does not mask the store root StoreRootFromEnv opened (%q): read=%v masks=%v writeMasked=%v masked=%v",
+				opened, rp.FileToolCanRead(record), rp.Masks(record), rp.MasksWrite(record), rp.MaskedPaths)
+		}
+		args := buildBwrapArgv(rp, SessionDirs{}, cwd)
+		if !hasSeq(args, "--tmpfs", opened) {
+			t.Fatalf("bwrap argv does not mask the opened store root %q: %v", opened, args)
+		}
+	})
+
+	t.Run("leading whitespace falls back to the default root on both sides", func(t *testing.T) {
+		t.Setenv("EVENER_MCP_OAUTH_STORE_ROOT", " "+rawRoot)
+		opened, err := mcpauth.StoreRootFromEnv()
+		if err != nil || opened != defaultRoot {
+			t.Fatalf("StoreRootFromEnv = (%q, %v), want default %q", opened, err, defaultRoot)
+		}
+		host := bwrapHost()
+		host.EvenerSecretPaths = userdirs.StateCredentialPaths(filepath.Join(stateHome, "evener"))
+		host.AddSessionCredentialDirs(" "+rawRoot, "")
+		rp := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, cwd)
+		record := filepath.Join(opened, "tokens", "credential.json")
+		if rp.FileToolCanRead(record) || !rp.Masks(record) || !rp.MasksWrite(record) {
+			t.Fatalf("sandbox does not mask the default store root %q opened after ignoring a leading-space carrier: read=%v masks=%v writeMasked=%v masked=%v",
+				opened, rp.FileToolCanRead(record), rp.Masks(record), rp.MasksWrite(record), rp.MaskedPaths)
+		}
+	})
+}
+
+func TestMCPOAuthStoreRootIsCreatedOwnerOnlyBeforeBwrapMask(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		configure func(host *HostFacts, base string) string
+	}{
+		{"state root", func(host *HostFacts, base string) string {
+			root := filepath.Join(base, "state")
+			host.EvenerSecretPaths = userdirs.StateCredentialPaths(root)
+			return filepath.Join(root, "mcp-oauth")
+		}},
+		{"carried root", func(host *HostFacts, base string) string {
+			store := filepath.Join(base, "host-state", "mcp-oauth")
+			host.AddSessionCredentialDirs(store, "")
+			return store
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			host := bwrapHost()
+			store := tc.configure(&host, canonicalTempDir(t))
+			if _, err := os.Lstat(store); !os.IsNotExist(err) {
+				t.Fatalf("precondition: store root %q exists before Resolve: %v", store, err)
+			}
+			cwd := mainRepo(t)
+			rp := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, cwd)
+			info, err := os.Lstat(store)
+			if err != nil {
+				t.Fatalf("OAuth store root %q was not created before sandbox start: %v", store, err)
+			}
+			if !info.IsDir() || info.Mode().Perm() != 0o700 {
+				t.Fatalf("OAuth store root %q mode = %v, want directory with mode 0700", store, info.Mode())
+			}
+			for _, entry := range []string{"tokens", "locks", "clients", "challenges"} {
+				if _, err := os.Lstat(filepath.Join(store, entry)); !os.IsNotExist(err) {
+					t.Fatalf("sandbox preparation created credential layout entry %q in %q: %v", entry, store, err)
+				}
+			}
+			args := buildBwrapArgv(rp, SessionDirs{}, cwd)
+			if !hasSeq(args, "--tmpfs", store) {
+				t.Fatalf("bwrap argv must mask created OAuth store root %q: %v", store, args)
+			}
+		})
+	}
+
+	t.Run("absent default fallback beside active custom store is created and masked", func(t *testing.T) {
+		t.Parallel()
+		base := canonicalTempDir(t)
+		customStore := filepath.Join(base, "custom-state", "mcp-oauth")
+		if err := os.MkdirAll(customStore, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		stateRoot := filepath.Join(base, "default-state", "evener")
+		fallbackStore := filepath.Join(stateRoot, "mcp-oauth")
+		host := bwrapHost()
+		host.EvenerSecretPaths = userdirs.StateCredentialPaths(stateRoot)
+		host.AddSessionCredentialDirs(customStore, "")
+		cwd := mainRepo(t)
+		if _, err := os.Lstat(fallbackStore); !os.IsNotExist(err) {
+			t.Fatalf("precondition: fallback store %q exists before Resolve: %v", fallbackStore, err)
+		}
+		rp := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, cwd)
+		info, err := os.Lstat(fallbackStore)
+		if err != nil {
+			t.Fatalf("absent default fallback %q was not created: %v", fallbackStore, err)
+		}
+		if !info.IsDir() || info.Mode().Perm() != 0o700 {
+			t.Fatalf("default fallback %q mode = %v, want directory with mode 0700", fallbackStore, info.Mode())
+		}
+		args := buildBwrapArgv(rp, SessionDirs{}, cwd)
+		for _, store := range []string{customStore, fallbackStore} {
+			if !hasSeq(args, "--tmpfs", store) {
+				t.Fatalf("bwrap argv must mask OAuth store %q: %v", store, args)
+			}
+		}
+	})
+
+	t.Run("non-bwrap paths leave store absent", func(t *testing.T) {
+		t.Parallel()
+		stateRoot := canonicalTempDir(t)
+		store := filepath.Join(stateRoot, "mcp-oauth")
+		host := darwinSeatbeltHost()
+		host.EvenerSecretPaths = userdirs.StateCredentialPaths(stateRoot)
+		mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, mainRepo(t))
+		if _, err := os.Lstat(store); !os.IsNotExist(err) {
+			t.Fatalf("non-bwrap resolution created MCP OAuth store root %q: %v", store, err)
+		}
+	})
+
+	t.Run("symlinked existing store masks resolved target", func(t *testing.T) {
+		t.Parallel()
+		base := canonicalTempDir(t)
+		realStore := filepath.Join(base, "real", "mcp-oauth")
+		if err := os.MkdirAll(filepath.Join(realStore, "tokens"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		record := filepath.Join(realStore, "tokens", "credential.json")
+		if err := os.WriteFile(record, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		stateRoot := filepath.Join(base, "state")
+		if err := os.MkdirAll(stateRoot, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(stateRoot, "mcp-oauth")
+		if err := os.Symlink(realStore, link); err != nil {
+			t.Fatal(err)
+		}
+		host := bwrapHost()
+		host.EvenerSecretPaths = userdirs.StateCredentialPaths(stateRoot)
+		cwd := mainRepo(t)
+		rp := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, cwd)
+		if rp.FileToolCanRead(record) || !rp.Masks(record) || !rp.MasksWrite(record) {
+			t.Fatalf("symlinked MCP OAuth record must be masked: read=%v masks=%v writeMasked=%v",
+				rp.FileToolCanRead(record), rp.Masks(record), rp.MasksWrite(record))
+		}
+		args := buildBwrapArgv(rp, SessionDirs{}, cwd)
+		if !hasSeq(args, "--tmpfs", realStore) {
+			t.Fatalf("bwrap argv must mask resolved symlink target %q: %v", realStore, args)
+		}
+	})
+
+	t.Run("broken symlink store root is created where it leads and masked", func(t *testing.T) {
+		t.Parallel()
+		base := canonicalTempDir(t)
+		stateRoot := filepath.Join(base, "state")
+		if err := os.MkdirAll(stateRoot, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(base, "missing-store")
+		if err := os.Symlink(target, filepath.Join(stateRoot, "mcp-oauth")); err != nil {
+			t.Fatal(err)
+		}
+		host := bwrapHost()
+		host.EvenerSecretPaths = userdirs.StateCredentialPaths(stateRoot)
+		cwd := mainRepo(t)
+		assertSecret(t, host, cwd, filepath.Join(stateRoot, "mcp-oauth"), filepath.Join(target, "tokens", "credential.json"))
+		args := buildBwrapArgv(mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, cwd), SessionDirs{}, cwd)
+		if !hasSeq(args, "--tmpfs", target) {
+			t.Fatalf("bwrap argv must mask where the broken link leads: %v", args)
+		}
+	})
+}
+
+func TestUnusedMCPOAuthStoreDoesNotAbortSandboxStartup(t *testing.T) {
+	t.Parallel()
+
+	t.Run("absent fallback under read-only state home", func(t *testing.T) {
+		t.Parallel()
+		testperm.RequireUnwritableDirEnforced(t)
+		base := canonicalTempDir(t)
+		stateHome := filepath.Join(base, "read-only-state-home")
+		if err := os.MkdirAll(stateHome, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(stateHome, 0o700) })
+		carriedStore := filepath.Join(base, "writable-state", "mcp-oauth")
+		if err := os.MkdirAll(filepath.Join(carriedStore, "tokens"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		carriedRecord := filepath.Join(carriedStore, "tokens", "credential.json")
+		if err := os.WriteFile(carriedRecord, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		stateRoot := filepath.Join(stateHome, "evener")
+		fallbackStore := filepath.Join(stateRoot, "mcp-oauth")
+		host := bwrapHost()
+		host.EvenerSecretPaths = userdirs.StateCredentialPaths(stateRoot)
+		host.AddSessionCredentialDirs(carriedStore, "")
+		cwd := mainRepo(t)
+		rp := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, cwd)
+		if _, err := os.Lstat(fallbackStore); !os.IsNotExist(err) {
+			t.Fatalf("inactive fallback store %q must stay absent: %v", fallbackStore, err)
+		}
+		if rp.FileToolCanRead(carriedRecord) || !rp.Masks(carriedRecord) || !rp.MasksWrite(carriedRecord) {
+			t.Fatalf("carried store record %q must be masked: read=%v masks=%v writeMasked=%v",
+				carriedRecord, rp.FileToolCanRead(carriedRecord), rp.Masks(carriedRecord), rp.MasksWrite(carriedRecord))
+		}
+		args := buildBwrapArgv(rp, SessionDirs{}, cwd)
+		if !hasSeq(args, "--tmpfs", carriedStore) {
+			t.Fatalf("bwrap argv must mask carried OAuth store %q: %v", carriedStore, args)
+		}
+	})
+
+	t.Run("existing fallback remains masked beside carried store", func(t *testing.T) {
+		t.Parallel()
+		base := canonicalTempDir(t)
+		stateRoot := filepath.Join(base, "state")
+		fallbackStore := filepath.Join(stateRoot, "mcp-oauth")
+		if err := os.MkdirAll(filepath.Join(fallbackStore, "tokens"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		fallbackRecord := filepath.Join(fallbackStore, "tokens", "credential.json")
+		if err := os.WriteFile(fallbackRecord, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		carriedStore := filepath.Join(base, "carried", "mcp-oauth")
+		if err := os.MkdirAll(filepath.Join(carriedStore, "tokens"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		host := bwrapHost()
+		host.EvenerSecretPaths = userdirs.StateCredentialPaths(stateRoot)
+		host.AddSessionCredentialDirs(carriedStore, "")
+		cwd := mainRepo(t)
+		rp := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, cwd)
+		if rp.FileToolCanRead(fallbackRecord) || !rp.Masks(fallbackRecord) || !rp.MasksWrite(fallbackRecord) {
+			t.Fatalf("existing fallback store record %q must be masked: read=%v masks=%v writeMasked=%v",
+				fallbackRecord, rp.FileToolCanRead(fallbackRecord), rp.Masks(fallbackRecord), rp.MasksWrite(fallbackRecord))
+		}
+		args := buildBwrapArgv(rp, SessionDirs{}, cwd)
+		for _, store := range []string{carriedStore, fallbackStore} {
+			if !hasSeq(args, "--tmpfs", store) {
+				t.Fatalf("bwrap argv must mask OAuth store %q: %v", store, args)
+			}
+		}
+	})
+}
+
+// A store this process cannot create holds no credential, so the session
+// starts, with the path masked should one appear there later.
+func TestUncreatableMCPOAuthStoreIsMaskedWithoutAbortingStartup(t *testing.T) {
+	t.Parallel()
+	testperm.RequireUnwritableDirEnforced(t)
+	stateHome := filepath.Join(canonicalTempDir(t), "read-only-state-home")
+	if err := os.MkdirAll(stateHome, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(stateHome, 0o700) })
+	host := bwrapHost()
+	host.EvenerSecretPaths = userdirs.StateCredentialPaths(filepath.Join(stateHome, "evener"))
+	host.AddSessionCredentialDirs(filepath.Join(stateHome, "mcp-oauth"), "")
+	assertSecret(t, host, mainRepo(t), filepath.Join(stateHome, "evener", "mcp-oauth", "tokens"), filepath.Join(stateHome, "mcp-oauth", "tokens"))
+}
+
+func writeSecretFile(t *testing.T, path string) string {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("synthetic"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// probedBwrapHost is a bwrap host whose Evener paths are the ones a session
+// started with env resolves.
+func probedBwrapHost(t *testing.T, env map[string]string) HostFacts {
+	t.Helper()
+	merged := map[string]string{"XDG_STATE_HOME": filepath.Join(canonicalTempDir(t), "state")}
+	maps.Copy(merged, env)
+	probed := probeHost(stubProbeSystem{env: merged})
+	host := bwrapHost()
+	probed.OS, probed.Home = host.OS, host.Home
+	probed.BwrapPath, probed.BwrapCapable, probed.OverlaySupported = host.BwrapPath, host.BwrapCapable, host.OverlaySupported
+	return probed
+}
+
+// assertSecret checks that every sandboxed mode masks paths.
+func assertSecret(t *testing.T, host HostFacts, cwd string, paths ...string) {
+	t.Helper()
+	for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
+		assertSecretIn(t, mode, host, cwd, paths...)
+	}
+}
+
+func assertSecretIn(t *testing.T, mode Mode, host HostFacts, cwd string, paths ...string) {
+	t.Helper()
+	rp := mustResolve(t, SandboxPolicy{Mode: mode, Network: new(true)}, host, cwd)
+	for _, path := range paths {
+		if rp.FileToolCanRead(path) || !rp.Masks(path) || !rp.MasksWrite(path) {
+			t.Errorf("%v: %q must be masked: read=%v masks=%v writeMasked=%v", mode, path,
+				rp.FileToolCanRead(path), rp.Masks(path), rp.MasksWrite(path))
+		}
+	}
+}
+
+// assertProbedSecret checks path against a session whose environment is env,
+// resolved without a backend that would create directories on this host. The
+// environment decides which paths the probe publishes, and no mode takes part in
+// that, so one mode shows the path is found; assertSecret covers the modes.
+func assertProbedSecret(t *testing.T, env map[string]string, path string) {
+	t.Helper()
+	host := probeHost(stubProbeSystem{env: env})
+	host.SandboxExecPath = "/usr/bin/sandbox-exec"
+	assertSecretIn(t, ModeWorkspaceWrite, host, mainRepo(t), path)
+}
+
+func assertReadable(t *testing.T, host HostFacts, cwd string, paths ...string) {
+	t.Helper()
+	rp := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, cwd)
+	for _, path := range paths {
+		if !rp.FileToolCanRead(path) {
+			t.Errorf("%q must stay readable: masked=%v", path, rp.MaskedPaths)
+		}
+	}
+}
+
+func TestRelocatedProviderFilesAreMasked(t *testing.T) {
+	t.Parallel()
+	dir := canonicalTempDir(t)
+	providers := writeSecretFile(t, filepath.Join(dir, "etc", "providers.toml"))
+	sibling := writeSecretFile(t, filepath.Join(dir, "etc", "credentials.toml"))
+	other := writeSecretFile(t, filepath.Join(dir, "vault", "keys.toml"))
+	neighbour := writeSecretFile(t, filepath.Join(dir, "etc", "notes.txt"))
+	cwd := mainRepo(t)
+
+	t.Run("credentials beside the providers file", func(t *testing.T) {
+		host := probedBwrapHost(t, map[string]string{"EVENER_PROVIDERS_CONFIG": providers})
+		assertSecret(t, host, cwd, providers, sibling)
+		assertReadable(t, host, cwd, neighbour, other)
+		args := buildBwrapArgv(mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, cwd), SessionDirs{}, cwd)
+		for _, path := range []string{providers, sibling} {
+			if !hasSeq(args, "--ro-bind", "/dev/null", path) {
+				t.Errorf("bwrap must mask %q: %v", path, args)
+			}
+		}
+	})
+	t.Run("credentials named on their own", func(t *testing.T) {
+		host := probedBwrapHost(t, map[string]string{"EVENER_CREDENTIALS_CONFIG": other})
+		assertSecret(t, host, cwd, other)
+		assertReadable(t, host, cwd, neighbour)
+	})
+	t.Run("symlinked credentials", func(t *testing.T) {
+		link := filepath.Join(dir, "link.toml")
+		if err := os.Symlink(other, link); err != nil {
+			t.Fatal(err)
+		}
+		assertSecret(t, probedBwrapHost(t, map[string]string{"EVENER_CREDENTIALS_CONFIG": link}), cwd, link, other)
+	})
+	t.Run("a device is not a secret file", func(t *testing.T) {
+		host := probedBwrapHost(t, map[string]string{"EVENER_PROVIDERS_CONFIG": os.DevNull})
+		assertReadable(t, host, cwd, os.DevNull)
+	})
+}
+
+// A hub whose providers.toml stopped loading hands each child a private copy
+// of the last good one, beside the original.
+func TestRetainedProvidersCopyAndItsOriginalAreMasked(t *testing.T) {
+	t.Parallel()
+	dir := canonicalTempDir(t)
+	original := writeSecretFile(t, filepath.Join(dir, "house.toml"))
+	own := writeSecretFile(t, filepath.Join(dir, "retained-providers-1", "house.toml"))
+	siblings := writeSecretFile(t, filepath.Join(dir, "retained-providers-2", "house.toml"))
+	host := probedBwrapHost(t, map[string]string{"EVENER_PROVIDERS_CONFIG": own})
+	assertSecret(t, host, mainRepo(t), original, own, siblings)
+
+	// The hub removes a copy when its child exits; resolving again (a later
+	// delegate) must not bring the directory back.
+	if err := os.RemoveAll(filepath.Dir(siblings)); err != nil {
+		t.Fatal(err)
+	}
+	mustResolve(t, SandboxPolicy{Mode: ModeReadOnly, Network: new(true)}, host, mainRepo(t))
+	if _, err := os.Lstat(filepath.Dir(siblings)); !os.IsNotExist(err) {
+		t.Errorf("resolving recreated a removed copy: %v", err)
+	}
+}
+
+func TestRunDirMasks(t *testing.T) {
+	t.Parallel()
+	t.Run("relocated", func(t *testing.T) {
+		runDir := filepath.Join(canonicalTempDir(t), "rendezvous")
+		entry := writeSecretFile(t, filepath.Join(runDir, "42.json"))
+		assertSecret(t, probedBwrapHost(t, map[string]string{"EVENER_RUN_DIR": runDir}), mainRepo(t), entry)
+	})
+	t.Run("top-level", func(t *testing.T) {
+		assertProbedSecret(t, map[string]string{"EVENER_RUN_DIR": "/evener-run"}, "/evener-run/42.json")
+	})
+	t.Run("shared with worktree", func(t *testing.T) {
+		cwd := mainRepo(t)
+		assertReadable(t, probedBwrapHost(t, map[string]string{"EVENER_RUN_DIR": filepath.Dir(cwd)}), cwd, filepath.Join(cwd, "main.go"))
+	})
+	t.Run("shared with state root", func(t *testing.T) {
+		stateRoot := filepath.Join(canonicalTempDir(t), "hub")
+		lane := writeSecretFile(t, filepath.Join(stateRoot, "projects", "p", "worktrees", "wt", "main.go"))
+		token := writeSecretFile(t, filepath.Join(stateRoot, "auth-token"))
+		host := probedBwrapHost(t, map[string]string{"EVENER_HUB_STATE_ROOT": stateRoot, "EVENER_RUN_DIR": stateRoot})
+		assertReadable(t, host, mainRepo(t), lane)
+		assertSecret(t, host, mainRepo(t), token)
+	})
+}
+
+func TestStateRootSecretsAreMaskedAndTheRestStaysReadable(t *testing.T) {
+	t.Parallel()
+	stateRoot := filepath.Join(canonicalTempDir(t), "hub")
+	key := writeSecretFile(t, filepath.Join(stateRoot, "endpoint-fingerprint.key"))
+	index := writeSecretFile(t, filepath.Join(stateRoot, "index.db"))
+	host := probedBwrapHost(t, map[string]string{"EVENER_HUB_STATE_ROOT": stateRoot})
+	assertSecret(t, host, mainRepo(t), key)
+	assertReadable(t, host, mainRepo(t), index, filepath.Join(stateRoot, "projects", "p", "sessions", "s.jsonl"))
+	// bwrap only masks what exists, so a login during a running command must
+	// find its directory already there.
+	for _, dir := range []string{"auth", "run", "mcp-oauth"} {
+		info, err := os.Lstat(filepath.Join(stateRoot, dir))
+		if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+			t.Errorf("%s must be created owner-only before a bwrap spawn: %v %v", dir, info, err)
+		}
 	}
 }
