@@ -131,14 +131,11 @@ func TestFinalizeRetriesOnlyUnrecordedWork(t *testing.T) {
 	}
 }
 
-func TestFinalizeDoesNotInstallOverReplacement(t *testing.T) {
+func TestFinalizeDoesNotInstallAfterAbandonment(t *testing.T) {
 	t.Parallel()
 	store, run := startJournalShell(t)
 	var mu sync.Mutex
 	var runs Registry
-	next := NewRun(run.Rec.Clone(), nil, nil)
-	attempt := &FinalizeAttempt{Done: make(chan struct{})}
-	next.Finalize = attempt
 	runs.Put(run)
 	prepare := func(*Run) (jobstore.Status, string, *int, error) {
 		return jobstore.StatusCompleted, "exit_zero", nil, nil
@@ -147,7 +144,7 @@ func TestFinalizeDoesNotInstallOverReplacement(t *testing.T) {
 		if !mu.TryLock() {
 			t.Fatal("journal append held the manager lock")
 		}
-		runs.Put(next)
+		runs.Remove(run.Rec.JobID)
 		mu.Unlock()
 		return store.Append(e)
 	}
@@ -158,11 +155,11 @@ func TestFinalizeDoesNotInstallOverReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if runs.Get(run.Rec.JobID) != next || next.Finalize != attempt || next.Terminal != nil || next.Rec.Status != jobstore.StatusRunning {
-		t.Fatalf("stale completion modified replacement: %+v", next)
+	if got := runs.Get(run.Rec.JobID); got != nil {
+		t.Fatalf("abandoned run registered again: %+v", got)
 	}
 	if run.Terminal != nil || run.Rec.Status != jobstore.StatusRunning {
-		t.Fatalf("finish installed after replacement: %+v", run)
+		t.Fatalf("finish installed after abandonment: %+v", run)
 	}
 }
 
