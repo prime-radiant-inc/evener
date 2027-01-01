@@ -420,7 +420,7 @@ func renderPromptDataChecked(t *testing.T, data promptData) string {
 // line so fenced code blocks are ignored.
 func promptInlineCodeTokens(prompt string) []string {
 	var tokens []string
-	for _, line := range strings.Split(prompt, "\n") {
+	for line := range strings.SplitSeq(prompt, "\n") {
 		parts := strings.Split(line, "`")
 		for i := 1; i+1 < len(parts); i += 2 {
 			if token := parts[i]; token != "" {
