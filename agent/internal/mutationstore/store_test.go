@@ -41,7 +41,7 @@ func TestClientMutationStore_ReserveReplayAndReject(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := newTestClientMutationStore(t, Faults{})
+			store := newTestClientMutationStore(t, afero.NewMemMapFs(), Faults{})
 			request := testClientMutationRequest(t, "turn/start", "mutation-1", appwire.TurnStartParams{
 				ClientMutationID: "mutation-1",
 				Input:            []appwire.InputItem{{Type: "text", Text: "ship it"}},
@@ -92,7 +92,7 @@ func TestClientMutationStore_ReserveReplayAndReject(t *testing.T) {
 
 func TestClientMutationStore_SameIDPayloadMismatch(t *testing.T) {
 	t.Parallel()
-	store := newTestClientMutationStore(t, Faults{})
+	store := newTestClientMutationStore(t, afero.NewMemMapFs(), Faults{})
 	original := testClientMutationRequest(t, "turn/queue", "mutation-1", appwire.TurnQueueParams{
 		ClientMutationID: "mutation-1",
 		Input:            []appwire.InputItem{{Type: "text", Text: "first"}},
@@ -224,7 +224,7 @@ func TestClientMutationStore_RejectionIsIsolatedAcrossReplayAndRestart(t *testin
 
 func TestClientMutationOwnership_JoinReleaseAndTakeover(t *testing.T) {
 	t.Parallel()
-	store := newTestClientMutationStore(t, Faults{})
+	store := newTestClientMutationStore(t, afero.NewMemMapFs(), Faults{})
 	request := testClientMutationRequest(t, "turn/start", "mutation-1", appwire.TurnStartParams{
 		ClientMutationID: "mutation-1",
 		Input:            []appwire.InputItem{{Type: "text", Text: "hello"}},
@@ -268,7 +268,7 @@ func TestClientMutationOwnership_JoinReleaseAndTakeover(t *testing.T) {
 func TestClientMutationOwnership_AfterReservationFaultReleasesOwner(t *testing.T) {
 	t.Parallel()
 	injected := errors.New("after reservation")
-	store := newTestClientMutationStore(t, Faults{
+	store := newTestClientMutationStore(t, afero.NewMemMapFs(), Faults{
 		AfterReservation: func() error { return injected },
 	})
 	request := testClientMutationRequest(t, "turn/start", "mutation-1", appwire.TurnStartParams{
@@ -297,10 +297,7 @@ func TestClientMutationOwnership_AfterReservationFaultReleasesOwner(t *testing.T
 func TestClientMutationStore_CommandPreparationsPersistAndClone(t *testing.T) {
 	t.Parallel()
 	fs := afero.NewMemMapFs()
-	store, err := New(fs, "/state", "session-1", Faults{})
-	if err != nil {
-		t.Fatalf("new mutation store: %v", err)
-	}
+	store := newTestClientMutationStore(t, fs, Faults{})
 	for _, id := range []string{"mutation-a", "mutation-b"} {
 		reserved, err := store.Reserve(testClientMutationRequest(t, MethodQueue, id, appwire.TurnQueueParams{ClientMutationID: id}))
 		if err != nil {
@@ -350,10 +347,7 @@ func TestClientMutationStore_CommandPreparationsPersistAndClone(t *testing.T) {
 		t.Fatalf("caller mutation changed stored preparations: %#v, want %#v", again, want)
 	}
 
-	reloaded, err := New(fs, "/state", "session-1", Faults{})
-	if err != nil {
-		t.Fatalf("reload mutation store: %v", err)
-	}
+	reloaded := newTestClientMutationStore(t, fs, Faults{})
 	if durable := reloaded.CommandPreparations("mutation-a"); !reflect.DeepEqual(durable, want) {
 		t.Fatalf("durable preparations = %#v, want %#v", durable, want)
 	}
@@ -442,10 +436,7 @@ func TestClientMutationStore_CommandPreparationRefusals(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			fs := afero.NewMemMapFs()
-			store, err := New(fs, "/state", "session-1", Faults{})
-			if err != nil {
-				t.Fatalf("new mutation store: %v", err)
-			}
+			store := newTestClientMutationStore(t, fs, Faults{})
 			if tt.reserve {
 				reserved, err := store.Reserve(testClientMutationRequest(t, MethodQueue, tt.mutationID, appwire.TurnQueueParams{ClientMutationID: tt.mutationID}))
 				if err != nil {
@@ -467,10 +458,7 @@ func TestClientMutationStore_CommandPreparationRefusals(t *testing.T) {
 			if _, ok := store.Snapshot().Journal[tt.mutationID]; ok != tt.reserve {
 				t.Fatalf("journal entry presence = %v for %s, want %v", ok, tt.mutationID, tt.reserve)
 			}
-			reloaded, err := New(fs, "/state", "session-1", Faults{})
-			if err != nil {
-				t.Fatalf("reload mutation store: %v", err)
-			}
+			reloaded := newTestClientMutationStore(t, fs, Faults{})
 			if got := reloaded.CommandPreparations(tt.mutationID); !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("durable preparations after refusal = %#v, want %#v", got, tt.want)
 			}
