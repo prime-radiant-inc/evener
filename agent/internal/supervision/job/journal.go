@@ -1,6 +1,7 @@
 package job
 
 import (
+	"sync"
 	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -82,6 +83,47 @@ func WriteFinish(rec *jobstore.JobRecord, output *jobstore.OutputStore, status j
 		return jobstore.Event{}, &terminalRecordPersistError{status: finished.Status, err: err}
 	}
 	return finished, nil
+}
+
+// PrepareFinish determines a run's outcome before its first durable finish.
+type PrepareFinish func(*Run) (jobstore.Status, string, *int, error)
+
+// FinishOrReplay uses the terminal captured under the manager lock. Once the
+// finish is durable, retries resume delivery with its original generation.
+func (r *Registry) FinishOrReplay(mu sync.Locker, run *Run, terminal *TerminalJob, prepare PrepareFinish, now func() time.Time, appendEvent func(jobstore.Event) error) (*TerminalJob, error) {
+	if terminal != nil {
+		return terminal, nil
+	}
+	status, reason, exitCode, err := prepare(run)
+	if err != nil {
+		return nil, err
+	}
+	finished, err := WriteFinish(run.Rec, run.Output, status, reason, exitCode, now, appendEvent)
+	if err != nil {
+		return nil, err
+	}
+	terminal = &TerminalJob{
+		Status:      finished.Status,
+		Reason:      finished.Reason,
+		OutputBytes: finished.OutputBytes,
+		Generation:  finished.TerminalGen,
+		Finished:    finished,
+	}
+
+	mu.Lock()
+	if r.Get(run.Rec.JobID) == run {
+		run.Terminal = terminal
+		run.Rec.Status = finished.Status
+		run.Rec.Reason = finished.Reason
+		run.Rec.ExhaustionBudget = finished.ExhaustionBudget
+		run.Rec.ExhaustionLimit = finished.ExhaustionLimit
+		run.Rec.ExitCode = finished.ExitCode
+		run.Rec.EndedAt = &terminal.Finished.TS
+		run.Rec.OutputBytes = finished.OutputBytes
+		run.Rec.TerminalGen = finished.TerminalGen
+	}
+	mu.Unlock()
+	return terminal, nil
 }
 
 func AppendStartForwardFailure(rec *jobstore.JobRecord, output *jobstore.OutputStore, now func() time.Time, appendEvent func(jobstore.Event) error) error {
