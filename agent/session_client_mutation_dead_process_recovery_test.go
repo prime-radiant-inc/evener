@@ -1054,7 +1054,7 @@ func BenchmarkHeadlessRecoveryLargeTranscriptIndex(b *testing.B) {
 		Turns:       make(map[string]HeadlessTranscriptTurn, 4096),
 		Completions: map[string]HeadlessCompletion{},
 	}
-	for i := 0; i < 4096; i++ {
+	for i := range 4096 {
 		id := fmt.Sprintf("turn_%05d", i)
 		index.Turns[id] = HeadlessTranscriptTurn{TurnID: id, User: true}
 	}
