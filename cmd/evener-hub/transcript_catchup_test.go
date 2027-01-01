@@ -198,7 +198,12 @@ func testTranscriptCatchupMissingMetadataLock(t *testing.T) {
 	if published, err := attempt(); err != nil || !published {
 		t.Fatalf("published=%v err=%v", published, err)
 	}
-	h, err := transcript.OpenHistory(pastTranscriptPath(entries[0]))
+	assertLogicalHistory(t, pastTranscriptPath(entries[0]), plain)
+}
+
+func assertLogicalHistory(t *testing.T, path string, plain []byte) {
+	t.Helper()
+	h, err := transcript.OpenHistory(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,14 +348,7 @@ func TestTranscriptCatchupInstalled(t *testing.T) {
 			if err != nil || (len(raw) < len(plain)) != want[path] {
 				t.Fatalf("%s: %d -> %d, want archived=%v: %v", path, len(plain), len(raw), want[path], err)
 			}
-			h, err := transcript.OpenHistory(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			logical, err := io.ReadAll(h)
-			if err := errors.Join(err, h.Close()); err != nil || !bytes.Equal(logical, plain) {
-				t.Fatalf("logical bytes changed: %v", err)
-			}
+			assertLogicalHistory(t, path, plain)
 		}
 	}
 	pass(2, 4)
