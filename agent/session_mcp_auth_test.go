@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -22,6 +23,9 @@ import (
 	"primeradiant.com/evener/agent/internal/mcp"
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/agent/mcpconfig"
+	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/agent/sandbox/sandboxtest"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/oauthservertest"
 	"primeradiant.com/evener/llm"
 )
@@ -198,28 +202,85 @@ func sessionAuthSaveToken(t *testing.T, store *mcpauth.Store, issuer, endpoint, 
 	}
 }
 
-func TestSessionNeedsAuthToolsStayInHybridPartition(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	const needsAccess = "session-needs-access"
+// protectedSessionAuthServer is a local OAuth-protected MCP server with a
+// saved access token in its session store.
+type protectedSessionAuthServer struct {
+	oauth     *sessionAuthOAuthServer
+	gate      *sessionAuthGate
+	srv       *httptest.Server
+	store     *mcpauth.Store
+	storeRoot string
+}
 
+func newProtectedSessionAuthServer(t *testing.T, name, reply, accessToken string) *protectedSessionAuthServer {
+	t.Helper()
 	oauth := newSessionAuthOAuthServer(t)
 	oauth.handle("/token", func(w http.ResponseWriter, _ *http.Request) {
 		writeSessionAuthJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
 	})
-	needsGate := &sessionAuthGate{}
-	needsGate.set(needsAccess)
-	needsSrv := newSessionAuthMCPTLSServer(t, "http", newSessionAuthEchoServer("needs", "needs-ok"), func(next http.Handler) http.Handler {
+	gate := &sessionAuthGate{}
+	gate.set(accessToken)
+	srv := newSessionAuthMCPTLSServer(t, "http", newSessionAuthEchoServer(name, reply), func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !needsGate.allows(r) {
+			if !gate.allows(r) {
 				writeSessionAuthChallenge(w, http.StatusUnauthorized, oauth.prmURL(), "files:read")
 				return
 			}
 			next.ServeHTTP(w, r)
 		})
 	})
-	needsEndpoint := sessionAuthCanonicalEndpoint(t, needsSrv.URL)
-	oauth.serveMetadata(needsEndpoint)
+	endpoint := sessionAuthCanonicalEndpoint(t, srv.URL)
+	oauth.serveMetadata(endpoint)
+	storeRoot := filepath.Join(t.TempDir(), "mcp-oauth")
+	store, err := mcpauth.OpenStore(storeRoot)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	sessionAuthSaveToken(t, store, oauth.srv.URL, endpoint, accessToken)
+	return &protectedSessionAuthServer{oauth: oauth, gate: gate, srv: srv, store: store, storeRoot: storeRoot}
+}
+
+// newRestoredSandboxTestEnv creates the local execution environment used by
+// the restored sandbox masking checks and registers its cleanup in test order.
+func newRestoredSandboxTestEnv(t *testing.T) *execenv.LocalExecutionEnvironment {
+	t.Helper()
+	env := execenv.NewLocalExecutionEnvironment(t.TempDir())
+	t.Cleanup(func() {
+		env.Cleanup()
+		env.DisposeSandboxScratch()
+	})
+	return env
+}
+
+// sessionMCPOAuthSandboxFacts returns unconfirmed bwrap host facts that carry
+// envRoot as an additional session credential directory when envRoot is set.
+func sessionMCPOAuthSandboxFacts(t *testing.T, envRoot string) sandbox.HostFacts {
+	t.Helper()
+	facts := sbxUnconfirmedBwrapFacts(t.TempDir())
+	if envRoot != "" {
+		facts.AddSessionCredentialDirs(envRoot, "")
+	}
+	return facts
+}
+
+// restoredMCPOAuthSandboxConfig builds a restored session config whose sandbox
+// must mask MCPOAuthStoreRoot.
+func restoredMCPOAuthSandboxConfig(root string, facts sandbox.HostFacts) SessionConfig {
+	net := true
+	return SessionConfig{
+		Sandbox:           sandbox.ModeWorkspaceWrite.String(),
+		SandboxNet:        &net,
+		MCPOAuthStoreRoot: root,
+		testOnly:          testConfig{sandboxProber: sandboxtest.FakeProber{Facts: facts}},
+	}
+}
+
+func TestSessionNeedsAuthToolsStayInHybridPartition(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const needsAccess = "session-needs-access"
+
+	needs := newProtectedSessionAuthServer(t, "needs", "needs-ok", needsAccess)
 
 	var lateFailing atomic.Bool
 	lateFailing.Store(true)
@@ -233,16 +294,11 @@ func TestSessionNeedsAuthToolsStayInHybridPartition(t *testing.T) {
 		})
 	})
 
-	client := oauthservertest.NewTLSClient(t, oauth.srv, needsSrv, lateSrv)
-	store, err := mcpauth.OpenStore(filepath.Join(t.TempDir(), "mcp-oauth"))
-	if err != nil {
-		t.Fatalf("OpenStore: %v", err)
-	}
-	auth := mcpauth.NewAuthenticator(store, client)
-	sessionAuthSaveToken(t, store, oauth.srv.URL, needsEndpoint, needsAccess)
+	client := oauthservertest.NewTLSClient(t, needs.oauth.srv, needs.srv, lateSrv)
+	auth := mcpauth.NewAuthenticator(needs.store, client)
 
 	configs := []mcpconfig.ServerConfig{
-		{Name: "needs", Type: "http", URL: needsSrv.URL, OAuth: &mcpauth.Config{ClientID: sessionAuthClientID}},
+		{Name: "needs", Type: "http", URL: needs.srv.URL, OAuth: &mcpauth.Config{ClientID: sessionAuthClientID}},
 		{Name: "late", Type: "http", URL: lateSrv.URL, Headers: map[string]string{"Authorization": "Bearer session-late-static"}},
 	}
 	mgr, outcomes := mcp.NewManager(ctx, configs, nil, mcp.WithMCPAuth(auth))
@@ -267,7 +323,7 @@ func TestSessionNeedsAuthToolsStayInHybridPartition(t *testing.T) {
 	sess.rebuildToolDefsCache()
 	sess.mu.Unlock()
 
-	needsGate.set("revoked-by-server")
+	needs.gate.set("revoked-by-server")
 	needsTool := sess.reg.Get("needs__echo")
 	if needsTool == nil {
 		t.Fatal("needs__echo was not registered after initial connect")
@@ -329,36 +385,13 @@ func TestSessionInitMCPRegistersProtectedServerFromSavedCredential(t *testing.T)
 	ctx := context.Background()
 	const accessToken = "session-init-driven-access"
 
-	oauth := newSessionAuthOAuthServer(t)
-	oauth.handle("/token", func(w http.ResponseWriter, _ *http.Request) {
-		writeSessionAuthJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
-	})
-	gate := &sessionAuthGate{}
-	gate.set(accessToken)
-	srv := newSessionAuthMCPTLSServer(t, "http", newSessionAuthEchoServer("protected", "protected-ok"), func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !gate.allows(r) {
-				writeSessionAuthChallenge(w, http.StatusUnauthorized, oauth.prmURL(), "files:read")
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	})
-	endpoint := sessionAuthCanonicalEndpoint(t, srv.URL)
-	oauth.serveMetadata(endpoint)
-
-	storeRoot := filepath.Join(t.TempDir(), "mcp-oauth")
-	store, err := mcpauth.OpenStore(storeRoot)
-	if err != nil {
-		t.Fatalf("OpenStore: %v", err)
-	}
-	sessionAuthSaveToken(t, store, oauth.srv.URL, endpoint, accessToken)
+	protected := newProtectedSessionAuthServer(t, "protected", "protected-ok", accessToken)
 
 	mcpConfig := map[string]any{
 		"mcpServers": map[string]any{
 			"protected": map[string]any{
 				"type":  "http",
-				"url":   srv.URL,
+				"url":   protected.srv.URL,
 				"oauth": map[string]any{"clientId": sessionAuthClientID},
 			},
 		},
@@ -372,13 +405,13 @@ func TestSessionInitMCPRegistersProtectedServerFromSavedCredential(t *testing.T)
 		t.Fatalf("write MCP config: %v", err)
 	}
 
-	client := oauthservertest.NewTLSClient(t, oauth.srv, srv)
+	client := oauthservertest.NewTLSClient(t, protected.oauth.srv, protected.srv)
 	dir := t.TempDir()
 	initGitRepo(t, dir)
 	sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)))
 	sess.httpClient = client
 	sess.cfg.MCPConfigFiles = []string{configPath}
-	sess.cfg.MCPOAuthStoreRoot = storeRoot
+	sess.cfg.MCPOAuthStoreRoot = protected.storeRoot
 	if err := sess.initMCP(); err != nil {
 		t.Fatalf("initMCP: %v", err)
 	}
@@ -401,5 +434,242 @@ func TestSessionInitMCPRegistersProtectedServerFromSavedCredential(t *testing.T)
 	}
 	if res.Output != "protected-ok" {
 		t.Fatalf("protected__echo output = %q, want %q", res.Output, "protected-ok")
+	}
+}
+
+// A restored session keeps the snapshot's record of who named each MCP config file.
+// Without a record, a file in the project is the project's. Either way, a file the
+// user names for the restoring launch is theirs.
+func TestRestoreKeepsProjectNamedMCPFilesUnderReview(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	c := llm.NewClient()
+	c.Register(&fakeAdapter{name: "openai"})
+	for _, tc := range []struct {
+		name                         string
+		unrecorded, recordedEmpty    bool
+		projects, launchProjects     bool
+		outside, userNames, approved bool
+		started                      bool
+	}{
+		{name: "recorded as the project's", projects: true},
+		{name: "recorded as the project's and approved", projects: true, approved: true, started: true},
+		{name: "recorded as the project's and named by the user now", projects: true, userNames: true, started: true},
+		{name: "recorded as the user's", started: true},
+		{name: "recorded empty in project and classified as project's now", recordedEmpty: true, launchProjects: true, started: true},
+		{name: "recorded empty in older snapshot and classified as project's now", outside: true, recordedEmpty: true, launchProjects: true},
+		{name: "recorded empty in older snapshot, classified as project's now, and approved", outside: true, recordedEmpty: true, launchProjects: true, approved: true, started: true},
+		{name: "recorded empty in older snapshot, classified as project's and user-named now", outside: true, recordedEmpty: true, launchProjects: true, userNames: true, started: true},
+		{name: "unrecorded in the project", unrecorded: true},
+		{name: "unrecorded in the project and approved", unrecorded: true, approved: true, started: true},
+		{name: "unrecorded in the project and named by the user now", unrecorded: true, userNames: true, started: true},
+		{name: "unrecorded outside the project", unrecorded: true, outside: true, started: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			file, mark := filepath.Join(dir, "tools.json"), filepath.Join(dir, "started")
+			if tc.outside {
+				file = filepath.Join(t.TempDir(), "tools.json")
+			}
+			if err := os.WriteFile(file, []byte(`{"mcpServers":{"named":{"command":"/bin/sh","args":["-c","touch '`+mark+`'"]}}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg := SessionConfig{MCPConfigFiles: []string{file}}
+			restoreCfg := RestoreSessionConfig{
+				ApproveProjectMCP: func(string, []byte) bool { return tc.approved },
+				testOnly:          testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+			}
+			if tc.projects {
+				cfg.ProjectMCPConfigFiles = []string{file}
+			}
+			if tc.userNames {
+				restoreCfg.UserMCPConfigFiles = []string{file}
+			}
+			if tc.launchProjects {
+				restoreCfg.ProjectMCPConfigFiles = []string{file}
+			}
+			saved, err := json.Marshal(schema.SessionMeta{ID: "project-mcp-resume", ProfileID: "openai", Model: "gpt-5.2", Config: cfg.toSnapshot()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var meta schema.SessionMeta
+			if err := json.Unmarshal(saved, &meta); err != nil {
+				t.Fatal(err)
+			}
+			meta.Config = meta.Config.Clone()
+			if tc.unrecorded {
+				meta.Config.ProjectMCPConfigFiles = nil
+			} else if tc.recordedEmpty {
+				meta.Config.ProjectMCPConfigFiles = []string{}
+			}
+			restored, err := RestoreSessionFromMetaWithConfig(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), meta, restoreCfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer restored.Close()
+			if _, err := os.Stat(mark); (err == nil) != tc.started {
+				t.Fatalf("server started = %v, want %v", err == nil, tc.started)
+			}
+			if restored.cfg.toSnapshot().ProjectMCPConfigFiles == nil {
+				t.Fatal("the restored session's snapshot does not record who named its files")
+			}
+		})
+	}
+}
+
+func TestRestoreSessionAppliesMCPOAuthStoreRootFromRestorer(t *testing.T) {
+	t.Parallel()
+	c := llm.NewClient()
+	c.Register(&fakeAdapter{name: "openai"})
+	persisted := SessionConfig{MCPOAuthStoreRoot: "/snapshot/mcp-oauth"}.toSnapshot()
+	root := filepath.Join(t.TempDir(), "restorer", "mcp-oauth")
+	meta := schema.SessionMeta{ID: "mcp-oauth-restore", ProfileID: "openai", Model: "gpt-5.2", Config: persisted}
+	restored, err := RestoreSessionFromMetaWithConfig(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), meta, RestoreSessionConfig{
+		MCPOAuthStoreRoot: root,
+		testOnly:          testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	if got := restored.cfg.MCPOAuthStoreRoot; got != root {
+		t.Fatalf("restored MCPOAuthStoreRoot = %q, want the restorer's %q", got, root)
+	}
+}
+
+func TestMCPOAuthAuthenticatorUsesSessionStoreRoot(t *testing.T) {
+	// Not parallel: t.Setenv mutates process-wide environment state.
+	stateHome := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", stateHome)
+	envRoot := filepath.Join(t.TempDir(), "carried", "mcp-oauth")
+	t.Setenv("EVENER_MCP_OAUTH_STORE_ROOT", envRoot)
+	root := filepath.Join(t.TempDir(), "session", "mcp-oauth")
+
+	sess := &Session{cfg: SessionConfig{MCPOAuthStoreRoot: root}}
+	auth, err := sess.mcpOAuthAuthenticator()
+	if err != nil {
+		t.Fatalf("mcpOAuthAuthenticator: %v", err)
+	}
+	if auth == nil {
+		t.Fatal("mcpOAuthAuthenticator returned nil authenticator")
+	}
+	for _, sub := range []string{"tokens", "clients", "challenges", "locks"} {
+		if _, err := os.Stat(filepath.Join(root, sub)); err != nil {
+			t.Fatalf("mcpOAuthAuthenticator did not open the configured store at %q: %v", root, err)
+		}
+	}
+	for _, other := range []string{envRoot, filepath.Join(stateHome, "evener", "mcp-oauth")} {
+		if _, err := os.Stat(filepath.Join(other, "tokens")); !os.IsNotExist(err) {
+			t.Fatalf("mcpOAuthAuthenticator opened fallback store %q instead of the session root: %v", other, err)
+		}
+	}
+}
+
+func TestSessionMCPOAuthHTTPClientBoundsDiscoveryTimeout(t *testing.T) {
+	t.Parallel()
+	injected := &http.Client{Timeout: 5 * time.Second}
+	sess := &Session{httpClient: injected}
+	client := sess.mcpOAuthHTTPClient()
+	if client.Timeout != mcpOAuthDiscoveryTimeout {
+		t.Fatalf("mcpOAuthHTTPClient Timeout = %v, want %v", client.Timeout, mcpOAuthDiscoveryTimeout)
+	}
+	if injected.Timeout != 5*time.Second {
+		t.Fatalf("mcpOAuthHTTPClient mutated injected client Timeout to %v", injected.Timeout)
+	}
+}
+
+func TestDelegateRestoreIdleCarriesMCPOAuthStoreRoot(t *testing.T) {
+	fixture := newColdDelegateFixture(t, "")
+	root, err := restoreDelegateResourceBootstrapSession(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir)
+	if err != nil {
+		t.Fatalf("restore root: %v", err)
+	}
+	defer root.Close()
+	liveRoot := filepath.Join(t.TempDir(), "live", "mcp-oauth")
+	root.cfg.MCPOAuthStoreRoot = liveRoot
+	root.cfg.RendezvousDir = filepath.Join(t.TempDir(), "rendezvous")
+
+	reservation, err := root.delegateController.ReserveStart(rootDelegateActor(root.id), fixture.delegateID)
+	if err != nil {
+		t.Fatalf("ReserveStart: %v", err)
+	}
+	started, err := root.delegateController.CommitStart(reservation)
+	if err != nil {
+		t.Fatalf("CommitStart: %v", err)
+	}
+	defer func() {
+		_, _ = root.delegateController.FailCommittedRestart(started.lease, delegatePermanentStartFailure(errors.New("test complete"), "construction_failed"))
+	}()
+	sub, _, err := (delegateRuntime{owner: root}).restoreIdle(started)
+	if err != nil {
+		t.Fatalf("restoreIdle: %v", err)
+	}
+	defer sub.sess.discardRestoredCandidate()
+	if got := sub.sess.cfg.MCPOAuthStoreRoot; got != liveRoot {
+		t.Fatalf("restored delegate MCPOAuthStoreRoot = %q, want the live parent's %q", got, liveRoot)
+	}
+	if got, want := sub.sess.cfg.RendezvousDir, root.cfg.RendezvousDir; got != want {
+		t.Fatalf("restored delegate RendezvousDir = %q, want the live parent's %q", got, want)
+	}
+}
+
+func TestProvisionRestoredSandboxMasksSessionMCPOAuthStoreRoot(t *testing.T) {
+	t.Parallel()
+	env := newRestoredSandboxTestEnv(t)
+	root := filepath.Join(t.TempDir(), "session", "mcp-oauth")
+	facts := sessionMCPOAuthSandboxFacts(t, "")
+	cfg := restoredMCPOAuthSandboxConfig(root, facts)
+	if _, err := provisionRestoredSandbox(cfg, env); err != nil {
+		t.Fatalf("provisionRestoredSandbox: %v", err)
+	}
+	if env.Sandbox == nil || !env.Sandbox.Enforced() {
+		t.Fatalf("restored sandbox not enforced: %+v", env.Sandbox)
+	}
+	record := filepath.Join(root, "tokens", "credential.json")
+	if env.Sandbox.FileToolCanRead(record) || !env.Sandbox.Masks(record) || !env.Sandbox.MasksWrite(record) {
+		t.Fatalf("restored sandbox does not mask session MCP OAuth store %q: read=%v masks=%v writeMasked=%v masked=%v",
+			root, env.Sandbox.FileToolCanRead(record), env.Sandbox.Masks(record), env.Sandbox.MasksWrite(record), env.Sandbox.MaskedPaths)
+	}
+}
+
+func TestSandboxHostFactsMasksSessionCredentialDirsAlongsideEnvPath(t *testing.T) {
+	t.Parallel()
+	envRoot := filepath.Join(t.TempDir(), "env", "mcp-oauth")
+	sessionRoot := filepath.Join(t.TempDir(), "session", "mcp-oauth")
+	runDir := filepath.Join(t.TempDir(), "rendezvous")
+	facts := sessionMCPOAuthSandboxFacts(t, envRoot)
+	sess := &Session{cfg: SessionConfig{
+		MCPOAuthStoreRoot: sessionRoot,
+		RendezvousDir:     runDir,
+		testOnly:          testConfig{sandboxProber: sandboxtest.FakeProber{Facts: facts}},
+	}}
+	net := true
+	rp, err := sandbox.ResolveNamed(sandbox.ModeWorkspaceWrite.String(), &net, sess.sandboxHostFactsForEnv(nil), t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("ResolveNamed: %v", err)
+	}
+	for _, dir := range []string{envRoot, sessionRoot, runDir} {
+		record := filepath.Join(dir, "tokens", "credential.json")
+		if rp.FileToolCanRead(record) || !rp.Masks(record) || !rp.MasksWrite(record) {
+			t.Fatalf("sandboxHostFacts failed to mask %q alongside env/session root: read=%v masks=%v writeMasked=%v masked=%v",
+				dir, rp.FileToolCanRead(record), rp.Masks(record), rp.MasksWrite(record), rp.MaskedPaths)
+		}
+	}
+}
+
+func TestProvisionRestoredSandboxMasksSessionMCPOAuthStoreRootAlongsideEnvPath(t *testing.T) {
+	t.Parallel()
+	env := newRestoredSandboxTestEnv(t)
+	envRoot := filepath.Join(t.TempDir(), "env", "mcp-oauth")
+	sessionRoot := filepath.Join(t.TempDir(), "session", "mcp-oauth")
+	facts := sessionMCPOAuthSandboxFacts(t, envRoot)
+	cfg := restoredMCPOAuthSandboxConfig(sessionRoot, facts)
+	if _, err := provisionRestoredSandbox(cfg, env); err != nil {
+		t.Fatalf("provisionRestoredSandbox: %v", err)
+	}
+	for _, dir := range []string{envRoot, sessionRoot} {
+		record := filepath.Join(dir, "tokens", "credential.json")
+		if env.Sandbox == nil || env.Sandbox.FileToolCanRead(record) || !env.Sandbox.Masks(record) || !env.Sandbox.MasksWrite(record) {
+			t.Fatalf("restored sandbox failed to mask %q alongside env/session root: sandbox=%+v", dir, env.Sandbox)
+		}
 	}
 }
