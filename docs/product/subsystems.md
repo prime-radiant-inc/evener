@@ -610,6 +610,9 @@ checks the frame's update sequence and acknowledges the original registration
 even if another watch replaces it. On restart the controller snapshots receiver identities and source
 journals. [Watch recovery](../../agent/internal/supervision/watch/recovery.go)
 acknowledges a stable send only after its receiver's notice is durable.
+[Journal recognition](../../agent/internal/supervision/job/legacy_delegate.go)
+identifies retired delegate jobs and watches so restore can warn about them
+without treating their identifiers as live delivery targets.
 [Cold delivery](../../agent/internal/delivery/cold.go) reuses a recorded notice
 with the same attention ID, even if the regenerated text differs.
 
