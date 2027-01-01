@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
 )
@@ -55,7 +56,7 @@ func registerCompactTool(reg *tool.Registry, deps *toolDeps) error {
 				}
 				selRaw = raw
 			}
-			selection := parseSkillReloadSelection(selRaw, deps.skillInventory())
+			selection := skillstate.ParseReloadSelection(selRaw, deps.skillInventory())
 
 			if deps.externalCompaction != nil {
 				clearOnly := note == "" && instructions == "" && selection.State == "absent"

@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"reflect"
 	"slices"
 	"strings"
@@ -10,154 +9,6 @@ import (
 
 	"primeradiant.com/evener/agent/schema"
 )
-
-// TestSkillReloadSelection_Presence is the exact selection presence table:
-// absent (empty/null) vs valid (including an explicit empty array) vs invalid
-// (malformed or unknown name), with ordered deduplication.
-func TestSkillReloadSelection_Presence(t *testing.T) {
-	t.Parallel()
-	inventory := map[string]schema.SkillInventoryEntry{"pkg:probe": {}}
-	for _, tc := range []struct {
-		raw, state string
-		names      []string
-	}{
-		{"", "absent", nil}, {"null", "absent", nil}, {"[]", "valid", []string{}},
-		{`["pkg:probe","pkg:probe"]`, "valid", []string{"pkg:probe"}},
-		{`["missing"]`, "invalid", nil}, {`"pkg:probe"`, "invalid", nil},
-	} {
-		got := parseSkillReloadSelection(json.RawMessage(tc.raw), inventory)
-		if got.State != tc.state || !reflect.DeepEqual(got.Names, tc.names) {
-			t.Fatalf("raw=%q result=%+v", tc.raw, got)
-		}
-	}
-}
-
-// TestSkillReloadSelection_ErrorCodes pins the machine error codes that
-// distinguish a malformed selection from an unknown skill name.
-func TestSkillReloadSelection_ErrorCodes(t *testing.T) {
-	t.Parallel()
-	inventory := map[string]schema.SkillInventoryEntry{"pkg:probe": {}}
-	for _, tc := range []struct {
-		raw, errCode string
-	}{
-		{"", ""}, {"null", ""}, {"[]", ""},
-		{`["missing"]`, "unknown_skill"},
-		{`"pkg:probe"`, "invalid_selection"},
-		{`["pkg:probe",1]`, "invalid_selection"},
-		{`[`, "invalid_selection"},
-	} {
-		got := parseSkillReloadSelection(json.RawMessage(tc.raw), inventory)
-		if got.ErrorCode != tc.errCode {
-			t.Fatalf("raw=%q ErrorCode=%q, want %q (result %+v)", tc.raw, got.ErrorCode, tc.errCode, got)
-		}
-	}
-}
-
-// TestSkillReloadElicitation_Blocks covers the elicitation protocol: exactly
-// one <skill-reload-selection> block carrying a JSON object with reload_skills.
-// Only a valid block is removed from the handed-forward note; missing,
-// multiple, or malformed blocks authorize no body load and preserve the note.
-func TestSkillReloadElicitation_Blocks(t *testing.T) {
-	t.Parallel()
-	inventory := map[string]schema.SkillInventoryEntry{"pkg:probe": {}}
-	block := func(inner string) string {
-		return "<skill-reload-selection>" + inner + "</skill-reload-selection>"
-	}
-	for _, tc := range []struct {
-		name, text, note, state, errCode string
-		names                            []string
-	}{
-		{
-			name:  "single valid block removed from opaque free text",
-			text:  "keep the token OPAQUE-77\n\n" + block(`{"reload_skills":["pkg:probe","pkg:probe"]}`) + "\n",
-			note:  "keep the token OPAQUE-77",
-			state: "valid", names: []string{"pkg:probe"},
-		},
-		{
-			name:  "no block leaves note untouched",
-			text:  "just a note with no selection",
-			note:  "just a note with no selection",
-			state: "absent",
-		},
-		{
-			name:    "multiple blocks authorize nothing and preserve the note",
-			text:    block(`{"reload_skills":["pkg:probe"]}`) + "\n" + block(`{"reload_skills":[]}`),
-			note:    block(`{"reload_skills":["pkg:probe"]}`) + "\n" + block(`{"reload_skills":[]}`),
-			state:   "invalid",
-			errCode: "invalid_selection",
-		},
-		{
-			name:    "malformed JSON preserves the note",
-			text:    "note text\n" + block(`{"reload_skills":["pkg:probe"]`),
-			note:    "note text\n" + block(`{"reload_skills":["pkg:probe"]`),
-			state:   "invalid",
-			errCode: "invalid_selection",
-		},
-		{
-			name:    "unknown names preserve the valid note",
-			text:    "keep the token OPAQUE-77\n" + block(`{"reload_skills":["pkg:missing"]}`),
-			note:    "keep the token OPAQUE-77\n" + block(`{"reload_skills":["pkg:missing"]}`),
-			state:   "invalid",
-			errCode: "unknown_skill",
-		},
-		{
-			name:  "incidental skill mentions are not a selection",
-			text:  "remember to lean on pkg:probe and its reload_skills behavior later",
-			note:  "remember to lean on pkg:probe and its reload_skills behavior later",
-			state: "absent",
-		},
-		{
-			name:  "a lone closing tag is prose, not a block",
-			text:  "the marker </skill-reload-selection> closes the block",
-			note:  "the marker </skill-reload-selection> closes the block",
-			state: "absent",
-		},
-		{
-			name:    "an unterminated block is malformed",
-			text:    "note text\n<skill-reload-selection>" + `{"reload_skills":[]}`,
-			note:    "note text\n<skill-reload-selection>" + `{"reload_skills":[]}`,
-			state:   "invalid",
-			errCode: "invalid_selection",
-		},
-		{
-			name:  "null selection is absent but the well-formed block is removed",
-			text:  "keep the token OPAQUE-77\n" + block(`{"reload_skills":null}`),
-			note:  "keep the token OPAQUE-77",
-			state: "absent",
-		},
-		{
-			// A block that carries no reload_skills field at all is malformed,
-			// not an explicit no-selection: only a block WITH the field may be
-			// consumed, so the note survives verbatim for the operator to see.
-			name:    "a block without the reload_skills field is malformed and preserves the note",
-			text:    "keep the token OPAQUE-77\n" + block(`{}`),
-			note:    "keep the token OPAQUE-77\n" + block(`{}`),
-			state:   "invalid",
-			errCode: "invalid_selection",
-		},
-		{
-			name:  "selection-only explicit empty array reloads none",
-			text:  block(`{"reload_skills":[]}`),
-			note:  "",
-			state: "valid", names: []string{},
-		},
-		{
-			name:    "a non-array selection is invalid and preserves the note",
-			text:    "note text\n" + block(`{"reload_skills":"pkg:probe"}`),
-			note:    "note text\n" + block(`{"reload_skills":"pkg:probe"}`),
-			state:   "invalid",
-			errCode: "invalid_selection",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			note, sel := parseSkillReloadElicitation(tc.text, inventory)
-			if note != tc.note || sel.State != tc.state || !reflect.DeepEqual(sel.Names, tc.names) || sel.ErrorCode != tc.errCode {
-				t.Fatalf("text=%q\nnote=%q want %q\nselection=%+v want state=%q names=%v err=%q",
-					tc.text, note, tc.note, sel, tc.state, tc.names, tc.errCode)
-			}
-		})
-	}
-}
 
 func newReloadSelectionSession(t *testing.T) *Session {
 	t.Helper()
@@ -479,19 +330,6 @@ func TestSkillReloadSelection_NudgeListsLoadedSkills(t *testing.T) {
 	}
 	if strings.Contains(withoutTool, "reload_skills") || strings.Contains(withoutTool, "skill-reload-selection") {
 		t.Fatal("no-tool nudge must not request a structured selection the model cannot submit")
-	}
-}
-
-// TestSkillInventoryNamesOmitsDescriptions pins that the nudge's input carries
-// names only: the descriptions stay on the elicitation summaries.
-func TestSkillInventoryNamesOmitsDescriptions(t *testing.T) {
-	t.Parallel()
-	inventory := map[string]schema.SkillInventoryEntry{
-		"scope:probe": {Ordinary: &schema.OrdinarySkillActivation{Description: "opaque-probe-description"}},
-	}
-	names := skillInventoryNames(inventory)
-	if !slices.Equal(names, []string{"scope:probe"}) {
-		t.Fatalf("skillInventoryNames = %v, want [scope:probe]", names)
 	}
 }
 
