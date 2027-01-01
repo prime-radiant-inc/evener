@@ -409,6 +409,12 @@ func (s *Session) persistStartupHookContext() {
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
 	s.mu.Lock()
+	// A pending stop already pins the session. Keep its context available
+	// to drive a notification without consuming the stop for the user.
+	if s.sessionStartHookStop != "" {
+		s.mu.Unlock()
+		return
+	}
 	prefix := s.inbox.DaemonSteeringPrefix()
 	s.mu.Unlock()
 	for _, msg := range prefix {

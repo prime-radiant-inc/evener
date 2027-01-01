@@ -76,7 +76,9 @@ All fourteen fired events are tier `claude-compatible-subset`. Each difference b
   matches both `startup` and `resume` contributes once for each event: the
   first prompt after restore follows the saved startup context and then the
   new resume context. Without a successful write, the unrecorded reminders
-  stay queued for the running session's first turn.
+  stay queued for the running session's first turn. A pending `continue: false`
+  keeps the session resident and the reminders queued so a notification can
+  consume them without taking the stop reserved for the first user prompt.
 - **`SessionStart`'s `compact` matcher target has no production dispatch site.**
   `startup`, `resume`, and `clear` are dispatched; `compact` is recognized in
   the matcher vocabulary but nothing dispatches it, so a `compact`-matched
