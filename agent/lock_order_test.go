@@ -80,9 +80,9 @@ var lockOrderRules = []lockOrderRule{
 	// acceptDelegateDeliveryPlan checks turnInFlight; withEntryModel reads currentProfile.
 	{outer: "Session.delegateDeliveryMu", inner: "Session.mu"},
 	// Goal events pass through emitWithProvenance to onSessionEvent.
-	{outer: "Session.goalUpdateMu", inner: "jobManager.mu"},
-	// SetGoal writes under mu; emitCurrentGoalState reads activeCausalProvenance.
-	{outer: "Session.goalUpdateMu", inner: "Session.mu"},
+	{outer: "goalRuntime.mu", inner: "jobManager.mu"},
+	// SetGoal writes under mu; emitCurrentState reads activeCausalProvenance.
+	{outer: "goalRuntime.mu", inner: "Session.mu"},
 	// saveSessionMetaLocked calls metaWithNotes and extractOriginalPrompt.
 	{outer: "Session.metaSaveMu", inner: "Session.mu"},
 
@@ -523,7 +523,7 @@ func requireSessionLockNames(t *testing.T, s *Session) {
 		"Session.responseSideEffectsMu": &s.responseSideEffectsMu.Identity,
 		"Session.delegateDeliveryMu":    &s.delegateDeliveryMu.Identity,
 		"Session.metaSaveMu":            &s.metaSaveMu.Identity,
-		"Session.goalUpdateMu":          &s.goalUpdateMu.Identity,
+		"goalRuntime.mu":                s.goal.LockIdentity(),
 		"Session.notesUpdateMu":         &s.notesUpdateMu.Identity,
 		"Session.queueEventsMu":         &s.queueEventsMu.Identity,
 		"Session.queuePersistMu":        &s.queuePersistMu.Identity,
@@ -830,7 +830,7 @@ func observeNotesGoal(t *testing.T, rec *lockRecorder) {
 	if _, err := s.ProcessInput(t.Context(), "go", nil); err != nil {
 		t.Fatal(err)
 	}
-	rec.requireAcquired(t, "Session.notesUpdateMu", "Session.goalUpdateMu", "Session.metaSaveMu", "Session.mu")
+	rec.requireAcquired(t, "Session.notesUpdateMu", "goalRuntime.mu", "Session.metaSaveMu", "Session.mu")
 }
 
 func observeModelSwitch(t *testing.T, rec *lockRecorder) {

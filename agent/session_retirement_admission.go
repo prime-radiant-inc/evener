@@ -25,7 +25,7 @@ func (s *Session) beginNamingRetirementMutation() (func(), error) {
 func (s *Session) retirementInputBlockers() []RetirementBlocker {
 	var blockers []RetirementBlocker
 	s.mu.Lock()
-	if s.state == SessionProcessing || s.goalInTurn || !s.turnStartedAt.IsZero() {
+	if s.state == SessionProcessing || s.goal.InTurnLocked() || !s.turnStartedAt.IsZero() {
 		blockers = append(blockers, RetirementBlocker{Category: "turn", SessionID: s.id})
 	}
 	// Tools-only workers consume their own external startup state.

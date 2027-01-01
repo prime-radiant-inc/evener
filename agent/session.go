@@ -351,7 +351,7 @@ type Session struct {
 	//   responseSideEffectsMu > mu          (Close takes both)
 	//   delegateDeliveryMu > mu
 	//   metaSaveMu > mu                     (maybeAutoSave)
-	//   goalUpdateMu > mu, notesUpdateMu > mu (emit runs after mu is released)
+	//   goal.mu > mu, notesUpdateMu > mu (emit runs after mu is released)
 	// delegateDrain and childCommittedSendMu are leaves: nothing is taken
 	// under them.
 	//
@@ -367,8 +367,8 @@ type Session struct {
 	//   cfg knobs (ReasoningEffort, command timeouts, MaxToolRoundsPerInput),
 	//   cachedSystemPrompt, toolAdvert, the comm communicate-result,
 	//   inbox, activeProvenance,
-	//   loopDetectionCount, the task* reminder counters, depth, the goalInTurn
-	//   flag and kickFunc callback, the naming name-state, envTracker,
+	//   loopDetectionCount, the task* reminder counters, depth, the goal
+	//   runtime's in-turn/hold/handoff flags and kickFunc callback, the naming name-state, envTracker,
 	//   envContextState, currentRoundRecorder, salvagedTurnRound, and the worktree
 	//   occupancy fields (worktreeRestoreEnv, worktreeCurrentPath,
 	//   worktreeCurrentManaged, worktreeGitVersionOK, worktreeLiveWorkStub), and
@@ -405,10 +405,9 @@ type Session struct {
 	// in the tree's shape (a delegate created) whose new revision has not
 	// reached the session's metadata yet — see noteJobTreeShapeChange.
 	jobTreeShapeUnsaved atomic.Bool
-	// goalUpdateMu serializes each goal-store mutation with the GOAL_UPDATED event
-	// that announces it. It is always acquired before mu; emit runs after mu is
-	// released, so observers see mutation order without event emission under mu.
-	goalUpdateMu locktrace.Mutex
+	// goal owns the goal store, serialization mutex (goal.mu > mu and jm.mu),
+	// in-turn/hold flags, continuation identity, and drain-local handoff state.
+	goal goal.Runtime
 	// notesUpdateMu serializes each shared-notes mutation through emission
 	// so concurrent saves publish in store order. The writer releases mu
 	// before emit, which reads session provenance and takes jobManager.mu
@@ -1134,10 +1133,6 @@ type Session struct {
 	taskStore     *task.TaskStore
 	taskStoreOnce sync.Once
 
-	// goal store (lazy-init)
-	goalStore     *goal.Store
-	goalStoreOnce sync.Once
-
 	// sandboxHostFacts memoizes the host-capability probe that backs re-resolving a
 	// resumed delegate's sandbox policy. RealProber.Probe forks ~3 subprocesses
 	// (bwrap userns probe, bwrap --help, uname -r); a jobs listing / watch re-
@@ -1147,15 +1142,6 @@ type Session struct {
 	sandboxHostFactsOnce  sync.Once
 	sandboxHostFactsValue sandbox.HostFacts
 
-	// goalInTurn is true while ProcessInputKind is running an input through to
-	// completion. It is guarded by s.mu and exists to close the §7 idle-kick
-	// race: SetGoal/ClearGoal read it under s.mu to decide between kicking an
-	// idle session and deferring to the running drain-loop gate. ProcessInputKind
-	// sets it at entry and clears it as its last act before going idle, so
-	// "set goal + read flag" and "clear flag + go idle" are mutually exclusive.
-	// It also widens turnInFlightLocked to the whole input call, which is how
-	// SetModel decides a pick arrived mid-input and must queue for the boundary.
-	goalInTurn bool
 	// modelSelection owns the session's model-pick ordering, queued and
 	// validating choices, and acceptance. Guarded by s.mu.
 	modelSelection model.Selection
@@ -1168,32 +1154,11 @@ type Session struct {
 	// session running a model no event ever named. Lock order: acquired
 	// before s.mu, never the other way.
 	modelSwitchPublishMu locktrace.Mutex
-	// goalDependentsHeld records that the just-finished turn held its goal
-	// continuation because wake-pending dependents (running delegates or
-	// supervised background jobs) guarantee a future wake, so settleGoalOnIdle
-	// must not immediately re-kick the same goal past the same wait. Set by the
-	// goal gate or quiet-yield hold, consumed (read-and-cleared) by
-	// settleGoalOnIdle — which recomputes the predicate so a stale hold whose
-	// dependents already drained still kicks — and cleared once a real
-	// subsequent turn is admitted or by SetGoal/ClearGoal. Guarded by s.mu.
-	goalDependentsHeld bool
-	// goalParkedOnDependents records that settleGoalOnIdle left the active goal
-	// parked waiting on wake-pending dependents. Unlike goalDependentsHeld, it
-	// survives redundant no-op notification wakes that admit no turn and clears
-	// once a real turn is admitted, dependents drain at settle, or SetGoal /
-	// ClearGoal runs. goalHoldEpoch orders its sync into jobManager outside s.mu.
-	// Guarded by s.mu.
-	goalParkedOnDependents bool
-	goalHoldEpoch          uint64
-	// contGoalIdentity, contLoopBefore/Tracked, and contStoodDown carry
-	// per-continuation turn state from admission to armGoalContinuation.
-	// goalHandoff carries the drain-local stop-versus-cut decision to the next
-	// admission attempt (see session_goal.go). Guarded by s.mu.
-	contGoalIdentity goal.Identity
-	goalHandoff      goal.Handoff
-	contLoopBefore   int
-	contLoopTracked  bool
-	contStoodDown    bool
+	// contLoopBefore/Tracked and contStoodDown carry per-continuation turn
+	// signals from admission to armGoalContinuation. Guarded by s.mu.
+	contLoopBefore  int
+	contLoopTracked bool
+	contStoodDown   bool
 	// kickFunc, when set via SetKickFunc, lets an idle SetGoal start the goal
 	// loop immediately by feeding the first continuation prompt back into the
 	// serve loop's input channel. It is a callback because the agent module must
@@ -1323,7 +1288,7 @@ func (s *Session) nameLocks() {
 	s.responseSideEffectsMu.Name("Session.responseSideEffectsMu", s.lockTracer)
 	s.delegateDeliveryMu.Name("Session.delegateDeliveryMu", s.lockTracer)
 	s.metaSaveMu.Name("Session.metaSaveMu", s.lockTracer)
-	s.goalUpdateMu.Name("Session.goalUpdateMu", s.lockTracer)
+	s.goal.NameLock("goalRuntime.mu", s.lockTracer)
 	s.notesUpdateMu.Name("Session.notesUpdateMu", s.lockTracer)
 	s.queueEventsMu.Name("Session.queueEventsMu", s.lockTracer)
 	s.queuePersistMu.Name("Session.queuePersistMu", s.lockTracer)
@@ -1967,7 +1932,7 @@ func (s *Session) SetReasoningEffort(effort string) error {
 // themselves; goalInTurn widens it to the whole input call, including pre-turn
 // work and the gaps between a call's drained turns. Callers hold s.mu.
 func (s *Session) turnInFlightLocked() bool {
-	return s.state == SessionProcessing || s.goalInTurn
+	return s.state == SessionProcessing || s.goal.InTurnLocked()
 }
 
 // SetVisionModel changes the vision side-channel routing for future image
