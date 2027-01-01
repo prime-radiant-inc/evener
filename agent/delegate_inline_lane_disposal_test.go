@@ -26,7 +26,7 @@ func TestInlineDelegate_StopRemovesTheWorktreeLaneAfterTheCallerIsCancelled(t *t
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	stopOut, err := r.s.codeAgents.Stop(cancelled, spawned.ID)
+	stopOut, err := r.s.codeMode.AgentHost().Stop(cancelled, spawned.ID)
 	if err != nil {
 		t.Fatalf("stop worktree child: %v", err)
 	}
@@ -52,7 +52,7 @@ func TestInlineDelegate_TeardownCellRemovesWorktreeLanesAfterTheCallerIsCancelle
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	r.s.codeAgents.TeardownCell(cancelled, cellID)
+	r.s.codeMode.AgentHost().TeardownCell(cancelled, cellID)
 	for _, lanePath := range lanes {
 		if worktree.CheckoutPresent(lanePath) {
 			t.Fatalf("lane %s was kept after the caller was cancelled; its disposal ran on the caller's context instead of the cleanup budget", lanePath)
@@ -70,7 +70,7 @@ func TestInlineDelegate_StopKeepsTheWorktreeLaneWhenTheCleanupBudgetRunsOut(t *t
 	// plenty of time.
 	shortenCloseCascadeBudget(t, 0)
 
-	stopOut, err := r.s.codeAgents.Stop(context.Background(), spawned.ID)
+	stopOut, err := r.s.codeMode.AgentHost().Stop(context.Background(), spawned.ID)
 	if err != nil {
 		t.Fatalf("stop worktree child: %v", err)
 	}
@@ -99,7 +99,7 @@ func TestInlineDelegate_TeardownCellKeepsWorktreeLanesWhenTheCleanupBudgetRunsOu
 	// has plenty of time.
 	shortenCloseCascadeBudget(t, 0)
 
-	r.s.codeAgents.TeardownCell(context.Background(), cellID)
+	r.s.codeMode.AgentHost().TeardownCell(context.Background(), cellID)
 	for _, lanePath := range lanes {
 		if !worktree.CheckoutPresent(lanePath) {
 			t.Fatalf("lane %s was removed with no cleanup budget left; its disposal ran on the teardown's own deadline instead of the cleanup budget", lanePath)
@@ -138,7 +138,7 @@ func newInlineWorktreeRepo(t *testing.T, adapter *inlineBlockingAdapter) *wtRepo
 // once the child is running.
 func spawnWorktreeChild(t *testing.T, r *wtRepo, outerCallID, cellID string, started <-chan struct{}) codemode.BridgeAgentSpawnResult {
 	t.Helper()
-	spawned, err := r.s.codeAgents.Spawn(context.Background(), context.Background(), outerCallID, cellID, codemode.BridgeAgentRunRequest{
+	spawned, err := r.s.codeMode.AgentHost().Spawn(context.Background(), context.Background(), outerCallID, cellID, codemode.BridgeAgentRunRequest{
 		Prompt:    "worktree child",
 		Isolation: "worktree",
 	})

@@ -412,7 +412,7 @@ func TestToolMode_CodeModeOnlyEnforcesDirectDispatchAllowsGoalAndImageAndSuppres
 	} else if toolNameSetFromDefinitions(lateReq.Tools)["mcp_late__ping"] {
 		t.Fatal("code_mode_only must not expose late MCP tool directly on req.Tools")
 	}
-	if _, ok := sess.buildCodeCatalog().Resolve("mcp_late__ping"); !ok {
+	if _, ok := sess.codeMode.BuildCatalog().Resolve("mcp_late__ping"); !ok {
 		t.Fatal("late MCP tool missing from buildCodeCatalog in code_mode_only")
 	}
 
@@ -576,11 +576,11 @@ func TestCompactionAndRestore_RecoversWorkspaceGenIDFromRawTranscript(t *testing
 			ToolCall: &llm.ToolCallData{ID: "call-g1", Name: "run_code", Type: "function", Arguments: json.RawMessage(`{"code":"x=1"}`)},
 		}},
 	})
-	blobHash, _, err := sess.codeWorkspaceStore().PutBlobStream(bytes.NewReader([]byte("persisted-blob-g1")), codemode.MaxBlobBytes)
+	blobHash, _, err := sess.codeMode.WorkspaceStore().PutBlobStream(bytes.NewReader([]byte("persisted-blob-g1")), codemode.MaxBlobBytes)
 	if err != nil {
 		t.Fatalf("PutBlobStream: %v", err)
 	}
-	g1, err := sess.codeWorkspaceStore().StageGeneration([]byte(`{"x":1}`), []string{blobHash})
+	g1, err := sess.codeMode.WorkspaceStore().StageGeneration([]byte(`{"x":1}`), []string{blobHash})
 	if err != nil {
 		t.Fatalf("StageGeneration g1: %v", err)
 	}
@@ -647,7 +647,7 @@ func TestCompactionAndRestore_RecoversWorkspaceGenIDFromRawTranscript(t *testing
 
 	// Simulate an uncommitted staged generation g2 + an interrupted tool call with a synthetic repair turn,
 	// AND delete head.json to simulate a crash before head promotion (retained-unsynced crash).
-	g2, err := sess.codeWorkspaceStore().StageGeneration([]byte(`{"x":999}`), nil)
+	g2, err := sess.codeMode.WorkspaceStore().StageGeneration([]byte(`{"x":999}`), nil)
 	if err != nil {
 		t.Fatalf("StageGeneration g2: %v", err)
 	}
@@ -682,14 +682,14 @@ func TestCompactionAndRestore_RecoversWorkspaceGenIDFromRawTranscript(t *testing
 	}
 	defer restored.Close()
 
-	gotGen, gotSnap, err := restored.codeWorkspaceStore().LoadHead()
+	gotGen, gotSnap, err := restored.codeMode.WorkspaceStore().LoadHead()
 	if err != nil {
 		t.Fatalf("restored LoadHead: %v", err)
 	}
 	if gotGen != g1 || string(gotSnap) != `{"x":1}` {
 		t.Fatalf("restored workspace head = (%q, %q), want (%q, {\"x\":1})", gotGen, gotSnap, g1)
 	}
-	gotBlob, err := restored.codeWorkspaceStore().ReadBlob(blobHash)
+	gotBlob, err := restored.codeMode.WorkspaceStore().ReadBlob(blobHash)
 	if err != nil || string(gotBlob) != "persisted-blob-g1" {
 		t.Fatalf("restored blob = (%q, %v), want persisted-blob-g1", gotBlob, err)
 	}

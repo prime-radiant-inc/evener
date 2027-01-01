@@ -484,11 +484,9 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		clientMutations:     clientMutations,
 		artifactStore:       store,
 		ownsArtifactStore:   ownsArtifactStore,
-		codeWorkerPool:      workerPool,
-		ownsCodeWorkerPool:  ownsCodeWorkerPool,
 		subscriberCountFn:   cfg.spawn.subscriberCount,
 	}
-	s.codeAgents = newSessionCodeAgentHost(s)
+	s.codeMode = newCodeModeRuntime(s, workerPool, ownsCodeWorkerPool)
 	if probedHostFacts != nil {
 		s.seedSandboxHostFacts(*probedHostFacts)
 	}

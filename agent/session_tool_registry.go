@@ -504,7 +504,7 @@ func registerCoreTools(reg *tool.Registry, s *Session) error {
 	if err := deps.register(reg, doctortool.Tool(s.stateDir, transcripttool.MaxChars)); err != nil {
 		return err
 	}
-	if err := registerCodeModeTools(reg, s); err != nil {
+	if err := s.codeMode.RegisterTools(reg); err != nil {
 		return err
 	}
 	if s.cfg.ToolsOnly {

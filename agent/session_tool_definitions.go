@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/model/vision"
 	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -514,7 +515,7 @@ func (s *Session) composeToolAdvertisementLocked() ([]llm.ToolDefinition, map[st
 		case "memory_read":
 			td = tool.MemoryDefinition(s.sessionReadFileDefinition(), "memory_read")
 		case "run_code":
-			td = defRunCodeForMode(s.isCodeModeOnlySurfaceLocked())
+			td = codemode.DefRunCodeForMode(s.isCodeModeOnlySurfaceLocked())
 		}
 		if s.hub.Enabled() && (td.Name == "job_list" || td.Name == "job_status") {
 			if mapped, ok := nameMap[td.Name]; ok {
@@ -590,7 +591,7 @@ func (s *Session) composeToolAdvertisementLocked() ([]llm.ToolDefinition, map[st
 // supplying the session's own facts to the rule. Caller holds s.mu or runs at
 // single-threaded init.
 func (s *Session) partitionsMCPIntoRunCodeForDefs(defs []llm.ToolDefinition, nameMap map[string]string) bool {
-	return toolcatalog.PartitionsMCPIntoRunCode(defs, nameMap, s.canRunCode(), s.effectiveToolMode(), s.mcpTools)
+	return toolcatalog.PartitionsMCPIntoRunCode(defs, nameMap, s.codeMode.CanRunCode(), s.effectiveToolMode(), s.mcpTools)
 }
 
 func (s *Session) hasGoalConfigured() bool {

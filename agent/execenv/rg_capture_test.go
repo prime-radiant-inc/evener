@@ -59,9 +59,7 @@ func TestGrepRgCaptureBoundsASingleFileSearchAndKeepsTheTail(t *testing.T) {
 	stubGrepRetainedBytes(t, 512)
 	root := t.TempDir()
 	file := filepath.Join(root, "big.txt")
-	if err := os.WriteFile(file, []byte("n\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeTestFile(t, file, "n\n")
 	// A single named file's content records carry no path from ripgrep.
 	var stream bytes.Buffer
 	const records = 400
@@ -102,9 +100,7 @@ func TestGrepRgCaptureBoundsASingleFileSearchAndKeepsTheTail(t *testing.T) {
 		stubGrepRetainedBytes(t, len("1:x\n"))
 		root := t.TempDir()
 		file := filepath.Join(root, "big.txt")
-		if err := os.WriteFile(file, []byte("x\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		writeTestFile(t, file, "x\n")
 		stream := "1:x\n1:" + strings.Repeat("n", 2*rgTailWindowBytes) + "\n"
 		env := rgFakeRgEnv(t, root, rgStreamFixture(t, t.TempDir(), "rg", []byte(stream)))
 
@@ -490,9 +486,7 @@ func TestGrepRgDisclosesWhenTheTailRecordIsCapped(t *testing.T) {
 	// Not parallel: shrinks the package-wide byte budget.
 	root := t.TempDir()
 	file := filepath.Join(root, "big.txt")
-	if err := os.WriteFile(file, []byte("x\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeTestFile(t, file, "x\n")
 	// A single named file's records carry no path, so a record can be tiny. The
 	// cap holds two bytes of the first record; after resync the tail window holds
 	// a short record followed by five capped records, so keeping the last five
@@ -548,9 +542,7 @@ func TestGrepRgShowsTheRecordAfterACaptureEndingOnABoundary(t *testing.T) {
 	stubGrepRetainedBytes(t, len("1:a\n"))
 	root := t.TempDir()
 	file := filepath.Join(root, "big.txt")
-	if err := os.WriteFile(file, []byte("a\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeTestFile(t, file, "a\n")
 	env := rgFakeRgEnv(t, root, rgStreamFixture(t, t.TempDir(), "rg", []byte("1:a\n2:b\n")))
 
 	res, err := env.GrepStructured(context.Background(), "a", file, "", false, 100, "content")
@@ -580,9 +572,7 @@ func TestGrepRgDisclosesACutSlotWhenNothingWasOmitted(t *testing.T) {
 	// Not parallel: shrinks the package-wide byte budget.
 	root := t.TempDir()
 	file := filepath.Join(root, "big.txt")
-	if err := os.WriteFile(file, []byte("n\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeTestFile(t, file, "n\n")
 	short := "1:n\n"
 	huge := "1:" + strings.Repeat("n", rgTailSlotBytes) + "\n"
 	stubGrepRetainedBytes(t, len(short))

@@ -710,7 +710,7 @@ func (s *Session) beginClosing(forceTerminal, markClosed bool) (turns int, emitE
 		s.endTurnLocked() // dying turn's work counts and it ends now
 	}
 	s.closing = true
-	s.outerToolResultHistory.Clear()
+	s.codeMode.ClearResultHistory()
 	s.hub.CancelAllWatchesLocked()
 	if markClosed {
 		s.state = SessionClosed
@@ -865,14 +865,7 @@ func (s *Session) closeOwnedArtifactStore() error {
 // descendant shutdown, or closes only this child session's warm worker in the
 // shared root pool.
 func (s *Session) closeCodeWorkerPool() {
-	if s.codeWorkerPool == nil {
-		return
-	}
-	if s.ownsCodeWorkerPool {
-		s.codeWorkerPool.Close()
-		return
-	}
-	s.codeWorkerPool.CloseSessionWorker(s.id)
+	s.codeMode.Close()
 }
 
 // cleanupEnvironmentAtClose kills any remaining child processes (SIGTERM → wait
