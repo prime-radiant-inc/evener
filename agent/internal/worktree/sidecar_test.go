@@ -10,9 +10,15 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/rendezvous"
 )
 
 func testSidecar() Sidecar {
@@ -851,4 +857,194 @@ func TestSidecarAgeUsesFileMtime(t *testing.T) {
 			}
 		})
 	}
+}
+
+func nestedLaneOwner(t *testing.T) (OwnerProbe, Marker, string) {
+	t.Helper()
+	probe := OwnerProbe{StateDir: t.TempDir(), RendezvousDir: t.TempDir(), SessionID: identifier.MustNewSessionID()}
+	root, parent := identifier.MustNewSessionID(), identifier.MustNewSessionID()
+	for _, meta := range []schema.SessionMeta{
+		{ID: root},
+		{ID: parent, IsSubagent: true, ParentSessionID: root},
+	} {
+		if err := schema.SaveSessionMeta(probe.StateDir, meta); err != nil {
+			t.Fatal(err)
+		}
+	}
+	marker, ok := ParseMarker(FormatDelegateMarker(identifier.MustNewDelegateID(), parent))
+	if !ok {
+		t.Fatal("cannot parse delegate marker")
+	}
+	return probe, marker, root
+}
+
+func holdOwnerLock(t *testing.T, dir, id string) func() {
+	t.Helper()
+	release, applied, err := schema.AcquireSessionLivelock(dir, id)
+	if err != nil || !applied {
+		t.Fatalf("acquire livelock: applied=%v err=%v", applied, err)
+	}
+	return release
+}
+
+func checkOwner(t *testing.T, probe OwnerProbe, marker Marker, want OwnerLiveness, withhold bool) {
+	t.Helper()
+	if got := probe.Liveness(marker); got != want {
+		t.Errorf("reported liveness = %v, want %v", got, want)
+	}
+	if got := probe.ParentMayBeLive(marker); got != withhold {
+		t.Errorf("withhold release = %v, want %v", got, withhold)
+	}
+}
+
+func TestOwnerProbeLivelock(t *testing.T) {
+	t.Parallel()
+	probe, marker, root := nestedLaneOwner(t)
+	checkOwner(t, probe, marker, ownerUnknown, false)
+	own := probe
+	own.SessionID = root
+	checkOwner(t, own, marker, ownerLive, true)
+
+	release := holdOwnerLock(t, probe.StateDir, root)
+	checkOwner(t, probe, marker, ownerLive, true)
+	release()
+	checkOwner(t, probe, marker, ownerDeadLooking, false)
+
+	path := schema.SessionLivelockPath(probe.StateDir, root)
+	if err := os.Rename(path, path+".target"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path+".target", path); err != nil {
+		t.Fatal(err)
+	}
+	checkOwner(t, probe, marker, ownerUnknown, true)
+
+	// Missing metadata prevents attribution, but the immediate parent's
+	// own lock still protects a live owner from orphan release.
+	marker.SessionID = identifier.MustNewSessionID()
+	release = holdOwnerLock(t, probe.StateDir, marker.SessionID)
+	checkOwner(t, probe, marker, ownerUnknown, true)
+	release()
+	checkOwner(t, probe, marker, ownerUnknown, false)
+}
+
+func TestOwnerProbeResumedCoordinator(t *testing.T) {
+	t.Parallel()
+	probe, marker, root := nestedLaneOwner(t)
+	holdOwnerLock(t, probe.StateDir, root)()
+	resumed := identifier.MustNewSessionID()
+	for _, meta := range []schema.SessionMeta{
+		{ID: resumed, IsSubagent: true, ParentSessionID: root},
+		{ID: probe.SessionID},
+	} {
+		if err := schema.SaveSessionMeta(probe.StateDir, meta); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entry := rendezvous.Entry{PID: os.Getpid(), StartedAt: time.Now().UTC(), SessionID: probe.SessionID, ThreadID: resumed, InstanceID: resumed}
+	register := func() {
+		t.Helper()
+		if _, err := rendezvous.Write(probe.RendezvousDir, entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	register()
+	checkOwner(t, probe, marker, ownerDeadLooking, false)
+	entry.SessionID = ""
+	register()
+	checkOwner(t, probe, marker, ownerLive, true)
+	entry.ThreadID = ""
+	register()
+	checkOwner(t, probe, marker, ownerLive, true)
+	entry.StartedAt = time.Unix(1, 0)
+	register()
+	checkOwner(t, probe, marker, ownerDeadLooking, false)
+	entry.StartedAt = time.Time{}
+	register()
+	checkOwner(t, probe, marker, ownerUnknown, true)
+	t.Cleanup(holdOwnerLock(t, probe.StateDir, root))
+	checkOwner(t, probe, marker, ownerLive, true)
+}
+
+func lockedRegistryEntry(t *testing.T, contents string) *registryEntry {
+	t.Helper()
+	registry := identifier.ResolveClean(t.TempDir())
+	dir := filepath.Join(registry, "lane")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "locked"), []byte(contents), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	entry, err := openRegistryEntry(registry, "lane")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(entry.Close)
+	return entry
+}
+
+// A lock file is one short line. Anything else under its name is refused, not
+// read as a shorter or an empty reason.
+func TestRegistryEntryReadsOnlyASmallRegularFile(t *testing.T) {
+	t.Parallel()
+	entry := lockedRegistryEntry(t, "reason\n")
+	dir := entry.path
+	if err := os.WriteFile(filepath.Join(dir, "large"), []byte(strings.Repeat("x", 1<<20)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mkfifo(filepath.Join(dir, "fifo"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "directory"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("locked", filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := entry.read("locked"); err != nil || string(got) != "reason\n" {
+		t.Errorf("a lock file read as %q, %v", got, err)
+	}
+	for _, name := range []string{"large", "fifo", "directory", "link"} {
+		if got, err := entry.read(name); err == nil {
+			t.Errorf("%s was read, as %d bytes", name, len(got))
+		}
+	}
+}
+
+// A lock marker is replaced as a whole: what the rename puts into place is on
+// the disk before it, and a disk that refuses leaves the old marker.
+func TestRegistryEntryReplacementOutlivesAPowerCut(t *testing.T) {
+	t.Parallel()
+	entry := lockedRegistryEntry(t, "old\n")
+	dir := entry.path
+	locked := filepath.Join(dir, "locked")
+	requireContents := func(path, want string) {
+		t.Helper()
+		if got, err := os.ReadFile(path); err != nil || string(got) != want {
+			t.Errorf("%s holds %q, %v; want %q", filepath.Base(path), got, err, want)
+		}
+	}
+
+	refused := errors.New("disk refuses the sync")
+	entry.sync = func(*os.File) error { return refused }
+	if err := entry.replace("locked", []byte("new\n")); !errors.Is(err, refused) {
+		t.Errorf("replace = %v, want the disk's error", err)
+	}
+	requireContents(locked, "old\n")
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 1 {
+		t.Errorf("the refused replacement left %v, %v", left, err)
+	}
+
+	syncs := 0
+	entry.sync = func(f *os.File) error {
+		syncs++
+		requireContents(f.Name(), "new\n")
+		requireContents(locked, "old\n")
+		return f.Sync()
+	}
+	if err := entry.replace("locked", []byte("new\n")); err != nil || syncs != 1 {
+		t.Errorf("replace = %v after %d syncs, want one", err, syncs)
+	}
+	requireContents(locked, "new\n")
 }
