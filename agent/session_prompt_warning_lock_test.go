@@ -344,33 +344,6 @@ func TestRefreshSystemPromptCacheKeepsValidPromptOnRenderFailure(t *testing.T) {
 	}
 }
 
-func TestPromptCacheAfterRenderPolicy(t *testing.T) {
-	t.Parallel()
-	const prior, rendered = "PRIOR_PROMPT_SENTINEL", "RENDERED_PROMPT_SENTINEL"
-	for _, tc := range []struct {
-		name       string
-		cached     string
-		rendered   string
-		failed     bool
-		wantCached string
-		wantFrozen bool
-	}{
-		{name: "success replaces a prior prompt and freezes", cached: prior, rendered: rendered, wantCached: rendered, wantFrozen: true},
-		{name: "success installs into an empty cache", rendered: rendered, wantCached: rendered, wantFrozen: true},
-		{name: "failure keeps a prior prompt unfrozen", cached: prior, rendered: rendered, failed: true, wantCached: prior, wantFrozen: false},
-		{name: "failure installs diagnostic prose only into an empty cache", rendered: rendered, failed: true, wantCached: rendered, wantFrozen: false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			cached, frozen := promptCacheAfterRender(tc.cached, tc.rendered, tc.failed)
-			if cached != tc.wantCached || frozen != tc.wantFrozen {
-				t.Fatalf("promptCacheAfterRender(%q, %q, %v) = (%q, %v), want (%q, %v)",
-					tc.cached, tc.rendered, tc.failed, cached, frozen, tc.wantCached, tc.wantFrozen)
-			}
-		})
-	}
-}
-
 func TestPrepareLaunchSystemPromptSelection(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

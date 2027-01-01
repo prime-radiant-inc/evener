@@ -111,18 +111,6 @@ func (s *Session) installLaunchSystemPrompt(env execenv.ExecutionEnvironment, re
 	return warning, renderFailed
 }
 
-// promptCacheAfterRender applies the failed-render cache policy: a failed
-// render returns diagnostic prose, not a prompt, so the last prompt that
-// rendered stays cached when one exists. Only a session with no earlier prompt
-// installs that text, so the model is still told why it has none; nothing
-// freezes unless the render succeeded.
-func promptCacheAfterRender(cached, rendered string, failed bool) (string, bool) {
-	if !failed || cached == "" {
-		return rendered, !failed
-	}
-	return cached, false
-}
-
 // rebuildPromptCache caches system prompt components that don't change between
 // renders. env is the execution environment to render against: callers that
 // already hold s.mu (e.g. SetModel) must pass s.env directly; callers that
@@ -157,7 +145,14 @@ func (s *Session) refreshSystemPromptCache(env execenv.ExecutionEnvironment) (wa
 		return "", false
 	}
 	prompt, warning, failed := s.renderSystemPrompt(env)
-	s.cachedSystemPrompt, s.systemPromptFrozen = promptCacheAfterRender(s.cachedSystemPrompt, prompt, failed)
+	// A failed render returns diagnostic prose, not a prompt. Keep the last
+	// prompt that rendered so dependent work does not run on "Template rendering
+	// failed: ..." text; only a session with no earlier prompt installs that
+	// text, so the model is still told why it has none.
+	if !failed || s.cachedSystemPrompt == "" {
+		s.cachedSystemPrompt = prompt
+	}
+	s.systemPromptFrozen = !failed
 	return warning, failed
 }
 

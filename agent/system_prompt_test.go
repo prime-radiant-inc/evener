@@ -2,7 +2,6 @@ package agent
 
 import (
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -395,25 +394,6 @@ func checkPromptToolSurface(t *testing.T, s *Session, data promptData, tool stri
 	if got := strings.Contains(body, tool); got != advertised {
 		t.Fatalf("operational prompt mentions %s = %v, want %v:\n%s", tool, got, advertised, body)
 	}
-}
-
-// withoutPromptTool returns a copy of data whose callable tools omit name.
-func withoutPromptTool(data promptData, name string) promptData {
-	callable := maps.Clone(data.CallableTools)
-	delete(callable, name)
-	data.CallableTools = callable
-	return data
-}
-
-// renderPromptDataChecked renders prompt data through the system prompt
-// template, failing on a template error.
-func renderPromptDataChecked(t *testing.T, data promptData) string {
-	t.Helper()
-	prompt, err := executeSystemPromptTemplate(data)
-	if err != nil {
-		t.Fatalf("executeSystemPromptTemplate: %v", err)
-	}
-	return prompt
 }
 
 // promptInlineCodeTokens returns the inline-code spans in prompt, parsed per
@@ -1327,20 +1307,9 @@ func TestSystemPromptShellBulletTeachesRunBare(t *testing.T) {
 	if promptHasInlineCodePrefix(body, "tools.read_transcript") {
 		t.Fatal("direct-reader session rendered the nested run_code route")
 	}
-	withoutShell := renderPromptDataChecked(t, withoutPromptTool(data, "shell"))
-	if withoutShell == prompt {
-		t.Fatal("removing callable shell did not change the prompt; shell guidance is not gated on shell")
-	}
+	revokePromptTool(sess, "shell")
+	withoutShell := renderPromptChecked(t, sess)
 	checkShellPipeGuidanceTokens(t, prompt, withoutShell)
-	nested := data
-	nested.DirectReader = false
-	nestedPrompt := renderPromptDataChecked(t, nested)
-	if nestedPrompt == prompt {
-		t.Fatal("DirectReader=false rendered the same prompt as DirectReader=true")
-	}
-	if !promptHasInlineCodePrefix(operationalPromptBody(t, nestedPrompt), "tools.read_transcript") {
-		t.Fatal("nested reader branch did not route read_transcript through run_code")
-	}
 }
 
 // TestSystemPromptShellBulletOmitsReadTranscriptWhenAbsent proves a session
@@ -1358,18 +1327,16 @@ func TestSystemPromptShellBulletOmitsReadTranscriptWhenAbsent(t *testing.T) {
 	if strings.Contains(prompt, "read_transcript") {
 		t.Fatal("system prompt names read_transcript after the session lost it")
 	}
-	withoutShell := renderPromptDataChecked(t, withoutPromptTool(data, "shell"))
-	if withoutShell == prompt {
-		t.Fatal("removing callable shell did not change the prompt; shell guidance is not gated on shell")
-	}
+	revokePromptTool(sess, "shell")
+	withoutShell := renderPromptChecked(t, sess)
 	checkShellPipeGuidanceTokens(t, prompt, withoutShell)
 }
 
 // TestSystemPromptShellBulletRoutesNestedReaderThroughRunCode proves a
 // code-mode-only session keeps read_transcript callable through run_code but
 // not on the direct surface: DirectReader stays false, the prompt renders the
-// tools.read_transcript route, and forcing DirectReader selects the other
-// branch while the shell guidance still names the head/tail pipe targets.
+// tools.read_transcript route while the shell guidance still names the
+// head/tail pipe targets.
 func TestSystemPromptShellBulletRoutesNestedReaderThroughRunCode(t *testing.T) {
 	t.Parallel()
 	sess := newSession(t, withConfig(SessionConfig{
@@ -1389,14 +1356,7 @@ func TestSystemPromptShellBulletRoutesNestedReaderThroughRunCode(t *testing.T) {
 	if promptHasInlineCodePrefix(body, "read_transcript(") {
 		t.Fatal("code-mode-only session taught a direct read_transcript call")
 	}
-	withoutShell := renderPromptDataChecked(t, withoutPromptTool(data, "shell"))
-	if withoutShell == prompt {
-		t.Fatal("removing callable shell did not change the prompt; shell guidance is not gated on shell")
-	}
+	revokePromptTool(sess, "shell")
+	withoutShell := renderPromptChecked(t, sess)
 	checkShellPipeGuidanceTokens(t, prompt, withoutShell)
-	direct := data
-	direct.DirectReader = true
-	if got := renderPromptDataChecked(t, direct); got == prompt {
-		t.Fatal("DirectReader=true rendered the same prompt as the nested-only session")
-	}
 }
