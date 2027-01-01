@@ -6,7 +6,6 @@ package agent
 
 import (
 	"context"
-	"strings"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/memoryview"
@@ -33,23 +32,6 @@ func (jm *jobManager) recordWatchSendPending(state jobstore.WatchSendState, d wa
 	record := jm.planWatchSendPending(state, d)
 	jm.commitWatchSendPendingRecord(record, d.allowAfterTerminalExpiry)
 	return record
-}
-
-func (jm *jobManager) noteJobActivity(jobID, phase string) {
-	if jm == nil || strings.TrimSpace(jobID) == "" {
-		return
-	}
-	now := jm.now()
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	run := jm.runs.Get(jobID)
-	if run == nil || run.Rec == nil || run.Rec.Status.IsTerminal() {
-		return
-	}
-	run.Rec.LastActivity = &now
-	if phase != "" {
-		run.Rec.Phase = phase
-	}
 }
 
 // LiveWatchesForDescendant returns the live watch rows visible to the descendant

@@ -26,3 +26,28 @@ func TestClassifyStopOutcomeReportsAJobsOwnEndAsCompletedDuringStop(t *testing.T
 		})
 	}
 }
+
+// TestClassifyStopOutcome covers all branches of classifyStopOutcome.
+func TestClassifyStopOutcome(t *testing.T) {
+	t.Parallel()
+	// Previous terminal.
+	if got := classifyStopOutcome(jobstore.StatusCompleted, &jobstore.JobRecord{Status: jobstore.StatusCompleted}); got != "already_terminal" {
+		t.Fatalf("already terminal: %q", got)
+	}
+	// Nil record.
+	if got := classifyStopOutcome(jobstore.StatusRunning, nil); got != "stop_requested" {
+		t.Fatalf("nil rec: %q", got)
+	}
+	// Non-terminal record.
+	if got := classifyStopOutcome(jobstore.StatusRunning, &jobstore.JobRecord{Status: jobstore.StatusRunning}); got != "stop_requested" {
+		t.Fatalf("non-terminal: %q", got)
+	}
+	// Cancelled by request.
+	if got := classifyStopOutcome(jobstore.StatusRunning, &jobstore.JobRecord{Status: jobstore.StatusCancelled}); got != "cancelled_by_request" {
+		t.Fatalf("cancelled: %q", got)
+	}
+	// Completed during stop.
+	if got := classifyStopOutcome(jobstore.StatusRunning, &jobstore.JobRecord{Status: jobstore.StatusCompleted}); got != "completed_during_stop" {
+		t.Fatalf("completed: %q", got)
+	}
+}

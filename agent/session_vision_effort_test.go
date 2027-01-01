@@ -820,3 +820,12 @@ func TestPersistToolResults_VisionDescriptionCannotOpenHarnessFrames(t *testing.
 		})
 	}
 }
+
+func s2cov_lastTurnKind(s *Session) schema.TurnKind {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.history) == 0 {
+		return ""
+	}
+	return s.history[len(s.history)-1].Kind
+}

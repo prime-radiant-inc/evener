@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -134,5 +135,107 @@ func TestReadOutputRefusesAClosedFileThatGrewPastItsRecord(t *testing.T) {
 	}
 	if content, _, _, err := jm.readOutputFromHead(jobID, 1024); err == nil {
 		t.Fatalf("readOutputFromHead of a grown closed file = %q, nil; want an error", content)
+	}
+}
+
+// TestReadOutputFromHeadLiveAndStorePaths covers readOutputFromHead
+// for both the live-running path and the store-only fallback path.
+func TestReadOutputFromHeadLiveAndStorePaths(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	rec, _ := jm.createShell(createShellOpts{Command: "x"})
+	if _, err := jm.appendJobOutput(rec.JobID, runningJobByID(t, jm, rec.JobID).Output, []byte("hello world\nsecond line\n")); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	// Live running path.
+	content, total, truncated, err := jm.readOutputFromHead(rec.JobID, 5)
+	if err != nil {
+		t.Fatalf("readOutputFromHead live: %v", err)
+	}
+	if content != "hello" {
+		t.Fatalf("content = %q, want 'hello'", content)
+	}
+	if total != int64(len("hello world\nsecond line\n")) {
+		t.Fatalf("total = %d, want %d", total, len("hello world\nsecond line\n"))
+	}
+	if !truncated {
+		t.Fatal("should be truncated")
+	}
+
+	// Store-only path after finalize.
+	code := 0
+	if err := jm.finalize(rec.JobID, jobstore.StatusCompleted, "exit_zero", &code); err != nil {
+		t.Fatalf("finalize: %v", err)
+	}
+	content, total, truncated, err = jm.readOutputFromHead(rec.JobID, 100)
+	if err != nil {
+		t.Fatalf("readOutputFromHead store: %v", err)
+	}
+	if content != "hello world\nsecond line\n" {
+		t.Fatalf("content = %q", content)
+	}
+	if truncated {
+		t.Fatal("should not be truncated when reading full content")
+	}
+	if total != int64(len("hello world\nsecond line\n")) {
+		t.Fatalf("total = %d, want %d", total, len("hello world\nsecond line\n"))
+	}
+
+	// Not found.
+	_, _, _, err = jm.readOutputFromHead("job_missing", 100)
+	if err == nil {
+		t.Fatal("missing job should error")
+	}
+}
+
+// TestReadOutputHeadTailReportsBytesDroppedByTheRetentionCap covers the dropped
+// byte count the terminal excerpt reports: the same pruned count reads back from
+// the live store and from the closed file, and an unpruned job reports none.
+func TestReadOutputHeadTailReportsBytesDroppedByTheRetentionCap(t *testing.T) {
+	t.Parallel()
+	const retentionCap = 64
+	jm := newTestJM(t)
+	jm.createOutput = func(path string, _ int64) (*jobstore.OutputStore, error) {
+		return jobstore.CreateOutputNoSync(path, retentionCap)
+	}
+	pruned, err := jm.createShell(createShellOpts{Command: "pruned"})
+	if err != nil {
+		t.Fatalf("create pruned job: %v", err)
+	}
+	unpruned, err := jm.createShell(createShellOpts{Command: "unpruned"})
+	if err != nil {
+		t.Fatalf("create unpruned job: %v", err)
+	}
+	payload := strings.Repeat("discard-", 24) + "retained\n"
+	if _, err := jm.appendJobOutput(pruned.JobID, runningJobByID(t, jm, pruned.JobID).Output, []byte(payload)); err != nil {
+		t.Fatalf("append pruned payload: %v", err)
+	}
+	if _, err := jm.appendJobOutput(unpruned.JobID, runningJobByID(t, jm, unpruned.JobID).Output, []byte("short\n")); err != nil {
+		t.Fatalf("append unpruned payload: %v", err)
+	}
+	read := func(jobID string) jobview.OutputExcerpt {
+		t.Helper()
+		parts, err := jm.readOutputHeadTail(jobID, retentionCap, retentionCap, retentionCap)
+		if err != nil {
+			t.Fatalf("readOutputHeadTail(%s): %v", jobID, err)
+		}
+		return parts
+	}
+
+	live := read(pruned.JobID)
+	if live.RetainedStart <= 0 || live.RetainedStart >= int64(len(payload)) || live.TotalBytes != int64(len(payload)) {
+		t.Fatalf("live parts = %+v, want a positive dropped count inside %d total bytes", live, len(payload))
+	}
+	code := 0
+	for _, id := range []string{pruned.JobID, unpruned.JobID} {
+		if err := jm.finalize(id, jobstore.StatusCompleted, "exit_zero", &code); err != nil {
+			t.Fatalf("finalize %s: %v", id, err)
+		}
+	}
+	if closed := read(pruned.JobID); closed.RetainedStart != live.RetainedStart || closed.TotalBytes != live.TotalBytes {
+		t.Fatalf("closed parts = %+v, want the live retainedStart %d and total %d", closed, live.RetainedStart, live.TotalBytes)
+	}
+	if closed := read(unpruned.JobID); closed.RetainedStart != 0 {
+		t.Fatalf("unpruned closed parts = %+v, want no dropped bytes", closed)
 	}
 }

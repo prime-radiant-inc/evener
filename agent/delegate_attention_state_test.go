@@ -291,3 +291,33 @@ func TestReconcileEvidenceDecodesAnUnchangedChildTranscriptOnce(t *testing.T) {
 		t.Errorf("attention evidence after an append = %v", got)
 	}
 }
+
+// TestCovArmDelegateAttention_NilSession covers armDelegateAttention nil guard.
+func TestCovArmDelegateAttention_NilSession(t *testing.T) {
+	t.Parallel()
+	var s *Session
+	err := s.armDelegateAttention("")
+	if err == nil || err.Error() != "delegate attention wake identity is incomplete" {
+		t.Fatalf("nil session empty id: %v", err)
+	}
+}
+
+// TestCovArmDelegateAttention_EmptyID covers armDelegateAttention empty ID.
+func TestCovArmDelegateAttention_EmptyID(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	err := s.armDelegateAttention("")
+	if err == nil || err.Error() != "delegate attention wake identity is incomplete" {
+		t.Fatalf("empty id: %v", err)
+	}
+}
+
+// TestCovIsRootDelegateAttentionReceiver_RootRuntime covers the root path.
+func TestCovIsRootDelegateAttentionReceiver_RootRuntime(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	s.delegateController = &delegateTreeController{rootRuntime: s}
+	if !s.isRootDelegateAttentionReceiver() {
+		t.Fatal("root runtime should return true")
+	}
+}

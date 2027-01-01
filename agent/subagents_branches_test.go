@@ -1,15 +1,22 @@
 package agent
 
 import (
+	"context"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provenance"
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/llm"
 )
 
 // Launch: tool policy, ceilings and configuration.
@@ -786,5 +793,181 @@ func TestSubagentTimeFields(t *testing.T) {
 	}
 	if !sub.createdAt.Equal(now) || !sub.startedAt.Equal(now) {
 		t.Fatalf("time fields wrong: %+v", sub)
+	}
+}
+
+func TestS5Cov_LocalEnvPolicyName(t *testing.T) {
+	t.Parallel()
+	cases := map[execenv.EnvVarPolicy]string{
+		execenv.EnvPolicyAll:      "all",
+		execenv.EnvPolicyNone:     "none",
+		execenv.EnvPolicyCoreOnly: "core_only",
+		execenv.EnvPolicyDefault:  "default",
+	}
+	for policy, want := range cases {
+		env := execenv.NewLocalExecutionEnvironment(t.TempDir())
+		env.EnvPolicy = policy
+		if got := localEnvPolicyName(env); got != want {
+			t.Errorf("localEnvPolicyName(%v) = %q, want %q", policy, got, want)
+		}
+	}
+	// A non-local environment has no policy label.
+	if got := localEnvPolicyName(nil); got != "" {
+		t.Errorf("nil env policy name = %q, want empty", got)
+	}
+}
+
+// uncomparableEnv is an execution environment Go cannot compare with `==`: a
+// struct VALUE carrying a map. Nothing calls its methods; the embedded
+// interface is there to satisfy the type.
+type uncomparableEnv struct {
+	execenv.ExecutionEnvironment
+	roots map[string]string
+}
+
+// Environment ownership is decided by identity — a child settles the
+// environment it holds unless that is the very object its live parent works in
+// — so the comparison has to answer for any environment a session can run on,
+// including a double whose dynamic type `==` refuses to compare.
+func TestS5Cov_SameEnvironment(t *testing.T) {
+	t.Parallel()
+	first := execenv.NewLocalExecutionEnvironment(t.TempDir())
+	second := execenv.NewLocalExecutionEnvironment(t.TempDir())
+	if !sameEnvironment(first, first) {
+		t.Error("an environment is not the same as itself")
+	}
+	if sameEnvironment(first, second) {
+		t.Error("two distinct environments compared equal")
+	}
+	if sameEnvironment(first, first.WithWorkingDirectory(t.TempDir())) {
+		t.Error("a clone compared equal to the environment it was built from")
+	}
+	if !sameEnvironment(nil, nil) {
+		t.Error("two absent environments are not the same")
+	}
+	if sameEnvironment(first, nil) || sameEnvironment(nil, first) {
+		t.Error("an environment compared equal to none at all")
+	}
+	// `==` would panic on this pair rather than answer.
+	one := uncomparableEnv{roots: map[string]string{"a": "b"}}
+	if sameEnvironment(one, one) {
+		t.Error("an environment nothing can alias compared equal")
+	}
+	if sameEnvironment(first, one) {
+		t.Error("environments of different types compared equal")
+	}
+}
+
+// w3init_stopHookSession builds a subagent whose session carries a SubagentStop
+// command hook emitting the given JSON, so runSubagentStopHook can be exercised.
+func w3init_stopHookSession(t *testing.T, hookJSON string) (*subagent, *fakeAdapter) {
+	t.Helper()
+	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response { return agenttest.FinalResponse("continued") })
+	subSess := newSession(t, withAdapter(adapter))
+	runner := hooks.NewRunner(nil, "")
+	runner.Add(plugin.HookSubagentStop, plugin.RegisteredHook{
+		Matcher: "*",
+		Type:    "command",
+		Command: "printf '%s' '" + hookJSON + "'",
+		Timeout: 5,
+	})
+	subSess.hookRunner = runner
+	return &subagent{id: subSess.id, sess: subSess, status: SubagentRunning}, adapter
+}
+
+// A block starts one follow-up turn whose input is the hook's reason, or a
+// default when it gave none, with the hook's model context beside it. The run's
+// result is that turn's reply.
+func TestW3Init_RunSubagentStopHook_BlockedContinues(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, hookJSON string
+		wantInput      []string
+	}{
+		{
+			name:      "reason and context",
+			hookJSON:  `{"decision":"block","reason":"address the feedback","hookSpecificOutput":{"additionalContext":"model context note"},"systemMessage":"user visible note"}`,
+			wantInput: []string{"address the feedback", "model context note"},
+		},
+		{name: "no reason", hookJSON: `{"decision":"block"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sub, adapter := w3init_stopHookSession(t, tc.hookJSON)
+			out, err := sub.runSubagentStopHook(context.Background(), "done", nil, nil)
+			if err != nil || out != "continued" {
+				t.Fatalf("runSubagentStopHook = (%q, %v), want the follow-up turn's reply", out, err)
+			}
+			requests := adapter.Requests()
+			if len(requests) != 1 {
+				t.Fatalf("follow-up requests = %d, want 1", len(requests))
+			}
+			var input strings.Builder
+			for _, msg := range requests[0].Messages {
+				if msg.Role == llm.RoleUser {
+					input.WriteString(msg.Text())
+				}
+			}
+			for _, want := range tc.wantInput {
+				if !strings.Contains(input.String(), want) {
+					t.Errorf("follow-up input %q lacks %q", input.String(), want)
+				}
+			}
+			sub.sess.mu.Lock()
+			turns := slices.Clone(sub.sess.history)
+			sub.sess.mu.Unlock()
+			i := slices.IndexFunc(turns, func(turn schema.Turn) bool { return turn.Kind == schema.TurnUserInput })
+			if i < 0 || strings.TrimSpace(turns[i].Message.Text()) == "" {
+				t.Error("follow-up turn has no input")
+			}
+		})
+	}
+}
+
+// TestCovFatalRunGatedSnapshot covers fatalRunGatedSnapshot.
+func TestCovFatalRunGatedSnapshot(t *testing.T) {
+	t.Parallel()
+	// Nil subagent.
+	var a *subagent
+	if a.fatalRunGatedSnapshot() {
+		t.Fatal("nil subagent should return false")
+	}
+
+	// Non-nil with flag false.
+	a = &subagent{}
+	if a.fatalRunGatedSnapshot() {
+		t.Fatal("false flag should return false")
+	}
+
+	// Non-nil with flag true.
+	a = &subagent{fatalRunGated: true}
+	if !a.fatalRunGatedSnapshot() {
+		t.Fatal("true flag should return true")
+	}
+}
+
+// TestCovChildFatalRunGated covers childFatalRunGated.
+func TestCovChildFatalRunGated(t *testing.T) {
+	t.Parallel()
+	// Nil session.
+	var s *Session
+	if s.childFatalRunGated("child1") {
+		t.Fatal("nil session should return false")
+	}
+
+	// Empty child session ID.
+	s = &Session{}
+	if s.childFatalRunGated("") {
+		t.Fatal("empty child should return false")
+	}
+
+	s.subagents = newSubagentManager(nil)
+	child := &subagent{id: "child1", fatalRunGated: true}
+	s.subagents.track(child)
+	if !s.childFatalRunGated("child1") {
+		t.Fatal("tracked fatal-gated child should return true")
+	}
+	if s.childFatalRunGated("other") {
+		t.Fatal("unknown child should return false")
 	}
 }
