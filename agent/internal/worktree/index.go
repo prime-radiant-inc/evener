@@ -17,7 +17,8 @@ type Index struct {
 	RecordsDir string // <state dir>/worktrees/<project id>, with its links resolved
 	MetaDir    string
 	CreateDir  string
-	InCheckout bool // CreateDir is inside the main checkout, where sandboxed commands write
+	configured bool // worktree_dir was set explicitly
+	inCheckout bool // CreateDir is inside the main checkout, where sandboxed commands write
 	byName     map[string]Sidecar
 	byPath     map[string]Sidecar // keyed by recordedPath
 }
@@ -56,10 +57,18 @@ func CreationDir(recordsRoot string, project identifier.Project, setting string)
 	return filepath.Join(project.CanonicalPath, setting), nil
 }
 
-// RequireCreateDirInReach refuses to create the creation directory anew while a
+// CreationPath is the path git will receive for a new lane, before resolving links.
+func (m Index) CreationPath(name string) string {
+	return filepath.Join(m.CreateDir, filepath.FromSlash(name))
+}
+
+// RequireCreateDirInReach refuses to recreate a configured external directory while a
 // record names a worktree in it: on a disk that is not mounted, the new directory
 // would make that worktree look deleted.
 func (m Index) RequireCreateDirInReach() error {
+	if !m.configured || m.inCheckout {
+		return nil
+	}
 	if dir, err := os.Stat(m.CreateDir); err == nil && dir.IsDir() {
 		return nil
 	}
@@ -71,9 +80,9 @@ func (m Index) RequireCreateDirInReach() error {
 	return nil
 }
 
-// HoldsOnlyWorktrees reports whether everything in dir is a recorded worktree,
+// holdsOnlyWorktrees reports whether everything in dir is a recorded worktree,
 // or a directory on the way to one.
-func (m Index) HoldsOnlyWorktrees(dir string) (bool, error) {
+func (m Index) holdsOnlyWorktrees(dir string) (bool, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return false, err
@@ -86,7 +95,7 @@ func (m Index) HoldsOnlyWorktrees(dir string) (bool, error) {
 		if !e.IsDir() {
 			return false, nil
 		}
-		if only, err := m.HoldsOnlyWorktrees(path); err != nil || !only {
+		if only, err := m.holdsOnlyWorktrees(path); err != nil || !only {
 			return false, err
 		}
 	}
@@ -103,7 +112,8 @@ func ReadIndex(run GitRunner, recordsRoot string, project identifier.Project, se
 		RecordsDir: recordsDir,
 		MetaDir:    MetaDir(recordsDir),
 		CreateDir:  createDir,
-		InCheckout: identifier.PathUnder(createDir, project.CanonicalPath),
+		configured: setting != "",
+		inCheckout: identifier.PathUnder(createDir, project.CanonicalPath),
 		byName:     make(map[string]Sidecar),
 		byPath:     make(map[string]Sidecar),
 	}
@@ -114,7 +124,7 @@ func ReadIndex(run GitRunner, recordsRoot string, project identifier.Project, se
 		// neither the name nor the path.
 		if !sc.WorktreeRemoved {
 			others := worktreesIfLaneMissing(run, sc.LanePath(recordsDir))
-			if moved, ok := EntryAt(others, filepath.Join(createDir, filepath.FromSlash(sc.Name))); ok {
+			if moved, ok := EntryAt(others, m.CreationPath(sc.Name)); ok {
 				sc.Path = moved.Path
 			}
 			m.byName[sc.Name] = sc
@@ -185,7 +195,7 @@ func (m Index) ByName(name string) (string, *Sidecar) {
 	if sc, ok := m.byName[name]; ok {
 		return sc.LanePath(m.RecordsDir), &sc
 	}
-	return filepath.Join(m.CreateDir, filepath.FromSlash(name)), nil
+	return m.CreationPath(name), nil
 }
 
 // Lookup identifies the git-registered worktree at path. record is nil for a
