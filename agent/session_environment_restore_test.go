@@ -317,7 +317,8 @@ func TestColdRestoreReusesSavedSystemPromptVerbatim(t *testing.T) {
 }
 
 func TestLaunchRenderFailureRecordsNoPromptHeader(t *testing.T) {
-	t.Parallel()
+	// Not parallel: forceSystemPromptRenderFailure swaps the package-global
+	// template renderer.
 	stateDir, promptPath := t.TempDir(), filepath.Join(t.TempDir(), "launch-prompt.md")
 	writeTestFile(t, promptPath, "OVERRIDE_AFTER_FAILURE_SENTINEL_2d64")
 	tpl := executeSystemPromptTemplate
