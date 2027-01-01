@@ -156,7 +156,7 @@ func TestSubagentStop_ContinueFalseEndsTheRunWithNoContinuation(t *testing.T) {
 	subSess.comm.phase = commBoundarySettled
 	subSess.comm.reply = "the earlier report"
 	subSess.mu.Unlock()
-	finish := sub.buildDelegateFinish(got, nil)
+	finish := sub.buildDelegateFinish(got, nil, nil)
 	if finish.packet == nil {
 		t.Fatal("the hook-stopped run built no terminal packet")
 	}
