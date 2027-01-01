@@ -12,7 +12,6 @@ import (
 
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
@@ -97,14 +96,15 @@ func TestModelFallbackWarning_AnthropicEndToEnd(t *testing.T) {
 				Transport: registry.Transport{BaseURL: srv.URL},
 			}}, []string{"anthropic-fb"})
 			profile := resolveClientProfile(t, client, "anthropic-fb/"+tc.requestedModel)
-			sess, err := NewSession(client, withTestSessionNamer(client, profile), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-				StateDir: dir,
-				testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(sess.Close)
+			sess := newSession(t,
+				withClient(client),
+				withProfile(withTestSessionNamer(client, profile)),
+				withDir(dir),
+				withConfig(SessionConfig{
+					StateDir: dir,
+					testOnly: testConfig{minimalSystemPrompt: true, noSyncJobStore: true},
+				}),
+			)
 
 			collect := drainEvents(sess)
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
