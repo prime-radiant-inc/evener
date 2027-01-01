@@ -308,3 +308,131 @@ func TestScanWorkspace_CMakeDetection(t *testing.T) {
 		t.Errorf("build info should mention CMake: %s", ws.BuildInfo)
 	}
 }
+
+func TestParseMakefileTargets(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	touchFile(t, filepath.Join(dir, "Makefile"), strings.Join([]string{
+		"# note: a comment",
+		"VAR = value",
+		"build: deps",
+		"\tcurl http://example.invalid",
+		"test lint: build",
+		"%.o: %.c",
+		".PHONY: build",
+		"",
+	}, "\n"))
+	got := makefileTargetsAt(t, filepath.Join(dir, "Makefile"))
+	want := map[string]bool{"build": true, "test": true, "lint": true}
+	if len(got) != len(want) {
+		t.Fatalf("targets = %v, want keys %v", got, want)
+	}
+	for _, g := range got {
+		if !want[g] {
+			t.Fatalf("unexpected target %q in %v", g, got)
+		}
+	}
+	if makefileTargetsAt(t, filepath.Join(dir, "nope")) != nil {
+		t.Fatal("expected nil for missing file")
+	}
+}
+
+// TestParseMakefileTargets_ScanError verifies that a line exceeding
+// bufio.Scanner's 64KB token limit returns nil rather than partial targets.
+func TestParseMakefileTargets_ScanError(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	touchFile(t, filepath.Join(dir, "Makefile"), strings.Join([]string{
+		"build: deps",
+		strings.Repeat("x", 70000),
+		"test: build",
+		"",
+	}, "\n"))
+	if got := makefileTargetsAt(t, filepath.Join(dir, "Makefile")); got != nil {
+		t.Fatalf("expected nil targets on scan error, got %v", got)
+	}
+}
+
+func TestParsePackageJsonScripts(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	touchFile(t, filepath.Join(dir, "package.json"), `{"scripts":{"test":"jest","build":"tsc"}}`)
+	got := packageJSONScriptsAt(t, filepath.Join(dir, "package.json"))
+	if len(got) != 2 || got[0] != "build" || got[1] != "test" {
+		t.Fatalf("scripts = %v, want sorted [build test]", got)
+	}
+	if packageJSONScriptsAt(t, filepath.Join(dir, "nope")) != nil {
+		t.Fatal("expected nil for missing file")
+	}
+	touchFile(t, filepath.Join(dir, "bad.json"), "{not json")
+	if packageJSONScriptsAt(t, filepath.Join(dir, "bad.json")) != nil {
+		t.Fatal("expected nil for invalid JSON")
+	}
+	touchFile(t, filepath.Join(dir, "empty.json"), `{"scripts":{}}`)
+	if got := packageJSONScriptsAt(t, filepath.Join(dir, "empty.json")); got != nil {
+		t.Fatalf("no scripts = %v, want nil", got)
+	}
+}
+
+func TestDetectBuildSystem(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		files map[string]string
+		wants []string
+	}{
+		{
+			name: "primary markers",
+			files: map[string]string{
+				"Makefile":           "build:\n\techo hi\n",
+				"package.json":       `{"scripts":{"start":"node ."}}`,
+				"go.mod":             "module example.com/foo\n\ngo 1.25\n",
+				"CMakeLists.txt":     "",
+				"Cargo.toml":         "",
+				"pyproject.toml":     "",
+				"pytest.ini":         "",
+				"Dockerfile":         "",
+				"docker-compose.yml": "",
+			},
+			wants: []string{
+				"Makefile targets: build",
+				"package.json scripts: start",
+				"Go module (go.mod): example.com/foo",
+				"CMake project",
+				"Rust project",
+				"Python project (pyproject.toml)",
+				"pytest configured",
+				"Dockerfile present",
+				"docker-compose.yml present",
+			},
+		},
+		{
+			name: "alternate markers",
+			files: map[string]string{
+				"makefile":            "all:\n\techo hi\n",
+				"setup.py":            "",
+				"docker-compose.yaml": "",
+			},
+			wants: []string{
+				"Makefile targets: all",
+				"Python project (setup.py)",
+				"docker-compose.yaml present",
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			for name, content := range tc.files {
+				touchFile(t, filepath.Join(dir, name), content)
+			}
+			got := detectBuildSystem(dir)
+			for _, want := range tc.wants {
+				if !strings.Contains(got, want) {
+					t.Errorf("detectBuildSystem missing %q in:\n%s", want, got)
+				}
+			}
+		})
+	}
+}

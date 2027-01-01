@@ -201,6 +201,31 @@ func TestCachingWorktreeRunnerNilPassesThrough(t *testing.T) {
 	}
 }
 
+func TestIsWorktreeListPreserving(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"nil", nil, true},
+		{"empty", []string{}, true},
+		{"symbolic_ref_read", []string{"symbolic-ref", "--short", "HEAD"}, true},
+		{"symbolic_ref_write", []string{"symbolic-ref", "-q", "HEAD", "refs/heads/x"}, false},
+		{"worktree_remove", []string{"worktree", "remove", "lane"}, false},
+		{"worktree_bare", []string{"worktree"}, false},
+		{"read_only_cmd", []string{"status", "--porcelain"}, true},
+		{"mutating_cmd", []string{"checkout", "main"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := isWorktreeListPreserving(tc.args); got != tc.want {
+				t.Fatalf("isWorktreeListPreserving(%v) = %v, want %v", tc.args, got, tc.want)
+			}
+		})
+	}
+}
+
 func listCalls(calls []string) int {
 	n := 0
 	for _, c := range calls {
