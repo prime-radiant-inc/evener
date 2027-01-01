@@ -100,15 +100,6 @@ func writePluginMCPConfig(t *testing.T, dir string, servers map[string]any) {
 	}
 }
 
-func intg_hasToolDef(defs []llm.ToolDefinition, name string) bool {
-	for _, d := range defs {
-		if d.Name == name {
-			return true
-		}
-	}
-	return false
-}
-
 func intg_toolDefNames(defs []llm.ToolDefinition) []string {
 	names := make([]string, len(defs))
 	for i, d := range defs {
@@ -297,7 +288,7 @@ func TestIntg_InitMCP_InlineServer(t *testing.T) {
 	// The discovered tool must appear both in the MCP tool-definition list and
 	// the executable registry, namespaced by server name.
 	const want = "intgsvc__echo"
-	if !intg_hasToolDef(sess.mcpTools, want) {
+	if !hasToolDef(sess.mcpTools, want) {
 		t.Errorf("mcpTools missing %q; got %v", want, intg_toolDefNames(sess.mcpTools))
 	}
 	if sess.reg.Get(want) == nil {
@@ -825,7 +816,7 @@ func TestIntg_FailedFirstConnectRecoversWithinSession(t *testing.T) {
 	if _, statErr := os.Stat(marker); statErr != nil {
 		t.Fatalf("the fixture server's first start did not run: %v", statErr)
 	}
-	if intg_hasToolDef(sess.mcpTools, toolName) || sess.reg.Get(toolName) != nil {
+	if hasToolDef(sess.mcpTools, toolName) || sess.reg.Get(toolName) != nil {
 		t.Fatalf("server registered a tool although its first connect failed: mcpTools=%v", intg_toolDefNames(sess.mcpTools))
 	}
 
