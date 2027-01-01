@@ -598,9 +598,9 @@ func testClientMutationRequest(t *testing.T, method, id string, payload any) Req
 	return request
 }
 
-func newTestClientMutationStore(t *testing.T, faults Faults) *Store {
+func newTestClientMutationStore(t *testing.T, fs afero.Fs, faults Faults) *Store {
 	t.Helper()
-	store, err := New(afero.NewMemMapFs(), "/state", "session-1", faults)
+	store, err := New(fs, "/state", "session-1", faults)
 	if err != nil {
 		t.Fatalf("new mutation store: %v", err)
 	}

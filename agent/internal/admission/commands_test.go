@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/llm"
 )
 
 func TestReservedClientMutationTurns(t *testing.T) {
@@ -246,5 +247,110 @@ func TestReturnClaimedStartRestoresSlotWithoutReprojecting(t *testing.T) {
 	}
 	if snapshot.AcceptedTurns != 1 || snapshot.BudgetReservations[id] != (mutationstore.BudgetReservation{TurnID: pending.TurnID, Slots: 1}) || snapshot.QueueRevision != 9 || snapshot.ActiveTurnID != pending.TurnID {
 		t.Fatalf("returned snapshot: %+v", snapshot)
+	}
+}
+
+func TestAppendSelectedCommands(t *testing.T) {
+	t.Parallel()
+	const (
+		firstBody  = "BODY_FIRST"
+		secondBody = "BODY_SECOND"
+	)
+	for _, tc := range []struct {
+		name    string
+		message llm.Message
+		input   *schema.CommandInputRecord
+		bodies  []string
+		want    []llm.ContentPart
+	}{
+		{
+			name: "nil input leaves message and flags unchanged",
+			message: llm.Message{
+				Role:       llm.RoleUser,
+				Name:       "sender",
+				ToolCallID: "call-7",
+				Content:    []llm.ContentPart{{Kind: llm.ContentText, Text: "original", Machinery: true, Phase: "commentary"}},
+			},
+			bodies: []string{firstBody},
+			want:   []llm.ContentPart{{Kind: llm.ContentText, Text: "original", Machinery: true, Phase: "commentary"}},
+		},
+		{
+			name: "bodies append in payload order after existing content",
+			message: llm.Message{
+				Role:       llm.RoleUser,
+				Name:       "sender",
+				ToolCallID: "call-7",
+				Content: []llm.ContentPart{
+					{Kind: llm.ContentImage, Image: &llm.ImageData{URL: "opaque-image", Detail: "low"}, Machinery: true},
+					{Kind: llm.ContentText, Text: "original", Machinery: true},
+				},
+			},
+			input:  &schema.CommandInputRecord{OriginalText: "original", Names: []string{"alpha", "beta"}},
+			bodies: []string{firstBody, "  " + secondBody + "  "},
+			want: []llm.ContentPart{
+				{Kind: llm.ContentImage, Image: &llm.ImageData{URL: "opaque-image", Detail: "low"}, Machinery: true},
+				{Kind: llm.ContentText, Text: "original", Machinery: true},
+				{Kind: llm.ContentText, Text: "\n\n" + firstBody},
+				{Kind: llm.ContentText, Text: "\n\n  " + secondBody + "  "},
+			},
+		},
+		{
+			name: "whitespace-only bodies fall back after existing content",
+			message: llm.Message{
+				Role: llm.RoleUser,
+				Content: []llm.ContentPart{
+					{Kind: llm.ContentImage, Image: &llm.ImageData{URL: "opaque-image"}},
+					{Kind: llm.ContentText, Text: " \t\n"},
+				},
+			},
+			input:  &schema.CommandInputRecord{OriginalText: " \t\n", Names: []string{"alpha", "beta"}},
+			bodies: []string{"", " \t\n"},
+			want: []llm.ContentPart{
+				{Kind: llm.ContentImage, Image: &llm.ImageData{URL: "opaque-image"}},
+				{Kind: llm.ContentText, Text: " \t\n"},
+				{Kind: llm.ContentText, Text: "[command selection: alpha, beta]"},
+			},
+		},
+		{
+			name:    "selection-only input with nil bodies gets fallback",
+			message: llm.Message{Role: llm.RoleUser},
+			input:   &schema.CommandInputRecord{Names: []string{"alpha", "alpha", "beta"}},
+			bodies:  nil,
+			want:    []llm.ContentPart{{Kind: llm.ContentText, Text: "[command selection: alpha, alpha, beta]"}},
+		},
+		{
+			name:    "non-whitespace body suppresses fallback for empty original text",
+			message: llm.Message{Role: llm.RoleUser},
+			input:   &schema.CommandInputRecord{Names: []string{"alpha", "beta"}},
+			bodies:  []string{firstBody},
+			want:    []llm.ContentPart{{Kind: llm.ContentText, Text: "\n\n" + firstBody}},
+		},
+		{
+			name:    "empty names record produces empty selection marker",
+			message: llm.Message{Role: llm.RoleUser},
+			input:   &schema.CommandInputRecord{},
+			bodies:  []string{" \t"},
+			want:    []llm.ContentPart{{Kind: llm.ContentText, Text: "[command selection: ]"}},
+		},
+		{
+			name: "non-whitespace original text without bodies keeps message",
+			message: llm.Message{
+				Role:    llm.RoleUser,
+				Content: []llm.ContentPart{{Kind: llm.ContentText, Text: "  original  "}},
+			},
+			input:  &schema.CommandInputRecord{OriginalText: "  original  ", Names: []string{"alpha"}},
+			bodies: nil,
+			want:   []llm.ContentPart{{Kind: llm.ContentText, Text: "  original  "}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := AppendSelectedCommands(tc.message, tc.input, tc.bodies)
+			want := tc.message
+			want.Content = tc.want
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("AppendSelectedCommands = %+v, want %+v", got, want)
+			}
+		})
 	}
 }

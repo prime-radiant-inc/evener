@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/attachments"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/codemode"
@@ -565,7 +566,7 @@ type Session struct {
 	// model request was prepared from. recordResponseUsage records the
 	// provider's input count against it, so a reply that settles after a rewrite
 	// cannot charge its count to history it never sent. Guarded by mu.
-	requestMeasurement requestMeasurement
+	requestMeasurement contextmgr.RequestMeasurement
 
 	// currentRoundRecorder is the in-flight round's salvage recorder: per retry
 	// group, every attempt's stats and the best partial that group streamed.
@@ -2405,7 +2406,7 @@ func (s *Session) extractOriginalPrompt() string {
 	// and is identified by its attachment names instead.
 	text := apptranscript.UserFacingTextForTurn(turn.Message, len(turn.Files) > 0)
 	if text == "" && len(turn.Files) > 0 {
-		return attachedFileSummary(turn.Files)
+		return attachments.AttachedFileSummary(turn.Files)
 	}
 	return text
 }

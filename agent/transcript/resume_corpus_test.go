@@ -395,7 +395,7 @@ func corpusEntryName(e Entry) string {
 //     from the whole file (agent/session_conversation_provenance.go,
 //     agent/session_restore.go);
 //   - SessionStartData.TranscriptEntries is the file's full entry count
-//     (agent/session_resume_turn_seed_test.go).
+//     (agent/session_recovery_test.go).
 //
 // Skipping that decode therefore changes resumed state; it is not a
 // pure-performance change. Issue #643's validated-offset sidecar is what

@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
 
@@ -18,14 +19,9 @@ import (
 // session closed before it persisted a cumulative total.
 func TestLoadHistoricalActivityBaseReadsUsage(t *testing.T) {
 	t.Parallel()
-	stateDir := t.TempDir()
 	sessionID := "histusagechild"
-	savePastActivityMeta(t, stateDir, sessionID, "Usage child")
-	writeOneHistoricalJob(t, stateDir, sessionID)
-
-	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{
-		ID: sessionID, Model: "gpt-5.2", CreatedAt: time.Unix(400, 0).UTC(),
-	}, transcriptTurnWithUsage(llm.Usage{InputTokens: 1200, OutputTokens: 300, TotalTokens: 1500}))
+	stateDir := seedHistoricalActivityUsage(t, sessionID, "Usage child", time.Unix(400, 0).UTC(), true,
+		llm.Usage{InputTokens: 1200, OutputTokens: 300, TotalTokens: 1500})
 
 	loaded, err := loadHistoricalActivityBase(stateDir, sessionID, true, newHistoricalActivityCache(context.Background(), ""))
 	if err != nil {
@@ -44,13 +40,9 @@ func TestLoadHistoricalActivityBaseReadsUsage(t *testing.T) {
 // session that never ran a job still spent tokens.
 func TestLoadHistoricalActivityBaseReadsUsageWithoutJobsFile(t *testing.T) {
 	t.Parallel()
-	stateDir := t.TempDir()
 	sessionID := "histusagenojobs"
-	savePastActivityMeta(t, stateDir, sessionID, "No jobs")
-
-	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{
-		ID: sessionID, Model: "gpt-5.2", CreatedAt: time.Unix(410, 0).UTC(),
-	}, transcriptTurnWithUsage(llm.Usage{InputTokens: 42, OutputTokens: 7, TotalTokens: 49}))
+	stateDir := seedHistoricalActivityUsage(t, sessionID, "No jobs", time.Unix(410, 0).UTC(), false,
+		llm.Usage{InputTokens: 42, OutputTokens: 7, TotalTokens: 49})
 
 	loaded, err := loadHistoricalActivityBase(stateDir, sessionID, false, newHistoricalActivityCache(context.Background(), ""))
 	if err != nil {
@@ -70,14 +62,8 @@ func TestLoadHistoricalActivityBaseReadsUsageWithoutJobsFile(t *testing.T) {
 // ↑0 ↓0.
 func TestLoadHistoricalActivityBaseUsageNilWithoutTokenData(t *testing.T) {
 	t.Parallel()
-	stateDir := t.TempDir()
 	sessionID := "histusagenone"
-	savePastActivityMeta(t, stateDir, sessionID, "No usage")
-	writeOneHistoricalJob(t, stateDir, sessionID)
-
-	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{
-		ID: sessionID, Model: "gpt-5.2", CreatedAt: time.Unix(420, 0).UTC(),
-	}, transcriptTurnWithUsage(llm.Usage{}))
+	stateDir := seedHistoricalActivityUsage(t, sessionID, "No usage", time.Unix(420, 0).UTC(), true, llm.Usage{})
 
 	loaded, err := loadHistoricalActivityBase(stateDir, sessionID, true, newHistoricalActivityCache(context.Background(), ""))
 	if err != nil {
@@ -102,6 +88,56 @@ func TestLoadHistoricalActivityBaseRejectsUnsafeSessionID(t *testing.T) {
 	if !errors.Is(err, schema.ErrInvalidSessionID) {
 		t.Fatalf("loadHistoricalActivityBase(%q) error = %v, want schema.ErrInvalidSessionID", "../escaped", err)
 	}
+}
+
+func TestActivityUsageFromCumulative(t *testing.T) {
+	t.Parallel()
+	if got := activityUsageFromCumulative(nil); got != nil {
+		t.Fatalf("nil usage = %+v, want nil", got)
+	}
+	zero := schema.CumulativeUsage{}
+	if got := activityUsageFromCumulative(&zero); got != nil {
+		t.Fatalf("zero usage = %+v, want nil", got)
+	}
+	usage := &schema.CumulativeUsage{InputTokens: 100, OutputTokens: 50, CacheReadTokens: 20, TotalTokens: 170}
+	got := activityUsageFromCumulative(usage)
+	if got == nil || got.InputTokens != 100 || got.OutputTokens != 50 || got.CacheReadTokens != 20 || got.TotalTokens != 170 {
+		t.Fatalf("usage = %+v, want %+v", got, usage)
+	}
+	if &got.InputTokens == &usage.InputTokens {
+		t.Fatal("returned pointer aliases input struct")
+	}
+}
+
+func TestProjectStableActivityDelegateCopiesChildUsage(t *testing.T) {
+	t.Parallel()
+	want := &appwire.EvenerUsage{InputTokens: 41200, OutputTokens: 6100}
+	child := &activitySessionSnapshot{SessionID: "child", Ref: "local:child", Usage: want}
+	snap := activitySessionSnapshot{
+		SessionID: "root", Ref: "local:root", RootID: "root",
+		Delegates: map[string]delegateSnapshot{"dlg_1": stableActivitySnapshot("dlg_1", "root", "child", "inspect")},
+		Children:  map[string]*activitySessionSnapshot{"child": child},
+	}
+	delegate := projectStableActivityDelegate(snap, snap.Delegates["dlg_1"], newActivityBudget(), 0, nil, 0)
+	if delegate.Usage == nil || *delegate.Usage != *want || delegate.Usage == want {
+		t.Fatalf("delegate usage=%+v want copy of %+v", delegate.Usage, want)
+	}
+}
+
+// seedHistoricalActivityUsage creates a retained session with its transcript
+// usage, optionally backed by a jobs journal so the loader takes its main
+// path rather than the no-jobs-file early return.
+func seedHistoricalActivityUsage(t *testing.T, sessionID, name string, createdAt time.Time, withJob bool, usage llm.Usage) string {
+	t.Helper()
+	stateDir := t.TempDir()
+	savePastActivityMeta(t, stateDir, sessionID, name)
+	if withJob {
+		writeOneHistoricalJob(t, stateDir, sessionID)
+	}
+	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{
+		ID: sessionID, Model: "gpt-5.2", CreatedAt: createdAt,
+	}, transcriptTurnWithUsage(usage))
+	return stateDir
 }
 
 // writeOneHistoricalJob persists one completed shell job so the loader takes

@@ -1,18 +1,293 @@
 package agent
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/bucketref"
-	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/shelltool"
+	"primeradiant.com/evener/agent/internal/supervision/job"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
+	"primeradiant.com/evener/agent/internal/transcripttool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/testwait"
+	"primeradiant.com/evener/llm"
 )
+
+func TestSessionActivityBackgroundEligibilityMatchesPagesAndCounts(t *testing.T) {
+	t.Parallel()
+	stateDir, id := t.TempDir(), "eligiblejobs"
+	savePastActivityMeta(t, stateDir, id, "Root")
+	if err := os.MkdirAll(jobsDir(stateDir, id), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := jobstore.Open(filepath.Join(jobsDir(stateDir, id), "jobs.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	for i, background := range []bool{true, false, true, false, true} {
+		raw := fmt.Sprintf(`{"kind":"job_started","job_id":"job_%d","type":"shell","owner_session_id":%q,"started_at":"2026-10-03T12:00:00Z","background":%t}`, i, id, background)
+		var event jobstore.Event
+		if err := json.Unmarshal([]byte(raw), &event); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Append(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", id), Limit: 2}
+	seen := make(map[string]bool)
+	complete := false
+	for attempt := range 20 {
+		page, err := LoadSessionActivityJobs(t.Context(), stateDir, id, params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if attempt == 0 && len(page.Jobs) != 2 {
+			t.Errorf("small first page capacity = %d, want two eligible rows", len(page.Jobs))
+		}
+		for _, row := range page.Jobs {
+			if !row.Background || seen[row.JobID] {
+				t.Errorf("unclassified or duplicate row: %+v", row)
+			}
+			seen[row.JobID] = true
+		}
+		if page.Page.Complete {
+			complete = true
+			break
+		}
+		if page.Page.NextCursor == "" || page.Page.NextCursor == params.Cursor {
+			t.Fatalf("incomplete page has no advancing continuation: %+v", page.Page)
+		}
+		params.Cursor = page.Page.NextCursor
+	}
+	if !complete || len(seen) != 3 || !seen["job_0"] || !seen["job_2"] || !seen["job_4"] || seen["job_1"] || seen["job_3"] {
+		t.Errorf("eligible membership = %v, complete = %v", seen, complete)
+	}
+	summary, err := LoadSessionActivitySummary(t.Context(), stateDir, id, appwire.SessionActivityReadParams{Ref: params.Ref})
+	if err != nil || !summary.Jobs.Known || summary.Jobs.Total != 3 || summary.Jobs.Active != 3 {
+		t.Errorf("counts disagree: %+v, error %v", summary.Jobs, err)
+	}
+}
+
+// TestSessionActivityJobsDescriptionSurvivesRefresh pins the sidebar's
+// reported description loss: the sidebar's merged snapshot replaces a row
+// wholesale when a refresh read returns it (sessionActivityStore mergeRows),
+// so a refresh read must carry the same launch description the initial read
+// carried. Both reads here run while the job is live, so both take the
+// running-record projection override the sidebar's refresh takes.
+func TestSessionActivityJobsDescriptionSurvivesRefresh(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, withDir(t.TempDir()), withConfig(SessionConfig{
+		StateDir: t.TempDir(), AgentsDocPath: filepath.Join(t.TempDir(), "no-AGENTS.md"),
+		testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+	}))
+	executor := newDelayedExitStreamingExecutor()
+	t.Cleanup(func() {
+		close(executor.release)
+		waitForAllJobsSettled(t, s.jobManager)
+	})
+	request := shelltool.Request{Command: "printf running", Description: "hold the door", Background: true}
+	result := runShell(t.Context(), s.jobManager, executor, request)
+	if result.JobID == "" || !result.RunningInBackground {
+		t.Fatalf("background start = %+v", result)
+	}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID())}
+	for read := 1; read <= 2; read++ {
+		page, err := s.ListActivityJobs(t.Context(), params)
+		if err != nil {
+			t.Fatalf("read %d: %v", read, err)
+		}
+		if len(page.Jobs) != 1 {
+			t.Fatalf("read %d: got %d jobs, want one", read, len(page.Jobs))
+		}
+		job := page.Jobs[0]
+		if job.JobID != result.JobID || job.OwnerSessionID != s.ID() || job.Command != request.Command || job.Description != request.Description {
+			t.Fatalf("read %d: launch facts changed: %+v", read, job)
+		}
+		if job.Status != string(jobstore.StatusRunning) || job.Terminal || !job.HasOutput || job.OutputBytes != int64(len("running")) {
+			t.Fatalf("read %d: missing live output: %+v", read, job)
+		}
+	}
+}
+
+func TestSessionActivityBackgroundExcludedGapHasBoundedContinuation(t *testing.T) {
+	t.Parallel()
+	stateDir, id := t.TempDir(), "excludedgap"
+	savePastActivityMeta(t, stateDir, id, "Root")
+	if err := os.MkdirAll(jobsDir(stateDir, id), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := jobstore.Open(filepath.Join(jobsDir(stateDir, id), "jobs.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	const count = activityMaxWorkUnits + 5
+	events := make([]jobstore.Event, count)
+	for i := range events {
+		at := time.Unix(int64(i+1), 0).UTC()
+		events[i] = jobstore.Event{Kind: jobstore.EventJobStarted, JobID: fmt.Sprintf("job_gap_%04d", i), Type: jobstore.JobShell,
+			OwnerSessionID: id, StartedAt: &at, Background: i == 0 || i == count-1}
+	}
+	if err := store.AppendBatch(events); err != nil {
+		t.Fatal(err)
+	}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", id), Limit: 2}
+	seen := make(map[string]bool)
+	complete, yielded := false, false
+	for range 20 {
+		page, err := LoadSessionActivityJobs(t.Context(), stateDir, id, params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range page.Jobs {
+			if !row.Background || seen[row.JobID] {
+				t.Fatalf("excluded or duplicate row: %+v", row)
+			}
+			seen[row.JobID] = true
+		}
+		if page.Page.Complete {
+			complete = true
+			break
+		}
+		yielded = yielded || len(page.Jobs) == 0
+		if page.Page.NextCursor == "" || page.Page.NextCursor == params.Cursor {
+			t.Fatalf("bounded gap did not advance: %+v", page.Page)
+		}
+		params.Cursor = page.Page.NextCursor
+	}
+	if !complete || !yielded || len(seen) != 2 || !seen["job_gap_0000"] || !seen[fmt.Sprintf("job_gap_%04d", count-1)] {
+		t.Fatalf("gap lost membership/progress: seen %v, complete %v, yielded %v", seen, complete, yielded)
+	}
+	summary, err := LoadSessionActivitySummary(t.Context(), stateDir, id, appwire.SessionActivityReadParams{Ref: params.Ref})
+	if err != nil || !summary.Jobs.Known || summary.Jobs.Total != 2 || summary.Jobs.Active != 2 {
+		t.Fatalf("gap counts disagree: %+v, error %v", summary.Jobs, err)
+	}
+}
+
+func TestSessionActivityLegacyForegroundDataRemainReadable(t *testing.T) {
+	t.Parallel()
+	stateDir, id := t.TempDir(), identifier.MustNewSessionID()
+	jobID := identifier.MustNewJobID(id)
+	savePastActivityMeta(t, stateDir, id, "Root")
+	outputPath := filepath.Join(jobsDir(stateDir, id), "jobs", jobID+".log")
+	const output = "retained foreground evidence\nline two\n"
+	jobtest.Seed(t, stateDir, id, jobID, outputPath, output, true)
+	journalPath := filepath.Join(jobsDir(stateDir, id), "jobs.jsonl")
+	before := make(map[string][]byte)
+	for _, path := range []string{journalPath, outputPath} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[path] = append([]byte(nil), data...)
+	}
+	page, err := LoadSessionActivityJobs(t.Context(), stateDir, id, appwire.SessionActivityListParams{Ref: bucketref.RefFor("", id)})
+	if err != nil || len(page.Jobs) != 0 || !page.Page.Complete {
+		t.Errorf("unmarked foreground leaked into activity: %+v, error %v", page, err)
+	}
+	summary, err := LoadSessionActivitySummary(t.Context(), stateDir, id, appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", id)})
+	if err != nil || !summary.Jobs.Known || summary.Jobs.Total != 0 {
+		t.Errorf("unmarked foreground leaked into counts: %+v, error %v", summary.Jobs, err)
+	}
+	tree, err := LoadSessionJobActivityTree(t.Context(), stateDir, id, appwire.JobsListParams{Ref: bucketref.RefFor("", id)})
+	if err != nil || len(tree.Root.Entries) != 1 || tree.Root.Entries[0].Job == nil || tree.Root.Entries[0].Job.JobID != jobID {
+		t.Fatalf("diagnostics lost foreground record: %+v, error %v", tree, err)
+	}
+	tail, found, err := LoadSessionJobOutputPage(stateDir, id, jobID, nil, 1024, nil)
+	if err != nil || !found || tail.Data != output {
+		t.Fatalf("direct output = %+v, found %v, error %v", tail, found, err)
+	}
+	var envelope transcriptview.MarkdownEnvelope
+	readBoundTranscript(t, &transcripttool.Sources{StateDir: stateDir, JobOutputBytes: job.MaxOutputRetentionBytes}, map[string]any{"transcript_ref": "job:" + jobID, "format": "markdown"}, &envelope)
+	if !strings.Contains(envelope.Content, "```text\n"+output+"```") {
+		t.Fatalf("transcript lost exact output bytes: %q", envelope.Content)
+	}
+	for path, original := range before {
+		current, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(current, original) {
+			t.Fatalf("read changed retained file %s: error %v", path, err)
+		}
+	}
+}
+
+func TestSessionActivityRealForegroundProducersStayDiagnosticOnly(t *testing.T) {
+	t.Parallel()
+	for _, runtimeLimit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("runtime_limit_%t", runtimeLimit), func(t *testing.T) {
+			t.Parallel()
+			s := newSession(t, withDir(t.TempDir()), withConfig(SessionConfig{
+				StateDir: t.TempDir(), AgentsDocPath: filepath.Join(t.TempDir(), "no-AGENTS.md"),
+				testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+			}))
+			jm := s.jobManager
+			se := s.env.(execenv.StreamingExecutor)
+			args := shelltool.Request{Command: "printf actual-foreground-output", BlockTimeoutMS: 5000}
+			var result shelltool.Result
+			if runtimeLimit {
+				clk := agenttest.NewFakeClock()
+				jm.clock = clk
+				args.Command = "printf actual-foreground-output; touch ready; sleep 30"
+				args.MaxRuntimeMS = 500
+				results := make(chan shelltool.Result, 1)
+				go func() { results <- runShell(t.Context(), jm, se, args) }()
+				clk.BlockUntil(2)
+				awaitShellReady(t, se)
+				clk.Advance(500 * time.Millisecond)
+				result = receiveShellResult(t, results)
+				if result.Status != string(jobstore.StatusStopped) || result.Reason != "run_timeout" {
+					t.Fatalf("runtime outcome: %+v", result)
+				}
+			} else {
+				result = runShell(t.Context(), jm, se, args)
+				if result.Status != string(jobstore.StatusCompleted) || result.Settle == nil {
+					t.Fatalf("inline outcome: %+v", result)
+				}
+				result.JobID = result.Settle(true)
+			}
+			if result.JobID == "" || result.RunningInBackground {
+				t.Fatalf("foreground producer: %+v", result)
+			}
+			params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID())}
+			page, err := s.ListActivityJobs(t.Context(), params)
+			if err != nil || len(page.Jobs) != 0 || !page.Page.Complete {
+				t.Errorf("actual foreground leaked into activity: %+v, error %v", page, err)
+			}
+			summary, err := s.ActivitySummary(t.Context(), appwire.SessionActivityReadParams{Ref: params.Ref})
+			if err != nil || !summary.Jobs.Known || summary.Jobs.Total != 0 {
+				t.Errorf("actual foreground leaked into counts: %+v, error %v", summary.Jobs, err)
+			}
+			if records := jm.listing().List(jobview.Filter{}); len(records) != 1 || records[0].JobID != result.JobID {
+				t.Fatalf("diagnostics lost foreground handle: %+v", records)
+			}
+			tail, found, err := s.JobOutputPage(result.JobID, nil, 1024)
+			if err != nil || !found || tail.Data != "actual-foreground-output" {
+				t.Fatalf("actual foreground output: %+v, found %v, error %v", tail, found, err)
+			}
+		})
+	}
+}
 
 func TestSessionActivitySubtreeJobsPreserveEqualKeysAcrossOwners(t *testing.T) {
 	t.Parallel()
@@ -301,39 +576,6 @@ func TestSessionActivityWatchesPreserveEqualKeysAcrossReceivers(t *testing.T) {
 	}
 }
 
-func newSessionActivityChildJournal(t *testing.T, s *Session, delegateID string, at time.Time) (string, *jobstore.Store) {
-	t.Helper()
-	return newSessionActivityNestedJournal(t, s, delegateID, "", at)
-}
-
-// newSessionActivityNestedJournal admits delegateID under parentID, or under the
-// root when parentID is empty, and opens its session's job journal.
-func newSessionActivityNestedJournal(t *testing.T, s *Session, delegateID, parentID string, at time.Time) (string, *jobstore.Store) {
-	t.Helper()
-	descriptor := stableToolDescriptor(s, delegateID, parentID)
-	controller := s.delegateController
-	controller.mu.Lock()
-	_, err := controller.appendLocked(delegatestore.Event{Kind: delegatestore.EventDelegateCreated, DelegateID: delegateID, TS: at, Created: &delegatestore.DelegateCreated{Descriptor: descriptor}})
-	controller.mu.Unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := jobsDir(s.stateDir, descriptor.ChildSessionID)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	store, err := jobstore.Open(filepath.Join(dir, "jobs.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := store.Close(); err != nil {
-			t.Error(err)
-		}
-	})
-	return descriptor.ChildSessionID, store
-}
-
 func TestSessionActivityWatchSourceRemainsPhysicalWithParentReceiver(t *testing.T) {
 	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MaxSubagentDepth: 1, AgentsDocPath: filepath.Join(t.TempDir(), "no-personal-AGENTS.md")}))
 	at := time.Unix(100, 0).UTC()
@@ -401,5 +643,330 @@ func TestSessionActivityRoutedWatchPreservesPhysicalSource(t *testing.T) {
 	row := live.Watches[0]
 	if row.SourceRef != bucketref.RefFor("", fixture.source.ID()) || row.ReceiverRef != params.Ref || row.OwnerRef != params.Ref {
 		t.Fatalf("routed watch authority lost: %+v", row)
+	}
+}
+
+func TestSessionActivityWatchReceiverOwnership(t *testing.T) {
+	t.Parallel()
+	fixture := newStableWatchRuntimeBase(t, nil)
+	fixture.bindWatchActivity(64)
+	args := watch.Request{Source: "dlg_source", Target: watch.Caller, Events: []string{"communicate"}, ReceiverSessionID: fixture.root.ID(), ReceiverNotify: func(delivery.JobNotification) {}}
+	result, err := fixture.sourceJM.configureWatch(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireSessionActivityInvalidation(t, fixture.source.Events(), fixture.root.ID(), fixture.root.ID(), appwire.SessionActivityResourceWatches)
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", fixture.root.ID())}
+	page, err := fixture.root.ListActivityWatches(t.Context(), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Watches) != 1 || page.Watches[0].Watch.ID != result.WatchID || page.Watches[0].State != appwire.SessionWatchStateArmed || page.Watches[0].ReceiverRef != params.Ref || page.Watches[0].OwnerRef != params.Ref || page.Watches[0].SourceRef != bucketref.RefFor("", fixture.source.ID()) {
+		t.Fatalf("receiver row=%+v", page)
+	}
+	childPage, err := fixture.root.ListActivityWatches(t.Context(), appwire.SessionActivityListParams{Ref: bucketref.RefFor("", fixture.source.ID())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(childPage.Watches) != 0 || !childPage.Page.Complete {
+		t.Fatalf("source inherited receiver watch: %+v", childPage)
+	}
+	onSessionEventKD(fixture.sourceJM, events.EventCommunicate, events.CommunicateData{Message: "delivery"})
+	requireSessionActivityInvalidation(t, fixture.source.Events(), fixture.root.ID(), fixture.root.ID(), appwire.SessionActivityResourceWatches)
+	page, err = fixture.root.ListActivityWatches(t.Context(), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Watches[0].Watch.Deliveries != 1 {
+		t.Fatalf("delivery count=%+v", page)
+	}
+	if _, err = fixture.sourceJM.clearReceiverWatchByID(result.WatchID, fixture.root.ID(), ""); err != nil {
+		t.Fatal(err)
+	}
+	requireSessionActivityInvalidation(t, fixture.source.Events(), fixture.root.ID(), fixture.root.ID(), appwire.SessionActivityResourceWatches)
+	page, err = fixture.root.ListActivityWatches(t.Context(), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Watches) != 1 || page.Watches[0].State != appwire.SessionWatchStateEnded || page.Watches[0].Watch.EndReason == "" || page.Watches[0].Watch.Deliveries != 1 {
+		t.Fatalf("end lost: %+v", page)
+	}
+}
+
+func TestSessionActivityDurableWatchClearInvalidatesReceiver(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []struct {
+		name     string
+		rejected bool
+		own      bool
+	}{{name: "receiver"}, {name: "rejected", rejected: true}, {name: "empty-receiver", own: true}} {
+		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+			fixture := newStableWatchRuntimeBase(t, nil)
+			fixture.bindWatchActivity(64)
+			target := fixture.root.ID()
+			args := watch.Request{Source: "dlg_source", Target: watch.Caller, Events: []string{"communicate"}, ReceiverSessionID: target, ReceiverNotify: func(delivery.JobNotification) {}}
+			if scenario.own {
+				target = fixture.source.ID()
+				args.ReceiverSessionID = ""
+				args.ReceiverNotify = nil
+			}
+			result, err := fixture.sourceJM.configureWatch(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireSessionActivityInvalidation(t, fixture.source.Events(), target, target, appwire.SessionActivityResourceWatches)
+			fixture.sourceJM.mu.Lock()
+			for key, cfg := range fixture.sourceJM.watches.All() {
+				if cfg.watchID == result.WatchID {
+					closeWatchConfig(cfg)
+					fixture.sourceJM.watches.Remove(key)
+				}
+			}
+			fixture.sourceJM.mu.Unlock()
+			if scenario.rejected {
+				appendEvents := fixture.sourceJM.appendEvents
+				t.Cleanup(func() { fixture.sourceJM.appendEvents = appendEvents })
+				fixture.sourceJM.appendEvents = func([]jobstore.Event) error { return os.ErrPermission }
+			}
+			_, err = fixture.sourceJM.clearWatchByID(result.WatchID)
+			if !scenario.rejected {
+				if err != nil {
+					t.Fatal(err)
+				}
+				requireSessionActivityInvalidation(t, fixture.source.Events(), target, target, appwire.SessionActivityResourceWatches)
+				return
+			}
+			if !errors.Is(err, os.ErrPermission) {
+				t.Fatalf("rejected clear=%v", err)
+			}
+			select {
+			case event := <-fixture.source.Events():
+				t.Fatalf("rejected clear emitted mutation: %+v", event)
+			default:
+			}
+			watches, err := fixture.sourceJM.store.LoadWatches()
+			if err != nil || watches[result.WatchID] == nil || !watches[result.WatchID].Active {
+				t.Fatalf("rejected clear changed authority: watches=%+v err=%v", watches, err)
+			}
+		})
+	}
+}
+
+// releasedWatchFixture is a root session with one settled, still resident
+// delegate, and a subscriber that rereads the root's watch counts on every
+// watches invalidation addressed to the root.
+type releasedWatchFixture struct {
+	root       *Session
+	delegateID string
+	runtime    *Session
+	reads      chan appwire.SessionActivityCounts
+	// consumed closes once the root's stream has ended and been read out.
+	consumed chan struct{}
+}
+
+func newReleasedWatchFixture(t *testing.T, isolation string, watched bool) *releasedWatchFixture {
+	t.Helper()
+	workspace := t.TempDir()
+	if isolation != "" {
+		copyWorktreeBaseRepo(t, workspace)
+	}
+	// The delegate's turn waits for the watch, which only a running source takes,
+	// and then fires it: a restore announces only the end of a silent watch.
+	watchPlaced := make(chan struct{})
+	placed := sync.OnceFunc(func() { close(watchPlaced) })
+	client := llm.NewClient()
+	client.Register(newFakeAdapter("openai", func(llm.Request) llm.Response {
+		<-watchPlaced
+		return agenttest.CommunicateResponse(true, "done")
+	}))
+	f := &releasedWatchFixture{reads: make(chan appwire.SessionActivityCounts, 64), consumed: make(chan struct{})}
+	root, err := NewSession(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(workspace), SessionConfig{
+		StateDir:         t.TempDir(),
+		MaxSubagentDepth: 1,
+		clock:            agenttest.NewFakeClock(),
+		testOnly: testConfig{
+			skipGitSnapshot:     true,
+			minimalSystemPrompt: true,
+			sandboxProber:       bwrapCapableProber(workspace),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.root = root
+	root.SetDescendantEventFunc(f.observe)
+	go func() {
+		defer close(f.consumed)
+		for event := range root.Events() {
+			f.observe(event)
+		}
+	}()
+	t.Cleanup(func() {
+		placed()
+		root.Close()
+		<-f.consumed
+	})
+
+	result := root.createDelegate(t.Context(), delegateArgs{Task: "hold a watch", Isolation: isolation})
+	if result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	f.delegateID = result.DelegateID
+	if watched {
+		f.watchDelegate(t)
+	}
+	placed()
+	sub := root.subagents.get(result.ChildSessionID)
+	sub.mu.Lock()
+	done := sub.done
+	sub.mu.Unlock()
+	select {
+	case <-done:
+	case <-time.After(idleReleaseFirstGenerationTripwire):
+		t.Fatal("delegate runner did not finish")
+	}
+	f.runtime = sub.sess
+	testwait.Until(t, "the delivered watch frame to settle", f.runtime.idleReleasePregatesClear)
+	return f
+}
+
+func (f *releasedWatchFixture) observe(event events.SessionEvent) {
+	change, ok := event.Data.(events.SessionActivityChangedData)
+	if !ok || change.ThreadID != f.root.ID() || !slices.Contains(change.Resources, appwire.SessionActivityResourceWatches) {
+		return
+	}
+	summary, err := f.root.ActivitySummary(context.Background(), appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", f.root.ID())})
+	if err == nil {
+		f.reads <- summary.Watches
+	}
+}
+
+func (f *releasedWatchFixture) watchDelegate(t *testing.T) {
+	t.Helper()
+	if _, err := jobWatchToolWithContext(t.Context(), f.root, map[string]any{
+		"operation": "create", "source": f.delegateID, "events": []any{"communicate"},
+	}, 4096); err != nil {
+		t.Fatal(err)
+	}
+	// The list establishes the sources, as opening the Watches view does.
+	if state := f.onlyWatchState(t); state != appwire.SessionWatchStateArmed {
+		t.Fatalf("watch state before the release = %q", state)
+	}
+	f.requireFreshCounts(t, appwire.SessionActivityCounts{Known: true, Total: 1, Active: 1})
+}
+
+func (f *releasedWatchFixture) onlyWatchState(t *testing.T) appwire.SessionWatchState {
+	t.Helper()
+	page, err := f.root.ListActivityWatches(t.Context(), appwire.SessionActivityListParams{Ref: bucketref.RefFor("", f.root.ID())})
+	if err != nil || !page.Page.Complete || len(page.Watches) != 1 {
+		t.Fatalf("watches=%+v error=%v", page, err)
+	}
+	return page.Watches[0].State
+}
+
+// awaitCounts waits until the subscriber's latest read is want, then checks that
+// a read made now, as a client opening the session makes it, agrees.
+func (f *releasedWatchFixture) awaitCounts(t *testing.T, want appwire.SessionActivityCounts) {
+	t.Helper()
+	var last appwire.SessionActivityCounts
+	for last != want {
+		select {
+		case last = <-f.reads:
+		case <-time.After(idleReleaseFirstGenerationTripwire):
+			t.Fatalf("subscriber still shows %+v, want %+v", last, want)
+		}
+	}
+	f.requireFreshCounts(t, want)
+}
+
+func (f *releasedWatchFixture) requireFreshCounts(t *testing.T, want appwire.SessionActivityCounts) {
+	t.Helper()
+	fresh, err := f.root.ActivitySummary(t.Context(), appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", f.root.ID())})
+	if err != nil || fresh.Watches != want {
+		t.Fatalf("fresh read=%+v error=%v, want %+v", fresh.Watches, err, want)
+	}
+}
+
+func (f *releasedWatchFixture) manageLane(t *testing.T, operation string) {
+	t.Helper()
+	if _, err := f.root.reg.Get("manage_worktree").Exec(t.Context(), f.root.currentEnv(), map[string]any{"operation": operation, "id": f.delegateID}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSessionActivityWatchesFollowTheHoldersRuntime(t *testing.T) {
+	t.Parallel()
+	unproven := appwire.SessionActivityCounts{Total: 1}
+	ended := appwire.SessionActivityCounts{Known: true, Total: 1, Completed: 1}
+	for _, tt := range []struct {
+		name      string
+		isolation string
+		release   func(*testing.T, *releasedWatchFixture)
+		want      appwire.SessionActivityCounts
+		state     appwire.SessionWatchState
+		restores  bool
+	}{
+		{name: "idle", want: unproven, state: appwire.SessionWatchStateUnknown, restores: true, release: func(t *testing.T, f *releasedWatchFixture) {
+			if !f.runtime.releaseIdleRuntimeAfterFinalize() {
+				t.Fatal("idle release refused")
+			}
+		}},
+		{name: "capacity", want: unproven, state: appwire.SessionWatchStateUnknown, restores: true, release: func(t *testing.T, f *releasedWatchFixture) {
+			c := f.root.delegateController
+			c.mu.Lock()
+			c.maxRetainedTerminal = 1
+			c.mu.Unlock()
+			if err := f.root.reclaimDelegateRuntimeCapacity(1); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "lane unlock", isolation: "worktree", want: unproven, state: appwire.SessionWatchStateUnknown, release: func(t *testing.T, f *releasedWatchFixture) {
+			f.manageLane(t, "unlock")
+		}},
+		{name: "lane disposal", isolation: "worktree", want: ended, state: appwire.SessionWatchStateEnded, release: func(t *testing.T, f *releasedWatchFixture) {
+			f.manageLane(t, "dispose")
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newReleasedWatchFixture(t, tt.isolation, true)
+
+			tt.release(t, f)
+			if f.root.delegateController.residentDelegateRuntime(f.delegateID) != nil {
+				t.Fatal("release left the runtime resident")
+			}
+			f.awaitCounts(t, tt.want)
+			if state := f.onlyWatchState(t); state != tt.state {
+				t.Fatalf("watch state after the release = %q, want %q", state, tt.state)
+			}
+			if !tt.restores {
+				return
+			}
+
+			if _, _, err := f.root.restoreColdDelegateAttentionRuntime(f.delegateID); err != nil {
+				t.Fatal(err)
+			}
+			f.awaitCounts(t, ended)
+			if state := f.onlyWatchState(t); state != appwire.SessionWatchStateEnded {
+				t.Fatalf("watch state after the restore = %q", state)
+			}
+		})
+	}
+}
+
+func TestSessionActivityReleaseWithoutWatchesSendsNoWatchesInvalidation(t *testing.T) {
+	t.Parallel()
+	f := newReleasedWatchFixture(t, "", false)
+	if !f.runtime.releaseIdleRuntimeAfterFinalize() {
+		t.Fatal("idle release refused")
+	}
+	if _, _, err := f.root.restoreColdDelegateAttentionRuntime(f.delegateID); err != nil {
+		t.Fatal(err)
+	}
+	f.root.Close()
+	<-f.consumed
+	if got := len(f.reads); got != 0 {
+		t.Fatalf("release and restore of a runtime without watches sent %d watches invalidations", got)
 	}
 }

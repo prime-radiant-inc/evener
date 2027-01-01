@@ -35,6 +35,17 @@ func newSkillSelectionSession(t *testing.T, root string, adapter llm.ProviderAda
 	return s
 }
 
+// newProbeSelectionSession builds a canonical skill fixture session with a
+// scripted provider and one written probe skill.
+func newProbeSelectionSession(t *testing.T, marker string) (*Session, *agenttest.ScriptedAdapter, string, string) {
+	t.Helper()
+	root := skillFixtureRoot(t)
+	body := skillSelectionFixtureBody(marker)
+	source := writeSkillMDAndReturn(t, root, "probe", body)
+	adapter := skillSelectionAdapter()
+	return newSkillSelectionSession(t, root, adapter), adapter, source, body
+}
+
 // findSkillObligation returns the delivery obligation with the exact
 // invocation identity, from the typed turn state any admission recorded.
 func findSkillObligation(s *Session, invocationID string) (schema.SkillDeliveryObligation, bool) {
@@ -92,12 +103,8 @@ func requireEnvelopeRequest(t *testing.T, requests []llm.Request, name, body, so
 
 func TestClientMutation_SkillSelectionStartConsumesAtTurnBoundary(t *testing.T) {
 	t.Parallel()
-	root := skillFixtureRoot(t)
-	body := skillSelectionFixtureBody("BODY_612")
-	source := writeSkillMDAndReturn(t, root, "probe", body)
+	s, adapter, source, body := newProbeSelectionSession(t, "BODY_612")
 	mutationID := "skill-selection-start"
-	adapter := skillSelectionAdapter()
-	s := newSkillSelectionSession(t, root, adapter)
 	evs, stop := captureEvents(s)
 
 	response, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
@@ -219,12 +226,8 @@ func TestClientMutation_InlineSkillReferencesReachProviderAndTranscript(t *testi
 
 func TestClientMutation_SkillSelectionOnlyStartIsContent(t *testing.T) {
 	t.Parallel()
-	root := skillFixtureRoot(t)
-	body := skillSelectionFixtureBody("BODY_613")
-	source := writeSkillMDAndReturn(t, root, "probe", body)
+	s, adapter, source, body := newProbeSelectionSession(t, "BODY_613")
 	mutationID := "skill-selection-only-start"
-	adapter := skillSelectionAdapter()
-	s := newSkillSelectionSession(t, root, adapter)
 
 	if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
 		ClientMutationID: mutationID,
@@ -249,12 +252,8 @@ func TestClientMutation_SkillSelectionOnlyStartIsContent(t *testing.T) {
 
 func TestClientMutation_SkillSelectionQueueConsumesCurrentDiskBytes(t *testing.T) {
 	t.Parallel()
-	root := skillFixtureRoot(t)
-	firstBody := skillSelectionFixtureBody("BODY_ORIG")
-	source := writeSkillMDAndReturn(t, root, "probe", firstBody)
+	s, adapter, source, _ := newProbeSelectionSession(t, "BODY_ORIG")
 	mutationID := "skill-selection-queue"
-	adapter := skillSelectionAdapter()
-	s := newSkillSelectionSession(t, root, adapter)
 
 	response, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
 		ClientMutationID: mutationID,
@@ -641,12 +640,8 @@ func TestClientMutation_SkillSelectionCancelThenDrainUsesRemainingSelection(t *t
 
 func TestClientMutation_SkillSelectionQueueReturnKeepsSelectionRunnable(t *testing.T) {
 	t.Parallel()
-	root := skillFixtureRoot(t)
-	body := skillSelectionFixtureBody("BODY_612")
-	writeSkillMDAndReturn(t, root, "probe", body)
+	s, adapter, source, body := newProbeSelectionSession(t, "BODY_612")
 	mutationID := "skill-selection-queue-return"
-	adapter := skillSelectionAdapter()
-	s := newSkillSelectionSession(t, root, adapter)
 
 	input := []appwire.InputItem{
 		{Type: "text", Text: "REQUEST_612"},
@@ -674,7 +669,7 @@ func TestClientMutation_SkillSelectionQueueReturnKeepsSelectionRunnable(t *testi
 	if len(requests) != 1 {
 		t.Fatalf("provider requests = %d, want 1", len(requests))
 	}
-	requireSingleEnvelope(t, requests[0], "probe", body, filepath.Join(root, "skills", "probe", "SKILL.md"))
+	requireSingleEnvelope(t, requests[0], "probe", body, source)
 }
 
 func TestClientMutation_SkillSelectionSameIDAlteredSelectionConflicts(t *testing.T) {
@@ -708,7 +703,7 @@ func TestClientMutation_SkillSelectionSurvivesRestartBeforeClaim(t *testing.T) {
 	dir := skillFixtureRoot(t)
 	markGitRoot(t, dir)
 	body := skillSelectionFixtureBody("BODY_612")
-	writeSkillMDAndReturn(t, dir, "probe", body)
+	source := writeSkillMDAndReturn(t, dir, "probe", body)
 	mutationID := "skill-selection-restart-before-claim"
 	adapter := skillSelectionAdapter()
 	sess := newSkillSelectionDiskSession(t, dir, adapter)
@@ -730,7 +725,7 @@ func TestClientMutation_SkillSelectionSurvivesRestartBeforeClaim(t *testing.T) {
 	if _, ran, err := restored.ProcessPendingUserInput(context.Background(), nil); err != nil || !ran {
 		t.Fatalf("ProcessPendingUserInput: ran=%v err=%v", ran, err)
 	}
-	requireEnvelopeRequest(t, adapter.Requests(), "probe", body, filepath.Join(dir, "skills", "probe", "SKILL.md"))
+	requireEnvelopeRequest(t, adapter.Requests(), "probe", body, source)
 	assertSelectionObligation(t, restored, entryID+":probe", entryID, mutationID)
 	// The user-facing original-input projection survives transcript replay.
 	input := findClientMutationTurn(restored, mutationID, schema.TurnUserInput)
@@ -746,7 +741,7 @@ func TestClientMutation_SkillSelectionRestartAfterClaimRequeuesSelection(t *test
 	dir := skillFixtureRoot(t)
 	markGitRoot(t, dir)
 	body := skillSelectionFixtureBody("BODY_612")
-	writeSkillMDAndReturn(t, dir, "probe", body)
+	source := writeSkillMDAndReturn(t, dir, "probe", body)
 	mutationID := "skill-selection-restart-after-claim"
 	adapter := skillSelectionAdapter()
 	sess := newSkillSelectionDiskSession(t, dir, adapter)
@@ -781,7 +776,7 @@ func TestClientMutation_SkillSelectionRestartAfterClaimRequeuesSelection(t *test
 	if _, ran, err := restored.ProcessPendingUserInput(context.Background(), nil); err != nil || !ran {
 		t.Fatalf("ProcessPendingUserInput: ran=%v err=%v", ran, err)
 	}
-	requireEnvelopeRequest(t, adapter.Requests(), "probe", body, filepath.Join(dir, "skills", "probe", "SKILL.md"))
+	requireEnvelopeRequest(t, adapter.Requests(), "probe", body, source)
 }
 
 // writeSkillMDAndReturn writes a selection fixture and returns its source path.
