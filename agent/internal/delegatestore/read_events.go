@@ -121,6 +121,8 @@ func ScanEvents(ctx context.Context, path string, limits ScanLimits) ([]Event, R
 	return events, diagnostics, err
 }
 
+const familyScanChunkBytes = 4 << 20
+
 var errFamilyJournalChanged = errors.New("delegatestore: journal changed during family scan")
 
 // FoldFamilyFile folds a freshly opened journal without reopening its path.
@@ -182,7 +184,7 @@ func (fold *journalFold) readBatches(ctx context.Context, f *os.File, start, lim
 		}
 		fragment, err := reader.ReadSlice('\n')
 		end += int64(len(fragment))
-		if pause != nil && end-lastPause >= 4<<20 && end < limit {
+		if pause != nil && end-lastPause >= familyScanChunkBytes && end < limit {
 			pause()
 			lastPause = end
 			if err := ctx.Err(); err != nil {
@@ -219,7 +221,7 @@ func (fold *journalFold) verifySnapshot(ctx context.Context, f *os.File, size in
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		n, err := io.CopyN(h, reader, min(remaining, 4<<20))
+		n, err := io.CopyN(h, reader, min(remaining, familyScanChunkBytes))
 		if err != nil {
 			return err
 		}
@@ -248,7 +250,7 @@ func (fold *journalFold) committedLine(ctx context.Context, f *os.File, start, e
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			n, err := f.ReadAt(line[off:min(off+4<<20, len(line))], start+int64(off))
+			n, err := f.ReadAt(line[off:min(off+familyScanChunkBytes, len(line))], start+int64(off))
 			if err != nil {
 				return err
 			}
