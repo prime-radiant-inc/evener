@@ -200,7 +200,7 @@ private struct BoardContent: View {
     var body: some View {
         let board = hub.board
         let bands = board.bands
-        let recent = board.recentConversations(in: saved)
+        let recent = board.recentConversations(in: saved, deck: hub.deck)
         let hasLive = !(bands.needsYou.isEmpty && bands.working.isEmpty && bands.waiting.isEmpty
             && bands.idle.isEmpty)
         let catalogs = board.manifest?.catalogs

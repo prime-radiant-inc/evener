@@ -68,9 +68,13 @@ public final class BoardStore {
 
     /// Saved titles can open history, but say nothing about attention, current
     /// state or project membership. Give the Board's own rows precedence.
-    public func recentConversations(in saved: [SavedConversation]) -> [SavedConversation] {
+    public func recentConversations(in saved: [SavedConversation], deck: NeedsYouDeck) -> [SavedConversation] {
         guard needsSavedConversations, !saved.isEmpty else { return [] }
-        var listed = Set(BoardBand.allCases.flatMap { bands[$0].map(\.ref) })
+        // A successful retry can clear the card before navigation drops the failure.
+        var listed = Set(deck.cards.map(\.ref))
+        for band in BoardBand.allCases where band != .needsYou {
+            listed.formUnion(bands[band].map(\.ref))
+        }
         for section in pinSections { listed.formUnion(section.page.rows.map(\.ref)) }
         for group in projectGroups where group.expanded {
             listed.formUnion(group.sessions.map(\.ref))

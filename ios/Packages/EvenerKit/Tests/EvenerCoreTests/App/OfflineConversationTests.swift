@@ -95,6 +95,48 @@ import Testing
         }
     }
 
+    @Test(arguments: [false, true])
+    func aSavedFailureHasOneBoardRouteIfTheSocketDropsBeforeNavigationCatchesUp(retry: Bool) async throws {
+        let demo = DemoHub(clock: SteppedClock())
+        let socket = try await demo.dialer()
+        let harness = try AppHarness(saved: [.standard]) { hub, client in
+            try HubSession(hub: hub, client: client, dial: { socket }, http: demo.http, connectionClock: SteppedClock())
+        }
+        let app = harness.app
+        await app.start()
+        let hub = try #require(app.hub)
+        defer { hub.shutDown() }
+        let ref = DemoHub.ref(of: .failed)
+        try await settled("the failure can retry") {
+            !hub.board.reading && !hub.board.needsSavedConversations
+                && hub.deck.cards.contains { $0.ref == ref && $0.isAnswerable }
+        }
+        app.router.open(ref)
+        let scope = try #require(hub.conversation)
+        await scope.finishSavingConversation()
+        // Hold navigation back while the thread and retry continue normally.
+        hub.board.pause()
+        if retry {
+            try #require(scope.retry())
+            try await settled("the thread has recovered") { scope.attention == .nothing }
+        }
+        await socket.close()
+        try await settled("the Board needs saved rows") { hub.board.needsSavedConversations }
+        app.router.closeConversation()
+        try #require(hub.board.bands.needsYou.contains { $0.ref == ref && $0.state == .failed })
+        try #require(!hub.board.pinSections.contains { $0.page.rows.contains { $0.ref == ref } })
+        try #require(!hub.board.projectGroups.contains { $0.expanded })
+        let saved = await hub.savedConversations()
+        try #require(saved.contains { $0.ref == ref })
+        let cards = hub.deck.cards.filter { $0.ref == ref }
+        let recent = hub.board.recentConversations(in: saved, deck: hub.deck).filter { $0.ref == ref }
+        #expect(cards.count == (retry ? 0 : 1))
+        #expect(cards.count + recent.count == 1)
+        let route = try #require(cards.first?.ref ?? recent.first?.ref)
+        app.router.open(route)
+        #expect(hub.conversation?.ref == ref)
+    }
+
     @Test func aColdOfflineLaunchReadsVisitedHistoryAndWaitsForFreshAuthority() async throws {
         struct Offline: Error {}
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -144,7 +186,7 @@ import Testing
         await next.start()
         let paired = try #require(next.hub)
         let saved = await paired.savedConversations()
-        let recent = paired.board.recentConversations(in: saved)
+        let recent = paired.board.recentConversations(in: saved, deck: paired.deck)
         let knownOnly = try #require(paired.board.bands.idle.first { $0.ref == uncached.ref })
         #expect(!saved.contains { $0.ref == knownOnly.ref })
         next.router.open(knownOnly.ref)
