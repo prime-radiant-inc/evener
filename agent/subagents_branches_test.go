@@ -310,61 +310,6 @@ func TestSubagentNeedsCommunicateNudgeOtherAgent(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// restoreFrozenSkillBodies
-// ---------------------------------------------------------------------------
-
-func TestRestoreFrozenSkillBodiesEmptyNamesEmptyBodies(t *testing.T) {
-	t.Parallel()
-	bodies, err := restoreFrozenSkillBodies(nil, nil)
-	if err != nil || bodies != nil {
-		t.Fatalf("expected nil/nil for empty input")
-	}
-}
-
-func TestRestoreFrozenSkillBodiesNamesWithBodiesMismatch(t *testing.T) {
-	t.Parallel()
-	_, err := restoreFrozenSkillBodies(nil, []string{"body1"})
-	if err == nil {
-		t.Fatalf("expected error for bodies without names")
-	}
-}
-
-func TestRestoreFrozenSkillBodiesNamesWithoutBodies(t *testing.T) {
-	t.Parallel()
-	_, err := restoreFrozenSkillBodies([]string{"skill1"}, nil)
-	if err == nil {
-		t.Fatalf("expected error for names without bodies")
-	}
-}
-
-func TestRestoreFrozenSkillBodiesCountMismatch(t *testing.T) {
-	t.Parallel()
-	_, err := restoreFrozenSkillBodies([]string{"s1", "s2"}, []string{"body1"})
-	if err == nil {
-		t.Fatalf("expected error for count mismatch")
-	}
-}
-
-func TestRestoreFrozenSkillBodiesEmptyBody(t *testing.T) {
-	t.Parallel()
-	_, err := restoreFrozenSkillBodies([]string{"s1"}, []string{"  "})
-	if err == nil {
-		t.Fatalf("expected error for empty body")
-	}
-}
-
-func TestRestoreFrozenSkillBodiesValid(t *testing.T) {
-	t.Parallel()
-	bodies, err := restoreFrozenSkillBodies([]string{"s1", "s2"}, []string{"body1", "body2"})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(bodies) != 2 || bodies[0] != "body1" || bodies[1] != "body2" {
-		t.Fatalf("bodies = %v", bodies)
-	}
-}
-
-// ---------------------------------------------------------------------------
 // preparedSubagentRun.disposeUnadopted
 // ---------------------------------------------------------------------------
 

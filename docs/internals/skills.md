@@ -360,8 +360,9 @@ instructions for a tool it cannot call.
    copies the lists before appending to avoid sharing storage between
    siblings. On a descriptor path it replaces both lists and restores
    any frozen provenance. [Idle restore](../../agent/delegate_restore_idle.go)
-   also uses the saved bodies. `restoreFrozenSkillBodies` rejects
-   mismatched counts and blank bodies. Older descriptors can lack
+   also uses the saved bodies.
+   [`Descriptor.RestoreFrozenSkillBodies`](../../agent/internal/delegatestore/frozen_skills.go)
+   rejects mismatched counts and blank bodies. Older descriptors can lack
    typed metadata.
 2. [Session initialization](../../agent/session_init.go) applies child
    tool limits and removes unavailable memory tools. Before building

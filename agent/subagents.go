@@ -1202,29 +1202,6 @@ func subagentNeedsCommunicateNudge(agent *plugin.Agent) bool {
 	return agent.PluginName == "builtin" && agent.Name == "subagent"
 }
 
-func restoreFrozenSkillBodies(skillNames, skillBodies []string) ([]string, error) {
-	if len(skillNames) == 0 {
-		if len(skillBodies) != 0 {
-			return nil, errors.New("restore frozen skills: descriptor has skill bodies without skill names")
-		}
-		return nil, nil
-	}
-	if len(skillBodies) == 0 {
-		return nil, errors.New("restore frozen skills: descriptor missing frozen skill bodies")
-	}
-	if len(skillBodies) != len(skillNames) {
-		return nil, fmt.Errorf("restore frozen skills: descriptor has %d skill bodies for %d skill names", len(skillBodies), len(skillNames))
-	}
-	bodies := make([]string, 0, len(skillBodies))
-	for i, body := range skillBodies {
-		if strings.TrimSpace(body) == "" {
-			return nil, fmt.Errorf("restore frozen skill %q: skill body unavailable", skillNames[i])
-		}
-		bodies = append(bodies, body)
-	}
-	return bodies, nil
-}
-
 // liveShellsUnderTree collects the handles of every live background-shell job
 // rooted at or under path, across THIS session and every retained descendant
 // session in its subagent tree (spec §P1 step 3). It exists because each
@@ -1813,7 +1790,7 @@ func (s *Session) applyChildSkillPreloads(ctx context.Context, subCfg *SessionCo
 		// Frozen restoration uses the saved names/bodies exactly — never a
 		// disk reload of legacy frozen bytes. The typed metadata is optional:
 		// a legacy descriptor without it keeps unknown provenance.
-		bodies, err := restoreFrozenSkillBodies(frozen.FrozenSkillNames, frozen.FrozenSkillBodies)
+		bodies, err := frozen.RestoreFrozenSkillBodies()
 		if err != nil {
 			return err
 		}

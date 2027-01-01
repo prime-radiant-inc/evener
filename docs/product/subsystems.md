@@ -735,6 +735,11 @@ tools and start a child. The [live drain](../../agent/session_jobtree_drain.go)
 uses [child grace windows](../../agent/internal/supervision/children/drain.go)
 to stop waiting for a stalled run without skipping its successor.
 
+On restore, [`delegatestore.State`](../../agent/internal/delegatestore/attention_ancestor.go)
+finds the nearest idle, resumable ancestor with no pending stop. The session
+transfers attention. The [descriptor](../../agent/internal/delegatestore/frozen_skills.go)
+validates saved skill bodies and returns a copy in the saved order.
+
 S12 [captures a child's structured result](../../agent/internal/supervision/children/structured_result.go)
 before validating it. A result within the size limit stays on the terminal
 packet even when validation fails. An explicit JSON `null` counts as a result.

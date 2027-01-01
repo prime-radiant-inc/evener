@@ -5,7 +5,6 @@ import (
 	"errors"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/tool"
@@ -129,46 +128,6 @@ func TestCovSubagentNeedsCommunicateNudge(t *testing.T) {
 	// nil agent — true (default subagent).
 	if !subagentNeedsCommunicateNudge(nil) {
 		t.Fatal("nil agent should need nudge")
-	}
-}
-
-// TestCovRestoreFrozenSkillBodies covers restoreFrozenSkillBodies.
-func TestCovRestoreFrozenSkillBodies(t *testing.T) {
-	t.Parallel()
-	// Both empty — nil, no error.
-	bodies, err := restoreFrozenSkillBodies(nil, nil)
-	if err != nil || bodies != nil {
-		t.Fatalf("both empty: bodies=%v err=%v", bodies, err)
-	}
-
-	// Names empty but bodies present — error.
-	_, err = restoreFrozenSkillBodies(nil, []string{"body1"})
-	if err == nil || !strings.Contains(err.Error(), "skill bodies without skill names") {
-		t.Fatalf("bodies without names: %v", err)
-	}
-
-	// Names present but bodies empty — error.
-	_, err = restoreFrozenSkillBodies([]string{"skill1"}, nil)
-	if err == nil || !strings.Contains(err.Error(), "missing frozen skill bodies") {
-		t.Fatalf("names without bodies: %v", err)
-	}
-
-	// Mismatched lengths — error.
-	_, err = restoreFrozenSkillBodies([]string{"s1"}, []string{"b1", "b2"})
-	if err == nil || !strings.Contains(err.Error(), "2 skill bodies for 1 skill names") {
-		t.Fatalf("mismatched lengths: %v", err)
-	}
-
-	// Empty body — error.
-	_, err = restoreFrozenSkillBodies([]string{"s1"}, []string{"  "})
-	if err == nil || !strings.Contains(err.Error(), "skill body unavailable") {
-		t.Fatalf("empty body: %v", err)
-	}
-
-	// Valid.
-	bodies, err = restoreFrozenSkillBodies([]string{"s1", "s2"}, []string{"body1", "body2"})
-	if err != nil || len(bodies) != 2 || bodies[0] != "body1" || bodies[1] != "body2" {
-		t.Fatalf("valid: bodies=%v err=%v", bodies, err)
 	}
 }
 
