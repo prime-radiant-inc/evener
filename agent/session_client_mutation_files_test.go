@@ -684,9 +684,9 @@ func TestClientMutationDrainKeepsFileItemsInPendingInput(t *testing.T) {
 	}
 
 	// Colliding markers across a queued entry and the draining draft must be
-	// renumbered distinctly across prose references, file items, and durable
-	// record.Files while preserving FIFO order and UTF-16 mention offsets
-	// (including when a marker grows from 1 digit to 2 digits: 9 -> 10).
+	// renumbered distinctly across repeated prose references, file items, and
+	// durable record.Files while preserving FIFO order and UTF-16 mention
+	// offsets (including when a marker grows from 1 digit to 2 digits: 9 -> 10).
 	t.Run("colliding markers renumber distinctly and preserve mention offsets", func(t *testing.T) {
 		t.Parallel()
 		s2 := newServedMutationSession(t)
@@ -699,8 +699,8 @@ func TestClientMutationDrainKeepsFileItemsInPendingInput(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("AcceptClientMutationQueue: %v", err)
 		}
-		secondText := "Compare (attached file 9: report.csv) via /deploy"
-		deployOffset := len(utf16.Encode([]rune("Compare (attached file 9: report.csv) via ")))
+		secondText := "Compare (attached file 9: report.csv) and (attached file 9) via /deploy"
+		deployOffset := len(utf16.Encode([]rune("Compare (attached file 9: report.csv) and (attached file 9) via ")))
 		if _, err := s2.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
 			ClientMutationID:      "cm-collide-drain",
 			ExpectedQueueRevision: s2.clientMutations.Snapshot().QueueRevision,
@@ -729,7 +729,7 @@ func TestClientMutationDrainKeepsFileItemsInPendingInput(t *testing.T) {
 			t.Fatalf("drain record.Files order/SHA mismatch: %+v", rec.Files)
 		}
 		secondMarker := rec.Files[1].Marker
-		wantCombinedText := fmt.Sprintf("Check (attached file 9: report.csv)\n\nCompare (attached file %d: report.csv) via /deploy", secondMarker)
+		wantCombinedText := fmt.Sprintf("Check (attached file 9: report.csv)\n\nCompare (attached file %d: report.csv) and (attached file %d) via /deploy", secondMarker, secondMarker)
 		_, pending2 := s2.ClientMutationProjection()
 		var drainPending *appwire.PendingMutation
 		for i := range pending2 {

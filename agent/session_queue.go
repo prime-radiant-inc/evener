@@ -158,7 +158,7 @@ func steeringInjectedDataFromMessage(msg steeringMessage) events.SteeringInjecte
 	return events.SteeringInjectedData{
 		Text:             msg.Text,
 		Images:           userInputImagesFromAttachments(msg.Images),
-		Files:            userInputFilesFromAttachments(msg.Files),
+		Files:            admission.UserInputFilesFromAttachments(msg.Files),
 		ClientMutationID: msg.ClientMutationID,
 		StableTurnID:     msg.StableTurnID,
 		Source:           msg.Source,
@@ -641,7 +641,7 @@ func (s *Session) pushQueueHead(entry queuedInput) error {
 			snapshot.Journal[entry.ClientMutationID] = record
 			delete(snapshot.PendingExecutions, entry.ClientMutationID)
 			input := clientMutationInputWithMentions(entry.Text, entry.Images, entry.SkillNames, entry.Mentions, entry.CommandNames)
-			input = append(input, clientMutationFileInputItems(record.Files)...)
+			input = append(input, admission.ClientMutationFileInputItems(record.Files)...)
 			snapshot.InputQueue = append([]mutationstore.QueueEntry{{
 				// Promotion reads the queue entry's author, so a claim
 				// returned to the queue must keep it (journal record is the

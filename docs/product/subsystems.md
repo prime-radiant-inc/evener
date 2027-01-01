@@ -663,6 +663,9 @@ publishes input files. The [session](../../agent/session_client_mutation.go)
 ties publication to the journal decision and discards unused staged files.
 After each turn, S11 [chooses the next action](../../agent/internal/admission/drain.go).
 Claimed input takes priority over notifications and goal continuations.
+When queued messages become one steering input, [admission](../../agent/internal/admission/compose.go)
+combines them in order, adjusts mention offsets and renumbers colliding
+attachment markers in both the text and the attachments.
 The loop owns queue claims and evaluates the goal when admission allows it.
 One [native run](../../agent/turn_run.go) lasts for one input. Its
 [round driver](../../agent/internal/turn/rounds.go) tracks tool progress and

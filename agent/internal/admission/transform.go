@@ -7,7 +7,6 @@ import (
 	"slices"
 
 	"primeradiant.com/evener/agent/internal/mutationstore"
-	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -128,7 +127,6 @@ func ApplyDrainAsSteer(
 	params *appwire.TurnDrainAsSteerParams,
 	response *appwire.TurnDrainAsSteerResponse,
 	consumed *[]string,
-	combine func([]mutationstore.QueueEntry, []appwire.InputItem, []schema.AttachedFile) ([]appwire.InputItem, []schema.AttachedFile),
 ) error {
 	entries, remaining := takeQueueEntries(snapshot.InputQueue, record.StableQueueEntryIDs)
 	if len(entries) != len(record.StableQueueEntryIDs) {
@@ -158,7 +156,7 @@ func ApplyDrainAsSteer(
 	if consumed != nil {
 		*consumed = consumedIDs
 	}
-	steeringInput, combinedFiles := combine(entries, params.Input, record.Files)
+	steeringInput, combinedFiles := combineClientMutationInputsWithFiles(entries, params.Input, record.Files)
 	snapshot.InputQueue = remaining
 	snapshot.QueueRevision++
 	*response = appwire.TurnDrainAsSteerResponse{Receipt: mutationstore.Receipt(threadID, *record, appwire.MutationDispositionApplied, mutationstore.AcceptedProjection(record.Method))}

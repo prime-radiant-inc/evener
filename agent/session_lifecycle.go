@@ -1881,7 +1881,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 			s.emit(events.UserInputData{
 				Text:             input,
 				Images:           userInputImagesFromAttachments(images),
-				Files:            userInputFilesFromAttachments(queuedIdentity.Files),
+				Files:            admission.UserInputFilesFromAttachments(queuedIdentity.Files),
 				ClientMutationID: queuedIdentity.ClientMutationID,
 				StableTurnID:     queuedIdentity.StableTurnID,
 				Turn:             s.recordedUserInputTurn(userInputTurn),
@@ -1919,7 +1919,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 	s.emit(events.UserInputData{
 		Text:             input,
 		Images:           userInputImagesFromAttachments(images),
-		Files:            userInputFilesFromAttachments(queuedIdentity.Files),
+		Files:            admission.UserInputFilesFromAttachments(queuedIdentity.Files),
 		ClientMutationID: queuedIdentity.ClientMutationID,
 		StableTurnID:     queuedIdentity.StableTurnID,
 		Turn:             s.recordedUserInputTurn(userInputTurn),

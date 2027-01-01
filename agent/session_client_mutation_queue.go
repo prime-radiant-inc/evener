@@ -6,11 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
-	"unicode/utf16"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/admission"
@@ -113,7 +110,7 @@ func clientMutationProjection(snapshot mutationstore.Snapshot) (appwire.QueueSta
 			continue
 		}
 		pending.Input = mutationstore.CloneInput(pending.Input)
-		pendingFileInputMetadata(pending.Input, snapshot.Journal[id].Files)
+		admission.PendingFileInputMetadata(pending.Input, snapshot.Journal[id].Files)
 		pending.QueueEntryIDs = append([]string(nil), pending.QueueEntryIDs...)
 		pendingByID[id] = pending
 	}
@@ -133,7 +130,7 @@ func clientMutationProjection(snapshot mutationstore.Snapshot) (appwire.QueueSta
 		}
 		record := snapshot.Journal[entry.ClientMutationID]
 		input := mutationstore.CloneInput(entry.Input)
-		pendingFileInputMetadata(input, record.Files)
+		admission.PendingFileInputMetadata(input, record.Files)
 		pendingByID[entry.ClientMutationID] = appwire.PendingMutation{
 			Actor:            admission.WireActor(record.Actor),
 			ClientMutationID: entry.ClientMutationID,
@@ -723,59 +720,35 @@ func (s *Session) reflectDurableInputQueue(consumedClientMutationIDs ...string) 
 }
 
 func queuedInputFromClientMutation(entry mutationstore.QueueEntry) queuedInput {
-	queued := queuedInput{Files: cloneAttachedFiles(entry.Files)}
-	queued.ID = entry.ID
-	for _, item := range entry.Input {
-		switch item.Type {
-		case "text":
-			queued.VoicePresentation = appwire.CloneVoicePresentation(item.VoicePresentation)
-			if len(item.Mentions) > 0 {
-				offset := len(utf16.Encode([]rune(queued.Text)))
-				for _, mention := range item.Mentions {
-					mention.Offset += offset
-					queued.Mentions = append(queued.Mentions, mention)
-				}
-			}
-			queued.Text += item.Text
-		case "image":
-			queued.Images = append(queued.Images, ImageAttachment{MediaType: item.MediaType, Data: append([]byte(nil), item.Data...), Name: item.Name, Marker: attachmentMarker(item.Metadata)})
-		case "skill":
-			// Canonical identities only: bodies load from the recorded sources
-			// at actual consumption, never from the input wire.
-			queued.SkillNames = append(queued.SkillNames, item.Name)
-		case "command":
-			queued.CommandNames = append(queued.CommandNames, item.Name)
-		}
+	content := admission.HydrateInput(entry.Input)
+	var images []ImageAttachment
+	for _, image := range content.Images {
+		images = append(images, ImageAttachment{MediaType: image.MediaType, Data: image.Data, Name: image.Name, Marker: image.Marker})
 	}
-	return queued
+	return queuedInput{
+		VoicePresentation: content.VoicePresentation,
+		ID:                entry.ID,
+		Text:              content.Text,
+		Images:            images,
+		SkillNames:        content.SkillNames,
+		CommandNames:      content.CommandNames,
+		Mentions:          content.Mentions,
+		Files:             cloneAttachedFiles(entry.Files),
+	}
 }
 
 func clientMutationInputWithMentions(text string, images []ImageAttachment, skillNames []string, mentions []appwire.InputMention, commandNames ...[]string) []appwire.InputItem {
-	input := make([]appwire.InputItem, 0, 1+len(images)+len(skillNames))
-	if text != "" {
-		input = append(input, appwire.InputItem{Type: "text", Text: text, Mentions: slices.Clone(mentions)})
+	contentImages := make([]admission.InputImage, len(images))
+	for i, image := range images {
+		contentImages[i] = admission.InputImage{MediaType: image.MediaType, Data: image.Data, Name: image.Name, Marker: image.Marker}
 	}
-	for _, image := range images {
-		item := appwire.InputItem{
-			Type:      "image",
-			MediaType: image.MediaType,
-			Data:      append([]byte(nil), image.Data...),
-			Name:      image.Name,
-		}
-		if image.Marker > 0 {
-			item.Metadata = map[string]string{"marker": strconv.Itoa(image.Marker)}
-		}
-		input = append(input, item)
-	}
-	for _, name := range skillNames {
-		input = append(input, appwire.InputItem{Type: "skill", Name: name})
-	}
-	for _, names := range commandNames {
-		for _, name := range names {
-			input = append(input, appwire.InputItem{Type: "command", Name: name})
-		}
-	}
-	return input
+	return admission.BuildInput(admission.Input[admission.InputImage]{
+		Text:         text,
+		Mentions:     slices.Clone(mentions),
+		Images:       contentImages,
+		SkillNames:   skillNames,
+		CommandNames: slices.Concat(commandNames...),
+	})
 }
 
 // AcceptClientMutationSteer durably accepts or replays one client-authored
@@ -901,7 +874,7 @@ func (s *Session) AcceptClientMutationDrainAsSteerAs(params appwire.TurnDrainAsS
 	}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
 		return admission.PrepareDrainAsSteer(snapshot, record, &params)
 	}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
-		return admission.ApplyDrainAsSteer(s.ID(), snapshot, record, &params, &response, &consumedClientMutationIDs, combineClientMutationInputsWithFiles)
+		return admission.ApplyDrainAsSteer(s.ID(), snapshot, record, &params, &response, &consumedClientMutationIDs)
 	})
 	if err != nil {
 		return appwire.TurnDrainAsSteerResponse{}, err
@@ -931,273 +904,6 @@ func (s *Session) AcceptClientMutationDrainAsSteerAs(params appwire.TurnDrainAsS
 	s.wakeQuotaWaitForSteer()
 	s.wakeForPendingSteering()
 	return response, nil
-}
-
-func combineClientMutationInputs(entries []mutationstore.QueueEntry, extra []appwire.InputItem) []appwire.InputItem {
-	input, _ := combineClientMutationInputsWithFiles(entries, extra, nil)
-	return input
-}
-
-var attachedRefPattern = regexp.MustCompile(`\(attached (image|file) ([1-9][0-9]*)([:)])`)
-
-type markerKey struct {
-	kind   string
-	marker int
-}
-
-// combineClientMutationInputsWithFiles folds FIFO-ordered queued entries and an
-// optional extra draft into one steering input and attachment list. When two
-// folded drafts used the same attachment marker number, the later draft's
-// colliding markers are renumbered to distinct monotonic numbers across its
-// prose references, pending input items, and durable schema.AttachedFile
-// descriptors while preserving UTF-16 mention offsets.
-func combineClientMutationInputsWithFiles(entries []mutationstore.QueueEntry, extra []appwire.InputItem, extraFiles []schema.AttachedFile) ([]appwire.InputItem, []schema.AttachedFile) {
-	texts := make([]string, 0, len(entries)+1)
-	var images []ImageAttachment
-	var skillNames []string
-	var commandNames []string
-	var mentions []appwire.InputMention
-	var fileItems []appwire.InputItem
-	var combinedFiles []schema.AttachedFile
-	var textOffset int
-	usedMarkers := make(map[int]bool)
-	maxMarker := 0
-
-	allocMarker := func(current int) int {
-		if current <= 0 {
-			return 0
-		}
-		if !usedMarkers[current] {
-			usedMarkers[current] = true
-			if current > maxMarker {
-				maxMarker = current
-			}
-			return current
-		}
-		next := maxMarker + 1
-		for usedMarkers[next] {
-			next++
-		}
-		usedMarkers[next] = true
-		maxMarker = next
-		return next
-	}
-
-	appendSegment := func(queued queuedInput, segmentFiles []schema.AttachedFile, segmentFileItems []appwire.InputItem) {
-		remap := make(map[markerKey]int)
-
-		// Assign distinct markers to this segment's images first.
-		for i := range queued.Images {
-			oldM := queued.Images[i].Marker
-			if oldM > 0 {
-				newM := allocMarker(oldM)
-				if newM != oldM {
-					remap[markerKey{kind: "image", marker: oldM}] = newM
-					queued.Images[i].Marker = newM
-				}
-			}
-		}
-
-		// Assign distinct markers to this segment's files, keeping durable
-		// schema.AttachedFile descriptors and pending {type:"file"} items paired.
-		filesOut := cloneAttachedFiles(segmentFiles)
-		itemsOut := make([]appwire.InputItem, len(segmentFileItems))
-		copy(itemsOut, segmentFileItems)
-		count := max(len(filesOut), len(itemsOut))
-		for i := range count {
-			oldM := 0
-			if i < len(filesOut) {
-				oldM = filesOut[i].Marker
-			}
-			if oldM == 0 && i < len(itemsOut) {
-				oldM = attachmentMarker(itemsOut[i].Metadata)
-			}
-			if oldM <= 0 {
-				continue
-			}
-			newM := allocMarker(oldM)
-			if newM != oldM {
-				remap[markerKey{kind: "file", marker: oldM}] = newM
-				if i < len(filesOut) {
-					filesOut[i].Marker = newM
-				}
-				if i < len(itemsOut) {
-					meta := maps.Clone(itemsOut[i].Metadata)
-					if meta == nil {
-						meta = make(map[string]string, 1)
-					}
-					meta["marker"] = strconv.Itoa(newM)
-					itemsOut[i].Metadata = meta
-				}
-			}
-		}
-
-		if len(remap) > 0 && queued.Text != "" {
-			queued.Text, queued.Mentions = rewriteAttachedMarkersInText(queued.Text, queued.Mentions, remap)
-		}
-
-		if strings.TrimSpace(queued.Text) != "" {
-			if len(texts) > 0 {
-				textOffset += 2 // The retained text entries are joined by "\n\n".
-			}
-			for _, mention := range queued.Mentions {
-				mention.Offset += textOffset
-				mentions = append(mentions, mention)
-			}
-			texts = append(texts, queued.Text)
-			textOffset += len(utf16.Encode([]rune(queued.Text)))
-		}
-		images = append(images, queued.Images...)
-		skillNames = append(skillNames, queued.SkillNames...)
-		commandNames = append(commandNames, queued.CommandNames...)
-		combinedFiles = append(combinedFiles, filesOut...)
-		fileItems = append(fileItems, itemsOut...)
-	}
-
-	for _, entry := range entries {
-		appendSegment(queuedInputFromClientMutation(entry), entry.Files, clientMutationFileInputItems(entry.Files))
-	}
-	if len(extra) > 0 {
-		appendSegment(queuedInputFromClientMutation(mutationstore.QueueEntry{Input: extra}), extraFiles, sanitizedFileInputItems(extra))
-	}
-	input := clientMutationInputWithMentions(strings.Join(texts, "\n\n"), images, skillNames, mentions, commandNames)
-	return append(input, fileItems...), combinedFiles
-}
-
-// rewriteAttachedMarkersInText rewrites every "(attached <kind> <old>:" or
-// "(attached <kind> <old>)" span whose (kind, old) is in remap in one left-to-
-// right pass and shifts UTF-16 mention offsets past each changed span.
-func rewriteAttachedMarkersInText(text string, mentions []appwire.InputMention, remap map[markerKey]int) (string, []appwire.InputMention) {
-	matches := attachedRefPattern.FindAllStringSubmatchIndex(text, -1)
-	if len(matches) == 0 {
-		return text, mentions
-	}
-	outMentions := slices.Clone(mentions)
-	var b strings.Builder
-	b.Grow(len(text))
-	lastByte := 0
-	deltaUTF16 := 0
-	for _, loc := range matches {
-		kind := text[loc[2]:loc[3]]
-		oldStr := text[loc[4]:loc[5]]
-		oldNum, err := strconv.Atoi(oldStr)
-		if err != nil {
-			continue
-		}
-		newNum, ok := remap[markerKey{kind: kind, marker: oldNum}]
-		if !ok {
-			continue
-		}
-		newStr := strconv.Itoa(newNum)
-		b.WriteString(text[lastByte:loc[4]])
-		b.WriteString(newStr)
-		lastByte = loc[5]
-
-		diff := len(utf16.Encode([]rune(newStr))) - len(utf16.Encode([]rune(oldStr)))
-		if diff != 0 && len(outMentions) > 0 {
-			// Mentions sit in original UTF-16 coordinates; compare against the
-			// end of the original marker digits before accumulating deltaUTF16.
-			spanEndOrigUTF16 := len(utf16.Encode([]rune(text[:loc[5]])))
-			for i := range outMentions {
-				if mentions[i].Offset >= spanEndOrigUTF16 {
-					outMentions[i].Offset += diff
-				}
-			}
-			deltaUTF16 += diff
-		}
-	}
-	_ = deltaUTF16
-	if lastByte == 0 {
-		return text, mentions
-	}
-	b.WriteString(text[lastByte:])
-	return b.String(), outMentions
-}
-
-// clientMutationFileInputItems describes the given attachments as the
-// {type:"file"} items a stored pending input carries: name, media type, and
-// marker only, never bytes. The projection states each attachment's size,
-// serving-host path, and content hash from the durable record.
-func clientMutationFileInputItems(files []schema.AttachedFile) []appwire.InputItem {
-	if len(files) == 0 {
-		return nil
-	}
-	items := make([]appwire.InputItem, 0, len(files))
-	for _, file := range files {
-		item := appwire.InputItem{Type: "file", Name: file.Name, MediaType: file.MediaType}
-		if file.Marker > 0 {
-			item.Metadata = map[string]string{"marker": strconv.Itoa(file.Marker)}
-		}
-		items = append(items, item)
-	}
-	return items
-}
-
-// pendingFileInputMetadata states each durable attachment's staged byte size,
-// serving-host path (its existing attachment reference), and content hash on
-// the pending {type:"file"} item that describes it. A client's own wire input
-// drops size and local identity, so a projection echoing that input would
-// leave another client's pending chip without the identity needed to fetch
-// its bytes on demand. Items and attachments pair in the order they were
-// staged.
-func pendingFileInputMetadata(input []appwire.InputItem, files []schema.AttachedFile) {
-	next := 0
-	for i := range input {
-		if input[i].Type != "file" {
-			continue
-		}
-		if next == len(files) {
-			break
-		}
-		file := files[next]
-		if file.Path != "" {
-			input[i].Path = file.Path
-		}
-		if input[i].Metadata == nil {
-			input[i].Metadata = make(map[string]string, 3)
-		}
-		input[i].Metadata["size"] = strconv.FormatInt(file.Size, 10)
-		if file.SHA != "" {
-			input[i].Metadata["sha"] = file.SHA
-		}
-		next++
-	}
-}
-
-// sanitizedFileInputItems returns copies of the {type:"file"} items in input
-// with the byte and path fields cleared, so an input rebuilt from a canonical
-// payload still names its attachments without carrying their bytes.
-func sanitizedFileInputItems(input []appwire.InputItem) []appwire.InputItem {
-	var items []appwire.InputItem
-	for _, item := range input {
-		if item.Type != "file" {
-			continue
-		}
-		item.Data = nil
-		item.Path = ""
-		items = append(items, item)
-	}
-	return items
-}
-
-// userInputFilesFromAttachments converts recorded attachments into the
-// UserInputFile payload shape, returning nil when there are none.
-func userInputFilesFromAttachments(files []schema.AttachedFile) []events.UserInputFile {
-	if len(files) == 0 {
-		return nil
-	}
-	out := make([]events.UserInputFile, 0, len(files))
-	for _, file := range files {
-		out = append(out, events.UserInputFile{
-			Name:      file.Name,
-			MediaType: file.MediaType,
-			Size:      file.Size,
-			SHA:       file.SHA,
-			Path:      file.Path,
-			Marker:    file.Marker,
-		})
-	}
-	return out
 }
 
 // AcceptClientMutationPromoteQueuedAsSteer durably accepts or replays one
