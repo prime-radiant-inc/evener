@@ -27,6 +27,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/hubtool"
 	"primeradiant.com/evener/agent/internal/installid"
 	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/mcp"
@@ -128,18 +129,11 @@ func (s *Session) nextJobTreeRevision(kind events.EventKind) (string, uint64, bo
 // history, registered tools, context-management state, subagents, plugins, MCP
 // connections, and persistence settings.
 type Session struct {
-	conversation    conversation.State
-	hubClient       SessionHubClient
-	hubGeneration   uint64
-	hubEnabled      bool
-	hubWatchSignal  chan struct{}
-	hubWatchCancels map[string]context.CancelFunc
-	hubOrdinary     map[string]*tool.RegisteredTool
-	// managerOnlyTools names the tools Manager composition registered with no
-	// ordinary registration behind them (see composeHubRegistry). Every spawn
-	// path sets Manager=false, so a child never composes one, and the delegate
-	// tool ceiling must not advertise them.
-	managerOnlyTools map[string]bool
+	conversation conversation.State
+	// hub owns the session's hub binding, watch cancellations, and Manager
+	// composition state. managerOnlyTools inside hub is guarded by
+	// delegateExclusionsMu; every other field is guarded by s.mu.
+	hub hubtool.Runtime
 	// cliMCPServers names the MCP servers only the CLI layers declare (see
 	// initMCP), and cliMCPToolNames the tools they registered. Every spawn path
 	// clears MCPConfigFiles and MCPInline, so a child never discovers those
@@ -194,7 +188,6 @@ type Session struct {
 	// never reads.
 	evidenceProbesMu       sync.Mutex
 	evidenceProbes         map[string]struct{}
-	hubRegistry            *tool.Registry
 	id                     string
 	cfg                    SessionConfig
 	delegateController     *delegateTreeController

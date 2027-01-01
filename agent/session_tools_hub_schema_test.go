@@ -266,19 +266,22 @@ func TestManagerJobWatchOrdinaryBranchDecidedAtCompose(t *testing.T) {
 		},
 	}
 	root.mu.Lock()
+	root.hub.SetEnabled(false)
+	root.hub.Compose(sessionHubHost{s: root})
 	root.reg.Remove("job_watch")
 	if err := root.reg.Register(stub); err != nil {
 		root.mu.Unlock()
 		t.Fatal(err)
 	}
-	stubCopy := stub
-	root.hubOrdinary = map[string]*tool.RegisteredTool{"job_watch": &stubCopy}
+	root.hub.SetEnabled(true)
 	root.rebuildToolDefsCache()
 	held := *root.reg.Get("job_watch")
 	// The runtime mutation the compose/execution gap exposes: the ordinary
 	// tool disappears while the previously composed wrapper is still callable.
+	root.hub.SetEnabled(false)
+	root.hub.Compose(sessionHubHost{s: root})
 	root.reg.Remove("job_watch")
-	root.hubOrdinary = nil
+	root.hub.SetEnabled(true)
 	root.rebuildToolDefsCache()
 	root.mu.Unlock()
 
@@ -428,33 +431,46 @@ func TestManagerProviderSchemasHaveExplicitTypes(t *testing.T) {
 	}
 }
 
-// This is the specific explicit-type contract exposed by the live rejection,
-// not an implementation or claim of OpenAI's full supported-schema validator.
-// Follow schema keywords only, never enum values or other instance annotations.
-func checkManagerSchemaTypes(t *testing.T, schema map[string]any, path string) {
-	t.Helper()
-	if schema["type"] == nil {
-		t.Errorf("%s: schema node has no explicit type", path)
-	}
+func walkSchemaNodes(schema map[string]any, path string, includeExtra bool, visit func(map[string]any, string)) {
+	visit(schema, path)
 	for _, keyword := range []string{"properties", "$defs", "patternProperties"} {
+		if !includeExtra && keyword != "properties" {
+			continue
+		}
 		if children, ok := schema[keyword].(map[string]any); ok {
 			for name, child := range children {
-				checkManagerSchemaTypes(t, child.(map[string]any), path+"."+keyword+"."+name)
+				if m, ok := child.(map[string]any); ok {
+					walkSchemaNodes(m, path+"."+keyword+"."+name, includeExtra, visit)
+				}
 			}
 		}
 	}
 	for _, keyword := range []string{"items", "not", "additionalProperties"} {
+		if !includeExtra && keyword != "items" {
+			continue
+		}
 		if child, ok := schema[keyword].(map[string]any); ok {
-			checkManagerSchemaTypes(t, child, path+"."+keyword)
+			walkSchemaNodes(child, path+"."+keyword, includeExtra, visit)
 		}
 	}
 	for _, keyword := range []string{"anyOf", "oneOf", "allOf"} {
 		if children, ok := schema[keyword].([]any); ok {
 			for i, child := range children {
-				checkManagerSchemaTypes(t, child.(map[string]any), fmt.Sprintf("%s.%s[%d]", path, keyword, i))
+				if m, ok := child.(map[string]any); ok {
+					walkSchemaNodes(m, fmt.Sprintf("%s.%s[%d]", path, keyword, i), includeExtra, visit)
+				}
 			}
 		}
 	}
+}
+
+func checkManagerSchemaTypes(t *testing.T, schema map[string]any, path string) {
+	t.Helper()
+	walkSchemaNodes(schema, path, true, func(node map[string]any, p string) {
+		if node["type"] == nil {
+			t.Errorf("%s: schema node has no explicit type", p)
+		}
+	})
 }
 
 func TestManagerProviderSchemasDefineRequiredPropertiesOnGoogleWire(t *testing.T) {
@@ -468,11 +484,7 @@ func TestManagerProviderSchemasDefineRequiredPropertiesOnGoogleWire(t *testing.T
 
 	checkGoogleTools := func(t *testing.T, tools []llm.ToolDefinition, wantNames []string) {
 		t.Helper()
-		gReq := llm.Request{
-			Model:    res.WireID,
-			Tools:    tools,
-			Messages: []llm.Message{llm.User("schema check")},
-		}
+		gReq := llm.Request{Model: res.WireID, Tools: tools, Messages: []llm.Message{llm.User("schema check")}}
 		body, err := (&google.Protocol{}).BuildBody(gReq, res)
 		if err != nil {
 			t.Fatal(err)
@@ -547,38 +559,18 @@ func TestManagerProviderSchemasDefineRequiredPropertiesOnGoogleWire(t *testing.T
 	})
 }
 
-// Gemini Interactions validates each schema object independently and rejects
-// any non-negated object whose required field is absent from its own properties.
 func checkManagerRequiredInProperties(t *testing.T, schema map[string]any, path string) {
 	t.Helper()
-	if reqRaw, ok := schema["required"].([]any); ok && len(reqRaw) > 0 {
-		props, _ := schema["properties"].(map[string]any)
-		for _, item := range reqRaw {
-			field, _ := item.(string)
-			if props == nil || props[field] == nil {
-				t.Errorf("%s: required field %q is not defined in properties", path, field)
-			}
-		}
-	}
-	if props, ok := schema["properties"].(map[string]any); ok {
-		for name, child := range props {
-			if m, ok := child.(map[string]any); ok {
-				checkManagerRequiredInProperties(t, m, path+".properties."+name)
-			}
-		}
-	}
-	if items, ok := schema["items"].(map[string]any); ok {
-		checkManagerRequiredInProperties(t, items, path+".items")
-	}
-	for _, keyword := range []string{"anyOf", "oneOf", "allOf"} {
-		if children, ok := schema[keyword].([]any); ok {
-			for i, child := range children {
-				if m, ok := child.(map[string]any); ok {
-					checkManagerRequiredInProperties(t, m, fmt.Sprintf("%s.%s[%d]", path, keyword, i))
+	walkSchemaNodes(schema, path, false, func(node map[string]any, p string) {
+		if reqRaw, ok := node["required"].([]any); ok && len(reqRaw) > 0 {
+			props, _ := node["properties"].(map[string]any)
+			for _, item := range reqRaw {
+				if field, _ := item.(string); props == nil || props[field] == nil {
+					t.Errorf("%s: required field %q is not defined in properties", p, field)
 				}
 			}
 		}
-	}
+	})
 }
 
 func TestManagerProviderSchemasRewriteAnyOfOnCopilotGeminiWire(t *testing.T) {
@@ -587,34 +579,17 @@ func TestManagerProviderSchemasRewriteAnyOfOnCopilotGeminiWire(t *testing.T) {
 	req := capturePeerManagerRequest(t)
 	stateDir := t.TempDir()
 	if err := githubcopilot.SaveAuth(stateDir, "github-copilot", githubcopilot.AuthRecord{
-		Instance:      "github-copilot",
-		Scheme:        githubcopilot.AuthScheme,
-		Version:       1,
-		AccessToken:   "github-access-token",
-		CopilotToken:  "copilot-session-token",
-		AccountID:     "account-1",
-		ObtainedAt:    time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC),
-		CopilotExpiry: time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC),
+		Instance: "github-copilot", Scheme: githubcopilot.AuthScheme, Version: 1,
+		AccessToken: "github-access-token", CopilotToken: "copilot-session-token", AccountID: "account-1",
+		ObtainedAt: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC), CopilotExpiry: time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC),
 	}); err != nil {
 		t.Fatalf("SaveAuth: %v", err)
 	}
-	r, err := registry.Load(
-		registry.WithNoUserLayer(),
-		registry.WithoutCache(),
-		registry.WithOffline(true),
-		registry.WithStateRoot(stateDir),
-		registry.WithEnv(func(string) (string, bool) { return "", false }),
-	)
+	r, err := registry.Load(registry.WithNoUserLayer(), registry.WithoutCache(), registry.WithOffline(true), registry.WithStateRoot(stateDir), registry.WithEnv(func(string) (string, bool) { return "", false }))
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.ApplyLiveListing("github-copilot", registry.LiveListing{
-		Authoritative: true,
-		Rows: []registry.Model{
-			{ID: "gemini-3.8-flash"},
-			{ID: "gemini-4-carbon"},
-		},
-	})
+	r.ApplyLiveListing("github-copilot", registry.LiveListing{Authoritative: true, Rows: []registry.Model{{ID: "gemini-3.8-flash"}, {ID: "gemini-4-carbon"}}})
 
 	for _, ref := range []string{"github-copilot/gemini-3.8-flash", "github-copilot/gemini-4-carbon"} {
 		t.Run(ref, func(t *testing.T) {
@@ -629,11 +604,7 @@ func TestManagerProviderSchemasRewriteAnyOfOnCopilotGeminiWire(t *testing.T) {
 				t.Fatalf("%s: ToolSchemaAnyOfAsOneOf = false, want true", ref)
 			}
 			shaped := llm.ShapeRequest(req, res)
-			cReq := llm.Request{
-				Model:    res.WireID,
-				Tools:    shaped.Tools,
-				Messages: []llm.Message{llm.User("schema check")},
-			}
+			cReq := llm.Request{Model: res.WireID, Tools: shaped.Tools, Messages: []llm.Message{llm.User("schema check")}}
 			body, err := (&chatcompletions.Protocol{}).BuildBody(cReq, res)
 			if err != nil {
 				t.Fatal(err)
@@ -686,129 +657,24 @@ func TestManagerProviderSchemasRewriteAnyOfOnCopilotGeminiWire(t *testing.T) {
 			// must stay valid after anyOf -> oneOf conversion on both delegate
 			// and job_watch.
 			for _, tc := range []struct {
-				tool  string
-				name  string
-				args  map[string]any
-				valid bool
+				tool, name, args string
+				valid            bool
 			}{
-				{
-					tool: "delegate", name: "combined_events_and_completion", valid: true,
-					args: map[string]any{
-						"prompt": "work",
-						"intent": "launch worker",
-						"hub": map[string]any{
-							"cwd":   "/repo",
-							"model": "github-copilot/gemini-4-carbon",
-							"watch": map[string]any{"events": []any{"question", "approval"}, "completion": true},
-						},
-					},
-				},
-				{
-					tool: "delegate", name: "events_only", valid: true,
-					args: map[string]any{
-						"prompt": "work",
-						"intent": "launch worker",
-						"hub": map[string]any{
-							"cwd":   "/repo",
-							"model": "github-copilot/gemini-4-carbon",
-							"watch": map[string]any{"events": []any{"question"}},
-						},
-					},
-				},
-				{
-					tool: "delegate", name: "completion_only", valid: true,
-					args: map[string]any{
-						"prompt": "work",
-						"intent": "launch worker",
-						"hub": map[string]any{
-							"cwd":   "/repo",
-							"model": "github-copilot/gemini-4-carbon",
-							"watch": map[string]any{"completion": true},
-						},
-					},
-				},
-				{
-					tool: "delegate", name: "completion_with_empty_events", valid: true,
-					args: map[string]any{
-						"prompt": "work",
-						"intent": "launch worker",
-						"hub": map[string]any{
-							"cwd":   "/repo",
-							"model": "github-copilot/gemini-4-carbon",
-							"watch": map[string]any{"events": []any{}, "completion": true},
-						},
-					},
-				},
-				{
-					tool: "delegate", name: "empty_watch_rejected", valid: false,
-					args: map[string]any{
-						"prompt": "work",
-						"intent": "launch worker",
-						"hub": map[string]any{
-							"cwd":   "/repo",
-							"model": "github-copilot/gemini-4-carbon",
-							"watch": map[string]any{},
-						},
-					},
-				},
-				{
-					tool: "delegate_send", name: "peer_content_only", valid: true,
-					args: map[string]any{"to": "local:peer", "intent": "ask the peer", "content": "hello"},
-				},
-				{
-					tool: "delegate_send", name: "peer_retry_only", valid: true,
-					args: map[string]any{"to": "local:peer", "intent": "ask the peer", "retryMessageId": "m1"},
-				},
-				{
-					tool: "delegate_send", name: "peer_retry_with_content", valid: true,
-					args: map[string]any{"to": "local:peer", "intent": "ask the peer", "retryMessageId": "m1", "content": "again"},
-				},
-				{
-					tool: "delegate_send", name: "peer_empty_rejected", valid: false,
-					args: map[string]any{"to": "local:peer", "intent": "ask the peer"},
-				},
-				{
-					tool: "delegate_send", name: "peer_unrelated_field_only_rejected", valid: false,
-					args: map[string]any{"to": "local:peer", "intent": "ask the peer", "client_mutation_id": "m1"},
-				},
-				{
-					tool: "delegate_send", name: "manager_input_content", valid: true,
-					args: map[string]any{
-						"to": "local:worker", "intent": "steer the worker", "input_mode": "steer", "client_mutation_id": "m2", "expected_instance_id": "i1", "content": "hello",
-					},
-				},
-				{
-					tool: "job_watch", name: "combined_events_and_completion", valid: true,
-					args: map[string]any{
-						"operation": "create",
-						"intent":    "watch worker",
-						"hub":       map[string]any{"ref": "local:worker", "events": []any{"communicate"}, "completion": true},
-					},
-				},
-				{
-					tool: "job_watch", name: "completion_only", valid: true,
-					args: map[string]any{
-						"operation": "create",
-						"intent":    "watch worker",
-						"hub":       map[string]any{"ref": "local:worker", "completion": true},
-					},
-				},
-				{
-					tool: "job_watch", name: "events_only", valid: true,
-					args: map[string]any{
-						"operation": "create",
-						"intent":    "watch worker",
-						"hub":       map[string]any{"ref": "local:worker", "events": []any{"status"}},
-					},
-				},
-				{
-					tool: "job_watch", name: "completion_false_only_rejected", valid: false,
-					args: map[string]any{
-						"operation": "create",
-						"intent":    "watch worker",
-						"hub":       map[string]any{"ref": "local:worker", "completion": false},
-					},
-				},
+				{"delegate", "combined_events_and_completion", `{"prompt":"work","intent":"launch worker","hub":{"cwd":"/repo","model":"github-copilot/gemini-4-carbon","watch":{"events":["question","approval"],"completion":true}}}`, true},
+				{"delegate", "events_only", `{"prompt":"work","intent":"launch worker","hub":{"cwd":"/repo","model":"github-copilot/gemini-4-carbon","watch":{"events":["question"]}}}`, true},
+				{"delegate", "completion_only", `{"prompt":"work","intent":"launch worker","hub":{"cwd":"/repo","model":"github-copilot/gemini-4-carbon","watch":{"completion":true}}}`, true},
+				{"delegate", "completion_with_empty_events", `{"prompt":"work","intent":"launch worker","hub":{"cwd":"/repo","model":"github-copilot/gemini-4-carbon","watch":{"events":[],"completion":true}}}`, true},
+				{"delegate", "empty_watch_rejected", `{"prompt":"work","intent":"launch worker","hub":{"cwd":"/repo","model":"github-copilot/gemini-4-carbon","watch":{}}}`, false},
+				{"delegate_send", "peer_content_only", `{"to":"local:peer","intent":"ask the peer","content":"hello"}`, true},
+				{"delegate_send", "peer_retry_only", `{"to":"local:peer","intent":"ask the peer","retryMessageId":"m1"}`, true},
+				{"delegate_send", "peer_retry_with_content", `{"to":"local:peer","intent":"ask the peer","retryMessageId":"m1","content":"again"}`, true},
+				{"delegate_send", "peer_empty_rejected", `{"to":"local:peer","intent":"ask the peer"}`, false},
+				{"delegate_send", "peer_unrelated_field_only_rejected", `{"to":"local:peer","intent":"ask the peer","client_mutation_id":"m1"}`, false},
+				{"delegate_send", "manager_input_content", `{"to":"local:worker","intent":"steer the worker","input_mode":"steer","client_mutation_id":"m2","expected_instance_id":"i1","content":"hello"}`, true},
+				{"job_watch", "combined_events_and_completion", `{"operation":"create","intent":"watch worker","hub":{"ref":"local:worker","events":["communicate"],"completion":true}}`, true},
+				{"job_watch", "completion_only", `{"operation":"create","intent":"watch worker","hub":{"ref":"local:worker","completion":true}}`, true},
+				{"job_watch", "events_only", `{"operation":"create","intent":"watch worker","hub":{"ref":"local:worker","events":["status"]}}`, true},
+				{"job_watch", "completion_false_only_rejected", `{"operation":"create","intent":"watch worker","hub":{"ref":"local:worker","completion":false}}`, false},
 			} {
 				rawSchema, err := json.Marshal(seen[tc.tool])
 				if err != nil {
@@ -818,7 +684,11 @@ func TestManagerProviderSchemasRewriteAnyOfOnCopilotGeminiWire(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s/%s compile: %v", tc.tool, tc.name, err)
 				}
-				if err := compiled.Validate(tc.args); (err == nil) != tc.valid {
+				var args map[string]any
+				if err := json.Unmarshal([]byte(tc.args), &args); err != nil {
+					t.Fatalf("%s/%s args: %v", tc.tool, tc.name, err)
+				}
+				if err := compiled.Validate(args); (err == nil) != tc.valid {
 					t.Errorf("%s/%s: serialized Copilot schema valid=%v, want %v (err=%v)", tc.tool, tc.name, err == nil, tc.valid, err)
 				}
 			}
@@ -828,26 +698,9 @@ func TestManagerProviderSchemasRewriteAnyOfOnCopilotGeminiWire(t *testing.T) {
 
 func checkNoAnyOfOutsideNot(t *testing.T, schema map[string]any, path string) {
 	t.Helper()
-	if _, hasAnyOf := schema["anyOf"]; hasAnyOf {
-		t.Errorf("%s: Copilot Gemini wire schema must not carry anyOf outside not", path)
-	}
-	if props, ok := schema["properties"].(map[string]any); ok {
-		for name, child := range props {
-			if m, ok := child.(map[string]any); ok {
-				checkNoAnyOfOutsideNot(t, m, path+".properties."+name)
-			}
+	walkSchemaNodes(schema, path, false, func(node map[string]any, p string) {
+		if _, hasAnyOf := node["anyOf"]; hasAnyOf {
+			t.Errorf("%s: Copilot Gemini wire schema must not carry anyOf outside not", p)
 		}
-	}
-	if items, ok := schema["items"].(map[string]any); ok {
-		checkNoAnyOfOutsideNot(t, items, path+".items")
-	}
-	for _, keyword := range []string{"oneOf", "allOf"} {
-		if children, ok := schema[keyword].([]any); ok {
-			for i, child := range children {
-				if m, ok := child.(map[string]any); ok {
-					checkNoAnyOfOutsideNot(t, m, fmt.Sprintf("%s.%s[%d]", path, keyword, i))
-				}
-			}
-		}
-	}
+	})
 }

@@ -342,9 +342,9 @@ func (s *Session) buildPromptData(env execenv.ExecutionEnvironment) (promptData,
 	// and background-jobs prompt surface only when those tools are callable.
 	data.DelegationAllowance = s.delegationAllowance
 	data.CanDelegate = s.canPromptDelegation()
-	data.ManagerEnabled = s.hubEnabled
-	data.ManagerDiscovery = s.hubEnabled && s.reg.Get("job_list") != nil
-	data.ManagerStatus = s.hubEnabled && s.reg.Get("job_status") != nil
+	data.ManagerEnabled = s.hub.Enabled()
+	data.ManagerDiscovery = s.hub.Enabled() && s.reg.Get("job_list") != nil
+	data.ManagerStatus = s.hub.Enabled() && s.reg.Get("job_status") != nil
 	data.WorktreeDisposeOnly = s.worktreeDisposeOnlySurface()
 	data.CallableTools = callable
 	data.DirectReader = directReader

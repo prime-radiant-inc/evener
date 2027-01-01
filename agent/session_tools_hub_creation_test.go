@@ -84,7 +84,7 @@ func TestManagerCreateRejectsInvalidWatchSelectorsBeforeCreate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, client := newManagerCreation(t, newMessagingAdapter())
-			_, err := root.createHubDelegate(t.Context(), managerHubCreateRequest(t, tc.watch))
+			_, err := root.hub.CreateDelegate(t.Context(), sessionHubHost{s: root}, managerHubCreateRequest(t, tc.watch))
 			if len(client.createReqs) != 0 {
 				t.Fatalf("Create calls=%d, want zero before selector rejection", len(client.createReqs))
 			}
@@ -95,18 +95,36 @@ func TestManagerCreateRejectsInvalidWatchSelectorsBeforeCreate(t *testing.T) {
 	}
 }
 
-func TestManagerCreateAcceptsCompletionOnlyWatch(t *testing.T) {
-	root, client := newManagerCreation(t, newMessagingAdapter())
-	value, err := root.createHubDelegate(t.Context(), managerHubCreateRequest(t, map[string]any{"events": []string{}, "completion": true}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, ok := value.(hubtool.CreateOutcome)
-	if !ok || out.Watch.Status != "attached" || out.Watch.WatchID == "" {
-		t.Fatalf("completion-only watch was not attached: %#v", value)
-	}
-	if len(client.createReqs) != 1 || len(client.starts) != 1 {
-		t.Fatalf("Create calls=%d, Start calls=%d; want one each", len(client.createReqs), len(client.starts))
+func TestManagerCreateForwarding(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, host, effort, wantSource string
+	}{
+		{name: "completion_only_watch", wantSource: "local"},
+		{name: "named_host", host: "host-b", wantSource: "host-b"},
+		{name: "reasoning_effort", effort: "high", wantSource: "local"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, client := newManagerCreation(t, newMessagingAdapter())
+			args := managerHubCreateRequest(t, map[string]any{"events": []string{}, "completion": true})
+			if tc.host != "" {
+				args["hub"].(map[string]any)["host"] = tc.host
+			}
+			if tc.effort != "" {
+				args["reasoning_effort"] = tc.effort
+			}
+			value, err := root.hub.CreateDelegate(t.Context(), sessionHubHost{s: root}, args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, ok := value.(hubtool.CreateOutcome)
+			if !ok || out.Created.Status != "created" || out.Watch.Status != "attached" || out.Watch.WatchID == "" || out.Input.Status != "submitted" {
+				t.Fatalf("creation stages = %#v", value)
+			}
+			if len(client.createReqs) != 1 || len(client.starts) != 1 || client.createReqs[0].Source != tc.wantSource || client.createReqs[0].ReasoningEffort != tc.effort {
+				t.Fatalf("create=%+v starts=%d", client.createReqs, len(client.starts))
+			}
+		})
 	}
 }
 
@@ -191,7 +209,7 @@ func TestManagerCreationReturnsPersistedMutationIdentity(t *testing.T) {
 				t.Fatalf("lost recovery identity: %+v", out)
 			}
 			if stage == "unknown" || stage == "missingReceipt" {
-				value, err := root.invokeHubInput(t.Context(), map[string]any{"to": created["ref"], "input_mode": "start", "content": "worker-input", "client_mutation_id": clientMutationID, "expected_instance_id": created["instanceId"]})
+				value, err := root.hub.InvokeInput(t.Context(), sessionHubHost{s: root}, map[string]any{"to": created["ref"], "input_mode": "start", "content": "worker-input", "client_mutation_id": clientMutationID, "expected_instance_id": created["instanceId"]})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -208,47 +226,15 @@ func TestManagerCreationReturnsPersistedMutationIdentity(t *testing.T) {
 	}
 }
 
-// A Manager creation names a host just like every other hub operation: the
-// authoritative roster is the hub's, so the tool forwards the source and lets
-// routeThreadStart resolve or refuse it. An absent host keeps the historical
-// local default.
-func TestManagerCreatePassesTheNamedHost(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct{ name, host, want string }{
-		{name: "named host", host: "host-b", want: "host-b"},
-		{name: "absent host stays local", host: "", want: "local"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root, client := newManagerCreation(t, newMessagingAdapter())
-			args := managerHubCreateRequest(t, map[string]any{"events": []string{}, "completion": true})
-			if tc.host != "" {
-				args["hub"].(map[string]any)["host"] = tc.host
-			}
-			value, err := root.createHubDelegate(t.Context(), args)
-			if err != nil {
-				t.Fatal(err)
-			}
-			out, ok := value.(hubtool.CreateOutcome)
-			if !ok || out.Created.Status != "created" || out.Watch.Status != "attached" || out.Input.Status != "submitted" {
-				t.Fatalf("creation stages = %#v", value)
-			}
-			if len(client.createReqs) != 1 || client.createReqs[0].Source != tc.want {
-				t.Fatalf("create sources = %+v, want one %q", client.createReqs, tc.want)
-			}
-		})
-	}
-}
-
-// A hub-side host refusal is the create stage's error: the tool reports it, does
-// not retry, and never attaches a watch or submits input to a session that was
-// not created.
+// A hub-side host refusal stops at the create stage without attaching a watch
+// or submitting input.
 func TestManagerCreateSurfacesTheHubHostRefusal(t *testing.T) {
 	t.Parallel()
 	root, client := newManagerCreation(t, newMessagingAdapter())
 	client.createHeldErr = appwire.Unavailable("spawn source is not available: ghost")
 	args := managerHubCreateRequest(t, map[string]any{"events": []string{}, "completion": true})
 	args["hub"].(map[string]any)["host"] = "ghost"
-	value, err := root.createHubDelegate(t.Context(), args)
+	value, err := root.hub.CreateDelegate(t.Context(), sessionHubHost{s: root}, args)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,27 +247,5 @@ func TestManagerCreateSurfacesTheHubHostRefusal(t *testing.T) {
 	}
 	if len(client.createReqs) != 1 || len(client.starts) != 0 {
 		t.Fatalf("create calls=%d start calls=%d; want one create and no start", len(client.createReqs), len(client.starts))
-	}
-}
-
-// A hub-branch call that validates still has to reach the wire with its
-// reasoning effort: the create request the hub receives carries it, so the
-// spawned session starts at the requested effort rather than the launch
-// default.
-func TestManagerDelegateHubCreatePassesReasoningEffortToTheSpawn(t *testing.T) {
-	t.Parallel()
-	root, client := newManagerCreation(t, newMessagingAdapter())
-	args := managerHubCreateRequest(t, map[string]any{"events": []string{}, "completion": true})
-	args["reasoning_effort"] = "high"
-	out, err := root.createHubDelegate(t.Context(), args)
-	if err != nil {
-		t.Fatal(err)
-	}
-	created, ok := out.(hubtool.CreateOutcome)
-	if !ok || created.Created.Status != "created" || created.Input.Status != "submitted" {
-		t.Fatalf("creation stages = %#v", out)
-	}
-	if len(client.createReqs) != 1 || client.createReqs[0].ReasoningEffort != "high" {
-		t.Fatalf("create requests = %+v, want one carrying reasoning_effort high", client.createReqs)
 	}
 }
