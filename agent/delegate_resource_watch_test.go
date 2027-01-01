@@ -126,6 +126,57 @@ func TestDelegateWatch_RunEndRegistration(t *testing.T) {
 	}
 }
 
+func (f *stableWatchRuntimeFixture) attachNestedReceiver(t *testing.T) *Session {
+	t.Helper()
+	c := f.controller
+	seedDelegateControllerRunning(t, c, "dlg_receiver", "dlg_source")
+	receiver := &Session{
+		id:                    c.durable["dlg_receiver"].Descriptor.ChildSessionID,
+		stateDir:              c.stateDir,
+		delegateController:    c,
+		delegateRootSessionID: f.root.ID(),
+		owningDelegateID:      "dlg_receiver",
+		state:                 SessionIdle,
+	}
+	writer, err := transcript.NewWriter(transcriptPath(c.stateDir, receiver.ID()), transcript.Header{SessionID: receiver.ID()})
+	if err != nil {
+		t.Fatalf("new receiver transcript: %v", err)
+	}
+	receiver.attachTranscript(writer, nil)
+	c.mu.Lock()
+	c.live["dlg_receiver"].bindFixtureRuntime(receiver)
+	c.mu.Unlock()
+	return receiver
+}
+
+func TestDelegateWatch_ParentNoticeDoesNotWaitForRootResult(t *testing.T) {
+	t.Parallel()
+	f := newStableWatchRuntimeBase(t, nil)
+	c := f.controller
+	receiver := f.attachNestedReceiver(t)
+	t.Cleanup(func() { _ = receiver.closeAttachedTranscript() })
+	lease := leaseForRun("dlg_source", 1)
+	binding := delegateWatchSourceBinding{runtime: f.source, lease: &lease}
+	if _, err := receiver.configureStableWatchOnSource("parent", binding, requireDelegateWatchArgs(t)); err != nil {
+		t.Fatal(err)
+	}
+	plans, err := c.FinishGeneration(lease, delegateFinish{})
+	if err != nil || len(plans.deliveries) != 1 {
+		t.Fatalf("finish: %d packets, err = %v", len(plans.deliveries), err)
+	}
+	if err := f.root.drainPendingWatchSends(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	sends := storedWatchSendEvents(t, f.sourceJM, jobstore.EventWatchSendDelivered)
+	if len(sends) != 1 || !sends[0].WatchSend.EndNotice || len(c.durable[lease.delegateID].PendingDeliveries) != 1 {
+		t.Fatalf("deliveries before root acknowledgement: %+v", sends)
+	}
+	id := watch.StableAttentionID(*sends[0].WatchSend)
+	if countAttentionEntries(t, transcriptPath(c.stateDir, receiver.ID()), id) != 1 || countAttentionEntries(t, f.rootTranscriptPath, id) != 0 {
+		t.Fatal("notice did not reach just the nested receiver")
+	}
+}
+
 func TestDelegateWatch_ParentRequiresLeaseEdgeAndPersistedGrant(t *testing.T) {
 	t.Parallel()
 	root, _, _ := newDelegateResourceBootstrapSession(t)
@@ -1312,30 +1363,12 @@ func TestDelegateWatch_StopFencesAndDrainsBothReceiptClasses(t *testing.T) {
 
 	t.Run("restart cleanup", func(t *testing.T) {
 		fixture := newStableWatchRuntimeBase(t, nil)
-		seedDelegateControllerRunning(t, fixture.controller, "dlg_receiver", "dlg_source")
-		receiverID := "child-dlg_receiver"
-		receiver := &Session{
-			id:                    receiverID,
-			stateDir:              fixture.controller.stateDir,
-			delegateController:    fixture.controller,
-			delegateRootSessionID: fixture.root.ID(),
-			owningDelegateID:      "dlg_receiver",
-			state:                 SessionIdle,
-		}
-		receiverPath := transcriptPath(fixture.controller.stateDir, receiverID)
-		receiverWriter, err := transcript.NewWriter(receiverPath, transcript.Header{SessionID: receiverID})
-		if err != nil {
-			t.Fatalf("new receiver transcript: %v", err)
-		}
-		receiver.attachTranscript(receiverWriter, nil)
-		fixture.controller.mu.Lock()
-		fixture.controller.live["dlg_receiver"].bindFixtureRuntime(receiver)
-		fixture.controller.mu.Unlock()
+		receiver := fixture.attachNestedReceiver(t)
 		if _, err := fixture.sourceJM.configureWatch(watch.Request{
 			Source:               "dlg_source",
 			Target:               watch.Caller,
 			Events:               []string{"communicate"},
-			ReceiverSessionID:    receiverID,
+			ReceiverSessionID:    receiver.ID(),
 			ReceiverDelegateID:   "dlg_receiver",
 			StableReceiver:       true,
 			ReceiverSendInternal: true,

@@ -39,6 +39,54 @@ func TestDelegateWatch_RunFinishPreservesOrdinaryHead(t *testing.T) {
 	}
 }
 
+func TestDelegateWatch_StopSilentSource(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"silent", "dropped"} {
+		t.Run(name, func(t *testing.T) {
+			f := newStableWatchRuntimeFixture(t, nil)
+			c, jm := f.controller, f.sourceJM
+			cfg := f.onlyWatchConfig(t)
+			var high uint64
+			if name == "dropped" {
+				onSessionEventKD(jm, events.EventCommunicate, events.CommunicateData{Message: "unavailable"})
+				head := f.requireOnePending(t).state
+				if err := jm.dropWatchSend(head, cfg, "receiver unavailable"); err != nil {
+					t.Fatal(err)
+				}
+				if countExactWatchSendEvents(loadJobStoreEvents(t, jm), jobstore.EventWatchSendDropped, head) != 1 {
+					t.Fatal("missing drop")
+				}
+				high = head.UpdateSeq
+			}
+			if _, _, _, err := c.StopSubtree(rootDelegateActor(f.root.ID()), cfg.sourceDelegateID); err != nil {
+				t.Fatal(err)
+			}
+			plans, err := c.FinishGeneration(leaseForRun(cfg.sourceDelegateID, cfg.sourceGeneration), delegateFinish{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(jobstore.FoldWatchSends(loadJobStoreEvents(t, jm)).Pending) != 0 {
+				t.Fatal("issued notice before stop completed")
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			if err := c.drainStop(ctx, c.stop, f.root); err != nil {
+				t.Fatal(err)
+			}
+			ids := drainWatchRunAttention(t, f, plans, 0)
+			finish := latestDelegateControllerRunFinished(t, c, cfg.sourceDelegateID)
+			sends := storedWatchSendEvents(t, jm, jobstore.EventWatchSendDelivered)
+			if len(sends) != 1 || len(ids) != 2 || ids[0] != delegateAttentionID(finish.DeliveryID) {
+				t.Fatalf("deliveries = %d, attention = %v, finish = %+v", len(sends), ids, finish)
+			}
+			notice := sends[0].WatchSend
+			if !notice.EndNotice || notice.Key.WatchGeneration != cfg.generation || notice.UpdateSeq <= high || ids[1] != watch.StableAttentionID(*notice) {
+				t.Fatalf("notice after cursor %d: %+v", high, notice)
+			}
+		})
+	}
+}
+
 func TestDelegateWatch_FollowUpPreservesCoalescedHead(t *testing.T) {
 	t.Parallel()
 	fs := newAttentionSyncBarrierFS()
