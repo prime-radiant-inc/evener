@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -143,6 +144,69 @@ func TestConsumeModelStream_Observation_ToolCallEndOnlyThenError(t *testing.T) {
 	}
 	if obs.Phase != llm.PhaseConsume {
 		t.Fatalf("Phase = %v, want PhaseConsume (SalvagedBytes=%d implies a content event was seen)", obs.Phase, obs.SalvagedBytes)
+	}
+}
+
+// TestConsumeModelStream_Observation_ZeroContentPhases covers the two
+// zero-content arms of the three-way error classification: a stall signal
+// (ErrSSEReadTimeout) resolves as PhaseSilentStall, and any other zero-content
+// failure resolves fast as PhaseFastReject. Table-driven so every case gets
+// the full Phase/SalvagedBytes/Partial assertion set — a scenario can't be
+// added here without also covering all three.
+func TestConsumeModelStream_Observation_ZeroContentPhases(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name           string
+		err            error
+		wantPhase      llm.AttemptPhase
+		wantBytes      int
+		wantPartialNil bool
+	}{
+		{
+			name:           "SilentStall",
+			err:            fmt.Errorf("read: %w", llm.ErrSSEReadTimeout),
+			wantPhase:      llm.PhaseSilentStall,
+			wantBytes:      0,
+			wantPartialNil: true,
+		},
+		{
+			name:           "ResponseIdleSilentStall",
+			err:            fmt.Errorf("read: %w", llm.ErrResponseIdleTimeout),
+			wantPhase:      llm.PhaseSilentStall,
+			wantBytes:      0,
+			wantPartialNil: true,
+		},
+		{
+			name:           "FastReject",
+			err:            errors.New("400 bad request"),
+			wantPhase:      llm.PhaseFastReject,
+			wantBytes:      0,
+			wantPartialNil: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := newSession(t)
+			req := llm.Request{Provider: "openai", Model: "gpt-5.2"}
+			st := llm.NewChanStream(nil)
+			st.Send(llm.StreamEvent{Type: llm.StreamEventError, Err: tc.err})
+			st.CloseSend()
+
+			_, obs, err := sess.consumeModelStream(context.Background(), req, st)
+
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("err = %v, want %v", err, tc.err)
+			}
+			if obs.Phase != tc.wantPhase {
+				t.Fatalf("Phase = %v, want %v", obs.Phase, tc.wantPhase)
+			}
+			if obs.SalvagedBytes != tc.wantBytes {
+				t.Fatalf("SalvagedBytes = %d, want %d", obs.SalvagedBytes, tc.wantBytes)
+			}
+			if (obs.Partial == nil) != tc.wantPartialNil {
+				t.Fatalf("Partial = %+v, want nil=%v", obs.Partial, tc.wantPartialNil)
+			}
+		})
 	}
 }
 

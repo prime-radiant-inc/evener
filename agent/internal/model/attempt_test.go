@@ -2,69 +2,12 @@ package model
 
 import (
 	"errors"
-	"fmt"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/llm"
 )
-
-// TestConsumeModelStream_Observation_ZeroContentPhases covers the zero-content
-// arms of the error classification: stall signals resolve as PhaseSilentStall,
-// and a fast zero-content failure resolves as PhaseFastReject. Table-driven so
-// every case gets the full Phase/SalvagedBytes/Partial assertion set.
-func TestConsumeModelStream_Observation_ZeroContentPhases(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name           string
-		err            error
-		wantPhase      llm.AttemptPhase
-		wantBytes      int
-		wantPartialNil bool
-	}{
-		{
-			name:           "SilentStall",
-			err:            fmt.Errorf("read: %w", llm.ErrSSEReadTimeout),
-			wantPhase:      llm.PhaseSilentStall,
-			wantBytes:      0,
-			wantPartialNil: true,
-		},
-		{
-			name:           "ResponseIdleSilentStall",
-			err:            fmt.Errorf("read: %w", llm.ErrResponseIdleTimeout),
-			wantPhase:      llm.PhaseSilentStall,
-			wantBytes:      0,
-			wantPartialNil: true,
-		},
-		{
-			name:           "FastReject",
-			err:            errors.New("400 bad request"),
-			wantPhase:      llm.PhaseFastReject,
-			wantBytes:      0,
-			wantPartialNil: true,
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			synctest.Test(t, func(t *testing.T) {
-				var attempt AttemptObserver
-				obs := attempt.Observe(nil, tc.err, time.Now())
-
-				if obs.Phase != tc.wantPhase {
-					t.Fatalf("Phase = %v, want %v", obs.Phase, tc.wantPhase)
-				}
-				if obs.SalvagedBytes != tc.wantBytes {
-					t.Fatalf("SalvagedBytes = %d, want %d", obs.SalvagedBytes, tc.wantBytes)
-				}
-				if (obs.Partial == nil) != tc.wantPartialNil {
-					t.Fatalf("Partial = %+v, want nil=%v", obs.Partial, tc.wantPartialNil)
-				}
-			})
-		})
-	}
-}
 
 // TestAttemptObserver_ContentWindow pins the content-event span to first to
 // last content event on the content clock, and proves content events still
