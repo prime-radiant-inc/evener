@@ -18,23 +18,7 @@ func TestClientMutation_InterruptWaitReleasesSerializerAndRunnerTerminalizesFenc
 		ClientMutationID: "start-for-interrupt",
 		Input:            []appwire.InputItem{{Type: "text", Text: "interrupt this"}},
 	}
-	started, err := sess.AcceptClientMutationStart(params)
-	if err != nil {
-		t.Fatalf("AcceptClientMutationStart: %v", err)
-	}
-	claimed, ok, err := sess.claimClientMutationStart()
-	if err != nil || !ok {
-		t.Fatalf("claimClientMutationStart: claimed=%#v ok=%v err=%v", claimed, ok, err)
-	}
-	if err := sess.acceptUserInput(
-		withQueuedClientMutation(context.Background(), claimed),
-		claimed.Text,
-		claimed.Images,
-		nil,
-		false,
-	); err != nil {
-		t.Fatalf("incorporate start: %v", err)
-	}
+	started := startIncorporatedInterruptTurn(t, sess, params)
 	interrupt := appwire.TurnInterruptParams{
 		ClientMutationID: "interrupt-barrier",
 	}
@@ -148,23 +132,7 @@ func TestClientMutation_InterruptCrashAfterFenceRecoversTerminalReceipt(t *testi
 		ClientMutationID: "start-before-interrupt-crash",
 		Input:            []appwire.InputItem{{Type: "text", Text: "interrupt across restart"}},
 	}
-	started, err := sess.AcceptClientMutationStart(start)
-	if err != nil {
-		t.Fatalf("AcceptClientMutationStart: %v", err)
-	}
-	claimed, ok, err := sess.claimClientMutationStart()
-	if err != nil || !ok {
-		t.Fatalf("claimClientMutationStart: claimed=%#v ok=%v err=%v", claimed, ok, err)
-	}
-	if err := sess.acceptUserInput(
-		withQueuedClientMutation(context.Background(), claimed),
-		claimed.Text,
-		claimed.Images,
-		nil,
-		false,
-	); err != nil {
-		t.Fatalf("incorporate start: %v", err)
-	}
+	started := startIncorporatedInterruptTurn(t, sess, start)
 	injected := errors.New("crash after interrupt fence")
 	sess.clientMutations.Faults.AfterReservation = func() error { return injected }
 	interrupt := appwire.TurnInterruptParams{
@@ -221,23 +189,7 @@ func TestClientMutation_InterruptReservationFaultSameProcessRetryTakesOverAndCan
 		ClientMutationID: "start-before-interrupt-takeover",
 		Input:            []appwire.InputItem{{Type: "text", Text: "cancel on takeover"}},
 	}
-	started, err := sess.AcceptClientMutationStart(start)
-	if err != nil {
-		t.Fatalf("AcceptClientMutationStart: %v", err)
-	}
-	claimed, ok, err := sess.claimClientMutationStart()
-	if err != nil || !ok {
-		t.Fatalf("claimClientMutationStart: claimed=%#v ok=%v err=%v", claimed, ok, err)
-	}
-	if err := sess.acceptUserInput(
-		withQueuedClientMutation(context.Background(), claimed),
-		claimed.Text,
-		claimed.Images,
-		nil,
-		false,
-	); err != nil {
-		t.Fatalf("incorporate start: %v", err)
-	}
+	started := startIncorporatedInterruptTurn(t, sess, start)
 	injected := errors.New("reservation owner lost")
 	faulted := false
 	sess.clientMutations.Faults.AfterReservation = func() error {
@@ -344,7 +296,12 @@ func TestClientMutation_InterruptAcceptedStartFallbackTerminalizesTargetAtomical
 
 func TestClientMutation_InterruptPostSignalEffectFailureDirectRetryDoesNotCancelTwice(t *testing.T) {
 	t.Parallel()
-	sess, start, started := newIncorporatedInterruptTestStart(t, "direct")
+	start := appwire.TurnStartParams{
+		ClientMutationID: "start-before-post-signal-direct",
+		Input:            []appwire.InputItem{{Type: "text", Text: "interrupt after signal direct"}},
+	}
+	sess := newQueuePersistTestSession(t, t.TempDir())
+	started := startIncorporatedInterruptTurn(t, sess, start)
 	defer sess.Close()
 	interrupt := appwire.TurnInterruptParams{
 		ClientMutationID: "interrupt-post-signal-direct",
@@ -394,7 +351,12 @@ func TestClientMutation_InterruptPostSignalEffectFailureDirectRetryDoesNotCancel
 
 func TestClientMutation_InterruptPostSignalEffectFailureJoinedRetryDoesNotCancelTwice(t *testing.T) {
 	t.Parallel()
-	sess, start, started := newIncorporatedInterruptTestStart(t, "joined")
+	start := appwire.TurnStartParams{
+		ClientMutationID: "start-before-post-signal-joined",
+		Input:            []appwire.InputItem{{Type: "text", Text: "interrupt after signal joined"}},
+	}
+	sess := newQueuePersistTestSession(t, t.TempDir())
+	started := startIncorporatedInterruptTurn(t, sess, start)
 	defer sess.Close()
 	interrupt := appwire.TurnInterruptParams{
 		ClientMutationID: "interrupt-post-signal-joined",
@@ -461,16 +423,10 @@ func TestClientMutation_InterruptPostSignalEffectFailureJoinedRetryDoesNotCancel
 	assertAtomicInterruptedMutation(t, sess, start.ClientMutationID, interrupt.ClientMutationID)
 }
 
-func newIncorporatedInterruptTestStart(
-	t *testing.T,
-	suffix string,
-) (*Session, appwire.TurnStartParams, appwire.TurnStartResponse) {
+// startIncorporatedInterruptTurn accepts, claims and incorporates one durable
+// start so a test can interrupt a running turn.
+func startIncorporatedInterruptTurn(t *testing.T, sess *Session, start appwire.TurnStartParams) appwire.TurnStartResponse {
 	t.Helper()
-	sess := newQueuePersistTestSession(t, t.TempDir())
-	start := appwire.TurnStartParams{
-		ClientMutationID: "start-before-post-signal-" + suffix,
-		Input:            []appwire.InputItem{{Type: "text", Text: "interrupt after signal " + suffix}},
-	}
 	started, err := sess.AcceptClientMutationStart(start)
 	if err != nil {
 		t.Fatalf("AcceptClientMutationStart: %v", err)
@@ -488,7 +444,7 @@ func newIncorporatedInterruptTestStart(
 	); err != nil {
 		t.Fatalf("incorporate start: %v", err)
 	}
-	return sess, start, started
+	return started
 }
 
 func assertAtomicInterruptedMutation(t *testing.T, sess *Session, targetID, interruptID string) {
