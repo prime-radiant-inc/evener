@@ -722,44 +722,53 @@ func TestClientMutation_StartLifecycleTerminalizesAfterRunnerCompletion(t *testi
 	}
 }
 
+// crashStartIncorporationAtBoundary claims a start, injects a pre-append
+// failure, and crashes the session at the named failure-recovery boundary.
+func crashStartIncorporationAtBoundary(t *testing.T, boundary, mutationID, text string) (string, string, appwire.TurnStartParams, appwire.TurnStartResponse, *Session) {
+	t.Helper()
+	dir := t.TempDir()
+	sess := newQueuePersistTestSession(t, dir)
+	id := sess.ID()
+	params := appwire.TurnStartParams{
+		ClientMutationID: mutationID,
+		Input:            []appwire.InputItem{{Type: "text", Text: text}},
+	}
+	started, err := sess.AcceptClientMutationStart(params)
+	if err != nil {
+		t.Fatalf("AcceptClientMutationStart: %v", err)
+	}
+	claimed, ok, err := sess.claimClientMutationStart()
+	if err != nil || !ok {
+		t.Fatalf("claimClientMutationStart: claimed=%#v ok=%v err=%v", claimed, ok, err)
+	}
+	failure := errors.New("deterministic pre-append failure")
+	crash := errors.New("simulated crash at " + boundary)
+	sess.clientMutationPreAppendFailure = func(schema.Turn) error { return failure }
+	sess.clientMutationFailureRecoveryFault = func(got string) error {
+		if got == boundary {
+			return crash
+		}
+		return nil
+	}
+	err = sess.acceptUserInput(
+		withQueuedClientMutation(context.Background(), claimed),
+		claimed.Text,
+		claimed.Images,
+		nil,
+		false,
+	)
+	if !errors.Is(err, failure) || !errors.Is(err, crash) {
+		t.Fatalf("acceptUserInput error = %v, want failure and crash", err)
+	}
+	return dir, id, params, started, sess
+}
+
 func TestClientMutation_IncorporationFailureCrashBoundariesRecoverWithoutDuplicates(t *testing.T) {
 	t.Parallel()
 	for _, boundary := range []string{"after_user", "after_failure"} {
 		t.Run(boundary, func(t *testing.T) {
-			dir := t.TempDir()
-			sess := newQueuePersistTestSession(t, dir)
-			id := sess.ID()
-			params := appwire.TurnStartParams{
-				ClientMutationID: "start-failure-crash-" + boundary,
-				Input:            []appwire.InputItem{{Type: "text", Text: "recover failed start"}},
-			}
-			started, err := sess.AcceptClientMutationStart(params)
-			if err != nil {
-				t.Fatalf("AcceptClientMutationStart: %v", err)
-			}
-			claimed, ok, err := sess.claimClientMutationStart()
-			if err != nil || !ok {
-				t.Fatalf("claimClientMutationStart: claimed=%#v ok=%v err=%v", claimed, ok, err)
-			}
-			failure := errors.New("deterministic pre-append failure")
-			crash := errors.New("simulated crash at " + boundary)
-			sess.clientMutationPreAppendFailure = func(schema.Turn) error { return failure }
-			sess.clientMutationFailureRecoveryFault = func(got string) error {
-				if got == boundary {
-					return crash
-				}
-				return nil
-			}
-			err = sess.acceptUserInput(
-				withQueuedClientMutation(context.Background(), claimed),
-				claimed.Text,
-				claimed.Images,
-				nil,
-				false,
-			)
-			if !errors.Is(err, failure) || !errors.Is(err, crash) {
-				t.Fatalf("acceptUserInput error = %v, want failure and crash", err)
-			}
+			dir, id, params, started, sess := crashStartIncorporationAtBoundary(
+				t, boundary, "start-failure-crash-"+boundary, "recover failed start")
 			record := sess.clientMutations.Snapshot().Journal[params.ClientMutationID]
 			if record.ExecutionState != "failureRecording" || record.Failure == nil {
 				t.Fatalf("crash did not retain failure intent: %#v", record)
@@ -806,39 +815,8 @@ func TestRestoreSession_RestoredTranscriptIncludesClientMutationFailureRecovery(
 	t.Parallel()
 	for _, boundary := range []string{"after_user", "after_failure"} {
 		t.Run(boundary, func(t *testing.T) {
-			dir := t.TempDir()
-			sess := newQueuePersistTestSession(t, dir)
-			id := sess.ID()
-			params := appwire.TurnStartParams{
-				ClientMutationID: "start-failure-recovery-visibility-" + boundary,
-				Input:            []appwire.InputItem{{Type: "text", Text: "recover failed start for the retained list"}},
-			}
-			started, err := sess.AcceptClientMutationStart(params)
-			if err != nil {
-				t.Fatalf("AcceptClientMutationStart: %v", err)
-			}
-			claimed, ok, err := sess.claimClientMutationStart()
-			if err != nil || !ok {
-				t.Fatalf("claimClientMutationStart: claimed=%#v ok=%v err=%v", claimed, ok, err)
-			}
-			failure := errors.New("deterministic pre-append failure")
-			crash := errors.New("simulated crash at " + boundary)
-			sess.clientMutationPreAppendFailure = func(schema.Turn) error { return failure }
-			sess.clientMutationFailureRecoveryFault = func(got string) error {
-				if got == boundary {
-					return crash
-				}
-				return nil
-			}
-			if err := sess.acceptUserInput(
-				withQueuedClientMutation(context.Background(), claimed),
-				claimed.Text,
-				claimed.Images,
-				nil,
-				false,
-			); !errors.Is(err, failure) || !errors.Is(err, crash) {
-				t.Fatalf("acceptUserInput error = %v, want failure and crash", err)
-			}
+			dir, id, params, started, sess := crashStartIncorporationAtBoundary(
+				t, boundary, "start-failure-recovery-visibility-"+boundary, "recover failed start for the retained list")
 			sess.Close()
 
 			var entries []transcript.Entry

@@ -87,6 +87,12 @@ func runTranscriptCatchup(ctx context.Context, web *WebServer) {
 
 func (w *transcriptCatchup) close() {
 	w.owners.close()
+	w.resetScan()
+}
+
+// An install or catalog pause can outlast a server's registration. Keep the
+// observed claims until their process exits or this hub shuts down.
+func (w *transcriptCatchup) resetScan() {
 	w.reaper.close()
 	if w.families != nil {
 		w.families.close()
@@ -108,7 +114,7 @@ func (w *transcriptCatchup) step(ctx context.Context, web *WebServer) (transcrip
 	// installation at the start of a wake and again before acting on it.
 	continuing := w.families != nil && !w.families.prep.ready && len(entries) > 0
 	if gen == 0 || (!continuing && !transcriptInstallReady(web)) {
-		w.close()
+		w.resetScan()
 		return batch, nil
 	}
 	glob, err := DefaultStateGlob()
@@ -147,10 +153,10 @@ func (w *transcriptCatchup) step(ctx context.Context, web *WebServer) (transcrip
 		return batch, nil
 	}
 	if continuing && !transcriptInstallReady(web) {
-		w.close()
+		w.resetScan()
 		return batch, nil
 	}
-	if ok, err := w.owners.refresh(ctx, past, w.families); !ok || err != nil {
+	if ok, err := w.owners.refresh(ctx, past, w.families, web.cfg.RunDir); !ok || err != nil {
 		if errors.Is(err, errTranscriptFamilyUncertain) {
 			w.families.close()
 			w.families = nil
@@ -158,7 +164,7 @@ func (w *transcriptCatchup) step(ctx context.Context, web *WebServer) (transcrip
 		return batch, err
 	}
 
-	before := w.owners.before(time.Now().Add(-time.Hour))
+	before := time.Now().Add(-time.Hour)
 	var failures error
 	inspect := func(entry hubcore.PastEntry) bool {
 		if !canonicalTranscriptEntry(projects, entry) {
