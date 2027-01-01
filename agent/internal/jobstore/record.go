@@ -79,6 +79,7 @@ type WatchRecord struct {
 	SourceDelegateID         string    `json:"source_delegate_id,omitempty"`
 	SourceDelegateGeneration uint64    `json:"source_delegate_generation,omitempty"`
 	StableReceiver           bool      `json:"stable_receiver,omitempty"`
+	OneShotDeadline          time.Time `json:"-"`
 	EndedAt                  time.Time `json:"ended_at,omitzero"`
 	EndedSeq                 int       `json:"ended_seq,omitempty"`
 	// Receiver identity, folded out of the registration's config snapshot: WHO

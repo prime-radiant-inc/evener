@@ -91,6 +91,12 @@ Questions and watches **can** pin the daemon indefinitely. An unanswered
 blocker; neither is a timeout that expires on its own. That is deliberate: the
 session has work a person asked for, so it is not idle.
 
+When a delegate releases its runtime, a stable watch on that delegate's events
+can remain in the journal without a live source. This registration and elapsed
+one-shot self timers on a cold delegate do not block retirement. Restore ends
+them rather than rearming them. Pending sends still block, as do live watches,
+future timers, repeating timers and registrations with uncertain timing.
+
 Idle delegates and worktrees are preserved. An idle, resumable delegate does not
 block retirement once its whole subtree is settled and its descriptor,
 transcript, environment and lane ownership can be preserved; the delegate's
