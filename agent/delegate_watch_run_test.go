@@ -39,6 +39,54 @@ func TestDelegateWatch_RunFinishPreservesOrdinaryHead(t *testing.T) {
 	}
 }
 
+func TestDelegateWatch_FollowUpPreservesCoalescedHead(t *testing.T) {
+	t.Parallel()
+	fs := newAttentionSyncBarrierFS()
+	f := newStableWatchRuntimeFixture(t, fs)
+	old, head, _ := seedSupersededStableWatchAckFailure(t, f, fs)
+	lease := leaseForRun(head.SourceDelegateID, head.SourceDelegateGeneration)
+	plans, err := f.controller.FinishGeneration(lease, delegateFinish{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reportFinalizeTailDone(t, f.controller, lease, f.source)
+	if _, _, err := f.root.acceptDelegateDeliveryPlan(plans.deliveries[0]); err != nil {
+		t.Fatal(err)
+	}
+	next := startHarnessDelegateGeneration(t, f.controller, rootDelegateActor(f.root.ID()), lease.delegateID, f.source)
+	if _, err := jobWatchToolWithContext(t.Context(), f.root, map[string]any{
+		"operation": "create", "source": lease.delegateID, "events": []any{"communicate"},
+	}, 4096); err != nil {
+		t.Fatal(err)
+	}
+	cfg := f.onlyWatchConfig(t)
+	if cfg.sourceGeneration != next.generation || cfg.generation == old.Key.WatchGeneration || len(cfg.pending) != 0 {
+		t.Fatalf("successor watch: %+v", cfg)
+	}
+	if _, err := jobWatchToolWithContext(t.Context(), f.root, map[string]any{
+		"operation": "clear", "watch_id": cfg.watchID,
+	}, 4096); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.requireOnePending(t).state; got.Key != head.Key || got.UpdateSeq != head.UpdateSeq {
+		t.Fatalf("successor clear changed the old head: %+v", got)
+	}
+	for range 2 {
+		if err := f.root.drainPendingWatchSends(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	log := loadJobStoreEvents(t, f.sourceJM)
+	for _, frame := range []jobstore.WatchSendState{old, head} {
+		if countExactWatchSendEvents(log, jobstore.EventWatchSendDelivered, frame) != 1 || countAttentionEntries(t, f.rootTranscriptPath, watch.StableAttentionID(frame)) != 1 {
+			t.Fatalf("missing or repeated cursor %d: %+v", frame.UpdateSeq, log)
+		}
+	}
+	if len(jobstore.FoldWatchSends(log).Pending) != 0 || len(f.controller.watchRunEnds) != 0 || len(stableWatchDeliveryReceiptIDs(f.controller)) != 0 {
+		t.Fatal("old run still owns delivery after both acknowledgements")
+	}
+}
+
 func TestDelegateWatch_RunFinishEndsSilentRegistration(t *testing.T) {
 	t.Parallel()
 	f := newStableWatchRuntimeFixture(t, nil)
