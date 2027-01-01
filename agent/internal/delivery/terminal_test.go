@@ -568,3 +568,15 @@ func TestFormatJobNotificationBlock_NonTimerWatchUnchanged(t *testing.T) {
 		t.Fatalf("non-timer watch block changed:\n%s", block)
 	}
 }
+
+// A token notification carries its own copy of the delivery's provenance.
+func TestWatchSendTokenNotificationCopiesProvenance(t *testing.T) {
+	state := jobstore.WatchSendState{
+		Key:        jobstore.WatchSendKey{ResolvedWatchedIdentity: "job_token"},
+		Provenance: provenance.WithWatch(nil, "watch_parent", "generation", "delivery", "S1", "job_token"),
+	}
+	note := WatchSendTokenNotification("child", state)
+	if note.Provenance == nil || note.Provenance == state.Provenance {
+		t.Fatalf("notification provenance = %p, want a distinct copy of %p", note.Provenance, state.Provenance)
+	}
+}

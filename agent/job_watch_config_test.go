@@ -2,15 +2,19 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
+	"primeradiant.com/evener/agent/provenance"
 )
 
 func TestConfigureWatchRequiresCondition(t *testing.T) {
@@ -1301,5 +1305,484 @@ func TestWatchRepairErrorsNameTheResultTool(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A watch config owns its own copy of the mutable arguments it was built
+// from: a caller that edits its request afterwards changes nothing about the
+// installed watch.
+func TestNewWatchConfigDoesNotAliasTheRequest(t *testing.T) {
+	args := watch.Request{
+		Target:      "job_config",
+		OutputMatch: "ready",
+		Events:      []string{"assistant.tool"},
+		Every:       2,
+		EventFilter: &watch.EventFilter{ToolName: "read_file", Status: "ok"},
+		Send:        &watch.Send{To: "dlg_config"},
+	}
+	cfg, err := newWatchConfig(args, time.Unix(1, 0).UTC(), "")
+	if err != nil {
+		t.Fatalf("newWatchConfig: %v", err)
+	}
+	if cfg.send == args.Send || cfg.eventFilter == args.EventFilter {
+		t.Fatalf("config shares its send or filter with the request: %+v", cfg)
+	}
+	args.Send.To = "mutated"
+	args.EventFilter.ToolName = "mutated"
+	args.Events[0] = "job.notification"
+	if cfg.send.To != "dlg_config" || cfg.eventFilter.ToolName != "read_file" || cfg.events[0] != "assistant.tool" {
+		t.Fatalf("config changed after the request was edited: send=%+v filter=%+v events=%v", cfg.send, cfg.eventFilter, cfg.events)
+	}
+}
+
+// An output_match pattern that does not compile is refused as a bad request
+// before any watch exists.
+func TestNewWatchConfigRefusesAnOutputMatchThatDoesNotCompile(t *testing.T) {
+	_, err := newWatchConfig(watch.Request{Target: "job_config", OutputMatch: "("}, time.Unix(1, 0).UTC(), "")
+	if err == nil || !strings.HasPrefix(err.Error(), "invalid_request:") {
+		t.Fatalf("error = %v, want an invalid_request error", err)
+	}
+}
+
+// Configuring a watch whose output_match does not compile fails the install
+// without leaving a watch behind.
+func TestConfigureWatchRefusesAnOutputMatchThatDoesNotCompile(t *testing.T) {
+	jm := newOutputWatchManager(t)
+	rec := createJobWithOutput(t, jm, "output\n")
+	_, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "("})
+	if err == nil || !strings.HasPrefix(err.Error(), "invalid_request:") {
+		t.Fatalf("error = %v, want an invalid_request error", err)
+	}
+	if count := jm.watchCount(); count != 0 {
+		t.Fatalf("refused install left %d watches", count)
+	}
+}
+
+// A job running in this manager is a watchable target until its runtime marks
+// it terminal or finalizing; each state is refused as target_terminal, and
+// only a terminal job is eligible for catch-up.
+func TestWatchTargetStateOfARunningJob(t *testing.T) {
+	jm := newOutputWatchManager(t)
+	rec, err := jm.createShell(createShellOpts{Command: "watch target fixture"})
+	if err != nil {
+		t.Fatalf("create shell: %v", err)
+	}
+	if err := jm.validateWatchTarget(rec.JobID); err != nil {
+		t.Fatalf("running target refused: %v", err)
+	}
+	if status, _, terminal, err := jm.terminalWatchTargetStatus(rec.JobID); err != nil || terminal || status != "" {
+		t.Fatalf("running target status = (%q, %v, %v)", status, terminal, err)
+	}
+
+	// A store record that already reads finished does not make a job the
+	// runtime still holds as running eligible for catch-up: its output is
+	// still settling.
+	finished := time.Unix(2, 0).UTC()
+	if err := jm.appendEvent(jobstore.Event{
+		Kind: jobstore.EventJobFinished, TS: finished, JobID: rec.JobID,
+		Status: jobstore.StatusCompleted, EndedAt: &finished,
+	}); err != nil {
+		t.Fatalf("journal finish: %v", err)
+	}
+	if status, _, terminal, err := jm.terminalWatchTargetStatus(rec.JobID); err != nil || terminal || status != "" {
+		t.Fatalf("running job with a finished store record: status = (%q, %v, %v), want not eligible", status, terminal, err)
+	}
+
+	jm.mu.Lock()
+	run := jm.runs.Get(rec.JobID)
+	run.Terminal = &job.TerminalJob{Status: jobstore.StatusCompleted}
+	jm.mu.Unlock()
+	if err := jm.validateWatchTarget(rec.JobID); err == nil || !strings.HasPrefix(err.Error(), "target_terminal:") {
+		t.Fatalf("terminal runtime target error = %v, want target_terminal", err)
+	}
+	if status, _, terminal, err := jm.terminalWatchTargetStatus(rec.JobID); err != nil || !terminal || status != jobstore.StatusCompleted {
+		t.Fatalf("terminal runtime target status = (%q, %v, %v)", status, terminal, err)
+	}
+
+	jm.mu.Lock()
+	run.Terminal = nil
+	run.Finalize = &job.FinalizeAttempt{Done: make(chan struct{})}
+	jm.mu.Unlock()
+	if err := jm.validateWatchTarget(rec.JobID); err == nil || !strings.HasPrefix(err.Error(), "target_terminal:") {
+		t.Fatalf("finalizing target error = %v, want target_terminal", err)
+	}
+	if status, _, terminal, err := jm.terminalWatchTargetStatus(rec.JobID); err != nil || terminal || status != "" {
+		t.Fatalf("finalizing target status = (%q, %v, %v), want not eligible for catch-up", status, terminal, err)
+	}
+}
+
+// A store that cannot be read fails target validation and terminal lookup
+// with the store's error. It is not reported as a missing target.
+func TestWatchTargetChecksReportAnUnreadableStore(t *testing.T) {
+	jm := newOutputWatchManager(t)
+	if err := jm.closeStoreOnly(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+	err := jm.validateWatchTarget("job_missing")
+	if err == nil || errors.Is(err, watch.ErrTargetNotFound) {
+		t.Fatalf("validateWatchTarget error = %v, want the store failure", err)
+	}
+	if _, _, terminal, err := jm.terminalWatchTargetStatus("job_missing"); err == nil || terminal {
+		t.Fatalf("terminalWatchTargetStatus = terminal %v err %v, want the store failure", terminal, err)
+	}
+}
+
+// A watched job's causal provenance is a private copy of what the store
+// holds. Session targets, unknown jobs, and an unreadable store have none.
+func TestJobProvenanceForWatch(t *testing.T) {
+	jm := newOutputWatchManager(t)
+	now := time.Unix(1, 0).UTC()
+	stored := provenance.WithWatch(nil, "ancestor", "g0", "d0", jm.sessionID, "job_provenance")
+	if err := jm.appendEvent(jobstore.Event{
+		Kind: jobstore.EventJobStarted, TS: now, JobID: "job_provenance", Type: jobstore.JobShell,
+		OwnerSessionID: jm.sessionID, VisibleToSession: jm.sessionID, StartedAt: &now, Provenance: stored,
+	}); err != nil {
+		t.Fatalf("seed job: %v", err)
+	}
+
+	if got := jobProvenanceForWatch(jm, watch.Caller); got != nil {
+		t.Fatalf("session target provenance = %+v, want none", got)
+	}
+	got := jobProvenanceForWatch(jm, "job_provenance")
+	if got == nil || got == stored {
+		t.Fatalf("stored job provenance = %p (store copy %p), want a distinct copy", got, stored)
+	}
+	if got := jobProvenanceForWatch(jm, "job_unknown"); got != nil {
+		t.Fatalf("unknown job provenance = %+v, want none", got)
+	}
+
+	if err := jm.closeStoreOnly(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+	if got := jobProvenanceForWatch(jm, "job_provenance"); got != nil {
+		t.Fatalf("provenance from an unreadable store = %+v, want none", got)
+	}
+}
+
+// configureWatch rejects an empty target before any normalization.
+func TestS1Cov_configureWatch_EmptyTarget(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	if res, err := jm.configureWatch(watch.Request{Target: ""}); err == nil || res.Watching || jm.watchCount() != 0 {
+		t.Fatalf("configure empty target = (%+v, %v), live watches = %d", res, err, jm.watchCount())
+	}
+}
+
+func TestS1Cov_validateWatchTarget_CorruptLog(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	now := jm.now()
+	if err := jm.appendEvent(jobstore.Event{
+		Kind: jobstore.EventJobStarted, TS: now, JobID: "job_seed",
+		Type: jobstore.JobShell, OwnerSessionID: jm.sessionID, StartedAt: &now,
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	s1cov_corruptJobLog(t, filepath.Join(jm.dir, "jobs.jsonl"))
+	if err := jm.validateWatchTarget("job_absent"); err == nil {
+		t.Fatal("corrupt log must fail target validation")
+	}
+}
+
+func TestS1Cov_terminalWatchTargetStatus(t *testing.T) {
+	t.Parallel()
+	t.Run("session_target", func(t *testing.T) {
+		jm := newTestJM(t)
+		status, _, terminal, err := jm.terminalWatchTargetStatus(watch.Caller)
+		if err != nil || terminal || status != "" {
+			t.Fatalf("session target = %q/%v/%v, want empty/false/nil", status, terminal, err)
+		}
+	})
+	t.Run("running_store_record_not_terminal", func(t *testing.T) {
+		jm := newTestJM(t)
+		now := jm.now()
+		if err := jm.appendEvent(jobstore.Event{
+			Kind: jobstore.EventJobStarted, TS: now, JobID: "job_run",
+			Type: jobstore.JobShell, OwnerSessionID: jm.sessionID, StartedAt: &now,
+		}); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+		status, _, terminal, err := jm.terminalWatchTargetStatus("job_run")
+		if err != nil || terminal || status != "" {
+			t.Fatalf("running record = %q/%v/%v, want empty/false/nil", status, terminal, err)
+		}
+	})
+	t.Run("corrupt_log", func(t *testing.T) {
+		jm := newTestJM(t)
+		now := jm.now()
+		if err := jm.appendEvent(jobstore.Event{
+			Kind: jobstore.EventJobStarted, TS: now, JobID: "job_x",
+			Type: jobstore.JobShell, OwnerSessionID: jm.sessionID, StartedAt: &now,
+		}); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+		s1cov_corruptJobLog(t, filepath.Join(jm.dir, "jobs.jsonl"))
+		if _, _, _, err := jm.terminalWatchTargetStatus("job_absent"); err == nil {
+			t.Fatal("corrupt log must error")
+		}
+	})
+}
+
+// A watch request on a store that has been closed fails with the store's own
+// error, whether the request names a job that was never recorded or a job
+// whose recorded state would have allowed a catch-up, and installs nothing.
+func TestConfigureWatchOnAClosedStoreFailsWithTheStoreFault(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	if err := jm.closeStoreOnly(); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := jm.configureWatch(watch.Request{Target: "job_missing", OutputMatch: "ready"})
+	if !errors.Is(err, jobstore.ErrStoreClosed) {
+		t.Fatalf("configureWatch = (%+v, %v), want ErrStoreClosed", res, err)
+	}
+	if res.Watching || res.Fired || jm.watchCount() != 0 {
+		t.Fatalf("result = %+v with %d live watches, want nothing installed", res, jm.watchCount())
+	}
+}
+
+// A job that is recorded as running but has no live run cannot be watched. If
+// the store is lost between the first check and the one made under the lock,
+// the request fails with the store's error and installs nothing.
+func TestConfigureWatchReportsAStoreLostBeforeTheTargetIsRevalidated(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	journalJob(t, jm, "job_revalidate", jm.sessionID, "", jm.now())
+
+	_, err := jm.configureWatchWithHooks(
+		watch.Request{Target: "job_revalidate", Events: []string{"job.notification"}},
+		watchConfigureHooks{beforeTargetRevalidate: func(string) {
+			if closeErr := jm.closeStoreOnly(); closeErr != nil {
+				t.Errorf("close store: %v", closeErr)
+			}
+		}},
+	)
+	if !errors.Is(err, jobstore.ErrStoreClosed) {
+		t.Fatalf("configureWatch error = %v, want ErrStoreClosed", err)
+	}
+	if jm.watchCount() != 0 {
+		t.Fatalf("live watches = %d, want none", jm.watchCount())
+	}
+}
+
+// Replacing a watch is one durable step. When it cannot be written the old
+// watch stays installed and unchanged, and the same request succeeds once the
+// store accepts writes again.
+func TestConfigureWatchReplacementThatCannotBeWrittenKeepsTheOldWatch(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	first, err := jm.configureWatch(watch.Request{Target: watch.Caller, Events: []string{"job.notification"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fault := errors.New("replacement append fault")
+	realAppendEvents := jm.appendEvents
+	jm.appendEvents = func([]jobstore.Event) error { return fault }
+
+	replacement := watch.Request{Target: watch.Caller, Events: []string{"communicate"}}
+	if _, err := jm.configureWatch(replacement); !errors.Is(err, fault) {
+		t.Fatalf("configureWatch error = %v, want the append fault", err)
+	}
+	live := inspectLiveWatches(t, jm)
+	if len(live) != 1 || live[0] != first.WatchID {
+		t.Fatalf("live watches = %v, want only the original %q", live, first.WatchID)
+	}
+
+	jm.appendEvents = realAppendEvents
+	res, err := jm.configureWatch(replacement)
+	if err != nil || !res.ReplacedExisting || res.WatchID == first.WatchID {
+		t.Fatalf("configureWatch after the fault = (%+v, %v), want the replacement installed", res, err)
+	}
+}
+
+func newRunningWatchTarget(t *testing.T) (*jobManager, watch.Request, watchKey) {
+	t.Helper()
+	jm := newTestJM(t)
+	rec, err := jm.createShell(createShellOpts{Command: "sleep 30"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { finishRunningTestJob(t, jm, rec.JobID) })
+	args := watch.Request{Target: rec.JobID, OutputMatch: "ready", Send: &watch.Send{To: watch.Caller}}
+	key := watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID, SendTo: watch.Caller}
+	return jm, args, key
+}
+
+// While a watch install tears down the residue of an earlier watch on its key,
+// another installer can take the key. The first call then returns the watch that
+// won instead of overwriting it.
+func TestConfigureWatchReturnsTheWatchInstalledWhileItToreDownResidue(t *testing.T) {
+	t.Parallel()
+	jm, args, key := newRunningWatchTarget(t)
+	w2watch_seedDetachedPending(t, jm, "w_old", key.Target, key.SendTo)
+	winner, err := newWatchConfig(watch.Request{Target: key.Target, OutputMatch: "other", Send: &watch.Send{To: key.SendTo}}, jm.now(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := jm.configureWatchWithHooks(args, watchConfigureHooks{afterDetachedTeardown: func(key watchKey) {
+		jm.mu.Lock()
+		jm.watches.Put(key, winner)
+		jm.mu.Unlock()
+	}})
+	if err != nil {
+		t.Fatalf("configureWatch: %v", err)
+	}
+	if res.WatchID != winner.watchID {
+		t.Fatalf("returned watch %q, want the one installed meanwhile %q", res.WatchID, winner.watchID)
+	}
+	jm.mu.Lock()
+	live := jm.watches.Get(key)
+	jm.mu.Unlock()
+	if live != winner {
+		t.Fatalf("watch at the key = %v, want the winner left in place", live)
+	}
+}
+
+// inspectLiveWatches returns the ids of the manager's live watches.
+func inspectLiveWatches(t *testing.T, jm *jobManager) []string {
+	t.Helper()
+	rows := jm.watchStatusSnapshots()
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.cfg.ID)
+	}
+	return ids
+}
+
+// Installing a watch on a running job writes the registration durably. When the
+// store is gone the install fails with the store's error and no watch is left
+// live, including for the receiver-internal sends a parent installs for a
+// delegate.
+func TestConfigureWatchOnARunningJobWithAClosedStoreInstallsNothing(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	rec, err := jm.createShell(createShellOpts{Command: "sleep 30"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		jm.mu.Lock()
+		jm.runs.Remove(rec.JobID)
+		jm.mu.Unlock()
+	})
+	if err := jm.closeStoreOnly(); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = jm.configureWatch(watch.Request{
+		Target:               rec.JobID,
+		Events:               []string{"job.notification"},
+		Send:                 &watch.Send{To: "dlg_observer"},
+		ReceiverSendInternal: true,
+		ReceiverSessionID:    "S-observer",
+	})
+	if !errors.Is(err, jobstore.ErrStoreClosed) {
+		t.Fatalf("configureWatch error = %v, want ErrStoreClosed", err)
+	}
+	if jm.watchCount() != 0 {
+		t.Fatalf("live watches = %d, want none", jm.watchCount())
+	}
+}
+
+func TestS1Cov_configureWatch_RegisterAppendFailure(t *testing.T) {
+	t.Parallel()
+	checkWatchRegistrationFailure(t, watch.Caller)
+}
+
+func TestW2Watch_configureWatchRegisteredAppendError(t *testing.T) {
+	t.Parallel()
+	checkWatchRegistrationFailure(t, "*")
+}
+
+func checkWatchRegistrationFailure(t *testing.T, target string) {
+	t.Helper()
+	jm := newTestJM(t)
+	t.Cleanup(func() { closeJobJournal(t, jm.store) })
+	fault := errors.New("injected watch-registered append failure")
+	w2watch_failAppendEventsOnKind(jm, jobstore.EventWatchRegistered, fault)
+	res, err := jm.configureWatch(watch.Request{Target: target, Events: []string{"job.notification"}})
+	if !errors.Is(err, fault) {
+		t.Fatalf("configureWatch error = %v, want registration failure", err)
+	}
+	if installed := jm.watchCount(); res.Watching || res.Fired || installed != 0 {
+		t.Fatalf("failed registration returned %+v with %d live watches", res, installed)
+	}
+	if records, err := jm.store.LoadWatches(); err != nil || len(records) != 0 {
+		t.Fatalf("durable watches after failed registration = (%+v, %v), want none", records, err)
+	}
+}
+
+// An output_match-only watch on a non-running target must load the store to
+// decide terminal catch-up eligibility. When that load fails (corrupt log), the
+// store error propagates out of configureWatch rather than being swallowed.
+func TestW2Watch_configureWatchOutputMatchStoreLoadError(t *testing.T) {
+	t.Parallel()
+	jm := newWatchManagerWithCorruptJournal(t)
+
+	_, err := jm.configureWatch(watch.Request{Target: "job_absent", OutputMatch: "ready"})
+	if _, ok := errors.AsType[*json.SyntaxError](err); !ok {
+		t.Fatalf("configureWatch error = %v, want the journal parse failure", err)
+	}
+}
+
+// An output_match-only watch on an already-terminal target is served as a
+// one-shot catch-up, but a bad send target must still be rejected: the terminal
+// branch re-validates the send target and returns its error.
+func TestW2Watch_configureWatchTerminalCatchupRejectsBadSendTarget(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	jobID := terminalShellWithOutput(t, jm, "ready\n")
+
+	_, err := jm.configureWatch(watch.Request{
+		Target:      jobID,
+		OutputMatch: "ready",
+		Send:        &watch.Send{To: "job_not_a_delegate"},
+	})
+	if err == nil {
+		t.Fatal("terminal catch-up with a job_ send target succeeded, want send-target rejection")
+	}
+}
+
+// A new watch must drain pending frames on its key before registration.
+func TestW2Watch_configureWatchNewWithDetachedAppendError(t *testing.T) {
+	t.Parallel()
+	jm, args, key := newRunningWatchTarget(t)
+	w2watch_seedDetachedPending(t, jm, "w_old", key.Target, key.SendTo)
+
+	// The new-watch detached drain writes its dropped tombstones one at a time via
+	// appendEvent, so fault that seam rather than the batch seam.
+	attempts := failAppendN(jm, jobstore.EventWatchSendDropped, 1)
+	if _, err := jm.configureWatch(args); err == nil || attempts.Load() != 1 {
+		t.Fatalf("install error = %v after %d drop attempts, want the first drop to fail", err, attempts.Load())
+	}
+
+	if jm.watchCount() != 0 {
+		t.Fatal("watch registered despite the detached snapshot append failure")
+	}
+}
+
+// An idempotent reconfigure must leave the original watch live if the drain fails.
+func TestW2Watch_configureWatchEqualWithDetachedAppendError(t *testing.T) {
+	t.Parallel()
+	jm, args, key := newRunningWatchTarget(t)
+	res, err := jm.configureWatch(args)
+	if err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	firstID := res.WatchID
+
+	w2watch_seedDetachedPending(t, jm, "w_old", key.Target, key.SendTo)
+
+	appendErr := errors.New("equal-path detached drain append failed")
+	w2watch_failAppendEventsOnKind(jm, jobstore.EventWatchSendDropped, appendErr)
+
+	if _, err := jm.configureWatch(args); !errors.Is(err, appendErr) {
+		t.Fatalf("idempotent reconfigure error = %v, want the drain append failure", err)
+	}
+
+	observed, _ := jm.observeWatchByID(firstID)
+	if observed == nil {
+		t.Fatalf("existing watch changed after failed drain: %+v (want %s intact)", observed, firstID)
 	}
 }

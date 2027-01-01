@@ -534,3 +534,28 @@ func TestFoldStoresNotificationProvenanceFromPendingEvent(t *testing.T) {
 		t.Fatalf("notification provenance = %+v, want watch_A/wg_1", rec.NotificationProvenance)
 	}
 }
+
+// A registry row written before the snapshot carried a receiver still folds — to
+// an empty receiver, which is the truth about it, not to a dropped watch.
+func TestFoldWatchesToleratesRegistryRowWithoutConfigSnapshot(t *testing.T) {
+	t.Parallel()
+	events := []Event{{
+		Seq:     1,
+		Kind:    EventWatchRegistered,
+		WatchID: "w1",
+		Watch: &WatchEvent{
+			Generation:       "g1",
+			OwnerSessionID:   "02wMz5TxvEMoJEDTDGOTil",
+			VisibleSessionID: "02wMz5TxvEMoJEDTDGOTil",
+			Target:           "job_x",
+			ConfigHash:       "sha256:old",
+		},
+	}}
+	w := FoldWatches(events)["w1"]
+	if w == nil {
+		t.Fatalf("watch dropped from the fold of a snapshot-less row")
+	}
+	if w.ReceiverSessionID != "" || w.ReceiverDelegateID != "" {
+		t.Errorf("legacy row receiver = %q/%q, want both empty", w.ReceiverSessionID, w.ReceiverDelegateID)
+	}
+}
