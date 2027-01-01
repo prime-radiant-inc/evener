@@ -344,9 +344,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	}
 	// Normalize before validating so a mixed-case level or disable alias is
 	// stored canonically rather than reaching a provider verbatim. The fixed
-	// vocabulary plus the resolved model's own ladder decides what counts:
-	// pickers offer that ladder verbatim, so a provider-only level
-	// (gpt-6.3-astra's "persistent") must survive construction.
+	// vocabulary plus the resolved model's own ladder decides what is valid.
 	cfg.ReasoningEffort = llm.NormalizeReasoningEffort(cfg.ReasoningEffort)
 	if err := llm.ValidateReasoningEffortForLadder(cfg.ReasoningEffort, profile.ReasoningEffortLevels()); err != nil {
 		return nil, err

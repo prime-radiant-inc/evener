@@ -1042,10 +1042,10 @@ func ValidateReasoningEffort(level string) error {
 // the request side's vouch gate still refuses it on any other row. Callers
 // normalize disable aliases first, as with ValidateReasoningEffort.
 func ValidateReasoningEffortForLadder(level string, ladder []string) error {
-	if effort.Valid(level) || effort.VouchedBy(level, ladder) {
+	if effort.VouchedBy(level, ladder) {
 		return nil
 	}
-	return fmt.Errorf("invalid reasoning_effort %q (expected one of: %s)", level, strings.Join(ReasoningEffortVocabulary(), ", "))
+	return ValidateReasoningEffort(level)
 }
 
 // ReasoningEffortNone is the canonical configured value for "the user turned

@@ -204,8 +204,7 @@ func (c *Caller) Query(ctx context.Context, req Request) Result {
 		return Result{RequestedRoute: effectiveModel, Err: err}
 	}
 	if normalizedEffort != "" {
-		// The resolved route owns the ladder, so a provider-only level it
-		// advertises (gpt-6.3-astra's "persistent") is as valid as a tier.
+		// The resolved route's own ladder decides what is valid.
 		if err := llm.ValidateReasoningEffortForLadder(normalizedEffort, target.effortLevels); err != nil {
 			return Result{Err: err}
 		}

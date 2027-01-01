@@ -7,7 +7,10 @@
 // import llm back, and each side used to restate the ladder.
 package effort
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // None is the configured value meaning "the user turned thinking off". It is
 // distinct from "" (nothing configured), which lets a session apply a default
@@ -60,10 +63,11 @@ func Valid(level string) bool {
 // clamp: a level outside Tiers carries no rank, so the only evidence a
 // session entry point can accept it by is the resolved row advertising it.
 func VouchedBy(level string, ladder []string) bool {
-	for _, listed := range ladder {
-		if strings.EqualFold(strings.TrimSpace(listed), strings.TrimSpace(level)) {
-			return true
-		}
+	level = strings.TrimSpace(level)
+	if level == "" {
+		return false
 	}
-	return false
+	return slices.ContainsFunc(ladder, func(listed string) bool {
+		return strings.EqualFold(strings.TrimSpace(listed), level)
+	})
 }

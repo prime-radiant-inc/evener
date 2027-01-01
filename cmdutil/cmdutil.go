@@ -144,9 +144,8 @@ func ResolveReasoningEffort(cliValue, envValue string) (ReasoningEffortResolutio
 	// distinct explicit "none", and mixed-case tiers canonicalize; "xhigh"
 	// and "max" are distinct ascending tiers that the per-model clamp
 	// narrows to what the chosen model advertises. The CLI has no model in
-	// scope, so it cannot judge a level that model's ladder vouches for
-	// (gpt-6.3-astra's "persistent"); NewSession is the gate that knows the
-	// ladder and rejects what it does not list.
+	// scope, so it cannot judge a provider-only level; NewSession is the gate
+	// that knows the chosen model's ladder and rejects what it does not list.
 	v := llm.NormalizeReasoningEffort(raw)
 	return ReasoningEffortResolution{Set: true, Value: v}, nil
 }
