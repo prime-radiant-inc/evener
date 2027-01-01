@@ -435,6 +435,10 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 			}
 		}
 	}
+	resultSchema, err := delegatestore.AcceptResultSchema(args.ResultSchema)
+	if err != nil {
+		return delegatestore.Descriptor{}, identifier.Project{}, err
+	}
 	sandboxSnapshot := delegatebox.Snapshot(requestedSandbox)
 	if requestedSandbox == nil {
 		sandboxSnapshot = delegatebox.SnapshotFromEnv(s.currentEnv())
@@ -489,6 +493,7 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 		FrozenSkillBodies:             frozenSkillBodies,
 		FrozenSkillMetadata:           frozenSkillMetadata,
 		LocalEnvPolicy:                localEnvPolicyName(s.currentEnv()),
+		ResultSchema:                  resultSchema,
 		DelegationAllowance:           args.grantedAllowance(),
 		WorkingDir:                    s.currentEnv().WorkingDirectory(),
 		Isolation:                     isolationName,
@@ -499,9 +504,6 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 		ParentWatchGranted:            args.WatchParent,
 		Provenance:                    s.activeCausalProvenance(),
 		Resumable:                     true,
-	}
-	if err := descriptor.AcceptResultSchema(args.ResultSchema); err != nil {
-		return delegatestore.Descriptor{}, identifier.Project{}, err
 	}
 	var roleTasks []task.TaskTemplate
 	if selection.agent != nil {

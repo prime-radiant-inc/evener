@@ -176,24 +176,23 @@ type Descriptor struct {
 }
 
 // AcceptResultSchema validates schema as a JSON Schema document and untrusted
-// schema input, then stores its marshaled bytes on the descriptor. A nil or
-// empty schema is a no-op.
-func (d *Descriptor) AcceptResultSchema(schema map[string]any) error {
+// schema input, then returns its marshaled bytes. A nil or empty schema is a
+// no-op.
+func AcceptResultSchema(schema map[string]any) (json.RawMessage, error) {
 	if len(schema) == 0 {
-		return nil
+		return nil, nil
 	}
 	if err := llm.ValidateSchemaDocument(schema); err != nil {
-		return fmt.Errorf("invalid result schema: %w", err)
+		return nil, fmt.Errorf("invalid result schema: %w", err)
 	}
 	raw, err := json.Marshal(schema)
 	if err != nil {
-		return fmt.Errorf("invalid result schema: %w", err)
+		return nil, fmt.Errorf("invalid result schema: %w", err)
 	}
 	if _, err := llm.CompileUntrustedJSONSchema("urn:evener:delegate-result-schema", raw); err != nil {
-		return fmt.Errorf("invalid result schema: %w", err)
+		return nil, fmt.Errorf("invalid result schema: %w", err)
 	}
-	d.ResultSchema = raw
-	return nil
+	return raw, nil
 }
 
 type SandboxSnapshot struct {
