@@ -684,6 +684,8 @@ checks that an execution is still current before accepting its results.
 The [attachment store](../../agent/internal/attachments/uploads.go) stages and
 publishes input files. The [session](../../agent/session_client_mutation.go)
 ties publication to the journal decision and discards unused staged files.
+S11 builds [two views](../../agent/internal/admission/projection.go) from one
+snapshot: the queue in arrival order and pending input in mutation ID order.
 After each turn, S11 [chooses the next action](../../agent/internal/admission/drain.go).
 Claimed input takes priority over notifications and goal continuations.
 When queued messages become one steering input, [admission](../../agent/internal/admission/compose.go)

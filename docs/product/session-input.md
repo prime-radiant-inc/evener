@@ -83,6 +83,9 @@ when a turn can take that work. Native and headless sessions use the same
 [queue and steering commands](../../agent/internal/admission/commands.go)
 and [claims](../../agent/internal/admission/claims.go). The mutation journal
 keeps accepted client input recoverable across restarts.
+Recovery matches both the mutation ID and the reserved turn ID before treating
+claimed input as delivered. A stopped session shows the same waiting input
+without writing the recovery result to disk.
 
 A steer that reaches a session whose daemon has died wakes it, as a sent or
 queued message does: a client may still show a turn whose daemon has just died,
