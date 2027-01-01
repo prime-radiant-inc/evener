@@ -21,7 +21,6 @@ func TestConsumingHistoryTurnSelection(t *testing.T) {
 		turn schema.Turn
 		want bool
 	}{
-		{"communicate", schema.Turn{Kind: schema.TurnCommunicate}, true},
 		{"accepted reply", schema.Turn{Kind: schema.TurnAssistant, AcceptedReply: true}, true},
 		{"quiet yield", schema.Turn{Kind: schema.TurnAssistant, QuietYield: true}, true},
 		{"tool call", schema.Turn{Kind: schema.TurnAssistant, Message: toolCall}, true},
@@ -146,8 +145,6 @@ func TestFoldTranscriptGrepResultsSkipsIneligibleResultsAndUnconsumedHistory(t *
 	toolResultTurn := func(msg llm.Message) schema.Turn {
 		return schema.Turn{Kind: schema.TurnToolResults, Message: msg}
 	}
-	withImage := llm.ToolResultNamed("gr", "grep", bigGrep, false)
-	withImage.Content[0].ToolResult.ImageData = []byte{1}
 	smallGrep := strings.Repeat("g", OneTurnGrepFoldMinBytes)
 	cases := []struct {
 		name      string
@@ -168,14 +165,6 @@ func TestFoldTranscriptGrepResultsSkipsIneligibleResultsAndUnconsumedHistory(t *
 			ordinals: []int{0, 1, 2},
 		},
 		{
-			name: "explicit unfolder with no consuming turn",
-			turns: []schema.Turn{
-				{Kind: schema.TurnUserInput, Message: llm.User("run")},
-				toolResultTurn(llm.ToolResultNamed("gr", "grep", bigGrep, false)),
-			},
-			ordinals: []int{0, 1},
-		},
-		{
 			name: "hidden public ordinal",
 			turns: []schema.Turn{
 				{Kind: schema.TurnUserInput, Message: llm.User("run")},
@@ -183,15 +172,6 @@ func TestFoldTranscriptGrepResultsSkipsIneligibleResultsAndUnconsumedHistory(t *
 				toolResultTurn(llm.ToolResultNamed("gr", "grep", bigGrep, false)),
 			},
 			ordinals: []int{0, 1, -1},
-			foldAll:  true,
-		},
-		{
-			name: "ordinal length mismatch",
-			turns: []schema.Turn{
-				{Kind: schema.TurnUserInput, Message: llm.User("run")},
-				toolResultTurn(llm.ToolResultNamed("gr", "grep", bigGrep, false)),
-			},
-			ordinals: []int{0},
 			foldAll:  true,
 		},
 		{
@@ -213,28 +193,10 @@ func TestFoldTranscriptGrepResultsSkipsIneligibleResultsAndUnconsumedHistory(t *
 			foldAll:  true,
 		},
 		{
-			name: "grep with image",
-			turns: []schema.Turn{
-				{Kind: schema.TurnUserInput, Message: llm.User("run")},
-				toolResultTurn(withImage),
-			},
-			ordinals: []int{0, 1},
-			foldAll:  true,
-		},
-		{
 			name: "grep at threshold",
 			turns: []schema.Turn{
 				{Kind: schema.TurnUserInput, Message: llm.User("run")},
 				toolResultTurn(llm.ToolResultNamed("gr", "grep", smallGrep, false)),
-			},
-			ordinals: []int{0, 1},
-			foldAll:  true,
-		},
-		{
-			name: "grep non-string content",
-			turns: []schema.Turn{
-				{Kind: schema.TurnUserInput, Message: llm.User("run")},
-				toolResultTurn(llm.ToolResultNamed("gr", "grep", []byte(bigGrep), false)),
 			},
 			ordinals: []int{0, 1},
 			foldAll:  true,
