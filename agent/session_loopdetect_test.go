@@ -120,7 +120,7 @@ func loopDetectionSession(t *testing.T, cfg SessionConfig, present []string, inp
 func TestLoopDetection_MixedWindowKeepsStuckEscalation(t *testing.T) {
 	t.Parallel()
 	reads := []string{"absent.txt", "present.txt", "absent.txt", "present.txt", "absent.txt", "present.txt"}
-	messages, _ := loopDetectionSession(t, SessionConfig{LoopDetectionWindow: 6}, []string{"present.txt"}, reads, reads)
+	messages, _ := loopDetectionSession(t, SessionConfig{ReasoningEffort: "low", LoopDetectionWindow: 6}, []string{"present.txt"}, reads, reads)
 	want := []string{turn.StuckEscalation(1), turn.StuckEscalation(2)}
 	if !slices.Equal(messages, want) || messages[0] == messages[1] {
 		t.Fatalf("expected escalation tiers one and two in order, got %q", messages)
@@ -166,14 +166,14 @@ func TestLoopDetection_AllFailingWindowGetsStructuralIntervention(t *testing.T) 
 			t.Fatalf("loop warnings = %q, want one intervention for the last %d reads with error %q", messages, len(window), lastReadError)
 		}
 	}
-	checkIntervention(t, SessionConfig{LoopDetectionWindow: 6}, slices.Repeat([]string{"first.txt", "last.txt"}, 3))
+	checkIntervention(t, SessionConfig{ReasoningEffort: "low", LoopDetectionWindow: 6}, slices.Repeat([]string{"first.txt", "last.txt"}, 3))
 	reads := slices.Repeat([]string{"absent.txt"}, 10)
 	t.Run("default window starts fresh on each input", func(t *testing.T) {
-		checkIntervention(t, SessionConfig{}, reads[:9], reads)
+		checkIntervention(t, SessionConfig{ReasoningEffort: "low"}, reads[:9], reads)
 	})
 	t.Run("disabled", func(t *testing.T) {
 		enabled := false
-		if got, _ := loopDetectionSession(t, SessionConfig{EnableLoopDetection: &enabled}, nil, reads); len(got) != 0 {
+		if got, _ := loopDetectionSession(t, SessionConfig{ReasoningEffort: "low", EnableLoopDetection: &enabled}, nil, reads); len(got) != 0 {
 			t.Fatalf("disabled loop warnings = %q", got)
 		}
 	})
