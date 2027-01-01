@@ -60,8 +60,8 @@ func TryTranscriptName(path string) (func(), error) {
 }
 
 // TryWithSessionMetaWriteLock uses both of the normal metadata writer's
-// locks. Maintenance yields immediately if either is busy and must never
-// create the metadata lock or its directory.
+// locks. It yields immediately if either is busy and opens only an existing
+// lock file.
 func TryWithSessionMetaWriteLock(dir, id string, fn func() error) (bool, error) {
 	if err := ValidateSessionID(id); err != nil {
 		return false, err
@@ -79,13 +79,13 @@ func TryWithSessionMetaWriteLock(dir, id string, fn func() error) (bool, error) 
 	return tryWithTranscriptLock(f, fn)
 }
 
-// WithUnpublishedFork serializes recovery and rollback with the first metadata
-// save. Yield rather than wait for a publisher that may need a transcript claim.
-func WithUnpublishedFork(dir, id string, fn func() error) error {
+// WithTranscriptMetaLock takes the metadata writer locks without waiting.
+// The caller must already have reserved the transcript. Its lock file may
+// be missing even for a saved session. Never replace it or create directories.
+func WithTranscriptMetaLock(dir, id string, fn func() error) error {
 	if err := ValidateSessionID(id); err != nil {
 		return err
 	}
-	// A crash before the first metadata save can leave no lock file yet.
 	path := filepath.Join(SessionsDir(dir), id+SessionMetaLockSuffix)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if err == nil {
@@ -95,7 +95,17 @@ func WithUnpublishedFork(dir, id string, fn func() error) error {
 	} else if !os.IsExist(err) {
 		return err
 	}
-	locked, err := TryWithSessionMetaWriteLock(dir, id, func() error {
+	locked, err := TryWithSessionMetaWriteLock(dir, id, fn)
+	if err == nil && !locked {
+		return ErrTranscriptBusy
+	}
+	return err
+}
+
+// WithUnpublishedFork serializes recovery and rollback with the first metadata
+// save. Yield rather than wait for a publisher that may need a transcript claim.
+func WithUnpublishedFork(dir, id string, fn func() error) error {
+	return WithTranscriptMetaLock(dir, id, func() error {
 		if _, err := os.Lstat(SessionMetaPath(dir, id)); err == nil {
 			return os.ErrExist
 		} else if !os.IsNotExist(err) {
@@ -103,10 +113,6 @@ func WithUnpublishedFork(dir, id string, fn func() error) error {
 		}
 		return fn()
 	})
-	if err == nil && !locked {
-		return ErrTranscriptBusy
-	}
-	return err
 }
 
 // RecoverForkMeta finishes an unpublished fork under both metadata writer

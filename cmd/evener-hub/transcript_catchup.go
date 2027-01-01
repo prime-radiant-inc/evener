@@ -262,7 +262,7 @@ func (w *transcriptCatchup) archive(ctx context.Context, web *WebServer, entry h
 			return err
 		}
 		defer release()
-		locked, err := schema.TryWithSessionMetaWriteLock(entry.StateDir, entry.Row().ID, func() error {
+		return schema.WithTranscriptMetaLock(entry.StateDir, entry.Row().ID, func() error {
 			current, err := w.families.revalidate(ctx, entry, versions)
 			if err != nil {
 				return err
@@ -288,13 +288,6 @@ func (w *transcriptCatchup) archive(ctx context.Context, web *WebServer, entry h
 			}
 			return publish()
 		})
-		if err != nil {
-			return err
-		}
-		if !locked {
-			return schema.ErrTranscriptBusy
-		}
-		return nil
 	}
 	if err := admit(nil); err != nil {
 		return false, err
