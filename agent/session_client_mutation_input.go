@@ -332,7 +332,7 @@ func (s *HeadlessClientMutationStore) QueueProjection() (appwire.QueueState, []a
 // with the mutation-store revision it was read at, from one committed snapshot.
 func (s *HeadlessClientMutationStore) QueueProjectionSnapshot() (appwire.QueueState, []appwire.PendingMutation, uint64) {
 	snapshot := s.store.Committed()
-	queue, pending := clientMutationProjection(snapshot)
+	queue, pending := admission.QueueProjection(snapshot)
 	return queue, pending, snapshot.ConversationRevision
 }
 

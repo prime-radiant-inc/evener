@@ -166,3 +166,20 @@ func QueueMutationIDs(entries []mutationstore.QueueEntry) []string {
 func IsSentSteering(method string) bool {
 	return method == mutationstore.MethodSteer || method == mutationstore.MethodDrain || method == mutationstore.MethodPromote
 }
+
+// QueueResponseFromRecord replays the stored result with the journal's stable
+// queue IDs and current projection state.
+func QueueResponseFromRecord(threadID string, record mutationstore.Record, disposition appwire.MutationDisposition) (appwire.TurnQueueResponse, error) {
+	var response appwire.TurnQueueResponse
+	if len(record.Result) != 0 {
+		if err := json.Unmarshal(record.Result, &response); err != nil {
+			return appwire.TurnQueueResponse{}, fmt.Errorf("decode queue mutation result: %w", err)
+		}
+	}
+	response.Receipt.ClientMutationID = record.ClientMutationID
+	response.Receipt.Disposition = disposition
+	response.Receipt.ThreadID = threadID
+	response.Receipt.QueueEntryIDs = append([]string(nil), record.StableQueueEntryIDs...)
+	response.Receipt.ProjectionState = record.ProjectionState
+	return response, nil
+}

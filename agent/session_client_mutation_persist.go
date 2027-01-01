@@ -61,7 +61,7 @@ func ReadPersistedClientMutationProjection(ctx context.Context, stateDir, sessio
 		turnID, ok := incorporated[id]
 		return pending.ExecutionState == "failureRecording" || ok && turnID == pending.TurnID
 	})
-	queue, pending := clientMutationProjection(snapshot)
+	queue, pending := admission.QueueProjection(snapshot)
 	return queue, pending, nil
 }
 
@@ -164,7 +164,7 @@ func readSettledClientMutationSnapshot(ctx context.Context, stateDir, sessionID 
 			steeringOutcome[id] = outcome
 		}
 	}
-	if err := reconcileClientMutationsWithTranscript(&snapshot, incorporated, steeringOutcome); err != nil {
+	if err := admission.ReconcileTranscript(&snapshot, incorporated, steeringOutcome); err != nil {
 		return mutationstore.Snapshot{}, nil, err
 	}
 	// The input a Stop ended never runs, so it is not waiting. The steers and
