@@ -82,12 +82,12 @@ func (w watchSendSettlement) settle() error {
 // watchConfigForKeyLocked returns the live or terminal-flush watch config that
 // currently holds a pending entry for key, or nil. Caller holds jm.mu.
 func (jm *jobManager) watchConfigForKeyLocked(key jobstore.WatchSendKey) *watchConfig {
-	for _, cfg := range jm.watches {
+	for cfg := range jm.watches.Values() {
 		if cfg.pending[key] != nil {
 			return cfg
 		}
 	}
-	for cfg := range jm.terminalFlush {
+	for cfg := range jm.watches.Detached() {
 		if cfg.pending[key] != nil {
 			return cfg
 		}
@@ -350,12 +350,9 @@ func (jm *jobManager) restoreWatchSendPending() error {
 			cfg.nextUpdateSeq = pending.UpdateSeq
 		}
 	}
-	if jm.terminalFlush == nil {
-		jm.terminalFlush = make(map[*watchConfig]bool)
-	}
 	for _, cfg := range cfgs {
 		if len(cfg.pending) != 0 {
-			jm.terminalFlush[cfg] = true
+			jm.watches.MarkDetached(cfg)
 		}
 	}
 	return nil

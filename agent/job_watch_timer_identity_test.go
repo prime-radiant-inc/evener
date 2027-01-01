@@ -135,7 +135,7 @@ func TestConfigureWatch_TimerConfigCarriesItsSlotAndFields(t *testing.T) {
 			slotlessSendKey    bool
 		}
 		jm.mu.Lock()
-		for key, cfg := range jm.watches {
+		for key, cfg := range jm.watches.All() {
 			if cfg.watchID != tc.watchID {
 				continue
 			}
@@ -311,7 +311,7 @@ func TestWatchConfigSnapshot_CarriesTimerModeAndNote(t *testing.T) {
 		}
 		jm.mu.Lock()
 		var snapshot *jobstore.WatchConfigSnapshot
-		for _, cfg := range jm.watches {
+		for cfg := range jm.watches.Values() {
 			if cfg.watchID == res.WatchID {
 				snapshot = watchConfigSnapshot(cfg)
 			}

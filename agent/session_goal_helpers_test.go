@@ -140,10 +140,10 @@ func seedProgressWatch(t *testing.T, sess *Session, jobID string) {
 	jm := sess.jobManager
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	jm.watches[watchKey{VisibleSessionID: sess.ID(), Target: jobID}] = &watchConfig{
+	jm.watches.Put(watchKey{VisibleSessionID: sess.ID(), Target: jobID}, &watchConfig{
 		target:             jobID,
 		progressIntervalMS: 120000,
-	}
+	})
 }
 
 // wireKickAndNotify mirrors serve.go's bridgeSession pairing: the idle kick and

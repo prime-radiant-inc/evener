@@ -1339,7 +1339,7 @@ func TestDelegateResourceSupervision_CompletionGateRecoversEveryCleanExit(t *tes
 					Send:   &watch.Send{To: receiver},
 				})
 				key := watchKey{VisibleSessionID: jm.sessionID, Target: watch.Caller, SendTo: receiver}
-				cfg := jm.watches[key]
+				cfg := jm.watches.Get(key)
 				state := jobstore.WatchSendState{
 					Key: jobstore.WatchSendKey{
 						VisibleSessionID:        jm.sessionID,

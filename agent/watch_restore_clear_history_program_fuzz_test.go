@@ -115,7 +115,7 @@ func wrcAddPending(cfg *watchConfig, key jobstore.WatchSendKey, seq uint64) {
 
 func wrcInstall(jm *jobManager, key watchKey, cfg *watchConfig) {
 	jm.mu.Lock()
-	jm.watches[key] = cfg
+	jm.watches.Put(key, cfg)
 	jm.mu.Unlock()
 }
 
@@ -215,7 +215,7 @@ func wrcExerciseRestore(t *testing.T, r *wrcReader) {
 
 	jmA.mu.Lock()
 	var parent *watchConfig
-	for cfg := range jmA.terminalFlush {
+	for cfg := range jmA.watches.Detached() {
 		if cfg.watchID == "watch-parent" {
 			parent = cfg
 		}
@@ -239,7 +239,7 @@ func wrcRestoredStateSummary(t *testing.T, jm *jobManager) []string {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
 	var out []string
-	for cfg := range jm.terminalFlush {
+	for cfg := range jm.watches.Detached() {
 		if cfg == nil || len(cfg.pending) == 0 {
 			t.Fatalf("restore retained an empty terminal-flush config: %+v", cfg)
 		}
@@ -345,9 +345,9 @@ func wrcExerciseClearAndDurability(t *testing.T, r *wrcReader) {
 		t.Fatalf("configure durable watch: %v", err)
 	}
 	jm.mu.Lock()
-	for key, cfg := range jm.watches {
+	for key, cfg := range jm.watches.All() {
 		if cfg.watchID == durable.WatchID {
-			delete(jm.watches, key)
+			jm.watches.Remove(key)
 		}
 	}
 	jm.mu.Unlock()
@@ -376,9 +376,9 @@ func wrcExerciseClearAndDurability(t *testing.T, r *wrcReader) {
 		t.Fatalf("configure durable failure watch: %v", err)
 	}
 	jm.mu.Lock()
-	for key, cfg := range jm.watches {
+	for key, cfg := range jm.watches.All() {
 		if cfg.watchID == durableFailure.WatchID {
-			delete(jm.watches, key)
+			jm.watches.Remove(key)
 		}
 	}
 	jm.mu.Unlock()
@@ -432,9 +432,10 @@ func wrcExerciseClearHelpers(t *testing.T, r *wrcReader) {
 	wrcInstall(jm, key, cfg)
 
 	jm.mu.Lock()
-	if jm.watches[key] != cfg {
+	live := jm.watches.Get(key)
+	if live != cfg {
 		jm.mu.Unlock()
-		t.Fatalf("live watch under %+v = %p, want the installed config %p", key, jm.watches[key], cfg)
+		t.Fatalf("live watch under %+v = %p, want the installed config %p", key, live, cfg)
 	}
 	pruned := jm.pruneWatchedTargetWatchesLocked(key.Target, "finished", agenttest.ClockStart())
 	jm.mu.Unlock()
@@ -459,10 +460,7 @@ func wrcExerciseClearHelpers(t *testing.T, r *wrcReader) {
 	}
 	wrcAddPending(detached, pendingKey, 3)
 	jm.mu.Lock()
-	if jm.terminalFlush == nil {
-		jm.terminalFlush = make(map[*watchConfig]bool)
-	}
-	jm.terminalFlush[detached] = true
+	jm.watches.MarkDetached(detached)
 	jm.mu.Unlock()
 
 	if _, err := jm.clearReceiverWatchByID(detached.watchID, "", "dlg_receiver"); err == nil {
@@ -570,13 +568,15 @@ func wrcExerciseHistoryAndProjections(t *testing.T, r *wrcReader) {
 	blankDetached := wrcConfig("", "blank", "job_blank", "", "", "")
 	receiverDetached := wrcConfig("receiver-detached", "parent", watch.Caller, "dlg_owned", "S1", "dlg_owned")
 	jm.mu.Lock()
-	jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: "job_a"}] = plainA
-	jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: "job_b"}] = plainB
-	jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: watch.Caller, ReceiverSessionID: "S1", ReceiverDelegateID: "dlg_owned"}] = owned
-	jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: "job_owned_tie", ReceiverSessionID: "S1", ReceiverDelegateID: "dlg_owned"}] = ownedTie
-	jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: "job_owned_earlier", ReceiverSessionID: "S1", ReceiverDelegateID: "dlg_owned"}] = ownedEarlier
-	jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: "job_hidden", ReceiverSessionID: "OTHER", ReceiverDelegateID: "dlg_hidden"}] = hidden
-	jm.terminalFlush = map[*watchConfig]bool{nil: true, detached: true, duplicate: true, hiddenDetached: true, blankDetached: true, receiverDetached: true}
+	jm.watches.Put(watchKey{VisibleSessionID: jm.sessionID, Target: "job_a"}, plainA)
+	jm.watches.Put(watchKey{VisibleSessionID: jm.sessionID, Target: "job_b"}, plainB)
+	jm.watches.Put(watchKey{VisibleSessionID: jm.sessionID, Target: watch.Caller, ReceiverSessionID: "S1", ReceiverDelegateID: "dlg_owned"}, owned)
+	jm.watches.Put(watchKey{VisibleSessionID: jm.sessionID, Target: "job_owned_tie", ReceiverSessionID: "S1", ReceiverDelegateID: "dlg_owned"}, ownedTie)
+	jm.watches.Put(watchKey{VisibleSessionID: jm.sessionID, Target: "job_owned_earlier", ReceiverSessionID: "S1", ReceiverDelegateID: "dlg_owned"}, ownedEarlier)
+	jm.watches.Put(watchKey{VisibleSessionID: jm.sessionID, Target: "job_hidden", ReceiverSessionID: "OTHER", ReceiverDelegateID: "dlg_hidden"}, hidden)
+	for _, cfg := range []*watchConfig{nil, detached, duplicate, hiddenDetached, blankDetached, receiverDetached} {
+		jm.watches.MarkDetached(cfg)
+	}
 	for i := 0; i < watchHistoryCap+2; i++ {
 		cfg := wrcConfig(fmt.Sprintf("history-%02d", i), r.pick([]string{"self", "parent"}), fmt.Sprintf("job_history_%02d", i), "dlg_history", "", "")
 		if i%3 == 0 {

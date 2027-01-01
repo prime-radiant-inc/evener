@@ -1424,7 +1424,9 @@ watch another session receives does not hold the delegate it observes.
   still wakes the session. A watch that has not fired its first tick, one
   whose target has new output since the last fire, and a target that is stopping or
   finalizing all still hold.
-- Under the job manager lock, each watch's
+- Under the job manager lock, the
+  [watch registry](../../agent/internal/supervision/watch/registry.go)
+  owns active and detached watches without a lock of its own, and each watch's
   [`watch.Accounting`](../../agent/internal/supervision/watch/accounting.go)
   counts matches separately from deliveries. Only delivered conditions count
   toward the hourly backstop. A send frame counts once at settlement, even

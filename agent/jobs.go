@@ -74,8 +74,12 @@ type jobManager struct {
 	// jm.mu, like the retry that records them.
 	owedTimerEnds     []watchConfigTerminalSnapshot
 	owedTimerEndRetry backoff.Timer
-	watches           map[watchKey]*watchConfig
-	terminalFlush     map[*watchConfig]bool
+	// watches holds this manager's active watch configurations and the
+	// configurations that have left the active set but still owe a terminal
+	// flush. It has no lock of its own: callers hold jm.mu throughout each
+	// registry operation, including iteration, and every mutable watchConfig
+	// field is guarded by jm.mu.
+	watches watch.Registry[watchKey, *watchConfig]
 	// hubRosterReplacement serializes roster setup through failure cleanup.
 	// Initialized under jm.mu, acquired without holding jm.mu or Session.mu.
 	hubRosterReplacement chan struct{}
@@ -327,7 +331,7 @@ func (jm *jobManager) hasSupervisedRunningJobs() bool {
 			return true
 		}
 	}
-	for _, cfg := range jm.watches {
+	for cfg := range jm.watches.Values() {
 		run := jm.runs.Get(cfg.target)
 		if cfg.progressIntervalMS > 0 && run != nil && watchGuaranteesFutureWakeLocked(cfg, run) {
 			return true
@@ -486,7 +490,6 @@ func newJobManagerWithRestore(stateDir, sessionID string, enqueue func(delivery.
 		sessionID:     sessionID,
 		transcriptRef: bucketref.RefFor("", sessionID),
 		store:         store,
-		watches:       make(map[watchKey]*watchConfig),
 		appendEvent:   store.Append,
 		appendEvents:  store.AppendBatch,
 		createOutput:  createOutput,
@@ -592,8 +595,8 @@ func (jm *jobManager) closeRuntimeState(ctx context.Context) error {
 	jm.mu.Lock()
 	jm.closing = true
 	jm.stopLongRunningReminderLocked()
-	targets := make([]watchConfigTerminalSnapshot, 0, len(jm.watches))
-	for key, cfg := range jm.watches {
+	targets := make([]watchConfigTerminalSnapshot, 0, jm.watches.Len())
+	for key, cfg := range jm.watches.All() {
 		targets = append(targets, watchConfigTerminalSnapshot{
 			key:        key,
 			cfg:        cfg,
@@ -604,7 +607,7 @@ func (jm *jobManager) closeRuntimeState(ctx context.Context) error {
 	}
 	markWatchConfigSnapshotsRejectingLocked(targets)
 	dropped := terminalSnapshots(targets)
-	for cfg := range jm.terminalFlush {
+	for cfg := range jm.watches.Detached() {
 		dropped = append(dropped, watchSendTerminalSnapshotsLocked(cfg, jobstore.EventWatchSendDropped, "job manager closed", jm.now()))
 	}
 	running := make([]jobRuntimeHandle, 0, jm.runs.Len())
@@ -713,7 +716,7 @@ func (jm *jobManager) releaseQuiescentRuntime() error {
 // refusal at once and the pre-gate can never stop being a superset that lets
 // a mid-release refusal strand an already-spent teardown pass.
 func (jm *jobManager) hasRuntimeObligationsLocked() bool {
-	return jm.runs.Len() != 0 || len(jm.terminalFlush) != 0
+	return jm.runs.Len() != 0 || jm.watches.LenDetached() != 0
 }
 
 // hasRuntimeObligations reports whether the manager still holds work that

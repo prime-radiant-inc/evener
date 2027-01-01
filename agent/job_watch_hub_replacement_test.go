@@ -40,7 +40,7 @@ func TestHubWatchConfigurationReplacement(t *testing.T) {
 			}
 			jm.mu.Lock()
 			_, cfg, ok := jm.watchConfigByIDLocked(second.WatchID)
-			correct := ok && reflect.DeepEqual(cfg.events, tc.after) && cfg.hubCompletion == tc.completion && len(jm.watches) == 1
+			correct := ok && reflect.DeepEqual(cfg.events, tc.after) && cfg.hubCompletion == tc.completion && jm.watches.Len() == 1
 			jm.mu.Unlock()
 			if !correct {
 				t.Fatal("requested configuration not installed exactly once")

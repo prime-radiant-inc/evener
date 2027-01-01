@@ -387,7 +387,7 @@ func TestProgressTickDeliversSameWatchProvenanceClassified(t *testing.T) {
 	key := watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID}
 	p := provenance.WithWatch(nil, cfg.watchID, cfg.generation, "wd_1", jm.sessionID, rec.JobID)
 	jm.mu.Lock()
-	jm.watches[key] = cfg
+	jm.watches.Put(key, cfg)
 	run := jm.runs.Get(rec.JobID)
 	run.Rec.Provenance = p
 	jm.mu.Unlock()

@@ -287,11 +287,11 @@ func TestDrainStallWatchdogSparePendingWatchSend(t *testing.T) {
 	jm := sess.jobManager
 	wk := watchKey{VisibleSessionID: jm.sessionID, Target: "t1"}
 	jm.mu.Lock()
-	jm.watches[wk] = &watchConfig{pendingOrder: []jobstore.WatchSendKey{{VisibleSessionID: jm.sessionID}}}
+	jm.watches.Put(wk, &watchConfig{pendingOrder: []jobstore.WatchSendKey{{VisibleSessionID: jm.sessionID}}})
 	jm.mu.Unlock()
 	defer func() {
 		jm.mu.Lock()
-		delete(jm.watches, wk)
+		jm.watches.Remove(wk)
 		jm.mu.Unlock()
 	}()
 

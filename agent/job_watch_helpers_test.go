@@ -60,10 +60,7 @@ func w2watch_seedDetachedPending(t *testing.T, jm *jobManager, watchID, target, 
 		pendingOrder: []jobstore.WatchSendKey{pendingKey},
 	}
 	jm.mu.Lock()
-	if jm.terminalFlush == nil {
-		jm.terminalFlush = make(map[*watchConfig]bool)
-	}
-	jm.terminalFlush[detached] = true
+	jm.watches.MarkDetached(detached)
 	jm.mu.Unlock()
 	return detached
 }

@@ -106,7 +106,8 @@ func (h *coalesceHarness) deliveries() int {
 func (h *coalesceHarness) installed() bool {
 	h.jm.mu.Lock()
 	defer h.jm.mu.Unlock()
-	return h.jm.watches[h.key] == h.cfg
+	live := h.jm.watches.Get(h.key)
+	return live == h.cfg
 }
 
 func (h *coalesceHarness) nextFire() (time.Time, bool) {
@@ -328,7 +329,7 @@ func TestW2Conc_FireProgressTickClosingBails(t *testing.T) {
 	}
 	key := watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID}
 	jm.mu.Lock()
-	jm.watches[key] = cfg
+	jm.watches.Put(key, cfg)
 	jm.closing = true
 	jm.mu.Unlock()
 
@@ -352,7 +353,7 @@ func TestW2Conc_FireProgressTickClearRace(t *testing.T) {
 		if err != nil {
 			t.Fatalf("configureWatch: %v", err)
 		}
-		cfg := jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: "self", Slot: res.WatchID}]
+		cfg := jm.watches.Get(watchKey{VisibleSessionID: jm.sessionID, Target: "self", Slot: res.WatchID})
 		key := watchKey{VisibleSessionID: jm.sessionID, Target: "self", Slot: res.WatchID}
 
 		ticking, done, stopped := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -412,7 +413,7 @@ func TestW2Conc_FireProgressTickJobTargetGoneBails(t *testing.T) {
 	}
 	key := watchKey{VisibleSessionID: jm.sessionID, Target: "job_gone"}
 	jm.mu.Lock()
-	jm.watches[key] = cfg
+	jm.watches.Put(key, cfg)
 	jm.mu.Unlock()
 
 	if jm.fireProgressTick(key, cfg) {
@@ -437,7 +438,7 @@ func TestW2Conc_FireProgressTickCountsDeliveryAndStaysInstalled(t *testing.T) {
 	}
 	key := watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID}
 	jm.mu.Lock()
-	jm.watches[key] = cfg
+	jm.watches.Put(key, cfg)
 	jm.mu.Unlock()
 
 	if !jm.fireProgressTick(key, cfg) {

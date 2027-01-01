@@ -150,7 +150,7 @@ func TestUnfiredWatchExcuseFollowsConditionFires(t *testing.T) {
 	key := watchKey{VisibleSessionID: jm.sessionID, Target: jobID}
 	cfg := &watchConfig{target: jobID}
 	jm.mu.Lock()
-	jm.watches[key] = cfg
+	jm.watches.Put(key, cfg)
 	jm.mu.Unlock()
 
 	if !jm.hasLiveUnfiredWatchOnTarget(jobID) {

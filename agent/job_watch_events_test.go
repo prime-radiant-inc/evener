@@ -350,7 +350,7 @@ func TestOutputMatchHonorsScanOffsetThroughFeedPath(t *testing.T) {
 	if _, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "(?i)ready"}); err != nil {
 		t.Fatalf("configure: %v", err)
 	}
-	cfg := jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID, SendTo: ""}]
+	cfg := jm.watches.Get(watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID, SendTo: ""})
 	if cfg == nil || cfg.outputMatcher == nil {
 		t.Fatal("output_match watch not installed")
 	}
@@ -418,7 +418,7 @@ func TestOutputMatchEndToEndOffsetThreadsFromStore(t *testing.T) {
 	if _, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "(?i)ready"}); err != nil {
 		t.Fatalf("configure: %v", err)
 	}
-	cfg := jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID, SendTo: ""}]
+	cfg := jm.watches.Get(watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID, SendTo: ""})
 	if cfg == nil || cfg.outputMatcher == nil {
 		t.Fatal("output_match watch not installed")
 	}
@@ -549,7 +549,7 @@ func TestAttachScanSendArmFiresOnce(t *testing.T) {
 	}
 
 	jm.mu.Lock()
-	cfg := jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID, SendTo: watch.Caller}]
+	cfg := jm.watches.Get(watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID, SendTo: watch.Caller})
 	var pendingCount int
 	var lastReason string
 	if cfg != nil {
@@ -798,7 +798,7 @@ func TestProgressTimerStopsOnClose(t *testing.T) {
 	// restart the goroutine directly at 10 ms after installation.
 	key := watchKey{VisibleSessionID: jm.sessionID, Target: "caller"}
 	jm.mu.Lock()
-	cfg := jm.watches[key]
+	cfg := jm.watches.Get(key)
 	closeWatchConfig(cfg)          // stop the slow goroutine; resets cfg.progressStop
 	cfg.progressIntervalMS = 10    // 10 ms test-scoped interval
 	stop := cfg.initProgressStop() // close() will close this via closeWatchConfig

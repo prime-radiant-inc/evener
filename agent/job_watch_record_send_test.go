@@ -20,7 +20,7 @@ func installedSendWatch(t *testing.T, jm *jobManager, target, sendTo string) (*w
 	}
 	key := watchKey{VisibleSessionID: jm.sessionID, Target: cfg.target, SendTo: sendTo}
 	jm.mu.Lock()
-	jm.watches[key] = cfg
+	jm.watches.Put(key, cfg)
 	jm.mu.Unlock()
 	return cfg, key
 }
@@ -108,7 +108,7 @@ func TestRecordWatchSendIgnoresADeliveryThatIsNoLongerCurrent(t *testing.T) {
 	cfg, key := installedSendWatch(t, jm, "job_target", watch.Caller)
 	delivery := jm.watchSendSnapshot(cfg, "job_target", "trigger", events.SessionEvent{SessionID: jm.sessionID})
 	jm.mu.Lock()
-	delete(jm.watches, key)
+	jm.watches.Remove(key)
 	jm.mu.Unlock()
 
 	for name, d := range map[string]watchSendDelivery{
@@ -170,7 +170,7 @@ func TestRecordWatchSendKeepsATerminalFrameWhoseRecordFailed(t *testing.T) {
 		t.Fatal(err)
 	}
 	jm.mu.Lock()
-	jm.terminalFlush = map[*watchConfig]bool{cfg: true}
+	jm.watches.MarkDetached(cfg)
 	jm.mu.Unlock()
 	d := jm.watchSendSnapshot(cfg, "job_terminal", "terminal", events.SessionEvent{SessionID: jm.sessionID})
 	d.allowAfterTerminalExpiry = true

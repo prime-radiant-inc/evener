@@ -373,7 +373,7 @@ func (h *ws_harness) applyEmit(op ws_op) ws_opOutcome {
 	// decides for every live watch: the number of no-send caller deliveries.
 	predicted := 0
 	h.jm.mu.Lock()
-	for _, cfg := range h.jm.watches {
+	for cfg := range h.jm.watches.Values() {
 		dec := watch.EvaluateEvent(cfg.eventSnapshot(isActiveWatchTargetLocked(h.jm, cfg.target)), ev)
 		if dec.Matched && !dec.Send {
 			predicted++
@@ -385,8 +385,8 @@ func (h *ws_harness) applyEmit(op ws_op) ws_opOutcome {
 	before := len(h.captured)
 	h.capMu.Unlock()
 	h.jm.mu.Lock()
-	liveBefore := make([]*watchConfig, 0, len(h.jm.watches))
-	for _, cfg := range h.jm.watches {
+	liveBefore := make([]*watchConfig, 0, h.jm.watches.Len())
+	for cfg := range h.jm.watches.Values() {
 		liveBefore = append(liveBefore, cfg)
 	}
 	h.jm.mu.Unlock()
@@ -395,8 +395,8 @@ func (h *ws_harness) applyEmit(op ws_op) ws_opOutcome {
 
 	ended := 0
 	h.jm.mu.Lock()
-	liveAfter := make(map[*watchConfig]struct{}, len(h.jm.watches))
-	for _, cfg := range h.jm.watches {
+	liveAfter := make(map[*watchConfig]struct{}, h.jm.watches.Len())
+	for cfg := range h.jm.watches.Values() {
 		liveAfter[cfg] = struct{}{}
 	}
 	h.jm.mu.Unlock()
@@ -472,7 +472,7 @@ func (h *ws_harness) applyProgressTick(op ws_op) {
 	}
 	var live []liveWatch
 	h.jm.mu.Lock()
-	for key, cfg := range h.jm.watches {
+	for key, cfg := range h.jm.watches.All() {
 		live = append(live, liveWatch{key, cfg})
 	}
 	h.jm.mu.Unlock()
@@ -619,11 +619,11 @@ func (m *ws_model) check(rt *rapid.T, h *ws_harness, _ ws_op, out ws_opOutcome, 
 func (h *ws_harness) snapshotWatches() []ws_watchSnap {
 	h.jm.mu.Lock()
 	defer h.jm.mu.Unlock()
-	out := make([]ws_watchSnap, 0, len(h.jm.watches)+len(h.jm.terminalFlush))
-	for _, cfg := range h.jm.watches {
+	out := make([]ws_watchSnap, 0, h.jm.watches.Len()+h.jm.watches.LenDetached())
+	for cfg := range h.jm.watches.Values() {
 		out = append(out, ws_snapConfig(cfg, true))
 	}
-	for cfg := range h.jm.terminalFlush {
+	for cfg := range h.jm.watches.Detached() {
 		out = append(out, ws_snapConfig(cfg, false))
 	}
 	return out

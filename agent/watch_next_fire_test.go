@@ -156,7 +156,7 @@ func TestJobManagerHasArmedWatch(t *testing.T) {
 			t.Parallel()
 			jm := newTestJM(t)
 			jm.mu.Lock()
-			jm.watches[watchKey{Target: "*"}] = cfg
+			jm.watches.Put(watchKey{Target: "*"}, cfg)
 			jm.mu.Unlock()
 			if jm.hasArmedWatch() {
 				t.Fatalf("hasArmedWatch = true with a spent one-shot (%s), want false", name)

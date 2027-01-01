@@ -611,14 +611,14 @@ func (s *Session) subtreeWatchesTargeting(id, receiverSessionID string) bool {
 // it here. That gap is real but verified benign (#695 adversarial review,
 // round 2): the watch lives in the OWNER descendant's own job manager, which
 // Session.close's subagent cascade also tears down (jobManager.
-// closeRuntimeState deletes it from jm.watches, and routeWatchNotifications
+// closeRuntimeState removes it from the watch registry, and routeWatchNotifications
 // separately refuses on jm.closing) synchronously, within the same dispose
 // call, before a disposed receiver could ever see a delivery — see
 // TestDescendantReceiverWatchSurvivesJobManagerClose.
 func (jm *jobManager) watchesTargeting(id, receiverSessionID string) bool {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	for _, cfg := range jm.watches {
+	for cfg := range jm.watches.Values() {
 		if cfg.send != nil && cfg.send.To == id {
 			return true
 		}
@@ -631,7 +631,7 @@ func (jm *jobManager) watchesTargeting(id, receiverSessionID string) bool {
 			return true
 		}
 	}
-	for cfg := range jm.terminalFlush {
+	for cfg := range jm.watches.Detached() {
 		for key := range cfg.pending {
 			if key.ResolvedSendTo == id {
 				return true

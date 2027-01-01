@@ -239,7 +239,7 @@ func wobs_pendingKeySet(t *testing.T, jm *jobManager) []jobstore.WatchSendKey {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
 	var keys []jobstore.WatchSendKey
-	for cfg := range jm.terminalFlush {
+	for cfg := range jm.watches.Detached() {
 		if len(cfg.pending) == 0 {
 			t.Fatalf("wobs: terminalFlush config with empty pending")
 		}
@@ -329,7 +329,7 @@ func FuzzWobsConfigureWatchSession(f *testing.F) {
 
 		t.Cleanup(func() {
 			jm.mu.Lock()
-			for _, cfg := range jm.watches {
+			for cfg := range jm.watches.Values() {
 				closeWatchConfig(cfg)
 			}
 			jm.mu.Unlock()
@@ -382,7 +382,7 @@ func wobs_checkConfigureInvariants(t *testing.T, jm *jobManager) {
 	t.Helper()
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	for key, cfg := range jm.watches {
+	for key, cfg := range jm.watches.All() {
 		if cfg == nil {
 			t.Fatalf("wobs: nil live watch config for key %+v", key)
 		}

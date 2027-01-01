@@ -370,7 +370,9 @@ func (jm *jobManager) timerWatchIsLive(watchID string) bool {
 	keyCaller := watchKey{VisibleSessionID: jm.sessionID, Target: watch.Caller, Slot: watchID}
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	return jm.watches[keySelf] != nil || jm.watches[keyCaller] != nil
+	self := jm.watches.Get(keySelf)
+	caller := jm.watches.Get(keyCaller)
+	return self != nil || caller != nil
 }
 
 func (s *Session) jobNotificationAlreadyInjected(jobID string) bool {

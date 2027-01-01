@@ -24,9 +24,9 @@ func BenchmarkLiveWatchRowsForSessions(b *testing.B) {
 		child.jobManager.mu.Lock()
 		for slot := range benchWatchesPerManager {
 			target := fmt.Sprintf("job_page_%02d_%02d", index, slot)
-			child.jobManager.watches[watchKey{VisibleSessionID: child.ID(), Target: target}] = &watchConfig{
+			child.jobManager.watches.Put(watchKey{VisibleSessionID: child.ID(), Target: target}, &watchConfig{
 				watchID: target, sourcePublic: "self", target: target, createdAt: agenttest.ClockStart(),
-			}
+			})
 		}
 		child.jobManager.mu.Unlock()
 		ids = append(ids, child.ID())

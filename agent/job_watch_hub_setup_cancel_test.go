@@ -73,7 +73,7 @@ func TestManagerWatchSetupCancellationStopsBlockedWatchWithoutRegistration(t *te
 	if jm := root.jobManager; jm != nil {
 		jm.mu.Lock()
 		defer jm.mu.Unlock()
-		for _, cfg := range jm.watches {
+		for cfg := range jm.watches.Values() {
 			if cfg.hubRef == "local:worker" {
 				t.Fatal("cancelled setup left a durable watch registration")
 			}
@@ -127,7 +127,7 @@ func TestManagerWatchSetupCancellationAfterSnapshotPreventsRegistration(t *testi
 	})
 	jm.mu.Lock()
 	managerLocked = true
-	for _, cfg := range jm.watches {
+	for cfg := range jm.watches.Values() {
 		if cfg.hubRef == "local:worker" {
 			t.Fatal("cancelled setup left a durable watch registration")
 		}
@@ -186,7 +186,7 @@ func TestManagerWatchSetupCancellationAfterRegistrationDurablyEndsWatch(t *testi
 		}
 	})
 	jm.mu.Lock()
-	for _, cfg := range jm.watches {
+	for cfg := range jm.watches.Values() {
 		if cfg.hubRef == "local:worker" {
 			jm.mu.Unlock()
 			t.Fatal("canceled setup left an active Manager hub watch")
@@ -234,7 +234,7 @@ func TestManagerWatchEstablishedSubscriptionOutlivesToolContext(t *testing.T) {
 	jm := root.jobManager
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	for _, cfg := range jm.watches {
+	for cfg := range jm.watches.Values() {
 		if cfg.hubRef == "local:worker" {
 			return
 		}
