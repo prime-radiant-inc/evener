@@ -688,12 +688,15 @@ publishes input files. The [session](../../agent/session_client_mutation.go)
 ties publication to the journal decision and discards unused staged files.
 S11 builds [two views](../../agent/internal/admission/projection.go) from one
 snapshot: the queue in arrival order and pending input in mutation ID order.
-After each turn, S11 [chooses the next action](../../agent/internal/admission/drain.go).
-Claimed input takes priority over notifications and goal continuations.
+After each turn, S11 [chooses the next action and tail permissions](../../agent/internal/admission/drain.go).
+Claimed input takes priority over notifications and goal continuations; the
+same decision gates notification consultation, quiet-yield goal holds,
+delegate attention drives, and inline continuations.
 When queued messages become one steering input, [admission](../../agent/internal/admission/compose.go)
 combines them in order, adjusts mention offsets and renumbers colliding
 attachment markers in both the text and the attachments.
-The loop owns queue claims and evaluates the goal when admission allows it.
+The loop owns queue claims, lock lifetimes, effects and ordering, and
+evaluates the goal when admission allows it.
 One [native run](../../agent/turn_run.go) lasts for one input. Its
 [round driver](../../agent/internal/turn/rounds.go) tracks tool progress and
 pending previews across rounds. It times each round, passes tool calls from
@@ -760,7 +763,12 @@ original text for display.
 S12 uses the same [role grant](../../agent/subagents.go) to list delegate
 tools and start a child. The [live drain](../../agent/session_jobtree_drain.go)
 uses [child grace windows](../../agent/internal/supervision/children/drain.go)
-to stop waiting for a stalled run without skipping its successor.
+to stop waiting for a stalled run without skipping its successor. Its
+[drain progress](../../agent/internal/supervision/drain_progress.go) owns the
+quiet-pass backoff cadence, wake carry and outstanding verdict, and
+[background escalation](../../agent/internal/supervision/background_escalation.go)
+owns per-set announcement counts, full-park arming and watch suppression; the
+session keeps its wake probes, lock lifetimes and turn effects.
 
 On restore, [`delegatestore.State`](../../agent/internal/delegatestore/attention_ancestor.go)
 finds the nearest idle, resumable ancestor with no pending stop. The session
