@@ -13,9 +13,9 @@ import (
 // A Stop parks pending user steering until the user asks for something to run,
 // the same way QueueHeld parks the input queue. Claiming the steering carrier
 // while it is parked would hand the steer to a turn the Stop just ended, so it
-// is refused -- mirroring popQueueHead's QueueHeld gate (issue #174). The steer
+// is refused -- mirroring popQueueHead's QueueHeld gate. The steer
 // stays in PendingExecutions/SteeringOrder; nothing moves, so its causal
-// provenance is never at risk (issue #146, Option C).
+// provenance is never at risk.
 func SteeringCarrierRailOpen(snapshot *mutationstore.Snapshot) bool {
 	return snapshot.InterruptFence == nil && !snapshot.SteeringHeld && ActiveSlotFree(snapshot)
 }
@@ -57,9 +57,8 @@ func SteeringWaitsAheadOfStart(snapshot *mutationstore.Snapshot, inFlight map[st
 // ClaimableSteeringCarrier names the first eligible pending steer and the
 // reserved turn it already owns, or "" when no steer is ready to carry one: the
 // rail is closed, or a waiting start goes first and carries the steering in its
-// own turn. The claim above walks the order once through this; nothing else
-// decides carrier eligibility, so a caller cannot ask a different question of
-// the same order.
+// own turn. Nothing else decides carrier eligibility, so callers cannot ask a
+// different question of the same order.
 //
 // inFlight holds the steers a turn popped and is appending, and those whose
 // append landed and whose incorporation write the store refused: accepted in

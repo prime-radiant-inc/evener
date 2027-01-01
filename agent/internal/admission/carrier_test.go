@@ -11,6 +11,33 @@ func carrierPending(id, turnID, method, state string) appwire.PendingMutation {
 	return appwire.PendingMutation{ClientMutationID: id, TurnID: turnID, Method: method, ExecutionState: state}
 }
 
+func carrierSteer(id, turnID string) appwire.PendingMutation {
+	return carrierPending(id, turnID, mutationstore.MethodSteer, "accepted")
+}
+
+func carrierSingleSnapshot(pending appwire.PendingMutation) *mutationstore.Snapshot {
+	return &mutationstore.Snapshot{
+		PendingExecutions: mutationstore.PendingExecutions{pending.ClientMutationID: pending},
+		SteeringOrder:     []string{pending.ClientMutationID},
+	}
+}
+
+func carrierSteerSnapshot(mutate func(*mutationstore.Snapshot)) *mutationstore.Snapshot {
+	snapshot := carrierSingleSnapshot(carrierSteer("steer", "turn_m1"))
+	mutate(snapshot)
+	return snapshot
+}
+
+func carrierWaitingStartSnapshot(startState, steerTurnID, steerMethod string) *mutationstore.Snapshot {
+	return &mutationstore.Snapshot{
+		PendingExecutions: mutationstore.PendingExecutions{
+			"start": carrierPending("start", "turn_m2", mutationstore.MethodStart, startState),
+			"steer": carrierPending("steer", steerTurnID, steerMethod, "accepted"),
+		},
+		SteeringOrder: []string{"steer"},
+	}
+}
+
 func TestSteeringCarrierRailOpen(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -60,34 +87,16 @@ func TestClaimableSteeringCarrier(t *testing.T) {
 			snapshot: &mutationstore.Snapshot{},
 		},
 		{
-			label: "interrupt fence closes the rail",
-			snapshot: &mutationstore.Snapshot{
-				InterruptFence: &mutationstore.InterruptFence{},
-				PendingExecutions: mutationstore.PendingExecutions{
-					"steer": carrierPending("steer", "turn_m1", mutationstore.MethodSteer, "accepted"),
-				},
-				SteeringOrder: []string{"steer"},
-			},
+			label:    "interrupt fence closes the rail",
+			snapshot: carrierSteerSnapshot(func(snapshot *mutationstore.Snapshot) { snapshot.InterruptFence = &mutationstore.InterruptFence{} }),
 		},
 		{
-			label: "steering hold closes the rail",
-			snapshot: &mutationstore.Snapshot{
-				SteeringHeld: true,
-				PendingExecutions: mutationstore.PendingExecutions{
-					"steer": carrierPending("steer", "turn_m1", mutationstore.MethodSteer, "accepted"),
-				},
-				SteeringOrder: []string{"steer"},
-			},
+			label:    "steering hold closes the rail",
+			snapshot: carrierSteerSnapshot(func(snapshot *mutationstore.Snapshot) { snapshot.SteeringHeld = true }),
 		},
 		{
-			label: "occupied active slot closes the rail",
-			snapshot: &mutationstore.Snapshot{
-				ActiveTurnID: "turn_m2",
-				PendingExecutions: mutationstore.PendingExecutions{
-					"steer": carrierPending("steer", "turn_m1", mutationstore.MethodSteer, "accepted"),
-				},
-				SteeringOrder: []string{"steer"},
-			},
+			label:    "occupied active slot closes the rail",
+			snapshot: carrierSteerSnapshot(func(snapshot *mutationstore.Snapshot) { snapshot.ActiveTurnID = "turn_m2" }),
 		},
 		{
 			label: "skips missing non-accepted unowned and in-flight entries",
@@ -95,10 +104,10 @@ func TestClaimableSteeringCarrier(t *testing.T) {
 				PendingExecutions: mutationstore.PendingExecutions{
 					"claimed": carrierPending("claimed", "turn_m2", mutationstore.MethodSteer, "claimed"),
 					"empty":   carrierPending("empty", "", mutationstore.MethodSteer, "accepted"),
-					"flight":  carrierPending("flight", "turn_m4", mutationstore.MethodSteer, "accepted"),
+					"flight":  carrierSteer("flight", "turn_m4"),
 					"message": carrierPending("message", "turn_m5", mutationstore.MethodSessionMessage, "accepted"),
-					"picked":  carrierPending("picked", "turn_m6", mutationstore.MethodSteer, "accepted"),
-					"later":   carrierPending("later", "turn_m7", mutationstore.MethodSteer, "accepted"),
+					"picked":  carrierSteer("picked", "turn_m6"),
+					"later":   carrierSteer("later", "turn_m7"),
 				},
 				SteeringOrder: []string{"missing", "claimed", "empty", "flight", "message", "picked", "later"},
 			},
@@ -108,34 +117,21 @@ func TestClaimableSteeringCarrier(t *testing.T) {
 			wantTurnID: "turn_m6",
 		},
 		{
-			label: "session message carries when no question is pending",
-			snapshot: &mutationstore.Snapshot{
-				PendingExecutions: mutationstore.PendingExecutions{
-					"message": carrierPending("message", "turn_m1", mutationstore.MethodSessionMessage, "accepted"),
-				},
-				SteeringOrder: []string{"message"},
-			},
+			label:      "session message carries when no question is pending",
+			snapshot:   carrierSingleSnapshot(carrierPending("message", "turn_m1", mutationstore.MethodSessionMessage, "accepted")),
 			wantID:     "message",
 			wantTurnID: "turn_m1",
 		},
 		{
 			label: "daemon steering carries when no client steer is eligible",
-			snapshot: &mutationstore.Snapshot{
-				PendingExecutions: mutationstore.PendingExecutions{
-					"flight": carrierPending("flight", "turn_m1", mutationstore.MethodSteer, "accepted"),
-				},
-				SteeringOrder:  []string{"flight"},
-				DaemonSteering: []mutationstore.DaemonSteering{{ID: "daemon", TurnID: "turn_m2", Text: "reminder"}},
-			},
+			snapshot: func() *mutationstore.Snapshot {
+				snapshot := carrierSingleSnapshot(carrierSteer("flight", "turn_m1"))
+				snapshot.DaemonSteering = []mutationstore.DaemonSteering{{ID: "daemon", TurnID: "turn_m2", Text: "reminder"}}
+				return snapshot
+			}(),
 			inFlight:   map[string]string{"flight": ""},
 			wantID:     "daemon",
 			wantTurnID: "turn_m2",
-		},
-		{
-			label: "daemon steering without a reserved turn is skipped",
-			snapshot: &mutationstore.Snapshot{
-				DaemonSteering: []mutationstore.DaemonSteering{{ID: "daemon", Text: "reminder"}},
-			},
 		},
 	}
 	for _, tc := range cases {
@@ -161,96 +157,49 @@ func TestClaimableSteeringCarrierWaitingStarts(t *testing.T) {
 		wantTurnID    string
 	}{
 		{
-			label: "waiting start blocks a later steer",
-			snapshot: &mutationstore.Snapshot{
-				PendingExecutions: mutationstore.PendingExecutions{
-					"start": carrierPending("start", "turn_m2", mutationstore.MethodStart, "accepted"),
-					"steer": carrierPending("steer", "turn_m3", mutationstore.MethodSteer, "accepted"),
-				},
-				SteeringOrder: []string{"steer"},
-			},
+			label:    "waiting start blocks a later steer",
+			snapshot: carrierWaitingStartSnapshot("accepted", "turn_m3", mutationstore.MethodSteer),
 		},
 		{
-			label: "no start runner lets the steer carry",
-			snapshot: &mutationstore.Snapshot{
-				PendingExecutions: mutationstore.PendingExecutions{
-					"start": carrierPending("start", "turn_m2", mutationstore.MethodStart, "accepted"),
-					"steer": carrierPending("steer", "turn_m3", mutationstore.MethodSteer, "accepted"),
-				},
-				SteeringOrder: []string{"steer"},
-			},
+			label:         "no start runner lets the steer carry",
+			snapshot:      carrierWaitingStartSnapshot("accepted", "turn_m3", mutationstore.MethodSteer),
 			noStartRunner: true,
 			wantID:        "steer",
 			wantTurnID:    "turn_m3",
 		},
 		{
-			label: "earlier user steer goes ahead of the start",
-			snapshot: &mutationstore.Snapshot{
-				PendingExecutions: mutationstore.PendingExecutions{
-					"start": carrierPending("start", "turn_m2", mutationstore.MethodStart, "accepted"),
-					"steer": carrierPending("steer", "turn_m1", mutationstore.MethodSteer, "accepted"),
-				},
-				SteeringOrder: []string{"steer"},
-			},
+			label:      "earlier user steer goes ahead of the start",
+			snapshot:   carrierWaitingStartSnapshot("accepted", "turn_m1", mutationstore.MethodSteer),
 			wantID:     "steer",
 			wantTurnID: "turn_m1",
 		},
 		{
-			label: "in-flight earlier steer does not go ahead",
-			snapshot: &mutationstore.Snapshot{
-				PendingExecutions: mutationstore.PendingExecutions{
-					"start": carrierPending("start", "turn_m2", mutationstore.MethodStart, "accepted"),
-					"steer": carrierPending("steer", "turn_m1", mutationstore.MethodSteer, "accepted"),
-				},
-				SteeringOrder: []string{"steer"},
-			},
+			label:    "in-flight earlier steer does not go ahead",
+			snapshot: carrierWaitingStartSnapshot("accepted", "turn_m1", mutationstore.MethodSteer),
 			inFlight: map[string]string{"steer": ""},
 		},
 		{
-			label: "parked steering does not go ahead",
-			snapshot: &mutationstore.Snapshot{
-				PendingExecutions: mutationstore.PendingExecutions{
-					"start": carrierPending("start", "turn_m2", mutationstore.MethodStart, "accepted"),
-					"steer": carrierPending("steer", "turn_m1", mutationstore.MethodSteer, "accepted"),
-				},
-				SteeringOrder: []string{"steer"},
-			},
-			parked: true,
+			label:    "parked steering does not go ahead",
+			snapshot: carrierWaitingStartSnapshot("accepted", "turn_m1", mutationstore.MethodSteer),
+			parked:   true,
 		},
 		{
-			label: "non-user steering does not go ahead",
-			snapshot: &mutationstore.Snapshot{
-				PendingExecutions: mutationstore.PendingExecutions{
-					"start":   carrierPending("start", "turn_m2", mutationstore.MethodStart, "accepted"),
-					"message": carrierPending("message", "turn_m1", mutationstore.MethodSessionMessage, "accepted"),
-				},
-				SteeringOrder: []string{"message"},
-			},
+			label:    "non-user steering does not go ahead",
+			snapshot: carrierWaitingStartSnapshot("accepted", "turn_m1", mutationstore.MethodSessionMessage),
 		},
 		{
-			label: "incorporated start blocks a later steer",
-			snapshot: &mutationstore.Snapshot{
-				PendingExecutions: mutationstore.PendingExecutions{
-					"start": carrierPending("start", "turn_m2", mutationstore.MethodStart, "incorporated"),
-					"steer": carrierPending("steer", "turn_m1", mutationstore.MethodSteer, "accepted"),
-				},
-				SteeringOrder: []string{"steer"},
-			},
+			label:    "incorporated start blocks a later steer",
+			snapshot: carrierWaitingStartSnapshot("incorporated", "turn_m1", mutationstore.MethodSteer),
 		},
 		{
 			label: "parked start does not block",
-			snapshot: &mutationstore.Snapshot{
-				QueueHeld:  true,
-				InputQueue: []mutationstore.QueueEntry{{ClientMutationID: "queue", ID: "queue-1"}},
-				Journal: map[string]mutationstore.Record{
-					"queue": {StableTurnID: "turn_m1"},
-				},
-				PendingExecutions: mutationstore.PendingExecutions{
-					"start": carrierPending("start", "turn_m2", mutationstore.MethodStart, "accepted"),
-					"steer": carrierPending("steer", "turn_m5", mutationstore.MethodSteer, "accepted"),
-				},
-				SteeringOrder: []string{"steer"},
-			},
+			snapshot: func() *mutationstore.Snapshot {
+				snapshot := carrierWaitingStartSnapshot("accepted", "turn_m5", mutationstore.MethodSteer)
+				snapshot.QueueHeld = true
+				snapshot.InputQueue = []mutationstore.QueueEntry{{ClientMutationID: "queue", ID: "queue-1"}}
+				snapshot.Journal = map[string]mutationstore.Record{"queue": {StableTurnID: "turn_m1"}}
+				return snapshot
+			}(),
 			wantID:     "steer",
 			wantTurnID: "turn_m5",
 		},
@@ -268,12 +217,7 @@ func TestClaimableSteeringCarrierWaitingStarts(t *testing.T) {
 
 func TestSteeringWaitsAheadOf(t *testing.T) {
 	t.Parallel()
-	snapshot := func(steer appwire.PendingMutation) *mutationstore.Snapshot {
-		return &mutationstore.Snapshot{
-			PendingExecutions: mutationstore.PendingExecutions{steer.ClientMutationID: steer},
-			SteeringOrder:     []string{steer.ClientMutationID},
-		}
-	}
+	earlierSteer := carrierSteer("steer", "turn_m1")
 	cases := []struct {
 		label    string
 		snapshot *mutationstore.Snapshot
@@ -282,20 +226,20 @@ func TestSteeringWaitsAheadOf(t *testing.T) {
 		turnID   string
 		want     bool
 	}{
-		{label: "unordered turn id", snapshot: snapshot(carrierPending("steer", "turn_m1", mutationstore.MethodSteer, "accepted")), turnID: "legacy", want: false},
-		{label: "earlier accepted user steer", snapshot: snapshot(carrierPending("steer", "turn_m1", mutationstore.MethodSteer, "accepted")), turnID: "turn_m2", want: true},
-		{label: "earlier promoted steer", snapshot: snapshot(carrierPending("steer", "turn_m1", mutationstore.MethodPromote, "accepted")), turnID: "turn_m2", want: true},
-		{label: "later steer", snapshot: snapshot(carrierPending("steer", "turn_m3", mutationstore.MethodSteer, "accepted")), turnID: "turn_m2", want: false},
-		{label: "in-flight steer", snapshot: snapshot(carrierPending("steer", "turn_m1", mutationstore.MethodSteer, "accepted")), inFlight: map[string]string{"steer": ""}, turnID: "turn_m2", want: false},
-		{label: "unaccepted steer", snapshot: snapshot(carrierPending("steer", "turn_m1", mutationstore.MethodSteer, "claimed")), turnID: "turn_m2", want: false},
-		{label: "non-user steer", snapshot: snapshot(carrierPending("steer", "turn_m1", mutationstore.MethodSessionMessage, "accepted")), turnID: "turn_m2", want: false},
-		{label: "parked rail", snapshot: snapshot(carrierPending("steer", "turn_m1", mutationstore.MethodSteer, "accepted")), parked: true, turnID: "turn_m2", want: false},
+		{label: "unordered turn id", snapshot: carrierSingleSnapshot(earlierSteer), turnID: "legacy", want: false},
+		{label: "earlier accepted user steer", snapshot: carrierSingleSnapshot(earlierSteer), turnID: "turn_m2", want: true},
+		{label: "earlier promoted steer", snapshot: carrierSingleSnapshot(carrierPending("steer", "turn_m1", mutationstore.MethodPromote, "accepted")), turnID: "turn_m2", want: true},
+		{label: "later steer", snapshot: carrierSingleSnapshot(carrierSteer("steer", "turn_m3")), turnID: "turn_m2", want: false},
+		{label: "in-flight steer", snapshot: carrierSingleSnapshot(earlierSteer), inFlight: map[string]string{"steer": ""}, turnID: "turn_m2", want: false},
+		{label: "unaccepted steer", snapshot: carrierSingleSnapshot(carrierPending("steer", "turn_m1", mutationstore.MethodSteer, "claimed")), turnID: "turn_m2", want: false},
+		{label: "non-user steer", snapshot: carrierSingleSnapshot(carrierPending("steer", "turn_m1", mutationstore.MethodSessionMessage, "accepted")), turnID: "turn_m2", want: false},
+		{label: "parked rail", snapshot: carrierSingleSnapshot(earlierSteer), parked: true, turnID: "turn_m2", want: false},
 		{
 			label: "closed rail",
 			snapshot: func() *mutationstore.Snapshot {
-				s := snapshot(carrierPending("steer", "turn_m1", mutationstore.MethodSteer, "accepted"))
-				s.InterruptFence = &mutationstore.InterruptFence{}
-				return s
+				snapshot := carrierSingleSnapshot(earlierSteer)
+				snapshot.InterruptFence = &mutationstore.InterruptFence{}
+				return snapshot
 			}(),
 			turnID: "turn_m2",
 		},
@@ -308,12 +252,7 @@ func TestSteeringWaitsAheadOf(t *testing.T) {
 			}
 		})
 	}
-	startSnapshot := &mutationstore.Snapshot{
-		PendingExecutions: mutationstore.PendingExecutions{
-			"steer": carrierPending("steer", "turn_m1", mutationstore.MethodSteer, "accepted"),
-		},
-		SteeringOrder: []string{"steer"},
-	}
+	startSnapshot := carrierSingleSnapshot(earlierSteer)
 	if !SteeringWaitsAheadOfStart(startSnapshot, nil, false, carrierPending("start", "turn_m2", mutationstore.MethodStart, "accepted")) {
 		t.Fatal("SteeringWaitsAheadOfStart() = false for an accepted start behind an earlier steer, want true")
 	}

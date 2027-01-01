@@ -103,6 +103,14 @@ func failOnEffectSnapshotWrite(s *Session, at int, onFail func() error) {
 	}
 }
 
+// restoreCommandSession reopens a session from disk and registers its cleanup.
+func restoreCommandSession(t *testing.T, root, id string, adapter llm.ProviderAdapter) *Session {
+	t.Helper()
+	restored := restoreSkillSelectionDiskSession(t, root, id, adapter)
+	t.Cleanup(restored.Close)
+	return restored
+}
+
 func TestClientMutationCommandPreparationStartAndSteerRetry(t *testing.T) {
 	t.Parallel()
 	for _, route := range []string{"start/environment", "start/user", "steer", "drain"} {
@@ -292,8 +300,7 @@ func TestClientMutationCommandPreparationInterruptedRestore(t *testing.T) {
 			s.clientMutations.Faults.BeforeEffectSnapshotRename = nil
 			id := s.ID()
 			s.Close()
-			restored := restoreSkillSelectionDiskSession(t, root, id, adapter)
-			t.Cleanup(restored.Close)
+			restored := restoreCommandSession(t, root, id, adapter)
 			_, stop := captureEvents(restored)
 			defer stop()
 			if _, ran, err := restored.ProcessPendingUserInput(context.Background(), nil); err != nil || !ran {
@@ -427,8 +434,7 @@ func TestClientMutationCommandPreparationAdmissionRetry(t *testing.T) {
 					id := s.ID()
 					stop()
 					s.Close()
-					s = restoreSkillSelectionDiskSession(t, root, id, adapter)
-					t.Cleanup(s.Close)
+					s = restoreCommandSession(t, root, id, adapter)
 					_, stopRestored := captureEvents(s)
 					defer stopRestored()
 				case "promote":
@@ -493,8 +499,7 @@ func TestClientMutationQueueEditingLocationsRestore(t *testing.T) {
 	if pushed == nil || !reflect.DeepEqual(pushed.Mentions, [][]appwire.InputMention{params.Input[0].Mentions}) {
 		t.Fatalf("accepted queue push lost editing locations: %+v", pushed)
 	}
-	restored := restoreSkillSelectionDiskSession(t, root, id, adapter)
-	t.Cleanup(restored.Close)
+	restored := restoreCommandSession(t, root, id, adapter)
 	queue, pending := restored.ClientMutationProjection()
 	for label, value := range map[string]any{"queue": queue, "acceptedInput": pending[0].Input[0]} {
 		data, err := json.Marshal(value)
@@ -630,8 +635,7 @@ func TestClientMutationCommandSelectionQueueRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Close()
-	restored := restoreSkillSelectionDiskSession(t, root, id, adapter)
-	t.Cleanup(restored.Close)
+	restored := restoreCommandSession(t, root, id, adapter)
 	queue, _ := restored.ClientMutationProjection()
 	if len(queue.CommandNames) != 1 || !slices.Equal(queue.CommandNames[0], []string{"probe"}) {
 		t.Fatalf("restored queue intent: %+v", queue)
