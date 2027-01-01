@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
@@ -204,7 +205,7 @@ func headlessSteeringInputs(snapshot *mutationstore.Snapshot, askPending bool) [
 		out = append(out, HeadlessSteeringInput{
 			ClientMutationID:     id,
 			StableTurnID:         pending.TurnID,
-			Text:                 rebuiltSteeringText(origin, queued.Text),
+			Text:                 replay.RebuiltSteeringText(origin, queued.Text),
 			Actor:                pendingSteeringActor(pending),
 			Source:               origin.Source(),
 			SteeringKind:         origin.SteeringKind(),

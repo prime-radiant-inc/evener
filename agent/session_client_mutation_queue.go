@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -1331,7 +1332,7 @@ func clientSteeringFromSnapshot(snapshot mutationstore.Snapshot) []steeringMessa
 			// while ordinary steering keeps the bytes the user typed. The record's
 			// method decides a kindless record, so a normal steer whose text
 			// imitates the note prefix is not mistaken for a note update.
-			Text:         rebuiltSteeringText(origin, queued.Text),
+			Text:         replay.RebuiltSteeringText(origin, queued.Text),
 			Images:       queued.Images,
 			SkillNames:   queued.SkillNames,
 			CommandNames: queued.CommandNames,

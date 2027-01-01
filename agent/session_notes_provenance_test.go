@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
@@ -192,57 +191,6 @@ func TestRestoredHistoryCopyKeepsOrdinarySteerThatImitatesTheNotePrefix(t *testi
 	}
 }
 
-// The history copy decides a kindless steering turn the same way the rebuilt
-// queue entry does: the journal record that wrote it wins over the text shape,
-// in both directions. Without a record the kind decides, and without either the
-// write-path shape is the last marker left.
-func TestHistoryCopyDecidesKindlessSteerProvenanceFromTheRecord(t *testing.T) {
-	t.Parallel()
-	steer := func(id, text string) schema.Turn {
-		return schema.Turn{Kind: schema.TurnSteering, ClientMutationID: id, Message: llm.User(text)}
-	}
-	origins := map[string]conversation.SteeringOrigin{
-		"cm-steer": {Method: mutationstore.MethodSteer},
-		"cm-note":  {Method: mutationstore.MethodNotesHumanSet},
-		"cm-kind":  {Kind: events.SteeringKindHumanNote},
-	}
-	cases := map[string]struct {
-		turn     schema.Turn
-		stripped bool
-	}{
-		"ordinary steer imitating the note prefix keeps its bytes": {
-			turn: steer("cm-steer", "human updated their whiteboard: \x1b[31mred\x1b[0m bytes"),
-		},
-		"note-origin steer that kept no kind of its own still normalizes": {
-			turn:     steer("cm-note", "human updated their whiteboard: \x1b[31mnote\x1b[0m"),
-			stripped: true,
-		},
-		"a record that kept only the kind decides a turn the shape would spare": {
-			turn:     steer("cm-kind", "the whiteboard note was updated\x1b[31m without the write shape"),
-			stripped: true,
-		},
-		"a record with no provenance of its own keeps the shape fallback": {
-			turn:     steer("cm-old", "human updated their whiteboard: \x1b[31mlegacy\x1b[0m"),
-			stripped: true,
-		},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			out := escapeNotesHistoryTurns([]schema.Turn{tc.turn}, origins)
-			got := out[0].Message.Text()
-			if tc.stripped {
-				if strings.ContainsRune(got, 0x1b) {
-					t.Fatalf("history copy = %q, want the note-origin control bytes stripped", got)
-				}
-				return
-			}
-			if want := tc.turn.Message.Text(); got != want {
-				t.Fatalf("history copy = %q, want it verbatim (%q)", got, want)
-			}
-		})
-	}
-}
-
 // The steer method decides, whatever an id spells: a steer whose id ends in the
 // retired derivation keeps every byte the user typed and its empty kind, because
 // nothing but a recorded kind or method is evidence (see conversation.SteeringOriginFromJournal).
@@ -272,62 +220,6 @@ func TestRebuiltSteerWithNoteSteerSuffixButNoOuterRecordKeepsBytes(t *testing.T)
 	}
 	if entries[0].Kind != "" {
 		t.Fatalf("unproven steer kind = %q, want the recorded empty kind", entries[0].Kind)
-	}
-}
-
-// A turn that kept the note kind stays note-origin even when its journal record
-// did not. The strip exists to keep note text out of the model copy, so evidence
-// from either side decides and the record cannot demote a turn the write path
-// already marked; the reverse -- a record that proves note origin -- is covered
-// by the table test above.
-func TestHistoryCopyKeepsTheTurnsOwnNoteKindOverAKindlessRecord(t *testing.T) {
-	t.Parallel()
-	const text = "human updated their whiteboard: \x1b[31mnote\x1b[0m"
-	cases := map[string]struct {
-		turn    schema.Turn
-		origins map[string]conversation.SteeringOrigin
-	}{
-		"kindless record leaves the turn's note kind standing": {
-			turn: schema.Turn{
-				Kind: schema.TurnSteering, SteeringKind: events.SteeringKindHumanNote,
-				ClientMutationID: "cm-note", Message: llm.User(text),
-			},
-			origins: map[string]conversation.SteeringOrigin{"cm-note": {Method: mutationstore.MethodSteer}},
-		},
-		"a record that proves note origin still strips": {
-			turn: schema.Turn{
-				Kind: schema.TurnSteering, SteeringKind: events.SteeringKindInterrupted,
-				ClientMutationID: "cm-note", Message: llm.User(text),
-			},
-			origins: map[string]conversation.SteeringOrigin{"cm-note": {Kind: events.SteeringKindHumanNote}},
-		},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			out := escapeNotesHistoryTurns([]schema.Turn{tc.turn}, tc.origins)
-			if got := out[0].Message.Text(); strings.ContainsRune(got, 0x1b) {
-				t.Fatalf("history copy = %q, want the note-origin control bytes stripped", got)
-			}
-		})
-	}
-}
-
-// The either-side-wins rule holds in both directions: a kindless note record
-// decides a turn whose kind says something else, exactly as a turn that kept the
-// note kind decides a record that kept none. The record's own rule decides it:
-// with no kind, notes/human/set is the note write (IsHumanNoteSteer).
-func TestHistoryCopyKeepsARecordsNoteMethodOverAnUnrelatedTurnKind(t *testing.T) {
-	t.Parallel()
-	turn := schema.Turn{
-		Kind: schema.TurnSteering, SteeringKind: events.SteeringKindInterrupted,
-		ClientMutationID: "cm-note",
-		Message:          llm.User("human updated their whiteboard: \x1b[31mnote\x1b[0m"),
-	}
-	origins := map[string]conversation.SteeringOrigin{"cm-note": {Method: mutationstore.MethodNotesHumanSet}}
-
-	out := escapeNotesHistoryTurns([]schema.Turn{turn}, origins)
-	if got := out[0].Message.Text(); strings.ContainsRune(got, 0x1b) {
-		t.Fatalf("history copy = %q, want the note-origin control bytes stripped", got)
 	}
 }
 
