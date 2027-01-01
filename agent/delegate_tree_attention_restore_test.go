@@ -5,14 +5,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -450,5 +456,279 @@ func TestExecuteDelegateAttentionCleanupStabilizeNilRuntime(t *testing.T) {
 	err := c.executeDelegateAttentionCleanup(plan)
 	if err == nil || !errors.Is(err, errDelegateDeliveryReceiverUnavailable) {
 		t.Fatalf("expected errDelegateDeliveryReceiverUnavailable, got %v", err)
+	}
+}
+
+// A daemon killed between creating a delegate's transcript and writing its
+// header leaves a file without a complete first line. The root session must
+// still start.
+func TestDelegateAttentionRepairAcceptsTranscriptWithoutHeader(t *testing.T) {
+	for name, content := range map[string]string{"empty": "", "cut header": `{"type":"hea`} {
+		t.Run(name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			const childID = "child"
+			path := transcriptPath(stateDir, childID)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			controller := &delegateTreeController{
+				stateDir:      stateDir,
+				rootSessionID: "root",
+				now:           time.Now,
+				durable: delegatestore.State{"dlg": {
+					Phase:      delegatestore.PhaseClosed,
+					Descriptor: delegatestore.Descriptor{ChildSessionID: childID, TranscriptRef: bucketref.RefFor("", childID)},
+				}},
+			}
+			if err := repairPermanentlyUnreachableDelegateAttention(controller); err != nil {
+				t.Fatalf("a delegate that recorded nothing stops its root session: %v", err)
+			}
+			got, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != content {
+				t.Fatalf("the delegate's transcript changed: %q", got)
+			}
+		})
+	}
+}
+
+// The start reads the transcript of every delegate, closes the one that never
+// recorded anything and repairs what the closing fences off. It succeeds, and
+// so does every later one. The delegate beside it stays usable.
+func TestSessionStartsBesideADelegateThatRecordedNothing(t *testing.T) {
+	t.Parallel()
+	for name, content := range map[string]string{"empty": "", "cut header": `{"type":"hea`} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c, journalPath := newDelegateControllerTestHarness(t, 3, 1)
+			seedStableAttentionRepairDelegate(t, c, "dlg_blank", "", true)
+			seedStableAttentionRepairDelegate(t, c, "dlg_sound", "", true)
+			path := transcriptPath(c.stateDir, "child-dlg_blank")
+			transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "root-session"})
+			transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "child-dlg_sound"})
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			copyDelegateJournalForBootstrap(t, c, journalPath)
+
+			for start := 1; start <= 2; start++ {
+				root := newAttentionRepairRoot(c.stateDir, nil)
+				if err := root.bootstrapDelegateResources(); err != nil {
+					t.Fatalf("start %d: %v", start, err)
+				}
+				root.delegateController.mu.Lock()
+				blank, sound := *root.delegateController.durable["dlg_blank"], *root.delegateController.durable["dlg_sound"]
+				root.delegateController.mu.Unlock()
+				if blank.Phase != delegatestore.PhaseClosed || blank.Resumable {
+					t.Errorf("start %d: the delegate that recorded nothing is %q, resumable %t", start, blank.Phase, blank.Resumable)
+				}
+				if sound.Phase != delegatestore.PhaseIdle || !sound.Resumable {
+					t.Errorf("start %d: the delegate beside it is %q, resumable %t", start, sound.Phase, sound.Resumable)
+				}
+				if err := root.closeOwnedDelegateStore(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != content {
+				t.Fatalf("the delegate's transcript changed: %q", got)
+			}
+		})
+	}
+}
+
+// A damaged first line with records behind it is another matter: what the
+// delegate is owed is unknown, so the start fails.
+func TestSessionDoesNotStartOverADelegateRecordItCannotRead(t *testing.T) {
+	t.Parallel()
+	c, journalPath := newDelegateControllerTestHarness(t, 3, 1)
+	seedStableAttentionRepairDelegate(t, c, "dlg", "", true)
+	path := transcriptPath(c.stateDir, "child-dlg")
+	writeDelegateAttentionTranscript(t, c.stateDir, "child-dlg", "delegate:owed")
+	whole, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, records, _ := strings.Cut(string(whole), "\n")
+	if records == "" {
+		t.Fatal("the transcript holds no record behind its header")
+	}
+	if err := os.WriteFile(path, []byte(`{"type":"hea`+"\n"+records), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "root-session"})
+	copyDelegateJournalForBootstrap(t, c, journalPath)
+
+	root := newAttentionRepairRoot(c.stateDir, nil)
+	if err := root.bootstrapDelegateResources(); err == nil {
+		_ = root.closeOwnedDelegateStore()
+		t.Fatal("the start took a damaged transcript for one that holds nothing")
+	}
+}
+
+// TestCovAbortOwedDelegateBootstrap covers abortOwedDelegateBootstrap: the error-cleanup path that iterates
+// restored candidates in reverse, calling prepareDeferredOwedStart for each
+// not-done entry.
+func TestCovAbortOwedDelegateBootstrap(t *testing.T) {
+	controller, _ := newDelegateControllerTestHarness(t, 3, 1)
+	root := &Session{
+		id:                 "root-session",
+		state:              SessionProcessing,
+		delegateController: controller,
+		subagents:          newSubagentManager(nil),
+		stream:             newEventStream(4),
+	}
+	controller.rootRuntime = root
+
+	newRestored := func(delegateID string) owedBootstrapRuntime {
+		t.Helper()
+		seedDelegateControllerRunning(t, controller, delegateID, "")
+		child := &Session{
+			id:        "child-" + delegateID,
+			subagents: newSubagentManager(nil),
+			stream:    newEventStream(1),
+		}
+		sub := &subagent{id: child.id, sess: child}
+		root.subagents.track(sub)
+		lease := delegateLease{delegateID: delegateID, generation: 1}
+		controller.mu.Lock()
+		controller.live[delegateID].bindFixtureRuntime(child)
+		descriptor := controller.durable[delegateID].Descriptor
+		controller.mu.Unlock()
+		return owedBootstrapRuntime{
+			owner: root,
+			sub:   sub,
+			started: delegateStartCommit{
+				lease:      lease,
+				descriptor: descriptor,
+			},
+		}
+	}
+
+	first := newRestored("dlg_first")
+	second := newRestored("dlg_second")
+	doneChild := &Session{id: "child-done", subagents: newSubagentManager(nil), stream: newEventStream(1)}
+	doneSub := &subagent{id: doneChild.id, sess: doneChild}
+	root.subagents.track(doneSub)
+	gate := &owedBootstrapRestore{
+		restored: []owedBootstrapRuntime{first, {sub: doneSub}, second},
+		done:     map[*subagent]bool{doneSub: true},
+	}
+	if err := root.abortOwedDelegateBootstrap(gate, errors.New("test abort")); err != nil {
+		t.Fatalf("abort owed bootstrap: %v", err)
+	}
+
+	root.delegateDeliveryMu.Lock()
+	gotOrder := make([]string, 0, len(root.pendingDelegateDeliveries))
+	for _, delivery := range root.pendingDelegateDeliveries {
+		gotOrder = append(gotOrder, delivery.delegateID)
+	}
+	root.delegateDeliveryMu.Unlock()
+	if want := []string{"dlg_second", "dlg_first"}; !reflect.DeepEqual(gotOrder, want) {
+		t.Fatalf("cleanup delivery order = %v, want reverse restored order %v", gotOrder, want)
+	}
+	for _, restored := range []owedBootstrapRuntime{first, second} {
+		if got := root.subagents.get(restored.sub.id); got != nil {
+			t.Fatalf("unfinished restored subagent %q remained tracked", restored.sub.id)
+		}
+		restored.sub.sess.mu.Lock()
+		state := restored.sub.sess.state
+		restored.sub.sess.mu.Unlock()
+		if state != SessionClosed {
+			t.Fatalf("unfinished restored session %q state = %v, want closed", restored.sub.id, state)
+		}
+	}
+	if got := root.subagents.get(doneSub.id); got != doneSub {
+		t.Fatalf("done restored subagent = %p, want retained %p", got, doneSub)
+	}
+	doneChild.mu.Lock()
+	doneState := doneChild.state
+	doneChild.mu.Unlock()
+	if doneState == SessionClosed {
+		t.Fatal("done restored session was cleaned up")
+	}
+}
+
+func TestCovAdmitOwedDelegateAttentionStarts_NilSession(t *testing.T) {
+	t.Parallel()
+	var s *Session
+	if err := s.admitOwedDelegateAttentionStarts(); err == nil {
+		t.Fatal("nil session should return error")
+	}
+}
+
+func TestCovAdmitOwedDelegateAttentionStarts_NilController(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	if err := s.admitOwedDelegateAttentionStarts(); err == nil {
+		t.Fatal("nil controller should return error")
+	}
+}
+
+func TestCovAdmitOwedDelegateAttentionStarts_EmptyStateDir(t *testing.T) {
+	t.Parallel()
+	s := &Session{delegateController: &delegateTreeController{}}
+	if err := s.admitOwedDelegateAttentionStarts(); err != nil {
+		t.Fatalf("empty StateDir should return nil: %v", err)
+	}
+}
+
+// TestCovOwedBootstrapRestoreOpen covers owedBootstrapRestore.open.
+func TestCovOwedBootstrapRestoreOpen(t *testing.T) {
+	t.Parallel()
+	gate := &owedBootstrapRestore{
+		held:    true,
+		pending: make(map[*Session]func()),
+		done:    make(map[*subagent]bool),
+	}
+	// Add a pending callback.
+	called := false
+	sess := &Session{}
+	gate.pending[sess] = func() { called = true }
+	gate.open()
+	if gate.held {
+		t.Fatal("held should be false after open")
+	}
+	if !called {
+		t.Fatal("pending callback should be called")
+	}
+	if len(gate.pending) != 0 {
+		t.Fatal("pending should be cleared")
+	}
+	if gate.restored != nil {
+		t.Fatal("restored should be cleared")
+	}
+	if gate.done != nil {
+		t.Fatal("done should be cleared")
+	}
+
+	// Open with no pending — no panic.
+	gate2 := &owedBootstrapRestore{held: true, pending: make(map[*Session]func()), done: make(map[*subagent]bool)}
+	gate2.open()
+	if gate2.held {
+		t.Fatal("held should be false")
+	}
+}
+
+// TestCovOwedBootstrapRestoreAdd_NilNotify covers owedBootstrapRestore.add: nil notify callback.
+func TestCovOwedBootstrapRestoreAdd_NilNotify(t *testing.T) {
+	t.Parallel()
+	gate := &owedBootstrapRestore{held: true, pending: make(map[*Session]func()), done: make(map[*subagent]bool)}
+	sub := &subagent{sess: &Session{}}
+	// sess has nil notifyFunc — should return error.
+	err := gate.add(&Session{}, sub, delegateStartCommit{})
+	if err == nil {
+		t.Fatal("nil notifyFunc should return error")
+	}
+	if !strings.Contains(err.Error(), "notify callback is unavailable") {
+		t.Fatalf("error: %v", err)
 	}
 }

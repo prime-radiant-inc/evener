@@ -3,12 +3,14 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -696,4 +698,266 @@ func removeDelegateStoreIfPresent(t *testing.T, stateDir, rootSessionID string) 
 
 func delegateResourceStorePath(stateDir, rootSessionID string) string {
 	return filepath.Join(stateDir, schema.SessionsSubdir, rootSessionID, "delegates.jsonl")
+}
+
+func TestDelegateRestoreOperationalIOError(t *testing.T) {
+	t.Parallel()
+	// Nil and ErrNotExist are not operational errors.
+	if delegateRestoreOperationalIOError(nil) {
+		t.Error("nil should not be operational")
+	}
+	if delegateRestoreOperationalIOError(os.ErrNotExist) {
+		t.Error("ErrNotExist should not be operational")
+	}
+	// PathError is operational.
+	if !delegateRestoreOperationalIOError(&os.PathError{Op: "open", Path: "/x", Err: syscall.EACCES}) {
+		t.Error("PathError should be operational")
+	}
+	// SyscallError is operational.
+	if !delegateRestoreOperationalIOError(&os.SyscallError{Syscall: "open", Err: syscall.EIO}) {
+		t.Error("SyscallError should be operational")
+	}
+	// Raw errno is operational.
+	if !delegateRestoreOperationalIOError(syscall.EIO) {
+		t.Error("Errno should be operational")
+	}
+	// Generic error is not operational.
+	if delegateRestoreOperationalIOError(errors.New("generic")) {
+		t.Error("generic error should not be operational")
+	}
+}
+
+func TestMissingDelegateRestoreInputReason(t *testing.T) {
+	t.Parallel()
+	stat := os.Stat
+	readFile := os.ReadFile
+
+	// Missing resume metadata (empty child session ID).
+	reason, err := missingDelegateRestoreInputReason("/tmp", delegatestore.Descriptor{}, stat, readFile)
+	if err != nil || reason != notResumableMissingDelegateResumeMetadata {
+		t.Fatalf("empty descriptor: reason=%q err=%v", reason, err)
+	}
+
+	// Malformed transcript ref (childID mismatch).
+	desc := delegatestore.Descriptor{
+		ChildSessionID:    "child",
+		Task:              "task",
+		AgentType:         "general",
+		ResolvedProfileID: "openai",
+		ResolvedModel:     "gpt-5.2",
+		TranscriptRef:     "local:other",
+	}
+	reason, err = missingDelegateRestoreInputReason("/tmp", desc, stat, readFile)
+	if err != nil || reason != notResumableParentLinkageUnavailable {
+		t.Fatalf("mismatched ref: reason=%q err=%v", reason, err)
+	}
+
+	// Empty stateDir -> missing child session meta.
+	desc.TranscriptRef = "local:child"
+	reason, err = missingDelegateRestoreInputReason("", desc, stat, readFile)
+	if err != nil || reason != notResumableMissingChildSessionMeta {
+		t.Fatalf("empty stateDir: reason=%q err=%v", reason, err)
+	}
+
+	// WorkingDir missing -> working_dir_missing.
+	tmpDir := t.TempDir()
+	missingDir := filepath.Join(tmpDir, "nonexistent")
+	desc.WorkingDir = missingDir
+	reason, err = missingDelegateRestoreInputReason(tmpDir, desc, stat, readFile)
+	if err != nil || reason != notResumableWorkingDirMissing {
+		t.Fatalf("missing working dir: reason=%q err=%v", reason, err)
+	}
+
+	// WorkingDir stat error (non-ErrNotExist) -> operational error.
+	desc.WorkingDir = missingDir
+	errStat := func(string) (os.FileInfo, error) { return nil, syscall.EIO }
+	reason, err = missingDelegateRestoreInputReason(tmpDir, desc, errStat, readFile)
+	if err == nil {
+		t.Fatalf("stat error should propagate: reason=%q", reason)
+	}
+
+	// Missing child session meta file.
+	desc.WorkingDir = ""
+	reason, err = missingDelegateRestoreInputReason(tmpDir, desc, stat, readFile)
+	if err != nil || reason != notResumableMissingChildSessionMeta {
+		t.Fatalf("missing meta file: reason=%q err=%v", reason, err)
+	}
+
+	// Corrupt child session meta (invalid JSON).
+	childID := "02" + strings.Repeat("a", 20)
+	metaPath := schema.SessionMetaPath(tmpDir, childID)
+	if err := os.MkdirAll(filepath.Dir(metaPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(metaPath, []byte("not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	desc.ChildSessionID = childID
+	desc.TranscriptRef = bucketref.RefFor("", childID)
+	reason, err = missingDelegateRestoreInputReason(tmpDir, desc, stat, readFile)
+	if err != nil || reason != notResumableCorruptChildSessionMeta {
+		t.Fatalf("corrupt meta: reason=%q err=%v", reason, err)
+	}
+
+	// Meta with wrong ID.
+	validMeta, _ := json.Marshal(schema.SessionMeta{ID: "wrong"})
+	if err := os.WriteFile(metaPath, validMeta, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reason, err = missingDelegateRestoreInputReason(tmpDir, desc, stat, readFile)
+	if err != nil || reason != notResumableCorruptChildSessionMeta {
+		t.Fatalf("wrong ID meta: reason=%q err=%v", reason, err)
+	}
+
+	// Valid meta but missing transcript -> missing child transcript.
+	correctMeta, _ := json.Marshal(schema.SessionMeta{ID: childID})
+	if err := os.WriteFile(metaPath, correctMeta, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reason, err = missingDelegateRestoreInputReason(tmpDir, desc, stat, readFile)
+	if err != nil || reason != notResumableMissingChildTranscript {
+		t.Fatalf("missing transcript: reason=%q err=%v", reason, err)
+	}
+}
+
+func TestCovDelegateRestoreStat(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	// Non-existent file — error.
+	_, err := s.delegateRestoreStat(t.TempDir() + "/nonexistent")
+	if err == nil {
+		t.Fatal("non-existent file should return error")
+	}
+}
+
+func TestCovDelegateRestoreReadFile(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	// Non-existent file — error.
+	_, err := s.delegateRestoreReadFile(t.TempDir() + "/nonexistent")
+	if err == nil {
+		t.Fatal("non-existent file should return error")
+	}
+}
+
+// TestRuntimeForDelegateOwner_NilController covers the nil-controller guard
+// in runtimeForDelegateOwnerLocked.
+func TestRuntimeForDelegateOwner_NilController(t *testing.T) {
+	t.Parallel()
+	var c *delegateTreeController
+	if got := c.runtimeForDelegateOwnerLocked(delegateSnapshot{}); got != nil {
+		t.Fatal("expected nil for nil controller")
+	}
+}
+
+// Legacy-retirement allowlist:
+//   - delegate_resource_bootstrap_test.go and
+//     internal/supervision/job/legacy_delegate_test.go may construct legacy
+//     delegate rows to check recognition, warnings and journal retention;
+//   - agent/internal/transcriptview/job.go, transcript_render_test.go, and
+//     delegate_resource_readonly_test.go may decode historical activation IDs
+//     only to keep old transcripts readable;
+//   - doctor stable-readonly fixtures may retain the same literal rows only to
+//     prove explicit legacy diagnostics;
+//   - the Task 8 watch journal and stable controller retain typed source and
+//     receiver delegate identities. Receivers are derived from the watching
+//     session at registration; these fields are not a public receiver input,
+//     delegate JobRecord, or alternate delivery authority.
+//
+// None of those fixtures is a live control alias, reducer branch, migration,
+// compatibility path, or writable authority.
+
+func TestDelegateLegacyDormancy_NoDelegateJobRecordCanBeCreated(t *testing.T) {
+	t.Parallel()
+	root, _, _ := newDelegateResourceBootstrapSession(t)
+	root.cfg.testOnly.subagentPrepareFault = func(point string) error {
+		if point == "new_session" {
+			return errors.New("stop after stable commit")
+		}
+		return nil
+	}
+
+	call := root.reg.ExecuteCall(context.Background(), root.currentEnv(), llm.ToolCallData{
+		ID:        "legacy-dormancy-create",
+		Name:      "delegate",
+		Arguments: json.RawMessage(`{"prompt":"prove stable-only creation"}`),
+	})
+	if call.IsError {
+		t.Fatalf("registered delegate returned transport error: %s", call.Output)
+	}
+	var result map[string]json.RawMessage
+	if err := json.Unmarshal(toolResultJSON(call), &result); err != nil {
+		t.Fatalf("decode registered delegate result: %v", err)
+	}
+	var delegateID string
+	if err := json.Unmarshal(result["delegate_id"], &delegateID); err != nil || !strings.HasPrefix(delegateID, "dlg_") {
+		t.Fatalf("registered stable identity = %q, err %v", delegateID, err)
+	}
+	for _, field := range []string{"job_id", "started_job_id", "latest_job_id", "activation_job_id"} {
+		if _, exists := result[field]; exists {
+			t.Fatalf("registered delegate result exposed %s: %s", field, toolResultJSON(call))
+		}
+	}
+	records, err := loadStoredJobs(root.jobManager)
+	if err != nil {
+		t.Fatalf("load shell job store: %v", err)
+	}
+	for _, record := range records {
+		if record != nil && string(record.Type) == "delegate" {
+			t.Fatalf("registered stable create produced delegate JobRecord %q: %+v", record.JobID, record)
+		}
+	}
+}
+
+func TestDelegateLegacyDormancy_NoActivationAliasResolvesForLiveControl(t *testing.T) {
+	t.Parallel()
+	root := newSession(t)
+	const delegateID = "dlg_live_without_activation"
+	seedStableToolRunningDelegate(t, root, delegateID, "", time.Unix(10, 0).UTC())
+	var cancelled atomic.Int32
+	root.delegateController.mu.Lock()
+	root.delegateController.live[delegateID].binding.cancel = func() { cancelled.Add(1) }
+	root.delegateController.mu.Unlock()
+
+	for _, toolCall := range []llm.ToolCallData{
+		{ID: "legacy-status", Name: "job_status", Arguments: json.RawMessage(`{"job_id":"job_legacy_activation"}`)},
+		{ID: "legacy-stop", Name: "job_stop", Arguments: json.RawMessage(`{"job_id":"job_legacy_activation"}`)},
+	} {
+		result := root.reg.ExecuteCall(context.Background(), root.currentEnv(), toolCall)
+		if !result.IsError {
+			t.Fatalf("registered %s resolved retired activation alias: %s", toolCall.Name, result.Output)
+		}
+	}
+	if cancelled.Load() != 0 {
+		t.Fatalf("retired activation alias cancelled live stable delegate %d times", cancelled.Load())
+	}
+	aggregate := delegateAggregateSnapshot(t, root.delegateController, delegateID)
+	if !aggregate.CurrentRunOpen {
+		t.Fatalf("retired activation alias changed stable aggregate: %+v", aggregate)
+	}
+}
+
+func TestDelegateLegacyDormancy_StableWatchJournalStillDelivers(t *testing.T) {
+	TestDelegateWatch_ReceiverFsyncPrecedesDeliveredAck(t)
+}
+
+func TestDelegateLegacyDormancy_QuietSupervisionStillDelivers(t *testing.T) {
+	TestDelegateResourceSupervision_QuietWatchdogUsesTenMinuteThresholdAndThirtySecondChecks(t)
+}
+
+func TestDelegateLegacyDormancy_RetentionStillReclaimsOnAdmission(t *testing.T) {
+	TestDelegateRuntimeReclaim_CreateAndColdRestoreTriggerReclamation(t)
+}
+
+func TestDelegateLegacyDormancy_ShellParentDelegateIDStillRoutes(t *testing.T) {
+	TestDelegateShell_ParentDelegateIDReplacesSyntheticParentJob(t)
+	TestDelegateShell_OutputStatusWatchAndStopRemainJobAddressed(t)
+}
+
+func TestDelegateLegacyDormancy_HistoricalSendStillRendersReadOnly(t *testing.T) {
+	TestDelegateReadOnly_HistoricalSendRendersWithoutLiveAlias(t)
+}
+
+func TestDelegateLegacyDormancy_LegacyLifecycleAndWatchRowsAreIgnored(t *testing.T) {
+	TestDelegateResourceBootstrap_LegacyDelegateStateIsIgnoredAndStartupProceeds(t)
 }
