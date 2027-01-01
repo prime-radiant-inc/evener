@@ -588,14 +588,10 @@ func queuedInputFromClientMutation(entry mutationstore.QueueEntry) queuedInput {
 }
 
 func clientMutationInputWithMentions(text string, images []ImageAttachment, skillNames []string, mentions []appwire.InputMention, commandNames ...[]string) []appwire.InputItem {
-	contentImages := make([]admission.InputImage, len(images))
-	for i, image := range images {
-		contentImages[i] = admission.InputImage{MediaType: image.MediaType, Data: image.Data, Name: image.Name, Marker: image.Marker}
-	}
 	return admission.BuildInput(admission.Input[admission.InputImage]{
 		Text:         text,
 		Mentions:     slices.Clone(mentions),
-		Images:       contentImages,
+		Images:       admissionImages(images),
 		SkillNames:   skillNames,
 		CommandNames: slices.Concat(commandNames...),
 	})

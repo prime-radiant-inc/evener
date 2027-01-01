@@ -45,8 +45,8 @@ func userInputImagesFromAttachments(images []ImageAttachment) []events.UserInput
 }
 
 // admissionImages copies the session's attachment shape into admission's input
-// image view for the recorded-input message. Bytes stay shared with the
-// persisted attachments, which already own their storage.
+// image view for recorded-input messages and wire input composition. Bytes stay
+// shared with the persisted attachments, which already own their storage.
 func admissionImages(images []ImageAttachment) []admission.InputImage {
 	if len(images) == 0 {
 		return nil

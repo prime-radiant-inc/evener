@@ -323,6 +323,36 @@ func TestClientMutationInput(t *testing.T) {
 			t.Fatalf("expected data to be copied")
 		}
 	})
+	t.Run("materialized image path stays off wire and caller mutation is isolated", func(t *testing.T) {
+		const materialized = "/uploads/session/shot.png"
+		images := []ImageAttachment{{
+			MediaType: "image/png",
+			Data:      []byte("png-bytes"),
+			Name:      "shot.png",
+			Marker:    2,
+			Path:      materialized,
+		}}
+		input := clientMutationInput("see (attached image 2: shot.png)", images, nil)
+		if len(input) != 2 || input[1].Type != "image" {
+			t.Fatalf("input = %+v, want text then image", input)
+		}
+		image := input[1]
+		if image.MediaType != "image/png" || image.Name != "shot.png" {
+			t.Fatalf("image item = %+v, want media type and original name", image)
+		}
+		if image.Path != "" {
+			t.Fatalf("image item carries session path %q on the wire: %+v", image.Path, image)
+		}
+		if image.Metadata["marker"] != "2" {
+			t.Fatalf("image item metadata = %+v, want marker 2", image.Metadata)
+		}
+		images[0].Data[0] = 'X'
+		images[0].Marker = 9
+		images[0].Path = "/changed"
+		if string(image.Data) != "png-bytes" || image.Metadata["marker"] != "2" || image.Path != "" {
+			t.Fatalf("wire image changed with caller buffer: %+v", image)
+		}
+	})
 	t.Run("empty", func(t *testing.T) {
 		input := clientMutationInput("", nil, nil)
 		if len(input) != 0 {

@@ -23,7 +23,8 @@ type InputImage struct {
 	Marker    int
 	// Path is the session's materialized upload path when its file tools can
 	// read it back. Hydrated wire items leave it empty; recorded-input
-	// rendering names it in the attachment manifest.
+	// rendering names it in the attachment manifest, and wire encoding
+	// ignores it.
 	Path string
 }
 
@@ -67,6 +68,7 @@ func BuildInput(content Input[InputImage]) []appwire.InputItem {
 		input = append(input, appwire.InputItem{Type: "text", Text: content.Text, Mentions: content.Mentions})
 	}
 	for _, image := range content.Images {
+		// Path is session-local presentation metadata, not a wire field.
 		item := appwire.InputItem{
 			Type:      "image",
 			MediaType: image.MediaType,
