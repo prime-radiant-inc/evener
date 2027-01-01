@@ -382,7 +382,6 @@ func TestDelegateSendWaitAnswersWhileAnEarlierResultIsDeferred(t *testing.T) {
 	releaseFirstGeneration, firstDeferred := make(chan struct{}), make(chan struct{})
 	var releaseOnce, deferredOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(releaseFirstGeneration) }) }
-	t.Cleanup(release)
 	type deferredHeadEvidence struct {
 		sendResult  string
 		nextRequest string
@@ -440,6 +439,9 @@ func TestDelegateSendWaitAnswersWhileAnEarlierResultIsDeferred(t *testing.T) {
 			}
 		}
 	})
+	// Cleanups run last-registered first: the blocked first generation is
+	// let go before the session closes.
+	t.Cleanup(release)
 	ctx := tripwireCtx(t)
 	if _, err := root.ProcessInput(ctx, "start", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
