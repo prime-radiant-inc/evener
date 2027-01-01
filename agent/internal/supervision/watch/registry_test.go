@@ -1,6 +1,7 @@
 package watch
 
 import (
+	"maps"
 	"slices"
 	"testing"
 )
@@ -80,10 +81,7 @@ func TestRegistryPutGetRemoveReplace(t *testing.T) {
 	if len(values) != 1 || values[0] != second {
 		t.Fatalf("Values() = %v, want [second]", values)
 	}
-	entries := map[registryKey]*string{}
-	for key, value := range reg.All() {
-		entries[key] = value
-	}
+	entries := maps.Collect(reg.All())
 	if len(entries) != 1 || entries[secondKey] != second {
 		t.Fatalf("All() = %v, want {%v: second}", entries, secondKey)
 	}
@@ -101,10 +99,7 @@ func TestRegistryValuesAndAllFollowLiveState(t *testing.T) {
 	if !slices.Equal(values, []string{"value"}) {
 		t.Fatalf("Values() = %v, want [value]", values)
 	}
-	entries := map[registryKey]string{}
-	for entryKey, entryValue := range reg.All() {
-		entries[entryKey] = entryValue
-	}
+	entries := maps.Collect(reg.All())
 	if len(entries) != 1 || entries[key] != "value" {
 		t.Fatalf("All() = %v, want %v -> value", entries, key)
 	}
@@ -116,10 +111,7 @@ func TestRegistryValuesAndAllFollowLiveState(t *testing.T) {
 	if !slices.Equal(values, []string{"updated"}) {
 		t.Fatalf("Values() after replace = %v, want [updated]", values)
 	}
-	entries = map[registryKey]string{}
-	for entryKey, entryValue := range reg.All() {
-		entries[entryKey] = entryValue
-	}
+	entries = maps.Collect(reg.All())
 	if len(entries) != 1 || entries[key] != "updated" {
 		t.Fatalf("All() after replace = %v, want %v -> updated", entries, key)
 	}
