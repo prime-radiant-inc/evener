@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcripttool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -263,6 +264,160 @@ type BridgeArtifactRequest struct {
 	Phase        string
 	OrderTicket  any
 	OnHookStop   func(reason string)
+}
+
+// ApplyHookUpdatedInput applies a read_transcript PreToolUse updatedInput
+// payload to the artifact request, validating concrete refs and integer bounds
+// and updating the selector backing ref when one is present.
+func (r *BridgeArtifactRequest) ApplyHookUpdatedInput(backingRef *string, initialHookRef string, rawArgs json.RawMessage) error {
+	var updated map[string]any
+	if err := json.Unmarshal(rawArgs, &updated); err != nil {
+		return fmt.Errorf("invalid_request: invalid hook updatedInput JSON: %w", err)
+	}
+	parseNonNegInt64 := func(key string, v any) (int64, error) {
+		f, ok := v.(float64)
+		if !ok || f < 0 || f != float64(int64(f)) {
+			return 0, fmt.Errorf("invalid_request: %s must be a non-negative integer", key)
+		}
+		return int64(f), nil
+	}
+	for k, v := range updated {
+		if v == nil {
+			continue
+		}
+		switch k {
+		case "intent":
+			if _, ok := v.(string); !ok {
+				return errors.New("invalid_request: intent must be a string")
+			}
+		case "transcript_ref":
+			s, ok := v.(string)
+			if !ok {
+				return errors.New("invalid_request: transcript_ref must be a string")
+			}
+			if r.Op == "list" {
+				return fmt.Errorf("invalid_request: transcript_ref rewrite cannot be honored by artifacts.%s", r.Op)
+			}
+			s = NormalizeArtifactsRef(s)
+			if backingRef != nil && *backingRef == "" && IsCallResultRef(initialHookRef) && s == initialHookRef {
+				continue
+			}
+			if !IsConcreteArtifactsRef(s) {
+				return errors.New("invalid_request: PreToolUse updatedInput.transcript_ref must be a concrete artifact:<id> or job:<job_id>")
+			}
+			if backingRef != nil {
+				*backingRef = s
+			} else {
+				r.Ref = s
+			}
+		case "offset_bytes":
+			off, err := parseNonNegInt64(k, v)
+			if err != nil {
+				return err
+			}
+			if r.Op != "read" && r.Op != "search" && r.Op != "last" {
+				if off != 0 {
+					return fmt.Errorf("invalid_request: offset_bytes rewrite cannot be honored by artifacts.%s", r.Op)
+				}
+				continue
+			}
+			r.OffsetBytes = off
+			r.OffsetSet = true
+		case "output_match":
+			s, ok := v.(string)
+			if !ok {
+				return errors.New("invalid_request: output_match must be a string")
+			}
+			if r.Op != "search" {
+				if s != "" {
+					return fmt.Errorf("invalid_request: output_match rewrite cannot be honored by artifacts.%s", r.Op)
+				}
+				continue
+			}
+			r.Pattern = s
+		case "context_lines":
+			cl, err := parseNonNegInt64(k, v)
+			if err != nil {
+				return err
+			}
+			if r.Op != "search" {
+				if cl != 0 {
+					return fmt.Errorf("invalid_request: context_lines rewrite cannot be honored by artifacts.%s", r.Op)
+				}
+				continue
+			}
+			r.ContextLines = int(cl)
+		default:
+			return fmt.Errorf("invalid_request: hook updatedInput field %q cannot be honored by artifacts.%s", k, r.Op)
+		}
+	}
+	return nil
+}
+
+// ReadTranscriptHookInput returns the canonical read_transcript tool input
+// presented to hooks for this artifact request and its initial ref for
+// PreToolUse updatedInput validation.
+func (r BridgeArtifactRequest) ReadTranscriptHookInput(preResolved *ResultEntry, backingRef string) (map[string]any, string) {
+	hookArgs := map[string]any{}
+	initialHookRef := ""
+	switch {
+	case r.Op == "list":
+	case preResolved != nil:
+		if backingRef != "" {
+			initialHookRef = backingRef
+		} else {
+			initialHookRef = preResolved.callRef()
+		}
+		hookArgs["transcript_ref"] = initialHookRef
+	case r.Op == "last":
+		if r.Ref != "" {
+			hookArgs["tool"] = r.Ref
+		}
+	default:
+		initialHookRef = r.Ref
+		hookArgs["transcript_ref"] = r.Ref
+	}
+	if (r.Op == "read" || r.Op == "search") && (r.OffsetSet || r.OffsetBytes > 0) {
+		hookArgs["offset_bytes"] = r.OffsetBytes
+	}
+	if r.Op == "search" {
+		hookArgs["output_match"] = r.Pattern
+		if r.ContextLines > 0 {
+			hookArgs["context_lines"] = r.ContextLines
+		}
+	}
+	return hookArgs, initialHookRef
+}
+
+// NormalizeArtifactsRef trims a ref and expands a bare job id to its job: form.
+func NormalizeArtifactsRef(ref string) string {
+	ref = strings.TrimSpace(ref)
+	if strings.HasPrefix(ref, "job_") {
+		return "job:" + ref
+	}
+	return ref
+}
+
+// IsCanonicalJobRef reports whether ref is a non-empty job:<job_id> reference.
+func IsCanonicalJobRef(ref string) bool {
+	rest, ok := strings.CutPrefix(ref, "job:")
+	return ok && strings.TrimSpace(rest) != ""
+}
+
+// IsConcreteArtifactsRef reports whether ref names a concrete artifact or job.
+func IsConcreteArtifactsRef(ref string) bool {
+	return transcripttool.ValidArtifactRef(ref) || IsCanonicalJobRef(ref)
+}
+
+// IsCallResultRef reports whether ref is a non-empty call:<tool_call_id> reference.
+func IsCallResultRef(ref string) bool {
+	rest, ok := strings.CutPrefix(ref, "call:")
+	return ok && strings.TrimSpace(rest) != ""
+}
+
+// IsSelectorArtifactsRef reports whether ref selects an outer tool result.
+func IsSelectorArtifactsRef(ref string) bool {
+	return ref == "last" || strings.HasPrefix(ref, "last:") || IsCallResultRef(ref)
 }
 
 // BridgeFSRequest describes one confined Node fs.* host RPC.

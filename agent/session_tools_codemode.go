@@ -600,7 +600,7 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 
 	req.Ref = strings.TrimSpace(req.Ref)
 	if req.Op != "list" && req.Op != "last" {
-		req.Ref = normalizeArtifactsRef(req.Ref)
+		req.Ref = codemode.NormalizeArtifactsRef(req.Ref)
 	}
 
 	innerCallID := strings.TrimSpace(req.CallID)
@@ -615,38 +615,11 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 	var preResolved *codemode.ResultEntry
 	var backingRef string
 	var resolveErr error
-	if req.Op == "last" || (req.Op != "list" && isSelectorArtifactsRef(req.Ref)) {
+	if req.Op == "last" || (req.Op != "list" && codemode.IsSelectorArtifactsRef(req.Ref)) {
 		preResolved, backingRef, resolveErr = s.resolveSelectorForArtifactOp(req.Op, req.Ref)
 	}
 
-	hookArgs := map[string]any{}
-	initialHookRef := ""
-	switch {
-	case req.Op == "list":
-	case preResolved != nil:
-		if backingRef != "" {
-			initialHookRef = backingRef
-		} else {
-			initialHookRef = "call:" + preResolved.CallID
-		}
-		hookArgs["transcript_ref"] = initialHookRef
-	case req.Op == "last":
-		if req.Ref != "" {
-			hookArgs["tool"] = req.Ref
-		}
-	default:
-		initialHookRef = req.Ref
-		hookArgs["transcript_ref"] = req.Ref
-	}
-	if (req.Op == "read" || req.Op == "search") && (req.OffsetSet || req.OffsetBytes > 0) {
-		hookArgs["offset_bytes"] = req.OffsetBytes
-	}
-	if req.Op == "search" {
-		hookArgs["output_match"] = req.Pattern
-		if req.ContextLines > 0 {
-			hookArgs["context_lines"] = req.ContextLines
-		}
-	}
+	hookArgs, initialHookRef := req.ReadTranscriptHookInput(preResolved, backingRef)
 	rawArgs, _ := json.Marshal(hookArgs)
 	call := llm.ToolCallData{ID: innerCallID, Name: "read_transcript", Type: "function", Arguments: rawArgs}
 	if early, changed := s.runPreToolHooks(dispatchCtx, &call, toolexec.PrepareResult{Call: call}); early != nil {
@@ -659,7 +632,7 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 		if preResolved != nil {
 			backingPtr = &backingRef
 		}
-		if err := applyArtifactHookUpdatedInput(&req, backingPtr, initialHookRef, call.Arguments); err != nil {
+		if err := req.ApplyHookUpdatedInput(backingPtr, initialHookRef, call.Arguments); err != nil {
 			return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: err.Error()}
 		}
 	}
@@ -669,7 +642,7 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 	if resolveErr != nil {
 		return nil, resolveErr
 	}
-	if req.Op != "list" && preResolved == nil && !isConcreteArtifactsRef(req.Ref) {
+	if req.Op != "list" && preResolved == nil && !codemode.IsConcreteArtifactsRef(req.Ref) {
 		return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: `invalid_request: artifact ref must be a valid artifact:<id>, job:<job_id>, call:<tool_call_id>, or "last"/"last:<tool>"`}
 	}
 	ref := req.Ref
@@ -898,7 +871,7 @@ func (s *Session) readResolvedArtifactPage(
 	req codemode.BridgeArtifactRequest,
 	maxBytes int,
 ) (retainedoutput.Page, int64, error) {
-	if isCanonicalJobRef(effectiveRef) {
+	if codemode.IsCanonicalJobRef(effectiveRef) {
 		jobID, target, meta, err := s.openJobRetainedTarget(deps, effectiveRef)
 		if err != nil {
 			return retainedoutput.Page{}, 0, err
@@ -970,7 +943,7 @@ func (s *Session) searchResolvedArtifact(
 		deferEOF    bool
 		baseLine    int
 	)
-	if isCanonicalJobRef(effectiveRef) {
+	if codemode.IsCanonicalJobRef(effectiveRef) {
 		jobID, target, meta, err := s.openJobRetainedTarget(deps, effectiveRef)
 		if err != nil {
 			return nil, err
@@ -1043,9 +1016,9 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 	effectiveRef := ""
 	switch {
 	case preResolved != nil && backingRef != "":
-		effectiveRef = normalizeArtifactsRef(backingRef)
+		effectiveRef = codemode.NormalizeArtifactsRef(backingRef)
 	case preResolved == nil:
-		effectiveRef = normalizeArtifactsRef(ref)
+		effectiveRef = codemode.NormalizeArtifactsRef(ref)
 	}
 
 	switch req.Op {
@@ -1053,14 +1026,14 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 		entries, visible := s.listOuterToolResults(req.Limit)
 		out := make([]map[string]any, 0, len(entries))
 		for _, e := range entries {
-			out = append(out, outerToolResultListValue(e))
+			out = append(out, e.ListValue())
 		}
 		return map[string]any{"entries": out, "truncated": visible > len(out)}, nil
 	case "last":
 		if preResolved == nil {
 			return nil, &codemode.ArtifactHostError{Code: codeErrToolError, Message: fmt.Sprintf("invalid_request: no captured non-error outer tool result matches %q", lastRefLabel(ref))}
 		}
-		out := outerToolResultLastValue(*preResolved)
+		out := preResolved.LastValue()
 		if effectiveRef != "" || req.OffsetSet || req.OffsetBytes > 0 {
 			page, totalBytes, err := s.readResolvedArtifactPage(ctx, deps, preResolved, effectiveRef, req, codemode.ResultEntryInlineCap)
 			if err != nil {
@@ -1305,91 +1278,6 @@ type artifactSearchMatch struct {
 	Text       string   `json:"text"`
 	Before     []string `json:"before,omitempty"`
 	After      []string `json:"after,omitempty"`
-}
-
-func applyArtifactHookUpdatedInput(req *codemode.BridgeArtifactRequest, backingRef *string, initialHookRef string, rawArgs json.RawMessage) error {
-	var updated map[string]any
-	if err := json.Unmarshal(rawArgs, &updated); err != nil {
-		return fmt.Errorf("invalid_request: invalid hook updatedInput JSON: %w", err)
-	}
-	parseNonNegInt64 := func(key string, v any) (int64, error) {
-		f, ok := v.(float64)
-		if !ok || f < 0 || f != float64(int64(f)) {
-			return 0, fmt.Errorf("invalid_request: %s must be a non-negative integer", key)
-		}
-		return int64(f), nil
-	}
-	for k, v := range updated {
-		if v == nil {
-			continue
-		}
-		switch k {
-		case "intent":
-			if _, ok := v.(string); !ok {
-				return errors.New("invalid_request: intent must be a string")
-			}
-		case "transcript_ref":
-			s, ok := v.(string)
-			if !ok {
-				return errors.New("invalid_request: transcript_ref must be a string")
-			}
-			if req.Op == "list" {
-				return fmt.Errorf("invalid_request: transcript_ref rewrite cannot be honored by artifacts.%s", req.Op)
-			}
-			s = normalizeArtifactsRef(s)
-			if backingRef != nil && *backingRef == "" && isCallResultRef(initialHookRef) && s == initialHookRef {
-				continue
-			}
-			if !isConcreteArtifactsRef(s) {
-				return errors.New("invalid_request: PreToolUse updatedInput.transcript_ref must be a concrete artifact:<id> or job:<job_id>")
-			}
-			if backingRef != nil {
-				*backingRef = s
-			} else {
-				req.Ref = s
-			}
-		case "offset_bytes":
-			off, err := parseNonNegInt64(k, v)
-			if err != nil {
-				return err
-			}
-			if req.Op != "read" && req.Op != "search" && req.Op != "last" {
-				if off != 0 {
-					return fmt.Errorf("invalid_request: offset_bytes rewrite cannot be honored by artifacts.%s", req.Op)
-				}
-				continue
-			}
-			req.OffsetBytes = off
-			req.OffsetSet = true
-		case "output_match":
-			s, ok := v.(string)
-			if !ok {
-				return errors.New("invalid_request: output_match must be a string")
-			}
-			if req.Op != "search" {
-				if s != "" {
-					return fmt.Errorf("invalid_request: output_match rewrite cannot be honored by artifacts.%s", req.Op)
-				}
-				continue
-			}
-			req.Pattern = s
-		case "context_lines":
-			cl, err := parseNonNegInt64(k, v)
-			if err != nil {
-				return err
-			}
-			if req.Op != "search" {
-				if cl != 0 {
-					return fmt.Errorf("invalid_request: context_lines rewrite cannot be honored by artifacts.%s", req.Op)
-				}
-				continue
-			}
-			req.ContextLines = int(cl)
-		default:
-			return fmt.Errorf("invalid_request: hook updatedInput field %q cannot be honored by artifacts.%s", k, req.Op)
-		}
-	}
-	return nil
 }
 
 func (h *sessionCodeBridgeHost) LLMQuery(ctx context.Context, req codemode.BridgeLLMRequest) codemode.BridgeLLMResult {
