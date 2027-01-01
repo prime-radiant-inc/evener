@@ -871,12 +871,15 @@ public final class TranscriptPresentation {
     }
 
     public func selectMatch(_ id: TranscriptMatch.ID) {
-        guard var find, let index = find.results.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = find?.results.firstIndex(where: { $0.id == id }) else { return }
         pendingFindNavigation = []
         findNavigationDeferred = false
+        revealMatch(at: index)
+    }
+
+    private func revealMatch(at index: Int) {
         boardHitUnavailable = false
-        find.current = index
-        self.find = find
+        find?.current = index
         resultReveals += 1
     }
 
@@ -923,7 +926,7 @@ public final class TranscriptPresentation {
             guard !find.results.isEmpty else { return }
             let current = find.current ?? (direction < 0 ? 0 : -1)
             let next = (current + direction + find.results.count) % find.results.count
-            selectMatch(find.results[next].id)
+            revealMatch(at: next)
             return
         }
         searchBoundary = find.selected?.id

@@ -1003,6 +1003,16 @@ struct TranscriptPresentationTests {
         wire.reply(earlier, Kit.page([Kit.turn("first", 1, [first])]))
         try await settled("the preceding page is visible") { presentation.blocks.contains { $0.position == first.position } }
 
+        let start = try #require(presentation.blocks.first { $0.position == first.position })
+        presentation.beginFind()
+        presentation.setFindQuery("entry", near: start.id)
+        presentation.findNext()
+        presentation.findNext()
+        try await settled("the indexed window is searched") { !presentation.findSearching && !presentation.findPending }
+        #expect(presentation.find?.results.count == 3)
+        #expect(presentation.find?.current == 2)
+        presentation.endFind()
+
         presentation.pageLocatedHistory(earlier: false)
         let hint = try #require(await wire.next(WireMethod.evenerThreadHistoryRead.name))
         let following = Kit.item("target", 4)
