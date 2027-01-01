@@ -185,7 +185,7 @@ private struct PromptSection: View {
         }
         Section {
             ComposerTextView(
-                text: { launch.prompt }, didEdit: { launch.setPrompt($0, replacing: $1) },
+                text: { launch.prompt }, didEdit: { launch.setPrompt($0, replacing: $1, typing: true) },
                 selection: $selection,
                 focused: $focused,
                 mentions: { mentions },

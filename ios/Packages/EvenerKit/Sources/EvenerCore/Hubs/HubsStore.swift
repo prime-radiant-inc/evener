@@ -35,6 +35,7 @@ public enum HubRemovalError: Error, Equatable {
 @MainActor
 @Observable
 public final class HubsStore {
+    @ObservationIgnored var flushLaunchDraft: (@MainActor (UUID) -> Void)?
     @ObservationIgnored var purgeSavedHistory: (@MainActor (UUID) async -> Void)?
     /// Hands what the phone saved from a hub to the hub's new credential.
     @ObservationIgnored var carrySavedHistory: (@MainActor (_ old: SavedHub, _ new: SavedHub) async -> Void)?
@@ -188,6 +189,7 @@ public final class HubsStore {
         defer { removingID = nil }
         do { try await credentials.remove(id) } catch { throw .credential(error) }
         do {
+            flushLaunchDraft?(id)
             try LaunchStore.forget(hubID: id, persistence: persistence)
             try persistence.remove(forKey: MutationOutboxStore.key(for: id))
         } catch {

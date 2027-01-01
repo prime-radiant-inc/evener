@@ -522,6 +522,7 @@ public final class SessionScope {
     /// subscription is released.
     func close() {
         guard !closed else { return }
+        composer.flushDraft()
         saveConversation(forcing: true)
         closed = true
         checkpointRead?.cancel()

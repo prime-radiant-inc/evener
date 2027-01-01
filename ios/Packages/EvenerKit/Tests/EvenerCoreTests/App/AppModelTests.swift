@@ -107,8 +107,9 @@ struct AppModelTests {
         let launchKey = LaunchStore.draftKey(hubID: hub.hub.id)
         hub.launch.setPrompt(UUID().uuidString)
         try #require(try harness.persistence.load(SavedLaunchDraft.self, forKey: launchKey) != nil)
+        hub.launch.setPrompt(UUID().uuidString, typing: true)
         try await app.hubs.remove(hub.hub.id, discarding: attempted)
-        hub.launch.setPrompt(UUID().uuidString)
+        hub.launch.setPrompt(UUID().uuidString, typing: true)
         #expect(try harness.persistence.load(SavedLaunchDraft.self, forKey: launchKey) == nil)
         #expect(try await harness.credentials.hubs().isEmpty)
         #expect(try harness.persistence.load(MutationOutboxStore.Snapshot.self, forKey: key) == nil)
@@ -471,6 +472,37 @@ struct AppModelTests {
         handle = nil
 
         try await settled("the dropped handle's scope closes") { hub.threads.store(for: ref) == nil }
+    }
+
+    @Test func closingAConversationFinishesTheEditThatRecoveredFromAWriteFailure() async throws {
+        let storage = FlakyPersistence { ($0 as? ComposerDraft)?.text == "first" }
+        let harness = try AppHarness(saved: [.empty], persistence: storage)
+        await harness.app.start()
+        let hub = try #require(harness.app.hub)
+        defer { hub.shutDown() }
+        let handle = hub.open(Kit.ref)
+        try handle.scope.composer.setText("first", typing: true)
+        handle.release()
+        let returned = hub.open(Kit.ref)
+        let composer = returned.scope.composer
+        #expect(composer.draftSaveFailed)
+        #expect(composer.draft.text == "first")
+
+        try composer.setText("first and second", typing: true)
+        returned.release()
+        #expect(!composer.draftSaveFailed)
+        let reopened = hub.open(Kit.ref)
+        #expect(reopened.scope.composer.draft.text == "first and second")
+        let outgoing = reopened.scope.composer
+        try outgoing.setText("first", typing: true)
+        reopened.release()
+        try #require(outgoing.draftSaveFailed)
+        // A command started before leaving the conversation finished successfully.
+        try outgoing.setText("")
+        let afterClear = hub.open(Kit.ref)
+        defer { afterClear.release() }
+        #expect(afterClear.scope.composer.draft.isEmpty)
+        #expect(!afterClear.scope.composer.draftSaveFailed)
     }
 
     // MARK: The Board
@@ -863,7 +895,8 @@ struct AppModelTests {
         #expect(harness.app.hub === hub)
     }
 
-    @Test func aHubThatNeedsAnUpdateIsTriedAgainByItself() async throws {
+    @Test(arguments: [true, false])
+    func aHubThatNeedsAnUpdateIsTriedAgainByItself(canSave: Bool) async throws {
         let updated = Mutex(false)
         // A hub that answers the handshake with another protocol until it
         // is updated, and with this app's own from then on.
@@ -876,10 +909,13 @@ struct AppModelTests {
             return [#"{"id":\#(id),"result":\#(String(decoding: answer, as: UTF8.self))}"#]
         })
         let appClock = ManualClock()
+        let storage = FlakyPersistence()
+        weak var outgoing: LaunchStore?
         let harness = try AppHarness(
-            saved: [.empty], appClock: appClock,
+            saved: [.empty], appClock: appClock, persistence: storage,
             connect: { hub, client in
-                try HubSession(
+                if let outgoing { #expect(outgoing.storageProblem == (canSave ? nil : .cannotSave)) }
+                return try HubSession(
                     hub: hub, client: client, dial: scripted.dialer, http: RecordingHTTPClient(), clock: appClock)
             })
         await harness.app.start()
@@ -899,6 +935,28 @@ struct AppModelTests {
         #expect(!saidOtherwise)
         #expect(harness.app.hub?.reach == .hubNeedsUpdate)
 
+        let current = try #require(harness.app.hub)
+        let launch = current.launch
+        let conversation = current.open(Kit.ref)
+        storage.failSaves(true)
+        launch.setPrompt("earlier")
+        try #require(launch.storageProblem == .cannotSave)
+        storage.failSaves(!canSave)
+        outgoing = launch
+        try conversation.scope.composer.setText("message", typing: true)
+        launch.setPrompt("latest", typing: true)
+        await harness.app.sceneChanged(to: .active)
+        conversation.release()
+        #expect(harness.app.hub?.launch !== launch)
+        #expect(harness.app.hub?.launch.prompt == "latest")
+        #expect(harness.app.hub?.launch.storageProblem == (canSave ? nil : .cannotSave))
+        let reopened = try #require(harness.app.hub).open(Kit.ref)
+        #expect(reopened.scope.composer.draft.text == "message")
+        #expect(reopened.scope.composer.draftSaveFailed == !canSave)
+        reopened.release()
+        storage.failSaves(false)
+        outgoing = nil
+
         updated.withLock { $0 = true }
 
         try await settled("the app connects by itself") {
@@ -907,6 +965,7 @@ struct AppModelTests {
             return false
         }
         #expect(harness.app.hub !== first)
+        #expect(harness.app.hub?.launch.prompt == "latest")
         // What the person had open is still open.
         #expect(harness.app.router.sheet == .settings)
     }

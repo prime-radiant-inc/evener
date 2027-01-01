@@ -701,8 +701,16 @@ selection offsets, and unchanged versus edited replay.
 
 ### Persistence and reconnection
 
-The Swift client persists the draft for each hub and conversation on the phone.
-Its mutation outbox records the identity of submitted input. On reconnect,
+The Swift client keeps a New Session draft per hub and a draft per conversation
+on the phone. Each keystroke updates the editor immediately and queues a save
+off the main thread. A newer snapshot can replace one still waiting to write.
+The app finishes pending writes before sending, starting a session, discarding
+a draft, closing its store, or entering the background. A failed save leaves
+the text in the editor and shows a warning. While using the same hub, the app
+keeps unsaved edits across an automatic reconnect or a conversation reopen.
+If the app terminates abruptly, recovery reaches only the last completed save.
+
+The mutation outbox records the identity of submitted input. On reconnect,
 the app reconciles an uncertain send against the hub before dispatching more
 work. Reopening a conversation restores its draft and reading position.
 If the phone cannot read a saved draft or queue, the app preserves the

@@ -41,7 +41,7 @@ struct ComposerBar: View {
                 }
                 .padding(.bottom, 6)
             } else {
-                ComposerNotice(scope: scope, problem: problem)
+                ComposerNotice(scope: scope, problem: problem ?? (scope.composer.draftSaveFailed ? .draftNotSaved : nil))
             }
             ComposerCapsule(stacksField: isComposing) {
                 AddMenu(count: scope.composer.draft.attachments.count, acceptsFiles: scope.thread.model?.capabilities.fileInput == true,
@@ -375,7 +375,7 @@ private struct DraftField: View {
             didEdit: { text, range in
                     guard text != composer.draft.text else { return }
                     do {
-                        try composer.setText(text, replacing: range)
+                        try composer.setText(text, replacing: range, typing: true)
                         // A line about the draft as it was has been read
                         // once the person types on.
                         problem = nil

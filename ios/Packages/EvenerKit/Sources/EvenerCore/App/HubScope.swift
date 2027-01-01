@@ -92,6 +92,7 @@ public final class HubScope {
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private var scopes: [String: Entry] = [:]
     @ObservationIgnored private var questionDrafts: [String: QuestionStore.Draft] = [:]
+    @ObservationIgnored private var unsavedDrafts: [String: ComposerStore.DraftRecovery] = [:]
     @ObservationIgnored private var conversationHandle: SessionScopeHandle?
     @ObservationIgnored private var rememberConversation = true
     @ObservationIgnored private var paused = false
@@ -220,6 +221,7 @@ public final class HubScope {
         if let ref = conversation?.ref, refs.contains(ref) { rememberConversation = false }
         for ref in refs {
             questionDrafts[ref] = nil
+            unsavedDrafts[ref] = nil
             scopes[ref]?.scope.deletedFromHub()
             await conversationCache.forget(ref, for: cacheAccess)
         }
@@ -236,6 +238,9 @@ public final class HubScope {
         } else {
             let draft = questionDrafts.removeValue(forKey: ref)
             entry = Entry(scope: SessionScope(ref: ref, context: context, questionDraft: draft))
+            if let unsaved = unsavedDrafts.removeValue(forKey: ref) {
+                entry.scope.composer.restoreUnsaved(unsaved)
+            }
             scopes[ref] = entry
         }
         entry.holders += 1
@@ -272,6 +277,20 @@ public final class HubScope {
         questionDrafts[scope.ref] = scope.questionDraft
         scopes[scope.ref] = nil
         scope.close()
+        if scope.composer.draftSaveFailed { unsavedDrafts[scope.ref] = scope.composer.draftRecovery }
+    }
+
+    /// A protocol retry replaces the connection underneath the open editors.
+    func recoverDrafts(from previous: HubScope) {
+        unsavedDrafts = previous.unsavedDrafts
+        for (ref, entry) in previous.scopes {
+            let composer = entry.scope.composer
+            composer.flushDraft()
+            if composer.draftSaveFailed { unsavedDrafts[ref] = composer.draftRecovery }
+        }
+        if previous.launch.storageProblem == .cannotSave {
+            launch.restoreDraft(recovering: previous.launch)
+        }
     }
 
     private var context: SessionScopeContext {
@@ -405,6 +424,8 @@ public final class HubScope {
 
     /// The app went to the background: the socket closes and reads stop.
     func suspend() async {
+        launch.flushDraft()
+        for entry in scopes.values { entry.scope.composer.flushDraft() }
         guard !paused, !closed else { return }
         paused = true
         reach = .paused
@@ -529,6 +550,7 @@ public final class HubScope {
         let open = scopes.values.map(\.scope)
         scopes.removeAll()
         questionDrafts.removeAll()
+        unsavedDrafts.removeAll()
         for scope in open { scope.close() }
         mutations.close()
         transcriptDisplay.close()
