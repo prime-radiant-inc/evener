@@ -318,12 +318,12 @@ func capturedMeasurementLen(t *testing.T, sess *Session) int {
 	systemPrompt := sess.cachedSystemPrompt
 	toolDefsGen := sess.toolAdvert.Generation
 	sess.mu.Unlock()
-	appended := append(resident, schema.NewTurn(schema.TurnUserInput, llm.User("turn appended after measurement")))
-	length, _, ok := measurement.Settle(appended, revision, systemPrompt, toolDefsGen)
+	resident = append(resident, schema.NewTurn(schema.TurnUserInput, llm.User("turn appended after measurement")))
+	length, _, ok := measurement.Settle(resident, revision, systemPrompt, toolDefsGen)
 	if !ok {
 		t.Fatal("the round captured no request measurement")
 	}
-	if length == len(appended) {
+	if length == len(resident) {
 		t.Fatal("settlement measured the resident history; the round captured no request measurement")
 	}
 	return length
