@@ -10,8 +10,67 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/installid"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
+
+// Session identity is saved in the session's metadata and state directory and
+// must survive restore without being re-derived from ambient launch state.
+// These cases pin that persistence contract for the retired origin marker and
+// the installation ID.
+
+// legacySessionOriginEnv is the retired launch marker's variable name. It is
+// spelled literally because the envvars registry no longer declares it.
+const legacySessionOriginEnv = "EVENER_SESSION_ORIGIN"
+
+// restoredOriginMeta is the persisted metadata the origin resume cases restore.
+// RestoreSessionFromMetaWithConfig takes the meta value directly, so restore
+// needs no state directory; resume must take the saved (or empty) origin from
+// the stored record.
+func restoredOriginMeta(origin string) schema.SessionMeta {
+	return schema.SessionMeta{
+		ID:        "restored-origin-session",
+		ProfileID: "openai",
+		Model:     "gpt-5.2",
+		Origin:    origin,
+		Config:    (SessionConfig{}).toSnapshot(),
+	}
+}
+
+// TestSessionOriginRetiredFromFreshSessions proves a fresh session ignores the
+// retired EVENER_SESSION_ORIGIN marker, so the hub no longer groups a project
+// by how its sessions began.
+func TestSessionOriginRetiredFromFreshSessions(t *testing.T) {
+	t.Setenv(legacySessionOriginEnv, "test")
+	sess := newTestSession(t)
+	if got := sess.Meta().Origin; got != "" {
+		t.Fatalf("fresh Origin = %q, want empty: the retired launch marker must not classify new sessions", got)
+	}
+}
+
+// TestSessionOriginResumeNotClobberedByEnv pins the resume-preservation
+// invariant: restoring a session whose persisted meta.Origin is empty must NOT
+// pick up whatever EVENER_SESSION_ORIGIN happens to be set in the ambient
+// environment at restore time. Resume takes the origin from the saved meta
+// alone.
+func TestSessionOriginResumeNotClobberedByEnv(t *testing.T) {
+	t.Setenv(legacySessionOriginEnv, "test")
+	restored := restoreSession(t, "", restoredOriginMeta(""))
+	if got := restored.Meta().Origin; got != "" {
+		t.Fatalf("resumed Origin = %q, want \"\" (persisted empty Origin must not be clobbered by ambient EVENER_SESSION_ORIGIN)", got)
+	}
+}
+
+// TestSessionOriginResumePreservesPersistedValue is the symmetric positive
+// case: a saved meta.Origin of "test" survives resume unchanged, so old records
+// remain readable after the launch marker's retirement.
+func TestSessionOriginResumePreservesPersistedValue(t *testing.T) {
+	t.Parallel()
+	restored := restoreSession(t, "", restoredOriginMeta("test"))
+	if got := restored.Meta().Origin; got != "test" {
+		t.Fatalf("resumed Origin = %q, want \"test\" (persisted Origin must survive resume)", got)
+	}
+}
 
 // TestSession_InstallationIDSurvivesRestore pins the end-to-end durability
 // contract behind Session.installID: one state directory yields one
@@ -71,18 +130,16 @@ func TestSession_InstallationIDSurvivesRestore(t *testing.T) {
 	restoreAdapter := newFakeAdapter("openai", func(llm.Request) llm.Response { return agenttest.FinalResponse("ok") })
 	restoreClient.Register(restoreAdapter)
 
-	restored, err := RestoreSessionFromMetaWithConfig(restoreClient, withTestSessionNamer(restoreClient, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), meta, RestoreSessionConfig{
-		StateDir:    stateDir,
-		ForceRealIO: true,
-	})
-	if err != nil {
-		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
-	}
+	restored := restoreSession(t, stateDir, meta,
+		withRestoreClient(restoreClient),
+		withRestoreProfile(withTestSessionNamer(restoreClient, NewOpenAIProfile("gpt-5.2"))),
+		withRestoreEnv(execenv.NewLocalExecutionEnvironment(dir)),
+		withRestoreConfig(RestoreSessionConfig{ForceRealIO: true}),
+	)
 	if _, err := restored.ProcessInput(context.Background(), "run again", nil); err != nil {
 		t.Fatalf("restored ProcessInput: %v", err)
 	}
 	restoredReqs := restoreAdapter.Requests()
-	restored.Close()
 	if len(restoredReqs) == 0 {
 		t.Fatal("restored session sent no request")
 	}
