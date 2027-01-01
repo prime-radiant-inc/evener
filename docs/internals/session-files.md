@@ -54,10 +54,12 @@ before introducing a new file name.
     ├── <id>.log.jsonl                  session action log
     ├── <id>.livelock                   root process livelock
     ├── <id>.boot-generation            boot counter
+    ├── <id>.transcript.jsonl.index-*/  shared transcript-index sidecars
     └── <id>/                           the session's work directory
         ├── jobs.jsonl
         ├── jobs/<job-id>.log[.meta.json[.pending]]
         ├── delegates.jsonl
+        ├── acp.json                    ACP session journal (harness-owned sessions)
         ├── artifacts/
         ├── code_workspace/
         ├── worktrees/<delegate-id>/    delegate isolation lanes
@@ -70,7 +72,7 @@ before introducing a new file name.
 | --- | --- |
 | `<id>.transcript.jsonl` | The only authoritative session body: every turn as v2 JSONL, or a seekable zstd archive of the same bytes once the hub's compression worker converts it. The session appends; the hub replaces and restores. See [transcript archives](transcript-archive.md). |
 | `<id>.transcript.jsonl.attention` | The delegate-attention checkpoint derived from the transcript. A transcript is removed before its checkpoint, so a reader writing a checkpoint in between finds the transcript gone. |
-| `<id>.meta.json` | The session snapshot: identity, config and environment, and the launch system prompt a fork saves. The hub folds it with the live rendezvous entries into its queue and attention views. |
+| `<id>.meta.json` | The session snapshot: identity, config and environment, and the launch system prompt a fork saves. The hub reads it to identify and label the session in its attention view. |
 | `<id>.meta.json.lock` | Cross-process lock serializing meta writes; a hub fork holds both metadata writer locks while publishing a child. |
 | `<id>.meta.json.deleted` | Tombstone marking a deleted session; it outlives the removal to fence late writers with `schema.ErrSessionDeleted`. |
 | `<id>.api.jsonl` | Provider API log (request and response bodies), written while API logging is on (`--api-log`, hub `api_log`). Private; see [security](../security.md). |
@@ -80,6 +82,7 @@ before introducing a new file name.
 | `<id>.boot-generation` | The boot counter, incremented and made durable once per daemon start before it serves any read, so clients holding an older generation replace rather than ignore history. |
 | `.<id>.history-lock` | Hidden transcript-admission guard. It survives the deletion sweep; byte zero coordinates admission, byte one excludes re-creation through the sweep. |
 | `.<id>.transcript.jsonl.restore-stage`, `.<id>.transcript.jsonl.idle-stage` | Private compression and restore stages. Never recovery sources. |
+| `<id>.transcript.jsonl.index-<hash>/` | The transcript-index sidecar directory the daemon and the hub share; the name carries the binary's projection, so a daemon on an older build keeps its own. Rebuildable; a superseded sidecar is reclaimed after 30 idle days. |
 
 ## The work directory, `<state dir>/sessions/<id>/`
 
@@ -88,6 +91,7 @@ before introducing a new file name.
 | `jobs.jsonl` | The job journal: jobs, watches, output receipts and watch-send records. See [job control](job-control.md). |
 | `jobs/<job-id>.log` | Retained job output, capped. The sibling `<job-id>.log.meta.json` is the validated metadata readers use; a `.pending` beside it is a batched metadata write in flight. |
 | `delegates.jsonl` | The delegate journal, the lifecycle authority every reader of this session's delegate subtree folds. See [delegates](subagent-runtime-contracts.md). |
+| `acp.json` | The ACP session journal of a session an external harness owns: harness identity, vendor session ID, and mutation receipts. It travels with the transcript and metadata; a hosted child can rebuild a lost journal, a root never adopts native history. |
 | `artifacts/` | The per-delegation artifacts directory, created when this session is spawned as a delegate: where the delegate writes the files it reports. It lives with the delegation's own state, never under a `/tmp` scratch base. Distinct from the retained tool-output artifact store below. |
 | `code_workspace/` | The Code Mode workspace store: `head.json`, generation records, and the `blobs/` content-addressed store it pins. |
 | `worktrees/<delegate-id>/` | Worktree isolation lanes this session's delegates run in; the controller's root unless a descriptor names its own working directory. See [worktrees](../worktrees.md). |
@@ -98,13 +102,13 @@ before introducing a new file name.
 | Path | What it is |
 | --- | --- |
 | `installation_id` | Per-project installation identity, created once under a sibling `.lock`, sent as Codex client metadata. |
-| `continuation/local_scope_secret` | The OpenAI Responses continuation local-scope secret (mode `0600`). Moving or not syncing the state directory changes it and invalidates continuation anchors. |
+| `continuation/local_scope_secret` | The OpenAI Responses continuation local-scope secret (mode `0600`). Loaded when present, created only when missing: a move that preserves the file keeps the scope, and a missing or replaced secret invalidates continuation anchors. |
 | `html-apps.git/` | Bare repository of published HTML displays, one create-only ref per display under `refs/evener/displays/<session>/<display>`, each a tree of `display.json` and `source.html`. See [HTML app storage](../product/html-app-storage.md). |
-| `memory/` | The project memory wiki (memory scope `project`). Personal memory is host-wide, at `<state root>/memory/`. See [memory](../product/memory.md). |
+| `memory/` | The project memory wiki (memory scope `project`), bound to the host's state root: `<state root>/projects/<project-id>/memory/`, which is this directory for a standard bucket and stays at the default root when `--state-dir` points elsewhere. Personal memory is host-wide, at `<state root>/memory/`. See [memory](../product/memory.md). |
 | `mutations/<session>.json` | The durable client-mutation journal: queued input, steering, receipts and their outcomes. |
 | `queues/<session>.json` | The steering-queue snapshot, removed when the queue is empty so "nothing pending" is absence, not noise. |
 | `tasks/<session>.json` | The task-list store. |
-| `worktrees/<project-id>/.meta/<name>.json` | One record per managed worktree; records decide ownership, and the checkout directories live under `<state root>/worktrees/<project-id>/` by default. See [worktrees](../worktrees.md). |
+| `worktrees/<project-id>/.meta/<name>.json` | One record per managed worktree; records decide ownership. The checkout directories default to `<state root>/worktrees/<project-id>/` for a state directory inside a state root, else `<state dir>/worktrees/<project-id>/`. See [worktrees](../worktrees.md). |
 
 ## Outside the state directory
 
@@ -135,19 +139,24 @@ A session reads, and sometimes rewrites, files it does not own:
   `.evener/mcp.json` (read only once approved), `.evener/commands/`,
   `.agents/skills/` and `skills/`.
 
-In every sandbox mode the session's commands are denied the state root's
+Every enabled sandbox mode denies the session's commands the state root's
 credential paths (`auth-token`, `browser-sessions.json`,
 `endpoint-fingerprint.key`, `hub.sock`, `auth/`, `run/`, `mcp-oauth/`) and
-the provider credential files; see [sandboxing](../sandboxing.md) and
-[security](../security.md).
+the provider credential files. The default mode is off, which is no sandbox
+at all: commands run with the user's access and nothing is masked. See
+[sandboxing](../sandboxing.md) and [security](../security.md).
 
 ## Lifetimes
 
 [`SessionArtifactSuffixes`](../../agent/schema/session_layout.go) is the
-flat-file delete set: meta, meta lock, transcript, attention checkpoint, API
-log, action log, and livelock go away with the session. The tombstone
-outlives the removal, and the hidden `.<id>.history-lock` survives the
-sweep. The hub owns deletion, archiving and compression of these files; see
+flat-file set the session's own close and branch cleanup remove: meta, meta
+lock, transcript, attention checkpoint, API log, action log, and livelock.
+The hub's deletion sweep removes more — every `<id>.`-prefixed flat file
+under `sessions/` (the boot counter included), then the work directory, the
+transcript-index sidecars, the per-session `mutations/`, `queues/` and
+`tasks/` stores, and the run-directory entries. The tombstone outlives the
+removal, and the hidden `.<id>.history-lock` survives the sweep. The hub
+owns deletion, archiving and compression of these files; see
 [hub files](hub-files.md) and
 [transcript archives](transcript-archive.md). Scratch and the session temp
 directory follow the rules in

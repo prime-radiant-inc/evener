@@ -37,6 +37,7 @@ Three further knobs name paths that do not follow `hub_state_root`:
 | `providers.toml` | Provider configuration, shared with sessions and the CLI. When one stops loading, the hub leaves it in place and gives each spawned child a private copy of the last good content, under the same file name in a `retained-providers-*` directory beside it. |
 | `credentials.toml` | Provider secrets, the sibling of `providers.toml` (or the path `EVENER_CREDENTIALS_CONFIG` names). |
 | `launch.toml` | User-wide launch layer, forwarded to spawned sessions. The legacy per-project `<config root>/projects/<id>/launch.toml` applies only while no trusted `launch.local.toml` exists. |
+| `projects/<id>/meta.toml` | Per-project trust record under the launch config root: the hashes that approve a project's launch layers and MCP configuration, written when a project is marked trusted. |
 | `mcp.json` | User-level MCP servers. |
 | `AGENTS.md` | User agent instructions, provisioned to hosts and read by sessions. |
 | `skills/` | The user's own skills (`EVENER_NO_USER_SKILLS=1` omits them). |
@@ -60,7 +61,6 @@ Three further knobs name paths that do not follow `hub_state_root`:
 | --- | --- |
 | `auth-token` | The bearer token scripted clients use, written at startup. `evener hub` prints its path; treat it as a secret. |
 | `browser-sessions.json` | Hashes of the secrets of each signed-in browser, paired device, and unused pairing link; without it they sign in again. See [device pairing](device-pairing.md). |
-| `endpoint-fingerprint.key` | The key behind the endpoint fingerprints the hub shows clients, published through a hard link so a second hub cannot silently replace the first's key. A sibling `.lock` guards its creation. |
 | `index.db` | The past index (`past_index_db`): archive decisions, favorites, pins, seen markers, peer identity, and the hub identity store. Its default path stays under the default state root even when `hub_state_root` moves elsewhere. Created `0600`; SQLite companions (`-wal`, `-shm`) take the database's mode. |
 | `deletions/state.json` | The deletion fence: sessions and groups whose deletion is under way, so late writers and racing clients are refused rather than resurrecting deleted work. |
 | `creations/state.json` | Durable `thread/start` idempotency: client-mutation outcomes and Turn 1 keys, so a retried create answers instead of creating twice. |
@@ -81,13 +81,23 @@ Three further knobs name paths that do not follow `hub_state_root`:
 | `search.db` | The message-search full-text index over transcripts. Rebuildable; both search files can contain private text. |
 | `transcript-catchup.json` | The compression worker's saved cursor (`state_glob` scan position). Losing it costs a re-scan, nothing else. |
 
-### Shared with sessions and the CLI
+## Default state root (shared)
+
+These resolve from the default state root —
+[`userdirs.DefaultStateRoot`](../../envvars/userdirs/userdirs.go):
+`$XDG_STATE_HOME/evener` or `~/.local/state/evener` — whatever
+`hub_state_root` says, so they coincide with the hub state root only when
+the hub uses the default one. The hub loads its registry there; a login kept
+anywhere else is one the registry, the credential probe and every spawned
+child never see.
 
 | Path | What it is |
 | --- | --- |
-| `auth/` | Provider OAuth records (`<instance>.json`, `github-copilot/`); the hub reads them for provider availability. Written by `evener login` and sessions ([session files](session-files.md)). |
-| `mcp-oauth/` | The MCP OAuth credential store. The hub resolves the root, pins it outside the launch environment overlay, and passes it to sessions as `EVENER_MCP_OAUTH_STORE_ROOT`. |
+| `auth/` | Provider OAuth records (`<instance>.json`, `github-copilot/`), read through the hub's registry for provider availability. Written by `evener login` and sessions ([session files](session-files.md)). |
+| `mcp-oauth/` | The MCP OAuth credential store ([`mcpauth.DefaultStoreRoot`](../../agent/mcpauth/store.go)). The hub resolves the root, pins it outside the launch environment overlay, and passes it to sessions as `EVENER_MCP_OAUTH_STORE_ROOT`. |
 | `catalog/` | The model catalog cache (`models.dev.json`, `models.dev.meta.json`), written by whichever process loads the provider registry, this hub included. |
+| `acp-harnesses.toml`, `acp-harnesses-managed.toml` | The ACP harness registry and the manager's list of enabled harnesses, read and rewritten through the hub's harness admin surface. |
+| `endpoint-fingerprint.key` | The key behind the endpoint fingerprints the hub shows clients, kept with the auth records and published through a hard link so a second hub cannot silently replace the first's key. A sibling `.lock` guards its creation. |
 | `memory/` | Personal memory. The hub does not write it; sessions do, through their memory tools ([session files](session-files.md)). |
 | `projects/*` | The session buckets matched by `state_glob`: the hub indexes them, spawns their daemons, and performs archive, deletion, compression and scratch cleanup in them; the sessions own the files ([session files](session-files.md)). |
 
@@ -100,7 +110,7 @@ does not move with `hub_state_root`.
 | Path | What it is |
 | --- | --- |
 | `hub-http.jsonl` | Requests to the hub's main mux, recorded by `EVENER_RECORD_HTTP` for fuzz-corpus harvesting. Voice and pairing paths are excluded. |
-| `appwire-frames.jsonl` | Raw AppWire frames, recorded by `EVENER_RECORD_APPWIRE` in any Evener process (hub or session daemon, on every transport). The hub's `--appwire-trace` flag separately records raw browser frames at a named path. |
+| `appwire-frames.jsonl` | Raw AppWire frames on the WebSocket transport, recorded by `EVENER_RECORD_APPWIRE` in any Evener process serving one (hub or session daemon). The hub's `--appwire-trace` flag separately records raw browser frames at a named path. |
 
 ## The run directory, `run/`
 
@@ -110,9 +120,9 @@ entry; the hub watches the directory
 
 | Path | What it is |
 | --- | --- |
-| `<pid>.json` | One live daemon's rendezvous entry: PID, address, protocol, endpoint, session and workspace identity, and the hub token it took. Written atomically at startup, removed under a per-PID ownership lock at exit; stale cleanup leaves a replacement's entry alone. |
+| `<pid>.json` | One live daemon's rendezvous entry: PID, address, protocol, endpoint, session and workspace identity, and the bearer token the daemon took from the hub or minted at startup — the daemon's own credential. Written atomically at startup, removed under a per-PID ownership lock at exit; stale cleanup leaves a replacement's entry alone. |
 | `<pid>.lock` | The persistent per-PID flock inode guarding `<pid>.json`. Never garbage-collected: deleting a lock inode lets a concurrent opener take a second, non-mutual lock. The bound is the host's PID space. |
-| `<pid>.sock` | The daemon's AppWire Unix socket. The hub spawns every daemon with `--addr unix`, so session traffic stays on this socket, off TCP. |
+| `<pid>.sock` | The daemon's AppWire Unix socket, in `run/` when the directory can hold one; a path too long for a socket address or a filesystem without Unix sockets puts it in a private fallback directory instead (the rendezvous entry carries the address). The hub spawns every daemon with `--addr unix`, so session traffic stays on Unix sockets, off TCP. |
 | `logs/daemon-<session-id>.log` | Where the hub redirects a spawned daemon's stdout and stderr. Sensitive; not reconstructed authority. |
 
 ## What moves and what stays
@@ -120,6 +130,8 @@ entry; the hub watches the directory
 When relocating a hub state root by hand, the durable entries above are
 preserved, coordination entries (`hub.lock`, `hub.sock`, `hub-endpoint.json`)
 are recreated by the new owner, and everything that resolves independently
-(the three knobs above, the config root, and the OAuth stores) stays where it
-was. The full procedure, with the hostops custody rules, is
+stays where it was: the three knobs above — with their companion files, so
+`past_index_db` and its sidecars stay at the path they were given even when
+it sits inside the old root — the config root, and the default-state-root
+entries above. The full procedure, with the hostops custody rules, is
 [local hub state and manual relocation](evener-hub-state.md).
