@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // ---------------------------------------------------------------------------
@@ -863,5 +864,67 @@ func TestOpenDelegateAttentionIgnoresResolvedRow(t *testing.T) {
 	}
 	if !needsAttentionForTest(t, c, "dlg_target") {
 		t.Fatal("fresh arm did not raise NeedsAttention")
+	}
+}
+
+// While a finished generation is still finalizing, its delegate is not
+// eligible for an attention wake either, so an attention successor can't
+// start ahead of the result; the release makes it eligible again.
+func TestDelegateControllerRefusesAnAttentionWakeWhileFinalizing(t *testing.T) {
+	c, lease, runtime := finishedDelegateStillFinalizing(t)
+	eligible := func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.delegateAttentionWakeEligibleLocked("dlg_target")
+	}
+	if eligible() {
+		t.Fatal("an attention wake was eligible while the finished generation finalized")
+	}
+	reportFinalizeTailDone(t, c, lease, runtime)
+	if !eligible() {
+		t.Fatal("an attention wake was still refused after the release")
+	}
+}
+
+// The root's attention drive skips a delegate while its finished generation
+// finalizes, so a release that leaves attention owed to it must wake the
+// drive: nothing else will. The quiescence report is also how a send
+// releases a generation whose run never launched, which has no tail to
+// re-arm attention; a replaced or dropped resident runtime releases it with
+// no tail involved at all.
+func TestDelegateControllerWakesTheAttentionDriveWhenAFinalizationIsReleased(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		release func(t *testing.T, c *delegateTreeController, lease delegateLease, runtime *Session)
+	}{
+		{"the finished runtime reports quiescence", reportFinalizeTailDone},
+		{"another runtime becomes resident", func(_ *testing.T, c *delegateTreeController, _ delegateLease, _ *Session) {
+			c.mu.Lock()
+			c.setResidentRuntimeLocked(c.live["dlg_target"], &Session{})
+			c.mu.Unlock()
+		}},
+		{"the resident runtime is dropped", func(_ *testing.T, c *delegateTreeController, _ delegateLease, _ *Session) {
+			c.mu.Lock()
+			c.setResidentRuntimeLocked(c.live["dlg_target"], nil)
+			c.mu.Unlock()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, lease, runtime := finishedDelegateStillFinalizing(t)
+			wakes := make(chan struct{}, 1)
+			root := &Session{}
+			root.notifyFunc = func() {
+				select {
+				case wakes <- struct{}{}:
+				default:
+				}
+			}
+			c.mu.Lock()
+			c.rootRuntime = root
+			_, _ = c.appendLocked(attentionQueuedEvent("dlg_target", "attention-owed", true))
+			c.mu.Unlock()
+			tc.release(t, c, lease, runtime)
+			testwait.Receive(t, "the wake for the root's attention drive", wakes)
+		})
 	}
 }
