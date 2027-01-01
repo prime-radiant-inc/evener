@@ -204,7 +204,7 @@ func (s *HeadlessClientMutationStore) AcceptTurnDrainAsSteer(params appwire.Turn
 	}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
 		return admission.PrepareDrainAsSteer(snapshot, record, &params)
 	}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
-		return admission.ApplyDrainAsSteer(s.store.SessionID(), snapshot, record, &params, &response, nil, combineClientMutationInputsWithFiles)
+		return admission.ApplyDrainAsSteer(s.store.SessionID(), snapshot, record, &params, &response, nil)
 	})
 	if err != nil {
 		return appwire.TurnDrainAsSteerResponse{}, err
