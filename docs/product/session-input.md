@@ -335,14 +335,14 @@ applies every rule above. See
 A session can message every other running session of its project in one send
 by passing `toProject` instead of a recipient ref. The project is the
 session's git repository when git names one, and otherwise the directory its
-working directory resolves to on its own host. Two clones of one repository
-on the same host are one project for a send, however the rail groups their
-rows (see the [Navigation boundary](session-activity.md#navigation-boundary)).
-Evener takes the origin a session's checkout records and does not check that
-the checkout belongs to the repository that origin names, so a checkout that
-names another repository as its origin joins that repository's sessions. A
-directory whose sessions record different repositories has none, and its
-sends stay in that directory. The sender's hub charges the send once, as one
+working directory resolves to on its own host, as the
+[Navigation boundary](session-activity.md#navigation-boundary) defines it.
+Two clones of one repository on the same host are one project for a send,
+however the rail groups their rows. Evener takes the origin a session's
+checkout records and does not check that the checkout belongs to the
+repository that origin names. A checkout that names another repository as
+its origin joins that repository's sessions. A directory whose sessions
+record different repositories has none, and its sends stay in that directory. The sender's hub charges the send once, as one
 message in the sender's ten-minute window, before it lists any receiver, and
 a receiving hub charges nothing. A send has no cap on receivers and no per-hub
 limit. A send refused outright leaves the window:

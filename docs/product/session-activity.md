@@ -2151,9 +2151,10 @@ coalescing is per catalog so active and archived rows never merge across the
 Projects and Archived catalogs.
 
 A project is one repository wherever git names one, and otherwise is the
-directory its working directory resolves to on its own host: the root of its
-Git checkout, so a session in a subdirectory or a linked worktree belongs to
-that checkout's project, or the working directory itself outside Git.
+canonical directory its working directory resolves to on its own host: the
+root of the main checkout for a Git session, which a session in a
+subdirectory or a linked worktree shares, or the working directory itself
+outside Git.
 Project memory, history, state, favorites and archive stay keyed by that
 directory; the repository only groups and addresses projects. Two origins are
 one repository when `identifier.NormalizeRepository` returns the same
