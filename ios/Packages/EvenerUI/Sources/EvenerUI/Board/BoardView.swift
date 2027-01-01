@@ -201,8 +201,7 @@ private struct BoardContent: View {
         let board = hub.board
         let bands = board.bands
         let recent = board.recentConversations(in: saved, deck: hub.deck)
-        let hasLive = !(bands.needsYou.isEmpty && bands.working.isEmpty && bands.waiting.isEmpty
-            && bands.idle.isEmpty)
+        let hasLive = bands != BoardBands()
         let catalogs = board.manifest?.catalogs
         let projectCount = max((catalogs?.projects.count ?? 0) + (catalogs?.testRuns.count ?? 0)
             + (catalogs?.archivedProjects.count ?? 0), board.projects.rows.count)
@@ -212,9 +211,7 @@ private struct BoardContent: View {
                 BoardUpdateLine(hub: hub)
             }
             .padding(.bottom, 8)
-            // Rows kept from an earlier connection show before this one's
-            // first read lands; a first load shows the name and no more.
-            if board.loaded || hasLive || !recent.isEmpty {
+            if board.showsPinsAndProjects || !recent.isEmpty {
                 BoardIndex(
                     needsYou: hub.deck.cards.count, bands: bands, recent: recent.count,
                     hasMoreLiveSessions: !board.liveComplete, hasMoreNeedsYou: !hub.deck.complete,
@@ -227,7 +224,7 @@ private struct BoardContent: View {
                     }
                     BoardDeck(hub: hub, saysWhenEmpty: hasLive || filter == .needsYou)
                 }
-                if filter == nil, !hasLive, recent.isEmpty {
+                if filter == nil, board.loaded, !hasLive, recent.isEmpty {
                     BoardInvitation(hasEarlierSessions: projectCount > 0)
                 }
                 if filter != .needsYou {
@@ -254,16 +251,16 @@ private struct BoardContent: View {
                         }
                     }
                 }
-                if filter == nil {
+                if filter == nil, board.showsPinsAndProjects {
                     BoardPinnedSections(hub: hub)
                     if projectCount > 0 {
                         BoardProjectsSection(hub: hub)
                             .padding(.top, BoardMetrics.sectionGap)
                     }
-                    if !recent.isEmpty {
-                        BoardRecentSection(conversations: recent)
-                            .padding(.top, BoardMetrics.sectionGap)
-                    }
+                }
+                if filter == nil, !recent.isEmpty {
+                    BoardRecentSection(conversations: recent)
+                        .padding(.top, BoardMetrics.sectionGap)
                 }
             } else {
                 BoardFirstLoadNote(board: board)

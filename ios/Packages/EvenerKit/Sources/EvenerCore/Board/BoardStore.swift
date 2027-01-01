@@ -66,6 +66,10 @@ public final class BoardStore {
         !session.isConnectionReady || boundGeneration != session.generation || !loaded || !needsYouWalked || retained
     }
 
+    /// Search can load projects before Live. A pin page alone cannot take a
+    /// saved conversation's place in Recent while the Board is still loading.
+    public var showsPinsAndProjects: Bool { loaded || bands != BoardBands() || !projects.rows.isEmpty }
+
     /// Saved titles can open history, but say nothing about attention, current
     /// state or project membership. Give the Board's own rows precedence.
     public func recentConversations(in saved: [SavedConversation], deck: NeedsYouDeck) -> [SavedConversation] {
@@ -75,9 +79,11 @@ public final class BoardStore {
         for band in BoardBand.allCases where band != .needsYou {
             listed.formUnion(bands[band].map(\.ref))
         }
-        for section in pinSections { listed.formUnion(section.page.rows.map(\.ref)) }
-        for group in projectGroups where group.expanded {
-            listed.formUnion(group.sessions.map(\.ref))
+        if showsPinsAndProjects {
+            for section in pinSections { listed.formUnion(section.page.rows.map(\.ref)) }
+            for group in projectGroups where group.expanded {
+                listed.formUnion(group.sessions.map(\.ref))
+            }
         }
         return saved.filter { listed.insert($0.ref).inserted }
     }

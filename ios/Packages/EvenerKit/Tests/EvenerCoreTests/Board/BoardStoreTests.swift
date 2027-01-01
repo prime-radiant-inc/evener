@@ -402,7 +402,28 @@ struct BoardStoreTests {
         #expect(store.pinSections.first?.page.rows.map(\.ref) == ["local:pinned"])
         await harness.drop()
         let pinned = SavedConversation(ref: "local:pinned", title: "")
+        #expect(store.showsPinsAndProjects)
         #expect(store.recentConversations(in: [pinned], deck: NeedsYouDeck()).isEmpty)
+        store.stop()
+        await harness.close()
+    }
+
+    @Test func aSavedPinRemainsReachableWhenTheConnectionDropsBeforeLive() async throws {
+        let (harness, store) = try await started()
+        let pinned = SavedConversation(ref: "local:pinned", title: "")
+        let catalog = NavigationResourceKey.pinCatalog(offset: 0, limit: 100)
+        let pins = [NavFixture.pinSection("release", count: 1)]
+        harness.reply(await harness.read(catalog), NavFixture.response(catalog, pinSections: pins))
+        let section = NavigationResourceKey.pinSection(id: "release", offset: 0, limit: 50)
+        harness.reply(await harness.read(section), NavFixture.response(section, sessions: [row(pinned.ref)]))
+        await until { store.pinSections.first?.page.loaded == true }
+        await harness.drop()
+        #expect(!store.loaded)
+        #expect(store.bands == BoardBands())
+        #expect(store.pinSections.first?.page.rows.map(\.ref) == [pinned.ref])
+        #expect(!store.showsPinsAndProjects)
+        let recent = store.recentConversations(in: [pinned], deck: NeedsYouDeck())
+        #expect(recent.map(\.ref) == [pinned.ref])
         store.stop()
         await harness.close()
     }
@@ -550,6 +571,8 @@ struct BoardStoreTests {
         #expect(group.sessions.map(\.ref) == ["local:today", "local:older"])
         let saved = group.sessions.map { SavedConversation(ref: $0.ref, title: $0.summary.title) }
         let deck = NeedsYouDeck()
+        #expect(!store.loaded)
+        #expect(store.showsPinsAndProjects)
         #expect(store.recentConversations(in: saved, deck: deck).isEmpty)
         store.collapse(projectKey: "evener")
         #expect(store.projectGroups.first?.expanded == false)
