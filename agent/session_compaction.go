@@ -956,28 +956,10 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	// carries the typed record a restart reconciles from.
 	commit := &foldCommit{}
 	var compactSummary string
-	commit.prepareVoicePresentationLocked = func(latest schema.Turn, published []schema.Turn) {
-		pending := markers.Pending()
-		if len(pending) == 0 || latest.VoicePresentation == nil {
-			return
-		}
-		for _, turn := range published {
-			if turn.VoicePresentation != nil && turn.VoicePresentationInputID == latest.VoicePresentationInputID {
-				return // The owning input or an earlier marker survived the fold.
-			}
-		}
-		last := len(pending) - 1
-		marker := &pending[last]
-		copyVoicePresentationAssociation(marker, latest)
-		for i := len(published) - 1; i >= 0; i-- {
-			if published[i].Kind == marker.Kind && published[i].Message.Text() == marker.Message.Text() {
-				copyVoicePresentationAssociation(&published[i], latest)
-				break
-			}
-		}
-	}
+	var stagedCompactionTurns []schema.Turn
+	commit.prepareVoicePresentationLocked = markers.PrepareVoicePresentation
 	commit.prepareConversationLocked = func(before []string, published []schema.Turn) {
-		if len(markers.Pending()) == 0 {
+		if !markers.HasPending() {
 			return
 		}
 		conversationNode, conversationRef := s.conversation.FoldTransition(before, published)
@@ -992,13 +974,14 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 		// transcript commit, because every layer has reported by now; flush only
 		// ever reads the stored value.
 		artifacts, compactSummary = markers.AssembleTranscript(commit.receipt)
+		stagedCompactionTurns = artifacts
 		for _, record := range pendingSteering {
 			steering = append(steering, record.turn)
 		}
 		return artifacts, steering
 	}
 	commit.resetEnvContextTrackerLocked = func(removed bool) {
-		if removed && len(markers.Pending()) > 0 {
+		if removed && markers.HasPending() {
 			s.resetEnvContextTrackerLocked()
 		}
 	}
@@ -1023,7 +1006,7 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 		for _, ccd := range pendingCompactionEvents {
 			s.emit(ccd)
 		}
-		for _, turn := range markers.Pending() {
+		for _, turn := range stagedCompactionTurns {
 			// A withheld marker announces nothing — no event, no session
 			// naming — but the fold-dependent effects still run inside
 			// handleCompactionTurnEffects: the in-memory fold stands.

@@ -23,8 +23,3 @@ func latestVoicePresentationTurn(history []schema.Turn) schema.Turn {
 	}
 	return schema.Turn{}
 }
-
-func copyVoicePresentationAssociation(dst *schema.Turn, src schema.Turn) {
-	dst.VoicePresentation = appwire.CloneVoicePresentation(src.VoicePresentation)
-	dst.VoicePresentationInputID = src.VoicePresentationInputID
-}

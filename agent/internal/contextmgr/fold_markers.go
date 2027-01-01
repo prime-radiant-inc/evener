@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"slices"
 
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -45,11 +46,9 @@ func (m *FoldMarkers) Observe(turn schema.Turn) bool {
 	return true
 }
 
-// Pending returns the markers recorded so far in callback order. It returns
-// the live slice without copying; callers must not mutate the returned slice
-// while another closure in the fold reads it.
-func (m *FoldMarkers) Pending() []schema.Turn {
-	return m.pending
+// HasPending reports whether the fold has reported any marker turns.
+func (m *FoldMarkers) HasPending() bool {
+	return len(m.pending) > 0
 }
 
 // AssembleTranscript returns the fold's pending markers and the compact
@@ -91,6 +90,30 @@ func (m *FoldMarkers) PrepareCoverage(frontier *schema.ConversationFrontier, ref
 	for i := range published {
 		if published[i].Kind == marker.Kind && published[i].Message.Text() == marker.Message.Text() {
 			published[i].ConversationCoverageRef = ref
+		}
+	}
+}
+
+// PrepareVoicePresentation copies latest's recorded voice presentation
+// association to the last pending marker and the last published turn carrying
+// that marker's kind and text. It leaves the fold untouched when latest has no
+// presentation evidence or published still carries a turn with that input's
+// presentation (the owning input or an earlier marker survived).
+func (m *FoldMarkers) PrepareVoicePresentation(latest schema.Turn, published []schema.Turn) {
+	if len(m.pending) == 0 || latest.VoicePresentation == nil {
+		return
+	}
+	for _, turn := range published {
+		if turn.VoicePresentation != nil && turn.VoicePresentationInputID == latest.VoicePresentationInputID {
+			return
+		}
+	}
+	marker := &m.pending[len(m.pending)-1]
+	conversation.CopyVoicePresentationAssociation(marker, latest)
+	for i := len(published) - 1; i >= 0; i-- {
+		if published[i].Kind == marker.Kind && published[i].Message.Text() == marker.Message.Text() {
+			conversation.CopyVoicePresentationAssociation(&published[i], latest)
+			break
 		}
 	}
 }
