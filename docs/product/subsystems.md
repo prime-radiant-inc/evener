@@ -599,6 +599,9 @@ publishing it. The manager reads its live journal and captures
 [watch snapshots](../../agent/watch_projection.go) and running job rows
 under its own locks. Live and stored records share the same
 [activity projection](../../agent/internal/jobview/activity.go).
+[Stored job reads](../../agent/internal/jobview/record_read.go) prefer the
+owner's journal, honor session deletion and pair the selected output log with
+the record that supplies its byte count.
 The session routes notices and the [system message formatter](../../agent/internal/sysmsg/sysmsg.go)
 frames them for the model.
 
