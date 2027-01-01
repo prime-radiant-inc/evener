@@ -13,9 +13,9 @@ import (
 )
 
 // Legacy-retirement allowlist:
-//   - this file and delegate_resource_bootstrap_test.go may construct literal
-//     legacy delegate lifecycle/watch rows only to prove they are ignored and
-//     kept in the journal;
+//   - this file, delegate_resource_bootstrap_test.go and
+//     internal/supervision/job/legacy_delegate_test.go may construct legacy
+//     delegate rows to check recognition, warnings and journal retention;
 //   - agent/internal/transcriptview/job.go, transcript_render_job_test.go, and
 //     delegate_resource_readonly_test.go may decode historical activation IDs
 //     only to keep old transcripts readable;
