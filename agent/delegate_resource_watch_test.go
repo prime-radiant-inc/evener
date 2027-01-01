@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/agent/internal/attentionfold"
@@ -270,6 +271,7 @@ func TestDelegateWatch_PreservesListInspectAndClear(t *testing.T) {
 		t.Fatalf("stable watch clear = %#v err=%v", cleared, err)
 	}
 	fixture := newStableWatchRuntimeBase(t, nil)
+	seedDelegateControllerRunning(t, fixture.controller, "dlg_receiver", "")
 	result, err = fixture.sourceJM.configureWatch(watch.Request{
 		Source:               "dlg_source",
 		Target:               watch.Caller,
@@ -300,6 +302,137 @@ func TestDelegateWatch_PreservesListInspectAndClear(t *testing.T) {
 	}
 	if cleared, found, err := watcher.clearStableReceiverWatchByID(result.WatchID); err != nil || !found || cleared.Watching {
 		t.Fatalf("delegate-owned stable watch clear = %#v found=%t err=%v", cleared, found, err)
+	}
+}
+
+func TestDelegateWatch_AdmissionRechecksResolvedSource(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"finish", "stop", "stale finish", "failed finish"} {
+		t.Run(action, func(t *testing.T) {
+			f := newStableWatchRuntimeBase(t, nil)
+			c := f.controller
+			actor := rootDelegateActor(f.root.ID())
+			binding, err := c.ResolveStableWatchSource(actor, "dlg_source")
+			if err != nil {
+				t.Fatal(err)
+			}
+			lease := *binding.lease
+			switch action {
+			case "finish":
+				_, err = c.FinishGeneration(lease, delegateFinish{})
+			case "stop":
+				_, _, _, err = c.StopSubtree(actor, "dlg_source")
+			case "stale finish":
+				lease.generation++
+				_, err = c.FinishGeneration(lease, delegateFinish{})
+			case "failed finish":
+				_, err = c.FinishGeneration(lease, delegateFinish{disposition: delegatestore.DispositionCompletedNoAction})
+				if !errors.Is(err, errDelegateTargetBusy) {
+					t.Fatalf("unexpected finish result: %v", err)
+				}
+				err = nil
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = f.root.configureStableWatchOnSource("dlg_source", binding, requireDelegateWatchArgs(t))
+			open := action == "stale finish" || action == "failed finish"
+			rows, loadErr := f.sourceJM.store.LoadWatches()
+			if loadErr != nil || (err == nil) != open || (len(rows) == 1) != open {
+				t.Fatalf("open=%t: install err=%v, registrations=%d, load err=%v", open, err, len(rows), loadErr)
+			}
+		})
+	}
+}
+
+func TestDelegateWatch_FinishWaitsForAdmittedJournalWork(t *testing.T) {
+	t.Parallel()
+	for _, op := range []string{"replace", "clear", "durable clear", "final event"} {
+		t.Run(op, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newStableWatchRuntimeFixture(t, nil)
+				c, jm := f.controller, f.sourceJM
+				binding, err := c.ResolveStableWatchSource(rootDelegateActor(f.root.ID()), "dlg_source")
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg := f.onlyWatchConfig(t)
+				args := requireDelegateWatchArgs(t)
+				args.Every = 2
+				if op == "durable clear" {
+					jm.mu.Lock()
+					key, _, _ := jm.watchConfigByIDLocked(cfg.watchID)
+					jm.watches.Remove(key)
+					jm.mu.Unlock()
+				}
+				gate := make(chan struct{})
+				release := func() { close(gate) }
+				if op == "final event" {
+					release = jm.beginWatchPersistence()
+				} else {
+					appendEvents := jm.appendEvents
+					jm.appendEvents = func(es []jobstore.Event) error {
+						<-gate
+						return appendEvents(es)
+					}
+				}
+				written := make(chan error, 1)
+				go func() {
+					var err error
+					switch op {
+					case "replace":
+						_, err = f.root.configureStableWatchOnSource("dlg_source", binding, args)
+					case "clear":
+						_, err = jm.clearReceiverWatchByID(cfg.watchID, f.root.ID(), "")
+					case "durable clear":
+						_, err = jm.clearWatchByID(cfg.watchID)
+					case "final event":
+						onSessionEventKD(jm, events.EventCommunicate, events.CommunicateData{Message: "final", EndTurn: true})
+					}
+					written <- err
+				}()
+				synctest.Wait()
+				if len(written) != 0 {
+					t.Fatalf("did not reach persistence barrier: %v", <-written)
+				}
+				finished := make(chan error, 1)
+				go func() {
+					_, err := c.FinishGeneration(*binding.lease, delegateFinish{})
+					finished <- err
+				}()
+				synctest.Wait()
+				c.mu.Lock()
+				open := c.durable["dlg_source"].CurrentRunOpen
+				c.mu.Unlock()
+				if !open || len(finished) != 0 {
+					t.Error("finish crossed an admitted source write")
+				}
+				cleared := make(chan error, 1)
+				if op == "final event" {
+					if _, err := f.root.configureStableWatchOnSource("dlg_source", binding, args); !errors.Is(err, errDelegateTargetBusy) {
+						t.Errorf("registration during finish: %v", err)
+					}
+					go func() {
+						_, err := jm.clearReceiverWatchByID(cfg.watchID, f.root.ID(), "")
+						cleared <- err
+					}()
+					synctest.Wait()
+					if len(cleared) != 0 {
+						t.Error("late clear crossed the finish seal")
+					}
+				}
+				release()
+				if err := errors.Join(<-written, <-finished); err != nil {
+					t.Fatal(err)
+				}
+				if op == "final event" {
+					if err := <-cleared; err != nil {
+						t.Fatal(err)
+					}
+					f.requireOnePending(t)
+				}
+			})
+		})
 	}
 }
 

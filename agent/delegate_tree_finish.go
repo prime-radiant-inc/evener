@@ -424,6 +424,7 @@ func (c *delegateTreeController) finishGenerationLocked(intent finishIntent) (de
 
 func (c *delegateTreeController) FinishGeneration(lease delegateLease, finish delegateFinish) (delegateMutationPlans, error) {
 	c.mu.Lock()
+	c.drainWatchProducersLocked(lease)
 	plans, cancel, err := c.finishGenerationLocked(finishIntent{
 		lease:       lease,
 		finish:      finish,
@@ -445,6 +446,9 @@ func (c *delegateTreeController) FinishGeneration(lease delegateLease, finish de
 // outcome that quieted it.
 func (c *delegateTreeController) FinishNoAction(claim *delegateSettlementClaim, holdAttentionID string) (delegateMutationPlans, error) {
 	c.mu.Lock()
+	if claim != nil && c.settlementClaims[claim.token] == claim {
+		c.drainWatchProducersLocked(claim.lease)
+	}
 	noAction := c.reduceNoActionFinishIntent(finishIntent{claim: claim})
 	if noAction.err != nil {
 		c.mu.Unlock()

@@ -202,8 +202,9 @@ func (l delegateLease) DelegateRun() (string, uint64) { return l.delegateID, l.g
 
 type delegateRuntimeBinding struct {
 	children.Generation[delegateLease, *Session]
-	cancel   context.CancelFunc
-	evidence *children.Evidence[delegateFinish]
+	cancel    context.CancelFunc
+	evidence  *children.Evidence[delegateFinish]
+	watchSeal chan struct{}
 }
 
 // delegateFinalizingError refuses a start because the delegate's finished

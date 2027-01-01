@@ -231,6 +231,7 @@ type watchConfig struct {
 }
 type watchSendDelivery struct {
 	cfg                      *watchConfig
+	admission                *delegateWatchReceipt
 	key                      watchKey
 	generation               string
 	updateSeq                uint64

@@ -549,7 +549,7 @@ func (jm *jobManager) persistPendingWatchSend(state jobstore.WatchSendState, d w
 	if len(terminalEvents) != 0 {
 		teardownEvents = terminalEvents[0]
 	}
-	enqueueReceipt, err := jm.beginStableWatchEnqueue(record.State)
+	enqueueReceipt, err := jm.beginStableWatchEnqueue(record.State, d.admission)
 	if err != nil {
 		return state, false, err
 	}
@@ -652,7 +652,7 @@ func (jm *jobManager) beginWatchPersistence() func() {
 	}
 }
 
-func (jm *jobManager) beginStableWatchEnqueue(state jobstore.WatchSendState) (watch.Reservation, error) {
+func (jm *jobManager) beginStableWatchEnqueue(state jobstore.WatchSendState, admission *delegateWatchReceipt) (watch.Reservation, error) {
 	if !state.StableReceiver {
 		return nil, nil
 	}
@@ -660,6 +660,13 @@ func (jm *jobManager) beginStableWatchEnqueue(state jobstore.WatchSendState) (wa
 		return nil, errors.New("stable watch controller is unavailable")
 	}
 	jm.observeWatchReceiptBoundary()
+	if admission != nil {
+		c := admission.controller
+		c.mu.Lock()
+		admission.deliveryID, admission.updateSeq = state.DeliveryID, state.UpdateSeq
+		c.mu.Unlock()
+		return admission, nil
+	}
 	return jm.watchTree.ReserveWatch(state)
 }
 

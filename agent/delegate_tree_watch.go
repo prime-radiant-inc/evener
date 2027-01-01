@@ -26,6 +26,7 @@ type delegateWatchReceipt struct {
 	deliveryID         string
 	updateSeq          uint64
 	parked             bool
+	enqueued           chan struct{}
 }
 
 func (c *delegateTreeController) ResolveStableWatchSource(actor delegateActor, sourceID string) (delegateWatchSourceBinding, error) {
@@ -137,6 +138,9 @@ func (c *delegateTreeController) BeginWatchEnqueue(sourceID string, sourceGenera
 	if c.stopIntersectsWatchLocked(sourceID, receiverID) {
 		return nil, errDelegateTargetBusy
 	}
+	if live := c.live[sourceID]; !terminalSource && live != nil && live.binding != nil && live.binding.watchSeal != nil {
+		return nil, delegateFinalizingError{released: live.binding.watchSeal}
+	}
 	return c.beginWatchEnqueueLocked(sourceID, sourceGeneration, receiverID, deliveryID, updateSeq), nil
 }
 
@@ -159,10 +163,7 @@ func (c *delegateTreeController) CompleteWatchEnqueue(receipt *delegateWatchRece
 	if receipt == nil || receipt.controller != c || c.watchEnqueues[receipt.token] != receipt {
 		return nil, errDelegateStaleLease
 	}
-	delete(c.watchEnqueues, receipt.token)
-	if c.stop != nil {
-		delete(c.stop.watchEnqueues, receipt.token)
-	}
+	c.releaseWatchEnqueueLocked(receipt)
 	c.nextToken++
 	delivery := *receipt
 	delivery.token = c.nextToken
@@ -185,10 +186,7 @@ func (c *delegateTreeController) AbortWatchEnqueue(receipt *delegateWatchReceipt
 	if receipt.controller != c || c.watchEnqueues[receipt.token] != receipt {
 		return
 	}
-	delete(c.watchEnqueues, receipt.token)
-	if c.stop != nil {
-		delete(c.stop.watchEnqueues, receipt.token)
-	}
+	c.releaseWatchEnqueueLocked(receipt)
 	c.evidenceVersion++
 	c.signalStopProgressLocked()
 }

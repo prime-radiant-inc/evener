@@ -86,6 +86,13 @@ func (jm *jobManager) configureWatchWithHooks(a watch.Request, hooks watchConfig
 	if err != nil {
 		return watch.Result{}, err
 	}
+	admission, err := jm.admitWatchProducer(cfg)
+	if err != nil {
+		return watch.Result{}, err
+	}
+	if admission != nil {
+		defer admission.Abort()
+	}
 	return jm.installWatch(a, key, cfg, hooks)
 }
 
