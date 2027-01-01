@@ -1,6 +1,10 @@
 package sandbox
 
 import (
+	"bytes"
+	"context"
+	"debug/elf"
+	"encoding/binary"
 	"flag"
 	"os"
 	"path/filepath"
@@ -1266,5 +1270,738 @@ func TestSeatbeltPinsWritableRootsAndTheDirectoriesAboveProtectedNames(t *testin
 	}
 	if unlinkDenied(text, params, filepath.Join(cwd, ".git", "config")) {
 		t.Error("a protected name is pinned rather than write-denied")
+	}
+}
+
+// TestPermitRefusesTopLevelSystemDirs covers the reported multi-tenant escape
+// shapes directly: a root at "/Users", "/home", "/private", "/var", "/Volumes",
+// or "/tmp" is refused even with NO shared anchors configured, because each is
+// fewer than two path components deep — the depth floor alone is enough to stop
+// them.
+func TestPermitRefusesTopLevelSystemDirs(t *testing.T) {
+	guard := NewRootGuard()
+	for _, p := range []string{"/", "/Users", "/home", "/private", "/var", "/Volumes", "/tmp"} {
+		if got := guard.Permit(p); got != "" {
+			t.Errorf("Permit(%q) = %q, want refused (fewer than two path components)", p, got)
+		}
+	}
+}
+
+// TestPermitDepthFloorOffByOne pins the exact boundary: one component is
+// refused, two is permitted. An off-by-one here (< vs <=) would either let
+// "/Users" through or wrongly refuse "/Users/x".
+func TestPermitDepthFloorOffByOne(t *testing.T) {
+	// Anchor on something unrelated so these results are due to depth alone.
+	guard := NewRootGuard(filepath.Join(t.TempDir(), "unrelated-anchor"))
+
+	cases := []struct {
+		path string
+		want string
+	}{
+		{"/", ""},
+		{"/Users", ""},
+		{"/Users/x", "/Users/x"},
+		{"/opt/x", "/opt/x"},
+	}
+	for _, c := range cases {
+		if got := guard.Permit(c.path); got != c.want {
+			t.Errorf("Permit(%q) = %q, want %q", c.path, got, c.want)
+		}
+	}
+}
+
+// TestPermitRefusesCanonicalTopLevelSystemDir covers the macOS spelling gap: the
+// configured "/var" is a symlink to "/private/var", so by the time the caller
+// canonicalizes it (as the infra grant does) the depth floor sees two
+// components and lets the whole var tree through. The floor's intent is to
+// refuse a top-level system directory however it is spelled, so a candidate
+// that a one-component path under "/" names the SAME FILE must be refused.
+// Skips cleanly where the re-spelling names no distinct top-level directory
+// (e.g. Linux, where CanonicalPath("/var") is "/var" and the depth floor alone
+// already refuses it).
+func TestPermitRefusesCanonicalTopLevelSystemDir(t *testing.T) {
+	guard := NewRootGuard()
+	for _, top := range []string{"/var", "/tmp", "/etc"} {
+		canonical := CanonicalPath(top)
+		if canonical == "" || canonical == top {
+			continue // no re-spelling on this host; the textual floor already covers it
+		}
+		if got := guard.Permit(canonical); got != "" {
+			t.Errorf("Permit(CanonicalPath(%q)) = %q, want refused: a top-level system directory reached through a symlink must not be granted", top, got)
+		}
+	}
+}
+
+// TestPermitRefusesAnchorsAndAncestors covers the core multi-tenant rule: a
+// root at or above the home, worktree, or temp anchor is refused, whatever its
+// exact depth.
+func TestPermitRefusesAnchorsAndAncestors(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "userhome")
+	worktree := filepath.Join(base, "work", "lane1")
+	tmp := filepath.Join(base, "tmproot")
+	for _, d := range []string{home, worktree, tmp} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", d, err)
+		}
+	}
+	guard := NewRootGuard(home, worktree, tmp)
+
+	refused := []string{
+		home,                   // the anchor itself
+		filepath.Dir(home),     // ancestor of home
+		base,                   // further ancestor, shared by every lane
+		worktree,               // the worktree anchor itself
+		filepath.Dir(worktree), // the parent every other lane shares
+		tmp,                    // the temp anchor itself
+	}
+	for _, r := range refused {
+		if got := guard.Permit(r); got != "" {
+			t.Errorf("Permit(%q) = %q, want refused (at or above a shared anchor)", r, got)
+		}
+	}
+}
+
+// TestPermitAllowsPathUnderHome is the positive case: a legitimate plugin-dir-
+// shaped path UNDER home must still be permitted. Without this test, a future
+// over-tightening of the guard (e.g. refusing anything "near" an anchor rather
+// than only at-or-above it) would silently kill the feature the guard exists to
+// serve.
+func TestPermitAllowsPathUnderHome(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "userhome")
+	plugin := filepath.Join(home, ".claude", "plugins", "x")
+	if err := os.MkdirAll(plugin, 0o755); err != nil {
+		t.Fatalf("MkdirAll(%q): %v", plugin, err)
+	}
+	guard := NewRootGuard(home)
+
+	if got := guard.Permit(plugin); got != plugin {
+		t.Errorf("Permit(%q) = %q, want permitted (legitimate path under home)", plugin, got)
+	}
+}
+
+// TestPermitAllowsPathOutsideAnchors: a deep path sharing none of the guard's
+// anchors is permitted untouched.
+func TestPermitAllowsPathOutsideAnchors(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "userhome")
+	guard := NewRootGuard(home)
+
+	sibling := filepath.Join(base, "unrelated", "dir")
+	if got := guard.Permit(sibling); got != sibling {
+		t.Errorf("Permit(%q) = %q, want permitted (outside every anchor)", sibling, got)
+	}
+}
+
+// isCaseInsensitiveFS probes dir (which must exist) by creating a directory and
+// stat'ing it under an upper-cased spelling of its own name, and reports
+// whether the filesystem treats the two spellings as the same file. It probes
+// rather than trusting runtime.GOOS because macOS volumes can be formatted
+// case-sensitive and Linux can mount case-insensitive filesystems.
+func isCaseInsensitiveFS(t *testing.T, dir string) bool {
+	t.Helper()
+	const name = "case-probe"
+	lower := filepath.Join(dir, name)
+	if err := os.Mkdir(lower, 0o755); err != nil {
+		t.Fatalf("creating case probe dir: %v", err)
+	}
+	fiLower, err := os.Stat(lower)
+	if err != nil {
+		t.Fatalf("stat probe dir: %v", err)
+	}
+	upper := filepath.Join(dir, strings.ToUpper(name))
+	fiUpper, err := os.Stat(upper)
+	if err != nil {
+		return false // the upper-cased spelling does not exist: case-sensitive fs
+	}
+	return os.SameFile(fiLower, fiUpper)
+}
+
+// TestPermitSpellingIndependenceViaSameFile is the subtle one: on a
+// case-insensitive filesystem, a case-variant spelling of an anchor names the
+// SAME directory the kernel would honour, but filepath.EvalSymlinks returns
+// whichever spelling it was handed — so string comparison alone cannot catch
+// it. Permit must catch it via os.SameFile instead. Skips cleanly on a
+// case-sensitive filesystem, detected by probing rather than by runtime.GOOS.
+func TestPermitSpellingIndependenceViaSameFile(t *testing.T) {
+	base := t.TempDir()
+	if !isCaseInsensitiveFS(t, base) {
+		t.Skip("filesystem is case-sensitive; SameFile spelling-independence path is not exercised")
+	}
+
+	home := filepath.Join(base, "userhome")
+	if err := os.Mkdir(home, 0o755); err != nil {
+		t.Fatalf("Mkdir(%q): %v", home, err)
+	}
+	guard := NewRootGuard(home)
+
+	variant := filepath.Join(filepath.Dir(home), strings.ToUpper(filepath.Base(home)))
+	if got := guard.Permit(variant); got != "" {
+		t.Fatalf("Permit(%q) = %q, want refused: a case-variant spelling of an anchor must be caught by os.SameFile", variant, got)
+	}
+}
+
+// TestPermitSymlinkResolvedBeforeGuard proves symlink resolution happens
+// BEFORE the guard runs: a symlink pointing at (or through a chain to) home
+// must resolve to home's canonical form and be refused, exactly as if the
+// caller had named home directly.
+func TestPermitSymlinkResolvedBeforeGuard(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "userhome")
+	if err := os.Mkdir(home, 0o755); err != nil {
+		t.Fatalf("Mkdir(%q): %v", home, err)
+	}
+	guard := NewRootGuard(home)
+
+	// The canonical form of home itself, computed independently, is what a
+	// resolved symlink to home must match — a string check that catches a
+	// CanonicalPath that stopped following links, even though Permit's own
+	// SameFile fallback (which stats and follows the symlink argument itself)
+	// would otherwise mask that regression.
+	homeCanonical := CanonicalPath(home)
+	if homeCanonical == "" {
+		t.Fatalf("CanonicalPath(%q) = \"\", want home's own canonical form", home)
+	}
+
+	link := filepath.Join(base, "link-to-home")
+	if err := os.Symlink(home, link); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	resolved := CanonicalPath(link)
+	if resolved != homeCanonical {
+		t.Fatalf("CanonicalPath(%q) = %q, want %q (home's canonical form): a symlink to home must resolve before comparison", link, resolved, homeCanonical)
+	}
+	if got := guard.Permit(resolved); got != "" {
+		t.Errorf("Permit(CanonicalPath(%q)) = %q, want refused: a symlink to home must resolve and be refused", link, got)
+	}
+
+	// A chain of symlinks must resolve fully, not just one hop.
+	mid := filepath.Join(base, "mid-link")
+	if err := os.Symlink(link, mid); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	resolvedChain := CanonicalPath(mid)
+	if resolvedChain != homeCanonical {
+		t.Fatalf("CanonicalPath(%q) = %q, want %q (home's canonical form): a symlink CHAIN must resolve fully, not just one hop", mid, resolvedChain, homeCanonical)
+	}
+	if got := guard.Permit(resolvedChain); got != "" {
+		t.Errorf("Permit(CanonicalPath(%q)) = %q, want refused: a symlink CHAIN to home must resolve fully and be refused", mid, got)
+	}
+}
+
+// TestCanonicalDirBrokenSymlinkYieldsNothing: a broken symlink (the target does
+// not exist) must not silently fall back to the link's own textual path — that
+// would hand out an unresolved spelling the guard's anchor comparisons could
+// miss. CanonicalDir requires an existing directory, so it must yield "".
+func TestCanonicalDirBrokenSymlinkYieldsNothing(t *testing.T) {
+	base := t.TempDir()
+	broken := filepath.Join(base, "broken-link")
+	if err := os.Symlink(filepath.Join(base, "does-not-exist"), broken); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	if got := CanonicalDir(broken); got != "" {
+		t.Errorf("CanonicalDir(%q) = %q, want empty for a broken symlink", broken, got)
+	}
+}
+
+// TestStripDataVolumeAliasStripsPrefix is a pure, hermetic unit test of the
+// firmlink-alias string transform: it needs no real /System/Volumes/Data, so it
+// runs on every host and OS.
+func TestStripDataVolumeAliasStripsPrefix(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"/System/Volumes/Data", "/"},
+		{"/System/Volumes/Data/Users/jesse", "/Users/jesse"},
+		{"/Users/jesse", "/Users/jesse"},
+		// Must not strip a path that merely shares the alias prefix textually.
+		{"/System/Volumes/DataExtra/x", "/System/Volumes/DataExtra/x"},
+	}
+	for _, c := range cases {
+		if got := StripDataVolumeAlias(c.in); got != c.want {
+			t.Errorf("StripDataVolumeAlias(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// TestPermitStripsFirmlinkAliasBeforeGuard proves the alias strip is wired into
+// Permit itself: a candidate named through its /System/Volumes/Data firmlink
+// alias is refused exactly as its plain spelling would be, because
+// EvalSymlinks does not collapse firmlinks (they are not symlinks) and would
+// otherwise walk straight past the guard. Skips cleanly on a host with no
+// /System/Volumes/Data (i.e. not macOS, or an unusual mount layout).
+func TestPermitStripsFirmlinkAliasBeforeGuard(t *testing.T) {
+	fi, err := os.Stat(dataVolumePrefix)
+	if err != nil || !fi.IsDir() {
+		t.Skipf("no %s on this host; firmlink alias stripping is not exercised", dataVolumePrefix)
+	}
+
+	// A fabricated anchor that need not exist on disk: NewRootGuard cleans (does
+	// not drop) an unresolvable anchor, so it still participates in the textual
+	// at-or-above check.
+	anchor := "/Users/evener-rootguard-test-anchor-does-not-exist"
+	guard := NewRootGuard(anchor)
+
+	alias := dataVolumePrefix + anchor
+	if got := guard.Permit(alias); got != "" {
+		t.Errorf("Permit(%q) = %q, want refused: the firmlink alias of an anchor must strip to the plain spelling before the guard runs", alias, got)
+	}
+}
+
+// TestPermitPathHygiene covers the input-normalization edge cases: empty,
+// whitespace, relative, trailing slash, repeated separators, and ".." traversal.
+func TestPermitPathHygiene(t *testing.T) {
+	guard := NewRootGuard(filepath.Join(t.TempDir(), "unrelated-anchor"))
+
+	cases := []struct {
+		name string
+		path string
+		want string
+	}{
+		{"empty string", "", ""},
+		{"whitespace only", "   ", ""},
+		{"relative path", "relative/path", ""},
+		{"relative dot-slash", "./relative/path", ""},
+		{"trailing slash", "/opt/toolchain/", "/opt/toolchain"},
+		{"repeated separators", "//Users//x//y", "/Users/x/y"},
+		{"dot-dot traversal staying deep enough", "/opt/x/../y", "/opt/y"},
+		{"dot-dot traversal escaping to depth 1", "/opt/x/../../y", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := guard.Permit(c.path); got != c.want {
+				t.Errorf("Permit(%q) = %q, want %q", c.path, got, c.want)
+			}
+		})
+	}
+}
+
+// TestPermitDegradesWithoutHomeAnchor: if the home anchor cannot be determined
+// (e.g. os.UserHomeDir() failed) and is simply omitted from the anchor list,
+// the depth floor and the remaining anchors must still hold — the guard must
+// not silently disable itself for lack of one anchor.
+func TestPermitDegradesWithoutHomeAnchor(t *testing.T) {
+	base := t.TempDir()
+	worktree := filepath.Join(base, "worktree")
+	if err := os.MkdirAll(worktree, 0o755); err != nil {
+		t.Fatalf("MkdirAll(%q): %v", worktree, err)
+	}
+	guard := NewRootGuard(worktree) // home intentionally omitted
+
+	if got := guard.Permit("/"); got != "" {
+		t.Errorf("Permit(\"/\") = %q, want refused even without a home anchor", got)
+	}
+	if got := guard.Permit("/Users"); got != "" {
+		t.Errorf("Permit(\"/Users\") = %q, want refused even without a home anchor", got)
+	}
+	if got := guard.Permit(worktree); got != "" {
+		t.Errorf("Permit(%q) = %q, want the worktree anchor itself still refused", worktree, got)
+	}
+
+	other := filepath.Join(base, "elsewhere", "dir")
+	if got := guard.Permit(other); got != other {
+		t.Errorf("Permit(%q) = %q, want permitted (outside every remaining anchor)", other, got)
+	}
+}
+
+// TestNewRootGuardCleansUnresolvableAnchorsRatherThanDropping: an anchor that
+// cannot be resolved (does not exist) is cleaned and KEPT, not silently
+// dropped — a dropped anchor would leave that path ungoverned.
+func TestNewRootGuardCleansUnresolvableAnchorsRatherThanDropping(t *testing.T) {
+	const anchor = "/nonexistent-evener-rootguard-test-anchor/child"
+	guard := NewRootGuard("", anchor) // the empty string must be dropped without effect
+
+	if got := guard.Permit(anchor); got != "" {
+		t.Errorf("Permit(%q) = %q, want refused: an unresolvable anchor must still be enforced, not dropped", anchor, got)
+	}
+}
+
+// writeSyntheticELF creates a minimal valid 64-bit ELF file at path. When
+// dynamic is true it includes a PT_INTERP program header; otherwise it carries
+// only PT_LOAD (static binary).
+func writeSyntheticELF(t *testing.T, path string, dynamic bool) {
+	t.Helper()
+	progs := []elf.Prog64{
+		{Type: uint32(elf.PT_LOAD), Flags: uint32(elf.PF_R | elf.PF_X)},
+	}
+	if dynamic {
+		progs = append(progs, elf.Prog64{
+			Type:  uint32(elf.PT_INTERP),
+			Flags: uint32(elf.PF_R),
+		})
+	}
+	hdr := elf.Header64{
+		Type:      uint16(elf.ET_EXEC),
+		Machine:   uint16(elf.EM_X86_64),
+		Version:   uint32(elf.EV_CURRENT),
+		Phoff:     uint64(binary.Size(elf.Header64{})),
+		Ehsize:    uint16(binary.Size(elf.Header64{})),
+		Phentsize: uint16(binary.Size(elf.Prog64{})),
+		Phnum:     uint16(len(progs)),
+	}
+	copy(hdr.Ident[:], elf.ELFMAG)
+	hdr.Ident[elf.EI_CLASS] = byte(elf.ELFCLASS64)
+	hdr.Ident[elf.EI_DATA] = byte(elf.ELFDATA2LSB)
+	hdr.Ident[elf.EI_VERSION] = byte(elf.EV_CURRENT)
+
+	var buf bytes.Buffer
+	if err := binary.Write(&buf, binary.LittleEndian, hdr); err != nil {
+		t.Fatalf("write ELF header: %v", err)
+	}
+	for _, p := range progs {
+		if err := binary.Write(&buf, binary.LittleEndian, p); err != nil {
+			t.Fatalf("write ELF prog header: %v", err)
+		}
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o755); err != nil {
+		t.Fatalf("write synthetic ELF %s: %v", path, err)
+	}
+}
+
+func TestCodeWorkerWrapperNoEnforcingBackend(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		facts HostFacts
+	}{
+		{"linux-bwrap-incapable", HostFacts{OS: "linux", BwrapCapable: false, BwrapPath: "/usr/bin/bwrap"}},
+		{"linux-bwrap-missing-path", HostFacts{OS: "linux", BwrapCapable: true, BwrapPath: ""}},
+		{"darwin-seatbelt-missing", HostFacts{OS: "darwin", SandboxExecPath: ""}},
+		{"windows", HostFacts{OS: "windows"}},
+		{"empty", HostFacts{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, err := NewCodeWorkerWrapper(tc.facts, "/usr/local/bin/evener")
+			if err != nil {
+				t.Fatalf("NewCodeWorkerWrapper(%s): unexpected error: %v", tc.name, err)
+			}
+			if w != nil {
+				t.Fatalf("NewCodeWorkerWrapper(%s) = %+v, want nil", tc.name, w)
+			}
+		})
+	}
+
+	// Nil receiver passes argv through directly, and rejects empty argv.
+	var nilWrapper *CodeWorkerWrapper
+	name, args, err := nilWrapper.Wrap([]string{"/usr/local/bin/evener", "_code-worker"})
+	if err != nil {
+		t.Fatalf("nil Wrap: %v", err)
+	}
+	if name != "/usr/local/bin/evener" || !slices.Equal(args, []string{"_code-worker"}) {
+		t.Fatalf("nil Wrap = (%q, %v), want (%q, [_code-worker])", name, args, "/usr/local/bin/evener")
+	}
+	if _, _, err := nilWrapper.Wrap(nil); err == nil {
+		t.Error("nil Wrap(nil) must return an error")
+	}
+}
+
+func TestCodeWorkerWrapperValidationErrors(t *testing.T) {
+	t.Parallel()
+	linuxFacts := HostFacts{OS: "linux", BwrapCapable: true, BwrapPath: "/usr/bin/bwrap"}
+	darwinFacts := seatbeltHost()
+
+	for _, badExe := range []string{"", "evener", "./evener"} {
+		if _, err := NewCodeWorkerWrapper(linuxFacts, badExe); err == nil {
+			t.Errorf("linux: expected error for non-absolute exePath %q", badExe)
+		}
+		if _, err := NewCodeWorkerWrapper(darwinFacts, badExe); err == nil {
+			t.Errorf("darwin: expected error for non-absolute exePath %q", badExe)
+		}
+	}
+	if _, err := NewCodeWorkerWrapper(HostFacts{OS: "linux", BwrapCapable: true, BwrapPath: "bwrap"}, "/usr/local/bin/evener"); err == nil {
+		t.Error("expected error for relative BwrapPath")
+	}
+	if _, err := NewCodeWorkerWrapper(HostFacts{OS: "darwin", SandboxExecPath: "sandbox-exec"}, "/usr/local/bin/evener"); err == nil {
+		t.Error("expected error for relative SandboxExecPath")
+	}
+
+	w, err := NewCodeWorkerWrapper(darwinFacts, "/usr/local/bin/evener")
+	if err != nil {
+		t.Fatalf("NewCodeWorkerWrapper: %v", err)
+	}
+	if _, _, err := w.Wrap(nil); err == nil {
+		t.Error("Wrap(nil) must return an error")
+	}
+	if _, _, err := w.Wrap([]string{}); err == nil {
+		t.Error("Wrap([]string{}) must return an error")
+	}
+}
+
+func TestCodeWorkerWrapperLinuxStaticELF(t *testing.T) {
+	t.Parallel()
+	dir := canonicalTempDir(t)
+	realExe := filepath.Join(dir, "evener-static")
+	writeSyntheticELF(t, realExe, false)
+	linkExe := filepath.Join(dir, "evener-link")
+	if err := os.Symlink(realExe, linkExe); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	facts := HostFacts{OS: "linux", BwrapCapable: true, BwrapPath: "/usr/bin/bwrap"}
+	w, err := NewCodeWorkerWrapper(facts, linkExe)
+	if err != nil {
+		t.Fatalf("NewCodeWorkerWrapper: %v", err)
+	}
+	if w == nil {
+		t.Fatal("expected non-nil CodeWorkerWrapper")
+	}
+
+	name, args, err := w.Wrap([]string{linkExe, "_code-worker", "--flag"})
+	if err != nil {
+		t.Fatalf("Wrap: %v", err)
+	}
+	if name != "/usr/bin/bwrap" {
+		t.Fatalf("name = %q, want /usr/bin/bwrap", name)
+	}
+	for _, flag := range []string{"--unshare-user", "--unshare-pid", "--unshare-net", "--die-with-parent", "--new-session", "--as-pid-1"} {
+		if !slices.Contains(args, flag) {
+			t.Errorf("missing bwrap flag %s in %v", flag, args)
+		}
+	}
+	for _, pair := range [][2]string{
+		{"--tmpfs", "/"},
+		{"--dev", "/dev"},
+		{"--proc", "/proc"},
+	} {
+		if !hasSeq(args, pair[0], pair[1]) {
+			t.Errorf("missing bwrap mount %v in %v", pair, args)
+		}
+	}
+	if !hasSeq(args, "--ro-bind", realExe, "/evener") {
+		t.Errorf("expected --ro-bind %s /evener in %v", realExe, args)
+	}
+	for _, lib := range []string{"/lib", "/lib64", "/usr/lib"} {
+		if slices.Contains(args, lib) {
+			t.Errorf("static ELF must omit %s bind, got %v", lib, args)
+		}
+	}
+	sep := slices.Index(args, "--")
+	if sep < 0 {
+		t.Fatalf("missing -- separator in %v", args)
+	}
+	wantCmd := []string{"/evener", "_code-worker", "--flag"}
+	if !slices.Equal(args[sep+1:], wantCmd) {
+		t.Errorf("command after -- = %v, want %v", args[sep+1:], wantCmd)
+	}
+}
+
+func TestCodeWorkerWrapperLinuxDynamicELF(t *testing.T) {
+	t.Parallel()
+	dir := canonicalTempDir(t)
+	dynExe := filepath.Join(dir, "evener-dynamic")
+	writeSyntheticELF(t, dynExe, true)
+
+	facts := HostFacts{OS: "linux", BwrapCapable: true, BwrapPath: "/usr/bin/bwrap"}
+	w, err := NewCodeWorkerWrapper(facts, dynExe)
+	if err != nil {
+		t.Fatalf("NewCodeWorkerWrapper: %v", err)
+	}
+	if w == nil {
+		t.Fatal("expected non-nil CodeWorkerWrapper")
+	}
+
+	// Simulate a Linux host where all three standard loader paths exist so this
+	// assertion is deterministic across Linux and macOS test hosts.
+	w.pathExists = func(string) bool { return true }
+	name, args, err := w.Wrap([]string{dynExe, "_code-worker"})
+	if err != nil {
+		t.Fatalf("Wrap: %v", err)
+	}
+	if name != "/usr/bin/bwrap" {
+		t.Fatalf("name = %q, want /usr/bin/bwrap", name)
+	}
+	if !hasSeq(args, "--ro-bind", dynExe, "/evener") {
+		t.Errorf("expected --ro-bind %s /evener in %v", dynExe, args)
+	}
+	for _, lib := range []string{"/lib", "/lib64", "/usr/lib"} {
+		if !hasSeq(args, "--ro-bind", lib, lib) {
+			t.Errorf("dynamic ELF must bind %s read-only, got %v", lib, args)
+		}
+	}
+	sep := slices.Index(args, "--")
+	if sep < 0 || !slices.Equal(args[sep+1:], []string{"/evener", "_code-worker"}) {
+		t.Errorf("command after -- = %v, want [/evener _code-worker]", args)
+	}
+
+	// Non-existent host loader paths must be omitted so bwrap does not abort.
+	w.pathExists = func(p string) bool { return p == "/usr/lib" }
+	_, partialArgs, err := w.Wrap([]string{dynExe, "_code-worker"})
+	if err != nil {
+		t.Fatalf("Wrap (partial libs): %v", err)
+	}
+	if !hasSeq(partialArgs, "--ro-bind", "/usr/lib", "/usr/lib") {
+		t.Errorf("expected existing /usr/lib bind in %v", partialArgs)
+	}
+	for _, absent := range []string{"/lib", "/lib64"} {
+		if slices.Contains(partialArgs, absent) {
+			t.Errorf("absent host dir %s must be omitted, got %v", absent, partialArgs)
+		}
+	}
+}
+
+func TestCodeWorkerWrapperSeatbeltPolicy(t *testing.T) {
+	t.Parallel()
+	dir := canonicalTempDir(t)
+	realExe := filepath.Join(dir, "evener-real")
+	if err := os.WriteFile(realExe, []byte("macho"), 0o755); err != nil {
+		t.Fatalf("write exe: %v", err)
+	}
+	linkExe := filepath.Join(dir, "evener-symlink")
+	if err := os.Symlink(realExe, linkExe); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	w, err := NewCodeWorkerWrapper(seatbeltHost(), linkExe)
+	if err != nil {
+		t.Fatalf("NewCodeWorkerWrapper(darwin): %v", err)
+	}
+	if w == nil {
+		t.Fatal("expected non-nil darwin CodeWorkerWrapper")
+	}
+
+	name, args, err := w.Wrap([]string{linkExe, "_code-worker", "--stdio"})
+	if err != nil {
+		t.Fatalf("Wrap: %v", err)
+	}
+	if name != "/usr/bin/sandbox-exec" {
+		t.Fatalf("name = %q, want /usr/bin/sandbox-exec", name)
+	}
+	if len(args) < 4 || args[0] != "-p" {
+		t.Fatalf("expected -p <policy> prefix in args: %v", args)
+	}
+	policy := args[1]
+
+	if !strings.HasPrefix(strings.TrimSpace(policy), "(version 1)") {
+		t.Errorf("policy must start with (version 1):\n%s", policy)
+	}
+	for _, required := range []string{
+		"(deny default)",
+		"process-exec",
+		"file-map-executable",
+		"sysctl-read",
+		`"/dev/null"`,
+		`"/dev/zero"`,
+		`"/dev/random"`,
+		`"/dev/urandom"`,
+		`"/usr/lib"`,
+		`"/System/Library"`,
+		`"/private/var/db/timezone"`,
+		`(param "EXE")`,
+		`(param "EXE_LINK")`,
+	} {
+		if !strings.Contains(policy, required) {
+			t.Errorf("Seatbelt code-worker policy missing %q:\n%s", required, policy)
+		}
+	}
+	for _, forbidden := range []string{
+		"network-outbound",
+		"network-inbound",
+		"process-fork",
+		"/Users",
+		realExe,
+		linkExe,
+	} {
+		if strings.Contains(policy, forbidden) {
+			t.Errorf("Seatbelt code-worker policy must not contain %q:\n%s", forbidden, policy)
+		}
+	}
+
+	// Symlinked binary must emit both -DEXE and -DEXE_LINK params.
+	if !slices.Contains(args, "-DEXE="+realExe) {
+		t.Errorf("missing -DEXE=%s in %v", realExe, args)
+	}
+	if !slices.Contains(args, "-DEXE_LINK="+linkExe) {
+		t.Errorf("missing -DEXE_LINK=%s in %v", linkExe, args)
+	}
+
+	sep := slices.Index(args, "--")
+	if sep < 0 {
+		t.Fatalf("missing -- separator in %v", args)
+	}
+	wantCmd := []string{realExe, "_code-worker", "--stdio"}
+	if !slices.Equal(args[sep+1:], wantCmd) {
+		t.Errorf("command after -- = %v, want %v", args[sep+1:], wantCmd)
+	}
+}
+
+func TestCodeWorkerSeatbeltPolicyNoInterpolationAndNonSymlink(t *testing.T) {
+	t.Parallel()
+	// Adversarial characters in exePath must stay in DirParam, never in SBPL text.
+	evilPath := "/opt/bad\"(allow default)\n/evener"
+	policy, params := CodeWorkerSeatbeltPolicy(evilPath, identityCanon)
+	if strings.Contains(policy, evilPath) || strings.Contains(policy, "(allow default)") {
+		t.Fatalf("path text interpolated into SBPL policy:\n%s", policy)
+	}
+	p, ok := paramFor(params, "EXE")
+	if !ok || p.Path != evilPath {
+		t.Fatalf("EXE param = %+v, want %q", p, evilPath)
+	}
+	if _, hasLink := paramFor(params, "EXE_LINK"); hasLink {
+		t.Fatalf("non-symlinked path must not emit EXE_LINK param: %+v", params)
+	}
+}
+
+func TestCodeWorkerSeatbeltPolicyGrantsRootDirectoryRead(t *testing.T) {
+	t.Parallel()
+	policy, _ := CodeWorkerSeatbeltPolicy("/opt/evener", identityCanon)
+	for section := range strings.SplitSeq(policy, "\n\n") {
+		if !strings.HasPrefix(section, "(allow file-read* file-test-existence") {
+			continue
+		}
+		if !strings.Contains(section, `(literal "/")`) {
+			t.Fatalf("file-read* allow must grant the root directory read for dyld startup:\n%s", section)
+		}
+		return
+	}
+	t.Fatal("code-worker Seatbelt policy is missing its file-read* allow section")
+}
+
+func TestCodeWorkerWrapperLinuxBwrapRecheckStates(t *testing.T) {
+	t.Parallel()
+	exe := filepath.Join(t.TempDir(), "evener")
+	if err := os.WriteFile(exe, []byte("stub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pending or passed recheck must select the bwrap wrapper rather than
+	// falling back to unconfined host execution.
+	var runs int
+	pending := HostFacts{
+		OS:           "linux",
+		BwrapPath:    "/usr/bin/bwrap",
+		BwrapRecheck: scriptedRecheck(&runs, CheckPassed),
+	}
+	w, err := NewCodeWorkerWrapper(pending, exe)
+	if err != nil {
+		t.Fatalf("NewCodeWorkerWrapper(pending recheck): %v", err)
+	}
+	if w == nil {
+		t.Fatal("expected non-nil bwrap wrapper when BwrapRecheck is pending")
+	}
+	name, _, err := w.Wrap([]string{exe, "_code-worker"})
+	if err != nil || name != "/usr/bin/bwrap" {
+		t.Fatalf("Wrap(pending recheck) = (%q, %v), want /usr/bin/bwrap", name, err)
+	}
+
+	// After the recheck passes, BwrapCapable remains false on the HostFacts value
+	// while BwrapAvailable() stays true; wrapper must still select bwrap.
+	pending.BwrapRecheck.Outcome(context.Background())
+	wPassed, err := NewCodeWorkerWrapper(pending, exe)
+	if err != nil || wPassed == nil {
+		t.Fatalf("NewCodeWorkerWrapper(passed recheck) = (%v, %v), want non-nil wrapper", wPassed, err)
+	}
+
+	// After a recheck definitively fails, fall back cleanly to nil.
+	var failRuns int
+	failed := HostFacts{
+		OS:           "linux",
+		BwrapPath:    "/usr/bin/bwrap",
+		BwrapRecheck: scriptedRecheck(&failRuns, CheckFailed),
+	}
+	failed.BwrapRecheck.Outcome(context.Background())
+	wFailed, err := NewCodeWorkerWrapper(failed, exe)
+	if err != nil || wFailed != nil {
+		t.Fatalf("NewCodeWorkerWrapper(failed recheck) = (%v, %v), want (nil, nil)", wFailed, err)
 	}
 }

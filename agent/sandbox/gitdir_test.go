@@ -1,13 +1,16 @@
 package sandbox
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"testing/fstest"
 
 	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/identifier"
@@ -886,5 +889,1280 @@ func TestIsUnderAnyRoot(t *testing.T) {
 	}
 	if isUnderAnyRoot("/ws/main", nil) {
 		t.Error("isUnderAnyRoot with no roots = true")
+	}
+}
+
+// linkedGitCheckout makes a committed checkout at <base>/wt, moves its git dir
+// to store and leaves .git a link to it, written as target.
+func linkedGitCheckout(t *testing.T, base, store, target string) (wt string) {
+	t.Helper()
+	wt = filepath.Join(base, "wt")
+	if err := os.MkdirAll(wt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	newRepository(t, wt)
+	if err := os.MkdirAll(filepath.Dir(store), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(wt, ".git"), store); err != nil {
+		t.Fatal(err)
+	}
+	replaceGitEntry(t, wt, func(entry string) error { return os.Symlink(target, entry) })
+	return wt
+}
+
+// replaceGitEntry removes wt's .git and runs put, when not nil, to make another.
+func replaceGitEntry(t *testing.T, wt string, put func(entry string) error) {
+	t.Helper()
+	entry := filepath.Join(wt, ".git")
+	if err := os.RemoveAll(entry); err != nil {
+		t.Fatal(err)
+	}
+	if put == nil {
+		return
+	}
+	if err := put(entry); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A git dir outside the worktree reached through a linked .git is granted only
+// when the link names it directly, it is a repository, and its core.worktree
+// names this worktree.
+func TestClassifyGrantsALinkedGitDirOutsideOnlyWhenItNamesTheWorktree(t *testing.T) {
+	requireGit(t)
+	for _, tc := range []struct {
+		name    string
+		prepare func(t *testing.T, wt, store string)
+		granted bool
+	}{
+		{"names the worktree", func(t *testing.T, wt, store string) {
+			gittest.Run(t, wt, "config", "core.worktree", wt)
+		}, true},
+		{"names no worktree", func(*testing.T, string, string) {}, false},
+		{"names another worktree", func(t *testing.T, wt, store string) {
+			gittest.Run(t, wt, "config", "core.worktree", filepath.Dir(wt))
+		}, false},
+		{"reached through another link", func(t *testing.T, wt, store string) {
+			gittest.Run(t, wt, "config", "core.worktree", wt)
+			hop := filepath.Join(filepath.Dir(wt), "hop")
+			if err := os.Symlink(store, hop); err != nil {
+				t.Fatal(err)
+			}
+			replaceGitEntry(t, wt, func(entry string) error { return os.Symlink(hop, entry) })
+		}, false},
+		{"not a repository", func(t *testing.T, wt, store string) {
+			gittest.Run(t, wt, "config", "core.worktree", wt)
+			if err := os.RemoveAll(filepath.Join(store, "objects")); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := clean(t.TempDir())
+			store := filepath.Join(base, "store")
+			wt := linkedGitCheckout(t, base, store, "../store")
+			tc.prepare(t, wt, store)
+			l := classify(t, wt)
+			if got := grantsOutside(l); got != tc.granted || l.OutsideRefused == tc.granted {
+				t.Fatalf("granted = %v, refused = %v, want granted %v: %+v", got, l.OutsideRefused, tc.granted, l)
+			}
+			if tc.granted && !slices.Contains(l.ReadGrantPaths, store) {
+				t.Fatalf("the accepted git dir is not readable: %v", l.ReadGrantPaths)
+			}
+			for _, surface := range []string{filepath.Join(wt, ".git"), filepath.Join(store, "config"), filepath.Join(store, "hooks")} {
+				mustContain(t, l.ProtectedPaths, surface, "ProtectedPaths")
+			}
+		})
+	}
+}
+
+// The startup line of a session whose linked git dir outside was not granted
+// names the git dir and the worktree its core.worktree must name.
+func TestEnforcementLineNamesTheWorktreeALinkedGitDirMustName(t *testing.T) {
+	requireGit(t)
+	base := clean(t.TempDir())
+	store := filepath.Join(base, "store")
+	wt := linkedGitCheckout(t, base, store, "../store")
+	if line := EnforcementLine(acceptFixturePolicy(t, ModeWorkspaceWrite, wt)); !strings.Contains(line, store) || !strings.Contains(line, wt) {
+		t.Errorf("the line does not say what to set: %q", line)
+	}
+	gittest.Run(t, wt, "config", "core.worktree", wt)
+	if line := EnforcementLine(acceptFixturePolicy(t, ModeWorkspaceWrite, wt)); strings.Contains(line, store) {
+		t.Errorf("the line reports an accepted git dir as refused: %q", line)
+	}
+}
+
+// linkedGitInsideWorktree is a checkout whose .git links to <wt>/a/store, with
+// a second repository at <wt>/second.
+func linkedGitInsideWorktree(t *testing.T) (wt, store string) {
+	t.Helper()
+	base := clean(t.TempDir())
+	store = filepath.Join(base, "wt", "a", "store")
+	wt = linkedGitCheckout(t, base, store, "a/store")
+	newRepository(t, filepath.Join(wt, "second"))
+	return wt, store
+}
+
+// changedGitLinks are the things a linked .git can be replaced with.
+var changedGitLinks = map[string]func(entry string) error{
+	"another link": func(entry string) error { return os.Symlink("second/.git", entry) },
+	"a directory":  func(entry string) error { return os.Mkdir(entry, 0o755) },
+	"a file":       func(entry string) error { return os.WriteFile(entry, []byte("gitdir: second/.git\n"), 0o644) },
+	"nothing":      nil,
+}
+
+// A policy derived at the session's own worktree root, from there or from a
+// worktree of its repository, is refused once .git is not the link the session
+// recorded, and accepted again once that link is back.
+func TestDerivedPoliciesRefuseAChangedGitLink(t *testing.T) {
+	requireGit(t)
+	for name, put := range changedGitLinks {
+		t.Run(name, func(t *testing.T) {
+			wt, _ := linkedGitInsideWorktree(t)
+			lane := filepath.Join(filepath.Dir(wt), "lane")
+			newWorktree(t, wt, lane)
+			root := acceptFixturePolicy(t, ModeWorkspaceWrite, wt)
+			inLane, err := root.ReRoot(lane)
+			if err != nil {
+				t.Fatalf("re-root to a worktree of the linked repository: %v", err)
+			}
+			derived := func() []error {
+				var errs []error
+				for _, from := range []*ResolvedPolicy{&root, inLane} {
+					_, rerooted := from.ReRoot(wt)
+					_, control := from.ControlPolicy(wt)
+					errs = append(errs, rerooted, control)
+				}
+				return errs
+			}
+			replaceGitEntry(t, wt, put)
+			for _, err := range derived() {
+				requirePolicyRefusal(t, err)
+			}
+			replaceGitEntry(t, wt, func(entry string) error { return os.Symlink("a/store", entry) })
+			for _, err := range derived() {
+				if err != nil {
+					t.Fatalf("the recorded link is back, yet a derived policy is refused: %v", err)
+				}
+			}
+		})
+	}
+}
+
+// A policy derived for a directory inside the workspace keeps the workspace's
+// own git surfaces protected, whatever git layout that directory has now.
+func TestDerivedPoliciesKeepTheWorkspacesGitSurfacesProtected(t *testing.T) {
+	requireGit(t)
+	for _, tc := range []struct {
+		name    string
+		prepare func(t *testing.T) (wt, gitDir, dir string)
+		change  func(t *testing.T, wt, dir string)
+	}{
+		{"a repository above the linked git dir", func(t *testing.T) (string, string, string) {
+			wt, store := linkedGitInsideWorktree(t)
+			return wt, store, filepath.Dir(store)
+		}, func(t *testing.T, wt, dir string) { gittest.Run(t, dir, "init", "-q") }},
+		{"the link removed", func(t *testing.T) (string, string, string) {
+			wt, store := linkedGitInsideWorktree(t)
+			return wt, store, filepath.Dir(store)
+		}, func(t *testing.T, wt, dir string) { replaceGitEntry(t, wt, nil) }},
+		{"a repository in a real git dir", func(t *testing.T) (string, string, string) {
+			wt := materializeWorkspace(t, MainCheckout)
+			return wt, filepath.Join(wt, ".git"), filepath.Join(wt, ".git")
+		}, func(t *testing.T, wt, dir string) {
+			if err := os.Mkdir(filepath.Join(dir, ".git"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wt, gitDir, dir := tc.prepare(t)
+			root := acceptFixturePolicy(t, ModeWorkspaceWrite, wt)
+			tc.change(t, wt, dir)
+			child, err := root.ReRoot(dir)
+			if err != nil {
+				requirePolicyRefusal(t, err)
+				return // a refusal grants nothing
+			}
+			argv := buildBwrapArgv(*child, SessionDirs{}, dir)
+			for _, surface := range []string{filepath.Join(gitDir, "config"), filepath.Join(gitDir, "hooks")} {
+				mustContain(t, child.Git.ProtectedPaths, surface, "ProtectedPaths")
+				if !hasSeq(argv, "--ro-bind", surface, surface) {
+					t.Errorf("%s is not bound read-only: %v", surface, argv)
+				}
+			}
+		})
+	}
+}
+
+// writeDenied reports whether the Seatbelt profile denies writing path and
+// everything beneath it.
+func writeDenied(text string, params []DirParam, path string) bool {
+	return slices.ContainsFunc(params, func(p DirParam) bool {
+		return p.Path == path && strings.Contains(text, "(deny file-write* "+literalAndSubpath(p.Key)+")")
+	})
+}
+
+// The Seatbelt profile denies writing a linked .git at the link's own place and
+// the git dir's config and hooks at theirs, pins the directories above them,
+// and leaves the git dir itself writable so git can commit.
+func TestSeatbeltProtectsALinkedGitDir(t *testing.T) {
+	requireGit(t)
+	wt, store := linkedGitInsideWorktree(t)
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite}, seatbeltHost(), wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, params := SeatbeltPolicy(rp, SessionDirs{}, identifier.ResolveClean)
+	for _, path := range []string{filepath.Join(wt, ".git"), filepath.Join(store, "config"), filepath.Join(store, "hooks")} {
+		if !writeDenied(text, params, path) || !writeDenied(text, params, firmlinkAlias(path)) {
+			t.Errorf("%s is not write-denied in both firmlink spellings", path)
+		}
+	}
+	if writeDenied(text, params, store) {
+		t.Error("the whole git dir is write-denied, so git cannot commit")
+	}
+	for _, dir := range []string{store, filepath.Dir(store)} {
+		if !unlinkDenied(text, params, dir) {
+			t.Errorf("%s is not pinned", dir)
+		}
+	}
+}
+
+// grantsOutside reports whether a layout grants anything outside its worktree.
+func grantsOutside(l GitLayout) bool {
+	outside := func(p string) bool { return !identifier.PathUnder(p, l.WorktreeRoot) }
+	return slices.ContainsFunc(l.ReadGrantPaths, outside) || slices.ContainsFunc(l.WritablePaths, outside)
+}
+
+func writePointer(t *testing.T, worktree, gitDir string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(worktree, ".git"), []byte("gitdir: "+gitDir+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func classify(t *testing.T, cwd string) GitLayout {
+	t.Helper()
+	l, err := ClassifyWorkspace(cwd, nil)
+	if err != nil {
+		t.Fatalf("ClassifyWorkspace(%s): %v", cwd, err)
+	}
+	return l
+}
+
+// A genuine linked worktree points back at itself, so its common dir is granted.
+func TestClassifyGrantsALinkedWorktreeThatPointsBack(t *testing.T) {
+	requireGit(t)
+	cwd := materializeWorkspace(t, LinkedWorktree)
+	l := classify(t, cwd)
+	if l.Kind != LinkedWorktree || !slices.Contains(l.ReadGrantPaths, l.CommonDir) {
+		t.Fatalf("a valid linked worktree must be granted its common dir: %+v", l)
+	}
+}
+
+// A .git pointer at another worktree's registry entry, whose back-pointer names
+// that other worktree, grants nothing outside.
+func TestClassifyRefusesAPointerAtAnotherWorktreesEntry(t *testing.T) {
+	requireGit(t)
+	other := materializeWorkspace(t, LinkedWorktree)
+	entry := classify(t, other).GitDir
+	workspace := clean(t.TempDir())
+	writePointer(t, workspace, entry)
+	if l := classify(t, workspace); grantsOutside(l) {
+		t.Fatalf("the pointer was granted the other repository: %+v", l)
+	}
+}
+
+// A pointer that reaches the git dir through a symlink grants nothing outside.
+// The startup line and the refusal of a switch there give the pointer that does.
+func TestAPointerThroughALinkIsRefusedWithThePointerToWrite(t *testing.T) {
+	requireGit(t)
+	cwd := materializeWorkspace(t, LinkedWorktree)
+	l := classify(t, cwd)
+	main := filepath.Dir(l.CommonDir)
+	link := filepath.Join(clean(t.TempDir()), "link")
+	if err := os.Symlink(main, link); err != nil {
+		t.Fatal(err)
+	}
+	rel, err := filepath.Rel(main, l.GitDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := acceptFixturePolicy(t, ModeWorkspaceWrite, main)
+	advised := "gitdir: " + l.GitDir
+
+	writePointer(t, cwd, filepath.Join(link, rel))
+	if got := classify(t, cwd); grantsOutside(got) {
+		t.Fatalf("a pointer through a link was granted: %+v", got)
+	}
+	if line := EnforcementLine(acceptFixturePolicy(t, ModeWorkspaceWrite, cwd)); !strings.Contains(line, advised) {
+		t.Errorf("the startup line does not give the pointer to write: %q", line)
+	}
+	_, err = root.ReRoot(cwd)
+	requirePolicyRefusal(t, err)
+	if !strings.Contains(err.Error(), advised) {
+		t.Errorf("the refusal does not give the pointer to write: %v", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(cwd, ".git"), []byte(advised+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if line := EnforcementLine(acceptFixturePolicy(t, ModeWorkspaceWrite, cwd)); strings.Contains(line, l.GitDir) {
+		t.Errorf("the advised pointer is not granted: %q", line)
+	}
+	if _, err := root.ReRoot(cwd); err != nil {
+		t.Errorf("the advised pointer is refused: %v", err)
+	}
+}
+
+// A git dir that names this worktree but whose common dir is not a repository
+// grants nothing outside, and so does a .git pointing under a folder named
+// worktrees outside the workspace.
+func TestClassifyRefusesACommonDirThatIsNotARepository(t *testing.T) {
+	cwd := clean(t.TempDir())
+	entry := filepath.Join(clean(t.TempDir()), "fake", "worktrees", "x")
+	if err := os.MkdirAll(entry, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(entry, "gitdir"), []byte(filepath.Join(cwd, ".git")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writePointer(t, cwd, entry)
+	if l := classify(t, cwd); grantsOutside(l) {
+		t.Fatalf("a common dir without HEAD, objects and refs was granted: %+v", l)
+	}
+}
+
+// A .git pointing under a folder named worktrees inside the workspace grants
+// nothing outside it.
+func TestClassifyKeepsAWorktreesFolderInsideTheWorkspaceInside(t *testing.T) {
+	cwd := clean(t.TempDir())
+	entry := filepath.Join(cwd, "x", "worktrees", "y")
+	if err := os.MkdirAll(entry, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writePointer(t, cwd, entry)
+	if l := classify(t, cwd); grantsOutside(l) {
+		t.Fatalf("a git dir inside the workspace granted something outside: %+v", l)
+	}
+}
+
+// submoduleAt makes a superproject with a submodule at path and returns the
+// submodule's worktree. Where git puts a submodule's git dir depends on path, so
+// git writes the layout for each path.
+func submoduleAt(t *testing.T, path string) (super, sub string) {
+	t.Helper()
+	requireGit(t)
+	files := gitLayout("submodule at "+path, func() fstest.MapFS {
+		src, made := t.TempDir(), t.TempDir()
+		newRepository(t, src)
+		newRepository(t, made)
+		gittest.Run(t, made, "submodule", "add", "-q", src, path)
+		return readTree(t, made, func(string) bool { return true })
+	})
+	super = clean(t.TempDir())
+	if err := os.CopyFS(super, files); err != nil {
+		t.Fatal(err)
+	}
+	return super, filepath.Join(super, path)
+}
+
+// A submodule at worktrees/foo is a submodule, granted its own git dir only.
+func TestClassifyTakesASubmoduleAtWorktreesFooAsASubmodule(t *testing.T) {
+	super, sub := submoduleAt(t, "worktrees/foo")
+	l := classify(t, sub)
+	if l.Kind != Submodule || l.CommonDir != l.GitDir {
+		t.Fatalf("a submodule at worktrees/foo must be classified a submodule: %+v", l)
+	}
+	if slices.Contains(l.ReadGrantPaths, filepath.Join(super, ".git", "modules")) {
+		t.Fatalf("the whole modules directory was granted: %+v", l)
+	}
+}
+
+// When a submodule at worktrees/foo also validates as a linked worktree, the
+// narrower submodule shape wins.
+func TestClassifyPrefersTheSubmoduleShapeWhenBothValidate(t *testing.T) {
+	_, sub := submoduleAt(t, "worktrees/foo")
+	gitDir := classify(t, sub).GitDir
+	if err := os.WriteFile(filepath.Join(gitDir, "gitdir"), []byte(filepath.Join(sub, ".git")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if l := classify(t, sub); l.Kind != Submodule || l.CommonDir != gitDir {
+		t.Fatalf("the submodule shape must win: %+v", l)
+	}
+}
+
+// A symlinked .git directory outside the worktree grants nothing outside.
+func TestClassifyRefusesASymlinkedGitDirOutside(t *testing.T) {
+	requireGit(t)
+	repo := materializeWorkspace(t, MainCheckout)
+	cwd := clean(t.TempDir())
+	if err := os.Symlink(filepath.Join(repo, ".git"), filepath.Join(cwd, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if l := classify(t, cwd); grantsOutside(l) {
+		t.Fatalf("a symlinked .git outside the worktree was granted: %+v", l)
+	}
+}
+
+// argvBindsWritable reports whether argv binds path writable at its own place.
+func argvBindsWritable(argv []string, path string) bool {
+	for i := 0; i+2 < len(argv); i++ {
+		if argv[i] == "--bind" && argv[i+1] == path && argv[i+2] == path {
+			return true
+		}
+	}
+	return false
+}
+
+// refusedAncestorPointer makes a workspace whose .git points at a registry
+// entry under the workspace's own parent, which classification refuses.
+func refusedAncestorPointer(t *testing.T) (parent, ws string, rp ResolvedPolicy) {
+	t.Helper()
+	parent = filepath.Join(clean(t.TempDir()), "code")
+	ws = filepath.Join(parent, "proj")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writePointer(t, ws, filepath.Join(parent, "worktrees", "x"))
+	rp = acceptFixturePolicy(t, ModeWorkspaceWrite, ws)
+	if !rp.Git.OutsideRefused {
+		t.Fatalf("fixture pointer was accepted: %+v", rp.Git)
+	}
+	return parent, ws, rp
+}
+
+// A refused outside git dir is never bound writable, even when it is an
+// ancestor of the workspace.
+func TestBwrapDoesNotBindARefusedCommonDir(t *testing.T) {
+	parent, ws, rp := refusedAncestorPointer(t)
+	argv := buildBwrapArgv(rp, SessionDirs{}, ws)
+	if argvBindsWritable(argv, parent) || slices.Contains(bwrapWriteRoots(rp), parent) {
+		t.Fatalf("the workspace's parent is bound writable: %v", argv)
+	}
+}
+
+// A refused outside git dir has no surface created in it.
+func TestNewWrapperCreatesNothingForARefusedCommonDir(t *testing.T) {
+	parent, _, rp := refusedAncestorPointer(t)
+	if _, err := NewWrapper(rp, "/usr/bin/bwrap", SessionDirs{}); err != nil {
+		t.Fatalf("NewWrapper: %v", err)
+	}
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("something was created beside the workspace: %v", entries)
+	}
+}
+
+// A .git pointer at a git dir that does not exist yet is judged by where that
+// git dir would land: one behind a link out of the worktree lies outside it, and
+// without proof grants nothing there.
+func TestClassifyRefusesAMissingGitDirBehindALinkOutOfTheWorktree(t *testing.T) {
+	worktree, outside := clean(t.TempDir()), clean(t.TempDir())
+	symlink(t, outside, filepath.Join(worktree, "link"))
+	symlink(t, filepath.Join(outside, "missing"), filepath.Join(worktree, "dangling"))
+	for _, link := range []string{"link", "dangling"} {
+		writePointer(t, worktree, filepath.Join(link, "repo", ".git", "worktrees", "lane"))
+		if l := classify(t, worktree); !l.OutsideRefused || grantsOutside(l) {
+			t.Fatalf("a missing git dir outside the worktree was accepted through %s: %+v", link, l)
+		}
+	}
+}
+
+// A git ceiling that does not exist yet stops the search for a directory below
+// it, also when both are spelled through a link.
+func TestClassifyStopsAtAMissingCeilingBehindALink(t *testing.T) {
+	repo, elsewhere := clean(t.TempDir()), clean(t.TempDir())
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, repo, filepath.Join(elsewhere, "link"))
+	ceiling := filepath.Join(elsewhere, "link", "missing")
+	l, err := ClassifyWorkspace(filepath.Join(ceiling, "work"), []string{ceiling})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Kind != NonGit {
+		t.Errorf("the search passed the ceiling: %+v", l)
+	}
+}
+
+// A git dir outside the worktree is granted whole, since git writes its lock
+// files directly in it, and it keeps its place.
+func TestAGitDirOutsideTheWorktreeIsWritableAndStays(t *testing.T) {
+	requireGit(t)
+	base := clean(t.TempDir())
+	linked := linkedGitCheckout(t, base, filepath.Join(base, "store"), "../store")
+	gittest.Run(t, linked, "config", "core.worktree", linked)
+	super := materializeWorkspace(t, MainCheckout)
+	gittest.Run(t, super, "submodule", "add", "-q", linked, "sub")
+	for name, cwd := range map[string]string{
+		"linked .git":     linked,
+		"submodule":       filepath.Join(super, "sub"),
+		"linked worktree": materializeWorkspace(t, LinkedWorktree),
+	} {
+		t.Run(name, func(t *testing.T) {
+			rp := acceptFixturePolicy(t, ModeWorkspaceWrite, cwd)
+			if !slices.Contains(rp.Spawned.WriteRoots, rp.Git.GitDir) {
+				t.Errorf("%s is not writable: %v", rp.Git.GitDir, rp.Spawned.WriteRoots)
+			}
+			if !slices.Contains(bwrapWriteRoots(rp), rp.Git.CommonDir) {
+				t.Errorf("bubblewrap does not bind %s: %v", rp.Git.CommonDir, bwrapWriteRoots(rp))
+			}
+			if text, params := SeatbeltPolicy(rp, SessionDirs{}, identityCanon); !unlinkDenied(text, params, rp.Git.GitDir) {
+				t.Errorf("%s may be moved on Seatbelt", rp.Git.GitDir)
+			}
+		})
+	}
+}
+
+// An included config file in the shared git dir is protected like the config
+// that includes it: a command in a linked worktree can write beside it.
+func TestClassifyProtectsAConfigIncludedFromTheSharedGitDir(t *testing.T) {
+	requireGit(t)
+	l := classify(t, materializeWorkspace(t, LinkedWorktree))
+	gittest.Run(t, l.WorktreeRoot, "config", "include.path", "extra.cfg")
+	if l, extra := classify(t, l.WorktreeRoot), filepath.Join(l.CommonDir, "extra.cfg"); !slices.Contains(l.ProtectedPaths, extra) {
+		t.Errorf("%s is not protected: %v", extra, l.ProtectedPaths)
+	}
+}
+
+// darwinHostWithGitGlobalConfig is a Seatbelt-capable Mac whose probe found the
+// given global git config files.
+func darwinHostWithGitGlobalConfig(paths ...string) HostFacts {
+	h := darwinSeatbeltHost()
+	h.GitGlobalConfigPaths = paths
+	return h
+}
+
+// gitGlobalConfigFiles materializes a fake home holding both files git consults
+// for global configuration. They must exist on disk because RootGuard stats a
+// candidate to compare file identities.
+func gitGlobalConfigFiles(t *testing.T) (home, dotfile, xdgFile string) {
+	t.Helper()
+	home = t.TempDir()
+	dotfile = filepath.Join(home, ".gitconfig")
+	xdgFile = filepath.Join(home, ".config", "git", "config")
+	if err := os.MkdirAll(filepath.Dir(xdgFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{dotfile, xdgFile} {
+		if err := os.WriteFile(f, []byte("[user]\n\tname = t\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return home, dotfile, xdgFile
+}
+
+// gitConfigProbeSystem answers the calls probeGitGlobalConfigPaths makes: a home
+// directory, an environment, and a real on-disk existence test.
+type gitConfigProbeSystem struct {
+	stubProbeSystem
+	home    string
+	homeErr error
+}
+
+func (s gitConfigProbeSystem) userHomeDir() (string, error) { return s.home, s.homeErr }
+func (gitConfigProbeSystem) nonDirectoryFile(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir()
+}
+
+// TestProbeGitGlobalConfigPaths pins which paths git actually consults
+// (git-config(1) FILES: $XDG_CONFIG_HOME/git/config then ~/.gitconfig, BOTH read
+// when both exist) and that anything else contributes nothing.
+func TestProbeGitGlobalConfigPaths(t *testing.T) {
+	t.Parallel()
+	home, dotfile, xdgFile := gitGlobalConfigFiles(t)
+
+	xdgHome := t.TempDir()
+	xdgConfig := filepath.Join(xdgHome, "git", "config")
+	if err := os.MkdirAll(filepath.Dir(xdgConfig), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(xdgConfig, []byte("[user]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	emptyHome := t.TempDir()
+	// A DIRECTORY named like the config file must never be admitted: granting it
+	// would widen a file-exact grant into a tree.
+	dirHome := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dirHome, ".gitconfig"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	envGlobal := filepath.Join(t.TempDir(), "env-global")
+	if err := os.WriteFile(envGlobal, []byte("[user]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	envDir := t.TempDir()
+
+	for _, tc := range []struct {
+		name   string
+		system gitConfigProbeSystem
+		want   []string
+	}{
+		{
+			name:   "both files, XDG unset",
+			system: gitConfigProbeSystem{home: home},
+			want:   []string{xdgFile, dotfile},
+		},
+		{
+			name:   "XDG_CONFIG_HOME redirects the first file",
+			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"XDG_CONFIG_HOME": xdgHome}}, home: home},
+			want:   []string{xdgConfig, dotfile},
+		},
+		{
+			name:   "a relative XDG_CONFIG_HOME is ignored",
+			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"XDG_CONFIG_HOME": "relative/config"}}, home: home},
+			want:   []string{dotfile},
+		},
+		{
+			name:   "no global config at all",
+			system: gitConfigProbeSystem{home: emptyHome},
+			want:   nil,
+		},
+		{
+			name:   "a directory is never admitted",
+			system: gitConfigProbeSystem{home: dirHome},
+			want:   nil,
+		},
+		{
+			name:   "no resolvable home",
+			system: gitConfigProbeSystem{homeErr: errors.New("no home")},
+			want:   nil,
+		},
+		{
+			name:   "GIT_CONFIG_GLOBAL names the global config in place of the FILES",
+			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"GIT_CONFIG_GLOBAL": envGlobal}}, home: home},
+			want:   []string{envGlobal},
+		},
+		{
+			name:   "an explicit empty GIT_CONFIG_GLOBAL names no config",
+			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"GIT_CONFIG_GLOBAL": ""}}, home: home},
+			want:   nil,
+		},
+		{
+			name:   "a relative GIT_CONFIG_GLOBAL contributes nothing",
+			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"GIT_CONFIG_GLOBAL": "config"}}, home: home},
+			want:   nil,
+		},
+		{
+			name:   "a missing GIT_CONFIG_GLOBAL contributes nothing",
+			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"GIT_CONFIG_GLOBAL": filepath.Join(home, "absent")}}, home: home},
+			want:   nil,
+		},
+		{
+			name:   "a directory GIT_CONFIG_GLOBAL contributes nothing",
+			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"GIT_CONFIG_GLOBAL": envDir}}, home: home},
+			want:   nil,
+		},
+		{
+			name:   "GIT_CONFIG_GLOBAL on the null device contributes nothing",
+			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"GIT_CONFIG_GLOBAL": os.DevNull}}, home: home},
+			want:   nil,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := probeGitGlobalConfigPaths(tc.system); !slices.Equal(got, tc.want) {
+				t.Errorf("probeGitGlobalConfigPaths = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestProbeGitSystemConfigPaths pins that only an actual override that git will
+// read is granted: a non-empty absolute existing FILE, with GIT_CONFIG_NOSYSTEM
+// not enabled. The built-in /etc/gitconfig already sits under a restricted
+// system read root.
+func TestProbeGitSystemConfigPaths(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	systemConfig := filepath.Join(home, "gitconfig-system")
+	if err := os.WriteFile(systemConfig, []byte("[user]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		system gitConfigProbeSystem
+		want   []string
+	}{
+		{
+			name:   "an absolute existing override is granted",
+			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"GIT_CONFIG_SYSTEM": systemConfig}}, home: home},
+			want:   []string{systemConfig},
+		},
+		{
+			name:   "GIT_CONFIG_NOSYSTEM=1 disables the override",
+			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"GIT_CONFIG_SYSTEM": systemConfig, "GIT_CONFIG_NOSYSTEM": "1"}}, home: home},
+			want:   nil,
+		},
+		{
+			name:   "GIT_CONFIG_NOSYSTEM=true disables the override",
+			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"GIT_CONFIG_SYSTEM": systemConfig, "GIT_CONFIG_NOSYSTEM": "true"}}, home: home},
+			want:   nil,
+		},
+		{
+			name:   "GIT_CONFIG_NOSYSTEM=0 leaves the override",
+			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"GIT_CONFIG_SYSTEM": systemConfig, "GIT_CONFIG_NOSYSTEM": "0"}}, home: home},
+			want:   []string{systemConfig},
+		},
+		{
+			name:   "GIT_CONFIG_NOSYSTEM=0x0 leaves the override",
+			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"GIT_CONFIG_SYSTEM": systemConfig, "GIT_CONFIG_NOSYSTEM": "0x0"}}, home: home},
+			want:   []string{systemConfig},
+		},
+		{
+			name:   "GIT_CONFIG_NOSYSTEM=0x1 disables the override",
+			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"GIT_CONFIG_SYSTEM": systemConfig, "GIT_CONFIG_NOSYSTEM": "0x1"}}, home: home},
+			want:   nil,
+		},
+		{
+			name:   "GIT_CONFIG_NOSYSTEM=010 disables the override",
+			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"GIT_CONFIG_SYSTEM": systemConfig, "GIT_CONFIG_NOSYSTEM": "010"}}, home: home},
+			want:   nil,
+		},
+		{
+			name:   "GIT_CONFIG_NOSYSTEM with a leading space and 0 leaves the override",
+			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"GIT_CONFIG_SYSTEM": systemConfig, "GIT_CONFIG_NOSYSTEM": " 0"}}, home: home},
+			want:   []string{systemConfig},
+		},
+		{
+			name:   "a value git rejects as a boolean grants nothing because git will not run",
+			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"GIT_CONFIG_SYSTEM": systemConfig, "GIT_CONFIG_NOSYSTEM": "maybe"}}, home: home},
+			want:   nil,
+		},
+		{
+			name:   "a relative override contributes nothing",
+			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"GIT_CONFIG_SYSTEM": "gitconfig-system"}}, home: home},
+			want:   nil,
+		},
+		{
+			name:   "a missing override contributes nothing",
+			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"GIT_CONFIG_SYSTEM": filepath.Join(home, "absent")}}, home: home},
+			want:   nil,
+		},
+		{
+			name:   "an empty override contributes nothing",
+			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"GIT_CONFIG_SYSTEM": ""}}, home: home},
+			want:   nil,
+		},
+		{
+			name:   "an override on the null device contributes nothing",
+			system: gitConfigProbeSystem{stubProbeSystem: stubProbeSystem{env: map[string]string{"GIT_CONFIG_SYSTEM": os.DevNull}}, home: home},
+			want:   nil,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := probeGitSystemConfigPaths(tc.system); !slices.Equal(got, tc.want) {
+				t.Errorf("probeGitSystemConfigPaths = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestGitConfigFileOverrideRejectsAParentAfterASymlink pins that the file an
+// override admits is the file it grants: a ".." after a symlink resolves to a
+// different object than filepath.Clean reports, so the spelling is refused
+// rather than granting a directory the admission check never saw. A plain
+// symlink, which names the file that was checked, is still admitted.
+func TestGitConfigFileOverrideRejectsAParentAfterASymlink(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	if err := os.MkdirAll(filepath.Join(repo, "a", "b"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(repo, "a", "b"), filepath.Join(repo, "link")); err != nil {
+		t.Skipf("cannot create a symlink on this volume: %v", err)
+	}
+	config := filepath.Join(repo, ".config")
+	if err := os.WriteFile(config, []byte("[user]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The cleaned spelling is a directory; the kernel resolves the symlink first
+	// and reaches the regular file above.
+	if err := os.MkdirAll(filepath.Join(base, ".config"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	system := gitConfigProbeSystem{home: base}
+	attack := filepath.Join(repo, "link") + "/../.." + "/.config"
+	if !system.nonDirectoryFile(attack) {
+		t.Fatalf("fixture: %s must stat as a file", attack)
+	}
+	if got := gitConfigFileOverride(attack, system); len(got) != 0 {
+		t.Errorf("a parent component after a symlink must not be granted: %v", got)
+	}
+
+	linkFile := filepath.Join(repo, "config-link")
+	if err := os.Symlink(config, linkFile); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitConfigFileOverride(linkFile, system); !slices.Equal(got, []string{linkFile}) {
+		t.Errorf("a plain symlink to the checked file must be granted as %q, got %v", linkFile, got)
+	}
+}
+
+// TestNullDeviceGitConfigAddsNoRestrictedReadRoot pins the portable boundary of
+// the Linux admission failure: Git config overrides naming /dev/null contribute
+// no restricted read root and no bwrap bind. Every sandbox already provides
+// /dev/null; binding it earlier is shadowed by --dev, which admission then
+// reports as a mount mismatch. The probe uses hostProbeSystem's real filesystem
+// check so restoring its /dev/null admission fails this test.
+func TestNullDeviceGitConfigAddsNoRestrictedReadRoot(t *testing.T) {
+	assertNoNullDeviceReadRoot := func(t *testing.T, host HostFacts) {
+		t.Helper()
+		cwd := canonicalTempDir(t)
+		rp := mustResolve(t, SandboxPolicy{Mode: ModeRestricted, Network: new(true)}, host, cwd)
+		if slices.Contains(rp.Spawned.ReadRoots, os.DevNull) {
+			t.Errorf("/dev/null must not be a restricted read root: %v", rp.Spawned.ReadRoots)
+		}
+		if args := buildBwrapArgv(rp, SessionDirs{}, cwd); hasSeq(args, "--ro-bind", os.DevNull, os.DevNull) {
+			t.Errorf("/dev/null must not be bound before --dev: %v", args)
+		}
+	}
+	t.Run("GIT_CONFIG_GLOBAL", func(t *testing.T) {
+		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+		host := bwrapHost()
+		host.Home = t.TempDir()
+		host.GitGlobalConfigPaths = probeGitGlobalConfigPaths(hostProbeSystem{})
+		assertNoNullDeviceReadRoot(t, host)
+	})
+	t.Run("GIT_CONFIG_SYSTEM", func(t *testing.T) {
+		t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+		t.Setenv("GIT_CONFIG_NOSYSTEM", "0")
+		host := bwrapHost()
+		host.Home = t.TempDir()
+		host.GitSystemConfigPaths = probeGitSystemConfigPaths(hostProbeSystem{})
+		assertNoNullDeviceReadRoot(t, host)
+	})
+}
+
+// These tests drive the BWRAP argv builder and its git-surface preparation from
+// any build host: bwrapFacts reports OS "linux" (Resolve keys on HostFacts.OS,
+// not runtime.GOOS), and every asserted path comes from a canonicalized fixture,
+// so darwin's /var → /private/var firmlink cannot make them spurious. Nothing
+// here starts bubblewrap; they pin policy assembly and argv structure.
+
+func gitSurfaceFixture(t *testing.T, kind WorkspaceKind, mode Mode) (ResolvedPolicy, string) {
+	t.Helper()
+	home := identifier.ResolveClean(t.TempDir())
+	cwd := materializeWorkspace(t, kind)
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: mode, Network: &net}, bwrapFacts(home), cwd)
+	if err != nil {
+		t.Fatalf("Resolve(%v, %v): %v", kind, mode, err)
+	}
+	return rp, cwd
+}
+
+func mustWrapper(t *testing.T, rp ResolvedPolicy) *Wrapper {
+	t.Helper()
+	w, err := NewWrapper(rp, "/usr/bin/bwrap", SessionDirs{Scratch: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewWrapper: %v", err)
+	}
+	return w
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return string(b)
+}
+
+// A main checkout has no commondir, and it sits under the worktree write root —
+// so bubblewrap used to pin it with /dev/null and leave an EMPTY commondir behind,
+// which git treats as fatal for that repo forever. Wrapper construction must
+// instead create it holding ".", the self-referential common dir a git dir
+// without the file already means.
+func TestPrepareGitSurfacesCreatesCommondirForMainCheckout(t *testing.T) {
+	requireGit(t)
+	rp, cwd := gitSurfaceFixture(t, MainCheckout, ModeWorkspaceWrite)
+	commondir := filepath.Join(cwd, ".git", "commondir")
+	if pathExists(commondir) {
+		t.Fatalf("fixture precondition: a main checkout must start without %s", commondir)
+	}
+
+	mustWrapper(t, rp)
+
+	if got := readFile(t, commondir); got != ".\n" {
+		t.Errorf("pre-created commondir = %q, want %q", got, ".\n")
+	}
+	// The prepared surface must be pinned over ITSELF, never over /dev/null —
+	// a /dev/null pin is what materialized the empty file in the first place.
+	args := buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, cwd)
+	if !hasSeq(args, "--ro-bind", commondir, commondir) {
+		t.Errorf("commondir must be re-bound read-only over itself: %v", args)
+	}
+	if hasSeq(args, "--ro-bind", "/dev/null", commondir) {
+		t.Errorf("commondir must never be pinned with a /dev/null bind: %v", args)
+	}
+}
+
+// Every missing protected surface under a write root is created before it is
+// pinned, with content git reads as carrying no directive, and no staging file
+// is left in the user's .git.
+func TestPrepareGitSurfacesCreatesEveryMissingSurfaceInert(t *testing.T) {
+	requireGit(t)
+	rp, cwd := gitSurfaceFixture(t, MainCheckout, ModeWorkspaceWrite)
+	gitDir := filepath.Join(cwd, ".git")
+
+	mustWrapper(t, rp)
+
+	if fi, err := os.Lstat(filepath.Join(gitDir, "config.worktree")); err != nil || !fi.Mode().IsRegular() || fi.Size() != 0 {
+		t.Errorf("config.worktree = %v, %v; want an empty regular file", fi, err)
+	}
+	if fi, err := os.Lstat(filepath.Join(gitDir, "hooks")); err != nil || !fi.IsDir() {
+		t.Errorf("hooks = %v, %v; want a directory", fi, err)
+	}
+	entries, err := os.ReadDir(gitDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".evener-sandbox-") {
+			t.Errorf("preparation left a staging file behind: %s", e.Name())
+		}
+	}
+}
+
+// A bare repository is its own common dir wherever it is kept, so a session in a
+// worktree linked to it leaves it usable.
+func TestPrepareGitSurfacesKeepsABareRepositoryUsable(t *testing.T) {
+	requireGit(t)
+	base := canonicalTempDir(t)
+	src, bare, lane := filepath.Join(base, "src"), filepath.Join(base, "worktrees", "repo.git"), filepath.Join(base, "lane")
+	if err := os.Mkdir(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, src, "init", "-q")
+	gittest.Run(t, src, "commit", "-q", "--allow-empty", "-m", "start")
+	gittest.Run(t, src, "clone", "-q", "--bare", src, bare)
+	gittest.Run(t, bare, "worktree", "add", "-q", lane, "-b", "lane")
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite}, bwrapFacts(t.TempDir()), lane)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mustWrapper(t, rp)
+
+	if got := readFile(t, filepath.Join(bare, "commondir")); got != ".\n" {
+		t.Errorf("commondir = %q, want %q", got, ".\n")
+	}
+	gittest.Run(t, bare, "log", "-1")
+	gittest.Run(t, lane, "log", "-1")
+}
+
+// A worktree's own entry leads to the common dir two directories up.
+func TestPrepareGitSurfacesRestoresAnEntrysCommondir(t *testing.T) {
+	requireGit(t)
+	rp, cwd := gitSurfaceFixture(t, LinkedWorktree, ModeWorkspaceWrite)
+	if err := os.Remove(filepath.Join(rp.Git.GitDir, "commondir")); err != nil {
+		t.Fatal(err)
+	}
+
+	mustWrapper(t, rp)
+
+	gittest.Run(t, cwd, "log", "-1")
+}
+
+// Preparation must never modify a surface that already exists — truncating a real
+// commondir (or any protected file) would be its own corruption bug.
+func TestPrepareGitSurfacesNeverModifiesExistingFile(t *testing.T) {
+	requireGit(t)
+	rp, cwd := gitSurfaceFixture(t, MainCheckout, ModeWorkspaceWrite)
+	commondir := filepath.Join(cwd, ".git", "commondir")
+	const sentinel = "../weird-but-not-ours\n"
+	if err := os.WriteFile(commondir, []byte(sentinel), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(cwd, ".git", "config")
+	before := readFile(t, config)
+
+	mustWrapper(t, rp)
+
+	if got := readFile(t, commondir); got != sentinel {
+		t.Errorf("existing commondir was rewritten: got %q, want %q", got, sentinel)
+	}
+	if got := readFile(t, config); got != before {
+		t.Errorf("existing config was rewritten: got %q, want %q", got, before)
+	}
+}
+
+// Concurrent sessions starting on the same repo race to claim the same surface.
+// The claim is a hardlink, so exactly one wins and the losers succeed on EEXIST —
+// and the name never appears with partial content.
+func TestPrepareGitSurfacesIsConcurrencySafe(t *testing.T) {
+	requireGit(t)
+	rp, cwd := gitSurfaceFixture(t, MainCheckout, ModeWorkspaceWrite)
+	commondir := filepath.Join(cwd, ".git", "commondir")
+
+	var wg sync.WaitGroup
+	errs := make([]error, 8)
+	for i := range errs {
+		wg.Go(func() {
+			_, errs[i] = NewWrapper(rp, "/usr/bin/bwrap", SessionDirs{Scratch: t.TempDir()})
+		})
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("concurrent prepare %d: %v", i, err)
+		}
+	}
+	if got := readFile(t, commondir); got != ".\n" {
+		t.Errorf("after concurrent preparation commondir = %q, want %q", got, ".\n")
+	}
+}
+
+// A read-only session pins nothing (no write root can reach a protected surface),
+// so it must write nothing into the user's .git either.
+func TestPrepareGitSurfacesSkipsReadOnlyMode(t *testing.T) {
+	requireGit(t)
+	rp, cwd := gitSurfaceFixture(t, MainCheckout, ModeReadOnly)
+	mustWrapper(t, rp)
+	if pathExists(filepath.Join(cwd, ".git", "commondir")) {
+		t.Error("a read-only session must not create anything in the user's .git")
+	}
+}
+
+// The Seatbelt backend matches path strings and creates nothing, so it needs no
+// preparation and must not write into the user's repo.
+func TestPrepareGitSurfacesNotRunForSeatbelt(t *testing.T) {
+	requireGit(t)
+	home := identifier.ResolveClean(t.TempDir())
+	cwd := materializeWorkspace(t, MainCheckout)
+	net := true
+	facts := HostFacts{OS: "darwin", Home: home, SandboxExecPath: "/usr/bin/sandbox-exec"}
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, facts, cwd)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if rp.Backend != BackendSeatbelt {
+		t.Fatalf("expected the seatbelt backend, got %v", rp.Backend)
+	}
+	mustWrapper(t, rp)
+	if pathExists(filepath.Join(cwd, ".git", "commondir")) {
+		t.Error("the seatbelt backend must not prepare (or create) git surfaces")
+	}
+}
+
+// The packed-refs parity grant: a linked worktree's common dir has no writable
+// parent, so it is bound writable as a whole DIRECTORY. That is what lets git
+// create packed-refs.lock / packed-refs.new / logs / rr-cache there, which a
+// leaf-by-leaf bind cannot express.
+func TestBwrapCommonDirGrantedWritableForLinkedWorktree(t *testing.T) {
+	requireGit(t)
+	rp, cwd := gitSurfaceFixture(t, LinkedWorktree, ModeWorkspaceWrite)
+	cd := rp.Git.CommonDir
+	if cd == "" || isUnderAnyRoot(cd, rp.Spawned.WriteRoots) {
+		t.Fatalf("fixture precondition: a linked worktree's common dir %q must sit outside every write root", cd)
+	}
+	args := buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, cwd)
+	if !hasSeq(args, "--bind", cd, cd) {
+		t.Fatalf("common dir %q must be bound writable at directory level: %v", cd, args)
+	}
+	// The gap this closes: names git creates lazily are now reachable because
+	// their PARENT is writable, not because each name was bound.
+	for _, leaf := range []string{"packed-refs.lock", "packed-refs.new", "rr-cache"} {
+		if pathExists(filepath.Join(cd, leaf)) {
+			t.Fatalf("fixture precondition: %s must not exist yet", leaf)
+		}
+	}
+}
+
+func TestBwrapCommonDirNotGrantedForMainCheckout(t *testing.T) {
+	requireGit(t)
+	rp, cwd := gitSurfaceFixture(t, MainCheckout, ModeWorkspaceWrite)
+	if got := commonDirWriteGrant(rp); got != "" {
+		t.Errorf("a main checkout's .git is already under the worktree write root; extra grant %q is a widening", got)
+	}
+	_ = cwd
+	if slices.Contains(bwrapWriteRoots(rp), rp.Git.CommonDir) {
+		t.Errorf("main checkout must not get a separate common-dir write root: %v", bwrapWriteRoots(rp))
+	}
+}
+
+func TestBwrapCommonDirNotGrantedInReadOnlyMode(t *testing.T) {
+	requireGit(t)
+	rp, cwd := gitSurfaceFixture(t, LinkedWorktree, ModeReadOnly)
+	if got := commonDirWriteGrant(rp); got != "" {
+		t.Errorf("a read-only session must never bind the common dir writable, got %q", got)
+	}
+	args := buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, cwd)
+	if hasSeq(args, "--bind", rp.Git.CommonDir, rp.Git.CommonDir) {
+		t.Errorf("read-only session must not bind the common dir writable: %v", args)
+	}
+}
+
+// bwrapMount is one mount operation from a bwrap flag vector, with its argv index.
+type bwrapMount struct {
+	op     string
+	target string
+	at     int
+}
+
+// parseBwrapMounts extracts the mount operations from a bwrap flag vector in
+// order, skipping flags that mount nothing. bwrap applies operations in argv
+// order and a later mount shadows an earlier one, so the LAST operation covering
+// a path decides what that path is.
+func parseBwrapMounts(args []string) []bwrapMount {
+	var out []bwrapMount
+	for i := 0; i < len(args); {
+		switch args[i] {
+		case "--ro-bind", "--bind", "--dev-bind":
+			if i+2 < len(args) {
+				out = append(out, bwrapMount{args[i], args[i+2], i})
+			}
+			i += 3
+		case "--tmpfs", "--remount-ro", "--dev", "--proc", "--tmp-overlay":
+			if i+1 < len(args) {
+				out = append(out, bwrapMount{args[i], args[i+1], i})
+			}
+			i += 2
+		case "--overlay-src", "--chdir", "--argv0":
+			i += 2
+		default:
+			i++
+		}
+	}
+	return out
+}
+
+// governingMount returns the last mount operation covering path (the path itself
+// or an ancestor), and false when nothing covers it.
+func governingMount(mounts []bwrapMount, path string) (bwrapMount, bool) {
+	var found bwrapMount
+	ok := false
+	for _, m := range mounts {
+		if m.target == path || identifier.PathUnder(path, m.target) {
+			found, ok = m, true
+		}
+	}
+	return found, ok
+}
+
+// hostWritableMount reports whether a mount makes what it covers writable through
+// to the host filesystem. A bind is writable; a tmpfs or tmp-overlay is writable
+// but private (host untouched); a ro-bind, a remount-ro, and the fresh /dev and
+// /proc are not host-writable.
+func hostWritableMount(op string) bool { return op == "--bind" || op == "--dev-bind" }
+
+// Every protected git surface must be write-denied in every mode and layout, and
+// the proof must not rest on reading two argv entries in the right order: it
+// resolves, for each protected path, which mount actually governs it after all
+// binds are applied — including the new writable common-dir bind that now sits
+// UNDER the protection re-binds.
+//
+// This is an argv-structural proof plus bwrap's documented later-mount-wins
+// ordering; it is not an executed bwrap run (this backend runs only on Linux).
+func TestBwrapProtectedGitSurfacesStayWriteDenied(t *testing.T) {
+	requireGit(t)
+	for _, kind := range []WorkspaceKind{MainCheckout, LinkedWorktree} {
+		for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
+			t.Run(kind.String()+"/"+mode.String(), func(t *testing.T) {
+				rp, cwd := gitSurfaceFixture(t, kind, mode)
+				mustWrapper(t, rp) // preparation runs exactly as it does in production
+				args := buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, cwd)
+				mounts := parseBwrapMounts(args)
+				if len(rp.Git.ProtectedPaths) == 0 {
+					t.Fatalf("fixture precondition: %v/%v resolved no protected paths", kind, mode)
+				}
+				for _, p := range rp.Git.ProtectedPaths {
+					m, ok := governingMount(mounts, p)
+					if !ok {
+						continue // nothing mounts it: unreachable, so unwritable
+					}
+					if hostWritableMount(m.op) {
+						t.Errorf("protected surface %q is governed by a writable %s of %q: %v", p, m.op, m.target, args)
+					}
+				}
+			})
+		}
+	}
+}
+
+// The protection re-binds must be emitted AFTER the writable common-dir bind, or
+// the bind would land on top and silently invert the denial.
+func TestBwrapProtectedRebindsFollowCommonDirGrant(t *testing.T) {
+	requireGit(t)
+	rp, cwd := gitSurfaceFixture(t, LinkedWorktree, ModeWorkspaceWrite)
+	mustWrapper(t, rp)
+	args := buildBwrapArgv(rp, SessionDirs{Scratch: t.TempDir()}, cwd)
+	mounts := parseBwrapMounts(args)
+	cd := rp.Git.CommonDir
+	grant := seqIndex(args, "--bind", cd, cd)
+	if grant < 0 {
+		t.Fatalf("expected a writable common-dir bind for %q: %v", cd, args)
+	}
+	protectedInCommon := 0
+	for _, p := range rp.Git.ProtectedPaths {
+		if !identifier.PathUnder(p, cd) || p == cd {
+			continue
+		}
+		protectedInCommon++
+		m, ok := governingMount(mounts, p)
+		if !ok || m.target != p {
+			t.Errorf("protected surface %q under the granted common dir must be re-bound in its own right: %v", p, args)
+			continue
+		}
+		if m.at < grant {
+			t.Errorf("protection for %q (idx %d) must come after the common-dir bind (idx %d): %v", p, m.at, grant, args)
+		}
+	}
+	if protectedInCommon == 0 {
+		t.Fatal("fixture precondition: the common dir must carry protected surfaces")
+	}
+}
+
+// A submodule costs a command five mounts on Linux (its git dir's place, its
+// config, config.worktree, hooks and commondir) and ten parameters on macOS, two
+// spellings of each. git reads a gitdir file only in a linked worktree's entry.
+func TestSubmoduleCostsAFixedNumberOfMounts(t *testing.T) {
+	requireGit(t)
+	measure := func(facts HostFacts, submodules int) int {
+		cwd := materializeWorkspace(t, MainCheckout)
+		for i := range submodules {
+			newGitDir(t, filepath.Join(cwd, ".git", "modules", "sub"+strconv.Itoa(i)))
+		}
+		net := true
+		rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, facts, cwd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rp.Backend == BackendSeatbelt {
+			_, params := SeatbeltPolicy(rp, SessionDirs{}, identityCanon)
+			return len(params)
+		}
+		mounts := 0
+		for _, arg := range buildBwrapArgv(rp, SessionDirs{}, cwd) {
+			if slices.Contains([]string{"--bind", "--ro-bind", "--tmpfs"}, arg) {
+				mounts++
+			}
+		}
+		return mounts
+	}
+	for name, tc := range map[string]struct {
+		facts HostFacts
+		want  int
+	}{
+		"bubblewrap": {bwrapFacts(t.TempDir()), 5},
+		"Seatbelt":   {seatbeltHost(), 10},
+	} {
+		if got := measure(tc.facts, 4) - measure(tc.facts, 1); got != 3*tc.want {
+			t.Errorf("%s: three more submodules cost %d, want %d", name, got, 3*tc.want)
+		}
 	}
 }
