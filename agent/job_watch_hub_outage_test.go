@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,34 +18,57 @@ import (
 // suite, never to pace the test.
 const hubWatchTestHangGuard = 5 * time.Second
 
-// A binding outage must not end a watch whose connection comes back
-// (job-control.md: a restored connection retains the watch). The watch stays
-// armed through the outage here, and the completion observed on the restored
-// connection still delivers.
-func TestManagerWatchSurvivesBindingOutageUntilConnectionRestores(t *testing.T) {
-	const ref, instance, generation = "local:worker", "worker-instance", "7@worker"
-	ctx := t.Context()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) {
-		cfg.Manager = true
-		cfg.testOnly.hubWatchRetryDelay = time.Millisecond
-		cfg.testOnly.hubWatchStateOutageBudget = 5 * time.Second
-	})
-	snapshot := appwire.SessionWatchUpdate{
+// managerWatchSnapshot is the initial worker observation the Manager hub-watch
+// fixtures serve on a fresh subscription.
+func managerWatchSnapshot(ref, instance, generation string) appwire.SessionWatchUpdate {
+	return appwire.SessionWatchUpdate{
 		Snapshot: &appwire.ThreadReadResponse{BootGeneration: generation, Thread: appwire.Thread{Evener: appwire.EvenerThread{Ref: ref, InstanceID: instance}}},
 		Metadata: appwire.SessionObservationMetadata{Ref: ref, InstanceID: instance, GenerationID: generation},
 	}
+}
+
+type outageWatchOptions struct {
+	retryDelay   time.Duration
+	outageBudget time.Duration
+	capacity     int
+	client       func(*managerRecoverClient) SessionHubClient
+}
+
+type outageWatchFixture struct {
+	root     *Session
+	jm       *jobManager
+	base     *managerRecoverClient
+	first    chan appwire.SessionWatchUpdate
+	snapshot appwire.SessionWatchUpdate
+	watchID  string
+}
+
+// newOutageWatchFixture starts a Manager watch over a managerRecoverClient
+// whose first stream carries the worker snapshot.
+func newOutageWatchFixture(t *testing.T, ref, instance, generation string, opts outageWatchOptions) outageWatchFixture {
+	t.Helper()
+	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) {
+		cfg.Manager = true
+		cfg.testOnly.hubWatchRetryDelay = opts.retryDelay
+		cfg.testOnly.hubWatchStateOutageBudget = opts.outageBudget
+	})
+	snapshot := managerWatchSnapshot(ref, instance, generation)
 	first := make(chan appwire.SessionWatchUpdate, 1)
 	first <- snapshot
 	base := &managerRecoverClient{
 		view:         appwire.ManagerView{Ref: "local:manager", InstanceID: "manager-instance", Manager: true},
-		streams:      make(chan chan appwire.SessionWatchUpdate, 2),
-		watches:      make(chan struct{}, 2),
+		streams:      make(chan chan appwire.SessionWatchUpdate, opts.capacity),
+		watches:      make(chan struct{}, opts.capacity),
 		offlineReads: make(chan struct{}, 16),
 		ended:        make(chan struct{}, 2),
 	}
 	base.streams <- first
-	root.SetHubClient(base)
-	res, err := root.configureHubWatchRuntime(ctx, map[string]any{"operation": "create", "hub": map[string]any{"ref": ref, "events": []string{"communicate"}, "completion": true}})
+	if opts.client != nil {
+		root.SetHubClient(opts.client(base))
+	} else {
+		root.SetHubClient(base)
+	}
+	res, err := root.configureHubWatchRuntime(t.Context(), map[string]any{"operation": "create", "hub": map[string]any{"ref": ref, "events": []string{"communicate"}, "completion": true}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,6 +78,21 @@ func TestManagerWatchSurvivesBindingOutageUntilConnectionRestores(t *testing.T) 
 	if jm == nil {
 		t.Fatal("missing journal owner")
 	}
+	return outageWatchFixture{root: root, jm: jm, base: base, first: first, snapshot: snapshot, watchID: watchID}
+}
+
+// A binding outage must not end a watch whose connection comes back
+// (job-control.md: a restored connection retains the watch). The watch stays
+// armed through the outage here, and the completion observed on the restored
+// connection still delivers.
+func TestManagerWatchSurvivesBindingOutageUntilConnectionRestores(t *testing.T) {
+	const ref, instance, generation = "local:worker", "worker-instance", "7@worker"
+	fx := newOutageWatchFixture(t, ref, instance, generation, outageWatchOptions{
+		retryDelay:   time.Millisecond,
+		outageBudget: 5 * time.Second,
+		capacity:     2,
+	})
+	root, base, jm, watchID := fx.root, fx.base, fx.jm, fx.watchID
 
 	// Outage: the stream dies and every state read fails. The watch must keep
 	// retrying through more failures than the old five-read limit, staying
@@ -61,7 +100,7 @@ func TestManagerWatchSurvivesBindingOutageUntilConnectionRestores(t *testing.T) 
 	base.mu.Lock()
 	base.offline = true
 	base.mu.Unlock()
-	close(first)
+	close(fx.first)
 	for range 7 {
 		select {
 		case <-base.offlineReads:
@@ -82,7 +121,7 @@ func TestManagerWatchSurvivesBindingOutageUntilConnectionRestores(t *testing.T) 
 	// an unexpected subscription end; the watch must re-anchor and still
 	// complete on the terminal observation.
 	second := make(chan appwire.SessionWatchUpdate, 4)
-	second <- snapshot
+	second <- fx.snapshot
 	base.streams <- second
 	root.HubBindingChanged()
 	base.mu.Lock()
@@ -109,43 +148,19 @@ func TestManagerWatchSurvivesBindingOutageUntilConnectionRestores(t *testing.T) 
 // never succeeded.
 func TestManagerWatchOutagePastBudgetEndsDurably(t *testing.T) {
 	const ref, instance, generation = "local:worker", "worker-instance", "7@worker"
-	ctx := t.Context()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) {
-		cfg.Manager = true
-		cfg.testOnly.hubWatchRetryDelay = time.Millisecond
-		cfg.testOnly.hubWatchStateOutageBudget = 50 * time.Millisecond
+	fx := newOutageWatchFixture(t, ref, instance, generation, outageWatchOptions{
+		retryDelay:   time.Millisecond,
+		outageBudget: 50 * time.Millisecond,
+		capacity:     1,
 	})
-	first := make(chan appwire.SessionWatchUpdate, 1)
-	first <- appwire.SessionWatchUpdate{
-		Snapshot: &appwire.ThreadReadResponse{BootGeneration: generation, Thread: appwire.Thread{Evener: appwire.EvenerThread{Ref: ref, InstanceID: instance}}},
-		Metadata: appwire.SessionObservationMetadata{Ref: ref, InstanceID: instance, GenerationID: generation},
-	}
-	base := &managerRecoverClient{
-		view:         appwire.ManagerView{Ref: "local:manager", InstanceID: "manager-instance", Manager: true},
-		streams:      make(chan chan appwire.SessionWatchUpdate, 1),
-		watches:      make(chan struct{}, 1),
-		offlineReads: make(chan struct{}, 16),
-		ended:        make(chan struct{}, 2),
-	}
-	base.streams <- first
-	root.SetHubClient(base)
-	res, err := root.configureHubWatchRuntime(ctx, map[string]any{"operation": "create", "hub": map[string]any{"ref": ref, "events": []string{"communicate"}, "completion": true}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	watchID := res.(tool.StateResult).State.(watch.ToolResult).WatchID
-	<-base.watches
-	jm := root.jobManager
-	if jm == nil {
-		t.Fatal("missing journal owner")
-	}
+	base, jm, watchID := fx.base, fx.jm, fx.watchID
 
 	// The binding goes offline for the rest of the test; the outage outlasts
 	// the 50ms budget, so connection recovery is exhausted.
 	base.mu.Lock()
 	base.offline = true
 	base.mu.Unlock()
-	close(first)
+	close(fx.first)
 	awaitWithin(t, hubWatchTestHangGuard, "durable end after the outage outlasted the budget", func() { <-base.ended })
 	if jm.hubWatchPresent(watchID) {
 		t.Fatal("outage past the budget left the watch armed")
@@ -180,37 +195,15 @@ func (c *failingRebindClient) Watch(ctx context.Context, request appwire.Session
 // re-register notice once the failures outlast the budget (job-control.md).
 func TestManagerWatchRetryableRebindFailuresExhaustTheOutageBudget(t *testing.T) {
 	const ref, instance, generation = "local:worker", "worker-instance", "7@worker"
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) {
-		cfg.Manager = true
-		cfg.testOnly.hubWatchRetryDelay = time.Millisecond
-		cfg.testOnly.hubWatchStateOutageBudget = 50 * time.Millisecond
+	fx := newOutageWatchFixture(t, ref, instance, generation, outageWatchOptions{
+		retryDelay:   time.Millisecond,
+		outageBudget: 50 * time.Millisecond,
+		capacity:     1,
+		client: func(base *managerRecoverClient) SessionHubClient {
+			return &failingRebindClient{managerRecoverClient: base}
+		},
 	})
-	snapshot := appwire.SessionWatchUpdate{
-		Snapshot: &appwire.ThreadReadResponse{BootGeneration: generation, Thread: appwire.Thread{Evener: appwire.EvenerThread{Ref: ref, InstanceID: instance}}},
-		Metadata: appwire.SessionObservationMetadata{Ref: ref, InstanceID: instance, GenerationID: generation},
-	}
-	first := make(chan appwire.SessionWatchUpdate, 1)
-	first <- snapshot
-	base := &managerRecoverClient{
-		view:         appwire.ManagerView{Ref: "local:manager", InstanceID: "manager-instance", Manager: true},
-		streams:      make(chan chan appwire.SessionWatchUpdate, 1),
-		watches:      make(chan struct{}, 1),
-		offlineReads: make(chan struct{}, 16),
-		ended:        make(chan struct{}, 2),
-	}
-	base.streams <- first
-	client := &failingRebindClient{managerRecoverClient: base}
-	root.SetHubClient(client)
-	res, err := root.configureHubWatchRuntime(t.Context(), map[string]any{"operation": "create", "hub": map[string]any{"ref": ref, "events": []string{"communicate"}, "completion": true}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	watchID := res.(tool.StateResult).State.(watch.ToolResult).WatchID
-	<-base.watches
-	jm := root.jobManager
-	if jm == nil {
-		t.Fatal("missing journal owner")
-	}
+	root, base, jm, watchID := fx.root, fx.base, fx.jm, fx.watchID
 
 	// The stream dies with the binding briefly offline so the recovery loop is
 	// observably running, then the binding answers State again while every
@@ -218,7 +211,7 @@ func TestManagerWatchRetryableRebindFailuresExhaustTheOutageBudget(t *testing.T)
 	base.mu.Lock()
 	base.offline = true
 	base.mu.Unlock()
-	close(first)
+	close(fx.first)
 	select {
 	case <-base.offlineReads:
 	case <-time.After(hubWatchTestHangGuard):
@@ -250,36 +243,12 @@ func TestManagerWatchRetryableRebindFailuresExhaustTheOutageBudget(t *testing.T)
 // before the deadline.
 func TestManagerWatchBindingAnsweredInsideBudgetRetainsWatch(t *testing.T) {
 	const ref, instance, generation = "local:worker", "worker-instance", "7@worker"
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) {
-		cfg.Manager = true
-		cfg.testOnly.hubWatchRetryDelay = 100 * time.Millisecond
-		cfg.testOnly.hubWatchStateOutageBudget = 2500 * time.Millisecond
+	fx := newOutageWatchFixture(t, ref, instance, generation, outageWatchOptions{
+		retryDelay:   100 * time.Millisecond,
+		outageBudget: 2500 * time.Millisecond,
+		capacity:     2,
 	})
-	snapshot := appwire.SessionWatchUpdate{
-		Snapshot: &appwire.ThreadReadResponse{BootGeneration: generation, Thread: appwire.Thread{Evener: appwire.EvenerThread{Ref: ref, InstanceID: instance}}},
-		Metadata: appwire.SessionObservationMetadata{Ref: ref, InstanceID: instance, GenerationID: generation},
-	}
-	first := make(chan appwire.SessionWatchUpdate, 1)
-	first <- snapshot
-	base := &managerRecoverClient{
-		view:         appwire.ManagerView{Ref: "local:manager", InstanceID: "manager-instance", Manager: true},
-		streams:      make(chan chan appwire.SessionWatchUpdate, 2),
-		watches:      make(chan struct{}, 2),
-		offlineReads: make(chan struct{}, 16),
-		ended:        make(chan struct{}, 2),
-	}
-	base.streams <- first
-	root.SetHubClient(base)
-	res, err := root.configureHubWatchRuntime(t.Context(), map[string]any{"operation": "create", "hub": map[string]any{"ref": ref, "events": []string{"communicate"}, "completion": true}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	watchID := res.(tool.StateResult).State.(watch.ToolResult).WatchID
-	<-base.watches
-	jm := root.jobManager
-	if jm == nil {
-		t.Fatal("missing journal owner")
-	}
+	root, base, jm, watchID := fx.root, fx.base, fx.jm, fx.watchID
 
 	// Outage. With the 100ms base the failed reads land at roughly 0, 100,
 	// 300, 700 and 1500ms, and the next backoff would sleep well past the
@@ -287,7 +256,7 @@ func TestManagerWatchBindingAnsweredInsideBudgetRetainsWatch(t *testing.T) {
 	base.mu.Lock()
 	base.offline = true
 	base.mu.Unlock()
-	close(first)
+	close(fx.first)
 	for range 5 {
 		select {
 		case <-base.offlineReads:
@@ -298,7 +267,7 @@ func TestManagerWatchBindingAnsweredInsideBudgetRetainsWatch(t *testing.T) {
 	// A rebind signal arrives now, while the binding is still down, so the
 	// loop consumes it here and every later wakeup is the backoff timer's.
 	second := make(chan appwire.SessionWatchUpdate, 4)
-	second <- snapshot
+	second <- fx.snapshot
 	base.streams <- second
 	root.HubBindingChanged()
 	// The binding answers again at roughly 1.7s: inside the budget, in the
@@ -315,5 +284,104 @@ func TestManagerWatchBindingAnsweredInsideBudgetRetainsWatch(t *testing.T) {
 	awaitWithin(t, hubWatchTestHangGuard, "watch completion after in-budget recovery", func() { <-base.ended })
 	if got := countWatchSends(t, jm, watchID, instance+"/"+generation+"/terminal:A:communicate:completed"); got != 1 {
 		t.Fatalf("completion deliveries after in-budget recovery=%d, want 1", got)
+	}
+}
+
+// flakyStateClient fails its first state read after the watch suspends, then
+// answers normally. No rebind ever happens: only the watch's own retry moves it.
+type flakyStateClient struct {
+	*managerRecoverClient
+	mu       sync.Mutex
+	failures int
+	failed   chan struct{}
+}
+
+func (c *flakyStateClient) State(ctx context.Context) (appwire.ManagerView, error) {
+	c.mu.Lock()
+	if c.failures > 0 {
+		c.failures--
+		c.mu.Unlock()
+		select {
+		case c.failed <- struct{}{}:
+		default:
+		}
+		return appwire.ManagerView{}, appwire.Unavailable("temporarily overloaded")
+	}
+	c.mu.Unlock()
+	return c.managerRecoverClient.State(ctx)
+}
+
+func (c *flakyStateClient) failNext(n int) {
+	c.mu.Lock()
+	c.failures = n
+	c.mu.Unlock()
+}
+
+// TestManagerWatchResolvesTransientFailureWithoutRebind pins that one failed
+// state read does not park a watch forever.
+//
+// The recovery loop waited only on a binding signal captured before the read.
+// That signal fires on a rebind, not when a transient error clears, so a single
+// two-second state timeout against an otherwise healthy connection left the
+// watch suspended with nobody to notice. The loop's own "ended unexpectedly" arm
+// is the right answer once the connection is proven healthy again; the defect
+// was never resolving the question.
+func TestManagerWatchResolvesTransientFailureWithoutRebind(t *testing.T) {
+	const ref, instance, generation = "local:worker", "worker-instance", "7@worker"
+	ctx := t.Context()
+	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) {
+		cfg.Manager = true
+		cfg.testOnly.hubWatchRetryDelay = time.Millisecond
+	})
+	first := make(chan appwire.SessionWatchUpdate, 1)
+	first <- managerWatchSnapshot(ref, instance, generation)
+	base := &managerRecoverClient{
+		view:         appwire.ManagerView{Ref: "local:manager", InstanceID: "manager-instance", Manager: true},
+		streams:      make(chan chan appwire.SessionWatchUpdate, 2),
+		watches:      make(chan struct{}, 2),
+		offlineReads: make(chan struct{}, 1),
+		ended:        make(chan struct{}, 2),
+	}
+	base.streams <- first
+	client := &flakyStateClient{managerRecoverClient: base, failed: make(chan struct{}, 1)}
+	root.SetHubClient(client)
+	result, err := root.configureHubWatchRuntime(ctx, map[string]any{"operation": "create", "hub": map[string]any{"ref": ref, "events": []string{"status"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-base.watches
+
+	// Drop the stream on a healthy connection, and make the first read of the
+	// recovery loop fail. The connection stays up for everything after it.
+	base.mu.Lock()
+	base.offline = true
+	base.mu.Unlock()
+	close(first)
+	select {
+	case <-base.offlineReads:
+	case <-ctx.Done():
+		t.Fatal("watch did not suspend")
+	}
+	// Queue the injected failure before the connection heals: a retry landing
+	// between the two steps must still observe a failing read, and only the
+	// read after that can prove the connection healthy again.
+	client.failNext(1)
+	base.mu.Lock()
+	base.offline = false
+	base.mu.Unlock()
+
+	awaitWithin(t, hubWatchTestHangGuard, "transient failure observed by the retry", func() { <-client.failed })
+	// The retry proves the connection healthy again, so the watch must resolve
+	// into a durable end notice rather than staying suspended.
+	awaitWithin(t, hubWatchTestHangGuard, "durable end after the transient failure", func() { <-base.ended })
+	jm := root.jobManager
+	noticed := false
+	for _, event := range loadJobStoreEvents(t, jm) {
+		if event.WatchSend != nil && event.WatchSend.TriggerIdentity == ref+"#ended" && event.WatchSend.EndNotice {
+			noticed = true
+		}
+	}
+	if !noticed {
+		t.Fatalf("watch ended without a durable re-register notice: %+v", result)
 	}
 }

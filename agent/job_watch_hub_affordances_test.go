@@ -37,13 +37,7 @@ func hubWatchAffordancesRoot(t *testing.T, first appwire.SessionWatchUpdate) (*S
 }
 
 func hubWorkerSnapshot() appwire.SessionWatchUpdate {
-	return appwire.SessionWatchUpdate{
-		Snapshot: &appwire.ThreadReadResponse{
-			Thread:         appwire.Thread{Evener: appwire.EvenerThread{Ref: "local:worker", InstanceID: "worker-instance"}},
-			BootGeneration: "7@worker",
-		},
-		Metadata: appwire.SessionObservationMetadata{Ref: "local:worker", InstanceID: "worker-instance", GenerationID: "7@worker"},
-	}
+	return managerWatchSnapshot("local:worker", "worker-instance", "7@worker")
 }
 
 // hubWorkerObserve feeds one communicate observation of local:worker to the
