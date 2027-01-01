@@ -244,7 +244,7 @@ delivered verbatim as instruction data.
 invoked by slash or structured selection supplies typed context next
 to the original text and arguments. For ordinary native activations,
 `SKILL_ACTIVATED` follows admission into an outgoing model request.
-[A tools-only session](../../agent/session_skill_activation.go)
+[A tools-only session](../../agent/internal/skillstate/activation.go)
 records activation when returning the tool result over MCP. Seeding
 a role preload updates the inventory without emitting that event.
 
@@ -282,7 +282,7 @@ activation produces, records no successful activation, and leaves the earlier
 body as ordinary history. A failed reinvocation never erases an earlier
 successful record.
 
-[Dispatch preparation](../../agent/session_skill_delivery.go)
+[Dispatch preparation](../../agent/internal/skillstate/delivery.go)
 checks each pending invocation separately, before checking whether
 its instructions remain in the request. A durable denial retires
 that invocation immediately. A later cancellation leaves the other
@@ -338,7 +338,7 @@ in the request alone proves nothing about delivery of a guide.
 
 Full ACP's [tools-only host](../../agent/tools_only.go) returns the
 tool result directly. It skips this disclosure step. Each successful
-[explicit activation](../../agent/session_skill_activation.go) with
+[explicit activation](../../agent/internal/skillstate/activation.go) with
 `use_skill` records the skill and emits an activation event, even
 when the instructions match a previous call.
 
@@ -367,7 +367,7 @@ instructions for a tool it cannot call.
 2. [Session initialization](../../agent/session_init.go) applies child
    tool limits and removes unavailable memory tools. Before building
    the prompt and seeding preload records, it calls
-   [`dropUnavailableSkillPreloads`](../../agent/session_skill_activation.go).
+   [`dropUnavailableSkillPreloads`](../../agent/session_skills.go).
    This covers fresh sessions and restores. A delegate cannot save
    memory, so it drops `gardening-memory`. Even a coordinator with
    dispose-only worktree access lacks the full `manage_worktree`
@@ -387,7 +387,7 @@ instructions for a tool it cannot call.
    revision on change. `seedFrozenSkillPreloads` fills missing records
    without overwriting restored ones.
 
-[Preload tests](../../agent/session_skill_preload_availability_test.go)
+[Preload tests](../../agent/session_skills_test.go)
 check typed request envelopes and inventory records, including a
 restore with no matching body in the spawn configuration. The
 [cold restore fixture](../../agent/delegate_resource_runtime_test.go)
@@ -784,7 +784,7 @@ queued command name alone does not preserve the old template.
 The [input path](../../agent/session_lifecycle.go) checks
 `EntryUserInput`, including a queued user input consumed as a new
 turn. Synthetic notifications and goal continuations skip it.
-[Structured selections](../../agent/session_skill_activation.go)
+[Structured selections](../../agent/internal/skillstate/activation.go)
 own the entire input when present, so a leading slash in accompanying
 prose cannot trigger a second command. A steering message appended
 to a running turn has [its own selection path](../../agent/session_queue.go).

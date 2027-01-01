@@ -991,28 +991,10 @@ type Session struct {
 	// AfterAction clears it so a later failure warns again. Guarded by mu.
 	strategyDegraded bool
 
-	// skills discovered at session startup
-	skills skill.Catalog
-	// skillCollisions holds collision diagnostics by catalog name, built once at
-	// startup and immutable thereafter. A name can displace several sources.
-	skillCollisions map[string][]skill.Diagnostic
-	// skillCollisionWarned records catalog names whose collision warnings have
-	// already been emitted on a genuine activation this session. Guarded by mu.
-	skillCollisionWarned map[string]bool
-
-	// skillLifecycle is activation metadata, separate from the full catalog.
-	// Guarded by mu; ordinary instruction bodies are never stored here.
-	skillLifecycle schema.SkillLifecycleSnapshot
-
-	// pendingSkillAdmissions holds prepared skill selections whose admission
-	// did not reach durable obligations — a metadata save failure while
-	// consuming a skill-bearing steering message, whose prose is already
-	// durable in the transcript. The next model request drains them before
-	// building anything, so the turn either carries the selected instructions
-	// or fails visibly; a restore covers the same window from the durable
-	// input record (reconcilePendingSkillSelections), and this list is the
-	// in-process retry. Guarded by mu.
-	pendingSkillAdmissions []*skillstate.Batch
+	// skills owns the discovered skill catalog, startup collision diagnostics,
+	// durable lifecycle metadata, and in-process pending admission retry queue.
+	// Guarded by mu.
+	skills skillstate.Runtime
 
 	// MCP server connections
 	mcpMgr   *mcp.Manager
@@ -2414,7 +2396,7 @@ func (s *Session) envContextDue() bool {
 // envRuntimeSnapshot fills the runtime facts the launch prompt states once. Callers hold s.mu.
 func (s *Session) envRuntimeSnapshot(snap envctx.Snapshot) envctx.Snapshot {
 	var skills []string
-	for _, d := range s.skills.ModelEntries() {
+	for _, d := range s.skills.Catalog().ModelEntries() {
 		if s.skillAvailableToSession(d.CatalogName) && !skill.IsAutoDisclosedGuideSkill(d) {
 			skills = append(skills, d.CatalogName)
 		}
@@ -2688,8 +2670,8 @@ func (s *Session) saveSessionMetaLocked() error {
 		_, agentNote, urls, _ := s.notesLiveSnapshot()
 		s.mu.Lock()
 		var skills *schema.SkillLifecycleSnapshot
-		if s.skillLifecycle.Revision > 0 || len(s.skillLifecycle.Inventory) > 0 || s.skillLifecycle.NextOperationGen > 0 {
-			cloned := s.skillLifecycle.Clone()
+		if s.skills.HasPersistedState() {
+			cloned := s.skills.Lifecycle().Clone()
 			skills = &cloned
 		}
 		s.mu.Unlock()

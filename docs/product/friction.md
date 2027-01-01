@@ -1443,7 +1443,7 @@ These are useful patterns and preservation checks, rather than new fix requests.
   repeated successful tool calls are never parked. [Plugin loading](../../agent/plugin)
   isolates broken instances; [plugin storage](../../internal/plugins) recovers
   interrupted marketplace rename state and isolates auto-upgrade failures.
-  Fresh skill invocations can [recover collected source revisions](../../agent/session_skill_source.go).
+  Fresh skill invocations can [recover collected source revisions](../../agent/internal/skillstate/source.go).
 - MCP connection recovery carries the structured `mcp_reconnected` code.
   [Shared warning classification](../../appwire-client/typescript/warnings.ts)
   keeps direct warnings and overlay notices quiet at Full and hides them at

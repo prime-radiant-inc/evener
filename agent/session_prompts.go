@@ -282,7 +282,7 @@ func (s *Session) buildPromptData(env execenv.ExecutionEnvironment) (promptData,
 
 	// Skills. A skill this session cannot follow is left out, so the catalog
 	// only offers usable skills.
-	for _, descriptor := range s.skills.ModelEntries() {
+	for _, descriptor := range s.skills.Catalog().ModelEntries() {
 		if !s.skillAvailableToSession(descriptor.CatalogName) || skill.IsAutoDisclosedGuideSkill(descriptor) {
 			continue
 		}

@@ -482,7 +482,7 @@ func (s *Session) metaWithNotes(human, agentNote string, urls []schema.SessionUR
 			scratchTreeRootID = root
 		}
 	}
-	skills := s.skillLifecycle.Clone()
+	skills := s.skills.Lifecycle().Clone()
 	skills.PinnedNoteGen = s.pinnedNoteGen
 	contextWindow, contextWindowSource := budgetingWindow(s.profile)
 	fallbackPrompt := ""

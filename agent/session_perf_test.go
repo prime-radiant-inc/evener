@@ -440,11 +440,11 @@ func TestCachedSystemPromptComponents_SkillList(t *testing.T) {
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{MemoryStateRoot: t.TempDir(), MemoryProjectID: "fixture-project"}))
 
 	data, _ := sess.buildPromptData(sess.currentEnv())
-	if len(sess.skills.Entries) == 0 {
+	if len(sess.skills.Catalog().Entries) == 0 {
 		t.Fatal("no skills discovered; the length comparison below would be vacuous")
 	}
 	want := 0
-	for _, d := range sess.skills.ModelEntries() {
+	for _, d := range sess.skills.Catalog().ModelEntries() {
 		if !skill.IsAutoDisclosedGuideSkill(d) && d.CatalogName != "building-html-apps" {
 			want++
 		}

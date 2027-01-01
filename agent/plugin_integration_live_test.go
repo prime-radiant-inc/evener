@@ -117,10 +117,10 @@ func TestLive_Session_WithPlugin(t *testing.T) {
 	}()
 
 	// Verify plugin loaded: skills should be in session
-	if _, ok := sess.skills.Entries["fixture-plugin:math-helper"]; !ok {
+	if _, ok := sess.skills.Catalog().Entries["fixture-plugin:math-helper"]; !ok {
 		t.Error("skill fixture-plugin:math-helper not in session")
 	}
-	if _, ok := sess.skills.Entries["fixture-plugin:code-review"]; !ok {
+	if _, ok := sess.skills.Catalog().Entries["fixture-plugin:code-review"]; !ok {
 		t.Error("skill fixture-plugin:code-review not in session")
 	}
 

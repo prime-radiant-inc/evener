@@ -287,10 +287,7 @@ func (s *Session) SyncExternalSkills(skills *schema.SkillLifecycleSnapshot) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.skillLifecycle = skills.Clone()
-	if s.skillLifecycle.Inventory == nil {
-		s.skillLifecycle.Inventory = map[string]schema.SkillInventoryEntry{}
-	}
+	s.skills.SetExternalLifecycle(skills)
 }
 
 // SyncExternalHumanNote updates only the committed human whiteboard on a
