@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -189,7 +190,7 @@ func delegateCreateTool(ctx context.Context, s *Session, args map[string]any, ma
 }
 
 func marshalDelegateCreateResult(out delegateCreateResult, maxChars int) (string, error) {
-	if fit, ok, err := marshalBoundedJSONWithFit(out, maxChars); err != nil || ok {
+	if fit, ok, err := toolexec.MarshalBoundedJSONWithFit(out, maxChars); err != nil || ok {
 		return fit, err
 	}
 	// Preserve the durable identity and outcome by dropping optional diagnostics
@@ -201,25 +202,25 @@ func marshalDelegateCreateResult(out delegateCreateResult, maxChars int) (string
 	// (TestDelegateResourceCreate_RegisteredPostCommitFailureRetainsStableIdentityWithinMinimumLimit)
 	// pins the model diagnostic as retained at the floor.
 	out.StartError = ""
-	if fit, ok, err := marshalBoundedJSONWithFit(out, maxChars); err != nil || ok {
+	if fit, ok, err := toolexec.MarshalBoundedJSONWithFit(out, maxChars); err != nil || ok {
 		return fit, err
 	}
 	out.Warnings = nil
-	if fit, ok, err := marshalBoundedJSONWithFit(out, maxChars); err != nil || ok {
+	if fit, ok, err := toolexec.MarshalBoundedJSONWithFit(out, maxChars); err != nil || ok {
 		return fit, err
 	}
 	out.Worktree = nil
-	if fit, ok, err := marshalBoundedJSONWithFit(out, maxChars); err != nil || ok {
+	if fit, ok, err := toolexec.MarshalBoundedJSONWithFit(out, maxChars); err != nil || ok {
 		return fit, err
 	}
 	out.ArtifactsDir = ""
-	if fit, ok, err := marshalBoundedJSONWithFit(out, maxChars); err != nil || ok {
+	if fit, ok, err := toolexec.MarshalBoundedJSONWithFit(out, maxChars); err != nil || ok {
 		return fit, err
 	}
 	out.Model = ""
-	if fit, ok, err := marshalBoundedJSONWithFit(out, maxChars); err != nil || ok {
+	if fit, ok, err := toolexec.MarshalBoundedJSONWithFit(out, maxChars); err != nil || ok {
 		return fit, err
 	}
 	out.Sandbox = nil
-	return marshalBoundedJSON(out, maxChars)
+	return toolexec.MarshalBoundedJSON(out, maxChars)
 }

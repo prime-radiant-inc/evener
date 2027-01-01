@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/agent/internal/tool"
 )
 
 func testStamp(size int64) Stamp {
@@ -292,5 +294,91 @@ func assertTrackedAfterDrop(t *testing.T, h *History, path string) {
 	}
 	if unchanged, _ := h.NoteRead(path, testStamp(10), 9, textRead(1, 5, "subset")); unchanged == nil || *unchanged != 7 {
 		t.Errorf("%s lost its repeat range to a drop outside it: unchanged turn %v, want 7", path, unchanged)
+	}
+}
+
+// A past-EOF notice and an unnumbered tail read report no absolute line range,
+// and a clamped read withheld parts of long lines that a follow-up limit=1 read
+// must be free to fetch without a false repeat hint. Those results cannot be
+// compared against earlier reads; every other successful result can.
+func TestComparableReadResultExcludesUncomparableResults(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		res  tool.ExecResult
+		want bool
+	}{
+		{"past-eof", tool.ExecResult{ReadPastEOF: true}, false},
+		{"unnumbered-tail", tool.ExecResult{ReadUnnumberedTail: true}, false},
+		{"clamped", tool.ExecResult{ReadClamped: true}, false},
+		{"text-read", tool.ExecResult{ReadStartLine: 1, ReadEndLine: 3, RecoverableOutput: "body"}, true},
+		{"image-read", tool.ExecResult{ImageData: []byte("pixel")}, true},
+		{"pdf-pages", tool.ExecResult{ReadPages: "1-2"}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := ComparableReadResult(&tc.res); got != tc.want {
+				t.Fatalf("ComparableReadResult = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+// ReadFromResult builds the Read recorded for a comparable result. Text
+// identity is the recoverable output the model saw, image identity is the
+// image bytes rather than their short header, only a valid nonzero line range
+// is recorded as a range, and a PDF page selector is carried as pages.
+func TestReadFromResultBuildsReadFromToolResult(t *testing.T) {
+	t.Parallel()
+	image := []byte("pixel-bytes")
+	cases := []struct {
+		name string
+		res  tool.ExecResult
+		want Read
+	}{
+		{
+			name: "text-range",
+			res: tool.ExecResult{
+				RecoverableOutput: "alpha",
+				Output:            "alpha with nudge",
+				ReadStartLine:     2,
+				ReadEndLine:       4,
+			},
+			want: Read{StartLine: 2, EndLine: 4, Content: hashOf("alpha")},
+		},
+		{
+			name: "image-bytes",
+			res: tool.ExecResult{
+				RecoverableOutput: "[image: red]",
+				ImageData:         image,
+			},
+			want: Read{Content: sha256.Sum256(image)},
+		},
+		{
+			name: "pdf-pages",
+			res: tool.ExecResult{
+				RecoverableOutput: "page body",
+				ReadPages:         "1-2",
+			},
+			want: Read{Pages: "1-2", Content: hashOf("page body")},
+		},
+		{
+			name: "invalid-range",
+			res: tool.ExecResult{
+				RecoverableOutput: "payload",
+				ReadStartLine:     3,
+				ReadEndLine:       2,
+			},
+			want: Read{Content: hashOf("payload")},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := ReadFromResult(&tc.res); got != tc.want {
+				t.Fatalf("ReadFromResult = %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 }

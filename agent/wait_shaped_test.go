@@ -82,8 +82,8 @@ func TestJobStatusTerminalReadResetsPollState(t *testing.T) {
 		{
 			name:     "delegate",
 			target:   "dlg_terminal",
-			running:  delegateStatusResult{pollState: "running/tool_running/false/1", RunningForMS: &runningMS},
-			terminal: delegateStatusResult{pollState: "idle/idle/false/1"},
+			running:  delegateStatusResult{Status: "running", Phase: "tool_running", activityReports: 1, RunningForMS: &runningMS},
+			terminal: delegateStatusResult{Status: "idle", Phase: "idle", activityReports: 1},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -102,6 +102,34 @@ func TestJobStatusTerminalReadResetsPollState(t *testing.T) {
 			}
 			if _, err := s.refuseRepeatedJobStatus(tc.target, running, nil); err != nil {
 				t.Fatalf("running read after terminal read was refused: %v", err)
+			}
+		})
+	}
+}
+
+func TestJobStatusPollStateRejectsUnknownState(t *testing.T) {
+	t.Parallel()
+	running := int64(1000)
+	zero := int64(0)
+	for _, tc := range []struct {
+		name  string
+		state any
+		want  string
+	}{
+		{name: "nil", state: nil, want: ""},
+		{name: "unknown", state: "running/working", want: ""},
+		{name: "job pointer", state: &jobStatusResult{Status: "running", Phase: "working", RunningForMS: &running}, want: ""},
+		{name: "delegate pointer", state: &delegateStatusResult{Status: "running", Phase: "tool_running", activityReports: 1, RunningForMS: &running}, want: ""},
+		{name: "job running", state: jobStatusResult{Status: "running", Phase: "working", RunningForMS: &running}, want: "running/working"},
+		{name: "job stopped", state: jobStatusResult{Status: "completed", Phase: "working"}, want: ""},
+		{name: "job zero running clock", state: jobStatusResult{Status: "running", Phase: "working", RunningForMS: &zero}, want: "running/working"},
+		{name: "delegate running", state: delegateStatusResult{Status: "running", Phase: "tool_running", activityReports: 1, RunningForMS: &running}, want: "running/tool_running/false/1"},
+		{name: "delegate stopped", state: delegateStatusResult{Status: "idle", Phase: "idle", NeedsAttention: true, activityReports: 1}, want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := jobStatusPollState(tc.state); got != tc.want {
+				t.Fatalf("jobStatusPollState(%#v) = %q, want %q", tc.state, got, tc.want)
 			}
 		})
 	}
