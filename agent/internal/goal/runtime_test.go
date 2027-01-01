@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -47,9 +48,9 @@ type fakeHost struct {
 	notices             []Snapshot
 	steerings           []string
 	holdSyncs           []holdSync
-	autoSaves           int
+	autoSaves           atomic.Int64
 	promptWarnings      []string
-	admissionReleases   int
+	admissionReleases   atomic.Int64
 	evalCalls           int
 	refreshPromptCalls  int
 	clearAwaitingCalls  int
@@ -74,7 +75,7 @@ func (h *fakeHost) BeginRetirementMutation() (func(), error) {
 	if h.admissionErr != nil {
 		return nil, h.admissionErr
 	}
-	return func() { h.admissionReleases++ }, nil
+	return func() { h.admissionReleases.Add(1) }, nil
 }
 func (h *fakeHost) KickFuncLocked() func(string) { return h.kick }
 func (h *fakeHost) WiredLocked() bool            { return h.wired || h.kick != nil }
@@ -112,7 +113,7 @@ func (h *fakeHost) SyncHoldTimer(active bool, epoch uint64) {
 	}
 }
 func (h *fakeHost) AutoSave() {
-	h.autoSaves++
+	h.autoSaves.Add(1)
 	if h.onAutoSave != nil {
 		h.onAutoSave()
 	}
@@ -515,8 +516,8 @@ func TestRuntimeArmContinuationAndHold(t *testing.T) {
 		if _, ok := rt.ArmContinuation(host, true, true); ok {
 			t.Fatal("HoldAfterFold must pause continuation")
 		}
-		if snap, _ := rt.Store().Snapshot(); snap.Iterations != 1 || !rt.DependentsHeldLocked() || host.autoSaves != 1 {
-			t.Fatalf("HoldAfterFold state = %+v held=%v saves=%d", snap, rt.DependentsHeldLocked(), host.autoSaves)
+		if snap, _ := rt.Store().Snapshot(); snap.Iterations != 1 || !rt.DependentsHeldLocked() || host.autoSaves.Load() != 1 {
+			t.Fatalf("HoldAfterFold state = %+v held=%v saves=%d", snap, rt.DependentsHeldLocked(), host.autoSaves.Load())
 		}
 	})
 
@@ -578,8 +579,8 @@ func TestRuntimeTerminateOnError(t *testing.T) {
 				if !ok || snap.Status != StatusBlocked || snap.StopReason != "boom" {
 					t.Fatalf("snapshot = %+v ok=%v, want blocked(boom)", snap, ok)
 				}
-				if len(host.steerings) != 1 || len(host.notices) != 1 || host.autoSaves != 1 {
-					t.Fatalf("steerings=%d notices=%d saves=%d, want 1/1/1", len(host.steerings), len(host.notices), host.autoSaves)
+				if len(host.steerings) != 1 || len(host.notices) != 1 || host.autoSaves.Load() != 1 {
+					t.Fatalf("steerings=%d notices=%d saves=%d, want 1/1/1", len(host.steerings), len(host.notices), host.autoSaves.Load())
 				}
 				return
 			}
