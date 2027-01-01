@@ -30,13 +30,25 @@ func (a *liveModelMetadataAdapter) LiveModels(ctx context.Context) ([]registry.M
 	return append([]registry.Model(nil), a.models...), nil
 }
 
+func newLiveModelMetadataAdapter(name string, models ...registry.Model) *liveModelMetadataAdapter {
+	return &liveModelMetadataAdapter{name: name, models: models}
+}
+
+// liveModelMetadataClient registers one openai-backed metadata adapter with the
+// registry's optional model facts for its instance.
+func liveModelMetadataClient(t *testing.T, adapter *liveModelMetadataAdapter, models map[string]registry.Model) *llm.Client {
+	t.Helper()
+	return registryClient(t, map[string]registry.Provider{
+		adapter.name: {Base: "openai", APIKey: "k", Models: models},
+	}, adapter)
+}
+
 // Every session-owned enumeration must forward the session policy while retaining
 // its independent caller enumeration deadline.
 func TestSessionListingsForwardIdlePolicy(t *testing.T) {
 	t.Parallel()
-	adapter := &liveModelMetadataAdapter{models: []registry.Model{{ID: "gpt-5.4"}, {ID: "gpt-5.5"}}}
-	adapter.name = "openai"
-	client := registryClient(t, map[string]registry.Provider{"openai": {Base: "openai", APIKey: "k"}}, adapter)
+	adapter := newLiveModelMetadataAdapter("openai", registry.Model{ID: "gpt-5.4"}, registry.Model{ID: "gpt-5.5"})
+	client := liveModelMetadataClient(t, adapter, nil)
 	phase := "startup"
 	wantBudget := liveModelMetadataTimeout
 	calls := 0
@@ -84,8 +96,8 @@ func TestSessionListingsForwardIdlePolicy(t *testing.T) {
 	}
 	phase, wantBudget = "availability", liveModelMetadataTimeout
 	sess.delegationAllowance = 1
-	other := &liveModelMetadataAdapter{models: adapter.models, observe: adapter.observe}
-	other.name = "other"
+	other := newLiveModelMetadataAdapter("other", adapter.models...)
+	other.observe = adapter.observe
 	client.Register(other)
 	sess.captureModelAvailability(liveModelEnumeration{listing: llm.ModelListing{Live: true}})
 	if other.listCalls != 1 {
@@ -106,18 +118,16 @@ func TestSessionListingsForwardIdlePolicy(t *testing.T) {
 
 func TestNewSessionAppliesRegistryModelContextWindow(t *testing.T) {
 	t.Parallel()
-	adapter := &liveModelMetadataAdapter{models: []registry.Model{{ID: "gpt-5.5"}}}
-	adapter.name = "openai"
-	client := registryClient(t, map[string]registry.Provider{
-		"openai": {Base: "openai", APIKey: "k", Models: map[string]registry.Model{
-			"gpt-5.5": {Caps: registry.Caps{ContextWindow: new(1_000_000)}},
-		}},
-	}, adapter)
+	adapter := newLiveModelMetadataAdapter("openai", registry.Model{ID: "gpt-5.5"})
+	client := liveModelMetadataClient(t, adapter, map[string]registry.Model{
+		"gpt-5.5": {Caps: registry.Caps{ContextWindow: new(1_000_000)}},
+	})
 
 	sess, err := NewSession(client, NewOpenAIProfile("gpt-5.5"), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
+	defer sess.Close()
 
 	if adapter.listCalls == 0 {
 		t.Fatal("the instance was never listed")
@@ -132,14 +142,11 @@ func TestNewSessionAppliesRegistryModelContextWindow(t *testing.T) {
 
 func TestSessionSetModelAppliesRegistryModelContextWindow(t *testing.T) {
 	t.Parallel()
-	adapter := &liveModelMetadataAdapter{models: []registry.Model{{ID: "gpt-5.4"}, {ID: "gpt-5.5"}}}
-	adapter.name = "openai"
-	client := registryClient(t, map[string]registry.Provider{
-		"openai": {Base: "openai", APIKey: "k", Models: map[string]registry.Model{
-			"gpt-5.4": {Caps: registry.Caps{ContextWindow: new(400_000)}},
-			"gpt-5.5": {Caps: registry.Caps{ContextWindow: new(1_000_000)}},
-		}},
-	}, adapter)
+	adapter := newLiveModelMetadataAdapter("openai", registry.Model{ID: "gpt-5.4"}, registry.Model{ID: "gpt-5.5"})
+	client := liveModelMetadataClient(t, adapter, map[string]registry.Model{
+		"gpt-5.4": {Caps: registry.Caps{ContextWindow: new(400_000)}},
+		"gpt-5.5": {Caps: registry.Caps{ContextWindow: new(1_000_000)}},
+	})
 
 	sess := newSession(t, withClient(client), withProfile(NewOpenAIProfile("gpt-5.4")), withDir(t.TempDir()), withConfig(SessionConfig{}))
 
@@ -155,5 +162,19 @@ func TestSessionSetModelAppliesRegistryModelContextWindow(t *testing.T) {
 	}
 	if got := sess.contextMetrics().Window; got != 1_000_000 {
 		t.Fatalf("context manager window via ContextMetrics = %d, want 1000000", got)
+	}
+}
+
+// Live metadata is an enrichment: a failed listing hands back the caller's
+// profile with the failure recorded, never a nil profile.
+func TestFillLiveModelMetadataKeepsTheProfileWhenItCannotEnumerate(t *testing.T) {
+	t.Parallel()
+	profile := NewOpenAIProfile("gpt-5")
+
+	client := llm.NewClient()
+	client.Register(&fakeAdapter{name: "openai"}) // cannot list
+	got, enumeration := fillLiveModelMetadata(t.Context(), client, profile)
+	if got != profile || enumeration.err == nil {
+		t.Fatalf("listing failure: profile kept = %v, err = %v; want the profile and an error", got == profile, enumeration.err)
 	}
 }

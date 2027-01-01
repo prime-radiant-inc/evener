@@ -7,7 +7,25 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/registry"
 )
+
+// visionScriptedRegistry loads an offline registry holding instances with no
+// user layer, cache, or environment, so scripted-adapter tests resolve only
+// their declared rows.
+func visionScriptedRegistry(t *testing.T, stateDir string, instances map[string]registry.Provider) *registry.Registry {
+	t.Helper()
+	r, err := registry.Load(
+		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
+		registry.WithStateRoot(stateDir),
+		registry.WithEnv(func(string) (string, bool) { return "", false }),
+		registry.WithInstances(instances),
+	)
+	if err != nil {
+		t.Fatalf("registry.Load: %v", err)
+	}
+	return r
+}
 
 func visionImageResult() tool.ExecResult {
 	return tool.ExecResult{ImageData: []byte("fake-png"), ImageMediaType: "image/png", ImagePrompt: "describe it"}
@@ -21,6 +39,21 @@ func visionRouteError(provider string) error {
 // visionRouteRefusal triggers singlecall's session-model fallback.
 func visionRouteRefusal(provider string) error {
 	return llm.ErrorFromHTTPStatus(provider, 400, "The provided model identifier is invalid.", nil, nil)
+}
+
+// visionReplyAdapter answers every request with a fixed assistant reply.
+func visionReplyAdapter(name, reply string) *fakeAdapter {
+	return newFakeAdapter(name, func(llm.Request) llm.Response { return textResponse(reply) })
+}
+
+// visionRouteFailingAdapter fails every request with the route provider's error
+// or refusal constructor.
+func visionRouteFailingAdapter(name string, failure func(string) error) *fakeErrAdapter {
+	return newFakeErrAdapter(name, []func(llm.Request) (llm.Response, error){
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{}, failure(name)
+		},
+	})
 }
 
 // newVisionClientSession builds a vision session over a fresh client with
