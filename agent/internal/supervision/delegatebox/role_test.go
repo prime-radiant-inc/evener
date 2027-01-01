@@ -1,6 +1,7 @@
 package delegatebox
 
 import (
+	"slices"
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -114,5 +115,79 @@ func TestRestoreDelegateSandboxFloorDegradesForReadOnlyCeiling(t *testing.T) {
 	}
 	if descriptor.Sandbox != nil {
 		t.Fatalf("degraded policy persisted as %+v", descriptor.Sandbox)
+	}
+}
+
+func TestRoleCapabilityTags(t *testing.T) {
+	t.Parallel()
+	core := map[string]bool{
+		"read_file":       true,
+		"write_file":      true,
+		"grep":            true,
+		"shell":           true,
+		"delegate":        true,
+		"doctor_evener":   true,
+		"web_fetch":       true,
+		"manage_worktree": true,
+		"notes_agent_set": true,
+		"notes_read":      true,
+	}
+	for _, tc := range []struct {
+		name           string
+		canonical      []string
+		core           map[string]bool
+		parentReadOnly bool
+		wantTags       []string
+		wantCustom     []string
+	}{
+		{
+			name: "nil ceiling has no capabilities",
+		},
+		{
+			name:      "empty ceiling has no capabilities",
+			canonical: []string{},
+		},
+		{
+			name:      "flags keep fixed order and notes collapse",
+			canonical: []string{"notes_read", "web_fetch", "manage_worktree", "delegate", "doctor_evener", "write_file", "notes_agent_set"},
+			core:      core,
+			wantTags:  []string{"read/write", "delegate", "doctor_evener", "web_fetch", "worktrees", "notes"},
+		},
+		{
+			name:      "read-only ceiling from tool scope",
+			canonical: []string{"read_file", "grep"},
+			core:      core,
+			wantTags:  []string{"read-only"},
+		},
+		{
+			name:           "parent read-only overrides write tools",
+			canonical:      []string{"write_file", "shell"},
+			core:           core,
+			parentReadOnly: true,
+			wantTags:       []string{"read-only"},
+		},
+		{
+			name:       "custom names preserve raw spelling order and duplicates",
+			canonical:  []string{"plugin_auditor__scan", "read_file", "plugin_auditor__scan", "z_tool", "a_tool"},
+			core:       core,
+			wantTags:   []string{"read-only"},
+			wantCustom: []string{"plugin_auditor__scan", "plugin_auditor__scan", "z_tool", "a_tool"},
+		},
+		{
+			name:      "nil core map tracks no custom names",
+			canonical: []string{"plugin_auditor__scan"},
+			wantTags:  []string{"read-only"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tags, custom := RoleCapabilityTags(tc.canonical, tc.core, tc.parentReadOnly)
+			if !slices.Equal(tags, tc.wantTags) {
+				t.Fatalf("tags = %v, want %v", tags, tc.wantTags)
+			}
+			if !slices.Equal(custom, tc.wantCustom) {
+				t.Fatalf("custom = %v, want %v", custom, tc.wantCustom)
+			}
+		})
 	}
 }

@@ -104,47 +104,7 @@ func (s *Session) roleCapabilitySummary(canonical []string, parentReadOnly bool)
 	if len(canonical) == 0 {
 		return "none"
 	}
-	var hasDelegate, hasDoctor, hasWebFetch, hasWorktrees, hasNotes bool
-	var custom []string
-	trackCustom := len(s.coreToolNames) > 0
-	for _, tn := range canonical {
-		switch tn {
-		case "delegate":
-			hasDelegate = true
-		case "doctor_evener":
-			hasDoctor = true
-		case "web_fetch":
-			hasWebFetch = true
-		case "manage_worktree":
-			hasWorktrees = true
-		case "notes_agent_set", "notes_read":
-			hasNotes = true
-		}
-		if trackCustom && !s.coreToolNames[tn] {
-			custom = append(custom, tn)
-		}
-	}
-	tags := make([]string, 0, 6+len(custom))
-	if parentReadOnly || delegatebox.ReadOnlyScope(false, canonical) {
-		tags = append(tags, "read-only")
-	} else {
-		tags = append(tags, "read/write")
-	}
-	if hasDelegate {
-		tags = append(tags, "delegate")
-	}
-	if hasDoctor {
-		tags = append(tags, "doctor_evener")
-	}
-	if hasWebFetch {
-		tags = append(tags, "web_fetch")
-	}
-	if hasWorktrees {
-		tags = append(tags, "worktrees")
-	}
-	if hasNotes {
-		tags = append(tags, "notes")
-	}
+	tags, custom := delegatebox.RoleCapabilityTags(canonical, s.coreToolNames, parentReadOnly)
 	if len(custom) > 0 {
 		visible := s.providerVisibleToolNames(custom)
 		slices.Sort(visible)
