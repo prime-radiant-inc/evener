@@ -287,6 +287,26 @@ describe("resource projection semantics", () => {
       "evener (tmp)",
     ]);
   });
+  test("keeps two directories apart when each host holds both", () => {
+    const sources: Source[] = [
+      { id: "local", label: "this host", kind: "local", online: true },
+      { id: "devbox", label: "devbox", kind: "appwire", online: true },
+    ];
+    const at = (key: string, working_dir: string, host: string) =>
+      project({ key, name: "frontend", working_dir, sources: [host] });
+    const rows = [
+      at("a-here", "/work/app-a/frontend", "local"),
+      at("a-there", "/work/app-a/frontend", "devbox"),
+      at("b-here", "/work/app-b/frontend", "local"),
+      at("b-there", "/work/app-b/frontend", "devbox"),
+    ];
+    expect(projectNodes(rows, closed, sources).map((row) => row.displayName)).toEqual([
+      "frontend (app-a on this host)",
+      "frontend (app-a on devbox)",
+      "frontend (app-b on this host)",
+      "frontend (app-b on devbox)",
+    ]);
+  });
   test("counts archived rows plus archived remainder in active and test projects", () => {
     const active = project({ sessions: [session({ tier: "archived" })], more_archived: 4 });
     expect(archivedCount([], [active])).toBe(5);

@@ -591,10 +591,22 @@ export function projectDisplayLabels(
       const segment = distinguishingSegment(p);
       siblingsPerSegment.set(segment, (siblingsPerSegment.get(segment) ?? 0) + 1);
     }
+    const suffixes = new Map<string, { segment: string; host?: string }>();
+    const rowsPerLabel = new Map<string, number>();
     for (const p of group) {
       const segment = distinguishingSegment(p);
-      const apart =
-        siblingsPerSegment.get(segment) === 1 || sources === undefined ? segment : projectHostLabel(p, sources);
+      const host =
+        sources !== undefined && (siblingsPerSegment.get(segment) ?? 0) > 1 ? projectHostLabel(p, sources) : undefined;
+      suffixes.set(p.key, { segment, host });
+      const label = host ?? segment;
+      rowsPerLabel.set(label, (rowsPerLabel.get(label) ?? 0) + 1);
+    }
+    // A host label repeats when one host holds several of the colliding
+    // directories, or when a sibling's directory is named like that host; such
+    // a row keeps its directory beside its host.
+    for (const p of group) {
+      const { segment, host } = suffixes.get(p.key) ?? { segment: p.key };
+      const apart = host === undefined || rowsPerLabel.get(host) === 1 ? (host ?? segment) : `${segment} on ${host}`;
       labels.set(p.key, `${p.name} (${apart})`);
     }
   }
