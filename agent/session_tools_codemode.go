@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -21,7 +20,6 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/artifactstore"
 	"primeradiant.com/evener/agent/internal/codemode"
-	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/retainedoutput"
 	"primeradiant.com/evener/agent/internal/runetrim"
@@ -42,11 +40,9 @@ const (
 	// maxArtifactReadBytes caps one artifacts.read page at 512 KiB so even worst-case
 	// 6x JSON escaping (\u003c on every byte) stays at 3 MiB, safely under the 4 MiB
 	// bridge wire frame cap without a separate JSON page-fitting binary search.
-	maxArtifactReadBytes         = 512 << 10
-	defaultArtifactLineCount     = 500
-	maxArtifactLineCount         = 5000
-	maxArtifactLineBytes         = 512 << 10
-	maxArtifactLinesEncodedBytes = 2 << 20
+	maxArtifactReadBytes     = 512 << 10
+	defaultArtifactLineCount = 500
+	maxArtifactLineCount     = 5000
 )
 
 // codeAgentHost is the optional inline-delegate host seam populated by
@@ -335,9 +331,7 @@ func (s *Session) execRunCode(outerTurnCtx context.Context, args map[string]any)
 		applyForwardedMedia(&outerRes, cellRes.ForwardedMedia)
 	}
 	if cellRes.OK && !cellRes.Truncated && len(cellRes.SettledJobs) > 0 {
-		if matched := matchedStructuredSettledJobs(cellRes.Output, cellRes.WorkspaceManifest, cellRes.SettledJobs); len(matched) > 0 {
-			attachCodeSettledJobs(&outerRes, matched)
-		}
+		codemode.RecordMatchedSettledJobs(&outerRes, cellRes.Output, cellRes.WorkspaceManifest, cellRes.SettledJobs)
 	}
 	return outerRes, nil
 }
@@ -524,20 +518,9 @@ func (h *sessionCodeBridgeHost) ExecTool(ctx context.Context, req codemode.Bridg
 		ExtendTimeout: req.ExtendTimeout,
 		OnHookStop:    req.OnHookStop,
 	})
-	res := codemode.BridgeToolResult{
-		OK:              out.OK,
-		ErrorCode:       out.ErrorCode,
-		ErrorMessage:    out.ErrorMessage,
-		StructuredError: out.Result.StructuredValue,
-		ArtifactRef:     out.ArtifactRef,
-		BreakerHint:     out.Result.BreakerHint,
-		SettledJob:      out.SettledJob,
-		LaunchedHandle:  out.LaunchedHandle,
-		Media:           out.Media,
-		HookStopped:     out.HookStopped,
-		HookStopReason:  out.HookStopReason,
-		Record:          out.Record,
-	}
+	res := out.BridgeToolResult
+	res.StructuredError = out.Result.StructuredValue
+	res.BreakerHint = out.Result.BreakerHint
 	if out.OK {
 		if out.Result.StructuredValue != nil {
 			res.Value = attachArtifactRefToStructuredValue(out.Result.StructuredValue, out.ArtifactRef)
@@ -602,7 +585,7 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 
 	req.Ref = strings.TrimSpace(req.Ref)
 	if req.Op != "list" && req.Op != "last" {
-		req.Ref = normalizeArtifactsRef(req.Ref)
+		req.Ref = codemode.NormalizeArtifactsRef(req.Ref)
 	}
 
 	innerCallID := strings.TrimSpace(req.CallID)
@@ -617,38 +600,11 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 	var preResolved *codemode.ResultEntry
 	var backingRef string
 	var resolveErr error
-	if req.Op == "last" || (req.Op != "list" && isSelectorArtifactsRef(req.Ref)) {
+	if req.Op == "last" || (req.Op != "list" && codemode.IsSelectorArtifactsRef(req.Ref)) {
 		preResolved, backingRef, resolveErr = s.resolveSelectorForArtifactOp(req.Op, req.Ref)
 	}
 
-	hookArgs := map[string]any{}
-	initialHookRef := ""
-	switch {
-	case req.Op == "list":
-	case preResolved != nil:
-		if backingRef != "" {
-			initialHookRef = backingRef
-		} else {
-			initialHookRef = "call:" + preResolved.CallID
-		}
-		hookArgs["transcript_ref"] = initialHookRef
-	case req.Op == "last":
-		if req.Ref != "" {
-			hookArgs["tool"] = req.Ref
-		}
-	default:
-		initialHookRef = req.Ref
-		hookArgs["transcript_ref"] = req.Ref
-	}
-	if (req.Op == "read" || req.Op == "search") && (req.OffsetSet || req.OffsetBytes > 0) {
-		hookArgs["offset_bytes"] = req.OffsetBytes
-	}
-	if req.Op == "search" {
-		hookArgs["output_match"] = req.Pattern
-		if req.ContextLines > 0 {
-			hookArgs["context_lines"] = req.ContextLines
-		}
-	}
+	hookArgs, initialHookRef := req.ReadTranscriptHookInput(preResolved, backingRef)
 	rawArgs, _ := json.Marshal(hookArgs)
 	call := llm.ToolCallData{ID: innerCallID, Name: "read_transcript", Type: "function", Arguments: rawArgs}
 	if early, changed := s.runPreToolHooks(dispatchCtx, &call, toolexec.PrepareResult{Call: call}); early != nil {
@@ -661,7 +617,7 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 		if preResolved != nil {
 			backingPtr = &backingRef
 		}
-		if err := applyArtifactHookUpdatedInput(&req, backingPtr, initialHookRef, call.Arguments); err != nil {
+		if err := req.ApplyHookUpdatedInput(backingPtr, initialHookRef, call.Arguments); err != nil {
 			return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: err.Error()}
 		}
 	}
@@ -671,7 +627,7 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 	if resolveErr != nil {
 		return nil, resolveErr
 	}
-	if req.Op != "list" && preResolved == nil && !isConcreteArtifactsRef(req.Ref) {
+	if req.Op != "list" && preResolved == nil && !codemode.IsConcreteArtifactsRef(req.Ref) {
 		return nil, &codemode.ArtifactHostError{Code: codeErrValidation, Message: `invalid_request: artifact ref must be a valid artifact:<id>, job:<job_id>, call:<tool_call_id>, or "last"/"last:<tool>"`}
 	}
 	ref := req.Ref
@@ -900,7 +856,7 @@ func (s *Session) readResolvedArtifactPage(
 	req codemode.BridgeArtifactRequest,
 	maxBytes int,
 ) (retainedoutput.Page, int64, error) {
-	if isCanonicalJobRef(effectiveRef) {
+	if codemode.IsCanonicalJobRef(effectiveRef) {
 		jobID, target, meta, err := s.openJobRetainedTarget(deps, effectiveRef)
 		if err != nil {
 			return retainedoutput.Page{}, 0, err
@@ -972,7 +928,7 @@ func (s *Session) searchResolvedArtifact(
 		deferEOF    bool
 		baseLine    int
 	)
-	if isCanonicalJobRef(effectiveRef) {
+	if codemode.IsCanonicalJobRef(effectiveRef) {
 		jobID, target, meta, err := s.openJobRetainedTarget(deps, effectiveRef)
 		if err != nil {
 			return nil, err
@@ -983,7 +939,7 @@ func (s *Session) searchResolvedArtifact(
 		}
 		if startOff > meta.RetainedStart {
 			rAt := &jobRetainedReaderAt{source: target, base: meta.RetainedStart, total: meta.TotalBytes}
-			baseLine, err = countNewlinesBefore(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(rAt, 0, startOff-meta.RetainedStart)})
+			baseLine, err = codemode.CountNewlinesBefore(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(rAt, 0, startOff-meta.RetainedStart)})
 			if err != nil {
 				return nil, artifactReadHostError(err)
 			}
@@ -1005,7 +961,7 @@ func (s *Session) searchResolvedArtifact(
 		}
 		startOff = req.OffsetBytes
 		if startOff > 0 {
-			baseLine, err = countNewlinesBefore(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(reader, 0, startOff)})
+			baseLine, err = codemode.CountNewlinesBefore(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(reader, 0, startOff)})
 			if err != nil {
 				return nil, artifactReadHostError(err)
 			}
@@ -1045,9 +1001,9 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 	effectiveRef := ""
 	switch {
 	case preResolved != nil && backingRef != "":
-		effectiveRef = normalizeArtifactsRef(backingRef)
+		effectiveRef = codemode.NormalizeArtifactsRef(backingRef)
 	case preResolved == nil:
-		effectiveRef = normalizeArtifactsRef(ref)
+		effectiveRef = codemode.NormalizeArtifactsRef(ref)
 	}
 
 	switch req.Op {
@@ -1055,14 +1011,14 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 		entries, visible := s.listOuterToolResults(req.Limit)
 		out := make([]map[string]any, 0, len(entries))
 		for _, e := range entries {
-			out = append(out, outerToolResultListValue(e))
+			out = append(out, e.ListValue())
 		}
 		return map[string]any{"entries": out, "truncated": visible > len(out)}, nil
 	case "last":
 		if preResolved == nil {
 			return nil, &codemode.ArtifactHostError{Code: codeErrToolError, Message: fmt.Sprintf("invalid_request: no captured non-error outer tool result matches %q", lastRefLabel(ref))}
 		}
-		out := outerToolResultLastValue(*preResolved)
+		out := preResolved.LastValue()
 		if effectiveRef != "" || req.OffsetSet || req.OffsetBytes > 0 {
 			page, totalBytes, err := s.readResolvedArtifactPage(ctx, deps, preResolved, effectiveRef, req, codemode.ResultEntryInlineCap)
 			if err != nil {
@@ -1102,7 +1058,7 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 
 	switch req.Op {
 	case "stat":
-		linesCount, err := countReaderLines(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(ctxReaderAt{ctx: ctx, r: reader}, 0, total)})
+		linesCount, err := codemode.CountReaderLines(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(ctxReaderAt{ctx: ctx, r: reader}, 0, total)})
 		if err != nil {
 			return nil, artifactReadHostError(err)
 		}
@@ -1124,7 +1080,7 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 		if count > maxArtifactLineCount {
 			count = maxArtifactLineCount
 		}
-		selected, totalLines, clippedLines, eof, err := readArtifactLineWindow(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(ctxReaderAt{ctx: ctx, r: reader}, 0, total)}, startLine, count)
+		selected, totalLines, clippedLines, eof, err := codemode.ReadArtifactLineWindow(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(ctxReaderAt{ctx: ctx, r: reader}, 0, total)}, startLine, count)
 		if err != nil {
 			return nil, artifactReadHostError(err)
 		}
@@ -1146,252 +1102,12 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 	}
 }
 
-func countNewlinesBefore(ctx context.Context, r io.Reader) (int, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	br := bufio.NewReaderSize(r, 32<<10)
-	count := 0
-	for {
-		if err := ctx.Err(); err != nil {
-			return 0, err
-		}
-		chunk, err := br.ReadSlice('\n')
-		if len(chunk) > 0 && chunk[len(chunk)-1] == '\n' {
-			count++
-		}
-		if errors.Is(err, bufio.ErrBufferFull) {
-			continue
-		}
-		if errors.Is(err, io.EOF) {
-			return count, nil
-		}
-		if err != nil {
-			return 0, err
-		}
-	}
-}
-
-func countReaderLines(ctx context.Context, r io.Reader) (int, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	br := bufio.NewReaderSize(r, 32<<10)
-	lines := 0
-	var lastByte byte
-	sawAny := false
-	for {
-		if err := ctx.Err(); err != nil {
-			return 0, err
-		}
-		chunk, err := br.ReadSlice('\n')
-		if len(chunk) > 0 {
-			sawAny = true
-			lastByte = chunk[len(chunk)-1]
-			if lastByte == '\n' {
-				lines++
-			}
-		}
-		if errors.Is(err, bufio.ErrBufferFull) {
-			continue
-		}
-		if errors.Is(err, io.EOF) {
-			if sawAny && lastByte != '\n' {
-				lines++
-			}
-			return lines, nil
-		}
-		if err != nil {
-			return 0, err
-		}
-	}
-}
-
-func readArtifactLineWindow(ctx context.Context, r io.Reader, startLine, count int) (lines []string, totalLines int, clippedLines []int, eof bool, err error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	br := bufio.NewReaderSize(r, 32<<10)
-	lines = make([]string, 0, min(count, 64))
-	endLine := startLine + count - 1
-	usedBytes := len(`{"lines":[],"startLine":0,"totalLines":0,"eof":false,"truncated":true,"clippedLines":[],"hint":""}`) + 256
-	budgetFull := false
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, 0, nil, false, err
-		}
-		// Once past the requested window or out of frame budget, count the
-		// remaining lines with zero per-line string allocations.
-		if totalLines >= endLine || budgetFull {
-			rem, countErr := countReaderLines(ctx, br)
-			if countErr != nil {
-				return nil, 0, nil, false, countErr
-			}
-			totalLines += rem
-			break
-		}
-		// Skip lines before startLine with ReadSlice to avoid allocating strings.
-		if totalLines+1 < startLine {
-			sawAny := false
-			for {
-				if err := ctx.Err(); err != nil {
-					return nil, 0, nil, false, err
-				}
-				chunk, sliceErr := br.ReadSlice('\n')
-				if len(chunk) > 0 {
-					sawAny = true
-				}
-				if errors.Is(sliceErr, bufio.ErrBufferFull) {
-					continue
-				}
-				if errors.Is(sliceErr, io.EOF) {
-					if sawAny {
-						totalLines++
-					}
-					eof = startLine+len(lines)-1 >= totalLines || totalLines == 0
-					return lines, totalLines, clippedLines, eof, nil
-				}
-				if sliceErr != nil {
-					return nil, 0, nil, false, sliceErr
-				}
-				if sawAny {
-					totalLines++
-				}
-				break
-			}
-			continue
-		}
-		line, readErr := br.ReadString('\n')
-		if len(line) > 0 {
-			totalLines++
-			trimmed := strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
-			clipped := false
-			if len(trimmed) > maxArtifactLineBytes {
-				trimmed = runetrim.Cut(trimmed, maxArtifactLineBytes)
-				clipped = true
-			}
-			lineDelta := filetool.JSONEncodedBytes(trimmed) + 1
-			if len(lines) == 0 && usedBytes+lineDelta > maxArtifactLinesEncodedBytes {
-				for len(trimmed) > 0 && usedBytes+lineDelta > maxArtifactLinesEncodedBytes {
-					trimmed = runetrim.Cut(trimmed, len(trimmed)/2)
-					lineDelta = filetool.JSONEncodedBytes(trimmed) + 1
-				}
-				clipped = true
-				budgetFull = true
-			}
-			if usedBytes+lineDelta > maxArtifactLinesEncodedBytes {
-				budgetFull = true
-			} else {
-				lines = append(lines, trimmed)
-				usedBytes += lineDelta
-				if clipped {
-					clippedLines = append(clippedLines, totalLines)
-					usedBytes += 12
-				}
-			}
-		}
-		if errors.Is(readErr, io.EOF) {
-			break
-		}
-		if readErr != nil {
-			return nil, 0, nil, false, readErr
-		}
-	}
-	eof = startLine+len(lines)-1 >= totalLines || totalLines == 0
-	return lines, totalLines, clippedLines, eof, nil
-}
-
 type artifactSearchMatch struct {
 	Line       int      `json:"line"`
 	ByteOffset int64    `json:"byteOffset"` //nolint:tagliatelle // JS artifacts.search() match contract is camelCase
 	Text       string   `json:"text"`
 	Before     []string `json:"before,omitempty"`
 	After      []string `json:"after,omitempty"`
-}
-
-func applyArtifactHookUpdatedInput(req *codemode.BridgeArtifactRequest, backingRef *string, initialHookRef string, rawArgs json.RawMessage) error {
-	var updated map[string]any
-	if err := json.Unmarshal(rawArgs, &updated); err != nil {
-		return fmt.Errorf("invalid_request: invalid hook updatedInput JSON: %w", err)
-	}
-	parseNonNegInt64 := func(key string, v any) (int64, error) {
-		f, ok := v.(float64)
-		if !ok || f < 0 || f != float64(int64(f)) {
-			return 0, fmt.Errorf("invalid_request: %s must be a non-negative integer", key)
-		}
-		return int64(f), nil
-	}
-	for k, v := range updated {
-		if v == nil {
-			continue
-		}
-		switch k {
-		case "intent":
-			if _, ok := v.(string); !ok {
-				return errors.New("invalid_request: intent must be a string")
-			}
-		case "transcript_ref":
-			s, ok := v.(string)
-			if !ok {
-				return errors.New("invalid_request: transcript_ref must be a string")
-			}
-			if req.Op == "list" {
-				return fmt.Errorf("invalid_request: transcript_ref rewrite cannot be honored by artifacts.%s", req.Op)
-			}
-			s = normalizeArtifactsRef(s)
-			if backingRef != nil && *backingRef == "" && isCallResultRef(initialHookRef) && s == initialHookRef {
-				continue
-			}
-			if !isConcreteArtifactsRef(s) {
-				return errors.New("invalid_request: PreToolUse updatedInput.transcript_ref must be a concrete artifact:<id> or job:<job_id>")
-			}
-			if backingRef != nil {
-				*backingRef = s
-			} else {
-				req.Ref = s
-			}
-		case "offset_bytes":
-			off, err := parseNonNegInt64(k, v)
-			if err != nil {
-				return err
-			}
-			if req.Op != "read" && req.Op != "search" && req.Op != "last" {
-				if off != 0 {
-					return fmt.Errorf("invalid_request: offset_bytes rewrite cannot be honored by artifacts.%s", req.Op)
-				}
-				continue
-			}
-			req.OffsetBytes = off
-			req.OffsetSet = true
-		case "output_match":
-			s, ok := v.(string)
-			if !ok {
-				return errors.New("invalid_request: output_match must be a string")
-			}
-			if req.Op != "search" {
-				if s != "" {
-					return fmt.Errorf("invalid_request: output_match rewrite cannot be honored by artifacts.%s", req.Op)
-				}
-				continue
-			}
-			req.Pattern = s
-		case "context_lines":
-			cl, err := parseNonNegInt64(k, v)
-			if err != nil {
-				return err
-			}
-			if req.Op != "search" {
-				if cl != 0 {
-					return fmt.Errorf("invalid_request: context_lines rewrite cannot be honored by artifacts.%s", req.Op)
-				}
-				continue
-			}
-			req.ContextLines = int(cl)
-		default:
-			return fmt.Errorf("invalid_request: hook updatedInput field %q cannot be honored by artifacts.%s", k, req.Op)
-		}
-	}
-	return nil
 }
 
 func (h *sessionCodeBridgeHost) LLMQuery(ctx context.Context, req codemode.BridgeLLMRequest) codemode.BridgeLLMResult {

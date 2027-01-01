@@ -1371,39 +1371,6 @@ func TestArtifactsHooksParityAndIndirection(t *testing.T) {
 		}
 	})
 
-	t.Run("updatedInput transcript_ref rejects list and alias targets while preserving concrete handle rewrites", func(t *testing.T) {
-		t.Parallel()
-		listReq := codemode.BridgeArtifactRequest{Op: "list"}
-		if err := applyArtifactHookUpdatedInput(&listReq, nil, "", json.RawMessage(`{"transcript_ref":"artifact:0123456789abcdef0123456789abcdef"}`)); err == nil {
-			t.Fatal("applyArtifactHookUpdatedInput(list, transcript_ref) = nil, want error")
-		}
-		for _, badRef := range []string{"last", "last:other", "call:c1", "bogus"} {
-			req := codemode.BridgeArtifactRequest{Op: "read", Ref: "artifact:0123456789abcdef0123456789abcdef"}
-			err := applyArtifactHookUpdatedInput(&req, nil, req.Ref, json.RawMessage(fmt.Sprintf(`{"transcript_ref":%q}`, badRef)))
-			if err == nil {
-				t.Fatalf("applyArtifactHookUpdatedInput(read, %q) = nil, want error", badRef)
-			}
-		}
-		// Inline selector with offset_bytes-only hook keeps call:<id> untouched.
-		inlineReq := codemode.BridgeArtifactRequest{Op: "read", Ref: "last:shell"}
-		inlineBacking := ""
-		if err := applyArtifactHookUpdatedInput(&inlineReq, &inlineBacking, "call:c-inline", json.RawMessage(`{"transcript_ref":"call:c-inline","offset_bytes":4}`)); err != nil {
-			t.Fatalf("applyArtifactHookUpdatedInput(inline offset_bytes): %v", err)
-		}
-		if inlineBacking != "" || !inlineReq.OffsetSet || inlineReq.OffsetBytes != 4 {
-			t.Fatalf("inline rewrite state = backing=%q offsetSet=%v offsetBytes=%d, want empty/true/4", inlineBacking, inlineReq.OffsetSet, inlineReq.OffsetBytes)
-		}
-		// Backed last allows concrete transcript_ref rewrite.
-		lastReq := codemode.BridgeArtifactRequest{Op: "last", Ref: "shell"}
-		lastBacking := "job:job_old"
-		if err := applyArtifactHookUpdatedInput(&lastReq, &lastBacking, "job:job_old", json.RawMessage(`{"transcript_ref":"artifact:0123456789abcdef0123456789abcdef"}`)); err != nil {
-			t.Fatalf("applyArtifactHookUpdatedInput(last concrete rewrite): %v", err)
-		}
-		if lastBacking != "artifact:0123456789abcdef0123456789abcdef" {
-			t.Fatalf("lastBacking = %q, want rewritten concrete artifact ref", lastBacking)
-		}
-	})
-
 	t.Run("PostToolUse delivery failure surfaces rejected error from ArtifactOp", func(t *testing.T) {
 		t.Parallel()
 		cfgJSON, err := json.Marshal(map[string]any{

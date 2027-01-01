@@ -93,8 +93,8 @@ Each persisted history has one authoritative file at
 At rest the same path can hold a [seekable archive](../internals/transcript-archive.md)
 of those exact bytes. The installed hub automatically compresses eligible
 histories after at least an hour without writes. It revisits older sessions
-and skips families that may still have a writer. Archiving a session in
-navigation does not convert the file.
+and skips families that may still have a writer. A missing API log does not
+block compression. Archiving a session in navigation does not convert the file.
 
 After a hub restart, an older session server keeps the sessions it names or
 registers and their delegates plain until it exits. Unrelated idle histories

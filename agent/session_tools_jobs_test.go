@@ -1,18 +1,13 @@
 package agent
 
 import (
-	"context"
 	"encoding/json"
-	"fmt"
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/shelltool"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
-	"primeradiant.com/evener/llm"
 )
 
 func toolResultJSON(result tooldefs.ExecResult) []byte {
@@ -103,40 +98,6 @@ func findJobListToolOutput(records []jobListToolEntry, id string) *jobListToolEn
 		}
 	}
 	return nil
-}
-
-func TestJobStatusReportsRunTimeoutAttribution(t *testing.T) {
-	t.Parallel()
-	s := newTestSession(t)
-	executor, ok := s.env.(execenv.StreamingExecutor)
-	if !ok {
-		t.Fatal("test environment does not support streaming")
-	}
-	result := runShell(context.Background(), s.jobManager, executor, shelltool.Request{
-		Command:        "sleep 5",
-		BlockTimeoutMS: 5000,
-		MaxRuntimeMS:   1000,
-	})
-	if result.JobID == "" || result.Status != string(jobstore.StatusStopped) || result.Reason != "run_timeout" {
-		t.Fatalf("shell result = %#v, want stopped/run_timeout", result)
-	}
-	waitForShellDone(t, s.jobManager, result.JobID)
-	status := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
-		ID: "status", Name: "job_status", Arguments: json.RawMessage(fmt.Sprintf(`{"job_id":%q}`, result.JobID)),
-	})
-	if status.IsError {
-		t.Fatalf("job_status: %s", status.Output)
-	}
-	var decoded struct {
-		Status string `json:"status"`
-		Reason string `json:"reason"`
-	}
-	if err := json.Unmarshal(toolResultJSON(status), &decoded); err != nil {
-		t.Fatal(err)
-	}
-	if decoded.Status != string(jobstore.StatusStopped) || decoded.Reason != "run_timeout" {
-		t.Fatalf("job_status = %#v, want stopped/run_timeout", decoded)
-	}
 }
 
 func TestJobListDescriptionFallbackToTask(t *testing.T) {

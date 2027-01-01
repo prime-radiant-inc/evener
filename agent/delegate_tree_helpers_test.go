@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/supervision/children"
+	tool "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -825,4 +827,82 @@ func claimSettledIdleSubtree(t *testing.T, tree *delegateTreeController, delegat
 		return false, "every member settled, so the release claim itself was refused"
 	})
 	return claim
+}
+
+// assertDelegateUnchanged fails unless delegateID is still at before's
+// generation with before's latest outcome.
+func assertDelegateUnchanged(t *testing.T, c *delegateTreeController, delegateID string, before delegatestore.Aggregate, why string) {
+	t.Helper()
+	after := delegateAggregateSnapshot(t, c, delegateID)
+	if after.Generation != before.Generation || !reflect.DeepEqual(after.LatestOutcome, before.LatestOutcome) {
+		t.Fatalf("%s changed the delegate: generation %d → %d, outcome %+v → %+v", why, before.Generation, after.Generation, before.LatestOutcome, after.LatestOutcome)
+	}
+}
+
+// sendTaken reports whether a delegate_send result took the send: it started
+// a generation, or (with a wait) the generation it started completed.
+func sendTaken(res tool.ExecResult) bool {
+	return !res.IsError && (strings.Contains(res.Output, "started") || strings.Contains(res.Output, "completed"))
+}
+
+// finishedDelegateStillFinalizing finishes a delegate's generation the way a
+// run's finalize tail does, up to (not including) its quiescence report.
+func finishedDelegateStillFinalizing(t *testing.T) (*delegateTreeController, delegateLease, *Session) {
+	t.Helper()
+	c, _ := newDelegateControllerTestHarness(t, 2, 2)
+	seedDelegateControllerIdle(t, c, "dlg_target", "")
+	runtime := &Session{}
+	return c, finishGenerationOn(t, c, runtime), runtime
+}
+
+// finishGenerationOn runs one generation of dlg_target on runtime through to
+// FinishGeneration, leaving it finalizing.
+func finishGenerationOn(t *testing.T, c *delegateTreeController, runtime *Session) delegateLease {
+	t.Helper()
+	reservation, err := c.ReserveStart(rootDelegateActor(c.rootSessionID), "dlg_target")
+	if err != nil {
+		t.Fatalf("ReserveStart: %v", err)
+	}
+	started, err := c.CommitStart(reservation)
+	if err != nil {
+		t.Fatalf("CommitStart: %v", err)
+	}
+	if err := c.AttachRuntime(started.lease, runtime); err != nil {
+		t.Fatalf("AttachRuntime: %v", err)
+	}
+	if _, err := c.AdmitStartInput(started.lease, func() error { return nil }); err != nil {
+		t.Fatalf("AdmitStartInput: %v", err)
+	}
+	if _, err := c.FinishGeneration(started.lease, delegateFinish{outcome: delegatestore.OutcomeCompleted, reason: "completed"}); err != nil {
+		t.Fatalf("FinishGeneration: %v", err)
+	}
+	return started.lease
+}
+
+// reportFinalizeTailDone reports lease's finished runtime quiesced, as the
+// child's finalize tail does when it is done, releasing the delegate for its
+// next start.
+func reportFinalizeTailDone(t *testing.T, c *delegateTreeController, lease delegateLease, runtime *Session) {
+	t.Helper()
+	if err := c.ReportFinalizationQuiesced(lease, runtime); err != nil {
+		t.Fatalf("ReportFinalizationQuiesced: %v", err)
+	}
+}
+
+func assertStartRefused(t *testing.T, c *delegateTreeController, delegateID, why string) {
+	t.Helper()
+	if _, err := c.ReserveStart(rootDelegateActor(c.rootSessionID), delegateID); !errors.Is(err, errDelegateTargetBusy) {
+		t.Fatalf("ReserveStart %s = %v, want target busy", why, err)
+	}
+}
+
+func assertStartAdmitted(t *testing.T, c *delegateTreeController, delegateID, why string) {
+	t.Helper()
+	reservation, err := c.ReserveStart(rootDelegateActor(c.rootSessionID), delegateID)
+	if err != nil {
+		t.Fatalf("ReserveStart %s: %v", why, err)
+	}
+	if err := c.AbortStart(reservation); err != nil {
+		t.Fatalf("AbortStart: %v", err)
+	}
 }
