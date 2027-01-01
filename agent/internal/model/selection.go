@@ -7,6 +7,7 @@ import (
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/registry"
 )
 
 // SwitchTarget is a switch's requested model together with the instance
@@ -44,6 +45,31 @@ func (t SwitchTarget) CrossProviderFrom(base *provider.Profile) bool {
 		return !strings.EqualFold(t.Provider, base.ID())
 	}
 	return base.CrossProviderRef(t.Model)
+}
+
+// ResolvePluginAgentRef passes known instance prefixes to the session
+// resolver. For other IDs, prefer the current instance and then the first
+// ranked match. An unknown ID without a match is unavailable.
+func ResolvePluginAgentRef(r *registry.Registry, base *provider.Profile, requested string) (ref, reason string) {
+	requested = strings.TrimSpace(requested)
+	if inst, _, ok := strings.Cut(requested, "/"); ok {
+		if _, known := r.Instance(inst); known {
+			return requested, ""
+		}
+	}
+	if r.ServesModel(base.ID(), requested) {
+		return requested, ""
+	}
+	refs := r.FindModel(requested)
+	for _, candidate := range refs {
+		if candidate.Instance == base.ID() {
+			return requested, ""
+		}
+	}
+	if len(refs) > 0 {
+		return refs[0].String(), ""
+	}
+	return "", "unavailable"
 }
 
 // Selection owns the ordering and acceptance of model picks: the issue
