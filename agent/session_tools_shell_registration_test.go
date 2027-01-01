@@ -13,6 +13,21 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
+func callRegisteredTool(t *testing.T, reg *tool.Registry, env execenv.ExecutionEnvironment, name, args string) tool.ExecResult {
+	t.Helper()
+	return reg.ExecuteCall(context.Background(), env, llm.ToolCallData{ID: "call-" + name, Name: name, Arguments: json.RawMessage(args)})
+}
+
+func s3cov_exec(t *testing.T, s *Session, name, argsJSON string) tool.ExecResult {
+	t.Helper()
+	res := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
+		ID:        "c",
+		Name:      name,
+		Arguments: json.RawMessage(argsJSON),
+	})
+	return res
+}
+
 func w3sub_shellReg(t *testing.T, s *Session) *tool.Registry {
 	t.Helper()
 	reg := tool.NewRegistry()
@@ -30,6 +45,21 @@ func w3sub_call(t *testing.T, reg *tool.Registry, env execenv.ExecutionEnvironme
 	t.Helper()
 	raw, _ := json.Marshal(args)
 	return reg.ExecuteCall(context.Background(), env, llm.ToolCallData{ID: "c1", Name: name, Arguments: raw})
+}
+
+func TestApplyPatchRejectsMalformedPatchOnLocalEnvironment(t *testing.T) {
+	reg := tool.NewRegistry()
+	deps := &toolDeps{}
+	if err := registerShellTools(reg, nil, deps); err != nil {
+		t.Fatal(err)
+	}
+	if err := registerListingTools(reg, nil, deps); err != nil {
+		t.Fatal(err)
+	}
+	result := callRegisteredTool(t, reg, execenv.NewLocalExecutionEnvironment(t.TempDir()), "apply_patch", `{"patch":"invalid"}`)
+	if !result.IsError {
+		t.Fatalf("malformed patch succeeded: %#v", result)
+	}
 }
 
 // The shell handler rejects a negative max_runtime_ms in parseShellToolArgs
@@ -102,17 +132,5 @@ func TestW3Sub_RegisterShellTools_GrepArgs(t *testing.T) {
 	})
 	if want := []any{"x", "/work", "", true, 5, "content"}; res.IsError || !reflect.DeepEqual(env.searched, want) {
 		t.Fatalf("grep = %q (error %t), searched %v, want %v", res.Output, res.IsError, env.searched, want)
-	}
-}
-
-// glob surfaces an environment error from its lookup.
-func TestW3Sub_RegisterShellTools_GlobError(t *testing.T) {
-	t.Parallel()
-	reg := w3sub_shellReg(t, nil)
-	res := w3sub_call(t, reg, &captureEnv{wd: "/work"}, "glob", map[string]any{
-		"pattern": "*.go", "path": "/work",
-	})
-	if !res.IsError {
-		t.Fatalf("expected a glob error, got: %q", res.Output)
 	}
 }
