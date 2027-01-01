@@ -2,12 +2,10 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"strconv"
 	"sync"
 	"time"
 
-	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/appwire"
@@ -122,7 +120,8 @@ func (s *Session) waitOutUsageLimit(ctx context.Context, callErr error, model st
 	// the session waiting sees a wait whose reset will end it.
 	timer := s.sclock().NewTimer(resetAt.Sub(now))
 	defer timer.Stop()
-	wait := &quotaWait{failure: quotaWaitFailure(callErr, model, resetAt), wake: make(chan struct{}, 1)}
+	facts := delivery.QuotaWaitFacts{Err: callErr, Model: model, ResetAt: resetAt, Elapsed: callElapsed}
+	wait := &quotaWait{failure: facts.Failure(), wake: make(chan struct{}, 1)}
 	drive := driveTurnFor(ctx, s)
 	s.mu.Lock()
 	if s.closingOrClosedLocked() {
@@ -159,7 +158,7 @@ func (s *Session) waitOutUsageLimit(ctx context.Context, callErr error, model st
 	defer end()
 
 	s.noteParentJobActivity(jobPhaseModelRetrying)
-	s.emitQuotaRetry(callErr, model, resetAt.Sub(now), wait.stamp, resetAt.UnixMilli(), callElapsed, &wait.failure)
+	s.emit(facts.RetryStart(now, &wait.failure))
 	select {
 	case <-ctx.Done():
 		return false, ctx.Err()
@@ -184,7 +183,7 @@ func (s *Session) waitOutUsageLimit(ctx context.Context, callErr error, model st
 	// event re-samples the session's failure summary (now clear), so a list
 	// row stops saying the session waits as soon as the retry goes out,
 	// not when its response ends.
-	s.emitQuotaRetry(callErr, model, 0, wait.stamp, 0, callElapsed, nil)
+	s.emit(facts.RetryWake(&wait.failure))
 	if s.envContextDue() {
 		if err := s.maybeAppendEnvironmentContextBeforeTrailingSteering(); err != nil {
 			return false, err
@@ -271,58 +270,6 @@ func (s *Session) applyModelSwitchPickedDuringWait() {
 		s.turnBoundaries.InFlight = len(s.history)
 	}
 	s.mu.Unlock()
-}
-
-// quotaWaitFailure is the row summary of a call waiting out callErr: the
-// failure's headline and cause, as a failed turn's summary carries them, and
-// when the call resumes by itself.
-func quotaWaitFailure(callErr error, model string, resetAt time.Time) appwire.ThreadFailure {
-	failure := appwire.ThreadFailure{
-		Title:     appwire.Excerpt(delivery.ErrorDataFromError(callErr).Title, appwire.MaxFailureTitleRunes),
-		ResumesAt: resetAt.UnixMilli(),
-	}
-	if cause := delivery.ProviderCauseFromError(callErr, model); cause != nil {
-		failure.Cause = &appwire.DiagnosticCause{Kind: cause.Kind, Provider: cause.Provider, Model: cause.Model, Status: cause.Status}
-	}
-	return failure
-}
-
-// emitQuotaRetry announces a wait and the retry that ends it the way the
-// retry loop announces each of its backoffs: a model retry whose delay runs
-// to the reset when the wait begins, and one with no delay when the retry
-// goes out. Like a wall-budgeted rate limit, it counts no attempts against a
-// budget, so every announcement says attempt 1 and clients read only its
-// delay. waitStartedAt is the wait's identity on both announcements;
-// resumesAt is the absolute instant the call resumes, named by the start
-// alone so the wake installs no deadline. A start whose reset is less than a
-// millisecond away still encodes at least 1ms: zero is the wake's meaning
-// alone, and a client reading a zero-delay start would clear a countdown
-// for a call still waiting out its sub-millisecond remainder (a delegate
-// retaking a drive slot can wait real time past the reset). The start's
-// exact instant rides resumesAt regardless. callElapsed is the time the
-// limited call already spent — GroupElapsedMS on both announcements, since
-// the call the retry resumes is the same one that waited. waitFailure is
-// the wait's own failure summary on the start alone: the stamped facts a
-// read-side projection materializes the wait from.
-func (s *Session) emitQuotaRetry(callErr error, model string, delay time.Duration, waitStartedAt uint64, resumesAt int64, callElapsed time.Duration, waitFailure *appwire.ThreadFailure) {
-	if delay > 0 && delay < time.Millisecond {
-		delay = time.Millisecond
-	}
-	data := events.ModelRetryData{
-		Attempt:        1,
-		DelayMS:        delay.Milliseconds(),
-		ErrorClass:     llm.Kind(callErr).String(),
-		Message:        callErr.Error(),
-		Model:          model,
-		GroupElapsedMS: callElapsed.Milliseconds(),
-		WaitStartedAt:  waitStartedAt,
-		ResumesAt:      resumesAt,
-		WaitFailure:    waitFailure,
-	}
-	if le, ok := errors.AsType[llm.Error](callErr); ok {
-		data.StatusCode = le.StatusCode()
-	}
-	s.emit(data)
 }
 
 // driveTurn is a parent's notification drive of one child's turn
