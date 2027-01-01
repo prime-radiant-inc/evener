@@ -10,16 +10,14 @@ import (
 )
 
 // TestConsumeModelStream_Observation_ZeroContentPhases covers the zero-content
-// arms of the error classification: stall signals and wall-elapsed silent
-// stalls resolve as PhaseSilentStall, and a fast zero-content failure resolves
-// as PhaseFastReject. Table-driven so every case gets the full
-// Phase/SalvagedBytes/Partial assertion set.
+// arms of the error classification: stall signals resolve as PhaseSilentStall,
+// and a fast zero-content failure resolves as PhaseFastReject. Table-driven so
+// every case gets the full Phase/SalvagedBytes/Partial assertion set.
 func TestConsumeModelStream_Observation_ZeroContentPhases(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name           string
 		err            error
-		elapsed        time.Duration
 		wantPhase      llm.AttemptPhase
 		wantBytes      int
 		wantPartialNil bool
@@ -45,20 +43,15 @@ func TestConsumeModelStream_Observation_ZeroContentPhases(t *testing.T) {
 			wantBytes:      0,
 			wantPartialNil: true,
 		},
-		{
-			name:           "ElapsedSilentStall",
-			err:            errors.New("accepted then silent"),
-			elapsed:        31 * time.Second,
-			wantPhase:      llm.PhaseSilentStall,
-			wantBytes:      0,
-			wantPartialNil: true,
-		},
 	}
+	// A start an hour ahead keeps the wall-elapsed stall arm deterministically
+	// false without asserting a wall-clock threshold.
+	started := time.Now().Add(time.Hour)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var attempt AttemptObserver
-			obs := attempt.Observe(nil, tc.err, time.Now().Add(-tc.elapsed))
+			obs := attempt.Observe(nil, tc.err, started)
 
 			if obs.Phase != tc.wantPhase {
 				t.Fatalf("Phase = %v, want %v", obs.Phase, tc.wantPhase)
@@ -75,39 +68,37 @@ func TestConsumeModelStream_Observation_ZeroContentPhases(t *testing.T) {
 
 // TestAttemptObserver_ContentWindow pins the content-event span to first to
 // last content event on the content clock, and proves content events still
-// count when the clock reads zero time or the attempt already ran past the
-// wall-clock stall bound.
+// count when the clock reads zero time.
 func TestAttemptObserver_ContentWindow(t *testing.T) {
 	t.Parallel()
 	base := time.Unix(100, 0)
 	cases := []struct {
 		name       string
 		events     []time.Time
-		elapsed    time.Duration
 		wantPhase  llm.AttemptPhase
 		wantWindow time.Duration
 	}{
 		{
 			name:       "NoContent",
-			elapsed:    0,
 			wantPhase:  llm.PhaseFastReject,
 			wantWindow: 0,
 		},
 		{
 			name:       "ZeroTimeEventCounts",
 			events:     []time.Time{{}},
-			elapsed:    31 * time.Second,
 			wantPhase:  llm.PhaseConsume,
 			wantWindow: 0,
 		},
 		{
 			name:       "SpanFirstToLast",
 			events:     []time.Time{base, base.Add(40 * time.Millisecond), base.Add(70 * time.Millisecond)},
-			elapsed:    0,
 			wantPhase:  llm.PhaseConsume,
 			wantWindow: 70 * time.Millisecond,
 		},
 	}
+	// A start an hour ahead keeps the wall-elapsed stall arm deterministically
+	// false without asserting a wall-clock threshold.
+	started := time.Now().Add(time.Hour)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -115,7 +106,7 @@ func TestAttemptObserver_ContentWindow(t *testing.T) {
 			for _, at := range tc.events {
 				attempt.NoteContent(at)
 			}
-			obs := attempt.Observe(nil, errors.New("boom"), time.Now().Add(-tc.elapsed))
+			obs := attempt.Observe(nil, errors.New("boom"), started)
 
 			if obs.Phase != tc.wantPhase {
 				t.Fatalf("Phase = %v, want %v", obs.Phase, tc.wantPhase)

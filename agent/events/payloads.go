@@ -192,8 +192,9 @@ type CommunicatePreviewResetData struct {
 // WaitStartedAt and no ResumesAt.
 //
 // WaitFailure is the wait's own failure summary — the same summary the
-// session's read path samples while the call waits (quotaWaitFailure): the
-// headline, the structured cause, the resume instant, and the wait's stamp.
+// session's read path serves while the call waits (the session's quota wait
+// failure): the headline, the structured cause, the resume instant, and the
+// wait's stamp.
 // A projection that serves reads from stored events (a descendant's thread)
 // materializes the wait from it without consulting the live session. It is
 // nil for every ordinary retry and for the zero-delay retry that ends a wait.
