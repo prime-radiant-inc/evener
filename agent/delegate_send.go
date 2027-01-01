@@ -481,7 +481,6 @@ func (runtime delegateRuntime) beginDelegateExecution(
 	if sub != guarded {
 		if guarded != nil {
 			releaseDriveGuard(guarded)
-			guarded = nil
 		}
 		if !s.takeSendDriveGuard(sub) {
 			return nil, busyBecause(delegateBusyConcurrentSend)

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/attentionfold"
@@ -93,7 +94,7 @@ func TestSubagentSupervisionBoundaryAppliesControllerPrecedence(t *testing.T) {
 	busy, _ := newControllerWithRunningDelegate(t, "dlg_busy")
 	setDelegatePhase(busy, "dlg_busy", delegatestore.PhaseSettling)
 	boundary, joinedErr = (&subagent{sess: &Session{delegateController: busy}}).supervisionBoundary(busyLease, delegateSettlementOrdinary, runErr)
-	if boundary != delegateSupervisionSuppress || joinedErr != runErr {
+	if boundary != delegateSupervisionSuppress || !reflect.ValueOf(joinedErr).Equal(reflect.ValueOf(runErr)) {
 		t.Fatalf("busy boundary = %v, %v, want original run error with suppression", boundary, joinedErr)
 	}
 
