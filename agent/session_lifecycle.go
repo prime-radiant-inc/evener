@@ -21,7 +21,6 @@ import (
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
-	"primeradiant.com/evener/llm/registry"
 )
 
 var errBareTextWithoutResultTool = errors.New("model returned bare text without calling result tool")
@@ -57,42 +56,6 @@ func (e *googleInteractionSettlementError) Error() string {
 		return fmt.Sprintf("google interaction %q ended with status %q", e.InteractionID, e.Status)
 	}
 	return fmt.Sprintf("google interaction ended with status %q", e.Status)
-}
-
-func isGoogleNonAuthorizingTerminalSettlement(protocol string, finish llm.FinishReason) bool {
-	if protocol != registry.ProtocolGoogle {
-		return false
-	}
-	switch finish.Reason {
-	case llm.FinishReasonLength:
-		return finish.Raw == "incomplete" || finish.Raw == "budget_exceeded" || finish.Raw == "requires_continuation"
-	case llm.FinishReasonOther:
-		return finish.Raw == "cancelled"
-	default:
-		return false
-	}
-}
-
-func isGoogleNonAuthorizingStatus(protocol string, finish llm.FinishReason) bool {
-	if protocol != registry.ProtocolGoogle {
-		return false
-	}
-	return isGoogleNonAuthorizingTerminalSettlement(protocol, finish) || finish.Reason == llm.FinishReasonContentFilter
-}
-
-func stripToolCallsFromMessage(msg llm.Message) llm.Message {
-	if !slices.ContainsFunc(msg.Content, func(p llm.ContentPart) bool { return p.Kind == llm.ContentToolCall }) {
-		return msg
-	}
-	filtered := make([]llm.ContentPart, 0, len(msg.Content))
-	for _, p := range msg.Content {
-		if p.Kind == llm.ContentToolCall {
-			continue
-		}
-		filtered = append(filtered, p)
-	}
-	msg.Content = filtered
-	return msg
 }
 
 type bareTextWithoutResultToolError struct {

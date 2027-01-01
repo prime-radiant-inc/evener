@@ -9,6 +9,8 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/goal"
+	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/registry"
 )
 
 func TestTurnRunRoundProgression(t *testing.T) {
@@ -228,5 +230,96 @@ func TestRouteNoToolCalls(t *testing.T) {
 		if got := RouteNoToolCalls(tt.notification, tt.afterTerminal); got != tt.want {
 			t.Fatalf("RouteNoToolCalls(%v, %v) = %v, want %v", tt.notification, tt.afterTerminal, got, tt.want)
 		}
+	}
+}
+
+func TestClassifyGoogleFinish(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name     string
+		protocol string
+		finish   llm.FinishReason
+		strip    bool
+		terminal bool
+	}{
+		{"google incomplete", registry.ProtocolGoogle, llm.FinishReason{Reason: llm.FinishReasonLength, Raw: "incomplete"}, true, true},
+		{"google budget exceeded", registry.ProtocolGoogle, llm.FinishReason{Reason: llm.FinishReasonLength, Raw: "budget_exceeded"}, true, true},
+		{"google requires continuation", registry.ProtocolGoogle, llm.FinishReason{Reason: llm.FinishReasonLength, Raw: "requires_continuation"}, true, true},
+		{"google cancelled", registry.ProtocolGoogle, llm.FinishReason{Reason: llm.FinishReasonOther, Raw: "cancelled"}, true, true},
+		{"google content filter", registry.ProtocolGoogle, llm.FinishReason{Reason: llm.FinishReasonContentFilter, Raw: "safety"}, true, false},
+		{"google ordinary length", registry.ProtocolGoogle, llm.FinishReason{Reason: llm.FinishReasonLength, Raw: "length"}, false, false},
+		{"google stop", registry.ProtocolGoogle, llm.FinishReason{Reason: llm.FinishReasonStop}, false, false},
+		{"google other raw", registry.ProtocolGoogle, llm.FinishReason{Reason: llm.FinishReasonOther, Raw: "other"}, false, false},
+		{"another protocol terminal raw", registry.ProtocolAnthropic, llm.FinishReason{Reason: llm.FinishReasonLength, Raw: "incomplete"}, false, false},
+		{"another protocol content filter", registry.ProtocolAnthropic, llm.FinishReason{Reason: llm.FinishReasonContentFilter}, false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ClassifyGoogleFinish(tt.protocol, tt.finish)
+			if got.NonAuthorizingStatus != tt.strip || got.TerminalSettlement != tt.terminal {
+				t.Fatalf("ClassifyGoogleFinish(%q, %+v) = %+v, want strip=%v terminal=%v", tt.protocol, tt.finish, got, tt.strip, tt.terminal)
+			}
+		})
+	}
+}
+
+func TestStripToolCallsFromMessage(t *testing.T) {
+	t.Parallel()
+	text := llm.ContentPart{Kind: llm.ContentText, Text: "answer"}
+	thinking := llm.ContentPart{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Text: "plan"}}
+	tool := llm.ContentPart{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "c1", Name: "read_file"}}
+
+	plain := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{text}}
+	if got := StripToolCallsFromMessage(plain); len(got.Content) != 1 || got.Content[0].Text != "answer" {
+		t.Fatalf("plain message changed: %+v", got.Content)
+	}
+
+	mixed := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{thinking, tool, text}}
+	got := StripToolCallsFromMessage(mixed)
+	if len(got.Content) != 2 || got.Content[0].Kind != llm.ContentThinking || got.Content[1].Text != "answer" {
+		t.Fatalf("mixed message = %+v, want thinking and text without tool calls", got.Content)
+	}
+	if len(mixed.Content) != 3 {
+		t.Fatalf("original message content changed: %+v", mixed.Content)
+	}
+}
+
+func TestReadReplyClassifiesReply(t *testing.T) {
+	t.Parallel()
+	empty := llm.Message{Role: llm.RoleAssistant}
+	prose := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentText, Text: "ready"}}}
+	thinking := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Text: "plan"}}}}
+	proseAndTool := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
+		{Kind: llm.ContentText, Text: "checking"},
+		{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "c1", Name: "read_file"}},
+	}}
+	for _, tt := range []struct {
+		name         string
+		reply        llm.Response
+		terminal     bool
+		content      ContentClass
+		calls        int
+		pause        bool
+		toolFreeStop bool
+	}{
+		{"tool-free stop prose", llm.Response{Message: prose, Finish: llm.FinishReason{Reason: llm.FinishReasonStop}}, false, ContentClass{}, 0, false, true},
+		{"empty stop", llm.Response{Message: empty, Finish: llm.FinishReason{Reason: llm.FinishReasonStop}}, false, ContentClass{NoContent: true, SkipHistory: true}, 0, false, false},
+		{"non-stop prose", llm.Response{Message: prose, Finish: llm.FinishReason{Reason: llm.FinishReasonLength}}, false, ContentClass{}, 0, false, false},
+		{"prose beside tool call", llm.Response{Message: proseAndTool, Finish: llm.FinishReason{Reason: llm.FinishReasonStop}}, false, ContentClass{}, 1, false, false},
+		{"thinking without pause", llm.Response{Message: thinking, Finish: llm.FinishReason{Reason: llm.FinishReasonStop}}, false, ContentClass{NoContent: true, SkipHistory: true}, 0, false, false},
+		{"pause keeps content parts", llm.Response{Message: thinking, Finish: llm.FinishReason{Reason: llm.FinishReasonPauseTurn}}, false, ContentClass{NoContent: true, SkipHistory: false}, 0, true, false},
+		{"pause without content parts", llm.Response{Message: empty, Finish: llm.FinishReason{Reason: llm.FinishReasonPauseTurn}}, false, ContentClass{NoContent: true, SkipHistory: true}, 0, true, false},
+		{"terminal settlement keeps content parts", llm.Response{Message: thinking, Finish: llm.FinishReason{Reason: llm.FinishReasonLength, Raw: "incomplete"}}, true, ContentClass{NoContent: true, SkipHistory: false}, 0, false, false},
+		{"settlement without content parts", llm.Response{Message: empty, Finish: llm.FinishReason{Reason: llm.FinishReasonLength, Raw: "incomplete"}}, true, ContentClass{NoContent: true, SkipHistory: true}, 0, false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rounds := NewRounds(false, -1, 0)
+			got := rounds.ReadReply(&tt.reply, tt.terminal)
+			if got.Content != tt.content || len(got.Calls) != tt.calls || got.PauseTurn != tt.pause || got.ToolFreeStop != tt.toolFreeStop {
+				t.Fatalf("ReadReply = %+v, want content %+v calls %d pause %v toolFreeStop %v", got, tt.content, tt.calls, tt.pause, tt.toolFreeStop)
+			}
+			if rounds.LastText != tt.reply.Text() {
+				t.Fatalf("LastText = %q, want %q", rounds.LastText, tt.reply.Text())
+			}
+		})
 	}
 }
