@@ -1619,3 +1619,68 @@ func TestTranscriptExists_SymlinkedCurrentBucketDirReturnsFalse(t *testing.T) {
 			"match; should skip it")
 	}
 }
+
+func TestResolveTranscript_CurrentInvalidSessionID(t *testing.T) {
+	t.Parallel()
+	if _, _, err := Resolve("", t.TempDir(), "../escaped"); err == nil {
+		t.Fatal("expected error for invalid session ID")
+	}
+}
+
+func TestResolveTranscript_CurrentSessionBeforeFileExists(t *testing.T) {
+	t.Parallel()
+	const sid = "02wMz5Txv2enqVTitaig6F"
+	path, ref, err := Resolve("", t.TempDir(), sid)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.HasSuffix(path, sid+".transcript.jsonl") {
+		t.Fatalf("path = %q", path)
+	}
+	if ref != "local:"+sid {
+		t.Fatalf("ref = %q, want local:%s", ref, sid)
+	}
+}
+
+func TestEnumerateBuckets_RejectsMalformedGlobRoot(t *testing.T) {
+	t.Parallel()
+	if _, err := enumerateBuckets("["); err == nil {
+		t.Fatal("enumerateBuckets accepted a malformed glob root")
+	} else if !errors.Is(err, filepath.ErrBadPattern) {
+		t.Fatalf("enumerateBuckets(\"[\") error = %v, want filepath.ErrBadPattern", err)
+	}
+}
+
+func TestParentBucketAndID(t *testing.T) {
+	t.Parallel()
+
+	t.Run("current invalid session ID", func(t *testing.T) {
+		t.Parallel()
+		if _, _, _, err := parentBucketAndID("", t.TempDir(), "../escaped"); err == nil {
+			t.Fatal("expected error for invalid session ID")
+		}
+	})
+
+	t.Run("legacy-named bucket succeeds", func(t *testing.T) {
+		t.Parallel()
+		dir := filepath.Join(t.TempDir(), "evener", "projects", "bad project")
+		bucket, id, scope, err := parentBucketAndID("", dir, "02wMz5Txv2enqVTitaig6F")
+		if err != nil {
+			t.Fatalf("unexpected error for legacy-named bucket: %v", err)
+		}
+		if bucket != dir || id != "02wMz5Txv2enqVTitaig6F" || scope != scopeCurrentProject {
+			t.Fatalf("bucket=%q id=%q scope=%q, want %q %q %q", bucket, id, scope, dir, "02wMz5Txv2enqVTitaig6F", scopeCurrentProject)
+		}
+	})
+
+	t.Run("bare valid ID on flat dir", func(t *testing.T) {
+		t.Parallel()
+		bucket, id, scope, err := parentBucketAndID("02wMz5Txv5aIxgf9yVdd0N", "/state/dir", "02wMz5TxvEMoJEDTDGOTil")
+		if err != nil {
+			t.Fatalf("err: %v", err)
+		}
+		if bucket != "/state/dir" || id != "02wMz5Txv5aIxgf9yVdd0N" || scope != scopeCurrentProject {
+			t.Fatalf("got (%q,%q,%q)", bucket, id, scope)
+		}
+	})
+}

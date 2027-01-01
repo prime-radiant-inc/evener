@@ -322,9 +322,9 @@ The family, by file and function:
 | `agent/watch_seqfuzz_test.go` | `TestWatchSeqFuzz` |
 | `agent/lifecycle_seqfuzz_test.go` | `TestLifecycleSeqFuzz` |
 | `agent/registry_schemafuzz_test.go` | `TestToolArgsSchemaFuzz` |
-| `agent/internal/contextmgr/compaction_seqfuzz_test.go` | `TestCompactionSeqFuzz` |
-| `agent/internal/contextmgr/forcecompact_doublelayer_seqfuzz_test.go` | `TestForceCompactDoubleLayerSeqFuzz` |
-| `agent/internal/contextmgr/maybecompact_fc1_seqfuzz_test.go` | `TestFc1MaybeCompactSeqFuzz` |
+| `agent/internal/contextmgr/fuzz_test.go` | `TestCompactionSeqFuzz` |
+| `agent/internal/contextmgr/fuzz_test.go` | `TestForceCompactDoubleLayerSeqFuzz` |
+| `agent/internal/contextmgr/fuzz_test.go` | `TestFc1MaybeCompactSeqFuzz` |
 | `agent/internal/jobstore/seqfuzz_test.go` | `TestJobstoreSeqFuzz` |
 | `internal/appserver/router_seqfuzz_test.go` | `TestRouterSeqFuzz` |
 | `internal/appserver/hub_multisession_seqfuzz_test.go` | `TestHubMultiSessionSeqFuzz` |

@@ -37,6 +37,7 @@ import Testing
         #expect(queue.outbox(for: ref) == [old])
         try composer.appendQuote("more work")
         let second = try queue.enqueue(textIntent("second in line", target: ref))
+        await reopened.suspend()
         let final = open()
         let saved = final.open(ref)
         defer { saved.release(); final.shutDown() }

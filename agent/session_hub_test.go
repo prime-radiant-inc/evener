@@ -18,10 +18,8 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// A thread/clear replacement is discovered by the hub asynchronously, so its
-// first turn can run before the hub installs the replacement's runtime-private
-// binding. A Manager tool invoked in that window must wait for the binding
-// rather than refuse a tool the session is about to own.
+// A Manager tool invoked before its runtime-private binding lands waits for
+// the binding rather than failing immediately.
 func TestManagerWatchCreateWaitsForHubBinding(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
@@ -81,8 +79,9 @@ func TestManagerAdmissionOrdinaryForgedDiscovery(t *testing.T) {
 }
 
 type managerStateForUnit struct {
-	enabled atomic.Bool
-	err     error
+	enabled    atomic.Bool
+	stateCalls atomic.Int32
+	err        error
 }
 
 type managerInputForUnit struct {
@@ -129,9 +128,8 @@ func TestManagerInputToolUsesBoundTypedOperations(t *testing.T) {
 	}
 }
 
-// A hub refusal on a Manager tool must reach the model as the hub's error
-// message. Returning the zero response beside the error would marshal as an
-// empty actor envelope and hide the diagnostic.
+// A hub refusal on a Manager tool must surface as a tool error carrying the
+// hub's message.
 func TestManagerHubErrorReachesToolResult(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -160,11 +158,8 @@ func TestManagerHubErrorReachesToolResult(t *testing.T) {
 	}
 }
 
-// TestOrdinarySessionNeverGainsManagerTools replaces the disable half of the
-// old state-driven test: Manager is a start-time property, so there is no
-// mid-session disable to test. The equivalent guarantee is that a session
-// started without the flag never exposes Manager tools, even with a hub client
-// installed that would happily answer.
+// A session started without Manager never exposes Manager tools, even when a
+// hub client is bound.
 func TestOrdinarySessionNeverGainsManagerTools(t *testing.T) {
 	root := newMessagingRoot(t, newMessagingAdapter(), nil)
 	client := &managerInputForUnit{}
@@ -239,6 +234,10 @@ func TestManagerModeKeepsRunningAndIdleOwnedDelegateSend(t *testing.T) {
 }
 
 func (c *managerStateForUnit) State(context.Context) (appwire.ManagerView, error) {
+	c.stateCalls.Add(1)
+	if c.err != nil {
+		return appwire.ManagerView{}, c.err
+	}
 	return appwire.ManagerView{Manager: c.enabled.Load()}, nil
 }
 func (c *managerStateForUnit) Invoke(context.Context, appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
@@ -249,6 +248,24 @@ func (c *managerStateForUnit) Invoke(context.Context, appwire.SessionOperationRe
 }
 func (*managerStateForUnit) Watch(context.Context, appwire.SessionWatchRequest) (<-chan appwire.SessionWatchUpdate, error) {
 	return nil, errors.New("unit fixture does not implement observations")
+}
+
+// TestManagerToolsComeFromSessionConfigNotHubState pins that Manager tool
+// exposure comes from SessionConfig.Manager without reading hub state.
+func TestManagerToolsComeFromSessionConfigNotHubState(t *testing.T) {
+	for _, tc := range []struct{ manager, wantTool bool }{{true, true}, {false, false}} {
+		root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = tc.manager })
+		client := &managerStateForUnit{err: errors.New("no state read may gate Manager tools")}
+		root.SetHubClient(client)
+		for _, name := range []string{"session_control", "schedule"} {
+			if got := root.reg.Get(name); (got != nil) != tc.wantTool {
+				t.Fatalf("Manager=%v: %s registered = %v, want %v", tc.manager, name, got != nil, tc.wantTool)
+			}
+		}
+		if client.stateCalls.Load() != 0 {
+			t.Fatal("Manager tool availability read hub state")
+		}
+	}
 }
 
 func TestManagerRequestActualPolicyMatrix(t *testing.T) {
@@ -262,13 +279,11 @@ func TestManagerRequestActualPolicyMatrix(t *testing.T) {
 					root.mu.Lock()
 					switch mode {
 					case "absent":
+						// Drop the snapshot so Compose re-snapshots without this tool.
+						root.hub.SetEnabled(false)
+						root.hub.Compose(sessionHubHost{s: root})
 						root.reg.Remove(name)
-						// The flag was on at construction, so composition
-						// snapshotted the ordinary registry at init -- including
-						// this tool. Drop the snapshot so composition
-						// re-snapshots the registry the same way it would have
-						// had the tool been absent from the start.
-						root.hubOrdinary = nil
+						root.hub.SetEnabled(manager)
 					case "denied":
 						root.cfg.spawn.deniedToolNames = []string{name}
 						root.reg.Remove(name)
@@ -377,13 +392,11 @@ func TestManagerRequestCompositionMatrix(t *testing.T) {
 				root.mu.Lock()
 				switch mode {
 				case "absent":
+					// Drop the snapshot so Compose re-snapshots without this tool.
+					root.hub.SetEnabled(false)
+					root.hub.Compose(sessionHubHost{s: root})
 					root.reg.Remove(name)
-					// The flag was on at construction, so composition snapshotted
-					// the ordinary registry at init -- including this tool. Drop
-					// the snapshot so composition re-snapshots the registry the
-					// same way it would have had the tool been absent from the
-					// start.
-					root.hubOrdinary = nil
+					root.hub.SetEnabled(true)
 				case "denied":
 					root.cfg.spawn.deniedToolNames = []string{name}
 					root.reg.Remove(name)
@@ -407,7 +420,7 @@ func TestManagerRequestCompositionMatrix(t *testing.T) {
 					if registered != nil {
 						t.Fatal("explicitly denied tool was restored")
 					}
-					if _, err := root.invokeHubRead(t.Context(), name, map[string]any{"hub": map[string]any{"mode": "discovery", "ref": "local:a"}}); err == nil {
+					if _, err := root.hub.InvokeRead(t.Context(), sessionHubHost{s: root}, name, map[string]any{"hub": map[string]any{"mode": "discovery", "ref": "local:a"}}); err == nil {
 						t.Fatal("denied execution accepted")
 					}
 					for _, def := range root.ToolDefinitions() {

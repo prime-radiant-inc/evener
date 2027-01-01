@@ -6,8 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+
+	"primeradiant.com/evener/agent/internal/worktree"
+	"primeradiant.com/evener/identifier"
 )
 
 // ---------------------------------------------------------------------------
@@ -459,4 +463,116 @@ func TestWorktreeUnmanagedSummaryPagedCappedAtFive(t *testing.T) {
 	assertDigestSelects(t, result,
 		[]string{"/pg-01", "/pg-05"},
 		[]string{"/pg-06", "/pg-07"})
+}
+
+// TestCovWorktreeRootForProject_EmptyProject covers worktreeRecordsRootForProject
+// with empty project.
+func TestCovWorktreeRootForProject_EmptyProject(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	_, err := s.worktreeRecordsRootForProject("state", identifier.Project{})
+	if err == nil || !strings.Contains(err.Error(), "project identity is empty") {
+		t.Fatalf("empty project: %v", err)
+	}
+}
+
+// TestCovWriteWorktreeSidecar covers writeWorktreeSidecar: the hook-seam path and the
+// production path.
+func TestCovWriteWorktreeSidecar(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	s := &Session{}
+	sidecar := worktree.Sidecar{Name: "test_sidecar", Branch: "test-branch", BaseSHA: "abc123", CreatorSession: "session_1"}
+	if err := s.writeWorktreeSidecar(dir, "test_sidecar", sidecar); err != nil {
+		t.Fatalf("writeWorktreeSidecar: %v", err)
+	}
+	got, err := worktree.ReadSidecar(dir, "test_sidecar")
+	if err != nil {
+		t.Fatalf("ReadSidecar: %v", err)
+	}
+	if !reflect.DeepEqual(got, sidecar) {
+		t.Fatalf("written sidecar = %+v, want %+v", got, sidecar)
+	}
+}
+
+// TestCovDeleteWorktreeSidecar covers deleteWorktreeSidecar.
+func TestCovDeleteWorktreeSidecar(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	s := &Session{}
+	// Write then delete.
+	sidecar := worktree.Sidecar{Branch: "test"}
+	if err := s.writeWorktreeSidecar(dir, "to_delete", sidecar); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.deleteWorktreeSidecar(dir, "to_delete"); err != nil {
+		t.Fatalf("deleteWorktreeSidecar: %v", err)
+	}
+	if _, err := worktree.ReadSidecar(dir, "to_delete"); !os.IsNotExist(err) {
+		t.Fatalf("deleted sidecar is still readable: %v", err)
+	}
+}
+
+// TestCovUpdateWorktreeSidecar covers updateWorktreeSidecar: the hook-seam path and the
+// production path.
+func TestCovUpdateWorktreeSidecar(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	s := &Session{}
+	// Write initial.
+	want := worktree.Sidecar{Name: "update_test", Branch: "initial", BaseSHA: "base123", CreatorSession: "session_1"}
+	if err := s.writeWorktreeSidecar(dir, "update_test", want); err != nil {
+		t.Fatal(err)
+	}
+	// Update.
+	if err := s.updateWorktreeSidecar(dir, "update_test", func(sc *worktree.Sidecar) {
+		sc.Branch = "updated"
+	}); err != nil {
+		t.Fatalf("updateWorktreeSidecar: %v", err)
+	}
+	want.Branch = "updated"
+	got, err := worktree.ReadSidecar(dir, "update_test")
+	if err != nil {
+		t.Fatalf("ReadSidecar after update: %v", err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("updated sidecar = %+v, want %+v", got, want)
+	}
+}
+
+// TestCovWorktreeRootForProject covers worktreeRecordsRootForProject.
+func TestCovWorktreeRootForProject(t *testing.T) {
+	s := &Session{}
+	// Empty project — error.
+	_, err := s.worktreeRecordsRootForProject("", identifier.Project{})
+	if err == nil {
+		t.Fatal("empty project should return error")
+	}
+
+	// Valid project with stateDir.
+	filesystemRoot := string(os.PathSeparator)
+	stateDir := filepath.Join(filesystemRoot, "state")
+	projectPath := filepath.Join(filesystemRoot, "path")
+	got, err := s.worktreeRecordsRootForProject(stateDir, identifier.Project{
+		ID: "proj_1", CanonicalPath: projectPath,
+	})
+	if err != nil {
+		t.Fatalf("with stateDir: %v", err)
+	}
+	if want := filepath.Join(stateDir, "worktrees"); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+
+	// Valid project without stateDir — uses RuntimeDirForProjectWithStateHome.
+	stateHome := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", stateHome)
+	got, err = s.worktreeRecordsRootForProject("", identifier.Project{
+		ID: "proj_1", CanonicalPath: projectPath,
+	})
+	if err != nil {
+		t.Fatalf("without stateDir: %v", err)
+	}
+	if want := filepath.Join(stateHome, "evener", "projects", "proj_1", "worktrees"); got != want {
+		t.Fatalf("runtime-derived root = %q, want %q", got, want)
+	}
 }

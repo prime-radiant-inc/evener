@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/llm"
 )
 
 func TestDelegatePermanentStartFailure(t *testing.T) {
@@ -330,5 +331,103 @@ func TestRolePreload_OperationIdentitySaveFailureFailsDescribe(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "skill operation identity") {
 		t.Fatalf("error = %v, want the operation-identity persistence failure", err)
+	}
+}
+
+// TestW3Init_DelegateCreate_ChildSessionError covers the arm where building
+// the child Session fails: the injected child-client factory yields a nil client,
+// so NewSession rejects it.
+func TestW3Init_DelegateCreate_ChildSessionError(t *testing.T) {
+	t.Parallel()
+	cfg := SessionConfig{
+		MaxSubagentDepth: 1,
+		StateDir:         t.TempDir(),
+		testOnly:         testConfig{childClientFactory: func() *llm.Client { return nil }},
+	}
+	s := newSession(t, withConfig(cfg))
+
+	result := s.createDelegate(context.Background(), delegateArgs{Task: "task", DelegationAllowance: new(0)})
+	if result.Err == nil {
+		t.Fatalf("createDelegate succeeded with a nil child client: %+v", result)
+	}
+}
+
+// TestW3Init_DelegateCreate_SkillResolveSkipped covers the arm where a named
+// agent references a skill that cannot be resolved: the unresolved skill is
+// skipped and the spawn still prepares.
+func TestW3Init_DelegateCreate_SkillResolveSkipped(t *testing.T) {
+	t.Parallel()
+	s := newSession(t)
+	s.pluginAgents["w3agent"] = plugin.Agent{
+		Name:         "w3agent",
+		PluginName:   "test",
+		SystemPrompt: "you are a w3 test agent",
+		Skills:       []string{"w3-nonexistent-skill"},
+	}
+
+	prepared := prepareStableChild(t, s, delegateArgs{Task: "task", AgentType: "w3agent"})
+	if prepared == nil || prepared.sub == nil || prepared.sub.sess == nil {
+		t.Fatal("expected a prepared subagent run")
+	}
+	if len(prepared.frozenSkillNames) != 0 {
+		t.Fatalf("frozenSkillNames = %v, want none (unresolved skill skipped)", prepared.frozenSkillNames)
+	}
+	prepared.sub.sess.Close()
+}
+
+// TestCovDecodeDelegateArgs covers decodeDelegateArgs error paths.
+func TestCovDecodeDelegateArgs(t *testing.T) {
+	t.Parallel()
+	// sandbox_net non-bool.
+	_, err := decodeDelegateArgs(map[string]any{"prompt": "p", "sandbox_net": "yes"})
+	if err == nil || !strings.Contains(err.Error(), "sandbox_net must be a JSON boolean") {
+		t.Fatalf("expected sandbox_net error, got %v", err)
+	}
+
+	// Negative delegation_allowance.
+	_, err = decodeDelegateArgs(map[string]any{"prompt": "p", "delegation_allowance": -1})
+	if err == nil || !strings.Contains(err.Error(), "delegation_allowance must be non-negative") {
+		t.Fatalf("expected delegation_allowance error, got %v", err)
+	}
+
+	// Valid args.
+	args, err := decodeDelegateArgs(map[string]any{
+		"prompt":               "do stuff",
+		"agent_type":           "coder",
+		"model":                "gpt-5",
+		"reasoning_effort":     "high",
+		"watch_parent":         true,
+		"isolation":            "worktree",
+		"sandbox":              "off",
+		"sandbox_net":          true,
+		"delegation_allowance": 3,
+		"result_schema":        map[string]any{"type": "object"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if args.Task != "do stuff" || args.AgentType != "coder" || args.Model != "gpt-5" ||
+		args.ReasoningEffort != "high" || !args.WatchParent || args.Isolation != "worktree" ||
+		args.Sandbox != "off" || args.SandboxNet == nil || !*args.SandboxNet ||
+		args.DelegationAllowance == nil || *args.DelegationAllowance != 3 || args.ResultSchema == nil {
+		t.Fatalf("args = %+v", args)
+	}
+
+	// sandbox_net = false explicitly.
+	args, err = decodeDelegateArgs(map[string]any{"prompt": "p", "sandbox_net": false})
+	if err != nil || args.SandboxNet == nil || *args.SandboxNet {
+		t.Fatalf("sandbox_net=false: args=%+v, err=%v", args, err)
+	}
+
+	// sandbox_net omitted → nil (inherit).
+	args, err = decodeDelegateArgs(map[string]any{"prompt": "p"})
+	if err != nil || args.SandboxNet != nil {
+		t.Fatalf("sandbox_net omitted: args=%+v, err=%v", args, err)
+	}
+
+	// delegation_allowance = 0 → an explicit leaf, distinct from absent.
+	args, err = decodeDelegateArgs(map[string]any{"prompt": "p", "delegation_allowance": 0})
+	if err != nil || args.DelegationAllowance == nil || *args.DelegationAllowance != 0 {
+		t.Fatalf("delegation_allowance=0: args=%+v, err=%v", args, err)
 	}
 }

@@ -40,6 +40,7 @@ var checks = []check{
 	{"makefile-scratch-in-tmpdir", noMakefileRecipeCreatesScratchOutsideTMPDIR},
 	{"fake-timers-no-wall-clock-drift", fakeTimersDoNotFollowWallTime},
 	{"test-hygiene-ratchets", testHygieneRatchets},
+	{"agent-structure-ratchets", agentStructureRatchets},
 	{"mcp-transport-one-package", mcpTransportBuiltInOnePackage},
 	{"knob-has-consumer", everyKnobHasAConsumer},
 	{"execsupport-library-scope", execsupportStaysInLibraryScope},

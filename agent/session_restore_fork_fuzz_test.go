@@ -28,7 +28,7 @@ import (
 // leave a self-consistent result (a valid child id / restored session) or a clean
 // error — never a half-built artifact.
 //
-// Both targets reuse the package's seqReader (lifecycle_covfuzz_test.go) as a
+// Both targets reuse the package's seqReader (fuzz_lf_sequence_test.go) as a
 // stable byte cursor so the persisted corpus keeps its meaning across edits.
 // State lands in a real t.TempDir sandbox (both functions read/write the OS
 // filesystem directly via os.* and schema.SaveSessionMeta), never real disk

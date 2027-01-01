@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -11,11 +12,13 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
+	"primeradiant.com/evener/agent/schema"
 
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
@@ -481,5 +484,168 @@ func TestJobListFiltersWithoutReDecodingUnchangedHistoricalJobs(t *testing.T) {
 	}
 	if got := decoded.Load(); got != 0 {
 		t.Fatalf("warm large-history job_list decoded %d events, want 0", got)
+	}
+}
+
+// TestCovJobListFilterFromArgs covers jobListFilterFromArgs.
+func TestCovJobListFilterFromArgs(t *testing.T) {
+	t.Parallel()
+	// Default filter.
+	f, err := jobListFilterFromArgs(map[string]any{})
+	if err != nil || f.Limit != defaultJobListLimit || f.Offset != 0 {
+		t.Fatalf("default filter = %+v, err = %v", f, err)
+	}
+
+	// Custom limit and offset.
+	f, err = jobListFilterFromArgs(map[string]any{"limit": 5, "offset": 10})
+	if err != nil || f.Limit != 5 || f.Offset != 10 {
+		t.Fatalf("custom filter = %+v, err = %v", f, err)
+	}
+
+	// Limit exceeding max.
+	f, err = jobListFilterFromArgs(map[string]any{"limit": maxJobListLimit + 100})
+	if err != nil || f.Limit != maxJobListLimit {
+		t.Fatalf("clamped limit = %d, err = %v", f.Limit, err)
+	}
+
+	// Limit <= 0 error.
+	_, err = jobListFilterFromArgs(map[string]any{"limit": 0})
+	if err == nil || !strings.Contains(err.Error(), "limit must be greater than 0") {
+		t.Fatalf("expected limit error, got %v", err)
+	}
+	_, err = jobListFilterFromArgs(map[string]any{"limit": -1})
+	if err == nil {
+		t.Fatal("expected error for negative limit")
+	}
+
+	// Negative offset error.
+	_, err = jobListFilterFromArgs(map[string]any{"offset": -1})
+	if err == nil || !strings.Contains(err.Error(), "offset must be non-negative") {
+		t.Fatalf("expected offset error, got %v", err)
+	}
+
+	// Statuses and types.
+	f, err = jobListFilterFromArgs(map[string]any{
+		"status":              []any{"running", "completed"},
+		"type":                []any{"shell"},
+		"include_nested":      true,
+		"include_descendants": true,
+	})
+	if err != nil || !reflect.DeepEqual(f.Statuses, []jobstore.Status{jobstore.StatusRunning, jobstore.StatusCompleted}) || !reflect.DeepEqual(f.Types, []jobstore.JobType{jobstore.JobShell}) || !f.IncludeNested || !f.IncludeDescendants {
+		t.Fatalf("statuses/types filter = %+v, err = %v", f, err)
+	}
+}
+
+// TestCovJobListItemActivity covers jobListItemActivity.
+func TestCovJobListItemActivity(t *testing.T) {
+	t.Parallel()
+	// LatestActivitySortAt set — returned directly.
+	sortAt := time.Date(2026, 8, 24, 12, 4, 0, 123, time.UTC)
+	lastAt := time.Date(2026, 8, 24, 12, 3, 0, 456, time.UTC)
+	endedAt := time.Date(2026, 8, 24, 12, 2, 0, 789, time.UTC)
+	startedAt := time.Date(2026, 8, 24, 12, 1, 0, 321, time.UTC)
+	lastRaw := lastAt.Format(time.RFC3339Nano)
+	endedRaw := endedAt.Format(time.RFC3339Nano)
+	startedRaw := startedAt.Format(time.RFC3339Nano)
+	item := jobListEntry{LatestActivitySortAt: sortAt, LastActivity: &lastRaw, EndedAt: &endedRaw, StartedAt: startedRaw}
+	if got := jobListItemActivity(item); !got.Equal(sortAt) {
+		t.Fatalf("sort activity = %v, want %v", got, sortAt)
+	}
+
+	// Without the explicit sort field, LastActivity wins over both fallbacks.
+	item.LatestActivitySortAt = time.Time{}
+	if got := jobListItemActivity(item); !got.Equal(lastAt) {
+		t.Fatalf("last activity = %v, want %v", got, lastAt)
+	}
+
+	// EndedAt wins when LastActivity is absent.
+	item.LastActivity = nil
+	if got := jobListItemActivity(item); !got.Equal(endedAt) {
+		t.Fatalf("ended activity = %v, want %v", got, endedAt)
+	}
+
+	// StartedAt is the final timestamp fallback.
+	item.EndedAt = nil
+	if got := jobListItemActivity(item); !got.Equal(startedAt) {
+		t.Fatalf("started activity = %v, want %v", got, startedAt)
+	}
+
+	// Nothing set — zero time.
+	item = jobListEntry{}
+	got := jobListItemActivity(item)
+	if !got.IsZero() {
+		t.Fatal("should return zero time")
+	}
+
+	// Invalid LastActivity falls through to the exact EndedAt value.
+	bad := "not-a-time"
+	item = jobListEntry{LastActivity: &bad, EndedAt: &endedRaw, StartedAt: startedRaw}
+	got = jobListItemActivity(item)
+	if !got.Equal(endedAt) {
+		t.Fatalf("invalid LastActivity fallback = %v, want %v", got, endedAt)
+	}
+
+	// Empty LastActivity also falls through to the exact EndedAt value.
+	empty := ""
+	item = jobListEntry{LastActivity: &empty, EndedAt: &endedRaw, StartedAt: startedRaw}
+	got = jobListItemActivity(item)
+	if !got.Equal(endedAt) {
+		t.Fatalf("empty LastActivity fallback = %v, want %v", got, endedAt)
+	}
+}
+
+// TestShortTimestamp covers shortTimestamp.
+func TestShortTimestamp(t *testing.T) {
+	t.Parallel()
+	// Empty string.
+	if got := shortTimestamp(""); got != "" {
+		t.Fatalf("empty: %q", got)
+	}
+	// Invalid timestamp.
+	if got := shortTimestamp("not a timestamp"); got != "" {
+		t.Fatalf("invalid: %q", got)
+	}
+	// Valid timestamp.
+	if got := shortTimestamp("2026-01-15T10:30:00Z"); got != "2026-01-15 10:30" {
+		t.Fatalf("valid: %q", got)
+	}
+}
+
+// TestCovProjectDelegateListItem is a helper test covering the projection
+// of a stable delegate into a job list entry (used by job_list).
+func TestCovProjectDelegateListItem(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 8, 24, 12, 0, 0, 0, time.UTC)
+	startedAt := now.Add(-10 * time.Second)
+	endedAt := now.Add(-2 * time.Second)
+	latestActivityAt := now.Add(-3 * time.Second)
+	entry := projectDelegateListItem(now, delegateVisibleRow{
+		depth: 2,
+		snapshot: delegateSnapshot{
+			id: "dlg_1", parentID: "dlg_parent", lifecycle: delegateLifecycleIdle,
+			runStartedAt: startedAt, latestActivityAt: latestActivityAt,
+			resumable: false, notResumableReason: "exhausted", transcriptRef: "local:child_1",
+			descriptor: delegatestore.Descriptor{
+				Description: "worker", OwnerSessionID: "owner", VisibleSessionID: "visible",
+				Task: "do work", AgentType: "researcher", ResolvedModel: "model-x",
+				Config: schema.ConfigSnapshot{ReasoningEffort: "high"},
+			},
+			lastOutcome: &delegatestore.Outcome{Reason: "budget", EndedAt: endedAt, ExhaustionBudget: delegatestore.ExhaustionBudgetTurns, ExhaustionLimit: 42},
+		},
+	})
+	if entry.ID != "dlg_1" || entry.Kind != "delegate" || entry.Type != "delegate" || entry.Status != string(delegateLifecycleIdle) || entry.Description != "worker" || entry.OwnerSessionID != "owner" || entry.VisibleToSessionID != "visible" {
+		t.Fatalf("projected identity = %+v", entry)
+	}
+	if entry.TranscriptRef == nil || *entry.TranscriptRef != "local:child_1" || entry.Resumable == nil || *entry.Resumable || entry.NotResumableReason == nil || *entry.NotResumableReason != "exhausted" {
+		t.Fatalf("projected resume fields = %+v", entry)
+	}
+	if entry.StartedAt != startedAt.Format(time.RFC3339Nano) || entry.DurationMS == nil || *entry.DurationMS != 8000 || entry.LastActivity == nil || *entry.LastActivity != latestActivityAt.Format(time.RFC3339Nano) || !entry.LatestActivitySortAt.Equal(latestActivityAt) {
+		t.Fatalf("projected timing = %+v", entry)
+	}
+	if entry.Depth != 2 || entry.Task != "do work" || entry.AgentType != "researcher" || entry.Model != "model-x" || entry.ReasoningEffort != "high" || entry.ParentDelegateID == nil || *entry.ParentDelegateID != "dlg_parent" {
+		t.Fatalf("projected delegate fields = %+v", entry)
+	}
+	if entry.Reason == nil || *entry.Reason != "budget" || entry.EndedAt == nil || *entry.EndedAt != endedAt.Format(time.RFC3339Nano) || entry.ExhaustionBudget != string(delegatestore.ExhaustionBudgetTurns) || entry.ExhaustionLimit != 42 {
+		t.Fatalf("projected outcome = %+v", entry)
 	}
 }

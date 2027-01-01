@@ -18,9 +18,14 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/llm"
 )
 
 // queuePersistFilePath is the on-disk path the persistence design is expected
@@ -522,4 +527,256 @@ func TestLoadQueues_IgnoresLegacyInputKey(t *testing.T) {
 	if len(steering) != 1 || steering[0].Text != "steer" {
 		t.Fatalf("loadQueues = %#v, want single steering entry", steering)
 	}
+}
+
+// TestCovDeliverHookUserMessage_Empty covers the empty-text guard in
+// deliverHookUserMessage.
+func TestCovDeliverHookUserMessage_Empty(t *testing.T) {
+	t.Parallel()
+	s := &Session{id: "session_1", stream: newEventStream(4)}
+	s.deliverHookUserMessage("")
+	s.deliverHookUserMessage("  ")
+	if got := len(s.Events()); got != 0 {
+		t.Fatalf("empty hook user messages emitted %d warnings, want 0", got)
+	}
+
+	// Prove the sink is live so the zero count above observes the guard rather
+	// than an inert fixture.
+	s.deliverHookUserMessage("visible hook warning")
+	if got := len(s.Events()); got != 1 {
+		t.Fatalf("non-empty hook user message emitted %d warnings, want 1", got)
+	}
+	event := <-s.Events()
+	warning, ok := event.Data.(events.WarningData)
+	if !ok || event.Kind != events.EventWarning || event.SessionID != "session_1" || warning.Source != "hook" || warning.Message != "visible hook warning" {
+		t.Fatalf("hook warning event = %#v with data %#v", event, event.Data)
+	}
+}
+
+func TestRestartCancellationRoutesThroughParentSystemNotificationQueue(t *testing.T) {
+	t.Parallel()
+	parent := newTestSession(t)
+	parent.stateDir = t.TempDir()
+	child := newTestSession(t)
+	child.cfg.spawn.parentSessionID = parent.ID()
+	child.cfg.spawn.parentSystemNotification = parent.routeSystemNotification
+	parent.subagents.track(&subagent{id: child.ID(), sess: child})
+
+	const payload = "route-system-notification-payload"
+	if !child.routeSystemNotification(parent.ID(), payload) {
+		t.Fatal("child-to-parent system notification route was rejected")
+	}
+
+	parent.mu.Lock()
+	if len(parent.inbox.SteeringSnapshot()) != 1 {
+		parent.mu.Unlock()
+		t.Fatalf("parent steering queue = %+v, want one system notification", parent.inbox.SteeringSnapshot())
+	}
+	message := parent.inbox.SteeringSnapshot()[0]
+	parent.mu.Unlock()
+	if message.Text != payload {
+		t.Errorf("system notification text = %q, want %q", message.Text, payload)
+	}
+	if message.Kind != events.SteeringKindNotification {
+		t.Errorf("system notification kind = %q, want %q", message.Kind, events.SteeringKindNotification)
+	}
+	steering, err := loadQueues(parent.stateDir, parent.ID())
+	if err != nil {
+		t.Fatalf("load persisted system notification: %v", err)
+	}
+	if len(steering) != 1 || steering[0].Text != payload || steering[0].Kind != events.SteeringKindNotification {
+		t.Fatalf("persisted steering queue = %+v, want one system notification carrying payload", steering)
+	}
+}
+
+// TestCovRouteSystemNotification covers routeSystemNotification.
+func TestCovRouteSystemNotification(t *testing.T) {
+	t.Parallel()
+	// nil session — false.
+	var s *Session
+	if s.routeSystemNotification("sess_1", "msg") {
+		t.Fatal("nil session should return false")
+	}
+
+	// Empty receiverSessionID — false.
+	s2 := &Session{}
+	if s2.routeSystemNotification("", "msg") {
+		t.Fatal("empty receiver should return false")
+	}
+
+	// Whitespace receiverSessionID — false.
+	if s2.routeSystemNotification("  ", "msg") {
+		t.Fatal("whitespace receiver should return false")
+	}
+
+	// Same session ID — should enqueue system notification.
+	// This requires a full session setup; the nil-fields path would panic
+	// on enqueueSystemNotification -> trySteerWithProvenanceAndNotify.
+	// Test the descendant lookup path with no descendants — false (no parent router).
+	s3 := &Session{id: "sess_3"}
+	if s3.routeSystemNotification("other_session", "msg") {
+		t.Fatal("non-matching session with no descendants/parent should return false")
+	}
+
+	// With parent system notification router.
+	called := false
+	s4 := &Session{id: "sess_4"}
+	s4.cfg.spawn.parentSystemNotification = func(receiver, msg string) bool {
+		if receiver != "ancestor_session" || msg != "msg" {
+			t.Fatalf("parent router arguments = (%q, %q)", receiver, msg)
+		}
+		called = true
+		return true
+	}
+	if !s4.routeSystemNotification("ancestor_session", "msg") {
+		t.Fatal("parent router should return true")
+	}
+	if !called {
+		t.Fatal("parent router should be called")
+	}
+}
+
+// TestCovNextTurnContext covers queuedInputDrainConfig.nextTurnContext.
+func TestCovNextTurnContext2(t *testing.T) {
+	t.Parallel()
+	rootCtx := context.Background()
+
+	// No nextCtx factory — returns rootCtx.
+	cfg := queuedInputDrainConfig{rootCtx: rootCtx}
+	if cfg.nextTurnContext() != rootCtx {
+		t.Fatal("nil nextCtx should return rootCtx")
+	}
+
+	// nextCtx returns nil — returns rootCtx.
+	cfg.nextCtx = func(ctx context.Context) (context.Context, context.CancelFunc) {
+		return nil, nil
+	}
+	if cfg.nextTurnContext() != rootCtx {
+		t.Fatal("nil next should return rootCtx")
+	}
+
+	// nextCtx returns non-nil — returns that context.
+	childCtx, childCancel := context.WithCancel(rootCtx)
+	cfg.nextCtx = func(ctx context.Context) (context.Context, context.CancelFunc) {
+		if ctx != rootCtx {
+			t.Fatal("nextCtx should receive rootCtx")
+		}
+		return childCtx, childCancel
+	}
+	if cfg.nextTurnContext() != childCtx {
+		t.Fatal("non-nil next should return child context")
+	}
+	childCancel()
+}
+
+// TestCovWithQueuedInputDrainOnInterruptHandler covers
+// WithQueuedInputDrainOnInterruptHandler.
+func TestCovWithQueuedInputDrainOnInterruptHandler(t *testing.T) {
+	t.Parallel()
+	rootCtx := context.Background()
+	nextCalled := false
+	nextCtx := func(ctx context.Context) (context.Context, context.CancelFunc) {
+		nextCalled = true
+		return context.WithCancel(ctx)
+	}
+	ctx := WithQueuedInputDrainOnInterruptHandler(context.Background(), rootCtx, nextCtx)
+	cfg, ok := ctx.Value(queuedInputDrainContextKey{}).(queuedInputDrainConfig)
+	if !ok {
+		t.Fatal("should set drain config")
+	}
+	if cfg.nextCtx == nil {
+		t.Fatal("nextCtx should be set")
+	}
+
+	// Trigger nextCtx to verify it's wired.
+	got := cfg.nextTurnContext()
+	if !nextCalled {
+		t.Fatal("nextCtx should have been called")
+	}
+	if got == nil {
+		t.Fatal("should return non-nil context")
+	}
+}
+
+// TestCovAppendSteeringTurn covers appendSteeringTurn.
+func TestCovAppendSteeringTurn(t *testing.T) {
+	t.Parallel()
+	s := &Session{id: "session_1", stream: newEventStream(2)}
+	s.appendSteeringTurn("steer now", events.SteeringKindHookContext)
+	if len(s.history) != 1 || s.history[0].Kind != schema.TurnSteering || s.history[0].SteeringKind != events.SteeringKindHookContext || s.history[0].Message.Text() != "steer now" {
+		t.Fatalf("steering history = %+v", s.history)
+	}
+	// The turns recorded before the transcript attaches are the ones Attach
+	// releases.
+	held := s.recorder.Attach()
+	if len(held) != 1 || held[0].SteeringKind != events.SteeringKindHookContext || held[0].Message.Text() != "steer now" {
+		t.Fatalf("persisted steering queue = %+v", held)
+	}
+	event := <-s.Events()
+	data, ok := event.Data.(events.SteeringInjectedData)
+	if !ok || event.Kind != events.EventSteeringInjected || event.SessionID != "session_1" || data.Text != "steer now" || data.Kind != events.SteeringKindHookContext {
+		t.Fatalf("steering event = %#v with data %#v", event, event.Data)
+	}
+}
+
+// TestCovAppendSteeringTurnDurablyForOwner covers appendSteeringTurnDurablyForOwner: durable persistence, the owning turn, and failure ordering.
+func TestCovAppendSteeringTurnDurablyForOwner(t *testing.T) {
+	t.Run("persists before history", func(t *testing.T) {
+		path := t.TempDir() + "/session.transcript.jsonl"
+		writer, err := transcript.NewWriter(path, transcript.Header{SessionID: "session_1"})
+		if err != nil {
+			t.Fatalf("NewWriter: %v", err)
+		}
+		t.Cleanup(func() { _ = writer.Close() })
+		s := &Session{id: "session_1", transcript: writer, stream: newEventStream(1)}
+		s.recorder.Attach()
+		if err := s.appendSteeringTurnDurablyForOwner("durable steer", events.SteeringKindNotification, "turn_owner"); err != nil {
+			t.Fatalf("appendSteeringTurnDurablyForOwner: %v", err)
+		}
+		if len(s.history) != 1 || s.history[0].Kind != schema.TurnSteering || s.history[0].SteeringKind != events.SteeringKindNotification || s.history[0].OwningTurnID != "turn_owner" || s.history[0].Message.Text() != "durable steer" {
+			t.Fatalf("durable steering history = %+v", s.history)
+		}
+		loaded, err := transcriptview.ReadTranscriptFull(context.Background(), path, "")
+		if err != nil {
+			t.Fatalf("read persisted transcript: %v", err)
+		}
+		if len(loaded.Entries) != 1 {
+			t.Fatalf("persisted entries = %d, want 1", len(loaded.Entries))
+		}
+		turn := loaded.Entries[0].Turn
+		if turn.Kind != schema.TurnSteering || turn.SteeringKind != events.SteeringKindNotification || turn.OwningTurnID != "turn_owner" || turn.Message.Role != llm.RoleUser || turn.Message.Text() != "durable steer" {
+			t.Fatalf("persisted durable turn = %+v", turn)
+		}
+	})
+
+	t.Run("sync failure warns and skips history", func(t *testing.T) {
+		path := t.TempDir() + "/failed.transcript.jsonl"
+		fs := newAttentionFailNextSyncFS()
+		writer, err := transcript.NewWriterWithFS(fs, path, transcript.Header{SessionID: "session_fail"})
+		if err != nil {
+			t.Fatalf("NewWriterWithFS: %v", err)
+		}
+		t.Cleanup(func() { _ = writer.Close() })
+		fs.failNextSync()
+		s := &Session{id: "session_fail", transcript: writer, stream: newEventStream(1)}
+		s.recorder.Attach()
+		err = s.appendSteeringTurnDurablyForOwner("must not enter history", events.SteeringKindNotification, "turn_owner")
+		if err == nil || !strings.Contains(err.Error(), "injected attention resolution sync failure") {
+			t.Fatalf("durable append error = %v", err)
+		}
+		if len(s.history) != 0 {
+			t.Fatalf("failed durable append changed history: %+v", s.history)
+		}
+		event := <-s.Events()
+		warning, ok := event.Data.(events.WarningData)
+		wantWarning := events.WarningData{
+			Message: "transcript write failed: sync transcript entry: injected attention resolution sync failure",
+			Source:  "evener",
+			Title:   "Evener error",
+			Hint:    "Check the Evener session log and daemon state.",
+		}
+		if !ok || event.Kind != events.EventWarning || event.SessionID != "session_fail" || !reflect.DeepEqual(warning, wantWarning) {
+			t.Fatalf("durable failure warning = %#v with data %#v", event, event.Data)
+		}
+	})
 }

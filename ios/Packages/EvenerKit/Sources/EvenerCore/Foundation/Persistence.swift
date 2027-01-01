@@ -33,6 +33,7 @@ final class DraftWriter {
     private let queue = DispatchQueue(label: "evener.draft", qos: .userInitiated)
     private nonisolated let succeeded = Mutex(false)
     private var pending: (item: DispatchWorkItem, completion: (Bool) -> Void)?
+    private var idleActions: [() -> Void] = []
 
     func enqueue(_ write: @escaping @Sendable () throws -> Void, completion: @escaping (Bool) -> Void) {
         pending?.item.cancel()
@@ -48,6 +49,12 @@ final class DraftWriter {
         queue.async(execute: item)
     }
 
+    /// A replacement snapshot takes over responsibility for the same draft.
+    func whenIdle(_ action: @escaping () -> Void) {
+        guard pending != nil else { action(); return }
+        idleActions.append(action)
+    }
+
     /// At a handoff the main actor needs both the durable record and the
     /// outcome, even when the completion hasn't run on the main queue yet.
     func flush() {
@@ -55,6 +62,9 @@ final class DraftWriter {
         pending.item.wait()
         self.pending = nil
         pending.completion(succeeded.withLock { $0 })
+        let actions = idleActions
+        idleActions.removeAll()
+        for action in actions { action() }
     }
 }
 

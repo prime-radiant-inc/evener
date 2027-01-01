@@ -32,7 +32,7 @@ const (
 const (
 	// classifiedLockCountPin is the exact number of lock fields whose rule
 	// class is recorded.
-	classifiedLockCountPin = 35
+	classifiedLockCountPin = 36
 	// unclassifiedLockCountPin is the exact number of lock fields still waiting
 	// for a rule class. The count may go down in a change that lowers this pin;
 	// it never goes up.
@@ -68,7 +68,7 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{agentPackagePath, "Session", "responseSideEffectsMu"}: lockOrder, // before mu, attentionMu, delegateDeliveryMu, notesUpdateMu, metaSaveMu, executionAnnouncements.mu, controller.mu, jm.mu and subagentManager.mu
 	{agentPackagePath, "Session", "delegateDeliveryMu"}:    lockOrder, // delegateDeliveryMu > mu, attentionMu and controller.mu
 	{agentPackagePath, "Session", "metaSaveMu"}:            lockOrder, // under responseSideEffectsMu, notesUpdateMu and modelSwitchPublishMu; before mu
-	{agentPackagePath, "Session", "goalUpdateMu"}:          lockOrder, // goalUpdateMu > mu and jm.mu
+	{agentPackagePath + "/internal/goal", "Runtime", "mu"}: lockOrder, // goalRuntime.mu > mu and jm.mu
 	{agentPackagePath, "Session", "notesUpdateMu"}:         lockOrder, // notesUpdateMu > mu, attentionMu, metaSaveMu, executionAnnouncements.mu and jm.mu
 	{agentPackagePath, "Session", "queueEventsMu"}:         lockOrder, // queueEventsMu > queuePersistMu and mu
 	{agentPackagePath, "Session", "queuePersistMu"}:        lockOrder, // queuePersistMu then briefly mu; never the reverse
@@ -85,17 +85,18 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{agentPackagePath + "/internal/conversation", "ExecutionAnnouncements", "mu"}: lockOrder, // leaf under mu for sampling; under attentionMu, modelSwitchPublishMu, notesUpdateMu and responseSideEffectsMu for publication
 
 	// Exclusion rules.
-	{agentPackagePath, "Session", "delegateExclusionsMu"}:   lockExclusion, // nothing takes s.mu while held
-	{agentPackagePath, "Session", "evidenceProbesMu"}:       lockExclusion, // no other lock, I/O, emit, or channel wait under it
-	{agentPackagePath, "Session", "laneEvidenceMu"}:         lockExclusion, // leaf: nothing is taken under it
-	{agentPackagePath, "Session", "childCommittedSendMu"}:   lockExclusion, // leaf: nothing is taken under it
-	{agentPackagePath, "Session", "uploadsInitMu"}:          lockExclusion, // no staging while the sweep holds it
-	{agentPackagePath, "Session", "externalSessionStartMu"}: lockExclusion, // taken outside any worker lock
-	{agentPackagePath, "Session", "codeEscalationMu"}:       lockExclusion, // at most one pending escalation card per cell
-	{agentPackagePath, "Session", "memoryMu"}:               lockExclusion, // no host I/O under it; shared through the pre-read window
-	{agentPackagePath, "Session", "turnNameRetryMu"}:        lockExclusion, // never held across notify, which takes s.mu
-	{agentPackagePath, "Session", "releaseRetryMu"}:         lockExclusion, // never held across notify, which takes s.mu
+	{agentPackagePath, "Session", "delegateExclusionsMu"}:        lockExclusion, // nothing takes s.mu while held
+	{agentPackagePath, "Session", "evidenceProbesMu"}:            lockExclusion, // no other lock, I/O, emit, or channel wait under it
+	{agentPackagePath, "Session", "laneEvidenceMu"}:              lockExclusion, // leaf: nothing is taken under it
+	{agentPackagePath, "Session", "childCommittedSendMu"}:        lockExclusion, // leaf: nothing is taken under it
+	{agentPackagePath, "Session", "uploadsInitMu"}:               lockExclusion, // no staging while the sweep holds it
+	{agentPackagePath, "Session", "externalSessionStartMu"}:      lockExclusion, // taken outside any worker lock
+	{agentPackagePath + "/internal/memoryview", "Runtime", "mu"}: lockExclusion, // no host I/O under it; shared through the pre-read window
+	{agentPackagePath, "Session", "turnNameRetryMu"}:             lockExclusion, // never held across notify, which takes s.mu
+	{agentPackagePath, "Session", "releaseRetryMu"}:              lockExclusion, // never held across notify, which takes s.mu
 
+	{agentPackagePath + "/internal/codemode", "Runtime", "escMu"}:           lockExclusion, // leaf exclusion: at most one pending escalation card per cell
+	{agentPackagePath + "/internal/codemode", "Runtime", "mu"}:              lockExclusion, // leaf lock: never calls back into host
 	{agentPackagePath + "/internal/supervision/children", "Drain", "Mutex"}: lockExclusion, // leaf: nothing is taken under it
 
 	// Mode rules.
@@ -109,7 +110,6 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	// Unclassified locks, grouped by package path and owner type.
 	// primeradiant.com/evener/agent
 	{"primeradiant.com/evener/agent", "HeadlessClientMutationStore", "mu"}: lockUnclassified,
-	{"primeradiant.com/evener/agent", "NestedToolRequest", "EscalationMu"}: lockUnclassified,
 	{"primeradiant.com/evener/agent", "RetirementController", "mu"}:        lockUnclassified,
 	{"primeradiant.com/evener/agent", "delegateQuietWatchHost", "mu"}:      lockUnclassified,
 	{"primeradiant.com/evener/agent", "diskWait", "mu"}:                    lockUnclassified,
@@ -117,7 +117,6 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{"primeradiant.com/evener/agent", "inlineDelegateState", "mu"}:         lockUnclassified,
 	{"primeradiant.com/evener/agent", "jobManager", "watchActivityMu"}:     lockUnclassified,
 	{"primeradiant.com/evener/agent", "jobManager", "watchPersistMu"}:      lockUnclassified,
-	{"primeradiant.com/evener/agent", "nestedCallScheduler", "mu"}:         lockUnclassified,
 	{"primeradiant.com/evener/agent", "owedBootstrapRestore", "mu"}:        lockUnclassified,
 	{"primeradiant.com/evener/agent", "sessionActivityIndexes", "Mutex"}:   lockUnclassified,
 	{"primeradiant.com/evener/agent", "sessionCodeAgentHost", "mu"}:        lockUnclassified,
@@ -142,13 +141,15 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	// primeradiant.com/evener/agent/internal/artifactstore
 	{"primeradiant.com/evener/agent/internal/artifactstore", "Store", "mu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/codemode
-	{"primeradiant.com/evener/agent/internal/codemode", "WorkerLease", "mu"}:           lockUnclassified,
-	{"primeradiant.com/evener/agent/internal/codemode", "WorkerPool", "mu"}:            lockUnclassified,
-	{"primeradiant.com/evener/agent/internal/codemode", "WorkspaceStore", "mu"}:        lockUnclassified,
-	{"primeradiant.com/evener/agent/internal/codemode", "pauseableTimer", "mu"}:        lockUnclassified,
-	{"primeradiant.com/evener/agent/internal/codemode", "cellRun", "hookStopReasonMu"}: lockUnclassified,
-	{"primeradiant.com/evener/agent/internal/codemode", "cellRun", "stateMu"}:          lockUnclassified,
-	{"primeradiant.com/evener/agent/internal/codemode", "workerEntry", "writeMu"}:      lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "NestedCallScheduler", "mu"}:         lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "NestedToolRequest", "EscalationMu"}: lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "WorkerLease", "mu"}:                 lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "WorkerPool", "mu"}:                  lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "WorkspaceStore", "mu"}:              lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "pauseableTimer", "mu"}:              lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "cellRun", "hookStopReasonMu"}:       lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "cellRun", "stateMu"}:                lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "workerEntry", "writeMu"}:            lockUnclassified,
 	// primeradiant.com/evener/agent/internal/contextmgr
 	{"primeradiant.com/evener/agent/internal/contextmgr", "Manager", "mu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/delegatestore

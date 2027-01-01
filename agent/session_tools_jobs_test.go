@@ -151,3 +151,15 @@ func TestJobStatusDescriptionFallbackToTask(t *testing.T) {
 		t.Fatalf("description = %q, want status_task", decoded.Description)
 	}
 }
+
+func TestS3Cov_JobToolResultMaxChars(t *testing.T) {
+	t.Parallel()
+	if got := jobToolResultMaxChars(nil, "job_status"); got != jobToolResultDefaultMaxChar {
+		t.Fatalf("nil reg => %d", got)
+	}
+	reg := tooldefs.NewRegistry()
+	// Unregistered tool → default.
+	if got := jobToolResultMaxChars(reg, "nope"); got != jobToolResultDefaultMaxChar {
+		t.Fatalf("unregistered => %d", got)
+	}
+}

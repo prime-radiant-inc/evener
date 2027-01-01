@@ -148,7 +148,7 @@ func rosterDeliveryFixture(t *testing.T) (*Session, *jobManager, string, appwire
 func currentHubSignal(s *Session) <-chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.hubWatchSignal
+	return s.hub.WatchSignal()
 }
 
 type rosterRebindWatch struct {

@@ -6,14 +6,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"log/slog"
 	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 
+	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/searchresult"
@@ -1735,4 +1742,1023 @@ func TestRegistryRestrict(t *testing.T) {
 			}
 		})
 	}
+}
+
+// BenchmarkRegistryExecuteCall measures one dispatch of a representative
+// argument body. It pins the dispatch path's parse count: the semantic ledger
+// key and the handler's argument map read one decode.
+func BenchmarkRegistryExecuteCall(b *testing.B) {
+	reg := NewRegistry()
+	var calls int
+	if err := reg.Register(RegisteredTool{
+		Definition: llm.ToolDefinition{Name: "demo"},
+		Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+			calls++
+			// A distinct body each dispatch keeps the repetition nudge out of
+			// the measurement.
+			return TextResult{Output: fmt.Sprintf("done %d", calls)}, nil
+		},
+	}); err != nil {
+		b.Fatal(err)
+	}
+	env := execenv.NewLocalExecutionEnvironment(b.TempDir())
+	call := llm.ToolCallData{
+		ID:   "c1",
+		Name: "demo",
+		Arguments: json.RawMessage(`{"path":"src/main.go","mode":"read","options":{"limit":200,"recursive":true,` +
+			`"pattern":"^func ","filters":["a","b","c"],"labels":{"team":"core","tier":"primary"}},` +
+			`"intent":"Read the function declarations in the entrypoint"}`),
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_ = reg.ExecuteCall(context.Background(), env, call)
+	}
+}
+
+// grepThroughRegistry runs the real grep producer behind a registry whose
+// grep tool carries the default output limit, over a single file of lines.
+func grepThroughRegistry(t *testing.T, lines []string, args string) ExecResult {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "matches.txt"), []byte(strings.Join(lines, "\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := execenv.NewLocalExecutionEnvironment(dir)
+	reg := NewRegistry()
+	if err := reg.Register(RegisteredTool{
+		Definition: DefGrep(),
+		ReadOnly:   true,
+		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+			limit := execenv.DefaultGrepMaxResults
+			if v, ok := args["max_results"].(float64); ok {
+				limit = int(v)
+			}
+			return env.Grep(ctx, "x", "matches.txt", "", false, limit, "content")
+		},
+		Limit: defaultToolLimit("grep"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return reg.ExecuteCall(t.Context(), env, llm.ToolCallData{ID: "g", Name: "grep", Arguments: json.RawMessage(args)})
+}
+
+func repeatLines(n int, line string) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = line
+	}
+	return out
+}
+
+func TestGrepRaisedMaxResultsIsNotRecappedByRegistry(t *testing.T) {
+	t.Parallel()
+	got := grepThroughRegistry(t, repeatLines(400, "x"), `{"pattern":"x","max_results":400}`)
+	if got.IsError || got.Truncated {
+		t.Fatalf("raised max_results was recapped: error=%v truncated=%v", got.IsError, got.Truncated)
+	}
+	if n := searchresult.EntryCount(got.Output); n != 400 {
+		t.Fatalf("entries = %d, want 400", n)
+	}
+}
+
+func TestGrepRegistryTruncationReasonDistinguishesLineCapFromCharCap(t *testing.T) {
+	t.Parallel()
+	byChars := grepThroughRegistry(t, repeatLines(400, "x"+strings.Repeat("y", 100)), `{"pattern":"x","max_results":400}`)
+	if !byChars.Truncated || byChars.TruncatedBy != TruncatedByChars {
+		t.Fatalf("char-cap truncation: truncated=%v by=%q", byChars.Truncated, byChars.TruncatedBy)
+	}
+
+	reg := NewRegistry()
+	if err := reg.Register(RegisteredTool{
+		Definition: DefGrep(),
+		ReadOnly:   true,
+		Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+			return strings.Join(repeatLines(300, "x"), "\n"), nil
+		},
+		Limit: defaultToolLimit("grep"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lineCapped := reg.ExecuteCall(t.Context(), nil, llm.ToolCallData{ID: "g", Name: "grep", Arguments: json.RawMessage(`{"pattern":"x"}`)})
+	if !lineCapped.Truncated || lineCapped.TruncatedBy != TruncatedByLines {
+		t.Fatalf("line-cap truncation: truncated=%v by=%q", lineCapped.Truncated, lineCapped.TruncatedBy)
+	}
+	if lineCapped.TruncatedBy == byChars.TruncatedBy {
+		t.Fatal("line cap and char cap are indistinguishable")
+	}
+}
+
+// TestExecuteCallParsesArgumentsOnce pins the dispatch path to a single JSON
+// parse per call: the semantic failure fingerprint and the handler's argument
+// map read the same decode.
+func TestExecuteCallParsesArgumentsOnce(t *testing.T) {
+	reg := NewRegistry()
+	mustRegister(t, reg, RegisteredTool{
+		Definition: llm.ToolDefinition{Name: "demo"},
+		Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+			return TextResult{Output: "ok"}, nil
+		},
+	})
+	var parses int
+	reg.argumentParseObserver = func() { parses++ }
+
+	res := reg.ExecuteCall(context.Background(), execenv.NewLocalExecutionEnvironment(t.TempDir()), llm.ToolCallData{
+		ID:        "c1",
+		Name:      "demo",
+		Arguments: json.RawMessage(`{"path":"a","nested":{"count":3},"items":[1,2]}`),
+	})
+	if res.IsError {
+		t.Fatalf("dispatch failed: %q", res.Output)
+	}
+	if parses != 1 {
+		t.Fatalf("argument parses = %d, want 1", parses)
+	}
+}
+
+// TestExecuteCallReusesParsedArgumentsForTheHandler proves the reused decode
+// reaches the handler with encoding/json's own types: numbers are float64 and
+// the top-level intent the fingerprint drops survives for the registry to
+// thread onto the context.
+func TestExecuteCallReusesParsedArgumentsForTheHandler(t *testing.T) {
+	reg := NewRegistry()
+	var got map[string]any
+	var intent string
+	mustRegister(t, reg, RegisteredTool{
+		Definition: llm.ToolDefinition{Name: "demo"},
+		Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+			got = args
+			intent = IntentFromContext(ctx)
+			return TextResult{Output: "ok"}, nil
+		},
+	})
+
+	res := reg.ExecuteCall(context.Background(), execenv.NewLocalExecutionEnvironment(t.TempDir()), llm.ToolCallData{
+		ID:        "c1",
+		Name:      "demo",
+		Arguments: json.RawMessage(`{"intent":"check","count":3,"ratio":1.5,"items":[1,2]}`),
+	})
+	if res.IsError {
+		t.Fatalf("dispatch failed: %q", res.Output)
+	}
+	if intent != "check" {
+		t.Fatalf("intent = %q, want the parsed argument", intent)
+	}
+	if _, isNumber := got["count"].(json.Number); isNumber {
+		t.Fatalf("handler saw json.Number, want encoding/json's float64: %#v", got["count"])
+	}
+	if count, ok := got["count"].(float64); !ok || count != 3 {
+		t.Fatalf("count = %#v, want float64(3)", got["count"])
+	}
+	if ratio, ok := got["ratio"].(float64); !ok || ratio != 1.5 {
+		t.Fatalf("ratio = %#v, want float64(1.5)", got["ratio"])
+	}
+	items, ok := got["items"].([]any)
+	if !ok || len(items) != 2 {
+		t.Fatalf("items = %#v, want two decoded elements", got["items"])
+	}
+	if first, ok := items[0].(float64); !ok || first != 1 {
+		t.Fatalf("items[0] = %#v, want float64(1)", items[0])
+	}
+}
+
+// TestExecuteCallNonObjectArgumentsKeepTheDecoderDiagnostic covers the paths
+// that cannot reuse the parsed value: the tool's own decoder stays in charge of
+// the rejection, so a non-object root and a number encoding/json refuses keep
+// their existing diagnostics.
+func TestExecuteCallNonObjectArgumentsKeepTheDecoderDiagnostic(t *testing.T) {
+	for _, arguments := range []string{`[]`, `"text"`, `{"n":1e400}`} {
+		t.Run(arguments, func(t *testing.T) {
+			reg := NewRegistry()
+			mustRegister(t, reg, RegisteredTool{
+				Definition: llm.ToolDefinition{Name: "demo"},
+				Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+					return TextResult{Output: "ok"}, nil
+				},
+			})
+			res := reg.ExecuteCall(context.Background(), execenv.NewLocalExecutionEnvironment(t.TempDir()), llm.ToolCallData{
+				ID:        "c1",
+				Name:      "demo",
+				Arguments: json.RawMessage(arguments),
+			})
+			if !res.IsError {
+				t.Fatalf("expected a rejection for %s", arguments)
+			}
+			if !strings.Contains(res.Output, "invalid tool arguments JSON") {
+				t.Fatalf("output = %q, want the decoder diagnostic", res.Output)
+			}
+		})
+	}
+}
+
+// TestExecuteCallAllocationBudgetKeepsOneDecode pins the measured reduction the
+// shared parse buys, not just the observer count: the handler's second decode
+// would allocate its own map, strings and decoded values per call, so the
+// per-call allocation count is the observable that regresses when it returns.
+// The bound is the measured count (76 plain, 81 under the race detector) with
+// room for unrelated growth on the path; the second decode alone adds tens of
+// allocations.
+const executeCallAllocationBudget = 90
+
+func TestExecuteCallAllocationBudgetKeepsOneDecode(t *testing.T) {
+	reg := NewRegistry()
+	mustRegister(t, reg, RegisteredTool{
+		Definition: llm.ToolDefinition{Name: "demo"},
+		Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+			return TextResult{Output: "ok"}, nil
+		},
+	})
+	env := execenv.NewLocalExecutionEnvironment(t.TempDir())
+	call := llm.ToolCallData{ID: "c1", Name: "demo", Arguments: json.RawMessage(`{"path":"a","nested":{"count":3},"items":[1,2,3]}`)}
+	ctx := context.Background()
+	var failed string
+	allocs := testing.AllocsPerRun(100, func() {
+		if res := reg.ExecuteCall(ctx, env, call); res.IsError {
+			failed = res.Output
+		}
+	})
+	if failed != "" {
+		t.Fatalf("dispatch failed: %q", failed)
+	}
+	if allocs > executeCallAllocationBudget {
+		t.Fatalf("ExecuteCall allocated %v per run, want at most %v: the handler decoded the arguments a second time", allocs, executeCallAllocationBudget)
+	}
+}
+
+// A read_file or memory_read result cut by the character cap names the lines it
+// dropped as an offset/limit window, so the model can fetch what it is missing.
+func TestTruncatedReadFileExposesOmittedLineRange(t *testing.T) {
+	t.Parallel()
+	const total = 5000
+	buildNumbered := func(sep string) string {
+		var sb strings.Builder
+		for i := 1; i <= total; i++ {
+			fmt.Fprintf(&sb, "%d%ssome source line of moderate length\n", i, sep)
+		}
+		return sb.String()
+	}
+	for _, tc := range []struct {
+		name string
+		def  llm.ToolDefinition
+		args string
+		sep  string
+	}{
+		{name: "read_file_tab", def: DefReadFile(), args: `{"file_path":"f"}`, sep: "\t"},
+		{name: "read_file_colon", def: DefReadFile(), args: `{"file_path":"f"}`, sep: ":"},
+		{name: "memory_read_tab", def: DefMemoryRead(), args: `{"scope":"personal","file_path":"f.md"}`, sep: "\t"},
+		{name: "memory_read_colon", def: DefMemoryRead(), args: `{"scope":"personal","file_path":"f.md"}`, sep: ":"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			text := buildNumbered(tc.sep)
+			reg := NewRegistry()
+			if err := reg.Register(RegisteredTool{
+				Definition: tc.def,
+				ReadOnly:   true,
+				Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+					return text, nil
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			reg.OverrideLimits(map[string]schema.ToolOutputLimit{
+				tc.def.Name: {MaxChars: 50_000, Strategy: schema.TruncHeadTail},
+			})
+			got := reg.ExecuteCall(t.Context(), nil, llm.ToolCallData{ID: "r", Name: tc.def.Name, Arguments: json.RawMessage(tc.args)})
+			if !got.Truncated || got.OmittedLines == nil {
+				t.Fatalf("truncated=%v omitted=%v", got.Truncated, got.OmittedLines)
+			}
+			from, to := got.OmittedLines.From, got.OmittedLines.To
+			if from <= 1 || to >= total || from > to {
+				t.Fatalf("omitted range %d-%d is not interior to 1-%d", from, to, total)
+			}
+			// The rendered output must tell the model what it cut: the window's
+			// own numbers, from the structured field — never the hint's wording.
+			if !strings.Contains(got.Output, strconv.Itoa(from)+"-"+strconv.Itoa(to)) {
+				t.Fatalf("truncated output must name the omitted window %d-%d: %.300q", from, to, got.Output)
+			}
+			// Every line outside the window must be present whole; the window is
+			// exactly what offset/limit must refetch.
+			shown := map[int]bool{}
+			for line := range strings.SplitSeq(got.Output, "\n") {
+				num, _, ok := strings.Cut(line, tc.sep)
+				if n, err := strconv.Atoi(strings.TrimSpace(num)); ok && err == nil {
+					shown[n] = true
+				}
+			}
+			for n := 1; n <= total; n++ {
+				inWindow := n >= from && n <= to
+				if !inWindow && !shown[n] {
+					t.Fatalf("line %d is outside the omitted window %d-%d but missing from output", n, from, to)
+				}
+			}
+		})
+	}
+}
+
+func TestReadFileDefaultLimitUsesTruncHead(t *testing.T) {
+	t.Parallel()
+	reg := NewRegistry()
+	body := "1\tfirst line sentinel\n" + strings.Repeat("2\tmiddle padding line\n", 3000) + "3002\ttail line sentinel\n"
+	if err := reg.Register(RegisteredTool{
+		Definition: DefReadFile(),
+		ReadOnly:   true,
+		Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+			return body, nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := reg.ExecuteCall(t.Context(), nil, llm.ToolCallData{ID: "r", Name: "read_file", Arguments: json.RawMessage(`{"file_path":"f"}`)})
+	if !got.Truncated || got.TruncatedBy != TruncatedByChars {
+		t.Fatalf("truncated=%v by=%q, want true/%q", got.Truncated, got.TruncatedBy, TruncatedByChars)
+	}
+	if !strings.Contains(got.Output, "first line sentinel") {
+		t.Fatalf("TruncHead must preserve line 1: %.200q", got.Output)
+	}
+	if strings.Contains(got.Output, "tail line sentinel") {
+		t.Fatalf("TruncHead must drop the tail, not keep it")
+	}
+}
+
+func TestTextResultPassesThroughReadMetadata(t *testing.T) {
+	t.Parallel()
+	reg := NewRegistry()
+	if err := reg.Register(RegisteredTool{
+		Definition: DefReadFile(),
+		ReadOnly:   true,
+		Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+			return TextResult{
+				Output:        "1\ta\n",
+				ReadStartLine: 1,
+				ReadEndLine:   40,
+				ReadClamped:   true,
+			}, nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := reg.ExecuteCall(t.Context(), nil, llm.ToolCallData{ID: "r", Name: "read_file", Arguments: json.RawMessage(`{"file_path":"f"}`)})
+	if got.Output != "1\ta\n" {
+		t.Fatalf("Output = %q, want %q unchanged", got.Output, "1\ta\n")
+	}
+	if got.Truncated || got.ReadStartLine != 1 || got.ReadEndLine != 40 || !got.ReadClamped {
+		t.Fatalf("ExecResult metadata = truncated=%v start=%d end=%d clamped=%v", got.Truncated, got.ReadStartLine, got.ReadEndLine, got.ReadClamped)
+	}
+}
+
+func TestReadFileLongPathDoesNotTripRegistryTruncHead(t *testing.T) {
+	t.Parallel()
+	// The fixture path is ~2,500 bytes, past macOS PATH_MAX (1024), so it lives
+	// in an in-memory filesystem where that length is legal on every platform.
+	baseDir := "/work"
+	memfs := afero.NewMemMapFs()
+	seg := strings.Repeat("d", 100)
+	var relParts []string
+	for len(filepath.Join(relParts...)) < 2450 {
+		relParts = append(relParts, seg)
+	}
+	relPath := filepath.Join(append(relParts, "target.txt")...)
+	fullPath := filepath.Join(baseDir, relPath)
+	if err := memfs.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := afero.WriteFile(memfs, fullPath, []byte(strings.Repeat("x", 60000)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := execenv.NewLocalExecutionEnvironment(baseDir).SetFs(memfs)
+	t.Cleanup(env.Cleanup)
+
+	reg := NewRegistry()
+	if err := reg.Register(RegisteredTool{
+		Definition: DefReadFile(),
+		ReadOnly:   true,
+		Exec: func(ctx context.Context, e execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+			off, lim := 1, 1
+			out, meta, err := e.(execenv.RichFileReader).ReadFileRichCtx(ctx, args["file_path"].(string), &off, &lim)
+			if err != nil {
+				return nil, err
+			}
+			return TextResult{
+				Output:        out,
+				ReadStartLine: meta.StartLine,
+				ReadEndLine:   meta.EndLine,
+			}, nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rawArgs, _ := json.Marshal(map[string]any{"file_path": relPath, "offset": 1, "limit": 1})
+	got := reg.ExecuteCall(t.Context(), env, llm.ToolCallData{ID: "r", Name: "read_file", Arguments: rawArgs})
+	if got.IsError {
+		t.Fatalf("unexpected error: %s", got.Output)
+	}
+	if utf8.RuneCountInString(got.Output) > 50_000 {
+		t.Fatalf("output runes = %d, want <= 50000", utf8.RuneCountInString(got.Output))
+	}
+	if !strings.Contains(got.Output, relPath) || !strings.Contains(got.Output, "60000") {
+		t.Fatalf("registry TruncHead chopped off execenv footer")
+	}
+	if got.Output != got.RecoverableOutput {
+		t.Fatalf("registry TruncHead modified execenv output (output len=%d recoverable len=%d)", len(got.Output), len(got.RecoverableOutput))
+	}
+	if got.Truncated {
+		t.Fatalf("registry marked long-path output truncated when it fit under 50,000 chars")
+	}
+}
+
+func TestCompileSchema_RejectsExternalFileRef(t *testing.T) {
+	t.Parallel()
+
+	secret := filepath.Join(t.TempDir(), "secret.json")
+	if err := os.WriteFile(secret, []byte(`{"type":"string"}`), 0o600); err != nil {
+		t.Fatalf("write temp schema: %v", err)
+	}
+
+	params := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"x": map[string]any{"$ref": "file://" + secret},
+		},
+	}
+	if _, err := compileSchema(params); !errors.Is(err, llm.ErrExternalSchemaRef) {
+		t.Fatalf("compileSchema(file ref) error = %v, want errors.Is(_, llm.ErrExternalSchemaRef)", err)
+	}
+}
+
+func TestCompileSchema_EnforcesRegistrySizeCapAndAllowsDeepMCPSchema(t *testing.T) {
+	t.Parallel()
+
+	if llm.MaxRegistrySchemaBytes != MaxToolArgumentBytes {
+		t.Fatalf("llm.MaxRegistrySchemaBytes = %d, want MaxToolArgumentBytes (%d)", llm.MaxRegistrySchemaBytes, MaxToolArgumentBytes)
+	}
+
+	t.Run("allows 96 KiB depth-20 nested object schema", func(t *testing.T) {
+		t.Parallel()
+		// 9 nested properties levels + additionalProperties = JSON depth 20.
+		inner := map[string]any{
+			"type":                 "object",
+			"additionalProperties": map[string]any{"type": "string"},
+		}
+		for range 9 {
+			inner = map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"n": inner,
+				},
+			}
+		}
+		inner["description"] = strings.Repeat("a", 96<<10)
+
+		schema, err := compileSchema(inner)
+		if err != nil {
+			t.Fatalf("compileSchema(96 KiB depth-20) error = %v", err)
+		}
+		if err := schema.Validate(map[string]any{}); err != nil {
+			t.Fatalf("Validate(empty object) error = %v", err)
+		}
+	})
+
+	t.Run("rejects schema over 2 MiB", func(t *testing.T) {
+		t.Parallel()
+		oversize := map[string]any{
+			"type":        "object",
+			"description": strings.Repeat("x", llm.MaxRegistrySchemaBytes),
+		}
+		if _, err := compileSchema(oversize); !errors.Is(err, llm.ErrSchemaTooLarge) {
+			t.Fatalf("compileSchema(>2 MiB) error = %v, want errors.Is(_, llm.ErrSchemaTooLarge)", err)
+		}
+	})
+}
+
+// Keeping a prefix of the notes instead of dropping their whole suffix must
+// fail this test. The real grep producer supplies the note, not copied prose.
+func TestToolRegistry_GrepCharacterCapDropsWholeNotes(t *testing.T) {
+	t.Parallel()
+	// The issue reported sixteen reachable sizes. Include that whole window,
+	// the wider window with today's producer, and its neighboring boundaries.
+	for size := 19_999; size <= 20_024; size++ {
+		t.Run(strconv.Itoa(size), func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			path := filepath.Join(dir, "matches.go")
+			env := execenv.NewLocalExecutionEnvironment(dir)
+			rows := make([]string, 198)
+			for i := range rows {
+				rows[i] = "x"
+			}
+			grep := func(ctx context.Context) (string, error) {
+				return env.Grep(ctx, "x", path, "", false, 197, "content")
+			}
+			writeRows := func() {
+				t.Helper()
+				if err := os.WriteFile(path, []byte(strings.Join(rows, "\n")), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeRows()
+			baseline, err := grep(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows[0] += strings.Repeat("x", size-utf8.RuneCountInString(baseline))
+			writeRows()
+			raw, err := grep(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			entries, notes := searchresult.Split(raw)
+			if utf8.RuneCountInString(raw) != size || notes == "" || searchresult.EntryCount(raw) != 197 {
+				t.Fatalf("invalid fixture: size=%d, entries=%d, notes=%q", utf8.RuneCountInString(raw), searchresult.EntryCount(raw), notes)
+			}
+			reg := NewRegistry()
+			limit := defaultToolLimit("grep")
+			if err := reg.Register(RegisteredTool{
+				Definition: llm.ToolDefinition{Name: "grep", Description: "Search the fixture"},
+				Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, _ map[string]any) (any, error) {
+					return grep(ctx)
+				},
+				Limit: limit,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			got := reg.ExecuteCall(t.Context(), env, llm.ToolCallData{ID: "grep-note", Name: "grep", Arguments: json.RawMessage(`{}`)})
+			if got.IsError || got.FullOutput != raw || got.RecoverableOutput != raw {
+				t.Fatal("dispatch failed or original output was not preserved")
+			}
+			if size <= limit.MaxChars {
+				if got.Truncated || got.Output != raw {
+					t.Fatalf("fitting result changed: truncated=%v", got.Truncated)
+				}
+				return
+			}
+			shown, suffix := searchresult.Split(got.Output)
+			if !got.Truncated || shown != entries {
+				t.Fatalf("entry prefix changed or truncation not reported: truncated=%v, shown=%d runes, entries=%d runes", got.Truncated, utf8.RuneCountInString(shown), utf8.RuneCountInString(entries))
+			}
+			if blocks := strings.Split(suffix, "\n\n"); len(blocks) != 1 {
+				t.Fatalf("source note survived the character cut: notes=%q", suffix)
+			}
+			marker, _, _ := strings.Cut(suffix, "\n") // The registry indicator follows the character marker.
+			if n := utf8.RuneCountInString(shown + "\n\n" + marker); n > limit.MaxChars {
+				t.Fatalf("character cutter exceeded cap: %d > %d", n, limit.MaxChars)
+			}
+			assertRemovedRunes(t, marker, size-utf8.RuneCountInString(shown))
+		})
+	}
+}
+
+func TestHasTrailingGrepTimeoutNote(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{name: "final note", text: searchresult.WithNotes("a.go:1:x", "other", searchresult.GrepTimeoutNote), want: true},
+		{name: "not final", text: searchresult.WithNotes("a.go:1:x", searchresult.GrepTimeoutNote, "other"), want: false},
+		{name: "raw tail line", text: searchresult.WithNotes("a.go:1:x", "tail:\n"+searchresult.GrepTimeoutNote+"\nfile.txt\x001:x"), want: false},
+		{name: "match text only", text: "a.go:1:" + searchresult.GrepTimeoutNote, want: false},
+	}
+	for _, tc := range cases {
+		if got := HasTrailingGrepTimeoutNote(tc.text); got != tc.want {
+			t.Errorf("%s: HasTrailingGrepTimeoutNote = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestGrepTimeoutNoteSurvivesClipping: a successful grep partial's timeout
+// note is reattached once when clipping drops the original notes, while
+// structured matches/truncated and the original full text remain intact.
+func TestGrepTimeoutNoteSurvivesClipping(t *testing.T) {
+	t.Parallel()
+	lim := defaultToolLimit("grep")
+
+	t.Run("below character limit unchanged", func(t *testing.T) {
+		t.Parallel()
+		full := searchresult.WithNotes("a.go:1:needle", "other note", searchresult.GrepTimeoutNote)
+		got := dispatchedResult("grep", "id", lim, StructuredResult{
+			Output: full,
+			Value:  map[string]any{"matches": []any{"a.go"}, "truncated": true},
+		}, nil)
+		if got.IsError || got.Truncated || got.Output != full || got.FullOutput != full || got.RecoverableOutput != full {
+			t.Fatalf("fitting result changed: %+v", got)
+		}
+		if _, notes := searchresult.Split(got.Output); strings.Count(notes, searchresult.GrepTimeoutNote) != 1 {
+			t.Fatalf("notes = %q, want one timeout note", notes)
+		}
+	})
+
+	for _, tc := range []struct {
+		name  string
+		entry string
+		lines int
+	}{
+		{name: "above character limit", entry: "a.go:1:" + strings.Repeat("x", 30_000), lines: 1},
+		{name: "past line cap", entry: "a.go:1:needle", lines: 260},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			entries := strings.Repeat(tc.entry+"\n", tc.lines)
+			entries = strings.TrimSuffix(entries, "\n")
+			full := searchresult.WithNotes(entries, "other note", searchresult.GrepTimeoutNote)
+			got := dispatchedResult("grep", "id", lim, StructuredResult{
+				Output: full,
+				Value:  map[string]any{"matches": []any{"a.go"}, "truncated": true},
+			}, nil)
+			if got.IsError || !got.Truncated || got.FullOutput != full || got.RecoverableOutput != full {
+				t.Fatalf("clipped result = %+v, want success with original full output", got)
+			}
+			if got.StructuredValue == nil {
+				t.Fatal("structured value was lost")
+			}
+			if strings.Count(got.Output, searchresult.GrepTimeoutNote) != 1 {
+				t.Fatalf("output has %d timeout notes, want exactly 1:\n%s", strings.Count(got.Output, searchresult.GrepTimeoutNote), got.Output)
+			}
+			_, notes := searchresult.Split(got.Output)
+			if !strings.HasSuffix(notes, searchresult.GrepTimeoutNote) {
+				t.Fatalf("timeout note is not the final note: %q", notes)
+			}
+		})
+	}
+
+	t.Run("phrase in a match never triggers a note", func(t *testing.T) {
+		t.Parallel()
+		entry := "a.go:1:" + searchresult.GrepTimeoutNote + " " + strings.Repeat("x", 21_000)
+		full := searchresult.WithNotes(entry, "other note")
+		got := dispatchedResult("grep", "id", lim, StructuredResult{
+			Output: full,
+			Value:  map[string]any{"matches": []any{"a.go"}, "truncated": false},
+		}, nil)
+		if got.IsError || !got.Truncated {
+			t.Fatalf("clipped match result = %+v, want truncated success", got)
+		}
+		_, notes := searchresult.Split(got.Output)
+		if strings.Contains(notes, searchresult.GrepTimeoutNote) {
+			t.Fatalf("a match phrase triggered a timeout note: %q", notes)
+		}
+	})
+
+	t.Run("error summary keeps IsError and Err", func(t *testing.T) {
+		t.Parallel()
+		cause := context.DeadlineExceeded
+		const diagnostic = "opaque-grep-timeout-diagnostic-7c1f"
+		got := dispatchedResult("grep", "id", lim, diagnostic, cause)
+		if !strings.Contains(got.Output, diagnostic) {
+			t.Fatalf("error output = %q, want diagnostic %q", got.Output, diagnostic)
+		}
+		if !got.IsError || !errors.Is(got.Err, cause) {
+			t.Fatalf("error result = %+v, want IsError and preserved deadline cause", got)
+		}
+	})
+}
+
+// The prefix must stop before the notes even if the marker's count grows a
+// digit, the separator is only partly in budget, or the notes contain blocks.
+func TestTruncateCharsFromTail_AtomicNotes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		entries string
+		notes   string
+		limit   int
+		kept    int
+	}{
+		{name: "cut before separator", entries: strings.Repeat("x", 105), notes: strings.Repeat("N", 80), limit: 160, kept: 103},
+		{name: "cut at separator", entries: strings.Repeat("x", 103), notes: strings.Repeat("N", 80), limit: 160, kept: 103},
+		{name: "cut inside separator", entries: strings.Repeat("x", 102), notes: strings.Repeat("N", 80), limit: 160, kept: 102},
+		{name: "cut inside unbracketed note", entries: strings.Repeat("x", 90), notes: strings.Repeat("N", 80), limit: 160, kept: 90},
+		{name: "multiple note blocks", entries: strings.Repeat("x", 90), notes: strings.Repeat("N", 40) + "\n" + strings.Repeat("Q", 40) + "\n\n" + strings.Repeat("R", 40), limit: 160, kept: 90},
+		{name: "notes only", notes: strings.Repeat("N", 200), limit: 80, kept: 0},
+		{name: "unicode entries and notes", entries: strings.Repeat("界", 90), notes: strings.Repeat("語", 80), limit: 160, kept: 90},
+		{name: "removed count gains digits", entries: strings.Repeat("x", 100), notes: strings.Repeat("N", 98), limit: 199, kept: 100},
+		{name: "no notes", entries: strings.Repeat("x", 100), limit: 80, kept: 23},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := tc.entries
+			if tc.notes != "" {
+				source = searchresult.WithNotes(tc.entries, tc.notes)
+			}
+			got, truncated := truncateCharsFromTailWithStatus(source, tc.limit)
+			shown, marker := searchresult.Split(got)
+			wantPrefix := string([]rune(tc.entries)[:tc.kept])
+			if !truncated || shown != wantPrefix {
+				t.Fatalf("wrong source prefix: truncated=%v, shown=%q, want=%q", truncated, shown, wantPrefix)
+			}
+			if strings.Contains(marker, "\n") {
+				t.Fatalf("a source note or separator fragment survived: %q", marker)
+			}
+			if n := utf8.RuneCountInString(got); n > tc.limit {
+				t.Fatalf("output exceeded character cap: %d > %d", n, tc.limit)
+			}
+			assertRemovedRunes(t, marker, utf8.RuneCountInString(source)-tc.kept)
+		})
+	}
+}
+
+func TestTruncateCharsFromTail_FittingNotesRemainWhole(t *testing.T) {
+	t.Parallel()
+	source := searchresult.WithNotes("a.go:1:x", "SENTINEL-NOTE", "SECOND-NOTE")
+	for _, limit := range []int{-1, 0, utf8.RuneCountInString(source), utf8.RuneCountInString(source) + 1} {
+		got, truncated := truncateCharsFromTailWithStatus(source, limit)
+		if truncated || got != source {
+			t.Fatalf("limit %d changed a fitting result: truncated=%v, got=%q", limit, truncated, got)
+		}
+	}
+}
+
+func TestTruncateHeadCount_CharacterCutDropsLineSummary(t *testing.T) {
+	t.Parallel()
+	// A large line count makes the summary wider than the character marker.
+	// Cutting just one rune off the assembled result used to keep its "[".
+	source := strings.Repeat("x\n", 9_999) + "x"
+	assembled, _ := truncateHeadCountReason(source, 5_000, 0)
+	got, reason := truncateHeadCountReason(source, 5_000, utf8.RuneCountInString(assembled)-1)
+	truncated := reason != ""
+	shown, marker := searchresult.Split(got)
+	wantEntries := strings.Repeat("x\n", 4_999) + "x"
+	if !truncated || shown != wantEntries || strings.Contains(marker, "\n") {
+		t.Fatalf("partial line summary survived: truncated=%v, shown=%d runes, notes=%q", truncated, utf8.RuneCountInString(shown), marker)
+	}
+	assertRemovedRunes(t, marker, utf8.RuneCountInString(assembled)-utf8.RuneCountInString(wantEntries))
+}
+
+// The marker's numeric field, not its English wording, describes the cut.
+func assertRemovedRunes(t *testing.T, marker string, want int) {
+	t.Helper()
+	fields := strings.FieldsFunc(marker, func(r rune) bool { return !unicode.IsDigit(r) })
+	if len(fields) != 1 {
+		t.Fatalf("marker must describe one removal count: %q", marker)
+	}
+	got, err := strconv.Atoi(fields[0])
+	if err != nil || got != want {
+		t.Fatalf("removed runes = %s (%v), want %d, marker=%q", fields[0], err, want, marker)
+	}
+	if !strings.HasPrefix(marker, "[") || !strings.HasSuffix(marker, "]") {
+		t.Fatalf("marker is not complete: %q", marker)
+	}
+}
+
+func encodeMinimalPNG(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatalf("png.Encode: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestDispatchedResult_StructuredResultPreservesTextAndValue(t *testing.T) {
+	t.Parallel()
+
+	t.Run("success preserves exact output and structured value", func(t *testing.T) {
+		t.Parallel()
+		reg := NewRegistry()
+		wantVal := map[string]any{
+			"items":     []string{"alpha", "beta"},
+			"truncated": false,
+		}
+		if err := reg.Register(RegisteredTool{
+			Definition: llm.ToolDefinition{
+				Name:        "structured_probe",
+				Description: "Returns a structured result",
+				Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+			ReadOnly: true,
+			Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+				return StructuredResult{
+					Output: "alpha\nbeta",
+					Value:  wantVal,
+				}, nil
+			},
+		}); err != nil {
+			t.Fatalf("Register: %v", err)
+		}
+
+		res := reg.ExecuteCall(t.Context(), nil, llm.ToolCallData{
+			ID:        "call_ok",
+			Name:      "structured_probe",
+			Arguments: json.RawMessage(`{}`),
+		})
+		if res.IsError {
+			t.Fatalf("unexpected error: %v (%q)", res.Err, res.Output)
+		}
+		if res.Output != "alpha\nbeta" {
+			t.Fatalf("Output = %q, want %q", res.Output, "alpha\nbeta")
+		}
+		if !reflect.DeepEqual(res.StructuredValue, wantVal) {
+			t.Fatalf("StructuredValue = %#v, want %#v", res.StructuredValue, wantVal)
+		}
+		if res.BreakerHint != "" {
+			t.Fatalf("BreakerHint = %q, want empty on first call", res.BreakerHint)
+		}
+
+		// Side-channel fields must carry json:"-" so JSON serialization omits them.
+		raw, err := json.Marshal(res)
+		if err != nil {
+			t.Fatalf("json.Marshal(ExecResult): %v", err)
+		}
+		var wire map[string]any
+		if err := json.Unmarshal(raw, &wire); err != nil {
+			t.Fatalf("json.Unmarshal: %v", err)
+		}
+		for _, omitted := range []string{"StructuredValue", "ImageSourcePath", "BreakerHint"} {
+			if _, exists := wire[omitted]; exists {
+				t.Errorf("JSON output unexpectedly included %q: %s", omitted, raw)
+			}
+		}
+	})
+
+	t.Run("error with err!=nil preserves both Err and StructuredValue", func(t *testing.T) {
+		t.Parallel()
+		reg := NewRegistry()
+		sentinelErr := errors.New("tool_level_err")
+		wantVal := map[string]any{"code": 429, "retry": true}
+		if err := reg.Register(RegisteredTool{
+			Definition: llm.ToolDefinition{
+				Name:        "mcp_err_probe",
+				Description: "Returns StructuredResult alongside an error",
+				Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+			Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+				return StructuredResult{
+					Output: "[MCP Error] rate limited",
+					Value:  wantVal,
+				}, sentinelErr
+			},
+		}); err != nil {
+			t.Fatalf("Register: %v", err)
+		}
+
+		res := reg.ExecuteCall(t.Context(), nil, llm.ToolCallData{
+			ID:        "call_err",
+			Name:      "mcp_err_probe",
+			Arguments: json.RawMessage(`{}`),
+		})
+		if !res.IsError {
+			t.Fatal("IsError = false, want true")
+		}
+		if !errors.Is(res.Err, sentinelErr) {
+			t.Fatalf("Err = %v, want %v", res.Err, sentinelErr)
+		}
+		if res.Output != "[MCP Error] rate limited" {
+			t.Fatalf("Output = %q, want %q", res.Output, "[MCP Error] rate limited")
+		}
+		if !reflect.DeepEqual(res.StructuredValue, wantVal) {
+			t.Fatalf("StructuredValue = %#v, want %#v", res.StructuredValue, wantVal)
+		}
+	})
+
+	t.Run("ImageResult propagates ImageSourcePath and TextResult propagates StructuredValue", func(t *testing.T) {
+		t.Parallel()
+		reg := NewRegistry()
+		pngBytes := encodeMinimalPNG(t)
+		if err := reg.Register(RegisteredTool{
+			Definition: llm.ToolDefinition{
+				Name:        "img_probe",
+				Description: "Returns ImageResult with SourcePath",
+				Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+			Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+				return ImageResult{
+					Text:       "[image: png]",
+					Data:       pngBytes,
+					MediaType:  "image/png",
+					SourcePath: "assets/logo.png",
+				}, nil
+			},
+		}); err != nil {
+			t.Fatalf("Register img_probe: %v", err)
+		}
+
+		imgRes := reg.ExecuteCall(t.Context(), nil, llm.ToolCallData{
+			ID:        "call_img",
+			Name:      "img_probe",
+			Arguments: json.RawMessage(`{}`),
+		})
+		if imgRes.IsError {
+			t.Fatalf("unexpected img error: %s", imgRes.Output)
+		}
+		if imgRes.ImageSourcePath != "assets/logo.png" {
+			t.Fatalf("ImageSourcePath = %q, want %q", imgRes.ImageSourcePath, "assets/logo.png")
+		}
+
+		wantTextVal := map[string]any{"path": "a.txt", "offset": 1, "truncated": false}
+		if err := reg.Register(RegisteredTool{
+			Definition: llm.ToolDefinition{
+				Name:        "text_probe",
+				Description: "Returns TextResult with StructuredValue",
+				Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+			Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+				return TextResult{
+					Output:          "1\thello",
+					FullOutput:      "1\thello",
+					ReadStartLine:   1,
+					ReadEndLine:     1,
+					StructuredValue: wantTextVal,
+				}, nil
+			},
+		}); err != nil {
+			t.Fatalf("Register text_probe: %v", err)
+		}
+
+		textRes := reg.ExecuteCall(t.Context(), nil, llm.ToolCallData{
+			ID:        "call_txt",
+			Name:      "text_probe",
+			Arguments: json.RawMessage(`{}`),
+		})
+		if textRes.Output != "1\thello" || textRes.ReadStartLine != 1 || textRes.ReadEndLine != 1 {
+			t.Fatalf("TextResult output/meta = %+v", textRes)
+		}
+		if !reflect.DeepEqual(textRes.StructuredValue, wantTextVal) {
+			t.Fatalf("TextResult StructuredValue = %#v, want %#v", textRes.StructuredValue, wantTextVal)
+		}
+
+		wantStateVal := map[string]any{"stdout": "full output", "exit_code": 0}
+		if err := reg.Register(RegisteredTool{
+			Definition: llm.ToolDefinition{
+				Name:        "state_probe",
+				Description: "Returns StateResult with StructuredValue",
+				Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+			Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+				return StateResult{
+					Output:          "compact digest",
+					State:           map[string]any{"job_id": "job_1"},
+					StructuredValue: wantStateVal,
+				}, nil
+			},
+		}); err != nil {
+			t.Fatalf("Register state_probe: %v", err)
+		}
+
+		stateRes := reg.ExecuteCall(t.Context(), nil, llm.ToolCallData{
+			ID:        "call_state",
+			Name:      "state_probe",
+			Arguments: json.RawMessage(`{}`),
+		})
+		if stateRes.IsError {
+			t.Fatalf("state_probe error: %s", stateRes.Output)
+		}
+		if stateRes.Output != "compact digest" {
+			t.Fatalf("StateResult Output = %q, want %q", stateRes.Output, "compact digest")
+		}
+		if !reflect.DeepEqual(stateRes.StructuredValue, wantStateVal) {
+			t.Fatalf("StateResult StructuredValue = %#v, want %#v", stateRes.StructuredValue, wantStateVal)
+		}
+		// Ensure StructuredValue stays json:"-" on StateResult.
+		rawState, _ := json.Marshal(StateResult{Output: "ok", StructuredValue: wantStateVal})
+		if strings.Contains(string(rawState), "StructuredValue") || strings.Contains(string(rawState), "full output") {
+			t.Fatalf("StateResult JSON leaked StructuredValue: %s", string(rawState))
+		}
+	})
+
+	t.Run("repetition breaker sets BreakerHint alongside appended Output nudge", func(t *testing.T) {
+		t.Parallel()
+		reg := NewRegistry()
+		wantVal := map[string]any{"count": 1}
+		if err := reg.Register(RegisteredTool{
+			Definition: llm.ToolDefinition{
+				Name:        "repeat_probe",
+				Description: "Always returns the same structured result",
+				Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+			ReadOnly: true,
+			Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+				return StructuredResult{
+					Output: "same-body",
+					Value:  wantVal,
+				}, nil
+			},
+		}); err != nil {
+			t.Fatalf("Register: %v", err)
+		}
+
+		call := llm.ToolCallData{ID: "c1", Name: "repeat_probe", Arguments: json.RawMessage(`{}`)}
+		r1 := reg.ExecuteCall(t.Context(), nil, call)
+		if r1.BreakerHint != "" {
+			t.Fatalf("call 1 BreakerHint = %q, want empty", r1.BreakerHint)
+		}
+		if r1.Output != "same-body" {
+			t.Fatalf("call 1 Output = %q, want %q", r1.Output, "same-body")
+		}
+
+		call.ID = "c2"
+		r2 := reg.ExecuteCall(t.Context(), nil, call)
+		if r2.BreakerHint == "" {
+			t.Fatalf("call 2 BreakerHint = empty, want non-empty repetition nudge")
+		}
+		if !IsBreakerNudge(r2.BreakerHint) {
+			t.Fatalf("call 2 BreakerHint %q does not satisfy IsBreakerNudge", r2.BreakerHint)
+		}
+		if !strings.HasSuffix(r2.Output, "\n\n"+r2.BreakerHint) {
+			t.Fatalf("call 2 Output %q does not end with BreakerHint %q", r2.Output, r2.BreakerHint)
+		}
+		if !reflect.DeepEqual(r2.StructuredValue, wantVal) {
+			t.Fatalf("call 2 StructuredValue = %#v, want %#v", r2.StructuredValue, wantVal)
+		}
+	})
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -264,5 +265,97 @@ func TestJobStatusReportsRunTimeoutAttribution(t *testing.T) {
 	}
 	if decoded.Status != string(jobstore.StatusStopped) || decoded.Reason != "run_timeout" {
 		t.Fatalf("job_status = %#v, want stopped/run_timeout", decoded)
+	}
+}
+
+// TestCovFormatJobStop covers formatJobStop.
+func TestCovFormatJobStop(t *testing.T) {
+	t.Parallel()
+	// Shell job.
+	reason := "done"
+	got := formatJobStop(jobStopResult{ID: "job1", Type: "shell", Status: "completed", Outcome: "completed_during_stop", Reason: &reason})
+	if !strings.Contains(got, "shell") || !strings.Contains(got, "job1") {
+		t.Fatalf("shell stop = %q", got)
+	}
+	// Status is its own field; the delimiters stop the outcome substring
+	// "completed_during_stop" from satisfying it.
+	if !strings.Contains(got, " · completed · ") {
+		t.Fatalf("shell stop status = %q", got)
+	}
+	if !strings.Contains(got, "completed_during_stop") {
+		t.Fatalf("shell stop outcome = %q", got)
+	}
+	if !strings.Contains(got, "done") {
+		t.Fatalf("shell stop reason = %q", got)
+	}
+
+	// Shell job with JobID when ID empty.
+	got = formatJobStop(jobStopResult{JobID: "job2", Type: "shell", Status: "stopped", Outcome: "killed"})
+	if !strings.Contains(got, "job2") {
+		t.Fatalf("jobid fallback = %q", got)
+	}
+
+	// Delegate with previous status.
+	got = formatJobStop(jobStopResult{ID: "dlg1", Type: "delegate", Status: "stopped", Outcome: "killed", PreviousStatus: "running"})
+	if !strings.Contains(got, "was running") {
+		t.Fatalf("delegate with prev = %q", got)
+	}
+
+	// Delegate with requested by.
+	got = formatJobStop(jobStopResult{ID: "dlg1", Type: "delegate", Status: "stopped", Outcome: "killed", RequestedBy: "user"})
+	if !strings.Contains(got, "requested by: user") {
+		t.Fatalf("delegate requested = %q", got)
+	}
+
+	// Delegate resumable yes.
+	resumable := true
+	got = formatJobStop(jobStopResult{ID: "dlg1", Type: "delegate", Status: "stopped", Outcome: "killed", Resumable: &resumable})
+	if !strings.Contains(got, "resumable: yes") {
+		t.Fatalf("delegate resumable yes = %q", got)
+	}
+
+	// Delegate resumable no.
+	resumable = false
+	got = formatJobStop(jobStopResult{ID: "dlg1", Type: "delegate", Status: "stopped", Outcome: "killed", Resumable: &resumable, NotResumableReason: "exhausted"})
+	if !strings.Contains(got, "resumable: no (exhausted)") {
+		t.Fatalf("delegate resumable no = %q", got)
+	}
+
+	// Delegate resumable no, no reason.
+	got = formatJobStop(jobStopResult{ID: "dlg1", Type: "delegate", Status: "stopped", Outcome: "killed", Resumable: &resumable})
+	if !strings.Contains(got, "resumable: no (not resumable)") {
+		t.Fatalf("delegate resumable no default = %q", got)
+	}
+
+	// Delegate with scratch path.
+	got = formatJobStop(jobStopResult{ID: "dlg1", Type: "delegate", Status: "stopped", Outcome: "killed", ScratchPath: "/tmp/scratch"})
+	if !strings.Contains(got, "scratch: /tmp/scratch") {
+		t.Fatalf("delegate scratch = %q", got)
+	}
+
+	// Delegate with worktree.
+	got = formatJobStop(jobStopResult{
+		ID: "dlg1", Type: "delegate", Status: "stopped", Outcome: "killed",
+		Worktree: &delegateWorktreeReport{Path: "/wt", Branch: "br", HeadSHA: "abc", Ahead: 3, Dirty: true},
+	})
+	if !strings.Contains(got, "worktree:") || !strings.Contains(got, "path=/wt") || !strings.Contains(got, "branch=br") {
+		t.Fatalf("delegate worktree = %q", got)
+	}
+
+	// Delegate with empty reason pointer.
+	emptyReason := ""
+	got = formatJobStop(jobStopResult{ID: "dlg1", Type: "delegate", Status: "stopped", Outcome: "killed", Reason: &emptyReason})
+	if strings.Contains(got, "·  ·") {
+		t.Fatalf("empty reason should not add empty part: %q", got)
+	}
+}
+
+// TestCovJobStatusTool_EmptyTarget covers jobStatusTool with empty target.
+func TestCovJobStatusTool_EmptyTarget(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	_, err := jobStatusTool(s, map[string]any{}, 0)
+	if err == nil || !strings.Contains(err.Error(), "job_id is required") {
+		t.Fatalf("empty target: %v", err)
 	}
 }

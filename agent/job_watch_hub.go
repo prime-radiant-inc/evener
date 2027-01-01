@@ -812,7 +812,7 @@ func (s *Session) configureHubWatchRuntime(ctx context.Context, args map[string]
 		}
 	}
 	s.mu.Lock()
-	client, enabled, closing := s.hubClient, s.hubEnabled, s.closing
+	client, enabled, closing := s.hub.Client(), s.hub.Enabled(), s.closing
 	s.mu.Unlock()
 	if client == nil {
 		client = s.waitForHubClient(ctx, hubClientBindingWait)
@@ -866,8 +866,8 @@ func (s *Session) configureHubWatchRuntime(ctx context.Context, args map[string]
 	// Pair the transport with the binding it is opened against: a handoff or
 	// binding change during setup must not leave it carrying an older signal.
 	s.mu.Lock()
-	client, enabled, closing = s.hubClient, s.hubEnabled, s.closing
-	boundSignal := s.hubWatchSignal
+	client, enabled, closing = s.hub.Client(), s.hub.Enabled(), s.closing
+	boundSignal := s.hub.WatchSignal()
 	s.mu.Unlock()
 	if client == nil || !enabled || closing {
 		cancel()
@@ -950,28 +950,16 @@ func (s *Session) configureHubWatchRuntime(ctx context.Context, args map[string]
 
 func (s *Session) installHubWatchSubscription(jm *jobManager, id string, cancel context.CancelFunc, done ...chan struct{}) bool {
 	s.mu.Lock()
-	if s.hubWatchCancels == nil {
-		s.hubWatchCancels = map[string]context.CancelFunc{}
-	}
-	// A concurrent create can replace this registration before its transport
-	// is installed. Never resurrect that transport or cancel the winner's.
-	if !jm.hubWatchPresent(id) || s.hubWatchCancels[id] != nil {
-		s.mu.Unlock()
+	retired, installed := s.hub.InstallWatchLocked(id, cancel, jm.hubWatchPresent, func() {
+		if len(done) != 0 && done[0] != nil {
+			jm.recordRosterConsumerDone(id, done[0])
+		}
+	})
+	s.mu.Unlock()
+	if !installed {
 		cancel()
 		return false
 	}
-	var retired []context.CancelFunc
-	for id, stop := range s.hubWatchCancels {
-		if !jm.hubWatchPresent(id) {
-			delete(s.hubWatchCancels, id)
-			retired = append(retired, stop)
-		}
-	}
-	s.hubWatchCancels[id] = cancel
-	if len(done) != 0 && done[0] != nil {
-		jm.recordRosterConsumerDone(id, done[0])
-	}
-	s.mu.Unlock()
 	for _, stop := range retired {
 		stop()
 	}
@@ -979,13 +967,7 @@ func (s *Session) installHubWatchSubscription(jm *jobManager, id string, cancel 
 }
 
 func (s *Session) cancelHubWatch(id string) {
-	s.mu.Lock()
-	cancel := s.hubWatchCancels[id]
-	delete(s.hubWatchCancels, id)
-	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
+	s.hub.CancelWatch(&s.mu, id)
 }
 
 // consumeHubWatch owns just a transport subscription. The job manager owns
@@ -1032,7 +1014,7 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 				return false, err
 			}
 			s.mu.Lock()
-			client := s.hubClient
+			client := s.hub.Client()
 			s.mu.Unlock()
 			if client == nil {
 				return false, errors.New("answer continuation transport unavailable")
@@ -1103,7 +1085,7 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 		jm.suspendHubWatchQuiet(id)
 		for ctx.Err() == nil && jm.hubWatchPresent(id) {
 			s.mu.Lock()
-			client, signal := s.hubClient, s.hubWatchSignal
+			client, signal := s.hub.Client(), s.hub.WatchSignal()
 			s.mu.Unlock()
 			if client == nil {
 				return
@@ -1130,7 +1112,7 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 				// below; that residual window is the branch width, not the
 				// state read.
 				s.mu.Lock()
-				currentSignal := s.hubWatchSignal
+				currentSignal := s.hub.WatchSignal()
 				s.mu.Unlock()
 				if currentSignal != signal {
 					// The binding moved under the read. Count the retry

@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"context"
+	"errors"
 	"html"
 	"strings"
 	"testing"
@@ -68,5 +70,59 @@ func TestDelegateQuietAttentionIDAndContent(t *testing.T) {
 	}
 	if !strings.HasPrefix(content, "<delegate-notification") {
 		t.Fatalf("content = %q, missing prefix", content)
+	}
+}
+
+// TestCovRunDelegateQuietWatchdogTick_NilSession covers
+// runDelegateQuietWatchdogTick nil guard.
+func TestCovRunDelegateQuietWatchdogTick_NilSession(t *testing.T) {
+	t.Parallel()
+	var s *Session
+	err := s.runDelegateQuietWatchdogTick(delegateLease{}, time.Now())
+	if !errors.Is(err, errDelegateDeliveryReceiverUnavailable) {
+		t.Fatalf("nil session error = %v, want %v", err, errDelegateDeliveryReceiverUnavailable)
+	}
+}
+
+// TestCovStartDelegateQuietWatchdog_NilCtx covers startDelegateQuietWatchdog
+// with nil context.
+func TestCovStartDelegateQuietWatchdog_NilCtx(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	var ctx context.Context
+	cancel := s.startDelegateQuietWatchdog(ctx, delegateLease{})
+	if cancel == nil {
+		t.Fatal("cancel should not be nil")
+	}
+	cancel()
+}
+
+// TestCovReportActivity_NilController covers ReportActivity nil guard.
+func TestCovReportActivity_NilController(t *testing.T) {
+	t.Parallel()
+	var c *delegateTreeController
+	err := c.ReportActivity(delegateLease{}, time.Now())
+	if err == nil || !errors.Is(err, errDelegateStaleLease) {
+		t.Fatalf("nil controller: %v", err)
+	}
+}
+
+// TestCovBeginQuietAttention_NilReceiver covers BeginQuietAttention nil receiver.
+func TestCovBeginQuietAttention_NilReceiver(t *testing.T) {
+	t.Parallel()
+	c := &delegateTreeController{}
+	_, err := c.BeginQuietAttention(nil, delegateLease{}, time.Now())
+	if !errors.Is(err, errDelegateDeliveryReceiverUnavailable) {
+		t.Fatalf("nil receiver error = %v, want %v", err, errDelegateDeliveryReceiverUnavailable)
+	}
+}
+
+// TestCovCompleteQuietAttention_NilController covers CompleteQuietAttention nil guard.
+func TestCovCompleteQuietAttention_NilController(t *testing.T) {
+	t.Parallel()
+	var c *delegateTreeController
+	err := c.CompleteQuietAttention(nil, false)
+	if err == nil || !errors.Is(err, errDelegateStaleLease) {
+		t.Fatalf("nil controller: %v", err)
 	}
 }

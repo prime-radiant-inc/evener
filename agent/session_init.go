@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/conversation/branch"
+	"primeradiant.com/evener/agent/internal/hubtool"
 	"primeradiant.com/evener/agent/internal/installid"
 	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/model/replay"
@@ -474,7 +475,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		installID:           resolveInstallationID(cfg, cfg.StateDir),
 		state:               SessionIdle,
 		jobActivityClock:    jobClock,
-		hubWatchSignal:      make(chan struct{}),
+		hub:                 hubtool.NewRuntime(false),
 		stream:              newEventStream(256),
 		history:             []schema.Turn{},
 		announcements:       conversation.NewExecutionAnnouncements(),
@@ -483,11 +484,9 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		clientMutations:     clientMutations,
 		artifactStore:       store,
 		ownsArtifactStore:   ownsArtifactStore,
-		codeWorkerPool:      workerPool,
-		ownsCodeWorkerPool:  ownsCodeWorkerPool,
 		subscriberCountFn:   cfg.spawn.subscriberCount,
 	}
-	s.codeAgents = newSessionCodeAgentHost(s)
+	s.codeMode = newCodeModeRuntime(s, workerPool, ownsCodeWorkerPool)
 	if probedHostFacts != nil {
 		s.seedSandboxHostFacts(*probedHostFacts)
 	}
@@ -1019,7 +1018,7 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 	// later hub state read can add or remove them. hubClient may still be nil
 	// at this point; it is transport, not authority.
 	s.mu.Lock()
-	s.hubEnabled = s.cfg.Manager
+	s.hub.SetEnabled(s.cfg.Manager)
 	s.mu.Unlock()
 
 	// Cache tool definitions and the rendered prompt. A render failure here is a

@@ -640,52 +640,69 @@ func TestMemoryDelegateReadCeilingNoIO(t *testing.T) {
 	}
 }
 
-// Observes the existing real filesystem boundary, not just tool advertisement.
+// Observes the existing real filesystem boundary, not just tool advertisement,
+// for both disabled and unbound configurations.
 func TestMemoryDisableNoIO(t *testing.T) {
 	t.Parallel()
-	host, workspace := t.TempDir(), t.TempDir()
-	decoy := memorySeedPage(t, host, "memory", "fact.md", "opaque-decoy-68")
-	if err := os.Chmod(decoy, 0); err != nil {
-		t.Fatal(err)
-	}
-	var calls atomic.Int32
-	cfg := SessionConfig{MemoryStateRoot: host, MemoryProjectID: "fixture-project", DisableMemory: true, StateDir: t.TempDir(), testOnly: testConfig{memoryBeforeIO: func(string, string) error { calls.Add(1); return errors.New("unexpected native filesystem access") }}}
-	s := newSession(t, withDir(workspace), withConfig(cfg), withSteps(func(req llm.Request) llm.Response {
-		for _, def := range req.Tools {
-			if strings.HasPrefix(def.Name, "memory_") {
-				t.Fatalf("disabled advertised %s", def.Name)
+	for _, mode := range []string{"disabled", "unbound"} {
+		t.Run(mode, func(t *testing.T) {
+			workspace := t.TempDir()
+			var host string
+			var calls atomic.Int32
+			cfg := SessionConfig{
+				StateDir: t.TempDir(),
+				testOnly: testConfig{memoryBeforeIO: func(string, string) error { calls.Add(1); return errors.New("unexpected native filesystem access") }},
 			}
-		}
-		for _, msg := range req.Messages {
-			if _, ok := apptranscript.ParseMemoryContext(msg.Text()); ok {
-				t.Fatal("disabled projected index")
+			if mode == "disabled" {
+				host = t.TempDir()
+				decoy := memorySeedPage(t, host, "memory", "fact.md", "opaque-decoy-68")
+				if err := os.Chmod(decoy, 0); err != nil {
+					t.Fatal(err)
+				}
+				cfg.MemoryStateRoot = host
+				cfg.MemoryProjectID = "fixture-project"
+				cfg.DisableMemory = true
 			}
-		}
-		return agenttest.FinalResponse("ordinary work")
-	}))
-	if res := memoryExec(t, s, "write_file", map[string]any{"file_path": "ordinary.txt", "content": "opaque-ordinary-24"}); res.IsError {
-		t.Fatal(res.Output)
-	}
-	if _, err := s.SetHumanNote("fixture-note-op", "opaque-note-91"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.ProcessInput(context.Background(), "ordinary input", nil); err != nil {
-		t.Fatal(err)
-	}
-	if res := memoryExec(t, s, "memory_read", map[string]any{"scope": "personal", "file_path": "fact.md"}); !res.IsError {
-		t.Fatal("disabled native dispatch accepted")
-	}
-	if _, err := s.openMemoryEnvironment("personal"); err == nil {
-		t.Fatal("disabled environment accepted")
-	}
-	if calls.Load() != 0 {
-		t.Fatalf("native accesses=%d", calls.Load())
-	}
-	if bytes, err := os.ReadFile(filepath.Join(workspace, "ordinary.txt")); err != nil || string(bytes) != "opaque-ordinary-24" {
-		t.Fatalf("ordinary bytes=%q err=%v", bytes, err)
-	}
-	if _, err := os.Stat(filepath.Join(host, "projects")); !os.IsNotExist(err) {
-		t.Fatalf("disabled project setup=%v", err)
+			s := newSession(t, withDir(workspace), withConfig(cfg), withSteps(func(req llm.Request) llm.Response {
+				for _, def := range req.Tools {
+					if strings.HasPrefix(def.Name, "memory_") {
+						t.Fatalf("disabled advertised %s", def.Name)
+					}
+				}
+				for _, msg := range req.Messages {
+					if _, ok := apptranscript.ParseMemoryContext(msg.Text()); ok {
+						t.Fatal("disabled projected index")
+					}
+				}
+				return agenttest.FinalResponse("ordinary work")
+			}))
+			if res := memoryExec(t, s, "write_file", map[string]any{"file_path": "ordinary.txt", "content": "opaque-ordinary-24"}); res.IsError {
+				t.Fatal(res.Output)
+			}
+			if _, err := s.SetHumanNote("fixture-note-op", "opaque-note-91"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.ProcessInput(context.Background(), "ordinary input", nil); err != nil {
+				t.Fatal(err)
+			}
+			if res := memoryExec(t, s, "memory_read", map[string]any{"scope": "personal", "file_path": "fact.md"}); !res.IsError {
+				t.Fatal("disabled native dispatch accepted")
+			}
+			if _, err := s.openMemoryEnvironment("personal"); err == nil {
+				t.Fatal("disabled environment accepted")
+			}
+			if calls.Load() != 0 {
+				t.Fatalf("native accesses=%d", calls.Load())
+			}
+			if bytes, err := os.ReadFile(filepath.Join(workspace, "ordinary.txt")); err != nil || string(bytes) != "opaque-ordinary-24" {
+				t.Fatalf("ordinary bytes=%q err=%v", bytes, err)
+			}
+			if host != "" {
+				if _, err := os.Stat(filepath.Join(host, "projects")); !os.IsNotExist(err) {
+					t.Fatalf("disabled project setup=%v", err)
+				}
+			}
+		})
 	}
 }
 
@@ -1028,44 +1045,6 @@ func TestMemoryResumeAdoptsProjectBinding(t *testing.T) {
 	}
 }
 
-func TestMemoryDisabledAndUnbound(t *testing.T) {
-	t.Parallel()
-	for _, cfg := range []SessionConfig{{}, {MemoryStateRoot: t.TempDir(), MemoryProjectID: "fixture-project", DisableMemory: true}} {
-		calls := 0
-		cfg.testOnly.memoryBeforeIO = func(string, string) error { calls++; return nil }
-		s := newSession(t, withConfig(cfg), withSteps(func(req llm.Request) llm.Response {
-			for _, def := range req.Tools {
-				if strings.HasPrefix(def.Name, "memory_") {
-					t.Fatalf("advertised memory %s", def.Name)
-				}
-			}
-			for _, msg := range req.Messages {
-				if _, ok := apptranscript.ParseMemoryContext(msg.Text()); ok {
-					t.Fatal("disabled context")
-				}
-			}
-			return agenttest.FinalResponse("ordinary work")
-		}))
-		if _, err := s.ProcessInput(context.Background(), "continue", nil); err != nil {
-			t.Fatal(err)
-		}
-		if res := memoryExec(t, s, "memory_write", map[string]any{"scope": "personal", "file_path": "data", "when": "w", "content": "bad"}); !res.IsError {
-			t.Fatal("disabled dispatch accepted")
-		}
-		if _, err := s.openMemoryEnvironment("personal"); err == nil {
-			t.Fatal("disabled environment accepted")
-		}
-		if calls != 0 {
-			t.Fatalf("disabled I/O=%d", calls)
-		}
-		if cfg.MemoryStateRoot != "" {
-			if _, err := os.Stat(filepath.Join(cfg.MemoryStateRoot, "memory")); !os.IsNotExist(err) {
-				t.Fatalf("disabled setup=%v", err)
-			}
-		}
-	}
-}
-
 func TestMemoryTeardownPreservesFiles(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"close", "without-workspace-cleanup", "retirement"} {
@@ -1086,9 +1065,7 @@ func TestMemoryTeardownPreservesFiles(t *testing.T) {
 				}
 			}
 			s.Close()
-			s.memoryMu.Lock()
-			remaining := len(s.memoryEnvs)
-			s.memoryMu.Unlock()
+			remaining := s.memory.Stats().Envs
 			if remaining != 0 {
 				t.Fatalf("environments=%d", remaining)
 			}

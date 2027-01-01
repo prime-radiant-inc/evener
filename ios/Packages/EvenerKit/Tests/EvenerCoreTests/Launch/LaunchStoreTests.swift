@@ -102,6 +102,7 @@ struct LaunchStoreTests {
             ComposerAttachment(marker: 0, kind: .image, mediaType: "image/png", data: Data([1, 2, 3]), name: "proof.png")
         }
         try await staging.value
+        store.retire()
 
         let reopened = LaunchStore(session: hub.session, persistence: storage)
         #expect(reopened.promptAttachmentAnchors.map(\.offset) == [0])

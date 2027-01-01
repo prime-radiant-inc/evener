@@ -665,3 +665,40 @@ func executeModelListPage(t *testing.T, sess *Session, cursor string, maxCount, 
 	}
 	return page
 }
+
+func TestS5Cov_LiveModelFor(t *testing.T) {
+	t.Parallel()
+	models := []registry.Resolved{{ModelID: "gpt-5"}, {ModelID: "Claude-X"}}
+	if _, ok := liveModelFor(models, ""); ok {
+		t.Error("empty model should not match")
+	}
+	if row, ok := liveModelFor(models, "gpt-5"); !ok || row.ModelID != "gpt-5" {
+		t.Errorf("exact match failed: %+v %v", row, ok)
+	}
+	if row, ok := liveModelFor(models, "claude-x"); !ok || row.ModelID != "Claude-X" {
+		t.Errorf("case-insensitive match failed: %+v %v", row, ok)
+	}
+	if _, ok := liveModelFor(models, "unknown"); ok {
+		t.Error("unknown model should not match")
+	}
+}
+
+func TestLiveModelFor_PrefersExactIDBeforeWhitespaceNormalization(t *testing.T) {
+	t.Parallel()
+	models := []registry.Resolved{
+		{ModelID: "gpt-5", WireID: "normalized"},
+		{ModelID: "gpt-5 ", WireID: "exact"},
+	}
+
+	row, ok := liveModelFor(models, "gpt-5 ")
+	if !ok || row.WireID != "exact" {
+		t.Fatalf("liveModelFor exact match = (%+v, %v), want exact raw ID", row, ok)
+	}
+}
+
+func TestS5Cov_ResolveLiveModelProfile_NilGuards(t *testing.T) {
+	t.Parallel()
+	if got := resolveLiveModelProfile(context.TODO(), nil, nil); got != nil {
+		t.Error("nil client+profile should return the (nil) profile")
+	}
+}

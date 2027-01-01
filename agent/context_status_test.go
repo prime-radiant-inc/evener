@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
@@ -694,5 +695,16 @@ func BenchmarkContextStatusSamplingAfterAppend(b *testing.B) {
 				sampleContextStatus(s)
 			}
 		})
+	}
+}
+
+func TestS2Cov_WarningHookMessage(t *testing.T) {
+	t.Parallel()
+	wd := events.WarningData{Message: "boom"}
+	if got := warningHookMessage(wd); got != "boom" {
+		t.Fatalf("value = %q, want boom", got)
+	}
+	if got := warningHookMessage(events.CompactionTurnData{Kind: "SUMMARY"}); got == "" {
+		t.Fatalf("default branch returned empty for non-warning data")
 	}
 }

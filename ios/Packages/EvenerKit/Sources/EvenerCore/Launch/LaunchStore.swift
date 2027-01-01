@@ -676,7 +676,7 @@ public final class LaunchStore {
         guard editable, let item = stagedAttachments.first(where: { $0.marker == marker }) else { return }
         var draft = promptDraft
         draft.removeAttachment(item)
-        update { adoptPrompt(draft) }
+        update(background: true) { adoptPrompt(draft) }
     }
 
     func acceptShare(id: UUID, text: String, attachments incoming: [ComposerAttachment], pending: Set<UUID> = []) throws {
@@ -731,7 +731,7 @@ public final class LaunchStore {
             }
             draft.nextMarker += 1
             if let selection { draft.insertAttachmentAnchor(attachment, at: selection(draft.text)) }
-            update { adoptPrompt(draft) }
+            update(background: true) { adoptPrompt(draft) }
             didStage?(attachment)
         }
         preparation = task

@@ -1193,7 +1193,7 @@ func (s *Session) commitToolResultsSynced(liveTurn, persistedTurn schema.Turn, c
 	}
 	var promoteErr error
 	if lastGenID != "" && writeErr == nil {
-		if err := s.codeWorkspaceStore().PromoteHead(lastGenID); err != nil {
+		if err := s.codeMode.WorkspaceStore().PromoteHead(lastGenID); err != nil {
 			promoteErr = err
 			s.emit(events.WarningData{Message: fmt.Sprintf("code workspace head promotion failed: %v", err)})
 		}
@@ -1231,21 +1231,11 @@ func (s *Session) commitToolResultsSynced(liveTurn, persistedTurn schema.Turn, c
 }
 
 func (s *Session) rollbackCodeWorkspace() {
-	s.codeWorkspaceStore().ClearStagedHead()
-	if s.codeWorkerPool != nil {
-		s.codeWorkerPool.CloseSessionWorker(s.id)
-	}
+	s.codeMode.RollbackWorkspace()
 }
 
 func (s *Session) recordCommittedCodeWorkspaceLocked(codeCalls []schema.CodeCallEvidence) {
-	for _, cc := range codeCalls {
-		if cc.WorkspaceGenID != "" {
-			s.lastCodeWorkspaceGenID = cc.WorkspaceGenID
-			if cc.WorkspaceManifest != "" {
-				s.lastCodeWorkspaceManifest = cc.WorkspaceManifest
-			}
-		}
-	}
+	s.codeMode.RecordCommittedWorkspace(codeCalls)
 }
 
 // announceReadableToolResultImages names the round's tool calls whose result

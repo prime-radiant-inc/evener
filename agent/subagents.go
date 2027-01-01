@@ -704,7 +704,7 @@ func (s *Session) removeChildUnreachableTools(names []string, isolationName stri
 func (s *Session) childExclusionSets() (managerOnly, cliMCP map[string]bool) {
 	s.delegateExclusionsMu.RLock()
 	defer s.delegateExclusionsMu.RUnlock()
-	managerOnly = s.managerOnlyTools
+	managerOnly = s.hub.ManagerOnlyTools()
 	cliMCP = s.cliMCPToolNames
 	return managerOnly, cliMCP
 }
@@ -938,7 +938,7 @@ func (s *Session) releaseEvidenceProbe(key string) {
 func (s *Session) setManagerOnlyTools(names map[string]bool) {
 	s.delegateExclusionsMu.Lock()
 	defer s.delegateExclusionsMu.Unlock()
-	s.managerOnlyTools = names
+	s.hub.SetManagerOnlyTools(names)
 }
 
 func (s *Session) setCLIMCPToolNames(names map[string]bool) {
@@ -1449,7 +1449,7 @@ func (s *Session) prepareSubagentRunFromSelection(
 	subCfg.SessionSpawning = false
 	subCfg.artifactStore = s.artifactStore
 	subCfg.artifactStoreInherited = true
-	subCfg.codeWorkerPool = s.codeWorkerPool
+	subCfg.codeWorkerPool = s.codeMode.Pool()
 	subCfg.codeWorkerPoolInherited = true
 	subCfg.MCPConfigFiles = nil
 	subCfg.ProjectMCPConfigFiles = nil
