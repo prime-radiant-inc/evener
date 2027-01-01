@@ -311,8 +311,9 @@ hub on the device. New Session and the conversation composer share an editor
 for inline catalog commands, skills and attachment markers. UIKit owns the
 caret while typing. Quotes, completions and attachments can request a move;
 delayed selection updates leave newer typing in place. Both editors
-[save typing in the background](message-recovery.md#persistence-and-reconnection)
-and finish pending writes before handing off the draft. The [native launch
+[save typing and attachment edits in the background](message-recovery.md#persistence-and-reconnection).
+The conversation composer does the same for quotes. Each editor finishes
+pending writes before handing off the draft. The [native launch
 form](../../ios/Packages/EvenerUI/Sources/EvenerUI/NewSession/NewSessionSheet.swift)
 returns to the draft after model selection and offers effort separately when
 the model supports it. While the
