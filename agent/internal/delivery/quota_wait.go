@@ -1,10 +1,12 @@
 package delivery
 
 import (
+	"errors"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/llm"
 )
 
 // QuotaWaitFacts are the provider facts of a model call waiting out a usage
@@ -67,10 +69,21 @@ func resetDelay(delay time.Duration) time.Duration {
 }
 
 // retry builds the fields both announcements share: attempt 1 (a
-// wall-budgeted limit counts no attempts against a retry budget), the shared
-// retry measurements, and the wait's identity.
+// wall-budgeted limit counts no attempts against a retry budget), the
+// provider's error class, message and status, the model, the call's elapsed
+// time and the wait's identity.
 func (f QuotaWaitFacts) retry(waitStartedAt uint64, delay time.Duration) events.ModelRetryData {
-	data := RetryEventData(f.Err, f.Model, 1, delay, f.Elapsed)
-	data.WaitStartedAt = waitStartedAt
+	data := events.ModelRetryData{
+		Attempt:        1,
+		DelayMS:        delay.Milliseconds(),
+		ErrorClass:     llm.Kind(f.Err).String(),
+		Message:        f.Err.Error(),
+		Model:          f.Model,
+		GroupElapsedMS: f.Elapsed.Milliseconds(),
+		WaitStartedAt:  waitStartedAt,
+	}
+	if le, ok := errors.AsType[llm.Error](f.Err); ok {
+		data.StatusCode = le.StatusCode()
+	}
 	return data
 }

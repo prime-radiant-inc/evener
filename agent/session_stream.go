@@ -9,7 +9,6 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/conversation"
-	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/llm"
 )
@@ -94,9 +93,21 @@ func (s *Session) emitModelRetry(policy llm.RetryPolicy, req llm.Request, group 
 		if policy.WallBudgetedRateLimit(err) {
 			maxAttempts, attemptCap = 0, 0
 		}
-		data := delivery.RetryEventData(err, req.Model, attempt, delay, time.Since(groupStart))
-		data.MaxAttempts = maxAttempts
-		data.AttemptCap = attemptCap
+		data := events.ModelRetryData{
+			Attempt:        attempt,
+			MaxAttempts:    maxAttempts,
+			DelayMS:        delay.Milliseconds(),
+			ErrorClass:     llm.Kind(err).String(),
+			Model:          req.Model,
+			GroupElapsedMS: time.Since(groupStart).Milliseconds(),
+			AttemptCap:     attemptCap,
+		}
+		if err != nil {
+			data.Message = err.Error()
+		}
+		if le, ok := errors.AsType[llm.Error](err); ok {
+			data.StatusCode = le.StatusCode()
+		}
 		s.emit(data)
 	}
 }

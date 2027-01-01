@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/llm"
@@ -44,24 +45,23 @@ func TestConsumeModelStream_Observation_ZeroContentPhases(t *testing.T) {
 			wantPartialNil: true,
 		},
 	}
-	// A start an hour ahead keeps the wall-elapsed stall arm deterministically
-	// false without asserting a wall-clock threshold.
-	started := time.Now().Add(time.Hour)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var attempt AttemptObserver
-			obs := attempt.Observe(nil, tc.err, started)
+			synctest.Test(t, func(t *testing.T) {
+				var attempt AttemptObserver
+				obs := attempt.Observe(nil, tc.err, time.Now())
 
-			if obs.Phase != tc.wantPhase {
-				t.Fatalf("Phase = %v, want %v", obs.Phase, tc.wantPhase)
-			}
-			if obs.SalvagedBytes != tc.wantBytes {
-				t.Fatalf("SalvagedBytes = %d, want %d", obs.SalvagedBytes, tc.wantBytes)
-			}
-			if (obs.Partial == nil) != tc.wantPartialNil {
-				t.Fatalf("Partial = %+v, want nil=%v", obs.Partial, tc.wantPartialNil)
-			}
+				if obs.Phase != tc.wantPhase {
+					t.Fatalf("Phase = %v, want %v", obs.Phase, tc.wantPhase)
+				}
+				if obs.SalvagedBytes != tc.wantBytes {
+					t.Fatalf("SalvagedBytes = %d, want %d", obs.SalvagedBytes, tc.wantBytes)
+				}
+				if (obs.Partial == nil) != tc.wantPartialNil {
+					t.Fatalf("Partial = %+v, want nil=%v", obs.Partial, tc.wantPartialNil)
+				}
+			})
 		})
 	}
 }
@@ -96,24 +96,23 @@ func TestAttemptObserver_ContentWindow(t *testing.T) {
 			wantWindow: 70 * time.Millisecond,
 		},
 	}
-	// A start an hour ahead keeps the wall-elapsed stall arm deterministically
-	// false without asserting a wall-clock threshold.
-	started := time.Now().Add(time.Hour)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var attempt AttemptObserver
-			for _, at := range tc.events {
-				attempt.NoteContent(at)
-			}
-			obs := attempt.Observe(nil, errors.New("boom"), started)
+			synctest.Test(t, func(t *testing.T) {
+				var attempt AttemptObserver
+				for _, at := range tc.events {
+					attempt.NoteContent(at)
+				}
+				obs := attempt.Observe(nil, errors.New("boom"), time.Now())
 
-			if obs.Phase != tc.wantPhase {
-				t.Fatalf("Phase = %v, want %v", obs.Phase, tc.wantPhase)
-			}
-			if obs.ContentWindow != tc.wantWindow {
-				t.Fatalf("ContentWindow = %v, want %v", obs.ContentWindow, tc.wantWindow)
-			}
+				if obs.Phase != tc.wantPhase {
+					t.Fatalf("Phase = %v, want %v", obs.Phase, tc.wantPhase)
+				}
+				if obs.ContentWindow != tc.wantWindow {
+					t.Fatalf("ContentWindow = %v, want %v", obs.ContentWindow, tc.wantWindow)
+				}
+			})
 		})
 	}
 }
