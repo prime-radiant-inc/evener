@@ -588,14 +588,10 @@ func queuedInputFromClientMutation(entry mutationstore.QueueEntry) queuedInput {
 }
 
 func clientMutationInputWithMentions(text string, images []ImageAttachment, skillNames []string, mentions []appwire.InputMention, commandNames ...[]string) []appwire.InputItem {
-	contentImages := make([]admission.InputImage, len(images))
-	for i, image := range images {
-		contentImages[i] = admission.InputImage{MediaType: image.MediaType, Data: image.Data, Name: image.Name, Marker: image.Marker}
-	}
 	return admission.BuildInput(admission.Input[admission.InputImage]{
 		Text:         text,
 		Mentions:     slices.Clone(mentions),
-		Images:       contentImages,
+		Images:       admissionImages(images),
 		SkillNames:   skillNames,
 		CommandNames: slices.Concat(commandNames...),
 	})
@@ -1138,7 +1134,7 @@ func (s *Session) recordClientMutationFailure(
 		// idempotent by content, so a first attempt that already wrote the
 		// bytes rewrites the same path.
 		queued.Images = s.persistInputImages(queued.Images)
-		turn := schema.NewTurn(schema.TurnUserInput, buildSelectedUserInputMessage(queued.Text, queued.Images, s.modelFacingFiles(queued.Files), queued.SkillNames))
+		turn := schema.NewTurn(schema.TurnUserInput, admission.BuildSelectedUserInputMessage(queued.Text, admissionImages(queued.Images), s.modelFacingFiles(queued.Files), queued.SkillNames))
 		turn.CommandInput = commandInputRecordFromQueued(queued)
 		turn.ClientMutationID = clientMutationID
 		conversation.AttachVoicePresentation(&turn, queued.VoicePresentation, clientMutationID)

@@ -1,13 +1,9 @@
 package agent
 
 import (
-	"strings"
-
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/attachments"
-	"primeradiant.com/evener/agent/internal/sysmsg"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/llm"
 )
 
 // ImageAttachment carries a single image attached to user input.
@@ -48,57 +44,24 @@ func userInputImagesFromAttachments(images []ImageAttachment) []events.UserInput
 	return out
 }
 
-// buildUserInputMessage constructs the multi-part user message that begins a
-// turn. Text becomes a ContentText part (omitted only if empty); each image
-// becomes a ContentImage part. Materialized attachments add one trailing
-// ContentText part — a <system-notification> manifest pairing each with its
-// marker, name, media type, byte size, and stored path — so the model can
-// re-read them later (read_file routes the bytes back into context) even
-// after context folding drops the inline parts. A file-only turn is that
-// manifest alone, which is a valid non-empty user message.
-func buildUserInputMessage(input string, images []ImageAttachment, files []schema.AttachedFile) llm.Message {
-	note := persistedAttachmentNote(images, files)
-	if len(images) == 0 && note == "" {
-		return llm.User(input)
+// admissionImages copies the session's attachment shape into admission's input
+// image view for recorded-input messages and wire input composition. Bytes stay
+// shared with the persisted attachments, which already own their storage.
+func admissionImages(images []ImageAttachment) []admission.InputImage {
+	if len(images) == 0 {
+		return nil
 	}
-	parts := make([]llm.ContentPart, 0, 2+len(images))
-	if input != "" {
-		parts = append(parts, llm.ContentPart{Kind: llm.ContentText, Text: input})
-	}
-	for _, img := range images {
-		parts = append(parts, llm.ContentPart{
-			Kind: llm.ContentImage,
-			Image: &llm.ImageData{
-				Data:      img.Data,
-				MediaType: img.MediaType,
-			},
-		})
-	}
-	if note != "" {
-		parts = append(parts, llm.MachineryText(note))
-	}
-	return llm.Message{Role: llm.RoleUser, Content: parts}
-}
-
-// persistedAttachmentNote renders the system-notification manifest naming the
-// input's materialized attachments. Every file is listed; an image is listed
-// once it is materialized or carries a marker, so a stateless session's
-// unpersisted paste keeps today's message shape exactly.
-func persistedAttachmentNote(images []ImageAttachment, files []schema.AttachedFile) string {
-	lines := make([]string, 0, len(images)+len(files))
-	for _, img := range images {
-		if img.Path == "" && img.Marker == 0 {
-			continue
+	out := make([]admission.InputImage, len(images))
+	for i, img := range images {
+		out[i] = admission.InputImage{
+			MediaType: img.MediaType,
+			Data:      img.Data,
+			Name:      img.Name,
+			Marker:    img.Marker,
+			Path:      img.Path,
 		}
-		lines = append(lines, attachments.ManifestLine("image", img.Marker, img.Name, img.MediaType, int64(len(img.Data)), img.Path))
 	}
-	for _, file := range files {
-		lines = append(lines, attachments.ManifestLine("file", file.Marker, file.Name, file.MediaType, file.Size, file.Path))
-	}
-	if len(lines) == 0 {
-		return ""
-	}
-	return sysmsg.Notification("The attachments to this message were saved to disk and can be read again later with the read_file tool:\n" + strings.Join(lines, "\n"))
+	return out
 }
 
 // modelFacingFiles returns the attachments as the model manifest should see
@@ -116,32 +79,4 @@ func (s *Session) modelFacingFiles(files []schema.AttachedFile) []schema.Attache
 		}
 	}
 	return out
-}
-
-// skillSelectionMarker is the text part a selection-only input carries on its
-// user turn: an empty user message is not representable on every provider,
-// and the typed selection itself rides the turn's SkillState, which is what
-// replay and UIs read.
-func skillSelectionMarker(skillNames []string) string {
-	return "[skill selection: " + strings.Join(skillNames, ", ") + "]"
-}
-
-// buildSelectedUserInputMessage renders the user turn for an input that may
-// carry a durable skill selection. Prose and attachments render as
-// themselves; a selection-only input renders the bracketed selection marker so
-// the recorded turn is never an empty user message.
-func buildSelectedUserInputMessage(input string, images []ImageAttachment, files []schema.AttachedFile, skillNames []string) llm.Message {
-	if strings.TrimSpace(input) != "" || len(images) > 0 || len(files) > 0 || len(skillNames) == 0 {
-		return buildUserInputMessage(input, images, files)
-	}
-	return llm.User(skillSelectionMarker(skillNames))
-}
-
-// skillInputNames returns the selection's canonical names, nil-safe for
-// inputs without one.
-func skillInputNames(input *schema.SkillInputRecord) []string {
-	if input == nil {
-		return nil
-	}
-	return input.Names
 }

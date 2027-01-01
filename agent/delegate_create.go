@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
@@ -753,7 +754,7 @@ func (runtime delegateRuntime) preseedInput(child *Session, input, transcriptPat
 	if err := child.maybeAppendEnvironmentContext(); err != nil {
 		return fmt.Errorf("append environment context: %w", err)
 	}
-	message := buildUserInputMessage(input, nil, nil)
+	message := admission.BuildUserInputMessage(input, nil, nil)
 	if observer := child.cfg.testOnly.delegateInitialInputAppend; observer != nil {
 		observer(child)
 	}

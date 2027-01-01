@@ -727,6 +727,11 @@ Command selection resolves catalog keys and expands bodies in
 preparation evidence in [mutationstore](../../agent/internal/mutationstore/store.go),
 and [admission](../../agent/internal/admission/commands.go) appends the selected
 bodies beside the original input.
+[Admission](../../agent/internal/admission/user_input_turn.go) builds the
+recorded user-input turn from prose, images, materialized files and typed skill
+or command selections, and
+[validates staged attachment paths](../../agent/internal/admission/input.go)
+before the session appends the turn.
 The loop owns queue claims, lock lifetimes, effects and ordering, and
 evaluates the goal when admission allows it.
 One [native run](../../agent/turn_run.go) lasts for one input. Its

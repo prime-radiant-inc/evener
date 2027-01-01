@@ -14,6 +14,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/transcriptview"
@@ -400,7 +401,7 @@ func TestClientMutation_StartClaimedWithTranscriptRestoresRunnableWithoutDuplica
 		Input:            []appwire.InputItem{{Type: "text", Text: "resume after append"}},
 	}
 	started, claimed := acceptAndClaimStart(t, sess, params)
-	turn := schema.NewTurn(schema.TurnUserInput, buildUserInputMessage(claimed.Text, claimed.Images, nil))
+	turn := schema.NewTurn(schema.TurnUserInput, admission.BuildUserInputMessage(claimed.Text, admissionImages(claimed.Images), nil))
 	turn.ClientMutationID = claimed.ClientMutationID
 	turn.StableTurnID = claimed.StableTurnID
 	if err := sess.appendTurnAfterTranscriptWrite(

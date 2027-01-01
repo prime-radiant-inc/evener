@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/agent/internal/model/replay"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
@@ -421,8 +422,10 @@ func TestFileAttachmentsManifestDropsUnreadablePath(t *testing.T) {
 	if len(files) != 1 || files[0].Path != "" {
 		t.Fatalf("model-facing files = %+v, want the unreadable path cleared", files)
 	}
-	if note := persistedAttachmentNote(nil, files); !strings.Contains(note, "outside.csv") || strings.Contains(note, outside) {
-		t.Fatalf("manifest = %q, want the name without the unreadable path", note)
+	msg := admission.BuildUserInputMessage("", nil, files)
+	note, ok := findSystemNotificationPart(msg)
+	if !ok || !strings.Contains(note, "outside.csv") || strings.Contains(note, outside) {
+		t.Fatalf("manifest = %+v (found=%v), want the name without the unreadable path", msg, ok)
 	}
 
 	inside := filepath.Join(expectedUploadsDir(t, sess), "inside.csv")
@@ -466,7 +469,7 @@ func TestFileOnlySteerIsUserInitiatedForCopilot(t *testing.T) {
 			ToolResult: &llm.ToolResultData{ToolCallID: "call_1", Name: "read_file", Content: "ok"},
 		}},
 	})
-	fileSteer := schema.NewTurn(schema.TurnSteering, buildUserInputMessage("", nil, []schema.AttachedFile{file}))
+	fileSteer := schema.NewTurn(schema.TurnSteering, admission.BuildUserInputMessage("", nil, []schema.AttachedFile{file}))
 	fileSteer.Files = []schema.AttachedFile{file}
 
 	// Stored transcript prose stays empty for a file-only turn.

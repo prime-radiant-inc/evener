@@ -102,6 +102,11 @@ bodies beside the original input. The
 [attachment store](../../agent/internal/attachments/uploads.go) stages and
 publishes input files, and [formats their model manifest and summaries](../../agent/internal/attachments/presentation.go);
 Session keeps locks, persistence order and live publication.
+[Admission](../../agent/internal/admission/user_input_turn.go) builds the
+recorded user-input turn from prose, images, materialized files and typed skill
+or command selections, and
+[validates staged attachment paths](../../agent/internal/admission/input.go)
+before the session appends the turn.
 
 A steer that reaches a session whose daemon has died wakes it, as a sent or
 queued message does: a client may still show a turn whose daemon has just died,
