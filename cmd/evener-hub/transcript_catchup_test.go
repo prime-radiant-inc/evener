@@ -380,6 +380,7 @@ func TestTranscriptCatchupInstalled(t *testing.T) {
 	}
 	t.Run("missing metadata lock", testTranscriptCatchupMissingMetadataLock)
 	t.Run("oversized record", testTranscriptCatchupOversizedRecord)
+	t.Run("growing journal", func(t *testing.T) { checkTranscriptFamilyDuringAppend(t, true) })
 	t.Run("retained family", func(t *testing.T) { checkTranscriptFamilyAfterDeletion(t, true) })
 	t.Run("timer", func(t *testing.T) { synctest.Test(t, testTranscriptCatchupTimer) })
 	t.Run("sidecars", func(t *testing.T) { testTranscriptCatchupSidecars(t, false) })

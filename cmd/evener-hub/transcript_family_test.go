@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -377,6 +378,83 @@ func observeTranscriptVersions(t *testing.T, lookup *transcriptFamilyLookup, tar
 		t.Fatal(err)
 	}
 	return versions
+}
+
+func TestTranscriptFamilyDuringAppend(t *testing.T) {
+	checkTranscriptFamilyDuringAppend(t, false)
+}
+
+func checkTranscriptFamilyDuringAppend(t *testing.T, installed bool) {
+	f := newTranscriptCatchupStore(t)
+	a, b := f.bucket(transcriptFamilyProjectA), f.bucket(transcriptFamilyProjectB)
+	ids := sortedTranscriptIDs(t, 4)
+	root, first, late, neighbor := ids[0], ids[1], ids[2], ids[3]
+	f.idle(a, root, schema.SessionMeta{})
+	meta := schema.SessionMeta{IsSubagent: true, ParentSessionID: root, JobTreeRootSessionID: root}
+	f.idle(a, first, meta)
+	childBytes := f.idle(b, late, meta)
+	plain := f.idle(b, neighbor, schema.SessionMeta{})
+	events := transcriptFamilyCreations(root,
+		transcriptFamilyDelegateFixture{DelegateID: "first", ChildID: first, Task: strings.Repeat("x", 4<<20)},
+		transcriptFamilyDelegateFixture{DelegateID: "late", ChildID: late})
+	path := f.journalEvents(a, root, events[:1])
+	web := f.web()
+	entries, _ := web.cfg.Past.Installed()
+	worker := transcriptCatchup{families: newTranscriptFamilyLookup(entries)}
+	defer worker.close()
+	synctest.Test(t, func(t *testing.T) {
+		done := make(chan struct{})
+		var ready bool
+		var prepErr error
+		go func() {
+			ready, prepErr = worker.families.prepare(t.Context(), 128)
+			close(done)
+		}()
+		synctest.Wait() // The scan is resting inside the first batch.
+		out, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = json.NewEncoder(out).Encode(map[string]any{"events": events[1:]})
+		if err := errors.Join(err, out.Sync(), out.Close()); err != nil {
+			t.Fatal(err)
+		}
+		<-done
+		if prepErr != nil || !ready {
+			t.Fatalf("prepare ready=%v: %v", ready, prepErr)
+		}
+	})
+	idle := transcriptFamilyEntry(t, entries, b, neighbor)
+	child := transcriptFamilyEntry(t, entries, b, late)
+	members, err := worker.families.resolve(t.Context(), idle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireTranscriptFamily(t, members, transcriptFamilyMember{b, neighbor})
+	members, err = worker.families.resolve(t.Context(), child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireTranscriptFamily(t, members, transcriptFamilyMember{a, root}, transcriptFamilyMember{a, first}, transcriptFamilyMember{b, late})
+	if !installed {
+		return
+	}
+	drop, _, err := schema.AdmitTranscript(t.Context(), a, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer drop()
+	var codec transcript.IdleBatch
+	if published, err := worker.archive(t.Context(), web, idle, time.Now(), &codec); err != nil || !published {
+		t.Fatalf("neighbor published=%v: %v", published, err)
+	}
+	assertLogicalHistory(t, pastTranscriptPath(idle), plain)
+	if published, err := worker.archive(t.Context(), web, child, time.Now(), &codec); published || !errors.Is(err, schema.ErrTranscriptBusy) {
+		t.Fatalf("child published=%v: %v", published, err)
+	}
+	if !bytes.Equal(fileBytes(t, pastTranscriptPath(child)), childBytes) {
+		t.Fatal("child changed while root was busy")
+	}
 }
 
 func TestTranscriptFamilyAfterDeletion(t *testing.T) {
