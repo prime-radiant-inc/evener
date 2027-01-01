@@ -8,6 +8,7 @@ import (
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/llm"
 )
 
 const (
@@ -37,18 +38,19 @@ type ResultEntry struct {
 
 // BuildResultEntry constructs the history record for one settled outer tool
 // call. canonicalTool is the call's canonical tool name; originalArgs and
-// callArgs are both checked for private API-log reads. When a successful call
-// has no handle and its raw output exceeds ResultEntryInlineCap, retainOutput
-// holds the raw output the caller must store as an artifact and attach with
-// SetArtifactRef. record is false when the call must not enter the history.
-func BuildResultEntry(callID, canonicalTool string, originalArgs, callArgs json.RawMessage, res tool.ExecResult, artifactRef string) (entry ResultEntry, retainOutput string, record bool) {
+// call.Arguments are both checked for private API-log reads. When a successful
+// call has no handle and its raw output exceeds ResultEntryInlineCap,
+// retainOutput holds the raw output the caller must store as an artifact and
+// attach with SetArtifactRef. record is false when the call must not enter the
+// history.
+func BuildResultEntry(call llm.ToolCallData, canonicalTool string, originalArgs json.RawMessage, res tool.ExecResult, artifactRef string) (entry ResultEntry, retainOutput string, record bool) {
 	entry = ResultEntry{
-		CallID:  callID,
+		CallID:  call.ID,
 		Tool:    canonicalTool,
 		IsError: res.IsError,
 		Bytes:   len(res.FullOutput),
 	}
-	if isAPILogToolCall(canonicalTool, originalArgs) || isAPILogToolCall(canonicalTool, callArgs) {
+	if isAPILogToolCall(canonicalTool, originalArgs) || isAPILogToolCall(canonicalTool, call.Arguments) {
 		entry.Excluded = true
 		return entry, "", true
 	}

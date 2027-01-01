@@ -27,10 +27,9 @@ func (s *Session) noteOuterToolResult(call llm.ToolCallData, originalArgs json.R
 		return
 	}
 	entry, retainOutput, record := codemode.BuildResultEntry(
-		call.ID,
+		call,
 		toolcatalog.CanonicalName(call.Name, s.currentToolNameMap()),
 		originalArgs,
-		call.Arguments,
 		res,
 		artifactRef,
 	)
