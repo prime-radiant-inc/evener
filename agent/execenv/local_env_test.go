@@ -308,7 +308,10 @@ func TestCommandEnvironment_UnsandboxedSessionExportsScratchVars(t *testing.T) {
 	mkdirAll(t, worktree)
 	env := NewLocalExecutionEnvironment(worktree)
 	env.SetScratchIdentity("ROOT", "S1")
-	t.Cleanup(env.Cleanup)
+	t.Cleanup(func() {
+		env.Cleanup()
+		_ = env.DisposeSessionScratch()
+	})
 	got := envToMap(env.commandEnvironment(nil))
 	scratch, ok := got["EVENER_SCRATCH_DIR"]
 	if !ok || strings.TrimSpace(scratch) == "" {

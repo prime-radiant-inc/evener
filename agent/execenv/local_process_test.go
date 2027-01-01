@@ -1523,11 +1523,22 @@ func TestLoginShellPATHRefusesWhenTheTailHoldsNoAnswer(t *testing.T) {
 	}
 }
 
+type errClosingWriter struct{ err error }
+
+func (w errClosingWriter) Write([]byte) (int, error) { return 0, w.err }
+
 func TestCommandRuntimeHelpers(t *testing.T) {
-	inner := errors.New("write failed")
-	writeErr := &commandOutputWriteError{err: inner}
-	if writeErr.Error() != "write failed" || !errors.Is(writeErr, inner) {
-		t.Fatalf("commandOutputWriteError = %q (unwrap=%v)", writeErr.Error(), errors.Is(writeErr, inner))
+	// Obtain the wrapped error through commandOutputWriter.Write so a regression
+	// returning the destination error directly fails here instead of letting
+	// forcedCloseOutputError swallow a destination's os.ErrClosed.
+	w := commandOutputWriter{destination: errClosingWriter{err: os.ErrClosed}}
+	_, err := w.Write([]byte("hello"))
+	writeErr, ok := errors.AsType[*commandOutputWriteError](err)
+	if !ok {
+		t.Fatalf("commandOutputWriter.Write err = %T (%v), want *commandOutputWriteError", err, err)
+	}
+	if writeErr.Error() != os.ErrClosed.Error() || !errors.Is(writeErr, os.ErrClosed) {
+		t.Fatalf("commandOutputWriteError = %q (unwrap=%v)", writeErr.Error(), errors.Is(writeErr, os.ErrClosed))
 	}
 
 	procErr, outErr, lifeErr := errors.New("proc"), errors.New("out"), errors.New("life")
@@ -1544,8 +1555,8 @@ func TestCommandRuntimeHelpers(t *testing.T) {
 	}
 
 	c := &systemCommandRuntime{cmd: exec.Command("true")}
-	if !errors.Is(c.forcedCloseOutputError(writeErr), writeErr) {
-		t.Fatal("forcedCloseOutputError dropped commandOutputWriteError")
+	if got := c.forcedCloseOutputError(writeErr); !errors.Is(got, writeErr) {
+		t.Fatalf("forcedCloseOutputError swallowed wrapped destination error: %v", got)
 	}
 	if got := c.forcedCloseOutputError(os.ErrClosed); got != nil {
 		t.Fatalf("forcedCloseOutputError(ErrClosed) = %v, want nil", got)
