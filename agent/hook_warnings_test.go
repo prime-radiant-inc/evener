@@ -37,15 +37,7 @@ func sessionWarnings(t *testing.T, pluginDirs ...string) []events.WarningData {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	sess.Close()
-
-	var warnings []events.WarningData
-	for ev := range sess.Events() {
-		if w, ok := ev.Data.(events.WarningData); ok {
-			warnings = append(warnings, w)
-		}
-	}
-	return warnings
+	return drainWarnings(t, sess)
 }
 
 // TestInitPlugins_UnknownHookEventWarnsLoudly asserts that a plugin declaring a

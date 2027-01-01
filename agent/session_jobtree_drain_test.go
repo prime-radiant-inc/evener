@@ -6,17 +6,32 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
+)
+
+// Production drain idle-backoff schedule. The supervisor owns the real
+// cadence; these literals keep the integration journeys pinned to it so a
+// schedule change fails here instead of moving the expectations with it.
+const (
+	drainBackoffFullRatePasses = 16
+	drainBackoffSlowEvery      = 4
+	drainBackoffDeepAfter      = 48
+	drainBackoffDeepEvery      = 20
 )
 
 // outstandingWorkReasons names every signal treeHasOutstandingWork consults that
@@ -1017,5 +1032,591 @@ func TestDrainJobTreeRechecksUndrivenAttentionBeforeReturningQuiescent(t *testin
 	}
 	if !committed {
 		t.Fatal("the drain gate interval was never exercised")
+	}
+}
+
+// addDrainChild registers a live direct child session under root.
+func addDrainChild(t *testing.T, root *Session) *Session {
+	t.Helper()
+	child := newSession(t)
+	root.subagents.mu.Lock()
+	root.subagents.children.Track(child.ID(), &subagent{id: child.ID(), sess: child})
+	root.subagents.mu.Unlock()
+	return child
+}
+
+// stopGateChild records that root's delegate for child was stopped by its
+// parent, which is what makes the drain treat child as stop-gated.
+func stopGateChild(t *testing.T, root, child *Session) {
+	t.Helper()
+	const delegateID = "dlg_drain_stop_gate"
+	started := agenttest.ClockStart().Add(-time.Second)
+	descriptor := stableToolDescriptor(root, delegateID, "")
+	descriptor.ChildSessionID = child.ID()
+	lease := delegateLease{delegateID: delegateID, generation: 1}
+	packet := delegateStoppedTerminalPacket()
+	root.delegateController.mu.Lock()
+	defer root.delegateController.mu.Unlock()
+	if _, err := root.delegateController.appendLocked(
+		delegatestore.Event{Kind: delegatestore.EventDelegateCreated, DelegateID: delegateID, Created: &delegatestore.DelegateCreated{Descriptor: descriptor}},
+		delegateControllerRunStartedEvent(delegateID, lease.generation, delegatestore.TriggerInitial, started),
+		delegatestore.Event{Kind: delegatestore.EventDelegateSubtreeStopRequested, DelegateID: delegateID, SubtreeStopRequested: &delegatestore.SubtreeStopRequested{TargetDelegateID: delegateID}},
+		delegateRunFinishedEvent(lease, delegatestore.OutcomeStopped, delegatestore.DispositionTerminalError, "stopped_by_parent", agenttest.ClockStart(), delegateDeliveryID(delegateID, lease.generation), &packet),
+	); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// neverProcess fails the test if the drain runs a notification turn.
+func neverProcess(t *testing.T) func(context.Context, string, []ImageAttachment, EntryKind) (string, error) {
+	return func(context.Context, string, []ImageAttachment, EntryKind) (string, error) {
+		t.Error("drain ran a notification turn")
+		return "", nil
+	}
+}
+
+// Notifying the drain twice before it looks leaves a single queued wake, and a
+// notify after it was consumed queues a new one.
+func TestDrainWakeCoalescesNotifications(t *testing.T) {
+	t.Parallel()
+	wake, notify := newDrainWake()
+	notify()
+	notify()
+	if !takeDrainWake(wake) {
+		t.Fatal("notify queued no wake")
+	}
+	if takeDrainWake(wake) {
+		t.Fatal("two notifies queued two wakes")
+	}
+	notify()
+	if !takeDrainWake(wake) {
+		t.Fatal("notify after the wake was consumed queued no wake")
+	}
+}
+
+// waitDrainWake says which rail released it, so the drain can carry a consumed
+// wake forward, and surfaces cancellation.
+func TestWaitDrainWakeReportsWhatReleasedTheWait(t *testing.T) {
+	t.Parallel()
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	queuedWake := func() chan struct{} {
+		wake := make(chan struct{}, 1)
+		wake <- struct{}{}
+		return wake
+	}
+	queuedRecheck := func() chan time.Time {
+		recheck := make(chan time.Time, 1)
+		recheck <- agenttest.ClockStart()
+		return recheck
+	}
+	for _, tc := range []struct {
+		name      string
+		ctx       context.Context
+		wake      chan struct{}
+		recheck   chan time.Time
+		wantWoke  bool
+		wantError error
+	}{
+		{name: "wake", ctx: context.Background(), wake: queuedWake(), recheck: make(chan time.Time), wantWoke: true},
+		{name: "recheck", ctx: context.Background(), wake: make(chan struct{}), recheck: queuedRecheck()},
+		{name: "cancelled", ctx: cancelled, wake: make(chan struct{}), recheck: make(chan time.Time), wantError: context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			woke, err := waitDrainWake(tc.ctx, tc.wake, tc.recheck)
+			if woke != tc.wantWoke || !errors.Is(err, tc.wantError) {
+				t.Fatalf("waitDrainWake = (%v, %v), want (%v, %v)", woke, err, tc.wantWoke, tc.wantError)
+			}
+		})
+	}
+}
+
+// A child whose job store cannot be read is reported as an error, not as
+// having no outstanding work.
+func TestDrainTreeHasOutstandingWorkReturnsChildStoreFault(t *testing.T) {
+	t.Parallel()
+	root := newSession(t)
+	child := addDrainChild(t, root)
+	if err := child.jobManager.closeStoreOnly(); err != nil {
+		t.Fatal(err)
+	}
+
+	outstanding, err := root.treeHasOutstandingWork()
+	if outstanding || !errors.Is(err, jobstore.ErrStoreClosed) {
+		t.Fatalf("treeHasOutstandingWork = (%v, %v), want (false, ErrStoreClosed)", outstanding, err)
+	}
+}
+
+// The drain neither returns quiescent nor spins when its own job store cannot
+// be read: it ends with the store's error, with or without the real kick.
+func TestDrainJobTreeReturnsStoreFault(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		drain func(*testing.T, *Session) (string, error)
+	}{
+		{name: "outstanding_scan", drain: func(t *testing.T, s *Session) (string, error) {
+			return s.drainJobTreeWith(context.Background(), make(chan time.Time), func(context.Context) error { return nil }, neverProcess(t))
+		}},
+		{name: "default_kick", drain: func(_ *testing.T, s *Session) (string, error) {
+			return s.drainJobTreeWith(context.Background(), make(chan time.Time), s.kickDriveTree, s.ProcessInputKind)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSession(t)
+			if err := s.jobManager.closeStoreOnly(); err != nil {
+				t.Fatal(err)
+			}
+			result, err := tc.drain(t, s)
+			if result != "" || !errors.Is(err, jobstore.ErrStoreClosed) {
+				t.Fatalf("drain = (%q, %v), want (empty, ErrStoreClosed)", result, err)
+			}
+		})
+	}
+}
+
+// A kick failure ends the drain with that failure before any notification turn.
+func TestDrainJobTreeReturnsKickFault(t *testing.T) {
+	t.Parallel()
+	want := errors.New("kick fault")
+	s := newSession(t)
+	result, err := s.drainJobTreeWith(context.Background(), make(chan time.Time), func(context.Context) error { return want }, neverProcess(t))
+	if result != "" || !errors.Is(err, want) {
+		t.Fatalf("drain = (%q, %v), want (empty, the kick fault)", result, err)
+	}
+}
+
+// A failed notification turn ends the drain with that failure.
+func TestDrainJobTreeReturnsNotificationTurnFault(t *testing.T) {
+	t.Parallel()
+	want := errors.New("turn fault")
+	s := newSession(t)
+	s.enqueueJobNotification(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, Status: delivery.JobNotificationEventWatch})
+	turns := 0
+	result, err := s.drainJobTreeWith(context.Background(), make(chan time.Time), func(context.Context) error { return nil },
+		func(context.Context, string, []ImageAttachment, EntryKind) (string, error) {
+			turns++
+			return "", want
+		})
+	if result != "" || !errors.Is(err, want) || turns != 1 {
+		t.Fatalf("drain = (%q, %v) after %d turns, want (empty, the turn fault) after 1", result, err, turns)
+	}
+}
+
+// The kick reaches this session and every live child, and a failure at either
+// level is returned.
+func TestDrainKickDriveTreeVisitsEveryLevelAndReturnsItsFaults(t *testing.T) {
+	t.Parallel()
+	want := errors.New("kick fault")
+	root := newSession(t)
+	child := addDrainChild(t, root)
+
+	var visited []*Session
+	if err := root.kickDriveTreeWith(context.Background(), func(s *Session, _ context.Context) error {
+		visited = append(visited, s)
+		return nil
+	}); err != nil {
+		t.Fatalf("kick: %v", err)
+	}
+	if len(visited) != 2 || visited[0] != root || visited[1] != child {
+		t.Fatalf("kicked sessions = %v, want root then child", visited)
+	}
+
+	for name, failing := range map[string]*Session{"root": root, "child": child} {
+		err := root.kickDriveTreeWith(context.Background(), func(s *Session, _ context.Context) error {
+			if s == failing {
+				return want
+			}
+			return nil
+		})
+		if !errors.Is(err, want) {
+			t.Fatalf("%s kick fault = %v, want the fault", name, err)
+		}
+	}
+}
+
+// A child its parent stopped is never driven and never holds the drain open,
+// even while it has attention queued.
+func TestDrainStopGatedChildIsNeitherKickedNorOutstanding(t *testing.T) {
+	t.Parallel()
+	root := newSession(t)
+	child := addDrainChild(t, root)
+	stopGateChild(t, root, child)
+	child.enqueueJobNotification(delivery.JobNotification{JobID: "gated-attention"})
+
+	if err := root.kickDriveTreeWith(context.Background(), func(s *Session, _ context.Context) error {
+		if s == child {
+			t.Error("kick drove the stop-gated child")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("kick: %v", err)
+	}
+	if outstanding, err := root.treeHasOutstandingWork(); err != nil || outstanding {
+		t.Fatalf("treeHasOutstandingWork = (%v, %v), want (false, nil)", outstanding, err)
+	}
+	if live, err := root.subtreeHasLiveComponent(); err != nil || live {
+		t.Fatalf("subtreeHasLiveComponent = (%v, %v), want (false, nil)", live, err)
+	}
+}
+
+// A session that is being retired refuses the kick's delivery flush, and that
+// refusal ends the kick before anything is driven.
+func TestDrainKickReturnsRetirementRefusalWithoutDriving(t *testing.T) {
+	t.Parallel()
+	root := newSession(t)
+	retirement, err := NewRetirementController(0, clock.Real())
+	if err != nil {
+		t.Fatal(err)
+	}
+	retirement.mu.Lock()
+	retirement.phase = "retiring"
+	retirement.mu.Unlock()
+	root.retirementController.Store(retirement)
+
+	driven := false
+	err = root.kickDriveTreeWith(context.Background(), func(*Session, context.Context) error {
+		driven = true
+		return nil
+	})
+	if !errors.Is(err, ErrRetirementUnavailable) {
+		t.Fatalf("kick = %v, want ErrRetirementUnavailable", err)
+	}
+	if driven {
+		t.Fatal("kick drove the session after its flush was refused")
+	}
+}
+
+// backoffDrain runs the drain over live watch-send residue with a stub kick
+// that counts every pass the schedule allowed to kick. The residue keeps the
+// tree outstanding and live, so the loop parks after every pass and each
+// recheck tick releases exactly one pass.
+type backoffDrain struct {
+	recheck chan time.Time
+	kicks   *atomic.Int32
+	done    chan struct{}
+	cancel  context.CancelFunc
+}
+
+func startBackoffDrain(t *testing.T, sess *Session) *backoffDrain {
+	t.Helper()
+	seedWatchSendResidue(t, sess)
+	ctx, cancel := context.WithCancel(context.Background())
+	d := &backoffDrain{
+		recheck: make(chan time.Time),
+		kicks:   new(atomic.Int32),
+		done:    make(chan struct{}),
+		cancel:  cancel,
+	}
+	kick := func(context.Context) error {
+		d.kicks.Add(1)
+		return nil
+	}
+	go func() {
+		defer close(d.done)
+		_, _ = sess.drainJobTreeWith(ctx, d.recheck, kick, stallProcess)
+	}()
+	return d
+}
+
+func awaitDrainCancel(t *testing.T, cancel context.CancelFunc, done <-chan struct{}) {
+	t.Helper()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("drain did not return after context cancel")
+	}
+}
+
+// waitDrainBackoffKicks blocks until the drain's kick stub has run want times
+// (failing if the drain returns first or the deadline passes). A recheck send
+// completing proves only that waitDrainWake consumed the tick, not that the
+// released pass ran its kick gate — so tests must synchronize on this
+// observable count before asserting or cancelling, never straight after the
+// send loop.
+func waitDrainBackoffKicks(t *testing.T, done <-chan struct{}, kicks *atomic.Int32, want int32, what string) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for kicks.Load() < want {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: kicks = %d, want at least %d after 30s: the loop never ran its kick gate", what, kicks.Load(), want)
+		}
+		select {
+		case <-done:
+			t.Fatalf("%s: drain returned early with kicks = %d, want at least %d", what, kicks.Load(), want)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+// TestDrainIdleBackoffKickCadence pins the adaptive kick schedule added for
+// perf(drain-dirty): a drain that stays quiet (outstanding work remains but
+// nothing moves) kicks every pass for the first drainBackoffFullRatePasses
+// passes, then throttles to every drainBackoffSlowEvery-th pass, then to
+// every drainBackoffDeepEvery-th pass past drainBackoffDeepAfter. The
+// watchdog must stay unreachable throughout (live residue suppresses it), so a
+// missing kick shows up as a kick-count shortfall, not a verdict change.
+func TestDrainIdleBackoffKickCadence(t *testing.T) {
+	t.Parallel()
+	sess := newSession(t)
+	d := startBackoffDrain(t, sess)
+	defer d.cancel()
+
+	// Drive exactly drainBackoffDeepAfter+2*drainBackoffDeepEvery quiet
+	// passes and count the kicks the schedule allowed.
+	const passes = drainBackoffDeepAfter + 2*drainBackoffDeepEvery
+	// Expected kicks: full-rate prefix (one per pass) + slow tier (passes
+	// 16..47 kick when quietPasses%4==0) + deep tier (passes 48..87 kick when
+	// quietPasses%20==0). quietPasses equals the pass index (0-based) at the
+	// gate, so expected = 16 + (passes 16..47 with i%4==0) + (passes 48..87
+	// with i%20==0).
+	want := int32(drainBackoffFullRatePasses)
+	for i := drainBackoffFullRatePasses; i < passes; i++ {
+		every := drainBackoffSlowEvery
+		if i >= drainBackoffDeepAfter {
+			every = drainBackoffDeepEvery
+		}
+		if i%every == 0 {
+			want++
+		}
+	}
+	for range passes {
+		select {
+		case d.recheck <- time.Now():
+		case <-d.done:
+			t.Fatal("drain returned early; want it to keep waiting on live residue")
+		}
+		// Each send releases exactly one parked pass and the next send blocks
+		// until that pass parks again, so the send count equals the completed
+		// pass count. A completed send proves only that the tick was consumed,
+		// not that the released pass ran its kick gate — the final count is
+		// awaited on kicks below instead of assumed here.
+	}
+	// Synchronize on the observable kick count before cancelling: asserting
+	// straight after the send loop can miss the last pass's kick gate.
+	waitDrainBackoffKicks(t, d.done, d.kicks, want, "kick cadence")
+	awaitDrainCancel(t, d.cancel, d.done)
+
+	if got := d.kicks.Load(); got != want {
+		t.Fatalf("kicks over %d quiet passes = %d, want %d (full-rate %d + throttled cadence)", passes, got, want, drainBackoffFullRatePasses)
+	}
+}
+
+// TestDrainIdleBackoffWakeResetsToFullRate pins the other half of the schedule:
+// a wake edge (new work arriving mid-backoff) returns the loop to full-rate
+// kicks immediately instead of letting a completion wait out the throttle.
+func TestDrainIdleBackoffWakeResetsToFullRate(t *testing.T) {
+	t.Parallel()
+	sess := newSession(t)
+	d := startBackoffDrain(t, sess)
+	defer d.cancel()
+
+	// Push past the full-rate prefix into the throttled tier. Each send
+	// releases one parked pass, so the send count equals the completed pass
+	// count — but a completed send proves only that the tick was consumed, not
+	// that the released pass ran its kick gate. Wait for the observable count
+	// before reading it.
+	wantEntering := int32(drainBackoffFullRatePasses) + 1
+	for range drainBackoffFullRatePasses + 2 {
+		select {
+		case d.recheck <- time.Now():
+		case <-d.done:
+			t.Fatal("drain returned during backoff entry")
+		}
+	}
+	waitDrainBackoffKicks(t, d.done, d.kicks, wantEntering, "backoff entry")
+	before := d.kicks.Load()
+	if before != wantEntering {
+		t.Fatalf("kicks entering backoff = %d, want %d (prefix full-rate plus first slow-tier kick)", before, wantEntering)
+	}
+
+	// New work: a wake edge. Fire it with no recheck in flight — the wake
+	// channel is buffered, so the edge waits until the loop's next park (or
+	// its next top-edge read) instead of racing a concurrent recheck send in
+	// waitDrainWake's select. The next pass must kick despite the backoff.
+	sess.notify()
+	// Release further passes until the wake-triggered full-rate kick is
+	// observable. A released pass either consumes the edge at the top (kicking
+	// at full rate) or parks into it and carries it to the next pass, so the
+	// edge cannot be lost; the deadline only guards a genuine hang.
+	wakeDeadline := time.Now().Add(30 * time.Second)
+	for d.kicks.Load() < before+1 {
+		if time.Now().After(wakeDeadline) {
+			t.Fatalf("kicks after wake = %d, want at least %d: a wake must return the loop to full-rate kicks", d.kicks.Load(), before+1)
+		}
+		select {
+		case d.recheck <- time.Now():
+		case <-d.done:
+			t.Fatal("drain returned after wake; want another pass")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	awaitDrainCancel(t, d.cancel, d.done)
+	if got := d.kicks.Load(); got < before+1 {
+		t.Fatalf("kicks after wake = %d, want at least %d: a wake must return the loop to full-rate kicks", got, before+1)
+	}
+}
+
+// TestDrainBackoffFinalKickDeliversUnreachableChildPending is the regression
+// test for the backoff's skipped-kick hole: the quiescence scan
+// (treeHasOutstandingWork) deliberately excludes forwarded terminal/watch
+// records for unreachable children, and those surface only via
+// renderUnreachableChildPendings inside the kick (kickDriveTree ->
+// drainPendingWatchSends -> driveChildrenWithUndeliveredAttention). A pass
+// that skipped its kick could therefore return quiescent while such work
+// stayed undelivered. The fix runs one final unthrottled kick on the pass
+// that would return quiescent, then re-scans.
+//
+// The fixture pairs that work with long-lived outstanding residue
+// (seedWatchSendResidue): the residue holds the drain open through enough
+// quiet passes to reach a throttled (skipped-kick) pass, then goes away —
+// and the forwarded pending for the unreachable child is already seeded by
+// then. The next pass scans quiescent (the scan excludes forwarded copies by
+// design) with its kick skipped: without the fix it returns early with the
+// work undelivered; with the fix the final kick renders it and the loop runs
+// exactly one notification turn for it.
+func TestDrainBackoffFinalKickDeliversUnreachableChildPending(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, testDrainBackoffFinalKickDeliversUnreachableChildPending)
+}
+
+func testDrainBackoffFinalKickDeliversUnreachableChildPending(t *testing.T) {
+	sess := newSession(t)
+	seedWatchSendResidue(t, sess)
+	jm := sess.jobManager
+	if outstanding, err := sess.treeHasOutstandingWork(); err != nil || !outstanding {
+		t.Fatalf("precondition: residue must hold the drain open, got outstanding=%v err=%v", outstanding, err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	recheck := make(chan time.Time)
+	var kicks atomic.Int32
+	var turns atomic.Int32
+	kick := func(ctx context.Context) error {
+		kicks.Add(1)
+		return sess.kickDriveTree(ctx)
+	}
+	// The process stub consumes the rendered pending (as a notification
+	// turn's accept path would) and settles its durable copy, so the pass
+	// after the final kick sees genuine quiescence.
+	process := func(context.Context, string, []ImageAttachment, EntryKind) (string, error) {
+		turns.Add(1)
+		for _, n := range sess.drainJobNotifications() {
+			if n.TerminalGen == "" {
+				continue
+			}
+			if err := jm.appendEvent(jobstore.Event{
+				Kind: jobstore.EventJobNotificationDelivered, TS: jm.now(),
+				JobID: n.JobID, TerminalGen: n.TerminalGen,
+			}); err != nil {
+				t.Errorf("settle rendered pending: %v", err)
+			}
+		}
+		return "", nil
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = sess.drainJobTreeWith(ctx, recheck, kick, process)
+	}()
+
+	// Phase 1: finish the full-rate prefix and one skipped-kick pass.
+	// The drain runs its first pass (pass 0) before parking, so 17 sends
+	// release passes 1..17: passes 0..16 kick at full rate (17 kicks) and
+	// pass 17 (quietPasses=17, 17%4!=0) is the first pass that SKIPS its
+	// kick. A completed send proves only that the tick was consumed, not
+	// that the released pass ran its kick gate — so the streak below is
+	// pinned on the observable kick count, not the send count.
+	for range drainBackoffFullRatePasses + 1 {
+		select {
+		case recheck <- time.Now():
+		case <-done:
+			t.Fatal("drain returned before reaching a skipped-kick pass")
+		}
+	}
+	// The last recheck send only releases the pass. Wait until that pass has
+	// parked so it cannot inspect the fixture halfway through seeding.
+	synctest.Wait()
+	if got, want := kicks.Load(), int32(drainBackoffFullRatePasses)+1; got != want {
+		t.Fatalf("full-rate prefix kicks = %d, want %d", got, want)
+	}
+	// Phase 2: while the loop is parked awaiting pass 18, seed a forwarded
+	// terminal pending owned by a child that is nowhere in the live tree —
+	// not a live direct subagent, no delegate descriptor, so childResumable
+	// is false and the next kick renders it onto this session's rail — and
+	// clear the residue. Both are pure store/flag writes (appendEvent is
+	// store.Append: no enqueue, no wake), so the wake edge stays clear and
+	// pass 18 still skips its kick deterministically.
+	const childID = "child-gone"
+	now := jm.now()
+	gen := "gen-job_unreachable_tail"
+	for _, event := range []jobstore.Event{
+		{
+			Kind: jobstore.EventJobStarted, TS: now, JobID: "job_unreachable_tail",
+			Type: jobstore.JobShell, OwnerSessionID: childID, VisibleToSession: jm.sessionID,
+			StartedAt: &now, Command: "true", Description: "unreachable child shell",
+		},
+		{Kind: jobstore.EventJobFinished, TS: now, JobID: "job_unreachable_tail", Status: jobstore.StatusCompleted, Reason: "completed", EndedAt: &now, TerminalGen: gen},
+		{Kind: jobstore.EventJobNotificationPending, TS: now, JobID: "job_unreachable_tail", TerminalGen: gen},
+	} {
+		if err := jm.appendEvent(event); err != nil {
+			t.Fatalf("seed unreachable-child pending: %v", err)
+		}
+	}
+	jm.mu.Lock()
+	jm.watchSends.FinishRetry()
+	jm.mu.Unlock()
+	// The parked drain cannot change the fixture. Clearing the residue is
+	// synchronous, and the scan excludes the forwarded copy by design.
+	if outstanding, err := sess.treeHasOutstandingWork(); err != nil || outstanding {
+		t.Fatalf("precondition: tree must read quiescent after residue clear, got outstanding=%v err=%v", outstanding, err)
+	}
+	// Phase 3: release pass 18. Without the fix it returns quiescent with
+	// the pending undelivered (turns stays 0 and done closes); with the fix
+	// the final kick renders it onto the rail and the loop runs exactly one
+	// notification turn for it.
+	//
+	// The render itself raises no wake (enqueueJobNotification queues
+	// without notifying), so after a skipped pass's re-kick the loop parks
+	// with the work queued but no edge set. A recheck tick is what releases
+	// the confirming pass that runs the turn — and a test tick sent while
+	// the loop is still inside the re-kick waits for that park instead of
+	// racing it (the recheck channel is unbuffered). Keep sending until the
+	// turn is observable; the turn count, not the send count, is the signal.
+	// If done closes first with turns==0, that IS the bug under test: the
+	// drain returned quiescent on a skipped kick without rendering.
+	deadline := time.Now().Add(30 * time.Second)
+	for turns.Load() != 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("notification turns = %d, want 1: the final kick must surface the unreachable child's pending before the drain may return", turns.Load())
+		}
+		select {
+		case recheck <- time.Now():
+		case <-done:
+			if turns.Load() != 1 {
+				t.Fatalf("drain returned quiescent with notification turns = %d, want 1: a throttled pass stranded the unreachable child's pending", turns.Load())
+			}
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	awaitDrainCancel(t, cancel, done)
+	if got := turns.Load(); got != 1 {
+		t.Fatalf("notification turns = %d, want exactly 1", got)
+	}
+	if got := sess.peekNotifications(); got != 0 {
+		t.Fatalf("queued notifications after drain = %d, want 0: the turn must have consumed the render", got)
+	}
+	// At least the full-rate prefix (17) plus the skipped pass's re-kick ran:
+	// without the fix the drain returns quiescent with turns==0 and exactly
+	// the prefix count, so a shortfall here and the turn assertion above both
+	// fail. No exact upper bound: release ticks sent while the loop parks
+	// each run one more pass, so the confirming turn pass and any further
+	// re-kicks only add kicks past this floor.
+	if got, want := kicks.Load(), int32(drainBackoffFullRatePasses)+2; got < want {
+		t.Fatalf("kicks = %d, want at least %d (full-rate prefix plus the skipped pass's re-kick)", got, want)
 	}
 }

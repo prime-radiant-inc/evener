@@ -28,18 +28,9 @@ const (
 
 func newVisionEffortSession(t *testing.T, levels ...string) (*Session, *fakeAdapter) {
 	t.Helper()
-	dir := t.TempDir()
 	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response { return llm.Response{Message: llm.Assistant(visionOutputSentinel)} })
-	c := llm.NewClient()
-	c.Register(adapter)
 	profile := withEffortLevels(NewOpenAIProfile("o3-mini"), levels...)
-	sess, err := NewSession(c, profile, execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		StateDir:        dir,
-		ReasoningEffort: "max",
-	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	sess := newVisionClientSession(t, "", SessionConfig{ReasoningEffort: "max"}, profile, adapter)
 	t.Cleanup(func() { sess.Close() })
 	drainSessionEvents(sess)
 	return sess, adapter
