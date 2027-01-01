@@ -59,11 +59,10 @@ var sessionOwners = map[string]bool{
 
 // sessionFieldOwners maps every top-level field of Session to one owner.
 var sessionFieldOwners = map[string]string{
-	"conversation": "conversation", "hubClient": "hub", "hubGeneration": "hub", "hubEnabled": "hub",
-	"hubWatchSignal": "hub", "hubWatchCancels": "hub", "hubOrdinary": "hub", "managerOnlyTools": "tools",
+	"conversation": "conversation", "hub": "hub",
 	"cliMCPServers": "mcp", "cliMCPToolNames": "mcp", "oneShotOmittedTools": "delegation", "cliMCPEvidence": "mcp",
 	"rosterExcludesCLIMCP": "mcp", "delegateExclusionsMu": "mcp", "evidenceProbesMu": "mcp", "evidenceProbes": "mcp",
-	"hubRegistry": "hub", "id": "identity", "cfg": "identity", "delegateController": "delegation",
+	"id": "identity", "cfg": "identity", "delegateController": "delegation",
 	"quietWatch": "delegation", "delegateRootSessionID": "delegation", "owningDelegateID": "delegation", "ownsDelegateController": "delegation",
 	"drainHeld": "delegation", "jobTreeDraining": "jobs", "subagentTallyForTest": "delegation", "artifactStore": "codemode",
 	"ownsArtifactStore": "codemode", "codeWorkerPool": "codemode", "ownsCodeWorkerPool": "codemode", "outerToolResultHistory": "codemode",

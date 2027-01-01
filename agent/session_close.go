@@ -711,9 +711,7 @@ func (s *Session) beginClosing(forceTerminal, markClosed bool) (turns int, emitE
 	}
 	s.closing = true
 	s.outerToolResultHistory.Clear()
-	for _, cancel := range s.hubWatchCancels {
-		cancel()
-	}
+	s.hub.CancelAllWatchesLocked()
 	if markClosed {
 		s.state = SessionClosed
 	}

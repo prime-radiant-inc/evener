@@ -75,7 +75,7 @@ func TestInlineDelegate_HubOnlyManagerRefusedIdenticallyToDirectDelegate(t *test
 	root.mu.Unlock()
 
 	// Verify fixture: hub-only Manager has ordinary branch disabled for delegate.
-	if root.hubOrdinaryAvailable("delegate") {
+	if root.hub.OrdinaryAvailable(sessionHubHost{s: root}, "delegate") {
 		t.Fatal("fixture error: expected hub-only Manager with ordinary delegate unavailable")
 	}
 
