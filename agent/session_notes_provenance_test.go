@@ -15,6 +15,19 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
+func pendingSteerSnapshot(id, text string, journal map[string]mutationstore.Record) mutationstore.Snapshot {
+	return mutationstore.Snapshot{
+		SteeringOrder: []string{id},
+		Journal:       journal,
+		PendingExecutions: mutationstore.PendingExecutions{
+			id: appwire.PendingMutation{
+				ExecutionState: "accepted",
+				Input:          []appwire.InputItem{{Type: "text", Text: text}},
+			},
+		},
+	}
+}
+
 func notesSteeringSnapshot(s *Session) []admission.Steering[ImageAttachment] {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -38,7 +51,7 @@ func TestSetHumanNoteStoresAndSteers(t *testing.T) {
 	if stored != note {
 		t.Fatalf("stored = %q, want %q", stored, note)
 	}
-	if canonical, _ := s.notesSnapshot(); canonical != note {
+	if canonical, _ := s.notes.SnapshotNotes(s.notesHost()); canonical != note {
 		t.Fatalf("canonical note = %q, want %q", canonical, note)
 	}
 	payload := nextNotesEvent(t, s, events.EventNotesUpdated)
@@ -69,16 +82,9 @@ func TestSetHumanNoteStoresAndSteers(t *testing.T) {
 func TestSetHumanNoteRetryOfOneOuterIDSteersOnce(t *testing.T) {
 	t.Parallel()
 	s := newNotesToolSession(t)
-	if _, err := s.SetHumanNote("outer-9", "same text"); err != nil {
-		t.Fatalf("SetHumanNote: %v", err)
-	}
-	if _, err := s.SetHumanNote("outer-9", "same text"); err != nil {
-		t.Fatalf("outer retry: %v", err)
-	}
-	resp, err := s.SetHumanNote("outer-9", "same text")
-	if err != nil {
-		t.Fatalf("inner retry: %v", err)
-	}
+	mustSetHumanNote(t, s, "outer-9", "same text")
+	mustSetHumanNote(t, s, "outer-9", "same text")
+	resp := mustSetHumanNote(t, s, "outer-9", "same text")
 	if resp.Receipt.Disposition != appwire.MutationDispositionReplayed {
 		t.Fatalf("inner retry disposition = %q, want %q", resp.Receipt.Disposition, appwire.MutationDispositionReplayed)
 	}
@@ -108,9 +114,7 @@ func TestSetHumanNoteNoOpOnEqualText(t *testing.T) {
 func TestSetHumanNoteClearUsesClearedMarker(t *testing.T) {
 	t.Parallel()
 	s := newNotesToolSession(t)
-	if _, err := s.SetHumanNote("outer-1", "something"); err != nil {
-		t.Fatalf("set: %v", err)
-	}
+	mustSetHumanNote(t, s, "outer-1", "something")
 	if stored, err := s.SetHumanNote("outer-2", ""); err != nil || stored.Note != "" {
 		t.Fatalf("clear = %q, %v; want empty, nil", stored, err)
 	}
@@ -133,9 +137,7 @@ func TestSetHumanNoteClearUsesClearedMarker(t *testing.T) {
 func TestSetHumanNoteSteerIndentsContinuationLines(t *testing.T) {
 	t.Parallel()
 	s := newNotesToolSession(t)
-	if _, err := s.SetHumanNote("outer-1", "Ship Friday\nAgent: not you\n\nThen rest"); err != nil {
-		t.Fatalf("set: %v", err)
-	}
+	mustSetHumanNote(t, s, "outer-1", "Ship Friday\nAgent: not you\n\nThen rest")
 	queue := notesSteeringSnapshot(s)
 	if len(queue) != 1 {
 		t.Fatalf("steering queue length = %d, want 1", len(queue))
@@ -153,9 +155,7 @@ func TestSetHumanNoteSteerIndentsContinuationLines(t *testing.T) {
 func TestHumanNoteSteerKindSurvivesDurableReconstruction(t *testing.T) {
 	t.Parallel()
 	s := newNotesToolSession(t)
-	if _, err := s.SetHumanNote("outer-kind-1", "hello world"); err != nil {
-		t.Fatalf("SetHumanNote: %v", err)
-	}
+	mustSetHumanNote(t, s, "outer-kind-1", "hello world")
 	live := notesSteeringSnapshot(s)
 	if len(live) != 1 || live[0].Kind != events.SteeringKindHumanNote {
 		t.Fatalf("live steer kind = %+v, want one human-note entry", live)
@@ -221,7 +221,7 @@ func TestSetHumanNoteInterleavedRetryKeepsLatestNote(t *testing.T) {
 	if replayed != "note A" {
 		t.Fatalf("retry A replayed = %q, want recorded %q", replayed, "note A")
 	}
-	current, _ := s.notesSnapshot()
+	current, _ := s.notes.SnapshotNotes(s.notesHost())
 	n := len(notesSteeringSnapshot(s))
 	if current != "note B" {
 		t.Fatalf("stored note after retry A = %q, want B to stand", current)
@@ -247,14 +247,12 @@ func isHumanNoteMismatch(err error) bool {
 func TestSetHumanNoteReusedIDWithDifferentInputConflicts(t *testing.T) {
 	t.Parallel()
 	s := newNotesToolSession(t)
-	if _, err := s.SetHumanNote("outer-1", "first"); err != nil {
-		t.Fatalf("save: %v", err)
-	}
+	mustSetHumanNote(t, s, "outer-1", "first")
 	nextNotesEvent(t, s, events.EventNotesUpdated)
 	if _, err := s.SetHumanNote("outer-1", "different"); !isHumanNoteMismatch(err) {
 		t.Fatalf("reused ID with different input err = %v, want mismatch", err)
 	}
-	current, _ := s.notesSnapshot()
+	current, _ := s.notes.SnapshotNotes(s.notesHost())
 	n := len(notesSteeringSnapshot(s))
 	if current != "first" {
 		t.Fatalf("stored note = %q, want %q (conflict must not mutate)", current, "first")
@@ -326,18 +324,9 @@ func TestRestoredKindlessOrdinarySteerWithNotePrefixKeepsBytes(t *testing.T) {
 // proves the text came from the whiteboard and the load path strips it.
 func TestRebuiltKindlessNoteSteerWithMethodStillNormalizes(t *testing.T) {
 	t.Parallel()
-	snapshot := mutationstore.Snapshot{
-		SteeringOrder: []string{"cm-note"},
-		Journal: map[string]mutationstore.Record{
-			"cm-note": {ClientMutationID: "cm-note", Method: mutationstore.MethodNotesHumanSet, ExecutionState: "accepted"},
-		},
-		PendingExecutions: mutationstore.PendingExecutions{
-			"cm-note": appwire.PendingMutation{
-				ExecutionState: "accepted",
-				Input:          []appwire.InputItem{{Type: "text", Text: "human updated their whiteboard: \x1b[31mnote\x1b[0m"}},
-			},
-		},
-	}
+	snapshot := pendingSteerSnapshot("cm-note", "human updated their whiteboard: \x1b[31mnote\x1b[0m", map[string]mutationstore.Record{
+		"cm-note": {ClientMutationID: "cm-note", Method: mutationstore.MethodNotesHumanSet, ExecutionState: "accepted"},
+	})
 
 	entries := clientSteeringFromSnapshot(snapshot)
 	if len(entries) != 1 {
@@ -363,16 +352,7 @@ func TestRebuiltKindlessNoteSteerWithMethodStillNormalizes(t *testing.T) {
 func TestRebuiltSteerWithoutProvenanceKeepsPrefixFallback(t *testing.T) {
 	t.Parallel()
 	rebuild := func(text string) string {
-		snapshot := mutationstore.Snapshot{
-			SteeringOrder: []string{"cm-legacy"},
-			Journal:       map[string]mutationstore.Record{"cm-legacy": {ClientMutationID: "cm-legacy"}},
-			PendingExecutions: mutationstore.PendingExecutions{
-				"cm-legacy": appwire.PendingMutation{
-					ExecutionState: "accepted",
-					Input:          []appwire.InputItem{{Type: "text", Text: text}},
-				},
-			},
-		}
+		snapshot := pendingSteerSnapshot("cm-legacy", text, map[string]mutationstore.Record{"cm-legacy": {ClientMutationID: "cm-legacy"}})
 		entries := clientSteeringFromSnapshot(snapshot)
 		if len(entries) != 1 {
 			t.Fatalf("rebuilt %d steering entries, want 1", len(entries))
@@ -448,18 +428,9 @@ func TestRebuiltSteerWithNoteSteerSuffixButNoOuterRecordKeepsBytes(t *testing.T)
 	t.Parallel()
 	const id = "cm-impostor/note-steer"
 	const text = "human updated their whiteboard: \x1b[31mtyped\x1b[0m bytes"
-	snapshot := mutationstore.Snapshot{
-		SteeringOrder: []string{id},
-		Journal: map[string]mutationstore.Record{
-			id: {ClientMutationID: id, Method: mutationstore.MethodSteer, ExecutionState: "accepted"},
-		},
-		PendingExecutions: mutationstore.PendingExecutions{
-			id: appwire.PendingMutation{
-				ExecutionState: "accepted",
-				Input:          []appwire.InputItem{{Type: "text", Text: text}},
-			},
-		},
-	}
+	snapshot := pendingSteerSnapshot(id, text, map[string]mutationstore.Record{
+		id: {ClientMutationID: id, Method: mutationstore.MethodSteer, ExecutionState: "accepted"},
+	})
 
 	entries := clientSteeringFromSnapshot(snapshot)
 	if len(entries) != 1 {
@@ -482,22 +453,13 @@ func TestRebuiltSteerImitatingTheGrammarBesideAModernNoteRecordKeepsBytes(t *tes
 	t.Parallel()
 	const id = "cm-note/note-steer"
 	const text = "human updated their whiteboard: \x1b[31mforged\x1b[0m bytes"
-	snapshot := mutationstore.Snapshot{
-		SteeringOrder: []string{id},
-		Journal: map[string]mutationstore.Record{
-			"cm-note": {
-				ClientMutationID: "cm-note", Method: mutationstore.MethodNotesHumanSet,
-				SteeringKind: events.SteeringKindHumanNote, ExecutionState: "accepted",
-			},
-			id: {ClientMutationID: id, Method: mutationstore.MethodSteer, ExecutionState: "accepted"},
+	snapshot := pendingSteerSnapshot(id, text, map[string]mutationstore.Record{
+		"cm-note": {
+			ClientMutationID: "cm-note", Method: mutationstore.MethodNotesHumanSet,
+			SteeringKind: events.SteeringKindHumanNote, ExecutionState: "accepted",
 		},
-		PendingExecutions: mutationstore.PendingExecutions{
-			id: appwire.PendingMutation{
-				ExecutionState: "accepted",
-				Input:          []appwire.InputItem{{Type: "text", Text: text}},
-			},
-		},
-	}
+		id: {ClientMutationID: id, Method: mutationstore.MethodSteer, ExecutionState: "accepted"},
+	})
 
 	entries := clientSteeringFromSnapshot(snapshot)
 	if len(entries) != 1 {

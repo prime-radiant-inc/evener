@@ -16,7 +16,7 @@ import (
 // not staged here: the mutation store stays its authority, and the caller hands
 // its committed value to commit.
 //
-// Session.mu guards the staged store and the projection record; notesUpdateMu
+// Session.mu guards the staged store and the projection record; Runtime.mu
 // serializes every published writer outside construction, so a commit always
 // builds its cut from the previous published cut while holding the update
 // lock. Readers take neither: snapshot loads the published cut.
@@ -93,7 +93,7 @@ func (n *State) Staged() Snapshot {
 // when the mutation store has written one, and otherwise the previously
 // published human note carried forward: the mutation store alone writes that
 // note, so an agent-note or link commit must not disturb it. Callers hold
-// notesUpdateMu, which serializes every commit.
+// Runtime.mu, which serializes every commit.
 func (n *State) Commit(staged Snapshot, humanOverride *string) {
 	if humanOverride != nil {
 		staged.human = *humanOverride
@@ -108,7 +108,7 @@ func (n *State) Commit(staged Snapshot, humanOverride *string) {
 // it must reach readers before the turn that records the projection. It
 // copies the cut already published rather than committing the staged store, so
 // it can never carry a value a mutator has staged but not yet saved. Callers
-// hold notesUpdateMu.
+// hold Runtime.mu.
 func (n *State) PublishProjected() {
 	published := n.committed.Load()
 	if published == nil || published.everProjected {
