@@ -3,6 +3,7 @@ package delivery
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strconv"
 	"testing"
 	"time"
@@ -21,7 +22,7 @@ func quotaLimitError(t *testing.T, provider string, resetAt time.Time) error {
 		"message":   "The usage limit has been reached",
 		"resets_at": json.Number(strconv.FormatInt(resetAt.Unix(), 10)),
 	}}
-	err := llm.ErrorFromHTTPStatus(provider, 429, "responses.create(stream) failed", body, nil)
+	err := llm.ErrorFromHTTPStatus(provider, http.StatusTooManyRequests, "responses.create(stream) failed", body, nil)
 	if got, ok := llm.UsageLimitResetAt(err); llm.Kind(err) != llm.KindQuotaExceeded || !ok || !got.Equal(resetAt) {
 		t.Fatalf("fixture: kind=%v reset=%v ok=%t, want a quota failure resetting at %v", llm.Kind(err), got, ok, resetAt)
 	}
@@ -46,7 +47,7 @@ func TestQuotaWaitFactsFailureSummarizesTheLimit(t *testing.T) {
 	if failure.Cause == nil {
 		t.Fatal("failure summary carries no provider cause")
 	}
-	if failure.Cause.Kind != "provider" || failure.Cause.Provider != "openai" || failure.Cause.Model != "gpt-5.6" || failure.Cause.Status != 429 {
+	if failure.Cause.Kind != "provider" || failure.Cause.Provider != "openai" || failure.Cause.Model != "gpt-5.6" || failure.Cause.Status != http.StatusTooManyRequests {
 		t.Fatalf("failure cause = %+v, want the provider's structured 429 for gpt-5.6", failure.Cause)
 	}
 
@@ -90,7 +91,7 @@ func TestQuotaWaitFactsPairsStartAndWakeRetries(t *testing.T) {
 	if start.Attempt != 1 || start.MaxAttempts != 0 || start.AttemptCap != 0 {
 		t.Fatalf("start attempt fields = attempt %d max %d cap %d, want attempt 1 and no attempt budget", start.Attempt, start.MaxAttempts, start.AttemptCap)
 	}
-	if start.Model != "gpt-5.6" || start.ErrorClass != "quota_exceeded" || start.StatusCode != 429 || start.Message != limit.Error() {
+	if start.Model != "gpt-5.6" || start.ErrorClass != "quota_exceeded" || start.StatusCode != http.StatusTooManyRequests || start.Message != limit.Error() {
 		t.Fatalf("start payload facts = model %q class %q status %d message %q, want the limited call's facts", start.Model, start.ErrorClass, start.StatusCode, start.Message)
 	}
 
