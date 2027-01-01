@@ -125,6 +125,7 @@ func TestParentBucketAndIDSelectors(t *testing.T) {
 		{"", false, l.current, l.currentSession, scopeCurrentProject, false},
 		{"current", false, l.current, l.currentSession, scopeCurrentProject, false},
 		{"local:" + l.local, false, l.current, l.local, scopeCurrentProject, false},
+		{"local:" + l.local, true, flat, l.local, scopeCurrentProject, false},
 		{"proj:" + selectorOtherProject + ":" + l.local, false, l.other, l.local, scopeAllProjects, false},
 		{l.local, false, l.current, l.local, scopeCurrentProject, false},
 		{l.absent, false, l.current, l.absent, scopeCurrentProject, false},

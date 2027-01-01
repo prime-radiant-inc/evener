@@ -234,3 +234,20 @@ func TestScanEvenerwideDir_Unreadable(t *testing.T) {
 		})
 	}
 }
+
+func TestDiscoverEvenerWideCommands_HomeFallback(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HOME", home)
+	loadFixtureFiles(t, filepath.Join(home, ".config", "evener", "commands"), map[string]string{
+		"home.md": "home body",
+	})
+	got, warnings := DiscoverEvenerWideCommands(nil)
+	if len(warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", warnings)
+	}
+	cmd, ok := got["home"]
+	if !ok || cmd.Source != "user" || cmd.Body != "home body" {
+		t.Fatalf("commands = %+v, want user command 'home' with body 'home body'", got)
+	}
+}
