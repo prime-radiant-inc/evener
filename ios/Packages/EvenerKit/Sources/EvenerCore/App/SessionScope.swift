@@ -110,9 +110,9 @@ public final class SessionScope {
     @ObservationIgnored private var lastCheckpoint: ConversationCheckpoint?
     @ObservationIgnored private var savingStopped = false
 
-    var questionDraft: QuestionStore.Draft? {
-        deleted || thread.readFailure?.targetDeleted == true ? nil : questions.draft
-    }
+    private var sessionDeleted: Bool { deleted || thread.readFailure?.targetDeleted == true }
+
+    var questionDraft: QuestionStore.Draft? { sessionDeleted ? nil : questions.draft }
 
     init(ref: String, context: SessionScopeContext, questionDraft: QuestionStore.Draft? = nil) {
         self.ref = ref
@@ -163,19 +163,20 @@ public final class SessionScope {
         didStage: (@MainActor (ComposerAttachment) -> Void)? = nil,
         _ read: @escaping @Sendable () async throws -> ComposerAttachment
     ) -> Task<Void, any Error> {
-        guard !closed, !deleted, let handle = context.open(ref) else { return Task { throw CancellationError() } }
+        guard !closed, !sessionDeleted, let handle = context.open(ref) else { return Task { throw CancellationError() } }
         let previous = preparation
         preparingAttachments += 1
         let task = Task {
             defer {
                 preparingAttachments -= 1
                 if preparingAttachments == 0 { preparation = nil }
-                handle.release()
+                // Releasing the last share closes the scope and drains its writer.
+                composer.afterDraftSave { handle.release() }
             }
             _ = await previous?.result
-            guard !closed, !deleted else { throw CancellationError() }
+            guard !closed, !sessionDeleted else { throw CancellationError() }
             let pick = try await read()
-            guard !closed, !deleted else { throw CancellationError() }
+            guard !closed, !sessionDeleted else { throw CancellationError() }
             let item = try composer.addAttachment(kind: pick.kind, mediaType: pick.mediaType,
                                                    data: pick.data, name: pick.name, insertingAt: selection?(composer.draft.text))
             didStage?(item)

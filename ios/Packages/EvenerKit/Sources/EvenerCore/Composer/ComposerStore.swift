@@ -383,6 +383,10 @@ public final class ComposerStore {
         draftWrites.flush()
     }
 
+    func afterDraftSave(_ action: @escaping () -> Void) {
+        draftWrites.whenIdle(action)
+    }
+
     /// A failed final edit is newer than the copy on disk.
     func restoreUnsaved(_ draftRecovery: DraftRecovery) {
         guard let value = draftRecovery.unsaved else { return }

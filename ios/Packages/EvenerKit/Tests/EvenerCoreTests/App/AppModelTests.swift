@@ -506,10 +506,56 @@ struct AppModelTests {
         allowSave.signal()
         current.release()
 
+        try await settled("the replacement edit releases the picker") { hub.scopeIfOpen(Kit.ref) == nil }
         let reopened = hub.open(Kit.ref)
         defer { reopened.release() }
         #expect(reopened.scope.composer.draft.text == "second")
         #expect(reopened.scope.composer.draft.attachments == [file])
+    }
+
+    @Test func aLatePickLeavesTheBoardFreeWhileTheDraftSaves() async throws {
+        let allowSave = DispatchSemaphore(value: 0)
+        let storage = FlakyPersistence { value in
+            guard let draft = value as? ComposerDraft, !draft.attachments.isEmpty else { return false }
+            return allowSave.wait(timeout: .now() + 5) != .success
+        }
+        let harness = try AppHarness(saved: [.empty], persistence: storage)
+        await harness.app.start()
+        let hub = try #require(harness.app.hub)
+        defer { hub.shutDown() }
+        let handle = hub.open(Kit.ref)
+        let file = ComposerAttachment(marker: 1, kind: .file, mediaType: "text/plain", data: Data([7]), name: "a.txt")
+        let pick = handle.scope.prepareAttachment { file }
+        handle.release()
+        try await pick.value
+        #expect(handle.scope.preparingAttachments == 0)
+        #expect(hub.scopeIfOpen(Kit.ref) === handle.scope)
+        allowSave.signal()
+        try await settled("the last picker releases the saved draft") { hub.scopeIfOpen(Kit.ref) == nil }
+        let reopened = hub.open(Kit.ref)
+        defer { reopened.release() }
+        #expect(!reopened.scope.composer.draftSaveFailed)
+        #expect(reopened.scope.composer.draft.attachments == [file])
+    }
+
+    @Test func aHistoryReadConfirmingDeletionCancelsAnOutstandingPick() async throws {
+        let wire = try BoardHarness()
+        let storage = InMemoryPersistence()
+        let hub = HubScope(hub: wire.session.hub, isDemo: false, session: wire.session, persistence: storage,
+                           settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
+        try await wire.connect()
+        let handle = hub.open(Kit.ref)
+        defer { handle.release(); hub.shutDown() }
+        let scope = handle.scope
+        let read = try #require(await wire.next(WireMethod.evenerThreadHistoryRead.name))
+        let pick = scope.prepareAttachment {
+            await wire.fail(read, data: ErrorData(mutationOutcome: .targetDeleted))
+            try await settled("the hub confirms deletion") { scope.thread.readFailure?.targetDeleted == true }
+            return ComposerAttachment(marker: 0, kind: .file, mediaType: "text/plain", data: Data([7]))
+        }
+        await #expect(throws: CancellationError.self) { try await pick.value }
+        #expect(scope.preparingAttachments == 0)
+        #expect(scope.composer.draft.isEmpty)
     }
 
     @Test(arguments: [false, true])

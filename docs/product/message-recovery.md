@@ -712,8 +712,10 @@ unsaved edits survive an automatic reconnect or a conversation reopen.
 If the app terminates abruptly, recovery reaches only the last completed save.
 
 The conversation keeps picked files in order while it prepares them, even if
-you leave and return. Send and Steer wait for those picks. A deleted session
-or a closed hub cannot receive a late attachment.
+you leave and return. Send and Steer wait for those picks. If a file finishes
+loading after you leave, the conversation stays open until the draft saves
+without blocking the Board. A deleted session or a closed hub cannot receive
+a late attachment.
 
 A typed slash command keeps its conversation editor alive until the reply.
 The reply clears the command only if the draft still matches, even when you
