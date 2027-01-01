@@ -701,6 +701,9 @@ The [notes store](../../agent/internal/notes/state.go) publishes saved notes and
 together. The [mutation journal](../../agent/internal/mutationstore) remains
 the source of the human note. [Session projection](../../agent/session_notes_projection.go)
 serializes a render with edits and appends it to history when it changes.
+[Note replay](../../agent/internal/model/replay/notes_history.go) escapes the
+model-facing copy of restored and inherited notes. The transcript retains the
+original text for display.
 
 S12 uses the same [role grant](../../agent/subagents.go) to list delegate
 tools and start a child. The [live drain](../../agent/session_jobtree_drain.go)
