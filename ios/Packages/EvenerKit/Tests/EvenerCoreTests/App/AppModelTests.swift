@@ -505,6 +505,30 @@ struct AppModelTests {
         #expect(!afterClear.scope.composer.draftSaveFailed)
     }
 
+    @Test func aRecoveredDraftMovesOnlyToTheReplacementSession() async throws {
+        let storage = FlakyPersistence()
+        let harness = try AppHarness(saved: [.empty], persistence: storage)
+        await harness.app.start()
+        let hub = try #require(harness.app.hub)
+        defer { hub.shutDown() }
+        let source = hub.open(Kit.ref)
+        storage.failSaves(true)
+        try source.scope.composer.setText("next message", typing: true)
+        source.scope.composer.flushDraft()
+        try #require(source.scope.composer.draftSaveFailed)
+        storage.failSaves(false)
+        let target = MutationTarget(ref: "local:resumed", threadId: "resumed", instanceId: "new")
+        let move = try #require(hub.mutations.moveDraft)
+        try move(Kit.ref, target, "send-1")
+        source.release()
+
+        let original = hub.open(Kit.ref)
+        let replacement = hub.open(target.ref)
+        defer { original.release(); replacement.release() }
+        #expect(original.scope.composer.draft.isEmpty)
+        #expect(replacement.scope.composer.draft.text == "next message")
+    }
+
     // MARK: The Board
 
     // An archive is journaled in the app's own storage before it goes out,

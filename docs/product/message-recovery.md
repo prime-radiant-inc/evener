@@ -710,6 +710,10 @@ the text in the editor and shows a warning. While using the same hub, the app
 keeps unsaved edits across an automatic reconnect or a conversation reopen.
 If the app terminates abruptly, recovery reaches only the last completed save.
 
+A typed slash command keeps its conversation editor alive until the reply.
+The reply clears the command only if the draft still matches, even when you
+switch conversations and return before the reply arrives.
+
 The mutation outbox records the identity of submitted input. On reconnect,
 the app reconciles an uncertain send against the hub before dispatching more
 work. Reopening a conversation restores its draft and reading position.

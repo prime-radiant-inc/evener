@@ -446,7 +446,7 @@ public final class ComposerStore {
         }
         if incoming.pendingMove != move {
             incoming.pendingMove = move
-            try persistence.save(incoming, forKey: draftKey)
+            try persist(incoming)
             draft = incoming
         }
         if destination.draft.adoptedForMutation != move.receipt {

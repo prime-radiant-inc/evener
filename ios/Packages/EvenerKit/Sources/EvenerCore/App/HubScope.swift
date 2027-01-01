@@ -298,6 +298,7 @@ public final class HubScope {
             hubName: { [weak self, hub] in self?.hub.name ?? hub.name },
             session: session, display: transcriptDisplay, threads: threads, mutations: mutations, forks: forks,
             persistence: persistence, cache: conversationCache, cacheAccess: cacheAccess,
+            open: { [weak self] ref in self?.open(ref) },
             reach: { [weak self] in self?.reach ?? .connecting },
             boardRow: { [weak self] ref in self?.row(for: ref) },
             hostSource: { [weak self] host in self?.board.manifest?.sources.first { $0.id == host } },
