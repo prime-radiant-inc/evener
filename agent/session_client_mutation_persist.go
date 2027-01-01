@@ -120,15 +120,15 @@ func unfinishedInputRuns(snapshot *mutationstore.Snapshot) bool {
 		return true
 	}
 	for _, pending := range snapshot.PendingExecutions {
-		if isClaimableStartPending(pending) && !admission.StartParked(snapshot, pending) {
+		if admission.IsClaimableStartPending(pending) && !admission.StartParked(snapshot, pending) {
 			return true
 		}
 	}
-	if !steeringCarrierRailOpen(snapshot) {
+	if !admission.SteeringCarrierRailOpen(snapshot) {
 		return false
 	}
 	// Steering the daemon wrote itself is no accepted message.
-	id, _ := claimableSteeringCarrier(snapshot, steering, false)
+	id, _ := admission.ClaimableSteeringCarrier(snapshot, steering.inFlight, steering.parked, steering.noStartRunner, false)
 	_, accepted := snapshot.PendingExecutions[id]
 	return accepted
 }
