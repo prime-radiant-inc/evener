@@ -350,7 +350,7 @@ func TestDelegateWatch_RetryHandoffAfterResult(t *testing.T) {
 			f.controller.mu.Lock()
 			handingOff := f.controller.handingOffWatchesLocked(cfg.sourceDelegateID)
 			f.controller.mu.Unlock()
-			if !handingOff || f.root.watchRunWakeOwed() {
+			if !handingOff || f.controller.watchRunWakeOwed(f.root) {
 				t.Fatal("handoff was lost or retried before backoff")
 			}
 			if _, _, err := f.root.acceptDelegateDeliveryPlan(plans.deliveries[0]); err != nil {

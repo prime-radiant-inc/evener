@@ -412,7 +412,7 @@ func TestScanEvents_RefusesRawEventLimit(t *testing.T) {
 // degrade-to-partial contract: hitting MaxEvents must not discard everything
 // already decoded — a legitimately large delegates.jsonl (its Descriptor
 // embeds full skill bodies and role prompts, see historicalDelegateScanLimits
-// in jobs_activity_past.go) should still show its first N delegates rather
+// in jobs_activity.go) should still show its first N delegates rather
 // than losing the whole activity tree.
 func TestScanEvents_MaxEventsReturnsPartialEventsAlongsideError(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "delegates.jsonl")

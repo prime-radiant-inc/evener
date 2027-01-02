@@ -84,8 +84,8 @@ func buildCorpus(model *catalogModel) []byte {
 		Mentions:     [][]appwire.InputMention{nil, {{Kind: "skill", Name: "review", Offset: 2}}, nil},
 	})
 
-	handwritten := make([]reflect.Type, 0, len(handwrittenTypes))
-	for t := range handwrittenTypes {
+	handwritten := make([]reflect.Type, 0, len(appwiregen.ValueDependentJSON))
+	for t := range appwiregen.ValueDependentJSON {
 		handwritten = append(handwritten, t)
 	}
 	slices.SortFunc(handwritten, func(a, b reflect.Type) int { return cmp.Compare(a.Name(), b.Name()) })

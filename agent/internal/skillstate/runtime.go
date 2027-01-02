@@ -36,7 +36,6 @@ func NewRuntime() Runtime {
 // Runtime cannot perform itself. Callers own the session and meta-save locks
 // and synchronize Runtime's in-memory transitions directly.
 type Host interface {
-	SaveMeta() error
 	AppendTurnDurably(live, persisted schema.Turn, onCommit func()) error
 	HydrateHistory(turns []schema.Turn) []schema.Turn
 	ReminderFits(content string) bool

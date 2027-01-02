@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 // A successor waits for the source journal handoff, never for the receiver.
@@ -121,7 +122,7 @@ func (c *delegateTreeController) endRunWatches(jm *jobManager, lease delegateLea
 	if err != nil {
 		return err
 	}
-	clears := watchClearEventsForRecords(watches, jm.now(), "auto_removed_terminal", func(w *jobstore.WatchRecord) bool {
+	clears := watch.ClearEventsForRecords(watches, jm.now(), "auto_removed_terminal", func(w *jobstore.WatchRecord) bool {
 		return w.StableReceiver && w.SourceDelegateID == lease.delegateID && w.SourceDelegateGeneration > 0 && w.SourceDelegateGeneration <= lease.generation &&
 			w.OwnerSessionID == jm.sessionID && w.VisibleSessionID == jm.sessionID
 	})
@@ -335,8 +336,7 @@ func (c *delegateTreeController) retryWatchRunEnd(end *delegateWatchRunEnd) {
 	})
 }
 
-func (s *Session) watchRunWakeOwed() bool {
-	c := s.delegateController
+func (c *delegateTreeController) watchRunWakeOwed(s *Session) bool {
 	if c == nil || c.rootRuntime != s {
 		return false
 	}

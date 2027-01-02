@@ -19,7 +19,7 @@ A trigger may have matched but been filtered, throttled or suppressed. Report th
 
 ## Why run finish owns this
 
-The [job-control contract](../../internals/job-control.md) binds a stable delegate watch to a single generation. [Source resolution and delivery checks](../../../agent/delegate_tree_watch.go) reject stale leases. They never remove the [source registration](../../../agent/watch_registry.go). [Shell expiry](../../../agent/watch_expiry.go) runs for concrete jobs, while [delegate finish](../../../agent/delegate_tree_finish.go) closes a run without expiring its watches. The source manager can go away with the registration still on disk. On a later run, [manager restore](../../../agent/jobs.go) can mistake it for a lost runtime and enqueue an undeliverable old-generation notice ([stale lease retries](https://github.com/prime-radiant-inc/evener/issues/10558)).
+The [job-control contract](../../internals/job-control.md) binds a stable delegate watch to a single generation. [Source resolution and delivery checks](../../../agent/delegate_tree_watch.go) reject stale leases. They never remove the [source registration](../../../agent/watch_config.go). [Shell expiry](../../../agent/watch_runtime.go) runs for concrete jobs, while [delegate finish](../../../agent/delegate_tree_finish.go) closes a run without expiring its watches. The source manager can go away with the registration still on disk. On a later run, [manager restore](../../../agent/jobs.go) can mistake it for a lost runtime and enqueue an undeliverable old-generation notice ([stale lease retries](https://github.com/prime-radiant-inc/evener/issues/10558)).
 
 [Retirement](../../../agent/internal/retirement/evidence.go) can ignore spent registrations on released children ([retirement fix](https://github.com/prime-radiant-inc/evener/pull/10514)). It cannot order a last frame, decide whom to notify, or remove the watch. Waiting for restore misses children that never run again. A timeout risks ending a valid watch on a quiet run. Use the durable run boundary, with repair for interrupted cleanup. No sweeper, daemon restart, or compression change.
 
@@ -45,9 +45,9 @@ flowchart TD
 
 ### Who wins a race with finish?
 
-Resolution is a lookup. Under the controller lock, admit [install, replacement](../../../agent/watch_config.go) and [clear by ID](../../../agent/watch_clear.go) against the open exact run and unfenced endpoints. Include fallback lookup and any unlocked detached teardown. Finish seals admission under that same lock. A mutation admitted first completes or aborts before finish reads the journal. A losing install cannot write. A losing clear rechecks the exact registration after finish and does nothing if it ended. Never apply it to a successor.
+Resolution is a lookup. Under the controller lock, admit [install, replacement](../../../agent/watch_config.go) and [clear by ID](../../../agent/watch_config.go) against the open exact run and unfenced endpoints. Include fallback lookup and any unlocked detached teardown. Finish seals admission under that same lock. A mutation admitted first completes or aborts before finish reads the journal. A losing install cannot write. A losing clear rechecks the exact registration after finish and does nothing if it ended. Never apply it to a successor.
 
-Count [matching producers](../../../agent/watch_fire.go) from selection through persistence, including delayed final `communicate` work. Drain admitted producers before committing finish, outside the tree and manager locks. The producer initiating finish must hand off its own final frame first. Never wait for itself or receiver consumption. A failed attempt unseals a still-open run; stale or suppressed finishes end nothing.
+Count [matching producers](../../../agent/watch_runtime.go) from selection through persistence, including delayed final `communicate` work. Drain admitted producers before committing finish, outside the tree and manager locks. The producer initiating finish must hand off its own final frame first. Never wait for itself or receiver consumption. A failed attempt unseals a still-open run; stale or suppressed finishes end nothing.
 
 Start cleanup when the controller commits the end of the exact bound run. Cover `FinishGeneration`, `FinishNoAction`, prepared results, exhaustion, [intent resolution](../../../agent/delegate_tree_finish.go), [start failure](../../../agent/delegate_tree_start.go), [stop](../../../agent/delegate_tree_stop.go) and [restore](../../../agent/delegate_tree_restore.go), including missing inputs and runtime loss.
 
@@ -57,7 +57,7 @@ Capture the source owner and lease before `generationFinishedPlansLocked` releas
 
 ### Decide and persist once
 
-Use one owner of the source's [watch persistence lock](../../../agent/watch_send_rail.go) from the final identity check through durable clear and handoff. Share the locked enqueue steps; calling `persistPendingWatchSend` while already holding its non-reentrant lock would deadlock. Keep the registration available to those steps until clear commits.
+Use one owner of the source's [watch persistence lock](../../../agent/watch_send.go) from the final identity check through durable clear and handoff. Share the locked enqueue steps; calling `persistPendingWatchSend` while already holding its non-reentrant lock would deadlock. Keep the registration available to those steps until clear commits.
 
 Extend [jobstore's `watchSendFold.apply`](../../../agent/internal/jobstore/fold.go), which both batch and incremental replay use. For the exact registration, retain only two facts beyond the existing cursors:
 

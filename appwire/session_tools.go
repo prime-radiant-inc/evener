@@ -575,7 +575,7 @@ type SessionObservationMetadata struct {
 	AnswerToTurnIDs []string `json:"answerToTurnIds,omitempty"`
 	// ResolvedAskCalls carries admission's own per-call resolution evidence:
 	// the exact ask_user calls (execution turn AND call id) this accepted
-	// input's admission CAPTURED, from schema.Turn.AskResolution. It is the
+	// input's admission CAPTURED. It is the
 	// captured set, not a record of which calls this reply cleared: two fenced
 	// replies admitted against the same pending revision can carry the same
 	// capture, and the first to settle is the one that clears those calls.
@@ -593,7 +593,7 @@ type SessionObservationMetadata struct {
 	ResolvedAskCalls []PendingAskCall `json:"resolvedAskCalls,omitempty"`
 	// ResolvedAskLegacyCount says admission's capture ALSO held this many
 	// questions it could not name - the call-less population restored from
-	// records that predate call ids (schema.AskResolution.LegacyCount).
+	// records that predate call ids.
 	// ResolvedAskCalls cannot see them, so a client pairing a composed answer
 	// line to a named call by header must treat a nonzero count as
 	// unattributable: those questions' headers never reach the wire, and one of

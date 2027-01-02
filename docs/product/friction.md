@@ -526,8 +526,8 @@ for such a timer the restart of the daemon is what remains of this case.
 
 **Evidence.** [newJobManagerWithStoreOpen](../../agent/jobs.go) and
 [clearUnrestoredActiveWatches](../../agent/jobs.go) skip run-bound registrations;
-[watchConfigSnapshot](../../agent/watch_registry.go) retains filters, identities
-and intervals. [noticeUnrestoredWatchEnds](../../agent/watch_expiry.go) handles
+[watchConfigSnapshot](../../agent/watch_config.go) retains filters, identities
+and intervals. [noticeUnrestoredWatchEnds](../../agent/watch_runtime.go) handles
 the end notices. The [job-control contract](../internals/job-control.md) distinguishes
 durable registration and delivery records from process-local observation,
 timers and callbacks.

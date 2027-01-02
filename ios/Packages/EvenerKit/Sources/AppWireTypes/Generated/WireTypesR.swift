@@ -293,7 +293,7 @@ public struct RosterEvent: Codable, Hashable, Sendable {
     /// question: the shape an older daemon reported for a turn that ended
     /// asking for a reply. The rest is informative rather than actionable — a
     /// plain reply and a finished turn both rest idle, and neither makes the
-    /// session needs_you (#2629). Additive: an older hub omits it, decoding as
+    /// session needs_you. Additive: an older hub omits it, decoding as
     /// false.
     public var needsResponse: Bool
     /// AwaitingAnswer is true while the agent rests awaiting the human's reply

@@ -140,7 +140,7 @@ the following checks when changing the reader.
   individual response fields. Cache creation uses the duration
   breakdown when present, otherwise the aggregate.
 - Restore stable IDs on user inputs, steering, and failures. Keep the
-  prompt source on steering. [ClientMutationInputIdentities](../../agent/session_client_mutation_persist.go)
+  prompt source on steering. [ClientMutationInputIdentities](../../agent/internal/admission/persist.go)
   validates a supplied journal and rejects ambiguous mappings. It
   matches stable turn IDs to input requests, excluding interrupts.
   Apply the matching client IDs to user inputs, user steering, and

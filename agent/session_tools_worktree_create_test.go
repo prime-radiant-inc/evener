@@ -13,14 +13,17 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest/sessiontest"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/gittest"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/devtool/shardrun"
 )
 
@@ -1231,4 +1234,794 @@ func branchExistsInRepo(t *testing.T, root, name string) bool {
 func TestMainAppliesTheShardRunFile(t *testing.T) {
 	t.Parallel()
 	shardrun.RequireTestMainAppliesRunFile(t)
+}
+
+// A create that fails before git adds anything leaves no lane, no branch and no
+// sidecar behind, whether it comes from the tool or from a delegate spawn.
+func TestWorktreeCreate_PreflightFailureLeavesNoLane(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		delegate bool
+		inject   func(f *worktreeFaults, name string)
+	}{
+		{"git version check", false, func(f *worktreeFaults, _ string) { f.versionErr = errors.New("scripted version failure") }},
+		{"branch name format check", false, func(f *worktreeFaults, name string) {
+			f.checkRefErr[name] = errors.New("scripted ref-format failure")
+		}},
+		{"delegate git version check", true, func(f *worktreeFaults, _ string) { f.versionErr = errors.New("scripted version failure") }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, faults := newWorktreeFaultSession(t)
+			const name = "preflight"
+			tc.inject(faults, name)
+
+			var err error
+			if tc.delegate {
+				_, _, _, _, _, err = h.s.createDelegateWorktree(context.Background(), name, name)
+			} else {
+				_, err = h.exec(map[string]any{"operation": "create", "name": name})
+			}
+			if err == nil {
+				t.Fatal("create succeeded past a failed preflight")
+			}
+			h.requireNoSidecar(t, name)
+			if h.git.entry(h.managedPath(name)) != nil {
+				t.Fatal("failed preflight registered a lane")
+			}
+			if _, ok := h.git.branches[name]; ok {
+				t.Fatal("failed preflight created a branch")
+			}
+			h.requireAtRoot(t)
+		})
+	}
+}
+
+// A directory sitting where the sidecar file would go makes the exclusive
+// sidecar write fail; the create stops before git adds a lane.
+func TestWorktreeCreate_SidecarLeafCollisionLeavesNoLane(t *testing.T) {
+	t.Parallel()
+	h, _ := newWorktreeFaultSession(t)
+	const name = "sidecar-leaf"
+	metaDir := h.metaDir()
+	if err := os.MkdirAll(metaDir, 0o755); err != nil {
+		t.Fatalf("mkdir metadata: %v", err)
+	}
+	leaf := filepath.Join(metaDir, worktree.EncodeSidecarName(name)+".json")
+	if err := os.Mkdir(leaf, 0o755); err != nil {
+		t.Fatalf("mkdir sidecar collision: %v", err)
+	}
+
+	if _, err := h.exec(map[string]any{"operation": "create", "name": name}); err == nil {
+		t.Fatal("create accepted a sidecar leaf collision")
+	}
+	if h.git.entry(h.managedPath(name)) != nil {
+		t.Fatal("sidecar leaf collision registered a lane")
+	}
+	if _, ok := h.git.branches[name]; ok {
+		t.Fatal("sidecar leaf collision created a branch")
+	}
+	if _, err := os.Stat(leaf); err != nil {
+		t.Fatalf("create removed the colliding entry: %v", err)
+	}
+}
+
+// Creating from a checkout whose HEAD is detached records no merge target, so
+// later disposal cannot judge the lane merged against a branch that never existed.
+func TestWorktreeCreate_DetachedRootRecordsNoMergeTarget(t *testing.T) {
+	t.Parallel()
+	h, faults := newWorktreeFaultSession(t)
+	faults.symbolicRefErr[h.root] = errors.New("scripted detached HEAD")
+
+	scriptedCreate(t, h, "detached")
+
+	sc, err := worktree.ReadSidecar(h.metaDir(), "detached")
+	if err != nil {
+		t.Fatalf("read sidecar: %v", err)
+	}
+	if sc.MergeTarget != "" {
+		t.Fatalf("detached creation merge target = %q, want empty", sc.MergeTarget)
+	}
+}
+
+// worktreeCreateCore only knows how to create-and-lock; any other lock event
+// is refused and the sidecar it reserved is taken back.
+func TestWorktreeCreateCore_UnexpectedLockEventLeavesNoLane(t *testing.T) {
+	t.Parallel()
+	h, _ := newWorktreeFaultSession(t)
+	const name = "unexpected-event"
+	active := h.s.currentEnv().(*execenv.LocalExecutionEnvironment)
+
+	_, err := h.s.worktreeCreateCore(
+		context.Background(),
+		active,
+		name,
+		name,
+		"",
+		worktree.EvLeave,
+		worktree.FormatSessionMarker(h.s.id),
+		"scripted defensive create",
+		nil,
+	)
+	if err == nil {
+		t.Fatal("unexpected lock event reached atomic worktree creation")
+	}
+	if h.git.entry(h.managedPath(name)) != nil {
+		t.Fatal("refused lock event registered a worktree")
+	}
+	h.requireNoSidecar(t, name)
+	if h.git.sawCommand("worktree", "add") {
+		t.Fatal("refused lock event reached git worktree add")
+	}
+}
+
+// A create from inside a lane whose lock cannot be released leaves the session
+// in the old lane with its lock, and takes the fresh lane back whole.
+func TestWorktreeCreate_FailedDepartureUnlockRollsBackFreshLane(t *testing.T) {
+	t.Parallel()
+	h, faults := newWorktreeFaultSession(t)
+	alpha := scriptedCreate(t, h, "create-old")
+	const betaName = "create-new"
+	beta := h.managedPath(betaName)
+	faults.unlockErr[alpha] = errors.New("scripted create-away unlock failure")
+
+	if _, err := h.exec(map[string]any{"operation": "create", "name": betaName}); err == nil {
+		t.Fatal("create accepted a failed previous-lane unlock")
+	}
+
+	h.requireCurrent(t, alpha, true)
+	h.requireOwnLock(t, alpha)
+	if h.git.entry(beta) != nil {
+		t.Fatal("failed departure left the fresh lane registered")
+	}
+	if _, exists := h.git.branches[betaName]; exists {
+		t.Fatal("failed departure left the fresh lane's branch behind")
+	}
+	h.requireNoSidecar(t, betaName)
+}
+
+// Rolling back a delegate lane that was just created removes the lane, its
+// branch and its sidecar together.
+func TestWorktreeCreateDelegateLane_RollbackTakesBackEverything(t *testing.T) {
+	t.Parallel()
+	h, _ := newWorktreeFaultSession(t)
+	const delegateID = "dlg-rollback"
+	before := h.s.currentEnv().WorkingDirectory()
+
+	path, branch, base, mainRoot, project, err := h.s.createDelegateWorktree(context.Background(), delegateID, delegateID)
+	if err != nil {
+		t.Fatalf("createDelegateWorktree: %v", err)
+	}
+	if branch != delegateID || base != "base-sha" || mainRoot != h.root {
+		t.Fatalf("delegate creation result = (%q, %q, %q), want (%q, base-sha, %q)", branch, base, mainRoot, delegateID, h.root)
+	}
+	if got := h.s.currentEnv().WorkingDirectory(); got != before {
+		t.Fatalf("delegate creation moved parent cwd to %q, want %q", got, before)
+	}
+	entry := h.git.entry(path)
+	if entry == nil || entry.lockReason != worktree.FormatDelegateMarker(delegateID, h.s.id) {
+		t.Fatalf("delegate entry lock = %#v", entry)
+	}
+	sc, err := worktree.ReadSidecar(h.metaDir(), delegateID)
+	if err != nil {
+		t.Fatalf("read delegate sidecar: %v", err)
+	}
+	if sc.DelegateID != delegateID || sc.CreatorSession != h.s.id || sc.BaseSHA != "base-sha" {
+		t.Fatalf("delegate sidecar = %+v", sc)
+	}
+
+	h.s.rollbackFreshDelegateWorktree(delegateID, delegateID, path, project)
+
+	if h.git.entry(path) != nil {
+		t.Fatalf("rollback left delegate entry %q", path)
+	}
+	if _, ok := h.git.branches[delegateID]; ok {
+		t.Fatalf("rollback left delegate branch %q", delegateID)
+	}
+	h.requireNoSidecar(t, delegateID)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("rollback left delegate path %q: %v", path, err)
+	}
+}
+
+// A create whose sidecar cannot be written adds no lane.
+func TestWorktreeCreate_SidecarWriteFailureLeavesNoLane(t *testing.T) {
+	t.Parallel()
+	h, _ := newWorktreeFaultSession(t)
+	installWorktreeSeams(t, h.s, worktreeTestSeams{writeSidecar: func(string, string, worktree.Sidecar) error {
+		return errors.New("scripted sidecar write failure")
+	}})
+
+	if _, err := h.exec(map[string]any{"operation": "create", "name": "write-failure"}); err == nil {
+		t.Fatal("create accepted a sidecar write failure")
+	}
+	if h.git.entry(h.managedPath("write-failure")) != nil {
+		t.Fatal("sidecar write failure registered a lane")
+	}
+	if _, ok := h.git.branches["write-failure"]; ok {
+		t.Fatal("sidecar write failure created a branch")
+	}
+	h.requireAtRoot(t)
+}
+
+// A delegate lane is only created from a local execution environment.
+func TestWorktreeCreateDelegateLane_NonLocalEnvironmentIsRefused(t *testing.T) {
+	t.Parallel()
+	h, _ := newWorktreeFaultSession(t)
+	h.s.mu.Lock()
+	h.s.env = &timeoutEnv{wd: h.root}
+	h.s.mu.Unlock()
+
+	if _, _, _, _, _, err := h.s.createDelegateWorktree(context.Background(), "delegate", "delegate"); err == nil {
+		t.Fatal("delegate lane creation accepted a non-local environment")
+	}
+	if len(h.git.calls) != 0 {
+		t.Fatalf("refused delegate lane creation ran git: %v", h.git.calls)
+	}
+}
+
+// armCloseDuringSwap begins the session's close between the next environment
+// swap's scratch move and its install, so the swap is refused and its caller
+// has to undo the git changes it already made. before, when non-nil, runs in
+// that window first (a test cancels the request context there, as the close's
+// own cancel does). The returned channel closes when that close has finished,
+// which every caller waits for before asserting.
+//
+// The window ends once the close has set `closing` and passed its dispose and
+// sweep joins — not once the close has finished. Close waits for an admitted
+// swap before it cleans the environment (swapEnvAndRefresh), so a hook holding
+// the swap until the close returned would hold it for the whole close budget
+// and then trip that join's give-up warning.
+func armCloseDuringSwap(r *wtRepo, before func()) <-chan struct{} {
+	closeBegun := make(chan struct{})
+	closeDone := make(chan struct{})
+	r.s.cfg.testOnly.closeAfterDisposeSweepJoin = func() { close(closeBegun) }
+	r.s.cfg.testOnly.swapEnvAfterAdopt = func(context.Context) {
+		if before != nil {
+			before()
+		}
+		go func() {
+			defer close(closeDone)
+			r.s.Close()
+		}()
+		<-closeBegun
+	}
+	return closeDone
+}
+
+// contextBoundScriptedGit makes r's scripted git honor the context each runner
+// is built with, the way the real runner does: a runner bound to a cancelled
+// request context fails every command.
+func contextBoundScriptedGit(sr *scriptedLaneRepo) {
+	sr.s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, _ execenv.ExecutionEnvironment) worktree.GitRunner {
+		return func(args ...string) (string, error) {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			return sr.git.run(args...)
+		}
+	}
+}
+
+// createLaneExpectations resolves where a create of name puts its lane and its
+// sidecar, so a refusal test can assert both are gone.
+func createLaneExpectations(t *testing.T, r *wtRepo, name string) (path, sidecar string) {
+	t.Helper()
+	st := r.s.worktreeStateSnapshot()
+	if err := st.ResolutionError("create"); err != nil {
+		t.Fatalf("worktree state: %v", err)
+	}
+	projectDir := filepath.Join(st.RecordsRoot, st.Project.ID)
+	return filepath.Join(projectDir, filepath.FromSlash(name)), filepath.Join(worktree.MetaDir(projectDir), worktree.EncodeSidecarName(name)+".json")
+}
+
+// assertLaneRolledBack checks that nothing of a create of name remains: no
+// registry entry, no branch, no sidecar, no recorded occupancy.
+func assertLaneRolledBack(t *testing.T, sr *scriptedLaneRepo, r *wtRepo, name, path, sidecar string) {
+	t.Helper()
+	if sr.lanePresent(path) {
+		_, locked, reason := sr.laneLocked(t, path)
+		t.Errorf("lane %s is still registered (locked=%v %q), want it removed", path, locked, reason)
+	}
+	if sr.branchExists(t, name) {
+		t.Errorf("branch %q was left behind", name)
+	}
+	if _, statErr := os.Stat(sidecar); statErr == nil {
+		t.Errorf("sidecar %s was left behind", sidecar)
+	}
+	if got := r.s.Meta().WorktreePath; got != "" {
+		t.Errorf("occupancy %q was recorded, want none", got)
+	}
+}
+
+// A create refused mid-swap has already added and locked the new lane and
+// written its sidecar; it has to take all of that back, or the session leaves
+// an orphaned, permanently locked worktree behind. A nested name puts the lane
+// under a subdirectory while its sidecar stays in the project's own metadata
+// dir, so the rollback must use the dir the create wrote to, not one derived
+// from the lane path.
+func TestWorktreeCreate_RefusedMidSwapLeavesNoLaneBehind(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"lane", "sub/lane"} {
+		t.Run(name, func(t *testing.T) {
+			sr := newScriptedLaneRepo(t)
+			r := sr.wt()
+			path, sidecar := createLaneExpectations(t, r, name)
+			closeDone := armCloseDuringSwap(r, nil)
+
+			_, err := r.create(t, map[string]any{"name": name})
+			<-closeDone
+
+			if err == nil {
+				t.Fatal("create succeeded while the session closed under its swap, want a refusal")
+			}
+			assertLaneRolledBack(t, sr, r, name, path, sidecar)
+		})
+	}
+}
+
+// The close that refuses the swap also cancels the request context the op's
+// git runner is bound to, so a rollback through that runner fails silently.
+// The rollback has to run on an independent, bounded control context.
+func TestWorktreeCreate_RefusedMidSwapRollsBackOnACancelledRequestContext(t *testing.T) {
+	t.Parallel()
+	sr := newScriptedLaneRepo(t)
+	r := sr.wt()
+	contextBoundScriptedGit(sr)
+	path, sidecar := createLaneExpectations(t, r, "lane")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	closeDone := armCloseDuringSwap(r, cancel)
+
+	_, err := r.s.worktreeCreate(ctx, "lane", "")
+	<-closeDone
+
+	if err == nil {
+		t.Fatal("create succeeded while the session closed under its swap, want a refusal")
+	}
+	assertLaneRolledBack(t, sr, r, "lane", path, sidecar)
+}
+
+// Any failure after the create core succeeded leaves the same lane, branch,
+// and sidecar behind as the refusal does, so every one of them rolls back.
+func TestWorktreeCreate_FailureAfterTheCoreRollsBack(t *testing.T) {
+	t.Parallel()
+	sr := newScriptedLaneRepo(t)
+	r := sr.wt()
+	path, sidecar := createLaneExpectations(t, r, "lane")
+	boom := errors.New("injected enter failure")
+	installWorktreeSeams(t, r.s, worktreeTestSeams{enterWorktree: func(string, bool) error { return boom }})
+
+	_, err := r.s.worktreeCreate(context.Background(), "lane", "")
+
+	if !errors.Is(err, boom) {
+		t.Fatalf("create error = %v, want the injected %v", err, boom)
+	}
+	assertLaneRolledBack(t, sr, r, "lane", path, sidecar)
+}
+
+// The refused create's rollback runs AFTER the swap has left the close fence,
+// on a control runner of its own. Its git forks on the same process table the
+// session's close reaps, so the close has to wait for the rollback too, not
+// just for the swap: walk past it and the environment is torn down mid-rollback,
+// leaving behind the very lane the rollback was removing.
+func TestWorktreeCreate_CloseWaitsForTheRefusedCreateRollback(t *testing.T) {
+	t.Parallel()
+	sr := newScriptedLaneRepo(t)
+	r := sr.wt()
+	path, sidecar := createLaneExpectations(t, r, "lane")
+
+	cleanupObserved := make(chan struct{})
+	var cleanupDuringRollback, holding atomic.Bool
+	r.s.cfg.testOnly.envCleanupObserved = func(execenv.ExecutionEnvironment) { close(cleanupObserved) }
+	closeAwaiting := observeCloseAwaitingEnvWork(r.s)
+	rollbackHeld := make(chan struct{})
+
+	// Hold the rollback at its first command — the lane unlock — and watch for
+	// the close reaching environment cleanup while it is held. The wait happens
+	// BEFORE the scripted double is entered, so it never blocks the close's own
+	// git behind it.
+	base := r.s.cfg.testOnly.worktreeGitRunner
+	r.s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+		inner := base(ctx, env)
+		return func(args ...string) (string, error) {
+			if len(args) == 3 && args[0] == "worktree" && args[1] == "unlock" && args[2] == path &&
+				holding.CompareAndSwap(false, true) {
+				close(rollbackHeld)
+				if closeWalkedPastHeldWork(t, closeAwaiting, cleanupObserved) {
+					cleanupDuringRollback.Store(true)
+				}
+			}
+			return inner(args...)
+		}
+	}
+
+	closeDone := armCloseDuringSwap(r, nil)
+	// The swap is refused as soon as the close begins, and the rollback only
+	// starts after it. Hold the close short of its environment-work join until
+	// the rollback's git is held, so the join it then arrives at can only be
+	// blocked by an admission that covers the rollback.
+	armedCloseBegun := r.s.cfg.testOnly.closeAfterDisposeSweepJoin
+	r.s.cfg.testOnly.closeAfterDisposeSweepJoin = func() {
+		armedCloseBegun()
+		awaitCloseFenceSignal(t, rollbackHeld, "the refused create holding its rollback")
+	}
+
+	_, err := r.create(t, map[string]any{"name": "lane"})
+	<-closeDone
+
+	if err == nil {
+		t.Fatal("create succeeded while the session closed under its swap, want a refusal")
+	}
+	if !holding.Load() {
+		t.Fatal("the rollback never ran its lane unlock; the test observed nothing")
+	}
+	if cleanupDuringRollback.Load() {
+		t.Error("the close cleaned the session's environment while the refused create's rollback was still running")
+	}
+	assertLaneRolledBack(t, sr, r, "lane", path, sidecar)
+}
+
+// A create's admission spans the whole operation, so it is named for the
+// operation; once the rollback starts, the name has to follow. Without that
+// rename a close whose budget expires mid-rollback names the create rather
+// than the cleanup that is actually running on the environment it is about to
+// reap — pointing whoever reads the warning at the wrong thing.
+func TestWorktreeCreate_FenceWarningNamesTheRollbackOnceItHasStarted(t *testing.T) {
+	budget := shortenCloseCascadeBudget(t, 200*time.Millisecond)
+	sr := newScriptedLaneRepo(t)
+	r := sr.wt()
+	path, _ := createLaneExpectations(t, r, "lane")
+	warnings := collectWarningsUntilClosed(r.s)
+
+	closeBegun := make(chan struct{})
+	closeDone := make(chan struct{})
+	rollbackStarted := make(chan struct{})
+	var holding atomic.Bool
+
+	// The rollback's lane unlock runs after the admission has been relabelled.
+	// Signal from there, then hold past the whole budget so the fence gives up
+	// while the rollback is the thing in flight.
+	base := r.s.cfg.testOnly.worktreeGitRunner
+	r.s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+		inner := base(ctx, env)
+		return func(args ...string) (string, error) {
+			if len(args) == 3 && args[0] == "worktree" && args[1] == "unlock" && args[2] == path &&
+				holding.CompareAndSwap(false, true) {
+				close(rollbackStarted)
+				time.Sleep(2 * budget)
+			}
+			return inner(args...)
+		}
+	}
+	// Not armCloseDuringSwap: the close is held at its dispose/sweep join until
+	// the rollback is under way, so it cannot reach the fence before the rename
+	// it is meant to observe.
+	r.s.cfg.testOnly.closeAfterDisposeSweepJoin = func() {
+		close(closeBegun)
+		<-rollbackStarted
+	}
+	r.s.cfg.testOnly.swapEnvAfterAdopt = func(context.Context) {
+		go func() {
+			defer close(closeDone)
+			r.s.Close()
+		}()
+		<-closeBegun
+	}
+
+	_, err := r.create(t, map[string]any{"name": "lane"})
+	<-closeDone
+
+	if err == nil {
+		t.Fatal("create succeeded while the session closed under its swap, want a refusal")
+	}
+	if !holding.Load() {
+		t.Fatal("the rollback never ran its lane unlock; the test observed nothing")
+	}
+	found := fenceWarnings(<-warnings)
+	if len(found) != 1 {
+		t.Fatalf("fence warnings = %q, want exactly one naming the rollback the close walked past", found)
+	}
+	if want := "create rollback for " + path; !strings.Contains(found[0], want) {
+		t.Errorf("fence warning %q does not say %q: the admission kept its operation label through the rollback", found[0], want)
+	}
+}
+
+// REAL git: a create whose `git worktree add` fails takes back only what that add
+// registered. A worktree that was at the path already stays, with its lock, its
+// branch and its uncommitted work.
+func TestFailedCreateKeepsAWorktreeItDidNotAdd(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	inCheckout := filepath.Join(".evener", "worktrees")
+	occupy := func(t *testing.T, r *wtRepo) string {
+		res, err := r.s.worktreeCreate(ctx, "same", "")
+		if err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		r.writeUntracked(t, res.Path)
+		return res.Path
+	}
+	for name, setUp := range map[string]func(t *testing.T, r *wtRepo) (lane func() string, owner *wtRepo){
+		// Sessions with separate state directories do not see each other's records.
+		"another session's, added in the meantime": func(t *testing.T, r *wtRepo) (func() string, *wtRepo) {
+			other := r.launchIn(t, r.mainRoot)
+			other.stateDir = packageFixtureTempDir(t, "worktree-other-state-*")
+			other.s.stateDir, other.s.cfg.StateDir, other.s.cfg.WorktreeDir = other.stateDir, other.stateDir, inCheckout
+			var lane string
+			r.s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+				git := worktree.NewGitRunner(ctx, env)
+				return func(args ...string) (string, error) {
+					if lane == "" && len(args) > 1 && args[0] == "worktree" && args[1] == "add" {
+						lane = occupy(t, other)
+					}
+					return git(args...)
+				}
+			}
+			return func() string { return lane }, other
+		},
+		"its own, that lost its record": func(t *testing.T, r *wtRepo) (func() string, *wtRepo) {
+			lane := occupy(t, r)
+			wtGit(t, lane, "branch", "-m", "renamed")
+			if err := worktree.DeleteSidecar(r.metaDir(t, r.mainRoot), "same"); err != nil {
+				t.Fatalf("delete the record: %v", err)
+			}
+			return func() string { return lane }, r
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newWorktreeRepo(t)
+			r.s.cfg.WorktreeDir = inCheckout
+			lane, owner := setUp(t, r)
+
+			if res, err := r.s.worktreeCreate(ctx, "same", ""); err == nil {
+				t.Fatalf("created %s over a worktree", res.Path)
+			}
+
+			if entry := r.porcelainEntry(t, lane()); entry.LockReason != worktree.FormatSessionMarker(owner.s.id) {
+				t.Errorf("entry = %+v, want it locked by its owner", entry)
+			}
+			if out := wtGit(t, lane(), "status", "--porcelain"); out == "" {
+				t.Error("the uncommitted work is gone")
+			}
+			if _, err := worktree.ReadSidecar(r.metaDir(t, r.mainRoot), "same"); !os.IsNotExist(err) {
+				t.Errorf("the failed create left a record (err %v)", err)
+			}
+		})
+	}
+}
+
+func resolvedProjectID(t *testing.T, env execenv.ExecutionEnvironment, path string) string {
+	t.Helper()
+	project, err := identifier.ResolveProjectWith(path, execenv.NewProjectResolver(env))
+	if err != nil {
+		t.Fatalf("resolve project %q: %v", path, err)
+	}
+	return project.ID
+}
+
+// TestWorktreeRootResolutionErrorDoesNotSelectFallbackIdentity ensures a
+// RuntimeDir failure is returned to the worktree caller rather than silently
+// switching storage to <mainRepoRoot>/.evener/worktrees.
+func TestWorktreeRootResolutionErrorDoesNotSelectFallbackIdentity(t *testing.T) {
+	t.Parallel()
+	s := newSession(t)
+	missingRoot := filepath.Join(t.TempDir(), "missing-main-checkout")
+
+	project, err := worktree.ResolveProject(s.currentEnv(), missingRoot)
+	if err == nil {
+		t.Fatal("worktree.ResolveProject returned nil error for an unresolvable project")
+	}
+	if got, err := s.worktreeRecordsRootForProject("", project); err == nil {
+		t.Fatalf("worktreeRecordsRootForProject selected %q for the identity a failed resolution returned", got)
+	}
+}
+
+// installWorktreeSeams registers test seams for s for the rest of the test.
+func installWorktreeSeams(t *testing.T, s *Session, seams worktreeTestSeams) {
+	t.Helper()
+	s.cfg.testOnly.worktree = seams
+}
+
+func TestRollbackFreshDelegateWorktreeUsesCarriedProjectMetadataDir(t *testing.T) {
+	t.Parallel()
+	root := realTempDirForTest(t)
+	stateDir := realTempDirForTest(t)
+	s := newSession(t, withDir(root), withConfig(SessionConfig{StateDir: stateDir}))
+	project := identifier.Project{ID: "carried-project", CanonicalPath: root}
+	lanePath := filepath.Join(realTempDirForTest(t), "alternate-project", "delegate")
+
+	var gotMetaDir string
+	installWorktreeSeams(t, s, worktreeTestSeams{
+		useControlPolicy: func(*execenv.LocalExecutionEnvironment, string) error { return nil },
+		deleteSidecar: func(dir, _ string) error {
+			gotMetaDir = dir
+			return nil
+		},
+	})
+	s.cfg.testOnly.worktreeGitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
+		return func(...string) (string, error) { return "", nil }
+	}
+
+	s.rollbackFreshDelegateWorktree("delegate", "delegate", lanePath, project)
+
+	want := filepath.Join(stateDir, "worktrees", project.ID, ".meta")
+	if gotMetaDir != want {
+		t.Fatalf("rollback metadata dir = %q, want carried Project dir %q", gotMetaDir, want)
+	}
+}
+
+// TestManageWorktreeToolRegisteredRegistryOnlyNonReadOnly asserts spec §2's
+// registration shape (mirroring session_init_registry_test.go's registry-tool
+// checks): manage_worktree is registered directly on the registry (not part
+// of the provider profile's own tool definitions, like update_goal/task_list),
+// it is non-read-only (so execToolBatch serializes it, per spec), and it is
+// advertised to the model via ToolDefinitions().
+func TestManageWorktreeToolRegisteredRegistryOnlyNonReadOnly(t *testing.T) {
+	t.Parallel()
+	s := newSession(t)
+
+	rt := s.reg.Get("manage_worktree")
+	if rt == nil {
+		t.Fatal("registry is missing manage_worktree")
+	}
+	if rt.ReadOnly {
+		t.Error("manage_worktree.ReadOnly = true, want false (list is part of a stateful lifecycle tool)")
+	}
+
+	for _, td := range s.profile.ToolDefinitions() {
+		if td.Name == "manage_worktree" {
+			t.Error("manage_worktree must not be part of the provider profile's tool definitions (registry-only per spec §2)")
+		}
+	}
+
+	found := false
+	for _, td := range s.ToolDefinitions() {
+		if td.Name == "manage_worktree" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Error("manage_worktree not advertised in ToolDefinitions()")
+	}
+}
+
+// TestManageWorktreeToolUnknownOperationErrors asserts the dispatch switch's
+// default arm returns a clear error rather than panicking or silently
+// no-opping for an operation string outside the enum. All six real
+// operations (create/list/switch/exit/remove/prune) landed across Tasks
+// 13-16; this now exercises the fallback arm, not a stub.
+func TestManageWorktreeToolUnknownOperationErrors(t *testing.T) {
+	t.Parallel()
+	s := newSession(t)
+
+	rt := s.reg.Get("manage_worktree")
+	if rt == nil {
+		t.Fatal("registry is missing manage_worktree")
+	}
+	_, err := rt.Exec(t.Context(), s.currentEnv(), map[string]any{"operation": "bogus"})
+	if err == nil {
+		t.Fatal("expected an error for an unknown operation, got nil")
+	}
+}
+
+// TestWorktreeControlEnv_NonLocalEnvErrors is a direct white-box test of
+// worktreeControlEnv's own local-execution-environment guard. Every current
+// call site (worktreeCreateCore, worktreeControlRun's callers) only reaches
+// this function after its OWN worktreeStateSnapshot/currentEnv check already
+// confirmed a local env, so the guard here is otherwise unreachable through
+// the tool surface — it exists as this function's own contract
+// (worktreeControlEnv is usable standalone), verified directly.
+func TestWorktreeControlEnv_NonLocalEnvErrors(t *testing.T) {
+	t.Parallel()
+	s := newSession(t)
+	s.mu.Lock()
+	s.env = &timeoutEnv{wd: "/tmp"}
+	s.mu.Unlock()
+
+	_, err := s.worktreeControlEnv("/tmp")
+	if err == nil || err.Error() != "manage_worktree requires a local execution environment" {
+		t.Fatalf("worktreeControlEnv with a non-local env: err = %v, want the local-execution-environment error", err)
+	}
+}
+
+// TestEnterWorktree_NonLocalEnvNoOps is a direct white-box test of
+// enterWorktree's own local-execution-environment guard. Every current call
+// site (worktreeCreate, worktreeEnterManaged, worktreeSwitchByPath) already
+// confirmed a local env before reaching it, so this guard is otherwise
+// unreachable through the tool surface — verified directly as this
+// function's own standalone contract, mirroring
+// TestWorktreeControlEnv_NonLocalEnvErrors above.
+func TestEnterWorktree_NonLocalEnvNoOps(t *testing.T) {
+	t.Parallel()
+	s := newSession(t)
+	s.mu.Lock()
+	s.env = &timeoutEnv{wd: "/tmp"}
+	before := s.worktree.CurrentPath()
+	s.mu.Unlock()
+
+	s.enterWorktree("/tmp/somewhere", true)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.worktree.CurrentPath() != before {
+		t.Errorf("enterWorktree with a non-local env mutated worktreeCurrentPath: got %q, want unchanged %q", s.worktree.CurrentPath(), before)
+	}
+}
+
+// TestExitWorktree_NoSavedRestoreEnvReturnsFalse is a direct white-box test
+// of exitWorktree's own "nothing to restore" guard. worktreeExit's own
+// worktreeStateSnapshot check already filters this case out before ever
+// calling exitWorktree, so this guard is otherwise unreachable through the
+// tool surface — verified directly as this function's own standalone
+// contract: a fresh session that never entered a worktree has no saved
+// restore env.
+func TestExitWorktree_NoSavedRestoreEnvReturnsFalse(t *testing.T) {
+	t.Parallel()
+	s := newSession(t)
+	root, ok, err := s.exitWorktree()
+	if err != nil || ok || root != "" {
+		t.Fatalf("exitWorktree with no saved restore env = (%q, %v), want (\"\", false)", root, ok)
+	}
+}
+
+// TestWorktreeListSummaryLine covers the F4 ergonomics fix: the list result's
+// human-readable message must carry a one-line-per-lane summary (name · ahead ·
+// dirty · merged), not just a bare count — a live scenario showed a strong
+// model ignore the rich entries array and shell out to git log because the
+// message alone read as uninformative.
+func TestWorktreeListSummaryLine(t *testing.T) {
+	t.Parallel()
+	entries := []WorktreeListEntry{
+		{Name: "untouched-lane", AheadCommits: 0, Dirty: false, Merged: true},
+		{Name: "work-lane", AheadCommits: 1, Dirty: false, Merged: false},
+	}
+	got := worktreeListSummary(entries, nil)
+	for _, want := range []string{"2 managed worktree", "untouched-lane", "work-lane", "0 ahead", "1 ahead"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("list summary missing %q\ngot: %s", want, got)
+		}
+	}
+	if worktreeListSummary(nil, nil) != "0 managed worktree(s)." {
+		t.Fatalf("empty summary = %q", worktreeListSummary(nil, nil))
+	}
+}
+
+// TestWorktreeListSummaryUnknownState: the summary is the one line a model may
+// read instead of the entries array, so an unreadable lane must not be rendered
+// with the zero values that read as "empty and clean".
+func TestWorktreeListSummaryUnknownState(t *testing.T) {
+	t.Parallel()
+	got := worktreeListSummary([]WorktreeListEntry{
+		{Name: "unreadable", DirtyUnknown: true, AheadUnknown: true},
+	}, nil)
+	for _, want := range []string{"ahead unknown", "dirty unknown"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("summary missing %q\ngot: %s", want, got)
+		}
+	}
+	for _, unwanted := range []string{"0 ahead", "clean"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("summary asserted %q for a lane it could not read\ngot: %s", unwanted, got)
+		}
+	}
+}
+
+// TestSweepDescriptionConveysBulkCleanup covers the F2 ergonomics fix: prune's
+// description must convey that it removes lanes with no unmerged work
+// (including from finished sessions), not read as a narrow "stale
+// registrations" chore — no live run reached for prune under the old wording.
+func TestSweepDescriptionConveysBulkCleanup(t *testing.T) {
+	t.Parallel()
+	desc := tool.DefManageWorktree().Description
+	if strings.Contains(desc, "stale worktree registrations") {
+		t.Fatal("sweep still described as 'stale worktree registrations' — undersells it")
+	}
+	if !strings.Contains(desc, "unmerged") {
+		t.Fatalf("sweep description should mention it removes lanes with no unmerged work; got: %s", desc)
+	}
 }

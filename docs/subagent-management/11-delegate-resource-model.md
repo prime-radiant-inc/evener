@@ -1713,7 +1713,7 @@ Only the full check can authorize retirement.
 
 #### Restore after an interrupted delivery
 
-- For a cold [delegate status read](../../agent/jobs_activity_past.go),
+- For a cold [delegate status read](../../agent/jobs_activity.go),
   check eligible delegates for unheld journal rows. If none qualify,
   a native child can also have an older transcript ID absent from both
   journal sets. A missing transcript on this path adds a diagnostic.

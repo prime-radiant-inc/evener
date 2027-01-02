@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
@@ -1461,7 +1462,7 @@ func openMemHeadlessStoreForTest(t *testing.T, fs afero.Fs, stateDir string) *He
 	if err != nil {
 		t.Fatalf("mutationstore.New: %v", err)
 	}
-	return &HeadlessClientMutationStore{store: store}
+	return &HeadlessClientMutationStore{headlessStore: admission.NewHeadlessStoreFrom(store, HeadlessClientMutationConfig{})}
 }
 
 func newMemHeadlessStoreForTest(t *testing.T) (*HeadlessClientMutationStore, afero.Fs, string) {
@@ -1479,7 +1480,7 @@ func seedSettledForTest(t *testing.T, store *HeadlessClientMutationStore, count 
 		t.Fatalf("SetHumanNote: %v", err)
 	}
 	ids := make([]string, count)
-	if err := store.store.Mutate(func(snapshot *mutationstore.Snapshot) error {
+	if err := store.Store().Mutate(func(snapshot *mutationstore.Snapshot) error {
 		record := snapshot.Journal["seed"]
 		delete(snapshot.Journal, "seed")
 		for i := range ids {
@@ -1499,7 +1500,7 @@ func seedSettledForTest(t *testing.T, store *HeadlessClientMutationStore, count 
 func rewriteJournalForTest(t *testing.T, fs afero.Fs, stateDir string, edit func(*mutationstore.Record)) *HeadlessClientMutationStore {
 	t.Helper()
 	store := openMemHeadlessStoreForTest(t, fs, stateDir)
-	if err := store.store.Mutate(func(snapshot *mutationstore.Snapshot) error {
+	if err := store.Store().Mutate(func(snapshot *mutationstore.Snapshot) error {
 		for id, record := range snapshot.Journal {
 			edit(&record)
 			snapshot.Journal[id] = record
@@ -1663,7 +1664,7 @@ func TestClientMutationJournalReplaysCanceledTextOnceSettled(t *testing.T) {
 	if _, err := store.SetHumanNote("later", "a later write"); err != nil {
 		t.Fatalf("SetHumanNote: %v", err)
 	}
-	if _, ok := store.store.Committed().Journal["cancel"]; !ok {
+	if _, ok := store.Store().Committed().Journal["cancel"]; !ok {
 		t.Fatal("cancel record missing from journal")
 	}
 
@@ -1708,7 +1709,7 @@ func TestClientMutationReadersDoNotCopySettledHistory(t *testing.T) {
 	const settled, budget = 2000, 200
 	store, _, _ := newMemHeadlessStoreForTest(t)
 	seedSettledForTest(t, store, settled)
-	s := &Session{id: headlessSessionID, clientMutations: store.store}
+	s := &Session{id: headlessSessionID, clientMutations: store.Store()}
 	s.ConversationProvenance()
 
 	for name, read := range map[string]func(){
@@ -2101,7 +2102,7 @@ func TestHeadlessClientMutationURLRemoveRetryFinishesAfterReceiptWriteFailure(t 
 		},
 	})
 	failReceipt := true
-	store.store.Faults.BeforeEffectSnapshotRename = func() error {
+	store.Store().Faults.BeforeEffectSnapshotRename = func() error {
 		if failReceipt {
 			return errors.New("injected receipt write failure")
 		}

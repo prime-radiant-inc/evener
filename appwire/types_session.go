@@ -358,7 +358,7 @@ type SessionPinUnpinResponse struct {
 	Navigation NavigationMutation        `json:"navigation"`
 }
 
-// SessionSeenSetParams marks sessions seen or unread on the hub (S4), so the
+// SessionSeenSetParams marks sessions seen or unread on the hub, so the
 // Board's Finished and Idle agree on every device.
 type SessionSeenSetParams struct {
 	Sessions []SessionSeenMark `json:"sessions"`
@@ -439,8 +439,8 @@ type ArchivedListResponse struct {
 // input locally and sends no search.
 type SearchParams struct {
 	Query string `json:"query,omitempty"`
-	// Scope narrows every group of the answer (S14, spec 7.4): SearchScopeAll
-	// (the default when absent), SearchScopeLive or SearchScopeArchived. An
+	// Scope narrows every group of the answer: "all" (the
+	// default when absent), "live" or "archived". An
 	// older hub ignores it and answers as for all; SearchResponse.Scope says
 	// whether it was applied.
 	Scope string `json:"scope,omitempty"`
@@ -448,7 +448,7 @@ type SearchParams struct {
 	SessionKind string `json:"sessionKind,omitempty"`
 }
 
-// The search scopes (S14, spec 7.4).
+// The search scopes.
 const (
 	// SearchScopeAll is every session.
 	SearchScopeAll = "all"
@@ -476,7 +476,7 @@ type SearchResult struct {
 	Ref     string `json:"ref"`
 	// AskPending and ApprovalPending carry the flags a navigation row does: a
 	// live session is waiting on an answer to an ask_user question, or on a
-	// person to allow or deny a sandbox escalation (M7). State keeps its real
+	// person to allow or deny a sandbox escalation. State keeps its real
 	// value ("active" while an escalation blocks mid-turn), so a pending
 	// approval shows only in ApprovalPending. A past (ended) result carries
 	// neither. Additive: an older hub omits both, decoding as false.
@@ -487,14 +487,14 @@ type SearchResult struct {
 	// replied. Additive: an older hub omits it, decoding as false.
 	AwaitingAnswer bool `json:"awaitingAnswer,omitempty"`
 	// Archived says the rail files the session as archived: its own archive
-	// decision, its project's, or two weeks without activity (S14). Absent
+	// decision, its project's, or two weeks without activity. Absent
 	// when it is not, and from an older hub.
 	Archived bool `json:"archived,omitempty"`
 	// IsSubagent identifies a child even when its top-level ancestor cannot be resolved.
 	IsSubagent bool `json:"isSubagent,omitempty"`
 	// Hits are the session's newest messages that match the search, newest
 	// first, and HitCount how many match in all. Only an InSessions result
-	// carries them (S14).
+	// carries them.
 	Hits     []SearchHit `json:"hits,omitempty"`
 	HitCount int         `json:"hitCount,omitempty"`
 	// TopLevel names the top-level session this hit groups under when the
@@ -527,7 +527,7 @@ type SearchTopLevel struct {
 	ApprovalPending bool `json:"approvalPending,omitempty"`
 }
 
-// SearchHit is one message that matches a search (S14).
+// SearchHit is one message that matches a search.
 type SearchHit struct {
 	// TranscriptKey and Position identify the matching thread item. A client
 	// can open the session without jumping to that item.
@@ -549,8 +549,8 @@ type SearchSnippetPart struct {
 type SearchResponse struct {
 	Live []SearchResult `json:"live"`
 	Past []SearchResult `json:"past"`
-	// InSessions lists the sessions whose messages match, each with its hits
-	// (S14), newest session first: live sessions, then ended ones. Absent when
+	// InSessions lists the sessions whose messages match, each with its hits,
+	// newest session first: live sessions, then ended ones. Absent when
 	// none match, when the message index is unavailable, or on older hubs.
 	InSessions []SearchResult `json:"inSessions,omitempty"`
 	// Scope is the scope the answer applied. An older hub leaves it out, so a
@@ -574,7 +574,7 @@ type ActivityReadResponse struct {
 	Sessions []SessionActivity `json:"sessions"`
 }
 
-// SessionActivity is one live top-level session's activity (spec 13.1, 16.4).
+// SessionActivity is one live top-level session's activity.
 type SessionActivity struct {
 	// Ref is the session's navigation ref, the one its Live row carries.
 	Ref string `json:"ref"`
@@ -588,7 +588,7 @@ type SessionActivity struct {
 	// QuietForMS is how long the session's whole tree has gone without
 	// transcript motion, as of this read. It is present only while the session
 	// is working and none of its subagents runs: an agent waiting on subagents
-	// is never quiet or stuck (Jesse's ruling for S5), and a subagent inside
+	// is never quiet or stuck, and a subagent inside
 	// one long model call emits nothing for minutes.
 	QuietForMS *int64 `json:"quietForMs,omitempty"`
 	// LatestIntent is what the session's own root turn last set out to do
@@ -605,7 +605,7 @@ type SessionActivity struct {
 	LastMovedAt int64 `json:"lastMovedAt,omitempty"`
 }
 
-// The kinds of hub notice (S11, spec 7.1).
+// The kinds of hub notice.
 const (
 	// NoticeKindSignInRequired: a provider instance on this hub needs signing
 	// in again before it can serve a request.
@@ -617,7 +617,7 @@ const (
 	NoticeKindPluginBroken = "pluginBroken"
 )
 
-// HubNotice is one hub-level problem that blocks sessions (S11, spec 7.1).
+// HubNotice is one hub-level problem that blocks sessions.
 type HubNotice struct {
 	// ID is the notice's identity, stable while the problem lasts:
 	// "<kind>:<subject>", and "<kind>:<plugin>@<marketplace>" for a plugin.

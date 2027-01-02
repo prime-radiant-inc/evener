@@ -1776,7 +1776,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 	var taskActor *schema.SessionActor
 	if queuedIdentity.ClientMutationID == "" {
 		if !preseededInput {
-			turn := admission.BuildUserInputTurn(input, admissionImages(images), s.modelFacingFiles(queuedIdentity.Files), skillInput, commandInput, commandBodies)
+			turn := admission.BuildUserInputTurn(input, images, s.modelFacingFiles(queuedIdentity.Files), skillInput, commandInput, commandBodies)
 			turn.ConversationInputIDs = s.conversationInputIDs("")
 			if internal, _ := ctx.Value(internalTranscriptInputKey{}).(bool); !internal {
 				turn.Authorship = conversation.HumanTranscriptAuthorship()
@@ -1789,7 +1789,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 			}
 		}
 	} else {
-		turn := admission.BuildUserInputTurn(input, admissionImages(images), s.modelFacingFiles(queuedIdentity.Files), skillInput, commandInput, commandBodies)
+		turn := admission.BuildUserInputTurn(input, images, s.modelFacingFiles(queuedIdentity.Files), skillInput, commandInput, commandBodies)
 		turn.ConversationInputIDs = s.conversationInputIDs(queuedIdentity.ClientMutationID)
 		turn.ClientMutationID = queuedIdentity.ClientMutationID
 		conversation.AttachVoicePresentation(&turn, queuedIdentity.VoicePresentation, queuedIdentity.ClientMutationID)

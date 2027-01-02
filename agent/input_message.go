@@ -7,24 +7,7 @@ import (
 )
 
 // ImageAttachment carries a single image attached to user input.
-// Data is the raw image bytes; JSON un/marshals it as base64.
-type ImageAttachment struct {
-	MediaType string `json:"media_type"`     // MIME type, e.g. "image/png"
-	Data      []byte `json:"data"`           // raw image bytes (base64 in JSON)
-	Name      string `json:"name,omitempty"` // original filename, when known
-	// Marker is the inline attachment number the user's prose pairs this
-	// image with ("attached image 2"), 0 when the client sent none. It
-	// rides the queue snapshot so a restored entry keeps its pairing.
-	Marker int `json:"marker,omitempty"`
-	// Path is the on-disk location the session materialized these bytes to
-	// under its scratch uploads, set only when the session's own file tools
-	// can read it back. In-session-only metadata: clients never send it,
-	// the user-input event projection does not carry it, and json:"-"
-	// keeps it out of the durable queue snapshots, whose restored entries
-	// must stay wire-shaped so a later build re-derives the path for the
-	// machine it runs on.
-	Path string `json:"-"`
-}
+type ImageAttachment = admission.InputImage
 
 // userInputImagesFromAttachments converts the attachments into the
 // UserInputImage slice the USER_INPUT event payload expects,
@@ -40,26 +23,6 @@ func userInputImagesFromAttachments(images []ImageAttachment) []events.UserInput
 			Data:      img.Data,
 			Name:      img.Name,
 		})
-	}
-	return out
-}
-
-// admissionImages copies the session's attachment shape into admission's input
-// image view for recorded-input messages and wire input composition. Bytes stay
-// shared with the persisted attachments, which already own their storage.
-func admissionImages(images []ImageAttachment) []admission.InputImage {
-	if len(images) == 0 {
-		return nil
-	}
-	out := make([]admission.InputImage, len(images))
-	for i, img := range images {
-		out[i] = admission.InputImage{
-			MediaType: img.MediaType,
-			Data:      img.Data,
-			Name:      img.Name,
-			Marker:    img.Marker,
-			Path:      img.Path,
-		}
 	}
 	return out
 }

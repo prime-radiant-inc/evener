@@ -395,7 +395,7 @@ func RepairShells(store *jobstore.Store, plan ShellRepairPlan, now time.Time) er
 			return err
 		}
 	}
-	spoke := watchGenerationsThatSpoke(sends)
+	spoke := watchpkg.GenerationsThatSpoke(sends)
 
 	runningIDs := append([]string(nil), plan.RunningJobIDs...)
 	slices.Sort(runningIDs)
@@ -521,22 +521,15 @@ func RepairShells(store *jobstore.Store, plan ShellRepairPlan, now time.Time) er
 // cold repair just made terminal. No-send callback watches remain active for
 // the child's restore.
 func RecoveredTerminalSendWatchClearEvents(watches map[string]*jobstore.WatchRecord, jobID string, ts time.Time) []jobstore.Event {
-	return watchClearEventsForRecords(watches, ts, "auto_removed_terminal", func(watch *jobstore.WatchRecord) bool {
+	return watchpkg.ClearEventsForRecords(watches, ts, "auto_removed_terminal", func(watch *jobstore.WatchRecord) bool {
 		return watch.Target == jobID && watch.SendTo != ""
 	})
-}
-
-// WatchFrameOrigin identifies the watch config a persisted watch-send frame
-// came from.
-type WatchFrameOrigin struct {
-	WatchID    string
-	Generation string
 }
 
 // WatchEndNoticeEvents builds the clear for every active send watch targeting
 // a terminal job and, for a generation that never emitted a frame, the durable
 // end-notice frame.
-func WatchEndNoticeEvents(watches map[string]*jobstore.WatchRecord, record *jobstore.JobRecord, spoke map[WatchFrameOrigin]bool, now time.Time) []jobstore.Event {
+func WatchEndNoticeEvents(watches map[string]*jobstore.WatchRecord, record *jobstore.JobRecord, spoke map[watchpkg.FrameOrigin]bool, now time.Time) []jobstore.Event {
 	var watchIDs []string
 	for watchID, watch := range watches {
 		if watch == nil || !watch.Active || watch.SendTo == "" || watch.Generation == "" ||
@@ -549,11 +542,11 @@ func WatchEndNoticeEvents(watches map[string]*jobstore.WatchRecord, record *jobs
 	var events []jobstore.Event
 	for _, watchID := range watchIDs {
 		watch := watches[watchID]
-		resolved, err := resolveWatchSendTarget(watch.SendTo, record.JobID)
+		resolved, err := watchpkg.ResolveSendTarget(watch.SendTo, record.JobID)
 		if err != nil {
 			continue
 		}
-		if !spoke[WatchFrameOrigin{WatchID: watch.WatchID, Generation: watch.Generation}] {
+		if !spoke[watchpkg.FrameOrigin{WatchID: watch.WatchID, Generation: watch.Generation}] {
 			trigger := fmt.Sprintf(
 				"watch ended: %s is terminal (status=%s reason=%s output_bytes=%d); condition never matched",
 				watch.Target, record.Status, record.Reason, record.OutputBytes,
@@ -584,60 +577,9 @@ func WatchEndNoticeEvents(watches map[string]*jobstore.WatchRecord, record *jobs
 			}
 			events = append(events, jobstore.Event{Kind: jobstore.EventWatchSendPending, TS: now, WatchSend: &state})
 		}
-		events = append(events, watchClearEventsForRecords(watches, now, "auto_removed_terminal", func(candidate *jobstore.WatchRecord) bool {
+		events = append(events, watchpkg.ClearEventsForRecords(watches, now, "auto_removed_terminal", func(candidate *jobstore.WatchRecord) bool {
 			return candidate == watch
 		})...)
 	}
 	return events
-}
-
-// Local mirrors of agent/'s watch helpers to keep Stage 29a scoped strictly to
-// delegatetree; follow-up can lift them into supervision/watch.
-func watchGenerationsThatSpoke(stored []jobstore.Event) map[WatchFrameOrigin]bool {
-	spoke := make(map[WatchFrameOrigin]bool)
-	for _, event := range stored {
-		if event.WatchSend == nil {
-			continue
-		}
-		spoke[WatchFrameOrigin{WatchID: event.WatchSend.Key.WatchID, Generation: event.WatchSend.Key.WatchGeneration}] = true
-	}
-	return spoke
-}
-
-func watchClearEventsForRecords(watches map[string]*jobstore.WatchRecord, ts time.Time, endReason string, include func(*jobstore.WatchRecord) bool) []jobstore.Event {
-	if len(watches) == 0 {
-		return nil
-	}
-	var watchIDs []string
-	for watchID, watch := range watches {
-		if watch == nil || !watch.Active || watch.Generation == "" || !include(watch) {
-			continue
-		}
-		watchIDs = append(watchIDs, watchID)
-	}
-	slices.Sort(watchIDs)
-	events := make([]jobstore.Event, 0, len(watchIDs))
-	for _, watchID := range watchIDs {
-		watch := watches[watchID]
-		events = append(events, jobstore.Event{
-			Kind:    jobstore.EventWatchCleared,
-			TS:      ts,
-			WatchID: watchID,
-			Watch: &jobstore.WatchEvent{
-				Generation: watch.Generation,
-				EndReason:  endReason,
-			},
-		})
-	}
-	return events
-}
-
-func resolveWatchSendTarget(target, watchedJobID string) (string, error) {
-	if target != watchpkg.Watched {
-		return target, nil
-	}
-	if watchedJobID == "" || watchpkg.IsSessionTarget(watchedJobID) {
-		return "", errors.New("watched_unresolved")
-	}
-	return watchedJobID, nil
 }

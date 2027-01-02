@@ -592,39 +592,24 @@ func (s *Session) popQueueHeadRefusingPoison() (queuedInput, error) {
 // Accepted input runs in the order it was accepted, so a turn/start or a
 // leftover steer accepted before the head also refuses it: the start path or a
 // steering carrier runs first.
-func queueHeadClaimable(snapshot *mutationstore.Snapshot, steering steeringSample) bool {
-	if len(snapshot.InputQueue) == 0 || snapshot.InterruptFence != nil || snapshot.QueueHeld {
-		return false
-	}
-	if _, _, unfinished := activeIncorporatedQueueMutation(snapshot); unfinished {
-		// A queued message whose turn was cut short runs again first.
-		return false
-	}
-	head := snapshot.InputQueue[0]
-	turnID := snapshot.Journal[head.ClientMutationID].StableTurnID
-	return !mutationstore.QueueEntryReserved(snapshot, head.ID) &&
-		(steering.noStartRunner || !startWaitsAheadOf(snapshot, turnID)) &&
-		!admission.SteeringWaitsAheadOf(snapshot, steering.inFlight, steering.parked, turnID)
+func queuesFilePath(stateDir, id string) string {
+	return admission.QueuesFilePath(stateDir, id)
 }
 
-// startWaitsAheadOf reports whether a turn/start waiting to be claimed goes
-// before the queued message that reserved queuedTurnID. Every acceptance
-// reserves the next turn id, so the ids hold the order of acceptance. A start
-// the transcript already holds is a turn to finish and goes first, and so does
-// any start when one of the two ids carries no place in that order: a legacy
-// inherited turn, or a message queued by a daemon that reserved none.
-func startWaitsAheadOf(snapshot *mutationstore.Snapshot, queuedTurnID string) bool {
-	queued, queuedOrdered := admission.StartSequence(queuedTurnID)
-	for _, pending := range snapshot.PendingExecutions {
-		if !admission.IsClaimableStartPending(pending) {
-			continue
-		}
-		start, startOrdered := admission.StartSequence(pending.TurnID)
-		if pending.ExecutionState == "incorporated" || !queuedOrdered || !startOrdered || start < queued {
-			return true
-		}
-	}
-	return false
+func saveQueues(stateDir, id string, steering []steeringMessage) error {
+	return admission.SaveQueues(stateDir, id, steering)
+}
+
+func loadQueues(stateDir, id string) ([]steeringMessage, error) {
+	return admission.LoadQueues[ImageAttachment](stateDir, id)
+}
+
+func (s *Session) persistQueuesSnapshot() {
+	s.admission.PersistDaemonSteering(s.admissionHost())
+}
+
+func queueHeadClaimable(snapshot *mutationstore.Snapshot, steering steeringSample) bool {
+	return admission.QueueHeadClaimable(snapshot, steering)
 }
 
 func (s *Session) pushQueueHead(entry queuedInput) error {
@@ -778,19 +763,7 @@ func (s *Session) withoutHeldSteering(msgs []steeringMessage) ([]steeringMessage
 
 // popSteering is popSteeringHead for a drain that leaves held entries queued.
 func (s *Session) popSteering(holds admission.Holds) (steeringMessage, bool) {
-	s.queueEventsMu.Lock()
-	defer s.queueEventsMu.Unlock()
-	s.mu.Lock()
-	entry, ok := s.inbox.PopSteering(holds)
-	if !ok {
-		s.mu.Unlock()
-		return steeringMessage{}, false
-	}
-	s.mu.Unlock()
-	if entry.ClientMutationID == "" {
-		s.persistQueuesSnapshot()
-	}
-	return entry, true
+	return s.admission.PopSteering(s.admissionHost(), holds)
 }
 
 // steeringLanded ends a client steer's in-flight window: it is either
@@ -818,18 +791,7 @@ func (s *Session) markSteeringRecorded(clientMutationID, terminalState string) {
 // are waiting for, through the steering table (rule 0), and ends their
 // in-flight windows. A no-op, and no store write, when none is waiting.
 func (s *Session) reconcileRecordedSteering() {
-	ids, recorded := s.recordedSteeringAwaitingMark()
-	if len(ids) == 0 || s.clientMutations == nil {
-		return
-	}
-	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
-		admission.ReconcileSteering(snapshot, recorded, false)
-		return nil
-	}); err != nil {
-		s.emit(events.WarningData{Message: fmt.Sprintf("mark recorded steering incorporated: %v; the transcript holds it", err)})
-		return
-	}
-	s.steeringMarked(ids)
+	s.admission.ReconcileRecordedSteering(s.admissionHost(), s.clientMutations)
 }
 
 // parkSteering records a failed attempt at running pending user steering (see
@@ -865,23 +827,17 @@ func (s *Session) steeringParkedNow() bool {
 // claims a start. A session no serve loop drives, as in `evener run --resume`,
 // leaves a start for the next daemon, so the start holds up nothing that can
 // run now.
-type steeringSample struct {
-	inFlight      map[string]string
-	parked        bool
-	noStartRunner bool
-}
+type steeringSample = admission.SteeringSample
 
 // sampleSteering reads steeringSample under s.mu, for a caller about to decide
 // what runs next inside the store's serializer (which must never wait on s.mu).
 func (s *Session) sampleSteering() steeringSample {
-	return steeringSample{inFlight: s.steeringInFlightSample(), parked: s.steeringParkedNow(), noStartRunner: !s.hasStartRunner()}
+	return steeringSample{InFlight: s.steeringInFlightSample(), Parked: s.steeringParkedNow(), NoStartRunner: !s.hasStartRunner()}
 }
 
 // hasStartRunner reports whether a serve loop claims this session's starts.
 func (s *Session) hasStartRunner() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.clientMutationStartWake != nil
+	return s.admission.HasStartRunner()
 }
 
 // steeringInFlightSample copies the in-flight set under s.mu.
@@ -1419,7 +1375,7 @@ func (s *Session) prependSteering(entries []steeringMessage) {
 // renders the bracketed selection marker so the steering turn is never
 // an empty user message.
 func (s *Session) steeringMessageToLLM(entry steeringMessage) llm.Message {
-	msg := admission.BuildSelectedUserInputMessage(entry.Text, admissionImages(entry.Images), s.modelFacingFiles(entry.Files), entry.SkillNames)
+	msg := admission.BuildSelectedUserInputMessage(entry.Text, entry.Images, s.modelFacingFiles(entry.Files), entry.SkillNames)
 	if keys := schemaKeysForPart(entry.SchemaDisclosureKeys); keys != nil {
 		msg.Content[0].SchemaDisclosureKeys = keys // keyed notices are text-only
 	}

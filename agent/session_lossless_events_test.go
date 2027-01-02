@@ -1540,7 +1540,7 @@ func TestHeadlessStartWaitsBehindWhatAStopParked(t *testing.T) {
 		t.Fatal(err)
 	}
 	acceptHeadlessStart(t, store, "start", "start", false)
-	if err := store.store.Mutate(func(snapshot *mutationstore.Snapshot) error {
+	if err := store.Store().Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.QueueHeld, snapshot.ActiveTurnID = true, ""
 		return nil
 	}); err != nil {

@@ -17,15 +17,15 @@ import (
 // InputImage is an input image as folded queue and composition content carries
 // it: the wire fields and the parsed inline marker.
 type InputImage struct {
-	MediaType string
-	Data      []byte
-	Name      string
-	Marker    int
+	MediaType string `json:"media_type"`
+	Data      []byte `json:"data"`
+	Name      string `json:"name,omitempty"`
+	Marker    int    `json:"marker,omitempty"`
 	// Path is the session's materialized upload path when its file tools can
 	// read it back. Hydrated wire items leave it empty; recorded-input
 	// rendering names it in the attachment manifest, and wire encoding
 	// ignores it.
-	Path string
+	Path string `json:"-"`
 }
 
 // HydrateInput decodes stored wire items into one folded input entry. Text

@@ -1447,7 +1447,7 @@ func TestAskFenceEmptyAndMalformedCaptureRefused(t *testing.T) {
 	requireAskFenceError(t, err, appwire.ErrorAskFenceMismatch)
 	// Inject the explicitly unreachable malformed representation directly:
 	// a nonempty question set whose exhaustive capture names nothing.
-	_, err = captureAskFence(&appwire.PendingQuestion{Count: 1}, pair, &pair.Revision, pair.BootGeneration)
+	_, err = admission.CaptureAskFence(&appwire.PendingQuestion{Count: 1}, pair, &pair.Revision, pair.BootGeneration)
 	requireAskFenceError(t, err, appwire.ErrorAskFenceMismatch)
 	armLiveAskExecution(s)
 	appendAsk(s, "legacy-test")
@@ -1455,7 +1455,7 @@ func TestAskFenceEmptyAndMalformedCaptureRefused(t *testing.T) {
 	s.questions.Replace(append(s.questions.Questions(), admission.AskQuestion{Question: "legacy"}, admission.AskQuestion{Question: "partial-id", TurnID: "only-one-id"}))
 	s.mu.Unlock()
 	question, state := s.PendingAskSnapshot()
-	capture, err := captureAskFence(question, state, &state.Revision, state.BootGeneration)
+	capture, err := admission.CaptureAskFence(question, state, &state.Revision, state.BootGeneration)
 	if err != nil || len(capture.Resolution.Calls) != 1 || capture.Resolution.LegacyCount != 2 {
 		t.Fatalf("nonexhaustive capture=%+v err=%v", capture, err)
 	}
@@ -1725,7 +1725,7 @@ func TestAskFenceSnapshotExhaustiveAndDisplayedLegacyHasNoBorrowedIdentity(t *te
 	if excerpt.TurnID != "" || excerpt.CallID != "" || excerpt.Complete != nil || excerpt.Truncated != nil || excerpt.Count != composites+1 || state.CompositeTotal != composites || len(state.Calls) != composites || state.CalllessCount != 1 || state.CallsTruncated {
 		t.Fatalf("owner clamped or borrowed displayed identity excerpt=%+v state=%+v", excerpt, state)
 	}
-	capture, err := captureAskFence(excerpt, state, &state.Revision, state.BootGeneration)
+	capture, err := admission.CaptureAskFence(excerpt, state, &state.Revision, state.BootGeneration)
 	if err != nil || len(capture.Resolution.Calls) != composites || capture.Resolution.LegacyCount != 1 {
 		t.Fatalf("capture=%+v error=%v", capture, err)
 	}

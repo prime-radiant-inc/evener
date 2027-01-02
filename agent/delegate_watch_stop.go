@@ -71,7 +71,7 @@ func (jm *jobManager) discardStoppedWatchReceivers(sourceID string, receivers ma
 			events = append(events, jobstore.Event{Kind: jobstore.EventWatchSendDropped, TS: now, WatchSend: &dropped})
 		}
 	}
-	clears := watchClearEventsForRecords(watches, now, "auto_removed_terminal", registered)
+	clears := watch.ClearEventsForRecords(watches, now, "auto_removed_terminal", registered)
 	if err := jm.appendWatchRegistryEvents(append(events, clears...)); err != nil {
 		return err
 	}

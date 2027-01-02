@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/worktree"
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -995,4 +997,789 @@ func worktreeFaultEntryHas(entries []map[string]any, name, reasonPart string) bo
 		return reasonPart == "" || strings.Contains(fmt.Sprint(entry["reason"]), reasonPart)
 	}
 	return false
+}
+
+// scriptedLaneRepo is the delegate-lane counterpart to wtRepo: the same session
+// orchestration and the same on-disk sidecars and .git pointer files, with
+// scriptedWorktreeGit standing in for the git binary.
+//
+// WHEN TO USE THIS instead of newWorktreeRepo: only for a test whose subject is
+// evener's own decision-making — which refusal rung fires, what event is emitted,
+// what evener wrote to its own metadata, control flow. A test whose subject is
+// git's observable behavior (real registry effects, real ancestry or dirty
+// detection, real porcelain output, real ref rules) MUST use the real-git
+// wtRepo harness, or it would be asserting against the model in
+// session_tools_worktree_scripted_test.go rather than against git. See
+// docs/developing-evener/testing.md.
+//
+// The saving is large enough to matter: a real-git lane test averages ~1.2s and
+// spawns ~14 git subprocesses; a scripted one runs in ~0.04s.
+type scriptedLaneRepo struct {
+	t        *testing.T
+	s        *Session
+	git      *scriptedWorktreeGit
+	mainRoot string
+	stateDir string
+	clock    *agenttest.FakeClock
+}
+
+// newScriptedLaneRepo builds a session whose worktree git boundary is scripted,
+// rooted at a real temp directory so sidecar and .git-pointer persistence stays
+// real. cfgFns may adjust the SessionConfig before the session is built.
+func newScriptedLaneRepo(t *testing.T) *scriptedLaneRepo {
+	t.Helper()
+	return newScriptedLaneRepoWithClock(t, agenttest.NewFakeClock())
+}
+
+// newScriptedLaneRepoWithClock is newScriptedLaneRepo with a caller-owned fake
+// clock, for tests that advance time to fire a lane timer.
+func newScriptedLaneRepoWithClock(t *testing.T, clk *agenttest.FakeClock) *scriptedLaneRepo {
+	t.Helper()
+	cfg := worktreeTestSessionConfig()
+	cfg.clock = clk
+	return newScriptedLaneRepoWithConfig(t, cfg)
+}
+
+// newScriptedLaneRepoWithConfig builds the session from a caller-supplied config,
+// overlaying only what the scripted boundary requires. A caller that needs a
+// specific spawn parentage or clock sets it on cfg.
+func newScriptedLaneRepoWithConfig(t *testing.T, cfg SessionConfig) *scriptedLaneRepo {
+	t.Helper()
+	root := scriptedCanonicalDir(t, t.TempDir())
+	stateDir := scriptedCanonicalDir(t, t.TempDir())
+	for _, dir := range []string{"worktrees", "objects", "refs"} {
+		if err := os.MkdirAll(filepath.Join(root, ".git", dir), 0o755); err != nil {
+			t.Fatalf("create scripted main git dir: %v", err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatalf("create scripted main git dir: %v", err)
+	}
+
+	git := newScriptedWorktreeGit(root)
+	cfg.StateDir = stateDir
+	if cfg.MaxSubagentDepth == 0 {
+		cfg.MaxSubagentDepth = 1
+	}
+	cfg.testOnly.skipGitSnapshot = true
+	cfg.testOnly.minimalSystemPrompt = true
+	cfg.testOnly.noSyncJobStore = true
+	cfg.testOnly.environmentInfo = scriptedEnvironmentInfo
+	cfg.testOnly.worktreeGitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
+		return git.run
+	}
+
+	s := newSession(t, withDir(root), withConfig(cfg))
+	s.stateDir = stateDir
+	s.mu.Lock()
+	s.worktree.SetGitVersionOK(true)
+	s.mu.Unlock()
+
+	clock, _ := cfg.clock.(*agenttest.FakeClock)
+	return &scriptedLaneRepo{t: t, s: s, git: git, mainRoot: root, stateDir: stateDir, clock: clock}
+}
+
+// laneLocked reports the scripted registry's lock state for path, matching
+// wtRepo.laneLocked's signature so a converted test body needs no edit.
+func (r *scriptedLaneRepo) laneLocked(t *testing.T, path string) (present, locked bool, reason string) {
+	t.Helper()
+	entry := r.git.entry(path)
+	if entry == nil {
+		return false, false, ""
+	}
+	return true, entry.lockReason != "", entry.lockReason
+}
+
+// lanePresent reports whether the scripted registry still has an entry.
+func (r *scriptedLaneRepo) lanePresent(path string) bool {
+	return r.git.entry(path) != nil
+}
+
+// branchExists reports whether the scripted branch set still carries name.
+func (r *scriptedLaneRepo) branchExists(t *testing.T, name string) bool {
+	t.Helper()
+	_, ok := r.git.branches[name]
+	return ok
+}
+
+// unlockLane releases a lane's lock directly, standing in for the foreign
+// session's close-time unlock that leaves the lane as residue.
+func (r *scriptedLaneRepo) unlockLane(t *testing.T, path string) {
+	t.Helper()
+	entry := r.git.entry(path)
+	if entry == nil {
+		t.Fatalf("no scripted entry for %q", path)
+	}
+	entry.lockReason = ""
+}
+
+// setLaneLock forces a lane's lock reason, for seeding a foreign or bare lock.
+func (r *scriptedLaneRepo) setLaneLock(t *testing.T, path, reason string) {
+	t.Helper()
+	entry := r.git.entry(path)
+	if entry == nil {
+		t.Fatalf("no scripted entry for %q", path)
+	}
+	entry.lockReason = reason
+}
+
+// removeLane deregisters a lane and deletes its directory, standing in for
+// `git worktree remove --force`.
+func (r *scriptedLaneRepo) removeLane(t *testing.T, path string) {
+	t.Helper()
+	if _, err := r.git.run("worktree", "remove", "--force", "--", path); err != nil {
+		t.Fatalf("scripted worktree remove %q: %v", path, err)
+	}
+}
+
+// failLockRunner makes `worktree lock` fail while the returned flag is set,
+// wrapping the scripted runner rather than real git. The returned observer reads
+// lane state under the same mutex the boundary holds, which a test driving a
+// retry TIMER must use instead of reading the model directly — see
+// serializeGitAccess for why.
+func (r *scriptedLaneRepo) failLockRunner() (*atomic.Bool, *scriptedLaneObserver) {
+	var fail atomic.Bool
+	obs := &scriptedLaneObserver{r: r}
+	r.s.cfg.testOnly.worktreeGitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
+		return func(args ...string) (string, error) {
+			obs.mu.Lock()
+			defer obs.mu.Unlock()
+			if fail.Load() && len(args) >= 2 && args[0] == "worktree" && args[1] == "lock" {
+				return "", errors.New("injected worktree lock failure")
+			}
+			return r.git.run(args...)
+		}
+	}
+	return &fail, obs
+}
+
+// laneMetaDir is the records directory holding the record of a lane that has one.
+func laneMetaDir(t *testing.T, s *Session, name, lanePath string) string {
+	t.Helper()
+	metaDir, _, err := worktree.LaneRecord(s.currentStateDir(), name, lanePath)
+	if err != nil {
+		t.Fatalf("laneRecord(%s, %s): %v", name, lanePath, err)
+	}
+	return metaDir
+}
+
+// ageBeyondGrace backdates a lane's sidecar mtime past laneGrace, so a residue
+// sweep considers it collectible. The sidecar is evener's own metadata and stays a
+// real file under the scripted boundary; lanePath locates it the same way
+// production does.
+func (r *scriptedLaneRepo) ageBeyondGrace(t *testing.T, delegateID, lanePath string) {
+	t.Helper()
+	ageSidecar(t, laneMetaDir(t, r.s, delegateID, lanePath), delegateID, laneGrace+time.Minute)
+}
+
+// stableDisposalClosurePresent reads the stable resumability closure for
+// delegateID under the scripted boundary.
+func (r *scriptedLaneRepo) stableDisposalClosurePresent(t *testing.T, delegateID string) bool {
+	t.Helper()
+	return r.wt().stableDisposalClosurePresent(t, delegateID)
+}
+
+// wrapRunner interposes mw in front of the session's worktree git runner, so a
+// test can inject a git-level failure the scripted model does not itself model
+// (git refusing to remove a dirty worktree, or to lock an already-locked one).
+// mw receives the next runner in the chain, so wraps compose.
+func (r *scriptedLaneRepo) wrapRunner(mw func(next worktree.GitRunner, args []string) (string, error)) {
+	inner := r.s.cfg.testOnly.worktreeGitRunner
+	r.s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+		next := inner(ctx, env)
+		return func(args ...string) (string, error) { return mw(next, args) }
+	}
+}
+
+// seedIsolationLane creates a stable-controller lane descriptor and lifecycle
+// through the real production path under the scripted git boundary.
+func (r *scriptedLaneRepo) seedIsolationLane(t *testing.T) (delegateID, lanePath string) {
+	t.Helper()
+	delegateID, lanePath, _ = r.wt().seedStableIsolationLane(t)
+	return delegateID, lanePath
+}
+
+// wt exposes the scripted session through wtRepo, so the shared manage_worktree
+// operation drivers (create, switchOp, exitOp, removeOp, sweepOp, listOp) and
+// path helpers (managedPath, canonicalMain, metaDir) drive it unchanged. head is
+// the scripted model's main tip, the SHA every lane is based on.
+func (r *scriptedLaneRepo) wt() *wtRepo {
+	return &wtRepo{s: r.s, mainRoot: r.mainRoot, stateDir: r.stateDir, head: r.git.branches["main"]}
+}
+
+// sessionAt builds an additional session over the SAME scripted git boundary,
+// main repo and state dir, rooted at dir: a second session for a cross-session
+// guard, or a session launched directly inside a lane (which therefore has no
+// saved restore env).
+func (r *scriptedLaneRepo) sessionAt(t *testing.T, dir string) *scriptedLaneRepo {
+	t.Helper()
+	cfg := worktreeTestSessionConfig()
+	cfg.StateDir = r.stateDir
+	cfg.clock = r.s.cfg.clock
+	cfg.testOnly.environmentInfo = scriptedEnvironmentInfo
+	cfg.testOnly.worktreeGitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
+		return r.git.run
+	}
+
+	s := newSession(t, withDir(dir), withConfig(cfg))
+	s.stateDir = r.stateDir
+	s.mu.Lock()
+	s.worktree.SetGitVersionOK(true)
+	s.mu.Unlock()
+	return &scriptedLaneRepo{t: t, s: s, git: r.git, mainRoot: r.mainRoot, stateDir: r.stateDir, clock: r.clock}
+}
+
+// seedBranch adds a branch to the scripted branch set at the main tip, standing
+// in for `git branch <name>` in the main checkout.
+func (r *scriptedLaneRepo) seedBranch(t *testing.T, name string) {
+	t.Helper()
+	if _, exists := r.git.branches[name]; exists {
+		t.Fatalf("scripted branch %q already exists", name)
+	}
+	r.git.branches[name] = r.git.branches["main"]
+}
+
+// addLane registers an unlocked worktree at path on a new branch, standing in
+// for a `git worktree add` that manage_worktree did not perform — the fixture
+// for a session that was launched inside a lane rather than entering one.
+func (r *scriptedLaneRepo) addLane(t *testing.T, name, path string) {
+	t.Helper()
+	if _, err := r.git.run("worktree", "add", "--lock", "--reason", "", "-b", name, "--", path, r.git.branches["main"]); err != nil {
+		t.Fatalf("scripted worktree add %q: %v", name, err)
+	}
+}
+
+// reportGitVersion makes the boundary answer `git version` with version,
+// leaving every other command to the scripted model — the fixture for the
+// once-per-session version preflight.
+func (r *scriptedLaneRepo) reportGitVersion(version string) {
+	r.s.cfg.testOnly.worktreeGitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
+		return func(args ...string) (string, error) {
+			if len(args) == 1 && args[0] == "version" {
+				return "git version " + version + "\n", nil
+			}
+			return r.git.run(args...)
+		}
+	}
+}
+
+// gitCalls returns the argv of every command the session has sent to the
+// scripted boundary, for a test whose subject is that evener refused BEFORE
+// reaching git.
+func (r *scriptedLaneRepo) gitCalls() [][]string { return r.git.calls }
+
+// sawGitCommand reports whether any recorded argv starts with prefix.
+func (r *scriptedLaneRepo) sawGitCommand(prefix ...string) bool {
+	return r.git.sawCommand(prefix...)
+}
+
+// seedForeignUnlockedLane creates a delegate lane whose job record this session
+// does NOT own (createDelegateWorktree records no job), then unlocks it — the
+// shape a foreign session leaves behind at its clean close, and the input to a
+// P3 residue sweep.
+func (r *scriptedLaneRepo) seedForeignUnlockedLane(t *testing.T) (delegateID, lanePath string) {
+	t.Helper()
+	delegateID = r.s.delegateController.newDelegateID()
+	path, _, _, _, _, err := r.s.createDelegateWorktree(context.Background(), delegateID, delegateID)
+	if err != nil {
+		t.Fatalf("createDelegateWorktree: %v", err)
+	}
+	r.unlockLane(t, path)
+	return delegateID, path
+}
+
+// addManagedLane registers an unlocked MANAGED (non-delegate) worktree named
+// name under the project's lane directory and writes its sidecar, the
+// counterpart to wtRepo.addManagedWorktreeFixture: the shape a kept
+// manage_worktree lane has after a clean close, carrying no DelegateID.
+func (r *scriptedLaneRepo) addManagedLane(t *testing.T, name string) string {
+	t.Helper()
+	wt := r.wt()
+	canonicalMain := wt.canonicalMain(t)
+	path := wt.managedPath(t, canonicalMain, name)
+	metaDir := wt.metaDir(t, canonicalMain)
+	if err := os.MkdirAll(metaDir, 0o755); err != nil {
+		t.Fatalf("mkdir metaDir: %v", err)
+	}
+	sc := worktree.Sidecar{
+		Name:           name,
+		Branch:         name,
+		BaseSHA:        r.git.branches["main"],
+		MergeTarget:    "main",
+		OriginalRoot:   canonicalMain,
+		CreatorSession: r.s.id,
+		CreatedAt:      time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := worktree.WriteSidecarExcl(metaDir, name, sc); err != nil {
+		t.Fatalf("write sidecar: %v", err)
+	}
+	r.addLane(t, name, path)
+	return path
+}
+
+// addSiblingLane registers an unlocked worktree OUTSIDE the managed lane
+// directory, at a symlink-resolved temp path — the scripted counterpart to
+// wtRepo.addSiblingWorktree: a worktree registered to this repository that
+// manage_worktree never created and therefore never locks.
+func (r *scriptedLaneRepo) addSiblingLane(t *testing.T, dirName, branch string) string {
+	t.Helper()
+	path := filepath.Join(scriptedCanonicalDir(t, t.TempDir()), dirName)
+	r.addLane(t, branch, path)
+	return path
+}
+
+// scriptedGitRepoEnvironmentInfo reports the launch cwd as a git checkout on top
+// of the plain scripted snapshot. The §5 init-inside occupancy rule no longer
+// depends on it (it decides repo-ness structurally since #4132), but these
+// sessions do launch inside a git worktree, so the snapshot should say so.
+func scriptedGitRepoEnvironmentInfo(env execenv.ExecutionEnvironment, clk clock.Clock) schema.EnvironmentInfo {
+	info := scriptedEnvironmentInfo(env, clk)
+	info.IsGitRepo = true
+	return info
+}
+
+// launchInside is sessionAt for a session that must run the §5 init-inside
+// occupancy rule during its own construction: the environment snapshot reports
+// the launch cwd as a git checkout.
+func (r *scriptedLaneRepo) launchInside(t *testing.T, dir string) *scriptedLaneRepo {
+	t.Helper()
+	cfg := worktreeTestSessionConfig()
+	cfg.StateDir = r.stateDir
+	cfg.clock = r.s.cfg.clock
+	cfg.testOnly.environmentInfo = scriptedGitRepoEnvironmentInfo
+	cfg.testOnly.worktreeGitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
+		return r.git.run
+	}
+
+	s := newSession(t, withDir(dir), withConfig(cfg))
+	s.stateDir = r.stateDir
+	s.mu.Lock()
+	s.worktree.SetGitVersionOK(true)
+	s.mu.Unlock()
+	return &scriptedLaneRepo{t: t, s: s, git: r.git, mainRoot: r.mainRoot, stateDir: r.stateDir, clock: r.clock}
+}
+
+// restoreSession restores a session from meta over the SAME scripted git
+// boundary, main repo and state dir, rooted at launchDir — the resume-path
+// counterpart to sessionAt, so the pre-init worktree re-entry step runs against
+// the scripted registry.
+func (r *scriptedLaneRepo) restoreSession(t *testing.T, meta schema.SessionMeta, launchDir string) *Session {
+	t.Helper()
+	sess, err := r.restoreSessionOn(execenv.NewLocalExecutionEnvironment(launchDir), meta, r.restoreConfig())
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	t.Cleanup(func() { sess.Close() })
+	return sess
+}
+
+// restoreSessionOn restores meta onto a caller-built environment with cfg (the
+// scripted boundary from restoreConfig plus whatever the caller adds), filling
+// the profile defaults the harness's sessions use. The caller owns the error
+// and the close.
+func (r *scriptedLaneRepo) restoreSessionOn(env execenv.ExecutionEnvironment, meta schema.SessionMeta, cfg RestoreSessionConfig) (*Session, error) {
+	if meta.ProfileID == "" {
+		meta.ProfileID = "openai"
+	}
+	if meta.Model == "" {
+		meta.Model = "gpt-5.2"
+	}
+	return RestoreSessionFromMetaWithConfig(w3init_restoreClient(), NewOpenAIProfile("gpt-5.2"), env, meta, cfg)
+}
+
+// restoreConfig is the restore-side counterpart of the session config
+// newScriptedLaneRepoWithConfig overlays: the same scripted git boundary,
+// against r's isolated state dir.
+func (r *scriptedLaneRepo) restoreConfig() RestoreSessionConfig {
+	return RestoreSessionConfig{StateDir: r.stateDir, testOnly: testConfig{
+		skipGitSnapshot:     true,
+		minimalSystemPrompt: true,
+		noSyncJobStore:      true,
+		environmentInfo:     scriptedEnvironmentInfo,
+		worktreeGitRunner: func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
+			return r.git.run
+		},
+	}}
+}
+
+// launchSession is the scripted counterpart of wtLaunchSession: a managed
+// "launch" lane registered as if a prior create had made it, a second session
+// rooted INSIDE it (so it has no saved restore env of its own), and a "work"
+// lane created from there — which saves the launch lane as that session's
+// restore target. It returns the launch session plus both lane paths, so a test
+// of exit's or remove's restore-land relock rule has a managed landing spot.
+func (r *scriptedLaneRepo) launchSession(t *testing.T) (launch *scriptedLaneRepo, launchPath, workPath string) {
+	t.Helper()
+	launchPath = r.addManagedLane(t, "launch")
+
+	launch = r.sessionAt(t, launchPath)
+	res, err := launch.wt().create(t, map[string]any{"name": "work"})
+	if err != nil {
+		t.Fatalf("create work from the launch lane: %v", err)
+	}
+	return launch, launchPath, res["path"].(string)
+}
+
+// laneLockReason returns a lane's scripted lock reason, or "" when the lane is
+// registered and unlocked. It fails the test when the lane is absent, matching
+// the shape of wtRepo.porcelainEntry's Locked/LockReason pair for a test that
+// only cares about the reason.
+func (r *scriptedLaneRepo) laneLockReason(t *testing.T, path string) string {
+	t.Helper()
+	entry := r.git.entry(path)
+	if entry == nil {
+		t.Fatalf("no scripted entry for %q", path)
+	}
+	return entry.lockReason
+}
+
+// serializeGitAccess puts every boundary call and every lane read the returned
+// observer performs behind one mutex. A test that polls the scripted registry
+// while a TIMER goroutine is driving it needs this: the model is a plain in-memory
+// struct with no locking of its own (real git's serialization lives in the child
+// process), so an unsynchronized poll is a data race under -race even when the
+// production code is correct.
+func (r *scriptedLaneRepo) serializeGitAccess() *scriptedLaneObserver {
+	obs := &scriptedLaneObserver{r: r}
+	r.wrapRunner(func(next worktree.GitRunner, args []string) (string, error) {
+		obs.mu.Lock()
+		defer obs.mu.Unlock()
+		return next(args...)
+	})
+	return obs
+}
+
+// scriptedLaneObserver reads the scripted registry under the same mutex the
+// boundary calls hold, for a test racing a timer-driven pass.
+type scriptedLaneObserver struct {
+	mu sync.Mutex
+	r  *scriptedLaneRepo
+}
+
+// lanePresent is scriptedLaneRepo.lanePresent, synchronized.
+func (o *scriptedLaneObserver) lanePresent(path string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.r.lanePresent(path)
+}
+
+// laneLocked is scriptedLaneRepo.laneLocked, synchronized — for a test that polls
+// a lane's lock state while a re-lock retry timer drives the boundary.
+func (o *scriptedLaneObserver) laneLocked(t *testing.T, path string) (present, locked bool, reason string) {
+	t.Helper()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.r.laneLocked(t, path)
+}
+
+// failGitArgs makes the boundary fail one exact argv and pass everything else
+// through, the scripted counterpart of gitFailOnArgsRepoShim: the fixture for a
+// test whose subject is how evener REACTS to a single git command failing, not to
+// what makes it fail.
+func (r *scriptedLaneRepo) failGitArgs(failArgs ...string) {
+	r.wrapRunner(func(next worktree.GitRunner, args []string) (string, error) {
+		if scriptedArgs(args, failArgs...) {
+			return "", errors.New("injected failure of git " + strings.Join(failArgs, " "))
+		}
+		return next(args...)
+	})
+}
+
+// An exit of one is a negative answer to merge-base, unlike an execution error.
+type scriptedGitExitError string
+
+func (e scriptedGitExitError) Error() string { return string(e) }
+func (scriptedGitExitError) ExitCode() int   { return 1 }
+
+// These tests cover porcelain-listing failure branches that are reached only
+// after an earlier listing succeeded. A `git` shim cannot express that: the
+// runner memoizes `worktree list --porcelain` (worktree.CachePorcelain), so
+// "fail the Nth call" no longer maps onto "fail this particular read". They
+// drive the branch through the scripted GitRunner seam instead, which names the
+// read being failed rather than counting subprocesses.
+
+// scriptedGitRunner installs a runner for s that delegates to real git except
+// where script says otherwise. script receives the argv and returns
+// (stdout, err, handled); handled=false falls through to real git.
+//
+// Delegating rather than faking everything keeps these tests honest: only the
+// single command under test is synthetic, and the surrounding operation runs
+// against the real repository exactly as before.
+func scriptedGitRunner(s *Session, script func(args []string) (string, error, bool)) {
+	s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+		delegate := worktree.NewGitRunner(ctx, env)
+		return func(args ...string) (string, error) {
+			if out, err, handled := script(args); handled {
+				return out, err
+			}
+			return delegate(args...)
+		}
+	}
+}
+
+// withWorktreeGitRunner installs a runner seam for s that chains any seam
+// already installed and falls back to the production runner otherwise. It
+// restores the prior seam when the test ends. intercept may observe or perturb
+// a command; when it reports handled true its result is used and the command is
+// not run again, otherwise the command runs normally.
+func withWorktreeGitRunner(t *testing.T, s *Session, intercept func(ctx context.Context, inner worktree.GitRunner, args []string) (out string, err error, handled bool)) {
+	t.Helper()
+	base := s.cfg.testOnly.worktreeGitRunner
+	t.Cleanup(func() { s.cfg.testOnly.worktreeGitRunner = base })
+	s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+		inner := worktree.NewGitRunner(ctx, env)
+		if base != nil {
+			inner = base(ctx, env)
+		}
+		return func(args ...string) (string, error) {
+			if out, err, handled := intercept(ctx, inner, args); handled {
+				return out, err
+			}
+			return inner(args...)
+		}
+	}
+}
+
+// withScriptedGitRunner installs script behind withWorktreeGitRunner.
+func withScriptedGitRunner(t *testing.T, s *Session, script func(args []string) (string, error, bool)) {
+	t.Helper()
+	withWorktreeGitRunner(t, s, func(_ context.Context, _ worktree.GitRunner, args []string) (string, error, bool) {
+		return script(args)
+	})
+}
+
+// failNthPorcelainRead returns a script that fails the nth (1-based)
+// `worktree list --porcelain` it sees and passes everything else through.
+// Counting happens at the seam BELOW the cache, so n counts real reads — the
+// reads the production code actually issues — not memo hits.
+func failNthPorcelainRead(n int, stderr string) func(args []string) (string, error, bool) {
+	seen := 0
+	return func(args []string) (string, error, bool) {
+		if len(args) != 3 || args[0] != "worktree" || args[1] != "list" || args[2] != "--porcelain" {
+			return "", nil, false
+		}
+		seen++
+		if seen == n {
+			return "", scriptedGitExitError(stderr), true
+		}
+		return "", nil, false
+	}
+}
+
+// pruneGitRegistry's own registry-hygiene listing failing.
+//
+// Sweep 3 only issues a fresh read when an earlier sweep changed the registry —
+// the runner memoizes the listing otherwise — so this seeds a collectible lane
+// for sweep 1 to remove. That removal invalidates the memo, sweep 3 re-reads,
+// and this fails that read.
+func TestWorktreeSweep_Sweep3_ListingFails(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	r.addManagedWorktreeFixture(t, "collectible-lane")
+	scriptedGitRunner(r.s, failNthPorcelainRead(2, "forced sweep-3 listing failure"))
+
+	_, err := r.sweepOp(t)
+	if err == nil || !strings.Contains(err.Error(), "registry pass: listing worktrees") {
+		t.Fatalf("prune with sweep 3's listing failing: err = %v, want the sweep-3 listing error", err)
+	}
+}
+
+// The paired case, so the two prune listings stay distinguishable: sweep 1's
+// initial scan failing reports the plain listing error, not sweep 3's.
+func TestWorktreeSweep_InitialListingFails(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	scriptedGitRunner(r.s, failNthPorcelainRead(1, "forced initial listing failure"))
+
+	_, err := r.sweepOp(t)
+	if err == nil || !strings.Contains(err.Error(), "listing worktrees") {
+		t.Fatalf("prune with the initial listing failing: err = %v, want the listing error", err)
+	}
+	if strings.Contains(err.Error(), "sweep 3") {
+		t.Fatalf("initial-listing failure reported as sweep 3: %v", err)
+	}
+}
+
+// The lock rule still applies on the happy path: a managed lane left unlocked by
+// a clean close is re-locked with this session's marker on re-entry. This is the
+// behavior the deleted branch sat next to, and it stays covered.
+func TestResumeWorktreeReentry_ManagedUnlockedRelocksFromSharedListing(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	res, err := r.create(t, map[string]any{"name": "lane"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	path := res["path"].(string)
+	wtGit(t, r.mainRoot, "worktree", "unlock", path)
+
+	meta := schema.SessionMeta{WorktreePath: path, WorktreeManaged: true, WorktreeRestoreRoot: r.mainRoot}
+	r.s.resumeWorktreeReentry(meta)
+
+	if got := r.s.currentEnv().WorkingDirectory(); got != path {
+		t.Fatalf("currentEnv WorkingDirectory = %q, want the re-entered lane %q", got, path)
+	}
+	entry := r.porcelainEntry(t, path)
+	want := worktree.FormatSessionMarker(r.s.id)
+	if !entry.Locked || entry.LockReason != want {
+		t.Fatalf("lock = (%v,%q), want locked with %q", entry.Locked, entry.LockReason, want)
+	}
+}
+
+// failGitArgsFrom returns a scriptedGitRunner script that fails every
+// invocation whose argv matches argv exactly, starting with the nth (1-based)
+// such match, and passes everything else through to real git. Failing "from
+// the nth" rather than "the nth only" is what a spent deadline looks like from
+// the caller's side: once the budget is gone, every later read fails too.
+func failGitArgsFrom(n int, argv ...string) func([]string) (string, error, bool) {
+	seen := 0
+	return func(args []string) (string, error, bool) {
+		if !scriptedArgs(args, argv...) {
+			return "", nil, false
+		}
+		seen++
+		if seen < n {
+			return "", nil, false
+		}
+		return "", scriptedGitExitError("forced read failure"), true
+	}
+}
+
+func statusArgv(lanePath string) []string {
+	return []string{"-C", lanePath, "status", "--porcelain=v1", "--untracked-files=all"}
+}
+
+func revListArgv(lanePath, baseSHA string) []string {
+	return []string{"-C", lanePath, "rev-list", "--count", baseSHA + "..HEAD"}
+}
+
+// unrootableSandbox gives the session's environment an enforced sandbox policy
+// that retained no resolve inputs, so re-rooting it anywhere fails closed.
+func unrootableSandbox(h *scriptedWorktreeSession) *execenv.LocalExecutionEnvironment {
+	local := h.s.currentEnv().(*execenv.LocalExecutionEnvironment)
+	local.Sandbox = &sandbox.ResolvedPolicy{Mode: sandbox.ModeWorkspaceWrite}
+	return local
+}
+
+// When the control environment cannot be confined, whether because its sandbox
+// cannot be re-rooted or because its control policy cannot be applied, every
+// lifecycle operation is refused before any git command runs and nothing about
+// the session changes.
+func TestWorktreeControlEnv_UnconfinableControlRefusesEveryOperation(t *testing.T) {
+	t.Parallel()
+	causes := []struct {
+		name         string
+		breakControl func(h *scriptedWorktreeSession)
+	}{
+		{"sandbox cannot be re-rooted", func(h *scriptedWorktreeSession) { unrootableSandbox(h) }},
+		{"control policy cannot be applied", func(h *scriptedWorktreeSession) {
+			installWorktreeSeams(h.t, h.s, worktreeTestSeams{useControlPolicy: func(*execenv.LocalExecutionEnvironment, string) error {
+				return errors.New("scripted control policy failure")
+			}})
+		}},
+	}
+	ctx := context.Background()
+	operations := []struct {
+		name string
+		run  func(h *scriptedWorktreeSession) error
+	}{
+		{"control environment", func(h *scriptedWorktreeSession) error { _, err := h.s.worktreeControlEnv(h.root); return err }},
+		{"create", func(h *scriptedWorktreeSession) error {
+			active := h.s.currentEnv().(*execenv.LocalExecutionEnvironment)
+			_, err := h.s.worktreeCreateCore(ctx, active, "refused-create", "refused-create", "", worktree.EvCreate, "marker", "create", nil)
+			return err
+		}},
+		{"switch by name", func(h *scriptedWorktreeSession) error { _, err := h.s.worktreeSwitchByName(ctx, "lane"); return err }},
+		{"switch by path", func(h *scriptedWorktreeSession) error { _, err := h.s.worktreeSwitchByPath(ctx, h.root); return err }},
+		{"remove", func(h *scriptedWorktreeSession) error {
+			_, err := h.s.worktreeRemove(ctx, "lane", false, false, false)
+			return err
+		}},
+		{"list", func(h *scriptedWorktreeSession) error { _, err := h.s.worktreeList(ctx); return err }},
+		{"sweep", func(h *scriptedWorktreeSession) error { _, err := h.s.worktreeSweep(ctx, 0); return err }},
+		{"exit", func(h *scriptedWorktreeSession) error {
+			active := h.s.currentEnv().(*execenv.LocalExecutionEnvironment)
+			lane := h.managedPath("lane")
+			h.s.mu.Lock()
+			h.s.worktree.Reset(h.s.worktree.CurrentPath(), h.s.worktree.CurrentManaged(), active)
+			h.s.worktree.SetCurrent(lane, h.s.worktree.CurrentManaged())
+			h.s.mu.Unlock()
+			_, err := h.s.worktreeExit(ctx)
+			return err
+		}},
+	}
+	for _, cause := range causes {
+		for _, op := range operations {
+			t.Run(cause.name+"/"+op.name, func(t *testing.T) {
+				t.Parallel()
+				h, _ := newWorktreeFaultSession(t)
+				cause.breakControl(h)
+
+				if err := op.run(h); err == nil {
+					t.Fatal("operation ran with an unconfinable control environment")
+				}
+				if len(h.git.calls) != 0 {
+					t.Fatalf("refused operation ran git: %v", h.git.calls)
+				}
+			})
+		}
+	}
+}
+
+// A control environment that cannot be confined also keeps a failed delegate
+// create from running its rollback unscoped: the lane is left for an operator.
+func TestWorktreeCreateDelegateLane_RollbackSkippedWhenControlCannotBeConfined(t *testing.T) {
+	t.Parallel()
+	h, _ := newWorktreeFaultSession(t)
+	path, _, _, _, project, err := h.s.createDelegateWorktree(context.Background(), "delegate", "delegate")
+	if err != nil {
+		t.Fatalf("createDelegateWorktree: %v", err)
+	}
+	unrootableSandbox(h)
+	callsBefore := len(h.git.calls)
+
+	h.s.rollbackFreshDelegateWorktree("delegate", "delegate", path, project)
+
+	if len(h.git.calls) != callsBefore {
+		t.Fatalf("unconfined rollback ran git: %v", h.git.calls[callsBefore:])
+	}
+	if h.git.entry(path) == nil {
+		t.Fatal("unconfined rollback removed the lane")
+	}
+}
+
+// An enter that fails closed on its sandbox keeps the session at its root and
+// the sidecar intact; the target is never left locked by another owner.
+func TestWorktreeSwitch_UnrootableSandboxRefusesEnter(t *testing.T) {
+	t.Parallel()
+	h, faults := newWorktreeFaultSession(t)
+	const name = "sandbox-switch"
+	path := scriptedCreate(t, h, name)
+	h.exitToRoot(t)
+	st := h.s.worktreeStateSnapshot()
+	porcelain := worktree.ParsePorcelain(h.git.porcelain())
+	unrootableSandbox(h)
+
+	if _, err := h.s.worktreeEnterManagedWithPorcelain(st, faults.run, path, porcelain); err == nil {
+		t.Fatal("managed switch accepted an unrootable sandbox")
+	}
+	h.requireAtRoot(t)
+	if entry := h.git.entry(path); entry == nil || (entry.lockReason != "" && entry.lockReason != worktree.FormatSessionMarker(h.s.id)) {
+		t.Fatalf("refused enter left the lane in state %#v, want unlocked or the session's own marker", entry)
+	}
+	if _, err := worktree.ReadSidecar(h.metaDir(), name); err != nil {
+		t.Fatalf("refused enter lost the sidecar: %v", err)
+	}
+}
+
+// enterWorktree refuses an unrootable sandbox and leaves the session at its root.
+func TestWorktreeEnter_UnrootableSandboxIsRefused(t *testing.T) {
+	t.Parallel()
+	h, _ := newWorktreeFaultSession(t)
+	unrootableSandbox(h)
+
+	if err := h.s.enterWorktree(h.managedPath("sandbox-target"), true); err == nil {
+		t.Fatal("enterWorktree accepted an unrootable sandbox")
+	}
+	h.requireAtRoot(t)
 }

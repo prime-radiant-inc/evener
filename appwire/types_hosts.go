@@ -295,9 +295,9 @@ type HostRow struct {
 	// Generation and IncarnationID are the live entry's current
 	// (generation, incarnation id) pair — the guarded-mutation identity
 	// `update`/`remove` require back as expectedGeneration /
-	// expectedIncarnationId (registry spec 08 §1, §11). The UI echoes both
+	// expectedIncarnationId. The UI echoes both
 	// values from the list/status row it holds. Tombstone rows carry the
-	// removed entry's pair (S11).
+	// removed entry's pair.
 	Generation    uint64 `json:"generation"`
 	IncarnationID string `json:"incarnationId"`
 	Attached      bool   `json:"attached"`
@@ -308,7 +308,7 @@ type HostRow struct {
 	Arch          string `json:"arch,omitempty"`
 	LastAttachErr string `json:"lastAttachError,omitempty"`
 	// LastAttachDiagnostic is the structured classification of the row's last
-	// attach failure; LastAttachErr carries its Summary. Absent when the row
+	// attach failure; lastAttachError carries its summary. Absent when the row
 	// has no attach failure or was written before the field existed.
 	LastAttachDiagnostic *HostDiagnostic `json:"lastAttachDiagnostic,omitempty"`
 	MidAttach            bool            `json:"midAttach"`
@@ -318,7 +318,7 @@ type HostRow struct {
 	// feature set is known.
 	FileInput *bool `json:"fileInput,omitempty"`
 	// RetainedRows and RowsTruncated are the tombstone row's retained-projection
-	// fields (registry spec 08 §11, §15): RetainedRows is present on tombstone
+	// fields: RetainedRows is present on tombstone
 	// rows only — the count of rows the tombstone's bounded projection kept —
 	// and RowsTruncated is present as true exactly on tombstone rows whose
 	// projection was truncated at the persistence bound (absent everywhere
@@ -329,7 +329,7 @@ type HostRow struct {
 	RowsTruncated bool `json:"rowsTruncated,omitempty"`
 	// OpenRemnantID is present exactly on rows — live or tombstone — whose name
 	// holds an open remnant: the blocking remnant's id the remnant fence's
-	// `remnant-open` refusal also names (registry spec 08 §11).
+	// `remnant-open` refusal also names.
 	OpenRemnantID string `json:"openRemnantId,omitempty"`
 	// EscalationAgeSec is present only on rows — live or tombstone — whose name
 	// holds an open remnant past the escalation bound: the escalation age the

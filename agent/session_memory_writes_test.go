@@ -152,7 +152,7 @@ func TestMemoryScopesLiveInTheirStateDirectories(t *testing.T) {
 		"personal": filepath.Join(stateRoot, "memory", "mine.md"),
 		"project":  filepath.Join(stateRoot, "projects", "fixture-project", "memory", "mine.md"),
 	} {
-		if got := s.memory.ScopeRoot(s.memoryHost(), scope); got != filepath.Dir(want) {
+		if got := s.memory.ScopeRoot(s.memoryDeps(), scope); got != filepath.Dir(want) {
 			t.Fatalf("%s root=%q want %q", scope, got, filepath.Dir(want))
 		}
 		if res := memoryExec(t, s, "memory_write", map[string]any{"scope": scope, "file_path": "mine.md", "when": scope, "content": ""}); res.IsError {
@@ -161,7 +161,7 @@ func TestMemoryScopesLiveInTheirStateDirectories(t *testing.T) {
 		if _, err := os.Stat(want); err != nil {
 			t.Fatalf("%s page not at %s: %v", scope, want, err)
 		}
-		env, release, err := s.memory.AcquireEnvironment(s.memoryHost(), scope)
+		env, release, err := s.memory.AcquireEnvironment(s.memoryHost(), s.memoryDeps(), scope)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1040,7 +1040,7 @@ func TestMemorySearchPathsRoundTrip(t *testing.T) {
 func TestMemorySearchPathsAllModes(t *testing.T) {
 	t.Parallel()
 	s := newSession(t, withConfig(SessionConfig{MemoryStateRoot: t.TempDir()}))
-	quoted := "see " + filepath.Join(s.memory.ScopeRoot(s.memoryHost(), "personal"), "sub", "page.md")
+	quoted := "see " + filepath.Join(s.memory.ScopeRoot(s.memoryDeps(), "personal"), "sub", "page.md")
 	body := "opaque-before\nopaque-search-hit " + quoted + "\nopaque-after\n"
 	memorySeedSearchPath(t, s, "personal", "sub/page.md", body)
 	memorySeedSearchPath(t, s, "personal", "page.md", "opaque-search-hit root-decoy\n")
@@ -1114,5 +1114,5 @@ func TestMemorySearchPathsStreamedFile(t *testing.T) {
 
 func memorySeedSearchPath(t *testing.T, s *Session, scope, name, body string) {
 	t.Helper()
-	memoryEvalWrite(t, filepath.Join(s.memory.ScopeRoot(s.memoryHost(), scope), name), body)
+	memoryEvalWrite(t, filepath.Join(s.memory.ScopeRoot(s.memoryDeps(), scope), name), body)
 }

@@ -846,7 +846,7 @@ func TestDelegateWatch_ConcurrentRedrainsClaimSupersededAckOnce(t *testing.T) {
 			<-releaseOldAck
 			return originalAppend(event)
 		}
-		if exactWatchSendEvent(event, jobstore.EventWatchSendPending, newer) {
+		if exactWatchSendEvent(event, jobstore.EventWatchSendDelivered, newer) {
 			return stopAfterRetry
 		}
 		return originalAppend(event)
@@ -1747,22 +1747,15 @@ func TestDelegateWatch_RestartReplaysANoticeBearingFrameUnchanged(t *testing.T) 
 	if row.Text() == watch.NotificationContent(pending.state.Frame) {
 		t.Fatal("the delivered row carries no notice, so the restart replay cannot conflict")
 	}
-	// The frame is still pending — only its acknowledgement failed — so the
-	// next drain delivers it again, and this time its notice append fails.
-	// The retry must persist and deliver the frame it already rendered: a
-	// retry that rewrites the durable pending state with the original text
-	// and only then re-renders the notice leaves the original text durable
-	// in that window, conflicting with the row the receiver already holds.
-	noticeAppendFailure := errors.New("notice append failed on the retry")
-	fixture.sourceJM.appendEvent = func(event jobstore.Event) error {
-		if event.Kind == jobstore.EventWatchSendPending && event.WatchSend != nil &&
-			event.WatchSend.DeliveryID == pending.state.DeliveryID && event.WatchSend.Frame != pending.state.Frame {
-			return noticeAppendFailure
-		}
-		return originalAppend(event)
+	// Keep the acknowledgement unavailable through a second drain. Even a
+	// temporary rewrite of the rendered head can conflict with the receiver
+	// if we restart before the notice is put back.
+	if _, err := fixture.sourceJM.drainWatchSends(""); !errors.Is(err, sourceAckFailure) {
+		t.Fatalf("retried notice-bearing delivery error = %v, want %v", err, sourceAckFailure)
 	}
-	if _, err := fixture.sourceJM.drainWatchSends(""); !errors.Is(err, noticeAppendFailure) {
-		t.Fatalf("retried notice-bearing delivery error = %v, want %v", err, noticeAppendFailure)
+	log := loadJobStoreEvents(t, fixture.sourceJM)
+	if got := countExactWatchSendEvents(log, jobstore.EventWatchSendPending, pending.state); got != 2 {
+		t.Fatalf("pending writes = %d, want only the original and the rendered frame", got)
 	}
 	fixture.sourceJM.appendEvent = originalAppend
 

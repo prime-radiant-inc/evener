@@ -221,10 +221,6 @@ func (s *Session) resetNotesProjectionAfterCompaction() {
 	s.mu.Unlock()
 }
 
-func replayNotesHumanSetResponse(sessionID, clientMutationID string, lookup mutationstore.Lookup) (appwire.NotesHumanSetResponse, error) {
-	return notes.ReplayHumanNoteResponse(sessionID, clientMutationID, lookup, NormalizeClientMutationError)
-}
-
 // ReadCanonicalHumanNote reads committed human-note authority without writing
 // or recovering the journal. present distinguishes an explicit clear from a
 // snapshot that does not yet own the note. There is no metadata import fallback.

@@ -588,6 +588,7 @@ func TestLintGeneratedRejectsOutputDeletedFromHEAD(t *testing.T) {
 	fixture, target := lintFixture(t)
 	generated := []string{
 		"docs/appwire-protocol.md",
+		"docs/appwire-protocol.json",
 		"appwire-client/typescript/types.gen.ts",
 		"ios/Packages/EvenerKit/Sources/AppWireTypes/Generated/WireEnums.swift",
 		"ios/Packages/EvenerKit/Tests/AppWireTypesTests/Generated/WireConformanceCodecs.swift",
