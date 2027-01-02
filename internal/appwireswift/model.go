@@ -447,7 +447,7 @@ func (r *registry) fieldsOf(t reflect.Type) []fieldModel {
 	used := map[string]bool{}
 	var out []fieldModel
 	overrides := fieldOverrides[t]
-	for _, jf := range jsonFieldsWithExtras(t) {
+	for _, jf := range appwiregen.JSONFieldsWithExtras(t) {
 		if appwiregen.HasTagOption(jf.Opts, "string") {
 			panic(fmt.Sprintf("appwireswift: %s.%s uses the ,string tag option, which no Swift rule here models", appwiregen.TypeIdentity(t), jf.Field.Name))
 		}

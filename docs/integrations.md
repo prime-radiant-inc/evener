@@ -2,7 +2,7 @@
 
 Use AppWire, Evener's WebSocket protocol, when your application needs to list sessions, follow output or control running work. For a one-shot script, the [CLI](automation.md) is enough.
 
-Your client connects to `evener hub`, which routes requests to sessions. The protocol version must match exactly, so build client and server from the same checkout. The [protocol reference](appwire-protocol.md) lists every method and field.
+Your client connects to `evener hub`, which routes requests to sessions. The protocol version must match exactly, so build client and server from the same checkout. The [protocol reference](appwire-protocol.md) lists every method and field. To generate types for a client in another language, read [appwire-protocol.json](appwire-protocol.json): the same methods, notifications and wire types as JSON.
 
 ## Connect from a source checkout
 

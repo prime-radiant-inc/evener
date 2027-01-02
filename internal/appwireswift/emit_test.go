@@ -414,7 +414,7 @@ type holdsCustomEncoded struct {
 	Custom customEncoded `json:"custom"`
 }
 
-// A reachable type that writes its own JSON stops generation until custom.go
+// A reachable type that writes its own JSON stops generation until appwiregen
 // says how it shapes the wire.
 func TestCheckCustomJSONRejectsUnaccountedTypes(t *testing.T) {
 	reg := newRegistry()
@@ -427,21 +427,21 @@ func TestCheckCustomJSONRejectsUnaccountedTypes(t *testing.T) {
 	reg.checkCustomJSON()
 }
 
-// Every entry in custom.go is reached by the catalog and really has a custom
+// Every custom JSON entry is reached by the catalog and really has a custom
 // JSON method, so the tables never describe a type that no longer needs it.
 func TestCustomJSONTablesHaveNoDeadEntries(t *testing.T) {
 	model := buildCatalog()
 	var listed []reflect.Type
-	for goType := range shapePreservingJSON {
+	for goType := range appwiregen.ShapePreservingJSON {
 		listed = append(listed, goType)
 	}
-	for goType := range extraKeysJSON {
+	for goType := range appwiregen.ExtraKeysJSON {
 		listed = append(listed, goType)
 	}
 	for goType := range handwrittenTypes {
 		listed = append(listed, goType)
 	}
-	for goType := range wireExtraFields {
+	for goType := range appwiregen.WireExtraFields {
 		listed = append(listed, goType)
 	}
 	for goType := range fieldOverrides {
@@ -449,19 +449,19 @@ func TestCustomJSONTablesHaveNoDeadEntries(t *testing.T) {
 	}
 	for _, goType := range listed {
 		if !model.reg.seen[goType] {
-			t.Errorf("custom.go lists %s, which the catalog does not reach", goType)
+			t.Errorf("the custom JSON tables list %s, which the catalog does not reach", goType)
 		}
-		if customJSONMethod(goType) == "" {
-			t.Errorf("custom.go lists %s, which has no custom JSON method", goType)
+		if appwiregen.CustomJSONMethod(goType) == "" {
+			t.Errorf("the custom JSON tables list %s, which has no custom JSON method", goType)
 		}
 	}
-	for goType := range wireExtraFields {
-		if _, ok := shapePreservingJSON[goType]; !ok {
+	for goType := range appwiregen.WireExtraFields {
+		if _, ok := appwiregen.ShapePreservingJSON[goType]; !ok {
 			t.Errorf("%s has extra wire fields but no shapePreservingJSON entry saying why", goType)
 		}
 	}
 	for goType := range fieldOverrides {
-		if _, ok := shapePreservingJSON[goType]; !ok {
+		if _, ok := appwiregen.ShapePreservingJSON[goType]; !ok {
 			t.Errorf("%s has field overrides but no shapePreservingJSON entry saying why", goType)
 		}
 	}
@@ -540,7 +540,7 @@ func TestErrorDataRootsCoverEveryErrorDataStruct(t *testing.T) {
 		})
 	}
 	listed := map[string]bool{}
-	for _, v := range errorDataRoots {
+	for _, v := range appwiregen.ErrorDataRoots {
 		listed[reflect.TypeOf(v).Name()] = true
 	}
 	slices.Sort(found)
@@ -551,10 +551,10 @@ func TestErrorDataRootsCoverEveryErrorDataStruct(t *testing.T) {
 		}
 	}
 	if len(missing) > 0 {
-		t.Fatalf("errorDataRoots lacks %v", missing)
+		t.Fatalf("appwiregen.ErrorDataRoots lacks %v", missing)
 	}
 	if len(listed) != len(found) {
-		t.Fatalf("errorDataRoots lists %d types, appwire declares %d error data structs %v", len(listed), len(found), found)
+		t.Fatalf("appwiregen.ErrorDataRoots lists %d types, appwire declares %d error data structs %v", len(listed), len(found), found)
 	}
 	model := buildCatalog()
 	for name := range listed {
@@ -568,7 +568,7 @@ func TestErrorDataRootsCoverEveryErrorDataStruct(t *testing.T) {
 // the JSON-RPC error envelope reach no catalog entry, yet clients decode them.
 func TestSwiftOnlyRootsAreGenerated(t *testing.T) {
 	model := buildCatalog()
-	for _, roots := range [][]any{navigationMetadataRoots, bootstrapRESTRoots, errorEnvelopeRoots} {
+	for _, roots := range [][]any{appwiregen.NavigationMetadataRoots, appwiregen.BootstrapRESTRoots, appwiregen.ErrorEnvelopeRoots} {
 		for _, v := range roots {
 			name := reflect.TypeOf(v).Name()
 			if model.reg.structs[name] == nil {

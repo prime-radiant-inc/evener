@@ -4,13 +4,13 @@
 // notification catalogs, the param/result types, and the WebSocket transport
 // with its keepalive contract.
 //
-// The protocol reference doc (docs/appwire-protocol.md), the frontend's
-// TypeScript protocol types (appwire-client/typescript/types.gen.ts) and the
-// iOS app's Swift wire types (ios/Packages/EvenerKit/Sources/AppWireTypes)
-// are all generated from the declarative catalog below (Methods,
-// Notifications) via `go generate`; see protocol.go. The committed outputs
-// are verified current in CI, so the catalog in code is the single source of
-// truth.
+// The protocol reference doc (docs/appwire-protocol.md), its language-neutral
+// JSON description (docs/appwire-protocol.json), the frontend's TypeScript
+// protocol types (appwire-client/typescript/types.gen.ts) and the iOS app's
+// Swift wire types (ios/Packages/EvenerKit/Sources/AppWireTypes) are all
+// generated from the declarative catalog below (Methods, Notifications) via
+// `go generate`; see protocol.go. The committed outputs are verified current in
+// CI, so the catalog in code is the single source of truth.
 //
 // Field names on the wire are camelCase, and the json tags here are where
 // that is decided: appwirets emits the frontend's TypeScript property names
@@ -28,5 +28,6 @@
 //
 //go:generate go run primeradiant.com/evener/internal/appwiredoc -out ../docs/appwire-protocol.md
 //go:generate go run primeradiant.com/evener/internal/appwirets -out ../appwire-client/typescript/types.gen.ts
+//go:generate go run primeradiant.com/evener/internal/appwireschema -out ../docs/appwire-protocol.json
 //go:generate go run primeradiant.com/evener/internal/appwireswift -sources ../ios/Packages/EvenerKit/Sources/AppWireTypes/Generated -tests ../ios/Packages/EvenerKit/Tests/AppWireTypesTests
 package appwire

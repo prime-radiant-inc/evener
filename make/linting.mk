@@ -240,15 +240,15 @@ lint-goimports:
 # Compare with HEAD so staging stale-output repairs cannot silence the check.
 # Check pathspecs first because git diff ignores untracked files.
 ## Regenerate files and check the listed outputs against HEAD.
-## proves: The AppWire reference, TypeScript and Swift bindings, Swift test
-##   data, TypeScript reasoning efforts, six Make target guides, and
-##   configuration reference match HEAD at the tracked paths.
+## proves: The AppWire reference and JSON description, TypeScript and Swift
+##   bindings, Swift test data, TypeScript reasoning efforts, six Make target
+##   guides, and configuration reference match HEAD at the tracked paths.
 ## trigger: Required CI in lint-repository and local make lint.
 ## requires: Go and a Git checkout with a commit.
 ## fails-when: Generation fails, a listed path matches no tracked files,
 ##   or a tracked file under those paths differs from HEAD.
 lint-generated:
-	$(call run_quiet_lint,$(MAKE) generate && { outputs='docs/appwire-protocol.md appwire-client/typescript/types.gen.ts ios/Packages/EvenerKit/Sources/AppWireTypes/Generated ios/Packages/EvenerKit/Tests/AppWireTypesTests/Generated ios/Packages/EvenerKit/Tests/AppWireTypesTests/Fixtures/conformance.json appwire-client/typescript/reasoningEffort.gen.ts docs/developing-evener/README.md docs/developing-evener/building.md docs/developing-evener/testing.md docs/developing-evener/linting.md docs/developing-evener/fuzzing.md docs/developing-evener/coverage.md docs/developing-evener/config-knobs.md'; git ls-files --error-unmatch -- $$outputs >/dev/null && git diff --exit-code HEAD -- $$outputs || { echo "the paths above are untracked or differ from HEAD. make generate has already run; the fix is to commit that diff - it is either a regenerated table or a hand-written edit inside one of these files."; exit 1; }; })
+	$(call run_quiet_lint,$(MAKE) generate && { outputs='docs/appwire-protocol.md docs/appwire-protocol.json appwire-client/typescript/types.gen.ts ios/Packages/EvenerKit/Sources/AppWireTypes/Generated ios/Packages/EvenerKit/Tests/AppWireTypesTests/Generated ios/Packages/EvenerKit/Tests/AppWireTypesTests/Fixtures/conformance.json appwire-client/typescript/reasoningEffort.gen.ts docs/developing-evener/README.md docs/developing-evener/building.md docs/developing-evener/testing.md docs/developing-evener/linting.md docs/developing-evener/fuzzing.md docs/developing-evener/coverage.md docs/developing-evener/config-knobs.md'; git ls-files --error-unmatch -- $$outputs >/dev/null && git diff --exit-code HEAD -- $$outputs || { echo "the paths above are untracked or differ from HEAD. make generate has already run; the fix is to commit that diff - it is either a regenerated table or a hand-written edit inside one of these files."; exit 1; }; })
 
 # lint-fuzz-registry wraps the SAME check as `make fuzz-registry-check`
 # (scripts/fuzz/fuzz-registry-check.sh) so a native/Rapid fuzz target that
