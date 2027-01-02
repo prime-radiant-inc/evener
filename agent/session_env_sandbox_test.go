@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,10 +19,395 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/turn"
+	"primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/agent/provider"
+	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/gittest"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
+
+// w3sub_readFileEnv is a minimal execenv whose ReadFile returns a caller-supplied
+// payload, so the read_file handler's image/document side-channel branches can be
+// driven without a real filesystem-backed environment.
+type w3sub_readFileEnv struct {
+	output string
+}
+
+func (e *w3sub_readFileEnv) Initialize() error        { return nil }
+func (e *w3sub_readFileEnv) Cleanup()                 {}
+func (e *w3sub_readFileEnv) WorkingDirectory() string { return "/work" }
+func (e *w3sub_readFileEnv) Platform() string         { return "linux" }
+func (e *w3sub_readFileEnv) OSVersion() string        { return "test" }
+func (e *w3sub_readFileEnv) ReadFile(string, *int, *int) (string, error) {
+	return e.output, nil
+}
+func (e *w3sub_readFileEnv) WriteFile(string, string) (string, error) {
+	return "", errors.New("not implemented")
+}
+func (e *w3sub_readFileEnv) EditFile(string, string, string, bool) (string, error) {
+	return "", errors.New("not implemented")
+}
+func (e *w3sub_readFileEnv) FileExists(string) bool { return false }
+func (e *w3sub_readFileEnv) Glob(context.Context, string, string, ...bool) ([]string, error) {
+	return nil, errors.New("not implemented")
+}
+func (e *w3sub_readFileEnv) Grep(_ context.Context, _ string, _ string, _ string, _ bool, _ int, _ string, _ ...int) (string, error) {
+	return "", errors.New("not implemented")
+}
+func (e *w3sub_readFileEnv) ListDirectory(string, int) ([]execenv.DirEntry, error) {
+	return nil, errors.New("not implemented")
+}
+func (e *w3sub_readFileEnv) ExecCommand(context.Context, string, int, string, map[string]string) (execenv.ExecResult, error) {
+	return execenv.ExecResult{}, errors.New("not implemented")
+}
+
+// Provider-native web search (the server-side web egress the provider runs for
+// the model) is part of the tool plane net=off governs. Under net=off the model
+// request must NOT carry WebSearch=true even when the profile supports it, else
+// egress leaks through a path the user cannot inspect.
+func TestBuildModelRequest_NetOffDisablesProviderWebSearch(t *testing.T) {
+	t.Parallel()
+	profile := provider.NewOpenAIProfile("gpt-5") // SupportsWebSearch() == true
+	if !profile.SupportsWebSearch() {
+		t.Fatal("fixture profile must support web search")
+	}
+	msgs := []llm.Message{llm.User("hi")}
+
+	off := &Session{env: agenttest.NetworkEnv(t, false)}
+	if off.buildModelRequest(profile, "sys", msgs, nil, "", 0).WebSearch {
+		t.Errorf("net=off must disable provider-native web search even when the profile supports it")
+	}
+
+	on := &Session{env: agenttest.NetworkEnv(t, true)}
+	if !on.buildModelRequest(profile, "sys", msgs, nil, "", 0).WebSearch {
+		t.Errorf("net=on must keep provider-native web search available")
+	}
+
+	// Unsandboxed: the profile capability passes through unchanged (byte-identical).
+	plain := &Session{env: execenv.NewLocalExecutionEnvironment(t.TempDir())}
+	if !plain.buildModelRequest(profile, "sys", msgs, nil, "", 0).WebSearch {
+		t.Errorf("an unsandboxed session must pass the profile web-search capability through unchanged")
+	}
+
+	google := withWebSearch(newGeminiProfile("gemini-3-pro"), true)
+	if on.buildModelRequest(google, "sys", msgs, nil, "", 0).WebSearch {
+		t.Errorf("ProtocolGoogle must never set req.WebSearch=true even when net=on and profile supports web search")
+	}
+	if plain.buildModelRequest(google, "sys", msgs, nil, "", 0).WebSearch {
+		t.Errorf("ProtocolGoogle must never set req.WebSearch=true even when unsandboxed and profile supports web search")
+	}
+}
+
+// sharedHostProber reports the real host's sandbox facts to test sessions that
+// inject no prober of their own. The real probe forks the bwrap, uname and
+// xcode-select subprocesses, and the facts it derives are the same for every
+// session built under the package's test environment, so it runs once and the
+// result is replayed.
+//
+// The probe also reads the process environment (HOME, the XDG and toolchain
+// cache variables, EVENER_*). Only a session built under the environment
+// TestMain pinned shares the cached facts; any other environment gets a fresh
+// real probe, so a test that moves those inputs with t.Setenv still sees facts
+// derived from them. A probe the environment moved under while it ran is
+// returned to its caller and never cached.
+type sharedHostProber struct{}
+
+var sharedHostProbe struct {
+	// environ is the sorted process environment TestMain pinned before the
+	// tests ran. Nil means no environment is pinned and every probe is fresh.
+	environ []string
+
+	mu    sync.Mutex
+	facts *sandbox.HostFacts
+}
+
+// sharingHostProbe returns tc with the shared host prober when tc injects no
+// prober of its own; a prober a test chose is kept.
+func sharingHostProbe(tc testConfig) testConfig {
+	if tc.sandboxProber == nil {
+		tc.sandboxProber = sharedHostProber{}
+	}
+	return tc
+}
+
+// pinSharedHostProbeEnvironment records the environment whose probe result is
+// shared. TestMain calls it after it has finished setting up that environment.
+func pinSharedHostProbeEnvironment() {
+	sharedHostProbe.environ = sortedEnviron()
+}
+
+func (sharedHostProber) Probe() sandbox.HostFacts {
+	if !underPinnedEnvironment() {
+		return sandbox.RealProber{}.Probe()
+	}
+	sharedHostProbe.mu.Lock()
+	defer sharedHostProbe.mu.Unlock()
+	if sharedHostProbe.facts != nil {
+		return *sharedHostProbe.facts
+	}
+	facts := sandbox.RealProber{}.Probe()
+	if underPinnedEnvironment() {
+		sharedHostProbe.facts = &facts
+	}
+	return facts
+}
+
+func underPinnedEnvironment() bool {
+	return sharedHostProbe.environ != nil && slices.Equal(sortedEnviron(), sharedHostProbe.environ)
+}
+
+func sortedEnviron() []string {
+	environ := os.Environ()
+	slices.Sort(environ)
+	return environ
+}
+
+// TestSharedHostProberFollowsTheProcessEnvironment pins the boundary of the
+// shared probe: under TestMain's environment a session sees the real facts for
+// that environment, and once a test moves a probe input the next session sees
+// facts derived from the moved value, not the cached ones.
+//
+// Not parallel: it changes HOME with t.Setenv.
+func TestSharedHostProberFollowsTheProcessEnvironment(t *testing.T) {
+	pinnedHome := os.Getenv("HOME")
+	if got := (sharedHostProber{}).Probe().Home; got != pinnedHome {
+		t.Fatalf("probe under the pinned environment: Home = %q, want %q", got, pinnedHome)
+	}
+
+	movedHome := t.TempDir()
+	t.Setenv("HOME", movedHome)
+	if got := (sharedHostProber{}).Probe().Home; got != movedHome {
+		t.Fatalf("probe after HOME moved: Home = %q, want the moved %q", got, movedHome)
+	}
+}
+
+// restoreWithSandbox restores a session whose persisted ConfigSnapshot carries the
+// given sandbox mode, re-resolving it against the injected prober's host facts so
+// the resume path stays hermetic (it never shells out to bwrap). It returns the env
+// it restored onto — to assert the enforced state — and the restore error. It
+// exercises the SAME entry point a real resume uses.
+func restoreWithSandbox(t *testing.T, mode string, prober sandbox.Prober) (*execenv.LocalExecutionEnvironment, error) {
+	t.Helper()
+	dir := t.TempDir()
+	c := llm.NewClient()
+	c.Register(&fakeAdapter{name: "openai"})
+
+	meta := schema.SessionMeta{
+		// Unpersisted sessions in one process share a state root, and each
+		// removes its work dir there on close, so parallel tests need their own ID.
+		ID:        identifier.MustNewSessionID(),
+		ProfileID: "openai",
+		Model:     "gpt-5.2",
+		Config:    (SessionConfig{Sandbox: mode}).toSnapshot(),
+	}
+	env := execenv.NewLocalExecutionEnvironment(dir)
+	sess, err := RestoreSessionFromMetaWithConfig(c, NewOpenAIProfile("gpt-5.2"), env, meta, RestoreSessionConfig{
+		testOnly: testConfig{sandboxProber: prober},
+	})
+	if sess != nil {
+		t.Cleanup(func() { sess.Close() })
+	}
+	return env, err
+}
+
+// bwrapCapableProber returns a sandboxtest.FakeProber reporting a bwrap-capable Linux host
+// anchored at home, so the resume path resolves + builds a real wrapper hermetically
+// (NewWrapper validates the path is absolute but never stats or spawns bwrap).
+func bwrapCapableProber(home string) sandbox.Prober {
+	return sandboxtest.FakeProber{Facts: sandbox.HostFacts{OS: "linux", Home: home, BwrapPath: "/usr/bin/bwrap", BwrapCapable: true}}
+}
+
+// TestRestoreProvisionsPersistedSandbox: with the M5 flip, restore re-resolves a
+// persisted non-off mode against freshly-probed host facts and builds an ENFORCED
+// env (the immutable-across-restart guarantee), instead of the pre-M5 feature-gate
+// refusal. A persisted "sandbox":"restricted" now resumes genuinely sandboxed, not
+// claiming a mode with nothing enforced.
+func TestRestoreProvisionsPersistedSandbox(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"read-only", "workspace-write", "restricted"} {
+		t.Run(mode, func(t *testing.T) {
+			env, err := restoreWithSandbox(t, mode, bwrapCapableProber(t.TempDir()))
+			if err != nil {
+				t.Fatalf("restore with persisted sandbox=%q must now provision, not refuse: %v", mode, err)
+			}
+			if env.Sandbox == nil || !env.Sandbox.Enforced() {
+				t.Fatalf("restore sandbox=%q must build an enforced env", mode)
+			}
+			if env.Sandbox.Mode.String() != mode {
+				t.Errorf("restored policy mode = %q, want %q", env.Sandbox.Mode, mode)
+			}
+			if env.Wrapper == nil {
+				t.Errorf("restore sandbox=%q on a bwrap host must attach a kernel wrapper", mode)
+			}
+		})
+	}
+}
+
+// TestRestoreFailsClosedWhenHostCannotEnforce: the fail-closed floor is now
+// user-reachable on resume — a persisted non-off mode on a host that cannot enforce
+// it refuses the restore with the resolver's typed *sandbox.RefusalError, rather
+// than resuming unconfined.
+func TestRestoreFailsClosedWhenHostCannotEnforce(t *testing.T) {
+	t.Parallel()
+	bare := sandboxtest.FakeProber{Facts: sandbox.HostFacts{OS: "linux", Home: t.TempDir()}} // no bwrap
+	_, err := restoreWithSandbox(t, "restricted", bare)
+	if err == nil {
+		t.Fatal("restore on a host that cannot enforce restricted must fail closed")
+	}
+	if _, ok := errors.AsType[*sandbox.RefusalError](err); !ok {
+		t.Errorf("want a *sandbox.RefusalError, got %T: %v", err, err)
+	}
+}
+
+// TestRestoreOffSandboxUnchanged proves the flip does not disturb the common path:
+// an off or empty persisted mode restores byte-identically — no host probe, no
+// enforced env.
+func TestRestoreOffSandboxUnchanged(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"", "off"} {
+		env, err := restoreWithSandbox(t, mode, nil)
+		if err != nil {
+			t.Errorf("restore with sandbox=%q must succeed, got %v", mode, err)
+		}
+		if env.Sandbox != nil {
+			t.Errorf("off restore must leave the env unsandboxed, got %v", env.Sandbox)
+		}
+	}
+}
+
+func TestProvisionRestoredSandbox_Off(t *testing.T) {
+	t.Parallel()
+	cfg := SessionConfig{Sandbox: "off"}
+	if _, err := provisionRestoredSandbox(cfg, nil); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestProvisionRestoredSandbox_NonLocalWithMode(t *testing.T) {
+	t.Parallel()
+	cfg := SessionConfig{Sandbox: "read-only"}
+	_, err := provisionRestoredSandbox(cfg, nil)
+	if err == nil {
+		t.Fatal("expected error for non-local env with non-off mode")
+	}
+	if _, ok := errors.AsType[*sandbox.RefusalError](err); ok {
+		t.Fatalf("non-local environment reached sandbox resolution: %v", err)
+	}
+}
+
+// TestRestoreOnAnUnconfirmedHostResumesWithTheSandboxPending: a session
+// persisted sandboxed resumes on a host whose bwrap check has not answered,
+// with its box enforced but unconfirmed, instead of failing the resume.
+func TestRestoreOnAnUnconfirmedHostResumesWithTheSandboxPending(t *testing.T) {
+	t.Parallel()
+	env, err := restoreWithSandbox(t, "workspace-write", sandboxtest.FakeProber{Facts: sbxUnconfirmedBwrapFacts(t.TempDir())})
+	if err != nil {
+		t.Fatalf("an unanswered host check must not fail the resume: %v", err)
+	}
+	if env.Sandbox == nil || !env.Sandbox.Enforced() || !env.Sandbox.Unconfirmed() {
+		t.Fatalf("the resumed sandbox must be enforced and unconfirmed, got %+v", env.Sandbox)
+	}
+}
+
+// testSwapEnv is a test-only stand-in for the locked swap helper Task 5
+// introduces (swapEnvAndRefreshLocked). It assigns s.env under s.mu so this
+// race test can exercise a mutating s.env against concurrent currentEnv()
+// reads before that production helper exists. Not for use outside tests.
+func (s *Session) testSwapEnv(env execenv.ExecutionEnvironment) {
+	s.mu.Lock()
+	s.env = env
+	s.mu.Unlock()
+}
+
+// TestSession_CurrentEnv_NoRaceWithConcurrentSwap hammers currentEnv()'s known
+// read sites — tool dispatch (execTool -> reg.ExecuteCall, hookInput), and
+// delegate env inheritance (the stable create path) — against a goroutine
+// concurrently swapping s.env via testSwapEnv. Before the currentEnv()
+// conversion, every one of these was an unguarded `s.env` field read racing
+// the swap under `-race`.
+func TestSession_CurrentEnv_NoRaceWithConcurrentSwap(t *testing.T) {
+	if !raceDetectorEnabled {
+		t.Skip("race-detector stress test; run with -race")
+	}
+	t.Parallel()
+	// Both swapped environments share the session's working directory: stable
+	// construction freezes the directory in describe and re-reads the
+	// environment in prepareIsolation, so a swap to a different directory
+	// between those reads is a legitimate refusal, not a race.
+	dir := t.TempDir()
+	sess := newSession(t, withDir(dir))
+
+	envA := execenv.NewLocalExecutionEnvironment(dir)
+	envB := execenv.NewLocalExecutionEnvironment(dir)
+	if err := envA.Initialize(); err != nil {
+		t.Fatalf("envA.Initialize: %v", err)
+	}
+	if err := envB.Initialize(); err != nil {
+		t.Fatalf("envB.Initialize: %v", err)
+	}
+
+	const swapIterations = 2000
+	const toolIterations = 30
+	const spawnIterations = 30
+
+	var wg sync.WaitGroup
+
+	// Swapper: repeatedly reassigns s.env, the mutation this whole accessor
+	// exists to make safe.
+	wg.Go(func() {
+		for i := range swapIterations {
+			if i%2 == 0 {
+				sess.testSwapEnv(envA)
+			} else {
+				sess.testSwapEnv(envB)
+			}
+		}
+	})
+
+	// Status/hook events: exercises hookInput's CWD read directly, in a tight
+	// loop (no subprocess or filesystem I/O) to maximize overlap with the
+	// swapper above.
+	wg.Go(func() {
+		for range swapIterations {
+			_ = sess.hookInput(plugin.HookNotification)
+		}
+	})
+
+	// Tool dispatch: exercises execTool's reg.ExecuteCall(ctx, currentEnv(), call).
+	wg.Go(func() {
+		for i := range toolIterations {
+			sess.execTool(context.Background(), llm.ToolCallData{
+				ID:        fmt.Sprintf("c%d", i),
+				Name:      "shell",
+				Arguments: json.RawMessage(`{"command":"true"}`),
+			}, "")
+		}
+	})
+
+	// Child creation: exercises the delegate create path's env resolution. Each
+	// prepared run is discarded immediately rather than launched, since we only
+	// care about the env read here.
+	var prepareErr error
+	wg.Go(func() {
+		for range spawnIterations {
+			_, started, _, prepared, err := buildCommittedDelegate(sess, delegateArgs{Task: "noop"}, committedDelegateLane{})
+			if err != nil {
+				prepareErr = err
+				return
+			}
+			prepared.disposeUnadopted()
+			endUnlaunchedDelegate(sess, started)
+		}
+	})
+
+	wg.Wait()
+	if prepareErr != nil {
+		t.Fatalf("delegate create path: %v", prepareErr)
+	}
+}
 
 // TestSwapEnvAndRefresh_UpdatesEnvInfoAndPromptCache proves swapEnvAndRefresh
 // (a) installs the new env, (b) recomputes envInfo (working dir, git branch,
