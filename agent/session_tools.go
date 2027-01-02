@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/hubtool"
 	"primeradiant.com/evener/agent/internal/readhistory"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/shelltool"
@@ -98,8 +99,24 @@ const (
 	// normalizes arguments by the call's name, and restore derives pending
 	// questions from "ask_user" results — so the result tool must not take it
 	// even where no question tool is registered (registerCommunicateTool).
-	askUserToolName = "ask_user"
+	askUserToolName      = "ask_user"
+	scheduleToolName     = "schedule"
+	startSessionToolName = "start_session"
 )
+
+// DefSchedule returns the Manager-only schedule tool definition matching the
+// scheduled-jobs model-facing schema. Every object level closes
+// additionalProperties and Strict is explicitly false so optional action
+// fields remain optional across strict-tool providers.
+func DefSchedule() llm.ToolDefinition {
+	return hubtool.ScheduleDefinition(scheduleToolName)
+}
+
+// DefStartSession starts an independent top-level session from a task. The
+// model supplies only the task; the runtime supplies the idempotency key.
+func DefStartSession() llm.ToolDefinition {
+	return hubtool.StartSessionDefinition(startSessionToolName)
+}
 
 var delegationPromptToolNames = []string{
 	"delegate",
@@ -1100,6 +1117,15 @@ func abortDelegateToolCallDeliveryCommits(commits []delegateToolCallDeliveryComm
 			_, _ = binding.commit.Complete(false)
 		}
 	}
+}
+
+func releaseNestedDelegateDeliveryCommits(s *Session, commits []*delegateToolResultCommit) {
+	bindings := make([]delegateToolCallDeliveryCommit, 0, len(commits))
+	for _, commit := range commits {
+		bindings = append(bindings, delegateToolCallDeliveryCommit{commit: commit})
+	}
+	abortDelegateToolCallDeliveryCommits(bindings)
+	s.requeueReplayableDelegateDeliveries(nil)
 }
 
 // flushQueuedDelegateDeliveryCommitsFor acknowledges already-received inline
