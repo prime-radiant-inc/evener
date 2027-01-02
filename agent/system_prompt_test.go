@@ -3,6 +3,7 @@ package agent
 import (
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -1359,4 +1360,68 @@ func TestSystemPromptShellBulletRoutesNestedReaderThroughRunCode(t *testing.T) {
 	revokePromptTool(sess, "shell")
 	withoutShell := renderPromptChecked(t, sess)
 	checkShellPipeGuidanceTokens(t, prompt, withoutShell)
+}
+
+func markGitRoot(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o755); err != nil {
+		t.Fatalf("Mkdir .git: %v", err)
+	}
+}
+
+func initGitRepo(t *testing.T, dir string) {
+	t.Helper()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		}
+	}
+
+	run("init")
+	run("config", "user.email", "test@example.com")
+	run("config", "user.name", "Test")
+	_ = os.WriteFile(filepath.Join(dir, "README.md"), []byte("hi\n"), 0o644)
+	run("add", "README.md")
+	run("commit", "-m", "init")
+}
+
+func requireUserDoc(t *testing.T, path string) ProjectDoc {
+	t.Helper()
+	doc, ok := workspace.LoadUserDoc(path)
+	if !ok || doc.Path == "" {
+		t.Fatalf("missing personal document for %q", path)
+	}
+	return doc
+}
+
+// The default newSession fixture must read no ambient personal doc: with no
+// explicit cfg it points AgentsDocPath at an isolated path that does not
+// exist, so a <config root>/AGENTS.md in the test environment can never leak
+// into the session's cached instruction docs.
+func TestNewSession_DefaultIsolatesThePersonalDoc(t *testing.T) {
+	configHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configHome)
+	if err := os.MkdirAll(filepath.Join(configHome, "evener"), 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(configHome, "evener", UserDocFile), []byte("AMBIENT\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	sess := newSession(t)
+	path := workspace.PersonalDocPath(sess.cfg.AgentsDocPath, UserDocFile)
+	if path == "" {
+		t.Fatal("default AgentsDocPath resolves to no path, want an isolated path")
+	}
+	if _, ok := workspace.LoadUserDoc(path); ok {
+		t.Fatalf("default AgentsDocPath %q loads a personal doc, want an absent one", sess.cfg.AgentsDocPath)
+	}
+	for _, doc := range sess.projectDocs {
+		if doc.Content == "AMBIENT\n" {
+			t.Fatalf("cached project docs contain the ambient personal doc: %+v", sess.projectDocs)
+		}
+	}
 }
