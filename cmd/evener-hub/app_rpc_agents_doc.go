@@ -145,7 +145,7 @@ func writeTempAgentsDoc(tmp *os.File, content string) (err error) {
 // saveAgentsDoc writes content and reads the file back, and classifies the
 // two failures apart. A write that never landed returns plain: nothing
 // changed, so there is nothing to announce. A write that landed and then
-// failed its read back is the applied-then-failed state (writeApplied), so
+// failed its read back is the applied-then-failed state (hubcore.WriteApplied), so
 // the response describes what was just put on disk - the write is byte for
 // byte, so that is the file - while the error still goes back to the
 // requester that asked rather than a success fabricated from the input.
@@ -155,7 +155,7 @@ func saveAgentsDoc(path, content string) (appwire.AgentsDocResponse, error) {
 	}
 	resp, err := readAgentsDoc(path)
 	if err != nil {
-		return appwire.AgentsDocResponse{Path: path, Exists: true, Content: content}, writeApplied(err)
+		return appwire.AgentsDocResponse{Path: path, Exists: true, Content: content}, hubcore.WriteApplied(err)
 	}
 	return resp, nil
 }
@@ -215,7 +215,7 @@ func (s *agentsDocStore) Set(content string) (appwire.AgentsDocResponse, error) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	resp, err := saveAgentsDoc(s.path, content)
-	if writeDidApply(err) {
+	if hubcore.WriteDidApply(err) {
 		s.hook.EmitCommitted(resp)
 	}
 	return resp, err

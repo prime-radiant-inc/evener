@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
@@ -191,12 +192,12 @@ func (c *hubAuthController) runCredentialTest(ctx context.Context, name, asserte
 	// Noted before the client is built: the client reads the credential, and
 	// a write that lands after that read must void this probe's outcome.
 	probe := c.beginCredentialProbe(name)
-	childConfig, err := prepareChildProviderConfig(c.providersConfigPath, c.noUserLayer, c.reg, nil)
+	childConfig, err := hubcore.PrepareChildProviderConfig(c.providersConfigPath, c.noUserLayer, c.reg, nil, hubcore.ChildProviderFileOps{})
 	if err != nil {
 		return credentialTestResponse(name, appwire.AuthTestStatusConfigurationFailure, credentialTestConfigurationMessage), nil
 	}
-	defer childConfig.cleanup()
-	client, err := loader(childConfig.path, childConfig.noUserLayer)
+	defer childConfig.Cleanup()
+	client, err := loader(childConfig.Path, childConfig.NoUserLayer)
 	if err != nil || client == nil {
 		return credentialTestResponse(name, appwire.AuthTestStatusConfigurationFailure, credentialTestConfigurationMessage), nil
 	}

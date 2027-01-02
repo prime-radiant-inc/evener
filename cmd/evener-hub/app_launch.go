@@ -65,7 +65,7 @@ type launchCommitted struct {
 
 // OnCommitted registers the controller's one post-commit sink. It runs after a
 // layer or trust write actually applied - including a write whose follow-up
-// resolution failed (writeApplied) - so the RPC layer cannot pair a write with
+// resolution failed (hubcore.WriteApplied) - so the RPC layer cannot pair a write with
 // its own broadcast, and a new handler cannot forget to.
 func (c *hubLaunchController) OnCommitted(fn func(launchCommitted)) {
 	if c == nil {
@@ -224,7 +224,7 @@ func (c *hubLaunchController) SetLayer(ctx context.Context, params appwire.Launc
 	// Every nil return below is a layer that reached the file; every earlier
 	// path returns a refusal that wrote nothing.
 	defer func() {
-		if writeDidApply(err) {
+		if hubcore.WriteDidApply(err) {
 			c.committed(params.CWD, params.Layer)
 		}
 	}()
@@ -249,11 +249,11 @@ func (c *hubLaunchController) SetLayer(ctx context.Context, params appwire.Launc
 		return appwire.LaunchConfigResolved{}, errNoLaunchConfigRoot
 	}
 	if params.Config.EnabledPlugins != nil {
-		return appwire.LaunchConfigResolved{}, invalidParamsFor(errEnabledPluginsPerLaunch)
+		return appwire.LaunchConfigResolved{}, hubcore.InvalidParamsFor(errEnabledPluginsPerLaunch)
 	}
 	layer := launchconfig.FromWire(params.Config)
 	if layer.CommitProvenance != "" && !launchconfig.AllowsLayer(launchconfig.CommitProvenanceField, launchconfig.LayerName(params.Layer)) {
-		return appwire.LaunchConfigResolved{}, invalidParamsFor(errCommitProvenanceScope)
+		return appwire.LaunchConfigResolved{}, hubcore.InvalidParamsFor(errCommitProvenanceScope)
 	}
 	if layer.CommitProvenance != "" {
 		mode, err := commitprovenance.Normalize(layer.CommitProvenance)
@@ -263,7 +263,7 @@ func (c *hubLaunchController) SetLayer(ctx context.Context, params appwire.Launc
 		layer.CommitProvenance = mode
 	}
 	if layer.SessionSpawning != nil && !launchconfig.AllowsLayer(launchconfig.SessionSpawningField, launchconfig.LayerName(params.Layer)) {
-		return appwire.LaunchConfigResolved{}, invalidParamsFor(errSessionSpawningScope)
+		return appwire.LaunchConfigResolved{}, hubcore.InvalidParamsFor(errSessionSpawningScope)
 	}
 	// Refuse credential keys in env before persisting.
 	for k := range layer.Env {
@@ -284,7 +284,7 @@ func (c *hubLaunchController) SetLayer(ctx context.Context, params appwire.Launc
 		case resolveErr == nil:
 			savePath = resolved
 		case !errors.Is(resolveErr, fs.ErrNotExist):
-			return appwire.LaunchConfigResolved{}, savedWrite(fmt.Errorf("launchconfig: resolve %s: %w", path, resolveErr))
+			return appwire.LaunchConfigResolved{}, hubcore.SavedWrite(fmt.Errorf("launchconfig: resolve %s: %w", path, resolveErr))
 		}
 	}
 	if params.Layer == "project" {
@@ -293,20 +293,20 @@ func (c *hubLaunchController) SetLayer(ctx context.Context, params appwire.Launc
 		}
 		err := launchconfig.SaveLocalLayer(paths, cwd, layer, c.now())
 		if errors.Is(err, launchconfig.ErrUnreviewed) {
-			return appwire.LaunchConfigResolved{}, invalidParamsFor(err)
+			return appwire.LaunchConfigResolved{}, hubcore.InvalidParamsFor(err)
 		}
 		if err != nil {
-			return appwire.LaunchConfigResolved{}, savedWrite(err)
+			return appwire.LaunchConfigResolved{}, hubcore.SavedWrite(err)
 		}
 	} else if err := launchconfig.SaveLayer(savePath, layer); err != nil {
-		return appwire.LaunchConfigResolved{}, savedWrite(err)
+		return appwire.LaunchConfigResolved{}, hubcore.SavedWrite(err)
 	}
 	// The layer is on disk from here on, so every later failure is an applied
 	// write: the resolution only reads it back, and every other client's launch
 	// config is stale whatever it answers.
 	resolved, err := c.resolveWithHubDefaults(cwd, launchconfig.Layer{})
 	if err != nil {
-		return appwire.LaunchConfigResolved{}, writeApplied(err)
+		return appwire.LaunchConfigResolved{}, hubcore.WriteApplied(err)
 	}
 	// Same effective-view contract as Resolve: the save returns what a
 	// session started now would run with, runtime floors included.
@@ -317,7 +317,7 @@ func (c *hubLaunchController) TrustRepo(ctx context.Context, params appwire.Laun
 	// The trust decision reaches the meta file on every nil return; earlier
 	// refusals wrote nothing.
 	defer func() {
-		if writeDidApply(err) {
+		if hubcore.WriteDidApply(err) {
 			c.committed(params.CWD, "repo")
 		}
 	}()
@@ -385,12 +385,12 @@ func (c *hubLaunchController) TrustRepo(ctx context.Context, params appwire.Laun
 		return appwire.LaunchConfigResolved{}, changed
 	}
 	if err != nil {
-		return appwire.LaunchConfigResolved{}, savedWrite(err)
+		return appwire.LaunchConfigResolved{}, hubcore.SavedWrite(err)
 	}
 	// The trust decision is recorded from here on; see SetLayer.
 	resolved, err = c.resolveWithHubDefaults(cwd, launchconfig.Layer{})
 	if err != nil {
-		return appwire.LaunchConfigResolved{}, writeApplied(err)
+		return appwire.LaunchConfigResolved{}, hubcore.WriteApplied(err)
 	}
 	return launchconfig.ResolvedToWire(launchconfig.ApplyRuntimeDefaults(resolved, c.getenv, launchconfig.LaunchOptionSchema())), nil
 }

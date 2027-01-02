@@ -308,41 +308,10 @@ func (h *hostProvisionRemote) applyProviders(params appwire.HostProvisionApplyCo
 		return nil, appwire.InvalidParams(fmt.Sprintf("providersToml: %v", err))
 	}
 
-	var applyErr error
-	release := h.instances.lockMutation("", &applyErr)
-	defer release()
-
-	if err := h.instances.refuseWhenBroken(); err != nil {
-		return failedProviderResults(incoming, err.Error()), nil
-	}
-	if !h.instances.userLayerEnabled() {
-		return failedProviderResults(incoming, "providers.toml user layer is disabled"), nil
-	}
-	remote, _, err := h.instances.read()
+	outcomes, err := h.instances.ApplyProvisionedProviders(incoming,
+		params.ProvidersOverwrite, params.OverwriteDefault, params.OverwriteGlobs)
 	if err != nil {
 		return failedProviderResults(incoming, err.Error()), nil
-	}
-	merged, outcomes, err := hostprovision.MergeProvidersLayer(remote, incoming,
-		params.ProvidersOverwrite, params.OverwriteDefault, params.OverwriteGlobs,
-		h.instances.activeImplicitSourcesLocked(remote))
-	if err != nil {
-		return failedProviderResults(incoming, err.Error()), nil
-	}
-	if slices.ContainsFunc(outcomes, hostprovision.ProviderMergeOutcome.Changed) {
-		validate := func(reg *registry.Registry) error {
-			for _, outcome := range outcomes {
-				if outcome.Kind == "provider" && outcome.Changed() {
-					if err := reg.ProviderError(outcome.Name); err != nil {
-						return err
-					}
-				}
-			}
-			return nil
-		}
-		if err := h.instances.writeAndReloadPreservingRaw(merged, validate); err != nil {
-			applyErr = err
-			return failedProviderResults(incoming, err.Error()), nil
-		}
 	}
 	return providerOutcomeResults(outcomes), nil
 }

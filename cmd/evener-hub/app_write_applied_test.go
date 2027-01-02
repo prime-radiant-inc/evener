@@ -26,26 +26,26 @@ import (
 	"primeradiant.com/evener/llm/registry"
 )
 
-// writeApplied must not change the message or wire class of what it wraps:
+// hubcore.WriteApplied must not change the message or wire class of what it wraps:
 // only errors.Is(err, hubcore.ErrWriteApplied) should see anything different.
 func TestWriteAppliedKeepsTheInnerMessageAndWireClass(t *testing.T) {
 	plain := errors.New("the previous config could not be restored")
-	wrapped := writeApplied(plain)
+	wrapped := hubcore.WriteApplied(plain)
 	if got := wrapped.Error(); got != plain.Error() {
-		t.Fatalf("writeApplied(plain).Error() = %q, want %q with no sentinel prefix", got, plain.Error())
+		t.Fatalf("WriteApplied(plain).Error() = %q, want %q with no sentinel prefix", got, plain.Error())
 	}
-	if !writeDidApply(wrapped) {
-		t.Fatal("writeApplied(plain) does not answer writeDidApply")
+	if !hubcore.WriteDidApply(wrapped) {
+		t.Fatal("WriteApplied(plain) does not answer WriteDidApply")
 	}
 
 	wire := appwire.Conflict("stale revision")
-	wrappedWire := writeApplied(wire)
+	wrappedWire := hubcore.WriteApplied(wire)
 	if got := wrappedWire.Error(); got != wire.Error() {
-		t.Fatalf("writeApplied(wire).Error() = %q, want %q", got, wire.Error())
+		t.Fatalf("WriteApplied(wire).Error() = %q, want %q", got, wire.Error())
 	}
 	got, ok := errors.AsType[appwire.WireError](wrappedWire)
 	if !ok || got.Code != wire.Code {
-		t.Fatalf("writeApplied(wire) = %v, want the WireError still resolvable with code %d", wrappedWire, wire.Code)
+		t.Fatalf("WriteApplied(wire) = %v, want the WireError still resolvable with code %d", wrappedWire, wire.Code)
 	}
 }
 
@@ -251,7 +251,7 @@ func TestInstances_RemoveMarksAppliedWhenTheDeletedCredentialCannotBeRestored(t 
 	if err == nil {
 		t.Fatal("Remove = nil, want the cleanup and restore failures reported")
 	}
-	if !writeDidApply(err) {
+	if !hubcore.WriteDidApply(err) {
 		t.Fatalf("Remove = %v (%T), want an applied write: the stored key stayed deleted", err, err)
 	}
 	// supplyAny here: the authored entry never moved, so the instance is still
@@ -286,7 +286,7 @@ func TestInstances_RemoveMarksAppliedWhenTheConfigWriteFailsAndTheCredentialCann
 	if err == nil {
 		t.Fatal("Remove = nil, want the config write failure reported")
 	}
-	if !writeDidApply(err) {
+	if !hubcore.WriteDidApply(err) {
 		t.Fatalf("Remove = %v (%T), want an applied write: the credentials stayed deleted", err, err)
 	}
 	// The config write failed, so the authored entry is still there and the
@@ -312,7 +312,7 @@ func TestInstances_RemoveMarksAppliedWhenTheConfigWriteFailsAndTheCredentialCann
 // instanceRemoveError maps to ErrorInstanceRemoveApplied, which is what makes
 // the client reconcile a removal that already applied instead of presenting a
 // failed remove and retrying it against an instance that is gone. The
-// writeApplied mark stays, because the deleted key is what every other
+// WriteApplied mark stays, because the deleted key is what every other
 // client's credential status for this name is stale against.
 func TestInstances_RemoveStandsWhenTheImplicitConfigWriteFailsAndTheStoredKeyCannotBeRestored(t *testing.T) {
 	requireWritableDirRefusal(t)
@@ -349,7 +349,7 @@ func TestInstances_RemoveStandsWhenTheImplicitConfigWriteFailsAndTheStoredKeyCan
 	if !errors.Is(err, errStoredKeyNotRestored) {
 		t.Fatalf("Remove = %v, want the unrestored layer named", err)
 	}
-	if !writeDidApply(err) {
+	if !hubcore.WriteDidApply(err) {
 		t.Fatalf("Remove = %v (%T), want an applied write: the stored key stayed deleted", err, err)
 	}
 	if _, applied := errors.AsType[removeAppliedError](err); !applied {
@@ -395,7 +395,7 @@ func TestInstances_RemoveStandsWhenTheImplicitConfigWriteFailsAndTheOAuthRecordC
 	if !errors.Is(err, errOAuthRecordNotRestored) {
 		t.Fatalf("Remove = %v, want the unrestored layer named", err)
 	}
-	if !writeDidApply(err) {
+	if !hubcore.WriteDidApply(err) {
 		t.Fatalf("Remove = %v (%T), want an applied write: the carrying record stayed deleted", err, err)
 	}
 	if _, applied := errors.AsType[removeAppliedError](err); !applied {
@@ -410,7 +410,7 @@ func TestInstances_RemoveStandsWhenTheImplicitConfigWriteFailsAndTheOAuthRecordC
 // the instance is back, the removal did not stand, so neither the standing
 // frame nor the discriminator may appear. A stray second credential that stays
 // deleted is still an applied change - every other client's credential status
-// for the name is stale against it - so the write failure and the writeApplied
+// for the name is stale against it - so the write failure and the WriteApplied
 // mark have to come back around the leftovers, exactly as the reload-rollback
 // path folds them.
 func TestInstances_RemoveRollsBackWhenTheImplicitConfigWriteFailsAndTheCarryingRecordIsRestored(t *testing.T) {
@@ -447,7 +447,7 @@ func TestInstances_RemoveRollsBackWhenTheImplicitConfigWriteFailsAndTheCarryingR
 	if _, leftover := errors.AsType[removalLeftoversError](err); !leftover {
 		t.Fatalf("Remove = %v, want the leftover stray key reported", err)
 	}
-	if !writeDidApply(err) {
+	if !hubcore.WriteDidApply(err) {
 		t.Fatalf("Remove = %v (%T), want an applied write: the stray key stayed deleted", err, err)
 	}
 	if _, statErr := os.Stat(authopenai.AuthFilePath(f.stateDir, "openai-codex")); statErr != nil {
@@ -510,7 +510,7 @@ func TestInstances_RemoveMarksAppliedWhenTheRollbackSucceedsButTheCredentialCann
 	if err == nil {
 		t.Fatal("Remove = nil, want the reload failure reported")
 	}
-	if !writeDidApply(err) {
+	if !hubcore.WriteDidApply(err) {
 		t.Fatalf("Remove = %v (%T), want an applied write: the stored key stayed deleted despite the config rollback", err, err)
 	}
 	// The config rolled back, so the instance is configured again: the removal
@@ -526,7 +526,7 @@ func TestInstances_RemoveMarksAppliedWhenTheRollbackSucceedsButTheCredentialCann
 // resolves from - is restored. The instance is configured again, so the
 // caller must hear a rollback, not "the removal stands", and the row must be
 // republished by the recovery reload. The stray key is still gone, though, so
-// the error also answers writeApplied: every other client's credential status
+// the error also answers WriteApplied: every other client's credential status
 // for the name is stale against that deletion, and the marker is what makes
 // the RPC layer broadcast it.
 func TestInstances_RemoveRollsBackWhenTheCarryingRecordIsRestored(t *testing.T) {
@@ -555,7 +555,7 @@ func TestInstances_RemoveRollsBackWhenTheCarryingRecordIsRestored(t *testing.T) 
 	if !errors.Is(err, errRemovalRolledBack) {
 		t.Fatalf("Remove = %v, want the rollback reported", err)
 	}
-	if !writeDidApply(err) {
+	if !hubcore.WriteDidApply(err) {
 		t.Fatalf("Remove = %v (%T), want an applied write: the stray key stayed deleted", err, err)
 	}
 	if _, statErr := os.Stat(authopenai.AuthFilePath(f.stateDir, "openai-codex")); statErr != nil {
@@ -590,7 +590,7 @@ func TestInstances_RemoveStandsWhenTheCarryingRecordCannotBeRestored(t *testing.
 	if !errors.Is(err, errRemovalStands) {
 		t.Fatalf("Remove = %v, want the removal to stand: the carrying record is gone", err)
 	}
-	if !writeDidApply(err) {
+	if !hubcore.WriteDidApply(err) {
 		t.Fatalf("Remove = %v (%T), want an applied write: the carrying record stayed deleted", err, err)
 	}
 	// The layer that carried the instance is gone, so the removal stands: this
@@ -733,7 +733,7 @@ func TestLaunch_SetLayerWhoseResolutionFailsIsStillApplied(t *testing.T) {
 	if err == nil {
 		t.Fatal("SetLayer = nil, want the failed resolution reported")
 	}
-	if !writeDidApply(err) {
+	if !hubcore.WriteDidApply(err) {
 		t.Fatalf("SetLayer = %v (%T), want an applied write: the layer is already on disk", err, err)
 	}
 }
@@ -775,7 +775,7 @@ func TestLaunch_TrustRepoWhoseResolutionFailsIsStillApplied(t *testing.T) {
 	if err == nil {
 		t.Fatal("TrustRepo = nil, want the failed resolution reported")
 	}
-	if !writeDidApply(err) {
+	if !hubcore.WriteDidApply(err) {
 		t.Fatalf("TrustRepo = %v (%T), want an applied write: the trust decision is already on disk", err, err)
 	}
 	paths, perr := launchconfig.PathsFor(stateRoot, cwd)
@@ -805,7 +805,7 @@ func TestInstances_SetDefaultWhoseReloadFailsIsStillApplied(t *testing.T) {
 	if err == nil {
 		t.Fatal("SetDefault = nil, want the failed reload reported")
 	}
-	if !writeDidApply(err) {
+	if !hubcore.WriteDidApply(err) {
 		t.Fatalf("SetDefault = %v (%T), want an applied write: the default is already on disk", err, err)
 	}
 	after, _, err := registry.ReadConfigFile(f.tomlPath)
@@ -837,7 +837,7 @@ func TestInstances_AppliedMarkerBelongsToTheCallThatWrote(t *testing.T) {
 	if err == nil {
 		t.Fatal("SetDefault = nil, want the failed reload reported")
 	}
-	if !writeDidApply(err) {
+	if !hubcore.WriteDidApply(err) {
 		t.Fatalf("SetDefault = %v (%T), want the applied marker on the call's own error", err, err)
 	}
 	if f.ctl.applied.peekApplied() {
@@ -848,7 +848,7 @@ func TestInstances_AppliedMarkerBelongsToTheCallThatWrote(t *testing.T) {
 	if err == nil {
 		t.Fatal("SetDefault(missing) = nil, want the refusal")
 	}
-	if writeDidApply(err) {
+	if hubcore.WriteDidApply(err) {
 		t.Fatalf("SetDefault(missing) = %v (%T), want a plain refusal with no applied marker", err, err)
 	}
 }
@@ -906,7 +906,7 @@ func TestAuth_LoginCompleteWhoseStatusReadFailsIsStillApplied(t *testing.T) {
 	if err == nil {
 		t.Fatal("LoginComplete = nil, want the failed status read reported")
 	}
-	if !writeDidApply(err) {
+	if !hubcore.WriteDidApply(err) {
 		t.Fatalf("LoginComplete = %v (%T), want an applied write: the record is already saved", err, err)
 	}
 	// Read through the real loader, so this is the state directory's answer and
