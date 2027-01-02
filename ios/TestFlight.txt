@@ -1,15 +1,31 @@
+In New session, check that the message field lines up with Project and has no second card around it. In a conversation, check that the composer spans the transcript with the keyboard up or down. Turn the phone sideways and try Send.
+
+In a long conversation, open Find and type a common word quickly. Keep typing to narrow the matches. Check that each letter appears promptly and the selected passage comes into view, even far from where you started. Try Next and Previous while a reply streams in.
+
+Find a word in a tool call, then search for a word in a later reply. Close Find and tap the call. It should still open and fold.
+
 In New session, type a few lines quickly. Tap in the middle of a sentence and keep typing. The cursor should follow your edits and the letters should stay in order. Tap Cancel, choose Keep draft, then open New session again. Check the last few words.
 
 Try the same edits in a conversation while a reply streams in. Send a message and immediately start typing the next one. Switch conversations and come back. The new draft should still be there.
 
 Attach a large file in a conversation, quote a passage and keep typing. Reopen the conversation and check the file and quote. In New session, attach two files, remove one and keep the draft. Only the remaining file should come back.
 
+Open a conversation, then disconnect from the hub. On the Board, open the saved conversation from its usual row and write a draft. Under All, look in Recent for saved conversations missing from the last Board. Reconnect and check that your draft is still there.
+
 On the Board, filter to Working, then search for a session outside that filter. Clear the search to return to Working. Try sorting live sessions by Recent activity and by Newest created.
+
+Check that a long hub name fits on one line. Tap it to see the full name.
+
+In New session with the native harness, open Options. Under Agent, set Manager to This project only. Start the session and check that its role is Project Manager. Try All projects and check for Global Manager.
 
 If another hub sends a message and you can't open the sender here, look for the hub's name beside the sender when the message includes it.
 
 With VoiceOver, check the context ring in a session with a custom compaction threshold. If the model's full context window is unknown, VoiceOver should say so.
 
-Known issues: Find can pause when a search has many matches. Inside a diagram, Find still shows the matching line under the diagram. At the accessibility text sizes on an iPhone, the buttons on the second line of Find do nothing; leave the conversation to close Find. A code block inside a list or a quote can still fold as you step through its matches.
+When answering a question, choose an answer, add a note and send it. Check that the conversation returns to your draft.
+
+In landscape, open a card with several questions. Type an answer and tap Next question. The keyboard should disappear. Check that you can reach the next question’s options.
+
+Known issues: Inside a diagram, Find still shows the matching line under the diagram. At the accessibility text sizes on an iPhone, the buttons on the second line of Find do nothing; leave the conversation to close Find. A code block inside a list or a quote can still fold as you step through its matches.
 
 Evener requires iOS 27.1 or later.

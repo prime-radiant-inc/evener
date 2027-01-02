@@ -359,7 +359,9 @@ the open conversation. After a clear, the Board’s sessions are not saved again
 until the app next returns to the screen or launches; a conversation the person
 opens is saved as before. Find can continue through every page of
 the conversation and navigate between occurrences in one tool result. Find
-and historical search open more room for the transcript by hiding the idle
+builds the list of matching passages off the main actor. As replies stream in,
+the transcript keeps the reader’s chosen match if it’s still in the list.
+Find and historical search open more room for the transcript by hiding the idle
 composer. Closing Find restores the draft and keeps the reading place.
 Board search marks the match in its surrounding passage. A historical
 window shows its reading mode and a Live action to return to the conversation.

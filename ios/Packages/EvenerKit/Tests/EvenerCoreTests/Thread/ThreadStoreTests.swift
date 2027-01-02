@@ -1163,6 +1163,7 @@ struct ThreadStoreTests {
         let presentation = TranscriptPresentation(transcript: first, thread: handle.store)
         presentation.beginFind()
         presentation.setFindQuery("observation 70", near: nil)
+        await eventually { presentation.find?.selected != nil }
         let selected = try #require(presentation.find?.selected)
         presentation.leftEnd()
         presentation.settled(on: selected.anchor)
@@ -1227,10 +1228,12 @@ struct ThreadStoreTests {
         presentation.findNext()
         #expect(presentation.find?.selected?.before == "two ")
         presentation.setFindQuery("build step", near: nil)
+        await eventually { presentation.find?.results.count == 250 }
         presentation.searchEntireConversation()
         #expect(presentation.find?.results.count == 250)
         #expect(wire.calls(to: fetch.name).count == 1)
         presentation.setFindQuery("stalled checkpoint", near: nil)
+        await eventually { presentation.find?.selected != nil }
         let thoughtBlock = try #require(presentation.find?.selected?.id.block)
         #expect(presentation.blocks.contains { $0.id == thoughtBlock })
         presentation.endFind()
@@ -1254,6 +1257,7 @@ struct ThreadStoreTests {
         defer { presentation.close() }
         presentation.beginFind()
         presentation.setFindQuery("receipt", near: nil)
+        await eventually { presentation.find?.selected != nil }
         let selected = try #require(presentation.find?.selected?.id)
         func isOpen() -> Bool? {
             guard case .row(_, let open) = presentation.blocks.first(where: { $0.id == selected.block })?.content else { return nil }
@@ -1376,6 +1380,7 @@ struct ThreadStoreTests {
         await eventually { presentation.isReady }
         presentation.beginFind()
         presentation.setFindQuery(path, near: nil)
+        await eventually { presentation.find?.selected != nil }
         let match = try #require(presentation.find?.selected?.id.block)
         func isOpen() -> Bool? {
             guard case .step(_, let isOpen) = presentation.blocks.first(where: { $0.id == match })?.content else { return nil }
@@ -1387,7 +1392,10 @@ struct ThreadStoreTests {
         #expect(isOpen() == (preset == .activity || preset == .full))
         if let queryAtTap {
             presentation.setFindQuery(queryAtTap, near: nil)
-            if !queryAtTap.isEmpty { #expect(presentation.find?.selected?.id.block == match) }
+            if !queryAtTap.isEmpty {
+                await eventually { presentation.find?.selected?.id.block == match }
+                #expect(presentation.find?.selected?.id.block == match)
+            }
         } else {
             presentation.endFind()
         }

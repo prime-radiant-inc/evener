@@ -21,10 +21,17 @@ import Testing
     @Test func blocksStayOnTheirSideOnceTheMatchGoes() {
         let division = RowDivision()
         _ = division.divide(blocks("a", "b", "c"), at: 1)
-        let runs = division.divide(blocks("a", "b", "c", "new"), at: nil)
-        #expect(ids(runs.above) == ["a"])
-        #expect(runs.match?.id == "b")
+        let all = blocks("a", "b", "c", "new")
+        let runs = division.divide(all, at: nil)
+        #expect(division.lastMatchID == "b")
+        #expect(ids(runs.above) == ["a", "b"])
+        #expect(runs.match == nil)
         #expect(ids(runs.below) == ["c", "new"])
+
+        let next = division.divide(all, at: 2)
+        #expect(division.lastMatchID == "c")
+        #expect(ids(next.above) == ids(runs.above))
+        #expect(next.match?.id == "c")
     }
 
     /// As when Find closes on a call in a group that folds again.
@@ -33,6 +40,7 @@ import Testing
         _ = division.divide(blocks("a", "match", "member", "c", "d"), at: 1)
         for _ in 0..<2 {
             let runs = division.divide(blocks("a", "c", "d"), at: nil)
+            #expect(division.lastMatchID == "match")
             #expect(ids(runs.above) == ["a"])
             #expect(runs.match == nil)
             #expect(ids(runs.below) == ["c", "d"])

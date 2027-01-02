@@ -3096,7 +3096,10 @@ final class TranscriptTests: EvenerUITestCase {
             for (words, tool) in [("outbound request", "delegate"), ("background", "delegate_send"),
                                   ("window takes", "delegate_send")] {
                 tap("conversation.find")
-                type(words, into: "find.field")
+                // The capsule's transparent corner can expose the launch link below it.
+                let field = waitFor("find.field")
+                field.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                field.typeText(words)
                 // What matched shows.
                 let shown = app.descendants(matching: .any)
                     .matching(NSPredicate(format: "label CONTAINS[c] %@", words)).firstMatch

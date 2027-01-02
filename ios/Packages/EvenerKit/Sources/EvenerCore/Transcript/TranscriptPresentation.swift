@@ -21,6 +21,24 @@ public struct TranscriptFind: Hashable, Sendable {
         selected?.id.block
     }
     public var selected: TranscriptMatch? { current.map { results[$0] } }
+
+    /// Keep the scroll target in the list while a new query is scanning.
+    /// The old passage is never a result the reader can navigate to.
+    fileprivate var previousPassage: TranscriptMatch?
+    public var passage: TranscriptMatch? { selected ?? previousPassage }
+}
+
+/// Scans prepared transcript blocks for Find away from the main actor, one
+/// search at a time so a superseded scan leaves before the next begins.
+private actor FindSearcher {
+    func matches(of query: String, in blocks: [TranscriptSearchBlock]) -> [TranscriptMatch]? {
+        var matches: [TranscriptMatch] = []
+        for block in blocks {
+            if Task.isCancelled { return nil }
+            matches += TranscriptMatch.occurrences(of: query, in: block)
+        }
+        return matches
+    }
 }
 
 /// One session's transcript arranged for a screen: its blocks, what the
@@ -79,8 +97,19 @@ public final class TranscriptPresentation {
     @ObservationIgnored private var boardHitCursor: String?
     @ObservationIgnored private var locatedHistoryAttempt: ThreadStore.IndexedHistoryIdentity?
     public private(set) var searchingEarlier = false
+    /// A Find scan is running or waiting to publish.
+    var findSearching: Bool { findSearch != nil }
+    /// Find is waiting for results and has no current matches to show.
+    public var findPending: Bool {
+        guard let find, find.results.isEmpty, !findWords(find.query).isEmpty else { return false }
+        return findSearching || findNeedsRefresh
+    }
     private var hasUndownloadedHistory: Bool { thread.model?.olderCursor != nil || !unreadBodyPositions.isEmpty }
     public var canSearchEarlier: Bool { !showingLocatedHistory && thread.isConnectionReady && hasUndownloadedHistory }
+    public var canNavigateFind: Bool {
+        guard let find, !findWords(find.query).isEmpty, !searchingEarlier else { return false }
+        return findPending || !find.results.isEmpty || canSearchEarlier
+    }
     public var earlierSearchIncomplete: Bool {
         showingLocatedHistory || searchFailed || thread.model == nil || thread.model?.olderFrontier == .unknown
             || (!thread.isConnectionReady && hasUndownloadedHistory)
@@ -90,6 +119,12 @@ public final class TranscriptPresentation {
     @ObservationIgnored private var searchedCursor: String?
     @ObservationIgnored private var searchBoundary: TranscriptMatch.ID?
     @ObservationIgnored private var bodySearch: Task<Void, Never>?
+    @ObservationIgnored private let findSearcher = FindSearcher()
+    private var findSearch: Task<Void, Never>?
+    private var findNeedsRefresh = false
+    @ObservationIgnored private var findStartBlock: String?
+    @ObservationIgnored private var pendingFindNavigation: [FindNavigation] = []
+    @ObservationIgnored private var findNavigationDeferred = false
     @ObservationIgnored private var seekingAll = false
     @ObservationIgnored private var searchDirection = -1
     @ObservationIgnored private var wrappingForward = false
@@ -132,6 +167,13 @@ public final class TranscriptPresentation {
     @ObservationIgnored private var ownWaiting: Set<String> = []
     @ObservationIgnored private var closed = false
     @ObservationIgnored private var arrangedInstance: SessionTranscript.DisplayIdentity?
+    /// The wire cursor can move ahead of the blocks while a reply parses.
+    @ObservationIgnored private var arrangedOlderCursor: String?
+
+    private struct FindNavigation: Sendable {
+        let direction: Int
+        let all: Bool
+    }
 
     /// One reply's Markdown and how far its parsing has come.
     @MainActor
@@ -141,6 +183,9 @@ public final class TranscriptPresentation {
         var streaming = false
         /// Parses of a settled source that have not landed yet.
         var parsing = 0
+        /// A streamed update whose parsed rows have not been reported to Find yet.
+        var pendingRowsParse: Task<Void, Never>?
+        var rowsWait: Task<Void, Never>?
     }
 
     init(transcript: SessionTranscript, thread: ThreadStore) {
@@ -243,7 +288,7 @@ public final class TranscriptPresentation {
     /// transcript saved, else the first block of the row it saved, else the first reply they have not seen
     /// when the transcript says to open there.
     public var startBlockID: String? {
-        if let passage = find?.selected ?? readingPassage, place == passage.id.block,
+        if let passage = find?.passage ?? readingPassage, place == passage.id.block,
            blocks.contains(where: { $0.id == passage.id.block }) {
             return passage.anchor
         }
@@ -315,7 +360,7 @@ public final class TranscriptPresentation {
     /// The person stopped scrolling with this block at the top, away from
     /// the live end. The place is saved, so it outlives the session's scope.
     public func settled(on blockID: String) {
-        if let selected = find?.selected ?? readingPassage, selected.containsAnchor(blockID) {
+        if let selected = find?.passage ?? readingPassage, selected.containsAnchor(blockID) {
             settled(on: selected.id.block)
             return
         }
@@ -336,7 +381,10 @@ public final class TranscriptPresentation {
         cancelBoardHit()
         boardHitAnchor = nil
         readingPassage = nil
-        if find == nil { find = TranscriptFind(query: "", results: [], current: nil) }
+        if find == nil {
+            resetFindWork()
+            find = TranscriptFind(query: "", results: [], current: nil)
+        }
     }
 
     /// Publishes a jump only for the indexed item, regardless of its depth.
@@ -675,7 +723,6 @@ public final class TranscriptPresentation {
         find = TranscriptFind(query: query, results: [], current: nil)
         findsOpenedWithOwnWords += 1
         setFindQuery(query, near: startBlockID, selectsMatch: false)
-        boardHitUnavailable = true
     }
 
     /// Searches the arranged transcript for `query`, ignoring case and
@@ -685,7 +732,7 @@ public final class TranscriptPresentation {
     /// on.
     public func setFindQuery(_ query: String, near blockID: String?, selectsMatch: Bool = true) {
         guard find != nil else { return }
-        let selected = find?.selected
+        let selected = find?.passage
         func block(_ id: String?) -> String? {
             guard let id else { return nil }
             if let selected, selected.containsAnchor(id) { return selected.id.block }
@@ -696,29 +743,95 @@ public final class TranscriptPresentation {
         // block, a card or the live end, is below them all.
         let atReadingPlace = !isFollowing && (blockID.map(TranscriptMatch.isAnchor) ?? true)
         let near = block(blockID) ?? (atReadingPlace ? block(startBlockID) : nil)
-        boardHitUnavailable = false
+        boardHitUnavailable = !selectsMatch
         stopSearchingEarlier()
         searchFailed = false
-        find = TranscriptFind(query: query, results: [], current: nil)
-        transcript.enableFullSearch(!query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        resetFindWork()
+        findStartBlock = near
+        findNeedsRefresh = !findWords(query).isEmpty
+        find = TranscriptFind(query: query, results: [], current: nil,
+                              previousPassage: findNeedsRefresh ? selected : nil)
+        transcript.enableFullSearch(findNeedsRefresh)
         arrange()
-        let matches = matches(for: query)
-        var current: Int?
-        if selectsMatch, !matches.isEmpty {
-            current = matches.count - 1
-            if let near, let from = blocks.firstIndex(where: { $0.id == near }) {
-                let later = Set(blocks[from...].map(\.id))
-                current = matches.firstIndex(where: { later.contains($0.id.block) }) ?? current
-            }
+    }
+
+    /// The words Find searches for; a blank query leaves nothing to find.
+    private func findWords(_ query: String) -> String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Drops pending Find work so a new query, closure or rebuild starts clean.
+    private func resetFindWork() {
+        findSearch?.cancel()
+        findSearch = nil
+        findNeedsRefresh = false
+        findStartBlock = nil
+        pendingFindNavigation = []
+        findNavigationDeferred = false
+    }
+
+    /// A stream can change the blocks faster than Find scans them. Finish the
+    /// current snapshot, then take one more with all the changes so far.
+    private func refreshFind() {
+        guard findNeedsRefresh, findSearch == nil, let find else { return }
+        findNeedsRefresh = false
+        let words = findWords(find.query)
+        guard !words.isEmpty else { return }
+        let blocks = blocks.map(TranscriptMatch.searchBlock)
+        let olderCursor = arrangedOlderCursor
+        let searcher = findSearcher
+        findSearch = Task { [weak self] in
+            let matches = await searcher.matches(of: words, in: blocks)
+            guard !Task.isCancelled, let self else { return }
+            findSearch = nil
+            guard let matches, transcript.loaded, transcript.displayInstance == arrangedInstance else { return }
+            publishFindMatches(matches, olderCursor: olderCursor)
         }
-        find = TranscriptFind(query: query, results: matches, current: current)
+    }
+
+    /// The reader may have picked a different passage while the scan ran.
+    /// Use the reading place only until the first selection.
+    private func publishFindMatches(_ matches: [TranscriptMatch], olderCursor: String?) {
+        guard var find else { return }
+        if find.previousPassage != nil || matches != find.results {
+            find.previousPassage = nil
+            let selected = find.selected?.id
+            find.results = matches
+            find.current = selected.flatMap { id in matches.firstIndex { $0.id == id } }
+            if find.current == nil, !boardHitUnavailable, !matches.isEmpty {
+                find.current = matches.indices.last
+                if let findStartBlock, let from = blocks.firstIndex(where: { $0.id == findStartBlock }) {
+                    let later = Set(blocks[from...].map(\.id))
+                    find.current = matches.firstIndex(where: { later.contains($0.id.block) }) ?? find.current
+                }
+            }
+            if find.current != nil { findStartBlock = nil }
+            self.find = find
+        }
+        // Include arrivals at the boundary before wrapping, but never wait
+        // for a busy stream to stop before honoring the reader's taps.
+        findNavigationDeferred = findNeedsRefresh && !pendingFindNavigation.isEmpty && !findNavigationDeferred
+        if searchingEarlier {
+            // Search a page that arrived during the scan before deciding to wrap.
+            if olderCursor == thread.model?.olderCursor {
+                continueSearchingEarlier()
+            }
+        } else if !findNavigationDeferred {
+            resumePendingFindNavigation()
+        }
+        refreshFind()
     }
 
     public func selectMatch(_ id: TranscriptMatch.ID) {
-        guard var find, let index = find.results.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = find?.results.firstIndex(where: { $0.id == id }) else { return }
+        pendingFindNavigation = []
+        findNavigationDeferred = false
+        revealMatch(at: index)
+    }
+
+    private func revealMatch(at index: Int) {
         boardHitUnavailable = false
-        find.current = index
-        self.find = find
+        find?.current = index
         resultReveals += 1
     }
 
@@ -748,6 +861,7 @@ public final class TranscriptPresentation {
             }
         }
         stopSearchingEarlier()
+        resetFindWork()
         boardHitUnavailable = false
         find = nil
         transcript.enableFullSearch(false)
@@ -755,13 +869,16 @@ public final class TranscriptPresentation {
     }
 
     private func startSearch(direction: Int, all: Bool = false) {
-        guard let find, !find.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !searchingEarlier else { return }
+        guard let find, !findWords(find.query).isEmpty, !searchingEarlier else { return }
+        if findPending || findSearching {
+            pendingFindNavigation.append(FindNavigation(direction: direction, all: all))
+            return
+        }
         if showingLocatedHistory {
             guard !find.results.isEmpty else { return }
             let current = find.current ?? (direction < 0 ? 0 : -1)
             let next = (current + direction + find.results.count) % find.results.count
-            selectMatch(find.results[next].id)
+            revealMatch(at: next)
             return
         }
         searchBoundary = find.selected?.id
@@ -773,7 +890,23 @@ public final class TranscriptPresentation {
         continueSearchingEarlier()
     }
 
+    /// Applies navigation queued during a scan, in tap order, until a page is needed.
+    private func resumePendingFindNavigation() {
+        guard !findPending, !findSearching else { return }
+        while !searchingEarlier, !pendingFindNavigation.isEmpty {
+            let action = pendingFindNavigation.removeFirst()
+            startSearch(direction: action.direction, all: action.all)
+        }
+    }
+
     public func stopSearchingEarlier() {
+        // The results sheet owns whole-conversation searches, even while
+        // queued behind a local scan. Next and Previous belong to the bar.
+        pendingFindNavigation.removeAll(where: \.all)
+        releaseEarlierSearch()
+    }
+
+    private func releaseEarlierSearch() {
         guard searchingEarlier else { return }
         thread.olderPages.cancel("find")
         releaseSearch?()
@@ -797,7 +930,8 @@ public final class TranscriptPresentation {
                 find.current = candidate != nil ? next : (searchDirection > 0 ? 0 : find.results.count - 1)
                 self.find = find
             }
-            stopSearchingEarlier()
+            releaseEarlierSearch()
+            resumePendingFindNavigation()
             return
         }
         if bodySearch != nil { return }
@@ -833,7 +967,8 @@ public final class TranscriptPresentation {
         } else if candidate != nil, !seekingAll {
             find.current = next
             self.find = find
-            stopSearchingEarlier()
+            releaseEarlierSearch()
+            resumePendingFindNavigation()
         } else if !seekingAll, searchDirection > 0, thread.model?.olderCursor != nil {
             // The next hit after the newest is the oldest hit in the whole
             // conversation, which may still be several outline pages away.
@@ -846,7 +981,8 @@ public final class TranscriptPresentation {
                 find.current = searchDirection > 0 ? 0 : find.results.count - 1
                 self.find = find
             }
-            stopSearchingEarlier()
+            releaseEarlierSearch()
+            resumePendingFindNavigation()
         } else if let cursor = thread.model?.olderCursor, cursor != searchedCursor {
             searchedCursor = cursor
             thread.olderPages.request("find")
@@ -903,30 +1039,12 @@ public final class TranscriptPresentation {
         return AgentLink(activity, agents: model.agentResolver.inlineAgents(for: activity.item)) != nil
     }
 
-    private func matches(for query: String) -> [TranscriptMatch] {
-        let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !words.isEmpty else { return [] }
-        return blocks.flatMap { TranscriptMatch.occurrences(of: words, in: $0) }
-    }
-
-    /// Finds again after the blocks changed, staying on the match the person
-    /// was on while it still matches.
-    private func refreshFind() {
-        guard var find, !find.query.isEmpty else { return }
-        let was = find.selected?.id
-        let matches = matches(for: find.query)
-        guard matches != find.results else { return }
-        find.results = matches
-        find.current = was.flatMap { id in matches.firstIndex { $0.id == id } }
-            ?? (matches.isEmpty || boardHitUnavailable ? nil : matches.count - 1)
-        self.find = find
-    }
-
     // MARK: Following the transcript
 
     /// The scope closed: nothing is arranged from now on.
     func close() {
         stopSearchingEarlier()
+        resetFindWork()
         cancelBoardHit()
         locatedHistoryLoad?.cancel()
         closed = true
@@ -972,7 +1090,17 @@ public final class TranscriptPresentation {
         // observation projects it. Resolve against the new rows, never a
         // previous arrangement that cannot contain the just-arrived item.
         if let indexed, indexed.bodyOmitted != true, !showingLocatedHistory { transcript.project() }
-        if arrangedInstance != transcript.displayInstance || (isReady && !transcript.loaded) {
+        let displayChanged = arrangedInstance != transcript.displayInstance
+        if displayChanged || (isReady && !transcript.loaded) {
+            resetFindWork()
+            if displayChanged, var find = self.find {
+                if !find.results.isEmpty || find.current != nil {
+                    find.results = []
+                    find.current = nil
+                    self.find = find
+                }
+            }
+            findNeedsRefresh = find != nil
             arrangedInstance = transcript.displayInstance
             blocks = []
             replies = [:]
@@ -1047,7 +1175,11 @@ public final class TranscriptPresentation {
                 ?? blocks[old...].first(where: { remaining.contains($0.id) })?.id
                 ?? blocks[..<old].last(where: { remaining.contains($0.id) })?.id
         }
-        if arranged != blocks { blocks = arranged }
+        if arranged != blocks || arrangedOlderCursor != thread.model?.olderCursor {
+            blocks = arranged
+            arrangedOlderCursor = thread.model?.olderCursor
+            findNeedsRefresh = find != nil
+        }
         updateBodyDemand(rows: transcript.searchRows ?? rows, blocks: arranged)
         if let nextPlace { settled(on: nextPlace) }
         if changesDetail { arrangedVerbosity = transcript.verbosity }
@@ -1060,7 +1192,7 @@ public final class TranscriptPresentation {
         let news = !isFollowing && endWhenLeft != nil && endKey != endWhenLeft
         if news != hasNewBelow { hasNewBelow = news }
         refreshFind()
-        continueSearchingEarlier()
+        if !findSearching { continueSearchingEarlier() }
         continueBoardHit()
     }
 
@@ -1196,12 +1328,29 @@ public final class TranscriptPresentation {
             reply.source = message.markdown
             reply.streaming = message.streaming
             let parse = reply.content.update(message.markdown, isStreaming: message.streaming)
-            guard !message.streaming else { continue }
+            if message.streaming {
+                reply.pendingRowsParse = parse
+                if reply.rowsWait == nil {
+                    reply.rowsWait = Task { [weak self, weak reply] in
+                        defer { reply?.rowsWait = nil }
+                        while let parse = reply?.pendingRowsParse {
+                            reply?.pendingRowsParse = nil
+                            await parse.value
+                            guard let self, !self.closed, self.find != nil else { return }
+                            // Text can change without the paragraph changing identity.
+                            self.findNeedsRefresh = true
+                            self.refreshFind()
+                        }
+                    }
+                }
+                continue
+            }
             reply.parsing += 1
             Task { [weak self] in
                 await parse.value
                 reply.parsing -= 1
                 guard let self, !self.closed, reply.parsing == 0 else { return }
+                self.findNeedsRefresh = self.find != nil
                 self.arrange()
             }
         }

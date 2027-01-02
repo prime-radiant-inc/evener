@@ -766,9 +766,22 @@ extension TranscriptBlock {
     /// The words a block shows, for Find. A fold that is closed shows none
     /// of what it hides, so none of it is found.
     @MainActor public var searchText: String {
+        searchText(proseRow: proseRowForFind)
+    }
+
+    /// A reply's parsed row is fetched on the main actor, where its Markdown
+    /// lives. Its words are read where Find scans.
+    @MainActor var proseRowForFind: MarkdownRow? {
+        if case .prose(let prose) = content { return prose.row }
+        return nil
+    }
+
+    /// The words a block shows, with a reply's parsed row already fetched on
+    /// the main actor. Everything else is read where Find scans.
+    nonisolated func searchText(proseRow: MarkdownRow?) -> String {
         switch content {
-        case .prose(let prose):
-            return prose.row?.plainText ?? ""
+        case .prose:
+            return proseRow?.plainText ?? ""
         case .row(let row, let isOpen):
             return row.searchText(isOpen: isOpen)
         case .step(let step, let isOpen):

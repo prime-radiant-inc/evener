@@ -163,9 +163,22 @@ public struct TranscriptMatch: Identifiable, Hashable, Sendable {
         text.range(of: query, options: searchOptions) != nil
     }
 
+    /// Prepares `block` for scanning away from the main actor. A reply's
+    /// parsed row is fetched here; every block's words are read where the
+    /// scan runs.
+    @MainActor static func searchBlock(_ block: TranscriptBlock) -> TranscriptSearchBlock {
+        TranscriptSearchBlock(block: block, proseRow: block.proseRowForFind)
+    }
+
     @MainActor static func occurrences(of query: String, in block: TranscriptBlock) -> [Self] {
+        occurrences(of: query, in: searchBlock(block))
+    }
+
+    /// Every match of `query` in a block prepared by `searchBlock`, in order
+    /// and without overlaps.
+    static func occurrences(of query: String, in block: TranscriptSearchBlock) -> [Self] {
         let text = block.searchText
-        switch block.content {
+        switch block.block.content {
         case .step(let row, _), .row(let row, _):
             if case .activity(let activity) = row.content,
                activity.toolName == "delegate" || activity.toolName == "job_status",
@@ -262,4 +275,13 @@ public struct TranscriptMatch: Identifiable, Hashable, Sendable {
         }
         return results
     }
+}
+
+/// One arranged block prepared for Find off the main actor.
+struct TranscriptSearchBlock: Sendable {
+    let block: TranscriptBlock
+    let proseRow: MarkdownRow?
+
+    var id: String { block.id }
+    var searchText: String { block.searchText(proseRow: proseRow) }
 }

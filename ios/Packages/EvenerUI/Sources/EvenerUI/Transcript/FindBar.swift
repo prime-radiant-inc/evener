@@ -60,7 +60,7 @@ struct FindBar: View {
 
     var body: some View {
         let find = presentation.find
-        let hasMatches = find?.results.isEmpty == false
+        let canNavigate = presentation.canNavigateFind
         GlassEffectContainer(spacing: 8) {
             // At the largest sizes the field needs the whole width to show
             // what was typed, so the controls move under it.
@@ -71,10 +71,10 @@ struct FindBar: View {
                 field(find)
                 HStack(spacing: 8) {
                     GlassIconButton("Previous match", systemImage: "chevron.up") { presentation.findPrevious() }
-                        .disabled((!hasMatches && (find?.query.isEmpty != false || !presentation.canSearchEarlier)) || presentation.searchingEarlier)
+                        .disabled(!canNavigate)
                         .accessibilityIdentifier("find.previous")
                     GlassIconButton("Next match", systemImage: "chevron.down") { presentation.findNext() }
-                        .disabled((!hasMatches && !presentation.canSearchEarlier) || find?.query.isEmpty != false || presentation.searchingEarlier)
+                        .disabled(!canNavigate)
                         .accessibilityIdentifier("find.next")
                     GlassIconButton("Close Find", systemImage: "xmark") { presentation.endFind() }
                         .accessibilityIdentifier("find.done")
@@ -111,7 +111,8 @@ struct FindBar: View {
                     }
                 }
                 .overlay {
-                    if presentation.find?.results.isEmpty == true && !presentation.canSearchEarlier && !presentation.earlierSearchIncomplete {
+                    if presentation.find?.results.isEmpty == true && !presentation.findPending
+                        && !presentation.canSearchEarlier && !presentation.earlierSearchIncomplete {
                         ContentUnavailableView.search(text: presentation.find?.query ?? "")
                     }
                 }
@@ -178,6 +179,9 @@ struct FindBar: View {
 
     private func count(_ find: TranscriptFind) -> Text {
         if presentation.searchingEarlier { return Text("Searching earlier…") }
+        if presentation.findPending {
+            return Text("Searching…", comment: "In Find's bar: the words are being searched for.")
+        }
         guard let current = find.current else {
             if presentation.earlierSearchIncomplete { return Text("Search incomplete") }
             if presentation.canSearchEarlier { return Text("Search earlier ↑") }
