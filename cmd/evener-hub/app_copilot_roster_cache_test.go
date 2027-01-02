@@ -58,8 +58,12 @@ func TestCopilotDeviceLoginAccountSwitchDropsTheOldAccountsRoster(t *testing.T) 
 				})
 				// Mirror the server wiring: the device login adopts its own record
 				// as already observed, so the later notice sweep stays quiet.
-				instances := &hubInstancesController{reg: ctrl.reg, providersConfigPath: ctrl.providersConfigPath, auth: ctrl}
-				ctrl.copilotRecordAdopted = instances.adoptCopilotAuthSignature
+				instances := newHubInstancesController(InstancesConfig{
+					Registry:            ctrl.reg,
+					ProvidersConfigPath: ctrl.providersConfigPath,
+					Auth:                ctrl,
+				})
+				ctrl.setCopilotRecordAdopted(instances.adoptCopilotAuthSignature)
 
 				transport.user = `{"id":` + tt.newAccount + `,"login":"octocat","email":"octocat@example.test"}`
 				transport.polls = []string{`{"access_token":"github-access-token","token_type":"bearer","scope":"read:user"}`}

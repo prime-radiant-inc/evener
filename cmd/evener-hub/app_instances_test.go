@@ -4514,11 +4514,10 @@ func TestInstances_EditRenameReportsTheMoveAndReloadFailuresTogether(t *testing.
 	if !errors.Is(err, errRegistryNotReloaded) {
 		t.Fatalf("Edit(rename) = %v, want the failed reload reported too", err)
 	}
-	if !writeDidApply(err) {
+	if !hubcore.WriteDidApply(err) {
 		t.Fatalf("Edit(rename) = %v (%T), want the applied marker: the rename is on disk", err, err)
 	}
-	persisted, _ := instanceRenameError(err)
-	if !persisted {
+	if _, persisted := errors.AsType[renamePersistedError](err); !persisted {
 		t.Fatalf("Edit(rename) = %v, want the renamePersistedError discriminator for the handler", err)
 	}
 }
@@ -4550,7 +4549,7 @@ func TestInstances_EditRenameThatOnlyFailedItsReloadStillPersisted(t *testing.T)
 	if err == nil {
 		t.Fatal("Edit(rename) = nil, want the failed reload reported")
 	}
-	if !writeDidApply(err) {
+	if !hubcore.WriteDidApply(err) {
 		t.Fatalf("Edit(rename) = %v (%T), want an applied write so the rename is still broadcast", err, err)
 	}
 	// The move itself ran, which is what makes this the persisted case rather

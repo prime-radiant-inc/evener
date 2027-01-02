@@ -66,6 +66,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 )
 
 // teardownRunResult is one pinned teardown run's observed result: whether the
@@ -441,7 +442,7 @@ func (m *hubHostManager) validateRecoveryOperator(ctx context.Context, operator 
 		return nil
 	}
 	if operator != identity {
-		return invalidParamsFor(fmt.Errorf(
+		return hubcore.InvalidParamsFor(fmt.Errorf(
 			"teardown-recover attestation operator %q %w %q", operator, errOperatorNotSessionIdentity, identity))
 	}
 	return nil

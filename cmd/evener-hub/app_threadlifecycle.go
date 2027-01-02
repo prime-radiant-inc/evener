@@ -79,7 +79,7 @@ var (
 // marked so, it asks for no automatic retry: the same start would be refused
 // the same way. err stays in the chain behind the wire refusal.
 func startRefused(err error, clientMutationID string) (appwire.ThreadStartResponse, error) {
-	return appwire.ThreadStartResponse{}, causedWireError{wire: appserver.WireError(err).NotAccepted(clientMutationID), cause: err}
+	return appwire.ThreadStartResponse{}, hubcore.CausedWireError{Wire: appserver.WireError(err).NotAccepted(clientMutationID), Cause: err}
 }
 
 func hubThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadStartParams) (response appwire.ThreadStartResponse, startErr error) {
@@ -126,7 +126,7 @@ func creationAcquireError(id string, err error) error {
 	if _, isWire := errors.AsType[appwire.WireError](err); isWire || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
-	return causedWireError{wire: appserver.WireError(err).NotAccepted(id), cause: err}
+	return hubcore.CausedWireError{Wire: appserver.WireError(err).NotAccepted(id), Cause: err}
 }
 
 func acquireCreation(ctx context.Context, cfg hubcore.WebConfig, id, payloadHash string, params appwire.ThreadStartParams, initialTurnMutationID string) (hubcore.CreationAcquireResult, error) {
@@ -208,7 +208,7 @@ func localThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources *appso
 				startErr = keyedThreadStartPartialError(startErr, id, createdRef, createdInstanceID)
 			} else {
 				wire := appserver.WireError(startErr).WithThreadStartPartial(createdRef, createdInstanceID)
-				startErr = causedWireError{wire: wire, cause: startErr}
+				startErr = hubcore.CausedWireError{Wire: wire, Cause: startErr}
 			}
 		}
 		if id != "" {
@@ -238,7 +238,7 @@ func localThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources *appso
 		}
 		if spawnRefusedBeforeCreation(err, plan.acpHarness) {
 			_ = cfg.CreationStore.RollbackSpawning(id)
-			return appwire.ThreadStartResponse{}, causedWireError{wire: withWireDiagnostic(wire.NotAccepted(id), diagnostic, hasDiagnostic), cause: err}
+			return appwire.ThreadStartResponse{}, hubcore.CausedWireError{Wire: withWireDiagnostic(wire.NotAccepted(id), diagnostic, hasDiagnostic), Cause: err}
 		}
 		_ = cfg.CreationStore.MarkUncertain(id)
 		return appwire.ThreadStartResponse{}, withWireDiagnostic(appwire.MutationUnknown(id, err.Error()), diagnostic, hasDiagnostic)
@@ -266,7 +266,7 @@ func localThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources *appso
 		if err != nil {
 			if published {
 				attachPartial = true
-				return appwire.ThreadStartResponse{}, causedWireError{wire: appwire.Unavailable(err.Error()), cause: err}
+				return appwire.ThreadStartResponse{}, hubcore.CausedWireError{Wire: appwire.Unavailable(err.Error()), Cause: err}
 			}
 			_ = cfg.CreationStore.MarkUncertain(id)
 			return appwire.ThreadStartResponse{}, appwire.MutationUnknown(id, err.Error()).WithThreadStartPartial(createdRef, createdInstanceID)
@@ -296,7 +296,7 @@ func keyedThreadStartPartialError(err error, clientMutationID, ref, instanceID s
 		}
 		wire.Data = data
 	}
-	return causedWireError{wire: wire, cause: err}
+	return hubcore.CausedWireError{Wire: wire, Cause: err}
 }
 
 func finishSpawnedLocalCreation(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadStartParams, rec hubcore.CreationRecord) (appwire.ThreadStartResponse, error) {
@@ -769,7 +769,7 @@ func prepareLocalSpawn(ctx context.Context, cfg hubcore.WebConfig, params appwir
 		return localSpawnPlan{}, err
 	}
 	if cfg.Spawner == nil {
-		return localSpawnPlan{}, wireRefusal(appwire.Unavailable, errSpawnerNotConfigured)
+		return localSpawnPlan{}, hubcore.WireRefusal(appwire.Unavailable, errSpawnerNotConfigured)
 	}
 	workingDir := params.CWD
 	if workingDir != "" {
@@ -907,7 +907,7 @@ func prepareLocalSpawn(ctx context.Context, cfg hubcore.WebConfig, params appwir
 			return localSpawnPlan{}, launchRefusal(pluginErr)
 		}
 	} else if err := pluginResolution.ValidateSelection(); err != nil {
-		return localSpawnPlan{}, invalidParamsFor(err)
+		return localSpawnPlan{}, hubcore.InvalidParamsFor(err)
 	}
 	// One last look at the connection before the handler stops listening to
 	// it. Everything above is validation, and a request the caller abandoned
@@ -1045,7 +1045,7 @@ func resumeThread(ctx context.Context, cfg hubcore.WebConfig, sources *appsource
 		}
 		target, aliases, err := resumeOwnership(cfg, requestedID, requestedRefID)
 		if err != nil {
-			return appwire.ThreadResumeResponse{}, wireRefusal(appwire.Unavailable, err)
+			return appwire.ThreadResumeResponse{}, hubcore.WireRefusal(appwire.Unavailable, err)
 		}
 		ownershipAliases = aliases
 		if err := cfg.ResumeLocks.ResumeCleanupError(aliases); err != nil {
@@ -1100,7 +1100,7 @@ func resumeThread(ctx context.Context, cfg hubcore.WebConfig, sources *appsource
 		}
 		currentTarget, currentAliases, err := resumeOwnership(cfg, requestedID, requestedRefID)
 		if err != nil {
-			return appwire.ThreadResumeResponse{}, wireRefusal(appwire.Unavailable, err)
+			return appwire.ThreadResumeResponse{}, hubcore.WireRefusal(appwire.Unavailable, err)
 		}
 		if currentTarget != target || !slices.Equal(currentAliases, aliases) {
 			return appwire.ThreadResumeResponse{}, appwire.Unavailable("session ownership changed; refresh before resuming")
@@ -1287,7 +1287,7 @@ func resumeThreadLockedLaunch(ctx context.Context, cfg hubcore.WebConfig, source
 		}
 	}
 	if cfg.Spawner == nil {
-		return appwire.ThreadResumeResponse{}, wireRefusal(appwire.Unavailable, errSpawnerNotConfigured)
+		return appwire.ThreadResumeResponse{}, hubcore.WireRefusal(appwire.Unavailable, errSpawnerNotConfigured)
 	}
 	if resumeReq.ACPHarness == "" && archiveErr == nil {
 		resumeReq, err = resumeRequestForConfig(cfg, sessionID)
@@ -1380,11 +1380,11 @@ func resumeThreadLockedLaunch(ctx context.Context, cfg hubcore.WebConfig, source
 			// identity the force stop persisted. Only then is the exit
 			// confirmed durably and the launch allowed.
 			if cfg.Roster == nil || recoveryGroupClaimExists(cfg.Roster, cfg.ResumeLocks.RecoveryAliases(sessionID)) {
-				return appwire.ThreadResumeResponse{}, wireRefusal(appwire.Unavailable, errResumeOwnerExitUnconfirmed)
+				return appwire.ThreadResumeResponse{}, hubcore.WireRefusal(appwire.Unavailable, errResumeOwnerExitUnconfirmed)
 			}
 			owner, ok := cfg.ResumeLocks.RecoveryOwner(sessionID)
 			if !ok {
-				return appwire.ThreadResumeResponse{}, wireRefusal(appwire.Unavailable, errResumeOwnerExitUnconfirmed)
+				return appwire.ThreadResumeResponse{}, hubcore.WireRefusal(appwire.Unavailable, errResumeOwnerExitUnconfirmed)
 			}
 			controller := cfg.DaemonProcesses
 			if controller == nil {
@@ -1397,7 +1397,7 @@ func resumeThreadLockedLaunch(ctx context.Context, cfg hubcore.WebConfig, source
 				defer func() { _ = process.Close() }()
 			}
 			if !errors.Is(err, daemonprocess.ErrExited) {
-				return appwire.ThreadResumeResponse{}, wireRefusal(appwire.Unavailable, errResumeOwnerExitUnconfirmed)
+				return appwire.ThreadResumeResponse{}, hubcore.WireRefusal(appwire.Unavailable, errResumeOwnerExitUnconfirmed)
 			}
 			if err := cfg.ResumeLocks.ConfirmForceStop(state.ResumeSessionID); err != nil {
 				return appwire.ThreadResumeResponse{}, appwire.Unavailable("confirm recovery exit: " + err.Error())
@@ -1972,14 +1972,14 @@ func forkRefused(err error, clientMutationID string) error {
 	if clientMutationID == "" || isTargetDeletedError(err) {
 		return err
 	}
-	return causedWireError{wire: appserver.WireError(err).NotAccepted(clientMutationID), cause: err}
+	return hubcore.CausedWireError{Wire: appserver.WireError(err).NotAccepted(clientMutationID), Cause: err}
 }
 
 // forkOutcomeUnknown reports a keyed fork whose session may exist but could not
 // be read. The record that names it stays, so the same request asked again
 // settles it.
 func forkOutcomeUnknown(err error, clientMutationID string) error {
-	return causedWireError{wire: appwire.WireError{
+	return hubcore.CausedWireError{Wire: appwire.WireError{
 		Code:    appwire.CodeInternalError,
 		Message: err.Error(),
 		Data: appwire.ErrorData{
@@ -1988,7 +1988,7 @@ func forkOutcomeUnknown(err error, clientMutationID string) error {
 			MutationOutcome:  appwire.MutationOutcomeUnknown,
 			RetryDisposition: appwire.RetryDispositionAutomatic,
 		},
-	}, cause: err}
+	}, Cause: err}
 }
 
 // once carries out a fork that names itself: however often it is asked, and

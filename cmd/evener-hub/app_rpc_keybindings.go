@@ -39,13 +39,13 @@ func registerKeybindingsHandlers(server *appserver.Server, store *hubcore.Keybin
 			result, err := store.Patch(params)
 			if err != nil {
 				// A post-rename durable error means the patch APPLIED -
-				// writeDidApply reads that back from the store's own
+				// hubcore.WriteDidApply reads that back from the store's own
 				// hubcore.ErrWriteApplied. Every other client needs the
 				// canonical snapshot or it stays on the pre-patch revision,
 				// and the error carries the same snapshot so the REQUESTING
 				// client reconciles instead of treating its write as rejected
 				// (roborev PR #884 round 2).
-				if writeDidApply(err) {
+				if hubcore.WriteDidApply(err) {
 					snapshot := store.Snapshot()
 					return nil, appwire.WireError{
 						Code:    appwire.CodeInternalError,

@@ -256,7 +256,7 @@ func validateDecisionSource(cfg hubcore.WebConfig, source string) error {
 		return nil
 	}
 	if cfg.RemoteHostClient == nil {
-		return invalidParamsFor(fmt.Errorf("%w: %s", errUnknownDecisionSource, source))
+		return hubcore.InvalidParamsFor(fmt.Errorf("%w: %s", errUnknownDecisionSource, source))
 	}
 	// The live registry is the authority for hosts that exist past boot: it
 	// carries every host the management surface added at runtime, so an
@@ -266,7 +266,7 @@ func validateDecisionSource(cfg hubcore.WebConfig, source string) error {
 	// decides — remoteHostKnown (app_threadlist.go) is the one membership
 	// rule this and the fan-out's remote gates share.
 	if !remoteHostKnown(cfg, source) {
-		return invalidParamsFor(fmt.Errorf("%w: %s", errUnknownDecisionSource, source))
+		return hubcore.InvalidParamsFor(fmt.Errorf("%w: %s", errUnknownDecisionSource, source))
 	}
 	return nil
 }
