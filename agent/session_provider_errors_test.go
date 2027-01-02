@@ -25,7 +25,6 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
-	"primeradiant.com/evener/agent/internal/model"
 	modelinput "primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/transcriptview"
@@ -1828,7 +1827,7 @@ func TestResponsesContinuationRejectsAPreFoldInFlightResponse(t *testing.T) {
 		landed,
 		schema.NewTurn(schema.TurnUserInput, llm.User("next")),
 	}
-	_, decision := model.SelectContinuationAnchor(false, history)
+	_, decision := modelinput.SelectContinuationAnchor(false, history)
 	if decision.HistoryMode != llm.HistoryModeFullHistory || decision.Reason != "continuation_anchor_boundary_stale" {
 		t.Fatalf("decision = %+v, want full history from a stale boundary", decision)
 	}
@@ -1871,7 +1870,7 @@ func TestResponsesContinuationAnchorCandidateUsesRestoredActiveBoundary(t *testi
 	}
 	defer sess.Close()
 
-	_, decision := model.SelectContinuationAnchor(sess.cfg.SystemPromptAsUser, sess.history)
+	_, decision := modelinput.SelectContinuationAnchor(sess.cfg.SystemPromptAsUser, sess.history)
 	if decision.HistoryMode != llm.HistoryModeFullHistory ||
 		decision.Reason != "continuation_no_active_anchor" {
 		t.Fatalf("decision = %+v", decision)
@@ -2057,7 +2056,7 @@ func TestResponsesContinuationPlanFallsBackToFullHistory(t *testing.T) {
 			sess := newPhase9ContinuationSession(t, t.TempDir(), client)
 			t.Cleanup(sess.Close)
 			if tc.stale {
-				sess.cfg.testOnly.responsesContinuationHistoryCurrentFunc = func(model.ContinuationReservation, []schema.Turn) bool { return false }
+				sess.cfg.testOnly.responsesContinuationHistoryCurrentFunc = func(modelinput.ContinuationReservation, []schema.Turn) bool { return false }
 			}
 			req, planned := planContinuationWithAnchor(t, sess, false)
 			if planned.HistoryMode != llm.HistoryModeFullHistory || planned.PreviousResponseID != "" {
@@ -2284,7 +2283,7 @@ func assertOrdered(t *testing.T, label, text string, fragments ...string) {
 // the group it describes had reported the given phase and content window,
 // keeping the round's salvage and terminal error. A persisted steering equal
 // to it describes a shape the round never produced.
-func steeringAsOtherShape(rec *model.Round, terminalErr error, salvagedBytes int, phase llm.AttemptPhase, window time.Duration) string {
+func steeringAsOtherShape(rec *modelinput.Round, terminalErr error, salvagedBytes int, phase llm.AttemptPhase, window time.Duration) string {
 	described := *rec.SteeringGroup()
 	described.Attempts = slices.Clone(described.Attempts)
 	for i := range described.Attempts {
@@ -2293,9 +2292,9 @@ func steeringAsOtherShape(rec *model.Round, terminalErr error, salvagedBytes int
 			described.Attempts[i].ContentWindow = window
 		}
 	}
-	other := &model.Round{}
+	other := &modelinput.Round{}
 	other.Append(described)
-	return model.ComposeFailureSteering(other, terminalErr, salvagedBytes, "communicate")
+	return modelinput.ComposeFailureSteering(other, terminalErr, salvagedBytes, "communicate")
 }
 
 // TestProviderFailureE2E_StallStreakSteersTheResumedTurn is the incident's first
@@ -2349,7 +2348,7 @@ func TestProviderFailureE2E_StallStreakSteersTheResumedTurn(t *testing.T) {
 		t.Errorf("round salvaged %+v from %q, want nothing: reasoning alone is never salvage", partial, from.Model)
 	}
 	steeringText := hist[len(hist)-2].Message.Text()
-	if got := model.ComposeFailureSteering(rec, verdict, 0, sess.resultToolName()); got != steeringText {
+	if got := modelinput.ComposeFailureSteering(rec, verdict, 0, sess.resultToolName()); got != steeringText {
 		t.Errorf("persisted steering = %q, want the composition of the round's recorded evidence: %q", steeringText, got)
 	}
 	for _, other := range []string{
@@ -2464,7 +2463,7 @@ func TestProviderFailureE2E_CapShapePersistsDraftForTheResumedTurn(t *testing.T)
 			t.Errorf("recorded a %s content window, want the injected 90s window that makes the cutoff cap-shaped", a.ContentWindow)
 		}
 	}
-	if got := model.ComposeFailureSteering(rec, verdict, len(salvaged), sess.resultToolName()); got != steeringText {
+	if got := modelinput.ComposeFailureSteering(rec, verdict, len(salvaged), sess.resultToolName()); got != steeringText {
 		t.Errorf("persisted steering = %q, want the composition of the recorded cap evidence and the draft's %d bytes: %q", steeringText, len(salvaged), got)
 	}
 	if steeringText == steeringAsOtherShape(rec, verdict, len(salvaged), llm.PhaseConsume, 0) {
@@ -2568,10 +2567,10 @@ func TestProviderFailureE2E_TrickleStallSalvagesFragmentWithoutDraftClaim(t *tes
 	// while a draft-sized salvage composes different wording.
 	steeringText := hist[len(hist)-2].Message.Text()
 	rec := sess.roundSalvageRecorder()
-	if got := model.ComposeFailureSteering(rec, verdict, len(salvaged), sess.resultToolName()); got != steeringText {
+	if got := modelinput.ComposeFailureSteering(rec, verdict, len(salvaged), sess.resultToolName()); got != steeringText {
 		t.Errorf("persisted steering = %q, want the composition for the %d-byte fragment: %q", steeringText, len(salvaged), got)
 	}
-	if steeringText == model.ComposeFailureSteering(rec, verdict, len(salvaged)*100, sess.resultToolName()) {
+	if steeringText == modelinput.ComposeFailureSteering(rec, verdict, len(salvaged)*100, sess.resultToolName()) {
 		t.Errorf("fragment steering = %q, equals the wording for a draft-sized salvage", steeringText)
 	}
 	// No draft-reuse claim: a fragment this small is not a reusable draft, and
