@@ -4,29 +4,22 @@ import { deferred } from "@evener/appwire-client/testing/deferred";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { useEffect } from "react";
 
-import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { beforeAll, expect, test } from "vitest";
 import { MotionProvider } from "../motion";
-import { initNotifications, resetNotificationsForTests } from "../notifications";
 import { cascadeClient, cascadeContext } from "../panes/zoom/cascadeTestUtils";
 import type { SessionZoomParams } from "../panes/zoom/intent";
-import { StubResizeObserver } from "../resizeObserverTestUtils";
 import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
-import { resetAuthStatusesStoreForTests } from "../stores/authStatuses";
 import { connectionStore } from "../stores/connection";
 import { initNavigation, navigationStore, resetNavigationStoreForTests } from "../stores/navigation/store";
-import { resetPrefsStoreForTests } from "../stores/prefs";
 import { activityDetailsThread, answerActivityRead } from "../stores/sessionActivityTestUtils";
-import { resetSettingsHostForTests } from "../stores/settingsHost";
-import { resetSettingsOverviewStoreForTests } from "../stores/settingsOverview";
 import { resetThreadsStoreForTests } from "../stores/threads";
 import { emptyStateReasons } from "../widgets/emptystate/emptyStateTestUtils";
 import { AppShell } from "./AppShell";
 import { resetActivitySidebarStoreForTests } from "./activitybar/activitySidebarStore";
-import { findShellLandmark, installLocationForRoute, navClient, navigationRead, warmRoute } from "./appShellTestUtils";
+import { installAppShellSuite, installLocationForRoute, navClient, navigationRead } from "./appShellTestUtils";
 import { ClientProvider } from "./clientContext";
 import { DockHost } from "./DockHost";
 import { resetDockChunkForTests } from "./DockRegion";
-import { paletteStore } from "./palette/paletteController";
 import { getDockviewApi, resetWorkspaceStoreForTests, workspaceStore } from "./workspace";
 
 // Matches DockHost.tsx's own LAYOUT_STORAGE_KEY exactly (not exported - a
@@ -49,90 +42,17 @@ const ALL_FEATURES_OFF = {
   auth: false,
 };
 
-// Await the welcome/session panes' lazy-loaded modules ONCE up front so
-// React.lazy resolves from a warm module cache - mirrors App.test.tsx's own
-// beforeAll pattern for the same reason: the slow part of lazy-loading is
-// the transform/import work, an awaitable completion, not something to race
-// with a widened findBy deadline.
+installAppShellSuite();
+
+// The startup-cascade tests below all consume the SAME saved six-edge layout
+// - only the restore half differs per test - so the real save runs ONCE here
+// instead of six times inside the tests' own 5s windows. This pass also warms
+// the sessionZoom pane's lazy payload with a real render.
 let savedCascadeLayout: string | null = null;
 
 beforeAll(async () => {
-  globalThis.ResizeObserver = StubResizeObserver;
-  installLocalStorage(new MemoryStorage());
-  await import("../panes/welcome/Welcome");
-  await import("../panes/session/Session");
-  await import("../panes/settings/Settings");
-  await import("../panes/spawn/Spawn");
   await import("../panes/zoom/Zoom");
-  // AppShell.tsx now React.lazy()s DockHost itself (Task 7's bundle split -
-  // dockview is dead weight on the mobile path) - pre-warmed for the same
-  // reason as the two panes above.
-  await import("./DockHost");
-
-  // Then render each pane once, for the React.lazy half of the cost - see
-  // warmRoute (appShellTestUtils). Awaiting real completion, in a hook whose ceiling is a
-  // tripwire, rather than spending it inside a test's assertion window.
-  await warmRoute("/", (wait) => findShellLandmark("welcome", wait));
-  await warmRoute("/new", (wait) => screen.findByRole("button", { name: "Start" }, wait));
-  await warmRoute("/s/local:ref_warm", (wait) => screen.findByText(/loading transcript/i, undefined, wait));
-  await warmRoute("/settings/hub", (wait) => screen.findByRole("navigation", { name: "Settings sections" }, wait));
-
-  // The six startup-cascade tests below all consume the SAME saved six-edge
-  // layout - only the restore half differs per test - so the real save runs
-  // ONCE here instead of six times inside the tests' own 5s windows (#4679:
-  // the family rode 40-60% of the default testTimeout and struck it under
-  // workstation load; the save's bytes are asserted against the same constants
-  // every time, so nothing about it is test-specific). This pass also warms
-  // the sessionZoom pane's lazy payload with a real render: this file pre-warms
-  // every other pane type it renders, but the zoom pane is the one it renders
-  // cold - each test's retype otherwise pays the zoom chunk's on-demand
-  // transform plus react-dom's real-timer fallback-reveal throttle outside
-  // act, both awaitable completions nobody was awaiting.
   savedCascadeLayout = await saveOrderingCascade();
-});
-
-beforeEach(() => {
-  connectionStore.setState({ state: "idle", serverInfo: undefined, client: null });
-  resetWorkspaceStoreForTests();
-  resetNavigationStoreForTests();
-  // notifications/index.ts keeps module state (its init guard, the
-  // "reconnect" detector's sawReady, the attention baseline) for every test
-  // in this file, and a test that connects a client straight to "ready" arms
-  // that detector. Reset and re-init before each test's own fresh connect so
-  // every test starts from the state a fresh module evaluation leaves:
-  // engine started, seeded from the idle connection and reset navigation
-  // store above, with nothing carried over from the previous test.
-  resetNotificationsForTests();
-  initNotifications();
-  navigationStore.setState({ mode: "v3" });
-  // afterEach restores Vitest globals; recreate deterministic storage before
-  // clearing it so DockHost cannot restore the prior test's layout.
-  installLocalStorage(new MemoryStorage());
-  localStorage.clear();
-  // The settings pane's last-visited-section memory (prefs.ts's
-  // lastSettingsSection) is a module-singleton field backed by this same
-  // storage: rehydrate against the cleared storage, or one test's settings
-  // visit picks the next test's bare-/settings landing section.
-  resetPrefsStoreForTests();
-  resetSettingsHostForTests();
-  // The credential statuses store is a module singleton too: once a test's
-  // Providers & credentials section has read it, it re-reads on every later
-  // connect, so the next test's client would see an evener/auth/list it never
-  // caused.
-  resetAuthStatusesStoreForTests();
-});
-
-afterEach(() => {
-  cleanup();
-  window.history.pushState({}, "", "/");
-  // The command palette store is a module singleton; reset it so one test's
-  // open palette never leaks into the next.
-  paletteStore.setState({ open: false, query: "" });
-  // Several tests below navigate to /settings/* and mount the real
-  // HubSection, whose mount effect touches settingsOverviewStore for
-  // real - same module-singleton reasoning as warmRoute's own reset (appShellTestUtils).
-  resetSettingsOverviewStoreForTests();
-  vi.unstubAllGlobals();
 });
 
 // Literal route/restore oracle, not parseZoomParams/deriveCascadePath or a

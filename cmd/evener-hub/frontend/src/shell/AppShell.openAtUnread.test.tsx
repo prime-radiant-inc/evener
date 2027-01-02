@@ -6,27 +6,20 @@
 // live end does not.
 
 import { capability, manifest, wireSnapshot } from "@evener/appwire-client/testing/navigation";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeAll, beforeEach, expect, test } from "vitest";
-import { initNotifications, resetNotificationsForTests } from "../notifications";
+import { afterEach, beforeEach, expect, test } from "vitest";
 import { readResponse, renderedTurnIds, turnFixture } from "../panes/session/sessionTestUtils";
 import { writeSeenWatermark } from "../panes/session/transcript/flow/seenWatermark";
 import { resetRecentPositionsForTests } from "../panes/session/transcript/transcriptReadView";
-import { StubResizeObserver } from "../resizeObserverTestUtils";
-import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
-import { resetAuthStatusesStoreForTests } from "../stores/authStatuses";
 import { connectionStore } from "../stores/connection";
-import { initNavigation, navigationStore, resetNavigationStoreForTests } from "../stores/navigation/store";
-import { prefsStore, resetPrefsStoreForTests } from "../stores/prefs";
+import { initNavigation } from "../stores/navigation/store";
+import { prefsStore } from "../stores/prefs";
 import { sessionReadProgress } from "../stores/readProgress";
 import { answerActivityRead } from "../stores/sessionActivityTestUtils";
-import { resetSettingsHostForTests } from "../stores/settingsHost";
-import { resetSettingsOverviewStoreForTests } from "../stores/settingsOverview";
 import { AppShell } from "./AppShell";
-import { findShellLandmark, navClient, navigationRead, TREE_SESSION, warmRoute } from "./appShellTestUtils";
-import { paletteStore } from "./palette/paletteController";
-import { resetWorkspaceStoreForTests, workspaceStore } from "./workspace";
+import { installAppShellSuite, navClient, navigationRead, TREE_SESSION } from "./appShellTestUtils";
+import { workspaceStore } from "./workspace";
 
 const REF = "local:unread";
 const TITLE = "Needs you 1";
@@ -36,31 +29,10 @@ const ENTRIES: readonly Entry[] = ["needs-you rail", "command palette", "Mod+J"]
 
 let offsetHeightDescriptor: PropertyDescriptor | undefined;
 
-beforeAll(async () => {
-  globalThis.ResizeObserver = StubResizeObserver;
-  installLocalStorage(new MemoryStorage());
-  await import("../panes/welcome/Welcome");
-  await import("../panes/session/Session");
-  await import("../panes/settings/Settings");
-  await import("../panes/spawn/Spawn");
-  await import("./DockHost");
-  await warmRoute("/", (wait) => findShellLandmark("welcome", wait));
-  await warmRoute("/s/local:ref_warm", (wait) => screen.findByText(/loading transcript/i, undefined, wait));
-});
+installAppShellSuite({ routes: ["/", "/s"] });
 
 beforeEach(() => {
-  connectionStore.setState({ state: "idle", serverInfo: undefined, client: null });
-  resetWorkspaceStoreForTests();
   resetRecentPositionsForTests();
-  resetNavigationStoreForTests();
-  resetNotificationsForTests();
-  initNotifications();
-  navigationStore.setState({ mode: "v3" });
-  installLocalStorage(new MemoryStorage());
-  localStorage.clear();
-  resetPrefsStoreForTests();
-  resetSettingsHostForTests();
-  resetAuthStatusesStoreForTests();
   sessionReadProgress.reset();
   writeSeenWatermark(REF, "turn_1");
   offsetHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
@@ -68,10 +40,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup();
-  window.history.pushState({}, "", "/");
-  paletteStore.setState({ open: false, query: "" });
-  resetSettingsOverviewStoreForTests();
   if (offsetHeightDescriptor) {
     Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeightDescriptor);
   }

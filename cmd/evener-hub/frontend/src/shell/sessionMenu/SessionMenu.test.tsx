@@ -1,9 +1,11 @@
-import { keyID, type ResourceState } from "@evener/appwire-client/state/navigation";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { keyID } from "@evener/appwire-client/state/navigation";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
 import { resetToastStoreForTests } from "../../widgets/toast/store";
+import { settledResource } from "../needsYouTestUtils";
+import { ForceStopDialog } from "./ForceStopDialog";
 import type { NavigationSessionModel } from "./SessionMenu";
 import { SessionMenu, type SessionMenuActions, type SessionMenuProps } from "./SessionMenu";
 
@@ -18,29 +20,45 @@ const pinKey = { kind: "pin_catalog" as const, offset: 0, limit: 100 };
 type LoadPinCatalogPages = (force?: boolean) => Promise<void>;
 
 function seedPinCatalog(): void {
-  const resource: ResourceState = {
-    key: pinKey,
-    data: {
+  const resource = settledResource(
+    pinKey,
+    {
       generation_id: generation,
       revision: 1,
       pin_sections: [{ id: "sec_1", name: "Client", count: 0 }],
       remaining: 0,
     },
-    loadedRevision: 1,
-    targetRevision: 1,
-    forceToken: 0,
-    etag: "a",
-    loading: false,
-    stale: false,
-    error: null,
-    generationID: generation,
-  };
+    { targetRevision: 1, etag: "a", generationID: generation },
+  );
   navigationStore.setState({
     mode: "v3",
     resources: new Map([[keyID(resource.key), resource]]),
   });
   navigationStore.setState({ loadPinCatalogPages: vi.fn(async () => undefined) as LoadPinCatalogPages });
 }
+
+test("ForceStopDialog retains pending confirmation through Cancel and Escape, then permits retry after failure", async () => {
+  let rejectStop: (error: Error) => void = () => {};
+  const pending = new Promise<void>((_, reject) => {
+    rejectStop = reject;
+  });
+  const onConfirm = vi.fn(() => pending);
+  const onClose = vi.fn();
+  render(<ForceStopDialog open onClose={onClose} onConfirm={onConfirm} />);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Force shutdown" }));
+  expect(onConfirm).toHaveBeenCalledTimes(1);
+  const cancel = screen.getByRole("button", { name: "Cancel" });
+  expect((cancel as HTMLButtonElement).disabled).toBe(true);
+  await user.click(cancel);
+  await user.keyboard("{Escape}");
+  expect(onClose).not.toHaveBeenCalled();
+  await act(async () => rejectStop(new Error("exit unconfirmed")));
+  await waitFor(() => expect((cancel as HTMLButtonElement).disabled).toBe(false));
+  expect((screen.getByRole("button", { name: "Force shutdown" }) as HTMLButtonElement).disabled).toBe(false);
+  await user.click(cancel);
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
 
 function renderMenu(overrides: Partial<SessionMenuProps> = {}, actionOverrides: Partial<SessionMenuActions> = {}) {
   const actions: SessionMenuActions = {

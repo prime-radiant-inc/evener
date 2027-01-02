@@ -620,7 +620,7 @@ test("mobile: Alt+Right at the end of history keeps focus on the current reader"
 // keybindings registry; the actions navigate across the rail's live section
 // in server order through shell/rail/liveSessionCycle.ts. These tests pin
 // the WIRING (real dispatcher, real defaults, real shell); the cycling
-// order/wrap/no-op semantics themselves are liveSessionCycle.test.ts's.
+// order/wrap/no-op semantics themselves are railCycle.test.ts's.
 
 test("Alt+Shift+ArrowRight/Left navigate across the rail's live sessions, wrapping", async () => {
   const user = userEvent.setup();

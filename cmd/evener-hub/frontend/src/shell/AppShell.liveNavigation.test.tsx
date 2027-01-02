@@ -25,7 +25,7 @@ import { paletteStore } from "./palette/paletteController";
 import { navigate } from "./routing";
 import { workspaceStore } from "./workspace";
 
-installAppShellSuite();
+installAppShellSuite({ routes: ["/", "/s"] });
 
 // --- Alt+Shift+ArrowRight/Left live-session navigation
 //
@@ -33,7 +33,7 @@ installAppShellSuite();
 // keybindings registry; the actions navigate across the rail's live section
 // in server order through shell/rail/liveSessionCycle.ts. These tests pin
 // the WIRING (real dispatcher, real defaults, real shell); the cycling
-// order/wrap/no-op semantics themselves are liveSessionCycle.test.ts's.
+// order/wrap/no-op semantics themselves are railCycle.test.ts's.
 
 // The rail's live section paginates (limit 50 per page). At the last LOADED
 // live session, next must demand-load the following page and continue into

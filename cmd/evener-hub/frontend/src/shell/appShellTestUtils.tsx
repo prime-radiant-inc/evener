@@ -17,7 +17,7 @@ import { StubResizeObserver } from "../resizeObserverTestUtils";
 import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
 import { resetAuthStatusesStoreForTests } from "../stores/authStatuses";
 import { connectionStore } from "../stores/connection";
-import { navigationStore, resetNavigationStoreForTests } from "../stores/navigation/store";
+import { type NavigationStoreState, navigationStore, resetNavigationStoreForTests } from "../stores/navigation/store";
 import { resetPrefsStoreForTests } from "../stores/prefs";
 import { resetSettingsHostForTests } from "../stores/settingsHost";
 import { resetSettingsOverviewStoreForTests } from "../stores/settingsOverview";
@@ -481,35 +481,88 @@ export async function warmRoute(
   window.history.pushState({}, "", "/");
 }
 
+export type GoneLocationOptions = {
+  generationID?: string;
+  versionGenerationID?: string;
+  loadedRevision?: number | null;
+  etag?: string | null;
+  stale?: boolean;
+  lookupLocation?: NavigationStoreState["lookupLocation"];
+};
+
+export function installGoneLocation(ref: string, options: GoneLocationOptions = {}): void {
+  const {
+    generationID = "generation_test",
+    versionGenerationID = generationID,
+    loadedRevision = 2,
+    etag = '"gone"',
+    stale = false,
+    lookupLocation,
+  } = options;
+  const key = { kind: "location", ref } as const;
+  const resources = new Map(navigationStore.getState().resources);
+  resources.set(keyID(key), {
+    key,
+    data: null,
+    normalized: {
+      key,
+      graph: { metadata: {}, entities: new Map(), containers: new Map() },
+      version: { generationId: versionGenerationID, revision: 2, etag: '"gone"' },
+      presence: "gone",
+    },
+    loadedRevision,
+    targetRevision: null,
+    forceToken: 0,
+    etag,
+    loading: false,
+    stale,
+    error: null,
+    generationID,
+  });
+  navigationStore.setState({
+    mode: "v3",
+    clientGenerationID: generationID,
+    resources,
+    ...(lookupLocation ? { lookupLocation } : {}),
+  });
+}
+
+export type AppShellWarmRoute = "/" | "/new" | "/s" | "/settings";
+
+const DEFAULT_WARM_ROUTES: readonly AppShellWarmRoute[] = ["/", "/new", "/s", "/settings"];
+
+export type InstallAppShellSuiteOptions = {
+  routes?: readonly AppShellWarmRoute[];
+  afterEach?: () => void;
+};
+
 // Registers the lifecycle hooks the AppShell suites share: warm the
 // lazy-loaded panes and routes once, reset the module-singleton stores before
-// each test, and unmount and clear their state after it. A suite whose
-// after-each differs passes its body to replace the default one.
-export function installAppShellSuite(afterEachBody?: () => void): void {
-  // Await the welcome/session panes' lazy-loaded modules ONCE up front so
-  // React.lazy resolves from a warm module cache - mirrors App.test.tsx's own
-  // beforeAll pattern for the same reason: the slow part of lazy-loading is
-  // the transform/import work, an awaitable completion, not something to race
-  // with a widened findBy deadline.
+// each test, and unmount and clear their state after it. A suite that only
+// visits a subset of routes passes `{ routes }` to skip unused full-shell
+// warmups; a suite whose after-each differs passes `afterEach` (or a bare
+// callback) to replace the default one.
+export function installAppShellSuite(optionsOrAfterEach?: InstallAppShellSuiteOptions | (() => void)): void {
+  const options: InstallAppShellSuiteOptions =
+    typeof optionsOrAfterEach === "function" ? { afterEach: optionsOrAfterEach } : (optionsOrAfterEach ?? {});
+  const routes = options.routes ?? DEFAULT_WARM_ROUTES;
+  const afterEachBody = options.afterEach;
   beforeAll(async () => {
     globalThis.ResizeObserver = StubResizeObserver;
     installLocalStorage(new MemoryStorage());
     await import("../panes/welcome/Welcome");
     await import("../panes/session/Session");
-    await import("../panes/settings/Settings");
-    await import("../panes/spawn/Spawn");
-    // AppShell.tsx now React.lazy()s DockHost itself (Task 7's bundle split -
-    // dockview is dead weight on the mobile path) - pre-warmed for the same
-    // reason as the two panes above.
+    if (routes.includes("/settings")) await import("../panes/settings/Settings");
+    if (routes.includes("/new")) await import("../panes/spawn/Spawn");
     await import("./DockHost");
 
-    // Then render each pane once, for the React.lazy half of the cost - see
-    // warmRoute (appShellTestUtils). Awaiting real completion, in a hook whose ceiling is a
-    // tripwire, rather than spending it inside a test's assertion window.
-    await warmRoute("/", (wait) => findShellLandmark("welcome", wait));
-    await warmRoute("/new", (wait) => screen.findByRole("button", { name: "Start" }, wait));
-    await warmRoute("/s/local:ref_warm", (wait) => screen.findByText(/loading transcript/i, undefined, wait));
-    await warmRoute("/settings/hub", (wait) => screen.findByRole("navigation", { name: "Settings sections" }, wait));
+    if (routes.includes("/")) await warmRoute("/", (wait) => findShellLandmark("welcome", wait));
+    if (routes.includes("/new"))
+      await warmRoute("/new", (wait) => screen.findByRole("button", { name: "Start" }, wait));
+    if (routes.includes("/s"))
+      await warmRoute("/s/local:ref_warm", (wait) => screen.findByText(/loading transcript/i, undefined, wait));
+    if (routes.includes("/settings"))
+      await warmRoute("/settings/hub", (wait) => screen.findByRole("navigation", { name: "Settings sections" }, wait));
   });
 
   beforeEach(() => {

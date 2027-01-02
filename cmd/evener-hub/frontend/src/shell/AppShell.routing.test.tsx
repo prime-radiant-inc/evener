@@ -4,12 +4,11 @@ import { keyID } from "@evener/appwire-client/state/navigation";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { wireSnapshot } from "@evener/appwire-client/testing/navigation";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { flushSync } from "react-dom";
 
-import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
-import { initNotifications, resetNotificationsForTests } from "../notifications";
+import { beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { openDocBeside, openSnapshotBeside } from "../panes/doc/openDoc";
 import { askDockStore } from "../panes/session/composer/askDock/askDockStore";
 import { askPendingStatusChanged } from "../panes/session/composer/askDock/askDockTestUtils";
@@ -18,22 +17,18 @@ import { readResponse, turnFixture, versionedReadResponse } from "../panes/sessi
 import { AgentMarkdown } from "../panes/session/transcript/messages/AgentMarkdown";
 import { enterAgentCascade, returnFromAgentCascade } from "../panes/zoom/actions";
 import { cascadeClient, cascadeContext } from "../panes/zoom/cascadeTestUtils";
-import { StubResizeObserver } from "../resizeObserverTestUtils";
-import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
-import { resetAuthStatusesStoreForTests } from "../stores/authStatuses";
 import { connectionStore } from "../stores/connection";
 import { credentialsStore } from "../stores/credentials";
 import { initNavigation, navigationStore, resetNavigationStoreForTests } from "../stores/navigation/store";
-import { resetPrefsStoreForTests } from "../stores/prefs";
 import { activityDelegate } from "../stores/sessionActivityTestUtils";
-import { resetSettingsHostForTests } from "../stores/settingsHost";
-import { resetSettingsOverviewStoreForTests } from "../stores/settingsOverview";
 import { TranscriptRenderProvider } from "../transcriptDisplay/renderContext";
 import { emptyStateReasons } from "../widgets/emptystate/emptyStateTestUtils";
 import { AppShell } from "./AppShell";
 import {
   findShellLandmark,
+  installAppShellSuite,
   installFailedLocation,
+  installGoneLocation,
   installLocation,
   installLocationForRoute,
   installMobileViewport,
@@ -45,12 +40,10 @@ import {
   setStoppedTreeSession,
   TREE_SESSION,
   threadStartResponse,
-  warmRoute,
 } from "./appShellTestUtils";
 import { openAttentionSession } from "./attentionHistory";
 import { chromeStore } from "./chromeStore";
 import { DockHost } from "./DockHost";
-import { paletteStore } from "./palette/paletteController";
 import { conversationPaneLifetime } from "./paneLifetime";
 import { navigate, refParam, settingsReturnURL } from "./routing";
 import { openSessionByRef } from "./sessionPlacement";
@@ -73,74 +66,10 @@ const LAYOUT_KEY = "evener.workspace.layout.v2";
 const paneFor = (ref: string) =>
   workspaceStore.getState().panes.find((p) => (p.params as { ref?: string }).ref === ref);
 
-// Await the welcome/session panes' lazy-loaded modules ONCE up front so
-// React.lazy resolves from a warm module cache - mirrors App.test.tsx's own
-// beforeAll pattern for the same reason: the slow part of lazy-loading is
-// the transform/import work, an awaitable completion, not something to race
-// with a widened findBy deadline.
-beforeAll(async () => {
-  globalThis.ResizeObserver = StubResizeObserver;
-  installLocalStorage(new MemoryStorage());
-  await import("../panes/welcome/Welcome");
-  await import("../panes/session/Session");
-  await import("../panes/settings/Settings");
-  await import("../panes/spawn/Spawn");
-  // DockRegion lazy-loads DockHost (dockview is dead weight on the mobile
-  // path) - pre-warmed for the same reason as the two panes above.
-  await import("./DockHost");
-
-  // Then render each pane once, for the React.lazy half of the cost - see
-  // warmRoute (appShellTestUtils). Awaiting real completion, in a hook whose ceiling is a
-  // tripwire, rather than spending it inside a test's assertion window.
-  await warmRoute("/", (wait) => findShellLandmark("welcome", wait));
-  await warmRoute("/new", (wait) => screen.findByRole("button", { name: "Start" }, wait));
-  await warmRoute("/s/local:ref_warm", (wait) => screen.findByText(/loading transcript/i, undefined, wait));
-  await warmRoute("/settings/hub", (wait) => screen.findByRole("navigation", { name: "Settings sections" }, wait));
-});
+installAppShellSuite();
 
 beforeEach(() => {
   setStoppedTreeSession(false);
-  connectionStore.setState({ state: "idle", serverInfo: undefined, client: null });
-  resetWorkspaceStoreForTests();
-  resetNavigationStoreForTests();
-  // notifications/index.ts keeps module state (its init guard, the
-  // "reconnect" detector's sawReady, the attention baseline) for every test
-  // in this file, and a test that connects a client straight to "ready" arms
-  // that detector. Reset and re-init before each test's own fresh connect so
-  // every test starts from the state a fresh module evaluation leaves:
-  // engine started, seeded from the idle connection and reset navigation
-  // store above, with nothing carried over from the previous test.
-  resetNotificationsForTests();
-  initNotifications();
-  navigationStore.setState({ mode: "v3" });
-  // afterEach restores Vitest globals; recreate deterministic storage before
-  // clearing it so DockHost cannot restore the prior test's layout.
-  installLocalStorage(new MemoryStorage());
-  localStorage.clear();
-  // The settings pane's last-visited-section memory (prefs.ts's
-  // lastSettingsSection) is a module-singleton field backed by this same
-  // storage: rehydrate against the cleared storage, or one test's settings
-  // visit picks the next test's bare-/settings landing section.
-  resetPrefsStoreForTests();
-  resetSettingsHostForTests();
-  // The credential statuses store is a module singleton too: once a test's
-  // Providers & credentials section has read it, it re-reads on every later
-  // connect, so the next test's client would see an evener/auth/list it never
-  // caused.
-  resetAuthStatusesStoreForTests();
-});
-
-afterEach(() => {
-  cleanup();
-  window.history.pushState({}, "", "/");
-  // The command palette store is a module singleton; reset it so one test's
-  // open palette never leaks into the next.
-  paletteStore.setState({ open: false, query: "" });
-  // Several tests below navigate to /settings/* and mount the real
-  // HubSection, whose mount effect touches settingsOverviewStore for
-  // real - same module-singleton reasoning as warmRoute's own reset (appShellTestUtils).
-  resetSettingsOverviewStoreForTests();
-  vi.unstubAllGlobals();
 });
 
 // Build the persisted fixture through the real AppShell/DockHost save path.
@@ -561,36 +490,8 @@ test("a deep-link lookup starts exactly once when navigation mode becomes v2", a
 test("a direct route with a settled gone v2 location replaces unrelated state with welcome without another lookup", async () => {
   workspaceStore.getState().openPane("session", { ref: "local:unrelated" });
   const ref = "local:deleted-direct";
-  const key = { kind: "location", ref } as const;
   const lookupLocation = vi.fn().mockResolvedValue(undefined);
-  navigationStore.setState({
-    mode: "v3",
-    clientGenerationID: "generation_test",
-    resources: new Map([
-      [
-        keyID(key),
-        {
-          key,
-          data: null,
-          normalized: {
-            key,
-            graph: { metadata: {}, entities: new Map(), containers: new Map() },
-            version: { generationId: "generation_test", revision: 2, etag: '"gone"' },
-            presence: "gone",
-          },
-          loadedRevision: 2,
-          targetRevision: null,
-          forceToken: 0,
-          etag: '"gone"',
-          loading: false,
-          stale: false,
-          error: null,
-          generationID: "generation_test",
-        },
-      ],
-    ]),
-    lookupLocation,
-  });
+  installGoneLocation(ref, { lookupLocation });
   window.history.pushState({}, "", `/s/${encodeURIComponent(ref)}`);
 
   render(<AppShell client={new FakeClient("ready")} />);
@@ -605,36 +506,15 @@ test("a direct route with a settled gone v2 location replaces unrelated state wi
 test("a direct route with a stale old-generation gone tombstone waits for the fresh lookup instead of welcome", async () => {
   workspaceStore.getState().openPane("session", { ref: "local:unrelated" });
   const ref = "local:reconnected-direct";
-  const key = { kind: "location", ref } as const;
   const lookupLocation = vi.fn().mockResolvedValue(undefined);
-  navigationStore.setState({
-    mode: "v3",
-    clientGenerationID: "generation_next",
-    resources: new Map([
-      [
-        keyID(key),
-        {
-          key,
-          data: null,
-          normalized: {
-            key,
-            graph: { metadata: {}, entities: new Map(), containers: new Map() },
-            version: { generationId: "generation_old", revision: 2, etag: '"gone"' },
-            presence: "gone",
-          },
-          loadedRevision: null,
-          targetRevision: null,
-          forceToken: 0,
-          etag: null,
-          loading: false,
-          // Retained across the generation reset while the new-generation
-          // request is in flight: not authoritative yet.
-          stale: true,
-          error: null,
-          generationID: "generation_next",
-        },
-      ],
-    ]),
+  // Retained across the generation reset while the new-generation request is
+  // in flight: not authoritative yet.
+  installGoneLocation(ref, {
+    generationID: "generation_next",
+    versionGenerationID: "generation_old",
+    loadedRevision: null,
+    etag: null,
+    stale: true,
     lookupLocation,
   });
   window.history.pushState({}, "", `/s/${encodeURIComponent(ref)}`);
@@ -1973,28 +1853,8 @@ test.each(["explicit-navigation", "confirmed-deletion"] as const)(
       await act(async () => navigate("/s/local%3Aother-route"));
       await waitFor(() => expect(refParam(workspaceStore.getState().mainPane()?.params)).toBe("local:other-route"));
     } else {
-      const key = { kind: "location", ref: "local:source" } as const;
       await act(async () => {
-        const resources = new Map(navigationStore.getState().resources);
-        resources.set(keyID(key), {
-          key,
-          data: null,
-          normalized: {
-            key,
-            graph: { metadata: {}, entities: new Map(), containers: new Map() },
-            version: { generationId: "generation_test", revision: 2, etag: '"gone"' },
-            presence: "gone",
-          },
-          loadedRevision: 2,
-          targetRevision: null,
-          forceToken: 0,
-          etag: '"gone"',
-          loading: false,
-          stale: false,
-          error: null,
-          generationID: "generation_test",
-        });
-        navigationStore.setState({ clientGenerationID: "generation_test", resources });
+        installGoneLocation("local:source");
       });
       await waitFor(() => expect(workspaceStore.getState().mainPane()?.type).toBe("welcome"));
       expect(window.location.pathname).toBe("/");

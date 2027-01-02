@@ -5,7 +5,6 @@ import type { NavigationManifest, Task, ThreadModel } from "@evener/appwire-clie
 import { keyID, type ResourceKey, type ResourceState } from "@evener/appwire-client/state/navigation";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { lazy } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { MotionProvider } from "../../motion";
 import { taskDisclosureId } from "../../panes/session/chrome/TasksPanel";
@@ -20,10 +19,11 @@ import { Toast } from "../../widgets";
 import { resetDisclosureStoreForTests, setDisclosureOpen } from "../../widgets/disclosure/disclosureStore";
 import { resetToastStoreForTests } from "../../widgets/toast/store";
 import { resetFocusedActivityScopeForTests } from "../focusedSession";
-import { type PaneDescriptor, type PaneProps, registerPaneForTests } from "../paneRegistry";
+import { registerPaneForTests } from "../paneRegistry";
 import { StatusBar } from "../statusbar/StatusBar";
 import { summaryOf } from "../statusbar/scopeTestUtils";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
+import { fixtureDescriptor } from "../workspaceTestUtils";
 import { ActivitySidebar } from "./ActivitySidebar";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "./activitySidebarStore";
 
@@ -35,14 +35,6 @@ const TASKS: [Task, Task, Task, Task] = [
   { id: 3, type: "verify", description: "Remaining work", prompt: "", status: "open" },
   { id: 4, type: "implement", description: "Cancelled work", prompt: "", status: "cancelled" },
 ];
-
-function fixtureDescriptor<P>(id: PaneDescriptor<P>["id"]): PaneDescriptor<P> {
-  return {
-    id,
-    title: () => `title for ${id}`,
-    component: lazy(() => new Promise<{ default: React.ComponentType<PaneProps<P>> }>(() => {})),
-  };
-}
 
 const restorePaneFixtures: Array<() => void> = [];
 

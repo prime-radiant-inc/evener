@@ -4,7 +4,6 @@
 // descriptors over the shared paneRegistry singleton).
 
 import { act, cleanup, renderHook } from "@testing-library/react";
-import { lazy } from "react";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { chromeStore } from "./chromeStore";
 import {
@@ -15,20 +14,9 @@ import {
   resetFocusedActivityScopeForTests,
   useFocusedActivityScopeRef,
 } from "./focusedSession";
-import { type PaneDescriptor, type PaneProps, registerPaneForTests } from "./paneRegistry";
+import { registerPaneForTests } from "./paneRegistry";
 import { resetWorkspaceStoreForTests, workspaceStore } from "./workspace";
-
-function fixtureDescriptor<P>(
-  id: PaneDescriptor<P>["id"],
-  overrides: Partial<PaneDescriptor<P>> = {},
-): PaneDescriptor<P> {
-  return {
-    id,
-    title: () => `title for ${id}`,
-    component: lazy(() => new Promise<{ default: React.ComponentType<PaneProps<P>> }>(() => {})),
-    ...overrides,
-  };
-}
+import { fixtureDescriptor } from "./workspaceTestUtils";
 
 const restorePaneFixtures: Array<() => void> = [];
 
