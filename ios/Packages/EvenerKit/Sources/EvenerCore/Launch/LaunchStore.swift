@@ -107,6 +107,14 @@ public enum LaunchOutcome: Hashable, Sendable {
     case obsolete
 }
 
+/// What a new session may supervise when it starts as a Manager. The three
+/// choices are exclusive; Off is every fresh session's start.
+public enum ManagerChoice: Hashable, Sendable {
+    case off
+    case allProjects
+    case thisProject
+}
+
 /// The New session form for one hub: where a session runs, which agent runs
 /// it, the first message, and the start itself.
 ///
@@ -150,6 +158,12 @@ public final class LaunchStore {
     public private(set) var harness = ""
     public private(set) var manager = false
     public private(set) var projectManager = false
+    /// The Manager control's choice: Off, all projects reachable from this
+    /// hub, or only this project.
+    public var managerChoice: ManagerChoice {
+        guard manager else { return .off }
+        return projectManager ? .thisProject : .allProjects
+    }
     /// Whether this launch can start a Manager. A known foreign harness
     /// cannot start one, though the remembered Manager choice stays in the
     /// draft for switching back to a native harness.
@@ -867,19 +881,14 @@ public final class LaunchStore {
         await loadModels(refresh: true)
     }
 
-    public func setManager(_ enabled: Bool) {
+    /// Chooses whether the session starts as a Manager and what it may
+    /// supervise. Each choice replaces the previous one.
+    public func setManagerChoice(_ choice: ManagerChoice) {
         guard editable else { return }
         update {
-            manager = enabled
-            if !enabled { projectManager = false }
+            manager = choice != .off
+            projectManager = choice == .thisProject
         }
-    }
-
-    /// Scopes a Manager to the form's chosen project instead of the whole
-    /// hub. Only a Manager has a scope.
-    public func setProjectManager(_ enabled: Bool) {
-        guard editable else { return }
-        update { projectManager = enabled && manager }
     }
 
     public func selectPlugins(_ names: [String]?) {
