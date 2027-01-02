@@ -49,25 +49,41 @@ import {
   waitForOutlineBase,
 } from "./outlineTranscriptSync";
 import { canonicalThreadOwnerActive, foregroundHolds } from "./threadOwners";
-import { displayConfirmedLive, syncThreadSubscription } from "./threadsClaims";
+import { displayConfirmedLive } from "./threadsClaims";
 import {
   adoptThreadSourceBootGeneration,
   applyHydrationResponseCut,
   type HydrationOwnerKind,
   type HydrationRead,
   heldSnapshotFor,
-  hydrationAttemptOwnsRef,
   isDiscardedReadResult,
   type PendingThreadHydration,
-  publishThreadRepairing,
   readErrorBootGeneration,
-  readThreadForgettingConfirmed,
   shouldRetryWithoutHeldSnapshot,
   type ThreadHydration,
   threadReadParams,
   withHeldBackRows,
-  withoutResolvedEscalations,
 } from "./threadsHydration";
+import {
+  deleteHeldBackgroundOverlay,
+  deletePreviewEntry,
+  getClearHydrationDemand,
+  getHeldBackgroundOverlay,
+  getPendingThreadHydration,
+  getPendingWatchedHydration,
+  getPreviewEntry,
+  getWatchRefCount,
+  hydrationOwnerGeneration,
+  openOwnedHydration,
+  ownedHydrationAttemptOwnsRef,
+  publishOwnedThreadRepairing,
+  readOwnedThreadForgettingConfirmed,
+  releaseResidencyPending,
+  settleOwnedHydration,
+  stripResolvedEscalations,
+  syncOwnedThreadSubscription,
+} from "./threadsHydrationState";
+import { getMutationRuntime, noteHandledMutation, noteMutationStateChange } from "./threadsOutboxState";
 import {
   hasDisplayableItems,
   hasPrunedIdentityRows,
@@ -76,7 +92,7 @@ import {
   releaseHeldBackgroundOverlay,
 } from "./threadsPublication";
 import type { MutationRuntime } from "./threadsSend";
-import type { PreviewEntry, ThreadsStoreState } from "./threadsTypes";
+import type { ThreadsStoreState } from "./threadsTypes";
 import { getReadyEpoch, getWiredClient } from "./wiredClient";
 
 export function modelCatalogUpdatedHost(n: AnyNotification): string | undefined {
@@ -128,44 +144,18 @@ export function olderItemsParams(
 
 export interface ThreadsHydrationReadDeps {
   store: StoreApi<ThreadsStoreState>;
-  watchRefCounts: Map<string, number>;
-  pendingThreadHydrations: Map<string, PendingThreadHydration>;
-  pendingWatchedHydrations: Map<string, PendingThreadHydration>;
-  heldBackgroundOverlays: Map<string, ThreadModel["overlay"]>;
-  previewEntries: Map<string, PreviewEntry>;
-  threadReadSequences: Map<string, number>;
-  clearHydrationDemands: Map<HydrationOwnerKind, Map<string, number>>;
-  resolvedEscalationsByRef: Map<string, Set<string>>;
-  threadReadsByRef: Map<string, { inFlight: number; confirmed: Set<string> }>;
   putThreadModel(ref: string, model: ThreadModel): void;
   putWatchedThreadModel(ref: string, model: ThreadModel): void;
-  hydrationOwnerGeneration(kind: HydrationOwnerKind, ref: string): number;
-  openOwnedHydration(kind: HydrationOwnerKind, ref: string): unknown;
-  settleOwnedHydration(kind: HydrationOwnerKind, ref: string, model: ThreadModel): void;
   scheduleOwnedHydrationRetry(kind: HydrationOwnerKind, ref: string, pending: PendingThreadHydration): void;
-  releaseResidencyPending(ref: string, bytes: number): void;
   markCacheSessionsDeleted(refs: string[]): void;
-  getMutationRuntime(): MutationRuntime | null;
-  isCurrentMutationRuntime(runtime: MutationRuntime | null): runtime is MutationRuntime;
-  noteMutationStateChange(ref: string): void;
-  noteHandledMutation(clientMutationId: string): void;
   notifyMutationPersistence(targetRefs: Iterable<string>): void;
   refreshMutationPins(runtime: MutationRuntime, targetRefs: Iterable<string>): Promise<void>;
 }
 
 export function createThreadsHydrationRead(deps: ThreadsHydrationReadDeps) {
-  const {
-    store,
-    watchRefCounts,
-    pendingThreadHydrations,
-    pendingWatchedHydrations,
-    heldBackgroundOverlays,
-    previewEntries,
-    threadReadSequences,
-    clearHydrationDemands,
-    resolvedEscalationsByRef,
-    threadReadsByRef,
-  } = deps;
+  const { store } = deps;
+  const isCurrentMutationRuntime = (runtime: MutationRuntime | null): runtime is MutationRuntime =>
+    runtime?.active === true && getMutationRuntime() === runtime;
 
   const isOutlineSuppressed = (ref: string, access: "display" | "storage" = "storage") =>
     outlineWritesSuppressed(store, ref, access);
@@ -176,58 +166,26 @@ export function createThreadsHydrationRead(deps: ThreadsHydrationReadDeps) {
   // a storage failure keeps the rows visible for an explicit Retry, and the
   // next clear/delete retries the removal.
   function discardCanceledMutations(targetRef: string): Promise<void> {
-    const runtime = deps.getMutationRuntime();
+    const runtime = getMutationRuntime();
     if (!runtime) return Promise.resolve();
     return runtime.storage
       .discardCanceled(targetRef)
       .then(() => {
-        if (!deps.isCurrentMutationRuntime(runtime)) return;
-        // Rows left the outbox: in-flight reads for the ref are stale, whether or
-        // not any of their ids was registered here.
-        deps.noteMutationStateChange(targetRef);
-        // Every successful discard notifies, a zero count included: zero says
-        // what THIS tab's write removed, never what another tab may have
-        // removed from under this tab's cached projection - and the notify is
-        // what refreshes that projection. The pin refresh follows for the same
-        // reason: the discard may have removed the ref's last durable row, and
-        // a stale pin keeps releaseThread from dropping the model.
+        if (!isCurrentMutationRuntime(runtime)) return;
+        noteMutationStateChange(targetRef);
         deps.notifyMutationPersistence([targetRef]);
-        // Fired, not awaited - the clear's publication must not wait on it -
-        // but its rejection stays inside this best-effort envelope: the reads
-        // it performs can fail (a timeout, a VersionError, a retired
-        // connection) after the discard already committed.
         void deps.refreshMutationPins(runtime, [targetRef]).catch(() => {});
       })
       .catch(() => {});
   }
 
-  // The cancellation write every Stop path makes before its stop action
-  // (stop-cancellation-outbox §4): forceStop/shutdown carry no interrupt
-  // record, so this standalone write is their cancel moment. A failure of a
-  // real store's write throws, aborting the stop before the daemon is touched.
-  // No store at all (IndexedDB unavailable to this tab) is different: there
-  // are no durable rows to cancel and this tab can neither resurrect nor
-  // reopen any, so the rule has nothing to protect and the stop proceeds.
   async function cancelUnattemptedMutations(ref: string): Promise<void> {
-    const runtime = deps.getMutationRuntime();
+    const runtime = getMutationRuntime();
     if (!runtime) return;
     await runtime.start;
     const canceled = await runtime.storage.cancelUnattempted(ref);
-    // Rows were canceled in the outbox: in-flight reads for the ref are stale,
-    // whether or not their ids were registered here.
-    deps.noteMutationStateChange(ref);
-    // The write named the ids it canceled, so they are provably undelivered no
-    // more: leaving them would fail a later send closed for a row that never
-    // reached the daemon. Only a cancel path that cannot name its rows may leave
-    // them for the next successful read.
-    for (const clientMutationId of canceled) deps.noteHandledMutation(clientMutationId);
-    // Notify on every successful write, zero canceled rows included: zero is
-    // exactly what this tab sees when a sibling tab's Stop already canceled the
-    // rows, and cancelUnattempted is a raw storage write — it announces nothing
-    // over the BroadcastChannel and schedules no discovery — so this notify is
-    // the only thing that refreshes this tab's projection and pins now rather
-    // than at the next discovery scan. The discard paths carry the same
-    // zero-included rule.
+    noteMutationStateChange(ref);
+    for (const clientMutationId of canceled) noteHandledMutation(clientMutationId);
     deps.notifyMutationPersistence([ref]);
   }
 
@@ -293,11 +251,11 @@ export function createThreadsHydrationRead(deps: ThreadsHydrationReadDeps) {
     const tracked = read.kind === "thread";
     const signal = tracked ? read.signal : undefined;
     const includeTurns = tracked || read.includeTurns;
-    const ownsRef = (): boolean => (tracked ? canonicalThreadOwnerActive(ref) : (watchRefCounts.get(ref) ?? 0) > 0);
+    const ownsRef = (): boolean => (tracked ? canonicalThreadOwnerActive(ref) : getWatchRefCount(ref) > 0);
     const stillOwned = (): boolean =>
       pending.client === getWiredClient() &&
       pending.epoch === getReadyEpoch() &&
-      (tracked ? pendingThreadHydrations.get(ref) === pending : pendingWatchedHydrations.get(ref) === pending) &&
+      (tracked ? getPendingThreadHydration(ref) === pending : getPendingWatchedHydration(ref) === pending) &&
       ownsRef();
     const canIssue = (): boolean => !signal?.aborted && stillOwned() && !store.getState().deletedRefs.has(ref);
     const refreshDiscardsBase = tracked && needsBackgroundBodyRefresh(ref, pending.baseModel);
@@ -349,7 +307,12 @@ export function createThreadsHydrationRead(deps: ThreadsHydrationReadDeps) {
         if (ctx.openingToken === undefined) return;
         settleLocalOpening(ref, ctx.openingToken);
         ctx.openingToken = undefined;
-        releaseHeldBackgroundOverlay(store, ref, heldBackgroundOverlays, deps.putThreadModel);
+        const heldOverlay = getHeldBackgroundOverlay(ref);
+        if (heldOverlay !== undefined) {
+          const single = new Map([[ref, heldOverlay]]);
+          releaseHeldBackgroundOverlay(store, ref, single, deps.putThreadModel);
+          deleteHeldBackgroundOverlay(ref);
+        }
       },
     };
     return ctx;
@@ -381,8 +344,8 @@ export function createThreadsHydrationRead(deps: ThreadsHydrationReadDeps) {
       ) {
         return;
       }
-      const heldOverlay = heldBackgroundOverlays.get(ctx.ref);
-      heldBackgroundOverlays.delete(ctx.ref);
+      const heldOverlay = getHeldBackgroundOverlay(ctx.ref);
+      deleteHeldBackgroundOverlay(ctx.ref);
       restored = mergeCachedOutline(current, cached, heldOverlay, displayConfirmedLive);
     }
     if (ctx.tracked) deps.putThreadModel(ctx.ref, restored);
@@ -396,12 +359,12 @@ export function createThreadsHydrationRead(deps: ThreadsHydrationReadDeps) {
   }
 
   function takePreviewEntry(ref: string): Promise<Awaited<ReturnType<typeof openCachedOutline>>> | undefined {
-    const entry = previewEntries.get(ref);
+    const entry = getPreviewEntry(ref);
     const preview = entry?.token === undefined ? undefined : entry.open;
     if (entry) {
       entry.token = undefined;
       entry.open = undefined;
-      if (!entry.count) previewEntries.delete(ref);
+      if (!entry.count) deletePreviewEntry(ref);
     }
     return preview;
   }
@@ -432,14 +395,7 @@ export function createThreadsHydrationRead(deps: ThreadsHydrationReadDeps) {
       ctx.displayedPreview === undefined &&
       ctx.pending.baseModel === undefined &&
       !store.getState().threads.has(ctx.ref) &&
-      hydrationAttemptOwnsRef(
-        ctx.ref,
-        ctx.pending,
-        ctx.tracked,
-        pendingThreadHydrations,
-        pendingWatchedHydrations,
-        threadReadSequences,
-      ) &&
+      ownedHydrationAttemptOwnsRef(ctx.ref, ctx.pending, ctx.tracked) &&
       !outlineReadsDisabled(ctx.ref);
     const stillValid = () =>
       (ctx.choosingBase ? ctx.stillOwned() : canPreviewLate()) &&
@@ -490,15 +446,7 @@ export function createThreadsHydrationRead(deps: ThreadsHydrationReadDeps) {
     params: ReturnType<typeof threadReadParams>,
   ): Promise<{ response: ThreadReadResponse; params: ReturnType<typeof threadReadParams> }> {
     try {
-      const response = await readThreadForgettingConfirmed(
-        ctx.ref,
-        lease,
-        params,
-        resolvedEscalationsByRef,
-        threadReadsByRef,
-        pendingThreadHydrations,
-        pendingWatchedHydrations,
-      );
+      const response = await readOwnedThreadForgettingConfirmed(ctx.ref, lease, params);
       return { response, params };
     } catch (err) {
       if (ctx.signal?.aborted) throw err;
@@ -513,15 +461,7 @@ export function createThreadsHydrationRead(deps: ThreadsHydrationReadDeps) {
         ctx.pending.requestGeneration,
         undefined,
       );
-      const response = await readThreadForgettingConfirmed(
-        ctx.ref,
-        lease,
-        retryParams,
-        resolvedEscalationsByRef,
-        threadReadsByRef,
-        pendingThreadHydrations,
-        pendingWatchedHydrations,
-      );
+      const response = await readOwnedThreadForgettingConfirmed(ctx.ref, lease, retryParams);
       ctx.discardHeldHistory = true;
       return { response, params: retryParams };
     }
@@ -532,14 +472,7 @@ export function createThreadsHydrationRead(deps: ThreadsHydrationReadDeps) {
       const late = await ctx.cachedOpen.catch(() => undefined);
       const state = store.getState();
       if (
-        hydrationAttemptOwnsRef(
-          ctx.ref,
-          ctx.pending,
-          ctx.tracked,
-          pendingThreadHydrations,
-          pendingWatchedHydrations,
-          threadReadSequences,
-        ) &&
+        ownedHydrationAttemptOwnsRef(ctx.ref, ctx.pending, ctx.tracked) &&
         !state.deletedRefs.has(ctx.ref) &&
         !isOutlineSuppressed(ctx.ref)
       ) {
@@ -551,14 +484,7 @@ export function createThreadsHydrationRead(deps: ThreadsHydrationReadDeps) {
       deps.scheduleOwnedHydrationRetry(ctx.read.kind, ctx.ref, ctx.pending);
       return;
     }
-    const ownsAttempt = hydrationAttemptOwnsRef(
-      ctx.ref,
-      ctx.pending,
-      ctx.tracked,
-      pendingThreadHydrations,
-      pendingWatchedHydrations,
-      threadReadSequences,
-    );
+    const ownsAttempt = ownedHydrationAttemptOwnsRef(ctx.ref, ctx.pending, ctx.tracked);
     if (ownsAttempt) {
       adoptThreadSourceBootGeneration(
         ctx.client,
@@ -574,14 +500,14 @@ export function createThreadsHydrationRead(deps: ThreadsHydrationReadDeps) {
     );
     if (ctx.tracked) deps.putThreadModel(ctx.ref, failedModel);
     else deps.putWatchedThreadModel(ctx.ref, failedModel);
-    const pendingHydrations = ctx.tracked ? pendingThreadHydrations : pendingWatchedHydrations;
+    const currentPending = ctx.tracked ? getPendingThreadHydration(ctx.ref) : getPendingWatchedHydration(ctx.ref);
     if (
       ctx.pending.client === getWiredClient() &&
       ctx.pending.epoch === getReadyEpoch() &&
-      pendingHydrations.get(ctx.ref) === ctx.pending &&
+      currentPending === ctx.pending &&
       failedModel.history?.failed !== undefined
     ) {
-      deps.settleOwnedHydration(ctx.read.kind, ctx.ref, failedModel);
+      settleOwnedHydration(ctx.read.kind, ctx.ref, failedModel);
     }
   }
 
@@ -589,16 +515,7 @@ export function createThreadsHydrationRead(deps: ThreadsHydrationReadDeps) {
     if (ctx.signal?.aborted) return;
     markThreadDeletedIfFenced(ctx.ref, err);
     if (ctx.includeTurns || isTranscriptIndexRebuildingError(err)) {
-      publishThreadRepairing(
-        store,
-        ctx.read.kind,
-        ctx.ref,
-        ctx.pending,
-        isTranscriptIndexRebuildingError(err),
-        pendingThreadHydrations,
-        pendingWatchedHydrations,
-        threadReadSequences,
-      );
+      publishOwnedThreadRepairing(store, ctx.read.kind, ctx.ref, ctx.pending, isTranscriptIndexRebuildingError(err));
     }
     if (isTranscriptHistoryFailedError(err)) {
       await handleHistoryReadFailure(ctx, err);
@@ -632,28 +549,12 @@ export function createThreadsHydrationRead(deps: ThreadsHydrationReadDeps) {
         ctx.pending.requestGeneration,
         heldSnapshotFor(ctx.pending.baseModel),
       );
-      response = await readThreadForgettingConfirmed(
-        ctx.ref,
-        ownerLease,
-        params,
-        resolvedEscalationsByRef,
-        threadReadsByRef,
-        pendingThreadHydrations,
-        pendingWatchedHydrations,
-      );
+      response = await readOwnedThreadForgettingConfirmed(ctx.ref, ownerLease, params);
     }
     if (outlineProtocolEnabled(ctx.client) && outlineDeltaDiscarded(ctx.pending.baseModel?.history, response)) {
       if (!ctx.canIssue()) throw new Error("Thread hydration attempt was retired");
       params = threadReadParams(ctx.ref, ctx.client, ctx.includeTurns, ctx.pending.requestGeneration, undefined);
-      response = await readThreadForgettingConfirmed(
-        ctx.ref,
-        ownerLease,
-        params,
-        resolvedEscalationsByRef,
-        threadReadsByRef,
-        pendingThreadHydrations,
-        pendingWatchedHydrations,
-      );
+      response = await readOwnedThreadForgettingConfirmed(ctx.ref, ownerLease, params);
       ctx.discardHeldHistory = true;
     }
     return { response, params };
@@ -688,7 +589,7 @@ export function createThreadsHydrationRead(deps: ThreadsHydrationReadDeps) {
           : applyReadResponse(base, response, ctx.now, frontier)
         : withHeldWaitingInput(hydrateThread(response, ctx.ref, ctx.now, frontier), base);
     const fixtureNotifications = ctx.pending.notifications.slice();
-    const cutModel = withoutResolvedEscalations(ctx.ref, ctx.pending, model, resolvedEscalationsByRef);
+    const cutModel = stripResolvedEscalations(ctx.ref, ctx.pending, model);
     const heldSnapshotLength = params.heldSnapshot?.length;
     if (outlineProtocolEnabled(ctx.client) && ctx.stillOwned() && !isDiscardedReadResult(ctx.pending, cutModel)) {
       void commitOutlineRead({
@@ -706,7 +607,7 @@ export function createThreadsHydrationRead(deps: ThreadsHydrationReadDeps) {
         stillValid: () => ctx.ownsRef() && !store.getState().deletedRefs.has(ctx.ref) && !isOutlineSuppressed(ctx.ref),
       });
     }
-    applyHydrationResponseCut(ctx.pending, ctx.ref, cutModel, deps.releaseResidencyPending);
+    applyHydrationResponseCut(ctx.pending, ctx.ref, cutModel, releaseResidencyPending);
     const sourceBootGeneration = liveBootGeneration(response.bootGeneration);
     const mergePreview =
       !ctx.discardHeldHistory &&
@@ -731,7 +632,7 @@ export function createThreadsHydrationRead(deps: ThreadsHydrationReadDeps) {
     read: HydrationRead,
   ): Promise<ThreadHydration> {
     const ctx = prepareHydrationReadContext(client, ref, now, pending, read);
-    const ownerLease = syncThreadSubscription(ref, watchRefCounts, client);
+    const ownerLease = syncOwnedThreadSubscription(ref, client);
     if (!ownerLease) throw new Error("Thread hydration has no subscription holder");
     // A background attempt gets its own lease so retirement can invalidate a
     // read deferred behind another membership transition without dropping the
@@ -742,15 +643,14 @@ export function createThreadsHydrationRead(deps: ThreadsHydrationReadDeps) {
 
     let response: ThreadReadResponse;
     let params: ReturnType<typeof threadReadParams>;
-    await resolveCachedOutlineBase(ctx);
+    if (outlineProtocolEnabled(client) && ctx.includeTurns) {
+      await resolveCachedOutlineBase(ctx);
+    }
     params = threadReadParams(ref, client, ctx.includeTurns, pending.requestGeneration, ctx.held);
     try {
       if (!ctx.canIssue()) {
-        if (
-          clearHydrationDemands.get(read.kind)?.get(ref) === deps.hydrationOwnerGeneration(read.kind, ref) &&
-          ctx.ownsRef()
-        ) {
-          deps.openOwnedHydration(read.kind, ref);
+        if (getClearHydrationDemand(read.kind, ref) === hydrationOwnerGeneration(read.kind, ref) && ctx.ownsRef()) {
+          openOwnedHydration(read.kind, ref);
         }
         throw new Error("Thread hydration attempt was retired");
       }
@@ -765,19 +665,12 @@ export function createThreadsHydrationRead(deps: ThreadsHydrationReadDeps) {
       ctx.settleOpening();
     }
 
-    ({ response, params } = await refreshStaleHydrationResponse(ctx, ownerLease, response, params));
+    if (ctx.renewsOlderCursor || outlineProtocolEnabled(client)) {
+      ({ response, params } = await refreshStaleHydrationResponse(ctx, ownerLease, response, params));
+    }
     if (ctx.signal?.aborted) throw new Error("Thread hydration attempt was retired");
     if (ctx.includeTurns) {
-      publishThreadRepairing(
-        store,
-        read.kind,
-        ref,
-        pending,
-        false,
-        pendingThreadHydrations,
-        pendingWatchedHydrations,
-        threadReadSequences,
-      );
+      publishOwnedThreadRepairing(store, read.kind, ref, pending, false);
     }
     return buildHydrationResult(ctx, response, params);
   }

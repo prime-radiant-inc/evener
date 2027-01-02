@@ -11,6 +11,13 @@ import {
 } from "@evener/appwire-client";
 import { isEntryTranscriptBackgroundOnly } from "./entryTranscriptRoutes";
 import { shardedMap } from "./shardedMap";
+import { getTrackedHydrationAttempt } from "./threadsHydrationState";
+import {
+  deleteDispatchableRef,
+  deleteFailedAcceptedCopyReplay,
+  getFailedAcceptedCopyReplay,
+  setFailedAcceptedCopyReplay,
+} from "./threadsOutboxState";
 import type { ThreadModelIndex } from "./threadsPublication";
 import type { MutationRuntime } from "./threadsSend";
 
@@ -221,12 +228,10 @@ export function newlyInvalidatedHistoryRefs(
 export function unwindStopCanceledRefresh(
   ref: string,
   attempt: number | undefined,
-  trackedHydrationAttempts: ReadonlyMap<string, number>,
-  dispatchableMutationRefs: Set<string>,
   rearmRestartBlockingObligation: (ref: string) => void,
 ): void {
-  if (attempt === undefined || trackedHydrationAttempts.get(ref) !== attempt) return;
-  dispatchableMutationRefs.delete(ref);
+  if (attempt === undefined || getTrackedHydrationAttempt(ref) !== attempt) return;
+  deleteDispatchableRef(ref);
   rearmRestartBlockingObligation(ref);
 }
 
@@ -234,19 +239,17 @@ export function runAcceptedCopyReplay(
   runtime: MutationRuntime,
   ref: string,
   statusOnly: boolean,
-  failedAcceptedCopyReplays: Map<string, { failures: number; retryAt: number }>,
   isCurrentMutationRuntime: (runtime: MutationRuntime | null) => runtime is MutationRuntime,
 ): void {
   runtime.dispatcher.reconcileAcceptedCopies(ref, new Set(), { statusOnly }).then(
     () => {
-      if (isCurrentMutationRuntime(runtime)) failedAcceptedCopyReplays.delete(ref);
+      if (isCurrentMutationRuntime(runtime)) deleteFailedAcceptedCopyReplay(ref);
     },
     () => {
       if (!isCurrentMutationRuntime(runtime)) return;
-      const failures = (failedAcceptedCopyReplays.get(ref)?.failures ?? 0) + 1;
-      // The first retry takes the next opportunity, later ones wait up to a minute.
+      const failures = (getFailedAcceptedCopyReplay(ref)?.failures ?? 0) + 1;
       const delay = Math.min(2_000 * (2 ** (failures - 1) - 1), 60_000);
-      failedAcceptedCopyReplays.set(ref, { failures, retryAt: performance.now() + delay });
+      setFailedAcceptedCopyReplay(ref, { failures, retryAt: performance.now() + delay });
     },
   );
 }
@@ -255,13 +258,10 @@ export function retryFailedAcceptedCopyReplay(
   runtime: MutationRuntime,
   ref: string,
   authoritative: boolean,
-  failedAcceptedCopyReplays: Map<string, { failures: number; retryAt: number }>,
   isCurrentMutationRuntime: (runtime: MutationRuntime | null) => runtime is MutationRuntime,
 ): void {
-  const failed = failedAcceptedCopyReplays.get(ref);
+  const failed = getFailedAcceptedCopyReplay(ref);
   if (!failed || performance.now() < failed.retryAt) return;
-  // The attempt in flight owns the claim until it answers.
-  failed.retryAt = Number.POSITIVE_INFINITY;
-  // Only a live read proves a payload replay safe; a status ask always is.
-  runAcceptedCopyReplay(runtime, ref, !authoritative, failedAcceptedCopyReplays, isCurrentMutationRuntime);
+  setFailedAcceptedCopyReplay(ref, { ...failed, retryAt: Number.POSITIVE_INFINITY });
+  runAcceptedCopyReplay(runtime, ref, !authoritative, isCurrentMutationRuntime);
 }

@@ -1,16 +1,23 @@
 // Resume-only projection, send eligibility predicates, direct-send admission listener set, and durable/direct mutation enqueue pipeline for the threads store.
 
-import type { AppwireClientLike, ThreadModel } from "@evener/appwire-client";
+import type { AppwireClientLike } from "@evener/appwire-client";
 import { canWriteSharedNotes } from "@evener/appwire-client";
 import type { PendingTurnEntry } from "@evener/appwire-client/state/mutation";
 import type { StoreApi } from "zustand/vanilla";
 import { connectionStore } from "./connection";
 import type { MutationAttachment, MutationCommit, MutationIntent, MutationOutboxRecord } from "./mutationOutbox";
 import { isRecoveryFenced, isResumeOnly, isSendResumes, type ResumeOnlySignals } from "./recoveryFence";
-import { displayConfirmedLive, pinMutationRef } from "./threadsClaims";
+import { displayConfirmedLive } from "./threadsClaims";
 import { isStorageFailure } from "./threadsErrors";
-import type { PendingThreadHydration } from "./threadsHydration";
-import type { MutationRuntime } from "./threadsSend";
+import { dispatchReplayGateOpen, hasOwnedHydration, pinThreadMutationRef } from "./threadsHydrationState";
+import {
+  addDispatchableMutationRef,
+  getMutationRuntime,
+  hasPendingMutationReconciliation,
+  incrementInflightDurableEnqueue,
+  noteMutationStateChange,
+  noteUndeliveredMutation,
+} from "./threadsOutboxState";
 import {
   admitDirectSend,
   directSendEligible,
@@ -20,37 +27,25 @@ import {
   markInputSubmission,
   RECOVERY_FENCE_REFUSALS,
   releaseInflightDurableEnqueue,
+  trackedThreadModel,
   waitsForConnection,
 } from "./threadsSend";
-import type { DirectSendAdmission, OwnedHydration, ThreadsStoreState } from "./threadsTypes";
-import { getReadyEpoch, getWiredClient } from "./wiredClient";
+import type { DirectSendAdmission, ThreadsStoreState } from "./threadsTypes";
 
 export interface ThreadsEnqueueDeps {
   threadsStore: StoreApi<ThreadsStoreState>;
   INDEXEDDB_UNAVAILABLE: string;
-  dispatchableMutationRefs: Set<string>;
-  inflightDurableEnqueues: Map<string, number>;
-  ownedThreadHydrations: Map<string, OwnedHydration>;
-  pendingMutationReconciliations: Map<string, Promise<void>>;
-  pendingThreadHydrations: Map<string, PendingThreadHydration>;
-  watchRefCounts: Map<string, number>;
   currentDispatchClient(
     targetRef?: string,
     method?: string,
     requireArmed?: boolean,
     options?: { storageBlockedAdmissible?: boolean },
   ): AppwireClientLike | null;
-  deleteDispatchableRef(ref: string): void;
-  getMutationRuntime(): MutationRuntime | null;
-  hasUndeliveredMutation(ref: string): boolean;
-  noteMutationStateChange(ref: string): void;
-  noteUndeliveredMutation(ref: string, clientMutationId: string): void;
   notifyMutationPersistence(targetRefs: Iterable<string>, committed?: MutationCommit): void;
   requireClient(): AppwireClientLike;
   requireReadyClient(timeoutMs?: number): Promise<AppwireClientLike>;
   resumeFencedForSend(ref: string): Promise<void>;
   syncTranscriptResidencyOwners(ref: string): void;
-  trackedThreadModel(ref: string): ThreadModel | undefined;
   wakeForegroundDuringRecovery(ref: string): void;
 }
 
@@ -241,13 +236,13 @@ export function createThreadsEnqueue(deps: ThreadsEnqueueDeps) {
   // on and is refused.
   function noteSaveWaits(ref: string): boolean {
     const state = deps.threadsStore.getState();
-    const model = deps.trackedThreadModel(ref);
+    const model = trackedThreadModel(deps.threadsStore, ref);
     if (state.deletedRefs.has(ref) || model?.status.type === "ended" || model?.status.type === "closed") return false;
     return (
       connectionStore.getState().client?.state !== "ready" ||
       !dispatchReplayGateOpen(ref) ||
       // A failed read is being retried, so the model is from before it.
-      deps.ownedThreadHydrations.has(ref) ||
+      hasOwnedHydration("thread", ref) ||
       !displayConfirmedLive(model) ||
       !canWriteSharedNotes(model) ||
       isRecoveryFenced(state.restartBlockingObligations.has(ref) || state.stoppingRefs.has(ref))
@@ -262,10 +257,6 @@ export function createThreadsEnqueue(deps: ThreadsEnqueueDeps) {
   // replay that started mid-write, or skip the re-arm for a hydration that
   // finished mid-write, leaving the committed row unarmed until the next
   // discovery.)
-  function dispatchReplayGateOpen(ref: string): boolean {
-    const pending = deps.pendingThreadHydrations.get(ref);
-    return pending?.client !== getWiredClient() || pending.epoch !== getReadyEpoch();
-  }
 
   // A small listener registry for module seams: publish isolates a throwing
   // listener from the operation that is notifying it.
@@ -371,7 +362,7 @@ export function createThreadsEnqueue(deps: ThreadsEnqueueDeps) {
     )
       throw new Error(fenceRefusal);
     const client = deps.requireClient();
-    const runtime = deps.getMutationRuntime();
+    const runtime = getMutationRuntime();
     if (client.state !== "ready" && (runtime === null || !waitsForConnection(client, intent)))
       throw new Error(`threads store: cannot enqueue mutation while ${client.state}`);
     if (runtime === null) {
@@ -383,13 +374,7 @@ export function createThreadsEnqueue(deps: ThreadsEnqueueDeps) {
       // stands, say - is refused here too, just as the storage-failure fallback
       // below refuses it.
       const dispatchClient = directSendEligible(intent.method, durableWrite)
-        ? admitDirectSend(
-            ref,
-            intent,
-            deps.currentDispatchClient,
-            deps.hasUndeliveredMutation,
-            deps.inflightDurableEnqueues,
-          )
+        ? admitDirectSend(ref, intent, deps.currentDispatchClient)
         : null;
       if (dispatchClient === null) {
         throw new Error(deps.INDEXEDDB_UNAVAILABLE);
@@ -422,13 +407,13 @@ export function createThreadsEnqueue(deps: ThreadsEnqueueDeps) {
     // already set no longer matters - the disarm is quiescence-based, not
     // ownership-based (see disarmQuiescedMutationArm).
     if (dispatchReplayGateOpen(ref)) {
-      deps.dispatchableMutationRefs.add(ref);
+      addDispatchableMutationRef(ref);
     }
     // Register this click's durable write as in flight for the ordering guard
     // below. It stays counted until the write settles, so a concurrent enqueue
     // the fallback must not jump stays visible even though it has not committed
     // (and so has not pinned, and its arm a refresh can clear).
-    deps.inflightDurableEnqueues.set(ref, (deps.inflightDurableEnqueues.get(ref) ?? 0) + 1);
+    incrementInflightDurableEnqueue(ref);
     let record: MutationOutboxRecord;
     try {
       // The click-time capture, awaited at the write it fences, and the durable
@@ -437,7 +422,7 @@ export function createThreadsEnqueue(deps: ThreadsEnqueueDeps) {
       record = await enqueueDurableMutation(runtime, intent, onCommitted, durableWrite, barrierRead, takenBack);
     } catch (error) {
       // This click's write has settled; only OTHER enqueues remain counted.
-      releaseInflightDurableEnqueue(ref, deps.inflightDurableEnqueues);
+      releaseInflightDurableEnqueue(ref);
       // The direct fallback answers ONLY a durable enqueue whose method is one of
       // the composer's four send verbs (DIRECT_FALLBACK_METHODS). Every other
       // durable write keeps its own contract and fails closed here:
@@ -455,12 +440,7 @@ export function createThreadsEnqueue(deps: ThreadsEnqueueDeps) {
       // disarmQuiescedMutationArm. (A Stop therefore lands here, not in the
       // fallback below, so its fail-closed decision lives with its invariant.)
       if (!directSendEligible(intent.method, durableWrite) || !isStorageFailure(error)) {
-        disarmQuiescedMutationArm(
-          ref,
-          deps.hasUndeliveredMutation,
-          deps.inflightDurableEnqueues,
-          deps.deleteDispatchableRef,
-        );
+        disarmQuiescedMutationArm(ref);
         throw error;
       }
       // Storage failed a composer send's durable write - timed out or refused
@@ -517,36 +497,21 @@ export function createThreadsEnqueue(deps: ThreadsEnqueueDeps) {
       // ordering gap). Keeping the pending fence for quota would fail the send
       // the person just made, in order to wait on a reconcile that usually finds
       // nothing; getting the send out wins.
-      if (deps.pendingMutationReconciliations.has(ref)) {
+      if (hasPendingMutationReconciliation(ref)) {
         deps.threadsStore.setState((state) => ({
           mutationReconciliationStorageBlocked: new Set(state.mutationReconciliationStorageBlocked).add(ref),
         }));
       }
-      const dispatchClient = admitDirectSend(
-        ref,
-        intent,
-        deps.currentDispatchClient,
-        deps.hasUndeliveredMutation,
-        deps.inflightDurableEnqueues,
-        { storageBlockedAdmissible: true },
-      );
+      const dispatchClient = admitDirectSend(ref, intent, deps.currentDispatchClient, {
+        storageBlockedAdmissible: true,
+      });
       if (dispatchClient === null) {
-        disarmQuiescedMutationArm(
-          ref,
-          deps.hasUndeliveredMutation,
-          deps.inflightDurableEnqueues,
-          deps.deleteDispatchableRef,
-        );
+        disarmQuiescedMutationArm(ref);
         throw error;
       }
       // The admission above proved the ref has no undelivered work and no enqueue
       // in flight, so it is idle: drop the arm - see disarmQuiescedMutationArm.
-      disarmQuiescedMutationArm(
-        ref,
-        deps.hasUndeliveredMutation,
-        deps.inflightDurableEnqueues,
-        deps.deleteDispatchableRef,
-      );
+      disarmQuiescedMutationArm(ref);
       //
       // The forfeited cross-tab Stop fence: this send carries no click-time stop
       // epoch - whether the capture read failed, or the capture succeeded and only
@@ -569,16 +534,16 @@ export function createThreadsEnqueue(deps: ThreadsEnqueueDeps) {
     // try means a throw from it can no longer re-enter a release (the
     // double-release bug), and this release is unreachable from an error path
     // because the only other exit from the try is the catch above.
-    releaseInflightDurableEnqueue(ref, deps.inflightDurableEnqueues);
+    releaseInflightDurableEnqueue(ref);
     // Every commit bumps the generation refreshes check against: a born-canceled
     // row's pin must survive a stale refresh just as an undelivered row's markers
     // must.
-    deps.noteMutationStateChange(ref);
-    pinMutationRef(ref, deps.watchRefCounts, deps.syncTranscriptResidencyOwners);
+    noteMutationStateChange(ref);
+    pinThreadMutationRef(ref, deps.syncTranscriptResidencyOwners);
     // A committed row is undelivered work unless the stop barrier committed it
     // born-canceled.
     const committedUndelivered = record.state !== "canceled";
-    if (committedUndelivered) deps.noteUndeliveredMutation(ref, record.clientMutationId);
+    if (committedUndelivered) noteUndeliveredMutation(ref, record.clientMutationId);
     // A background pin refresh can clear the ref's arm while this write was in
     // flight (it reads the outbox empty before the commit), so re-arm on a
     // successful non-canceled commit rather than wait for the next hydration's
@@ -586,7 +551,7 @@ export function createThreadsEnqueue(deps: ThreadsEnqueueDeps) {
     // predicate as the click's own arming: a pending hydration still keeps the
     // gate closed.
     if (committedUndelivered && dispatchReplayGateOpen(ref)) {
-      deps.dispatchableMutationRefs.add(ref);
+      addDispatchableMutationRef(ref);
       deps.wakeForegroundDuringRecovery(ref);
     }
     deps.notifyMutationPersistence([ref], { record });

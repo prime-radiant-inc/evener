@@ -7,7 +7,6 @@ import {
   type AppwireClientLike,
   compareBootGeneration,
   liveBootGeneration,
-  type ModelListResponse,
   notificationRoutingKey,
   pruneBackgroundHistoryBodies,
   type ThreadModel,
@@ -23,21 +22,35 @@ import { isEntryTranscriptBackgroundOnly } from "./entryTranscriptRoutes";
 import type { MutationRecord } from "./mutationOutbox";
 import { captureOutlineHistory, captureOutlineOverlay } from "./outlineTranscriptSync";
 import { filterOverlayNotices } from "./overlayNotices";
+import {
+  deleteHostModelList,
+  invalidateGoalResponseFallback,
+  invalidateNotesResponseFallback,
+} from "./threadsControlState";
 import { appendFrameTime } from "./threadsErrors";
 import {
   adoptThreadSourceBootGeneration,
-  collectPendingRefs,
   type HydrationOwnerKind,
   notificationRef,
   type PendingThreadHydration,
   targetsPendingHydration,
 } from "./threadsHydration";
+import { modelCatalogUpdatedHost } from "./threadsHydrationRead";
 import {
-  normalizeBackgroundHistoryBodies,
-  routeByNotificationKey,
-  statusLeavesWaitUnread,
-  type ThreadModelIndex,
-} from "./threadsPublication";
+  advanceCurrentAppliedSequence,
+  collectOwnedPendingRefs,
+  getHeldBackgroundOverlay,
+  getPendingThreadHydration,
+  getThreadsIndex,
+  getWatchedThreadsIndex,
+  getWatchIncludeTurns,
+  hasHeldBackgroundOverlay,
+  hydrationIntentFor,
+  refsForThreadId,
+  setHeldBackgroundOverlay,
+} from "./threadsHydrationState";
+import { getMutationRuntime, noteMutationStateChange } from "./threadsOutboxState";
+import { normalizeBackgroundHistoryBodies, routeByNotificationKey, statusLeavesWaitUnread } from "./threadsPublication";
 import {
   applyThreadUpdates,
   applyToMap,
@@ -45,46 +58,33 @@ import {
   isFallbackInvalidatingPush,
   newlyInvalidatedHistoryRefs,
 } from "./threadsResync";
-import type { MutationRuntime } from "./threadsSend";
+import { type MutationRuntime, trackedThreadModel } from "./threadsSend";
 import type { HydrationIntent, RecordedElsewhereChange, ThreadsStoreState } from "./threadsTypes";
 import { getReadyEpoch, getWiredClient } from "./wiredClient";
-
-const EMPTY_PENDING_REFS: ReadonlySet<string> = new Set();
 
 export interface ThreadsNotificationsDeps {
   store: StoreApi<ThreadsStoreState>;
   activeStops: ReadonlyMap<string, unknown>;
   invalidateResumeOnlyForReconnect(model: ThreadModel): ThreadModel;
-  modelCatalogUpdatedHost(n: AnyNotification): string | undefined;
-  modelListsByHost: Map<string, { cached?: ModelListResponse; pending?: Promise<ModelListResponse> }>;
-  currentRefsByThreadId: ReadonlyMap<string, Set<string>>;
-  currentAppliedSequences: Map<string, number>;
-  trackedThreadModel(ref: string): ThreadModel | undefined;
-  pendingThreadHydrations: Map<string, PendingThreadHydration>;
-  pendingWatchedHydrations: Map<string, PendingThreadHydration>;
-  threadsIndex: ThreadModelIndex;
-  watchedThreadsIndex: ThreadModelIndex;
-  heldBackgroundOverlays: Map<string, ThreadModel["overlay"]>;
-  watchIncludeTurns: ReadonlyMap<string, boolean>;
   reserveResidencyPending(ref: string, bytes: number): boolean;
   scheduleOwnedHydrationRetry(kind: HydrationOwnerKind, ref: string, pending: PendingThreadHydration): void;
-  invalidateGoalResponseFallback(ref: string): void;
-  invalidateNotesResponseFallback(ref: string): void;
-  getMutationRuntime(): MutationRuntime | null;
-  consumeQueueRows(
-    ref: string,
-    previous: ThreadModel | undefined,
-    consumed: readonly string[],
-    nextQueue?: ThreadModel["queue"],
-  ): boolean;
-  noteMutationStateChange(ref: string): void;
-  pendingConsumedSettlements: Map<string, Set<string>>;
-  consumedQueueRows: ReadonlyMap<string, unknown>;
-  pruneConsumedQueueRows(ref: string, model: ThreadModel | undefined): void;
-  settleConsumedFromModel(runtime: MutationRuntime, ref: string, model: ThreadModel): void;
-  publishRecordedElsewhere(change: RecordedElsewhereChange): void;
-  announceRecorded(runtime: MutationRuntime, removed: readonly MutationRecord[]): void;
-  refreshMutationPins(runtime: MutationRuntime, targetRefs: Iterable<string>): Promise<void>;
+  consumedQueue: {
+    consumeQueueRows(
+      ref: string,
+      previous: ThreadModel | undefined,
+      consumed: readonly string[],
+      nextQueue?: ThreadModel["queue"],
+    ): boolean;
+    pruneConsumedQueueRows(ref: string, model: ThreadModel | undefined): void;
+    settleConsumedFromModel(runtime: MutationRuntime, ref: string, model: ThreadModel): void;
+    pendingConsumedSettlements: Map<string, Set<string>>;
+    consumedQueueRows: ReadonlyMap<string, unknown>;
+  };
+  outbox: {
+    publishRecordedElsewhere(change: RecordedElsewhereChange): void;
+    announceRecorded(runtime: MutationRuntime, removed: readonly MutationRecord[]): void;
+    refreshMutationPins(runtime: MutationRuntime, targetRefs: Iterable<string>): Promise<void>;
+  };
   handleReady(client: AppwireClientLike, epoch: number, ref?: string): Promise<void>;
   refreshTrackedThread(
     client: AppwireClientLike,
@@ -94,26 +94,11 @@ export interface ThreadsNotificationsDeps {
     opts?: { intent?: HydrationIntent },
   ): Promise<unknown>;
   refreshWatchedThread(client: AppwireClientLike, epoch: number, ref: string, force?: boolean): Promise<void>;
-  hydrationIntentFor(ref: string): HydrationIntent;
 }
 
 export function createThreadsNotifications(deps: ThreadsNotificationsDeps) {
-  const {
-    store,
-    activeStops,
-    invalidateResumeOnlyForReconnect,
-    modelListsByHost,
-    currentRefsByThreadId,
-    currentAppliedSequences,
-    pendingThreadHydrations,
-    pendingWatchedHydrations,
-    threadsIndex,
-    watchedThreadsIndex,
-    heldBackgroundOverlays,
-    watchIncludeTurns,
-    pendingConsumedSettlements,
-    consumedQueueRows,
-  } = deps;
+  const { store, activeStops, invalidateResumeOnlyForReconnect, consumedQueue, outbox } = deps;
+  const { pendingConsumedSettlements, consumedQueueRows } = consumedQueue;
 
   // Keep one base per live model, never a chain of revisions.
   const conversationSnapshots = new WeakMap<ThreadModel, ThreadModel>();
@@ -160,12 +145,9 @@ export function createThreadsNotifications(deps: ThreadsNotificationsDeps) {
 
   function routedRefsFor(route: ReturnType<typeof notificationRoutingKey>): string[] {
     if (!route) return [];
-    return "ref" in route ? [route.ref] : [...(currentRefsByThreadId.get(route.threadId) ?? [])];
+    return "ref" in route ? [route.ref] : refsForThreadId(route.threadId);
   }
 
-  // A live frame stamps the generation its own publisher booted under. Adoption
-  // precedes this frame's own fold so a replacement's first frame retires the
-  // daemon it replaced.
   function adoptNotificationBootGeneration(
     n: AnyNotification,
     refs: readonly string[],
@@ -178,44 +160,20 @@ export function createThreadsNotifications(deps: ThreadsNotificationsDeps) {
     const stamped = (n.params as { bootGeneration?: string }).bootGeneration;
     const live = liveBootGeneration(stamped);
     for (const ref of refs) {
-      adoptThreadSourceBootGeneration(wiredClient, ref, live, deps.trackedThreadModel(ref)?.history?.bootGeneration);
+      adoptThreadSourceBootGeneration(wiredClient, ref, live, trackedThreadModel(store, ref)?.history?.bootGeneration);
     }
   }
 
   function advanceAppliedSequences(n: AnyNotification, refs: readonly string[]): void {
     for (const ref of refs) {
-      const pending = pendingThreadHydrations.get(ref);
+      const pending = getPendingThreadHydration(ref);
       if (pending && targetsPendingHydration(n, pending)) continue;
-      currentAppliedSequences.set(ref, (currentAppliedSequences.get(ref) ?? 0) + 1);
+      advanceCurrentAppliedSequence(ref);
     }
   }
 
-  function collectPendingRefsFor(
-    pendingMap: Map<string, PendingThreadHydration>,
-    kind: HydrationOwnerKind,
-    n: AnyNotification,
-    acceptedPendingRefs: Set<string> | undefined,
-  ): ReadonlySet<string> {
-    if (pendingMap.size === 0) return EMPTY_PENDING_REFS;
-    const refs = new Set<string>();
-    collectPendingRefs(
-      pendingMap,
-      kind,
-      n,
-      refs,
-      acceptedPendingRefs,
-      currentAppliedSequences,
-      deps.reserveResidencyPending,
-      deps.scheduleOwnedHydrationRetry,
-    );
-    return refs.size > 0 ? refs : EMPTY_PENDING_REFS;
-  }
-
-  // A fresh foreground lifetime is restoring this display from the durable
-  // outline; frames that land during the lookup keep their live bodies but
-  // must not publish the held notices.
   function applyHeldBackgroundOverlay(ref: string, displayed: ThreadModel, n: AnyNotification): ThreadModel {
-    const held = heldBackgroundOverlays.get(ref);
+    const held = getHeldBackgroundOverlay(ref);
     if (held !== undefined) {
       let nextHeld = held;
       if (n.method === "overlay/reset") {
@@ -225,7 +183,7 @@ export function createThreadsNotifications(deps: ThreadsNotificationsDeps) {
       }
       const newNotices = filterOverlayNotices(displayed.overlay, true);
       if (Object.keys(newNotices).length > 0) nextHeld = { ...nextHeld, ...newNotices };
-      if (nextHeld !== held) heldBackgroundOverlays.set(ref, nextHeld);
+      if (nextHeld !== held) setHeldBackgroundOverlay(ref, nextHeld);
     }
     const overlay = filterOverlayNotices(displayed.overlay, false);
     return displayed.history === undefined
@@ -248,7 +206,7 @@ export function createThreadsNotifications(deps: ThreadsNotificationsDeps) {
       n.method !== "overlay/delta" && isEntryTranscriptBackgroundOnly(ref)
         ? normalizeBackgroundHistoryBodies(ref, captured)
         : captured;
-    return heldBackgroundOverlays.has(ref) ? applyHeldBackgroundOverlay(ref, displayed, n) : displayed;
+    return hasHeldBackgroundOverlay(ref) ? applyHeldBackgroundOverlay(ref, displayed, n) : displayed;
   }
 
   function invalidateFallbackRefs(
@@ -261,11 +219,11 @@ export function createThreadsNotifications(deps: ThreadsNotificationsDeps) {
     if (n.method === "evener/goal/updated") {
       for (const ref of acceptedThreads) acceptedGoalRefs.add(ref);
       for (const ref of acceptedWatchedThreads) acceptedGoalRefs.add(ref);
-      for (const ref of acceptedGoalRefs) deps.invalidateGoalResponseFallback(ref);
+      for (const ref of acceptedGoalRefs) invalidateGoalResponseFallback(ref);
     } else if (n.method === "evener/notes/updated") {
       for (const ref of acceptedThreads) acceptedNotesRefs.add(ref);
       for (const ref of acceptedWatchedThreads) acceptedNotesRefs.add(ref);
-      for (const ref of acceptedNotesRefs) deps.invalidateNotesResponseFallback(ref);
+      for (const ref of acceptedNotesRefs) invalidateNotesResponseFallback(ref);
     }
   }
 
@@ -309,8 +267,8 @@ export function createThreadsNotifications(deps: ThreadsNotificationsDeps) {
     // A frame behind the snapshot the client already holds cannot prove a
     // removal; only a forward revision moves the queue it describes.
     const frameQueue = n.params.queue.revision > (consumedFrom?.queue?.revision ?? -1) ? n.params.queue : undefined;
-    const carried = deps.consumeQueueRows(settlementRef, consumedFrom, consumed, frameQueue);
-    deps.noteMutationStateChange(settlementRef);
+    const carried = consumedQueue.consumeQueueRows(settlementRef, consumedFrom, consumed, frameQueue);
+    noteMutationStateChange(settlementRef);
     store.setState((state) => {
       if (!state.mutationSnapshotRefs.has(settlementRef)) return state;
       const mutationSnapshotRefs = new Set(state.mutationSnapshotRefs);
@@ -327,7 +285,7 @@ export function createThreadsNotifications(deps: ThreadsNotificationsDeps) {
     if (!client) return;
     const epoch = getReadyEpoch();
     void deps.refreshTrackedThread(client, epoch, settlementRef, true, {
-      intent: deps.hydrationIntentFor(settlementRef),
+      intent: hydrationIntentFor(settlementRef),
     });
     void deps.refreshWatchedThread(client, epoch, settlementRef, true);
   }
@@ -358,13 +316,13 @@ export function createThreadsNotifications(deps: ThreadsNotificationsDeps) {
     }
     if (retireIds.length > 0) {
       if (withheld) {
-        deps.publishRecordedElsewhere({ kind: "recorded", ref: settlementRef, clientMutationIds: retireIds });
+        outbox.publishRecordedElsewhere({ kind: "recorded", ref: settlementRef, clientMutationIds: [...retireIds] });
       }
       void runtime.dispatcher
         .reconcileIdentities(retireIds)
         .then((removed) => {
-          deps.announceRecorded(runtime, removed);
-          return deps.refreshMutationPins(runtime, [settlementRef]);
+          outbox.announceRecorded(runtime, removed);
+          return outbox.refreshMutationPins(runtime, [settlementRef]);
         })
         .catch(() => {
           // A later snapshot or receipt retries the same identity settlement.
@@ -373,16 +331,14 @@ export function createThreadsNotifications(deps: ThreadsNotificationsDeps) {
     if (retainIds.length > 0) {
       void runtime.dispatcher
         .reconcileIdentities(retainIds, { retainDisplayCopy: true })
-        .then(() => deps.refreshMutationPins(runtime, [settlementRef]))
+        .then(() => outbox.refreshMutationPins(runtime, [settlementRef]))
         .catch(() => {
           // A later snapshot or receipt retries the same identity settlement.
         });
     }
     if (acceptedFrame && settledModel && !withheld) {
-      deps.settleConsumedFromModel(runtime, settlementRef, settledModel);
+      consumedQueue.settleConsumedFromModel(runtime, settlementRef, settledModel);
     }
-    // A cancellation announces itself as provenance, never as a consumed queue
-    // frame, so this is where its retained copy has to settle.
     if (
       settledModel &&
       !withheld &&
@@ -391,8 +347,8 @@ export function createThreadsNotifications(deps: ThreadsNotificationsDeps) {
         pendingConsumedSettlements.has(settlementRef) ||
         consumedQueueRows.has(settlementRef))
     ) {
-      deps.pruneConsumedQueueRows(settlementRef, settledModel);
-      deps.settleConsumedFromModel(runtime, settlementRef, settledModel);
+      consumedQueue.pruneConsumedQueueRows(settlementRef, settledModel);
+      consumedQueue.settleConsumedFromModel(runtime, settlementRef, settledModel);
     }
   }
 
@@ -403,8 +359,8 @@ export function createThreadsNotifications(deps: ThreadsNotificationsDeps) {
     previousThreads: ReadonlyMap<string, ThreadModel>,
     threads: ReadonlyMap<string, ThreadModel>,
     watchedThreads: ReadonlyMap<string, ThreadModel>,
-    nextThreads: ReadonlyMap<string, ThreadModel> | undefined,
-    nextWatchedThreads: ReadonlyMap<string, ThreadModel> | undefined,
+    nextThreads: ReadonlyMap<string, ThreadModel> | null,
+    nextWatchedThreads: ReadonlyMap<string, ThreadModel> | null,
     pendingRefs: ReadonlySet<string>,
     pendingWatchedRefs: ReadonlySet<string>,
   ): void {
@@ -414,7 +370,7 @@ export function createThreadsNotifications(deps: ThreadsNotificationsDeps) {
       n.method === "thread/queueChanged" ||
       n.method === "thread/conversation-provenance/changed";
     if (!shouldSettle || !settlementRef) return;
-    const runtime = deps.getMutationRuntime();
+    const runtime = getMutationRuntime();
     if (n.method === "thread/queueChanged") {
       settleQueueChangedNotification(n, settlementRef, previousThreads, runtime);
       return;
@@ -453,7 +409,7 @@ export function createThreadsNotifications(deps: ThreadsNotificationsDeps) {
   function collectRefreshRefs(
     n: AnyNotification,
     beforeMap: ReadonlyMap<string, ThreadModel>,
-    afterMap: ReadonlyMap<string, ThreadModel> | undefined,
+    afterMap: ReadonlyMap<string, ThreadModel> | null,
     changedRefs: readonly string[],
     surfaceBeforeMap: ReadonlyMap<string, ThreadModel> = beforeMap,
   ): Set<string> {
@@ -484,7 +440,7 @@ export function createThreadsNotifications(deps: ThreadsNotificationsDeps) {
     if (!client) return;
     const epoch = getReadyEpoch();
     for (const ref of refreshThreadRefs) {
-      void deps.refreshTrackedThread(client, epoch, ref, true, { intent: deps.hydrationIntentFor(ref) });
+      void deps.refreshTrackedThread(client, epoch, ref, true, { intent: hydrationIntentFor(ref) });
     }
     for (const ref of refreshWatchedRefs) {
       void deps.refreshWatchedThread(client, epoch, ref, true);
@@ -499,8 +455,8 @@ export function createThreadsNotifications(deps: ThreadsNotificationsDeps) {
       if (client) void deps.handleReady(client, getReadyEpoch(), n.params.ref);
       return;
     }
-    const updatedHost = deps.modelCatalogUpdatedHost(n);
-    if (updatedHost !== undefined) modelListsByHost.delete(updatedHost);
+    const updatedHost = modelCatalogUpdatedHost(n);
+    if (updatedHost !== undefined) deleteHostModelList(updatedHost);
     const mutationIdentities = notificationMutationIdentities(n);
     const now = Date.now();
     const wiredClient = getWiredClient();
@@ -518,17 +474,27 @@ export function createThreadsNotifications(deps: ThreadsNotificationsDeps) {
         ? acceptedGoalRefs
         : acceptedNotesRefs
       : undefined;
-    const pendingRefs = collectPendingRefsFor(pendingThreadHydrations, "thread", n, acceptedPendingRefs);
-    const pendingWatchedRefs = collectPendingRefsFor(pendingWatchedHydrations, "watched", n, acceptedPendingRefs);
+    const pendingRefs = collectOwnedPendingRefs(
+      "thread",
+      n,
+      acceptedPendingRefs,
+      deps.reserveResidencyPending,
+      deps.scheduleOwnedHydrationRetry,
+    );
+    const pendingWatchedRefs = collectOwnedPendingRefs(
+      "watched",
+      n,
+      acceptedPendingRefs,
+      deps.reserveResidencyPending,
+      deps.scheduleOwnedHydrationRetry,
+    );
 
-    // Read after the frame was offered to the pending reads: one that cannot
-    // hold it publishes what it held.
     const { threads, frameTimes, watchedThreads } = store.getState();
     const threadResult = applyToMap(
       routeByNotificationKey,
       foldNotificationForStore,
       threads,
-      threadsIndex,
+      getThreadsIndex(),
       n,
       now,
       pendingRefs,
@@ -538,7 +504,7 @@ export function createThreadsNotifications(deps: ThreadsNotificationsDeps) {
       routeByNotificationKey,
       foldNotificationForStore,
       watchedThreads,
-      watchedThreadsIndex,
+      getWatchedThreadsIndex(),
       n,
       now,
       pendingWatchedRefs,
@@ -557,7 +523,7 @@ export function createThreadsNotifications(deps: ThreadsNotificationsDeps) {
     const nextWatchedThreads = applyThreadUpdates(watchedThreads, watchedResult.updated, (ref, model) => {
       const captured = liveHistory ? captureOutlineHistory(ref, model, watchedThreads.get(ref), true) : model;
       if (liveOverlay) captureOutlineOverlay(ref, captured, watchedThreads.get(ref)?.overlay, deltaKey);
-      return watchIncludeTurns.get(ref) ? captured : pruneBackgroundHistoryBodies(captured);
+      return getWatchIncludeTurns(ref) ? captured : pruneBackgroundHistoryBodies(captured);
     });
 
     invalidateFallbackRefs(

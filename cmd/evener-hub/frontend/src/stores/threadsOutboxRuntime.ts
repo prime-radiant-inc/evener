@@ -18,7 +18,6 @@ import {
 import type { StoreApi } from "zustand/vanilla";
 import { hydrateMutationPayload } from "./attachmentHydration";
 import { browserBroadcastChannelFactory } from "./browserBroadcastChannel";
-import type { MutationOutboxOptions } from "./mutationOutbox";
 import {
   effectiveWireId,
   type MutationCommit,
@@ -33,22 +32,68 @@ import {
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
 import { shardedMap } from "./shardedMap";
 import { canonicalThreadOwnerActive, foregroundHolds, hasFinalReleaseOwner } from "./threadOwners";
+import { displayConfirmedLive, releaseCacheLifetime, releaseCacheShell } from "./threadsClaims";
 import {
-  displayConfirmedLive,
-  pinMutationRef,
-  releaseCacheLifetime,
-  releaseCacheShell,
-  unpinMutationRef,
-} from "./threadsClaims";
-import type { HydrationOwnerKind, PendingThreadHydration } from "./threadsHydration";
-import type { ThreadModelIndex } from "./threadsPublication";
-import { removeThreadModelIndex, threadInstanceID } from "./threadsPublication";
+  getNotesUpdateGeneration,
+  invalidateGoalResponseFallback,
+  isCurrentNotesUpdateGeneration,
+  isLatestNotesIntentSequence,
+  recordNotesIntentSequence,
+} from "./threadsControlState";
+import { setThreadRepairing } from "./threadsHydration";
+import {
+  deleteCacheLifetimeHeld,
+  deletePendingHydration,
+  dispatchReplayGateOpen,
+  getInflightHydrates,
+  getPendingThreadHydration,
+  getPendingWatchedHydration,
+  getResidencyIfCreated,
+  getThreadReadSequence,
+  getThreadsIndex,
+  getWatchedThreadsIndex,
+  getWatchRefCount,
+  pinThreadMutationRef,
+  retireOwnedHydration,
+  retirePendingHydrationByRef,
+  retireTrackedHydrationRegistration,
+  syncTranscriptResidencyOwners,
+  unpinThreadMutationRef,
+} from "./threadsHydrationState";
+import {
+  clearDaemonlessResends,
+  deleteDispatchableRef,
+  discoveryReadIsCurrent,
+  getDaemonlessResend,
+  getDispatchReadyClient,
+  getDispatchReadyEpoch,
+  getMutationBroadcastChannelFactoryForTests,
+  getMutationStateGeneration,
+  getMutationStorageForTests,
+  getMutationRuntime as getStoredMutationRuntime,
+  hasPendingMutationReconciliation,
+  isDispatchableMutationRef,
+  mutationPersistenceListenerList,
+  noteHandledMutation,
+  noteMutationStateChange,
+  notifyHumanNoteAcknowledged,
+  replaceUndeliveredMutations,
+  setMutationRuntime,
+  subscribeMutationPersistenceListener,
+  subscribeUnsentMessageListener,
+  unsentMessageListenerList,
+} from "./threadsOutboxState";
+import {
+  putThreadModels as putThreadModelsInPeer,
+  removeThreadModelIndex,
+  replaceThread,
+  threadInstanceID,
+} from "./threadsPublication";
 import { retryFailedAcceptedCopyReplay } from "./threadsResync";
-import type { MutationRuntime } from "./threadsSend";
+import { type MutationRuntime, trackedThreadModel } from "./threadsSend";
 import type {
   MutationPersistenceListener,
   MutationPersistenceSnapshot,
-  PreviewEntry,
   RecordedElsewhereChange,
   RecordedElsewhereListener,
   RetryScheduler,
@@ -56,44 +101,15 @@ import type {
   UnsentMessageChange,
   UnsentMessageListener,
 } from "./threadsTypes";
-import type { TranscriptResidency } from "./transcriptResidency";
 import { getReadyEpoch, getWiredClient } from "./wiredClient";
 
 export interface ThreadsOutboxRuntimeDeps {
   threadsStore: StoreApi<ThreadsStoreState>;
-  getMutationRuntime(): MutationRuntime | null;
-  setMutationRuntime(runtime: MutationRuntime | null): void;
-  mutationStorageForTests(): MutationOutboxIndexedDB | null;
-  createMutationBroadcastChannelForTests(): NonNullable<MutationOutboxOptions["createBroadcastChannel"]> | undefined;
-  dispatchReadyClient(): AppwireClientLike | null;
-  dispatchReadyEpoch(): number;
   backpressureRetryScheduler(): RetryScheduler;
-  residencyIfCreated(): TranscriptResidency | undefined;
-  cacheLifetimeHeld: Map<string, boolean>;
-  dispatchableMutationRefs: Set<string>;
-  failedAcceptedCopyReplays: Map<string, { failures: number; retryAt: number }>;
-  inFlightResumes: Map<string, { targetRef?: string }>;
-  inflightHydrates: { get(ref: string): Promise<unknown> | undefined; delete(ref: string): void };
-  mutationPersistenceListeners: Set<MutationPersistenceListener>;
-  unsentMessageListeners: Set<UnsentMessageListener>;
-  onHumanNoteAcknowledged(record: MutationRecord, note: string): void;
-  mutationStateGenerations: Map<string, number>;
-  notesLatestIntentSequences: Map<string, number>;
-  notesUpdateGenerations: Map<string, number>;
-  pendingMutationReconciliations: Map<string, Promise<void>>;
-  pendingThreadHydrations: Map<string, PendingThreadHydration>;
-  pendingWatchedHydrations: Map<string, PendingThreadHydration>;
-  previewEntries: Map<string, PreviewEntry>;
-  shutdownDispatchGates: Map<string, number>;
-  threadReadSequences: Map<string, number>;
-  threadsIndex: ThreadModelIndex;
-  watchRefCounts: Map<string, number>;
-  clearThreadRepairingIfUnowned(ref: string): void;
+  isResumeInFlight(targetRef: string): boolean;
+  isShutdownDispatchGated(targetRef: string): boolean;
   deleteCachedRefs(refs: string[]): void;
   discardCanceledMutations(targetRef: string): Promise<void>;
-  discardSupersededInstanceCanceled(targetRef: string, supersededThreadId: string): void;
-  discoveryReadIsCurrent(ref: string): boolean;
-  dispatchReplayGateOpen(ref: string): boolean;
   forgetConsumedQueueRows(ref: string): void;
   handleReady(
     client: AppwireClientLike,
@@ -107,29 +123,8 @@ export interface ThreadsOutboxRuntimeDeps {
       paced?: boolean;
     },
   ): Promise<void>;
-  invalidateGoalResponseFallback(ref: string): void;
-  noteHandledMutation(clientMutationId: string): void;
-  noteMutationStateChange(ref: string): void;
-  putThreadModels(ref: string, thread: ThreadModel | undefined, watched: ThreadModel | undefined): void;
-  replaceThread(
-    models: ReadonlyMap<string, ThreadModel>,
-    ref: string,
-    update: (model: ThreadModel) => ThreadModel,
-  ): ReadonlyMap<string, ThreadModel>;
-  replaceUndeliveredMutations(ref: string, clientMutationIds: Iterable<string>): void;
   resumeOnlyDispatchable(ref: string): boolean;
-  retireCanonicalHydrationOwnership(ref: string): void;
-  retireOwnedHydration(kind: HydrationOwnerKind, ref: string): void;
-  retirePendingHydration(
-    ref: string,
-    pending: PendingThreadHydration,
-    pendingHydrations: Map<string, PendingThreadHydration>,
-  ): void;
-  retireTrackedHydrationRegistration(ref: string): void;
-  retryTrackedHydration(client: AppwireClientLike, epoch: number, ref: string): Promise<void>;
-  retryWatchedHydration(client: AppwireClientLike, epoch: number, ref: string): Promise<void>;
-  syncTranscriptResidencyOwners(ref: string): void;
-  trackedThreadModel(ref: string): ThreadModel | undefined;
+  retryHydration(kind: "thread" | "watched", client: AppwireClientLike, epoch: number, ref: string): Promise<void>;
 }
 
 export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
@@ -226,7 +221,7 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
     targetRefs: Iterable<string>,
   ): Promise<void> {
     for (const targetRef of targetRefs) {
-      const settled = settledSourceIds(deps.trackedThreadModel(targetRef));
+      const settled = settledSourceIds(trackedThreadModel(deps.threadsStore, targetRef));
       if (settled.size === 0) continue;
       let retired: string[] = [];
       try {
@@ -253,12 +248,11 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
     }
   }
   function subscribeUnsentMessages(listener: UnsentMessageListener): () => void {
-    deps.unsentMessageListeners.add(listener);
-    return () => deps.unsentMessageListeners.delete(listener);
+    return subscribeUnsentMessageListener(listener);
   }
 
   function publishUnsentMessage(change: UnsentMessageChange): void {
-    for (const listener of deps.unsentMessageListeners) listener(change);
+    for (const listener of unsentMessageListenerList()) listener(change);
   }
 
   function noteUnsentMessage(record: MutationOutboxRecord, requeuedAs?: string): void {
@@ -285,7 +279,7 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
 
   // The newest read of `ref` that this page asked for.
   function latestReadSequence(ref: string): number {
-    return deps.threadReadSequences.get(ref) ?? 0;
+    return getThreadReadSequence(ref);
   }
 
   // The tabs share the outbox but not their connections: one whose own connection
@@ -300,12 +294,12 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
   }
 
   function isCurrentMutationRuntime(runtime: MutationRuntime | null): runtime is MutationRuntime {
-    return runtime?.active === true && deps.getMutationRuntime() === runtime;
+    return runtime?.active === true && getStoredMutationRuntime() === runtime;
   }
 
   function notifyMutationPersistence(targetRefs: Iterable<string>, committed?: MutationCommit): void {
     const refs = [...new Set(targetRefs)];
-    for (const listener of deps.mutationPersistenceListeners) {
+    for (const listener of mutationPersistenceListenerList()) {
       try {
         listener(refs, committed);
       } catch (error) {
@@ -326,65 +320,73 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
     return heldInstanceId === threadInstanceID(cleared) || displayConfirmedLive(held);
   }
 
+  const syncOwners = (ref: string) => syncTranscriptResidencyOwners(deps.threadsStore, ref);
+  const clearRepairingIfUnowned = (ref: string) => {
+    if (canonicalThreadOwnerActive(ref)) return;
+    if (getWatchRefCount(ref) > 0) return;
+    setThreadRepairing(deps.threadsStore, ref, false);
+  };
+  const discardSupersededInstanceCanceled = (targetRef: string, supersededThreadId: string): void => {
+    const runtime = getStoredMutationRuntime();
+    if (!runtime) return;
+    void runtime.storage
+      .discardCanceledOfInstance(targetRef, supersededThreadId)
+      .then(() => {
+        if (!isCurrentMutationRuntime(runtime)) return;
+        noteMutationStateChange(targetRef);
+        notifyMutationPersistence([targetRef]);
+        void refreshMutationPinAfterRemoval(runtime, targetRef).catch(() => {});
+      })
+      .catch(() => {});
+  };
+  const putThreadModels = (ref: string, thread: ThreadModel | undefined, watched: ThreadModel | undefined): void => {
+    putThreadModelsInPeer(
+      deps.threadsStore,
+      getThreadsIndex(),
+      getWatchedThreadsIndex(),
+      ref,
+      thread,
+      watched,
+      discardSupersededInstanceCanceled,
+    );
+  };
+
   async function applyClearResponse(
     targetRef: string,
     response: ThreadClearResponse,
     record: MutationOutboxRecord,
   ): Promise<void> {
-    deps.invalidateGoalResponseFallback(targetRef);
+    invalidateGoalResponseFallback(targetRef);
     const model = hydrateThread({ thread: response.thread }, targetRef, Date.now());
     const closedInstanceId = record.payload.expectedInstanceId;
     const pastClear = (held: ThreadModel | undefined) => heldPastClear(held, closedInstanceId, model);
-    if (pastClear(deps.trackedThreadModel(targetRef))) {
-      // Rows canceled in the session already on screen keep their Retry.
-      if (typeof closedInstanceId === "string") deps.discardSupersededInstanceCanceled(targetRef, closedInstanceId);
+    if (pastClear(trackedThreadModel(deps.threadsStore, targetRef))) {
+      if (typeof closedInstanceId === "string") discardSupersededInstanceCanceled(targetRef, closedInstanceId);
     } else {
-      // The cleared model must never publish while the ref's canceled rows are
-      // still durable: a Retry pressed against the published state, or a
-      // discovery scan, would otherwise face a thread that claims to be cleared
-      // but still holds live canceled rows in storage. The discard stays
-      // best-effort - a failed write keeps the rows and publishes anyway - and
-      // retryBlockedMutation's press-time refusal is what closes that residue.
       await deps.discardCanceledMutations(targetRef);
     }
-    // Before anything behind the Clear can go out. A write that fails leaves the
-    // Clear unsettled, and its replayed answer comes back here.
     await requireMutationRuntime().storage.moveMessagesBehindClear(response.receipt.clientMutationId, {
       threadId: model.threadId,
       instanceId: model.instanceId,
     });
     deps.forgetConsumedQueueRows(targetRef);
-    // Judged after the awaits: a read can publish the replacement during them.
     const stateBefore = deps.threadsStore.getState();
     const keepThread = pastClear(stateBefore.threads.get(targetRef));
     const keepWatched = pastClear(stateBefore.watchedThreads.get(targetRef));
-    const keepTracked = pastClear(deps.trackedThreadModel(targetRef));
-    // The session-content clear's cache hook: the cleared model is a bare
-    // hydrate with no history, so it would never match the write gates;
-    // deleting the record in the same step is what keeps a cleared session's
-    // next reload from painting pre-clear content from the shell.
+    const keepTracked = pastClear(trackedThreadModel(deps.threadsStore, targetRef));
     if (!keepTracked) deps.deleteCachedRefs([targetRef]);
-    // A read in flight over a replaced model may predate the clear, so it must
-    // not publish. It may equally carry rows this response lacks, so a fresh read
-    // takes its place below.
-    const pendingThread = keepThread ? undefined : deps.pendingThreadHydrations.get(targetRef);
-    if (pendingThread) deps.retirePendingHydration(targetRef, pendingThread, deps.pendingThreadHydrations);
-    const pendingWatched = keepWatched ? undefined : deps.pendingWatchedHydrations.get(targetRef);
-    if (pendingWatched) deps.retirePendingHydration(targetRef, pendingWatched, deps.pendingWatchedHydrations);
-    const replaceThread = stateBefore.threads.has(targetRef) && !keepThread;
-    // One setState for both maps (putThreadModels), so a synchronous subscriber
-    // never sees threads cleared while watchedThreads still holds the old turns;
-    // both routing indexes are maintained in the same step.
-    deps.putThreadModels(
+    const pendingThread = keepThread ? undefined : getPendingThreadHydration(targetRef);
+    if (pendingThread) retirePendingHydrationByRef("thread", targetRef, pendingThread);
+    const pendingWatched = keepWatched ? undefined : getPendingWatchedHydration(targetRef);
+    if (pendingWatched) retirePendingHydrationByRef("watched", targetRef, pendingWatched);
+    const shouldReplaceThread = stateBefore.threads.has(targetRef) && !keepThread;
+    putThreadModels(
       targetRef,
-      replaceThread ? model : undefined,
+      shouldReplaceThread ? model : undefined,
       stateBefore.watchedThreads.has(targetRef) && !keepWatched ? model : undefined,
     );
-    // A kept model's own read or frames already decided the ref's authority.
     if (!keepTracked) {
       deps.threadsStore.setState((state) => {
-        // This authoritative replacement retired the shell's pending read, so
-        // publishThreadHydration will never clear its verification metadata.
         const cacheLifetimes = releaseCacheShell(state.cacheLifetimes, targetRef);
         const mutationAuthorityRefs = new Set(state.mutationAuthorityRefs);
         if (response.thread.evener.mutationStateAuthoritative === true) mutationAuthorityRefs.add(targetRef);
@@ -396,21 +398,20 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
           cacheLifetimes,
           mutationAuthorityRefs,
           mutationSnapshotRefs,
-          hydrations: replaceThread
+          hydrations: shouldReplaceThread
             ? new Map(state.hydrations).set(targetRef, (state.hydrations.get(targetRef) ?? 0) + 1)
             : state.hydrations,
         };
       });
     }
-    // Reconnect owns a client that is not ready.
     const client = getWiredClient();
     if (client?.state !== "ready") return;
-    if (pendingThread) void deps.retryTrackedHydration(client, getReadyEpoch(), targetRef).catch(() => {});
-    if (pendingWatched) void deps.retryWatchedHydration(client, getReadyEpoch(), targetRef).catch(() => {});
+    if (pendingThread) void deps.retryHydration("thread", client, getReadyEpoch(), targetRef).catch(() => {});
+    if (pendingWatched) void deps.retryHydration("watched", client, getReadyEpoch(), targetRef).catch(() => {});
   }
 
   function dispatchGenerationReady(): boolean {
-    return getWiredClient() === deps.dispatchReadyClient() && getReadyEpoch() === deps.dispatchReadyEpoch();
+    return getWiredClient() === getDispatchReadyClient() && getReadyEpoch() === getDispatchReadyEpoch();
   }
 
   // A pane can drain its own durable queue while unrelated sessions recover.
@@ -419,7 +420,7 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
   function foregroundDispatchReady(ref: string): boolean {
     return (
       foregroundHolds(ref) > 0 &&
-      deps.dispatchReplayGateOpen(ref) &&
+      dispatchReplayGateOpen(ref) &&
       deps.threadsStore.getState().mutationAuthorityRefs.has(ref)
     );
   }
@@ -452,7 +453,7 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
       !(requireArmed && targetRef && foregroundDispatchReady(targetRef))
     )
       return null;
-    if (targetRef && requireArmed && !deps.dispatchableMutationRefs.has(targetRef)) return null;
+    if (targetRef && requireArmed && !isDispatchableMutationRef(targetRef)) return null;
     const state = deps.threadsStore.getState();
     // A storage-blocked ref (its reconcile failed only because storage would not
     // answer) is fenced here like any reconcile failure: the durable dispatcher
@@ -467,25 +468,10 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
     const storageBlockedWaived = storageBlocked && options?.storageBlockedAdmissible === true;
     if (
       targetRef &&
-      (((storageBlocked || deps.pendingMutationReconciliations.has(targetRef)) && !storageBlockedWaived) ||
-        // A Force stop this page started is its own fence for its whole drain
-        // window: the hub holds Stopping > 0 and refuses EVERY method there,
-        // turn/start included (cmd/evener-hub's sessionActionRecoveryError). Read
-        // independently of restartBlockingObligations, which a stale thread
-        // refresh can clear while the RPC is still in flight.
+      (((storageBlocked || hasPendingMutationReconciliation(targetRef)) && !storageBlockedWaived) ||
         state.stoppingRefs.has(targetRef) ||
-        // A reconnect read may allow folding, but explicit resume still owns
-        // the destination identity and its outbox reconciliation until it ends.
-        deps.inFlightResumes.has(targetRef) ||
-        Array.from(deps.inFlightResumes.values()).some((drive) => drive.targetRef === targetRef) ||
-        // A graceful shutdown's own cancellation write is in flight: the write is
-        // an await and is not itself a fence, so a dispatch already scheduled for
-        // the ref could be admitted in that window and put the row the Stop is
-        // cancelling on the wire (#4552). Read only for the dispatcher's armed
-        // lookup (requireArmed): the Send faces and the storage-failure direct
-        // fallback must stay exactly as they were (Jesse's ruling), so a Send
-        // during the window is still admitted.
-        (requireArmed && deps.shutdownDispatchGates.has(targetRef)) ||
+        deps.isResumeInFlight(targetRef) ||
+        (requireArmed && deps.isShutdownDispatchGated(targetRef)) ||
         // A merely-resumable session's send must dispatch: the hub folds its
         // resume into turn/start, so the obligation does not park the mutation.
         // Only turn/start is carved out of the hub's recovery admission, though,
@@ -517,29 +503,14 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
 
   function dropUnpinnedModel(ref: string): void {
     if (canonicalThreadOwnerActive(ref) || hasFinalReleaseOwner(ref)) return;
-    deps.cacheLifetimeHeld.delete(ref);
+    deleteCacheLifetimeHeld(ref);
     deps.forgetConsumedQueueRows(ref);
-    // Nothing owns this ref any more, so no scheduled retry may outlive it.
-    deps.retireOwnedHydration("thread", ref);
-    // A read still on the wire when the pin left belongs to the lifetime this
-    // drain just ended: retire its pending entry and its inflight bookkeeping
-    // the way releaseThread does, so a late resolution finds the publication
-    // fence closed — and a pane reopening here starts its own fresh
-    // hydration instead of adopting a promise whose rejection can no longer
-    // schedule a retry.
-    deps.pendingThreadHydrations.delete(ref);
-    deps.inflightHydrates.delete(ref);
-    // The settlement registration the claim entered for that read retires
-    // with the same lifetime, the way releaseThread's no-owner cleanup retires
-    // it beside the pending and inflight entries it ends: its read can no
-    // longer publish, so a reacquired background lease must issue a fresh read
-    // instead of awaiting it, and a parked opening waiter re-runs its verdict
-    // instead of riding the backstop for a settlement that never comes.
-    deps.retireTrackedHydrationRegistration(ref);
-    // The model is leaving `threads` here, so its index membership leaves with
-    // it (see putThreadModel/removeThreadModel — the membership paths).
+    retireOwnedHydration("thread", ref);
+    deletePendingHydration("thread", ref);
+    getInflightHydrates().delete(ref);
+    retireTrackedHydrationRegistration(ref);
     const dropped = deps.threadsStore.getState().threads.get(ref);
-    if (dropped) removeThreadModelIndex(deps.threadsIndex, dropped);
+    if (dropped) removeThreadModelIndex(getThreadsIndex(), dropped);
     // The clear's suppression and its lease end with this same final release
     // (removeThreadModel's own rule): premature suppression decays here too,
     // so a ref the pinned drain retires never stays suppressed with no model.
@@ -559,10 +530,10 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
       const cacheLifetimes = releaseCacheLifetime(state.cacheLifetimes, ref);
       return { threads, frameTimes, hydrations, cacheLifetimes };
     });
-    deps.residencyIfCreated()?.removed(ref);
+    getResidencyIfCreated()?.removed(ref);
     // With the last durable claim gone, the repair flag follows unless a
     // watcher still holds the ref.
-    deps.clearThreadRepairingIfUnowned(ref);
+    clearRepairingIfUnowned(ref);
   }
 
   async function refreshMutationPins(runtime: MutationRuntime, targetRefs: Iterable<string>): Promise<void> {
@@ -573,51 +544,30 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
     void pruneSettledTransientRefusals(runtime, targetRefs);
     for (const targetRef of targetRefs) {
       if (!isCurrentMutationRuntime(runtime)) return;
-      const generation = deps.mutationStateGenerations.get(targetRef) ?? 0;
-      // A failed read proves nothing, so it changes nothing: guessing "nothing is
-      // undelivered" here is what let a later storage-timeout send dispatch ahead
-      // of a committed row whose delivery no one had proven. The rejection still
-      // propagates, so a caller that relied on it (the hydration reconciliation
-      // aborts on it) keeps that flow.
+      const generation = getMutationStateGeneration(targetRef);
       const [outbox, optimistic] = await Promise.all([
         runtime.storage.listOutbox(targetRef),
         runtime.storage.listOptimistic(targetRef),
       ]);
       if (!isCurrentMutationRuntime(runtime)) return;
-      // A durable commit for this ref since the read began means this snapshot
-      // predates it: discard rather than replace the commit's own ids.
-      if ((deps.mutationStateGenerations.get(targetRef) ?? 0) !== generation) continue;
-      // A successful read is the authoritative snapshot: the ref's ids are
-      // exactly the rows with live work this read observed. A superseded row is
-      // terminal dead work - its send lives in the fresh row a mint queued,
-      // which the snapshot registers on its own - so it must not keep the
-      // fallback refused the way a canceled row never does either.
-      deps.replaceUndeliveredMutations(
+      if (getMutationStateGeneration(targetRef) !== generation) continue;
+      replaceUndeliveredMutations(
         targetRef,
         outbox
           .filter((record) => record.state !== "canceled" && record.state !== "superseded")
           .map((record) => record.clientMutationId),
       );
       if (outbox.length > 0) {
-        pinMutationRef(targetRef, deps.watchRefCounts, deps.syncTranscriptResidencyOwners);
+        pinThreadMutationRef(targetRef, syncOwners);
         continue;
       }
       if (optimistic.length > 0) {
-        pinMutationRef(targetRef, deps.watchRefCounts, deps.syncTranscriptResidencyOwners);
-        // An optimistic row is accepted (settled), never undelivered work - the
-        // empty outbox above already says so in the ids.
-        deps.dispatchableMutationRefs.delete(targetRef);
+        pinThreadMutationRef(targetRef, syncOwners);
+        deleteDispatchableRef(targetRef);
         continue;
       }
-      unpinMutationRef(
-        targetRef,
-        deps.previewEntries,
-        deps.watchRefCounts,
-        deps.syncTranscriptResidencyOwners,
-        deps.retireCanonicalHydrationOwnership,
-        deps.clearThreadRepairingIfUnowned,
-      );
-      deps.dispatchableMutationRefs.delete(targetRef);
+      unpinThreadMutationRef(targetRef, syncOwners, clearRepairingIfUnowned);
+      deleteDispatchableRef(targetRef);
       dropUnpinnedModel(targetRef);
     }
   }
@@ -634,41 +584,30 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
   // turn on the next discovery; a dispatch killed here costs the user's save.
   async function refreshMutationPinAfterRemoval(runtime: MutationRuntime, targetRef: string): Promise<void> {
     if (!isCurrentMutationRuntime(runtime)) return;
-    const generation = deps.mutationStateGenerations.get(targetRef) ?? 0;
-    // As in refreshMutationPins: a failed read proves nothing and changes
-    // nothing, so nothing here catches it.
+    const generation = getMutationStateGeneration(targetRef);
     const [outbox, optimistic] = await Promise.all([
       runtime.storage.listOutbox(targetRef),
       runtime.storage.listOptimistic(targetRef),
     ]);
     if (!isCurrentMutationRuntime(runtime)) return;
-    // As in refreshMutationPins: a commit since the read began outranks it.
-    if ((deps.mutationStateGenerations.get(targetRef) ?? 0) !== generation) return;
-    // As above, a superseded row is terminal dead work: only live rows count.
-    deps.replaceUndeliveredMutations(
+    if (getMutationStateGeneration(targetRef) !== generation) return;
+    replaceUndeliveredMutations(
       targetRef,
       outbox
         .filter((record) => record.state !== "canceled" && record.state !== "superseded")
         .map((record) => record.clientMutationId),
     );
     if (outbox.length > 0 || optimistic.length > 0) {
-      pinMutationRef(targetRef, deps.watchRefCounts, deps.syncTranscriptResidencyOwners);
+      pinThreadMutationRef(targetRef, syncOwners);
       return;
     }
-    unpinMutationRef(
-      targetRef,
-      deps.previewEntries,
-      deps.watchRefCounts,
-      deps.syncTranscriptResidencyOwners,
-      deps.retireCanonicalHydrationOwnership,
-      deps.clearThreadRepairingIfUnowned,
-    );
+    unpinThreadMutationRef(targetRef, syncOwners, clearRepairingIfUnowned);
     dropUnpinnedModel(targetRef);
   }
 
   function scheduleMutationDispatch(runtime: MutationRuntime, targetRefs: Iterable<string>): void {
     if (!isCurrentMutationRuntime(runtime)) return;
-    const refs = [...new Set(targetRefs)].filter((targetRef) => deps.dispatchableMutationRefs.has(targetRef));
+    const refs = [...new Set(targetRefs)].filter((targetRef) => isDispatchableMutationRef(targetRef));
     if (refs.length === 0) return;
     void runtime.dispatcher
       .dispatchTargets(refs)
@@ -712,11 +651,6 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
     return transientRefusalCancels.has(targetRef);
   }
 
-  // When the unanswered requests of a session no daemon runs may go out again,
-  // per ref. Each may start a daemon, so while they stay unanswered the pauses
-  // between them double up to a minute, the pace of an idle recovery scan.
-  const daemonlessResends = new Map<string, { pauseMs: number; dueAt: number }>();
-
   function handleDiscoveredMutations(
     runtime: MutationRuntime,
     targetRefs: string[],
@@ -736,7 +670,7 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
         const key = idleKeys?.get(ref);
         if (key === undefined) return true;
         const last = previous.get(ref);
-        if (deps.pendingThreadHydrations.has(ref) || deps.pendingMutationReconciliations.has(ref)) {
+        if (getPendingThreadHydration(ref) || hasPendingMutationReconciliation(ref)) {
           // A read spanning a tick still covers its original key, not later work.
           if (last) runtime.idleRecovery.set(ref, last);
           return last?.key !== key;
@@ -753,7 +687,7 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
         // Only a read sends an unanswered request again, so one that waits out
         // its pause is read when that ends. A resend re-queues under a new row,
         // so a pause it starts always comes with a new key.
-        const dueAt = daemonlessResends.get(ref)?.dueAt ?? 0;
+        const dueAt = getDaemonlessResend(ref)?.dueAt ?? 0;
         runtime.idleRecovery.set(ref, { key, retryAt: dueAt > now ? dueAt : now + 60_000 });
         return true;
       });
@@ -772,73 +706,44 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
     ];
     // An empty discovery requests a global projection; a fully deferred one does not.
     if (idleKeys && refs.length === 0) return;
-    for (const targetRef of refs) pinMutationRef(targetRef, deps.watchRefCounts, deps.syncTranscriptResidencyOwners);
+    for (const targetRef of refs) pinThreadMutationRef(targetRef, syncOwners);
     notifyMutationPersistence(refs);
     scheduleMutationDispatch(runtime, refs);
 
     const client = currentDispatchClient();
     if (!client) return;
-    const epoch = deps.dispatchReadyEpoch();
+    const epoch = getDispatchReadyEpoch();
     for (const targetRef of refs) {
-      if (deps.pendingMutationReconciliations.has(targetRef)) continue;
+      if (hasPendingMutationReconciliation(targetRef)) continue;
       const refState = deps.threadsStore.getState();
       if (
-        deps.dispatchableMutationRefs.has(targetRef) &&
+        isDispatchableMutationRef(targetRef) &&
         !refState.mutationReconciliationFailures.has(targetRef) &&
-        // A storage-blocked ref must fall through to handleReady's reconcile
-        // retry, not take the authority refresh: that refresh's outbox read
-        // would wedge on the same storage, and only a successful reconcile
-        // clears the storage-blocked fence.
         !refState.mutationReconciliationStorageBlocked.has(targetRef)
       ) {
-        // This ref owes no read, so no resync retries its failed replay.
         retryFailedAcceptedCopyReplay(
           runtime,
           targetRef,
           refState.mutationAuthorityRefs.has(targetRef),
-          deps.failedAcceptedCopyReplays,
           isCurrentMutationRuntime,
         );
-        // Another tab can block a shared record after this tab's snapshot.
-        // Cached authority cannot settle that newly uncertain send.
         void refreshUncertainMutationAuthority(runtime, client, epoch, targetRef).catch(() => {
-          // The next discovery pass retries after storage or transport recovers.
           runtime.idleRecovery.delete(targetRef);
         });
         continue;
       }
-      const pending = deps.pendingThreadHydrations.get(targetRef);
+      const pending = getPendingThreadHydration(targetRef);
       if (pending?.client === client && pending.epoch === epoch) continue;
-      // The ref stays discoverable while an accepted display copy waits. Only
-      // the periodic interval is a recovery scan for a healthy ref: every other
-      // reason is a real durable event or lifecycle transition, whose read is
-      // exactly the one a just-committed reply or a newly visible session
-      // depends on, so those keep reading. For an interval pass, a last
-      // authoritative read that already covers the ref's current mutation
-      // generation and owes no reconciliation leaves only live work or a real
-      // invalidation with something to recover.
       if (
         reason === "interval" &&
         refState.threads.has(targetRef) &&
         refState.mutationAuthorityRefs.has(targetRef) &&
         !refState.mutationReconciliationFailures.has(targetRef) &&
         !refState.mutationReconciliationStorageBlocked.has(targetRef) &&
-        deps.discoveryReadIsCurrent(targetRef)
+        discoveryReadIsCurrent(targetRef)
       ) {
-        retryFailedAcceptedCopyReplay(
-          runtime,
-          targetRef,
-          true,
-          deps.failedAcceptedCopyReplays,
-          isCurrentMutationRuntime,
-        );
-        void hydrateDiscoveryRefForWork(
-          runtime,
-          client,
-          epoch,
-          targetRef,
-          deps.mutationStateGenerations.get(targetRef) ?? 0,
-        );
+        retryFailedAcceptedCopyReplay(runtime, targetRef, true, isCurrentMutationRuntime);
+        void hydrateDiscoveryRefForWork(runtime, client, epoch, targetRef, getMutationStateGeneration(targetRef));
         continue;
       }
       void deps.handleReady(client, epoch, targetRef, { paced: true });
@@ -862,7 +767,7 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
       .listOutbox(targetRef)
       .then((records) => records.some((record) => record.state !== "canceled" && record.state !== "superseded"))
       .catch(() => true);
-    if (!hasWork && (deps.mutationStateGenerations.get(targetRef) ?? 0) === generation) return;
+    if (!hasWork && getMutationStateGeneration(targetRef) === generation) return;
     if (
       !isCurrentMutationRuntime(runtime) ||
       getWiredClient() !== client ||
@@ -870,7 +775,7 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
       client.state !== "ready"
     )
       return;
-    const pending = deps.pendingThreadHydrations.get(targetRef);
+    const pending = getPendingThreadHydration(targetRef);
     if (pending?.client === client && pending.epoch === epoch) return;
     void deps.handleReady(client, epoch, targetRef, { paced: true });
   }
@@ -882,9 +787,6 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
     targetRef: string,
   ): Promise<void> {
     const records = await runtime.storage.listOutbox(targetRef);
-    // A Stop that holds nothing asks for no read while no daemon runs its
-    // session: the hub tells a subscriber when one serves it again, and that read
-    // delivers it.
     const model = deps.threadsStore.getState().threads.get(targetRef);
     const stopsRest =
       model !== undefined &&
@@ -894,19 +796,19 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
       !records.some((record) => record.state === "blockedUnknown" && !(stopsRest && record.method === "turn/interrupt"))
     )
       return;
-    if (!isCurrentMutationRuntime(runtime) || currentDispatchClient() !== client || deps.dispatchReadyEpoch() !== epoch)
+    if (!isCurrentMutationRuntime(runtime) || currentDispatchClient() !== client || getDispatchReadyEpoch() !== epoch)
       return;
-    if (deps.pendingMutationReconciliations.has(targetRef) || deps.pendingThreadHydrations.has(targetRef)) return;
+    if (hasPendingMutationReconciliation(targetRef) || getPendingThreadHydration(targetRef)) return;
     await deps.handleReady(client, epoch, targetRef);
   }
 
   function getMutationRuntime(): MutationRuntime | null {
-    if (deps.getMutationRuntime()) return deps.getMutationRuntime();
+    if (getStoredMutationRuntime()) return getStoredMutationRuntime();
     if (!globalThis.indexedDB) return null;
 
     let runtime: MutationRuntime | null = null;
     const storage =
-      deps.mutationStorageForTests() ??
+      getMutationStorageForTests() ??
       new MutationOutboxIndexedDB({
         onWriteStalled: (waiting) => {
           if (isCurrentMutationRuntime(runtime)) deps.threadsStore.setState({ mutationWriteStalled: waiting });
@@ -923,26 +825,19 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
     const settleReceipt = storage.settleReceipt.bind(storage);
     storage.settleReceipt = async (clientMutationId, projectionState, queueEntryIds) => {
       const settled = await settleReceipt(clientMutationId, projectionState, queueEntryIds);
-      if (settled) deps.noteHandledMutation(clientMutationId);
+      if (settled) noteHandledMutation(clientMutationId);
       return settled;
     };
     const settleApplied = storage.settleApplied.bind(storage);
     storage.settleApplied = async (clientMutationId, options) => {
       const settled = await settleApplied(clientMutationId, options);
-      if (settled) deps.noteHandledMutation(clientMutationId);
+      if (settled) noteHandledMutation(clientMutationId);
       return settled;
     };
-    // The settlement's wire sweep retires the wire's sibling rows from storage;
-    // their in-memory registrations resolve through this listener, fired inside
-    // the settlement itself - synchronously, like the resend wrapper's
-    // retiredIds clearing - so a persistence read that fails next (a storage
-    // hiccup) cannot leave the fallback guard armed on rows that no longer
-    // exist. Clearing is idempotent and only ever names retired keys, so
-    // concurrent settlements are safe to interleave.
     storage.setRetiredIdsListener?.((retiredIds) => {
-      for (const retired of retiredIds) deps.noteHandledMutation(retired);
+      for (const retired of retiredIds) noteHandledMutation(retired);
     });
-    storage.setSettledListener((targetRef) => deps.noteMutationStateChange(targetRef));
+    storage.setSettledListener((targetRef) => noteMutationStateChange(targetRef));
     // §6's note-row supersede discard commits fire-and-forget AFTER the settle
     // that spawned it has already notified — the dispatcher's post-settlement
     // refresh may have completed before the cleanup's write does, and a
@@ -974,7 +869,7 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
         // The dispatcher's own state changes - a settle, a recovery transfer, a
         // blocked reclassification - invalidate in-flight reads for every ref it
         // names, on the rule noteMutationStateChange states.
-        for (const targetRef of targetRefs) deps.noteMutationStateChange(targetRef);
+        for (const targetRef of targetRefs) noteMutationStateChange(targetRef);
         if (isCurrentMutationRuntime(runtime)) {
           // #4342 (round-11 review): the transient refusal's rollback
           // reverted only attempt evidence - fields no queue projection
@@ -1015,7 +910,7 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
         // Let the periodic discovery pass refresh and reconcile. An immediate
         // read can prove absence while journal writes still fail, creating a
         // read/retry loop without giving persistence time to recover.
-        deps.dispatchableMutationRefs.delete(targetRef);
+        deleteDispatchableRef(targetRef);
       },
       onTransientRefusal: (record) => {
         if (!isCurrentMutationRuntime(runtime)) return;
@@ -1027,33 +922,29 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
       onClearResponse: applyClearResponse,
       onHumanNoteReconciled: (record) => {
         if (!isCurrentMutationRuntime(runtime)) return;
-        const model = deps.trackedThreadModel(record.targetRef);
-        if (model) deps.onHumanNoteAcknowledged(record, model.humanNote);
+        const model = trackedThreadModel(deps.threadsStore, record.targetRef);
+        if (model) notifyHumanNoteAcknowledged(record, model.humanNote);
       },
       prepareHumanNoteResponse: (record) => {
         const ref = record.targetRef;
-        const generation = deps.notesUpdateGenerations.get(ref);
-        deps.notesLatestIntentSequences.set(
-          ref,
-          Math.max(deps.notesLatestIntentSequences.get(ref) ?? 0, record.intentSequence),
-        );
+        const generation = getNotesUpdateGeneration(ref);
+        recordNotesIntentSequence(ref, record.intentSequence);
         return (response) => {
           if (!isCurrentMutationRuntime(runtime)) return;
           const current =
-            deps.notesUpdateGenerations.get(ref) === generation &&
-            deps.notesLatestIntentSequences.get(ref) === record.intentSequence;
+            isCurrentNotesUpdateGeneration(ref, generation) && isLatestNotesIntentSequence(ref, record.intentSequence);
           if (current) {
             deps.threadsStore.setState((state) => ({
-              threads: deps.replaceThread(state.threads, ref, (model) => ({ ...model, humanNote: response.note })),
-              watchedThreads: deps.replaceThread(state.watchedThreads, ref, (model) => ({
+              threads: replaceThread(state.threads, ref, (model) => ({ ...model, humanNote: response.note })),
+              watchedThreads: replaceThread(state.watchedThreads, ref, (model) => ({
                 ...model,
                 humanNote: response.note,
               })),
             }));
           }
-          deps.onHumanNoteAcknowledged(
+          notifyHumanNoteAcknowledged(
             record,
-            current ? response.note : (deps.trackedThreadModel(ref)?.humanNote ?? response.note),
+            current ? response.note : (trackedThreadModel(deps.threadsStore, ref)?.humanNote ?? response.note),
           );
         };
       },
@@ -1070,7 +961,7 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
       // for inside the shared class: sibling tabs over BroadcastChannel, the
       // window's online/focus, the document's visibility, and a timer. A host
       // without them passes nothing and the class does nothing with them.
-      createBroadcastChannel: deps.createMutationBroadcastChannelForTests() ?? browserBroadcastChannelFactory(),
+      createBroadcastChannel: getMutationBroadcastChannelFactoryForTests() ?? browserBroadcastChannelFactory(),
       lifecycleWindow: typeof window === "undefined" ? undefined : window,
       lifecycleDocument: typeof document === "undefined" ? undefined : document,
       setInterval: (callback, milliseconds) => globalThis.setInterval(callback, milliseconds),
@@ -1085,7 +976,7 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
       active: true,
     };
     runtime = initializedRuntime;
-    deps.setMutationRuntime(initializedRuntime);
+    setMutationRuntime(initializedRuntime);
     initializedRuntime.start = outbox.start();
     return initializedRuntime;
   }
@@ -1102,8 +993,7 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
   }
 
   function subscribeMutationPersistence(listener: MutationPersistenceListener): () => void {
-    deps.mutationPersistenceListeners.add(listener);
-    return () => deps.mutationPersistenceListeners.delete(listener);
+    return subscribeMutationPersistenceListener(listener);
   }
 
   async function readMutationPersistence(targetRef?: string): Promise<MutationPersistenceSnapshot> {
@@ -1187,7 +1077,6 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
 
   return {
     INDEXEDDB_UNAVAILABLE,
-    daemonlessResends,
     subscribeUnsentMessages,
     noteUnsentMessage,
     subscribeRecordedElsewhere,
@@ -1195,6 +1084,9 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
     latestReadSequence,
     announceRecorded,
     isCurrentMutationRuntime,
+    discardSupersededInstanceCanceled,
+    putThreadModels,
+    clearRepairingIfUnowned,
     notifyMutationPersistence,
     currentDispatchClient,
     dropUnpinnedModel,
@@ -1211,7 +1103,7 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
     readMutationPersistence,
     takenBackMessage,
     reset() {
-      daemonlessResends.clear();
+      clearDaemonlessResends();
       for (const cancelRetry of transientRefusalCancels.values()) cancelRetry();
       transientRefusalCancels.clear();
     },

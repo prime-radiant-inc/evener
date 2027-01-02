@@ -38,22 +38,34 @@ import {
   TRANSCRIPT_ITEM_PAGE_SIZE,
 } from "./outlineTranscriptSync";
 import { canonicalThreadOwnerActive, heldCountsAtStore } from "./threadOwners";
+import { canPreviewCachedThread, displayConfirmedLive } from "./threadsClaims";
+import { outlineWritesSuppressed as outlineWritesSuppressedForStore } from "./threadsHydrationRead";
 import {
-  canPreviewCachedThread,
-  displayConfirmedLive,
-  dropCachedPreviewIfUnowned,
-  dropCachedPreviews,
-  hasLiveThreadOwner,
-  invalidateCachedPreviewTokens,
-  syncCacheLifetimeForeground,
-} from "./threadsClaims";
-import type { HydrationOwnerKind, PendingThreadHydration } from "./threadsHydration";
+  clearAllHydrationDemands,
+  deletePreviewEntry,
+  dropOwnedCachedPreviewIfUnowned,
+  dropOwnedCachedPreviews,
+  getPreviewEntry,
+  getResidencyIfCreated,
+  getThreadsIndex,
+  getWatchIncludeTurns,
+  getWatchRefCount,
+  hasOwnedLiveThreadOwner,
+  hydrationOwnerActive,
+  hydrationOwnerGeneration,
+  invalidateOwnedPreviewTokens,
+  pendingHydrationEntries,
+  retirePendingHydrationByRef,
+  setClearHydrationDemand,
+  setPreviewEntry,
+  setResidencyIfCreated,
+  syncOwnedCacheLifetimeForeground,
+} from "./threadsHydrationState";
 import {
   hasDisplayableItems,
   hasPrunedIdentityRows,
   mergeCachedOutline,
   removeThreadModelIndex,
-  type ThreadModelIndex,
 } from "./threadsPublication";
 import type { PreviewEntry, ThreadsStoreState } from "./threadsTypes";
 import { createTranscriptResidency, type TranscriptResidency } from "./transcriptResidency";
@@ -61,26 +73,8 @@ import { getReadyEpoch, getWiredClient } from "./wiredClient";
 
 export interface ThreadsCacheDeps {
   store: StoreApi<ThreadsStoreState>;
-  previewEntries: Map<string, PreviewEntry>;
-  cacheLifetimeHeld: Map<string, boolean>;
-  watchRefCounts: Map<string, number>;
-  watchIncludeTurns: Map<string, boolean>;
-  threadsIndex: ThreadModelIndex;
-  pendingThreadHydrations: Map<string, PendingThreadHydration>;
-  pendingWatchedHydrations: Map<string, PendingThreadHydration>;
-  clearHydrationDemands: Map<HydrationOwnerKind, Map<string, number>>;
-  getResidency(): TranscriptResidency | undefined;
-  setResidency(residency: TranscriptResidency | undefined): void;
-  outlineWritesSuppressed(ref: string, access?: "display" | "storage"): boolean;
   putThreadModel(ref: string, model: ThreadModel): void;
   putThreadModels(ref: string, thread: ThreadModel | undefined, watched: ThreadModel | undefined): void;
-  hydrationOwnerActive(kind: HydrationOwnerKind, ref: string): boolean;
-  hydrationOwnerGeneration(kind: HydrationOwnerKind, ref: string): number;
-  retirePendingHydration(
-    ref: string,
-    pending: PendingThreadHydration,
-    pendingMap: Map<string, PendingThreadHydration>,
-  ): void;
   requireReadyClient(): Promise<AppwireClientLike>;
   retryTrackedHydration(client: AppwireClientLike, epoch: number, ref: string): Promise<void>;
   retryWatchedHydration(client: AppwireClientLike, epoch: number, ref: string): Promise<void>;
@@ -103,33 +97,26 @@ export interface ThreadsCacheDeps {
 }
 
 export function createThreadsCache(deps: ThreadsCacheDeps) {
-  const {
-    store,
-    previewEntries,
-    cacheLifetimeHeld,
-    watchRefCounts,
-    watchIncludeTurns,
-    threadsIndex,
-    pendingThreadHydrations,
-    pendingWatchedHydrations,
-    clearHydrationDemands,
-  } = deps;
+  const { store } = deps;
+  const outlineWritesSuppressed = (ref: string, access: "display" | "storage" = "storage") =>
+    outlineWritesSuppressedForStore(store, ref, access);
+  const removeFromIndex = (model: ThreadModel) => removeThreadModelIndex(getThreadsIndex(), model);
 
   async function previewCachedThread(ref: string): Promise<void> {
-    const existing = previewEntries.get(ref);
+    const existing = getPreviewEntry(ref);
     if (existing !== undefined) {
       existing.count += 1;
       return;
     }
     const entry: PreviewEntry = { count: 1 };
-    previewEntries.set(ref, entry);
-    if (!canPreviewCachedThread(store, ref, deps.outlineWritesSuppressed)) return;
+    setPreviewEntry(ref, entry);
+    if (!canPreviewCachedThread(store, ref, outlineWritesSuppressed)) return;
     const openingToken = beginLocalOpening(ref);
     entry.token = openingToken;
     const stillValid = (): boolean =>
-      previewEntries.get(ref) === entry &&
+      getPreviewEntry(ref) === entry &&
       entry.token === openingToken &&
-      canPreviewCachedThread(store, ref, deps.outlineWritesSuppressed);
+      canPreviewCachedThread(store, ref, outlineWritesSuppressed);
     try {
       entry.open = openCachedOutline(undefined, ref, { readerOpened: true, stillValid });
       const opened = await entry.open;
@@ -157,41 +144,31 @@ export function createThreadsCache(deps: ThreadsCacheDeps) {
   }
 
   function releaseCachedThreadPreview(ref: string): void {
-    const entry = previewEntries.get(ref);
+    const entry = getPreviewEntry(ref);
     if (entry === undefined) return;
     if (entry.count > 1) {
       entry.count -= 1;
       return;
     }
-    // A pane releases its preview immediately after claiming the connected
-    // reader, before that reader's first microtask can take the lookup.
     if (entry.open && canonicalThreadOwnerActive(ref)) entry.count = 0;
-    else previewEntries.delete(ref);
-    if (hasLiveThreadOwner(ref, watchRefCounts)) {
+    else deletePreviewEntry(ref);
+    if (hasOwnedLiveThreadOwner(ref)) {
       if (isEntryTranscriptBackgroundOnly(ref)) reclaimOutlineBodiesForBackground(ref);
       return;
     }
-    dropCachedPreviewIfUnowned(store, ref, watchRefCounts, (model) => removeThreadModelIndex(threadsIndex, model));
+    dropOwnedCachedPreviewIfUnowned(store, ref, removeFromIndex);
   }
 
   function onCacheEpochObserved(observed: number): void {
     if (!observeCacheEpoch(observed)) return;
-    dropCachedPreviews(store, previewEntries, watchRefCounts, (model) => removeThreadModelIndex(threadsIndex, model));
+    dropOwnedCachedPreviews(store, removeFromIndex);
     store.setState((s) => ({
       cacheLifetimes: suppressCacheLifetimesBefore(s.cacheLifetimes, observed, heldCountsAtStore),
     }));
   }
 
-  // Durable healing deletes every stored incarnation of each ref. Retirement of
-  // the tab's in-memory claims is synchronous and already happened above.
   function deleteCachedRefs(refs: string[]): void {
-    dropCachedPreviews(
-      store,
-      previewEntries,
-      watchRefCounts,
-      (model) => removeThreadModelIndex(threadsIndex, model),
-      refs,
-    );
+    dropOwnedCachedPreviews(store, removeFromIndex, refs);
     void deleteOutlineCacheRefs(refs).catch(() => {
       // Durable storage is best-effort; the outbox owns no cache obligation.
     });
@@ -227,7 +204,7 @@ export function createThreadsCache(deps: ThreadsCacheDeps) {
       for (const ref of refs) deletedRefs.add(ref);
       return { deletedRefs };
     });
-    const residency = deps.getResidency();
+    const residency = getResidencyIfCreated();
     for (const ref of refs) {
       residency?.revoke(ref, "deleted");
     }
@@ -237,14 +214,13 @@ export function createThreadsCache(deps: ThreadsCacheDeps) {
 
   function reconcileClearInput(): void {
     if (store.getState().clearInFlight !== undefined) return;
-    const demands = [...clearHydrationDemands];
-    clearHydrationDemands.clear();
+    const demands = clearAllHydrationDemands();
     const client = getWiredClient();
     for (const [kind, refs] of demands) {
       for (const [ref, generation] of refs) {
         if (
-          generation !== deps.hydrationOwnerGeneration(kind, ref) ||
-          !deps.hydrationOwnerActive(kind, ref) ||
+          generation !== hydrationOwnerGeneration(kind, ref) ||
+          !hydrationOwnerActive(kind, ref) ||
           store.getState().deletedRefs.has(ref) ||
           client?.state !== "ready"
         )
@@ -278,29 +254,22 @@ export function createThreadsCache(deps: ThreadsCacheDeps) {
     // pre-Clear hydration must not publish into the same-tab clear window. Issued
     // reads keep their capacity charge; only their claim to publish is retired.
     for (const kind of ["thread", "watched"] as const) {
-      const pendingHydrations = kind === "thread" ? pendingThreadHydrations : pendingWatchedHydrations;
-      const demands = clearHydrationDemands.get(kind) ?? new Map<string, number>();
-      clearHydrationDemands.set(kind, demands);
-      for (const [ref, pending] of [...pendingHydrations]) {
-        demands.set(ref, deps.hydrationOwnerGeneration(kind, ref));
-        deps.retirePendingHydration(ref, pending, pendingHydrations);
+      for (const [ref, pending] of pendingHydrationEntries(kind)) {
+        setClearHydrationDemand(kind, ref, hydrationOwnerGeneration(kind, ref));
+        retirePendingHydrationByRef(kind, ref, pending);
       }
     }
-    deps.getResidency()?.retireClaims();
-    invalidateCachedPreviewTokens(previewEntries);
-    // The outline cache is the tab's only durable Clear boundary.
+    getResidencyIfCreated()?.retireClaims();
+    invalidateOwnedPreviewTokens();
     const result = await clearOutlineCache();
     if (!result.committed) {
-      // The abort drops only its own marker — lifetime suppression is never touched,
-      // so another source's mid-flight arming stands. Durable observations
-      // never need reverting: optimistic arming did not change their epoch.
       store.setState((s) => (s.clearInFlight === armed ? { clearInFlight: undefined } : s));
-      deps.getResidency()?.releaseClearClaim();
+      getResidencyIfCreated()?.releaseClearClaim();
       reconcileClearInput();
       return { committed: false };
     }
     onCacheEpochObserved(result.epoch);
-    deps.getResidency()?.clear(result.epoch);
+    getResidencyIfCreated()?.clear(result.epoch);
     // Every open lease whose captured epoch predates the committed epoch: the
     // same set the marker refused during the flight, re-derived at commit so a
     // lease captured mid-flight is covered too.
@@ -328,7 +297,7 @@ export function createThreadsCache(deps: ThreadsCacheDeps) {
   }
 
   function transcriptResidency(): TranscriptResidency {
-    const existing = deps.getResidency();
+    const existing = getResidencyIfCreated();
     if (existing) return existing;
     const created = createTranscriptResidency(
       {
@@ -342,19 +311,17 @@ export function createThreadsCache(deps: ThreadsCacheDeps) {
       },
       backgroundTranscriptOptions(),
     );
-    deps.setResidency(created);
+    setResidencyIfCreated(created);
     return created;
   }
 
   function syncTranscriptResidencyOwners(ref: string): void {
-    deps.getResidency()?.connection(getReadyEpoch(), getWiredClient()?.state === "ready");
-    syncCacheLifetimeForeground(store, ref, cacheLifetimeHeld);
+    getResidencyIfCreated()?.connection(getReadyEpoch(), getWiredClient()?.state === "ready");
+    syncOwnedCacheLifetimeForeground(store, ref);
   }
 
-  // The outline cache module never imports the store. The store installs the
-  // state it needs to gate writes and to ask for an authoritative repair.
   function installOutlineCacheHooks(): void {
-    setOutlineWriteSuppressionReader(deps.outlineWritesSuppressed);
+    setOutlineWriteSuppressionReader(outlineWritesSuppressed);
     setOutlineCommitListener((session, coveredCursor) => {
       const { ref, storedAuthority, olderCursor, oldest, outlineComplete, pending } = session;
       const state = store.getState();
@@ -411,17 +378,16 @@ export function createThreadsCache(deps: ThreadsCacheDeps) {
       const thread = trim(current, TRANSCRIPT_ITEM_PAGE_SIZE);
       const watched = trim(
         state.watchedThreads.get(ref),
-        watchIncludeTurns.get(ref) === true ? OUTLINE_ITEM_LIMIT : TRANSCRIPT_ITEM_PAGE_SIZE,
+        getWatchIncludeTurns(ref) ? OUTLINE_ITEM_LIMIT : TRANSCRIPT_ITEM_PAGE_SIZE,
       );
       if (thread || watched) deps.putThreadModels(ref, thread, watched);
     });
     setOutlineRepairRequester((client, ref) => {
-      // Reconnecting rereads every held session.
       if (client.state !== "ready") return;
       const epoch = getReadyEpoch();
       const repair = canonicalThreadOwnerActive(ref)
         ? deps.refreshTrackedThread(client, epoch, ref, true, { intent: "background" })
-        : (watchRefCounts.get(ref) ?? 0) > 0 && watchIncludeTurns.get(ref) === true
+        : getWatchRefCount(ref) > 0 && getWatchIncludeTurns(ref)
           ? deps.refreshWatchedThread(client, epoch, ref, true)
           : undefined;
       void repair?.catch(() => {
