@@ -971,7 +971,7 @@ func jobStatusPollState(state any) string {
 	case jobview.JobStatus:
 		return supervision.JobStatusPollState(st.Status, st.Phase, st.RunningForMS)
 	case delegateStatusResult:
-		return st.jobStatusPollState()
+		return supervision.DelegateStatusPollState(st.Status, st.Phase, st.NeedsAttention, st.ActivityReports, st.RunningForMS)
 	}
 	return ""
 }

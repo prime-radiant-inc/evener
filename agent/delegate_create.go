@@ -98,7 +98,7 @@ func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) de
 	if args.DelegationAllowance == nil {
 		args.DelegationAllowance = new(defaultDelegateGrant(ownAllowance))
 	}
-	if ok, validRange := validateDelegateGrant(args.grantedAllowance(), ownAllowance); !ok {
+	if ok, validRange := validateDelegateGrant(args.GrantedAllowance(), ownAllowance); !ok {
 		return delegateStartFailed(fmt.Errorf("invalid_request: delegation_allowance must be less than your own allowance (%d); valid grants: %s", ownAllowance, validRange))
 	}
 	if err := llm.ValidateReasoningEffort(llm.NormalizeReasoningEffort(args.ReasoningEffort)); err != nil {
@@ -384,7 +384,7 @@ func (s *Session) delegateEffectiveToolNameCeiling(ctx context.Context, selectio
 	if s.reg != nil {
 		registered = s.reg.RegisteredNames()
 	}
-	grant := newSubagentToolGrant(selection.agent, args.grantsDelegation(), isolationName,
+	grant := newSubagentToolGrant(selection.agent, args.GrantsDelegation(), isolationName,
 		s.registeredWithOneShotOmitted(registered), s.reg, s.resultToolName())
 	var nameMap map[string]string
 	if len(args.Tools) > 0 {
@@ -411,7 +411,7 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 	if err := validateDelegateLabel(args.Name); err != nil {
 		return delegatestore.Descriptor{}, identifier.Project{}, err
 	}
-	agentName, rolePrompt := delegateRole(selection, args.grantsDelegation(), s)
+	agentName, rolePrompt := delegateRole(selection, args.GrantsDelegation(), s)
 	reasoningEffort := llm.NormalizeReasoningEffort(args.ReasoningEffort)
 	var frozenSkillNames, frozenSkillBodies []string
 	var frozenSkillMetadata []schema.FrozenSkillPreload
@@ -511,7 +511,7 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 		FrozenSkillMetadata:           frozenSkillMetadata,
 		LocalEnvPolicy:                localEnvPolicyName(s.currentEnv()),
 		ResultSchema:                  resultSchema,
-		DelegationAllowance:           args.grantedAllowance(),
+		DelegationAllowance:           args.GrantedAllowance(),
 		WorkingDir:                    s.currentEnv().WorkingDirectory(),
 		Isolation:                     isolationName,
 		Name:                          args.Name,

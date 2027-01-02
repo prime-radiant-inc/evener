@@ -114,3 +114,18 @@ func OptionalTime(value *time.Time) *string {
 	formatted := value.Format(time.RFC3339Nano)
 	return &formatted
 }
+
+// ClassifyStopOutcome distinguishes a stop that cancelled a live job from one
+// that raced with or arrived after completion.
+func ClassifyStopOutcome(previous jobstore.Status, rec *jobstore.JobRecord) string {
+	if previous.IsTerminal() {
+		return "already_terminal"
+	}
+	if rec == nil || !rec.Status.IsTerminal() {
+		return "stop_requested"
+	}
+	if rec.Status == jobstore.StatusCancelled {
+		return "cancelled_by_request"
+	}
+	return "completed_during_stop"
+}

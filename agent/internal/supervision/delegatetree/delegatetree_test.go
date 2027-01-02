@@ -645,3 +645,84 @@ func TestBusyErrorSemantics(t *testing.T) {
 		t.Fatalf("stopping busy = %#v, want %v retry", other, BusyRetryAfter)
 	}
 }
+
+func TestFormatJobStop(t *testing.T) {
+	t.Parallel()
+	reason := "done"
+	got := FormatJobStop(JobStopResult{ID: "job1", Type: "shell", Status: "completed", Outcome: "completed_during_stop", Reason: &reason})
+	if !strings.Contains(got, "shell") || !strings.Contains(got, "job1") || !strings.Contains(got, " · completed · ") || !strings.Contains(got, "completed_during_stop") || !strings.Contains(got, "done") {
+		t.Fatalf("shell stop = %q", got)
+	}
+	if got = FormatJobStop(JobStopResult{JobID: "job2", Type: "shell", Status: "stopped", Outcome: "killed"}); !strings.Contains(got, "job2") {
+		t.Fatalf("jobid fallback = %q", got)
+	}
+	if got = FormatJobStop(JobStopResult{ID: "dlg1", Type: "delegate", Status: "stopped", Outcome: "killed", PreviousStatus: "running"}); !strings.Contains(got, "was running") {
+		t.Fatalf("delegate with prev = %q", got)
+	}
+	if got = FormatJobStop(JobStopResult{ID: "dlg1", Type: "delegate", Status: "stopped", Outcome: "killed", RequestedBy: "user"}); !strings.Contains(got, "requested by: user") {
+		t.Fatalf("delegate requested = %q", got)
+	}
+	resumable := true
+	if got = FormatJobStop(JobStopResult{ID: "dlg1", Type: "delegate", Status: "stopped", Outcome: "killed", Resumable: &resumable}); !strings.Contains(got, "resumable: yes") {
+		t.Fatalf("delegate resumable yes = %q", got)
+	}
+	resumable = false
+	if got = FormatJobStop(JobStopResult{ID: "dlg1", Type: "delegate", Status: "stopped", Outcome: "killed", Resumable: &resumable, NotResumableReason: "exhausted"}); !strings.Contains(got, "resumable: no (exhausted)") {
+		t.Fatalf("delegate resumable no = %q", got)
+	}
+	if got = FormatJobStop(JobStopResult{ID: "dlg1", Type: "delegate", Status: "stopped", Outcome: "killed", Resumable: &resumable}); !strings.Contains(got, "resumable: no (not resumable)") {
+		t.Fatalf("delegate resumable no default = %q", got)
+	}
+	if got = FormatJobStop(JobStopResult{ID: "dlg1", Type: "delegate", Status: "stopped", Outcome: "killed", ScratchPath: "/tmp/scratch"}); !strings.Contains(got, "scratch: /tmp/scratch") {
+		t.Fatalf("delegate scratch = %q", got)
+	}
+	got = FormatJobStop(JobStopResult{
+		ID: "dlg1", Type: "delegate", Status: "stopped", Outcome: "killed",
+		Worktree: &WorktreeReport{Path: "/wt", Branch: "br", HeadSHA: "abc", Ahead: 3, Dirty: true},
+	})
+	if !strings.Contains(got, "worktree:") || !strings.Contains(got, "path=/wt") || !strings.Contains(got, "branch=br") {
+		t.Fatalf("delegate worktree = %q", got)
+	}
+	emptyReason := ""
+	if got = FormatJobStop(JobStopResult{ID: "dlg1", Type: "delegate", Status: "stopped", Outcome: "killed", Reason: &emptyReason}); strings.Contains(got, "·  ·") {
+		t.Fatalf("empty reason should not add empty part: %q", got)
+	}
+}
+
+func TestJobListItemActivity(t *testing.T) {
+	t.Parallel()
+	sortAt := time.Date(2026, 8, 24, 12, 4, 0, 123, time.UTC)
+	lastAt := time.Date(2026, 8, 24, 12, 3, 0, 456, time.UTC)
+	endedAt := time.Date(2026, 8, 24, 12, 2, 0, 789, time.UTC)
+	startedAt := time.Date(2026, 8, 24, 12, 1, 0, 321, time.UTC)
+	lastRaw := lastAt.Format(time.RFC3339Nano)
+	endedRaw := endedAt.Format(time.RFC3339Nano)
+	startedRaw := startedAt.Format(time.RFC3339Nano)
+	item := JobListEntry{LatestActivitySortAt: sortAt, LastActivity: &lastRaw, EndedAt: &endedRaw, StartedAt: startedRaw}
+	if got := JobListItemActivity(item); !got.Equal(sortAt) {
+		t.Fatalf("sort activity = %v, want %v", got, sortAt)
+	}
+	item.LatestActivitySortAt = time.Time{}
+	if got := JobListItemActivity(item); !got.Equal(lastAt) {
+		t.Fatalf("last activity = %v, want %v", got, lastAt)
+	}
+	item.LastActivity = nil
+	if got := JobListItemActivity(item); !got.Equal(endedAt) {
+		t.Fatalf("ended activity = %v, want %v", got, endedAt)
+	}
+	item.EndedAt = nil
+	if got := JobListItemActivity(item); !got.Equal(startedAt) {
+		t.Fatalf("started activity = %v, want %v", got, startedAt)
+	}
+	if got := JobListItemActivity(JobListEntry{}); !got.IsZero() {
+		t.Fatal("should return zero time")
+	}
+	bad := "not-a-time"
+	if got := JobListItemActivity(JobListEntry{LastActivity: &bad, EndedAt: &endedRaw, StartedAt: startedRaw}); !got.Equal(endedAt) {
+		t.Fatalf("invalid LastActivity fallback = %v, want %v", got, endedAt)
+	}
+	empty := ""
+	if got := JobListItemActivity(JobListEntry{LastActivity: &empty, EndedAt: &endedRaw, StartedAt: startedRaw}); !got.Equal(endedAt) {
+		t.Fatalf("empty LastActivity fallback = %v, want %v", got, endedAt)
+	}
+}

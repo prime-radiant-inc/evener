@@ -1,30 +1,33 @@
 package agent
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
+	"slices"
 	"strings"
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/hubtool"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
-	"primeradiant.com/evener/agent/internal/tasktool"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
-	"primeradiant.com/evener/agent/internal/worktree"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/schema"
-	taskpkg "primeradiant.com/evener/agent/task"
-	"primeradiant.com/evener/llm"
 )
 
 const (
-	defaultJobListLimit         = 50
-	maxJobListLimit             = 100
-	minJobBlockTimeoutMS        = 1000
-	maxJobBlockTimeoutMS        = 60000
+	defaultJobListLimit         = jobview.DefaultListLimit
+	maxJobListLimit             = jobview.MaxListLimit
+	minJobBlockTimeoutMS        = jobview.MinBlockTimeoutMS
+	maxJobBlockTimeoutMS        = jobview.MaxBlockTimeoutMS
 	jobToolResultDefaultMaxChar = 20_000
 	jobToolResultMinJSONChars   = 800
 	jobManagerUnavailableReason = "job manager is not available"
@@ -36,21 +39,35 @@ const (
 	jobPhaseToolRunning         = "tool_running"
 )
 
-// clampJobBlockTimeout clamps a positive max_wait_ms request into the supported
-// inline-block window [minJobBlockTimeoutMS, maxJobBlockTimeoutMS] and returns
-// it as a wait duration. Callers gate on ms > 0 (and reject negatives) upstream.
-func clampJobBlockTimeout(ms int) time.Duration {
-	clamped := max(ms, minJobBlockTimeoutMS)
-	clamped = min(clamped, maxJobBlockTimeoutMS)
-	return time.Duration(clamped) * time.Millisecond
-}
+type (
+	TurnSlotOccupancy    = delegatetree.TurnSlotOccupancy
+	turnSlotOccupancy    = delegatetree.TurnSlotOccupancy
+	jobListResult        = delegatetree.JobListResult
+	jobListEntry         = delegatetree.JobListEntry
+	jobStopResult        = delegatetree.JobStopResult
+	delegateStatusResult = delegatetree.DelegateStatusResult
+	delegateSendResult   = delegatetree.DelegateSendResult
+)
 
-// rootOnlyJobControlTools gates DELEGATION, not job control: a session that
-// can run jobs can always watch its own jobs, at any depth, so job_watch is
-// deliberately not here. The accesses the old job_watch strip was protecting
-// are each enforced at their own source: `parent` requires
-// delegate(watch_parent=true) (delegate_tree_watch.go), and a concrete job id
-// must be owned by the watching session (validateWatchTarget's target_not_watchable).
+var (
+	clampJobBlockTimeout  = jobview.ClampBlockTimeout
+	jobListFilterFromArgs = jobview.FilterFromArgs
+	jobStatusArrayArg     = jobview.StatusArrayArg
+	jobTypeArrayArg       = jobview.TypeArrayArg
+	shortTimestamp        = jobview.ShortTimestamp
+	collapseWhitespace    = jobview.CollapseWhitespace
+	classifyStopOutcome   = jobview.ClassifyStopOutcome
+	jobListItemActivity   = delegatetree.JobListItemActivity
+	formatJobList         = delegatetree.FormatJobList
+	formatJobStop         = delegatetree.FormatJobStop
+	formatDelegateSend    = delegatetree.FormatDelegateSend
+	validateDelegateLabel = delegatetree.ValidateLabel
+	decodeDelegateArgs    = delegatetree.DecodeArgs
+	normalizeDelegateArgs  = delegatetree.NormalizeArgs
+	errHubWatchUnavailable = watch.ErrHubUnavailable
+	rejectHubWatchArgs     = watch.RejectHubArgs
+)
+
 var rootOnlyJobControlTools = []string{"delegate"}
 
 func registerJobTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
@@ -59,17 +76,14 @@ func registerJobTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 	}, s)
 }
 
-// registerJobToolsWith takes the registration step as a function so tests can
-// inject a failure at each registration boundary.
 func registerJobToolsWith(reg *tool.Registry, register func(tool.RegisteredTool) error, s *Session) error {
 	if err := register(tool.RegisteredTool{
 		Definition: tool.DefJobStatusNamed(s.resultToolName()), ReadOnly: true,
 		Limit: schema.ToolOutputLimit{MaxChars: jobToolResultDefaultMaxChar, Strategy: schema.TruncTail},
-		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+		Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			if _, hub := args["hub"]; hub {
 				return s.hub.InvokeRead(ctx, sessionHubHost{s: s}, "job_status", args)
 			}
-			_ = env
 			value, err := jobStatusTool(s, args, jobToolResultMaxChars(reg, "job_status"))
 			return s.refuseRepeatedJobStatus(strings.TrimSpace(tool.StringArg(args, "job_id")), value, err)
 		},
@@ -86,14 +100,13 @@ func registerJobToolsWith(reg *tool.Registry, register func(tool.RegisteredTool)
 			return hubtool.RejectUnavailablePeersArg(s.peerMessagingEnabled(), args)
 		},
 		Limit: schema.ToolOutputLimit{MaxChars: jobToolResultDefaultMaxChar, Strategy: schema.TruncTail},
-		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+		Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			if _, hub := args["hub"]; hub {
 				return s.hub.InvokeRead(ctx, sessionHubHost{s: s}, "job_list", args)
 			}
 			if _, peers := args["peers"]; peers {
 				return s.hub.ListPeers(ctx, sessionHubHost{s: s}, args, jobToolResultMaxChars(s.reg, "job_list"))
 			}
-			_ = env
 			return jobListTool(s, args, jobListOutputMaxChars(reg))
 		},
 	}); err != nil {
@@ -102,300 +115,20 @@ func registerJobToolsWith(reg *tool.Registry, register func(tool.RegisteredTool)
 	if err := register(tool.RegisteredTool{
 		Definition: tool.DefJobStop(),
 		Limit:      schema.ToolOutputLimit{MaxChars: jobToolResultDefaultMaxChar, Strategy: schema.TruncTail},
-		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			_ = env
+		Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			return jobStopTool(ctx, s, args, jobToolResultMaxChars(reg, "job_stop"))
 		},
 	}); err != nil {
 		return err
 	}
-	if err := register(tool.RegisteredTool{
+	return register(tool.RegisteredTool{
 		Definition:  tool.DefJobWatchNamed(availableEventKindNames(), s.resultToolName()),
 		Limit:       schema.ToolOutputLimit{MaxChars: jobToolResultDefaultMaxChar, Strategy: schema.TruncTail},
 		PreValidate: rejectHubWatchArgs,
-		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			_ = ctx
-			_ = env
+		Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			return jobWatchToolWithContext(ctx, s, args, jobToolResultMaxChars(reg, "job_watch"))
 		},
-	}); err != nil {
-		return err
-	}
-	return nil
-}
-
-// validateDelegateLabel validates a delegate name with the same alphabet
-// manage_worktree names use (worktree.ValidateName), wrapped in the
-// invalid_request convention both the create path and describe share.
-// A blank name is valid (absent label).
-func validateDelegateLabel(name string) error {
-	if name == "" {
-		return nil
-	}
-	if verr := worktree.ValidateName(name); verr != nil {
-		return fmt.Errorf("invalid_request: name: %w", verr)
-	}
-	return nil
-}
-
-// decodeDelegateArgs decodes the delegate tool's raw params into delegateArgs,
-// returning an invalid_request error for a malformed wait/allowance value. It is
-// pure over the args map (no session state), so the decode — including the
-// tri-state sandbox_net (nil = inherit, never a silent false) — is unit-testable
-// without minting a delegate.
-func decodeDelegateArgs(args map[string]any) (delegateArgs, error) {
-	if strings.TrimSpace(tool.StringArg(args, "prompt")) == "" {
-		return delegateArgs{}, errors.New("invalid_request: prompt is required")
-	}
-	a := delegateArgs{
-		Task:            tool.StringArg(args, "prompt"),
-		AgentType:       tool.StringArg(args, "agent_type"),
-		Model:           tool.StringArg(args, "model"),
-		ReasoningEffort: tool.StringArg(args, "reasoning_effort"),
-		WatchParent:     tool.BoolArg(args, "watch_parent"),
-		// Isolation is normalized here so every downstream consumer —
-		// create, describe — sees one shape; a padded value must not
-		// behave differently at exactly one of them.
-		Isolation: strings.TrimSpace(tool.StringArg(args, "isolation")),
-		Sandbox:   tool.StringArg(args, "sandbox"), // may carry "+nonet" suffix or be "nonet" alone
-	}
-	if raw, exists := args["fork_context"]; exists {
-		var ok bool
-		a.ForkContext, ok = raw.(bool)
-		if !ok {
-			return delegateArgs{}, errors.New("invalid_request: fork_context must be a JSON boolean")
-		}
-	}
-	// The sandbox field now encodes both mode and an optional network override
-	// in a single enum value. Values like "read-only+nonet" split into mode=
-	// "read-only" and sandbox_net=false. "nonet" alone means inherit the
-	// parent's mode and disable network. The legacy separate sandbox_net
-	// boolean field is no longer part of the schema, but we still accept it
-	// from in-process callers that build args directly (tests, scripted
-	// providers) so existing test fixtures don't break.
-	sandboxVal := strings.TrimSpace(a.Sandbox)
-	if sandboxVal == "nonet" || strings.HasSuffix(sandboxVal, "+nonet") {
-		// "nonet" alone (inherit parent mode, disable network) and any
-		// "<mode>+nonet" suffix both decode to a net-off request. The bare
-		// "nonet" value is advertised by the combined enum for non-off
-		// parents, so it must split here exactly like "+nonet".
-		mode := strings.TrimSuffix(sandboxVal, "+nonet")
-		if mode == "nonet" {
-			mode = ""
-		}
-		a.Sandbox = mode
-		netFalse := false
-		a.SandboxNet = &netFalse
-	}
-	if rawNet, exists := args["sandbox_net"]; exists {
-		switch v := rawNet.(type) {
-		case bool:
-			a.SandboxNet = &v
-		default:
-			return delegateArgs{}, errors.New("invalid_request: sandbox_net must be a JSON boolean (true or false, not a quoted string)")
-		}
-	}
-	// name: a short mnemonic the caller gives the delegate. With isolation
-	// "worktree" it names the lane's git branch, so `git branch` and merges
-	// read clearly; without isolation it is a display-only label. Either way
-	// the lane directory and every addressing surface stay keyed to the
-	// delegate id. Validated here with the same alphabet manage_worktree names
-	// use — a branch-safe alphabet is also a good label alphabet — before any
-	// capacity is reserved; the worktree create core re-checks with git's own
-	// ref rules and refuses a branch that already exists.
-	if name := tool.StringArg(args, "name"); name != "" {
-		if err := validateDelegateLabel(name); err != nil {
-			return delegateArgs{}, err
-		}
-		a.Name = name
-	}
-	// delegation_allowance: absent = the default grant (one level below the
-	// creator, resolved by createDelegate); 0 = leaf delegate; positive =
-	// grant; negative = invalid_request. createDelegate enforces the grant
-	// rule (strictly less than own allowance).
-	if n, ok := tool.IntArg(args, "delegation_allowance"); ok {
-		if n < 0 {
-			return delegateArgs{}, errors.New("invalid_request: delegation_allowance must be non-negative")
-		}
-		a.DelegationAllowance = &n
-	}
-	if resultSchema, ok := args["result_schema"].(map[string]any); ok {
-		a.ResultSchema = resultSchema
-	}
-	taskList, err := delegateTaskListArg(args)
-	if err != nil {
-		return delegateArgs{}, err
-	}
-	a.TaskList = taskList
-	return a, nil
-}
-
-// isBlankString judges an optional title or description: nil, a non-string
-// or whitespace-only text all count as absent.
-func isBlankString(v any) bool {
-	if v == nil {
-		return true
-	}
-	s, ok := v.(string)
-	if !ok {
-		return false
-	}
-	return strings.TrimSpace(s) == ""
-}
-
-// normalizeDelegateArgs is the delegate tool's NormalizeArgs. createDelegate
-// already accepted disable aliases and mixed-case levels (it validates the
-// normalized value), but the schema enum listed only the canonical literals,
-// so dispatch refused them first. Normalizing here, where dispatch runs it
-// before validation, makes the advertised contract and the handler's real
-// contract the same. Both effort fields canonicalize through the same helpers
-// task_list uses, so a seeded task accepts the task_list levels and its
-// "inherit" sentinel; it also tolerates the disable aliases the handler
-// accepts, which task_list's own schema does not. An effort that normalizes to
-// nothing configured is dropped, which is what "inherit" and omission mean.
-func normalizeDelegateArgs(args map[string]any) (map[string]any, error) {
-	// Rewrite only what needs it: the common call carries no effort or an
-	// already-canonical one, and this runs several times per dispatch.
-	var normalized map[string]any
-	ensureClone := func() {
-		if normalized == nil {
-			normalized = maps.Clone(args)
-		}
-	}
-	if raw, ok := args["reasoning_effort"].(string); ok {
-		if effort := llm.NormalizeReasoningEffort(raw); rewriteEffort(raw, effort) {
-			ensureClone()
-			setEffort(normalized, "reasoning_effort", effort)
-		}
-	}
-	if items, ok := args["task_list"].([]any); ok {
-		var tasks []any
-		for i, item := range items {
-			fields, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			clean := maps.Clone(fields)
-			modified := false
-
-			// Alias description to title if title is absent or empty.
-			desc, hasDesc := clean["description"]
-			title, hasTitle := clean["title"]
-			if hasDesc {
-				if isBlankString(desc) {
-					delete(clean, "description")
-					modified = true
-				} else if !hasTitle || isBlankString(title) {
-					clean["title"] = desc
-					delete(clean, "description")
-					modified = true
-				} else {
-					delete(clean, "description")
-					modified = true
-				}
-			}
-
-			// If depends_on is supplied, strip it so additionalProperties: false doesn't fail.
-			if _, hasDeps := clean["depends_on"]; hasDeps {
-				delete(clean, "depends_on")
-				modified = true
-			}
-
-			if raw, ok := clean["reasoning_effort"].(string); ok {
-				effort := tasktool.NormalizeEffort(raw)
-				if rewriteEffort(raw, effort) {
-					setEffort(clean, "reasoning_effort", effort)
-					modified = true
-				}
-			}
-
-			if !modified {
-				continue
-			}
-			if tasks == nil {
-				tasks = append([]any(nil), items...)
-			}
-			tasks[i] = clean
-		}
-		if tasks != nil {
-			ensureClone()
-			normalized["task_list"] = tasks
-		}
-	}
-	if normalized == nil {
-		return args, nil
-	}
-	return normalized, nil
-}
-
-// rewriteEffort reports whether an effort argument must be rewritten: the
-// normalized value differs, or it means "nothing configured" and so must be
-// dropped rather than left for the enum to reject.
-func rewriteEffort(raw, effort string) bool {
-	return effort != raw || effort == ""
-}
-
-// setEffort writes effort to key, or drops the key when the normalized value
-// means "nothing configured".
-func setEffort(fields map[string]any, key, effort string) {
-	if effort == "" {
-		delete(fields, key)
-		return
-	}
-	fields[key] = effort
-}
-
-// delegateTaskListArg decodes the delegate tool's task_list items into task
-// templates. Every item needs a title and a prompt that defines its own step,
-// so an empty prompt is an error rather than a blank task.
-func delegateTaskListArg(args map[string]any) ([]taskpkg.TaskTemplate, error) {
-	raw, ok := args["task_list"]
-	if !ok || raw == nil {
-		return nil, nil
-	}
-	items, ok := raw.([]any)
-	if !ok {
-		return nil, errors.New("invalid_request: task_list must be an array")
-	}
-	out := make([]taskpkg.TaskTemplate, 0, len(items))
-	for i, item := range items {
-		fields, ok := item.(map[string]any)
-		if !ok {
-			return nil, fmt.Errorf("invalid_request: task_list[%d] must be an object", i)
-		}
-		title := strings.TrimSpace(tool.StringArg(fields, "title"))
-		if title == "" {
-			title = strings.TrimSpace(tool.StringArg(fields, "description"))
-		}
-		if title == "" {
-			return nil, fmt.Errorf("invalid_request: task_list[%d].title is required", i)
-		}
-		prompt := strings.TrimSpace(tool.StringArg(fields, "prompt"))
-		if prompt == "" {
-			return nil, fmt.Errorf("invalid_request: task_list[%d].prompt is required", i)
-		}
-		// A seeded task is a per-task override, so it accepts the levels the
-		// task_list tool accepts, including the "inherit" sentinel (stored as
-		// no override) and the disable aliases, canonicalized so the request
-		// path reads one form.
-		effort, err := tasktool.ValidateEffort(tool.StringArg(fields, "reasoning_effort"))
-		if err != nil {
-			return nil, fmt.Errorf("invalid_request: task_list[%d].reasoning_effort: %w", i, err)
-		}
-		kind := strings.TrimSpace(tool.StringArg(fields, "type"))
-		switch taskpkg.TaskType(kind) {
-		case "", taskpkg.TaskTypeResearch, taskpkg.TaskTypeImplement, taskpkg.TaskTypeVerify, taskpkg.TaskTypeFix:
-		default:
-			return nil, fmt.Errorf("invalid_request: task_list[%d].type must be one of research, implement, verify, fix", i)
-		}
-		out = append(out, taskpkg.TaskTemplate{
-			Title:           title,
-			Prompt:          prompt,
-			ReasoningEffort: effort,
-			Type:            kind,
-		})
-	}
-	return out, nil
+	})
 }
 
 func sessionJobManager(s *Session) (*jobManager, error) {
@@ -405,11 +138,6 @@ func sessionJobManager(s *Session) (*jobManager, error) {
 	return s.jobManager, nil
 }
 
-// sessionRunningJobIDs lists this session's own running (session-launched,
-// non-nested) job ids, in job_list's default order. Used by the communicate
-// end_turn running-job warning (through sessionRunningWorkIDs) and by the
-// quiet yield wake predicate; returns nil when the session has no job
-// manager or no running jobs.
 func sessionRunningJobIDs(s *Session) []string {
 	jm, err := sessionJobManager(s)
 	if err != nil {
@@ -426,11 +154,6 @@ func sessionRunningJobIDs(s *Session) []string {
 	return ids
 }
 
-// sessionRunningWorkIDs combines managed jobs with detached processes and live
-// direct-child delegates visible to this session. Detached processes and
-// delegates deliberately stay out of the job manager and drain accounting, but
-// an end_turn warning must still name one while it is still live. Delegates use
-// delegateRowsForSession's direct roster, matching job_list and drain.
 func sessionRunningWorkIDs(s *Session) []string {
 	ids := sessionRunningJobIDs(s)
 	ids = append(ids, s.runningDetachedProcessIDs()...)
@@ -444,21 +167,13 @@ func sessionRunningWorkIDs(s *Session) []string {
 
 func (s *Session) recordDetachedProcess(process execenv.DetachedProcess) {
 	if s == nil || process.PID <= 0 || process.Done == nil {
-		// Without a completion receipt we cannot distinguish a live process from a
-		// stale PID safely, so do not manufacture an end-turn warning.
 		return
 	}
 	s.mu.Lock()
-	s.detachedProcesses = append(s.detachedProcesses, sessionDetachedProcess{
-		pid:  process.PID,
-		done: process.Done,
-	})
+	s.detachedProcesses = append(s.detachedProcesses, sessionDetachedProcess{pid: process.PID, done: process.Done})
 	s.mu.Unlock()
 }
 
-// runningDetachedProcessIDs returns only processes whose launcher's completion
-// receipt is still open. The receipt belongs to this exact launch, so a later
-// process reusing the same PID can never be mistaken for a live owned process.
 func (s *Session) runningDetachedProcessIDs() []string {
 	if s == nil {
 		return nil
@@ -480,18 +195,7 @@ func (s *Session) runningDetachedProcessIDs() []string {
 	return ids
 }
 
-func jobTypeArrayArg(args map[string]any, key string) ([]jobstore.JobType, error) {
-	return tool.StringListArg(args, key, func(s string) (jobstore.JobType, error) {
-		jobType := jobstore.JobType(s)
-		switch jobType {
-		case jobstore.JobShell, jobstore.JobType(jobstore.DelegateResourceType):
-			return jobType, nil
-		}
-		return "", fmt.Errorf("invalid job type %q", jobType)
-	})
-}
-
-func projectJobRecordForViewer(viewer *Session, assessor *Session, rec *jobstore.JobRecord) jobListEntry {
+func projectJobRecordForViewer(viewer, assessor *Session, rec *jobstore.JobRecord) jobListEntry {
 	now := time.Now()
 	if viewer != nil && viewer.clock != nil {
 		now = viewer.clock.Now()
@@ -502,9 +206,7 @@ func projectJobRecordForViewer(viewer *Session, assessor *Session, rec *jobstore
 	return projectJobRecordAt(viewer, assessor, rec, now)
 }
 
-func projectJobRecordAt(viewer *Session, assessor *Session, rec *jobstore.JobRecord, now time.Time) jobListEntry {
-	_ = viewer
-	_ = assessor
+func projectJobRecordAt(_, _ *Session, rec *jobstore.JobRecord, now time.Time) jobListEntry {
 	statusView := jobview.ProjectJobStatus(now, rec)
 	return jobListEntry{
 		ID:                 rec.JobID,
@@ -573,4 +275,868 @@ func enforceJobToolJSONLimits(reg *tool.Registry) {
 	if len(overrides) > 0 {
 		reg.OverrideLimits(overrides)
 	}
+}
+
+func jobListTool(s *Session, args map[string]any, maxChars int) (any, error) {
+	if _, hub := args["hub"]; hub {
+		return nil, errors.New("hub discovery requires authenticated dispatch")
+	}
+	jm, err := sessionJobManager(s)
+	if err != nil {
+		return "", err
+	}
+	filter, err := jobListFilterFromArgs(args)
+	if err != nil {
+		return "", err
+	}
+	now := s.sclock().Now()
+	items, err := stableJobListCandidates(s, jm, filter, now)
+	if err != nil {
+		return "", err
+	}
+	slices.SortFunc(items, func(a, b jobListEntry) int {
+		return jobview.CompareActivity(jobListItemActivity(a), a.ID, jobListItemActivity(b), b.ID)
+	})
+	total := len(items)
+	start, end := filter.Bounds(total)
+	items = items[start:end]
+	if filter.Offset > 0 && len(items) == 0 {
+		items = nil
+	}
+	s.mu.Lock()
+	allowance := s.delegationAllowance
+	s.mu.Unlock()
+	result := jobListResult{
+		Items:         items,
+		Count:         len(items),
+		Offset:        filter.Offset,
+		Total:         total,
+		TurnSlots:     turnSlotOccupancyOf(s),
+		Watches:       jm.liveWatchSummaries(),
+		RecentWatches: jm.recentWatchSummaries(),
+	}
+	if canGrantDelegation(allowance) {
+		result.DelegationAllowance = allowance
+	}
+	return tool.StateResult{Output: formatJobList(result, maxChars), State: result}, nil
+}
+
+func stableJobListCandidates(s *Session, jm *jobManager, filter jobview.Filter, now time.Time) ([]jobListEntry, error) {
+	shellFilter := filter
+	if shellFilter.Type == "" {
+		shellFilter.Type = jobstore.JobShell
+	} else if shellFilter.Type != jobstore.JobShell {
+		shellFilter.Types = []jobstore.JobType{jobstore.JobShell}
+	}
+	shellFilter.Offset = 0
+	shellFilter.Limit = 0
+
+	var shellItems []jobListEntry
+	if filter.IncludeDescendants {
+		shellFilter.Status = ""
+		shellFilter.Statuses = nil
+		rows, _, err := s.walkDescendantJobs(shellFilter)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if row.Type != string(jobstore.JobShell) {
+				continue
+			}
+			row.ID = row.JobID
+			shellItems = append(shellItems, row)
+		}
+	} else {
+		records, _, err := jm.listing().ListPage(shellFilter)
+		if err != nil {
+			return nil, err
+		}
+		for _, record := range records {
+			if record.Type != jobstore.JobShell {
+				continue
+			}
+			row := projectJobRecordAt(s, s, record, now)
+			row.ID = row.JobID
+			shellItems = append(shellItems, row)
+		}
+	}
+
+	items := make([]jobListEntry, 0, len(shellItems))
+	for _, item := range shellItems {
+		if filter.Matches(jobstore.Status(item.Status), jobstore.JobType(item.Type)) {
+			items = append(items, item)
+		}
+	}
+	nameMap := s.currentToolNameMap()
+	for _, visible := range delegateRowsForSession(s, filter.IncludeNested || filter.IncludeDescendants) {
+		item := projectDelegateListItem(now, visible, nameMap)
+		if filter.Matches(jobstore.Status(item.Status), jobstore.JobType(item.Type)) {
+			items = append(items, item)
+		}
+	}
+	return items, nil
+}
+
+func turnSlotOccupancyOf(s *Session) *turnSlotOccupancy {
+	if s == nil {
+		return nil
+	}
+	var total, jobs, limit int64
+	if s.delegateController != nil {
+		total, limit = s.delegateController.admittedTurns()
+		jobs = total
+	} else {
+		limit = int64(s.cfg.MaxConcurrentDelegateTurns)
+		if limit <= 0 {
+			limit = defaultMaxConcurrentDelegateTurns
+		}
+	}
+	var drives int64
+	if s.delegateController != nil {
+		drives = s.delegateController.admittedDrives()
+	}
+	if s.driveCounter != nil {
+		legacyDrives, _ := s.driveCounter.Occupancy()
+		drives += legacyDrives
+	}
+	if total == 0 && drives == 0 {
+		return nil
+	}
+	return &turnSlotOccupancy{InUse: total, Cap: limit, Jobs: jobs, Drives: drives}
+}
+
+type delegateVisibleRow struct {
+	snapshot delegateSnapshot
+	depth    int
+}
+
+func delegateRowsForSession(s *Session, includeDescendants bool) []delegateVisibleRow {
+	if s == nil || s.delegateController == nil {
+		return nil
+	}
+	snapshots := s.delegateController.Snapshot().rows
+	byID := make(map[string]delegateSnapshot, len(snapshots))
+	for _, snapshot := range snapshots {
+		byID[snapshot.id] = snapshot
+	}
+	depths := make(map[string]int)
+	for _, snapshot := range snapshots {
+		if !delegateRowVisibleTo(s, snapshot.parentID, snapshot.descriptor.OwnerSessionID, snapshot.descriptor.VisibleSessionID) {
+			continue
+		}
+		depths[snapshot.id] = 0
+	}
+	if includeDescendants {
+		for changed := true; changed; {
+			changed = false
+			for _, snapshot := range snapshots {
+				if _, known := depths[snapshot.id]; known {
+					continue
+				}
+				parentDepth, parentVisible := depths[snapshot.parentID]
+				if !parentVisible {
+					continue
+				}
+				depths[snapshot.id] = parentDepth + 1
+				changed = true
+			}
+		}
+	}
+	rows := make([]delegateVisibleRow, 0, len(depths))
+	for id, depth := range depths {
+		rows = append(rows, delegateVisibleRow{snapshot: byID[id], depth: depth})
+	}
+	slices.SortFunc(rows, func(a, b delegateVisibleRow) int { return cmp.Compare(a.snapshot.id, b.snapshot.id) })
+	return rows
+}
+
+func projectDelegateListItem(now time.Time, visible delegateVisibleRow, nameMap ...map[string]string) jobListEntry {
+	snapshot := visible.snapshot
+	status := projectDelegateStatus(now, snapshot, nameMap...)
+	resumable := snapshot.resumable
+	tools := append([]string(nil), snapshot.descriptor.ToolNameCeiling...)
+	if len(nameMap) > 0 && nameMap[0] != nil {
+		tools = toolcatalog.ProviderVisibleNames(tools, nameMap[0])
+	}
+	item := jobListEntry{
+		ID:                   snapshot.id,
+		Kind:                 "delegate",
+		Type:                 "delegate",
+		Status:               status.Status,
+		Phase:                string(snapshot.phase),
+		Name:                 snapshot.descriptor.Name,
+		Description:          snapshot.descriptor.Description,
+		OwnerSessionID:       snapshot.descriptor.OwnerSessionID,
+		VisibleToSessionID:   snapshot.descriptor.VisibleSessionID,
+		TranscriptRef:        jobview.OptionalString(snapshot.transcriptRef),
+		Resumable:            &resumable,
+		NotResumableReason:   jobview.OptionalString(snapshot.notResumableReason),
+		StartedAt:            status.RunStartedAt,
+		RunningForMS:         status.RunningForMS,
+		DurationMS:           status.DurationMS,
+		QuietForMS:           status.QuietForMS,
+		LastActivity:         jobview.OptionalString(status.LatestActivityAt),
+		Depth:                visible.depth,
+		Task:                 snapshot.descriptor.Task,
+		AgentType:            snapshot.descriptor.AgentType,
+		Tools:                tools,
+		Model:                snapshot.descriptor.ResolvedModel,
+		ReasoningEffort:      snapshot.descriptor.Config.ReasoningEffort,
+		ParentDelegateID:     jobview.OptionalString(snapshot.parentID),
+		LatestActivitySortAt: snapshot.latestActivityAt,
+	}
+	if snapshot.lastOutcome != nil {
+		item.Reason = jobview.OptionalString(snapshot.lastOutcome.Reason)
+		item.ExhaustionBudget = string(snapshot.lastOutcome.ExhaustionBudget)
+		item.ExhaustionLimit = snapshot.lastOutcome.ExhaustionLimit
+		endedAt := snapshot.lastOutcome.EndedAt
+		item.EndedAt = jobview.OptionalTime(&endedAt)
+	}
+	return item
+}
+
+func jobStatusTool(s *Session, args map[string]any, maxChars int) (any, error) {
+	if _, hub := args["hub"]; hub {
+		return nil, errors.New("hub status requires authenticated dispatch")
+	}
+	target := strings.TrimSpace(tool.StringArg(args, "job_id"))
+	if target == "" {
+		return "", errors.New("invalid_request: job_id is required")
+	}
+	if strings.HasPrefix(target, "dlg_") {
+		return delegateStatusTool(s, target, maxChars)
+	}
+	jm, rec, err := s.nestedOrLocalJobManager(target)
+	if err != nil {
+		return "", err
+	}
+	if string(rec.Type) == jobstore.DelegateResourceType {
+		return "", fmt.Errorf("legacy_delegate_activation: %s is a retired delegate activation alias; use its stable delegate_id", target)
+	}
+	if live, liveErr := jm.findJobRecord(target); liveErr == nil {
+		rec = live
+	}
+	out := jobview.ProjectJobStatus(jm.now(), rec)
+	rendered, err := toolexec.MarshalBoundedJSON(out, maxChars)
+	if err != nil {
+		return "", err
+	}
+	return tool.StateResult{Output: rendered, State: out}, nil
+}
+
+func delegateStatusTool(s *Session, delegateID string, maxChars int) (any, error) {
+	if s == nil || s.delegateController == nil {
+		return "", errors.New("delegate controller is unavailable")
+	}
+	rows := delegateRowsForSession(s, true)
+	var row *delegateVisibleRow
+	for i := range rows {
+		if rows[i].snapshot.id == delegateID {
+			row = &rows[i]
+			break
+		}
+	}
+	if row == nil {
+		return "", fmt.Errorf("not_controllable: stable delegate %s is not visible to this session", delegateID)
+	}
+	out := projectDelegateStatus(s.sclock().Now(), row.snapshot, s.currentToolNameMap())
+	rendered, err := toolexec.MarshalBoundedJSON(out, maxChars)
+	if err != nil {
+		return "", err
+	}
+	return tool.StateResult{Output: rendered, State: out}, nil
+}
+
+func (jm *jobManager) consumeTerminalJobNotification(readerID string, rec *jobstore.JobRecord) (markErr, forwardErr error) {
+	if jm == nil || rec == nil || rec.TerminalGen == "" {
+		return nil, nil
+	}
+	if !rec.Status.IsTerminal() || (rec.NotifyState != jobstore.NotifyPending && rec.NotifyState != jobstore.NotifyNotArmed) {
+		return nil, nil
+	}
+	ownerSessionID := rec.OwnerSessionID
+	if ownerSessionID == "" {
+		ownerSessionID = jm.sessionID
+	}
+	if ownerSessionID != readerID {
+		return nil, nil
+	}
+	consumed := jobstore.Event{
+		Kind:        jobstore.EventJobNotificationConsumed,
+		TS:          jm.now(),
+		JobID:       rec.JobID,
+		TerminalGen: rec.TerminalGen,
+	}
+	if err := jm.appendEvent(consumed); err != nil {
+		return err, nil
+	}
+	rec.NotifyState = jobstore.NotifyConsumed
+	if jm.consume != nil {
+		jm.consume(rec.JobID)
+	}
+	if err := jm.forwardSnapshot(consumed); err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
+
+func jobStopTool(ctx context.Context, s *Session, args map[string]any, maxChars int) (any, error) {
+	target := strings.TrimSpace(tool.StringArg(args, "job_id"))
+	if target == "" {
+		return "", errors.New("invalid_request: job_id is required")
+	}
+	maxWaitMS := 0
+	if n, ok := tool.IntArg(args, "max_wait_ms"); ok && n != 0 {
+		if n < 0 {
+			return "", errors.New("invalid_request: max_wait_ms must be non-negative")
+		}
+		maxWaitMS = n
+	}
+	if strings.HasPrefix(target, "dlg_") {
+		return stopDelegate(ctx, s, target, maxWaitMS)
+	}
+	jm, err := sessionJobManager(s)
+	if err != nil {
+		return "", err
+	}
+	targetJM := jm
+	if routed, rec, err := s.nestedOrLocalJobManager(target); err == nil {
+		if string(rec.Type) == jobstore.DelegateResourceType {
+			return "", fmt.Errorf("legacy_delegate_activation: %s is a retired delegate activation alias; use its stable delegate_id", target)
+		}
+		targetJM = routed
+	}
+	var childStopErr error
+	if tool.BoolArg(args, "include_children") {
+		_, childStopErr = s.stopChildren(target)
+	}
+	var previousStatus jobstore.Status
+	if _, pre, lookupErr := s.nestedOrLocalJobManager(target); lookupErr == nil && pre != nil {
+		previousStatus = pre.Status
+	}
+	rec, err := s.stopNestedOrLocal(target)
+	if err != nil {
+		return "", errors.Join(childStopErr, err)
+	}
+	if maxWaitMS > 0 {
+		done := targetJM.waitForJobDone(ctx, target, clampJobBlockTimeout(maxWaitMS))
+		if _, latest, err := s.nestedOrLocalJobManager(target); err == nil {
+			rec = latest
+		}
+		if !done && rec != nil && !rec.Status.IsTerminal() {
+			pending := rec.Clone()
+			pending.Reason = "stop_pending"
+			rec = pending
+		}
+	}
+	if childStopErr != nil {
+		return "", childStopErr
+	}
+	_ = maxChars
+	stop := jobStopResult{
+		ID:             rec.JobID,
+		JobID:          rec.JobID,
+		Type:           string(rec.Type),
+		Status:         string(rec.Status),
+		Reason:         jobview.OptionalString(rec.Reason),
+		PreviousStatus: string(previousStatus),
+		Outcome:        classifyStopOutcome(previousStatus, rec),
+	}
+	return tool.StateResult{Output: formatJobStop(stop), State: stop}, nil
+}
+
+func stopDelegate(ctx context.Context, s *Session, delegateID string, maxWaitMS int) (any, error) {
+	if s == nil || s.delegateController == nil {
+		return "", errors.New("delegate controller is unavailable")
+	}
+	actor, err := s.delegateActor(ctx)
+	if err != nil {
+		return "", err
+	}
+	result, cancelPlan, plans, err := s.delegateController.StopSubtreeAndDrive(ctx, actor, delegateID)
+	if err != nil {
+		return "", err
+	}
+	executeDelegateCancelPlan(cancelPlan)
+	s.stopSubtreeDrives(delegateID)
+	s.endSubtreeOwnTimers(delegateID)
+	if err := s.executeDelegateMutationPlans(plans); err != nil {
+		return "", err
+	}
+	completed := false
+	if maxWaitMS > 0 {
+		completed = waitForDelegateStopDone(ctx, s, result.done, clampJobBlockTimeout(maxWaitMS))
+	}
+	live := s.liveWatchesDeliveringToDelegate(delegateID)
+	stop := delegateStopJobResult(result, completed, actor.describe())
+	stop.LiveWatches = live
+	if completed {
+		populateDelegateStopEvidence(&stop, s, delegateID)
+	}
+	return tool.StateResult{Output: formatJobStop(stop), State: stop}, nil
+}
+
+func populateDelegateStopEvidence(stop *jobStopResult, s *Session, delegateID string) {
+	for _, row := range delegateRowsForSession(s, true) {
+		if row.snapshot.id != delegateID {
+			continue
+		}
+		resumable := row.snapshot.resumable
+		stop.Resumable = &resumable
+		stop.NotResumableReason = row.snapshot.notResumableReason
+		if packet := row.snapshot.latestPacket; packet != nil && len(packet.Metadata) != 0 {
+			var metadata delegateTerminalPacketMetadata
+			if err := json.Unmarshal(packet.Metadata, &metadata); err == nil {
+				stop.ScratchPath = metadata.ScratchPath
+				if wt := metadata.Worktree; wt != nil {
+					stop.Worktree = &delegateWorktreeReport{
+						Path: wt.Path, Branch: wt.Branch, HeadSHA: wt.HeadSHA, Ahead: wt.Ahead, Dirty: wt.Dirty, Unchanged: wt.Unchanged,
+					}
+				}
+			}
+		}
+		return
+	}
+}
+
+func waitForDelegateStopDone(ctx context.Context, s *Session, done <-chan struct{}, timeout time.Duration) bool {
+	select {
+	case <-done:
+		return true
+	default:
+	}
+	timer := s.sclock().NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C():
+		return false
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func delegateStopJobResult(result delegateStopResult, completed bool, requestedBy string) jobStopResult {
+	reason := "stop_pending"
+	status := string(jobstore.StatusRunning)
+	outcome := "stop_requested"
+	if completed {
+		reason = "stopped_by_parent"
+		status = string(result.lifecycle)
+		outcome = result.outcome
+	}
+	return jobStopResult{
+		ID:             result.id,
+		JobID:          result.id,
+		Type:           "delegate",
+		Status:         status,
+		Reason:         &reason,
+		PreviousStatus: string(result.previousLifecycle),
+		Outcome:        outcome,
+		RequestedBy:    requestedBy,
+	}
+}
+
+func projectDelegateStatus(now time.Time, snapshot delegateSnapshot, nameMap ...map[string]string) delegateStatusResult {
+	descriptor := snapshot.descriptor
+	tools := append([]string(nil), descriptor.ToolNameCeiling...)
+	if len(nameMap) > 0 && nameMap[0] != nil {
+		tools = toolcatalog.ProviderVisibleNames(tools, nameMap[0])
+	}
+	out := delegateStatusResult{
+		ID:                 snapshot.id,
+		Type:               "delegate",
+		Status:             string(snapshot.lifecycle),
+		Phase:              string(snapshot.phase),
+		Name:               descriptor.Name,
+		Task:               descriptor.Task,
+		Description:        descriptor.Description,
+		AgentType:          descriptor.AgentType,
+		Tools:              tools,
+		Model:              descriptor.ResolvedModel,
+		ReasoningEffort:    descriptor.Config.ReasoningEffort,
+		Resumable:          snapshot.resumable,
+		NeedsAttention:     snapshot.needsAttention,
+		NotResumableReason: snapshot.notResumableReason,
+		TranscriptRef:      snapshot.transcriptRef,
+		LastOutcome:        snapshot.lastOutcome,
+		Cwd:                descriptor.WorkingDir,
+		Isolation:          descriptor.Isolation,
+		ActivityReports:    snapshot.activityReports,
+	}
+	if descriptor.Sandbox != nil {
+		out.SandboxMode = descriptor.Sandbox.Mode
+		net := true
+		if descriptor.Sandbox.Network != nil {
+			net = *descriptor.Sandbox.Network
+		}
+		out.SandboxNetwork = &net
+	}
+	if !snapshot.runStartedAt.IsZero() {
+		out.RunStartedAt = snapshot.runStartedAt.UTC().Format(time.RFC3339Nano)
+	}
+	if !snapshot.latestActivityAt.IsZero() {
+		out.LatestActivityAt = snapshot.latestActivityAt.UTC().Format(time.RFC3339Nano)
+	}
+	if snapshot.currentRunOpen && !snapshot.runStartedAt.IsZero() {
+		running := max(now.Sub(snapshot.runStartedAt).Milliseconds(), int64(0))
+		out.RunningForMS = &running
+		quietSince := snapshot.latestActivityAt
+		if quietSince.IsZero() {
+			quietSince = snapshot.runStartedAt
+		}
+		quiet := max(now.Sub(quietSince).Milliseconds(), int64(0))
+		out.QuietForMS = &quiet
+	} else if snapshot.lastOutcome != nil && !snapshot.runStartedAt.IsZero() && !snapshot.lastOutcome.EndedAt.IsZero() {
+		duration := max(snapshot.lastOutcome.EndedAt.Sub(snapshot.runStartedAt).Milliseconds(), int64(0))
+		out.DurationMS = &duration
+	}
+	return out
+}
+
+func marshalDelegateSendResult(res sendMessageResult, maxChars int, nameMap ...map[string]string) (any, error) {
+	_ = maxChars
+	out := delegateSendResultFrom(res, nameMap...)
+	return tool.StateResult{
+		Output:  formatDelegateSend(out),
+		State:   out,
+		IsError: res.Status == jobstore.StatusFailed,
+	}, nil
+}
+
+func delegateSendResultFrom(res sendMessageResult, nameMap ...map[string]string) delegateSendResult {
+	tools := append([]string(nil), res.Tools...)
+	if len(nameMap) > 0 && nameMap[0] != nil {
+		tools = toolcatalog.ProviderVisibleNames(tools, nameMap[0])
+	}
+	out := delegateSendResult{
+		DelegateID:          res.DelegateID,
+		Type:                res.Type,
+		Status:              string(res.Status),
+		Reason:              jobview.OptionalString(res.Reason),
+		ExhaustionBudget:    res.ExhaustionBudget,
+		ExhaustionLimit:     res.ExhaustionLimit,
+		Resumable:           res.Resumable,
+		RunningInBackground: res.RunningInBackground,
+		TimedOut:            res.TimedOut,
+		Action:              res.Action,
+		TranscriptRef:       res.TranscriptRef,
+		Warnings:            append([]string(nil), res.Warnings...),
+		Task:                res.Task,
+		Description:         res.Description,
+		AgentType:           res.AgentType,
+		Tools:               tools,
+		RequestedModel:      res.RequestedModel,
+		ResolvedProfileID:   res.ResolvedProfileID,
+		ResolvedModel:       res.ResolvedModel,
+		Name:                res.Name,
+		ReasoningEffort:     res.ReasoningEffort,
+		RunStartedAt:        res.RunStartedAt,
+		RunEndedAt:          res.RunEndedAt,
+		LatestActivityAt:    res.LatestActivityAt,
+		CumulativeUsage:     res.CumulativeUsage,
+		Worktree:            res.Worktree,
+	}
+	if !res.RunningInBackground || res.TimedOut {
+		out.Output = &res.Output
+		out.Truncated = &res.Truncated
+	}
+	if res.StructuredResult != nil || res.StructuredResultValidSet {
+		valid := res.StructuredResultValid
+		out.StructuredResult = res.StructuredResult
+		out.StructuredResultValid = &valid
+		out.StructuredResultReason = res.StructuredResultReason
+	}
+	for _, packet := range res.Earlier {
+		earlier := sendMessageResult{DelegateID: res.DelegateID, Type: res.Type, TranscriptRef: res.TranscriptRef}
+		if packet.Kind == delegatestore.PacketUpdate {
+			earlier.Action = "update"
+			message, err := delegateUpdateMessage(packet)
+			if err != nil {
+				message = err.Error()
+			}
+			earlier.Output = message
+		} else {
+			completeDelegateSendResult(&earlier, packet, nameMap...)
+		}
+		out.EarlierResults = append(out.EarlierResults, delegateSendResultFrom(earlier, nameMap...))
+	}
+	return out
+}
+
+type watchToolHost struct {
+	session *Session
+	jm      *jobManager
+}
+
+func (h watchToolHost) CreateLocal(req watch.Request) (watch.Result, error) {
+	if req.Target != "" && strings.HasPrefix(req.Target, "job_") {
+		if ownerRes, forwarded, ownerErr := h.session.configureDescendantReceiverWatch(req); forwarded || ownerErr != nil {
+			return ownerRes, ownerErr
+		}
+	}
+	return h.jm.configureWatch(req)
+}
+
+func (h watchToolHost) CreateStable(ctx context.Context, source watch.Source, req watch.Request) (watch.Result, error) {
+	if h.session.delegateController == nil {
+		if source.Kind == watch.ParentSession {
+			return watch.Result{}, errors.New("source_not_watchable: stable delegate controller is unavailable")
+		}
+		return watch.Result{}, errors.New("delegate controller is unavailable")
+	}
+	actor, err := h.session.delegateActor(ctx)
+	if err != nil {
+		return watch.Result{}, err
+	}
+	if source.Kind == watch.ParentSession {
+		binding, bindErr := h.session.delegateController.ResolveParentWatchSource(actor)
+		if bindErr != nil {
+			return watch.Result{}, bindErr
+		}
+		return h.session.configureStableWatchOnSource("parent", binding, req)
+	}
+	binding, bindErr := h.session.delegateController.ResolveStableWatchSource(actor, source.Public)
+	if bindErr != nil {
+		return watch.Result{}, bindErr
+	}
+	return h.session.configureStableWatchOnSource(source.Public, binding, req)
+}
+
+func (h watchToolHost) Clear(watchID string) (watch.Result, error) {
+	local, err := h.jm.hasWatchID(watchID)
+	if err != nil {
+		return watch.Result{}, err
+	}
+	if local {
+		res, clearErr := h.jm.clearWatchByID(watchID)
+		if clearErr == nil {
+			h.session.cancelHubWatch(watchID)
+		}
+		return res, clearErr
+	}
+	if ownerRes, found, ownerErr := h.session.clearStableReceiverWatchByID(watchID); found || ownerErr != nil {
+		return ownerRes, ownerErr
+	}
+	if receiverSession, receiverDelegate, ok := h.session.receiverWatchAnywhereByID(watchID); ok {
+		if h.session.delegateController == nil || !h.session.delegateController.watchClearAuthority(h.session.ID(), h.session.owningDelegateID, receiverSession, receiverDelegate) {
+			receiver := receiverDelegate
+			if receiver == "" {
+				receiver = "session " + receiverSession
+			}
+			return watch.Result{}, fmt.Errorf("invalid_request: watch %s delivers to %s, which this session may not clear", watchID, receiver)
+		}
+		holder := h.session.jobManagerHoldingWatch(watchID)
+		if holder == nil {
+			holder = h.jm
+		}
+		return holder.clearReceiverWatchByID(watchID, receiverSession, receiverDelegate)
+	}
+	return h.jm.clearWatchByID(watchID)
+}
+
+func (h watchToolHost) List() watch.ListResult {
+	return h.session.watchListToolResultWithDescendantReceivers(h.jm.watchListToolResult())
+}
+
+func (h watchToolHost) Inspect(watchID string) watch.InspectResult {
+	inspect := h.jm.inspectWatchByID(watchID)
+	if watch.InspectFound(inspect) {
+		return inspect
+	}
+	if ownerInspect, found := h.session.inspectDescendantReceiverWatchByID(watchID); found {
+		return ownerInspect
+	}
+	return inspect
+}
+
+func jobWatchToolWithContext(ctx context.Context, s *Session, args map[string]any, maxChars int) (any, error) {
+	jm, err := sessionJobManager(s)
+	if err != nil {
+		return "", err
+	}
+	return watch.ExecTool(ctx, watchToolHost{session: s, jm: jm}, args, s.resultToolName(), s.cfg.TurnEndsProcess, maxChars)
+}
+
+func (s *Session) configureStableWatchOnSource(sourcePublic string, binding delegateWatchSourceBinding, a watch.Request) (watch.Result, error) {
+	if s == nil || binding.runtime == nil || binding.runtime.jobManager == nil || s.delegateController == nil {
+		return watch.Result{}, errors.New("source_not_watchable: stable watch source is unavailable")
+	}
+	a.Source = sourcePublic
+	a.Target = watch.Caller
+	a.ReceiverSessionID = s.ID()
+	a.ReceiverDelegateID = s.owningDelegateID
+	a.StableReceiver = true
+	a.ReceiverSendInternal = true
+	if binding.lease != nil {
+		a.SourceDelegateID = binding.lease.delegateID
+		a.SourceGeneration = binding.lease.generation
+	}
+	return binding.runtime.jobManager.configureWatch(a)
+}
+
+func (s *Session) configureDescendantReceiverWatch(a watch.Request) (watch.Result, bool, error) {
+	if s == nil || !strings.HasPrefix(a.Target, "job_") {
+		return watch.Result{}, false, nil
+	}
+	ownerJM, ownerSess, _, _, ok := s.resolveDescendantJobOwner(a.Target)
+	if !ok || ownerJM == nil || ownerSess == nil {
+		return watch.Result{}, false, nil
+	}
+	childArgs := a
+	childArgs.ReceiverSessionID = s.ID()
+	childArgs.ReceiverDelegateID = ""
+	childArgs.ReceiverNotify = s.enqueueJobNotificationAndNotify
+	childArgs.ReceiverHoldWake = s.holdJobNotificationWake
+	res, err := ownerJM.configureWatch(childArgs)
+	return res, true, err
+}
+
+func (s *Session) watchListToolResultWithDescendantReceivers(local watch.ListResult) watch.ListResult {
+	for _, child := range s.watchHolderSessions() {
+		descendant := child.jobManager.watchListToolResultForReceiverShapes(s.ID(), s.owningDelegateID)
+		local.Watches = append(local.Watches, descendant.Watches...)
+		local.RecentWatches = append(local.RecentWatches, descendant.RecentWatches...)
+	}
+	return watch.MergeRows(local, watchHistoryCap)
+}
+
+func (s *Session) inspectDescendantReceiverWatchByID(watchID string) (watch.InspectResult, bool) {
+	for _, child := range s.watchHolderSessions() {
+		if inspect, ok := child.jobManager.inspectReceiverWatchByIDShapes(watchID, s.ID(), s.owningDelegateID); ok {
+			return inspect, true
+		}
+	}
+	return watch.InspectResult{}, false
+}
+
+func (s *Session) clearStableReceiverWatchByID(watchID string) (watch.Result, bool, error) {
+	for _, child := range s.watchHolderSessions() {
+		if _, ok := child.jobManager.inspectReceiverWatchByID(watchID, s.ID(), s.owningDelegateID); !ok {
+			continue
+		}
+		res, err := child.jobManager.clearReceiverWatchByID(watchID, s.ID(), s.owningDelegateID)
+		return res, true, err
+	}
+	return watch.Result{}, false, nil
+}
+
+func (s *Session) receiverWatchAnywhereByID(watchID string) (receiverSessionID, receiverDelegateID string, found bool) {
+	if s == nil || watchID == "" {
+		return "", "", false
+	}
+	if s.jobManager != nil {
+		if receiverSession, receiverDelegate, ok := s.jobManager.watchReceiverIdentity(watchID); ok {
+			return receiverSession, receiverDelegate, true
+		}
+	}
+	for _, holder := range s.watchHolderSessions() {
+		if holder.jobManager == s.jobManager {
+			continue
+		}
+		if receiverSession, receiverDelegate, ok := holder.jobManager.watchReceiverIdentity(watchID); ok {
+			return receiverSession, receiverDelegate, true
+		}
+	}
+	return "", "", false
+}
+
+func (s *Session) jobManagerHoldingWatch(watchID string) *jobManager {
+	if s == nil || watchID == "" {
+		return nil
+	}
+	holders := make([]*jobManager, 0, 2)
+	if s.jobManager != nil {
+		holders = append(holders, s.jobManager)
+	}
+	for _, holder := range s.watchHolderSessions() {
+		if holder.jobManager != s.jobManager {
+			holders = append(holders, holder.jobManager)
+		}
+	}
+	for _, holder := range holders {
+		if _, _, found := holder.watchReceiverIdentity(watchID); found {
+			return holder
+		}
+	}
+	return nil
+}
+
+func (s *Session) stableWatchSourceSessions() []*Session {
+	if s == nil || s.delegateController == nil {
+		return s.liveDescendantSessions()
+	}
+	return s.delegateController.watchSourceSessions()
+}
+
+func (s *Session) watchHolderSessions() []*Session {
+	if s == nil {
+		return nil
+	}
+	sessionSeen := make(map[*Session]struct{})
+	var sessions []*Session
+	add := func(session *Session) {
+		if session == nil {
+			return
+		}
+		if _, ok := sessionSeen[session]; ok {
+			return
+		}
+		sessionSeen[session] = struct{}{}
+		sessions = append(sessions, session)
+	}
+	addTree := func(root *Session) {
+		add(root)
+		for _, descendant := range root.liveDescendantSessions() {
+			add(descendant)
+		}
+	}
+	for _, source := range s.stableWatchSourceSessions() {
+		addTree(source)
+	}
+	addTree(s)
+	managerSeen := make(map[*jobManager]struct{})
+	out := make([]*Session, 0, len(sessions))
+	for _, session := range sessions {
+		if session.jobManager == nil {
+			continue
+		}
+		if _, ok := managerSeen[session.jobManager]; ok {
+			continue
+		}
+		managerSeen[session.jobManager] = struct{}{}
+		out = append(out, session)
+	}
+	return out
+}
+
+func (s *Session) liveWatchesDeliveringToDelegate(delegateID string) []watch.Summary {
+	if s == nil || delegateID == "" || s.delegateController == nil {
+		return nil
+	}
+	receiverKeys := s.delegateController.subtreeReceiverKeysForDelegate(delegateID)
+	if len(receiverKeys) == 0 {
+		return nil
+	}
+	var entries []watch.Summary
+	for _, holder := range s.watchHolderSessions() {
+		for _, key := range receiverKeys {
+			entries = append(entries, holder.jobManager.liveWatchSummariesForReceiver(key.sessionID, key.delegateID)...)
+		}
+	}
+	slices.SortStableFunc(entries, watch.CompareSummaries)
+	return entries
+}
+
+func (s *Session) liveDescendantSessions() []*Session {
+	if s == nil {
+		return nil
+	}
+	var out []*Session
+	for _, child := range s.liveSubagentSessions() {
+		out = append(out, child)
+		out = append(out, child.liveDescendantSessions()...)
+	}
+	return out
 }

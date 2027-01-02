@@ -25,6 +25,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/supervision"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/worktree"
@@ -32,7 +33,6 @@ import (
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/execsupport/fsatomic"
@@ -2129,41 +2129,11 @@ func LoadSessionJobGet(stateDir, sessionID, jobID string, fence OwnerDeletionFen
 
 var delegateWorktreeControlPolicy func(*execenv.LocalExecutionEnvironment, string) error
 
-type delegateArgs struct {
-	Task                string
-	AgentType           string
-	Model               string
-	ReasoningEffort     string
-	DelegationAllowance *int
-	WatchParent         bool
-	ForkContext         bool
-	Isolation           string
-	Name                string
-	Sandbox             string
-	SandboxNet          *bool
-	ResultSchema        map[string]any
-	TaskList            []task.TaskTemplate
-	Tools               []string
-}
+type delegateArgs = delegatetree.Args
 
 // delegateWorktreeReport is the isolation lane's state as the delegate tool
 // results (create, send, stop) carry it on the wire.
-type delegateWorktreeReport struct {
-	Path    string `json:"path"`
-	Branch  string `json:"branch"`
-	HeadSHA string `json:"head_sha"`
-	Ahead   int    `json:"ahead_commits"`
-	Dirty   bool   `json:"dirty"`
-	// Unchanged means no commits past the base on HEAD or the branch, and nothing
-	// modified, staged or untracked. Ignored files do not count, and disposal
-	// deletes them with the folder.
-	Unchanged bool `json:"unchanged,omitempty"`
-	// DisposalHint carries the completion nudge. It MUST be exported: an
-	// unexported field is silently dropped by encoding/json. Empty (and
-	// omitted) unless the receiving session has the dispose op and owns the
-	// delegate.
-	DisposalHint string `json:"disposal_hint,omitempty"`
-}
+type delegateWorktreeReport = delegatetree.WorktreeReport
 
 type delegateSandboxReport struct {
 	Mode    string `json:"mode"`
@@ -2351,17 +2321,6 @@ func canGrantDelegation(own int) bool {
 	return defaultDelegateGrant(own) > 0
 }
 
-// grantedAllowance is the delegate's resolved allowance; createDelegate fills
-// in the default before anything reads it.
-func (a delegateArgs) grantedAllowance() int {
-	if a.DelegationAllowance == nil {
-		return 0
-	}
-	return *a.DelegationAllowance
-}
-
-func (a delegateArgs) grantsDelegation() bool { return a.grantedAllowance() > 0 }
-
 func delegateStartFailed(err error) delegateResult {
 	return delegateResult{
 		Type:   jobstore.DelegateResourceType,
@@ -2376,12 +2335,6 @@ func sendMessageFailed(target string, err error) sendMessageResult {
 		Target: target,
 		Err:    err,
 	}
-}
-
-// line is the report as a tool result prints it.
-func (r *delegateWorktreeReport) line() string {
-	return fmt.Sprintf("worktree: path=%s, branch=%s, head=%s, %d commits ahead, dirty=%t, unchanged=%t",
-		r.Path, r.Branch, r.HeadSHA, r.Ahead, r.Dirty, r.Unchanged)
 }
 
 // descriptorWorktreeReport describes a delegate's lane. A running delegate can

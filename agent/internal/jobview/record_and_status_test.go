@@ -3,6 +3,7 @@ package jobview
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -689,5 +690,63 @@ func TestLastActivityProjectionPrefersLiveActivityThenEndedThenStarted(t *testin
 				t.Fatalf("ProjectJobStatus LastEventAt = %v, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestJobStatusArrayArgKeepsOrder(t *testing.T) {
+	t.Parallel()
+	statuses, err := StatusArrayArg(map[string]any{"k": []any{"completed", "running"}}, "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(statuses) != 2 || statuses[0] != jobstore.StatusCompleted || statuses[1] != jobstore.StatusRunning {
+		t.Fatalf("statuses = %v", statuses)
+	}
+}
+
+func TestJobListFilterFromArgs(t *testing.T) {
+	t.Parallel()
+	f, err := FilterFromArgs(map[string]any{})
+	if err != nil || f.Limit != DefaultListLimit || f.Offset != 0 {
+		t.Fatalf("default filter = %+v, err = %v", f, err)
+	}
+	f, err = FilterFromArgs(map[string]any{"limit": 5, "offset": 10})
+	if err != nil || f.Limit != 5 || f.Offset != 10 {
+		t.Fatalf("custom filter = %+v, err = %v", f, err)
+	}
+	f, err = FilterFromArgs(map[string]any{"limit": MaxListLimit + 100})
+	if err != nil || f.Limit != MaxListLimit {
+		t.Fatalf("clamped limit = %d, err = %v", f.Limit, err)
+	}
+	if _, err = FilterFromArgs(map[string]any{"limit": 0}); err == nil {
+		t.Fatal("expected error for zero limit")
+	}
+	if _, err = FilterFromArgs(map[string]any{"limit": -1}); err == nil {
+		t.Fatal("expected error for negative limit")
+	}
+	if _, err = FilterFromArgs(map[string]any{"offset": -1}); err == nil {
+		t.Fatal("expected error for negative offset")
+	}
+	f, err = FilterFromArgs(map[string]any{
+		"status":              []any{"running", "completed"},
+		"type":                []any{"shell"},
+		"include_nested":      true,
+		"include_descendants": true,
+	})
+	if err != nil || !reflect.DeepEqual(f.Statuses, []jobstore.Status{jobstore.StatusRunning, jobstore.StatusCompleted}) || !reflect.DeepEqual(f.Types, []jobstore.JobType{jobstore.JobShell}) || !f.IncludeNested || !f.IncludeDescendants {
+		t.Fatalf("statuses/types filter = %+v, err = %v", f, err)
+	}
+}
+
+func TestShortTimestamp(t *testing.T) {
+	t.Parallel()
+	if got := ShortTimestamp(""); got != "" {
+		t.Fatalf("empty: %q", got)
+	}
+	if got := ShortTimestamp("not a timestamp"); got != "" {
+		t.Fatalf("invalid: %q", got)
+	}
+	if got := ShortTimestamp("2026-01-15T10:30:00Z"); got != "2026-01-15 10:30" {
+		t.Fatalf("valid: %q", got)
 	}
 }
