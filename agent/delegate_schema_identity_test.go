@@ -31,6 +31,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/mcp"
 	"primeradiant.com/evener/agent/internal/model/replay"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/turn"
@@ -127,12 +128,12 @@ func TestDelegateName_LabelCarriesToCreateResultAndListings(t *testing.T) {
 	if row.Name != "research-label" {
 		t.Fatalf("job_list row name = %q, want research-label", row.Name)
 	}
-	if rendered := formatJobList(listed, jobToolResultDefaultMaxChar); !strings.Contains(rendered, "research-label") {
+	if rendered := delegatetree.FormatJobList(listed, jobToolResultDefaultMaxChar); !strings.Contains(rendered, "research-label") {
 		t.Fatalf("job_list render omits the label:\n%s", rendered)
 	}
 
 	// job_status for the delegate surfaces the label too.
-	statusValue, err := delegateStatusTool(root, create.DelegateID, 1<<20)
+	statusValue, err := jobStatusTool(root, map[string]any{"job_id": create.DelegateID}, 1<<20)
 	if err != nil {
 		t.Fatalf("delegateStatusTool: %v", err)
 	}
@@ -2633,7 +2634,7 @@ func TestDelegateToolRoundAckAppendFailureLeavesReceiptRetryable(t *testing.T) {
 	controller.mu.Lock()
 	controller.appendFault = nil
 	controller.mu.Unlock()
-	out, err := stopDelegate(tripwireCtx(t), root, createdID, 5_000)
+	out, err := jobStopTool(tripwireCtx(t), root, map[string]any{"job_id": createdID, "max_wait_ms": 5_000}, 0)
 	if err != nil {
 		t.Fatalf("stop the delegate after the failed acknowledgment: %v", err)
 	}

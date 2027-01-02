@@ -1164,7 +1164,7 @@ func (f *ownTimerFixture) awaitStopped(t *testing.T, d delegateResult) {
 
 func (f *ownTimerFixture) stop(t *testing.T, d delegateResult) {
 	t.Helper()
-	if _, err := stopDelegate(t.Context(), f.root, d.DelegateID, 0); err != nil {
+	if _, err := jobStopTool(t.Context(), f.root, map[string]any{"job_id": d.DelegateID, "max_wait_ms": 0}, 0); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1277,7 +1277,7 @@ func TestDelegateOwnTimer_FullOfTimersRefusesAStartUntilOneEnds(t *testing.T) {
 			}
 		}},
 		{name: "stopped", end: func(t *testing.T, f *ownTimerFixture, d delegateResult) {
-			if _, err := stopDelegate(t.Context(), f.root, d.DelegateID, 1000); err != nil {
+			if _, err := jobStopTool(t.Context(), f.root, map[string]any{"job_id": d.DelegateID, "max_wait_ms": 1000}, 0); err != nil {
 				t.Fatal(err)
 			}
 			f.awaitStopped(t, d)

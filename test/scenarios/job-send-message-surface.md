@@ -132,8 +132,8 @@ conversation; delegates never use `job:` refs
   carries no job identity of any kind, matching arm (b)'s shape. Ask for
   120000 ms: `clampJobBlockTimeout` caps any inline wait at
   `maxJobBlockTimeoutMS`, 60000
-  (`agent/session_tools_jobs.go#clampJobBlockTimeout`,
-  `agent/session_tools_jobs.go#maxJobBlockTimeoutMS`), so the actual wait
+  (`agent/jobs.go#clampJobBlockTimeout`,
+  `agent/jobs.go#maxJobBlockTimeoutMS`), so the actual wait
   is half what was asked. If the new generation finishes inside that
   window: `action` `"completed"`, `running_in_background` false,
   `transcript_ref` equal to the SAME ref DLG2's creation returned (same

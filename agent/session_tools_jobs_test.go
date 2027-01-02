@@ -924,7 +924,7 @@ func TestJobListLabelPreviewBoundaries(t *testing.T) {
 		{"", "", nil, "", ""},
 	} {
 		out := jobListResult{Items: []jobListEntry{{ID: "job_boundary", Type: "shell", Status: "completed", Name: tc.name, Description: tc.description, Command: tc.command}}, Count: 1, Total: 1}
-		text := formatJobList(out, jobToolResultDefaultMaxChar)
+		text := delegatetree.FormatJobList(out, jobToolResultDefaultMaxChar)
 		lines := strings.Split(text, "\n")
 		if !utf8.ValidString(text) || len(lines) != 4 {
 			t.Errorf("preview broke row structure: %d lines", len(lines))
@@ -953,7 +953,7 @@ func TestJobListLabelNonpositiveBudget(t *testing.T) {
 		out.Items = append(out.Items, jobListEntry{ID: id, Type: "delegate", Status: "idle", Name: name, Description: description})
 	}
 	for _, budget := range []int{0, -1} {
-		text := formatJobList(out, budget)
+		text := delegatetree.FormatJobList(out, budget)
 		if utf8.RuneCountInString(text) <= 20_000 || !slices.Equal(jobListLabelIDs(text), ids) {
 			t.Fatalf("nonpositive budget %d lost the full bounded page", budget)
 		}
@@ -975,7 +975,7 @@ func TestJobListLabelFixedContentBudget(t *testing.T) {
 		RecentWatches: []watch.RecentSummary{{ID: "watch_recent", Source: "self", EndReason: strings.Repeat("E", 100), Deliveries: 5}},
 	}
 	for _, budget := range []int{1200, 500} {
-		text := formatJobList(out, budget)
+		text := delegatetree.FormatJobList(out, budget)
 		if !strings.Contains(text, reason) || !strings.Contains(text, out.Watches[0].Condition) || !strings.Contains(text, out.RecentWatches[0].EndReason) {
 			t.Fatal("fixed evidence shortened to fit labels")
 		}
@@ -1128,7 +1128,7 @@ func BenchmarkFormatJobListLabels(b *testing.B) {
 				b.ReportAllocs()
 				b.ResetTimer()
 				for b.Loop() {
-					text := formatJobList(out, jobToolResultDefaultMaxChar)
+					text := delegatetree.FormatJobList(out, jobToolResultDefaultMaxChar)
 					b.ReportMetric(float64(utf8.RuneCountInString(text)), "output-runes")
 				}
 			})
@@ -1189,7 +1189,7 @@ func TestJobListRowIsLean(t *testing.T) {
 	if item.ID != record.JobID || item.Type != string(jobstore.JobShell) || item.TranscriptRef == nil || *item.TranscriptRef != jobstore.ShellTranscriptRef(record.JobID) || item.Resumable != nil {
 		t.Fatalf("lean shell row = %#v", item)
 	}
-	rendered := formatJobList(result, jobToolResultDefaultMaxChar)
+	rendered := delegatetree.FormatJobList(result, jobToolResultDefaultMaxChar)
 	for _, banned := range []string{"visible_to_session_id", "null", "{"} {
 		if strings.Contains(rendered, banned) {
 			t.Fatalf("lean job_list output contains %q:\n%s", banned, rendered)
@@ -1607,20 +1607,17 @@ func TestCovProjectDelegateListItem(t *testing.T) {
 	startedAt := now.Add(-10 * time.Second)
 	endedAt := now.Add(-2 * time.Second)
 	latestActivityAt := now.Add(-3 * time.Second)
-	entry := projectDelegateListItem(now, delegateVisibleRow{
-		depth: 2,
-		snapshot: delegateSnapshot{
-			id: "dlg_1", parentID: "dlg_parent", lifecycle: delegateLifecycleIdle,
-			runStartedAt: startedAt, latestActivityAt: latestActivityAt,
-			resumable: false, notResumableReason: "exhausted", transcriptRef: "local:child_1",
-			descriptor: delegatestore.Descriptor{
-				Description: "worker", OwnerSessionID: "owner", VisibleSessionID: "visible",
-				Task: "do work", AgentType: "researcher", ResolvedModel: "model-x",
-				Config: schema.ConfigSnapshot{ReasoningEffort: "high"},
-			},
-			lastOutcome: &delegatestore.Outcome{Reason: "budget", EndedAt: endedAt, ExhaustionBudget: delegatestore.ExhaustionBudgetTurns, ExhaustionLimit: 42},
+	entry := delegatetree.ProjectDelegateListItem(now, delegateTreeRowFromSnapshot(delegateSnapshot{
+		id: "dlg_1", parentID: "dlg_parent", lifecycle: delegateLifecycleIdle,
+		runStartedAt: startedAt, latestActivityAt: latestActivityAt,
+		resumable: false, notResumableReason: "exhausted", transcriptRef: "local:child_1",
+		descriptor: delegatestore.Descriptor{
+			Description: "worker", OwnerSessionID: "owner", VisibleSessionID: "visible",
+			Task: "do work", AgentType: "researcher", ResolvedModel: "model-x",
+			Config: schema.ConfigSnapshot{ReasoningEffort: "high"},
 		},
-	})
+		lastOutcome: &delegatestore.Outcome{Reason: "budget", EndedAt: endedAt, ExhaustionBudget: delegatestore.ExhaustionBudgetTurns, ExhaustionLimit: 42},
+	}, 2))
 	if entry.ID != "dlg_1" || entry.Kind != "delegate" || entry.Type != "delegate" || entry.Status != string(delegateLifecycleIdle) || entry.Description != "worker" || entry.OwnerSessionID != "owner" || entry.VisibleToSessionID != "visible" {
 		t.Fatalf("projected identity = %+v", entry)
 	}

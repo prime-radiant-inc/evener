@@ -25,6 +25,7 @@ import (
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/model"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
@@ -546,7 +547,7 @@ func TestFormatJobStopLiveWatchesCap(t *testing.T) {
 	for i := range stop.LiveWatches {
 		stop.LiveWatches[i] = watch.Summary{ID: fmt.Sprintf("watch_%d", i), Source: "parent"}
 	}
-	out := formatJobStop(stop)
+	out := delegatetree.FormatJobStop(stop)
 	rows := strings.Count(out, "\n  watch_")
 	if rows != 5 {
 		t.Fatalf("rendered rows = %d, want 5 (output %q)", rows, out)

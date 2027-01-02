@@ -139,9 +139,9 @@ own `transcript_ref`, the `delegate_send` result, or `delegates.jsonl`.
 - Arm (c): the `delegate_send` result names the SAME `delegate_id` as
   turn 1 and carries no job identity of any kind — the stable result has
   no `job_id`, `started_job_id` or `current_job_id` field to carry one
-  (`agent/session_tools_jobs.go#marshalDelegateSendResult`). Ask for at
+  (`agent/jobs.go#marshalDelegateSendResult`). Ask for at
   most 60000 ms: `clampJobBlockTimeout` caps any inline wait at
-  `maxJobBlockTimeoutMS` (`agent/session_tools_jobs.go#clampJobBlockTimeout`),
+  `maxJobBlockTimeoutMS` (`agent/jobs.go#clampJobBlockTimeout`),
   so a larger number silently buys nothing. With the wait satisfied in
   time it reads `action` `"completed"`
   and `running_in_background` false, and the text the tool printed ends

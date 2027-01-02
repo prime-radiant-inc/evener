@@ -1614,9 +1614,9 @@ func TestClassifyStopOutcomeReportsAJobsOwnEndAsCompletedDuringStop(t *testing.T
 	} {
 		t.Run(string(status), func(t *testing.T) {
 			t.Parallel()
-			got := classifyStopOutcome(jobstore.StatusRunning, &jobstore.JobRecord{Status: status})
+			got := jobview.ClassifyStopOutcome(jobstore.StatusRunning, &jobstore.JobRecord{Status: status})
 			if got != "completed_during_stop" {
-				t.Fatalf("classifyStopOutcome(running, %s) = %q, want completed_during_stop", status, got)
+				t.Fatalf("jobview.ClassifyStopOutcome(running, %s) = %q, want completed_during_stop", status, got)
 			}
 		})
 	}
@@ -1626,23 +1626,23 @@ func TestClassifyStopOutcomeReportsAJobsOwnEndAsCompletedDuringStop(t *testing.T
 func TestClassifyStopOutcome(t *testing.T) {
 	t.Parallel()
 	// Previous terminal.
-	if got := classifyStopOutcome(jobstore.StatusCompleted, &jobstore.JobRecord{Status: jobstore.StatusCompleted}); got != "already_terminal" {
+	if got := jobview.ClassifyStopOutcome(jobstore.StatusCompleted, &jobstore.JobRecord{Status: jobstore.StatusCompleted}); got != "already_terminal" {
 		t.Fatalf("already terminal: %q", got)
 	}
 	// Nil record.
-	if got := classifyStopOutcome(jobstore.StatusRunning, nil); got != "stop_requested" {
+	if got := jobview.ClassifyStopOutcome(jobstore.StatusRunning, nil); got != "stop_requested" {
 		t.Fatalf("nil rec: %q", got)
 	}
 	// Non-terminal record.
-	if got := classifyStopOutcome(jobstore.StatusRunning, &jobstore.JobRecord{Status: jobstore.StatusRunning}); got != "stop_requested" {
+	if got := jobview.ClassifyStopOutcome(jobstore.StatusRunning, &jobstore.JobRecord{Status: jobstore.StatusRunning}); got != "stop_requested" {
 		t.Fatalf("non-terminal: %q", got)
 	}
 	// Cancelled by request.
-	if got := classifyStopOutcome(jobstore.StatusRunning, &jobstore.JobRecord{Status: jobstore.StatusCancelled}); got != "cancelled_by_request" {
+	if got := jobview.ClassifyStopOutcome(jobstore.StatusRunning, &jobstore.JobRecord{Status: jobstore.StatusCancelled}); got != "cancelled_by_request" {
 		t.Fatalf("cancelled: %q", got)
 	}
 	// Completed during stop.
-	if got := classifyStopOutcome(jobstore.StatusRunning, &jobstore.JobRecord{Status: jobstore.StatusCompleted}); got != "completed_during_stop" {
+	if got := jobview.ClassifyStopOutcome(jobstore.StatusRunning, &jobstore.JobRecord{Status: jobstore.StatusCompleted}); got != "completed_during_stop" {
 		t.Fatalf("completed: %q", got)
 	}
 }

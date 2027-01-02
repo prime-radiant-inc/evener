@@ -27,6 +27,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/shelltool"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
@@ -337,7 +338,7 @@ func assertJobEventBatchAndWatchFiltering(t *testing.T, jm *jobManager) {
 // state. Its oracles assert terminal durability, output identity, virtual-wait
 // progress, restart recovery, and stable externally visible runtime results.
 //
-// Registry: native:agent:.:FuzzJobRuntimeRecoveryProgram::job_shell.go;jobs.go;session_tools_jobs.go
+// Registry: native:agent:.:FuzzJobRuntimeRecoveryProgram::job_shell.go;jobs.go;session_tool_registry.go;watch_runtime.go
 func FuzzJobRuntimeRecoveryProgram(f *testing.F) {
 	for _, seed := range [][]byte{
 		nil,
@@ -1921,8 +1922,8 @@ func FuzzJobtoolsFormat(f *testing.F) {
 		r := &jobtools_reader{data: data}
 
 		list := jobtools_buildListResult(r)
-		oracle.Deterministic(t, func(out jobListResult) string { return formatJobList(out, jobToolResultDefaultMaxChar) }, list, func(a, b string) bool { return a == b })
-		if s := formatJobList(list, jobToolResultDefaultMaxChar); !utf8.ValidString(s) {
+		oracle.Deterministic(t, func(out jobListResult) string { return delegatetree.FormatJobList(out, jobToolResultDefaultMaxChar) }, list, func(a, b string) bool { return a == b })
+		if s := delegatetree.FormatJobList(list, jobToolResultDefaultMaxChar); !utf8.ValidString(s) {
 			t.Fatalf("formatJobList produced invalid UTF-8")
 		}
 
@@ -1942,7 +1943,7 @@ func FuzzJobtoolsFormat(f *testing.F) {
 		// Append new draws after the established fields so existing corpus inputs
 		// retain their stable cursor meaning.
 		stop.Type = []string{"shell", "delegate"}[r.intn(2)]
-		oracle.Deterministic(t, formatJobStop, stop, func(a, b string) bool { return a == b })
+		oracle.Deterministic(t, delegatetree.FormatJobStop, stop, func(a, b string) bool { return a == b })
 	})
 }
 

@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
@@ -727,6 +728,211 @@ func TestJobListItemActivity(t *testing.T) {
 	empty := ""
 	if got := JobListItemActivity(JobListEntry{LastActivity: &empty, EndedAt: &endedRaw, StartedAt: startedRaw}); !got.Equal(endedAt) {
 		t.Fatalf("empty LastActivity fallback = %v, want %v", got, endedAt)
+	}
+}
+
+type stubJobToolHost struct {
+	listFn           func(jobview.Filter) (JobListSnapshot, error)
+	jobStatusFn      func(string) (time.Time, *jobstore.JobRecord, error)
+	delegateStatusFn func(string) (DelegateStatusSnapshot, error)
+	stopJobFn        func(context.Context, string, bool, int) (jobstore.Status, *jobstore.JobRecord, error)
+	stopDelegateFn   func(context.Context, string, int) (DelegateStopSnapshot, error)
+}
+
+func (s stubJobToolHost) ListJobs(filter jobview.Filter) (JobListSnapshot, error) {
+	return s.listFn(filter)
+}
+
+func (s stubJobToolHost) JobStatus(jobID string) (time.Time, *jobstore.JobRecord, error) {
+	return s.jobStatusFn(jobID)
+}
+
+func (s stubJobToolHost) DelegateStatus(delegateID string) (DelegateStatusSnapshot, error) {
+	return s.delegateStatusFn(delegateID)
+}
+
+func (s stubJobToolHost) StopJob(ctx context.Context, jobID string, includeChildren bool, maxWaitMS int) (jobstore.Status, *jobstore.JobRecord, error) {
+	return s.stopJobFn(ctx, jobID, includeChildren, maxWaitMS)
+}
+
+func (s stubJobToolHost) StopDelegate(ctx context.Context, delegateID string, maxWaitMS int) (DelegateStopSnapshot, error) {
+	return s.stopDelegateFn(ctx, delegateID, maxWaitMS)
+}
+
+func TestJobToolLimits(t *testing.T) {
+	t.Parallel()
+	if got := JobListOutputMaxChars(nil); got != ToolResultDefaultMaxChars {
+		t.Fatalf("JobListOutputMaxChars(nil) = %d, want %d", got, ToolResultDefaultMaxChars)
+	}
+	if got := JobToolResultMaxChars(nil, "job_status"); got != ToolResultDefaultMaxChars {
+		t.Fatalf("JobToolResultMaxChars(nil) = %d, want %d", got, ToolResultDefaultMaxChars)
+	}
+	reg := tool.NewRegistry()
+	if err := reg.Register(tool.RegisteredTool{
+		Definition: tool.DefJobStatusNamed("communicate"),
+		Limit:      schema.ToolOutputLimit{MaxChars: 100, Strategy: schema.TruncTail},
+		Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+			return nil, nil
+		},
+	}); err != nil {
+		t.Fatalf("register job_status: %v", err)
+	}
+	if got := JobToolResultMaxChars(reg, "job_status"); got != ToolResultMinJSONChars {
+		t.Fatalf("clamped max chars = %d, want %d", got, ToolResultMinJSONChars)
+	}
+	EnforceJobToolJSONLimits(reg)
+	if got := reg.Get("job_status").Limit.MaxChars; got != ToolResultMinJSONChars {
+		t.Fatalf("enforced job_status limit = %d, want %d", got, ToolResultMinJSONChars)
+	}
+}
+
+func TestExecJobListProjectsSortsAndPages(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
+	older := now.Add(-10 * time.Second)
+	newer := now.Add(-2 * time.Second)
+	host := stubJobToolHost{
+		listFn: func(filter jobview.Filter) (JobListSnapshot, error) {
+			return JobListSnapshot{
+				Now: now,
+				ShellRecords: []*jobstore.JobRecord{
+					{JobID: "job_shell_1", Type: jobstore.JobShell, Status: jobstore.StatusRunning, StartedAt: older, LastActivity: &older, Command: "echo hi"},
+					{JobID: "job_ignored", Type: jobstore.JobType(jobstore.DelegateResourceType), Status: jobstore.StatusRunning, StartedAt: now},
+				},
+				Delegates: []DelegateRow{
+					{
+						ID:               "dlg_1",
+						Descriptor:       delegatestore.Descriptor{Name: "worker", AgentType: "general", OwnerSessionID: "sess_1"},
+						Lifecycle:        LifecycleRunning,
+						Phase:            delegatestore.PhaseRunning,
+						CurrentRunOpen:   true,
+						RunStartedAt:     newer,
+						LatestActivityAt: newer,
+						Resumable:        true,
+					},
+				},
+				DelegationAllowance: 2,
+			}, nil
+		},
+	}
+	res, err := ExecJobList(host, map[string]any{"limit": 1, "offset": 0}, ToolResultDefaultMaxChars)
+	if err != nil {
+		t.Fatalf("ExecJobList: %v", err)
+	}
+	state := res.(tool.StateResult).State.(JobListResult)
+	if state.Total != 2 || state.Count != 1 || state.DelegationAllowance != 2 {
+		t.Fatalf("unexpected paging state: total=%d count=%d allowance=%d", state.Total, state.Count, state.DelegationAllowance)
+	}
+	if state.Items[0].ID != "dlg_1" {
+		t.Fatalf("first sorted item = %q, want dlg_1", state.Items[0].ID)
+	}
+	if _, err := ExecJobList(host, map[string]any{"hub": true}, ToolResultDefaultMaxChars); err == nil {
+		t.Fatal("expected hub arg error")
+	}
+}
+
+func TestExecJobStatusDispatchesDelegateAndRejectsLegacy(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
+	started := now.Add(-3 * time.Second)
+	host := stubJobToolHost{
+		delegateStatusFn: func(id string) (DelegateStatusSnapshot, error) {
+			return DelegateStatusSnapshot{
+				Now: now,
+				Row: DelegateRow{
+					ID:               id,
+					Descriptor:       delegatestore.Descriptor{ToolNameCeiling: []string{"shell"}},
+					Lifecycle:        LifecycleRunning,
+					Phase:            delegatestore.PhaseRunning,
+					CurrentRunOpen:   true,
+					RunStartedAt:     started,
+					LatestActivityAt: started,
+					Resumable:        true,
+				},
+				ToolNameMap: map[string]string{"shell": "bash"},
+			}, nil
+		},
+		jobStatusFn: func(id string) (time.Time, *jobstore.JobRecord, error) {
+			if id == "job_legacy" {
+				return now, &jobstore.JobRecord{JobID: id, Type: jobstore.JobType(jobstore.DelegateResourceType), Status: jobstore.StatusCompleted}, nil
+			}
+			return now, &jobstore.JobRecord{JobID: id, Type: jobstore.JobShell, Status: jobstore.StatusCompleted, StartedAt: started}, nil
+		},
+	}
+	if _, err := ExecJobStatus(host, map[string]any{"job_id": ""}, ToolResultDefaultMaxChars); err == nil {
+		t.Fatal("expected empty job_id error")
+	}
+	if _, err := ExecJobStatus(host, map[string]any{"job_id": "job_legacy"}, ToolResultDefaultMaxChars); !errors.Is(err, errLegacyDelegateActivation) {
+		t.Fatalf("legacy job error = %v, want %v", err, errLegacyDelegateActivation)
+	}
+	dlgRes, err := ExecJobStatus(host, map[string]any{"job_id": "dlg_42"}, ToolResultDefaultMaxChars)
+	if err != nil {
+		t.Fatalf("delegate status: %v", err)
+	}
+	dlgState := dlgRes.(tool.StateResult).State.(DelegateStatusResult)
+	if dlgState.ID != "dlg_42" || !slices.Equal(dlgState.Tools, []string{"bash"}) || dlgState.RunningForMS == nil || *dlgState.RunningForMS != 3000 {
+		t.Fatalf("unexpected delegate status: %+v", dlgState)
+	}
+	shellRes, err := ExecJobStatus(host, map[string]any{"job_id": "job_shell_1"}, ToolResultDefaultMaxChars)
+	if err != nil {
+		t.Fatalf("shell status: %v", err)
+	}
+	shellState := shellRes.(tool.StateResult).State.(jobview.JobStatus)
+	if shellState.JobID != "job_shell_1" || shellState.Status != string(jobstore.StatusCompleted) {
+		t.Fatalf("unexpected shell status: %+v", shellState)
+	}
+}
+
+func TestExecJobStopDelegateEvidenceAndShellOutcome(t *testing.T) {
+	t.Parallel()
+	meta, err := json.Marshal(TerminalPacketMetadata{
+		ScratchPath: "/tmp/scratch",
+		Worktree:    &TerminalWorktreeReport{Path: "/tmp/wt", Branch: "feat", HeadSHA: "abc", Ahead: 1, Dirty: true},
+	})
+	if err != nil {
+		t.Fatalf("marshal metadata: %v", err)
+	}
+	host := stubJobToolHost{
+		stopDelegateFn: func(_ context.Context, id string, maxWaitMS int) (DelegateStopSnapshot, error) {
+			if maxWaitMS != 500 {
+				t.Fatalf("maxWaitMS = %d, want 500", maxWaitMS)
+			}
+			return DelegateStopSnapshot{
+				Result:      DelegateStopInput{ID: id, PreviousLifecycle: LifecycleRunning, Lifecycle: LifecycleIdle, Outcome: "cancelled_by_request"},
+				Completed:   true,
+				RequestedBy: "root",
+				Row: &DelegateRow{
+					ID:           id,
+					Resumable:    true,
+					LatestPacket: &delegatestore.TerminalPacket{Metadata: meta},
+				},
+			}, nil
+		},
+		stopJobFn: func(_ context.Context, id string, includeChildren bool, _ int) (jobstore.Status, *jobstore.JobRecord, error) {
+			if !includeChildren {
+				t.Fatal("expected includeChildren=true")
+			}
+			return jobstore.StatusRunning, &jobstore.JobRecord{JobID: id, Type: jobstore.JobShell, Status: jobstore.StatusCancelled, Reason: "stopped_by_parent"}, nil
+		},
+	}
+	if _, err := ExecJobStop(context.Background(), host, map[string]any{"job_id": "job_1", "max_wait_ms": -1}, 0); err == nil {
+		t.Fatal("expected negative max_wait_ms error")
+	}
+	dlgRes, err := ExecJobStop(context.Background(), host, map[string]any{"job_id": "dlg_9", "max_wait_ms": 500}, 0)
+	if err != nil {
+		t.Fatalf("stop delegate: %v", err)
+	}
+	dlgStop := dlgRes.(tool.StateResult).State.(JobStopResult)
+	if dlgStop.ID != "dlg_9" || dlgStop.Status != string(LifecycleIdle) || dlgStop.ScratchPath != "/tmp/scratch" || dlgStop.Worktree == nil || dlgStop.Worktree.Branch != "feat" {
+		t.Fatalf("unexpected delegate stop: %+v", dlgStop)
+	}
+	shellRes, err := ExecJobStop(context.Background(), host, map[string]any{"job_id": "job_2", "include_children": true}, 0)
+	if err != nil {
+		t.Fatalf("stop shell: %v", err)
+	}
+	shellStop := shellRes.(tool.StateResult).State.(JobStopResult)
+	if shellStop.ID != "job_2" || shellStop.PreviousStatus != string(jobstore.StatusRunning) || shellStop.Status != string(jobstore.StatusCancelled) {
+		t.Fatalf("unexpected shell stop: %+v", shellStop)
 	}
 }
 

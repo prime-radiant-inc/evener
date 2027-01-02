@@ -100,7 +100,7 @@ Turn 1:
   `status`, `reason`, `started_at`, `total_bytes`. Stable D4 fields and its
   delegate listing are covered separately by `subagent-list-and-output.md`.
   The byte counter on a
-  `job_list` row is `total_bytes` (`agent/session_tools_jobs.go:1349`) —
+  `job_list` row is `total_bytes` (`agent/internal/supervision/delegatetree/tool_format.go#JobListEntry`) —
   `output_bytes` is the `<job-notification>` attribute and a `job_status`
   field, and asserting it here would fail on a working build.
 

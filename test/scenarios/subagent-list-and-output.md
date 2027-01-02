@@ -51,7 +51,7 @@ one value, `shell` (`agent/internal/jobstore/record.go#JobType`).
   outcome reason rides the row's `[started · reason · exit · bytes]` tail,
   not the status column. The row's structured state does carry `task`,
   populated from the descriptor (`agent/internal/supervision/delegatetree/tool_format.go#JobListEntry`;
-  `agent/session_tools_jobs.go#projectDelegateListItem`), but
+  `agent/internal/supervision/delegatetree/tool_format.go#ProjectDelegateListItem`), but
   `formatJobList` never prints it — the model-facing line shows a label
   taken from `description`. Assert on the printed line, and read the task
   text from the child's transcript rather than expecting the listing to
