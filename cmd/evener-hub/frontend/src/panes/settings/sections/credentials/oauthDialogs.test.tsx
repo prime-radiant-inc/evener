@@ -234,17 +234,9 @@ describe("OAuthRedirectDialog", () => {
 
   test("submitting a redirect URL calls authLoginComplete and, on success, fetches + calls onSuccess", async () => {
     const fake = connectReadyFakeClient();
-    fake.on("evener/auth/login/complete", (params) => {
-      expect(params).toEqual({
-        provider: "work",
-        flowId: "flow-1",
-        redirectUrl: "https://redirect?code=1",
-        originClientId: "test-tab",
-      });
-      return {
-        status: { provider: "work", supported: true, signedIn: true, activeSource: "oauth", hasStoredOAuth: true },
-      };
-    });
+    fake.on("evener/auth/login/complete", () => ({
+      status: { provider: "work", supported: true, signedIn: true, activeSource: "oauth", hasStoredOAuth: true },
+    }));
     fake.on("evener/instance/list", () => ({ instances: [], availableProviders: [] }));
     const onSuccess = vi.fn();
     render(
@@ -270,6 +262,9 @@ describe("OAuthRedirectDialog", () => {
     // test's own flow has actually completed.
     await waitFor(() => expect(onSuccess).toHaveBeenCalled());
     expect(toastKinds()).toEqual(["success"]);
+    expect(fake.calls.filter((c) => c.method === "evener/auth/login/complete").map((c) => c.params)).toEqual([
+      { provider: "work", flowId: "flow-1", redirectUrl: "https://redirect?code=1", originClientId: "test-tab" },
+    ]);
   });
 
   test("a completion the hub discarded unchecked restarts the sign-in instead of reporting success", async () => {
@@ -577,10 +572,7 @@ describe("DeviceCodeDialog", () => {
   test("polling: authorized stops polling, fetches, toasts, and calls onSuccess", async () => {
     vi.useFakeTimers();
     const fake = connectReadyFakeClient();
-    fake.on("evener/auth/device/poll", (params) => {
-      expect(params).toEqual({ provider: "work", flowId: "flow-2", originClientId: "test-tab" });
-      return { state: "authorized" };
-    });
+    fake.on("evener/auth/device/poll", () => ({ state: "authorized" }));
     fake.on("evener/instance/list", () => ({ instances: [], availableProviders: [] }));
     const onSuccess = vi.fn();
     render(
@@ -603,6 +595,9 @@ describe("DeviceCodeDialog", () => {
     // comment on OAuthRedirectDialog's own success test for why.
     expect(onSuccess).toHaveBeenCalled();
     expect(toastKinds()).toEqual(["success"]);
+    expect(fake.calls.filter((c) => c.method === "evener/auth/device/poll").map((c) => c.params)).toEqual([
+      { provider: "work", flowId: "flow-2", originClientId: "test-tab" },
+    ]);
     // An authorized flow is finished: no later interval polls it again.
     const polls = fake.calls.filter((call) => call.method === "evener/auth/device/poll").length;
     await advanceTime(3000);

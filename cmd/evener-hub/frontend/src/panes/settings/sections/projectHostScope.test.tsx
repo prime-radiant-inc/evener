@@ -1,15 +1,19 @@
 import type { LaunchOptionSchemaResponse } from "@evener/appwire-client";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { resetConnectionStoreForTests } from "../../../stores/connection";
 import { hostsStore } from "../../../stores/hosts";
 import { hostRow } from "../../../stores/hostsTestUtils";
 import { resetLaunchConfigHostStoresForTests, resetLaunchConfigStoreForTests } from "../../../stores/launchConfig";
-import { resetSettingsHostForTests, setSettingsHost } from "../../../stores/settingsHost";
+import { setSettingsHost } from "../../../stores/settingsHost";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
-import { resetToastStoreForTests } from "../../../widgets/toast/store";
+import {
+  cleanupHostScopeForTests,
+  controllerLayerCalls,
+  expectForwardedHost,
+  resetHostScopeForTests,
+} from "./hostScopeTestUtils";
 import { ProjectHostScope } from "./project";
 import { shownReasons, statusReasons } from "./reasonTestUtils";
 
@@ -54,32 +58,19 @@ const SCHEMA: LaunchOptionSchemaResponse = {
   ],
 };
 
-/** The calls this section makes about the launch config and the path helpers it
- * uses - the controller's own, i.e. NOT via the proxy. */
-function controllerLaunchCalls(fake: FakeClient): string[] {
-  return fake.calls
-    .map((call) => call.method)
-    .filter((method) => method.startsWith("evener/launch/") || method.startsWith("evener/path"));
-}
-
-beforeEach(() => {
-  resetConnectionStoreForTests();
+const resetLaunchStores = () => {
   resetLaunchConfigStoreForTests();
   resetLaunchConfigHostStoresForTests();
-  resetToastStoreForTests();
-  hostsStore.getState().resetForTests();
-  resetSettingsHostForTests();
+};
+
+beforeEach(() => {
   setQueryCwd(null);
-  window.history.pushState({}, "", "/settings/project");
-  setSettingsHost("local");
+  resetHostScopeForTests("/settings/project", resetLaunchStores);
 });
 
 afterEach(() => {
-  cleanup();
-  resetLaunchConfigHostStoresForTests();
   setQueryCwd(null);
-  resetConnectionStoreForTests();
-  window.history.pushState({}, "", "/");
+  cleanupHostScopeForTests(resetLaunchConfigHostStoresForTests);
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -126,7 +117,6 @@ test("selecting a remote host shows THAT host's project layer, never the control
   });
   fake.on("evener/host/request", (params) => {
     const forwarded = params as { host: string; method: string; params: { layer?: string } };
-    expect(forwarded.host).toBe("beta");
     if (forwarded.method === "evener/launch/schema") return SCHEMA as never;
     if (forwarded.method === "evener/launch/getLayer")
       return (forwarded.params.layer === "project" ? {} : { agent: "beta-agent" }) as never;
@@ -139,7 +129,8 @@ test("selecting a remote host shows THAT host's project layer, never the control
   render(<ProjectHostScope sectionId="project" />);
 
   await screen.findByText("default: beta-agent");
-  expect(controllerLaunchCalls(fake)).toEqual([]);
+  expectForwardedHost(fake, "beta");
+  expect(controllerLayerCalls(fake)).toEqual([]);
 });
 
 test("a remote save writes that host's project layer through the proxy, never this hub's", async () => {

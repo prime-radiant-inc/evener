@@ -3,6 +3,7 @@ import { StrictMode, useRef } from "react";
 import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, test, vi } from "vitest";
+import { RecordingResizeObserver } from "../../resizeObserverTestUtils";
 import { appendPopout } from "../internal/popoutTestUtils";
 import { POINTER_CLICK_WINDOW_MS, SHOW_DELAY_MS, useFloatingLabel } from "./useFloatingLabel";
 
@@ -34,35 +35,6 @@ function Harness({ measure = () => {} }: { measure?: () => void }) {
       )}
     </span>
   );
-}
-
-function installResizeObserver() {
-  const observe = vi.fn();
-  const disconnect = vi.fn();
-  let callback: ResizeObserverCallback | undefined;
-  let instance: StubResizeObserver | undefined;
-
-  class StubResizeObserver {
-    constructor(nextCallback: ResizeObserverCallback) {
-      callback = nextCallback;
-      instance = this;
-    }
-
-    observe = observe;
-    unobserve = vi.fn();
-    disconnect = disconnect;
-  }
-
-  vi.stubGlobal("ResizeObserver", StubResizeObserver);
-
-  return {
-    observe,
-    disconnect,
-    fire() {
-      if (!callback || !instance) throw new Error("ResizeObserver was not constructed");
-      callback([], instance as unknown as ResizeObserver);
-    },
-  };
 }
 
 test("shows after 300ms and hides immediately", () => {
@@ -219,21 +191,24 @@ test("unmount clears a pending show timer", () => {
 
 test("observes the shown label, re-measures box changes, and disconnects on cleanup", () => {
   vi.useFakeTimers();
-  const observer = installResizeObserver();
+  RecordingResizeObserver.reset();
+  vi.stubGlobal("ResizeObserver", RecordingResizeObserver);
   const measure = vi.fn();
   const { unmount } = render(<Harness measure={measure} />);
 
   fireEvent.mouseEnter(screen.getByRole("button", { name: "Trigger" }));
   advance(300);
   const observedLabel = screen.getByTestId("observed-label");
-  expect(observer.observe).toHaveBeenCalledWith(observedLabel);
+  expect(RecordingResizeObserver.instances.flatMap((observer) => observer.observed)).toContain(observedLabel);
   expect(measure).not.toHaveBeenCalled();
 
-  act(() => observer.fire());
+  const observer = RecordingResizeObserver.instances[0];
+  if (!observer) throw new Error("ResizeObserver was not constructed");
+  act(() => observer.resize());
   expect(measure).toHaveBeenCalledTimes(1);
 
   unmount();
-  expect(observer.disconnect).toHaveBeenCalledTimes(1);
+  expect(observer.disconnected).toBe(true);
 });
 
 // Counts live callback identities registered on a Document, keyed by event type

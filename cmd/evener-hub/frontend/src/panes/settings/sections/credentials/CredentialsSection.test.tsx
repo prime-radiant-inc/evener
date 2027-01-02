@@ -485,10 +485,7 @@ describe("the detail sheet", () => {
   test("a removed instance's inspector closes itself once the store updates", async () => {
     const fake = connectReadyFakeClient();
     fake.on("evener/instance/list", () => LIST);
-    fake.on("evener/instance/remove", (params) => {
-      expect(params).toEqual({ name: "personal", originClientId: "test-tab" });
-      return { instances: [WORK], availableProviders: [] };
-    });
+    fake.on("evener/instance/remove", () => ({ instances: [WORK], availableProviders: [] }));
     renderWithToasts(<CredentialsSection sectionId="credentials" />);
     await screen.findByText("personal");
     const user = userEvent.setup();
@@ -498,6 +495,9 @@ describe("the detail sheet", () => {
     await user.click(within(confirm).getByRole("button", { name: "Remove" }));
     await waitForToastReason("removed");
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "personal" })).toBeNull());
+    expect(fake.calls.filter((call) => call.method === "evener/instance/remove").map((call) => call.params)).toEqual([
+      { name: "personal", originClientId: "test-tab" },
+    ]);
   });
 
   // The listing a removal answers with is only the truth if the store kept it,
@@ -510,14 +510,8 @@ describe("the detail sheet", () => {
     await screen.findByText("personal");
     const user = userEvent.setup();
     const inspector = await openSheet(user, "personal");
-    let resolveRemoval!: (value: InstanceListResponse) => void;
-    fake.on(
-      "evener/instance/remove",
-      () =>
-        new Promise<InstanceListResponse>((resolve) => {
-          resolveRemoval = resolve;
-        }),
-    );
+    const removal = deferred<InstanceListResponse>();
+    fake.on("evener/instance/remove", () => removal.promise);
     await user.click(within(inspector).getByRole("button", { name: "Remove" }));
     const confirm = screen.getByRole("dialog", { name: "Remove instance" });
     await user.click(within(confirm).getByRole("button", { name: "Remove" }));
@@ -530,7 +524,7 @@ describe("the detail sheet", () => {
     const WITHOUT_PERSONAL: InstanceListResponse = { instances: [WORK], availableProviders: [] };
     fake.on("evener/instance/list", () => WITHOUT_PERSONAL);
     await act(async () => {
-      resolveRemoval(WITHOUT_PERSONAL);
+      removal.resolve(WITHOUT_PERSONAL);
     });
     // The discarded response is not the confirmation: the removal is only
     // reported as done once the store applied a listing without the authored
@@ -554,14 +548,8 @@ describe("the detail sheet", () => {
     await screen.findByText("personal");
     const user = userEvent.setup();
     const inspector = await openSheet(user, "personal");
-    let resolveRemoval!: (value: InstanceListResponse) => void;
-    fake.on(
-      "evener/instance/remove",
-      () =>
-        new Promise<InstanceListResponse>((resolve) => {
-          resolveRemoval = resolve;
-        }),
-    );
+    const removal = deferred<InstanceListResponse>();
+    fake.on("evener/instance/remove", () => removal.promise);
     await user.click(within(inspector).getByRole("button", { name: "Remove" }));
     const confirm = screen.getByRole("dialog", { name: "Remove instance" });
     await user.click(within(confirm).getByRole("button", { name: "Remove" }));
@@ -574,7 +562,7 @@ describe("the detail sheet", () => {
       throw new Error("list denied");
     });
     await act(async () => {
-      resolveRemoval({ instances: [WORK], availableProviders: [] });
+      removal.resolve({ instances: [WORK], availableProviders: [] });
       // The reconcile read fails outright; wait until the flow settles on
       // either the honest unconfirmed-removal error or (wrongly) a success.
       await vi.waitFor(() => {
@@ -666,14 +654,8 @@ describe("the detail sheet", () => {
     await screen.findByRole("button", { name: /groq/ });
     const user = userEvent.setup();
     const inspector = await openSheet(user, "groq");
-    let resolveRemoval!: (value: InstanceListResponse) => void;
-    fake.on(
-      "evener/instance/remove",
-      () =>
-        new Promise<InstanceListResponse>((resolve) => {
-          resolveRemoval = resolve;
-        }),
-    );
+    const removal = deferred<InstanceListResponse>();
+    fake.on("evener/instance/remove", () => removal.promise);
     await user.click(within(inspector).getByRole("button", { name: "Remove" }));
     const confirm = screen.getByRole("dialog", { name: "Remove instance" });
     await user.click(within(confirm).getByRole("button", { name: "Remove" }));
@@ -684,7 +666,7 @@ describe("the detail sheet", () => {
       await credentialsStore.getState().fetch();
     });
     await act(async () => {
-      resolveRemoval({ instances: [STORED], availableProviders: [] });
+      removal.resolve({ instances: [STORED], availableProviders: [] });
     });
 
     // The row still on the host is the user's own stored-key row, so the
@@ -731,10 +713,7 @@ describe("credential verification", () => {
     const custom = instance({ name: customName, providerId: "openai", authModes: ["apiKey"] });
     const response = deferred<AuthTestResponse>();
     fake.on("evener/instance/list", () => ({ instances: [custom], availableProviders: [] }));
-    fake.on("evener/auth/test", (params) => {
-      expect(params).toEqual({ provider: customName });
-      return response.promise;
-    });
+    fake.on("evener/auth/test", () => response.promise);
     render(<CredentialsSection sectionId="credentials" />);
     await screen.findByText(customName);
 
@@ -744,7 +723,9 @@ describe("credential verification", () => {
 
     expect(isRefused(within(inspector).getByRole("button", { name: "Testing credentials…" }))).toBe(true);
     expect((within(inspector).getByRole("button", { name: "Remove" }) as HTMLButtonElement).disabled).toBe(false);
-    expect(fake.calls.filter((call) => call.method === "evener/auth/test")).toHaveLength(1);
+    expect(fake.calls.filter((call) => call.method === "evener/auth/test").map((call) => call.params)).toEqual([
+      { provider: customName },
+    ]);
 
     response.resolve({ provider: customName, status: "success", message: "Credentials verified." });
     expect((await screen.findByRole("status")).getAttribute("data-state")).toBe("success");
@@ -916,10 +897,11 @@ describe("credential verification", () => {
     const fake = connectReadyFakeClient();
     const WORK_FP = { ...WORK, endpointFingerprint: "fp-work" };
     fake.on("evener/instance/list", () => ({ instances: [WORK_FP], availableProviders: [] }));
-    fake.on("evener/auth/test", (params) => {
-      expect(params).toEqual({ provider: "work", expectedEndpointFingerprint: "fp-work" });
-      return { provider: "work", status: "success", message: "Credentials verified." };
-    });
+    fake.on("evener/auth/test", () => ({
+      provider: "work",
+      status: "success",
+      message: "Credentials verified.",
+    }));
     render(<CredentialsSection sectionId="credentials" />);
     await screen.findByText("work");
     const user = userEvent.setup();
@@ -957,15 +939,9 @@ describe("credential verification", () => {
 
     // The connection is replaced and its own listing is held open, so the rows
     // on screen are still the ones the pending test was issued against.
-    let finishRestore!: (value: InstanceListResponse) => void;
+    const restore = deferred<InstanceListResponse>();
     const replacement = new FakeClient("ready");
-    replacement.on(
-      "evener/instance/list",
-      () =>
-        new Promise<InstanceListResponse>((resolve) => {
-          finishRestore = resolve;
-        }),
-    );
+    replacement.on("evener/instance/list", () => restore.promise);
     await act(async () => connectionStore.getState().connect(replacement));
     expect(credentialsStore.getState().listingFromPreviousConnection).toBe(true);
 
@@ -979,7 +955,7 @@ describe("credential verification", () => {
     await act(async () => pending.resolve({ provider: "work", status: "success", message: "Credentials verified." }));
     expect(testResultShown("success")).toBe(false);
 
-    await act(async () => finishRestore(LIST));
+    await act(async () => restore.resolve(LIST));
     await waitFor(() => expect(credentialsStore.getState().listingFromPreviousConnection).toBe(false));
   });
 
@@ -1036,12 +1012,9 @@ describe("actions refused while the held listing belongs to a replaced connectio
   }> {
     const first = connectReadyFakeClient();
     first.on("evener/instance/list", () => LIST);
-    let finishRestore!: (value: InstanceListResponse) => void;
-    const restore = new Promise<InstanceListResponse>((resolve) => {
-      finishRestore = resolve;
-    });
+    const restore = deferred<InstanceListResponse>();
     const replacement = new FakeClient("ready");
-    replacement.on("evener/instance/list", () => restore);
+    replacement.on("evener/instance/list", () => restore.promise);
     renderWithToasts(<CredentialsSection sectionId="credentials" />);
     await screen.findByText("work");
     await act(async () => connectionStore.getState().connect(replacement));
@@ -1050,7 +1023,7 @@ describe("actions refused while the held listing belongs to a replaced connectio
     return {
       replacement,
       release: async () => {
-        await act(async () => finishRestore(LIST));
+        await act(async () => restore.resolve(LIST));
         await waitFor(() => expect(credentialsStore.getState().listingFromPreviousConnection).toBe(false));
       },
     };
@@ -1421,13 +1394,10 @@ describe("model live refresh", () => {
   test("opening a sheet does not fetch; the Refresh button does and merges", async () => {
     const fake = connectReadyFakeClient();
     fake.on("evener/instance/list", () => LIST);
-    fake.on("evener/instance/refreshModels", (params) => {
-      expect(params).toEqual({ name: "work", originClientId: "test-tab" });
-      return {
-        instances: [{ ...WORK, models: [...(WORK.models ?? []), { id: "claude-live-new" }] }],
-        availableProviders: [],
-      };
-    });
+    fake.on("evener/instance/refreshModels", () => ({
+      instances: [{ ...WORK, models: [...(WORK.models ?? []), { id: "claude-live-new" }] }],
+      availableProviders: [],
+    }));
     renderWithToasts(<CredentialsSection sectionId="credentials" />);
     await screen.findByText("work");
     const user = userEvent.setup();
@@ -1435,6 +1405,9 @@ describe("model live refresh", () => {
     expect(fake.calls.some((c) => c.method === "evener/instance/refreshModels")).toBe(false);
     await user.click(within(inspector).getByRole("button", { name: "Refresh live models" }));
     await waitFor(() => expect(fake.calls.some((c) => c.method === "evener/instance/refreshModels")).toBe(true));
+    expect(fake.calls.filter((c) => c.method === "evener/instance/refreshModels").map((c) => c.params)).toEqual([
+      { name: "work", originClientId: "test-tab" },
+    ]);
     await within(inspector).findByRole("switch", { name: "claude-live-new" });
     expect(toastKinds()).toEqual([]);
   });
@@ -1443,19 +1416,19 @@ describe("model live refresh", () => {
     const fake = connectReadyFakeClient();
     const bare = instance({ name: "work", providerId: "anthropic", authModes: ["apiKey"] });
     fake.on("evener/instance/list", () => ({ instances: [bare], availableProviders: [] }));
-    fake.on("evener/instance/refreshModels", (params) => {
-      expect(params).toEqual({ name: "work", originClientId: "test-tab" });
-      return {
-        instances: [{ ...bare, models: [{ id: "claude-live-new" }] }],
-        availableProviders: [],
-      };
-    });
+    fake.on("evener/instance/refreshModels", () => ({
+      instances: [{ ...bare, models: [{ id: "claude-live-new" }] }],
+      availableProviders: [],
+    }));
     renderWithToasts(<CredentialsSection sectionId="credentials" />);
     await screen.findByText("work");
     const user = userEvent.setup();
     const inspector = await openSheet(user, "work");
     await user.click(within(inspector).getByRole("button", { name: "Refresh live models" }));
     await waitFor(() => expect(fake.calls.some((c) => c.method === "evener/instance/refreshModels")).toBe(true));
+    expect(fake.calls.filter((c) => c.method === "evener/instance/refreshModels").map((c) => c.params)).toEqual([
+      { name: "work", originClientId: "test-tab" },
+    ]);
     await within(inspector).findByRole("switch", { name: "claude-live-new" });
   });
 
@@ -1616,27 +1589,27 @@ describe("model toggles", () => {
   test("flipping a switch calls setModelDisabled and applies the returned list", async () => {
     const fake = connectReadyFakeClient();
     fake.on("evener/instance/list", () => LIST);
-    fake.on("evener/instance/setModelDisabled", (params) => {
-      expect(params).toEqual({ name: "work", model: "claude-opus-4-6", disabled: true, originClientId: "test-tab" });
-      return {
-        instances: [
-          {
-            ...WORK,
-            models: [
-              { id: "claude-opus-4-6", disabled: true },
-              { id: "claude-sonnet-5", disabled: true },
-            ],
-          },
-        ],
-        availableProviders: [],
-      };
-    });
+    fake.on("evener/instance/setModelDisabled", () => ({
+      instances: [
+        {
+          ...WORK,
+          models: [
+            { id: "claude-opus-4-6", disabled: true },
+            { id: "claude-sonnet-5", disabled: true },
+          ],
+        },
+      ],
+      availableProviders: [],
+    }));
     renderWithToasts(<CredentialsSection sectionId="credentials" />);
     await screen.findByText("work");
     const user = userEvent.setup();
     const inspector = await openSheet(user, "work");
     await user.click(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }));
     await waitFor(() => expect(fake.calls.some((c) => c.method === "evener/instance/setModelDisabled")).toBe(true));
+    expect(fake.calls.filter((c) => c.method === "evener/instance/setModelDisabled").map((c) => c.params)).toEqual([
+      { name: "work", model: "claude-opus-4-6", disabled: true, originClientId: "test-tab" },
+    ]);
     await waitFor(() =>
       expect(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }).getAttribute("aria-checked")).toBe(
         "false",
@@ -1649,14 +1622,8 @@ describe("model toggles", () => {
   test("a switch disables while its toggle is in flight", async () => {
     const fake = connectReadyFakeClient();
     fake.on("evener/instance/list", () => LIST);
-    let release!: (value: InstanceListResponse) => void;
-    fake.on(
-      "evener/instance/setModelDisabled",
-      () =>
-        new Promise<InstanceListResponse>((resolve) => {
-          release = resolve;
-        }),
-    );
+    const toggleWrite = deferred<InstanceListResponse>();
+    fake.on("evener/instance/setModelDisabled", () => toggleWrite.promise);
     renderWithToasts(<CredentialsSection sectionId="credentials" />);
     await screen.findByText("work");
     const user = userEvent.setup();
@@ -1671,7 +1638,10 @@ describe("model toggles", () => {
     await waitFor(() =>
       expect(isRefused(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }))).toBe(true),
     );
-    release({ instances: [{ ...WORK, models: [{ id: "claude-opus-4-6", disabled: true }] }], availableProviders: [] });
+    toggleWrite.resolve({
+      instances: [{ ...WORK, models: [{ id: "claude-opus-4-6", disabled: true }] }],
+      availableProviders: [],
+    });
     await waitFor(() =>
       expect(isRefused(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }))).toBe(false),
     );
@@ -1688,14 +1658,8 @@ describe("model toggles", () => {
   test("a toggle in flight keeps the keyboard on its switch", async () => {
     const fake = connectReadyFakeClient();
     fake.on("evener/instance/list", () => LIST);
-    let release!: (value: InstanceListResponse) => void;
-    fake.on(
-      "evener/instance/setModelDisabled",
-      () =>
-        new Promise<InstanceListResponse>((resolve) => {
-          release = resolve;
-        }),
-    );
+    const toggleWrite = deferred<InstanceListResponse>();
+    fake.on("evener/instance/setModelDisabled", () => toggleWrite.promise);
     renderWithToasts(<CredentialsSection sectionId="credentials" />);
     await screen.findByText("work");
     const user = userEvent.setup();
@@ -1710,7 +1674,10 @@ describe("model toggles", () => {
     );
     expect(document.activeElement).toBe(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }));
 
-    release({ instances: [{ ...WORK, models: [{ id: "claude-opus-4-6", disabled: true }] }], availableProviders: [] });
+    toggleWrite.resolve({
+      instances: [{ ...WORK, models: [{ id: "claude-opus-4-6", disabled: true }] }],
+      availableProviders: [],
+    });
     await waitFor(() =>
       expect(within(inspector).getByRole("switch", { name: "claude-opus-4-6" }).getAttribute("aria-checked")).toBe(
         "false",
@@ -1972,14 +1939,8 @@ describe("Clear / Clear stored key / Remove confirm dialogs", () => {
   test("a cleared credential whose listing read is lost is still reported as cleared", async () => {
     const fake = connectReadyFakeClient();
     fake.on("evener/instance/list", () => LIST);
-    let logout!: (value: AuthLogoutResponse) => void;
-    fake.on(
-      "evener/auth/logout",
-      () =>
-        new Promise<AuthLogoutResponse>((resolve) => {
-          logout = resolve;
-        }),
-    );
+    const logout = deferred<AuthLogoutResponse>();
+    fake.on("evener/auth/logout", () => logout.promise);
     renderWithToasts(<CredentialsSection sectionId="credentials" />);
     await screen.findByText("work");
     const user = userEvent.setup();
@@ -1993,7 +1954,7 @@ describe("Clear / Clear stored key / Remove confirm dialogs", () => {
       resetConnectionStoreForTests();
     });
     await act(async () => {
-      logout({
+      logout.resolve({
         removed: true,
         status: { provider: "work", supported: true, signedIn: false, activeSource: "none", hasStoredOAuth: false },
       });
@@ -2019,17 +1980,14 @@ describe("Clear / Clear stored key / Remove confirm dialogs", () => {
       hasStoredFile: true,
     });
     fake.on("evener/instance/list", () => ({ instances: [VERTEX], availableProviders: [] }));
-    fake.on("evener/auth/apiKey/clear", (params) => {
-      expect(params).toEqual({ provider: "vertex", originClientId: "test-tab" });
-      return {
-        provider: "vertex",
-        supported: true,
-        signedIn: true,
-        activeSource: "adc",
-        hasStoredOAuth: false,
-        hasStoredFile: false,
-      };
-    });
+    fake.on("evener/auth/apiKey/clear", () => ({
+      provider: "vertex",
+      supported: true,
+      signedIn: true,
+      activeSource: "adc",
+      hasStoredOAuth: false,
+      hasStoredFile: false,
+    }));
     renderWithToasts(<CredentialsSection sectionId="credentials" />);
     await screen.findByText("vertex");
     const user = userEvent.setup();
@@ -2040,6 +1998,9 @@ describe("Clear / Clear stored key / Remove confirm dialogs", () => {
     expect(within(dialog).getByText(/credential JSON for "vertex"/)).toBeTruthy();
     await user.click(within(dialog).getByRole("button", { name: "Clear" }));
     await waitForToastKind("success");
+    expect(fake.calls.filter((c) => c.method === "evener/auth/apiKey/clear").map((c) => c.params)).toEqual([
+      { provider: "vertex", originClientId: "test-tab" },
+    ]);
   });
 
   // A name the environment also supplies keeps resolving after the authored
@@ -2051,21 +2012,18 @@ describe("Clear / Clear stored key / Remove confirm dialogs", () => {
   test("removing an instance the environment also supplies confirms on the authored row leaving", async () => {
     const fake = connectReadyFakeClient();
     fake.on("evener/instance/list", () => LIST);
-    fake.on("evener/instance/remove", (params) => {
-      expect(params).toEqual({ name: "personal", originClientId: "test-tab" });
-      return {
-        instances: [
-          WORK,
-          instance({
-            name: "personal",
-            providerId: "openai-codex",
-            implicit: true,
-            activeSource: "env:OPENAI_API_KEY",
-          }),
-        ],
-        availableProviders: [],
-      };
-    });
+    fake.on("evener/instance/remove", () => ({
+      instances: [
+        WORK,
+        instance({
+          name: "personal",
+          providerId: "openai-codex",
+          implicit: true,
+          activeSource: "env:OPENAI_API_KEY",
+        }),
+      ],
+      availableProviders: [],
+    }));
     renderWithToasts(<CredentialsSection sectionId="credentials" />);
     await screen.findByText("personal");
     const user = userEvent.setup();
@@ -2074,6 +2032,9 @@ describe("Clear / Clear stored key / Remove confirm dialogs", () => {
     const confirm = screen.getByRole("dialog", { name: "Remove instance" });
     await user.click(within(confirm).getByRole("button", { name: "Remove" }));
     await waitForToastReason("removed-environment-remains");
+    expect(fake.calls.filter((c) => c.method === "evener/instance/remove").map((c) => c.params)).toEqual([
+      { name: "personal", originClientId: "test-tab" },
+    ]);
     expect(toastReasons()).not.toContain("removal-unconfirmed");
   });
 
@@ -2085,20 +2046,17 @@ describe("Clear / Clear stored key / Remove confirm dialogs", () => {
   test("a confirmed removal closes the sheet even when the name survives as an environment-supplied row", async () => {
     const fake = connectReadyFakeClient();
     fake.on("evener/instance/list", () => ({ instances: [WORK], availableProviders: [] }));
-    fake.on("evener/instance/remove", (params) => {
-      expect(params).toEqual({ name: "work", originClientId: "test-tab" });
-      return {
-        instances: [
-          instance({
-            name: "work",
-            providerId: "anthropic",
-            implicit: true,
-            activeSource: "env:ANTHROPIC_API_KEY",
-          }),
-        ],
-        availableProviders: [],
-      };
-    });
+    fake.on("evener/instance/remove", () => ({
+      instances: [
+        instance({
+          name: "work",
+          providerId: "anthropic",
+          implicit: true,
+          activeSource: "env:ANTHROPIC_API_KEY",
+        }),
+      ],
+      availableProviders: [],
+    }));
     renderWithToasts(<CredentialsSection sectionId="credentials" />);
     await screen.findByText("work");
     const user = userEvent.setup();
@@ -2112,6 +2070,9 @@ describe("Clear / Clear stored key / Remove confirm dialogs", () => {
     await user.click(within(confirm).getByRole("button", { name: "Remove" }));
 
     await waitForToastReason("removed-environment-remains");
+    expect(fake.calls.filter((c) => c.method === "evener/instance/remove").map((c) => c.params)).toEqual([
+      { name: "work", originClientId: "test-tab" },
+    ]);
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "work" })).toBeNull());
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     expect(

@@ -44,9 +44,8 @@ describe("load sequence", () => {
       order.push("schema");
       return SCHEMA;
     });
-    fake.on("evener/launch/getLayer", (params) => {
+    fake.on("evener/launch/getLayer", () => {
       order.push("getLayer");
-      expect(params).toEqual({ cwd: "/", layer: "global" });
       return LAYER;
     });
     fake.on("evener/launch/resolve", () => RESOLVED);
@@ -54,6 +53,9 @@ describe("load sequence", () => {
     expect(screen.getByRole("status", { name: "Loading launch settings" })).toBeTruthy();
     await screen.findByLabelText("Agent");
     expect(order).toEqual(["schema", "getLayer"]);
+    expect(fake.calls.filter((call) => call.method === "evener/launch/getLayer").map((call) => call.params)).toEqual([
+      { cwd: "/", layer: "global" },
+    ]);
   });
 
   test("on load failure, shows a failure message forever (2-state contract - no retry)", async () => {
@@ -100,16 +102,18 @@ describe("save", () => {
     fake.on("evener/launch/schema", () => SCHEMA);
     fake.on("evener/launch/getLayer", () => LAYER);
     fake.on("evener/launch/resolve", () => RESOLVED); // no diagnostics initially
-    fake.on("evener/launch/setLayer", (params) => {
-      expect(params.cwd).toBe("/");
-      expect(params.layer).toBe("global");
-      return { ...RESOLVED, diagnostics: [{ layer: "global", field: "", message: "post-save warning" }] };
-    });
+    fake.on("evener/launch/setLayer", () => ({
+      ...RESOLVED,
+      diagnostics: [{ layer: "global", field: "", message: "post-save warning" }],
+    }));
     render(<LaunchServerSection sectionId="launch-evener" />);
     await screen.findByLabelText("Agent");
     const user = userEvent.setup();
     await user.click(screen.getByTestId("save-defaults"));
     await waitFor(() => expect(screen.getByText("post-save warning")).toBeTruthy());
+    const savedCalls = fake.calls.filter((call) => call.method === "evener/launch/setLayer");
+    expect(savedCalls).toHaveLength(1);
+    expect(savedCalls[0]?.params).toMatchObject({ cwd: "/", layer: "global" });
   });
 
   test("a global-only session spawning option saves explicit false to the global layer", async () => {

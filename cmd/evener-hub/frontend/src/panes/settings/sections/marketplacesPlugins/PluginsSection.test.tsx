@@ -683,14 +683,10 @@ test("the local-path field browses real directories and sends the picked one", a
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
   extensionsStore.setState({ marketplaces: [], plugins: [] });
-  fake.on("evener/paths/complete", (params) => {
-    expect(params.includeFiles).toBe(false);
-    return { data: params.prefix === "/opt/" ? ["/opt/marketplaces"] : [] };
-  });
-  fake.on("evener/marketplace/add", (params) => {
-    expect(params).toEqual({ name: "", source: { kind: "directory", path: "/opt/marketplaces" } });
-    return { marketplaces: [] };
-  });
+  fake.on("evener/paths/complete", (params) => ({
+    data: params.prefix === "/opt/" ? ["/opt/marketplaces"] : [],
+  }));
+  fake.on("evener/marketplace/add", () => ({ marketplaces: [] }));
   fake.on("evener/path/validate", ({ path }) => ({ valid: true, path: path === "~" ? "/opt" : path }));
   renderSection();
   await user.click(screen.getByRole("button", { name: "+ Add marketplace" }));
@@ -703,78 +699,83 @@ test("the local-path field browses real directories and sends the picked one", a
 
   await user.click(screen.getByRole("button", { name: "Add" }));
   await waitFor(() => expect(getToasts().some((t) => t.kind === "success")).toBe(true));
+  const completeCalls = fake.calls.filter((call) => call.method === "evener/paths/complete");
+  expect(completeCalls.length).toBeGreaterThan(0);
+  expect(completeCalls.every((call) => (call.params as { includeFiles?: boolean }).includeFiles === false)).toBe(true);
+  expect(fake.calls.filter((call) => call.method === "evener/marketplace/add").map((call) => call.params)).toEqual([
+    { name: "", source: { kind: "directory", path: "/opt/marketplaces" } },
+  ]);
 });
 
-test("submitting the github kind sends {kind:github,repo} and closes on success", async () => {
+test.each([
+  {
+    name: "github kind closes on success and toasts Added marketplace",
+    github: "acme/plugins",
+    url: undefined,
+    ref: undefined,
+    displayName: undefined,
+    expected: { name: "", source: { kind: "github", repo: "acme/plugins" } },
+    closesForm: true,
+    toast: (text: string) => text === "Added marketplace",
+  },
+  {
+    name: "github kind with branch or tag sends ref",
+    github: "acme/plugins",
+    url: undefined,
+    ref: "release/next",
+    displayName: undefined,
+    expected: { name: "", source: { kind: "github", repo: "acme/plugins", ref: "release/next" } },
+    closesForm: false,
+    toast: () => true,
+  },
+  {
+    name: "git url kind with branch or tag sends ref",
+    github: undefined,
+    url: "https://example.com/x.git",
+    ref: "v2",
+    displayName: undefined,
+    expected: { name: "", source: { kind: "url", url: "https://example.com/x.git", ref: "v2" } },
+    closesForm: false,
+    toast: () => true,
+  },
+  {
+    name: "non-empty name is appended to the success toast and payload",
+    github: undefined,
+    url: "https://example.com/x.git",
+    ref: undefined,
+    displayName: "my-name",
+    expected: { name: "my-name", source: { kind: "url", url: "https://example.com/x.git" } },
+    closesForm: false,
+    toast: (text: string) => text.includes("my-name"),
+  },
+])("submitting $name", async (row) => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
   extensionsStore.setState({ marketplaces: [], plugins: [] });
-  fake.on("evener/marketplace/add", (params) => {
-    expect(params).toEqual({ name: "", source: { kind: "github", repo: "acme/plugins" } });
-    return { marketplaces: [MARKETPLACE_A] };
-  });
+  fake.on("evener/marketplace/add", () => ({ marketplaces: [MARKETPLACE_A] }));
   renderSection();
   await user.click(screen.getByRole("button", { name: "+ Add marketplace" }));
-  await user.click(screen.getByRole("radio", { name: "owner/repo" }));
-  await user.type(screen.getByPlaceholderText("owner/repo"), "acme/plugins");
+  if (row.github !== undefined) {
+    await user.click(screen.getByRole("radio", { name: "owner/repo" }));
+    await user.type(screen.getByPlaceholderText("owner/repo"), row.github);
+  }
+  if (row.url !== undefined) {
+    await user.type(screen.getByPlaceholderText("https://github.com/owner/repo.git"), row.url);
+  }
+  if (row.ref !== undefined) {
+    await user.type(screen.getByLabelText("Branch or tag (optional)"), row.ref);
+  }
+  if (row.displayName !== undefined) {
+    await user.type(screen.getByRole("textbox", { name: /Name/ }), row.displayName);
+  }
   await user.click(screen.getByRole("button", { name: "Add" }));
-  await waitFor(() => expect(screen.queryByRole("radiogroup", { name: "Source" })).toBeNull());
-  expect(getToasts().some((t) => t.kind === "success" && t.text === "Added marketplace")).toBe(true);
-});
-
-test("a branch or tag is sent as the git source's ref", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  extensionsStore.setState({ marketplaces: [], plugins: [] });
-  fake.on("evener/marketplace/add", (params) => {
-    expect(params).toEqual({
-      name: "",
-      source: { kind: "github", repo: "acme/plugins", ref: "release/next" },
-    });
-    return { marketplaces: [MARKETPLACE_A] };
-  });
-  renderSection();
-  await user.click(screen.getByRole("button", { name: "+ Add marketplace" }));
-  await user.click(screen.getByRole("radio", { name: "owner/repo" }));
-  await user.type(screen.getByPlaceholderText("owner/repo"), "acme/plugins");
-  await user.type(screen.getByLabelText("Branch or tag (optional)"), "release/next");
-  await user.click(screen.getByRole("button", { name: "Add" }));
-  await waitFor(() => expect(getToasts().some((t) => t.kind === "success")).toBe(true));
-});
-
-test("a branch or tag is sent for a git url source", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  extensionsStore.setState({ marketplaces: [], plugins: [] });
-  fake.on("evener/marketplace/add", (params) => {
-    expect(params).toEqual({
-      name: "",
-      source: { kind: "url", url: "https://example.com/x.git", ref: "v2" },
-    });
-    return { marketplaces: [] };
-  });
-  renderSection();
-  await user.click(screen.getByRole("button", { name: "+ Add marketplace" }));
-  await user.type(screen.getByPlaceholderText("https://github.com/owner/repo.git"), "https://example.com/x.git");
-  await user.type(screen.getByLabelText("Branch or tag (optional)"), "v2");
-  await user.click(screen.getByRole("button", { name: "Add" }));
-  await waitFor(() => expect(getToasts().some((t) => t.kind === "success")).toBe(true));
-});
-
-test("a non-empty name is appended to the success toast and sent in the payload", async () => {
-  const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  extensionsStore.setState({ marketplaces: [], plugins: [] });
-  fake.on("evener/marketplace/add", (params) => {
-    expect(params).toEqual({ name: "my-name", source: { kind: "url", url: "https://example.com/x.git" } });
-    return { marketplaces: [] };
-  });
-  renderSection();
-  await user.click(screen.getByRole("button", { name: "+ Add marketplace" }));
-  await user.type(screen.getByPlaceholderText("https://github.com/owner/repo.git"), "https://example.com/x.git");
-  await user.type(screen.getByRole("textbox", { name: /Name/ }), "my-name");
-  await user.click(screen.getByRole("button", { name: "Add" }));
-  await waitFor(() => expect(getToasts().some((t) => t.kind === "success" && t.text.includes("my-name"))).toBe(true));
+  if (row.closesForm) {
+    await waitFor(() => expect(screen.queryByRole("radiogroup", { name: "Source" })).toBeNull());
+  }
+  await waitFor(() => expect(getToasts().some((t) => t.kind === "success" && row.toast(t.text))).toBe(true));
+  expect(fake.calls.filter((call) => call.method === "evener/marketplace/add").map((call) => call.params)).toEqual([
+    row.expected,
+  ]);
 });
 
 test("a failed add toasts failure and keeps the form open", async () => {
@@ -845,10 +846,7 @@ test("the sheet-footer Install runs the one shared confirm, which renders primar
     plugins: [],
     browseCatalogs: seededCatalogs({ "acme-plugins": [{ name: "linter" }] }),
   });
-  fake.on("evener/plugin/install", (params) => {
-    expect(params).toEqual({ plugin: "linter", marketplace: "acme-plugins" });
-    return { plugins: [INSTALLED_LINTER] };
-  });
+  fake.on("evener/plugin/install", () => ({ plugins: [INSTALLED_LINTER] }));
   renderSection();
   // The catalog row is a single target: it opens the sheet, and the row
   // carries no Install of its own.
@@ -861,6 +859,9 @@ test("the sheet-footer Install runs the one shared confirm, which renders primar
   const confirmInstall = within(confirm).getByRole("button", { name: "Install" }) as HTMLButtonElement;
   await user.click(confirmInstall);
   await waitFor(() => expect(getToasts().some((t) => t.kind === "success" && t.text.includes("linter"))).toBe(true));
+  expect(fake.calls.filter((call) => call.method === "evener/plugin/install").map((call) => call.params)).toEqual([
+    { plugin: "linter", marketplace: "acme-plugins" },
+  ]);
 });
 
 test("the install confirm states the marketplace's actual source, not just its name", async () => {

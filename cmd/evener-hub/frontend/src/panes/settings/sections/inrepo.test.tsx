@@ -44,13 +44,13 @@ describe("initial load", () => {
   test("resolves the contextual directory rather than lastCwd", async () => {
     localStorage.setItem("lastCwd", "/unrelated");
     const fake = connectFakeClient();
-    fake.on("evener/launch/resolve", (params) => {
-      expect(params).toEqual({ cwd: "/repo", launchOverrides: undefined });
-      return resolvedWithRepo({ path: ".evener/launch.toml", trust: "absent" });
-    });
+    fake.on("evener/launch/resolve", () => resolvedWithRepo({ path: ".evener/launch.toml", trust: "absent" }));
     render(<RepositoryConfigSection host="local" cwd="/repo" />);
     expect(screen.queryByRole("button", { name: /working dir/i })).toBeNull();
     await noFileFound();
+    expect(fake.calls.filter((call) => call.method === "evener/launch/resolve").map((call) => call.params)).toEqual([
+      { cwd: "/repo", launchOverrides: undefined },
+    ]);
   });
 
   // FIX 2b: the loading phase gets the Loader widget instead of a static
@@ -202,14 +202,16 @@ describe("trust action", () => {
         ? resolvedWithRepo({ path: ".evener/launch.toml", trust: "untrusted", hash: "abc123" })
         : resolvedWithRepo({ path: ".evener/launch.toml", trust: "trusted", hash: "abc123" });
     });
-    fake.on("evener/launch/trustRepo", (params) => {
-      expect(params).toEqual({ cwd: "/repo", hash: "abc123" });
-      return resolvedWithRepo({ path: ".evener/launch.toml", trust: "trusted", hash: "abc123" });
-    });
+    fake.on("evener/launch/trustRepo", () =>
+      resolvedWithRepo({ path: ".evener/launch.toml", trust: "trusted", hash: "abc123" }),
+    );
     render(<RepositoryConfigSection host="local" cwd="/repo" />);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: /trust this file/i }));
     await waitFor(() => expect(inRepoState()).toBe("trusted"));
+    expect(fake.calls.filter((call) => call.method === "evener/launch/trustRepo").map((call) => call.params)).toEqual([
+      { cwd: "/repo", hash: "abc123" },
+    ]);
     expect(resolveCalls).toBe(2);
   });
 
@@ -328,8 +330,7 @@ describe("the project's other files", () => {
       mcp: file("mcp.json", trusted.has("mcp.json") ? "trusted" : "untrusted"),
     });
     fake.on("evener/launch/resolve", answer);
-    fake.on("evener/launch/trustRepo", (params) => {
-      expect(params).toEqual({ cwd: "/repo", hash: `hash of ${name}`, file: name });
+    fake.on("evener/launch/trustRepo", () => {
       trusted.add(name);
       return answer();
     });
@@ -343,6 +344,9 @@ describe("the project's other files", () => {
         }),
       ).toBeNull(),
     );
+    expect(fake.calls.filter((call) => call.method === "evener/launch/trustRepo").map((call) => call.params)).toEqual([
+      { cwd: "/repo", hash: `hash of ${name}`, file: name },
+    ]);
     expect(
       within(screen.getByRole("region", { name: `.evener/${other}` })).getByRole("button", {
         name: /trust this file/i,

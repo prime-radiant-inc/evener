@@ -151,10 +151,7 @@ describe("ScalarField: a browsable path kind renders the path picker", () => {
   test("a file-kind field browses the value's own directory with files included", async () => {
     const user = userEvent.setup();
     const fake = connectReadyFakeClient();
-    fake.on("evener/paths/complete", (params) => {
-      expect(params).toEqual({ prefix: "/etc/", includeFiles: true });
-      return { data: ["/etc/ssl/", "/etc/prompt.md"] };
-    });
+    fake.on("evener/paths/complete", () => ({ data: ["/etc/ssl/", "/etc/prompt.md"] }));
     render(
       <ScalarField
         option={pathOption({
@@ -172,6 +169,9 @@ describe("ScalarField: a browsable path kind renders the path picker", () => {
     await user.click(screen.getByLabelText("System prompt file"));
     // The panel portals to document.body, so it is queried from screen.
     expect(await screen.findByRole("option", { name: /prompt\.md/ })).toBeTruthy();
+    expect(fake.calls.filter((call) => call.method === "evener/paths/complete").map((call) => call.params)).toEqual([
+      { prefix: "/etc/", includeFiles: true },
+    ]);
   });
 
   // outputFile is the pathKind of 3 of the 5 scalar path fields (traceFile,

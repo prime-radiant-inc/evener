@@ -204,10 +204,7 @@ test("selecting a remote host shows THAT host's own providers read-only, never t
   const fake = connectReadyFakeClient();
   fake.on("evener/instance/list", () => CONTROLLER_LIST);
   fake.on("evener/host/list", () => ({ hosts: [hostRow({ name: "beta", attached: true })] }));
-  fake.on("evener/host/request", (params) => {
-    expect(params).toEqual({ host: "beta", method: "evener/instance/list", params: {} });
-    return HOST_LIST;
-  });
+  fake.on("evener/host/request", () => HOST_LIST);
 
   const select = await renderSettledScope();
   const user = setupUser();
@@ -218,6 +215,9 @@ test("selecting a remote host shows THAT host's own providers read-only, never t
 
   // The host's own row is present, labelled as the host's data...
   expect(await screen.findByText("on-beta")).toBeTruthy();
+  expect(fake.calls.filter((call) => call.method === "evener/host/request").map((call) => call.params)).toEqual([
+    { host: "beta", method: "evener/instance/list", params: {} },
+  ]);
   expect(screen.getByRole("heading", { name: "Providers on beta" })).toBeTruthy();
   // ...and the controller's row is gone: the listings are never merged.
   expect(screen.queryByText("controller-only")).toBeNull();

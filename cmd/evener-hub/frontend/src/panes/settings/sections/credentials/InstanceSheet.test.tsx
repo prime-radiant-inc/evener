@@ -406,56 +406,96 @@ describe("actions are conditionally rendered", () => {
 });
 
 describe("action labels follow stored state", () => {
-  test("'Set key' when no stored key exists", () => {
-    renderSheet(instance({ name: "a", providerId: "x", authModes: ["apiKey"], hasStoredFile: false }));
-    expect(screen.getByRole("button", { name: "Set key" })).toBeTruthy();
-  });
-
-  test("'Replace key' whenever a stored key exists, and the sheet says that key is shadowed", () => {
-    renderSheet(
-      instance({
+  test.each([
+    {
+      label: "'Set key' when no stored key exists",
+      entry: { name: "a", providerId: "x", authModes: ["apiKey"] as const, hasStoredFile: false },
+      button: "Set key",
+      absentButton: undefined,
+      expectedLayers: undefined,
+    },
+    {
+      label: "'Replace key' whenever a stored key exists, and the sheet says that key is shadowed",
+      entry: {
         name: "a",
         providerId: "x",
-        authModes: ["apiKey"],
+        authModes: ["apiKey"] as const,
         hasStoredFile: true,
         activeSource: "api_key",
-      }),
-    );
-    expect(screen.getByRole("button", { name: "Replace key" })).toBeTruthy();
-    // Replacing a key that providers.toml outranks changes nothing the
-    // instance actually uses, so the shadowed chip has to be on screen next
-    // to the offer.
-    expect(layers()).toEqual([
-      ["api_key", ["effective"]],
-      ["store", ["shadowed"]],
-    ]);
-  });
-
-  test("'Sign in…' when no OAuth is stored", () => {
-    renderSheet(
-      instance({
+      },
+      button: "Replace key",
+      absentButton: undefined,
+      // Replacing a key that providers.toml outranks changes nothing the
+      // instance actually uses, so the shadowed chip has to be on screen next
+      // to the offer.
+      expectedLayers: [
+        ["api_key", ["effective"]],
+        ["store", ["shadowed"]],
+      ],
+    },
+    {
+      label: "'Sign in…' when no OAuth is stored",
+      entry: {
         name: "a",
         providerId: "openai-codex",
         auth: "oauth-openai-codex",
-        authModes: ["oauth"],
+        authModes: ["oauth"] as const,
         hasStoredOAuth: false,
-      }),
-    );
-    expect(screen.getByRole("button", { name: "Sign in…" })).toBeTruthy();
-  });
-
-  test("'Refresh OAuth' once signed in", () => {
-    renderSheet(
-      instance({
+      },
+      button: "Sign in…",
+      absentButton: undefined,
+      expectedLayers: undefined,
+    },
+    {
+      label: "'Refresh OAuth' once signed in",
+      entry: {
         name: "a",
         providerId: "openai-codex",
         auth: "oauth-openai-codex",
-        authModes: ["oauth"],
+        authModes: ["oauth"] as const,
         hasStoredOAuth: true,
         activeSource: "oauth",
-      }),
-    );
-    expect(screen.getByRole("button", { name: "Refresh OAuth" })).toBeTruthy();
+      },
+      button: "Refresh OAuth",
+      absentButton: undefined,
+      expectedLayers: undefined,
+    },
+    {
+      label: "'Set credential JSON' for a gcp-adc instance with nothing stored",
+      entry: {
+        name: "vertex",
+        providerId: "google-vertex",
+        auth: "gcp-adc",
+        authModes: ["adc", "credentialJson"] as const,
+        hasStoredFile: false,
+      },
+      button: "Set credential JSON",
+      absentButton: "Set key",
+      expectedLayers: undefined,
+    },
+    {
+      label: "'Replace credential JSON' and the stored-credential label once one is stored",
+      entry: {
+        name: "vertex",
+        providerId: "google-vertex",
+        auth: "gcp-adc",
+        authModes: ["adc", "credentialJson"] as const,
+        hasStoredFile: true,
+        activeSource: "store",
+      },
+      button: "Replace credential JSON",
+      absentButton: undefined,
+      expectedLayers: [["store", ["effective"]]],
+    },
+  ])("$label", ({ entry, button, absentButton, expectedLayers }) => {
+    renderSheet(instance({ ...entry, authModes: [...entry.authModes] }));
+    expect(screen.getByRole("button", { name: button })).toBeTruthy();
+    if (absentButton !== undefined) {
+      expect(screen.queryByRole("button", { name: absentButton })).toBeNull();
+    }
+    if (expectedLayers !== undefined) {
+      expect(layers()).toEqual(expectedLayers);
+    }
   });
 
   // authModesFor maps each auth scheme to a fixed, non-overlapping set, so a
@@ -472,35 +512,6 @@ describe("action labels follow stored state", () => {
       }),
     );
     expect(screen.queryByRole("button", { name: /sign in|refresh oauth/i })).toBeNull();
-  });
-
-  test("'Set credential JSON' for a gcp-adc instance with nothing stored", () => {
-    renderSheet(
-      instance({
-        name: "vertex",
-        providerId: "google-vertex",
-        auth: "gcp-adc",
-        authModes: ["adc", "credentialJson"],
-        hasStoredFile: false,
-      }),
-    );
-    expect(screen.getByRole("button", { name: "Set credential JSON" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Set key" })).toBeNull();
-  });
-
-  test("'Replace credential JSON' and the stored-credential label once one is stored", () => {
-    renderSheet(
-      instance({
-        name: "vertex",
-        providerId: "google-vertex",
-        auth: "gcp-adc",
-        authModes: ["adc", "credentialJson"],
-        hasStoredFile: true,
-        activeSource: "store",
-      }),
-    );
-    expect(screen.getByRole("button", { name: "Replace credential JSON" })).toBeTruthy();
-    expect(layers()).toEqual([["store", ["effective"]]]);
   });
 
   test("the credential JSON action calls onSetCredentialJson", async () => {
@@ -1111,17 +1122,19 @@ describe("the form", () => {
 
   test("Save sends only the changed fields", async () => {
     const fake = new FakeClient("ready");
-    fake.on("evener/instance/edit", (params) => {
-      expect(params).toEqual({ name: "work", baseUrl: "https://gw.example.test/v1/x", originClientId: "test-tab" });
-      return { instances: [{ ...WORK, baseUrl: "https://gw.example.test/v1/x" }], availableProviders: [OPENAI] };
-    });
+    fake.on("evener/instance/edit", () => ({
+      instances: [{ ...WORK, baseUrl: "https://gw.example.test/v1/x" }],
+      availableProviders: [OPENAI],
+    }));
     connectionStore.getState().connect(fake);
     renderSheet(WORK, {}, [OPENAI]);
     const user = userEvent.setup();
     await user.type(field("Base URL"), "/x");
     await user.click(saveButton());
     await waitFor(() => expect(toastKinds()).toContain("success"));
-    expect(fake.calls.filter((c) => c.method === "evener/instance/edit")).toHaveLength(1);
+    expect(fake.calls.filter((c) => c.method === "evener/instance/edit").map((c) => c.params)).toEqual([
+      { name: "work", baseUrl: "https://gw.example.test/v1/x", originClientId: "test-tab" },
+    ]);
     // Reseeded from the refreshed instance: clean again.
     expect(saveButton().disabled).toBe(true);
     expect(field("Base URL").value).toBe("https://gw.example.test/v1/x");
@@ -1406,16 +1419,16 @@ describe("the form", () => {
 
   test("a rename toasts the new name, calls onRenamed, and does not close the sheet", async () => {
     const fake = new FakeClient("ready");
-    fake.on("evener/instance/edit", (params) => {
-      expect(params).toEqual({ name: "work", newName: "work2", originClientId: "test-tab" });
-      return { instances: [{ ...WORK, name: "work2" }], availableProviders: [OPENAI] };
-    });
+    fake.on("evener/instance/edit", () => ({ instances: [{ ...WORK, name: "work2" }], availableProviders: [OPENAI] }));
     connectionStore.getState().connect(fake);
     const { handlers, onClose } = renderSheet(WORK, {}, [OPENAI]);
     const user = userEvent.setup();
     await user.type(field("Name"), "2");
     await user.click(saveButton());
     await waitFor(() => expect(handlers.onRenamed).toHaveBeenCalledWith("work2"));
+    expect(fake.calls.filter((c) => c.method === "evener/instance/edit").map((c) => c.params)).toEqual([
+      { name: "work", newName: "work2", originClientId: "test-tab" },
+    ]);
     expect(toastKinds()).toContain("success");
     expect(onClose).not.toHaveBeenCalled();
   });

@@ -1,10 +1,10 @@
-import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { resetConnectionStoreForTests } from "../../../../stores/connection";
 import { resetCredentialsStoreForTests, resetHostInstancesForTests } from "../../../../stores/credentials";
 import { connectReadyFakeClient } from "../../../../testing/connectionTestUtils";
+import { expectForwardedHost, hasForwardedMethod } from "../hostScopeTestUtils";
 import { SettingsModelCatalog } from "./SettingsModelCatalog";
 
 // The launch/project model picker's host scope (component 07b): the picker
@@ -12,13 +12,6 @@ import { SettingsModelCatalog } from "./SettingsModelCatalog";
 // host-scopes. Under a remote host it must read THAT host's model/list through
 // evener/host/request (and take its revision from that host's own provider
 // instances); the local hub keeps today's plain model/list byte-for-byte.
-
-/** True when the section forwarded `method` through evener/host/request. */
-function forwarded(fake: FakeClient, method: string): boolean {
-  return fake.calls.some(
-    (call) => call.method === "evener/host/request" && (call.params as { method: string }).method === method,
-  );
-}
 
 beforeEach(() => {
   resetConnectionStoreForTests();
@@ -43,7 +36,6 @@ test("with a remote host selected the picker reads THAT host's model/list throug
   });
   fake.on("evener/host/request", (params) => {
     const forwardedCall = params as { host: string; method: string };
-    expect(forwardedCall.host).toBe("beta");
     if (forwardedCall.method === "model/list") {
       return { data: [{ provider: "beta", model: "beta-model", displayName: "Beta model" }] } as never;
     }
@@ -57,10 +49,11 @@ test("with a remote host selected the picker reads THAT host's model/list throug
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: /change model/i }));
 
-  await waitFor(() => expect(forwarded(fake, "model/list")).toBe(true));
+  await waitFor(() => expect(hasForwardedMethod(fake, "model/list")).toBe(true));
   expect(fake.calls.some((call) => call.method === "model/list")).toBe(false);
   // The revision is loaded from that host's own instance listing, not this hub's.
-  await waitFor(() => expect(forwarded(fake, "evener/instance/list")).toBe(true));
+  await waitFor(() => expect(hasForwardedMethod(fake, "evener/instance/list")).toBe(true));
+  expectForwardedHost(fake, "beta");
   expect(await screen.findByRole("option", { name: /Beta model/ })).toBeTruthy();
 });
 
@@ -103,7 +96,7 @@ test("a remote host's instance listing is read once, not twice", async () => {
 
   render(<SettingsModelCatalog host="beta" value="" onChange={() => {}} />);
 
-  await waitFor(() => expect(forwarded(fake, "evener/instance/list")).toBe(true));
+  await waitFor(() => expect(hasForwardedMethod(fake, "evener/instance/list")).toBe(true));
   const reads = fake.calls.filter(
     (call) =>
       call.method === "evener/host/request" && (call.params as { method: string }).method === "evener/instance/list",
