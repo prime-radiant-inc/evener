@@ -99,9 +99,9 @@ type scheduleToolArgs struct {
 		Prompt        string `json:"prompt"`
 		Grace         string `json:"grace"`
 		MaxRun        string `json:"max_run"`
-		MaxRunCamel   string `json:"maxRun"`
+		MaxRunCamel   string `json:"maxRun"` //nolint:tagliatelle // schedule get returns this AppWire camelCase name
 		KeepRuns      *int   `json:"keep_runs"`
-		KeepRunsCamel *int   `json:"keepRuns"`
+		KeepRunsCamel *int   `json:"keepRuns"` //nolint:tagliatelle // schedule get returns this AppWire camelCase name
 		Enabled       *bool  `json:"enabled"`
 	} `json:"job"`
 	Limit  int    `json:"limit"`
