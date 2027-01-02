@@ -3,25 +3,22 @@
 import type { StoreApi } from "zustand/vanilla";
 import { KeyedWaiters } from "./keyedWaiters";
 import type { RetargetedMutations } from "./mutationOutboxIndexedDB";
-import { pinMutationRef } from "./threadsClaims";
 import { StopCanceledError } from "./threadsErrors";
+import { dispatchReplayGateOpen, pinThreadMutationRef } from "./threadsHydrationState";
+import {
+  addDispatchableMutationRef,
+  getMutationRuntime,
+  noteHandledMutation,
+  noteMutationStateChange,
+  noteUndeliveredMutation,
+} from "./threadsOutboxState";
 import { connectsByItself, disarmQuiescedMutationArm, type MutationRuntime } from "./threadsSend";
 import type { RetryScheduler, ThreadsStoreState } from "./threadsTypes";
 import { getWiredClient } from "./wiredClient";
 
 export interface ThreadsResumeStopDeps {
   threadsStore: StoreApi<ThreadsStoreState>;
-  getMutationRuntime(): MutationRuntime | null;
-  dispatchableMutationRefs: Set<string>;
-  inflightDurableEnqueues: Map<string, number>;
-  watchRefCounts: Map<string, number>;
   cancelUnattemptedMutations(ref: string): Promise<void>;
-  deleteDispatchableRef(ref: string): void;
-  dispatchReplayGateOpen(ref: string): boolean;
-  hasUndeliveredMutation(ref: string): boolean;
-  noteHandledMutation(clientMutationId: string): void;
-  noteMutationStateChange(ref: string): void;
-  noteUndeliveredMutation(ref: string, clientMutationId: string): void;
   notifyMutationPersistence(targetRefs: Iterable<string>): void;
   notifyReadyForMutationDispatch(refs: Iterable<string>): void;
   scheduleMutationDispatch(runtime: MutationRuntime, targetRefs: Iterable<string>): void;
@@ -182,7 +179,7 @@ export function createThreadsResumeStop(deps: ThreadsResumeStopDeps) {
         // fire whose own read fails falls through to the drive rather than
         // silently stranding the retry.
         if (armedStopEpoch !== undefined) {
-          const firedStopEpoch = await readDurableStopEpoch(deps.getMutationRuntime(), ref);
+          const firedStopEpoch = await readDurableStopEpoch(getMutationRuntime(), ref);
           if (stopEpochMoved(firedStopEpoch, armedStopEpoch)) {
             retireResumeRetry(ref);
             return;
@@ -198,7 +195,7 @@ export function createThreadsResumeStop(deps: ThreadsResumeStopDeps) {
             return;
           }
           if (armedResumedFence.epoch !== undefined) {
-            const firedResumedEpoch = await readDurableStopEpoch(deps.getMutationRuntime(), armedResumedFence.ref);
+            const firedResumedEpoch = await readDurableStopEpoch(getMutationRuntime(), armedResumedFence.ref);
             if (stopEpochMoved(firedResumedEpoch, armedResumedFence.epoch)) {
               retireResumeRetry(ref);
               return;
@@ -388,7 +385,7 @@ export function createThreadsResumeStop(deps: ThreadsResumeStopDeps) {
       // scheduled inside it (a Send admitted during the shutdown, say) was
       // refused. Re-schedule on the way out rather than leave the row parked
       // until the next discovery scan finds it.
-      const runtime = deps.getMutationRuntime();
+      const runtime = getMutationRuntime();
       if (runtime) deps.scheduleMutationDispatch(runtime, [ref]);
     };
   }
@@ -579,15 +576,11 @@ export function createThreadsResumeStop(deps: ThreadsResumeStopDeps) {
               ? { ref: existing.targetRef, generation: userIntentStopGenerations.get(existing.targetRef) ?? 0 }
               : undefined,
           inheritedTarget: joinedInherited,
-          epoch: readDurableStopEpoch(deps.getMutationRuntime(), ref),
+          epoch: readDurableStopEpoch(getMutationRuntime(), ref),
           targetEpoch:
-            existing.targetRef !== ref
-              ? readDurableStopEpoch(deps.getMutationRuntime(), existing.targetRef)
-              : undefined,
+            existing.targetRef !== ref ? readDurableStopEpoch(getMutationRuntime(), existing.targetRef) : undefined,
           inheritedTargetEpoch:
-            joinedInherited !== undefined
-              ? readDurableStopEpoch(deps.getMutationRuntime(), joinedInherited.ref)
-              : undefined,
+            joinedInherited !== undefined ? readDurableStopEpoch(getMutationRuntime(), joinedInherited.ref) : undefined,
         });
       }
       return existing.promise;
@@ -665,7 +658,7 @@ export function createThreadsResumeStop(deps: ThreadsResumeStopDeps) {
     // seed with its own fresh captures.
     let attemptResumedFence: ResumedStopFence | undefined = inherited.resumed;
     try {
-      const attemptRuntime = deps.getMutationRuntime();
+      const attemptRuntime = getMutationRuntime();
       if (attemptRuntime !== null) {
         const freshStopEpoch = await readDurableStopEpoch(attemptRuntime, ref);
         // An automatic attempt inherits the fence its fired arm carried, and a
@@ -723,13 +716,13 @@ export function createThreadsResumeStop(deps: ThreadsResumeStopDeps) {
       // fence - it is this page's live intent, and only this page's own Stops
       // reverse it.
       const revalidateDurableStops = async (): Promise<void> => {
-        const freshEpoch = await readDurableStopEpoch(deps.getMutationRuntime(), ref);
+        const freshEpoch = await readDurableStopEpoch(getMutationRuntime(), ref);
         if (stopEpochMoved(freshEpoch, attemptStopEpoch)) {
           durableStopCanceled = true;
           throw new StopCanceledError();
         }
         if (inherited.resumed !== undefined) {
-          const freshResumedEpoch = await readDurableStopEpoch(deps.getMutationRuntime(), inherited.resumed.ref);
+          const freshResumedEpoch = await readDurableStopEpoch(getMutationRuntime(), inherited.resumed.ref);
           if (stopEpochMoved(freshResumedEpoch, inherited.resumed.epoch)) {
             durableStopCanceled = true;
             throw new StopCanceledError();
@@ -768,7 +761,7 @@ export function createThreadsResumeStop(deps: ThreadsResumeStopDeps) {
       // captures the fences with nothing inherited to compare.
       if (resumedRef !== ref) {
         const resumedGeneration = userIntentStopGenerations.get(resumedRef) ?? 0;
-        const resumedEpoch = await readDurableStopEpoch(deps.getMutationRuntime(), resumedRef);
+        const resumedEpoch = await readDurableStopEpoch(getMutationRuntime(), resumedRef);
         if (
           drive.automatic &&
           inherited.resumed !== undefined &&
@@ -960,15 +953,14 @@ export function createThreadsResumeStop(deps: ThreadsResumeStopDeps) {
           // epochs on both sides compare equal - the same store cannot have
           // recorded a Stop an unread snapshot missed.
           const epochsUnchanged = durableStopCanceled
-            ? (await join.epoch) === (await readDurableStopEpoch(deps.getMutationRuntime(), ref)) &&
+            ? (await join.epoch) === (await readDurableStopEpoch(getMutationRuntime(), ref)) &&
               (join.target === undefined || join.targetEpoch === undefined
                 ? true
-                : (await join.targetEpoch) ===
-                  (await readDurableStopEpoch(deps.getMutationRuntime(), join.target.ref))) &&
+                : (await join.targetEpoch) === (await readDurableStopEpoch(getMutationRuntime(), join.target.ref))) &&
               (join.inheritedTarget === undefined || join.inheritedTargetEpoch === undefined
                 ? true
                 : (await join.inheritedTargetEpoch) ===
-                  (await readDurableStopEpoch(deps.getMutationRuntime(), join.inheritedTarget.ref)))
+                  (await readDurableStopEpoch(getMutationRuntime(), join.inheritedTarget.ref)))
             : true;
           // The generation comparison runs AFTER those awaited reads: a Stop
           // this page lands while one of them is in flight is invisible to the
@@ -1086,24 +1078,19 @@ export function createThreadsResumeStop(deps: ThreadsResumeStopDeps) {
     toRef: string,
     identity: { threadId?: string; instanceId?: string },
   ): Promise<RetargetedMutations | null> {
-    const runtime = deps.getMutationRuntime();
+    const runtime = getMutationRuntime();
     if (!runtime) return null;
     const moved = await runtime.storage.retargetOutbox(fromRef, toRef, identity);
     if (moved.outbox.length === 0 && moved.optimistic.length === 0 && moved.recovery.length === 0) return null;
     for (const record of moved.outbox) {
-      deps.noteHandledMutation(record.clientMutationId);
-      deps.noteUndeliveredMutation(toRef, record.clientMutationId);
+      noteHandledMutation(record.clientMutationId);
+      noteUndeliveredMutation(toRef, record.clientMutationId);
     }
-    deps.noteMutationStateChange(fromRef);
-    deps.noteMutationStateChange(toRef);
-    disarmQuiescedMutationArm(
-      fromRef,
-      deps.hasUndeliveredMutation,
-      deps.inflightDurableEnqueues,
-      deps.deleteDispatchableRef,
-    );
-    pinMutationRef(toRef, deps.watchRefCounts, deps.syncTranscriptResidencyOwners);
-    if (deps.dispatchReplayGateOpen(toRef)) deps.dispatchableMutationRefs.add(toRef);
+    noteMutationStateChange(fromRef);
+    noteMutationStateChange(toRef);
+    disarmQuiescedMutationArm(fromRef);
+    pinThreadMutationRef(toRef, deps.syncTranscriptResidencyOwners);
+    if (dispatchReplayGateOpen(toRef)) addDispatchableMutationRef(toRef);
     // BOTH refs: the destination's projection must show the moved rows, and the
     // superseded ref's projection still holds them (retargetOutbox removed them
     // from storage), so it must re-read and clear to the honest state. Dispatch is

@@ -38,108 +38,97 @@ import { canonicalThreadOwnerActive, foregroundHolds, holdForeground, releaseFor
 import {
   acquireCacheLifetimeForeground,
   beginCanonicalThreadClaim,
-  beginHistoryHold,
   displayConfirmedLive,
-  endHistoryHold,
   ensureCacheLease,
   needsClearLifetimeReconciliation,
-  retireCanonicalThreadIfUnowned,
   retirePendingSubscriptionAcquisition,
-  syncThreadSubscription,
 } from "./threadsClaims";
-import type { HydrationOwnerKind, HydrationRead, PendingThreadHydration, ThreadHydration } from "./threadsHydration";
+import type { HydrationRead, PendingThreadHydration, ThreadHydration } from "./threadsHydration";
 import { olderItemsParams, savedFallbackPageParams } from "./threadsHydrationRead";
+import {
+  advanceEnsureGeneration,
+  advanceWatchGeneration,
+  beginOwnedHistoryHold,
+  deleteWatchHydratedIncludeTurns,
+  deleteWatchIncludeTurns,
+  endOwnedHistoryHold,
+  getEnsureGeneration,
+  getInflightHydrates,
+  getInflightWatchHydrates,
+  getOwnedHydration,
+  getPendingThreadHydration,
+  getPendingWatchedHydration,
+  getResidencyIfCreated,
+  getTrackedHydrationCompletion,
+  getWatchGeneration,
+  getWatchHydratedIncludeTurns,
+  getWatchIncludeTurns,
+  getWatchRefCount,
+  hasPendingThreadHydration,
+  hydrationOwnerGeneration,
+  registerHydrationSettlement,
+  retireOwnedCanonicalThreadIfUnowned,
+  retireOwnedHydration,
+  retirePendingHydrationByRef,
+  retireTrackedHydrationRegistration,
+  setHeldBackgroundOverlay,
+  setWatchIncludeTurns,
+  setWatchRefCount,
+  syncOwnedThreadSubscription,
+  syncTranscriptResidencyOwners,
+} from "./threadsHydrationState";
+import { getMutationRuntime, getMutationStateGeneration } from "./threadsOutboxState";
 import { hasPrunedIdentityRows, needsBackgroundBodyRefresh } from "./threadsPublication";
 import { unwindStopCanceledRefresh } from "./threadsResync";
 import type { MutationRuntime } from "./threadsSend";
-import type { HydrationIntent, OwnedHydration, PreviewEntry, ThreadsStoreState } from "./threadsTypes";
-import type { TranscriptResidency } from "./transcriptResidency";
+import type { HydrationIntent, ThreadsStoreState } from "./threadsTypes";
 import { getReadyEpoch, getWiredClient } from "./wiredClient";
+
+export const REQUIRE_READY_TIMEOUT_MS = 15_000;
 
 export interface ThreadsLifecycleActionDeps {
   getStore(): StoreApi<ThreadsStoreState>;
-  REQUIRE_READY_TIMEOUT_MS: number;
-  dispatchableMutationRefs: Set<string>;
-  ensureGenerations: Map<string, number>;
-  heldBackgroundOverlays: Map<string, ThreadModel["overlay"]>;
-  inflightHydrates: {
-    get(ref: string): Promise<ThreadModel | null> | undefined;
-    has(ref: string): boolean;
-    start(
-      ref: string,
-      hydration: Promise<ThreadModel | null>,
-      client: AppwireClientLike,
-      epoch: number,
-      includeTurns?: boolean,
-    ): void;
-    client(ref: string): AppwireClientLike | undefined;
-    epoch(ref: string): number | undefined;
-    delete(ref: string): void;
-  };
-  inflightWatchHydrates: {
-    get(ref: string): Promise<ThreadModel | null> | undefined;
-    has(ref: string): boolean;
-    start(
-      ref: string,
-      hydration: Promise<ThreadModel | null>,
-      client: AppwireClientLike,
-      epoch: number,
-      includeTurns?: boolean,
-    ): void;
-    includeTurns(ref: string): boolean;
-    client(ref: string): AppwireClientLike | undefined;
-    epoch(ref: string): number | undefined;
-    delete(ref: string): void;
-  };
-  mutationStateGenerations: Map<string, number>;
-  ownedThreadHydrations: Map<string, OwnedHydration>;
-  ownedWatchedHydrations: Map<string, OwnedHydration>;
-  pendingThreadHydrations: Map<string, PendingThreadHydration>;
-  pendingWatchedHydrations: Map<string, PendingThreadHydration>;
-  previewEntries: Map<string, PreviewEntry>;
-  trackedHydrationAttempts: Map<string, number>;
-  trackedHydrationCompletions: Map<string, Promise<void>>;
-  watchGenerations: Map<string, number>;
-  watchHydratedIncludeTurns: Map<string, boolean>;
-  watchIncludeTurns: Map<string, boolean>;
-  watchRefCounts: Map<string, number>;
-  getResidencyIfCreated(): TranscriptResidency | undefined;
-  beginThreadHydration(
-    ref: string,
-    client: AppwireClientLike,
-    model: ThreadModel | undefined,
-    epoch: number,
-  ): PendingThreadHydration;
-  beginWatchedHydration(
-    ref: string,
-    client: AppwireClientLike,
-    model: ThreadModel | undefined,
-    epoch: number,
-    includeTurns: boolean,
-  ): PendingThreadHydration;
-  clearThreadRepairingIfUnowned(ref: string): void;
   dropUnpinnedModel(ref: string): void;
   endResumeSwap(fromRef: string): void;
-  getMutationRuntime(): MutationRuntime | null;
-  hydrationOwnerGeneration(kind: HydrationOwnerKind, ref: string): number;
-  publishAndReconcileThreadHydration(
-    ref: string,
-    pending: PendingThreadHydration,
-    hydration: ThreadHydration,
-    reopenOnlyClientMutationId?: string,
-    intent?: HydrationIntent,
-    onAuthoritativePublished?: (model: ThreadModel) => void,
-    mutationStateGeneration?: number,
-  ): Promise<ThreadModel | null>;
-  publishWatchedHydration(
-    ref: string,
-    pending: PendingThreadHydration,
-    model: ThreadModel,
-    includeTurns: boolean,
-    generation: number,
-    sourceBootGeneration: string | undefined,
-  ): ThreadModel | null;
-  putThreadModel(ref: string, model: ThreadModel): void;
+  hydrationPublish: {
+    beginThreadHydration(
+      ref: string,
+      client: AppwireClientLike,
+      model: ThreadModel | undefined,
+      epoch: number,
+    ): PendingThreadHydration;
+    beginWatchedHydration(
+      ref: string,
+      client: AppwireClientLike,
+      model: ThreadModel | undefined,
+      epoch: number,
+      includeTurns: boolean,
+    ): PendingThreadHydration;
+    publishAndReconcileThreadHydration(
+      ref: string,
+      pending: PendingThreadHydration,
+      hydration: ThreadHydration,
+      reopenOnlyClientMutationId?: string,
+      intent?: HydrationIntent,
+      onAuthoritativePublished?: (model: ThreadModel) => void,
+      mutationStateGeneration?: number,
+    ): Promise<ThreadModel | null>;
+    publishWatchedHydration(
+      ref: string,
+      pending: PendingThreadHydration,
+      model: ThreadModel,
+      includeTurns: boolean,
+      generation: number,
+      sourceBootGeneration: string | undefined,
+    ): ThreadModel | null;
+  };
+  models: {
+    putThreadModel(ref: string, model: ThreadModel): void;
+    removeThreadModel(ref: string): void;
+    removeWatchedThreadModel(ref: string): void;
+    clearThreadRepairingIfUnowned(ref: string): void;
+    rearmRestartBlockingObligation(ref: string): void;
+  };
   readThreadHydration(
     client: AppwireClientLike,
     ref: string,
@@ -147,7 +136,6 @@ export interface ThreadsLifecycleActionDeps {
     pending: PendingThreadHydration,
     read: HydrationRead,
   ): Promise<ThreadHydration>;
-  rearmRestartBlockingObligation(ref: string): void;
   refreshTrackedThread(
     client: AppwireClientLike,
     epoch: number,
@@ -160,20 +148,9 @@ export interface ThreadsLifecycleActionDeps {
       reportFailure?: boolean;
     },
   ): Promise<number | undefined>;
-  registerHydrationSettlement(ref: string, hydration: Promise<unknown>): Promise<void>;
-  removeThreadModel(ref: string): void;
-  removeWatchedThreadModel(ref: string): void;
   requireClient(): AppwireClientLike;
   requireReadyClient(timeoutMs?: number): Promise<AppwireClientLike>;
-  retireCanonicalHydrationOwnership(ref: string): void;
-  retireOwnedHydration(kind: HydrationOwnerKind, ref: string): void;
-  retirePendingHydration(
-    ref: string,
-    pending: PendingThreadHydration,
-    pendingHydrations: Map<string, PendingThreadHydration>,
-  ): void;
   scheduleMutationDispatch(runtime: MutationRuntime, targetRefs: Iterable<string>): void;
-  syncTranscriptResidencyOwners(ref: string): void;
 }
 
 export function createThreadLifecycleActions(
@@ -189,6 +166,9 @@ export function createThreadLifecycleActions(
   | "refreshThread"
   | "loadOlderTurns"
 > {
+  const inflightHydrates = getInflightHydrates();
+  const inflightWatchHydrates = getInflightWatchHydrates();
+  const syncOwners = (ref: string) => syncTranscriptResidencyOwners(deps.getStore(), ref);
   return {
     clearResumedIdentity(ref) {
       // The pane followed the identity: its follow effect calls this, so this is
@@ -206,16 +186,16 @@ export function createThreadLifecycleActions(
       let client = deps.requireClient();
       const count = foregroundHolds(ref);
       if (count === 0) {
-        deps.ensureGenerations.set(ref, (deps.ensureGenerations.get(ref) ?? 0) + 1);
+        advanceEnsureGeneration(ref);
         beginCanonicalThreadClaim(ref, true);
         // A pinned model keeps its lifetime after the last pane releases it.
         ensureCacheLease(deps.getStore(), ref);
       }
-      const generation = deps.ensureGenerations.get(ref) ?? 0;
+      const generation = getEnsureGeneration(ref);
       holdForeground(ref);
-      deps.syncTranscriptResidencyOwners(ref);
+      syncOwners(ref);
       if (count === 0) acquireCacheLifetimeForeground(deps.getStore(), ref);
-      syncThreadSubscription(ref, deps.watchRefCounts, client);
+      syncOwnedThreadSubscription(ref, client);
       // Already hydrated: no re-read. The exception is a clear-suppressed ref
       // whose new explicit foreground lifetime owes an authoritative hydration
       // even while its stale display model is still resident.
@@ -235,7 +215,7 @@ export function createThreadLifecycleActions(
         // legacy peer's omitted heavy bodies).
         if (displayConfirmedLive(displayed) && !needsBackgroundBodyRefresh(ref, displayed)) {
           // A retained display can still owe a queued reconnect read.
-          deps.getResidencyIfCreated()?.promoteQueuedHydration(ref);
+          getResidencyIfCreated()?.promoteQueuedHydration(ref);
           return;
         }
       }
@@ -248,22 +228,22 @@ export function createThreadLifecycleActions(
         hasOutlineSession(ref) &&
         hasPrunedIdentityRows(displayed) &&
         !needsClearLifetimeReconciliation(deps.getStore(), ref) &&
-        !deps.inflightHydrates.has(ref) &&
+        !inflightHydrates.has(ref) &&
         client.state === "ready"
       ) {
-        deps.heldBackgroundOverlays.set(ref, filterOverlayNotices(displayed.overlay, true));
+        setHeldBackgroundOverlay(ref, filterOverlayNotices(displayed.overlay, true));
         const stripped = filterOverlayNotices(displayed.overlay, false);
         const shown =
           displayed.history === undefined
             ? { ...displayed, overlay: stripped }
             : withDisplay(displayed, displayed.history, stripped);
-        deps.putThreadModel(ref, shown);
+        deps.models.putThreadModel(ref, shown);
       } else if (displayed === undefined || !displayConfirmedLive(displayed)) {
         // Yield one microtask before issuing a cold wire read so a same-tick
         // claim handoff (such as a pane's layout-committed readView superseding
         // its initial mount effect) retires without sending a duplicate read.
         await Promise.resolve();
-        if (deps.ensureGenerations.get(ref) !== generation || foregroundHolds(ref) <= 0) return;
+        if (getEnsureGeneration(ref) !== generation || foregroundHolds(ref) <= 0) return;
       }
 
       const claimEpoch = getReadyEpoch();
@@ -289,12 +269,17 @@ export function createThreadLifecycleActions(
         const storeModel = needsClearLifetimeReconciliation(deps.getStore(), ref)
           ? undefined
           : deps.getStore().getState().threads.get(ref);
-        const pending = deps.beginThreadHydration(ref, hydrationClient, cachedBase ?? storeModel, hydrationEpoch);
-        const mutationStateGeneration = deps.mutationStateGenerations.get(ref) ?? 0;
+        const pending = deps.hydrationPublish.beginThreadHydration(
+          ref,
+          hydrationClient,
+          cachedBase ?? storeModel,
+          hydrationEpoch,
+        );
+        const mutationStateGeneration = getMutationStateGeneration(ref);
         const hydration = deps
           .readThreadHydration(hydrationClient, ref, Date.now(), pending, { kind: "thread" })
           .then(async (result) => {
-            const model = await deps.publishAndReconcileThreadHydration(
+            const model = await deps.hydrationPublish.publishAndReconcileThreadHydration(
               ref,
               pending,
               result,
@@ -307,12 +292,12 @@ export function createThreadLifecycleActions(
             // yet dispatchable, so its enqueue discovery left it waiting.
             // Reconciliation has now opened the gate; deliver it here rather
             // than on the outbox's next periodic scan.
-            const runtime = deps.getMutationRuntime();
+            const runtime = getMutationRuntime();
             if (model && runtime) deps.scheduleMutationDispatch(runtime, [ref]);
             return model;
           })
           .finally(() => {
-            deps.retirePendingHydration(ref, pending, deps.pendingThreadHydrations);
+            retirePendingHydrationByRef("thread", ref, pending);
           });
         // .finally() re-throws inflight's own rejection on ITS OWN returned
         // promise — a separate object from `inflight` — so without a catch
@@ -326,8 +311,8 @@ export function createThreadLifecycleActions(
         // displacement below), and the claim's own post-hydration re-open
         // excludes this registration from its wait (see exceptRegistration), so
         // the certification still promotes rather than self-certifying.
-        deps.registerHydrationSettlement(ref, hydration);
-        deps.inflightHydrates.start(ref, hydration, hydrationClient, hydrationEpoch);
+        registerHydrationSettlement(ref, hydration);
+        inflightHydrates.start(ref, hydration, hydrationClient, hydrationEpoch);
         return hydration;
       };
 
@@ -337,27 +322,27 @@ export function createThreadLifecycleActions(
       // and a confirmed model still needing its bodies is refreshed by the
       // foreground read below; both retire an unstarted queued task instead.
       if (needsClearLifetimeReconciliation(deps.getStore(), ref)) {
-        if (!deps.inflightHydrates.has(ref)) deps.getResidencyIfCreated()?.removed(ref);
+        if (!inflightHydrates.has(ref)) getResidencyIfCreated()?.removed(ref);
       } else if (displayed === undefined || !displayConfirmedLive(displayed)) {
-        deps.getResidencyIfCreated()?.promoteQueuedHydration(ref);
-      } else if (!deps.inflightHydrates.has(ref)) {
-        deps.getResidencyIfCreated()?.removed(ref);
+        getResidencyIfCreated()?.promoteQueuedHydration(ref);
+      } else if (!inflightHydrates.has(ref)) {
+        getResidencyIfCreated()?.removed(ref);
       }
-      let inflight = deps.inflightHydrates.get(ref);
+      let inflight = inflightHydrates.get(ref);
       if (!inflight) inflight = startHydration(client, cachedBase !== undefined ? getReadyEpoch() : claimEpoch);
       cachedBase = undefined; // the claim's arming consumed the shell; every re-arm reads the current model
       try {
         for (;;) {
-          const inflightClient = deps.inflightHydrates.client(ref) ?? client;
-          const inflightEpoch = deps.inflightHydrates.epoch(ref) ?? getReadyEpoch();
+          const inflightClient = inflightHydrates.client(ref) ?? client;
+          const inflightEpoch = inflightHydrates.epoch(ref) ?? getReadyEpoch();
           try {
             const model = await inflight;
             if (model) {
               return;
             }
           } catch (err) {
-            const replacement = deps.inflightHydrates.get(ref);
-            const lifecycleActive = deps.ensureGenerations.get(ref) === generation && foregroundHolds(ref) > 0;
+            const replacement = inflightHydrates.get(ref);
+            const lifecycleActive = getEnsureGeneration(ref) === generation && foregroundHolds(ref) > 0;
             if (lifecycleActive && replacement && replacement !== inflight) {
               inflight = replacement;
               continue;
@@ -377,8 +362,8 @@ export function createThreadLifecycleActions(
               // hydration that outlived it. Same shape as the re-arm below and
               // as both of watchThread's.
               client = await deps.requireReadyClient();
-              if (deps.ensureGenerations.get(ref) !== generation || foregroundHolds(ref) <= 0) return;
-              inflight = deps.inflightHydrates.get(ref) ?? startHydration(client, getReadyEpoch());
+              if (getEnsureGeneration(ref) !== generation || foregroundHolds(ref) <= 0) return;
+              inflight = inflightHydrates.get(ref) ?? startHydration(client, getReadyEpoch());
               continue;
             }
             // A terminal history failure published onto a cached model keeps the
@@ -394,8 +379,8 @@ export function createThreadLifecycleActions(
             // because this pane lost the ref. The failed attempt owns one
             // scheduled retry for this owner generation, and every concurrent
             // owner waits on that one lifecycle rather than reading again here.
-            const owned = deps.ownedThreadHydrations.get(ref);
-            if (owned?.generation !== deps.hydrationOwnerGeneration("thread", ref)) throw err;
+            const owned = getOwnedHydration("thread", ref);
+            if (owned?.generation !== hydrationOwnerGeneration("thread", ref)) throw err;
             const settled = await owned.firstHydration;
             if (settled?.history?.failed !== undefined) return;
             // Fall through to the shared re-arm below: it returns when the claim
@@ -413,7 +398,7 @@ export function createThreadLifecycleActions(
           // land while this loop is waiting out a reconnect, and a ref known
           // deleted must not start another read on becoming ready.
           if (deps.getStore().getState().deletedRefs.has(ref)) return;
-          inflight = deps.inflightHydrates.get(ref);
+          inflight = inflightHydrates.get(ref);
           if (!inflight) inflight = startHydration(client, getReadyEpoch());
         }
       } catch (err) {
@@ -427,7 +412,7 @@ export function createThreadLifecycleActions(
         // releaseThread() rather than hand-rolling the decrement also means
         // its own <=0 guard already makes this safe if a concurrent
         // releaseThread() consumed this exact claim first.
-        if (deps.ensureGenerations.get(ref) === generation && foregroundHolds(ref) > 0) {
+        if (getEnsureGeneration(ref) === generation && foregroundHolds(ref) > 0) {
           deps.getStore().getState().releaseThread(ref);
         }
         throw err;
@@ -440,15 +425,15 @@ export function createThreadLifecycleActions(
       const count = foregroundHolds(ref);
       if (count <= 0) return; // never tracked, or already released
       releaseForeground(ref);
-      deps.syncTranscriptResidencyOwners(ref);
+      syncOwners(ref);
       if (count > 1) return;
       // Other holders keep the subscription alive, and a lease released just
       // below cannot be retired through, so mark the released pane's pending
       // acquisition before the store drops its own hold. A reopened pane then
       // issues its own read instead of adopting an answer it never asked for
       // and cannot fence against its own model.
-      if (deps.pendingThreadHydrations.has(ref)) retirePendingSubscriptionAcquisition(ref);
-      syncThreadSubscription(ref, deps.watchRefCounts);
+      if (hasPendingThreadHydration(ref)) retirePendingSubscriptionAcquisition(ref);
+      syncOwnedThreadSubscription(ref);
       releaseSubagentRows(ref);
       if (canonicalThreadOwnerActive(ref)) {
         // Final visible departure keeps completed outline rows with the
@@ -459,19 +444,14 @@ export function createThreadLifecycleActions(
       }
       // Release is terminal for this owner generation: cancel its scheduled
       // retry and wake anything still awaiting its first model.
-      retireCanonicalThreadIfUnowned(
-        ref,
-        deps.previewEntries,
-        deps.retireCanonicalHydrationOwnership,
-        deps.clearThreadRepairingIfUnowned,
-      );
+      retireOwnedCanonicalThreadIfUnowned(ref, deps.models.clearThreadRepairingIfUnowned);
       // A pending read belongs to this released pane lifecycle. Retire it
       // before a new ensureThread(ref) can claim the same ref; the old promise's
       // identity-guarded finally blocks must not remove a newer hydration.
-      deps.inflightHydrates.delete(ref);
-      deps.trackedHydrationCompletions.delete(ref);
-      const pending = deps.pendingThreadHydrations.get(ref);
-      if (pending) deps.retirePendingHydration(ref, pending, deps.pendingThreadHydrations);
+      inflightHydrates.delete(ref);
+      retireTrackedHydrationRegistration(ref);
+      const pending = getPendingThreadHydration(ref);
+      if (pending) retirePendingHydrationByRef("thread", ref, pending);
       // The Stop generation is the one per-ref structure release must NOT tear
       // down: it is the only cancellation evidence fences captured elsewhere
       // read, and those fences have no registered lifetime to prune against.
@@ -485,10 +465,10 @@ export function createThreadLifecycleActions(
       // frameTimes is dropped in lockstep — an untracked ref has no business
       // holding onto a liveness trace a future ensureThread() of the same ref
       // should start fresh, the same way it re-reads a fresh model.
-      deps.removeThreadModel(ref);
+      deps.models.removeThreadModel(ref);
       // With the last tracked holder gone, the repair flag follows unless a
       // watched lifecycle still holds the ref.
-      deps.clearThreadRepairingIfUnowned(ref);
+      deps.models.clearThreadRepairingIfUnowned(ref);
     },
     // watchThread is the transcript/tools stream's own sanctioned addition:
     // an additive, leaner (includeTurns:false) subscription to a child
@@ -497,17 +477,17 @@ export function createThreadLifecycleActions(
     async watchThread(ref, opts) {
       let client = deps.requireClient();
       const wantTurns = opts?.includeTurns ?? false;
-      if ((deps.watchRefCounts.get(ref) ?? 0) === 0) {
-        deps.watchGenerations.set(ref, (deps.watchGenerations.get(ref) ?? 0) + 1);
+      if (getWatchRefCount(ref) === 0) {
+        advanceWatchGeneration(ref);
       }
-      const generation = deps.watchGenerations.get(ref) ?? 0;
-      deps.watchRefCounts.set(ref, (deps.watchRefCounts.get(ref) ?? 0) + 1);
-      syncThreadSubscription(ref, deps.watchRefCounts, client);
+      const generation = getWatchGeneration(ref);
+      setWatchRefCount(ref, getWatchRefCount(ref) + 1);
+      syncOwnedThreadSubscription(ref, client);
       // Monotonic per-ref turns flag: once any watcher wants turns, keep them
       // for every watcher until the last release (yd16 §4.2).
-      const hadTurns = deps.watchIncludeTurns.get(ref) ?? false;
+      const hadTurns = getWatchIncludeTurns(ref);
       const needTurns = hadTurns || wantTurns;
-      deps.watchIncludeTurns.set(ref, needTurns);
+      setWatchIncludeTurns(ref, needTurns);
       const tracked = deps.getStore().getState().watchedThreads.has(ref);
       // Upgrading: this ref is already tracked lean but this caller wants turns.
       // A fresh rich re-read is required because the .has(ref)/inflight-dedup
@@ -519,7 +499,7 @@ export function createThreadLifecycleActions(
 
       const startHydration = (hydrationClient: AppwireClientLike): Promise<ThreadModel | null> => {
         const hydrationEpoch = getReadyEpoch();
-        const pending = deps.beginWatchedHydration(
+        const pending = deps.hydrationPublish.beginWatchedHydration(
           ref,
           hydrationClient,
           deps.getStore().getState().watchedThreads.get(ref),
@@ -532,17 +512,24 @@ export function createThreadLifecycleActions(
             includeTurns: needTurns,
           })
           .then(({ model, sourceBootGeneration }) =>
-            deps.publishWatchedHydration(ref, pending, model, needTurns, generation, sourceBootGeneration),
+            deps.hydrationPublish.publishWatchedHydration(
+              ref,
+              pending,
+              model,
+              needTurns,
+              generation,
+              sourceBootGeneration,
+            ),
           )
           .finally(() => {
-            deps.retirePendingHydration(ref, pending, deps.pendingWatchedHydrations);
+            retirePendingHydrationByRef("watched", ref, pending);
           });
-        deps.inflightWatchHydrates.start(ref, hydration, hydrationClient, hydrationEpoch, needTurns);
+        inflightWatchHydrates.start(ref, hydration, hydrationClient, hydrationEpoch, needTurns);
         return hydration;
       };
 
-      let inflight = deps.inflightWatchHydrates.get(ref);
-      const inflightHasTurns = deps.inflightWatchHydrates.includeTurns(ref);
+      let inflight = inflightWatchHydrates.get(ref);
+      const inflightHasTurns = inflightWatchHydrates.includeTurns(ref);
       // A rich caller cannot share a lean request already in flight: the
       // response would be structurally missing the turns it requested. A
       // lean caller may share a rich request because the richer snapshot is
@@ -550,21 +537,20 @@ export function createThreadLifecycleActions(
       if (!inflight || (needTurns && !inflightHasTurns)) inflight = startHydration(client);
 
       for (;;) {
-        const inflightClient = deps.inflightWatchHydrates.client(ref) ?? client;
-        const inflightEpoch = deps.inflightWatchHydrates.epoch(ref) ?? getReadyEpoch();
+        const inflightClient = inflightWatchHydrates.client(ref) ?? client;
+        const inflightEpoch = inflightWatchHydrates.epoch(ref) ?? getReadyEpoch();
         try {
           const model = await inflight;
           if (model) return;
         } catch (err) {
-          const replacement = deps.inflightWatchHydrates.get(ref);
-          const lifecycleActive =
-            (deps.watchRefCounts.get(ref) ?? 0) > 0 && (deps.watchGenerations.get(ref) ?? 0) === generation;
+          const replacement = inflightWatchHydrates.get(ref);
+          const lifecycleActive = getWatchRefCount(ref) > 0 && getWatchGeneration(ref) === generation;
           if (lifecycleActive && replacement && replacement !== inflight) {
             inflight = replacement;
             continue;
           }
           const hydrated = deps.getStore().getState().watchedThreads.get(ref);
-          if (lifecycleActive && hydrated && (!needTurns || (deps.watchHydratedIncludeTurns.get(ref) ?? false))) return;
+          if (lifecycleActive && hydrated && (!needTurns || getWatchHydratedIncludeTurns(ref))) return;
           // Durable deletion is terminal for this watcher (see the `deletedRefs`
           // field doc), and it is checked here - before the client/epoch branch
           // below, exactly as ensureThread does - so a fenced rejection that
@@ -572,27 +558,26 @@ export function createThreadLifecycleActions(
           // against a ref already known deleted.
           if (deps.getStore().getState().deletedRefs.has(ref)) return;
           if (getWiredClient() !== inflightClient || getReadyEpoch() !== inflightEpoch) {
-            if ((deps.watchRefCounts.get(ref) ?? 0) <= 0 || (deps.watchGenerations.get(ref) ?? 0) !== generation)
-              return;
-            if (hydrated && (!needTurns || (deps.watchHydratedIncludeTurns.get(ref) ?? false))) return;
+            if (getWatchRefCount(ref) <= 0 || getWatchGeneration(ref) !== generation) return;
+            if (hydrated && (!needTurns || getWatchHydratedIncludeTurns(ref))) return;
             client = await deps.requireReadyClient();
-            inflight = deps.inflightWatchHydrates.get(ref) ?? startHydration(client);
+            inflight = inflightWatchHydrates.get(ref) ?? startHydration(client);
             continue;
           }
           // Release is terminal for this watcher generation, same as above.
           if (!lifecycleActive) return;
           // Same client, same ready epoch: the watcher still owns this ref, so
           // its own lifecycle reads again. Same contract as ensureThread above.
-          const owned = deps.ownedWatchedHydrations.get(ref);
+          const owned = getOwnedHydration("watched", ref);
           if (owned?.generation !== generation) throw err;
           await owned.firstHydration;
           // Fall through to the shared re-arm below, which re-checks the
           // rich/lean requirement a published model has to satisfy.
         }
 
-        if ((deps.watchRefCounts.get(ref) ?? 0) <= 0 || (deps.watchGenerations.get(ref) ?? 0) !== generation) return;
+        if (getWatchRefCount(ref) <= 0 || getWatchGeneration(ref) !== generation) return;
         const hydrated = deps.getStore().getState().watchedThreads.get(ref);
-        if (hydrated && (!needTurns || (deps.watchHydratedIncludeTurns.get(ref) ?? false))) return;
+        if (hydrated && (!needTurns || getWatchHydratedIncludeTurns(ref))) return;
         if (deps.getStore().getState().deletedRefs.has(ref)) return;
 
         client = await deps.requireReadyClient();
@@ -600,42 +585,42 @@ export function createThreadLifecycleActions(
         // while this loop waits out a reconnect, and a ref known deleted must
         // not start another read on becoming ready.
         if (deps.getStore().getState().deletedRefs.has(ref)) return;
-        inflight = deps.inflightWatchHydrates.get(ref);
-        const currentInflightHasTurns = deps.inflightWatchHydrates.includeTurns(ref);
+        inflight = inflightWatchHydrates.get(ref);
+        const currentInflightHasTurns = inflightWatchHydrates.includeTurns(ref);
         if (!inflight || (needTurns && !currentInflightHasTurns)) inflight = startHydration(client);
       }
     },
     releaseWatchedThread(ref) {
-      const count = deps.watchRefCounts.get(ref) ?? 0;
+      const count = getWatchRefCount(ref);
       if (count <= 0) return; // never tracked, or already released
       if (count > 1) {
-        deps.watchRefCounts.set(ref, count - 1);
+        setWatchRefCount(ref, count - 1);
         return;
       }
-      deps.watchRefCounts.delete(ref);
-      syncThreadSubscription(ref, deps.watchRefCounts);
-      deps.retireOwnedHydration("watched", ref);
-      deps.watchGenerations.set(ref, (deps.watchGenerations.get(ref) ?? 0) + 1);
+      setWatchRefCount(ref, 0);
+      syncOwnedThreadSubscription(ref);
+      retireOwnedHydration("watched", ref);
+      advanceWatchGeneration(ref);
       // A retired lifecycle must not lend its pending hydrate to a new watcher.
       // The old promise may still settle, but its generation check prevents it
       // from publishing into the new lifecycle.
-      deps.inflightWatchHydrates.delete(ref);
-      const pending = deps.pendingWatchedHydrations.get(ref);
-      if (pending) deps.retirePendingHydration(ref, pending, deps.pendingWatchedHydrations);
+      inflightWatchHydrates.delete(ref);
+      const pending = getPendingWatchedHydration(ref);
+      if (pending) retirePendingHydrationByRef("watched", ref, pending);
       // Drop the monotonic turns flag with the last watcher so a future watch of
       // the same ref starts lean again (yd16 §4.2).
-      deps.watchIncludeTurns.delete(ref);
-      deps.watchHydratedIncludeTurns.delete(ref);
+      deleteWatchIncludeTurns(ref);
+      deleteWatchHydratedIncludeTurns(ref);
       // The open-pane lifecycle may still hold this ref; only when it is gone
       // too does the wire subscription have no remaining holder.
 
-      deps.removeWatchedThreadModel(ref);
+      deps.models.removeWatchedThreadModel(ref);
       // With the last watcher gone, the repair flag follows unless a tracked
       // pane still holds the ref.
-      deps.clearThreadRepairingIfUnowned(ref);
+      deps.models.clearThreadRepairingIfUnowned(ref);
     },
     async refreshThread(ref, beforePublish): Promise<void> {
-      const deadline = Date.now() + deps.REQUIRE_READY_TIMEOUT_MS;
+      const deadline = Date.now() + REQUIRE_READY_TIMEOUT_MS;
       let client: AppwireClientLike;
       do {
         const remaining = deadline - Date.now();
@@ -669,20 +654,14 @@ export function createThreadLifecycleActions(
         // while the newer attempt's fresh proof owns the ref now; unwinding
         // here would re-arm recovery over it, closing the newer attempt's
         // reconciliation out of its own clear.
-        unwindStopCanceledRefresh(
-          ref,
-          attempt,
-          deps.trackedHydrationAttempts,
-          deps.dispatchableMutationRefs,
-          deps.rearmRestartBlockingObligation,
-        );
+        unwindStopCanceledRefresh(ref, attempt, deps.models.rearmRestartBlockingObligation);
         throw error;
       }
-      const runtime = deps.getMutationRuntime();
+      const runtime = getMutationRuntime();
       if (runtime) deps.scheduleMutationDispatch(runtime, [ref]);
     },
     async loadOlderTurns(ref, afterRefusal = false) {
-      beginHistoryHold(ref, deps.watchRefCounts, deps.syncTranscriptResidencyOwners);
+      beginOwnedHistoryHold(ref, syncOwners);
       try {
         // A shell's cursor belongs to whichever window the reconcile settles on;
         // paging below a shell the gap rule is about to replace races that
@@ -692,7 +671,7 @@ export function createThreadLifecycleActions(
         // failing with AppwireClient's synchronous "cannot call ... while
         // reconnecting" rejection - see requireReadyClient's own comment.
         await deps.requireReadyClient();
-        await deps.trackedHydrationCompletions.get(ref);
+        await getTrackedHydrationCompletion(ref);
         const client = await deps.requireReadyClient();
         const capturedEpoch = getReadyEpoch();
         const model = deps.getStore().getState().threads.get(ref);
@@ -717,7 +696,7 @@ export function createThreadLifecycleActions(
             comparePositions(hubOutlineGap(ref, current)?.before, gap?.before) === 0 &&
             (deps.getStore().getState().hydrations.get(ref) ?? 0) === capturedHydrations &&
             olderPageGeneration(ref) === capturedPageGeneration &&
-            !deps.pendingThreadHydrations.has(ref) &&
+            !hasPendingThreadHydration(ref) &&
             !deps.getStore().getState().deletedRefs.has(ref)
           );
         };
@@ -732,7 +711,7 @@ export function createThreadLifecycleActions(
         const rebase = model.capabilities?.pageBefore ? held : undefined;
         const publish = (next: ThreadModel) => {
           advanceOlderPageGeneration(ref, capturedPageGeneration);
-          deps.putThreadModel(ref, next);
+          deps.models.putThreadModel(ref, next);
           const nextCursor = deps.getStore().getState().threads.get(ref)?.olderCursor;
           if (nextCursor !== undefined && outlineHydratorFor(ref) !== undefined) {
             void prefetchOlderOutlineChunk(ref, nextCursor).catch(() => {
@@ -760,7 +739,8 @@ export function createThreadLifecycleActions(
           if (isStaleCursorError(error)) {
             if (!stillOwned()) return;
             const refused = deps.getStore().getState().threads.get(ref);
-            if (refused && capturedCursor && !savedPageRequest) deps.putThreadModel(ref, refuseOlderCursor(refused));
+            if (refused && capturedCursor && !savedPageRequest)
+              deps.models.putThreadModel(ref, refuseOlderCursor(refused));
             if (afterRefusal) return;
             await deps.refreshTrackedThread(client, capturedEpoch, capturedRef, true, { renewsOlderCursor: true });
             // The demand goes on from the read's cursor, if the read brought one.
@@ -786,7 +766,7 @@ export function createThreadLifecycleActions(
           if (gap && !resp.nextCursor && merged !== current && merged.history?.invalidatedAtGeneration === undefined)
             gap.session.gapFilled = true;
           advanceOlderPageGeneration(ref, capturedPageGeneration);
-          deps.putThreadModel(ref, merged);
+          deps.models.putThreadModel(ref, merged);
           return;
         }
         // The hub page borders the durable range, not necessarily the live tail.
@@ -803,15 +783,7 @@ export function createThreadLifecycleActions(
         }
         publish(local ? withOlderFrontier(current, resp.nextCursor) : mergeOlderItemPage(current, resp));
       } finally {
-        await endHistoryHold(
-          ref,
-          deps.previewEntries,
-          deps.watchRefCounts,
-          deps.syncTranscriptResidencyOwners,
-          deps.retireCanonicalHydrationOwnership,
-          deps.clearThreadRepairingIfUnowned,
-          deps.dropUnpinnedModel,
-        );
+        await endOwnedHistoryHold(ref, syncOwners, deps.models.clearThreadRepairingIfUnowned, deps.dropUnpinnedModel);
       }
     },
   };

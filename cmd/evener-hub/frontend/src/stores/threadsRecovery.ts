@@ -1,6 +1,6 @@
 // Blocked-mutation retry, queued mutation edit/remove, and durable recovery CRUD/resend actions for the threads store.
 
-import type { AppwireClientLike, ThreadModel } from "@evener/appwire-client";
+import type { AppwireClientLike } from "@evener/appwire-client";
 import {
   buildDehydratedComposerInput,
   type ComposerMention,
@@ -20,8 +20,14 @@ import {
   type MutationStopCapture,
 } from "./mutationOutbox";
 import type { DisplayedRecoveryStopCapture, MutationRecoveryResendResult } from "./mutationOutboxIndexedDB";
-import { pinMutationRef } from "./threadsClaims";
-import type { PendingThreadHydration } from "./threadsHydration";
+import { hasPendingThreadHydration, pinThreadMutationRef } from "./threadsHydrationState";
+import {
+  getDispatchReadyEpoch,
+  getMutationRuntime,
+  hasPendingMutationReconciliation,
+  noteHandledMutation,
+  noteMutationStateChange,
+} from "./threadsOutboxState";
 import { threadInstanceID } from "./threadsPublication";
 import {
   composerMutationIntent,
@@ -29,17 +35,13 @@ import {
   durableAttachments,
   durableComposerMentions,
   type MutationRuntime,
-  type OutboxWriteDeps,
+  trackedThreadModel,
   trackOutboxWrite,
 } from "./threadsSend";
 import type { ComposerMutationRoute, ThreadsStoreState } from "./threadsTypes";
 
 export interface ThreadsRecoveryDeps {
   threadsStore: StoreApi<ThreadsStoreState>;
-  dispatchReadyEpoch(): number;
-  pendingMutationReconciliations: Map<string, Promise<void>>;
-  pendingThreadHydrations: Map<string, PendingThreadHydration>;
-  watchRefCounts: Map<string, number>;
   currentDispatchClient(
     targetRef?: string,
     method?: string,
@@ -64,17 +66,12 @@ export interface ThreadsRecoveryDeps {
       paced?: boolean;
     },
   ): Promise<void>;
-  isCurrentMutationRuntime(runtime: MutationRuntime | null): runtime is MutationRuntime;
-  noteHandledMutation(clientMutationId: string): void;
-  noteMutationStateChange(ref: string): void;
   noteUnsentMessage(record: MutationOutboxRecord, requeuedAs?: string): void;
   notifyMutationPersistence(targetRefs: Iterable<string>, committed?: MutationCommit): void;
-  outboxWriteDeps(): OutboxWriteDeps;
   requireMutationRuntime(): MutationRuntime;
   resumeFencedForSend(ref: string): Promise<void>;
   sendResumesModel(ref: string): boolean;
   syncTranscriptResidencyOwners(ref: string): void;
-  trackedThreadModel(ref: string): ThreadModel | undefined;
 }
 
 export function createThreadsRecovery(deps: ThreadsRecoveryDeps) {
@@ -150,7 +147,10 @@ export function createThreadsRecovery(deps: ThreadsRecoveryDeps) {
     // A background note save keeps its blocked draft when Stop wins; it must
     // neither resume a session nor retry another kind of mutation.
     if (mode === "backgroundNote" && record.method !== "notes/human/set") return false;
-    if (record.method === "notes/human/set" && !canWriteSharedNotes(deps.trackedThreadModel(record.targetRef)))
+    if (
+      record.method === "notes/human/set" &&
+      !canWriteSharedNotes(trackedThreadModel(deps.threadsStore, record.targetRef))
+    )
       return false;
     const state = deps.threadsStore.getState();
     // A Retry is a press-time verdict on a ref this tab can still vouch for.
@@ -172,14 +172,14 @@ export function createThreadsRecovery(deps: ThreadsRecoveryDeps) {
     // retryBlockedForTarget.
     if (retryBlockedForTarget(record.targetRef)) return false;
     if (
-      deps.pendingMutationReconciliations.has(record.targetRef) ||
-      deps.pendingThreadHydrations.has(record.targetRef) ||
+      hasPendingMutationReconciliation(record.targetRef) ||
+      hasPendingThreadHydration(record.targetRef) ||
       state.mutationReconciliationFailures.has(record.targetRef)
     )
       return false;
     const client = deps.currentDispatchClient();
     if (!client) return false;
-    const epoch = deps.dispatchReadyEpoch();
+    const epoch = getDispatchReadyEpoch();
     if (record.state === "canceled") {
       // The mint is durable before any dispatch. A canceled row provably
       // never reached the daemon, so it needs no reconciliation to prove
@@ -200,7 +200,6 @@ export function createThreadsRecovery(deps: ThreadsRecoveryDeps) {
         () => runtime.storage.mintRetryFromRow(clientMutationId, { record, stopEpoch, displayedStopEpoch }),
         (fresh) =>
           fresh ? { clientMutationId: fresh.clientMutationId, undelivered: fresh.state !== "canceled" } : undefined,
-        deps.outboxWriteDeps(),
       );
       if (!minted) return false;
       if (minted.method === "turn/interrupt") runtime.dispatcher.noteStoppedTurn(minted, pressModel?.runningTurnId);
@@ -209,7 +208,7 @@ export function createThreadsRecovery(deps: ThreadsRecoveryDeps) {
       // path gives the recovery row it consumes. The fresh row keeps the
       // registration trackOutboxWrite just took, so unreadable storage cannot
       // strand the guard on a row that no longer exists.
-      deps.noteHandledMutation(clientMutationId);
+      noteHandledMutation(clientMutationId);
       deps.noteUnsentMessage(record, minted.clientMutationId);
       deps.notifyMutationPersistence([record.targetRef]);
     } else if (record.method === "turn/interrupt") {
@@ -229,9 +228,9 @@ export function createThreadsRecovery(deps: ThreadsRecoveryDeps) {
         : undefined,
     );
     if (
-      !deps.isCurrentMutationRuntime(runtime) ||
+      !(runtime.active && getMutationRuntime() === runtime) ||
       deps.currentDispatchClient() !== client ||
-      deps.dispatchReadyEpoch() !== epoch
+      getDispatchReadyEpoch() !== epoch
     )
       return false;
     // A blockedUnknown row that is STILL parked after the reconciliation above is
@@ -262,7 +261,6 @@ export function createThreadsRecovery(deps: ThreadsRecoveryDeps) {
           () => runtime.storage.mintRetryFromRow(clientMutationId, { record, stopEpoch, displayedStopEpoch }),
           (fresh) =>
             fresh ? { clientMutationId: fresh.clientMutationId, undelivered: fresh.state !== "canceled" } : undefined,
-          deps.outboxWriteDeps(),
         );
         if (minted) {
           // The predecessor settled terminal superseded - its delivery is now
@@ -270,7 +268,7 @@ export function createThreadsRecovery(deps: ThreadsRecoveryDeps) {
           // here, synchronously; the fresh row keeps the registration
           // trackOutboxWrite just took. Unreadable storage cannot strand the
           // guard on the predecessor's id after the pair settles.
-          deps.noteHandledMutation(clientMutationId);
+          noteHandledMutation(clientMutationId);
           deps.notifyMutationPersistence([record.targetRef]);
           // The resync-and-dispatch tail above already ran its dispatch pass, so
           // the fresh row drives its own - the same kick a resend gives it.
@@ -304,12 +302,12 @@ export function createThreadsRecovery(deps: ThreadsRecoveryDeps) {
     if (!record || !canEditQueuedMessage(record) || !localMutationIdentityMatches(record, targetRef)) return undefined;
     const recovery = await runtime.storage.editQueuedMessage(record, { stopEpoch });
     if (recovery) {
-      deps.noteHandledMutation(clientMutationId);
+      noteHandledMutation(clientMutationId);
       deps.noteUnsentMessage(record);
       // The message waits no longer, so the other tabs drop its row too.
       runtime.outbox.announceCrossTabWork(targetRef);
     }
-    deps.noteMutationStateChange(targetRef);
+    noteMutationStateChange(targetRef);
     deps.notifyMutationPersistence([targetRef]);
     return recovery;
   }
@@ -322,12 +320,12 @@ export function createThreadsRecovery(deps: ThreadsRecoveryDeps) {
     if (!record || !canRemoveQueuedMessage(record) || !localMutationIdentityMatches(record, targetRef)) return false;
     const removed = await runtime.storage.removeQueuedMessage(record, { stopEpoch });
     if (removed) {
-      deps.noteHandledMutation(clientMutationId);
+      noteHandledMutation(clientMutationId);
       deps.noteUnsentMessage(record);
       // The person took the message back, so the other tabs drop it too.
       runtime.outbox.announceCrossTabWork(targetRef);
     }
-    deps.noteMutationStateChange(targetRef);
+    noteMutationStateChange(targetRef);
     deps.notifyMutationPersistence([targetRef]);
     return removed;
   }
@@ -474,10 +472,10 @@ export function createThreadsRecovery(deps: ThreadsRecoveryDeps) {
     );
     if (discarded) {
       // A row left the outbox: in-flight reads for the ref are stale.
-      deps.noteMutationStateChange(targetRef);
+      noteMutationStateChange(targetRef);
       // The removed row's id is resolved: a later settle of a replacement, or
       // unreadable storage, must not keep blocking fallback sends behind it.
-      deps.noteHandledMutation(clientMutationId);
+      noteHandledMutation(clientMutationId);
       // The deleted row was shared: sibling tabs cache it with no local
       // discard to clear, so they get the same wake a retire sends.
       runtime.outbox.announceCrossTabWork(targetRef);
@@ -553,17 +551,13 @@ export function createThreadsRecovery(deps: ThreadsRecoveryDeps) {
   ): Promise<MutationRecoveryResendResult> {
     // Registered around the write: the resent row is undelivered work, and a
     // fallback send must see it before the async refresh can.
-    const result = await trackOutboxWrite(
-      targetRef,
-      resend,
-      (outcome) =>
-        outcome.status !== "sent"
-          ? undefined
-          : {
-              clientMutationId: outcome.record.clientMutationId,
-              undelivered: outcome.record.state !== "canceled",
-            },
-      deps.outboxWriteDeps(),
+    const result = await trackOutboxWrite(targetRef, resend, (outcome) =>
+      outcome.status !== "sent"
+        ? undefined
+        : {
+            clientMutationId: outcome.record.clientMutationId,
+            undelivered: outcome.record.state !== "canceled",
+          },
     );
     if (result.status !== "sent") return result;
     const { record } = result;
@@ -573,9 +567,9 @@ export function createThreadsRecovery(deps: ThreadsRecoveryDeps) {
     // does not strand the guard on a row that no longer exists. The siblings
     // the consumption retired went with it - a row deleted from storage has no
     // delivery left to owe.
-    deps.noteHandledMutation(clientMutationId);
-    for (const retired of result.retiredIds) deps.noteHandledMutation(retired);
-    pinMutationRef(targetRef, deps.watchRefCounts, deps.syncTranscriptResidencyOwners);
+    noteHandledMutation(clientMutationId);
+    for (const retired of result.retiredIds) noteHandledMutation(retired);
+    pinThreadMutationRef(targetRef, deps.syncTranscriptResidencyOwners);
     deps.notifyMutationPersistence([targetRef], { record, recoveryId: clientMutationId });
     deps.handleDiscoveredMutations(runtime, [targetRef], "enqueue");
     // A resent row on the Send-resumes face parks like an ordinary send: drive the
