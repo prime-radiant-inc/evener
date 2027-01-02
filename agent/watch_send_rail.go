@@ -253,6 +253,31 @@ func (jm *jobManager) dropWatchSendWithLineage(state jobstore.WatchSendState, cf
 	return nil
 }
 
+// The delivery receipt fences stop while the failed first write is retried.
+// A settled frame also leaves no pending head, so check the whole generation
+// before writing. The ordinary delivery path refolds and verifies the result.
+func (jm *jobManager) retryParentNoticeWrite(cfg *watchConfig, state jobstore.WatchSendState) error {
+	defer jm.beginWatchPersistence()()
+	first := cfg.retryParentNotice
+	if first == nil || first.Key != state.Key || first.DeliveryID != state.DeliveryID || first.UpdateSeq != state.UpdateSeq ||
+		first.ReceiverSessionID != state.ReceiverSessionID || first.ReceiverDelegateID != state.ReceiverDelegateID {
+		return nil
+	}
+	history, err := jm.store.LoadEventsWhere(func(e *jobstore.Event) bool {
+		return e.WatchSend != nil && e.WatchSend.Key.WatchID == first.Key.WatchID && e.WatchSend.Key.WatchGeneration == first.Key.WatchGeneration
+	})
+	if err != nil {
+		return err
+	}
+	if len(history) == 0 {
+		if err := jm.appendWatchSendPendingState(cfg, *first); err != nil {
+			return err
+		}
+	}
+	cfg.retryParentNotice = nil
+	return nil
+}
+
 func (jm *jobManager) deliverStableWatchSend(cfg *watchConfig, state jobstore.WatchSendState, ensurePending bool) (bool, error) {
 	tree := jm.watchTree
 	if tree == nil {
@@ -265,6 +290,12 @@ func (jm *jobManager) deliverStableWatchSend(cfg *watchConfig, state jobstore.Wa
 	}
 	jm.rememberStableWatchReceipt(state.DeliveryID, receipt)
 	defer receipt.Park()
+	if ensurePending && state.EndNotice && state.SourceDelegateID == "" && state.SourceDelegateGeneration == 0 {
+		if err := jm.retryParentNoticeWrite(cfg, state); err != nil {
+			jm.releaseStableWatchReceipt(state.DeliveryID)
+			return false, err
+		}
+	}
 	folded, err := jm.store.LoadWatchSends()
 	if err != nil {
 		jm.releaseStableWatchReceipt(state.DeliveryID)
@@ -565,6 +596,10 @@ func (jm *jobManager) persistPendingWatchSend(state jobstore.WatchSendState, d w
 	// whole group back on failure (all-or-nothing). A lone pending event stays
 	// on the appendEvent seam inside appendWatchSendEvents.
 	if err := jm.appendWatchSendEvents(record.Events(teardownEvents)); err != nil {
+		if state.EndNotice && state.StableReceiver && state.SourceDelegateID == "" && state.SourceDelegateGeneration == 0 && d.cfg.sourcePublic == "parent" {
+			first := record.State
+			d.cfg.retryParentNotice = &first
+		}
 		jm.enqueueWatchNotifications([]delivery.JobNotification{
 			watchSendDiagnosticNotification(state.Key.WatchID, state.Key.ResolvedWatchedIdentity, "watch send pending state failed: "+delivery.LimitWatchText(err.Error(), watchReadErrorMaxChars)),
 		})

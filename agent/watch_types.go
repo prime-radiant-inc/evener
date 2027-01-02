@@ -213,8 +213,11 @@ type watchConfig struct {
 	// terminalDeliveryPending keeps detached eligibility alive while endHubWatch
 	// records its final send outside jm.mu.
 	terminalDeliveryPending bool
-	nextUpdateSeq           uint64
-	progressStop            chan struct{}
+	// retryParentNotice is the admitted first write refused by the journal.
+	// Only the current process can retry it, under beginWatchPersistence.
+	retryParentNotice *jobstore.WatchSendState
+	nextUpdateSeq     uint64
+	progressStop      chan struct{}
 	// Guarded by jm.mu; outstanding sends keep this config across replacement.
 	accounting watch.Accounting
 	// stoppedRunawayFires are the delivery ids of a no-send watch's fires in

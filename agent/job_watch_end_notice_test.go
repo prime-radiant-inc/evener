@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
 )
 
@@ -250,6 +251,109 @@ func TestJobFinishQueuesTheWatchEndNoticeBeforeTheTerminalNotice(t *testing.T) {
 	}
 	if len(order) != 2 || !order[0] || order[1] {
 		t.Fatalf("queued notices (true = watch) = %v, want the watch end notice and then the terminal notice", order)
+	}
+}
+
+func TestRestartParentWatchRetriesFirstPendingWrite(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		intervening jobstore.EventKind
+		restore     bool
+		stop        bool
+	}{
+		{name: "journal recovers"},
+		{name: "another receiver owns the head", intervening: jobstore.EventWatchSendPending},
+		{name: "already dropped", intervening: jobstore.EventWatchSendDropped},
+		{name: "restored head dropped", intervening: jobstore.EventWatchSendDropped, restore: true},
+		{name: "receiver stopping", stop: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newStableWatchRuntimeBase(t, nil)
+			path := transcriptPath(f.controller.stateDir, f.source.ID())
+			writer, err := transcript.NewWriter(path, transcript.Header{SessionID: f.source.ID()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.source.attachTranscript(writer, nil)
+			t.Cleanup(func() { _ = f.source.closeAttachedTranscript() })
+			parent, err := f.source.configureStableWatchOnSource("parent", delegateWatchSourceBinding{runtime: f.root}, requireDelegateWatchArgs(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			crashJobManager(t, f.rootJM)
+			var diagnostics []delivery.JobNotification
+			reopen := func() *jobManager {
+				t.Helper()
+				jm, err := newJobManagerNoSync(f.controller.stateDir, f.root.ID(), func(n delivery.JobNotification) { diagnostics = append(diagnostics, n) })
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = jm.closeStoreOnly() })
+				jm.watchTree = f.controller
+				return jm
+			}
+			jm := reopen()
+			attempts := failAppendN(jm, jobstore.EventWatchSendPending, 1)
+			if err := jm.noticeUnrestoredWatchEnds(); err != nil {
+				t.Fatal(err)
+			}
+			if attempts.Load() != 1 || len(diagnostics) != 1 || diagnostics[0].OriginWatchID != parent.WatchID {
+				t.Fatalf("first write: attempts=%d diagnostics=%+v", attempts.Load(), diagnostics)
+			}
+			pending := jm.pendingWatchSendDeliveries()
+			if len(pending) != 1 || len(loadWatchSendRecord(t, jm).Pending) != 0 {
+				t.Fatalf("want only an in-memory notice, got %+v", pending)
+			}
+			state := pending[0].state
+			if !state.EndNotice || !state.StableReceiver || state.SourceDelegateID != "" || state.Key.WatchID != parent.WatchID {
+				t.Fatalf("restart notice: %+v", state)
+			}
+			if tc.restore {
+				if err := jm.store.Append(jobstore.Event{Kind: jobstore.EventWatchSendPending, TS: jm.now(), WatchSend: &state}); err != nil {
+					t.Fatal(err)
+				}
+				crashJobManager(t, jm)
+				jm = reopen()
+			}
+			if tc.stop {
+				if _, _, _, err := f.controller.StopSubtree(rootDelegateActor(f.root.ID()), state.ReceiverDelegateID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.intervening != "" {
+				other := state
+				if tc.intervening == jobstore.EventWatchSendPending {
+					other.ReceiverSessionID = f.root.ID()
+				}
+				if err := jm.store.Append(jobstore.Event{Kind: tc.intervening, TS: jm.now(), WatchSend: &other}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.intervening != "" || tc.stop {
+				before := len(loadJobStoreEvents(t, jm))
+				if _, err := jm.drainWatchSends(""); (err != nil) == tc.stop {
+					t.Fatalf("drain with stop=%t: %v", tc.stop, err)
+				}
+				if len(loadJobStoreEvents(t, jm)) != before || len(readAttentionTranscriptEntries(t, path)) != 0 || len(readAttentionTranscriptEntries(t, f.rootTranscriptPath)) != 0 {
+					t.Fatal("stale drain wrote a frame or receiver attention")
+				}
+				return
+			}
+			for range 2 {
+				if _, err := jm.drainWatchSends(""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			entries := readAttentionTranscriptEntries(t, path)
+			if len(entries) != 1 || entries[0].Turn.AttentionID != watch.StableAttentionID(state) || len(readAttentionTranscriptEntries(t, f.rootTranscriptPath)) != 0 {
+				t.Fatal("expected exactly one restart attention at the receiver only")
+			}
+			log := loadJobStoreEvents(t, jm)
+			if countExactWatchSendEvents(log, jobstore.EventWatchSendDelivered, state) != 1 || len(jobstore.FoldWatchSends(log).Pending) != 0 || jm.hasPendingWatchSends() {
+				t.Fatal("restart notice did not settle exactly once")
+			}
+		})
 	}
 }
 
