@@ -2198,7 +2198,9 @@ favorite and archive decisions, so clients address mutations to the
 member for each host and launch with the member's working directory. Projects
 without a usable network origin and single-host projects stay separate, and
 coalescing is per catalog so active and archived rows never merge across the
-Projects and Archived catalogs.
+Projects and Archived catalogs. Navigation pages place live Project Managers
+first before slicing, including coalesced project tiers, so continuation
+keeps the same order ([attention navigation](attention-navigation.md#live-project-managers)).
 
 A project is one repository wherever git names one, and otherwise is the
 canonical directory its working directory resolves to on its own host: the

@@ -87,6 +87,34 @@ Search scoped to top-level sessions follows the navigation tree's lineage
 rules. It excludes nested fork originals and children reported by the live
 roster before limiting title or message results.
 
+## Live Project Managers
+
+A live [Project Manager](../automation.md#manager-sessions) leads its class in
+every navigation list. The role comes from the row's immutable start-time bits:
+`manager` and `project_manager` must both be set. Global Managers (`manager`
+without `project_manager`), past sessions and ended rows keep ordinary order.
+Idle counts as live: a row is live when the live set names it by ID or
+canonical ref and its normalized state is not ended. Priority does not change
+membership; a row stays only in the tiers, bands, Live and pin sections that
+already hold it.
+
+The hub applies this order before slicing pages: project tiers (`current` and
+`recent`, including projects coalesced across hosts), Live, Needs you and
+named pin sections. Live Project Managers come first, in the existing order
+within their class; the remaining rows keep the existing order within theirs.
+Needs you keeps its failure, request and warning/restart bands and
+oldest-first alert order; pins keep their activity order; projects keep the
+chosen Newest created or Recent activity order. Both date preferences remain
+effective within each class, including among multiple live Project Managers.
+Paging continuation counts from the prioritized order, so a live Project
+Manager is never pushed to a later page, and the remaining rows follow without
+gaps or duplicates. Shared hubcore alert order and source slices stay
+unchanged.
+
+Client sorting keeps the same priority: live Project Managers lead each
+sorted list or band before the chosen date preference applies, and the
+preference orders rows within each class.
+
 ## Live bands on the rail
 
 The web rail groups loaded sessions under **Needs you**, **Working**,
@@ -98,24 +126,27 @@ its own keyboard stop even when it's the only group.
 combines Live and Needs you by session ref. It splits `waiting` rows out of the
 [TypeScript model's](../../appwire-client/typescript/state/navigation/liveAttention.ts)
 Working band, then sorts **each** group by **Newest created** (the default)
-or **Recent activity**. That choice changes the order you see, including
-the order of failures. **Needs you** follows the same Sessions list
-preference for loaded destinations. The hub still determines membership
-and which rows arrive on each page. Loading another page can change
-where a session falls in the browser's sorted list.
+or **Recent activity**, keeping live Project Managers ahead of that
+preference and applying it within each class. That choice changes the order
+you see, including the order of failures. **Needs you** follows the same
+Sessions list preference for loaded destinations, with live Project Managers
+first. The hub still determines membership and which rows arrive on each
+page, placing live Project Managers first before paging. Loading another
+page can change where an ordinary session falls in the browser's sorted list.
 
 Use the plain **+N older** row below the bands to load the next Live page.
 It can bring in more Working, Waiting, and Idle sessions. Needs you has
 its own paging control. Both can appear at once.
 
 - **Needs you** includes failures, questions, requests for a free-form
-  reply, approvals, restarts, and warnings that call for attention. The
-  queue pages independently of Live. Its **+N older** control sits inside
-  the fold and adds nothing to the session count. Even a row from Live
-  alone can create that fold. Only when no Needs you band renders does
-  **Needs you · +N older** appear after the bands. A failed read leaves
-  loaded rows in place, shows an error, and lets you retry with the same
-  control. Aging out of Live does not remove a session from Needs you.
+  reply, approvals, restarts, and warnings that call for attention. Live
+  Project Managers lead the queue; its existing bands and oldest-first order
+  remain behind them. The queue pages independently of Live. Its **+N older**
+  control sits inside the fold and adds nothing to the session count. Even a
+  row from Live alone can create that fold. Only when no Needs you band
+  renders does **Needs you · +N older** appear after the bands. A failed read
+  leaves loaded rows in place, shows an error, and lets you retry with the
+  same control. Aging out of Live does not remove a session from Needs you.
   When both sections supply a session, the rail uses its Needs you copy.
 
   The web sidebar badge counts the queue, including failures. With a
@@ -190,14 +221,16 @@ but Live counts stay lower bounds until a fresh read confirms the end.
 [`BoardClassifier.bands`](../../ios/Packages/EvenerKit/Sources/EvenerCore/Board/BoardRow.swift)
 takes the first copy per ref, Live first, with separate [approval
 reconciliation](session-activity.md#navigation-session-status). Within
-each band the Board uses the saved Live order: newest creation first by
-default, or most recent activity first. Unavailable Live rows appear in
-Idle. A recovered failure can leave Needs you.
+each band the Board puts live Project Managers first, then uses the saved Live
+order within each class: newest creation first by default, or most recent
+activity first. Unavailable Live rows appear in Idle. A recovered failure can
+leave Needs you.
 
 The [iPhone Needs you queue](../../ios/Packages/EvenerKit/Sources/EvenerCore/App/NeedsYouDeck.swift)
-follows that same order, including failures. A later Needs you page can
-insert a session anywhere in that order. The Board lets people open loaded
-rows immediately and reports an empty queue only after the last page.
+follows that same order, including failures, with live Project Managers first.
+A later Needs you page can insert an ordinary session anywhere in its class
+order. The Board lets people open loaded rows immediately and reports an
+empty queue only after the last page.
 Next (including the shortcut and palette) and **Skip for now** wait for the last Needs you
 page, wrap at the end and never reopen the current session.
 **Skip for now** changes the visible conversation without
