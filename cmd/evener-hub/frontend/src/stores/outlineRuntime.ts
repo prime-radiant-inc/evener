@@ -145,23 +145,23 @@ export interface OutlineCommitInput {
 // All mutable module-level state is centralized here so
 // resetOutlineTranscriptSyncForTests remains complete and single-source.
 let portInstance: TranscriptCachePort | undefined;
-export const sessions = new Map<string, OutlineSession>();
-export const uncachedOlderReads = new Map<string, PendingOlderPage>();
+const sessions = new Map<string, OutlineSession>();
+const uncachedOlderReads = new Map<string, PendingOlderPage>();
 // An immutable outline can outlive its hydrator entry. A new object at the
 // same key and version can still carry a body or new observation evidence.
-export const capturedOutlines = new WeakSet<ItemModel>();
+const capturedOutlines = new WeakSet<ItemModel>();
 const inFlightWrites = new Set<Promise<unknown>>();
 const inFlightClears = new Set<Promise<unknown>>();
 const refWriteChains = new Map<string, Promise<unknown>>();
 /** The newest chunk the reader crossed the midpoint for, per ref. */
-export const olderPrefetchFor = new Map<string, string>();
+const olderPrefetchFor = new Map<string, string>();
 // A ref whose serving peer refused an outline view keeps to the legacy full
 // window for this page's connection, cache and paging included.
 const outlineFallbackRefs = new Set<string>();
 // A delta replaces just its target. Reuse notices only when this holder's
 // input produced the session's current header. A cache restore or another
 // holder's capture supersedes that header. Weak keys keep live bodies out of it.
-export const overlayHeaders = new WeakMap<Record<string, OverlayItem>, CachedSessionHeader>();
+const overlayHeaders = new WeakMap<Record<string, OverlayItem>, CachedSessionHeader>();
 
 let suppressionReader: (ref: string, access?: CacheAccess) => boolean = () => false;
 let repairRequester: ((client: AppwireClientLike, ref: string) => void) | undefined;
@@ -522,6 +522,80 @@ export function clearPendingLive(session: OutlineSession): void {
 export function stopOutlineRepair(session: OutlineSession): void {
   clearTimeout(session.repairTimer);
   session.repairTimer = undefined;
+}
+
+export function getOutlineSession(ref: string): OutlineSession | undefined {
+  return sessions.get(ref);
+}
+
+/** Removes a session and its midpoint prefetch key together. */
+export function takeOutlineSession(ref: string): OutlineSession | undefined {
+  const session = sessions.get(ref);
+  if (session === undefined) return undefined;
+  sessions.delete(ref);
+  olderPrefetchFor.delete(ref);
+  return session;
+}
+
+/** Pauses every live session whose fence precedes a committed cache clear epoch. */
+export function pauseSessionsBeforeClearEpoch(epoch: number): void {
+  for (const session of sessions.values()) {
+    if (session.fence.clearEpoch >= epoch) continue;
+    session.paused = true;
+    session.cacheWritten = false;
+    clearPendingLive(session);
+  }
+}
+
+export function isCapturedOutline(item: ItemModel): boolean {
+  return capturedOutlines.has(item);
+}
+
+export function markCapturedOutline(item: ItemModel): void {
+  capturedOutlines.add(item);
+}
+
+/** Records a midpoint prefetch key if it is not already claimed for this ref. */
+export function claimOlderPrefetchKey(ref: string, requestKey: string): boolean {
+  if (olderPrefetchFor.get(ref) === requestKey) return false;
+  olderPrefetchFor.set(ref, requestKey);
+  return true;
+}
+
+export function matchesOverlayHeader(overlay: Record<string, OverlayItem>, header: CachedSessionHeader): boolean {
+  return overlayHeaders.get(overlay) === header;
+}
+
+export function recordOverlayHeader(overlay: Record<string, OverlayItem>, header: CachedSessionHeader): void {
+  overlayHeaders.set(overlay, header);
+}
+
+/**
+ * Binds one older-page read slot to the registry active at entry (either the
+ * session's pending map or the module's uncached map) without exposing either
+ * map across module boundaries.
+ */
+export function openOlderReadSlot(
+  session: OutlineSession | undefined,
+  client: AppwireClientLike,
+  key: string,
+): {
+  readonly pending: PendingOlderPage | undefined;
+  set: (read: PendingOlderPage) => void;
+  isCurrent: (read: PendingOlderPage) => boolean;
+  release: (read: PendingOlderPage) => void;
+} {
+  const reads = session?.client === client ? session.pendingOlder : uncachedOlderReads;
+  return {
+    pending: reads.get(key),
+    set: (read) => {
+      reads.set(key, read);
+    },
+    isCurrent: (read) => reads.get(key) === read,
+    release: (read) => {
+      if (reads.get(key) === read) reads.delete(key);
+    },
+  };
 }
 
 /** Test-only: clears sessions, admission, port, and installed hooks. */
