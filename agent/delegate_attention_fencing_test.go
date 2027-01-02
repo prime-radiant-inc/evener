@@ -25,6 +25,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
@@ -1512,7 +1513,7 @@ func TestDelegateAttentionDeliveryArmsTheRootRetryForANonRootReceiver(t *testing
 		receiver.resetDelegateAttentionArmRetryLocked()
 		receiver.attentionMu.Unlock()
 	})
-	attentionID := delegateAttentionID(delegateDeliveryID("dlg_lane", 1))
+	attentionID := delegateAttentionID(delegatetree.DeliveryID("dlg_lane", 1))
 	if err := c.wakeDeliveryReceiverAt(receiver, []string{attentionID}); err != nil {
 		t.Fatalf("wake the non-root receiver: %v", err)
 	}
@@ -1805,14 +1806,13 @@ func TestDelegateAttentionDriveRefusalNamesTheHoldingPredicate(t *testing.T) {
 	// strand shape — the lane owes a delivery, nothing may start for it, and
 	// no runtime is presenting the row.
 	c.mu.Lock()
-	_, err := c.appendLocked(delegateRunFinishedEvent(
-		delegateLease{delegateID: "dlg_lane", generation: 1},
+	_, err := c.appendLocked(delegatetree.RunFinishedEvent(delegateLeaseToCore(delegateLease{delegateID: "dlg_lane", generation: 1}),
 		delegatestore.OutcomeCancelled, delegatestore.DispositionTerminalError, "seeded finish",
-		time.Unix(20, 0).UTC(), delegateDeliveryID("dlg_lane", 1),
+		time.Unix(20, 0).UTC(), delegatetree.DeliveryID("dlg_lane", 1),
 		&delegatestore.TerminalPacket{Kind: delegatestore.PacketTerminalError, Message: json.RawMessage(`"seeded terminal error"`)},
 	))
 	if err == nil {
-		c.noteDelegateAttentionLockedForTest("dlg_lane", delegateAttentionID(delegateDeliveryID("dlg_lane", 2)))
+		c.noteDelegateAttentionLockedForTest("dlg_lane", delegateAttentionID(delegatetree.DeliveryID("dlg_lane", 2)))
 	}
 	c.mu.Unlock()
 	if err != nil {
@@ -2110,14 +2110,14 @@ func TestReconcileEvidenceDecodesAnUnchangedChildTranscriptOnce(t *testing.T) {
 	t.Cleanup(func() { attentionReader = compute })
 	collect := func() map[string][]string {
 		t.Helper()
-		evidence, err := collectDelegateReconcileEvidence(stateDir, delegateReconcileRequirements{attentionTranscripts: map[string]string{
+		evidence, err := collectDelegateReconcileEvidence(stateDir, delegateReconcileRequirements{AttentionTranscripts: map[string]string{
 			"dlg_child":   bucketref.RefFor("", childID),
 			"dlg_missing": bucketref.RefFor("", "child-missing"),
 		}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return evidence.attention
+		return evidence.Attention
 	}
 
 	for range 3 {

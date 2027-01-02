@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/shelltool"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/internal/testwait"
@@ -628,7 +629,7 @@ func TestPendingAttentionTurnsKeepTranscriptArrivalOrder(t *testing.T) {
 		delegateID = "dlg_target"
 	)
 	updateID := delegateAttentionID(delegatestore.UpdateDeliveryID(delegateID, 1))
-	reportID := delegateAttentionID(delegateDeliveryID(delegateID, 1))
+	reportID := delegateAttentionID(delegatetree.DeliveryID(delegateID, 1))
 	if !slices.IsSorted([]string{reportID, updateID}) {
 		t.Fatalf("test setup: %q should sort before %q, so sorted selection cannot prove arrival order", reportID, updateID)
 	}
@@ -659,7 +660,7 @@ func TestRetainPendingAttentionTurnsKeepTranscriptArrivalOrder(t *testing.T) {
 		delegateID = "dlg_target"
 	)
 	updateID := delegateAttentionID(delegatestore.UpdateDeliveryID(delegateID, 1))
-	reportID := delegateAttentionID(delegateDeliveryID(delegateID, 1))
+	reportID := delegateAttentionID(delegatetree.DeliveryID(delegateID, 1))
 	ids := []string{reportID, updateID}
 	if !slices.IsSorted(ids) {
 		t.Fatalf("test setup: %v is not the drive's id-sorted selection", ids)

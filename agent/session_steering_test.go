@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/internal/turn"
@@ -2061,7 +2062,7 @@ func notificationWireReminder(blocks ...string) schema.Turn {
 }
 
 func notificationWireReport(delegateID string) string {
-	return delegateAttentionID(delegateDeliveryID(delegateID, 1))
+	return delegateAttentionID(delegatetree.DeliveryID(delegateID, 1))
 }
 
 func TestSteeringNotificationWireFixtures(t *testing.T) {

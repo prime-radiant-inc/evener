@@ -331,9 +331,9 @@ func TestDelegateShellRepairReapsTheSurvivingGroup(t *testing.T) {
 	writeRunningBackgroundRecord(t, stateDir, sessionID, jobID, sleeper.pid, sleeper.started)
 
 	err := executeDelegateShellRepair(delegateShellRepairPlan{
-		delegateID:    "dlg_target",
-		storePath:     filepath.Join(schema.SessionWorkDir(stateDir, sessionID), "jobs.jsonl"),
-		runningJobIDs: []string{jobID},
+		DelegateID:    "dlg_target",
+		StorePath:     filepath.Join(schema.SessionWorkDir(stateDir, sessionID), "jobs.jsonl"),
+		RunningJobIDs: []string{jobID},
 	}, time.Unix(20, 0).UTC())
 	if err != nil {
 		t.Fatalf("executeDelegateShellRepair: %v", err)

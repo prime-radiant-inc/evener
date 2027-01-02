@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/supervision/children"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -133,7 +134,7 @@ func TestDelegateControllerSettlingReportedPacketOverridesLaterRuntimeError(t *t
 		t.Fatalf("BeginRunFinalization: %v", err)
 	}
 	endedAt := time.Unix(250, 0).UTC()
-	misleadingPacket := delegateTerminalErrorPacket("late runtime error")
+	misleadingPacket := delegatetree.TerminalErrorPacket("late runtime error")
 	plans, err := c.FinishGeneration(lease, delegateFinish{
 		outcome:     delegatestore.OutcomeFailed,
 		disposition: delegatestore.DispositionTerminalError,
@@ -177,7 +178,7 @@ func TestDelegateControllerSettlingMissingPacketOverridesMisleadingFinish(t *tes
 	if aggregate.LatestOutcome == nil || aggregate.LatestOutcome.Status != delegatestore.OutcomeFailed || aggregate.LatestOutcome.Reason != "missing_terminal" || !aggregate.LatestOutcome.EndedAt.Equal(endedAt) {
 		t.Fatalf("missing prepared outcome = %#v", aggregate.LatestOutcome)
 	}
-	if len(plans.deliveries) != 1 || len(aggregate.PendingDeliveries) != 1 || !delegateIsMissingTerminalPacket(aggregate.PendingDeliveries[0].Packet) {
+	if len(plans.deliveries) != 1 || len(aggregate.PendingDeliveries) != 1 || !delegatetree.IsMissingTerminalPacket(aggregate.PendingDeliveries[0].Packet) {
 		t.Fatalf("missing prepared delivery plans=%#v pending=%#v", plans, aggregate.PendingDeliveries)
 	}
 	if finish := latestDelegateControllerRunFinished(t, c, "dlg_target"); finish.Disposition != delegatestore.DispositionTerminalError {
@@ -476,7 +477,7 @@ func TestDelegateControllerFinishNoActionRejectsReportRequiredTerminalAndPrepare
 			DelegateID: "dlg_target",
 			TerminalPrepared: &delegatestore.TerminalPrepared{
 				Generation: 1,
-				Packet:     delegateMissingTerminalPacket(),
+				Packet:     delegatetree.MissingTerminalPacket(),
 			},
 		})
 		c.mu.Unlock()
@@ -1366,11 +1367,11 @@ func TestStoppedGenerationFinishEventIsTheSingleHome(t *testing.T) {
 		if deliveryID != wantDelivery {
 			t.Fatalf("deliveryID = %q, want %q", deliveryID, wantDelivery)
 		}
-		assertStoppedGenerationFinishEvent(t, event, lease, endedAt, wantDelivery, delegateStoppedTerminalPacket())
+		assertStoppedGenerationFinishEvent(t, event, lease, endedAt, wantDelivery, delegatetree.StoppedTerminalPacket())
 	})
 
 	t.Run("run-loop packet is carried", func(t *testing.T) {
-		supplied := delegateTerminalErrorPacket("cancelled on the way out")
+		supplied := delegatetree.TerminalErrorPacket("cancelled on the way out")
 		event, _ := stoppedGenerationFinishEvent(lease, &supplied, endedAt)
 		assertStoppedGenerationFinishEvent(t, event, lease, endedAt, wantDelivery, supplied)
 	})
@@ -1443,7 +1444,7 @@ func TestSettledGenerationFinishMatchesPreFoldNormalization(t *testing.T) {
 		incoming delegateFinish
 	}{
 		{"reported", reported, delegateFinish{}},
-		{"missing terminal", delegateMissingTerminalPacket(), delegateFinish{}},
+		{"missing terminal", delegatetree.MissingTerminalPacket(), delegateFinish{}},
 		{"terminal error takes incoming failure", terminalError, delegateFinish{outcome: delegatestore.OutcomeFailed, reason: "run_loop_failed"}},
 		{"terminal error ignores incoming completion", terminalError, delegateFinish{outcome: delegatestore.OutcomeCompleted}},
 		{"terminal error ignores empty incoming", terminalError, delegateFinish{}},
@@ -1461,7 +1462,7 @@ func TestSettledGenerationFinishMatchesPreFoldNormalization(t *testing.T) {
 				t.Fatalf("outcome/disposition/reason = %q/%q/%q, want %q/%q/%q",
 					got.outcome, got.disposition, got.reason, wantOutcome, wantDisposition, wantReason)
 			}
-			if !reflect.DeepEqual(got.prepared, delegatePreparedFinish(tc.prepared)) {
+			if !reflect.DeepEqual(got.prepared, delegateFinishFromCore(delegatetree.PreparedFinish(tc.prepared))) {
 				t.Fatalf("prepared = %#v, want delegatePreparedFinish result", got.prepared)
 			}
 		})
@@ -1473,9 +1474,9 @@ func TestSettledGenerationFinishMatchesPreFoldNormalization(t *testing.T) {
 // shared home must reproduce.
 func preFoldSettledGenerationFinish(prepared delegatestore.TerminalPacket, incoming delegateFinish) (delegateFinish, delegatestore.OutcomeStatus, delegatestore.RunDisposition, string) {
 	finish := incoming
-	preparedFinish := delegatePreparedFinish(prepared)
+	preparedFinish := delegateFinishFromCore(delegatetree.PreparedFinish(prepared))
 	outcome, disposition, reason := preparedFinish.outcome, preparedFinish.disposition, preparedFinish.reason
-	if prepared.Kind == delegatestore.PacketTerminalError && !delegateIsMissingTerminalPacket(prepared) &&
+	if prepared.Kind == delegatestore.PacketTerminalError && !delegatetree.IsMissingTerminalPacket(prepared) &&
 		incoming.outcome != "" && incoming.outcome != delegatestore.OutcomeCompleted {
 		outcome = incoming.outcome
 		disposition = delegatestore.DispositionTerminalError
@@ -1492,7 +1493,7 @@ func preFoldSettledGenerationFinish(prepared delegatestore.TerminalPacket, incom
 
 func TestDelegateDeliveryID(t *testing.T) {
 	t.Parallel()
-	id := delegateDeliveryID("dlg_1", 3)
+	id := delegatetree.DeliveryID("dlg_1", 3)
 	if id != "dlg_1/delivery/3" {
 		t.Fatalf("deliveryID = %q, want 'dlg_1/delivery/3'", id)
 	}
@@ -1500,7 +1501,7 @@ func TestDelegateDeliveryID(t *testing.T) {
 
 func TestDelegateDeliveryIDZeroGeneration(t *testing.T) {
 	t.Parallel()
-	id := delegateDeliveryID("dlg_1", 0)
+	id := delegatetree.DeliveryID("dlg_1", 0)
 	if id != "dlg_1/delivery/0" {
 		t.Fatalf("deliveryID = %q", id)
 	}
@@ -1512,7 +1513,7 @@ func TestDelegateDeliveryIDZeroGeneration(t *testing.T) {
 
 func TestDelegateMissingTerminalPacket(t *testing.T) {
 	t.Parallel()
-	packet := delegateMissingTerminalPacket()
+	packet := delegatetree.MissingTerminalPacket()
 	if packet.Kind != delegatestore.PacketTerminalError {
 		t.Fatalf("kind = %v", packet.Kind)
 	}
@@ -1531,7 +1532,7 @@ func TestDelegateMissingTerminalPacket(t *testing.T) {
 
 func TestDelegateStoppedTerminalPacket(t *testing.T) {
 	t.Parallel()
-	packet := delegateStoppedTerminalPacket()
+	packet := delegatetree.StoppedTerminalPacket()
 	if packet.Kind != delegatestore.PacketTerminalError {
 		t.Fatalf("kind = %v", packet.Kind)
 	}
@@ -1646,7 +1647,7 @@ func TestDelegateStoppedRunPacket(t *testing.T) {
 			Message:  rawMessage,
 			Metadata: json.RawMessage(`{"outcome":"completed","name":"Fix race","task":"settle","future_key":"kept"}`),
 		}
-		got := delegateStoppedRunPacket(packet)
+		got := delegatetree.StoppedRunPacket(packet)
 		if got.Kind != delegatestore.PacketTerminalError {
 			t.Fatalf("kind = %q, want terminal_error", got.Kind)
 		}
@@ -1673,8 +1674,8 @@ func TestDelegateStoppedRunPacket(t *testing.T) {
 	})
 
 	t.Run("already-terminal packet is cloned untouched", func(t *testing.T) {
-		original := delegateTerminalErrorPacket("cancelled on the way out")
-		got := delegateStoppedRunPacket(original)
+		original := delegatetree.TerminalErrorPacket("cancelled on the way out")
+		got := delegatetree.StoppedRunPacket(original)
 		if got.Kind != original.Kind || string(got.Message) != string(original.Message) ||
 			string(got.Metadata) != string(original.Metadata) {
 			t.Fatalf("got %#v, want the terminal-error packet untouched", got)
@@ -1686,7 +1687,7 @@ func TestDelegateStoppedRunPacket(t *testing.T) {
 		if err != nil {
 			t.Fatalf("marshal message: %v", err)
 		}
-		got := delegateStoppedRunPacket(delegatestore.TerminalPacket{
+		got := delegatetree.StoppedRunPacket(delegatestore.TerminalPacket{
 			Kind:     delegatestore.PacketReported,
 			Message:  rawMessage,
 			Metadata: json.RawMessage(`null`),
@@ -1755,8 +1756,8 @@ func foldedStopAfterReport(t *testing.T, finish delegatestore.Event) delegatesto
 
 func TestDelegateIsMissingTerminalPacketTrue(t *testing.T) {
 	t.Parallel()
-	packet := delegateMissingTerminalPacket()
-	if !delegateIsMissingTerminalPacket(packet) {
+	packet := delegatetree.MissingTerminalPacket()
+	if !delegatetree.IsMissingTerminalPacket(packet) {
 		t.Fatalf("expected true for missing terminal packet")
 	}
 }
@@ -1764,34 +1765,34 @@ func TestDelegateIsMissingTerminalPacketTrue(t *testing.T) {
 func TestDelegateIsMissingTerminalPacketFalse(t *testing.T) {
 	t.Parallel()
 	packet := delegatestore.TerminalPacket{Kind: delegatestore.PacketReported}
-	if delegateIsMissingTerminalPacket(packet) {
+	if delegatetree.IsMissingTerminalPacket(packet) {
 		t.Fatalf("expected false for reported packet")
 	}
 }
 
 func TestDelegateIsMissingTerminalPacketWithStructuredResult(t *testing.T) {
 	t.Parallel()
-	packet := delegateMissingTerminalPacket()
+	packet := delegatetree.MissingTerminalPacket()
 	packet.StructuredResult = json.RawMessage(`{}`)
-	if delegateIsMissingTerminalPacket(packet) {
+	if delegatetree.IsMissingTerminalPacket(packet) {
 		t.Fatalf("expected false for packet with structured result")
 	}
 }
 
 func TestDelegateIsMissingTerminalPacketWithWarnings(t *testing.T) {
 	t.Parallel()
-	packet := delegateMissingTerminalPacket()
+	packet := delegatetree.MissingTerminalPacket()
 	packet.Warnings = []string{"warning"}
-	if delegateIsMissingTerminalPacket(packet) {
+	if delegatetree.IsMissingTerminalPacket(packet) {
 		t.Fatalf("expected false for packet with warnings")
 	}
 }
 
 func TestDelegateIsMissingTerminalPacketWithMetadata(t *testing.T) {
 	t.Parallel()
-	packet := delegateMissingTerminalPacket()
+	packet := delegatetree.MissingTerminalPacket()
 	packet.Metadata = json.RawMessage(`{}`)
-	if delegateIsMissingTerminalPacket(packet) {
+	if delegatetree.IsMissingTerminalPacket(packet) {
 		t.Fatalf("expected false for packet with metadata")
 	}
 }
@@ -1802,7 +1803,7 @@ func TestDelegateIsMissingTerminalPacketWithMetadata(t *testing.T) {
 
 func TestDelegateTerminalErrorPacket(t *testing.T) {
 	t.Parallel()
-	packet := delegateTerminalErrorPacket("some error")
+	packet := delegatetree.TerminalErrorPacket("some error")
 	if packet.Kind != delegatestore.PacketTerminalError {
 		t.Fatalf("kind = %v", packet.Kind)
 	}
@@ -1817,7 +1818,7 @@ func TestDelegateTerminalErrorPacket(t *testing.T) {
 
 func TestDelegateTerminalErrorPacketEmpty(t *testing.T) {
 	t.Parallel()
-	packet := delegateTerminalErrorPacket("")
+	packet := delegatetree.TerminalErrorPacket("")
 	var msg string
 	if err := json.Unmarshal(packet.Message, &msg); err != nil {
 		t.Fatalf("unmarshal: %v", err)
@@ -1830,7 +1831,7 @@ func TestDelegateTerminalErrorPacketEmpty(t *testing.T) {
 func TestDelegateTerminalErrorPacketTruncation(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("x", delegateFinishReasonLimit+100)
-	packet := delegateTerminalErrorPacket(long)
+	packet := delegatetree.TerminalErrorPacket(long)
 	var msg string
 	if err := json.Unmarshal(packet.Message, &msg); err != nil {
 		t.Fatalf("unmarshal: %v", err)
@@ -1847,7 +1848,7 @@ func TestDelegateTerminalErrorPacketTruncation(t *testing.T) {
 func TestDelegatePacketDispositionReported(t *testing.T) {
 	t.Parallel()
 	packet := delegatestore.TerminalPacket{Kind: delegatestore.PacketReported}
-	if d := delegatePacketDisposition(packet); d != delegatestore.DispositionReported {
+	if d := delegatetree.PacketDisposition(packet); d != delegatestore.DispositionReported {
 		t.Fatalf("expected reported, got %v", d)
 	}
 }
@@ -1855,7 +1856,7 @@ func TestDelegatePacketDispositionReported(t *testing.T) {
 func TestDelegatePacketDispositionTerminalError(t *testing.T) {
 	t.Parallel()
 	packet := delegatestore.TerminalPacket{Kind: delegatestore.PacketTerminalError}
-	if d := delegatePacketDisposition(packet); d != delegatestore.DispositionTerminalError {
+	if d := delegatetree.PacketDisposition(packet); d != delegatestore.DispositionTerminalError {
 		t.Fatalf("expected terminal_error, got %v", d)
 	}
 }
@@ -1867,7 +1868,7 @@ func TestDelegatePacketDispositionTerminalError(t *testing.T) {
 func TestDelegatePreparedFinishReported(t *testing.T) {
 	t.Parallel()
 	packet := delegatestore.TerminalPacket{Kind: delegatestore.PacketReported}
-	finish := delegatePreparedFinish(packet)
+	finish := delegateFinishFromCore(delegatetree.PreparedFinish(packet))
 	if finish.outcome != delegatestore.OutcomeCompleted {
 		t.Fatalf("expected completed, got %v", finish.outcome)
 	}
@@ -1878,8 +1879,8 @@ func TestDelegatePreparedFinishReported(t *testing.T) {
 
 func TestDelegatePreparedFinishMissingTerminal(t *testing.T) {
 	t.Parallel()
-	packet := delegateMissingTerminalPacket()
-	finish := delegatePreparedFinish(packet)
+	packet := delegatetree.MissingTerminalPacket()
+	finish := delegateFinishFromCore(delegatetree.PreparedFinish(packet))
 	if finish.outcome != delegatestore.OutcomeFailed {
 		t.Fatalf("expected failed, got %v", finish.outcome)
 	}
@@ -1891,7 +1892,7 @@ func TestDelegatePreparedFinishMissingTerminal(t *testing.T) {
 func TestDelegatePreparedFinishTerminalErrorNoMetadata(t *testing.T) {
 	t.Parallel()
 	packet := delegatestore.TerminalPacket{Kind: delegatestore.PacketTerminalError}
-	finish := delegatePreparedFinish(packet)
+	finish := delegateFinishFromCore(delegatetree.PreparedFinish(packet))
 	if finish.outcome != delegatestore.OutcomeFailed {
 		t.Fatalf("expected failed, got %v", finish.outcome)
 	}
@@ -1910,7 +1911,7 @@ func TestDelegatePreparedFinishWithMetadata(t *testing.T) {
 	}
 	raw, _ := json.Marshal(metadata)
 	packet := delegatestore.TerminalPacket{Kind: delegatestore.PacketTerminalError, Metadata: raw}
-	finish := delegatePreparedFinish(packet)
+	finish := delegateFinishFromCore(delegatetree.PreparedFinish(packet))
 	if finish.outcome != delegatestore.OutcomeFailed {
 		t.Fatalf("expected failed, got %v", finish.outcome)
 	}
@@ -1930,7 +1931,7 @@ func TestDelegatePreparedFinishCancelled(t *testing.T) {
 	}
 	raw, _ := json.Marshal(metadata)
 	packet := delegatestore.TerminalPacket{Kind: delegatestore.PacketTerminalError, Metadata: raw}
-	finish := delegatePreparedFinish(packet)
+	finish := delegateFinishFromCore(delegatetree.PreparedFinish(packet))
 	if finish.outcome != delegatestore.OutcomeCancelled {
 		t.Fatalf("expected cancelled, got %v", finish.outcome)
 	}
@@ -1950,7 +1951,7 @@ func TestDelegatePreparedFinishServerContinuationExhaustion(t *testing.T) {
 	}
 	raw, _ := json.Marshal(metadata)
 	packet := delegatestore.TerminalPacket{Kind: delegatestore.PacketTerminalError, Metadata: raw}
-	finish := delegatePreparedFinish(packet)
+	finish := delegateFinishFromCore(delegatetree.PreparedFinish(packet))
 	if finish.outcome != delegatestore.OutcomeExhausted {
 		t.Fatalf("expected exhausted, got %v", finish.outcome)
 	}
@@ -1971,7 +1972,7 @@ func TestDelegatePreparedFinishCancelledWrongReason(t *testing.T) {
 	}
 	raw, _ := json.Marshal(metadata)
 	packet := delegatestore.TerminalPacket{Kind: delegatestore.PacketTerminalError, Metadata: raw}
-	finish := delegatePreparedFinish(packet)
+	finish := delegateFinishFromCore(delegatetree.PreparedFinish(packet))
 	if finish.outcome != delegatestore.OutcomeFailed {
 		t.Fatalf("expected failed (wrong reason for cancelled), got %v", finish.outcome)
 	}
@@ -1980,7 +1981,7 @@ func TestDelegatePreparedFinishCancelledWrongReason(t *testing.T) {
 func TestDelegatePreparedFinishInvalidMetadata(t *testing.T) {
 	t.Parallel()
 	packet := delegatestore.TerminalPacket{Kind: delegatestore.PacketTerminalError, Metadata: json.RawMessage("invalid")}
-	finish := delegatePreparedFinish(packet)
+	finish := delegateFinishFromCore(delegatetree.PreparedFinish(packet))
 	if finish.outcome != delegatestore.OutcomeFailed {
 		t.Fatalf("expected failed for invalid metadata, got %v", finish.outcome)
 	}
@@ -2001,7 +2002,7 @@ func TestCloneDelegateTerminalPacket(t *testing.T) {
 		Warnings: []string{"w1"},
 		Metadata: json.RawMessage(`{"key":"val"}`),
 	}
-	clone := cloneDelegateTerminalPacket(original)
+	clone := delegatetree.CloneTerminalPacket(original)
 	if clone.Kind != original.Kind {
 		t.Fatalf("kind mismatch")
 	}
@@ -2023,7 +2024,7 @@ func TestCloneDelegateTerminalPacketWithStructuredResultValid(t *testing.T) {
 		StructuredResult:      json.RawMessage(`{}`),
 		StructuredResultValid: &valid,
 	}
-	clone := cloneDelegateTerminalPacket(original)
+	clone := delegatetree.CloneTerminalPacket(original)
 	if clone.StructuredResultValid == nil || *clone.StructuredResultValid != true {
 		t.Fatalf("expected StructuredResultValid to be cloned")
 	}
@@ -2039,7 +2040,7 @@ func TestCloneDelegateTerminalPacketNilStructuredResultValid(t *testing.T) {
 	original := delegatestore.TerminalPacket{
 		StructuredResultValid: nil,
 	}
-	clone := cloneDelegateTerminalPacket(original)
+	clone := delegatetree.CloneTerminalPacket(original)
 	if clone.StructuredResultValid != nil {
 		t.Fatalf("expected nil preserved")
 	}
@@ -2054,7 +2055,7 @@ func TestDelegateRunFinishedEvent(t *testing.T) {
 	lease := delegateLease{delegateID: "dlg_1", generation: 5}
 	now := time.Date(2025, 6, 15, 10, 0, 0, 0, time.UTC)
 	packet := &delegatestore.TerminalPacket{Kind: delegatestore.PacketTerminalError, Message: json.RawMessage(`"err"`)}
-	event := delegateRunFinishedEvent(lease, delegatestore.OutcomeFailed, delegatestore.DispositionTerminalError, "test_reason", now, "del_1", packet)
+	event := delegatetree.RunFinishedEvent(delegateLeaseToCore(lease), delegatestore.OutcomeFailed, delegatestore.DispositionTerminalError, "test_reason", now, "del_1", packet)
 	if event.Kind != delegatestore.EventDelegateRunFinished {
 		t.Fatalf("kind = %v", event.Kind)
 	}
@@ -2090,7 +2091,7 @@ func TestDelegateRunFinishedEvent(t *testing.T) {
 func TestDelegateRunFinishedEventNilPacket(t *testing.T) {
 	t.Parallel()
 	lease := delegateLease{delegateID: "dlg_1", generation: 1}
-	event := delegateRunFinishedEvent(lease, delegatestore.OutcomeCompleted, delegatestore.DispositionReported, "done", time.Now(), "del_1", nil)
+	event := delegatetree.RunFinishedEvent(delegateLeaseToCore(lease), delegatestore.OutcomeCompleted, delegatestore.DispositionReported, "done", time.Now(), "del_1", nil)
 	if event.RunFinished.Packet != nil {
 		t.Fatalf("expected nil packet")
 	}
@@ -2221,7 +2222,7 @@ func TestTerminalFinishBatch(t *testing.T) {
 	if finish.RunFinished.Disposition != delegatestore.DispositionTerminalError {
 		t.Fatalf("disposition = %v", finish.RunFinished.Disposition)
 	}
-	if finish.RunFinished.DeliveryID != delegateDeliveryID("dlg_1", 3) {
+	if finish.RunFinished.DeliveryID != delegatetree.DeliveryID("dlg_1", 3) {
 		t.Fatalf("deliveryID = %q", finish.RunFinished.DeliveryID)
 	}
 }

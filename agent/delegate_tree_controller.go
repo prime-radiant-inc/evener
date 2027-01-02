@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
@@ -27,12 +28,74 @@ var (
 	errDelegateTargetBusy      = delegatetree.ErrTargetBusy
 )
 
-type delegateLifecycle string
+type delegateLifecycle = delegatetree.Lifecycle
 
 const (
-	delegateLifecycleRunning delegateLifecycle = "running"
-	delegateLifecycleIdle    delegateLifecycle = "idle"
+	delegateLifecycleRunning = delegatetree.LifecycleRunning
+	delegateLifecycleIdle    = delegatetree.LifecycleIdle
 )
+
+const (
+	notResumableMissingDelegateResumeMetadata = "missing_delegate_resume_metadata"
+	notResumableParentLinkageUnavailable      = "parent_linkage_unavailable"
+	notResumableMissingChildSessionMeta       = "missing_child_session_meta"
+	notResumableCorruptChildSessionMeta       = "corrupt_child_session_meta"
+	notResumableMissingChildTranscript        = "missing_child_transcript"
+	notResumableCorruptChildTranscript        = "corrupt_child_transcript"
+	notResumableTranscriptSessionMismatch     = "transcript_session_mismatch"
+	notResumableWorkingDirMissing             = "working_dir_missing"
+)
+
+type delegateRuntime struct {
+	owner *Session
+}
+
+type delegateSendOutcome struct {
+	result sendMessageResult
+	commit *delegateToolResultCommit
+	// earlierCommits acknowledge, in order and before commit, the earlier
+	// results the reply carries (result.Earlier).
+	earlierCommits []*delegateToolResultCommit
+}
+
+// inlineOutcome is the send's reply for a resolved inline wait: result, which
+// already carries the newest result, plus the earlier results the wait
+// collected, oldest first, with their commits (#3906, #3951).
+func inlineOutcome(result sendMessageResult, resolution delegateInlineResolution) delegateSendOutcome {
+	outcome := delegateSendOutcome{result: result, commit: resolution.commit}
+	for _, earlier := range resolution.earlier {
+		outcome.result.Earlier = append(outcome.result.Earlier, earlier.packet)
+		outcome.earlierCommits = append(outcome.earlierCommits, earlier.commit)
+	}
+	return outcome
+}
+
+type delegateRunLeaseContextKey struct{}
+
+type delegatePreseededInput struct {
+	sessionID string
+	input     string
+}
+
+type delegatePreseededInputContextKey struct{}
+
+type delegateChildSessionIDContextKey struct{}
+
+type delegateAttentionRunContextKey struct{}
+
+type delegateIsolation struct {
+	env             execenv.ExecutionEnvironment
+	ownsFreshEnv    bool
+	worktreePath    string
+	worktreeProject identifier.Project
+	// laneBranch is the git branch the lane was cut on. Rollback deletes this
+	// branch, never the id by assumption.
+	laneBranch string
+	// laneAdmission is the spawn's close-fence admission, carried here so a
+	// rollback can rename it as it begins.
+	laneAdmission envWorkID
+	laneFenced    bool
+}
 
 type delegateTreeControllerConfig struct {
 	store               *delegatestore.Store
@@ -218,101 +281,27 @@ type delegateFinalizingError struct {
 func (delegateFinalizingError) Error() string        { return errDelegateTargetBusy.Error() }
 func (delegateFinalizingError) Is(target error) bool { return target == errDelegateTargetBusy }
 
-// delegateBusyReason says why a send was refused as target_busy.
-type delegateBusyReason string
+type delegateBusyReason = delegatetree.BusyReason
 
 const (
-	// delegateBusyFinalizing: the delegate's finished generation has not
-	// released its finalization within the send's wait ceiling. Clears when
-	// the finalize tail releases, which no notification is guaranteed to
-	// announce.
-	delegateBusyFinalizing delegateBusyReason = "finalizing"
-	// delegateBusyStopping: a stop is pending or in progress on the delegate;
-	// it ends idle (retry succeeds) or closed (not_resumable).
-	delegateBusyStopping delegateBusyReason = "stopping"
-	// delegateBusyConcurrentSend: another send, drive or run holds the
-	// delegate's next generation.
-	delegateBusyConcurrentSend delegateBusyReason = "concurrent_send"
-	// delegateBusyReclaiming: the delegate's idle runtime is being released.
-	delegateBusyReclaiming delegateBusyReason = "reclaiming"
-	// delegateBusyLaneHandoff: a lane handoff covers the delegate.
-	delegateBusyLaneHandoff delegateBusyReason = "lane_handoff"
-	// delegateBusyClosing: the controller is closing, so this session takes no
-	// further sends. Permanent for this session.
-	delegateBusyClosing delegateBusyReason = "closing"
-	// delegateBusyNotResumable: the delegate was closed or lost its
-	// resumability (turn budget exhausted, worktree disposed). Permanent.
-	delegateBusyNotResumable delegateBusyReason = "not_resumable"
+	delegateBusyFinalizing     = delegatetree.BusyFinalizing
+	delegateBusyStopping       = delegatetree.BusyStopping
+	delegateBusyConcurrentSend = delegatetree.BusyConcurrentSend
+	delegateBusyReclaiming     = delegatetree.BusyReclaiming
+	delegateBusyLaneHandoff    = delegatetree.BusyLaneHandoff
+	delegateBusyClosing        = delegatetree.BusyClosing
+	delegateBusyNotResumable   = delegatetree.BusyNotResumable
 )
-
-// delegateFinalizationRetryAfter is the retry hint for a send that outwaited a
-// finalization: the delegate's finalize tail is slow, so an immediate retry
-// fails the same way.
-const delegateFinalizationRetryAfter = 5 * time.Second
-
-// delegateBusyRetryAfter is the retry hint for refusals whose cause clears
-// within moments.
-const delegateBusyRetryAfter = 2 * time.Second
-
-// delegateBusyGuidance is what the caller should do next, matching what the
-// system does after the refusal. Guidance never depends on a notification:
-// none is guaranteed to announce that a refusal cleared.
-type delegateBusyGuidance int
 
 const (
-	// delegateBusyRetryShortly: the cause clears on its own; retry after
-	// retryAfter.
-	delegateBusyRetryShortly delegateBusyGuidance = iota
-	// delegateBusyDoNotRetry: the cause is permanent; retrying cannot succeed.
-	delegateBusyDoNotRetry
+	delegateBusyRetryShortly = delegatetree.BusyRetryShortly
+	delegateBusyDoNotRetry   = delegatetree.BusyDoNotRetry
 )
 
-// delegateBusyError is errDelegateTargetBusy with the reason the model needs
-// to act on it. retryAfter is set exactly when guidance is
-// delegateBusyRetryShortly.
-type delegateBusyError struct {
-	reason     delegateBusyReason
-	retryAfter time.Duration
-}
+type delegateBusyError = delegatetree.BusyError
 
-// busyBecause is the refusal for reason with its default retry hint.
 func busyBecause(reason delegateBusyReason) error {
-	e := delegateBusyError{reason: reason}
-	switch {
-	case e.guidance() == delegateBusyDoNotRetry:
-	case reason == delegateBusyFinalizing:
-		e.retryAfter = delegateFinalizationRetryAfter
-	default:
-		e.retryAfter = delegateBusyRetryAfter
-	}
-	return e
-}
-
-func (e delegateBusyError) guidance() delegateBusyGuidance {
-	switch e.reason {
-	case delegateBusyClosing, delegateBusyNotResumable:
-		return delegateBusyDoNotRetry
-	default:
-		return delegateBusyRetryShortly
-	}
-}
-
-func (e delegateBusyError) Is(target error) bool { return target == errDelegateTargetBusy }
-
-func (e delegateBusyError) Error() string {
-	msg := fmt.Sprintf("%s: reason=%s", errDelegateTargetBusy.Error(), e.reason)
-	switch e.reason {
-	case delegateBusyNotResumable:
-		return msg + ". Nothing was sent. This delegate can take no more input; start a new delegate or report what you have."
-	case delegateBusyClosing:
-		return msg + ". Nothing was sent. This session is shutting down and takes no further sends; do not retry."
-	case delegateBusyFinalizing:
-		msg += fmt.Sprintf(" retry_after_ms=%d", e.retryAfter.Milliseconds())
-		return msg + ". Nothing was sent. Retry after the retry_after_ms delay; a report from the delegate may also arrive, but do not rely on one."
-	default:
-		msg += fmt.Sprintf(" retry_after_ms=%d", e.retryAfter.Milliseconds())
-		return msg + ". Nothing was sent. Retry after the retry_after_ms delay; nothing will announce that it cleared."
-	}
+	return delegatetree.BusyBecause(reason)
 }
 
 type delegateLiveState struct {

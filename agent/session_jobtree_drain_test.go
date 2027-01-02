@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/shelltool"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/schema"
@@ -1056,14 +1057,14 @@ func stopGateChild(t *testing.T, root, child *Session) {
 	descriptor := stableToolDescriptor(root, delegateID, "")
 	descriptor.ChildSessionID = child.ID()
 	lease := delegateLease{delegateID: delegateID, generation: 1}
-	packet := delegateStoppedTerminalPacket()
+	packet := delegatetree.StoppedTerminalPacket()
 	root.delegateController.mu.Lock()
 	defer root.delegateController.mu.Unlock()
 	if _, err := root.delegateController.appendLocked(
 		delegatestore.Event{Kind: delegatestore.EventDelegateCreated, DelegateID: delegateID, Created: &delegatestore.DelegateCreated{Descriptor: descriptor}},
 		delegateControllerRunStartedEvent(delegateID, lease.generation, delegatestore.TriggerInitial, started),
 		delegatestore.Event{Kind: delegatestore.EventDelegateSubtreeStopRequested, DelegateID: delegateID, SubtreeStopRequested: &delegatestore.SubtreeStopRequested{TargetDelegateID: delegateID}},
-		delegateRunFinishedEvent(lease, delegatestore.OutcomeStopped, delegatestore.DispositionTerminalError, "stopped_by_parent", agenttest.ClockStart(), delegateDeliveryID(delegateID, lease.generation), &packet),
+		delegatetree.RunFinishedEvent(delegateLeaseToCore(lease), delegatestore.OutcomeStopped, delegatestore.DispositionTerminalError, "stopped_by_parent", agenttest.ClockStart(), delegatetree.DeliveryID(delegateID, lease.generation), &packet),
 	); err != nil {
 		t.Fatal(err)
 	}

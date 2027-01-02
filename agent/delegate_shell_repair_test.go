@@ -27,10 +27,10 @@ func TestDelegateShellRepairAppendsRuntimeLostAndConsumesCoveredNotification(t *
 	t.Parallel()
 	path := seedDelegateShellStore(t, true, false)
 	plan := delegateShellRepairPlan{
-		delegateID:          "dlg_target",
-		storePath:           path,
-		runningJobIDs:       []string{"job-shell"},
-		suppressOwnerNotify: true,
+		DelegateID:          "dlg_target",
+		StorePath:           path,
+		RunningJobIDs:       []string{"job-shell"},
+		SuppressOwnerNotify: true,
 	}
 	if err := executeDelegateShellRepair(plan, time.Unix(20, 0).UTC()); err != nil {
 		t.Fatalf("executeDelegateShellRepair: %v", err)
@@ -52,9 +52,9 @@ func TestDelegateShellRepairPreservesNotificationOutsideStop(t *testing.T) {
 	t.Parallel()
 	path := seedDelegateShellStore(t, true, false)
 	if err := executeDelegateShellRepair(delegateShellRepairPlan{
-		delegateID:    "dlg_target",
-		storePath:     path,
-		runningJobIDs: []string{"job-shell"},
+		DelegateID:    "dlg_target",
+		StorePath:     path,
+		RunningJobIDs: []string{"job-shell"},
 	}, time.Unix(20, 0).UTC()); err != nil {
 		t.Fatalf("executeDelegateShellRepair: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestDelegateControllerReconcileRepairsShellOutsideStop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
-	if len(plans.shellRepairs) != 1 || plans.shellRepairs[0].suppressOwnerNotify {
+	if len(plans.shellRepairs) != 1 || plans.shellRepairs[0].SuppressOwnerNotify {
 		t.Fatalf("outside-stop shell repair plans = %#v", plans.shellRepairs)
 	}
 	if err := executeDelegateShellRepair(plans.shellRepairs[0], time.Unix(20, 0).UTC()); err != nil {
@@ -161,8 +161,8 @@ func TestDelegateControllerReconcileExcludesLiveShellEvidence(t *testing.T) {
 				return
 			}
 			plan := plans.shellRepairs[0]
-			if !reflect.DeepEqual(plan.runningJobIDs, test.wantRunning) || !reflect.DeepEqual(plan.pendingNotification, test.wantPending) {
-				t.Fatalf("filtered shell plan = running:%#v pending:%#v, want running:%#v pending:%#v", plan.runningJobIDs, plan.pendingNotification, test.wantRunning, test.wantPending)
+			if !reflect.DeepEqual(plan.RunningJobIDs, test.wantRunning) || !reflect.DeepEqual(plan.PendingNotification, test.wantPending) {
+				t.Fatalf("filtered shell plan = running:%#v pending:%#v, want running:%#v pending:%#v", plan.RunningJobIDs, plan.PendingNotification, test.wantRunning, test.wantPending)
 			}
 		})
 	}
@@ -230,12 +230,12 @@ func TestDelegateShellRepairAppendFailureKeepsStopPending(t *testing.T) {
 		t.Fatalf("StopSubtree: %v", err)
 	}
 	evidence := emptyDelegateReconcileEvidence(c)
-	evidence.shells["dlg_target"] = shellRuntimeLossEvidence{runningJobIDs: []string{"job-shell"}}
+	evidence.Shells["dlg_target"] = shellRuntimeLossEvidence{RunningJobIDs: []string{"job-shell"}}
 	plans, err := c.Reconcile(evidence)
 	if err != nil || len(plans.shellRepairs) != 1 {
 		t.Fatalf("Reconcile shell = plans:%#v err:%v", plans.shellRepairs, err)
 	}
-	plans.shellRepairs[0].storePath = t.TempDir()
+	plans.shellRepairs[0].StorePath = t.TempDir()
 	if err := executeDelegateShellRepair(plans.shellRepairs[0], time.Unix(20, 0).UTC()); err == nil {
 		t.Fatal("executeDelegateShellRepair succeeded with directory store path")
 	}
@@ -254,11 +254,11 @@ func TestDelegateShellRepairIsIdempotentAfterReopen(t *testing.T) {
 		t.Fatalf("ReadFile before: %v", err)
 	}
 	plan := delegateShellRepairPlan{
-		delegateID:          "dlg_target",
-		storePath:           path,
-		runningJobIDs:       []string{"job-shell"},
-		pendingNotification: []shellNotificationIdentity{{jobID: "job-terminal", terminalGeneration: "terminal-existing"}},
-		suppressOwnerNotify: true,
+		DelegateID:          "dlg_target",
+		StorePath:           path,
+		RunningJobIDs:       []string{"job-shell"},
+		PendingNotification: []shellNotificationIdentity{{JobID: "job-terminal", TerminalGeneration: "terminal-existing"}},
+		SuppressOwnerNotify: true,
 	}
 	if err := executeDelegateShellRepair(plan, time.Unix(20, 0).UTC()); err != nil {
 		t.Fatalf("first executeDelegateShellRepair: %v", err)
@@ -576,9 +576,9 @@ func TestDelegateShellRepairClearsSendWatchFromRunningJob(t *testing.T) {
 		},
 	)
 	if err := executeDelegateShellRepair(delegateShellRepairPlan{
-		delegateID:    "dlg_target",
-		storePath:     path,
-		runningJobIDs: []string{"job-shell"},
+		DelegateID:    "dlg_target",
+		StorePath:     path,
+		RunningJobIDs: []string{"job-shell"},
 	}, time.Unix(20, 0).UTC()); err != nil {
 		t.Fatalf("executeDelegateShellRepair: %v", err)
 	}
@@ -981,10 +981,10 @@ func TestDelegateShellRepairConsumesPendingNotificationWithoutWatch(t *testing.T
 		},
 	)
 	plan := delegateShellRepairPlan{
-		delegateID:          "dlg_target",
-		storePath:           path,
-		pendingNotification: []shellNotificationIdentity{{jobID: "job-shell", terminalGeneration: "terminal-covered"}},
-		suppressOwnerNotify: true,
+		DelegateID:          "dlg_target",
+		StorePath:           path,
+		PendingNotification: []shellNotificationIdentity{{JobID: "job-shell", TerminalGeneration: "terminal-covered"}},
+		SuppressOwnerNotify: true,
 	}
 	if err := executeDelegateShellRepair(plan, time.Unix(30, 0).UTC()); err != nil {
 		t.Fatalf("executeDelegateShellRepair: %v", err)
@@ -1160,10 +1160,10 @@ func TestDelegateShellRepairConsumesUnnotifiedBackgroundNotification(t *testing.
 		},
 	)
 	plan := delegateShellRepairPlan{
-		delegateID:          "dlg_target",
-		storePath:           path,
-		unnotifiedTerminal:  []shellNotificationIdentity{{jobID: "job-background", terminalGeneration: "terminal-background"}},
-		suppressOwnerNotify: true,
+		DelegateID:          "dlg_target",
+		StorePath:           path,
+		UnnotifiedTerminal:  []shellNotificationIdentity{{JobID: "job-background", TerminalGeneration: "terminal-background"}},
+		SuppressOwnerNotify: true,
 	}
 	if err := executeDelegateShellRepair(plan, time.Unix(30, 0).UTC()); err != nil {
 		t.Fatalf("executeDelegateShellRepair: %v", err)
@@ -1382,12 +1382,12 @@ func TestDelegateShellRepairStopPrefixLeavesCallbackWatchForRestore(t *testing.T
 	}
 	var plan *delegateShellRepairPlan
 	for i := range plans.shellRepairs {
-		if plans.shellRepairs[i].delegateID == "dlg_target" {
+		if plans.shellRepairs[i].DelegateID == "dlg_target" {
 			plan = &plans.shellRepairs[i]
 			break
 		}
 	}
-	if plan == nil || !plan.suppressOwnerNotify {
+	if plan == nil || !plan.SuppressOwnerNotify {
 		t.Fatalf("shell repair plan = %#v, want a stop-covered plan for dlg_target", plans.shellRepairs)
 	}
 	if err := executeDelegateShellRepair(*plan, time.Unix(30, 0).UTC()); err != nil {
@@ -1462,7 +1462,7 @@ func TestDelegateShellEvidenceFollowsJournalChanges(t *testing.T) {
 		if err != nil {
 			t.Fatalf("collectDelegateReconcileEvidence: %v", err)
 		}
-		return evidence.shells["dlg_target"].runningJobIDs
+		return evidence.Shells["dlg_target"].RunningJobIDs
 	}
 	if got := running(); len(got) != 0 {
 		t.Fatalf("settled journal reports running jobs %v", got)

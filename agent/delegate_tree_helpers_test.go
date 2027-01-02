@@ -29,6 +29,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/supervision/children"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	tool "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
@@ -474,7 +475,7 @@ func seedDelegateControllerDelivery(t *testing.T, c *delegateTreeController, del
 				Packet:     packet,
 			},
 		},
-		delegateRunFinishedEvent(lease, delegatestore.OutcomeCompleted, delegatestore.DispositionReported, "", c.now(), delegateDeliveryID(delegateID, lease.generation), nil),
+		delegatetree.RunFinishedEvent(delegateLeaseToCore(lease), delegatestore.OutcomeCompleted, delegatestore.DispositionReported, "", c.now(), delegatetree.DeliveryID(delegateID, lease.generation), nil),
 	)
 	if err != nil {
 		t.Fatalf("seed delivery: %v", err)
@@ -484,15 +485,15 @@ func seedDelegateControllerDelivery(t *testing.T, c *delegateTreeController, del
 func emptyDelegateReconcileEvidence(c *delegateTreeController) delegateReconcileEvidence {
 	requirements := c.ReconcileRequirements()
 	evidence := delegateReconcileEvidence{
-		evidenceVersion: requirements.evidenceVersion,
-		shells:          map[string]shellRuntimeLossEvidence{},
-		attention:       map[string][]string{},
+		EvidenceVersion: requirements.EvidenceVersion,
+		Shells:          map[string]shellRuntimeLossEvidence{},
+		Attention:       map[string][]string{},
 	}
-	for id := range requirements.shellStores {
-		evidence.shells[id] = shellRuntimeLossEvidence{}
+	for id := range requirements.ShellStores {
+		evidence.Shells[id] = shellRuntimeLossEvidence{}
 	}
-	for id := range requirements.attentionTranscripts {
-		evidence.attention[id] = nil
+	for id := range requirements.AttentionTranscripts {
+		evidence.Attention[id] = nil
 	}
 	return evidence
 }

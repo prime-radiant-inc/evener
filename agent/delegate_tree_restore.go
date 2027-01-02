@@ -29,35 +29,9 @@ const (
 	delegateAttentionDiscardUnlessResolved attentionfold.Resolution = "discard-unless-resolved"
 )
 
-type shellNotificationIdentity struct {
-	jobID              string
-	terminalGeneration string
-}
-
-type shellRuntimeLossEvidence struct {
-	runningJobIDs       []string
-	pendingNotification []shellNotificationIdentity
-	terminalWatchJobIDs []string
-	unnotifiedTerminal  []shellNotificationIdentity
-}
-
+type shellNotificationIdentity = delegatetree.ShellNotificationIdentity
+type shellRuntimeLossEvidence = delegatetree.ShellRuntimeLossEvidence
 type shellEvidenceMemo = delegatetree.ShellEvidenceMemo
-
-func toCoreShellIDs(in []shellNotificationIdentity) []delegatetree.ShellNotificationIdentity {
-	out := make([]delegatetree.ShellNotificationIdentity, len(in))
-	for i, id := range in {
-		out[i] = delegatetree.ShellNotificationIdentity{JobID: id.jobID, TerminalGeneration: id.terminalGeneration}
-	}
-	return out
-}
-
-func fromCoreShellIDs(in []delegatetree.ShellNotificationIdentity) []shellNotificationIdentity {
-	out := make([]shellNotificationIdentity, len(in))
-	for i, id := range in {
-		out[i] = shellNotificationIdentity{jobID: id.JobID, terminalGeneration: id.TerminalGeneration}
-	}
-	return out
-}
 
 func repairStableShellAttentionForBootstrap(c *delegateTreeController) error {
 	if c == nil {
@@ -82,39 +56,11 @@ func repairStableShellAttentionForBootstrap(c *delegateTreeController) error {
 }
 
 func collectDelegateReconcileEvidence(stateDir string, requirements delegateReconcileRequirements) (delegateReconcileEvidence, error) {
-	raw, err := delegatetree.CollectReconcileEvidence(stateDir, delegatetree.ReconcileRequirements{
-		EvidenceVersion:      requirements.evidenceVersion,
-		StopRequestSeq:       requirements.stopRequestSeq,
-		ShellStores:          requirements.shellStores,
-		AttentionTranscripts: requirements.attentionTranscripts,
-		ShellEvidence:        requirements.shellEvidence,
-	}, attentionReader)
-	if err != nil {
-		return delegateReconcileEvidence{}, err
-	}
-	shells := make(map[string]shellRuntimeLossEvidence, len(raw.Shells))
-	for id, ev := range raw.Shells {
-		shells[id] = shellRuntimeLossEvidence{
-			runningJobIDs:       ev.RunningJobIDs,
-			pendingNotification: fromCoreShellIDs(ev.PendingNotification),
-			terminalWatchJobIDs: ev.TerminalWatchJobIDs,
-			unnotifiedTerminal:  fromCoreShellIDs(ev.UnnotifiedTerminal),
-		}
-	}
-	return delegateReconcileEvidence{evidenceVersion: raw.EvidenceVersion, stopRequestSeq: raw.StopRequestSeq, shells: shells, attention: raw.Attention}, nil
+	return delegatetree.CollectReconcileEvidence(stateDir, requirements, attentionReader)
 }
 
 func executeDelegateShellRepair(plan delegateShellRepairPlan, now time.Time) error {
-	return delegatetree.ExecuteShellRepair(delegatetree.ShellRepairPlan{
-		DelegateID:          plan.delegateID,
-		StorePath:           plan.storePath,
-		RunningJobIDs:       plan.runningJobIDs,
-		PendingNotification: toCoreShellIDs(plan.pendingNotification),
-		TerminalWatchJobIDs: plan.terminalWatchJobIDs,
-		UnnotifiedTerminal:  toCoreShellIDs(plan.unnotifiedTerminal),
-		SuppressOwnerNotify: plan.suppressOwnerNotify,
-		OwnerRests:          plan.ownerRests,
-	}, now)
+	return delegatetree.ExecuteShellRepair(plan, now)
 }
 
 type delegateAttentionCleanupPlan struct {
@@ -129,33 +75,9 @@ type delegateAttentionCleanupPlan struct {
 	stabilize       bool
 }
 
-type delegateShellRepairPlan struct {
-	delegateID          string
-	storePath           string
-	runningJobIDs       []string
-	pendingNotification []shellNotificationIdentity
-	terminalWatchJobIDs []string
-	unnotifiedTerminal  []shellNotificationIdentity
-	suppressOwnerNotify bool
-	// ownerRests leaves everything but the end of a running command to the
-	// opening of the delegate, which tells it.
-	ownerRests bool
-}
-
-type delegateReconcileRequirements struct {
-	evidenceVersion      uint64
-	stopRequestSeq       uint64 // Zero requests general, full-tree attention evidence.
-	shellStores          map[string]string
-	attentionTranscripts map[string]string
-	shellEvidence        *shellEvidenceMemo
-}
-
-type delegateReconcileEvidence struct {
-	evidenceVersion uint64
-	stopRequestSeq  uint64
-	shells          map[string]shellRuntimeLossEvidence
-	attention       map[string][]string
-}
+type delegateShellRepairPlan = delegatetree.ShellRepairPlan
+type delegateReconcileRequirements = delegatetree.ReconcileRequirements
+type delegateReconcileEvidence = delegatetree.ReconcileEvidence
 
 type delegateAttentionTransferPlan struct {
 	sourceDelegateID string
@@ -296,25 +218,25 @@ func (c *delegateTreeController) stopReconcileRequirements(stop *delegateStopSta
 
 func (c *delegateTreeController) reconcileRequirementsLocked(stop *delegateStopState) delegateReconcileRequirements {
 	requirements := delegateReconcileRequirements{
-		evidenceVersion:      c.evidenceVersion,
-		shellStores:          make(map[string]string),
-		attentionTranscripts: make(map[string]string),
-		shellEvidence:        &c.shellEvidence,
+		EvidenceVersion:      c.evidenceVersion,
+		ShellStores:          make(map[string]string),
+		AttentionTranscripts: make(map[string]string),
+		ShellEvidence:        &c.shellEvidence,
 	}
 	if stop != nil {
-		requirements.stopRequestSeq = stop.requestSeq
+		requirements.StopRequestSeq = stop.requestSeq
 	}
 	for id, aggregate := range c.durable {
 		if aggregate == nil {
 			continue
 		}
-		requirements.shellStores[id] = filepath.Join(jobsDir(c.stateDir, aggregate.Descriptor.ChildSessionID), "jobs.jsonl")
+		requirements.ShellStores[id] = filepath.Join(jobsDir(c.stateDir, aggregate.Descriptor.ChildSessionID), "jobs.jsonl")
 		if stop != nil {
 			if _, member := stop.members[id]; !member {
 				continue
 			}
 		}
-		requirements.attentionTranscripts[id] = aggregate.Descriptor.TranscriptRef
+		requirements.AttentionTranscripts[id] = aggregate.Descriptor.TranscriptRef
 	}
 	return requirements
 }
@@ -348,10 +270,10 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 			}
 		}
 	}()
-	if evidence.evidenceVersion != c.evidenceVersion {
+	if evidence.EvidenceVersion != c.evidenceVersion {
 		return delegateMutationPlans{}, errDelegateTargetBusy
 	}
-	if evidence.stopRequestSeq != 0 {
+	if evidence.StopRequestSeq != 0 {
 		if !delegateStopReconcileEvidenceMatchesState(evidence, c.durable, c.stop) {
 			return delegateMutationPlans{}, errDelegateTargetBusy
 		}
@@ -372,7 +294,7 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 	if err != nil {
 		return delegateMutationPlans{}, err
 	}
-	if evidence.evidenceVersion != c.evidenceVersion {
+	if evidence.EvidenceVersion != c.evidenceVersion {
 		return plans, nil
 	}
 	allIDs := make([]string, 0, len(c.durable))
@@ -390,7 +312,7 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 		if live := c.live[id]; !covered && live != nil && live.runtime != nil {
 			continue
 		}
-		shell, known := c.repairableShellEvidenceLocked(id, evidence.shells[id])
+		shell, known := c.repairableShellEvidenceLocked(id, evidence.Shells[id])
 		if !known {
 			continue
 		}
@@ -399,26 +321,26 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 		latest := c.durable[id].LatestOutcome
 		ownerRests := !covered && latest != nil && latest.Reason == delegateRuntimeLost
 		if ownerRests {
-			shell = shellRuntimeLossEvidence{runningJobIDs: shell.runningJobIDs}
+			shell = shellRuntimeLossEvidence{RunningJobIDs: shell.RunningJobIDs}
 		}
 		// A plan must have work to do. A pending notification alone outside a
 		// stop is not work: the notification stays pending by design and only a
 		// terminal watch that is still active needs clearing. Planning an empty
 		// repair would make the stop and bootstrap drains treat it as progress
 		// and spin.
-		if len(shell.runningJobIDs) == 0 && len(shell.terminalWatchJobIDs) == 0 && len(shell.unnotifiedTerminal) == 0 &&
-			(!covered || len(shell.pendingNotification) == 0) {
+		if len(shell.RunningJobIDs) == 0 && len(shell.TerminalWatchJobIDs) == 0 && len(shell.UnnotifiedTerminal) == 0 &&
+			(!covered || len(shell.PendingNotification) == 0) {
 			continue
 		}
 		plans.shellRepairs = append(plans.shellRepairs, delegateShellRepairPlan{
-			delegateID:          id,
-			storePath:           filepath.Join(jobsDir(c.stateDir, c.durable[id].Descriptor.ChildSessionID), "jobs.jsonl"),
-			runningJobIDs:       append([]string(nil), shell.runningJobIDs...),
-			pendingNotification: append([]shellNotificationIdentity(nil), shell.pendingNotification...),
-			terminalWatchJobIDs: append([]string(nil), shell.terminalWatchJobIDs...),
-			unnotifiedTerminal:  append([]shellNotificationIdentity(nil), shell.unnotifiedTerminal...),
-			suppressOwnerNotify: covered,
-			ownerRests:          ownerRests,
+			DelegateID:          id,
+			StorePath:           filepath.Join(jobsDir(c.stateDir, c.durable[id].Descriptor.ChildSessionID), "jobs.jsonl"),
+			RunningJobIDs:       append([]string(nil), shell.RunningJobIDs...),
+			PendingNotification: append([]shellNotificationIdentity(nil), shell.PendingNotification...),
+			TerminalWatchJobIDs: append([]string(nil), shell.TerminalWatchJobIDs...),
+			UnnotifiedTerminal:  append([]shellNotificationIdentity(nil), shell.UnnotifiedTerminal...),
+			SuppressOwnerNotify: covered,
+			OwnerRests:          ownerRests,
 		})
 	}
 	if c.stop == nil {
@@ -463,7 +385,7 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 	}
 	slices.Sort(ids)
 	for _, id := range ids {
-		attention := append([]string(nil), evidence.attention[id]...)
+		attention := append([]string(nil), evidence.Attention[id]...)
 		// A wake noted after the evidence snapshot was taken is bound to this
 		// stop member exactly the same way: its transcript open is already
 		// durable (the arm paths append before they note), so the same discard
@@ -501,7 +423,7 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 			}
 			plans.attention = append(plans.attention, delegateAttentionCleanupPlan{
 				requestSeq:      stop.requestSeq,
-				evidenceVersion: evidence.evidenceVersion,
+				evidenceVersion: evidence.EvidenceVersion,
 				delegateID:      id,
 				transcriptRef:   c.durable[id].Descriptor.TranscriptRef,
 				attentionID:     attentionID,
@@ -1035,74 +957,20 @@ func (c *delegateTreeController) repairableShellEvidenceLocked(delegateID string
 			return shellRuntimeLossEvidence{}, false
 		}
 	}
-	if len(liveJobIDs) == 0 {
-		return evidence, true
-	}
-	filtered := shellRuntimeLossEvidence{}
-	for _, jobID := range evidence.runningJobIDs {
-		if _, live := liveJobIDs[jobID]; !live {
-			filtered.runningJobIDs = append(filtered.runningJobIDs, jobID)
-		}
-	}
-	for _, notification := range evidence.pendingNotification {
-		if _, live := liveJobIDs[notification.jobID]; !live {
-			filtered.pendingNotification = append(filtered.pendingNotification, notification)
-		}
-	}
-	for _, jobID := range evidence.terminalWatchJobIDs {
-		if _, live := liveJobIDs[jobID]; !live {
-			filtered.terminalWatchJobIDs = append(filtered.terminalWatchJobIDs, jobID)
-		}
-	}
-	for _, notification := range evidence.unnotifiedTerminal {
-		if _, live := liveJobIDs[notification.jobID]; !live {
-			filtered.unnotifiedTerminal = append(filtered.unnotifiedTerminal, notification)
-		}
-	}
-	return filtered, true
+	return delegatetree.FilterRepairableShellEvidence(evidence, liveJobIDs), true
 }
 
 // Scoped evidence proves every shell ledger and exactly the current stop's
 // attention membership. An omitted member is not an empty pending-attention set.
 func delegateStopReconcileEvidenceMatchesState(evidence delegateReconcileEvidence, state delegatestore.State, stop *delegateStopState) bool {
-	if stop == nil || evidence.stopRequestSeq != stop.requestSeq || len(evidence.shells) != len(state) || len(evidence.attention) != len(stop.members) {
+	if stop == nil {
 		return false
 	}
-	for id, aggregate := range state {
-		if aggregate == nil {
-			return false
-		}
-		if _, exists := evidence.shells[id]; !exists {
-			return false
-		}
-	}
-	for id := range stop.members {
-		if state[id] == nil {
-			return false
-		}
-		if _, exists := evidence.attention[id]; !exists {
-			return false
-		}
-	}
-	return true
+	return delegatetree.StopReconcileEvidenceMatchesState(evidence, state, stop.requestSeq, stop.members)
 }
 
 func delegateReconcileEvidenceMatchesState(evidence delegateReconcileEvidence, state delegatestore.State) bool {
-	if len(evidence.shells) != len(state) || len(evidence.attention) != len(state) {
-		return false
-	}
-	for id, aggregate := range state {
-		if aggregate == nil {
-			return false
-		}
-		if _, exists := evidence.shells[id]; !exists {
-			return false
-		}
-		if _, exists := evidence.attention[id]; !exists {
-			return false
-		}
-	}
-	return true
+	return delegatetree.ReconcileEvidenceMatchesState(evidence, state)
 }
 
 func (c *delegateTreeController) ReportAttentionResolved(requestSeq, evidenceVersion uint64, delegateID, attentionID string, disposition attentionfold.Resolution, runtime *Session) (delegateMutationPlans, error) {
@@ -1216,7 +1084,7 @@ func (c *delegateTreeController) reconcileRuntimeLostFromEvidenceLocked() (deleg
 		}
 		endedAt := c.now()
 		inlineOnly := aggregate.InlineOnly
-		deliveryID := delegateDeliveryID(lease.delegateID, lease.generation)
+		deliveryID := delegatetree.DeliveryID(lease.delegateID, lease.generation)
 		var events []delegatestore.Event
 		switch aggregate.Phase {
 		case delegatestore.PhaseRunning:
@@ -1243,8 +1111,7 @@ func (c *delegateTreeController) reconcileRuntimeLostFromEvidenceLocked() (deleg
 			if !settled.prepared.endedAt.IsZero() {
 				endedAt = settled.prepared.endedAt
 			}
-			events = []delegatestore.Event{delegateRunFinishedEvent(
-				lease,
+			events = []delegatestore.Event{delegatetree.RunFinishedEvent(delegateLeaseToCore(lease),
 				settled.outcome,
 				settled.disposition,
 				settled.reason,
