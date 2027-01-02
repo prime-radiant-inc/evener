@@ -106,7 +106,7 @@ Run 1:
 - That block is the watch flavour, not a lifecycle terminal:
   `event="watch"` and `job_type="watch"` with `status="watch"`, the
   concrete job_id, and `reason="output_match: <the matched line>"`
-  naming WAKE_TOKEN_GO (`agent/watch_frame.go#watchNotificationFromWatch`; rendered by `agent/internal/delivery/terminal.go#FormatJobNotificationBlock`).
+  naming WAKE_TOKEN_GO (`agent/watch_projection.go#watchNotificationFromWatch`; rendered by `agent/internal/delivery/terminal.go#FormatJobNotificationBlock`).
 - An assistant turn follows the notification turn (the model received
   the wake and reacted), and the session returns to `idle`.
 - `evener doctor watches $SID_A` shows the watch with a delivery count of

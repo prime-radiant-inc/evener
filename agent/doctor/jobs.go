@@ -365,7 +365,7 @@ func legacyDelegateFailuresFromFolds(jobs map[string]*jobstore.JobRecord, watche
 var legacyFailureScanMaxBytes int64 = 1 << 20
 
 // scanLegacyFailuresJournal is the legacy-failure fold's journal scan seam,
-// following scanJobJournal's convention (agent/jobs_activity_past.go).
+// following scanJobJournal's convention (agent/jobs_activity.go).
 // Production never assigns it; a test swaps it to observe what the fold asks
 // for.
 var scanLegacyFailuresJournal = jobstore.ScanEvents

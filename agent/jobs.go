@@ -26,6 +26,7 @@ import (
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/identifier"
@@ -1102,8 +1103,8 @@ func (jm *jobManager) reconcileLostJobsWithLoad(loadJobs func() (map[string]*job
 }
 
 func recoveredTerminalWatchClearEvents(watches map[string]*jobstore.WatchRecord, jobID string, ts time.Time) []jobstore.Event {
-	return watchClearEventsForRecords(watches, ts, "auto_removed_terminal", func(watch *jobstore.WatchRecord) bool {
-		return watch.Target == jobID
+	return watch.ClearEventsForRecords(watches, ts, "auto_removed_terminal", func(w *jobstore.WatchRecord) bool {
+		return w.Target == jobID
 	})
 }
 
@@ -1112,7 +1113,7 @@ func (jm *jobManager) clearUnrestoredActiveWatches() error {
 	if err != nil {
 		return err
 	}
-	cleared := watchClearEventsForRecords(watches, jm.now(), "runtime_lost", includeAllWatchRecords)
+	cleared := watch.ClearEventsForRecords(watches, jm.now(), "runtime_lost", includeAllWatchRecords)
 	if err := jm.appendJobEvents(cleared); err != nil {
 		return err
 	}
@@ -1131,34 +1132,6 @@ func (jm *jobManager) clearUnrestoredActiveWatches() error {
 }
 
 func includeAllWatchRecords(*jobstore.WatchRecord) bool { return true }
-
-func watchClearEventsForRecords(watches map[string]*jobstore.WatchRecord, ts time.Time, endReason string, include func(*jobstore.WatchRecord) bool) []jobstore.Event {
-	if len(watches) == 0 {
-		return nil
-	}
-	var watchIDs []string
-	for watchID, watch := range watches {
-		if watch == nil || !watch.Active || watch.Generation == "" || !include(watch) {
-			continue
-		}
-		watchIDs = append(watchIDs, watchID)
-	}
-	slices.Sort(watchIDs)
-	events := make([]jobstore.Event, 0, len(watchIDs))
-	for _, watchID := range watchIDs {
-		watch := watches[watchID]
-		events = append(events, jobstore.Event{
-			Kind:    jobstore.EventWatchCleared,
-			TS:      ts,
-			WatchID: watchID,
-			Watch: &jobstore.WatchEvent{
-				Generation: watch.Generation,
-				EndReason:  endReason,
-			},
-		})
-	}
-	return events
-}
 
 func (jm *jobManager) outputPathForJob(rec *jobstore.JobRecord, jobID string) string {
 	if rec != nil && rec.OutputPath != "" {
@@ -1702,4 +1675,436 @@ func (jm *jobManager) armPendingTerminalNotifications() error {
 		}
 	}
 	return nil
+}
+
+// terminalNotificationExcerpt resolves the bounded result excerpt for a
+// finished job notification (shell full-or-head+tail, delegate head), re-read
+// from the job's output at render time. Watch frames, no-job watch events,
+// empty outputs, and failed reads return the zero value.
+func (s *Session) terminalNotificationExcerpt(n delivery.JobNotification) delivery.NotificationExcerpt {
+	// Watch frames and watch events (with or without a job id) are not terminal
+	// job_finished notifications and carry no result excerpt.
+	if n.WatchSend != nil || n.JobID == "" || n.Status == delivery.JobNotificationEventWatch {
+		return delivery.NotificationExcerpt{}
+	}
+	jm, rec, err := s.nestedOrLocalJobManager(n.JobID)
+	if err != nil || jm == nil {
+		return delivery.NotificationExcerpt{}
+	}
+	// Only an actually-terminal job has a result to excerpt.
+	if rec == nil || !rec.Status.IsTerminal() {
+		return delivery.NotificationExcerpt{}
+	}
+	if rec.Type == jobstore.JobShell {
+		parts, err := jm.readOutputHeadTail(n.JobID, delivery.TerminalShellInlineMaxBytes, delivery.TerminalShellHeadBytes, delivery.TerminalShellTailBytes)
+		if err != nil {
+			return delivery.NotificationExcerpt{}
+		}
+		return delivery.FormatShellNotificationExcerpt(parts, delivery.NotificationTranscriptRef(n), s.transcriptReader())
+	}
+	excerpt, _, truncated, err := jm.readOutputFromHead(n.JobID, delivery.TerminalExcerptBytes)
+	if err != nil || excerpt == "" {
+		return delivery.NotificationExcerpt{}
+	}
+	return delivery.FormatTruncatedHeadExcerpt(excerpt, truncated)
+}
+
+// reminderRunLocked borrows live state only while the caller holds jm.mu.
+func (jm *jobManager) reminderRunLocked(run *job.Run) job.ReminderRun {
+	if run == nil {
+		return job.ReminderRun{}
+	}
+	return job.ReminderRun{
+		Record:        run.Rec,
+		State:         &run.Reminders,
+		SessionID:     jm.sessionID,
+		Hold:          jm.goalHold,
+		Terminal:      run.Terminal != nil,
+		Transitioning: run.IsTransitioningLocked(),
+	}
+}
+
+// syncGoalHold mirrors the owning session's parked goal hold into the
+// reminder timer using a monotonic epoch so concurrent park/unpark transitions
+// outside s.mu cannot reorder.
+func (jm *jobManager) syncGoalHold(active bool, epoch uint64) {
+	if jm == nil || epoch == 0 {
+		return
+	}
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	if now, changed := jm.goalHold.Sync(active, epoch, jm.now); changed {
+		jm.reconcileLongRunningTimerLocked(now)
+	}
+}
+
+// armLongRunningReminder reconciles the owner's silence-reminder timer when a
+// shell job becomes a background job (explicit background start or promotion),
+// so a job still inside its foreground window holds no timer.
+func (jm *jobManager) armLongRunningReminder() {
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	jm.reconcileLongRunningTimerLocked(jm.now())
+}
+
+// reconcileLongRunningTimerLocked schedules jm.longRunningTimer for the
+// earliest upcoming silence or goal-hold deadline across live shell jobs,
+// pulling an existing timer forward if needed and clearing it once no job
+// remains eligible. Callers must hold jm.mu.
+func (jm *jobManager) reconcileLongRunningTimerLocked(now time.Time) {
+	if jm.closing {
+		jm.stopLongRunningReminderLocked()
+		return
+	}
+	var earliest time.Time
+	for _, run := range jm.runs.All() {
+		earliest = jm.reminderRunLocked(run).Earliest(earliest)
+	}
+	if earliest.IsZero() {
+		jm.stopLongRunningReminderLocked()
+		return
+	}
+	if jm.longRunningTimer != nil && !earliest.Before(jm.longRunningTimerAt) {
+		return
+	}
+	if jm.longRunningTimer != nil {
+		if !jm.longRunningTimer.Stop() {
+			// The current timer's callback has already started and is waiting
+			// on jm.mu; let it acquire the lock and reconcile from live state.
+			return
+		}
+		jm.longRunningTimer = nil
+		jm.longRunningTimerAt = time.Time{}
+	}
+	delay := max(earliest.Sub(now), 0)
+	jm.longRunningTimerAt = earliest
+	jm.longRunningTimer = jm.reminderClock.AfterFunc(delay, jm.fireLongRunningReminder)
+}
+
+// stopLongRunningReminderLocked ends the silence-reminder timer. The caller
+// holds jm.mu.
+func (jm *jobManager) stopLongRunningReminderLocked() {
+	if jm.longRunningTimer != nil {
+		jm.longRunningTimer.Stop()
+		jm.longRunningTimer = nil
+	}
+	jm.longRunningTimerAt = time.Time{}
+}
+
+// fireLongRunningReminder sends the owner ONE notification listing every shell
+// job whose silence deadline has arrived, on the same rail a job completion
+// uses, so an idle session is woken and an active turn receives it with its
+// next model request. Active jobs that keep producing output are skipped and
+// push the timer forward lazily with zero wake-ups.
+func (jm *jobManager) fireLongRunningReminder() {
+	jm.mu.Lock()
+	if jm.closing {
+		jm.mu.Unlock()
+		return
+	}
+	now := jm.now()
+	var due []*jobstore.JobRecord
+	var finalJobIDs []string
+	var goalHoldJobIDs map[string]bool
+	var stillSilent map[string]delivery.SilentReminderSnapshot
+	for _, run := range jm.runs.All() {
+		decision := jm.reminderRunLocked(run).Fire(now)
+		if decision.StillSilent {
+			if stillSilent == nil {
+				stillSilent = make(map[string]delivery.SilentReminderSnapshot)
+			}
+			stillSilent[run.Rec.JobID] = delivery.SilentReminderSnapshot{
+				Rec:      run.Rec.Clone(),
+				Final:    decision.Final,
+				GoalHold: decision.GoalHold,
+			}
+		}
+		if !decision.Fired {
+			continue
+		}
+		due = append(due, run.Rec.Clone())
+		if decision.GoalHold {
+			if goalHoldJobIDs == nil {
+				goalHoldJobIDs = make(map[string]bool)
+			}
+			goalHoldJobIDs[run.Rec.JobID] = true
+		}
+		if decision.Final {
+			finalJobIDs = append(finalJobIDs, run.Rec.JobID)
+		}
+	}
+	jm.stopLongRunningReminderLocked()
+	jm.reconcileLongRunningTimerLocked(now)
+	jm.mu.Unlock()
+
+	if len(due) == 0 {
+		return
+	}
+	slices.Sort(finalJobIDs)
+	n := delivery.LongRunningJobsNotification(due, finalJobIDs, goalHoldJobIDs, now, jobstore.NewWatchSendDeliveryID())
+	n.LongRunningReminder.StillSilent = stillSilent
+	jm.enqueueNotifications([]delivery.JobNotification{n})
+}
+
+// refreshLongRunningReminder re-validates a queued long_running_jobs reminder
+// against live shell state at delivery time (with pendingJobNotifsMu released),
+// dropping jobs that exited or (for silence-only reminders) emitted new output
+// since the reminder fired.
+func (jm *jobManager) refreshLongRunningReminder(n delivery.JobNotification) (delivery.JobNotification, bool) {
+	if jm == nil || n.LongRunningReminder == nil {
+		return n, true
+	}
+	jm.mu.Lock()
+	now := jm.now()
+	var jobs []*jobstore.JobRecord
+	var finalJobIDs []string
+	var goalHoldJobIDs map[string]bool
+	for id, snap := range n.LongRunningReminder.Listed {
+		run := jm.runs.Get(id)
+		keep, final := jm.reminderRunLocked(run).Revalidate(snap)
+		if !keep {
+			continue
+		}
+		if snap.GoalHold {
+			if goalHoldJobIDs == nil {
+				goalHoldJobIDs = make(map[string]bool)
+			}
+			goalHoldJobIDs[id] = true
+		}
+		jobs = append(jobs, run.Rec.Clone())
+		if final {
+			finalJobIDs = append(finalJobIDs, id)
+		}
+	}
+	jm.mu.Unlock()
+	if len(jobs) == 0 {
+		return delivery.JobNotification{}, false
+	}
+	if len(jobs) == len(n.LongRunningReminder.Listed) && len(finalJobIDs) == len(n.FinalSilenceReminderJobs) {
+		return n, true
+	}
+	slices.Sort(finalJobIDs)
+	out := delivery.LongRunningJobsNotification(jobs, finalJobIDs, goalHoldJobIDs, now, "")
+	out.Provenance = n.Provenance
+	return out, true
+}
+
+// JobOutputPage is a wire payload, so its definition lives in appwire beside
+// the evener/jobs/output shape (and under that package's camelCase tag
+// carve-out). The alias keeps this package's producer named in domain terms.
+type JobOutputPage = appwire.JobOutputPage
+
+// JobActivityJob is the activity-tree job node, aliased here for the same
+// reason JobOutputPage is: the wire shape lives in appwire, and evener/jobs/get
+// returns exactly it.
+type JobActivityJob = appwire.JobActivityJob
+
+// OwnerDeletionFence reports whether the session whose journal and output log a
+// retained read would resolve by identifier is already fenced for deletion.
+//
+// It exists because deletion is recorded in two places at two different times.
+// A hub's deletion store knows about a generation the moment it begins, before
+// any file on disk changes, and the tombstone a removed session leaves beside
+// its metadata outlives the session itself. A reader that consulted only one of
+// them would either open a session that is going away or miss one that is gone.
+type OwnerDeletionFence func(sessionID string) bool
+
+// JobOutputPage reads lossless output from the live owner or its durable log.
+// found=false means the job does not exist; unreadable output is an error.
+// The response carries the job's owner-authoritative projection in Job, the
+// same shape evener/jobs/get returns, so a reader of the tail also holds
+// the status/settlement facts in one call. The record the page read already
+// resolved is the projection's source; a forwarded copy's launch facts
+// belong to another job's launch and never ride the projection.
+func (s *Session) JobOutputPage(jobID string, beforeBytes *int64, maxBytes int64) (JobOutputPage, bool, error) {
+	if s == nil || s.jobManager == nil {
+		return JobOutputPage{}, false, nil
+	}
+	page, rec, found, err := s.jobManager.readOutputPage(jobID, beforeBytes, jobview.ClampPageBytes(maxBytes))
+	wirePage, found, err := jobview.OutputPageResult(page, found, err)
+	if err == nil && found {
+		// The same projection rule jobs/get applies: a record whose owner claim the
+		// job ID contradicts states another job's launch, so its facts never ride
+		// the wire. A live record also carries no terminal byte count yet (the
+		// manager sets OutputBytes at settlement), but the page this rider rides
+		// just measured the log, so the projection states that count — a card
+		// showing "N bytes" agrees with its own page.
+		job := jobview.ActivityJob(jobRecordForProjection(rec), appwire.Ref{SourceID: "local", ThreadID: rec.OwnerSessionID}.String())
+		if !rec.Status.IsTerminal() {
+			job.OutputBytes = wirePage.TotalBytes
+		}
+		wirePage.Job = &job
+	}
+	return wirePage, found, err
+}
+
+// ErrJobScopeUnresolved reports a saved-job read that could not establish the
+// job's ABSENCE. The requested session's journal ends in an unterminated append
+// and nothing in its intact prefix mentions the job, so the torn line could be
+// that job's own record. Absence is a claim about the whole journal, and a scan
+// that stopped short of one cannot make it.
+//
+// It is retryable rather than permanent: the append may complete, and the next
+// read then answers normally. Callers must not turn it into "job not found",
+// which asserts the job does not exist.
+var ErrJobScopeUnresolved = jobview.ErrJobScopeUnresolved
+
+// ErrJobStatusUnresolved reports a saved-job read whose selected record states a
+// NONTERMINAL status that this journal cannot vouch for, because its scan stopped
+// at durable corruption. The decoded prefix proves the job exists and where it
+// ran; it does not prove the job is still running, since the finish may be the
+// very line that failed to decode.
+//
+// Returning the prefix's running row with a nil error would assert an end state
+// the scan never saw. Reporting unavailable says what is true: the history
+// exists and its outcome is unreadable. It is not not-found — the job was found.
+var ErrJobStatusUnresolved = jobview.ErrJobStatusUnresolved
+
+// jobRecordForProjection returns the record to project onto the wire, with the
+// launch facts withheld from one whose owner claim contradicts the validated
+// identifier.
+//
+// Such a record was folded from a start that described some other session's
+// launch. Its STATUS is still this job's best surviving evidence — the prefix it
+// came from is what proved the scope the row is served under — but the facts
+// that start declared about WHAT WAS LAUNCHED are another job's, and a pane that
+// showed them would label this job's recovered output with the wrong command.
+//
+// The fields withheld are exactly the ones the retained read refuses to COPY
+// from a contradictory start, so there is one rule about what a contradiction may
+// say: that guard keeps it out of another record, this keeps it off the wire. Both
+// consult jobview.OwnerClaimContradicts rather than a second predicate.
+//
+// StartedAt and OutputPath are deliberately KEPT. They are facts about this job's
+// run and its bytes, not about which command produced them: output routing
+// ignores a contradictory path anyway, and blanking StartedAt would tell the pane
+// the job has no start time when its own event carries one.
+//
+// OutputBytes is NOT kept. A terminal count describes one specific log, and this
+// record's path is the one the page reader discards as contradictory: its path
+// reaches another job's bytes, and the read serves the default log under the
+// validated owner instead. Projecting the discarded count would describe a file
+// this read never opens.
+func jobRecordForProjection(rec *jobstore.JobRecord) *jobstore.JobRecord {
+	if rec == nil || !jobview.OwnerClaimContradicts(rec) {
+		return rec
+	}
+	withheld := rec.Clone()
+	withheld.Type = ""
+	withheld.Command = ""
+	withheld.Task = ""
+	withheld.Description = ""
+	withheld.OutputBytes = 0
+	return withheld
+}
+
+// jobReadError translates the reader's structural sentinels into the wire
+// errors a caller can act on. A scope that a torn append left unresolved is
+// UNAVAILABLE, not not-found: the scan could not establish absence, and the
+// next read may answer normally once the append completes.
+func jobReadError(jobID string, err error) error {
+	if errors.Is(err, ErrJobScopeUnresolved) || errors.Is(err, ErrJobStatusUnresolved) {
+		return appwire.Unavailable(fmt.Sprintf("job %q: %v", jobID, err))
+	}
+	return err
+}
+
+// LoadSessionJobOutputPage reads a coherent page from a local saved job.
+// It is read-only and uses the same selectors and errors as the live producer.
+//
+// The record is resolved owner-authoritatively (see jobview.LoadSessionJobRecord), and
+// the log is read from where the session that RAN the job wrote it rather than
+// from the session that was asked. A log owned by a fenced session (see
+// OwnerDeletionFence; a nil fence checks only durable tombstones) is not
+// opened: the bytes belong to a session that is going away, and serving them
+// through the asking session's ref would outlive that deletion. found=false is
+// the answer because the fenced owner's state is not this read's to state.
+func LoadSessionJobOutputPage(stateDir, sessionID, jobID string, beforeBytes *int64, maxBytes int64, fence OwnerDeletionFence) (JobOutputPage, bool, error) {
+	read, err := jobview.LoadSessionJobRecord(stateDir, sessionID, jobID, fence)
+	if err != nil {
+		return JobOutputPage{}, false, jobReadError(jobID, err)
+	}
+	if !read.Found() {
+		return JobOutputPage{}, false, nil
+	}
+	logOwner := jobview.RetainedJobOwnerSession(jobID, read)
+	if logOwner != "" && logOwner != sessionID && jobview.OwnerSessionFenced(stateDir, logOwner, fence) {
+		return JobOutputPage{}, false, nil
+	}
+	outPath, recordForOutputCheck := jobview.JobOutputTarget(stateDir, jobID, logOwner, read.Record())
+	page, err := jobview.ReadOutputPage(outPath, recordForOutputCheck, beforeBytes, jobview.ClampPageBytes(maxBytes))
+	wirePage, found, err := jobview.OutputPageResult(page, true, err)
+	// The rider is the get read's projection under the same two rules it applies:
+	// launch facts are withheld from a contradictory record, and the validated
+	// identifier — not the record's own claim — names the owner. A status the
+	// durable history left unestablished omits the rider entirely: the bytes
+	// that landed stay readable, and a fragment of a record is not a basis for
+	// asserting the job is running.
+	if err == nil && found && !read.StatusUnreadable() {
+		job := jobview.ActivityJob(jobRecordForProjection(read.Record()), appwire.Ref{SourceID: "local", ThreadID: sessionID}.String())
+		job.OwnerSessionID = logOwner
+		wirePage.Job = &job
+	}
+	return wirePage, found, err
+}
+
+// JobGet resolves one job's record — the running record when the job is live,
+// else the store's folded record — and projects it into the activity-tree job
+// shape, including the untruncated command. found=false means no job with that
+// id exists.
+func (s *Session) JobGet(jobID string) (JobActivityJob, bool, error) {
+	if s == nil || s.jobManager == nil {
+		return JobActivityJob{}, false, nil
+	}
+	_, rec, err := s.jobManager.recordForRead(jobID)
+	if err != nil {
+		return JobActivityJob{}, false, err
+	}
+	if rec == nil {
+		return JobActivityJob{}, false, nil
+	}
+	ownerRef := appwire.Ref{SourceID: "local", ThreadID: rec.OwnerSessionID}.String()
+	return jobview.ActivityJob(rec, ownerRef), true, nil
+}
+
+// LoadSessionJobGet reads one local session's durable job history and projects
+// one job's record, for the hub's past-session fallback. It is read-only.
+// found=false means no job with that id exists.
+//
+// The record is resolved owner-authoritatively (see jobview.LoadSessionJobRecord): when
+// the job ID names an owner other than sessionID, the owner's record wins, and
+// sessionID's copy is used only when the owner's journal holds none. A fenced
+// owner (see OwnerDeletionFence; a nil fence checks only durable tombstones)
+// is not consulted, so the asking session's own copy answers — the same
+// fallback a dead descendant's ancestor relies on.
+//
+// OwnerRef echoes the ref the caller ASKED about, and OwnerSessionID names the
+// session that actually owns the job. The two are deliberately different
+// questions: a client opens a job under the pane's ref and rejects a response
+// whose ref does not match what it requested, so answering with the owner's ref
+// there would discard the command and terminal status this read exists to
+// recover. The owner's identity is not lost — it rides OwnerSessionID, the field
+// that means it.
+func LoadSessionJobGet(stateDir, sessionID, jobID string, fence OwnerDeletionFence) (JobActivityJob, bool, error) {
+	read, err := jobview.LoadSessionJobRecord(stateDir, sessionID, jobID, fence)
+	if err != nil {
+		return JobActivityJob{}, false, jobReadError(jobID, err)
+	}
+	if !read.Found() {
+		return JobActivityJob{}, false, nil
+	}
+	// A decode reached this job but durable corruption left its status
+	// unestablished: the row proves the job exists, not that it is still running.
+	// Report that as unavailable rather than as a running job. Output paging is
+	// deliberately NOT gated on this — the bytes that landed are still readable,
+	// and reading them is how a person establishes what happened.
+	if read.StatusUnreadable() {
+		return JobActivityJob{}, false, jobReadError(jobID, ErrJobStatusUnresolved)
+	}
+	ownerRef := appwire.Ref{SourceID: "local", ThreadID: sessionID}.String()
+	job := jobview.ActivityJob(jobRecordForProjection(read.Record()), ownerRef)
+	// The fold states no owner for a finish-only journal and a contradictory one
+	// for a fallback start; the validated identifier states the truth.
+	job.OwnerSessionID = jobview.RetainedJobOwnerSession(jobID, read)
+	return job, true, nil
 }

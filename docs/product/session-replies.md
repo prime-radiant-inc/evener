@@ -90,7 +90,7 @@ jobs running. Check the tool result for a warning about those jobs.
 
 Read producers before their queues. For example, a job may leave the
 running set as it enqueues its last notice. The [job manager](../../agent/jobs.go)
-counts emissions in flight across that gap. The [watch check](../../agent/watch_clear.go)
+counts emissions in flight across that gap. The [watch check](../../agent/watch_config.go)
 excludes spent one-shots but deliberately counts registered watches
 without filtering by receiver. This conservative test can admit a wait
 even when a specific watch will wake another session. Detached processes,
@@ -203,7 +203,7 @@ appear as a failed command. Companion prose stays out of chat even
 when `PreToolUse` denies or rewrites a call. A rewrite to a visible
 message sends its own text.
 
-The [watch filter](../../agent/watch_fire.go) skips successful quiet
+The [watch filter](../../agent/watch_runtime.go) skips successful quiet
 tool results for both `assistant.tool` and `*`. The `assistant.tool`
 counter stays put. An error can still match a tool watch.
 

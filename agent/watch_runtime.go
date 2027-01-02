@@ -4,15 +4,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
+	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/provenance"
+	"primeradiant.com/evener/internal/shorthash"
 )
 
 func (jm *jobManager) onSessionEvent(ev events.SessionEvent) {
@@ -586,4 +591,597 @@ func (jm *jobManager) runTerminalCatchup(a watch.Request, key watchKey, status j
 	jm.mu.Unlock()
 	jm.recordWatchSendsAndKick([]watchSendDelivery{delivery})
 	return result, nil
+}
+
+func (jm *jobManager) startProgressTimer(key watchKey, cfg *watchConfig, stop <-chan struct{}) {
+	if cfg == nil || cfg.progressIntervalMS <= 0 || stop == nil {
+		return
+	}
+	interval := time.Duration(cfg.progressIntervalMS) * time.Millisecond
+	ticker := jm.clock.NewTicker(interval)
+
+	go func() {
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ticker.C():
+				if !jm.fireProgressTick(key, cfg) {
+					return
+				}
+			case <-stop:
+				return
+			}
+		}
+	}()
+}
+
+// runOutputBytesLocked reports a running job's lifetime output length — the same
+// offset space the output matcher scans in — or 0 for a nil run. It is the
+// cursor a progress tick compares against, not a new one: jobstore.OutputStore
+// already owns the count, and job.Listing.Live reports the same value as a
+// running job's OutputBytes. The store's mutex is independent of jm.mu and takes no
+// callback into the manager, so reading it under jm.mu cannot invert a lock
+// order. The caller must hold jm.mu.
+func runOutputBytesLocked(run *job.Run) int64 {
+	if run == nil || run.Output == nil {
+		return 0
+	}
+	return run.Output.Len()
+}
+
+func (jm *jobManager) fireProgressTick(key watchKey, cfg *watchConfig) bool {
+	defer jm.publishWatchActivity()
+	release, err := jm.beginRetirementMutation("watch")
+	if err != nil {
+		// Refusal must not consume the firing or end its registration. If a
+		// tentative claim aborts, the existing ticker retries normally.
+		return true
+	}
+	defer release()
+	var notifications []delivery.JobNotification
+	var deliveries []watchSendDelivery
+
+	root := events.SessionEvent{SessionID: jm.sessionID, Provenance: jobProvenanceForWatch(jm, cfg.target)}
+	jm.mu.Lock()
+	run := jm.runs.Get(cfg.target)
+	snap := watch.Tick{
+		Closing:             jm.closing,
+		StillRegistered:     jm.watches.Get(key) == cfg,
+		SessionTarget:       watch.IsSessionTarget(cfg.target),
+		TargetRunning:       run != nil,
+		HasSend:             cfg.send != nil,
+		OneShot:             cfg.oneShot,
+		Timer:               cfg.timer,
+		TargetOutputBytes:   runOutputBytesLocked(run),
+		Target:              cfg.target,
+		TargetTransitioning: run.IsTransitioningLocked(),
+	}
+	dec := cfg.clock.DecideTick(snap)
+	if dec.Fire || dec.Coalesce {
+		cfg.clock.RecordTick(dec, jm.now(), snap.TargetOutputBytes)
+	}
+	if !dec.Fire && !dec.EndOneShot {
+		jm.mu.Unlock()
+		return dec.KeepAlive
+	}
+	if dec.SendDelivery {
+		deliveries = append(deliveries, jm.watchSendSnapshot(cfg, cfg.target, "progress_tick", root).withSelfInfluence(jm.classifySelfInfluenceLocked(cfg, root.Provenance)))
+	}
+	if dec.Notify {
+		reason := "progress_tick"
+		if cfg.timer {
+			reason = "repeat"
+			if cfg.oneShot {
+				reason = "after"
+			}
+		}
+		n := jm.watchNotificationFromWatch(cfg, dec.NotifyJobID, reason, root.Provenance)
+		// The identity of this fire, taken before countWatchDeliveryLocked below
+		// counts it, and 1-based because deferredWatchAttentionID reads a
+		// non-positive ordinal as "no ordinal". Every progress tick is its own
+		// delivery, timer or not: two ticks of one watch differ here and nowhere
+		// else, so without this a second tick re-derives the first tick's
+		// durable attention identity -- same watch, same job, same reason -- and
+		// the reuse is either a silent no-op or a conflicting-content error. A
+		// coalesced batch keeps the first fire's value because the queue entry
+		// is the survivor (appendOrFoldJobNotificationLocked).
+		n.OriginWatchID, n.DeliveryOrdinal = cfg.watchID, cfg.accounting.Deliveries()+1
+		if cfg.timer {
+			n.WatchID, n.Fires, n.IntervalSeconds, n.Terminal = cfg.watchID, 1, cfg.timerSeconds, cfg.oneShot
+		}
+		notifications = append(notifications, n)
+		// A periodic tick is a clock, not a condition fire.
+		jm.countWatchDeliveryLocked(cfg)
+	}
+	emitting := len(notifications) > 0
+	if emitting {
+		jm.noticesInFlight++
+		jm.timerHolds.Add(1)
+	}
+	jm.mu.Unlock()
+
+	// A one-shot ends on the tick that fires it, or on a later tick retrying an
+	// end that did not persist. An end that lands stops the ticker with the
+	// watch; one that fails keeps it armed for the next retry.
+	if dec.EndOneShot {
+		dec.KeepAlive = !jm.endFiredOneShot(cfg)
+		if dec.KeepAlive {
+			jm.markOneShotFiredPendingEnd(cfg)
+		}
+	}
+	jm.enqueueWatchNotifications(notifications)
+	jm.recordWatchSendsAndKick(deliveries)
+	if emitting {
+		jm.timerHolds.Add(-1)
+		jm.noteNoticeEmission(-1)
+	}
+	return dec.KeepAlive
+}
+
+// endFiredOneShot retires a one-shot timer after its only fire through the
+// same snapshot, persist, detach sequence clearWatch uses, recorded with end
+// reason "fired" so history distinguishes it from a clear. Called with jm.mu
+// released; the fire's notification is enqueued by the caller afterwards. It
+// reports whether the end persisted; a failure is warned about and left for the
+// caller to retry.
+func (jm *jobManager) endFiredOneShot(cfg *watchConfig) bool {
+	if _, err := jm.clearWatchByIDMatchingWithReason(cfg.watchID, func(c *watchConfig) bool { return c == cfg }, true, "fired"); err != nil {
+		if jm.emit != nil {
+			jm.emit(events.EventWarning, events.WarningData{
+				Message: fmt.Sprintf("job_watch: one-shot %s fired but its teardown did not persist: %v", cfg.watchID, err),
+			}, nil)
+		}
+		return false
+	}
+	return true
+}
+
+// markOneShotFiredPendingEnd records that a one-shot has spent its single fire
+// and still owes a durable end, so the next tick retries the teardown without
+// delivering again. It can never fire again, so it stops holding the runtime.
+func (jm *jobManager) markOneShotFiredPendingEnd(cfg *watchConfig) {
+	if cfg == nil {
+		return
+	}
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	cfg.clock.MarkEndPending()
+	jm.endTimerHoldLocked(cfg)
+}
+
+// holdRuntimeForTimerLocked counts a newly installed timer as work of this
+// runtime. Timers watch only their own session, so every timer here is the
+// session's own; no other watch holds a runtime. The caller holds jm.mu.
+func (jm *jobManager) holdRuntimeForTimerLocked(cfg *watchConfig) {
+	if !cfg.timer || cfg.holdsRuntime {
+		return
+	}
+	cfg.holdsRuntime = true
+	jm.timerHolds.Add(1)
+}
+
+// endTimerHoldLocked ends cfg's hold, once. The caller holds jm.mu.
+func (jm *jobManager) endTimerHoldLocked(cfg *watchConfig) {
+	if !cfg.holdsRuntime {
+		return
+	}
+	cfg.holdsRuntime = false
+	jm.timerHolds.Add(-1)
+}
+
+// holdsRuntimeForOwnTimer reports whether releasing this runtime would lose a
+// timer the session armed for itself. A resting session's timer fires only
+// while its runtime is resident.
+func (s *Session) holdsRuntimeForOwnTimer() bool {
+	return s.jobManager != nil && s.jobManager.holdsRuntimeForTimer()
+}
+
+// holdsRuntimeForTimer reports whether this manager holds its runtime for an
+// armed timer or a notice from one still in flight.
+func (jm *jobManager) holdsRuntimeForTimer() bool {
+	return jm.timerHolds.Load() > 0
+}
+
+// endOwnTimers ends every timer this session armed for itself. A Stop of a
+// delegate calls it: a timer keeps the runtime resident and would otherwise
+// wake the stopped delegate again. So does a fatal run error, after which no
+// timer can wake the delegate. The timers end in memory at once, whatever
+// the journal says; a record it refuses is owed and retried.
+func (s *Session) endOwnTimers() {
+	if s == nil || s.jobManager == nil {
+		return
+	}
+	jm := s.jobManager
+	if !jm.endOwnTimerWatches() {
+		return
+	}
+	jm.publishWatchActivity()
+	if err := jm.recordOwedTimerEnds(); err != nil {
+		s.emit(delivery.WarningDataFromError("record the end of a stopped delegate's timer", err))
+	}
+}
+
+// endOwnTimerWatches detaches every timer this session armed for itself and
+// queues its end record as owed. It reports whether any timer ended in memory.
+func (jm *jobManager) endOwnTimerWatches() bool {
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	ended := false
+	for key, cfg := range jm.watches.All() {
+		if !cfg.timer {
+			continue
+		}
+		target := watchConfigTerminalSnapshot{key: key, cfg: cfg, endReason: "cleared", deliveries: cfg.accounting.Deliveries()}
+		jm.detachWatchConfigSnapshotLocked(target)
+		jm.owedTimerEnds = append(jm.owedTimerEnds, target)
+		ended = true
+	}
+	return ended
+}
+
+// recordOwedTimerEnds writes the end records of timers that already ended in
+// memory. Records the journal refuses stay owed and are retried at a capped
+// backoff until the manager closes. An owed record is not work and does not
+// hold the delegate's runtime: a restore ends every registration the journal
+// still calls active. While the disk refuses, it can hold the daemon from
+// retiring.
+func (jm *jobManager) recordOwedTimerEnds() error {
+	jm.mu.Lock()
+	owed := jm.owedTimerEnds
+	jm.owedTimerEnds = nil
+	jm.mu.Unlock()
+	if len(owed) == 0 {
+		return nil
+	}
+	err := jm.appendTimerEnds(owed)
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	if err == nil {
+		if len(jm.owedTimerEnds) == 0 {
+			jm.owedTimerEndRetry.Reset()
+		}
+		return nil
+	}
+	jm.owedTimerEnds = append(owed, jm.owedTimerEnds...)
+	if jm.closing {
+		return err
+	}
+	delay, generation := jm.owedTimerEndRetry.Arm()
+	jm.owedTimerEndRetry.Settle(true, delay, backoff.MaxDelay)
+	jm.clock.AfterFunc(delay, func() {
+		jm.mu.Lock()
+		current := !jm.closing && jm.owedTimerEndRetry.Fire(generation)
+		jm.mu.Unlock()
+		if current {
+			_ = jm.recordOwedTimerEnds()
+		}
+	})
+	return err
+}
+
+// appendTimerEnds appends an end record for each timer the journal still calls
+// active, so a timer whose end another path recorded gets no second one. It takes no
+// retirement lease: a lease restarts the idle interval, so retries against a
+// refusing disk would keep the process for ever, and a release that overtakes
+// the append only leaves the end to the restore.
+func (jm *jobManager) appendTimerEnds(ended []watchConfigTerminalSnapshot) error {
+	watches, err := jm.store.LoadWatches()
+	if err != nil {
+		return err
+	}
+	unrecorded := slices.DeleteFunc(slices.Clone(ended), func(target watchConfigTerminalSnapshot) bool {
+		record := watches[target.cfg.watchID]
+		return record == nil || !record.Active
+	})
+	return jm.appendWatchTeardownBatch(nil, unrecorded)
+}
+
+type expiredJobWatch struct {
+	key       watchKey
+	cfg       *watchConfig
+	endReason string
+}
+
+func (jm *jobManager) expireJobWatchesLocked(jobID string) ([]jobstore.Event, []expiredJobWatch, *provenance.Causal) {
+	var registryEvents []jobstore.Event
+	var expired []expiredJobWatch
+
+	// The terminal job's record is still in jm.runs here (the caller removes it
+	// after this returns), so its provenance is readable under the held lock
+	// without the store fallback jobProvenanceForWatch would otherwise need.
+	root := events.SessionEvent{SessionID: jm.sessionID}
+	if run := jm.runs.Get(jobID); run != nil {
+		root.Provenance = provenance.Clone(run.Rec.Provenance)
+	}
+
+	for key, cfg := range jm.watches.All() {
+		if key.Target != jobID {
+			continue
+		}
+		registryEvents = append(registryEvents, watchClearedEvent(jm, cfg, "auto_removed_terminal", cfg.accounting.Deliveries()))
+		expired = append(expired, expiredJobWatch{key: key, cfg: cfg, endReason: "auto_removed_terminal"})
+	}
+
+	return registryEvents, expired, root.Provenance
+}
+
+func (jm *jobManager) completeExpiredJobWatchesLocked(jobID string, expired []expiredJobWatch, rootProvenance *provenance.Causal) ([]delivery.JobNotification, []watchSendDelivery) {
+	if len(expired) == 0 {
+		return nil, nil
+	}
+	var notifications []delivery.JobNotification
+	var deliveries []watchSendDelivery
+	root := events.SessionEvent{SessionID: jm.sessionID, Provenance: provenance.Clone(rootProvenance)}
+	endStatus, endReason, endOutputBytes := jm.terminalJobFactsLocked(jobID)
+	for _, e := range expired {
+		if jm.watches.Get(e.key) != e.cfg {
+			continue
+		}
+		cfg := e.cfg
+		spoke := watchEverDelivered(cfg)
+		// There is no terminal flush for an output_match watch: the byte-window
+		// scanner matches every byte as it arrives instead of waiting for a line
+		// terminator, so nothing is ever left buffered when the job ends.
+		if len(cfg.pending) != 0 {
+			jm.rememberDetachedPendingLocked(cfg)
+		}
+		if !spoke {
+			// The watch is ending without ever having put anything on its own
+			// channel. Its watcher is waiting on a condition that can no longer
+			// match, and for a cross-session send_to there is no owner-side
+			// job-stopped notification to fall back on, so this one frame is the
+			// only thing that ever tells it to stop waiting.
+			//
+			// It is teardown, not a condition fire, which settles both accounting
+			// questions: it is not counted into cfg.accounting.Deliveries() (that count is what
+			// reports "this watch never matched" to job_list), and it carries no
+			// self-influence depth (a runaway fuse drop would silently reopen the
+			// hole this frame exists to close, and one frame from a config that is
+			// deleted on the next line cannot cascade).
+			trigger := watchEndedUnfiredMessage(jobID, endStatus, endReason, endOutputBytes)
+			if cfg.send != nil {
+				delivery := jm.watchSendSnapshot(cfg, jobID, trigger, root)
+				delivery.allowAfterTerminalExpiry = true
+				delivery.endNotice = true
+				deliveries = append(deliveries, delivery)
+				jm.rememberDetachedPendingLocked(cfg)
+			} else {
+				notifications = append(notifications, jm.watchNotificationFromWatch(cfg, jobID, trigger, root.Provenance))
+			}
+		}
+		jm.recordWatchEndedLocked(e.key, e.cfg, e.endReason)
+		closeWatchConfig(e.cfg)
+		jm.watches.Remove(e.key)
+	}
+	return notifications, deliveries
+}
+
+// watchEverDelivered reports whether cfg has ever put a frame on its own
+// channel. deliveries counts settled model-facing deliveries (no-send
+// notifications immediately, sends when they settle); nextUpdateSeq rises once
+// per send frame built, so a send that fired and is still in flight counts as
+// spoken even though nothing has settled yet.
+func watchEverDelivered(cfg *watchConfig) bool {
+	return cfg != nil && (cfg.accounting.Deliveries() > 0 || cfg.nextUpdateSeq > 0)
+}
+
+// publishRestoredWatchActivity invalidates the receivers of the watches this
+// restore ended (watchesLostAtRestore). The caller runs it once the restored
+// runtime is installed, so a read made on the invalidation shows those watches
+// ended. It notes every lost watch's receiver before publishing one batch;
+// the flush still runs when no watch was lost, so any receiver already noted
+// publishes now. The lost records stay intact for noticeUnrestoredWatchEnds
+// later in the restore sequence.
+func (jm *jobManager) publishRestoredWatchActivity() {
+	if jm == nil {
+		return
+	}
+	for _, w := range jm.watchesLostAtRestore {
+		jm.noteWatchActivity(w.ReceiverSessionID)
+	}
+	jm.publishWatchActivity()
+}
+
+// noticeUnrestoredWatchEnds is the restart-side half of the watch teardown
+// contract completeExpiredJobWatchesLocked keeps on the live path. A no-send
+// callback watch is process-local, so restore cancels it and tells its receiver
+// through the durable steering queue. Send watches retain their separate
+// restart end-notice path below.
+//
+// Callback cancellation is coalesced once per receiver session. A single notice
+// is enough to tell an agent that every callback closure from the lost runtime is
+// invalid, and avoids one startup reminder per watch.
+//
+// Send notices still require a recorded target and durable watch-send evidence:
+// any watch-send frame ever persisted for that generation, settled or pending,
+// means the watch already spoke.
+//
+// The target's state picks WHICH notice, and the two are different claims. A
+// terminal target gets watchEndedUnfiredMessage — the condition can never match
+// again, and the terminal outcome is why. A target still running gets
+// watchLostAtRestartMessage: reconcileLostJobs leaves foreign-owned records
+// alone, so their owner recovers them and the condition may still occur, with
+// nothing watching for it. Borrowing the terminal frame there would be a lie
+// about a job that is still going.
+//
+// It must run AFTER reconcileLostJobs so a target lost with the runtime is
+// already terminal, and it is idempotent — the notice it appends is itself a
+// watch-send frame, so a repeat pass reads that watch as having spoken.
+func (jm *jobManager) noticeUnrestoredWatchEnds() error {
+	if len(jm.watchesLostAtRestore) == 0 {
+		return nil
+	}
+	// A receiver that can't be routed to — its Session not yet reconstructed,
+	// or gone for good — must not hold every OTHER lost watch's end notice
+	// hostage. Log the aggregate and keep going; restore itself never fails on
+	// a notification-delivery miss.
+	if err := jm.notifyRestartCancelledCallbackWatches(); err != nil && jm.emit != nil {
+		jm.emit(events.EventWarning, events.WarningData{Message: fmt.Sprintf("restart callback cancellation: %v", err)}, nil)
+	}
+	targets := make(map[string]bool, len(jm.watchesLostAtRestore))
+	for _, w := range jm.watchesLostAtRestore {
+		targets[w.Target] = true
+	}
+	recs, err := jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool { return targets[rec.JobID] })
+	if err != nil {
+		return err
+	}
+	sends, err := jm.store.LoadEventsWhere(func(event *jobstore.Event) bool { return event.WatchSend != nil })
+	if err != nil {
+		return err
+	}
+	spoke := watch.GenerationsThatSpoke(sends)
+	ended := make(map[watch.FrameOrigin]bool)
+	for _, event := range sends {
+		if event.WatchSend.EndNotice {
+			ended[watch.FrameOrigin{WatchID: event.WatchSend.Key.WatchID, Generation: event.WatchSend.Key.WatchGeneration}] = true
+		}
+	}
+	for _, w := range jm.watchesLostAtRestore {
+		origin := watch.FrameOrigin{WatchID: w.WatchID, Generation: w.Generation}
+		if w.SendTo == "" || ended[origin] || (!hubWatchLostAtRestart(w) && spoke[origin]) {
+			continue
+		}
+		var trigger string
+		if hubWatchLostAtRestart(w) {
+			trigger = "w ended: Manager runtime restarted; observation of " + w.HubRef + " stopped, re-register if still needed"
+		} else if w.SourceDelegateID != "" {
+			trigger = watchLostAtRestartDelegateMessage(w.SourceDelegateID)
+		} else if watch.IsSessionTarget(w.Target) {
+			// A session-target watch (source "self" or "parent") has no job
+			// record: its target is this session's own live event stream, not a
+			// job with a terminal outcome. recs[watch.Target] would never match
+			// (watch.Target is the "caller" alias), silently dropping the notice.
+			// The session itself keeps running past restart, so this is
+			// watchLostAtRestartMessage's claim, not watchEndedUnfiredMessage's.
+			trigger = watchLostAtRestartSessionMessage()
+		} else {
+			rec := recs[w.Target]
+			if rec == nil {
+				continue
+			}
+			trigger = watchLostAtRestartMessage(w.Target, rec.Status)
+			if rec.Status.IsTerminal() {
+				trigger = watchEndedUnfiredMessage(w.Target, rec.Status, rec.Reason, rec.OutputBytes)
+			}
+		}
+		// A detached config, like the one restoreWatchSendPending rebuilds for
+		// a pending frame: enough identity for the send rail to route and settle
+		// this one frame, and never registered in the active set.
+		cfg := &watchConfig{
+			watchID:            w.WatchID,
+			sourcePublic:       watch.PublicSource(w.Source, w.Target),
+			receiverSessionID:  w.ReceiverSessionID,
+			receiverDelegateID: w.ReceiverDelegateID,
+			target:             w.Target,
+			send:               &watch.Send{To: w.SendTo},
+			generation:         w.Generation,
+			pending:            make(map[jobstore.WatchSendKey]*jobstore.WatchSendState),
+			sourceDelegateID:   w.SourceDelegateID,
+			sourceGeneration:   w.SourceDelegateGeneration,
+			stableReceiver:     w.StableReceiver,
+		}
+		root := events.SessionEvent{SessionID: jm.sessionID, Provenance: jobProvenanceForWatch(jm, w.Target)}
+		jm.mu.Lock()
+		delivery := jm.watchSendSnapshot(cfg, w.Target, trigger, root)
+		delivery.allowAfterTerminalExpiry = true
+		delivery.endNotice = true
+		jm.rememberDetachedPendingLocked(cfg)
+		jm.mu.Unlock()
+		// Teardown, not a condition fire: no delivery count and no self-influence
+		// depth, for the reasons the live notice records.
+		jm.recordWatchSendsAndKick([]watchSendDelivery{delivery})
+	}
+	return nil
+}
+
+func (jm *jobManager) notifyRestartCancelledCallbackWatches() error {
+	receivers := make(map[string][]*jobstore.WatchRecord)
+	for _, w := range jm.watchesLostAtRestore {
+		if w == nil || w.SendTo != "" {
+			continue
+		}
+		receiver := strings.TrimSpace(w.ReceiverSessionID)
+		if receiver == "" {
+			receiver = jm.sessionID
+		}
+		receivers[receiver] = append(receivers[receiver], w)
+	}
+	if len(receivers) == 0 {
+		return nil
+	}
+
+	ids := slices.Sorted(maps.Keys(receivers))
+	// One receiver's route being unavailable must not stop the rest from being
+	// told: collect every failure and keep notifying the remaining receivers,
+	// so a single unroutable session can never suppress a legitimate notice to
+	// another.
+	var errs []error
+	for _, receiver := range ids {
+		attentionID := restartCancelledCallbackWatchAttentionID(receiver, receivers[receiver])
+		// A STABLE delegate receiver takes the notice as durable typed watch
+		// attention. Its steering queue cannot carry it: only a leased
+		// generation presents a watch notice, and the notice names a watch, so
+		// presenting it unleased would both misreport it and leave the row
+		// pending. The attention row is a watch row, so an unleased projection
+		// withholds it and the arm wakes the generation that may present it.
+		// Every other receiver keeps the steering fallback: its wake carries
+		// ordinary steering just fine and it holds no leased generation to arm.
+		if jm.watchAttention != nil && jm.watchAttention(receiver, attentionID, callbackWatchesCancelledAtRestartMessage) {
+			continue
+		}
+		if jm.notifySystem != nil {
+			if !jm.notifySystem(receiver, callbackWatchesCancelledAtRestartMessage) {
+				errs = append(errs, fmt.Errorf("route callback cancellation notification to session %q: session unavailable", receiver))
+			}
+			continue
+		}
+		// Job-manager-only tests and legacy restore fixtures have no Session
+		// tree to route through. Keep their local notification behavior on the
+		// standard queue; production managers always install notifySystem.
+		if receiver != jm.sessionID || jm.enqueue == nil {
+			errs = append(errs, fmt.Errorf("route callback cancellation notification to session %q: no system-notification route", receiver))
+			continue
+		}
+		jm.enqueue(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, Status: delivery.JobNotificationEventWatch, Reason: callbackWatchesCancelledAtRestartMessage})
+	}
+	return errors.Join(errs...)
+}
+
+// restartCancelledCallbackWatchAttentionID is the durable attention identity of
+// the restart-cancelled callback notice one receiver takes. The notice is
+// per-receiver, not per-watch -- cancellation is coalesced once per receiver --
+// so the receiver and the CANCELLED GENERATIONS together name it.
+//
+// The generations are what tell two batches apart. A receiver that already took
+// the notice has a resolved row under the old identity, and the append would
+// deduplicate a new batch against it: no row, no wake, and the delegate never
+// hears that the watches it registered since then are gone. Keying on the batch
+// makes a later restart's cancellations a new item while a retry of the SAME
+// batch still derives the identity its row already holds.
+//
+// The identity is sorted and hashed so it is stable however the batch was
+// ordered, and it stays one row however many watches one restart cancels.
+func restartCancelledCallbackWatchAttentionID(receiverSessionID string, cancelled []*jobstore.WatchRecord) string {
+	origins := make([]string, 0, len(cancelled))
+	for _, w := range cancelled {
+		if w == nil {
+			continue
+		}
+		origins = append(origins, w.WatchID+"@"+w.Generation)
+	}
+	slices.Sort(origins)
+	return watch.SendAttentionPrefix + "restart_cancelled_callback_watches:" + receiverSessionID + ":" + shorthash.Sum([]byte(strings.Join(origins, "\n")))
+}
+
+// terminalJobFactsLocked reads the watched job's terminal outcome for the
+// end-notice text. The caller holds jm.mu and runs inside the finalize path,
+// before the run record is deleted, so the terminal is still reachable.
+func (jm *jobManager) terminalJobFactsLocked(jobID string) (status jobstore.Status, reason string, outputBytes int64) {
+	run := jm.runs.Get(jobID)
+	if run == nil || run.Terminal == nil {
+		return "", "", 0
+	}
+	return run.Terminal.Status, run.Terminal.Reason, run.Terminal.OutputBytes
 }
