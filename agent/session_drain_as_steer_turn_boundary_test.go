@@ -2442,16 +2442,6 @@ func assertResultToolName(t *testing.T, cfg SessionConfig, want string) {
 	}
 }
 
-func TestResultToolName_Default(t *testing.T) {
-	t.Parallel()
-	assertResultToolName(t, SessionConfig{}, "communicate")
-}
-
-func TestResultToolName_Custom(t *testing.T) {
-	t.Parallel()
-	assertResultToolName(t, SessionConfig{ResultToolName: "custom_result"}, "custom_result")
-}
-
 // TestResultToolName covers the resultToolName helper.
 func TestResultToolName(t *testing.T) {
 	t.Parallel()

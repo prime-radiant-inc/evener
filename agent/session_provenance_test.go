@@ -1607,59 +1607,71 @@ func newDelegateProvenanceEmitFixture() delegateProvenanceEmitFixture {
 	return delegateProvenanceEmitFixture{middle: middle, root: root, stored: stored}
 }
 
-// A grandchild row has a live ancestor subagent, and that ancestor's runtime is
-// not the row's owner: delegate_bootstrap's ancestor loop hands it the
-// descriptor's stamp, so it must take its own copy.
-func TestDelegateUpdateWithALiveAncestorCopiesTheDescriptorProvenance(t *testing.T) {
+// delegate_bootstrap hands both live ancestor subagents and the owner root
+// thread the descriptor's stamp; each must emit its own independent copy.
+func TestDelegateUpdateCopiesTheDescriptorProvenance(t *testing.T) {
 	t.Parallel()
-	fixture := newDelegateProvenanceEmitFixture()
-	ev := takeOnlyEvent(t, fixture.middle, events.EventDelegateUpdated)
-	requireIndependentStamp(t, ev.Provenance, fixture.stored)
+	for _, tc := range []struct {
+		name string
+		pick func(delegateProvenanceEmitFixture) *Session
+	}{
+		{name: "LiveAncestor", pick: func(f delegateProvenanceEmitFixture) *Session { return f.middle }},
+		{name: "LiveOwner", pick: func(f delegateProvenanceEmitFixture) *Session { return f.root }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fixture := newDelegateProvenanceEmitFixture()
+			ev := takeOnlyEvent(t, tc.pick(fixture), events.EventDelegateUpdated)
+			requireIndependentStamp(t, ev.Provenance, fixture.stored)
+		})
+	}
 }
 
-// The row's owner runtime is the other delegate_bootstrap emit: the root thread
-// carries the same descriptor stamp, and it must not share storage with the
-// descriptor either.
-func TestDelegateUpdateWithALiveOwnerCopiesTheDescriptorProvenance(t *testing.T) {
+// emitJobStarted and emitJobFinished announce jobstore events whose provenance
+// outlives the announcement; each envelope must carry its own copy.
+func TestEmitJobCopiesTheJobstoreProvenance(t *testing.T) {
 	t.Parallel()
-	fixture := newDelegateProvenanceEmitFixture()
-	ev := takeOnlyEvent(t, fixture.root, events.EventDelegateUpdated)
-	requireIndependentStamp(t, ev.Provenance, fixture.stored)
-}
-
-// emitJobStarted announces a job with the jobstore event's provenance. That
-// event outlives the announcement, so the envelope must carry its own copy.
-func TestEmitJobStartedCopiesTheJobstoreProvenance(t *testing.T) {
-	t.Parallel()
-	session := &Session{id: "session_job_started_emit", stream: newEventStream(4)}
-	jm := &jobManager{emit: session.emitWithJobTreeRevision}
-	stored := storedProvenance()
-	jm.emitJobStarted(jobstore.Event{
-		Kind:       jobstore.EventJobStarted,
-		JobID:      "job_emit_started",
-		Type:       jobstore.JobShell,
-		Provenance: stored,
-	}, nil)
-	ev := takeEventOfKind(t, session, events.EventJobStarted)
-	requireIndependentStamp(t, ev.Provenance, stored)
-}
-
-// emitJobFinished is the same contract at the job's other boundary, over the
-// finished event's own provenance.
-func TestEmitJobFinishedCopiesTheJobstoreProvenance(t *testing.T) {
-	t.Parallel()
-	session := &Session{id: "session_job_finished_emit", stream: newEventStream(4)}
-	jm := &jobManager{emit: session.emitWithJobTreeRevision}
-	stored := storedProvenance()
-	jm.emitJobFinished(jobstore.Event{
-		Kind:       jobstore.EventJobFinished,
-		JobID:      "job_emit_finished",
-		Type:       jobstore.JobShell,
-		Status:     jobstore.StatusCompleted,
-		Provenance: stored,
-	}, nil)
-	ev := takeEventOfKind(t, session, events.EventJobFinished)
-	requireIndependentStamp(t, ev.Provenance, stored)
+	for _, tc := range []struct {
+		name string
+		kind events.EventKind
+		emit func(*jobManager, *provenance.Causal)
+	}{
+		{
+			name: "Started",
+			kind: events.EventJobStarted,
+			emit: func(jm *jobManager, stored *provenance.Causal) {
+				jm.emitJobStarted(jobstore.Event{
+					Kind:       jobstore.EventJobStarted,
+					JobID:      "job_emit_started",
+					Type:       jobstore.JobShell,
+					Provenance: stored,
+				}, nil)
+			},
+		},
+		{
+			name: "Finished",
+			kind: events.EventJobFinished,
+			emit: func(jm *jobManager, stored *provenance.Causal) {
+				jm.emitJobFinished(jobstore.Event{
+					Kind:       jobstore.EventJobFinished,
+					JobID:      "job_emit_finished",
+					Type:       jobstore.JobShell,
+					Status:     jobstore.StatusCompleted,
+					Provenance: stored,
+				}, nil)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			session := &Session{id: "session_job_emit", stream: newEventStream(4)}
+			jm := &jobManager{emit: session.emitWithJobTreeRevision}
+			stored := storedProvenance()
+			tc.emit(jm, stored)
+			ev := takeEventOfKind(t, session, tc.kind)
+			requireIndependentStamp(t, ev.Provenance, stored)
+		})
+	}
 }
 
 // deliverCommunicate records its COMMUNICATE turn with the session's active

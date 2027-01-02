@@ -108,30 +108,75 @@ func TestBuildModelRequest_AppliesRequestEffortRule(t *testing.T) {
 	}
 }
 
-// buildModelRequest must clamp the requested reasoning effort to the active
-// model's supported levels, so loop-detector escalation / flag / UI values that
-// exceed what the model accepts (e.g. "xhigh" to a model topping out at "high")
-// don't reach the provider and 400.
-func TestBuildModelRequest_ClampsEffortToProfileLevels(t *testing.T) {
+// TestBuildModelRequest_ReasoningEffort verifies clamping, pass-through,
+// non-reasoning omission, and ThinkingAlwaysOn default/explicit/disabled rules.
+func TestBuildModelRequest_ReasoningEffort(t *testing.T) {
 	t.Parallel()
-	profile := withEffortLevels(provider.NewOpenAIProfile("kimi-for-coding"), "minimal", "low", "medium", "high")
-
-	req := effortRequest(profile, "xhigh")
-
-	if req.ReasoningEffort == nil {
-		t.Fatal("ReasoningEffort is nil, want clamped value")
+	mandatoryOff := resolveTestProfile("lunaroute", lunarouteInstance(map[string]registry.Model{
+		"mandatory-model": {Caps: registry.Caps{Reasoning: new(false), ThinkingAlwaysOn: new(true)}},
+	}), "mandatory-model")
+	if mandatoryOff.SupportsReasoning() || len(mandatoryOff.ReasoningEffortLevels()) != 0 {
+		t.Fatalf("reasoning=false must clear the ladder: %v %v", mandatoryOff.SupportsReasoning(), mandatoryOff.ReasoningEffortLevels())
 	}
-	if *req.ReasoningEffort != "high" {
-		t.Fatalf("ReasoningEffort = %q, want high (clamped from xhigh)", *req.ReasoningEffort)
-	}
-}
 
-func TestBuildModelRequest_KeepsSupportedEffort(t *testing.T) {
-	t.Parallel()
-	profile := withEffortLevels(provider.NewOpenAIProfile("m"), "low", "medium", "high")
-	req := effortRequest(profile, "medium")
-	if req.ReasoningEffort == nil || *req.ReasoningEffort != "medium" {
-		t.Fatalf("ReasoningEffort = %v, want medium (supported, unchanged)", req.ReasoningEffort)
+	cases := []struct {
+		name    string
+		profile *provider.Profile
+		effort  string
+		want    string
+		wantNil bool
+	}{
+		{
+			name:    "ClampsEffortToProfileLevels",
+			profile: withEffortLevels(provider.NewOpenAIProfile("kimi-for-coding"), "minimal", "low", "medium", "high"),
+			effort:  "xhigh",
+			want:    "high",
+		},
+		{
+			name:    "KeepsSupportedEffort",
+			profile: withEffortLevels(provider.NewOpenAIProfile("m"), "low", "medium", "high"),
+			effort:  "medium",
+			want:    "medium",
+		},
+		{
+			name:    "OmitsEffortWhenProfileDoesNotSupportReasoning",
+			profile: nonReasoningProfile(t, "tiny-chat"),
+			effort:  "high",
+			wantNil: true,
+		},
+		{
+			name:    "ThinkingAlwaysOn_TakesTheDefault",
+			profile: alwaysOnThinkingProfile(),
+			effort:  "",
+			want:    "high",
+		},
+		{
+			name:    "ThinkingAlwaysOn_ExplicitEffortWins",
+			profile: alwaysOnThinkingProfile(),
+			effort:  "max",
+			want:    "max",
+		},
+		{
+			name:    "ThinkingAlwaysOn_ReasoningOffOmits",
+			profile: mandatoryOff,
+			effort:  "",
+			wantNil: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			req := effortRequest(tc.profile, tc.effort)
+			if tc.wantNil {
+				if req.ReasoningEffort != nil {
+					t.Fatalf("ReasoningEffort = %q, want nil", *req.ReasoningEffort)
+				}
+				return
+			}
+			if req.ReasoningEffort == nil || *req.ReasoningEffort != tc.want {
+				t.Fatalf("ReasoningEffort = %v, want %q", req.ReasoningEffort, tc.want)
+			}
+		})
 	}
 }
 
@@ -159,22 +204,6 @@ func nonReasoningProfile(t *testing.T, model string) *provider.Profile {
 	return p
 }
 
-// A model explicitly declared non-reasoning must never receive
-// reasoning_effort on the wire, even when a session effort is configured —
-// ClampReasoningEffort passes the value through unchanged against an empty
-// supported-levels list, so without the SupportsReasoning guard the request
-// leaks reasoning_effort to a model that 400s on it.
-func TestBuildModelRequest_OmitsEffortWhenProfileDoesNotSupportReasoning(t *testing.T) {
-	t.Parallel()
-	profile := nonReasoningProfile(t, "tiny-chat")
-
-	req := effortRequest(profile, "high")
-
-	if req.ReasoningEffort != nil {
-		t.Fatalf("ReasoningEffort = %q, want nil (profile declared non-reasoning)", *req.ReasoningEffort)
-	}
-}
-
 // alwaysOnThinkingProfile is a mandatory-reasoning row: thinking_always_on
 // with a ladder of its own.
 func alwaysOnThinkingProfile() *provider.Profile {
@@ -184,56 +213,6 @@ func alwaysOnThinkingProfile() *provider.Profile {
 	res.Caps.ThinkingAlwaysOn = new(true)
 	res.Caps.EffortValues = []string{"low", "high", "max"}
 	return p.WithResolved(res)
-}
-
-// A mandatory-reasoning row is not a special case: it is a reasoning model,
-// so with nothing configured it takes the request rule's default like any
-// other — medium, clamped to its own ladder, which tops out below medium
-// here at [low high max] and so resolves to high. The always-on flag is left
-// to the protocol builder, which is what keeps the model legal when no
-// effort reaches it at all.
-func TestBuildModelRequest_ThinkingAlwaysOn_TakesTheDefault(t *testing.T) {
-	t.Parallel()
-	profile := alwaysOnThinkingProfile()
-
-	// No session reasoning effort configured (empty string).
-	req := effortRequest(profile, "")
-
-	if req.ReasoningEffort == nil || *req.ReasoningEffort != "high" {
-		t.Fatalf("ReasoningEffort = %v, want high (medium clamped to [low high max])", req.ReasoningEffort)
-	}
-}
-
-// TestBuildModelRequest_ThinkingAlwaysOn_ExplicitEffortWins verifies that an
-// explicit session effort still reaches a ThinkingAlwaysOn model's request.
-func TestBuildModelRequest_ThinkingAlwaysOn_ExplicitEffortWins(t *testing.T) {
-	t.Parallel()
-	profile := alwaysOnThinkingProfile()
-
-	req := effortRequest(profile, "max")
-
-	if req.ReasoningEffort == nil || *req.ReasoningEffort != "max" {
-		t.Fatalf("ReasoningEffort = %v, want max (an explicit effort is honored)", req.ReasoningEffort)
-	}
-}
-
-// TestBuildModelRequest_ThinkingAlwaysOn_ReasoningOffOmits verifies that a
-// model the user declared reasoning=false gets no effort even when its row
-// also carries thinking_always_on: the default reaches reasoning models only,
-// and the protocol builder is what keeps a mandatory-reasoning model legal.
-func TestBuildModelRequest_ThinkingAlwaysOn_ReasoningOffOmits(t *testing.T) {
-	t.Parallel()
-	p := resolveTestProfile("lunaroute", lunarouteInstance(map[string]registry.Model{
-		"mandatory-model": {Caps: registry.Caps{Reasoning: new(false), ThinkingAlwaysOn: new(true)}},
-	}), "mandatory-model")
-	if p.SupportsReasoning() || len(p.ReasoningEffortLevels()) != 0 {
-		t.Fatalf("reasoning=false must clear the ladder: %v %v", p.SupportsReasoning(), p.ReasoningEffortLevels())
-	}
-
-	req := effortRequest(p, "")
-	if req.ReasoningEffort != nil {
-		t.Fatalf("ReasoningEffort = %q, want nil (the default reaches reasoning models only)", *req.ReasoningEffort)
-	}
 }
 
 // wireEffortEvidence reads the reasoning tier a built request body carries: the
@@ -1941,12 +1920,18 @@ func testContentFilterRecoveryAdjustsBaseline(t *testing.T, withGoalSteering boo
 
 func TestSession_ContentFilterRecovery_AdjustsTurnHistoryBaselineOnFold(t *testing.T) {
 	t.Parallel()
-	testContentFilterRecoveryAdjustsBaseline(t, false)
-}
-
-func TestSession_ContentFilterRecovery_AdjustsTurnHistoryBaselineOnFold_WithInjectedSteering(t *testing.T) {
-	t.Parallel()
-	testContentFilterRecoveryAdjustsBaseline(t, true)
+	for _, tc := range []struct {
+		name     string
+		steering bool
+	}{
+		{name: "Plain", steering: false},
+		{name: "WithInjectedSteering", steering: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testContentFilterRecoveryAdjustsBaseline(t, tc.steering)
+		})
+	}
 }
 
 // TestHandleModelError_ContentFilterRetry_PreservesConcurrentAppendDuringSlowFold
@@ -2079,12 +2064,18 @@ func testManageContextShrinksBaselineOnFold(t *testing.T, withGoalSteering bool)
 
 func TestSession_ManageContext_ShrinksBaselineOnFold(t *testing.T) {
 	t.Parallel()
-	testManageContextShrinksBaselineOnFold(t, false)
-}
-
-func TestSession_ManageContext_ShrinksBaselineOnFold_WithInjectedSteering(t *testing.T) {
-	t.Parallel()
-	testManageContextShrinksBaselineOnFold(t, true)
+	for _, tc := range []struct {
+		name     string
+		steering bool
+	}{
+		{name: "Plain", steering: false},
+		{name: "WithInjectedSteering", steering: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testManageContextShrinksBaselineOnFold(t, tc.steering)
+		})
+	}
 }
 
 // testManageContextShrinksBaselineWithStrategy pins the in-flight boundary
@@ -2198,33 +2189,22 @@ func testManageContextShrinksBaselineWithStrategy(t *testing.T, withGoalSteering
 	}
 }
 
-func TestSession_ManageContext_ShrinksBaselineOnFold_WithStrategyInjectedSteering(t *testing.T) {
+func TestSession_ManageContext_ShrinksBaselineOnFold_StrategyMatrix(t *testing.T) {
 	t.Parallel()
-	testManageContextShrinksBaselineWithStrategy(t, false, true)
-}
-
-// TestSession_ManageContext_ShrinksBaselineOnFold_WithGoalSteering_StrategyPresentButInactive
-// proves the callback no-op path composes: an ooda strategy is
-// active (so WithPostFoldInjectionCallback is wired the same way the S=2 test
-// below exercises it) but never triggers (no log entry seeded), while a goal
-// injects through runPreCompactHook. The count must be exactly the hook's
-// one turn — no double-count or drop just because a
-// WithPostFoldInjectionCallback-capable strategy happens to be configured.
-func TestSession_ManageContext_ShrinksBaselineOnFold_WithGoalSteering_StrategyPresentButInactive(t *testing.T) {
-	t.Parallel()
-	testManageContextShrinksBaselineWithStrategy(t, true, false)
-}
-
-// TestSession_ManageContext_ShrinksBaselineOnFold_WithGoalAndStrategyInjectedSteering
-// is the S=2 composition: an active goal
-// (hook-side injection) and a self-injecting strategy (strategy-side
-// injection) both fire on the same fold — a legal config the two isolated
-// S=1 variants above cannot see, since compactionEmitFunc's foldInjection
-// claim is precisely that it SUMS the two sources rather than reporting
-// whichever fired.
-func TestSession_ManageContext_ShrinksBaselineOnFold_WithGoalAndStrategyInjectedSteering(t *testing.T) {
-	t.Parallel()
-	testManageContextShrinksBaselineWithStrategy(t, true, true)
+	for _, tc := range []struct {
+		name             string
+		withGoalSteering bool
+		withStrategy     bool
+	}{
+		{name: "StrategyInjectedSteering", withGoalSteering: false, withStrategy: true},
+		{name: "GoalSteering_StrategyPresentButInactive", withGoalSteering: true, withStrategy: false},
+		{name: "GoalAndStrategyInjectedSteering", withGoalSteering: true, withStrategy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testManageContextShrinksBaselineWithStrategy(t, tc.withGoalSteering, tc.withStrategy)
+		})
+	}
 }
 
 // TestSession_ManageContext_ShrinksBaselineOnFold_MarkerBeforeBaseline pins

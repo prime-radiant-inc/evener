@@ -401,95 +401,92 @@ func TestRestoreSessionRejectedUserInputKeepsPendingResumeHooks(t *testing.T) {
 	}
 }
 
-func TestRestoreSessionRejectsCorruptTranscriptWithoutMutation(t *testing.T) {
+func TestRestoreSessionRejectsBadTranscriptWithoutMutation(t *testing.T) {
 	t.Parallel()
 	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
-	stateDir := t.TempDir()
-	meta := resumeSessionMeta(sessionID)
-	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
-		t.Fatalf("SaveSessionMeta: %v", err)
+	cases := []struct {
+		name    string
+		setup   func(t *testing.T, stateDir string) (checkAfter func(t *testing.T))
+		wantErr string
+	}{
+		{
+			name: "CorruptTranscript",
+			setup: func(t *testing.T, stateDir string) func(t *testing.T) {
+				t.Helper()
+				path := schema.SessionTranscriptPath(stateDir, sessionID)
+				body := `{"kind":"header","format_version":2,"session_id":"` + sessionID + `"}` + "\n{malformed}\n"
+				if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+					t.Fatalf("WriteFile transcript: %v", err)
+				}
+				return nil
+			},
+			wantErr: "RestoreSessionFromMeta accepted a corrupt complete transcript line",
+		},
+		{
+			name: "TranscriptSessionMismatch",
+			setup: func(t *testing.T, stateDir string) func(t *testing.T) {
+				t.Helper()
+				path := schema.SessionTranscriptPath(stateDir, sessionID)
+				body := `{"kind":"header","format_version":2,"session_id":"02wMz5Txv2enqVTitaig6F"}` + "\n"
+				if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+					t.Fatalf("WriteFile transcript: %v", err)
+				}
+				return nil
+			},
+			wantErr: "RestoreSessionFromMeta accepted another session's transcript",
+		},
+		{
+			name: "SymlinkTranscript",
+			setup: func(t *testing.T, stateDir string) func(t *testing.T) {
+				t.Helper()
+				target := filepath.Join(t.TempDir(), "target.jsonl")
+				body := `{"kind":"header","format_version":2,"session_id":"` + sessionID + `"}` + "\npartial-tail"
+				if err := os.WriteFile(target, []byte(body), 0o600); err != nil {
+					t.Fatalf("WriteFile target: %v", err)
+				}
+				path := schema.SessionTranscriptPath(stateDir, sessionID)
+				if err := os.Symlink(target, path); err != nil {
+					t.Fatalf("Symlink: %v", err)
+				}
+				return func(t *testing.T) {
+					t.Helper()
+					got, readErr := os.ReadFile(target)
+					if readErr != nil {
+						t.Fatalf("ReadFile target: %v", readErr)
+					}
+					if string(got) != body {
+						t.Fatalf("symlink target changed: got %q want %q", got, body)
+					}
+				}
+			},
+			wantErr: "RestoreSessionFromMeta followed a transcript symlink",
+		},
 	}
-	path := schema.SessionTranscriptPath(stateDir, sessionID)
-	body := `{"kind":"header","format_version":2,"session_id":"` + sessionID + `"}` + "\n{malformed}\n"
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatalf("WriteFile transcript: %v", err)
-	}
-	before := snapshotResumeIntegrityTree(t, stateDir)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stateDir := t.TempDir()
+			meta := resumeSessionMeta(sessionID)
+			if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+				t.Fatalf("SaveSessionMeta: %v", err)
+			}
+			checkAfter := tc.setup(t, stateDir)
+			before := snapshotResumeIntegrityTree(t, stateDir)
 
-	sess, err := restoreIntegritySession(stateDir, meta)
-	if sess != nil {
-		sess.Close()
-	}
-	if err == nil {
-		t.Fatal("RestoreSessionFromMeta accepted a corrupt complete transcript line")
-	}
-	if after := snapshotResumeIntegrityTree(t, stateDir); after != before {
-		t.Fatalf("failed resume mutated artifacts:\nbefore:\n%s\nafter:\n%s", before, after)
-	}
-}
-
-func TestRestoreSessionRejectsTranscriptSessionMismatchWithoutMutation(t *testing.T) {
-	t.Parallel()
-	const requestedID = "02wMz5Txv1C3Hut0M8GCeB"
-	stateDir := t.TempDir()
-	meta := resumeSessionMeta(requestedID)
-	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
-		t.Fatalf("SaveSessionMeta: %v", err)
-	}
-	path := schema.SessionTranscriptPath(stateDir, requestedID)
-	body := `{"kind":"header","format_version":2,"session_id":"02wMz5Txv2enqVTitaig6F"}` + "\n"
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatalf("WriteFile transcript: %v", err)
-	}
-	before := snapshotResumeIntegrityTree(t, stateDir)
-
-	sess, err := restoreIntegritySession(stateDir, meta)
-	if sess != nil {
-		sess.Close()
-	}
-	if err == nil {
-		t.Fatal("RestoreSessionFromMeta accepted another session's transcript")
-	}
-	if after := snapshotResumeIntegrityTree(t, stateDir); after != before {
-		t.Fatalf("failed resume mutated artifacts:\nbefore:\n%s\nafter:\n%s", before, after)
-	}
-}
-
-func TestRestoreSessionRejectsSymlinkTranscriptWithoutMutation(t *testing.T) {
-	t.Parallel()
-	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
-	stateDir := t.TempDir()
-	meta := resumeSessionMeta(sessionID)
-	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
-		t.Fatalf("SaveSessionMeta: %v", err)
-	}
-	target := filepath.Join(t.TempDir(), "target.jsonl")
-	body := `{"kind":"header","format_version":2,"session_id":"` + sessionID + `"}` + "\npartial-tail"
-	if err := os.WriteFile(target, []byte(body), 0o600); err != nil {
-		t.Fatalf("WriteFile target: %v", err)
-	}
-	path := schema.SessionTranscriptPath(stateDir, sessionID)
-	if err := os.Symlink(target, path); err != nil {
-		t.Fatalf("Symlink: %v", err)
-	}
-	before := snapshotResumeIntegrityTree(t, stateDir)
-
-	sess, err := restoreIntegritySession(stateDir, meta)
-	if sess != nil {
-		sess.Close()
-	}
-	if err == nil {
-		t.Fatal("RestoreSessionFromMeta followed a transcript symlink")
-	}
-	if after := snapshotResumeIntegrityTree(t, stateDir); after != before {
-		t.Fatalf("failed resume mutated artifacts:\nbefore:\n%s\nafter:\n%s", before, after)
-	}
-	got, readErr := os.ReadFile(target)
-	if readErr != nil {
-		t.Fatalf("ReadFile target: %v", readErr)
-	}
-	if string(got) != body {
-		t.Fatalf("symlink target changed: got %q want %q", got, body)
+			sess, err := restoreIntegritySession(stateDir, meta)
+			if sess != nil {
+				sess.Close()
+			}
+			if err == nil {
+				t.Fatal(tc.wantErr)
+			}
+			if after := snapshotResumeIntegrityTree(t, stateDir); after != before {
+				t.Fatalf("failed resume mutated artifacts:\nbefore:\n%s\nafter:\n%s", before, after)
+			}
+			if checkAfter != nil {
+				checkAfter(t)
+			}
+		})
 	}
 }
 
@@ -2365,164 +2362,156 @@ func seedJournalPendingJob(t *testing.T, root *Session, jobID, generation string
 	)
 }
 
-// TestManualRetireDoesNotWaitForARunningJobBesideTheNamer is #4528's running
-// job case: the run is in-memory owner state, so the pre-check can read it
-// without touching the journal.
-func TestManualRetireDoesNotWaitForARunningJobBesideTheNamer(t *testing.T) {
+// TestManualRetireDoesNotWaitForWorkBesideTheNamer covers the #4528 cases
+// where non-namer evidence (running job, active watch, journal-only pending
+// notification, or pending attention) refuses manual retire immediately, and
+// clearing that evidence restores the wait for the namer.
+func TestManualRetireDoesNotWaitForWorkBesideTheNamer(t *testing.T) {
 	t.Parallel()
-	root, c, clk, release := blockedNamerSession(t)
-	rec := startRunningRetirementShell(t, root)
-
-	assertManualRetireRefusedAtOnce(t, c, clk, "job", root.ID())
-
-	// Transition back to useful operation: once the run is settled, the
-	// evidence is gone and the retire waits for the namer as #3921 requires.
-	if err := finalizeRetirementShell(root, rec.JobID); err != nil {
-		t.Fatal(err)
+	cases := []struct {
+		name    string
+		blocker string
+		setup   func(t *testing.T, root *Session) (clearWork func(t *testing.T))
+	}{
+		{
+			name:    "RunningJob",
+			blocker: "job",
+			setup: func(t *testing.T, root *Session) func(t *testing.T) {
+				t.Helper()
+				rec := startRunningRetirementShell(t, root)
+				return func(t *testing.T) {
+					t.Helper()
+					if err := finalizeRetirementShell(root, rec.JobID); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
+		},
+		{
+			name:    "ActiveWatch",
+			blocker: "watch",
+			setup: func(t *testing.T, root *Session) func(t *testing.T) {
+				t.Helper()
+				registered, err := root.jobManager.configureWatch(watch.Request{Target: "caller", Source: "self", AfterSeconds: 60})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _, _ = root.jobManager.clearWatchByID(registered.WatchID) })
+				return func(t *testing.T) {
+					t.Helper()
+					if _, err := root.jobManager.clearWatchByID(registered.WatchID); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
+		},
+		{
+			name:    "JournalOnlyPendingNotification",
+			blocker: "notification",
+			setup: func(t *testing.T, root *Session) func(t *testing.T) {
+				t.Helper()
+				const jobID = "job-4528-journal"
+				const generation = "gen-4528-journal"
+				seedJournalPendingJob(t, root, jobID, generation)
+				if pending := root.peekNotifications(); pending != 0 {
+					t.Fatalf("fixture journal pending also reached the in-memory queue: %d", pending)
+				}
+				return func(t *testing.T) {
+					t.Helper()
+					appendRetirementJournalEvents(t, root, jobstore.Event{Kind: jobstore.EventJobNotificationDelivered, TS: time.Now(), JobID: jobID, TerminalGen: generation})
+				}
+			},
+		},
+		{
+			name:    "PendingAttention",
+			blocker: "notification",
+			setup: func(t *testing.T, root *Session) func(t *testing.T) {
+				t.Helper()
+				const attentionID = "attention-4528"
+				root.attentionMu.Lock()
+				if root.rootAttentionWakeIDs == nil {
+					root.rootAttentionWakeIDs = make(map[string]struct{})
+				}
+				root.rootAttentionWakeIDs[attentionID] = struct{}{}
+				root.attentionMu.Unlock()
+				return func(t *testing.T) {
+					t.Helper()
+					root.attentionMu.Lock()
+					delete(root.rootAttentionWakeIDs, attentionID)
+					root.attentionMu.Unlock()
+				}
+			},
+		},
 	}
-	assertManualRetireWaitsThenClaims(t, c, clk, release)
-}
-
-// TestManualRetireDoesNotWaitForAnActiveWatchBesideTheNamer is #4528's watch
-// case: watches are in-memory counters too.
-func TestManualRetireDoesNotWaitForAnActiveWatchBesideTheNamer(t *testing.T) {
-	t.Parallel()
-	root, c, clk, release := blockedNamerSession(t)
-	registered, err := root.jobManager.configureWatch(watch.Request{Target: "caller", Source: "self", AfterSeconds: 60})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_, _ = root.jobManager.clearWatchByID(registered.WatchID)
-	})
-
-	assertManualRetireRefusedAtOnce(t, c, clk, "watch", root.ID())
-
-	if _, err := root.jobManager.clearWatchByID(registered.WatchID); err != nil {
-		t.Fatal(err)
-	}
-	assertManualRetireWaitsThenClaims(t, c, clk, release)
-}
-
-// TestManualRetireDoesNotWaitForAJournalOnlyPendingNotificationBesideTheNamer
-// is #4528's journal case: the inbox queue does not mirror this record, so the
-// read has to see the journal itself.
-func TestManualRetireDoesNotWaitForAJournalOnlyPendingNotificationBesideTheNamer(t *testing.T) {
-	t.Parallel()
-	root, c, clk, release := blockedNamerSession(t)
-	const jobID = "job-4528-journal"
-	const generation = "gen-4528-journal"
-	seedJournalPendingJob(t, root, jobID, generation)
-	if pending := root.peekNotifications(); pending != 0 {
-		t.Fatalf("fixture journal pending also reached the in-memory queue: %d", pending)
-	}
-
-	assertManualRetireRefusedAtOnce(t, c, clk, "notification", root.ID())
-
-	// The delivery marker settles the durable notification; the retire then
-	// waits for the namer again.
-	appendRetirementJournalEvents(t, root, jobstore.Event{Kind: jobstore.EventJobNotificationDelivered, TS: time.Now(), JobID: jobID, TerminalGen: generation})
-	assertManualRetireWaitsThenClaims(t, c, clk, release)
-}
-
-// TestManualRetireDoesNotWaitForPendingAttentionBesideTheNamer is #4528's
-// attention case. The registry is set directly, as the attention tests do; the
-// read under attentionMu is the production predicate.
-func TestManualRetireDoesNotWaitForPendingAttentionBesideTheNamer(t *testing.T) {
-	t.Parallel()
-	root, c, clk, release := blockedNamerSession(t)
-	const attentionID = "attention-4528"
-	root.attentionMu.Lock()
-	if root.rootAttentionWakeIDs == nil {
-		root.rootAttentionWakeIDs = make(map[string]struct{})
-	}
-	root.rootAttentionWakeIDs[attentionID] = struct{}{}
-	root.attentionMu.Unlock()
-
-	assertManualRetireRefusedAtOnce(t, c, clk, "notification", root.ID())
-
-	root.attentionMu.Lock()
-	delete(root.rootAttentionWakeIDs, attentionID)
-	root.attentionMu.Unlock()
-	assertManualRetireWaitsThenClaims(t, c, clk, release)
-}
-
-// TestManualRetireKeepsWaitingWhenAttentionIsBusy pins the fail-closed branch:
-// attentionMu is held across durable transcript work, so a busy registry
-// reports no evidence and the retire keeps today's wait rather than skipping
-// it on an unreadable source.
-func TestManualRetireKeepsWaitingWhenAttentionIsBusy(t *testing.T) {
-	t.Parallel()
-	root, c, clk, release := blockedNamerSession(t)
-	root.attentionMu.Lock()
-	unlock := sync.OnceFunc(root.attentionMu.Unlock)
-	defer unlock()
-	assertManualRetireWaitsThenClaims(t, c, clk, func() {
-		unlock()
-		release()
-	})
-}
-
-// TestManualRetireKeepsWaitingWhenJobStateIsBusy is the same fail-closed
-// branch for jm.mu, which is held across durable store reads. The fixture
-// journal is deliberately empty, so the counter read is the only job evidence
-// and its contention is what the wait proves.
-func TestManualRetireKeepsWaitingWhenJobStateIsBusy(t *testing.T) {
-	t.Parallel()
-	root, c, clk, release := blockedNamerSession(t)
-	root.jobManager.mu.Lock()
-	unlock := sync.OnceFunc(root.jobManager.mu.Unlock)
-	defer unlock()
-	assertManualRetireWaitsThenClaims(t, c, clk, func() {
-		unlock()
-		release()
-	})
-}
-
-// TestManualRetireSnapshotCautionsWhenAttentionCannotBeRead proves the busy
-// registry is still reported as an unknown, possibly-held source in the
-// diagnostic snapshot. The namer lease already refuses the claim, so the
-// placeholder gates nothing.
-func TestManualRetireSnapshotCautionsWhenAttentionCannotBeRead(t *testing.T) {
-	t.Parallel()
-	root, c, _, _ := blockedNamerSession(t)
-	root.attentionMu.Lock()
-	unlock := sync.OnceFunc(root.attentionMu.Unlock)
-	defer unlock()
-	claim, snapshot, err := c.TryClaim(true)
-	unlock()
-	if claim != nil {
-		_ = c.Abort(claim, "")
-		t.Fatalf("claim passed a held attention registry: %+v", snapshot)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !hasRetirementBlockerFor(snapshot.Blockers, "notification", root.ID()) {
-		t.Fatalf("refusal snapshot lost the unreadable attention caution: %+v", snapshot.Blockers)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, c, clk, release := blockedNamerSession(t)
+			clearWork := tc.setup(t, root)
+			assertManualRetireRefusedAtOnce(t, c, clk, tc.blocker, root.ID())
+			clearWork(t)
+			assertManualRetireWaitsThenClaims(t, c, clk, release)
+		})
 	}
 }
 
-// TestManualRetireSnapshotCautionsWhenJobStateIsBusy is the same caution for a
-// busy jm.mu. The namer lease already refuses the claim, so the placeholder
-// gates nothing.
-func TestManualRetireSnapshotCautionsWhenJobStateIsBusy(t *testing.T) {
+// TestManualRetireKeepsWaitingWhenStateIsBusy pins the fail-closed wait branch
+// when attentionMu or jm.mu is contended.
+func TestManualRetireKeepsWaitingWhenStateIsBusy(t *testing.T) {
 	t.Parallel()
-	root, c, _, _ := blockedNamerSession(t)
-	root.jobManager.mu.Lock()
-	unlock := sync.OnceFunc(root.jobManager.mu.Unlock)
-	defer unlock()
-	claim, snapshot, err := c.TryClaim(true)
-	unlock()
-	if claim != nil {
-		_ = c.Abort(claim, "")
-		t.Fatalf("claim passed a held job manager: %+v", snapshot)
+	cases := []struct {
+		name string
+		lock func(*Session) func()
+	}{
+		{name: "Attention", lock: func(r *Session) func() { r.attentionMu.Lock(); return r.attentionMu.Unlock }},
+		{name: "JobState", lock: func(r *Session) func() { r.jobManager.mu.Lock(); return r.jobManager.mu.Unlock }},
 	}
-	if err != nil {
-		t.Fatal(err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, c, clk, release := blockedNamerSession(t)
+			unlock := sync.OnceFunc(tc.lock(root))
+			defer unlock()
+			assertManualRetireWaitsThenClaims(t, c, clk, func() {
+				unlock()
+				release()
+			})
+		})
 	}
-	if !hasRetirementBlockerFor(snapshot.Blockers, "job", root.ID()) {
-		t.Fatalf("refusal snapshot lost the unreadable job-state caution: %+v", snapshot.Blockers)
+}
+
+// TestManualRetireSnapshotCautionsWhenStateIsBusy proves contended attentionMu
+// and jm.mu are reported as unknown, possibly-held sources in the diagnostic
+// snapshot.
+func TestManualRetireSnapshotCautionsWhenStateIsBusy(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		blocker string
+		lock    func(*Session) func()
+	}{
+		{name: "AttentionCannotBeRead", blocker: "notification", lock: func(r *Session) func() { r.attentionMu.Lock(); return r.attentionMu.Unlock }},
+		{name: "JobStateIsBusy", blocker: "job", lock: func(r *Session) func() { r.jobManager.mu.Lock(); return r.jobManager.mu.Unlock }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, c, _, _ := blockedNamerSession(t)
+			unlock := sync.OnceFunc(tc.lock(root))
+			defer unlock()
+			claim, snapshot, err := c.TryClaim(true)
+			unlock()
+			if claim != nil {
+				_ = c.Abort(claim, "")
+				t.Fatalf("claim passed a held %s lock: %+v", tc.name, snapshot)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !hasRetirementBlockerFor(snapshot.Blockers, tc.blocker, root.ID()) {
+				t.Fatalf("refusal snapshot lost the unreadable %s caution: %+v", tc.name, snapshot.Blockers)
+			}
+		})
 	}
 }
 
