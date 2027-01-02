@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/appwire"
@@ -98,7 +100,7 @@ func TestLoadSessionJobActivityTree_TuesdayFullyFoldsAndFullyPaginates(t *testin
 		// developer machine. Three full pages and a partial fourth take every
 		// continuation step the walk has, so the race detector sees the same
 		// paths, and the uninstrumented run keeps the Tuesday-sized history.
-		totalJobs = 3*activityMaxWorkUnits + 1
+		totalJobs = 3*activityquery.MaxWorkUnits + 1
 	}
 	jobsPath := writeJobLogFast(t, stateDir, rootID, totalJobs)
 	savePastActivityMeta(t, stateDir, rootID, "Root")
@@ -115,14 +117,14 @@ func TestLoadSessionJobActivityTree_TuesdayFullyFoldsAndFullyPaginates(t *testin
 		t.Fatalf("loaded %d records, want the complete %d — a ceiling truncated legitimate history", activityJobListLen(records), totalJobs)
 	}
 
-	// PROJECTION still paginates one response at a time (activityMaxWorkUnits
+	// PROJECTION still paginates one response at a time (activityquery.MaxWorkUnits
 	// per page is a deliberate, separate response-size bound, not a load-time
 	// ceiling) — but paginating all the way through must show every job
 	// exactly once: no gaps (a job silently dropped), no repeats (a
 	// continuation that never advances, looping the same page forever).
 	seen := make(map[string]bool, totalJobs)
 	params := appwire.JobsListParams{Ref: "local:" + rootID}
-	const maxPages = 200 // generous: totalJobs/activityMaxWorkUnits is at most ~100
+	const maxPages = 200 // generous: totalJobs/activityquery.MaxWorkUnits is at most ~100
 	pages := 0
 	for {
 		pages++
@@ -166,12 +168,12 @@ func TestLoadSessionJobActivityTree_TuesdayFullyFoldsAndFullyPaginates(t *testin
 //
 // Not parallel: testing.AllocsPerRun counts every allocation in the process.
 func TestLoadSessionJobActivityTree_PageCostDoesNotGrowWithHistory(t *testing.T) {
-	const shortHistory = 3 * activityMaxWorkUnits
-	longHistory := 12 * activityMaxWorkUnits
+	const shortHistory = 3 * activityquery.MaxWorkUnits
+	longHistory := 12 * activityquery.MaxWorkUnits
 	if raceDetectorEnabled {
 		// Allocation counts are the same under -race; a shorter long history
 		// keeps this serial test's one-time write and fold cheap there.
-		longHistory = 6 * activityMaxWorkUnits
+		longHistory = 6 * activityquery.MaxWorkUnits
 	}
 	short := secondPageAllocations(t, "shorthistory", shortHistory)
 	long := secondPageAllocations(t, "longhistory", longHistory)
@@ -373,7 +375,7 @@ func TestLiveActivityBase_ReadsOnlyTheAppendedDelta(t *testing.T) {
 	if s.jobManager == nil || s.jobManager.store == nil {
 		t.Fatal("test session has no job store")
 	}
-	const total = 3 * activityMaxWorkUnits
+	const total = 3 * activityquery.MaxWorkUnits
 	seedLiveShellStarts(t, s, total)
 	calls := spyLiveActivityScans(t)
 
@@ -381,7 +383,7 @@ func TestLiveActivityBase_ReadsOnlyTheAppendedDelta(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first loadLiveActivityBase: %v", err)
 	}
-	if got := activityJobListLen(first.snapshot.Jobs); got != total {
+	if got := activityJobListLen(first.Snapshot.Jobs); got != total {
 		t.Fatalf("first load = %d records, want the complete %d", got, total)
 	}
 	if len(*calls) != 1 || (*calls)[0].fromOffset != 0 || (*calls)[0].eventsRead != total {
@@ -394,7 +396,7 @@ func TestLiveActivityBase_ReadsOnlyTheAppendedDelta(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second loadLiveActivityBase: %v", err)
 	}
-	if got := activityJobListLen(second.snapshot.Jobs); got != total {
+	if got := activityJobListLen(second.Snapshot.Jobs); got != total {
 		t.Fatalf("second load = %d records, want %d", got, total)
 	}
 	if len(*calls) != 0 {
@@ -413,7 +415,7 @@ func TestLiveActivityBase_ReadsOnlyTheAppendedDelta(t *testing.T) {
 	if err != nil {
 		t.Fatalf("third loadLiveActivityBase: %v", err)
 	}
-	if got := activityJobListLen(third.snapshot.Jobs); got != total+1 {
+	if got := activityJobListLen(third.Snapshot.Jobs); got != total+1 {
 		t.Fatalf("third load = %d records, want %d", got, total+1)
 	}
 	if len(*calls) != 1 || (*calls)[0].fromOffset == 0 || (*calls)[0].eventsRead != 1 {
@@ -450,7 +452,7 @@ func TestLiveActivityBase_FoldsOnlyCommittedBytes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadLiveActivityBase: %v", err)
 	}
-	if got := activityJobListLen(base.snapshot.Jobs); got != 3 {
+	if got := activityJobListLen(base.Snapshot.Jobs); got != 3 {
 		t.Fatalf("load = %d records, want 3", got)
 	}
 	snapshot, err := s.jobManager.store.CommittedJournal(context.Background())
@@ -472,7 +474,7 @@ func TestLiveActivityBase_FoldsOnlyCommittedBytes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadLiveActivityBase at an unchanged boundary: %v", err)
 	}
-	if got := activityJobListLen(again.snapshot.Jobs); got != 3 {
+	if got := activityJobListLen(again.Snapshot.Jobs); got != 3 {
 		t.Fatalf("load = %d records at an unchanged boundary, want the same 3", got)
 	}
 	if len(*calls) != 0 {
@@ -500,7 +502,7 @@ func TestLiveActivityBase_FoldsOnlyCommittedBytes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadLiveActivityBase after a committed append: %v", err)
 	}
-	if got := activityJobListLen(after.snapshot.Jobs); got != 4 {
+	if got := activityJobListLen(after.Snapshot.Jobs); got != 4 {
 		t.Fatalf("load = %d records after a committed append, want 4", got)
 	}
 	if len(*calls) != 1 || (*calls)[0].fromOffset == 0 || (*calls)[0].eventsRead != 1 || (*calls)[0].endOffset != moved {
@@ -622,7 +624,7 @@ func TestLiveActivityBase_LastWaiterLeavingStopsTheScan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load after abandonment: %v", err)
 	}
-	if got := activityJobListLen(after.snapshot.Jobs); got != 3 {
+	if got := activityJobListLen(after.Snapshot.Jobs); got != 3 {
 		t.Fatalf("load after abandonment = %d records, want the 3 committed ones", got)
 	}
 	if got := scans.Load(); got != 2 {
@@ -685,7 +687,7 @@ func TestLiveActivityBase_RewritesInPlaceInvalidateTheFold(t *testing.T) {
 		t.Fatalf("load after an in-place rewrite: %v", err)
 	}
 	var ids []string
-	for rec := range base.snapshot.Jobs.Records(base.snapshot.SessionID, jobstore.Shell, 0) {
+	for rec := range base.Snapshot.Jobs.Records(base.Snapshot.SessionID, jobstore.Shell, 0) {
 		ids = append(ids, rec.JobID)
 	}
 	if len(ids) != 3 {
@@ -744,7 +746,7 @@ func TestLiveActivityBase_RewritesInPlaceInvalidateTheFold(t *testing.T) {
 		t.Fatalf("load after a rewrite and append: %v", err)
 	}
 	var stalledIDs []string
-	for rec := range stalled.snapshot.Jobs.Records(stalled.snapshot.SessionID, jobstore.Shell, 0) {
+	for rec := range stalled.Snapshot.Jobs.Records(stalled.Snapshot.SessionID, jobstore.Shell, 0) {
 		stalledIDs = append(stalledIDs, rec.JobID)
 	}
 	if slices.Contains(stalledIDs, "job_live_000000") {
@@ -782,7 +784,7 @@ func TestLiveActivityBase_TruncationRenumbersAPagePinsTheEpoch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first load: %v", err)
 	}
-	if got := before.snapshot.JobsEpoch; got != 0 {
+	if got := before.Snapshot.JobsEpoch; got != 0 {
 		t.Fatalf("first fold reports epoch %d, want 0: nothing was rebuilt yet", got)
 	}
 
@@ -802,11 +804,11 @@ func TestLiveActivityBase_TruncationRenumbersAPagePinsTheEpoch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load after truncation: %v", err)
 	}
-	if got := activityJobListLen(after.snapshot.Jobs); got != 1 {
+	if got := activityJobListLen(after.Snapshot.Jobs); got != 1 {
 		t.Fatalf("load after truncation = %d records, want the 1 the file still has", got)
 	}
-	if after.snapshot.JobsEpoch == before.snapshot.JobsEpoch {
-		t.Fatalf("epoch = %d after a rebuild that removed rows, want an advance from %d", after.snapshot.JobsEpoch, before.snapshot.JobsEpoch)
+	if after.Snapshot.JobsEpoch == before.Snapshot.JobsEpoch {
+		t.Fatalf("epoch = %d after a rebuild that removed rows, want an advance from %d", after.Snapshot.JobsEpoch, before.Snapshot.JobsEpoch)
 	}
 
 	// Resuming is fenced on two things: the epochs and, for a live root, the
@@ -814,16 +816,20 @@ func TestLiveActivityBase_TruncationRenumbersAPagePinsTheEpoch(t *testing.T) {
 	// the epoch separates them.
 	revision := s.jobActivityClock.Revision()
 	mint := func(jobsEpoch uint64) string {
-		return encodeActivityContinuation(activityContinuation{
-			Version:   activityContinuationVersion,
+		raw, err := json.Marshal(activityquery.Continuation{
+			Version:   3,
 			RootID:    s.ID(),
 			SessionID: s.ID(),
 			Revision:  revision,
 			JobsEpoch: jobsEpoch,
 		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return base64.RawURLEncoding.EncodeToString(raw)
 	}
-	beforeTruncation := mint(before.snapshot.JobsEpoch)
-	afterTruncation := mint(after.snapshot.JobsEpoch)
+	beforeTruncation := mint(before.Snapshot.JobsEpoch)
+	afterTruncation := mint(after.Snapshot.JobsEpoch)
 	if beforeTruncation == afterTruncation {
 		t.Fatal("the two tokens are identical, so the fixture never moved the epoch")
 	}
@@ -901,19 +907,19 @@ func TestLiveActivityBase_KeepsARunningJobWhoseStartWasTruncatedAway(t *testing.
 		t.Fatalf("load after truncation: %v", err)
 	}
 	var ids []string
-	for rec := range base.snapshot.Jobs.Records(base.snapshot.SessionID, jobstore.Shell, 0) {
+	for rec := range base.Snapshot.Jobs.Records(base.Snapshot.SessionID, jobstore.Shell, 0) {
 		ids = append(ids, rec.JobID)
 	}
 	if !slices.Contains(ids, runningID) {
 		t.Fatalf("records after truncation = %v, want the still-running %q kept", ids, runningID)
 	}
-	if got := base.snapshot.Jobs.Counts(base.snapshot.SessionID).Shell; got != len(ids) || got != 1 {
+	if got := base.Snapshot.Jobs.Counts(base.Snapshot.SessionID).Shell; got != len(ids) || got != 1 {
 		t.Fatalf("shell count = %d over %v, want the running job counted once", got, ids)
 	}
 	// It pages: the record after skipping the only shell entry is nothing, and
 	// the entry itself is reachable at position 0.
 	var paged []string
-	for rec := range base.snapshot.Jobs.Records(base.snapshot.SessionID, jobstore.Shell, 0) {
+	for rec := range base.Snapshot.Jobs.Records(base.Snapshot.SessionID, jobstore.Shell, 0) {
 		paged = append(paged, rec.JobID)
 	}
 	if len(paged) != 1 || paged[0] != runningID {
@@ -938,13 +944,13 @@ func TestLiveActivityBase_KeepsARunningJobWhoseStartWasTruncatedAway(t *testing.
 		t.Fatalf("load after the unrelated append: %v", err)
 	}
 	var afterAppend []string
-	for rec := range refreshed.snapshot.Jobs.Records(refreshed.snapshot.SessionID, jobstore.Shell, 0) {
+	for rec := range refreshed.Snapshot.Jobs.Records(refreshed.Snapshot.SessionID, jobstore.Shell, 0) {
 		afterAppend = append(afterAppend, rec.JobID)
 	}
 	if !slices.Contains(afterAppend, runningID) {
 		t.Fatalf("records after an unrelated append = %v, want the still-running %q still kept", afterAppend, runningID)
 	}
-	if got, want := refreshed.snapshot.Jobs.Counts(refreshed.snapshot.SessionID).Shell, len(afterAppend); got != want {
+	if got, want := refreshed.Snapshot.Jobs.Counts(refreshed.Snapshot.SessionID).Shell, len(afterAppend); got != want {
 		t.Fatalf("shell count = %d over %v, want %d: a stranded running job is still counted", got, afterAppend, want)
 	}
 	// Retirement: once the job is no longer running, the fallback stops keeping
@@ -956,7 +962,7 @@ func TestLiveActivityBase_KeepsARunningJobWhoseStartWasTruncatedAway(t *testing.
 	if err != nil {
 		t.Fatalf("load after the job stopped: %v", err)
 	}
-	for rec := range retired.snapshot.Jobs.Records(retired.snapshot.SessionID, jobstore.Shell, 0) {
+	for rec := range retired.Snapshot.Jobs.Records(retired.Snapshot.SessionID, jobstore.Shell, 0) {
 		if rec.JobID == runningID {
 			t.Fatalf("records after the job stopped = %v, want %q retired", afterAppend, runningID)
 		}
@@ -1028,7 +1034,7 @@ func TestLiveActivityBase_CompletionAfterATruncatedStartStillPagesAsShell(t *tes
 		t.Fatalf("load after the completion: %v", err)
 	}
 	var ids []string
-	for rec := range base.snapshot.Jobs.Records(base.snapshot.SessionID, jobstore.Shell, 0) {
+	for rec := range base.Snapshot.Jobs.Records(base.Snapshot.SessionID, jobstore.Shell, 0) {
 		ids = append(ids, rec.JobID)
 	}
 	if !slices.Contains(ids, runningID) {
@@ -1037,7 +1043,7 @@ func TestLiveActivityBase_CompletionAfterATruncatedStartStillPagesAsShell(t *tes
 	// The row the page renders is the manager's live record, not the durable
 	// completion: a page that shows a running job as unsupported or as finished
 	// would be reporting the truncation rather than the job.
-	for rec := range base.snapshot.Jobs.Records(base.snapshot.SessionID, jobstore.Shell, 0) {
+	for rec := range base.Snapshot.Jobs.Records(base.Snapshot.SessionID, jobstore.Shell, 0) {
 		if rec.JobID != runningID {
 			continue
 		}
@@ -1048,10 +1054,10 @@ func TestLiveActivityBase_CompletionAfterATruncatedStartStillPagesAsShell(t *tes
 			t.Fatalf("rendered type = %q, want %q", rec.Type, jobstore.JobShell)
 		}
 	}
-	if got := base.snapshot.Jobs.Counts(base.snapshot.SessionID).Shell; got != 1 {
+	if got := base.Snapshot.Jobs.Counts(base.Snapshot.SessionID).Shell; got != 1 {
 		t.Fatalf("shell count = %d, want 1: the completion must not turn a running shell job into an unsupported record", got)
 	}
-	if got := base.snapshot.Jobs.Counts(base.snapshot.SessionID).Unsupported; got != 0 {
+	if got := base.Snapshot.Jobs.Counts(base.Snapshot.SessionID).Unsupported; got != 0 {
 		t.Fatalf("unsupported count = %d, want 0: the same row must not be counted twice", got)
 	}
 }
@@ -1119,7 +1125,7 @@ func TestLiveActivityBase_WarmRefreshAfterARebuildKeepsTheStrandedJob(t *testing
 		t.Fatalf("load after truncation: %v", err)
 	}
 	var ids []string
-	for rec := range warm.snapshot.Jobs.Records(warm.snapshot.SessionID, jobstore.Shell, 0) {
+	for rec := range warm.Snapshot.Jobs.Records(warm.Snapshot.SessionID, jobstore.Shell, 0) {
 		ids = append(ids, rec.JobID)
 	}
 	if len(ids) != 601 || !slices.Contains(ids, runningID) {
@@ -1133,7 +1139,7 @@ func TestLiveActivityBase_WarmRefreshAfterARebuildKeepsTheStrandedJob(t *testing
 		t.Fatalf("second load: %v", err)
 	}
 	var againIDs []string
-	for rec := range again.snapshot.Jobs.Records(again.snapshot.SessionID, jobstore.Shell, 0) {
+	for rec := range again.Snapshot.Jobs.Records(again.Snapshot.SessionID, jobstore.Shell, 0) {
 		againIDs = append(againIDs, rec.JobID)
 	}
 	if len(againIDs) != 601 || !slices.Contains(againIDs, runningID) {
@@ -1157,7 +1163,7 @@ func TestLiveActivityBase_WarmRefreshAfterARebuildKeepsTheStrandedJob(t *testing
 		t.Fatalf("load after the job regained a durable row: %v", err)
 	}
 	occurrences := 0
-	for rec := range regained.snapshot.Jobs.Records(regained.snapshot.SessionID, jobstore.Shell, 0) {
+	for rec := range regained.Snapshot.Jobs.Records(regained.Snapshot.SessionID, jobstore.Shell, 0) {
 		if rec.JobID == runningID {
 			occurrences++
 		}
@@ -1167,7 +1173,7 @@ func TestLiveActivityBase_WarmRefreshAfterARebuildKeepsTheStrandedJob(t *testing
 	}
 	// 600 seeded rows plus this job's own start, which the fold now carries:
 	// the stranded chunk is gone because its row is back in the durable order.
-	if got, want := regained.snapshot.Jobs.Counts(regained.snapshot.SessionID).Shell, 601; got != want {
+	if got, want := regained.Snapshot.Jobs.Counts(regained.Snapshot.SessionID).Shell, 601; got != want {
 		t.Fatalf("shell count = %d after the job regained a durable row, want %d", got, want)
 	}
 }
@@ -1221,7 +1227,7 @@ func TestLiveActivityBase_RefreshAfterAnOrdinaryAppendPlacesTheAppendedJobOnce(t
 	if err != nil {
 		t.Fatalf("load after truncation: %v", err)
 	}
-	if !containsJob(rebuilt.snapshot.Jobs, rebuilt.snapshot.SessionID, strandedID) {
+	if !containsJob(rebuilt.Snapshot.Jobs, rebuilt.Snapshot.SessionID, strandedID) {
 		t.Fatal("the rebuilt page did not strand the running job")
 	}
 
@@ -1245,7 +1251,7 @@ func TestLiveActivityBase_RefreshAfterAnOrdinaryAppendPlacesTheAppendedJobOnce(t
 	// Correctness with it: the appended job is durable, so it is placed in the
 	// durable order exactly once, and the stranded one is still reported.
 	var ids []string
-	for rec := range refreshed.snapshot.Jobs.Records(refreshed.snapshot.SessionID, jobstore.Shell, 0) {
+	for rec := range refreshed.Snapshot.Jobs.Records(refreshed.Snapshot.SessionID, jobstore.Shell, 0) {
 		ids = append(ids, rec.JobID)
 	}
 	if count := occurrenceCount(ids, appendedID); count != 1 {
@@ -1312,7 +1318,7 @@ func TestLiveActivityBase_EachLiveSnapshotKeepsItsOwnStrandedJobs(t *testing.T) 
 	if err != nil {
 		t.Fatalf("load after truncation: %v", err)
 	}
-	if !containsJob(rebuilt.snapshot.Jobs, rebuilt.snapshot.SessionID, firstID) {
+	if !containsJob(rebuilt.Snapshot.Jobs, rebuilt.Snapshot.SessionID, firstID) {
 		t.Fatal("the rebuilt page did not strand the running job")
 	}
 
@@ -1327,10 +1333,10 @@ func TestLiveActivityBase_EachLiveSnapshotKeepsItsOwnStrandedJobs(t *testing.T) 
 	if err != nil {
 		t.Fatalf("second load: %v", err)
 	}
-	if !containsJob(later.snapshot.Jobs, later.snapshot.SessionID, secondID) {
+	if !containsJob(later.Snapshot.Jobs, later.Snapshot.SessionID, secondID) {
 		t.Fatal("a job that became live after the fold was published lost its stranded row: the memo answered for the wrong live set")
 	}
-	if !containsJob(later.snapshot.Jobs, later.snapshot.SessionID, firstID) {
+	if !containsJob(later.Snapshot.Jobs, later.Snapshot.SessionID, firstID) {
 		t.Fatal("the job both snapshots name lost its stranded row")
 	}
 }
@@ -1419,12 +1425,12 @@ func TestLiveActivityBase_OutOfOrderAppendAdvancesTheEpoch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load after the out-of-order append: %v", err)
 	}
-	if after.snapshot.JobsEpoch == before.snapshot.JobsEpoch {
-		t.Fatalf("epoch = %d after a refold that inserted a row ahead of folded ones, want an advance from %d", after.snapshot.JobsEpoch, before.snapshot.JobsEpoch)
+	if after.Snapshot.JobsEpoch == before.Snapshot.JobsEpoch {
+		t.Fatalf("epoch = %d after a refold that inserted a row ahead of folded ones, want an advance from %d", after.Snapshot.JobsEpoch, before.Snapshot.JobsEpoch)
 	}
 	// The row is there, and it is ahead of the jobs it precedes in seq order.
 	var ids []string
-	for rec := range after.snapshot.Jobs.Records(after.snapshot.SessionID, jobstore.Shell, 0) {
+	for rec := range after.Snapshot.Jobs.Records(after.Snapshot.SessionID, jobstore.Shell, 0) {
 		ids = append(ids, rec.JobID)
 	}
 	if len(ids) != 3 || ids[0] != "job_out_of_order" {
@@ -1473,7 +1479,7 @@ func TestLiveActivityBase_ObsoleteSnapshotIsResampledBeforeScanning(t *testing.T
 	if err != nil {
 		t.Fatalf("load after truncation: %v", err)
 	}
-	if got := activityJobListLen(repaired.snapshot.Jobs); got != 1 {
+	if got := activityJobListLen(repaired.Snapshot.Jobs); got != 1 {
 		t.Fatalf("repaired load = %d records, want the 1 the file still has", got)
 	}
 	committed, err := s.jobManager.store.CommittedJournal(context.Background())
@@ -1509,8 +1515,8 @@ func TestLiveActivityBase_ObsoleteSnapshotIsResampledBeforeScanning(t *testing.T
 	// The epoch is the published fold's: the stale request answered for the
 	// current content, so it must not hand a page an epoch from before the
 	// repair it did not perform.
-	if folded.Epoch != repaired.snapshot.JobsEpoch {
-		t.Fatalf("stalled read epoch = %d, want the repaired fold's %d", folded.Epoch, repaired.snapshot.JobsEpoch)
+	if folded.Epoch != repaired.Snapshot.JobsEpoch {
+		t.Fatalf("stalled read epoch = %d, want the repaired fold's %d", folded.Epoch, repaired.Snapshot.JobsEpoch)
 	}
 }
 
@@ -1570,7 +1576,7 @@ func TestLiveActivityBase_RebuildsAfterAConfirmedTruncation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load after truncation: %v", err)
 	}
-	if got := activityJobListLen(base.snapshot.Jobs); got != 1 {
+	if got := activityJobListLen(base.Snapshot.Jobs); got != 1 {
 		t.Fatalf("load after truncation = %d records, want the 1 the file still has", got)
 	}
 	// It rebuilt, so the scan started at byte zero rather than resuming past
@@ -1606,7 +1612,7 @@ func TestLiveActivityBase_RetainsItsFoldAcrossManyJournals(t *testing.T) {
 	if s.jobManager == nil || s.jobManager.store == nil {
 		t.Fatal("test session has no job store")
 	}
-	const total = 2 * activityMaxWorkUnits
+	const total = 2 * activityquery.MaxWorkUnits
 	seedLiveShellStarts(t, s, total)
 
 	if _, err := loadLiveActivityBase(context.Background(), s); err != nil {
@@ -1644,7 +1650,7 @@ func TestLiveActivityBase_RetainsItsFoldAcrossManyJournals(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadLiveActivityBase after visiting descendants: %v", err)
 	}
-	if got := activityJobListLen(again.snapshot.Jobs); got != total {
+	if got := activityJobListLen(again.Snapshot.Jobs); got != total {
 		t.Fatalf("load = %d records, want the complete %d", got, total)
 	}
 	if len(*calls) != 0 {
@@ -1682,7 +1688,7 @@ func TestLiveActivityBase_RetainsItsFoldAcrossManyJournals(t *testing.T) {
 // refresh, which would make the two lanes look alike for a reason that has
 // nothing to do with either read.
 func BenchmarkLiveActivityBase_RefreshRowsRead(b *testing.B) {
-	const total = 3 * activityMaxWorkUnits
+	const total = 3 * activityquery.MaxWorkUnits
 	for _, shape := range []string{"unchanged-journal", "after-one-append"} {
 		b.Run("store-load/"+shape, func(b *testing.B) {
 			benchRefresh(b, total, shape, false)
@@ -1783,7 +1789,7 @@ func benchRefresh(b *testing.B, total int, shape string, fold bool) {
 			if err != nil {
 				b.Fatalf("loadLiveActivityBase: %v", err)
 			}
-			recordsReturned += int64(activityJobListLen(loaded.snapshot.Jobs))
+			recordsReturned += int64(activityJobListLen(loaded.Snapshot.Jobs))
 			return
 		}
 		records, err := s.jobManager.store.Load()
