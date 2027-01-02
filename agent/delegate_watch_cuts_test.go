@@ -8,8 +8,58 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 )
+
+func TestDelegateWatch_RunEndMissingReceiverTranscript(t *testing.T) {
+	t.Parallel()
+	for _, cut := range []string{"outcome", "pending"} {
+		t.Run(cut, func(t *testing.T) {
+			f := newStableWatchRuntimeBase(t, nil)
+			f.root.clock = agenttest.NewFakeClock()
+			c := f.controller
+			created := delegateControllerCreatedEvent("dlg_receiver", "dlg_source")
+			desc := &created.Created.Descriptor
+			desc.ResolvedModel, desc.ResolvedProfileID = "test-model", "test-profile"
+			writeRawSessionMeta(t, schema.SessionMetaPath(c.stateDir, desc.ChildSessionID), schema.SessionMeta{ID: desc.ChildSessionID})
+			c.mu.Lock()
+			_, err := c.appendLocked(created)
+			c.mu.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			receiver := &Session{id: desc.ChildSessionID, owningDelegateID: created.DelegateID, delegateController: c}
+			lease := leaseForRun("dlg_source", 1)
+			binding := delegateWatchSourceBinding{runtime: f.source, lease: &lease}
+			if _, err := receiver.configureStableWatchOnSource("parent", binding, requireDelegateWatchArgs(t)); err != nil {
+				t.Fatal(err)
+			}
+			if cut == "outcome" {
+				failAppendN(f.sourceJM, jobstore.EventWatchSendPending, 1)
+			}
+			plans, err := c.FinishGeneration(lease, delegateFinish{})
+			if err != nil || len(plans.deliveries) != 1 {
+				t.Fatalf("finish: %d deliveries, err = %v", len(plans.deliveries), err)
+			}
+			plan := plans.deliveries[0]
+			if _, deferred, err := f.root.acceptDelegateDeliveryPlan(plan); err != nil || deferred {
+				t.Fatalf("accept: deferred = %t, err = %v", deferred, err)
+			}
+			f.bootstrapTwice(t)
+			entries := readAttentionTranscriptEntries(t, f.rootTranscriptPath)
+			if len(entries) != 1 || entries[0].Turn.AttentionID != delegateAttentionID(plan.deliveryID) {
+				t.Fatalf("root attention = %+v", entries)
+			}
+			log := loadJobStoreEvents(t, f.sourceJM)
+			if len(log) != 4 || log[1].Kind != jobstore.EventWatchSendPending || !log[1].WatchSend.EndNotice ||
+				log[1].WatchSend.ReceiverSessionID != receiver.ID() || !exactWatchSendEvent(log[3], jobstore.EventWatchSendDropped, *log[1].WatchSend) ||
+				log[3].WatchSend.DiagnosticReason == "" || len(jobstore.FoldWatchSends(log).Pending) != 0 {
+				t.Fatalf("missing receiver settlement = %+v", log)
+			}
+		})
+	}
+}
 
 func TestDelegateWatch_RunEndJournalCuts(t *testing.T) {
 	t.Parallel()

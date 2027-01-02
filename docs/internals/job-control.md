@@ -1294,7 +1294,9 @@ Rules:
   suppressed event can leave the watch silent. Clearing or replacing the watch
   before the run ends cancels this promise.
 - The notice follows the run's ordinary result to that receiver, even if the
-  receiver is busy. It adds no callback or result.
+  receiver is busy. It adds no callback or result. If a nested receiver's
+  transcript is missing, restore defers delivery until it classifies the
+  receiver. Only permanent closure lets it record the exact send as dropped.
 - A structured terminal shell notification names `read_transcript(transcript_ref="job:<job_id>")`. Delegate attention names `delegate_id` and the child session transcript ref, never a job read. References do not widen list/status/stop/watch scope.
 - `SessionMeta.ObservedBy` can retain historical observer IDs.
   Doctor reads them for `tree --observers`. Do not infer an active

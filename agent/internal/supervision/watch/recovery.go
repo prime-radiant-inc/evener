@@ -25,8 +25,9 @@ type BootstrapSnapshot struct {
 }
 
 type ReceiverSnapshot struct {
-	SessionID     string
-	TranscriptRef string
+	SessionID         string
+	TranscriptRef     string
+	PermanentlyClosed bool
 }
 
 type ReplayAction uint8
@@ -239,13 +240,26 @@ func (snapshot BootstrapSnapshot) repairPending(store *jobstore.Store, eventsLog
 			now = snapshot.Now()
 		}
 		open := snapshot.AttentionOpen.OrDefault()
+		kind := jobstore.EventWatchSendDelivered
 		if _, err := delivery.AppendColdNotification(path, receiver.SessionID, StableAttentionID(state), NotificationContent(state.Frame), now, open); err != nil {
-			return err
+			if state.SourceDelegateID == "" || state.ReceiverDelegateID == "" || !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			// An opener can lose an auxiliary file. Only the receiver's own
+			// absence and durable closure make this cursor undeliverable.
+			if _, statErr := os.Stat(path); !errors.Is(statErr, os.ErrNotExist) {
+				return err
+			}
+			if !receiver.PermanentlyClosed {
+				continue // Replay again after bootstrap classifies missing inputs.
+			}
+			kind = jobstore.EventWatchSendDropped
+			state.DiagnosticReason = "closed watch receiver has no transcript"
 		}
 		if err := store.Append(jobstore.Event{
-			Kind:      jobstore.EventWatchSendDelivered,
+			Kind:      kind,
 			TS:        now,
-			WatchSend: exact,
+			WatchSend: &state,
 		}); err != nil {
 			return err
 		}

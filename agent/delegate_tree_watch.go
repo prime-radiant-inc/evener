@@ -422,8 +422,9 @@ func (c *delegateTreeController) stableWatchBootstrapSnapshot() watch.BootstrapS
 		descriptor := aggregate.Descriptor
 		paths[filepath.Join(jobsDir(c.stateDir, descriptor.ChildSessionID), "jobs.jsonl")] = struct{}{}
 		receivers[id] = watch.ReceiverSnapshot{
-			SessionID:     descriptor.ChildSessionID,
-			TranscriptRef: descriptor.TranscriptRef,
+			SessionID:         descriptor.ChildSessionID,
+			TranscriptRef:     descriptor.TranscriptRef,
+			PermanentlyClosed: !aggregate.Resumable && aggregate.Phase == delegatestore.PhaseClosed,
 		}
 	}
 	storePaths := make([]string, 0, len(paths))
