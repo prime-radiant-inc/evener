@@ -1,7 +1,7 @@
 // @vitest-environment node
 
 import { describe, expect, test } from "vitest";
-import delegateUserStopGo from "../../agent/delegate_user_stop.go?raw";
+import delegateSendGo from "../../agent/delegate_send.go?raw";
 import foldGo from "../../agent/internal/delegatestore/fold.go?raw";
 import {
   decodeNotificationEntities,
@@ -1722,7 +1722,7 @@ test("machinery stop stubs do not parse as the subagent's message", () => {
 test("the machinery stub set tracks the daemon's own pinned literals", () => {
   const literals = [
     /Message:\s*json\.RawMessage\(`"([^"`]+)"`\)/.exec(foldGo)?.[1],
-    /delegateUserStopMessage\s*=\s*"([^"]+)"/.exec(delegateUserStopGo)?.[1],
+    /delegateUserStopMessage\s*=\s*"([^"]+)"/.exec(delegateSendGo)?.[1],
   ].filter((literal): literal is string => literal !== undefined);
   // The extraction itself is the alarm: a reworded producer no longer matches
   // its pattern, so these contain checks fail before the behavior check runs.

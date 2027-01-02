@@ -44,7 +44,7 @@ the stop can let the command finish on its own.
 - The first read shows a running shell. Look for `NEST_TOKEN_1` inside
   the output block. Both tokens appear in the command, so a match on
   the entire response proves nothing.
-- `agent/jobs_nested.go#stopNestedOrLocal` routes the request to
+- `agent/job_shell.go#stopNestedOrLocal` routes the request to
   the live direct owner (`:385-394`). Expect `cancelled` and `stopped_by_parent` for
   a confirmed stop. The tool returns a text summary. A `stop_pending`
   reason leaves the result uncertain. Check the owner journal after

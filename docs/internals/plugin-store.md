@@ -206,7 +206,7 @@ Startup and skill invocation take different paths.
   old bytes, or redirect other components. A continuation with an explicit
   `Source` never takes the fallback.
 
-[Cold delegate restore](../../agent/delegate_restore_idle.go) copies
+[Cold delegate restore](../../agent/delegate_create.go) copies
 the descriptor's configuration into metadata and arranges the environment
 before restoring the session. A shared child can reuse the parent's
 environment. When [building a per-delegate sandbox](../../agent/sandbox_delegate.go),

@@ -1468,7 +1468,7 @@ routes a dlg_... through old current/latest job fields.
 ## Restart and lazy restore
 
 The root folds the delegate log before constructing child model
-runtimes. [Bootstrap](../../agent/delegate_bootstrap.go) repairs stable
+runtimes. [Bootstrap](../../agent/delegate_tree_restore.go) repairs stable
 watch deliveries first. If the receiver already synced a message,
 acknowledge the source once. Preserve the watch journal's cancellation
 and end notices.
@@ -1647,7 +1647,7 @@ not put a person in the web app's **Needs you** queue.
 
 #### Run and consume
 
-The root [drives an idle delegate](../../agent/delegate_attention_drive.go).
+The root [drives an idle delegate](../../agent/delegate_tree_attention.go).
 It checks the pending IDs again after taking the drive claim, reserves
 one ID against the resident runtime with `ReserveAttention`, and calls
 `CommitStart`. If commit fails, abort the reservation and retry the
@@ -1695,14 +1695,14 @@ A [subtree stop](#completion) also covers a delegate's earlier holds.
 attention rows for each covered delegate in the journal. It leaves
 the transcript intact. A cold child needs no writer for this.
 
-During live operation, [escalation](../../agent/delegate_attention_escalation.go)
+During live operation, [escalation](../../agent/delegate_tree_attention.go)
 saves and arms the message at the root before resolving the source ID.
 Preserve that ID to avoid a duplicate. This path handles a permanent
 ancestor fence or a failed restore that has reached the
 [handover threshold](../product/lifecycles.md#delegate-attention-after-a-failed-restore).
 [Startup repair](#restart-and-lazy-restore) can choose a nearer ancestor.
 
-[Retirement](../../agent/delegate_tree_retirement.go) checks for
+[Retirement](../../agent/delegate_tree_finish.go) checks for
 unheld rows across the whole tree, even on a closed member. A held
 row alone lets the daemon retire. The full check also verifies cold
 metadata and transcript readability and revalidates the evidence
@@ -1719,7 +1719,7 @@ Only the full check can authorize retirement.
   journal sets. A missing transcript on this path adds a diagnostic.
   Never count a held or resolved ID again just because the conversation
   still shows the message. This read leaves the journal untouched.
-- During [bootstrap](../../agent/delegate_owed_bootstrap.go), check
+- During [bootstrap](../../agent/delegate_tree_restore.go), check
   eligible idle delegates for legacy consumed markers with a nonzero
   `ResumeGeneration`. A matching attention start satisfies the marker.
   A replacement ID minted by reopening supersedes the old claim. A

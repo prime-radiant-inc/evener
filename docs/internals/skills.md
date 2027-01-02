@@ -359,7 +359,7 @@ instructions for a tool it cannot call.
    appending to an inherited list. [`applyChildSkillPreloads`](../../agent/subagents.go)
    copies the lists before appending to avoid sharing storage between
    siblings. On a descriptor path it replaces both lists and restores
-   any frozen provenance. [Idle restore](../../agent/delegate_restore_idle.go)
+   any frozen provenance. [Idle restore](../../agent/delegate_create.go)
    also uses the saved bodies.
    [`Descriptor.RestoreFrozenSkillBodies`](../../agent/internal/delegatestore/frozen_skills.go)
    rejects mismatched counts and blank bodies. Older descriptors can lack

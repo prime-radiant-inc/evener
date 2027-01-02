@@ -152,7 +152,7 @@ default).**"); this card only runs with the raised config below.
    - root: `find $HOME/.local/state/evener/projects -path "*sessions/$SID/delegates.jsonl"`
      for delegate lifecycle — COORD/COORD2 and every worker live in
      this single root-owned journal, never a per-descendant copy
-     (`agent/delegate_bootstrap.go#bootstrapDelegateResources`: a child
+     (`agent/delegate_tree_restore.go#bootstrapDelegateResources`: a child
      session inherits its root's delegate controller instead of
      opening its own store). `jobs.jsonl` under `$SID` or a descendant
      session dir is shell-job evidence only.
@@ -269,7 +269,7 @@ default).**"); this card only runs with the raised config below.
   COORD-subject frame. Step 2 instructs the coordinator to `communicate`
   exactly `COORDINATOR_SPAWNED <each worker delegate_id>`, and a
   delegate's communicate output becomes its terminal packet's `message`
-  (`agent/subagents.go#delegateFinishFromRun`), which is marshalled
+  (`agent/delegate_tree_finish.go#delegateFinishFromRun`), which is marshalled
   whole into the frame body
   (`agent/delegate_delivery.go#delegateNotificationContent` renders
   `<delegate-notification delegate_id="COORD">{...packet...}</delegate-notification>`).

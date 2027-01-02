@@ -106,7 +106,7 @@ and binding flag through `WithCommunicateOverridesFrom`. The
 [configuration snapshot](../../agent/session_config.go) saves the result
 tool name. A one-shot resume uses the saved name and rebuilds the
 profile from this launch's schema and decisions. Supply them again.
-A [restored delegate](../../agent/delegate_restore_idle.go) can rebind
+A [restored delegate](../../agent/delegate_create.go) can rebind
 its recorded result schema. Registration never rewrites earlier calls.
 
 Use the [registration tests](../../agent/result_tool_test.go)

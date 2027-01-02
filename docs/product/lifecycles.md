@@ -249,7 +249,7 @@ into a request for a person.
 
 ### Delegate attention after a failed restore
 
-During live operation the [root](../../agent/delegate_attention_escalation.go)
+During live operation the [root](../../agent/delegate_tree_attention.go)
 takes over pending messages immediately if settings drop the account
 or disable the model. A signed-out account can still exist. For other
 counted failures the limit is 64 attempts. A busy delegate, a retirement

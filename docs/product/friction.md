@@ -572,8 +572,8 @@ The child's resumable data is preserved, but unrelated parent work becomes
 unavailable until the child storage problem is fixed.
 
 **Evidence.** Parent [restoration](../../agent/session_restore.go) calls
-[delegate restoration](../../agent/delegate_restore_idle.go), whose
-[resource error handling](../../agent/delegate_bootstrap.go) propagates the
+[delegate restoration](../../agent/delegate_create.go), whose
+[resource error handling](../../agent/delegate_tree_restore.go) propagates the
 operational error. `delegate_resource_bootstrap_test.go` tests parent failure
 while leaving the child resumable, including EACCES/EIO scenarios.
 

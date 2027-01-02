@@ -237,7 +237,7 @@ There is no `evener plugin validate` command.
 ### Choosing a delegate model
 
 A role can change the child's provider and billing account. The parent
-keeps its own profile. [`selectSubagentModel`](../../agent/subagent_model_selection.go)
+keeps its own profile. [`selectSubagentModel`](../../agent/subagent_manager.go)
 chooses before sandbox setup, worktree creation, and child startup.
 
 1. Try the trimmed role preference unless empty or exactly `inherit`.
@@ -305,7 +305,7 @@ Inspect the attempts before attributing a response or its cost.
 
 The descriptor saves the winning request in `RequestedModel` (empty
 for inheritance), plus `ResolvedProfileID` and `ResolvedModel`.
-[Restoration](../../agent/delegate_restore_idle.go) uses the recorded
+[Restoration](../../agent/delegate_create.go) uses the recorded
 target. Editing a role file does not rerun preference selection or
 replace the frozen prompt, preloads, tool ceiling, or task templates.
 
