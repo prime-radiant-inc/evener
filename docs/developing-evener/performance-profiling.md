@@ -13,7 +13,7 @@ similar load. It needs no provider account.
 go test ./agent -run '^$' -bench '^BenchmarkRoundOverhead$' -benchtime=10x -count=1
 ```
 
-[`BenchmarkRoundOverhead`](../../agent/round_timings_test.go) starts a
+[`BenchmarkRoundOverhead`](../../agent/blackbox_agent_test.go) starts a
 fresh session per iteration. A scripted provider requests two shell
 calls and then `communicate`. The `us/round-overhead` metric subtracts
 10 ms of simulated latency per round from the elapsed time and divides

@@ -1,15 +1,16 @@
-package agent
+package wire_test
 
 import (
 	"reflect"
 	"testing"
 
+	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire/appwiretest"
 )
 
 // Every field the agent reports on a delegate reaches the wire row.
 func TestDelegateStatusInfoAppwireInfoCarriesEveryField(t *testing.T) {
-	var in DelegateStatusInfo
+	var in agent.DelegateStatusInfo
 	appwiretest.FillNonZero(&in)
 	got := reflect.ValueOf(in.AppwireInfo())
 	for f := range reflect.TypeOf(in).Fields() {
@@ -26,9 +27,9 @@ func TestDelegateStatusInfoAppwireInfoCarriesEveryField(t *testing.T) {
 // The wire row owns its pointers and slices: mutating it leaves the source
 // status untouched.
 func TestDelegateStatusInfoAppwireInfoDoesNotAliasSource(t *testing.T) {
-	var in DelegateStatusInfo
+	var in agent.DelegateStatusInfo
 	appwiretest.FillNonZero(&in)
-	var want DelegateStatusInfo
+	var want agent.DelegateStatusInfo
 	appwiretest.FillNonZero(&want)
 
 	out := in.AppwireInfo()
@@ -47,7 +48,7 @@ func TestDelegateStatusInfoAppwireInfoDoesNotAliasSource(t *testing.T) {
 }
 
 func TestDelegateStatusInfoAppwireInfoKeepsNilPointersNil(t *testing.T) {
-	out := DelegateStatusInfo{DelegateID: "dlg"}.AppwireInfo()
+	out := agent.DelegateStatusInfo{DelegateID: "dlg"}.AppwireInfo()
 	if out.DelegateID != "dlg" || out.Usage != nil || out.Worktree != nil || out.RunningForMS != nil {
 		t.Fatalf("zero status mapped to %+v", out)
 	}

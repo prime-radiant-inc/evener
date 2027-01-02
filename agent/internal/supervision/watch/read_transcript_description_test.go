@@ -1,4 +1,4 @@
-package agent
+package watch_test
 
 import (
 	"strings"
