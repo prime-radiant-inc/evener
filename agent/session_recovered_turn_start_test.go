@@ -37,7 +37,7 @@ func recoveredTurnSession(t *testing.T) (restored *Session, inheritedTurnID, dea
 
 	restored = restoreQueuePersistTestSession(t, dir, id)
 	t.Cleanup(restored.Close)
-	if got := restored.recoveredTurnID; got != started.Turn.ID {
+	if got := restored.admission.RecoveredTurnID(); got != started.Turn.ID {
 		t.Fatalf("recoveredTurnID = %q, want the inherited turn %q", got, started.Turn.ID)
 	}
 	if got := restored.clientMutations.Snapshot().ActiveTurnID; got != started.Turn.ID {
@@ -84,7 +84,7 @@ func recoveredIncorporatedTurnSession(t *testing.T) (restored *Session, inherite
 
 	restored = restoreQueuePersistTestSession(t, dir, id)
 	t.Cleanup(restored.Close)
-	if got := restored.recoveredTurnID; got != started.Turn.ID {
+	if got := restored.admission.RecoveredTurnID(); got != started.Turn.ID {
 		t.Fatalf("recoveredTurnID = %q, want the inherited turn %q", got, started.Turn.ID)
 	}
 	return restored, started.Turn.ID, deadMutationID
@@ -128,7 +128,7 @@ func TestClaimOrdersALegacyInheritedTurnBeforeTheFollowUp(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("rewrite the inherited turn id: %v", err)
 	}
-	restored.recoveredTurnID = legacy
+	restored.admission.SetRecoveredTurnID(legacy)
 
 	// The follow-up is admitted while the inherited turn is claimed, and the
 	// inherited claim is then handed back -- the state the recovered give-back
@@ -184,7 +184,7 @@ func TestClaimOrdersTheOlderFollowUpWhenANewerOneIsCapturedAsInherited(t *testin
 	}); err != nil {
 		t.Fatalf("model the crash capture: %v", err)
 	}
-	restored.recoveredTurnID = newer.Turn.ID
+	restored.admission.SetRecoveredTurnID(newer.Turn.ID)
 
 	claimed, ok, err := restored.claimClientMutationStart()
 	if err != nil || !ok {
@@ -809,7 +809,7 @@ func TestTranscriptRefusalDoesNotSpendTheRecoveredOneShotRetry(t *testing.T) {
 	if _, processed, runErr := restored.ProcessClientMutationStart(t.Context(), func(string, ClientMutationStartPhase) {}); runErr == nil || !processed {
 		t.Fatalf("the transcript refusal run: processed=%v err=%v", processed, runErr)
 	}
-	if restored.recoveredTurnClaimReturned {
+	if restored.admission.RecoveredTurnClaimReturned() {
 		t.Fatal("a transcript refusal spent the recovered turn's one-shot retry on an already-returned claim")
 	}
 	if got := restored.clientMutations.Snapshot().PendingExecutions[deadMutationID].ExecutionState; got != "accepted" {
@@ -822,7 +822,7 @@ func TestTranscriptRefusalDoesNotSpendTheRecoveredOneShotRetry(t *testing.T) {
 	if _, processed, runErr := restored.ProcessClientMutationStart(t.Context(), func(string, ClientMutationStartPhase) {}); runErr == nil || !processed {
 		t.Fatalf("the genuine failure run: processed=%v err=%v", processed, runErr)
 	}
-	if !restored.recoveredTurnClaimReturned {
+	if !restored.admission.RecoveredTurnClaimReturned() {
 		t.Fatal("the genuine pre-incorporation failure did not use the retry the transcript refusal left unspent")
 	}
 	if got := restored.clientMutations.Snapshot().PendingExecutions[deadMutationID].ExecutionState; got != "accepted" {
@@ -857,7 +857,7 @@ func TestAGiveBackTheDiskRefusesStillHolds(t *testing.T) {
 	if runErr == nil || !processed {
 		t.Fatalf("the recovered turn's run: processed=%v err=%v, want the claim committed and the run failed", processed, runErr)
 	}
-	if !restored.recoveredTurnClaimReturned {
+	if !restored.admission.RecoveredTurnClaimReturned() {
 		t.Fatal("the give-back did not spend the one-shot retry")
 	}
 	if got := restored.clientMutations.Snapshot().PendingExecutions[deadMutationID].ExecutionState; got != "accepted" {
@@ -907,7 +907,7 @@ func TestRecordedRecoveredTurnIsNotHandedBackEvenWhenTheMarkWriteFailed(t *testi
 	if got := restored.clientMutations.Snapshot().PendingExecutions[deadMutationID].ExecutionState; got != "claimed" {
 		t.Fatalf("recovered pending after a failure whose user entry already landed = %q, want it left claimed: handing it back would append the prompt twice", got)
 	}
-	if restored.recoveredTurnClaimReturned {
+	if restored.admission.RecoveredTurnClaimReturned() {
 		t.Fatal("the give-back fired for a turn whose user entry is already in the transcript")
 	}
 
@@ -958,7 +958,7 @@ func TestFailedRecoveredTurnGivesItsClaimBackOnlyOnce(t *testing.T) {
 	if got := restored.clientMutations.Snapshot().PendingExecutions[deadMutationID].ExecutionState; got != "accepted" {
 		t.Fatalf("recovered pending after the first failure = %q, want it handed back as accepted", got)
 	}
-	if !restored.recoveredTurnClaimReturned {
+	if !restored.admission.RecoveredTurnClaimReturned() {
 		t.Fatal("the give-back did not spend its one-shot for the recovered turn")
 	}
 
@@ -1004,8 +1004,8 @@ func TestFailedOrdinaryTurnKeepsItsClaim(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("AcceptClientMutationStart: %v", err)
 	}
-	if sess.recoveredTurnID != "" {
-		t.Fatalf("fixture: recoveredTurnID = %q, want an ordinary session", sess.recoveredTurnID)
+	if got := sess.admission.RecoveredTurnID(); got != "" {
+		t.Fatalf("fixture: recoveredTurnID = %q, want an ordinary session", got)
 	}
 
 	sess.cfg.testOnly.failTurnBeforeRecording = func() error { return errors.New("pre-turn failure") }
@@ -1051,7 +1051,7 @@ func TestQueueOriginInheritedTurnLeavesNoRecoveredTurn(t *testing.T) {
 
 	restored := restoreQueuePersistTestSession(t, dir, id)
 	t.Cleanup(restored.Close)
-	if got := restored.recoveredTurnID; got != "" {
+	if got := restored.admission.RecoveredTurnID(); got != "" {
 		t.Fatalf("recoveredTurnID = %q, want empty for a queue-origin inherited turn", got)
 	}
 	if got := restored.clientMutations.Snapshot().ActiveTurnID; got != queueTurnID {

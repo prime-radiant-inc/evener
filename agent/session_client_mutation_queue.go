@@ -10,51 +10,80 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/conversation"
-	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
 
-type clientMutationTranscriptItems struct {
-	StableTurnID string
-	User         bool
-	Failure      bool
-	// Steering: the transcript holds a steering turn for the mutation.
-	Steering bool
+type clientMutationTranscriptItems = admission.TranscriptItems
+
+type sessionAdmissionHost struct {
+	s *Session
 }
 
-// steeringOutcome is the terminal state the transcript's entry for a steer
-// stands for: a steering turn was incorporated, a failure turn is a skill
-// selection that could not be prepared. It is empty when neither is recorded.
-func (items clientMutationTranscriptItems) steeringOutcome() string {
-	switch {
-	case items.Failure:
-		return "failed"
-	case items.Steering:
-		return "incorporated"
-	}
-	return ""
+func (s *Session) admissionHost() sessionAdmissionHost {
+	return sessionAdmissionHost{s: s}
 }
 
-// noteClientMutationTranscriptItem folds one recorded turn into what the
-// transcript holds for each client mutation.
-func noteClientMutationTranscriptItem(recorded map[string]clientMutationTranscriptItems, turn schema.Turn) {
-	if turn.ClientMutationID == "" {
-		return
+func (s *Session) admissionDeps() admission.Deps {
+	return admission.Deps{
+		Emit:           s.emit,
+		NotifyFallback: s.notify,
 	}
-	items := recorded[turn.ClientMutationID]
-	items.StableTurnID = turn.StableTurnID
-	switch turn.Kind {
-	case schema.TurnUserInput:
-		items.User = true
-	case schema.TurnFailure:
-		items.Failure = true
-	case schema.TurnSteering:
-		items.Steering = true
+}
+
+func (h sessionAdmissionHost) ReflectInputQueue(update admission.InputQueueUpdate) events.QueueChangedData {
+	h.s.mu.Lock()
+	h.s.inbox.ReflectClientInput(update.Queue)
+	data := h.s.inbox.QueueChangedData()
+	data.Revision = update.Revision
+	data.ClientMutationIDs = update.MutationIDs
+	h.s.mu.Unlock()
+	return data
+}
+
+func (h sessionAdmissionHost) ReflectClientSteering(client []admission.Steering[admission.InputImage]) {
+	h.s.mu.Lock()
+	h.s.inbox.ReflectClientSteering(client)
+	h.s.mu.Unlock()
+}
+
+func (h sessionAdmissionHost) PopSteering(holds admission.Holds) (admission.Steering[admission.InputImage], bool) {
+	h.s.mu.Lock()
+	entry, ok := h.s.inbox.PopSteering(holds)
+	h.s.mu.Unlock()
+	return entry, ok
+}
+
+func (h sessionAdmissionHost) DaemonSteeringSnapshot() (stateDir, sessionID string, steering []admission.Steering[admission.InputImage]) {
+	h.s.mu.Lock()
+	steering = h.s.inbox.DaemonSourcedSteering()
+	stateDir = h.s.stateDir
+	sessionID = h.s.id
+	h.s.mu.Unlock()
+	return stateDir, sessionID, steering
+}
+
+func (h sessionAdmissionHost) RecordedSteeringAwaitingMark() (ids []string, states map[string]string) {
+	h.s.mu.Lock()
+	ids, states = h.s.inbox.RecordedSteeringAwaitingMark()
+	h.s.mu.Unlock()
+	return ids, states
+}
+
+func (h sessionAdmissionHost) MarkSteeringLanded(ids []string) {
+	h.s.mu.Lock()
+	for _, id := range ids {
+		h.s.inbox.SteeringLanded(id)
 	}
-	recorded[turn.ClientMutationID] = items
+	h.s.mu.Unlock()
+}
+
+func (h sessionAdmissionHost) UnparkSteering() {
+	h.s.mu.Lock()
+	h.s.inbox.UnparkSteering()
+	h.s.mu.Unlock()
 }
 
 // ClientMutationProjection returns the reconstructible retry-safe queue and
@@ -159,7 +188,7 @@ func (s *Session) hasPendingUserInputToRun() bool {
 	// both samples are taken before the store read rather than inside it: the
 	// store's serializer must never wait on s.mu.
 	steering := s.sampleSteering()
-	steeringRunnable := s.hasPendingUserSteering() && !steering.parked
+	steeringRunnable := s.hasPendingUserSteering() && !steering.Parked
 	askPending := s.HasPendingAsk()
 	runnable := false
 	store.Read(func(snapshot *mutationstore.Snapshot) {
@@ -170,7 +199,7 @@ func (s *Session) hasPendingUserInputToRun() bool {
 		if !steeringRunnable {
 			return
 		}
-		_, turnID := admission.ClaimableSteeringCarrier(snapshot, steering.inFlight, steering.parked, steering.noStartRunner, askPending)
+		_, turnID := admission.ClaimableSteeringCarrier(snapshot, steering.InFlight, steering.Parked, steering.NoStartRunner, askPending)
 		runnable = turnID != ""
 	})
 	return runnable
@@ -371,7 +400,7 @@ func (s *Session) claimSteeringCarrierInput() (queuedInput, error) {
 	askPending := s.HasPendingAsk()
 	var carrier queuedInput
 	err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
-		if id, turnID := admission.ClaimableSteeringCarrier(snapshot, steering.inFlight, steering.parked, steering.noStartRunner, askPending); turnID != "" {
+		if id, turnID := admission.ClaimableSteeringCarrier(snapshot, steering.InFlight, steering.Parked, steering.NoStartRunner, askPending); turnID != "" {
 			// The refusal is part of the claim decision, on the generation this
 			// claim commits against. Returning it from the mutation is what
 			// keeps the refusal from committing anything -- a nil return would
@@ -547,51 +576,21 @@ func (s *Session) returnClaimedDirectClientMutationTurn() error {
 // push carries that one-shot fact alongside the durable snapshot; every other
 // caller passes none, and the field is absent on the wire (issue #1704).
 func (s *Session) reflectDurableInputQueue(consumedClientMutationIDs ...string) {
-	s.queueEventsMu.Lock()
-	defer s.queueEventsMu.Unlock()
-	snapshot := s.clientMutations.Committed()
-	if snapshot.QueueRevision < s.publishedQueueRevision {
-		return
-	}
-	s.publishedQueueRevision = snapshot.QueueRevision
-	queue := make([]queuedInput, 0, len(snapshot.InputQueue))
-	for _, entry := range snapshot.InputQueue {
-		queue = append(queue, queuedInputFromClientMutation(entry))
-	}
-	s.mu.Lock()
-	s.inbox.ReflectClientInput(queue)
-	data := s.inbox.QueueChangedData()
-	data.Revision = snapshot.QueueRevision
-	data.ClientMutationIDs = admission.QueueMutationIDs(snapshot.InputQueue)
-	s.mu.Unlock()
-	data.Actors = admission.QueueActors(snapshot.InputQueue)
-	data.ConsumedClientMutationIDs = consumedClientMutationIDs
-	s.emit(data)
+	s.admission.ReflectInputQueue(s.admissionHost(), s.clientMutations, consumedClientMutationIDs...)
 }
 
 func queuedInputFromClientMutation(entry mutationstore.QueueEntry) queuedInput {
-	content := admission.HydrateInput(entry.Input)
-	var images []ImageAttachment
-	for _, image := range content.Images {
-		images = append(images, ImageAttachment{MediaType: image.MediaType, Data: image.Data, Name: image.Name, Marker: image.Marker})
-	}
-	return queuedInput{
-		VoicePresentation: content.VoicePresentation,
-		ID:                entry.ID,
-		Text:              content.Text,
-		Images:            images,
-		SkillNames:        content.SkillNames,
-		CommandNames:      content.CommandNames,
-		Mentions:          content.Mentions,
-		Files:             cloneAttachedFiles(entry.Files),
-	}
+	queued := admission.HydrateInput(entry.Input)
+	queued.ID = entry.ID
+	queued.Files = cloneAttachedFiles(entry.Files)
+	return queued
 }
 
 func clientMutationInputWithMentions(text string, images []ImageAttachment, skillNames []string, mentions []appwire.InputMention, commandNames ...[]string) []appwire.InputItem {
 	return admission.BuildInput(admission.Input[admission.InputImage]{
 		Text:         text,
 		Mentions:     slices.Clone(mentions),
-		Images:       admissionImages(images),
+		Images:       images,
 		SkillNames:   skillNames,
 		CommandNames: slices.Concat(commandNames...),
 	})
@@ -603,50 +602,62 @@ func (s *Session) AcceptClientMutationSteer(params appwire.TurnSteerParams) (app
 	return s.AcceptClientMutationSteerAs(params, schema.SessionActor{Kind: "human"})
 }
 
+// acceptSteeringMutation shares the fresh-vs-replay lifecycle for steer,
+// drain-as-steer, and promote-queued-as-steer.
+func acceptSteeringMutation[Resp any](
+	s *Session,
+	spec clientMutationSpec,
+	response *Resp,
+	receipt func(*Resp) *appwire.MutationReceipt,
+	allowEmptyTerminal bool,
+	reflectQueue func(),
+	prepare, effect mutationstore.Effect,
+) (Resp, error) {
+	lookup, err := s.acceptClientMutation(spec, prepare, effect)
+	if err != nil {
+		var zero Resp
+		return zero, err
+	}
+	if allowEmptyTerminal && lookup.Disposition != mutationstore.DispositionReplayed && lookup.Record.OperationState == mutationstore.OperationTerminal {
+		return *response, nil
+	}
+	// Only a fresh application unparks; a replay releases no hold.
+	if lookup.Disposition != mutationstore.DispositionReplayed {
+		s.unparkRootDelegateAttention()
+	}
+	if lookup.Disposition == mutationstore.DispositionReplayed {
+		var replayed Resp
+		if err := mutationstore.Replay(lookup.Record, &replayed, receipt(&replayed)); err != nil {
+			return replayed, err
+		}
+		s.wakeForPendingSteering()
+		return replayed, nil
+	}
+	if reflectQueue != nil {
+		reflectQueue()
+	}
+	s.reflectDurableClientSteering()
+	s.wakeQuotaWaitForSteer()
+	s.wakeForPendingSteering()
+	return *response, nil
+}
+
 // AcceptClientMutationSteerAs accepts or replays steering attributed to actor.
 func (s *Session) AcceptClientMutationSteerAs(params appwire.TurnSteerParams, actor schema.SessionActor) (appwire.TurnSteerResponse, error) {
 	var response appwire.TurnSteerResponse
-	lookup, err := s.acceptClientMutation(clientMutationSpec{
+	return acceptSteeringMutation(s, clientMutationSpec{
 		actor:         actor,
 		method:        mutationstore.MethodSteer,
 		id:            params.ClientMutationID,
 		payload:       &params,
 		input:         &params.Input,
 		preconditions: mutationstore.Preconditions{ExpectedAskRevision: params.ExpectedAskRevision, ExpectedAskBootGeneration: params.ExpectedAskBootGeneration},
-	}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
-		return admission.PrepareSteer(snapshot, record, &params)
-	}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
-		return admission.ApplySteer(s.ID(), snapshot, record, &params, &response)
-	})
-	if err != nil {
-		return appwire.TurnSteerResponse{}, err
-	}
-	// Only a FRESH application unparks: replay re-runs no accept callback, so
-	// it releases no hold, and a Stop that landed after the original steer
-	// must keep the attention rail silent. A fresh steer is a re-engagement
-	// like turn/start, so the deferred root attention re-arms with it
-	// (lifecycle ruling 2026-11-09, issue #191).
-	if lookup.Disposition != mutationstore.DispositionReplayed {
-		s.unparkRootDelegateAttention()
-	}
-	if lookup.Disposition == mutationstore.DispositionReplayed {
-		var replayed appwire.TurnSteerResponse
-		if err := mutationstore.Replay(lookup.Record, &replayed, &replayed.Receipt); err != nil {
-			return replayed, err
-		}
-		// A retry of a steer that was accepted but never delivered -- the
-		// process died between the commit and the wake -- must still provoke
-		// delivery. Replay is idempotent in the store; the wake is what makes
-		// it idempotent in effect.
-		s.wakeForPendingSteering()
-		return replayed, nil
-	}
-	s.reflectDurableClientSteering()
-	// A model call waiting out a usage limit tries once more, carrying the
-	// steer: the user may know the quota came back.
-	s.wakeQuotaWaitForSteer()
-	s.wakeForPendingSteering()
-	return response, nil
+	}, &response, func(r *appwire.TurnSteerResponse) *appwire.MutationReceipt { return &r.Receipt }, false, nil,
+		func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
+			return admission.PrepareSteer(snapshot, record, &params)
+		}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
+			return admission.ApplySteer(s.ID(), snapshot, record, &params, &response)
+		})
 }
 
 // wakeForPendingSteering asks the session to run a turn when steering is
@@ -710,46 +721,20 @@ func (s *Session) AcceptClientMutationDrainAsSteer(params appwire.TurnDrainAsSte
 func (s *Session) AcceptClientMutationDrainAsSteerAs(params appwire.TurnDrainAsSteerParams, actor schema.SessionActor) (appwire.TurnDrainAsSteerResponse, error) {
 	var response appwire.TurnDrainAsSteerResponse
 	var consumedClientMutationIDs []string
-	lookup, err := s.acceptClientMutation(clientMutationSpec{
+	return acceptSteeringMutation(s, clientMutationSpec{
 		actor:         actor,
 		method:        mutationstore.MethodDrain,
 		id:            params.ClientMutationID,
 		payload:       &params,
 		input:         &params.Input,
 		preconditions: mutationstore.Preconditions{ExpectedQueueRevision: &params.ExpectedQueueRevision},
-	}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
-		return admission.PrepareDrainAsSteer(snapshot, record, &params)
-	}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
-		return admission.ApplyDrainAsSteer(s.ID(), snapshot, record, &params, &response, &consumedClientMutationIDs)
-	})
-	if err != nil {
-		return appwire.TurnDrainAsSteerResponse{}, err
-	}
-	if lookup.Disposition != mutationstore.DispositionReplayed && lookup.Record.OperationState == mutationstore.OperationTerminal {
-		return response, nil // Its messages left the queue before it came.
-	}
-	// Only a FRESH application unparks (see the queue accept's note).
-	if lookup.Disposition != mutationstore.DispositionReplayed {
-		s.unparkRootDelegateAttention()
-	}
-	if lookup.Disposition == mutationstore.DispositionReplayed {
-		var replayed appwire.TurnDrainAsSteerResponse
-		if err := mutationstore.Replay(lookup.Record, &replayed, &replayed.Receipt); err != nil {
-			return replayed, err
-		}
-		// A retry of steering that was accepted but never delivered must still
-		// provoke delivery; replay is idempotent in the store and useless to the
-		// user without the wake.
-		s.wakeForPendingSteering()
-		return replayed, nil
-	}
-	s.reflectDurableInputQueue(consumedClientMutationIDs...)
-	s.reflectDurableClientSteering()
-	// The drained messages are steering now: a waiting call carries them in
-	// one more try, as it does a steer.
-	s.wakeQuotaWaitForSteer()
-	s.wakeForPendingSteering()
-	return response, nil
+	}, &response, func(r *appwire.TurnDrainAsSteerResponse) *appwire.MutationReceipt { return &r.Receipt }, true,
+		func() { s.reflectDurableInputQueue(consumedClientMutationIDs...) },
+		func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
+			return admission.PrepareDrainAsSteer(snapshot, record, &params)
+		}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
+			return admission.ApplyDrainAsSteer(s.ID(), snapshot, record, &params, &response, &consumedClientMutationIDs)
+		})
 }
 
 // AcceptClientMutationPromoteQueuedAsSteer durably accepts or replays one
@@ -762,45 +747,19 @@ func (s *Session) AcceptClientMutationPromoteQueuedAsSteer(params appwire.TurnPr
 func (s *Session) AcceptClientMutationPromoteQueuedAsSteerAs(params appwire.TurnPromoteQueuedAsSteerParams, actor schema.SessionActor) (appwire.TurnPromoteQueuedAsSteerResponse, error) {
 	var response appwire.TurnPromoteQueuedAsSteerResponse
 	var consumedClientMutationIDs []string
-	lookup, err := s.acceptClientMutation(clientMutationSpec{
+	return acceptSteeringMutation(s, clientMutationSpec{
 		actor:         actor,
 		method:        mutationstore.MethodPromote,
 		id:            params.ClientMutationID,
 		payload:       &params,
 		preconditions: mutationstore.Preconditions{ExpectedEntryID: params.ExpectedEntryID},
-	}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
-		return admission.PreparePromoteQueued(snapshot, record, &params)
-	}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
-		return admission.ApplyPromoteQueued(s.ID(), snapshot, record, &params, &response, &consumedClientMutationIDs)
-	})
-	if err != nil {
-		return appwire.TurnPromoteQueuedAsSteerResponse{}, err
-	}
-	if lookup.Disposition != mutationstore.DispositionReplayed && lookup.Record.OperationState == mutationstore.OperationTerminal {
-		return response, nil // Its messages left the queue before it came.
-	}
-	// Only a FRESH application unparks (see the queue accept's note).
-	if lookup.Disposition != mutationstore.DispositionReplayed {
-		s.unparkRootDelegateAttention()
-	}
-	if lookup.Disposition == mutationstore.DispositionReplayed {
-		var replayed appwire.TurnPromoteQueuedAsSteerResponse
-		if err := mutationstore.Replay(lookup.Record, &replayed, &replayed.Receipt); err != nil {
-			return replayed, err
-		}
-		// A retry of steering that was accepted but never delivered must still
-		// provoke delivery; replay is idempotent in the store and useless to the
-		// user without the wake.
-		s.wakeForPendingSteering()
-		return replayed, nil
-	}
-	s.reflectDurableInputQueue(consumedClientMutationIDs...)
-	s.reflectDurableClientSteering()
-	// The promoted message is steering now: a waiting call carries it in one
-	// more try, as it does a steer.
-	s.wakeQuotaWaitForSteer()
-	s.wakeForPendingSteering()
-	return response, nil
+	}, &response, func(r *appwire.TurnPromoteQueuedAsSteerResponse) *appwire.MutationReceipt { return &r.Receipt }, true,
+		func() { s.reflectDurableInputQueue(consumedClientMutationIDs...) },
+		func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
+			return admission.PreparePromoteQueued(snapshot, record, &params)
+		}, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
+			return admission.ApplyPromoteQueued(s.ID(), snapshot, record, &params, &response, &consumedClientMutationIDs)
+		})
 }
 
 // AcceptClientMutationCancelQueued durably accepts or replays one queued-
@@ -837,79 +796,28 @@ func (s *Session) AcceptClientMutationCancelQueued(params appwire.TurnCancelQueu
 }
 
 func (s *Session) reflectDurableClientSteering() {
-	s.queueEventsMu.Lock()
-	defer s.queueEventsMu.Unlock()
-	snapshot := s.clientMutations.Committed()
-	client := clientSteeringFromSnapshot(snapshot)
-	s.mu.Lock()
-	s.inbox.ReflectClientSteering(client)
-	s.mu.Unlock()
+	s.admission.ReflectClientSteering(s.admissionHost(), s.clientMutations)
 }
 
-// pendingSteeringActor names who wrote a pending steer. Another session's
-// message has no actor: its source and frame name the sender.
 func pendingSteeringActor(pending appwire.PendingMutation) schema.SessionActor {
-	if pending.Method == mutationstore.MethodSessionMessage {
-		return schema.SessionActor{}
-	}
-	return schema.SessionActor(pending.Actor)
+	return admission.PendingSteeringActor(pending)
 }
 
 func clientSteeringFromSnapshot(snapshot mutationstore.Snapshot) []steeringMessage {
-	client := make([]steeringMessage, 0, len(snapshot.SteeringOrder))
-	for _, id := range snapshot.SteeringOrder {
-		pending, ok := snapshot.PendingExecutions[id]
-		if !ok || pending.ExecutionState != "accepted" {
-			continue
-		}
-		queued := queuedInputFromClientMutation(mutationstore.QueueEntry{Input: pending.Input})
-		origin := conversation.SteeringOriginFromJournal(snapshot.Journal, id)
-		client = append(client, steeringMessage{
-			VoicePresentation: appwire.CloneVoicePresentation(queued.VoicePresentation),
-			Actor:             pendingSteeringActor(pending),
-			// A journal written before the write-path strip can carry controls in
-			// a note-origin pending text: the rebuilt entry reaches the model and
-			// the transcript, so that text is stripped like every other load path,
-			// while ordinary steering keeps the bytes the user typed. The record's
-			// method decides a kindless record, so a normal steer whose text
-			// imitates the note prefix is not mistaken for a note update.
-			Text:         replay.RebuiltSteeringText(origin, queued.Text),
-			Images:       queued.Images,
-			SkillNames:   queued.SkillNames,
-			CommandNames: queued.CommandNames,
-			Source:       origin.Source(),
-			Provenance:   admission.PeerMessageProvenance(snapshot.Journal[id]),
-			// The kind survives the restart because it rode the durable
-			// journal record (see SteeringKind on mutationstore.Record),
-			// not the reflected in-memory entry. Plain user steering
-			// carries no stamp and keeps its empty kind, while a record
-			// whose method proves the note write rebuilds with the note
-			// kind even though no kind was recorded.
-			Kind:             origin.SteeringKind(),
-			ClientMutationID: id,
-			StableTurnID:     pending.TurnID,
-			Files:            cloneAttachedFiles(snapshot.Journal[id].Files),
-		})
-	}
-	return client
+	return admission.ClientSteeringFromSnapshot(snapshot)
 }
 
 // restoreDurableClientMutationQueues projects the mutation snapshot into the
 // runtime queues before a restored Session becomes visible. It emits nothing:
 // reconnect projections read the already-restored fields.
 func (s *Session) restoreDurableClientMutationQueues() {
-	// The turn this process inherited from the durable snapshot, and only when a
-	// client turn/start owns it (see the recoveredTurnID field).
-	s.recoveredTurnID = s.recoveredStartTurnID()
-	incorporated := make(map[string]string, len(s.restoredClientMutationTurns))
-	maps.Copy(incorporated, s.restoredClientMutationTurns)
-	// steeringOutcome is read from the FULL transcript index
-	// (restoredClientMutationItems) and the resumed history both: the history
-	// starts at the last compaction, and a steer recorded before it is still
-	// recorded.
+	s.admission.SetRecoveredTurnID(s.recoveredStartTurnID())
+	restoredTurns, restoredItems := s.admission.RestoredTranscript()
+	incorporated := make(map[string]string, len(restoredTurns))
+	maps.Copy(incorporated, restoredTurns)
 	steeringOutcome := map[string]string{}
-	for id, items := range s.restoredClientMutationItems {
-		if outcome := items.steeringOutcome(); outcome != "" {
+	for id, items := range restoredItems {
+		if outcome := items.SteeringOutcome(); outcome != "" {
 			steeringOutcome[id] = outcome
 		}
 	}
@@ -937,7 +845,7 @@ func (s *Session) restoreDurableClientMutationQueues() {
 	for _, entry := range snapshot.InputQueue {
 		inputs = append(inputs, queuedInputFromClientMutation(entry))
 	}
-	s.publishedQueueRevision = snapshot.QueueRevision
+	s.admission.RecordQueueRevision(snapshot.QueueRevision)
 	s.inbox.ReflectClientInput(inputs)
 	for _, entry := range clientSteeringFromSnapshot(snapshot) {
 		s.inbox.AppendSteering(entry)
@@ -1101,9 +1009,7 @@ func (s *Session) recoverClientMutationFailures(publishEnvironment bool) error {
 			}
 			if rec.Recorded {
 				s.takeOpenPendingExecution(pending.TurnID)
-				s.mu.Lock()
-				s.clientMutationAppendedTurn = true // restore re-reads what it appended
-				s.mu.Unlock()
+				s.admission.MarkRecoveryAppendedTurn() // restore re-reads what it appended
 			}
 		}
 		if err != nil {
@@ -1134,7 +1040,7 @@ func (s *Session) recordClientMutationFailure(
 		// idempotent by content, so a first attempt that already wrote the
 		// bytes rewrites the same path.
 		queued.Images = s.persistInputImages(queued.Images)
-		turn := schema.NewTurn(schema.TurnUserInput, admission.BuildSelectedUserInputMessage(queued.Text, admissionImages(queued.Images), s.modelFacingFiles(queued.Files), queued.SkillNames))
+		turn := schema.NewTurn(schema.TurnUserInput, admission.BuildSelectedUserInputMessage(queued.Text, queued.Images, s.modelFacingFiles(queued.Files), queued.SkillNames))
 		turn.CommandInput = commandInputRecordFromQueued(queued)
 		turn.ClientMutationID = clientMutationID
 		conversation.AttachVoicePresentation(&turn, queued.VoicePresentation, clientMutationID)
@@ -1152,7 +1058,7 @@ func (s *Session) recordClientMutationFailure(
 			turn,
 			func() error { return s.writeTranscriptSyncedLocked(turn) },
 			func() {
-				s.clientMutationAppendedTurn = true
+				s.admission.MarkRecoveryAppendedTurn()
 				s.history = append(s.history, turn)
 			},
 		); err != nil {
@@ -1175,7 +1081,7 @@ func (s *Session) recordClientMutationFailure(
 			turn,
 			func() error { return s.writeTranscriptSyncedLocked(turn) },
 			func() {
-				s.clientMutationAppendedTurn = true
+				s.admission.MarkRecoveryAppendedTurn()
 				s.history = append(s.history, turn)
 			},
 		); err != nil {
@@ -1205,25 +1111,9 @@ func (s *Session) recordClientMutationFailure(
 }
 
 func (s *Session) clientMutationTranscriptItems(clientMutationID, stableTurnID string) clientMutationTranscriptItems {
-	items := s.restoredClientMutationItems[clientMutationID]
-	if items.StableTurnID != "" && items.StableTurnID != stableTurnID {
-		items = clientMutationTranscriptItems{}
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, turn := range s.history {
-		if turn.ClientMutationID != clientMutationID || turn.StableTurnID != stableTurnID {
-			continue
-		}
-		items.StableTurnID = stableTurnID
-		switch turn.Kind {
-		case schema.TurnUserInput:
-			items.User = true
-		case schema.TurnFailure:
-			items.Failure = true
-		}
-	}
-	return items
+	return s.admission.TranscriptItemsFor(clientMutationID, stableTurnID, s.history)
 }
 
 func (s *Session) clientMutationFailureFault(boundary string) error {

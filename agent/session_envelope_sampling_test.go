@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/locktrace"
@@ -91,13 +92,11 @@ var envelopeSamplingForbiddenLocks = []envelopeSamplingLock{
 		s.responseSideEffectsMu.Lock()
 		return s.responseSideEffectsMu.Unlock
 	}},
-	{owner: "Session", field: "queueEventsMu", hold: func(s *Session) func() {
-		s.queueEventsMu.Lock()
-		return s.queueEventsMu.Unlock
+	{owner: "admissionRuntime", field: "queueEventsMu", hold: func(s *Session) func() {
+		return s.admission.HoldQueueEventsLock()
 	}},
-	{owner: "Session", field: "queuePersistMu", hold: func(s *Session) func() {
-		s.queuePersistMu.Lock()
-		return s.queuePersistMu.Unlock
+	{owner: "admissionRuntime", field: "queuePersistMu", hold: func(s *Session) func() {
+		return s.admission.HoldQueuePersistLock()
 	}},
 	{owner: "Session", field: "clientMutationsInitMu", hold: func(s *Session) func() {
 		s.clientMutationsInitMu.Lock()
@@ -260,6 +259,7 @@ func TestEverySamplingRelevantMutexIsClassified(t *testing.T) {
 		{"children.Drain", reflect.TypeFor[children.Drain]()},
 		{"eventStream", reflect.TypeFor[eventStream]()},
 		{"executionAnnouncements", reflect.TypeFor[conversation.ExecutionAnnouncements]()},
+		{"admissionRuntime", reflect.TypeFor[admission.Runtime]()},
 		{"goalRuntime", reflect.TypeFor[goal.Runtime]()},
 		{"memoryRuntime", reflect.TypeFor[memoryview.Runtime]()},
 		{"notesRuntime", reflect.TypeFor[notes.Runtime]()},

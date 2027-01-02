@@ -54,12 +54,12 @@ func TestClientMutation_QueuePublicationRejectsOlderRevision(t *testing.T) {
 	if err := sess.Enqueue(context.Background(), "durable"); err != nil {
 		t.Fatalf("Enqueue: %v", err)
 	}
-	sess.queueEventsMu.Lock()
-	sess.publishedQueueRevision = 2
+	sess.admission.RecordQueueRevision(2)
+	unlockQueue := sess.admission.HoldQueueEventsLock()
 	sess.mu.Lock()
 	sess.inbox.ReflectClientInput([]queuedInput{{ID: "newer", Text: "newer projection"}})
 	sess.mu.Unlock()
-	sess.queueEventsMu.Unlock()
+	unlockQueue()
 
 	sess.reflectDurableInputQueue()
 	if got := sess.QueueTexts(); len(got) != 1 || got[0] != "newer projection" {
@@ -1016,9 +1016,9 @@ func TestClientMutation_QueueRecoveryUsesFullTranscriptIdentityAfterCompaction(t
 	sess := newTestSession(t)
 	_, _, queued := acceptAndPopQueuedMutation(t, sess, "queue-compacted-identity", "already appended")
 	sess.history = []schema.Turn{schema.NewTurn(schema.TurnSummary, llm.Assistant("compacted context"))}
-	sess.restoredClientMutationTurns = map[string]string{
+	sess.admission.SetRestoredTranscript(map[string]string{
 		queued.ClientMutationID: queued.StableTurnID,
-	}
+	}, nil)
 
 	sess.restoreDurableClientMutationQueues()
 	snapshot := sess.clientMutations.Snapshot()
@@ -1242,7 +1242,7 @@ func TestQueueHeadTurnIDRespectsInterruptFenceAndQueueHold(t *testing.T) {
 			t.Fatalf("runnableClientMutationStartTurnID = (%q, true), want false while InterruptFence is active", turnID)
 		}
 		snapshot := sess.clientMutations.Snapshot()
-		if unfinishedInputRuns(&snapshot) {
+		if admission.UnfinishedInputRuns(&snapshot) {
 			t.Fatal("unfinishedInputRuns = true, want false while InterruptFence is active")
 		}
 		got, ok, err := sess.claimClientMutationStart()
@@ -1279,7 +1279,7 @@ func TestQueueHeadTurnIDRespectsInterruptFenceAndQueueHold(t *testing.T) {
 			t.Fatalf("runnableClientMutationStartTurnID = (%q, true), want false while QueueHeld is true", turnID)
 		}
 		snapshot := sess.clientMutations.Snapshot()
-		if unfinishedInputRuns(&snapshot) {
+		if admission.UnfinishedInputRuns(&snapshot) {
 			t.Fatal("unfinishedInputRuns = true, want false while QueueHeld is true")
 		}
 		got, ok, err := sess.claimClientMutationStart()
@@ -1322,7 +1322,7 @@ func TestQueueHeadTurnIDRespectsInterruptFenceAndQueueHold(t *testing.T) {
 			t.Fatalf("runnableClientMutationStartTurnID = (%q, %v), want (%q, true)", turnID, runnable, claimed.StableTurnID)
 		}
 		snapshot := sess.clientMutations.Snapshot()
-		if !unfinishedInputRuns(&snapshot) {
+		if !admission.UnfinishedInputRuns(&snapshot) {
 			t.Fatal("unfinishedInputRuns = false, want true for unfenced unheld queue head")
 		}
 		got, ok, err := sess.claimClientMutationStart()

@@ -313,16 +313,16 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 			divergence: meta.DivergenceTurn,
 			label:      meta.ForkLabel,
 		},
-		naming:                      naming.Restore(meta.Name, meta.NameSource, meta.NameUpdatedAt),
-		sessionCtx:                  sessCtx,
-		cancelFunc:                  sessCancel,
-		clientMutations:             clientMutations,
-		restoredClientMutationTurns: restoredClientMutationTurns,
-		restoredClientMutationItems: restoredClientMutationItems,
-		artifactStore:               store,
-		ownsArtifactStore:           ownsArtifactStore,
-		subscriberCountFn:           cfg.spawn.subscriberCount,
+		naming:            naming.Restore(meta.Name, meta.NameSource, meta.NameUpdatedAt),
+		sessionCtx:        sessCtx,
+		cancelFunc:        sessCancel,
+		clientMutations:   clientMutations,
+		artifactStore:     store,
+		ownsArtifactStore: ownsArtifactStore,
+		subscriberCountFn: cfg.spawn.subscriberCount,
 	}
+	s.admission.Init(s.admissionDeps())
+	s.admission.SetRestoredTranscript(restoredClientMutationTurns, restoredClientMutationItems)
 	s.codeMode = newCodeModeRuntime(s, workerPool, ownsCodeWorkerPool)
 	if probedHostFacts != nil {
 		s.seedSandboxHostFacts(*probedHostFacts)
@@ -720,7 +720,7 @@ func prepareRestoredSessionState(cfg *SessionConfig, env execenv.ExecutionEnviro
 	return probedHostFacts, nil
 }
 
-func recoverRestoredHistory(transcriptEntries *transcript.Entries, meta *schema.SessionMeta, cfg *SessionConfig, clientMutations *mutationstore.Store, store artifactStore, resumeStored []schema.TurnStored) ([]schema.Turn, int, string, bool, map[string]string, map[string]clientMutationTranscriptItems) {
+func recoverRestoredHistory(transcriptEntries *transcript.Entries, meta *schema.SessionMeta, cfg *SessionConfig, clientMutations *mutationstore.Store, store artifactStore, resumeStored []schema.TurnStored) ([]schema.Turn, int, string, bool, map[string]string, map[string]admission.TranscriptItems) {
 	// Recover history from transcript JSONL. No snapshot fallback.
 	var recovered conversation.Recovery
 	if transcriptEntries.Len() > 0 {
@@ -764,11 +764,11 @@ func recoverRestoredHistory(transcriptEntries *transcript.Entries, meta *schema.
 		recovered.Turns = foldTranscriptGrepResults(recovered, false, cfg.ToolOutputLimits, store)
 	}
 	restoredClientMutationTurns := make(map[string]string)
-	restoredClientMutationItems := make(map[string]clientMutationTranscriptItems)
+	restoredClientMutationItems := make(map[string]admission.TranscriptItems)
 	for _, entry := range transcriptEntries.All() {
 		if entry.Turn.ClientMutationID != "" {
 			restoredClientMutationTurns[entry.Turn.ClientMutationID] = entry.Turn.StableTurnID
-			noteClientMutationTranscriptItem(restoredClientMutationItems, entry.Turn)
+			admission.NoteTranscriptItem(restoredClientMutationItems, entry.Turn)
 		}
 	}
 	return recovered.Turns, divergenceTurn, restoredNotesBlock, notesEverProjected, restoredClientMutationTurns, restoredClientMutationItems
@@ -1192,9 +1192,7 @@ func (s *Session) replayRestoredTranscript(tw *transcript.Writer, transcriptEntr
 	}
 	// An execution left open for work the recovery just retired unrun is over.
 	closedAbandoned := s.closeAbandonedExecutions(warnUnclosed)
-	s.mu.Lock()
-	clientMutationRecoveryAppended := s.clientMutationAppendedTurn || closedAbandoned
-	s.mu.Unlock()
+	clientMutationRecoveryAppended := s.admission.RecoveryAppendedTurn() || closedAbandoned
 	if tw != nil && clientMutationRecoveryAppended {
 		if err := readAppended("client mutation recovery"); err != nil {
 			return nil, err

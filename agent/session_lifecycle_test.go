@@ -1303,14 +1303,14 @@ func TestSession_QueueMutationWaitsForQueuePublicationSlot(t *testing.T) {
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
 	defer sess.Close()
 
-	sess.queueEventsMu.Lock()
+	unlockQueue := sess.admission.HoldQueueEventsLock()
 	done := make(chan error, 1)
 	go func() {
 		done <- sess.Enqueue(context.Background(), "queued while publisher busy")
 	}()
 
 	if !awaitParkedOnAMutexIn(t, "agent.(*Session).Enqueue") {
-		sess.queueEventsMu.Unlock()
+		unlockQueue()
 		return
 	}
 	select {
@@ -1322,7 +1322,7 @@ func TestSession_QueueMutationWaitsForQueuePublicationSlot(t *testing.T) {
 		t.Fatalf("QueueDepth while publication slot held = %d, want 0", depth)
 	}
 
-	sess.queueEventsMu.Unlock()
+	unlockQueue()
 	select {
 	case err := <-done:
 		if err != nil {

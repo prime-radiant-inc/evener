@@ -47,9 +47,13 @@ func (s *Session) AcceptPeerMessage(m PeerMessage) (appwire.SessionMessageDelive
 // session. The owning worker claims it with ClaimNextTurn. askPending is the
 // worker's own knowledge that a question to the user is waiting.
 func (s *HeadlessClientMutationStore) AcceptPeerMessage(m PeerMessage, askPending bool) (appwire.SessionMessageDelivery, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return m.accept(s.store, admission.PeerReceiverState{AskPending: askPending})
+	var delivery appwire.SessionMessageDelivery
+	err := s.WithStoreLock(func(store *mutationstore.Store) error {
+		var acceptErr error
+		delivery, acceptErr = m.accept(store, admission.PeerReceiverState{AskPending: askPending})
+		return acceptErr
+	})
+	return delivery, err
 }
 
 func (m PeerMessage) accept(store *mutationstore.Store, receiver admission.PeerReceiverState) (appwire.SessionMessageDelivery, error) {
