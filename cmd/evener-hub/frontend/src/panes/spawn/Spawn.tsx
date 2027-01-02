@@ -83,7 +83,6 @@ import {
   Select,
   SendIcon,
   ShortcutList,
-  Switch,
   Tooltip,
   useFocusRehome,
   useToasts,
@@ -372,6 +371,11 @@ function advancedSummaryLabel(
   return parts.length > 0 ? parts.join(", ") : "Defaults";
 }
 
+function managerRoleChoice(manager: boolean, projectManager: boolean): string {
+  if (!manager) return "off";
+  return projectManager ? "project" : "all";
+}
+
 // kata xgk8: the empty-value label Model shows when the hub has confirmed it
 // has no default to fall back to - never "(default)", which reads exactly
 // like Effort's own working default and invites a submit the daemon refuses
@@ -430,7 +434,7 @@ function SpawnForm({
   const advancedOwnerRef = useRef<HTMLDivElement>(null);
   const [source, setSource] = useDraftField(draft, "source");
   const [manager] = useDraftField(draft, "manager");
-  const [projectManager, setProjectManager] = useDraftField(draft, "projectManager");
+  const [projectManager] = useDraftField(draft, "projectManager");
   // The manifest carries every configured launch source (Component 06a). It is
   // empty until it loads, and in the common single-host case holds only
   // "local" - either way no picker renders, so the existing form is unchanged.
@@ -2516,8 +2520,8 @@ function SpawnForm({
     if (!harnessUsesEvenerModels(next, harnesses) || !current.includes("/")) setDraftField(target, "model", "");
   }
 
-  function chooseManager(next: boolean): void {
-    draft.fields.setState({ manager: next, projectManager: false });
+  function chooseManager(next: string): void {
+    draft.fields.setState({ manager: next !== "off", projectManager: next === "project" });
   }
 
   // Touching the visible top-level Model or Effort control is the user's newest
@@ -4011,28 +4015,16 @@ function SpawnForm({
               )}
               {nativeSettings && (
                 <div className={CLASS.managerRole} data-testid="spawn-manager-role">
-                  <Switch
-                    label="Start as Manager"
-                    description="The session can manage other sessions. This is a start-time property: it lasts until the session ends."
-                    checked={manager}
+                  <RadioGroup
+                    label="Manager"
+                    value={managerRoleChoice(manager, projectManager)}
+                    options={[
+                      { value: "off", label: "Off" },
+                      { value: "all", label: "All projects" },
+                      { value: "project", label: "This project only" },
+                    ]}
                     onChange={chooseManager}
                   />
-                  {manager && (
-                    <RadioGroup
-                      label="Manager scope"
-                      value={projectManager ? "project" : "global"}
-                      options={[
-                        { value: "global", label: "Global" },
-                        { value: "project", label: "This project" },
-                      ]}
-                      onChange={(value) => setProjectManager(value === "project")}
-                      description={
-                        projectManager
-                          ? "This project: manages ordinary sessions and schedules in this project only."
-                          : "Global: manages sessions and schedules across its hub."
-                      }
-                    />
-                  )}
                 </div>
               )}
             </AdvancedOptions>

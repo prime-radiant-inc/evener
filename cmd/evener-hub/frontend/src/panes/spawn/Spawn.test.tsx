@@ -327,24 +327,26 @@ test("the Advanced row summary reflects active overrides and Manager mode", asyn
   await user.click(screen.getByTestId("spawn-advanced-summary"));
   const panel = screen.getByTestId("spawn-advanced-options");
   const managerRole = within(panel).getByTestId("spawn-manager-role");
-  await user.click(within(managerRole).getByRole("switch"));
-  const globalManagerSummary = screen.getByTestId("spawn-advanced-value").textContent ?? "";
-  expect(globalManagerSummary).not.toBe(initialSummary);
-  const scope = within(managerRole).getByRole("radiogroup");
-  await user.click(within(scope).getAllByRole("radio")[1] as HTMLElement);
+  expect(within(managerRole).queryByRole("switch")).toBeNull();
+  const choices = within(within(managerRole).getByRole("radiogroup")).getAllByRole("radio");
+  expect(choices).toHaveLength(3);
+  await user.click(choices[1] as HTMLElement);
+  const allProjectsSummary = screen.getByTestId("spawn-advanced-value").textContent ?? "";
+  expect(allProjectsSummary).not.toBe(initialSummary);
+  await user.click(choices[2] as HTMLElement);
   const projectManagerSummary = screen.getByTestId("spawn-advanced-value").textContent ?? "";
-  expect(projectManagerSummary).not.toBe(globalManagerSummary);
+  expect(projectManagerSummary).not.toBe(allProjectsSummary);
 
   await user.type(screen.getByLabelText("Max rounds"), "12");
   await waitFor(() => {
     const withOverride = screen.getByTestId("spawn-advanced-value").textContent ?? "";
     expect(withOverride).not.toBe(projectManagerSummary);
-    expect(withOverride).not.toBe(globalManagerSummary);
+    expect(withOverride).not.toBe(allProjectsSummary);
     expect(withOverride).not.toBe(initialSummary);
   });
 });
 
-test("Manager scope defaults to Global and turning Manager off clears the project choice", async () => {
+test("Manager starts Off and every choice updates both role flags in one draft update", async () => {
   const user = setupUser();
   renderSpawn(readyClient());
   await settled();
@@ -354,32 +356,36 @@ test("Manager scope defaults to Global and turning Manager off clears the projec
   await user.click(screen.getByTestId("spawn-advanced-summary"));
   const panel = screen.getByTestId("spawn-advanced-options");
   const managerRole = within(panel).getByTestId("spawn-manager-role");
-  const toggle = within(managerRole).getByRole("switch");
-  expect(toggle.getAttribute("aria-checked")).toBe("false");
-  expect(within(managerRole).queryByRole("radiogroup")).toBeNull();
+  expect(within(managerRole).queryByRole("switch")).toBeNull();
+  const choices = within(within(managerRole).getByRole("radiogroup")).getAllByRole("radio");
+  expect(choices).toHaveLength(3);
+  const checked = () => choices.map((choice) => choice.getAttribute("aria-checked"));
+  expect(checked()).toEqual(["true", "false", "false"]);
 
-  await user.click(toggle);
-  expect(toggle.getAttribute("aria-checked")).toBe("true");
-  const firstRadios = within(within(managerRole).getByRole("radiogroup")).getAllByRole("radio");
-  expect(firstRadios).toHaveLength(2);
-  expect(firstRadios[0]?.getAttribute("aria-checked")).toBe("true");
-  expect(firstRadios[1]?.getAttribute("aria-checked")).toBe("false");
-  expect(draft.fields.getState()).toMatchObject({ manager: true, projectManager: false });
+  const transitions: Array<{ manager: boolean; projectManager: boolean }> = [];
+  const unsubscribe = draft.fields.subscribe((fields) => {
+    transitions.push({ manager: fields.manager, projectManager: fields.projectManager });
+  });
+  try {
+    await user.click(choices[1] as HTMLElement);
+    expect(checked()).toEqual(["false", "true", "false"]);
+    expect(draft.fields.getState()).toMatchObject({ manager: true, projectManager: false });
 
-  await user.click(firstRadios[1] as HTMLElement);
-  expect(firstRadios[1]?.getAttribute("aria-checked")).toBe("true");
-  expect(draft.fields.getState()).toMatchObject({ manager: true, projectManager: true });
+    await user.click(choices[2] as HTMLElement);
+    expect(checked()).toEqual(["false", "false", "true"]);
+    expect(draft.fields.getState()).toMatchObject({ manager: true, projectManager: true });
 
-  await user.click(toggle);
-  expect(toggle.getAttribute("aria-checked")).toBe("false");
-  expect(within(managerRole).queryByRole("radiogroup")).toBeNull();
-  expect(draft.fields.getState()).toMatchObject({ manager: false, projectManager: false });
-
-  await user.click(toggle);
-  const reopenedRadios = within(within(managerRole).getByRole("radiogroup")).getAllByRole("radio");
-  expect(reopenedRadios[0]?.getAttribute("aria-checked")).toBe("true");
-  expect(reopenedRadios[1]?.getAttribute("aria-checked")).toBe("false");
-  expect(draft.fields.getState()).toMatchObject({ manager: true, projectManager: false });
+    await user.click(choices[0] as HTMLElement);
+    expect(checked()).toEqual(["true", "false", "false"]);
+    expect(draft.fields.getState()).toMatchObject({ manager: false, projectManager: false });
+  } finally {
+    unsubscribe();
+  }
+  expect(transitions).toEqual([
+    { manager: true, projectManager: false },
+    { manager: true, projectManager: true },
+    { manager: false, projectManager: false },
+  ]);
 });
 
 test("supported non-ACP harnesses keep Manager scope while ACP hides and clears it", async () => {
@@ -405,17 +411,18 @@ test("supported non-ACP harnesses keep Manager scope while ACP hides and clears 
 
   const chooseProjectManager = async () => {
     const managerRole = within(panel).getByTestId("spawn-manager-role");
-    await user.click(within(managerRole).getByRole("switch"));
     const radios = within(within(managerRole).getByRole("radiogroup")).getAllByRole("radio");
-    await user.click(radios[1] as HTMLElement);
+    expect(radios).toHaveLength(3);
+    await user.click(radios[2] as HTMLElement);
     expect(draft.fields.getState()).toMatchObject({ manager: true, projectManager: true });
   };
 
   await chooseProjectManager();
   await user.selectOptions(select, "external");
   const externalManager = within(panel).getByTestId("spawn-manager-role");
-  expect(within(externalManager).getByRole("switch").getAttribute("aria-checked")).toBe("true");
-  expect(within(externalManager).getByRole("radiogroup")).toBeTruthy();
+  expect(within(externalManager).queryByRole("switch")).toBeNull();
+  const externalRadios = within(within(externalManager).getByRole("radiogroup")).getAllByRole("radio");
+  expect(externalRadios.map((radio) => radio.getAttribute("aria-checked"))).toEqual(["false", "false", "true"]);
   expect(draft.fields.getState()).toMatchObject({
     harness: "external",
     manager: true,
@@ -430,7 +437,8 @@ test("supported non-ACP harnesses keep Manager scope while ACP hides and clears 
 
   await user.selectOptions(select, "evener");
   const reopenedManager = within(panel).getByTestId("spawn-manager-role");
-  expect(within(reopenedManager).getByRole("switch").getAttribute("aria-checked")).toBe("false");
+  const reopenedRadios = within(within(reopenedManager).getByRole("radiogroup")).getAllByRole("radio");
+  expect(reopenedRadios.map((radio) => radio.getAttribute("aria-checked"))).toEqual(["true", "false", "false"]);
 });
 
 test("session spawning Default omits the override and explicit Off sends false on thread/start", async () => {
