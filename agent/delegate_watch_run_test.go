@@ -206,8 +206,10 @@ func (f *stableWatchRuntimeFixture) bootstrapTwice(t *testing.T) {
 	if err := f.root.closeAttachedTranscript(); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.sourceJM.closeStoreOnly(); err != nil {
-		t.Fatal(err)
+	if f.source.State() != SessionClosed {
+		if err := f.sourceJM.closeStoreOnly(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for range 2 {
 		root := &Session{id: f.root.ID(), stateDir: f.controller.stateDir, state: SessionIdle}
@@ -310,11 +312,13 @@ func TestDelegateWatch_RetryHandoffAfterResult(t *testing.T) {
 		name      string
 		kind      jobstore.EventKind
 		committed bool
+		shutdown  bool
 	}{
-		{"pending refused", jobstore.EventWatchSendPending, false},
-		{"pending uncertain", jobstore.EventWatchSendPending, true},
-		{"clear refused", jobstore.EventWatchCleared, false},
-		{"clear uncertain", jobstore.EventWatchCleared, true},
+		{name: "pending refused", kind: jobstore.EventWatchSendPending},
+		{name: "shutdown before retry", kind: jobstore.EventWatchSendPending, shutdown: true},
+		{name: "pending uncertain", kind: jobstore.EventWatchSendPending, committed: true},
+		{name: "clear refused", kind: jobstore.EventWatchCleared},
+		{name: "clear uncertain", kind: jobstore.EventWatchCleared, committed: true},
 	} {
 		t.Run(cut.name, func(t *testing.T) {
 			f := newStableWatchRuntimeFixture(t, nil)
@@ -337,7 +341,8 @@ func TestDelegateWatch_RetryHandoffAfterResult(t *testing.T) {
 			jm.appendEvent = func(e jobstore.Event) error {
 				return jm.appendEvents([]jobstore.Event{e})
 			}
-			plans, err := f.controller.FinishGeneration(leaseForRun(cfg.sourceDelegateID, cfg.sourceGeneration), delegateFinish{})
+			lease := leaseForRun(cfg.sourceDelegateID, cfg.sourceGeneration)
+			plans, err := f.controller.FinishGeneration(lease, delegateFinish{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -351,20 +356,34 @@ func TestDelegateWatch_RetryHandoffAfterResult(t *testing.T) {
 			if _, _, err := f.root.acceptDelegateDeliveryPlan(plans.deliveries[0]); err != nil {
 				t.Fatal(err)
 			}
-			clk.Advance(backoff.InitialDelay)
-			clk.Drain()
-			for range 3 {
-				if err := f.root.drainPendingWatchSends(t.Context()); err != nil {
+			if cut.shutdown {
+				f.source.cfg.ToolsOnly = true
+				f.source.subagents = newSubagentManager(nil)
+				f.source.stream = newEventStream(1)
+				reportFinalizeTailDone(t, f.controller, lease, f.source)
+				if err := f.controller.Close(t.Context()); err != nil {
 					t.Fatal(err)
+				}
+				f.bootstrapTwice(t)
+			} else {
+				clk.Advance(backoff.InitialDelay)
+				clk.Drain()
+				for range 3 {
+					if err := f.root.drainPendingWatchSends(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if receipts := stableWatchDeliveryReceiptIDs(f.controller); len(f.controller.watchRunEnds) != 0 || len(receipts) != 0 {
+					t.Fatalf("handoffs=%d receipts=%v", len(f.controller.watchRunEnds), receipts)
 				}
 			}
 			log := loadJobStoreEvents(t, jm)
 			entries := readAttentionTranscriptEntries(t, f.rootTranscriptPath)
 			if len(log) != 4 || log[1].Kind != jobstore.EventWatchSendPending || !log[1].WatchSend.EndNotice || log[2].Kind != jobstore.EventWatchCleared || !exactWatchSendEvent(log[3], jobstore.EventWatchSendDelivered, *log[1].WatchSend) {
-				t.Fatalf("handoff after %s: %+v", cut.name, log)
+				t.Fatalf("handoff after %s: events=%d attention=%d watch=%+v", cut.name, len(log), len(entries), jobstore.FoldWatches(log)[cfg.watchID])
 			}
-			if len(entries) != 2 || entries[1].Turn.AttentionID != watch.StableAttentionID(*log[1].WatchSend) || len(f.controller.watchRunEnds) != 0 || len(stableWatchDeliveryReceiptIDs(f.controller)) != 0 {
-				t.Fatalf("attention=%d handoffs=%d", len(entries), len(f.controller.watchRunEnds))
+			if len(entries) != 2 || entries[0].Turn.AttentionID != delegateAttentionID(plans.deliveries[0].deliveryID) || entries[1].Turn.AttentionID != watch.StableAttentionID(*log[1].WatchSend) {
+				t.Fatalf("receiver attention after %s = %+v", cut.name, entries)
 			}
 		})
 	}

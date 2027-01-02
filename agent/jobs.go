@@ -579,6 +579,12 @@ func (jm *jobManager) closeRuntimeState(ctx context.Context) error {
 	jm.stopLongRunningReminderLocked()
 	targets := make([]watchConfigTerminalSnapshot, 0, jm.watches.Len())
 	for key, cfg := range jm.watches.All() {
+		// Run closure or receiver stop owns the durable disposition, even
+		// when the source writer shuts down before the handoff completes.
+		if cfg.boundToDelegateRun() {
+			closeWatchConfig(cfg)
+			continue
+		}
 		targets = append(targets, watchConfigTerminalSnapshot{
 			key:        key,
 			cfg:        cfg,
