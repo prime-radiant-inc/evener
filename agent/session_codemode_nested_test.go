@@ -1501,7 +1501,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 		t.Helper()
 		call := llm.ToolCallData{ID: callID, Name: "run_code", Type: "function"}
 		ctx := context.WithValue(tripwireCtx(t), ctxToolCallID, call.ID)
-		raw, err := sess.codeMode.ExecRunCode(ctx, args)
+		raw, err := sess.codeMode.ExecRunCode(ctx, call.ID, args)
 		if err != nil {
 			t.Fatalf("execRunCode (%s): %v", call.ID, err)
 		}

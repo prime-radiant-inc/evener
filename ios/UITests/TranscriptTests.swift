@@ -4061,10 +4061,17 @@ final class TranscriptTests: EvenerUITestCase {
         // The hub drops the connection as the conversation is left, and
         // nothing answers after that.
         backToTheBoard()
-        waitFor("connection.line")
+        let cue = waitFor("connection.line")
+        let boardRow = waitFor(row)
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: row).count, 1)
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "connection.line").count, 1)
+        XCTAssertFalse(cue.frame.intersects(boardRow.frame))
+        XCTAssertTrue(boardRow.isHittable)
         tap(row)
         waitFor("transcript")
         waitFor("transcript.saved")
+        waitFor("connection.line")
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "connection.line").count, 1)
         shot("saved-copy-hub-gone")
     }
 }

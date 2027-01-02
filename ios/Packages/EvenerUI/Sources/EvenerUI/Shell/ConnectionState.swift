@@ -39,9 +39,8 @@ struct ConnectionLine: View {
 }
 
 extension View {
-    /// Tells VoiceOver once when the hub goes out of reach. The line itself
-    /// may show in more than one column, and it appears without taking
-    /// focus, so without this a person listening would not know.
+    /// Tells VoiceOver once when the hub goes out of reach. The line appears
+    /// without taking focus, so without this a person listening would not know.
     func unreachableAnnouncement(app: AppModel) -> some View {
         onChange(of: app.hub?.reach == .unreachable) { _, unreachable in
             guard unreachable, let hub = app.hub else { return }
