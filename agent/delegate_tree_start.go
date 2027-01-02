@@ -698,6 +698,9 @@ func (c *delegateTreeController) ReserveStart(actor delegateActor, delegateID st
 	if finalizing := c.finalizingLocked(delegateID); finalizing != nil {
 		return nil, delegateFinalizingError{released: finalizing.Released()}
 	}
+	if pending := c.watchRunEnds[delegateID]; pending != nil && pending.released != nil {
+		return nil, delegateFinalizingError{released: pending.released}
+	}
 	for _, existing := range c.reservations {
 		if existing.delegateID == delegateID {
 			return nil, busyBecause(delegateBusyConcurrentSend)

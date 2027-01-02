@@ -507,9 +507,10 @@ ownership.
 
 ### R03 Watch intent after restart
 
-**Current behavior.** The job manager restores pending watch sends, then ends
-every active saved registration with `runtime_lost`. Future monitoring stops,
-including declarative repeating timers whose configuration is saved. A repeating
+**Current behavior.** The job manager restores pending watch sends.
+The delegate controller reconciles run-bound watches against the recorded run
+outcome. Other active registrations end with `runtime_lost`, including
+declarative repeating timers whose configuration is saved. A repeating
 send watch that has already spoken can also skip an individual restart-end
 notice. Saved pending deliveries and future registrations have different lifetimes.
 Manager is an immutable session-start role. Its local and remote hub watches use
@@ -524,7 +525,7 @@ resting delegate's runtime does not end a timer the delegate armed for itself, s
 for such a timer the restart of the daemon is what remains of this case.
 
 **Evidence.** [newJobManagerWithStoreOpen](../../agent/jobs.go) and
-[clearUnrestoredActiveWatches](../../agent/jobs.go) clear all active records;
+[clearUnrestoredActiveWatches](../../agent/jobs.go) skip run-bound registrations;
 [watchConfigSnapshot](../../agent/watch_config.go) retains filters, identities
 and intervals. [noticeUnrestoredWatchEnds](../../agent/watch_runtime.go) handles
 the end notices. The [job-control contract](../internals/job-control.md) distinguishes

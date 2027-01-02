@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -20,7 +21,6 @@ import (
 	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/supervision/job"
-	"primeradiant.com/evener/agent/internal/supervision/watch"
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/testwait"
@@ -1491,33 +1491,13 @@ func TestDelegateResourceSupervision_CompletionGateRecoversEveryCleanExit(t *tes
 		var root *Session
 		fixture.adapter.setSteps([]func(llm.Request) llm.Response{
 			func(llm.Request) llm.Response {
-				sub := root.subagents.get(fixture.childID)
-				jm := sub.sess.jobManager
-				receiver := root.ID()
-				installWatchBelowValidation(t, jm, watch.Request{
-					Target: watch.Caller,
-					Events: []string{"error"},
-					Send:   &watch.Send{To: receiver},
-				})
-				key := watchKey{VisibleSessionID: jm.sessionID, Target: watch.Caller, SendTo: receiver}
-				cfg := jm.watches.Get(key)
-				state := jobstore.WatchSendState{
-					Key: jobstore.WatchSendKey{
-						VisibleSessionID:        jm.sessionID,
-						WatchTarget:             watch.Caller,
-						ResolvedWatchedIdentity: watch.Caller,
-						ResolvedSendTo:          receiver,
-						WatchGeneration:         cfg.generation,
-					},
-					DeliveryID:               "delivery_observer_handoff",
-					UpdateSeq:                1,
-					Frame:                    "observer handoff frame",
-					StableReceiver:           true,
-					ReceiverSessionID:        receiver,
-					SourceDelegateID:         fixture.delegateID,
-					SourceDelegateGeneration: 1,
+				if _, err := jobWatchToolWithContext(t.Context(), root, map[string]any{
+					"operation": "create",
+					"source":    fixture.delegateID,
+					"events":    []any{"communicate"},
+				}, 4096); err != nil {
+					t.Fatalf("watch delegate: %v", err)
 				}
-				jm.recordWatchSendPending(state, watchSendDelivery{cfg: cfg, key: key, generation: cfg.generation, send: cfg.send})
 				return agenttest.CommunicateResponse(false, "handoff")
 			},
 			func(llm.Request) llm.Response { return agenttest.FinalResponse("recovered") },
@@ -1525,6 +1505,13 @@ func TestDelegateResourceSupervision_CompletionGateRecoversEveryCleanExit(t *tes
 		root = restoreSupervisionRoot(t, fixture, nil)
 		outcome := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "inspect", 60_000)
 		abortUnpersistedDelegateOutcome(t, outcome)
+		log, err := jobstore.ReadEvents(filepath.Join(jobsDir(fixture.stateDir, fixture.childID), "jobs.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i := indexWatchEvent(log, jobstore.EventWatchSendDelivered); i < 0 || log[i].WatchSend.EndNotice || log[i].WatchSend.ReceiverSessionID != root.ID() {
+			t.Fatal("observer did not receive the delegate's frame")
+		}
 		assertSingleRecoveryNudge(t, fixture.adapter)
 	})
 

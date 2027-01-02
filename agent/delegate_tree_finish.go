@@ -826,6 +826,7 @@ func (c *delegateTreeController) finishGenerationLocked(intent finishIntent) (de
 
 func (c *delegateTreeController) FinishGeneration(lease delegateLease, finish delegateFinish) (delegateMutationPlans, error) {
 	c.mu.Lock()
+	c.drainWatchProducersLocked(lease)
 	plans, cancel, err := c.finishGenerationLocked(finishIntent{
 		lease:       lease,
 		finish:      finish,
@@ -851,6 +852,7 @@ func (c *delegateTreeController) FinishNoAction(claim *delegateSettlementClaim, 
 		c.mu.Unlock()
 		return delegateMutationPlans{}, errDelegateStaleLease
 	}
+	c.drainWatchProducersLocked(claim.lease)
 	state, err := c.authenticateNoActionClaimLocked(claim, true, c.finalizationReadyLocked(claim))
 	if err != nil {
 		c.mu.Unlock()
@@ -894,7 +896,17 @@ func delegateFinishMetadataEvents(events []delegatestore.Event, lease delegateLe
 func (c *delegateTreeController) generationFinishedPlansLocked(lease delegateLease, deliveryID string) (delegateMutationPlans, context.CancelFunc) {
 	c.releaseSettlementClaimsForLeaseLocked(lease)
 	untrackStopLocked(c, func(s *delegateStopState) map[delegateLease]struct{} { return s.active }, lease)
+	handoff := c.reserveWatchRunEndLocked(lease)
 	cancel := c.releaseGenerationLocked(lease)
+	if handoff != nil {
+		release := cancel
+		cancel = func() {
+			handoff()
+			if release != nil {
+				release()
+			}
+		}
+	}
 	c.evidenceVersion++
 	plan := c.capturedPlanLocked(lease.delegateID)
 	plans := delegateMutationPlans{updates: []delegateUpdatePlan{plan}}

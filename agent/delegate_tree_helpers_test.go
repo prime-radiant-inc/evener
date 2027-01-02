@@ -106,10 +106,16 @@ func (live *delegateLiveState) bindFixtureRuntime(runtime *Session) {
 
 func seedDelegateControllerRunning(t testing.TB, c *delegateTreeController, id, parentID string) {
 	t.Helper()
+	seedRunningDelegateFromCreation(t, c, delegateControllerCreatedEvent(id, parentID))
+}
+
+func seedRunningDelegateFromCreation(t testing.TB, c *delegateTreeController, created delegatestore.Event) {
+	t.Helper()
+	id := created.DelegateID
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	_, err := c.appendLocked(
-		delegateControllerCreatedEvent(id, parentID),
+		created,
 		delegateControllerRunStartedEvent(id, 1, delegatestore.TriggerInitial, time.Unix(10, 0).UTC()),
 	)
 	if err != nil {

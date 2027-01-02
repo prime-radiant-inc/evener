@@ -156,6 +156,9 @@ func (c *delegateTreeController) retirementOwnerScanLocked(members map[string]st
 	block := func(id string) {
 		blockers = append(blockers, RetirementBlocker{Category: "delegate", SessionID: c.rootSessionID, DelegateID: id})
 	}
+	for id := range c.watchRunEnds {
+		block(id)
+	}
 	// Root-owned and not-yet-durable registrations must also block an empty tree.
 	if c.closing || c.stop != nil || len(c.reclamations) != 0 || len(c.reclaiming) != 0 || len(c.reservations) != 0 || c.inputClaims.Len() != 0 || len(c.steeringClaims) != 0 || len(c.modelClaims) != 0 || len(c.settlementClaims) != 0 || len(c.work) != 0 || len(c.deliveries) != 0 || len(c.deliveryClaims) != 0 || len(c.quietClaims) != 0 || len(c.watchEnqueues) != 0 || len(c.watchDeliveries) != 0 || len(c.reconcileOrder) != 0 || c.owedAdmission || c.turnsInUse != 0 || c.drivesInUse != 0 || c.runtimeReclamationIntersectsProcessWorkLocked(members) {
 		block("")

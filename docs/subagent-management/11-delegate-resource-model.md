@@ -1360,11 +1360,12 @@ After a crash, a transcript-fsynced/source-unacknowledged cursor is repaired by
 idempotency key and acknowledged without a provider call or duplicate
 attention.
 
-Stop closes both receipt classes before cleanup. It drains receipts, resolves
-pending source cursors covered by the stop, discards matching receiver
-attention, refolds both journals, and repeats until immediately revalidated
-evidence is stable. No post-unlock watch plan may append attention without an
-accounted receipt.
+Stop fences both receipt classes and drains admitted work before cleanup.
+For a [run-bound watch](../internals/job-control.md#job_watch), a stop that
+covers the receiver clears the registration and discards pending delivery.
+Stopping only the source preserves delivery to the original receiver. The
+controller reconciles that run's watches once stop completes. Every watch attention
+append requires a delivery receipt.
 
 An observer's accepted terminal communicate is its callback. The controller
 constructs exactly one canonical terminal packet and routes that packet as the

@@ -2107,7 +2107,6 @@ func TestAskUser_LiveStateAfterCommunicateWithPendingNotificationMatchesRestore(
 // preserve the same awaiting state that restore derives from the transcript.
 func TestAskUser_LiveStateAfterObserverYieldMatchesRestore(t *testing.T) {
 	t.Parallel()
-	fixture := newStableWatchRuntimeBase(t, nil)
 	dir := t.TempDir()
 	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
 	loop := llm.ToolCallData{ID: "loop1", Name: "loop_tool", Arguments: json.RawMessage(`{}`), Type: "function"}
@@ -2117,6 +2116,12 @@ func TestAskUser_LiveStateAfterObserverYieldMatchesRestore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
+	controller, path := newDelegateControllerTestHarness(t, 2, 1)
+	created := delegateControllerCreatedEvent("dlg_source", "")
+	created.Created.Descriptor.ChildSessionID = sess.ID()
+	created.Created.Descriptor.TranscriptRef = "local:" + sess.ID()
+	seedRunningDelegateFromCreation(t, controller, created)
+	fixture := bindStableWatchRuntime(t, nil, controller, path)
 	// Stand sess in as dlg_source's runtime the way a real delegate child is:
 	// it uses the root's controller but does not own it. Releasing the
 	// controller NewSession built for it, and clearing ownership, is what keeps

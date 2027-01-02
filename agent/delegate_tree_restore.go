@@ -256,8 +256,12 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 	c.mu.Lock()
 	var cancel context.CancelFunc
 	var wakeAfterUnlock func() error
+	var watchHandoffs []func()
 	defer func() {
 		c.mu.Unlock()
+		for _, handoff := range watchHandoffs {
+			handoff()
+		}
 		if cancel != nil {
 			cancel()
 		}
@@ -347,8 +351,30 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 		return plans, nil
 	}
 	stop := c.stop
+	// A pending journal entry outlives its enqueue receipt. Only an admitted
+	// publisher can still touch the receiver while this stop is in force.
+	for token := range stop.watchDeliveries {
+		if receipt := c.watchDeliveries[token]; receipt != nil && receipt.parked {
+			delete(c.watchDeliveries, token)
+			delete(stop.watchDeliveries, token)
+			c.evidenceVersion++
+		}
+	}
 	if len(stop.active) != 0 || len(stop.starts) != 0 || len(stop.work) != 0 || len(stop.quietClaims) != 0 || len(stop.steeringClaims) != 0 || len(stop.modelClaims) != 0 || len(stop.settlementClaims) != 0 || len(stop.watchEnqueues) != 0 || len(stop.watchDeliveries) != 0 {
 		return plans, nil
+	}
+	if stop.cleaningWatches {
+		return plans, nil
+	}
+	if !stop.watchesCleaned {
+		version := c.evidenceVersion
+		if err := c.discardStoppedWatchesLocked(stop); err != nil {
+			return plans, err
+		}
+		stop.watchesCleaned = true
+		if version != c.evidenceVersion {
+			return plans, errDelegateTargetBusy
+		}
 	}
 	// Every generation has settled; only tracked delivery admissions remain.
 	deliveryPlans, deliveryWakes, deliveryErr := c.acknowledgeRetryableStopDeliveriesLocked(stop)
@@ -459,6 +485,12 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 	c.stop = nil
 	c.evidenceVersion++
 	for _, id := range ids {
+		// Reserve before a successor can start. Only watches whose receiver
+		// survived the stop can still owe a run-end notice.
+		lease := delegateLease{delegateID: id, generation: c.durable[id].Generation}
+		if handoff := c.reserveWatchRunEndLocked(lease); handoff != nil {
+			watchHandoffs = append(watchHandoffs, handoff)
+		}
 		plans.updates = append(plans.updates, c.capturedPlanLocked(id))
 	}
 	allIDs = make([]string, 0, len(c.durable))

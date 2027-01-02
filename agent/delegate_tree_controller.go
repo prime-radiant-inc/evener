@@ -207,6 +207,7 @@ type delegateTreeController struct {
 	idleReleaseArmSeq uint64
 	watchEnqueues     map[uint64]*delegateWatchReceipt
 	watchDeliveries   map[uint64]*delegateWatchReceipt
+	watchRunEnds      map[string]*delegateWatchRunEnd
 	// attentionCauses carries provenance across the delegate hop; it has its
 	// own lock.
 	attentionCauses delivery.DelegateAttentionCauses
@@ -267,8 +268,9 @@ func (l delegateLease) DelegateRun() (string, uint64) { return l.delegateID, l.g
 
 type delegateRuntimeBinding struct {
 	children.Generation[delegateLease, *Session]
-	cancel   context.CancelFunc
-	evidence *children.Evidence[delegateFinish]
+	cancel    context.CancelFunc
+	evidence  *children.Evidence[delegateFinish]
+	watchSeal chan struct{}
 }
 
 // delegateFinalizingError refuses a start because the delegate's finished
@@ -499,6 +501,7 @@ func openDelegateTreeController(cfg delegateTreeControllerConfig) (*delegateTree
 		idleReleaseTimers:   make(map[string]idleReleaseTimerHandle),
 		watchEnqueues:       make(map[uint64]*delegateWatchReceipt),
 		watchDeliveries:     make(map[uint64]*delegateWatchReceipt),
+		watchRunEnds:        make(map[string]*delegateWatchRunEnd),
 		reclamations:        make(map[uint64]*delegateRuntimeReclamationClaim),
 		reclaiming:          make(map[string]uint64),
 		releasing:           make(map[string]*Session),
@@ -539,6 +542,14 @@ func (c *delegateTreeController) appendLocked(events ...delegatestore.Event) ([]
 	}
 	c.durable = next
 	for _, event := range appended {
+		if event.DeliveryAcknowledged != nil {
+			if end := c.watchRunEnds[event.DelegateID]; end != nil && end.released == nil && !end.ready {
+				end.ready = true
+				if c.rootRuntime != nil {
+					go c.rootRuntime.notify()
+				}
+			}
+		}
 		if event.RunStarted != nil {
 			c.runStarts[leaseForRun(event.DelegateID, event.RunStarted.Generation)] = event.RunStarted.Trigger
 		}

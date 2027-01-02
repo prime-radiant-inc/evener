@@ -18,14 +18,58 @@ import (
 type BootstrapSnapshot struct {
 	StateDir      string
 	StorePaths    []string
+	CheckReplay   func(*jobstore.Store, jobstore.WatchSendState) (ReplayAction, error)
 	ReceiverByID  map[string]ReceiverSnapshot
 	AttentionOpen delivery.AttentionWriterOpener
 	Now           func() time.Time
 }
 
 type ReceiverSnapshot struct {
-	SessionID     string
-	TranscriptRef string
+	SessionID         string
+	TranscriptRef     string
+	PermanentlyClosed bool
+}
+
+type ReplayAction uint8
+
+const (
+	Publish ReplayAction = iota
+	Defer
+	DropObsolete
+	ObsoleteReason = "restart notice superseded by a later delegate run"
+)
+
+func receiverTranscriptPath(stateDir, ref, sessionID string) (string, error) {
+	path, id, err := delivery.DelegateTranscriptPathFromRef(stateDir, ref)
+	if err == nil && id != sessionID {
+		return "", fmt.Errorf("stable watch receiver transcript session %q does not match %q", id, sessionID)
+	}
+	return path, err
+}
+
+// AdvancedNotice resolves only notices from an earlier run. A later install
+// can hide the original clear in the current watch fold. The receiver may
+// already have accepted that attention before its source acknowledgement.
+func AdvancedNotice(store *jobstore.Store, state jobstore.WatchSendState, stateDir, ref string) (ReplayAction, error) {
+	clears, err := store.LoadEventsWhere(func(event *jobstore.Event) bool {
+		return event.Kind == jobstore.EventWatchCleared && event.WatchID == state.Key.WatchID && event.Watch != nil &&
+			event.Watch.Generation == state.Key.WatchGeneration && event.Watch.EndReason == "runtime_lost"
+	})
+	if err != nil || len(clears) == 0 {
+		return Publish, err
+	}
+	path, err := receiverTranscriptPath(stateDir, ref, state.ReceiverSessionID)
+	if err != nil {
+		return Defer, err
+	}
+	fold, err := attentionfold.Read(path, state.ReceiverSessionID)
+	if err != nil {
+		return Defer, err
+	}
+	if _, accepted := fold.Content[StableAttentionID(state)]; accepted {
+		return Publish, nil
+	}
+	return DropObsolete, nil
 }
 
 type deliveryIdentity struct {
@@ -103,11 +147,12 @@ func (snapshot BootstrapSnapshot) repairStore(storePath string) (err error) {
 	if len(eventsLog) == 0 && !diagnostics.TornTail {
 		return nil
 	}
-	store, err := jobstore.Open(storePath)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, store.Close()) }()
+	return jobstore.WithStore(storePath, func(store *jobstore.Store) error {
+		return snapshot.repairPending(store, eventsLog)
+	})
+}
+
+func (snapshot BootstrapSnapshot) repairPending(store *jobstore.Store, eventsLog []jobstore.Event) error {
 	folded := jobstore.FoldWatchSends(eventsLog)
 	pending := make([]jobstore.WatchSendState, 0, len(folded.Pending))
 	current := make(map[deliveryIdentity]struct{}, len(folded.Pending))
@@ -132,14 +177,11 @@ func (snapshot BootstrapSnapshot) repairStore(storePath string) (err error) {
 		if !ok || receiver.SessionID == "" || receiver.TranscriptRef == "" || receiver.SessionID != state.ReceiverSessionID {
 			continue
 		}
-		path, sessionID, err := delivery.DelegateTranscriptPathFromRef(snapshot.StateDir, receiver.TranscriptRef)
+		path, err := receiverTranscriptPath(snapshot.StateDir, receiver.TranscriptRef, receiver.SessionID)
 		if err != nil {
 			return err
 		}
-		if sessionID != receiver.SessionID {
-			return fmt.Errorf("stable watch receiver transcript session %q does not match %q", sessionID, receiver.SessionID)
-		}
-		fold, err := attentionfold.Read(path, sessionID)
+		fold, err := attentionfold.Read(path, receiver.SessionID)
 		if err != nil {
 			return err
 		}
@@ -168,29 +210,56 @@ func (snapshot BootstrapSnapshot) repairStore(storePath string) (err error) {
 		if exact == nil || exact.DeliveryID != state.DeliveryID || exact.UpdateSeq != state.UpdateSeq {
 			continue
 		}
+		state = *exact
+		if snapshot.CheckReplay != nil {
+			action, err := snapshot.CheckReplay(store, state)
+			if err != nil {
+				return err
+			}
+			switch action {
+			case Defer:
+				continue
+			case DropObsolete:
+				state.DiagnosticReason = ObsoleteReason
+				if err := store.Append(jobstore.Event{Kind: jobstore.EventWatchSendDropped, TS: snapshot.Now(), WatchSend: &state}); err != nil {
+					return err
+				}
+				continue
+			}
+		}
 		receiver, ok := snapshot.ReceiverByID[state.ReceiverDelegateID]
 		if !ok || receiver.SessionID == "" || receiver.TranscriptRef == "" || receiver.SessionID != state.ReceiverSessionID {
 			return fmt.Errorf("stable watch receiver %q is unavailable", state.ReceiverDelegateID)
 		}
-		path, sessionID, err := delivery.DelegateTranscriptPathFromRef(snapshot.StateDir, receiver.TranscriptRef)
+		path, err := receiverTranscriptPath(snapshot.StateDir, receiver.TranscriptRef, receiver.SessionID)
 		if err != nil {
 			return err
-		}
-		if sessionID != receiver.SessionID {
-			return fmt.Errorf("stable watch receiver transcript session %q does not match %q", sessionID, receiver.SessionID)
 		}
 		now := time.Now().UTC()
 		if snapshot.Now != nil {
 			now = snapshot.Now()
 		}
 		open := snapshot.AttentionOpen.OrDefault()
-		if _, err := delivery.AppendColdNotification(path, sessionID, StableAttentionID(state), NotificationContent(state.Frame), now, open); err != nil {
-			return err
+		kind := jobstore.EventWatchSendDelivered
+		if _, err := delivery.AppendColdNotification(path, receiver.SessionID, StableAttentionID(state), NotificationContent(state.Frame), now, open); err != nil {
+			if state.SourceDelegateID == "" || state.ReceiverDelegateID == "" || !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			// An opener can lose an auxiliary file. Only the receiver's own
+			// absence and durable closure make this cursor undeliverable.
+			if _, statErr := os.Stat(path); !errors.Is(statErr, os.ErrNotExist) {
+				return err
+			}
+			if !receiver.PermanentlyClosed {
+				continue // Replay again after bootstrap classifies missing inputs.
+			}
+			kind = jobstore.EventWatchSendDropped
+			state.DiagnosticReason = "closed watch receiver has no transcript"
 		}
 		if err := store.Append(jobstore.Event{
-			Kind:      jobstore.EventWatchSendDelivered,
+			Kind:      kind,
 			TS:        now,
-			WatchSend: exact,
+			WatchSend: &state,
 		}); err != nil {
 			return err
 		}

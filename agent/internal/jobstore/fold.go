@@ -248,6 +248,7 @@ func applyWatchEvent(watches map[string]*WatchRecord, e Event) {
 		rec := &WatchRecord{
 			WatchID:          e.WatchID,
 			Generation:       e.Watch.Generation,
+			NotifyOnRunEnd:   e.Watch.NotifyOnRunEnd,
 			OwnerSessionID:   e.Watch.OwnerSessionID,
 			VisibleSessionID: e.Watch.VisibleSessionID,
 			Target:           target,
@@ -310,15 +311,15 @@ func FoldWatchSends(events []Event) WatchSendRecord {
 // watchSendFold is the pending watch sends plus the newest settled update of each
 // key, which is what stops a replayed older frame from becoming pending again.
 type watchSendFold struct {
-	record  WatchSendRecord
-	settled map[WatchSendKey]uint64
+	record WatchSendRecord
 }
 
 func newWatchSendFold() watchSendFold {
-	return watchSendFold{
-		record:  WatchSendRecord{Pending: make(map[WatchSendKey]*WatchSendState)},
+	return watchSendFold{record: WatchSendRecord{
+		Pending: make(map[WatchSendKey]*WatchSendState),
 		settled: make(map[WatchSendKey]uint64),
-	}
+		runs:    make(map[watchRunBinding]watchRunFacts),
+	}}
 }
 
 func (f *watchSendFold) apply(e Event) {
@@ -328,7 +329,7 @@ func (f *watchSendFold) apply(e Event) {
 	key := e.WatchSend.Key
 	switch e.Kind {
 	case EventWatchSendPending:
-		if settled, ok := f.settled[key]; ok && e.WatchSend.UpdateSeq <= settled {
+		if settled, ok := f.record.settled[key]; ok && e.WatchSend.UpdateSeq <= settled {
 			return
 		}
 		if pending := f.record.Pending[key]; pending != nil && e.WatchSend.UpdateSeq < pending.UpdateSeq {
@@ -338,12 +339,22 @@ func (f *watchSendFold) apply(e Event) {
 		state.Provenance = provenance.Clone(e.WatchSend.Provenance)
 		f.record.Pending[key] = &state
 	case EventWatchSendDelivered, EventWatchSendDropped, EventWatchSendEvicted:
-		if settled, ok := f.settled[key]; !ok || e.WatchSend.UpdateSeq > settled {
-			f.settled[key] = e.WatchSend.UpdateSeq
+		if settled, ok := f.record.settled[key]; !ok || e.WatchSend.UpdateSeq > settled {
+			f.record.settled[key] = e.WatchSend.UpdateSeq
 		}
 		if pending := f.record.Pending[key]; pending != nil && e.WatchSend.UpdateSeq >= pending.UpdateSeq {
 			delete(f.record.Pending, key)
 		}
+	default:
+		return
+	}
+	s := e.WatchSend
+	if s.StableReceiver && s.SourceDelegateID != "" && (s.EndNotice || e.Kind == EventWatchSendDelivered) {
+		binding := s.runBinding()
+		facts := f.record.runs[binding]
+		facts.issued = facts.issued || s.EndNotice
+		facts.delivered = facts.delivered || !s.EndNotice
+		f.record.runs[binding] = facts
 	}
 }
 

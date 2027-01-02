@@ -1,6 +1,7 @@
 package jobstore
 
 import (
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
@@ -129,6 +130,75 @@ func TestFoldWatchSendOlderPendingDoesNotOverwriteNewerPending(t *testing.T) {
 	if got.DeliveryID != "d2" || got.Frame != "newer" {
 		t.Fatalf("pending = %+v, want newer delivery", got)
 	}
+}
+
+func TestFoldWatchSendRunEnd(t *testing.T) {
+	t.Parallel()
+	w := WatchRecord{
+		VisibleSessionID: "source", WatchID: "watch_A", Generation: "wg_A",
+		SourceDelegateID: "dlg_source", SourceDelegateGeneration: 1, StableReceiver: true,
+		ReceiverSessionID: "receiver", ReceiverDelegateID: "dlg_receiver",
+	}
+	state := WatchSendState{
+		Key:              WatchSendKey{VisibleSessionID: "source", WatchID: "watch_A", WatchGeneration: "wg_A", WatchTarget: "self"},
+		SourceDelegateID: "dlg_source", SourceDelegateGeneration: 1, StableReceiver: true,
+		ReceiverSessionID: "receiver", ReceiverDelegateID: "dlg_receiver", DeliveryID: "d1",
+	}
+	s := openStore(t, filepath.Join(t.TempDir(), "jobs.jsonl"))
+	defer closeStore(t, s)
+	check := func(r WatchSendRecord, watch *WatchRecord, silent, issued bool, high uint64) {
+		t.Helper()
+		if a, b, c := r.RunEnd(watch); a != silent || b != issued || c != high {
+			t.Fatalf("RunEnd(%+v) = (%t, %t, %d), want (%t, %t, %d)", watch, a, b, c, silent, issued, high)
+		}
+	}
+	appendState := func(kind EventKind, state WatchSendState, silent, issued bool, high uint64) WatchSendRecord {
+		t.Helper()
+		appendEvent(t, s, Event{Kind: kind, WatchSend: &state})
+		r, err := s.LoadWatchSends()
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(r, &w, silent, issued, high)
+		check(FoldWatchSends(readAllEvents(t, s)), &w, silent, issued, high)
+		return r
+	}
+	check(WatchSendRecord{}, nil, false, false, 0)
+	check(WatchSendRecord{}, &w, true, false, 0)
+	appendState(EventWatchSendPending, state, false, false, 0)
+	dropped := appendState(EventWatchSendDropped, state, true, false, 0)
+	state.EndNotice = true
+	appendState(EventWatchSendPending, state, true, false, 0) // ignored by zero settlement
+	ordinary := state
+	ordinary.DeliveryID, ordinary.UpdateSeq, ordinary.EndNotice = "d2", 8, false
+	appendState(EventWatchSendPending, ordinary, false, false, 8)
+	state.UpdateSeq = 7
+	appendState(EventWatchSendPending, state, false, false, 8) // ignored behind a newer head
+	appendState(EventWatchSendEvicted, ordinary, true, false, 8)
+	ordinary.Key.WatchTarget, ordinary.UpdateSeq = "caller", 2
+	appendState(EventWatchSendPending, ordinary, false, false, 8)
+	appendState(EventWatchSendDropped, ordinary, true, false, 8)
+	state.UpdateSeq = 9
+	appendState(EventWatchSendPending, state, true, true, 9)
+	appendState(EventWatchSendDropped, state, true, true, 9)
+	r := appendState(EventWatchSendDelivered, ordinary, false, true, 9)
+	check(dropped, &w, true, false, 0) // later events cannot alter an earlier snapshot
+
+	other := w
+	other.WatchID = "watch_B"
+	check(r, &other, true, false, 0)
+	other = w
+	other.Generation = "wg_B"
+	check(r, &other, true, false, 0)
+	other = w
+	other.SourceDelegateGeneration++
+	check(r, &other, true, false, 9)
+	other = w
+	other.ReceiverDelegateID = "dlg_other"
+	check(r, &other, true, false, 9)
+
+	w.Generation, state.Key.WatchGeneration = "wg_B", "wg_B"
+	appendState(EventWatchSendDelivered, state, true, true, 9) // settled notice alone
 }
 
 func TestOutputMatcherMatchesCompletedLine(t *testing.T) {

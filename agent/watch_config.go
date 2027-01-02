@@ -234,6 +234,7 @@ type watchConfig struct {
 }
 type watchSendDelivery struct {
 	cfg                      *watchConfig
+	admission                *delegateWatchReceipt
 	key                      watchKey
 	generation               string
 	updateSeq                uint64
@@ -297,6 +298,10 @@ type restoredWatchConfigKey struct {
 	stableReceiver     bool
 }
 
+func (cfg *watchConfig) boundToDelegateRun() bool {
+	return cfg != nil && cfg.stableReceiver && cfg.sourceDelegateID != "" && cfg.sourceGeneration != 0
+}
+
 func watchConfigSnapshot(cfg *watchConfig) *jobstore.WatchConfigSnapshot {
 	if cfg == nil {
 		return nil
@@ -357,6 +362,7 @@ func watchRegisteredEvent(jm *jobManager, cfg *watchConfig) jobstore.Event {
 		WatchID: cfg.watchID,
 		Watch: &jobstore.WatchEvent{
 			Generation:       cfg.generation,
+			NotifyOnRunEnd:   cfg.boundToDelegateRun(),
 			OwnerSessionID:   jm.sessionID,
 			VisibleSessionID: jm.sessionID,
 			Target:           target,
@@ -558,6 +564,13 @@ func (jm *jobManager) configureWatchWithHooks(a watch.Request, hooks watchConfig
 	cfg, err := jm.validateWatchConfig(a, key.Slot)
 	if err != nil {
 		return watch.Result{}, err
+	}
+	admission, err := jm.admitWatchProducer(cfg)
+	if err != nil {
+		return watch.Result{}, err
+	}
+	if admission != nil {
+		defer admission.Abort()
 	}
 	return jm.installWatch(a, key, cfg, hooks)
 }
@@ -947,6 +960,17 @@ func (jm *jobManager) clearWatchByIDMatching(watchID string, allow func(*watchCo
 func (jm *jobManager) clearWatchByIDMatchingWithReason(watchID string, allow func(*watchConfig) bool, allowDurable bool, endReason string) (watch.Result, error) {
 	defer jm.publishWatchActivity()
 	jm.mu.Lock()
+	var admission *delegateWatchReceipt
+	if candidate, found := jm.watchConfigByIDWithFlushLocked(watchID); found && candidate.boundToDelegateRun() && allow(candidate) {
+		jm.mu.Unlock()
+		var err error
+		admission, err = jm.admitWatchClear(candidate)
+		if admission == nil {
+			return watch.Result{WatchID: watchID, Watching: false}, err
+		}
+		defer admission.Abort()
+		jm.mu.Lock()
+	}
 	key, cfg, ok := jm.watchConfigByIDLocked(watchID)
 	if ok && !allow(cfg) {
 		jm.mu.Unlock()
@@ -962,13 +986,25 @@ func (jm *jobManager) clearWatchByIDMatchingWithReason(watchID string, allow fun
 			}
 		}
 		var clearEvent *jobstore.Event
-		var clearReceiver string
+		var record *jobstore.WatchRecord
 		if allowDurable {
 			var err error
-			clearEvent, clearReceiver, err = jm.durableWatchClearEvent(watchID, endReason)
+			clearEvent, record, err = jm.durableWatchClearEvent(watchID, endReason)
 			if err != nil {
 				jm.rollbackWatchConfigsRejecting(detachedCfgs)
 				return watch.Result{}, err
+			}
+			var candidate *watchConfig
+			if record != nil && admission == nil {
+				candidate = detachedWatchConfig(record)
+			}
+			if candidate.boundToDelegateRun() {
+				admission, err = jm.admitWatchClear(candidate)
+				if admission == nil {
+					jm.rollbackWatchConfigsRejecting(detachedCfgs)
+					return watch.Result{WatchID: watchID, Watching: false}, err
+				}
+				defer admission.Abort()
 			}
 		}
 		if len(detachedCfgs) == 0 && clearEvent == nil {
@@ -984,7 +1020,7 @@ func (jm *jobManager) clearWatchByIDMatchingWithReason(watchID string, allow fun
 			return watch.Result{}, err
 		}
 		if clearEvent != nil {
-			jm.noteWatchActivity(clearReceiver)
+			jm.noteWatchActivity(record.ReceiverSessionID)
 		}
 		jm.removeWatchSendTerminalSnapshots(dropped)
 		jm.forgetDetachedWatchSendConfigsIfEmpty(detachedCfgs)
@@ -1101,14 +1137,14 @@ func (jm *jobManager) clearReceiverWatchByID(watchID, receiverSessionID, receive
 	}, false)
 }
 
-func (jm *jobManager) durableWatchClearEvent(watchID, endReason string) (*jobstore.Event, string, error) {
+func (jm *jobManager) durableWatchClearEvent(watchID, endReason string) (*jobstore.Event, *jobstore.WatchRecord, error) {
 	watches, err := jm.store.LoadWatches()
 	if err != nil {
-		return nil, "", err
+		return nil, nil, err
 	}
 	w := watches[watchID]
 	if w == nil || !w.Active || w.Generation == "" {
-		return nil, "", nil
+		return nil, nil, nil
 	}
 	return &jobstore.Event{
 		Kind:    jobstore.EventWatchCleared,
@@ -1118,7 +1154,7 @@ func (jm *jobManager) durableWatchClearEvent(watchID, endReason string) (*jobsto
 			Generation: w.Generation,
 			EndReason:  endReason,
 		},
-	}, w.ReceiverSessionID, nil
+	}, w, nil
 }
 
 // countWatchDeliveryLocked increments the model-facing delivery count for cfg

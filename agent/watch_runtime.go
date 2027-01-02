@@ -22,9 +22,10 @@ import (
 
 func (jm *jobManager) onSessionEvent(ev events.SessionEvent) {
 	jm.mu.Lock()
-	notifications, deliveries, emitting := jm.evaluateWatchesLocked(ev)
+	admitted := jm.admitWatchMatchesLocked(ev)
+	notifications, deliveries, emitting := jm.evaluateWatchesLocked(ev, admitted)
 	jm.mu.Unlock()
-	jm.finishWatchEvaluation(delivery.NoBound{}, notifications, deliveries, emitting)
+	jm.finishWatchEvaluation(delivery.NoBound{}, notifications, deliveries, emitting, admitted)
 }
 
 // onSessionEventContext is onSessionEvent on the bound of the caller that sent
@@ -40,9 +41,32 @@ func (jm *jobManager) onSessionEvent(ev events.SessionEvent) {
 // dropped rather than parked; the receiver's next ordinary event republishes it.
 func (jm *jobManager) onSessionEventContext(ctx context.Context, ev events.SessionEvent) {
 	jm.mu.Lock()
-	notifications, deliveries, emitting := jm.evaluateWatchesLocked(ev)
+	admitted := jm.admitWatchMatchesLocked(ev)
+	notifications, deliveries, emitting := jm.evaluateWatchesLocked(ev, admitted)
 	jm.mu.Unlock()
-	jm.finishWatchEvaluation(ctx, notifications, deliveries, emitting)
+	jm.finishWatchEvaluation(ctx, notifications, deliveries, emitting, admitted)
+}
+
+// Only the same registrations may match when we retake jm.mu. A replacement
+// installed during admission cannot inherit an event from its predecessor.
+func (jm *jobManager) admitWatchMatchesLocked(ev events.SessionEvent) map[*watchConfig]*delegateWatchReceipt {
+	var admitted map[*watchConfig]*delegateWatchReceipt
+	for cfg := range jm.watches.Values() {
+		if cfg.boundToDelegateRun() && (cfg.wildcardEvents || cfg.eventKinds[ev.Kind]) {
+			if admitted == nil {
+				admitted = make(map[*watchConfig]*delegateWatchReceipt)
+			}
+			admitted[cfg] = nil
+		}
+	}
+	if len(admitted) != 0 {
+		jm.mu.Unlock()
+		for cfg := range admitted {
+			admitted[cfg], _ = jm.admitWatchProducer(cfg)
+		}
+		jm.mu.Lock()
+	}
+	return admitted
 }
 
 // evaluateWatchesLocked evaluates every watch against ev. The CALLER holds
@@ -51,9 +75,12 @@ func (jm *jobManager) onSessionEventContext(ctx context.Context, ev events.Sessi
 // onSessionEvent, so an emit under jobManager.mu self-deadlocks loudly instead
 // of wedging the daemon. A wrapper that acquired the lock one call deeper would
 // satisfy the behaviour and fail the specification.
-func (jm *jobManager) evaluateWatchesLocked(ev events.SessionEvent) (notifications []delivery.JobNotification, deliveries []watchSendDelivery, emitting bool) {
+func (jm *jobManager) evaluateWatchesLocked(ev events.SessionEvent, admitted map[*watchConfig]*delegateWatchReceipt) (notifications []delivery.JobNotification, deliveries []watchSendDelivery, emitting bool) {
 	kind := ev.Kind
 	for cfg := range jm.watches.Values() {
+		if cfg.boundToDelegateRun() && admitted[cfg] == nil {
+			continue
+		}
 		// A watch never wakes its receiver with the receiver's own event.
 		if cfg.receiverSessionID != "" && ev.SessionID == cfg.receiverSessionID {
 			continue
@@ -65,7 +92,9 @@ func (jm *jobManager) evaluateWatchesLocked(ev events.SessionEvent) (notificatio
 		}
 		cfg.accounting.Match()
 		if dec.Send {
-			deliveries = append(deliveries, jm.conditionFireSendLocked(jm.watchSendSnapshot(cfg, dec.WatchedIdentity, fmt.Sprintf("event: %s", kind), ev).withSelfInfluence(jm.classifySelfInfluenceLocked(cfg, ev.Provenance))))
+			d := jm.watchSendSnapshot(cfg, dec.WatchedIdentity, fmt.Sprintf("event: %s", kind), ev).withSelfInfluence(jm.classifySelfInfluenceLocked(cfg, ev.Provenance))
+			d.admission = admitted[cfg]
+			deliveries = append(deliveries, jm.conditionFireSendLocked(d))
 		} else {
 			n, fired := jm.conditionFireNotificationLocked(cfg, dec.NotifyJobID, fmt.Sprintf("event: %s", kind), ev.Provenance)
 			if !fired {
@@ -98,9 +127,14 @@ func (jm *jobManager) evaluateWatchesLocked(ev events.SessionEvent) (notificatio
 //
 // Called from Session.emit; only persist + wake here so watch delivery does not
 // re-enter session event emission (spec §3).
-func (jm *jobManager) finishWatchEvaluation(ctx context.Context, notifications []delivery.JobNotification, deliveries []watchSendDelivery, emitting bool) {
+func (jm *jobManager) finishWatchEvaluation(ctx context.Context, notifications []delivery.JobNotification, deliveries []watchSendDelivery, emitting bool, admitted map[*watchConfig]*delegateWatchReceipt) {
 	defer jm.publishWatchActivityContext(ctx)
 	jm.recordWatchSendsAndKick(deliveries)
+	for _, receipt := range admitted {
+		if receipt != nil {
+			receipt.Abort()
+		}
+	}
 	jm.enqueueWatchNotifications(notifications)
 	if emitting {
 		jm.noteNoticeEmission(-1)
@@ -1066,22 +1100,7 @@ func (jm *jobManager) noticeUnrestoredWatchEnds() error {
 				trigger = watchEndedUnfiredMessage(w.Target, rec.Status, rec.Reason, rec.OutputBytes)
 			}
 		}
-		// A detached config, like the one restoreWatchSendPending rebuilds for
-		// a pending frame: enough identity for the send rail to route and settle
-		// this one frame, and never registered in the active set.
-		cfg := &watchConfig{
-			watchID:            w.WatchID,
-			sourcePublic:       watch.PublicSource(w.Source, w.Target),
-			receiverSessionID:  w.ReceiverSessionID,
-			receiverDelegateID: w.ReceiverDelegateID,
-			target:             w.Target,
-			send:               &watch.Send{To: w.SendTo},
-			generation:         w.Generation,
-			pending:            make(map[jobstore.WatchSendKey]*jobstore.WatchSendState),
-			sourceDelegateID:   w.SourceDelegateID,
-			sourceGeneration:   w.SourceDelegateGeneration,
-			stableReceiver:     w.StableReceiver,
-		}
+		cfg := detachedWatchConfig(w)
 		root := events.SessionEvent{SessionID: jm.sessionID, Provenance: jobProvenanceForWatch(jm, w.Target)}
 		jm.mu.Lock()
 		delivery := jm.watchSendSnapshot(cfg, w.Target, trigger, root)
@@ -1094,6 +1113,23 @@ func (jm *jobManager) noticeUnrestoredWatchEnds() error {
 		jm.recordWatchSendsAndKick([]watchSendDelivery{delivery})
 	}
 	return nil
+}
+
+// A detached config routes and settles an owed frame without matching events.
+func detachedWatchConfig(w *jobstore.WatchRecord) *watchConfig {
+	return &watchConfig{
+		watchID:            w.WatchID,
+		sourcePublic:       watch.PublicSource(w.Source, w.Target),
+		receiverSessionID:  w.ReceiverSessionID,
+		receiverDelegateID: w.ReceiverDelegateID,
+		target:             w.Target,
+		send:               &watch.Send{To: w.SendTo},
+		generation:         w.Generation,
+		pending:            make(map[jobstore.WatchSendKey]*jobstore.WatchSendState),
+		sourceDelegateID:   w.SourceDelegateID,
+		sourceGeneration:   w.SourceDelegateGeneration,
+		stableReceiver:     w.StableReceiver,
+	}
 }
 
 func (jm *jobManager) notifyRestartCancelledCallbackWatches() error {

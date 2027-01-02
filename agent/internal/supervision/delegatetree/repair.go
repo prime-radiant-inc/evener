@@ -38,6 +38,7 @@ type ShellRuntimeLossEvidence struct {
 	PendingNotification []ShellNotificationIdentity
 	TerminalWatchJobIDs []string
 	UnnotifiedTerminal  []ShellNotificationIdentity
+	WatchFree           bool
 }
 
 // ShellRepairPlan specifies the exact shell journal repairs to execute for a
@@ -105,16 +106,21 @@ type shellEvidenceEntry struct {
 	evidence ShellRuntimeLossEvidence
 }
 
+// Cached returns evidence only for the same unchanged journal.
+func (m *ShellEvidenceMemo) Cached(path string, journal os.FileInfo) (ShellRuntimeLossEvidence, bool) {
+	m.mu.Lock()
+	entry, known := m.entries[path]
+	m.mu.Unlock()
+	return entry.evidence, known && filecheck.SameJournalContent(entry.journal, journal)
+}
+
 // Read returns path's evidence, decoding the journal only when it is not the
 // file the kept evidence came from.
 func (m *ShellEvidenceMemo) Read(path string) (ShellRuntimeLossEvidence, error) {
 	journal, statErr := os.Stat(path)
 	if statErr == nil {
-		m.mu.Lock()
-		entry, known := m.entries[path]
-		m.mu.Unlock()
-		if known && filecheck.SameJournalContent(entry.journal, journal) {
-			return entry.evidence, nil
+		if evidence, ok := m.Cached(path, journal); ok {
+			return evidence, nil
 		}
 	}
 	evidence, err := CollectShellRuntimeLossEvidence(path)
@@ -296,7 +302,7 @@ func CollectReconcileEvidence(stateDir string, requirements ReconcileRequirement
 // CollectShellRuntimeLossEvidence folds a single jobs.jsonl into the
 // runtime-loss evidence needed for cold delegate repair.
 func CollectShellRuntimeLossEvidence(path string) (ShellRuntimeLossEvidence, error) {
-	events, err := jobstore.ReadEvents(path)
+	events, diagnostics, err := jobstore.ReadEventsWhere(path, nil)
 	if err != nil {
 		return ShellRuntimeLossEvidence{}, err
 	}
@@ -307,7 +313,15 @@ func CollectShellRuntimeLossEvidence(path string) (ShellRuntimeLossEvidence, err
 		ids = append(ids, jobID)
 	}
 	slices.Sort(ids)
-	var evidence ShellRuntimeLossEvidence
+	// A detached send can outlive its registration. A torn tail still needs
+	// the writer's repair even if the readable prefix holds no watches.
+	evidence := ShellRuntimeLossEvidence{WatchFree: !diagnostics.TornTail}
+	for i := range events {
+		if events[i].Watch != nil || events[i].WatchSend != nil {
+			evidence.WatchFree = false
+			break
+		}
+	}
 	for _, jobID := range ids {
 		record := records[jobID]
 		if record == nil || record.Type != jobstore.JobShell {

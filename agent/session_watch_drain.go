@@ -31,6 +31,9 @@ func (s *Session) drainPendingWatchSends(ctx context.Context) error {
 func (s *Session) drainPendingWatchSendsReport(context.Context) (watchSendDrainResult, error) {
 	var result watchSendDrainResult
 	var errs []error
+	if s.isRootDelegateAttentionReceiver() {
+		result.observerHandoff = s.delegateController.drainWatchRunEnds()
+	}
 	if s.jobManager != nil {
 		drained, err := s.jobManager.drainWatchSends("")
 		result.observerHandoff = result.observerHandoff || drained.observerHandoff

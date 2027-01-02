@@ -741,7 +741,7 @@ func (c *delegateTreeController) delegateAttentionWakeEligibleLocked(delegateID 
 	// attention successor waits for the release, as a send does, so it can't
 	// start ahead of that result. Every release wakes the root's drive for
 	// attention it skipped here (releaseFinalizationLocked).
-	if c.finalizingLocked(delegateID) != nil {
+	if c.finalizingLocked(delegateID) != nil || c.handingOffWatchesLocked(delegateID) {
 		return false
 	}
 	if record := c.reservationForDelegateLocked(delegateID); record != nil {
@@ -869,7 +869,7 @@ func (c *delegateTreeController) delegateAttentionRefusalLocked(delegateID strin
 	if recovery {
 		return delegateAttentionRefusedRecoveryRequired
 	}
-	if c.finalizingLocked(delegateID) != nil {
+	if c.finalizingLocked(delegateID) != nil || c.handingOffWatchesLocked(delegateID) {
 		return delegateAttentionRefusedFinalizing
 	}
 	if record := c.reservationForDelegateLocked(delegateID); record != nil && record.trigger != delegatestore.TriggerAttention {
