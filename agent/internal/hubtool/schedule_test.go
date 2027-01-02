@@ -12,15 +12,25 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
+func scheduleSchema(t *testing.T, params map[string]any) ([]byte, *jsonschema.Schema) {
+	t.Helper()
+	raw, err := json.Marshal(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compiled, err := jsonschema.CompileString("https://evener.test/schedule.json", string(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw, compiled
+}
+
 func TestDefScheduleSchema(t *testing.T) {
 	def := ScheduleDefinition("schedule")
 	if def.Name != "schedule" || def.Strict == nil || *def.Strict || def.Description == "" {
 		t.Fatalf("definition = %+v", def)
 	}
-	raw, err := json.Marshal(def.Parameters)
-	if err != nil {
-		t.Fatal(err)
-	}
+	raw, compiled := scheduleSchema(t, def.Parameters)
 	var root struct {
 		Required   []string                   `json:"required"`
 		Properties map[string]json.RawMessage `json:"properties"`
@@ -54,10 +64,6 @@ func TestDefScheduleSchema(t *testing.T) {
 		t.Errorf("job.sandbox must not be exposed on Manager schedule tool")
 	}
 
-	compiled, err := jsonschema.CompileString("https://evener.test/schedule.json", string(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, tc := range []struct {
 		args  string
 		valid bool
@@ -129,5 +135,58 @@ func TestScheduleToolResult(t *testing.T) {
 	got, err := ScheduleResult(appwire.SessionOperationResponse{}, nil)
 	if wire, ok := errors.AsType[appwire.WireError](err); got != nil || !ok || wire.Code != appwire.CodeInternalError {
 		t.Fatalf("missing payload result = %+v, err = %v", got, err)
+	}
+}
+
+func TestScheduleToolEditReturnedJob(t *testing.T) {
+	t.Parallel()
+	job := appwire.ScheduleJobView{
+		ID: "morning", Name: "report", Cron: "@daily", Timezone: "UTC", Session: "local:worker",
+		Prompt: "original", Grace: "2h", MaxRun: "17m", KeepRuns: 7, Enabled: false, CreatedBy: "manager",
+	}
+	_, schema := scheduleSchema(t, ScheduleDefinition("schedule").Parameters)
+	for _, response := range []appwire.ScheduleResponse{
+		{Action: "get", Job: &job},
+		{Action: "create", Job: &job},
+		{Action: "list", List: &appwire.ScheduleListResponse{Jobs: []appwire.ScheduleJobView{job}}},
+	} {
+		t.Run(response.Action, func(t *testing.T) {
+			result, err := ScheduleResult(appwire.SessionOperationResponse{Schedule: &response}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(result)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var returned struct {
+				Job  map[string]any
+				List struct{ Jobs []map[string]any }
+			}
+			if err := json.Unmarshal(raw, &returned); err != nil {
+				t.Fatal(err)
+			}
+			edit := returned.Job
+			if response.List != nil {
+				edit = returned.List.Jobs[0]
+			}
+			args := map[string]any{"action": "update", "id": edit["id"], "job": edit}
+			delete(edit, "id")
+			delete(edit, "createdBy")
+			edit["prompt"] = "revised"
+			if err := schema.Validate(args); err != nil {
+				t.Fatal(err)
+			}
+			req, err := DecodeSchedule(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := req.Job
+			if req.ID != job.ID || got.Name != job.Name || got.Cron != job.Cron || got.Timezone != job.Timezone ||
+				got.Session != job.Session || got.Prompt != "revised" || got.Grace != job.Grace || got.MaxRun != job.MaxRun ||
+				got.KeepRuns == nil || *got.KeepRuns != job.KeepRuns || got.Enabled == nil || *got.Enabled != job.Enabled {
+				t.Fatalf("update id=%q job=%+v", req.ID, got)
+			}
+		})
 	}
 }

@@ -330,7 +330,7 @@ the Manager `schedule` tool arm:
 | --- | --- | --- |
 | Hub RPCs (`ScopeHub`) | `evener/hub/schedule/list`, `runs`, `set_enabled`, `run_now`, `delete` | Guarded by `refuseRemoteOrigin` (hub-local only); admitted to `concurrentDispatchMethod` in [`internal/appserver/dispatch.go`](../../internal/appserver/dispatch.go) so slow spawns do not block unrelated tab RPCs. |
 | Hub broadcast | `evener/hub/schedule/updated` (`EmptyParams`) | Broadcast on definition and run-state mutations so open `/schedules` views refresh immediately. |
-| Manager tool | `schedule` (`list`, `get`, `create`, `update`, `delete`, `run_now`, `runs`) | Registered only on Manager sessions in [`agent/session_tools_schedule.go`](../../agent/session_tools_schedule.go), passing `appwire.ScheduleRequest` / `ScheduleResponse` directly through `SessionOperationRequest.Schedule`. |
+| Manager tool | `schedule` (`list`, `get`, `create`, `update`, `delete`, `run_now`, `runs`) | The [tool adapter](../../agent/internal/hubtool/schedule.go) returns `max_run` and `keep_runs` in `list`, `get` and `create` so Managers can reuse those fields in a full `update`. AppWire uses `maxRun` and `keepRuns`. |
 
 ### Web `/schedules` page
 
