@@ -1169,6 +1169,59 @@ func TestDelegateWatch_RestartRepairsSupersededReceiverDurableSourceUnacked(t *t
 	}
 }
 
+func TestDelegateWatch_StopDiscardsQueuedRootParentFrame(t *testing.T) {
+	t.Parallel()
+	f := newStableWatchRuntimeBase(t, nil)
+	c, jm := f.controller, f.rootJM
+	path := transcriptPath(c.stateDir, f.source.ID())
+	writer, err := transcript.NewWriter(path, transcript.Header{SessionID: f.source.ID()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.source.attachTranscript(writer, nil)
+	t.Cleanup(func() { _ = f.source.closeAttachedTranscript() })
+	if _, err := f.source.configureStableWatchOnSource("parent", delegateWatchSourceBinding{runtime: f.root}, requireDelegateWatchArgs(t)); err != nil {
+		t.Fatal(err)
+	}
+	match := func(message string) jobstore.WatchSendState {
+		t.Helper()
+		onSessionEventKD(jm, events.EventCommunicate, events.CommunicateData{Message: message})
+		pending := jm.pendingWatchSendDeliveries()
+		if len(pending) != 1 {
+			t.Fatalf("pending root frames = %d", len(pending))
+		}
+		return pending[0].state
+	}
+	before := match("before stop")
+	if _, _, _, err := c.StopSubtree(rootDelegateActor(f.root.ID()), "dlg_source"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.FinishGeneration(leaseForRun("dlg_source", 1), delegateFinish{}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := c.drainStop(ctx, c.stop, f.root); err != nil {
+		t.Fatal(err)
+	}
+	if got := countExactWatchSendEvents(loadJobStoreEvents(t, jm), jobstore.EventWatchSendDropped, before); got != 1 {
+		t.Fatalf("pre-stop frame drops = %d, want 1", got)
+	}
+	if err := f.root.drainPendingWatchSends(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if c.durable["dlg_source"].NeedsAttention || countAttentionEntries(t, path, watch.StableAttentionID(before)) != 0 {
+		t.Fatal("a pre-stop root frame woke the stopped child")
+	}
+	after := match("after stop")
+	if err := f.root.drainPendingWatchSends(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if after.Key != before.Key || after.UpdateSeq <= before.UpdateSeq || countAttentionEntries(t, path, watch.StableAttentionID(after)) != 1 {
+		t.Fatal("unbound parent watch did not deliver the next match")
+	}
+}
+
 func TestDelegateWatch_StopBoundEndpoints(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1307,6 +1360,9 @@ func TestDelegateWatch_StopBoundEndpoints(t *testing.T) {
 			}
 			if f.sourceJM != nil && (len(f.sourceJM.pendingWatchSendDeliveries()) != 0 || f.sourceJM.watches.Len() != 0) {
 				t.Fatal("stopped receiver still has a live watch or frame")
+			}
+			if f.sourceJM != nil && f.sourceJM.retirementObservation(false).WatchPending {
+				t.Fatal("discarded frame still blocks source retirement")
 			}
 			if c.durable[receiverID].NeedsAttention || countAttentionEntries(t, transcriptPath(c.stateDir, sessionID), watch.StableAttentionID(head)) != 0 {
 				t.Fatal("discard woke the stopped receiver")

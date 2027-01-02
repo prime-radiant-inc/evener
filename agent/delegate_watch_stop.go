@@ -18,7 +18,7 @@ func (c *delegateTreeController) discardStoppedWatchesLocked(stop *delegateStopS
 		sources = append(sources, id)
 		// Direct watches cross one parent-child edge. Only the subtree
 		// root's parent can be a source outside the stopped subtree.
-		if _, inside := stop.members[desc.ParentDelegateID]; !inside && desc.ParentDelegateID != "" {
+		if _, inside := stop.members[desc.ParentDelegateID]; !inside {
 			sources = append(sources, desc.ParentDelegateID)
 		}
 	}
@@ -49,12 +49,14 @@ func (jm *jobManager) discardStoppedWatchReceivers(sourceID string, receivers ma
 	if err != nil {
 		return err
 	}
+	// A root parent has no run lease. Discard its pre-stop frames but leave
+	// the registration in place for new events after the stop.
 	covered := func(s jobstore.WatchSendState) bool {
-		return s.StableReceiver && s.SourceDelegateID == sourceID && s.SourceDelegateGeneration != 0 &&
+		return s.StableReceiver && s.SourceDelegateID == sourceID && (s.SourceDelegateGeneration == 0) == (sourceID == "") &&
 			s.Key.VisibleSessionID == jm.sessionID && s.ReceiverSessionID != "" && receivers[s.ReceiverDelegateID] == s.ReceiverSessionID
 	}
 	registered := func(w *jobstore.WatchRecord) bool {
-		return w.StableReceiver && w.SourceDelegateID == sourceID && w.SourceDelegateGeneration != 0 &&
+		return sourceID != "" && w.StableReceiver && w.SourceDelegateID == sourceID && w.SourceDelegateGeneration != 0 &&
 			w.OwnerSessionID == jm.sessionID && w.VisibleSessionID == jm.sessionID &&
 			w.ReceiverSessionID != "" && receivers[w.ReceiverDelegateID] == w.ReceiverSessionID
 	}
@@ -81,6 +83,7 @@ func (jm *jobManager) discardStoppedWatchReceivers(sourceID string, receivers ma
 		if covered(s) {
 			jm.removePendingWatchSend(pending.cfg, s.Key, s.UpdateSeq)
 			jm.forgetStableWatchSettlementRetry(s)
+			jm.releaseStableWatchReceipt(s.DeliveryID)
 			jm.watchTree.ForgetWatchCause(watch.StableAttentionID(s))
 		}
 	}

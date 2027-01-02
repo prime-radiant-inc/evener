@@ -55,17 +55,24 @@ func (c *delegateTreeController) withDelegateWatchSource(id string, use func(*jo
 
 func (c *delegateTreeController) withWatchSourceWriter(id string, mutation bool, use func(*jobManager) error) error {
 	c.mu.Lock()
-	agg := c.durable[id]
-	if agg == nil {
-		c.mu.Unlock()
-		return errDelegateNotControllable
-	}
-	sessionID := agg.Descriptor.ChildSessionID
+	sessionID := c.rootSessionID
 	var resident *jobManager
-	if live := c.live[id]; live != nil && live.runtime != nil {
-		resident = live.runtime.jobManager
-	} else if end := c.watchRunEnds[id]; end != nil {
-		resident = end.source
+	if id == "" {
+		if c.rootRuntime != nil {
+			resident = c.rootRuntime.jobManager
+		}
+	} else {
+		agg := c.durable[id]
+		if agg == nil {
+			c.mu.Unlock()
+			return errDelegateNotControllable
+		}
+		sessionID = agg.Descriptor.ChildSessionID
+		if live := c.live[id]; live != nil && live.runtime != nil {
+			resident = live.runtime.jobManager
+		} else if end := c.watchRunEnds[id]; end != nil {
+			resident = end.source
+		}
 	}
 	c.mu.Unlock()
 	path := filepath.Join(jobsDir(c.stateDir, sessionID), "jobs.jsonl")
