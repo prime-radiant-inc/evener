@@ -396,7 +396,7 @@ can repeat a command whose external effect had already happened.
   still there. A daemon that shuts down removes the file, whatever made it shut
   down: idle retirement, an update, a person, or a service manager's `SIGTERM`.
 - Only input that would run counts, by the
-  [journal](../../agent/session_client_mutation_persist.go) alone. An idle
+  [journal](../../agent/internal/admission/persist.go) alone. An idle
   session stays stopped, and so does one whose waiting messages a Stop parked,
   one whose journal makes no sense, and one with nothing but a goal to continue.
 - A session that a person force-stopped, shut down, archived, cleared or deleted
@@ -909,7 +909,7 @@ as [described above](#a-stop-whose-session-has-no-daemon).
   `composer/queue/pendingTurnsStore.ts`. Presentation filtering does
   not change submission routing.
 - Input a stopped session holds: `ReadPersistedClientMutationProjection` in
-  [`agent/session_client_mutation_persist.go`](../../agent/session_client_mutation_persist.go),
+  [`agent/session_client_mutation_persist.go`](../../agent/internal/admission/persist.go),
   stamped on the saved read by `stampUnfinishedInput` in
   [`cmd/evener-hub/app_threadread.go`](../../cmd/evener-hub/app_threadread.go).
   Its check compares the projection with a restored session at each crash point.

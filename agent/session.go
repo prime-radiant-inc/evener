@@ -486,27 +486,10 @@ type Session struct {
 	// inbox holds the in-memory input and steering queues and the tracking
 	// state around them (inbox.go).
 	inbox admission.Inbox[ImageAttachment]
-	// queueEventsMu makes an inbox input-queue mutation and its EventQueueChanged
-	// emit atomic to external observers (the client-mutation queue handlers/pop/pushQueueHead).
-	// LOCK ORDER: queueEventsMu > mu.
-	queueEventsMu locktrace.Mutex
-	// publishedQueueRevision is guarded by queueEventsMu and prevents a late
-	// publisher from installing a queue projection older than one already
-	// emitted.
-	publishedQueueRevision uint64
-	// queuePersistMu serializes persistQueuesSnapshot's own snapshot-then-write
-	// critical section. The inbox input queue's mutators already serialize
-	// end-to-end via queueEventsMu (held across their persist call too), but
-	// the steering queue's mutators (trySteerEnqueue/drainSteering/prependSteering)
-	// release mu before persisting and share no other lock — without this, two
-	// concurrent steering mutations could race their disk writes: the slower call's
-	// snapshot (read before the lock, in a naive design) could land on disk
-	// AFTER a faster call's newer one, reverting the file to a stale state even
-	// though both mutations are safely applied in memory. Nesting is strict and
-	// one-directional (queuePersistMu, then briefly mu, for the snapshot copy;
-	// never the reverse, and never held across any other Session lock), so it
-	// cannot invert against queueEventsMu > mu or responseSideEffectsMu > mu.
-	queuePersistMu locktrace.Mutex
+	// admission owns queue-event serialization (queueEventsMu > queuePersistMu > mu),
+	// daemon-steering persistence serialization, restore transcript indices,
+	// recovered-turn state, and lock-free lifecycle wake hooks.
+	admission admission.Runtime
 	// clientMutations owns the durable retry-safe mutation journal and its
 	// materialized client-side queue projection. It has its own serializer;
 	// callers must not hold Session.mu while reserving or updating it because
@@ -534,22 +517,6 @@ type Session struct {
 	// uploadsSweepHook is a deterministic test seam inside the one-time sweep.
 	// Nil in production.
 	uploadsSweepHook func()
-	// restoredClientMutationTurns is the complete transcript identity index
-	// captured before ResumeHistory compacts model context.
-	restoredClientMutationTurns map[string]string
-	restoredClientMutationItems map[string]clientMutationTranscriptItems
-	// recoveredTurnID is the ActiveTurnID the durable client-mutation snapshot
-	// named when this process restored the session, and only when the pending
-	// execution that owns it is a client turn/start. That start is the user
-	// turn a dead process left mid-flight, which restore reclaims and re-runs.
-	// The claim path runs it before every start accepted behind it, also when
-	// its id carries no place in the accepted order, and gives its claim back
-	// once when its run fails before its message is recorded.
-	//
-	// It is a per-process fact and is deliberately never persisted. A turn id
-	// is never reused, so the field needs no clearing: once the inherited turn
-	// ends, no later active turn can equal it again.
-	recoveredTurnID string
 	// execution is the running execution's bookkeeping (session_execution.go).
 	execution executionState
 	// failedClosed is set when a served session fails closed
@@ -602,34 +569,6 @@ type Session struct {
 	// transcriptPublished runs after adoption, outside mu and the append lock,
 	// while attentionMu still excludes the next canonical mutation.
 	transcriptPublished func(int64, *appwire.ConversationProvenanceState)
-	// recoveredTurnClaimReturned bounds the recovered turn's give-back to ONE
-	// in-process retry. The first failure of the inherited turn before its prompt
-	// is recorded hands its claim back, and the runner wake drives the immediate
-	// retry; a SECOND consecutive failure of the same turn leaves the claim
-	// claimed, so restart recovery owns it rather than the process spinning on a
-	// failure that is plainly not transient. Like recoveredTurnID it is a
-	// per-process fact and is deliberately never persisted -- the turn id it
-	// guards is never reused, so it needs no clearing.
-	recoveredTurnClaimReturned bool
-	// clientMutationAppendedTurn flags that a restore-time client-mutation
-	// recovery appended turns to the transcript file. Restore consults it
-	// after the recovery pass to decide whether the retained transcript
-	// entry list must be refreshed from disk. Guarded by mu.
-	clientMutationAppendedTurn bool
-	// clientMutationStartWake is installed by the lifecycle runner. Start
-	// acceptance invokes it only after the durable mutation commit; setting it
-	// after restore immediately wakes any accepted start already owned by the
-	// journal. Guarded by mu.
-	clientMutationStartWake func()
-
-	// pendingUserInputWake is installed by the lifecycle runner, beside
-	// clientMutationStartWake and for the same reason: a durable mutation the
-	// journal already owns needs something to ask the session to run it. It
-	// exists separately from notifyFunc because the two carry different
-	// authority -- a notification is autonomous work, and the entry gate
-	// refuses those while a question is pending, whereas queued input is the
-	// user speaking and is entitled to run. Guarded by mu.
-	pendingUserInputWake func()
 
 	// communicate/result tool state (transient, reset each processOneInput call)
 	comm communicateResult
@@ -1131,8 +1070,7 @@ func (s *Session) nameLocks() {
 	s.metaSaveMu.Name("Session.metaSaveMu", s.lockTracer)
 	s.goal.NameLock("goalRuntime.mu", s.lockTracer)
 	s.notes.NameLock("notesRuntime.mu", s.lockTracer)
-	s.queueEventsMu.Name("Session.queueEventsMu", s.lockTracer)
-	s.queuePersistMu.Name("Session.queuePersistMu", s.lockTracer)
+	s.admission.NameLocks(s.lockTracer)
 	s.modelSwitchPublishMu.Name("Session.modelSwitchPublishMu", s.lockTracer)
 	s.attentionMu.Name("Session.attentionMu", s.lockTracer)
 	s.readFilesMu.Name("Session.readFilesMu", s.lockTracer)
