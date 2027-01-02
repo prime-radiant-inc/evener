@@ -25,7 +25,6 @@ import (
 	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/internal/tool"
-	toolpkg "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/mcpconfig"
@@ -806,7 +805,7 @@ func TestDelegateName_LabelCarriesToCreateResultAndListings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("delegateStatusTool: %v", err)
 	}
-	statusResult, ok := statusValue.(toolpkg.StateResult)
+	statusResult, ok := statusValue.(tool.StateResult)
 	if !ok {
 		t.Fatalf("job_status result = %T, want StateResult", statusValue)
 	}
@@ -913,7 +912,7 @@ func marshalDelegateSendResultWire(t *testing.T, result sendMessageResult) strin
 	if err != nil {
 		t.Fatalf("marshalDelegateSendResult: %v", err)
 	}
-	sr, ok := value.(toolpkg.StateResult)
+	sr, ok := value.(tool.StateResult)
 	if !ok {
 		t.Fatalf("marshalDelegateSendResult returned %T, want StateResult", value)
 	}
