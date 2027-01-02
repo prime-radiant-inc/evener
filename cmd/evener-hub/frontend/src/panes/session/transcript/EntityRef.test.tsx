@@ -15,7 +15,8 @@ import { connectionStore, resetConnectionStoreForTests } from "../../../stores/c
 import { navigationStore } from "../../../stores/navigation/store";
 import { TranscriptRenderProvider } from "../../../transcriptDisplay/renderContext";
 import { EntityRef } from "./EntityRef";
-import { delegateView } from "./entityView.testFixture";
+import { type ProtectedSpan, segmentEntityIds } from "./entitySegments";
+import { delegateView, SUMMARY_ENTITY_JOB } from "./entityView.testFixture";
 
 beforeAll(async () => {
   await import("../");
@@ -994,4 +995,39 @@ test("settled delegate activity row with zero elapsed timestamps shows a zero du
   );
 
   expect(cardField(focusCard(), "duration")?.textContent).toBe("0s");
+});
+
+// --- segmentEntityIds protected spans --------------------------------------
+
+function seg(text: string, protect?: ProtectedSpan): string[] {
+  return segmentEntityIds(text, protect).map((s) => (s.kind === "entity" ? `<${s.id}>` : s.text));
+}
+
+test.each([
+  {
+    name: "without protection, an id inside a URL segments like any other id",
+    text: `Read https://x/jobs/${SUMMARY_ENTITY_JOB}/log`,
+    protect: undefined,
+    expected: ["Read https://x/jobs/", `<${SUMMARY_ENTITY_JOB}>`, "/log"],
+  },
+  {
+    name: "an id overlapping the protected span stays part of the surrounding text run",
+    text: `Read ${SUMMARY_ENTITY_JOB} done`,
+    protect: { start: "Read ".length + 2, end: "Read ".length + 10 },
+    expected: [`Read ${SUMMARY_ENTITY_JOB} done`],
+  },
+  {
+    name: "a span covering a whole URL keeps the URL one text segment",
+    text: `Read https://x/jobs/${SUMMARY_ENTITY_JOB}/log · 200`,
+    protect: { start: "Read ".length, end: `Read https://x/jobs/${SUMMARY_ENTITY_JOB}/log`.length },
+    expected: [`Read https://x/jobs/${SUMMARY_ENTITY_JOB}/log · 200`],
+  },
+  {
+    name: "ids adjacent to the protected span still segment: touching edges is not overlap",
+    text: `${SUMMARY_ENTITY_JOB} and ${SUMMARY_ENTITY_JOB}`,
+    protect: { start: 0, end: SUMMARY_ENTITY_JOB.length },
+    expected: [`${SUMMARY_ENTITY_JOB} and `, `<${SUMMARY_ENTITY_JOB}>`],
+  },
+])("segmentEntityIds: $name", ({ text, protect, expected }) => {
+  expect(seg(text, protect)).toEqual(expected);
 });

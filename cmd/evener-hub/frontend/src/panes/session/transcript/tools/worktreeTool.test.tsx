@@ -1,12 +1,8 @@
 import { render, screen } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { toolRendererFor } from "../toolRenderers";
+import { toolItem as item } from "./toolTestUtils";
 import "./worktreeTool";
-import type { ItemModel } from "@evener/appwire-client";
-
-function item(overrides: Partial<ItemModel> = {}): ItemModel {
-  return { id: "item_1", turnId: "turn_1", type: "commandExecution", text: "", ...overrides };
-}
 
 // One manage_worktree call's summary, from its arguments and settled output.
 function worktreeSummary(args: Record<string, unknown>, output?: string): string {

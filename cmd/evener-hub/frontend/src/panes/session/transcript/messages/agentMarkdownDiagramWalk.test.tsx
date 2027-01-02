@@ -2,7 +2,9 @@ import type { ThreadModel } from "@evener/appwire-client";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { documentPaneState, resetWorkspaceStoreForTests, workspaceStore } from "../../../../shell/workspace";
+import { testThreadModel } from "../../../../threadTestUtils";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
+import { NO_CAPABILITIES } from "../transcriptTestUtils";
 import "../../../doc";
 import "../../index";
 import { AgentMarkdown } from "./AgentMarkdown";
@@ -25,53 +27,15 @@ vi.mock("../../../../widgets/markdown", async () => {
   };
 });
 
-const thread: ThreadModel = {
+const thread: ThreadModel = testThreadModel({
   ref: "local:034MXwo6BpPH0QQCgdICSf",
   threadId: "034MXwo6BpPH0QQCgdICSf",
   name: "Diagram links",
-  status: { type: "idle" },
   modelProvider: "",
   model: "",
-  visionModel: "",
-  askPending: false,
-  awaitingAnswer: false,
-  pendingEscalations: [],
-  turns: [],
-  queue: null,
-  tasks: null,
-  jobsUpdatedAt: null,
-  jobsTreeRevision: null,
-  lastFrameAt: 0,
-  capabilities: {
-    send: false,
-    steer: false,
-    interrupt: false,
-    compact: false,
-    clear: false,
-    forkFromTurn: false,
-    shutdown: false,
-    changeModel: false,
-    changeVisionModel: false,
-    queue: false,
-    goal: false,
-    rename: false,
-    sharedNotes: false,
-  },
-  goal: null,
-  humanNote: "",
-  agentNote: "",
-  sessionUrls: [],
-  contextUsed: 0,
-  contextWindow: 0,
-  contextPressure: 0,
-  contextAssumed: false,
-  compactionThreshold: 0,
-  usage: null,
-  workMillis: 0,
-  reasoningEffortLevels: [],
-  supportsReasoning: false,
+  capabilities: NO_CAPABILITIES,
   cwd: "/workspace/project",
-};
+});
 
 afterEach(() => {
   cleanup();

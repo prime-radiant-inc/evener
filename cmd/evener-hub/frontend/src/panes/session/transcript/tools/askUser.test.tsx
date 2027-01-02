@@ -1,17 +1,15 @@
-import type { ThreadModel } from "@evener/appwire-client";
+import type { ItemModel, ThreadModel } from "@evener/appwire-client";
 import { askUserArgs, ONE_ASK_QUESTION } from "@evener/appwire-client/testing/askUserFixtures";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { workspaceStore } from "../../../../shell/workspace";
+import { testThreadModel } from "../../../../threadTestUtils";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
+import { NO_CAPABILITIES } from "../transcriptTestUtils";
 import "../../../doc";
 import { toolRendererFor } from "../toolRenderers";
+import { toolItem as item } from "./toolTestUtils";
 import "./askUser";
-import type { ItemModel } from "@evener/appwire-client";
-
-function item(overrides: Partial<ItemModel> = {}): ItemModel {
-  return { id: "item_1", turnId: "turn_1", type: "commandExecution", text: "", ...overrides };
-}
 
 // Ground truth: agent/internal/tool/definitions.go's DefAskUser - exact
 // argumentsJson shape: {questions:[{header, question,
@@ -164,53 +162,14 @@ test("body renders the why and if_unanswered notes as markdown", () => {
 // like assistant prose. The fixture mirrors agentFileLinks.test.tsx's own
 // thread fixture: the minimum ThreadModel AgentMarkdown needs to resolve a
 // link against the session's cwd.
-const fileLinkThread: ThreadModel = {
+const fileLinkThread: ThreadModel = testThreadModel({
   ref: "local:sess_1",
   threadId: "sess_1",
   name: "Ask",
-  status: { type: "idle" },
   modelProvider: "",
   model: "",
-  visionModel: "",
-  askPending: false,
-  awaitingAnswer: false,
-  pendingEscalations: [],
-  turns: [],
-  queue: null,
-  tasks: null,
-  jobsUpdatedAt: null,
-  jobsTreeRevision: null,
-  lastFrameAt: 0,
-  capabilities: {
-    send: false,
-    steer: false,
-    interrupt: false,
-    compact: false,
-    clear: false,
-    forkFromTurn: false,
-    shutdown: false,
-    changeModel: false,
-    changeVisionModel: false,
-    queue: false,
-    goal: false,
-    sharedNotes: false,
-    rename: false,
-  },
-  goal: null,
-  humanNote: "",
-  agentNote: "",
-  sessionUrls: [],
-  contextUsed: 0,
-  contextWindow: 0,
-  contextPressure: 0,
-  contextAssumed: false,
-  compactionThreshold: 0,
-  usage: null,
-  workMillis: 0,
-  reasoningEffortLevels: [],
-  supportsReasoning: false,
-  cwd: "/tmp/project",
-};
+  capabilities: NO_CAPABILITIES,
+});
 
 test("body resolves a file:// report link in the question into a document request", () => {
   const d = toolRendererFor("ask_user");

@@ -3,28 +3,20 @@ import { deferred } from "@evener/appwire-client/testing/deferred";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { IDBFactory } from "fake-indexeddb";
-import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { expect, test, vi } from "vitest";
 import { appliedReceipt } from "../../../mutationReceiptTestUtils";
-import { resetActivitySidebarStoreForTests } from "../../../shell/activitybar/activitySidebarStore";
-import { paletteStore } from "../../../shell/palette/paletteController";
-import { resetWorkspaceStoreForTests } from "../../../shell/workspace";
-import { useCommandCatalog } from "../../../stores/commandCatalog";
-import { resetConnectionStoreForTests } from "../../../stores/connection";
 import type { MutationOutboxRecord } from "../../../stores/mutationOutbox";
 import { MutationOutboxIndexedDB } from "../../../stores/mutationOutboxIndexedDB";
-import { resetPrefsStoreForTests } from "../../../stores/prefs";
 import { holdNextWriteTransaction } from "../../../stores/testing/stalledIndexedDB";
-import { resetThreadsStoreForTests, setMutationStorageForTests, threadsStore } from "../../../stores/threads";
+import { setMutationStorageForTests, threadsStore } from "../../../stores/threads";
 import { ALL_CAPABILITIES as FULL_CAPABILITIES } from "../../../threadTestUtils";
 import { SHOW_DELAY_MS } from "../../../widgets/hovercard/useFloatingLabel";
-import { getToasts, resetToastStoreForTests } from "../../../widgets/toast/store";
+import { getToasts } from "../../../widgets/toast/store";
 import { errorToastsNaming, toastKinds } from "../../../widgets/toast/toastTestUtils";
 import { pastePngInto, replaceEditorText } from "../testing/editor";
-import { resetAskDockStoreForTests } from "./askDock/askDockStore";
-import { resetComposerFocusStoreForTests } from "./composerFocus";
 import {
   installCanvasStubs,
+  installComposerSuite,
   mountComposer,
   notAcceptedError,
   PAST_THREAD_CAPABILITIES,
@@ -34,58 +26,13 @@ import {
   submitButton,
   textarea,
 } from "./composerTestUtils";
-import {
-  publishOutboxRecordForTests,
-  refreshPendingTurnsProjection,
-  resetPendingTurnsStoreForTests,
-} from "./queue/pendingTurnsStore";
+import { publishOutboxRecordForTests, refreshPendingTurnsProjection } from "./queue/pendingTurnsStore";
 import {
   flushPendingTurnsProjectionForTests,
   startFlushPastEmptyRoundForTests,
 } from "./queue/testing/flushPendingTurnsProjection";
-import { resetQuoteInsertStoreForTests } from "./quoteInsert";
 
-beforeAll(async () => {
-  await import("../index");
-});
-
-beforeEach(() => {
-  globalThis.indexedDB = new IDBFactory();
-  localStorage.clear();
-  resetPrefsStoreForTests();
-  resetConnectionStoreForTests();
-  resetThreadsStoreForTests();
-  resetWorkspaceStoreForTests();
-  resetPendingTurnsStoreForTests();
-  // askDockStore reconciles reactively off threadsStore (registered once at
-  // module load - askDockStore.ts's own header comment), so its byRef map
-  // outlives resetThreadsStoreForTests() the same way the toast store
-  // outlives RTL's cleanup below: without this, a pending-ask batch minted
-  // for "ref_a" in one test would still be sitting there for the next
-  // test's own "ref_a" mount.
-  resetAskDockStoreForTests();
-  resetQuoteInsertStoreForTests();
-  resetComposerFocusStoreForTests();
-  // useCommandCatalog is module state the same way, and is entirely unused
-  // by every OTHER test in this file - only the slash-completion tests
-  // below ever populate it - so resetting it here is purely additive
-  // isolation, never a behavior change for the rest of the suite.
-  useCommandCatalog.setState(useCommandCatalog.getInitialState());
-  // The toast store is module state that outlives RTL's own cleanup, so a
-  // toast pushed by one test would otherwise still be in the next test's
-  // tree and make a getByText for the same message ambiguous.
-  resetToastStoreForTests();
-  paletteStore.setState({ open: false, query: "" });
-});
-
-afterEach(() => {
-  cleanup();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  vi.useRealTimers();
-  resetActivitySidebarStoreForTests();
-  resetWorkspaceStoreForTests();
-});
+installComposerSuite();
 
 // A merely-resumable session that also holds delivery-uncertain messages is not
 // the clean resume case: the hub's explicit Resume reconciled those rows and the

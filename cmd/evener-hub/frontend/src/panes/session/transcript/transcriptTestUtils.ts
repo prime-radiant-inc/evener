@@ -1,6 +1,23 @@
+import type { ThreadCapabilities } from "@evener/appwire-client";
 import { keyID } from "@evener/appwire-client/state/navigation";
 import { manifest as navigationManifest } from "@evener/appwire-client/testing/navigation";
 import { navigationStore } from "../../../stores/navigation/store";
+
+export const NO_CAPABILITIES: ThreadCapabilities = {
+  send: false,
+  steer: false,
+  interrupt: false,
+  compact: false,
+  clear: false,
+  forkFromTurn: false,
+  shutdown: false,
+  changeModel: false,
+  changeVisionModel: false,
+  queue: false,
+  goal: false,
+  sharedNotes: false,
+  rename: false,
+};
 
 // A location the navigation store has already fetched: the only source that
 // can prove a nested session's top-level owner.

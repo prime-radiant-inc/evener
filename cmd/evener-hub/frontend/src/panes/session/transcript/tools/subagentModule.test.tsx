@@ -1,13 +1,13 @@
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createElement, Fragment, lazy } from "react";
+import { type ComponentType, createElement, Fragment, lazy } from "react";
 import { afterAll, afterEach, beforeEach, expect, test, vi } from "vitest";
 import { resetDisclosureStoreForTests } from "../../../../widgets/disclosure/disclosureStore";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { hoverForTooltip } from "../../../../widgets/tooltip/tooltipTestUtils";
 import visuallyHiddenStyles from "../../../../widgets/visuallyhidden/visuallyhidden.module.css";
 import { ToolCallItem } from "../ToolCallItem";
-import { toolRendererFor } from "../toolRenderers";
+import { type ToolRenderProps, toolRendererFor } from "../toolRenderers";
 import { seedCurrentDelegate } from "./currentDelegate.testFixture";
 import { delegateOutputHasCard, deriveQuotes, resolveRowKey, rowFromDelegateItem } from "./subagentModule";
 import { resetSubagentModuleStoreForTests } from "./subagentModuleStore";
@@ -1837,4 +1837,39 @@ test("deriveQuotes falls back to outlineMeta.firstSubstantiveLine when the previ
   } as unknown as ItemModel;
 
   expect(deriveQuotes([item])).toEqual([{ id: "quoted_heading", text: "Did the thing", msg: true }]);
+});
+
+// A page of history that is read anew has no turn without a recorded item, so
+// a page that heard of one live must not count it either.
+test("counts the same turns whether or not it heard of one that recorded nothing", ({ onTestFinished }) => {
+  onTestFinished(() => threadsStore.setState({ watchedThreads: new Map() }));
+  const child = "local:child";
+  const call = (id: string, turnId: string): ItemModel =>
+    ({ id, turnId, type: "commandExecution", toolName: "shell", status: "completed" }) as unknown as ItemModel;
+  const turn = (id: string, items: ItemModel[]) => ({ id, status: "completed", items });
+  const childShows = (turns: ReturnType<typeof turn>[]) => {
+    threadsStore.setState({ watchedThreads: new Map([[child, { ref: child, turns } as unknown as ThreadModel]]) });
+  };
+  const counts = () => {
+    const { turns, calls } = screen.getByTestId("subagent-stats").dataset;
+    return [turns, calls];
+  };
+  const item = {
+    id: "delegate",
+    turnId: "parent",
+    type: "commandExecution",
+    toolName: "delegate",
+    status: "completed",
+    output: JSON.stringify({ delegate_id: "dlg_1", transcript_ref: child }),
+  } as unknown as ItemModel;
+  const Body = toolRendererFor("delegate").body as ComponentType<ToolRenderProps>;
+  const recorded = [turn("t1", [call("a", "t1")]), turn("t3", [call("b", "t3"), call("c", "t3")])];
+
+  childShows(recorded);
+  render(<Body item={item} live={false} sessionRef="local:parent" />);
+  const anew = counts();
+  expect(anew).toEqual(["2", "3"]);
+
+  act(() => childShows([recorded[0]!, turn("t2", []), recorded[1]!]));
+  expect(counts()).toEqual(anew);
 });

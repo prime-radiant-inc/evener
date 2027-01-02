@@ -1,6 +1,4 @@
-import { dirname } from "node:path";
-import { fileURLToPath } from "node:url";
-import type { NavigationSessionLocation, Thread, ThreadReadResponse } from "@evener/appwire-client";
+import type { NavigationSessionLocation } from "@evener/appwire-client";
 import { makeTranscriptDisplayConfig } from "@evener/appwire-client";
 import { keyID } from "@evener/appwire-client/state/navigation";
 import { deferred } from "@evener/appwire-client/testing/deferred";
@@ -32,8 +30,10 @@ import { setSessionArchived } from "../../../shell/rail/actions";
 import { SinglePaneContext } from "../../../shell/singlePane";
 import { LANDSCAPE_PHONE_QUERY, resetMobileViewportForTests } from "../../../shell/useIsMobile";
 import { type OpenPaneRecord, resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
+import { setCacheChannelFactoryForTests } from "../../../stores/cacheLifetime";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
 import { selectSessionArchived } from "../../../stores/navigation/selectors";
+import * as navigationModule from "../../../stores/navigation/store";
 import { navigationStore, resetNavigationStoreForTests } from "../../../stores/navigation/store";
 import {
   resetOutlineTranscriptSyncForTests,
@@ -46,40 +46,18 @@ import { resetThreadsStoreForTests, threadsStore } from "../../../stores/threads
 import { MemoryTranscriptCachePort } from "../../../stores/transcriptCachePort";
 import { resetTranscriptDisplayStoreForTests, transcriptDisplayStore } from "../../../stores/transcriptDisplay";
 import { ALL_CAPABILITIES as CAPABILITIES } from "../../../threadTestUtils";
+import { Toast } from "../../../widgets";
 import { resetToastStoreForTests } from "../../../widgets/toast/store";
 import { toastKinds } from "../../../widgets/toast/toastTestUtils";
 import type { SessionZoomParams } from "../../zoom/intent";
+import { flushPendingTurnsProjectionForTests } from "../composer/queue/testing/flushPendingTurnsProjection";
 import { resetFindRequestsForTests, useFindRequest } from "../find/findRequest";
-import { FAKE_CLOCK_ONLY } from "../sessionTestUtils";
+import { FAKE_CLOCK_ONLY, readResponse } from "../sessionTestUtils";
 import { settleActivityDiscovery } from "../testing/activityDiscovery";
 import { installMobileViewport } from "../testing/mobileViewport";
 import "../../sessionPanels";
 import { type SessionChromePlacement, SessionChrome as SessionChromeView } from "./SessionChrome";
 import { DesktopOverviewButton, SessionInspectionActions } from "./SessionInspectionActions";
-
-const _here = dirname(fileURLToPath(import.meta.url));
-
-function testThread(ref: string, overrides: Partial<Thread> = {}): Thread {
-  return {
-    id: `thr_${ref}`,
-    sessionId: `sess_${ref}`,
-    preview: "test",
-    ephemeral: false,
-    modelProvider: "anthropic/claude-sonnet-4-5",
-    createdAt: 1000,
-    updatedAt: 1000,
-    status: { type: "idle" },
-    cwd: "/tmp/project",
-    cliVersion: "1.0.0",
-    source: "evener",
-    evener: { ref, capabilities: CAPABILITIES, queue: { revision: 0 } },
-    ...overrides,
-  };
-}
-
-function readResponse(ref: string, overrides: Partial<Thread> = {}): ThreadReadResponse {
-  return { thread: testThread(ref, overrides) };
-}
 
 function emptyActivityTree() {
   return {
@@ -142,9 +120,12 @@ function installLocation(data: NavigationSessionLocation): void {
   });
 }
 
-function setLocation(ref: string, tasks?: NonNullable<NavigationSessionLocation["session"]>["tasks"]): void {
+function setLocation(
+  ref: string,
+  sessionOverrides: Partial<NonNullable<NavigationSessionLocation["session"]>> = {},
+): void {
   const data = locationWithSession(ref);
-  if (data.session && tasks) data.session.tasks = tasks;
+  if (data.session) Object.assign(data.session, sessionOverrides);
   installLocation(data);
 }
 
@@ -181,6 +162,16 @@ function render(ui: ReactElement) {
   return renderUI(ui, { wrapper: ({ children }) => <ClientProvider client={client}>{children}</ClientProvider> });
 }
 
+function renderWithToast(ui: ReactElement) {
+  const client = connectionStore.getState().client ?? new FakeClient("ready");
+  return renderUI(
+    <ClientProvider client={client}>
+      {ui}
+      <Toast />
+    </ClientProvider>,
+  );
+}
+
 beforeEach(() => {
   chromeClient = new FakeClient("ready");
   resetConnectionStoreForTests();
@@ -188,6 +179,7 @@ beforeEach(() => {
   resetWorkspaceStoreForTests();
   resetNavigationStoreForTests();
   resetTranscriptDisplayStoreForTests();
+  resetToastStoreForTests();
 });
 
 afterEach(() => {
@@ -197,6 +189,9 @@ afterEach(() => {
   resetActivitySidebarStoreForTests();
   resetFocusedActivityScopeForTests();
   resetOutlineTranscriptSyncForTests();
+  resetThreadsStoreForTests();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   // @ts-expect-error no test's viewport outlives it; individual mobile
   // tests install the narrow viewport explicitly.
   delete window.matchMedia;
@@ -1593,3 +1588,428 @@ test("session menu ignores delegate pushes and equal summary reads but follows l
     fake.calls.filter((c) => c.method === "evener/thread/jobs/list" || c.method === "evener/thread/delegates/list"),
   ).toHaveLength(0);
 });
+
+// --- Action errors, navigation convergence, force-stop & delete gates ------
+
+async function openActionMenu(user: ReturnType<typeof userEvent.setup>, menuItem: string | RegExp) {
+  await user.click(screen.getByRole("button", { name: /session actions/i }));
+  await user.click(screen.getByRole("menuitem", { name: menuItem }));
+}
+
+async function confirmDialogButton(user: ReturnType<typeof userEvent.setup>, name: string | RegExp) {
+  const dialog = await screen.findByRole("dialog");
+  await user.click(within(dialog).getByRole("button", { name }));
+  return dialog;
+}
+
+test("rename failure toasts an error", async () => {
+  const user = userEvent.setup();
+  const fake = connectFakeClient();
+  fake.on("thread/read", () => readResponse("ref_rename", { name: "Old Name" }));
+  fake.on("evener/thread/name/set", () => {
+    throw new Error("name already taken");
+  });
+  await threadsStore.getState().ensureThread("ref_rename");
+
+  renderWithToast(<SessionChrome ref="ref_rename" />);
+  await openActionMenu(user, "Rename");
+  const dialog = await screen.findByRole("dialog");
+  const input = dialog.querySelector("input");
+  if (!input) throw new Error("rename dialog missing its input");
+  await user.clear(input);
+  await user.type(input, "New Name");
+  await user.click(screen.getByRole("button", { name: "Rename" }));
+
+  expect(await screen.findByText("Couldn't rename session: name already taken")).toBeTruthy();
+  const openDialog = screen.getByRole("dialog", { name: "Rename session" });
+  expect(within(openDialog).getByRole("button", { name: "Rename" }).hasAttribute("disabled")).toBe(false);
+});
+
+test("shutdown failure toasts an error", async () => {
+  const user = userEvent.setup();
+  const fake = connectFakeClient();
+  fake.on("thread/read", () => readResponse("ref_shutdown"));
+  fake.on("thread/shutdown", () => {
+    throw new Error("shutdown failed");
+  });
+  await threadsStore.getState().ensureThread("ref_shutdown");
+
+  renderWithToast(<SessionChrome ref="ref_shutdown" />);
+  await openActionMenu(user, "Shut down");
+  await confirmDialogButton(user, /shut down/i);
+
+  expect(await screen.findByText("Couldn't shut down session: shutdown failed")).toBeTruthy();
+  expect(screen.getByRole("dialog", { name: "Shut down this session?" })).toBeTruthy();
+});
+
+test("v1 navigation mode still renames through AppWire", async () => {
+  const user = userEvent.setup();
+  const fake = connectFakeClient();
+  fake.on("thread/read", () => readResponse("ref_v1rename", { name: "Old" }));
+  fake.on("evener/thread/name/set", () => ({}));
+  await threadsStore.getState().ensureThread("ref_v1rename");
+  setLocation("ref_v1rename");
+
+  renderWithToast(<SessionChrome ref="ref_v1rename" />);
+  await openActionMenu(user, "Rename");
+  const dialog = await screen.findByRole("dialog");
+  const input = dialog.querySelector("input");
+  if (!input) throw new Error("rename dialog missing its input");
+  await user.clear(input);
+  await user.type(input, "New Name");
+  await user.click(screen.getByRole("button", { name: "Rename" }));
+
+  await waitFor(() => {
+    expect(fake.calls).toContainEqual({
+      method: "evener/thread/name/set",
+      params: { ref: "ref_v1rename", name: "New Name" },
+    });
+  });
+});
+
+test("v2 shutdown installs an invalidation waiter and converges after the RPC", async () => {
+  const user = userEvent.setup();
+  const fake = connectFakeClient();
+  fake.on("thread/read", () => readResponse("ref_v1sd"));
+  fake.on("thread/shutdown", () => ({}));
+  await threadsStore.getState().ensureThread("ref_v1sd");
+  setLocation("ref_v1sd");
+
+  let waiterPredicate: ((payload: { targets: unknown[]; generationId: string }) => boolean) | undefined;
+  let resolveWaiter!: () => void;
+  const awaitNavigationInvalidation = vi.fn(
+    (predicate?: (payload: { targets: unknown[]; generationId: string }) => boolean) => {
+      waiterPredicate = predicate;
+      return {
+        promise: new Promise<{ targets: unknown[]; generationId: string }>((resolve) => {
+          resolveWaiter = () =>
+            resolve({ targets: [{ kind: "section", section: "live" }], generationId: "generation_test" });
+        }),
+        cancel: vi.fn(),
+      };
+    },
+  );
+  const awaitNavigationTargets = vi.fn(() => Promise.resolve());
+  const applyNavigationMutation = vi.fn<ReturnType<typeof navigationStore.getState>["applyNavigationMutation"]>(() =>
+    Promise.resolve(),
+  );
+  vi.spyOn(navigationModule, "awaitNavigationConvergence").mockImplementation(async (waiter) => {
+    const payload = await waiter.promise;
+    await applyNavigationMutation({ generation_id: payload.generationId, targets: payload.targets });
+  });
+  navigationStore.setState({
+    mode: "v3",
+    awaitNavigationInvalidation: awaitNavigationInvalidation as never,
+    awaitNavigationTargets: awaitNavigationTargets as never,
+    applyNavigationMutation: applyNavigationMutation as never,
+  });
+
+  renderWithToast(<SessionChrome ref="ref_v1sd" />);
+  await openActionMenu(user, "Shut down");
+  await confirmDialogButton(user, /shut down/i);
+
+  await waitFor(() => expect(awaitNavigationInvalidation).toHaveBeenCalledTimes(1));
+  expect(waiterPredicate).toBeDefined();
+  expect(
+    waiterPredicate!({ targets: [{ kind: "pin_section", sectionId: "other" }], generationId: "generation_test" }),
+  ).toBe(false);
+  resolveWaiter();
+  await waitFor(() => expect(applyNavigationMutation).toHaveBeenCalledTimes(1));
+  expect(applyNavigationMutation).toHaveBeenCalledWith({
+    generation_id: "generation_test",
+    targets: [{ kind: "section", section: "live" }],
+  });
+});
+
+test("v2 shutdown cancels the invalidation waiter on RPC failure", async () => {
+  const user = userEvent.setup();
+  const fake = connectFakeClient();
+  fake.on("thread/read", () => readResponse("ref_v1sdf"));
+  fake.on("thread/shutdown", () => {
+    throw new Error("v1 shutdown failed");
+  });
+  await threadsStore.getState().ensureThread("ref_v1sdf");
+  setLocation("ref_v1sdf");
+
+  const cancel = vi.fn();
+  const awaitNavigationInvalidation = vi.fn(() => ({
+    promise: new Promise<never>(() => undefined),
+    cancel,
+  }));
+  const awaitNavigationTargets = vi.fn(() => Promise.resolve());
+  const applyNavigationMutation = vi.fn(() => Promise.resolve());
+  navigationStore.setState({
+    mode: "v3",
+    awaitNavigationInvalidation: awaitNavigationInvalidation as never,
+    awaitNavigationTargets: awaitNavigationTargets as never,
+    applyNavigationMutation: applyNavigationMutation as never,
+  });
+
+  renderWithToast(<SessionChrome ref="ref_v1sdf" />);
+  await openActionMenu(user, "Shut down");
+  await confirmDialogButton(user, /shut down/i);
+
+  expect(await screen.findByText("Couldn't shut down session: v1 shutdown failed")).toBeTruthy();
+  await waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
+  expect(awaitNavigationTargets).not.toHaveBeenCalled();
+  expect(applyNavigationMutation).not.toHaveBeenCalled();
+});
+
+test("archive toggle failure toasts an error", async () => {
+  const user = userEvent.setup();
+  const fake = connectFakeClient();
+  fake.on("thread/read", () => readResponse("ref_archive"));
+  fake.on("evener/archive/set", (params) => {
+    expect(params).toEqual({ kind: "session", id: "ref_archive", archived: true });
+    throw new Error("archive failed");
+  });
+  await threadsStore.getState().ensureThread("ref_archive");
+  setLocation("ref_archive");
+
+  renderWithToast(<SessionChrome ref="ref_archive" />);
+  await openActionMenu(user, "Archive");
+
+  expect(await screen.findByText("Couldn't update archive state: archive failed")).toBeTruthy();
+});
+
+test.each(["resolve", "reject"])(
+  "chrome fences deletion before held navigation can %s",
+  { timeout: 3_000 },
+  async (outcome) => {
+    const user = userEvent.setup();
+    const fake = connectFakeClient();
+    const ref = "local:chrome-delete";
+    fake.on("thread/read", () => readResponse(ref, { name: "Delete target", status: { type: "ended" } }));
+    await threadsStore.getState().ensureThread(ref);
+    setLocation(ref);
+    let finish: (() => void) | undefined;
+    const convergence = new Promise<void>((resolve, reject) => {
+      finish = () => (outcome === "reject" ? reject(new Error("navigation unavailable")) : resolve());
+    });
+    const applyNavigationMutation = vi.fn(() => convergence);
+    navigationStore.setState({ applyNavigationMutation });
+    const postMessage = vi.fn();
+    setCacheChannelFactoryForTests(
+      () => Object.assign(new EventTarget(), { postMessage, close() {} }) as unknown as BroadcastChannel,
+    );
+    fake.on("evener/session/delete", () => ({
+      deleted: ["chrome-delete", ref],
+      skipped: [],
+      navigation: { generation_id: "generation_test", targets: [] },
+    }));
+    renderWithToast(<SessionChrome ref={ref} />);
+    try {
+      await openActionMenu(user, /Delete/);
+      await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
+      expect(applyNavigationMutation).toHaveBeenCalledTimes(1);
+      expect(threadsStore.getState().deletedRefs.has(ref)).toBe(true);
+      expect(postMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "deletion", refs: [ref] }));
+      await act(async () => {
+        finish?.();
+      });
+      expect(postMessage).toHaveBeenCalledTimes(1);
+      if (outcome === "reject")
+        expect(screen.getByText('Couldn\'t delete "Delete target": navigation unavailable')).toBeTruthy();
+    } finally {
+      await act(async () => {
+        finish?.();
+      });
+    }
+  },
+);
+
+test("delete failure toasts an error", async () => {
+  const user = userEvent.setup();
+  const fake = connectFakeClient();
+  fake.on("thread/read", () => readResponse("ref_del", { name: "Del Session", status: { type: "ended" } }));
+  fake.on("evener/session/delete", (params) => {
+    expect(params).toEqual({ ref: "ref_del" });
+    throw new Error("delete failed");
+  });
+  await threadsStore.getState().ensureThread("ref_del");
+  setLocation("ref_del");
+
+  renderWithToast(<SessionChrome ref="ref_del" />);
+  await openActionMenu(user, /Delete/);
+  await confirmDialogButton(user, /delete/i);
+
+  expect(await screen.findByText('Couldn\'t delete "Del Session": delete failed')).toBeTruthy();
+  expect(screen.getByRole("dialog", { name: "Delete session?" })).toBeTruthy();
+});
+
+test("delete with skipped sessions shows a warning toast", async () => {
+  const user = userEvent.setup();
+  const fake = connectFakeClient();
+  fake.on("thread/read", () => readResponse("ref_skip", { name: "Skip Session", status: { type: "ended" } }));
+  fake.on("evener/session/delete", (params) => {
+    expect(params).toEqual({ ref: "ref_skip" });
+    return {
+      deleted: ["other_ref"],
+      skipped: [{ id: "ref_skip", reason: "still in use" }],
+      navigation: { generation_id: "generation_test", targets: [] },
+    };
+  });
+  await threadsStore.getState().ensureThread("ref_skip");
+  setLocation("ref_skip");
+  navigationStore.setState({ applyNavigationMutation: vi.fn().mockResolvedValue(undefined) });
+
+  renderWithToast(<SessionChrome ref="ref_skip" />);
+  await openActionMenu(user, /Delete/);
+  await confirmDialogButton(user, /delete/i);
+
+  expect(await screen.findByText('Couldn\'t delete "Skip Session": still in use')).toBeTruthy();
+});
+
+test("a delete that showed the tree confirmation sends includeChildren", async () => {
+  const user = userEvent.setup();
+  const fake = connectFakeClient();
+  fake.on("thread/read", () => readResponse("ref_tree", { name: "Tree", status: { type: "ended" } }));
+  const params = vi.fn();
+  fake.on("evener/session/delete", (sent) => {
+    params(sent);
+    return {
+      deleted: ["ref_tree"],
+      skipped: [],
+      navigation: { generation_id: "generation_test", targets: [] },
+    };
+  });
+  await threadsStore.getState().ensureThread("ref_tree");
+  setLocation("ref_tree", { deletes_children: true });
+  navigationStore.setState({ applyNavigationMutation: vi.fn().mockResolvedValue(undefined) });
+
+  renderWithToast(<SessionChrome ref="ref_tree" />);
+  await openActionMenu(user, /Delete/);
+  await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
+
+  await waitFor(() => expect(params).toHaveBeenCalledWith({ ref: "ref_tree", includeChildren: true }));
+});
+
+test.each(["success", "failure"])("force stop requires confirmation and waits for exit: %s", async (outcome) => {
+  const user = userEvent.setup();
+  const ref = "local:force-stop";
+  const fake = connectFakeClient();
+  setLocation(ref);
+  let stopped = false;
+  fake.on("thread/read", () =>
+    readResponse(ref, {
+      status: { type: stopped ? "notLoaded" : "restartRequired" },
+      evener: { ref, capabilities: { ...CAPABILITIES, shutdown: false }, queue: { revision: 0 } },
+    }),
+  );
+  let finish: (() => void) | undefined;
+  fake.on(
+    "evener/thread/forceStop",
+    () =>
+      new Promise((resolve, reject) => {
+        finish = () => {
+          if (outcome === "failure") reject(new Error("exit not confirmed"));
+          else {
+            stopped = true;
+            resolve({});
+          }
+        };
+      }),
+  );
+  await threadsStore.getState().ensureThread(ref);
+  renderWithToast(<SessionChrome ref={ref} />);
+  await openActionMenu(user, "Force shutdown…");
+  expect(fake.calls.filter((call) => call.method === "evener/thread/forceStop")).toHaveLength(0);
+  await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+  expect(fake.calls.filter((call) => call.method === "evener/thread/forceStop")).toHaveLength(0);
+  await openActionMenu(user, "Force shutdown…");
+  await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Force shutdown" }));
+  await flushPendingTurnsProjectionForTests();
+  expect(fake.calls.filter((call) => call.method === "evener/thread/forceStop")).toEqual([
+    expect.objectContaining({ params: { ref } }),
+  ]);
+  expect(
+    (within(screen.getByRole("dialog")).getByRole("button", { name: "Force shutdown" }) as HTMLButtonElement).disabled,
+  ).toBe(true);
+  expect(threadsStore.getState().threads.get(ref)?.status.type).toBe("restartRequired");
+  finish?.();
+  if (outcome === "success") {
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(threadsStore.getState().threads.get(ref)?.status.type).toBe("notLoaded");
+  } else {
+    expect(await screen.findByText("Couldn't force shutdown session: exit not confirmed")).toBeTruthy();
+    expect(
+      (within(screen.getByRole("dialog")).getByRole("button", { name: "Force shutdown" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+  }
+  expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(0);
+});
+
+test.each([
+  {
+    name: "live session",
+    ref: "local:live-delete",
+    status: "idle" as const,
+    session: { state: "idle" as const, live: true },
+    offered: false,
+  },
+  {
+    name: "ordinary non-crashed error",
+    ref: "local:failed-delete",
+    status: "errored" as const,
+    session: { state: "errored" as const, live: false, failure: { cause_kind: "provider" as const } },
+    offered: false,
+  },
+  {
+    name: "confirmed-crashed session",
+    ref: "local:crashed-delete",
+    status: "errored" as const,
+    session: { state: "errored" as const, live: false, failure: { cause_kind: "crashed" as const } },
+    offered: true,
+  },
+])("Delete menu visibility for a $name", async ({ ref, status, session, offered }) => {
+  const user = userEvent.setup();
+  const fake = connectFakeClient();
+  fake.on("thread/read", () => readResponse(ref, { status: { type: status } }));
+  setLocation(ref, session);
+  await threadsStore.getState().ensureThread(ref);
+
+  renderWithToast(<SessionChrome ref={ref} />);
+  await user.click(screen.getByRole("button", { name: /session actions/i }));
+  if (offered) expect(screen.getByRole("menuitem", { name: "Delete…" })).toBeTruthy();
+  else expect(screen.queryByRole("menuitem", { name: "Delete…" })).toBeNull();
+});
+
+// The hub's force-stop contract rejects a descendant with "no direct daemon
+// ownership claim" once its parent is gone; the menu still offers the action
+// for a nested session so the user can see that rejection.
+test.each(["subagent", "fork"])(
+  "a nested %s session still offers Force shutdown and surfaces rejection",
+  async (kind) => {
+    const user = userEvent.setup();
+    const ref = `local:nested-${kind}`;
+    const fake = connectFakeClient();
+    fake.on("thread/read", () =>
+      readResponse(ref, {
+        status: { type: "restartRequired" },
+        evener: {
+          ref,
+          kind,
+          parentRef: "local:parent",
+          capabilities: { ...CAPABILITIES, shutdown: false },
+          queue: { revision: 0 },
+        },
+      }),
+    );
+    fake.on("evener/thread/forceStop", () => {
+      throw new Error("no direct daemon ownership claim");
+    });
+    setLocation(ref);
+    await threadsStore.getState().ensureThread(ref);
+    renderWithToast(<SessionChromeView ref={ref} />);
+    await openActionMenu(user, "Force shutdown…");
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Force shutdown" }));
+    await waitFor(() =>
+      expect(
+        (within(screen.getByRole("dialog")).getByRole("button", { name: "Force shutdown" }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(false),
+    );
+    expect(screen.getAllByText("Couldn't force shutdown session: no direct daemon ownership claim")).toHaveLength(1);
+  },
+);

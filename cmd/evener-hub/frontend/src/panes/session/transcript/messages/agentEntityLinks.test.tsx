@@ -9,7 +9,8 @@ import {
 } from "../../../../shell/activitybar/activitySidebarStore";
 import { refParam } from "../../../../shell/routing";
 import { documentPaneState, resetWorkspaceStoreForTests, workspaceStore } from "../../../../shell/workspace";
-import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
+import { testThreadModel } from "../../../../threadTestUtils";
+import { NO_CAPABILITIES } from "../transcriptTestUtils";
 import "../../../doc";
 import "../../index";
 import { installMobileViewport } from "../../testing/mobileViewport";
@@ -26,53 +27,17 @@ const DELEGATE_NAME = "FIXTURE_DELEGATE_NAME";
 const WATCH = "watch_02wMz5TxvEMoJEDTDGOTil";
 const WATCH_NOTE = "FIXTURE_WATCH_NOTE";
 
-const thread: ThreadModel = {
+import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
+
+const thread: ThreadModel = testThreadModel({
   ref: `local:${OWNER}`,
   threadId: OWNER,
   name: "Entity links",
-  status: { type: "idle" },
   modelProvider: "",
   model: "",
-  visionModel: "",
-  askPending: false,
-  awaitingAnswer: false,
-  pendingEscalations: [],
-  turns: [],
-  queue: null,
-  tasks: null,
-  jobsUpdatedAt: null,
-  jobsTreeRevision: null,
-  lastFrameAt: 0,
-  capabilities: {
-    send: false,
-    steer: false,
-    interrupt: false,
-    compact: false,
-    clear: false,
-    forkFromTurn: false,
-    shutdown: false,
-    changeModel: false,
-    changeVisionModel: false,
-    queue: false,
-    goal: false,
-    rename: false,
-    sharedNotes: false,
-  },
-  goal: null,
-  humanNote: "",
-  agentNote: "",
-  sessionUrls: [],
-  contextUsed: 0,
-  contextWindow: 0,
-  contextPressure: 0,
-  contextAssumed: false,
-  compactionThreshold: 0,
-  usage: null,
-  workMillis: 0,
-  reasoningEffortLevels: [],
-  supportsReasoning: false,
+  capabilities: NO_CAPABILITIES,
   cwd: "/workspace/project",
-};
+});
 
 function entityViews({
   description = JOB_TITLE,

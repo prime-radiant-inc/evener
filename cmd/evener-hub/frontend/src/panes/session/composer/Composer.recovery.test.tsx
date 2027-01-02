@@ -3,31 +3,24 @@ import type { InputItem } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { IDBFactory } from "fake-indexeddb";
-import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { appliedReceipt } from "../../../mutationReceiptTestUtils";
-import { resetActivitySidebarStoreForTests } from "../../../shell/activitybar/activitySidebarStore";
-import { paletteStore } from "../../../shell/palette/paletteController";
-import { resetWorkspaceStoreForTests } from "../../../shell/workspace";
-import { useCommandCatalog } from "../../../stores/commandCatalog";
-import { resetConnectionStoreForTests } from "../../../stores/connection";
 import type { MutationRecoveryRecord } from "../../../stores/mutationOutbox";
 import { MutationOutboxIndexedDB } from "../../../stores/mutationOutboxIndexedDB";
-import { resetPrefsStoreForTests } from "../../../stores/prefs";
 import { sessionActivitySnapshot } from "../../../stores/sessionActivity";
 import { answerActivityRead } from "../../../stores/sessionActivityTestUtils";
 import { holdNextWriteTransaction } from "../../../stores/testing/stalledIndexedDB";
-import { resetThreadsStoreForTests, setMutationStorageForTests, threadsStore } from "../../../stores/threads";
+import { setMutationStorageForTests, threadsStore } from "../../../stores/threads";
 import { ALL_CAPABILITIES as FULL_CAPABILITIES } from "../../../threadTestUtils";
-import { getToasts, resetToastStoreForTests } from "../../../widgets/toast/store";
+import { getToasts } from "../../../widgets/toast/store";
 import { toastKinds } from "../../../widgets/toast/toastTestUtils";
 import { createTestComposerSource } from "../testing/composerSource";
 import { editorCursor, pastePngInto, replaceEditorText, selectEditorText } from "../testing/editor";
-import { resetAskDockStoreForTests } from "./askDock/askDockStore";
-import { resetComposerFocusStoreForTests } from "./composerFocus";
 import {
+  acceptTurnStart,
   Composer,
   installCanvasStubs,
+  installComposerSuite,
   mountComposer,
   mountComposerWithHandle,
   notAcceptedError,
@@ -42,16 +35,13 @@ import {
   textarea,
 } from "./composerTestUtils";
 import { readDraft, writeComposerDraft } from "./draft";
-import { refreshPendingTurnsProjection, resetPendingTurnsStoreForTests } from "./queue/pendingTurnsStore";
+import { refreshPendingTurnsProjection } from "./queue/pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "./queue/testing/flushPendingTurnsProjection";
 import { requestQueueRowRestore, waitForQueueRowRestoreConsumed } from "./queueRowInsert";
-import { resetQuoteInsertStoreForTests } from "./quoteInsert";
 import { defaultCompositionOwner } from "./sourceState";
 import { resetStoplessComposerSightingsForTests } from "./stoplessComposer";
 
-beforeAll(async () => {
-  await import("../index");
-});
+installComposerSuite();
 
 class PausedRecoveryReadStorage extends MutationOutboxIndexedDB {
   private recoveryReadGate: Promise<void> = Promise.resolve();
@@ -117,44 +107,6 @@ function composerMode(): string | undefined {
 function recoveryCompositionRevision(record: object): number {
   return (record as { compositionRevision?: number }).compositionRevision ?? 0;
 }
-
-beforeEach(() => {
-  globalThis.indexedDB = new IDBFactory();
-  localStorage.clear();
-  resetPrefsStoreForTests();
-  resetConnectionStoreForTests();
-  resetThreadsStoreForTests();
-  resetWorkspaceStoreForTests();
-  resetPendingTurnsStoreForTests();
-  // askDockStore reconciles reactively off threadsStore (registered once at
-  // module load - askDockStore.ts's own header comment), so its byRef map
-  // outlives resetThreadsStoreForTests() the same way the toast store
-  // outlives RTL's cleanup below: without this, a pending-ask batch minted
-  // for "ref_a" in one test would still be sitting there for the next
-  // test's own "ref_a" mount.
-  resetAskDockStoreForTests();
-  resetQuoteInsertStoreForTests();
-  resetComposerFocusStoreForTests();
-  // useCommandCatalog is module state the same way, and is entirely unused
-  // by every OTHER test in this file - only the slash-completion tests
-  // below ever populate it - so resetting it here is purely additive
-  // isolation, never a behavior change for the rest of the suite.
-  useCommandCatalog.setState(useCommandCatalog.getInitialState());
-  // The toast store is module state that outlives RTL's own cleanup, so a
-  // toast pushed by one test would otherwise still be in the next test's
-  // tree and make a getByText for the same message ambiguous.
-  resetToastStoreForTests();
-  paletteStore.setState({ open: false, query: "" });
-});
-
-afterEach(() => {
-  cleanup();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  vi.useRealTimers();
-  resetActivitySidebarStoreForTests();
-  resetWorkspaceStoreForTests();
-});
 
 test.each(["automatic", "Edit message"] as const)(
   "restored selections: recovery via %s preserves only visible selections with prose and attachments",
@@ -1270,10 +1222,7 @@ const ENDED_STATUSES = ["ended", "closed", "notLoaded"] as const;
 test.each(ENDED_STATUSES)("a %s session's compact card keeps controls and sends a follow-up", async (type) => {
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a", { status: { type } });
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
   const editor = textarea();
 
   // The folded row keeps Attach, the model, effort, menu and Send.
@@ -1410,10 +1359,7 @@ test("an ended session's field keeps its content height through an outside click
 test("an ended session can still be typed into and submitted with the Mod+Enter chord", async () => {
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a", { status: { type: "notLoaded" } });
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
 
   await user.type(textarea(), "omt");
   await user.keyboard("{Meta>}{Enter}{/Meta}");

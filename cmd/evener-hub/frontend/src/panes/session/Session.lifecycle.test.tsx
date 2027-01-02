@@ -3,96 +3,37 @@ import * as appwireClient from "@evener/appwire-client";
 import { WireError } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { StrictMode } from "react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { resetActivitySidebarStoreForTests } from "../../shell/activitybar/activitySidebarStore";
+import { beforeEach, expect, test, vi } from "vitest";
 import { ClientProvider } from "../../shell/clientContext";
 import * as StatusBarModule from "../../shell/statusbar/StatusBar";
-import { resetMobileViewportForTests } from "../../shell/useIsMobile";
-import { resetWorkspaceStoreForTests } from "../../shell/workspace";
-import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
-import { MutationOutboxIndexedDB } from "../../stores/mutationOutboxIndexedDB";
-import { resetNavigationStoreForTests } from "../../stores/navigation/store";
-import { resetThreadsStoreForTests, setMutationStorageForTests, threadsStore } from "../../stores/threads";
+import { connectionStore } from "../../stores/connection";
+import { threadsStore } from "../../stores/threads";
 import { ALL_CAPABILITIES as CAPABILITIES } from "../../threadTestUtils";
 import { Toast } from "../../widgets";
-import { resetAskDockStoreForTests } from "./composer/askDock/askDockStore";
-import { resetPendingTurnsStoreForTests } from "./composer/queue/pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "./composer/queue/testing/flushPendingTurnsProjection";
 import { resetRecentPositionsForTests } from "./transcript/transcriptReadView";
 import "./index";
 import { NOW_TICK_MS } from "./liveness";
 import { CommittedSession as Session } from "./testing/CommittedSession";
-import { resetTranscriptPagingForTests } from "./transcript/useTranscript";
 import "./testing/editorGeometry";
 import { connectReadyFakeClient } from "../../testing/connectionTestUtils";
 import {
   FAKE_CLOCK_ONLY,
+  installSessionSuite,
   readResponse,
   renderedTurnIds,
   scrollRootOf,
   stubScrolledAway,
-  stubSessionSlots,
   testThread,
   turnFixture,
   versionedReadResponse,
 } from "./sessionTestUtils";
 
-stubSessionSlots();
-
-// jsdom performs no real layout (every element's offsetHeight is 0, no
-// ResizeObserver) - VirtualList's own test suite stubs this for the exact
-// same reason (see widgets/virtuallist/virtuallist.test.tsx's file-level
-// comment): without it, @tanstack/react-virtual sees a 0px-tall viewport
-// and never renders a single row, which wouldn't exercise TurnBlock at all.
-const CONTAINER_HEIGHT = 500;
-
-let offsetHeightDescriptor: PropertyDescriptor | undefined;
-
-let mutationStorage: MutationOutboxIndexedDB;
-
-// jsdom computes no layout, so the transcript's scroll port reads as
-// zero-tall (every scroll* property is 0). The offsetHeight stub below is what
-// gives it a rendered box, which is what scrollMetrics.shouldAutoLoadOlder
-// requires before it reads "nothing overflows" as the "too short to fill"
-// shape - so a pane rendered here pages on its own, the way a real browser's
-// short first page does. LoadOlderRow's own suite drives the geometry and the
-// resize re-check explicitly.
+installSessionSuite();
 
 beforeEach(() => {
   resetRecentPositionsForTests();
-  stubSessionSlots();
-  globalThis.indexedDB = new IDBFactory();
-  globalThis.IDBKeyRange = IDBKeyRange;
-  resetConnectionStoreForTests();
-  resetThreadsStoreForTests();
-  resetTranscriptPagingForTests();
-  resetAskDockStoreForTests();
-  resetNavigationStoreForTests();
-  resetActivitySidebarStoreForTests();
-  resetMobileViewportForTests();
-  mutationStorage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(mutationStorage);
-  resetPendingTurnsStoreForTests();
-  localStorage.clear();
-  offsetHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
-  Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, value: CONTAINER_HEIGHT });
-});
-
-afterEach(() => {
-  cleanup();
-  resetPendingTurnsStoreForTests();
-  resetAskDockStoreForTests();
-  resetActivitySidebarStoreForTests();
-  resetMobileViewportForTests();
-  resetWorkspaceStoreForTests();
-  window.history.pushState({}, "", "/");
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-  if (offsetHeightDescriptor) {
-    Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeightDescriptor);
-  }
 });
 
 // UI-06 (#2383): the live pane derived the thread projection TWICE per model

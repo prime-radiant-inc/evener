@@ -1,11 +1,7 @@
-import type { ItemModel } from "@evener/appwire-client";
 import { render, screen } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { HeadClippedOutputBody, TailFoldedOutputBody } from "./bodies";
-
-function item(overrides: Partial<ItemModel> = {}): ItemModel {
-  return { id: "item_1", turnId: "turn_1", type: "commandExecution", text: "", ...overrides };
-}
+import { toolItem as item } from "./toolTestUtils";
 
 // --- HeadClippedOutputBody (grep/ls/glob's shared "cheap" body) -----------
 

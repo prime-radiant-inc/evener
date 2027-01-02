@@ -15,75 +15,15 @@
 // jsdom performs no real layout, so the geometry comes through the hook's
 // documented injectable `measure` seam and the port's own properties, the same
 // way the rest of this suite stages scroll behavior.
-import type { ItemModel, ThreadCapabilities, ThreadModel, TurnModel } from "@evener/appwire-client";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { resetThreadsStoreForTests } from "../../../../stores/threads";
 import type { VirtualListHandle } from "../../../../widgets/virtuallist";
 import type { ScrollMetrics } from "./scrollMetrics";
+import { model, turn } from "./transcriptScrollTestUtils";
 import { resetTranscriptViewRegistryForTests } from "./transcriptViewRegistry";
 import { useTranscriptScroll } from "./useTranscriptScroll";
-
-function item(id: string, turnId: string): ItemModel {
-  return { id, turnId, type: "agentMessage", text: "x", status: "completed" };
-}
-
-function turn(id: string, itemIds: string[]): TurnModel {
-  return { id, status: "completed", items: itemIds.map((iid) => item(iid, id)) };
-}
-
-const NO_CAPABILITIES: ThreadCapabilities = {
-  send: false,
-  steer: false,
-  interrupt: false,
-  compact: false,
-  clear: false,
-  forkFromTurn: false,
-  shutdown: false,
-  changeModel: false,
-  changeVisionModel: false,
-  queue: false,
-  goal: false,
-  sharedNotes: false,
-  rename: false,
-};
-
-function model(turns: TurnModel[]): ThreadModel {
-  return {
-    ref: "ref_a",
-    threadId: "thr_a",
-    name: "test",
-    status: { type: "idle" },
-    modelProvider: "anthropic/claude",
-    model: "anthropic/claude",
-    visionModel: "",
-    askPending: false,
-    awaitingAnswer: false,
-    turns,
-    queue: null,
-    tasks: null,
-    jobsUpdatedAt: null,
-    pendingEscalations: [],
-    lastFrameAt: 0,
-    capabilities: NO_CAPABILITIES,
-    goal: null,
-    humanNote: "",
-    agentNote: "",
-    sessionUrls: [],
-    contextUsed: 0,
-    contextWindow: 0,
-    contextPressure: 0,
-    contextAssumed: false,
-    compactionThreshold: 0,
-    usage: null,
-    workMillis: 0,
-    reasoningEffortLevels: [],
-    supportsReasoning: false,
-    cwd: "/tmp/project",
-    jobsTreeRevision: null,
-  };
-}
 
 // A fake VirtualListHandle over a real (bare) <div>: jsdom's scrollTop is a
 // genuine read/write slot, while scrollHeight/clientHeight/offsetHeight are
