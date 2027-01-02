@@ -732,7 +732,7 @@ channel lets the [end-turn warning](../../agent/session_tools_jobs.go)
 list live PIDs without guessing from a recycled number. The process
 stays outside both the managed job table and environment cleanup.
 
-The native direct tool uses `detachSupportedBy`. It omits detached
+The native direct tool uses `shelltool.DetachSupported`. It omits detached
 mode if the environment has no capability reporter.
 
 - [Session definitions](../../agent/session_tool_definitions.go)
