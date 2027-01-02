@@ -19,7 +19,6 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v5"
 
 	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/internal/tool/askargs"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/searchresult"
 	"primeradiant.com/evener/identifier"
@@ -987,7 +986,7 @@ func (r *Registry) executeCall(ctx context.Context, env execenv.ExecutionEnviron
 	// Normalize ask_user shorthand form (question + options) into batch form (questions array)
 	// before schema validation, so both forms are validated against the same schema.
 	if name == "ask_user" {
-		normalized, err := askargs.NormalizeAskUserArgs(args)
+		normalized, err := NormalizeAskUserArgs(args)
 		if err != nil {
 			return validationRejectedResult(name, callID, err.Error(), t.Limit)
 		}

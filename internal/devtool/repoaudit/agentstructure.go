@@ -369,7 +369,7 @@ var agentStructureRules = []agentStructureRule{
 	{
 		name:    "totalAgentGoFiles",
 		what:    "Go files under agent/ (excluding testdata)",
-		ceiling: 1549,
+		ceiling: 1536,
 		advice:  "Avoid adding new Go files under agent/ without consolidating existing ones, or raise the ceiling in internal/devtool/repoaudit/agentstructure.go with the reason in the commit.",
 		count:   func(c agentStructureCounts) int { return c.totalAgentGoFiles },
 	},
@@ -411,7 +411,7 @@ var agentStructureRules = []agentStructureRule{
 	{
 		name:    "tinySingleCallerInternalPkgs",
 		what:    "agent/internal/* packages with <200 non-test Go lines imported only by agent",
-		ceiling: 1,
+		ceiling: 0,
 		advice:  "Avoid adding tiny single-caller agent/internal/* packages; keep the code in agent or consolidate with an existing package, or raise the ceiling in internal/devtool/repoaudit/agentstructure.go with the reason in the commit.",
 		count:   func(c agentStructureCounts) int { return c.tinySingleCallerInternalPkgs },
 	},

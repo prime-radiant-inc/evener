@@ -154,7 +154,7 @@ native:agent:./envctx:FuzzEnvctxTrackerDiff
 native:agent:./internal/artifactstore:FuzzArtifactStoreRefBoundary
 native:agent:./internal/goal:FuzzGoalStoreTerminalPersistence
 native:agent:./internal/installid:FuzzLoadOrCreateInstallationIDWithFS
-native:agent:./internal/globpattern:FuzzExpand
+native:agent:./execenv:FuzzExpand
 native:agent:./internal/runetrim:FuzzRuneTrim
 native:agent:./internal/filetool:FuzzParsePageRange
 native:agent:./internal/contextmgr:FuzzLiveEvalPaths

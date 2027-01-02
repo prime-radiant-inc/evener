@@ -16,7 +16,6 @@ import (
 	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
-	"primeradiant.com/evener/agent/internal/tool/askargs"
 	"primeradiant.com/evener/agent/internal/tool/repair"
 	"primeradiant.com/evener/llm"
 )
@@ -116,7 +115,7 @@ func PrepareToolCall(call llm.ToolCallData, t *tool.RegisteredTool, visibleNames
 		return res
 	}
 	if t.Definition.Name == "ask_user" {
-		normalized, err := askargs.NormalizeAskUserArgs(args)
+		normalized, err := tool.NormalizeAskUserArgs(args)
 		if err != nil {
 			res.PrevalErr = err.Error()
 			return res
