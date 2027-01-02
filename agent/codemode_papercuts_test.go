@@ -306,7 +306,7 @@ func TestCleanHybridPartitionsMCPToolsIntoRunCodeOnly(t *testing.T) {
 				sess.mu.Unlock()
 				t.Fatalf("Register %s: %v", name, err)
 			}
-			sess.mcpTools = append(sess.mcpTools, def)
+			sess.mcp.SetToolDefinitions(append(sess.mcp.ToolDefinitions(), def))
 		}
 		sess.rebuildToolDefsCache()
 		sess.mu.Unlock()
@@ -344,7 +344,7 @@ func TestCleanHybridPartitionsMCPToolsIntoRunCodeOnly(t *testing.T) {
 		t.Fatalf("register job__submit: %v", err)
 	}
 	hybridSess.mu.Lock()
-	hybridSess.mcpTools = append(hybridSess.mcpTools, jobMCPTool)
+	hybridSess.mcp.SetToolDefinitions(append(hybridSess.mcp.ToolDefinitions(), jobMCPTool))
 	hybridSess.mu.Unlock()
 	jobNSResults := hybridSess.codeMode.BuildCatalog().Search("", 2, "job")
 	if len(jobNSResults) != 1 || jobNSResults[0].Name != "job__submit" {

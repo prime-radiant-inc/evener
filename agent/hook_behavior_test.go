@@ -591,10 +591,10 @@ func TestNewSession_MalformedPluginCommandFileSkippedWithDiagnostic(t *testing.T
 	if err != nil {
 		t.Fatalf("NewSession must start with the healthy commands of a plugin that has a malformed one: %v", err)
 	}
-	if _, err := plugin.ResolveCommand(sess.pluginCommands, "partial:good"); err != nil {
+	if _, err := plugin.ResolveCommand(sess.plugins.commands, "partial:good"); err != nil {
 		t.Errorf("healthy command is not usable: %v", err)
 	}
-	if _, err := plugin.ResolveCommand(sess.pluginCommands, "partial:bad"); err == nil {
+	if _, err := plugin.ResolveCommand(sess.plugins.commands, "partial:bad"); err == nil {
 		t.Error("malformed command resolved")
 	}
 

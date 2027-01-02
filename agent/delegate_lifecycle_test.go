@@ -2074,7 +2074,7 @@ func TestLiveConstructionHandsReachabilityExclusionsToTheChild(t *testing.T) {
 	)
 	root := realTempDirForTest(t)
 	s := &Session{env: execenv.NewLocalExecutionEnvironment(root)}
-	s.setManagerOnlyTools(nil)
+	s.mcp.SetManagerOnlyTools(nil)
 	s.reg = tool.NewRegistry()
 	// The PARENT has the tool that was unreachable at creation, which is what its
 	// own project or global layer gaining the server produces. Registration here

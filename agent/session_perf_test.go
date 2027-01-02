@@ -115,7 +115,7 @@ func TestCachedToolDefs_IncludesMCPTools(t *testing.T) {
 		Description: "An MCP tool",
 		Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
 	}
-	sess.mcpTools = append(sess.mcpTools, mcpTool)
+	sess.mcp.SetToolDefinitions(append(sess.mcp.ToolDefinitions(), mcpTool))
 	_ = sess.reg.Register(tool.RegisteredTool{
 		Definition: mcpTool,
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
@@ -274,7 +274,7 @@ func TestToolDefs_MCPToolSameNameAsProfileTool_NoDuplicate(t *testing.T) {
 		Description: "MCP shell (conflict)",
 		Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
 	}
-	sess.mcpTools = append(sess.mcpTools, mcpTool)
+	sess.mcp.SetToolDefinitions(append(sess.mcp.ToolDefinitions(), mcpTool))
 	// The tool is already registered via registerCoreTools, so it's in registered.
 	sess.rebuildToolDefsCache()
 
@@ -469,7 +469,7 @@ func TestCachedSystemPromptComponents_DoesNotDuplicateMCPToolDescriptions(t *tes
 		Name:        "mcp__test__tool",
 		Description: "Test MCP tool",
 	}
-	sess.mcpTools = append(sess.mcpTools, mcpTool)
+	sess.mcp.SetToolDefinitions(append(sess.mcp.ToolDefinitions(), mcpTool))
 	_ = sess.reg.Register(tool.RegisteredTool{
 		Definition: mcpTool,
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {

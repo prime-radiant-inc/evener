@@ -125,24 +125,24 @@ func TestLive_Session_WithPlugin(t *testing.T) {
 	}
 
 	// Verify plugin agents available
-	if _, ok := sess.pluginAgents["fixture-plugin:analyzer"]; !ok {
+	if _, ok := sess.plugins.agents["fixture-plugin:analyzer"]; !ok {
 		t.Error("agent fixture-plugin:analyzer not in session")
 	}
-	if _, ok := sess.pluginAgents["fixture-plugin:writer"]; !ok {
+	if _, ok := sess.plugins.agents["fixture-plugin:writer"]; !ok {
 		t.Error("agent fixture-plugin:writer not in session")
 	}
 
 	// Verify MCP tools registered
 	mcpToolFound := false
-	for _, td := range sess.mcpTools {
+	for _, td := range sess.mcp.ToolDefinitions() {
 		if strings.Contains(td.Name, "echo") {
 			mcpToolFound = true
 			break
 		}
 	}
 	if !mcpToolFound {
-		names := make([]string, len(sess.mcpTools))
-		for i, td := range sess.mcpTools {
+		names := make([]string, len(sess.mcp.ToolDefinitions()))
+		for i, td := range sess.mcp.ToolDefinitions() {
 			names[i] = td.Name
 		}
 		t.Errorf("MCP echo tool not found in session, tools: %v", names)
@@ -225,7 +225,7 @@ func TestLive_Session_MCPToolCall(t *testing.T) {
 	// Ask the LLM to use the MCP echo tool.
 	// Find the actual tool name first.
 	var echoToolName string
-	for _, td := range sess.mcpTools {
+	for _, td := range sess.mcp.ToolDefinitions() {
 		if strings.Contains(td.Name, "echo") {
 			echoToolName = td.Name
 			break

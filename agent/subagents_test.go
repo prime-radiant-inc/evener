@@ -46,7 +46,7 @@ func TestDefaultToolSummaryMatchesSpawnCeiling(t *testing.T) {
 	s := newTestSession(t)
 	s.delegationAllowance = 1
 
-	explorer, ok := s.pluginAgents["explorer"]
+	explorer, ok := s.plugins.agents["explorer"]
 	if !ok {
 		t.Fatal("session missing built-in explorer agent")
 	}
@@ -99,11 +99,11 @@ func TestToolSummaryAdvertisesWhatTheDefaultGrantGrants(t *testing.T) {
 				root.mu.Lock()
 				root.delegationAllowance = allowance
 				root.mu.Unlock()
-				if _, ok := root.pluginAgents[role]; !ok {
+				if _, ok := root.plugins.agents[role]; !ok {
 					t.Fatalf("session has no %q agent: the roster comparison would test a zero role", role)
 				}
 
-				advertised := root.defaultToolNamesForAgent(root.pluginAgents[role])
+				advertised := root.defaultToolNamesForAgent(root.plugins.agents[role])
 				prepared := prepareStableChild(t, root, delegateArgs{Task: "probe", AgentType: role})
 				child := prepared.sub.sess
 				registered := child.reg.RegisteredNames()
@@ -192,7 +192,7 @@ func TestExplicitAllowedToolsInjectRecoveryReaderOnly(t *testing.T) {
 func TestFrozenSubagentToolNamesIncludeRecoveryReader(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	s.pluginAgents["task7-reader"] = plugin.Agent{
+	s.plugins.agents["task7-reader"] = plugin.Agent{
 		Name:         "task7-reader",
 		PluginName:   "test",
 		SystemPrompt: "Read the requested files.",
@@ -895,7 +895,7 @@ func TestWatchParentGrantIsNotInheritedByGrandchild(t *testing.T) {
 		t.Fatal("test setup: watch_parent child must have job_watch registered")
 	}
 
-	child.pluginAgents = map[string]plugin.Agent{
+	child.plugins.agents = map[string]plugin.Agent{
 		"typed-child": {
 			Name:  "typed-child",
 			Tools: []string{"read_file"},
@@ -1076,7 +1076,7 @@ func TestStableSubagentCeilingHasNoSessionURLTools(t *testing.T) {
 					sandboxProber:       bwrapCapableProber(t.TempDir()),
 				},
 			}))
-			maps.Copy(s.pluginAgents, coordinatorAgents)
+			maps.Copy(s.plugins.agents, coordinatorAgents)
 			s.delegationAllowance = 1
 			if s.reg.Get("urls_add") == nil {
 				t.Fatal("root session does not register urls_add; the fixture no longer proves the child gate")

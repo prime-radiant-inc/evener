@@ -351,7 +351,7 @@ func TestDelegateDisposalHint_UsesImmediateParentToolCapability(t *testing.T) {
 				parentTools = append(parentTools, "manage_worktree")
 			}
 			const coordinatorType = "test:limited-coordinator"
-			root.pluginAgents[coordinatorType] = plugin.Agent{
+			root.plugins.agents[coordinatorType] = plugin.Agent{
 				Name:         "limited-coordinator",
 				Model:        "inherit",
 				Tools:        parentTools,

@@ -904,10 +904,10 @@ func TestInlineDelegate_DefaultRoleInheritsRunCodeAndMCPsAndOptsToolsEnforcesRea
 	// 3. Bundled explorer includes [glob, grep, read_file, shell, run_code],
 	//    code_explorer is absent, and shell-less read-only narrowing with
 	//    run_code still enforces the read-only sandbox floor.
-	if _, exists := root.pluginAgents["code_explorer"]; exists {
+	if _, exists := root.plugins.agents["code_explorer"]; exists {
 		t.Fatal("retired code_explorer role unexpectedly present in bundled pluginAgents")
 	}
-	explorerRole, ok := root.pluginAgents["explorer"]
+	explorerRole, ok := root.plugins.agents["explorer"]
 	if !ok {
 		t.Fatal("bundled explorer role missing")
 	}
@@ -938,7 +938,7 @@ func TestInlineDelegate_DefaultRoleInheritsRunCodeAndMCPsAndOptsToolsEnforcesRea
 		t.Fatalf("read-only code sandbox = %+v, want read-only", aggExp.Descriptor.Sandbox)
 	}
 
-	subagentRole, ok := root.pluginAgents["subagent"]
+	subagentRole, ok := root.plugins.agents["subagent"]
 	if !ok {
 		t.Fatal("bundled subagent role missing")
 	}

@@ -575,8 +575,8 @@ func lcycRunInit(t *testing.T, dirs []string, kind plugin.SessionStartKind) stri
 		skillNames = append(skillNames, name)
 	}
 	slices.Sort(skillNames)
-	agentNames := make([]string, 0, len(sess.pluginAgents))
-	for name := range sess.pluginAgents {
+	agentNames := make([]string, 0, len(sess.plugins.agents))
+	for name := range sess.plugins.agents {
 		agentNames = append(agentNames, name)
 	}
 	slices.Sort(agentNames)
@@ -586,7 +586,7 @@ func lcycRunInit(t *testing.T, dirs []string, kind plugin.SessionStartKind) stri
 		errStr = err.Error()
 	}
 	return fmt.Sprintf("err=%s;plugins=%d;skills=%v;agents=%v;mcp=%d;warnings=%d",
-		errStr, len(sess.plugins), skillNames, agentNames, len(sess.pluginMCPConfigs), len(sess.pendingHookWarnings))
+		errStr, len(sess.plugins.loaded), skillNames, agentNames, len(sess.plugins.mcpConfigs), len(sess.pendingHookWarnings))
 }
 
 // lcycMaterializePlugin writes a valid plugin tree selected by the spec. All path

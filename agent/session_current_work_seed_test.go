@@ -55,7 +55,7 @@ func TestFreshChildStartThenTemplatePopulationEmitsTaskCorrection(t *testing.T) 
 		},
 	}))
 	const agentType = "current-work-fresh-child"
-	root.pluginAgents[agentType] = plugin.Agent{
+	root.plugins.agents[agentType] = plugin.Agent{
 		Name:       agentType,
 		AllTools:   true,
 		PluginName: "test",

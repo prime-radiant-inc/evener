@@ -557,7 +557,7 @@ func TestSkillActivation_Routes(t *testing.T) {
 		root, body, source := newOpaqueSkillProject(t)
 		adapter := newCommunicateOnlySkillAdapter()
 		s := newAnthropicSkillSession(t, adapter, root, withStateDir(t.TempDir()))
-		s.pluginAgents["preload-role"] = plugin.Agent{
+		s.plugins.agents["preload-role"] = plugin.Agent{
 			Name: "preload-role", PluginName: "test", AllTools: true,
 			SystemPrompt: "preload role", Skills: []string{"opaque"},
 		}
@@ -933,7 +933,7 @@ func TestSkillActivation_Resolution(t *testing.T) {
 		writeSkillMD(t, root, "review", "---\nname: review\ndescription: fixture\n---\nBODY_7f2a\n")
 		adapter := newCommunicateOnlySkillAdapter()
 		s := newAnthropicSkillSession(t, adapter, root)
-		s.pluginCommands = map[string]plugin.Command{
+		s.plugins.commands = map[string]plugin.Command{
 			"review": {Name: "review", Body: "command $ARGUMENTS", Source: "project"},
 		}
 		collect := drainEvents(s)

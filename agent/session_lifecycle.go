@@ -195,9 +195,7 @@ func (s *Session) discardRestoredCandidate() {
 		// is kept for the session's next restore, a disposable one removed.
 		env := s.environmentOwnedAtTeardown()
 		endEnvironmentScratch(env)
-		if s.mcpMgr != nil {
-			s.mcpMgr.Close()
-		}
+		s.mcp.Close()
 		_ = s.closeAttachedTranscript()
 		s.announcements.Stop()
 		s.mu.Lock()

@@ -46,7 +46,7 @@ func (s *Session) delegatableAgentNames() []string {
 	if allowance <= 0 || !s.canPromptDelegation() {
 		return nil
 	}
-	return slices.Sorted(maps.Keys(s.pluginAgents))
+	return slices.Sorted(maps.Keys(s.plugins.agents))
 }
 
 // availableAgentEntries is the <available_agents> input: what each role is for
@@ -64,7 +64,7 @@ func (s *Session) availableAgentEntries() []agentEntry {
 	names := s.delegatableAgentNames()
 	entries := make([]agentEntry, 0, len(names))
 	for _, name := range names {
-		agent := s.pluginAgents[name]
+		agent := s.plugins.agents[name]
 		entries = append(entries, agentEntry{
 			Name:        name,
 			Description: agent.Description,
@@ -95,7 +95,7 @@ func (s *Session) delegateCapabilityRoster() string {
 	parentReadOnly := parent.Mode == sandbox.ModeReadOnly || parent.WriteBlocked
 	capabilities := make([]string, 0, len(names))
 	for _, name := range names {
-		canonical := s.canonicalToolsForAgent(registered, s.pluginAgents[name])
+		canonical := s.canonicalToolsForAgent(registered, s.plugins.agents[name])
 		capabilities = append(capabilities, fmt.Sprintf("%s (%s)", name, s.roleCapabilitySummary(canonical, parentReadOnly)))
 	}
 	return strings.Join(capabilities, "; ")
@@ -435,7 +435,7 @@ func (s *Session) composeToolAdvertisementLocked() ([]llm.ToolDefinition, map[st
 					regTool.Definition = td
 					// The registry executor validates calls against regTool.Schema.
 					// Remove the static enum from regTool's parameters so tests and runtime plugins
-					// can add agents dynamically to s.pluginAgents without failing schema validation.
+					// can add agents dynamically to s.plugins.agents without failing schema validation.
 					if paramsJSON, err := json.Marshal(td.Parameters); err == nil {
 						var regParams map[string]any
 						if err := json.Unmarshal(paramsJSON, &regParams); err == nil {
@@ -478,7 +478,8 @@ func (s *Session) composeToolAdvertisementLocked() ([]llm.ToolDefinition, map[st
 			included[wire.Name] = true
 		}
 	}
-	for _, td := range s.mcpTools {
+	mcpTools := s.mcp.ToolDefinitions()
+	for _, td := range mcpTools {
 		if registered[td.Name] && !included[td.Name] {
 			defs = append(defs, td)
 			included[td.Name] = true
@@ -539,7 +540,7 @@ func (s *Session) composeToolAdvertisementLocked() ([]llm.ToolDefinition, map[st
 		// run_code (tools.<server>__<tool>) only when run_code is actually in
 		// the session's tool catalog, so a delegate whose tool ceiling excludes
 		// run_code keeps its authorized MCP tools directly callable.
-		defs = toolcatalog.WithoutMCPTools(defs, nameMap, s.mcpTools)
+		defs = toolcatalog.WithoutMCPTools(defs, nameMap, mcpTools)
 	}
 	// The registry holds what this session can call, by canonical name.
 	canMessageDelegates := s.reg.Get("delegate_send") != nil
@@ -591,7 +592,7 @@ func (s *Session) composeToolAdvertisementLocked() ([]llm.ToolDefinition, map[st
 // supplying the session's own facts to the rule. Caller holds s.mu or runs at
 // single-threaded init.
 func (s *Session) partitionsMCPIntoRunCodeForDefs(defs []llm.ToolDefinition, nameMap map[string]string) bool {
-	return toolcatalog.PartitionsMCPIntoRunCode(defs, nameMap, s.codeMode.CanRunCode(), s.effectiveToolMode(), s.mcpTools)
+	return toolcatalog.PartitionsMCPIntoRunCode(defs, nameMap, s.codeMode.CanRunCode(), s.effectiveToolMode(), s.mcp.ToolDefinitions())
 }
 
 func (s *Session) hasGoalConfigured() bool {

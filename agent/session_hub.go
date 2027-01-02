@@ -96,5 +96,5 @@ func (h sessionHubHost) ConfigureWatch(ctx context.Context, args map[string]any)
 	return h.s.configureHubWatchRuntime(ctx, args)
 }
 func (h sessionHubHost) SetManagerOnlyTools(names map[string]bool) {
-	h.s.setManagerOnlyTools(names)
+	h.s.mcp.SetManagerOnlyTools(names)
 }

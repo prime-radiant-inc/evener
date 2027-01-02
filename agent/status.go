@@ -26,7 +26,7 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
-func detailedStatusMCPServers(s *Session) []mcpconfig.ServerInfo { return s.mcpMgr.Servers() }
+func detailedStatusMCPServers(s *Session) []mcpconfig.ServerInfo { return s.mcp.ServerInfos() }
 
 // ToolInfo describes a registered tool and its source.
 type ToolInfo struct {
@@ -241,7 +241,7 @@ type DetailedStatus struct {
 }
 
 func (s *Session) mcpServerInfos() []mcpconfig.ServerInfo {
-	if s.mcpMgr == nil {
+	if !s.mcp.HasManager() {
 		return nil
 	}
 	return detailedStatusMCPServers(s)
@@ -321,13 +321,13 @@ func (s *Session) registeredToolInfos(servers []mcpconfig.ServerInfo) []ToolInfo
 // DetailedStatus builds a snapshot of the session's loaded tools, MCP servers,
 // skills, plugins, hooks, jobs, and public agent names.
 func (s *Session) DetailedStatus() DetailedStatus {
-	ds := DetailedStatus{Plugins: make([]PluginInfo, 0), Commands: make([]appwire.CommandDescriptor, 0, len(s.pluginCommands))}
+	ds := DetailedStatus{Plugins: make([]PluginInfo, 0), Commands: make([]appwire.CommandDescriptor, 0, len(s.plugins.commands))}
 	now := s.sclock().Now().UTC()
 	// Loaded winners, not a fresh filesystem scan: completion advertises exactly
 	// the inventory this session resolves when it consumes a selected name.
-	names := slices.Sorted(maps.Keys(s.pluginCommands))
+	names := slices.Sorted(maps.Keys(s.plugins.commands))
 	for _, name := range names {
-		cmd := s.pluginCommands[name]
+		cmd := s.plugins.commands[name]
 		ds.Commands = append(ds.Commands, appwire.CommandDescriptor{
 			Name: cmd.Name, PluginName: cmd.PluginName, Description: cmd.Description,
 			ArgumentHint: cmd.ArgumentHint, Source: cmd.Source,
@@ -352,7 +352,7 @@ func (s *Session) DetailedStatus() DetailedStatus {
 	ds.SkillDiagnostics = append([]skill.Diagnostic(nil), s.skills.Catalog().Diagnostics...)
 
 	// Plugins.
-	for _, p := range s.plugins {
+	for _, p := range s.plugins.loaded {
 		hookCount := 0
 		for _, hooks := range p.Hooks {
 			hookCount += len(hooks)
@@ -382,7 +382,7 @@ func (s *Session) DetailedStatus() DetailedStatus {
 	}
 	// Append recognized-but-unsupported events (declared by plugins but not
 	// fired by evener). These have Count=0 and Tier="reserved-placeholder".
-	for event := range s.unsupportedPluginHookEvents {
+	for event := range s.plugins.unsupportedHookEvents {
 		ds.HookEvents = append(ds.HookEvents, HookEventStatus{
 			Event:     event,
 			Count:     0,
@@ -413,7 +413,7 @@ func (s *Session) DetailedStatus() DetailedStatus {
 	}
 
 	// Plugin agent names (sorted).
-	for name := range s.pluginAgents {
+	for name := range s.plugins.agents {
 		ds.Agents = append(ds.Agents, name)
 	}
 	slices.Sort(ds.Agents)
