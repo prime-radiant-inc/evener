@@ -890,7 +890,7 @@ one work unit under the journal's record-size limit; cancellation is checked
 between events. These are input and work bounds, not a hard CPU or wall-clock
 deadline. A failed job-journal scan yields the remaining allowance because no
 accepted cursor reports its attempted usage; other sources continue on the next
-page. Healthy reads do not incur that extra continuation. See the [cold-read budget tests](../../agent/session_activity_page_budget_paging_test.go)
+page. Healthy reads do not incur that extra continuation. See the [cold-read budget tests](../../agent/session_activity_paging_test.go)
 and the [job](../../agent/internal/jobstore/read_page.go) and
 [delegate](../../agent/internal/delegatestore/read_page.go) journal scanners.
 
@@ -1087,7 +1087,7 @@ so recovery can continue without accepting changed source data as cached history
 Confirmed absence, source replacement and corrupt terminated records retain
 their distinct missing, stale or unavailable results. The
 [source-incarnation checks](../../agent/internal/activityquery/source.go) and
-[public recovery tests](../../agent/session_activity_partial_test.go) pin this boundary.
+[public recovery tests](../../agent/session_activity_paging_test.go) pin this boundary.
 
 A workspace alias can resolve to a replacement session. Resync fences pending
 responses, and a changed resolved session ID retires the former session's summary,
