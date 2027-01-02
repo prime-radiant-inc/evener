@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -147,4 +148,57 @@ func (a Advertisement) DeferredToolsInHistory(history []schema.Turn, nameMap map
 		}
 	}
 	return names
+}
+
+// ResolveToolRoundSchemas records explicit tool_search lookups before deciding
+// whether sibling deferred-schema recoveries need to deliver another copy. It
+// updates results in place and returns any items and keys that must be steered.
+func ResolveToolRoundSchemas(
+	advert Advertisement,
+	nameMap map[string]string,
+	resultToolOwnsToolSearch bool,
+	pending iter.Seq[[]string],
+	history []schema.Turn,
+	calls []llm.ToolCallData,
+	results []tool.ExecResult,
+) (steerItems, steerKeys []string) {
+	if len(calls) == 0 || len(results) == 0 {
+		return nil, nil
+	}
+	batch := make(map[string]bool)
+	for i := range results {
+		if i < len(calls) && !resultToolOwnsToolSearch && !results[i].IsError && CanonicalName(calls[i].Name, nameMap) == "tool_search" {
+			results[i].SchemaDisclosureKeys = advert.SearchDisclosureKeys(results[i].Output, nameMap)
+		}
+		for _, key := range results[i].SchemaDisclosureKeys {
+			batch[key] = true
+		}
+	}
+	for i := range min(len(calls), len(results)) {
+		if !results[i].DeferredSchemaRecovery || results[i].CallID == "" {
+			continue
+		}
+		steer := results[i].DeferredSchemaRecoverySteer
+		results[i].DeferredSchemaRecovery = false
+		canonical := CanonicalName(calls[i].Name, nameMap)
+		def, ok := advert.DeferredDefinition(canonical)
+		if !ok {
+			continue
+		}
+		item, key := MissingSchema(canonical, def, pending, history)
+		if item == "" || batch[key] {
+			continue
+		}
+		batch[key] = true
+		if steer {
+			steerItems = append(steerItems, item)
+			steerKeys = append(steerKeys, key)
+			continue
+		}
+		notice := FormatDeferredToolItemsWithLead("", []string{item})
+		results[i].Output += "\n" + notice
+		results[i].FullOutput += "\n" + notice
+		results[i].SchemaDisclosureKeys = append(results[i].SchemaDisclosureKeys, key)
+	}
+	return steerItems, steerKeys
 }

@@ -126,90 +126,15 @@ func (s *Session) delegateToolDefinition() llm.ToolDefinition {
 	return definition
 }
 
-// applyDelegateCapabilityRoster writes the current role capabilities into a
-// delegate tool definition's agent_type description.
-//
-// It is the ONE writer of that description, called from both places that build a
-// delegate schema: the ordinary definition, and the Manager-composed one the hub
-// branch serves. Two writers is how the schema and the prompt roster came to
-// disagree — Manager composition saved the description before MCP initialization,
-// so serving its copy verbatim advertised the startup capability list on a
-// request whose prompt listed the current one. A config edit that makes a
-// CLI-only tool reachable refreshed the prompt and left the schema behind, and
-// the model saw the tool in the roster and not in the schema that grants it.
-//
-// It REPLACES the maps it writes rather than mutating them, because the
-// definition it is handed can be a copy of a published registration:
-// Registry.Get returns the tool struct by value while Parameters is the
-// registered map. Writing through to agent_type there would edit the schema
-// every other reader sees — including argument repair, on the very request
-// this call is preparing — so the write stays on the caller's own definition.
 func (s *Session) applyDelegateCapabilityRoster(definition *llm.ToolDefinition) {
 	if s == nil || definition == nil {
 		return
 	}
-	roster := s.delegateCapabilityRoster()
-	if roster == "" {
-		return
-	}
-	definition.Description += " Current per-role capabilities are listed in the agent_type schema, which is authoritative."
-	properties, ok := definition.Parameters["properties"].(map[string]any)
-	if !ok {
-		return
-	}
-	agentType, ok := properties["agent_type"].(map[string]any)
-	if !ok {
-		return
-	}
-	updated := maps.Clone(agentType)
-	clonedProperties := maps.Clone(properties)
-	clonedParameters := maps.Clone(definition.Parameters)
-	if updated == nil || clonedProperties == nil || clonedParameters == nil {
-		return
-	}
-	// The capability list is stated here, and ONLY here, because this schema is
-	// built fresh on every request. The launch system prompt is immutable
-	// (#6959), so a list rendered into it states what a role could call at
-	// launch — not now. A session restored from such a prompt carries the older
-	// list, which is why the precedence is spelled out rather than implied.
-	updated["description"] = "Role for the delegate. Choose from the enum; effective capabilities by role: " + roster +
-		". This capability list is authoritative. It supersedes any per-role tool list in an <available_agents> block in your system prompt, including one restored from an earlier launch. " +
-		tool.DelegateRoleWriteNote
-	clonedProperties["agent_type"] = updated
-	clonedParameters["properties"] = clonedProperties
-	definition.Parameters = clonedParameters
+	toolcatalog.ApplyDelegateCapabilityRoster(definition, s.delegateCapabilityRoster())
 }
 
 func (s *Session) delegateAgentTypeNames() []string {
 	return s.delegatableAgentNames()
-}
-
-// withoutDelegateAllowance hides the delegation_allowance property when no legal
-// grant lets the child delegate, so the model is not offered a parameter it
-// cannot meaningfully set.
-//
-// It returns a definition whose property map is its OWN. The definition it is
-// handed can be a copy of a published registration — Manager composition's is —
-// and Registry.Get hands out the tool struct by value while Parameters is the
-// registered map. A delete through that copy would edit the schema every other
-// reader sees, including argument repair on the request being prepared.
-func withoutDelegateAllowance(td llm.ToolDefinition) llm.ToolDefinition {
-	properties, ok := td.Parameters["properties"].(map[string]any)
-	if !ok {
-		return td
-	}
-	if _, present := properties["delegation_allowance"]; !present {
-		return td
-	}
-	clonedProperties := maps.Clone(properties)
-	clonedParameters := maps.Clone(td.Parameters)
-	if clonedProperties == nil || clonedParameters == nil {
-		return td
-	}
-	delete(clonedProperties, "delegation_allowance")
-	clonedParameters["properties"] = clonedProperties
-	td.Parameters = clonedParameters
-	return td
 }
 
 // sessionShellDefinition is the shell schema for this session's live
@@ -397,9 +322,6 @@ func (s *Session) composeToolAdvertisementLocked() ([]llm.ToolDefinition, map[st
 	s.composeHubToolsLocked()
 	registered := s.reg.RegisteredNames()
 
-	// Profile tool definitions are canonical (e.g. "shell"); the registry is also
-	// keyed by canonical names. Each registered profile tool is advertised in its
-	// provider-visible wire form (provider-specific rename + intent param).
 	var nameMap map[string]string // canonical → provider, may be nil
 	var profileDefs []llm.ToolDefinition
 	if s.profile != nil {
@@ -407,177 +329,82 @@ func (s *Session) composeToolAdvertisementLocked() ([]llm.ToolDefinition, map[st
 		profileDefs = s.profile.ToolDefinitions()
 	}
 
-	var defs []llm.ToolDefinition
-	included := make(map[string]bool)
-	for _, td := range profileDefs {
-		if registered[td.Name] {
-			// Manager composition already owns both the ordinary and hub branches.
-			// Keep its parameters as well as its description on provider requests.
-			// Composition writes the capability roster too, on every rebuild, so
-			// there is one writer of this schema and nothing left to re-decorate
-			// here.
-			if s.hub.Enabled() && s.hub.HasOrdinary(td.Name) {
-				td = s.reg.Get(td.Name).Definition
+	var hubOrdinary map[string]bool
+	if s.hub.Enabled() {
+		hubOrdinary = make(map[string]bool)
+		for _, td := range profileDefs {
+			if registered[td.Name] && s.hub.HasOrdinary(td.Name) {
+				hubOrdinary[td.Name] = true
 			}
-			if td.Name == "delegate" {
-				if !s.hub.Enabled() {
-					td = s.delegateToolDefinition()
-				}
-				// When no legal grant lets the child delegate, delegation_allowance has
-				// a single useful value — a no-op knob. Hide it so the model is not
-				// offered a parameter it cannot meaningfully set.
-				//
-				// The delete runs on a CLONE. In Manager mode td is composition's
-				// registered definition, whose Parameters map IS the registered one:
-				// a delete through it would edit the schema argument repair and every
-				// other reader see, on the very request this cache serves.
-				if !canGrantDelegation(s.delegationAllowance) {
-					td = withoutDelegateAllowance(td)
-				}
-				if !s.hub.Enabled() && s.delegationAllowance > 0 && s.reg != nil && s.reg.Get("delegate") != nil {
-					regTool := s.reg.Get("delegate")
-					regTool.Definition = td
-					// The registry executor validates calls against regTool.Schema.
-					// Remove the static enum from regTool's parameters so tests and runtime plugins
-					// can add agents dynamically to s.plugins.agents without failing schema validation.
-					if paramsJSON, err := json.Marshal(td.Parameters); err == nil {
-						var regParams map[string]any
-						if err := json.Unmarshal(paramsJSON, &regParams); err == nil {
-							if props, ok := regParams["properties"].(map[string]any); ok {
-								if agentTypeProp, ok := props["agent_type"].(map[string]any); ok {
-									delete(agentTypeProp, "enum")
-								}
-							}
-							regTool.Definition.Parameters = regParams
+		}
+	}
+
+	var delegateDef llm.ToolDefinition
+	hasDelegateDef := false
+	for _, td := range profileDefs {
+		if td.Name != "delegate" || !registered["delegate"] {
+			continue
+		}
+		hasDelegateDef = true
+		if s.hub.Enabled() && hubOrdinary["delegate"] {
+			delegateDef = s.reg.Get("delegate").Definition
+		} else if !s.hub.Enabled() {
+			delegateDef = s.delegateToolDefinition()
+		} else {
+			delegateDef = td
+		}
+		if !canGrantDelegation(s.delegationAllowance) {
+			delegateDef = toolcatalog.WithoutDelegateAllowance(delegateDef)
+		}
+		if !s.hub.Enabled() && s.delegationAllowance > 0 && s.reg != nil && s.reg.Get("delegate") != nil {
+			regTool := s.reg.Get("delegate")
+			regTool.Definition = delegateDef
+			// The registry executor validates calls against regTool.Schema.
+			// Remove the static enum from regTool's parameters so tests and runtime plugins
+			// can add agents dynamically to s.plugins.agents without failing schema validation.
+			if paramsJSON, err := json.Marshal(delegateDef.Parameters); err == nil {
+				var regParams map[string]any
+				if err := json.Unmarshal(paramsJSON, &regParams); err == nil {
+					if props, ok := regParams["properties"].(map[string]any); ok {
+						if agentTypeProp, ok := props["agent_type"].(map[string]any); ok {
+							delete(agentTypeProp, "enum")
 						}
 					}
-					regTool.Schema = nil
-					_ = s.reg.Register(*regTool)
+					regTool.Definition.Parameters = regParams
 				}
 			}
-			switch td.Name {
-			case "shell":
-				td = s.sessionShellDefinition()
-			case "read_file":
-				td = s.sessionReadFileDefinition()
-			case "memory_read":
-				td = tool.MemoryDefinition(s.sessionReadFileDefinition(), "memory_read")
-			case "job_list", "delegate_send":
-				// Registration also decides whether the schema offers peers.
-				td = s.reg.Get(td.Name).Definition
-			default:
-				// Registration builds descriptions that name the session's result
-				// tool; the profile's copy names the default.
-				td.Description = s.reg.Get(td.Name).Definition.Description
-			}
-			wire := td
-			if mapped, ok := nameMap[td.Name]; ok {
-				wire.Name = mapped
-			}
-			defs = append(defs, wire)
-			included[td.Name] = true // canonical
-			// Also track the provider-mapped name so loop 3 (registry tools)
-			// won't add a registry tool whose canonical name collides with
-			// another tool's provider-mapped wire name.
-			included[wire.Name] = true
+			regTool.Schema = nil
+			_ = s.reg.Register(*regTool)
 		}
+		break
 	}
-	mcpTools := s.mcp.ToolDefinitions()
-	for _, td := range mcpTools {
-		if registered[td.Name] && !included[td.Name] {
-			defs = append(defs, td)
-			included[td.Name] = true
-		}
-	}
-	// Include any tools registered directly on the registry (e.g. approve/reject
-	// on reviewer sessions) that weren't already covered by profile or MCP.
-	for _, td := range s.reg.Definitions() {
-		if included[td.Name] {
-			continue
-		}
-		if td.Name == "tool_search" && !s.resultToolOwnsToolSearch() {
-			continue
-		}
-		if td.Name == "run_code" && s.effectiveToolMode() == toolcatalog.Direct {
-			continue
-		}
-		// Never expose both apply_patch and edit_file in the same session; both
-		// stay registered in s.reg for mid-session model switching.
-		if (td.Name == "apply_patch" && included["edit_file"]) || (td.Name == "edit_file" && included["apply_patch"]) {
-			continue
-		}
-		if td.Name == "update_goal" && !s.hasGoalConfigured() {
-			continue
-		}
-		switch td.Name {
-		case "shell":
-			// A profile that omits shell still gets the environment-aware
-			// schema here rather than the registry's fully capable copy
-			// (issue #4422).
-			td = s.sessionShellDefinition()
-		case "read_file":
-			td = s.sessionReadFileDefinition()
-		case "memory_read":
-			td = tool.MemoryDefinition(s.sessionReadFileDefinition(), "memory_read")
-		case "run_code":
-			td = codemode.DefRunCodeForMode(s.isCodeModeOnlySurfaceLocked())
-		}
-		if s.hub.Enabled() && (td.Name == "job_list" || td.Name == "job_status") {
-			if mapped, ok := nameMap[td.Name]; ok {
-				td.Name = mapped
-			}
-		}
-		defs = append(defs, toolcatalog.NormalizeRegistryToolDefinition(td))
-		included[td.Name] = true
-	}
-	if s.isCodeModeOnlySurfaceLocked() {
-		filtered := defs[:0]
-		for _, td := range defs {
-			canonical := toolcatalog.CanonicalName(td.Name, nameMap)
-			if s.isCodeModeOnlyDirectToolLocked(canonical) {
-				filtered = append(filtered, td)
-			}
-		}
-		defs = filtered
-	} else if s.partitionsMCPIntoRunCodeForDefs(defs, nameMap) {
-		// In hybrid mode, connected MCP server tools are partitioned into
-		// run_code (tools.<server>__<tool>) only when run_code is actually in
-		// the session's tool catalog, so a delegate whose tool ceiling excludes
-		// run_code keeps its authorized MCP tools directly callable.
-		defs = toolcatalog.WithoutMCPTools(defs, nameMap, mcpTools)
-	}
-	// The registry holds what this session can call, by canonical name.
-	canMessageDelegates := s.reg.Get("delegate_send") != nil
-	rules := s.preloadRulesLocked()
-	deferredFull := make(map[string]llm.ToolDefinition)
-	for i := range defs {
-		canonical := toolcatalog.CanonicalName(defs[i].Name, nameMap)
-		if !rules.Preloads(canonical, nameMap) {
-			full := defs[i]
-			full.Name = canonical
-			deferredFull[canonical] = toolcatalog.WireDeferredToolDef(full, nameMap)
-			defs[i] = toolcatalog.DeferredStub(canonical, nameMap)
-			continue
-		}
-		if toolcatalog.IsResultToolDefinition(canonical, defs[i].Name, rules.ResultToolName) {
-			defs[i] = tool.WithoutIntentParameter(defs[i])
-			if s.canAwaitAnswer() {
-				defs[i] = tool.WithCommunicateAwaitAnswer(defs[i])
-			}
-			if s.reportsToParent() {
-				defs[i] = tool.WithCommunicateDelegateUpdates(defs[i])
-			}
-			if canMessageDelegates {
-				defs[i] = tool.WithCommunicateDelegatePointer(defs[i])
-			}
-		} else if canonical == startSessionToolName {
-			defs[i] = tool.WithoutIntentParameter(defs[i])
-		} else {
-			// Same wire contract as wireToolDef: intent is required in the
-			// advertised schema, optional in the registry's validation schema.
-			defs[i] = tool.WithIntentParameterRequired(defs[i])
-		}
-	}
+
+	readFileDef := s.sessionReadFileDefinition()
+	codeModeOnly := s.isCodeModeOnlySurfaceLocked()
+	defs, deferredFull := toolcatalog.ComposeAdvertisement(toolcatalog.AdvertisementInput{
+		Registered:               registered,
+		ProfileDefs:              profileDefs,
+		RegistryDefs:             s.reg.Definitions(),
+		MCPTools:                 s.mcp.ToolDefinitions(),
+		NameMap:                  nameMap,
+		HasDelegateDef:           hasDelegateDef,
+		DelegateDef:              delegateDef,
+		ShellDef:                 s.sessionShellDefinition(),
+		ReadFileDef:              readFileDef,
+		MemoryReadDef:            tool.MemoryDefinition(readFileDef, "memory_read"),
+		RunCodeDef:               codemode.DefRunCodeForMode(codeModeOnly),
+		HubEnabled:               s.hub.Enabled(),
+		HubOrdinary:              hubOrdinary,
+		ToolMode:                 s.effectiveToolMode(),
+		CodeModeOnlySurface:      codeModeOnly,
+		RunCodeCallable:          s.codeMode.CanRunCode(),
+		HasGoal:                  s.hasGoalConfigured(),
+		ResultToolOwnsToolSearch: s.resultToolOwnsToolSearch(),
+		CanAwaitAnswer:           s.canAwaitAnswer(),
+		ReportsToParent:          s.reportsToParent(),
+		CanMessageDelegates:      s.reg.Get("delegate_send") != nil,
+		PreloadRules:             s.preloadRulesLocked(),
+	})
 	if !s.resultToolOwnsToolSearch() {
 		if len(deferredFull) == 0 {
 			s.reg.Remove("tool_search")
@@ -818,39 +645,16 @@ func (s *Session) resolveToolRoundSchemas(calls []llm.ToolCallData, results []to
 	if len(calls) == 0 || len(results) == 0 {
 		return
 	}
-	batch := make(map[string]bool)
 	s.mu.Lock()
-	nameMap := s.toolNameMap()
-	for i := range results {
-		if i < len(calls) && !s.resultToolOwnsToolSearch() && !results[i].IsError && toolcatalog.CanonicalName(calls[i].Name, nameMap) == "tool_search" {
-			results[i].SchemaDisclosureKeys = s.toolAdvert.SearchDisclosureKeys(results[i].Output, nameMap)
-		}
-		for _, key := range results[i].SchemaDisclosureKeys {
-			batch[key] = true
-		}
-	}
-	var steerItems, steerKeys []string
-	for i := range min(len(calls), len(results)) {
-		if !results[i].DeferredSchemaRecovery || results[i].CallID == "" {
-			continue
-		}
-		steer := results[i].DeferredSchemaRecoverySteer
-		results[i].DeferredSchemaRecovery = false
-		item, key := s.missingDeferredSchemaLocked(toolcatalog.CanonicalName(calls[i].Name, nameMap))
-		if item == "" || batch[key] {
-			continue
-		}
-		batch[key] = true
-		if steer {
-			steerItems = append(steerItems, item)
-			steerKeys = append(steerKeys, key)
-			continue
-		}
-		notice := toolcatalog.FormatDeferredToolItemsWithLead("", []string{item})
-		results[i].Output += "\n" + notice
-		results[i].FullOutput += "\n" + notice
-		results[i].SchemaDisclosureKeys = append(results[i].SchemaDisclosureKeys, key)
-	}
+	steerItems, steerKeys := toolcatalog.ResolveToolRoundSchemas(
+		s.toolAdvert,
+		s.toolNameMap(),
+		s.resultToolOwnsToolSearch(),
+		s.inbox.PendingSchemaKeys(),
+		s.history,
+		calls,
+		results,
+	)
 	s.mu.Unlock()
 	if len(steerItems) > 0 {
 		notice := toolcatalog.FormatDeferredToolItemsWithLead("", steerItems)
