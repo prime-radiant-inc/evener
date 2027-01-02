@@ -1069,7 +1069,7 @@ Return shape when messaging a running target:
 A live steer carries no `transcript_ref` — the steer branch never resolves
 one, and the field is omitted rather than sent empty
 (`agent/delegate_send.go#delegateRuntime.send`,
-`agent/session_tools_delegate_send.go#delegateSendResult`). `delegate_id` is the only
+`agent/internal/supervision/delegatetree/tool_format.go#DelegateSendResult`). `delegate_id` is the only
 identity a steered result carries.
 
 Return shape when starting an idle delegate's next run:
@@ -1498,7 +1498,7 @@ pass its shell `job_...` or native delegate `dlg_...` ID as
 [`read_transcript`](../tools/transcripts.md). Neither operation
 waits for the job to finish.
 
-A running shell can return this [status](../../agent/session_tools_job_status_stop.go).
+A running shell can return this [status](../../agent/session_tools_jobs.go).
 
 ```json
 {

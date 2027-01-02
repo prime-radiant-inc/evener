@@ -677,7 +677,7 @@ The [session](../../agent/jobs.go) reads a bounded excerpt of the job's
 output. [Delivery](../../agent/internal/delivery/terminal.go) formats terminal
 and watch frames. Once the [tool round](../../agent/session_tool_round.go)
 has persisted a terminal `job_status` result or a terminal foreground `shell`
-reply, the [owning job manager](../../agent/session_tools_job_status_stop.go)
+reply, the [owning job manager](../../agent/session_tools_jobs.go)
 records the completion as consumed, removes the pending wake and forwards the
 receipt. Reading a child's forwarded copy cannot consume the child's notice.
 

@@ -38,8 +38,8 @@ the stop can let the command finish on its own.
 
 - The default list shows the delegate. The nested list adds the running
   shell under exactly the ID the child sent. Compare the actual
-  list output in the transcript. `agent/session_tools_job_list.go#formatJobList`
-  omits lineage fields from `agent/session_tools_job_list.go#jobListEntry`.
+  list output in the transcript. `agent/internal/supervision/delegatetree/tool_format.go#FormatJobList`
+  omits lineage fields from `agent/internal/supervision/delegatetree/tool_format.go#JobListEntry`.
   Verify those separately below.
 - The first read shows a running shell. Look for `NEST_TOKEN_1` inside
   the output block. Both tokens appear in the command, so a match on

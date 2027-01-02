@@ -2,11 +2,110 @@ package jobview
 
 import (
 	"cmp"
+	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/appwire"
 )
+
+const (
+	// DefaultListLimit is the default page size for job_list.
+	DefaultListLimit = 50
+	// MaxListLimit is the maximum page size for job_list.
+	MaxListLimit = 100
+	// MinBlockTimeoutMS is the lower clamp for a positive max_wait_ms request.
+	MinBlockTimeoutMS = 1000
+	// MaxBlockTimeoutMS is the upper clamp for a positive max_wait_ms request.
+	MaxBlockTimeoutMS = 60000
+)
+
+// ClampBlockTimeout clamps a positive max_wait_ms request into
+// [MinBlockTimeoutMS, MaxBlockTimeoutMS].
+func ClampBlockTimeout(ms int) time.Duration {
+	return time.Duration(min(max(ms, MinBlockTimeoutMS), MaxBlockTimeoutMS)) * time.Millisecond
+}
+
+// FilterFromArgs parses job_list arguments into a Filter.
+func FilterFromArgs(args map[string]any) (Filter, error) {
+	limit := DefaultListLimit
+	if n, ok := tool.IntArg(args, "limit"); ok {
+		limit = n
+	}
+	if limit <= 0 {
+		return Filter{}, errors.New("limit must be greater than 0")
+	}
+	if limit > MaxListLimit {
+		limit = MaxListLimit
+	}
+	offset := 0
+	if n, ok := tool.IntArg(args, "offset"); ok {
+		offset = n
+	}
+	if offset < 0 {
+		return Filter{}, errors.New("offset must be non-negative")
+	}
+	statuses, err := StatusArrayArg(args, "status")
+	if err != nil {
+		return Filter{}, err
+	}
+	types, err := TypeArrayArg(args, "type")
+	if err != nil {
+		return Filter{}, err
+	}
+	return Filter{
+		Statuses:           statuses,
+		Types:              types,
+		Limit:              limit,
+		Offset:             offset,
+		IncludeNested:      tool.BoolArg(args, "include_nested"),
+		IncludeDescendants: tool.BoolArg(args, "include_descendants"),
+	}, nil
+}
+
+// StatusArrayArg parses a status filter list from tool arguments.
+func StatusArrayArg(args map[string]any, key string) ([]jobstore.Status, error) {
+	return tool.StringListArg(args, key, func(s string) (jobstore.Status, error) {
+		if appwire.JobListStatusFilterValid(s) {
+			return jobstore.Status(s), nil
+		}
+		return "", fmt.Errorf("invalid job status %q", s)
+	})
+}
+
+// TypeArrayArg parses a job-type filter list from tool arguments.
+func TypeArrayArg(args map[string]any, key string) ([]jobstore.JobType, error) {
+	return tool.StringListArg(args, key, func(s string) (jobstore.JobType, error) {
+		jobType := jobstore.JobType(s)
+		switch jobType {
+		case jobstore.JobShell, jobstore.JobType(jobstore.DelegateResourceType):
+			return jobType, nil
+		}
+		return "", fmt.Errorf("invalid job type %q", jobType)
+	})
+}
+
+// ShortTimestamp renders an RFC3339Nano timestamp as "YYYY-MM-DD HH:MM",
+// returning "" if empty or unparseable.
+func ShortTimestamp(ts string) string {
+	if ts == "" {
+		return ""
+	}
+	t, err := time.Parse(time.RFC3339Nano, ts)
+	if err != nil {
+		return ""
+	}
+	return t.Format("2006-01-02 15:04")
+}
+
+// CollapseWhitespace trims text and collapses inner whitespace runs to one space.
+func CollapseWhitespace(text string) string {
+	return strings.Join(strings.Fields(text), " ")
+}
 
 // Filter selects rows for a listing. The caller walks descendants and applies
 // pagination once to the merged results.
