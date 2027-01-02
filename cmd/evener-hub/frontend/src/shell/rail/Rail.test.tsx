@@ -21,6 +21,7 @@ import {
   type ResourceState,
   stateWord,
 } from "@evener/appwire-client/state/navigation";
+import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { capability, wireSnapshot } from "@evener/appwire-client/testing/navigation";
 import { navigationInvalidatedNotification } from "@evener/appwire-client/testing/notifications";
@@ -181,15 +182,6 @@ function rawResource<T>(key: ResourceKey, data: T): ResourceState<T> {
     error: null,
     generationID: "g1",
   };
-}
-function deferred<T>() {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
-    resolve = resolvePromise;
-    reject = rejectPromise;
-  });
-  return { promise, resolve, reject };
 }
 function installState(resources: ResourceState[] = [], m = manifest()) {
   navigationStore.setState({
@@ -1075,32 +1067,18 @@ describe("resource-backed Rail", () => {
   });
 
   test("a reveal scrolls to the live session despite a stale section fold", async () => {
-    const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
-    if (!originalScroll) {
-      Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
-        configurable: true,
-        value: () => undefined,
-        writable: true,
-      });
-    }
-    const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => undefined);
+    onTestFinished(stubScrollIntoView());
     installState([
       sectionResource("live", [summary({ ref: "local:target", title: "Target row" })]),
       revealLocationResource("local:target", { tier: "live" }, { title: "Target row" }),
     ]);
     const consumed = vi.fn();
-    try {
-      const view = render(<Rail />);
-      act(() => navigationStore.getState().setRowExpanded("section:live", false));
-      view.rerender(<Rail revealTarget="local:target" onRevealConsumed={consumed} />);
-      await act(async () => undefined);
-      expect(within(sectionRoot("Live")).getByText("Target row")).toBeTruthy();
-      expect(consumed).toHaveBeenCalledTimes(1);
-    } finally {
-      scroll.mockRestore();
-      if (originalScroll) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", originalScroll);
-      else delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
-    }
+    const view = render(<Rail />);
+    act(() => navigationStore.getState().setRowExpanded("section:live", false));
+    view.rerender(<Rail revealTarget="local:target" onRevealConsumed={consumed} />);
+    await act(async () => undefined);
+    expect(within(sectionRoot("Live")).getByText("Target row")).toBeTruthy();
+    expect(consumed).toHaveBeenCalledTimes(1);
   });
 
   const revealVisibleCases = [
@@ -2399,44 +2377,31 @@ describe("resource-backed Rail", () => {
     expect(loadSection).toHaveBeenCalledWith("needs_you");
   });
   test("scrolls and consumes a rendered reveal target exactly once across resource updates", async () => {
-    const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
-    if (!originalScroll) {
-      Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
-        configurable: true,
-        value: () => undefined,
-        writable: true,
-      });
-    }
-    const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => undefined);
+    onTestFinished(stubScrollIntoView());
+    const scroll = HTMLElement.prototype.scrollIntoView;
     const location = revealLocationResource("target", { tier: "live" }, { title: "Target" });
     installState([location]);
     const consumed = vi.fn();
-    try {
-      const view = render(<Rail revealTarget="target" onRevealConsumed={consumed} />);
-      await act(async () => undefined);
-      expect(consumed).toHaveBeenCalledTimes(0);
-      const live = sectionResource("live", [summary({ ref: "target", title: "Target" })]);
-      const nextResources = new Map<string, ResourceState>([
-        [keyID(location.key), location],
-        [keyID(live.key), live],
-      ]);
-      await act(async () => {
-        navigationStore.setState({ resources: nextResources, visibleResourceKeys: new Set([...nextResources.keys()]) });
-      });
-      await act(async () => {
-        navigationStore.setState({ attention: { changed: [], summary: { needsYou: 0, error: 0, working: 0 } } });
-      });
-      expect(scroll).toHaveBeenCalledTimes(1);
-      expect(consumed).toHaveBeenCalledTimes(1);
-      view.rerender(<Rail revealTarget="target" onRevealConsumed={consumed} />);
-      await act(async () => undefined);
-      expect(scroll).toHaveBeenCalledTimes(1);
-      expect(consumed).toHaveBeenCalledTimes(1);
-    } finally {
-      scroll.mockRestore();
-      if (originalScroll) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", originalScroll);
-      else delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
-    }
+    const view = render(<Rail revealTarget="target" onRevealConsumed={consumed} />);
+    await act(async () => undefined);
+    expect(consumed).toHaveBeenCalledTimes(0);
+    const live = sectionResource("live", [summary({ ref: "target", title: "Target" })]);
+    const nextResources = new Map<string, ResourceState>([
+      [keyID(location.key), location],
+      [keyID(live.key), live],
+    ]);
+    await act(async () => {
+      navigationStore.setState({ resources: nextResources, visibleResourceKeys: new Set([...nextResources.keys()]) });
+    });
+    await act(async () => {
+      navigationStore.setState({ attention: { changed: [], summary: { needsYou: 0, error: 0, working: 0 } } });
+    });
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(consumed).toHaveBeenCalledTimes(1);
+    view.rerender(<Rail revealTarget="target" onRevealConsumed={consumed} />);
+    await act(async () => undefined);
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(consumed).toHaveBeenCalledTimes(1);
   });
   test("authoritative missing reveal consumes once and a changed target re-arms", async () => {
     const consumed = vi.fn();
@@ -2969,81 +2934,70 @@ describe("resource-backed Rail", () => {
     expect(client.calls.filter((call) => call.method === "evener/archive/set")).toHaveLength(1);
   });
 
-  test("a rail row's Overview action opens the session and the activity sidebar, never the old pane", async () => {
-    // The chrome menu's twin: desktop Activity everywhere is the sidebar (the
-    // zoom system's triage surface). The rail NAVIGATES, idempotently: open
-    // the session pane, open the sidebar scoped to it, never toggle closed.
+  test.each([
+    {
+      name: "a rail row's Overview action opens the session and the activity sidebar, never the old pane",
+      desktop: true,
+      withDetails: false,
+      expectedPanes: ["session"],
+    },
+    {
+      name: "a rail row's Overview action on desktop preserves a retained Details placement",
+      desktop: true,
+      withDetails: true,
+      expectedPanes: ["sessionDetails", "session"],
+    },
+    {
+      name: "a rail row's Overview action on mobile opens the new activity sidebar",
+      desktop: false,
+      withDetails: false,
+      expectedPanes: ["session"],
+    },
+  ])("$name", async ({ desktop, withDetails, expectedPanes }) => {
+    // Desktop and mobile Overview navigate idempotently to the session pane
+    // and open the activity sidebar scoped to it, never toggling closed.
+    const restoreViewport = desktop ? undefined : installMobileViewport();
+    const restoreDetailsPane = withDetails
+      ? registerPaneForTests({
+          id: "sessionDetails",
+          title: () => "details",
+          component: lazy(() => Promise.resolve({ default: () => null })),
+        })
+      : undefined;
     resetActivitySidebarStoreForTests();
-    try {
-      installState([
-        sectionResource("live", [summary({ ref: "local:active", session_id: "active", title: "Active" })]),
-      ]);
-      render(<Rail />);
+    onTestFinished(() => {
+      restoreDetailsPane?.();
+      restoreViewport?.();
+      // The reset updates a store the row subscribes to; unwrapped it lands
+      // outside act and the teardown console guard reports it on this test.
+      act(() => resetActivitySidebarStoreForTests());
+    });
 
-      fireEvent.click(screen.getByRole("button", { name: /actions for active/i }));
+    installState([sectionResource("live", [summary({ ref: "local:active", session_id: "active", title: "Active" })])]);
+    const details = withDetails
+      ? workspaceStore.getState().openPane("sessionDetails", { ref: "local:active" })
+      : undefined;
+    render(<Rail />);
+
+    fireEvent.click(screen.getByRole("button", { name: /actions for active/i }));
+    if (desktop && !withDetails) {
       expect(screen.queryByRole("menuitem", { name: "Details" })).toBeNull();
       expect(screen.queryByRole("menuitem", { name: "Activity" })).toBeNull();
-      fireEvent.click(screen.getByRole("menuitem", { name: "Overview" }));
-      await waitFor(() => {
-        expect(activitySidebarStore.getState().open).toBe(true);
-      });
+    }
+    fireEvent.click(screen.getByRole("menuitem", { name: "Overview" }));
+    await waitFor(() => {
+      expect(activitySidebarStore.getState().open).toBe(true);
+    });
+    if (details) {
+      expect(workspaceStore.getState().panes.find((pane) => pane.id === details)?.type).toBe("sessionDetails");
+    } else if (desktop) {
       expect(
         workspaceStore
           .getState()
           .panes.some((p) => p.type === "session" && (p.params as { ref?: string }).ref === "local:active"),
       ).toBe(true);
-      expect(workspaceStore.getState().panes.map((pane) => pane.type)).toEqual(["session"]);
-    } finally {
-      // The reset updates a store the row subscribes to; unwrapped it lands
-      // outside act and the teardown console guard reports it on this test.
-      act(() => resetActivitySidebarStoreForTests());
     }
-  });
-
-  test("a rail row's Overview action on desktop preserves a retained Details placement", async () => {
-    resetActivitySidebarStoreForTests();
-    const restoreDetailsPane = registerPaneForTests({
-      id: "sessionDetails",
-      title: () => "details",
-      component: lazy(() => Promise.resolve({ default: () => null })),
-    });
-    try {
-      installState([
-        sectionResource("live", [summary({ ref: "local:active", session_id: "active", title: "Active" })]),
-      ]);
-      const details = workspaceStore.getState().openPane("sessionDetails", { ref: "local:active" });
-      render(<Rail />);
-
-      fireEvent.click(screen.getByRole("button", { name: /actions for active/i }));
-      fireEvent.click(screen.getByRole("menuitem", { name: "Overview" }));
-      await waitFor(() => {
-        expect(activitySidebarStore.getState().open).toBe(true);
-      });
-      expect(workspaceStore.getState().panes.find((pane) => pane.id === details)?.type).toBe("sessionDetails");
-      expect(workspaceStore.getState().panes.map((pane) => pane.type)).toEqual(["sessionDetails", "session"]);
-    } finally {
-      restoreDetailsPane();
-      act(() => resetActivitySidebarStoreForTests());
-    }
-  });
-
-  test("a rail row's Overview action on mobile opens the new activity sidebar", async () => {
-    const restoreViewport = installMobileViewport();
-    resetActivitySidebarStoreForTests();
-    try {
-      installState([
-        sectionResource("live", [summary({ ref: "local:active", session_id: "active", title: "Active" })]),
-      ]);
-      render(<Rail />);
-
-      fireEvent.click(screen.getByRole("button", { name: /actions for active/i }));
-      fireEvent.click(screen.getByRole("menuitem", { name: "Overview" }));
-      await waitFor(() => expect(activitySidebarStore.getState().open).toBe(true));
-      expect(workspaceStore.getState().panes.map((pane) => pane.type)).toEqual(["session"]);
-    } finally {
-      restoreViewport();
-      act(() => resetActivitySidebarStoreForTests());
-    }
+    expect(workspaceStore.getState().panes.map((pane) => pane.type)).toEqual(expectedPanes);
   });
 
   test("operates the rendered resource-backed tree with keyboard focus, activation, and toggle", () => {
@@ -4470,9 +4424,21 @@ describe("host grouping (organize by)", () => {
     },
   );
 
-  test("a fresh load's data is the at-rest shape: project-first branches stay collapsed", async () => {
-    prefsStore.setState({ sidebarGrouping: "project-host" });
+  test.each([
+    {
+      name: "project-first branches stay collapsed",
+      grouping: "project-host" as const,
+      scope: "project",
+    },
+    {
+      name: "host-first copies stay collapsed",
+      grouping: "host-project" as const,
+      scope: "hosts",
+    },
+  ])("a fresh load's data is the at-rest shape: $name", async ({ grouping, scope }) => {
+    prefsStore.setState({ sidebarGrouping: grouping });
     localStorage.removeItem(EXPANSION_STORAGE_KEY);
+    onTestFinished(() => localStorage.removeItem(EXPANSION_STORAGE_KEY));
     installState([], emptyManifest());
     render(<Rail />);
     await act(async () => undefined);
@@ -4492,43 +4458,17 @@ describe("host grouping (organize by)", () => {
       );
     });
     await act(async () => undefined);
-    try {
+    if (scope === "project") {
       // Open the project: whatever the birth effect wrote now shows. At
       // rest, both branches stay collapsed and their rows stay hidden.
       fireEvent.click(screen.getByText("Project"));
       await act(async () => undefined);
       expect(screen.queryByText("Local row")).toBeNull();
       expect(screen.queryByText("Devbox row")).toBeNull();
-    } finally {
-      localStorage.removeItem(EXPANSION_STORAGE_KEY);
-    }
-  });
-
-  test("a fresh load's data is the at-rest shape: host-first copies stay collapsed", async () => {
-    prefsStore.setState({ sidebarGrouping: "host-project" });
-    localStorage.removeItem(EXPANSION_STORAGE_KEY);
-    installState([], emptyManifest());
-    render(<Rail />);
-    await act(async () => undefined);
-    act(() => {
-      installState(
-        [
-          catalogResource([{ key: "p", name: "Project", session_count: 2, sources: ["local", "devbox"] }]),
-          projectResource("p", [
-            summary({ ref: "local:l1", session_id: "l1", title: "Local row", host_id: "local", state: "active" }),
-            summary({ ref: "devbox:d1", session_id: "d1", title: "Devbox row", host_id: "devbox", state: "active" }),
-          ]),
-        ],
-        remoteManifest(),
-      );
-    });
-    await act(async () => undefined);
-    try {
+    } else {
       const hosts = sectionRoot("Hosts");
       expect(within(hosts).queryByText("Local row")).toBeNull();
       expect(within(hosts).queryByText("Devbox row")).toBeNull();
-    } finally {
-      localStorage.removeItem(EXPANSION_STORAGE_KEY);
     }
   });
 
@@ -5311,117 +5251,111 @@ describe("archived rows come from evener/archived/list", () => {
     }
   }
 
-  test("an archived overflow row auto-loads its next pages as it scrolls into view", async () => {
+  function installBoundaryObserver(): RailBoundaryObserver[] {
+    RailBoundaryObserver.observers = [];
     vi.stubGlobal("IntersectionObserver", RailBoundaryObserver);
-    try {
-      const client = new FakeClient("ready");
-      const cursors: Array<string | undefined> = [];
-      client.on("evener/archived/list", (params) => {
-        cursors.push(params.cursor);
-        if (params.cursor === "cursor-1") return { sessions: [archivedRow(2)], total: 4, nextCursor: "cursor-2" };
-        return { sessions: [archivedRow(3)], total: 4 };
-      });
-      connectionStore.getState().connect(client);
-      installState([archivedCatalog(4), projectResource("p", [summary({ ref: "local:now", title: "Now" })])]);
-      installList([archivedRow(0), archivedRow(1)], 4, "cursor-1");
-      render(<Rail />, client);
-
-      fireEvent.click(sectionDisclosure(/Archived sessions/));
-      const archived = sectionRoot(/Archived sessions/);
-      fireEvent.click(within(archived).getByText("Proj"));
-      expect(within(archived).getByTestId("rail-row-overflow")).toBeTruthy();
-
-      const firstObserver = RailBoundaryObserver.observers.at(-1);
-      expect(firstObserver?.options?.rootMargin).toBe("200px");
-      await act(async () => {
-        firstObserver?.emit(true);
-      });
-      await waitFor(() => expect(cursors).toEqual(["cursor-1"]));
-      await waitFor(() => expect(document.querySelector('[data-session-ref="local:old-2"]')).not.toBeNull());
-
-      // After page 2 advances the descriptor, a fresh observer re-arms for the remaining row.
-      const secondObserver = RailBoundaryObserver.observers.at(-1);
-      expect(secondObserver).not.toBe(firstObserver);
-      await act(async () => {
-        secondObserver?.emit(true);
-      });
-      await waitFor(() => expect(cursors).toEqual(["cursor-1", "cursor-2"]));
-      await waitFor(() => expect(document.querySelector('[data-session-ref="local:old-3"]')).not.toBeNull());
-    } finally {
+    onTestFinished(() => {
       vi.unstubAllGlobals();
       RailBoundaryObserver.observers = [];
-    }
+    });
+    return RailBoundaryObserver.observers;
+  }
+
+  test("an archived overflow row auto-loads its next pages as it scrolls into view", async () => {
+    const observers = installBoundaryObserver();
+    const client = new FakeClient("ready");
+    const cursors: Array<string | undefined> = [];
+    client.on("evener/archived/list", (params) => {
+      cursors.push(params.cursor);
+      if (params.cursor === "cursor-1") return { sessions: [archivedRow(2)], total: 4, nextCursor: "cursor-2" };
+      return { sessions: [archivedRow(3)], total: 4 };
+    });
+    connectionStore.getState().connect(client);
+    installState([archivedCatalog(4), projectResource("p", [summary({ ref: "local:now", title: "Now" })])]);
+    installList([archivedRow(0), archivedRow(1)], 4, "cursor-1");
+    render(<Rail />, client);
+
+    fireEvent.click(sectionDisclosure(/Archived sessions/));
+    const archived = sectionRoot(/Archived sessions/);
+    fireEvent.click(within(archived).getByText("Proj"));
+    expect(within(archived).getByTestId("rail-row-overflow")).toBeTruthy();
+
+    const firstObserver = observers.at(-1);
+    expect(firstObserver?.options?.rootMargin).toBe("200px");
+    await act(async () => {
+      firstObserver?.emit(true);
+    });
+    await waitFor(() => expect(cursors).toEqual(["cursor-1"]));
+    await waitFor(() => expect(document.querySelector('[data-session-ref="local:old-2"]')).not.toBeNull());
+
+    // After page 2 advances the descriptor, a fresh observer re-arms for the remaining row.
+    const secondObserver = observers.at(-1);
+    expect(secondObserver).not.toBe(firstObserver);
+    await act(async () => {
+      secondObserver?.emit(true);
+    });
+    await waitFor(() => expect(cursors).toEqual(["cursor-1", "cursor-2"]));
+    await waitFor(() => expect(document.querySelector('[data-session-ref="local:old-3"]')).not.toBeNull());
   });
 
   test("collapsed archive date folds pause archived overflow auto-loading until a fold opens", async () => {
-    vi.stubGlobal("IntersectionObserver", RailBoundaryObserver);
-    try {
-      const client = new FakeClient("ready");
-      const cursors: Array<string | undefined> = [];
-      client.on("evener/archived/list", (params) => {
-        cursors.push(params.cursor);
-        return { sessions: [archivedRow(2)], total: 3 };
-      });
-      connectionStore.getState().connect(client);
-      const foldId = railNodeExports.archiveDateFoldId("archivedgroup:p", "unknown");
-      localStorage.setItem(
-        EXPANSION_STORAGE_KEY,
-        JSON.stringify({ "section:archived": true, "archivedgroup:p": true, [foldId]: false }),
-      );
-      installState([archivedCatalog(3), projectResource("p", [summary({ ref: "local:now", title: "Now" })])]);
-      installList([archivedRow(0), archivedRow(1)], 3, "cursor-1");
-      render(<Rail />, client);
+    const observers = installBoundaryObserver();
+    const client = new FakeClient("ready");
+    const cursors: Array<string | undefined> = [];
+    client.on("evener/archived/list", (params) => {
+      cursors.push(params.cursor);
+      return { sessions: [archivedRow(2)], total: 3 };
+    });
+    connectionStore.getState().connect(client);
+    const foldId = railNodeExports.archiveDateFoldId("archivedgroup:p", "unknown");
+    localStorage.setItem(
+      EXPANSION_STORAGE_KEY,
+      JSON.stringify({ "section:archived": true, "archivedgroup:p": true, [foldId]: false }),
+    );
+    installState([archivedCatalog(3), projectResource("p", [summary({ ref: "local:now", title: "Now" })])]);
+    installList([archivedRow(0), archivedRow(1)], 3, "cursor-1");
+    render(<Rail />, client);
 
-      expect(screen.getByTestId("rail-row-overflow")).toBeTruthy();
-      const overflowObservers = () =>
-        RailBoundaryObserver.observers.filter((observer) => observer.options?.rootMargin === "200px");
-      expect(overflowObservers()).toHaveLength(0);
-      expect(cursors).toEqual([]);
+    expect(screen.getByTestId("rail-row-overflow")).toBeTruthy();
+    const overflowObservers = () => observers.filter((observer) => observer.options?.rootMargin === "200px");
+    expect(overflowObservers()).toHaveLength(0);
+    expect(cursors).toEqual([]);
 
-      fireEvent.keyDown(screen.getByTestId("rail-row-archive-date").closest('[role="treeitem"]') as HTMLElement, {
-        key: "Enter",
-      });
-      await waitFor(() => expect(overflowObservers().length).toBeGreaterThan(0));
-      await act(async () => {
-        overflowObservers().at(-1)?.emit(true);
-      });
-      await waitFor(() => expect(cursors).toEqual(["cursor-1"]));
-    } finally {
-      vi.unstubAllGlobals();
-      RailBoundaryObserver.observers = [];
-    }
+    fireEvent.keyDown(screen.getByTestId("rail-row-archive-date").closest('[role="treeitem"]') as HTMLElement, {
+      key: "Enter",
+    });
+    await waitFor(() => expect(overflowObservers().length).toBeGreaterThan(0));
+    await act(async () => {
+      overflowObservers().at(-1)?.emit(true);
+    });
+    await waitFor(() => expect(cursors).toEqual(["cursor-1"]));
   });
 
   test("a failing archived overflow auto-load does not retry in a loop while the row stays visible", async () => {
-    vi.stubGlobal("IntersectionObserver", RailBoundaryObserver);
-    try {
-      const client = new FakeClient("ready");
-      const cursors: Array<string | undefined> = [];
-      client.on("evener/archived/list", (params) => {
-        cursors.push(params.cursor);
-        throw new Error("network down");
-      });
-      connectionStore.getState().connect(client);
-      installState([archivedCatalog(3), projectResource("p", [summary({ ref: "local:now", title: "Now" })])]);
-      installList([archivedRow(0), archivedRow(1)], 3, "cursor-1");
-      render(<Rail />, client);
+    const observers = installBoundaryObserver();
+    const client = new FakeClient("ready");
+    const cursors: Array<string | undefined> = [];
+    client.on("evener/archived/list", (params) => {
+      cursors.push(params.cursor);
+      throw new Error("network down");
+    });
+    connectionStore.getState().connect(client);
+    installState([archivedCatalog(3), projectResource("p", [summary({ ref: "local:now", title: "Now" })])]);
+    installList([archivedRow(0), archivedRow(1)], 3, "cursor-1");
+    render(<Rail />, client);
 
-      fireEvent.click(sectionDisclosure(/Archived sessions/));
-      const archived = sectionRoot(/Archived sessions/);
-      fireEvent.click(within(archived).getByText("Proj"));
+    fireEvent.click(sectionDisclosure(/Archived sessions/));
+    const archived = sectionRoot(/Archived sessions/);
+    fireEvent.click(within(archived).getByText("Proj"));
 
-      await act(async () => {
-        RailBoundaryObserver.observers.at(-1)?.emit(true);
-      });
-      await waitFor(() => expect(cursors).toEqual(["cursor-1"]));
-      await act(async () => {
-        RailBoundaryObserver.observers.at(-1)?.emit(true);
-      });
-      expect(cursors).toEqual(["cursor-1"]);
-    } finally {
-      vi.unstubAllGlobals();
-      RailBoundaryObserver.observers = [];
-    }
+    await act(async () => {
+      observers.at(-1)?.emit(true);
+    });
+    await waitFor(() => expect(cursors).toEqual(["cursor-1"]));
+    await act(async () => {
+      observers.at(-1)?.emit(true);
+    });
+    expect(cursors).toEqual(["cursor-1"]);
   });
 
   test.each([
@@ -5431,44 +5365,34 @@ describe("archived rows come from evener/archived/list", () => {
   ] as const)(
     "Archived pages %s when its continuation becomes visible (archived row loaded: %s)",
     async (catalog, hasArchived) => {
-      vi.stubGlobal("IntersectionObserver", RailBoundaryObserver);
-      try {
-        const loadCatalog = vi.fn().mockResolvedValue(undefined);
-        const active = catalog === "test_runs" ? [{ key: "active", name: "Active", session_count: 1 }] : [];
-        const projects = hasArchived
-          ? [...active, { key: "ap", name: "OldProj", session_count: 1, is_archived: true }]
-          : active;
-        localStorage.setItem(EXPANSION_STORAGE_KEY, JSON.stringify({ [PROJECTS_SECTION_KEY]: false }));
-        installState([catalogResource(projects, { catalog, remaining: 5 })]);
-        navigationStore.setState({ loadCatalog });
-        render(<Rail />);
-        act(() => navigationStore.getState().setRowExpanded(ARCHIVED_SECTION_KEY, true));
-        expect(within(sectionRoot(/Archived sessions/)).getByTestId("rail-row-overflow")).toBeTruthy();
-        await act(async () => {
-          RailBoundaryObserver.observers.at(-1)?.emit(true);
-        });
-        await waitFor(() => expect(loadCatalog).toHaveBeenCalledWith(catalog, projects.length, 100));
-      } finally {
-        vi.unstubAllGlobals();
-        RailBoundaryObserver.observers = [];
-      }
+      const observers = installBoundaryObserver();
+      const loadCatalog = vi.fn().mockResolvedValue(undefined);
+      const active = catalog === "test_runs" ? [{ key: "active", name: "Active", session_count: 1 }] : [];
+      const projects = hasArchived
+        ? [...active, { key: "ap", name: "OldProj", session_count: 1, is_archived: true }]
+        : active;
+      localStorage.setItem(EXPANSION_STORAGE_KEY, JSON.stringify({ [PROJECTS_SECTION_KEY]: false }));
+      installState([catalogResource(projects, { catalog, remaining: 5 })]);
+      navigationStore.setState({ loadCatalog });
+      render(<Rail />);
+      act(() => navigationStore.getState().setRowExpanded(ARCHIVED_SECTION_KEY, true));
+      expect(within(sectionRoot(/Archived sessions/)).getByTestId("rail-row-overflow")).toBeTruthy();
+      await act(async () => {
+        observers.at(-1)?.emit(true);
+      });
+      await waitFor(() => expect(loadCatalog).toHaveBeenCalledWith(catalog, projects.length, 100));
     },
   );
 
   test("a live section overflow row does not auto-load when it scrolls into view", async () => {
-    vi.stubGlobal("IntersectionObserver", RailBoundaryObserver);
-    try {
-      const loadSection = vi.fn().mockResolvedValue({ error: null });
-      installState([sectionResource("live", [summary({ title: "Live 1" })], 5)]);
-      navigationStore.setState({ loadSection });
-      render(<Rail />);
-      expect(screen.getByTestId("rail-row-overflow")).toBeTruthy();
-      expect(RailBoundaryObserver.observers).toHaveLength(0);
-      expect(loadSection).not.toHaveBeenCalled();
-    } finally {
-      vi.unstubAllGlobals();
-      RailBoundaryObserver.observers = [];
-    }
+    const observers = installBoundaryObserver();
+    const loadSection = vi.fn().mockResolvedValue({ error: null });
+    installState([sectionResource("live", [summary({ title: "Live 1" })], 5)]);
+    navigationStore.setState({ loadSection });
+    render(<Rail />);
+    expect(screen.getByTestId("rail-row-overflow")).toBeTruthy();
+    expect(observers).toHaveLength(0);
+    expect(loadSection).not.toHaveBeenCalled();
   });
 
   describe("inline sessions board search", () => {
@@ -5587,10 +5511,7 @@ describe("archived rows come from evener/archived/list", () => {
             sectionResource("live", [liveQuestion, liveWorking]),
             sectionResource("needs_you", [liveQuestion]),
             pinCatalogResource([{ id: "sec-ops", name: "Urgent", count: 1 }]),
-            resource(
-              { kind: "pin_section", sectionId: "sec-ops", offset: 0, limit: 50 },
-              { generation_id: "g1", revision: 1, section_id: "sec-ops", sessions: [pinnedSession], remaining: 0 },
-            ),
+            pinSectionResource("sec-ops", [pinnedSession]),
             catalogResource([
               { key: "gamma", name: "Gamma", default_expanded: false, session_count: 2, more_archived: 1 },
             ]),
@@ -5829,46 +5750,41 @@ describe("archived rows come from evener/archived/list", () => {
     test("shows a single empty-filter message on zero matches and suppresses archive auto-load while filtering", async () => {
       const restoreViewport = installMobileViewport(MOBILE_QUERY);
       resetMobileViewportForTests();
-      vi.stubGlobal("IntersectionObserver", RailBoundaryObserver);
-      try {
-        const client = new FakeClient("ready");
-        const cursors: Array<string | undefined> = [];
-        client.on("evener/archived/list", (params) => {
-          cursors.push(params.cursor);
-          return { sessions: [archivedRow(2)], total: 4 };
-        });
-        connectionStore.getState().connect(client);
-        installState([archivedCatalog(4), projectResource("p", [summary({ ref: "local:now", title: "Now" })])]);
-        installList([archivedRow(0), archivedRow(1)], 4, "cursor-1");
-        render(<Rail />, client);
+      const observers = installBoundaryObserver();
+      onTestFinished(restoreViewport);
+      const client = new FakeClient("ready");
+      const cursors: Array<string | undefined> = [];
+      client.on("evener/archived/list", (params) => {
+        cursors.push(params.cursor);
+        return { sessions: [archivedRow(2)], total: 4 };
+      });
+      connectionStore.getState().connect(client);
+      installState([archivedCatalog(4), projectResource("p", [summary({ ref: "local:now", title: "Now" })])]);
+      installList([archivedRow(0), archivedRow(1)], 4, "cursor-1");
+      render(<Rail />, client);
 
-        const filter = screen.getByRole("searchbox") as HTMLInputElement;
-        fireEvent.change(filter, { target: { value: "no-such-session-xyz" } });
+      const filter = screen.getByRole("searchbox") as HTMLInputElement;
+      fireEvent.change(filter, { target: { value: "no-such-session-xyz" } });
 
-        const status = screen.getByRole("status");
-        expect(status).toBeTruthy();
-        expect(document.querySelectorAll('[role="treeitem"]')).toHaveLength(0);
-        expect(screen.queryByTestId("rail-row-overflow")).toBeNull();
-        expect(RailBoundaryObserver.observers).toHaveLength(0);
-        expect(cursors).toEqual([]);
+      const status = screen.getByRole("status");
+      expect(status).toBeTruthy();
+      expect(document.querySelectorAll('[role="treeitem"]')).toHaveLength(0);
+      expect(screen.queryByTestId("rail-row-overflow")).toBeNull();
+      expect(observers).toHaveLength(0);
+      expect(cursors).toEqual([]);
 
-        // Filter matching one archived row auto-expands Archived without mounting an overflow observer.
-        fireEvent.change(filter, { target: { value: "old run 0" } });
-        expect(document.querySelector('[data-session-ref="local:old-0"]')).not.toBeNull();
-        expect(screen.queryByTestId("rail-row-overflow")).toBeNull();
-        expect(RailBoundaryObserver.observers).toHaveLength(0);
+      // Filter matching one archived row auto-expands Archived without mounting an overflow observer.
+      fireEvent.change(filter, { target: { value: "old run 0" } });
+      expect(document.querySelector('[data-session-ref="local:old-0"]')).not.toBeNull();
+      expect(screen.queryByTestId("rail-row-overflow")).toBeNull();
+      expect(observers).toHaveLength(0);
 
-        // The existing search clear button restores the list.
-        fireEvent.change(filter, { target: { value: "no-such-session-xyz" } });
-        expect(screen.getByRole("status")).toBeTruthy();
-        fireEvent.click(screen.getByTestId("rail-filter-clear"));
-        expect(filter.value).toBe("");
-        expect(screen.queryByRole("status")).toBeNull();
-      } finally {
-        vi.unstubAllGlobals();
-        RailBoundaryObserver.observers = [];
-        restoreViewport();
-      }
+      // The existing search clear button restores the list.
+      fireEvent.change(filter, { target: { value: "no-such-session-xyz" } });
+      expect(screen.getByRole("status")).toBeTruthy();
+      fireEvent.click(screen.getByTestId("rail-filter-clear"));
+      expect(filter.value).toBe("");
+      expect(screen.queryByRole("status")).toBeNull();
     });
 
     test("preserves an active mobile filter when crossing to desktop width", () => {

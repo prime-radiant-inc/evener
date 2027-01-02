@@ -1,8 +1,10 @@
-import type { ThreadCapabilities, ThreadModel, ThreadStatus } from "@evener/appwire-client";
+import type { ThreadModel, ThreadStatus } from "@evener/appwire-client";
 import { act, render, screen } from "@testing-library/react";
 import type { IDockviewPanelHeaderProps } from "dockview-core";
 import { beforeEach, expect, test } from "vitest";
 import { resetThreadsStoreForTests, threadsStore } from "../stores/threads";
+import { testThreadModel } from "../threadTestUtils";
+import { THREAD_CAPABILITIES } from "./appShellTestUtils";
 import { PaneTab } from "./PaneTab";
 import type { PanePanelParams } from "./workspace";
 
@@ -10,56 +12,14 @@ import type { PanePanelParams } from "./workspace";
 // close affordance are dockview's own DockviewDefaultTab, exercised by
 // DockHost.test.tsx's live-host tests.
 
-const NO_CAPABILITIES: ThreadCapabilities = {
-  send: false,
-  steer: false,
-  interrupt: false,
-  compact: false,
-  clear: false,
-  forkFromTurn: false,
-  shutdown: false,
-  changeModel: false,
-  changeVisionModel: false,
-  queue: false,
-  goal: false,
-  sharedNotes: false,
-  rename: false,
-};
-
 function fixtureThread(ref: string, status: ThreadStatus): ThreadModel {
-  return {
+  return testThreadModel({
     ref,
     threadId: `thr_${ref}`,
     name: `Thread ${ref}`,
     status,
-    modelProvider: "anthropic",
-    model: "claude",
-    visionModel: "",
-    askPending: false,
-    awaitingAnswer: false,
-    pendingEscalations: [],
-    turns: [],
-    queue: null,
-    tasks: null,
-    jobsUpdatedAt: null,
-    lastFrameAt: 0,
-    capabilities: NO_CAPABILITIES,
-    goal: null,
-    humanNote: "",
-    agentNote: "",
-    sessionUrls: [],
-    contextUsed: 0,
-    contextWindow: 0,
-    contextPressure: 0,
-    contextAssumed: false,
-    compactionThreshold: 0,
-    usage: null,
-    workMillis: 0,
-    reasoningEffortLevels: [],
-    supportsReasoning: false,
-    cwd: "/tmp/project",
-    jobsTreeRevision: null,
-  };
+    capabilities: THREAD_CAPABILITIES,
+  });
 }
 
 // A minimal IDockviewPanelHeaderProps stand-in - PaneTab reads api.title (via

@@ -19,7 +19,28 @@ import {
   projectWireSortKey,
   railResources,
 } from "./railResources";
+import { isConfirmedCrashedSession, isTopLevelSession } from "./sessionKind";
 import { useProjectRootLoads } from "./useProjectRootLoads";
+
+describe("nested session kinds", () => {
+  test("names exactly the two kinds that are never top-level", () => {
+    expect(isTopLevelSession({ kind: "subagent" })).toBe(false);
+    expect(isTopLevelSession({ kind: "fork" })).toBe(false);
+    expect(isTopLevelSession({ kind: "session" })).toBe(true);
+  });
+});
+
+describe("isConfirmedCrashedSession", () => {
+  test("recognizes an errored session with the crashed navigation cause", () => {
+    expect(isConfirmedCrashedSession({ state: "errored", failure: { cause_kind: "crashed" } })).toBe(true);
+  });
+
+  test("does not treat ordinary errors or other states as confirmed crashes", () => {
+    expect(isConfirmedCrashedSession({ state: "errored", failure: { cause_kind: "provider" } })).toBe(false);
+    expect(isConfirmedCrashedSession({ state: "idle", failure: { cause_kind: "crashed" } })).toBe(false);
+    expect(isConfirmedCrashedSession({ state: "errored" })).toBe(false);
+  });
+});
 
 function row(overrides: Partial<RailSession>): RailSession {
   return {

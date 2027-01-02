@@ -55,7 +55,7 @@ const ALL_FEATURES_OFF = {
   auth: false,
 };
 
-installAppShellSuite();
+installAppShellSuite({ routes: ["/", "/s"] });
 
 test("mounts and renders the welcome pane", async () => {
   render(<AppShell client={new FakeClient("ready")} />);

@@ -43,7 +43,13 @@ import { NeedsYouProvider } from "../NeedsYouProvider";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
 import { CommandPalette } from "./CommandPalette";
 import { closePalette, openPalette, paletteStore } from "./paletteController";
-import { paletteRowsOfKind, paletteSection, renderPalette as render } from "./paletteTestUtils";
+import {
+  openedPalette,
+  paletteRowsOfKind,
+  paletteSection,
+  renderPalette as render,
+  renderCommandPalette,
+} from "./paletteTestUtils";
 
 const REF = "ref_history";
 const PANE_ID = "pane_history";
@@ -216,13 +222,9 @@ test("pages older unloaded turns on demand until a match lands, keeps older opti
   await hydrateFocusedSession();
   const request = renderHook(() => useFindRequest(REF, PANE_ID));
 
-  render(
-    <NeedsYouProvider>
-      <CommandPalette />
-    </NeedsYouProvider>,
-  );
+  renderCommandPalette();
 
-  act(() => openPalette());
+  openedPalette();
   await user.type(screen.getByRole("combobox"), "frobnitz");
 
   // Typing alone does not page older history, and In session offers the older-history search option.
@@ -258,13 +260,9 @@ test("exhausting older history with no matches clears searchOlder and stops pagi
   const script = scriptPagedSession(client, [wireTurn("recent", "alpha")], ["beta", "gamma"]);
   await hydrateFocusedSession();
 
-  render(
-    <NeedsYouProvider>
-      <CommandPalette />
-    </NeedsYouProvider>,
-  );
+  renderCommandPalette();
 
-  act(() => openPalette());
+  openedPalette();
   await user.type(screen.getByRole("combobox"), "absentword");
   expect(paletteRowsOfKind("searchOlder")).toHaveLength(1);
 
@@ -307,13 +305,9 @@ test.each(["edit", "close"] as const)(
     });
     await hydrateFocusedSession();
 
-    render(
-      <NeedsYouProvider>
-        <CommandPalette />
-      </NeedsYouProvider>,
-    );
+    renderCommandPalette();
 
-    act(() => openPalette());
+    openedPalette();
     await user.type(screen.getByRole("combobox"), "frobnitz");
     await user.click(paletteRowsOfKind("searchOlder")[0] as HTMLElement);
     await waitFor(() => expect(requests).toBe(1));
@@ -353,13 +347,9 @@ test("permanent older-history read failure raises a single alert and disables se
   });
   await hydrateFocusedSession();
 
-  render(
-    <NeedsYouProvider>
-      <CommandPalette />
-    </NeedsYouProvider>,
-  );
+  renderCommandPalette();
 
-  act(() => openPalette());
+  openedPalette();
   await user.type(screen.getByRole("combobox"), "frobnitz");
   await user.click(paletteRowsOfKind("searchOlder")[0] as HTMLElement);
 
@@ -382,13 +372,9 @@ test("In session section action hands off directly to FindBar with the typed que
   await hydrateFocusedSession();
   const request = renderHook(() => useFindRequest(REF, PANE_ID));
 
-  render(
-    <NeedsYouProvider>
-      <CommandPalette />
-    </NeedsYouProvider>,
-  );
+  renderCommandPalette();
 
-  act(() => openPalette());
+  openedPalette();
   await user.type(screen.getByRole("combobox"), "frobnitz");
   const openFind = screen.getByTestId("palette-open-find");
   expect(openFind.getAttribute("role")).not.toBe("option");
@@ -478,14 +464,9 @@ test.each(["hub", "local", "intermediate"])("steps from an older %s palette matc
     session.readerPageSize = 40;
   }
 
-  render(
-    <NeedsYouProvider>
-      <FindHarness />
-      <CommandPalette />
-    </NeedsYouProvider>,
-  );
+  renderCommandPalette({ extra: <FindHarness /> });
 
-  act(() => openPalette());
+  openedPalette();
   await user.type(screen.getByRole("combobox"), "frobnitz");
   expect(paletteRowsOfKind("insession")).toHaveLength(1);
   expect(paletteRowsOfKind("searchOlder")).toHaveLength(1);
@@ -596,13 +577,9 @@ test("live streaming match in the current turn does not stop Search older messag
   });
   await hydrateFocusedSession();
 
-  render(
-    <NeedsYouProvider>
-      <CommandPalette />
-    </NeedsYouProvider>,
-  );
+  renderCommandPalette();
 
-  act(() => openPalette());
+  openedPalette();
   await user.type(screen.getByRole("combobox"), "frobnitz");
   expect(paletteRowsOfKind("insession")).toHaveLength(0);
   expect(paletteRowsOfKind("searchOlder")).toHaveLength(1);
@@ -739,11 +716,7 @@ test.each([
       ).toEqual(["notice:1", "long-tail"]);
     }
 
-    render(
-      <NeedsYouProvider>
-        <CommandPalette />
-      </NeedsYouProvider>,
-    );
+    renderCommandPalette();
 
     if (withAnchoredNotice) {
       // Live notices stay searchable in the preview list.
@@ -832,13 +805,9 @@ test.each([
     await hydrateFocusedSession();
     const request = renderHook(() => useFindRequest(REF, PANE_ID));
 
-    render(
-      <NeedsYouProvider>
-        <CommandPalette />
-      </NeedsYouProvider>,
-    );
+    renderCommandPalette();
 
-    act(() => openPalette());
+    openedPalette();
     await user.type(screen.getByRole("combobox"), "older-clipped-needle");
     expect(paletteRowsOfKind("insession")).toHaveLength(hasLoadedPreview ? 1 : 0);
     expect(paletteRowsOfKind("findInSession")).toHaveLength(0);
@@ -901,13 +870,9 @@ test("keeps an arrow-picked row highlighted when older-history search settles wi
   await hydrateFocusedSession();
   const request = renderHook(() => useFindRequest(REF, PANE_ID));
 
-  render(
-    <NeedsYouProvider>
-      <CommandPalette />
-    </NeedsYouProvider>,
-  );
+  renderCommandPalette();
 
-  act(() => openPalette());
+  openedPalette();
   await user.type(screen.getByRole("combobox"), "frobnitz");
   expect(paletteRowsOfKind("insession")).toHaveLength(2);
   expect(paletteRowsOfKind("searchOlder")).toHaveLength(1);
@@ -966,13 +931,9 @@ test("Command Palette In session finds text beyond an outline preview once hydra
   await hydrateFocusedSession();
   const request = renderHook(() => useFindRequest(REF, PANE_ID));
 
-  render(
-    <NeedsYouProvider>
-      <CommandPalette />
-    </NeedsYouProvider>,
-  );
+  renderCommandPalette();
 
-  act(() => openPalette());
+  openedPalette();
   await user.type(screen.getByRole("combobox"), "palettehydratedneedle");
   expect(paletteRowsOfKind("insession")).toHaveLength(0);
   // Typing never reads a body or a page: the outline already loaded is all

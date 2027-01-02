@@ -3,20 +3,14 @@ import { wireSnapshot } from "@evener/appwire-client/testing/navigation";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Suspense } from "react";
-import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
-import { initNotifications, resetNotificationsForTests } from "../notifications";
+import { beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { installJobLogRangeGeometry } from "../panes/transcript/JobLogTestUtils";
 import { retainedJobLogReader } from "../panes/transcript/jobLogReader";
-import { StubResizeObserver } from "../resizeObserverTestUtils";
-import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
-import { resetAuthStatusesStoreForTests } from "../stores/authStatuses";
 import { connectionStore } from "../stores/connection";
 import { navigationStore, resetNavigationStoreForTests } from "../stores/navigation/store";
-import { resetPrefsStoreForTests } from "../stores/prefs";
 import { sessionActivitySnapshot, settleSessionActivityForTests } from "../stores/sessionActivity";
 import { activityContext, activityDelegate, answerActivityRead } from "../stores/sessionActivityTestUtils";
-import { resetSettingsHostForTests, settingsHostStore } from "../stores/settingsHost";
-import { resetSettingsOverviewStoreForTests } from "../stores/settingsOverview";
+import { settingsHostStore } from "../stores/settingsHost";
 import { threadsStore } from "../stores/threads";
 import { resetDisclosureStoreForTests } from "../widgets/disclosure/disclosureStore";
 import { AppShell } from "./AppShell";
@@ -27,6 +21,7 @@ import {
 } from "./activitybar/activitySidebarStore";
 import {
   findShellLandmark,
+  installAppShellSuite,
   installLocation,
   installLocationForRoute,
   navClient,
@@ -34,35 +29,19 @@ import {
   rail,
   TREE_SESSION,
   threadStartResponse,
-  warmRoute,
 } from "./appShellTestUtils";
-import { paletteStore } from "./palette/paletteController";
 import { conversationPaneLifetime } from "./paneLifetime";
 import { paneFor } from "./paneRegistry";
 import { navigate, refParam } from "./routing";
 import { getDockviewApi, type OpenPaneRecord, resetWorkspaceStoreForTests, workspaceStore } from "./workspace";
 
-// Await the welcome/session panes' lazy-loaded modules ONCE up front so
-// React.lazy resolves from a warm module cache - mirrors App.test.tsx's own
-// beforeAll pattern for the same reason: the slow part of lazy-loading is
-// the transform/import work, an awaitable completion, not something to race
-// with a widened findBy deadline.
-beforeAll(async () => {
-  globalThis.ResizeObserver = StubResizeObserver;
-  installLocalStorage(new MemoryStorage());
-  await import("../panes/welcome/Welcome");
-  await import("../panes/session/Session");
-  await import("../panes/settings/Settings");
-  await import("../panes/spawn/Spawn");
-  // AppShell.tsx now React.lazy()s DockHost itself (Task 7's bundle split -
-  // dockview is dead weight on the mobile path) - pre-warmed for the same
-  // reason as the two panes above.
-  await import("./DockHost");
+installAppShellSuite();
 
-  // The drill opens two contextual panes whose components are React.lazy: the
-  // read-only job transcript and the sessionZoom cascade. Pay each chunk's
-  // first render here, in an awaited act after its module is already cached,
-  // so the drill's own assertions never race a lazy reveal under load.
+// The drill opens two contextual panes whose components are React.lazy: the
+// read-only job transcript and the sessionZoom cascade. Pay each chunk's
+// first render here, in an awaited act after its module is already cached,
+// so the drill's own assertions never race a lazy reveal under load.
+beforeAll(async () => {
   await import("../panes/transcript/Transcript");
   await import("../panes/zoom/Zoom");
   for (const id of ["transcript", "sessionZoom"] as const) {
@@ -79,45 +58,9 @@ beforeAll(async () => {
     expect(screen.queryByTestId(`warm-fallback-${id}`)).toBeNull();
     cleanup();
   }
-
-  // Then render each pane once, for the React.lazy half of the cost - see
-  // warmRoute (appShellTestUtils). Awaiting real completion, in a hook whose ceiling is a
-  // tripwire, rather than spending it inside a test's assertion window.
-  await warmRoute("/", (wait) => findShellLandmark("welcome", wait));
-  await warmRoute("/new", (wait) => screen.findByRole("button", { name: "Start" }, wait));
-  await warmRoute("/s/local:ref_warm", (wait) => screen.findByText(/loading transcript/i, undefined, wait));
-  await warmRoute("/settings/hub", (wait) => screen.findByRole("navigation", { name: "Settings sections" }, wait));
 });
 
 beforeEach(async () => {
-  connectionStore.setState({ state: "idle", serverInfo: undefined, client: null });
-  resetWorkspaceStoreForTests();
-  resetNavigationStoreForTests();
-  // notifications/index.ts keeps module state (its init guard, the
-  // "reconnect" detector's sawReady, the attention baseline) for every test
-  // in this file, and a test that connects a client straight to "ready" arms
-  // that detector. Reset and re-init before each test's own fresh connect so
-  // every test starts from the state a fresh module evaluation leaves:
-  // engine started, seeded from the idle connection and reset navigation
-  // store above, with nothing carried over from the previous test.
-  resetNotificationsForTests();
-  initNotifications();
-  navigationStore.setState({ mode: "v3" });
-  // afterEach restores Vitest globals; recreate deterministic storage before
-  // clearing it so DockHost cannot restore the prior test's layout.
-  installLocalStorage(new MemoryStorage());
-  localStorage.clear();
-  // The settings pane's last-visited-section memory (prefs.ts's
-  // lastSettingsSection) is a module-singleton field backed by this same
-  // storage: rehydrate against the cleared storage, or one test's settings
-  // visit picks the next test's bare-/settings landing section.
-  resetPrefsStoreForTests();
-  resetSettingsHostForTests();
-  // The credential statuses store is a module singleton too: once a test's
-  // Providers & credentials section has read it, it re-reads on every later
-  // connect, so the next test's client would see an evener/auth/list it never
-  // caused.
-  resetAuthStatusesStoreForTests();
   // The drill opens the activity sidebar and toggles its inactive fold, both
   // module singletons. A case cut off by the test timeout never reaches the
   // journey's own finally, so every case starts from closed and collapsed
@@ -130,21 +73,8 @@ beforeEach(async () => {
   }
 }, 60_000);
 
-afterEach(() => {
-  cleanup();
-  window.history.pushState({}, "", "/");
-  // The command palette store is a module singleton; reset it so one test's
-  // open palette never leaks into the next.
-  paletteStore.setState({ open: false, query: "" });
-  // Several tests below navigate to /settings/* and mount the real
-  // HubSection, whose mount effect touches settingsOverviewStore for
-  // real - same module-singleton reasoning as warmRoute's own reset (appShellTestUtils).
-  resetSettingsOverviewStoreForTests();
-  vi.unstubAllGlobals();
-});
-
-// M1 (round 6): the settings selection must be synchronized with the route at the
-// popstate itself, before React mounts the settings pane. Otherwise a Back/Forward
+// The settings selection must be synchronized with the route at the popstate
+// itself, before React mounts the settings pane. Otherwise a Back/Forward
 // into a host-scoped settings URL mounts that pane on the previous (local)
 // selection and renders - and reads - for a host the route does not name.
 test("a popstate into a host-scoped settings URL selects the host before the pane mounts", async () => {

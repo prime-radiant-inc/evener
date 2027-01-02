@@ -15,7 +15,7 @@ import { expect, test } from "vitest";
 import { findableItemIds } from "../../panes/session/find/findHits";
 import { hydrateThreadModel } from "../../panes/session/transcript/bodyHydration";
 import { BodyHydrator } from "../../stores/bodyHydrator";
-import { ALL_CAPABILITIES } from "../../threadTestUtils";
+import { testThreadModel } from "../../threadTestUtils";
 import {
   buildSnippet,
   fetchSearch,
@@ -71,39 +71,11 @@ function turn(id: string, items: ItemModel[], status: TurnModel["status"] = "com
   return { id, status, items };
 }
 function modelWithTurns(turns: TurnModel[]): ThreadModel {
-  return {
-    ref: "ref_a",
-    threadId: "thr_a",
-    name: "",
-    status: { type: "idle" },
+  return testThreadModel({
     modelProvider: "anthropic/claude",
     model: "anthropic/claude",
-    visionModel: "",
-    askPending: false,
-    awaitingAnswer: false,
-    pendingEscalations: [],
     turns,
-    queue: null,
-    tasks: null,
-    jobsUpdatedAt: null,
-    jobsTreeRevision: null,
-    lastFrameAt: 0,
-    capabilities: ALL_CAPABILITIES,
-    goal: null,
-    humanNote: "",
-    agentNote: "",
-    sessionUrls: [],
-    contextUsed: 0,
-    contextWindow: 0,
-    contextPressure: 0,
-    contextAssumed: false,
-    compactionThreshold: 0,
-    usage: null,
-    workMillis: 0,
-    reasoningEffortLevels: [],
-    supportsReasoning: false,
-    cwd: "/tmp/project",
-  };
+  });
 }
 
 // The palette reads the session's active display config to know which calls

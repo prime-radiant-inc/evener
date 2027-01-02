@@ -21,6 +21,7 @@ import {
   findShellLandmark,
   installAppShellSuite,
   installFailedLocation,
+  installGoneLocation,
   installLocation,
   installLocationForRoute,
   installNeedsYouRows,
@@ -42,7 +43,7 @@ import { getDockviewApi, type OpenPaneRecord, resetWorkspaceStoreForTests, works
 const paneFor = (ref: string) =>
   workspaceStore.getState().panes.find((p) => (p.params as { ref?: string }).ref === ref);
 
-installAppShellSuite();
+installAppShellSuite({ routes: ["/", "/s"] });
 
 test("Mod+J history Back and Forward restore the exact routed readers", async () => {
   const user = userEvent.setup();
@@ -2113,28 +2114,8 @@ test("confirmed deletion of desktop URL session A after Back restores healthy se
   await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Asession-c"));
   expect(paneB.slot).toBe("parked");
 
-  const goneKey = { kind: "location", ref: "local:session-a" } as const;
   await act(async () => {
-    const resources = new Map(navigationStore.getState().resources);
-    resources.set(keyID(goneKey), {
-      key: goneKey,
-      data: null,
-      normalized: {
-        key: goneKey,
-        graph: { metadata: {}, entities: new Map(), containers: new Map() },
-        version: { generationId: "generation_test", revision: 2, etag: '"gone"' },
-        presence: "gone",
-      },
-      loadedRevision: 2,
-      targetRevision: null,
-      forceToken: 0,
-      etag: '"gone"',
-      loading: false,
-      stale: false,
-      error: null,
-      generationID: "generation_test",
-    });
-    navigationStore.setState({ clientGenerationID: "generation_test", resources });
+    installGoneLocation("local:session-a");
     window.history.back();
   });
 

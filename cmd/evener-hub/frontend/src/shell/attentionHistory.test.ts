@@ -1,4 +1,3 @@
-import { lazy } from "react";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { retainedTranscriptReadView } from "../panes/session/transcript/transcriptReadView";
 import { parseZoomParams } from "../panes/zoom/intent";
@@ -11,22 +10,11 @@ import {
   stepSessionHistory,
 } from "./attentionHistory";
 import { conversationPaneLifetime } from "./paneLifetime";
-import { type PaneDescriptor, type PaneProps, registerPaneForTests } from "./paneRegistry";
+import { registerPaneForTests } from "./paneRegistry";
 import { navigate, openSessionRoute, pushReaderOverlay } from "./routing";
 import { openSessionByRef } from "./sessionPlacement";
 import { type OpenPaneRecord, presentedPanes, resetWorkspaceStoreForTests, workspaceStore } from "./workspace";
-
-function fixtureDescriptor<P>(
-  id: PaneDescriptor<P>["id"],
-  overrides: Partial<PaneDescriptor<P>> = {},
-): PaneDescriptor<P> {
-  return {
-    id,
-    title: () => id,
-    component: lazy(() => new Promise<{ default: React.ComponentType<PaneProps<P>> }>(() => {})),
-    ...overrides,
-  };
-}
+import { fixtureDescriptor } from "./workspaceTestUtils";
 
 beforeAll(() => {
   registerPaneForTests(fixtureDescriptor("session"));
