@@ -225,6 +225,12 @@ func canonicalDNSHost(host string) (string, error) {
 	if err != nil || ascii == "" {
 		return "", invalid("host", "host")
 	}
+	// IDNA maps fullwidth punctuation to ASCII, which can end the host early in
+	// the canonical URL, so check the mapped host for the WHATWG forbidden
+	// domain code points.
+	if containsControlOrSpace(ascii) || strings.ContainsAny(ascii, `#%/:<>?@[\]^|`) {
+		return "", invalid("host", "host")
+	}
 	return strings.ToLower(ascii), nil
 }
 

@@ -196,6 +196,46 @@
     "error": {"code": "host", "field": "host"}
   },
   {
+    "name": "fullwidth slash in host after IDNA",
+    "raw": "http://evil.example／x.ts.net",
+    "error": {"code": "host", "field": "host"}
+  },
+  {
+    "name": "fullwidth question mark in host after IDNA",
+    "raw": "http://evil.example？.hub.test:9180",
+    "error": {"code": "host", "field": "host"}
+  },
+  {
+    "name": "fullwidth number sign in host after IDNA",
+    "raw": "http://evil.example＃.hub.test",
+    "error": {"code": "host", "field": "host"}
+  },
+  {
+    "name": "fullwidth at sign in host after IDNA",
+    "raw": "http://hub.test＠evil.example",
+    "error": {"code": "host", "field": "host"}
+  },
+  {
+    "name": "fullwidth colon in host after IDNA",
+    "raw": "http://evil.example：80.hub.test",
+    "error": {"code": "host", "field": "host"}
+  },
+  {
+    "name": "fullwidth percent sign in host after IDNA",
+    "raw": "http://evil.example％2F.hub.test",
+    "error": {"code": "host", "field": "host"}
+  },
+  {
+    "name": "fullwidth backslash in host after IDNA",
+    "raw": "http://evil.example＼.hub.test",
+    "error": {"code": "host", "field": "host"}
+  },
+  {
+    "name": "space in host after IDNA",
+    "raw": "http://a¨b.test",
+    "error": {"code": "host", "field": "host"}
+  },
+  {
     "name": "ambiguous abbreviated numeric host with trailing dot",
     "raw": "http://127.1.",
     "error": {"code": "host", "field": "host"}
