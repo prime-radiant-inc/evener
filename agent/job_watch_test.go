@@ -5,21 +5,32 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
+	"primeradiant.com/evener/agent/internal/bucketref"
+	clockpkg "primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
+	"primeradiant.com/evener/llm"
 )
 
 // waitSignalLabel is the label the deadline regression's child waits for. It is
@@ -2388,4 +2399,1033 @@ func FuzzWatchPendingStateProgram(f *testing.F) {
 			t.Fatalf("stable pending identity = %#v", state)
 		}
 	})
+}
+
+func newWatchManagerWithCorruptJournal(t *testing.T) *jobManager {
+	t.Helper()
+	jm := newTestJM(t)
+	rec, err := jm.createShell(createShellOpts{Command: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Release the shell output without appending to the damaged journal.
+	run, _, _ := jm.recordForRead(rec.JobID)
+	output := run.Output
+	t.Cleanup(func() { closeJobJournal(t, jm.store) })
+	t.Cleanup(func() {
+		if err := output.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	s1cov_corruptJobLog(t, filepath.Join(jm.dir, "jobs.jsonl"))
+	return jm
+}
+
+// w2watch_seedDetachedPending installs a detached (terminal-flush) watch config
+// holding one caller-facing pending watch-send for target/sendTo. This is the
+// residue a torn-down watch leaves behind, and the shape configureWatch and
+// clearWatchByIDMatching must drain when a new config or a clear lands on the
+// same key.
+func w2watch_seedDetachedPending(t *testing.T, jm *jobManager, watchID, target, sendTo string) *watchConfig {
+	t.Helper()
+	pendingKey := jobstore.WatchSendKey{
+		VisibleSessionID:        jm.sessionID,
+		WatchTarget:             target,
+		ResolvedWatchedIdentity: target,
+		ResolvedSendTo:          sendTo,
+		WatchGeneration:         jobstore.NewWatchGeneration(),
+	}
+	detached := &watchConfig{
+		watchID:    watchID,
+		target:     target,
+		send:       &watch.Send{To: sendTo},
+		generation: pendingKey.WatchGeneration,
+		pending: map[jobstore.WatchSendKey]*jobstore.WatchSendState{
+			pendingKey: {
+				Key:           pendingKey,
+				DeliveryID:    "watch_delivery_" + watchID,
+				UpdateSeq:     1,
+				Frame:         "observe",
+				TriggerReason: "output_match: ready",
+			},
+		},
+		pendingOrder: []jobstore.WatchSendKey{pendingKey},
+	}
+	jm.mu.Lock()
+	jm.watches.MarkDetached(detached)
+	jm.mu.Unlock()
+	return detached
+}
+
+func w2watch_failAppendEventsOnKind(jm *jobManager, kind jobstore.EventKind, err error) {
+	prev := jm.appendEvents
+	jm.appendEvents = func(events []jobstore.Event) error {
+		for _, e := range events {
+			if e.Kind == kind {
+				return err
+			}
+		}
+		return prev(events)
+	}
+}
+
+func crashJobManager(t *testing.T, jm *jobManager) {
+	t.Helper()
+	if err := jm.closeStoreOnly(); err != nil {
+		t.Fatalf("close crashed job store: %v", err)
+	}
+}
+
+func restartJobManager(t *testing.T, stateDir, sessionID string, enqueue func(delivery.JobNotification)) *jobManager {
+	t.Helper()
+	jm, err := newJobManagerNoSync(stateDir, sessionID, enqueue)
+	if err != nil {
+		t.Fatalf("restart job manager: %v", err)
+	}
+	jm.notifySystem = func(_ string, message string) bool {
+		if enqueue != nil {
+			enqueue(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, Status: delivery.JobNotificationEventWatch, Reason: message})
+		}
+		return true
+	}
+	freezeClock(jm)
+	t.Cleanup(func() { _ = jm.close() })
+	if err := jm.reconcileLostJobs(); err != nil {
+		t.Fatalf("reconcile lost jobs: %v", err)
+	}
+	if err := jm.noticeUnrestoredWatchEnds(); err != nil {
+		t.Fatalf("notice unrestored watch ends: %v", err)
+	}
+	return jm
+}
+
+// onHubObservation feeds a watch an observation as the bound serving
+// generation would, on behalf of the hub watch tests.
+func (jm *jobManager) onHubObservation(watchID string, update appwire.SessionWatchUpdate) error {
+	return jm.onHubObservationLookup(watchID, update, false, nil)
+}
+
+func newActivitySession(t *testing.T, missingDoc string) *Session {
+	t.Helper()
+	return newSession(t, withConfig(SessionConfig{
+		StateDir:         t.TempDir(),
+		MaxSubagentDepth: 1,
+		AgentsDocPath:    filepath.Join(t.TempDir(), missingDoc),
+	}))
+}
+
+func requireSessionActivityInvalidation(t *testing.T, stream <-chan events.SessionEvent, target, owner string, resource appwire.SessionActivityResource) {
+	t.Helper()
+	for {
+		select {
+		case event := <-stream:
+			if payload, ok := event.Data.(events.SessionActivityChangedData); ok && payload.ThreadID == target && payload.SessionID == owner && slices.Contains(payload.Resources, resource) {
+				if payload.Ref != bucketref.RefFor("", target) || event.SessionID == "" {
+					t.Fatalf("invalid bridge routing: %+v", event)
+				}
+				return
+			}
+		default:
+			t.Fatalf("missing %s invalidation target=%s owner=%s", resource, target, owner)
+		}
+	}
+}
+
+// dropSessionActivityIndexCache evicts this root's cached session-activity
+// index so a retained read must reconstruct the journals from scratch. The
+// key shape must stay in sync with the acquire sites in session_activity.go
+// and session_activity_events.go.
+func dropSessionActivityIndexCache(stateDir, rootID string) {
+	key := stateDir + "\x00" + rootID
+	sessionActivityIndexes.Lock()
+	if cached := sessionActivityIndexes.entries[key]; cached != nil {
+		delete(sessionActivityIndexes.entries, key)
+		sessionActivityIndexes.order.Remove(cached.element)
+	}
+	sessionActivityIndexes.Unlock()
+}
+
+func liveAndRetainedDelegatePages(t *testing.T, s *Session) []appwire.SessionDelegatesResponse {
+	t.Helper()
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID())}
+	live, err := s.ListActivityDelegates(t.Context(), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Drop only this test's disposable index to prove a fresh journal replay.
+	dropSessionActivityIndexCache(s.stateDir, s.ID())
+	retained, err := LoadSessionActivityDelegates(t.Context(), s.stateDir, s.ID(), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []appwire.SessionDelegatesResponse{live, retained}
+}
+
+func newSessionActivityChildJournal(t *testing.T, s *Session, delegateID string, at time.Time) (string, *jobstore.Store) {
+	t.Helper()
+	return newSessionActivityNestedJournal(t, s, delegateID, "", at)
+}
+
+// newSessionActivityNestedJournal admits delegateID under parentID, or under the
+// root when parentID is empty, and opens its session's job journal.
+func newSessionActivityNestedJournal(t *testing.T, s *Session, delegateID, parentID string, at time.Time) (string, *jobstore.Store) {
+	t.Helper()
+	descriptor := stableToolDescriptor(s, delegateID, parentID)
+	controller := s.delegateController
+	controller.mu.Lock()
+	_, err := controller.appendLocked(delegatestore.Event{Kind: delegatestore.EventDelegateCreated, DelegateID: delegateID, TS: at, Created: &delegatestore.DelegateCreated{Descriptor: descriptor}})
+	controller.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := jobsDir(s.stateDir, descriptor.ChildSessionID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := jobstore.Open(filepath.Join(dir, "jobs.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return descriptor.ChildSessionID, store
+}
+
+// realDelegateTree is a root session whose one delegate (parent) spawned one
+// delegate of its own (grandchild), both run to completion: three sessions
+// deep, built by the real delegate runtime. descendantEvents, when set, sees
+// every event the tree's subagent sessions emit, as the daemon's AppWire
+// bridge does.
+type realDelegateTree struct {
+	s                   *Session
+	c                   *delegateTreeController
+	parent              delegateResult
+	parentRuntime       *Session
+	grandchildID        string
+	grandchildSessionID string
+	grandchildRuntime   *Session
+}
+
+func newRealDelegateTree(t *testing.T, descendantEvents func(events.SessionEvent)) realDelegateTree {
+	t.Helper()
+	workspace := t.TempDir()
+	s := newSession(t, withDir(workspace), withConfig(SessionConfig{StateDir: t.TempDir(), MaxSubagentDepth: 2, ForceRealIO: true, testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, sandboxProber: bwrapCapableProber(workspace), disableDelegateIdleRelease: true}}), withSteps(
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "spawn-grandchild", Name: "delegate", Arguments: json.RawMessage(`{"prompt":"grandchild activity task"}`), Type: "function"})
+		},
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("grandchild done") },
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("parent done") },
+	))
+	if descendantEvents != nil {
+		s.SetDescendantEventFunc(descendantEvents)
+	}
+	one := 1
+	parent := s.createDelegate(t.Context(), delegateArgs{Task: "spawn one grandchild", DelegationAllowance: &one})
+	if parent.Err != nil {
+		t.Fatal(parent.Err)
+	}
+	sub := s.subagents.get(parent.ChildSessionID)
+	if sub == nil {
+		t.Fatal("parent runtime not created")
+	}
+	sub.mu.Lock()
+	done := sub.done
+	sub.mu.Unlock()
+	testwait.Receive(t, "the scripted parent to finish", done)
+	c := s.delegateController
+	c.mu.Lock()
+	parentRuntime := c.live[parent.DelegateID].runtime
+	var grandchildID, grandchildSessionID string
+	for id, aggregate := range c.durable {
+		if aggregate.Descriptor.ParentDelegateID == parent.DelegateID {
+			grandchildID = id
+			grandchildSessionID = aggregate.Descriptor.ChildSessionID
+		}
+	}
+	grandchildRuntime := c.live[grandchildID].runtime
+	c.mu.Unlock()
+	if grandchildID == "" || parentRuntime == nil || grandchildRuntime == nil {
+		t.Fatal("script did not create a real two-level delegate graph")
+	}
+	childSub := parentRuntime.subagents.get(grandchildSessionID)
+	childSub.mu.Lock()
+	childDone := childSub.done
+	childSub.mu.Unlock()
+	testwait.Receive(t, "the scripted grandchild to finish", childDone)
+	return realDelegateTree{s: s, c: c, parent: parent, parentRuntime: parentRuntime, grandchildID: grandchildID, grandchildSessionID: grandchildSessionID, grandchildRuntime: grandchildRuntime}
+}
+
+// releaseMiddle releases the settled middle subagent's runtime, and its
+// grandchild's with it, through the real idle-release path.
+func (tree realDelegateTree) releaseMiddle(t *testing.T) {
+	t.Helper()
+	claim := claimSettledIdleSubtree(t, tree.c, tree.parent.DelegateID, tree.parentRuntime, tree.grandchildRuntime)
+	if err := tree.c.AbortRuntimeReclamation(claim); err != nil {
+		t.Fatal(err)
+	}
+	if !tree.parentRuntime.releaseIdleRuntimeAfterFinalize() {
+		t.Fatal("real idle subtree release refused")
+	}
+}
+
+// TestConditionWatchNote_AcceptedAndSummarised proves a note is the watch's own
+// prose payload rather than a timer field: an output_match create carries one,
+// and list and inspect both label the watch with it.
+func TestConditionWatchNote_AcceptedAndSummarised(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	rec, _ := jm.createShell(createShellOpts{Command: "x"})
+	res, err := jm.configureWatch(watch.Request{Operation: "create", Target: rec.JobID, OutputMatch: "ready", Note: "why I care"})
+	if err != nil {
+		t.Fatalf("configure: %v", err)
+	}
+	if res.Note != "why I care" {
+		t.Fatalf("create result note = %q, want %q", res.Note, "why I care")
+	}
+	live := jm.liveWatchSummaries()
+	if len(live) != 1 || !strings.Contains(live[0].Condition, "note: why I care") {
+		t.Fatalf("list condition = %+v, want it to carry the note", live)
+	}
+	inspect := jm.inspectWatchByID(res.WatchID)
+	if !strings.Contains(inspect.Condition, "note: why I care") {
+		t.Fatalf("inspect condition = %q, want it to carry the note", inspect.Condition)
+	}
+}
+
+// TestConditionWatchNote_RidesTheFiredNotification proves the note reaches the
+// model the same way a timer note does: on the notification the match enqueues,
+// rendered in the block body.
+func TestConditionWatchNote_RidesTheFiredNotification(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
+
+	rec, _ := jm.createShell(createShellOpts{Command: "x"})
+	if _, err := jm.configureWatch(watch.Request{Operation: "create", Target: rec.JobID, OutputMatch: "ready", Note: "deploy gate"}); err != nil {
+		t.Fatalf("configure: %v", err)
+	}
+	jm.feedJobOutputWithProvenance(rec.JobID, []byte("server ready\n"), 13, nil)
+	if len(notified) != 1 {
+		t.Fatalf("match must fire once; got %d: %+v", len(notified), notified)
+	}
+	if notified[0].Note != "deploy gate" {
+		t.Fatalf("notification note = %q, want %q", notified[0].Note, "deploy gate")
+	}
+	block := delivery.FormatJobNotificationBlock(notified[0], delivery.NotificationExcerpt{}, delivery.TranscriptReaderAbsent)
+	if !strings.Contains(block, "Note: deploy gate") {
+		t.Fatalf("block lacks the note:\n%s", block)
+	}
+}
+
+// TestConditionWatchNote_LiteralEntityTextSurvivesTheBodyCodec proves the
+// watch-note lane uses the central "&"-first body encoder and the client's
+// single two-entity decode inverts it exactly. A note
+// literally containing "&lt;" rides the wire as "&amp;lt;" — unambiguous
+// with a literal "<" (which rides as "&lt;"). Decoding "&amp;lt;" once
+// restores the literal "&lt;" text, never "<".
+func TestConditionWatchNote_LiteralEntityTextSurvivesTheBodyCodec(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
+
+	rec, _ := jm.createShell(createShellOpts{Command: "x"})
+	const note = `watch for &lt;tag&gt; &amp; &quot;q&quot;`
+	if _, err := jm.configureWatch(watch.Request{Operation: "create", Target: rec.JobID, OutputMatch: "ready", Note: note}); err != nil {
+		t.Fatalf("configure: %v", err)
+	}
+	jm.feedJobOutputWithProvenance(rec.JobID, []byte("server ready\n"), 13, nil)
+	if len(notified) != 1 {
+		t.Fatalf("match must fire once; got %d: %+v", len(notified), notified)
+	}
+	block := delivery.FormatJobNotificationBlock(notified[0], delivery.NotificationExcerpt{}, delivery.TranscriptReaderAbsent)
+	// The literal "&lt;" must ride double-escaped ("&amp;lt;"): a single decode
+	// then restores the literal text instead of collapsing it to "<".
+	if !strings.Contains(block, "Note: watch for &amp;lt;tag&amp;gt; &amp;amp; &amp;quot;q&amp;quot;") {
+		t.Fatalf("note literal entity text must ride &amp;-first escaped:\n%s", block)
+	}
+	if strings.Contains(block, "Note: watch for &lt;tag") {
+		t.Fatalf("literal &lt; must not ride single-escaped (ambiguous with a literal <):\n%s", block)
+	}
+}
+
+// TestSessionConditionWatchNote_RidesTheFiredNotification covers the
+// session-target rail, whose watch block is rendered by its own branch.
+func TestSessionConditionWatchNote_RidesTheFiredNotification(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
+
+	installWatchBelowValidation(t, jm, watch.Request{Target: "caller", Events: []string{"communicate"}, Note: "tool audit"})
+	onSessionEventKD(jm, events.EventCommunicate, nil)
+
+	if len(notified) != 1 {
+		t.Fatalf("event must fire once; got %d: %+v", len(notified), notified)
+	}
+	if notified[0].Note != "tool audit" {
+		t.Fatalf("notification note = %q, want %q", notified[0].Note, "tool audit")
+	}
+	block := delivery.FormatJobNotificationBlock(notified[0], delivery.NotificationExcerpt{}, delivery.TranscriptReaderAbsent)
+	if !strings.Contains(block, "Watch event triggered:") || !strings.Contains(block, "Note: tool audit") {
+		t.Fatalf("session watch block lacks the note:\n%s", block)
+	}
+}
+
+// TestStableReceiverWatchNote_RidesTheDurableFrame covers the stable-receiver
+// rail (source="parent" / source="dlg_..."), whose fire is delivered as a watch
+// frame rather than a rendered notification body. The note has to travel in the
+// frame itself, because the frame is the whole payload the receiver reads.
+func TestStableReceiverWatchNote_RidesTheDurableFrame(t *testing.T) {
+	fixture := newStableWatchRuntimeBase(t, nil)
+	if _, err := jobWatchToolWithContext(context.Background(), fixture.root, map[string]any{
+		"operation": "create",
+		"source":    "dlg_source",
+		"events":    []any{"communicate"},
+		"note":      "watching for the handoff",
+	}, 4096); err != nil {
+		t.Fatalf("create noted stable delegate watch: %v", err)
+	}
+
+	onSessionEventKD(fixture.sourceJM, events.EventCommunicate, events.CommunicateData{Message: "handoff"})
+
+	frame := fixture.requireOnePending(t).state.Frame
+	if !strings.Contains(frame, "note: watching for the handoff") {
+		t.Fatalf("stable-receiver frame lacks the note:\n%s", frame)
+	}
+}
+
+func newTimerTestJM(t *testing.T) (*jobManager, *agenttest.FakeClock, chan delivery.JobNotification) {
+	t.Helper()
+	got := make(chan delivery.JobNotification, 64)
+	jm, err := newJobManagerNoSync(t.TempDir(), jobtest.OwnerSessionID, func(n delivery.JobNotification) { got <- n })
+	if err != nil {
+		t.Fatalf("newJobManager: %v", err)
+	}
+	clk := agenttest.NewFakeClockAt(time.Unix(1_700_000_000, 0))
+	jm.clock = clk
+	t.Cleanup(func() { jm.close() })
+	return jm, clk, got
+}
+
+func recvNotification(t *testing.T, got chan delivery.JobNotification) delivery.JobNotification {
+	t.Helper()
+	select {
+	case n := <-got:
+		return n
+	case <-time.After(5 * time.Second):
+		t.Fatal("no notification delivered")
+		return delivery.JobNotification{}
+	}
+}
+
+func TestRepeatTimer_FiresEveryIntervalWithNote(t *testing.T) {
+	t.Parallel()
+	jm, clk, got := newTimerTestJM(t)
+	res, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", RepeatSeconds: 60, Note: "check the deploy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk.BlockUntil(1)
+	for i := 1; i <= 3; i++ {
+		clk.Advance(60 * time.Second)
+		n := recvNotification(t, got)
+		if !n.IsWatch() || n.Reason != "repeat" || n.WatchID != res.WatchID || n.Note != "check the deploy" || n.IntervalSeconds != 60 || n.Fires != 1 || n.Terminal {
+			t.Fatalf("tick %d = %+v", i, n)
+		}
+		if proven, completed := jm.observeWatchCount(res.WatchID); !proven || completed {
+			t.Fatalf("repeat after tick %d: proven=%t completed=%t, want active", i, proven, completed)
+		}
+	}
+	observed, _ := jm.observeWatchByID(res.WatchID)
+	if observed == nil {
+		t.Fatalf("repeat timer %s left the live set", res.WatchID)
+	}
+	if observed.Accounting.Deliveries() != 3 {
+		t.Fatalf("deliveries = %d, want 3", observed.Accounting.Deliveries())
+	}
+}
+
+func TestOneShotTimer_FiresOnceAndEndsWithReasonFired(t *testing.T) {
+	t.Parallel()
+	jm, clk, got := newTimerTestJM(t)
+	res, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", AfterSeconds: 600, Note: "job_x should be done"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk.BlockUntil(1)
+	clk.Advance(600 * time.Second)
+	n := recvNotification(t, got)
+	if n.Reason != "after" || !n.Terminal || n.IntervalSeconds != 600 || n.Note != "job_x should be done" {
+		t.Fatalf("one-shot notification = %+v", n)
+	}
+	if managerWatchActive(jm, res.WatchID) {
+		t.Fatal("one-shot must end after firing")
+	}
+	clk.Advance(600 * time.Second)
+	select {
+	case extra := <-got:
+		t.Fatalf("one-shot fired twice: %+v", extra)
+	case <-time.After(200 * time.Millisecond):
+	}
+	recent := jm.recentWatchSummaries()
+	found := false
+	for _, r := range recent {
+		if r.ID == res.WatchID && r.EndReason == "fired" && r.Deliveries == 1 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("history lacks a fired row with deliveries 1: %+v", recent)
+	}
+}
+
+func TestOneShotTimer_ClearBeforeDeadlineLeavesNoTimer(t *testing.T) {
+	t.Parallel()
+	jm, clk, got := newTimerTestJM(t)
+	res, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", AfterSeconds: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk.BlockUntil(1)
+	if _, err := jm.clearWatchByID(res.WatchID); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(120 * time.Second)
+	select {
+	case n := <-got:
+		t.Fatalf("cleared one-shot fired: %+v", n)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+func TestPeriodicTicks_NeverEndTheWatch(t *testing.T) {
+	t.Parallel()
+	jm, clk, got := newTimerTestJM(t)
+	res, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", RepeatSeconds: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk.BlockUntil(1)
+	for range 55 {
+		clk.Advance(60 * time.Second)
+		recvNotification(t, got)
+	}
+	if !managerWatchActive(jm, res.WatchID) {
+		t.Fatal("a timer must survive any number of ticks")
+	}
+}
+
+// TestUnfiredWatchExcuseFollowsConditionFires pins which counter excuses a
+// watched job from the undisposed-background-job announcement: "this watch has
+// not matched yet". A watch with a progress interval keeps delivering forever,
+// so keying the excuse on deliveries would excuse it permanently once it had
+// fired.
+func TestUnfiredWatchExcuseFollowsConditionFires(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	const jobID = "job_unfired_excuse"
+	key := watchKey{VisibleSessionID: jm.sessionID, Target: jobID}
+	cfg := &watchConfig{target: jobID}
+	jm.mu.Lock()
+	jm.watches.Put(key, cfg)
+	jm.mu.Unlock()
+
+	if !jm.hasLiveUnfiredWatchOnTarget(jobID) {
+		t.Fatal("a watch that has never matched must excuse its target")
+	}
+
+	// Fired once, then ticked many times: no longer unfired, so not an excuse.
+	jm.mu.Lock()
+	cfg.accounting = watchAccounting(60)
+	cfg.accounting.Match()
+	jm.mu.Unlock()
+	if jm.hasLiveUnfiredWatchOnTarget(jobID) {
+		t.Fatalf("a watch with %d tick deliveries and one match still excused its target", cfg.accounting.Deliveries())
+	}
+}
+
+// TestOneShotTimer_FailedTeardownWarnsThroughTheSession pins where a one-shot's
+// failed durable teardown is reported. The job manager's warning convention is
+// jm.emit, which reaches the session and the hub; stderr reaches neither. The
+// fire itself is still delivered — the teardown failure does not swallow it.
+func TestOneShotTimer_FailedTeardownWarnsThroughTheSession(t *testing.T) {
+	t.Parallel()
+	jm, clk, got := newTimerTestJM(t)
+	var mu sync.Mutex
+	var warnings []events.WarningData
+	jm.emit = func(kind events.EventKind, data events.EventData, _ *provenance.Causal) {
+		if kind != events.EventWarning {
+			return
+		}
+		w, ok := data.(events.WarningData)
+		if !ok {
+			return
+		}
+		mu.Lock()
+		warnings = append(warnings, w)
+		mu.Unlock()
+	}
+	res, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", AfterSeconds: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	realAppendEvents := jm.appendEvents
+	teardownErr := errors.New("one-shot teardown append failed")
+	jm.appendEvents = func(evs []jobstore.Event) error {
+		for _, ev := range evs {
+			if ev.Kind == jobstore.EventWatchCleared {
+				return teardownErr
+			}
+		}
+		return realAppendEvents(evs)
+	}
+
+	clk.BlockUntil(1)
+	clk.Advance(60 * time.Second)
+	if n := recvNotification(t, got); n.Reason != "after" {
+		t.Fatalf("one-shot fire = %+v, want the fire delivered despite the failed teardown", n)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(warnings) != 1 {
+		t.Fatalf("warnings = %+v, want exactly one", warnings)
+	}
+	if !strings.Contains(warnings[0].Message, res.WatchID) || !strings.Contains(warnings[0].Message, teardownErr.Error()) {
+		t.Fatalf("warning message = %q, want the watch id and the store error", warnings[0].Message)
+	}
+}
+
+// TestOneShotTimer_FailedTeardownRetriesOnTheNextTick pins the ghost-timer case.
+// A one-shot whose durable teardown does not persist stays registered, so its
+// ticker must stay armed and retry the end on the next tick; stopping the ticker
+// would leave a live watch nothing can ever end. The retry is an end, not a
+// second fire — the model hears about the timer exactly once.
+func TestOneShotTimer_FailedTeardownRetriesOnTheNextTick(t *testing.T) {
+	t.Parallel()
+	jm, clk, got := newTimerTestJM(t)
+	res, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", AfterSeconds: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	teardownFails := true
+	realAppendEvents := jm.appendEvents
+	jm.appendEvents = func(evs []jobstore.Event) error {
+		mu.Lock()
+		fails := teardownFails
+		mu.Unlock()
+		for _, ev := range evs {
+			if fails && ev.Kind == jobstore.EventWatchCleared {
+				return errors.New("one-shot teardown append failed")
+			}
+		}
+		return realAppendEvents(evs)
+	}
+
+	clk.BlockUntil(1)
+	clk.Advance(60 * time.Second)
+	if n := recvNotification(t, got); n.Reason != "after" {
+		t.Fatalf("one-shot fire = %+v, want the single fire delivered", n)
+	}
+	if !managerWatchActive(jm, res.WatchID) {
+		t.Fatal("a teardown that did not persist still dropped the one-shot from the live set")
+	}
+	if proven, completed := jm.observeWatchCount(res.WatchID); !proven || !completed {
+		t.Fatalf("one-shot awaiting teardown: proven=%t completed=%t, want completed", proven, completed)
+	}
+
+	mu.Lock()
+	teardownFails = false
+	mu.Unlock()
+	clk.Advance(60 * time.Second)
+	// The retry runs on the tick this Advance just fired, so no further
+	// fake time is needed for the watch to leave the live set.
+	testwait.Until(t, "the retried one-shot teardown to end the watch", func() bool {
+		return !managerWatchActive(jm, res.WatchID)
+	})
+	select {
+	case extra := <-got:
+		t.Fatalf("the retry tick delivered a second notification: %+v", extra)
+	default:
+	}
+	recent := jm.recentWatchSummaries()
+	found := false
+	for _, r := range recent {
+		if r.ID == res.WatchID && r.EndReason == "fired" && r.Deliveries == 1 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("history lacks a fired row with deliveries 1: %+v", recent)
+	}
+}
+
+func TestConfigureWatch_TimersCoexistAsSeparateWatches(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	a, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", RepeatSeconds: 300, Note: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", RepeatSeconds: 300, Note: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.WatchID == b.WatchID || b.ReplacedExisting {
+		t.Fatalf("identical timer creates must be two watches: %+v %+v", a, b)
+	}
+	ev, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", Events: []string{"assistant.tool"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := jm.watchCount()
+	if live != 3 || ev.ReplacedExisting {
+		t.Fatalf("timers must not collide with a self event watch: live=%d ev=%+v", live, ev)
+	}
+}
+
+func TestConfigureWatch_TimerCapIsEightPerManager(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	for i := range maxLiveTimers {
+		if _, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", RepeatSeconds: 60}); err != nil {
+			t.Fatalf("timer %d: %v", i+1, err)
+		}
+	}
+	_, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", RepeatSeconds: 60})
+	if err == nil || !strings.Contains(err.Error(), "too many timers (8 live); clear one first") {
+		t.Fatalf("ninth timer: err = %v", err)
+	}
+}
+
+func TestConfigureWatch_ConcurrentCreatesAtTheCapAdmitExactlyOne(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	for range maxLiveTimers - 1 {
+		if _, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", RepeatSeconds: 60}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range errs {
+		wg.Go(func() {
+			_, errs[i] = jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", RepeatSeconds: 60})
+		})
+	}
+	wg.Wait()
+	failures := 0
+	for _, err := range errs {
+		if err != nil {
+			failures++
+		}
+	}
+	if failures != 1 {
+		t.Fatalf("exactly one of two concurrent creates at the cap may succeed; failures=%d errs=%v", failures, errs)
+	}
+}
+
+func TestConfigureWatch_TimerCreateDoesNotSweepOtherWatches(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	if _, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", Events: []string{"assistant.tool"}}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", AfterSeconds: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ReplacedExisting {
+		t.Fatal("a timer create must never report replacing the self event watch")
+	}
+}
+
+// TestConfigureWatch_TimerConfigCarriesItsSlotAndFields pins the one-id rule: a
+// timer's key Slot, its config slot and watchID, and the id the caller sees are
+// all the same value. It also pins the timer fields the config carries and the
+// two config-side key predicates that compare the slot.
+func TestConfigureWatch_TimerConfigCarriesItsSlotAndFields(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	repeating, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", RepeatSeconds: 300, Note: "n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oneShot, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", AfterSeconds: 600})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		watchID string
+		oneShot bool
+		seconds int
+		note    string
+	}{
+		{"repeat_seconds", repeating.WatchID, false, 300, "n"},
+		{"after_seconds", oneShot.WatchID, true, 600, ""},
+	} {
+		// Everything the assertions read is gathered under jm.mu, so the
+		// assertions themselves never touch shared state.
+		var got struct {
+			found              bool
+			keySlot            string
+			slot               string
+			watchID            string
+			timer              bool
+			oneShot            bool
+			timerSeconds       int
+			progressIntervalMS int
+			note               string
+			matchesOwnKey      bool
+			matchesSlotlessKey bool
+			sendKeyMatches     bool
+			slotlessSendKey    bool
+		}
+		jm.mu.Lock()
+		for key, cfg := range jm.watches.All() {
+			if cfg.watchID != tc.watchID {
+				continue
+			}
+			slotless := key
+			slotless.Slot = ""
+			pending := jobstore.WatchSendKey{VisibleSessionID: key.VisibleSessionID, WatchTarget: key.Target}
+			got.found = true
+			got.keySlot = key.Slot
+			got.slot = cfg.slot
+			got.watchID = cfg.watchID
+			got.timer = cfg.timer
+			got.oneShot = cfg.oneShot
+			got.timerSeconds = cfg.timerSeconds
+			got.progressIntervalMS = cfg.progressIntervalMS
+			got.note = cfg.note
+			got.matchesOwnKey = watchConfigMatchesWatchKey(cfg, key)
+			got.matchesSlotlessKey = watchConfigMatchesWatchKey(cfg, slotless)
+			got.sendKeyMatches = watchSendKeyMatchesWatchKey(pending, key)
+			got.slotlessSendKey = watchSendKeyMatchesWatchKey(pending, slotless)
+		}
+		jm.mu.Unlock()
+		if !got.found {
+			t.Fatalf("%s: no installed watch with id %q", tc.name, tc.watchID)
+		}
+		if got.keySlot != got.slot || got.slot != got.watchID || got.watchID != tc.watchID {
+			t.Errorf("%s: one id expected; key.Slot=%q cfg.slot=%q cfg.watchID=%q result=%q",
+				tc.name, got.keySlot, got.slot, got.watchID, tc.watchID)
+		}
+		if !got.timer {
+			t.Errorf("%s: cfg.timer = false", tc.name)
+		}
+		if got.oneShot != tc.oneShot {
+			t.Errorf("%s: cfg.oneShot = %v, want %v", tc.name, got.oneShot, tc.oneShot)
+		}
+		if got.timerSeconds != tc.seconds {
+			t.Errorf("%s: cfg.timerSeconds = %d, want %d", tc.name, got.timerSeconds, tc.seconds)
+		}
+		if got.progressIntervalMS != tc.seconds*1000 {
+			t.Errorf("%s: cfg.progressIntervalMS = %d, want %d", tc.name, got.progressIntervalMS, tc.seconds*1000)
+		}
+		if got.note != tc.note {
+			t.Errorf("%s: cfg.note = %q, want %q", tc.name, got.note, tc.note)
+		}
+		if !got.matchesOwnKey {
+			t.Errorf("%s: a timer config must match its own key", tc.name)
+		}
+		if got.matchesSlotlessKey {
+			t.Errorf("%s: a timer config must not match the same key without its slot", tc.name)
+		}
+		if got.sendKeyMatches {
+			t.Errorf("%s: a durable send key must never match a slotted key", tc.name)
+		}
+		if !got.slotlessSendKey {
+			t.Errorf("%s: the same send key must still match the slot-less key", tc.name)
+		}
+	}
+}
+
+// watchIDMintFunc is the generator call a timer create allocates its id from.
+const watchIDMintFunc = "NewWatchID"
+
+// watchCreateValidators are the checks a create must pass before it is entitled
+// to an id. validateWatchRequest runs them; configureWatchWithHooks must call
+// it before the mint.
+var watchCreateValidators = []string{"validateWatchTarget", "ValidateEvents", "ValidateTrigger"}
+
+const (
+	watchCreateOrchestrator   = "configureWatchWithHooks"
+	watchCreateValidationStep = "validateWatchRequest"
+)
+
+// watchConfigFuncCalls parses watch_config.go and returns, for the named
+// function, the position of every call it makes keyed by callee (first call
+// wins) plus the positions of the calls to mintFunc.
+func watchConfigFuncCalls(t *testing.T, fset *token.FileSet, file *ast.File, name, mintFunc string) (first map[string]token.Pos, mints []token.Pos) {
+	t.Helper()
+	var body *ast.FuncDecl
+	for _, decl := range file.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name.Name == name {
+			body = fn
+		}
+	}
+	if body == nil {
+		t.Fatalf("%s is gone from watch_config.go: this guard now checks nothing", name)
+	}
+	first = map[string]token.Pos{}
+	ast.Inspect(body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		callee := calleeName(call.Fun)
+		if callee == mintFunc {
+			mints = append(mints, call.Pos())
+		}
+		if _, seen := first[callee]; !seen {
+			first[callee] = call.Pos()
+		}
+		return true
+	})
+	return first, mints
+}
+
+// TestConfigureWatch_TimerIDIsMintedAfterValidation is a source scan, not a
+// behavior test, because a burned watch id leaves nothing to observe: the ids
+// are random UUIDv7 values from a stateless generator, so a create that mints
+// one and is then rejected moves no counter and opens no gap that a later
+// create's id would show. What CAN be checked is where the mint sits in
+// configureWatchWithHooks — after the validation step that runs every check
+// able to reject a create, so no rejected path reaches it, and the one id still
+// threads into both the key and the config.
+func TestConfigureWatch_TimerIDIsMintedAfterValidation(t *testing.T) {
+	t.Parallel()
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "watch_config.go", nil, 0)
+	if err != nil {
+		t.Fatalf("parse watch_config.go: %v", err)
+	}
+	calls, mints := watchConfigFuncCalls(t, fset, file, watchCreateOrchestrator, watchIDMintFunc)
+	if len(mints) != 1 {
+		t.Fatalf("%s calls %s %d times, want exactly one mint for the timer slot", watchCreateOrchestrator, watchIDMintFunc, len(mints))
+	}
+	stepPos, ok := calls[watchCreateValidationStep]
+	if !ok {
+		t.Fatalf("%s no longer calls %s: this guard now checks nothing", watchCreateOrchestrator, watchCreateValidationStep)
+	}
+	if mints[0] < stepPos {
+		t.Errorf("%s is minted at %s, before %s at %s: a create rejected by a check burns an id",
+			watchIDMintFunc, fset.Position(mints[0]), watchCreateValidationStep, fset.Position(stepPos))
+	}
+	stepCalls, stepMints := watchConfigFuncCalls(t, fset, file, watchCreateValidationStep, watchIDMintFunc)
+	if len(stepMints) != 0 {
+		t.Errorf("%s mints an id: only %s may, after validation", watchCreateValidationStep, watchCreateOrchestrator)
+	}
+	for _, validator := range watchCreateValidators {
+		if _, ok := stepCalls[validator]; !ok {
+			t.Fatalf("%s no longer calls %s: this guard now checks nothing", watchCreateValidationStep, validator)
+		}
+	}
+}
+
+// calleeName is the bare function name of a call: f(...) and x.f(...) both
+// report "f".
+func calleeName(fun ast.Expr) string {
+	switch node := fun.(type) {
+	case *ast.Ident:
+		return node.Name
+	case *ast.SelectorExpr:
+		return node.Sel.Name
+	}
+	return ""
+}
+
+// TestWatchConfigSnapshot_CarriesTimerModeAndNote pins the durable config
+// snapshot inspect and history read back: the derived interval alone cannot say
+// whether the timer fires once or repeats, or what it was for.
+func TestWatchConfigSnapshot_CarriesTimerModeAndNote(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	for _, tc := range []struct {
+		name          string
+		args          watch.Request
+		afterSeconds  int
+		repeatSeconds int
+		note          string
+	}{
+		{"one_shot", watch.Request{Operation: "create", Source: "self", Target: "caller", AfterSeconds: 600, Note: "wake me"}, 600, 0, "wake me"},
+		{"repeating", watch.Request{Operation: "create", Source: "self", Target: "caller", RepeatSeconds: 300}, 0, 300, ""},
+	} {
+		res, err := jm.configureWatch(tc.args)
+		if err != nil {
+			t.Fatalf("%s: configure: %v", tc.name, err)
+		}
+		jm.mu.Lock()
+		var snapshot *jobstore.WatchConfigSnapshot
+		for cfg := range jm.watches.Values() {
+			if cfg.watchID == res.WatchID {
+				snapshot = watchConfigSnapshot(cfg)
+			}
+		}
+		jm.mu.Unlock()
+		if snapshot == nil {
+			t.Fatalf("%s: no installed watch with id %q", tc.name, res.WatchID)
+		}
+		if snapshot.AfterSeconds != tc.afterSeconds || snapshot.RepeatSeconds != tc.repeatSeconds || snapshot.Note != tc.note {
+			t.Errorf("%s: snapshot after_seconds=%d repeat_seconds=%d note=%q, want %d/%d/%q",
+				tc.name, snapshot.AfterSeconds, snapshot.RepeatSeconds, snapshot.Note, tc.afterSeconds, tc.repeatSeconds, tc.note)
+		}
+	}
+}
+
+type waitStartedClock struct {
+	clockpkg.Clock
+	started chan<- struct{}
+}
+
+func (c waitStartedClock) NewTimer(d time.Duration) clockpkg.Timer {
+	c.started <- struct{}{}
+	return c.Clock.NewTimer(d)
+}
+
+// TestCovWaitForJobDone covers waitForJobDone.
+// It synchronizes on timer creation to prove the wait begins before completion.
+func TestCovWaitForJobDone(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+
+	// Job not in running — returns true immediately (already done).
+	if !jm.waitForJobDone(context.Background(), "job_nonexistent", time.Second) {
+		t.Fatal("non-existent job should return true (already done)")
+	}
+
+	// Create a running job and start the wait while it is still running.
+	rec, err := jm.createShell(createShellOpts{Command: "x"})
+	if err != nil {
+		t.Fatalf("createShell: %v", err)
+	}
+	jobID := rec.JobID
+	started := make(chan struct{}, 1)
+	jm.clock = waitStartedClock{Clock: jm.clock, started: started}
+	result := make(chan bool, 1)
+	go func() {
+		result <- jm.waitForJobDone(context.Background(), jobID, 5*time.Second)
+	}()
+	<-started
+	select {
+	case got := <-result:
+		t.Fatalf("wait returned %v before job completion", got)
+	default:
+	}
+
+	code := 0
+	if err := jm.finalize(jobID, jobstore.StatusCompleted, "done", &code); err != nil {
+		t.Fatalf("finalize: %v", err)
+	}
+	if got := <-result; !got {
+		t.Fatal("wait should return true when the running job completes")
+	}
 }
