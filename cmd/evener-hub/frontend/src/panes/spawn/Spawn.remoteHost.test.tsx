@@ -7,7 +7,6 @@ import type {
   ModelDescriptor,
   ModelListResponse,
   NavigationManifest,
-  ThreadStartParams,
   ThreadStartResponse,
 } from "@evener/appwire-client";
 import { HOST_DEPENDENT_DISCOVERY_METHODS, WireError } from "@evener/appwire-client";
@@ -25,8 +24,10 @@ import {
   chooseHost,
   completionDraft,
   expectModelReadsDefault,
+  expectNoStart,
   expectWorkingDir,
   fillPrompt,
+  forwardedCalls,
   hostTrigger,
   installSpawnTestHooks,
   LAST_WORKING_DIR_KEY,
@@ -54,6 +55,7 @@ import {
   setupUser,
   setWorkingDir,
   startButton,
+  startCalls,
   submitAndReadStart,
   waitForPluginPreviewState,
   waitForStartReady,
@@ -941,9 +943,7 @@ test("a remote spawn reads recent projects and completes paths from the selected
   expect(await screen.findByRole("button", { name: "Open /srv/remote-project/src" })).toBeTruthy();
 
   await waitFor(() => {
-    const routed = fake.calls
-      .filter((call) => call.method === "evener/host/request")
-      .map((call) => call.params as HostRequestParams);
+    const routed = forwardedCalls(fake);
     expect(routed.filter((call) => call.method === "evener/projects/recent" && call.host === "buildbox")).toHaveLength(
       1,
     );
@@ -1260,9 +1260,7 @@ test("an ACP draft uses the remote harness's ID, plain text and no native launch
   await act(async () => {
     await vi.advanceTimersByTimeAsync(400);
   });
-  const routed = fake.calls
-    .filter((call) => call.method === "evener/host/request")
-    .map((call) => call.params as HostRequestParams);
+  const routed = forwardedCalls(fake);
   expect(routed).toContainEqual({ host: "buildbox", method: "evener/harnesses/list", params: {} });
   const native = [
     "model/list",
@@ -1277,7 +1275,7 @@ test("an ACP draft uses the remote harness's ID, plain text and no native launch
   // until it is cleared; the start then carries no native launch settings.
   await user.click(startButton());
   await waitFor(() => expect(toastKinds()).toContain("error"));
-  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+  expectNoStart(fake);
   await user.click(accessRowTrigger());
   await user.selectOptions(screen.getByLabelText("Access mode"), "");
   const params = await submitAndReadStart(user, fake);
@@ -1311,7 +1309,7 @@ test("switching to a host missing the chosen harness holds Start until a runtime
   expect(startButton().disabled).toBe(true);
   fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true });
   await settled();
-  expect(fake.calls.some((call) => call.method === "thread/start")).toBe(false);
+  expectNoStart(fake);
   await user.selectOptions(picker, "evener");
   await waitForStartReady();
   const params = await submitAndReadStart(user, fake);
@@ -1463,8 +1461,8 @@ test("the host picker is locked while a submit is in flight", async () => {
 
   expect(hostTrigger().getAttribute("aria-disabled")).toBe("true");
   expect(selectedHost()).toBe("Host: buildbox");
-  const startedOn = fake.calls.find((call) => call.method === "thread/start")?.params as ThreadStartParams;
-  expect(startedOn.source).toBe("buildbox");
+  const startedOn = startCalls(fake)[0];
+  expect(startedOn?.source).toBe("buildbox");
 });
 
 // A plugin selection is a list of names resolved against the SELECTED host's own
@@ -1547,7 +1545,7 @@ test("a mount that starts on a remote draft waits for that host's catalogs", asy
         call.method === "evener/host/request" && (call.params as HostRequestParams).method === "evener/path/validate",
     ),
   ).toHaveLength(0);
-  expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(0);
+  expectNoStart(fake);
 
   act(() => releaseHarnesses({ data: [{ id: "evener", label: "evener", kind: "evener" }] }));
   await waitForStartReady();
@@ -1654,10 +1652,7 @@ test("host reconciliation keeps the errors of the advanced fields it keeps", asy
 
 /** The calls the pane forwarded to `host` through evener/host/request. */
 function routedHostCalls(fake: FakeClient, method: string, host = "buildbox"): HostRequestParams[] {
-  return fake.calls
-    .filter((call) => call.method === "evener/host/request")
-    .map((call) => call.params as HostRequestParams)
-    .filter((call) => call.method === method && call.host === host);
+  return forwardedCalls(fake).filter((call) => call.method === method && call.host === host);
 }
 
 // A failed catalog load is NOT an answer. The round-four rejection handlers
@@ -1767,7 +1762,7 @@ test.each(["fixture", "evener"])("an unavailable ACP draft starts on %s only aft
   await settled();
   expect(startButton().disabled).toBe(true);
   fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true });
-  expect(fake.calls.some((call) => call.method === "thread/start")).toBe(false);
+  expectNoStart(fake);
   expect(draft.fields.getState()).toMatchObject({ harness: "fixture", prompt: "saved task" });
   const notice = screen.getByTestId("spawn-host-catalog-error");
   if (chosen === "fixture") {
@@ -2002,7 +1997,7 @@ test("a previous host's model cannot be submitted while the new host's model lis
   expect(startButton().disabled).toBe(true);
   fireEvent.keyDown(promptField(), { key: "Enter", metaKey: true });
   await act(async () => {});
-  expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(0);
+  expectNoStart(fake);
 
   act(() => remoteModelList.resolve({ data: [{ provider: "openai", model: "gpt-5", displayName: "openai/gpt-5" }] }));
   await waitForStartReady();
@@ -2318,7 +2313,7 @@ test("a host that drops offline while the create dialog is open never creates or
   expect(draft.fields.getState()).toMatchObject({ createDialogPath: null, createDialogHost: null });
   // ...so nothing was created anywhere and nothing was started, on either host.
   expect(createDirCallHosts(fake)).toEqual([]);
-  expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(0);
+  expectNoStart(fake);
   // Re-pinned to main's landed offline-fallback write-back (component 06b
   // review, round nine - see "a host that returns online after its offline
   // fallback stays on local"): the picker's fallback is recorded in the draft so
@@ -2353,7 +2348,7 @@ test("a restored create dialog whose preflight host is no longer selected aborts
   await user.click(await screen.findByRole("button", { name: "Create & start" }));
 
   expect(createDirCallHosts(fake)).toEqual([]);
-  expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(0);
+  expectNoStart(fake);
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(draft.fields.getState()).toMatchObject({ createDialogPath: null, createDialogHost: null });
   await waitFor(() => expect(toastKinds()).toEqual(["error"]));
@@ -2390,14 +2385,14 @@ test("a create confirmation waits for the selected host's catalogs before creati
   await user.click(screen.getByRole("button", { name: "Create & start" }));
 
   expect(createDirCallHosts(fake)).toEqual([]);
-  expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(0);
+  expectNoStart(fake);
   expect(screen.getByRole("dialog", { name: "Create directory?" })).toBeTruthy();
 
   act(() => releaseHarnesses({ data: [{ id: "evener", label: "evener", kind: "evener" }] }));
   await waitForStartReady();
 
   fireEvent.click(screen.getByRole("button", { name: "Create & start" }));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
   // The create and the launch both still name the host the path was preflighted
   // on, with the draft that host offered.
   expect(createDirCallHosts(fake)).toEqual(["buildbox"]);

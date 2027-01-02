@@ -8,6 +8,7 @@ import "../session/testing/editorGeometry";
 import { selectEditorText } from "../session/testing/editor";
 import {
   chooseHost,
+  expectNoStart,
   fillPrompt,
   installCanvasStubs,
   installSpawnTestHooks,
@@ -56,14 +57,14 @@ test("Enter sends waits for the file picker, then selects a result without launc
       vi.advanceTimersByTime(FILE_MENTION_DEBOUNCE_MS);
     });
     await user.keyboard("{Enter}");
-    expect(fake.calls.some((call) => call.method === "thread/start")).toBe(false);
+    expectNoStart(fake);
     await act(async () => {
       vi.advanceTimersByTime(500);
     });
     await waitFor(() => expect(fileOptions()).toHaveLength(1));
     await user.keyboard("{Enter}");
     expect(queryFileMenu()).toBeNull();
-    expect(fake.calls.some((call) => call.method === "thread/start")).toBe(false);
+    expectNoStart(fake);
   } finally {
     act(() => prefsStore.getState().setEnterToSend(false));
   }

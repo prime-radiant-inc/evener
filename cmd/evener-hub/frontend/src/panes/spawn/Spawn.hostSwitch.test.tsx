@@ -19,6 +19,7 @@ import {
   chooseHost,
   completionDraft,
   expectModelReadsDefault,
+  expectNoStart,
   expectWorkingDir,
   fillPrompt,
   hostTrigger,
@@ -380,7 +381,7 @@ test("an explicit Memory Off survives a host switch that can't honor it, and Sta
   expect(draft.fields.getState().advancedOverrides.memoryEnabled).toBe(false);
   expect(startButton().disabled).toBe(true);
   await user.click(startButton());
-  expect(fake.calls.some((call) => call.method === "thread/start")).toBe(false);
+  expectNoStart(fake);
 
   // The hold's way through: the notice's clear action.
   fireEvent.click(screen.getByTestId("spawn-memory-clear"));
@@ -422,7 +423,7 @@ test("a Memory Off holds Start when the selected host's schema answer fails", as
 
   expect(draft.fields.getState().advancedOverrides.memoryEnabled).toBe(false);
   await waitFor(() => expect(startButton().disabled).toBe(true));
-  expect(fake.calls.some((call) => call.method === "thread/start")).toBe(false);
+  expectNoStart(fake);
 });
 
 // The ⌘/Ctrl+Enter chord reaches the submit handler directly, past the
@@ -452,7 +453,7 @@ test("the Mod+Enter chord cannot submit past a held Memory Off", async () => {
 
   fireEvent.keyDown(promptField(), { key: "Enter", metaKey: true });
   await settled();
-  expect(fake.calls.some((call) => call.method === "thread/start")).toBe(false);
+  expectNoStart(fake);
 });
 
 // The values half of the preservation keeps a Memory Off alive while the
@@ -1392,7 +1393,7 @@ test("a local submission keeps the controller-local directory preflight", async 
 
   await user.click(startButton());
   expect(await screen.findByRole("button", { name: "Create & start" })).toBeTruthy();
-  expect(fake.calls.some((call) => call.method === "thread/start")).toBe(false);
+  expectNoStart(fake);
 });
 
 // Provider readiness is read from THIS controller (evener/instance/list). A

@@ -9,6 +9,7 @@ import { prefsStore } from "../../stores/prefs";
 import { getToasts } from "../../widgets/toast/store";
 import { editorCursor, selectEditorText } from "../session/testing/editor";
 import {
+  expectNoStart,
   installSpawnTestHooks,
   promptField,
   readyClient,
@@ -210,7 +211,7 @@ test("Tab and plain Enter commit the spawn menu; Mod+Enter submits instead", asy
   await user.keyboard("{Enter}");
 
   expect((promptField() as HTMLDivElement).textContent).toBe("/review ");
-  expect(fake.calls.some((call) => call.method === "thread/start")).toBe(false);
+  expectNoStart(fake);
 
   // Mod+Enter ALWAYS submits, even with the menu open: commit nothing.
   await user.clear(promptField());
@@ -309,7 +310,7 @@ test("Shift+Tab does not commit the spawn menu", async () => {
   // the prompt keeps its text and no completion is spliced in.
   await user.keyboard("{Shift>}{Tab}{/Shift}");
   expect((promptField() as HTMLDivElement).textContent).toBe("/re");
-  expect(fake.calls.some((c) => c.method === "thread/start")).toBe(false);
+  expectNoStart(fake);
 });
 
 test("reopening the identical token restarts the highlight at the first option", async () => {

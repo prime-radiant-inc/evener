@@ -17,6 +17,7 @@ import { SignInsCard } from "../settings/sections/signIns";
 import { readAttachmentBytes, SPAWN_DRAFT_PREFIX, savedDrafts } from "./spawnDraftStorage";
 import { resetSpawnDraftsForTests, selectSpawnDirectory, spawnDraftsStore, updateSpawnPrompt } from "./spawnDrafts";
 import {
+  capableClient,
   chooseHost,
   effortControl,
   expectResolvedDefaultModel,
@@ -36,6 +37,7 @@ import {
   settled,
   setupUser,
   setWorkingDir,
+  startCalls,
   startResponse,
   visitSpawnURL,
 } from "./spawnTestUtils";
@@ -57,15 +59,6 @@ beforeEach(() => {
   globalThis.indexedDB = new IDBFactory();
   window.history.pushState({}, "", `/new?dir=${CWD}`);
 });
-
-function capableClient(configure?: (fake: FakeClient) => void): FakeClient {
-  return readyClient((fake) => {
-    const init = fake.initializeResult;
-    if (!init) throw new Error("missing initializeResult");
-    fake.scriptHandshake({ ...init, features: { ...init.features, threadStartIdempotency: true } });
-    configure?.(fake);
-  });
-}
 
 async function openForm(client: FakeClient): Promise<void> {
   renderSpawn(client);
@@ -93,7 +86,7 @@ async function pressStart(): Promise<void> {
 }
 
 function starts(client: FakeClient): ThreadStartParams[] {
-  return client.calls.filter((call) => call.method === "thread/start").map((call) => call.params as ThreadStartParams);
+  return startCalls(client);
 }
 
 function draft() {
