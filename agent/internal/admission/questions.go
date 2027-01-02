@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/tool/askargs"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
 )
 
 // AskQuestion holds the text and labels needed for the pending set
@@ -154,4 +157,36 @@ func ProjectAskUserQuestions(normalized map[string]any, parsed []AskQuestion) []
 		})
 	}
 	return out
+}
+
+// CaptureAskFence validates an optional expected ask-revision fence against the
+// sampled pending ask snapshot and returns the durable capture recorded on the
+// client mutation precondition.
+func CaptureAskFence(question *appwire.PendingQuestion, state *appwire.PendingAskState, expected *uint64, generation string) (mutationstore.AskCapture, error) {
+	if err := appwire.ValidateAskFence(expected, generation); err != nil {
+		return mutationstore.AskCapture{}, err
+	}
+	if expected == nil {
+		return mutationstore.AskCapture{}, nil
+	}
+	if question == nil || state == nil || state.BootGeneration != generation || state.Revision != *expected || (len(state.Calls) == 0 && state.CalllessCount == 0) {
+		return mutationstore.AskCapture{}, appwire.WireError{Code: appwire.CodeConflict, Message: "pending question set changed", Data: appwire.ErrorData{EvenerErrorInfo: appwire.ErrorAskFenceMismatch}}
+	}
+	return mutationstore.AskCapture{
+		BootGeneration: state.BootGeneration,
+		Revision:       state.Revision,
+		Resolution:     schema.AskResolution{Calls: slices.Clone(state.Calls), LegacyCount: state.CalllessCount},
+	}, nil
+}
+
+// AskResolutionTurnIDs collects the distinct turn IDs referenced by resolution,
+// excluding exclude.
+func AskResolutionTurnIDs(resolution *schema.AskResolution, exclude string) []string {
+	var ids []string
+	for _, call := range resolution.Calls {
+		if call.TurnID != exclude {
+			ids = AppendAnswerTurnIDs(ids, call.TurnID)
+		}
+	}
+	return ids
 }

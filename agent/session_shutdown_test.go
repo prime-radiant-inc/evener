@@ -1285,8 +1285,8 @@ func TestSignalShutdownPreservesInterruptedClientTurnForRestore(t *testing.T) {
 		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
 	}
 	t.Cleanup(restored.Close)
-	if restored.recoveredTurnID != f.started.Turn.ID {
-		t.Fatalf("recoveredTurnID = %q, want %q", restored.recoveredTurnID, f.started.Turn.ID)
+	if got := restored.admission.RecoveredTurnID(); got != f.started.Turn.ID {
+		t.Fatalf("recoveredTurnID = %q, want %q", got, f.started.Turn.ID)
 	}
 	if runnableID, runnable := restored.runnableClientMutationStartTurnID(); !runnable || runnableID != f.started.Turn.ID {
 		t.Fatalf("runnable preserved turn = %q/%v, want %q runnable", runnableID, runnable, f.started.Turn.ID)

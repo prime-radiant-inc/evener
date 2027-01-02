@@ -474,9 +474,9 @@ func TestHeadlessDeadProcessQueueReservationLetsMessageRun(t *testing.T) {
 	}
 	drain := appwire.TurnDrainAsSteerParams{
 		ClientMutationID:      "drain",
-		ExpectedQueueRevision: store.store.Snapshot().QueueRevision,
+		ExpectedQueueRevision: store.Store().Snapshot().QueueRevision,
 	}
-	store.store.Faults.AfterReservation = func() error { return errors.New("stopped after the reservation") }
+	store.Store().Faults.AfterReservation = func() error { return errors.New("stopped after the reservation") }
 	if _, err := store.AcceptTurnDrainAsSteer(drain, actor); err == nil {
 		t.Fatal("the drain outlived its process")
 	}
@@ -489,7 +489,7 @@ func TestHeadlessDeadProcessQueueReservationLetsMessageRun(t *testing.T) {
 	if _, err := reopened.AcceptTurnDrainAsSteer(drain, actor); err != nil {
 		t.Fatalf("retry of the drain: %v", err)
 	}
-	if steering := reopened.store.Snapshot().SteeringOrder; len(steering) != 0 {
+	if steering := reopened.Store().Snapshot().SteeringOrder; len(steering) != 0 {
 		t.Fatalf("steering = %v, want none: the message runs already", steering)
 	}
 }
@@ -499,7 +499,7 @@ func TestHeadlessRecoveryReturnsUnrecordedClaimedStart(t *testing.T) {
 	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
 	accepted := acceptHeadlessStart(t, store, "start", "never recorded", false)
 	reopened := reopenHeadlessStore(t, stateDir)
-	waiting := reopened.store.Snapshot()
+	waiting := reopened.Store().Snapshot()
 	// However often an owner dies in this moment, it leaves the start as it was
 	// accepted.
 	for range 2 {
@@ -515,7 +515,7 @@ func TestHeadlessRecoveryReturnsUnrecordedClaimedStart(t *testing.T) {
 		if len(recovery.Outcomes) != 0 {
 			t.Fatalf("recovery outcomes = %+v, want none for a start that was not sent", recovery.Outcomes)
 		}
-		left := reopened.store.Snapshot()
+		left := reopened.Store().Snapshot()
 		if !reflect.DeepEqual(left.PendingExecutions, waiting.PendingExecutions) || !reflect.DeepEqual(left.Journal, waiting.Journal) ||
 			!reflect.DeepEqual(left.BudgetReservations, waiting.BudgetReservations) || left.AcceptedTurns != waiting.AcceptedTurns {
 			t.Fatalf("after recovery the store holds %+v, want the start as it was accepted: %+v", left, waiting)
@@ -695,7 +695,7 @@ func TestHeadlessRecoveryLeavesAnUnrecordedStartWaiting(t *testing.T) {
 // armStopFence journals an accepted but unfinished interrupt of the turn.
 func armStopFence(t *testing.T, store *HeadlessClientMutationStore, id, turnID string) {
 	t.Helper()
-	if err := store.store.Mutate(func(snapshot *mutationstore.Snapshot) error {
+	if err := store.Store().Mutate(func(snapshot *mutationstore.Snapshot) error {
 		snapshot.InterruptFence = &mutationstore.InterruptFence{ClientMutationID: id, ExpectedTurnID: turnID}
 		payload := json.RawMessage(`{"clientMutationId":"` + id + `"}`)
 		payloadHash := sha256.Sum256(payload)
@@ -750,7 +750,7 @@ func TestHeadlessRecoveryInterruptFenceEmitsInterruptedOutcome(t *testing.T) {
 	if len(recovery.Outcomes) != 1 || recovery.Outcomes[0].TurnID != claim.TurnID || recovery.Outcomes[0].Status != "interrupted" {
 		t.Fatalf("fenced recovery outcomes = %+v, want one interrupted turn", recovery.Outcomes)
 	}
-	if _, pending := store.store.Snapshot().PendingExecutions["start-fenced"]; pending {
+	if _, pending := store.Store().Snapshot().PendingExecutions["start-fenced"]; pending {
 		t.Fatal("fenced turn stayed pending after recovery")
 	}
 
@@ -792,7 +792,7 @@ func TestHeadlessRecoveryStopFenceHonorsRecordedCompletion(t *testing.T) {
 	if len(recovery.Outcomes) != 0 {
 		t.Fatalf("completed fenced turn emitted recovery outcomes: %+v", recovery.Outcomes)
 	}
-	snapshot := store.store.Snapshot()
+	snapshot := store.Store().Snapshot()
 	if snapshot.InterruptFence != nil {
 		t.Fatal("fence survived recovery")
 	}
@@ -896,10 +896,10 @@ func TestHeadlessRecoveryStopFenceQueuedPrompt(t *testing.T) {
 			}
 			queue, pending := reopened.QueueProjection()
 			if tc.wantHeld {
-				if !reopened.store.Snapshot().QueueHeld || queue.Depth != 1 || queue.ClientMutationIDs[0] != "queue-fenced" ||
+				if !reopened.Store().Snapshot().QueueHeld || queue.Depth != 1 || queue.ClientMutationIDs[0] != "queue-fenced" ||
 					len(pending) != 1 || pending[0].ExecutionState != "accepted" {
 					t.Fatalf("held queue = %+v pending=%+v QueueHeld=%t, want queue-fenced held",
-						queue, pending, reopened.store.Snapshot().QueueHeld)
+						queue, pending, reopened.Store().Snapshot().QueueHeld)
 				}
 			} else if queue.Depth != 0 || len(pending) != 0 {
 				t.Fatalf("queue after recovery = %+v pending=%+v, want empty", queue, pending)
@@ -960,7 +960,7 @@ func TestHeadlessInterruptKeepsTheFenceWhenDurabilityRefuses(t *testing.T) {
 	if !cancelled {
 		t.Fatal("the refusal skipped the cancellation")
 	}
-	snapshot := store.store.Committed()
+	snapshot := store.Store().Committed()
 	if snapshot.InterruptFence == nil || snapshot.InterruptFence.ExpectedTurnID != active.TurnID {
 		t.Fatalf("fence after the refusal = %+v, want it pending on %s", snapshot.InterruptFence, active.TurnID)
 	}
@@ -986,7 +986,7 @@ func TestHeadlessRecoverySteeringOutcomePass(t *testing.T) {
 			Completions: map[string]HeadlessCompletion{},
 		}
 		var recovery HeadlessRecovery
-		recovery.appendSteeringOutcomes(index, nil, "")
+		recovery.AppendSteeringOutcomes(index, nil, "")
 		if len(recovery.Outcomes) != 2 {
 			t.Fatalf("outcomes = %+v, want two", recovery.Outcomes)
 		}
@@ -1018,7 +1018,7 @@ func TestHeadlessRecoverySteeringOutcomePass(t *testing.T) {
 		recovery := HeadlessRecovery{Outcomes: []HeadlessRecoveredOutcome{
 			{TurnID: "turn_seen", ClientMutationID: "earlier", Status: "uncertain"},
 		}}
-		recovery.appendSteeringOutcomes(index, map[string]bool{"turn_dispatched": true}, "turn_fenced")
+		recovery.AppendSteeringOutcomes(index, map[string]bool{"turn_dispatched": true}, "turn_fenced")
 		if len(recovery.Outcomes) != 3 {
 			t.Fatalf("outcomes = %+v, want existing plus two steering outcomes", recovery.Outcomes)
 		}
@@ -1048,7 +1048,7 @@ func TestHeadlessRecoverySteeringOutcomePass(t *testing.T) {
 			"user":     "",
 			"missing":  "",
 		} {
-			if got := index.recordedSteering(id); got != want {
+			if got := index.RecordedSteering(id); got != want {
 				t.Fatalf("recordedSteering(%q) = %q, want %q", id, got, want)
 			}
 		}
@@ -1454,7 +1454,7 @@ func TestClientMutation_StartClaimedWithTranscriptRestoresRunnableWithoutDuplica
 		Input:            []appwire.InputItem{{Type: "text", Text: "resume after append"}},
 	}
 	started, claimed := acceptAndClaimStart(t, sess, params)
-	turn := schema.NewTurn(schema.TurnUserInput, admission.BuildUserInputMessage(claimed.Text, admissionImages(claimed.Images), nil))
+	turn := schema.NewTurn(schema.TurnUserInput, admission.BuildUserInputMessage(claimed.Text, claimed.Images, nil))
 	turn.ClientMutationID = claimed.ClientMutationID
 	turn.StableTurnID = claimed.StableTurnID
 	if err := sess.appendTurnAfterTranscriptWrite(
