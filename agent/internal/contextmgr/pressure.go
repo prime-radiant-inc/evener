@@ -545,3 +545,62 @@ func attentionTransparentRecentCutoff(history []schema.Turn, preserveRecent int)
 	}
 	return 0
 }
+
+// FoldablePrefix returns the cutoff index separating foldable history from the
+// preserveRecent non-resolution tail, and reports whether at least one
+// non-TurnAttentionResolution turn lies before that cutoff.
+func FoldablePrefix(history []schema.Turn, preserveRecent int) (cutoff int, foldable bool) {
+	if preserveRecent <= 0 {
+		return len(history), len(history) != 0
+	}
+	cutoff = attentionTransparentRecentCutoff(history, preserveRecent)
+	if cutoff <= 0 {
+		return 0, false
+	}
+	for j := cutoff - 1; j >= 0; j-- {
+		if history[j].Kind != schema.TurnAttentionResolution {
+			return cutoff, true
+		}
+	}
+	return 0, false
+}
+
+// HasFoldableTurns reports whether history holds turns older than preserve
+// that a compaction would fold once the in-flight TurnToolResults turn is
+// appended at the round seam, without allocating a simulated slice copy.
+func HasFoldableTurns(history []schema.Turn, preserve int) bool {
+	if preserve <= 0 {
+		return true
+	}
+	if preserve == 1 {
+		for _, turn := range history {
+			if turn.Kind != schema.TurnAttentionResolution {
+				return true
+			}
+		}
+		return false
+	}
+	_, foldable := FoldablePrefix(history, preserve-1)
+	return foldable
+}
+
+// Only new work consumes the early disclosure budget. The system prompt and
+// retained history already occupied part of the window at the first request.
+const (
+	EarlyCompactDisclosureFraction = 0.50
+	EarlyCompactTaskSeamFraction   = 0.125
+)
+
+// EarlyCompactThresholdTokens returns the token count at which an early
+// compact_context disclosure fires given the active window, cycle baseline,
+// and whether the caller is at a task-completion seam.
+func EarlyCompactThresholdTokens(window, baseline int, taskSeam bool) int {
+	if window <= baseline {
+		return 0
+	}
+	frac := EarlyCompactDisclosureFraction
+	if taskSeam {
+		frac = EarlyCompactTaskSeamFraction
+	}
+	return baseline + int(math.Ceil(float64(window-baseline)*frac))
+}

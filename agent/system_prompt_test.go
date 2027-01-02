@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/frontmatter"
 	"primeradiant.com/evener/agent/internal/workspace"
 	"primeradiant.com/evener/agent/plugin"
@@ -1218,8 +1219,8 @@ func TestContextLengthGuidanceFollowsTheCompactTool(t *testing.T) {
 			checkPromptInput(t, "canInstructTool compact_context", s.canInstructTool("compact_context"), registered)
 			data, _ := s.buildPromptData(s.env)
 			checkPromptToolSurface(t, s, data, "compact_context", registered)
-			nudge := selfCompactNudge(s.canInstructTool("compact_context"), nil)
-			checkPromptInput(t, "selfCompactNudge names compact_context", strings.Contains(nudge, "compact_context"), registered)
+			nudge := contextmgr.SelfCompactNudge(s.canInstructTool("compact_context"), nil)
+			checkPromptInput(t, "contextmgr.SelfCompactNudge names compact_context", strings.Contains(nudge, "compact_context"), registered)
 		})
 	}
 }

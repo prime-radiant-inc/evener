@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/schema"
 )
@@ -727,7 +728,7 @@ func TestSkillCompaction_LatchFirstSelectionWins(t *testing.T) {
 func TestSkillReloadSelection_NudgeListsLoadedSkills(t *testing.T) {
 	t.Parallel()
 	loaded := []string{"scope:probe"}
-	withTool := selfCompactNudge(true, loaded)
+	withTool := contextmgr.SelfCompactNudge(true, loaded)
 	if !strings.Contains(withTool, "scope:probe") {
 		t.Fatal("compact-tool nudge must list the loaded skill")
 	}
@@ -735,7 +736,7 @@ func TestSkillReloadSelection_NudgeListsLoadedSkills(t *testing.T) {
 		t.Fatal("compact-tool nudge must name the reload_skills selection parameter")
 	}
 
-	withoutTool := selfCompactNudge(false, loaded)
+	withoutTool := contextmgr.SelfCompactNudge(false, loaded)
 	if !strings.Contains(withoutTool, "scope:probe") {
 		t.Fatal("no-tool nudge must still list the loaded skill for awareness")
 	}
