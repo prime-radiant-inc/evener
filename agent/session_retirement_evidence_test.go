@@ -734,6 +734,51 @@ func TestRetirementAwaitingAnswerAndReply(t *testing.T) {
 	assertRetirementEvidenceEligible(t, c)
 }
 
+func TestRetirementChildRequiresReplayableTaskSteering(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []string{"input", "hook", "other daemon steering", "failed write", "stale snapshot"} {
+		t.Run(reason, func(t *testing.T) {
+			dir := t.TempDir()
+			s := newQueueSession(t, dir, SessionConfig{StateDir: dir, ToolsOnly: true, ToolsOnlyChild: true})
+			defer s.Close()
+			if reason == "failed write" {
+				if err := os.MkdirAll(queuesFilePath(dir, s.id), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := s.steerKind("current", events.SteeringKindCurrentTask); err != nil {
+				t.Fatal(err)
+			}
+			if reason != "failed write" && ExternalChildRetirementBlocked(s) {
+				t.Fatal("persisted task reminder blocked an idle child")
+			}
+			switch reason {
+			case "input":
+				enqueueTexts(t, s, "input")
+			case "hook":
+				if err := s.steerKind("hook", events.SteeringKindHookContext); err != nil {
+					t.Fatal(err)
+				}
+			case "other daemon steering":
+				if err := s.steerKind("other", events.SteeringKindNotification); err != nil {
+					t.Fatal(err)
+				}
+			case "failed write":
+				if warnings := warningMessages(s); len(warnings) != 1 {
+					t.Fatalf("write warnings: %v", warnings)
+				}
+			case "stale snapshot":
+				if err := saveQueues(dir, s.id, []steeringMessage{{Text: "prior", Kind: events.SteeringKindCurrentTask}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !ExternalChildRetirementBlocked(s) {
+				t.Fatal("child could retire with outstanding work")
+			}
+		})
+	}
+}
+
 func TestRetirementSafetyShellRecordLifecycle(t *testing.T) {
 	t.Parallel()
 	root := newQueuePersistTestSession(t, t.TempDir())
@@ -744,6 +789,9 @@ func TestRetirementSafetyShellRecordLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertRetirementEvidenceBlocked(t, c, "job")
+	if !ExternalChildRetirementBlocked(root) {
+		t.Fatal("external host ignored a running job")
+	}
 	// This is the owner's terminal-read settlement path: a result consumed
 	// synchronously owes no asynchronous completion notification.
 	if err := root.jobManager.finalizeKeptSync(runningJobByID(t, root.jobManager, rec.JobID), jobstore.StatusCompleted, "", nil); err != nil {
@@ -757,9 +805,13 @@ func TestRetirementSafetyShellRecordLifecycle(t *testing.T) {
 		t.Fatalf("original shell record not settled: %+v", got)
 	}
 	assertRetirementEvidenceEligible(t, c)
+	if ExternalChildRetirementBlocked(root) {
+		t.Fatal("settled job still blocks the external host")
+	}
 }
 
 func TestRetirementWatchActiveRegistration(t *testing.T) {
+	t.Parallel()
 	for _, trigger := range []string{"event", "one-shot", "repeating"} {
 		for _, claimFirst := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/claim-first-%t", trigger, claimFirst), func(t *testing.T) {
@@ -799,6 +851,9 @@ func TestRetirementWatchActiveRegistration(t *testing.T) {
 					t.Fatal(err)
 				}
 				assertRetirementEvidenceBlocked(t, c, "watch")
+				if !ExternalChildRetirementBlocked(root) {
+					t.Fatal("external host ignored a registered watch")
+				}
 				if _, err := root.jobManager.clearWatchByID(registered.WatchID); err != nil {
 					t.Fatal(err)
 				}

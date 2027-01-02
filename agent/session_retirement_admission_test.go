@@ -1758,3 +1758,96 @@ func TestRetirementTimerPreparationFailureRearmsFreshInterval(t *testing.T) {
 		t.Fatalf("consumer calls = %d, want 2", calls)
 	}
 }
+
+func TestRetirementExternalClaimFencesEvidence(t *testing.T) {
+	t.Parallel()
+	c, _ := newAckRetirementController(t)
+	blocked := []RetirementBlocker{{Category: "turn"}}
+	if err := c.AttachExternalRoot(nil, func() []RetirementBlocker {
+		if _, err := c.BeginMutation("", "input"); !errors.Is(err, ErrRetirementUnavailable) {
+			t.Fatalf("mutation during evidence: %v", err)
+		}
+		return blocked
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if snapshot := c.Snapshot(); len(snapshot.Blockers) != 0 {
+		t.Fatalf("snapshot before claim: %+v", snapshot)
+	}
+	if claim, snapshot, err := c.TryClaim(true); err != nil || claim != nil || !reflect.DeepEqual(snapshot.Blockers, blocked) {
+		t.Fatalf("blocked claim = %p, %+v, %v", claim, snapshot, err)
+	}
+	blocked = nil
+	release, err := c.BeginMutation("", "input")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claim, _, err := c.TryClaim(true); err != nil || claim != nil {
+		t.Fatalf("claim during mutation = %p, %v", claim, err)
+	}
+	release()
+	claim, _, err := c.TryClaim(true)
+	if err != nil || claim == nil {
+		t.Fatalf("idle claim = %p, %v", claim, err)
+	}
+	if _, err := c.Prepare(t.Context(), claim); !errors.Is(err, ErrRetirementUnavailable) {
+		t.Fatalf("native preparation of a sessionless claim: %v", err)
+	}
+	if err := c.Abort(claim, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Commit(claim); !errors.Is(err, ErrRetirementUnavailable) {
+		t.Fatalf("commit after abort: %v", err)
+	}
+}
+
+func TestRetirementExternalClaimIncludesSessionEvidence(t *testing.T) {
+	t.Parallel()
+	c, _ := newAckRetirementController(t)
+	root := newQueuePersistTestSession(t, t.TempDir())
+	defer root.Close()
+	root.getOrCreateGoalStore().Set("finish the job", time.Now())
+	if err := c.AttachExternalRoot(root, func() []RetirementBlocker {
+		return []RetirementBlocker{{Category: "turn", SessionID: root.ID()}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := []RetirementBlocker{{Category: "autonomous", SessionID: root.ID()}, {Category: "turn", SessionID: root.ID()}}
+	if claim, snapshot, err := c.TryClaim(true); err != nil || claim != nil || !reflect.DeepEqual(snapshot.Blockers, want) {
+		t.Fatalf("combined evidence = %p, %+v, %v", claim, snapshot, err)
+	}
+	if err := c.AttachRoot(root); err != nil {
+		t.Fatal(err)
+	}
+	if claim, snapshot, err := c.TryClaim(true); err != nil || claim != nil || !reflect.DeepEqual(snapshot.Blockers, want[:1]) {
+		t.Fatalf("native evidence = %p, %+v, %v", claim, snapshot, err)
+	}
+}
+
+func newAckRetirementController(t *testing.T) (*RetirementController, *retirementAckClock) {
+	t.Helper()
+	clk := newRetirementAckClock()
+	ctrl, err := NewRetirementController(time.Hour, clk)
+	if err != nil {
+		t.Fatalf("NewRetirementController: %v", err)
+	}
+	return ctrl, clk
+}
+
+func TestRetirementTimerCommitsExternalClaimWithoutSession(t *testing.T) {
+	t.Parallel()
+	ctrl, clk := newAckRetirementController(t)
+	h := startRetirementRun(t, ctrl, func(_ context.Context, claim *RetirementClaim) error {
+		return ctrl.Commit(claim)
+	})
+	if err := ctrl.AttachExternalRoot(nil, func() []RetirementBlocker { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if d := clk.awaitArm(t); d != time.Hour {
+		t.Fatalf("first arm = %v", d)
+	}
+	clk.Advance(time.Hour)
+	clk.fire(t)
+	h.awaitCall(t)
+	h.awaitPhase(t, "retiring")
+}

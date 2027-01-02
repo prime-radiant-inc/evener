@@ -142,7 +142,7 @@ func TestLaunchCancellationDuringPublication(t *testing.T) {
 					}
 				case "acp":
 					launch = func() error {
-						return serveACP(ctx, cancel, defaultServeDeps(), "fixture", id, dir, dir, runDir, "", 0, nil, "", acpFullLaunchConfig{})
+						return serveACP(ctx, cancel, defaultServeDeps(), "fixture", id, dir, dir, runDir, "", 0, nil, "", acpFullLaunchConfig{}, 0)
 					}
 				case "acp-child", "acp-reconcile":
 					driver := newACPDelegateDriver(dir, dir)

@@ -2769,6 +2769,11 @@
         {
           "name": "timeoutMillis",
           "type": "int64"
+        },
+        {
+          "name": "archived",
+          "type": "bool",
+          "omit": "empty"
         }
       ]
     },

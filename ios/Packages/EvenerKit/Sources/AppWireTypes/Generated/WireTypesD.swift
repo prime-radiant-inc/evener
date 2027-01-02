@@ -95,18 +95,22 @@ public struct DaemonIdentity: Codable, Hashable, Sendable {
 public struct DaemonIdleTimeoutSetParams: Codable, Hashable, Sendable {
     public var identity: DaemonIdentity
     public var timeoutMillis: Int
+    public var archived: Bool
 
     public init(
         identity: DaemonIdentity = DaemonIdentity(),
-        timeoutMillis: Int = 0
+        timeoutMillis: Int = 0,
+        archived: Bool = false
     ) {
         self.identity = identity
         self.timeoutMillis = timeoutMillis
+        self.archived = archived
     }
 
     private enum CodingKeys: String, CodingKey {
         case identity
         case timeoutMillis
+        case archived
     }
 
     public init(from decoder: any Decoder) throws {
@@ -117,12 +121,16 @@ public struct DaemonIdleTimeoutSetParams: Codable, Hashable, Sendable {
         let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
         self.identity = try container.decodeIfPresent(DaemonIdentity.self, forKey: .identity) ?? DaemonIdentity()
         self.timeoutMillis = try container.decodeIfPresent(Int.self, forKey: .timeoutMillis) ?? 0
+        self.archived = try container.decodeIfPresent(Bool.self, forKey: .archived) ?? false
     }
 
     public func encode(to encoder: any Encoder) throws {
         var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(self.identity, forKey: .identity)
         try container.encode(self.timeoutMillis, forKey: .timeoutMillis)
+        if self.archived {
+            try container.encode(self.archived, forKey: .archived)
+        }
     }
 }
 

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/appwire/appwiretest"
@@ -245,7 +246,7 @@ func TestACPSpawnSkipsNativeChecksAndUsesOnlyHostEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := t.TempDir()
-	h := HubSpawner{EvenerBinary: bin, RunDir: run}
+	h := HubSpawner{EvenerBinary: bin, RunDir: run, Cfg: Config{DaemonIdleTimeout: 7 * time.Minute}}
 	_, err = h.Spawn(t.Context(), req)
 	if err == nil {
 		t.Fatal("observer exited without rendezvous")

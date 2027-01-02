@@ -27,6 +27,34 @@ import (
 	"primeradiant.com/evener/internal/testswap"
 )
 
+func TestACPArchiveConfirmation(t *testing.T) {
+	_, root := endpointTestRoot(t)
+	token, err := hubedge.LoadOrCreateAuthToken(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := residentEntryForTest(t, 6101)
+	archive := closeOnCleanup(t, hubcore.NewArchiveStore(filepath.Join(root, "index.db")))
+	cfg := hubcore.WebConfig{Archive: archive, Past: hubcore.NewPastIndex(""), Roster: hubcore.NewRosterWithEntries(hubcore.LiveEntry{Entry: entry, SessionID: entry.SessionID})}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/rpc", newHubAppServer(cfg, appsource.NewRegistry()).ServeWebSocket)
+	started := time.Now().UTC()
+	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
+		restartFixtureHealth(t, w, r, started)
+	})
+	srv := httptest.NewServer(bearerGuard(token)(mux))
+	defer srv.Close()
+	publishRestartFixture(t, root, srv.Listener.Addr().String(), started)
+	for _, archived := range []bool{true, false} {
+		if err := archive.Set("", "session", entry.SessionID, archived, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if ConfirmDaemonArchive(t.Context(), root, daemonIdentity(entry).Generation) != archived || ConfirmDaemonArchive(t.Context(), root, "stale") {
+			t.Fatalf("generation confirmation disagrees with saved decision %t", archived)
+		}
+	}
+}
+
 func TestHubRestartCommandWaitsForNewIncarnation(t *testing.T) {
 	setBuild(t, "abc1234", "release")
 	t.Cleanup(func() { hubUpdateMu = sync.Mutex{} })

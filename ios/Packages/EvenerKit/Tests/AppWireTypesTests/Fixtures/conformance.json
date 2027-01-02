@@ -114,7 +114,7 @@
 {"type":"DaemonBlocker","variant":"zero","json":{"category":""}},
 {"type":"DaemonIdentity","variant":"full","json":{"ref":"ref","pid":1,"startedAt":"startedAt","generation":"generation"}},
 {"type":"DaemonIdentity","variant":"zero","json":{"ref":"","pid":0,"startedAt":"","generation":""}},
-{"type":"DaemonIdleTimeoutSetParams","variant":"full","json":{"identity":{"ref":"ref","pid":1,"startedAt":"startedAt","generation":"generation"},"timeoutMillis":2}},
+{"type":"DaemonIdleTimeoutSetParams","variant":"full","json":{"identity":{"ref":"ref","pid":1,"startedAt":"startedAt","generation":"generation"},"timeoutMillis":2,"archived":true}},
 {"type":"DaemonIdleTimeoutSetParams","variant":"zero","json":{"identity":{"ref":"","pid":0,"startedAt":"","generation":""},"timeoutMillis":0}},
 {"type":"DaemonIdleTimeoutSetResponse","variant":"full","json":{"lifecycle":{"phase":"phase","timeoutMillis":1,"eligibleSince":"eligibleSince","deadline":"deadline","blockers":[{"category":""}],"failure":"failure"}}},
 {"type":"DaemonIdleTimeoutSetResponse","variant":"zero","json":{"lifecycle":{"phase":"","timeoutMillis":0,"blockers":null}}},

@@ -11,9 +11,11 @@ import (
 
 	"github.com/spf13/afero"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/filecheck"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/task"
 )
@@ -25,6 +27,9 @@ type JobObservation struct {
 	Running      bool
 	WatchPending bool
 	Busy         bool
+	// A non-nil list belongs to a parent-driven child. Only the next explicit
+	// run can deliver its completion notices, even while it remains resident.
+	ChildCompletions []delivery.AwaitedNotificationKey
 }
 
 func (jobs JobObservation) liveBlockers(sessionID string, reportUnreadable bool) []Blocker {
@@ -46,7 +51,18 @@ func (jobs JobObservation) Evidence(sessionID string) ([]Blocker, error) {
 	if err != nil {
 		return append(blockers, Blocker{Category: "unsupported", SessionID: sessionID}), err
 	}
-	if hasPendingNotification(events, sessionID) {
+	if jobs.ChildCompletions != nil {
+		records := jobstore.Fold(events)
+		for _, key := range jobs.ChildCompletions {
+			record := records[key.JobID]
+			if record != nil && record.TerminalGen == key.TerminalGen {
+				if rearm, _ := job.RearmTerminalNotification(record, sessionID); rearm {
+					continue
+				}
+			}
+			return append(blockers, Blocker{Category: "notification", SessionID: sessionID}), nil
+		}
+	} else if hasPendingNotification(events, sessionID) {
 		blockers = append(blockers, Blocker{Category: "notification", SessionID: sessionID})
 	}
 	return blockers, nil

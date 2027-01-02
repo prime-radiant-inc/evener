@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/naming"
@@ -18,6 +21,13 @@ import (
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/schema"
 )
+
+// ExternalChildRetirementBlocked reports a host's local obligations, including jobs and
+// watches. The external owner fences admission and checks each host separately.
+func ExternalChildRetirementBlocked(s *Session) bool {
+	blockers, err := s.retirementEvidence()
+	return err != nil || len(blockers) != 0
+}
 
 // RetirementClock exposes the existing injectable clock boundary to daemon callers.
 type RetirementClock = clock.Clock
@@ -69,6 +79,28 @@ func (c *RetirementController) AttachRoot(root *Session) error {
 	return c.retirementController.AttachRoot(retirementRootAdapter{s: root})
 }
 
+// AttachExternalRoot publishes a runtime that prepares its own retirement.
+// Tools hosts also have a Session; thin workers rely on external evidence alone.
+func (c *RetirementController) AttachExternalRoot(root *Session, evidence func() []RetirementBlocker) error {
+	if evidence == nil {
+		return errors.New("external retirement evidence is required")
+	}
+	return c.retirementController.AttachRoot(&externalRetirementRoot{retirementRootAdapter{s: root}, evidence})
+}
+
+type externalRetirementRoot struct {
+	retirementRootAdapter
+	evidence func() []RetirementBlocker
+}
+
+func (a *externalRetirementRoot) FenceAndReadRetirementEvidence(claim *RetirementClaim) ([]RetirementBlocker, error) {
+	if a.s == nil {
+		return a.evidence(), nil
+	}
+	blockers, err := a.retirementRootAdapter.FenceAndReadRetirementEvidence(claim)
+	return append(blockers, a.evidence()...), err
+}
+
 // RealRetirementClock returns the production wall clock for daemon callers
 // (cmd/evener serve) that cannot import the agent-internal clock package.
 func RealRetirementClock() RetirementClock { return clock.Real() }
@@ -81,10 +113,13 @@ type retirementRootAdapter struct {
 }
 
 func (a retirementRootAdapter) AttachRetirementController(c *retirement.Controller) bool {
-	return a.s.retirementController.CompareAndSwap(nil, c) || a.s.retirementController.Load() == c
+	return a.s == nil || a.s.retirementController.CompareAndSwap(nil, c) || a.s.retirementController.Load() == c
 }
 
 func (a retirementRootAdapter) NonBlockingRetirementEvidence(includeNaming bool) []RetirementBlocker {
+	if a.s == nil {
+		return nil
+	}
 	if tree := a.s.delegateController; tree != nil {
 		return tree.retirementNonBlockingEvidenceRead(includeNaming)
 	}
@@ -103,13 +138,18 @@ func (a retirementRootAdapter) FenceAndReadRetirementEvidence(claim *RetirementC
 }
 
 func (a retirementRootAdapter) ClearRetirementFence(claim *RetirementClaim) {
+	if a.s == nil {
+		return
+	}
 	if tree := a.s.delegateController; tree != nil {
 		tree.clearRetirementFence(claim)
 	}
 }
 
 func (a retirementRootAdapter) WakeRunnableInputAfterResidency() {
-	a.s.wakeRunnableInputAfterResidency()
+	if a.s != nil {
+		a.s.wakeRunnableInputAfterResidency()
+	}
 }
 
 // beginRetirementMutation must be called before any owner lock or first effect.
@@ -139,8 +179,12 @@ func (s *Session) retirementInputBlockers() []RetirementBlocker {
 	if s.state == SessionProcessing || s.goal.InTurnLocked() || !s.turnStartedAt.IsZero() {
 		blockers = append(blockers, RetirementBlocker{Category: "turn", SessionID: s.id})
 	}
-	// Tools-only workers consume their own external startup state.
-	if s.inbox.HasQueued() || (!s.cfg.ToolsOnly && s.sessionStartHookStop != "") {
+	// External startup output waits for the first prompt. Resume hooks cannot
+	// reproduce it, and reading it must not start an autonomous turn.
+	startup := len(s.externalStartupContext) != 0 || s.externalStartupStop != ""
+	// The full evidence read checks whether a child can restore its steering.
+	queued := s.inbox.InputDepth() != 0 || (!s.cfg.ToolsOnlyChild && s.inbox.HasQueued())
+	if queued || startup || (!s.cfg.ToolsOnly && s.sessionStartHookStop != "") {
 		blockers = append(blockers, RetirementBlocker{Category: "input", SessionID: s.id})
 	}
 	s.mu.Unlock()
@@ -174,12 +218,33 @@ func (s *Session) retirementDelegateBlockers() []RetirementBlocker {
 	return nil
 }
 
+// Child task reminders wait for the next run. Persistence failures only warn,
+// so compare the live queue with what resumeToolsOnly would actually restore.
+func childTaskSteeringReplayable(s *Session) bool {
+	s.mu.Lock()
+	queued := s.inbox.SteeringSnapshot()
+	s.mu.Unlock()
+	if len(queued) == 0 {
+		return true
+	}
+	for _, entry := range queued {
+		if entry.Kind != events.SteeringKindCurrentTask && entry.Kind != events.SteeringKindTasksDone {
+			return false
+		}
+	}
+	saved, err := loadQueues(s.stateDir, s.id)
+	return err == nil && reflect.DeepEqual(queued, admission.DaemonSourced(saved))
+}
+
 // retirementEvidence reads only this Session's owners. The shared delegate
 // controller invokes it once per exact resident, outside its mutex and before
 // revalidating the captured tree version and pointers. It never scans that tree.
 func (s *Session) retirementEvidence() ([]RetirementBlocker, error) {
 	blockers := s.retirementLocalBlockers()
 	blockers = append(blockers, s.retirementDelegateBlockers()...)
+	if s.cfg.ToolsOnlyChild && !childTaskSteeringReplayable(s) {
+		blockers = append(blockers, RetirementBlocker{Category: "input", SessionID: s.id})
+	}
 	// Root attention cached behind a Stop's park or a permanent provider
 	// failure's pause is not work this process can do: it waits for the user,
 	// and both the attention (transcript fold) and the park (the durable
@@ -198,6 +263,14 @@ func (s *Session) retirementEvidence() ([]RetirementBlocker, error) {
 	}
 	if s.jobManager != nil {
 		jobs := s.jobManager.retirementObservation(false)
+		if s.cfg.ToolsOnlyChild {
+			s.pendingJobNotifsMu.Lock()
+			jobs.ChildCompletions = s.jobNotifs.QueuedCompletions()
+			if len(jobs.ChildCompletions) != s.jobNotifs.Owed() {
+				blockers = append(blockers, RetirementBlocker{Category: "notification", SessionID: s.id})
+			}
+			s.pendingJobNotifsMu.Unlock()
+		}
 		local, err := jobs.Evidence(s.id)
 		blockers = append(blockers, local...)
 		if err != nil {
@@ -320,7 +393,8 @@ func (s *Session) retirementLocalBlockersWithNaming(includeNaming bool) []Retire
 	s.mu.Unlock()
 	s.pendingJobNotifsMu.Lock()
 	retry := s.jobNotifs.RetryState()
-	if s.jobNotifs.Owed() != 0 || retry.Active() || s.jobNotifyCallbacks != 0 {
+	// The full check matches child notices against their durable generations.
+	if (!s.cfg.ToolsOnlyChild && s.jobNotifs.Owed() != 0) || retry.Active() || s.jobNotifyCallbacks != 0 {
 		blockers = append(blockers, RetirementBlocker{Category: "notification", SessionID: s.id})
 	}
 	s.pendingJobNotifsMu.Unlock()
