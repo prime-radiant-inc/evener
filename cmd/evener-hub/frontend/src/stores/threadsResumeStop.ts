@@ -1132,7 +1132,6 @@ export function createThreadsResumeStop(deps: ThreadsResumeStopDeps) {
     endStop,
     armShutdownDispatchGate,
     resumeStopFence,
-    resumeStopBaseline,
     resumeFencedForSend,
     endResumeSwap,
     resumeSwapTargetFor,

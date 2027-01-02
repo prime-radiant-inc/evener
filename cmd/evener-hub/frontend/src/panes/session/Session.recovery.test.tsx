@@ -9,6 +9,7 @@ import { ClientProvider } from "../../shell/clientContext";
 import { conversationPaneLifetime } from "../../shell/paneLifetime";
 import { paneToURL, urlToPane } from "../../shell/routing";
 import { type OpenPaneRecord, workspaceStore } from "../../shell/workspace";
+import { isSendResumes } from "../../stores/recoveryFence";
 import { sessionActivitySnapshot } from "../../stores/sessionActivity";
 import {
   activityContext,
@@ -18,7 +19,7 @@ import {
   answerActivityRead,
 } from "../../stores/sessionActivityTestUtils";
 import { holdIndexedDBEvent } from "../../stores/testing/stalledIndexedDB";
-import { sendResumesModel, subscribeMutationPersistence, threadsStore } from "../../stores/threads";
+import { hasBlockedUnknown, hasQueuedNonSend, subscribeMutationPersistence, threadsStore } from "../../stores/threads";
 import { ALL_CAPABILITIES as CAPABILITIES } from "../../threadTestUtils";
 import { PaneScaffold, Toast } from "../../widgets";
 import { toastKinds } from "../../widgets/toast/toastTestUtils";
@@ -155,6 +156,20 @@ test("offers explicit resume after restart even without pending messages", async
   expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
   expect(resumeTransport).toHaveBeenCalledWith("ref_a", { beforeRequest: expect.any(Function) });
 });
+
+function sendResumesModel(ref: string): boolean {
+  const state = threadsStore.getState();
+  const model = state.threads.get(ref);
+  return (
+    model !== undefined &&
+    isSendResumes(model, state.restartBlockingObligations.has(ref), {
+      stopInFlight: state.stoppingRefs.has(ref),
+      uncertainMessages: hasBlockedUnknown(ref),
+      queuedNonSend: hasQueuedNonSend(ref),
+      mutationStateAuthoritative: state.mutationAuthorityRefs.has(ref),
+    })
+  );
+}
 
 test.each(["success", "refused"])(
   "failed initial read has confirmed recovery without navigation: %s",
