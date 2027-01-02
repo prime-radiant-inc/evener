@@ -25,13 +25,14 @@ type sessionOperations struct {
 	// hubID is this hub's durable nonsecret identity, from the identity
 	// store. It names the hub in session-tools bindings and the bridge
 	// identify exchange; it carries no authority.
-	hubID      string
-	navigation *NavigationService
-	roster     attentionBroker // fallback for standalone AppRPC servers without navigation
-	resolve    topLevelSessionResolver
-	relays     *hubRelay
-	server     *appserver.Server
-	schedules  *hubSchedules
+	hubID        string
+	navigation   *NavigationService
+	sharedRoster *attentionBroker
+	roster       attentionBroker // fallback for standalone AppRPC servers without a shared broker
+	resolve      topLevelSessionResolver
+	relays       *hubRelay
+	server       *appserver.Server
+	schedules    *hubSchedules
 	// messageRates limits how fast each session messages others.
 	messageRates sessionMessageRates
 	controllers  controllerHubs

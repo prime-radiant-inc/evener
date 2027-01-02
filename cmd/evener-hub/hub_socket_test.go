@@ -899,7 +899,7 @@ func TestHubSnapshotWakePublishesAllThreeSnapshots(t *testing.T) {
 	web.sources.Add(offlineHost)
 	client := dialHubRPCInitialized(t, hub)
 
-	sub, err := web.navigation.roster.Subscribe(appwire.ManagerView{Ref: "local:manager", Manager: true})
+	sub, err := web.roster.Subscribe(appwire.ManagerView{Ref: "local:manager", Manager: true})
 	if err != nil {
 		t.Fatal(err)
 	}

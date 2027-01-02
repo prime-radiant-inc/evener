@@ -12,8 +12,8 @@ import (
 const rosterBatchLimit = 256
 
 func (o *sessionOperations) rosterBroker() *attentionBroker {
-	if o.navigation != nil {
-		return &o.navigation.roster
+	if o.sharedRoster != nil {
+		return o.sharedRoster
 	}
 	return &o.roster
 }
