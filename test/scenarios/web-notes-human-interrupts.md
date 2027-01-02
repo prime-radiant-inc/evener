@@ -14,7 +14,7 @@ pinned at unit level by
 and at e2e level by step 6 below).
 
 The Go layer covers the store, the steer, and the gate with unit tests
-(`agent/session_notes_provenance_test.go:TestSetHumanNoteStoresAndSteers`,
+(`agent/session_notes_durability_test.go:TestSetHumanNoteStoresAndSteers`,
 `TestSetHumanNoteRetryOfOneOuterIDSteersOnce`,
 `cmd/evener-hub/app_rpc_test.go:1489`
 `TestHubRPCCapabilityGatedActionsRejectBeforeReachingSource`); this is the live-stack
@@ -330,7 +330,7 @@ above is what keeps this run's sessions out of them.
   label loss. The note and notification are accepted together; ordinary
   pending-steering delivery handles wake/recovery/consumption.
 - **The pure store/steer logic is already unit-tested** —
-  `agent/session_notes_provenance_test.go:TestSetHumanNoteStoresAndSteers` pins
+  `agent/session_notes_durability_test.go:TestSetHumanNoteStoresAndSteers` pins
   the mutation id, the kind, and the text. If those pass and this card fails,
   the break is in the wiring (relay, gate, projection, or envelope), not the
   store.
