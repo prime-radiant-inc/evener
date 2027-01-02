@@ -7,24 +7,36 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/oklog/ulid/v2"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/internal/turn"
+	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/execsupport/shellquote"
 	"primeradiant.com/evener/internal/appprojector"
 	"primeradiant.com/evener/llm"
 )
@@ -2247,5 +2259,339 @@ func TestSetStateIfOpenLocked(t *testing.T) {
 	s.setStateIfOpenLocked(SessionIdle)
 	if s.state != SessionProcessing {
 		t.Fatalf("state changed while closing: %v", s.state)
+	}
+}
+
+func TestIdleLifecycleJobsHooksAndCloseExport(t *testing.T) {
+	t.Parallel()
+	root, work := t.TempDir(), t.TempDir()
+	owner, err := llm.NewSessionOwnershipAPILogger(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	contender, err := llm.NewSessionOwnershipAPILogger(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer contender.Close()
+	client := llm.NewClient()
+	client.Use(owner)
+	env := execenv.NewLocalExecutionEnvironment(work)
+	tests := testConfig{skipGitSnapshot: true, minimalSystemPrompt: true}
+	plainExport := filepath.Join(root, "plain.json")
+	s, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), env, SessionConfig{
+		StateDir: root, AcquireSessionOwnership: owner.ReserveSession, ExportATIFPath: plainExport, testOnly: tests,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	id := s.ID()
+	path := schema.SessionTranscriptPath(root, id)
+	input := strings.Repeat("a", 128<<10)
+	s.appendTurn(schema.TurnUserInput, llm.User(input))
+
+	runJob := func(s *Session, env *execenv.LocalExecutionEnvironment, output string) string {
+		t.Helper()
+		result := runShell(t.Context(), s.jobManager, env, shelltool.Request{
+			Command: "printf %s " + shellquote.Literal(output), Mode: shelltool.Foreground, WorkingDir: work,
+		})
+		if result.ExitCode == nil || *result.ExitCode != 0 || result.Settle == nil {
+			t.Fatalf("shell job: %+v", result)
+		}
+		return result.Settle(true)
+	}
+	checkOutput := func(job, want string) string {
+		t.Helper()
+		read, err := jobview.LoadSessionJobRecord(root, id, job, nil)
+		if err != nil || !read.Found() || !filepath.IsAbs(read.Record().OutputPath) {
+			t.Fatalf("absolute output reference for %s: %+v, %v", job, read.Record(), err)
+		}
+		page, ok, err := LoadSessionJobOutputPage(root, id, job, nil, 1024, nil)
+		if err != nil || !ok || page.Data != want {
+			t.Fatalf("job %s output: %q, found=%v, err=%v", job, page.Data, ok, err)
+		}
+		return read.Record().OutputPath
+	}
+	oldJob := runJob(s, env, "one")
+	oldOutput := checkOutput(oldJob, "one")
+	closeWithIdleHook(t, s, path, contender)
+	control := readExportedATIF(t, plainExport)
+	if control.SessionID != id || len(control.Steps) != 1 || control.Steps[0].Message != input {
+		t.Fatalf("plain export: session=%q steps=%d", control.SessionID, len(control.Steps))
+	}
+
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	transcripttest.Archive(t, path)
+	if checkOutput(oldJob, "one") != oldOutput {
+		t.Fatal("archive moved retained output")
+	}
+	meta, err := schema.LoadSessionMeta(root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumedExport := filepath.Join(root, "resumed.json")
+	env = execenv.NewLocalExecutionEnvironment(work)
+	resumed, err := RestoreSessionFromMetaWithConfig(client, NewOpenAIProfile("gpt-5.2"), env, meta, RestoreSessionConfig{
+		StateDir: root, AcquireSessionOwnership: owner.ReserveSession, ExportATIFPath: resumedExport, testOnly: tests,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resumed.Close()
+	// Append through the restored writer without changing the model-visible trajectory.
+	notice := schema.NoticeInfo{Kind: schema.NoticeTurnLimit, TurnLimit: &schema.TurnLimitNotice{MaxTurns: 1}}
+	if !resumed.recordTranscriptOnlyAt(schema.Turn{Kind: schema.TurnNotice, Notice: &notice}, transcript.PlaceSession).Recorded {
+		t.Fatal("restored session did not record the notice")
+	}
+	newJob := runJob(resumed, env, "two")
+	newOutput := checkOutput(newJob, "two")
+	closeWithIdleHook(t, resumed, path, contender)
+	if checkOutput(oldJob, "one") != oldOutput || checkOutput(newJob, "two") != newOutput {
+		t.Fatal("restore moved retained output")
+	}
+	if got := readExportedATIF(t, resumedExport); !reflect.DeepEqual(got, control) {
+		t.Fatalf("resumed export differs: session=%q steps=%d", got.SessionID, len(got.Steps))
+	}
+}
+
+func TestIdleLifecycleHookWithoutPersistence(t *testing.T) {
+	t.Parallel()
+	s, err := NewSession(llm.NewClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{
+		testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeWithIdleHook(t, s, "", nil)
+}
+
+func closeWithIdleHook(t *testing.T, s *Session, path string, contender *llm.APILogger) {
+	t.Helper()
+	input := filepath.Join(t.TempDir(), "hook.json")
+	runner := hooks.NewRunner(nil, "")
+	runner.Add(plugin.HookSessionEnd, plugin.RegisteredHook{
+		Matcher: "*", Type: "command", Command: "cat > " + shellquote.Literal(input), Timeout: 30,
+	})
+	var checked bool
+	runner.SetEventCallbackContext(func(_ context.Context, kind events.EventKind, _ events.EventData) {
+		if kind != events.EventHookEnd || path == "" {
+			return
+		}
+		checked = true
+		if err := contender.ReserveSession(s.ID()); !errors.Is(err, llm.ErrAPILogTargetLocked) {
+			t.Errorf("session reservation at hook end: %v", err)
+		}
+		release, err := transcript.GuardRemoval(path)
+		if release != nil {
+			release()
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			t.Errorf("writer claim at hook end: %v", err)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil || len(raw) == 0 {
+			t.Errorf("hook transcript: bytes=%d err=%v", len(raw), err)
+		}
+		for line := range bytes.Lines(raw) {
+			if !json.Valid(line) {
+				t.Errorf("hook transcript is not plain JSONL")
+				break
+			}
+		}
+	})
+	s.hookRunner = runner
+	s.Close()
+	data, err := os.ReadFile(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hook map[string]any
+	if err := json.Unmarshal(data, &hook); err != nil {
+		t.Fatal(err)
+	}
+	got, present := hook["transcript_path"]
+	if path == "" {
+		if present {
+			t.Fatalf("unpersisted hook got path %v", got)
+		}
+	} else if !checked || got != path {
+		t.Fatalf("hook path=%v want=%q checked=%v", got, path, checked)
+	}
+}
+
+// lifecycleTestSession builds a session matching the lifecycle harness config
+// (fake clock, deny env, per-child factory), returning it plus the fake clock and
+// an events-drain join. It is the shared rig for the C1/C2 op tests below.
+func lifecycleTestSession(t *testing.T, parentResponder func(llm.Request) llm.Response, factory func() *llm.Client) (*Session, *agenttest.FakeClock) {
+	t.Helper()
+	clk := agenttest.NewFakeClock()
+	env := &agenttest.DenyEnv{WorkDir: lifecycleWorkDir}
+
+	client := llm.NewClient()
+	client.Register(&agenttest.ScriptedAdapter{Provider: "openai", Responder: parentResponder})
+	cfg := SessionConfig{
+		clock:                 clk,
+		MaxSubagentDepth:      1,
+		MaxToolRoundsPerInput: 10,
+		LLMSleep:              func(_ context.Context, d time.Duration) error { clk.Sleep(d); return nil },
+	}
+	cfg.testOnly.childClientFactory = factory
+
+	sess, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), env, cfg)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	drainDone := make(chan struct{})
+	go func() {
+		for range sess.Events() {
+		}
+		close(drainDone)
+	}()
+	t.Cleanup(func() {
+		sess.Close()
+		<-drainDone
+	})
+	return sess, clk
+}
+
+// TestRestoreSessionConfigUsesInjectedClock keeps the restore path on the same
+// deterministic clock boundary as NewSession. Stateful fuzzers advance this
+// clock to settle job and watch work without relying on wall time.
+func TestRestoreSessionConfigUsesInjectedClock(t *testing.T) {
+	t.Parallel()
+	clk := agenttest.NewFakeClock()
+	client := llm.NewClient()
+	client.Register(&agenttest.ScriptedAdapter{
+		Provider:  "openai",
+		Responder: func(llm.Request) llm.Response { return agenttest.FinalResponse("done") },
+	})
+
+	sess, err := RestoreSessionFromMetaWithConfig(
+		client,
+		NewOpenAIProfile("gpt-5.2"),
+		&agenttest.DenyEnv{WorkDir: t.TempDir()},
+		schema.SessionMeta{ID: ulid.Make().String(), ProfileID: "openai", Model: "gpt-5.2", CreatedAt: clk.Now()},
+		RestoreSessionConfig{
+			StateDir: t.TempDir(),
+			clock:    clk,
+			testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+		},
+	)
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	defer sess.Close()
+
+	if sess.clock != clk {
+		t.Fatalf("restored session clock = %T, want injected fake clock", sess.clock)
+	}
+	if sess.jobManager.clock != clk {
+		t.Fatalf("restored job manager clock = %T, want injected fake clock", sess.jobManager.clock)
+	}
+}
+
+func TestRestoreSessionLifetimeOwnsRootAndChild(t *testing.T) {
+	t.Parallel()
+	owner, cancelOwner := context.WithCancel(context.Background())
+	client := llm.NewClient()
+	client.Register(&agenttest.ScriptedAdapter{
+		Provider:  "openai",
+		Responder: func(llm.Request) llm.Response { return agenttest.FinalResponse("done") },
+	})
+	meta := schema.SessionMeta{
+		ID:        ulid.Make().String(),
+		ProfileID: "openai",
+		Model:     "gpt-5.2",
+		Config:    (SessionConfig{MaxSubagentDepth: 1}).toSnapshot(),
+	}
+	restored, err := RestoreSessionFromMetaWithConfig(
+		client,
+		NewOpenAIProfile("gpt-5.2"),
+		&agenttest.DenyEnv{WorkDir: t.TempDir()},
+		meta,
+		RestoreSessionConfig{
+			LifetimeContext: owner,
+			StateDir:        t.TempDir(),
+			testOnly: testConfig{
+				skipGitSnapshot:     true,
+				minimalSystemPrompt: true,
+				noSyncJobStore:      true,
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	t.Cleanup(restored.Close)
+
+	prepared := prepareStableChild(t, restored, delegateArgs{Task: "child task"})
+	t.Cleanup(prepared.runCancel)
+	t.Cleanup(prepared.sub.sess.Close)
+
+	for name, done := range map[string]<-chan struct{}{
+		"root":  restored.sessionCtx.Done(),
+		"child": prepared.sub.sess.sessionCtx.Done(),
+	} {
+		select {
+		case <-done:
+			t.Fatalf("%s context ended before owner cancellation", name)
+		default:
+		}
+	}
+
+	cancelOwner()
+	for name, done := range map[string]<-chan struct{}{
+		"root":  restored.sessionCtx.Done(),
+		"child": prepared.sub.sess.sessionCtx.Done(),
+	} {
+		select {
+		case <-done:
+		default:
+			t.Fatalf("%s context outlived restored-session owner", name)
+		}
+	}
+}
+
+// TestLifecycleBackgroundShellQuiesces proves the C2 path: a turn that issues a
+// background shell tool call actually starts a background job, and quiesceJobs
+// drives it to a terminal status deterministically.
+func TestLifecycleBackgroundShellQuiesces(t *testing.T) {
+	t.Parallel()
+	var round atomic.Int64
+	responder := func(llm.Request) llm.Response {
+		if round.Add(1) == 1 {
+			return buildResponse(kindShellBackground, 0)
+		}
+		return agenttest.FinalResponse("done")
+	}
+	sess, clk := lifecycleTestSession(t, responder, nil)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := sess.ProcessInput(ctx, "run a background job", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	quiesceJobs(sess, clk)
+
+	if running := sess.jobManager.runningJobIDs(); len(running) != 0 {
+		t.Fatalf("after quiesce, %d jobs still running, want 0", len(running))
+	}
+	jobs := sess.jobManager.listing().List(jobview.Filter{})
+	var shellJobs int
+	for _, rec := range jobs {
+		if rec.Type == jobstore.JobShell {
+			shellJobs++
+			if !rec.Status.IsTerminal() {
+				t.Fatalf("background shell job %s status = %s, want terminal", rec.JobID, rec.Status)
+			}
+		}
+	}
+	if shellJobs != 1 {
+		t.Fatalf("found %d shell jobs, want exactly 1 (background job must actually start)", shellJobs)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -23,9 +24,12 @@ import (
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
+	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/apptranscript"
@@ -1975,5 +1979,1217 @@ func TestLastMessage_SurvivesRestore(t *testing.T) {
 	defer sess.Close()
 	if got := sess.Meta().LastMessage; got != meta.LastMessage {
 		t.Fatalf("restored LastMessage = %q, want %q", got, meta.LastMessage)
+	}
+}
+
+func warningEvents(capturedEvents []events.SessionEvent) []events.WarningData {
+	var warnings []events.WarningData
+	for _, event := range capturedEvents {
+		if event.Kind != events.EventWarning {
+			continue
+		}
+		warning, ok := event.Data.(events.WarningData)
+		if ok {
+			warnings = append(warnings, warning)
+		}
+	}
+	return warnings
+}
+
+// standingRequestTokens measures one input's standing request -- the system
+// prompt, the tool schemas, and that input -- by running it through a throwaway
+// session whose context window is wide enough that no warning or compaction
+// interferes, then estimating the captured request's input tokens. Warning tests size their window or their history
+// from this measurement, so a prompt rewrite cannot move the request across a
+// threshold a hardcoded constant pinned. cfg is the measured session's
+// configuration, since settings such as StateDir add prompt sections. The probe
+// client also answers the test session namer, so a profile built with
+// withTestSessionNamer does not spend the probe's single scripted step.
+func standingRequestTokens(t *testing.T, dir string, profile *provider.Profile, cfg SessionConfig, input string) int {
+	t.Helper()
+	adapter := newFakeAdapter(profile.ID(), func(req llm.Request) llm.Response { return agenttest.FinalResponse("ok") })
+	client := llm.NewClient()
+	client.Register(adapter)
+	registerTestSessionNamer(client)
+	sess, err := NewSession(client, withContextWindow(profile, 8_000_000), execenv.NewLocalExecutionEnvironment(dir), cfg)
+	if err != nil {
+		t.Fatalf("probe NewSession: %v", err)
+	}
+	muteNoteElicitation(sess)
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, input, nil); err != nil {
+		t.Fatalf("probe ProcessInput: %v", err)
+	}
+	sess.Close()
+	reqs := adapter.Requests()
+	if len(reqs) == 0 {
+		t.Fatal("probe captured no model request")
+	}
+	return llm.EstimateInputTokensForResolved(profile.Resolved(), reqs[0]).Tokens
+}
+
+func assertWarningPrecedesCompaction(t *testing.T, captured []events.SessionEvent) {
+	t.Helper()
+	warningIndex, compactionIndex := -1, -1
+	for i, event := range captured {
+		if event.Kind == events.EventWarning && warningIndex < 0 {
+			warningIndex = i
+		}
+		if event.Kind == events.EventContextCompaction && compactionIndex < 0 {
+			compactionIndex = i
+		}
+	}
+	if warningIndex < 0 || compactionIndex < 0 || warningIndex >= compactionIndex {
+		t.Fatalf("warning/compaction order = %d/%d, want warning before compaction", warningIndex, compactionIndex)
+	}
+}
+
+func TestSessionTokenBudgetOutputReductionEmitsOneWarning(t *testing.T) {
+	t.Parallel()
+	client := llm.NewClient()
+	client.Register(newFakeAdapter("budget-warning", func(llm.Request) llm.Response { return agenttest.FinalResponse("ok") }))
+	profile := testOpenAICompatProfile("budget-warning", "warning-model", 0)
+	resolved := profile.Resolved()
+	resolved.Caps.ContextWindow = new(524_288)
+	resolved.Caps.MaxOutputTokens = new(131_072)
+	profile = profile.WithResolved(resolved)
+	sess, err := NewSession(client, profile, execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	collect := drainEvents(sess)
+	sess.strategy = nil
+	sess.history = []schema.Turn{schema.NewTurn(schema.TurnUserInput, llm.User("task"))}
+	sess.contextMgr.RecordInputTokens(500_000, len(sess.history), "")
+	prepared, err := sess.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings))
+	req := prepared.request
+	if err != nil {
+		t.Fatalf("prepareModelRequestWithError: %v", err)
+	}
+	if req.MaxTokens == nil || *req.MaxTokens >= 131_072 {
+		t.Fatalf("prepared MaxTokens = %v, want a reduced positive allocation", req.MaxTokens)
+	}
+	sess.Close()
+	warnings := warningEvents(collect())
+	t.Logf("warning events (%d): %+v", len(warnings), warnings)
+	if len(warnings) != 1 {
+		t.Fatalf("warnings = %d, want exactly one: %+v", len(warnings), warnings)
+	}
+	message := warnings[0].Message
+	for _, want := range []string{"Output allocation reduced", "budget-warning", "warning-model", "requested=131072", "admitted="} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("warning message %q missing %q", message, want)
+		}
+	}
+	// A routine output clamp is budget arithmetic, not a failure: the title and
+	// hint must not classify it as an error the way an unexpected failure would
+	// (diagnostic.FromError's evenerFailure), or the Web UI renders it as an
+	// "Evener error" chip telling the reader to check the session log.
+	if warnings[0].Title == "Evener error" || strings.Contains(strings.ToLower(warnings[0].Hint), "session log") {
+		t.Fatalf("output-reduction warning classified as an error: title=%q hint=%q", warnings[0].Title, warnings[0].Hint)
+	}
+	// The quiet-notice contract: this warning is informational budget
+	// arithmetic, and clients demote and verbosity-gate it by its stable code,
+	// never by matching its prose (the projector shows a coded warning only
+	// at Full; the Web UI renders it as a quiet one-liner there).
+	if warnings[0].Code != events.WarningCodeContextBudget {
+		t.Fatalf("output-reduction warning code = %q, want %q", warnings[0].Code, events.WarningCodeContextBudget)
+	}
+}
+
+// A clamp that holds round after round is one fact, not one per round: a
+// long conversation clamps every round, and a notice each time floods the
+// transcript. Once input fills the window the admitted allocation is what the
+// window leaves, so it shrinks every round; the clamp is still the same one.
+// The session warns when a clamp first applies, again when the model or the
+// requested allocation changes, and again when a clamp returns after an
+// unclamped round.
+func TestSessionOutputReductionWarnsOnlyWhenTheClampChanges(t *testing.T) {
+	t.Parallel()
+	client := llm.NewClient()
+	profile := testOpenAICompatProfile("budget-warning", "warning-model", 0)
+	sess, err := NewSession(client, profile, execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	collect := drainEvents(sess)
+	clamp := func(requested, admitted int) llm.TokenBudget {
+		return llm.TokenBudget{LimitedOutput: true, RequestedOutput: requested, AdmittedOutput: admitted}
+	}
+	for admitted := 20_000; admitted > 10_000; admitted -= 1_000 {
+		sess.warnOutputReduction(profile, clamp(131_072, admitted))
+	}
+	sess.warnOutputReduction(profile, clamp(65_536, 9_000))
+	sess.warnOutputReduction(profile, clamp(65_536, 8_000))
+	sess.warnOutputReduction(profile, llm.TokenBudget{})
+	sess.warnOutputReduction(profile, clamp(65_536, 7_000))
+	sess.Close()
+	warnings := warningEvents(collect())
+	var allocations []string
+	for _, warning := range warnings {
+		_, allocation, found := strings.Cut(warning.Message, "requested=")
+		if !found {
+			t.Fatalf("output-reduction warning %q names no requested allocation", warning.Message)
+		}
+		allocations = append(allocations, "requested="+allocation)
+	}
+	want := []string{"requested=131072 admitted=20000", "requested=65536 admitted=9000", "requested=65536 admitted=7000"}
+	if !slices.Equal(allocations, want) {
+		t.Fatalf("warned %v, want %v: once per clamp, again when its request changes or it returns", allocations, want)
+	}
+}
+
+func TestSessionContinuationOutputReductionsEmitOneFinalWarning(t *testing.T) {
+	t.Parallel()
+	client := llm.NewClient()
+	client.Register(&agenttest.FakeAdapter{
+		Provider: "openai",
+		PlanResponsesContinuationFunc: func(req llm.Request) (llm.ResponsesContinuationPlan, error) {
+			return phase4DIContinuationPlan(req), nil
+		},
+	})
+	profile := NewOpenAIProfile("gpt-5.4")
+	resolved := profile.Resolved()
+	resolved.Caps.ContextWindow = new(524_288)
+	resolved.Caps.MaxOutputTokens = new(131_072)
+	profile = withTestSessionNamer(client, profile.WithResolved(resolved))
+	sess, err := NewSession(client, profile, execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{
+		OpenAIResponsesContinuation: "auto",
+		testOnly: testConfig{
+			responsesContinuationSupportRegistry: map[llm.ResponsesEndpointFamily]llm.ResponsesContinuationSupport{
+				llm.ResponsesEndpointFamilyOpenAIPublic: phase4DIEnabledSupport(),
+			},
+			responsesContinuationShadowEstimateFunc: func(llm.Request) (int, bool) {
+				return 500_000, true
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	collect := drainEvents(sess)
+	sess.strategy = nil
+	sess.history = append(sess.history,
+		schema.NewTurn(schema.TurnUserInput, llm.User("prior user marker")),
+		phase9MatchingAnchor("resp_warning_shadow"),
+		schema.NewTurn(schema.TurnUserInput, llm.User("current user marker")),
+	)
+	sess.contextMgr.RecordInputTokens(400_000, len(sess.history), "")
+	prepared, err := sess.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings))
+	req := prepared.request
+	if err != nil {
+		t.Fatalf("prepareModelRequestWithError: %v", err)
+	}
+	if req.MaxTokens == nil || *req.MaxTokens >= 100_000 {
+		t.Fatalf("continuation MaxTokens = %v, want the shadow to force a second reduction", req.MaxTokens)
+	}
+	sess.Close()
+	warnings := warningEvents(collect())
+	if len(warnings) != 1 {
+		t.Fatalf("warnings = %d, want one final reduction warning: %+v", len(warnings), warnings)
+	}
+	message := warnings[0].Message
+	for _, want := range []string{"requested=131072", "admitted="} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("warning message %q missing %q", message, want)
+		}
+	}
+}
+
+func TestSessionFallbackTokenBudgetReductionEmitsOneWarning(t *testing.T) {
+	t.Parallel()
+	client := llm.NewClient()
+	client.Register(newFakeErrAdapter("warning-primary", []func(llm.Request) (llm.Response, error){
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{}, llm.ErrorFromHTTPStatus("warning-primary", 403, "primary rejected", nil, nil)
+		},
+	}))
+	fallbackAdapter := newFakeAdapter("warning-fallback", func(req llm.Request) llm.Response {
+		if req.MaxTokens == nil || *req.MaxTokens != 976 {
+			return agenttest.FinalResponse("bad allocation")
+		}
+		return agenttest.FinalResponse("fallback")
+	})
+	client.Register(fallbackAdapter)
+	primary := testOpenAICompatProfile("warning-primary", "primary-model", 0)
+	fallback := testOpenAICompatProfile("warning-fallback", "fallback-model", 0)
+	fallbackResolved := fallback.Resolved()
+	fallbackResolved.Caps.ContextWindow = new(5_000)
+	fallbackResolved.Caps.MaxOutputTokens = new(1_000)
+	fallback = fallback.WithResolved(fallbackResolved)
+	sess, err := NewSession(client, primary, execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	collect := drainEvents(sess)
+	sess.strategy = nil
+	sess.cfg.ModelFallbacks = []string{"warning-fallback/fallback-model"}
+	sess.resolveProfile = func(string) (*provider.Profile, error) { return fallback, nil }
+	// Model fallback intentionally clears the primary allocation, making the
+	// fallback's 1,000-token cap the requested output. This history estimates to
+	// 3,000 tokens; with the 1,024-token safety reserve, only 976 fit.
+	history := []llm.Message{llm.User(strings.Repeat("x", 12_000))}
+	if got := llm.EstimateInputTokens(llm.Request{Messages: history}).Tokens; got != 3_000 {
+		t.Fatalf("history token estimate = %d, want fixture-pinned 3000", got)
+	}
+	req := llm.Request{Provider: primary.ID(), Model: primary.Model(), Messages: []llm.Message{llm.User("task")}, MaxTokens: new(1_000)}
+	if _, _, _, _, err := sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, primary, req, history, "")); err != nil {
+		t.Fatalf("callModelWithFallback: %v", err)
+	}
+	sess.Close()
+	warnings := warningEvents(collect())
+	t.Logf("warning events (%d): %+v", len(warnings), warnings)
+	if len(warnings) != 1 {
+		t.Fatalf("warnings = %d, want exactly one: %+v", len(warnings), warnings)
+	}
+	message := warnings[0].Message
+	for _, want := range []string{"Output allocation reduced", "warning-fallback", "fallback-model", "requested=1000", "admitted=976"} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("warning message %q missing %q", message, want)
+		}
+	}
+}
+
+func TestSessionLocalAdmissionCompactionEmitsOneWarningBeforeCompaction(t *testing.T) {
+	t.Parallel()
+	client := llm.NewClient()
+	profile := testOpenAICompatProfile("local-warning", "local-model", 0)
+	resolved := profile.Resolved()
+	resolved.Caps.ContextWindow = new(100)
+	resolved.Caps.MaxOutputTokens = new(8)
+	profile = profile.WithResolved(resolved)
+	sess, err := NewSession(client, profile, execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	collect := drainEvents(sess)
+	sess.strategy = nil
+	if _, err := sess.ProcessInput(context.Background(), "task", nil); err == nil {
+		t.Fatal("ProcessInput succeeded despite unrecoverable local budget")
+	}
+	sess.Close()
+	captured := collect()
+	warnings := warningEvents(captured)
+	t.Logf("warning events (%d): %+v", len(warnings), warnings)
+	if len(warnings) != 1 {
+		t.Fatalf("warnings = %d, want exactly one: %+v", len(warnings), warnings)
+	}
+	if !strings.Contains(warnings[0].Message, "context_window") {
+		t.Fatalf("local warning = %q, want local context_window reason", warnings[0].Message)
+	}
+	assertWarningPrecedesCompaction(t, captured)
+}
+
+func TestSessionLocalAdmissionWithoutContextManagerEmitsNoRecoveryWarning(t *testing.T) {
+	t.Parallel()
+	client := llm.NewClient()
+	profile := testOpenAICompatProfile("local-no-manager", "local-model", 0)
+	resolved := profile.Resolved()
+	resolved.Caps.ContextWindow = new(100)
+	resolved.Caps.MaxOutputTokens = new(8)
+	profile = profile.WithResolved(resolved)
+	sess, err := NewSession(client, profile, execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	collect := drainEvents(sess)
+	sess.strategy = nil
+	sess.contextMgr = nil
+	if _, err := sess.ProcessInput(context.Background(), "task", nil); err == nil {
+		t.Fatal("ProcessInput succeeded despite unrecoverable local budget")
+	}
+	sess.Close()
+	captured := collect()
+	if warnings := warningEvents(captured); len(warnings) != 0 {
+		t.Fatalf("warnings = %d, want none when no recovery can run: %+v", len(warnings), warnings)
+	}
+	for _, event := range captured {
+		if event.Kind == events.EventContextCompaction {
+			t.Fatal("local admission without a context manager emitted a compaction event")
+		}
+	}
+}
+
+func TestSessionPostDispatchLocalBudgetWithoutContextManagerDoesNotRetry(t *testing.T) {
+	t.Parallel()
+	client := llm.NewClient()
+	adapter := newFakeErrAdapter("local-post-dispatch", []func(llm.Request) (llm.Response, error){
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{}, &llm.ContextBudgetError{Provider: "local-post-dispatch", Model: "local-model", Limit: "context_window", InputTokens: 101, Maximum: 100}
+		},
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{}, &llm.ContextBudgetError{Provider: "local-post-dispatch", Model: "local-model", Limit: "context_window", InputTokens: 101, Maximum: 100}
+		},
+	})
+	client.Register(adapter)
+	profile := testOpenAICompatProfile("local-post-dispatch", "local-model", 0)
+	sess, err := NewSession(client, profile, execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	collect := drainEvents(sess)
+	sess.strategy = nil
+	sess.contextMgr = nil
+	if _, err := sess.ProcessInput(context.Background(), "task", nil); err == nil {
+		t.Fatal("ProcessInput succeeded despite post-dispatch local budget error")
+	}
+	sess.Close()
+	if got := len(adapter.Requests()); got != 1 {
+		t.Fatalf("provider requests = %d, want one without a no-op recovery retry", got)
+	}
+	if warnings := warningEvents(collect()); len(warnings) != 0 {
+		t.Fatalf("warnings = %d, want none when no local recovery can run: %+v", len(warnings), warnings)
+	}
+}
+
+func TestSessionProviderContextWithoutContextManagerDoesNotRetry(t *testing.T) {
+	t.Parallel()
+	client := llm.NewClient()
+	adapter := newFakeErrAdapter("provider-no-manager", []func(llm.Request) (llm.Response, error){
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{}, llm.ErrorFromHTTPStatus("provider-no-manager", 413, "context length exceeded", nil, nil)
+		},
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{}, llm.ErrorFromHTTPStatus("provider-no-manager", 413, "context length exceeded", nil, nil)
+		},
+	})
+	client.Register(adapter)
+	profile := testOpenAICompatProfile("provider-no-manager", "provider-model", 0)
+	sess, err := NewSession(client, profile, execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	collect := drainEvents(sess)
+	sess.strategy = nil
+	sess.contextMgr = nil
+	if _, err := sess.ProcessInput(context.Background(), "task", nil); err == nil {
+		t.Fatal("ProcessInput succeeded despite provider context error")
+	}
+	sess.Close()
+	captured := collect()
+	if got := len(adapter.Requests()); got != 1 {
+		t.Fatalf("provider requests = %d, want one without a no-op recovery retry", got)
+	}
+	for _, event := range captured {
+		if event.Kind == events.EventContextCompaction {
+			t.Fatal("provider context error without a context manager emitted a compaction event")
+		}
+	}
+}
+
+func TestSessionProviderContextRecoveryEmitsOneWarningBeforeCompaction(t *testing.T) {
+	t.Parallel()
+	client := llm.NewClient()
+	// The provider's body echoes the user's request, as real ones can.
+	const body = "context length exceeded: messages[1].content began \"user-private-prompt\""
+	adapter := newFakeErrAdapter("provider-warning", []func(llm.Request) (llm.Response, error){
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{}, llm.ErrorFromHTTPStatus("provider-warning", 413, body, nil, nil)
+		},
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{}, llm.ErrorFromHTTPStatus("provider-warning", 413, body, nil, nil)
+		},
+	})
+	client.Register(adapter)
+	profile := testOpenAICompatProfile("provider-warning", "provider-model", 0)
+	resolved := profile.Resolved()
+	resolved.Caps.ContextWindow = new(524_288)
+	resolved.Caps.MaxOutputTokens = new(8_192)
+	profile = profile.WithResolved(resolved)
+	sess, err := NewSession(client, profile, execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	collect := drainEvents(sess)
+	sess.strategy = nil
+	if _, err := sess.ProcessInput(context.Background(), "task", nil); err == nil {
+		t.Fatal("ProcessInput succeeded after second provider context error")
+	}
+	sess.Close()
+	captured := collect()
+	warnings := warningEvents(captured)
+	t.Logf("warning events (%d): %+v", len(warnings), warnings)
+	if len(warnings) != 1 {
+		t.Fatalf("warnings = %d, want exactly one: %+v", len(warnings), warnings)
+	}
+	message := warnings[0].Message
+	for _, want := range []string{"Provider context disagreement", "provider-warning", "provider-model"} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("provider warning message %q missing %q", message, want)
+		}
+	}
+	// The warning reaches Notification hooks, so the provider's body stays
+	// out of it (#3386).
+	if strings.Contains(message, "user-private-prompt") {
+		t.Fatalf("provider warning message %q carries the provider's body", message)
+	}
+	assertWarningPrecedesCompaction(t, captured)
+}
+
+func TestSessionOutputOnlyBudgetErrorDoesNotCompact(t *testing.T) {
+	t.Parallel()
+	client := llm.NewClient()
+	adapter := newFakeErrAdapter("output-budget", []func(llm.Request) (llm.Response, error){
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{}, &llm.ContextBudgetError{
+				Provider:     "output-budget",
+				Model:        "output-model",
+				Limit:        "max_output_tokens",
+				OutputTokens: 2_000,
+				Maximum:      1_000,
+			}
+		},
+	})
+	client.Register(adapter)
+	profile := testOpenAICompatProfile("output-budget", "output-model", 0)
+	sess, err := NewSession(client, profile, execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	collect := drainEvents(sess)
+	sess.strategy = nil
+	if _, err := sess.ProcessInput(context.Background(), "task", nil); err == nil {
+		t.Fatal("ProcessInput succeeded despite output-only budget error")
+	}
+	sess.Close()
+	captured := collect()
+	for _, event := range captured {
+		if event.Kind == events.EventContextCompaction {
+			t.Fatal("output-only budget error triggered context compaction")
+		}
+	}
+}
+
+func TestSessionFallbackBudgetAfterLocalRecoveryEmitsOneWarning(t *testing.T) {
+	t.Parallel()
+	client := llm.NewClient()
+	client.Register(newFakeErrAdapter("local-primary", []func(llm.Request) (llm.Response, error){
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{}, llm.ErrorFromHTTPStatus("local-primary", 403, "rejected", nil, nil)
+		},
+	}))
+	primary := testOpenAICompatProfile("local-primary", "primary-model", 0)
+	primaryResolved := primary.Resolved()
+	primaryResolved.Caps.ContextWindow = new(524_288)
+	primaryResolved.Caps.MaxOutputTokens = new(8_192)
+	primary = primary.WithResolved(primaryResolved)
+	fallback := testOpenAICompatProfile("local-fallback", "fallback-model", 0)
+	fallbackResolved := fallback.Resolved()
+	fallbackResolved.Caps.MaxInputTokens = new(1)
+	fallback = fallback.WithResolved(fallbackResolved)
+	sess, err := NewSession(client, primary, execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	collect := drainEvents(sess)
+	sess.strategy = nil
+	sess.cfg.ModelFallbacks = []string{"local-fallback/fallback-model"}
+	sess.resolveProfile = func(string) (*provider.Profile, error) { return fallback, nil }
+	sess.contextMgr.RecordInputTokens(524_000, 0, "")
+	if _, err := sess.ProcessInput(context.Background(), "task", nil); err == nil {
+		t.Fatal("ProcessInput succeeded despite fallback input budget error")
+	}
+	sess.Close()
+	captured := collect()
+	warnings := warningEvents(captured)
+	if len(warnings) != 1 {
+		t.Fatalf("warnings = %d, want exactly one: %+v", len(warnings), warnings)
+	}
+	if !strings.Contains(warnings[0].Message, "Local context admission failed") {
+		t.Fatalf("warning = %q, want local admission recovery warning", warnings[0].Message)
+	}
+	assertWarningPrecedesCompaction(t, captured)
+}
+
+func TestSessionFallbackProviderContextWarningUsesFallbackIdentity(t *testing.T) {
+	t.Parallel()
+	client := llm.NewClient()
+	client.Register(newFakeErrAdapter("identity-primary", []func(llm.Request) (llm.Response, error){
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{}, llm.ErrorFromHTTPStatus("identity-primary", 403, "rejected", nil, nil)
+		},
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{}, llm.ErrorFromHTTPStatus("identity-primary", 403, "rejected", nil, nil)
+		},
+	}))
+	fallbackAdapter := newFakeErrAdapter("identity-fallback", []func(llm.Request) (llm.Response, error){
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{}, llm.ErrorFromHTTPStatus("identity-fallback", 413, "context length exceeded", nil, nil)
+		},
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{}, llm.ErrorFromHTTPStatus("identity-fallback", 413, "context length exceeded", nil, nil)
+		},
+	})
+	client.Register(fallbackAdapter)
+	primary := testOpenAICompatProfile("identity-primary", "primary-model", 0)
+	fallback := testOpenAICompatProfile("identity-fallback", "fallback-model", 0)
+	sess, err := NewSession(client, primary, execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	collect := drainEvents(sess)
+	sess.strategy = nil
+	sess.cfg.ModelFallbacks = []string{"identity-fallback/fallback-model"}
+	sess.resolveProfile = func(string) (*provider.Profile, error) { return fallback, nil }
+	if _, err := sess.ProcessInput(context.Background(), "task", nil); err == nil {
+		t.Fatal("ProcessInput succeeded after repeated fallback context errors")
+	}
+	sess.Close()
+	warnings := warningEvents(collect())
+	if len(warnings) != 1 {
+		t.Fatalf("warnings = %d, want exactly one: %+v", len(warnings), warnings)
+	}
+	message := warnings[0].Message
+	if !strings.Contains(message, "identity-fallback/fallback-model") || strings.Contains(message, "identity-primary/primary-model") {
+		t.Fatalf("provider context warning uses wrong identity: %q", message)
+	}
+	if got := len(fallbackAdapter.Requests()); got != 2 {
+		t.Fatalf("fallback provider calls = %d, want 2", got)
+	}
+}
+
+func TestSessionUnrelatedErrorEmitsNoTokenBudgetRecoveryWarning(t *testing.T) {
+	t.Parallel()
+	client := llm.NewClient()
+	client.Register(newFakeErrAdapter("unrelated-warning", []func(llm.Request) (llm.Response, error){
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{}, llm.ErrorFromHTTPStatus("unrelated-warning", 401, "unauthorized", nil, nil)
+		},
+	}))
+	profile := testOpenAICompatProfile("unrelated-warning", "unrelated-model", 0)
+	sess, err := NewSession(client, profile, execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	collect := drainEvents(sess)
+	sess.strategy = nil
+	if _, err := sess.ProcessInput(context.Background(), "task", nil); err == nil {
+		t.Fatal("ProcessInput succeeded despite authentication error")
+	}
+	sess.Close()
+	for _, warning := range warningEvents(collect()) {
+		if strings.Contains(warning.Message, "Output allocation reduced") ||
+			strings.Contains(warning.Message, "context admission") ||
+			strings.Contains(warning.Message, "Provider context disagreement") {
+			t.Fatalf("unrelated error emitted token-budget recovery warning: %+v", warning)
+		}
+	}
+}
+
+func TestTaskReminderFull(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store := taskpkg.NewTaskStore(dir, "test")
+	if _, err := store.Append([]taskpkg.TaskInput{
+		{Type: taskpkg.TaskTypeResearch, Description: "A", Prompt: "a"},
+		{Type: taskpkg.TaskTypeResearch, Description: "B", Prompt: "b", DependsOn: []int{1}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Update([]taskpkg.TaskUpdate{{ID: 1, Status: taskpkg.TaskDone}}); err != nil {
+		t.Fatal(err)
+	}
+
+	msg := taskReminderFull(store)
+	if msg == "" {
+		t.Fatal("expected non-empty full reminder")
+	}
+	if !strings.HasPrefix(msg, "<SYSTEM-REMINDER>") {
+		t.Fatalf("full reminder should start with <SYSTEM-REMINDER>: %s", msg)
+	}
+	if !strings.HasSuffix(strings.TrimRight(msg, "\n"), "</SYSTEM-REMINDER>") {
+		t.Fatalf("full reminder should end with </SYSTEM-REMINDER>: %s", msg)
+	}
+	if !strings.Contains(msg, "done") || !strings.Contains(msg, "open") {
+		t.Fatalf("full reminder should list all statuses: %s", msg)
+	}
+	if !strings.Contains(msg, "depends_on: [1]") {
+		t.Fatalf("full reminder should show dependencies: %s", msg)
+	}
+}
+
+func TestTaskReminderFull_Empty(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store := taskpkg.NewTaskStore(dir, "test")
+	msg := taskReminderFull(store)
+	if msg != "" {
+		t.Fatalf("expected empty reminder for empty store, got: %s", msg)
+	}
+}
+
+func TestTaskReminderForInactivity_InProgressReFiresCurrentTaskSteering(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store := taskpkg.NewTaskStore(dir, "test")
+	if _, err := store.Append([]taskpkg.TaskInput{
+		{Type: taskpkg.TaskTypeResearch, Description: "Task A", Prompt: "Prompt for A"},
+		{Type: taskpkg.TaskTypeResearch, Description: "Task B", Prompt: "Prompt for B"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Update([]taskpkg.TaskUpdate{{ID: 2, Status: taskpkg.TaskInProgress}}); err != nil {
+		t.Fatal(err)
+	}
+
+	msg := taskReminderForInactivity(store, true)
+	if msg == "" {
+		t.Fatal("expected non-empty reminder when a task is in_progress")
+	}
+	// The inactivity reminder must be the same content as sysmsg.FormatCurrentTaskSteering
+	// for the currently in_progress task, so nothing new gets fabricated.
+	current, ok := store.CurrentInProgress()
+	if !ok {
+		t.Fatal("expected an in_progress task in the fixture")
+	}
+	want := sysmsg.FormatCurrentTaskSteering(current, true)
+	if msg != want {
+		t.Fatalf("inactivity reminder should equal sysmsg.FormatCurrentTaskSteering(current, true)\nwant:\n%s\ngot:\n%s", want, msg)
+	}
+}
+
+func TestTaskReminderForInactivity_NoInProgressReturnsEmpty(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store := taskpkg.NewTaskStore(dir, "test")
+	if _, err := store.Append([]taskpkg.TaskInput{
+		{Type: taskpkg.TaskTypeResearch, Description: "Task A", Prompt: "a"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// No task set to in_progress — reminder skipped.
+	msg := taskReminderForInactivity(store, true)
+	if msg != "" {
+		t.Fatalf("expected empty reminder when no task is in_progress, got: %s", msg)
+	}
+}
+
+func TestTaskReminderForInactivity_Empty(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store := taskpkg.NewTaskStore(dir, "test")
+	msg := taskReminderForInactivity(store, true)
+	if msg != "" {
+		t.Fatalf("expected empty reminder for empty store, got: %s", msg)
+	}
+}
+
+func TestTaskReminderAllDone(t *testing.T) {
+	t.Parallel()
+	msg := taskReminderAllDone("communicate")
+	if !strings.HasPrefix(msg, "<SYSTEM-REMINDER>") {
+		t.Fatalf("should start with <SYSTEM-REMINDER>: %s", msg)
+	}
+	if !strings.HasSuffix(strings.TrimRight(msg, "\n"), "</SYSTEM-REMINDER>") {
+		t.Fatalf("should end with </SYSTEM-REMINDER>: %s", msg)
+	}
+	done := taskReminderTerminalWhileDelegatesRun("communicate", nil, true)
+	cancelled := taskReminderTerminalWhileDelegatesRun("communicate", nil, false)
+	if !strings.HasPrefix(done, msg) || strings.HasPrefix(cancelled, msg) {
+		t.Fatalf("all-done reminder must be specific to a completed list: done=%q cancelled=%q", done, cancelled)
+	}
+	if !strings.Contains(msg, "communicate") {
+		t.Fatalf("should mention communicate tool: %s", msg)
+	}
+}
+
+func newReminderSession(t *testing.T) *Session {
+	t.Helper()
+	return newSession(t, withProfile(NewOpenAIProfile("test")), withDir(t.TempDir()), withConfig(SessionConfig{}))
+}
+
+func executeTaskList(t *testing.T, sess *Session, id, args string) tool.ExecResult {
+	t.Helper()
+	res := sess.reg.ExecuteCall(t.Context(), sess.env, llm.ToolCallData{
+		ID: id, Name: "task_list", Arguments: json.RawMessage(args),
+	})
+	if res.IsError {
+		t.Fatalf("task_list(%s): %s", args, res.Output)
+	}
+	return res
+}
+
+func decodeTaskToolStarted(t *testing.T, res tool.ExecResult, id int) *bool {
+	t.Helper()
+	var state []TaskToolState
+	if err := json.Unmarshal(res.ToolState, &state); err != nil {
+		t.Fatalf("decode task tool state: %v; raw=%s", err, res.ToolState)
+	}
+	for _, entry := range state {
+		if entry.ID == id {
+			return entry.Started
+		}
+	}
+	t.Fatalf("task state has no task %d: %+v", id, state)
+	return nil
+}
+
+func assertTaskBSteering(t *testing.T, sess *Session, res tool.ExecResult) {
+	t.Helper()
+	started := decodeTaskToolStarted(t, res, 2)
+	if started == nil || !*started {
+		t.Fatalf("missing start marker for task 2: %s", res.ToolState)
+	}
+	if strings.Contains(res.Output, "Task B") {
+		t.Fatalf("tool response leaked task description: %s", res.Output)
+	}
+	sess.mu.Lock()
+	queue := sess.inbox.SteeringSnapshot()
+	sess.mu.Unlock()
+	if len(queue) != 1 {
+		t.Fatalf("want one steering message for task 2, got %v", queue)
+	}
+	for _, field := range []string{"<SYSTEM-REMINDER>", `<CURRENT-TASK id="2">`, "Task B"} {
+		if !strings.Contains(queue[0].Text, field) {
+			t.Fatalf("steering missing %q: %s", field, queue[0].Text)
+		}
+	}
+}
+
+func TestTaskListTool_UpdateAutoAdvanceFiresSteeringNotOutput(t *testing.T) {
+	t.Parallel()
+	sess := newReminderSession(t)
+	executeTaskList(t, sess, "c1", `{"add":[
+		{"type":"research","description":"Task A","prompt":"Do A"},
+		{"type":"research","description":"Task B","prompt":"Do B","depends_on":[1]}
+	]}`)
+	sess.mu.Lock()
+	sess.inbox.ReplaceSteering(nil)
+	sess.mu.Unlock()
+
+	res := executeTaskList(t, sess, "c2", `{"update":[{"id":1,"status":"done"}]}`)
+	assertTaskBSteering(t, sess, res)
+	// Only the update ID and progress counts belong in the acknowledgment.
+	numbers := regexp.MustCompile(`\d+`).FindAllString(res.Output, -1)
+	if strings.Contains(res.Output, "\n") || !slices.Equal(numbers, []string{"1", "1", "0", "1", "2"}) {
+		t.Fatalf("unexpected auto-advance output: %s", res.Output)
+	}
+}
+
+func TestTaskListTool_ManualInProgressFiresSteering(t *testing.T) {
+	t.Parallel()
+	sess := newReminderSession(t)
+	executeTaskList(t, sess, "c1", `{"add":[
+		{"type":"research","description":"Task A","prompt":"Do A"},
+		{"type":"research","description":"Task B","prompt":"Do B"}
+	]}`)
+	sess.mu.Lock()
+	sess.inbox.ReplaceSteering(nil)
+	sess.mu.Unlock()
+
+	res := executeTaskList(t, sess, "c2", `{"update":[{"id":2,"status":"in_progress"}]}`)
+	assertTaskBSteering(t, sess, res)
+	res = executeTaskList(t, sess, "c3", `{"update":[{"id":2,"status":"in_progress","notes":"still working"}]}`)
+	if started := decodeTaskToolStarted(t, res, 2); started == nil || *started {
+		t.Fatalf("reasserting the current task should set started=false: %s", res.ToolState)
+	}
+}
+
+// A session that never used task_list gets no reminder to start one, however
+// long it runs; the system prompt already offers the task list.
+func TestMaybeInjectTaskReminder_NoNudgeForASessionWithoutTasks(t *testing.T) {
+	t.Parallel()
+	sess := newReminderSession(t)
+
+	for _, rounds := range []int{9, 10, 15, 100} {
+		sess.totalRounds = rounds
+		if msg, kind := sess.maybeInjectTaskReminder(); msg != "" || kind != "" {
+			t.Fatalf("at %d rounds without tasks: reminder kind=%q msg=%q, want none", rounds, kind, msg)
+		}
+	}
+}
+
+func TestMaybeInjectTaskReminder_InactivityAfter25Rounds(t *testing.T) {
+	t.Parallel()
+	sess := newReminderSession(t)
+	executeTaskList(t, sess, "add", `{"add":[{"type":"research","description":"A","prompt":"a"}]}`)
+	executeTaskList(t, sess, "start", `{"update":[{"id":1,"status":"in_progress"}]}`)
+
+	// At 24 rounds — no reminder.
+	sess.totalRounds = 24
+	if msg, _ := sess.maybeInjectTaskReminder(); msg != "" {
+		t.Fatalf("expected no reminder at 24 rounds, got: %s", msg)
+	}
+
+	// At 25 rounds — reminder fires.
+	sess.totalRounds = 25
+	msg, kind := sess.maybeInjectTaskReminder()
+	if msg == "" {
+		t.Fatal("expected inactivity reminder at 25 rounds")
+	}
+	if kind != events.SteeringKindTaskInactive {
+		t.Errorf("kind = %q, want %q", kind, events.SteeringKindTaskInactive)
+	}
+}
+
+func TestMaybeInjectTaskReminder_NoNudgeIfEverUsed(t *testing.T) {
+	t.Parallel()
+	sess := newReminderSession(t)
+	executeTaskList(t, sess, "view", `{}`)
+	sess.totalRounds = 15
+
+	// No tasks exist, tool was used before — no nudge, no inactivity reminder.
+	if msg, _ := sess.maybeInjectTaskReminder(); msg != "" {
+		t.Fatalf("expected no reminder when tool was used but no tasks: %s", msg)
+	}
+}
+
+func TestS5Cov_TaskReminderFull(t *testing.T) {
+	t.Parallel()
+	store := taskpkg.NewTaskStore(t.TempDir(), "s")
+	// Empty store yields no reminder.
+	if got := taskReminderFull(store); got != "" {
+		t.Errorf("empty store should yield no reminder, got %q", got)
+	}
+	added, err := store.Append([]taskpkg.TaskInput{
+		{Description: "first", Prompt: "do first", ReasoningEffort: "high"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Append([]taskpkg.TaskInput{
+		{Description: "second", Prompt: "do second", DependsOn: []int{added[0].ID}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Add a progress note to the first task.
+	if _, err := store.Update([]taskpkg.TaskUpdate{{ID: added[0].ID, Status: taskpkg.TaskOpen, Notes: "started it"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	out := taskReminderFull(store)
+	for _, want := range []string{"Task list:", "first", "[high]", "depends_on", "note: started it"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("reminder missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestS5Cov_FormatCurrentTaskSteering(t *testing.T) {
+	t.Parallel()
+	out := sysmsg.FormatCurrentTaskSteering(taskpkg.Task{ID: 7, Description: "title", Prompt: "  instructions  "}, true)
+	for _, want := range []string{`id="7"`, "<TITLE>title</TITLE>", "<INSTRUCTIONS>", "instructions"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("steering missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "task_list") {
+		t.Errorf("steering should not instruct a task_list update:\n%s", out)
+	}
+}
+
+func TestSummarizeTaskPromptKeepsRunesWhole(t *testing.T) {
+	t.Parallel()
+	got := summarizeTaskPrompt("a" + strings.Repeat("世", 100))
+	if !utf8.ValidString(got) {
+		t.Fatalf("summarizeTaskPrompt split a rune: %q", got)
+	}
+}
+
+func TestTaskWorkflow_AgentDefinitionWithTasks(t *testing.T) {
+	t.Parallel()
+	// Parse a coordinator-like agent definition.
+	input := []byte("---\nname: test-coord\ndescription: \"Test coordinator\"\nmodel: inherit\ntools: [read_file, delegate]\ntasks:\n  - title: Inventory\n    prompt: \"List files\"\n    reasoning_effort: low\n  - title: Plan\n    prompt: \"Analyze task\"\n    reasoning_effort: xhigh\n  - title: Delegate\n    prompt: \"Delegate work\"\n    reasoning_effort: low\n---\n\nYou coordinate.\n")
+
+	agent, err := plugin.ParseAgent(input, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(agent.Tasks) != 3 {
+		t.Fatalf("expected 3 tasks, got %d", len(agent.Tasks))
+	}
+
+	// Populate a store from the parsed tasks.
+	dir := t.TempDir()
+	store := taskpkg.NewTaskStore(dir, "agent-def-test")
+	if err := store.Load(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.PopulateFromTemplates(agent.Tasks, nil); err != nil {
+		t.Fatal(err)
+	}
+	current, ok := store.CurrentInProgress()
+	if !ok {
+		t.Fatal("expected in_progress task")
+	}
+	if current.Description != "Inventory" || current.ReasoningEffort != "low" {
+		t.Errorf("unexpected current: %+v", current)
+	}
+}
+
+func TestTaskWorkflow_ImplementerGetsOwnTasks(t *testing.T) {
+	t.Parallel()
+	// When a coordinator spawns an implementer, the implementer must get
+	// its own task list, not the coordinator's.
+	agents := coordinatorWorkflowPublicAgentsForTest(t)
+
+	implAgent := agents["implementer"]
+	coordAgent := agents["coordinator"]
+
+	// Both agents should have tasks defined
+	if len(implAgent.Tasks) == 0 {
+		t.Fatal("implementer agent has no default tasks")
+	}
+	if len(coordAgent.Tasks) == 0 {
+		t.Fatal("coordinator agent has no default tasks")
+	}
+
+	// Implementer should have "insert: parent_tasks" placeholder
+	hasInsert := false
+	for _, tt := range implAgent.Tasks {
+		if tt.Insert == "parent_tasks" {
+			hasInsert = true
+			break
+		}
+	}
+	if !hasInsert {
+		t.Fatal("implementer tasks should have an 'insert: parent_tasks' placeholder")
+	}
+
+	// Populate a store with implementer tasks
+	dir := t.TempDir()
+	store := taskpkg.NewTaskStore(dir, "impl-tasks-test")
+	if err := store.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PopulateFromTemplates(implAgent.Tasks, nil); err != nil {
+		t.Fatal(err)
+	}
+	checkTasksMatchTemplates(t, store.View(), implAgent.Tasks)
+}
+
+// checkTasksMatchTemplates fails unless tasks are exactly the role's own task
+// templates, in order.
+func checkTasksMatchTemplates(t *testing.T, tasks []taskpkg.Task, templates []taskpkg.TaskTemplate) {
+	t.Helper()
+	if len(tasks) != len(templates) {
+		t.Fatalf("got %d tasks, want the role's %d", len(tasks), len(templates))
+	}
+	for i, tt := range templates {
+		if tasks[i].Description != tt.Title || tasks[i].Prompt != tt.Prompt {
+			t.Errorf("task %d = %q, want the role's own %q", i, tasks[i].Description, tt.Title)
+		}
+	}
+}
+
+// Every role that takes a caller's task list keeps at least one step of its own
+// after the caller's tasks replace the placeholder, so a detailed brief never
+// removes the role's closing check.
+func TestTaskWorkflow_CallerTasksKeepRoleClosingStep(t *testing.T) {
+	t.Parallel()
+	caller := []taskpkg.TaskTemplate{{Title: "caller-task", Prompt: "caller-prompt"}}
+	for name, agent := range coordinatorWorkflowPublicAgentsForTest(t) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			takesCallerTasks := slices.ContainsFunc(agent.Tasks, func(tt taskpkg.TaskTemplate) bool { return tt.Insert == "parent_tasks" })
+			got := taskpkg.ExpandParentTasks(agent.Tasks, caller)
+			if takesCallerTasks && got[len(got)-1] == caller[0] {
+				t.Error("caller's task list replaced the role's closing step")
+			}
+		})
+	}
+}
+
+func TestTaskWorkflow_ParentTasksNotClobberedByNewSession(t *testing.T) {
+	t.Parallel()
+	// The child must wait for spawn to supply parent tasks before expanding its role.
+	dir := t.TempDir()
+	sess := newSession(t, withDir(dir), withConfig(coordinatorWorkflowSessionConfig(t, SessionConfig{
+		AgentName:      "implementer",
+		NonInteractive: true,
+		StateDir:       dir,
+		spawn:          spawnConfig{parentSessionID: "parent-coord-123"}, // marks this as a subagent
+	})))
+
+	store := sess.getOrCreateTaskStore()
+	tasks := store.View()
+
+	// Subagent session should NOT have tasks pre-populated.
+	// spawnAgent will populate them with parentTasks.
+	if len(tasks) > 0 {
+		var names []string
+		for _, task := range tasks {
+			names = append(names, task.Description)
+		}
+		t.Errorf("subagent session should not have pre-populated tasks (spawnAgent does this), got: %v", names)
+	}
+}
+
+func TestTaskWorkflow_RootSessionPopulatesTasks(t *testing.T) {
+	t.Parallel()
+	// Root sessions (no parent) should still get tasks from NewSession.
+	dir := t.TempDir()
+	sess := newSession(t, withDir(dir), withConfig(coordinatorWorkflowSessionConfig(t, SessionConfig{
+		AgentName:      "coordinator",
+		NonInteractive: true,
+		StateDir:       dir,
+	})))
+
+	store := sess.getOrCreateTaskStore()
+	tasks := store.View()
+
+	if len(tasks) == 0 {
+		t.Fatal("root session should have tasks populated")
+	}
+	checkTasksMatchTemplates(t, tasks, coordinatorWorkflowAgentForTest(t, "coordinator").Tasks)
+}
+
+func TestTaskWorkflow_OneShotRunWithAskResponderPopulatesTasks(t *testing.T) {
+	t.Parallel()
+	// `evener run --ask-responder` attaches a responder (ask_user is
+	// registered) but is still a one-shot, non-interactive session, so the
+	// agent's default tasks must be populated exactly as they are for the
+	// same run without a responder.
+	dir := t.TempDir()
+	sess := newSession(t, withDir(dir), withConfig(coordinatorWorkflowSessionConfig(t, SessionConfig{
+		AgentName:            "coordinator",
+		NonInteractive:       true,
+		AskResponderAttached: true,
+		TurnEndsProcess:      true,
+		StateDir:             dir,
+	})))
+
+	tasks := sess.getOrCreateTaskStore().View()
+	if len(tasks) == 0 {
+		t.Fatal("one-shot run with an ask responder should have tasks populated")
+	}
+	checkTasksMatchTemplates(t, tasks, coordinatorWorkflowAgentForTest(t, "coordinator").Tasks)
+}
+
+func TestTaskWorkflow_DefaultRootSessionDoesNotPopulateTasks(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	sess := newSession(t, withDir(dir), withConfig(SessionConfig{
+		AgentName:      "default",
+		NonInteractive: true,
+		StateDir:       dir,
+	}))
+
+	if tasks := sess.getOrCreateTaskStore().View(); len(tasks) != 0 {
+		t.Fatalf("default root session should not auto-populate tasks, got %#v", tasks)
+	}
+}
+
+func TestTaskWorkflow_NewSessionPopulatesCorrectTasks(t *testing.T) {
+	t.Parallel()
+	// Simulates what happens when spawnAgent creates a subagent with
+	// AgentName="implementer" and NonInteractive=true. The task store
+	// should get implementer tasks, not coordinator tasks.
+	dir := t.TempDir()
+	sess := newSession(t, withDir(dir), withConfig(coordinatorWorkflowSessionConfig(t, SessionConfig{
+		AgentName:      "implementer",
+		NonInteractive: true,
+		StateDir:       dir,
+	})))
+
+	store := sess.getOrCreateTaskStore()
+	tasks := store.View()
+
+	if len(tasks) == 0 {
+		t.Fatal("no tasks populated for implementer session")
+	}
+
+	checkTasksMatchTemplates(t, tasks, coordinatorWorkflowAgentForTest(t, "implementer").Tasks)
+}
+
+func TestSharedTaskStore_ChildUsesParentStore(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c, _ := agenttest.OpenAIClient()
+
+	// Create parent session and populate its task store.
+	parentSess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("test")), withDir(dir), withConfig(SessionConfig{}))
+
+	parentStore := parentSess.getOrCreateTaskStore()
+	if _, err := parentStore.Append([]taskpkg.TaskInput{
+		{Type: taskpkg.TaskTypeResearch, Description: "Shared task", Prompt: "Do shared work"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create child session with a shared task store pointing to parent's store.
+	childSess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("test")), withDir(dir), withConfig(SessionConfig{
+		spawn: spawnConfig{sharedTaskStore: parentStore},
+	}))
+
+	childStore := childSess.getOrCreateTaskStore()
+
+	// Child should see parent's tasks.
+	childTasks := childStore.View()
+	if len(childTasks) != 1 {
+		t.Fatalf("child expected 1 task from parent, got %d", len(childTasks))
+	}
+	if childTasks[0].Description != "Shared task" {
+		t.Fatalf("child task description: got %q, want %q", childTasks[0].Description, "Shared task")
+	}
+
+	// Child adds a task — parent should see it too.
+	if _, err := childStore.Append([]taskpkg.TaskInput{
+		{Type: taskpkg.TaskTypeResearch, Description: "Child task", Prompt: "Child work"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	parentTasks := parentStore.View()
+	if len(parentTasks) != 2 {
+		t.Fatalf("parent expected 2 tasks after child append, got %d", len(parentTasks))
+	}
+}
+
+func TestSharedTaskStore_ShareTasksWithChildrenConfig(t *testing.T) {
+	t.Parallel()
+	parentSess := newSession(t, withProfile(NewOpenAIProfile("test")), withDir(t.TempDir()), withConfig(SessionConfig{
+		ShareTasksWithChildren: true,
+	}))
+
+	// Populate parent task store.
+	parentStore := parentSess.getOrCreateTaskStore()
+	if _, err := parentStore.Append([]taskpkg.TaskInput{
+		{Type: taskpkg.TaskTypeResearch, Description: "Shared via config", Prompt: "Work"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Exercise the actual propagation path of the stable create. A
+	// re-implementation of the if-statement here would not catch a condition
+	// inversion in the SUT.
+	prepared := prepareStableChild(t, parentSess, delegateArgs{Task: "child task"})
+
+	// The child's spawn config must carry the parent's store — not a copy, not nil.
+	// This assertion fails if the sharing condition is ever inverted.
+	if got := prepared.sub.sess.cfg.spawn.sharedTaskStore; got != parentStore {
+		t.Fatalf("child cfg.spawn.sharedTaskStore = %v, want parent's store (%v)", got, parentStore)
+	}
+
+	// Cross-check via behaviour: the child's task-store view must contain the shared task.
+	childTasks := prepared.sub.sess.getOrCreateTaskStore().View()
+	if len(childTasks) != 1 || childTasks[0].Description != "Shared via config" {
+		t.Fatalf("child should see parent task via ShareTasksWithChildren, got: %v", childTasks)
+	}
+}
+
+func TestSharedTaskStore_IsolatedByDefault(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c, _ := agenttest.OpenAIClient()
+
+	// Parent with tasks.
+	parentSess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("test")), withDir(dir), withConfig(SessionConfig{}))
+
+	parentStore := parentSess.getOrCreateTaskStore()
+	if _, err := parentStore.Append([]taskpkg.TaskInput{
+		{Type: taskpkg.TaskTypeResearch, Description: "Parent task", Prompt: "Parent work"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Child WITHOUT SharedTaskStore — should have its own empty store.
+	childSess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("test")), withDir(dir), withConfig(SessionConfig{}))
+
+	childStore := childSess.getOrCreateTaskStore()
+	childTasks := childStore.View()
+	if len(childTasks) != 0 {
+		t.Fatalf("child expected 0 tasks (isolated), got %d", len(childTasks))
 	}
 }
