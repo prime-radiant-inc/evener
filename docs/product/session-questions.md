@@ -47,13 +47,13 @@ paging protocol.
 
 ### Admission and delivery
 
-[`canAwaitAnswer`](../../agent/session_tools_ask.go) requires a root
+[`canAwaitAnswer`](../../agent/session_state.go) requires a root
 with someone to answer and a process that outlives the turn. A
 one-shot [responder](../cli.md#answer-questions-in-a-script) can
 enable `ask_user` without enabling this option. Delegates report to
 their parent. An external ACP harness owns its own replies.
 
-Keep the eligibility check at [registration](../../agent/session_tools_communicate.go),
+Keep the eligibility check at [registration](../../agent/session_tool_registry.go),
 [advertisement](../../agent/session_tool_definitions.go), and execution.
 The gate depends on fixed session settings. It needn't change the tool
 list between turns. Keep prompt guidance and repair hints in step with
@@ -258,7 +258,7 @@ question even if the reply never mentioned it.
 
 The session's [pending questions](../../agent/internal/admission/pending_questions.go) track
 the validated calls, their revision and the free-form answer pause under
-the session lock. The [session](../../agent/session_tools_ask.go) publishes `askPending`.
+the session lock. The [session](../../agent/session_state.go) publishes `askPending`.
 The browser uses that flag to decide whether to look for questions.
 [`liveAskQuestions`](../../appwire-client/typescript/deriveAskQuestions.ts)
 then scans the loaded transcript after the last user message, interrupt,
@@ -312,7 +312,7 @@ in the tool arguments never runs on a timer.
 The store ignores clicks on a missing or sending group. It sends
 only that group's text through the [ordinary message sender](../../cmd/evener-hub/frontend/src/stores/threads.ts).
 The request checks the session instance and omits the ask revision
-and boot generation. The [session](../../agent/session_tools_ask.go)
+and boot generation. The [session](../../agent/session_state.go)
 can therefore clear every question pending when it consumes the reply.
 
 - Enqueueing the answer removes the group locally. Delivery can
@@ -596,7 +596,7 @@ execution or a browser connection open.
 ### Who can ask
 
 [Registration](../../agent/session_tool_registry.go) and
-[execution](../../agent/session_tools_ask.go) both check
+[execution](../../agent/internal/admission/ask_tool.go) both check
 `hasHumanPartnerToAsk`. An interactive root can ask, including an
 interactive [full-mode ACP root](acp-harnesses.md) through MCP.
 [An ACP harness](../../agent/tools_only.go) can emit text or call
@@ -688,7 +688,7 @@ credentials through sign-in so they stay out of transcript history.
 
 ## Owners and checks
 
-- `agent/session_tools_ask.go`: live question registration and publication.
+- `agent/internal/admission/ask_tool.go` and `agent/session_state.go`: live question registration and publication.
 - `agent/internal/admission/pending_questions.go`: pending calls and the answer pause.
 - `agent/internal/admission/drain.go`: which work can run during each wait.
 - `agent/internal/admission/restore_questions.go`: transcript evidence for restored waits.

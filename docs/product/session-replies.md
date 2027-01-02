@@ -54,7 +54,7 @@ outlives the turn offers `send_and_await_answer`. A responder can answer
 
 ## Check what can wake the session
 
-[`canQuietlyYield`](../../agent/session_tools_communicate.go) checks
+[`canQuietlyYield`](../../agent/session_tools.go) checks
 before recording the wait. A refusal lets the model start the
 work, arrange a wake, or answer in a later round. A warning after the turn
 ended would come too late. Conversely, a visible reply can finish with
@@ -104,7 +104,7 @@ wake it, such as a running delegate or a supervised shell.
 
 ## Deliver a report
 
-The [executor](../../agent/session_tools_communicate.go) attempts
+The [executor](../../agent/internal/toolexec/communicate_handler.go) attempts
 [delivery](../../agent/session_execution.go) before terminal capture.
 A daemon-served session refuses to announce an unrecorded message.
 A one-shot CLI session or an in-process delegate can still announce

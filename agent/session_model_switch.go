@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
+	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/model/replay"
+	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
@@ -53,35 +56,7 @@ func (s *Session) resolveProfileForRef(base *provider.Profile, ref string) (*pro
 // names only a ref keeps the historic classification (CrossProviderRef, then
 // WithModel).
 func (s *Session) resolveModelSwitchProfile(base *provider.Profile, target model.SwitchTarget) (*provider.Profile, bool, error) {
-	if target.CrossProviderFrom(base) {
-		var resolved *provider.Profile
-		if s.resolveProfile != nil {
-			var err error
-			resolved, err = s.resolveProfile(target.Ref())
-			if err != nil {
-				// The ref may qualify its instance instead of passing it
-				// separately, so the refusal names alternatives for whichever
-				// instance the resolver was asked about.
-				ref := registry.ParseRef(target.Ref())
-				instance := ref.Instance
-				if instance == "" {
-					instance = s.client.DefaultProvider()
-				}
-				err = s.client.CodexRosterRefusal(instance, ref.Model, err)
-				return nil, false, err
-			}
-		}
-		if resolved != nil {
-			if cheapModelRef := base.CheapModelRefString(); cheapModelRef != "" {
-				resolved = provider.WithCheapModel(resolved, cheapModelRef)
-			}
-			return resolved, true, nil
-		}
-		if target.Explicit() {
-			return nil, false, fmt.Errorf("provider %q is not configured", target.Provider)
-		}
-	}
-	return base.WithModel(target.Ref()), false, nil
+	return model.ResolveSwitchProfile(base, target, s.resolveProfile, s.client)
 }
 
 // modelSwitchFence bounds one switch application's commit to the pick that
@@ -519,17 +494,17 @@ func (s *Session) applyModelSwitch(target model.SwitchTarget, primedInstance str
 		// branches describe it instead of labelling it the model's threshold.
 		markerThresholdTokens = 0
 	}
-	markerText := buildModelSwitchMarkerText(modelSwitchMarkerParams{
-		oldProfile:                commitPrev,
-		nextProfile:               nextProfile,
-		contextWarning:            contextWarning,
-		contextWarningPct:         contextWarningPct,
-		contextUsedTokens:         usage.Used,
-		compactionThresholdTokens: markerThresholdTokens,
-		contextWindowAssumed:      contextWindowAssumed,
-		assumedWindowTokens:       assumedWindowTokens,
-		droppedFallbacks:          droppedFallbacks,
-		orphanedToolResultMedia:   replay.OrphanedToolResultMediaCount(markerHistory, commitPrev, nextProfile),
+	markerText := model.BuildSwitchMarkerText(model.SwitchMarkerParams{
+		OldProfile:                commitPrev,
+		NextProfile:               nextProfile,
+		ContextWarning:            contextWarning,
+		ContextWarningPct:         contextWarningPct,
+		ContextUsedTokens:         usage.Used,
+		CompactionThresholdTokens: markerThresholdTokens,
+		ContextWindowAssumed:      contextWindowAssumed,
+		AssumedWindowTokens:       assumedWindowTokens,
+		DroppedFallbacks:          droppedFallbacks,
+		OrphanedToolResultMedia:   replay.OrphanedToolResultMediaCount(markerHistory, commitPrev, nextProfile),
 	})
 	if hook := s.cfg.testOnly.beforeModelSwitchPublish; hook != nil {
 		hook()
@@ -587,94 +562,125 @@ func (s *Session) applyModelSwitch(target model.SwitchTarget, primedInstance str
 
 // primeCodexRoster applies the target instance's live listing when a named
 // model is a Codex id the bundled roster does not carry. The switch's own
-// resolve runs under s.mu, so the network call lives here instead, outside the
-// lock; a failure leaves the resolve to report its authoritative error.
+// resolve runs under s.mu, so the network call lives outside the lock.
 func (s *Session) primeCodexRoster(ref string) (string, *llm.ModelListing) {
-	ref = strings.TrimSpace(ref)
-	instance, model, ok := strings.Cut(ref, "/")
-	if !ok || instance == "" || s.client == nil {
+	if s.client == nil {
 		return "", nil
 	}
 	s.mu.Lock()
 	base := s.profile
 	s.mu.Unlock()
-	if base != nil && strings.EqualFold(instance, base.ID()) {
-		return "", nil
-	}
-	r := s.client.Registry()
-	if base != nil {
-		if res, err := r.ResolveInstanceModelFacts(base.ID(), ref); err == nil && !res.Synthesized && !registry.BoolValue(res.Model.Disabled) {
-			// The current instance already serves this namespaced id; the
-			// first segment is a model namespace, not a provider switch.
-			return "", nil
-		}
-	}
-	if !r.HasInstance(instance) {
-		// A namespaced model on the current instance (an OpenRouter
-		// "anthropic/..." id) is not a provider switch. Resolving the raw
-		// ref would name the anthropic instance and mint its credential.
-		return "", nil
-	}
-	if _, err := r.ResolveInstanceModelFacts(instance, model); err == nil || !errors.Is(err, registry.ErrCodexModelNotListed) {
-		return "", nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), llm.LiveModelListTimeout)
-	defer cancel()
-	listing, err := s.client.Models(s.apiLogContext(ctx), instance)
-	if err != nil || !listing.Usable {
-		return "", nil
-	}
-	return instance, &listing
+	return model.PrimeCodexRoster(s.client, base, s.id, ref)
 }
 
-// buildModelSwitchMarkerText renders the persisted model-switch marker text:
-// "Switched model: <old provider/model> → <new provider/model>", with
-// warning lines appended when estimated context usage exceeds the new
-// profile's compaction threshold and/or the switch dropped now-invalid
-// cfg.ModelFallbacks entries (N5, decision rows "Transcript marker" /
-// "Context-window shrink" / "Model-fallbacks after a switch").
-// When the new profile's window is unknown the warning percentage is measured
-// against contextmgr.AssumedContextWindow, so that warning names the assumed
-// window (the "~" the clients mark an assumed window figure with) rather than
-// reading as a fact about the model's real size.
-// modelSwitchMarkerParams collects the inputs to buildModelSwitchMarkerText so
-// the call site names each field rather than relying on positional order.
-type modelSwitchMarkerParams struct {
-	oldProfile                *provider.Profile
-	nextProfile               *provider.Profile
-	contextWarning            bool
-	contextWarningPct         int
-	contextUsedTokens         int
-	compactionThresholdTokens int
-	// contextWindowAssumed and assumedWindowTokens describe the window the
-	// warning percentage is measured against when it is the unknown-window
-	// assumption, not a size anything vouches for.
-	contextWindowAssumed bool
-	assumedWindowTokens  int
-	droppedFallbacks     []string
-	// orphanedToolResultMedia counts tool-result media payloads already in the
-	// transcript that the new target cannot see. Request assembly drops their
-	// bytes (#4217); the marker makes that drop visible instead of silent. The
-	// same count covers images and documents once a protocol carries one.
-	orphanedToolResultMedia int
+// preparedModelCall carries one round's complete model-call inputs by value so
+// a later preparation cannot replace the source, priced route, or projected
+// request another round still holds. The primary and fallback targets share
+// the system prompt, but each projects the captured turns for its own model.
+type preparedModelCall struct {
+	profile         *provider.Profile
+	systemPrompt    string
+	history         []llm.Message
+	request         llm.Request
+	omitted         replay.OmittedToolImages
+	fullHistory     []llm.Message
+	reasoningEffort string
+	fallbackSource  roundFallbackSource
 }
 
-func buildModelSwitchMarkerText(p modelSwitchMarkerParams) string {
-	lines := []string{fmt.Sprintf("Switched model: %s/%s → %s/%s", p.oldProfile.ID(), p.oldProfile.Model(), p.nextProfile.ID(), p.nextProfile.Model())}
-	if p.contextWarning {
-		if p.compactionThresholdTokens > 0 {
-			lines = append(lines, fmt.Sprintf("Warning: context usage (~%d tokens) is over %s/%s's compaction threshold (%d tokens).", p.contextUsedTokens, p.nextProfile.ID(), p.nextProfile.Model(), p.compactionThresholdTokens))
-		} else if p.contextWindowAssumed {
-			lines = append(lines, fmt.Sprintf("Warning: context usage is at ~%d%% of %s's assumed context window (~%d tokens), over the compaction threshold.", p.contextWarningPct, p.nextProfile.ID(), p.assumedWindowTokens))
-		} else {
-			lines = append(lines, fmt.Sprintf("Warning: context usage is at ~%d%% of %s's context window, over the compaction threshold.", p.contextWarningPct, p.nextProfile.ID()))
+// providerAdapterTimeout resolves the validated session policy for auxiliary
+// calls as well as their retries. It imposes no total request deadline.
+func (s *Session) providerAdapterTimeout() *llm.AdapterTimeout {
+	idle, _ := ParseProviderIdleTimeout(s.cfg.ProviderIdleTimeout)
+	return &llm.AdapterTimeout{Connect: 10 * time.Second, StreamRead: idle}
+}
+
+func (s *Session) projectImageByteBudget(target registry.Resolved, messages []llm.Message) ([]llm.Message, replay.OmittedToolImages) {
+	s.mu.Lock()
+	budget, known := s.mediaReplay.ImageBudget(target)
+	s.mu.Unlock()
+	if !known {
+		return messages, nil
+	}
+	return budget.Project(target.Protocol, messages)
+}
+
+func (s *Session) rememberImageBudget(target registry.Resolved, retry *replay.ImageByteRetry, used, limit int) {
+	s.mu.Lock()
+	dropped := retry.RememberImageBudget(&s.mediaReplay, target, limit)
+	s.mu.Unlock()
+	s.emit(events.WarningData{
+		Source: string(diagnostic.SourceProvider), Code: "image_byte_budget",
+		Title:   "Older tool images omitted",
+		Message: fmt.Sprintf("The provider reported %d image bytes against a %d-byte limit. Continued without %s.", used, limit, sysmsg.PluralizedUnit(dropped, "older tool image")),
+		Hint:    "The transcript keeps the original images.",
+	})
+}
+
+// completeSingleShot executes one clean, zero-tool, history-free single-shot
+// completion routed through the session's active provider configuration and
+// shared auxiliary-caller refusal cache. It always records billed token usage
+// on contextMgr (even when local schema validation fails) and never updates
+// context-pressure input measurements (RecordInputTokensFor).
+func (s *Session) completeSingleShot(ctx context.Context, req singlecall.Request) singlecall.Result {
+	if s == nil {
+		return singlecall.Result{Err: singlecall.ErrClientUnavailable}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx = s.apiLogContext(ctx)
+
+	res := s.auxLLM.Query(ctx, req)
+	if hasSingleCallUsage(res.Usage) {
+		if s.contextMgr != nil {
+			s.contextMgr.AddUsage(res.Usage)
 		}
+		outerCallID := req.ParentCallID
+		if outerCallID == "" {
+			if id, ok := ctx.Value(ctxToolCallID).(string); ok {
+				outerCallID = id
+			}
+		}
+		s.emit(events.SubLMUsageData{
+			QueryID:        req.QueryID,
+			AttemptGroupID: res.AttemptGroupID,
+			CellID:         req.CellID,
+			OuterCallID:    outerCallID,
+			RequestedRoute: res.RequestedRoute,
+			ActualRoute:    res.ActualRoute,
+			Usage:          res.Usage,
+			DurationMS:     res.DurationMS,
+			Status:         singlecall.StatusForError(res.Err),
+		})
 	}
-	if len(p.droppedFallbacks) > 0 {
-		lines = append(lines, fmt.Sprintf("Warning: dropped model fallbacks no longer valid for %s: %s", p.nextProfile.ID(), strings.Join(p.droppedFallbacks, ", ")))
+	return res
+}
+
+func (s *Session) resolveSingleCallRoute(ctx context.Context, base *provider.Profile, ref string) (*provider.Profile, error) {
+	resolved, crossProvider, err := s.resolveProfileForRef(base, ref)
+	if err != nil {
+		return nil, fmt.Errorf("model override %q: %w", ref, err)
 	}
-	if p.orphanedToolResultMedia > 0 {
-		lines = append(lines, fmt.Sprintf("Warning: %s read earlier in this session cannot be seen by %s; they stay in the transcript but are omitted from requests.", sysmsg.PluralizedUnit(p.orphanedToolResultMedia, "tool-result media item"), p.nextProfile.ID()))
+	if crossProvider {
+		resolved = resolved.WithCommunicateOverridesFrom(base)
 	}
-	return strings.Join(lines, "\n")
+	resolved, _, _, err = resolveModelSwitchTargetContext(ctx, s.client, resolved, s.id, *s.providerAdapterTimeout(), "", nil)
+	if err != nil {
+		return nil, fmt.Errorf("model override %q: %w", ref, err)
+	}
+	return resolved, nil
+}
+
+// hasSingleCallUsage reports whether u carries any non-zero token counter so
+// all-zero usage from failed or unbilled calls skips contextMgr.AddUsage as a no-op.
+func hasSingleCallUsage(u llm.Usage) bool {
+	return u.InputTokens != 0 ||
+		u.OutputTokens != 0 ||
+		u.TotalTokens != 0 ||
+		u.ReasoningTokens != nil ||
+		u.ReasoningTokensEstimated != nil ||
+		u.CacheReadTokens != nil ||
+		u.CacheWriteTokens != nil ||
+		u.CacheWrite1hTokens != nil
 }

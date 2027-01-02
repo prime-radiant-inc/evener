@@ -1652,7 +1652,7 @@ the parent's jobs. An ordinary local ref cannot address a remote store.
 
 Before resolving the [retained log](../../agent/internal/jobview/retained.go),
 the [transcript tool](../../agent/internal/transcripttool/job.go) asks the
-[live owner](../../agent/session_tools_transcript.go) to flush pending output
+[live owner](../../agent/session_tool_registry.go) to flush pending output
 metadata. For a job in another process, the reader sees only the published
 window. The journal reader
 tolerates an incomplete last line without repairing it. For terminal

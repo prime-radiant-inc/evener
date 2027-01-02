@@ -9,9 +9,11 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/filetool"
@@ -19,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/internal/readhistory"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/shelltool"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/tool/repair"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
@@ -83,6 +86,19 @@ const ctxDelegateSandboxPolicy ctxKey = "delegateSandboxPolicy"
 
 const (
 	defaultAgentName = "default"
+
+	// The execution guard catches eligibility changes after registration.
+	askUserUnavailableErr = admission.AskUserUnavailableErr
+
+	// askUserAckText confirms posting. The answer arrives as separate input.
+	askUserAckText = admission.AskUserAckText
+
+	// askUserToolName is the question tool's name. Ask behavior is keyed on this
+	// name string rather than on the registration — tool.Registry.executeCall
+	// normalizes arguments by the call's name, and restore derives pending
+	// questions from "ask_user" results — so the result tool must not take it
+	// even where no question tool is registered (registerCommunicateTool).
+	askUserToolName = "ask_user"
 )
 
 var delegationPromptToolNames = []string{
@@ -1426,4 +1442,174 @@ func (s *Session) clearPriorReads() {
 	s.readFilesMu.Lock()
 	s.readHistory.ClearSpans()
 	s.readFilesMu.Unlock()
+}
+
+func callIDFromContext(ctx context.Context) string {
+	callID, _ := ctx.Value(ctxToolCallID).(string)
+	return callID
+}
+
+// Client-authored steering stays queued for the next wake. Daemon entries
+// with images also stay queued; the terminal inbox delivers only their text.
+func drainCommunicateInbox(deps *toolDeps) ([]string, map[int][]string) {
+	drained := deps.drainSteering()
+	inbox := make([]string, 0, len(drained))
+	var deferred []steeringMessage
+	var keys map[int][]string
+	for _, msg := range drained {
+		if strings.TrimSpace(msg.Text) != "" {
+			if len(msg.SchemaDisclosureKeys) > 0 {
+				if keys == nil {
+					keys = make(map[int][]string)
+				}
+				keys[len(inbox)] = msg.SchemaDisclosureKeys
+			}
+			inbox = append(inbox, msg.Text)
+		}
+		if len(msg.Images) > 0 {
+			deferred = append(deferred, msg)
+		}
+	}
+	deps.prependSteering(deferred)
+	return inbox, keys
+}
+
+type communicateEntryKindKey struct{}
+
+// communicateCompanion carries the round's assistant prose when the round also
+// called communicate quietly. claimed keeps a second quiet call in the same
+// round from recording the prose twice.
+type communicateCompanion struct {
+	text    string
+	claimed atomic.Bool
+}
+
+type communicateCompanionKey struct{}
+
+// claim returns the companion prose once, or "" when it was already claimed.
+func (c *communicateCompanion) claim() string {
+	if c == nil || !c.claimed.CompareAndSwap(false, true) {
+		return ""
+	}
+	return c.text
+}
+
+func (s *Session) canQuietlyYield(ctx context.Context) error {
+	kind, _ := ctx.Value(communicateEntryKindKey{}).(EntryKind)
+	if !s.reportsToParent() {
+		if kind == EntryNotification || s.communicatedUnblocked() {
+			return nil
+		}
+		if s.cfg.TurnEndsProcess {
+			work, err := s.hasOneShotWakeableWork()
+			if err != nil || work {
+				return err
+			}
+			return s.oneShotNoWakeRefusal()
+		}
+		if s.hasWakeableWork() {
+			return nil
+		}
+		return fmt.Errorf("nothing can wake this turn. Start the work or arm a wake source before yielding, or report the result with `%s` (next=\"send_and_end_turn\", content and any required output)", s.resultToolName())
+	}
+	if s.communicatedUnblocked() || ctx.Value(keepingDelegateReportKey{}) == s {
+		return nil
+	}
+	lease, leased := ctx.Value(delegateRunLeaseContextKey{}).(delegateLease)
+	if leased && s.delegateController != nil {
+		switch kind {
+		case EntryDelegateAttention:
+			eligible, err := s.delegateController.canRecordAttentionNoAction(lease)
+			if err != nil || eligible {
+				return err
+			}
+		case EntryNotification:
+			// The same input can consume another notification after an
+			// attention-only acknowledgement. The lease still owns that verdict.
+			decision, err := s.delegateController.completionDecision(lease)
+			if err != nil || decision != children.NeedsNudge {
+				return err
+			}
+		default:
+			decision, err := s.delegateController.completionDecision(lease)
+			if err != nil || decision == children.UseExistingTerminal {
+				return err
+			}
+		}
+	}
+	if work, err := s.subagentHasDrainableWork(); work || err != nil {
+		return err
+	}
+	if s.cfg.TurnEndsProcess {
+		return s.oneShotNoWakeRefusal()
+	}
+	return fmt.Errorf("nothing can wake this turn, and you have not sent your report yet. Start the work, or report the result with `%s` (next=\"send_and_end_turn\", content and any required output)", s.resultToolName())
+}
+
+func (s *Session) oneShotNoWakeRefusal() error {
+	return fmt.Errorf("nothing can wake this turn. Start the needed work, or report the result and any pending handoff with `%s(next=\"send_and_end_turn\", content=\"...\")`, including any required `output`", s.resultToolName())
+}
+
+const (
+	// The update is in the parent's transcript as attention.
+	delegateUpdateDelivered = "delivered"
+	// The update is durable in the delegate's journal and reaches the parent
+	// without anyone acting: the parent holds it for its next model boundary,
+	// or an earlier delivery of the same delegate is ahead of it.
+	delegateUpdateQueued = "queued"
+	// The journal refused the update; the message stays in the delegate's
+	// own transcript only.
+	delegateUpdateNotDelivered = "not_delivered"
+)
+
+// postDelegateUpdate hands a delegate's communicate(next="send_and_continue") message
+// to its parent as an update. It returns nil for a root, whose send_and_continue
+// message is a checkpoint for its human partner and goes nowhere else.
+func (s *Session) postDelegateUpdate(ctx context.Context, message string) *toolexec.DelegateUpdateDelivery {
+	if !s.reportsToParent() {
+		return nil
+	}
+	if s.delegateController == nil || s.owningDelegateID == "" {
+		return &toolexec.DelegateUpdateDelivery{Status: delegateUpdateNotDelivered, Reason: "this session has no route to a parent agent"}
+	}
+	actor, err := s.delegateActor(ctx)
+	if err != nil {
+		return notDeliveredUpdate(err)
+	}
+	// The parent's turn that consumes the update adopts this turn's lineage
+	// plus the update itself, so what the parent does in reply is known to
+	// descend from this session's message. The controller registers it while
+	// queueing the delivery, so the cause exists before the update is visible.
+	deliveryID, plans, err := s.delegateController.PostUpdate(actor, message, delegateCause{
+		sessionID: s.id,
+		lineage:   s.activeCausalProvenance(),
+	})
+	if err != nil {
+		return notDeliveredUpdate(err)
+	}
+	if err := s.executeDelegateMutationPlans(plans); err != nil {
+		// The update is durable in the journal. A delivery that failed stays
+		// pending there, and executeDelegateMutationPlans has queued the
+		// journal's pending heads and the rest of its queue for retry.
+		s.emit(delivery.WarningDataFromError("deliver delegate update", err))
+	}
+	// A missing aggregate reads as not pending: it cannot occur while the run
+	// that just posted is open.
+	if s.delegateController.deliveryPending(s.owningDelegateID, deliveryID) {
+		return &toolexec.DelegateUpdateDelivery{Status: delegateUpdateQueued}
+	}
+	return &toolexec.DelegateUpdateDelivery{Status: delegateUpdateDelivered}
+}
+
+// notDeliveredUpdate says, for the delegate's model, why its update was
+// refused.
+func notDeliveredUpdate(err error) *toolexec.DelegateUpdateDelivery {
+	reason := "it could not be recorded: " + err.Error()
+	switch {
+	case errors.Is(err, errDelegateStaleLease):
+		reason = "this run of yours is no longer the current one"
+	case errors.Is(err, errDelegateTargetBusy), errors.Is(err, errDelegateNotControllable), errors.Is(err, ErrRetirementUnavailable):
+		reason = "you are stopping or finishing, or this run can no longer report to your parent"
+	}
+	return &toolexec.DelegateUpdateDelivery{Status: delegateUpdateNotDelivered, Reason: reason}
 }

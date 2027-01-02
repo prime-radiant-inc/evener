@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/contextmgr"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/provider"
@@ -1199,25 +1200,6 @@ func TestAnthropicTargetRequestKeepsSeenToolResultImages(t *testing.T) {
 	}
 }
 
-// TestModelSwitchMarkerCarriesTheOrphanCount pins the marker plumbing without
-// pinning prose: a nonzero count changes the marker and the count appears in
-// it; a zero count leaves the bare switch line.
-func TestModelSwitchMarkerCarriesTheOrphanCount(t *testing.T) {
-	t.Parallel()
-	from, to := newAnthropicProfile("claude-opus-4-6"), newOpenAICompatProfile("glm", "glm-4.6", 0)
-	bare := buildModelSwitchMarkerText(modelSwitchMarkerParams{oldProfile: from, nextProfile: to})
-	one := buildModelSwitchMarkerText(modelSwitchMarkerParams{oldProfile: from, nextProfile: to, orphanedToolResultMedia: 1})
-	if one == bare {
-		t.Fatal("a nonzero orphan count did not change the marker")
-	}
-	if !strings.Contains(one, "1") {
-		t.Fatalf("marker = %q, want the orphan count", one)
-	}
-	if zero := buildModelSwitchMarkerText(modelSwitchMarkerParams{oldProfile: from, nextProfile: to, orphanedToolResultMedia: 0}); zero != bare {
-		t.Fatalf("a zero count changed the marker: %q", zero)
-	}
-}
-
 // The marker a switch records counts only the media the departing model saw and
 // the new one cannot: an image neither could see was already out of view.
 func TestSetModel_MarkerReportsNewlyOrphanedMedia(t *testing.T) {
@@ -1251,7 +1233,7 @@ func TestSetModel_MarkerReportsNewlyOrphanedMedia(t *testing.T) {
 			if before.SeesToolResultMedia("image/png") != tc.sees || after.SeesToolResultMedia("image/png") {
 				t.Fatal("test premise: the profiles must see tool-result images as the row says")
 			}
-			want := buildModelSwitchMarkerText(modelSwitchMarkerParams{oldProfile: before, nextProfile: after, orphanedToolResultMedia: tc.want})
+			want := model.BuildSwitchMarkerText(model.SwitchMarkerParams{OldProfile: before, NextProfile: after, OrphanedToolResultMedia: tc.want})
 			if got := lastMarkerTurn(t, sess).Message.Text(); got != want {
 				t.Fatalf("marker = %q, want %q", got, want)
 			}

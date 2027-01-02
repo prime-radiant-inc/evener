@@ -184,8 +184,7 @@ For a regression check, use a disposable home and repository with
 distinct instructions. Compare the native launch prompt before and
 after a save, on resume, and in a fresh session. Check both size
 limits independently. Cover two writers, a read failure after rename,
-and changing hosts with a draft. Start with the [public loader](../../agent/project_docs_test.go),
-[workspace limits](../../agent/internal/workspace/instructions_test.go)
+and changing hosts with a draft. Start with the [workspace loader and limits](../../agent/internal/workspace/instructions_test.go)
 and [hub](../../cmd/evener-hub/app_rpc_agents_doc_test.go) tests.
 
 ## API request logging

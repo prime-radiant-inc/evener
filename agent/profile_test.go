@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
+	"primeradiant.com/evener/agent/internal/workspace"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -381,7 +382,7 @@ func TestBuildSystemPrompt_WorkspaceSection(t *testing.T) {
 		WorkingDir: dir,
 		Platform:   "linux",
 		Today:      "2026-03-01",
-		Workspace:  ScanWorkspace(dir),
+		Workspace:  workspace.Scan(dir),
 	}
 
 	p := NewOpenAIProfile("gpt-5.3-codex")

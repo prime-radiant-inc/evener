@@ -6,16 +6,19 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/artifactstore"
 	"primeradiant.com/evener/agent/internal/displaytool"
 	"primeradiant.com/evener/agent/internal/doctortool"
 	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/modelavailability"
 	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/skillstate"
@@ -23,12 +26,15 @@ import (
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/tasktool"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/internal/transcripttool"
 	"primeradiant.com/evener/agent/internal/webfetch"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/skill"
 	taskpkg "primeradiant.com/evener/agent/task"
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
 
@@ -329,6 +335,312 @@ func (h compactToolHost) HasFoldableHistory() bool {
 
 func registerCompactTool(reg *tool.Registry, deps *toolDeps) error {
 	return skillstate.RegisterCompact(reg, deps.register, compactToolHost{deps: deps})
+}
+
+// registerFileTools registers read_file, write_file and edit_file at the
+// session's registration point, binding each handler to the session's read
+// guard and advertised bundled files.
+func registerFileTools(reg *tool.Registry, deps *toolDeps) error {
+	return filetool.RegisterCore(reg, deps.register, filetool.Core{
+		Tracker:               deps.readGuard,
+		AdvertisedBundledFile: deps.advertisedBundledFile,
+	})
+}
+
+// readAdvertisedBundledFile returns one raw embedded file under a bundled
+// skill directory the launch prompt advertised to this session. It uses the
+// prompt's own skill filter, so a read_file-only delegate can read what the
+// prompt told it to read and nothing the session was not offered.
+func (s *Session) readAdvertisedBundledFile(source string) ([]byte, bool) {
+	embeddedPath, ok := strings.CutPrefix(source, skill.BundledSourcePrefix)
+	if !ok || embeddedPath == "" {
+		return nil, false
+	}
+	for _, descriptor := range s.skills.Catalog().ModelEntries() {
+		if !descriptor.Bundled {
+			continue
+		}
+		dirName, ok := strings.CutPrefix(descriptor.Meta.Dir, skill.BundledSourcePrefix)
+		if !ok || dirName == "" || !strings.HasPrefix(embeddedPath, dirName+"/") {
+			continue
+		}
+		if !s.skillAvailableToSession(descriptor.CatalogName) || skill.IsAutoDisclosedGuideSkill(descriptor) {
+			return nil, false
+		}
+		data, _, err := skill.ReadBundledFile(descriptor, embeddedPath)
+		if err != nil {
+			return nil, false
+		}
+		return data, true
+	}
+	return nil, false
+}
+
+func registerModelListTool(reg *tool.Registry, s *Session) error {
+	return reg.Register(tool.RegisteredTool{
+		Definition: tool.DefModelList(), ReadOnly: true,
+		Exec: func(_ context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+			cursor, _ := args["cursor"].(string)
+			// Zero leaves a bound unspecified, for Page to fill from the
+			// cursor or the defaults.
+			count, bytes := 0, 0
+			if n, ok := args["max_count"].(float64); ok && n > 0 {
+				count = int(n)
+			}
+			if n, ok := args["max_bytes"].(float64); ok && n > 0 {
+				bytes = int(n)
+			}
+			if count > modelavailability.DefaultInlineMaxCount || bytes > modelavailability.DefaultInlineMaxBytes {
+				return nil, errors.New("page bounds exceed contract")
+			}
+			page, err := s.modelSnapshot.Page(cursor, count, bytes)
+			if err != nil {
+				// A non-nil value beside an error is rendered instead of the
+				// error, so the model would see an empty page.
+				return nil, err
+			}
+			return page, nil
+		},
+	})
+}
+
+func enforceModelListJSONLimits(reg *tool.Registry) {
+	if reg == nil {
+		return
+	}
+	registered := reg.Get("model_list")
+	if registered == nil {
+		return
+	}
+
+	override := schema.ToolOutputLimit{Strategy: registered.Limit.Strategy}
+	if registered.Limit.MaxChars < modelavailability.DefaultInlineMaxBytes {
+		override.MaxChars = modelavailability.DefaultInlineMaxBytes
+	}
+	if registered.Limit.MaxLines > 0 && registered.Limit.MaxLines <= modelavailability.DefaultInlineMaxBytes {
+		override.MaxLines = modelavailability.DefaultInlineMaxBytes + 1
+	}
+	if override.MaxChars == 0 && override.MaxLines == 0 {
+		return
+	}
+	reg.OverrideLimits(map[string]schema.ToolOutputLimit{"model_list": override})
+}
+
+// StopJobForManager delegates to the ordinary human job_stop owner. The
+// preflight prevents a refused terminal or unknown target from stopping its
+// children before the owner can report the refusal.
+func (s *Session) StopJobForManager(ctx context.Context, params appwire.SessionJobStopParams) (appwire.SessionJobStopResponse, error) {
+	if !strings.HasPrefix(params.JobID, "job_") || params.MaxWaitMS < 0 {
+		return appwire.SessionJobStopResponse{}, appwire.InvalidParams("job stop requires a job_ target and non-negative maxWaitMs")
+	}
+	_, record, err := s.nestedOrLocalJobManager(params.JobID)
+	if err != nil {
+		return appwire.SessionJobStopResponse{}, err
+	}
+	if record == nil || record.Status.IsTerminal() {
+		return appwire.SessionJobStopResponse{}, appwire.InvalidParams("job is already terminal")
+	}
+	args := map[string]any{"job_id": params.JobID, "include_children": params.IncludeChildren, "max_wait_ms": params.MaxWaitMS}
+	result, err := jobStopTool(ctx, s, args, 0)
+	if err != nil {
+		return appwire.SessionJobStopResponse{}, err
+	}
+	state := result.(tool.StateResult).State.(jobStopResult)
+	return appwire.SessionJobStopResponse{JobID: state.JobID, Status: state.Status, Outcome: state.Outcome}, nil
+}
+
+// StopOwnedDelegateForManager uses the human job_stop dlg_ route, not the
+// distinct single-run DelegateStopParams RPC.
+func (s *Session) StopOwnedDelegateForManager(ctx context.Context, params appwire.SessionOwnedDelegateStopParams) (appwire.SessionJobStopResponse, error) {
+	if !strings.HasPrefix(params.DelegateID, "dlg_") || params.MaxWaitMS < 0 {
+		return appwire.SessionJobStopResponse{}, appwire.InvalidParams("owned delegate stop requires a dlg_ target and non-negative maxWaitMs")
+	}
+	if controller := s.delegateController; controller != nil {
+		controller.mu.Lock()
+		members := controller.subtreeMembersLocked(params.DelegateID)
+		settled := !controller.runtimeReclamationIntersectsProcessWorkLocked(members)
+		for id := range members {
+			aggregate := controller.durable[id]
+			if aggregate == nil || aggregate.CurrentRunOpen || aggregate.PendingStopSeq != 0 {
+				settled = false
+				break
+			}
+		}
+		var status string
+		if settled {
+			// A closed generation can still own shell receipts after exhaustion.
+			// Only a work-free subtree may bypass the shared human stop owner.
+			status = string(controller.captureDelegateSnapshotLocked(params.DelegateID).lifecycle)
+		}
+		controller.mu.Unlock()
+		if settled {
+			return appwire.SessionJobStopResponse{JobID: params.DelegateID, Status: status, Outcome: "already_stopped"}, nil
+		}
+	}
+	result, err := jobStopTool(ctx, s, map[string]any{"job_id": params.DelegateID, "max_wait_ms": params.MaxWaitMS}, 0)
+	if err != nil {
+		return appwire.SessionJobStopResponse{}, err
+	}
+	state := result.(tool.StateResult).State.(jobStopResult)
+	return appwire.SessionJobStopResponse{JobID: state.JobID, Status: state.Status, Outcome: state.Outcome}, nil
+}
+
+// flushLiveJobOutput publishes the output metadata of a job this process is
+// still running. Path readers clamp to the published window, so the publish is
+// what makes bytes appended since the last barrier visible to them. The job ID
+// encodes its owner, and watchHolderSessions names every live session in this
+// process (the root, delegates, and their descendants), so one lookup covers a
+// reader in this session, a delegate, or an ancestor. A saved or out-of-process
+// job has no live holder and keeps the sidecar it has.
+func (s *Session) flushLiveJobOutput(jobID string) error {
+	holder := s.jobOwnerSession(jobID)
+	if holder == nil || holder.jobManager == nil {
+		return nil
+	}
+	return holder.jobManager.flushLiveJobOutput(jobID)
+}
+
+// jobOwnerSession finds the live session a job ID's encoded owner names, when
+// that session is in this process's session tree. It covers reads in either
+// direction: a delegate reading its root's job, or a session reading another
+// live delegate's job. An unencoded ID or an owner outside the live tree names
+// no running store.
+func (s *Session) jobOwnerSession(jobID string) *Session {
+	encoded := jobview.EncodedJobOwner(jobID)
+	if encoded == "" {
+		return nil
+	}
+	for _, holder := range s.watchHolderSessions() {
+		if holder.id == encoded {
+			return holder
+		}
+	}
+	return nil
+}
+
+type askToolHost struct {
+	session *Session
+	deps    *toolDeps
+}
+
+func (h askToolHost) BeginRetirementMutation(kind string) (func(), error) {
+	return h.session.beginRetirementMutation(kind)
+}
+
+func (h askToolHost) Abort(ctx context.Context) error {
+	return h.deps.abort(ctx)
+}
+
+func (h askToolHost) HasHumanPartner() bool {
+	return h.session.hasHumanPartnerToAsk()
+}
+
+func (h askToolHost) RecordPendingAsk(ctx context.Context, parsed []admission.AskQuestion, argsJSON []byte) {
+	h.session.mu.Lock()
+	turnID := externalTurnIDFromContext(ctx)
+	if turnID == "" {
+		turnID = h.session.execution.turnID
+	}
+	h.session.questions.AppendCall(parsed, argsJSON, turnID, callIDFromContext(ctx))
+	h.session.syncIdleBlockedLocked()
+	h.session.mu.Unlock()
+}
+
+func registerAskTool(reg *tool.Registry, s *Session, deps *toolDeps) error {
+	return admission.RegisterAskTool(reg, deps.register, askToolHost{session: s, deps: deps}, s.resultToolName(), s.cfg.ToolsOnly)
+}
+
+type communicateToolHost struct{ deps *toolDeps }
+
+func (h communicateToolHost) Abort(ctx context.Context) error {
+	return h.deps.abort(ctx)
+}
+
+func (h communicateToolHost) CanQuietlyYield(ctx context.Context) error {
+	return h.deps.canQuietlyYield(ctx)
+}
+
+func (h communicateToolHost) FinishQuietYield(ctx context.Context) ([]string, map[int][]string, string) {
+	h.deps.recordQuietYield()
+	inbox, inboxKeys := drainCommunicateInbox(h.deps)
+	companion, _ := ctx.Value(communicateCompanionKey{}).(*communicateCompanion)
+	return inbox, inboxKeys, companion.claim()
+}
+
+func (h communicateToolHost) Deliver(ctx context.Context, call toolexec.CommunicateCall) error {
+	return h.deps.deliverCommunicate(events.CommunicateData{
+		CallID:      callIDFromContext(ctx),
+		EndTurn:     call.EndTurn,
+		AwaitAnswer: call.AwaitAnswer,
+		Message:     call.Message,
+	})
+}
+
+func (h communicateToolHost) PostUpdate(ctx context.Context, message string) *toolexec.DelegateUpdateDelivery {
+	// InlineOnly generations forward concise progress telemetry to the
+	// owning cell without touching PendingDeliveries.
+	if h.deps.postDelegateUpdate == nil {
+		return nil
+	}
+	if h.deps.inlineDelegateProgress != nil && h.deps.inlineDelegateProgress(ctx, message) {
+		return nil
+	}
+	return h.deps.postDelegateUpdate(ctx, message)
+}
+
+func (h communicateToolHost) CaptureTerminal(ctx context.Context, call toolexec.CommunicateCall) (bool, []string, map[int][]string, []string, bool) {
+	inbox, inboxKeys := drainCommunicateInbox(h.deps)
+	accepted := false
+	// Atomic terminal capture: the call's message, canonical output, and raw
+	// structured value are handed to the setter together, so a later competing
+	// terminal call can never pair its structured value with this call's
+	// message — and a losing call reports accepted:false.
+	if h.deps.setCommunicateTerminalAwaitAnswer != nil {
+		accepted = h.deps.setCommunicateTerminalAwaitAnswer(ctx, call.Message, call.Reply, call.StructuredText, call.CapturedOutput, call.AwaitAnswer)
+	} else if h.deps.setCommunicateTerminal != nil {
+		accepted = h.deps.setCommunicateTerminal(ctx, call.Message, call.Reply, call.StructuredText, call.CapturedOutput)
+	}
+	var running []string
+	if h.deps.runningJobIDs != nil {
+		running = h.deps.runningJobIDs()
+	}
+	stopPending := accepted && !call.AwaitAnswer && h.deps.communicateStopPending != nil && h.deps.communicateStopPending()
+	return accepted, inbox, inboxKeys, running, stopPending
+}
+
+func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
+	return toolexec.RegisterCommunicateTool(reg, toolexec.CommunicateConfig{
+		ResultToolName:      deps.resultToolName(),
+		ReservedToolName:    askUserToolName,
+		NativeWebSearch:     deps.nativeWebSearch,
+		MemoryToolsStripped: deps.memoryToolsStripped,
+		ToolNameMap:         deps.toolNameMap,
+		CanAwaitAnswer:      deps.canAwaitAnswer != nil && deps.canAwaitAnswer(),
+		OutputBound:         deps.communicateOutputBound,
+		TurnEndsProcess:     deps.turnEndsProcess,
+		SupportsQuietYield:  deps.canQuietlyYield != nil,
+		NoticeHeading:       toolcatalog.DeferredSchemaNoticeHeading,
+	}, communicateToolHost{deps: deps})
+}
+
+func registerSkillTool(reg *tool.Registry, deps *toolDeps) error {
+	// use_skill (progressive disclosure of skill instructions).
+	// Present for provider profiles that include the use_skill tool definition.
+	if reg.Get("use_skill") != nil {
+		if err := deps.register(reg, tool.RegisteredTool{
+			Definition: tool.DefUseSkill(),
+			Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+				_ = env
+				if rawDoc, ok := args["doc"].(string); ok && rawDoc != "" {
+					return deps.skillLoadDoc(ctx, fmt.Sprint(args["skill_name"]), rawDoc, callIDFromContext(ctx))
+				}
+				return deps.skillActivate(ctx, fmt.Sprint(args["skill_name"]), callIDFromContext(ctx))
+			},
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Session) transcriptSources() *transcripttool.Sources {

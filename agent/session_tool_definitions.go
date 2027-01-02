@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/model/vision"
 	"primeradiant.com/evener/agent/internal/shelltool"
@@ -15,6 +16,8 @@ import (
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/skill"
 	"primeradiant.com/evener/llm"
 )
 
@@ -601,4 +604,298 @@ func (s *Session) hasGoalConfigured() bool {
 		return false
 	}
 	return s.goal.HasConfigured()
+}
+
+const deferredSchemaNoticeHeading = toolcatalog.DeferredSchemaNoticeHeading
+
+var skillDeferredToolGroups = toolcatalog.SkillDeferredToolGroups
+
+type searchToolHost struct{ session *Session }
+
+func (h searchToolHost) SearchSnapshot() toolcatalog.SearchSnapshot {
+	return h.session.toolSearchSnapshot()
+}
+
+func (s *Session) toolSearchSnapshot() toolcatalog.SearchSnapshot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	nameMap := s.toolNameMap()
+	maxChars, maxLines := s.toolSearchOutputLimitsLocked()
+	return toolcatalog.SearchSnapshot{
+		Advert:       s.toolAdvert,
+		NameMap:      nameMap,
+		MCPInRunCode: s.partitionsMCPIntoRunCodeForDefs(s.toolAdvert.Advertised, nameMap),
+		MaxChars:     maxChars,
+		MaxLines:     maxLines,
+	}
+}
+
+func (s *Session) resultToolOwnsToolSearch() bool {
+	return s != nil && s.resultToolName() == "tool_search"
+}
+
+func (s *Session) ensureToolSearchRegisteredLocked() bool {
+	if s == nil || s.reg == nil || s.resultToolOwnsToolSearch() {
+		return false
+	}
+	if slices.Contains(s.cfg.spawn.deniedToolNames, "tool_search") {
+		s.reg.Remove("tool_search")
+		return false
+	}
+	if s.reg.Get("tool_search") != nil {
+		return true
+	}
+	register := func(reg *tool.Registry, rt tool.RegisteredTool) error {
+		return reg.Register(rt)
+	}
+	if s.cfg.testOnly.registerTool != nil {
+		register = s.cfg.testOnly.registerTool
+	}
+	if err := toolcatalog.RegisterSearch(s.reg, register, searchToolHost{session: s}); err != nil {
+		return false
+	}
+	if lim, ok := s.cfg.ToolOutputLimits["tool_search"]; ok {
+		s.reg.OverrideLimits(map[string]schema.ToolOutputLimit{"tool_search": lim})
+	}
+	return s.reg.Get("tool_search") != nil
+}
+
+func (s *Session) isDeferredTool(canonicalName string) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.isDeferredToolLocked(canonicalName)
+}
+
+// deferredToolDefinitionLocked returns the live provider-facing schema for an
+// advertised deferred tool stub. Caller holds s.mu.
+func (s *Session) deferredToolDefinitionLocked(name string) (llm.ToolDefinition, bool) {
+	if s == nil {
+		return llm.ToolDefinition{}, false
+	}
+	return s.toolAdvert.DeferredDefinition(name)
+}
+
+func (s *Session) toolSearchOutputLimitsLocked() (maxChars, maxLines int) {
+	if rt := s.reg.Get("tool_search"); rt != nil {
+		return rt.Limit.MaxChars, rt.Limit.MaxLines
+	}
+	lim := s.cfg.ToolOutputLimits["tool_search"]
+	return lim.MaxChars, lim.MaxLines
+}
+
+func schemaKeysForPart(keys []string) *[]string {
+	if len(keys) == 0 {
+		return nil
+	}
+	return &keys
+}
+
+// missingDeferredSchemaLocked returns the exact rendered item and key if the
+// current deferred definition needs delivery. Caller holds s.mu.
+func (s *Session) missingDeferredSchemaLocked(canonical string) (string, string) {
+	def, ok := s.deferredToolDefinitionLocked(canonical)
+	if !ok {
+		return "", ""
+	}
+	return toolcatalog.MissingSchema(canonical, def, s.inbox.PendingSchemaKeys(), s.history)
+}
+
+// automaticDeferredSchemaDisclosures selects the named tools whose current
+// full definition is missing or stale in retained model context and not
+// already queued. claimed deduplicates one combined notice across triggers.
+func (s *Session) automaticDeferredSchemaDisclosures(names []string, claimed map[string]bool) ([]string, []string) {
+	if s == nil || len(names) == 0 {
+		return nil, nil
+	}
+	if claimed == nil {
+		claimed = make(map[string]bool)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var items, keys []string
+	for _, name := range names {
+		if name == "" || claimed[name] {
+			continue
+		}
+		claimed[name] = true
+		if item, key := s.missingDeferredSchemaLocked(name); item != "" {
+			items = append(items, item)
+			keys = append(keys, key)
+		}
+	}
+	return items, keys
+}
+
+func (s *Session) discloseAutomaticDeferredTools(leadNote string, names []string, claimed map[string]bool) (string, []string) {
+	items, keys := s.automaticDeferredSchemaDisclosures(names, claimed)
+	return toolcatalog.FormatDeferredToolItemsWithLead(leadNote, items), keys
+}
+
+// appendDelegateStarterKitDisclosure appends a machinery turn BEFORE the
+// caller appends the delegate's first input, so the schemas of the deferred
+// tools the input names, plus the starter kit, are already retained when the
+// first model turn runs — and the assignment remains the newest user message
+// a fresh delegate sees.
+func (s *Session) appendDelegateStarterKitDisclosure(input string) {
+	names := append([]string(nil), toolcatalog.DelegateStarterKitTools...)
+	names = append(names, s.deferredToolNamesMentionedIn(input)...)
+	items, keys := s.automaticDeferredSchemaDisclosures(names, nil)
+	if len(items) == 0 {
+		return
+	}
+	lead := toolcatalog.DelegateRevivalLead
+	joined := strings.Join(items, ",")
+	for _, name := range toolcatalog.DelegateStarterKitTools {
+		if strings.Contains(joined, `"name":"`+name+`"`) {
+			lead = toolcatalog.DelegateStarterKitLead
+			break
+		}
+	}
+	note := toolcatalog.FormatDeferredToolItemsWithLead(lead, items)
+	s.appendKeyedNotificationTurn(note, keys, "delegate starter kit disclosure failed")
+}
+
+func (s *Session) deferredToolNamesMentionedIn(text string) []string {
+	if s == nil || strings.TrimSpace(text) == "" {
+		return nil
+	}
+	s.mu.Lock()
+	advert := s.toolAdvert
+	s.mu.Unlock()
+	return toolcatalog.MentionedDeferredTools(advert, text)
+}
+
+// A fold can remove turns carrying schema disclosures, so capture the tools
+// before it runs. Caller holds s.mu.
+func (s *Session) deferredToolsCalledOrDisclosedInLocked(history *[]schema.Turn) []string {
+	if s == nil || history == nil {
+		return nil
+	}
+	if !s.toolAdvert.HasDeferredTools() {
+		return nil
+	}
+	return s.toolAdvert.DeferredToolsInHistory(*history, s.toolNameMap())
+}
+
+// appendFoldedSchemaRedisclosure appends the full schemas of deferred tools
+// a fold may have made invisible as a machinery turn in resident history.
+func (s *Session) appendFoldedSchemaRedisclosure(names []string) {
+	if s == nil || len(names) == 0 {
+		return
+	}
+	note, keys := s.discloseAutomaticDeferredTools(toolcatalog.FoldedSchemaRedisclosureLead, names, nil)
+	if note == "" {
+		return
+	}
+	s.appendKeyedNotificationTurn(note, keys, "post-compaction tool schema re-disclosure failed")
+}
+
+// appendKeyedNotificationTurn appends a machinery notification turn carrying
+// keyed deferred-tool schema items directly to resident history, so the next
+// request snapshot carries it — even one being prepared when the append lands.
+func (s *Session) appendKeyedNotificationTurn(note string, keys []string, failLabel string) {
+	msg := s.steeringMessageToLLM(steeringMessage{
+		Text:                 note,
+		Kind:                 events.SteeringKindNotification,
+		SchemaDisclosureKeys: keys,
+	})
+	turn := schema.NewTurn(schema.TurnSteering, msg)
+	turn.SteeringKind = events.SteeringKindNotification
+	if err := s.appendTurnAfterTranscriptWrite(turn,
+		func() error { return s.writeTranscriptSyncedLocked(turn) },
+		func() { s.history = append(s.history, turn) },
+	); err != nil {
+		s.emitDiagnosticWarning(events.WarningData{Message: fmt.Sprintf("%s: %v", failLabel, err)})
+	}
+}
+
+// resolveToolRoundSchemas records explicit lookups before deciding whether
+// sibling argument recoveries need to deliver another copy.
+func (s *Session) resolveToolRoundSchemas(calls []llm.ToolCallData, results []tool.ExecResult) {
+	if len(calls) == 0 || len(results) == 0 {
+		return
+	}
+	batch := make(map[string]bool)
+	s.mu.Lock()
+	nameMap := s.toolNameMap()
+	for i := range results {
+		if i < len(calls) && !s.resultToolOwnsToolSearch() && !results[i].IsError && toolcatalog.CanonicalName(calls[i].Name, nameMap) == "tool_search" {
+			results[i].SchemaDisclosureKeys = s.toolAdvert.SearchDisclosureKeys(results[i].Output, nameMap)
+		}
+		for _, key := range results[i].SchemaDisclosureKeys {
+			batch[key] = true
+		}
+	}
+	var steerItems, steerKeys []string
+	for i := range min(len(calls), len(results)) {
+		if !results[i].DeferredSchemaRecovery || results[i].CallID == "" {
+			continue
+		}
+		steer := results[i].DeferredSchemaRecoverySteer
+		results[i].DeferredSchemaRecovery = false
+		item, key := s.missingDeferredSchemaLocked(toolcatalog.CanonicalName(calls[i].Name, nameMap))
+		if item == "" || batch[key] {
+			continue
+		}
+		batch[key] = true
+		if steer {
+			steerItems = append(steerItems, item)
+			steerKeys = append(steerKeys, key)
+			continue
+		}
+		notice := toolcatalog.FormatDeferredToolItemsWithLead("", []string{item})
+		results[i].Output += "\n" + notice
+		results[i].FullOutput += "\n" + notice
+		results[i].SchemaDisclosureKeys = append(results[i].SchemaDisclosureKeys, key)
+	}
+	s.mu.Unlock()
+	if len(steerItems) > 0 {
+		notice := toolcatalog.FormatDeferredToolItemsWithLead("", steerItems)
+		if err := s.steerKindWithSchemaKeys(notice, events.SteeringKindNotification, steerKeys); err != nil {
+			s.emitDiagnosticWarning(events.WarningData{Message: fmt.Sprintf("deferred tool schema disclosure failed: %v", err)})
+		}
+	}
+}
+
+func (s *Session) steerToolRoundSchemaDisclosures(d toolRoundDisclosures) {
+	if s == nil || s.reg == nil {
+		return
+	}
+	claimed := make(map[string]bool)
+	var keys, blocks []string
+	add := func(lead string, names []string) {
+		if note, got := s.discloseAutomaticDeferredTools(lead, names, claimed); note != "" {
+			keys = append(keys, got...)
+			blocks = append(blocks, note)
+		}
+	}
+	for _, skillName := range d.skillNames {
+		add("", skillDeferredToolGroups[skillName])
+	}
+	var jobTools []string
+	if d.needDelegateSend {
+		jobTools = append(jobTools, "delegate_send")
+	}
+	if d.guideWants[0] {
+		jobTools = append(jobTools, skillDeferredToolGroups[skill.RunningJobsSkillName]...)
+	}
+	if len(jobTools) > 0 {
+		add(d.jobLeadNote, jobTools)
+	}
+	if d.needReadTranscript {
+		add("", []string{"read_transcript"})
+	}
+	if len(blocks) == 0 {
+		return
+	}
+	kind := events.SteeringKindTranscriptPointer
+	if d.guideWants[0] || d.needDelegateSend || len(d.skillNames) > 0 {
+		kind = events.SteeringKindNotification
+	}
+	if err := s.steerKindWithSchemaKeys(strings.Join(blocks, "\n"), kind, keys); err != nil {
+		s.emitDiagnosticWarning(events.WarningData{Message: fmt.Sprintf("deferred tool schema disclosure failed: %v", err)})
+	}
 }

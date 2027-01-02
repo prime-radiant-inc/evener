@@ -877,3 +877,178 @@ func (l *tracedRWMutex) RUnlock() {
 	l.Released(locktrace.Read, l)
 	l.mu.RUnlock()
 }
+
+// A live parent, a restored delegate flag, or a tools-only child
+// identifies a subagent. A bare resume loses the live spawn record.
+// A forked root has ancestry but can still ask its own user.
+func (s *Session) isSubagentSession() bool {
+	return s.cfg.spawn.parentSessionID != "" || s.restoredMetaIsSubagent || s.cfg.ToolsOnlyChild
+}
+
+// interactiveRootSession takes the config by pointer so that a turn, with or
+// without the session lock, reads only fields that are fixed at construction.
+func interactiveRootSession(cfg *SessionConfig, subagent bool) bool {
+	return !cfg.NonInteractive && cfg.spawn.parentSessionID == "" && !subagent
+}
+
+// isInteractiveRoot reports whether this session is an interactive
+// human-partner root session. Unlike hasHumanPartnerToAsk, an attached
+// --ask-responder does not make a one-shot headless run interactive.
+func (s *Session) isInteractiveRoot() bool {
+	return interactiveRootSession(&s.cfg, s.isSubagentSession())
+}
+
+// hasHumanPartnerToAsk enables ask_user for an interactive root or a
+// root with an attached responder.
+func (s *Session) hasHumanPartnerToAsk() bool {
+	return !s.cfg.noOneToAsk() && !s.isSubagentSession()
+}
+
+// canAwaitAnswer reports whether a communicate reply may pause the session for
+// a free-form human answer. Besides a human partner, the process must outlive
+// the turn: a one-shot turn ends the process, so nothing would ever resume on
+// the answer. Fixed for a session's lifetime, keeping the advertised tool list
+// KV-cache invariant.
+func (s *Session) canAwaitAnswer() bool {
+	return s.hasHumanPartnerToAsk() && !s.cfg.TurnEndsProcess
+}
+
+// reportsToParent reports whether this session's communicate messages go to
+// a parent agent rather than a human partner; communicate's wording follows
+// it. It is isSubagentSession, the predicate behind the system prompt's
+// IsSubagent branches, so the tool and the prompt cannot disagree.
+func (s *Session) reportsToParent() bool {
+	return s.isSubagentSession()
+}
+
+// askPendingCount counts questions across all pending calls.
+func (s *Session) askPendingCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.questions.Questions())
+}
+
+// HasPendingAsk lets the daemon avoid marking the session as processing
+// for a wake the session will refuse. An old acknowledgment can restore
+// the awaiting state without any questions the session can parse.
+func (s *Session) HasPendingAsk() bool {
+	return s.askPendingCount() > 0
+}
+
+// SetBootGeneration installs the durably minted generation before serving input.
+func (s *Session) SetBootGeneration(generation string) {
+	s.mu.Lock()
+	s.bootGeneration = generation
+	publish := s.transcriptFrontier.publish
+	s.mu.Unlock()
+	if publish != nil {
+		publish(generation)
+	}
+}
+
+// mintBootGeneration installs the session's durable boot generation. A session
+// without a state dir has no persisted history for clients to hold a
+// generation against, so it serves at generation 1 without a counter file.
+func (s *Session) mintBootGeneration() error {
+	generation := uint64(1)
+	if s.stateDir != "" {
+		var err error
+		generation, err = schema.NextBootGeneration(s.stateDir, s.ID(), 0)
+		if err != nil {
+			return err
+		}
+	}
+	s.SetBootGeneration(appwire.BootGeneration(generation))
+	return nil
+}
+
+// BootGeneration returns the installed durable serving generation.
+func (s *Session) BootGeneration() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.bootGeneration
+}
+
+// PendingAskSnapshot samples the excerpt and the complete pending-call set in
+// one lock hold. Wire projections, not this owner, clamp the returned call list.
+func (s *Session) PendingAskSnapshot() (*appwire.PendingQuestion, *appwire.PendingAskState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.questions.Snapshot(s.id, s.bootGeneration)
+}
+
+// pendingAskTurnIDs reads the same pending set durable admission will clear.
+// A restored question without recorded execution identity supplies no link.
+func (s *Session) pendingAskTurnIDs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.questions.AskTurnIDs()
+}
+
+// pendingAnswerTurnIDs lists every turn a user reply answers (and every turn
+// replay or compaction must preserve an answering link for): the pending ask
+// questions plus the turn whose communicate(next="send_and_await_answer")
+// reply paused the session.
+func (s *Session) pendingAnswerTurnIDs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.questions.AnswerTurnIDs()
+}
+
+// clearAskPending empties the pending set. The live call arguments clear in
+// lockstep — the two never disagree about what is still pending.
+func (s *Session) clearAskPending() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// The same user act that answers an ask answers a send_and_await_answer
+	// pause; both markers must clear together.
+	s.questions.Clear()
+	s.syncIdleBlockedLocked()
+}
+
+func (s *Session) clearAskPendingResolution(resolution *schema.AskResolution) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.questions.ClearResolution(resolution)
+	s.syncIdleBlockedLocked()
+}
+
+// PendingAskArguments copies the normalized arguments of live pending
+// ask_user calls in call order. Parse each with ParseAskUserCallArguments.
+// The responder can poll here even if the event stream drops a call.
+func (s *Session) PendingAskArguments() [][]byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.questions.Arguments()
+}
+
+// clearAskPendingForResolvingSteer clears the pending set the moment a
+// drained user-sourced steer that resolves it actually lands in the
+// transcript — not just at the next accepted-turn entry.
+func (s *Session) clearAskPendingForResolvingSteer(t schema.Turn) {
+	if admission.SteeringAnswersAsk(t.SteeringSource, conversation.SteeringOrigin{Kind: t.SteeringKind}, "") {
+		s.clearAskPendingResolution(t.AskResolution)
+	}
+}
+
+// steeringCarrierClaimAnswersAsk reports whether the steer a steering-carrier
+// identity is about to carry answers a pending ask per steeringAnswersAsk.
+// A carrier identity whose journal record is MISSING entirely fails CLOSED.
+func (s *Session) steeringCarrierClaimAnswersAsk(identity queuedClientMutationIdentity) bool {
+	if !identity.SteeringCarrier || identity.ClientMutationID == "" || s.clientMutations == nil {
+		return true
+	}
+	journal := s.clientMutations.Committed().Journal
+	if _, ok := journal[identity.ClientMutationID]; !ok {
+		return false
+	}
+	origin := conversation.SteeringOriginFromJournal(journal, identity.ClientMutationID)
+	return admission.SteeringAnswersAsk(origin.Source(), origin, "")
+}
+
+// ParseAskUserCallArguments parses one ask_user call's arguments, as the
+// session records them for PendingAskArguments, into its full questions,
+// including each option's description text.
+func ParseAskUserCallArguments(argsJSON []byte) ([]schema.AskUserQuestion, error) {
+	return admission.ParseAskUserCallArguments(argsJSON)
+}
