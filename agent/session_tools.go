@@ -14,10 +14,13 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/artifactstore"
+	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/hubtool"
 	"primeradiant.com/evener/agent/internal/readhistory"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/shelltool"
@@ -98,8 +101,24 @@ const (
 	// normalizes arguments by the call's name, and restore derives pending
 	// questions from "ask_user" results — so the result tool must not take it
 	// even where no question tool is registered (registerCommunicateTool).
-	askUserToolName = "ask_user"
+	askUserToolName      = "ask_user"
+	scheduleToolName     = "schedule"
+	startSessionToolName = "start_session"
 )
+
+// DefSchedule returns the Manager-only schedule tool definition matching the
+// scheduled-jobs model-facing schema. Every object level closes
+// additionalProperties and Strict is explicitly false so optional action
+// fields remain optional across strict-tool providers.
+func DefSchedule() llm.ToolDefinition {
+	return hubtool.ScheduleDefinition(scheduleToolName)
+}
+
+// DefStartSession starts an independent top-level session from a task. The
+// model supplies only the task; the runtime supplies the idempotency key.
+func DefStartSession() llm.ToolDefinition {
+	return hubtool.StartSessionDefinition(startSessionToolName)
+}
 
 var delegationPromptToolNames = []string{
 	"delegate",
@@ -277,7 +296,7 @@ func (s *Session) execTool(ctx context.Context, call llm.ToolCallData, finishRea
 
 func (s *Session) execToolWithAdmitted(ctx context.Context, call llm.ToolCallData, finishReason string, admitted *toolcatalog.Admitted) tool.ExecResult {
 	if err := s.admitToolExecution(ctx); err != nil {
-		return skippedToolResult(call, err)
+		return toolexec.SkippedToolResult(call, err)
 	}
 	// There is deliberately no separate unleased-tool refusal here. Tool
 	// admission cannot read the queue: a watch notice that arrives
@@ -352,7 +371,7 @@ func (s *Session) execToolWithAdmitted(ctx context.Context, call llm.ToolCallDat
 	}
 	s.execToolCheckpoint("after_pre_hook")
 	if err := s.abortIfClosing(ctx); err != nil {
-		return skippedToolResult(call, err)
+		return toolexec.SkippedToolResult(call, err)
 	}
 	// PostToolBatch renders this round's calls after dispatch, and the
 	// arguments that actually ran are the ones a hook should see: a repair or
@@ -401,12 +420,12 @@ func (s *Session) execToolWithAdmitted(ctx context.Context, call llm.ToolCallDat
 			s.noteParentJobIntent(intentLine)
 		}
 	}); err != nil {
-		return skippedToolResult(call, err)
+		return toolexec.SkippedToolResult(call, err)
 	}
 	s.execToolCheckpoint("after_start")
 	defer closeToolEvent()
 	emitCanceledEnd := func(err error) {
-		res := skippedToolResult(call, err)
+		res := toolexec.SkippedToolResult(call, err)
 		s.responseSideEffectsMu.Lock()
 		s.emit(events.ToolCallEndData{
 			ToolName:      res.ToolName,
@@ -426,7 +445,7 @@ func (s *Session) execToolWithAdmitted(ctx context.Context, call llm.ToolCallDat
 	}
 	if err := s.abortIfClosing(ctx); err != nil {
 		emitCanceledEnd(err)
-		return skippedToolResult(call, err)
+		return toolexec.SkippedToolResult(call, err)
 	}
 	var res tool.ExecResult
 	if prep.PrevalErr != "" {
@@ -458,7 +477,7 @@ func (s *Session) execToolWithAdmitted(ctx context.Context, call llm.ToolCallDat
 	s.execToolCheckpoint("after_execute")
 	if err := s.errIfClosing(); err != nil {
 		emitCanceledEnd(err)
-		return skippedToolResult(call, err)
+		return toolexec.SkippedToolResult(call, err)
 	}
 
 	s.responseSideEffectsMu.Lock()
@@ -469,14 +488,14 @@ func (s *Session) execToolWithAdmitted(ctx context.Context, call llm.ToolCallDat
 			CallID:        call.ID,
 			ArgumentsJSON: argsJSON,
 			IsResultTool:  isResultTool,
-			Error:         skippedToolResult(call, err).FullOutput,
+			Error:         toolexec.SkippedToolResult(call, err).FullOutput,
 		})
 		s.responseSideEffectsMu.Unlock()
 		closeToolEvent()
-		return skippedToolResult(call, err)
+		return toolexec.SkippedToolResult(call, err)
 	}
 	outputRef := s.retainToolArtifact(&res)
-	outputRef = s.stageToolOutputFold(call, &res, outputRef)
+	outputRef = toolexec.StageToolOutputFold(call, &res, outputRef, s.cfg.ToolOutputLimits, contextmgr.OneTurnGrepFoldMinBytes, s.putArtifact)
 	// Emit output deltas (best-effort). Even for non-streaming tools, this gives consumers a uniform
 	// incremental event pattern that mirrors provider LLM streaming.
 	full := res.FullOutput
@@ -567,17 +586,6 @@ func (s *Session) dispatchToolCall(ctx context.Context, call llm.ToolCallData, p
 	return res
 }
 
-// errorResult is a tool result that reports msg as the call's failed output.
-func errorResult(call llm.ToolCallData, msg string) tool.ExecResult {
-	return tool.ExecResult{
-		ToolName:   call.Name,
-		CallID:     call.ID,
-		Output:     msg,
-		FullOutput: msg,
-		IsError:    true,
-	}
-}
-
 // runPreToolHooks runs the PreToolUse hooks for call. A non-nil early result
 // ends the call without dispatch (a hook denial, a failed context delivery or
 // an unusable updatedInput). changed reports that a hook replaced call's
@@ -606,7 +614,7 @@ func (s *Session) runPreToolHooksWithUpdated(ctx context.Context, call *llm.Tool
 	preResult := s.hookRunner.RunPreToolUse(s.apiLogContext(ctx), hi)
 	for _, m := range preResult.ModelContext {
 		if err := s.deliverHookContext(m); err != nil {
-			res := errorResult(*call, err.Error())
+			res := toolexec.ErrorResult(*call, err.Error())
 			return &res, nil
 		}
 	}
@@ -621,7 +629,7 @@ func (s *Session) runPreToolHooksWithUpdated(ctx context.Context, call *llm.Tool
 	// still undone.
 	if !prep.RawArgumentsRejected && preResult.Stopped {
 		stopMsg := s.hookStopText(preResult.StopReason, "Tool call stopped by hook")
-		res := errorResult(*call, stopMsg)
+		res := toolexec.ErrorResult(*call, stopMsg)
 		return &res, nil
 	}
 	if !prep.RawArgumentsRejected && preResult.Denied {
@@ -629,12 +637,12 @@ func (s *Session) runPreToolHooksWithUpdated(ctx context.Context, call *llm.Tool
 		if preResult.DenyMessage != "" {
 			denyMsg = preResult.DenyMessage
 		}
-		res := errorResult(*call, denyMsg)
+		res := toolexec.ErrorResult(*call, denyMsg)
 		return &res, nil
 	}
 	if !prep.RawArgumentsRejected && len(preResult.UpdatedInput) > 0 {
-		if err := applyUpdatedToolInput(call, *registered, preResult.UpdatedInput); err != nil {
-			res := errorResult(*call, "invalid hook updatedInput: "+err.Error())
+		if err := toolexec.ApplyUpdatedToolInput(call, *registered, preResult.UpdatedInput); err != nil {
+			res := toolexec.ErrorResult(*call, "invalid hook updatedInput: "+err.Error())
 			return &res, nil
 		}
 		return nil, preResult.UpdatedInput
@@ -691,7 +699,7 @@ func (s *Session) runPostToolHooksWithStatus(ctx context.Context, call llm.ToolC
 	for _, m := range hookResult.ModelContext {
 		if err := s.deliverHookContext(m); err != nil {
 			// Preserve execution state when a hook fails after the tool ran.
-			failed := errorResult(call, err.Error())
+			failed := toolexec.ErrorResult(call, err.Error())
 			failed.ToolState = res.ToolState
 			return &failed, false, ""
 		}
@@ -757,96 +765,6 @@ func toolStartDescription(args map[string]any) string {
 	return ""
 }
 
-func applyUpdatedToolInput(call *llm.ToolCallData, registered tool.RegisteredTool, updated map[string]any) error {
-	if call == nil || len(updated) == 0 {
-		return nil
-	}
-	args := map[string]any{}
-	if len(call.Arguments) > 0 {
-		if err := registered.UnmarshalArguments(call.Arguments, &args); err != nil {
-			return err
-		}
-	}
-	maps.Copy(args, updated)
-	b, err := json.Marshal(args)
-	if err != nil {
-		return err
-	}
-	call.Arguments = json.RawMessage(b)
-	return nil
-}
-
-func skippedToolResult(call llm.ToolCallData, err error) tool.ExecResult {
-	msg := "tool skipped: session is closing"
-	if err != nil && !errors.Is(err, context.Canceled) {
-		msg = "tool skipped: " + err.Error()
-	}
-	return tool.ExecResult{
-		ToolName:   call.Name,
-		CallID:     call.ID,
-		Output:     msg,
-		FullOutput: msg,
-		IsError:    true,
-	}
-}
-
-func codeCallsAndUsageFromResults(results []tool.ExecResult) ([]schema.CodeCallEvidence, llm.Usage, string) {
-	var codeCalls []schema.CodeCallEvidence
-	var usage llm.Usage
-	var cacheRead int
-	var cacheWrite int
-	var reasoning int
-	var lastGenID string
-
-	for i, res := range results {
-		if res.CodeCallEvidence == nil {
-			continue
-		}
-		ev := res.CodeCallEvidence.Clone()
-		if ev.OuterCallID == "" {
-			ev.OuterCallID = res.CallID
-		}
-		if ev.ResultOrdinal == 0 {
-			ev.ResultOrdinal = i
-		}
-		codeCalls = append(codeCalls, ev)
-		if ev.WorkspaceGenID != "" {
-			lastGenID = ev.WorkspaceGenID
-		}
-		for _, llmCall := range ev.LLMCalls {
-			if llmCall.InputTokens > 0 || llmCall.OutputTokens > 0 || llmCall.CacheReadTokens > 0 ||
-				llmCall.CacheWriteTokens > 0 || llmCall.ReasoningTokens > 0 || llmCall.TotalTokens > 0 {
-				usage.InputTokens += llmCall.InputTokens
-				usage.OutputTokens += llmCall.OutputTokens
-				if llmCall.TotalTokens > 0 {
-					usage.TotalTokens += llmCall.TotalTokens
-				} else {
-					usage.TotalTokens += llmCall.InputTokens + llmCall.OutputTokens
-				}
-				if llmCall.CacheReadTokens > 0 {
-					cacheRead += llmCall.CacheReadTokens
-				}
-				if llmCall.CacheWriteTokens > 0 {
-					cacheWrite += llmCall.CacheWriteTokens
-				}
-				if llmCall.ReasoningTokens > 0 {
-					reasoning += llmCall.ReasoningTokens
-				}
-			}
-		}
-	}
-	if cacheRead > 0 {
-		usage.CacheReadTokens = &cacheRead
-	}
-	if cacheWrite > 0 {
-		usage.CacheWriteTokens = &cacheWrite
-	}
-	if reasoning > 0 {
-		usage.ReasoningTokens = &reasoning
-	}
-	return schema.BoundCodeCallsEvidence(codeCalls), usage, lastGenID
-}
-
 func (s *Session) appendCanceledToolResults(calls []llm.ToolCallData, results []tool.ExecResult, err error) {
 	if len(calls) == 0 {
 		return
@@ -871,28 +789,14 @@ func (s *Session) appendCanceledToolResults(calls []llm.ToolCallData, results []
 				IsError:    true,
 			}
 		}
-		parts = append(parts, llm.ContentPart{
-			Kind:                 llm.ContentToolResult,
-			SchemaDisclosureKeys: schemaKeysForPart(res.SchemaDisclosureKeys),
-			ToolResult: &llm.ToolResultData{
-				ToolCallID:     res.CallID,
-				Name:           res.ToolName,
-				Content:        res.Output,
-				IsError:        res.IsError,
-				PrevalOnly:     res.PrevalOnly,
-				DurationMS:     res.DurationMS,
-				ToolState:      res.ToolState,
-				ImageData:      res.ImageData,
-				ImageMediaType: res.ImageMediaType,
-			},
-		})
+		parts = append(parts, toolexec.ToolResultContentPart(res))
 	}
 	persistedParts := conversation.ProjectToolResultsForTranscript(calls, results, parts)
-	liveParts := s.stageLiveToolResultParts(results, parts)
+	liveParts := stageLiveToolResultParts(s, results, parts)
 	liveTurn := s.newToolResultsTurn(llm.Message{Role: llm.RoleTool, Content: liveParts})
 	persistedTurn := liveTurn
 	persistedTurn.Message = llm.Message{Role: llm.RoleTool, Content: persistedParts}
-	codeCalls, codeUsage, lastGenID := codeCallsAndUsageFromResults(results)
+	codeCalls, codeUsage, lastGenID := toolexec.CodeCallsAndUsageFromResults(results)
 	if len(codeCalls) > 0 {
 		liveTurn.CodeCalls = schema.NewCodeCalls(codeCalls)
 		persistedTurn.CodeCalls = liveTurn.CodeCalls.Clone()
@@ -921,7 +825,7 @@ func (s *Session) appendToolResults(ctx context.Context, calls []llm.ToolCallDat
 	// their pending identity in the tool-state side channel (or a typed error),
 	// and it attaches to the recorded turn's SkillTurnState first.
 	skillState := s.skillTurnStateForToolRound(calls, results)
-	codeCalls, codeUsage, lastGenID := codeCallsAndUsageFromResults(results)
+	codeCalls, codeUsage, lastGenID := toolexec.CodeCallsAndUsageFromResults(results)
 	workspaceCommit := lastGenID != ""
 	if abortErr := s.withResponseSideEffects(ctx, func() {
 		commits := s.takeDelegateDeliveryCommits(calls)
@@ -958,7 +862,7 @@ func (s *Session) appendToolResults(ctx context.Context, calls []llm.ToolCallDat
 			return
 		}
 		persistedParts := conversation.ProjectToolResultsForTranscript(calls, results, parts)
-		liveParts := s.stageLiveToolResultParts(results, parts)
+		liveParts := stageLiveToolResultParts(s, results, parts)
 		live := llm.Message{Role: llm.RoleTool, Content: liveParts}
 		persisted := llm.Message{Role: llm.RoleTool, Content: persistedParts}
 		liveTurn := s.newToolResultsTurn(live)
@@ -1100,6 +1004,15 @@ func abortDelegateToolCallDeliveryCommits(commits []delegateToolCallDeliveryComm
 			_, _ = binding.commit.Complete(false)
 		}
 	}
+}
+
+func releaseNestedDelegateDeliveryCommits(s *Session, commits []*delegateToolResultCommit) {
+	bindings := make([]delegateToolCallDeliveryCommit, 0, len(commits))
+	for _, commit := range commits {
+		bindings = append(bindings, delegateToolCallDeliveryCommit{commit: commit})
+	}
+	abortDelegateToolCallDeliveryCommits(bindings)
+	s.requeueReplayableDelegateDeliveries(nil)
 }
 
 // flushQueuedDelegateDeliveryCommitsFor acknowledges already-received inline
@@ -1612,4 +1525,52 @@ func notDeliveredUpdate(err error) *toolexec.DelegateUpdateDelivery {
 		reason = "you are stopping or finishing, or this run can no longer report to your parent"
 	}
 	return &toolexec.DelegateUpdateDelivery{Status: delegateUpdateNotDelivered, Reason: reason}
+}
+
+func stageLiveToolResultParts(s *Session, results []tool.ExecResult, parts []llm.ContentPart) []llm.ContentPart {
+	if s == nil {
+		return parts
+	}
+	liveParts, staged := toolexec.StageLiveToolResultParts(results, parts)
+	if len(staged) > 0 {
+		s.mu.Lock()
+		if s.pendingToolPreviews == nil {
+			s.pendingToolPreviews = staged
+		} else {
+			maps.Copy(s.pendingToolPreviews, staged)
+		}
+		s.mu.Unlock()
+	}
+	return liveParts
+}
+
+func (s *Session) retainToolArtifact(res *tool.ExecResult) string {
+	if res == nil || !res.Truncated {
+		return ""
+	}
+	if res.ArtifactRetentionHandled {
+		return res.PreRetainedArtifactRef
+	}
+	// A nil store is the degraded session: its retention is unavailable for the
+	// same reason a failed Put is, so both take the same tail.
+	ref, err := s.putArtifact(res.RecoverableOutput)
+	if err != nil {
+		res.Output += "\n[retention_failed: full output could not be retained]"
+		return ""
+	}
+	hint := ""
+	if s.reg != nil && s.reg.Get("run_code") != nil {
+		hint = "\nOr analyze in run_code: await artifacts.search(\"" + ref + "\", \"<pattern>\", { limit, contextLines })"
+	}
+	res.Output += "\n" + toolexec.ArtifactTranscriptFooter(ref) + hint
+	return ref
+}
+
+// putArtifact stores recoverable output, reporting a degraded session (no
+// store) as the same failure a missing store produces on write.
+func (s *Session) putArtifact(data string) (string, error) {
+	if s.artifactStore == nil {
+		return "", artifactstore.ErrExpired
+	}
+	return s.artifactStore.Put([]byte(data))
 }

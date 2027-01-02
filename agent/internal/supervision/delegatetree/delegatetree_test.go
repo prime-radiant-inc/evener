@@ -12,13 +12,16 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/job"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/llm"
 )
 
 func TestChildrenIndexAndSubtreeWalk(t *testing.T) {
@@ -724,5 +727,83 @@ func TestJobListItemActivity(t *testing.T) {
 	empty := ""
 	if got := JobListItemActivity(JobListEntry{LastActivity: &empty, EndedAt: &endedRaw, StartedAt: startedRaw}); !got.Equal(endedAt) {
 		t.Fatalf("empty LastActivity fallback = %v, want %v", got, endedAt)
+	}
+}
+
+func TestSandboxPrevalidator(t *testing.T) {
+	t.Parallel()
+	reg := tool.NewRegistry()
+	validate := SandboxPrevalidator(reg)
+	// Missing tool registration is a no-op.
+	if err := validate(map[string]any{"sandbox": "restricted"}); err != nil {
+		t.Fatalf("missing delegate registration returned error: %v", err)
+	}
+	if err := reg.Register(tool.RegisteredTool{
+		Definition: llm.ToolDefinition{
+			Name:        "delegate",
+			Description: "test delegate tool",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"prompt": map[string]any{"type": "string"},
+				},
+			},
+		},
+		Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+			return nil, nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := validate(map[string]any{"prompt": "hi"}); err != nil {
+		t.Fatalf("allowed arg rejected: %v", err)
+	}
+	if err := validate(map[string]any{"prompt": "hi", "sandbox": "restricted"}); err == nil {
+		t.Fatal("expected unavailable sandbox control to be rejected")
+	}
+}
+
+func TestMarshalCreateResultDropOrder(t *testing.T) {
+	t.Parallel()
+	base := CreateResult{
+		DelegateID:     "dlg_1",
+		ChildSessionID: "sess_1",
+		Type:           "delegate",
+		Status:         "running",
+		TranscriptRef:  "local:sess_1",
+		Model:          strings.Repeat("m", 40),
+		Sandbox:        &SandboxReport{Mode: strings.Repeat("s", 40), Network: true},
+		ArtifactsDir:   "/tmp/" + strings.Repeat("a", 40),
+		Worktree:       &WorktreeReport{Path: "/wt/" + strings.Repeat("w", 40)},
+		Warnings:       []string{strings.Repeat("x", 40)},
+		StartError:     strings.Repeat("e", 40),
+	}
+	const unbounded = 1 << 20
+	steps := []struct {
+		name string
+		drop func(*CreateResult)
+	}{
+		{"full", func(*CreateResult) {}},
+		{"start_error", func(r *CreateResult) { r.StartError = "" }},
+		{"warnings", func(r *CreateResult) { r.Warnings = nil }},
+		{"worktree", func(r *CreateResult) { r.Worktree = nil }},
+		{"artifacts_dir", func(r *CreateResult) { r.ArtifactsDir = "" }},
+		{"model", func(r *CreateResult) { r.Model = "" }},
+		{"sandbox", func(r *CreateResult) { r.Sandbox = nil }},
+	}
+	remaining := base
+	for _, step := range steps {
+		step.drop(&remaining)
+		want, err := MarshalCreateResult(remaining, unbounded)
+		if err != nil {
+			t.Fatalf("%s want: %v", step.name, err)
+		}
+		got, err := MarshalCreateResult(base, len(want))
+		if err != nil {
+			t.Fatalf("%s got: %v", step.name, err)
+		}
+		if got != want {
+			t.Fatalf("%s: got %s, want %s", step.name, got, want)
+		}
 	}
 }

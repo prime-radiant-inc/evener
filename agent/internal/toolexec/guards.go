@@ -1,6 +1,7 @@
 package toolexec
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,9 +11,14 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/modelavailability"
+	"primeradiant.com/evener/agent/internal/shelltool"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/tool/repair"
 	"primeradiant.com/evener/agent/internal/transcriptview"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
 
@@ -363,4 +369,99 @@ func RetainedReadIncompatibleFields(refKind string, args map[string]any) []strin
 		incompatible = append(incompatible, name)
 	}
 	return incompatible
+}
+
+// RegisterModelListTool registers the read-only model_list tool backed by the
+// snapshot returned by snapshot on each call.
+func RegisterModelListTool(reg *tool.Registry, snapshot func() *modelavailability.Snapshot) error {
+	return reg.Register(tool.RegisteredTool{
+		Definition: tool.DefModelList(), ReadOnly: true,
+		Exec: func(_ context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+			cursor, _ := args["cursor"].(string)
+			// Zero leaves a bound unspecified, for Page to fill from the
+			// cursor or the defaults.
+			count, bytes := 0, 0
+			if n, ok := args["max_count"].(float64); ok && n > 0 {
+				count = int(n)
+			}
+			if n, ok := args["max_bytes"].(float64); ok && n > 0 {
+				bytes = int(n)
+			}
+			if count > modelavailability.DefaultInlineMaxCount || bytes > modelavailability.DefaultInlineMaxBytes {
+				return nil, errors.New("page bounds exceed contract")
+			}
+			page, err := snapshot().Page(cursor, count, bytes)
+			if err != nil {
+				// A non-nil value beside an error is rendered instead of the
+				// error, so the model would see an empty page.
+				return nil, err
+			}
+			return page, nil
+		},
+	})
+}
+
+// EnforceModelListJSONLimits guarantees model_list's registered limit can carry
+// its documented inline byte contract without truncation.
+func EnforceModelListJSONLimits(reg *tool.Registry) {
+	if reg == nil {
+		return
+	}
+	registered := reg.Get("model_list")
+	if registered == nil {
+		return
+	}
+
+	override := schema.ToolOutputLimit{Strategy: registered.Limit.Strategy}
+	if registered.Limit.MaxChars < modelavailability.DefaultInlineMaxBytes {
+		override.MaxChars = modelavailability.DefaultInlineMaxBytes
+	}
+	if registered.Limit.MaxLines > 0 && registered.Limit.MaxLines <= modelavailability.DefaultInlineMaxBytes {
+		override.MaxLines = modelavailability.DefaultInlineMaxBytes + 1
+	}
+	if override.MaxChars == 0 && override.MaxLines == 0 {
+		return
+	}
+	reg.OverrideLimits(map[string]schema.ToolOutputLimit{"model_list": override})
+}
+
+// ErrWaitRefused marks a call refused because its only purpose is to wait. The
+// runtime offers no wait primitive: an agent with nothing else to do ends its
+// turn and the completion wakes it.
+var ErrWaitRefused = errors.New("wait-shaped call")
+
+// WaitRefusalError is the refusal's error. Its text follows the breaker's park
+// convention (tool.ParkPrefix), which other layers count refusals by.
+type WaitRefusalError struct{ text string }
+
+func (e WaitRefusalError) Error() string        { return tool.ParkPrefix + e.text }
+func (e WaitRefusalError) Is(target error) bool { return target == ErrWaitRefused }
+
+// WaitRefusal formats a wait-shaped refusal error naming resultTool.
+func WaitRefusal(what, resultTool string) error {
+	return WaitRefusalError{text: what + " " + tool.EndTurnToWait(resultTool)}
+}
+
+// RefuseRepeatedJobStatus turns a job_status result into a refusal when state
+// repeats target's previous news-free poll state. Non-state results pass
+// through unchanged.
+func RefuseRepeatedJobStatus(polls *supervision.JobStatusPolls, target, state, resultTool string, value any, err error) (any, error) {
+	if err != nil {
+		return value, err
+	}
+	if _, ok := value.(tool.StateResult); !ok {
+		return value, nil
+	}
+	if polls.RepeatsWithoutNews(target, state) {
+		return "", WaitRefusal(target+" is still running and its status and phase have not changed since your last job_status call.", resultTool)
+	}
+	return value, nil
+}
+
+// RefuseSleepOnlyShell refuses a shell command that only sleeps.
+func RefuseSleepOnlyShell(command, resultTool string) error {
+	if !shelltool.IsSleepOnlyCommand(command) {
+		return nil
+	}
+	return WaitRefusal("this command only sleeps, and it was not run. Run the work you are waiting for as a background job, then do other work or stop.", resultTool)
 }

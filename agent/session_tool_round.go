@@ -293,21 +293,7 @@ func (s *Session) persistToolResults(ctx context.Context, calls []llm.ToolCallDa
 	// Aggregate all tool results into a single TurnToolResults turn.
 	var parts []llm.ContentPart
 	for _, r := range results {
-		parts = append(parts, llm.ContentPart{
-			Kind:                 llm.ContentToolResult,
-			SchemaDisclosureKeys: schemaKeysForPart(r.SchemaDisclosureKeys),
-			ToolResult: &llm.ToolResultData{
-				ToolCallID:     r.CallID,
-				Name:           r.ToolName,
-				Content:        r.Output,
-				IsError:        r.IsError,
-				PrevalOnly:     r.PrevalOnly,
-				DurationMS:     r.DurationMS,
-				ToolState:      r.ToolState,
-				ImageData:      r.ImageData,
-				ImageMediaType: r.ImageMediaType,
-			},
-		})
+		parts = append(parts, toolexec.ToolResultContentPart(r))
 	}
 	if abortErr := s.appendToolResults(ctx, calls, results, parts); abortErr != nil {
 		return abortErr

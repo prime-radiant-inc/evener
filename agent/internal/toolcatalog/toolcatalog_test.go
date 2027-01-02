@@ -7,6 +7,7 @@ import (
 	"reflect"
 
 	"slices"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -543,5 +544,170 @@ func TestProfileToolRegistryRejectsInvalidDefinition(t *testing.T) {
 	}})
 	if _, ok := errors.AsType[*llm.ConfigurationError](err); !ok {
 		t.Fatalf("NewProfileToolRegistryForDefs error = %v, want *llm.ConfigurationError", err)
+	}
+}
+
+func TestWithoutDelegateAllowanceClonesMaps(t *testing.T) {
+	t.Parallel()
+	origProps := map[string]any{
+		"agent_type":           map[string]any{"type": "string"},
+		"delegation_allowance": map[string]any{"type": "integer"},
+	}
+	orig := llm.ToolDefinition{
+		Name:       "delegate",
+		Parameters: map[string]any{"type": "object", "properties": origProps},
+	}
+	got := WithoutDelegateAllowance(orig)
+	gotProps := got.Parameters["properties"].(map[string]any)
+	if _, ok := gotProps["delegation_allowance"]; ok {
+		t.Fatal("delegation_allowance was not removed")
+	}
+	if _, ok := origProps["delegation_allowance"]; !ok {
+		t.Fatal("original properties map was mutated")
+	}
+	// Already absent is a no-op returning the definition intact.
+	unchanged := WithoutDelegateAllowance(got)
+	if _, ok := unchanged.Parameters["properties"].(map[string]any)["agent_type"]; !ok {
+		t.Fatal("agent_type missing after idempotent call")
+	}
+}
+
+func TestApplyDelegateCapabilityRosterClonesMaps(t *testing.T) {
+	t.Parallel()
+	origAgentType := map[string]any{"type": "string", "description": "orig"}
+	origProps := map[string]any{"agent_type": origAgentType}
+	td := llm.ToolDefinition{
+		Name:        "delegate",
+		Description: "base",
+		Parameters:  map[string]any{"type": "object", "properties": origProps},
+	}
+	ApplyDelegateCapabilityRoster(&td, "worker (read/write)")
+	if got := td.Parameters["properties"].(map[string]any)["agent_type"].(map[string]any)["description"].(string); got == "orig" || !strings.Contains(got, "worker (read/write)") || !strings.Contains(got, tool.DelegateRoleWriteNote) {
+		t.Fatalf("updated agent_type description = %q", got)
+	}
+	if origAgentType["description"] != "orig" {
+		t.Fatalf("original agent_type map mutated: %v", origAgentType["description"])
+	}
+	// Empty roster and nil definition are no-ops.
+	ApplyDelegateCapabilityRoster(nil, "worker (read/write)")
+	noop := llm.ToolDefinition{Description: "untouched"}
+	ApplyDelegateCapabilityRoster(&noop, "")
+	if noop.Description != "untouched" {
+		t.Fatalf("empty roster modified description: %q", noop.Description)
+	}
+}
+
+func TestComposeAdvertisementPure(t *testing.T) {
+	t.Parallel()
+	commDef := llm.ToolDefinition{
+		Name:       "communicate",
+		Parameters: map[string]any{"type": "object", "properties": map[string]any{}},
+	}
+	defs, deferred := ComposeAdvertisement(AdvertisementInput{
+		Registered: map[string]bool{
+			"shell":         true,
+			"communicate":   true,
+			"apply_patch":   true,
+			"edit_file":     true,
+			"start_session": true,
+			"mcp__srv__fn":  true,
+			"job_watch":     true,
+			"tool_search":   true,
+		},
+		ProfileDefs: []llm.ToolDefinition{testTool("shell"), commDef},
+		RegistryDefs: []llm.ToolDefinition{
+			testTool("shell"),
+			commDef,
+			testTool("apply_patch"),
+			testTool("edit_file"),
+			testTool("start_session"),
+			testTool("job_watch"),
+			testTool("tool_search"),
+		},
+		MCPTools:       []llm.ToolDefinition{testTool("mcp__srv__fn")},
+		NameMap:        map[string]string{"shell": "exec_cmd"},
+		ShellDef:       testTool("shell"),
+		ToolMode:       Hybrid,
+		HasGoal:        false,
+		CanAwaitAnswer: true,
+		PreloadRules: PreloadRules{
+			ResultToolName: "communicate",
+			CoreToolNames:  map[string]bool{"shell": true, "job_watch": true},
+		},
+	})
+	names := toolNames(defs)
+	if !slices.Contains(names, "exec_cmd") {
+		t.Fatalf("missing renamed shell tool in %v", names)
+	}
+	if slices.Contains(names, "edit_file") && slices.Contains(names, "apply_patch") {
+		t.Fatalf("both apply_patch and edit_file advertised: %v", names)
+	}
+	if slices.Contains(names, "tool_search") {
+		t.Fatalf("tool_search must be excluded when result tool does not own it: %v", names)
+	}
+	if _, ok := deferred["job_watch"]; !ok {
+		t.Fatalf("expected job_watch to be deferred; deferred=%v", deferred)
+	}
+	for _, td := range defs {
+		props, _ := td.Parameters["properties"].(map[string]any)
+		switch td.Name {
+		case "start_session", "communicate":
+			if _, hasIntent := props["intent"]; hasIntent {
+				t.Fatalf("%s must omit intent parameter", td.Name)
+			}
+		case "exec_cmd":
+			if _, hasIntent := props["intent"]; !hasIntent {
+				t.Fatalf("exec_cmd must require intent parameter")
+			}
+		}
+	}
+	// CodeModeOnly filters down to direct control tools (update_goal gated by HasGoal).
+	onlyDefs, _ := ComposeAdvertisement(AdvertisementInput{
+		Registered:          map[string]bool{"communicate": true, "update_goal": true, "shell": true},
+		RegistryDefs:        []llm.ToolDefinition{commDef, testTool("update_goal"), testTool("shell")},
+		CodeModeOnlySurface: true,
+		HasGoal:             false,
+		PreloadRules:        PreloadRules{AllPreloaded: true, ResultToolName: "communicate"},
+	})
+	if got := toolNames(onlyDefs); !reflect.DeepEqual(got, []string{"communicate"}) {
+		t.Fatalf("code_mode_only defs = %v, want [communicate]", got)
+	}
+}
+
+func TestResolveToolRoundSchemas(t *testing.T) {
+	t.Parallel()
+	jobDef := testTool("job_watch")
+	noteDef := testTool("notes_read")
+	advert := Advertisement{}.Rebuilt(
+		[]llm.ToolDefinition{DeferredStub("job_watch", nil), DeferredStub("notes_read", nil)},
+		map[string]llm.ToolDefinition{"job_watch": jobDef, "notes_read": noteDef},
+	)
+	searchOut := "[" + EncodeLiveToolSchema(jobDef) + "]"
+	calls := []llm.ToolCallData{
+		{ID: "c1", Name: "tool_search"},
+		{ID: "c2", Name: "job_watch"},
+		{ID: "c3", Name: "notes_read"},
+	}
+	results := []tool.ExecResult{
+		{CallID: "c1", ToolName: "tool_search", Output: searchOut},
+		{CallID: "c2", ToolName: "job_watch", DeferredSchemaRecovery: true},
+		{CallID: "c3", ToolName: "notes_read", DeferredSchemaRecovery: true, DeferredSchemaRecoverySteer: true},
+	}
+	steerItems, steerKeys := ResolveToolRoundSchemas(advert, nil, false, func(func([]string) bool) {}, nil, calls, results)
+	if len(results[0].SchemaDisclosureKeys) != 1 {
+		t.Fatalf("tool_search keys = %v, want 1", results[0].SchemaDisclosureKeys)
+	}
+	if len(results[1].SchemaDisclosureKeys) != 0 || results[1].DeferredSchemaRecovery {
+		t.Fatalf("duplicate recovery should be suppressed and flag cleared: %+v", results[1])
+	}
+	if len(steerItems) != 1 || len(steerKeys) != 1 || results[2].DeferredSchemaRecovery {
+		t.Fatalf("steer recovery = items:%v keys:%v flag:%v", steerItems, steerKeys, results[2].DeferredSchemaRecovery)
+	}
+	// Non-steered recovery appends inline disclosure.
+	inlineCalls := []llm.ToolCallData{{ID: "c4", Name: "job_watch"}}
+	inlineResults := []tool.ExecResult{{CallID: "c4", ToolName: "job_watch", Output: "err", FullOutput: "err", DeferredSchemaRecovery: true}}
+	si, sk := ResolveToolRoundSchemas(advert, nil, false, func(func([]string) bool) {}, nil, inlineCalls, inlineResults)
+	if len(si) != 0 || len(sk) != 0 || len(inlineResults[0].SchemaDisclosureKeys) != 1 || !strings.Contains(inlineResults[0].Output, DeferredSchemaNoticeHeading) {
+		t.Fatalf("inline recovery unexpected: steer=%v/%v result=%+v", si, sk, inlineResults[0])
 	}
 }

@@ -1572,63 +1572,6 @@ func newArtifactTestClient() *llm.Client {
 	return client
 }
 
-// A temp dir that is gone must not cost the session its retention when the
-// user cache dir can serve: the store tries the cache dir only after the temp
-// dir fails, which is what a dead inherited TMPDIR produces.
-func TestSessionArtifactStoreFallsBackPastADeadTempDir(t *testing.T) {
-	cache := t.TempDir()
-	testswap.Swap(t, &sessionArtifactStoreCacheDir, func() (string, error) { return cache, nil })
-	// The first base is the process temp dir; a dead TMPDIR makes it fail.
-	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "gone"))
-
-	store, err := newSessionArtifactStore()
-	if err != nil {
-		t.Fatalf("store with a usable cache dir: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	ref, err := store.Put([]byte("full output"))
-	if err != nil || ref == "" {
-		t.Fatalf("Put with fallback store = %q, %v", ref, err)
-	}
-}
-
-// A working temp dir must not consult the cache dir at all: the cache
-// filesystem may be slow or unavailable.
-func TestSessionArtifactStoreDoesNotTouchTheCacheDirWhenTheTempDirWorks(t *testing.T) {
-	consulted := false
-	testswap.Swap(t, &sessionArtifactStoreCacheDir, func() (string, error) {
-		consulted = true
-		return "", errors.New("must not be consulted")
-	})
-
-	store, err := newSessionArtifactStore()
-	if err != nil {
-		t.Fatalf("store from a working temp dir: %v", err)
-	}
-	store.Close()
-	if consulted {
-		t.Fatal("the cache dir was resolved although the process temp dir served")
-	}
-}
-
-// Every base failing is still an error, and it names both failures.
-func TestSessionArtifactStoreReportsEveryBaseFailure(t *testing.T) {
-	deadTemp := filepath.Join(t.TempDir(), "gone")
-	deadCache := filepath.Join(t.TempDir(), "also-gone")
-	t.Setenv("TMPDIR", deadTemp)
-	testswap.Swap(t, &sessionArtifactStoreCacheDir, func() (string, error) { return deadCache, nil })
-
-	store, err := newSessionArtifactStore()
-	if err == nil || store != nil {
-		t.Fatalf("store = %v, %v; want no store and an error", store, err)
-	}
-	for _, want := range []string{deadTemp, deadCache} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("error %q does not name the failed base %q", err, want)
-		}
-	}
-}
-
 // Full-output retention is best effort: Session already degrades when a Put
 // fails, appending retention_failed to the tool result. Creating the store is
 // the same kind of convenience, and must not turn a resumable session into a
