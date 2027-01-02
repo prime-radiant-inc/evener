@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/internal/pdfslice"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
 )
@@ -93,7 +92,7 @@ func readWithMeta(ctx context.Context, args map[string]any, tracker Tracker, ric
 			return *img, nil
 		}
 		if doc := tool.ParseDocumentResult(path, result); doc != nil {
-			sliced, from, to, totalPages, err := pdfslice.SlicePDF(ctx, doc.Data, pages)
+			sliced, from, to, totalPages, err := SlicePDF(ctx, doc.Data, pages)
 			if err != nil {
 				return "", err
 			}

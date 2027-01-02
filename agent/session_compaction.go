@@ -1109,7 +1109,7 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	}
 	commit.stagedCompactionCount = func() int { return len(pendingCompactionEvents) }
 	commit.claimCompactionLocked = func() {
-		commit.receipt = skillstate.Claim(&s.skillLifecycle, s.id, commit.captured, commit.actualCompaction)
+		commit.receipt = skillstate.Claim(s.skills.Lifecycle(), s.id, commit.captured, commit.actualCompaction)
 	}
 	commit.claimNoteLocked = func() {
 		if noteClaim.claim != nil {

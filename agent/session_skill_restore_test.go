@@ -70,7 +70,7 @@ func TestSkillActivation_RestoreSessionFromMeta(t *testing.T) {
 func TestSkillActivation_SaveMetaAndSnapshotIsolation(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	if err := json.Unmarshal([]byte(skillActivationSnapshotFixture), &s.skillLifecycle); err != nil {
+	if err := json.Unmarshal([]byte(skillActivationSnapshotFixture), s.skills.Lifecycle()); err != nil {
 		t.Fatal(err)
 	}
 	s.pinnedNoteText = "opaque-note"
@@ -80,7 +80,7 @@ func TestSkillActivation_SaveMetaAndSnapshotIsolation(t *testing.T) {
 	snapshot.Skills.Inventory["scope:alpha"].Preload.Source = "mutated-preload"
 	snapshot.Skills.Obligations[0].Identity.Source = "mutated-obligation"
 	delete(snapshot.Skills.Inventory, "scope:alpha")
-	if s.skillLifecycle.Inventory["scope:alpha"].Ordinary.Identity.Source != "/fixture/alpha/SKILL.md" || s.skillLifecycle.Inventory["scope:alpha"].Preload.Source != "/fixture/frozen/SKILL.md" || s.skillLifecycle.Obligations[0].Identity.Source != "/fixture/alpha/SKILL.md" {
+	if s.skills.Lifecycle().Inventory["scope:alpha"].Ordinary.Identity.Source != "/fixture/alpha/SKILL.md" || s.skills.Lifecycle().Inventory["scope:alpha"].Preload.Source != "/fixture/frozen/SKILL.md" || s.skills.Lifecycle().Obligations[0].Identity.Source != "/fixture/alpha/SKILL.md" {
 		t.Fatal("Meta aliased runtime state")
 	}
 	s.stateDir = t.TempDir()
@@ -100,7 +100,7 @@ func TestSkillActivation_SaveMetaAndSnapshotIsolation(t *testing.T) {
 	saved.Skills.Inventory["scope:alpha"].Ordinary.Controls.UserInvocable = true
 	saved.Skills.Inventory["scope:alpha"].Preload.Source = "mutated-preload"
 	saved.Skills.Obligations[0].InvocationID = "mutated-invocation"
-	if restored.skillLifecycle.Inventory["scope:alpha"].Ordinary.Controls.UserInvocable || restored.skillLifecycle.Inventory["scope:alpha"].Preload.Source != "/fixture/frozen/SKILL.md" || restored.skillLifecycle.Obligations[0].InvocationID != "inv-1" {
+	if restored.skills.Lifecycle().Inventory["scope:alpha"].Ordinary.Controls.UserInvocable || restored.skills.Lifecycle().Inventory["scope:alpha"].Preload.Source != "/fixture/frozen/SKILL.md" || restored.skills.Lifecycle().Obligations[0].InvocationID != "inv-1" {
 		t.Fatal("restore aliased caller metadata")
 	}
 	if restored.pinnedNoteGen != 31 {
@@ -140,8 +140,8 @@ func TestSkillActivation_LegacyRestoreHasEmptyOrdinaryState(t *testing.T) {
 	}
 	s := restoreSkillSession(t, t.TempDir(), dir, saved)
 	defer s.Close()
-	if s.skillLifecycle.Inventory == nil || len(s.skillLifecycle.Inventory) != 0 || len(s.skillLifecycle.Obligations) != 0 || s.pinnedNoteGen != 0 {
-		t.Fatalf("legacy state inferred: %+v gen=%d", s.skillLifecycle, s.pinnedNoteGen)
+	if s.skills.Lifecycle().Inventory == nil || len(s.skills.Lifecycle().Inventory) != 0 || len(s.skills.Lifecycle().Obligations) != 0 || s.pinnedNoteGen != 0 {
+		t.Fatalf("legacy state inferred: %+v gen=%d", s.skills.Lifecycle(), s.pinnedNoteGen)
 	}
 	if s.pinnedNote() != "opaque-legacy-note" {
 		t.Fatal("legacy note lost")
@@ -383,7 +383,7 @@ func TestRestoreReconcilesSkillStateRecordedBeforeTheCompactionAnchor(t *testing
 	// The published receipt must have advanced the snapshot's revision and
 	// completed the operation: a prefix-skipping resume leaves it pending.
 	restored.mu.Lock()
-	lifecycle := restored.skillLifecycle.Clone()
+	lifecycle := restored.skills.Lifecycle().Clone()
 	restored.mu.Unlock()
 
 	if lifecycle.Revision < 9 {
@@ -450,7 +450,7 @@ func TestSkillCompactionRestore_MissingLegacyMetadataResumesWithoutBackfill(t *t
 func TestSkillCompactionRestore_ReloadSelectionRoundTrip(t *testing.T) {
 	t.Parallel()
 	s, stateDir, id := newRestorableStateDirSession(t)
-	s.skillLifecycle.Inventory["scope:probe"] = schema.SkillInventoryEntry{Ordinary: &schema.OrdinarySkillActivation{Description: "opaque-probe"}}
+	s.skills.Lifecycle().Inventory["scope:probe"] = schema.SkillInventoryEntry{Ordinary: &schema.OrdinarySkillActivation{Description: "opaque-probe"}}
 	if _, err := s.requestSkillCompaction(context.Background(), "opaque-note", "",
 		schema.SkillReloadSelection{State: "valid", Names: []string{"scope:probe"}}); err != nil {
 		t.Fatal(err)
@@ -489,19 +489,19 @@ func TestSkillCompactionRestore_PublishedSlotWithoutReceiptStillDelivers(t *test
 	// would persist it: the claimed slot and its coalesced handoff, and no
 	// receipt anywhere in the transcript.
 	s.mu.Lock()
-	revision := s.skillLifecycle.Revision
-	s.skillLifecycle.PendingCompaction = &schema.SkillCompactionOperation{
+	revision := s.skills.Lifecycle().Revision
+	s.skills.Lifecycle().PendingCompaction = &schema.SkillCompactionOperation{
 		Generation:    1,
 		Origin:        skillstate.OriginForced,
 		Phase:         "published",
 		PublicationID: "pub-window-no-receipt",
 		Selection:     opaqueReloadSelection(),
 	}
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
+	s.skills.Lifecycle().PendingHandoffs = []schema.SkillCompactionReceipt{{
 		Revision:  revision + 1,
 		SessionID: s.id,
 		Phase:     "published",
-		Operation: *s.skillLifecycle.PendingCompaction,
+		Operation: *s.skills.Lifecycle().PendingCompaction,
 	}}
 	s.mu.Unlock()
 	if err := s.saveMeta(); err != nil {
@@ -1103,8 +1103,8 @@ func TestSkillActivation_RestoredSelectionAdmissionGatesNextDispatch(t *testing.
 	if err == nil && len(requestSkillEnvelopes(t, req)) == 0 {
 		t.Fatal("the restored session prepared a request without the selection's instructions and without an error")
 	}
-	if len(restored.pendingSkillAdmissions) != 1 {
-		t.Fatalf("pending admissions after the failed retry = %d, want the unadmitted restored selection retained for retry", len(restored.pendingSkillAdmissions))
+	if len(restored.skills.PendingAdmissions()) != 1 {
+		t.Fatalf("pending admissions after the failed retry = %d, want the unadmitted restored selection retained for retry", len(restored.skills.PendingAdmissions()))
 	}
 	// With the store writable again the retry admits the selection and the next
 	// request carries the complete instructions.
@@ -1270,13 +1270,13 @@ func TestSkillActivation_UpdatedPluginGuards(t *testing.T) {
 			store := t.TempDir()
 			oldRoot, _ := installOldSkillPlugin(t, store)
 			s := newTestSession(t)
-			s.skills = installedSkillCatalog(t, oldRoot)
-			descriptor, err := s.skills.ResolveExact("scope:alpha")
+			s.skills.SetDiscovery(installedSkillCatalog(t, oldRoot), nil)
+			descriptor, err := s.skills.Catalog().ResolveExact("scope:alpha")
 			if err != nil {
 				t.Fatal(err)
 			}
 			prior := activationRecord(descriptor, true)
-			s.skillLifecycle.Inventory["scope:alpha"] = schema.SkillInventoryEntry{Ordinary: &prior}
+			s.skills.Lifecycle().Inventory["scope:alpha"] = schema.SkillInventoryEntry{Ordinary: &prior}
 			replaceInstalledSkillRevision(t, store, oldRoot, "renamed-directory", tc.controls, "opaque-new", tc.keepSource)
 			invocation := skillstate.Invocation{Name: "scope:alpha", Route: tc.route}
 			if tc.continuation {
@@ -1302,7 +1302,7 @@ func TestSkillActivation_UpdatedPluginUnavailable(t *testing.T) {
 			store := t.TempDir()
 			oldRoot, oldSource := installOldSkillPlugin(t, store)
 			s := newTestSession(t)
-			s.skills = installedSkillCatalog(t, oldRoot)
+			s.skills.SetDiscovery(installedSkillCatalog(t, oldRoot), nil)
 			newRoot, newSource := replaceInstalledSkillRevision(t, store, oldRoot, "alpha", "", "opaque-new", false)
 			var err error
 			switch change {

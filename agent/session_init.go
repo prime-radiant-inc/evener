@@ -26,6 +26,7 @@ import (
 	"primeradiant.com/evener/agent/internal/modelavailability"
 	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/singlecall"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
@@ -459,7 +460,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	s := &Session{
 		id:                  sessionID,
 		lockTracer:          &locktrace.Tracer{},
-		skillLifecycle:      schema.SkillLifecycleSnapshot{Inventory: make(map[string]schema.SkillInventoryEntry)},
+		skills:              skillstate.NewRuntime(),
 		cfg:                 cfg,
 		descendantEvent:     cfg.spawn.descendantEvent,
 		transcriptRecorded:  descendantRecordedHook(cfg.spawn.descendantRecorded, sessionID),
@@ -847,14 +848,14 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 		userSkillsDir = userdirs.UserSkills(userdirs.DefaultConfigRoot())
 		sources, diagnostics = plugin.SkillSources(s.cfg.PluginDirs)
 	}
-	s.skills = skill.Discover(s.currentEnv(), skill.DiscoverOptions{
+	catalog := skill.Discover(s.currentEnv(), skill.DiscoverOptions{
 		HomeDir:       home,
 		UserSkillsDir: userSkillsDir,
 		ExtraDirs:     s.cfg.SkillsDirs,
 		Plugins:       sources,
 	})
-	discovered := s.skills.Diagnostics
-	s.skills.Diagnostics = slices.Concat(diagnostics, discovered)
+	discovered := catalog.Diagnostics
+	catalog.Diagnostics = slices.Concat(diagnostics, discovered)
 	for _, diagnostic := range diagnostics {
 		// A plugin-manifest collision is between two plugin dirs that share a
 		// manifest name, not between skills. It stays in the diagnostics for
@@ -866,21 +867,22 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 		}
 		s.pendingHookWarnings = append(s.pendingHookWarnings, skillDiagnosticWarning(diagnostic))
 	}
-	s.skillCollisions = nil
+	var collisions map[string][]skill.Diagnostic
 	for _, diagnostic := range discovered {
 		// A collision is about which source an invocation resolves to, so it is
 		// reported when a genuine activation resolves that name, not at startup.
 		// Other diagnostics still describe discovery problems the user should
 		// see immediately.
 		if diagnostic.Category == "collision" {
-			if s.skillCollisions == nil {
-				s.skillCollisions = make(map[string][]skill.Diagnostic)
+			if collisions == nil {
+				collisions = make(map[string][]skill.Diagnostic)
 			}
-			s.skillCollisions[diagnostic.Name] = append(s.skillCollisions[diagnostic.Name], diagnostic)
+			collisions[diagnostic.Name] = append(collisions[diagnostic.Name], diagnostic)
 			continue
 		}
 		s.pendingHookWarnings = append(s.pendingHookWarnings, skillDiagnosticWarning(diagnostic))
 	}
+	s.skills.SetDiscovery(catalog, collisions)
 	s.pluginCommands = make(map[string]plugin.Command)
 
 	// Initialize plugins (skills, agents, hooks). Plugin agents override builtins.

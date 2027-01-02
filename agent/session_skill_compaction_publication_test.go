@@ -101,7 +101,7 @@ func loadSkillsSnapshot(t *testing.T, stateDir, id string) *schema.SkillLifecycl
 func pendingHandoffsSnapshot(s *Session) []schema.SkillCompactionReceipt {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.skillLifecycle.Clone().PendingHandoffs
+	return s.skills.Lifecycle().Clone().PendingHandoffs
 }
 
 // cycleSkillReloadSelection reports the current compaction cycle's reload
@@ -112,7 +112,7 @@ func pendingHandoffsSnapshot(s *Session) []schema.SkillCompactionReceipt {
 func cycleSkillReloadSelection(s *Session) schema.SkillReloadSelection {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if op := s.skillLifecycle.PendingCompaction; op != nil {
+	if op := s.skills.Lifecycle().PendingCompaction; op != nil {
 		sel := op.Selection
 		sel.Names = slices.Clone(sel.Names)
 		return sel
@@ -185,7 +185,7 @@ func TestSkillCompaction_CheckpointOnly(t *testing.T) {
 		return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nsummary\n[END SUMMARY]")}
 	})
 	id := s.Meta().ID
-	s.skillLifecycle.Inventory["scope:probe"] = schema.SkillInventoryEntry{Ordinary: &schema.OrdinarySkillActivation{Description: "opaque-probe"}}
+	s.skills.Lifecycle().Inventory["scope:probe"] = schema.SkillInventoryEntry{Ordinary: &schema.OrdinarySkillActivation{Description: "opaque-probe"}}
 	s.elicitNoteFn = func(context.Context, []schema.Turn) (string, error) {
 		return "keep the token OPAQUE-77\n<skill-reload-selection>{\"reload_skills\":[\"scope:probe\"]}</skill-reload-selection>", nil
 	}

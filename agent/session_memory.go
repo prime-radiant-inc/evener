@@ -169,7 +169,7 @@ const gardeningMemorySkillName = skill.GardeningMemorySkillName
 // skillAvailableToSession reports whether this session may advertise and load a
 // catalog skill.
 func (s *Session) skillAvailableToSession(name string) bool {
-	if d, ok := s.skills.Entries[name]; ok {
+	if d, ok := s.skills.Catalog().Entries[name]; ok {
 		return s.skillAvailability().DescriptorAvailable(d)
 	}
 	return s.skillAvailability().SkillAvailable(name)
@@ -202,7 +202,7 @@ func (s *Session) memoryGardeningSkillAvailable() bool {
 	if !s.skillAvailableToSession(gardeningMemorySkillName) || !s.canInstructTool("use_skill") {
 		return false
 	}
-	for _, descriptor := range s.skills.ModelEntries() {
+	for _, descriptor := range s.skills.Catalog().ModelEntries() {
 		if descriptor.CatalogName == gardeningMemorySkillName {
 			return true
 		}

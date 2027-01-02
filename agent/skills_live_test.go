@@ -38,7 +38,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/internal/liveeval"
+	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/envvars"
@@ -212,7 +212,7 @@ func skillsLiveDiagnose(t *testing.T, s *Session, rec *skillsLiveRecorder, stage
 // structured inline selection, a compaction reload selection, and the
 // absent-selection fallback reminder.
 func TestSkillsLive(t *testing.T) {
-	if !liveeval.Enabled(os.Getenv(liveeval.OptInEnv)) {
+	if !contextmgr.LiveEvalEnabled(os.Getenv(contextmgr.LiveEvalOptInEnv)) {
 		t.Skip("explicit live-test opt-in required")
 	}
 	if *skillsEvalModel == "" {
@@ -222,7 +222,7 @@ func TestSkillsLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stateHome, providersConfig, noUserLayer := liveeval.Paths(envvars.XDGStateHome.Trimmed(), home)
+	stateHome, providersConfig, noUserLayer := contextmgr.LiveEvalPaths(envvars.XDGStateHome.Trimmed(), home)
 	if noUserLayer {
 		t.Fatal("live evaluation requires the configured provider layer")
 	}
