@@ -48,7 +48,7 @@ import (
 //     (session_tool_round.go) against a real Session with fuzzed tool-call names
 //     and argument bytes: unknown tools, malformed JSON, wrong-typed args, and
 //     multi-call batches that exercise the parallel read-only grouping path. It
-//     also reaches registerTaskTools' task_list handler (session_tools_task.go)
+//     also reaches registerTaskTools' task_list handler (session_tool_registry.go)
 //     by including task_list among the driven names with fuzzed view/append/update
 //     batches. Oracles: never-panic; dispatch preserves each call's identity
 //     positionally (result ToolName/CallID track the call); an unknown tool yields

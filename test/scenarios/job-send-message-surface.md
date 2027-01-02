@@ -14,10 +14,10 @@ again with no job identity: the only identity a send result carries is
 
 **Identity and transport.** Stable `delegate` creation returns
 `delegate_id` / `child_session_id` / `transcript_ref` and no `job_id`
-field at all (`agent/session_tools_delegate.go#delegateCreateResult`);
+field at all (`agent/internal/supervision/delegatetree/delegate_tool.go#CreateResult`);
 passing `max_wait_ms` to creation is rejected outright with
 `invalid_request: delegate creation does not accept max_wait_ms`
-(`agent/session_tools_delegate.go#delegateCreateTool`). `delegate_send`'s own
+(`agent/session_tool_registry.go#delegateCreateTool`). `delegate_send`'s own
 result carries no job field either — `sendMessageResult`
 (`agent/jobs.go#sendMessageResult`) and its wire form
 `DelegateSendResult` (`agent/internal/supervision/delegatetree/tool_format.go#DelegateSendResult`)
@@ -35,7 +35,7 @@ returns `errDelegateNotControllable`
 `not_controllable: delegate`) for ANY unrecognized id, and the resulting
 `sendMessageResult` has `DelegateID` empty
 (`agent/jobs.go#sendMessageFailed`), so
-`delegateSendTool` (`agent/session_tools_delegate.go#delegateSendTool`)
+`delegateSendTool` (`agent/session_tool_registry.go#delegateSendTool`)
 returns that bare error with no result JSON at all. The string
 `job_id is a job/turn handle` is real, but it lives only on the internal
 WATCH delivery validator

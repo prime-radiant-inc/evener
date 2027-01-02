@@ -131,7 +131,7 @@ allowance permits delegation only within the role's tool policy.
 See [delegation allowance](job-control.md#delegation-allowance-recursive-delegation).
 
 [Tool preparation](../../agent/internal/toolexec/prepare.go) and the
-[delegate registry check](../../agent/session_tools_delegate.go) share the
+[delegate registry check](../../agent/internal/supervision/delegatetree/delegate_tool.go) share the
 [sandbox guard](../../agent/internal/supervision/delegatebox/request.go).
 Preparation rejects unavailable controls before argument repair can drop them.
 The [delegate sandbox policy](../../agent/internal/supervision/delegatebox/role.go)
@@ -291,7 +291,7 @@ the diagnostic `plugin agent model unavailable`. Its message names
 the plugin, role, request, reason, active instance, and chosen
 `instance/model`. This warning bypasses notification hooks and can
 precede a later launch failure. Check the delegate's startup status.
-The [tool result](../../agent/session_tools_delegate.go) can include
+The [tool result](../../agent/internal/supervision/delegatetree/delegate_tool.go) can include
 `model` and the warning text in `warnings`. Size limits can omit both.
 
 The returned model identifies the primary. Delegate creation also
