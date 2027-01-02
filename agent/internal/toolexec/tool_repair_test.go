@@ -49,6 +49,15 @@ func TestPrepareToolCall_UnknownTool(t *testing.T) {
 	if res.PrevalErr == "" {
 		t.Fatal("expected prevalErr for unknown tool")
 	}
+
+	// An unknown call without an ID still gets one synthesized alongside the error.
+	idless := PrepareToolCall(llm.ToolCallData{Arguments: json.RawMessage(`{"x":1}`)}, nil, []string{"known"}, "missing", "communicate", "")
+	if idless.Call.ID == "" {
+		t.Fatal("a call without an id was left without one")
+	}
+	if idless.PrevalErr == "" {
+		t.Fatal("an unknown tool produced no error for the model")
+	}
 }
 
 func TestPrepareToolCall_EmptyArgsValidForNoRequiredTool(t *testing.T) {

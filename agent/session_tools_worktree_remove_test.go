@@ -65,6 +65,26 @@ import (
 //   - TestWorktreeRemove_TargetLockInspectionErrorsWhenGitUnavailable — the
 //     absence of a git binary
 
+func newScriptedLaneWithNested(t *testing.T, exit bool) (*wtRepo, string, string) {
+	t.Helper()
+	r := newScriptedLaneRepo(t).wt()
+	res, err := r.create(t, map[string]any{"name": "lane"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	path := res["path"].(string)
+	nested := filepath.Join(path, "nested")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatalf("mkdir nested: %v", err)
+	}
+	if exit {
+		if _, err := r.exitOp(t); err != nil {
+			t.Fatalf("exit: %v", err)
+		}
+	}
+	return r, path, nested
+}
+
 // removeOp drives the remove operation through the registered tool surface.
 func (r *wtRepo) removeOp(t *testing.T, args map[string]any) (map[string]any, error) {
 	t.Helper()
@@ -2126,19 +2146,7 @@ func TestWorktreeRemove_LiveWorkGuardRefusesRealBackgroundShellJob(t *testing.T)
 // env, not a launch-time snapshot.
 func TestWorktreeRemove_LiveWorkGuardRefusesLiveSubagentEnv(t *testing.T) {
 	t.Parallel()
-	r := newScriptedLaneRepo(t).wt()
-	res, err := r.create(t, map[string]any{"name": "lane"})
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
-	path := res["path"].(string)
-	nested := filepath.Join(path, "nested")
-	if err := os.MkdirAll(nested, 0o755); err != nil {
-		t.Fatalf("mkdir nested: %v", err)
-	}
-	if _, err := r.exitOp(t); err != nil {
-		t.Fatalf("exit: %v", err)
-	}
+	r, path, nested := newScriptedLaneWithNested(t, true)
 
 	// sub.id mirrors production (subagents.go: "id: subSess.id") — liveWorkUnder
 	// reports the live CHILD SESSION's id (child.id), the identifier that
@@ -2234,19 +2242,7 @@ func TestWorktreeRemove_LiveWorkGuardIgnoresUnrelatedWork(t *testing.T) {
 // liveWorkUnder itself.
 func TestWorktreeLiveWorkUnder_SkipsSubagentEmptyWorkingDirectory(t *testing.T) {
 	t.Parallel()
-	r := newScriptedLaneRepo(t).wt()
-	res, err := r.create(t, map[string]any{"name": "lane"})
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
-	path := res["path"].(string)
-	nested := filepath.Join(path, "nested")
-	if err := os.MkdirAll(nested, 0o755); err != nil {
-		t.Fatalf("mkdir nested: %v", err)
-	}
-	if _, err := r.exitOp(t); err != nil {
-		t.Fatalf("exit: %v", err)
-	}
+	r, path, nested := newScriptedLaneWithNested(t, true)
 
 	emptyWDChild := newSession(t, withDir(r.mainRoot), withConfig(worktreeTestSessionConfig()))
 	emptyWDChild.mu.Lock()
@@ -2326,23 +2322,11 @@ func seedStableRetainedDelegateAtPath(t *testing.T, s *Session, path, isolation 
 // hint-text assertions.
 func TestWorktreeRemove_RetainedIdleDelegate_SuggestsDispose(t *testing.T) {
 	t.Parallel()
-	r := newScriptedLaneRepo(t).wt()
-	res, err := r.create(t, map[string]any{"name": "lane"})
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
-	path := res["path"].(string)
-	nested := filepath.Join(path, "nested")
-	if err := os.MkdirAll(nested, 0o755); err != nil {
-		t.Fatalf("mkdir nested: %v", err)
-	}
-	if _, err := r.exitOp(t); err != nil {
-		t.Fatalf("exit: %v", err)
-	}
+	r, path, nested := newScriptedLaneWithNested(t, true)
 
 	delegateID, childID := seedStableRetainedDelegateAtPath(t, r.s, nested, "worktree")
 
-	_, err = r.removeOp(t, map[string]any{"name": "lane", "force": false})
+	_, err := r.removeOp(t, map[string]any{"name": "lane", "force": false})
 	if err == nil {
 		t.Fatal("expected remove to be refused by the retained idle delegate")
 	}
@@ -2366,24 +2350,12 @@ func TestWorktreeRemove_RetainedIdleDelegate_SuggestsDispose(t *testing.T) {
 // that can only reclaim an isolated worktree lane.
 func TestWorktreeRemove_RetainedIdleSubagent_NoDisposeHint(t *testing.T) {
 	t.Parallel()
-	r := newScriptedLaneRepo(t).wt()
-	res, err := r.create(t, map[string]any{"name": "lane"})
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
-	path := res["path"].(string)
-	nested := filepath.Join(path, "nested")
-	if err := os.MkdirAll(nested, 0o755); err != nil {
-		t.Fatalf("mkdir nested: %v", err)
-	}
-	if _, err := r.exitOp(t); err != nil {
-		t.Fatalf("exit: %v", err)
-	}
+	r, _, nested := newScriptedLaneWithNested(t, true)
 
 	child := newSession(t, withDir(nested), withConfig(worktreeTestSessionConfig()))
 	r.s.subagents.track(&subagent{id: child.id, sess: child})
 
-	_, err = r.removeOp(t, map[string]any{"name": "lane", "force": true})
+	_, err := r.removeOp(t, map[string]any{"name": "lane", "force": true})
 	if err == nil {
 		t.Fatal("expected remove to be refused by the retained ordinary delegate")
 	}
@@ -2402,16 +2374,7 @@ func TestWorktreeRemove_RetainedIdleSubagent_NoDisposeHint(t *testing.T) {
 // place, since disposing the idle delegate would not clear the running work.
 func TestWorktreeRemove_RunningBlocker_NoDisposeHint(t *testing.T) {
 	t.Parallel()
-	r := newScriptedLaneRepo(t).wt()
-	res, err := r.create(t, map[string]any{"name": "lane"})
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
-	path := res["path"].(string)
-	nested := filepath.Join(path, "nested")
-	if err := os.MkdirAll(nested, 0o755); err != nil {
-		t.Fatalf("mkdir nested: %v", err)
-	}
+	r, _, nested := newScriptedLaneWithNested(t, false)
 
 	env := r.s.currentEnv()
 	se, ok := env.(execenv.StreamingExecutor)
@@ -2433,7 +2396,7 @@ func TestWorktreeRemove_RunningBlocker_NoDisposeHint(t *testing.T) {
 
 	_, _ = seedStableRetainedDelegateAtPath(t, r.s, nested, "worktree")
 
-	_, err = r.removeOp(t, map[string]any{"name": "lane", "force": true})
+	_, err := r.removeOp(t, map[string]any{"name": "lane", "force": true})
 	if err == nil {
 		t.Fatal("expected remove to be refused")
 	}
@@ -2452,24 +2415,12 @@ func TestWorktreeRemove_RunningBlocker_NoDisposeHint(t *testing.T) {
 // lane — and closes their durable resumability before tearing the process down.
 func TestWorktreeRemove_RetainedIdleSharedDelegate_ForceRetiresIt(t *testing.T) {
 	t.Parallel()
-	r := newScriptedLaneRepo(t).wt()
-	res, err := r.create(t, map[string]any{"name": "lane"})
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
-	path := res["path"].(string)
-	nested := filepath.Join(path, "nested")
-	if err := os.MkdirAll(nested, 0o755); err != nil {
-		t.Fatalf("mkdir nested: %v", err)
-	}
-	if _, err := r.exitOp(t); err != nil {
-		t.Fatalf("exit: %v", err)
-	}
+	r, path, nested := newScriptedLaneWithNested(t, true)
 
 	child := newSession(t, withDir(nested), withConfig(worktreeTestSessionConfig()))
 	delegateID := seedRetainedSharedDelegateAtPath(t, r.s, child, nested)
 
-	_, err = r.removeOp(t, map[string]any{"name": "lane", "force": false})
+	_, err := r.removeOp(t, map[string]any{"name": "lane", "force": false})
 	if err == nil {
 		t.Fatal("expected remove to be refused by the retained idle shared delegate")
 	}
@@ -2487,7 +2438,7 @@ func TestWorktreeRemove_RetainedIdleSharedDelegate_ForceRetiresIt(t *testing.T) 
 		t.Errorf("lane should remain after refusal: %v", err)
 	}
 
-	res, err = r.removeOp(t, map[string]any{"name": "lane", "force": true})
+	res, err := r.removeOp(t, map[string]any{"name": "lane", "force": true})
 	if err != nil {
 		t.Fatalf("force remove of a lane with a retained idle shared delegate: %v", err)
 	}
@@ -2510,19 +2461,7 @@ func TestWorktreeRemove_RetainedIdleSharedDelegate_ForceRetiresIt(t *testing.T) 
 // delegate whose working directory is under it.
 func newSharedRetainedLane(t *testing.T) (*wtRepo, string, *Session, string) {
 	t.Helper()
-	r := newScriptedLaneRepo(t).wt()
-	res, err := r.create(t, map[string]any{"name": "lane"})
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
-	path := res["path"].(string)
-	nested := filepath.Join(path, "nested")
-	if err := os.MkdirAll(nested, 0o755); err != nil {
-		t.Fatalf("mkdir nested: %v", err)
-	}
-	if _, err := r.exitOp(t); err != nil {
-		t.Fatalf("exit: %v", err)
-	}
+	r, path, nested := newScriptedLaneWithNested(t, true)
 	child := newSession(t, withDir(nested), withConfig(worktreeTestSessionConfig()))
 	delegateID := seedRetainedSharedDelegateAtPath(t, r.s, child, nested)
 	return r, path, child, delegateID

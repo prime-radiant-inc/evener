@@ -6,6 +6,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/tool/repair"
 	"primeradiant.com/evener/llm"
 )
 
@@ -23,4 +24,12 @@ func newRepairRegistry(t *testing.T, defs ...llm.ToolDefinition) *tool.Registry 
 		}
 	}
 	return reg
+}
+
+func TestChangeStringsEncodeKindFieldAndDetail(t *testing.T) {
+	t.Parallel()
+	got := ChangeStrings([]repair.Change{{Kind: repair.ChangeKind("fixture"), Field: "x", Detail: "y"}})
+	if len(got) != 1 || got[0] != "fixture:x:y" {
+		t.Fatalf("ChangeStrings = %q, want kind:field:detail", got)
+	}
 }
