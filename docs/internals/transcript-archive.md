@@ -17,10 +17,13 @@ and frame digests before returning bytes.
 
 The hub starts one [worker](../../cmd/evener-hub/transcript_catchup.go) and
 joins it on shutdown. It prepares family membership in read-only slices,
-then inspects up to 128 catalog entries and attempts at most two conversions
-per batch. The [cursor](../../cmd/evener-hub/transcript_pass.go) advances
-before an attempt. Later passes revisit skips, including histories that grow
-or whose owners exit, even when the catalog generation stays the same.
+then inspects up to 128 catalog entries per batch. Each batch has two slots
+shared by archive publications, failed conversions and recovery of abandoned
+stages. A skipped history counts only toward the inspection limit, even if
+the worker discovers a busy owner at the final check. The
+[cursor](../../cmd/evener-hub/transcript_pass.go) advances before each
+attempt. Later passes revisit skips, including histories that grow or whose
+owners exit, even when the catalog generation stays the same.
 The worker rests a minute between batches and backs off on errors up to an hour.
 It scans the default project store and saves `transcript-catchup.json` under
 `hub_state_root`, which may be separate. Both directories must be reachable
