@@ -1,9 +1,10 @@
-package agent
+package session_test
 
 import (
 	"path/filepath"
 	"testing"
 
+	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -15,7 +16,7 @@ func TestSessionConfigCarriesCanonicalProjectSeparatelyFromActiveCWD(t *testing.
 	main := t.TempDir()
 	active := filepath.Join(t.TempDir(), "linked-worktree")
 	project := identifier.Project{ID: "main-project", CanonicalPath: main}
-	cfg := SessionConfig{Project: project}
+	cfg := agent.SessionConfig{Project: project}
 
 	if cfg.Project.CanonicalPath != main {
 		t.Fatalf("session project canonical path = %q, want %q", cfg.Project.CanonicalPath, main)

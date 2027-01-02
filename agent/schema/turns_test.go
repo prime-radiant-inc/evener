@@ -1,4 +1,4 @@
-package agent_test
+package schema_test
 
 import (
 	"testing"
