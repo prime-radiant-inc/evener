@@ -1804,8 +1804,7 @@ something only git can produce:
 - `ResolveMainRepoRoot`'s structural walk and its git-binary fallback
 - concurrency that relies on git's own index/ref locking to serialize
 
-Use the **scripted** boundary (`scriptedLaneRepo` in
-`agent/worktree_scripted_lane_test.go`, or `scriptedWorktreeSession` in
+Use the **scripted** boundary (`scriptedLaneRepo` or `scriptedWorktreeSession` in
 `agent/session_tools_worktree_scripted_test.go`) when the subject is Evener's own
 behavior:
 
