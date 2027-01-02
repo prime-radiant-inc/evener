@@ -893,11 +893,7 @@ type w3init_failInitEnv struct {
 func (w3init_failInitEnv) Initialize() error { return errors.New("w3init boom initialize") }
 
 // w3init_restoreClient builds a client with the default openai fake adapter.
-func w3init_restoreClient() *llm.Client {
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	return c
-}
+func w3init_restoreClient() *llm.Client { return benchClient() }
 
 // w3init_badToolStrategy is a context strategy whose Tools() advertises a tool
 // with an empty (invalid) name, so the registry rejects it. It drives the
@@ -967,44 +963,56 @@ func TestNewSession_InvalidReasoningEffort(t *testing.T) {
 	}
 }
 
-// TestNewSession_EnvInitializeError covers the env.Initialize failure arm.
-func TestNewSession_EnvInitializeError(t *testing.T) {
+// TestNewSession_InitErrors covers the env.Initialize, strategy-tool
+// registration, and system-prompt override read failure arms of NewSession.
+func TestNewSession_InitErrors(t *testing.T) {
 	t.Parallel()
-	client := w3init_restoreClient()
-	env := w3init_failInitEnv{execenv.NewLocalExecutionEnvironment(t.TempDir())}
-
-	_, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), env, SessionConfig{})
-	if err == nil || !strings.Contains(err.Error(), "env initialize") {
-		t.Fatalf("err = %v, want env initialize error", err)
+	cases := []struct {
+		name    string
+		build   func(t *testing.T) (execenv.ExecutionEnvironment, SessionConfig)
+		wantErr string
+	}{
+		{
+			name: "EnvInitializeError",
+			build: func(t *testing.T) (execenv.ExecutionEnvironment, SessionConfig) {
+				t.Helper()
+				return w3init_failInitEnv{execenv.NewLocalExecutionEnvironment(t.TempDir())}, SessionConfig{}
+			},
+			wantErr: "env initialize",
+		},
+		{
+			name: "StrategyToolRegisterError",
+			build: func(t *testing.T) (execenv.ExecutionEnvironment, SessionConfig) {
+				t.Helper()
+				return execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{
+					MaxSubagentDepth: 1,
+					testOnly:         testConfig{contextStrategyOverride: w3init_badToolStrategy{}},
+				}
+			},
+			wantErr: "register strategy tool",
+		},
+		{
+			name: "SystemPromptFileReadError",
+			build: func(t *testing.T) (execenv.ExecutionEnvironment, SessionConfig) {
+				t.Helper()
+				missing := filepath.Join(t.TempDir(), "does-not-exist.md")
+				return execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{
+					MaxSubagentDepth: 1,
+					SystemPromptFile: missing,
+				}
+			},
+			wantErr: "reading system prompt override",
+		},
 	}
-}
-
-// TestNewSession_StrategyToolRegisterError covers the arm where a context
-// strategy advertises a tool the registry rejects.
-func TestNewSession_StrategyToolRegisterError(t *testing.T) {
-	t.Parallel()
-	client := w3init_restoreClient()
-	cfg := SessionConfig{
-		MaxSubagentDepth: 1,
-		testOnly:         testConfig{contextStrategyOverride: w3init_badToolStrategy{}},
-	}
-	_, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), cfg)
-	if err == nil || !strings.Contains(err.Error(), "register strategy tool") {
-		t.Fatalf("err = %v, want register strategy tool error", err)
-	}
-}
-
-// TestNewSession_SystemPromptFileReadError covers the initSessionState arm
-// that reads a system prompt override file for a root (depth 0) session.
-func TestNewSession_SystemPromptFileReadError(t *testing.T) {
-	t.Parallel()
-	client := w3init_restoreClient()
-	missing := filepath.Join(t.TempDir(), "does-not-exist.md")
-	cfg := SessionConfig{MaxSubagentDepth: 1, SystemPromptFile: missing}
-
-	_, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), cfg)
-	if err == nil || !strings.Contains(err.Error(), "reading system prompt override") {
-		t.Fatalf("err = %v, want system prompt override read error", err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env, cfg := tc.build(t)
+			_, err := NewSession(w3init_restoreClient(), NewOpenAIProfile("gpt-5.2"), env, cfg)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want %q error", err, tc.wantErr)
+			}
+		})
 	}
 }
 
@@ -1028,93 +1036,94 @@ func TestS2Cov_RestoreSession_NilArgGuards(t *testing.T) {
 	}
 }
 
-// TestW3Init_Restore_RejectsUnsafeMetaID is a kata 1gc4 sibling site:
-// RestoreSessionFromMetaWithConfig takes meta from the caller, not from a
-// load it performs itself, and joins meta.ID into a transcript path further
-// down (both the fresh-transcript-create and the resume-transcript-open
-// arms) before anything else in this function would validate it. A
-// traversal-shaped ID must be refused up front rather than reaching either
-// join.
-func TestW3Init_Restore_RejectsUnsafeMetaID(t *testing.T) {
+// TestRestoreSession_InitErrors covers the unsafe meta ID, env.Initialize,
+// corrupt job journal, initSessionState, and strategy-selection failure arms
+// of RestoreSessionFromMetaWithConfig.
+func TestRestoreSession_InitErrors(t *testing.T) {
 	t.Parallel()
-	env := execenv.NewLocalExecutionEnvironment(t.TempDir())
-	meta := schema.SessionMeta{ID: "../escaped", ProfileID: "openai", Model: "gpt-5.2"}
-
-	_, err := RestoreSessionFromMetaWithConfig(w3init_restoreClient(), NewOpenAIProfile("gpt-5.2"), env, meta, RestoreSessionConfig{StateDir: t.TempDir()})
-	if !errors.Is(err, schema.ErrInvalidSessionID) {
-		t.Fatalf("RestoreSessionFromMetaWithConfig(meta.ID=%q) error = %v, want schema.ErrInvalidSessionID", meta.ID, err)
+	cases := []struct {
+		name      string
+		build     func(t *testing.T) (execenv.ExecutionEnvironment, schema.SessionMeta, RestoreSessionConfig)
+		wantIs    error
+		wantMatch string
+	}{
+		{
+			name: "RejectsUnsafeMetaID",
+			build: func(t *testing.T) (execenv.ExecutionEnvironment, schema.SessionMeta, RestoreSessionConfig) {
+				t.Helper()
+				return execenv.NewLocalExecutionEnvironment(t.TempDir()),
+					schema.SessionMeta{ID: "../escaped", ProfileID: "openai", Model: "gpt-5.2"},
+					RestoreSessionConfig{StateDir: t.TempDir()}
+			},
+			wantIs: schema.ErrInvalidSessionID,
+		},
+		{
+			name: "EnvInitializeError",
+			build: func(t *testing.T) (execenv.ExecutionEnvironment, schema.SessionMeta, RestoreSessionConfig) {
+				t.Helper()
+				return w3init_failInitEnv{execenv.NewLocalExecutionEnvironment(t.TempDir())},
+					schema.SessionMeta{ID: "01W3RESTOREENVINIT0000001", ProfileID: "openai", Model: "gpt-5.2"},
+					RestoreSessionConfig{}
+			},
+			wantMatch: "env initialize",
+		},
+		{
+			name: "CorruptJobJournalFailsRestore",
+			build: func(t *testing.T) (execenv.ExecutionEnvironment, schema.SessionMeta, RestoreSessionConfig) {
+				t.Helper()
+				stateDir := t.TempDir()
+				id := "01W3RESTOREJOBMGR00000001"
+				path := s1cov_writeJobLog(t, stateDir, id)
+				s1cov_corruptJobLog(t, path)
+				return execenv.NewLocalExecutionEnvironment(t.TempDir()),
+					schema.SessionMeta{ID: id, ProfileID: "openai", Model: "gpt-5.2"},
+					RestoreSessionConfig{StateDir: stateDir}
+			},
+		},
+		{
+			name: "InitSessionStateError",
+			build: func(t *testing.T) (execenv.ExecutionEnvironment, schema.SessionMeta, RestoreSessionConfig) {
+				t.Helper()
+				stateDir := t.TempDir()
+				missing := filepath.Join(t.TempDir(), "missing-prompt.md")
+				snap := SessionConfig{SystemPromptFile: missing}.toSnapshot()
+				return execenv.NewLocalExecutionEnvironment(t.TempDir()),
+					schema.SessionMeta{ID: "01W3RESTOREINITSTATE00001", ProfileID: "openai", Model: "gpt-5.2", Config: snap},
+					RestoreSessionConfig{StateDir: stateDir}
+			},
+			wantMatch: "reading system prompt override",
+		},
+		{
+			name: "SelectStrategyError",
+			build: func(t *testing.T) (execenv.ExecutionEnvironment, schema.SessionMeta, RestoreSessionConfig) {
+				t.Helper()
+				stateDir := t.TempDir()
+				snap := SessionConfig{ContextStrategy: "w3init-bogus-strategy"}.toSnapshot()
+				return execenv.NewLocalExecutionEnvironment(t.TempDir()),
+					schema.SessionMeta{ID: "01W3RESTORESTRATEGY000001", ProfileID: "openai", Model: "gpt-5.2", Config: snap},
+					RestoreSessionConfig{StateDir: stateDir}
+			},
+			wantMatch: "unknown context strategy",
+		},
 	}
-}
-
-// TestW3Init_Restore_EnvInitializeError covers the env.Initialize failure arm of
-// RestoreSessionFromMetaWithConfig.
-func TestW3Init_Restore_EnvInitializeError(t *testing.T) {
-	t.Parallel()
-	env := w3init_failInitEnv{execenv.NewLocalExecutionEnvironment(t.TempDir())}
-	meta := schema.SessionMeta{ID: "01W3RESTOREENVINIT0000001", ProfileID: "openai", Model: "gpt-5.2"}
-
-	_, err := RestoreSessionFromMetaWithConfig(w3init_restoreClient(), NewOpenAIProfile("gpt-5.2"), env, meta, RestoreSessionConfig{})
-	if err == nil || !strings.Contains(err.Error(), "env initialize") {
-		t.Fatalf("err = %v, want env initialize error", err)
-	}
-}
-
-// TestW3Init_Restore_CorruptJobJournalFailsRestore proves a corrupt job journal
-// fails the restore before either resource authority opens it.
-func TestW3Init_Restore_CorruptJobJournalFailsRestore(t *testing.T) {
-	t.Parallel()
-	stateDir := t.TempDir()
-	id := "01W3RESTOREJOBMGR00000001"
-	path := s1cov_writeJobLog(t, stateDir, id)
-	s1cov_corruptJobLog(t, path)
-	meta := schema.SessionMeta{ID: id, ProfileID: "openai", Model: "gpt-5.2"}
-
-	_, err := RestoreSessionFromMetaWithConfig(
-		w3init_restoreClient(), NewOpenAIProfile("gpt-5.2"),
-		execenv.NewLocalExecutionEnvironment(t.TempDir()), meta,
-		RestoreSessionConfig{StateDir: stateDir},
-	)
-	if err == nil {
-		t.Fatal("restore of a corrupt job journal succeeded")
-	}
-}
-
-// TestW3Init_Restore_InitSessionStateError covers the initSessionState failure arm
-// via a persisted system-prompt override pointing at a missing file.
-func TestW3Init_Restore_InitSessionStateError(t *testing.T) {
-	t.Parallel()
-	stateDir := t.TempDir()
-	id := "01W3RESTOREINITSTATE00001"
-	missing := filepath.Join(t.TempDir(), "missing-prompt.md")
-	snap := SessionConfig{SystemPromptFile: missing}.toSnapshot()
-	meta := schema.SessionMeta{ID: id, ProfileID: "openai", Model: "gpt-5.2", Config: snap}
-
-	_, err := RestoreSessionFromMetaWithConfig(
-		w3init_restoreClient(), NewOpenAIProfile("gpt-5.2"),
-		execenv.NewLocalExecutionEnvironment(t.TempDir()), meta,
-		RestoreSessionConfig{StateDir: stateDir},
-	)
-	if err == nil || !strings.Contains(err.Error(), "reading system prompt override") {
-		t.Fatalf("err = %v, want system prompt override read error", err)
-	}
-}
-
-// TestW3Init_Restore_SelectStrategyError covers the strategy-selection failure arm
-// via an unknown persisted context strategy.
-func TestW3Init_Restore_SelectStrategyError(t *testing.T) {
-	t.Parallel()
-	stateDir := t.TempDir()
-	id := "01W3RESTORESTRATEGY000001"
-	snap := SessionConfig{ContextStrategy: "w3init-bogus-strategy"}.toSnapshot()
-	meta := schema.SessionMeta{ID: id, ProfileID: "openai", Model: "gpt-5.2", Config: snap}
-
-	_, err := RestoreSessionFromMetaWithConfig(
-		w3init_restoreClient(), NewOpenAIProfile("gpt-5.2"),
-		execenv.NewLocalExecutionEnvironment(t.TempDir()), meta,
-		RestoreSessionConfig{StateDir: stateDir},
-	)
-	if err == nil || !strings.Contains(err.Error(), "unknown context strategy") {
-		t.Fatalf("err = %v, want unknown context strategy error", err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env, meta, cfg := tc.build(t)
+			_, err := RestoreSessionFromMetaWithConfig(w3init_restoreClient(), NewOpenAIProfile("gpt-5.2"), env, meta, cfg)
+			if tc.wantIs != nil {
+				if !errors.Is(err, tc.wantIs) {
+					t.Fatalf("RestoreSessionFromMetaWithConfig(meta.ID=%q) error = %v, want %v", meta.ID, err, tc.wantIs)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("RestoreSessionFromMetaWithConfig(%s) succeeded, want error", tc.name)
+			}
+			if tc.wantMatch != "" && !strings.Contains(err.Error(), tc.wantMatch) {
+				t.Fatalf("err = %v, want %q error", err, tc.wantMatch)
+			}
+		})
 	}
 }
 

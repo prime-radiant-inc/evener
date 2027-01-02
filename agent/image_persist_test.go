@@ -494,96 +494,74 @@ func TestProcessInput_NoStateDir_LeavesImageUnpersisted(t *testing.T) {
 	}
 }
 
-// TestProcessInput_RestrictedSandbox_AnnouncesScratchUploadPath pins the
-// sandbox half of the annotation contract: a restricted session's file tools
-// read the session scratch in every mode, so a path under
-// $EVENER_SCRATCH_DIR/uploads/ is one read_file can fetch and is announced.
-func TestProcessInput_RestrictedSandbox_AnnouncesScratchUploadPath(t *testing.T) {
+// TestProcessInput_SandboxAnnouncesScratchUploadPath verifies restricted and
+// read-only sandboxes materialize the upload under scratch and announce its path.
+func TestProcessInput_SandboxAnnouncesScratchUploadPath(t *testing.T) {
 	t.Parallel()
-	sess := newSandboxedImagePersistenceSession(t, t.TempDir(), sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, replyStep("reply"))
-	png, img := processPNGInput(t, sess, "look at this", "shot.png")
-
-	wantPath := expectedAttachmentPath(t, sess, img)
-	got, err := os.ReadFile(wantPath)
-	if err != nil || !bytes.Equal(got, png) {
-		t.Fatalf("attachment bytes not materialized in the scratch uploads dir: %v", err)
-	}
-	if !sess.fileToolsCanRead(wantPath) {
-		t.Fatalf("restricted file tools cannot read the materialized path %q", wantPath)
-	}
-	turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
-	if !hasImagePart(turn.Message) {
-		t.Error("image must still ride the turn inline")
-	}
-	note, ok := findSystemNotificationPart(turn.Message)
-	if !ok || !strings.Contains(note, wantPath) {
-		t.Errorf("restricted sandbox must announce the scratch upload path %q: note=%q", wantPath, note)
-	}
-}
-
-// TestProcessInput_ReadOnlySandbox_AnnouncesScratchUploadPath pins the
-// read-only case: the bytes still materialize into the scratch (the daemon
-// writes them with os, not through the file tools) and the path is announced
-// because the file tools may read anywhere in that mode.
-func TestProcessInput_ReadOnlySandbox_AnnouncesScratchUploadPath(t *testing.T) {
-	t.Parallel()
-	sess := newSandboxedImagePersistenceSession(t, t.TempDir(), sandbox.SandboxPolicy{Mode: sandbox.ModeReadOnly}, replyStep("reply"))
-	png, img := processPNGInput(t, sess, "look at this", "shot.png")
-
-	wantPath := expectedAttachmentPath(t, sess, img)
-	if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, png) {
-		t.Fatalf("attachment bytes not materialized in the scratch uploads dir: %v", err)
-	}
-	turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
-	note, ok := findSystemNotificationPart(turn.Message)
-	if !ok || !strings.Contains(note, wantPath) {
-		t.Errorf("read-only sandbox must announce the scratch upload path %q: note=%q", wantPath, note)
-	}
-}
-
-// TestProcessInput_UnwritableUploadsDir_DegradesWithoutAnnotation pins the
-// failure mode: when the uploads directory cannot be created, the turn still
-// succeeds with the image inline, no path is announced, and a warning reports
-// the write failure naming the blocked directory.
-func TestProcessInput_UnwritableUploadsDir_DegradesWithoutAnnotation(t *testing.T) {
-	t.Parallel()
-	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
-	wantDir := expectedUploadsDir(t, sess)
-	// Block the uploads directory path with a regular file so MkdirAll fails
-	// at turn-build time.
-	if err := os.WriteFile(wantDir, []byte("not a directory"), 0o600); err != nil {
-		t.Fatalf("create blocking file: %v", err)
-	}
-	warnCh := collectWarnings(sess)
-
-	processPNGInput(t, sess, "look at this", "shot.png")
-
-	assertDegradedImageTurn(t, sess, warnCh, wantDir)
-}
-
-// TestProcessInput_BlockedAttachmentFile_DegradesWithoutAnnotation pins the
-// per-file failure branch: when both the sanitized name and its SHA fallback
-// already hold non-files, that one attachment stays unannounced (and
-// unpersisted) while the turn still succeeds, and the warning names the
-// attachment.
-func TestProcessInput_BlockedAttachmentFile_DegradesWithoutAnnotation(t *testing.T) {
-	t.Parallel()
-	sess, uploadsDir, png, img := newImagePersistenceSessionWithUploads(t)
-	// Directories at both candidate names refuse the link without being
-	// overwritten.
-	for _, blocked := range []string{
-		filepath.Join(uploadsDir, "shot.png"),
-		collisionPathFor(t, uploadsDir, "shot.png", png),
+	for _, tc := range []struct {
+		name      string
+		mode      sandbox.Mode
+		checkRead bool
+		checkPart bool
+	}{
+		{name: "Restricted", mode: sandbox.ModeRestricted, checkRead: true, checkPart: true},
+		{name: "ReadOnly", mode: sandbox.ModeReadOnly},
 	} {
-		if err := os.MkdirAll(blocked, 0o700); err != nil {
-			t.Fatalf("block attachment path %q: %v", blocked, err)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sess := newSandboxedImagePersistenceSession(t, t.TempDir(), sandbox.SandboxPolicy{Mode: tc.mode}, replyStep("reply"))
+			png, img := processPNGInput(t, sess, "look at this", "shot.png")
+
+			wantPath := expectedAttachmentPath(t, sess, img)
+			if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, png) {
+				t.Fatalf("attachment bytes not materialized in the scratch uploads dir: %v", err)
+			}
+			if tc.checkRead && !sess.fileToolsCanRead(wantPath) {
+				t.Fatalf("%s file tools cannot read the materialized path %q", tc.name, wantPath)
+			}
+			turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
+			if tc.checkPart && !hasImagePart(turn.Message) {
+				t.Error("image must still ride the turn inline")
+			}
+			note, ok := findSystemNotificationPart(turn.Message)
+			if !ok || !strings.Contains(note, wantPath) {
+				t.Errorf("%s sandbox must announce the scratch upload path %q: note=%q", tc.name, wantPath, note)
+			}
+		})
 	}
-	warnCh := collectWarnings(sess)
+}
 
-	processImageInput(t, sess, "look at this", img)
-
-	assertDegradedImageTurn(t, sess, warnCh, "shot.png")
+// TestProcessInput_DegradesWithoutAnnotation covers unwritable uploads dir and
+// blocked attachment candidates: the turn succeeds with the image inline, no
+// path is announced, and a warning names the blocked path.
+func TestProcessInput_DegradesWithoutAnnotation(t *testing.T) {
+	t.Parallel()
+	t.Run("UnwritableUploadsDir", func(t *testing.T) {
+		t.Parallel()
+		sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
+		wantDir := expectedUploadsDir(t, sess)
+		if err := os.WriteFile(wantDir, []byte("not a directory"), 0o600); err != nil {
+			t.Fatalf("create blocking file: %v", err)
+		}
+		warnCh := collectWarnings(sess)
+		processPNGInput(t, sess, "look at this", "shot.png")
+		assertDegradedImageTurn(t, sess, warnCh, wantDir)
+	})
+	t.Run("BlockedAttachmentFile", func(t *testing.T) {
+		t.Parallel()
+		sess, uploadsDir, png, img := newImagePersistenceSessionWithUploads(t)
+		for _, blocked := range []string{
+			filepath.Join(uploadsDir, "shot.png"),
+			collisionPathFor(t, uploadsDir, "shot.png", png),
+		} {
+			if err := os.MkdirAll(blocked, 0o700); err != nil {
+				t.Fatalf("block attachment path %q: %v", blocked, err)
+			}
+		}
+		warnCh := collectWarnings(sess)
+		processImageInput(t, sess, "look at this", img)
+		assertDegradedImageTurn(t, sess, warnCh, "shot.png")
+	})
 }
 
 // TestEnqueueWithImages_DrainPersistsAttachment pins the queue path: an
@@ -988,12 +966,7 @@ var sessionPngSig = []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}
 // ContentImage parts (kata t5j6 path 4).
 func TestSession_DrainAsSteer_CarriesImagesIntoSteeringMessage(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	f := &fakeAdapter{name: "openai"}
-	c.Register(f)
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	defer sess.Close()
+	sess := newSession(t, withConfig(SessionConfig{}))
 
 	imgs := []ImageAttachment{{
 		MediaType: "image/png",
@@ -1046,12 +1019,7 @@ func TestSession_DrainAsSteer_CarriesImagesIntoSteeringMessage(t *testing.T) {
 
 func TestSession_DrainAsSteerWithInput_AppendsAndDrainsAtomically(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	f := &fakeAdapter{name: "openai"}
-	c.Register(f)
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	defer sess.Close()
+	sess := newSession(t, withConfig(SessionConfig{}))
 
 	if err := sess.Enqueue(context.Background(), "already queued"); err != nil {
 		t.Fatalf("Enqueue: %v", err)
