@@ -85,7 +85,7 @@ func TestMain(m *testing.M) {
 	process := sessiontest.IsolateHome()
 	// Pin the config home every test inherits, so a session whose launch
 	// snapshot forks `go env` in a config home a test moved itself is refused at
-	// the fork (config_home_fork_guard.go).
+	// the fork (session_init.go).
 	pinTestSnapshotConfigHome()
 	process.IsolateTools()
 	memoryEvalToolchainRoot, errMemoryEvalToolchain = memoryEvalCaptureToolchain()

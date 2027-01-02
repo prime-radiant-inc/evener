@@ -219,7 +219,7 @@ func TestApplyRuntimeDefaultsReturnsEmptySchemaGracefully(t *testing.T) {
 // TestSchemaBuiltinsMatchAgentDefaults is a tripwire: the schema's
 // BuiltinDefault/BuiltinDefaultInt/BuiltinDefaultBool values must match the
 // agent's own defaults. Int/bool fields come from applyDefaults (session_config.go)
-// and constants (tree_counter.go, subagent_manager.go); string fields come from
+// and constants (session_config.go, subagent_manager.go); string fields come from
 // flag defaults (session_tools.go: defaultAgentName="default"), server.NewServer,
 // and the agent's own hardcoded defaults. The agent's applyDefaults is
 // unexported, so this test hard-codes the expected values alongside their source
@@ -242,7 +242,7 @@ func TestSchemaBuiltinsMatchAgentDefaults(t *testing.T) {
 		return LaunchOption{}
 	}
 
-	// Int fields: agent/session_config.go applyDefaults + agent/tree_counter.go,
+	// Int fields: agent/session_config.go applyDefaults + agent/session_config.go,
 	// agent/subagent_manager.go constants.
 	if got := opt("max_rounds"); got.BuiltinDefaultInt == nil || *got.BuiltinDefaultInt != -1 {
 		t.Errorf("max_rounds builtin = %v, want -1 (applyDefaults: 0→-1 unlimited)", got.BuiltinDefaultInt)

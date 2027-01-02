@@ -12,7 +12,7 @@ import delegateTreeStartGo from "../../agent/delegate_tree_start.go?raw";
 import delegateStoreRecordGo from "../../agent/internal/delegatestore/record.go?raw";
 import delegateTreeIntentsGo from "../../agent/internal/supervision/delegatetree/intents.go?raw";
 import worktreeOccupantGo from "../../agent/internal/worktree/occupant.go?raw";
-import sessionBudgetGo from "../../agent/session_budget.go?raw";
+import sessionExecutionGo from "../../agent/session_execution.go?raw";
 import subagentsGo from "../../agent/subagents.go?raw";
 import type { ActivityDelegate } from "./activityData";
 import { parseActivityTree } from "./activityData";
@@ -396,7 +396,7 @@ test("has words for every delegate reason code the daemon writes", () => {
     delegateTreeRestoreGo,
     delegateTreeStartGo,
     delegateStoreRecordGo,
-    sessionBudgetGo,
+    sessionExecutionGo,
     subagentsGo,
   ];
   const codes = new Set(

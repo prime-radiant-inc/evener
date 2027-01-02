@@ -458,19 +458,19 @@ tool-freeness simply by never populating `Tools`.
 
 Fork and subagent are **distinct relations** sharing lineage fields, kept explicit:
 
-- **Fork copies history; delegates start fresh by default.** [ForkSession](../../agent/fork.go)
+- **Fork copies history; delegates start fresh by default.** [ForkSession](../../agent/session_restore.go)
   asks [branch](../../agent/internal/conversation/branch/fork.go) to replay the parent's first `divergenceTurn-1` entries into the
   child transcript. A delegate starts with a fresh conversation unless the caller
   sets `fork_context: true`, which copies the parent's recorded conversation,
   excluding the unfinished tool round. The delegate keeps its own role and
   permissions. See [forked context](job-control.md#delegate).
-- **A fork may defer the diverging input.** [ForkSessionAtUserTurn](../../agent/fork.go)
+- **A fork may defer the diverging input.** [ForkSessionAtUserTurn](../../agent/session_restore.go)
   writes only the prefix (no replacement user turn) and returns the original message
   text, so the web UI's fork-from-message flow can stage it in the composer for
   editing before explicit submission — the forked session never auto-runs it. The
   divergence turn must still be a `USER_INPUT` entry; both variants record the same
   `ParentSessionID`/`DivergenceTurn` lineage.
-  [AsideSession](../../agent/aside.go) forks at the tip: it copies the
+  [AsideSession](../../agent/session_restore.go) forks at the tip: it copies the
   parent's full transcript with no divergent edit, records `DivergenceTurn` one past
   the tip, and inherits the parent's config — the machinery behind the `/aside`
   side-thread command. Both the deferred-input fork and the aside pass a nil

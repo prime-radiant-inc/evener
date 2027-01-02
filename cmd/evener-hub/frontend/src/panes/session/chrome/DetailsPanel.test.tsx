@@ -354,7 +354,7 @@ test("no tokens row at all when neither the thread nor any loaded turn has token
 });
 
 // The root cause of Jesse's empty panel: a fork child's persisted meta carries
-// no CumulativeUsage (agent/fork.go's writeForkChild never stamps one), so the
+// no CumulativeUsage (agent/session_restore.go's writeForkChild never stamps one), so the
 // thread-level total is absent even though every loaded turn has real usage -
 // which is why the transcript's per-turn stamps rendered right beside a panel
 // that showed nothing.

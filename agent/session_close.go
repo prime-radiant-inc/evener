@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -12,8 +14,10 @@ import (
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/atif"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/sessionlog"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 )
@@ -950,4 +954,30 @@ func (s *Session) closeEventStream(budgetCtx context.Context, joins eventJoinSig
 	// handlers or the ProcessInput loop — goroutines the session cannot join)
 	// can never send on the closed channel.
 	s.stream.close()
+}
+
+// exportATIF reads a transcript JSONL file, converts it to an ATIF v1.7
+// trajectory, and writes the result to outPath.
+func exportATIF(transcriptPath, outPath, providerHandleMode string) error {
+	mode, err := atif.NormalizeProviderHandleMode(providerHandleMode)
+	if err != nil {
+		return err
+	}
+	transcriptData, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath, filepath.Dir(filepath.Dir(transcriptPath)))
+	if err != nil {
+		return fmt.Errorf("read transcript: %w", err)
+	}
+	opts := atif.Options{ProviderHandles: mode}
+	if transcriptData.Header.SystemPrompt == "" {
+		opts.LaunchSystemPrompt = schema.LaunchSystemPromptBesideTranscript(transcriptPath)
+	}
+	traj := atif.Convert(transcriptData.Header, transcriptData.Entries, opts)
+	data, err := json.MarshalIndent(traj, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal ATIF: %w", err)
+	}
+	if err := atif.WriteFile(outPath, data); err != nil {
+		return fmt.Errorf("write ATIF: %w", err)
+	}
+	return nil
 }

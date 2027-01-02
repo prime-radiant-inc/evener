@@ -1032,7 +1032,7 @@ func (s *Session) recordClientMutationFailure(
 			return fmt.Errorf("append environment context: %w", err)
 		}
 		// Persist the failed start's attachments before its turn is built so
-		// the message can name their durable paths (agent/attachment_persist.go);
+		// the message can name their durable paths (agent/session_queue.go);
 		// idempotent by content, so a first attempt that already wrote the
 		// bytes rewrites the same path.
 		queued.Images = s.persistInputImages(queued.Images)

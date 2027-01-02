@@ -48,7 +48,7 @@ import (
 // This file covers one direction only: an EMIT that happens under a lock the
 // consumer takes. The mirror hazard — a SAMPLE the consumer takes under a lock
 // an emitter holds — has no self-deadlock to lean on and is covered by
-// session_envelope_sampling.go and its test instead.
+// status.go and its test instead.
 //
 // Known residual, deliberately not tested here: emitDiagnosticWarning reaches
 // sendEvent WITHOUT going through onSessionEvent, so it carries the Session.mu
