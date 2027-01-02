@@ -47,6 +47,7 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/transcriptview"
+	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/provider"
@@ -308,10 +309,8 @@ type Session struct {
 	//   inbox, activeProvenance,
 	//   loopDetectionCount, the task* reminder counters, depth, the goal
 	//   runtime's in-turn/hold/handoff flags and kickFunc callback, the naming name-state, envTracker,
-	//   envContextState, currentRoundRecorder, salvagedTurnRound, and the worktree
-	//   occupancy fields (worktreeRestoreEnv, worktreeCurrentPath,
-	//   worktreeCurrentManaged, worktreeGitVersionOK, worktreeLiveWorkStub), and
-	//   detachedProcesses. It
+	//   envContextState, currentRoundRecorder, salvagedTurnRound, worktree
+	//   (worktree.Occupant), and detachedProcesses. It
 	//   does NOT guard reg — the tool.Registry self-synchronizes.
 	//
 	// mu is a read/write lock. Every mutation of a guarded field takes Lock;
@@ -348,53 +347,9 @@ type Session struct {
 	// in-turn/hold flags, continuation identity, and drain-local handoff state.
 	goal goal.Runtime
 
-	// --- native worktree occupancy (spec §7) ---
-	//
-	// worktreeRestoreEnv is the env saved the first time the session entered a
-	// worktree via manage_worktree; exit/remove restore to it. Nil when the
-	// session has never entered a worktree through the tool (single saved env,
-	// not a stack — spec §7 "env-restore model").
-	//
-	// worktreeCurrentPath is the worktree path the session currently occupies
-	// (empty when at the restore/main root) — managed or path-entered, both
-	// (spec §7 "Persistence and resume"). It drives the create-away leave
-	// (spec §3 step 7) and the occupancy-lock choreography.
-	//
-	// worktreeCurrentManaged is true when worktreeCurrentPath is a
-	// evener-managed worktree (entered via create, or switch by name/managed
-	// path) rather than a non-managed path-entered one — it gates whether the
-	// occupancy-lock rule applies and is persisted alongside worktreeCurrentPath
-	// (SessionMeta.WorktreeManaged, spec §7).
-	//
-	// worktreeGitVersionOK memoizes the once-per-session `git version` preflight
-	// (spec §3 step 6) so the floor check forks git at most once.
-	//
-	// worktreeLiveWorkStub is a test-only seam for the remove/sweep live-work
-	// guard (spec §5 remove step 4): when set, liveWorkUnder calls it instead
-	// of its production job-manager/subagent scan (session_tools_worktree.go).
-	// Nothing in production code ever sets this field.
-	//
-	// worktreeDisposeBeforeRemove is a test-only seam for close-time lane
-	// disposal (spec §9 step 4): when set, disposeOneDelegateLane calls it with
-	// the lane path immediately before the non-force `git worktree remove`, so a
-	// test can dirty the lane and exercise the racing-dirty-write downgrade.
-	// Nothing in production code ever sets this field.
-	//
-	// worktreeBeforeStrandedMarkerRelease is a test-only seam called with the lane
-	// path immediately before sweep releases a stranded own marker, so a test can
-	// change who holds the lane at the one moment between deciding to release
-	// and releasing. Nil in production.
-	worktreeRestoreEnv                  *execenv.LocalExecutionEnvironment
-	worktreeCurrentPath                 string
-	worktreeCurrentManaged              bool
-	worktreeGitVersionOK                bool
-	worktreeLiveWorkStub                func(path string) []string
-	worktreeDisposeBeforeRemove         func(lanePath string)
-	worktreeBeforeStrandedMarkerRelease func(lanePath string)
-	// worktreeRendezvousDir is a test-only seam naming the rendezvous run
-	// directory the owner-liveness probe consults instead of the platform
-	// default (see worktreeOwnerProbe).
-	worktreeRendezvousDir string
+	// worktree owns the session's mutable native worktree occupancy state and
+	// worktree test seams; guarded by mu.
+	worktree worktree.Occupant
 
 	// livelockRelease drops this root session's process livelock, taken at
 	// init (acquireSessionLivelock). Nil for subagents (their root's process

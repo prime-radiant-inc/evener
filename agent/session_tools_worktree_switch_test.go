@@ -152,7 +152,7 @@ func TestWorktreeSwitch_BetweenTwoManagedWorktrees(t *testing.T) {
 		t.Fatal("A unexpectedly still locked after create-away")
 	}
 
-	restoreBefore := r.s.worktreeRestoreEnv
+	restoreBefore := r.s.worktree.RestoreEnv()
 	if restoreBefore == nil || restoreBefore.WorkingDirectory() != r.mainRoot {
 		t.Fatalf("saved restore env before switch = %v, want %s", restoreBefore, r.mainRoot)
 	}
@@ -184,7 +184,7 @@ func TestWorktreeSwitch_BetweenTwoManagedWorktrees(t *testing.T) {
 
 	// The saved restore env (from the very first create) is untouched by the
 	// intermediate switch — still the original main root, not B.
-	restoreAfter := r.s.worktreeRestoreEnv
+	restoreAfter := r.s.worktree.RestoreEnv()
 	if restoreAfter == nil || restoreAfter.WorkingDirectory() != r.mainRoot {
 		t.Fatalf("saved restore env after switch = %v, want unchanged at %s", restoreAfter, r.mainRoot)
 	}
@@ -1095,7 +1095,7 @@ func TestWorktreeExit_RestoresEnvClearsSavedEnvUnlocks(t *testing.T) {
 	if got := r.s.currentEnv().WorkingDirectory(); got != r.mainRoot {
 		t.Errorf("currentEnv WorkingDirectory = %q, want %q", got, r.mainRoot)
 	}
-	if r.s.worktreeRestoreEnv != nil {
+	if r.s.worktree.RestoreEnv() != nil {
 		t.Errorf("saved restore env not cleared after exit")
 	}
 
@@ -1170,7 +1170,7 @@ func TestWorktreeExit_OutsideWorktreeErrorsNoSideEffects(t *testing.T) {
 	if got := r.s.currentEnv().WorkingDirectory(); got != r.mainRoot {
 		t.Errorf("currentEnv WorkingDirectory = %q after a no-op exit error, want unchanged %q", got, r.mainRoot)
 	}
-	if r.s.worktreeRestoreEnv != nil {
+	if r.s.worktree.RestoreEnv() != nil {
 		t.Error("exit outside a worktree must not touch the saved restore env")
 	}
 }
@@ -1342,12 +1342,12 @@ func TestWorktreeExit_RetiredLaunchWorktreeRefusesBeforeMutating(t *testing.T) {
 			if got := s2.currentEnv().WorkingDirectory(); got != workPath {
 				t.Errorf("current worktree after refusal = %q, want unchanged %q", got, workPath)
 			}
-			if s2.worktreeRestoreEnv == nil || s2.worktreeRestoreEnv.WorkingDirectory() != launchPath {
-				t.Errorf("saved restore env after refusal = %v, want unchanged %s", s2.worktreeRestoreEnv, launchPath)
+			if s2.worktree.RestoreEnv() == nil || s2.worktree.RestoreEnv().WorkingDirectory() != launchPath {
+				t.Errorf("saved restore env after refusal = %v, want unchanged %s", s2.worktree.RestoreEnv(), launchPath)
 			}
-			if s2.worktreeCurrentPath != workPath || !s2.worktreeCurrentManaged {
+			if s2.worktree.CurrentPath() != workPath || !s2.worktree.CurrentManaged() {
 				t.Errorf("occupied worktree after refusal = (%q, managed=%v), want unchanged (%q, true)",
-					s2.worktreeCurrentPath, s2.worktreeCurrentManaged, workPath)
+					s2.worktree.CurrentPath(), s2.worktree.CurrentManaged(), workPath)
 			}
 			if got := sr.laneLockReason(t, workPath); got != ownMarker {
 				t.Errorf("work lane lock after refusal = %q, want unchanged %q", got, ownMarker)
@@ -1383,7 +1383,7 @@ func TestWorktreeRestore_RelockFailureKeepsLeftLane(t *testing.T) {
 			// The session's saved restore location is itself a managed lane.
 			restoreEnv := h.s.currentEnv().(*execenv.LocalExecutionEnvironment)
 			h.s.mu.Lock()
-			h.s.worktreeRestoreEnv = restoreEnv
+			h.s.worktree.Reset(h.s.worktree.CurrentPath(), h.s.worktree.CurrentManaged(), restoreEnv)
 			h.s.mu.Unlock()
 			if _, err := h.exec(map[string]any{"operation": "switch", "name": betaName}); err != nil {
 				t.Fatalf("switch away from restore target: %v", err)

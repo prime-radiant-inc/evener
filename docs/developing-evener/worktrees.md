@@ -37,7 +37,7 @@ still counts as successful if Git's progress output was cut short.
 For a delegate, [lane preparation](../../agent/internal/worktree/lane.go) uses
 the recorded main checkout when present and otherwise probes the lane.
 
-[Session](../../agent/session_worktree_state.go) checks for live work, controls
+[Session](../../agent/session_worktree.go) checks for live work, controls
 when a delegate can resume, and supplies the sandbox policy and execution
 environment. For a new checkout outside the repository,
 [creation](../../agent/internal/worktree/creation.go) scopes any extra write

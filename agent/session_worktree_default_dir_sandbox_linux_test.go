@@ -221,7 +221,7 @@ func TestSandboxedDefaultDirSweepClearsPrunableRegistryEntry(t *testing.T) {
 			t.Fatalf("write kept: %v", err)
 		}
 		st := r.s.worktreeStateSnapshot()
-		legacyDir := filepath.Join(st.recordsRoot, st.project.ID)
+		legacyDir := filepath.Join(st.RecordsRoot, st.Project.ID)
 		legacyPath := filepath.Join(legacyDir, "legacy-gone")
 		r.addUnmanagedWorktreeAt(t, legacyPath, "legacy-branch")
 		if err := os.RemoveAll(legacyDir); err != nil {
@@ -272,7 +272,7 @@ func TestSandboxedDefaultDirRefusesReadOnlyExternalAndSymlinkedLanes(t *testing.
 		}
 		r.addUnmanagedWorktreeAt(t, external, "ext-branch")
 		st := r.s.worktreeStateSnapshot()
-		metaDir := worktree.MetaDir(filepath.Join(st.recordsRoot, st.project.ID))
+		metaDir := worktree.MetaDir(filepath.Join(st.RecordsRoot, st.Project.ID))
 		if err := os.MkdirAll(metaDir, 0o755); err != nil {
 			t.Fatalf("mkdir meta: %v", err)
 		}
@@ -346,7 +346,7 @@ func TestSandboxedDefaultDirRefusesReadOnlyExternalAndSymlinkedLanes(t *testing.
 		r.s.cfg.WorktreeDir = filepath.Join(".evener", "worktrees")
 		lane := r.createAndLeave(t, "inside")
 		st := r.s.worktreeStateSnapshot()
-		metaDir := worktree.MetaDir(filepath.Join(st.recordsRoot, st.project.ID))
+		metaDir := worktree.MetaDir(filepath.Join(st.RecordsRoot, st.Project.ID))
 		sc, err := worktree.ReadSidecar(metaDir, "inside")
 		if err != nil {
 			t.Fatalf("ReadSidecar: %v", err)

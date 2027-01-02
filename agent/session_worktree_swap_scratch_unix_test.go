@@ -39,7 +39,7 @@ func TestWorktreeSwap_ScratchFollowsTheSessionThroughExitAfterReentry(t *testing
 	}
 	t.Cleanup(sess.Close)
 	sess.mu.Lock()
-	sess.worktreeGitVersionOK = true
+	sess.worktree.SetGitVersionOK(true)
 	sess.mu.Unlock()
 	if got := currentLocalEnv(t, sess).SessionScratchDir(); got != scratch {
 		t.Fatalf("re-entered environment scratch = %q, want the launch environment's %q", got, scratch)
@@ -477,7 +477,7 @@ func TestWorktreeSwap_CloseAfterTheEnterSettlesTheParkedEnvironmentScratch(t *te
 		// lane clone is installed AND the launch environment is parked.
 		r.s.mu.Lock()
 		installed, _ := r.s.env.(*execenv.LocalExecutionEnvironment)
-		parked := r.s.worktreeRestoreEnv
+		parked := r.s.worktree.RestoreEnv()
 		r.s.mu.Unlock()
 		if installed == launch {
 			t.Errorf("the swap returned with the launch environment %p still installed", launch)
@@ -685,7 +685,7 @@ func sessionOwnedScratchDirs(t *testing.T, s *Session) map[string]bool {
 		own[dir] = true
 	}
 	s.mu.Lock()
-	parked := s.worktreeRestoreEnv
+	parked := s.worktree.RestoreEnv()
 	s.mu.Unlock()
 	if parked != nil {
 		if dir := parked.SessionScratchDir(); dir != "" {
@@ -946,7 +946,7 @@ func TestWorktreeSwap_CloseDuringASharedChildExitKeepsTheParentScratchLease(t *t
 		t.Fatal("the spawned child recorded that it owns the parent's environment; this test would prove nothing")
 	}
 	child.mu.Lock()
-	child.worktreeGitVersionOK = true
+	child.worktree.SetGitVersionOK(true)
 	child.stateDir = r.stateDir
 	child.mu.Unlock()
 
@@ -1030,7 +1030,7 @@ func TestWorktreeSwap_CloseDuringASharedChildEnterDropsTheRefreshScratch(t *test
 		t.Fatal("the spawned child recorded that it owns the parent's environment; this test would prove nothing")
 	}
 	child.mu.Lock()
-	child.worktreeGitVersionOK = true
+	child.worktree.SetGitVersionOK(true)
 	child.stateDir = r.stateDir
 	child.mu.Unlock()
 
@@ -1040,7 +1040,7 @@ func TestWorktreeSwap_CloseDuringASharedChildEnterDropsTheRefreshScratch(t *test
 	controlPrepared := prepareStableChild(t, parent, delegateArgs{Task: "control task", DelegationAllowance: new(2)})
 	control := controlPrepared.sub.sess
 	control.mu.Lock()
-	control.worktreeGitVersionOK = true
+	control.worktree.SetGitVersionOK(true)
 	control.stateDir = r.stateDir
 	control.mu.Unlock()
 	controlTool := control.reg.Get("manage_worktree")
