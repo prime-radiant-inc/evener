@@ -214,6 +214,9 @@ private struct BoardContent: View {
                 BoardUpdateLine(hub: hub)
             }
             .padding(.bottom, 8)
+            if board.showsLoadNote {
+                BoardLoadNote(board: board)
+            }
             if board.showsPinsAndProjects || !recent.isEmpty {
                 BoardIndex(
                     needsYou: hub.deck.cards.count, bands: bands, recent: recent.count,
@@ -227,7 +230,7 @@ private struct BoardContent: View {
                     }
                     BoardDeck(hub: hub, saysWhenEmpty: hasLive || filter == .needsYou)
                 }
-                if filter == nil, board.loaded, !hasLive, recent.isEmpty {
+                if filter == nil, board.loaded, !hasLive, recent.isEmpty, !board.showsLoadNote {
                     BoardInvitation(hasEarlierSessions: projectCount > 0)
                 }
                 if filter != .needsYou {
@@ -241,17 +244,13 @@ private struct BoardContent: View {
                     if board.live.remaining > 0 {
                         BoardPageEnd(progress: board.live.rows.count) { await board.loadMoreLive() }
                     }
-                    if let filter, bands[filter].isEmpty {
-                        if board.live.failed {
-                            BoardFirstLoadNote(board: board)
-                        } else if board.liveComplete {
-                            Text("No sessions match this filter.")
-                                .textStyle(.supporting)
-                                .foregroundStyle(Theme.inkSecondary)
-                                .padding(.horizontal, Metrics.pageMargin)
-                                .padding(.top, Space.m)
-                                .accessibilityIdentifier("board.filter.empty")
-                        }
+                    if let filter, bands[filter].isEmpty, board.liveComplete, !board.showsLoadNote {
+                        Text("No sessions match this filter.")
+                            .textStyle(.supporting)
+                            .foregroundStyle(Theme.inkSecondary)
+                            .padding(.horizontal, Metrics.pageMargin)
+                            .padding(.top, Space.m)
+                            .accessibilityIdentifier("board.filter.empty")
                     }
                 }
                 if filter == nil, board.showsPinsAndProjects {
@@ -265,8 +264,6 @@ private struct BoardContent: View {
                     BoardRecentSection(conversations: recent)
                         .padding(.top, BoardMetrics.sectionGap)
                 }
-            } else {
-                BoardFirstLoadNote(board: board)
             }
         }
         // The masthead alone is narrower than the column, and the Board
@@ -362,28 +359,25 @@ private struct BoardInvitation: View {
     }
 }
 
-/// Before the Board's first read lands there is nothing to show, and nothing
-/// is shown, unless the read cannot land: then one line says why.
-private struct BoardFirstLoadNote: View {
+/// Why the Board cannot refresh, alongside any rows still available.
+private struct BoardLoadNote: View {
     let board: BoardStore
 
     var body: some View {
-        if board.servesNavigation == false || board.failed {
-            Group {
-                if board.servesNavigation == false {
-                    Text(
-                        "This hub lists its sessions in a form this version of the app can't read.",
-                        comment: "Shown when the hub's navigation is a version the app does not read.")
-                } else {
-                    Text(
-                        "Couldn't load this hub's sessions. Trying again.",
-                        comment: "Shown when the Board's first read failed and is being retried.")
-                }
+        Group {
+            if board.servesNavigation == false {
+                Text(
+                    "This hub lists its sessions in a form this version of the app can't read.",
+                    comment: "Shown when the hub's navigation is a version the app does not read.")
+            } else {
+                Text(
+                    "Couldn't refresh the Board. Trying again.",
+                    comment: "Shown while a failed Board read is retried.")
             }
-            .textStyle(.supporting)
-            .foregroundStyle(Theme.inkSecondary)
-            .padding(.horizontal, Metrics.pageMargin)
-            .accessibilityIdentifier("board.note")
         }
+        .textStyle(.supporting)
+        .foregroundStyle(Theme.inkSecondary)
+        .padding(.horizontal, Metrics.pageMargin)
+        .accessibilityIdentifier("board.note")
     }
 }

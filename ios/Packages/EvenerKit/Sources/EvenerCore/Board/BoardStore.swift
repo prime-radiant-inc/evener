@@ -70,6 +70,12 @@ public final class BoardStore {
     /// saved conversation's place in Recent while the Board is still loading.
     public var showsPinsAndProjects: Bool { loaded || bands != BoardBands() || !projects.rows.isEmpty }
 
+    /// A saved Board can still be shown when the hub cannot refresh it.
+    /// While disconnected the connection line explains the interruption.
+    public var showsLoadNote: Bool {
+        session.isConnectionReady && (servesNavigation == false || failed)
+    }
+
     /// Saved titles can open history, but say nothing about attention, current
     /// state or project membership. Give the Board's own rows precedence.
     public func recentConversations(

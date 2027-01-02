@@ -1480,7 +1480,8 @@ gaps from saved titles until the new Board arrives. A title alone carries no
 activity or project membership. Opening it uses the same session route and
 draft as any other Board row. The time below the hub name records when the
 saved Board changed. Restoring it or starting a connection leaves that time
-alone.
+alone. If the hub connects but the Board cannot refresh, a note above the
+rows explains the failure. You can still open conversations while it retries.
 
 The Swift client keeps its saved conversations current without views. A live
 Board session it follows in the background holds a share of the thread

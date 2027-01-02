@@ -253,15 +253,18 @@ struct BoardStoreTests {
         try await harness.connect()
         await until { store.servesNavigation == false }
         #expect(store.retained)
+        #expect(store.showsLoadNote)
         #expect(store.bands.idle.map(\.ref) == ["local:old"])
         #expect(store.manifest != nil)
 
         // Served again, the fresh reads replace them.
         harness.servesNavigation.on.withLock { $0 = true }
         await harness.drop()
+        #expect(!store.showsLoadNote)
         try await harness.connect()
         await harness.answerBoot(live: [row("local:new")])
         await until { !store.retained && !store.reading }
+        #expect(!store.showsLoadNote)
         #expect(store.bands.idle.map(\.ref) == ["local:new"])
         store.stop()
         await harness.close()
@@ -536,18 +539,32 @@ struct BoardStoreTests {
     }
 
     // Nothing else would retry a failed read on an idle hub.
-    @Test func retriesAFailedReadAfterTheBackoff() async throws {
+    @Test(arguments: [false, true])
+    func retriesAFailedReadAfterTheBackoff(retainingRows: Bool) async throws {
         let (harness, store) = try await started()
+        if retainingRows {
+            await harness.answerBoot(live: [row("local:working", state: "active")])
+            await until { store.loaded && !store.reading }
+            await harness.drop()
+            try await harness.connect()
+        }
         harness.fail(await harness.read(liveKey))
         harness.reply(await harness.read(needsYouKey), NavFixture.response(needsYouKey))
         harness.reply(await harness.read(.pinCatalog(offset: 0, limit: 100)), NavFixture.response(.pinCatalog(offset: 0, limit: 100)))
         harness.reply(await harness.read(.manifest), NavFixture.manifestResponse())
         await until { store.failed && !store.reading }
+        let saved = SavedConversation(ref: "local:saved", title: "")
+        let recent = store.recentConversations(in: [saved], deck: NeedsYouDeck())
+        #expect(recent == [saved])
+        #expect(store.bands.working.map(\.ref) == (retainingRows ? ["local:working"] : []))
+        #expect(store.showsLoadNote)
         // Let the retry go to sleep on the clock before moving it.
         await settle()
         harness.clock.advance(by: RetryBackoff.delay(afterFailures: 1))
-        harness.reply(await harness.read(liveKey), NavFixture.response(liveKey, sessions: [row("local:a")]))
-        await until { store.loaded && !store.failed }
+        await harness.answerBoot(live: [row("local:a")])
+        await until { store.loaded && !store.reading && !store.retained }
+        #expect(!store.failed)
+        #expect(!store.showsLoadNote)
         #expect(store.bands.idle.map(\.ref) == ["local:a"])
         store.stop()
         await harness.close()
