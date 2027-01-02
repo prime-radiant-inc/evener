@@ -907,7 +907,7 @@ func TestManagerQuestionPrevalidationComposition(t *testing.T) {
 	for round := range 3 {
 		root.mu.Lock()
 		root.hub.SetEnabled(true)
-		root.hub.Compose(sessionHubHost{s: root})
+		root.composeHubToolsLocked()
 		root.mu.Unlock()
 		for _, name := range []string{"delegate_send", "job_status"} {
 			t.Run(name+"/"+strconv.Itoa(round), func(t *testing.T) {
@@ -946,7 +946,7 @@ func TestManagerQuestionPrevalidationComposition(t *testing.T) {
 	}
 	root.mu.Lock()
 	root.hub.SetEnabled(false)
-	root.hub.Compose(sessionHubHost{s: root})
+	root.composeHubToolsLocked()
 	root.mu.Unlock()
 	for _, name := range []string{"delegate_send", "job_status"} {
 		registered := root.reg.Get(name)

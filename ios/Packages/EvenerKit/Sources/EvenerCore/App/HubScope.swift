@@ -225,6 +225,7 @@ public final class HubScope {
             scopes[ref]?.scope.deletedFromHub()
             await conversationCache.forget(ref, for: cacheAccess)
         }
+        if !refs.isEmpty { downloadedHistoryRevision += 1 }
     }
 
     func scopeIfOpen(_ ref: String) -> SessionScope? { scopes[ref]?.scope }

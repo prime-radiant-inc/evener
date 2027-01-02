@@ -6,14 +6,31 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
+	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
+	"primeradiant.com/evener/agent/internal/transcriptview"
+	"primeradiant.com/evener/agent/internal/turn"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/fuzz/fault"
+	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm"
 )
 
@@ -594,4 +611,1228 @@ func FuzzStoolWebFetch(f *testing.F) {
 			}
 		}
 	})
+}
+
+// FuzzCommunicateDispatchDeterminism drives communicate through both the real
+// tool.Registry ExecuteCall boundary and the registered handler boundary using
+// byte-derived multi-step programs (varying next modes, abort checkpoints,
+// structured output shapes, steering queues, wake-source availability, and
+// partner-await permissions), asserting that two independent runs over the same
+// bytes produce identical outputs and side-effect traces.
+func FuzzCommunicateDispatchDeterminism(f *testing.F) {
+	for _, seed := range [][]byte{
+		nil,
+		{0},
+		{1, 2, 3, 4},
+		{3, 0, 2, 7, 11, 19},
+		{255, 0, 128, 64, 32, 16, 8, 4},
+		// Registry dispatch + first-check abort + omitted content (schema validation rejects pre-handler).
+		{0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 1, 1, 0},
+		// Registry dispatch + valid content + send_and_end_turn (successful ExecuteCall path).
+		{0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0, 1, 1, 0},
+	} {
+		f.Add(seed)
+	}
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		first := runCommunicateDispatchProgram(t, data)
+		second := runCommunicateDispatchProgram(t, data)
+		if first != second {
+			t.Fatalf("communicate dispatch was nondeterministic:\nfirst =%#v\nsecond=%#v", first, second)
+		}
+	})
+}
+
+type communicateDispatchTrace struct {
+	WireOutputs    string
+	TypedStates    string
+	Captured       string
+	Delivered      string
+	DeferredCounts string
+	NormalizedJSON string
+}
+
+func runCommunicateDispatchProgram(t *testing.T, data []byte) communicateDispatchTrace {
+	t.Helper()
+	r := &communicateByteCursor{data: data}
+	steps := int(r.next()%6) + 1
+
+	var wireOutputs, typedStates, capturedLog, deliveredLog, deferredLog, normLog strings.Builder
+	errAbort := errors.New("fuzz-abort")
+	errNoWake := errors.New("fuzz-no-wake")
+
+	for step := range steps {
+		canAwait := r.bool()
+		quietAllowed := r.bool()
+		stopPending := r.bool()
+		terminalWins := r.next()%4 != 0
+		abortAt := int(r.next() % 4) // 0 = never, 1 = first check, 2 = second check, 3 = never
+		if abortAt == 3 {
+			abortAt = 0
+		}
+		useRegistryWire := r.bool()
+		hasRunningJob := r.bool()
+		oneShot := r.bool()
+
+		var abortCalls, deliveredCount, terminalCaptures, quietRecords int
+		var deferred []steeringMessage
+		var lastDelivered events.CommunicateData
+		var lastCapturedMsg, lastCapturedReply, lastCapturedStructured string
+		var lastCapturedHasRaw bool
+
+		steerQueue := buildFuzzSteeringQueue(r)
+		deps := &toolDeps{
+			emit: func(ev events.EventData) {
+				t.Fatalf("step %d: communicate emitted unexpected direct event %q", step, events.KindOf(ev))
+			},
+			deliverCommunicate: func(d events.CommunicateData) error {
+				deliveredCount++
+				lastDelivered = d
+				return nil
+			},
+			abort: func(context.Context) error {
+				abortCalls++
+				if abortAt > 0 && abortCalls == abortAt {
+					return errAbort
+				}
+				return nil
+			},
+			canAwaitAnswer: func() bool { return canAwait },
+			canQuietlyYield: func(context.Context) error {
+				if !quietAllowed {
+					return errNoWake
+				}
+				return nil
+			},
+			recordQuietYield: func() { quietRecords++ },
+			drainSteering: func() []steeringMessage {
+				out := steerQueue
+				steerQueue = nil
+				return out
+			},
+			prependSteering: func(entries []steeringMessage) {
+				deferred = append(deferred, entries...)
+			},
+			resultToolName:         func() string { return "communicate" },
+			communicateStopPending: func() bool { return stopPending },
+			turnEndsProcess:        oneShot,
+			setCommunicateTerminalAwaitAnswer: func(_ context.Context, msg, reply, structured string, raw any, _ bool) bool {
+				terminalCaptures++
+				lastCapturedMsg = msg
+				lastCapturedReply = reply
+				lastCapturedStructured = structured
+				lastCapturedHasRaw = raw != nil
+				return terminalWins
+			},
+		}
+		if hasRunningJob {
+			deps.runningJobIDs = func() []string { return []string{"job_1"} }
+		}
+
+		reg := tool.NewRegistry()
+		if err := registerCommunicateTool(reg, deps); err != nil {
+			t.Fatalf("registerCommunicateTool: %v", err)
+		}
+
+		args := buildFuzzCommunicateArgs(r)
+		if useRegistryWire {
+			raw, err := json.Marshal(args)
+			if err != nil {
+				t.Fatalf("marshal communicate args: %v", err)
+			}
+			res := reg.ExecuteCall(context.Background(), &agenttest.DenyEnv{}, llm.ToolCallData{
+				ID:        "call-fuzz",
+				Name:      "communicate",
+				Arguments: raw,
+				Type:      "function",
+			})
+			if res.IsError {
+				if abortAt == 1 && abortCalls > 0 && !errors.Is(res.Err, errAbort) {
+					t.Fatalf("step %d: expected first-check abort, got %v", step, res.Err)
+				}
+				if deliveredCount != 0 || terminalCaptures != 0 || quietRecords != 0 {
+					t.Fatalf("step %d: errored communicate produced side effects (delivered=%d captured=%d quiet=%d)",
+						step, deliveredCount, terminalCaptures, quietRecords)
+				}
+				wireOutputs.WriteString("err|")
+			} else {
+				if !json.Valid([]byte(res.FullOutput)) {
+					t.Fatalf("step %d: non-JSON communicate output %q", step, res.FullOutput)
+				}
+				if len(res.ToolState) > 0 && !json.Valid(res.ToolState) {
+					t.Fatalf("step %d: non-JSON ToolState %q", step, res.ToolState)
+				}
+				wireOutputs.WriteString(res.FullOutput)
+				wireOutputs.WriteByte('|')
+				typedStates.Write(res.ToolState)
+				typedStates.WriteByte('|')
+			}
+		} else {
+			out, err := reg.Get("communicate").Exec(context.Background(), nil, args)
+			if err != nil {
+				if deliveredCount != 0 || terminalCaptures != 0 || quietRecords != 0 {
+					t.Fatalf("step %d: errored handler produced side effects (delivered=%d captured=%d quiet=%d)",
+						step, deliveredCount, terminalCaptures, quietRecords)
+				}
+				wireOutputs.WriteString("herr|")
+			} else {
+				sr, ok := out.(tool.StateResult)
+				if !ok || !json.Valid([]byte(sr.Output)) {
+					t.Fatalf("step %d: handler returned %#v, want valid JSON StateResult", step, out)
+				}
+				stateJSON, err := json.Marshal(sr.State)
+				if err != nil {
+					t.Fatalf("step %d: marshal state: %v", step, err)
+				}
+				wireOutputs.WriteString(sr.Output)
+				wireOutputs.WriteByte('|')
+				typedStates.Write(stateJSON)
+				typedStates.WriteByte('|')
+			}
+		}
+
+		if terminalCaptures > 0 {
+			capturedLog.WriteString(lastCapturedMsg + "/" + lastCapturedReply + "/" + lastCapturedStructured)
+			if lastCapturedHasRaw {
+				capturedLog.WriteString("/raw")
+			}
+			capturedLog.WriteByte('|')
+		}
+		if deliveredCount > 0 {
+			deliveredLog.WriteString(lastDelivered.Message)
+			if lastDelivered.EndTurn {
+				deliveredLog.WriteString(":end")
+			}
+			if lastDelivered.AwaitAnswer {
+				deliveredLog.WriteString(":await")
+			}
+			deliveredLog.WriteByte('|')
+		}
+		if len(deferred) > 0 || quietRecords > 0 {
+			deferredLog.WriteByte('0' + byte(len(deferred)))
+			deferredLog.WriteByte('0' + byte(quietRecords))
+			deferredLog.WriteByte('|')
+		}
+
+		rawOut := buildFuzzRawOutputValue(r)
+		call, err := toolexec.ParseCommunicate(map[string]any{"content": "fallback", "output": rawOut}, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !json.Valid([]byte(call.StructuredText)) {
+			t.Fatalf("invalid canonical output: %q", call.StructuredText)
+		}
+		if call.Reply != call.Message {
+			normLog.WriteByte('N')
+		}
+		if call.CapturedOutput != nil {
+			normLog.WriteByte('R')
+		}
+		normLog.WriteString(call.StructuredText)
+		normLog.WriteByte('|')
+	}
+
+	if _, ok := toolexec.UnboundDefaultCommunicateEnvelope(tool.DefCommunicateNamed("communicate"), false); !ok {
+		t.Fatal("default communicate definition was not recognized as canonical envelope")
+	}
+	if _, ok := toolexec.UnboundDefaultCommunicateEnvelope(tool.DefCommunicateNamed("communicate"), true); ok {
+		t.Fatal("bound communicate definition was treated as unbound default envelope")
+	}
+
+	return communicateDispatchTrace{
+		WireOutputs:    wireOutputs.String(),
+		TypedStates:    typedStates.String(),
+		Captured:       capturedLog.String(),
+		Delivered:      deliveredLog.String(),
+		DeferredCounts: deferredLog.String(),
+		NormalizedJSON: normLog.String(),
+	}
+}
+
+func buildFuzzCommunicateArgs(r *communicateByteCursor) map[string]any {
+	args := map[string]any{}
+	switch r.next() % 5 {
+	case 0:
+		// omit content
+	case 1:
+		args["content"] = "   "
+	case 2:
+		args["content"] = r.token()
+	default:
+		args["content"] = " " + r.token() + " "
+	}
+
+	nextModes := []any{
+		nil,
+		tool.CommunicateNextSendAndEndTurn,
+		tool.CommunicateNextSendAndContinue,
+		tool.CommunicateNextLogQuietlyAndEndTurn,
+		tool.CommunicateNextSendAndAwaitAnswer,
+		"invalid_mode",
+		42,
+	}
+	if mode := nextModes[int(r.next())%len(nextModes)]; mode != nil {
+		args["next"] = mode
+	}
+	if r.next()%8 == 0 {
+		args["end_turn"] = r.bool()
+	}
+	if r.bool() {
+		args["output"] = buildFuzzRawOutputValue(r)
+	}
+	return args
+}
+
+func buildFuzzRawOutputValue(r *communicateByteCursor) any {
+	tok := r.token()
+	switch r.next() % 8 {
+	case 0:
+		return nil
+	case 1:
+		return map[string]any{}
+	case 2:
+		return map[string]any{"message": tok}
+	case 3:
+		return map[string]any{
+			"decision":  "continue",
+			"message":   tok,
+			"data":      map[string]any{"n": int(r.next())},
+			"artifacts": []any{"art-" + tok, int(r.next() % 10)},
+		}
+	case 4:
+		return map[string]any{"message": "   ", "data": map[string]any{}, "artifacts": []any{}}
+	case 5:
+		return map[string]any{"message": int(r.next()), "artifacts": []string{tok}}
+	case 6:
+		return map[string]any{"custom": tok}
+	default:
+		return tok
+	}
+}
+
+func buildFuzzSteeringQueue(r *communicateByteCursor) []steeringMessage {
+	count := int(r.next() % 4)
+	if count == 0 {
+		return nil
+	}
+	out := make([]steeringMessage, 0, count)
+	for range count {
+		var msg steeringMessage
+		if r.bool() {
+			msg.Text = "steer-" + r.token()
+		}
+		if r.bool() {
+			msg.Images = []ImageAttachment{{Data: []byte("img-" + r.token()), MediaType: "image/png"}}
+		}
+		out = append(out, msg)
+	}
+	return out
+}
+
+type communicateByteCursor struct {
+	data []byte
+	pos  int
+}
+
+func (r *communicateByteCursor) next() byte {
+	if r.pos >= len(r.data) {
+		return 0
+	}
+	v := r.data[r.pos]
+	r.pos++
+	return v
+}
+
+func (r *communicateByteCursor) bool() bool { return r.next()&1 != 0 }
+
+func (r *communicateByteCursor) token() string {
+	var out strings.Builder
+	n := int(r.next()%16) + 1
+	for range n {
+		out.WriteByte('a' + r.next()%26)
+	}
+	return out.String()
+}
+
+// This file covers session-tool contracts that need a real Session-owned
+// registry or a reconstructed transcript, but must remain entirely offline:
+//
+//   - stmRunRestoreContracts is a differential between live ask-user
+//     argument parsing and restore-time reconstruction. It proves a completed,
+//     valid ask survives replay in call order while malformed/error-only calls
+//     do not create a false pending-user hold.
+//   - stmRunRoundContracts drives real registry dispatch, parallel
+//     read batching, result persistence, steering, task/goal/compact state,
+//     custom-tool cache refresh, and the image-description request shape. Its
+//     semantic oracles check identities, persisted result order, first-write
+//     read tracking, and the scripted vision request, not mocked internals.
+//   - stmRunJobTranscriptContracts seeds a durable job record and
+//     output under a test temp dir, then reads it through read_transcript. It
+//     asserts that the rendered transcript remains a well-formed markdown
+//     envelope and that unsupported formats stay clean errors. It runs from
+//     FuzzStatefulSessionToolsProgram.
+//
+// Every Session uses only a ScriptedAdapter, FakeClock, DenyEnv, and test-owned
+// temp directories. DenyEnv never reads or writes a real workspace, executes a
+// process, or opens a socket. The helpers intentionally do not run shell,
+// delegate, worktree, web, or job-control handlers; those have dedicated safe
+// harnesses and are outside this tool-contract surface.
+
+func stmRunRestoreContracts(t *testing.T, program []byte) {
+	t.Helper()
+	r := &stmReader{data: program}
+	validArgs := stmAskArgs(r)
+	validRaw := stmMarshal(t, validArgs)
+	want, err := admission.ParseAskQuestions(validArgs)
+	if err != nil || len(want) == 0 {
+		t.Fatalf("fixture valid ask did not parse: questions=%#v err=%v", validArgs, err)
+	}
+
+	invalidRaw := json.RawMessage(`{"questions":[{"header":"bad","question":"bad","options":[{"label":"same","description":"one"},{"label":"same","description":"two"}]}]}`)
+	if r.bool() {
+		invalidRaw = json.RawMessage(`{`)
+	}
+
+	assistant := stmAssistantTurn(
+		llm.ToolCallData{ID: "ask-valid", Name: "ask_user", Arguments: validRaw, Type: "function"},
+		llm.ToolCallData{ID: "ask-invalid", Name: "ask_user", Arguments: invalidRaw, Type: "function"},
+	)
+	completed := stmToolResultsTurn(
+		stmToolResult("ask-valid", "ask_user", false),
+		stmToolResult("ask-invalid", "ask_user", false),
+	)
+	history := []schema.Turn{
+		{Kind: schema.TurnUserInput, Message: llm.User("earlier user input")},
+		assistant,
+		completed,
+	}
+
+	state, pending, isAskRound := admission.DeriveRestoredState(history, 0, nil)
+	if state != SessionAwaiting {
+		t.Fatalf("completed ask round restored as %q, want %q", state, SessionAwaiting)
+	}
+	if !isAskRound {
+		t.Fatal("completed ask round was not recognized during restore")
+	}
+	if !reflect.DeepEqual(pending, want) {
+		t.Fatalf("restored questions = %#v, want live parsed questions %#v", pending, want)
+	}
+
+	// A later user input resolves the hold regardless of earlier completed asks.
+	history = append(history, schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("answer")})
+	state, pending, isAskRound = admission.DeriveRestoredState(history, 0, nil)
+	if state != SessionIdle {
+		t.Fatalf("user reply restored as %q, want %q", state, SessionIdle)
+	}
+	if isAskRound || len(pending) != 0 {
+		t.Fatalf("user reply left pending ask state: pending=%#v isAskRound=%v", pending, isAskRound)
+	}
+
+	// Error-only results are repair placeholders, not a completed ask. They
+	// must scan past the issuing assistant call and settle at the prior input.
+	errorOnly := []schema.Turn{
+		{Kind: schema.TurnUserInput, Message: llm.User("before interrupted ask")},
+		assistant,
+		stmToolResultsTurn(stmToolResult("ask-valid", "ask_user", true)),
+	}
+	state, pending, isAskRound = admission.DeriveRestoredState(errorOnly, 0, nil)
+	if state != SessionIdle {
+		t.Fatalf("error-only ask round restored as %q, want %q", state, SessionIdle)
+	}
+	if isAskRound || len(pending) != 0 {
+		t.Fatalf("error-only ask round created pending state: pending=%#v isAskRound=%v", pending, isAskRound)
+	}
+}
+
+func stmRunRoundContracts(t *testing.T, program []byte) {
+	t.Helper()
+	r := &stmReader{data: program}
+	s, env, adapter := stmNewSession(t, program)
+	ctx := context.Background()
+
+	value := r.word()
+	s.registerTool("fuzz_echo", "deterministic fuzz echo", map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"value": map[string]any{"type": "string"},
+		},
+		"required": []string{"value"},
+	}, func(_ context.Context, args any) (any, error) {
+		m, ok := args.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("fuzz_echo arguments have type %T", args)
+		}
+		return fmt.Sprint(m["value"]), nil
+	})
+	if !stmHasDefinition(s.ToolDefinitions(), "fuzz_echo") {
+		t.Fatal("runtime-registered tool was absent from cached definitions")
+	}
+	echo := stmExec(t, s, ctx, "echo", "fuzz_echo", map[string]any{"value": value})
+	if echo.IsError || echo.Output != value || echo.FullOutput != value {
+		t.Fatalf("custom registry tool result = %#v, want %q", echo, value)
+	}
+
+	calls := []llm.ToolCallData{
+		stmCall(t, "read", "read_file", map[string]any{"file_path": value + ".txt", "intent": "inspect " + value}),
+		stmCall(t, "list", "list_dir", map[string]any{"path": ".", "depth": float64(r.next()%3 + 1), "offset": float64(r.next() % 3), "limit": float64(r.next()%4 + 1)}),
+		stmCall(t, "grep", "grep", map[string]any{"pattern": value, "path": ".", "output_mode": []string{"content", "count", "files_with_matches"}[int(r.next())%3]}),
+		stmCall(t, "glob", "glob", map[string]any{"pattern": "*." + value, "path": "."}),
+		stmCall(t, "task", "task_list", map[string]any{"add": []any{map[string]any{"type": "implement", "description": value, "prompt": "do " + value}}}),
+	}
+	results, err := s.execToolBatch(ctx, calls, s.currentProfile(), "")
+	if err != nil {
+		t.Fatalf("safe registry batch returned error: %v", err)
+	}
+	if len(results) != len(calls) {
+		t.Fatalf("batch result count = %d, want %d", len(results), len(calls))
+	}
+	for i, result := range results {
+		stmAssertResult(t, calls[i], result)
+	}
+	if tasks := s.Tasks(); len(tasks) != 1 || tasks[0].Description != value {
+		t.Fatalf("task_list mutation = %#v, want one task %q", tasks, value)
+	}
+
+	before := len(stmHistory(s))
+	if err := s.persistToolResults(ctx, calls, results); err != nil {
+		t.Fatalf("persist tool results: %v", err)
+	}
+	history := stmHistory(s)
+	if len(history) != before+1 || history[len(history)-1].Kind != schema.TurnToolResults {
+		t.Fatalf("persisted history tail = %#v, want one tool-results turn after %d entries", history, before)
+	}
+	parts := history[len(history)-1].Message.Content
+	if len(parts) != len(results) {
+		t.Fatalf("persisted tool result count = %d, want %d", len(parts), len(results))
+	}
+	for i, part := range parts {
+		if part.ToolResult == nil || part.ToolResult.ToolCallID != calls[i].ID || part.ToolResult.Name != calls[i].Name || part.ToolResult.IsError != results[i].IsError {
+			t.Fatalf("persisted result %d = %#v, want call=%#v result=%#v", i, part.ToolResult, calls[i], results[i])
+		}
+	}
+
+	// Updated hook input must merge valid JSON without losing prior fields, and
+	// must reject malformed source arguments without mutating them.
+	updated := llm.ToolCallData{Arguments: json.RawMessage(`{"before":"kept"}`)}
+	if err := applyUpdatedToolInput(&updated, tool.RegisteredTool{}, map[string]any{"after": value}); err != nil {
+		t.Fatalf("apply valid updated input: %v", err)
+	}
+	var merged map[string]any
+	if err := json.Unmarshal(updated.Arguments, &merged); err != nil || merged["before"] != "kept" || merged["after"] != value {
+		t.Fatalf("updated input = %s decoded=%#v err=%v", updated.Arguments, merged, err)
+	}
+	broken := llm.ToolCallData{Arguments: json.RawMessage(`{`)}
+	original := string(broken.Arguments)
+	if err := applyUpdatedToolInput(&broken, tool.RegisteredTool{}, map[string]any{"after": value}); err == nil || string(broken.Arguments) != original {
+		t.Fatalf("invalid updated input err=%v args=%q want original=%q", err, broken.Arguments, original)
+	}
+
+	// A recorded read suppresses the read-before-write warning for exactly the
+	// resolved path, independent of DenyEnv's deterministic existence draw.
+	path := value + ".txt"
+	if got := s.resolveFilePath(path); got != filepath.Join(env.WorkDir, path) {
+		t.Fatalf("resolveFilePath(%q) = %q, want %q", path, got, filepath.Join(env.WorkDir, path))
+	}
+	s.trackReadFile(path)
+	if warning := s.readBeforeWriteWarning(path); warning != "" {
+		t.Fatalf("read file still produced write warning: %q", warning)
+	}
+
+	ask := stmExec(t, s, ctx, "ask", "ask_user", stmAskArgs(r))
+	if ask.IsError || !s.HasPendingAsk() {
+		t.Fatalf("valid ask did not produce a pending hold: %#v", ask)
+	}
+	s.clearAskPending()
+	if s.HasPendingAsk() {
+		t.Fatal("clearAskPending left an unresolved ask hold")
+	}
+
+	if started, err := s.SetGoal(ctx, "complete "+value); err != nil || started {
+		t.Fatalf("SetGoal = started=%v err=%v, want armed active goal", started, err)
+	}
+	goal := stmExec(t, s, ctx, "goal", "update_goal", map[string]any{"status": "complete"})
+	if goal.IsError || !strings.Contains(goal.Output, "Goal marked complete") {
+		t.Fatalf("update_goal completion = %#v", goal)
+	}
+	if status, _, ok := s.GoalStatus(); !ok || status != "complete" {
+		t.Fatalf("goal status = %q ok=%v, want complete", status, ok)
+	}
+
+	compact := stmExec(t, s, ctx, "compact", "compact_context", map[string]any{"note_to_self": value, "compaction_instructions": "retain " + value})
+	if compact.IsError || s.pinnedNote() != value {
+		t.Fatalf("compact request = %#v pinned=%q", compact, s.pinnedNote())
+	}
+	if instructions, ok := s.takeForceRequest(); !ok || instructions != "retain "+value {
+		t.Fatalf("force compact request = %q %v", instructions, ok)
+	}
+
+	s.mu.Lock()
+	s.totalRounds = 10
+	s.taskToolEverUsed = false
+	s.mu.Unlock()
+	if reminder, _ := s.maybeInjectTaskReminder(); reminder != "" {
+		t.Fatalf("ten rounds without task_list use injected a task reminder: %q", reminder)
+	}
+
+	s.Steer("queued " + value)
+	var loops turn.ToolLoops
+	if _, err := s.injectPostToolSteering(ctx, calls, nil, &loops); err != nil {
+		t.Fatalf("inject post-tool steering: %v", err)
+	}
+	if len(loops) != len(calls) {
+		t.Fatalf("tool signatures = %#v, want %d", loops, len(calls))
+	}
+	if !stmHistoryContains(stmHistory(s), "queued "+value) {
+		t.Fatalf("queued steering was not persisted in history: %#v", stmHistory(s))
+	}
+	if err := s.notifyStrategyAfterAction(ctx); err != nil {
+		t.Fatalf("strategy after action: %v", err)
+	}
+
+	mediaType := "image/png"
+	wantKind := llm.ContentImage
+	if r.bool() {
+		mediaType = "application/pdf"
+		wantKind = llm.ContentDocument
+	}
+	if description := s.describeImage(ctx, tool.ExecResult{ImageData: []byte("fixture-" + value), ImageMediaType: mediaType, ImagePrompt: "describe " + value}); description != "scripted vision" {
+		t.Fatalf("scripted image description = %q", description)
+	}
+	requests := adapter.Requests()
+	if len(requests) != 1 || len(requests[0].Tools) != 0 || len(requests[0].Messages) != 1 || len(requests[0].Messages[0].Content) != 2 || requests[0].Messages[0].Content[1].Kind != wantKind {
+		t.Fatalf("vision request shape = %#v, want one no-tool %s request", requests, wantKind)
+	}
+
+	communicate := stmExec(t, s, ctx, "communicate", "communicate", map[string]any{
+		"content": "done " + value,
+		"next":    "send_and_end_turn",
+		"output": map[string]any{
+			"message":   "done " + value,
+			"data":      map[string]any{},
+			"artifacts": []any{},
+		},
+	})
+	if communicate.IsError {
+		t.Fatalf("communicate = %#v", communicate)
+	}
+	s.mu.Lock()
+	s.state = SessionProcessing
+	s.mu.Unlock()
+	done, reply, err := s.deliverIfCommunicated(ctx, false)
+	if err != nil {
+		t.Fatalf("deliver communicate: %v", err)
+	}
+	if !done || reply == "" || s.State() != SessionIdle {
+		t.Fatalf("communicate boundary = done=%v reply=%q state=%q", done, reply, s.State())
+	}
+}
+
+func stmRunJobTranscriptContracts(t *testing.T, program []byte) {
+	t.Helper()
+	r := &stmReader{data: program}
+	s, _, _ := stmNewSession(t, program)
+	jm := s.jobManager
+	jobID := identifier.MustNewJobID(s.ID())
+	now := s.sclock().Now()
+	started := now
+	if err := jm.appendEvent(jobstore.Event{
+		Kind:             jobstore.EventJobStarted,
+		TS:               now,
+		JobID:            jobID,
+		Type:             jobstore.JobShell,
+		OwnerSessionID:   s.ID(),
+		VisibleToSession: s.ID(),
+		StartedAt:        &started,
+		Command:          "echo `" + r.word() + "`",
+		Description:      "fuzz transcript fixture",
+	}); err != nil {
+		t.Fatalf("seed job start: %v", err)
+	}
+	matchWord := r.word()
+	output := "line one prefix\nline two " + matchWord
+	logPath := filepath.Join(jm.dir, "jobs", jobID+".log")
+	if err := os.WriteFile(logPath, []byte(output), 0o644); err != nil {
+		t.Fatalf("write job output fixture: %v", err)
+	}
+	ended := now
+	exit := int(r.next() % 3)
+	if err := jm.appendEvent(jobstore.Event{
+		Kind:        jobstore.EventJobFinished,
+		TS:          now,
+		JobID:       jobID,
+		Status:      jobstore.StatusCompleted,
+		EndedAt:     &ended,
+		ExitCode:    &exit,
+		OutputBytes: int64(len(output)),
+		TerminalGen: jobstore.NewTerminalGeneration(),
+	}); err != nil {
+		t.Fatalf("seed job finish: %v", err)
+	}
+
+	result := stmExec(t, s, context.Background(), "job-read", "read_transcript", map[string]any{"transcript_ref": "job:" + jobID, "format": transcriptview.FormatMarkdown})
+	if result.IsError {
+		t.Fatalf("read job transcript: %#v", result)
+	}
+	var envelope map[string]any
+	if err := json.Unmarshal([]byte(result.Output), &envelope); err != nil {
+		t.Fatalf("job transcript output is not JSON: %v\n%s", err, result.Output)
+	}
+	if got, _ := envelope["transcript_ref"].(string); got != "job:"+jobID {
+		t.Fatalf("job transcript ref = %q, want %q", got, "job:"+jobID)
+	}
+	content, _ := envelope["content"].(string)
+	if !strings.Contains(content, "# Shell Job "+jobID) || !strings.Contains(content, output) || !strings.Contains(content, "echo \\`") {
+		t.Fatalf("job transcript content lost shell facts: %q", content)
+	}
+
+	raw := stmExec(t, s, context.Background(), "job-raw", "read_transcript", map[string]any{"transcript_ref": "job:" + jobID, "offset_bytes": float64(0)})
+	if raw.IsError {
+		t.Fatalf("read raw job output: %#v", raw)
+	}
+	var rawEnvelope map[string]any
+	if err := json.Unmarshal([]byte(raw.Output), &rawEnvelope); err != nil {
+		t.Fatalf("raw job output is not JSON: %v\n%s", err, raw.Output)
+	}
+	rawPage, _ := rawEnvelope["page"].(map[string]any)
+	if rawEnvelope["job_status"] != "terminal" || rawPage["data"] != output || rawPage["total_bytes"] != float64(len(output)) {
+		t.Fatalf("raw job envelope = %#v", rawEnvelope)
+	}
+
+	search := stmExec(t, s, context.Background(), "job-search", "read_transcript", map[string]any{
+		"transcript_ref": "job:" + jobID,
+		"output_match":   matchWord,
+		"context_lines":  float64(1),
+	})
+	if search.IsError {
+		t.Fatalf("search job output: %#v", search)
+	}
+	var searchEnvelope map[string]any
+	if err := json.Unmarshal([]byte(search.Output), &searchEnvelope); err != nil {
+		t.Fatalf("job search output is not JSON: %v\n%s", err, search.Output)
+	}
+	matches, _ := searchEnvelope["matches"].([]any)
+	if len(matches) != 1 || searchEnvelope["job_status"] != "terminal" {
+		t.Fatalf("job search envelope = %#v", searchEnvelope)
+	}
+
+	artifactRef, err := s.artifactStore.Put([]byte(output))
+	if err != nil {
+		t.Fatalf("put fuzz artifact: %v", err)
+	}
+	artifact := stmExec(t, s, context.Background(), "artifact-read", "read_transcript", map[string]any{"transcript_ref": artifactRef})
+	if artifact.IsError {
+		t.Fatalf("read artifact: %#v", artifact)
+	}
+	var artifactEnvelope map[string]any
+	if err := json.Unmarshal([]byte(artifact.Output), &artifactEnvelope); err != nil {
+		t.Fatalf("artifact output is not JSON: %v\n%s", err, artifact.Output)
+	}
+	artifactPage, _ := artifactEnvelope["page"].(map[string]any)
+	if artifactPage["data"] != output || artifactPage["total_bytes"] != float64(len(output)) {
+		t.Fatalf("artifact envelope = %#v", artifactEnvelope)
+	}
+	if _, ok := artifactEnvelope["job_status"]; ok {
+		t.Fatalf("artifact envelope carries job status: %#v", artifactEnvelope)
+	}
+
+	unsupported := stmExec(t, s, context.Background(), "job-unsupported", "read_transcript", map[string]any{"transcript_ref": "job:" + jobID, "format": transcriptview.FormatJSONL})
+	if !unsupported.IsError || !strings.Contains(unsupported.Output, "invalid_request") {
+		t.Fatalf("unsupported job transcript format = %#v", unsupported)
+	}
+}
+
+type stmReader struct {
+	data []byte
+	pos  int
+}
+
+func (r *stmReader) next() byte {
+	if r.pos >= len(r.data) {
+		return 0
+	}
+	b := r.data[r.pos]
+	r.pos++
+	return b
+}
+
+func (r *stmReader) bool() bool { return r.next()&1 != 0 }
+
+func (r *stmReader) word() string {
+	words := []string{"alpha", "coverage", "unicode", "state", "tool"}
+	return words[int(r.next())%len(words)]
+}
+
+func stmAskArgs(r *stmReader) map[string]any {
+	word := r.word()
+	return map[string]any{
+		"questions": []any{map[string]any{
+			// Keep this structural field stable so the real handler, rather than
+			// argument repair, is the exercised seam.
+			"header":   "Choice",
+			"question": "Choose " + word,
+			"options": []any{
+				map[string]any{"label": "first", "description": "first " + word, "recommended": true},
+				map[string]any{"label": "second", "description": "second " + word},
+			},
+		}},
+	}
+}
+
+func stmMarshal(t *testing.T, value any) json.RawMessage {
+	t.Helper()
+	b, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("marshal fixture: %v", err)
+	}
+	return json.RawMessage(b)
+}
+
+func stmAssistantTurn(calls ...llm.ToolCallData) schema.Turn {
+	parts := make([]llm.ContentPart, 0, len(calls))
+	for i := range calls {
+		call := calls[i]
+		parts = append(parts, llm.ContentPart{Kind: llm.ContentToolCall, ToolCall: &call})
+	}
+	return schema.Turn{Kind: schema.TurnAssistant, Message: llm.Message{Role: llm.RoleAssistant, Content: parts}}
+}
+
+func stmToolResult(id, name string, isError bool) llm.ContentPart {
+	return llm.ContentPart{
+		Kind: llm.ContentToolResult,
+		ToolResult: &llm.ToolResultData{
+			ToolCallID: id,
+			Name:       name,
+			Content:    name + " result",
+			IsError:    isError,
+		},
+	}
+}
+
+func stmToolResultsTurn(parts ...llm.ContentPart) schema.Turn {
+	return schema.Turn{Kind: schema.TurnToolResults, Message: llm.Message{Role: llm.RoleTool, Content: parts}}
+}
+
+func stmNewSession(t *testing.T, program []byte) (*Session, *agenttest.DenyEnv, *agenttest.ScriptedAdapter) {
+	t.Helper()
+	root := testfs.CanonicalTempDir(t)
+	env := &agenttest.DenyEnv{WorkDir: root, Seed: stmSeed(program)}
+	adapter := &agenttest.ScriptedAdapter{
+		Provider: "openai",
+		Responder: func(llm.Request) llm.Response {
+			return llm.Response{Message: llm.Assistant("scripted vision")}
+		},
+	}
+	client := llm.NewClient()
+	client.Register(adapter)
+	cfg := SessionConfig{
+		MaxSubagentDepth: 1,
+		StateDir:         root,
+		clock:            agenttest.NewFakeClock(),
+	}
+	cfg.testOnly = testConfig{
+		skipGitSnapshot:     true,
+		environmentInfo:     stmEnvironmentInfo,
+		minimalSystemPrompt: true,
+		noSyncJobStore:      true,
+	}
+	// The positively text-only o3-mini row: a session model that sees tool-result
+	// images natively skips image descriptions by default, and these
+	// contracts pin the describing call's own behavior.
+	s, err := NewSession(client, NewOpenAIProfile("o3-mini"), env, cfg)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(s.Close)
+	return s, env, adapter
+}
+
+func stmEnvironmentInfo(env execenv.ExecutionEnvironment, clk clock.Clock) schema.EnvironmentInfo {
+	return schema.EnvironmentInfo{
+		WorkingDir: env.WorkingDirectory(),
+		Platform:   "session-tool-fuzz",
+		OSVersion:  "session-tool-fuzz",
+		Today:      clk.Now().UTC().Format("2006-01-02"),
+	}
+}
+
+func stmSeed(data []byte) uint64 {
+	var out uint64
+	for i, b := range data {
+		if i == 8 {
+			break
+		}
+		out |= uint64(b) << (8 * i)
+	}
+	return out
+}
+
+func stmHasDefinition(defs []llm.ToolDefinition, name string) bool {
+	for _, def := range defs {
+		if def.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func stmCall(t *testing.T, id, name string, args map[string]any) llm.ToolCallData {
+	t.Helper()
+	return llm.ToolCallData{ID: id, Name: name, Arguments: stmMarshal(t, args), Type: "function"}
+}
+
+func stmExec(t *testing.T, s *Session, ctx context.Context, id, name string, args map[string]any) tool.ExecResult {
+	t.Helper()
+	result := s.execTool(ctx, stmCall(t, id, name, args), "")
+	stmAssertResult(t, llm.ToolCallData{ID: id, Name: name}, result)
+	return result
+}
+
+func stmAssertResult(t *testing.T, call llm.ToolCallData, result tool.ExecResult) {
+	t.Helper()
+	if result.ToolName != call.Name || result.CallID != call.ID {
+		t.Fatalf("tool result identity = %#v, want name=%q id=%q", result, call.Name, call.ID)
+	}
+	if !utf8.ValidString(result.Output) || !utf8.ValidString(result.FullOutput) {
+		t.Fatalf("tool result has invalid UTF-8: %#v", result)
+	}
+	if len(result.ToolState) > 0 && !json.Valid(result.ToolState) {
+		t.Fatalf("tool result state is not JSON: %q", result.ToolState)
+	}
+}
+
+func stmHistory(s *Session) []schema.Turn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]schema.Turn(nil), s.history...)
+}
+
+func stmHistoryContains(history []schema.Turn, needle string) bool {
+	for _, turn := range history {
+		if strings.Contains(turn.Message.Text(), needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// FuzzToolArgsValidate hunts panics in the tool-call argument decode+validate
+// path that every model-generated tool call flows through. The real soft spot
+// (research §3) is that Registry.ExecuteCall runs t.Schema.Validate(args)
+// WITHOUT a recover() wrapper at runtime — only schema *compilation* is
+// guarded — so a pathological-but-decodable argument map is a live panic site.
+//
+// The harness builds a real registry via registerCoreTools (by standing up a
+// Session over a temp dir) and drives exactly that decode→validate seam over
+// every registered tool's compiled schema. It deliberately stops short of
+// t.Exec: the core tool set includes shell (arbitrary command execution),
+// web_fetch (network + out-of-root cache writes), and job/delegate (subagent
+// spawning), none of which a temp-dir env contains and none of which are
+// deterministic — so executing them under a fuzzer is both unsafe and
+// non-deterministic. The panic-hunt the design calls out lives entirely in
+// decode+Validate, before execution.
+//
+// Oracle: decode+Validate must never panic, and must terminate with either a
+// clean validation error or a clean accept — never a partial/garbage state.
+func FuzzToolArgsValidate(f *testing.F) {
+	names, schemas := coreToolSchemas(f)
+
+	// Seeds: a valid-ish read_file call, an empty object, and adversarial shapes
+	// (wrong types, deep nesting, huge numbers, nulls) that exercise the
+	// validator rather than the JSON tokenizer.
+	seeds := []struct {
+		name int
+		args string
+	}{
+		{0, `{}`},
+		{0, `{"path":"x"}`},
+		{0, `{"path":123}`},
+		{0, `{"path":["a","b"]}`},
+		{0, `{"path":null,"extra":{"deeply":{"nested":true}}}`},
+		{0, `{"tail_lines":1e308}`},
+		{0, `{"tail_lines":-9999999999999999}`},
+		{0, `not json`},
+		{0, `[]`},
+		{0, `{"a":` + `"\ud800"` + `}`}, // lone surrogate
+	}
+	for _, s := range seeds {
+		f.Add(s.name, []byte(s.args))
+	}
+
+	// manage_worktree seeds: the operation × name/path/base_ref/force/
+	// delete_branch cross-product (spec §10 "Fuzz target for arg validation
+	// (extends FuzzToolArgsValidate table)"), addressed by NAME rather than a
+	// hardcoded table index — the sorted core-tool-name order the other seeds
+	// above index into is otherwise incidental, but manage_worktree's own
+	// index would silently drift if a tool were added/renamed alphabetically
+	// around it. manage_worktree's schema (DefManageWorktree) only requires
+	// "operation" and forbids additionalProperties; which of name/path/
+	// force/delete_branch apply to which operation is enforced by the
+	// HANDLER, not the schema (see the schema's own doc comment), so a
+	// schema-valid combination here may still be operation-invalid at
+	// execution — only decode+Validate must never panic.
+	mwIdx := -1
+	for i, n := range names {
+		if n == "manage_worktree" {
+			mwIdx = i
+			break
+		}
+	}
+	if mwIdx < 0 {
+		f.Fatalf("manage_worktree not found among core tool schemas")
+	}
+	mwSeeds := []string{
+		`{"operation":"create","name":"lane","base_ref":"main"}`,
+		`{"operation":"create","name":"lane"}`,
+		`{"operation":"create"}`,
+		`{"operation":"list"}`,
+		`{"operation":"switch","name":"lane"}`,
+		`{"operation":"switch","path":"/tmp/x"}`,
+		`{"operation":"switch","name":"lane","path":"/tmp/x"}`,
+		`{"operation":"switch"}`,
+		`{"operation":"exit"}`,
+		`{"operation":"remove","name":"lane","force":true,"delete_branch":true}`,
+		`{"operation":"remove","name":"lane","force":false,"delete_branch":false}`,
+		`{"operation":"remove","name":"lane","force_dirty":true}`,
+		`{"operation":"remove","name":"lane","force":true,"force_dirty":true,"delete_branch":true}`,
+		`{"operation":"remove"}`,
+		`{"operation": "sweep"}`,
+		`{"operation":"bogus"}`, // invalid enum value
+		`{"operation":123}`,     // wrong type for operation
+		`{"operation":"create","name":123,"base_ref":true,"force":"nope","delete_branch":[1,2,3]}`,
+		`{"operation":"create","name":null}`,
+		`{}`, // missing required "operation"
+		`{"operation":"create","unexpected_field":"x"}`, // additionalProperties:false
+	}
+	for _, s := range mwSeeds {
+		f.Add(mwIdx, []byte(s))
+	}
+
+	f.Fuzz(func(t *testing.T, nameIndex int, argsBytes []byte) {
+		if len(names) == 0 {
+			t.Fatal("no core tools registered")
+		}
+		idx := nameIndex % len(names)
+		if idx < 0 {
+			idx += len(names)
+		}
+
+		// Mirror ExecuteCall's decode step: arguments decode to map[string]any.
+		var args map[string]any
+		if len(argsBytes) > 0 {
+			if err := json.Unmarshal(argsBytes, &args); err != nil {
+				return // ExecuteCall returns a clean error here; not the seam under test
+			}
+		}
+		if args == nil {
+			args = map[string]any{}
+		}
+
+		// The non-recover-wrapped seam. A panic here fails the test; a returned
+		// error is the expected clean-rejection outcome.
+		_ = schemas[idx].Validate(args)
+	})
+}
+
+// coreToolSchemas stands up a real Session over a temp dir so registerCoreTools
+// wires the full tool set, then returns each tool's name and compiled schema.
+// The name order is sourced from agent.CoreToolNames — the same ordered set the
+// corpus harvester (cmd/evener-fuzz-harvest) maps recorded tool-call names against
+// — so the target's table index and the harvester's emitted index cannot drift.
+// The Session is built once per fuzz run and closed when the run ends.
+func coreToolSchemas(f *testing.F) ([]string, []schemaValidator) {
+	f.Helper()
+
+	names, err := CoreToolNames()
+	if err != nil {
+		f.Fatalf("CoreToolNames: %v", err)
+	}
+
+	dir := f.TempDir()
+	c := llm.NewClient()
+	c.Register(&fakeAdapter{name: "openai"})
+
+	sess, err := NewSession(c, NewOpenAIProfile("gpt-5"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{})
+	if err != nil {
+		f.Fatalf("NewSession: %v", err)
+	}
+	f.Cleanup(sess.Close)
+
+	schemas := make([]schemaValidator, len(names))
+	for i, name := range names {
+		rt := sess.reg.Get(name)
+		if rt == nil || rt.Schema == nil {
+			f.Fatalf("CoreToolNames returned %q but the live registry has no compiled schema for it", name)
+		}
+		schemas[i] = rt.Schema
+	}
+	return names, schemas
+}
+
+// sandboxableExecTools is the set of registered tools whose handler can be
+// EXECUTED (not merely validated) entirely inside the deny env: every one of
+// them routes its filesystem access through execenv.ExecutionEnvironment, so a
+// DenyEnv (which never touches the real FS, forks a process, or opens a socket)
+// fully contains it. FuzzToolExecution drives exactly these through the real
+// Registry.ExecuteCall seam — argument decode → schema validate → middleware →
+// handler → result formatting — which Phase-1's validate-only target
+// (FuzzToolArgsValidate) deliberately stopped short of.
+//
+// Tools held at the validate boundary, and WHY each is unsafe or
+// non-deterministic to execute under a fuzzer even with the deny env:
+//
+//   - apply_patch: its handler (internal/tool/apply_patch.go) calls os.* directly
+//     (os.WriteFile/os.Rename/os.Remove), NOT the execution environment, so the
+//     deny env cannot contain it — fuzzing its execution would mutate the real FS.
+//   - shell: routes through the job manager + a background goroutine; its lifecycle
+//     (foreground and background) is fuzzed deterministically by the lifecycle
+//     harness (TestLifecycleSeqFuzz), not here.
+//   - delegate, delegate_send: spawn real child sessions / goroutines; covered by
+//     the lifecycle harness's delegate ops.
+//   - web_fetch: performs real network IO (and out-of-root cache writes).
+//   - use_skill: reads skill files from disk outside the env abstraction.
+//   - communicate, compact, update_goal, job_list, job_status, job_stop,
+//     job_watch, task_list, read_transcript: stateful session/turn tools whose
+//     behavior is a function of live Session state, not the env; their execution
+//     is exercised through the lifecycle harness, where that state is modeled.
+var sandboxableExecTools = []string{
+	"read_file",
+	"write_file",
+	"edit_file",
+	"glob",
+	"grep",
+	"list_dir",
+}
+
+// FuzzToolExecution fuzzes tool-handler EXECUTION for the env-backed tools,
+// driving the real Registry.ExecuteCall against a DenyEnv. It asserts the
+// clean-error + containment contract:
+//
+//   - ExecuteCall never panics, for any decodable argument bytes (a panic fails
+//     the test — the seam has no runtime recover() around validate or the handler).
+//   - The result is always a well-formed ExecResult (ToolName and CallID set),
+//     never a partial/garbage value: a schema-invalid input is reported as a
+//     structured tool error rather than reaching the handler with a side effect.
+//   - No real side effect escapes the sandbox: a real witness directory (the deny
+//     env's working directory) stays empty across every call, proving the handler
+//     touched no real filesystem. This is the guard that would catch a tool that
+//     bypassed the env to call os.* directly.
+//
+// Unreachable ExecuteCall branches, by construction of this harness (so the focus
+// % plateaus below 100 for sound reasons, not missing seeds):
+//   - the unknown-tool branch: execFuzzSetup asserts every driven name is
+//     registered, so the lookup never misses;
+//   - the middleware loop body: the fuzz Session registers no tool middleware, so
+//     there is nothing to iterate;
+//   - the ImageResult / StateResult / TextResult result-type branches: none of the
+//     six env-backed sandboxable tools returns those types (read_file only yields
+//     an ImageResult for an env "[image:" payload, which DenyEnv never emits), so
+//     every success lands on the plain-string formatting path.
+func FuzzToolExecution(f *testing.F) {
+	reg, env, witnessDir := execFuzzSetup(f)
+
+	// Seeds: a valid-ish read, an empty object, and adversarial shapes that
+	// exercise the handler past validation (wrong types, nulls, oversized
+	// numbers, lone surrogate, non-object roots).
+	seeds := []struct {
+		tool int
+		args string
+	}{
+		{0, `{"file_path":"a.txt"}`},
+		{0, `{"file_path":"a.txt","offset":1,"limit":2}`},
+		{1, `{"file_path":"b.txt","content":"hello"}`},
+		{2, `{"file_path":"c.txt","edits":[{"old_string":"x","new_string":"y"}]}`},
+		{2, `{"file_path":"c.txt","edits":[{"old_string":"x","new_string":"y","replace_all":true}]}`},
+		{3, `{"pattern":"*.go"}`},
+		{4, `{"pattern":"x","path":".","output_mode":"count"}`},
+		{5, `{"path":"."}`},
+		{0, `{}`},
+		{0, `{"file_path":123}`},
+		{0, `{"file_path":null,"limit":1e308}`},
+		{1, `{"file_path":["a"],"content":{"k":"v"}}`},
+		{4, `{"pattern":"a","output_mode":"files_with_matches"}`},
+		{0, `not json`},
+		{3, `{"pattern":"\ud800"}`},
+		// Empty/`null` args leave the decoded map nil, exercising the nil→{} guard;
+		// the empty-args case also drives the empty-callID → shortHash branch below.
+		{0, ``},
+		{0, `null`},
+		// Paths whose DenyEnv draw lands on the failure modulus (read h%5==0,
+		// edit h%3==0): these drive ExecuteCall's handler-error formatting path,
+		// which the success-returning seeds above never reach.
+		{0, `{"file_path":"r0.txt"}`},
+		{2, `{"file_path":"e2.txt","edits":[{"old_string":"x","new_string":"y"}]}`},
+	}
+	for _, s := range seeds {
+		f.Add(s.tool, []byte(s.args))
+	}
+
+	f.Fuzz(func(t *testing.T, toolIdx int, argsBytes []byte) {
+		name := sandboxableExecTools[((toolIdx%len(sandboxableExecTools))+len(sandboxableExecTools))%len(sandboxableExecTools)]
+
+		// An empty argument blob carries no call ID, exercising ExecuteCall's
+		// "synthesize a callID from a hash of the arguments" branch; a non-empty
+		// blob carries a fixed ID so the common path is the labeled one.
+		callID := "fuzz-call"
+		if len(argsBytes) == 0 {
+			callID = ""
+		}
+		res := reg.ExecuteCall(context.Background(), env, llm.ToolCallData{
+			ID:        callID,
+			Name:      name,
+			Arguments: argsBytes,
+			Type:      "function",
+		})
+
+		// The result must always be a structured ExecResult, never partial garbage.
+		if res.ToolName != name {
+			t.Fatalf("ExecuteCall(%s): result ToolName = %q, want %q", name, res.ToolName, name)
+		}
+		if res.CallID == "" {
+			t.Fatalf("ExecuteCall(%s): result has empty CallID", name)
+		}
+
+		// Containment: no call may write to the real witness directory. The deny
+		// env routes every FS op to a pure, in-memory result, so this stays empty;
+		// a non-empty witness means a handler escaped the sandbox.
+		entries, err := os.ReadDir(witnessDir)
+		if err != nil {
+			t.Fatalf("read witness dir: %v", err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("ExecuteCall(%s, %q) wrote to the real filesystem: witness dir has %d entries", name, argsBytes, len(entries))
+		}
+	})
+}
+
+// execFuzzSetup stands up a real Session so registerCoreTools wires the full
+// tool set, then returns its registry, a DenyEnv pointed at a real (witness)
+// working directory, and that directory's path. The session is built once per
+// fuzz run and closed when it ends; the registry and deny env are immutable
+// across the run (ExecuteCall is read-only on the registry and the deny env is
+// pure), so reusing them across iterations is race-free.
+func execFuzzSetup(f *testing.F) (*tool.Registry, *agenttest.DenyEnv, string) {
+	f.Helper()
+
+	witnessDir := f.TempDir()
+	c := llm.NewClient()
+	c.Register(&agenttest.ScriptedAdapter{Provider: "openai", Responder: func(llm.Request) llm.Response {
+		return agenttest.FinalResponse("done")
+	}})
+
+	env := &agenttest.DenyEnv{WorkDir: witnessDir}
+	sess, err := NewSession(c, NewOpenAIProfile("gpt-5"), env, SessionConfig{})
+	if err != nil {
+		f.Fatalf("NewSession: %v", err)
+	}
+	f.Cleanup(sess.Close)
+
+	// Confirm every sandboxable tool is actually registered with an executor, so
+	// the target cannot silently stop exercising a handler if a tool is renamed.
+	for _, name := range sandboxableExecTools {
+		rt := sess.reg.Get(name)
+		if rt == nil || rt.Exec == nil {
+			f.Fatalf("sandboxable tool %q is not registered with an executor", name)
+		}
+	}
+	return sess.reg, env, witnessDir
 }

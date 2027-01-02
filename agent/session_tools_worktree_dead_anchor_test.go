@@ -91,8 +91,8 @@ func TestWorktreeDeadAnchor_MutatingOpsRefuseNamed(t *testing.T) {
 		if !errors.As(err, &gone) {
 			t.Fatalf("%s error = %v, want *worktreeAnchorGoneError", op, err)
 		}
-		if filepath.Clean(gone.path) != filepath.Clean(dead) {
-			t.Fatalf("%s named path %q, want the dead lane %q", op, gone.path, dead)
+		if filepath.Clean(gone.Path) != filepath.Clean(dead) {
+			t.Fatalf("%s named path %q, want the dead lane %q", op, gone.Path, dead)
 		}
 	}
 	_, createErr := r.create(t, map[string]any{"name": "another"})
@@ -125,8 +125,8 @@ func TestWorktreeDeadAnchor_SwitchAndExitRefuseNamed(t *testing.T) {
 	if !errors.As(swErr, &swGone) {
 		t.Fatalf("switch error = %v, want *worktreeAnchorGoneError", swErr)
 	}
-	if filepath.Clean(swGone.path) != filepath.Clean(dead) {
-		t.Fatalf("switch named path %q, want the dead lane %q", swGone.path, dead)
+	if filepath.Clean(swGone.Path) != filepath.Clean(dead) {
+		t.Fatalf("switch named path %q, want the dead lane %q", swGone.Path, dead)
 	}
 	if got := r.s.currentEnv().WorkingDirectory(); filepath.Clean(got) != filepath.Clean(before) {
 		t.Fatalf("switch moved the environment to %q despite a dead anchor", got)
@@ -137,10 +137,10 @@ func TestWorktreeDeadAnchor_SwitchAndExitRefuseNamed(t *testing.T) {
 	if !errors.As(exErr, &exGone) {
 		t.Fatalf("exit error = %v, want *worktreeAnchorGoneError", exErr)
 	}
-	if filepath.Clean(exGone.path) != filepath.Clean(dead) {
-		t.Fatalf("exit named path %q, want the dead lane %q", exGone.path, dead)
+	if filepath.Clean(exGone.Path) != filepath.Clean(dead) {
+		t.Fatalf("exit named path %q, want the dead lane %q", exGone.Path, dead)
 	}
-	if r.s.worktreeRestoreEnv == nil {
+	if r.s.worktree.RestoreEnv() == nil {
 		t.Fatal("exit cleared the restore env despite refusing")
 	}
 	if got := r.s.currentEnv().WorkingDirectory(); filepath.Clean(got) != filepath.Clean(before) {
@@ -162,8 +162,8 @@ func TestWorktreeDeadAnchor_IsolatedDelegateSpawnRefusesNamed(t *testing.T) {
 	if !errors.As(result.Err, &gone) {
 		t.Fatalf("isolated spawn error = %v, want *worktreeAnchorGoneError", result.Err)
 	}
-	if filepath.Clean(gone.path) != filepath.Clean(dead) {
-		t.Fatalf("isolated spawn named path %q, want the dead lane %q", gone.path, dead)
+	if filepath.Clean(gone.Path) != filepath.Clean(dead) {
+		t.Fatalf("isolated spawn named path %q, want the dead lane %q", gone.Path, dead)
 	}
 }
 

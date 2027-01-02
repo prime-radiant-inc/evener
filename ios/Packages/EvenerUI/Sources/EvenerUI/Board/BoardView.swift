@@ -39,6 +39,7 @@ struct BoardView: View {
             BoardScrollContent(hub: hub, name: name, isSearching: isSearching) {
                 searchFocused = false
             }
+            .environment(masthead)
             .id(ObjectIdentifier(hub))
         }
         .swipeActionsContainer()
@@ -77,7 +78,7 @@ struct BoardView: View {
         .toolbarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .title) {
-                BoardBarTitleSlot(name: name, masthead: masthead)
+                BoardBarTitleSlot(name: name, masthead: masthead, hub: hub)
             }
             ToolbarItem(placement: .topBarLeading) {
                 Button {
@@ -118,9 +119,7 @@ struct BoardView: View {
     }
 }
 
-/// Whether the masthead has scrolled out from under the bar. A view state
-/// of its own, read only by the bar's title, so scrolling updates the title
-/// alone.
+/// Only the bar title and the status line observe this scroll threshold.
 @MainActor
 @Observable
 private final class BoardMastheadPosition {
@@ -152,17 +151,24 @@ private struct BoardScrollContent: View {
 private struct BoardBarTitleSlot: View {
     let name: String
     let masthead: BoardMastheadPosition
+    let hub: HubScope
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            BoardBarTitle(name: name)
-                .fixedSize()
-            BoardBarTitle(name: name)
-                .hidden()
+        if masthead.hasScrolledAway, hub.reach == .unreachable {
+            Label("Reconnecting", systemImage: "wifi.slash")
+                .labelStyle(.iconOnly)
+                .accessibilityIdentifier("connection.line")
+        } else {
+            ViewThatFits(in: .horizontal) {
+                BoardBarTitle(name: name)
+                    .fixedSize()
+                BoardBarTitle(name: name)
+                    .hidden()
+            }
+            .opacity(masthead.hasScrolledAway ? 1 : 0)
+            .animation(.easeOut(duration: 0.18), value: masthead.hasScrolledAway)
+            .accessibilityHidden(!masthead.hasScrolledAway)
         }
-        .opacity(masthead.hasScrolledAway ? 1 : 0)
-        .animation(.easeOut(duration: 0.18), value: masthead.hasScrolledAway)
-        .accessibilityHidden(!masthead.hasScrolledAway)
     }
 }
 
@@ -181,7 +187,7 @@ private struct BoardBarTitle: View {
 /// The Board itself, under its masthead.
 private struct BoardContent: View {
     private struct SavedListRead: Equatable {
-        let reach: HubReach
+        let needed: Bool
         let revision: Int
     }
 
@@ -189,44 +195,31 @@ private struct BoardContent: View {
     let name: String
     @Binding var filter: BoardBand?
     @Environment(AppModel.self) private var app
+    @AppStorage("board.groupProjectsByHost") private var hostFirst = false
     @State private var saved: [SavedConversation] = []
 
     var body: some View {
         let board = hub.board
         let bands = board.bands
-        let hasLive = !(bands.needsYou.isEmpty && bands.working.isEmpty && bands.waiting.isEmpty
-            && bands.idle.isEmpty)
+        let hosts = Set(board.projects.rows.flatMap(\.boardHosts))
+        let multipleHosts = hosts.count > 1 || (board.manifest?.sources.count ?? 0) > 1
+        let recent = board.recentConversations(in: saved, deck: hub.deck, groupedByHost: hostFirst && multipleHosts)
+        let hasLive = bands != BoardBands()
         let catalogs = board.manifest?.catalogs
         let projectCount = max((catalogs?.projects.count ?? 0) + (catalogs?.testRuns.count ?? 0)
             + (catalogs?.archivedProjects.count ?? 0), board.projects.rows.count)
         VStack(alignment: .leading, spacing: 0) {
-            BoardMasthead(hub: hub, name: name)
-                .padding(.bottom, 8)
-            if filter == nil, hub.reach == .unreachable, !saved.isEmpty {
-                DisclosureGroup {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(saved) { conversation in
-                            Button {
-                                app.router.open(conversation.ref)
-                            } label: {
-                                Text(verbatim: conversation.title.isEmpty ? conversation.ref : conversation.title)
-                                    .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                } label: {
-                    LabeledContent("On this iPhone") { Text(saved.count, format: .number) }
-                }
-                .padding(.horizontal, Metrics.pageMargin)
-                .accessibilityIdentifier("board.savedConversations")
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                BoardMasthead(hub: hub, name: name)
+                BoardUpdateLine(hub: hub)
             }
-            // Rows kept from an earlier connection show before this one's
-            // first read lands; a first load shows the name and no more.
-            if board.loaded || hasLive {
+            .padding(.bottom, 8)
+            if board.showsLoadNote {
+                BoardLoadNote(board: board)
+            }
+            if board.showsPinsAndProjects || !recent.isEmpty {
                 BoardIndex(
-                    needsYou: hub.deck.cards.count, bands: bands,
+                    needsYou: hub.deck.cards.count, bands: bands, recent: recent.count,
                     hasMoreLiveSessions: !board.liveComplete, hasMoreNeedsYou: !hub.deck.complete,
                     selection: $filter)
                 if filter == nil || filter == .needsYou {
@@ -237,7 +230,7 @@ private struct BoardContent: View {
                     }
                     BoardDeck(hub: hub, saysWhenEmpty: hasLive || filter == .needsYou)
                 }
-                if filter == nil, !hasLive {
+                if filter == nil, board.loaded, !hasLive, recent.isEmpty, !board.showsLoadNote {
                     BoardInvitation(hasEarlierSessions: projectCount > 0)
                 }
                 if filter != .needsYou {
@@ -251,39 +244,71 @@ private struct BoardContent: View {
                     if board.live.remaining > 0 {
                         BoardPageEnd(progress: board.live.rows.count) { await board.loadMoreLive() }
                     }
-                    if let filter, bands[filter].isEmpty {
-                        if board.live.failed {
-                            BoardFirstLoadNote(board: board)
-                        } else if board.liveComplete {
-                            Text("No sessions match this filter.")
-                                .textStyle(.supporting)
-                                .foregroundStyle(Theme.inkSecondary)
-                                .padding(.horizontal, Metrics.pageMargin)
-                                .padding(.top, Space.m)
-                                .accessibilityIdentifier("board.filter.empty")
-                        }
+                    if let filter, bands[filter].isEmpty, board.liveComplete, !board.showsLoadNote {
+                        Text("No sessions match this filter.")
+                            .textStyle(.supporting)
+                            .foregroundStyle(Theme.inkSecondary)
+                            .padding(.horizontal, Metrics.pageMargin)
+                            .padding(.top, Space.m)
+                            .accessibilityIdentifier("board.filter.empty")
                     }
                 }
-                if filter == nil {
+                if filter == nil, board.showsPinsAndProjects {
                     BoardPinnedSections(hub: hub)
                     if projectCount > 0 {
-                        BoardProjectsSection(hub: hub)
+                        BoardProjectsSection(hub: hub, hosts: hosts, multipleHosts: multipleHosts, hostFirst: $hostFirst)
                             .padding(.top, BoardMetrics.sectionGap)
                     }
                 }
-            } else {
-                BoardFirstLoadNote(board: board)
+                if filter == nil, !recent.isEmpty {
+                    BoardRecentSection(conversations: recent)
+                        .padding(.top, BoardMetrics.sectionGap)
+                }
             }
         }
         // The masthead alone is narrower than the column, and the Board
         // starts at the leading edge whatever it holds.
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.bottom, 32)
-        .task(id: SavedListRead(reach: hub.reach, revision: hub.downloadedHistoryRevision)) {
-            if hub.reach == .unreachable {
-                let conversations = await hub.savedConversations()
-                if !Task.isCancelled { saved = conversations }
+        .task(id: SavedListRead(needed: board.needsSavedConversations, revision: hub.downloadedHistoryRevision)) {
+            let conversations = board.needsSavedConversations ? await hub.savedConversations() : []
+            if !Task.isCancelled { saved = conversations }
+        }
+    }
+}
+
+/// The date belongs to the displayed Board, not to the latest connection
+/// attempt. At narrow widths the connection state takes precedence.
+struct BoardUpdateLine: View {
+    let hub: HubScope
+    @Environment(BoardMastheadPosition.self) private var masthead
+
+    var body: some View {
+        let offline = hub.reach == .unreachable
+        if offline || hub.board.updatedAt != nil {
+            HStack(spacing: Space.s) {
+                if offline {
+                    Label("Reconnecting", systemImage: "wifi.slash")
+                        .layoutPriority(1)
+                }
+                if let updated = hub.board.updatedAt {
+                    let format: Date.FormatStyle = Calendar.autoupdatingCurrent.isDateInToday(updated)
+                        ? .dateTime.hour().minute()
+                        : .dateTime.month(.twoDigits).day(.twoDigits).hour().minute()
+                    ViewThatFits(in: .horizontal) {
+                        Text("Updated \(updated, format: format)").fixedSize()
+                        Text(updated, format: format).fixedSize()
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                }
             }
+            .textStyle(.caption)
+            .foregroundStyle(Theme.inkSecondary)
+            .padding(.horizontal, Metrics.pageMargin)
+            .opacity(masthead.hasScrolledAway ? 0 : 1)
+            .accessibilityElement(children: .combine)
+            .accessibilityHidden(masthead.hasScrolledAway)
+            .accessibilityIdentifier(offline ? "connection.line" : "board.updated")
         }
     }
 }
@@ -334,28 +359,25 @@ private struct BoardInvitation: View {
     }
 }
 
-/// Before the Board's first read lands there is nothing to show, and nothing
-/// is shown, unless the read cannot land: then one line says why.
-private struct BoardFirstLoadNote: View {
+/// Why the Board cannot refresh, alongside any rows still available.
+private struct BoardLoadNote: View {
     let board: BoardStore
 
     var body: some View {
-        if board.servesNavigation == false || board.failed {
-            Group {
-                if board.servesNavigation == false {
-                    Text(
-                        "This hub lists its sessions in a form this version of the app can't read.",
-                        comment: "Shown when the hub's navigation is a version the app does not read.")
-                } else {
-                    Text(
-                        "Couldn't load this hub's sessions. Trying again.",
-                        comment: "Shown when the Board's first read failed and is being retried.")
-                }
+        Group {
+            if board.servesNavigation == false {
+                Text(
+                    "This hub lists its sessions in a form this version of the app can't read.",
+                    comment: "Shown when the hub's navigation is a version the app does not read.")
+            } else {
+                Text(
+                    "Couldn't refresh the Board. Trying again.",
+                    comment: "Shown while a failed Board read is retried.")
             }
-            .textStyle(.supporting)
-            .foregroundStyle(Theme.inkSecondary)
-            .padding(.horizontal, Metrics.pageMargin)
-            .accessibilityIdentifier("board.note")
         }
+        .textStyle(.supporting)
+        .foregroundStyle(Theme.inkSecondary)
+        .padding(.horizontal, Metrics.pageMargin)
+        .accessibilityIdentifier("board.note")
     }
 }

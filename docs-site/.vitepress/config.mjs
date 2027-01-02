@@ -10,6 +10,15 @@ const groups = [...new Set(manifest.pages.map((p) => p.group))];
 const hasSitePages = Array.isArray(manifest.sitePages) && manifest.sitePages.length > 0;
 const collapsedGroups = manifest.collapsedGroups || [];
 const origin = "https://evener.org";
+// primeradiant.com/evener redirects here with its subpath, so `go get` resolves
+// every package under that import path from this tag.
+const goImport = [
+  "meta",
+  {
+    name: "go-import",
+    content: "primeradiant.com/evener git https://github.com/prime-radiant-inc/evener",
+  },
+];
 const sidebarGroups = groups.map((group) => ({
   text: group,
   ...(collapsedGroups.includes(group) ? { collapsed: true } : {}),
@@ -30,19 +39,22 @@ export default defineConfig({
   srcDir: ".generated",
   outDir: ".vitepress/dist",
   srcExclude: ["public/**"],
-  head: hasSitePages
-    ? [
-        ["link", { rel: "icon", type: "image/svg+xml", href: "/favicon.svg" }],
-        ["meta", { name: "theme-color", content: "#375FAD" }],
-        ["meta", { property: "og:type", content: "website" }],
-        ["meta", { property: "og:site_name", content: "Evener" }],
-        ["meta", { property: "og:image", content: "https://evener.org/og-card.png" }],
-        ["meta", { property: "og:image:alt", content: "Evener session list and a conversation awaiting a decision" }],
-        ["meta", { property: "og:image:width", content: "1200" }],
-        ["meta", { property: "og:image:height", content: "630" }],
-        ["meta", { name: "twitter:card", content: "summary_large_image" }],
-      ]
-    : [],
+  head: [
+    goImport,
+    ...(hasSitePages
+      ? [
+          ["link", { rel: "icon", type: "image/svg+xml", href: "/favicon.svg" }],
+          ["meta", { name: "theme-color", content: "#375FAD" }],
+          ["meta", { property: "og:type", content: "website" }],
+          ["meta", { property: "og:site_name", content: "Evener" }],
+          ["meta", { property: "og:image", content: "https://evener.org/og-card.png" }],
+          ["meta", { property: "og:image:alt", content: "Evener session list and a conversation awaiting a decision" }],
+          ["meta", { property: "og:image:width", content: "1200" }],
+          ["meta", { property: "og:image:height", content: "630" }],
+          ["meta", { name: "twitter:card", content: "summary_large_image" }],
+        ]
+      : []),
+  ],
   ...(hasSitePages ? { sitemap: { hostname: origin } } : {}),
   transformHead({ pageData, title, description }) {
     if (!hasSitePages || pageData.isNotFound) return [];

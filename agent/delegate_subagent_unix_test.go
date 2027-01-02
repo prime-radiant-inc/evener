@@ -980,7 +980,7 @@ func TestSharedEnvChildTeardownReleasesTheEnteredWorktreeScratch(t *testing.T) {
 		t.Fatal("the spawned child recorded that it owns the parent's environment; this test would prove nothing")
 	}
 	child.mu.Lock()
-	child.worktreeGitVersionOK = true
+	child.worktree.SetGitVersionOK(true)
 	child.stateDir = r.stateDir
 	child.mu.Unlock()
 
@@ -1062,7 +1062,7 @@ func TestOwnedChildTeardownKeepsTheParkedWorktreeEnvironmentScratch(t *testing.T
 		t.Fatalf("enterWorktree: %v", err)
 	}
 	child.mu.Lock()
-	parked := child.worktreeRestoreEnv
+	parked := child.worktree.RestoreEnv()
 	child.mu.Unlock()
 	if parked != childEnv {
 		t.Fatalf("parked environment = %p, want the child's spawn-built %p", parked, childEnv)
@@ -1122,7 +1122,7 @@ func TestSharedEnvChildKeepsItsWorktreeScratchAcrossExit(t *testing.T) {
 		t.Fatal("the spawned child recorded that it owns the parent's environment; this test would prove nothing")
 	}
 	child.mu.Lock()
-	child.worktreeGitVersionOK = true
+	child.worktree.SetGitVersionOK(true)
 	child.stateDir = r.stateDir
 	child.mu.Unlock()
 

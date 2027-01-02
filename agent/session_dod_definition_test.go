@@ -5,13 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,7 +21,8 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/task"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -1445,1484 +1445,698 @@ func TestSession_LLMTransientErrors_RetryWithBackoff(t *testing.T) {
 	}
 }
 
-func TestSession_Subagent_AutoNudgeExplicitBuiltinSubagent(t *testing.T) {
+func TestSession_EndTurnQuestionAllowsNextInput(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	c := llm.NewClient()
 
-	var mu sync.Mutex
-	callCount := 0
-	countingStep := func(req llm.Request) llm.Response {
-		mu.Lock()
-		callCount++
-		mu.Unlock()
-		return agenttest.EmptyResponse()
-	}
-	f := newFakeAdapter("openai", append(agenttest.RepeatSteps(countingStep, 4), func(req llm.Request) llm.Response {
-		mu.Lock()
-		callCount++
-		mu.Unlock()
-		return agenttest.FinalResponse("Explicit subagent recovered after nudge")
-	})...)
-	c.Register(f)
-
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.3-codex")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		StateDir:         t.TempDir(),
-		MaxSubagentDepth: 1,
+	f := newFakeAdapter("openai", askAwaitingResponse, func(req llm.Request) llm.Response {
+		return agenttest.ToolCallResponse(communicateCallArgs("msg2", map[string]any{
+			"next":    "send_and_end_turn",
+			"content": "Done writing Go code.",
+		}))
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	drainEvents(sess)
-	defer sess.Close()
-
-	agentID := spawnRuntimeAgent(t, sess, delegateArgs{Task: "survey the project", AgentType: "subagent"})
-	result := waitForRuntimeSubagent(t, sess, agentID)
-	if !result.Success {
-		t.Fatalf("expected explicit builtin subagent to recover, got failure: %+v", result)
-	}
-	if !strings.Contains(result.Output, "Explicit subagent recovered after nudge") {
-		t.Errorf("expected nudged explicit subagent to report findings via communicate, got: %q", result.Output)
-	}
-	mu.Lock()
-	cc := callCount
-	mu.Unlock()
-	if cc != 5 {
-		t.Errorf("expected 5 LLM calls (4 empty + nudge), got %d", cc)
-	}
-}
-func TestSubAgentStatus_Values(t *testing.T) {
-	t.Parallel()
-	// Validate the JSON wire format for each terminal status.  A bare string
-	// constant check would miss a custom MarshalJSON that re-maps the value;
-	// marshalling the constant directly verifies what the API actually emits.
-	for _, tc := range []struct {
-		status   SubagentStatus
-		wantJSON string
-	}{
-		{SubagentRunning, `"running"`},
-		{SubagentCompleted, `"completed"`},
-		{SubagentFailed, `"failed"`},
-		{SubagentCancelled, `"cancelled"`},
-		{SubagentExhausted, `"exhausted"`},
-	} {
-		b, err := json.Marshal(tc.status)
-		if err != nil {
-			t.Fatalf("json.Marshal(%v): %v", tc.status, err)
-		}
-		if string(b) != tc.wantJSON {
-			t.Fatalf("SubagentStatus %v JSON = %s, want %s", tc.status, b, tc.wantJSON)
-		}
-	}
-}
-func TestSession_ShellTool_UsesDefaultTimeout(t *testing.T) {
-	t.Parallel()
-	c := llm.NewClient()
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		return llm.Response{
-			Message: llm.Message{
-				Role: llm.RoleAssistant,
-				Content: []llm.ContentPart{
-					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "1", Name: "shell", Arguments: json.RawMessage(`{"command":"echo hi"}`)}},
-				},
-			},
-		}
-	}, func(req llm.Request) llm.Response { return agenttest.FinalResponse("ok") })
 	c.Register(f)
 
-	env := &captureEnv{wd: "/tmp"}
-	sess := newSession(t, withClient(c), withEnv(env), withConfig(SessionConfig{}))
-
-	ctx := tripwireCtx(t)
-	if _, err := sess.ProcessInput(ctx, "run", nil); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-	sess.Close()
-
-	got, ok := env.TimeoutForCommand("echo hi")
-	if !ok {
-		t.Fatal("expected ExecCommand call with 'echo hi'")
-	}
-	if got != 120_000 {
-		t.Fatalf("default shell timeout: got %d want %d", got, 120_000)
-	}
-}
-
-func TestSession_ShellTool_CapsTimeoutToMaxCommandTimeoutMS(t *testing.T) {
-	t.Parallel()
-	c := llm.NewClient()
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		return llm.Response{
-			Message: llm.Message{
-				Role: llm.RoleAssistant,
-				Content: []llm.ContentPart{
-					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "1", Name: "shell", Arguments: json.RawMessage(`{"command":"echo hi"}`)}},
-				},
-			},
-		}
-	}, func(req llm.Request) llm.Response { return agenttest.FinalResponse("ok") })
-	c.Register(f)
-
-	env := &captureEnv{wd: "/tmp"}
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), env, SessionConfig{
-		MaxCommandTimeoutMS: 5000,
-	})
+	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{})
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	ctx := tripwireCtx(t)
-	if _, err := sess.ProcessInput(ctx, "run", nil); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
+	drainSessionEvents(sess)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// First input: a question that needs a response -> AWAITING (output, no
+	// autonomy in flight)
+	_, err = sess.ProcessInput(ctx, "write code", nil)
+	if err != nil {
+		t.Fatalf("ProcessInput #1: %v", err)
+	}
+	if got := sess.State(); got != SessionAwaiting {
+		t.Fatalf("state after question: got %q want %q", got, SessionAwaiting)
+	}
+
+	// Second input: AWAITING -> PROCESSING -> IDLE (awaiting must accept the
+	// next ProcessInput just like idle does; the plain reply rests idle).
+	_, err = sess.ProcessInput(ctx, "Go", nil)
+	if err != nil {
+		t.Fatalf("ProcessInput #2: %v", err)
+	}
+	if got := sess.State(); got != SessionIdle {
+		t.Fatalf("state after answer: got %q want %q", got, SessionIdle)
 	}
 	sess.Close()
-
-	got, ok := env.TimeoutForCommand("echo hi")
-	if !ok {
-		t.Fatal("expected ExecCommand call with 'echo hi'")
-	}
-	if got != 5000 {
-		t.Fatalf("capped shell timeout: got %d want %d", got, 5000)
-	}
 }
 
-func TestSession_ShellTool_TimeoutAppendsMessageToToolResult(t *testing.T) {
+// WS2b: MaxTurns → IDLE transition
+func TestSession_MaxTurns_SetsStateToIdle(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	c := llm.NewClient()
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		return llm.Response{
-			Message: llm.Message{
-				Role: llm.RoleAssistant,
-				Content: []llm.ContentPart{
-					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "1", Name: "shell", Arguments: idleShellJSON(``)}},
-				},
-			},
-		}
-	}, func(req llm.Request) llm.Response { return agenttest.FinalResponse("ok") })
-	c.Register(f)
+	c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response {
+		return wrapCommunicateResponse(llm.Response{Message: llm.Assistant("ok"), Finish: llm.FinishReason{Reason: "stop"}})
+	}))
 
-	env := &timeoutEnv{wd: dir}
-	sess := newSession(t, withClient(c), withEnv(env), withConfig(SessionConfig{}))
-	ctx := tripwireCtx(t)
-	if _, err := sess.ProcessInput(ctx, "run", nil); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-	sess.Close()
-
-	reqs := f.Requests()
-	if len(reqs) != 2 {
-		t.Fatalf("requests: got %d want 2", len(reqs))
-	}
-	toolResult := ""
-	for _, m := range reqs[1].Messages {
-		if m.Role != llm.RoleTool {
-			continue
-		}
-		for _, p := range m.Content {
-			if p.Kind == llm.ContentToolResult && p.ToolResult != nil {
-				if s, ok := p.ToolResult.Content.(string); ok {
-					toolResult = s
-				}
-			}
-		}
-	}
-	if toolResult == "" {
-		t.Fatalf("expected tool result content in second request")
-	}
-	for _, want := range []string{
-		"timed_out=true",
-		"Command timed out after 120000ms",
-		"You can retry with a longer timeout",
-		"max_runtime_ms",
-	} {
-		if !strings.Contains(toolResult, want) {
-			t.Fatalf("tool result missing %q:\n%s", want, toolResult)
-		}
-	}
-}
-
-func TestProcessInput_DrainsSteeringBeforeFirstLLMCall(t *testing.T) {
-	t.Parallel()
-	c := llm.NewClient()
-	var firstReqMessages []llm.Message
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		firstReqMessages = req.Messages
-		return wrapCommunicateResponse(llm.Response{
-			Message: llm.Assistant("done"),
-			Finish:  llm.FinishReason{Reason: "stop"},
-		})
-	})
-	c.Register(f)
-
-	dir := t.TempDir()
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	drainEvents(sess)
-
-	// Queue steering BEFORE ProcessInput
-	sess.Steer("do it differently")
-	_, _ = sess.ProcessInput(context.Background(), "hello", nil)
-
-	// The steering message should appear in the first LLM request
-	found := false
-	for _, m := range firstReqMessages {
-		if m.Role == llm.RoleUser && strings.Contains(m.Text(), "do it differently") {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatal("steering message not in first LLM request")
-	}
-}
-
-func TestLoopDetection_PatternLength2(t *testing.T) {
-	t.Parallel()
-	c := llm.NewClient()
-
-	toolA := func(id string) llm.Response {
-		call := llm.ToolCallData{
-			ID:        id,
-			Name:      "read_file",
-			Arguments: json.RawMessage(`{"file_path":"a.txt"}`),
-			Type:      "function",
-		}
-		return llm.Response{
-			Message: llm.Message{
-				Role:    llm.RoleAssistant,
-				Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}},
-			},
-		}
-	}
-	toolB := func(id string) llm.Response {
-		call := llm.ToolCallData{
-			ID:        id,
-			Name:      "glob",
-			Arguments: json.RawMessage(`{"pattern":"*.go","path":"."}`),
-			Type:      "function",
-		}
-		return llm.Response{
-			Message: llm.Message{
-				Role:    llm.RoleAssistant,
-				Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}},
-			},
-		}
-	}
-
-	// 6 alternating tool calls (A-B-A-B-A-B) then auto-"done" on step exhaustion.
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response { return toolA("c1") }, func(req llm.Request) llm.Response { return toolB("c2") }, func(req llm.Request) llm.Response { return toolA("c3") }, func(req llm.Request) llm.Response { return toolB("c4") }, func(req llm.Request) llm.Response { return toolA("c5") }, func(req llm.Request) llm.Response { return toolB("c6") }, func(req llm.Request) llm.Response { return agenttest.FinalResponse("done") })
-	c.Register(f)
-
-	enableLoop := true
-	dir := t.TempDir()
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir),
-		SessionConfig{
-			EnableLoopDetection:   &enableLoop,
-			LoopDetectionWindow:   6,
-			MaxToolRoundsPerInput: 20,
-		})
+	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{MaxTurns: 1})
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
+	drainSessionEvents(sess)
 
-	detected := make(chan bool, 1)
-	go func() {
-		found := false
-		for ev := range sess.Events() {
-			if ev.Kind == events.EventLoopDetection {
-				found = true
-			}
-		}
-		detected <- found
-	}()
-
-	ctx := tripwireCtx(t)
-	_, err = sess.ProcessInput(ctx, "test", nil)
-	if err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-	sess.Close()
-
-	if !<-detected {
-		t.Fatal("expected loop detection for A-B-A-B pattern of length 2")
-	}
-}
-
-func TestProviderOptions_PassedToLLMRequest(t *testing.T) {
-	t.Parallel()
-	c := llm.NewClient()
-	f := newFakeAdapter("google", func(req llm.Request) llm.Response {
-		return wrapCommunicateResponse(llm.Response{
-			Message: llm.Assistant("done"),
-			Finish:  llm.FinishReason{Reason: "stop"},
-		})
-	})
-	c.Register(f)
-
-	// The Gemini profile carries the safety settings the agent adds for the
-	// google protocol; verify they reach the LLM request.
-	profile := newGeminiProfile("gemini-2.5-pro")
-
-	dir := t.TempDir()
-	sess := newSession(t, withClient(c), withProfile(profile), withDir(dir), withConfig(SessionConfig{}))
-	defer sess.Close()
-	drainEvents(sess)
-
-	_, err := sess.ProcessInput(context.Background(), "hello", nil)
-	if err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-
-	reqs := f.Requests()
-	if len(reqs) == 0 {
-		t.Fatal("no requests recorded")
-	}
-	if reqs[0].ProviderOptions == nil {
-		t.Fatal("expected ProviderOptions to be set on request")
-	}
-	google, ok := reqs[0].ProviderOptions[registry.ProtocolGoogle].(map[string]any)
-	if !ok {
-		t.Fatalf("expected %s key in ProviderOptions, got %v", registry.ProtocolGoogle, reqs[0].ProviderOptions)
-	}
-	if google["safety_settings"] == nil {
-		t.Fatalf("expected safety_settings in the google provider options, got %v", google)
-	}
-}
-
-func TestMaxTurns_CountsConversationTurns(t *testing.T) {
-	t.Parallel()
-	c := llm.NewClient()
-	callNum := 0
-	var mu sync.Mutex
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		mu.Lock()
-		callNum++
-		mu.Unlock()
-		// First input: return a tool call (round 1 of input 1)
-		call := llm.ToolCallData{
-			ID:        "c1",
-			Name:      "read_file",
-			Arguments: json.RawMessage(`{"file_path":"a.txt"}`),
-			Type:      "function",
-		}
-		return llm.Response{
-			Message: llm.Message{
-				Role:    llm.RoleAssistant,
-				Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}},
-			},
-		}
-	}, func(req llm.Request) llm.Response {
-		mu.Lock()
-		callNum++
-		mu.Unlock()
-		// First input: return text (round 2 of input 1)
-		return wrapCommunicateResponse(llm.Response{Message: llm.Assistant("done1"), Finish: llm.FinishReason{Reason: "stop"}})
-	}, func(req llm.Request) llm.Response {
-		mu.Lock()
-		callNum++
-		mu.Unlock()
-		// Second input: text only
-		return wrapCommunicateResponse(llm.Response{Message: llm.Assistant("done2"), Finish: llm.FinishReason{Reason: "stop"}})
-	}, func(req llm.Request) llm.Response {
-		mu.Lock()
-		callNum++
-		mu.Unlock()
-		return wrapCommunicateResponse(llm.Response{Message: llm.Assistant("done3"), Finish: llm.FinishReason{Reason: "stop"}})
-	})
-	c.Register(f)
-
-	dir := t.TempDir()
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir),
-		SessionConfig{MaxTurns: 2})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
-	drainEvents(sess)
-
-	// First input (turn 1): should work (even with tool round)
-	_, err = sess.ProcessInput(context.Background(), "first", nil)
+	ctx := context.Background()
+	// First input succeeds (turn 1 of 1).
+	_, err = sess.ProcessInput(ctx, "first", nil)
 	if err != nil {
 		t.Fatalf("first input: %v", err)
 	}
-	// Second input (turn 2): should work
-	_, err = sess.ProcessInput(context.Background(), "second", nil)
-	if err != nil {
-		t.Fatalf("second input: %v", err)
+
+	// Second input hits the configured turn limit.
+	_, err = sess.ProcessInput(ctx, "second", nil)
+	requireBudgetExhaustion(t, err, exhaustedBudgetTurns, 1, false)
+
+	if got := sess.State(); got != SessionIdle {
+		t.Fatalf("state after MaxTurns: got %q want %q", got, SessionIdle)
 	}
-	// Third input (turn 3): should hit the configured lifetime limit.
-	_, err = sess.ProcessInput(context.Background(), "third", nil)
-	requireBudgetExhaustion(t, err, exhaustedBudgetTurns, 2, false)
-}
-
-func TestAssistantTurn_CapturesUsageAndResponseID(t *testing.T) {
-	t.Parallel()
-	c := llm.NewClient()
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		return wrapCommunicateResponse(llm.Response{
-			ID:      "resp-123",
-			Message: llm.Assistant("hello"),
-			Finish:  llm.FinishReason{Reason: "stop"},
-			Usage:   llm.Usage{InputTokens: 10, OutputTokens: 5},
-		})
-	})
-	c.Register(f)
-
-	dir := t.TempDir()
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	drainEvents(sess)
-
-	ctx := tripwireCtx(t)
-	_, err := sess.ProcessInput(ctx, "hi", nil)
-	if err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-
-	sess.mu.Lock()
-	defer sess.mu.Unlock()
-	for _, turn := range sess.history {
-		if turn.Kind == schema.TurnAssistant {
-			if turn.ResponseID == "" {
-				t.Fatal("expected non-empty ResponseID on assistant turn")
-			}
-			if turn.Usage.InputTokens == 0 {
-				t.Fatal("expected non-zero usage on assistant turn")
-			}
-			return
-		}
-	}
-	t.Fatal("no assistant turn found")
-}
-
-func TestSession_GracefulShutdown_ClosesSubagents(t *testing.T) {
-	t.Parallel()
-	c := llm.NewClient()
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		return wrapCommunicateResponse(llm.Response{Message: llm.Assistant("done"), Finish: llm.FinishReason{Reason: "stop"}})
-	})
-	c.Register(f)
-
-	dir := t.TempDir()
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	drainEvents(sess)
-
-	// Create a sub-session and manually register it as a subagent.
-	subSess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	drainEvents(subSess)
-
-	sub := &subagent{
-		id:   "test-sub",
-		sess: subSess,
-		done: make(chan struct{}),
-	}
-	sess.subagents.track(sub)
-
 	sess.Close()
-
-	// Verify subagent was cleaned up from the map.
-	if remaining := len(sess.subagents.drainForClose()); remaining != 0 {
-		t.Fatalf("expected 0 subagents after Close, got %d", remaining)
-	}
-
-	// Verify sub-session was closed.
-	if subSess.State() != SessionClosed {
-		t.Fatalf("subagent session state: got %q want %q", subSess.State(), SessionClosed)
-	}
 }
 
-func TestSession_GracefulShutdown_SessionEndIncludesStateAndTurns(t *testing.T) {
+// WS2c: SESSION_END after process_input
+func TestSession_SessionEnd_AfterProcessInput(t *testing.T) {
 	t.Parallel()
+	dir := t.TempDir()
 	c := llm.NewClient()
 	c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response {
 		return wrapCommunicateResponse(llm.Response{Message: llm.Assistant("hello"), Finish: llm.FinishReason{Reason: "stop"}})
 	}))
 
-	dir := t.TempDir()
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	ctx := tripwireCtx(t)
-	if _, err := sess.ProcessInput(ctx, "hi", nil); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
+	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
 	}
-	sess.Close()
 
-	var endPayload *events.SessionEndData
-	for ev := range sess.Events() {
-		if ev.Kind == events.EventSessionEnd {
-			if d, ok := ev.Data.(events.SessionEndData); ok {
-				endPayload = &d
-			}
+	var evs []events.SessionEvent
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for ev := range sess.Events() {
+			evs = append(evs, ev)
 		}
-	}
-	if endPayload == nil {
-		t.Fatal("expected SESSION_END event")
-	}
-	// SESSION_END is emitted exactly once (dedup). When ProcessInput completes
-	// successfully, it emits with the current state (IDLE); when only Close()
-	// fires it, the state is CLOSED. Either is valid.
-	if endPayload.State == "" {
-		t.Fatalf("SESSION_END state: got %q", endPayload.State)
-	}
-	if endPayload.Turns < 1 {
-		t.Fatalf("SESSION_END turns: got %d", endPayload.Turns)
-	}
-}
+	}()
 
-func TestSession_ToolResults_AggregatedIntoSingleTurn(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-
-	// Model returns two parallel tool calls, then text.
-	f := newFakeAdapter("anthropic", func(req llm.Request) llm.Response {
-		return llm.Response{
-			Message: llm.Message{
-				Role: llm.RoleAssistant,
-				Content: []llm.ContentPart{
-					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "c1", Name: "write_file", Arguments: json.RawMessage(`{"file_path":"a.txt","content":"A"}`)}},
-					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "c2", Name: "write_file", Arguments: json.RawMessage(`{"file_path":"b.txt","content":"B"}`)}},
-				},
-			},
-		}
-	}, func(req llm.Request) llm.Response { return agenttest.FinalResponse("done") })
-	c.Register(f)
-
-	sess := newSession(t, withClient(c), withProfile(newAnthropicProfile("claude-test")), withDir(dir), withConfig(SessionConfig{}))
-	ctx := tripwireCtx(t)
-
-	_, err := sess.ProcessInput(ctx, "write two files", nil)
+	ctx := context.Background()
+	_, err = sess.ProcessInput(ctx, "hi", nil)
 	if err != nil {
 		t.Fatalf("ProcessInput: %v", err)
 	}
 
-	// After parallel tool calls, history should contain exactly one TurnToolResults turn (not two TurnTool turns).
-	sess.mu.Lock()
-	var toolResultTurns int
-	var toolResultsTurns int
-	for _, turn := range sess.history {
-		if turn.Kind == schema.TurnTool {
-			toolResultTurns++
-		}
-		if turn.Kind == schema.TurnToolResults {
-			hasNonCommunicate := false
-			for _, p := range turn.Message.Content {
-				if p.Kind == llm.ContentToolResult && p.ToolResult != nil && p.ToolResult.Name != "communicate" {
-					hasNonCommunicate = true
-					break
-				}
-			}
-			if hasNonCommunicate {
-				toolResultsTurns++
-			}
-		}
-	}
-	sess.mu.Unlock()
+	// After ProcessInput returns, exactly one SESSION_END with reason "input_complete" should be emitted.
+	// Close() must not emit a second SESSION_END (dedup via sessionEndEmitted flag).
 	sess.Close()
+	<-done
 
-	if toolResultTurns != 0 {
-		t.Fatalf("expected 0 individual TurnTool turns, got %d", toolResultTurns)
-	}
-	if toolResultsTurns != 1 {
-		t.Fatalf("expected 1 TurnToolResults turn, got %d", toolResultsTurns)
-	}
-}
-
-func TestSession_ToolResults_ContainsAllCallIDs(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-
-	f := newFakeAdapter("anthropic", func(req llm.Request) llm.Response {
-		return llm.Response{
-			Message: llm.Message{
-				Role: llm.RoleAssistant,
-				Content: []llm.ContentPart{
-					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "c1", Name: "write_file", Arguments: json.RawMessage(`{"file_path":"a.txt","content":"A"}`)}},
-					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "c2", Name: "write_file", Arguments: json.RawMessage(`{"file_path":"b.txt","content":"B"}`)}},
-				},
-			},
-		}
-	}, func(req llm.Request) llm.Response { return agenttest.FinalResponse("done") })
-	c.Register(f)
-
-	sess := newSession(t, withClient(c), withProfile(newAnthropicProfile("claude-test")), withDir(dir), withConfig(SessionConfig{}))
-	ctx := tripwireCtx(t)
-
-	_, err := sess.ProcessInput(ctx, "write two files", nil)
-	if err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-
-	// The aggregated turn should contain both call IDs.
-	sess.mu.Lock()
-	var callIDs []string
-	for _, turn := range sess.history {
-		if turn.Kind == schema.TurnToolResults {
-			for _, p := range turn.Message.Content {
-				if p.Kind == llm.ContentToolResult && p.ToolResult != nil {
-					if p.ToolResult.Name == "communicate" {
-						continue
-					}
-					callIDs = append(callIDs, p.ToolResult.ToolCallID)
-				}
-			}
-		}
-	}
-	sess.mu.Unlock()
-	sess.Close()
-
-	if len(callIDs) != 2 {
-		t.Fatalf("expected 2 call IDs in aggregated turn, got %d: %v", len(callIDs), callIDs)
-	}
-	foundC1, foundC2 := false, false
-	for _, id := range callIDs {
-		if id == "c1" {
-			foundC1 = true
-		}
-		if id == "c2" {
-			foundC2 = true
-		}
-	}
-	if !foundC1 || !foundC2 {
-		t.Fatalf("expected call IDs c1 and c2, got %v", callIDs)
-	}
-}
-
-func TestSession_ToolResults_SingleCallAlsoAggregated(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		return llm.Response{
-			Message: llm.Message{
-				Role: llm.RoleAssistant,
-				Content: []llm.ContentPart{
-					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "c1", Name: "write_file", Arguments: json.RawMessage(`{"file_path":"a.txt","content":"A"}`)}},
-				},
-			},
-		}
-	}, func(req llm.Request) llm.Response { return agenttest.FinalResponse("done") })
-	c.Register(f)
-
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	ctx := tripwireCtx(t)
-
-	_, err := sess.ProcessInput(ctx, "write file", nil)
-	if err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-
-	// Even a single tool call should use TurnToolResults.
-	sess.mu.Lock()
-	var foundToolResults bool
-	for _, turn := range sess.history {
-		if turn.Kind == schema.TurnToolResults {
-			foundToolResults = true
-		}
-		if turn.Kind == schema.TurnTool {
-			t.Fatalf("found individual TurnTool; expected TurnToolResults")
-		}
-	}
-	sess.mu.Unlock()
-	sess.Close()
-
-	if !foundToolResults {
-		t.Fatalf("expected TurnToolResults turn in history")
-	}
-}
-
-func TestSession_ToolNameMapping_ReverseDispatch(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-
-	// Fake adapter returns a tool call using the OpenAI provider-specific name "exec_command".
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		call := llm.ToolCallData{
-			ID:        "call-1",
-			Name:      "exec_command",
-			Arguments: json.RawMessage(`{"command":"echo hello"}`),
-			Type:      "function",
-		}
-		return llm.Response{
-			Message: llm.Message{
-				Role:    llm.RoleAssistant,
-				Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}},
-			},
-		}
-	}, func(req llm.Request) llm.Response {
-		return agenttest.FinalResponse("done")
-	})
-	c.Register(f)
-
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-
-	collect := drainEvents(sess)
-
-	ctx := tripwireCtx(t)
-	_, err := sess.ProcessInput(ctx, "run a command", nil)
-	if err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-	sess.Close()
-	evs := collect()
-
-	// Verify tool call events use the canonical name "shell" (not "exec_command").
-	var toolStartNames, toolEndNames []string
+	endCount := 0
+	var inputCompleteEnd bool
 	for _, ev := range evs {
-		if d, ok := ev.Data.(events.ToolCallStartData); ok {
-			toolStartNames = append(toolStartNames, d.ToolName)
-		}
-		if d, ok := ev.Data.(events.ToolCallEndData); ok {
-			toolEndNames = append(toolEndNames, d.ToolName)
-		}
-	}
-	filteredStartNames := slices.DeleteFunc(append([]string(nil), toolStartNames...), func(name string) bool { return name == "communicate" })
-	filteredEndNames := slices.DeleteFunc(append([]string(nil), toolEndNames...), func(name string) bool { return name == "communicate" })
-	if len(filteredStartNames) != 1 || filteredStartNames[0] != "shell" {
-		t.Fatalf("TOOL_CALL_START tool_name: got %v, want [shell]", toolStartNames)
-	}
-	if len(filteredEndNames) != 1 || filteredEndNames[0] != "shell" {
-		t.Fatalf("TOOL_CALL_END tool_name: got %v, want [shell]", toolEndNames)
-	}
-
-	// Verify the LLM request contained "exec_command" (mapped name) in tool definitions.
-	reqs := f.Requests()
-	if len(reqs) < 1 {
-		t.Fatal("expected at least 1 request")
-	}
-	foundExecCommand := false
-	for _, td := range reqs[0].Tools {
-		if td.Name == "exec_command" {
-			foundExecCommand = true
-		}
-		if td.Name == "shell" {
-			t.Fatal("LLM request should not contain canonical 'shell' — should be mapped to 'exec_command'")
-		}
-	}
-	if !foundExecCommand {
-		t.Fatal("LLM request tools should contain 'exec_command'")
-	}
-}
-
-func TestSession_ToolNameMapping_EventsUseCanonicalName(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-
-	// Fake adapter returns grep_files (OpenAI provider name for grep).
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		call := llm.ToolCallData{
-			ID:        "call-g",
-			Name:      "grep_files",
-			Arguments: json.RawMessage(`{"pattern":"foo"}`),
-			Type:      "function",
-		}
-		return llm.Response{
-			Message: llm.Message{
-				Role:    llm.RoleAssistant,
-				Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}},
-			},
-		}
-	}, func(req llm.Request) llm.Response {
-		return agenttest.FinalResponse("done")
-	})
-	c.Register(f)
-
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-
-	collect := drainEvents(sess)
-
-	ctx := tripwireCtx(t)
-	_, err := sess.ProcessInput(ctx, "search files", nil)
-	if err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-	sess.Close()
-	evs := collect()
-
-	sawCanonical := false
-	for _, ev := range evs {
-		var name string
-		switch d := ev.Data.(type) {
-		case events.ToolCallStartData:
-			name = d.ToolName
-		case events.ToolCallEndData:
-			name = d.ToolName
-		default:
-			continue
-		}
-		if name == "grep_files" {
-			t.Fatalf("event %s should use canonical name 'grep', got provider name 'grep_files'", ev.Kind)
-		}
-		if name != "grep" {
-			continue // other tools (from other events)
-		}
-		sawCanonical = true
-	}
-	if !sawCanonical {
-		t.Fatal("expected at least one event with canonical tool name 'grep', but none was observed (canonicalization may have returned an empty string on miss)")
-	}
-}
-
-func TestSession_ToolIntent_IncludedInToolCallStartEvent(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		call := llm.ToolCallData{
-			ID:        "call-sh",
-			Name:      "exec_command",
-			Arguments: json.RawMessage(`{"command":"ls","intent":"List project files"}`),
-			Type:      "function",
-		}
-		return llm.Response{
-			Message: llm.Message{
-				Role:    llm.RoleAssistant,
-				Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}},
-			},
-		}
-	}, func(req llm.Request) llm.Response {
-		return agenttest.FinalResponse("done")
-	})
-	c.Register(f)
-
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-
-	collect := drainEvents(sess)
-
-	ctx := tripwireCtx(t)
-	_, err := sess.ProcessInput(ctx, "list files", nil)
-	if err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-	sess.Close()
-	evs := collect()
-
-	for _, ev := range evs {
-		if d, ok := ev.Data.(events.ToolCallStartData); ok {
-			if d.Description == "List project files" {
-				return // success
+		if d, ok := ev.Data.(events.SessionEndData); ok {
+			endCount++
+			if d.Reason == "input_complete" {
+				inputCompleteEnd = true
 			}
 		}
 	}
-	t.Fatal("TOOL_CALL_START event should include description field from tool intent")
+	if !inputCompleteEnd {
+		t.Fatalf("expected SESSION_END with reason=input_complete")
+	}
+	if endCount != 1 {
+		t.Fatalf("expected exactly 1 SESSION_END event, got %d", endCount)
+	}
 }
 
-// A write to an existing file the session never read carries the guard's warning
-// ahead of the write's result; a write after a read, or of a new file, does not.
-func TestSession_ReadBeforeWrite(t *testing.T) {
+type errAdapter struct {
+	name  string
+	err   error
+	calls int
+}
+
+func (a *errAdapter) Name() string { return a.name }
+func (a *errAdapter) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
+	_ = ctx
+	_ = req
+	a.calls++
+	return llm.Response{}, a.err
+}
+func (a *errAdapter) Stream(ctx context.Context, req llm.Request) (llm.Stream, error) {
+	_ = ctx
+	_ = req
+	return nil, llm.ErrStreamUnsupported
+}
+
+type flaky429Adapter struct {
+	name      string
+	failCount int
+	calls     int
+}
+
+func (a *flaky429Adapter) Name() string { return a.name }
+func (a *flaky429Adapter) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
+	_ = ctx
+	_ = req
+	a.calls++
+	if a.calls <= a.failCount {
+		return llm.Response{}, llm.ErrorFromHTTPStatus(a.name, 429, "rate limited", nil, nil)
+	}
+	return agenttest.FinalResponse("ok"), nil
+}
+func (a *flaky429Adapter) Stream(ctx context.Context, req llm.Request) (llm.Stream, error) {
+	_ = ctx
+	_ = req
+	return nil, llm.ErrStreamUnsupported
+}
+
+type captureEnv struct {
+	wd string
+
+	mu        sync.Mutex
+	lastCmd   string
+	lastTOms  int
+	lastWdArg string
+	calls     []captureCall // all ExecCommand invocations
+}
+
+type captureCall struct {
+	Command   string
+	TimeoutMS int
+	WorkDir   string
+}
+
+func (e *captureEnv) Initialize() error { return nil }
+func (e *captureEnv) Cleanup()          {}
+
+func (e *captureEnv) WorkingDirectory() string { return e.wd }
+func (e *captureEnv) Platform() string         { return "linux" }
+func (e *captureEnv) OSVersion() string        { return "test" }
+
+func (e *captureEnv) ReadFile(path string, offsetLine *int, limitLines *int) (string, error) {
+	return "", errors.New("not implemented")
+}
+func (e *captureEnv) WriteFile(path string, content string) (string, error) {
+	return "", errors.New("not implemented")
+}
+func (e *captureEnv) EditFile(path string, oldString string, newString string, replaceAll bool) (string, error) {
+	return "", errors.New("not implemented")
+}
+func (e *captureEnv) FileExists(path string) bool { return false }
+func (e *captureEnv) Glob(_ context.Context, pattern string, basePath string, includeIgnored ...bool) ([]string, error) {
+	return nil, errors.New("not implemented")
+}
+func (e *captureEnv) Grep(ctx context.Context, pattern string, path string, globFilter string, caseInsensitive bool, maxResults int, outputMode string, contextLines ...int) (string, error) {
+	return "", errors.New("not implemented")
+}
+func (e *captureEnv) ListDirectory(path string, depth int) ([]execenv.DirEntry, error) {
+	return nil, errors.New("not implemented")
+}
+func (e *captureEnv) ExecCommand(ctx context.Context, command string, timeoutMS int, workingDir string, envVars map[string]string) (execenv.ExecResult, error) {
+	_ = ctx
+	_ = envVars
+	e.mu.Lock()
+	e.lastCmd = command
+	e.lastTOms = timeoutMS
+	e.lastWdArg = workingDir
+	e.calls = append(e.calls, captureCall{Command: command, TimeoutMS: timeoutMS, WorkDir: workingDir})
+	e.mu.Unlock()
+	return execenv.ExecResult{Stdout: "ok", Stderr: "", ExitCode: 0, TimedOut: false, DurationMS: 1}, nil
+}
+
+func (e *captureEnv) LastTimeoutMS() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.lastTOms
+}
+
+// TimeoutForCommand returns the timeout used for the first ExecCommand call matching cmd.
+func (e *captureEnv) TimeoutForCommand(cmd string) (int, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, c := range e.calls {
+		if strings.Contains(c.Command, cmd) {
+			return c.TimeoutMS, true
+		}
+	}
+	return 0, false
+}
+
+type timeoutEnv struct {
+	wd string
+}
+
+func (e *timeoutEnv) Initialize() error { return nil }
+func (e *timeoutEnv) Cleanup()          {}
+
+func (e *timeoutEnv) WorkingDirectory() string { return e.wd }
+func (e *timeoutEnv) Platform() string         { return "linux" }
+func (e *timeoutEnv) OSVersion() string        { return "test" }
+func (e *timeoutEnv) ReadFile(path string, offsetLine *int, limitLines *int) (string, error) {
+	return "", errors.New("not implemented")
+}
+func (e *timeoutEnv) WriteFile(path string, content string) (string, error) {
+	return "", errors.New("not implemented")
+}
+func (e *timeoutEnv) EditFile(path string, oldString string, newString string, replaceAll bool) (string, error) {
+	return "", errors.New("not implemented")
+}
+func (e *timeoutEnv) FileExists(path string) bool { return false }
+func (e *timeoutEnv) Glob(_ context.Context, pattern string, basePath string, includeIgnored ...bool) ([]string, error) {
+	return nil, errors.New("not implemented")
+}
+func (e *timeoutEnv) Grep(ctx context.Context, pattern string, path string, globFilter string, caseInsensitive bool, maxResults int, outputMode string, contextLines ...int) (string, error) {
+	return "", errors.New("not implemented")
+}
+func (e *timeoutEnv) ListDirectory(path string, depth int) ([]execenv.DirEntry, error) {
+	return nil, errors.New("not implemented")
+}
+func (e *timeoutEnv) ExecCommand(ctx context.Context, command string, timeoutMS int, workingDir string, envVars map[string]string) (execenv.ExecResult, error) {
+	_ = ctx
+	_ = workingDir
+	_ = envVars
+	// Pretend git isn't available for this environment (session snapshot + doc discovery fall back cleanly).
+	if strings.HasPrefix(strings.TrimSpace(command), "git ") {
+		return execenv.ExecResult{ExitCode: 1}, errors.New("not a git repo")
+	}
+	return execenv.ExecResult{
+		Stdout:     "partial output\n",
+		Stderr:     "",
+		ExitCode:   124,
+		TimedOut:   true,
+		DurationMS: int64(timeoutMS),
+	}, context.DeadlineExceeded
+}
+
+func registerProbeTool(t *testing.T, sess *Session, counter *atomic.Int32) {
+	t.Helper()
+	err := sess.reg.Register(tool.RegisteredTool{
+		Definition: llm.ToolDefinition{
+			Name:        "probe_tool",
+			Description: "test probe tool",
+			Parameters: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+			},
+		},
+		Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+			counter.Add(1)
+			return "executed", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("registerProbeTool: %v", err)
+	}
+}
+
+func TestSessionGoogleSettlement_NonAuthorizingStatusesSuppressToolsAndSettleOnce(t *testing.T) {
 	t.Parallel()
-	const content = "new content"
-	for _, tc := range []struct {
-		name      string
-		exists    bool
-		readFirst bool
-		wantWarn  bool
+
+	cases := []struct {
+		name   string
+		finish llm.FinishReason
 	}{
-		{name: "existing file never read", exists: true, wantWarn: true},
-		{name: "existing file read first", exists: true, readFirst: true},
-		{name: "new file"},
-	} {
+		{name: "incomplete", finish: llm.FinishReason{Reason: llm.FinishReasonLength, Raw: "incomplete"}},
+		{name: "budget_exceeded", finish: llm.FinishReason{Reason: llm.FinishReasonLength, Raw: "budget_exceeded"}},
+		{name: "requires_continuation", finish: llm.FinishReason{Reason: llm.FinishReasonLength, Raw: "requires_continuation"}},
+		{name: "cancelled", finish: llm.FinishReason{Reason: llm.FinishReasonOther, Raw: "cancelled"}},
+	}
+
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			dir := t.TempDir()
-			path := filepath.Join(dir, "target.txt")
-			if tc.exists {
-				if err := os.WriteFile(path, []byte("original"), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			}
-			var sess *Session
-			var warning string
-			var steps []func(llm.Request) llm.Response
-			if tc.readFirst {
-				steps = append(steps, func(llm.Request) llm.Response {
-					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "c1", Name: "read_file", Arguments: json.RawMessage(`{"file_path":"target.txt"}`)})
-				})
-			}
-			steps = append(steps, func(llm.Request) llm.Response {
-				// Sampled before the write runs: afterwards the guard counts the
-				// file as known.
-				warning = sess.fileToolTracker(sess.currentEnv()).ReadBeforeWriteWarning("target.txt")
-				return agenttest.ToolCallResponse(llm.ToolCallData{ID: "c2", Name: "write_file", Arguments: json.RawMessage(`{"file_path":"target.txt","content":"` + content + `"}`)})
-			}, func(llm.Request) llm.Response { return agenttest.FinalResponse("done") })
-			c := llm.NewClient()
-			c.Register(newFakeAdapter("openai", steps...))
-			sess = newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
+			stateDir := t.TempDir()
+			interactionID := "int_" + tc.name + "_123"
+			var modelCalls atomic.Int32
+			var toolCalls atomic.Int32
 
-			var writes []events.ToolCallEndData
-			done := make(chan struct{})
+			fa := newFakeAdapter("google", func(req llm.Request) llm.Response {
+				modelCalls.Add(1)
+				return llm.Response{
+					ID:    interactionID,
+					Model: "gemini-3-pro",
+					Message: llm.Message{
+						Role: llm.RoleAssistant,
+						Content: []llm.ContentPart{
+							{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{
+								GoogleInteraction: true,
+								GoogleInstance:    "google",
+								GoogleModel:       "gemini-3-pro",
+								Signature:         "sig_partial_" + tc.name,
+								Summary:           []string{"partial reasoning"},
+							}},
+							{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
+								ID:        "call_probe_1",
+								Name:      "probe_tool",
+								Arguments: json.RawMessage(`{}`),
+								Type:      "function",
+							}},
+						},
+					},
+					Finish: tc.finish,
+				}
+			})
+
+			c := llm.NewClient()
+			c.Register(fa)
+			sess, err := NewSession(c, withTestSessionNamer(c, newGeminiProfile("gemini-3-pro")), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{
+				StateDir: stateDir,
+				testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+			})
+			if err != nil {
+				t.Fatalf("NewSession: %v", err)
+			}
+			defer sess.Close()
+			registerProbeTool(t, sess, &toolCalls)
+
+			var collected []events.SessionEvent
+			doneDrain := make(chan struct{})
 			go func() {
-				defer close(done)
+				defer close(doneDrain)
 				for ev := range sess.Events() {
-					if d, ok := ev.Data.(events.ToolCallEndData); ok && d.ToolName == "write_file" {
-						writes = append(writes, d)
-					}
+					collected = append(collected, ev)
 				}
 			}()
-			if _, err := sess.ProcessInput(t.Context(), "write the file", nil); err != nil {
-				t.Fatal(err)
-			}
-			sess.Close()
-			<-done
 
-			if (warning != "") != tc.wantWarn {
-				t.Fatalf("guard warning = %q, want one: %t", warning, tc.wantWarn)
+			_, runErr := sess.ProcessInput(context.Background(), "run tool", nil)
+			if runErr == nil {
+				t.Fatalf("expected non-nil error for non-authorizing status %q", tc.name)
 			}
-			if got, err := os.ReadFile(path); err != nil || string(got) != content {
-				t.Fatalf("file = %q (%v), want %q", got, err, content)
+			if got := modelCalls.Load(); got != 1 {
+				t.Fatalf("model calls = %d, want 1", got)
 			}
-			// The same write again reports the plain result.
-			plain, err := sess.currentEnv().WriteFile("target.txt", content)
-			if err != nil {
-				t.Fatal(err)
+			if got := toolCalls.Load(); got != 0 {
+				t.Fatalf("tool handler calls = %d, want 0", got)
 			}
-			if len(writes) != 1 || writes[0].Error != "" || writes[0].Output != warning+plain {
-				t.Fatalf("write_file results = %+v, want one reading %q", writes, warning+plain)
+			if got := sess.State(); got != SessionIdle {
+				t.Fatalf("State = %q, want %q", got, SessionIdle)
+			}
+			if got := sess.WireState(); got != appwire.ThreadStatusSystemError {
+				t.Fatalf("WireState = %q, want %q", got, appwire.ThreadStatusSystemError)
+			}
+
+			sess.Close()
+			<-doneDrain
+
+			// Verify EventError surfaced interaction ID and raw status.
+			var sawError bool
+			for _, ev := range collected {
+				if ev.Kind == events.EventError {
+					if data, ok := ev.Data.(events.ErrorData); ok {
+						sawError = true
+						if !strings.Contains(data.Error, interactionID) || !strings.Contains(data.Error, tc.finish.Raw) {
+							t.Fatalf("EventError.Error = %q, want both %q and %q", data.Error, interactionID, tc.finish.Raw)
+						}
+					}
+				}
+			}
+			if !sawError {
+				t.Fatal("missing EventError on failure settlement")
+			}
+
+			// Verify .transcript.jsonl persisted TurnAssistant with surviving ContentThinking
+			// (skipHistory=false even with empty text) and zero ContentToolCall parts, plus TurnFailure.
+			entries := transcripttest.ReadPersistedEntries(t, stateDir, sess.ID())
+			var sawAssistant, sawThinking, sawFailure bool
+			for _, entry := range entries {
+				switch entry.Turn.Kind {
+				case schema.TurnAssistant:
+					sawAssistant = true
+					for _, p := range entry.Turn.Message.Content {
+						if p.Kind == llm.ContentToolCall {
+							t.Fatalf("persisted TurnAssistant still contained ContentToolCall: %+v", p.ToolCall)
+						}
+						if p.Kind == llm.ContentThinking && p.Thinking != nil && p.Thinking.Signature == "sig_partial_"+tc.name {
+							sawThinking = true
+						}
+					}
+				case schema.TurnFailure:
+					sawFailure = true
+					if entry.Turn.Error == nil || !strings.Contains(entry.Turn.Error.Message, interactionID) || !strings.Contains(entry.Turn.Error.Message, tc.finish.Raw) {
+						t.Fatalf("TurnFailure = %+v, want interaction ID %q and status %q", entry.Turn.Error, interactionID, tc.finish.Raw)
+					}
+				}
+			}
+			if !sawAssistant || !sawThinking {
+				t.Fatalf("surviving thinking not persisted in TurnAssistant: sawAssistant=%v sawThinking=%v", sawAssistant, sawThinking)
+			}
+			if !sawFailure {
+				t.Fatal("missing TurnFailure in transcript")
 			}
 		})
 	}
 }
 
-func TestSession_ReasoningEffort_MediumPassedThrough(t *testing.T) {
+func TestSessionGoogleSettlement_ContentFilterSuppressesToolsAndFallsThroughToNoToolCalls(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
+	stateDir := t.TempDir()
+	var modelCalls atomic.Int32
+	var toolCalls atomic.Int32
 
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		return agenttest.FinalResponse("done")
-	})
-	c.Register(f)
-
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		ReasoningEffort: "medium",
-	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
-
-	ctx := tripwireCtx(t)
-	if _, err := sess.ProcessInput(ctx, "hello", nil); err != nil {
-		t.Fatal(err)
-	}
-	sess.Close()
-
-	reqs := f.Requests()
-	if len(reqs) == 0 {
-		t.Fatal("no requests recorded")
-	}
-	if reqs[0].ReasoningEffort == nil || *reqs[0].ReasoningEffort != "medium" {
-		t.Fatalf("reasoning_effort: got %#v, want 'medium'", reqs[0].ReasoningEffort)
-	}
-}
-
-func TestSession_TaskListUpdateEscalatesReasoningEffort(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-
-	taskListCall := func(id string, args string) llm.Response {
-		return llm.Response{Message: llm.Message{
-			Role: llm.RoleAssistant,
-			Content: []llm.ContentPart{{
-				Kind:     llm.ContentToolCall,
-				ToolCall: &llm.ToolCallData{ID: id, Name: "task_list", Arguments: json.RawMessage(args)},
-			}},
-		}}
-	}
-
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		return taskListCall("c1", `{"add":[{"type":"implement","description":"work","prompt":"do stuff"}]}`)
-	}, func(req llm.Request) llm.Response {
-		return taskListCall("c2", `{"update":[{"id":1,"status":"in_progress"}]}`)
-	}, func(req llm.Request) llm.Response {
-		return taskListCall("c3", `{"update":[{"id":1,"status":"in_progress","reasoning_effort":"high"}]}`)
-	}, func(req llm.Request) llm.Response {
-		return agenttest.FinalResponse("done")
-	})
-	c.Register(f)
-
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		ReasoningEffort: "low",
-	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
-
-	ctx := tripwireCtx(t)
-	if _, err := sess.ProcessInput(ctx, "hello", nil); err != nil {
-		t.Fatal(err)
-	}
-	sess.Close()
-
-	reqs := f.Requests()
-	if len(reqs) < 4 {
-		t.Fatalf("expected >=4 requests, got %d", len(reqs))
-	}
-
-	// Request 0-2 should have effort=low (session default, no task override yet or task has no effort set).
-	for i := range 3 {
-		if reqs[i].ReasoningEffort == nil || *reqs[i].ReasoningEffort != "low" {
-			t.Fatalf("req[%d] reasoning_effort: got %#v, want 'low'", i, reqs[i].ReasoningEffort)
-		}
-	}
-
-	// Request 3 (after task escalated to high) should have effort=high.
-	if reqs[3].ReasoningEffort == nil || *reqs[3].ReasoningEffort != "high" {
-		t.Fatalf("req[3] reasoning_effort after escalation: got %#v, want 'high'", reqs[3].ReasoningEffort)
-	}
-}
-
-func TestSession_TaskList_AppendAndUpdate_EmitToolStateSnapshots(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-
-	taskListCall := func(id, args string) llm.Response {
-		return llm.Response{Message: llm.Message{
-			Role: llm.RoleAssistant,
-			Content: []llm.ContentPart{{
-				Kind:     llm.ContentToolCall,
-				ToolCall: &llm.ToolCallData{ID: id, Name: "task_list", Arguments: json.RawMessage(args)},
-			}},
-		}}
-	}
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		return taskListCall("c1", `{"add":[{"type":"research","description":"Map criteria","prompt":"look at specs"},{"type":"implement","description":"Write tests","prompt":"add cases"}]}`)
-	}, func(req llm.Request) llm.Response {
-		return taskListCall("c2", `{"update":[{"id":1,"status":"done","notes":"reviewed specs"}]}`)
-	}, func(req llm.Request) llm.Response { return agenttest.FinalResponse("done") })
-	c.Register(f)
-
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-
-	ctx := tripwireCtx(t)
-	if _, err := sess.ProcessInput(ctx, "go", nil); err != nil {
-		t.Fatal(err)
-	}
-	sess.Close()
-
-	type endCall struct {
-		callID string
-		state  []task.Task
-	}
-	var ends []endCall
-	for ev := range sess.Events() {
-		d, ok := ev.Data.(events.ToolCallEndData)
-		if !ok {
-			continue
-		}
-		if d.ToolName != "task_list" {
-			continue
-		}
-		if len(d.ToolState) == 0 {
-			t.Fatalf("TOOL_CALL_END for task_list missing tool_state; data=%+v", d)
-		}
-		var tasks []task.Task
-		if err := json.Unmarshal(d.ToolState, &tasks); err != nil {
-			t.Fatalf("tool_state not a []Task: %v; raw=%s", err, d.ToolState)
-		}
-		ends = append(ends, endCall{callID: d.CallID, state: tasks})
-	}
-
-	if len(ends) < 2 {
-		t.Fatalf("expected >=2 task_list TOOL_CALL_END events, got %d", len(ends))
-	}
-
-	// After append (c1): both tasks present, no statuses yet in "done".
-	appendState := ends[0]
-	if appendState.callID != "c1" {
-		t.Errorf("first task_list end: call_id %q, want c1", appendState.callID)
-	}
-	if len(appendState.state) != 2 {
-		t.Fatalf("append state should have 2 tasks, got %d: %+v", len(appendState.state), appendState.state)
-	}
-	if appendState.state[0].Description != "Map criteria" {
-		t.Errorf("append state[0].Description: %q, want %q", appendState.state[0].Description, "Map criteria")
-	}
-	if appendState.state[0].ID != 1 {
-		t.Errorf("append state[0].ID: %d, want 1", appendState.state[0].ID)
-	}
-
-	// After update (c2): task 1 marked done, description preserved.
-	updateState := ends[1]
-	if updateState.callID != "c2" {
-		t.Errorf("second task_list end: call_id %q, want c2", updateState.callID)
-	}
-	if len(updateState.state) < 1 || updateState.state[0].Status != task.TaskDone {
-		t.Errorf("update state[0].Status: %+v, want done", updateState.state)
-	}
-	if len(updateState.state) >= 1 && updateState.state[0].Description != "Map criteria" {
-		t.Errorf("update state[0] description should be preserved; got %q", updateState.state[0].Description)
-	}
-}
-
-func TestSession_ReasoningEffort_EmptyGetsDefaultEffort(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		return agenttest.FinalResponse("done")
-	})
-	c.Register(f)
-
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		// ReasoningEffort left empty — no override.
-	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
-
-	ctx := tripwireCtx(t)
-	if _, err := sess.ProcessInput(ctx, "hello", nil); err != nil {
-		t.Fatal(err)
-	}
-	sess.Close()
-
-	reqs := f.Requests()
-	if len(reqs) == 0 {
-		t.Fatal("no requests recorded")
-	}
-	if reqs[0].ReasoningEffort == nil || *reqs[0].ReasoningEffort != "medium" {
-		t.Fatalf("expected the default medium ReasoningEffort (no override), got %#v", reqs[0].ReasoningEffort)
-	}
-}
-
-// Disable aliases are accepted at session construction and behave as the
-// explicit off: gpt-5.2's ladder lists a none level (gpt-5.1+ family), so the
-// alias normalizes to "none" and rides the request as that level rather than
-// being rejected or filled in with the medium default every unconfigured
-// session gets. The Responses builder puts it on the wire from there.
-func TestSession_ReasoningEffort_DisableAliasIsExplicitOff(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		return agenttest.FinalResponse("done")
-	})
-	c.Register(f)
-
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		ReasoningEffort: "off",
-	})
-	if err != nil {
-		t.Fatalf("NewSession: %v (disable aliases must be accepted and normalized)", err)
-	}
-	defer sess.Close()
-
-	ctx := tripwireCtx(t)
-	if _, err := sess.ProcessInput(ctx, "hello", nil); err != nil {
-		t.Fatal(err)
-	}
-	sess.Close()
-
-	reqs := f.Requests()
-	if len(reqs) == 0 {
-		t.Fatal("no requests recorded")
-	}
-	if reqs[0].ReasoningEffort == nil || *reqs[0].ReasoningEffort != "none" {
-		t.Fatalf("ReasoningEffort = %v, want the explicit none level on the request", reqs[0].ReasoningEffort)
-	}
-}
-
-func TestSubagent_MaxTurns_DefaultsTo500_NotInheritedFromParent(t *testing.T) {
-	t.Parallel()
-	c := llm.NewClient()
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		return agenttest.FinalResponse("done")
-	})
-	c.Register(f)
-	dir := t.TempDir()
-	// Parent has MaxTurns=100.
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("test-model")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{StateDir: t.TempDir(), MaxTurns: 100})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sess.Close()
-
-	agentID := spawnRuntimeAgent(t, sess, delegateArgs{Task: "test task"})
-	sub := sess.getSub(agentID)
-	if sub == nil {
-		t.Fatal("subagent not found")
-	}
-	sub.sess.mu.Lock()
-	mt := sub.sess.cfg.MaxTurns
-	sub.sess.mu.Unlock()
-	if mt != 500 {
-		t.Fatalf("subagent MaxTurns=%d, want 500 (should not inherit parent's 100)", mt)
-	}
-}
-
-func TestSession_Subagent_IndependentHistory(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		return llm.Response{
-			Message: llm.Message{
-				Role: llm.RoleAssistant,
-				Content: []llm.ContentPart{
-					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
-						ID:        "s1",
-						Name:      "shell",
-						Arguments: json.RawMessage(`{"command":"echo sub"}`),
-						Type:      "function",
-					}},
+	fa := newFakeAdapter("google",
+		func(req llm.Request) llm.Response {
+			modelCalls.Add(1)
+			return llm.Response{
+				ID:    "int_cf_1",
+				Model: "gemini-3-pro",
+				Message: llm.Message{
+					Role: llm.RoleAssistant,
+					Content: []llm.ContentPart{
+						{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
+							ID:        "call_cf_1",
+							Name:      "probe_tool",
+							Arguments: json.RawMessage(`{}`),
+							Type:      "function",
+						}},
+					},
 				},
-			},
-		}
-	}, func(req llm.Request) llm.Response {
-		return agenttest.FinalResponse("subagent done")
-	})
-	c.Register(f)
-
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		StateDir:         t.TempDir(),
-		MaxSubagentDepth: 1,
-	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
-
-	agentID := spawnRuntimeAgent(t, sess, delegateArgs{Task: "do something"})
-	waitForRuntimeSubagent(t, sess, agentID)
-
-	// The parent may record the delegate's completion, but none of the
-	// delegate's own tool traffic.
-	sess.mu.Lock()
-	defer sess.mu.Unlock()
-	for _, turn := range sess.history {
-		for _, part := range turn.Message.Content {
-			if part.ToolCall != nil && part.ToolCall.ID == "s1" {
-				t.Fatalf("subagent tool call leaked into the parent history: %+v", turn.Kind)
+				Finish: llm.FinishReason{Reason: llm.FinishReasonContentFilter, Raw: "safety"},
 			}
-			if part.ToolResult != nil && part.ToolResult.ToolCallID == "s1" {
-				t.Fatalf("subagent tool result leaked into the parent history: %+v", turn.Kind)
-			}
-		}
-	}
-}
+		},
+		func(req llm.Request) llm.Response {
+			modelCalls.Add(1)
+			return agenttest.CommunicateResponse(true, "recovered after content filter")
+		},
+	)
 
-func TestSession_Subagent_SharedFilesystem(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
 	c := llm.NewClient()
-
-	if err := os.WriteFile(filepath.Join(dir, "shared.txt"), []byte("hello from parent"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		return llm.Response{
-			Message: llm.Message{
-				Role: llm.RoleAssistant,
-				Content: []llm.ContentPart{
-					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
-						ID:        "s1",
-						Name:      "read_file",
-						Arguments: json.RawMessage(`{"file_path":"shared.txt"}`),
-						Type:      "function",
-					}},
-				},
-			},
-		}
-	}, func(req llm.Request) llm.Response {
-		return agenttest.FinalResponse("read it")
-	})
-	c.Register(f)
-
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		StateDir:         t.TempDir(),
-		MaxSubagentDepth: 1,
+	c.Register(fa)
+	sess, err := NewSession(c, withTestSessionNamer(c, newGeminiProfile("gemini-3-pro")), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{
+		StateDir: stateDir,
+		testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
 	})
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
 	defer sess.Close()
+	eventsDone := captureSessionEvents(sess)
+	registerProbeTool(t, sess, &toolCalls)
 
-	agentID := spawnRuntimeAgent(t, sess, delegateArgs{Task: "read shared.txt"})
-	waitForRuntimeSubagent(t, sess, agentID)
+	out, runErr := sess.ProcessInput(context.Background(), "trigger safety", nil)
+	sess.Close()
+	captured := <-eventsDone
+	if runErr != nil {
+		t.Fatalf("ProcessInput: %v", runErr)
+	}
+	if out != "recovered after content filter" {
+		t.Fatalf("output = %q, want recovered message", out)
+	}
+	if got := toolCalls.Load(); got != 0 {
+		t.Fatalf("tool handler calls = %d, want 0", got)
+	}
+	if got := modelCalls.Load(); got != 2 {
+		t.Fatalf("model calls = %d, want 2 (fell through to no-tool-call recovery)", got)
+	}
+	if got := refusalWarnings(captured); len(got) != 0 {
+		t.Fatalf("google content_filter emitted unexpected refusal warnings: %+v", got)
+	}
 
-	for _, req := range f.Requests() {
-		for _, msg := range req.Messages {
-			for _, p := range msg.Content {
-				if p.Kind == llm.ContentToolResult && strings.Contains(fmt.Sprint(p.ToolResult.Content), "hello from parent") {
-					return
+	entries := transcripttest.ReadPersistedEntries(t, stateDir, sess.ID())
+	for _, entry := range entries {
+		if entry.Turn.Kind == schema.TurnAssistant {
+			for _, p := range entry.Turn.Message.Content {
+				if p.Kind == llm.ContentToolCall && p.ToolCall != nil && p.ToolCall.ID == "call_cf_1" {
+					t.Fatal("content_filter response persisted suppressed ContentToolCall")
 				}
 			}
 		}
 	}
-	t.Fatal("subagent did not receive parent-written file content via shared filesystem")
 }
 
-// GAP-2.16: Round limit returns typed exhaustion and preserves partial text.
-func TestSession_RoundLimit_ReturnsTypedErrorAndPartialOutput(t *testing.T) {
+func TestSessionGoogleSettlement_StreamingResetsCommunicatePreviewOnNonAuthorizingStatus(t *testing.T) {
 	t.Parallel()
-	toolMsg := roundLimitToolMsg
 
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response { return toolMsg("1", "round one") }, func(req llm.Request) llm.Response { return toolMsg("2", "round two") })
-	sess := newRoundLimitSession(t, 2, f)
-	drainEvents(sess)
-
-	ctx := tripwireCtx(t)
-	out, err := sess.ProcessInput(ctx, "loop", nil)
-	requireBudgetExhaustion(t, err, exhaustedBudgetToolRounds, 2, true)
-	if out != "round two" {
-		t.Fatalf("round limit output = %q, want %q", out, "round two")
-	}
-}
-
-// GAP-2.17: Turn limit uses >= so MaxTurns=2 allows exactly 2 inputs.
-func TestSession_TurnLimit_UsesGreaterEqual(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		return wrapCommunicateResponse(llm.Response{Message: llm.Assistant("ok1"), Finish: llm.FinishReason{Reason: "stop"}})
-	}, func(req llm.Request) llm.Response {
-		return wrapCommunicateResponse(llm.Response{Message: llm.Assistant("ok2"), Finish: llm.FinishReason{Reason: "stop"}})
+	call := communicateCall("comm_preview_1", "partial message")
+	client := llm.NewClient()
+	client.Register(&streamingAdapter{
+		name: "google",
+		streamScript: func(st *llm.ChanStream) {
+			st.Send(llm.StreamEvent{Type: llm.StreamEventStreamStart})
+			st.Send(llm.StreamEvent{Type: llm.StreamEventToolCallStart, ToolCall: &llm.ToolCallData{ID: call.ID, Name: call.Name, Type: "function"}})
+			st.Send(llm.StreamEvent{Type: llm.StreamEventToolCallDelta, ToolCall: &llm.ToolCallData{ID: call.ID, Arguments: []byte(`{"message":"partial`)}})
+			st.Send(llm.StreamEvent{Type: llm.StreamEventToolCallEnd, ToolCall: &call})
+			finish := llm.FinishReason{Reason: llm.FinishReasonLength, Raw: "incomplete"}
+			st.Send(llm.StreamEvent{Type: llm.StreamEventFinish, FinishReason: &finish})
+		},
 	})
-	c.Register(f)
-
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		MaxTurns: 2,
+	policy := llm.RetryPolicy{MaxRetries: 0}
+	sess, err := NewSession(client, withTestSessionNamer(client, newGeminiProfile("gemini-3-pro")), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{
+		LLMRetryPolicy: &policy,
+		testOnly:       testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
 	})
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	drainEvents(sess)
-	defer sess.Close()
+	recorder := startPreviewEventRecorder(sess)
 
-	ctx := tripwireCtx(t)
-
-	// Turn 1 succeeds.
-	_, err = sess.ProcessInput(ctx, "first", nil)
-	if err != nil {
-		t.Fatalf("first input should succeed: %v", err)
+	_, runErr := sess.ProcessInput(context.Background(), "stream incomplete", nil)
+	if runErr == nil {
+		t.Fatal("expected error for streamed incomplete Google status")
 	}
+	evs := recorder.stop(sess)
 
-	// Turn 2 succeeds.
-	_, err = sess.ProcessInput(ctx, "second", nil)
-	if err != nil {
-		t.Fatalf("second input should succeed: %v", err)
+	var sawPreviewStart, sawPreviewReset bool
+	for _, ev := range evs {
+		switch ev.Kind {
+		case events.EventCommunicatePreviewStart:
+			if d, ok := ev.Data.(events.CommunicatePreviewStartData); ok && d.CallID == call.ID {
+				sawPreviewStart = true
+			}
+		case events.EventCommunicatePreviewReset:
+			if d, ok := ev.Data.(events.CommunicatePreviewResetData); ok && d.CallID == call.ID {
+				sawPreviewReset = true
+			}
+		case events.EventToolCallStart, events.EventToolCallEnd:
+			t.Fatalf("unexpected tool execution event on incomplete status: %+v", ev)
+		}
 	}
-
-	// Turn 3 should be rejected (turns=2 >= MaxTurns=2).
-	_, err = sess.ProcessInput(ctx, "third", nil)
-	requireBudgetExhaustion(t, err, exhaustedBudgetTurns, 2, false)
-}
-
-// GAP-2.04: Turn limit returns typed, non-resumable exhaustion.
-func TestSession_TurnLimit_ReturnsTypedError(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		return wrapCommunicateResponse(llm.Response{Message: llm.Assistant("ok"), Finish: llm.FinishReason{Reason: "stop"}})
-	})
-	c.Register(f)
-
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		MaxTurns: 1,
-	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	drainEvents(sess)
-	defer sess.Close()
-
-	ctx := tripwireCtx(t)
-
-	// Turn 1 succeeds.
-	_, err = sess.ProcessInput(ctx, "first", nil)
-	if err != nil {
-		t.Fatalf("first input should succeed: %v", err)
-	}
-
-	// Turn 2 should be rejected with typed exhaustion.
-	_, err = sess.ProcessInput(ctx, "second", nil)
-	requireBudgetExhaustion(t, err, exhaustedBudgetTurns, 1, false)
-}
-func TestSession_SetsIdleTimeoutWithoutTotalDeadline(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		return agenttest.FinalResponse("done")
-	})
-	c.Register(f)
-
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-
-	_, _ = sess.ProcessInput(context.Background(), "hello", nil)
-
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if len(f.requests) == 0 {
-		t.Fatal("expected at least one request")
-	}
-	req := f.requests[0]
-	if req.AdapterTimeout == nil {
-		t.Fatal("Session should set AdapterTimeout on the LLM request")
-	}
-	if req.AdapterTimeout.Request != 0 {
-		t.Errorf("Request timeout should be disabled, got %v", req.AdapterTimeout.Request)
-	}
-	if req.AdapterTimeout.StreamRead != 10*time.Minute {
-		t.Errorf("Response idle timeout should be 10 minutes, got %v", req.AdapterTimeout.StreamRead)
+	if !sawPreviewStart || !sawPreviewReset {
+		t.Fatalf("expected streamed communicate preview start and reset, got start=%v reset=%v", sawPreviewStart, sawPreviewReset)
 	}
 }
 
-func TestSession_Subagent_AutoNudgeOnEmptyResponseExhaustion(t *testing.T) {
+// ── Site 2: registerCoreTools (no legacy web_search function tool) ────────
+
+// webSearchIsWired reports whether registerCoreTools registers the web_search
+// function tool for the given session.
+func webSearchIsWired(t *testing.T, sess *Session) bool {
+	t.Helper()
+	reg := tool.NewRegistry()
+	if err := registerCoreTools(reg, sess); err != nil {
+		t.Fatalf("registerCoreTools: %v", err)
+	}
+	return reg.Get("web_search") != nil
+}
+
+// TestWebSearchToolAbsentForANamedGoogleInstance verifies that even a named
+// google instance with WebSearch enabled never gets a client-side web_search
+// function tool registered.
+func TestWebSearchToolAbsentForANamedGoogleInstance(t *testing.T) {
 	t.Parallel()
+	renamedGemini := withWebSearch(namedInstanceProfile("myai", "google", "gemini-2.5-pro"), true)
+
 	dir := t.TempDir()
+	sess := &Session{
+		profile: renamedGemini,
+		env:     execenv.NewLocalExecutionEnvironment(dir),
+	}
+
+	if webSearchIsWired(t, sess) {
+		t.Fatalf("web_search unexpectedly registered by registerCoreTools for renamed google instance (protocol %q)",
+			renamedGemini.Protocol())
+	}
+}
+
+// TestWebSearchToolAbsentForTheGoogleInstance verifies the baseline google
+// instance does not register web_search.
+func TestWebSearchToolAbsentForTheGoogleInstance(t *testing.T) {
+	t.Parallel()
+	geminiProfile := withWebSearch(newGeminiProfile("gemini-2.5-pro"), true)
+
+	dir := t.TempDir()
+	sess := &Session{
+		profile: geminiProfile,
+		env:     execenv.NewLocalExecutionEnvironment(dir),
+	}
+
+	if webSearchIsWired(t, sess) {
+		t.Fatalf("web_search unexpectedly registered by registerCoreTools for gemini profile (protocol %q)",
+			geminiProfile.Protocol())
+	}
+}
+
+// TestWebSearchToolAbsentWhenTheRowServesNone verifies no web_search tool is registered.
+func TestWebSearchToolAbsentWhenTheRowServesNone(t *testing.T) {
+	t.Parallel()
+	profile := withWebSearch(newGeminiProfile("gemini-2.5-pro"), false)
+	if profile.SupportsWebSearch() {
+		t.Fatal("pre-condition: SupportsWebSearch = true, want false")
+	}
+
+	sess := &Session{
+		profile: profile,
+		env:     execenv.NewLocalExecutionEnvironment(t.TempDir()),
+	}
+
+	if webSearchIsWired(t, sess) {
+		t.Fatal("registerCoreTools wired web_search for a google model that serves none")
+	}
+}
+
+// TestWebSearchToolAbsentOnTheOpenAISurface verifies that registerCoreTools
+// does NOT wire the web_search function tool on the OpenAI surface, which uses
+// native web search via req.WebSearch instead.
+func TestWebSearchToolAbsentOnTheOpenAISurface(t *testing.T) {
+	t.Parallel()
+	openaiProfile := NewOpenAIProfile("gpt-5.5")
+
+	dir := t.TempDir()
+	sess := &Session{
+		profile: openaiProfile,
+		env:     execenv.NewLocalExecutionEnvironment(dir),
+	}
+
+	if webSearchIsWired(t, sess) {
+		t.Fatalf("registerCoreTools wired web_search for openai (protocol %q) — must use native web search instead",
+			openaiProfile.Protocol())
+	}
+}
+
+// ── Site 3: renderSystemPrompt surface ─────────────────────────────────────
+
+// TestSystemPromptSurfaceFollowsTheVendorForANamedInstance: a session on an
+// openai instance under a user-assigned name (id "work") renders its prompt
+// for the openai surface. The prompt keys on the surface, so it follows the
+// vendor rather than the name.
+func TestSystemPromptSurfaceFollowsTheVendorForANamedInstance(t *testing.T) {
+	t.Parallel()
 	c := llm.NewClient()
-
-	var mu sync.Mutex
-	callCount := 0
-	recoveringStep := func(req llm.Request) llm.Response {
-		mu.Lock()
-		callCount++
-		mu.Unlock()
-		return agenttest.EmptyResponse()
-	}
-	f := newFakeAdapter("openai", append(agenttest.RepeatSteps(recoveringStep, 4), func(req llm.Request) llm.Response {
-		mu.Lock()
-		callCount++
-		mu.Unlock()
-		return agenttest.FinalResponse("Recovered after nudge")
-	})...)
-	c.Register(f)
-
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.3-codex")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		StateDir:         t.TempDir(),
-		MaxSubagentDepth: 1,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	drainEvents(sess)
+	c.Register(&fakeAdapter{name: "work"})
+	renamedProfile := namedOpenAIInstanceProfile("work", "gpt-5.5")
+	sess := newSession(t, withClient(c), withProfile(renamedProfile), withDir(t.TempDir()), withConfig(SessionConfig{}))
 	defer sess.Close()
-
-	agentID := spawnRuntimeAgent(t, sess, delegateArgs{Task: "survey the project"})
-	result := waitForRuntimeSubagent(t, sess, agentID)
-	if !strings.Contains(result.Output, "Recovered after nudge") {
-		t.Errorf("expected nudged subagent to report findings via communicate, got: %q", result.Output)
+	data, _ := sess.buildPromptData(sess.env)
+	if got := data.Surface; got != registry.SurfaceOpenAI {
+		t.Fatalf("prompt surface = %q, want %q for instance %q", got, registry.SurfaceOpenAI, renamedProfile.ID())
 	}
-	mu.Lock()
-	cc := callCount
-	mu.Unlock()
-	if cc != 5 {
-		t.Errorf("expected 5 LLM calls (4 empty + nudge), got %d", cc)
+}
+
+// TestSystemPromptSurfaceIsGenericForACompatInstance: a chat-completions
+// instance renders its prompt for the generic surface, so it gets none of the
+// openai-only guidance.
+func TestSystemPromptSurfaceIsGenericForACompatInstance(t *testing.T) {
+	t.Parallel()
+	c := llm.NewClient()
+	c.Register(&fakeAdapter{name: "openai-compatible"})
+	compatProfile := testOpenAICompatProfile("openai-compatible", "gpt-4o", 128_000)
+	sess := newSession(t, withClient(c), withProfile(compatProfile), withDir(t.TempDir()), withConfig(SessionConfig{}))
+	defer sess.Close()
+	data, _ := sess.buildPromptData(sess.env)
+	if got := data.Surface; got != registry.SurfaceGeneric {
+		t.Fatalf("prompt surface = %q, want %q", got, registry.SurfaceGeneric)
 	}
 }

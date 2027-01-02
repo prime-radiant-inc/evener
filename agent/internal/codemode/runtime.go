@@ -67,59 +67,80 @@ type AgentHost interface {
 	TeardownCell(ctx context.Context, cellID string) []string
 }
 
-// SessionHost provides the narrow session callbacks required by Runtime.
-type SessionHost interface {
-	SessionID() string
-	SessionWorkDir() string
-	Clock() clock.Clock
-	CodeModeEnabled() bool
-	IsDirectMode() bool
-	IsClosingOrClosed() bool
-	IsToolHookStopped() bool
-	AbortIfClosing(outerTurnCtx context.Context) error
-	AdmitToolExecution(outerTurnCtx context.Context) error
-
-	// Tool registry & catalog
-	CanonicalToolName(name string) string
-	ResultToolName() string
-	ToolNameMap() map[string]string
-	LookupTool(canonical string) (ToolDescriptor, bool)
-	ListTools() []ToolDescriptor
-	MCPToolNamespaces() map[string]string
-	ShellNestedDescription() string
-	RunCodeLimit() schema.ToolOutputLimit
-
-	// Context & dispatch
-	NestedDispatchContext(cellCtx context.Context, meta NestedCallContext) context.Context
-	OuterCallIDFromContext(ctx context.Context) string
-	DispatchToolCall(ctx context.Context, call llm.ToolCallData, emitStream bool) tool.ExecResult
-	EscalationAllowed(toolName string, denied *sandbox.DeniedError) bool
-	EscalateSandboxDenial(dispatchCtx context.Context, outerCallID string, call llm.ToolCallData, res tool.ExecResult) tool.ExecResult
-
-	// Hooks
-	HasPreToolHooks() bool
-	HasPostToolHooks() bool
-	RunPreToolHooks(ctx context.Context, call *llm.ToolCallData, prep toolexec.PrepareResult) (*tool.ExecResult, bool)
-	RunPreToolHooksWithUpdated(ctx context.Context, call *llm.ToolCallData, prep toolexec.PrepareResult) (*tool.ExecResult, map[string]any)
-	RunPostToolHooksWithStatus(ctx context.Context, call llm.ToolCallData, res tool.ExecResult) (*tool.ExecResult, bool, string)
-
-	// Events, watch, artifacts, LLM
-	EmitCodeCallActivity(ev events.CodeCallActivityData)
-	NotifyNestedToolWatch(toolName, callID string, args json.RawMessage, output, errText string, toolState json.RawMessage)
-	PutArtifact(data string) (string, error)
-	PutArtifactBytes(data []byte) (string, error)
+// ArtifactStore retains oversized tool output and arbitrary byte payloads.
+type ArtifactStore interface {
+	Put(data []byte) (string, error)
 	RetainToolArtifact(res *tool.ExecResult) string
-	TranscriptSources() *transcripttool.Sources
-	CompleteSingleShot(ctx context.Context, req singlecall.Request) singlecall.Result
+}
 
-	// Filesystem read-before-write parity
-	CurrentEnv() execenv.ExecutionEnvironment
-	ReadBeforeWriteWarning(env execenv.ExecutionEnvironment, path string) string
-	ReadBeforeWriteWarningMsg() string
-	WasFileRead(env execenv.ExecutionEnvironment, path string) bool
-	TrackReadFile(path string)
-	TrackFileChange(path string, deleted bool)
-	ClearSubtreeReadState(env execenv.ExecutionEnvironment, path string)
+// ReadTracker preserves read-before-write parity for confined Node fs
+// operations without exposing session locks.
+type ReadTracker interface {
+	WasRead(env execenv.ExecutionEnvironment, path string) bool
+	RecordRead(path string)
+	RecordChange(path string, deleted bool)
+	ClearSubtree(env execenv.ExecutionEnvironment, path string)
+}
+
+// Deps holds immutable session configuration and concrete side-effect
+// collaborators injected into Runtime at construction time.
+type Deps struct {
+	SessionID                 string
+	CodeModeEnabled           bool
+	DirectMode                bool
+	ResultToolName            string
+	ReadBeforeWriteWarningMsg string
+
+	Artifacts ArtifactStore
+	Reads     ReadTracker
+
+	TranscriptSources  func() *transcripttool.Sources
+	EmitActivity       func(ev events.CodeCallActivityData)
+	NotifyToolWatch    func(toolName, callID string, args json.RawMessage, output, errText string, toolState json.RawMessage)
+	CompleteSingleShot func(ctx context.Context, req singlecall.Request) singlecall.Result
+}
+
+// HostState is a point-in-time snapshot of mutable session flags and runtime
+// references read by Runtime without exposing locks.
+type HostState struct {
+	SessionWorkDir   string
+	Clock            clock.Clock
+	ClosingOrClosed  bool
+	ToolHookStopped  bool
+	Env              execenv.ExecutionEnvironment
+	HasPreToolHooks  bool
+	HasPostToolHooks bool
+	ToolNameMap      map[string]string
+	RunCodeLimit     schema.ToolOutputLimit
+}
+
+// CatalogSnapshot captures the session's current tool descriptors and catalog
+// metadata for run_code catalog generation.
+type CatalogSnapshot struct {
+	Tools                  []ToolDescriptor
+	NameMap                map[string]string
+	MCPNamespaces          map[string]string
+	ShellNestedDescription string
+}
+
+// NestedToolDispatch describes one admitted nested tool call and its optional
+// escalation gate (preserving escMu/pauseTimer ownership inside codemode).
+type NestedToolDispatch struct {
+	Meta           NestedCallContext
+	Call           llm.ToolCallData
+	BeforeEscalate func() (proceed bool, release func())
+}
+
+// SessionHost provides the narrow session callbacks required by Runtime.
+// All methods are safe to call without holding external locks.
+type SessionHost interface {
+	State() HostState
+	LookupTool(name string) (canonical string, desc ToolDescriptor, ok bool)
+	Catalog() CatalogSnapshot
+	AdmitExecution(outerTurnCtx context.Context, checkLease bool) error
+	RunPreToolHooks(ctx context.Context, meta NestedCallContext, call *llm.ToolCallData, prep toolexec.PrepareResult) (early *tool.ExecResult, updated map[string]any)
+	RunPostToolHooks(ctx context.Context, meta NestedCallContext, call llm.ToolCallData, res tool.ExecResult) (replacement *tool.ExecResult, stopped bool, stopReason string)
+	DispatchNestedTool(cellCtx context.Context, req NestedToolDispatch) tool.ExecResult
 }
 
 // PoolInputs holds the inputs needed to resolve a session's root-tree code
@@ -247,6 +268,7 @@ func ResolveWorkerPoolWithFacts(in PoolInputs) (pool *WorkerPool, owns bool, ful
 // state, escalation serialization mutex, cell sequence counter, and optional
 // inline delegate host.
 type Runtime struct {
+	deps     Deps
 	host     SessionHost
 	pool     *WorkerPool
 	ownsPool bool
@@ -261,9 +283,11 @@ type Runtime struct {
 	lastWorkspaceManifest  string
 }
 
-// NewRuntime creates a Runtime bound to host with the resolved worker pool.
-func NewRuntime(host SessionHost, pool *WorkerPool, ownsPool bool) *Runtime {
+// NewRuntime creates a Runtime bound to deps and host with the resolved worker
+// pool.
+func NewRuntime(deps Deps, host SessionHost, pool *WorkerPool, ownsPool bool) *Runtime {
 	return &Runtime{
+		deps:     deps,
 		host:     host,
 		pool:     pool,
 		ownsPool: ownsPool,
@@ -310,7 +334,7 @@ func (r *Runtime) HasSpawnFn() bool {
 // CanRunCode reports whether run_code is enabled AND backed by a configured
 // worker spawn capability.
 func (r *Runtime) CanRunCode() bool {
-	if r == nil || r.host == nil || !r.host.CodeModeEnabled() || r.host.IsDirectMode() {
+	if r == nil || r.host == nil || !r.deps.CodeModeEnabled || r.deps.DirectMode {
 		return false
 	}
 	return r.pool != nil && r.pool.HasSpawnFn()
@@ -344,7 +368,7 @@ func (r *Runtime) CloseSessionWorker() {
 	if r == nil || r.pool == nil || r.host == nil {
 		return
 	}
-	r.pool.CloseSessionWorker(r.host.SessionID())
+	r.pool.CloseSessionWorker(r.deps.SessionID)
 }
 
 // TeardownCell tears down any unawaited inline delegates spawned by cellID.
@@ -369,7 +393,7 @@ func (r *Runtime) WorkspaceStore() *WorkspaceStore {
 	}
 	sessionDir := ""
 	if r.host != nil {
-		sessionDir = r.host.SessionWorkDir()
+		sessionDir = r.host.State().SessionWorkDir
 	}
 	created := NewWorkspaceStore(sessionDir)
 	r.mu.Lock()
@@ -471,10 +495,17 @@ func (r *Runtime) RecordOuterToolResult(entry ResultEntry) {
 
 // EmitActivity forwards a live nested code-cell activity event to the host.
 func (r *Runtime) EmitActivity(ev events.CodeCallActivityData) {
-	if r == nil || r.host == nil {
+	if r == nil || r.deps.EmitActivity == nil {
 		return
 	}
-	r.host.EmitCodeCallActivity(ev)
+	r.deps.EmitActivity(ev)
+}
+
+func (r *Runtime) readBeforeWriteWarning(env execenv.ExecutionEnvironment, path string) string {
+	if r.deps.Reads.WasRead(env, path) || !env.FileExists(path) {
+		return ""
+	}
+	return r.deps.ReadBeforeWriteWarningMsg
 }
 
 const codeModeOnlyWorkflowGuidance = `Multi-shard work: recon actual code/tests first and record the starting base SHA (git rev-parse HEAD); commit a boundary-only contract (verified existing public signatures, cross-shard data shapes, owned paths, invariants, test commands) before spawning worktree agents. Do not rewrite the user's task into root-authored pseudocode: include the relevant verbatim task requirements in every shard prompt and have shards verify their work against both the contract and the original prompt. Inline delegates are cell-scoped and never notify a later turn: run_code's cell timer pauses while agents.run, h.wait(), and agents.send await a delegate, so pass timeout_ms on the delegate operation itself (for h.wait(), in the agents.spawn(opts) call; agents.send takes it in opts) and integrate every shard before finishing. After merging and passing tests, run one fresh read-only analytical audit with agents.run({agent_type: "subagent", delegation_allowance: 0, tools: ["read_file", "grep", "glob", "run_code"], prompt: "<verbatim task requirements and the merged git diff <base>..HEAD audit request>"}) to check every requirement, edge case, exact literal, event ordering, and signature mismatch against the actual merged diff. Include shell in that tools list only when a confirmed enforcing read-only OS sandbox is active; otherwise omit it and pass the merged git diff in the prompt. The explorer role is a low-effort scout and must not be used for this requirement audit. Fix gaps and rerun the full suite. Never edit test expectations to match code.`
@@ -533,8 +564,9 @@ func DefRunCodeForMode(codeModeOnly bool) llm.ToolDefinition {
 }
 
 // RegisterTools registers run_code when the runtime has code mode enabled and
-// a worker spawn function configured.
-func (r *Runtime) RegisterTools(reg *tool.Registry) error {
+// a worker spawn function configured. Callers supply exec so outer call ID
+// extraction stays in package agent.
+func (r *Runtime) RegisterTools(reg *tool.Registry, exec func(ctx context.Context, args map[string]any) (any, error)) error {
 	if !r.CanRunCode() {
 		return nil
 	}
@@ -543,18 +575,19 @@ func (r *Runtime) RegisterTools(reg *tool.Registry) error {
 		Limit:      schema.ToolOutputLimit{MaxChars: MaxCellOutputTokens * 4, Strategy: schema.TruncHeadTail},
 		ReadOnly:   false,
 		Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			return r.ExecRunCode(ctx, args)
+			return exec(ctx, args)
 		},
 	})
 }
 
 // ExecRunCode executes one run_code tool invocation against the session's
 // persistent QuickJS worker pool.
-func (r *Runtime) ExecRunCode(outerTurnCtx context.Context, args map[string]any) (any, error) {
+func (r *Runtime) ExecRunCode(outerTurnCtx context.Context, outerCallID string, args map[string]any) (any, error) {
 	if !r.CanRunCode() {
 		return nil, errors.New("run_code is unavailable in this session")
 	}
-	if r.host.IsToolHookStopped() {
+	state := r.host.State()
+	if state.ToolHookStopped {
 		return nil, errors.New("run_code fenced after a post-tool hook requested stop")
 	}
 	code, _ := args["code"].(string)
@@ -569,14 +602,13 @@ func (r *Runtime) ExecRunCode(outerTurnCtx context.Context, args map[string]any)
 	if v := tool.OptionalIntArg(args, "max_output_tokens"); v != nil {
 		maxOutputTokens = *v
 	}
-	toolLimit := r.host.RunCodeLimit()
+	toolLimit := state.RunCodeLimit
 
-	outerCallID := r.host.OuterCallIDFromContext(outerTurnCtx)
 	cellGen := r.cellSeq.Add(1)
 	cellID := "cell_" + ulid.Make().String()
 
 	ws := r.WorkspaceStore()
-	lease, err := r.pool.AcquireWithInit(outerTurnCtx, r.host.SessionID(), func(initCtx context.Context) (InitOptions, error) {
+	lease, err := r.pool.AcquireWithInit(outerTurnCtx, r.deps.SessionID, func(initCtx context.Context) (InitOptions, error) {
 		return BuildInitOptions(ws)
 	})
 	if err != nil {
@@ -598,7 +630,7 @@ func (r *Runtime) ExecRunCode(outerTurnCtx context.Context, args map[string]any)
 		Host:            host,
 		Catalog:         r.BuildCatalog(),
 		Workspace:       ws,
-		Clock:           r.host.Clock(),
+		Clock:           state.Clock,
 	})
 
 	tornDownAgents := r.TeardownCell(outerTurnCtx, cellID)
@@ -649,20 +681,18 @@ func (r *Runtime) BuildCatalog() *Catalog {
 	if r == nil || r.host == nil {
 		return NewCatalog(nil)
 	}
-	tools := r.host.ListTools()
-	if len(tools) == 0 {
+	snap := r.host.Catalog()
+	if len(snap.Tools) == 0 {
 		return NewCatalog(nil)
 	}
-	nameMap := r.host.ToolNameMap()
-	resultTool := r.host.ResultToolName()
-	mcpNamespaces := r.host.MCPToolNamespaces()
-	entries := make([]CatalogEntry, 0, len(tools))
-	for _, info := range tools {
+	resultTool := r.deps.ResultToolName
+	entries := make([]CatalogEntry, 0, len(snap.Tools))
+	for _, info := range snap.Tools {
 		canonical := info.CanonicalName
 		if IsForbiddenTool(canonical, resultTool) {
 			continue
 		}
-		wireName := toolcatalog.ProviderName(canonical, nameMap)
+		wireName := toolcatalog.ProviderName(canonical, snap.NameMap)
 		params := info.Definition.Parameters
 		if canonical == "shell" && params != nil {
 			params = withCodeModeShellTimeoutParam(params)
@@ -673,13 +703,13 @@ func (r *Runtime) BuildCatalog() *Catalog {
 			// recipe, which run_code's bridge does not serve; the catalog
 			// describes shell as a cell calls it, so it routes the reader
 			// through the bridge (or states the bare fact with no reader).
-			summary = r.host.ShellNestedDescription()
+			summary = snap.ShellNestedDescription
 		}
 		entries = append(entries, CatalogEntry{
 			CanonicalName:  canonical,
 			WireName:       wireName,
 			NormalizedName: NormalizeToolName(wireName),
-			Namespace:      mcpNamespaces[canonical],
+			Namespace:      snap.MCPNamespaces[canonical],
 			Summary:        summary,
 			ReadOnly:       info.ReadOnly,
 			Parameters:     params,

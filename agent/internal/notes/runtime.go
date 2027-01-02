@@ -17,32 +17,44 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
-	"primeradiant.com/evener/llm"
 )
 
-// Host supplies Session-owned locking, client-mutation store access, metadata
-// persistence, URL root discovery, event emission, and history appends without
-// coupling package notes to package agent.
+// Deps carries immutable session configuration and pure callbacks for
+// Runtime operations that interact with the client mutation store.
+type Deps struct {
+	SessionID              string
+	NormalizeMutationError func(clientMutationID string, err error) error
+	ApplyHumanNoteCommit   func(snapshot *mutationstore.Snapshot, record *mutationstore.Record, stored string, changed bool) appwire.MutationProjectionState
+}
+
+func (d Deps) normalizeErr(clientMutationID string, err error) error {
+	if d.NormalizeMutationError != nil {
+		return d.NormalizeMutationError(clientMutationID, err)
+	}
+	return err
+}
+
+// URLAddRoots holds the Session.mu-guarded roots and timestamp used to
+// canonicalize a new session URL.
+type URLAddRoots struct {
+	CWD        string
+	ExtraRoots []string
+	NowUnix    int64
+}
+
+// Host supplies the narrow, lock-free session seams required by notes.Runtime.
+// Implementations own their own locking; Host exposes no Lock, Unlock,
+// LockMetaSave, UnlockMetaSave, or *Locked methods.
 //
-// Lock order: Runtime.mu > Host.LockMetaSave > Host.Lock (Session.mu).
-// Emit, ReflectAndWakeSteering, and AppendNotesContextTurn are called with
-// Host.Lock and Host.LockMetaSave released (Runtime.mu may remain held).
+// Emit and ReflectAndWakeSteering may be called while Runtime.mu is held.
+// SaveMetaAtomically acquires Session.metaSaveMu and briefly acquires
+// Session.mu around mutate and rollback, never during the metadata save itself.
 type Host interface {
-	Lock()
-	Unlock()
-	LockMetaSave()
-	UnlockMetaSave()
-	SessionID() string
 	EnsureClientMutations() (*mutationstore.Store, error)
-	CommittedHumanNote() string
-	NormalizeMutationError(clientMutationID string, err error) error
-	ApplyHumanNoteCommit(snapshot *mutationstore.Snapshot, record *mutationstore.Record, stored string, changed bool) appwire.MutationProjectionState
-	ReflectAndWakeSteering()
-	PersistMeta() error
-	PersistMetaLocked() error
-	URLAddRootsLocked() (cwd string, extraRoots []string, nowUnix int64)
+	SaveMetaAtomically(mutate func() bool, rollback func()) error
 	Emit(data events.EventData)
-	AppendNotesContextTurn(modelBody, rawBody llm.Message)
+	ReflectAndWakeSteering()
+	URLAddRoots() URLAddRoots
 }
 
 // Runtime owns a session's shared-notes store and the serialization mutex that
@@ -52,9 +64,9 @@ type Host interface {
 // Lock discipline:
 //   - mu serializes each shared-notes mutation through metadata save, commit,
 //     projection recording, and event emission. Order:
-//     mu > Host.LockMetaSave > Host.Lock (Session.mu), and mu > jobManager.mu
+//     mu > Session.metaSaveMu > Session.mu, and mu > jobManager.mu
 //     (reached via Emit).
-//   - state's staged fields and projection record are guarded by Host.Lock.
+//   - state's staged fields and projection record are guarded by Session.mu.
 //   - state's committed cut is published while holding mu and read atomically
 //     without any lock.
 type Runtime struct {
@@ -81,235 +93,85 @@ func (r *Runtime) LockIdentity() *locktrace.Identity { return &r.mu.Identity }
 func (r *Runtime) NameLock(name string, tracer *locktrace.Tracer) { r.mu.Name(name, tracer) }
 
 // Restore seeds the live store and projection memory from persisted values.
-// The caller follows with SeedCommitted to publish the initial cut.
+// The caller follows with StagedLocked + Commit to publish the initial cut.
 func (r *Runtime) Restore(agent string, urls []schema.SessionURL, block string, projected bool) {
 	r.state.Restore(agent, urls, block, projected)
 }
 
-// SeedCommitted installs the first published cut during session construction:
-// the restored (or empty) staged store plus the mutation store's committed
-// human note. It runs before the session serves any reader, so it needs no
-// publisher lock.
-func (r *Runtime) SeedCommitted(h Host) {
-	human := h.CommittedHumanNote()
-	r.commitLocked(h, &human)
+// Snapshot returns the committed cut with its URL list copied, and false when
+// no cut has been published yet. It takes no lock.
+func (r *Runtime) Snapshot() (Snapshot, bool) {
+	return r.state.Snapshot()
 }
 
-// commitLocked commits the staged store as the committed cut. Callers hold
-// r.mu and call it only at a durability point: after a notes mutator's
-// metadata save returned nil, or at construction. The failure paths (a
-// rolled-back mutation, a rolled-back URL removal) never commit, so a value a
-// reader observed is never retracted.
-func (r *Runtime) commitLocked(h Host, humanOverride *string) {
-	h.Lock()
-	cut := r.state.Staged()
-	h.Unlock()
-	r.state.Commit(cut, humanOverride)
+// Commit installs staged as the committed cut. Callers hold Runtime.mu (or run
+// during construction before concurrent readers).
+func (r *Runtime) Commit(staged Snapshot, humanOverride *string) {
+	r.state.Commit(staged, humanOverride)
 }
 
-// LiveSnapshot reads the notes store as staged: the agent note, URL list, and
-// ever-projected flag, plus the mutation store's committed human note. The
-// metadata write uses it, because that write is the durability point for a
-// mutation whose value is still staged; readers take ProjectionSnapshot.
-func (r *Runtime) LiveSnapshot(h Host) (human, agent string, urls []schema.SessionURL, everProjected bool) {
-	h.Lock()
-	cut := r.state.Staged()
-	h.Unlock()
-	human = h.CommittedHumanNote()
-	_, agent, urls, everProjected = cut.Values()
-	return human, agent, urls, everProjected
+// PublishProjected advances the published cut's ever-projected flag alone.
+// Callers hold Runtime.mu.
+func (r *Runtime) PublishProjected() {
+	r.state.PublishProjected()
 }
 
-// ProjectionSnapshot returns one committed notes cut: the human note, agent
-// note, URL list, and ever-projected flag all come from a single atomic load of
-// the published cut, so a concurrent mutation cannot mix pre- and post-mutation
-// values and a mutation still inside its metadata save is invisible until that
-// save lands. The staged fallback covers a session built without NewSession or
-// RestoreSessionFromMetaWithConfig.
-func (r *Runtime) ProjectionSnapshot(h Host) (human, agent string, urls []schema.SessionURL, everProjected bool) {
-	if cut, ok := r.state.Snapshot(); ok {
-		return cut.Values()
-	}
-	return r.LiveSnapshot(h)
+// StagedLocked reads the live store as one value, copying the URL list.
+// Callers hold Session.mu.
+func (r *Runtime) StagedLocked() Snapshot {
+	return r.state.Staged()
 }
 
-// SnapshotNotes reads the committed human and agent notes.
-func (r *Runtime) SnapshotNotes(h Host) (human, agentNote string) {
-	human, agentNote, _ = r.SnapshotAll(h)
-	return human, agentNote
-}
-
-// SnapshotAll reads the committed human note, agent note, and URL list as one cut.
-func (r *Runtime) SnapshotAll(h Host) (human, agent string, urls []schema.SessionURL) {
-	human, agent, urls, _ = r.ProjectionSnapshot(h)
-	return human, agent, urls
-}
-
-// StagedURLs copies the live URL list under Host.Lock.
-func (r *Runtime) StagedURLs(h Host) []schema.SessionURL {
-	h.Lock()
-	defer h.Unlock()
+// StagedURLsLocked copies the live URL list. Callers hold Session.mu.
+func (r *Runtime) StagedURLsLocked() []schema.SessionURL {
 	return r.state.StagedURLs()
 }
 
-// RestoreURLs replaces the live URL list under Host.Lock.
-func (r *Runtime) RestoreURLs(h Host, urls []schema.SessionURL) {
-	h.Lock()
-	defer h.Unlock()
-	r.state.RestoreURLs(urls)
-}
-
-// StageAgentNote writes the live store without publishing it. Callers hold r.mu
-// and commit only after persistence succeeds.
-func (r *Runtime) StageAgentNote(h Host, note string) (stored string, changed bool) {
-	h.Lock()
-	defer h.Unlock()
-	return r.state.StageAgentNote(note)
-}
-
-// StageURLAdd writes the URL entry to the live store without publishing it.
-func (r *Runtime) StageURLAdd(h Host, rawURL, label string) (schema.SessionURL, error) {
-	h.Lock()
-	defer h.Unlock()
-	cwd, extraRoots, nowUnix := h.URLAddRootsLocked()
-	return r.state.StageURLAdd(rawURL, label, cwd, extraRoots, nowUnix)
-}
-
-// StageURLRemove removes the entry from the live store without publishing it.
-func (r *Runtime) StageURLRemove(h Host, id string) bool {
-	h.Lock()
-	defer h.Unlock()
-	return r.state.StageURLRemove(id)
-}
-
-// StagedAgentNote reads the live staged agent note under Host.Lock.
-func (r *Runtime) StagedAgentNote(h Host) string {
-	h.Lock()
-	defer h.Unlock()
+// StagedAgentNoteLocked reads the live staged agent note. Callers hold Session.mu.
+func (r *Runtime) StagedAgentNoteLocked() string {
 	_, agent, _, _ := r.state.Staged().Values()
 	return agent
 }
 
-// PublishStandaloneCommit publishes the live store after a direct-commit write.
-// Serialized mutators hold r.mu until their save has published, so taking r.mu
-// here never publishes a staged value from another mutator.
-func (r *Runtime) PublishStandaloneCommit(h Host) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.commitLocked(h, nil)
-}
-
-// AddURL validates rawURL and label, canonicalizes the URL, appends it to the
-// live store, and publishes the resulting committed cut directly.
-func (r *Runtime) AddURL(h Host, rawURL, label string) (schema.SessionURL, error) {
-	entry, err := r.StageURLAdd(h, rawURL, label)
-	if err != nil {
-		return schema.SessionURL{}, err
-	}
-	r.PublishStandaloneCommit(h)
-	return entry, nil
-}
-
-// RemoveURL removes the entry with id from the live store and publishes the
-// resulting committed cut directly when one was found.
-func (r *Runtime) RemoveURL(h Host, id string) bool {
-	removed := r.StageURLRemove(h, id)
-	if removed {
-		r.PublishStandaloneCommit(h)
-	}
-	return removed
-}
-
-// SetAgentNote stores the agent note and publishes the resulting committed cut
-// directly without a metadata save.
-func (r *Runtime) SetAgentNote(h Host, note string) (stored string, changed bool) {
-	stored, changed = r.StageAgentNote(h, note)
-	r.PublishStandaloneCommit(h)
-	return stored, changed
-}
-
-// ContextBlock renders the current notes plus URL list for agent context injection.
-func (r *Runtime) ContextBlock(h Host) string {
-	return ContextBlock(r.ProjectionSnapshot(h))
-}
-
-// ContextBlockForModel renders the model-facing escaped copy of ContextBlock.
-func (r *Runtime) ContextBlockForModel(h Host) string {
-	return replay.EscapeNotesContextBlock(r.ContextBlock(h))
-}
-
-// MaybeAppendContext records a NOTES_CONTEXT turn carrying the current
-// shared-notes block when it changed since the last projection.
-func (r *Runtime) MaybeAppendContext(h Host) {
-	// Render under the same update lock that serializes every notes store
-	// mutation so the joined render-compare-record runs as one unit.
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	block := r.ContextBlock(h)
-	if block == "" {
-		return
-	}
-	// Read beside the raw block and under the same lock, so the pair cannot
-	// straddle a notes change; the escaped copy is what the model reads.
-	modelBlock := replay.EscapeNotesContextBlock(block)
-	h.Lock()
-	if !r.state.RecordProjection(block) {
-		h.Unlock()
-		return
-	}
-	// Record before append so a concurrent attempt sees the newer record;
-	// release Host.Lock before AppendNotesContextTurn acquires the history lock.
-	body := llm.UserMachinery(block)
-	modelBody := llm.UserMachinery(modelBlock)
-	h.Unlock()
-	// Readers use ever-projected to decide whether an empty store renders the
-	// explicit cleared marker, so publish it before appending the turn.
-	r.state.PublishProjected()
-	h.AppendNotesContextTurn(modelBody, body)
-}
-
-// ResetAfterCompaction clears the last-projected notes record when a
-// CHECKPOINT/SUMMARY turn replaces history so the next MaybeAppendContext
-// re-emits the full current block.
-func (r *Runtime) ResetAfterCompaction(h Host) {
-	h.Lock()
-	defer h.Unlock()
-	r.state.ResetAfterCompaction()
-}
-
-// SyncExternal seeds a ToolsOnly session's committed notes and URL snapshot at
-// resume before any concurrent tool calls run.
-func (r *Runtime) SyncExternal(h Host, humanNote, agentNote string, urls []schema.SessionURL) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	h.Lock()
-	r.state.RestoreAgentNote(agentNote)
+// RestoreURLsLocked replaces the live URL list. Callers hold Session.mu.
+func (r *Runtime) RestoreURLsLocked(urls []schema.SessionURL) {
 	r.state.RestoreURLs(urls)
-	h.Unlock()
-	r.commitLocked(h, &humanNote)
 }
 
-// SyncExternalHumanNote updates only the committed human whiteboard on a
-// ToolsOnly session without touching live agentNote or sessionURLs.
-func (r *Runtime) SyncExternalHumanNote(h Host, humanNote string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.commitLocked(h, &humanNote)
+// RestoreAgentNoteLocked reinstates an already stored agent note without
+// normalizing it. Callers hold Session.mu.
+func (r *Runtime) RestoreAgentNoteLocked(agent string) {
+	r.state.RestoreAgentNote(agent)
 }
 
-// RunExternalURLRemove serializes an external AppWire URL removal against
-// ToolsOnly MCP notes/URL mutations under r.mu so neither side can resurrect a
-// deleted URL or clobber a concurrent agent update.
-func (r *Runtime) RunExternalURLRemove(h Host, id string, persist func() (bool, error)) (bool, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	removed, err := persist()
-	if err != nil || !removed {
-		return removed, err
-	}
-	r.StageURLRemove(h, id)
-	r.commitLocked(h, nil)
-	return true, nil
+// StageAgentNoteLocked writes the live store without publishing it. Callers
+// hold Session.mu.
+func (r *Runtime) StageAgentNoteLocked(note string) (stored string, changed bool) {
+	return r.state.StageAgentNote(note)
+}
+
+// StageURLAddLocked writes the URL entry to the live store without publishing
+// it. Callers hold Session.mu.
+func (r *Runtime) StageURLAddLocked(rawURL, label string, roots URLAddRoots) (schema.SessionURL, error) {
+	return r.state.StageURLAdd(rawURL, label, roots.CWD, roots.ExtraRoots, roots.NowUnix)
+}
+
+// StageURLRemoveLocked removes the entry from the live store without publishing
+// it. Callers hold Session.mu.
+func (r *Runtime) StageURLRemoveLocked(id string) bool {
+	return r.state.StageURLRemove(id)
+}
+
+// RecordProjectionLocked updates the last-projected block if it changed.
+// Callers hold Runtime.mu and Session.mu.
+func (r *Runtime) RecordProjectionLocked(block string) bool {
+	return r.state.RecordProjection(block)
+}
+
+// ResetAfterCompactionLocked clears the last-projected notes record when a
+// CHECKPOINT/SUMMARY turn replaces history. Callers hold Session.mu.
+func (r *Runtime) ResetAfterCompactionLocked() {
+	r.state.ResetAfterCompaction()
 }
 
 // humanNoteValue normalizes a requested human note and reports whether it
@@ -325,18 +187,18 @@ func humanNoteValue(snapshot *mutationstore.Snapshot, note string) (stored strin
 
 // SetHumanNote atomically accepts the canonical whiteboard and its notification.
 // The raw request is journaled so retries cannot change their payload.
-func (r *Runtime) SetHumanNote(h Host, clientMutationID, note string) (appwire.NotesHumanSetResponse, error) {
+func (r *Runtime) SetHumanNote(h Host, deps Deps, clientMutationID, note string) (appwire.NotesHumanSetResponse, error) {
 	clientMutationID = strings.TrimSpace(clientMutationID)
 	if clientMutationID == "" {
 		return appwire.NotesHumanSetResponse{}, appwire.InvalidParams("clientMutationId is required")
 	}
 	store, err := h.EnsureClientMutations()
 	if err != nil {
-		return appwire.NotesHumanSetResponse{}, h.NormalizeMutationError(clientMutationID, err)
+		return appwire.NotesHumanSetResponse{}, deps.normalizeErr(clientMutationID, err)
 	}
 	request, err := mutationstore.NewRequest(mutationstore.MethodNotesHumanSet, clientMutationID, struct{ Note string }{Note: note})
 	if err != nil {
-		return appwire.NotesHumanSetResponse{}, h.NormalizeMutationError(clientMutationID, err)
+		return appwire.NotesHumanSetResponse{}, deps.normalizeErr(clientMutationID, err)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -348,10 +210,10 @@ func (r *Runtime) SetHumanNote(h Host, clientMutationID, note string) (appwire.N
 			mutationstore.Reject(record, appwire.Conflict("turn interrupt is pending"))
 			return nil
 		}
-		projection := h.ApplyHumanNoteCommit(snapshot, record, stored, changed)
+		projection := deps.ApplyHumanNoteCommit(snapshot, record, stored, changed)
 		response := appwire.NotesHumanSetResponse{
 			Note:    stored,
-			Receipt: mutationstore.Receipt(h.SessionID(), *record, appwire.MutationDispositionApplied, projection),
+			Receipt: mutationstore.Receipt(deps.SessionID, *record, appwire.MutationDispositionApplied, projection),
 		}
 		result, err := json.Marshal(response)
 		if err != nil {
@@ -367,21 +229,23 @@ func (r *Runtime) SetHumanNote(h Host, clientMutationID, note string) (appwire.N
 		lookup.Record = store.Committed().Journal[clientMutationID]
 	}
 	if lookup.Record.OperationState == mutationstore.OperationApplied || lookup.Record.OperationState == mutationstore.OperationTerminal {
-		// SetHumanNote is the only writer of the committed human note, and
-		// every notes publisher holds r.mu, so the carried fields cannot move
-		// underneath this publish.
-		committedHuman := h.CommittedHumanNote()
-		r.commitLocked(h, &committedHuman)
+		committedHuman := ""
+		if canonical := store.Committed().HumanNote; canonical != nil {
+			committedHuman = *canonical
+		}
+		base, _ := r.state.Snapshot()
+		r.state.Commit(base, &committedHuman)
 		h.ReflectAndWakeSteering()
 		if changed {
-			human, agentNote := r.SnapshotNotes(h)
+			cut, _ := r.state.Snapshot()
+			human, agentNote, _, _ := cut.Values()
 			h.Emit(notesUpdatedData(human, agentNote))
 		}
 	}
 	if err != nil {
-		return appwire.NotesHumanSetResponse{}, h.NormalizeMutationError(clientMutationID, err)
+		return appwire.NotesHumanSetResponse{}, deps.normalizeErr(clientMutationID, err)
 	}
-	return ReplayHumanNoteResponse(h.SessionID(), clientMutationID, lookup, h.NormalizeMutationError)
+	return ReplayHumanNoteResponse(deps.SessionID, clientMutationID, lookup, deps.normalizeErr)
 }
 
 // ReplayHumanNoteResponse finishes a SetHumanNote mutation from its journal
@@ -409,7 +273,7 @@ func ReplayHumanNoteResponse(sessionID, clientMutationID string, lookup mutation
 
 // RemoveSessionURL removes one URL list entry by id for the daemon's hub-side
 // urls/remove RPC, emitting EventUrlsUpdated with the same shape agent tools emit.
-func (r *Runtime) RemoveSessionURL(h Host, outerID, id string) (bool, error) {
+func (r *Runtime) RemoveSessionURL(h Host, deps Deps, outerID, id string) (bool, error) {
 	outerID = strings.TrimSpace(outerID)
 	if outerID == "" {
 		return false, appwire.InvalidParams("clientMutationId is required")
@@ -426,12 +290,15 @@ func (r *Runtime) RemoveSessionURL(h Host, outerID, id string) (bool, error) {
 		ID string
 	}{ID: id})
 	if err != nil {
-		return false, h.NormalizeMutationError(outerID, err)
+		return false, deps.normalizeErr(outerID, err)
 	}
 	// Quote caller-supplied id so terminal renderers escape any control bytes.
 	unknown := appwire.InvalidParams(fmt.Sprintf("no URL entry with id %q", id))
 	r.mu.Lock()
-	urls := r.StagedURLs(h)
+	var urls []schema.SessionURL
+	if cut, ok := r.state.Snapshot(); ok {
+		_, _, urls, _ = cut.Values()
+	}
 	lookup, err := store.ReservePrepared(request, func(_ *mutationstore.Snapshot, record *mutationstore.Record) error {
 		if !slices.ContainsFunc(urls, func(entry schema.SessionURL) bool { return entry.ID == id }) {
 			mutationstore.Reject(record, unknown)
@@ -448,12 +315,12 @@ func (r *Runtime) RemoveSessionURL(h Host, outerID, id string) (bool, error) {
 	case lookup.Disposition == mutationstore.DispositionReplayed:
 		var recorded appwire.UrlsRemoveResponse
 		if err := mutationstore.ReplayResult(lookup.Record, &recorded); err != nil {
-			return false, h.NormalizeMutationError(outerID, err)
+			return false, deps.normalizeErr(outerID, err)
 		}
 		return true, nil
 	case lookup.Disposition == mutationstore.DispositionJoined:
 		<-lookup.OwnerDone
-		return r.RemoveSessionURL(h, outerID, id)
+		return r.RemoveSessionURL(h, deps, outerID, id)
 	}
 	if lookup.Lease == nil {
 		return false, appwire.InternalError("notes mutation owner is missing")
@@ -461,53 +328,63 @@ func (r *Runtime) RemoveSessionURL(h Host, outerID, id string) (bool, error) {
 	// Removal, persistence, and announcement are one serialized unit under r.mu.
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	h.LockMetaSave()
-	prev := r.StagedURLs(h)
-	removed := r.StageURLRemove(h, id)
+	var prev []schema.SessionURL
+	var removed bool
+	var committedCut Snapshot
+	err = h.SaveMetaAtomically(func() bool {
+		prev = r.state.StagedURLs()
+		removed = r.state.StageURLRemove(id)
+		if !removed {
+			return false
+		}
+		committedCut = r.state.Staged()
+		return true
+	}, func() {
+		r.state.RestoreURLs(prev)
+	})
 	if !removed {
-		h.UnlockMetaSave()
 		if lookup.Record.AttemptGeneration > 1 {
-			if err := h.PersistMeta(); err != nil {
+			if err := h.SaveMetaAtomically(func() bool { return true }, func() {}); err != nil {
 				lookup.Lease.Release()
 				return false, err
 			}
-			r.commitLocked(h, nil)
-			h.Emit(urlsUpdatedData(r.StagedURLs(h)))
-			return applyUrlsRemoveResult(h, store, lookup.Lease, outerID)
+			var emitURLs []schema.SessionURL
+			if cut, ok := r.state.Snapshot(); ok {
+				_, _, emitURLs, _ = cut.Values()
+			}
+			h.Emit(urlsUpdatedData(emitURLs))
+			return applyUrlsRemoveResult(deps, store, lookup.Lease, outerID)
 		}
 		if err := store.Update(lookup.Lease, func(_ *mutationstore.Snapshot, record *mutationstore.Record) error {
 			mutationstore.Reject(record, unknown)
 			return nil
 		}); err != nil {
-			return false, h.NormalizeMutationError(outerID, err)
+			return false, deps.normalizeErr(outerID, err)
 		}
 		return false, unknown
 	}
-	// Metadata save gates the success journal; hold metaSaveMu across
-	// mutation+save+rollback so a concurrent autosave cannot snapshot transient state.
-	if err := h.PersistMetaLocked(); err != nil {
-		r.RestoreURLs(h, prev)
-		h.UnlockMetaSave()
+	if err != nil {
 		lookup.Lease.Release()
 		return false, err
 	}
-	h.UnlockMetaSave()
-	r.commitLocked(h, nil)
-	h.Emit(urlsUpdatedData(r.StagedURLs(h)))
-	return applyUrlsRemoveResult(h, store, lookup.Lease, outerID)
+	r.state.Commit(committedCut, nil)
+	cut, _ := r.state.Snapshot()
+	_, _, emitURLs, _ := cut.Values()
+	h.Emit(urlsUpdatedData(emitURLs))
+	return applyUrlsRemoveResult(deps, store, lookup.Lease, outerID)
 }
 
-func applyUrlsRemoveResult(h Host, store *mutationstore.Store, lease *mutationstore.Lease, outerID string) (bool, error) {
+func applyUrlsRemoveResult(deps Deps, store *mutationstore.Store, lease *mutationstore.Lease, outerID string) (bool, error) {
 	result, err := json.Marshal(appwire.UrlsRemoveResponse{})
 	if err != nil {
 		lease.Release()
-		return true, h.NormalizeMutationError(outerID, err)
+		return true, deps.normalizeErr(outerID, err)
 	}
 	if err := store.Update(lease, func(_ *mutationstore.Snapshot, record *mutationstore.Record) error {
 		mutationstore.ApplyRecord(record, result, mutationstore.AcceptedProjection(record.Method))
 		return nil
 	}); err != nil {
-		return true, h.NormalizeMutationError(outerID, err)
+		return true, deps.normalizeErr(outerID, err)
 	}
 	return true, nil
 }
@@ -517,23 +394,25 @@ func applyUrlsRemoveResult(h Host, store *mutationstore.Store, lease *mutationst
 func (r *Runtime) MutateAgentNote(h Host, note string) (stored string, changed bool, human, agent string, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	h.LockMetaSave()
-	_, prevAgent := r.SnapshotNotes(h)
-	stored, changed = r.StageAgentNote(h, note)
-	if err = h.PersistMetaLocked(); err != nil {
-		h.Lock()
+	var prevAgent string
+	var committedCut Snapshot
+	err = h.SaveMetaAtomically(func() bool {
+		_, prevAgent, _, _ = r.state.Staged().Values()
+		stored, changed = r.state.StageAgentNote(note)
+		committedCut = r.state.Staged()
+		return true
+	}, func() {
 		r.state.RestoreAgentNote(prevAgent)
-		h.Unlock()
-		h.UnlockMetaSave()
+	})
+	if err != nil {
 		return stored, changed, "", "", err
 	}
-	h.UnlockMetaSave()
-	r.commitLocked(h, nil)
+	r.state.Commit(committedCut, nil)
+	cut, _ := r.state.Snapshot()
+	human, agent, _, _ = cut.Values()
 	if !changed {
-		human, agentNote := r.SnapshotNotes(h)
-		return stored, false, human, agentNote, nil
+		return stored, false, human, agent, nil
 	}
-	human, agent = r.SnapshotNotes(h)
 	h.Emit(notesUpdatedData(human, agent))
 	return stored, true, human, agent, nil
 }
@@ -543,21 +422,30 @@ func (r *Runtime) MutateAgentNote(h Host, note string) (stored string, changed b
 func (r *Runtime) MutateURLAdd(h Host, rawURL, label string) (entry schema.SessionURL, urls []schema.SessionURL, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	h.LockMetaSave()
-	prev := r.StagedURLs(h)
-	entry, err = r.StageURLAdd(h, rawURL, label)
+	roots := h.URLAddRoots()
+	var prev []schema.SessionURL
+	var stageErr error
+	var committedCut Snapshot
+	err = h.SaveMetaAtomically(func() bool {
+		prev = r.state.StagedURLs()
+		entry, stageErr = r.state.StageURLAdd(rawURL, label, roots.CWD, roots.ExtraRoots, roots.NowUnix)
+		if stageErr != nil {
+			return false
+		}
+		committedCut = r.state.Staged()
+		return true
+	}, func() {
+		r.state.RestoreURLs(prev)
+	})
+	if stageErr != nil {
+		return schema.SessionURL{}, nil, stageErr
+	}
 	if err != nil {
-		h.UnlockMetaSave()
 		return schema.SessionURL{}, nil, err
 	}
-	if err = h.PersistMetaLocked(); err != nil {
-		r.RestoreURLs(h, prev)
-		h.UnlockMetaSave()
-		return schema.SessionURL{}, nil, err
-	}
-	h.UnlockMetaSave()
-	r.commitLocked(h, nil)
-	urls = r.StagedURLs(h)
+	r.state.Commit(committedCut, nil)
+	cut, _ := r.state.Snapshot()
+	_, _, urls, _ = cut.Values()
 	h.Emit(urlsUpdatedData(urls))
 	return entry, urls, nil
 }
@@ -567,21 +455,28 @@ func (r *Runtime) MutateURLAdd(h Host, rawURL, label string) (entry schema.Sessi
 func (r *Runtime) MutateURLRemove(h Host, id string) (removed bool, urls []schema.SessionURL, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	h.LockMetaSave()
-	prev := r.StagedURLs(h)
-	removed = r.StageURLRemove(h, id)
+	var prev []schema.SessionURL
+	var committedCut Snapshot
+	err = h.SaveMetaAtomically(func() bool {
+		prev = r.state.StagedURLs()
+		removed = r.state.StageURLRemove(id)
+		if !removed {
+			return false
+		}
+		committedCut = r.state.Staged()
+		return true
+	}, func() {
+		r.state.RestoreURLs(prev)
+	})
 	if !removed {
-		h.UnlockMetaSave()
 		return false, nil, nil
 	}
-	if err = h.PersistMetaLocked(); err != nil {
-		r.RestoreURLs(h, prev)
-		h.UnlockMetaSave()
+	if err != nil {
 		return false, nil, err
 	}
-	h.UnlockMetaSave()
-	r.commitLocked(h, nil)
-	urls = r.StagedURLs(h)
+	r.state.Commit(committedCut, nil)
+	cut, _ := r.state.Snapshot()
+	_, _, urls, _ = cut.Values()
 	h.Emit(urlsUpdatedData(urls))
 	return true, urls, nil
 }
@@ -649,7 +544,8 @@ func (r *Runtime) RegisterTools(reg *tool.Registry, register func(*tool.Registry
 	return register(reg, tool.RegisteredTool{
 		Definition: tool.DefNotesRead(),
 		Exec: func(_ context.Context, _ execenv.ExecutionEnvironment, _ map[string]any) (any, error) {
-			human, agent, urls := r.SnapshotAll(h)
+			cut, _ := r.state.Snapshot()
+			human, agent, urls, _ := cut.Values()
 			lines := []string{}
 			if human != "" {
 				lines = append(lines, FormatField("Human:", human))

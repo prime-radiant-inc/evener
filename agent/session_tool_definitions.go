@@ -390,7 +390,7 @@ func (s *Session) rebuildToolDefsCache() {
 // current profile, MCP tools, and registry state without installing it.
 // Caller holds s.mu.
 func (s *Session) composeToolAdvertisementLocked() ([]llm.ToolDefinition, map[string]llm.ToolDefinition) {
-	s.hub.Compose(sessionHubHost{s: s})
+	s.composeHubToolsLocked()
 	registered := s.reg.RegisteredNames()
 
 	// Profile tool definitions are canonical (e.g. "shell"); the registry is also

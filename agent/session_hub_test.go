@@ -281,7 +281,7 @@ func TestManagerRequestActualPolicyMatrix(t *testing.T) {
 					case "absent":
 						// Drop the snapshot so Compose re-snapshots without this tool.
 						root.hub.SetEnabled(false)
-						root.hub.Compose(sessionHubHost{s: root})
+						root.composeHubToolsLocked()
 						root.reg.Remove(name)
 						root.hub.SetEnabled(manager)
 					case "denied":
@@ -394,7 +394,7 @@ func TestManagerRequestCompositionMatrix(t *testing.T) {
 				case "absent":
 					// Drop the snapshot so Compose re-snapshots without this tool.
 					root.hub.SetEnabled(false)
-					root.hub.Compose(sessionHubHost{s: root})
+					root.composeHubToolsLocked()
 					root.reg.Remove(name)
 					root.hub.SetEnabled(true)
 				case "denied":

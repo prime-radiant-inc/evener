@@ -357,7 +357,7 @@ means unknown. An empty array reports no loaded plugins.
 
 For regression coverage, start with `internal/plugins/resolve_test.go`,
 `cmd/evener-hub/app_threadlifecycle_plugin_test.go`,
-`agent/plugin_selection_snapshot_test.go`, and `Spawn.plugins.test.tsx`.
+`agent/plugin_integration_test.go`, and `Spawn.plugins.test.tsx`.
 The [plugin scenario](../../test/scenarios/dev-plugin-superpowers-brainstorming.md)
 compares a draft with the live session using an isolated plugin.
 

@@ -3,26 +3,34 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/codemodewire"
 	"primeradiant.com/evener/agent/envctx"
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/artifactstore"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/registry"
 )
 
 func TestGuideDisclosures_RunCodeAgentCallsWantWorkflowGuide(t *testing.T) {
@@ -1339,4 +1347,1001 @@ func TestGuideDisclosures_UpgradedRestoreAvoidsBogusRemovedSkillsDelta(t *testin
 			}
 		}
 	})
+}
+
+func documentToolResultMessage(callID string) llm.Message {
+	return llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{{
+		Kind: llm.ContentToolResult,
+		ToolResult: &llm.ToolResultData{
+			ToolCallID: callID, Name: "read_file", Content: "[document: a.pdf]",
+			ImageData: []byte("%PDF-1.4"), ImageMediaType: "application/pdf",
+		},
+	}}}
+}
+
+func sessionHistoryHasDocument(sess *Session) bool {
+	for _, t := range sess.history {
+		for _, p := range t.Message.Content {
+			if p.Kind == llm.ContentToolResult && p.ToolResult != nil && len(p.ToolResult.ImageData) > 0 &&
+				llm.IsDocumentMediaType(p.ToolResult.ImageMediaType) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func docRejectionHasDocument(req llm.Request) bool {
+	for _, m := range req.Messages {
+		for _, p := range m.Content {
+			if p.Kind == llm.ContentToolResult && p.ToolResult != nil && len(p.ToolResult.ImageData) > 0 && llm.IsDocumentMediaType(p.ToolResult.ImageMediaType) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func docRejectionToolText(req llm.Request) string {
+	var b strings.Builder
+	for _, m := range req.Messages {
+		for _, p := range m.Content {
+			if p.Kind == llm.ContentToolResult && p.ToolResult != nil {
+				if s, ok := p.ToolResult.Content.(string); ok {
+					b.WriteString(s)
+				}
+			}
+		}
+	}
+	return b.String()
+}
+
+func TestProviderDocumentRejectionDropsThePayloadAndContinues(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	adapter := &agenttest.ScriptedAdapter{
+		Provider: "anthropic",
+		FaultResponder: func(llm.Request) error {
+			if calls.Add(1) == 1 {
+				return llm.ErrorFromHTTPStatus("anthropic", 400, "invalid document", nil, nil)
+			}
+			return nil
+		},
+		Responder: func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("c1", "ok"))
+		},
+	}
+	profile := newAnthropicProfile("claude-opus-4-6")
+	if !profile.SeesToolResultMedia("application/pdf") {
+		t.Fatal("test premise: the fixture Anthropic row must see tool-result documents")
+	}
+	sess := newSession(t, withProfile(profile), withAdapter(adapter))
+	sess.appendTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{{
+		Kind: llm.ContentToolResult,
+		ToolResult: &llm.ToolResultData{
+			ToolCallID: "call_pdf", Name: "read_file", Content: "[document: a.pdf]",
+			ImageData: []byte("%PDF-1.4"), ImageMediaType: "application/pdf",
+		},
+	}}})
+
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "continue", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	reqs := adapter.Requests()
+	if !docRejectionHasDocument(reqs[0]) {
+		t.Fatal("first request did not carry the document")
+	}
+	// The session's own retry accounting is the 400 attempt; find the first
+	// request after it that carries no document.
+	if len(reqs) < 2 || docRejectionHasDocument(reqs[1]) {
+		t.Fatalf("retry still carried the rejected document: %d requests", len(reqs))
+	}
+	if !strings.Contains(docRejectionToolText(reqs[1]), "[document: a.pdf]") {
+		t.Fatal("the retry lost the tool result's text")
+	}
+
+	// A later turn must keep omitting the rejected bytes.
+	if _, err := sess.ProcessInput(ctx, "again", nil); err != nil {
+		t.Fatalf("second ProcessInput: %v", err)
+	}
+	reqs = adapter.Requests()
+	if docRejectionHasDocument(reqs[len(reqs)-1]) {
+		t.Fatal("a later request resent the provider-rejected document")
+	}
+}
+
+// TestProviderDocumentSuppressionRollsBackWhenRetryFailsForUnrelatedReason
+// pins the review finding behind the session-wide suppression: a generic
+// invalid request that happens to carry a previously accepted document must
+// not permanently suppress it, and the speculative strip must roll back when
+// the retry fails for the same unrelated reason.
+func TestProviderDocumentSuppressionRollsBackWhenRetryFailsForUnrelatedReason(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	adapter := &agenttest.ScriptedAdapter{
+		Provider: "anthropic",
+		FaultResponder: func(llm.Request) error {
+			switch calls.Add(1) {
+			case 2, 3:
+				return llm.ErrorFromHTTPStatus("anthropic", 400, "invalid parameter: temperature", nil, nil)
+			}
+			return nil
+		},
+		Responder: func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("c1", "ok"))
+		},
+	}
+	profile := newAnthropicProfile("claude-opus-4-6")
+	sess := newSession(t, withProfile(profile), withAdapter(adapter))
+	sess.appendTurn(schema.TurnToolResults, documentToolResultMessage("call_pdf"))
+
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "continue", nil); err != nil {
+		t.Fatalf("first ProcessInput: %v", err)
+	}
+	// The second input's first request is rejected for an unrelated parameter;
+	// the stripped retry is rejected the same way, so suppression must roll
+	// back rather than outlive the retry.
+	if _, err := sess.ProcessInput(ctx, "again", nil); err == nil {
+		t.Fatal("the unrelated invalid request was expected to fail the turn")
+	}
+	if _, err := sess.ProcessInput(ctx, "third", nil); err != nil {
+		t.Fatalf("third ProcessInput: %v", err)
+	}
+	reqs := adapter.Requests()
+	if len(reqs) < 4 {
+		t.Fatalf("requests = %d, want 4", len(reqs))
+	}
+	if !docRejectionHasDocument(reqs[0]) {
+		t.Fatal("test premise: the first request delivered the document")
+	}
+	if docRejectionHasDocument(reqs[2]) {
+		t.Fatal("the speculative retry still carried the document")
+	}
+	if !docRejectionHasDocument(reqs[len(reqs)-1]) {
+		t.Fatal("a generic invalid request permanently suppressed a previously accepted document")
+	}
+}
+
+// TestProviderDocumentPayloadSizeRejectionRetriesWithoutDocuments pins the
+// 413 half of the review: a request-size rejection is document recovery, not
+// context pressure. The oversized payload is the newest tool result, which
+// compaction preserves, so the retry must strip the documents instead.
+func TestProviderDocumentPayloadSizeRejectionRetriesWithoutDocuments(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	adapter := &agenttest.ScriptedAdapter{
+		Provider: "anthropic",
+		FaultResponder: func(llm.Request) error {
+			if calls.Add(1) == 1 {
+				return llm.ErrorFromHTTPStatus("anthropic", 413, "request too large", nil, nil)
+			}
+			return nil
+		},
+		Responder: func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("c1", "ok"))
+		},
+	}
+	profile := newAnthropicProfile("claude-opus-4-6")
+	sess := newSession(t, withProfile(profile), withAdapter(adapter))
+	sess.appendTurn(schema.TurnToolResults, documentToolResultMessage("call_pdf"))
+
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "continue", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	reqs := adapter.Requests()
+	if len(reqs) < 2 {
+		t.Fatalf("requests = %d, want a rejected request and its retry", len(reqs))
+	}
+	if !docRejectionHasDocument(reqs[0]) {
+		t.Fatal("test premise: the rejected request carried the document")
+	}
+	if docRejectionHasDocument(reqs[1]) {
+		t.Fatal("the 413 retry resent the oversized document payload")
+	}
+	if !sessionHistoryHasDocument(sess) {
+		t.Fatal("the transcript lost the document payload")
+	}
+}
+
+// TestProviderDocumentRejectionAnnotatesToolResultForTheModel pins the third
+// review finding: dropping the bytes must leave the model a failure it can
+// see, not a successful-looking placeholder, while the transcript keeps the
+// payload.
+func TestProviderDocumentRejectionAnnotatesToolResultForTheModel(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	adapter := &agenttest.ScriptedAdapter{
+		Provider: "anthropic",
+		FaultResponder: func(llm.Request) error {
+			if calls.Add(1) == 1 {
+				return llm.ErrorFromHTTPStatus("anthropic", 400, "invalid document", nil, nil)
+			}
+			return nil
+		},
+		Responder: func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("c1", "ok"))
+		},
+	}
+	profile := newAnthropicProfile("claude-opus-4-6")
+	sess := newSession(t, withProfile(profile), withAdapter(adapter))
+	sess.appendTurn(schema.TurnToolResults, documentToolResultMessage("call_pdf"))
+
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "continue", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	reqs := adapter.Requests()
+	if len(reqs) < 2 {
+		t.Fatalf("requests = %d, want a rejected request and its retry", len(reqs))
+	}
+	tr := findToolResult(reqs[1], "call_pdf")
+	if tr == nil {
+		t.Fatal("the retry carried no tool result")
+	}
+	if len(tr.ImageData) != 0 {
+		t.Fatal("the retry still carried the rejected bytes")
+	}
+	if !tr.IsError {
+		t.Fatal("the model saw the stripped read as a successful result")
+	}
+	if !sessionHistoryHasDocument(sess) {
+		t.Fatal("the transcript lost the document payload")
+	}
+}
+
+// TestProviderDocumentSuppressionIgnoresHintProse pins the evidence rule: the
+// classifier's configuration hint mentions the provider's documentation, which
+// must not read as a document-specific rejection. A generic invalid request
+// built through ClassifyHTTPError therefore strips speculatively and rolls
+// back when its retry fails the same way.
+func TestProviderDocumentSuppressionIgnoresHintProse(t *testing.T) {
+	t.Parallel()
+	profile := newAnthropicProfile("claude-opus-4-6")
+	classified := llm.ClassifyHTTPError("messages", 400, nil,
+		[]byte(`{"error":{"type":"invalid_request_error","code":"unknown_parameter","param":"foo","message":"unknown parameter: 'foo'"}}`),
+		profile.Resolved())
+	if llm.Kind(classified) != llm.KindInvalidRequest || llm.RejectedParameter(classified) != "foo" {
+		t.Fatalf("test premise: classified error = %v, want an invalid request naming foo", classified)
+	}
+	var calls atomic.Int32
+	adapter := &agenttest.ScriptedAdapter{
+		Provider: "anthropic",
+		FaultResponder: func(llm.Request) error {
+			switch calls.Add(1) {
+			case 2, 3:
+				return classified
+			}
+			return nil
+		},
+		Responder: func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("c1", "ok"))
+		},
+	}
+	sess := newSession(t, withProfile(profile), withAdapter(adapter))
+	sess.appendTurn(schema.TurnToolResults, documentToolResultMessage("call_pdf"))
+
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "continue", nil); err != nil {
+		t.Fatalf("first ProcessInput: %v", err)
+	}
+	if _, err := sess.ProcessInput(ctx, "again", nil); err == nil {
+		t.Fatal("the unrelated invalid request was expected to fail the turn")
+	}
+	if _, err := sess.ProcessInput(ctx, "third", nil); err != nil {
+		t.Fatalf("third ProcessInput: %v", err)
+	}
+	reqs := adapter.Requests()
+	if len(reqs) < 4 {
+		t.Fatalf("requests = %d, want 4", len(reqs))
+	}
+	if !docRejectionHasDocument(reqs[len(reqs)-1]) {
+		t.Fatal("a hint that mentions documentation permanently suppressed the document")
+	}
+}
+
+// TestProviderDocumentContextLengthRecoveryStripsAfterCompaction pins the
+// 400 context-length arm: a document batch over the model's token window is
+// rejected as KindContextLength, and compaction preserves the newest tool
+// results, so after the one bounded compaction the retry must strip and
+// annotate the documents (#4465).
+func TestProviderDocumentContextLengthRecoveryStripsAfterCompaction(t *testing.T) {
+	t.Parallel()
+	contextErr := llm.ErrorFromHTTPStatus("anthropic", 400, "prompt is too long", nil, nil)
+	if llm.Kind(contextErr) != llm.KindContextLength {
+		t.Fatalf("test premise: prompt-too-long classified as %v, want context length", llm.Kind(contextErr))
+	}
+	var calls atomic.Int32
+	adapter := &agenttest.ScriptedAdapter{
+		Provider: "anthropic",
+		FaultResponder: func(llm.Request) error {
+			switch calls.Add(1) {
+			case 1, 2:
+				return contextErr
+			}
+			return nil
+		},
+		Responder: func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("c1", "ok"))
+		},
+	}
+	profile := newAnthropicProfile("claude-opus-4-6")
+	sess := newSession(t, withProfile(profile), withAdapter(adapter))
+	sess.appendTurn(schema.TurnToolResults, documentToolResultMessage("call_pdf"))
+
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "continue", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	reqs := adapter.Requests()
+	if len(reqs) < 3 {
+		t.Fatalf("requests = %d, want the rejection, its compaction retry, and the document-stripped retry", len(reqs))
+	}
+	if !docRejectionHasDocument(reqs[0]) || !docRejectionHasDocument(reqs[1]) {
+		t.Fatal("test premise: the rejection and its compaction retry carried the document")
+	}
+	if docRejectionHasDocument(reqs[2]) {
+		t.Fatal("the post-compaction retry still carried the oversized document")
+	}
+	if tr := findToolResult(reqs[2], "call_pdf"); tr == nil || !tr.IsError {
+		t.Fatal("the document-stripped retry did not mark the tool result as a delivery failure")
+	}
+}
+
+// TestFailedSpeculativeRetryRollsBackBeforeContextCompaction pins the rollback
+// ordering: a 413 strips a valid document speculatively, the stripped retry
+// fails with another 413, and compaction then succeeds. The pending strip must
+// be cleared before compaction, so the valid document returns (#4465).
+func TestFailedSpeculativeRetryRollsBackBeforeContextCompaction(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	adapter := &agenttest.ScriptedAdapter{
+		Provider: "anthropic",
+		FaultResponder: func(llm.Request) error {
+			switch calls.Add(1) {
+			case 1, 2:
+				return llm.ErrorFromHTTPStatus("anthropic", 413, "request too large", nil, nil)
+			}
+			return nil
+		},
+		Responder: func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("c1", "ok"))
+		},
+	}
+	profile := newAnthropicProfile("claude-opus-4-6")
+	sess := newSession(t, withProfile(profile), withAdapter(adapter))
+	sess.appendTurn(schema.TurnToolResults, documentToolResultMessage("call_pdf"))
+
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "continue", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	reqs := adapter.Requests()
+	if len(reqs) < 3 {
+		t.Fatalf("requests = %d, want the rejection, the stripped retry, and the compaction retry", len(reqs))
+	}
+	if !docRejectionHasDocument(reqs[0]) {
+		t.Fatal("test premise: the rejected request carried the document")
+	}
+	if docRejectionHasDocument(reqs[1]) {
+		t.Fatal("test premise: the speculative retry still carried the document")
+	}
+	if !docRejectionHasDocument(reqs[2]) {
+		t.Fatal("a failed speculative strip was committed by a successful compaction")
+	}
+}
+
+// TestProviderDocumentSpeculationClearedWhenRoundCapAbandonsRetry pins the
+// exit rule: a speculative strip whose retry never runs (the input's round cap
+// is already spent) must not outlive the input.
+func TestProviderDocumentSpeculationClearedWhenRoundCapAbandonsRetry(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	adapter := &agenttest.ScriptedAdapter{
+		Provider: "anthropic",
+		FaultResponder: func(llm.Request) error {
+			if calls.Add(1) == 1 {
+				return llm.ErrorFromHTTPStatus("anthropic", 400, "invalid parameter: temperature", nil, nil)
+			}
+			return nil
+		},
+		Responder: func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("c1", "ok"))
+		},
+	}
+	profile := newAnthropicProfile("claude-opus-4-6")
+	sess := newSession(t, withProfile(profile), withAdapter(adapter),
+		withConfig(SessionConfig{MaxToolRoundsPerInput: 1, testOnly: testConfig{skipGitSnapshot: true}}))
+	sess.appendTurn(schema.TurnToolResults, documentToolResultMessage("call_pdf"))
+
+	ctx := tripwireCtx(t)
+	// The round cap abandons the retry, so this input ends without sending a
+	// second request.
+	_, _ = sess.ProcessInput(ctx, "continue", nil)
+	if _, err := sess.ProcessInput(ctx, "again", nil); err != nil {
+		t.Fatalf("second ProcessInput: %v", err)
+	}
+	reqs := adapter.Requests()
+	if len(reqs) < 2 {
+		t.Fatalf("requests = %d, want the abandoned input and the next", len(reqs))
+	}
+	if !docRejectionHasDocument(reqs[len(reqs)-1]) {
+		t.Fatal("an abandoned speculative strip outlived its input")
+	}
+}
+
+func TestCompleteSingleShot_UsageAccountingAndPressureIsolation(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	openai := newFakeAdapter(
+		"openai",
+		func(req llm.Request) llm.Response {
+			return llm.Response{
+				Provider: "openai",
+				Model:    req.Model,
+				Message:  llm.Assistant("```json\n{\"ok\":true}\n```"),
+				Usage:    llm.Usage{InputTokens: 100, OutputTokens: 25, TotalTokens: 125},
+			}
+		},
+		func(req llm.Request) llm.Response {
+			return llm.Response{
+				Provider: "openai",
+				Model:    req.Model,
+				Message:  llm.Assistant("not-json-reply"),
+				Usage:    llm.Usage{InputTokens: 80, OutputTokens: 15, TotalTokens: 95},
+			}
+		},
+	)
+
+	client := llm.NewClient()
+	client.Register(openai)
+	profile := NewOpenAIProfile("gpt-5.2")
+	sess, err := NewSession(client, profile, execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		StateDir: dir,
+		testOnly: testConfig{skipGitSnapshot: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(func() { sess.Close() })
+	drainSessionEvents(sess)
+
+	// Seed history and an exact input measurement on contextMgr to verify
+	// CompleteSingleShot sends zero history and never perturbs RecordInputTokensFor.
+	sess.mu.Lock()
+	sess.history = append(sess.history, schema.NewTurn(schema.TurnUserInput, llm.User("prior session turn")))
+	sess.mu.Unlock()
+	if !sess.contextMgr.RecordInputTokensFor(profile, 4242, 1, "") {
+		t.Fatal("failed to seed RecordInputTokensFor")
+	}
+	beforeMetrics, beforePct := sess.contextMgr.EstimateStatus(sess.history, 0)
+
+	okSchema := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"ok": map[string]any{"type": "boolean"},
+		},
+		"required": []any{"ok"},
+	}
+
+	res1 := sess.completeSingleShot(context.Background(), singlecall.Request{
+		Prompt: "first query",
+		Schema: okSchema,
+	})
+	if res1.Err != nil {
+		t.Fatalf("res1 error: %v", res1.Err)
+	}
+	if !reflect.DeepEqual(res1.Data, map[string]any{"ok": true}) {
+		t.Fatalf("res1.Data = %#v, want {ok:true}", res1.Data)
+	}
+
+	// Second call fails local schema validation, yet must STILL record billed usage.
+	res2 := sess.completeSingleShot(context.Background(), singlecall.Request{
+		Prompt: "second query",
+		Schema: okSchema,
+	})
+	if _, ok := errors.AsType[*singlecall.SchemaValidationError](res2.Err); !ok {
+		t.Fatalf("res2.Err = %v, want *singlecall.SchemaValidationError", res2.Err)
+	}
+
+	gotUsage := sess.contextMgr.CumulativeUsage()
+	if gotUsage.InputTokens != 180 || gotUsage.OutputTokens != 40 || gotUsage.TotalTokens != 220 {
+		t.Fatalf("CumulativeUsage = %+v, want Input=180 Output=40 Total=220", gotUsage)
+	}
+	if gotLast := sess.contextMgr.LastInputTokens(); gotLast != 4242 {
+		t.Fatalf("LastInputTokens = %d, want untouched 4242", gotLast)
+	}
+	afterMetrics, afterPct := sess.contextMgr.EstimateStatus(sess.history, 0)
+	if afterMetrics != beforeMetrics || afterPct != beforePct {
+		t.Fatalf("EstimateStatus changed: before=(%+v, %v) after=(%+v, %v)", beforeMetrics, beforePct, afterMetrics, afterPct)
+	}
+
+	reqs := openai.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("requests = %d, want 2", len(reqs))
+	}
+	for i, req := range reqs {
+		if len(req.Messages) != 1 || req.Messages[0].Role != llm.RoleUser {
+			t.Fatalf("req[%d].Messages = %#v, want single user message with zero session history", i, req.Messages)
+		}
+		if req.Tools != nil || req.ToolChoice != nil || req.WebSearch || !req.RequireNoTools {
+			t.Fatalf("req[%d] violated zero-tool allowlist: tools=%v choice=%v web=%v requireNoTools=%v",
+				i, req.Tools, req.ToolChoice, req.WebSearch, req.RequireNoTools)
+		}
+	}
+}
+
+func TestCompleteSingleShot_CrossProviderRouting(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	openai := newFakeAdapter("openai", func(req llm.Request) llm.Response {
+		return llm.Response{Provider: "openai", Model: req.Model, Message: llm.Assistant("from-openai")}
+	})
+	anthropic := newFakeAdapter("anthropic", func(req llm.Request) llm.Response {
+		return llm.Response{
+			Provider: "anthropic",
+			Model:    req.Model,
+			Message:  llm.Assistant("from-anthropic"),
+			Usage:    llm.Usage{InputTokens: 11, OutputTokens: 5, TotalTokens: 16},
+		}
+	})
+
+	client := llm.NewClient()
+	client.Register(openai)
+	client.Register(anthropic)
+	sess, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		StateDir:       dir,
+		ResolveProfile: func(ref string) (*provider.Profile, error) { return provider.Resolve(client.Registry(), ref) },
+		testOnly:       testConfig{skipGitSnapshot: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(func() { sess.Close() })
+	drainSessionEvents(sess)
+
+	res := sess.completeSingleShot(context.Background(), singlecall.Request{
+		Prompt: "cross-provider",
+		Model:  "anthropic/claude-haiku-4-5-20251001",
+	})
+	if res.Err != nil {
+		t.Fatalf("CompleteSingleShot cross-provider error: %v", res.Err)
+	}
+	if res.Text != "from-anthropic" {
+		t.Fatalf("Text = %q, want from-anthropic", res.Text)
+	}
+	if res.ActualRoute != "anthropic/claude-haiku-4-5-20251001" {
+		t.Fatalf("ActualRoute = %q, want anthropic/claude-haiku-4-5-20251001", res.ActualRoute)
+	}
+	if len(openai.Requests()) != 0 {
+		t.Fatalf("openai received %d calls, want 0", len(openai.Requests()))
+	}
+	if got := sess.contextMgr.CumulativeUsage().TotalTokens; got != 16 {
+		t.Fatalf("CumulativeUsage.TotalTokens = %d, want 16", got)
+	}
+}
+
+func TestCompleteSingleShot_FastRouteRefusalFallbackAndUsage(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	profile := NewOpenAIProfile("gpt-5.2")
+	cheapProv, cheapModel := profile.CheapModelRef()
+	if cheapProv != "openai" || cheapModel == "gpt-5.2" {
+		t.Fatalf("unexpected fixture CheapModelRef = (%q, %q)", cheapProv, cheapModel)
+	}
+
+	openai := &agenttest.ModelTrackingAdapter{Provider: "openai"}
+	openai.Respond = func(req llm.Request) (llm.Response, error) {
+		if req.Model == cheapModel {
+			return llm.Response{}, llm.ErrorFromHTTPStatus("openai", 400, "The provided model identifier is invalid.", nil, nil)
+		}
+		return llm.Response{
+			Provider: "openai",
+			Model:    req.Model,
+			Message:  llm.Assistant("session-fallback"),
+			Usage:    llm.Usage{InputTokens: 14, OutputTokens: 6, TotalTokens: 20},
+		}, nil
+	}
+
+	client := llm.NewClient()
+	client.Register(openai)
+	sess, err := NewSession(client, profile, execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		StateDir: dir,
+		testOnly: testConfig{skipGitSnapshot: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(func() { sess.Close() })
+	drainSessionEvents(sess)
+
+	res := sess.completeSingleShot(context.Background(), singlecall.Request{
+		Prompt: "fast query",
+		Model:  "fast",
+	})
+	if res.Err != nil {
+		t.Fatalf("CompleteSingleShot(fast) error: %v", res.Err)
+	}
+	if res.RequestedRoute != cheapProv+"/"+cheapModel || res.ActualRoute != "openai/gpt-5.2" {
+		t.Fatalf("routes = (%q, %q), want (%s/%s, openai/gpt-5.2)", res.RequestedRoute, res.ActualRoute, cheapProv, cheapModel)
+	}
+	if got := sess.contextMgr.CumulativeUsage().TotalTokens; got != 20 {
+		t.Fatalf("CumulativeUsage.TotalTokens = %d, want 20", got)
+	}
+
+	// A second fast call must reuse the shared session auxiliary caller's refusal latch and skip cheapModel.
+	res2 := sess.completeSingleShot(context.Background(), singlecall.Request{
+		Prompt: "fast query 2",
+		Model:  "fast",
+	})
+	if res2.Err != nil {
+		t.Fatalf("second CompleteSingleShot(fast) error: %v", res2.Err)
+	}
+	if got, want := openai.Models(), []string{cheapModel, "gpt-5.2", "gpt-5.2"}; !slices.Equal(got, want) {
+		t.Fatalf("models called = %v, want %v", got, want)
+	}
+}
+
+func TestCompleteSingleShot_EmitsSubLMUsageEventIncludingSchemaError(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	cacheRead1 := 12
+	cacheRead2 := 7
+	cacheWrite2 := 4
+	openai := newFakeAdapter(
+		"openai",
+		func(req llm.Request) llm.Response {
+			return llm.Response{
+				Provider: "openai",
+				Model:    req.Model,
+				Message:  llm.Assistant(`{"ok":true}`),
+				Usage:    llm.Usage{InputTokens: 100, OutputTokens: 25, CacheReadTokens: &cacheRead1, TotalTokens: 137},
+			}
+		},
+		func(req llm.Request) llm.Response {
+			return llm.Response{
+				Provider: "openai",
+				Model:    req.Model,
+				Message:  llm.Assistant("not-json"),
+				Usage:    llm.Usage{InputTokens: 80, OutputTokens: 15, CacheReadTokens: &cacheRead2, CacheWriteTokens: &cacheWrite2, TotalTokens: 106},
+			}
+		},
+	)
+
+	client := llm.NewClient()
+	client.Register(openai)
+	sess, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		StateDir: dir,
+		testOnly: testConfig{skipGitSnapshot: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(func() { sess.Close() })
+	seen, stop := captureEvents(sess)
+	t.Cleanup(stop)
+
+	okSchema := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties":           map[string]any{"ok": map[string]any{"type": "boolean"}},
+		"required":             []any{"ok"},
+	}
+
+	res1 := sess.completeSingleShot(tripwireCtx(t), singlecall.Request{
+		Prompt:       "first",
+		Schema:       okSchema,
+		QueryID:      "q-ok",
+		CellID:       "cell-1",
+		ParentCallID: "outer-1",
+	})
+	if res1.Err != nil {
+		t.Fatalf("res1.Err = %v", res1.Err)
+	}
+	res2 := sess.completeSingleShot(tripwireCtx(t), singlecall.Request{
+		Prompt:       "second",
+		Schema:       okSchema,
+		QueryID:      "q-bad-schema",
+		CellID:       "cell-1",
+		ParentCallID: "outer-1",
+	})
+	if _, ok := errors.AsType[*singlecall.SchemaValidationError](res2.Err); !ok {
+		t.Fatalf("res2.Err = %v, want *singlecall.SchemaValidationError", res2.Err)
+	}
+	stop()
+
+	var subEvents []events.SubLMUsageData
+	for _, ev := range *seen {
+		if ev.Kind == events.EventSubLMUsage {
+			if d, ok := ev.Data.(events.SubLMUsageData); ok {
+				subEvents = append(subEvents, d)
+			}
+		}
+	}
+	if len(subEvents) != 2 {
+		t.Fatalf("EventSubLMUsage count = %d, want 2", len(subEvents))
+	}
+	if subEvents[0].QueryID != "q-ok" || subEvents[0].OuterCallID != "outer-1" || subEvents[0].CellID != "cell-1" || subEvents[0].Status != "ok" || subEvents[0].Usage.TotalTokens != 137 {
+		t.Fatalf("subEvents[0] = %+v", subEvents[0])
+	}
+	if subEvents[1].QueryID != "q-bad-schema" || subEvents[1].Status != "schema_error" || subEvents[1].Usage.TotalTokens != 106 {
+		t.Fatalf("subEvents[1] = %+v", subEvents[1])
+	}
+
+	// Verify codeCallsAndUsageFromResults rolls LLMCalls usage onto TurnToolResults
+	// and withEntryModel preserves empty Model on TurnToolResults carrying CodeCalls.
+	codeCalls, usage, _ := codeCallsAndUsageFromResults([]tool.ExecResult{{
+		ToolName: "run_code",
+		CallID:   "outer-1",
+		CodeCallEvidence: &schema.CodeCallEvidence{
+			OuterCallID: "outer-1",
+			LLMCalls: []schema.CodeLLMCallRecord{
+				{QueryID: "q-ok", InputTokens: 100, OutputTokens: 25, CacheReadTokens: 12, TotalTokens: 137},
+				{QueryID: "q-bad-schema", InputTokens: 80, OutputTokens: 15, CacheReadTokens: 7, CacheWriteTokens: 4, TotalTokens: 106},
+			},
+		},
+	}})
+	if usage.InputTokens != 180 || usage.OutputTokens != 40 || usage.TotalTokens != 243 ||
+		usage.CacheReadTokens == nil || *usage.CacheReadTokens != 19 ||
+		usage.CacheWriteTokens == nil || *usage.CacheWriteTokens != 4 {
+		t.Fatalf("rolled sub-LM usage = %+v, want in=180 out=40 cr=19 cw=4 total=243", usage)
+	}
+	turn := sess.withEntryModel(schema.Turn{
+		Kind:      schema.TurnToolResults,
+		CodeCalls: schema.NewCodeCalls(codeCalls),
+		Usage:     usage,
+	})
+	if turn.Model != "" {
+		t.Fatalf("withEntryModel stamped Model=%q on TurnToolResults carrying CodeCalls, want empty", turn.Model)
+	}
+}
+
+type blockingListModelsProtocol struct {
+	id         string
+	mu         sync.Mutex
+	armBlock   bool
+	listedCh   chan struct{}
+	canceledCh chan struct{}
+	listErrCh  chan error
+	once       sync.Once
+}
+
+func (p *blockingListModelsProtocol) ID() string            { return p.id }
+func (*blockingListModelsProtocol) PrunablePaths() []string { return nil }
+func (*blockingListModelsProtocol) BuildBody(llm.Request, registry.Resolved) (map[string]any, error) {
+	return map[string]any{}, nil
+}
+func (*blockingListModelsProtocol) Complete(_ context.Context, req llm.Request, _ registry.Resolved) (llm.Response, error) {
+	return llm.Response{Provider: req.Provider, Model: req.Model, Message: llm.Assistant("ok")}, nil
+}
+func (*blockingListModelsProtocol) Stream(context.Context, llm.Request, registry.Resolved) (llm.Stream, error) {
+	return nil, llm.ErrStreamUnsupported
+}
+func (*blockingListModelsProtocol) CountTokens(context.Context, llm.Request, registry.Resolved) (int, error) {
+	return 0, llm.ErrInputTokenCountUnsupported
+}
+func (p *blockingListModelsProtocol) ListModels(ctx context.Context, _ registry.Resolved) ([]registry.Model, error) {
+	p.mu.Lock()
+	block := p.armBlock
+	p.mu.Unlock()
+	if !block {
+		return []registry.Model{{ID: "gpt-5.6"}}, nil
+	}
+	p.once.Do(func() { close(p.listedCh) })
+	<-ctx.Done()
+	if p.listErrCh != nil {
+		select {
+		case p.listErrCh <- ctx.Err():
+		default:
+		}
+	}
+	close(p.canceledCh)
+	return nil, ctx.Err()
+}
+
+func TestCompleteSingleShot_CancelsLiveModelListingPromptlyOnContextCancel(t *testing.T) {
+	const protoID = "test-proto-singlecall-blocking-list"
+	proto := &blockingListModelsProtocol{
+		id:         protoID,
+		listedCh:   make(chan struct{}),
+		canceledCh: make(chan struct{}),
+		listErrCh:  make(chan error, 1),
+	}
+	if existing, ok := llm.ProtocolFor(protoID); ok {
+		p := existing.(*blockingListModelsProtocol)
+		p.mu.Lock()
+		p.armBlock = false
+		p.listedCh = make(chan struct{})
+		p.canceledCh = make(chan struct{})
+		p.listErrCh = make(chan error, 1)
+		p.once = sync.Once{}
+		p.mu.Unlock()
+		proto = p
+	} else {
+		llm.RegisterProtocol(proto)
+	}
+
+	r, err := registry.Load(
+		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
+		registry.WithStateRoot(t.TempDir()),
+		registry.WithEnv(func(string) (string, bool) { return "", false }),
+		registry.WithInstances(map[string]registry.Provider{
+			"sc-home":   {Base: "openai-codex", Protocol: protoID},
+			"sc-target": {Base: "openai-codex", Protocol: protoID},
+		}),
+	)
+	if err != nil {
+		t.Fatalf("registry.Load: %v", err)
+	}
+	client := llm.NewClient(llm.WithRegistry(r))
+	for _, inst := range r.Instances() {
+		if inst.Name != "sc-home" && inst.Name != "sc-target" {
+			client.Register(&fakeAdapter{name: inst.Name})
+		}
+	}
+	prof, err := provider.Resolve(r, "sc-home/gpt-5.6")
+	if err != nil {
+		t.Fatalf("provider.Resolve: %v", err)
+	}
+	dir := t.TempDir()
+	sess, err := NewSession(client, prof, execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		StateDir: dir,
+		ResolveProfile: func(ref string) (*provider.Profile, error) {
+			return provider.Resolve(r, ref)
+		},
+		testOnly: testConfig{skipGitSnapshot: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(sess.Close)
+
+	proto.mu.Lock()
+	proto.armBlock = true
+	proto.mu.Unlock()
+
+	callCtx, cancel := context.WithCancel(tripwireCtx(t))
+	defer cancel()
+
+	done := make(chan singlecall.Result, 1)
+	go func() {
+		done <- sess.completeSingleShot(callCtx, singlecall.Request{
+			Prompt: "hello",
+			Model:  "sc-target/gpt-5.6",
+		})
+	}()
+
+	hangGuard := tripwireCtx(t)
+	select {
+	case <-proto.listedCh:
+	case <-hangGuard.Done():
+		t.Fatal("timed out waiting for ListModels to start")
+	}
+	cancel()
+
+	select {
+	case listErr := <-proto.listErrCh:
+		if !errors.Is(listErr, context.Canceled) {
+			t.Fatalf("ListModels observed %v, want context.Canceled (not the enumeration deadline)", listErr)
+		}
+		if errors.Is(listErr, context.DeadlineExceeded) {
+			t.Fatalf("ListModels observed %v, want caller cancellation, not context.DeadlineExceeded", listErr)
+		}
+	case <-hangGuard.Done():
+		t.Fatal("ListModels did not observe its context canceled")
+	}
+	select {
+	case <-proto.canceledCh:
+	case <-hangGuard.Done():
+		t.Fatal("ListModels context was not canceled promptly when cell context canceled")
+	}
+	res := <-done
+	if !errors.Is(res.Err, context.Canceled) {
+		t.Fatalf("completeSingleShot err after cancel = %v, want context.Canceled", res.Err)
+	}
+}
+
+// toggledDegradeStrategy is a context strategy whose AfterAction can be
+// switched between failing and succeeding, so a test can drive a
+// degrade / recover / degrade sequence through the session's warning path.
+type toggledDegradeStrategy struct{ fail atomic.Bool }
+
+func (s *toggledDegradeStrategy) Name() string { return "toggled-degrade" }
+func (s *toggledDegradeStrategy) Tools() []tool.RegisteredTool {
+	return nil
+}
+func (s *toggledDegradeStrategy) ManageContext(context.Context, *[]schema.Turn, int, func(events.EventKind, events.EventData)) error {
+	return nil
+}
+func (s *toggledDegradeStrategy) AfterAction(context.Context, []schema.Turn, *llm.Client) error {
+	if s.fail.Load() {
+		return errors.New("auxiliary summarization failed")
+	}
+	return nil
+}
+
+// TestNotifyStrategyAfterAction_DedupsRepeatedFailureAndClearsOnRecovery pins
+// the strategy degradation contract: a persistently failing opt-in strategy
+// emits exactly one warning per failing streak (no flood), while a successful
+// AfterAction clears the degraded state so a later failure warns again. The
+// main turn is never failed — notifyStrategyAfterAction returns nil.
+func TestNotifyStrategyAfterAction_DedupsRepeatedFailureAndClearsOnRecovery(t *testing.T) {
+	t.Parallel()
+	toggle := &toggledDegradeStrategy{}
+	sess := newSession(t, withConfig(SessionConfig{
+		MaxSubagentDepth: 1,
+		testOnly:         testConfig{contextStrategyOverride: toggle},
+	}))
+	col := newChanCollector()
+	go col.drain(sess)
+
+	// Three consecutive failures of the same streak produce one warning.
+	toggle.fail.Store(true)
+	for range 3 {
+		if err := sess.notifyStrategyAfterAction(context.Background()); err != nil {
+			t.Fatalf("notifyStrategyAfterAction returned err = %v, want nil (warning only)", err)
+		}
+	}
+
+	// A successful AfterAction clears the degraded state.
+	toggle.fail.Store(false)
+	if err := sess.notifyStrategyAfterAction(context.Background()); err != nil {
+		t.Fatalf("recovery call returned err = %v, want nil", err)
+	}
+
+	// The next failure is a new streak and warns again.
+	toggle.fail.Store(true)
+	if err := sess.notifyStrategyAfterAction(context.Background()); err != nil {
+		t.Fatalf("post-recovery failure returned err = %v, want nil", err)
+	}
+
+	sess.Close()
+	<-col.done
+
+	if got := len(col.warnings()); got != 2 {
+		t.Fatalf("expected exactly 2 degradation warnings (one per failing streak), got %d: %v", got, col.messages())
+	}
+}
+
+// failingManageContextStrategy is a context strategy whose ManageContext always
+// fails, to drive request preparation through a strategy error.
+type failingManageContextStrategy struct{ toggledDegradeStrategy }
+
+func (*failingManageContextStrategy) ManageContext(context.Context, *[]schema.Turn, int, func(events.EventKind, events.EventData)) error {
+	return errors.New("context management failed")
+}
+
+// A strategy that fails to manage context degrades to a warning: the round
+// still prepares and sends its request.
+func TestPrepareModelRequest_ManageContextFailureWarnsAndStillPreparesTheRequest(t *testing.T) {
+	t.Parallel()
+	sess := newSession(t, withConfig(SessionConfig{
+		MaxSubagentDepth: 1,
+		testOnly:         testConfig{contextStrategyOverride: &failingManageContextStrategy{}},
+	}))
+	col := newChanCollector()
+	go col.drain(sess)
+
+	var timings events.RoundTimings
+	prepared, err := sess.prepareModelRequestWithError(context.Background(), 1, &timings)
+	req := prepared.request
+	if err != nil {
+		t.Fatalf("prepareModelRequestWithError returned err = %v, want nil (warning only)", err)
+	}
+	if len(req.Messages) == 0 {
+		t.Fatal("the request was prepared with no messages")
+	}
+
+	sess.Close()
+	<-col.done
+	if got := len(col.warnings()); got != 1 {
+		t.Fatalf("expected exactly 1 warning for the failed ManageContext, got %d: %v", got, col.messages())
+	}
 }

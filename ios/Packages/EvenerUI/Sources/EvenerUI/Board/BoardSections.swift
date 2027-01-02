@@ -116,6 +116,47 @@ struct BoardPageEnd: View {
     }
 }
 
+/// Conversations outside the known Board can be opened without a live status
+/// or a project. Only the hub's rows offer actions that change a session.
+struct BoardRecentSection: View {
+    let conversations: [SavedConversation]
+    @Environment(AppModel.self) private var app
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        BoardSection(name: "conversations", title: "Recent", order: conversations.map(\.ref)) {
+            ForEach(conversations) { conversation in
+                let ref = conversation.ref
+                Button {
+                    app.router.open(ref)
+                } label: {
+                    MarkedRow {} content: {
+                        VStack(alignment: .leading, spacing: Space.xxs) {
+                            Text(verbatim: conversation.title.isEmpty ? ref : conversation.title)
+                                .textStyle(.rowTitle).fontWeight(.medium).foregroundStyle(Theme.ink)
+                                .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                            let host = String(ref.prefix { $0 != ":" })
+                            if host != ref, !LaunchHost.isLocal(host) {
+                                Text(verbatim: host)
+                                    .textStyle(.caption).foregroundStyle(Theme.inkSecondary)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.vertical, 8)
+                    .frame(minHeight: Metrics.minimumTarget)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(BoardRowButtonStyle(isSelected: app.router.selectedSession == ref))
+                .accessibilityIdentifier("board.row.\(ref)")
+                .overlay(alignment: .bottom) {
+                    if ref != conversations.last?.ref { RowSeparator() }
+                }
+            }
+        }
+    }
+}
+
 /// The sections the person pinned on the hub, each with its sessions.
 struct BoardPinnedSections: View {
     let hub: HubScope
@@ -146,14 +187,14 @@ struct BoardPinnedSections: View {
 /// its sessions then, and keeps them.
 struct BoardProjectsSection: View {
     let hub: HubScope
-    @AppStorage("board.groupProjectsByHost") private var hostFirst = false
+    let hosts: Set<String>
+    let multipleHosts: Bool
+    @Binding var hostFirst: Bool
 
     var body: some View {
         let board = hub.board
         let catalog = board.projects
         let groups = Dictionary(board.projectGroups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let hosts = Set(catalog.rows.flatMap { $0.sources.isEmpty ? [LaunchHost.local] : $0.sources }).sorted()
-        let multipleHosts = hosts.count > 1 || (board.manifest?.sources.count ?? 0) > 1
         BoardSection(
             name: "projects", title: board.catalog.title, headerMenu: AnyView(Menu {
                 Picker("Show", selection: Binding(get: { board.catalog }, set: board.selectCatalog)) {
@@ -182,9 +223,9 @@ struct BoardProjectsSection: View {
                 + board.projectGroups.filter(\.expanded).flatMap { [$0.id] + $0.sessions.map(\.id) }
         ) {
             if hostFirst && multipleHosts {
-                ForEach(hosts, id: \.self) { host in
+                ForEach(hosts.sorted(), id: \.self) { host in
                     BoardHostLabel(id: host, hub: hub)
-                    let projects = catalog.rows.filter { ($0.sources.isEmpty ? [LaunchHost.local] : $0.sources).contains(host) }
+                    let projects = catalog.rows.filter { $0.boardHosts.contains(host) }
                     ForEach(projects, id: \.key) { project in
                         BoardProjectRows(hub: hub, project: project, group: groups[project.key],
                             isLast: project.key == projects.last?.key, host: host)

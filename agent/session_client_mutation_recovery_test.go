@@ -261,11 +261,11 @@ func TestDeadProcessRequestWaitsForItsRetry(t *testing.T) {
 			dir := t.TempDir()
 			dying := newQueuePersistTestSession(t, dir)
 			defer dying.Close()
-			link, err := dying.notes.AddURL(dying.notesHost(), "https://example.test/a", "")
+			link, err := dying.AddSessionURLForTest("https://example.test/a", "")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := dying.notesHost().PersistMeta(); err != nil {
+			if err := dying.autoSaveMeta(); err != nil {
 				t.Fatal(err)
 			}
 			failNextReservation(dying)
@@ -308,7 +308,7 @@ func TestDeadProcessRequestWaitsForItsRetry(t *testing.T) {
 			if method == mutationstore.MethodUrlsRemove {
 				wantMessages, wantLinks = 0, 0
 			}
-			if links := len(restored.notes.StagedURLs(restored.notesHost())); messages != wantMessages || links != wantLinks {
+			if links := len(restored.SessionURLsForTest()); messages != wantMessages || links != wantLinks {
 				t.Errorf("after the retries %d messages wait and %d links stand, want %d and %d", messages, links, wantMessages, wantLinks)
 			}
 		})

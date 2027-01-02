@@ -166,6 +166,11 @@ custom domain in GitHub Pages settings (Actions-based Pages deploys take their
 custom domain solely from repository Pages settings). The site is served at
 `https://evener.org/`.
 
+`primeradiant.com/evener` redirects to this site and keeps the subpath. Every
+VitePress page, including the 404 page, carries the `go-import` tag from
+`.vitepress/config.mjs`, which is how `go get` finds the repository for
+`primeradiant.com/evener` and the packages below it.
+
 Generated absolute links (Markdown exports, `llms.txt`, absolute asset URLs)
 name `https://evener.org`, matching the apex domain a reader lands on. Changing
 the domain also requires updating the publisher in `scripts/prepare.mjs`,
