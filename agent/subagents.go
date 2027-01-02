@@ -951,7 +951,7 @@ var driveRedriveMinInterval = 1 * time.Second
 // drive, or gated against one. The caller holds a.mu; the nil-session term
 // short-circuits before the committed-send check reads the session id.
 func (a *subagent) notificationDriveBlockedLocked(s *Session) bool {
-	return a.sess == nil || a.closed || a.running || a.driving || a.disposeGated || a.fatalRunGated || a.finalizing || a.sess.sessionContext().Err() != nil || s.childCommittedSendStart(a.sess.id)
+	return a.sess == nil || a.closed || a.running || a.driving || a.disposeGated || a.fatalRunGated || a.finalizing || a.sess.sessionContext().Err() != nil || (s != nil && s.childCommittedSend.held(a.sess.id))
 }
 
 // driveSubagentNotificationTurn returns true when it launches a drive turn
@@ -1133,7 +1133,7 @@ func (s *Session) redriveChildIfAttentionRemains(driveCtx context.Context, sub *
 	if s.childStopGated(childSess.id) {
 		return
 	}
-	if childSess.peekNotifications() > 0 || (childSess.jobManager != nil && childSess.jobManager.hasPendingWatchSends()) {
+	if childSess.jobNotifs.peek() > 0 || (childSess.jobManager != nil && childSess.jobManager.hasPendingWatchSends()) {
 		select {
 		case <-s.sclock().After(driveRedriveMinInterval):
 		case <-driveCtx.Done():
@@ -1910,7 +1910,7 @@ func (a *subagent) settleRun(f subagentFinalize) error {
 	a.finalizing = false
 	userStopped := a.userStopRequested
 	a.mu.Unlock()
-	if f.restoreParentDriveNotify != nil && a.sess.peekNotifications() > 0 {
+	if f.restoreParentDriveNotify != nil && a.sess.jobNotifs.peek() > 0 {
 		a.sess.notify()
 	}
 	// An unpresented accepted trigger is settled BEFORE the generation is

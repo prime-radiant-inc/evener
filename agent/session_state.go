@@ -212,7 +212,7 @@ func (s *Session) nonMutationWorkPending() bool {
 // takes a turn of this session, because the model would read the prompt in that
 // turn. It waits for the person's next input.
 func (s *Session) notificationWakeOwed() bool {
-	return s.delegateController.watchRunWakeOwed(s) || s.delegateAttentionWakeOwed() || !s.hookStoppedTheInput() && (s.pendingRootDelegateAttention() || s.peekNotifications() > 0)
+	return s.delegateController.watchRunWakeOwed(s) || s.delegateAttentionWakeOwed() || !s.hookStoppedTheInput() && (s.pendingRootDelegateAttention() || s.jobNotifs.peek() > 0)
 }
 
 // endsWithStoppedPrompt reports whether the last thing said in entries is a message

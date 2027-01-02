@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/conversation/branch"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/hubtool"
 	"primeradiant.com/evener/agent/internal/installid"
 	"primeradiant.com/evener/agent/internal/jobview"
@@ -330,11 +331,11 @@ func (cfg *SessionConfig) bindJobActivityClock(sessionID string) *supervision.Jo
 // the session's queues are reloaded.
 func (s *Session) wireJobManager(jm *jobManager) {
 	binding := jobManagerBinding{
-		enqueue:           s.enqueueJobNotificationAndNotify,
+		enqueue:           func(n delivery.JobNotification) { s.jobNotifs.enqueueAndNotify(n, s.notify) },
 		forward:           s.cfg.spawn.forwardJobEvent,
 		parentDelegateID:  s.cfg.spawn.parentDelegateID,
-		consume:           s.consumeJobNotification,
-		holdWake:          s.holdJobNotificationWake,
+		consume:           s.jobNotifs.consume,
+		holdWake:          func() func() { return s.jobNotifs.holdWake(s.notify) },
 		notifySystem:      s.routeSystemNotification,
 		watchAttention:    s.routeStableWatchAttention,
 		wake:              s.notify,
@@ -599,7 +600,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	}
 	s.codeMode = newCodeModeRuntime(s, workerPool, ownsCodeWorkerPool)
 	if probedHostFacts != nil {
-		s.seedSandboxHostFacts(*probedHostFacts)
+		s.sandboxHostFacts.seed(*probedHostFacts, s.cfg)
 	}
 	s.bindDescendantTranscriptPublication()
 	defer func() {
@@ -659,7 +660,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	if fault := s.sessionInitFault("new_job_manager"); fault != nil {
 		err = fault
 	} else {
-		jm, err = newJM(s.stateDir, s.id, s.enqueueJobNotificationAndNotify)
+		jm, err = newJM(s.stateDir, s.id, func(n delivery.JobNotification) { s.jobNotifs.enqueueAndNotify(n, s.notify) })
 	}
 	if err != nil {
 		return nil, fmt.Errorf("job manager: %w", err)

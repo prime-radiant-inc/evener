@@ -2227,12 +2227,12 @@ func TestEnqueueJobNotification_TimerTicksFoldIntoOnePendingEntry(t *testing.T) 
 		// Each fire carries its own lineage; the fold must keep all of them,
 		// because the notification turn stamps the union of what it delivers.
 		tick.Provenance = provenance.WithWatch(nil, "w1", fmt.Sprintf("wg_%d", i), fmt.Sprintf("wd_%d", i), "session_1", "caller")
-		s.enqueueJobNotificationAndNotify(tick)
+		s.jobNotifs.enqueueAndNotify(tick, s.notify)
 	}
-	s.enqueueJobNotificationAndNotify(timerTick("w2"))
-	s.pendingJobNotifsMu.Lock()
-	pending := pendingJobNotifications(&s.jobNotifs)
-	s.pendingJobNotifsMu.Unlock()
+	s.jobNotifs.enqueueAndNotify(timerTick("w2"), s.notify)
+	s.jobNotifs.mu.Lock()
+	pending := pendingJobNotifications(&s.jobNotifs.inbox)
+	s.jobNotifs.mu.Unlock()
 	if len(pending) != 2 || pending[0].WatchID != "w1" || pending[0].Fires != 3 || pending[1].Fires != 1 {
 		t.Fatalf("pending = %+v, want w1 folded to 3 fires and w2 separate", pending)
 	}
@@ -2246,13 +2246,13 @@ func TestEnqueueJobNotification_TimerTicksFoldIntoOnePendingEntry(t *testing.T) 
 func TestRequeueJobNotifications_FoldsIntoPendingTick(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	s.enqueueJobNotificationAndNotify(timerTick("w1"))
+	s.jobNotifs.enqueueAndNotify(timerTick("w1"), s.notify)
 	drained := timerTick("w1")
 	drained.Fires = 2
-	s.requeueJobNotifications([]delivery.JobNotification{drained})
-	s.pendingJobNotifsMu.Lock()
-	pending := pendingJobNotifications(&s.jobNotifs)
-	s.pendingJobNotifsMu.Unlock()
+	s.jobNotifs.requeue([]delivery.JobNotification{drained}, s.sclock(), s.beginRetirementMutation, s.notify)
+	s.jobNotifs.mu.Lock()
+	pending := pendingJobNotifications(&s.jobNotifs.inbox)
+	s.jobNotifs.mu.Unlock()
 	if len(pending) != 1 || pending[0].Fires != 3 {
 		t.Fatalf("pending = %+v, want one entry with 3 fires", pending)
 	}
@@ -2261,15 +2261,15 @@ func TestRequeueJobNotifications_FoldsIntoPendingTick(t *testing.T) {
 func TestRequeueJobNotifications_KeepsRequeuedBatchFirst(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	s.enqueueJobNotificationAndNotify(delivery.JobNotification{JobID: "job_pending"})
+	s.jobNotifs.enqueueAndNotify(delivery.JobNotification{JobID: "job_pending"}, s.notify)
 	requeued := []delivery.JobNotification{
 		{JobID: "job_first"},
 		{JobID: "job_second"},
 	}
-	s.requeueJobNotifications(requeued)
-	s.pendingJobNotifsMu.Lock()
-	pending := pendingJobNotifications(&s.jobNotifs)
-	s.pendingJobNotifsMu.Unlock()
+	s.jobNotifs.requeue(requeued, s.sclock(), s.beginRetirementMutation, s.notify)
+	s.jobNotifs.mu.Lock()
+	pending := pendingJobNotifications(&s.jobNotifs.inbox)
+	s.jobNotifs.mu.Unlock()
 	if len(pending) != 3 {
 		t.Fatalf("pending = %+v, want three entries", pending)
 	}
@@ -2282,11 +2282,11 @@ func TestRequeueJobNotifications_KeepsRequeuedBatchFirst(t *testing.T) {
 func TestEnqueueJobNotification_NonTimerAppendsWithoutFolding(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	s.enqueueJobNotificationAndNotify(delivery.WatchNotification("", "progress_tick"))
-	s.enqueueJobNotificationAndNotify(delivery.WatchNotification("", "progress_tick"))
-	s.pendingJobNotifsMu.Lock()
-	n := len(pendingJobNotifications(&s.jobNotifs))
-	s.pendingJobNotifsMu.Unlock()
+	s.jobNotifs.enqueueAndNotify(delivery.WatchNotification("", "progress_tick"), s.notify)
+	s.jobNotifs.enqueueAndNotify(delivery.WatchNotification("", "progress_tick"), s.notify)
+	s.jobNotifs.mu.Lock()
+	n := len(pendingJobNotifications(&s.jobNotifs.inbox))
+	s.jobNotifs.mu.Unlock()
 	if n != 2 {
 		t.Fatalf("non-timer notifications must not fold: pending=%d", n)
 	}
@@ -2524,9 +2524,9 @@ func (l envelopeSamplingLock) String() string { return l.owner + "." + l.field }
 // path holds at the blocking send; a sampler taking it for reading is harmless,
 // one taking it for writing wedges exactly like the rest.
 var envelopeSamplingForbiddenLocks = []envelopeSamplingLock{
-	{owner: "Session", field: "childCommittedSendMu", hold: func(s *Session) func() {
-		s.childCommittedSendMu.Lock()
-		return s.childCommittedSendMu.Unlock
+	{owner: "childCommittedSendState", field: "mu", hold: func(s *Session) func() {
+		s.childCommittedSend.mu.Lock()
+		return s.childCommittedSend.mu.Unlock
 	}},
 	{owner: "closeDeadline", field: "budgetMu", hold: func(s *Session) func() {
 		s.shutdown.budgetMu.Lock()
@@ -2571,9 +2571,9 @@ var envelopeSamplingForbiddenLocks = []envelopeSamplingLock{
 		s.uploadsInitMu.Lock()
 		return s.uploadsInitMu.Unlock
 	}},
-	{owner: "Session", field: "pendingJobNotifsMu", hold: func(s *Session) func() {
-		s.pendingJobNotifsMu.Lock()
-		return s.pendingJobNotifsMu.Unlock
+	{owner: "jobNotificationState", field: "mu", hold: func(s *Session) func() {
+		s.jobNotifs.mu.Lock()
+		return s.jobNotifs.mu.Unlock
 	}},
 	{owner: "Session", field: "readFilesMu", hold: func(s *Session) func() {
 		s.readFilesMu.Lock()
@@ -2611,9 +2611,9 @@ var envelopeSamplingForbiddenLocks = []envelopeSamplingLock{
 		s.delegateDrain.Lock()
 		return s.delegateDrain.Unlock
 	}},
-	{owner: "Session", field: "laneEvidenceMu", hold: func(s *Session) func() {
-		s.laneEvidenceMu.Lock()
-		return s.laneEvidenceMu.Unlock
+	{owner: "laneEvidenceState", field: "mu", hold: func(s *Session) func() {
+		s.laneEvidence.mu.Lock()
+		return s.laneEvidence.mu.Unlock
 	}},
 	{owner: "subagent", field: "mu", hold: func(s *Session) func() {
 		sub := &subagent{id: "envelope-sampling-probe", done: make(chan struct{})}

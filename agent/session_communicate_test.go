@@ -2686,7 +2686,7 @@ func TestNotificationStandDownDoesNotSpendAnOwedCompletionsRetry(t *testing.T) {
 
 	// The refused turn fails; that error is expected.
 	_, _ = h.sess.ProcessInputKind(context.Background(), "", nil, EntryNotification)
-	if h.sess.peekNotifications() != 1 || notificationDeliveredCount(t, h.sess.jobManager, jobA) != 0 {
+	if h.sess.jobNotifs.peek() != 1 || notificationDeliveredCount(t, h.sess.jobManager, jobA) != 0 {
 		t.Fatal("this test is not in the state it means to be: job A should be owed after the refused turn")
 	}
 
@@ -2695,7 +2695,7 @@ func TestNotificationStandDownDoesNotSpendAnOwedCompletionsRetry(t *testing.T) {
 	if n := notificationDeliveredCount(t, h.sess.jobManager, jobA); n != 0 {
 		t.Fatalf("job A recorded delivered %d times by a wake that stood down before any turn ran", n)
 	}
-	if h.sess.peekNotifications() != 1 {
+	if h.sess.jobNotifs.peek() != 1 {
 		t.Fatal("job A is no longer owed after a wake that stood down")
 	}
 

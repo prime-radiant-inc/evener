@@ -710,7 +710,7 @@ func TestInterruptedSessionEndCarriesTheWireState(t *testing.T) {
 	_ = sess.reg.Register(tool.RegisteredTool{
 		Definition: llm.ToolDefinition{Name: "slow", Description: "Wait for cancellation."},
 		Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, _ map[string]any) (any, error) {
-			sess.enqueueJobNotification(delivery.JobNotification{JobID: "job_during_turn"})
+			sess.jobNotifs.enqueue(delivery.JobNotification{JobID: "job_during_turn"})
 			started <- struct{}{}
 			<-ctx.Done()
 			return "", ctx.Err()

@@ -52,7 +52,6 @@ import (
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/provider"
-	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
 	"primeradiant.com/evener/agent/task"
@@ -288,7 +287,7 @@ type Session struct {
 	//   delegateDeliveryMu > mu
 	//   metaSaveMu > mu                     (maybeAutoSave)
 	//   goal.mu > mu, notes.mu > mu (emit runs after mu is released)
-	// delegateDrain and childCommittedSendMu are leaves: nothing is taken
+	// delegateDrain and childCommittedSend.mu are leaves: nothing is taken
 	// under them.
 	//
 	// Every field whose comment says "Guarded by mu" (or s.mu) is guarded by mu.
@@ -363,30 +362,9 @@ type Session struct {
 	// these sets under a child's sub.mu. A drive turn takes Session.mu under
 	// sub.mu; close takes the subagent manager mutex under Session.mu.
 	// LOCK ORDER: delegateDrain is a leaf. Nothing is acquired under it.
-	delegateDrain children.Drain
-	// laneEvidenceMu guards the managed-job lane-evidence hold: the count of
-	// this session's running managed jobs while it is a delegate child, and
-	// the evidence ticker the first job started. A leaf like delegateDrain,
-	// the job manager calls in and out of it at lifecycle transitions.
-	// LOCK ORDER: laneEvidenceMu is a leaf; the hold's ticker goroutine never
-	// re-enters it.
-	laneEvidenceMu   sync.Mutex
-	laneEvidenceJobs int
-	laneEvidenceStop func()
-	// childCommittedSendMu guards childCommittedSendChildren. It is a leaf lock of
-	// its own — nothing is acquired under it — and is deliberately separate from
-	// delegateDrain so the send-start claim never couples to drain state.
-	// LOCK ORDER: leaf.
-	childCommittedSendMu sync.Mutex
-	// childCommittedSendChildren holds the child SESSION ids with a committed send
-	// start whose owning run has not yet taken the generation over. The claim is
-	// keyed by id, not by the child object, so it covers the stretch from
-	// CommitStart through restoreIdleForSend and
-	// admitReconstructed/AttachRuntime, before the child is drivable (#940). It is
-	// held together with (never instead of) the per-subagent `driving` claim: the
-	// id-keyed claim covers the pre-resolve stretch, `driving` covers the
-	// post-resolve stretch and the handoff to the run.
-	childCommittedSendChildren  map[string]struct{}
+	delegateDrain               children.Drain
+	laneEvidence                laneEvidenceState
+	childCommittedSend          childCommittedSendState
 	toolEventsWG                sync.WaitGroup                       // in-flight ToolCallStart/End emit pairs; Close() joins before closing events
 	sendersWG                   sync.WaitGroup                       // detached event emitters (subagent runs, session namer); Add happens under mu gated on closing so it happens-before Close()'s join
 	disposeWG                   sync.WaitGroup                       // in-flight in-turn dispose ops (manage_worktree op=dispose); admitted via beginDispose() under mu gated on closing so the Add happens-before Close()'s join, then Close() joins before draining (spec §P1)
@@ -776,34 +754,15 @@ type Session struct {
 	// schema). Set once during restore and read like cfg; empty otherwise.
 	restoredScratchTreeRoot string
 
-	// jobNotifs is the inbox owning the job notifications this session owes its
-	// model: the durable per-parent queue drained by a notification turn, the
-	// completions a dispatched request has not carried yet, the delivered
-	// count and the paced retry's accounting. notifyFunc, when set by the
-	// server, kicks the drain; it stays nil here and a nil kick is a no-op.
-	//
-	// Guarded by its own mutex; never taken while holding sub.mu. The job
-	// manager releases jm.mu before its enqueue and wake hooks take this lock;
-	// routeWatchNotifications holds jobManager.watchNotifyMu across those
-	// hooks, so that mutex is the outer lock and this one is never held when
-	// jm.mu is taken.
-	pendingJobNotifsMu locktrace.Mutex
-	jobNotifs          delivery.Inbox[watchSendSettlement]
-	// jobStatusPolls backs the refusal of repeated job_status calls that carry no news.
-	jobStatusPolls supervision.JobStatusPolls
-	// notifyWakeHolds counts in-flight holdJobNotificationWake holds, and
-	// notifyWakeDeferred records that a wake was suppressed while held. Guarded
-	// by pendingJobNotifsMu.
-	notifyWakeHolds    int
-	notifyWakeDeferred bool
-	notifyFunc         func()
+	// jobNotifs owns the job notifications this session owes its model, the
+	// repeated job_status refusal state, wake-hold accounting, and scheduled
+	// retry callbacks. notifyFunc, when set by the server, kicks the drain; it
+	// stays nil here and a nil kick is a no-op.
+	jobNotifs  jobNotificationState
+	notifyFunc func()
 	// notifyWakeRefused is true while a notification wake the entry gate
 	// refused has not been followed by a notification turn. Guarded by mu.
 	notifyWakeRefused bool
-	// jobNotifyCallbacks counts in-flight scheduled notification retry
-	// callbacks, including callbacks begun before retirement controller
-	// attachment. Guarded by pendingJobNotifsMu.
-	jobNotifyCallbacks int
 
 	jobManager *jobManager
 
@@ -910,14 +869,7 @@ type Session struct {
 	taskStore     *task.TaskStore
 	taskStoreOnce sync.Once
 
-	// sandboxHostFacts memoizes the host-capability probe that backs re-resolving a
-	// resumed delegate's sandbox policy. RealProber.Probe forks ~3 subprocesses
-	// (bwrap userns probe, bwrap --help, uname -r); a jobs listing / watch re-
-	// assesses every delegate record, so an un-memoized probe forks ~3N subprocesses
-	// per listing (worse when a wedged bwrap eats each 3s timeout). Host facts are
-	// constant for the process, so the probe runs once per session and is shared.
-	sandboxHostFactsOnce  sync.Once
-	sandboxHostFactsValue sandbox.HostFacts
+	sandboxHostFacts sandboxHostFactsCache
 
 	// modelSelection owns the session's model-pick ordering, queued and
 	// validating choices, and acceptance. Guarded by s.mu.
@@ -1071,7 +1023,7 @@ func (s *Session) nameLocks() {
 	s.attentionMu.Name("Session.attentionMu", s.lockTracer)
 	s.readFilesMu.Name("Session.readFilesMu", s.lockTracer)
 	s.announcements.LockIdentity().Name("executionAnnouncements.mu", s.lockTracer)
-	s.pendingJobNotifsMu.Name("Session.pendingJobNotifsMu", s.lockTracer)
+	s.jobNotifs.mu.Name("Session.pendingJobNotifsMu", s.lockTracer)
 }
 
 type sessionDetachedProcess struct {
@@ -1114,98 +1066,115 @@ const (
 	runningTurnReleaseRetryLimit = 8
 )
 
-func (s *Session) enqueueJobNotification(n delivery.JobNotification) {
-	s.pendingJobNotifsMu.Lock()
-	defer s.pendingJobNotifsMu.Unlock()
-	s.appendOrFoldJobNotificationLocked(n)
+// jobNotificationState owns the job notifications this session owes its model:
+// the durable per-parent queue drained by a notification turn, the completions
+// a dispatched request has not carried yet, the delivered count, repeated
+// job_status refusal state, wake-hold accounting, and scheduled retry
+// callbacks.
+//
+// Guarded by its own mutex; never taken while holding sub.mu. The job manager
+// releases jm.mu before its enqueue and wake hooks take this lock;
+// routeWatchNotifications holds jobManager.watchNotifyMu across those hooks, so
+// that mutex is the outer lock and this one is never held when jm.mu is taken.
+type jobNotificationState struct {
+	mu           locktrace.Mutex
+	inbox        delivery.Inbox[watchSendSettlement]
+	statusPolls  supervision.JobStatusPolls
+	wakeHolds    int
+	wakeDeferred bool
+	callbacks    int
 }
 
-// appendOrFoldJobNotificationLocked queues n behind pendingJobNotifsMu. A
-// notice is news for its job, so the job_status polls that would refuse a
-// repeat are dropped first. The caller holds pendingJobNotifsMu. This method
-// must never take jm.mu: the job manager releases it before calling the
-// session's enqueue and wake hooks.
-func (s *Session) appendOrFoldJobNotificationLocked(n delivery.JobNotification) {
-	s.forgetJobStatusPolls(n)
-	s.jobNotifs.Enqueue(n)
+func (j *jobNotificationState) enqueue(n delivery.JobNotification) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.appendOrFoldLocked(n)
 }
 
-// forgetJobStatusPolls drops the job_status refusal state a notice makes
-// stale: its news answers what a repeated poll would ask for. The caller
-// holds pendingJobNotifsMu.
-func (s *Session) forgetJobStatusPolls(n delivery.JobNotification) {
+// appendOrFoldLocked queues n behind j.mu. A notice is news for its job, so the
+// job_status polls that would refuse a repeat are dropped first. The caller
+// holds j.mu. This method must never take jm.mu: the job manager releases it
+// before calling the session's enqueue and wake hooks.
+func (j *jobNotificationState) appendOrFoldLocked(n delivery.JobNotification) {
+	j.forgetStatusPolls(n)
+	j.inbox.Enqueue(n)
+}
+
+// forgetStatusPolls drops the job_status refusal state a notice makes stale:
+// its news answers what a repeated poll would ask for.
+func (j *jobNotificationState) forgetStatusPolls(n delivery.JobNotification) {
 	if n.JobID == "" {
 		// A self timer is about no one job: the recheck it schedules is news
 		// for every running target.
-		s.jobStatusPolls.ForgetAll()
+		j.statusPolls.ForgetAll()
 		return
 	}
-	s.jobStatusPolls.Forget(n.JobID)
+	j.statusPolls.Forget(n.JobID)
 }
 
-func (s *Session) enqueueJobNotificationAndNotify(n delivery.JobNotification) {
-	s.pendingJobNotifsMu.Lock()
-	s.appendOrFoldJobNotificationLocked(n)
-	held := s.notifyWakeHolds > 0
+func (j *jobNotificationState) enqueueAndNotify(n delivery.JobNotification, notify func()) {
+	j.mu.Lock()
+	j.appendOrFoldLocked(n)
+	held := j.wakeHolds > 0
 	if held {
-		s.notifyWakeDeferred = true
+		j.wakeDeferred = true
 	}
-	s.pendingJobNotifsMu.Unlock()
-	if !held {
-		s.notify()
+	j.mu.Unlock()
+	if !held && notify != nil {
+		notify()
 	}
 }
 
-func (s *Session) consumeJobNotification(jobID string) {
+func (j *jobNotificationState) consume(jobID string) {
 	if jobID == "" {
 		return
 	}
-	s.pendingJobNotifsMu.Lock()
-	s.jobNotifs.Consume(jobID)
-	s.pendingJobNotifsMu.Unlock()
+	j.mu.Lock()
+	j.inbox.Consume(jobID)
+	j.mu.Unlock()
 }
 
-// holdJobNotificationWake defers the notification wake until the returned
-// release runs, which then wakes ONCE if anything was queued meanwhile.
-// Notices produced by a single event belong in a single notification turn: an
-// idle session woken per notice takes one turn for a watch settling and another
-// for the completion that settled it, telling the model the same news twice.
+// holdWake defers the notification wake until the returned release runs, which
+// then wakes ONCE if anything was queued meanwhile. Notices produced by a
+// single event belong in a single notification turn: an idle session woken per
+// notice takes one turn for a watch settling and another for the completion
+// that settled it, telling the model the same news twice.
 //
 // A hold taken for one job also defers a concurrent job's wake, which is safe:
 // release always fires whatever was deferred, so a wake is delayed by the
 // length of the hold and never dropped.
-func (s *Session) holdJobNotificationWake() func() {
-	s.pendingJobNotifsMu.Lock()
-	s.notifyWakeHolds++
-	s.pendingJobNotifsMu.Unlock()
+func (j *jobNotificationState) holdWake(notify func()) func() {
+	j.mu.Lock()
+	j.wakeHolds++
+	j.mu.Unlock()
 	return func() {
-		s.pendingJobNotifsMu.Lock()
-		s.notifyWakeHolds--
-		wake := s.notifyWakeHolds == 0 && s.notifyWakeDeferred
+		j.mu.Lock()
+		j.wakeHolds--
+		wake := j.wakeHolds == 0 && j.wakeDeferred
 		if wake {
-			s.notifyWakeDeferred = false
+			j.wakeDeferred = false
 		}
-		s.pendingJobNotifsMu.Unlock()
-		if wake {
-			s.notify()
+		j.mu.Unlock()
+		if wake && notify != nil {
+			notify()
 		}
 	}
 }
 
-func (s *Session) requeueJobNotifications(notifs []delivery.JobNotification) {
+func (j *jobNotificationState) requeue(notifs []delivery.JobNotification, clk clock.Clock, beginMutation func(string) (func(), error), notify func()) {
 	if len(notifs) == 0 {
 		return
 	}
-	s.pendingJobNotifsMu.Lock()
-	s.jobNotifs.Requeue(notifs, s.forgetJobStatusPolls)
-	s.scheduleJobNotificationRetryLocked()
-	s.pendingJobNotifsMu.Unlock()
+	j.mu.Lock()
+	j.inbox.Requeue(notifs, j.forgetStatusPolls)
+	j.scheduleRetryLocked(clk, beginMutation, notify)
+	j.mu.Unlock()
 }
 
-func (s *Session) drainJobNotifications() []delivery.JobNotification {
-	s.pendingJobNotifsMu.Lock()
-	defer s.pendingJobNotifsMu.Unlock()
-	return s.jobNotifs.Drain()
+func (j *jobNotificationState) drain() []delivery.JobNotification {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.inbox.Drain()
 }
 
 // stableChildTurnNeedsLease reports whether this turn is running on a stable
@@ -1300,7 +1269,7 @@ func (s *Session) deferUnleasedWatchNotices(ctx context.Context, jobNotifs []del
 			}
 		}
 	}
-	s.requeueJobNotifications(retry)
+	s.jobNotifs.requeue(retry, s.sclock(), s.beginRetirementMutation, s.notify)
 	return kept
 }
 
@@ -1367,11 +1336,7 @@ func (s *Session) persistDeferredWatchNotice(n delivery.JobNotification) (append
 		// as a fresh trigger and fires again.
 		s.delegateController.attentionCauses.Remember(attentionID, n.Provenance)
 	}
-	if n.JobID == "" {
-		s.jobStatusPolls.ForgetAll()
-	} else {
-		s.jobStatusPolls.Forget(n.JobID)
-	}
+	s.jobNotifs.forgetStatusPolls(n)
 	if _, err := s.appendDelegateNotificationDurably(attentionID, content); err != nil {
 		if s.delegateController != nil {
 			s.delegateController.attentionCauses.Forget(attentionID)
@@ -1381,34 +1346,34 @@ func (s *Session) persistDeferredWatchNotice(n delivery.JobNotification) (append
 	return true, s.armDelegateAttention(attentionID)
 }
 
-// peekNotifications reports how many notifications are still owed to the model
-// WITHOUT draining them: those queued, and those whose reminder no dispatched
-// request has carried yet. The drain-loop tail uses it to decide whether to run
-// a notification turn next; the actual drain stays in acceptNotificationInput so
+// peek reports how many notifications are still owed to the model WITHOUT
+// draining them: those queued, and those whose reminder no dispatched request
+// has carried yet. The drain-loop tail uses it to decide whether to run a
+// notification turn next; the actual drain stays in acceptNotificationInput so
 // the queue is consumed exactly once, inside the turn that surfaces it.
-func (s *Session) peekNotifications() int {
-	s.pendingJobNotifsMu.Lock()
-	defer s.pendingJobNotifsMu.Unlock()
-	return s.jobNotifs.Owed()
+func (j *jobNotificationState) peek() int {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.inbox.Owed()
 }
 
-// countJobNotificationsDelivered records n job notifications delivered to the
-// model by the turn that just accepted them.
-func (s *Session) countJobNotificationsDelivered(n int) {
+// countDelivered records n job notifications delivered to the model by the turn
+// that just accepted them.
+func (j *jobNotificationState) countDelivered(n int) {
 	if n <= 0 {
 		return
 	}
-	s.pendingJobNotifsMu.Lock()
-	defer s.pendingJobNotifsMu.Unlock()
-	s.jobNotifs.CountDelivered(n)
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.inbox.CountDelivered(n)
 }
 
-// jobNotificationsDelivered reports the lifetime count of job notifications
-// delivered to the model.
-func (s *Session) jobNotificationsDelivered() uint64 {
-	s.pendingJobNotifsMu.Lock()
-	defer s.pendingJobNotifsMu.Unlock()
-	return s.jobNotifs.DeliveredCount()
+// deliveredCount reports the lifetime count of job notifications delivered to
+// the model.
+func (j *jobNotificationState) deliveredCount() uint64 {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.inbox.DeliveredCount()
 }
 
 // SetNotifyFunc registers the callback the server uses to wake an idle session
@@ -1453,43 +1418,43 @@ func (s *Session) notify() {
 	}
 }
 
-// beginJobNotifyCallback retains local ownership of one scheduled notification
-// retry callback even when the process controller is attached after that
-// callback starts. Source receipt consumption and retry-generation resets do
-// not settle an outstanding unlocked callback: the count registered here is
-// projected by the local collector until the callback returns.
-func (s *Session) beginJobNotifyCallback() (func(), error) {
-	release, err := s.beginRetirementMutation("notification")
+// beginCallback retains local ownership of one scheduled notification retry
+// callback even when the process controller is attached after that callback
+// starts. Source receipt consumption and retry-generation resets do not settle
+// an outstanding unlocked callback: the count registered here is projected by
+// the local collector until the callback returns.
+func (j *jobNotificationState) beginCallback(beginMutation func(string) (func(), error)) (func(), error) {
+	release, err := beginMutation("notification")
 	if err != nil {
 		return nil, err
 	}
-	s.pendingJobNotifsMu.Lock()
-	s.jobNotifyCallbacks++
-	s.pendingJobNotifsMu.Unlock()
+	j.mu.Lock()
+	j.callbacks++
+	j.mu.Unlock()
 	return func() {
-		s.pendingJobNotifsMu.Lock()
-		s.jobNotifyCallbacks--
-		s.pendingJobNotifsMu.Unlock()
+		j.mu.Lock()
+		j.callbacks--
+		j.mu.Unlock()
 		release()
 	}, nil
 }
 
-func (s *Session) scheduleJobNotificationRetryLocked() {
-	delay, generation, armed := s.jobNotifs.ArmRetry()
+func (j *jobNotificationState) scheduleRetryLocked(clk clock.Clock, beginMutation func(string) (func(), error), notify func()) {
+	delay, generation, armed := j.inbox.ArmRetry()
 	if !armed {
 		return
 	}
-	s.sclock().AfterFunc(delay, func() {
+	clk.AfterFunc(delay, func() {
 		// A reset cannot cancel this one-shot. Reject an already superseded
 		// firing before admission would create a lease and reset idle eligibility.
-		s.pendingJobNotifsMu.Lock()
-		retry := s.jobNotifs.RetryState()
+		j.mu.Lock()
+		retry := j.inbox.RetryState()
 		stale := retry.Superseded(generation)
-		s.pendingJobNotifsMu.Unlock()
+		j.mu.Unlock()
 		if stale {
 			return
 		}
-		release, err := s.beginJobNotifyCallback()
+		release, err := j.beginCallback(beginMutation)
 		if err != nil {
 			// Admission was refused for this one-shot firing (a real TryClaim
 			// preparing window). Do not consume the only firing: clear the
@@ -1497,31 +1462,31 @@ func (s *Session) scheduleJobNotificationRetryLocked() {
 			// backoff chain survives the refusal and a later firing still
 			// delivers the retained source. Only a still-current generation
 			// owns the armed flag: a superseded one was invalidated by
-			// resetJobNotificationRetry or a newer schedule, and re-arming it
-			// would resurrect a stale wake the owner already settled.
-			s.pendingJobNotifsMu.Lock()
-			if s.jobNotifs.RearmRetryAfterRefusal(generation) {
-				s.scheduleJobNotificationRetryLocked()
+			// resetRetry or a newer schedule, and re-arming it would resurrect
+			// a stale wake the owner already settled.
+			j.mu.Lock()
+			if j.inbox.RearmRetryAfterRefusal(generation) {
+				j.scheduleRetryLocked(clk, beginMutation, notify)
 			}
-			s.pendingJobNotifsMu.Unlock()
+			j.mu.Unlock()
 			return
 		}
 		defer release()
-		s.pendingJobNotifsMu.Lock()
+		j.mu.Lock()
 		// A reset may have landed between the precheck and admission; a firing
 		// it superseded wakes nothing.
-		pending := s.jobNotifs.FireRetry(generation, delay)
-		s.pendingJobNotifsMu.Unlock()
-		if pending {
-			s.notify()
+		pending := j.inbox.FireRetry(generation, delay)
+		j.mu.Unlock()
+		if pending && notify != nil {
+			notify()
 		}
 	})
 }
 
-func (s *Session) resetJobNotificationRetry() {
-	s.pendingJobNotifsMu.Lock()
-	s.jobNotifs.ResetRetry()
-	s.pendingJobNotifsMu.Unlock()
+func (j *jobNotificationState) resetRetry() {
+	j.mu.Lock()
+	j.inbox.ResetRetry()
+	j.mu.Unlock()
 }
 
 // communicateBoundaryPhase tracks the lifecycle of any visible terminal

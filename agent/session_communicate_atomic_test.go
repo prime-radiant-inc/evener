@@ -2285,7 +2285,7 @@ func TestPeerMessageLineageSurvivesAutonomousTurnsUntilHumanInput(t *testing.T) 
 		// Notification wake carrying a job finished without provenance of its
 		// own must still retain the session's unrenewed peer-message lineage.
 		appendPendingJobNotificationRecordWithProvenance(t, s.jobManager, s.ID(), "job_bg", nil)
-		s.enqueueJobNotification(delivery.JobNotification{
+		s.jobNotifs.enqueue(delivery.JobNotification{
 			JobID:   "job_bg",
 			JobType: "shell",
 			Status:  "completed",
@@ -2494,17 +2494,17 @@ func TestJobStatusTerminalReadResetsPollState(t *testing.T) {
 			s := newSession(t)
 			running := tool.StateResult{Output: "status", State: tc.running}
 			runningState := jobStatusPollState(running.State)
-			if _, err := toolexec.RefuseRepeatedJobStatus(&s.jobStatusPolls, tc.target, runningState, s.resultToolName(), running, nil); err != nil {
+			if _, err := toolexec.RefuseRepeatedJobStatus(&s.jobNotifs.statusPolls, tc.target, runningState, s.resultToolName(), running, nil); err != nil {
 				t.Fatalf("first running read was refused: %v", err)
 			}
-			if _, err := toolexec.RefuseRepeatedJobStatus(&s.jobStatusPolls, tc.target, runningState, s.resultToolName(), running, nil); !errors.Is(err, toolexec.ErrWaitRefused) {
+			if _, err := toolexec.RefuseRepeatedJobStatus(&s.jobNotifs.statusPolls, tc.target, runningState, s.resultToolName(), running, nil); !errors.Is(err, toolexec.ErrWaitRefused) {
 				t.Fatalf("repeated running read error = %v, want a wait refusal", err)
 			}
 			terminal := tool.StateResult{Output: "status", State: tc.terminal}
-			if _, err := toolexec.RefuseRepeatedJobStatus(&s.jobStatusPolls, tc.target, jobStatusPollState(terminal.State), s.resultToolName(), terminal, nil); err != nil {
+			if _, err := toolexec.RefuseRepeatedJobStatus(&s.jobNotifs.statusPolls, tc.target, jobStatusPollState(terminal.State), s.resultToolName(), terminal, nil); err != nil {
 				t.Fatalf("terminal read was refused: %v", err)
 			}
-			if _, err := toolexec.RefuseRepeatedJobStatus(&s.jobStatusPolls, tc.target, runningState, s.resultToolName(), running, nil); err != nil {
+			if _, err := toolexec.RefuseRepeatedJobStatus(&s.jobNotifs.statusPolls, tc.target, runningState, s.resultToolName(), running, nil); err != nil {
 				t.Fatalf("running read after terminal read was refused: %v", err)
 			}
 		})
@@ -2545,7 +2545,7 @@ func TestJobStatusAfterNotificationIsAllowed(t *testing.T) {
 	if res := callTool(s, "job_status", map[string]any{"job_id": jobID}); !isWaitRefused(res) {
 		t.Fatalf("setup: repeat was not refused: %+v", res)
 	}
-	s.enqueueJobNotification(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, JobID: jobID, WatchID: "w1"})
+	s.jobNotifs.enqueue(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, JobID: jobID, WatchID: "w1"})
 	if res := callTool(s, "job_status", map[string]any{"job_id": jobID}); res.IsError {
 		t.Fatalf("job_status after a notification about the job was refused: %s", res.Output)
 	}
@@ -2756,7 +2756,7 @@ func TestJobStatusAfterSelfTimerWakeIsAllowed(t *testing.T) {
 		t.Fatalf("setup: repeat was not refused: %+v", res)
 	}
 	// A self timer carries no job id: it is not about any one job.
-	s.enqueueJobNotification(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, WatchID: "timer1", Fires: 1})
+	s.jobNotifs.enqueue(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, WatchID: "timer1", Fires: 1})
 	if res := callTool(s, "job_status", map[string]any{"job_id": jobID}); res.IsError {
 		t.Fatalf("scheduled recheck after a self-timer wake was refused: %s", res.Output)
 	}

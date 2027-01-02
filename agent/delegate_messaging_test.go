@@ -1205,7 +1205,7 @@ func TestDelegateSilentSecondStopRecordsProviderEvidence(t *testing.T) {
 			// A non-terminal watch tick with no live timer ends the input turn
 			// after its tool result, and the notification turn it wakes stands
 			// down without a model call.
-			sub.sess.enqueueJobNotification(delivery.JobNotification{
+			sub.sess.jobNotifs.enqueue(delivery.JobNotification{
 				Kind:    delivery.JobNotificationKindWatch,
 				JobID:   "silent-watch",
 				WatchID: "stale-timer",

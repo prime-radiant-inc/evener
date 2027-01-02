@@ -1959,7 +1959,7 @@ func TestSandboxHostFactsMasksSessionCredentialDirsAlongsideEnvPath(t *testing.T
 		testOnly:          testConfig{sandboxProber: sandboxtest.FakeProber{Facts: facts}},
 	}}
 	net := true
-	rp, err := sandbox.ResolveNamed(sandbox.ModeWorkspaceWrite.String(), &net, sess.sandboxHostFactsForEnv(nil), t.TempDir(), nil)
+	rp, err := sandbox.ResolveNamed(sandbox.ModeWorkspaceWrite.String(), &net, sess.sandboxHostFacts.forEnv(nil, sess.cfg), t.TempDir(), nil)
 	if err != nil {
 		t.Fatalf("ResolveNamed: %v", err)
 	}

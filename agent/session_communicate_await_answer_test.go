@@ -880,7 +880,7 @@ func TestAwaitAnswerDrainsNotificationQueuedDuringTurn(t *testing.T) {
 	if got := calls.Load(); got != 2 {
 		t.Fatalf("provider calls = %d, want 2 (send_and_await_answer turn + drained notification turn)", got)
 	}
-	if got := s.peekNotifications(); got != 0 {
+	if got := s.jobNotifs.peek(); got != 0 {
 		t.Fatalf("pending notifications = %d, want 0 after drain loop ran notification", got)
 	}
 	requireAwaiting(t, s)
@@ -1414,7 +1414,7 @@ func TestWireState_PendingParentWorkMakesIdleParentActive(t *testing.T) {
 	if got := withNotification.WireState(); got != string(SessionIdle) {
 		t.Fatalf("WireState idle = %q", got)
 	}
-	withNotification.enqueueJobNotification(delivery.JobNotification{})
+	withNotification.jobNotifs.enqueue(delivery.JobNotification{})
 	if got := withNotification.WireState(); got != string(SessionProcessing) {
 		t.Fatalf("WireState with pending notification = %q, want %q", got, SessionProcessing)
 	}
@@ -1454,7 +1454,7 @@ func TestWireState_AwaitingOutranksAutonomy(t *testing.T) {
 		t.Fatalf("state after clean completion = %q, want %q", got, SessionAwaiting)
 	}
 	// A job notification lands after the session settled awaiting.
-	sess.enqueueJobNotification(delivery.JobNotification{})
+	sess.jobNotifs.enqueue(delivery.JobNotification{})
 	if got := sess.WireState(); got != string(SessionAwaiting) {
 		t.Fatalf("WireState awaiting+pending notification = %q, want %q (awaiting outranks autonomy)", got, SessionAwaiting)
 	}
@@ -1720,7 +1720,7 @@ func TestSessionHasWakeableWork(t *testing.T) {
 			name: "pending job notification wakes",
 			want: true,
 			seed: func(_ *testing.T, s *Session) {
-				s.enqueueJobNotificationAndNotify(delivery.JobNotification{})
+				s.jobNotifs.enqueueAndNotify(delivery.JobNotification{}, s.notify)
 			},
 		},
 		{
@@ -1838,7 +1838,7 @@ func TestSessionHasWakeableWork(t *testing.T) {
 				s.subagents.track(&subagent{id: child.ID(), sess: child})
 				if _, err := child.jobManager.configureWatch(watch.Request{
 					Target: watch.Caller, Source: "self", AfterSeconds: 3600,
-					ReceiverSessionID: s.ID(), ReceiverNotify: s.enqueueJobNotificationAndNotify,
+					ReceiverSessionID: s.ID(), ReceiverNotify: func(n delivery.JobNotification) { s.jobNotifs.enqueueAndNotify(n, s.notify) },
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -1887,7 +1887,7 @@ func TestSessionHasWakeableWorkTimerHandoff(t *testing.T) {
 		if !jm.hasNoticeEmissionInFlight() {
 			t.Error("timer emission must remain in flight during enqueue")
 		}
-		if jm.hasArmedWatch() || s.peekNotifications() != 0 {
+		if jm.hasArmedWatch() || s.jobNotifs.peek() != 0 {
 			t.Error("timer must be spent before its notification reaches the queue")
 		}
 		if !s.hasWakeableWork() {
@@ -1904,7 +1904,7 @@ func TestSessionHasWakeableWorkTimerHandoff(t *testing.T) {
 	if inFlight != 0 || jm.hasArmedWatch() {
 		t.Fatal("spent timer must have no remaining producer signal")
 	}
-	if !observed || s.peekNotifications() != 1 || !s.hasWakeableWork() {
+	if !observed || s.jobNotifs.peek() != 1 || !s.hasWakeableWork() {
 		t.Fatal("timer must hand off to one queued notification")
 	}
 }
@@ -1930,7 +1930,7 @@ func TestSessionHasWakeableWorkEventWatchHandoff(t *testing.T) {
 			if !root.hasWakeableWork() {
 				t.Error("event watch must keep the receiver wakeable until enqueue")
 			}
-			root.enqueueJobNotificationAndNotify(n)
+			root.jobNotifs.enqueueAndNotify(n, root.notify)
 		},
 	})
 	if err != nil {
@@ -1949,8 +1949,8 @@ func TestSessionHasWakeableWorkEventWatchHandoff(t *testing.T) {
 		if inFlight != 0 {
 			t.Fatal("handed-off event watch must leave no notice emission in flight")
 		}
-		if observed != wantQueued || root.peekNotifications() != wantQueued || !root.hasWakeableWork() {
-			t.Fatalf("handoff = observed:%d queued:%d wakeable:%t, want %d queued notifications", observed, root.peekNotifications(), root.hasWakeableWork(), wantQueued)
+		if observed != wantQueued || root.jobNotifs.peek() != wantQueued || !root.hasWakeableWork() {
+			t.Fatalf("handoff = observed:%d queued:%d wakeable:%t, want %d queued notifications", observed, root.jobNotifs.peek(), root.hasWakeableWork(), wantQueued)
 		}
 	}
 	if root.hasWorkingSubagent() || child.autonomyInFlight() {
@@ -1980,7 +1980,7 @@ func TestSessionHasWakeableWorkJobFinalizationHandoff(t *testing.T) {
 		if !jm.hasNoticeEmissionInFlight() {
 			t.Error("job emission must already be in flight at the notification-pending seam")
 		}
-		if jobID != rec.JobID || len(sessionRunningJobIDs(s)) != 0 || s.peekNotifications() != 0 {
+		if jobID != rec.JobID || len(sessionRunningJobIDs(s)) != 0 || s.jobNotifs.peek() != 0 {
 			t.Error("terminal job must no longer be journaled running, with notification not yet queued")
 		}
 		if !s.hasWakeableWork() {
@@ -1994,7 +1994,7 @@ func TestSessionHasWakeableWorkJobFinalizationHandoff(t *testing.T) {
 		if !jm.hasNoticeEmissionInFlight() {
 			t.Error("job emission must remain in flight during enqueue")
 		}
-		if jm.hasLiveRuns() || s.peekNotifications() != 0 {
+		if jm.hasLiveRuns() || s.jobNotifs.peek() != 0 {
 			t.Error("run must be removed before its notification reaches the queue")
 		}
 		if !s.hasWakeableWork() {
@@ -2013,7 +2013,7 @@ func TestSessionHasWakeableWorkJobFinalizationHandoff(t *testing.T) {
 	if inFlight != 0 || jm.hasLiveRuns() {
 		t.Fatal("finalized job must have no remaining producer signal")
 	}
-	if !pendingObserved || !enqueueObserved || s.peekNotifications() != 1 || !s.hasWakeableWork() {
+	if !pendingObserved || !enqueueObserved || s.jobNotifs.peek() != 1 || !s.hasWakeableWork() {
 		t.Fatal("job finalization must hand off to one queued notification")
 	}
 }

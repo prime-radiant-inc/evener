@@ -2442,7 +2442,7 @@ func (s *Session) rescheduleIdleRuntimeReleaseRetry() {
 // closing. A turn in flight on the runtime (a parent's notification drive) is
 // refused earlier, by claimableRuntimeSubtreeLocked, for both releases.
 func (s *Session) idleReleasePregatesClear() bool {
-	if s.peekNotifications() != 0 {
+	if s.jobNotifs.peek() != 0 {
 		return false
 	}
 	if s.jobManager != nil && (s.jobManager.hasPendingWatchSends() || s.jobManager.hasRuntimeObligations()) {

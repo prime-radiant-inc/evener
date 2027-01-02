@@ -2422,7 +2422,7 @@ func TestAskUser_NotificationHeldWhilePendingAskSurvivesAHumanNoteCarrierRound(t
 	if got := sess.askPendingCount(); got != 1 {
 		t.Fatalf("pre-note pending count = %d, want 1 (test setup broken)", got)
 	}
-	sess.enqueueJobNotification(delivery.WatchNotification("job_during_ask", "output_match: done"))
+	sess.jobNotifs.enqueue(delivery.WatchNotification("job_during_ask", "output_match: done"))
 
 	if _, err := sess.SetHumanNote("note-1", "watch the ingest path"); err != nil {
 		t.Fatalf("SetHumanNote: %v", err)

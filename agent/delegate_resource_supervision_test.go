@@ -136,9 +136,9 @@ func TestDelegateResourceSupervision_RestartCancellationNoticeKeysOnTheBatch(t *
 // rather than what it did with a batch it already took.
 func queuedJobNotifications(t *testing.T, sess *Session) []delivery.JobNotification {
 	t.Helper()
-	sess.pendingJobNotifsMu.Lock()
-	defer sess.pendingJobNotifsMu.Unlock()
-	return pendingJobNotifications(&sess.jobNotifs)
+	sess.jobNotifs.mu.Lock()
+	defer sess.jobNotifs.mu.Unlock()
+	return pendingJobNotifications(&sess.jobNotifs.inbox)
 }
 
 // queuedWatchNotices counts the watch-typed notices still queued on the
@@ -168,10 +168,10 @@ func queuedOrdinaryNotices(t *testing.T, sess *Session) int {
 // the turn drives.
 func applyUnleasedWatchSplit(t *testing.T, sess *Session) []deliverableJobNotification {
 	t.Helper()
-	jobNotifs, retryJobNotifs, injectedJobNotifs := sess.filterDeliverableJobNotifications(sess.drainJobNotifications())
+	jobNotifs, retryJobNotifs, injectedJobNotifs := sess.filterDeliverableJobNotifications(sess.jobNotifs.drain())
 	jobNotifs, injectedJobNotifs = sess.withoutAwaitingRequest(jobNotifs), sess.withoutAwaitingRequest(injectedJobNotifs)
-	sess.requeueJobNotifications(retryJobNotifs)
-	sess.requeueJobNotifications(sess.markJobNotificationsDelivered(injectedJobNotifs))
+	sess.jobNotifs.requeue(retryJobNotifs, sess.sclock(), sess.beginRetirementMutation, sess.notify)
+	sess.jobNotifs.requeue(sess.markJobNotificationsDelivered(injectedJobNotifs), sess.sclock(), sess.beginRetirementMutation, sess.notify)
 	return sess.deferUnleasedWatchNotices(context.Background(), jobNotifs)
 }
 
@@ -253,7 +253,7 @@ func TestDelegateResourceSupervision_RestartCancelledCallbackWatchBecomesLeasedA
 	}
 	// And it did not ride the steering queue, which is the presentation a leased
 	// generation alone may make.
-	if got := sub.sess.peekNotifications(); got != 0 {
+	if got := sub.sess.jobNotifs.peek(); got != 0 {
 		t.Fatalf("queued notifications after the cancellation = %d, want 0: the notice is durable attention, not steering", got)
 	}
 	if sub.sess.hasPendingSteering() {
@@ -317,7 +317,7 @@ func TestDelegateResourceSupervision_StableAncestorReceiverTakesRestartCancellat
 		if receiver.hasPendingSteering() {
 			t.Fatalf("session %q holds the cancellation in its steering queue, where an unleased turn would present it", receiver.id)
 		}
-		if got := receiver.peekNotifications(); got != 0 {
+		if got := receiver.jobNotifs.peek(); got != 0 {
 			t.Fatalf("session %q queued %d notifications, want the cancellation carried as durable attention alone", receiver.id, got)
 		}
 	}
@@ -3002,10 +3002,10 @@ func stableSupervisionState(root *Session, sub *subagent) string {
 		b.WriteString("session_lock_busy ")
 	}
 	committedSend := "send_start_lock_busy"
-	if root.childCommittedSendMu.TryLock() {
+	if root.childCommittedSend.mu.TryLock() {
 		// childCommittedSendStart: childCommittedSendChildren[id] present.
-		_, held := root.childCommittedSendChildren[id]
-		root.childCommittedSendMu.Unlock()
+		_, held := root.childCommittedSend.children[id]
+		root.childCommittedSend.mu.Unlock()
 		committedSend = strconv.FormatBool(held)
 	}
 	fmt.Fprintf(&b, "childGates{stop=%s fatalRun=%s drainAbandoned=%s drainGrace=%s committedSend=%s}", stop, fatalRun, drainAbandoned, drainGrace, committedSend)

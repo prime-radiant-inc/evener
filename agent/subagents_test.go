@@ -2446,7 +2446,7 @@ func TestDriveAtCapacityDoesNotLaunchOrSettle(t *testing.T) {
 		t.Fatalf("coordinator subagent %q not found", coord.ChildSessionID)
 	}
 	enqueueCompletedJobNotification(t, coordSub.sess, "worker-1")
-	if got := coordSub.sess.peekNotifications(); got == 0 {
+	if got := coordSub.sess.jobNotifs.peek(); got == 0 {
 		t.Fatal("coordinator has no pending notification; test setup failed")
 	}
 
@@ -2466,7 +2466,7 @@ func TestDriveAtCapacityDoesNotLaunchOrSettle(t *testing.T) {
 	}
 	// The durable signal persists: the coordinator's queued notification is not
 	// drained or settled, so a later boundary (with a free slot) can retry.
-	if got := coordSub.sess.peekNotifications(); got == 0 {
+	if got := coordSub.sess.jobNotifs.peek(); got == 0 {
 		t.Fatal("coordinator's pending notification was drained by a drive that should not have launched")
 	}
 
@@ -2476,10 +2476,10 @@ func TestDriveAtCapacityDoesNotLaunchOrSettle(t *testing.T) {
 		t.Fatal("driveSubagentNotificationTurn returned false after a slot freed; the retry should launch")
 	}
 	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) && coordSub.sess.peekNotifications() != 0 {
+	for time.Now().Before(deadline) && coordSub.sess.jobNotifs.peek() != 0 {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if got := coordSub.sess.peekNotifications(); got != 0 {
+	if got := coordSub.sess.jobNotifs.peek(); got != 0 {
 		t.Fatalf("coordinator still has %d pending after the retry drive drained it", got)
 	}
 }
@@ -2954,7 +2954,7 @@ func TestDriveRedriveIsPaced(t *testing.T) {
 	// child's queued notification, so peekNotifications() staying > 0 at the
 	// same sample point is the necessary companion: it can only hold if the
 	// re-drive genuinely has not run yet.
-	if got := coordSub.sess.peekNotifications(); got == 0 {
+	if got := coordSub.sess.jobNotifs.peek(); got == 0 {
 		t.Fatalf("re-drive already drained notifications inside the pacing interval: peekNotifications = %d", got)
 	}
 	// After the interval, the paced re-drive launches, runs, and drains the
@@ -2965,10 +2965,10 @@ func TestDriveRedriveIsPaced(t *testing.T) {
 	// races the reserve→release and is the source of the historical flake.
 	<-done
 	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) && coordSub.sess.peekNotifications() != 0 {
+	for time.Now().Before(deadline) && coordSub.sess.jobNotifs.peek() != 0 {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if got := coordSub.sess.peekNotifications(); got != 0 {
+	if got := coordSub.sess.jobNotifs.peek(); got != 0 {
 		t.Fatalf("paced re-drive left %d notifications undrained", got)
 	}
 	// The drive released its budget slot once the turn completed.

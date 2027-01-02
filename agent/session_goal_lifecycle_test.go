@@ -2264,7 +2264,7 @@ func TestGoalHoldNotificationTurnRearmsGoal(t *testing.T) {
 		t.Fatalf("kicks after the held continuation = %d, want 0", *kicks)
 	}
 
-	sess.enqueueJobNotification(delivery.WatchNotification("job_batch1", "output_match: done"))
+	sess.jobNotifs.enqueue(delivery.WatchNotification("job_batch1", "output_match: done"))
 	if _, err := sess.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
 		t.Fatalf("notification turn: %v", err)
 	}
@@ -2358,7 +2358,7 @@ func TestGoalHoldQuietYieldParksActiveGoal(t *testing.T) {
 			sess, kicks := newQuietYieldSession(t, stateDir, tc.makeSteps(t)...)
 			sess.getOrCreateGoalStore().Set("verify the patch", time.Now())
 			if tc.enqueueNotif {
-				sess.enqueueJobNotification(delivery.WatchNotification("job_prev", "output_match: done"))
+				sess.jobNotifs.enqueue(delivery.WatchNotification("job_prev", "output_match: done"))
 			}
 
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -2407,7 +2407,7 @@ func TestGoalHoldInterleavedNotificationQuietYieldDropsDeferredContinuation(t *t
 				return agenttest.ToolCallResponse(writeFileCall("w1", "work.txt", "step 1"))
 			},
 			func(llm.Request) llm.Response {
-				sess.enqueueJobNotification(delivery.WatchNotification("job_prev", "output_match: done"))
+				sess.jobNotifs.enqueue(delivery.WatchNotification("job_prev", "output_match: done"))
 				return agenttest.ToolCallResponse(communicateCall("c1", "step 1 done"))
 			},
 			func(llm.Request) llm.Response {
@@ -2443,7 +2443,7 @@ func TestGoalHoldInterleavedNotificationQuietYieldDropsDeferredContinuation(t *t
 		}
 
 		// A real notification turn replying loudly clears the parked hold and re-arms.
-		sess.enqueueJobNotification(delivery.WatchNotification("job_verify", "output_match: ready"))
+		sess.jobNotifs.enqueue(delivery.WatchNotification("job_verify", "output_match: ready"))
 		if _, err := sess.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
 			t.Fatalf("real notification turn: %v", err)
 		}
@@ -2460,7 +2460,7 @@ func TestGoalHoldInterleavedNotificationQuietYieldDropsDeferredContinuation(t *t
 				return agenttest.ToolCallResponse(writeFileCall("w1", "work.txt", "step 1"))
 			},
 			func(llm.Request) llm.Response {
-				sess.enqueueJobNotification(delivery.WatchNotification("job_prev", "output_match: done"))
+				sess.jobNotifs.enqueue(delivery.WatchNotification("job_prev", "output_match: done"))
 				return agenttest.ToolCallResponse(communicateCall("c1", "step 1 done"))
 			},
 			func(llm.Request) llm.Response {
@@ -2540,7 +2540,7 @@ func TestGoalHoldInterleavedNotificationNormalReplyRearmsAfterQuietYield(t *test
 		var sess *Session
 		sess, kicks := newQuietYieldSession(t, "",
 			func(llm.Request) llm.Response {
-				sess.enqueueJobNotification(delivery.WatchNotification("job_prev", "output_match: done"))
+				sess.jobNotifs.enqueue(delivery.WatchNotification("job_prev", "output_match: done"))
 				return quietYieldResponse("q1", quietArgs)
 			},
 			func(llm.Request) llm.Response {
@@ -2567,7 +2567,7 @@ func TestGoalHoldInterleavedNotificationNormalReplyRearmsAfterQuietYield(t *test
 			func(llm.Request) llm.Response {
 				staleTick := delivery.WatchNotification("self", "timer")
 				staleTick.WatchID = "watch_cleared_timer"
-				sess.enqueueJobNotification(staleTick)
+				sess.jobNotifs.enqueue(staleTick)
 				return quietYieldResponse("q1", quietArgs)
 			},
 			func(llm.Request) llm.Response {
@@ -2656,7 +2656,7 @@ func TestGoalExternalProgressResetsNoProgressStreak(t *testing.T) {
 			}
 
 			if tc.kind == EntryNotification {
-				sess.enqueueJobNotification(delivery.WatchNotification("job_prev", "output_match: done"))
+				sess.jobNotifs.enqueue(delivery.WatchNotification("job_prev", "output_match: done"))
 			}
 
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

@@ -133,7 +133,7 @@ func TestPersistedTerminalJobStatusReadConsumesPendingNotification(t *testing.T)
 	jobID := startBackgroundShellJob(t, s, "printf 'consume me\\n'")
 
 	watcher.await(t, "terminal notification queued", func() bool {
-		return s.peekNotifications() > 0
+		return s.jobNotifs.peek() > 0
 	})
 
 	call := llm.ToolCallData{
@@ -163,7 +163,7 @@ func TestPersistedTerminalJobStatusReadConsumesPendingNotification(t *testing.T)
 		t.Fatalf("terminal_notification_state = %q, want %q after a terminal job_status read",
 			rec.NotifyState, jobstore.NotifyConsumed)
 	}
-	if got := s.peekNotifications(); got != 0 {
+	if got := s.jobNotifs.peek(); got != 0 {
 		t.Fatalf("pending notifications = %d, want 0 after persisted terminal status", got)
 	}
 
@@ -193,12 +193,12 @@ func TestPersistedTerminalJobStatusPreservesQueuedSelfWatchNotification(t *testi
 	}
 	waitForShellDone(t, s.jobManager, jobID)
 	watcher.await(t, "self watch and terminal notification queued", func() bool {
-		s.pendingJobNotifsMu.Lock()
-		defer s.pendingJobNotifsMu.Unlock()
-		if len(pendingJobNotifications(&s.jobNotifs)) != 2 {
+		s.jobNotifs.mu.Lock()
+		defer s.jobNotifs.mu.Unlock()
+		if len(pendingJobNotifications(&s.jobNotifs.inbox)) != 2 {
 			return false
 		}
-		for _, notification := range pendingJobNotifications(&s.jobNotifs) {
+		for _, notification := range pendingJobNotifications(&s.jobNotifs.inbox) {
 			if notification.JobID != jobID {
 				return false
 			}
@@ -224,7 +224,7 @@ func TestPersistedTerminalJobStatusPreservesQueuedSelfWatchNotification(t *testi
 		t.Errorf("terminal_notification_state = %q, want %q after owner status read",
 			rec.NotifyState, jobstore.NotifyConsumed)
 	}
-	if got := s.peekNotifications(); got != 1 {
+	if got := s.jobNotifs.peek(); got != 1 {
 		t.Errorf("pending notifications = %d, want the self-watch notification to remain", got)
 	}
 
@@ -246,7 +246,7 @@ func TestTerminalJobStatusTranscriptFailureLeavesNotificationPending(t *testing.
 	jobID := startBackgroundShellJob(t, s, "printf 'persist me\\n'")
 
 	watcher.await(t, "terminal notification queued", func() bool {
-		return s.peekNotifications() > 0
+		return s.jobNotifs.peek() > 0
 	})
 
 	fs := &transcriptWriteFailFS{Fs: afero.NewMemMapFs()}
@@ -278,7 +278,7 @@ func TestTerminalJobStatusTranscriptFailureLeavesNotificationPending(t *testing.
 		t.Errorf("terminal_notification_state = %q, want %q after transcript failure",
 			rec.NotifyState, jobstore.NotifyPending)
 	}
-	if got := s.peekNotifications(); got != 1 {
+	if got := s.jobNotifs.peek(); got != 1 {
 		t.Errorf("pending notifications = %d, want 1 after transcript failure", got)
 	}
 	// The round ran, so the conversation keeps what it answered, and the disk
@@ -316,7 +316,7 @@ func TestParentTerminalJobStatusReadLeavesChildNotificationPending(t *testing.T)
 	watcher := newJobNotifyWatcher(child, nil)
 	jobID := startBackgroundShellJob(t, child, "printf 'child done\\n'")
 	watcher.await(t, "child terminal notification queued", func() bool {
-		return child.peekNotifications() > 0
+		return child.jobNotifs.peek() > 0
 	})
 
 	call := llm.ToolCallData{
@@ -337,7 +337,7 @@ func TestParentTerminalJobStatusReadLeavesChildNotificationPending(t *testing.T)
 		t.Errorf("child terminal_notification_state = %q, want %q after parent status read",
 			rec.NotifyState, jobstore.NotifyPending)
 	}
-	if got := child.peekNotifications(); got != 1 {
+	if got := child.jobNotifs.peek(); got != 1 {
 		t.Errorf("child pending notifications = %d, want 1 after parent status read", got)
 	}
 }
@@ -368,7 +368,7 @@ func TestTerminalJobStatusReadContinuesCurrentTurn(t *testing.T) {
 	watcher := newJobNotifyWatcher(s, nil)
 	jobID := startBackgroundShellJob(t, s, "printf 'done\\n'")
 	watcher.await(t, "terminal notification queued", func() bool {
-		return s.peekNotifications() > 0
+		return s.jobNotifs.peek() > 0
 	})
 
 	adapter.setSteps([]func(llm.Request) llm.Response{
@@ -479,7 +479,7 @@ func TestPersistedKeptForegroundShellIsNotRenotifiedOnRestore(t *testing.T) {
 	if rec := loadShellRecord(t, restored.jobManager, jobID); rec.NotifyState != jobstore.NotifyConsumed {
 		t.Fatalf("restored terminal_notification_state = %q, want %q", rec.NotifyState, jobstore.NotifyConsumed)
 	}
-	if got := restored.peekNotifications(); got != 0 {
+	if got := restored.jobNotifs.peek(); got != 0 {
 		t.Fatalf("restore queued %d notification(s) for a result the caller already read", got)
 	}
 }
@@ -498,7 +498,7 @@ func TestUnpersistedKeptForegroundShellIsRenotifiedOnRestore(t *testing.T) {
 	if rec := loadShellRecord(t, s.jobManager, jobID); rec.NotifyState != jobstore.NotifyPending {
 		t.Fatalf("terminal_notification_state = %q, want %q for a reply that never persisted", rec.NotifyState, jobstore.NotifyPending)
 	}
-	if got := s.peekNotifications(); got != 1 {
+	if got := s.jobNotifs.peek(); got != 1 {
 		t.Fatalf("restore queued %d notification(s), want 1 for a reply that never persisted", got)
 	}
 }
@@ -661,7 +661,7 @@ func TestBackgroundShellReplyWithTerminalStatusLeavesNotificationPending(t *test
 	watcher := newJobNotifyWatcher(s, nil)
 	jobID := startBackgroundShellJob(t, s, "printf 'finishes later\\n'")
 	watcher.await(t, "terminal notification queued", func() bool {
-		return s.peekNotifications() > 0
+		return s.jobNotifs.peek() > 0
 	})
 
 	reply := shelltool.Render(shelltool.Result{
@@ -1417,7 +1417,7 @@ func (r *reminderRig) advance(d time.Duration) {
 // job. Everything else (job completions) is discarded.
 func (r *reminderRig) reminders() []delivery.JobNotification {
 	var out []delivery.JobNotification
-	for _, n := range r.sess.drainJobNotifications() {
+	for _, n := range r.sess.jobNotifs.drain() {
 		if n.IsWatch() && n.JobID == "" {
 			out = append(out, n)
 		}
@@ -1501,7 +1501,7 @@ func TestActiveTurnReceivesLongRunningJobReminder(t *testing.T) {
 	if !requestsContain(requests[1:], "<job-notification", jobID) {
 		t.Fatal("the request after the tool round does not carry the reminder naming the job")
 	}
-	if pending := r.sess.peekNotifications(); pending != 0 {
+	if pending := r.sess.jobNotifs.peek(); pending != 0 {
 		t.Fatalf("pending job notifications after the turn = %d, want 0: the reminder must be consumed in-turn", pending)
 	}
 }
@@ -1530,7 +1530,7 @@ func TestNoReminderAfterLongJobsFinish(t *testing.T) {
 		t.Fatalf("stop %s: %v", second, err)
 	}
 	waitForShellDone(t, r.sess.jobManager, second)
-	r.sess.drainJobNotifications()
+	r.sess.jobNotifs.drain()
 	for len(r.woken) > 0 {
 		<-r.woken
 	}
@@ -1599,7 +1599,7 @@ func TestNoLongRunningJobReminderAfterClose(t *testing.T) {
 	for len(r.woken) > 0 {
 		<-r.woken
 	}
-	r.sess.drainJobNotifications()
+	r.sess.jobNotifs.drain()
 	r.advance(delivery.LongRunningJobSilenceInterval)
 
 	if got := r.reminders(); len(got) != 0 {
@@ -2020,7 +2020,7 @@ func TestPendingLongRunningJobReminderPreservesStillSilentJobsOnReplacement(t *t
 
 		// While in-flight, jobB ticks at T=111m, then the failed turn requeues inFlight.
 		r.advance(time.Minute)
-		r.sess.requeueJobNotifications(inFlight)
+		r.sess.jobNotifs.requeue(inFlight, r.sess.sclock(), r.sess.beginRetirementMutation, r.sess.notify)
 
 		reminders := r.reminders()
 		if len(reminders) != 1 {
@@ -2050,7 +2050,7 @@ func TestPendingLongRunningJobReminderPreservesStillSilentJobsOnReplacement(t *t
 		chunk := []byte("resumed\n")
 		r.sess.jobManager.feedJobOutputWithProvenance(jobA, chunk, int64(len(chunk)), nil)
 
-		survivors, _, _ := r.sess.filterDeliverableJobNotifications(r.sess.drainJobNotifications())
+		survivors, _, _ := r.sess.filterDeliverableJobNotifications(r.sess.jobNotifs.drain())
 		if len(survivors) != 0 {
 			t.Fatalf("deliverable reminders after %s resumed output = %+v, want none", jobA, survivors)
 		}
@@ -2067,7 +2067,7 @@ func TestPendingLongRunningJobReminderPreservesStillSilentJobsOnReplacement(t *t
 		r2.advance(delivery.LongRunningJobSilenceInterval)
 		r2.sess.jobManager.feedJobOutputWithProvenance(resumed, chunk, int64(len(chunk)), nil)
 
-		kept, _, _ := r2.sess.filterDeliverableJobNotifications(r2.sess.drainJobNotifications())
+		kept, _, _ := r2.sess.filterDeliverableJobNotifications(r2.sess.jobNotifs.drain())
 		if len(kept) != 1 {
 			t.Fatalf("deliverable reminders with one still-silent job = %d, want 1", len(kept))
 		}
@@ -2152,14 +2152,14 @@ func TestGoalHoldActiveOutputShellReceivesBoundedWakes(t *testing.T) {
 		for len(r.woken) > 0 {
 			<-r.woken
 		}
-		r.sess.pendingJobNotifsMu.Lock()
-		for _, n := range pendingJobNotifications(&r.sess.jobNotifs) {
+		r.sess.jobNotifs.mu.Lock()
+		for _, n := range pendingJobNotifications(&r.sess.jobNotifs.inbox) {
 			if n.IsLongRunningJobsReminder() && len(n.FinalSilenceReminderJobs) > 0 {
-				r.sess.pendingJobNotifsMu.Unlock()
+				r.sess.jobNotifs.mu.Unlock()
 				t.Fatalf("continuously printing job check-in set FinalSilenceReminderJobs = %v, want empty", n.FinalSilenceReminderJobs)
 			}
 		}
-		r.sess.pendingJobNotifsMu.Unlock()
+		r.sess.jobNotifs.mu.Unlock()
 		if r.sess.jobManager.hasSupervisedRunningJobs() {
 			t.Fatal("after exhausting automatic goal-hold wakes, unwatched shell must stop holding the goal")
 		}
@@ -2393,7 +2393,7 @@ func TestNotificationTurnAcknowledgesDurableCompletionQuietly(t *testing.T) {
 	}
 	defer sess.Close()
 
-	jm, err := newJobManager(dir, sess.ID(), sess.enqueueJobNotification)
+	jm, err := newJobManager(dir, sess.ID(), sess.jobNotifs.enqueue)
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
@@ -2401,7 +2401,7 @@ func TestNotificationTurnAcknowledgesDurableCompletionQuietly(t *testing.T) {
 	appendPendingJobNotificationRecord(t, jm, sess.ID())
 	// An in-memory enqueue drives the notification turn; the durable record supplies
 	// the rendered payload.
-	sess.enqueueJobNotification(delivery.JobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
+	sess.jobNotifs.enqueue(delivery.JobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
 
 	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("quiet notification turn must not error: %v", err)
@@ -2423,14 +2423,14 @@ func TestJobNotificationTurnDeliversPendingDurableRecord(t *testing.T) {
 	}
 	defer sess.Close()
 
-	jm, err := newJobManager(dir, sess.ID(), sess.enqueueJobNotification)
+	jm, err := newJobManager(dir, sess.ID(), sess.jobNotifs.enqueue)
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
 	sess.jobManager = jm
 	appendPendingJobNotificationRecord(t, jm, sess.ID())
 
-	sess.enqueueJobNotification(delivery.JobNotification{JobID: "job_X", JobType: "stale", Status: "failed", OutputBytes: 999})
+	sess.jobNotifs.enqueue(delivery.JobNotification{JobID: "job_X", JobType: "stale", Status: "failed", OutputBytes: 999})
 
 	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
@@ -2462,7 +2462,7 @@ func TestJobNotificationTurnDeliversWatchNotification(t *testing.T) {
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
 	defer sess.Close()
 
-	sess.enqueueJobNotification(delivery.WatchNotification("job_watch_target", "output_match: PHASE4_TASK10_READY"))
+	sess.jobNotifs.enqueue(delivery.WatchNotification("job_watch_target", "output_match: PHASE4_TASK10_READY"))
 
 	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
@@ -2477,7 +2477,7 @@ func TestJobNotificationTurnDeliversWatchNotification(t *testing.T) {
 	) {
 		t.Fatalf("model request did not contain watch notification")
 	}
-	if got := sess.peekNotifications(); got != 0 {
+	if got := sess.jobNotifs.peek(); got != 0 {
 		t.Fatalf("peekNotifications = %d, want 0 after watch notification delivery", got)
 	}
 }
@@ -2491,7 +2491,7 @@ func TestWatchNotificationHistoryDoesNotSuppressDurableTerminalNotification(t *t
 	}
 	defer sess.Close()
 
-	jm, err := newJobManager(dir, sess.ID(), sess.enqueueJobNotification)
+	jm, err := newJobManager(dir, sess.ID(), sess.jobNotifs.enqueue)
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
@@ -2501,7 +2501,7 @@ func TestWatchNotificationHistoryDoesNotSuppressDurableTerminalNotification(t *t
 		schema.TurnSteering,
 		llm.User(delivery.FormatJobNotificationBlock(delivery.WatchNotification("job_X", "output_match: ready"), delivery.NotificationExcerpt{}, delivery.TranscriptReaderDirect)),
 	))
-	sess.enqueueJobNotification(delivery.JobNotification{JobID: "job_X"})
+	sess.jobNotifs.enqueue(delivery.JobNotification{JobID: "job_X"})
 
 	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
@@ -2527,13 +2527,13 @@ func TestJobNotificationTurnRequeuesWhenDeliveredMarkFails(t *testing.T) {
 	}
 	defer sess.Close()
 
-	jm, err := newJobManager(dir, sess.ID(), sess.enqueueJobNotification)
+	jm, err := newJobManager(dir, sess.ID(), sess.jobNotifs.enqueue)
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
 	sess.jobManager = jm
 	appendPendingJobNotificationRecord(t, jm, sess.ID())
-	sess.enqueueJobNotification(delivery.JobNotification{JobID: "job_X"})
+	sess.jobNotifs.enqueue(delivery.JobNotification{JobID: "job_X"})
 
 	appendErr := errors.New("append delivered failed")
 	origAppend := jm.appendEvent
@@ -2547,7 +2547,7 @@ func TestJobNotificationTurnRequeuesWhenDeliveredMarkFails(t *testing.T) {
 	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
 	}
-	if got := sess.peekNotifications(); got != 1 {
+	if got := sess.jobNotifs.peek(); got != 1 {
 		t.Fatalf("peekNotifications = %d, want 1 after delivered mark failure", got)
 	}
 	if !requestsContain(adapter.Requests(), "<job-notification", `job_id="job_X"`, `status="completed"`) {
@@ -2569,7 +2569,7 @@ func TestJobNotificationTurnRequeuesWhenDeliveredMarkFails(t *testing.T) {
 	if got := len(adapter.Requests()); got != requestsAfterFailure {
 		t.Fatalf("model requests after retry = %d, want %d; already-injected notification must be suppressed", got, requestsAfterFailure)
 	}
-	if got := sess.peekNotifications(); got != 0 {
+	if got := sess.jobNotifs.peek(); got != 0 {
 		t.Fatalf("peekNotifications = %d, want 0 after delivered mark retry", got)
 	}
 	if got := sess.State(); got != SessionIdle {
@@ -2594,12 +2594,12 @@ func TestJobNotificationTurnRequeuesWhenJobManagerMissing(t *testing.T) {
 	defer sess.Close()
 	sess.jobManager = nil
 
-	sess.enqueueJobNotification(delivery.JobNotification{JobID: "job_X"})
+	sess.jobNotifs.enqueue(delivery.JobNotification{JobID: "job_X"})
 
 	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
 	}
-	if got := sess.peekNotifications(); got != 1 {
+	if got := sess.jobNotifs.peek(); got != 1 {
 		t.Fatalf("peekNotifications = %d, want 1 after missing job manager", got)
 	}
 	if got := len(adapter.Requests()); got != 0 {
@@ -2619,7 +2619,7 @@ func TestJobNotificationTurnRequeuesWhenStoreLoadFailsThenDelivers(t *testing.T)
 	}
 	defer sess.Close()
 
-	jm, err := newJobManager(dir, sess.ID(), sess.enqueueJobNotification)
+	jm, err := newJobManager(dir, sess.ID(), sess.jobNotifs.enqueue)
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
@@ -2632,7 +2632,7 @@ func TestJobNotificationTurnRequeuesWhenStoreLoadFailsThenDelivers(t *testing.T)
 		default:
 		}
 	})
-	sess.enqueueJobNotification(delivery.JobNotification{JobID: "job_X"})
+	sess.jobNotifs.enqueue(delivery.JobNotification{JobID: "job_X"})
 	if err := jm.closeStoreOnly(); err != nil {
 		t.Fatalf("close store: %v", err)
 	}
@@ -2640,7 +2640,7 @@ func TestJobNotificationTurnRequeuesWhenStoreLoadFailsThenDelivers(t *testing.T)
 	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification) with closed store: %v", err)
 	}
-	if got := sess.peekNotifications(); got != 1 {
+	if got := sess.jobNotifs.peek(); got != 1 {
 		t.Fatalf("peekNotifications = %d, want 1 after store load failure", got)
 	}
 	if got := len(adapter.Requests()); got != 0 {
@@ -2651,7 +2651,7 @@ func TestJobNotificationTurnRequeuesWhenStoreLoadFailsThenDelivers(t *testing.T)
 	}
 	testwait.Receive(t, "the requeued job notification's retry wake", wake)
 
-	reopened, err := newJobManager(dir, sess.ID(), sess.enqueueJobNotification)
+	reopened, err := newJobManager(dir, sess.ID(), sess.jobNotifs.enqueue)
 	if err != nil {
 		t.Fatalf("reopen job manager: %v", err)
 	}
@@ -2660,7 +2660,7 @@ func TestJobNotificationTurnRequeuesWhenStoreLoadFailsThenDelivers(t *testing.T)
 	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification) after reopen: %v", err)
 	}
-	if got := sess.peekNotifications(); got != 0 {
+	if got := sess.jobNotifs.peek(); got != 0 {
 		t.Fatalf("peekNotifications = %d, want 0 after successful delivery", got)
 	}
 	if !requestsContain(adapter.Requests(), "<job-notification", `job_id="job_X"`, `status="completed"`) {
@@ -2681,17 +2681,17 @@ func TestJobNotificationRetryResetInvalidatesActiveTimer(t *testing.T) {
 	clk := agenttest.NewFakeClock()
 	sess := newSession(t, withConfig(SessionConfig{clock: clk}))
 
-	sess.requeueJobNotifications([]delivery.JobNotification{{JobID: "job_X"}})
-	_ = sess.drainJobNotifications()
-	sess.resetJobNotificationRetry()
+	sess.jobNotifs.requeue([]delivery.JobNotification{{JobID: "job_X"}}, sess.sclock(), sess.beginRetirementMutation, sess.notify)
+	_ = sess.jobNotifs.drain()
+	sess.jobNotifs.resetRetry()
 	clk.Advance(backoff.InitialDelay)
 	clk.Drain()
 
-	sess.pendingJobNotifsMu.Lock()
-	retry := sess.jobNotifs.RetryState()
+	sess.jobNotifs.mu.Lock()
+	retry := sess.jobNotifs.inbox.RetryState()
 	delay := retry.Delay()
 	active := retry.Active()
-	sess.pendingJobNotifsMu.Unlock()
+	sess.jobNotifs.mu.Unlock()
 	if active {
 		t.Fatal("retry timer still active after reset")
 	}
@@ -2717,19 +2717,19 @@ func TestJobNotificationRetryResetDoesNotCancelPendingRetry(t *testing.T) {
 		}
 	})
 
-	sess.requeueJobNotifications([]delivery.JobNotification{{JobID: "job_X"}})
-	sess.resetJobNotificationRetry()
+	sess.jobNotifs.requeue([]delivery.JobNotification{{JobID: "job_X"}}, sess.sclock(), sess.beginRetirementMutation, sess.notify)
+	sess.jobNotifs.resetRetry()
 	select {
 	case <-retried:
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for the pending retry timer to fire and advance the delay")
 	}
 
-	sess.pendingJobNotifsMu.Lock()
-	retry := sess.jobNotifs.RetryState()
+	sess.jobNotifs.mu.Lock()
+	retry := sess.jobNotifs.inbox.RetryState()
 	delay := retry.Delay()
 	active := retry.Active()
-	sess.pendingJobNotifsMu.Unlock()
+	sess.jobNotifs.mu.Unlock()
 	if active {
 		t.Fatal("retry timer still active after firing")
 	}
@@ -2819,7 +2819,7 @@ func newNotificationExcerptSession(t *testing.T) (*Session, *fakeAdapter) {
 	}
 	t.Cleanup(func() { sess.Close() })
 
-	jm, err := newJobManager(dir, sess.ID(), sess.enqueueJobNotification)
+	jm, err := newJobManager(dir, sess.ID(), sess.jobNotifs.enqueue)
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
@@ -2853,7 +2853,7 @@ func newCodeModeNotificationExcerptSession(t *testing.T) (*Session, *fakeAdapter
 	}
 	t.Cleanup(func() { sess.Close() })
 
-	jm, err := newJobManager(dir, sess.ID(), sess.enqueueJobNotification)
+	jm, err := newJobManager(dir, sess.ID(), sess.jobNotifs.enqueue)
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
@@ -3294,30 +3294,30 @@ func TestJobNotificationRetryDoublesItsDelayUpToTheMaximum(t *testing.T) {
 	t.Parallel()
 	clk := agenttest.NewFakeClock()
 	s := newSession(t, withConfig(SessionConfig{clock: clk}))
-	s.requeueJobNotifications(nil)
+	s.jobNotifs.requeue(nil, s.sclock(), s.beginRetirementMutation, s.notify)
 	fired := make(chan struct{}, 2)
 	s.SetNotifyFunc(func() { fired <- struct{}{} })
 	retryState := func() (bool, time.Duration) {
-		s.pendingJobNotifsMu.Lock()
-		defer s.pendingJobNotifsMu.Unlock()
-		retry := s.jobNotifs.RetryState()
+		s.jobNotifs.mu.Lock()
+		defer s.jobNotifs.mu.Unlock()
+		retry := s.jobNotifs.inbox.RetryState()
 		return retry.Active(), retry.Delay()
 	}
 
-	s.requeueJobNotifications([]delivery.JobNotification{{JobID: "retry-first"}})
-	s.requeueJobNotifications([]delivery.JobNotification{{JobID: "retry-second"}})
+	s.jobNotifs.requeue([]delivery.JobNotification{{JobID: "retry-first"}}, s.sclock(), s.beginRetirementMutation, s.notify)
+	s.jobNotifs.requeue([]delivery.JobNotification{{JobID: "retry-second"}}, s.sclock(), s.beginRetirementMutation, s.notify)
 	clk.Advance(backoff.InitialDelay)
 	<-fired
 	if active, delay := retryState(); active || delay != 2*backoff.InitialDelay {
 		t.Fatalf("first retry state active=%v delay=%s, want unarmed with the delay doubled", active, delay)
 	}
-	_ = s.drainJobNotifications()
-	s.resetJobNotificationRetry()
+	_ = s.jobNotifs.drain()
+	s.jobNotifs.resetRetry()
 
 	// Firings that stay owed double the delay until it reaches the maximum,
 	// and a firing at the maximum leaves it there.
 	for range 5 {
-		s.requeueJobNotifications([]delivery.JobNotification{{JobID: "retry-capped"}})
+		s.jobNotifs.requeue([]delivery.JobNotification{{JobID: "retry-capped"}}, s.sclock(), s.beginRetirementMutation, s.notify)
 		_, delay := retryState()
 		clk.Advance(delay)
 		<-fired
@@ -3350,17 +3350,17 @@ func inboxQueuedWatchIDs(notifs []delivery.JobNotification) []string {
 func TestJobNotificationInboxRequeueResetsPollsAndFoldsTheWholeRebuiltQueue(t *testing.T) {
 	t.Parallel()
 	sess := newSession(t, withConfig(SessionConfig{}))
-	sess.enqueueJobNotification(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, JobID: "job-pending", WatchID: "timer-pending"})
-	sess.jobStatusPolls.RepeatsWithoutNews("job-pending", "running")
-	sess.jobStatusPolls.RepeatsWithoutNews("job-back", "running")
-	sess.requeueJobNotifications([]delivery.JobNotification{
+	sess.jobNotifs.enqueue(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, JobID: "job-pending", WatchID: "timer-pending"})
+	sess.jobNotifs.statusPolls.RepeatsWithoutNews("job-pending", "running")
+	sess.jobNotifs.statusPolls.RepeatsWithoutNews("job-back", "running")
+	sess.jobNotifs.requeue([]delivery.JobNotification{
 		{Kind: delivery.JobNotificationKindWatch, JobID: "job-back", WatchID: "timer-back", Fires: 1},
 		{Kind: delivery.JobNotificationKindWatch, JobID: "job-back", WatchID: "timer-back", Fires: 1},
-	})
-	if sess.jobStatusPolls.RepeatsWithoutNews("job-pending", "running") || sess.jobStatusPolls.RepeatsWithoutNews("job-back", "running") {
+	}, sess.sclock(), sess.beginRetirementMutation, sess.notify)
+	if sess.jobNotifs.statusPolls.RepeatsWithoutNews("job-pending", "running") || sess.jobNotifs.statusPolls.RepeatsWithoutNews("job-back", "running") {
 		t.Fatal("a job_status poll after the requeue was refused as a repeat: the requeue did not reset the poll evidence of every notice in the rebuilt queue")
 	}
-	queued := sess.drainJobNotifications()
+	queued := sess.jobNotifs.drain()
 	if got := inboxQueuedWatchIDs(queued); !slices.Equal(got, []string{"timer-back", "timer-pending"}) {
 		t.Fatalf("rebuilt queue = %v, want the returned ticks folded ahead of the pending entry", got)
 	}
