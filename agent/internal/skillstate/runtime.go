@@ -6,13 +6,15 @@ import (
 	"path/filepath"
 	"slices"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
 )
 
 // Runtime owns a session's discovered skill catalog, startup collision
 // diagnostics, durable lifecycle metadata, and in-process pending admission
-// retry queue. Access to mutable fields is serialized by the host's lock.
+// retry queue. Callers serialize access to mutable fields with the session
+// lock and perform persistence/event effects outside the lock.
 type Runtime struct {
 	catalog           skill.Catalog
 	collisions        map[string][]skill.Diagnostic
@@ -30,34 +32,24 @@ func NewRuntime() Runtime {
 	}
 }
 
-// Host supplies the narrow session-owned lock, persistence, event,
-// availability, history, and compaction-note seams required by Runtime.
+// Host supplies only the I/O, hydration, budget, and event seams that
+// Runtime cannot perform itself. Callers own the session and meta-save locks
+// and synchronize Runtime's in-memory transitions directly.
 type Host interface {
-	SessionID() string
-	ToolsOnly() bool
-	Lock()
-	Unlock()
 	SaveMeta() error
-	// SaveMetaAtomically serializes mutate, metadata save, and rollback under
-	// the host's meta-save lock so a concurrent autosave cannot persist
-	// transient state between a failed save and its rollback. The host lock is
-	// held only during mutate and rollback, never during the save itself.
-	SaveMetaAtomically(mutate func() bool, rollback func()) error
-	EmitWarning(prefix string, err error)
-	EmitWarningMessage(msg string)
-	EmitCollisionWarning(name, winner string, shadowed []string)
-	EmitSkillActivated(name string)
 	AppendTurnDurably(live, persisted schema.Turn, onCommit func()) error
-	HistoryCopy() []schema.Turn
 	HydrateHistory(turns []schema.Turn) []schema.Turn
-	HydrateResidentHistory() []schema.Turn
-	SkillAvailable(name string) bool
-	DescriptorAvailable(d skill.Descriptor) bool
-	CanUseSkillTool() bool
 	ReminderFits(content string) bool
-	PinnedNoteGenLocked() uint64
-	SetPinnedNoteLocked(note string, gen uint64)
-	SetForceCompactLocked(requested bool, instructions string)
+	Emit(data events.EventData)
+	EmitWarning(prefix string, err error)
+}
+
+// CollisionNotice identifies the winning and displaced sources for a catalog
+// collision that has not yet been warned on a genuine activation.
+type CollisionNotice struct {
+	Name     string
+	Winner   string
+	Shadowed []string
 }
 
 // ActivationError preserves machine-readable failure identity and the
@@ -131,7 +123,7 @@ type ToolState struct {
 	Obligation *schema.SkillDeliveryObligation `json:"obligation,omitempty"`
 }
 
-// Catalog returns the discovered skill catalog. Callers hold the host lock
+// Catalog returns the discovered skill catalog. Callers hold the session lock
 // when concurrent mutation is possible.
 func (r *Runtime) Catalog() skill.Catalog { return r.catalog }
 
@@ -142,11 +134,11 @@ func (r *Runtime) SetDiscovery(catalog skill.Catalog, collisions map[string][]sk
 }
 
 // Lifecycle returns the live durable skill lifecycle snapshot. Callers hold
-// the host lock when accessing it concurrently.
+// the session lock when accessing it concurrently.
 func (r *Runtime) Lifecycle() *schema.SkillLifecycleSnapshot { return &r.lifecycle }
 
 // PendingAdmissions returns the queued prepared batches whose admission has
-// not yet reached durable obligations. Callers hold the host lock.
+// not yet reached durable obligations. Callers hold the session lock.
 func (r *Runtime) PendingAdmissions() []*Batch { return r.pendingAdmissions }
 
 // RestoreLifecycle hydrates the runtime's durable lifecycle from metadata,
@@ -180,29 +172,24 @@ func (r *Runtime) HasPersistedState() bool {
 }
 
 // InventorySnapshot returns a detached copy of the session's successful skill
-// inventory (activation metadata only, never bodies).
-func (r *Runtime) InventorySnapshot(host Host) map[string]schema.SkillInventoryEntry {
-	host.Lock()
-	defer host.Unlock()
+// inventory (activation metadata only, never bodies). Caller holds the session lock.
+func (r *Runtime) InventorySnapshot() map[string]schema.SkillInventoryEntry {
 	return schema.CloneSkillInventory(r.lifecycle.Inventory)
 }
 
-// AdvertisedInventory returns the self-compact advertisement view: the loaded
-// inventory minus anything this session cannot load, so the compact
-// elicitation and its nudge never offer an unfollowable skill.
-func (r *Runtime) AdvertisedInventory(host Host) map[string]schema.SkillInventoryEntry {
-	inventory := r.InventorySnapshot(host)
-	for name := range inventory {
-		if !host.SkillAvailable(name) {
-			delete(inventory, name)
-		}
+// Available reports whether name is followable under avail using the runtime's
+// catalog entry when present. Caller holds the session lock.
+func (r *Runtime) Available(avail skill.SessionAvailability, name string) bool {
+	if d, ok := r.catalog.Entries[name]; ok {
+		return avail.DescriptorAvailable(d)
 	}
-	return inventory
+	return avail.SkillAvailable(name)
 }
 
 // PreloadAvailable reports whether a preload with the given canonical name and
-// optional frozen source path is followable by the host session.
-func (r *Runtime) PreloadAvailable(host Host, name, recordedSource string) bool {
+// optional frozen source path is followable under avail. Caller holds the
+// session lock when catalog can change concurrently.
+func (r *Runtime) PreloadAvailable(avail skill.SessionAvailability, name, recordedSource string) bool {
 	if d, ok := r.catalog.Entries[name]; ok {
 		// If the parent froze a non-bundled source (for example, an uncommitted
 		// project override absent from a worktree child's checkout), keep the
@@ -210,7 +197,19 @@ func (r *Runtime) PreloadAvailable(host Host, name, recordedSource string) bool 
 		if recordedSource != "" && d.Bundled && filepath.Clean(recordedSource) != filepath.Clean(d.Meta.SkillFile) {
 			d.Bundled = false
 		}
-		return host.DescriptorAvailable(d)
+		return avail.DescriptorAvailable(d)
 	}
-	return host.SkillAvailable(name)
+	return avail.SkillAvailable(name)
+}
+
+// AdvertisedInventory returns the self-compact advertisement view: the loaded
+// inventory minus anything this session cannot load. Caller holds the session lock.
+func (r *Runtime) AdvertisedInventory(avail skill.SessionAvailability) map[string]schema.SkillInventoryEntry {
+	inventory := r.InventorySnapshot()
+	for name := range inventory {
+		if !r.Available(avail, name) {
+			delete(inventory, name)
+		}
+	}
+	return inventory
 }

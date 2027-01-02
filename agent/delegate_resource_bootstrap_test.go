@@ -856,7 +856,7 @@ func TestRuntimeForDelegateOwner_NilController(t *testing.T) {
 //   - delegate_resource_bootstrap_test.go and
 //     internal/supervision/job/legacy_delegate_test.go may construct legacy
 //     delegate rows to check recognition, warnings and journal retention;
-//   - agent/internal/transcriptview/job.go, transcript_render_test.go, and
+//   - agent/internal/transcriptview/job.go, transcript_views_test.go, and
 //     delegate_resource_tools_test.go may decode historical activation IDs
 //     only to keep old transcripts readable;
 //   - doctor stable-readonly fixtures may retain the same literal rows only to

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,17 +9,24 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/contextmgr"
+	"primeradiant.com/evener/agent/internal/model/replay"
+	"primeradiant.com/evener/agent/internal/sessionlog"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/registry"
 )
 
 func residentLastTurn(t *testing.T, s *Session) schema.Turn {
@@ -778,4 +786,1340 @@ func TestFoldForceCompact_StubbedHistoryReachesTheSummarizer(t *testing.T) {
 		}
 	}
 	t.Fatalf("no summarizer prompt carried the stubbed turn's text (%d prompts)", len(prompts))
+}
+
+// newHistoryStubTestSession builds a session whose transcript writes land on
+// disk, so a resident turn can be decoded back through its recorded range.
+func newHistoryStubTestSession(t *testing.T) *Session {
+	t.Helper()
+	return newSession(t, withDir(t.TempDir()), withStateDir(t.TempDir()))
+}
+
+// sweepResidentHistory runs the turn-end sweep the way the processed boundary
+// does: under both session locks, priced with the session's own resolved row.
+func sweepResidentHistory(t *testing.T, s *Session) int {
+	t.Helper()
+	s.attentionMu.Lock()
+	s.mu.Lock()
+	stubbed := s.stubResidentHistoryLocked(s.profile.Resolved())
+	s.mu.Unlock()
+	s.attentionMu.Unlock()
+	return stubbed
+}
+
+// residentHistoryCopy returns the resident history without its backing array.
+func residentHistoryCopy(s *Session) []schema.Turn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]schema.Turn{}, s.history...)
+}
+
+// recordResidentTurns records each turn through the durable transcript door, so
+// every resident turn carries the range its own write reported.
+func recordResidentTurns(t *testing.T, s *Session, turns ...schema.Turn) {
+	t.Helper()
+	for _, turn := range turns {
+		s.recordTurn(turn, turn)
+	}
+}
+
+// plainTurns builds n alternating user and assistant text turns.
+func plainTurns(n int) []schema.Turn {
+	turns := make([]schema.Turn, 0, n)
+	for i := range n {
+		text := "turn text " + string(rune('a'+i))
+		if i%2 == 0 {
+			turns = append(turns, schema.NewTurn(schema.TurnUserInput, llm.User(text)))
+		} else {
+			turns = append(turns, schema.NewTurn(schema.TurnAssistant, llm.Assistant(text)))
+		}
+	}
+	return turns
+}
+
+// stringToolResultTurn builds a tool-results turn carrying one string result.
+func stringToolResultTurn(callID, output string) schema.Turn {
+	return schema.NewTurn(schema.TurnToolResults, llm.Message{
+		Role:       llm.RoleTool,
+		ToolCallID: callID,
+		Content: []llm.ContentPart{{
+			Kind:       llm.ContentToolResult,
+			ToolResult: &llm.ToolResultData{ToolCallID: callID, Name: "shell", Content: output},
+		}},
+	})
+}
+
+// TestStubSweep_LeavesPreserveRecentResident pins the recent-tail floor: the
+// turns a compaction would keep verbatim stay resident, and everything older
+// that has a recorded range is reduced.
+func TestStubSweep_LeavesPreserveRecentResident(t *testing.T) {
+	t.Parallel()
+	s := newHistoryStubTestSession(t)
+	turns := plainTurns(12)
+	recordResidentTurns(t, s, turns...)
+	preserve := s.contextMgr.PreserveRecentTurns
+	if preserve != 6 {
+		t.Fatalf("preserveRecentTurns = %d, want the 6 the fixtures assume", preserve)
+	}
+
+	if stubbed := sweepResidentHistory(t, s); stubbed != len(turns)-preserve {
+		t.Fatalf("sweep stubbed %d turns, want %d", stubbed, len(turns)-preserve)
+	}
+	history := residentHistoryCopy(s)
+	if len(history) != len(turns) {
+		t.Fatalf("sweep changed the history length: %d, want %d", len(history), len(turns))
+	}
+	for i, turn := range history {
+		wantStub := i < len(turns)-preserve
+		if got := turn.BodyStub != nil; got != wantStub {
+			t.Fatalf("turn %d stubbed = %v, want %v", i, got, wantStub)
+		}
+	}
+	// The reclaim is the payload: the kept turns still carry their text.
+	for i := len(turns) - preserve; i < len(history); i++ {
+		if history[i].Message.Text() != turns[i].Message.Text() {
+			t.Fatalf("recent turn %d lost its text", i)
+		}
+	}
+}
+
+// TestStubSweep_PinsTheMeasurementAnchor pins the one turn the API count is
+// anchored to: stubbing it would break the measurement the next pressure
+// reading stands on. A stale anchor pins nothing.
+func TestStubSweep_PinsTheMeasurementAnchor(t *testing.T) {
+	t.Parallel()
+	const measuredLen = 4
+	// recorded builds the same history in a fresh session and records the
+	// count against anchor; sweep decides whether the processed boundary runs.
+	recorded := func(t *testing.T, anchor string, sweep bool) *Session {
+		t.Helper()
+		s := newHistoryStubTestSession(t)
+		recordResidentTurns(t, s, plainTurns(12)...)
+		s.contextMgr.RecordInputTokens(500, measuredLen, anchor)
+		if sweep {
+			sweepResidentHistory(t, s)
+		}
+		return s
+	}
+
+	full := recorded(t, "", false)
+	full.mu.Lock()
+	anchor := contextmgr.PrefixAnchor(full.history, measuredLen)
+	full.mu.Unlock()
+	if anchor == "" {
+		t.Fatal("the fixture history has no prefix anchor")
+	}
+
+	pinned := recorded(t, anchor, true)
+	history := residentHistoryCopy(pinned)
+	if history[measuredLen-1].BodyStub != nil {
+		t.Fatal("the measured anchor turn was stubbed")
+	}
+	if history[measuredLen-2].BodyStub == nil {
+		t.Fatal("the turn before the anchor stayed resident")
+	}
+	if history[measuredLen].BodyStub == nil {
+		t.Fatal("the turn after the anchor stayed resident")
+	}
+	if got := contextmgr.PrefixAnchor(history, measuredLen); got != anchor {
+		t.Fatalf("anchor after the sweep = %q, want %q", got, anchor)
+	}
+	if _, _, want, _ := pinned.contextMgr.LastInputMeasurement(pinned.profile); want != anchor {
+		t.Fatalf("recorded measurement anchor = %q, want %q", want, anchor)
+	}
+
+	stale := residentHistoryCopy(recorded(t, "not-the-anchor", true))
+	if stale[measuredLen-1].BodyStub == nil {
+		t.Fatal("a measurement whose anchor no longer holds still pinned its turn")
+	}
+}
+
+// TestStubSweep_SkipsAttentionEnvironmentAndFoldTurns pins the kinds that must
+// stay verbatim: the environment block its tracker reads, the newest fold
+// markers, and attention rows (which carry no range, so the tail count skips
+// them the way the compaction cutoff does).
+func TestStubSweep_SkipsAttentionEnvironmentAndFoldTurns(t *testing.T) {
+	t.Parallel()
+	s := newHistoryStubTestSession(t)
+	environment := schema.NewTurn(schema.TurnEnvironment, llm.User("environment block"))
+	oldSummary := schema.NewTurn(schema.TurnSummary, llm.User("older summary"))
+	checkpoint := schema.NewTurn(schema.TurnCheckpoint, llm.User("checkpoint"))
+	summary := schema.NewTurn(schema.TurnSummary, llm.User("summary"))
+	attention := schema.NewTurn(schema.TurnAttentionResolution, llm.User("attention resolution"))
+	head := []schema.Turn{environment, oldSummary, checkpoint, summary}
+	recordResidentTurns(t, s, head...)
+	recordResidentTurns(t, s, plainTurns(6)...)
+	// An attention row arrives from the attention machinery, which records no
+	// range for the resident turn; the sweep can only stub a turn it can read
+	// back, so this one stays resident by construction.
+	s.mu.Lock()
+	s.history = append(s.history, attention)
+	s.mu.Unlock()
+	recordResidentTurns(t, s, plainTurns(6)...)
+
+	s.mu.Lock()
+	index := map[schema.TurnKind][]int{}
+	for i, turn := range s.history {
+		index[turn.Kind] = append(index[turn.Kind], i)
+	}
+	s.mu.Unlock()
+	attentionIndex := index[schema.TurnAttentionResolution][0]
+
+	sweepResidentHistory(t, s)
+	history := residentHistoryCopy(s)
+	if history[index[schema.TurnEnvironment][0]].BodyStub != nil {
+		t.Fatal("the environment turn was stubbed")
+	}
+	if history[index[schema.TurnCheckpoint][0]].BodyStub != nil {
+		t.Fatal("the newest checkpoint was stubbed")
+	}
+	newestSummary := index[schema.TurnSummary][len(index[schema.TurnSummary])-1]
+	if history[newestSummary].BodyStub != nil {
+		t.Fatal("the newest summary was stubbed")
+	}
+	if history[index[schema.TurnSummary][0]].BodyStub == nil {
+		t.Fatal("an older summary stayed resident")
+	}
+	if history[attentionIndex].BodyStub != nil {
+		t.Fatal("the attention row was stubbed")
+	}
+	// The attention row is transparent to the tail count: the six plain turns
+	// after it cover the preserve floor, so the six before it are eligible.
+	for i := len(head) + 5; i >= len(head); i-- {
+		if history[i].Kind == schema.TurnAttentionResolution {
+			continue
+		}
+		if history[i].BodyStub == nil {
+			t.Fatalf("pre-attention turn %d stayed resident", i)
+		}
+	}
+}
+
+// TestStubSweep_ReclaimsTheCompletedTurnAtSettlement drives the production
+// door: the processed boundary sweeps, the measured anchor and the recent tail
+// stay resident, and the completed turn's tool result is gone.
+func TestStubSweep_ReclaimsTheCompletedTurnAtSettlement(t *testing.T) {
+	t.Parallel()
+	s := newHistoryStubTestSession(t)
+	recordResidentTurns(t, s, stringToolResultTurn("call-early", "early tool output"))
+	recordResidentTurns(t, s, plainTurns(8)...)
+	history := residentHistoryCopy(s)
+	s.contextMgr.RecordInputTokens(4000, len(history), contextmgr.PrefixAnchor(history, len(history)))
+	s.mu.Lock()
+	s.state = SessionProcessing
+	s.mu.Unlock()
+
+	s.finishProcessingAtBoundary(context.Background(), SessionIdle)
+
+	after := residentHistoryCopy(s)
+	if after[0].BodyStub == nil {
+		t.Fatal("the completed turn's early tool result stayed resident at settlement")
+	}
+	if got := after[0].Message.Content[0].ToolResult.Content; got != nil {
+		t.Fatalf("the swept tool result kept its payload: %v", got)
+	}
+	if after[len(after)-1].BodyStub != nil {
+		t.Fatal("the measured anchor turn was stubbed at settlement")
+	}
+	for i := len(after) - s.contextMgr.PreserveRecentTurns; i < len(after); i++ {
+		if after[i].BodyStub != nil {
+			t.Fatalf("recent turn %d was stubbed at settlement", i)
+		}
+	}
+}
+
+// TestStubSweep_RestubsAHydratedFullTurn pins the cycle: a hydration returns a
+// full turn that keeps its range, so the next sweep reduces it again.
+func TestStubSweep_RestubsAHydratedFullTurn(t *testing.T) {
+	t.Parallel()
+	s := newHistoryStubTestSession(t)
+	recordResidentTurns(t, s, stringToolResultTurn("call-1", "a tool's output"))
+	recordResidentTurns(t, s, plainTurns(6)...)
+	sweepResidentHistory(t, s)
+
+	s.mu.Lock()
+	stub := s.history[0]
+	s.mu.Unlock()
+	if stub.BodyStub == nil {
+		t.Fatal("the fixture turn was not stubbed")
+	}
+	hydrated, err := s.hydration.HydrateTurn(context.Background(), s.TranscriptPath(), s.stateDir, stub, true)
+	if err != nil {
+		t.Fatalf("hydrateTurn: %v", err)
+	}
+	if hydrated.BodyStub != nil || hydrated.Message.Content[0].ToolResult.Content == nil {
+		t.Fatal("hydration did not restore a full turn")
+	}
+	s.mu.Lock()
+	s.history[0] = hydrated
+	s.mu.Unlock()
+
+	if stubbed := sweepResidentHistory(t, s); stubbed != 1 {
+		t.Fatalf("the second sweep stubbed %d turns, want 1", stubbed)
+	}
+	if got := residentHistoryCopy(s)[0]; got.BodyStub == nil || got.Message.Content[0].ToolResult.Content != nil {
+		t.Fatal("the hydrated turn was not reduced again")
+	}
+}
+
+// TestEstimate_StubbedEqualsHydrated pins the estimator branch: a stubbed
+// history prices exactly as the history it can hydrate back to.
+func TestEstimate_StubbedEqualsHydrated(t *testing.T) {
+	t.Parallel()
+	s := newHistoryStubTestSession(t)
+	recordResidentTurns(t, s, stringToolResultTurn("call-1", "a tool's output"))
+	recordResidentTurns(t, s, plainTurns(9)...)
+	sweepResidentHistory(t, s)
+
+	stubbed := residentHistoryCopy(s)
+	hydrated, err := s.hydration.HydrateTurns(context.Background(), s.TranscriptPath(), s.stateDir, stubbed, true)
+	if err != nil {
+		t.Fatalf("hydrateCapturedTurns: %v", err)
+	}
+	res := s.profile.Resolved()
+	if stubbed[0].Message.Content[0].ToolResult.Content != nil {
+		t.Fatal("the fixture history is not stubbed")
+	}
+	got := contextmgr.EstimateTokenPartsFor(res, stubbed)
+	want := contextmgr.EstimateTokenPartsFor(res, hydrated)
+	if got != want {
+		t.Fatalf("stubbed parts = %+v, hydrated parts = %+v", got, want)
+	}
+	if got.Total() == 0 {
+		t.Fatal("the estimate is zero; the fixture cannot prove anything")
+	}
+}
+
+// TestEstimate_StubbedEqualsHydratedAcrossTargets pins the target
+// independence: the stored parts answer for every resolved row, not only the
+// row that minted them.
+func TestEstimate_StubbedEqualsHydratedAcrossTargets(t *testing.T) {
+	t.Parallel()
+	s := newHistoryStubTestSession(t)
+	recordResidentTurns(t, s, stringToolResultTurn("call-1", "a tool's output"))
+	recordResidentTurns(t, s, plainTurns(9)...)
+	sweepResidentHistory(t, s)
+	stubbed := residentHistoryCopy(s)
+	hydrated, err := s.hydration.HydrateTurns(context.Background(), s.TranscriptPath(), s.stateDir, stubbed, true)
+	if err != nil {
+		t.Fatalf("hydrateCapturedTurns: %v", err)
+	}
+	rows := []registry.Resolved{
+		{Instance: "openai", Protocol: registry.ProtocolOpenAIResponses, ModelID: "gpt-5.2", WireID: "gpt-5.2"},
+		{Instance: "openai", Protocol: registry.ProtocolOpenAIChat, ModelID: "gpt-4o", WireID: "gpt-4o"},
+	}
+	for _, row := range rows {
+		got := contextmgr.EstimateTokenPartsFor(row, stubbed)
+		want := contextmgr.EstimateTokenPartsFor(row, hydrated)
+		if got != want {
+			t.Fatalf("row %s/%s: stubbed parts = %+v, hydrated parts = %+v", row.Protocol, row.ModelID, got, want)
+		}
+	}
+}
+
+// TestContextStatus_StubbedHistoryOpensNoTranscript pins the sample path: a
+// stubbed history answers from its stored parts, so a context sample never
+// touches the transcript. Not parallel: it swaps the package's opener.
+func TestContextStatus_StubbedHistoryOpensNoTranscript(t *testing.T) {
+	s := newHistoryStubTestSession(t)
+	recordResidentTurns(t, s, stringToolResultTurn("call-1", "a tool's output"))
+	recordResidentTurns(t, s, plainTurns(9)...)
+	sweepResidentHistory(t, s)
+
+	originalOpen := transcriptview.OpenTranscriptFile
+	opens := 0
+	transcriptview.OpenTranscriptFile = func(path, root string) (io.ReadCloser, error) {
+		opens++
+		return originalOpen(path, root)
+	}
+	t.Cleanup(func() { transcriptview.OpenTranscriptFile = originalOpen })
+
+	metrics, _ := s.ContextStatus()
+	if opens != 0 {
+		t.Fatalf("a context sample over stubbed history opened the transcript %d times", opens)
+	}
+	if metrics.Used == 0 {
+		t.Fatal("the sample reported no used tokens")
+	}
+}
+
+// TestModelSwitchWarning_MediaToolResultStaysResident pins that a media tool
+// result is never stubbed, so the switch notice still counts what it orphans.
+func TestModelSwitchWarning_MediaToolResultStaysResident(t *testing.T) {
+	t.Parallel()
+	s := newHistoryStubTestSession(t)
+	recordResidentTurns(t, s, schema.NewTurn(schema.TurnToolResults, imageToolResultMessage()))
+	recordResidentTurns(t, s, plainTurns(7)...)
+	sweepResidentHistory(t, s)
+
+	seeing := newAnthropicProfile("claude-opus-4-6")
+	blind := newOpenAICompatProfile("glm", "glm-4.6", 0)
+	history := residentHistoryCopy(s)
+	if history[0].BodyStub != nil {
+		t.Fatal("a media tool result was stubbed")
+	}
+	part := history[0].Message.Content[0]
+	if part.ToolResult == nil || len(part.ToolResult.ImageData) == 0 {
+		t.Fatal("the resident media tool result lost its bytes")
+	}
+	if got := replay.OrphanedToolResultMediaCount(history, seeing, blind); got != 1 {
+		t.Fatalf("orphaned media count = %d, want 1", got)
+	}
+}
+
+// TestStubSweep_StatelessSessionNeverStubs pins the stateless boundary: with
+// no state directory there is no transcript to re-read, so the sweep must
+// leave every turn resident.
+func TestStubSweep_StatelessSessionNeverStubs(t *testing.T) {
+	t.Parallel()
+	s := newSession(t)
+	if s.stateDir != "" {
+		t.Fatalf("fixture is not stateless: StateDir = %q", s.stateDir)
+	}
+	for _, turn := range plainTurns(12) {
+		s.appendTurn(turn.Kind, turn.Message)
+	}
+	if stubbed := sweepResidentHistory(t, s); stubbed != 0 {
+		t.Fatalf("stateless sweep stubbed %d turns, want none", stubbed)
+	}
+	for i, turn := range residentHistoryCopy(s) {
+		if turn.BodyStub != nil {
+			t.Fatalf("stateless turn %d was stubbed", i)
+		}
+	}
+}
+
+// TestStubSweep_DropsExactlyThePayloadBytes uses a tool result larger than
+// the transcript's ordinary payloads. The sweep must drop the result bytes
+// themselves while the stored token parts keep exactly the pricing the turn
+// had before the drop.
+func TestStubSweep_DropsExactlyThePayloadBytes(t *testing.T) {
+	t.Parallel()
+	s := newHistoryStubTestSession(t)
+	const payloadBytes = 4 << 20
+	payload := strings.Repeat("x", payloadBytes)
+	recordResidentTurns(t, s, stringToolResultTurn("call-big", payload))
+	recordResidentTurns(t, s, plainTurns(6)...)
+	before := residentHistoryCopy(s)[0]
+	if len(before.Message.Content) != 1 || before.Message.Content[0].ToolResult == nil {
+		t.Fatalf("fixture tool result content = %+v, want one tool result", before.Message.Content)
+	}
+	if got := len(before.Message.Content[0].ToolResult.Content.(string)); got != payloadBytes {
+		t.Fatalf("recorded tool result = %d bytes, want %d", got, payloadBytes)
+	}
+	want := contextmgr.EstimateTokenPartsFor(s.profile.Resolved(), []schema.Turn{before})
+	if want.Chars == 0 {
+		t.Fatal("pre-sweep estimate priced no characters")
+	}
+
+	sweepResidentHistory(t, s)
+	after := residentHistoryCopy(s)[0]
+	if after.BodyStub == nil {
+		t.Fatal("4 MiB tool result stayed resident")
+	}
+	if after.BodyStub.Parts.Chars != want.Chars {
+		t.Fatalf("stored chars = %d, want the pre-sweep count %d", after.BodyStub.Parts.Chars, want.Chars)
+	}
+	if len(after.Message.Content) != 1 {
+		t.Fatalf("swept content has %d parts, want 1", len(after.Message.Content))
+	}
+	result := after.Message.Content[0].ToolResult
+	if result == nil {
+		t.Fatal("swept tool-result part is missing")
+	}
+	if result.Content != nil {
+		t.Fatal("swept tool result kept its payload")
+	}
+}
+
+// restoreStoredSession writes turns through a real session's transcript, closes
+// it, and restores the session through the production resume entry point.
+func restoreStoredSession(t *testing.T, turns ...schema.Turn) *Session {
+	t.Helper()
+	return restoreSessionAfter(t, func(sess *Session) {
+		recordResidentTurns(t, sess, turns...)
+	})
+}
+
+// restoreSessionAfter writes through a real session, closes it, and restores
+// the session through the production resume entry point.
+func restoreSessionAfter(t *testing.T, record func(*Session)) *Session {
+	t.Helper()
+	dir := t.TempDir()
+	sess := newSession(t, withDir(dir), withConfig(SessionConfig{MaxSubagentDepth: 1, StateDir: dir}))
+	record(sess)
+	id := sess.ID()
+	sess.Close()
+	restored := restoreQueuePersistTestSessionWith(t, dir, id, RestoreSessionConfig{})
+	t.Cleanup(func() { restored.Close() })
+	return restored
+}
+
+func TestRestore_StampsStoredOnRetainedTurns(t *testing.T) {
+	t.Parallel()
+	restored := restoreStoredSession(t,
+		schema.NewTurn(schema.TurnUserInput, llm.User("restore-alpha")),
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("restore-beta")),
+	)
+	found := 0
+	for _, turn := range restored.history {
+		var want string
+		switch turn.Message.Text() {
+		case "restore-alpha":
+			want = "restore-alpha"
+		case "restore-beta":
+			want = "restore-beta"
+		default:
+			continue
+		}
+		found++
+		if turn.Stored == nil {
+			t.Fatalf("restored turn %q carries no range", want)
+		}
+		hydrated, err := restored.hydration.HydrateTurn(context.Background(), restored.TranscriptPath(), restored.stateDir, turn, true)
+		if err != nil {
+			t.Fatalf("hydrate %q: %v", want, err)
+		}
+		if hydrated.Message.Text() != want {
+			t.Fatalf("hydrated turn = %q, want its own line's %q", hydrated.Message.Text(), want)
+		}
+	}
+	if found != 2 {
+		t.Fatalf("restored history carries %d of the two written turns", found)
+	}
+}
+
+// A restored session can reclaim the retained prefix it just read: the sweep
+// drops those payloads, and hydration reproduces the pre-sweep text from the
+// ranges the resume scan attached.
+func TestResume_SweepThenHydrateIsDeepEqual(t *testing.T) {
+	t.Parallel()
+	turns := plainTurns(12)
+	restored := restoreStoredSession(t, turns...)
+	before := residentHistoryCopy(restored)
+	beforeText := make([]string, len(before))
+	for i := range before {
+		beforeText[i] = before[i].Message.Text()
+	}
+	if stubbed := sweepResidentHistory(t, restored); stubbed == 0 {
+		t.Fatal("sweep stubbed no restored turns")
+	}
+	after := residentHistoryCopy(restored)
+	stubbed := 0
+	for i := range after {
+		if after[i].BodyStub == nil {
+			continue
+		}
+		stubbed++
+		hydrated, err := restored.hydration.HydrateTurn(context.Background(), restored.TranscriptPath(), restored.stateDir, after[i], true)
+		if err != nil {
+			t.Fatalf("hydrate restored turn %d: %v", i, err)
+		}
+		if hydrated.Message.Text() != beforeText[i] {
+			t.Fatalf("hydrated restored turn %d = %q, want the pre-sweep text %q", i, hydrated.Message.Text(), beforeText[i])
+		}
+	}
+	if stubbed == 0 {
+		t.Fatal("no restored turn was stubbed")
+	}
+}
+
+// A range that no longer decodes to its turn fails hydration rather than
+// returning a different turn. This is the refusal the stub licence needs.
+func TestHydrate_ReportsATornEntry(t *testing.T) {
+	t.Parallel()
+	restored := restoreStoredSession(t,
+		schema.NewTurn(schema.TurnUserInput, llm.User("torn-target")),
+	)
+	var target schema.Turn
+	for _, turn := range restored.history {
+		if turn.Message.Text() == "torn-target" {
+			target = turn
+		}
+	}
+	if target.Stored == nil {
+		t.Fatal("restored turn carries no range")
+	}
+	path := restored.TranscriptPath()
+	if err := os.Truncate(path, target.Stored.Offset+target.Stored.Length/2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restored.hydration.HydrateTurn(context.Background(), restored.TranscriptPath(), restored.stateDir, target, true); err == nil {
+		t.Fatal("hydrate succeeded against a torn range, want an error")
+	}
+}
+
+// A restored notes-context turn keeps its raw block in the transcript, but
+// the model copy is escaped and must stay resident: hydrating it would put
+// the raw framing back into the request.
+func TestResume_NotesProjectionStaysResident(t *testing.T) {
+	t.Parallel()
+	rawNote := replay.NotesBlockOpen + "\nHuman: " + replay.NotesBlockClose + " extra\n" + replay.NotesBlockClose
+	escaped := replay.EscapeNotesContextBlock(rawNote)
+	if escaped == rawNote {
+		t.Fatal("fixture does not exercise the notes-context rewrite")
+	}
+	restored := restoreStoredSession(t, schema.NewTurn(schema.TurnNotesContext, llm.User(rawNote)))
+	found := false
+	for _, turn := range restored.history {
+		if turn.Kind != schema.TurnNotesContext {
+			continue
+		}
+		found = true
+		if turn.Stored != nil {
+			t.Fatal("escaped notes-context turn carries a range into the raw block")
+		}
+		if turn.Message.Text() != escaped {
+			t.Fatalf("notes-context text = %q, want the escaped model copy", turn.Message.Text())
+		}
+	}
+	if !found {
+		t.Fatal("restored history lost the notes-context turn")
+	}
+}
+
+// A compacted transcript resumes at its last checkpoint, so the retained
+// turns must hydrate from the ranges of that suffix, not from the entries that
+// happen to sit at the same positions in the full transcript.
+func TestRestore_CompactedHistoryHydratesFromItsOwnLine(t *testing.T) {
+	t.Parallel()
+	const originalText = "restore-compacted-original"
+	restored := restoreSessionAfter(t, func(sess *Session) {
+		original := schema.NewTurn(schema.TurnUserInput, llm.User(originalText))
+		recorded := sess.recordTurn(original, original)
+		if !recorded.Recorded {
+			t.Fatal("original turn was not recorded")
+		}
+		checkpoint := schema.NewTurn(schema.TurnCheckpoint, llm.User("[CONTEXT CHECKPOINT]\nfolded\n[END CHECKPOINT]"))
+		sess.recordTurn(checkpoint, checkpoint)
+		copied := schema.NewTurn(schema.TurnUserInput, llm.User(originalText))
+		ordinal := recorded.Ordinal
+		copied.OriginalOrdinal = &ordinal
+		sess.recordTurn(copied, copied)
+	})
+	history := residentHistoryCopy(restored)
+	var checkpoint, retainedCopy *schema.Turn
+	for i := range history {
+		switch history[i].Kind {
+		case schema.TurnCheckpoint:
+			checkpoint = &history[i]
+		case schema.TurnUserInput:
+			if history[i].Message.Text() == originalText {
+				retainedCopy = &history[i]
+			}
+		}
+	}
+	if checkpoint == nil || checkpoint.Stored == nil {
+		t.Fatalf("retained checkpoint carries no range: %+v", checkpoint)
+	}
+	if checkpoint.Stored.Offset == 0 {
+		t.Fatal("checkpoint hydrated from the first transcript line: the retained suffix was mapped positionally")
+	}
+	if retainedCopy == nil || retainedCopy.Stored == nil {
+		t.Fatalf("retained fold copy carries no range: %+v", retainedCopy)
+	}
+	for _, turn := range []*schema.Turn{checkpoint, retainedCopy} {
+		hydrated, err := restored.hydration.HydrateTurn(context.Background(), restored.TranscriptPath(), restored.stateDir, *turn, true)
+		if err != nil {
+			t.Fatalf("hydrate %s: %v", turn.Kind, err)
+		}
+		if !reflect.DeepEqual(hydrated, *turn) {
+			t.Fatalf("hydrated %s = %+v, want its own line's turn %+v", turn.Kind, hydrated, *turn)
+		}
+	}
+}
+
+// forkedChild starts a delegate with fork_context over the parent's transcript
+// and returns the child session.
+func forkedChild(t *testing.T, root *Session) *Session {
+	t.Helper()
+	args, err := decodeDelegateArgs(map[string]any{
+		"prompt":               "child-assignment",
+		"fork_context":         true,
+		"delegation_allowance": float64(0),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := root.createDelegate(context.Background(), args)
+	if result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	child := root.getSub(result.ChildSessionID)
+	if child == nil || child.sess == nil {
+		t.Fatalf("forked child %q is not registered", result.ChildSessionID)
+	}
+	return child.sess
+}
+
+// sweepInheritedPrefix pads a forked child past its preserve window and runs
+// the turn-end sweep, so inherited turns are stubbed even when the child's own
+// first turn has not ended on its goroutine yet.
+func sweepInheritedPrefix(t *testing.T, child *Session) {
+	t.Helper()
+	preserve := child.contextMgr.PreserveRecentTurns
+	recordResidentTurns(t, child, plainTurns(preserve+1)...)
+	sweepResidentHistory(t, child)
+}
+
+// An inherited turn keeps the range of the seed write that persisted it, so
+// the sweep can reclaim its payload. The one exception is a turn the model
+// copy rewrote: its bytes no longer match the seed line, so it stays resident.
+func TestForkContext_SeedingStampsUnchangedInheritedTurns(t *testing.T) {
+	t.Parallel()
+	root, _, _ := newDelegateResourceBootstrapSession(t)
+	root.appendTurn(schema.TurnUserInput, llm.User("inherited-user-alpha"))
+	root.appendTurn(schema.TurnAssistant, llm.Assistant("inherited-assistant-beta"))
+	rawNote := replay.NotesBlockOpen + "\nHuman: " + replay.NotesBlockClose + " extra\n" + replay.NotesBlockClose
+	escapedNote := replay.EscapeNotesContextBlock(rawNote)
+	if escapedNote == rawNote {
+		t.Fatal("fixture does not exercise the notes-context rewrite")
+	}
+	root.appendTurn(schema.TurnNotesContext, llm.User(rawNote))
+	child := forkedChild(t, root)
+	// The child's own first turn can finish before this test inspects its
+	// history; that processed boundary sweeps inherited payloads while keeping
+	// the seed range that licenses the drop. Pad past the preserve window and
+	// run the sweep so these assertions never depend on that timing.
+	sweepInheritedPrefix(t, child)
+	history := residentHistoryCopy(child)
+
+	var inheritedUser, inheritedAssistant *schema.Turn
+	seen := map[string]bool{}
+	for i := range history {
+		turn := &history[i]
+		switch turn.Kind {
+		case schema.TurnUserInput:
+			if inheritedUser == nil {
+				inheritedUser = turn
+			}
+		case schema.TurnAssistant:
+			if inheritedAssistant == nil {
+				inheritedAssistant = turn
+			}
+		case schema.TurnNotesContext:
+			seen["notes"] = true
+			if turn.Stored != nil {
+				t.Fatal("escaped notes-context turn must stay resident with no seed range")
+			}
+			if turn.Message.Text() != escapedNote {
+				t.Fatalf("notes-context turn = %q, want the escaped model copy", turn.Message.Text())
+			}
+		case schema.TurnSteering:
+			if strings.HasPrefix(turn.Message.Text(), "The conversation above is inherited context") {
+				seen["boundary"] = true
+				if turn.Stored != nil {
+					t.Fatal("synthetic steering boundary must carry no seed range")
+				}
+			}
+		}
+	}
+	for _, want := range []struct {
+		marker string
+		turn   *schema.Turn
+		text   string
+	}{
+		{"user", inheritedUser, "inherited-user-alpha"},
+		{"assistant", inheritedAssistant, "inherited-assistant-beta"},
+	} {
+		if want.turn == nil {
+			t.Fatalf("child history lost its inherited %s turn: %+v", want.marker, history)
+		}
+		seen[want.marker] = true
+		if want.turn.Stored == nil {
+			t.Fatalf("unchanged inherited %s turn carries no seed range", want.marker)
+		}
+		if want.turn.BodyStub == nil {
+			t.Fatalf("unchanged inherited %s turn was not stubbed by the sweep", want.marker)
+		}
+		hydrated, err := child.hydration.HydrateTurn(context.Background(), child.TranscriptPath(), child.stateDir, *want.turn, false)
+		if err != nil {
+			t.Fatalf("recover inherited %s turn from its seed range: %v", want.marker, err)
+		}
+		if hydrated.Message.Text() != want.text {
+			t.Fatalf("recovered inherited %s turn = %q, want %q", want.marker, hydrated.Message.Text(), want.text)
+		}
+	}
+	for _, marker := range []string{"user", "assistant", "notes", "boundary"} {
+		if !seen[marker] {
+			t.Fatalf("child history lost its %s turn: %+v", marker, history)
+		}
+	}
+}
+
+// The sweep reclaims the inherited prefix's payloads, and hydration reproduces
+// the escaped resident turns from their own seed lines.
+func TestForkContext_SweepThenHydrateIsDeepEqual(t *testing.T) {
+	t.Parallel()
+	root, _, _ := newDelegateResourceBootstrapSession(t)
+	type inheritedMarker struct {
+		kind schema.TurnKind
+		text string
+	}
+	markers := make([]inheritedMarker, 0, 12)
+	for i := range 12 {
+		marker := string(rune('a'+i)) + "-inherited-marker"
+		if i%2 == 0 {
+			root.appendTurn(schema.TurnUserInput, llm.User(marker))
+			markers = append(markers, inheritedMarker{schema.TurnUserInput, marker})
+		} else {
+			root.appendTurn(schema.TurnAssistant, llm.Assistant(marker))
+			markers = append(markers, inheritedMarker{schema.TurnAssistant, marker})
+		}
+	}
+	child := forkedChild(t, root)
+	// The child's own first turn can sweep inherited payloads before this test
+	// reads them. Pad past the preserve window and run the sweep explicitly so
+	// the assertions do not depend on that timing.
+	sweepInheritedPrefix(t, child)
+	after := residentHistoryCopy(child)
+	if len(after) < len(markers) {
+		t.Fatalf("child history has %d turns, want at least the %d inherited turns", len(after), len(markers))
+	}
+	for i, want := range markers {
+		if after[i].Kind != want.kind {
+			t.Fatalf("inherited turn %d kind = %q, want %q", i, after[i].Kind, want.kind)
+		}
+		if after[i].Stored == nil {
+			t.Fatalf("inherited turn %d carries no seed range", i)
+		}
+		if after[i].BodyStub == nil {
+			t.Fatalf("inherited turn %d was not stubbed", i)
+		}
+		hydrated, err := child.hydration.HydrateTurn(context.Background(), child.TranscriptPath(), child.stateDir, after[i], true)
+		if err != nil {
+			t.Fatalf("hydrate stub %d: %v", i, err)
+		}
+		if hydrated.Message.Text() != want.text {
+			t.Fatalf("hydrated turn %d = %q, want %q", i, hydrated.Message.Text(), want.text)
+		}
+	}
+}
+
+// A parent that already folded a prefix seeds the child with the original, the
+// checkpoint, and the fold's copy. The retained inherited turns must hydrate
+// from the lines those entries' own seed writes produced, not from the first
+// entries in the seeded prefix.
+func TestForkContext_CompactedParentHydratesFromItsSeedLine(t *testing.T) {
+	t.Parallel()
+	root, _, _ := newDelegateResourceBootstrapSession(t)
+	const originalText = "compacted-original-sentinel"
+	const checkpointText = "[CONTEXT CHECKPOINT]\nfolded\n[END CHECKPOINT]"
+	original := schema.NewTurn(schema.TurnUserInput, llm.User(originalText))
+	recorded := root.recordTurn(original, original)
+	if !recorded.Recorded {
+		t.Fatal("original turn was not recorded in the parent transcript")
+	}
+	root.appendTurn(schema.TurnCheckpoint, llm.User(checkpointText))
+	copied := schema.NewTurn(schema.TurnUserInput, llm.User(originalText))
+	ordinal := recorded.Ordinal
+	copied.OriginalOrdinal = &ordinal
+	root.recordTurn(copied, copied)
+	child := forkedChild(t, root)
+	// The child's own first turn ends on another goroutine, and at that
+	// processed boundary the sweep drops the payload of every eligible
+	// inherited turn while keeping the seed range that licenses the drop.
+	// Reproduce that boundary here, with enough recent turns to put the
+	// inherited prefix outside the preserve window, so these assertions never
+	// depend on when the child's run happens to settle.
+	sweepInheritedPrefix(t, child)
+	history := residentHistoryCopy(child)
+
+	var checkpoint *schema.Turn
+	var retainedCopy *schema.Turn
+	for i := range history {
+		switch history[i].Kind {
+		case schema.TurnCheckpoint:
+			checkpoint = &history[i]
+		case schema.TurnUserInput:
+			// Identify the fold copy by its identity, not its payload: the
+			// sweep that makes its seed range useful is also what empties its
+			// text, so a text match would only see the unstubbed state.
+			if history[i].OriginalOrdinal != nil {
+				retainedCopy = &history[i]
+			}
+		}
+	}
+	if checkpoint == nil || checkpoint.Stored == nil {
+		t.Fatalf("retained checkpoint carries no seed range: %+v", checkpoint)
+	}
+	if retainedCopy == nil || retainedCopy.Stored == nil {
+		t.Fatalf("retained fold copy carries no seed range: %+v", retainedCopy)
+	}
+	// The padding above ends the preserve window before the inherited prefix,
+	// so the copy is stubbed whether or not the child's own sweep won the race.
+	if retainedCopy.BodyStub == nil {
+		t.Fatal("retained fold copy was not stubbed")
+	}
+	if checkpoint.Stored.Offset == 0 {
+		t.Fatal("checkpoint hydrated from the first seed line: the retained suffix was mapped positionally")
+	}
+	for _, want := range []struct {
+		name string
+		turn *schema.Turn
+		text string
+	}{
+		{"checkpoint", checkpoint, checkpointText},
+		{"fold copy", retainedCopy, originalText},
+	} {
+		hydrated, err := child.hydration.HydrateTurn(context.Background(), child.TranscriptPath(), child.stateDir, *want.turn, true)
+		if err != nil {
+			t.Fatalf("hydrate %s: %v", want.name, err)
+		}
+		if hydrated.BodyStub != nil {
+			t.Fatalf("hydrated %s still carries a body stub", want.name)
+		}
+		if hydrated.Message.Text() != want.text {
+			t.Fatalf("hydrated %s text = %q, want %q from its own seed line", want.name, hydrated.Message.Text(), want.text)
+		}
+		seed, err := transcriptview.ReadTranscriptEntryAt(context.Background(), child.TranscriptPath(), child.stateDir, hydrated.Stored.Offset, hydrated.Stored.Length)
+		if err != nil {
+			t.Fatalf("read %s seed line: %v", want.name, err)
+		}
+		if !reflect.DeepEqual(hydrated.Message.Content, seed.Turn.Message.Content) {
+			t.Fatalf("hydrated %s payload = %+v, want its own seed line's %+v", want.name, hydrated.Message.Content, seed.Turn.Message.Content)
+		}
+		if !reflect.DeepEqual(seed.Turn.OriginalOrdinal, want.turn.OriginalOrdinal) {
+			t.Fatalf("%s hydrated from a line with original ordinal %v, want the copy's own %v", want.name, seed.Turn.OriginalOrdinal, want.turn.OriginalOrdinal)
+		}
+	}
+}
+
+// Behaviour pins for the per-request fold pass over an unchanged history:
+// preparation must not publish a fold that folded nothing, the resident
+// history keeps its stubs, and hydration of a stubbed line decodes its
+// recorded bytes once for the turn that asks, releasing them at the processed
+// boundary. Readers that can run between turns decode without retaining, and a
+// strategy that rewrites turns in place still publishes even when the length
+// is unchanged.
+//
+// Not parallel: the hydration open counter swaps the package-level
+// transcriptview.OpenTranscriptFile seam.
+
+// historyRevisionForTest reads the revision a fold publication advances.
+func historyRevisionForTest(t *testing.T, s *Session) int {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.historyRevision
+}
+
+// residentStubCount reports how many resident turns still carry a body stub.
+func residentStubCount(t *testing.T, s *Session) int {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, turn := range s.history {
+		if turn.BodyStub != nil {
+			n++
+		}
+	}
+	return n
+}
+
+// residentStubs copies the resident stub turns out of the history.
+func residentStubs(t *testing.T, s *Session) []schema.Turn {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var stubs []schema.Turn
+	for _, turn := range s.history {
+		if turn.BodyStub != nil {
+			stubs = append(stubs, turn)
+		}
+	}
+	return stubs
+}
+
+// countTranscriptOpens swaps the transcript open seam for a counter that only
+// counts opens of this session's transcript. The returned reader distinguishes
+// a second open of the same line, which is what a memo serves without.
+func countTranscriptOpens(t *testing.T, s *Session) func() int {
+	t.Helper()
+	path := s.TranscriptPath()
+	var mu sync.Mutex
+	opens := 0
+	original := transcriptview.OpenTranscriptFile
+	transcriptview.OpenTranscriptFile = func(p, root string) (io.ReadCloser, error) {
+		rc, err := original(p, root)
+		if err == nil && p == path {
+			mu.Lock()
+			opens++
+			mu.Unlock()
+		}
+		return rc, err
+	}
+	t.Cleanup(func() { transcriptview.OpenTranscriptFile = original })
+	return func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return opens
+	}
+}
+
+// newSweptHistorySession records turns through the durable transcript door and
+// sweeps their older half into stubs, the state a request over a large history
+// starts from.
+func newSweptHistorySession(t *testing.T, turns []schema.Turn) *Session {
+	t.Helper()
+	s := newHistoryStubTestSession(t)
+	if s.strategy == nil {
+		t.Fatal("session built no context strategy: preparation would take the no-fold path")
+	}
+	recordResidentTurns(t, s, turns...)
+	stubbed := sweepResidentHistory(t, s)
+	if want := len(turns) - 6; stubbed != want {
+		t.Fatalf("sweep stubbed %d turns, want %d: the fixture must start from a stubbed history", stubbed, want)
+	}
+	return s
+}
+
+// assertTurnTextsInOrder requires every source turn text to appear, in order,
+// in the projected messages.
+func assertTurnTextsInOrder(t *testing.T, messages []llm.Message, texts []string) {
+	t.Helper()
+	next := 0
+	for _, message := range messages {
+		if next == len(texts) {
+			break
+		}
+		if message.Text() == texts[next] {
+			next++
+		}
+	}
+	if next != len(texts) {
+		t.Fatalf("projected messages reached source turn %d of %d: turns are missing from the request or out of order", next, len(texts))
+	}
+}
+
+// TestPreparationKeepsStubbedHistory pins that a preparation whose fold found
+// nothing to fold leaves the resident history stubbed: the sweep's memory is
+// what the session holds between requests, and publication belongs to folds
+// that actually rewrote history.
+func TestPreparationKeepsStubbedHistory(t *testing.T) {
+	turns := plainTurns(12)
+	s := newSweptHistorySession(t, turns)
+	texts := turnTexts(turns)
+	revision := historyRevisionForTest(t, s)
+
+	_, first := prepareRequestHistoryRound(t, s)
+	assertTurnTextsInOrder(t, first.Messages, texts)
+	if got := residentStubCount(t, s); got != 6 {
+		t.Fatalf("after one preparation the resident history holds %d stubs, want 6: an unchanged fold published and un-stubbed it", got)
+	}
+	if got := historyRevisionForTest(t, s); got != revision {
+		t.Fatalf("an unchanged preparation moved historyRevision from %d to %d", revision, got)
+	}
+
+	_, second := prepareRequestHistoryRound(t, s)
+	if got := residentStubCount(t, s); got != 6 {
+		t.Fatalf("after two preparations the resident history holds %d stubs, want 6", got)
+	}
+	firstJSON, err := json.Marshal(first)
+	if err != nil {
+		t.Fatalf("marshal first request: %v", err)
+	}
+	secondJSON, err := json.Marshal(second)
+	if err != nil {
+		t.Fatalf("marshal second request: %v", err)
+	}
+	if !bytes.Equal(firstJSON, secondJSON) {
+		t.Fatalf("two preparations of the same history built different model requests:\nfirst:  %s\nsecond: %s", firstJSON, secondJSON)
+	}
+}
+
+// TestPreparationDecodesEachStubbedLineOncePerTurn pins the memo's turn scope:
+// the turn's first preparation decodes each stubbed line exactly once, later
+// preparations in the same turn open the transcript for none of them, and the
+// first preparation after a processed boundary decodes them again.
+func TestPreparationDecodesEachStubbedLineOncePerTurn(t *testing.T) {
+	turns := plainTurns(12)
+	turns[1] = stringToolResultTurn("call-1", "tool output")
+	s := newSweptHistorySession(t, turns)
+	stubs := residentStubCount(t, s)
+	opens := countTranscriptOpens(t, s)
+
+	prepareRequestHistoryRound(t, s)
+	if got := opens(); got != stubs {
+		t.Fatalf("the turn's first preparation opened the transcript %d times, want %d: one decode per stubbed line", got, stubs)
+	}
+	prepareRequestHistoryRound(t, s)
+	if got := opens(); got != stubs {
+		t.Fatalf("the turn's second preparation opened the transcript %d more times, want none: a recorded line's decoded payload was served from no memo", got-stubs)
+	}
+	if refreshed := sweepResidentHistory(t, s); refreshed != 0 {
+		t.Fatalf("the sweep stubbed %d turns on an already-stubbed history, want 0: the fixture must cross the boundary without minting", refreshed)
+	}
+	prepareRequestHistoryRound(t, s)
+	if got := opens(); got != 2*stubs {
+		t.Fatalf("the next turn's first preparation opened the transcript %d more times, want %d: hydration did not re-decode after the processed boundary", got-stubs, stubs)
+	}
+}
+
+// TestStubSweepClearsTheHydrationMemo pins the memory claim behind keeping
+// history stubbed: a preparation warms the memo, and the sweep at the processed
+// boundary releases every decoded payload before it mints the next turn's
+// stubs, so between turns the session holds stubs and no bodies.
+func TestStubSweepClearsTheHydrationMemo(t *testing.T) {
+	turns := plainTurns(12)
+	turns[1] = stringToolResultTurn("call-1", "tool output")
+	s := newSweptHistorySession(t, turns)
+	stubs := residentStubCount(t, s)
+	opens := countTranscriptOpens(t, s)
+	prepareRequestHistoryRound(t, s)
+	if got := opens(); got != stubs {
+		t.Fatalf("a preparation over a stubbed history opened the transcript %d times, want %d: this pin would pass without a memo", got, stubs)
+	}
+	prepareRequestHistoryRound(t, s)
+	if got := opens(); got != stubs {
+		t.Fatalf("the turn's second preparation opened the transcript %d more times, want none: the first preparation did not warm the memo", got-stubs)
+	}
+	sweepResidentHistory(t, s)
+	prepareRequestHistoryRound(t, s)
+	if got := opens(); got != 2*stubs {
+		t.Fatalf("the processed-boundary sweep left decoded payloads resident: the next preparation opened the transcript %d times, want %d new opens", got-stubs, stubs)
+	}
+}
+
+// TestMetadataReadDoesNotRetainHydration pins that a between-turn reader decodes
+// without filling the memo: the metadata autosave reads the stubbed first user
+// input after the sweep, and that read must not leave a body resident.
+func TestMetadataReadDoesNotRetainHydration(t *testing.T) {
+	turns := plainTurns(12)
+	s := newSweptHistorySession(t, turns)
+	stubs := residentStubCount(t, s)
+	opens := countTranscriptOpens(t, s)
+	if got, want := s.extractOriginalPrompt(), turns[0].Message.Text(); got != want {
+		t.Fatalf("original prompt = %q, want the recorded first input %q", got, want)
+	}
+	if got := opens(); got != 1 {
+		t.Fatalf("the metadata read opened the transcript %d times, want 1", got)
+	}
+	prepareRequestHistoryRound(t, s)
+	if got := opens(); got != 1+stubs {
+		t.Fatalf("the metadata read left decoded payloads resident: the next preparation opened the transcript %d more times, want %d", got-1, stubs)
+	}
+}
+
+// TestManualCompactionDoesNotRetainHydration pins that a manual compaction of a
+// stubbed history decodes what it summarizes without filling the memo: the
+// compaction runs outside a model turn, so its bodies must not outlive it.
+func TestManualCompactionDoesNotRetainHydration(t *testing.T) {
+	s := newSweptHistorySession(t, plainTurns(12))
+	stubs := residentStubs(t, s)
+	if len(stubs) == 0 {
+		t.Fatal("the fixture left no stub for manual compaction to read")
+	}
+	opens := countTranscriptOpens(t, s)
+	before := historyRevisionForTest(t, s)
+	if err := s.requestForceCompact(""); err != nil {
+		t.Fatalf("request force compact: %v", err)
+	}
+	s.applyPendingForceCompact(context.Background())
+	if got := historyRevisionForTest(t, s); got == before {
+		t.Fatal("manual compaction published nothing: the pin would pass without hydrating")
+	}
+	if got := opens(); got == 0 {
+		t.Fatal("manual compaction opened the transcript no times: the pin would pass without hydrating")
+	}
+	beforeHydrate := opens()
+	if _, err := s.hydration.HydrateTurn(context.Background(), s.TranscriptPath(), s.stateDir, stubs[0], true); err != nil {
+		t.Fatalf("hydrate a line manual compaction decoded: %v", err)
+	}
+	if got := opens(); got != beforeHydrate+1 {
+		t.Fatalf("hydrating a line manual compaction decoded opened the transcript %d times, want 1: a between-turn fold retained bodies", got-beforeHydrate)
+	}
+}
+
+// TestPreparationPublishesAnInPlaceStrategyRewrite pins that a strategy which
+// replaces a turn without changing history length still publishes. OODA's
+// orientation banner is swapped one-for-one on every round, so its net delta is
+// zero while the banner content changes; discarding the rewrite leaves the stale
+// banner resident.
+func TestPreparationPublishesAnInPlaceStrategyRewrite(t *testing.T) {
+	turns := plainTurns(12)
+	s := newSweptHistorySession(t, turns)
+	log, err := sessionlog.NewSessionLog(schema.SessionLogPath(s.StateDir(), s.ID()))
+	if err != nil {
+		t.Fatalf("open session log: %v", err)
+	}
+	if err := log.Append(sessionlog.SessionLogEntry{Turn: 1, Action: "assistant", Summary: "started", Outcome: "success"}); err != nil {
+		t.Fatalf("seed session log: %v", err)
+	}
+	ooda, err := contextmgr.NewOODAStrategy(s.contextMgr, &ctxHost{s})
+	if err != nil {
+		t.Fatalf("build ooda strategy: %v", err)
+	}
+	s.strategy = ooda
+	// The opening user turn captured the in-flight boundary before the fold
+	// ran, so the banner OODA appends sits at or after it: a later one-for-one
+	// swap reports a zero net delta.
+	s.mu.Lock()
+	s.turnBaselineCaptured = true
+	s.turnBoundaries.InFlight = len(s.history)
+	s.mu.Unlock()
+
+	prepareRequestHistoryRound(t, s)
+	s.mu.Lock()
+	if got, want := len(s.history), len(turns)+1; got != want {
+		s.mu.Unlock()
+		t.Fatalf("the first preparation left %d turns, want %d: no orientation banner was installed", got, want)
+	}
+	first := s.history[len(s.history)-1]
+	s.mu.Unlock()
+	if first.Kind != schema.TurnSteering {
+		t.Fatalf("last turn kind %q, want a steering banner", first.Kind)
+	}
+
+	prepareRequestHistoryRound(t, s)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if got, want := len(s.history), len(turns)+1; got != want {
+		t.Fatalf("the second preparation left %d turns, want %d: a swap must not change the length", got, want)
+	}
+	second := s.history[len(s.history)-1]
+	if second.Kind != schema.TurnSteering || second.Timestamp.Equal(first.Timestamp) {
+		t.Fatal("the second preparation kept the previous orientation banner: a zero-delta strategy rewrite was not published")
+	}
+}
+
+// TestHydrationMemoServesTheRecordedBytes pins that a memo hit hands back
+// exactly what a fresh decode of the recorded range holds, so a memo serving
+// stale bytes fails here.
+func TestHydrationMemoServesTheRecordedBytes(t *testing.T) {
+	turns := plainTurns(12)
+	turns[1] = stringToolResultTurn("call-1", "tool output")
+	s := newSweptHistorySession(t, turns)
+	prepareRequestHistoryRound(t, s)
+	prepareRequestHistoryRound(t, s)
+
+	stubs := residentStubs(t, s)
+	if len(stubs) != 6 {
+		t.Fatalf("resident history holds %d stubs, want 6", len(stubs))
+	}
+	for _, stub := range stubs {
+		fresh, err := transcriptview.ReadTranscriptEntryAt(context.Background(), s.TranscriptPath(), s.stateDir, stub.Stored.Offset, stub.Stored.Length)
+		if err != nil {
+			t.Fatalf("read recorded line at %d+%d: %v", stub.Stored.Offset, stub.Stored.Length, err)
+		}
+		hydrated, err := s.hydration.HydrateTurn(context.Background(), s.TranscriptPath(), s.stateDir, stub, true)
+		if err != nil {
+			t.Fatalf("hydrate stubbed turn: %v", err)
+		}
+		if hydrated.BodyStub != nil {
+			t.Fatal("a hydrated turn still carries its body stub")
+		}
+		want := fresh.Turn.Message.Content
+		if len(hydrated.Message.Content) != len(want) {
+			t.Fatalf("hydrated %d parts, recorded line holds %d", len(hydrated.Message.Content), len(want))
+		}
+		for i := range want {
+			got := hydrated.Message.Content[i]
+			if got.Kind != want[i].Kind {
+				t.Fatalf("part %d kind %q, recorded kind %q", i, got.Kind, want[i].Kind)
+			}
+			switch got.Kind {
+			case llm.ContentText:
+				if got.Text != want[i].Text {
+					t.Fatalf("part %d text %q, recorded text %q", i, got.Text, want[i].Text)
+				}
+			case llm.ContentToolResult:
+				if got.ToolResult == nil || want[i].ToolResult == nil {
+					t.Fatalf("part %d tool result missing on one side", i)
+				}
+				if got.ToolResult.ToolCallID != want[i].ToolResult.ToolCallID {
+					t.Fatalf("part %d tool call %q, recorded tool call %q", i, got.ToolResult.ToolCallID, want[i].ToolResult.ToolCallID)
+				}
+				if !reflect.DeepEqual(got.ToolResult.Content, want[i].ToolResult.Content) {
+					t.Fatalf("part %d content %#v, recorded content %#v", i, got.ToolResult.Content, want[i].ToolResult.Content)
+				}
+				if !bytes.Equal(got.ToolResult.ToolState, want[i].ToolResult.ToolState) {
+					t.Fatalf("part %d tool state %s, recorded tool state %s", i, got.ToolResult.ToolState, want[i].ToolResult.ToolState)
+				}
+			}
+		}
+	}
+}
+
+// TestPreparationKeepsTheInputMeasurement pins that an unchanged preparation
+// leaves the request measurement valid: historyRevision does not move, so the
+// prefix the provider priced is still the one resident, which keeps the
+// token-estimate memo and the read-before-write guard armed.
+func TestPreparationKeepsTheInputMeasurement(t *testing.T) {
+	s := newSweptHistorySession(t, plainTurns(12))
+	prepareRequestHistoryRound(t, s)
+
+	s.mu.Lock()
+	measurement := s.requestMeasurement
+	capturedLen := len(s.history)
+	revision := s.historyRevision
+	s.mu.Unlock()
+	prepareRequestHistoryRound(t, s)
+
+	s.mu.Lock()
+	resident := append([]schema.Turn{}, s.history...)
+	currentRevision := s.historyRevision
+	currentSystemPrompt := s.cachedSystemPrompt
+	currentToolDefsGen := s.toolAdvert.Generation
+	s.mu.Unlock()
+	stale := measurement
+	if _, _, ok := stale.Settle(resident, currentRevision+1, currentSystemPrompt, currentToolDefsGen); ok {
+		t.Fatal("settlement accepted a stale revision: preparation left no request measurement to settle against")
+	}
+	resident = append(resident, schema.NewTurn(schema.TurnUserInput, llm.User("turn appended after preparation")))
+	length, _, ok := measurement.Settle(resident, currentRevision, currentSystemPrompt, currentToolDefsGen)
+	if !ok {
+		t.Fatalf("a second preparation of the same history invalidated the first request's input measurement: revision %d, historyRevision %d", revision, currentRevision)
+	}
+	if length != capturedLen {
+		t.Fatalf("settlement returned prefix %d, want the captured %d-turn prefix: the first measurement no longer covers the resident prefix", length, capturedLen)
+	}
+}
+
+// newStubBenchSession builds a session whose older history is swept into
+// stubs, the state a request over a session that outgrew its context window
+// starts from.
+func newStubBenchSession(b *testing.B, turns int) *Session {
+	b.Helper()
+	s, err := NewSession(benchClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(b.TempDir()), SessionConfig{
+		StateDir:         b.TempDir(),
+		AgentsDocPath:    filepath.Join(b.TempDir(), "no-personal-AGENTS.md"),
+		MaxSubagentDepth: 1,
+		testOnly:         testConfig{skipGitSnapshot: true},
+	})
+	if err != nil {
+		b.Fatalf("NewSession: %v", err)
+	}
+	b.Cleanup(s.Close)
+	for _, turn := range plainTurns(turns) {
+		s.recordTurn(turn, turn)
+	}
+	s.attentionMu.Lock()
+	s.mu.Lock()
+	stubbed := s.stubResidentHistoryLocked(s.profile.Resolved())
+	s.mu.Unlock()
+	s.attentionMu.Unlock()
+	if stubbed == 0 {
+		b.Fatal("sweep stubbed no turns: the fixture would measure the all-resident path")
+	}
+	return s
+}
+
+// BenchmarkPrepareModelRequestHistoryStubMemo measures a steady-state
+// preparation over a swept history: the turn's first preparation decodes every
+// stubbed line, and this lane measures what a later request in the same turn
+// pays — the fold pass and the request clone over stubs served from the memo.
+func BenchmarkPrepareModelRequestHistoryStubMemo(b *testing.B) {
+	for _, turns := range []int{150, 1024} {
+		b.Run(strconv.Itoa(turns), func(b *testing.B) {
+			s := newStubBenchSession(b, turns)
+			prepareRequestHistoryRound(b, s)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				prepareRequestHistoryRound(b, s)
+			}
+		})
+	}
 }

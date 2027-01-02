@@ -1,7 +1,6 @@
 package skillstate
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -130,35 +129,22 @@ func ReloadSafetyReserve(window int) int {
 	return percent
 }
 
-// InventorySummary classifies every loaded-skill inventory entry from current
-// source metadata and actual retained content.
-func (r *Runtime) InventorySummary(ctx context.Context, host Host) ([]schema.SkillInventorySummary, []skill.Diagnostic) {
-	_ = ctx
-	type ordinaryRecord struct {
-		identity schema.SkillContentIdentity
-		metadata schema.OrdinarySkillActivation
-	}
-	host.Lock()
-	names := make([]string, 0, len(r.lifecycle.Inventory))
-	ordinary := make(map[string]ordinaryRecord, len(r.lifecycle.Inventory))
-	preload := make(map[string]schema.FrozenSkillPreload, len(r.lifecycle.Inventory))
-	for name, entry := range r.lifecycle.Inventory {
+// ClassifyInventory classifies a snapshotted inventory from current source
+// metadata and hydrated retained content. Must be called without holding the
+// session lock.
+func ClassifyInventory(host Host, inventory map[string]schema.SkillInventoryEntry, available map[string]bool, history []schema.Turn) ([]schema.SkillInventorySummary, []skill.Diagnostic) {
+	names := make([]string, 0, len(inventory))
+	for name := range inventory {
 		names = append(names, name)
-		if entry.Ordinary != nil {
-			ordinary[name] = ordinaryRecord{identity: entry.Ordinary.Identity, metadata: *entry.Ordinary}
-		}
-		if entry.Preload != nil {
-			preload[name] = *entry.Preload
-		}
 	}
-	host.Unlock()
-	history := host.HydrateHistory(host.HistoryCopy())
+	history = host.HydrateHistory(history)
 	slices.Sort(names)
 	summaries := make([]schema.SkillInventorySummary, 0, len(names))
 	var diagnostics []skill.Diagnostic
 	for _, name := range names {
-		record, hasOrdinary := ordinary[name]
-		preloadRecord, hasPreload := preload[name]
+		entry := inventory[name]
+		hasOrdinary := entry.Ordinary != nil
+		hasPreload := entry.Preload != nil
 		if !hasOrdinary && !hasPreload {
 			continue
 		}
@@ -168,18 +154,18 @@ func (r *Runtime) InventorySummary(ctx context.Context, host Host) ([]schema.Ski
 			HasPreload:  hasPreload,
 		}
 		if hasOrdinary {
-			summary.Description = record.metadata.Description
+			summary.Description = entry.Ordinary.Description
 		} else {
-			summary.Description = preloadRecord.Description
+			summary.Description = entry.Preload.Description
 		}
 		switch {
 		case !hasOrdinary:
 			summary.Availability = AvailabilityPermanent
-		case ContentInTurns(history, record.identity):
+		case ContentInTurns(history, entry.Ordinary.Identity):
 			summary.Availability = AvailabilityAlreadyPresent
 		default:
 			summary.Availability = AvailabilityUnavailable
-			identity := record.identity
+			identity := entry.Ordinary.Identity
 			if identity.Name == "" || identity.DeclaredName == "" || identity.Source == "" {
 				diagnostics = append(diagnostics, skill.Diagnostic{
 					Category: "invalid_metadata",
@@ -199,7 +185,7 @@ func (r *Runtime) InventorySummary(ctx context.Context, host Host) ([]schema.Ski
 			}
 			controls := loaded.Descriptor.Controls
 			switch {
-			case record.metadata.UserAuthorized:
+			case entry.Ordinary.UserAuthorized:
 				summary.Availability = AvailabilityReloadable
 			case controls.DisableModelInvocation && controls.UserInvocable:
 				summary.Availability = AvailabilityRequiresUserActivation
@@ -209,7 +195,7 @@ func (r *Runtime) InventorySummary(ctx context.Context, host Host) ([]schema.Ski
 				summary.Availability = AvailabilityReloadable
 			}
 		}
-		if !host.SkillAvailable(name) &&
+		if !available[name] &&
 			(summary.Availability == AvailabilityReloadable || summary.Availability == AvailabilityRequiresUserActivation) {
 			summary.Availability = AvailabilityUnavailable
 		}
@@ -235,188 +221,27 @@ func InventoryDiagnostics(diagnostics []skill.Diagnostic) []schema.SkillInventor
 	return out
 }
 
-// PrepareCompactedReloads consumes pending compaction handoff receipts.
-func (r *Runtime) PrepareCompactedReloads(ctx context.Context, host Host) (*Batch, []schema.SkillActivationOutcome, int, error) {
-	r.RetireCancellations(host)
-	host.Lock()
-	handoffs := Handoffs(&r.lifecycle)
-	host.Unlock()
-	if len(handoffs) == 0 {
-		return nil, nil, 0, nil
-	}
-	sessionID := host.SessionID()
-	batch := &Batch{}
-	var outcomes []schema.SkillActivationOutcome
-	stagedTokens := 0
-	consumedReminders := 0
-	for _, receipt := range handoffs {
-		if err := ctx.Err(); err != nil {
-			return nil, nil, 0, err
-		}
-		if receipt.Phase == ReceiptCancelled {
-			continue
-		}
-		publicationID := receipt.Operation.PublicationID
-		switch receipt.Operation.Selection.State {
-		case "valid":
-			for _, name := range receipt.Operation.Selection.Names {
-				if err := ctx.Err(); err != nil {
-					return nil, nil, 0, err
-				}
-				host.Lock()
-				invocation, prior := ReloadInvocation(&r.lifecycle, publicationID, name)
-				host.Unlock()
-				if prior == nil {
-					continue
-				}
-				prepared, err := r.PrepareActivations(ctx, host, []Invocation{invocation})
-				if err != nil {
-					outcome := schema.SkillActivationOutcome{
-						SessionID:    sessionID,
-						InvocationID: invocation.InvocationID,
-						Identity:     prior.Identity,
-						Status:       "failed",
-						ErrorCode:    ActivationErrorCode(err),
-					}
-					notice := sysmsg.Notification(fmt.Sprintf("Skill %q could not be reloaded after compaction: %v", name, err))
-					if !r.OutcomeRecorded(host, invocation.InvocationID) {
-						if err := r.RecordReloadNotification(host, notice, outcome, nil); err != nil {
-							return nil, nil, 0, err
-						}
-						stagedTokens += ReloadTurnTokens(notice)
-					}
-					outcomes = append(outcomes, outcome)
-					continue
-				}
-				item := prepared.Items[0]
-				identity := Identity(item)
-				activation := OrdinaryActivation(item, prior)
-				outcome := schema.SkillActivationOutcome{
-					SessionID:    sessionID,
-					InvocationID: invocation.InvocationID,
-					Identity:     identity,
-					Activation:   &activation,
-					Status:       "pending",
-				}
-				previousIdentity := prior.Identity
-				previousControls := prior.Controls
-				outcome.PreviousIdentity = &previousIdentity
-				outcome.PreviousControls = &previousControls
-				batch.Items = append(batch.Items, item)
-				outcomes = append(outcomes, outcome)
-			}
-		default:
-			summary, diagnostics := r.InventorySummary(ctx, host)
-			if len(summary) == 0 {
-				host.Lock()
-				ConsumeReminder(&r.lifecycle, publicationID)
-				host.Unlock()
-				consumedReminders++
-				continue
-			}
-			host.Lock()
-			revision := r.lifecycle.Revision
-			host.Unlock()
-			reminder := schema.SkillReloadReminder{
-				Revision:      revision,
-				PublicationID: publicationID,
-				Selection: schema.SkillReloadSelection{
-					State:     receipt.Operation.Selection.State,
-					Names:     slices.Clone(receipt.Operation.Selection.Names),
-					ErrorCode: receipt.Operation.Selection.ErrorCode,
-				},
-				Inventory:   summary,
-				Diagnostics: InventoryDiagnostics(diagnostics),
-			}
-			content := RenderReloadReminder(reminder, host.CanUseSkillTool())
-			if !host.ReminderFits(content) {
-				return nil, nil, 0, fmt.Errorf("the complete post-compaction skill inventory (%d entries) does not fit the remaining context window", len(summary))
-			}
-			turn := schema.NewTurn(schema.TurnSystem, llm.User(content))
-			turn.SkillState = &schema.SkillTurnState{ReloadReminder: &reminder}
-			live, persisted := turn, turn
-			live.SkillState = live.SkillState.Clone()
-			persisted.SkillState = persisted.SkillState.Clone()
-			if err := host.AppendTurnDurably(live, persisted, func() {
-				ConsumeReminder(&r.lifecycle, publicationID)
-			}); err != nil {
-				host.EmitWarning("recording the post-compaction skill reminder failed", err)
-				return nil, nil, 0, fmt.Errorf("recording the post-compaction skill reminder: %w", err)
-			}
-			stagedTokens += ReloadTurnTokens(content)
-			consumedReminders++
-		}
-	}
-	if consumedReminders > 0 {
-		if err := host.SaveMeta(); err != nil {
-			host.EmitWarning("persisting the compaction skill reminder consumption failed", err)
-			return nil, nil, 0, err
-		}
-	}
-	return batch, outcomes, stagedTokens, nil
-}
-
-// AdmitCompactedReloads performs the budgeted body admission for a prepared
-// reload batch.
-func (r *Runtime) AdmitCompactedReloads(ctx context.Context, host Host, window int, budget *llm.TokenBudget, stagedInputTokens int, batch *Batch, outcomes []schema.SkillActivationOutcome) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if batch == nil {
-		return nil
-	}
-	budget.InputTokens += stagedInputTokens
-	pendingNotifications := 0
-	for _, item := range batch.Items {
-		pendingNotifications += NotificationReserve(Identity(item).Name)
-	}
-	plan := PlanReloads(outcomes)
-	for _, item := range batch.Items {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		identity := Identity(item)
-		pendingNotifications -= NotificationReserve(identity.Name)
-		outcome := plan.Stage(item, r.ContentInLiveHistory(host, identity), budget, window, pendingNotifications)
-		if outcome == nil || r.OutcomeRecorded(host, outcome.InvocationID) {
-			continue
-		}
-		var notice string
-		if outcome.Status == "already_present" {
-			notice = ReuseNotification(identity.Name)
-		} else {
-			notice = contextBudgetNotification(identity.Name)
-		}
-		if err := r.RecordReloadNotification(host, notice, *outcome, nil); err != nil {
-			return err
-		}
-		budget.InputTokens += ReloadTurnTokens(notice)
-	}
-	var admission *ReloadAdmission
-	if err := host.SaveMetaAtomically(
-		func() bool {
-			admission = AdmitReloads(&r.lifecycle, outcomes, plan.Obligations)
-			return admission != nil
+// BuildReloadReminder constructs the typed reminder and its durable carrier
+// turn, returning an error when the full inventory does not fit the window.
+func BuildReloadReminder(host Host, revision uint64, receipt schema.SkillCompactionReceipt, summary []schema.SkillInventorySummary, diagnostics []skill.Diagnostic, canUseSkill bool) (schema.Turn, string, error) {
+	reminder := schema.SkillReloadReminder{
+		Revision:      revision,
+		PublicationID: receipt.Operation.PublicationID,
+		Selection: schema.SkillReloadSelection{
+			State:     receipt.Operation.Selection.State,
+			Names:     slices.Clone(receipt.Operation.Selection.Names),
+			ErrorCode: receipt.Operation.Selection.ErrorCode,
 		},
-		func() {
-			admission.Rollback(&r.lifecycle)
-		},
-	); err != nil {
-		host.EmitWarning("persisting the compacted skill reload admission failed", err)
-		return err
+		Inventory:   summary,
+		Diagnostics: InventoryDiagnostics(diagnostics),
 	}
-	for _, carrier := range plan.Carriers {
-		if err := r.RecordCarrierDurably(host, carrier, carrier); err != nil {
-			return err
-		}
+	content := RenderReloadReminder(reminder, canUseSkill)
+	if !host.ReminderFits(content) {
+		return schema.Turn{}, "", fmt.Errorf("the complete post-compaction skill inventory (%d entries) does not fit the remaining context window", len(summary))
 	}
-	return nil
-}
-
-// ContentInLiveHistory reports whether the live history carries the complete
-// content for identity.
-func (r *Runtime) ContentInLiveHistory(host Host, identity schema.SkillContentIdentity) bool {
-	return ContentInTurns(host.HydrateResidentHistory(), identity)
+	turn := schema.NewTurn(schema.TurnSystem, llm.User(content))
+	turn.SkillState = &schema.SkillTurnState{ReloadReminder: &reminder}
+	return turn, content, nil
 }
 
 // RecordReloadNotification appends one typed reload notification turn to the
@@ -431,13 +256,13 @@ func (r *Runtime) RecordReloadNotification(host Host, message string, outcome sc
 	return r.RecordCarrierDurably(host, turn, turn)
 }
 
-// OutcomeRecorded reports whether the live history already carries a typed
-// outcome for invocationID.
-func (r *Runtime) OutcomeRecorded(host Host, invocationID string) bool {
+// OutcomeRecorded reports whether turns already carries a typed outcome for
+// invocationID.
+func OutcomeRecorded(turns []schema.Turn, invocationID string) bool {
 	if invocationID == "" {
 		return false
 	}
-	for _, turn := range host.HistoryCopy() {
+	for _, turn := range turns {
 		state := turn.SkillState
 		if state == nil {
 			continue
@@ -457,7 +282,9 @@ func ReuseNotification(name string) string {
 	return sysmsg.Notification(fmt.Sprintf("Skill %q's complete current instructions are already present in this conversation; its reload reuses them.", name))
 }
 
-func contextBudgetNotification(name string) string {
+// ContextBudgetNotification renders the typed notice recorded when a reload
+// body cannot fit the remaining context window.
+func ContextBudgetNotification(name string) string {
 	return sysmsg.Notification(fmt.Sprintf("Skill %q's complete instructions do not fit the remaining context window and were not reloaded after compaction.", name))
 }
 
@@ -465,7 +292,7 @@ func contextBudgetNotification(name string) string {
 // append as a notification: a reuse notice or a context_budget explanation,
 // whichever is larger for the skill.
 func NotificationReserve(name string) int {
-	return max(ReloadTurnTokens(ReuseNotification(name)), ReloadTurnTokens(contextBudgetNotification(name)))
+	return max(ReloadTurnTokens(ReuseNotification(name)), ReloadTurnTokens(ContextBudgetNotification(name)))
 }
 
 // RenderReloadReminder renders the complete typed inventory as a structured

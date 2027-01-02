@@ -1782,7 +1782,7 @@ func writeOneHistoricalJob(t *testing.T, stateDir, sessionID string) {
 }
 
 // appendTurnWithUsage appends one assistant turn carrying the given usage,
-// mirroring the writer idiom from atif_test.go.
+// mirroring the writer idiom from transcript_views_test.go.
 func transcriptTurnWithUsage(usage llm.Usage) schema.Turn {
 	return schema.Turn{
 		Kind:      schema.TurnAssistant,
