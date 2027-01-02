@@ -193,7 +193,7 @@ type NavigationTaskProgress struct {
 	Current   string `json:"current,omitempty"`
 }
 
-// NavigationSubagentTally is a live root's whole-tree subagent tally (S3):
+// NavigationSubagentTally is a live root's whole-tree subagent tally:
 // every subagent at every depth, running, failed (its latest run ended failed
 // or exhausted) or done.
 type NavigationSubagentTally struct {
@@ -204,10 +204,10 @@ type NavigationSubagentTally struct {
 
 // NavigationFailureCrashed is the cause_kind of a row whose daemon's process
 // exited while the hub still lists it. Nothing is left to report why, so the
-// hub says so itself (S1c).
+// hub says so itself.
 const NavigationFailureCrashed = "crashed"
 
-// NavigationFailure says why a Failed row failed (S1c): the failure's headline
+// NavigationFailure says why a Failed row failed: the failure's headline
 // ("Provider error", "Usage limit reached", "Sign-in required") and its cause's
 // kind ("provider", "signInRequired", "transcript_failed_closed", or the hub's
 // own NavigationFailureCrashed), the provider it came from and its HTTP status,
@@ -228,8 +228,8 @@ type NavigationFailure struct {
 	ResumesAt *time.Time `json:"resumes_at,omitempty"`
 }
 
-// NavigationQuestion is the first question of a live session's pending ask
-// (S1b): a Needs you row's why line ("Question · keep or drop the implied
+// NavigationQuestion is the first question of a live session's pending ask: a Needs
+// you row's why line ("Question · keep or drop the implied
 // options?"), the option labels a long-press preview lists, and how many
 // questions the ask holds. Text and each label are one line, cut to the
 // wire's bounds (appwire.BoundedPendingQuestion).
@@ -284,22 +284,22 @@ type NavigationSessionSummary struct {
 	// sources. Absent when the session owns nothing that can wake it, and
 	// from an older hub.
 	WakePending bool `json:"wake_pending,omitempty"`
-	// Question is the first question of the session's pending ask (S1b). It
+	// Question is the first question of the session's pending ask. It
 	// is present only on a row that carries AskPending and whose daemon named
 	// the question.
 	Question *NavigationQuestion `json:"question,omitempty"`
-	// Failure says why the session failed (S1c). It is present only on a
+	// Failure says why the session failed. It is present only on a
 	// Failed row whose daemon summarized the failure, or whose daemon
 	// crashed.
 	Failure *NavigationFailure `json:"failure,omitempty"`
-	// LastMessage is the opening of the session's last agent message (S1d):
+	// LastMessage is the opening of the session's last agent message:
 	// a Finished row's why line and the long-press preview's excerpt, one
-	// line of at most appwire.MaxMessageExcerptRunes. It is the agent's own
+	// line of at most MaxMessageExcerptRunes. It is the agent's own
 	// words, never its reasoning or a tool's output. A live session's comes
 	// from its daemon and an ended one's from its meta; subagent rows carry
 	// none.
 	LastMessage string `json:"last_message,omitempty"`
-	// ModelName is the display name of the model the session runs (S17), for
+	// ModelName is the display name of the model the session runs, for
 	// the row's last line when a client shows models on rows: the name the
 	// hub's model/list gives the same model, so a row and the model picker
 	// agree. A live session's is its current model, which follows a switch;
@@ -316,8 +316,8 @@ type NavigationSessionSummary struct {
 	// has never run, and an offline row that ran must not read as "Not started".
 	Offline bool `json:"offline,omitempty"`
 	// Archived says the rail files the session as archived: its own archive
-	// decision, its project's, or two weeks without activity (S14, the rule
-	// appwire.SearchResult.Archived reports for a live hit). It sits BESIDE Live
+	// decision, its project's, or two weeks without activity (the rule
+	// SearchResult.archived reports for a live hit). It sits BESIDE Live
 	// rather than replacing it: a session archived while it is still running
 	// stays reachable through a pin, and this flag lets a client suppress the
 	// row's unread dot for it. Absent when it is not, and from an
@@ -333,16 +333,16 @@ type NavigationSessionSummary struct {
 	CreatedAt     *time.Time `json:"created_at,omitempty"`
 	MoreSubagents int        `json:"more_subagents,omitempty"`
 	// Subagents is a live root's whole-tree subagent tally, counted by its
-	// daemon (S3). Present only on a live root row whose tree has a subagent;
+	// daemon. Present only on a live root row whose tree has a subagent;
 	// it counts descendants without embedding their detail rows.
 	Subagents          *NavigationSubagentTally `json:"subagents,omitempty"`
 	OmittedDescendants int                      `json:"omitted_descendants,omitempty"`
 	// TurnEndedAt is when a live session's last turn ended, stamped by its
-	// daemon (S4). It is present only on a live row whose daemon reported one.
+	// daemon. It is present only on a live row whose daemon reported one.
 	// A client that marks the row seen echoes it back as seenThrough.
 	TurnEndedAt *time.Time `json:"turn_ended_at,omitempty"`
 	// Unseen marks a live row whose last turn ended after the hub's
-	// seen-through marker for it, or that was marked unread (S4): Finished on
+	// seen-through marker for it, or that was marked unread: Finished on
 	// the Board, and Idle when absent. It is only ever set on a row that
 	// carries TurnEndedAt.
 	Unseen bool `json:"unseen,omitempty"`
@@ -369,7 +369,7 @@ type NavigationSessionSummary struct {
 	// Tasks is the task line's facts ("Task 4 of 7 · Fix the settle/drain
 	// race"). Absent for a session with no task list or an empty one, and for
 	// every session with no live daemon entry: ended sessions and in-process
-	// children. A live session on another host carries its host's (S13b).
+	// children. A live session on another host carries its host's.
 	Tasks    *NavigationTaskProgress                   `json:"tasks,omitempty"`
 	Children NavigationArray[NavigationSessionSummary] `json:"children"`
 }

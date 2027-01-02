@@ -1,8 +1,9 @@
-// Package appwiregen holds what the AppWire client generators
-// (internal/appwirets for TypeScript, internal/appwireswift for Swift) both
-// need beyond reflection: facts that live only in Go source, such as field doc
-// comments and typed string constants, and the naming rule that turns a wire
-// name into a type name.
+// Package appwiregen holds what the AppWire generators (internal/appwirets for
+// TypeScript, internal/appwireswift for Swift, internal/appwireschema for the
+// JSON description) share: facts that live only in Go source, such as field doc
+// comments and typed string constants; the wire types no catalog entry names;
+// how custom JSON encodings shape the wire; and the naming rule that turns a
+// wire name into a type name.
 package appwiregen
 
 import (

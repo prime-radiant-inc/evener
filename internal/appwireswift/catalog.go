@@ -9,7 +9,6 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/appwire"
-	"primeradiant.com/evener/hubapi"
 	"primeradiant.com/evener/internal/appwiregen"
 )
 
@@ -55,73 +54,12 @@ const jsonValue = "JSONValue"
 
 var emptyParamsType = reflect.TypeFor[appwire.EmptyParams]()
 
-// errorDataRoots are every struct the hub attaches as a JSON-RPC error's
-// data. No catalog entry names them, because a method's error data depends on
-// the refusal, not the method; a client picks the type by evenerErrorInfo.
-var errorDataRoots = []any{
-	appwire.ErrorData{},
-	appwire.ConcurrentEditErrorData{},
-	appwire.HistoryReadErrorData{},
-	appwire.HostBusyOperationErrorData{},
-	appwire.HostFieldErrorData{},
-	appwire.HarnessMissingErrorData{},
-	appwire.JobOutputPrunedErrorData{},
-	appwire.KeybindingsConflictData{},
-	appwire.KeybindingsPostRenameData{},
-	appwire.LifecycleErrorData{},
-	appwire.MarketplaceRemoveAppliedData{},
-	appwire.MarketplaceUnregisteredCloneRemainsData{},
-	appwire.ProbeFailedErrorData{},
-	appwire.ProjectDeleteConflictData{},
-	appwire.RemnantOpenErrorData{},
-	appwire.StaleEntryErrorData{},
-	appwire.TeardownUnknownKeyErrorData{},
-	appwire.ThreadStartPartialErrorData{},
-	appwire.TombstoneCapacityErrorData{},
-	appwire.TranscriptDisplayConflictData{},
-	appwire.TranscriptDisplayPostApplyData{},
-	appwire.TranscriptItemChangedErrorData{},
-	appwire.TranscriptTurnNotFoundErrorData{},
-}
-
-// errorEnvelopeRoots are the JSON-RPC error object a failed call answers
-// with, whose data is one of errorDataRoots.
-var errorEnvelopeRoots = []any{
-	appwire.WireError{},
-}
-
-// navigationMetadataRoots are the per-resource metadata objects inside an
-// evener/navigation/read snapshot, which NavigationSnapshot carries as raw
-// JSON. They are Swift-only roots so the TypeScript client stays unchanged.
-var navigationMetadataRoots = []any{
-	hubapi.NavigationSectionMetadata{},
-	hubapi.NavigationPinSectionCatalogMetadata{},
-	hubapi.NavigationProjectCatalogMetadata{},
-	hubapi.NavigationProjectMetadata{},
-	hubapi.NavigationProjectPageMetadata{},
-	hubapi.NavigationSessionLocationMetadata{},
-}
-
-// bootstrapRESTRoots are the unauthenticated HTTP bodies a device exchanges
-// before it holds a credential: the device pairing claim and its reply
-// (POST /api/device-pairing) and the health reply (GET /api/health).
-var bootstrapRESTRoots = []any{
-	appwire.DevicePairingClaimParams{},
-	appwire.DevicePairingClaimResponse{},
-	hubapi.HealthResponse{},
-}
-
-// buildCatalog walks the same roots internal/appwirets does, plus the
-// Swift-only roots above, and models every type they reach.
+// buildCatalog walks the same roots internal/appwirets does, plus the rest of
+// appwiregen.UncataloguedRoots, and models every type they reach.
 func buildCatalog() *catalogModel {
 	reg := newRegistry()
-	for _, v := range appwire.AllJobActivityTypes {
+	for _, v := range appwiregen.UncataloguedRoots() {
 		reg.addRoot(v)
-	}
-	for _, roots := range [][]any{appwiregen.NavigationRESTRoots, errorDataRoots, errorEnvelopeRoots, navigationMetadataRoots, bootstrapRESTRoots} {
-		for _, v := range roots {
-			reg.addRoot(v)
-		}
 	}
 	for _, e := range appwiregen.StringEnums {
 		reg.addEnum(e.GoType)
@@ -202,7 +140,7 @@ func (r *registry) catalogType(v any) string {
 		r.addStruct(t)
 		return noParams
 	}
-	if opaqueResults[t] {
+	if appwiregen.OpaqueResults[t] {
 		if t.Kind() == reflect.Struct {
 			r.addStruct(t)
 		}

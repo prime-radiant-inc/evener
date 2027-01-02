@@ -1854,22 +1854,22 @@ public struct NavigationSessionSummary: Codable, Hashable, Sendable {
     /// sources. Absent when the session owns nothing that can wake it, and
     /// from an older hub.
     public var wakePending: Bool
-    /// Question is the first question of the session's pending ask (S1b). It
+    /// Question is the first question of the session's pending ask. It
     /// is present only on a row that carries AskPending and whose daemon named
     /// the question.
     public var question: NavigationQuestion?
-    /// Failure says why the session failed (S1c). It is present only on a
+    /// Failure says why the session failed. It is present only on a
     /// Failed row whose daemon summarized the failure, or whose daemon
     /// crashed.
     public var failure: NavigationFailure?
-    /// LastMessage is the opening of the session's last agent message (S1d):
+    /// LastMessage is the opening of the session's last agent message:
     /// a Finished row's why line and the long-press preview's excerpt, one
-    /// line of at most appwire.MaxMessageExcerptRunes. It is the agent's own
+    /// line of at most MaxMessageExcerptRunes. It is the agent's own
     /// words, never its reasoning or a tool's output. A live session's comes
     /// from its daemon and an ended one's from its meta; subagent rows carry
     /// none.
     public var lastMessage: String
-    /// ModelName is the display name of the model the session runs (S17), for
+    /// ModelName is the display name of the model the session runs, for
     /// the row's last line when a client shows models on rows: the name the
     /// hub's model/list gives the same model, so a row and the model picker
     /// agree. A live session's is its current model, which follows a switch;
@@ -1886,8 +1886,8 @@ public struct NavigationSessionSummary: Codable, Hashable, Sendable {
     /// has never run, and an offline row that ran must not read as "Not started".
     public var offline: Bool
     /// Archived says the rail files the session as archived: its own archive
-    /// decision, its project's, or two weeks without activity (S14, the rule
-    /// appwire.SearchResult.Archived reports for a live hit). It sits BESIDE Live
+    /// decision, its project's, or two weeks without activity (the rule
+    /// SearchResult.archived reports for a live hit). It sits BESIDE Live
     /// rather than replacing it: a session archived while it is still running
     /// stays reachable through a pin, and this flag lets a client suppress the
     /// row's unread dot for it. Absent when it is not, and from an
@@ -1903,16 +1903,16 @@ public struct NavigationSessionSummary: Codable, Hashable, Sendable {
     public var createdAt: String?
     public var moreSubagents: Int
     /// Subagents is a live root's whole-tree subagent tally, counted by its
-    /// daemon (S3). Present only on a live root row whose tree has a subagent;
+    /// daemon. Present only on a live root row whose tree has a subagent;
     /// it counts descendants without embedding their detail rows.
     public var subagents: NavigationSubagentTally?
     public var omittedDescendants: Int
     /// TurnEndedAt is when a live session's last turn ended, stamped by its
-    /// daemon (S4). It is present only on a live row whose daemon reported one.
+    /// daemon. It is present only on a live row whose daemon reported one.
     /// A client that marks the row seen echoes it back as seenThrough.
     public var turnEndedAt: String?
     /// Unseen marks a live row whose last turn ended after the hub's
-    /// seen-through marker for it, or that was marked unread (S4): Finished on
+    /// seen-through marker for it, or that was marked unread: Finished on
     /// the Board, and Idle when absent. It is only ever set on a row that
     /// carries TurnEndedAt.
     public var unseen: Bool
@@ -1939,7 +1939,7 @@ public struct NavigationSessionSummary: Codable, Hashable, Sendable {
     /// Tasks is the task line's facts ("Task 4 of 7 · Fix the settle/drain
     /// race"). Absent for a session with no task list or an empty one, and for
     /// every session with no live daemon entry: ended sessions and in-process
-    /// children. A live session on another host carries its host's (S13b).
+    /// children. A live session on another host carries its host's.
     public var tasks: NavigationTaskProgress?
     public var children: [NavigationSessionSummary]
 

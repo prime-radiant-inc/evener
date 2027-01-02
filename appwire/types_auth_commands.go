@@ -183,9 +183,8 @@ type InstanceEntry struct {
 	// entry) and credential header (as NAME=VALUE) from providers.toml, so
 	// the sheet's form can prefill them. Never the registry's own defaults
 	// for an implicit instance, and never a secret: the loader accepts a
-	// hand-written literal that both authoring surfaces would refuse
-	// (registry.CheckCredentialHeaderValue guards those, not the file). That
-	// rule takes $VARIABLE references with at most one auth scheme word
+	// hand-written literal that both authoring surfaces would refuse. The
+	// authoring rule takes $VARIABLE references with at most one auth scheme word
 	// ahead of them, and the entry omits any header it refuses.
 	APIKeyEnv        string `json:"apiKeyEnv,omitempty"`
 	CredentialHeader string `json:"credentialHeader,omitempty"`
@@ -198,8 +197,7 @@ type InstanceEntry struct {
 	// filed a credential for it through the UI (a stored key, a signed-in
 	// Codex record). It says nothing by itself about removal: an instance the
 	// environment supplies comes back with it, while one holding the user's
-	// credential is taken away by deleting that credential
-	// (cmd/evener-hub/app_instances.go's environmentBacked).
+	// credential is taken away by deleting that credential.
 	Implicit bool `json:"implicit"`
 	// Hidden marks a provider with no resolvable base URL in this
 	// environment (its *_BASE_URL variable is unset).
@@ -1046,34 +1044,26 @@ type SpeechSettingsSetParams struct {
 type SettingsHubOverview struct {
 	Speech *SpeechSettings `json:"speech,omitempty"`
 	// Version is the running hub's version string.
-	// Source: web_settings.go settingsData.HubVersion (the package Version constant).
 	Version string `json:"version,omitempty"`
 	// Commit is the git commit the binary was built from; empty in dev builds.
-	// Source: web_settings.go settingsData.HubCommit (buildinfo.GitSHA).
 	Commit string `json:"commit,omitempty"`
-	// BuildChannel is buildinfo.BuildChannel(): release, snapshot, or dev.
+	// BuildChannel is the binary's build channel: release, snapshot, or dev.
 	BuildChannel string `json:"buildChannel,omitempty"`
-	// BuildTime is the ISO8601 timestamp embedded at build time (buildinfo.BuildTime).
+	// BuildTime is the ISO8601 timestamp embedded at build time.
 	BuildTime string `json:"buildTime,omitempty"`
-	// ReleaseTag is the GitHub release tag this build was published from (buildinfo.ReleaseTag).
+	// ReleaseTag is the GitHub release tag this build was published from.
 	ReleaseTag string `json:"releaseTag,omitempty"`
 	// ListenAddr is the hub HTTP server's bind address.
-	// Source: web_settings.go settingsData.HubAddr (cfg.HubAddr).
 	ListenAddr string `json:"listenAddr,omitempty"`
 	// RunDir is the per-PID rendezvous directory the hub watches for live daemons.
-	// Source: web_settings.go settingsData.RunDir (cfg.RunDir).
 	RunDir string `json:"runDir,omitempty"`
 	// SpawnTimeout is how long the hub waits for a daemon to report ready after
-	// spawn, rendered as a Go duration string. Source: cfg.SpawnTimeout
-	// (hub.toml spawn_timeout).
+	// spawn, rendered as a Go duration string. Set by spawn_timeout in hub.toml.
 	SpawnTimeout string `json:"spawnTimeout,omitempty"`
 	// BearerTokenAge is a human-readable age of the hub's auth-token file (e.g.
 	// "created 3d ago" / "just now"), empty if unavailable.
-	// Source: web_settings.go settingsData.BearerTokenAge (fileAgeHuman over
-	// hubedge.TokenFileName under HubStateRoot).
 	BearerTokenAge string `json:"bearerTokenAge,omitempty"`
-	// PastIndex is nil only when no past-session index is configured
-	// (cfg.Past == nil) — e.g. a minimal/test hub config.
+	// PastIndex is nil only when no past-session index is configured.
 	PastIndex *SettingsPastIndexOverview `json:"pastIndex,omitempty"`
 	// OperationStoreQuarantine is present exactly when the hub's operation
 	// store carries a quarantine signal: a corrupt store file took the
@@ -1086,14 +1076,11 @@ type SettingsHubOverview struct {
 	// The signal is not an error and needs no operator action: the hub serves
 	// the replacement store. It is a health fact a client shows so an operator
 	// can find the set-aside file and its custody beside the store.
-	// Source: hostops.Store.Quarantine, the signal cmd/evener-hub/main.go also
-	// logs at startup.
 	OperationStoreQuarantine *SettingsOperationStoreQuarantine `json:"operationStoreQuarantine,omitempty"`
 	// DaemonIdleTimeoutMillis is the Hub's configured idle-retirement deadline
 	// for spawned daemons, in integer milliseconds; zero means automatic
 	// retirement is disabled. No omitempty: zero is a real configured state,
-	// not "unknown". Source: cfg.DaemonIdleTimeout (hub.toml
-	// daemon_idle_timeout, default 1h).
+	// not "unknown". Set by daemon_idle_timeout in hub.toml (default 1h).
 	DaemonIdleTimeoutMillis int64 `json:"daemonIdleTimeoutMillis"`
 }
 
@@ -1146,9 +1133,7 @@ type SettingsStorageOverview struct {
 type SettingsAgentEntry struct {
 	Name string `json:"name"`
 	// EditPath is an editor:// deep link to the agent's definition file. Always
-	// empty today: built-in agents have no on-disk file to open. Kept for
-	// shape parity with web_settings.go's agentDisplay.EditPath in case a
-	// future on-disk agent source populates it.
+	// empty: built-in agents have no on-disk file to open.
 	EditPath string `json:"editPath,omitempty"`
 }
 

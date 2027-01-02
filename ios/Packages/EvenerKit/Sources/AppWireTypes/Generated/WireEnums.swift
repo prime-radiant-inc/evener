@@ -1583,8 +1583,7 @@ public struct ThreadItemEventKind: RawRepresentable, Codable, Hashable, Sendable
     /// tools that were never recorded.
     public static let interrupted: ThreadItemEventKind = ThreadItemEventKind(rawValue: "interrupted")
     /// ThreadItemEventKindApprovalDecision marks the systemMessage item a
-    /// human's Allow or Deny on a sandbox escalation leaves in history (S16).
-    /// apptranscript.ApprovalDecisionAnnouncement documents its Raw.
+    /// human's Allow or Deny on a sandbox escalation leaves in history.
     public static let approvalDecision: ThreadItemEventKind = ThreadItemEventKind(rawValue: "approval_decision")
     /// ThreadItemEventKindMemoryContext marks each systemMessage item a
     /// schema.TurnMemoryContext turn projects: one per section of the
