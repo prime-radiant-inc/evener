@@ -1,4 +1,4 @@
-package agent
+package shelltool
 
 import (
 	"context"
@@ -10,22 +10,35 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/tool"
 )
 
-func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
-	// shell
-	if err := deps.register(reg, tool.RegisteredTool{
+// Host is the lock-free capability surface the shell tool handler needs from
+// its owning session. Implementations own their own synchronization.
+type Host interface {
+	RefuseSleepOnly(command string) error
+	RecordDetached(started execenv.DetachedProcess)
+	CommandTimeouts() (def, maxTimeout int)
+	RunStreaming(ctx context.Context, se execenv.StreamingExecutor, req Request) (Result, error)
+	Notice() Notice
+}
+
+// Register installs the shell tool in reg using register.
+func Register(reg *tool.Registry, register func(*tool.Registry, tool.RegisteredTool) error, outerCallID func(context.Context) string, host Host) error {
+	if register == nil {
+		register = func(r *tool.Registry, t tool.RegisteredTool) error { return r.Register(t) }
+	}
+	return register(reg, tool.RegisteredTool{
 		Definition: tool.DefShell(),
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			shellArgs, err := shelltool.Parse(ctx, args)
+			shellArgs, err := Parse(ctx, args)
 			if err != nil {
 				return "", err
 			}
-			outerCallID, _ := ctx.Value(ctxOuterToolCallID).(string)
-			shellArgs.NotifyOnKeptSync = outerCallID != ""
-			if err := s.refuseSleepOnlyShell(shellArgs.Command); err != nil {
+			if outerCallID != nil {
+				shellArgs.NotifyOnKeptSync = outerCallID(ctx) != ""
+			}
+			if err := host.RefuseSleepOnly(shellArgs.Command); err != nil {
 				return "", err
 			}
 			// Resolve shellArgs.WorkingDir (the raw, possibly-relative model-supplied
@@ -33,42 +46,41 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 			// buffered dispatch paths below. Recorded on the job (see
 			// shellArgs.WorkingDir doc) for the manage_worktree remove/sweep live-work
 			// guard (liveWorkUnder) regardless of whether the model chose it.
-			resolvedWorkingDir, err := resolveShellWorkingDir(env, shellArgs.WorkingDir)
+			resolvedWorkingDir, err := ResolveWorkingDir(env, shellArgs.WorkingDir)
 			if err != nil {
 				return "", err
 			}
 			shellArgs.WorkingDir = resolvedWorkingDir
-			if shellArgs.Mode == shelltool.Detached {
-				return runDetachedShell(ctx, env, s, shellArgs)
+			if shellArgs.Mode == Detached {
+				return RunDetached(ctx, env, shellArgs, host.RecordDetached)
 			}
 			if se, ok := env.(execenv.StreamingExecutor); ok {
-				if s == nil || s.jobManager == nil {
-					return "", errors.New("shell jobs require an initialized JobManager")
+				shellArgs = ApplyTimeoutPolicy(shellArgs, host.CommandTimeouts)
+				result, err := host.RunStreaming(ctx, se, shellArgs)
+				if err != nil {
+					return "", err
 				}
-				shellArgs = applyShellTimeoutPolicy(deps, shellArgs)
-				result := runShell(ctx, s.jobManager, se, shellArgs)
-				return shelltool.Render(result, shelltool.MaxChars(reg), shelltool.MaxLines(reg), shelltool.Notice{
-					TurnEndsProcess: s.cfg.TurnEndsProcess,
-					ResultToolName:  s.resultToolName(),
-					NoResultTool:    s.cfg.ToolsOnly,
-					NoAutoWake:      s.cfg.ToolsOnlyChild,
-				}), nil
+				return Render(result, MaxChars(reg), MaxLines(reg), host.Notice()), nil
 			}
-			return runBufferedShell(ctx, env, deps, shellArgs)
+			return RunBuffered(ctx, env, shellArgs, host.CommandTimeouts)
 		},
-	}); err != nil {
-		return err
-	}
-
-	return nil
+	})
 }
 
-// resolveShellWorkingDir defaults an omitted cwd to the working directory,
+var (
+	// ErrCwdNotFound: cwd names no existing directory.
+	ErrCwdNotFound = errors.New("cwd directory not found")
+	// ErrCwdIsCommand: cwd holds shell syntax that did not resolve to a
+	// directory. The model meant to put it in command.
+	ErrCwdIsCommand = errors.New("cwd takes one directory path; put cd, redirections and pipelines in command")
+)
+
+// ResolveWorkingDir defaults an omitted cwd to the working directory,
 // resolves relative paths against it, and checks explicit paths against the
 // environment's command boundary and the filesystem before spawning. Off
 // sessions permit cwd outside the workspace; confined policies keep their scope.
 // Errors name the resolved path so the caller can correct the actual target.
-func resolveShellWorkingDir(env execenv.ExecutionEnvironment, raw string) (string, error) {
+func ResolveWorkingDir(env execenv.ExecutionEnvironment, raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return env.WorkingDirectory(), nil
@@ -80,25 +92,17 @@ func resolveShellWorkingDir(env execenv.ExecutionEnvironment, raw string) (strin
 	abs = filepath.Clean(abs)
 	if rb, ok := env.(execenv.CommandWorkingDirectoryBoundary); ok {
 		if err := rb.EnsureCommandWorkingDirectory(abs); err != nil {
-			return "", fmt.Errorf("cwd %q resolves to %s, which escapes the sandbox: %w; run the command with `cd %s && <command>` instead", raw, abs, err, shellSingleQuote(abs))
+			return "", fmt.Errorf("cwd %q resolves to %s, which escapes the sandbox: %w; run the command with `cd %s && <command>` instead", raw, abs, err, SingleQuote(abs))
 		}
 	}
 	if info, err := os.Stat(abs); err != nil || !info.IsDir() {
 		if looksLikeShellFragment(raw) {
-			return "", fmt.Errorf("cwd %q is not a directory: %w", raw, errShellCwdIsCommand)
+			return "", fmt.Errorf("cwd %q is not a directory: %w", raw, ErrCwdIsCommand)
 		}
-		return "", fmt.Errorf("cwd %q resolves to %s, which does not exist or is not a directory: %w", raw, abs, errShellCwdNotFound)
+		return "", fmt.Errorf("cwd %q resolves to %s, which does not exist or is not a directory: %w", raw, abs, ErrCwdNotFound)
 	}
 	return abs, nil
 }
-
-var (
-	// errShellCwdNotFound: cwd names no existing directory.
-	errShellCwdNotFound = errors.New("cwd directory not found")
-	// errShellCwdIsCommand: cwd holds shell syntax that did not resolve to a
-	// directory. The model meant to put it in command.
-	errShellCwdIsCommand = errors.New("cwd takes one directory path; put cd, redirections and pipelines in command")
-)
 
 // looksLikeShellFragment reports whether a cwd value that failed path
 // validation reads as shell syntax: an operator, or whitespace-separated
@@ -119,14 +123,16 @@ var shellCommandWords = map[string]bool{
 	"go": true, "npm": true, "test": true, "pwd": true,
 }
 
-// shellSingleQuote returns s as one literal word for a POSIX shell. The
-// suggested cwd comes from the model, so its bytes must never run as shell
-// syntax when the caller follows the suggestion.
-func shellSingleQuote(s string) string {
+// SingleQuote returns s as one literal word for a POSIX shell. The suggested
+// cwd comes from the model, so its bytes must never run as shell syntax when
+// the caller follows the suggestion.
+func SingleQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-func runDetachedShell(ctx context.Context, env execenv.ExecutionEnvironment, s *Session, args shelltool.Request) (tool.StateResult, error) {
+// RunDetached starts a disowned process on env and records it through record
+// when non-nil.
+func RunDetached(ctx context.Context, env execenv.ExecutionEnvironment, args Request, record func(execenv.DetachedProcess)) (tool.StateResult, error) {
 	detacher, ok := env.(execenv.DetachedExecutor)
 	if !ok {
 		return tool.StateResult{}, execenv.ErrDetachUnsupported
@@ -135,34 +141,34 @@ func runDetachedShell(ctx context.Context, env execenv.ExecutionEnvironment, s *
 	if err != nil {
 		return tool.StateResult{}, err
 	}
-	result, err := shelltool.DetachedResult(started.PID)
+	result, err := DetachedResult(started.PID)
 	if err != nil {
 		return tool.StateResult{}, err
 	}
-	if s != nil {
-		s.recordDetachedProcess(started)
+	if record != nil {
+		record(started)
 	}
 	return result, nil
 }
 
-// detachSupportedBy reports whether env can disown a command, through the
+// DetachSupported reports whether env can disown a command, through the
 // optional execenv.DetachSupportReporter capability. An environment that does
 // not report is treated as unable: the shell schema must not advertise a mode
 // DetachCommand will refuse.
-func detachSupportedBy(env execenv.ExecutionEnvironment) bool {
+func DetachSupported(env execenv.ExecutionEnvironment) bool {
 	reporter, ok := env.(execenv.DetachSupportReporter)
 	return ok && reporter.DetachSupported()
 }
 
-// shellToolForDiagnostics returns the shell tool whose repair and schema-error
+// NarrowToolForDiagnostics returns the shell tool whose repair and schema-error
 // prose preparation renders. Validation still uses the registry's compiled
 // schema, so a mode:"detached" call passes preparation and reaches
 // DetachCommand's refusal; this copy only replaces the mode property those
 // diagnostics describe, because they must not list a mode this environment
 // refuses (issue #4422). It preserves the registry's intent parameter, and
 // returns every other tool and every capable environment unchanged.
-func (s *Session) shellToolForDiagnostics(t *tool.RegisteredTool) *tool.RegisteredTool {
-	if t == nil || t.Definition.Name != "shell" || detachSupportedBy(s.currentEnv()) {
+func NarrowToolForDiagnostics(t *tool.RegisteredTool, env execenv.ExecutionEnvironment) *tool.RegisteredTool {
+	if t == nil || t.Definition.Name != "shell" || DetachSupported(env) {
 		return t
 	}
 	mode := tool.ShellModeProperty(false)
@@ -179,18 +185,21 @@ func (s *Session) shellToolForDiagnostics(t *tool.RegisteredTool) *tool.Register
 	return &narrowed
 }
 
-func applyShellTimeoutPolicy(deps *toolDeps, args shelltool.Request) shelltool.Request {
-	if deps == nil || deps.cmdTimeouts == nil {
+// ApplyTimeoutPolicy applies the timeout pair returned by timeouts to args when
+// timeouts is non-nil.
+func ApplyTimeoutPolicy(args Request, timeouts func() (def, maxTimeout int)) Request {
+	if timeouts == nil {
 		return args
 	}
-	return args.WithTimeouts(deps.cmdTimeouts())
+	return args.WithTimeouts(timeouts())
 }
 
-func runBufferedShell(ctx context.Context, env execenv.ExecutionEnvironment, deps *toolDeps, args shelltool.Request) (tool.StructuredResult, error) {
+// RunBuffered executes args on a non-streaming environment using timeouts.
+func RunBuffered(ctx context.Context, env execenv.ExecutionEnvironment, args Request, timeouts func() (int, int)) (tool.StructuredResult, error) {
 	if err := args.ValidateBuffered(); err != nil {
 		return tool.StructuredResult{}, err
 	}
-	timeout := applyShellTimeoutPolicy(deps, args).BufferedTimeout()
+	timeout := ApplyTimeoutPolicy(args, timeouts).BufferedTimeout()
 	res, err := env.ExecCommand(ctx, args.Command, timeout, args.WorkingDir, nil)
-	return shelltool.BufferedResult(res, err, timeout)
+	return BufferedResult(res, err, timeout)
 }

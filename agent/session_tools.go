@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/readhistory"
 	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/tool/repair"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
@@ -310,7 +311,7 @@ func (s *Session) execToolWithAdmitted(ctx context.Context, call llm.ToolCallDat
 			argsJSON = string(canonical)
 		}
 	}
-	prep := toolexec.PrepareToolCall(call, s.shellToolForDiagnostics(regTool), visibleNames, requestedVisible, s.resultToolName(), finishReason)
+	prep := toolexec.PrepareToolCall(call, shelltool.NarrowToolForDiagnostics(regTool, s.currentEnv()), visibleNames, requestedVisible, s.resultToolName(), finishReason)
 	call = prep.Call
 	prevalidated := true
 	if len(prep.Changes) > 0 {

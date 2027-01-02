@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/supervision/job"
@@ -501,7 +502,7 @@ func undisposedBackgroundJobsFinalWarning(jobIDs []string, canDetach bool) strin
 // capability is treated as unable: recommending a call that returns
 // ErrDetachUnsupported is worse than not offering it.
 func (s *Session) detachedShellAvailable() bool {
-	return detachSupportedBy(s.currentEnv())
+	return shelltool.DetachSupported(s.currentEnv())
 }
 
 // describeUndisposedJobs renders the killed-jobs report: id, command text,

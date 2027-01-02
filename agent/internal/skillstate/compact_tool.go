@@ -1,4 +1,4 @@
-package agent
+package skillstate
 
 import (
 	"context"
@@ -7,12 +7,35 @@ import (
 	"slices"
 
 	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
 
-func defCompact() llm.ToolDefinition {
+// ExternalCompactionRequest carries the parsed arguments of a compact_context
+// call on a ToolsOnly root session.
+type ExternalCompactionRequest struct {
+	NoteToSelf             string
+	CompactionInstructions string
+	ReloadSkills           []string
+	ReloadSkillsState      string
+	ReloadSkillsError      string
+	ClearOnly              bool
+}
+
+// CompactHost is the lock-free capability surface the compact_context tool
+// handler needs from its owning session. Implementations own their own
+// synchronization.
+type CompactHost interface {
+	SkillInventory() map[string]schema.SkillInventoryEntry
+	RequestCompaction(ctx context.Context, note, instructions string, selection schema.SkillReloadSelection) (uint64, error)
+	ExternalCompaction(ctx context.Context, req ExternalCompactionRequest) (output string, handled bool, err error)
+	Pressure() float64
+	HasFoldableHistory() bool
+}
+
+// DefCompact returns the compact_context tool definition.
+func DefCompact() llm.ToolDefinition {
 	return llm.ToolDefinition{
 		Name:        "compact_context",
 		Description: "Compact older history into a summary checkpoint (preserves style and files). Call between tasks or before big inputs. `note_to_self` returns verbatim once; unpersisted dropped detail is unrecoverable.",
@@ -38,9 +61,13 @@ func defCompact() llm.ToolDefinition {
 	}
 }
 
-func registerCompactTool(reg *tool.Registry, deps *toolDeps) error {
-	if err := deps.register(reg, tool.RegisteredTool{
-		Definition: defCompact(),
+// RegisterCompact installs the compact_context tool in reg using register.
+func RegisterCompact(reg *tool.Registry, register func(*tool.Registry, tool.RegisteredTool) error, host CompactHost) error {
+	if register == nil {
+		register = func(r *tool.Registry, t tool.RegisteredTool) error { return r.Register(t) }
+	}
+	return register(reg, tool.RegisteredTool{
+		Definition: DefCompact(),
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			_ = env
 			note, _ := args["note_to_self"].(string)
@@ -56,18 +83,18 @@ func registerCompactTool(reg *tool.Registry, deps *toolDeps) error {
 				}
 				selRaw = raw
 			}
-			selection := skillstate.ParseReloadSelection(selRaw, deps.skillInventory())
+			selection := ParseReloadSelection(selRaw, host.SkillInventory())
 
-			if deps.externalCompaction != nil {
-				clearOnly := note == "" && instructions == "" && selection.State == "absent"
-				out, err := deps.externalCompaction(ctx, ExternalCompactionRequest{
-					NoteToSelf:             note,
-					CompactionInstructions: instructions,
-					ReloadSkills:           slices.Clone(selection.Names),
-					ReloadSkillsState:      selection.State,
-					ReloadSkillsError:      selection.ErrorCode,
-					ClearOnly:              clearOnly,
-				})
+			clearOnly := note == "" && instructions == "" && selection.State == "absent"
+			out, handled, err := host.ExternalCompaction(ctx, ExternalCompactionRequest{
+				NoteToSelf:             note,
+				CompactionInstructions: instructions,
+				ReloadSkills:           slices.Clone(selection.Names),
+				ReloadSkillsState:      selection.State,
+				ReloadSkillsError:      selection.ErrorCode,
+				ClearOnly:              clearOnly,
+			})
+			if handled {
 				if err != nil {
 					return nil, fmt.Errorf("compact: %w", err)
 				}
@@ -79,39 +106,36 @@ func registerCompactTool(reg *tool.Registry, deps *toolDeps) error {
 			// compaction; a present selection — even an explicit empty array —
 			// requests one. A rejected double-call mutates nothing, and a
 			// failed save reports a typed error instead of success.
-			if _, err := deps.requestSkillCompaction(ctx, note, instructions, selection); err != nil {
+			if _, err := host.RequestCompaction(ctx, note, instructions, selection); err != nil {
 				return nil, fmt.Errorf("compact: %w", err)
 			}
-			if note == "" && instructions == "" && selection.State == "absent" {
+			if clearOnly {
 				return tool.StateResult{Output: "Note cleared. No compaction requested."}, nil
 			}
 			// Compaction runs at the round tail, AFTER this returns — the message is a
 			// prediction from current pressure, never past-tense.
-			hasFoldable := deps.hasFoldableHistory != nil && deps.hasFoldableHistory()
-			out := predictionMessage(note == "", deps.pressure(), hasFoldable)
+			msg := PredictionMessage(note == "", host.Pressure(), host.HasFoldableHistory())
 			if selection.State == "invalid" {
-				out += " The reload_skills selection was invalid (" + selection.ErrorCode + ") and authorizes no reload."
+				msg += " The reload_skills selection was invalid (" + selection.ErrorCode + ") and authorizes no reload."
 			}
-			return tool.StateResult{Output: out}, nil
+			return tool.StateResult{Output: msg}, nil
 		},
-	}); err != nil {
-		return err
-	}
-	return nil
+	})
 }
 
-// predictionMessage describes what the compact tool just scheduled. The compaction
-// runs later at the round tail, so the wording is a prediction, never past-tense.
-// pressure < lowPressurePredict means the history is light enough that the
-// checkpoint/summary may condense little — but a compaction is still scheduled.
-const lowPressurePredict = 0.30 // below this, accumulated history is small; condensation is likely minor
+// LowPressurePredict is the pressure threshold below which accumulated history
+// is small enough that condensation may be minor.
+const LowPressurePredict = 0.30
 
-func predictionMessage(noteCleared bool, pressure float64, hasFoldableTurns bool) string {
+// PredictionMessage describes what the compact tool just scheduled. The
+// compaction runs later at the round tail, so the wording is a prediction,
+// never past-tense.
+func PredictionMessage(noteCleared bool, pressure float64, hasFoldableTurns bool) string {
 	lead := "Note pinned."
 	if noteCleared {
 		lead = "Note cleared."
 	}
-	if pressure < lowPressurePredict && !hasFoldableTurns {
+	if pressure < LowPressurePredict && !hasFoldableTurns {
 		return lead + " Context is light, so the compaction will run but may condense little; your note will be handed back to you right after."
 	}
 	return lead + " A compaction will run at the seam, honoring your instructions; your note will be handed back to you right after."

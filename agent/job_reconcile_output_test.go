@@ -1510,7 +1510,7 @@ func TestShellToolDigestFitsAConstrainedCharLimit(t *testing.T) {
 		"shell": {MaxChars: 800, MaxLines: 512, Strategy: schema.TruncHeadTail},
 	}
 	s := newSession(t, withConfig(cfg))
-	args, err := json.Marshal(map[string]string{"command": "cat -- " + shellSingleQuote(path)})
+	args, err := json.Marshal(map[string]string{"command": "cat -- " + shelltool.SingleQuote(path)})
 	if err != nil {
 		t.Fatalf("marshal shell args: %v", err)
 	}
@@ -1575,7 +1575,7 @@ func TestShellToolDigestFitsAConstrainedLineLimit(t *testing.T) {
 	if got := s.reg.Get("shell").Limit.MaxLines; got != 10 {
 		t.Fatalf("shell line limit = %d, want 10", got)
 	}
-	args, err := json.Marshal(map[string]string{"command": "cat -- " + shellSingleQuote(path)})
+	args, err := json.Marshal(map[string]string{"command": "cat -- " + shelltool.SingleQuote(path)})
 	if err != nil {
 		t.Fatalf("marshal shell args: %v", err)
 	}
@@ -1639,7 +1639,7 @@ func TestShellToolDigestLineLimitKeepsLongFinalDiagnostic(t *testing.T) {
 		"shell": {MaxChars: 100_000, MaxLines: 10, Strategy: schema.TruncHeadTail},
 	}
 	s := newSession(t, withConfig(cfg))
-	args, err := json.Marshal(map[string]string{"command": "cat -- " + shellSingleQuote(path)})
+	args, err := json.Marshal(map[string]string{"command": "cat -- " + shelltool.SingleQuote(path)})
 	if err != nil {
 		t.Fatalf("marshal shell args: %v", err)
 	}
@@ -1699,7 +1699,7 @@ func TestShellToolDigestOneLineLimitKeepsMarkerAndFooterTogether(t *testing.T) {
 		"shell": {MaxChars: 800, MaxLines: 1, Strategy: schema.TruncHeadTail},
 	}
 	s := newSession(t, withConfig(cfg))
-	args, err := json.Marshal(map[string]string{"command": "cat -- " + shellSingleQuote(path)})
+	args, err := json.Marshal(map[string]string{"command": "cat -- " + shelltool.SingleQuote(path)})
 	if err != nil {
 		t.Fatalf("marshal shell args: %v", err)
 	}

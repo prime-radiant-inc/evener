@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/model/vision"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
@@ -215,7 +216,7 @@ func withoutDelegateAllowance(td llm.ToolDefinition) llm.ToolDefinition {
 // Callers run at construction time or hold s.mu, as rebuildToolDefsCache and
 // the prompt render do; it reads s.env directly and must not call currentEnv.
 func (s *Session) sessionShellDefinition() llm.ToolDefinition {
-	return tool.DefShellWithDetach(detachSupportedBy(s.env), s.canInstructTool("read_transcript"))
+	return tool.DefShellWithDetach(shelltool.DetachSupported(s.env), s.canInstructTool("read_transcript"))
 }
 
 // sessionReadFileDefinition returns the read_file tool definition tailored to

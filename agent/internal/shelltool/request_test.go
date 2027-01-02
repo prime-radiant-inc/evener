@@ -3,7 +3,15 @@ package shelltool
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
+
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/supervision/job"
+	"primeradiant.com/evener/agent/sandbox"
 )
 
 func TestParseShellToolArgsClampsSmallMaxRuntime(t *testing.T) {
@@ -127,5 +135,110 @@ func TestSleepOnlyCommand(t *testing.T) {
 				t.Fatalf("IsSleepOnlyCommand(%q) = true, want false", cmd)
 			}
 		})
+	}
+}
+
+type bufferedShellEnv struct {
+	execenv.ExecutionEnvironment
+	timeoutMS int
+}
+
+func (e *bufferedShellEnv) ExecCommand(_ context.Context, _ string, timeoutMS int, _ string, _ map[string]string) (execenv.ExecResult, error) {
+	e.timeoutMS = timeoutMS
+	return execenv.ExecResult{
+		ExitCode:   -1,
+		DurationMS: int64(timeoutMS),
+		TimedOut:   true,
+	}, nil
+}
+
+func TestBufferedShellHonorsMaxRuntime(t *testing.T) {
+	t.Parallel()
+	env := &bufferedShellEnv{}
+	out, err := RunBuffered(context.Background(), env, Request{
+		Command:        "sleep 30",
+		BlockTimeoutMS: 5000,
+		MaxRuntimeMS:   1000,
+	}, nil)
+	if err != nil {
+		t.Fatalf("RunBuffered: %v", err)
+	}
+	if env.timeoutMS != 1000 {
+		t.Fatalf("ExecCommand timeout = %d, want max_runtime_ms cap 1000", env.timeoutMS)
+	}
+	if !strings.Contains(out.Output, "max_runtime_ms") {
+		t.Fatalf("timeout output = %q, want max_runtime_ms guidance", out.Output)
+	}
+}
+
+func TestShellToolConfinedCwdOutsideWorkingDirectory(t *testing.T) {
+	t.Parallel()
+	for _, policy := range []sandbox.ResolvedPolicy{
+		{Mode: sandbox.ModeReadOnly}, {Mode: sandbox.ModeWorkspaceWrite}, {Mode: sandbox.ModeRestricted}, {Mode: sandbox.ModeOff, WriteBlocked: true},
+	} {
+		env := execenv.NewLocalExecutionEnvironment(t.TempDir())
+		t.Cleanup(env.Cleanup)
+		env.Sandbox = &policy
+		if _, err := ResolveWorkingDir(env, t.TempDir()); err == nil {
+			t.Fatalf("policy %+v accepted external cwd", policy)
+		}
+	}
+}
+
+func TestShellCwdWithShellOperatorsGetsPathHint(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("directory names with ; are POSIX-only")
+	}
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "a;b"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := execenv.NewLocalExecutionEnvironment(root)
+	t.Cleanup(env.Cleanup)
+
+	got, err := ResolveWorkingDir(env, "a;b")
+	if err != nil || got != filepath.Join(root, "a;b") {
+		t.Fatalf("existing directory a;b = %q, %v; want it accepted", got, err)
+	}
+	for _, fragment := range []string{
+		"missing 2>/dev/null || sed -n 1p x",
+		"missing && ls",
+		"missing | head",
+		"missing; ls",
+		"cd missing",
+		"ls -la missing",
+		"git -C missing status",
+	} {
+		if _, err := ResolveWorkingDir(env, fragment); !errors.Is(err, ErrCwdIsCommand) {
+			t.Fatalf("cwd %q error = %v, want ErrCwdIsCommand", fragment, err)
+		}
+	}
+	_, err = ResolveWorkingDir(env, "my missing dir")
+	if !errors.Is(err, ErrCwdNotFound) || errors.Is(err, ErrCwdIsCommand) {
+		t.Fatalf("missing path with spaces error = %v, want only ErrCwdNotFound", err)
+	}
+	_, err = ResolveWorkingDir(env, "missing")
+	if !errors.Is(err, ErrCwdNotFound) || errors.Is(err, ErrCwdIsCommand) {
+		t.Fatalf("plain missing path error = %v, want only ErrCwdNotFound", err)
+	}
+}
+
+func TestShellTimeoutPolicyDefaults(t *testing.T) {
+	t.Parallel()
+	defaultTimeouts := func() (int, int) { return job.DefaultBlockTimeoutMS, job.MaxBlockTimeoutMS }
+	customDefTimeouts := func() (int, int) { return 30_000, job.MaxBlockTimeoutMS }
+
+	if got := ApplyTimeoutPolicy(Request{Mode: Foreground}, defaultTimeouts); got.BlockTimeoutMS != job.DefaultBlockTimeoutMS {
+		t.Fatalf("default foreground BlockTimeoutMS = %d, want %d", got.BlockTimeoutMS, job.DefaultBlockTimeoutMS)
+	}
+	if got := ApplyTimeoutPolicy(Request{Mode: Foreground, BlockTimeoutMS: 45_000}, defaultTimeouts); got.BlockTimeoutMS != 45_000 {
+		t.Fatalf("explicit foreground BlockTimeoutMS = %d, want 45000", got.BlockTimeoutMS)
+	}
+	if got := ApplyTimeoutPolicy(Request{Mode: Background}, defaultTimeouts); got.BlockTimeoutMS != job.DefaultBlockTimeoutMS {
+		t.Fatalf("background BlockTimeoutMS = %d, want %d", got.BlockTimeoutMS, job.DefaultBlockTimeoutMS)
+	}
+	if got := ApplyTimeoutPolicy(Request{Mode: Foreground}, customDefTimeouts); got.BlockTimeoutMS != 30_000 {
+		t.Fatalf("custom default BlockTimeoutMS = %d, want 30000", got.BlockTimeoutMS)
 	}
 }
