@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/notes"
 	"primeradiant.com/evener/agent/internal/runetrim"
@@ -45,12 +46,12 @@ type sessionNotesHost struct{ s *Session }
 
 func (s *Session) notesHost() notes.Host { return sessionNotesHost{s: s} }
 
-func (h sessionNotesHost) Lock()           { h.s.mu.Lock() }
-func (h sessionNotesHost) Unlock()         { h.s.mu.Unlock() }
-func (h sessionNotesHost) LockMetaSave()   { h.s.metaSaveMu.Lock() }
-func (h sessionNotesHost) UnlockMetaSave() { h.s.metaSaveMu.Unlock() }
-func (h sessionNotesHost) SessionID() string {
-	return h.s.ID()
+func (s *Session) notesDeps() notes.Deps {
+	return notes.Deps{
+		SessionID:              s.ID(),
+		NormalizeMutationError: NormalizeClientMutationError,
+		ApplyHumanNoteCommit:   applyHumanNoteCommit,
+	}
 }
 
 func (h sessionNotesHost) EnsureClientMutations() (*mutationstore.Store, error) {
@@ -58,6 +59,32 @@ func (h sessionNotesHost) EnsureClientMutations() (*mutationstore.Store, error) 
 		return nil, err
 	}
 	return h.s.clientMutations, nil
+}
+
+func (h sessionNotesHost) SaveMetaAtomically(mutate func() bool, rollback func()) error {
+	h.s.metaSaveMu.Lock()
+	defer h.s.metaSaveMu.Unlock()
+	h.s.mu.Lock()
+	save := mutate()
+	h.s.mu.Unlock()
+	if !save {
+		return nil
+	}
+	if fault := h.s.cfg.testOnly.notesAutoSaveFault; fault != nil {
+		if err := fault(); err != nil {
+			h.s.mu.Lock()
+			rollback()
+			h.s.mu.Unlock()
+			return err
+		}
+	}
+	if err := h.s.autoSaveMetaLocked(); err != nil {
+		h.s.mu.Lock()
+		rollback()
+		h.s.mu.Unlock()
+		return err
+	}
+	return nil
 }
 
 func (h sessionNotesHost) CommittedHumanNote() string {
@@ -70,97 +97,145 @@ func (h sessionNotesHost) CommittedHumanNote() string {
 	return ""
 }
 
-func (h sessionNotesHost) NormalizeMutationError(clientMutationID string, err error) error {
-	return NormalizeClientMutationError(clientMutationID, err)
-}
-
-func (h sessionNotesHost) ApplyHumanNoteCommit(snapshot *mutationstore.Snapshot, record *mutationstore.Record, stored string, changed bool) appwire.MutationProjectionState {
-	return applyHumanNoteCommit(snapshot, record, stored, changed)
-}
-
 func (h sessionNotesHost) ReflectAndWakeSteering() {
 	h.s.reflectDurableClientSteering()
 	h.s.wakeForPendingSteering()
 }
 
-func (h sessionNotesHost) persistMeta(save func() error) error {
-	if fault := h.s.cfg.testOnly.notesAutoSaveFault; fault != nil {
-		if err := fault(); err != nil {
-			return err
-		}
-	}
-	return save()
+func (h sessionNotesHost) URLAddRoots() notes.URLAddRoots {
+	h.s.mu.Lock()
+	defer h.s.mu.Unlock()
+	return h.s.notesURLAddRootsLocked()
 }
 
-func (h sessionNotesHost) PersistMeta() error       { return h.persistMeta(h.s.autoSaveMeta) }
-func (h sessionNotesHost) PersistMetaLocked() error { return h.persistMeta(h.s.autoSaveMetaLocked) }
-
-func (h sessionNotesHost) URLAddRootsLocked() (cwd string, extraRoots []string, nowUnix int64) {
-	if h.s.env != nil {
-		cwd = h.s.env.WorkingDirectory()
-		if le, ok := h.s.env.(*execenv.LocalExecutionEnvironment); ok {
+func (s *Session) notesURLAddRootsLocked() notes.URLAddRoots {
+	var roots notes.URLAddRoots
+	if s.env != nil {
+		roots.CWD = s.env.WorkingDirectory()
+		if le, ok := s.env.(*execenv.LocalExecutionEnvironment); ok {
 			if scratch := le.SessionScratchDir(); sandbox.SessionScratchDirOwned(scratch) {
-				extraRoots = append(extraRoots, scratch)
+				roots.ExtraRoots = append(roots.ExtraRoots, scratch)
 			}
 		}
 	}
-	if artifactsDir, err := schema.SessionArtifactsDir(h.s.stateDir, h.s.id); err == nil {
-		extraRoots = append(extraRoots, artifactsDir)
+	if artifactsDir, err := schema.SessionArtifactsDir(s.stateDir, s.id); err == nil {
+		roots.ExtraRoots = append(roots.ExtraRoots, artifactsDir)
 	}
-	return cwd, extraRoots, h.s.sclock().Now().UTC().Unix()
+	roots.NowUnix = s.sclock().Now().UTC().Unix()
+	return roots
 }
 
 func (h sessionNotesHost) Emit(data events.EventData) { h.s.emit(data) }
 
-func (h sessionNotesHost) AppendNotesContextTurn(modelBody, rawBody llm.Message) {
-	h.s.appendTurnWithTranscriptMessage(schema.TurnNotesContext, modelBody, rawBody)
+func (s *Session) publishNotesStandaloneCommit() {
+	s.notes.Lock()
+	defer s.notes.Unlock()
+	s.mu.Lock()
+	cut := s.notes.StagedLocked()
+	s.mu.Unlock()
+	var humanOverride *string
+	if _, ok := s.notes.Snapshot(); !ok {
+		ch := s.notesHost().CommittedHumanNote()
+		humanOverride = &ch
+	}
+	s.notes.Commit(cut, humanOverride)
 }
 
 // SetHumanNote atomically accepts the canonical whiteboard and its notification.
 func (s *Session) SetHumanNote(clientMutationID, note string) (appwire.NotesHumanSetResponse, error) {
-	return s.notes.SetHumanNote(s.notesHost(), clientMutationID, note)
+	var fallback notes.Snapshot
+	if _, ok := s.notes.Snapshot(); !ok {
+		s.mu.Lock()
+		fallback = s.notes.StagedLocked()
+		s.mu.Unlock()
+	}
+	return s.notes.SetHumanNote(s.notesHost(), s.notesDeps(), fallback, clientMutationID, note)
 }
 
 // RemoveSessionURL removes one URL list entry by id for the daemon's hub-side
 // urls/remove RPC, emitting EventUrlsUpdated with the same shape agent tools emit.
 func (s *Session) RemoveSessionURL(outerID, id string) (bool, error) {
-	return s.notes.RemoveSessionURL(s.notesHost(), outerID, id)
+	var fallbackURLs []schema.SessionURL
+	if _, ok := s.notes.Snapshot(); !ok {
+		s.mu.Lock()
+		fallbackURLs = s.notes.StagedURLsLocked()
+		s.mu.Unlock()
+	}
+	return s.notes.RemoveSessionURL(s.notesHost(), s.notesDeps(), fallbackURLs, outerID, id)
 }
 
 // AddSessionURLForTest adds one URL list entry for tests outside package agent.
 func (s *Session) AddSessionURLForTest(rawURL, label string) (schema.SessionURL, error) {
-	return s.notes.AddURL(s.notesHost(), rawURL, label)
+	s.mu.Lock()
+	roots := s.notesURLAddRootsLocked()
+	entry, err := s.notes.StageURLAddLocked(rawURL, label, roots)
+	s.mu.Unlock()
+	if err != nil {
+		return schema.SessionURL{}, err
+	}
+	s.publishNotesStandaloneCommit()
+	return entry, nil
 }
 
 // HumanNoteForTest reports the committed human note for tests outside package agent.
 func (s *Session) HumanNoteForTest() string {
-	human, _ := s.notes.SnapshotNotes(s.notesHost())
+	human, _, _, _ := s.notesProjectionSnapshot()
 	return human
 }
 
 // SessionURLsForTest reports a copy of the session URL list for tests outside package agent.
 func (s *Session) SessionURLsForTest() []schema.SessionURL {
-	return s.notes.StagedURLs(s.notesHost())
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.notes.StagedURLsLocked()
 }
 
 func (s *Session) seedCommittedNotes() {
-	s.notes.SeedCommitted(s.notesHost())
+	human := s.notesHost().CommittedHumanNote()
+	s.mu.Lock()
+	cut := s.notes.StagedLocked()
+	s.mu.Unlock()
+	s.notes.Commit(cut, &human)
 }
 
 func (s *Session) notesLiveSnapshot() (human, agent string, urls []schema.SessionURL, everProjected bool) {
-	return s.notes.LiveSnapshot(s.notesHost())
+	s.mu.Lock()
+	cut := s.notes.StagedLocked()
+	s.mu.Unlock()
+	human = s.notesHost().CommittedHumanNote()
+	_, agent, urls, everProjected = cut.Values()
+	return human, agent, urls, everProjected
 }
 
 func (s *Session) notesProjectionSnapshot() (human, agent string, urls []schema.SessionURL, everProjected bool) {
-	return s.notes.ProjectionSnapshot(s.notesHost())
+	if cut, ok := s.notes.Snapshot(); ok {
+		return cut.Values()
+	}
+	return s.notesLiveSnapshot()
 }
 
 func (s *Session) maybeAppendNotesContext() {
-	s.notes.MaybeAppendContext(s.notesHost())
+	s.notes.Lock()
+	defer s.notes.Unlock()
+	block := notes.ContextBlock(s.notesProjectionSnapshot())
+	if block == "" {
+		return
+	}
+	modelBlock := replay.EscapeNotesContextBlock(block)
+	s.mu.Lock()
+	recorded := s.notes.RecordProjectionLocked(block)
+	s.mu.Unlock()
+	if !recorded {
+		return
+	}
+	s.notes.PublishProjected()
+	s.appendTurnWithTranscriptMessage(schema.TurnNotesContext, llm.UserMachinery(modelBlock), llm.UserMachinery(block))
 }
 
 func (s *Session) resetNotesProjectionAfterCompaction() {
-	s.notes.ResetAfterCompaction(s.notesHost())
+	s.mu.Lock()
+	s.notes.ResetAfterCompactionLocked()
+	s.mu.Unlock()
 }
 
 func replayNotesHumanSetResponse(sessionID, clientMutationID string, lookup mutationstore.Lookup) (appwire.NotesHumanSetResponse, error) {

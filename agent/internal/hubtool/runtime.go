@@ -48,26 +48,43 @@ func (p ToolPolicy) DeniedAgainst(ceiling []string, name string) bool {
 		(len(ceiling) > 0 && !slices.Contains(ceiling, name))
 }
 
-// Host provides the narrow session surface Runtime needs.
+// ClientState is a lock-free snapshot of the session's hub binding state and
+// spawn-time tool policy.
+type ClientState struct {
+	Client      Client
+	HubEnabled  bool
+	WaitEnabled bool // HubEnabled || peerMessagingEnabled || sessionSpawning
+	Closing     bool
+	WatchSignal <-chan struct{}
+	Policy      ToolPolicy
+}
+
+// ComposeInput is the Session.mu-guarded snapshot passed to Runtime.Compose.
+type ComposeInput struct {
+	Registry             *tool.Registry
+	CoreTools            map[string]bool
+	ProfileDefs          []llm.ToolDefinition
+	ResultToolName       string
+	EventKindNames       []string
+	Policy               ToolPolicy
+	DelegationAllowance  int
+	PeerMessagingEnabled bool
+	// ApplyDelegateRoster publishes managerOnly (under delegateExclusionsMu)
+	// and writes the fresh capability roster onto def before delegate is
+	// registered, preserving the ordering invariant that roster generation
+	// observes this rebuild's managerOnly set.
+	ApplyDelegateRoster func(managerOnly map[string]bool, def *llm.ToolDefinition)
+}
+
+// Host supplies the narrow, lock-free session seams required by hubtool.Runtime.
+// Implementations own their own locking; Host exposes no lock methods and no
+// *Locked callbacks.
 type Host interface {
-	Lock()
-	Unlock()
-	Closing() bool                                // Caller holds Lock.
-	Registry() *tool.Registry                     // Caller holds Lock.
-	IsCoreTool(name string) bool                  // Caller holds Lock.
-	ProfileToolDefinitions() []llm.ToolDefinition // Caller holds Lock.
-	ResultToolName() string                       // Caller holds Lock.
-	AvailableEventKindNames() []string            // Caller holds Lock.
-	ToolPolicy() ToolPolicy
-	DelegationAllowance() int                          // Caller holds Lock.
-	ApplyDelegateCapabilityRoster(*llm.ToolDefinition) // Caller holds Lock.
+	ClientState() ClientState
 	InlineDelegate(ctx context.Context) bool
-	PeerMessagingEnabled() bool
-	SessionSpawningEnabled() bool
 	AddressesPeer(ref string) bool
 	SendToPeer(ctx context.Context, args map[string]any) (any, error)
 	ConfigureWatch(ctx context.Context, args map[string]any) (any, error)
-	SetManagerOnlyTools(names map[string]bool) // Caller holds delegate-exclusions lock.
 }
 
 var composedToolNames = []string{
@@ -187,14 +204,9 @@ func (r *Runtime) CancelAllWatchesLocked() {
 func (r *Runtime) WaitForClient(ctx context.Context, budget time.Duration, host Host) Client {
 	deadline := time.Now().Add(budget)
 	for {
-		host.Lock()
-		client := r.client
-		enabled := r.enabled || host.PeerMessagingEnabled() || host.SessionSpawningEnabled()
-		closing := host.Closing()
-		signal := r.watchSignal
-		host.Unlock()
-		if client != nil || !enabled || closing {
-			return client
+		st := host.ClientState()
+		if st.Client != nil || !st.WaitEnabled || st.Closing {
+			return st.Client
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
@@ -205,7 +217,7 @@ func (r *Runtime) WaitForClient(ctx context.Context, budget time.Duration, host 
 		case <-ctx.Done():
 			timer.Stop()
 			return nil
-		case <-signal:
+		case <-st.WatchSignal:
 			timer.Stop()
 		case <-timer.C:
 			timer.Stop()
@@ -214,24 +226,25 @@ func (r *Runtime) WaitForClient(ctx context.Context, budget time.Duration, host 
 }
 
 func (r *Runtime) requireClient(ctx context.Context, host Host, deniedTool string, requireEnabled bool) (Client, error) {
-	host.Lock()
-	client, enabled := r.client, r.enabled
-	denied := deniedTool != "" && host.ToolPolicy().Denied(deniedTool)
-	host.Unlock()
-	if client == nil && !denied && (!requireEnabled || enabled) {
+	st := host.ClientState()
+	denied := deniedTool != "" && st.Policy.Denied(deniedTool)
+	client := st.Client
+	if client == nil && !denied && (!requireEnabled || st.HubEnabled) {
 		client = r.WaitForClient(ctx, ClientBindingWait, host)
 	}
-	if denied || (requireEnabled && !enabled) || client == nil {
+	if denied || (requireEnabled && !st.HubEnabled) || client == nil {
 		return nil, appwire.InvalidRequest("Manager tool unavailable")
 	}
 	return client, nil
 }
 
-// Compose rebuilds the Manager hub tools in host's registry from the original
+// Compose rebuilds the Manager hub tools in in.Registry from the original
 // ordinary registrations so repeated composition never grants an ordinary
-// branch to a synthetic tool. Caller holds Host.Lock.
-func (r *Runtime) Compose(host Host) {
-	reg := host.Registry()
+// branch to a synthetic tool. It returns the manager-only tool set for the
+// caller to publish under the delegate-exclusions lock (and also passes it to
+// in.ApplyDelegateRoster before composing delegate). Caller holds Session.mu.
+func (r *Runtime) Compose(host Host, in ComposeInput) map[string]bool {
+	reg := in.Registry
 	if r.registry != reg {
 		r.ordinary = nil
 		r.registry = reg
@@ -246,9 +259,8 @@ func (r *Runtime) Compose(host Host) {
 		}
 	}
 	if !r.enabled {
-		host.SetManagerOnlyTools(nil)
 		r.ordinary = nil
-		return
+		return nil
 	}
 	if r.ordinary == nil {
 		r.ordinary = map[string]*tool.RegisteredTool{}
@@ -261,7 +273,7 @@ func (r *Runtime) Compose(host Host) {
 			}
 		}
 	}
-	policy := host.ToolPolicy()
+	policy := in.Policy
 	for _, name := range readToolNames {
 		if policy.Denied(name) {
 			reg.Remove(name)
@@ -272,13 +284,13 @@ func (r *Runtime) Compose(host Host) {
 		if base != nil {
 			registered = *base
 		} else if name == "job_list" {
-			registered.Definition = tool.DefJobListNamed(host.ResultToolName())
+			registered.Definition = tool.DefJobListNamed(in.ResultToolName)
 		} else if name == "job_status" {
-			registered.Definition = tool.DefJobStatusNamed(host.ResultToolName())
+			registered.Definition = tool.DefJobStatusNamed(in.ResultToolName)
 		} else {
 			continue
 		}
-		ordinary := r.OrdinaryAvailable(host, name)
+		ordinary := r.OrdinaryAvailable(in.ProfileDefs, name)
 		registered.Definition = ReadDefinition(registered.Definition, ordinary)
 		registered.Schema = nil
 		registered.Limit = schema.ToolOutputLimit{MaxChars: transcripttool.MaxChars}
@@ -302,8 +314,8 @@ func (r *Runtime) Compose(host Host) {
 		}
 		_ = reg.Register(registered)
 	}
-	r.composeWatchTool(host, reg, policy)
-	r.composeInputTools(host, reg, policy)
+	r.composeWatchTool(host, reg, in)
+	r.composeInputTools(host, reg, in)
 	r.composeStopTool(host, reg, policy)
 	r.composeScheduleTool(reg, policy, host)
 	// Compute managerOnly before composing delegate so delegate's capability
@@ -311,27 +323,29 @@ func (r *Runtime) Compose(host Host) {
 	// registered by core setup, and registered by this composition).
 	managerOnly := make(map[string]bool, len(r.ordinary))
 	for name, base := range r.ordinary {
-		if base == nil && !host.IsCoreTool(name) && reg.Get(name) != nil {
+		if base == nil && !in.CoreTools[name] && reg.Get(name) != nil {
 			managerOnly[name] = true
 		}
 	}
-	host.SetManagerOnlyTools(managerOnly)
-	r.composeDelegateTool(host, reg, policy)
+	r.composeDelegateTool(host, reg, in, managerOnly)
+	return managerOnly
 }
 
-func (r *Runtime) composeDelegateTool(host Host, reg *tool.Registry, policy ToolPolicy) {
+func (r *Runtime) composeDelegateTool(host Host, reg *tool.Registry, in ComposeInput, managerOnly map[string]bool) {
 	const name = "delegate"
-	if policy.Denied(name) || host.DelegationAllowance() <= 0 || r.ordinary[name] == nil {
+	if in.Policy.Denied(name) || in.DelegationAllowance <= 0 || r.ordinary[name] == nil {
 		reg.Remove(name)
 		return
 	}
 	base := r.ordinary[name]
 	registered := *base
-	ordinary := r.OrdinaryAvailable(host, name)
+	ordinary := r.OrdinaryAvailable(in.ProfileDefs, name)
 	registered.Definition = DelegateDefinition(registered.Definition, ordinary)
 	// Write the capability roster here on every rebuild so this schema stays
 	// aligned with the prompt roster.
-	host.ApplyDelegateCapabilityRoster(&registered.Definition)
+	if in.ApplyDelegateRoster != nil {
+		in.ApplyDelegateRoster(managerOnly, &registered.Definition)
+	}
 	registered.PreValidate = DelegatePrevalidator(base.Definition, registered.Definition, registered.PreValidate)
 	registered.Schema = nil
 	registered.Execute = nil
@@ -350,9 +364,9 @@ func (r *Runtime) composeDelegateTool(host Host, reg *tool.Registry, policy Tool
 	_ = reg.Register(registered)
 }
 
-func (r *Runtime) composeWatchTool(host Host, reg *tool.Registry, policy ToolPolicy) {
+func (r *Runtime) composeWatchTool(host Host, reg *tool.Registry, in ComposeInput) {
 	const name = "job_watch"
-	if policy.Denied(name) {
+	if in.Policy.Denied(name) {
 		reg.Remove(name)
 		return
 	}
@@ -361,9 +375,9 @@ func (r *Runtime) composeWatchTool(host Host, reg *tool.Registry, policy ToolPol
 	if base != nil {
 		registered = *base
 	} else {
-		registered.Definition = tool.DefJobWatchNamed(host.AvailableEventKindNames(), host.ResultToolName())
+		registered.Definition = tool.DefJobWatchNamed(in.EventKindNames, in.ResultToolName)
 	}
-	ordinary := r.OrdinaryAvailable(host, name)
+	ordinary := r.OrdinaryAvailable(in.ProfileDefs, name)
 	registered.Definition = WatchDefinition(registered.Definition)
 	registered.Schema = nil
 	registered.Execute = nil
@@ -380,9 +394,9 @@ func (r *Runtime) composeWatchTool(host Host, reg *tool.Registry, policy ToolPol
 	_ = reg.Register(registered)
 }
 
-func (r *Runtime) composeSendTool(host Host, reg *tool.Registry, policy ToolPolicy) {
+func (r *Runtime) composeSendTool(host Host, reg *tool.Registry, in ComposeInput) {
 	const send = "delegate_send"
-	if policy.Denied(send) {
+	if in.Policy.Denied(send) {
 		reg.Remove(send)
 		return
 	}
@@ -391,10 +405,10 @@ func (r *Runtime) composeSendTool(host Host, reg *tool.Registry, policy ToolPoli
 	if base != nil {
 		registered = *base
 	} else {
-		registered.Definition = tool.DefDelegateSendNamed(host.ResultToolName())
+		registered.Definition = tool.DefDelegateSendNamed(in.ResultToolName)
 	}
-	ordinary := r.OrdinaryAvailable(host, send)
-	registered.Definition = SendDefinition(registered.Definition, ordinary, host.PeerMessagingEnabled())
+	ordinary := r.OrdinaryAvailable(in.ProfileDefs, send)
+	registered.Definition = SendDefinition(registered.Definition, ordinary, in.PeerMessagingEnabled)
 	registered.Schema = nil
 	registered.Execute = nil
 	registered.UnmarshalArgs = UnmarshalQuestionArguments
@@ -423,10 +437,10 @@ func (r *Runtime) composeSendTool(host Host, reg *tool.Registry, policy ToolPoli
 	_ = reg.Register(registered)
 }
 
-func (r *Runtime) composeInputTools(host Host, reg *tool.Registry, policy ToolPolicy) {
-	r.composeSendTool(host, reg, policy)
+func (r *Runtime) composeInputTools(host Host, reg *tool.Registry, in ComposeInput) {
+	r.composeSendTool(host, reg, in)
 	const control = "session_control"
-	if policy.Denied(control) {
+	if in.Policy.Denied(control) {
 		return
 	}
 	registered := tool.RegisteredTool{
@@ -480,12 +494,12 @@ func (r *Runtime) composeScheduleTool(reg *tool.Registry, policy ToolPolicy, hos
 }
 
 // OrdinaryAvailable reports whether name has both a recorded ordinary base and
-// a matching definition in the host's active profile. Caller holds Host.Lock.
-func (r *Runtime) OrdinaryAvailable(host Host, name string) bool {
+// a matching definition in profileDefs. Caller holds Session.mu.
+func (r *Runtime) OrdinaryAvailable(profileDefs []llm.ToolDefinition, name string) bool {
 	if r.ordinary[name] == nil {
 		return false
 	}
-	for _, definition := range host.ProfileToolDefinitions() {
+	for _, definition := range profileDefs {
 		if definition.Name == name {
 			return true
 		}

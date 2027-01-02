@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/hubtool"
-	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
 )
 
@@ -39,6 +38,24 @@ func (s *Session) waitForHubClient(ctx context.Context, budget time.Duration) Se
 	return s.hub.WaitForClient(ctx, budget, sessionHubHost{s: s})
 }
 
+func (s *Session) composeHubToolsLocked() {
+	managerOnly := s.hub.Compose(sessionHubHost{s: s}, hubtool.ComposeInput{
+		Registry:             s.reg,
+		CoreTools:            s.coreToolNames,
+		ProfileDefs:          s.profile.ToolDefinitions(),
+		ResultToolName:       s.resultToolName(),
+		EventKindNames:       availableEventKindNames(),
+		Policy:               s.hubToolPolicy(),
+		DelegationAllowance:  s.delegationAllowance,
+		PeerMessagingEnabled: s.peerMessagingEnabled(),
+		ApplyDelegateRoster: func(managerOnly map[string]bool, def *llm.ToolDefinition) {
+			s.setManagerOnlyTools(managerOnly)
+			s.applyDelegateCapabilityRoster(def)
+		},
+	})
+	s.setManagerOnlyTools(managerOnly)
+}
+
 func (s *Session) hubToolPolicy() hubtool.ToolPolicy {
 	return hubtool.ToolPolicy{
 		DeniedList: s.cfg.spawn.deniedToolNames,
@@ -66,26 +83,22 @@ type sessionHubHost struct {
 	s *Session
 }
 
-func (h sessionHubHost) Lock()                       { h.s.mu.Lock() }
-func (h sessionHubHost) Unlock()                     { h.s.mu.Unlock() }
-func (h sessionHubHost) Closing() bool               { return h.s.closing }
-func (h sessionHubHost) Registry() *tool.Registry    { return h.s.reg }
-func (h sessionHubHost) IsCoreTool(name string) bool { return h.s.coreToolNames[name] }
-func (h sessionHubHost) ProfileToolDefinitions() []llm.ToolDefinition {
-	return h.s.profile.ToolDefinitions()
-}
-func (h sessionHubHost) ResultToolName() string            { return h.s.resultToolName() }
-func (h sessionHubHost) AvailableEventKindNames() []string { return availableEventKindNames() }
-func (h sessionHubHost) ToolPolicy() hubtool.ToolPolicy    { return h.s.hubToolPolicy() }
-func (h sessionHubHost) DelegationAllowance() int          { return h.s.delegationAllowance }
-func (h sessionHubHost) ApplyDelegateCapabilityRoster(def *llm.ToolDefinition) {
-	h.s.applyDelegateCapabilityRoster(def)
+func (h sessionHubHost) ClientState() hubtool.ClientState {
+	h.s.mu.Lock()
+	defer h.s.mu.Unlock()
+	hubEnabled := h.s.hub.Enabled()
+	return hubtool.ClientState{
+		Client:      h.s.hub.Client(),
+		HubEnabled:  hubEnabled,
+		WaitEnabled: hubEnabled || h.s.peerMessagingEnabled() || h.s.cfg.SessionSpawning,
+		Closing:     h.s.closing,
+		WatchSignal: h.s.hub.WatchSignal(),
+		Policy:      h.s.hubToolPolicy(),
+	}
 }
 func (h sessionHubHost) InlineDelegate(ctx context.Context) bool {
 	return ctx.Value(ctxInlineDelegateSpecKey{}) != nil
 }
-func (h sessionHubHost) PeerMessagingEnabled() bool   { return h.s.peerMessagingEnabled() }
-func (h sessionHubHost) SessionSpawningEnabled() bool { return h.s.cfg.SessionSpawning }
 func (h sessionHubHost) AddressesPeer(ref string) bool {
 	return h.s.addressesPeer(ref)
 }
@@ -94,7 +107,4 @@ func (h sessionHubHost) SendToPeer(ctx context.Context, args map[string]any) (an
 }
 func (h sessionHubHost) ConfigureWatch(ctx context.Context, args map[string]any) (any, error) {
 	return h.s.configureHubWatchRuntime(ctx, args)
-}
-func (h sessionHubHost) SetManagerOnlyTools(names map[string]bool) {
-	h.s.setManagerOnlyTools(names)
 }

@@ -18,72 +18,83 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
 
 type fakeHost struct {
-	mu            sync.Mutex
-	metaSaveMu    sync.Mutex
-	sessionID     string
-	cwd           string
-	extraRoots    []string
-	nowUnix       int64
-	humanNote     string
-	persistErr    error
-	persistHook   func() error
-	emitted       []events.EventData
-	appendedModel []llm.Message
-	appendedRaw   []llm.Message
-	eventsMu      sync.Mutex
+	mu          sync.Mutex
+	metaSaveMu  sync.Mutex
+	cwd         string
+	extraRoots  []string
+	nowUnix     int64
+	humanNote   string
+	persistErr  error
+	persistHook func() error
+	emitted     []events.EventData
+	eventsMu    sync.Mutex
 }
 
-func (f *fakeHost) Lock()           { f.mu.Lock() }
-func (f *fakeHost) Unlock()         { f.mu.Unlock() }
-func (f *fakeHost) LockMetaSave()   { f.metaSaveMu.Lock() }
-func (f *fakeHost) UnlockMetaSave() { f.metaSaveMu.Unlock() }
-func (f *fakeHost) SessionID() string {
-	return f.sessionID
-}
 func (f *fakeHost) EnsureClientMutations() (*mutationstore.Store, error) {
 	return nil, errors.New("not configured in fakeHost")
 }
+func (f *fakeHost) SaveMetaAtomically(mutate func() bool, rollback func()) error {
+	f.metaSaveMu.Lock()
+	defer f.metaSaveMu.Unlock()
+	f.mu.Lock()
+	save := mutate()
+	f.mu.Unlock()
+	if !save {
+		return nil
+	}
+	err := f.persistErr
+	if f.persistHook != nil {
+		err = f.persistHook()
+	}
+	if err != nil {
+		f.mu.Lock()
+		rollback()
+		f.mu.Unlock()
+		return err
+	}
+	return nil
+}
+func (f *fakeHost) ReflectAndWakeSteering() {}
 func (f *fakeHost) CommittedHumanNote() string {
 	f.eventsMu.Lock()
 	defer f.eventsMu.Unlock()
 	return f.humanNote
 }
-func (f *fakeHost) NormalizeMutationError(_ string, err error) error { return err }
-func (f *fakeHost) ApplyHumanNoteCommit(*mutationstore.Snapshot, *mutationstore.Record, string, bool) appwire.MutationProjectionState {
-	return appwire.MutationProjectionRemoved
-}
-func (f *fakeHost) ReflectAndWakeSteering() {}
-func (f *fakeHost) PersistMeta() error {
-	return f.PersistMetaLocked()
-}
-func (f *fakeHost) PersistMetaLocked() error {
-	if f.persistHook != nil {
-		return f.persistHook()
-	}
-	return f.persistErr
-}
-func (f *fakeHost) URLAddRootsLocked() (string, []string, int64) {
-	return f.cwd, f.extraRoots, f.nowUnix
+func (f *fakeHost) URLAddRoots() URLAddRoots {
+	return URLAddRoots{CWD: f.cwd, ExtraRoots: f.extraRoots, NowUnix: f.nowUnix}
 }
 func (f *fakeHost) Emit(data events.EventData) {
 	f.eventsMu.Lock()
 	defer f.eventsMu.Unlock()
 	f.emitted = append(f.emitted, data)
 }
-func (f *fakeHost) AppendNotesContextTurn(modelBody, rawBody llm.Message) {
-	f.eventsMu.Lock()
-	defer f.eventsMu.Unlock()
-	f.appendedModel = append(f.appendedModel, modelBody)
-	f.appendedRaw = append(f.appendedRaw, rawBody)
-}
 
 func newFakeHost(cwd string) *fakeHost {
-	return &fakeHost{sessionID: "sess-1", cwd: cwd, nowUnix: 1700000000}
+	return &fakeHost{cwd: cwd, nowUnix: 1700000000}
+}
+
+func seedFake(r *Runtime, h *fakeHost) {
+	h.mu.Lock()
+	cut := r.StagedLocked()
+	h.mu.Unlock()
+	human := h.CommittedHumanNote()
+	r.Commit(cut, &human)
+}
+
+func stagedAgent(r *Runtime, h *fakeHost) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return r.StagedAgentNoteLocked()
+}
+
+func stagedURLs(r *Runtime, h *fakeHost) []schema.SessionURL {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return r.StagedURLsLocked()
 }
 
 func testFileURL(path string) string { return (&url.URL{Scheme: "file", Path: path}).String() }
@@ -136,7 +147,7 @@ func TestRuntimeMutateRollbackAndExternalSync(t *testing.T) {
 	var r Runtime
 	h := newFakeHost(t.TempDir())
 	h.humanNote = "seed-human"
-	r.SeedCommitted(h)
+	seedFake(&r, h)
 
 	// Persist failure rolls back agent note and URL add/remove without emitting or advancing cut.
 	saveErr := errors.New("save failed")
@@ -147,17 +158,17 @@ func TestRuntimeMutateRollbackAndExternalSync(t *testing.T) {
 	if _, _, err := r.MutateURLAdd(h, "https://unsaved.test/x", "unsaved"); !errors.Is(err, saveErr) {
 		t.Fatalf("MutateURLAdd err = %v, want %v", err, saveErr)
 	}
-	if got := r.StagedAgentNote(h); got != "" {
+	if got := stagedAgent(&r, h); got != "" {
 		t.Fatalf("staged agent note after rollback = %q, want empty", got)
 	}
-	if got := r.StagedURLs(h); len(got) != 0 {
+	if got := stagedURLs(&r, h); len(got) != 0 {
 		t.Fatalf("staged URLs after rollback = %+v, want empty", got)
 	}
 	if len(h.emitted) != 0 {
 		t.Fatalf("rollback emitted events: %+v", h.emitted)
 	}
 
-	// Successful mutations commit, emit, and project once until changed or reset.
+	// Successful mutations commit and emit.
 	h.persistErr = nil
 	if _, changed, _, _, err := r.MutateAgentNote(h, "saved agent"); err != nil || !changed {
 		t.Fatalf("MutateAgentNote = changed:%v err:%v", changed, err)
@@ -172,35 +183,37 @@ func TestRuntimeMutateRollbackAndExternalSync(t *testing.T) {
 	if _, _, err := r.MutateURLRemove(h, entry.ID); !errors.Is(err, saveErr) {
 		t.Fatalf("MutateURLRemove err = %v, want %v", err, saveErr)
 	}
-	if got := r.StagedURLs(h); len(got) != 1 || got[0].ID != entry.ID {
+	if got := stagedURLs(&r, h); len(got) != 1 || got[0].ID != entry.ID {
 		t.Fatalf("staged URLs after remove rollback = %+v, want %+v", got, entry)
 	}
 	if len(h.emitted) != emittedBefore {
 		t.Fatalf("failed remove emitted event: %+v", h.emitted[emittedBefore:])
 	}
-	h.persistErr = nil
 
-	// SyncExternal replaces the committed cut atomically; RunExternalURLRemove
-	// leaves staged/committed untouched when persist returns false or error.
-	r.SyncExternal(h, "ext-human", "ext-agent", []schema.SessionURL{entry})
-	if human, agent, gotURLs := r.SnapshotAll(h); human != "ext-human" || agent != "ext-agent" || !reflect.DeepEqual(gotURLs, []schema.SessionURL{entry}) {
-		t.Fatalf("SnapshotAll after SyncExternal = (%q, %q, %+v)", human, agent, gotURLs)
+	// Commit replaces the committed cut atomically.
+	r.Lock()
+	h.mu.Lock()
+	r.RestoreAgentNoteLocked("ext-agent")
+	r.RestoreURLsLocked([]schema.SessionURL{entry})
+	cut := r.StagedLocked()
+	h.mu.Unlock()
+	extHuman := "ext-human"
+	r.Commit(cut, &extHuman)
+	r.Unlock()
+	gotCut, ok := r.Snapshot()
+	if !ok {
+		t.Fatal("expected committed snapshot")
 	}
-	r.SyncExternalHumanNote(h, "ext-human-2")
-	if human, agent, _ := r.SnapshotAll(h); human != "ext-human-2" || agent != "ext-agent" {
-		t.Fatalf("SnapshotAll after SyncExternalHumanNote = (%q, %q)", human, agent)
+	if human, agent, gotURLs, _ := gotCut.Values(); human != "ext-human" || agent != "ext-agent" || !reflect.DeepEqual(gotURLs, []schema.SessionURL{entry}) {
+		t.Fatalf("Snapshot after Commit = (%q, %q, %+v)", human, agent, gotURLs)
 	}
-	if removed, err := r.RunExternalURLRemove(h, entry.ID, func() (bool, error) { return false, nil }); err != nil || removed {
-		t.Fatalf("RunExternalURLRemove noop = %v, %v", removed, err)
-	}
-	if len(r.StagedURLs(h)) != 1 {
-		t.Fatalf("noop RunExternalURLRemove removed entry")
-	}
-	if removed, err := r.RunExternalURLRemove(h, entry.ID, func() (bool, error) { return true, nil }); err != nil || !removed {
-		t.Fatalf("RunExternalURLRemove = %v, %v", removed, err)
-	}
-	if _, _, gotURLs := r.SnapshotAll(h); len(gotURLs) != 0 {
-		t.Fatalf("RunExternalURLRemove left URLs: %+v", gotURLs)
+	extHuman2 := "ext-human-2"
+	r.Lock()
+	r.Commit(gotCut, &extHuman2)
+	r.Unlock()
+	gotCut, _ = r.Snapshot()
+	if human, agent, _, _ := gotCut.Values(); human != "ext-human-2" || agent != "ext-agent" {
+		t.Fatalf("Snapshot after human override = (%q, %q)", human, agent)
 	}
 }
 
@@ -208,36 +221,70 @@ func TestRuntimeProjectionChangeGatingAndCompactionReset(t *testing.T) {
 	t.Parallel()
 	var r Runtime
 	h := newFakeHost(t.TempDir())
-	r.SeedCommitted(h)
+	seedFake(&r, h)
 
-	r.MaybeAppendContext(h)
-	if len(h.appendedRaw) != 0 {
-		t.Fatalf("never-populated store projected %d turns", len(h.appendedRaw))
-	}
-
-	r.SetAgentNote(h, "</shared-notes> secret")
-	r.MaybeAppendContext(h)
-	r.MaybeAppendContext(h)
-	if len(h.appendedRaw) != 1 {
-		t.Fatalf("unchanged store projected %d turns, want 1", len(h.appendedRaw))
-	}
-	if strings.Contains(h.appendedModel[0].Text(), "</shared-notes> secret") {
-		t.Fatalf("model projection left closing tag unescaped: %q", h.appendedModel[0].Text())
-	}
-	if !strings.Contains(h.appendedRaw[0].Text(), "</shared-notes> secret") {
-		t.Fatalf("raw projection lost verbatim note: %q", h.appendedRaw[0].Text())
-	}
-
-	r.ResetAfterCompaction(h)
-	r.MaybeAppendContext(h)
-	if len(h.appendedRaw) != 2 {
-		t.Fatalf("post-compaction projection count = %d, want 2", len(h.appendedRaw))
+	project := func() (raw, model string, appended bool) {
+		r.Lock()
+		defer r.Unlock()
+		cut, _ := r.Snapshot()
+		block := ContextBlock(cut.Values())
+		if block == "" {
+			return "", "", false
+		}
+		modelBlock := replay.EscapeNotesContextBlock(block)
+		h.mu.Lock()
+		ok := r.RecordProjectionLocked(block)
+		h.mu.Unlock()
+		if !ok {
+			return "", "", false
+		}
+		r.PublishProjected()
+		return block, modelBlock, true
 	}
 
-	r.SetAgentNote(h, "")
-	r.MaybeAppendContext(h)
-	if len(h.appendedRaw) != 3 || h.appendedRaw[2].Text() != replay.NotesClearedBlock {
-		t.Fatalf("cleared projection = %q (count %d), want cleared block", h.appendedRaw[len(h.appendedRaw)-1].Text(), len(h.appendedRaw))
+	if _, _, appended := project(); appended {
+		t.Fatal("never-populated store projected a turn")
+	}
+
+	h.mu.Lock()
+	r.StageAgentNoteLocked("</shared-notes> secret")
+	cut := r.StagedLocked()
+	h.mu.Unlock()
+	r.Lock()
+	r.Commit(cut, nil)
+	r.Unlock()
+
+	raw, model, appended := project()
+	if !appended {
+		t.Fatal("expected first populated projection")
+	}
+	if _, _, again := project(); again {
+		t.Fatal("unchanged store projected twice")
+	}
+	if strings.Contains(model, "</shared-notes> secret") {
+		t.Fatalf("model projection left closing tag unescaped: %q", model)
+	}
+	if !strings.Contains(raw, "</shared-notes> secret") {
+		t.Fatalf("raw projection lost verbatim note: %q", raw)
+	}
+
+	h.mu.Lock()
+	r.ResetAfterCompactionLocked()
+	h.mu.Unlock()
+	if _, _, appended := project(); !appended {
+		t.Fatal("expected post-compaction projection")
+	}
+
+	h.mu.Lock()
+	r.StageAgentNoteLocked("")
+	cut = r.StagedLocked()
+	h.mu.Unlock()
+	r.Lock()
+	r.Commit(cut, nil)
+	r.Unlock()
+	raw, _, appended = project()
+	if !appended || raw != replay.NotesClearedBlock {
+		t.Fatalf("cleared projection = %q appended=%v, want cleared block", raw, appended)
 	}
 }
 
@@ -245,7 +292,7 @@ func TestRuntimeRegisterTools(t *testing.T) {
 	t.Parallel()
 	var r Runtime
 	h := newFakeHost(t.TempDir())
-	r.SeedCommitted(h)
+	seedFake(&r, h)
 	reg := tool.NewRegistry()
 	register := func(reg *tool.Registry, rt tool.RegisteredTool) error { return reg.Register(rt) }
 	if err := r.RegisterTools(reg, register, h); err != nil {
@@ -268,14 +315,14 @@ func TestRuntimeRegisterTools(t *testing.T) {
 	if res := reg.ExecuteCall(ctx, env, llm.ToolCallData{ID: "2", Name: "urls_add", Arguments: []byte(`{"url":"https://x.test/a","label":"doc"}`)}); res.IsError {
 		t.Fatalf("urls_add failed: %s", res.Output)
 	}
-	entry := r.StagedURLs(h)[0]
+	entry := stagedURLs(&r, h)[0]
 	if res := reg.ExecuteCall(ctx, env, llm.ToolCallData{ID: "3", Name: "urls_remove", Arguments: []byte(`{"id":"missing"}`)}); !res.IsError {
 		t.Fatalf("urls_remove missing id succeeded: %s", res.Output)
 	}
 	if res := reg.ExecuteCall(ctx, env, llm.ToolCallData{ID: "4", Name: "urls_remove", Arguments: []byte(`{"id":"` + entry.ID + `"}`)}); res.IsError {
 		t.Fatalf("urls_remove failed: %s", res.Output)
 	}
-	if len(r.StagedURLs(h)) != 0 {
+	if len(stagedURLs(&r, h)) != 0 {
 		t.Fatalf("urls_remove left entry")
 	}
 }

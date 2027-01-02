@@ -16,39 +16,36 @@ import (
 )
 
 type fakeHost struct {
-	mu          sync.Mutex
-	closing     bool
-	reg         *tool.Registry
-	core        map[string]bool
-	profileDefs []llm.ToolDefinition
-	policy      ToolPolicy
-	allowance   int
-	managerOnly map[string]bool
-	watchFn     func(context.Context, map[string]any) (any, error)
+	mu      sync.Mutex
+	r       *Runtime
+	closing bool
+	policy  ToolPolicy
+	watchFn func(context.Context, map[string]any) (any, error)
 }
 
-func (h *fakeHost) Lock()                                             { h.mu.Lock() }
-func (h *fakeHost) Unlock()                                           { h.mu.Unlock() }
-func (h *fakeHost) Closing() bool                                     { return h.closing }
-func (h *fakeHost) Registry() *tool.Registry                          { return h.reg }
-func (h *fakeHost) IsCoreTool(name string) bool                       { return h.core[name] }
-func (h *fakeHost) ProfileToolDefinitions() []llm.ToolDefinition      { return h.profileDefs }
-func (h *fakeHost) ResultToolName() string                            { return tool.DefaultResultToolName }
-func (h *fakeHost) AvailableEventKindNames() []string                 { return []string{"exit"} }
-func (h *fakeHost) ToolPolicy() ToolPolicy                            { return h.policy }
-func (h *fakeHost) DelegationAllowance() int                          { return h.allowance }
-func (h *fakeHost) ApplyDelegateCapabilityRoster(*llm.ToolDefinition) {}
-func (h *fakeHost) InlineDelegate(context.Context) bool               { return false }
-func (h *fakeHost) PeerMessagingEnabled() bool                        { return false }
-func (h *fakeHost) SessionSpawningEnabled() bool                      { return false }
-func (h *fakeHost) AddressesPeer(string) bool                         { return false }
+func (h *fakeHost) ClientState() ClientState {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.r == nil {
+		return ClientState{Closing: h.closing, Policy: h.policy}
+	}
+	return ClientState{
+		Client:      h.r.Client(),
+		HubEnabled:  h.r.Enabled(),
+		WaitEnabled: h.r.Enabled(),
+		Closing:     h.closing,
+		WatchSignal: h.r.WatchSignal(),
+		Policy:      h.policy,
+	}
+}
+func (h *fakeHost) InlineDelegate(context.Context) bool { return false }
+func (h *fakeHost) AddressesPeer(string) bool           { return false }
 func (h *fakeHost) SendToPeer(context.Context, map[string]any) (any, error) {
 	return nil, errors.New("unused")
 }
 func (h *fakeHost) ConfigureWatch(ctx context.Context, a map[string]any) (any, error) {
 	return h.watchFn(ctx, a)
 }
-func (h *fakeHost) SetManagerOnlyTools(names map[string]bool) { h.managerOnly = names }
 
 type fakeClient struct {
 	invokeFn func(context.Context, appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error)
@@ -99,13 +96,14 @@ func TestToolPolicyDeniedAndAgainst(t *testing.T) {
 func TestRuntimeBindingWaitAndSignal(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		r, host, client := NewRuntime(true), &fakeHost{}, &fakeClient{}
+		r, client := NewRuntime(true), &fakeClient{}
+		host := &fakeHost{r: &r}
 		sig, gotCh := r.WatchSignal(), make(chan Client, 1)
 		go func() { gotCh <- r.WaitForClient(t.Context(), time.Second, host) }()
 		synctest.Wait()
-		host.Lock()
+		host.mu.Lock()
 		r.SetClientLocked(client)
-		host.Unlock()
+		host.mu.Unlock()
 		synctest.Wait()
 		if got := <-gotCh; got != client {
 			t.Fatalf("WaitForClient = %v, want bound client", got)
@@ -117,29 +115,30 @@ func TestRuntimeBindingWaitAndSignal(t *testing.T) {
 		}
 	})
 	disabled := NewRuntime(false)
-	if disabled.WaitForClient(t.Context(), time.Second, &fakeHost{}) != nil {
+	if disabled.WaitForClient(t.Context(), time.Second, &fakeHost{r: &disabled}) != nil {
 		t.Fatal("disabled host returned client")
 	}
 	enabled := NewRuntime(true)
-	if enabled.WaitForClient(t.Context(), time.Second, &fakeHost{closing: true}) != nil {
+	if enabled.WaitForClient(t.Context(), time.Second, &fakeHost{r: &enabled, closing: true}) != nil {
 		t.Fatal("closing host returned client")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if enabled.WaitForClient(ctx, time.Second, &fakeHost{}) != nil {
+	if enabled.WaitForClient(ctx, time.Second, &fakeHost{r: &enabled}) != nil {
 		t.Fatal("canceled ctx returned client")
 	}
 }
 
 func TestRuntimeWatchInstallCancelLifecycle(t *testing.T) {
 	t.Parallel()
-	r, host := NewRuntime(true), &fakeHost{}
+	r := NewRuntime(true)
+	host := &fakeHost{r: &r}
 	present := map[string]bool{"w1": true, "w2": true}
 	var canceled []string
 	installed := 0
 	install := func(id, tag string) ([]context.CancelFunc, bool) {
-		host.Lock()
-		defer host.Unlock()
+		host.mu.Lock()
+		defer host.mu.Unlock()
 		return r.InstallWatchLocked(id, func() { canceled = append(canceled, tag) }, func(k string) bool { return present[k] }, func() { installed++ })
 	}
 	if retired, ok := install("w1", "w1"); !ok || len(retired) != 0 || installed != 1 || r.WatchCancelCount() != 1 || !r.HasWatchCancel("w1") {
@@ -157,9 +156,9 @@ func TestRuntimeWatchInstallCancelLifecycle(t *testing.T) {
 	r.CancelWatch(&host.mu, "w2")
 	present["w3"] = true
 	_, _ = install("w3", "w3")
-	host.Lock()
+	host.mu.Lock()
 	r.CancelAllWatchesLocked()
-	host.Unlock()
+	host.mu.Unlock()
 	if r.WatchCancelCount() != 0 || !reflect.DeepEqual(canceled, []string{"w1", "w2", "w3"}) {
 		t.Fatalf("count=%d canceled=%v, want 0 [w1 w2 w3]", r.WatchCancelCount(), canceled)
 	}
@@ -182,18 +181,24 @@ func TestRuntimeComposeAndOperations(t *testing.T) {
 		}
 		return appwire.SessionOperationResponse{}, nil
 	}}
-	host := &fakeHost{
-		reg: reg, core: map[string]bool{"job_list": true, "job_stop": true},
-		profileDefs: []llm.ToolDefinition{{Name: "job_list"}, {Name: "job_stop"}},
-		watchFn:     func(context.Context, map[string]any) (any, error) { return map[string]any{"watch_id": "w-1"}, nil },
-	}
 	r := NewRuntime(true)
-	host.Lock()
+	host := &fakeHost{
+		r:       &r,
+		watchFn: func(context.Context, map[string]any) (any, error) { return map[string]any{"watch_id": "w-1"}, nil },
+	}
+	in := ComposeInput{
+		Registry:       reg,
+		CoreTools:      map[string]bool{"job_list": true, "job_stop": true},
+		ProfileDefs:    []llm.ToolDefinition{{Name: "job_list"}, {Name: "job_stop"}},
+		ResultToolName: tool.DefaultResultToolName,
+		EventKindNames: []string{"exit"},
+	}
+	host.mu.Lock()
 	r.SetClientLocked(client)
-	r.Compose(host)
-	host.Unlock()
-	if !r.Enabled() || r.Client() != client || !r.HasOrdinary("job_list") || !host.managerOnly["session_control"] || !host.managerOnly[ScheduleToolName] || host.managerOnly["job_list"] {
-		t.Fatalf("unexpected state: enabled=%v managerOnly=%v", r.Enabled(), host.managerOnly)
+	managerOnly := r.Compose(host, in)
+	host.mu.Unlock()
+	if !r.Enabled() || r.Client() != client || !r.HasOrdinary("job_list") || !managerOnly["session_control"] || !managerOnly[ScheduleToolName] || managerOnly["job_list"] {
+		t.Fatalf("unexpected state: enabled=%v managerOnly=%v", r.Enabled(), managerOnly)
 	}
 	for _, tc := range []struct {
 		name string
@@ -225,11 +230,11 @@ func TestRuntimeComposeAndOperations(t *testing.T) {
 	if len(client.requests) != 7 {
 		t.Fatalf("got %d client requests, want 7", len(client.requests))
 	}
-	host.Lock()
+	host.mu.Lock()
 	r.SetEnabled(false)
-	r.Compose(host)
-	host.Unlock()
-	if host.managerOnly != nil || reg.Get(ScheduleToolName) != nil || reg.Get("session_control") != nil {
-		t.Fatalf("disable left state: managerOnly=%v schedule=%v control=%v", host.managerOnly, reg.Get(ScheduleToolName), reg.Get("session_control"))
+	managerOnly = r.Compose(host, in)
+	host.mu.Unlock()
+	if managerOnly != nil || reg.Get(ScheduleToolName) != nil || reg.Get("session_control") != nil {
+		t.Fatalf("disable left state: managerOnly=%v schedule=%v control=%v", managerOnly, reg.Get(ScheduleToolName), reg.Get("session_control"))
 	}
 }

@@ -269,7 +269,14 @@ func (s *Session) SyncExternalNotes(humanNote, agentNote string, urls []schema.S
 	if s == nil || !s.cfg.ToolsOnly {
 		return
 	}
-	s.notes.SyncExternal(s.notesHost(), humanNote, agentNote, urls)
+	s.notes.Lock()
+	defer s.notes.Unlock()
+	s.mu.Lock()
+	s.notes.RestoreAgentNoteLocked(agentNote)
+	s.notes.RestoreURLsLocked(urls)
+	cut := s.notes.StagedLocked()
+	s.mu.Unlock()
+	s.notes.Commit(cut, &humanNote)
 }
 
 // SyncExternalSkills restores persisted skill activation inventory onto a
@@ -290,7 +297,15 @@ func (s *Session) SyncExternalHumanNote(humanNote string) {
 	if s == nil || !s.cfg.ToolsOnly {
 		return
 	}
-	s.notes.SyncExternalHumanNote(s.notesHost(), humanNote)
+	s.notes.Lock()
+	defer s.notes.Unlock()
+	cut, ok := s.notes.Snapshot()
+	if !ok {
+		s.mu.Lock()
+		cut = s.notes.StagedLocked()
+		s.mu.Unlock()
+	}
+	s.notes.Commit(cut, &humanNote)
 }
 
 // RunExternalURLRemove serializes an external AppWire URL removal against
@@ -300,7 +315,18 @@ func (s *Session) RunExternalURLRemove(id string, persist func() (bool, error)) 
 	if s == nil || !s.cfg.ToolsOnly {
 		return persist()
 	}
-	return s.notes.RunExternalURLRemove(s.notesHost(), id, persist)
+	s.notes.Lock()
+	defer s.notes.Unlock()
+	removed, err := persist()
+	if err != nil || !removed {
+		return removed, err
+	}
+	s.mu.Lock()
+	s.notes.StageURLRemoveLocked(id)
+	cut := s.notes.StagedLocked()
+	s.mu.Unlock()
+	s.notes.Commit(cut, nil)
+	return true, nil
 }
 
 // ReconcileLostJobs reaps orphaned background shell process groups and settles
