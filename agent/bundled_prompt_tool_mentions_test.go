@@ -57,7 +57,7 @@ func TestShippedPromptsOnlyNameToolsTheSessionHas(t *testing.T) {
 	var findings []string
 	for source, agent := range bundledTypedAgentsForTest(t) {
 		agentType := agent.Name
-		parent.pluginAgents[agentType] = agent
+		parent.plugins.agents[agentType] = agent
 
 		prepared := prepareStableChild(t, parent, delegateArgs{Task: "task", AgentType: agentType})
 		child := prepared.sub.sess

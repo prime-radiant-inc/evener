@@ -380,7 +380,7 @@ func TestMemoryDelegateFreshCeilings(t *testing.T) {
 			}
 			agentType := "explorer"
 			if mode == "explicit-role" {
-				s.pluginAgents["fixture:readonly"] = plugin.Agent{Name: "readonly", PluginName: "fixture", Model: "inherit", Tools: []string{"read_file"}}
+				s.plugins.agents["fixture:readonly"] = plugin.Agent{Name: "readonly", PluginName: "fixture", Model: "inherit", Tools: []string{"read_file"}}
 				agentType = "fixture:readonly"
 			}
 			res := s.createDelegate(context.Background(), delegateArgs{Task: "fixture child", AgentType: agentType, DelegationAllowance: new(0)})
@@ -540,7 +540,7 @@ func TestMemoryDelegateToolSummaryOmitsSaveTools(t *testing.T) {
 	t.Parallel()
 	s := newSession(t, withDir(t.TempDir()), withConfig(SessionConfig{MemoryStateRoot: t.TempDir(), MaxSubagentDepth: 2}))
 	for _, agentType := range []string{"explorer", "default"} {
-		toolNames := s.defaultToolNamesForAgent(s.pluginAgents[agentType])
+		toolNames := s.defaultToolNamesForAgent(s.plugins.agents[agentType])
 		for _, name := range memorySaveToolNames {
 			if slices.Contains(toolNames, name) {
 				t.Errorf("%s tool names list %s: %v", agentType, name, toolNames)

@@ -52,7 +52,7 @@ func TestHookInput_SubagentIdentity(t *testing.T) {
 // reports the plugin-scoped catalog key, the same value a matcher targets.
 func TestHookInput_PluginAgentIdentity(t *testing.T) {
 	parent := newSession(t)
-	parent.pluginAgents["toolsmith:toolsmith"] = plugin.Agent{
+	parent.plugins.agents["toolsmith:toolsmith"] = plugin.Agent{
 		Name:         "toolsmith",
 		PluginName:   "toolsmith",
 		SystemPrompt: "you are a toolsmith",

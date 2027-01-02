@@ -117,7 +117,7 @@ func TestDelegatePlanIsOneQueuedMessage(t *testing.T) {
 func TestDelegatePlanNamesTheInProgressStep(t *testing.T) {
 	t.Parallel()
 	root, adapter := newDelegateStartupFixture(t)
-	root.pluginAgents["prefix-role"] = plugin.Agent{
+	root.plugins.agents["prefix-role"] = plugin.Agent{
 		Name:       "prefix-role",
 		AllTools:   true,
 		PluginName: "test",
@@ -1093,7 +1093,7 @@ func TestW3Init_DelegateCreate_ChildSessionError(t *testing.T) {
 func TestW3Init_DelegateCreate_SkillResolveSkipped(t *testing.T) {
 	t.Parallel()
 	s := newSession(t)
-	s.pluginAgents["w3agent"] = plugin.Agent{
+	s.plugins.agents["w3agent"] = plugin.Agent{
 		Name:         "w3agent",
 		PluginName:   "test",
 		SystemPrompt: "you are a w3 test agent",

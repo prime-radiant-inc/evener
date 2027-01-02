@@ -566,7 +566,7 @@ func delegateRole(selection subagentModelSelection, childCanDelegate bool, s *Se
 	if selection.agent == nil && childCanDelegate {
 		return "subagent", defaultDelegatingSubagentInstructions
 	}
-	if subagentAgent, ok := s.pluginAgents["subagent"]; ok {
+	if subagentAgent, ok := s.plugins.agents["subagent"]; ok {
 		return "subagent", subagentAgent.SystemPrompt
 	}
 	return "subagent", defaultSubagentInstructions

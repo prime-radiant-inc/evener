@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
@@ -702,27 +703,19 @@ func (s *Session) removeChildUnreachableTools(names []string, isolationName stri
 // half is a per-workspace, per-caller answer (see removeChildUnreachableTools),
 // and this function has no caller that knows a workspace to apply it to.
 func (s *Session) childExclusionSets() (managerOnly, cliMCP map[string]bool) {
-	s.delegateExclusionsMu.RLock()
-	defer s.delegateExclusionsMu.RUnlock()
-	managerOnly = s.hub.ManagerOnlyTools()
-	cliMCP = s.cliMCPToolNames
-	return managerOnly, cliMCP
+	return s.mcp.ChildExclusionSets()
 }
 
 // rosterExclusion returns the roster decision both cached surfaces render from.
 func (s *Session) rosterExclusion() bool {
-	s.delegateExclusionsMu.RLock()
-	defer s.delegateExclusionsMu.RUnlock()
-	return s.rosterExcludesCLIMCP
+	return s.mcp.RosterExcludesCLIMCP()
 }
 
 // setRosterExclusion writes the roster decision. Callers hold s.mu when they
 // follow it with a cache rebuild, so a render cannot observe the new decision
 // beside a cache built from the old one.
 func (s *Session) setRosterExclusion(exclude bool) {
-	s.delegateExclusionsMu.Lock()
-	defer s.delegateExclusionsMu.Unlock()
-	s.rosterExcludesCLIMCP = exclude
+	s.mcp.SetRosterExcludesCLIMCP(exclude)
 }
 
 // pluginMCPSourcesUnverified reports whether this session loads MCP servers from
@@ -756,7 +749,7 @@ func (s *Session) pluginMCPSourcesUnverified() bool {
 	if s == nil {
 		return true
 	}
-	if len(s.pluginMCPConfigs) > 0 {
+	if len(s.plugins.mcpConfigs) > 0 {
 		return true
 	}
 	// A configured plugin directory that supplied NO MCP entries at startup is
@@ -777,234 +770,31 @@ func (s *Session) pluginMCPSourcesUnverified() bool {
 }
 
 // exclusionFreshnessRequestBudget bounds how long one model request waits for the
-// CLI-MCP freshness check. The check reads at most two config layers and forks
-// git for the root; the git half already carries gitExecTimeout, and this bound
-// covers the reads on a mount that has stopped answering. Exceeding it is
-// unknown reachability, never a negative: the names stay eligible and the next
-// request re-runs the check.
+// CLI-MCP freshness check.
 const exclusionFreshnessRequestBudget = 12 * time.Second
 
-// cliMCPClassificationEvidence is what the CLI-only MCP classification was
-// derived from, so a later check can tell whether it still describes the
-// session's workspace. Every input that can make an excluded name reachable
-// again is in here, because an input left out is an input that can change
-// without invalidating the answer: the project layer (<git root>/.evener/
-// mcp.json) and the user-global layer, each with its path and the digest of the
-// bytes discovery parsed, or an empty digest when the layer was confirmed
-// absent.
-//
-// A session that switches branches in place, or has a repository initialized
-// around it, keeps its environment: no swap runs, so nothing else would notice
-// that a layer now declares a server the startup snapshot never saw.
-type cliMCPClassificationEvidence struct {
-	layers mcpconfig.ConfigEvidence
-}
-
-// probeCLIEvidenceFresh answers ONE question for ONE caller, about ONE
-// workspace: could a spawned child in env still register every tool this
-// session classified as CLI-only?
-//
-// It returns that answer to its caller and mutates nothing. That is the whole
-// design, and it is what replaced a shared verdict, an environment revision
-// counter, a single-flight check and two cache version stamps. Three defects in
-// one review range came from the same shape — a probe PUBLISHING into session
-// state — and each was another patch on it:
-//
-//   - a probe that timed out erased a newer workspace's published verdict;
-//   - a completed probe whose workspace had been left erased it too;
-//   - a caller holding an old revision could replace the new revision's slot.
-//
-// None of those can be expressed now: there is no publication, no slot, and no
-// revision. A caller that times out or whose workspace moved gets `false` for
-// ITS call — unknown reachability, names stay eligible — and every other caller
-// is unaffected, because each ran its own probe against its own env.
-//
-// false is also the answer before the probe runs, in the two cases where it
-// could not change any surface:
-//
-//   - no classified CLI names: nothing for the exclusion to remove.
-//   - a plugin source the child reloads but the evidence cannot fingerprint: a
-//     plugin-supplied server can make such a name reachable, so the CLI half is
-//     never applied and the probe's answer is discarded.
-//
-// It does the I/O itself, so it must be called WITHOUT s.mu: it reads at most
-// two capped config layers and forks git for the root, and a ceiling build runs
-// under the session lock. A FIFO-shaped path or a stopped mount makes those
-// calls block without observing cancellation, so ctx must carry a bound; the
-// request and spawn paths derive one from exclusionFreshnessRequestBudget. A
-// probe that cannot finish inside the bound is UNKNOWN reachability, never a
-// negative, and the next call probes again.
 func (s *Session) probeCLIEvidenceFresh(ctx context.Context, env execenv.ExecutionEnvironment) bool {
-	s.delegateExclusionsMu.RLock()
-	evidence := s.cliMCPEvidence
-	names := len(s.cliMCPToolNames)
-	s.delegateExclusionsMu.RUnlock()
-	if names == 0 || s.pluginMCPSourcesUnverified() {
-		return false
-	}
-	return s.boundedEvidenceCurrent(ctx, evidence, env)
-}
-
-// boundedEvidenceCurrent runs evidence.layers.EvidenceCurrent(env) and reports
-// whether it answered true before ctx ended.
-//
-// The read is not cancellation-observable — it is capped file reads and a git
-// fork — so the bound comes from abandoning the wait, not from aborting the
-// work: the goroutine finishes (and is collected) whenever the filesystem
-// answers, and this caller returns the moment its context says stop. The
-// buffered result channel is what lets that goroutine exit without a receiver.
-//
-// Because the abandoned goroutine outlives the caller, this is also where the
-// ONE-at-a-time rule lives: at most one check is outstanding per workspace. A
-// caller whose workspace already has one answers unknown reachability
-// immediately rather than parking a second goroutine in the same stall, so a
-// mount that stopped answering costs one parked check for the session instead of
-// one per model request plus a full budget of waiting each time. The key is the
-// workspace, so a healthy second workspace is unaffected — its own check runs.
-func (s *Session) boundedEvidenceCurrent(ctx context.Context, evidence cliMCPClassificationEvidence, env execenv.ExecutionEnvironment) bool {
-	if ctx.Err() != nil {
-		return false
-	}
-	key := evidenceProbeKey(env)
-	if !s.claimEvidenceProbe(key) {
-		return false
-	}
-	result := make(chan bool, 1)
-	go func() {
-		current := evidence.layers.EvidenceCurrent(env)
-		// Released when the check ANSWERS, not when its caller collects the
-		// answer. The claim means "a check is outstanding", and once the read has
-		// returned there is none. Holding the claim until the caller receives the
-		// answer makes an answered probe look in flight, so a second check on the
-		// same workspace is refused and reports the evidence as unknown. A caller
-		// that gave up is unaffected: the claim is held until this read answers,
-		// which is the one-at-a-time rule.
-		s.releaseEvidenceProbe(key)
-		if hook := s.cfg.testOnly.evidenceProbeChecked; hook != nil {
-			hook()
-		}
-		result <- current
-	}()
-	select {
-	case current := <-result:
-		return current
-	case <-ctx.Done():
-		return false
-	}
-}
-
-// evidenceProbeKey names the workspace a check is about. The working directory
-// is the identity the check itself reads through — the project layer resolves
-// from it and the evidence is compared against what it holds — and it is a
-// string, so it can key a map. The environment cannot: `==` on two interfaces
-// holding the same non-comparable dynamic type panics, and an environment is an
-// interface a struct value may satisfy.
-//
-// An environment the check cannot name is the empty key, which keeps those
-// callers on the same one-at-a-time rule instead of exempting them from it.
-func evidenceProbeKey(env execenv.ExecutionEnvironment) string {
-	if env == nil {
-		return ""
-	}
-	return env.WorkingDirectory()
-}
-
-// claimEvidenceProbe records key as having a check outstanding, or reports that
-// it already does. A nil map is created on first use, so a zero Session — which
-// tests build directly — claims normally.
-func (s *Session) claimEvidenceProbe(key string) bool {
-	s.evidenceProbesMu.Lock()
-	defer s.evidenceProbesMu.Unlock()
-	if _, inFlight := s.evidenceProbes[key]; inFlight {
-		return false
-	}
-	if s.evidenceProbes == nil {
-		s.evidenceProbes = make(map[string]struct{})
-	}
-	s.evidenceProbes[key] = struct{}{}
-	return true
-}
-
-// releaseEvidenceProbe clears key, so a workspace whose check has finished can
-// be probed again. A key nobody holds is not an error: the release is what the
-// completing check owes, and a double release can only mean this ran after the
-// map was already cleared for that key.
-func (s *Session) releaseEvidenceProbe(key string) {
-	s.evidenceProbesMu.Lock()
-	defer s.evidenceProbesMu.Unlock()
-	delete(s.evidenceProbes, key)
-}
-
-func (s *Session) setManagerOnlyTools(names map[string]bool) {
-	s.delegateExclusionsMu.Lock()
-	defer s.delegateExclusionsMu.Unlock()
-	s.hub.SetManagerOnlyTools(names)
-}
-
-func (s *Session) setCLIMCPToolNames(names map[string]bool) {
-	s.delegateExclusionsMu.Lock()
-	defer s.delegateExclusionsMu.Unlock()
-	s.cliMCPToolNames = names
+	return s.mcp.ProbeCLIEvidenceFresh(ctx, env, s.pluginMCPSourcesUnverified(), s.cfg.testOnly.evidenceProbeChecked)
 }
 
 func (s *Session) setOneShotOmittedTools(names map[string]bool) {
-	s.delegateExclusionsMu.Lock()
-	defer s.delegateExclusionsMu.Unlock()
-	s.oneShotOmittedTools = names
+	s.mcp.SetOneShotOmittedTools(names)
 }
 
 func (s *Session) registeredWithOneShotOmitted(registered map[string]bool) map[string]bool {
 	if !s.cfg.TurnEndsProcess || registered == nil {
 		return registered
 	}
-	s.delegateExclusionsMu.RLock()
-	defer s.delegateExclusionsMu.RUnlock()
-	if len(s.oneShotOmittedTools) == 0 {
-		return registered
-	}
-	merged := maps.Clone(registered)
-	for name := range s.oneShotOmittedTools {
-		merged[name] = true
-	}
-	return merged
+	return s.mcp.MergeOneShotOmitted(registered)
 }
-
-// setCLIMCPServers installs a classification together with the evidence it was
-// derived from. The evidence is a parameter rather than something captured here,
-// because the only sound evidence is the bytes discovery parsed: fingerprinting
-// the file again would pair a classification from one read with a digest from
-// another, and a file edited in between then verifies forever against a
-// classification it no longer describes (see mcpconfig.ConfigEvidence).
-func (s *Session) setCLIMCPServers(names map[string]bool, evidence mcpconfig.ConfigEvidence) {
-	s.delegateExclusionsMu.Lock()
-	defer s.delegateExclusionsMu.Unlock()
-	s.cliMCPServers = names
-	s.cliMCPEvidence = cliMCPClassificationEvidence{layers: evidence}
-	// New evidence, so the roster decision derived from the old evidence is not
-	// carried forward: unknown reachability keeps the names eligible until a
-	// probe against this evidence says otherwise.
-	s.rosterExcludesCLIMCP = false
-}
-
-// Note on lock discipline: nothing in this file reads the environment while
-// holding delegateExclusionsMu, and nothing here takes s.mu. The ceiling is
-// built from both the prompt-render path (s.mu held) and the delegate-create
-// path (s.mu not held), and the clear runs from the environment-swap path
-// (s.mu held), so either lock taken here would deadlock one of them.
 
 // startupMCPProjectLayer is the project MCP layer this session read at its own
-// startup, as a value a child config can carry. A zero record (no path) means
-// this process recorded no project layer — the launch was outside a repository,
-// or the resolution could not answer — and it authorizes nothing; see
-// mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv.
+// startup, as a value a child config can carry.
 func (s *Session) startupMCPProjectLayer() *mcpconfig.LayerEvidence {
 	if s == nil {
 		return nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	recorded := s.startupMCPProjectEvidence
-	return &recorded
+	return s.mcp.StartupProjectLayer()
 }
 
 // refreshCachesForExclusionChangeContext is the request path's ONE update of
@@ -1111,33 +901,7 @@ func (s *Session) refreshCachesForExclusionChangeContext(ctx context.Context) {
 // the locations are resolved fresh, so the same evidence that matched the
 // original workspace matches it again.
 func (s *Session) resetRosterExclusionForWorkspaceChange() {
-	s.setRosterExclusion(false)
-}
-
-// cliMCPServersSnapshot returns the CLI-supplied server names.
-func (s *Session) cliMCPServersSnapshot() map[string]bool {
-	s.delegateExclusionsMu.RLock()
-	defer s.delegateExclusionsMu.RUnlock()
-	return s.cliMCPServers
-}
-
-// setShadowedLayerNamespaces records the registered-name prefixes the non-CLI
-// configuration layers supply, so the tool classifier can tell that a name this
-// session registered from a CLI server could ALSO be registered by a server the
-// child keeps. It is guarded by delegateExclusionsMu with the sets it qualifies,
-// because it is one of the inputs the exclusion set is derived from.
-func (s *Session) setShadowedLayerNamespaces(prefixes []string) {
-	s.delegateExclusionsMu.Lock()
-	defer s.delegateExclusionsMu.Unlock()
-	s.cliMCPOtherNamespaces = prefixes
-}
-
-// cliMCPOtherNamespacesSnapshot reads the recorded prefixes under the same lock
-// as the server sets, so the classifier cannot see a half-installed decision.
-func (s *Session) cliMCPOtherNamespacesSnapshot() []string {
-	s.delegateExclusionsMu.RLock()
-	defer s.delegateExclusionsMu.RUnlock()
-	return s.cliMCPOtherNamespaces
+	s.mcp.ResetRosterExclusion()
 }
 
 func frozenDelegateSandboxMatches(env execenv.ExecutionEnvironment, want *delegatestore.SandboxSnapshot) bool {
@@ -1761,7 +1525,7 @@ func (s *Session) applyChildRole(subCfg *SessionConfig, agent *plugin.Agent, fro
 	} else if agent == nil && childCanDelegate {
 		agentName = "subagent"
 		rolePrompt = defaultDelegatingSubagentInstructions
-	} else if subagentAgent, ok := s.pluginAgents["subagent"]; ok {
+	} else if subagentAgent, ok := s.plugins.agents["subagent"]; ok {
 		agentName = "subagent"
 		rolePrompt = subagentAgent.SystemPrompt
 	} else {
@@ -3468,47 +3232,9 @@ func (inputs *delegateTerminalRunInputs) captureCommunicateReport(sess *Session)
 	}
 }
 
-type delegateTerminalPacketMetadata struct {
-	Outcome           delegatestore.OutcomeStatus     `json:"outcome,omitempty"`
-	Reason            string                          `json:"reason,omitempty"`
-	Error             string                          `json:"error,omitempty"`
-	Name              string                          `json:"name,omitempty"`
-	Task              string                          `json:"task,omitempty"`
-	Description       string                          `json:"description,omitempty"`
-	AgentType         string                          `json:"agent_type,omitempty"`
-	Tools             []string                        `json:"tools,omitempty"`
-	RequestedModel    string                          `json:"requested_model,omitempty"`
-	ResolvedProfileID string                          `json:"resolved_profile_id,omitempty"`
-	ResolvedModel     string                          `json:"resolved_model,omitempty"`
-	ReasoningEffort   string                          `json:"reasoning_effort,omitempty"`
-	RunStartedAt      string                          `json:"run_started_at,omitempty"`
-	RunEndedAt        string                          `json:"run_ended_at,omitempty"`
-	LatestActivityAt  string                          `json:"latest_activity_at,omitempty"`
-	CumulativeUsage   *schema.CumulativeUsage         `json:"cumulative_usage,omitempty"`
-	Worktree          *delegateTerminalWorktreeReport `json:"worktree,omitempty"`
-	// ScratchPath is the delegate's absolute per-session scratch directory
-	// (SessionScratchDir), reported for the same reason Worktree is: it is
-	// partial evidence a parent needs to recover after an externally cancelled
-	// run (kata tpb0). It survives idle release and turn end until the
-	// delegate lane is permanently disposed or the root session is archived or
-	// deleted. Empty when the delegate never provisioned one (unsandboxed and
-	// no tool spawned yet).
-	ScratchPath         string                         `json:"scratch_path,omitempty"`
-	ExhaustionBudget    delegatestore.ExhaustionBudget `json:"exhaustion_budget,omitempty"`
-	ExhaustionLimit     int                            `json:"exhaustion_limit,omitempty"`
-	ExhaustionResumable *bool                          `json:"resumable,omitempty"`
-	SilentFailure       *children.RunDiagnostics       `json:"silent_failure,omitempty"`
-}
+type delegateTerminalPacketMetadata = delegatetree.TerminalPacketMetadata
 
-type delegateTerminalWorktreeReport struct {
-	Path         string `json:"path"`
-	Branch       string `json:"branch"`
-	HeadSHA      string `json:"head_sha"`
-	Ahead        int    `json:"ahead"`
-	Dirty        bool   `json:"dirty"`
-	Unchanged    bool   `json:"unchanged,omitempty"`
-	DisposalHint string `json:"disposal_hint,omitempty"`
-}
+type delegateTerminalWorktreeReport = delegatetree.TerminalWorktreeReport
 
 // delegateFinishFromRun constructs the one immutable packet used by
 // settlement, crash replay, and owner delivery.

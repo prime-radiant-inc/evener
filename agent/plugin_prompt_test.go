@@ -39,8 +39,8 @@ func availableAgentSessionForTest(t *testing.T, agents map[string]plugin.Agent, 
 		sess.delegationAllowance = allowance
 		sess.mu.Unlock()
 	}
-	sess.pluginAgents = make(map[string]plugin.Agent, len(agents))
-	maps.Copy(sess.pluginAgents, agents)
+	sess.plugins.agents = make(map[string]plugin.Agent, len(agents))
+	maps.Copy(sess.plugins.agents, agents)
 	data, _ := sess.buildPromptData(sess.currentEnv())
 	return sess, data.AvailableAgents
 }
@@ -253,7 +253,7 @@ func TestApplyAgentRolePromptOverride(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			s := &Session{pluginAgents: agents}
+			s := &Session{plugins: pluginState{agents: agents}}
 			s.cfg.AgentName = tc.agent
 			s.cfg.spawn.rolePromptOverride = tc.existing
 			s.applyAgentRolePromptOverride()

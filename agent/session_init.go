@@ -586,8 +586,8 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	// live server connections; every error return below this point must close
 	// it rather than orphan those connections.
 	defer func() {
-		if !initComplete && s.mcpMgr != nil {
-			s.mcpMgr.Close()
+		if !initComplete {
+			s.mcp.Close()
 		}
 	}()
 
@@ -603,7 +603,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		// insert:parent_tasks placeholder unexpanded, and the later
 		// PopulateFromTemplates call in spawnAgent would be a no-op
 		// (tasks already exist).
-		if agent, ok := s.pluginAgents[agentName]; ok && len(agent.Tasks) > 0 {
+		if agent, ok := s.plugins.agents[agentName]; ok && len(agent.Tasks) > 0 {
 			store := s.getOrCreateTaskStore()
 			if err := store.PopulateFromTemplates(agent.Tasks, nil); err == nil {
 				// Announce the workflow the same way a delegate receives its plan:
@@ -831,7 +831,7 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 	if err != nil {
 		return nil, fmt.Errorf("loading built-in agents: %w", err)
 	}
-	s.pluginAgents = builtins
+	s.plugins.agents = builtins
 
 	restoredPrompt, err = s.prepareLaunchSystemPrompt(restoredPrompt)
 	if err != nil {
@@ -884,7 +884,7 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 		s.pendingHookWarnings = append(s.pendingHookWarnings, skillDiagnosticWarning(diagnostic))
 	}
 	s.skills.SetDiscovery(catalog, collisions)
-	s.pluginCommands = make(map[string]plugin.Command)
+	s.plugins.commands = make(map[string]plugin.Command)
 
 	// Initialize plugins (skills, agents, hooks). Plugin agents override builtins.
 	if err := s.restoreSideEffect("init_plugins", func() error { return s.initPlugins(sessionStartKind, runSessionStartHooks) }); err != nil {
@@ -897,7 +897,7 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 	// warnings join the same session-start queue as command frontmatter
 	// warnings.
 	evenerwide, cmdWarnings := plugin.DiscoverEvenerWideCommands(s.currentEnv())
-	s.pluginCommands = plugin.MergeCommands(s.plugins, evenerwide)
+	s.plugins.commands = plugin.MergeCommands(s.plugins.loaded, evenerwide)
 	s.pendingHookWarnings = append(s.pendingHookWarnings, cmdWarnings...)
 	s.applyAgentRolePromptOverride()
 
@@ -966,7 +966,7 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 				// initMCP may already have live servers; the post-init cleanup
 				// defers in NewSession and RestoreSession run only after this
 				// function returns, so close them before returning the failure.
-				s.mcpMgr.Close()
+				s.mcp.Close()
 				return nil, err
 			}
 		} else {

@@ -243,8 +243,7 @@ func TestMCPIntegration_ToolCallThroughSession(t *testing.T) {
 	if err := mgr.RegisterTools(sess.reg); err != nil {
 		t.Fatal(err)
 	}
-	sess.mcpMgr = mgr
-	sess.mcpTools = mgr.ToolDefinitions()
+	sess.mcp.SetManager(mgr)
 	// Rebuild caches to pick up the MCP tools added after session creation.
 	sess.rebuildToolDefsCache()
 	sess.refreshSystemPromptCache(sess.env)
@@ -294,14 +293,14 @@ func TestIntg_InitMCP_InlineServer(t *testing.T) {
 	}
 	defer sess.Close()
 
-	if sess.mcpMgr == nil {
+	if !sess.mcp.HasManager() {
 		t.Fatal("mcpMgr is nil after initMCP with a configured server")
 	}
 	// The discovered tool must appear both in the MCP tool-definition list and
 	// the executable registry, namespaced by server name.
 	const want = "intgsvc__echo"
-	if !hasToolDef(sess.mcpTools, want) {
-		t.Errorf("mcpTools missing %q; got %v", want, intg_toolDefNames(sess.mcpTools))
+	if !hasToolDef(sess.mcp.ToolDefinitions(), want) {
+		t.Errorf("mcpTools missing %q; got %v", want, intg_toolDefNames(sess.mcp.ToolDefinitions()))
 	}
 	if sess.reg.Get(want) == nil {
 		t.Fatalf("registry missing MCP tool %q", want)
@@ -332,11 +331,11 @@ func TestIntg_InitMCP_PluginProvidedServerMerges(t *testing.T) {
 
 	// Plugin MCP servers are namespaced "plugin_<plugin>_<server>".
 	const want = "plugin_mcpplug_svc__echo"
-	if sess.mcpMgr == nil {
+	if !sess.mcp.HasManager() {
 		t.Fatal("mcpMgr is nil after initMCP with a plugin-provided server")
 	}
 	if sess.reg.Get(want) == nil {
-		t.Fatalf("registry missing plugin MCP tool %q; have MCP tools %v", want, intg_toolDefNames(sess.mcpTools))
+		t.Fatalf("registry missing plugin MCP tool %q; have MCP tools %v", want, intg_toolDefNames(sess.mcp.ToolDefinitions()))
 	}
 	if out := intg_mcpEcho(t, sess, want, "plugin-hello"); out != "echo: plugin-hello" {
 		t.Errorf("tool output = %q, want %q", out, "echo: plugin-hello")
@@ -390,7 +389,7 @@ Use the echo tool.
 	}
 	defer sess.Close()
 
-	toolNames := sess.defaultToolNamesForAgent(sess.pluginAgents["mcp-plug:worker"])
+	toolNames := sess.defaultToolNamesForAgent(sess.plugins.agents["mcp-plug:worker"])
 	if !slices.Contains(toolNames, wantMCP) || !slices.Contains(toolNames, "use_skill") {
 		t.Fatalf("parent tool names = %v, want %s and use_skill", toolNames, wantMCP)
 	}
@@ -828,8 +827,8 @@ func TestIntg_FailedFirstConnectRecoversWithinSession(t *testing.T) {
 	if _, statErr := os.Stat(marker); statErr != nil {
 		t.Fatalf("the fixture server's first start did not run: %v", statErr)
 	}
-	if hasToolDef(sess.mcpTools, toolName) || sess.reg.Get(toolName) != nil {
-		t.Fatalf("server registered a tool although its first connect failed: mcpTools=%v", intg_toolDefNames(sess.mcpTools))
+	if hasToolDef(sess.mcp.ToolDefinitions(), toolName) || sess.reg.Get(toolName) != nil {
+		t.Fatalf("server registered a tool although its first connect failed: mcpTools=%v", intg_toolDefNames(sess.mcp.ToolDefinitions()))
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -905,7 +904,7 @@ func TestRetryFailedMCPEmitsToolInventoryChange(t *testing.T) {
 	t.Cleanup(mgr.Close)
 
 	s := newSession(t, withDir(t.TempDir()), withConfig(SessionConfig{}))
-	s.mcpMgr = mgr
+	s.mcp.SetManager(mgr)
 	for len(s.Events()) > 0 {
 		<-s.Events()
 	}
@@ -1044,7 +1043,7 @@ func TestMCPReconnectNoticeIsInformational(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sess.mcpMgr.OnReconnect("deadsvc")
+	sess.mcp.Manager().OnReconnect("deadsvc")
 	var recoveryCount, failureCount int
 	collect := drainEvents(sess)
 	sess.Close()
@@ -1070,9 +1069,9 @@ func TestMCPReconnectNoticeIsInformational(t *testing.T) {
 func TestSessionStartEnvelope_FlushesPendingDiagnosticsOnce(t *testing.T) {
 	t.Parallel()
 	s := newSession(t)
-	s.pendingPluginEvents = []events.PluginLoadedData{{Name: "pending-plugin"}}
+	s.plugins.pendingEvents = []events.PluginLoadedData{{Name: "pending-plugin"}}
 	s.pendingHookWarnings = []events.WarningData{{Message: "pending-hook-warning"}}
-	s.pendingMCPWarnings = []events.WarningData{{Message: "pending-mcp-warning"}}
+	s.mcp.AppendPendingWarnings(events.WarningData{Message: "pending-mcp-warning"})
 
 	s.emitSessionStartEnvelope(events.SessionStartData{}, nil)
 	s.emitSessionStartEnvelope(events.SessionStartData{}, nil)
@@ -1097,7 +1096,7 @@ func TestSessionStartEnvelope_FlushesPendingDiagnosticsOnce(t *testing.T) {
 
 func TestReconnectRecoveryWarningKeepsRecoveryHint(t *testing.T) {
 	t.Parallel()
-	in := reconnectRecoveryWarning("linear")
+	in := mcp.ReconnectRecoveryWarning("linear")
 	out := delivery.EnrichDiagnosticData(in).(events.WarningData)
 	if strings.Contains(strings.ToLower(out.Hint), "failed to connect") {
 		t.Fatalf("recovery warning inherited the MCP-failure hint: %q", out.Hint)
@@ -1638,8 +1637,7 @@ func TestSessionNeedsAuthToolsStayInHybridPartition(t *testing.T) {
 		t.Fatalf("RegisterTools = %+v", regOutcomes)
 	}
 	sess.mu.Lock()
-	sess.mcpMgr = mgr
-	sess.mcpTools = mgr.ToolDefinitions()
+	sess.mcp.SetManager(mgr)
 	sess.rebuildToolDefsCache()
 	sess.mu.Unlock()
 
@@ -1661,7 +1659,7 @@ func TestSessionNeedsAuthToolsStayInHybridPartition(t *testing.T) {
 	}
 
 	sess.mu.Lock()
-	mcpTools := slices.Clone(sess.mcpTools)
+	mcpTools := slices.Clone(sess.mcp.ToolDefinitions())
 	sess.mu.Unlock()
 	mcpToolNames := make(map[string]bool, len(mcpTools))
 	for _, td := range mcpTools {
@@ -1735,11 +1733,11 @@ func TestSessionInitMCPRegistersProtectedServerFromSavedCredential(t *testing.T)
 	if err := sess.initMCP(); err != nil {
 		t.Fatalf("initMCP: %v", err)
 	}
-	if sess.mcpMgr == nil {
+	if !sess.mcp.HasManager() {
 		t.Fatal("mcpMgr is nil after initMCP with a protected configured server")
 	}
-	if !slices.Contains(sessionAuthToolNames(sess.mcpTools), "protected__echo") {
-		t.Fatalf("mcpTools missing protected__echo; got %v", sessionAuthToolNames(sess.mcpTools))
+	if !slices.Contains(sessionAuthToolNames(sess.mcp.ToolDefinitions()), "protected__echo") {
+		t.Fatalf("mcpTools missing protected__echo; got %v", sessionAuthToolNames(sess.mcp.ToolDefinitions()))
 	}
 	if sess.reg.Get("protected__echo") == nil {
 		t.Fatal("protected__echo was not registered during startup")
@@ -1864,8 +1862,7 @@ func TestMCPOAuthAuthenticatorUsesSessionStoreRoot(t *testing.T) {
 	t.Setenv("EVENER_MCP_OAUTH_STORE_ROOT", envRoot)
 	root := filepath.Join(t.TempDir(), "session", "mcp-oauth")
 
-	sess := &Session{cfg: SessionConfig{MCPOAuthStoreRoot: root}}
-	auth, err := sess.mcpOAuthAuthenticator()
+	auth, err := mcp.OAuthAuthenticator(root, nil)
 	if err != nil {
 		t.Fatalf("mcpOAuthAuthenticator: %v", err)
 	}
@@ -1887,10 +1884,9 @@ func TestMCPOAuthAuthenticatorUsesSessionStoreRoot(t *testing.T) {
 func TestSessionMCPOAuthHTTPClientBoundsDiscoveryTimeout(t *testing.T) {
 	t.Parallel()
 	injected := &http.Client{Timeout: 5 * time.Second}
-	sess := &Session{httpClient: injected}
-	client := sess.mcpOAuthHTTPClient()
-	if client.Timeout != mcpOAuthDiscoveryTimeout {
-		t.Fatalf("mcpOAuthHTTPClient Timeout = %v, want %v", client.Timeout, mcpOAuthDiscoveryTimeout)
+	client := mcp.OAuthHTTPClient(injected)
+	if client.Timeout != mcp.OAuthDiscoveryTimeout {
+		t.Fatalf("mcpOAuthHTTPClient Timeout = %v, want %v", client.Timeout, mcp.OAuthDiscoveryTimeout)
 	}
 	if injected.Timeout != 5*time.Second {
 		t.Fatalf("mcpOAuthHTTPClient mutated injected client Timeout to %v", injected.Timeout)

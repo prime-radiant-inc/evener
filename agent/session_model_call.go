@@ -265,7 +265,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// prompts woken by non-user-input turns without injecting unrelated runtime
 	// diffs (such as an idle SetModel before an attention wake).
 	foldRemoved := s.envContextFoldRemoved.Swap(false)
-	mcpRecovered := s.envContextMCPConnected.Swap(false)
+	mcpRecovered := s.mcp.ConsumeRecoveredFlag()
 	if foldRemoved || (round == 0 && s.communicateContractDrifted()) || (mcpRecovered && s.envContextDue()) {
 		if err := s.maybeAppendEnvironmentContextBeforeTrailingSteering(); err != nil {
 			return preparedModelCall{}, err

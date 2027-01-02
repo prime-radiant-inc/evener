@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/mcpconfig"
@@ -210,7 +211,7 @@ func TestStableShellNotificationExcerptWithReadTranscript_OutputBytesMismatch(t 
 		OutputPath:  outputPath,
 		OutputBytes: 999, // mismatch with actual file size
 	}
-	got := stableShellNotificationExcerptWithReadTranscript("/some/store/jobs.jsonl", rec, delivery.TranscriptReaderAbsent)
+	got := delegatetree.StableShellNotificationExcerpt("/some/store/jobs.jsonl", rec, delivery.TranscriptReaderAbsent)
 	if got.Text != "" {
 		t.Fatalf("expected empty excerpt for bytes mismatch, got %#v", got)
 	}
@@ -236,7 +237,7 @@ func TestStableShellNotificationExcerptWithReadTranscript_DefaultPath(t *testing
 		Type:        jobstore.JobShell,
 		OutputBytes: int64(len(content)),
 	}
-	got := stableShellNotificationExcerptWithReadTranscript(storePath, rec, delivery.TranscriptReaderAbsent)
+	got := delegatetree.StableShellNotificationExcerpt(storePath, rec, delivery.TranscriptReaderAbsent)
 	if got.Text == "" {
 		t.Fatalf("expected non-empty excerpt from default path, got %#v", got)
 	}
@@ -264,7 +265,7 @@ func TestStableShellAttentionContent(t *testing.T) {
 		ChildSessionID:  "child-sess",
 		ToolNameCeiling: []string{"read_transcript"},
 	}
-	got := stableShellAttentionContent("/store/jobs.jsonl", desc, rec)
+	got := delegatetree.StableShellAttentionContent("/store/jobs.jsonl", desc, rec)
 	if got == "" {
 		t.Fatal("expected non-empty content")
 	}
@@ -281,7 +282,7 @@ func TestStableShellAttentionContent(t *testing.T) {
 		OutputPath:  largePath,
 		OutputBytes: int64(len(largeContent)),
 	}
-	largeGot := stableShellAttentionContent("/store/jobs.jsonl", desc, largeRec)
+	largeGot := delegatetree.StableShellAttentionContent("/store/jobs.jsonl", desc, largeRec)
 	if !contains(largeGot, "HEAD_MARKER_") || !contains(largeGot, "_TAIL_MARKER") {
 		t.Fatalf("expected head and tail markers in large stable shell attention, got %q", largeGot)
 	}
@@ -298,7 +299,7 @@ func TestStableShellAttentionContent(t *testing.T) {
 		ToolNameCeiling: []string{"read_transcript", "run_code"},
 		Config:          schema.ConfigSnapshot{CodeMode: true, ToolMode: ToolModeCodeModeOnly},
 	}
-	codeGot := stableShellAttentionContent("/store/jobs.jsonl", codeDesc, largeRec)
+	codeGot := delegatetree.StableShellAttentionContent("/store/jobs.jsonl", codeDesc, largeRec)
 	if !contains(codeGot, "tools.read_transcript") {
 		t.Fatalf("a code_mode_only delegate's stable shell attention must route through run_code's bridge: %q", codeGot)
 	}
@@ -344,7 +345,7 @@ func TestStableShellAttentionContent_FailedJobCarriesSearchCue(t *testing.T) {
 		ChildSessionID:  "child-sess",
 		ToolNameCeiling: []string{"read_transcript"},
 	}
-	got := stableShellAttentionContent(filepath.Join(dir, "store.jsonl"), desc, rec)
+	got := delegatetree.StableShellAttentionContent(filepath.Join(dir, "store.jsonl"), desc, rec)
 	for _, want := range []string{
 		`search failures with read_transcript(transcript_ref="job:jfail"`,
 		"HEAD_MARKER_",

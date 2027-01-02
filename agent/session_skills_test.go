@@ -755,7 +755,7 @@ func TestRolePreloadDropsUnfollowableSkillForIncapableDelegate(t *testing.T) {
 	if !s.memorySaveInstructionsEnabled() {
 		t.Fatal("fixture parent must be able to save memory, or the role preload never passes the parent gate")
 	}
-	s.pluginAgents["preload-role"] = plugin.Agent{
+	s.plugins.agents["preload-role"] = plugin.Agent{
 		Name: "preload-role", PluginName: "test", AllTools: true,
 		SystemPrompt: "preload role",
 		Skills:       []string{gardeningMemorySkillName, followablePreloadName},

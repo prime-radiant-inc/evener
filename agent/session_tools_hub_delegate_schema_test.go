@@ -157,7 +157,7 @@ func TestHubDelegateSchemaCarriesTheCurrentRoster(t *testing.T) {
 	// A role whose default tools include a tool the session registers, so its
 	// roster entry is neither empty nor trivially stable.
 	root.mu.Lock()
-	root.pluginAgents["schema-probe"] = plugin.Agent{
+	root.plugins.agents["schema-probe"] = plugin.Agent{
 		Name:       "schema-probe",
 		Tools:      []string{"read_file", "shell"},
 		PluginName: "test",
@@ -188,7 +188,7 @@ func TestHubDelegateSchemaCarriesTheCurrentRoster(t *testing.T) {
 	// roster without touching the registry's delegate definition, which is the
 	// state Manager composition would otherwise freeze.
 	root.mu.Lock()
-	root.pluginAgents["late-role"] = plugin.Agent{
+	root.plugins.agents["late-role"] = plugin.Agent{
 		Name:       "late-role",
 		Tools:      []string{"read_file"},
 		PluginName: "test",
@@ -214,7 +214,7 @@ func TestHubRosterWriteLeavesThePublishedSchemaAlone(t *testing.T) {
 	t.Parallel()
 	root := newManagerHubRoot(t, newMessagingAdapter(), nil)
 	root.mu.Lock()
-	root.pluginAgents["schema-probe"] = plugin.Agent{
+	root.plugins.agents["schema-probe"] = plugin.Agent{
 		Name:       "schema-probe",
 		Tools:      []string{"read_file"},
 		PluginName: "test",
@@ -243,7 +243,7 @@ func TestHubRosterWriteLeavesThePublishedSchemaAlone(t *testing.T) {
 	// differs from the one already baked into the registration. Writing an
 	// identical string would be invisible through a shared map, and the test
 	// would pass with the aliasing still there.
-	root.pluginAgents["late-role"] = plugin.Agent{
+	root.plugins.agents["late-role"] = plugin.Agent{
 		Name:       "late-role",
 		Tools:      []string{"read_file"},
 		PluginName: "test",
@@ -277,7 +277,7 @@ func TestManagerAndOrdinaryDelegateSchemasAgreeOnTheRoster(t *testing.T) {
 		root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = manager })
 		root.mu.Lock()
 		defer root.mu.Unlock()
-		root.pluginAgents["schema-probe"] = plugin.Agent{
+		root.plugins.agents["schema-probe"] = plugin.Agent{
 			Name:       "schema-probe",
 			Tools:      []string{"read_file", "shell"},
 			PluginName: "test",
@@ -302,7 +302,7 @@ func TestManagerAndOrdinaryDelegateSchemasAgreeOnTheRoster(t *testing.T) {
 	root := newManagerHubRoot(t, newMessagingAdapter(), nil)
 	root.mu.Lock()
 	defer root.mu.Unlock()
-	root.pluginAgents["schema-probe"] = plugin.Agent{Name: "schema-probe", Tools: []string{"read_file"}, PluginName: "test"}
+	root.plugins.agents["schema-probe"] = plugin.Agent{Name: "schema-probe", Tools: []string{"read_file"}, PluginName: "test"}
 	root.rebuildToolDefsCache()
 	first := descriptionOfRegisteredDelegate(t, root)
 	for range 3 {

@@ -1165,7 +1165,7 @@ continue working throughout.
 and [RegisterTools](../../agent/internal/mcp/manager.go#L391) leave a
 first-connect failure unregistered; [RetryFailed](../../agent/internal/mcp/manager.go#L560)
 redials it and reports the recovery.
-[retryFailedMCP](../../agent/session_mcp.go) applies the tool policy and
+[retryFailedMCP](../../agent/session_plugins.go) applies the tool policy and
 rebuilds the caches, and the round loop calls it before each round's request.
 `TestNewManager_SiblingSurvivesFailure` is a useful isolation control;
 the recovery itself is covered by the session-level tests against the stdio
@@ -1447,7 +1447,7 @@ These are useful patterns and preservation checks, rather than new fix requests.
 - MCP connection recovery carries the structured `mcp_reconnected` code.
   [Shared warning classification](../../appwire-client/typescript/warnings.ts)
   keeps direct warnings and overlay notices quiet at Full and hides them at
-  normal detail. The [connection notice](../../agent/session_mcp.go) describes
+  normal detail. The [connection notice](../../agent/internal/mcp/runtime.go) describes
   only restored connectivity; failed retries, interruptions and required
   sign-in remain independently visible. The [MCP architecture](../internals/architecture.md)
   describes the producer and presentation contract.
