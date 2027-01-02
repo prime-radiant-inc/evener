@@ -589,12 +589,10 @@ export function createThreadsRecovery(deps: ThreadsRecoveryDeps) {
       return queuedMutationProjection;
     },
     retryBlockedBySnapshot,
-    retryBlockedForTarget,
     retryBlockedMutation,
     editQueuedMutation,
     removeQueuedMutation,
     installQueuedMutationProjection,
-    captureRecoveryStopBarrier,
     readRecoveryWithStopEpoch,
     updateRecoveryMutation,
     preserveRecoveryMutation,

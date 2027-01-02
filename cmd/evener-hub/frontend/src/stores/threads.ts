@@ -32,8 +32,7 @@ import type { BodyHydrator } from "./bodyHydrator";
 import { attachCacheChannel, resetCacheLifetimeForTests } from "./cacheLifetime";
 import { connectedClientPort, connectionStore } from "./connection";
 import { installEntryRouteHost, resetEntryTranscriptRoutesForTests } from "./entryTranscriptRoutes";
-import { resetHumanNoteDrafts } from "./humanNoteDrafts";
-import type { MutationOutboxOptions, MutationOutboxRecord } from "./mutationOutbox";
+import type { MutationOutboxOptions, MutationOutboxRecord, MutationRecord } from "./mutationOutbox";
 import type { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
 import {
   outlineHydratorFor,
@@ -42,7 +41,6 @@ import {
 } from "./outlineTranscriptSync";
 import { createReadyGenerationCallback } from "./readyGenerationCallback";
 import { ShardedMap, shardedMap } from "./shardedMap";
-import { resetTasksPanelStoreForTests } from "./tasksPanel";
 import {
   backgroundHeldRefs,
   backgroundLeaseSequence,
@@ -583,8 +581,36 @@ let createMutationBroadcastChannelForTests: NonNullable<MutationOutboxOptions["c
 
 const mutationPersistenceListeners = new Set<MutationPersistenceListener>();
 const unsentMessageListeners = new Set<UnsentMessageListener>();
+const humanNoteAckListeners = new Set<(record: MutationRecord, note: string) => void>();
+const threadsTestResetListeners = new Set<() => void>();
 
-// The reactive form of retryBlockedForTarget for a component rendering a
+export function subscribeHumanNoteAcknowledgements(
+  listener: (record: MutationRecord, note: string) => void,
+): () => void {
+  humanNoteAckListeners.add(listener);
+  return () => {
+    humanNoteAckListeners.delete(listener);
+  };
+}
+
+function notifyHumanNoteAcknowledged(record: MutationRecord, note: string): void {
+  for (const listener of humanNoteAckListeners) {
+    try {
+      listener(record, note);
+    } catch (error) {
+      console.error("Human note acknowledgement listener failed", error);
+    }
+  }
+}
+
+export function registerThreadsTestReset(listener: () => void): () => void {
+  threadsTestResetListeners.add(listener);
+  return () => {
+    threadsTestResetListeners.delete(listener);
+  };
+}
+
+// The reactive form of threadsRecovery's retryBlockedForTarget for a component rendering a
 // row's Retry affordance: subscribes to exactly that function's inputs (the
 // target's status type, its mutation authority, its restart obligation, its
 // storage-blocked fence) and nothing else, so a row re-renders precisely
@@ -1664,6 +1690,7 @@ const outboxRuntime = createThreadsOutboxRuntime({
   inflightHydrates,
   mutationPersistenceListeners,
   unsentMessageListeners,
+  onHumanNoteAcknowledged: notifyHumanNoteAcknowledged,
   mutationStateGenerations,
   notesLatestIntentSequences,
   notesUpdateGenerations,
@@ -1778,7 +1805,6 @@ const {
   endStop,
   armShutdownDispatchGate,
   resumeStopFence,
-  resumeStopBaseline,
   resumeFencedForSend,
   endResumeSwap,
   resumeSwapTargetFor,
@@ -1786,12 +1812,10 @@ const {
 } = resumeStop;
 const {
   retryBlockedBySnapshot,
-  retryBlockedForTarget,
   retryBlockedMutation,
   editQueuedMutation,
   removeQueuedMutation,
   installQueuedMutationProjection,
-  captureRecoveryStopBarrier,
   readRecoveryWithStopEpoch,
   updateRecoveryMutation,
   preserveRecoveryMutation,
@@ -1807,8 +1831,6 @@ const {
   retryPendingInputNow,
   beginSharedSubmission,
   endSharedSubmission,
-  resumeOnlyModel,
-  sendResumesModel,
   sendDrivenModel,
   resumeOnlyDispatchable,
   noteSaveWaits,
@@ -1821,7 +1843,6 @@ const {
 } = enqueue;
 
 export {
-  captureRecoveryStopBarrier,
   discardRecoveryMutation,
   editQueuedMutation,
   hasBlockedUnknown,
@@ -1840,15 +1861,11 @@ export {
   removeQueuedMutation,
   resendRecoveryMutation,
   resumeOnlyDispatchable,
-  resumeOnlyModel,
-  resumeStopBaseline,
   resumeStopFence,
   retryBlockedBySnapshot,
-  retryBlockedForTarget,
   retryBlockedMutation,
   retryUnansweredClear,
   sendDrivenModel,
-  sendResumesModel,
   setPendingProjectionLoaded,
   subscribeDirectSendAdmission,
   subscribeMutationPersistence,
@@ -2291,9 +2308,8 @@ export function resetThreadsStoreForTests(): void {
   currentThreadIds.clear();
   currentRefsByThreadId.clear();
   resumeStop.reset();
-  resetHumanNoteDrafts();
+  for (const reset of threadsTestResetListeners) reset();
   notesLatestIntentSequences.clear();
-  resetTasksPanelStoreForTests();
   if (mutationRuntime) {
     mutationRuntime.active = false;
     void mutationRuntime.outbox.stop();

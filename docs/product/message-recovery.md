@@ -167,7 +167,7 @@ browser [sends the original again by itself](#a-message-whose-session-has-no-dae
 uncertain, and let later messages move.
 
 The pending row offers that **Retry** only when the press could act:
-`retryBlockedForTarget` (`cmd/evener-hub/frontend/src/stores/threads.ts`)
+`retryBlockedForTarget` (`cmd/evener-hub/frontend/src/stores/threadsRecovery.ts`)
 reads the row's own target — the snapshot flags a press consults, plus the
 target's storage-blocked fence — so a fenced target keeps Retry disabled
 exactly as its press would refuse.
