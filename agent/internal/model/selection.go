@@ -1,9 +1,13 @@
 package model
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -302,4 +306,130 @@ type PendingSwitch struct {
 	// Profile. The metadata names them beside the pick, because a restore
 	// refuses a saved fallback its model cannot use.
 	Fallbacks []string
+}
+
+// ResolveSwitchProfile resolves target to the profile it lands on. A target
+// whose instance the caller named resolves on that instance, so a model the
+// current instance also serves under a namespaced id keeps neither the model
+// nor the instance: the reader picked the direct row. A target that names only
+// a ref keeps the historic classification (CrossProviderRef, then WithModel).
+func ResolveSwitchProfile(base *provider.Profile, target SwitchTarget, resolve func(string) (*provider.Profile, error), client *llm.Client) (*provider.Profile, bool, error) {
+	if target.CrossProviderFrom(base) {
+		var resolved *provider.Profile
+		if resolve != nil {
+			var err error
+			resolved, err = resolve(target.Ref())
+			if err != nil {
+				// The ref may qualify its instance instead of passing it
+				// separately, so the refusal names alternatives for whichever
+				// instance the resolver was asked about.
+				ref := registry.ParseRef(target.Ref())
+				instance := ref.Instance
+				if instance == "" {
+					instance = client.DefaultProvider()
+				}
+				err = client.CodexRosterRefusal(instance, ref.Model, err)
+				return nil, false, err
+			}
+		}
+		if resolved != nil {
+			if cheapModelRef := base.CheapModelRefString(); cheapModelRef != "" {
+				resolved = provider.WithCheapModel(resolved, cheapModelRef)
+			}
+			return resolved, true, nil
+		}
+		if target.Explicit() {
+			return nil, false, fmt.Errorf("provider %q is not configured", target.Provider)
+		}
+	}
+	return base.WithModel(target.Ref()), false, nil
+}
+
+// PrimeCodexRoster fetches the target instance's live listing when a named
+// model is a Codex id the bundled roster does not carry. Callers run this
+// outside the session lock, passing their snapshotted base profile; a failure
+// leaves the resolve to report its authoritative error.
+func PrimeCodexRoster(client *llm.Client, base *provider.Profile, sessionID, ref string) (string, *llm.ModelListing) {
+	ref = strings.TrimSpace(ref)
+	instance, modelName, ok := strings.Cut(ref, "/")
+	if !ok || instance == "" || client == nil {
+		return "", nil
+	}
+	if base != nil && strings.EqualFold(instance, base.ID()) {
+		return "", nil
+	}
+	r := client.Registry()
+	if base != nil {
+		if res, err := r.ResolveInstanceModelFacts(base.ID(), ref); err == nil && !res.Synthesized && !registry.BoolValue(res.Model.Disabled) {
+			// The current instance already serves this namespaced id; the
+			// first segment is a model namespace, not a provider switch.
+			return "", nil
+		}
+	}
+	if !r.HasInstance(instance) {
+		// A namespaced model on the current instance (an OpenRouter
+		// "anthropic/..." id) is not a provider switch. Resolving the raw
+		// ref would name the anthropic instance and mint its credential.
+		return "", nil
+	}
+	if _, err := r.ResolveInstanceModelFacts(instance, modelName); err == nil || !errors.Is(err, registry.ErrCodexModelNotListed) {
+		return "", nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), llm.LiveModelListTimeout)
+	defer cancel()
+	if sessionID != "" {
+		ctx = llm.WithAPILogContext(ctx, sessionID)
+	}
+	listing, err := client.Models(ctx, instance)
+	if err != nil || !listing.Usable {
+		return "", nil
+	}
+	return instance, &listing
+}
+
+// SwitchMarkerParams collects the inputs to BuildSwitchMarkerText so the call
+// site names each field rather than relying on positional order.
+type SwitchMarkerParams struct {
+	OldProfile                *provider.Profile
+	NextProfile               *provider.Profile
+	ContextWarning            bool
+	ContextWarningPct         int
+	ContextUsedTokens         int
+	CompactionThresholdTokens int
+	// ContextWindowAssumed and AssumedWindowTokens describe the window the
+	// warning percentage is measured against when it is the unknown-window
+	// assumption, not a size anything vouches for.
+	ContextWindowAssumed bool
+	AssumedWindowTokens  int
+	DroppedFallbacks     []string
+	// OrphanedToolResultMedia counts tool-result media payloads already in the
+	// transcript that the new target cannot see. Request assembly drops their
+	// bytes (#4217); the marker makes that drop visible instead of silent. The
+	// same count covers images and documents once a protocol carries one.
+	OrphanedToolResultMedia int
+}
+
+// BuildSwitchMarkerText renders the persisted model-switch marker text:
+// "Switched model: <old provider/model> → <new provider/model>", with warning
+// lines appended when estimated context usage exceeds the new profile's
+// compaction threshold, the switch dropped now-invalid model fallbacks, or
+// tool-result media became unreadable by the new target.
+func BuildSwitchMarkerText(p SwitchMarkerParams) string {
+	lines := []string{fmt.Sprintf("Switched model: %s/%s → %s/%s", p.OldProfile.ID(), p.OldProfile.Model(), p.NextProfile.ID(), p.NextProfile.Model())}
+	if p.ContextWarning {
+		if p.CompactionThresholdTokens > 0 {
+			lines = append(lines, fmt.Sprintf("Warning: context usage (~%d tokens) is over %s/%s's compaction threshold (%d tokens).", p.ContextUsedTokens, p.NextProfile.ID(), p.NextProfile.Model(), p.CompactionThresholdTokens))
+		} else if p.ContextWindowAssumed {
+			lines = append(lines, fmt.Sprintf("Warning: context usage is at ~%d%% of %s's assumed context window (~%d tokens), over the compaction threshold.", p.ContextWarningPct, p.NextProfile.ID(), p.AssumedWindowTokens))
+		} else {
+			lines = append(lines, fmt.Sprintf("Warning: context usage is at ~%d%% of %s's context window, over the compaction threshold.", p.ContextWarningPct, p.NextProfile.ID()))
+		}
+	}
+	if len(p.DroppedFallbacks) > 0 {
+		lines = append(lines, fmt.Sprintf("Warning: dropped model fallbacks no longer valid for %s: %s", p.NextProfile.ID(), strings.Join(p.DroppedFallbacks, ", ")))
+	}
+	if p.OrphanedToolResultMedia > 0 {
+		lines = append(lines, fmt.Sprintf("Warning: %s read earlier in this session cannot be seen by %s; they stay in the transcript but are omitted from requests.", sysmsg.PluralizedUnit(p.OrphanedToolResultMedia, "tool-result media item"), p.NextProfile.ID()))
+	}
+	return strings.Join(lines, "\n")
 }

@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -702,5 +703,24 @@ func TestModelFallbackEligible_ProviderUnhealthy(t *testing.T) {
 				t.Fatalf("FallbackEligible(%v) = true, want false", err)
 			}
 		})
+	}
+}
+
+// TestModelSwitchMarkerCarriesTheOrphanCount pins the marker plumbing without
+// pinning prose: a nonzero count changes the marker and the count appears in
+// it; a zero count leaves the bare switch line.
+func TestModelSwitchMarkerCarriesTheOrphanCount(t *testing.T) {
+	t.Parallel()
+	from, to := provider.NewOpenAIProfile("gpt-5.2"), provider.NewOpenAIProfile("gpt-5.4")
+	bare := BuildSwitchMarkerText(SwitchMarkerParams{OldProfile: from, NextProfile: to})
+	one := BuildSwitchMarkerText(SwitchMarkerParams{OldProfile: from, NextProfile: to, OrphanedToolResultMedia: 1})
+	if one == bare {
+		t.Fatal("a nonzero orphan count did not change the marker")
+	}
+	if !strings.Contains(one, "1") {
+		t.Fatalf("marker = %q, want the orphan count", one)
+	}
+	if zero := BuildSwitchMarkerText(SwitchMarkerParams{OldProfile: from, NextProfile: to, OrphanedToolResultMedia: 0}); zero != bare {
+		t.Fatalf("a zero count changed the marker: %q", zero)
 	}
 }

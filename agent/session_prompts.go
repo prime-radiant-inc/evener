@@ -1,11 +1,18 @@
 package agent
 
 import (
+	"bytes"
+	_ "embed"
 	"encoding/json"
 	"fmt"
+	"io/fs"
+	"maps"
 	"math"
 	"os"
+	"slices"
 	"strings"
+	"sync"
+	"text/template"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
@@ -15,14 +22,138 @@ import (
 	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/workspace"
+	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
+	"primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/internal/bundled"
 	"primeradiant.com/evener/internal/commitprovenance"
 	"primeradiant.com/evener/llm"
 )
+
+// ProjectDoc holds a single loaded project instruction file: its identifier
+// path and raw content.
+type ProjectDoc = workspace.InstructionDoc
+
+// UserDocFile is the personal instructions file evener loads from the user
+// config root ahead of every repo's own project docs.
+const UserDocFile = "AGENTS.md"
+
+// Serial lifecycle tests can override the per-command bound for a session
+// snapshot without changing the defaults used by other workspace callers.
+var gitExecTimeout = workspace.DefaultGitExecTimeout()
+
+// snapshotEnvironmentInfo reads the environment snapshot used by this session.
+// Tests can inject the host boundary while exercising the real lifecycle.
+func (s *Session) snapshotEnvironmentInfo(env execenv.ExecutionEnvironment) schema.EnvironmentInfo {
+	if snapshot := s.cfg.testOnly.environmentInfo; snapshot != nil {
+		return snapshot(env, s.sclock())
+	}
+	return workspace.SnapshotEnvironment(env, s.sclock())
+}
+
+// systemPromptTemplateLabel names the embedded template in PROMPT_LOADED
+// events.
+const systemPromptTemplateLabel = "embedded:prompts/system.md.tmpl"
+
+//go:embed prompts/system.md.tmpl
+var systemPromptTemplateSource string
+
+// systemPromptTemplate is parsed once, at package initialization: a template
+// that does not parse fails every test in the package instead of failing a
+// session at render time.
+var systemPromptTemplate = template.Must(template.New("system.md.tmpl").Parse(systemPromptTemplateSource))
+
+// executeSystemPromptTemplate renders the system prompt for data. It is a
+// variable so a test can force a render failure.
+var executeSystemPromptTemplate = func(data promptData) (string, error) {
+	var buf bytes.Buffer
+	if err := systemPromptTemplate.Execute(&buf, data); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(collapseBlankLines(buf.String())), nil
+}
+
+// promptSource describes one input to the composed system prompt, reported in
+// a PROMPT_LOADED event.
+type promptSource struct {
+	Label string
+	Size  int
+}
+
+// collapseBlankLines reduces runs of 3+ consecutive newlines to 2
+// (one blank line between sections).
+func collapseBlankLines(s string) string {
+	for strings.Contains(s, "\n\n\n") {
+		s = strings.ReplaceAll(s, "\n\n\n", "\n\n")
+	}
+	return s
+}
+
+var builtinAgentsCache struct {
+	once   sync.Once
+	agents map[string]plugin.Agent
+	err    error
+}
+
+// BuiltinAgentNames returns the embedded role names in display order.
+// Session-specific roles contributed by plugins are resolved separately.
+func BuiltinAgentNames() ([]string, error) {
+	roles, err := builtinAgents()
+	if err != nil {
+		return nil, err
+	}
+	return slices.Sorted(maps.Keys(roles)), nil
+}
+
+// builtinAgents parses and returns the core agents embedded directly into the
+// binary. These are keyed by their public name (no plugin prefix).
+func builtinAgents() (map[string]plugin.Agent, error) {
+	builtinAgentsCache.once.Do(func() {
+		builtinAgentsCache.agents, builtinAgentsCache.err = loadBuiltinAgents()
+	})
+	if builtinAgentsCache.err != nil {
+		return nil, builtinAgentsCache.err
+	}
+	return cloneBuiltinAgents(builtinAgentsCache.agents), nil
+}
+
+func loadBuiltinAgents() (map[string]plugin.Agent, error) {
+	agentsFS := bundled.Agents()
+	entries, err := fs.ReadDir(agentsFS, ".")
+	if err != nil {
+		return nil, fmt.Errorf("reading embedded agents dir: %w", err)
+	}
+	agents := make(map[string]plugin.Agent, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
+			continue
+		}
+		data, err := fs.ReadFile(agentsFS, entry.Name())
+		if err != nil {
+			return nil, fmt.Errorf("reading embedded agent %s: %w", entry.Name(), err)
+		}
+		agent, err := plugin.ParseAgent(data, "builtin")
+		if err != nil {
+			return nil, fmt.Errorf("parsing embedded agent %s: %w", entry.Name(), err)
+		}
+		agents[agent.Name] = agent
+	}
+	return agents, nil
+}
+
+func cloneBuiltinAgents(in map[string]plugin.Agent) map[string]plugin.Agent {
+	out := make(map[string]plugin.Agent, len(in))
+	for name, agent := range in {
+		agent.Tools = append([]string(nil), agent.Tools...)
+		agent.Skills = append([]string(nil), agent.Skills...)
+		agent.Tasks = append([]task.TaskTemplate(nil), agent.Tasks...)
+		out[name] = agent
+	}
+	return out
+}
 
 func renderResourceCapsJSON(cpus float64, memoryMB int64) string {
 	if cpus <= 0 || math.IsNaN(cpus) || math.IsInf(cpus, 0) {
@@ -96,7 +227,7 @@ func (s *Session) installLaunchSystemPrompt(env execenv.ExecutionEnvironment, re
 	// Load instruction docs only when rendering a fresh launch prompt.
 	path := workspace.PersonalDocPath(s.cfg.AgentsDocPath, UserDocFile)
 	docs, overflow := workspace.LoadInstructionDocs(s.currentEnv(), path, s.profile.ProjectDocFiles()...)
-	s.projectDocs = projectDocs(docs)
+	s.projectDocs = docs
 	if overflow != nil {
 		s.projectDocsTruncated = true
 		// A truncated doc silently drops the tail of the user's standing

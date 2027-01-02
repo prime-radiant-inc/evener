@@ -767,7 +767,7 @@ Primary and fallback requests use the same [effort rule](../../agent/internal/mo
 with the chosen model's capabilities. Before the session records a reply or
 runs its tools, the [response guard](../../agent/internal/model/live_rollover.go)
 cuts off any turn the model invented after a forged turn boundary.
-The [prepared call](../../agent/prepared_model_call.go) carries that attempt's
+The [prepared call](../../agent/session_model_switch.go) carries that attempt's
 priced request and original inputs for fallback. The [model round](../../agent/internal/model/round.go)
 keeps retry evidence across routes and selects the best partial reply.
 Each [stream attempt](../../agent/internal/model/attempt.go) owns the
@@ -806,7 +806,7 @@ queues missing schemas.
 A tool-image [byte retry](../../agent/internal/model/replay/image_budget.go)
 owns up to three smaller requests in the same round, their cumulative omissions
 and successful cutoff; the session reprices each request, resets and sends it,
-and emits the omission [warning](../../agent/provider_image_budget.go). Replay
+and emits the omission [warning](../../agent/session_model_switch.go). Replay
 applies the learned image byte budget before token admission for that provider
 and model. Only request copies lose older tool images. Exhaustion returns the
 provider error without stripping documents or compacting history.
