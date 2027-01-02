@@ -23,6 +23,16 @@ import type { ReceivedTranscriptUpdate } from "./transcriptResidency";
 
 type PublicationStore = StoreApi<ThreadsStoreState>;
 
+export function replaceThread(
+  models: ReadonlyMap<string, ThreadModel>,
+  ref: string,
+  update: (model: ThreadModel) => ThreadModel,
+): ReadonlyMap<string, ThreadModel> {
+  const current = models.get(ref);
+  if (!current) return models;
+  return shardedMap(models).with(ref, update(current));
+}
+
 // Returns notices withheld while a pruned display restored its recorded
 // bodies. The restoring paint consumes the hold itself; this covers a lookup
 // that was superseded or outpaced by the read.

@@ -36,6 +36,15 @@ import type {
 import type { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
 import { createSecureUUID } from "./secureUUID";
 import { isStorageTimeout, mapConflict } from "./threadsErrors";
+import {
+  decrementInflightDurableEnqueue,
+  deleteDispatchableRef,
+  getInflightDurableEnqueueCount,
+  hasUndeliveredMutation,
+  incrementInflightDurableEnqueue,
+  noteMutationStateChange,
+  noteUndeliveredMutation,
+} from "./threadsOutboxState";
 import type { ComposerMutationRoute, ComposerSubmission, DirectSendAdmission, ThreadsStoreState } from "./threadsTypes";
 
 export type { ComposerSubmission };
@@ -52,12 +61,6 @@ export interface MutationRuntime {
   idleRecovery: Map<string, { key: string; retryAt: number }>;
   start: Promise<void>;
   active: boolean;
-}
-
-export interface OutboxWriteDeps {
-  noteMutationStateChange: (ref: string) => void;
-  noteUndeliveredMutation: (ref: string, clientMutationId: string) => void;
-  inflightDurableEnqueues: Map<string, number>;
 }
 
 function attachmentBlob(attachment: InputAttachment): Blob {
@@ -375,112 +378,57 @@ export function admitDirectSend(
     requireArmed: boolean,
     options?: { storageBlockedAdmissible?: boolean },
   ) => AppwireClientLike | null,
-  hasUndeliveredMutation: (ref: string) => boolean,
-  inflightDurableEnqueues: ReadonlyMap<string, number>,
   options?: { storageBlockedAdmissible?: boolean },
 ): AppwireClientLike | null {
   const client = currentDispatchClient(ref, intent.method, false, options);
-  if (client === null || hasUndeliveredMutation(ref) || (inflightDurableEnqueues.get(ref) ?? 0) > 0) return null;
+  if (client === null || hasUndeliveredMutation(ref) || getInflightDurableEnqueueCount(ref) > 0) return null;
   return client;
 }
 
-// Decrement a ref's in-flight durable-enqueue count, dropping the entry at
-// zero. Paired exactly with the increment in enqueueMutationIntent and
-// trackOutboxWrite, on both the settle and the throw path. A release with no
-// matching acquire is a bookkeeping bug, not a normal case, so it throws rather
-// than defaulting the missing entry to 1 - that default would also hide a
-// double release or a mid-flight reset.
-export function releaseInflightDurableEnqueue(ref: string, inflightDurableEnqueues: Map<string, number>): void {
-  const current = inflightDurableEnqueues.get(ref);
-  if (current === undefined) {
+export function releaseInflightDurableEnqueue(ref: string): void {
+  if (getInflightDurableEnqueueCount(ref) === 0) {
     throw new Error(`threads store: released an in-flight durable enqueue for ${ref} that was never acquired`);
   }
-  if (current > 1) inflightDurableEnqueues.set(ref, current - 1);
-  else inflightDurableEnqueues.delete(ref);
+  decrementInflightDurableEnqueue(ref);
 }
 
-// Register an outbox write that can create or re-queue rows this tab now owes
-// delivery (resendRecovery, the Retry mint, the reconcile's automatic
-// requeue), not only the send funnel. It is counted in flight for the
-// fallback's concurrent-enqueue guard, and the ref is marked as holding
-// undelivered work for every row the write commits that is not canceled.
-// Without this the guard's in-memory state stays stale-empty until an async
-// refresh reads the rows back - and if storage wedges first, a fallback send
-// jumps the rows that were just written. Every caller names the rows it wrote:
-// a reopened recovery row keeps its id, a resend returns the new record, and
-// the reconcile's restore returns the rows it re-queued, so the settle that
-// proves delivery can resolve each. (Writes that only REMOVE or cancel rows -
-// discardRecovery, updateRecoveryInput, discardCanceled, discardCanceledOfInstance,
-// cancelUnattempted - need no registration: they never create undelivered
-// work, and the next refresh/hydration recomputes the ids from the records
-// when it can read them.)
-// The registration rule for rows an outbox write committed, in one place: the
-// write changed the ref's outbox (in-flight reads are stale whether or not the
-// rows it touched are undelivered work), and every committed row that is not
-// canceled is undelivered work this tab owes. Both the in-flight-counting
-// wrapper and the reconcile's registration-only requeue call this.
 export function noteCommittedOutboxRows(
   ref: string,
   committed: Array<{ clientMutationId: string; undelivered: boolean }>,
-  deps: OutboxWriteDeps,
 ): void {
   if (committed.length === 0) return;
-  deps.noteMutationStateChange(ref);
-  for (const row of committed) if (row.undelivered) deps.noteUndeliveredMutation(ref, row.clientMutationId);
+  noteMutationStateChange(ref);
+  for (const row of committed) if (row.undelivered) noteUndeliveredMutation(ref, row.clientMutationId);
 }
 
 async function trackOutboxWriteRows<T>(
   ref: string,
   write: () => Promise<T>,
   committedRows: (result: T) => Array<{ clientMutationId: string; undelivered: boolean }>,
-  deps: OutboxWriteDeps,
 ): Promise<T> {
-  deps.inflightDurableEnqueues.set(ref, (deps.inflightDurableEnqueues.get(ref) ?? 0) + 1);
+  incrementInflightDurableEnqueue(ref);
   try {
     const result = await write();
-    noteCommittedOutboxRows(ref, committedRows(result), deps);
+    noteCommittedOutboxRows(ref, committedRows(result));
     return result;
   } finally {
-    releaseInflightDurableEnqueue(ref, deps.inflightDurableEnqueues);
+    releaseInflightDurableEnqueue(ref);
   }
 }
 
-// The single-row shape most writes take, delegating to the rows primitive so
-// the in-flight accounting and the read-invalidation rule keep one home.
 export async function trackOutboxWrite<T>(
   ref: string,
   write: () => Promise<T>,
   committedRow: (result: T) => { clientMutationId: string; undelivered: boolean } | undefined,
-  deps: OutboxWriteDeps,
 ): Promise<T> {
-  return trackOutboxWriteRows(
-    ref,
-    write,
-    (result) => {
-      const committed = committedRow(result);
-      return committed === undefined ? [] : [committed];
-    },
-    deps,
-  );
+  return trackOutboxWriteRows(ref, write, (result) => {
+    const committed = committedRow(result);
+    return committed === undefined ? [] : [committed];
+  });
 }
 
-// Remove a ref's dispatch arm once the ref is genuinely idle: it has no
-// undelivered durable work (a non-canceled outbox row) and no durable enqueue
-// still in flight. Ownership is deliberately NOT consulted - the arm is shared
-// state, and with ownership two clicks can each decline to remove it (A's
-// because B was still in flight at A's failure, B's because B never added it),
-// leaving a stale arm with no durable row behind it. Quiescence is exactly the
-// state in which an arm has nothing left to dispatch, so a stale one should go.
-// the mutation pins is NOT read here either: it is a retention pin, and a ref
-// whose only row is canceled (which leaves only on an explicit Retry or the
-// thread going away) stays pinned forever.
-export function disarmQuiescedMutationArm(
-  ref: string,
-  hasUndeliveredMutation: (ref: string) => boolean,
-  inflightDurableEnqueues: ReadonlyMap<string, number>,
-  deleteDispatchableRef: (ref: string) => void,
-): void {
-  if (!hasUndeliveredMutation(ref) && (inflightDurableEnqueues.get(ref) ?? 0) === 0) {
+export function disarmQuiescedMutationArm(ref: string): void {
+  if (!hasUndeliveredMutation(ref) && getInflightDurableEnqueueCount(ref) === 0) {
     deleteDispatchableRef(ref);
   }
 }

@@ -438,12 +438,13 @@ import Testing
     func bands(
         _ live: [NavigationSessionSummary],
         _ needsYou: [NavigationSessionSummary] = [],
+        order: ProjectSessionOrder = .created,
         seen: @escaping (NavigationSessionSummary) -> Bool = { _ in false },
         moved: @escaping (NavigationSessionSummary) -> Bool = { _ in false },
         activity: @escaping (String) -> SessionActivity? = { _ in nil }
     ) -> BoardBands {
         BoardClassifier(needsYouSection: needsYou, isSeen: seen, movedSinceSeen: moved, activity: activity)
-            .bands(live: live, needsYou: needsYou)
+            .bands(live: live, needsYou: needsYou, order: order)
     }
 
     @Test func includesOwnErrorsWhileDelegateFailuresStayOut() {
@@ -515,6 +516,53 @@ import Testing
         #expect(result.working.map(\.ref) == ["work-a", "work-b"])
         #expect(result.idle.map(\.ref) == ["done-new", "seen-new", "seen-old", "done-old"])
         #expect(result.idle.map(\.unseen) == [true, false, false, true])
+    }
+
+    @Test func liveProjectManagersLeadEveryBandInBothDateOrders() {
+        func manager(_ ref: String, state: String = "idle", _ edit: (inout NavigationSessionSummary) -> Void = { _ in })
+            -> NavigationSessionSummary
+        {
+            row(ref) { summary in
+                summary.state = state
+                summary.manager = true
+                summary.projectManager = true
+                edit(&summary)
+            }
+        }
+        let needsYou = [
+            row("needs-old") { $0.state = "awaiting"; $0.askPending = true; $0.createdAt = at(10); $0.updatedAt = at(30) },
+            manager("needs-pm", state: "awaiting") {
+                $0.askPending = true; $0.createdAt = at(1); $0.updatedAt = at(2)
+            },
+            row("needs-new") { $0.state = "awaiting"; $0.askPending = true; $0.createdAt = at(20); $0.updatedAt = at(21) },
+        ]
+        let live = [
+            row("work-old") { $0.state = "active"; $0.createdAt = at(10); $0.updatedAt = at(30) },
+            manager("work-pm", state: "active") { $0.createdAt = at(1); $0.updatedAt = at(2) },
+            row("work-new") { $0.state = "active"; $0.createdAt = at(20); $0.updatedAt = at(21) },
+            row("wait-old") { $0.wakePending = true; $0.createdAt = at(10); $0.updatedAt = at(30) },
+            manager("wait-pm") { $0.wakePending = true; $0.createdAt = at(1); $0.updatedAt = at(2) },
+            row("wait-new") { $0.wakePending = true; $0.createdAt = at(20); $0.updatedAt = at(21) },
+            row("idle-new") { $0.createdAt = at(20); $0.updatedAt = at(21) },
+            manager("idle-pm-a") { $0.createdAt = at(2); $0.updatedAt = at(5) },
+            manager("idle-pm-b") { $0.createdAt = at(1); $0.updatedAt = at(8) },
+            row("idle-old") { $0.createdAt = at(10); $0.updatedAt = at(30) },
+        ]
+
+        let created = bands(live, needsYou, order: .created)
+        #expect(created.needsYou.map(\.ref) == ["needs-pm", "needs-new", "needs-old"])
+        #expect(created.working.map(\.ref) == ["work-pm", "work-new", "work-old"])
+        #expect(created.waiting.map(\.ref) == ["wait-pm", "wait-new", "wait-old"])
+        #expect(created.idle.map(\.ref) == ["idle-pm-a", "idle-pm-b", "idle-new", "idle-old"])
+
+        let active = bands(live, needsYou, order: .lastActivity)
+        #expect(active.needsYou.map(\.ref) == ["needs-pm", "needs-old", "needs-new"])
+        #expect(active.working.map(\.ref) == ["work-pm", "work-old", "work-new"])
+        #expect(active.waiting.map(\.ref) == ["wait-pm", "wait-old", "wait-new"])
+        #expect(active.idle.map(\.ref) == ["idle-pm-b", "idle-pm-a", "idle-old", "idle-new"])
+        for band in BoardBand.allCases {
+            #expect(created[band].map(\.ref).sorted() == active[band].map(\.ref).sorted())
+        }
     }
 
     @Test @MainActor func splitsAnActiveARestingWakeAndADeadRestIntoWorkingWaitingAndIdle() {

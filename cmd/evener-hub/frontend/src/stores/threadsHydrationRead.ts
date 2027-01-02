@@ -49,25 +49,41 @@ import {
   waitForOutlineBase,
 } from "./outlineTranscriptSync";
 import { canonicalThreadOwnerActive, foregroundHolds } from "./threadOwners";
-import { displayConfirmedLive, syncThreadSubscription } from "./threadsClaims";
+import { displayConfirmedLive } from "./threadsClaims";
 import {
   adoptThreadSourceBootGeneration,
   applyHydrationResponseCut,
   type HydrationOwnerKind,
   type HydrationRead,
   heldSnapshotFor,
-  hydrationAttemptOwnsRef,
   isDiscardedReadResult,
   type PendingThreadHydration,
-  publishThreadRepairing,
   readErrorBootGeneration,
-  readThreadForgettingConfirmed,
   shouldRetryWithoutHeldSnapshot,
   type ThreadHydration,
   threadReadParams,
   withHeldBackRows,
-  withoutResolvedEscalations,
 } from "./threadsHydration";
+import {
+  deleteHeldBackgroundOverlay,
+  deletePreviewEntry,
+  getClearHydrationDemand,
+  getHeldBackgroundOverlay,
+  getPendingThreadHydration,
+  getPendingWatchedHydration,
+  getPreviewEntry,
+  getWatchRefCount,
+  hydrationOwnerGeneration,
+  openOwnedHydration,
+  ownedHydrationAttemptOwnsRef,
+  publishOwnedThreadRepairing,
+  readOwnedThreadForgettingConfirmed,
+  releaseResidencyPending,
+  settleOwnedHydration,
+  stripResolvedEscalations,
+  syncOwnedThreadSubscription,
+} from "./threadsHydrationState";
+import { getMutationRuntime, noteHandledMutation, noteMutationStateChange } from "./threadsOutboxState";
 import {
   hasDisplayableItems,
   hasPrunedIdentityRows,
@@ -76,7 +92,7 @@ import {
   releaseHeldBackgroundOverlay,
 } from "./threadsPublication";
 import type { MutationRuntime } from "./threadsSend";
-import type { PreviewEntry, ThreadsStoreState } from "./threadsTypes";
+import type { ThreadsStoreState } from "./threadsTypes";
 import { getReadyEpoch, getWiredClient } from "./wiredClient";
 
 export function modelCatalogUpdatedHost(n: AnyNotification): string | undefined {
@@ -128,44 +144,18 @@ export function olderItemsParams(
 
 export interface ThreadsHydrationReadDeps {
   store: StoreApi<ThreadsStoreState>;
-  watchRefCounts: Map<string, number>;
-  pendingThreadHydrations: Map<string, PendingThreadHydration>;
-  pendingWatchedHydrations: Map<string, PendingThreadHydration>;
-  heldBackgroundOverlays: Map<string, ThreadModel["overlay"]>;
-  previewEntries: Map<string, PreviewEntry>;
-  threadReadSequences: Map<string, number>;
-  clearHydrationDemands: Map<HydrationOwnerKind, Map<string, number>>;
-  resolvedEscalationsByRef: Map<string, Set<string>>;
-  threadReadsByRef: Map<string, { inFlight: number; confirmed: Set<string> }>;
   putThreadModel(ref: string, model: ThreadModel): void;
   putWatchedThreadModel(ref: string, model: ThreadModel): void;
-  hydrationOwnerGeneration(kind: HydrationOwnerKind, ref: string): number;
-  openOwnedHydration(kind: HydrationOwnerKind, ref: string): unknown;
-  settleOwnedHydration(kind: HydrationOwnerKind, ref: string, model: ThreadModel): void;
   scheduleOwnedHydrationRetry(kind: HydrationOwnerKind, ref: string, pending: PendingThreadHydration): void;
-  releaseResidencyPending(ref: string, bytes: number): void;
   markCacheSessionsDeleted(refs: string[]): void;
-  getMutationRuntime(): MutationRuntime | null;
-  isCurrentMutationRuntime(runtime: MutationRuntime | null): runtime is MutationRuntime;
-  noteMutationStateChange(ref: string): void;
-  noteHandledMutation(clientMutationId: string): void;
   notifyMutationPersistence(targetRefs: Iterable<string>): void;
   refreshMutationPins(runtime: MutationRuntime, targetRefs: Iterable<string>): Promise<void>;
 }
 
 export function createThreadsHydrationRead(deps: ThreadsHydrationReadDeps) {
-  const {
-    store,
-    watchRefCounts,
-    pendingThreadHydrations,
-    pendingWatchedHydrations,
-    heldBackgroundOverlays,
-    previewEntries,
-    threadReadSequences,
-    clearHydrationDemands,
-    resolvedEscalationsByRef,
-    threadReadsByRef,
-  } = deps;
+  const { store } = deps;
+  const isCurrentMutationRuntime = (runtime: MutationRuntime | null): runtime is MutationRuntime =>
+    runtime?.active === true && getMutationRuntime() === runtime;
 
   const isOutlineSuppressed = (ref: string, access: "display" | "storage" = "storage") =>
     outlineWritesSuppressed(store, ref, access);
@@ -176,58 +166,26 @@ export function createThreadsHydrationRead(deps: ThreadsHydrationReadDeps) {
   // a storage failure keeps the rows visible for an explicit Retry, and the
   // next clear/delete retries the removal.
   function discardCanceledMutations(targetRef: string): Promise<void> {
-    const runtime = deps.getMutationRuntime();
+    const runtime = getMutationRuntime();
     if (!runtime) return Promise.resolve();
     return runtime.storage
       .discardCanceled(targetRef)
       .then(() => {
-        if (!deps.isCurrentMutationRuntime(runtime)) return;
-        // Rows left the outbox: in-flight reads for the ref are stale, whether or
-        // not any of their ids was registered here.
-        deps.noteMutationStateChange(targetRef);
-        // Every successful discard notifies, a zero count included: zero says
-        // what THIS tab's write removed, never what another tab may have
-        // removed from under this tab's cached projection - and the notify is
-        // what refreshes that projection. The pin refresh follows for the same
-        // reason: the discard may have removed the ref's last durable row, and
-        // a stale pin keeps releaseThread from dropping the model.
+        if (!isCurrentMutationRuntime(runtime)) return;
+        noteMutationStateChange(targetRef);
         deps.notifyMutationPersistence([targetRef]);
-        // Fired, not awaited - the clear's publication must not wait on it -
-        // but its rejection stays inside this best-effort envelope: the reads
-        // it performs can fail (a timeout, a VersionError, a retired
-        // connection) after the discard already committed.
         void deps.refreshMutationPins(runtime, [targetRef]).catch(() => {});
       })
       .catch(() => {});
   }
 
-  // The cancellation write every Stop path makes before its stop action
-  // (stop-cancellation-outbox §4): forceStop/shutdown carry no interrupt
-  // record, so this standalone write is their cancel moment. A failure of a
-  // real store's write throws, aborting the stop before the daemon is touched.
-  // No store at all (IndexedDB unavailable to this tab) is different: there
-  // are no durable rows to cancel and this tab can neither resurrect nor
-  // reopen any, so the rule has nothing to protect and the stop proceeds.
   async function cancelUnattemptedMutations(ref: string): Promise<void> {
-    const runtime = deps.getMutationRuntime();
+    const runtime = getMutationRuntime();
     if (!runtime) return;
     await runtime.start;
     const canceled = await runtime.storage.cancelUnattempted(ref);
-    // Rows were canceled in the outbox: in-flight reads for the ref are stale,
-    // whether or not their ids were registered here.
-    deps.noteMutationStateChange(ref);
-    // The write named the ids it canceled, so they are provably undelivered no
-    // more: leaving them would fail a later send closed for a row that never
-    // reached the daemon. Only a cancel path that cannot name its rows may leave
-    // them for the next successful read.
-    for (const clientMutationId of canceled) deps.noteHandledMutation(clientMutationId);
-    // Notify on every successful write, zero canceled rows included: zero is
-    // exactly what this tab sees when a sibling tab's Stop already canceled the
-    // rows, and cancelUnattempted is a raw storage write — it announces nothing
-    // over the BroadcastChannel and schedules no discovery — so this notify is
-    // the only thing that refreshes this tab's projection and pins now rather
-    // than at the next discovery scan. The discard paths carry the same
-    // zero-included rule.
+    noteMutationStateChange(ref);
+    for (const clientMutationId of canceled) noteHandledMutation(clientMutationId);
     deps.notifyMutationPersistence([ref]);
   }
 
@@ -254,30 +212,52 @@ export function createThreadsHydrationRead(deps: ThreadsHydrationReadDeps) {
     deps.markCacheSessionsDeleted([ref]);
   }
 
-  async function readThreadHydration(
+  type HydrationReadContext = {
+    client: AppwireClientLike;
+    ref: string;
+    now: number;
+    pending: PendingThreadHydration;
+    read: HydrationRead;
+    tracked: boolean;
+    signal: AbortSignal | undefined;
+    includeTurns: boolean;
+    refreshDiscardsBase: boolean;
+    unconfirmedPreview: boolean;
+    discardHeldHistory: boolean;
+    held: ReturnType<typeof heldSnapshotFor>;
+    renewsOlderCursor: boolean;
+    poisonedOutline: boolean;
+    choosingBase: boolean;
+    waitingForAnswer: boolean;
+    openedOutline: Awaited<ReturnType<typeof openCachedOutline>>;
+    paintedPreview: ThreadModel | undefined;
+    timedOutPreview: ThreadModel | undefined;
+    displayedPreview: ThreadModel | undefined;
+    cachedOpen: Promise<Awaited<ReturnType<typeof openCachedOutline>>> | undefined;
+    openingToken: number | undefined;
+    ownsRef(): boolean;
+    stillOwned(): boolean;
+    canIssue(): boolean;
+    settleOpening(): void;
+  };
+
+  function prepareHydrationReadContext(
     client: AppwireClientLike,
     ref: string,
     now: number,
     pending: PendingThreadHydration,
     read: HydrationRead,
-  ): Promise<ThreadHydration> {
+  ): HydrationReadContext {
     const tracked = read.kind === "thread";
     const signal = tracked ? read.signal : undefined;
     const includeTurns = tracked || read.includeTurns;
-    // Ownership without this attempt's pending marker: the commit re-checks it
-    // after a deferred lookup, when the attempt may already be retired.
-    const ownsRef = (): boolean => (tracked ? canonicalThreadOwnerActive(ref) : (watchRefCounts.get(ref) ?? 0) > 0);
+    const ownsRef = (): boolean => (tracked ? canonicalThreadOwnerActive(ref) : getWatchRefCount(ref) > 0);
     const stillOwned = (): boolean =>
       pending.client === getWiredClient() &&
       pending.epoch === getReadyEpoch() &&
-      (tracked ? pendingThreadHydrations.get(ref) === pending : pendingWatchedHydrations.get(ref) === pending) &&
+      (tracked ? getPendingThreadHydration(ref) === pending : getPendingWatchedHydration(ref) === pending) &&
       ownsRef();
-    let response: ThreadReadResponse;
-    // A cached display is never a source baseline: the outline open below either
-    // produces a fence-verified held snapshot or nothing at all.
-    // A tracked refresh over a pruned or background-normalized display keeps its
-    // base model for a terminal-failure diagnostic but must not continue that
-    // history.
+    const canIssue = (): boolean => !signal?.aborted && stillOwned() && !store.getState().deletedRefs.has(ref);
     const refreshDiscardsBase = tracked && needsBackgroundBodyRefresh(ref, pending.baseModel);
     const invalidated = pending.baseModel?.history?.invalidatedAtGeneration;
     let discardHeldHistory =
@@ -287,20 +267,8 @@ export function createThreadsHydrationRead(deps: ThreadsHydrationReadDeps) {
       discardHeldHistory = true;
       closeOutlineSession(ref);
     }
-    const ownerLease = syncThreadSubscription(ref, watchRefCounts, client);
-    if (!ownerLease) throw new Error("Thread hydration has no subscription holder");
-    // A background attempt gets its own lease so retirement can invalidate a
-    // read deferred behind another membership transition without dropping the
-    // canonical owner that still protects the final-release cut.
-    const lease = signal ? acquireThreadSubscription(client, ref) : ownerLease;
-    const releaseLease = () => lease.release();
-    signal?.addEventListener("abort", releaseLease, { once: true });
     let held = discardHeldHistory || unconfirmedPreview ? undefined : heldSnapshotFor(pending.baseModel);
-    // A hub answers an outline read that names what the client holds with the
-    // changes alone, which carry no older cursor. The read that follows a refused
-    // cursor names nothing, and so brings a window with a cursor of this hub. A
-    // legacy full view always carries both.
-    let renewsOlderCursor =
+    const renewsOlderCursor =
       tracked &&
       read.renewsOlderCursor === true &&
       held !== undefined &&
@@ -308,435 +276,403 @@ export function createThreadsHydrationRead(deps: ThreadsHydrationReadDeps) {
       outlineProtocolEnabled(client) &&
       !outlineReadsDisabled(ref);
     if (renewsOlderCursor) held = undefined;
-    let poisonedOutline = false;
-    let choosingBase = true;
-    let waitingForAnswer = true;
-    let openedOutline: Awaited<ReturnType<typeof openCachedOutline>>;
-    let paintedPreview: ThreadModel | undefined;
-    let timedOutPreview: ThreadModel | undefined;
-    let cachedOpen: Promise<Awaited<ReturnType<typeof openCachedOutline>>> | undefined;
-    // The pane holds paging and opening placement while a tracked cached open
-    // runs: the rows it paints have no bodies yet, and geometry cannot tell that
-    // first paint from a settled empty turn. A background open gates nothing.
-    let openingToken: number | undefined;
-    const settleOpening = (): void => {
-      if (openingToken === undefined) return;
-      settleLocalOpening(ref, openingToken);
-      openingToken = undefined;
-      releaseHeldBackgroundOverlay(store, ref, heldBackgroundOverlays, deps.putThreadModel);
-    };
-    const applyCachedOpen = (opened: Awaited<ReturnType<typeof openCachedOutline>>): void => {
-      openedOutline = opened;
-      const cached = opened?.model;
-      if (!opened || cached === undefined || !stillOwned()) return;
-      const state = store.getState();
-      if (state.deletedRefs.has(ref) || isOutlineSuppressed(ref)) return;
-      const current = state.threads.get(ref);
-      if (current !== displayedPreview) return;
-      if (hasPrunedIdentityRows(cached)) {
-        // A poisoned row is not a baseline: an empty delta would preserve its
-        // holes. Keep its session and fence so this read's commit replaces the
-        // bad row, and its model only as the terminal-failure base.
-        poisonedOutline = true;
-        discardHeldHistory = true;
-        if (pending.baseModel === undefined) pending.baseModel = cached;
-        if (!hasDisplayableItems(cached)) return;
-      }
-      let restored = cached;
-      if (current !== undefined && !unconfirmedPreview) {
-        if (!hasPrunedIdentityRows(current)) return;
-        const currentIncarnation = current.history?.incarnation;
-        const cachedIncarnation = cached.history?.incarnation;
-        if (
-          currentIncarnation !== undefined &&
-          cachedIncarnation !== undefined &&
-          currentIncarnation !== cachedIncarnation
-        ) {
-          return;
+
+    const ctx: HydrationReadContext = {
+      client,
+      ref,
+      now,
+      pending,
+      read,
+      tracked,
+      signal,
+      includeTurns,
+      refreshDiscardsBase,
+      unconfirmedPreview,
+      discardHeldHistory,
+      held,
+      renewsOlderCursor,
+      poisonedOutline: false,
+      choosingBase: true,
+      waitingForAnswer: true,
+      openedOutline: undefined,
+      paintedPreview: undefined,
+      timedOutPreview: undefined,
+      displayedPreview: undefined,
+      cachedOpen: undefined,
+      openingToken: undefined,
+      ownsRef,
+      stillOwned,
+      canIssue,
+      settleOpening: () => {
+        if (ctx.openingToken === undefined) return;
+        settleLocalOpening(ref, ctx.openingToken);
+        ctx.openingToken = undefined;
+        const heldOverlay = getHeldBackgroundOverlay(ref);
+        if (heldOverlay !== undefined) {
+          const single = new Map([[ref, heldOverlay]]);
+          releaseHeldBackgroundOverlay(store, ref, single, deps.putThreadModel);
+          deleteHeldBackgroundOverlay(ref);
         }
-        const heldOverlay = heldBackgroundOverlays.get(ref);
-        heldBackgroundOverlays.delete(ref);
-        restored = mergeCachedOutline(current, cached, heldOverlay, displayConfirmedLive);
-      }
-      if (tracked) deps.putThreadModel(ref, restored);
-      else deps.putWatchedThreadModel(ref, restored);
-      if (!discardHeldHistory && (pending.baseModel === undefined || unconfirmedPreview)) {
-        pending.baseModel = restored;
-        paintedPreview = restored;
-        held = opened.heldSnapshot;
-      }
-      hydrateOmittedAskUser(ref, restored);
+      },
     };
-    let displayedPreview: ThreadModel | undefined;
-    if (outlineProtocolEnabled(client) && includeTurns) {
-      const repair = pausedOutlineSession(ref);
-      if (repair && !renewsOlderCursor) {
-        // Replay the failed batch from the last committed cut the display still holds.
-        // A hub that cannot page by position reaches the rows a trim left to the
-        // disk copy only from the cursor of a full window.
-        const { first } = outlineBounds(pending.baseModel?.history?.turns ?? []);
-        const trimmed = comparePositions(repair.oldest, first) < 0;
-        held =
-          (!trimmed || pending.baseModel?.capabilities?.pageBefore) &&
-          repair.cacheWritten &&
-          held?.incarnation === repair.incarnation &&
-          held.length >= repair.cacheSnapshotLength
-            ? { incarnation: repair.incarnation, length: repair.cacheSnapshotLength }
-            : undefined;
-      }
-      if (repair || held || renewsOlderCursor) {
-        cachedOpen = outlineWriteFence(ref);
-      } else if (!outlineReadsDisabled(ref) && !isOutlineSuppressed(ref)) {
-        const entry = tracked ? previewEntries.get(ref) : undefined;
-        const preview = entry?.token === undefined ? undefined : entry.open;
-        if (entry) {
-          entry.token = undefined;
-          entry.open = undefined;
-          if (!entry.count) previewEntries.delete(ref);
-        }
-        if (tracked && ownsRef()) openingToken = beginLocalOpening(ref);
-        displayedPreview = store.getState().threads.get(ref);
-        const canPreviewLate = () =>
-          tracked &&
-          waitingForAnswer &&
-          !signal?.aborted &&
-          displayedPreview === undefined &&
-          pending.baseModel === undefined &&
-          !store.getState().threads.has(ref) &&
-          hydrationAttemptOwnsRef(
-            ref,
-            pending,
-            tracked,
-            pendingThreadHydrations,
-            pendingWatchedHydrations,
-            threadReadSequences,
-          ) &&
-          !outlineReadsDisabled(ref);
-        const stillValid = () =>
-          (choosingBase ? stillOwned() : canPreviewLate()) &&
-          !store.getState().deletedRefs.has(ref) &&
-          !isOutlineSuppressed(ref);
-        cachedOpen = openCachedOutline(client, ref, {
-          preview,
-          readerOpened: foregroundHolds(ref) > 0,
-          stillValid,
-          ...(tracked ? {} : { windowLimit: OUTLINE_ITEM_LIMIT }),
-        });
-        const opened = await waitForOutlineBase(cachedOpen);
-        if (opened === "timeout") {
-          if (preview && unconfirmedPreview && !discardHeldHistory) {
-            timedOutPreview = pending.baseModel;
-          } else if (canPreviewLate()) {
-            // The wire base is fixed. A verified late hit can still fill a blank
-            // pane until the source answers, without authorizing a delta.
-            void cachedOpen
-              .catch(() => undefined)
-              .then((late) => {
-                if (!late?.model || !stillValid() || !hasDisplayableItems(late.model)) return;
-                timedOutPreview = late.model;
-                deps.putThreadModel(ref, late.model);
-                hydrateOmittedAskUser(ref, late.model);
-              });
-          }
-        } else applyCachedOpen(opened);
-        choosingBase = false;
-        settleOpening();
-      }
-      if (unconfirmedPreview && !held) discardHeldHistory = true;
+    return ctx;
+  }
+
+  function applyOpenedOutline(ctx: HydrationReadContext, opened: Awaited<ReturnType<typeof openCachedOutline>>): void {
+    ctx.openedOutline = opened;
+    const cached = opened?.model;
+    if (!opened || cached === undefined || !ctx.stillOwned()) return;
+    const state = store.getState();
+    if (state.deletedRefs.has(ctx.ref) || isOutlineSuppressed(ctx.ref)) return;
+    const current = state.threads.get(ctx.ref);
+    if (current !== ctx.displayedPreview) return;
+    if (hasPrunedIdentityRows(cached)) {
+      ctx.poisonedOutline = true;
+      ctx.discardHeldHistory = true;
+      if (ctx.pending.baseModel === undefined) ctx.pending.baseModel = cached;
+      if (!hasDisplayableItems(cached)) return;
     }
-    const canIssue = () => !signal?.aborted && stillOwned() && !store.getState().deletedRefs.has(ref);
-    let params = threadReadParams(ref, client, includeTurns, pending.requestGeneration, held);
+    let restored = cached;
+    if (current !== undefined && !ctx.unconfirmedPreview) {
+      if (!hasPrunedIdentityRows(current)) return;
+      const currentIncarnation = current.history?.incarnation;
+      const cachedIncarnation = cached.history?.incarnation;
+      if (
+        currentIncarnation !== undefined &&
+        cachedIncarnation !== undefined &&
+        currentIncarnation !== cachedIncarnation
+      ) {
+        return;
+      }
+      const heldOverlay = getHeldBackgroundOverlay(ctx.ref);
+      deleteHeldBackgroundOverlay(ctx.ref);
+      restored = mergeCachedOutline(current, cached, heldOverlay, displayConfirmedLive);
+    }
+    if (ctx.tracked) deps.putThreadModel(ctx.ref, restored);
+    else deps.putWatchedThreadModel(ctx.ref, restored);
+    if (!ctx.discardHeldHistory && (ctx.pending.baseModel === undefined || ctx.unconfirmedPreview)) {
+      ctx.pending.baseModel = restored;
+      ctx.paintedPreview = restored;
+      ctx.held = opened.heldSnapshot;
+    }
+    hydrateOmittedAskUser(ctx.ref, restored);
+  }
+
+  function takePreviewEntry(ref: string): Promise<Awaited<ReturnType<typeof openCachedOutline>>> | undefined {
+    const entry = getPreviewEntry(ref);
+    const preview = entry?.token === undefined ? undefined : entry.open;
+    if (entry) {
+      entry.token = undefined;
+      entry.open = undefined;
+      if (!entry.count) deletePreviewEntry(ref);
+    }
+    return preview;
+  }
+
+  function applyPausedOutlineRepair(
+    ctx: HydrationReadContext,
+    repair: NonNullable<ReturnType<typeof pausedOutlineSession>>,
+  ): void {
+    if (ctx.renewsOlderCursor) return;
+    const { first } = outlineBounds(ctx.pending.baseModel?.history?.turns ?? []);
+    const trimmed = comparePositions(repair.oldest, first) < 0;
+    const canReuse =
+      (!trimmed || Boolean(ctx.pending.baseModel?.capabilities?.pageBefore)) &&
+      repair.cacheWritten &&
+      ctx.held?.incarnation === repair.incarnation &&
+      ctx.held.length >= repair.cacheSnapshotLength;
+    ctx.held = canReuse ? { incarnation: repair.incarnation, length: repair.cacheSnapshotLength } : undefined;
+  }
+
+  async function openOutlineCacheWithPreview(ctx: HydrationReadContext): Promise<void> {
+    const preview = ctx.tracked ? takePreviewEntry(ctx.ref) : undefined;
+    if (ctx.tracked && ctx.ownsRef()) ctx.openingToken = beginLocalOpening(ctx.ref);
+    ctx.displayedPreview = store.getState().threads.get(ctx.ref);
+    const canPreviewLate = () =>
+      ctx.tracked &&
+      ctx.waitingForAnswer &&
+      !ctx.signal?.aborted &&
+      ctx.displayedPreview === undefined &&
+      ctx.pending.baseModel === undefined &&
+      !store.getState().threads.has(ctx.ref) &&
+      ownedHydrationAttemptOwnsRef(ctx.ref, ctx.pending, ctx.tracked) &&
+      !outlineReadsDisabled(ctx.ref);
+    const stillValid = () =>
+      (ctx.choosingBase ? ctx.stillOwned() : canPreviewLate()) &&
+      !store.getState().deletedRefs.has(ctx.ref) &&
+      !isOutlineSuppressed(ctx.ref);
+    ctx.cachedOpen = openCachedOutline(ctx.client, ctx.ref, {
+      preview,
+      readerOpened: foregroundHolds(ctx.ref) > 0,
+      stillValid,
+      ...(ctx.tracked ? {} : { windowLimit: OUTLINE_ITEM_LIMIT }),
+    });
+    const opened = await waitForOutlineBase(ctx.cachedOpen);
+    if (opened === "timeout") {
+      if (preview && ctx.unconfirmedPreview && !ctx.discardHeldHistory) {
+        ctx.timedOutPreview = ctx.pending.baseModel;
+      } else if (canPreviewLate()) {
+        void ctx.cachedOpen
+          .catch(() => undefined)
+          .then((late) => {
+            if (!late?.model || !stillValid() || !hasDisplayableItems(late.model)) return;
+            ctx.timedOutPreview = late.model;
+            deps.putThreadModel(ctx.ref, late.model);
+            hydrateOmittedAskUser(ctx.ref, late.model);
+          });
+      }
+    } else {
+      applyOpenedOutline(ctx, opened);
+    }
+    ctx.choosingBase = false;
+    ctx.settleOpening();
+  }
+
+  async function resolveCachedOutlineBase(ctx: HydrationReadContext): Promise<void> {
+    if (!outlineProtocolEnabled(ctx.client) || !ctx.includeTurns) return;
+    const repair = pausedOutlineSession(ctx.ref);
+    if (repair) applyPausedOutlineRepair(ctx, repair);
+    if (repair || ctx.held || ctx.renewsOlderCursor) {
+      ctx.cachedOpen = outlineWriteFence(ctx.ref);
+    } else if (!outlineReadsDisabled(ctx.ref) && !isOutlineSuppressed(ctx.ref)) {
+      await openOutlineCacheWithPreview(ctx);
+    }
+    if (ctx.unconfirmedPreview && !ctx.held) ctx.discardHeldHistory = true;
+  }
+
+  async function executeThreadReadWithFallback(
+    ctx: HydrationReadContext,
+    lease: ReturnType<typeof acquireThreadSubscription>,
+    params: ReturnType<typeof threadReadParams>,
+  ): Promise<{ response: ThreadReadResponse; params: ReturnType<typeof threadReadParams> }> {
     try {
-      if (!canIssue()) {
-        // Clear retires a lookup synchronously and re-arms it at commit or abort.
-        // Keep its mounted waiters on that owner rather than issuing a retry.
-        if (
-          clearHydrationDemands.get(read.kind)?.get(ref) === deps.hydrationOwnerGeneration(read.kind, ref) &&
-          ownsRef()
-        ) {
-          deps.openOwnedHydration(read.kind, ref);
-        }
-        throw new Error("Thread hydration attempt was retired");
-      }
-      try {
-        response = await readThreadForgettingConfirmed(
-          ref,
-          lease,
-          params,
-          resolvedEscalationsByRef,
-          threadReadsByRef,
-          pendingThreadHydrations,
-          pendingWatchedHydrations,
-        );
-      } catch (err) {
-        if (signal?.aborted) throw err;
-        const outlineUnsupported = isOutlineUnsupportedError(err);
-        if (!outlineUnsupported && !shouldRetryWithoutHeldSnapshot(held, err)) throw err;
-        // Logical retirement removes this operation before its issued request's
-        // physical slot settles. Its still-live signal cannot authorize a retry.
-        if (!canIssue()) throw err;
-        // The serving peer cannot answer an outline view. Stay in the legacy
-        // full view for this ref, in this and every later read.
-        if (outlineUnsupported) noteOutlineUnsupported(ref);
-        params = threadReadParams(ref, client, includeTurns, pending.requestGeneration, undefined);
-        response = await readThreadForgettingConfirmed(
-          ref,
-          lease,
-          params,
-          resolvedEscalationsByRef,
-          threadReadsByRef,
-          pendingThreadHydrations,
-          pendingWatchedHydrations,
-        );
-        discardHeldHistory = true;
-      }
+      const response = await readOwnedThreadForgettingConfirmed(ctx.ref, lease, params);
+      return { response, params };
     } catch (err) {
-      if (signal?.aborted) throw err;
-      // thread/read is answered from the daemon's in-memory snapshot, so a
-      // rejection here is a transport failure, not a slow file read and not a
-      // lost claim. Ask this ref's owner generation to read again.
-      markThreadDeletedIfFenced(ref, err);
-      // #4343: a typed "index rebuilding" answer is a retryable state — record
-      // it for the loading surface (set on this code, cleared by any other
-      // outcome of this attempt's read, the success path below included; the
-      // publishThreadRepairing fence drops a superseded attempt's late say).
-      // A lean watched read publishes only an explicit rebuilding answer it
-      // received itself: its ordinary rejection says nothing about the
-      // transcript index, so it must not replace a tracked read's repair status
-      // (the rejection-side twin of the success gate below).
-      if (includeTurns || isTranscriptIndexRebuildingError(err)) {
-        publishThreadRepairing(
-          store,
-          read.kind,
-          ref,
-          pending,
-          isTranscriptIndexRebuildingError(err),
-          pendingThreadHydrations,
-          pendingWatchedHydrations,
-          threadReadSequences,
-        );
-      }
-      // A structured "history failed" response is not a transport hiccup: the
-      // spec says the client shows one visible diagnostic and waits for a later
-      // read to succeed, never auto-retrying in a loop. Applied only against
-      // this hydration's own base model (superseded generations are ignored by
-      // applyHistoryReadFailure itself).
-      // A cold read has no wire baseline. Its terminal diagnostic belongs on the
-      // preview this reader can actually see, including a late cache hit.
-      if (isTranscriptHistoryFailedError(err) && pending.baseModel === undefined && cachedOpen !== undefined) {
-        const late = await cachedOpen.catch(() => undefined);
-        const state = store.getState();
-        if (
-          hydrationAttemptOwnsRef(
-            ref,
-            pending,
-            tracked,
-            pendingThreadHydrations,
-            pendingWatchedHydrations,
-            threadReadSequences,
-          ) &&
-          !state.deletedRefs.has(ref) &&
-          !isOutlineSuppressed(ref)
-        ) {
-          pending.baseModel ??= (tracked ? state.threads : state.watchedThreads).get(ref);
-          if (!pending.baseModel && late?.cached) pending.baseModel = cachedModel(late.cached, now);
-        }
-      }
-      if (isTranscriptHistoryFailedError(err) && pending.baseModel) {
-        const ownsAttempt = hydrationAttemptOwnsRef(
-          ref,
-          pending,
-          tracked,
-          pendingThreadHydrations,
-          pendingWatchedHydrations,
-          threadReadSequences,
-        );
-        // A rejection from a superseded attempt may change no activity: the
-        // replacement's resync already adopted the source now serving the ref,
-        // and this read's own token names the daemon it was issued against.
-        if (ownsAttempt) {
-          adoptThreadSourceBootGeneration(
-            client,
-            ref,
-            readErrorBootGeneration(err),
-            pending.baseModel.history?.bootGeneration,
-          );
-        }
-        const failedModel = applyHistoryReadFailure(pending.baseModel, errorText(err), pending.requestGeneration ?? 0);
-        if (!tracked) {
-          deps.putWatchedThreadModel(ref, failedModel);
-        } else {
-          deps.putThreadModel(ref, failedModel);
-        }
-        const pendingHydrations = tracked ? pendingThreadHydrations : pendingWatchedHydrations;
-        if (
-          pending.client === getWiredClient() &&
-          pending.epoch === getReadyEpoch() &&
-          pendingHydrations.get(ref) === pending &&
-          failedModel.history?.failed !== undefined
-        ) {
-          deps.settleOwnedHydration(read.kind, ref, failedModel);
-        }
-      } else {
-        deps.scheduleOwnedHydrationRetry(read.kind, ref, pending);
-      }
-      throw err;
-    } finally {
-      waitingForAnswer = false;
-      signal?.removeEventListener("abort", releaseLease);
-      if (lease !== ownerLease) lease.release();
-      settleOpening();
+      if (ctx.signal?.aborted) throw err;
+      const outlineUnsupported = isOutlineUnsupportedError(err);
+      if (!outlineUnsupported && !shouldRetryWithoutHeldSnapshot(ctx.held, err)) throw err;
+      if (!ctx.canIssue()) throw err;
+      if (outlineUnsupported) noteOutlineUnsupported(ctx.ref);
+      const retryParams = threadReadParams(
+        ctx.ref,
+        ctx.client,
+        ctx.includeTurns,
+        ctx.pending.requestGeneration,
+        undefined,
+      );
+      const response = await readOwnedThreadForgettingConfirmed(ctx.ref, lease, retryParams);
+      ctx.discardHeldHistory = true;
+      return { response, params: retryParams };
     }
-    // A window of a record that grew cannot tell which held rows outside it
-    // changed. The changes come first, over the rows on screen; the cursor stays
-    // refused, so the demand that is left asks for it again.
-    const heldHistory = pending.baseModel?.history;
+  }
+
+  async function handleHistoryReadFailure(ctx: HydrationReadContext, err: unknown): Promise<void> {
+    if (ctx.pending.baseModel === undefined && ctx.cachedOpen !== undefined) {
+      const late = await ctx.cachedOpen.catch(() => undefined);
+      const state = store.getState();
+      if (
+        ownedHydrationAttemptOwnsRef(ctx.ref, ctx.pending, ctx.tracked) &&
+        !state.deletedRefs.has(ctx.ref) &&
+        !isOutlineSuppressed(ctx.ref)
+      ) {
+        ctx.pending.baseModel ??= (ctx.tracked ? state.threads : state.watchedThreads).get(ctx.ref);
+        if (!ctx.pending.baseModel && late?.cached) ctx.pending.baseModel = cachedModel(late.cached, ctx.now);
+      }
+    }
+    if (!ctx.pending.baseModel) {
+      deps.scheduleOwnedHydrationRetry(ctx.read.kind, ctx.ref, ctx.pending);
+      return;
+    }
+    const ownsAttempt = ownedHydrationAttemptOwnsRef(ctx.ref, ctx.pending, ctx.tracked);
+    if (ownsAttempt) {
+      adoptThreadSourceBootGeneration(
+        ctx.client,
+        ctx.ref,
+        readErrorBootGeneration(err),
+        ctx.pending.baseModel.history?.bootGeneration,
+      );
+    }
+    const failedModel = applyHistoryReadFailure(
+      ctx.pending.baseModel,
+      errorText(err),
+      ctx.pending.requestGeneration ?? 0,
+    );
+    if (ctx.tracked) deps.putThreadModel(ctx.ref, failedModel);
+    else deps.putWatchedThreadModel(ctx.ref, failedModel);
+    const currentPending = ctx.tracked ? getPendingThreadHydration(ctx.ref) : getPendingWatchedHydration(ctx.ref);
     if (
-      renewsOlderCursor &&
+      ctx.pending.client === getWiredClient() &&
+      ctx.pending.epoch === getReadyEpoch() &&
+      currentPending === ctx.pending &&
+      failedModel.history?.failed !== undefined
+    ) {
+      settleOwnedHydration(ctx.read.kind, ctx.ref, failedModel);
+    }
+  }
+
+  async function handleThreadReadError(ctx: HydrationReadContext, err: unknown): Promise<void> {
+    if (ctx.signal?.aborted) return;
+    markThreadDeletedIfFenced(ctx.ref, err);
+    if (ctx.includeTurns || isTranscriptIndexRebuildingError(err)) {
+      publishOwnedThreadRepairing(store, ctx.read.kind, ctx.ref, ctx.pending, isTranscriptIndexRebuildingError(err));
+    }
+    if (isTranscriptHistoryFailedError(err)) {
+      await handleHistoryReadFailure(ctx, err);
+      return;
+    }
+    deps.scheduleOwnedHydrationRetry(ctx.read.kind, ctx.ref, ctx.pending);
+  }
+
+  async function refreshStaleHydrationResponse(
+    ctx: HydrationReadContext,
+    ownerLease: ReturnType<typeof acquireThreadSubscription>,
+    initialResponse: ThreadReadResponse,
+    initialParams: ReturnType<typeof threadReadParams>,
+  ): Promise<{ response: ThreadReadResponse; params: ReturnType<typeof threadReadParams> }> {
+    let response = initialResponse;
+    let params = initialParams;
+    const heldHistory = ctx.pending.baseModel?.history;
+    if (
+      ctx.renewsOlderCursor &&
       heldHistory !== undefined &&
       !historyFallback(response) &&
       readDisposition(heldHistory, response) === "merge" &&
       (response.snapshot?.length ?? 0) > heldHistory.length
     ) {
-      if (!canIssue()) throw new Error("Thread hydration attempt was retired");
-      renewsOlderCursor = false;
+      if (!ctx.canIssue()) throw new Error("Thread hydration attempt was retired");
+      ctx.renewsOlderCursor = false;
       params = threadReadParams(
-        ref,
-        client,
-        includeTurns,
-        pending.requestGeneration,
-        heldSnapshotFor(pending.baseModel),
+        ctx.ref,
+        ctx.client,
+        ctx.includeTurns,
+        ctx.pending.requestGeneration,
+        heldSnapshotFor(ctx.pending.baseModel),
       );
-      response = await readThreadForgettingConfirmed(
-        ref,
-        ownerLease,
-        params,
-        resolvedEscalationsByRef,
-        threadReadsByRef,
-        pendingThreadHydrations,
-        pendingWatchedHydrations,
-      );
+      response = await readOwnedThreadForgettingConfirmed(ctx.ref, ownerLease, params);
     }
-    // A delta that no longer answers the history this client holds is a stale
-    // reply, not a page. Re-read without a held snapshot so the session is
-    // resynchronized instead of staying behind the source.
-    if (outlineProtocolEnabled(client) && outlineDeltaDiscarded(pending.baseModel?.history, response)) {
-      if (!canIssue()) throw new Error("Thread hydration attempt was retired");
-      params = threadReadParams(ref, client, includeTurns, pending.requestGeneration, undefined);
-      response = await readThreadForgettingConfirmed(
-        ref,
-        ownerLease,
-        params,
-        resolvedEscalationsByRef,
-        threadReadsByRef,
-        pendingThreadHydrations,
-        pendingWatchedHydrations,
-      );
-      discardHeldHistory = true;
+    if (outlineProtocolEnabled(ctx.client) && outlineDeltaDiscarded(ctx.pending.baseModel?.history, response)) {
+      if (!ctx.canIssue()) throw new Error("Thread hydration attempt was retired");
+      params = threadReadParams(ctx.ref, ctx.client, ctx.includeTurns, ctx.pending.requestGeneration, undefined);
+      response = await readOwnedThreadForgettingConfirmed(ctx.ref, ownerLease, params);
+      ctx.discardHeldHistory = true;
     }
-    if (signal?.aborted) throw new Error("Thread hydration attempt was retired");
-    // The read succeeded: any repairing status from this attempt's earlier
-    // read is over — a superseded attempt leaves the newer one's say standing.
-    // Only a history-requesting read observed the index: a lean watch the hub
-    // can answer without touching it saw nothing about the repair, so its
-    // success must not clear a status a tracked read owns.
-    if (includeTurns)
-      publishThreadRepairing(
-        store,
-        read.kind,
-        ref,
-        pending,
-        false,
-        pendingThreadHydrations,
-        pendingWatchedHydrations,
-        threadReadSequences,
-      );
-    // A retry that dropped the held snapshot asked for, and must be treated
-    // as, a full latest-window replacement: applyReadResponse would still
-    // merge it (same incarnation/epoch, length >= held's), leaving every held
-    // item outside the fresh window exactly as stale as it was -- precisely
-    // the items TranscriptItemCursorStale exists to protect, since the window
-    // alone cannot answer for them. hydrateThread discards the held history
-    // instead, matching the hub's intent.
-    // The hub only sets OlderCursor/Snapshot inside IncludeTurns, so a lean
-    // watched read never asked for history: its absent cursor is not a
-    // source-named end of older history (#5585).
-    const frontier = includeTurns ? frontierFromCursor(response) : "unknown";
-    // A pending fence cannot authorize a held snapshot, but a compatible saved
-    // fallback still adds to the intact rows already on screen.
-    const previewIncarnation = timedOutPreview?.history?.incarnation;
+    return { response, params };
+  }
+
+  function buildHydrationResult(
+    ctx: HydrationReadContext,
+    response: ThreadReadResponse,
+    params: ReturnType<typeof threadReadParams>,
+  ): ThreadHydration {
+    const frontier = ctx.includeTurns ? frontierFromCursor(response) : "unknown";
+    const previewIncarnation = ctx.timedOutPreview?.history?.incarnation;
     const preserveFallback =
       historyFallback(response) &&
-      (poisonedOutline ||
-        refreshDiscardsBase ||
+      (ctx.poisonedOutline ||
+        ctx.refreshDiscardsBase ||
         (previewIncarnation !== undefined && previewIncarnation === response.snapshot?.incarnation));
-    if (pending.baseModel) pending.baseModel = withHeldBackRows(pending.baseModel, ref, pending);
-    const base = pending.baseModel ?? (preserveFallback ? timedOutPreview : undefined);
+    if (ctx.pending.baseModel) ctx.pending.baseModel = withHeldBackRows(ctx.pending.baseModel, ctx.ref, ctx.pending);
+    const base = ctx.pending.baseModel ?? (preserveFallback ? ctx.timedOutPreview : undefined);
+    const shouldMerge = (!ctx.discardHeldHistory || preserveFallback) && (!ctx.paintedPreview || response.deltaOnly);
     const model =
-      (!discardHeldHistory || preserveFallback) &&
-      (!paintedPreview || response.deltaOnly) &&
-      base?.history !== undefined
-        ? tracked && !preserveFallback
+      shouldMerge && base?.history !== undefined
+        ? ctx.tracked && !preserveFallback
           ? applyCacheGapRule(
-              ref,
+              ctx.ref,
               base,
               response,
-              now,
-              store.getState().cacheLifetimes.get(ref),
-              store.getState().threads.get(ref),
+              ctx.now,
+              store.getState().cacheLifetimes.get(ctx.ref),
+              store.getState().threads.get(ctx.ref),
             )
-          : applyReadResponse(base, response, now, frontier)
-        : withHeldWaitingInput(hydrateThread(response, ref, now, frontier), base);
-    // The response cut retires the buffered input its snapshot contains
-    // (applyHydrationResponseCut). The entry repository also
-    // receives this input, but only comparable versions may supersede the read:
-    // recorded item/turn versions can preserve newer content outside its window,
-    // and a higher queue revision can supersede its queue. Missing overlay slots
-    // can be enriched under recorded coverage, never replacing response-owned
-    // overlay slots or replaying their already-represented deltas.
-    const fixtureNotifications = pending.notifications.slice();
-    const cutModel = withoutResolvedEscalations(ref, pending, model, resolvedEscalationsByRef);
+          : applyReadResponse(base, response, ctx.now, frontier)
+        : withHeldWaitingInput(hydrateThread(response, ctx.ref, ctx.now, frontier), base);
+    const fixtureNotifications = ctx.pending.notifications.slice();
+    const cutModel = stripResolvedEscalations(ctx.ref, ctx.pending, model);
     const heldSnapshotLength = params.heldSnapshot?.length;
-    if (outlineProtocolEnabled(client) && stillOwned() && !isDiscardedReadResult(pending, cutModel)) {
-      // A superseded reply must not replace the cache or retire a reader's page.
-      // Check the attempt now: a successful publication can retire it before
-      // the durable write gets its fence, while the ref still has an owner.
+    if (outlineProtocolEnabled(ctx.client) && ctx.stillOwned() && !isDiscardedReadResult(ctx.pending, cutModel)) {
       void commitOutlineRead({
-        client,
-        ref,
+        client: ctx.client,
+        ref: ctx.ref,
         model: cutModel,
         response,
         heldSnapshotLength,
-        renewsOlderCursor: renewsOlderCursor && !discardHeldHistory,
-        ...(openedOutline?.fence === undefined ? {} : { fence: openedOutline.fence }),
-        ...(cachedOpen === undefined ? {} : { pendingOpen: cachedOpen.catch(() => undefined) }),
-        ...(openedOutline?.session === undefined
+        renewsOlderCursor: ctx.renewsOlderCursor && !ctx.discardHeldHistory,
+        ...(ctx.openedOutline?.fence === undefined ? {} : { fence: ctx.openedOutline.fence }),
+        ...(ctx.cachedOpen === undefined ? {} : { pendingOpen: ctx.cachedOpen.catch(() => undefined) }),
+        ...(ctx.openedOutline?.session === undefined
           ? {}
-          : { cachedKey: openedOutline.session.cacheKey, requestedRefs: openedOutline.session.requestedRefs }),
-        stillValid: () => ownsRef() && !store.getState().deletedRefs.has(ref) && !isOutlineSuppressed(ref),
+          : { cachedKey: ctx.openedOutline.session.cacheKey, requestedRefs: ctx.openedOutline.session.requestedRefs }),
+        stillValid: () => ctx.ownsRef() && !store.getState().deletedRefs.has(ctx.ref) && !isOutlineSuppressed(ctx.ref),
       });
     }
-    applyHydrationResponseCut(pending, ref, cutModel, deps.releaseResidencyPending);
-    // The read names the source that served it, and a `daemonless` answer names
-    // none (saved-history provenance, not proof the daemon exited). Adopting it
-    // is the publication gates' call, not this attempt's: only an attempt that
-    // still owns the ref may change its activity, or a superseded initial read
-    // returning after a replacement resync would re-adopt the departed daemon
-    // and retire the replacement's holds.
+    applyHydrationResponseCut(ctx.pending, ctx.ref, cutModel, releaseResidencyPending);
     const sourceBootGeneration = liveBootGeneration(response.bootGeneration);
+    const mergePreview =
+      !ctx.discardHeldHistory &&
+      ctx.paintedPreview?.history !== undefined &&
+      readDisposition(ctx.paintedPreview.history, response) === "merge" &&
+      (historyFallback(response) || response.snapshot?.length === ctx.paintedPreview.history.length);
     return {
       model:
-        !discardHeldHistory &&
-        paintedPreview?.history &&
-        readDisposition(paintedPreview.history, response) === "merge" &&
-        (historyFallback(response) || response.snapshot?.length === paintedPreview.history.length)
-          ? applyReadModel(paintedPreview, cutModel, response.changes)
-          : cutModel,
+        mergePreview && ctx.paintedPreview ? applyReadModel(ctx.paintedPreview, cutModel, response.changes) : cutModel,
       response,
       heldSnapshotLength,
       fixtureNotifications,
       sourceBootGeneration,
     };
+  }
+
+  async function readThreadHydration(
+    client: AppwireClientLike,
+    ref: string,
+    now: number,
+    pending: PendingThreadHydration,
+    read: HydrationRead,
+  ): Promise<ThreadHydration> {
+    const ctx = prepareHydrationReadContext(client, ref, now, pending, read);
+    const ownerLease = syncOwnedThreadSubscription(ref, client);
+    if (!ownerLease) throw new Error("Thread hydration has no subscription holder");
+    // A background attempt gets its own lease so retirement can invalidate a
+    // read deferred behind another membership transition without dropping the
+    // canonical owner that still protects the final-release cut.
+    const lease = ctx.signal ? acquireThreadSubscription(client, ref) : ownerLease;
+    const releaseLease = () => lease.release();
+    ctx.signal?.addEventListener("abort", releaseLease, { once: true });
+
+    let response: ThreadReadResponse;
+    let params: ReturnType<typeof threadReadParams>;
+    if (outlineProtocolEnabled(client) && ctx.includeTurns) {
+      await resolveCachedOutlineBase(ctx);
+    }
+    params = threadReadParams(ref, client, ctx.includeTurns, pending.requestGeneration, ctx.held);
+    try {
+      if (!ctx.canIssue()) {
+        if (getClearHydrationDemand(read.kind, ref) === hydrationOwnerGeneration(read.kind, ref) && ctx.ownsRef()) {
+          openOwnedHydration(read.kind, ref);
+        }
+        throw new Error("Thread hydration attempt was retired");
+      }
+      ({ response, params } = await executeThreadReadWithFallback(ctx, lease, params));
+    } catch (err) {
+      await handleThreadReadError(ctx, err);
+      throw err;
+    } finally {
+      ctx.waitingForAnswer = false;
+      ctx.signal?.removeEventListener("abort", releaseLease);
+      if (lease !== ownerLease) lease.release();
+      ctx.settleOpening();
+    }
+
+    if (ctx.renewsOlderCursor || outlineProtocolEnabled(client)) {
+      ({ response, params } = await refreshStaleHydrationResponse(ctx, ownerLease, response, params));
+    }
+    if (ctx.signal?.aborted) throw new Error("Thread hydration attempt was retired");
+    if (ctx.includeTurns) {
+      publishOwnedThreadRepairing(store, read.kind, ref, pending, false);
+    }
+    return buildHydrationResult(ctx, response, params);
   }
 
   return {

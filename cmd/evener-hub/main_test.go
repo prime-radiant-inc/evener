@@ -1144,7 +1144,7 @@ func TestSnapshotWakeSkippedTickStillConfirmsDisappearedRosterRows(t *testing.T)
 	}
 
 	f.run(t)
-	sub, err := f.web.navigation.roster.Subscribe(appwire.ManagerView{Ref: "local:manager", Manager: true})
+	sub, err := f.web.roster.Subscribe(appwire.ManagerView{Ref: "local:manager", Manager: true})
 	if err != nil {
 		t.Fatal(err)
 	}

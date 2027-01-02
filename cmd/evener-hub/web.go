@@ -30,8 +30,10 @@ type WebServer struct {
 	cfg        hubcore.WebConfig
 	appRPC     *appserver.Server
 	navigation *NavigationService
-	sources    *appsource.Registry
-	startedAt  time.Time
+	// Shared by the attention loop and this hub's bound Manager operations.
+	roster    attentionBroker
+	sources   *appsource.Registry
+	startedAt time.Time
 	// hostAdmin is the remote-admin proxy controller owning the per-host
 	// config-notification fan-outs. main.go binds its hostAttached wakeup to
 	// the sshconn attach-event path so an EventAttached rebinds a
@@ -242,9 +244,15 @@ func newWebServer(cfg hubcore.WebConfig, appwireTrace *appserver.WebSocketTrace)
 		web.cfg.LaunchModels = web.fetchLaunchModels
 	}
 	web.crashRestarts = newCrashRestarter(web.cfg, sources)
-	web.navigation = newNavigationService(navigationServiceConfig{Source: webNavigationSource{web: web}, SubagentParent: web.navigationSubagentParent, Log: navigationStatsLogFor(web.cfg), historyBytes: web.cfg.NavigationCacheBytes})
-	web.navigation.deleteSession = web.sessionDelete
-	server, hostAdmin, hostManage, notices, auth, schedules, mcpAuth := newHubAppServerWithNavigationAndTraceAndSchedules(web.cfg, sources, web.navigation, web.resolveTopLevelSessionRef, appwireTrace)
+	web.navigation = newNavigationService(navigationServiceConfig{
+		Source:          webNavigationSource{web: web},
+		SubagentParent:  web.navigationSubagentParent,
+		DeleteSession:   web.sessionDelete,
+		AppRefFromRoute: appRefFromRouteID,
+		Log:             navigationStatsLogFor(web.cfg),
+		historyBytes:    web.cfg.NavigationCacheBytes,
+	})
+	server, hostAdmin, hostManage, notices, auth, schedules, mcpAuth := newHubAppServerWithNavigationAndTraceAndSchedules(web.cfg, sources, web.navigation, web.resolveTopLevelSessionRef, appwireTrace, &web.roster)
 	web.appRPC = server
 	web.pairings = newDevicePairings(web.cfg, web.browserSessions.PairDevice)
 	web.voice = &voiceService{web: web}

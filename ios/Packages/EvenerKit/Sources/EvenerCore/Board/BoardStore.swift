@@ -1249,9 +1249,15 @@ extension ProjectSessionOrder {
         let stamped = rows.map { row in
             let updated = row.updatedAt
             let created = row.createdAt ?? updated ?? .distantPast
-            return (row: row, created: created, stamp: self == .lastActivity ? updated ?? created : created)
+            // A live Project Manager leads its section ahead of the date order.
+            let manager = row.summary.live && row.summary.manager && row.summary.projectManager
+            return (
+                row: row, manager: manager, created: created,
+                stamp: self == .lastActivity ? updated ?? created : created
+            )
         }
         return stamped.sorted { lhs, rhs in
+            if lhs.manager != rhs.manager { return lhs.manager }
             if lhs.stamp != rhs.stamp { return lhs.stamp > rhs.stamp }
             if lhs.created != rhs.created { return lhs.created > rhs.created }
             // The hub's order is authoritative when it supplies no dates.

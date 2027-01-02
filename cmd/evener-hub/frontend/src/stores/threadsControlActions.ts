@@ -1,13 +1,6 @@
 // Turn submission, queue control, session settings, compaction, clear, fork, shutdown, job/task/model RPC, and escalation actions for the threads store.
 
-import type {
-  AnyNotification,
-  AppwireClientLike,
-  MethodName,
-  MethodTypes,
-  ModelListResponse,
-  UnansweredForks,
-} from "@evener/appwire-client";
+import type { AnyNotification, AppwireClientLike, MethodName, MethodTypes } from "@evener/appwire-client";
 import {
   attachmentMarkerKey,
   buildDehydratedInput,
@@ -39,87 +32,90 @@ import { takenBackMessageId } from "./mutationOutbox";
 import { createSecureUUID } from "./secureUUID";
 import { canonicalThreadOwnerActive } from "./threadOwners";
 import { captureCompactionBaseline, compactionObservedSince } from "./threadsCompaction";
+import {
+  getHostModelList,
+  getUnansweredForks,
+  isCurrentGoalUpdateGeneration,
+  nextGoalUpdateGeneration,
+  nextNotesUpdateGeneration,
+  recordNotesIntentSequence,
+  setHostModelList,
+} from "./threadsControlState";
 import { mapConflict } from "./threadsErrors";
-import { threadInstanceID } from "./threadsPublication";
-import type { MutationRuntime } from "./threadsSend";
+import { getWatchRefCount, resolvedEscalationsFor } from "./threadsHydrationState";
+import { addDispatchableMutationRef, getMutationRuntime } from "./threadsOutboxState";
+import { replaceThread, threadInstanceID } from "./threadsPublication";
 import {
   captureComposerStopBarrier,
   clearMutationIntent,
   composerMutationIntent,
   dehydratedAttachmentRefs,
   expectedInstanceID,
+  type MutationRuntime,
   markInputSubmission,
   previewImageRef,
+  trackedThreadModel,
 } from "./threadsSend";
 import type { ThreadsStoreState } from "./threadsTypes";
 import { getReadyEpoch } from "./wiredClient";
 
 export interface ThreadsControlActionDeps {
   getStore(): StoreApi<ThreadsStoreState>;
-  dispatchableMutationRefs: Set<string>;
-  goalUpdateGenerations: Map<string, number>;
-  modelListsByHost: Map<string, { cached?: ModelListResponse; pending?: Promise<ModelListResponse> }>;
-  notesLatestIntentSequences: Map<string, number>;
-  notesUpdateGenerations: Map<string, number>;
-  resolvedEscalationsFor(ref: string): Set<string>;
-  unansweredForks: UnansweredForks;
-  watchRefCounts: Map<string, number>;
-  armShutdownDispatchGate(ref: string): () => void;
-  beginSharedSubmission(ref: string): boolean;
-  beginStop(ref: string): void;
-  cancelPendingUserIntents(ref: string): void;
-  cancelResumeSwapTarget(toRef: string | undefined): Promise<void>;
-  cancelUnattemptedMutations(ref: string): Promise<void>;
-  endSharedSubmission(ref: string): void;
-  endStop(ref: string, signalled: boolean): void;
-  enqueueCommittedMutation(
-    intent: MutationIntent,
-    onCommitted?: (record: MutationOutboxRecord) => void,
-    durableWrite?: "enqueue" | "interruptAndCancel",
-    takenBack?: MutationIntent,
-  ): Promise<MutationOutboxRecord>;
-  enqueueMutation(
-    ref: string,
-    method: MutationIntent["method"],
-    payload: Record<string, unknown>,
-    optimisticDisplay: unknown,
-    attachments?: readonly MutationAttachment[],
-    durableWrite?: "enqueue" | "interruptAndCancel",
-    onCommitted?: (record: MutationOutboxRecord) => void,
-  ): Promise<void>;
-  enqueueMutationIntent(
-    intent: MutationIntent,
-    onCommitted?: (record: MutationOutboxRecord) => void,
-    durableWrite?: "enqueue" | "interruptAndCancel",
-    capturedStopBarrier?: Promise<number>,
-    takenBack?: MutationIntent,
-  ): Promise<MutationOutboxRecord | undefined>;
-  getMutationRuntime(): MutationRuntime | null;
-  handleNotification(n: AnyNotification): void;
-  putThreadModels(ref: string, thread: ThreadModel | undefined, watched: ThreadModel | undefined): void;
-  refreshMutationPins(runtime: MutationRuntime, targetRefs: Iterable<string>): Promise<void>;
-  refreshWatchedThread(client: AppwireClientLike, epoch: number, ref: string, force?: boolean): Promise<void>;
-  replaceThread(
-    models: ReadonlyMap<string, ThreadModel>,
-    ref: string,
-    update: (model: ThreadModel) => ThreadModel,
-  ): ReadonlyMap<string, ThreadModel>;
   requestMappingConflict<M extends MethodName>(
     method: M,
     params: MethodTypes[M]["params"],
   ): Promise<MethodTypes[M]["result"]>;
   requireClient(): AppwireClientLike;
-  requireMutationRuntime(): MutationRuntime;
   requireReadyClient(timeoutMs?: number): Promise<AppwireClientLike>;
-  resumeFencedForSend(ref: string): Promise<void>;
-  resumeSwapTargetFor(ref: string): string | undefined;
-  retryPendingInputNow(ref: string): {
-    pendingMutations: readonly PendingTurnEntry[] | null;
-    pendingMutationsReady: boolean;
+  handleNotification(n: AnyNotification): void;
+  putThreadModels(ref: string, thread: ThreadModel | undefined, watched: ThreadModel | undefined): void;
+  refreshWatchedThread(client: AppwireClientLike, epoch: number, ref: string, force?: boolean): Promise<void>;
+  enqueue: {
+    beginSharedSubmission(ref: string): boolean;
+    endSharedSubmission(ref: string): void;
+    enqueueCommittedMutation(
+      intent: MutationIntent,
+      onCommitted?: (record: MutationOutboxRecord) => void,
+      durableWrite?: "enqueue" | "interruptAndCancel",
+      takenBack?: MutationIntent,
+    ): Promise<MutationOutboxRecord>;
+    enqueueMutation(
+      ref: string,
+      method: MutationIntent["method"],
+      payload: Record<string, unknown>,
+      optimisticDisplay: unknown,
+      attachments?: readonly MutationAttachment[],
+      durableWrite?: "enqueue" | "interruptAndCancel",
+      onCommitted?: (record: MutationOutboxRecord) => void,
+    ): Promise<void>;
+    enqueueMutationIntent(
+      intent: MutationIntent,
+      onCommitted?: (record: MutationOutboxRecord) => void,
+      durableWrite?: "enqueue" | "interruptAndCancel",
+      capturedStopBarrier?: Promise<number>,
+      takenBack?: MutationIntent,
+    ): Promise<MutationOutboxRecord | undefined>;
+    retryPendingInputNow(ref: string): {
+      pendingMutations: readonly PendingTurnEntry[] | null;
+      pendingMutationsReady: boolean;
+    };
+    sendMutationIntent(intent: MutationIntent, stopBarrier?: Promise<number>): Promise<string | undefined>;
   };
-  sendMutationIntent(intent: MutationIntent, stopBarrier?: Promise<number>): Promise<string | undefined>;
-  takenBackMessage(ref: string, messageId: string): Promise<MutationRecoveryRecord | undefined>;
-  trackedThreadModel(ref: string): ThreadModel | undefined;
+  resumeStop: {
+    armShutdownDispatchGate(ref: string): () => void;
+    beginStop(ref: string): void;
+    cancelPendingUserIntents(ref: string): void;
+    cancelResumeSwapTarget(toRef: string | undefined): Promise<void>;
+    endStop(ref: string, signalled: boolean): void;
+    resumeFencedForSend(ref: string): Promise<void>;
+    resumeSwapTargetFor(ref: string): string | undefined;
+  };
+  outbox: {
+    cancelUnattemptedMutations(ref: string): Promise<void>;
+    refreshMutationPins(runtime: MutationRuntime, targetRefs: Iterable<string>): Promise<void>;
+    requireMutationRuntime(): MutationRuntime;
+    takenBackMessage(ref: string, messageId: string): Promise<MutationRecoveryRecord | undefined>;
+  };
 }
 
 export function createThreadControlActions(
@@ -157,20 +153,20 @@ export function createThreadControlActions(
 > {
   return {
     resumeSession(ref) {
-      return deps.resumeFencedForSend(ref);
+      return deps.resumeStop.resumeFencedForSend(ref);
     },
     async reconnectHarness(ref) {
       const model = deps.getStore().getState().threads.get(ref);
       if (!model || !needsHarnessReconnect(model)) return;
       // Loading saved history must leave queued prompts for an explicit retry.
-      await deps.cancelUnattemptedMutations(ref);
+      await deps.outbox.cancelUnattemptedMutations(ref);
       const client = await deps.requireReadyClient();
       await client.resumeThread(ref);
       await deps.getStore().getState().refreshThread(ref);
     },
     async send(ref, text, attachments, skillNames, commandNames, mentions, compositionOwnerId, onEnqueued) {
-      const stopBarrier = captureComposerStopBarrier(ref, deps.getMutationRuntime);
-      const clientMutationId = await deps.sendMutationIntent(
+      const stopBarrier = captureComposerStopBarrier(ref, getMutationRuntime);
+      const clientMutationId = await deps.enqueue.sendMutationIntent(
         await composerMutationIntent(
           deps.getStore(),
           ref,
@@ -195,7 +191,7 @@ export function createThreadControlActions(
       // activation resolves the current turn by that id and requires it to still
       // carry the failure the captured action belonged to.
       const currentTurn = model.turns.find((turn) => turn.id === expectedTurnId);
-      const pending = deps.retryPendingInputNow(ref);
+      const pending = deps.enqueue.retryPendingInputNow(ref);
       const decision = retryEligibility({
         clickedTurnId: expectedTurnId,
         thread: model,
@@ -214,10 +210,10 @@ export function createThreadControlActions(
       // guard, not only its own read, or a press in that window would admit a
       // continuation that dispatches after the new message. The same guard
       // refuses a second Retry press while this one's enqueue is in flight.
-      if (!deps.beginSharedSubmission(ref)) return;
-      const stopBarrier = captureComposerStopBarrier(ref, deps.getMutationRuntime);
+      if (!deps.enqueue.beginSharedSubmission(ref)) return;
+      const stopBarrier = captureComposerStopBarrier(ref, getMutationRuntime);
       try {
-        await deps.sendMutationIntent(
+        await deps.enqueue.sendMutationIntent(
           {
             ...(await composerMutationIntent(
               deps.getStore(),
@@ -231,12 +227,12 @@ export function createThreadControlActions(
           stopBarrier,
         );
       } finally {
-        deps.endSharedSubmission(ref);
+        deps.enqueue.endSharedSubmission(ref);
       }
     },
     async steer(ref, text, attachments, skillNames, commandNames, mentions, compositionOwnerId) {
-      const stopBarrier = captureComposerStopBarrier(ref, deps.getMutationRuntime);
-      await deps.enqueueMutationIntent(
+      const stopBarrier = captureComposerStopBarrier(ref, getMutationRuntime);
+      await deps.enqueue.enqueueMutationIntent(
         await composerMutationIntent(
           deps.getStore(),
           ref,
@@ -254,10 +250,10 @@ export function createThreadControlActions(
       // A queue is composer input too: mark the shared guard for the enqueue's
       // window so Retry cannot enqueue a continuation ahead of the queued row
       // becoming visible in the projection.
-      const release = markInputSubmission(ref, deps.beginSharedSubmission, deps.endSharedSubmission);
-      const stopBarrier = captureComposerStopBarrier(ref, deps.getMutationRuntime);
+      const release = markInputSubmission(ref, deps.enqueue.beginSharedSubmission, deps.enqueue.endSharedSubmission);
+      const stopBarrier = captureComposerStopBarrier(ref, getMutationRuntime);
       try {
-        await deps.sendMutationIntent(
+        await deps.enqueue.sendMutationIntent(
           await composerMutationIntent(
             deps.getStore(),
             ref,
@@ -273,12 +269,12 @@ export function createThreadControlActions(
       }
     },
     async interrupt(ref) {
-      const runningTurnId = deps.trackedThreadModel(ref)?.runningTurnId;
-      deps.cancelPendingUserIntents(ref);
+      const runningTurnId = trackedThreadModel(deps.getStore(), ref)?.runningTurnId;
+      deps.resumeStop.cancelPendingUserIntents(ref);
       // Same mid-swap reach as forceStop's cancel above: a Stop pressed on the
       // old ref while a resume is moving its rows to the resumed ref must cancel
       // the moved rows too, or the message delivers under a Stop.
-      await deps.cancelResumeSwapTarget(deps.resumeSwapTargetFor(ref));
+      await deps.resumeStop.cancelResumeSwapTarget(deps.resumeStop.resumeSwapTargetFor(ref));
       // Stop is session-scoped, always. Naming a turn here could only ever make
       // Stop fail: the id is missing in the windows Stop matters most -- a turn
       // the session started for itself, a boundary between two turns of one
@@ -286,7 +282,7 @@ export function createThreadControlActions(
       // between the click and the request. Neither refusal is what the button
       // means. "Stop" means stop what you are doing. The page keeps the turn for
       // itself: a Stop that got no answer must not go again to a later one.
-      await deps.enqueueMutation(
+      await deps.enqueue.enqueueMutation(
         ref,
         "turn/interrupt",
         { ref, expectedInstanceId: expectedInstanceID(deps.getStore(), threadInstanceID, ref) },
@@ -296,12 +292,12 @@ export function createThreadControlActions(
         // ref's non-attempted rows turn "canceled" in the same transaction that
         // enqueues the interrupt, so both are durable or neither is.
         "interruptAndCancel",
-        (record) => deps.getMutationRuntime()?.dispatcher.noteStoppedTurn(record, runningTurnId),
+        (record) => getMutationRuntime()?.dispatcher.noteStoppedTurn(record, runningTurnId),
       );
     },
     async drainAsSteer(ref, text, attachments, skillNames, commandNames, mentions, compositionOwnerId) {
-      const stopBarrier = captureComposerStopBarrier(ref, deps.getMutationRuntime);
-      await deps.enqueueMutationIntent(
+      const stopBarrier = captureComposerStopBarrier(ref, getMutationRuntime);
+      await deps.enqueue.enqueueMutationIntent(
         await composerMutationIntent(
           deps.getStore(),
           ref,
@@ -401,7 +397,7 @@ export function createThreadControlActions(
           nextMarker += 1;
         }
       }
-      await deps.enqueueMutation(
+      await deps.enqueue.enqueueMutation(
         ref,
         COMPOSER_METHODS.promote,
         {
@@ -437,7 +433,7 @@ export function createThreadControlActions(
       );
     },
     async cancelQueued(ref, index, expectedEntryId) {
-      await deps.enqueueMutation(
+      await deps.enqueue.enqueueMutation(
         ref,
         "turn/cancelQueued",
         {
@@ -451,7 +447,7 @@ export function createThreadControlActions(
     },
     async editQueued(ref, index, expectedEntryId, message) {
       const takenBack = await composerMutationIntent(deps.getStore(), ref, "queue", message, threadInstanceID);
-      const cancel = await deps.enqueueCommittedMutation(
+      const cancel = await deps.enqueue.enqueueCommittedMutation(
         {
           targetRef: ref,
           threadId: takenBack.threadId,
@@ -470,7 +466,7 @@ export function createThreadControlActions(
         "enqueue",
         takenBack,
       );
-      return deps.takenBackMessage(ref, takenBackMessageId(cancel.clientMutationId));
+      return deps.outbox.takenBackMessage(ref, takenBackMessageId(cancel.clientMutationId));
     },
     async setModel(ref, modelProvider, model) {
       await deps.requestMappingConflict("thread/model/set", { ref, modelProvider, model });
@@ -483,15 +479,14 @@ export function createThreadControlActions(
     },
     async setGoal(ref, objective) {
       const client = deps.requireClient();
-      const generation = (deps.goalUpdateGenerations.get(ref) ?? 0) + 1;
-      deps.goalUpdateGenerations.set(ref, generation);
+      const generation = nextGoalUpdateGeneration(ref);
       try {
         const response = await client.request("goal/set", { ref, objective });
-        if (deps.goalUpdateGenerations.get(ref) !== generation) return response;
+        if (!isCurrentGoalUpdateGeneration(ref, generation)) return response;
         const goal = objective === "" ? null : { objective, status: "active", iterations: 0 };
         deps.getStore().setState((state) => {
-          const threads = deps.replaceThread(state.threads, ref, (model) => ({ ...model, goal }));
-          const watchedThreads = deps.replaceThread(state.watchedThreads, ref, (model) => ({ ...model, goal }));
+          const threads = replaceThread(state.threads, ref, (model) => ({ ...model, goal }));
+          const watchedThreads = replaceThread(state.watchedThreads, ref, (model) => ({ ...model, goal }));
           if (threads === state.threads && watchedThreads === state.watchedThreads) return state;
           return { threads, watchedThreads };
         });
@@ -501,14 +496,13 @@ export function createThreadControlActions(
       }
     },
     async setHumanNote(ref, note, expectedInstanceId, onCommitted) {
-      const model = deps.trackedThreadModel(ref);
+      const model = trackedThreadModel(deps.getStore(), ref);
       if (!canWriteSharedNotes(model)) throw new StoreMessageError("Session cannot accept notes");
       const instanceId = threadInstanceID(model) ?? "";
       if (expectedInstanceId !== undefined && expectedInstanceId !== instanceId)
         throw new Error("Session instance changed");
-      const generation = (deps.notesUpdateGenerations.get(ref) ?? 0) + 1;
-      deps.notesUpdateGenerations.set(ref, generation);
-      const queued = await deps.enqueueCommittedMutation(
+      const _generation = nextNotesUpdateGeneration(ref);
+      const queued = await deps.enqueue.enqueueCommittedMutation(
         {
           targetRef: ref,
           threadId: model?.threadId,
@@ -519,10 +513,7 @@ export function createThreadControlActions(
           optimisticDisplay: null,
         },
         (record) => {
-          deps.notesLatestIntentSequences.set(
-            ref,
-            Math.max(deps.notesLatestIntentSequences.get(ref) ?? 0, record.intentSequence),
-          );
+          recordNotesIntentSequence(ref, record.intentSequence);
           onCommitted?.(record);
         },
       );
@@ -550,7 +541,7 @@ export function createThreadControlActions(
           } else {
             const response = await deps.requestMappingConflict("thread/read", { ref, includeTurns: true });
             after = hydrateThread(response, ref, Date.now());
-            if ((deps.watchRefCounts.get(ref) ?? 0) > 0) {
+            if (getWatchRefCount(ref) > 0) {
               void deps.refreshWatchedThread(deps.requireClient(), getReadyEpoch(), ref, true);
             }
           }
@@ -562,21 +553,21 @@ export function createThreadControlActions(
     },
     async clearThread(ref) {
       const createdAt = Date.now();
-      const runtime = deps.requireMutationRuntime();
+      const runtime = deps.outbox.requireMutationRuntime();
       await runtime.start;
-      await deps.enqueueCommittedMutation({
+      await deps.enqueue.enqueueCommittedMutation({
         ...clearMutationIntent(deps.getStore(), threadInstanceID, ref),
         createdAt,
       });
       // A clear is fenced by the model's instance id, so it can dispatch while
       // an older resync read is in flight. applyClearResponse retires that read
       // and issues a fresh one.
-      deps.dispatchableMutationRefs.add(ref);
+      addDispatchableMutationRef(ref);
       await runtime.dispatcher.dispatchTargets([ref]);
-      await deps.refreshMutationPins(runtime, [ref]);
+      await deps.outbox.refreshMutationPins(runtime, [ref]);
     },
     async forceStop(ref) {
-      deps.cancelPendingUserIntents(ref);
+      deps.resumeStop.cancelPendingUserIntents(ref);
       // Arm the stopping fence and the recovery obligation synchronously with the
       // drain, BEFORE the first await: the hub holds Stopping > 0 for the whole
       // window and refuses even turn/start there (cmd/evener-hub's
@@ -588,11 +579,11 @@ export function createThreadControlActions(
       // that write's window unfenced. beginStop arms the group's shared fence and
       // captures the pre-group obligation on the 0 -> 1 transition; endStop
       // settles both when the last overlapping stop returns.
-      deps.beginStop(ref);
+      deps.resumeStop.beginStop(ref);
       // Capture the mid-swap target before the first await: the pane's follow
       // effect can clear the registration while the cancellation write below is
       // in flight, and this Stop was pressed while the pane still showed `ref`.
-      const swapTarget = deps.resumeSwapTargetFor(ref);
+      const swapTarget = deps.resumeStop.resumeSwapTargetFor(ref);
       // Whether this stop reached a daemon signal. A Stop that proceeds keeps the
       // fence; only a group in which no stop ever signalled restores the captured
       // obligation, on its last return.
@@ -601,10 +592,10 @@ export function createThreadControlActions(
         // Write-first (stop-cancellation-outbox §4): the cancellation lands
         // durably before the stop RPC, so a storage failure aborts the stop here
         // with the daemon untouched and the user free to retry.
-        await deps.cancelUnattemptedMutations(ref);
+        await deps.outbox.cancelUnattemptedMutations(ref);
         // A Stop pressed on the old ref while a resume is mid-swap must also
         // cancel the rows the drive already moved to the resumed ref.
-        await deps.cancelResumeSwapTarget(swapTarget);
+        await deps.resumeStop.cancelResumeSwapTarget(swapTarget);
         // Resolve the client in its own step, so a lookup failure is
         // distinguishable by construction from a signal failure: no client
         // means no signal reached any daemon, so - exactly like the
@@ -631,30 +622,31 @@ export function createThreadControlActions(
         }
         throw error;
       } finally {
-        deps.endStop(ref, signalled);
+        deps.resumeStop.endStop(ref, signalled);
       }
     },
     async shutdown(ref) {
-      deps.cancelPendingUserIntents(ref);
+      deps.resumeStop.cancelPendingUserIntents(ref);
       // Captured before the await, for forceStop's reason above.
-      const swapTarget = deps.resumeSwapTargetFor(ref);
+      const swapTarget = deps.resumeStop.resumeSwapTargetFor(ref);
       // The dispatch-only gate (#4552, Jesse's ruling): forceStop closes its
       // cancellation write's window with stoppingRefs, but a graceful shutdown
       // must not, because that fence also refuses a Send the user makes during the
       // window. This gate covers exactly the refs the Stop's cancellation writes
       // reach and is read by currentDispatchClient alone. Armed synchronously,
       // before the first await, so the whole write window is fenced.
-      const releaseRef = deps.armShutdownDispatchGate(ref);
-      const releaseSwapTarget = swapTarget === undefined ? undefined : deps.armShutdownDispatchGate(swapTarget);
+      const releaseRef = deps.resumeStop.armShutdownDispatchGate(ref);
+      const releaseSwapTarget =
+        swapTarget === undefined ? undefined : deps.resumeStop.armShutdownDispatchGate(swapTarget);
       try {
-        await deps.cancelUnattemptedMutations(ref);
+        await deps.outbox.cancelUnattemptedMutations(ref);
         if (swapTarget !== undefined) {
           // The swap target's own cancellation write is the only thing its arm
           // covers, so release it here rather than gating a live resumed ref for
           // the whole shutdown RPC.
           try {
             // Same mid-swap reach as forceStop's cancel above.
-            await deps.cancelResumeSwapTarget(swapTarget);
+            await deps.resumeStop.cancelResumeSwapTarget(swapTarget);
           } finally {
             releaseSwapTarget?.();
           }
@@ -668,10 +660,10 @@ export function createThreadControlActions(
     async forkFromTurn(ref, opts) {
       const client = deps.requireClient();
       try {
-        return await deps.unansweredForks.send(
+        return await getUnansweredForks().send(
           client,
           { ...opts, ref },
-          deps.trackedThreadModel(ref),
+          trackedThreadModel(deps.getStore(), ref),
           createSecureUUID,
         );
       } catch (err) {
@@ -679,7 +671,7 @@ export function createThreadControlActions(
       }
     },
     async listModels(host, refresh) {
-      const slot = deps.modelListsByHost.get(host) ?? {};
+      const slot = getHostModelList(host) ?? {};
       // Join a refresh ahead of the cached listing it replaces. Neither kind
       // of hit needs to wait for a reconnect.
       if (!refresh && slot.pending) return slot.pending;
@@ -688,7 +680,7 @@ export function createThreadControlActions(
         .requireReadyClient()
         .then((client) => hostRequest(client, host, "model/list", refresh ? { refresh: true } : {}));
       slot.pending = request;
-      deps.modelListsByHost.set(host, slot);
+      setHostModelList(host, slot);
       try {
         const resp = await request;
         if (slot.pending === request) slot.cached = resp;
@@ -771,7 +763,7 @@ export function createThreadControlActions(
       // this one records the resolve itself (see resolvedEscalationsByRef), then
       // folds it through the same routing a broadcast takes for the models and
       // hydrations that are live now.
-      deps.resolvedEscalationsFor(ref).add(escalationId);
+      resolvedEscalationsFor(ref).add(escalationId);
       const resolvedAnywhere =
         (model !== undefined && resolvedModel !== model) ||
         (watchedModel !== undefined && resolvedWatched !== watchedModel);
