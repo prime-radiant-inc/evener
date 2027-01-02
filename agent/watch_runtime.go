@@ -2245,8 +2245,8 @@ func (s *Session) configureDescendantReceiverWatch(a watch.Request) (watch.Resul
 	childArgs := a
 	childArgs.ReceiverSessionID = s.ID()
 	childArgs.ReceiverDelegateID = ""
-	childArgs.ReceiverNotify = s.enqueueJobNotificationAndNotify
-	childArgs.ReceiverHoldWake = s.holdJobNotificationWake
+	childArgs.ReceiverNotify = func(n delivery.JobNotification) { s.jobNotifs.enqueueAndNotify(n, s.notify) }
+	childArgs.ReceiverHoldWake = func() func() { return s.jobNotifs.holdWake(s.notify) }
 	res, err := ownerJM.configureWatch(childArgs)
 	return res, true, err
 }

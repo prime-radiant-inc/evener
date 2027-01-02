@@ -2671,7 +2671,7 @@ func TestDriveDelegateAttentionSharesBusyPredicateAndRelease(t *testing.T) {
 			t.Errorf("driveDelegateAttention's busy guard inlines the shared flag %q instead of deferring to startBlockedLocked", flag)
 		}
 	}
-	for _, extra := range []string{"closed", "fatalRunGated", "childCommittedSendStart"} {
+	for _, extra := range []string{"closed", "fatalRunGated", "childCommittedSend"} {
 		if !used[extra] {
 			t.Errorf("driveDelegateAttention's busy guard no longer layers the attention-only %q on top of startBlockedLocked", extra)
 		}

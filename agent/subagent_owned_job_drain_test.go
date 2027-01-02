@@ -1008,7 +1008,7 @@ func TestSubagentFinalizationDrainReenqueueRaceDeterministic(t *testing.T) {
 			if err := childSess.rematerializeDurablePendings(); err != nil {
 				t.Errorf("rematerializeDurablePendings during finalization window: %v", err)
 			}
-			peek := childSess.peekNotifications()
+			peek := childSess.jobNotifs.peek()
 			requests := len(fixture.adapter.Requests())
 			windowResult <- windowSnapshot{
 				peekAfterRematerialize: peek,
@@ -1133,7 +1133,7 @@ func TestSubagentFinalizationRematerializeLoadSnapshotStraddle(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("rematerialize pass did not finish")
 	}
-	if n := childSess.peekNotifications(); n != 0 {
+	if n := childSess.jobNotifs.peek(); n != 0 {
 		t.Fatalf("straddling rematerialize re-enqueued a delivered notification: peekNotifications = %d, want 0", n)
 	}
 

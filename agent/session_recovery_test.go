@@ -2413,7 +2413,7 @@ func TestManualRetireDoesNotWaitForWorkBesideTheNamer(t *testing.T) {
 				const jobID = "job-4528-journal"
 				const generation = "gen-4528-journal"
 				seedJournalPendingJob(t, root, jobID, generation)
-				if pending := root.peekNotifications(); pending != 0 {
+				if pending := root.jobNotifs.peek(); pending != 0 {
 					t.Fatalf("fixture journal pending also reached the in-memory queue: %d", pending)
 				}
 				return func(t *testing.T) {
@@ -2522,13 +2522,13 @@ func TestManualRetireSnapshotCautionsWhenStateIsBusy(t *testing.T) {
 func TestManualRetireDoesNotWaitForEvidenceBesideTheNamer(t *testing.T) {
 	t.Parallel()
 	root, c, clk, _ := blockedNamerSession(t)
-	root.pendingJobNotifsMu.Lock()
-	root.jobNotifs.Enqueue(delivery.JobNotification{
+	root.jobNotifs.mu.Lock()
+	root.jobNotifs.inbox.Enqueue(delivery.JobNotification{
 		Kind:   delivery.JobNotificationKindTerminal,
 		JobID:  "job-4055-evidence",
 		Status: "completed",
 	})
-	root.pendingJobNotifsMu.Unlock()
+	root.jobNotifs.mu.Unlock()
 
 	done := startManualClaim(c)
 	select {
@@ -2607,13 +2607,13 @@ func TestManualRetireKeepsWaitingWhenTheTreeCannotBeRead(t *testing.T) {
 func TestManualRetireSkipsTheWaitWhenTreeContentionHidesOnlyTreeEvidence(t *testing.T) {
 	t.Parallel()
 	root, c, clk, _ := blockedNamerSession(t)
-	root.pendingJobNotifsMu.Lock()
-	root.jobNotifs.Enqueue(delivery.JobNotification{
+	root.jobNotifs.mu.Lock()
+	root.jobNotifs.inbox.Enqueue(delivery.JobNotification{
 		Kind:   delivery.JobNotificationKindTerminal,
 		JobID:  "job-4055-contended",
 		Status: "completed",
 	})
-	root.pendingJobNotifsMu.Unlock()
+	root.jobNotifs.mu.Unlock()
 
 	tree := root.delegateController
 	if tree == nil {

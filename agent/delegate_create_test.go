@@ -3245,7 +3245,7 @@ func requireDrainReturnHandoffMergesSteering(t *testing.T, fixture *ownedJobDrai
 				plain:      plain,
 				second:     second,
 				queue:      fixture.child.sess.SteeringQueueSnapshot(),
-				pending:    fixture.child.sess.peekNotifications(),
+				pending:    fixture.child.sess.jobNotifs.peek(),
 			}
 		})
 	}

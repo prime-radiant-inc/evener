@@ -1489,30 +1489,30 @@ func qlifRunProgram(t *testing.T, data []byte) string {
 			fmt.Fprintf(&trace, "v:%q;", preview)
 		case 7:
 			n := delivery.JobNotification{JobID: fmt.Sprintf("job-%d", variant%4), Reason: text}
-			s.enqueueJobNotificationAndNotify(n)
-			fmt.Fprintf(&trace, "n:%d:%d;", s.peekNotifications(), notifyCount)
+			s.jobNotifs.enqueueAndNotify(n, s.notify)
+			fmt.Fprintf(&trace, "n:%d:%d;", s.jobNotifs.peek(), notifyCount)
 		case 8:
 			n := delivery.JobNotification{JobID: fmt.Sprintf("retry-%d", variant%4), Reason: text}
-			s.requeueJobNotifications([]delivery.JobNotification{n})
-			s.pendingJobNotifsMu.Lock()
-			retry := s.jobNotifs.RetryState()
+			s.jobNotifs.requeue([]delivery.JobNotification{n}, s.sclock(), s.beginRetirementMutation, s.notify)
+			s.jobNotifs.mu.Lock()
+			retry := s.jobNotifs.inbox.RetryState()
 			active := retry.Active()
-			s.pendingJobNotifsMu.Unlock()
-			fmt.Fprintf(&trace, "r:%d:%v;", s.peekNotifications(), active)
+			s.jobNotifs.mu.Unlock()
+			fmt.Fprintf(&trace, "r:%d:%v;", s.jobNotifs.peek(), active)
 		case 9:
-			drained := s.drainJobNotifications()
+			drained := s.jobNotifs.drain()
 			if len(drained) > 0 {
 				fmt.Fprintf(&trace, "j:%s:%d;", drained[0].JobID, len(drained))
 			} else {
 				trace.WriteString("j::0;")
 			}
 		case 10:
-			s.resetJobNotificationRetry()
-			s.pendingJobNotifsMu.Lock()
-			retry := s.jobNotifs.RetryState()
+			s.jobNotifs.resetRetry()
+			s.jobNotifs.mu.Lock()
+			retry := s.jobNotifs.inbox.RetryState()
 			active := retry.Active()
 			delay := retry.Delay()
-			s.pendingJobNotifsMu.Unlock()
+			s.jobNotifs.mu.Unlock()
 			fmt.Fprintf(&trace, "x:%v:%s;", active, delay)
 		case 11:
 			s.SetNotifyFunc(nil)

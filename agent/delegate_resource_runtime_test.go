@@ -2063,7 +2063,7 @@ func TestDelegateShell_CompletionAttentionReachesDirectOwner(t *testing.T) {
 	if stored.TerminalGen == "" || stored.NotifyState != jobstore.NotifyDelivered {
 		t.Fatalf("terminal shell = %+v, want durable generation and acknowledged direct-owner attention", stored)
 	}
-	if got := tree.child.peekNotifications(); got != 0 {
+	if got := tree.child.jobNotifs.peek(); got != 0 {
 		t.Fatalf("direct owner retained %d legacy shell notifications", got)
 	}
 
@@ -2096,9 +2096,9 @@ func TestDelegateShell_CompletionAttentionReachesDirectOwner(t *testing.T) {
 	}
 	pendingRun, _, _ := retryTree.childJM.recordForRead(jobID)
 	running := pendingRun != nil
-	retryTree.child.laneEvidenceMu.Lock()
-	jobs := retryTree.child.laneEvidenceJobs
-	retryTree.child.laneEvidenceMu.Unlock()
+	retryTree.child.laneEvidence.mu.Lock()
+	jobs := retryTree.child.laneEvidence.jobs
+	retryTree.child.laneEvidence.mu.Unlock()
 	if !running || jobs != 1 {
 		t.Fatalf("failed shell arm: running=%t held jobs=%d, want true/1", running, jobs)
 	}
@@ -2112,15 +2112,15 @@ func TestDelegateShell_CompletionAttentionReachesDirectOwner(t *testing.T) {
 	retryStored := loadStableShellRecord(t, retryTree.childJM, jobID)
 	retryAttentionID := job.ShellAttentionID(jobID, pendingRecord.TerminalGen)
 	entries := countAttentionEntries(t, transcriptPath(retryTree.controller.stateDir, retryTree.child.ID()), retryAttentionID)
-	if retryStored.NotifyState != jobstore.NotifyDelivered || retryStored.TerminalGen != pendingRecord.TerminalGen || entries != 1 || retryTree.child.peekNotifications() != 0 {
+	if retryStored.NotifyState != jobstore.NotifyDelivered || retryStored.TerminalGen != pendingRecord.TerminalGen || entries != 1 || retryTree.child.jobNotifs.peek() != 0 {
 		t.Fatalf("retried shell = %+v, entries=%d, want one direct delivery of %s", retryStored, entries, retryAttentionID)
 	}
 	if ancestor := loadStableShellRecord(t, retryTree.rootJM, jobID); ancestor.NotifyState != jobstore.NotifyPending {
 		t.Fatalf("detached ancestor got acknowledgement: %+v", ancestor)
 	}
-	retryTree.child.laneEvidenceMu.Lock()
-	jobs, stop := retryTree.child.laneEvidenceJobs, retryTree.child.laneEvidenceStop
-	retryTree.child.laneEvidenceMu.Unlock()
+	retryTree.child.laneEvidence.mu.Lock()
+	jobs, stop := retryTree.child.laneEvidence.jobs, retryTree.child.laneEvidence.stop
+	retryTree.child.laneEvidence.mu.Unlock()
 	if jobs != 0 || stop != nil {
 		t.Fatalf("retried shell: held jobs=%d ticker=%t, want 0/false", jobs, stop != nil)
 	}
@@ -2155,7 +2155,7 @@ func TestDelegateShell_CompletionUsesExactDurableAttention(t *testing.T) {
 	if stored.NotifyState != jobstore.NotifyDelivered {
 		t.Fatalf("terminal shell notify state = %q, want delivered after receiver fsync", stored.NotifyState)
 	}
-	if got := tree.child.peekNotifications(); got != 0 {
+	if got := tree.child.jobNotifs.peek(); got != 0 {
 		t.Fatalf("stable shell left %d legacy notification tokens", got)
 	}
 }
@@ -2282,7 +2282,7 @@ func TestDelegateShell_RestartRepairsCompletionAttentionOnce(t *testing.T) {
 		}
 	}
 
-	restoredJM, err := newJobManagerNoSync(tree.controller.stateDir, tree.child.ID(), tree.child.enqueueJobNotificationAndNotify)
+	restoredJM, err := newJobManagerNoSync(tree.controller.stateDir, tree.child.ID(), func(n delivery.JobNotification) { tree.child.jobNotifs.enqueueAndNotify(n, tree.child.notify) })
 	if err != nil {
 		t.Fatalf("reopen child job manager: %v", err)
 	}
@@ -2328,7 +2328,7 @@ func TestDelegateShell_RestartRepairsCompletionAttentionOnce(t *testing.T) {
 	if !pendingAttention || !strings.Contains(message.Text(), `<job-notification job_id="`+rec.JobID+`"`) || !strings.Contains(message.Text(), `job_type="shell"`) {
 		t.Fatalf("repaired shell completion attention %q = %#v", attentionID, message)
 	}
-	if got := tree.child.peekNotifications(); got != 0 {
+	if got := tree.child.jobNotifs.peek(); got != 0 {
 		t.Fatalf("repaired shell queued %d legacy notification tokens", got)
 	}
 	forwarded := loadStableShellRecord(t, tree.rootJM, rec.JobID)
@@ -2461,9 +2461,9 @@ func newDelegateShellTree(t *testing.T) *delegateShellTree {
 		session.attachTranscript(writer, nil)
 		t.Cleanup(func() { _ = session.closeAttachedTranscript() })
 	}
-	rootJM.enqueue = root.enqueueJobNotificationAndNotify
-	childJM.enqueue = child.enqueueJobNotificationAndNotify
-	grandJM.enqueue = grandchild.enqueueJobNotificationAndNotify
+	rootJM.enqueue = func(n delivery.JobNotification) { root.jobNotifs.enqueueAndNotify(n, root.notify) }
+	childJM.enqueue = func(n delivery.JobNotification) { child.jobNotifs.enqueueAndNotify(n, child.notify) }
+	grandJM.enqueue = func(n delivery.JobNotification) { grandchild.jobNotifs.enqueueAndNotify(n, grandchild.notify) }
 	root.subagents.track(&subagent{id: child.id, sess: child, status: SubagentRunning})
 	child.subagents.track(&subagent{id: grandchild.id, sess: grandchild, status: SubagentRunning})
 	controller.mu.Lock()
@@ -2852,7 +2852,7 @@ func TestDelegateResourceSupervision_EarlyCommittedSendStartRefusesASecondTurn(t
 				return
 			}
 			claimSeen = true
-			claimHeld = root.childCommittedSendStart(childSessionID)
+			claimHeld = root.childCommittedSend.held(childSessionID)
 			if candidate == nil {
 				return
 			}
@@ -2968,7 +2968,7 @@ func TestDelegateResourceSupervision_UnleasedTurnWithholdsWatchAttentionOnly(t *
 	}); len(dropped) != 0 || len(kept) != 1 {
 		t.Fatalf("the unleased projection dropped %d settled row(s), want it to preserve conversation the child already holds", len(dropped))
 	}
-	sub.sess.drainJobNotifications()
+	sub.sess.jobNotifs.drain()
 
 	// DIRECTION TWO -- unleased work that is NOT watch work still runs. This is
 	// the assertion a "refuse everything without a lease" guard fails, and that
@@ -2977,7 +2977,7 @@ func TestDelegateResourceSupervision_UnleasedTurnWithholdsWatchAttentionOnly(t *
 	// drive). An ordinary terminal completion is the sharpest case, because it is
 	// the one a stable child must still be able to consume.
 	seedOwnedDurablePending(t, sub.sess.jobManager, "job_ordinary_unleased", jobstore.JobShell)
-	sub.sess.enqueueJobNotification(delivery.JobNotification{
+	sub.sess.jobNotifs.enqueue(delivery.JobNotification{
 		JobID:   "job_ordinary_unleased",
 		JobType: "shell",
 		Status:  "completed",
@@ -3030,7 +3030,7 @@ func TestDelegateResourceSupervision_LateWatchNoticeNeverReachesAnUnleasedReques
 
 	// The round boundary: this is exactly what the round loop calls before each
 	// request, and it is where the late notice would otherwise be written.
-	sub.sess.enqueueJobNotification(late)
+	sub.sess.jobNotifs.enqueue(late)
 	sub.sess.injectLaterJobNotifications(context.Background())
 	if wakes.Load() == 0 {
 		t.Fatal("the deferral armed no wake: no leased generation would ever present the row")
@@ -3090,12 +3090,12 @@ func TestDelegateResourceSupervision_MixedBatchCarriesTheCompletionAndDefersTheW
 
 	// A deliverable ordinary completion beside a watch notice, both owed.
 	seedOwnedDurablePending(t, sub.sess.jobManager, "job_mixed_completion", jobstore.JobShell)
-	sub.sess.enqueueJobNotification(delivery.JobNotification{
+	sub.sess.jobNotifs.enqueue(delivery.JobNotification{
 		JobID:   "job_mixed_completion",
 		JobType: "shell",
 		Status:  "completed",
 	})
-	sub.sess.enqueueJobNotification(watchSendDiagnosticNotification("watch:mixed", "job:mixed", "watch send failed: delivery_id=mixed"))
+	sub.sess.jobNotifs.enqueue(watchSendDiagnosticNotification("watch:mixed", "job:mixed", "watch send failed: delivery_id=mixed"))
 	if queuedWatchNotices(t, sub.sess) != 1 || queuedOrdinaryNotices(t, sub.sess) != 1 {
 		t.Fatal("the mixed batch did not land as one watch notice plus one ordinary completion")
 	}
@@ -3171,7 +3171,7 @@ func TestDelegateResourceSupervision_NotificationDriveIsAnUnleasedInputTurn(t *t
 	// One deliverable completion beside one watch notice, both owed by the child.
 	enqueueCompletedJobNotification(t, sub.sess, "job_drive_completion")
 	const watchSentinel = "drivewatch-sentinel"
-	sub.sess.enqueueJobNotification(watchSendDiagnosticNotification(
+	sub.sess.jobNotifs.enqueue(watchSendDiagnosticNotification(
 		"watch:drive", "job:drive", "watch send failed: delivery_id="+watchSentinel,
 	))
 	if queuedWatchNotices(t, sub.sess) != 1 || queuedOrdinaryNotices(t, sub.sess) != 1 {
@@ -3184,7 +3184,7 @@ func TestDelegateResourceSupervision_NotificationDriveIsAnUnleasedInputTurn(t *t
 		t.Fatal("the notification drive did not launch")
 	}
 	testwait.Until(t, "the drive delivers its ordinary completion", func() bool {
-		return sub.sess.jobNotificationsDelivered() == 1 && !driving(sub)
+		return sub.sess.jobNotifs.deliveredCount() == 1 && !driving(sub)
 	})
 
 	// The drive turn carried the completion and not the watch notice. An
@@ -3286,7 +3286,7 @@ func TestDelegateResourceSupervision_CommittedSendStartRollbackRedrivesDroppedWa
 			// fire the child's notify exactly as a real arrival would. The wake
 			// edge reads the claim and refuses, leaving the queue undelivered.
 			seedOwnedDurablePending(t, candidate.sess.jobManager, "job_redrive_dropped_wake", jobstore.JobShell)
-			candidate.sess.enqueueJobNotification(delivery.JobNotification{
+			candidate.sess.jobNotifs.enqueue(delivery.JobNotification{
 				JobID:   "job_redrive_dropped_wake",
 				JobType: "shell",
 				Status:  "completed",
@@ -3294,8 +3294,8 @@ func TestDelegateResourceSupervision_CommittedSendStartRollbackRedrivesDroppedWa
 			candidate.sess.notify()
 			mu.Lock()
 			claimSeen = true
-			wakeDropped = root.childCommittedSendStart(childSessionID) &&
-				root.subagents.get(childSessionID).sess.peekNotifications() > 0
+			wakeDropped = root.childCommittedSend.held(childSessionID) &&
+				root.subagents.get(childSessionID).sess.jobNotifs.peek() > 0
 			mu.Unlock()
 			// Fail the send after the claim: abort the in-flight reservation so
 			// the commit below cannot hand a run over.
@@ -3324,7 +3324,7 @@ func TestDelegateResourceSupervision_CommittedSendStartRollbackRedrivesDroppedWa
 		return supervisionRequestCount(fixture.adapter) > warmRequests
 	})
 	waitForStableSupervisionRun(t, root, fixture.childID)
-	if pending := sub.sess.peekNotifications(); pending != 0 {
+	if pending := sub.sess.jobNotifs.peek(); pending != 0 {
 		t.Fatalf("child notifications pending after rollback re-drive = %d, want 0", pending)
 	}
 	if got := supervisionRequestCount(fixture.adapter); got != warmRequests+1 {
@@ -3377,7 +3377,7 @@ func TestDelegateResourceSupervision_CommittedSendStartRollbackRedrivesDroppedAt
 			}
 			mu.Lock()
 			claimSeen = true
-			wakeDropped = root.childCommittedSendStart(childSessionID) && len(pending) > 0
+			wakeDropped = root.childCommittedSend.held(childSessionID) && len(pending) > 0
 			mu.Unlock()
 			// Fail the send after the claim: abort the in-flight reservation so
 			// the commit below cannot hand a run over.

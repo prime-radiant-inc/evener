@@ -613,7 +613,7 @@ func TestAskUser_EntryGateRefusesNotificationWake(t *testing.T) {
 		t.Fatalf("state before entry-gate probe = %q, want %q", got, SessionAwaiting)
 	}
 
-	sess.enqueueJobNotification(delivery.WatchNotification("job_wake", "output_match: done"))
+	sess.jobNotifs.enqueue(delivery.WatchNotification("job_wake", "output_match: done"))
 
 	out, err := sess.ProcessInputKind(ctx, "", nil, EntryNotification)
 	if err != nil {
@@ -628,7 +628,7 @@ func TestAskUser_EntryGateRefusesNotificationWake(t *testing.T) {
 	if got := len(f.Requests()); got != 1 {
 		t.Fatalf("requests after refused notification wake = %d, want 1 (no model call)", got)
 	}
-	if got := sess.peekNotifications(); got != 1 {
+	if got := sess.jobNotifs.peek(); got != 1 {
 		t.Fatalf("peekNotifications after refused wake = %d, want 1 (notification stays queued, not drained)", got)
 	}
 
@@ -646,7 +646,7 @@ func TestAskUser_EntryGateRefusesNotificationWake(t *testing.T) {
 	if got := len(f.Requests()); got != 3 {
 		t.Fatalf("requests after reply = %d, want 3 (reply turn + the drained notification turn)", got)
 	}
-	if got := sess.peekNotifications(); got != 0 {
+	if got := sess.jobNotifs.peek(); got != 0 {
 		t.Fatalf("peekNotifications after drain = %d, want 0", got)
 	}
 }
@@ -756,7 +756,7 @@ func TestAskUser_BoundaryDrainHoldsNotifications(t *testing.T) {
 		"test-only: enqueues a job notification mid-round, simulating a job finishing while the model is asking a question",
 		map[string]any{"type": "object", "properties": map[string]any{}},
 		func(context.Context, any) (any, error) {
-			sess.enqueueJobNotification(delivery.WatchNotification("job_during_ask", "output_match: done"))
+			sess.jobNotifs.enqueue(delivery.WatchNotification("job_during_ask", "output_match: done"))
 			return "queued", nil
 		})
 
@@ -771,7 +771,7 @@ func TestAskUser_BoundaryDrainHoldsNotifications(t *testing.T) {
 	if got := len(f.Requests()); got != 1 {
 		t.Fatalf("requests = %d, want 1 (a notification arriving mid-ask must not drive a turn at the boundary)", got)
 	}
-	if got := sess.peekNotifications(); got != 1 {
+	if got := sess.jobNotifs.peek(); got != 1 {
 		t.Fatalf("peekNotifications = %d, want 1 (held, not dropped)", got)
 	}
 
@@ -789,7 +789,7 @@ func TestAskUser_BoundaryDrainHoldsNotifications(t *testing.T) {
 	if got := len(f.Requests()); got != 3 {
 		t.Fatalf("requests after reply = %d, want 3 (reply turn + the drained notification turn)", got)
 	}
-	if got := sess.peekNotifications(); got != 0 {
+	if got := sess.jobNotifs.peek(); got != 0 {
 		t.Fatalf("peekNotifications after drain = %d, want 0", got)
 	}
 }
@@ -1165,7 +1165,7 @@ func TestAskUser_RestoreRebuildsPendingHoldsEntryGate(t *testing.T) {
 		t.Fatalf("restored state = %q, want %q (test setup broken)", got, SessionAwaiting)
 	}
 
-	restored.enqueueJobNotification(delivery.WatchNotification("job_wake", "output_match: done"))
+	restored.jobNotifs.enqueue(delivery.WatchNotification("job_wake", "output_match: done"))
 
 	out, err := restored.ProcessInputKind(ctx, "", nil, EntryNotification)
 	if err != nil {
@@ -1180,7 +1180,7 @@ func TestAskUser_RestoreRebuildsPendingHoldsEntryGate(t *testing.T) {
 	if got := len(restoreAdapter.Requests()); got != 0 {
 		t.Fatalf("model requests after the notification wake = %d, want 0 (the entry gate must hold it before any model call)", got)
 	}
-	if got := restored.peekNotifications(); got != 1 {
+	if got := restored.jobNotifs.peek(); got != 1 {
 		t.Fatalf("peekNotifications after the held wake = %d, want 1 (queued, not drained)", got)
 	}
 }
@@ -2013,14 +2013,14 @@ func TestAskUser_LiveStateAfterNotificationYieldMatchesRestore(t *testing.T) {
 	if _, err := sess.SetHumanNote("note-notification-yield", "watch the ingest path"); err != nil {
 		t.Fatalf("SetHumanNote: %v", err)
 	}
-	sess.enqueueJobNotification(delivery.JobNotification{JobID: "pending-notification", JobType: "shell", Status: "completed"})
+	sess.jobNotifs.enqueue(delivery.JobNotification{JobID: "pending-notification", JobType: "shell", Status: "completed"})
 	if _, ran, err := sess.ProcessPendingUserInput(ctx, nil); err != nil || !ran {
 		t.Fatalf("ProcessPendingUserInput: ran=%v err=%v, want the carrier round to yield for notification", ran, err)
 	}
 	if got := sess.askPendingCount(); got != 1 {
 		t.Fatalf("live askPendingCount after notification yield = %d, want 1", got)
 	}
-	if got := sess.peekNotifications(); got != 1 {
+	if got := sess.jobNotifs.peek(); got != 1 {
 		t.Fatalf("live pending notifications after yield = %d, want 1", got)
 	}
 	if got := sess.State(); got != SessionAwaiting {
@@ -2051,7 +2051,7 @@ func TestAskUser_LiveStateAfterCommunicateWithPendingNotificationMatchesRestore(
 	var sess *Session
 	c := llm.NewClient()
 	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) }, func(req llm.Request) llm.Response {
-		sess.enqueueJobNotification(delivery.JobNotification{JobID: "pending-notification", JobType: "shell", Status: "completed"})
+		sess.jobNotifs.enqueue(delivery.JobNotification{JobID: "pending-notification", JobType: "shell", Status: "completed"})
 		return agenttest.CommunicateResponse(true, "note recorded")
 	})
 	c.Register(adapter)
@@ -2076,7 +2076,7 @@ func TestAskUser_LiveStateAfterCommunicateWithPendingNotificationMatchesRestore(
 	if got := sess.askPendingCount(); got != 1 {
 		t.Fatalf("live askPendingCount = %d, want 1 (the human note does not answer ask1)", got)
 	}
-	if got := sess.peekNotifications(); got != 1 {
+	if got := sess.jobNotifs.peek(); got != 1 {
 		t.Fatalf("live pending notifications = %d, want 1 (the notification must remain queued)", got)
 	}
 	if got := sess.State(); got != SessionAwaiting {

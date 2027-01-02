@@ -2430,7 +2430,7 @@ func TestJobWatchCanImmediatelyWatchReturnedBackgroundShellJob(t *testing.T) {
 	// synchronous delivery, spec §3). The live loop would wake and accept; here
 	// we wait for the wake and accept it, which renders the frame into the
 	// notification turn (a TurnSteering in history) and settles the pending.
-	if pending := s.peekNotifications(); pending == 0 {
+	if pending := s.jobNotifs.peek(); pending == 0 {
 		t.Fatal("watch output match did not synchronously enqueue a notification")
 	}
 	drainAndAccept(t, s)

@@ -51,7 +51,7 @@ func TestOneShotDrainDiscardsWatchFramesQueuedBeforeTheFinalAnswer(t *testing.T)
 		// the reply.
 		feedJob(sess.jobManager, jobID, []byte("READY\n"))
 		finalizeShell(t, sess.jobManager, jobID, releaseShell)
-		if n := sess.peekNotifications(); n < 2 {
+		if n := sess.jobNotifs.peek(); n < 2 {
 			t.Errorf("queued notifications before the reply = %d, want the watch frame and the completion", n)
 		}
 		return agenttest.FinalResponse(firstAnswer)
@@ -105,7 +105,7 @@ func TestOneShotDrainDiscardsWatchFramesQueuedBeforeTheFinalAnswer(t *testing.T)
 	if strings.Contains(last, `event="watch"`) {
 		t.Fatalf("the notification turn delivered a watch frame queued before the final answer: %q", last)
 	}
-	if p := sess.peekNotifications(); p != 0 {
+	if p := sess.jobNotifs.peek(); p != 0 {
 		t.Fatalf("queued notifications after the drain = %d, want 0", p)
 	}
 	requireNotificationState(t, sess.jobManager, jobID, jobstore.NotifyDelivered)
@@ -222,7 +222,7 @@ func TestDrainTreatsAQueuedJobNotificationAsOutstandingWork(t *testing.T) {
 		t.Fatalf("idle session: live = %v, err = %v; want false", live, err)
 	}
 
-	s.enqueueJobNotification(delivery.FromRecord(&jobstore.JobRecord{
+	s.jobNotifs.enqueue(delivery.FromRecord(&jobstore.JobRecord{
 		JobID:          "job-queued",
 		Type:           jobstore.JobShell,
 		OwnerSessionID: s.id,

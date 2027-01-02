@@ -268,7 +268,7 @@ func TestGoalHoldsAwaiting_DeferredContinuationHeldPastNotificationAsk(t *testin
 	sess := newSession(t, withAdapter(f))
 	sess.registerTool("enqueue_test_notification_goal", "test-only", map[string]any{"type": "object", "properties": map[string]any{}},
 		func(context.Context, any) (any, error) {
-			sess.enqueueJobNotification(delivery.WatchNotification("job_during_goal_turn", "output_match: done"))
+			sess.jobNotifs.enqueue(delivery.WatchNotification("job_during_goal_turn", "output_match: done"))
 			return "queued", nil
 		})
 	kicks := 0

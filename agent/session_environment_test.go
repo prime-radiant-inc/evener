@@ -867,7 +867,7 @@ func TestPoisonedWriterRefusesTheTurnBehindAPoisoningTurn(t *testing.T) {
 		armEnvironmentPartialWriteAfter(fs, 2)
 		return agenttest.FinalResponse("ok")
 	}
-	sess.enqueueJobNotification(delivery.WatchNotification("job_behind_poisoning", "output_match: done"))
+	sess.jobNotifs.enqueue(delivery.WatchNotification("job_behind_poisoning", "output_match: done"))
 	drainPendingEvents(sess)
 
 	_, err := sess.ProcessInput(t.Context(), "poisons mid-turn", nil)
@@ -877,7 +877,7 @@ func TestPoisonedWriterRefusesTheTurnBehindAPoisoningTurn(t *testing.T) {
 	if got := requests.Load(); got != 2 {
 		t.Fatalf("model requests = %d, want the notification turn never to have run", got)
 	}
-	if got := sess.peekNotifications(); got != 1 {
+	if got := sess.jobNotifs.peek(); got != 1 {
 		t.Fatalf("pending notifications after the refusal = %d, want the one still waiting", got)
 	}
 	// The notification the refusal kept is work still pending, so the session is

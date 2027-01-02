@@ -3085,12 +3085,12 @@ func TestDelegateResourceSupervision_FailedWatchDeferralStaysOwedForTheLeasedRun
 	t.Cleanup(func() { setFoldFault(nil) })
 
 	seedOwnedDurablePending(t, sub.sess.jobManager, "job_failed_deferral", jobstore.JobShell)
-	sub.sess.enqueueJobNotification(delivery.JobNotification{
+	sub.sess.jobNotifs.enqueue(delivery.JobNotification{
 		JobID:   "job_failed_deferral",
 		JobType: "shell",
 		Status:  "completed",
 	})
-	sub.sess.enqueueJobNotification(watchSendDiagnosticNotification("watch:failed-deferral", "job:failed-deferral", "watch send failed: delivery_id=failed"))
+	sub.sess.jobNotifs.enqueue(watchSendDiagnosticNotification("watch:failed-deferral", "job:failed-deferral", "watch send failed: delivery_id=failed"))
 	if queuedWatchNotices(t, sub.sess) != 1 || queuedOrdinaryNotices(t, sub.sess) != 1 {
 		t.Fatal("the mixed batch did not land as one watch notice plus one ordinary completion")
 	}
@@ -3189,7 +3189,7 @@ func TestDelegateResourceSupervision_ForcedFoldWithholdsAPendingWatchRow(t *test
 	sub.sess.mu.Unlock()
 	sub.sess.SetNotifyFunc(func() {})
 	t.Cleanup(func() { sub.sess.SetNotifyFunc(previousNotify) })
-	sub.sess.enqueueJobNotification(deferred)
+	sub.sess.jobNotifs.enqueue(deferred)
 	attentionID := deferredWatchAttentionID(deferred)
 	if kept := applyUnleasedWatchSplit(t, sub.sess); len(kept) != 0 {
 		t.Fatalf("notices carried by the split = %v, want the watch notice deferred and nothing else", carriedNotificationJobIDs(kept))

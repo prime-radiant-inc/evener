@@ -1350,7 +1350,7 @@ func TestStaleWatchTickDoesNotPhantomOpenTheParkedGate(t *testing.T) {
 
 	// A watch tick whose timer does not exist: queued raw, dropped by the
 	// deliverability filter.
-	s.enqueueJobNotification(delivery.JobNotification{
+	s.jobNotifs.enqueue(delivery.JobNotification{
 		Kind:    delivery.JobNotificationKindWatch,
 		Status:  delivery.JobNotificationEventWatch,
 		WatchID: "ghost-timer",
@@ -1389,11 +1389,11 @@ func TestParkedRailRunsAJobCarryingWakeAndDeliversItsAttention(t *testing.T) {
 	// A watch frame with no timer identity is deliverable by construction:
 	// the deliverability filter only demands timer liveness for named ticks.
 	beforeEnqueue := notifies.Load()
-	s.enqueueJobNotificationAndNotify(delivery.JobNotification{
+	s.jobNotifs.enqueueAndNotify(delivery.JobNotification{
 		Kind:   delivery.JobNotificationKindWatch,
 		Status: delivery.JobNotificationEventWatch,
 		JobID:  "live-watch",
-	})
+	}, s.notify)
 	if got := notifies.Load(); got != beforeEnqueue+1 {
 		t.Fatalf("the job notification's enqueue asked for %d wake(s), want exactly one", got-beforeEnqueue)
 	}

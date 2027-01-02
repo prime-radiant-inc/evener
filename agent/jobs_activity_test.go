@@ -2753,7 +2753,7 @@ func TestDrainJobTreeReturnsNotificationTurnFault(t *testing.T) {
 	t.Parallel()
 	want := errors.New("turn fault")
 	s := newSession(t)
-	s.enqueueJobNotification(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, Status: delivery.JobNotificationEventWatch})
+	s.jobNotifs.enqueue(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, Status: delivery.JobNotificationEventWatch})
 	turns := 0
 	result, err := s.drainJobTreeWith(context.Background(), make(chan time.Time), func(context.Context) error { return nil },
 		func(context.Context, string, []ImageAttachment, EntryKind) (string, error) {
@@ -2804,7 +2804,7 @@ func TestDrainStopGatedChildIsNeitherKickedNorOutstanding(t *testing.T) {
 	root := newSession(t)
 	child := addDrainChild(t, root)
 	stopGateChild(t, root, child)
-	child.enqueueJobNotification(delivery.JobNotification{JobID: "gated-attention"})
+	child.jobNotifs.enqueue(delivery.JobNotification{JobID: "gated-attention"})
 
 	if err := root.kickDriveTreeWith(context.Background(), func(s *Session, _ context.Context) error {
 		if s == child {
@@ -3059,7 +3059,7 @@ func testDrainBackoffFinalKickDeliversUnreachableChildPending(t *testing.T) {
 	// after the final kick sees genuine quiescence.
 	process := func(context.Context, string, []ImageAttachment, EntryKind) (string, error) {
 		turns.Add(1)
-		for _, n := range sess.drainJobNotifications() {
+		for _, n := range sess.jobNotifs.drain() {
 			if n.TerminalGen == "" {
 				continue
 			}
@@ -3161,7 +3161,7 @@ func testDrainBackoffFinalKickDeliversUnreachableChildPending(t *testing.T) {
 	if got := turns.Load(); got != 1 {
 		t.Fatalf("notification turns = %d, want exactly 1", got)
 	}
-	if got := sess.peekNotifications(); got != 0 {
+	if got := sess.jobNotifs.peek(); got != 0 {
 		t.Fatalf("queued notifications after drain = %d, want 0: the turn must have consumed the render", got)
 	}
 	// At least the full-rate prefix (17) plus the skipped pass's re-kick ran:
@@ -3187,7 +3187,7 @@ func enqueueLeftoverNotification(t *testing.T, sess *Session, jobID string) {
 	if rec == nil {
 		t.Fatalf("job %s not in store", jobID)
 	}
-	sess.enqueueJobNotification(delivery.FromRecord(rec))
+	sess.jobNotifs.enqueue(delivery.FromRecord(rec))
 }
 
 // seedWatchSendResidue leaves the job manager in the wedged-settlement state

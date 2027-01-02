@@ -1805,7 +1805,7 @@ func TestNoticeBesideAParkedSteerCostsOneRequest(t *testing.T) {
 	runNoticeTurn(t, s)
 	for range 3 {
 		// The notice of a job no record names has nothing to deliver.
-		s.enqueueJobNotification(delivery.JobNotification{JobID: "job_unknown", JobType: "shell", Status: "completed"})
+		s.jobNotifs.enqueue(delivery.JobNotification{JobID: "job_unknown", JobType: "shell", Status: "completed"})
 		if _, err := s.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 			t.Fatalf("wake without news: %v", err)
 		}

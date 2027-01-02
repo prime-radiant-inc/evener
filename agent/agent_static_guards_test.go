@@ -232,9 +232,9 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{agentPackagePath + "/internal/admission", "Runtime", "queuePersistMu"}: lockOrder, // queuePersistMu then briefly mu; never the reverse
 	{agentPackagePath, "Session", "modelSwitchPublishMu"}:                   lockOrder, // before mu, attentionMu, executionAnnouncements.mu, metaSaveMu and jm.mu; never under mu
 	{agentPackagePath, "jobManager", "mu"}:                                  lockOrder, // watchNotifyMu > jm.mu; controller.mu > jm.mu; never under sub.mu
-	{agentPackagePath, "jobManager", "watchNotifyMu"}:                       lockOrder, // watchNotifyMu > jm.mu and > the receiving session's pendingJobNotifsMu (forwarded watches)
+	{agentPackagePath, "jobManager", "watchNotifyMu"}:                       lockOrder, // watchNotifyMu > jm.mu and > the receiving session's jobNotifs.mu (forwarded watches)
 	{agentPackagePath, "delegateTreeController", "mu"}:                      lockOrder, // subagentManager.mu > controller.mu > jm.mu
-	{agentPackagePath, "Session", "pendingJobNotifsMu"}:                     lockOrder, // jm.watchNotifyMu > pendingJobNotifsMu for forwarded watches; never under sub.mu
+	{agentPackagePath, "jobNotificationState", "mu"}:                        lockOrder, // jm.watchNotifyMu > jobNotifs.mu for forwarded watches; never under sub.mu
 	{agentPackagePath, "Session", "readFilesMu"}:                            lockOrder, // fold takes this leaf for writing under attentionMu and mu
 	{agentPackagePath, "Session", "attentionMu"}:                            lockOrder, // before s.mu, controller.mu and jm.mu; descendant before root on retry; non-blocking readers use TryLock
 	{agentPackagePath, "subagentManager", "mu"}:                             lockOrder, // under responseSideEffectsMu and s.mu on close; before controller.mu on reconstruction
@@ -245,8 +245,8 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	// Exclusion rules.
 	{agentPackagePath + "/internal/mcp", "Runtime", "exclusionsMu"}: lockExclusion, // nothing takes s.mu while held
 	{agentPackagePath + "/internal/mcp", "Runtime", "probesMu"}:     lockExclusion, // no other lock, I/O, emit, or channel wait under it
-	{agentPackagePath, "Session", "laneEvidenceMu"}:                 lockExclusion, // leaf: nothing is taken under it
-	{agentPackagePath, "Session", "childCommittedSendMu"}:           lockExclusion, // leaf: nothing is taken under it
+	{agentPackagePath, "laneEvidenceState", "mu"}:                   lockExclusion, // leaf: nothing is taken under it
+	{agentPackagePath, "childCommittedSendState", "mu"}:             lockExclusion, // leaf: nothing is taken under it
 	{agentPackagePath, "Session", "uploadsInitMu"}:                  lockExclusion, // no staging while the sweep holds it
 	{agentPackagePath, "Session", "externalSessionStartMu"}:         lockExclusion, // taken outside any worker lock
 	{agentPackagePath + "/internal/memoryview", "Runtime", "mu"}:    lockExclusion, // no host I/O under it; shared through the pre-read window
@@ -1241,9 +1241,8 @@ var sessionFieldOwners = map[string]string{
 	"memory": "memory", "mu": "conversation", "retirementController": "lifecycle", "parentReports": "delegation",
 	"metaSaveMu": "metadata", "jobTreeShapeUnsaved": "jobs", "goal": "goals",
 	"worktree":        "worktree",
-	"livelockRelease": "lifecycle", "responseSideEffectsMu": "execution", "delegateDrain": "lifecycle", "laneEvidenceMu": "jobs",
-	"laneEvidenceJobs": "jobs", "laneEvidenceStop": "jobs",
-	"childCommittedSendMu": "lifecycle", "childCommittedSendChildren": "lifecycle", "toolEventsWG": "events", "sendersWG": "events",
+	"livelockRelease": "lifecycle", "responseSideEffectsMu": "execution", "delegateDrain": "lifecycle", "laneEvidence": "jobs",
+	"childCommittedSend": "lifecycle", "toolEventsWG": "events", "sendersWG": "events",
 	"disposeWG": "lifecycle", "disposeRetirement": "lifecycle", "sweepWG": "lifecycle", "envWork": "lifecycle",
 	"envWorkDrained": "lifecycle", "abandonedEnvs": "environment", "envWorkSeq": "lifecycle", "laneSweepTimer": "worktree",
 	"laneReLockRetryTimer": "worktree", "pendingReLock": "worktree", "state": "conversation", "closing": "lifecycle",
@@ -1274,10 +1273,9 @@ var sessionFieldOwners = map[string]string{
 	"pendingEscalations": "ask", "idleBlocked": "ask", "subscriberCountFn": "ask", "depth": "delegation",
 	"delegationAllowance": "delegation", "jobActivityClock": "jobs", "driveCounter": "delegation",
 	"subagents": "delegation", "delegateRestoreBeforeSideEffects": "delegation", "delegateRestoreAfterCommit": "delegation", "restoredMetaIsSubagent": "delegation",
-	"restoredMetaParentSessionID": "delegation", "restoredScratchTreeRoot": "delegation", "pendingJobNotifsMu": "jobs", "jobNotifs": "jobs",
-	"jobStatusPolls": "jobs", "notifyWakeHolds": "jobs",
-	"notifyWakeDeferred": "jobs", "notifyFunc": "jobs", "notifyWakeRefused": "jobs",
-	"jobNotifyCallbacks": "jobs", "jobManager": "jobs", "detachedProcesses": "jobs", "contextMgr": "context",
+	"restoredMetaParentSessionID": "delegation", "restoredScratchTreeRoot": "delegation", "jobNotifs": "jobs",
+	"notifyFunc": "jobs", "notifyWakeRefused": "jobs",
+	"jobManager": "jobs", "detachedProcesses": "jobs", "contextMgr": "context",
 	"strategy": "context", "strategyDegraded": "context", "skills": "skills",
 	"pendingHookWarnings": "hooks", "pendingInstructionWarnings": "prompts", "pendingTranscriptWarnings": "transcript",
 	"hookRunner": "hooks", "pendingSessionStartKind": "hooks", "pendingSessionStartResult": "hooks",
@@ -1287,7 +1285,7 @@ var sessionFieldOwners = map[string]string{
 	"sessionEndEmitted": "events", "naming": "metadata",
 	"nameSessionFromTextFunc": "metadata", "closeOnce": "lifecycle", "sessionCtx": "lifecycle", "cancelFunc": "lifecycle",
 	"taskStore": "tasks", "taskStoreOnce": "tasks",
-	"sandboxHostFactsOnce": "environment", "sandboxHostFactsValue": "environment", "modelSelection": "models",
+	"sandboxHostFacts": "environment", "modelSelection": "models",
 	"modelSwitchPublishMu": "models",
 	"contLoopBefore":       "goals", "contLoopTracked": "goals", "contStoodDown": "goals",
 	"kickFunc": "goals", "taskToolLastRound": "tasks", "taskToolEverUsed": "tasks", "totalRounds": "execution",

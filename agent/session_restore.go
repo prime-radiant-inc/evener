@@ -326,7 +326,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	s.admission.SetRestoredTranscript(restoredClientMutationTurns, restoredClientMutationItems)
 	s.codeMode = newCodeModeRuntime(s, workerPool, ownsCodeWorkerPool)
 	if probedHostFacts != nil {
-		s.seedSandboxHostFacts(*probedHostFacts)
+		s.sandboxHostFacts.seed(*probedHostFacts, s.cfg)
 	}
 	s.bindDescendantTranscriptPublication()
 	defer func() {

@@ -1469,7 +1469,7 @@ func TestRefusedLadderClaimRunsNoAutonomousTurnBehindIt(t *testing.T) {
 	s.cfg.testOnly.steeringCarrierClaimed = func(string) { claimed = true }
 
 	carrier, done := drainMidHeldLeg(context.Background(), t, s, adapter)
-	s.enqueueJobNotification(delivery.JobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
+	s.jobNotifs.enqueue(delivery.JobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
 	// After the leg completes: popQueueHead writes (1), the carrier claim
 	// writes (2). Refuse the claim alone.
 	var writes atomic.Int32
@@ -1507,8 +1507,8 @@ func TestRefusedLadderClaimRunsNoAutonomousTurnBehindIt(t *testing.T) {
 	if state := s.clientMutations.Snapshot().PendingExecutions["cm-drain-mid-leg"].ExecutionState; state != "accepted" || !s.hasPendingUserSteering() {
 		t.Fatalf("state=%q queued=%v, want the steer parked accepted and queued", state, s.hasPendingUserSteering())
 	}
-	if s.peekNotifications() != 1 {
-		t.Fatalf("pending notifications = %d, want the notification left for the daemon's own wake", s.peekNotifications())
+	if s.jobNotifs.peek() != 1 {
+		t.Fatalf("pending notifications = %d, want the notification left for the daemon's own wake", s.jobNotifs.peek())
 	}
 
 	// The next external wake carries the steer under its reserved id.
@@ -1664,7 +1664,7 @@ func TestRefusedLadderClaimHoldsADeferredContinuation(t *testing.T) {
 	}
 	kicks := make(chan string, 8)
 	s.SetKickFunc(func(prompt string) { kicks <- prompt })
-	s.enqueueJobNotification(delivery.JobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
+	s.jobNotifs.enqueue(delivery.JobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
 	refuseTheNextCarrierClaimWrite(s)
 
 	// Leg 1 answers at once; tail 1 folds the goal gate and runs the
@@ -1715,7 +1715,7 @@ func TestParkedSteeringRefusesADaemonNotificationTurn(t *testing.T) {
 	if _, ran, err := s.ProcessPendingUserInput(context.Background(), nil); err != nil || ran {
 		t.Fatalf("the wake with the claim refused: ran=%v err=%v, want a stand-down", ran, err)
 	}
-	s.enqueueJobNotification(delivery.JobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
+	s.jobNotifs.enqueue(delivery.JobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
 
 	// The daemon's own notification wake.
 	if _, err := s.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
@@ -1727,8 +1727,8 @@ func TestParkedSteeringRefusesADaemonNotificationTurn(t *testing.T) {
 	if got := len(adapter.Requests()); got != 0 {
 		t.Fatalf("model calls = %d, want 0: the notification turn ran while steering was parked", got)
 	}
-	if s.peekNotifications() != 1 {
-		t.Fatalf("pending notifications = %d, want the notification kept for later", s.peekNotifications())
+	if s.jobNotifs.peek() != 1 {
+		t.Fatalf("pending notifications = %d, want the notification kept for later", s.jobNotifs.peek())
 	}
 
 	// The external wake carries the steer under its reserved id, and its
@@ -1742,8 +1742,8 @@ func TestParkedSteeringRefusesADaemonNotificationTurn(t *testing.T) {
 	if !delivered || owner != snapshot.Journal["steer-parked"].StableTurnID {
 		t.Fatalf("delivered=%v owner=%q, want the steer delivered under its receipt's %q", delivered, owner, snapshot.Journal["steer-parked"].StableTurnID)
 	}
-	if s.peekNotifications() != 0 {
-		t.Fatalf("pending notifications = %d after the external wake, want the ladder to have delivered it", s.peekNotifications())
+	if s.jobNotifs.peek() != 0 {
+		t.Fatalf("pending notifications = %d after the external wake, want the ladder to have delivered it", s.jobNotifs.peek())
 	}
 }
 

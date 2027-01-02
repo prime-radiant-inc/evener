@@ -806,9 +806,9 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 		if badOut.OK {
 			t.Fatal("expected missing read_file to fail")
 		}
-		sess.pendingJobNotifsMu.Lock()
-		beforeCount := len(pendingJobNotifications(&sess.jobNotifs))
-		sess.pendingJobNotifsMu.Unlock()
+		sess.jobNotifs.mu.Lock()
+		beforeCount := len(pendingJobNotifications(&sess.jobNotifs.inbox))
+		sess.jobNotifs.mu.Unlock()
 		if beforeCount != 0 {
 			t.Fatalf("failed nested read_file unexpectedly triggered status=ok watch (%d notifications)", beforeCount)
 		}
@@ -824,9 +824,9 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 			t.Fatalf("nested read_file failed: code=%q msg=%q", okOut.ErrorCode, okOut.ErrorMessage)
 		}
 
-		sess.pendingJobNotifsMu.Lock()
-		gotNotifs := pendingJobNotifications(&sess.jobNotifs)
-		sess.pendingJobNotifsMu.Unlock()
+		sess.jobNotifs.mu.Lock()
+		gotNotifs := pendingJobNotifications(&sess.jobNotifs.inbox)
+		sess.jobNotifs.mu.Unlock()
 		if len(gotNotifs) != 1 || !strings.Contains(gotNotifs[0].Note, "nested-read-ok") {
 			t.Fatalf("pendingJobNotifications after nested read_file = %+v, want 1 watch notification carrying nested-read-ok", gotNotifs)
 		}
@@ -1415,7 +1415,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 
 	// Wait until the background shell job reaches terminal status and arms its notification.
 	w.await(t, "background job terminal notification pending", func() bool {
-		return s.peekNotifications() > 0
+		return s.jobNotifs.peek() > 0
 	})
 	rec := loadShellRecord(t, s.jobManager, jobID)
 	if !rec.Status.IsTerminal() || rec.NotifyState != jobstore.NotifyPending {
@@ -1458,7 +1458,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 	if err := s.persistToolResults(context.Background(), []llm.ToolCallData{outerCall}, []tool.ExecResult{swallowed}); err != nil {
 		t.Fatalf("persistToolResults (swallowed): %v", err)
 	}
-	if rec := loadShellRecord(t, s.jobManager, jobID); rec.NotifyState != jobstore.NotifyPending || s.peekNotifications() == 0 {
+	if rec := loadShellRecord(t, s.jobManager, jobID); rec.NotifyState != jobstore.NotifyPending || s.jobNotifs.peek() == 0 {
 		t.Fatal("swallowed nested job_status result must leave terminal job notification pending")
 	}
 
@@ -1469,7 +1469,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 	if err := s.persistToolResults(context.Background(), []llm.ToolCallData{threwCall}, []tool.ExecResult{threw}); err != nil {
 		t.Fatalf("persistToolResults (threw): %v", err)
 	}
-	if rec := loadShellRecord(t, s.jobManager, jobID); rec.NotifyState != jobstore.NotifyPending || s.peekNotifications() == 0 {
+	if rec := loadShellRecord(t, s.jobManager, jobID); rec.NotifyState != jobstore.NotifyPending || s.jobNotifs.peek() == 0 {
 		t.Fatal("failed run_code cell must leave terminal job notification pending")
 	}
 
@@ -1479,7 +1479,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 	if err := s.persistToolResults(context.Background(), []llm.ToolCallData{spoofCall}, []tool.ExecResult{spoof}); err != nil {
 		t.Fatalf("persistToolResults (spoof): %v", err)
 	}
-	if rec := loadShellRecord(t, s.jobManager, jobID); rec.NotifyState != jobstore.NotifyPending || s.peekNotifications() == 0 {
+	if rec := loadShellRecord(t, s.jobManager, jobID); rec.NotifyState != jobstore.NotifyPending || s.jobNotifs.peek() == 0 {
 		t.Fatal("untrusted output JSON without host ToolState must not settle job notification")
 	}
 
@@ -1490,7 +1490,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 	if err := s.persistToolResults(context.Background(), []llm.ToolCallData{truncCall}, []tool.ExecResult{trunc}); err != nil {
 		t.Fatalf("persistToolResults (trunc): %v", err)
 	}
-	if rec := loadShellRecord(t, s.jobManager, jobID); rec.NotifyState != jobstore.NotifyPending || s.peekNotifications() == 0 {
+	if rec := loadShellRecord(t, s.jobManager, jobID); rec.NotifyState != jobstore.NotifyPending || s.jobNotifs.peek() == 0 {
 		t.Fatal("truncated outer output must leave terminal job notification pending")
 	}
 
@@ -1501,7 +1501,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 	if err := s.persistToolResults(context.Background(), []llm.ToolCallData{surfacedCall}, []tool.ExecResult{surfaced}); err != nil {
 		t.Fatalf("persistToolResults (surfaced): %v", err)
 	}
-	if rec := loadShellRecord(t, s.jobManager, jobID); rec.NotifyState != jobstore.NotifyConsumed || s.peekNotifications() != 0 {
+	if rec := loadShellRecord(t, s.jobManager, jobID); rec.NotifyState != jobstore.NotifyConsumed || s.jobNotifs.peek() != 0 {
 		t.Fatal("surfaced nested terminal job recorded in ToolState must consume pending job notification")
 	}
 
@@ -1571,21 +1571,21 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 		w2 := newJobNotifyWatcher(s2, nil)
 		jobID2 = startBackgroundShellJob(t, s2, "echo done-via-execRunCode")
 		w2.await(t, "terminal notification queued for jobID2", func() bool {
-			return s2.peekNotifications() > 0
+			return s2.jobNotifs.peek() > 0
 		})
 
 		// Cell 1: JS swallows job_status result -> notification must stay pending.
 		call1, res1 := runCell(t, s2, "outer_rc_swallow_real", map[string]any{"code": "await tools.job_status(...); return {done: true};"})
 		persistCell(t, s2, call1, res1)
-		if rec := loadShellRecord(t, s2.jobManager, jobID2); rec.NotifyState != jobstore.NotifyPending || s2.peekNotifications() == 0 {
-			t.Fatalf("execRunCode swallowed result unexpectedly consumed job notification: notify=%q pending=%d output=%q", rec.NotifyState, s2.peekNotifications(), res1.Output)
+		if rec := loadShellRecord(t, s2.jobManager, jobID2); rec.NotifyState != jobstore.NotifyPending || s2.jobNotifs.peek() == 0 {
+			t.Fatalf("execRunCode swallowed result unexpectedly consumed job notification: notify=%q pending=%d output=%q", rec.NotifyState, s2.jobNotifs.peek(), res1.Output)
 		}
 
 		// Cell 2: JS surfaces terminal job result -> notification must settle.
 		call2, res2 := runCell(t, s2, "outer_rc_surface_real", map[string]any{"code": "return await tools.job_status(...);"})
 		persistCell(t, s2, call2, res2)
-		if rec := loadShellRecord(t, s2.jobManager, jobID2); rec.NotifyState != jobstore.NotifyConsumed || s2.peekNotifications() != 0 {
-			t.Fatalf("execRunCode surfaced result failed to consume job notification: notify=%q pending=%d output=%q", rec.NotifyState, s2.peekNotifications(), res2.Output)
+		if rec := loadShellRecord(t, s2.jobManager, jobID2); rec.NotifyState != jobstore.NotifyConsumed || s2.jobNotifs.peek() != 0 {
+			t.Fatalf("execRunCode surfaced result failed to consume job notification: notify=%q pending=%d output=%q", rec.NotifyState, s2.jobNotifs.peek(), res2.Output)
 		}
 	})
 
@@ -1632,7 +1632,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 		w3 := newJobNotifyWatcher(s3, nil)
 		jobID3 = startBackgroundShellJob(t, s3, "echo tight-budget-job")
 		w3.await(t, "terminal notification queued for jobID3", func() bool {
-			return s3.peekNotifications() > 0
+			return s3.jobNotifs.peek() > 0
 		})
 
 		const maxTokens = 40
@@ -1645,8 +1645,8 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 			t.Fatalf("execRunCode output len=%d exceeded max_output_tokens budget (%d chars): %q", len(resTight.Output), maxChars, resTight.Output)
 		}
 		persistCell(t, s3, callTight, resTight)
-		if rec := loadShellRecord(t, s3.jobManager, jobID3); rec.NotifyState != jobstore.NotifyConsumed || s3.peekNotifications() != 0 {
-			t.Fatalf("complete structured reply fitting tight budget must settle job notification without needing a footer: notify=%q pending=%d output=%q", rec.NotifyState, s3.peekNotifications(), resTight.Output)
+		if rec := loadShellRecord(t, s3.jobManager, jobID3); rec.NotifyState != jobstore.NotifyConsumed || s3.jobNotifs.peek() != 0 {
+			t.Fatalf("complete structured reply fitting tight budget must settle job notification without needing a footer: notify=%q pending=%d output=%q", rec.NotifyState, s3.jobNotifs.peek(), resTight.Output)
 		}
 	})
 
@@ -1704,7 +1704,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 		jobA = startBackgroundShellJob(t, s5, "echo job-a-done")
 		jobB = startBackgroundShellJob(t, s5, "echo job-b-done")
 		w5.await(t, "both terminal notifications queued", func() bool {
-			return s5.peekNotifications() >= 2
+			return s5.jobNotifs.peek() >= 2
 		})
 
 		// Cell 1: prose summary -> neither job settles.
@@ -1783,8 +1783,8 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 			t.Fatal("expected >6 KiB foreground nested shell to retain a job_id")
 		}
 		persistCell(t, s4, call1, res1)
-		if rec := loadShellRecord(t, s4.jobManager, jobIDs[0]); rec.NotifyState != jobstore.NotifyPending || s4.peekNotifications() == 0 {
-			t.Fatalf("omitted nested retained foreground shell must leave notification pending: notify=%q pending=%d", rec.NotifyState, s4.peekNotifications())
+		if rec := loadShellRecord(t, s4.jobManager, jobIDs[0]); rec.NotifyState != jobstore.NotifyPending || s4.jobNotifs.peek() == 0 {
+			t.Fatalf("omitted nested retained foreground shell must leave notification pending: notify=%q pending=%d", rec.NotifyState, s4.jobNotifs.peek())
 		}
 
 		// Cell 2: >6 KiB foreground shell surfaced in outer reply -> notification must be consumed.

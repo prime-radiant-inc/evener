@@ -1053,16 +1053,16 @@ func TestRetirementWatchFiredOneShot(t *testing.T) {
 			} else if keep := <-done; keep {
 				t.Fatal("one-shot kept timer alive")
 			}
-			root.pendingJobNotifsMu.Lock()
-			pending := pendingJobNotifications(&root.jobNotifs)
-			root.pendingJobNotifsMu.Unlock()
+			root.jobNotifs.mu.Lock()
+			pending := pendingJobNotifications(&root.jobNotifs.inbox)
+			root.jobNotifs.mu.Unlock()
 			if len(pending) != 1 || pending[0].WatchID != registered.WatchID || !pending[0].Terminal || pending[0].Note != "original-timer-note" {
 				t.Fatalf("original timer source missing: %+v", pending)
 			}
 			assertRetirementEvidenceBlocked(t, c, "notification")
-			root.pendingJobNotifsMu.Lock()
-			unchanged := reflect.DeepEqual(pending, pendingJobNotifications(&root.jobNotifs))
-			root.pendingJobNotifsMu.Unlock()
+			root.jobNotifs.mu.Lock()
+			unchanged := reflect.DeepEqual(pending, pendingJobNotifications(&root.jobNotifs.inbox))
+			root.jobNotifs.mu.Unlock()
 			if !unchanged {
 				t.Fatal("claim changed original pending timer source")
 			}
@@ -1079,7 +1079,7 @@ func TestRetirementWatchFiredOneShot(t *testing.T) {
 			if !requestsContain(adapter.Requests(), registered.WatchID, "original-timer-note") {
 				t.Fatal("original timer frame did not reach provider")
 			}
-			if root.peekNotifications() != 0 {
+			if root.jobNotifs.peek() != 0 {
 				t.Fatal("real notification turn did not settle timer")
 			}
 			assertRetirementEvidenceEligible(t, c)
@@ -1258,7 +1258,7 @@ func TestRetirementSafetyDurableShellNotification(t *testing.T) {
 	}
 	// The real source owner hands out a queue batch. That is not a durable
 	// acknowledgement: the original terminal receipt still owes delivery.
-	batch := root.drainJobNotifications()
+	batch := root.jobNotifs.drain()
 	if len(batch) != 1 || batch[0].JobID != rec.JobID {
 		t.Fatalf("source batch missing: %+v", batch)
 	}
@@ -1269,7 +1269,7 @@ func TestRetirementSafetyDurableShellNotification(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	root.requeueJobNotifications(batch)
+	root.jobNotifs.requeue(batch, root.sclock(), root.beginRetirementMutation, root.notify)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1296,9 +1296,9 @@ func TestRetirementSafetyDurableShellNotification(t *testing.T) {
 	// Join real background work before measuring admission: even a brief stale
 	// lease would increment nextLease and clear eligibleSince (#4504).
 	joinRetirementTreeEmitters(root)
-	root.pendingJobNotifsMu.Lock()
-	retryBefore := root.jobNotifs.RetryState()
-	root.pendingJobNotifsMu.Unlock()
+	root.jobNotifs.mu.Lock()
+	retryBefore := root.jobNotifs.inbox.RetryState()
+	root.jobNotifs.mu.Unlock()
 	if retryBefore.Active() {
 		t.Fatal("delivery did not supersede the armed retry")
 	}
@@ -1323,9 +1323,9 @@ func TestRetirementSafetyDurableShellNotification(t *testing.T) {
 	if !state.EligibleSince.Equal(eligibleSince) {
 		t.Errorf("superseded retry reset idle eligibility: before=%v after=%v", eligibleSince, state.EligibleSince)
 	}
-	root.pendingJobNotifsMu.Lock()
-	retryAfter, callbacks, pending := root.jobNotifs.RetryState(), root.jobNotifyCallbacks, len(pendingJobNotifications(&root.jobNotifs))
-	root.pendingJobNotifsMu.Unlock()
+	root.jobNotifs.mu.Lock()
+	retryAfter, callbacks, pending := root.jobNotifs.inbox.RetryState(), root.jobNotifs.callbacks, len(pendingJobNotifications(&root.jobNotifs.inbox))
+	root.jobNotifs.mu.Unlock()
 	if retryAfter != retryBefore || callbacks != 0 || pending != 0 || wakes.Load() != wakesBefore {
 		t.Errorf("superseded retry did work: retry before=%+v after=%+v callbacks=%d pending=%d wakes=%d before=%d", retryBefore, retryAfter, callbacks, pending, wakes.Load(), wakesBefore)
 	}
@@ -2087,9 +2087,9 @@ func TestRetirementWatchFiredRepeating(t *testing.T) {
 	if keep := jm.fireProgressTick(key, cfg); !keep {
 		t.Fatal("repeating tick stopped the timer")
 	}
-	root.pendingJobNotifsMu.Lock()
-	pending := pendingJobNotifications(&root.jobNotifs)
-	root.pendingJobNotifsMu.Unlock()
+	root.jobNotifs.mu.Lock()
+	pending := pendingJobNotifications(&root.jobNotifs.inbox)
+	root.jobNotifs.mu.Unlock()
 	if len(pending) != 1 || pending[0].WatchID != registered.WatchID || pending[0].Terminal ||
 		pending[0].Note != "repeating-timer-note" || pending[0].Fires != 1 || pending[0].IntervalSeconds != 60 {
 		t.Fatalf("repeating tick notification wrong: %+v", pending)
@@ -2105,7 +2105,7 @@ func TestRetirementWatchFiredRepeating(t *testing.T) {
 	if !requestsContain(adapter.Requests(), registered.WatchID, "repeating-timer-note") {
 		t.Fatal("repeating frame did not reach provider")
 	}
-	if root.peekNotifications() != 0 {
+	if root.jobNotifs.peek() != 0 {
 		t.Fatal("real notification turn did not settle repeating tick")
 	}
 	assertRetirementEvidenceBlocked(t, c, "watch")
@@ -2115,16 +2115,16 @@ func TestRetirementWatchFiredRepeating(t *testing.T) {
 	if keep := jm.fireProgressTick(key, cfg); !keep {
 		t.Fatal("second repeating tick stopped the timer")
 	}
-	root.pendingJobNotifsMu.Lock()
-	second := pendingJobNotifications(&root.jobNotifs)
-	root.pendingJobNotifsMu.Unlock()
+	root.jobNotifs.mu.Lock()
+	second := pendingJobNotifications(&root.jobNotifs.inbox)
+	root.jobNotifs.mu.Unlock()
 	if len(second) != 1 || second[0].WatchID != registered.WatchID || second[0].Terminal || second[0].Note != "repeating-timer-note" {
 		t.Fatalf("second tick notification wrong: %+v", second)
 	}
 	if _, err := root.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatal(err)
 	}
-	if root.peekNotifications() != 0 {
+	if root.jobNotifs.peek() != 0 {
 		t.Fatal("second frame did not settle")
 	}
 	// Clearing through admission removes the last blocker.
@@ -3039,11 +3039,11 @@ func retirementNotificationRetryWake(t *testing.T, attachBefore bool) {
 	}
 	// Existing drain/requeue owner APIs retain this exact terminal source and
 	// arm its actual backoff path; no test writes retry flags or queue entries.
-	original := root.drainJobNotifications()
+	original := root.jobNotifs.drain()
 	if len(original) != 1 || original[0].JobID != rec.JobID {
 		t.Fatalf("source notification missing: %+v", original)
 	}
-	root.requeueJobNotifications(original)
+	root.jobNotifs.requeue(original, root.sclock(), root.beginRetirementMutation, root.notify)
 	clk.BlockUntil(1)
 	if attachBefore {
 		settleRetirement(c)
@@ -3059,10 +3059,10 @@ func retirementNotificationRetryWake(t *testing.T, attachBefore bool) {
 			t.Errorf("current retry did not hold admission and clear idle eligibility: %+v", state)
 		}
 	}
-	root.pendingJobNotifsMu.Lock()
-	retry := root.jobNotifs.RetryState()
+	root.jobNotifs.mu.Lock()
+	retry := root.jobNotifs.inbox.RetryState()
 	active, delay := retry.Active(), retry.Delay()
-	root.pendingJobNotifsMu.Unlock()
+	root.jobNotifs.mu.Unlock()
 	if active || delay != 2*backoff.InitialDelay || wakes.Load() != wakesBefore+1 {
 		t.Errorf("current retry did not wake and advance backoff: active=%v delay=%v wakes=%d before=%d", active, delay, wakes.Load(), wakesBefore)
 	}
@@ -3092,7 +3092,7 @@ func retirementNotificationRetryWake(t *testing.T, attachBefore bool) {
 	if got := settled; got == nil || got.TerminalGen != before.TerminalGen || got.NotifyState != jobstore.NotifyDelivered {
 		t.Fatalf("original receipt not settled: %+v", got)
 	}
-	if !requestsContain(adapter.Requests(), rec.JobID) || root.peekNotifications() != 0 {
+	if !requestsContain(adapter.Requests(), rec.JobID) || root.jobNotifs.peek() != 0 {
 		t.Fatal("original source did not actually reach provider and settle")
 	}
 	if claimErr != nil || claim != nil {
@@ -3120,11 +3120,11 @@ func TestRetirementAutonomousNotificationRetryEmptySource(t *testing.T) {
 				if err := root.jobManager.finalize(rec.JobID, jobstore.StatusCompleted, "fixture-settled", nil); err != nil {
 					t.Fatal(err)
 				}
-				queued := root.drainJobNotifications()
+				queued := root.jobNotifs.drain()
 				if len(queued) != 1 || queued[0].JobID != rec.JobID {
 					t.Fatalf("source queue: %+v", queued)
 				}
-				root.requeueJobNotifications(queued)
+				root.jobNotifs.requeue(queued, root.sclock(), root.beginRetirementMutation, root.notify)
 				return rec.JobID
 			}
 			jobID := armSource()
@@ -3150,7 +3150,7 @@ func TestRetirementAutonomousNotificationRetryEmptySource(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := after; got == nil || got.TerminalGen != before.TerminalGen || got.NotifyState != wantState || root.peekNotifications() != 0 {
+			if got := after; got == nil || got.TerminalGen != before.TerminalGen || got.NotifyState != wantState || root.jobNotifs.peek() != 0 {
 				t.Fatalf("original receipt not settled: %+v", got)
 			}
 			if settlement == "status-consume" {
@@ -3168,10 +3168,10 @@ func TestRetirementAutonomousNotificationRetryEmptySource(t *testing.T) {
 			// stale callback behind real admission, then Abort and arm new work.
 			clk.Advance(backoff.InitialDelay)
 			clk.Drain()
-			root.pendingJobNotifsMu.Lock()
-			retry := root.jobNotifs.RetryState()
+			root.jobNotifs.mu.Lock()
+			retry := root.jobNotifs.inbox.RetryState()
 			active := retry.Active()
-			root.pendingJobNotifsMu.Unlock()
+			root.jobNotifs.mu.Unlock()
 			if err := c.Abort(claim, ""); err != nil {
 				t.Fatal(err)
 			}
@@ -3241,11 +3241,11 @@ func TestRetirementAutonomousNotificationRetryOverlap(t *testing.T) {
 		if stored == nil || stored.NotifyState != jobstore.NotifyPending {
 			t.Fatalf("overlapping source not armed: %+v", stored)
 		}
-		queued := root.drainJobNotifications()
+		queued := root.jobNotifs.drain()
 		if len(queued) != 1 || queued[0].JobID != rec.JobID {
 			t.Fatalf("overlapping source queue: %+v", queued)
 		}
-		root.requeueJobNotifications(queued)
+		root.jobNotifs.requeue(queued, root.sclock(), root.beginRetirementMutation, root.notify)
 		return rec.JobID, stored.TerminalGen
 	}
 	var c *RetirementController
@@ -3269,7 +3269,7 @@ func TestRetirementAutonomousNotificationRetryOverlap(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := settled; got == nil || got.TerminalGen != terminalGen || got.NotifyState != jobstore.NotifyDelivered || root.peekNotifications() != 0 {
+		if got := settled; got == nil || got.TerminalGen != terminalGen || got.NotifyState != jobstore.NotifyDelivered || root.jobNotifs.peek() != 0 {
 			t.Fatalf("original overlapping receipt not settled: %+v", got)
 		}
 		if !requestsContain(adapter.Requests()[beforeRequests:], jobID) {
@@ -3281,16 +3281,16 @@ func TestRetirementAutonomousNotificationRetryOverlap(t *testing.T) {
 	// Settle the later (post-attach) callback first.
 	close(resume[1])
 	testwait.Until(t, "later notification callback settlement", func() bool {
-		root.pendingJobNotifsMu.Lock()
-		defer root.pendingJobNotifsMu.Unlock()
-		return root.jobNotifyCallbacks == 1
+		root.jobNotifs.mu.Lock()
+		defer root.jobNotifs.mu.Unlock()
+		return root.jobNotifs.callbacks == 1
 	})
 	assertRetirementEvidenceBlocked(t, c, "notification")
 	close(resume[0])
 	clk.Drain()
-	root.pendingJobNotifsMu.Lock()
-	remaining := root.jobNotifyCallbacks
-	root.pendingJobNotifsMu.Unlock()
+	root.jobNotifs.mu.Lock()
+	remaining := root.jobNotifs.callbacks
+	root.jobNotifs.mu.Unlock()
 	if remaining != 0 {
 		t.Fatalf("settled callbacks retained %d registrations", remaining)
 	}
@@ -3326,11 +3326,11 @@ func TestRetirementAutonomousNotificationRetryRefusedRearms(t *testing.T) {
 	if before == nil || before.NotifyState != jobstore.NotifyPending || before.TerminalGen == "" {
 		t.Fatalf("source not armed: %+v", before)
 	}
-	queued := root.drainJobNotifications()
+	queued := root.jobNotifs.drain()
 	if len(queued) != 1 || queued[0].JobID != rec.JobID {
 		t.Fatalf("source notification missing: %+v", queued)
 	}
-	root.requeueJobNotifications(queued)
+	root.jobNotifs.requeue(queued, root.sclock(), root.beginRetirementMutation, root.notify)
 	clk.BlockUntil(1)
 
 	// Park the real evidence pass inside its preparing window on the job
@@ -3382,7 +3382,7 @@ func TestRetirementAutonomousNotificationRetryRefusedRearms(t *testing.T) {
 	if got := settled; got == nil || got.TerminalGen != before.TerminalGen || got.NotifyState != jobstore.NotifyDelivered {
 		t.Fatalf("original receipt not settled: %+v", got)
 	}
-	if !requestsContain(adapter.Requests(), rec.JobID) || root.peekNotifications() != 0 {
+	if !requestsContain(adapter.Requests(), rec.JobID) || root.jobNotifs.peek() != 0 {
 		t.Fatal("original source did not reach provider and settle")
 	}
 	assertRetirementEvidenceEligible(t, c)

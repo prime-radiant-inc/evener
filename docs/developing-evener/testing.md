@@ -1818,7 +1818,7 @@ behavior:
 
 Both harnesses keep sidecars and `.git` pointer files as real files on disk. Only
 the `git` subprocess boundary is replaced, via
-`SessionConfig.testOnly.worktreeGitRunner`.
+`SessionConfig.testOnly.worktree.gitRunner`.
 
 ### The failure mode to avoid
 

@@ -141,9 +141,9 @@ type notificationWakeLog struct {
 }
 
 func (l *notificationWakeLog) observe(s *Session) {
-	s.pendingJobNotifsMu.Lock()
-	queued := pendingJobNotifications(&s.jobNotifs)
-	s.pendingJobNotifsMu.Unlock()
+	s.jobNotifs.mu.Lock()
+	queued := pendingJobNotifications(&s.jobNotifs.inbox)
+	s.jobNotifs.mu.Unlock()
 	l.mu.Lock()
 	l.wakes = append(l.wakes, queued)
 	l.mu.Unlock()
@@ -198,10 +198,10 @@ func TestWatchedJobCompletionWakesTheSessionOnce(t *testing.T) {
 	// session's own notify wake -- fired once the hold releases -- tells us
 	// when to look, rather than polling on a timer.
 	watcher.await(t, "watch settlement and terminal notice queued", func() bool {
-		s.pendingJobNotifsMu.Lock()
-		defer s.pendingJobNotifsMu.Unlock()
+		s.jobNotifs.mu.Lock()
+		defer s.jobNotifs.mu.Unlock()
 		var watch, terminal bool
-		for _, n := range pendingJobNotifications(&s.jobNotifs) {
+		for _, n := range pendingJobNotifications(&s.jobNotifs.inbox) {
 			if n.Status == delivery.JobNotificationEventWatch {
 				watch = true
 			}
@@ -1136,7 +1136,7 @@ func enqueueCompletedJobNotification(t *testing.T, sess *Session, jobID string) 
 	}); err != nil {
 		t.Fatalf("append delegate notification pending: %v", err)
 	}
-	sess.enqueueJobNotification(delivery.JobNotification{JobID: jobID})
+	sess.jobNotifs.enqueue(delivery.JobNotification{JobID: jobID})
 }
 
 // TestNotificationTurn_DrivesModelRequestWithReminder proves that a notification
@@ -1629,7 +1629,7 @@ func TestNotificationTurnDeliversLaterCompletionBeforeTurnEnds(t *testing.T) {
 			t.Errorf("job %s appears in the transcript %d times, want 1", id, n)
 		}
 	}
-	if sess.peekNotifications() != 0 {
+	if sess.jobNotifs.peek() != 0 {
 		t.Error("notifications still pending after the turn")
 	}
 }
@@ -1676,7 +1676,7 @@ func TestAcceptNotificationInput_PersistsNotificationKind(t *testing.T) {
 	s := newTestSession(t)
 	s.stream.queue = make(chan events.SessionEvent, 4)
 	appendPendingJobNotificationRecordWithProvenance(t, s.jobManager, s.ID(), "job_A", nil)
-	s.enqueueJobNotification(delivery.JobNotification{
+	s.jobNotifs.enqueue(delivery.JobNotification{
 		JobID:   "job_A",
 		JobType: string(jobstore.JobShell),
 		Status:  string(jobstore.StatusCompleted),
@@ -2191,7 +2191,7 @@ func TestNotificationNoOpDroppedDeferredGoalContinuationDoesNotSuppressSessionEn
 	collect := drainEvents(sess)
 	sess.getOrCreateGoalStore().Set("inline objective", time.Now())
 
-	jm, err := newJobManager(dir, sess.ID(), sess.enqueueJobNotification)
+	jm, err := newJobManager(dir, sess.ID(), sess.jobNotifs.enqueue)
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
@@ -2210,7 +2210,7 @@ func TestNotificationNoOpDroppedDeferredGoalContinuationDoesNotSuppressSessionEn
 	}
 	base1 := adapter.stepAt(1)
 	adapter.setStepAt(1, func(req llm.Request) llm.Response {
-		sess.enqueueJobNotification(delivery.JobNotification{JobID: "job_X"})
+		sess.jobNotifs.enqueue(delivery.JobNotification{JobID: "job_X"})
 		return base1(req)
 	})
 
@@ -2441,7 +2441,7 @@ func TestNotificationArrivingOnLastAllowedRoundStaysPending(t *testing.T) {
 	if n := notificationDeliveredCount(t, sess.jobManager, jobB); n != 0 {
 		t.Fatalf("job B recorded delivered %d times by the turn that never showed it to the model", n)
 	}
-	if sess.peekNotifications() != 1 {
+	if sess.jobNotifs.peek() != 1 {
 		t.Fatal("job B is not pending for the next wake")
 	}
 
@@ -2508,7 +2508,7 @@ func TestNotificationTurnStoppedDuringRoundEndCompactionLeavesLateArrivalPending
 	if n := notificationDeliveredCount(t, sess.jobManager, jobB); n != 0 {
 		t.Fatalf("job B recorded delivered %d times by a turn that stopped before another model request", n)
 	}
-	if sess.peekNotifications() != 1 {
+	if sess.jobNotifs.peek() != 1 {
 		t.Fatal("job B is not pending for the next wake")
 	}
 
@@ -2601,7 +2601,7 @@ func TestNotificationTurnLateArrivalSurvivesLocalAdmissionFailureOnFinalRound(t 
 	if n := notificationDeliveredCount(t, sess.jobManager, jobB); n != 0 {
 		t.Fatalf("job B recorded delivered %d times by a turn whose only request carrying it never reached the provider", n)
 	}
-	if sess.peekNotifications() != 1 {
+	if sess.jobNotifs.peek() != 1 {
 		t.Fatal("job B is not owed to the next wake")
 	}
 	wakesBefore := wakes.Load()
@@ -2627,7 +2627,7 @@ func TestNotificationTurnLateArrivalSurvivesLocalAdmissionFailureOnFinalRound(t 
 	if n := countHistoryNeedle(sess, fmt.Sprintf(`job_id=%q`, jobB)); n != 1 {
 		t.Errorf("job B appears in the transcript %d times, want 1", n)
 	}
-	if sess.peekNotifications() != 0 {
+	if sess.jobNotifs.peek() != 0 {
 		t.Error("notifications still owed after the turn that carried them")
 	}
 }
@@ -2651,7 +2651,7 @@ func TestNotificationTurnOpeningBatchSurvivesLocalAdmissionFailure(t *testing.T)
 	if n := notificationDeliveredCount(t, sess.jobManager, jobA); n != 0 {
 		t.Fatalf("job A recorded delivered %d times by a turn whose only request never reached the provider", n)
 	}
-	if sess.peekNotifications() != 1 {
+	if sess.jobNotifs.peek() != 1 {
 		t.Fatal("job A is not owed to the next wake")
 	}
 
@@ -2809,7 +2809,7 @@ func TestNotificationOwedThroughRepeatedAdmissionRefusalStopsWaking(t *testing.T
 	if turns > 2 {
 		t.Fatalf("an owed notification no request could carry woke %d turns, want at most 2", turns)
 	}
-	if sess.peekNotifications() != 0 {
+	if sess.jobNotifs.peek() != 0 {
 		t.Fatal("the never-admitted notification is still owed, so the session cannot go idle")
 	}
 	if n := notificationDeliveredCount(t, sess.jobManager, jobA); n != 1 {
@@ -2869,7 +2869,7 @@ func TestNotificationTurnStoppedBeforeItsRequestIsSentKeepsTheCompletionOwed(t *
 	if n := notificationDeliveredCount(t, sess.jobManager, jobA); n != 0 {
 		t.Fatalf("job A recorded delivered %d times though its request was never sent", n)
 	}
-	if sess.peekNotifications() != 1 {
+	if sess.jobNotifs.peek() != 1 {
 		t.Fatal("job A is not owed to the next wake")
 	}
 

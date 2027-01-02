@@ -1294,7 +1294,7 @@ type delegatePreparedEnvironmentContextKey struct{}
 // caches are rebuilt under s.mu. Callers must pass the environment snapshot
 // they already own instead of calling currentEnv again.
 func (s *Session) delegateSandboxSchemaForEnv(env execenv.ExecutionEnvironment) tool.DelegateSandboxSchema {
-	host := s.sandboxHostFactsForEnv(env)
+	host := s.sandboxHostFacts.forEnv(env, s.cfg)
 	if !delegatebox.BackendAvailable(host) {
 		return tool.DelegateSandboxSchema{Available: false}
 	}
@@ -1368,8 +1368,9 @@ func (s *Session) prepareSubagentEnvironmentFor(workingDir string, requested *sa
 			err = fault
 		} else {
 			policy := *requested
-			policy.InfraReadRoots = SessionInfraRoots(s.configSnapshot(), local)
-			resolved, err = delegatebox.ResolveForLaunch(local, policy, s.sandboxHostFactsForEnv(local))
+			cfg := s.configSnapshot()
+			policy.InfraReadRoots = SessionInfraRoots(cfg, local)
+			resolved, err = delegatebox.ResolveForLaunch(local, policy, s.sandboxHostFacts.forEnv(local, cfg))
 		}
 		if err != nil {
 			local.DisposeSandboxScratch()
@@ -1473,7 +1474,10 @@ func (s *Session) readOnlyDelegateSandbox() (*sandbox.SandboxPolicy, error) {
 }
 
 func (s *Session) delegateSandboxHost() sandbox.HostFacts {
-	return s.sandboxHostFactsForEnv(s.currentEnv())
+	if s == nil {
+		return sandbox.RealProber{}.Probe()
+	}
+	return s.sandboxHostFacts.forEnv(s.currentEnv(), s.configSnapshot())
 }
 
 func (s *Session) delegateFileToolEnforceable() bool {

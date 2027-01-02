@@ -2256,26 +2256,32 @@ func probedSandboxHostFacts(ctx context.Context) (sandbox.HostFacts, bool) {
 	return facts, ok
 }
 
-func (s *Session) seedSandboxHostFacts(facts sandbox.HostFacts) {
-	if s == nil {
-		return
-	}
-	s.sandboxHostFactsOnce.Do(func() {
-		s.sandboxHostFactsValue = facts
-		s.sandboxHostFactsValue.SessionStateDir = s.cfg.StateDir
-		s.sandboxHostFactsValue.AddSessionCredentialDirs(s.cfg.MCPOAuthStoreRoot, s.cfg.RendezvousDir)
+// sandboxHostFactsCache memoizes the host-capability probe that backs
+// re-resolving a resumed delegate's sandbox policy. RealProber.Probe forks ~3
+// subprocesses (bwrap userns probe, bwrap --help, uname -r); a jobs listing /
+// watch re-assesses every delegate record, so an un-memoized probe forks ~3N
+// subprocesses per listing (worse when a wedged bwrap eats each 3s timeout).
+// Host facts are constant for the process, so the probe runs once per session
+// and is shared.
+type sandboxHostFactsCache struct {
+	once  sync.Once
+	value sandbox.HostFacts
+}
+
+func (c *sandboxHostFactsCache) seed(facts sandbox.HostFacts, cfg SessionConfig) {
+	c.once.Do(func() {
+		c.value = facts
+		c.value.SessionStateDir = cfg.StateDir
+		c.value.AddSessionCredentialDirs(cfg.MCPOAuthStoreRoot, cfg.RendezvousDir)
 	})
 }
 
-func (s *Session) sandboxHostFactsForEnv(env execenv.ExecutionEnvironment) sandbox.HostFacts {
-	if s == nil {
-		return sandbox.RealProber{}.Probe()
-	}
-	s.sandboxHostFactsOnce.Do(func() {
-		if s.cfg.testOnly.sandboxProber != nil {
-			s.sandboxHostFactsValue = s.cfg.testOnly.sandboxProber.Probe()
-		} else if facts, ok := probedSandboxHostFacts(s.cfg.LifetimeContext); ok {
-			s.sandboxHostFactsValue = facts
+func (c *sandboxHostFactsCache) forEnv(env execenv.ExecutionEnvironment, cfg SessionConfig) sandbox.HostFacts {
+	c.once.Do(func() {
+		if cfg.testOnly.sandboxProber != nil {
+			c.value = cfg.testOnly.sandboxProber.Probe()
+		} else if facts, ok := probedSandboxHostFacts(cfg.LifetimeContext); ok {
+			c.value = facts
 		} else {
 			// go is resolved on the PATH the environment gives spawned commands,
 			// the PATH its LoginPATH holds, so the resolver and the session agree
@@ -2284,12 +2290,12 @@ func (s *Session) sandboxHostFactsForEnv(env execenv.ExecutionEnvironment) sandb
 			if local, ok := env.(*execenv.LocalExecutionEnvironment); ok {
 				prober = sandbox.RealProber{CommandPATH: local.LoginPATH}
 			}
-			s.sandboxHostFactsValue = prober.Probe()
+			c.value = prober.Probe()
 		}
-		s.sandboxHostFactsValue.SessionStateDir = s.cfg.StateDir
-		s.sandboxHostFactsValue.AddSessionCredentialDirs(s.cfg.MCPOAuthStoreRoot, s.cfg.RendezvousDir)
+		c.value.SessionStateDir = cfg.StateDir
+		c.value.AddSessionCredentialDirs(cfg.MCPOAuthStoreRoot, cfg.RendezvousDir)
 	})
-	return s.sandboxHostFactsValue
+	return c.value
 }
 
 func validGrantRange(own int) string {

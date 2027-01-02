@@ -415,7 +415,7 @@ func registerJobToolsWith(reg *tool.Registry, register func(tool.RegisteredTool)
 					state = jobStatusPollState(sr.State)
 				}
 			}
-			return toolexec.RefuseRepeatedJobStatus(&s.jobStatusPolls, strings.TrimSpace(tool.StringArg(args, "job_id")), state, s.resultToolName(), value, err)
+			return toolexec.RefuseRepeatedJobStatus(&s.jobNotifs.statusPolls, strings.TrimSpace(tool.StringArg(args, "job_id")), state, s.resultToolName(), value, err)
 		},
 	}); err != nil {
 		return err

@@ -2061,7 +2061,7 @@ func TestAutonomyInFlightCountsQueuedInputAndPendingNotifications(t *testing.T) 
 		t.Fatal("an idle session with nothing pending reported work in flight")
 	}
 	notified := &Session{state: SessionIdle}
-	notified.enqueueJobNotification(delivery.JobNotification{JobID: "pending"})
+	notified.jobNotifs.enqueue(delivery.JobNotification{JobID: "pending"})
 	if !notified.autonomyInFlight() {
 		t.Fatal("a pending notification was not reported as work in flight")
 	}

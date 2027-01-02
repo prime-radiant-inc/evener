@@ -746,7 +746,7 @@ func (jm *jobManager) endHubWatchUntilPersisted(watchID, reason string, completi
 		if jm.testOnlyTerminalSendRetryDelay > 0 {
 			delay = jm.testOnlyTerminalSendRetryDelay
 		}
-		time.Sleep(delay)
+		jm.clock.Sleep(delay)
 	}
 }
 
@@ -1229,7 +1229,7 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 				select {
 				case <-ctx.Done():
 					return false, ctx.Err()
-				case <-time.After(watch.HubWatchRetryDelay):
+				case <-s.sclock().After(watch.HubWatchRetryDelay):
 				}
 				if !jm.hubWatchPresent(id) {
 					return false, context.Canceled
@@ -1330,9 +1330,9 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 					// is still bounded by one recovery episode.
 					stateFailures++
 					if outageStart.IsZero() {
-						outageStart = time.Now()
+						outageStart = s.sclock().Now()
 					}
-					if time.Since(outageStart) >= s.hubWatchStateOutageBudget() {
+					if s.since(outageStart) >= hubWatchStateOutageBudget {
 						endWatch("observation unreachable: binding changed during recovery; re-register")
 						return
 					}
@@ -1351,7 +1351,7 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 					case <-ctx.Done():
 						return
 					case <-signal:
-					case <-time.After(s.hubWatchStateRetryDelay(1)):
+					case <-s.sclock().After(hubWatchStateRetryDelay(1)):
 					}
 					continue
 				}
@@ -1415,7 +1415,7 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 			}
 			stateFailures++
 			if outageStart.IsZero() {
-				outageStart = time.Now()
+				outageStart = s.sclock().Now()
 			}
 			// Exhausted recovery is decided on this fresh failure, so the
 			// durable end always follows evidence from inside the outage
@@ -1424,7 +1424,7 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 			// budget bounds the whole episode, so a binding whose rebind
 			// attempts keep failing retryably accrues the same window and no
 			// loss retries forever unheard (job-control.md).
-			if time.Since(outageStart) >= s.hubWatchStateOutageBudget() {
+			if s.since(outageStart) >= hubWatchStateOutageBudget {
 				endWatch("observation unreachable: " + recoveryErr.Error() + "; re-register")
 				return
 			}
@@ -1434,15 +1434,15 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 			// durably rather than retrying a broken recovery forever: the
 			// Manager gets a notice it can
 			// act on instead of an observation that silently stopped.
-			next := s.hubWatchStateRetryDelay(stateFailures)
-			if remaining := s.hubWatchStateOutageBudget() - time.Since(outageStart); remaining < next {
+			next := hubWatchStateRetryDelay(stateFailures)
+			if remaining := hubWatchStateOutageBudget - s.since(outageStart); remaining < next {
 				next = remaining
 			}
 			select {
 			case <-ctx.Done():
 				return
 			case <-signal:
-			case <-time.After(next):
+			case <-s.sclock().After(next):
 			}
 		}
 		if ctx.Err() != nil || !jm.hubWatchPresent(id) {
@@ -1452,26 +1452,10 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 }
 
 // hubWatchStateRetryDelay paces consecutive failed recovery attempts in the
-// rebind loop: the base delay at the first failure, doubling per failure after that
-// and capped at hubWatchStateRetryCeiling. The testOnly seam shrinks the base
-// for deterministic tests; zero keeps the production base.
-func (s *Session) hubWatchStateRetryDelay(failures int) time.Duration {
-	base := watch.HubWatchRetryDelay
-	if s.cfg.testOnly.hubWatchRetryDelay > 0 {
-		base = s.cfg.testOnly.hubWatchRetryDelay
-	}
-	return backoff.Delay(max(failures-1, 0), min(base, hubWatchStateRetryCeiling), hubWatchStateRetryCeiling)
-}
-
-// hubWatchStateOutageBudget bounds how long the rebind loop keeps a watch
-// armed through failed state reads or retryable rebind attempts before
-// connection recovery ends the watch durably. The testOnly seam shrinks the
-// budget for deterministic tests; zero keeps the production budget.
-func (s *Session) hubWatchStateOutageBudget() time.Duration {
-	if s.cfg.testOnly.hubWatchStateOutageBudget > 0 {
-		return s.cfg.testOnly.hubWatchStateOutageBudget
-	}
-	return hubWatchStateOutageBudget
+// rebind loop: watch.HubWatchRetryDelay at the first failure, doubling per
+// failure after that and capped at hubWatchStateRetryCeiling.
+func hubWatchStateRetryDelay(failures int) time.Duration {
+	return backoff.Delay(max(failures-1, 0), min(watch.HubWatchRetryDelay, hubWatchStateRetryCeiling), hubWatchStateRetryCeiling)
 }
 
 // A server refusing the request or its selector cannot be repaired by another

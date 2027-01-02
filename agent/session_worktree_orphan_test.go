@@ -1296,9 +1296,9 @@ func TestWorktreeSweep_OrphanArmSparesLaneWhileSettledJobRuns(t *testing.T) {
 	// The last job ends and the hold is released with it — no ticker
 	// outlives the last running job.
 	child.managedJobFinished()
-	child.laneEvidenceMu.Lock()
-	jobs, stop := child.laneEvidenceJobs, child.laneEvidenceStop
-	child.laneEvidenceMu.Unlock()
+	child.laneEvidence.mu.Lock()
+	jobs, stop := child.laneEvidence.jobs, child.laneEvidence.stop
+	child.laneEvidence.mu.Unlock()
 	if jobs != 0 || stop != nil {
 		t.Fatalf("the finished job left its evidence hold behind: jobs=%d stop=%v", jobs, stop != nil)
 	}
@@ -1441,9 +1441,9 @@ func TestDiscardedShellResultReleasesEvidenceHold(t *testing.T) {
 		t.Fatalf("delegate %s is not retained", fixture.childID)
 	}
 	child := sub.sess
-	child.laneEvidenceMu.Lock()
-	jobs, stop := child.laneEvidenceJobs, child.laneEvidenceStop
-	child.laneEvidenceMu.Unlock()
+	child.laneEvidence.mu.Lock()
+	jobs, stop := child.laneEvidence.jobs, child.laneEvidence.stop
+	child.laneEvidence.mu.Unlock()
 	if jobs != 0 || stop != nil {
 		t.Fatalf("an inline-discarded shell left its evidence hold behind: jobs=%d stop=%v", jobs, stop != nil)
 	}
@@ -1526,9 +1526,9 @@ func TestFailedShellStartForwardReleasesEvidenceHold(t *testing.T) {
 	if err := jm.commitDelayedShell(run); !errors.Is(err, errDelayedShellStartForwardFailed) {
 		t.Fatalf("the rigged forward did not fail the commit: %v", err)
 	}
-	child.laneEvidenceMu.Lock()
-	jobs, stop := child.laneEvidenceJobs, child.laneEvidenceStop
-	child.laneEvidenceMu.Unlock()
+	child.laneEvidence.mu.Lock()
+	jobs, stop := child.laneEvidence.jobs, child.laneEvidence.stop
+	child.laneEvidence.mu.Unlock()
 	if jobs != 0 || stop != nil {
 		t.Fatalf("a failed start forward left its evidence hold behind: jobs=%d stop=%v", jobs, stop != nil)
 	}
@@ -2123,7 +2123,7 @@ func TestWorktreeSweep_OrphanArmSparesLaneWhileRetainedChildNotifies(t *testing.
 		fatalGated := lane.root.childFatalRunGated(lane.delegateSess.id)
 		drainAbandoned := lane.root.childDrainAbandoned(lane.delegateSess.id)
 		drainGrace := lane.root.childDrainGracePending(lane.delegateSess.id)
-		committedStart := lane.root.childCommittedSendStart(lane.delegateSess.id)
+		committedStart := lane.root.childCommittedSend.held(lane.delegateSess.id)
 		diag := lane.attentionDiagnostics()
 		// The parked presentation holds the scripted adapter's mutex while it
 		// waits on release; the request log below needs that mutex, so unblock

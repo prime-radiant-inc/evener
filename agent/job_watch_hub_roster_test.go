@@ -131,7 +131,7 @@ func TestHubRosterWatchDeliveredFrame(t *testing.T) {
 	if err := jm.onHubRoster(result.WatchID, rosterUpdate(1, true, want)); err != nil {
 		t.Fatal(err)
 	}
-	raw := root.drainJobNotifications()
+	raw := root.jobNotifs.drain()
 	delivered, _, _ := root.filterDeliverableJobNotifications(raw)
 	if len(delivered) != 1 {
 		t.Fatalf("delivered notifications=%d, want 1", len(delivered))
@@ -183,7 +183,7 @@ func TestHubRosterWatchPendingAppendFailureRecoversFullSnapshot(t *testing.T) {
 	if err := jm.onHubRoster(result.WatchID, rosterUpdate(10, true, a)); err != nil {
 		t.Fatal(err)
 	}
-	initial, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+	initial, _, _ := root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 	if len(initial) != 1 {
 		t.Fatalf("initial delivered=%d, want one", len(initial))
 	}
@@ -218,7 +218,7 @@ func TestHubRosterWatchPendingAppendFailureRecoversFullSnapshot(t *testing.T) {
 	if got := rosterTestEvents(t, jm, result.WatchID); len(got) != 1 {
 		t.Fatalf("failed delta persisted: pending events=%d, want only the initial", len(got))
 	}
-	root.drainJobNotifications() // Discard the persistence diagnostic before recovery.
+	root.jobNotifs.drain() // Discard the persistence diagnostic before recovery.
 	registration, err := jm.configureHubRosterWatch(t.Context(), "local:manager", "")
 	if err != nil || registration.WatchID != result.WatchID {
 		t.Fatalf("recovery registration=%+v err=%v", registration, err)
@@ -226,7 +226,7 @@ func TestHubRosterWatchPendingAppendFailureRecoversFullSnapshot(t *testing.T) {
 	if err := jm.onHubRoster(result.WatchID, rosterUpdate(0, true, a, b)); err != nil {
 		t.Fatal(err)
 	}
-	delivered, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+	delivered, _, _ := root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 	if len(delivered) != 1 {
 		t.Fatalf("recovery delivered=%d, want one authoritative full snapshot", len(delivered))
 	}
@@ -248,7 +248,7 @@ func TestHubRosterWatchRecoveryInitialReplacesDeltaAfterSettledResync(t *testing
 	if err := jm.onHubRoster(result.WatchID, appwire.SessionWatchUpdate{Roster: &appwire.SessionRosterUpdate{Revision: 1, Resync: true}}); err != nil {
 		t.Fatal(err)
 	}
-	notice, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+	notice, _, _ := root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 	if len(notice) != 1 || rosterFrameField(notice[0].Notification.WatchSendFrame, "roster_resync: ") != "true" {
 		t.Fatalf("resync notice=%+v", notice)
 	}
@@ -266,7 +266,7 @@ func TestHubRosterWatchRecoveryInitialReplacesDeltaAfterSettledResync(t *testing
 	if err := jm.onHubRoster(result.WatchID, rosterUpdate(0, true)); err != nil {
 		t.Fatal(err)
 	}
-	delivered, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+	delivered, _, _ := root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 	if len(delivered) != 1 {
 		t.Fatalf("recovery delivered=%d, want one authoritative empty snapshot", len(delivered))
 	}
@@ -290,7 +290,7 @@ func TestHubRosterWatchPendingInitialMarkerSurvivesDelta(t *testing.T) {
 				if err := jm.onHubRoster(result.WatchID, appwire.SessionWatchUpdate{Roster: &appwire.SessionRosterUpdate{Revision: 1, Resync: true}}); err != nil {
 					t.Fatal(err)
 				}
-				notice, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+				notice, _, _ := root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 				if len(notice) != 1 {
 					t.Fatalf("resync delivered=%d, want one", len(notice))
 				}
@@ -309,7 +309,7 @@ func TestHubRosterWatchPendingInitialMarkerSurvivesDelta(t *testing.T) {
 			if err := jm.onHubRoster(result.WatchID, rosterUpdate(0, true, a, b)); err != nil {
 				t.Fatal(err)
 			}
-			delivered, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+			delivered, _, _ := root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 			if len(delivered) != 1 {
 				t.Fatalf("delivered=%d, want one coalesced initial", len(delivered))
 			}
@@ -339,7 +339,7 @@ func TestHubRosterWatchWorkerClearBaseline(t *testing.T) {
 	if err := jm.onHubRoster(result.WatchID, rosterUpdate(2, false, entry)); err != nil {
 		t.Fatal(err)
 	}
-	delivered, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+	delivered, _, _ := root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 	if len(delivered) != 1 {
 		t.Fatalf("delivered=%d, want one coalesced frame", len(delivered))
 	}
@@ -364,7 +364,7 @@ func TestHubRosterWatchEmptyInitial(t *testing.T) {
 	if err := jm.onHubRoster(result.WatchID, rosterUpdate(1, true)); err != nil {
 		t.Fatal(err)
 	}
-	delivered, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+	delivered, _, _ := root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 	if len(delivered) != 1 {
 		t.Fatalf("empty initial delivered=%d, want one authoritative snapshot", len(delivered))
 	}
@@ -379,7 +379,7 @@ func TestHubRosterWatchEmptyInitial(t *testing.T) {
 	if err := jm.onHubRoster(result.WatchID, rosterUpdate(0, true)); err != nil {
 		t.Fatal(err)
 	}
-	if got := root.drainJobNotifications(); len(got) != 0 {
+	if got := root.jobNotifs.drain(); len(got) != 0 {
 		t.Fatalf("unchanged empty rebind queued %d notifications", len(got))
 	}
 }
@@ -394,7 +394,7 @@ func TestHubRosterWatchEmptyResyncRecovery(t *testing.T) {
 			if err := jm.onHubRoster(result.WatchID, rosterUpdate(1, true, rosterEntry("local:gone", "new"))); err != nil {
 				t.Fatal(err)
 			}
-			initial, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+			initial, _, _ := root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 			if len(initial) != 1 {
 				t.Fatalf("initial delivered=%d, want one", len(initial))
 			}
@@ -412,7 +412,7 @@ func TestHubRosterWatchEmptyResyncRecovery(t *testing.T) {
 				t.Fatal("resync did not clear the old roster baseline")
 			}
 			if !queued {
-				notice, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+				notice, _, _ := root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 				if len(notice) != 1 || rosterFrameField(notice[0].Notification.WatchSendFrame, "roster_resync: ") != "true" {
 					t.Fatalf("recovery notice=%+v", notice)
 				}
@@ -424,7 +424,7 @@ func TestHubRosterWatchEmptyResyncRecovery(t *testing.T) {
 			if err := jm.onHubRoster(result.WatchID, rosterUpdate(0, true)); err != nil {
 				t.Fatal(err)
 			}
-			delivered, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+			delivered, _, _ := root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 			if len(delivered) != 1 {
 				t.Fatalf("empty recovery delivered=%d, want authoritative snapshot", len(delivered))
 			}
@@ -471,7 +471,7 @@ func TestHubRosterWatchQueuedNotifications(t *testing.T) {
 func TestHubRosterWatchCoalescesUndeliveredChanges(t *testing.T) {
 	t.Parallel()
 	root := newMessagingRoot(t, newMessagingAdapter(), nil)
-	root.jobManager.enqueue = root.enqueueJobNotification
+	root.jobManager.enqueue = root.jobNotifs.enqueue
 	const note = "roster-coalesce-note-token"
 	result, err := root.jobManager.configureHubRosterWatch(t.Context(), "local:manager", note)
 	if err != nil {
@@ -503,7 +503,7 @@ func TestHubRosterWatchCoalescesUndeliveredChanges(t *testing.T) {
 			t.Fatalf("coalesced pending trigger changes=%d, entries=%d", changes, len(entries))
 		}
 	}
-	delivered, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+	delivered, _, _ := root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 	if len(delivered) != 1 {
 		t.Fatalf("delivered=%d, want one coalesced frame", len(delivered))
 	}
@@ -521,7 +521,7 @@ func TestHubRosterWatchCoalescesUndeliveredChanges(t *testing.T) {
 	if err := root.jobManager.onHubRoster(result.WatchID, rosterUpdate(3, false, latest)); err != nil {
 		t.Fatal(err)
 	}
-	delivered, _, _ = root.filterDeliverableJobNotifications(root.drainJobNotifications())
+	delivered, _, _ = root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 	if len(delivered) != 1 || len(rosterFrameEntries(t, delivered[0].Notification.WatchSendFrame)) != 1 || rosterFrameEntries(t, delivered[0].Notification.WatchSendFrame)[0].Kind != "error" {
 		t.Fatalf("latest entry did not replace settled entry: %+v", delivered)
 	}
@@ -530,7 +530,7 @@ func TestHubRosterWatchCoalescesUndeliveredChanges(t *testing.T) {
 func TestHubRosterWatchCoalescesMultilineNote(t *testing.T) {
 	t.Parallel()
 	root := newMessagingRoot(t, newMessagingAdapter(), nil)
-	root.jobManager.enqueue = root.enqueueJobNotification
+	root.jobManager.enqueue = root.jobNotifs.enqueue
 	note := strings.Repeat("x\n\n\n", 490)
 	if _, err := watch.ParseHubOrdinary(map[string]any{"note": note}); err != nil {
 		t.Fatal(err)
@@ -576,7 +576,7 @@ func TestHubRosterWatchCoalescesMultilineNote(t *testing.T) {
 	coalesced := rosterTestEvents(t, root.jobManager, result.WatchID)
 	check("coalesced", coalesced[len(coalesced)-1].Frame, coalesced[len(coalesced)-1].TriggerReason, 2)
 	check("initial", initial[len(initial)-1].Frame, initial[len(initial)-1].TriggerReason, 1)
-	delivered, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+	delivered, _, _ := root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 	if len(delivered) != 1 {
 		t.Fatalf("delivered=%d, want one coalesced frame", len(delivered))
 	}
@@ -605,7 +605,7 @@ func TestHubRosterWatchPreservesResyncAcrossQueuedDelta(t *testing.T) {
 			t.Fatalf("durable recovery lost: %s", state.Frame)
 		}
 	}
-	delivered, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+	delivered, _, _ := root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 	if len(delivered) != 1 {
 		t.Fatalf("delivered=%d, want one coalesced frame", len(delivered))
 	}
@@ -629,7 +629,7 @@ func TestHubRosterWatchLargeRecoveryFrame(t *testing.T) {
 	if err := root.jobManager.onHubRoster(result.WatchID, rosterUpdate(2, true, entries...)); err != nil {
 		t.Fatal(err)
 	}
-	delivered, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+	delivered, _, _ := root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 	if len(delivered) != 1 {
 		t.Fatalf("delivered=%d, want one recovered snapshot", len(delivered))
 	}
@@ -687,10 +687,10 @@ func TestHubRosterWatchRuntimeSubscription(t *testing.T) {
 // evidence (job-control.md).
 func TestHubRosterWatchStreamEndReboundDeliversNoInterruptionNotice(t *testing.T) {
 	t.Parallel()
+	clk := newHubWatchTestClock()
 	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) {
 		cfg.Manager = true
-		cfg.testOnly.hubWatchRetryDelay = time.Millisecond
-		cfg.testOnly.hubWatchStateOutageBudget = 5 * time.Second
+		cfg.clock = clk
 	})
 	first := make(chan appwire.SessionWatchUpdate, 1)
 	first <- rosterUpdate(1, true, rosterEntry("local:a", "new"))
@@ -729,6 +729,7 @@ func TestHubRosterWatchStreamEndReboundDeliversNoInterruptionNotice(t *testing.T
 			}
 			t.Fatal("state reads stopped failing while the binding was still offline")
 		}
+		clk.Advance(clk.awaitAfter(t, "roster outage retry timer"))
 	}
 	if !jm.hubWatchPresent(watchID) {
 		t.Fatal("stream-end blip ended the roster watch before the binding restored")
@@ -915,7 +916,7 @@ func testHubRosterConcurrentReplacement(t *testing.T, failFirst bool) {
 	synctest.Test(t, func(t *testing.T) {
 		root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
 		jm := root.jobManager
-		jm.enqueue = root.enqueueJobNotification
+		jm.enqueue = root.jobNotifs.enqueue
 		old := make(chan appwire.SessionWatchUpdate, 1)
 		delayed := make(chan appwire.SessionWatchUpdate, 1)
 		winner := make(chan appwire.SessionWatchUpdate, 2)
@@ -997,7 +998,7 @@ func testHubRosterConcurrentReplacement(t *testing.T, failFirst bool) {
 		if !updated {
 			t.Fatal("winning stream's revision-2 delta did not apply")
 		}
-		delivered, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+		delivered, _, _ := root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 		if len(delivered) != 1 {
 			t.Fatalf("delivered frames=%d, want one accumulated frame", len(delivered))
 		}
@@ -1401,7 +1402,7 @@ func TestHubRosterSegmentMeasuresCompositeEncodings(t *testing.T) {
 		t.Run(form, func(t *testing.T) {
 			root := newMessagingRoot(t, newMessagingAdapter(), nil)
 			jm := root.jobManager
-			jm.enqueue = root.enqueueJobNotification
+			jm.enqueue = root.jobNotifs.enqueue
 			watch, err := jm.configureHubRosterWatch(t.Context(), "local:manager", "")
 			if err != nil {
 				t.Fatal(err)
@@ -1465,7 +1466,7 @@ func TestHubRosterSegmentMeasuresCompositeEncodings(t *testing.T) {
 						t.Fatalf("composite %d=%+v want=%+v", i, composite, ask.CompositeList[i])
 					}
 				}
-				delivered, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+				delivered, _, _ := root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 				if len(delivered) != 1 {
 					t.Fatalf("model-visible deliveries=%d", len(delivered))
 				}
@@ -1645,7 +1646,7 @@ func (p *rosterFirstBindingPeer) Watch(context.Context, appwire.SessionWatchRequ
 func rosterFrameNotification(t *testing.T, root *Session) deliverableJobNotification {
 	t.Helper()
 	var found []deliverableJobNotification
-	delivered, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+	delivered, _, _ := root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 	for _, n := range delivered {
 		if rosterFrameField(n.Notification.WatchSendFrame, "roster_events: ") != "" {
 			found = append(found, n)
@@ -1707,7 +1708,7 @@ func (w rosterRebindWatch) deliver(t *testing.T, update appwire.SessionWatchUpda
 	if err := w.root.jobManager.onHubRoster(w.id, update); err != nil {
 		t.Fatal(err)
 	}
-	delivered, _, _ := w.root.filterDeliverableJobNotifications(w.root.drainJobNotifications())
+	delivered, _, _ := w.root.filterDeliverableJobNotifications(w.root.jobNotifs.drain())
 	if len(delivered) != 1 {
 		t.Fatalf("delivered=%d, want one for roster update %+v", len(delivered), update.Roster)
 	}
@@ -1840,11 +1841,11 @@ func TestProjectManagerRosterWatchRecoversMissedDelta(t *testing.T) {
 			t.Fatal(err)
 		}
 		peer.failNext = true
-		got, retry, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+		got, retry, _ := root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 		if len(got) != 0 || len(retry) != 1 {
 			t.Errorf("unconfirmed delta: delivered=%d pending=%d", len(got), len(retry))
 		}
-		root.requeueJobNotifications(retry)
+		root.jobNotifs.requeue(retry, root.sclock(), root.beginRetirementMutation, root.notify)
 		return watch, peer
 	}
 	t.Run("departure before retry", func(t *testing.T) {
@@ -1854,7 +1855,7 @@ func TestProjectManagerRosterWatchRecoversMissedDelta(t *testing.T) {
 			<-time.After(2 * time.Second)
 			synctest.Wait()
 			root := watch.root
-			if got, retry, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications()); len(got) != 0 || len(retry) != 0 {
+			if got, retry, _ := root.filterDeliverableJobNotifications(root.jobNotifs.drain()); len(got) != 0 || len(retry) != 0 {
 				t.Fatalf("excluded delta: delivered=%d pending=%d", len(got), len(retry))
 			}
 			<-time.After(2 * time.Second)
@@ -1881,7 +1882,7 @@ func TestProjectManagerRosterWatchRecoversMissedDelta(t *testing.T) {
 		if err := root.jobManager.onHubRoster(watch.id, rosterUpdate(1, true, changed, b)); err != nil {
 			t.Fatal(err)
 		}
-		if got := root.drainJobNotifications(); len(got) != 0 {
+		if got := root.jobNotifs.drain(); len(got) != 0 {
 			t.Fatalf("unchanged rebind queued %d notifications", len(got))
 		}
 	})
@@ -1892,7 +1893,7 @@ func TestProjectManagerRosterWatchRechecksQueuedEntriesAndReplacesScope(t *testi
 	synctest.Test(t, func(t *testing.T) {
 		a, b := rosterEntry("local:a", "idle"), rosterEntry("remote:b", "idle")
 		watch, peer := filteredProjectRoster(t, a, b, b)
-		if extra := watch.root.drainJobNotifications(); len(extra) != 0 || !watch.retains(b) || len(peer.ended) != 1 {
+		if extra := watch.root.jobNotifs.drain(); len(extra) != 0 || !watch.retains(b) || len(peer.ended) != 1 {
 			t.Fatalf("confirmed exclusion: extra notifications=%d, closed streams=%d", len(extra), len(peer.ended))
 		}
 		peer.setAllowed(b.Ref, false)
@@ -1921,7 +1922,7 @@ func TestProjectManagerRosterWatchRebind(t *testing.T) {
 		if err := root.jobManager.onHubRoster(watch.id, rosterUpdate(1, true, b)); err != nil {
 			t.Fatal(err)
 		}
-		if got := root.drainJobNotifications(); len(got) != 0 {
+		if got := root.jobNotifs.drain(); len(got) != 0 {
 			t.Fatalf("unchanged rebind queued %d notifications", len(got))
 		}
 
@@ -1945,7 +1946,7 @@ func TestProjectManagerRosterWatchRebind(t *testing.T) {
 			t.Fatal(err)
 		}
 		peer.setAllowed(b.Ref, false)
-		if got, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications()); len(got) != 0 {
+		if got, _, _ := root.filterDeliverableJobNotifications(root.jobNotifs.drain()); len(got) != 0 {
 			t.Fatal("delivered a worker's delta after it left the project")
 		}
 		<-time.After(2 * time.Second)
@@ -1964,7 +1965,7 @@ func TestProjectManagerRosterWatchRecoversPartialDelivery(t *testing.T) {
 			a, b := rosterEntry("local:a", "idle"), rosterEntry("remote:b", "idle")
 			watch, peer := filteredProjectRoster(t, a, b, a, b)
 			peer.deleted = a.Ref
-			got, retry, _ := watch.root.filterDeliverableJobNotifications(watch.root.drainJobNotifications())
+			got, retry, _ := watch.root.filterDeliverableJobNotifications(watch.root.jobNotifs.drain())
 			if len(got) != 0 || len(retry) != 0 || !watch.root.jobManager.hubWatchPresent(watch.id) {
 				t.Fatalf("deleted row: delivered=%d pending=%d", len(got), len(retry))
 			}
@@ -1975,11 +1976,11 @@ func TestProjectManagerRosterWatchRecoversPartialDelivery(t *testing.T) {
 		// Neither stream has a delta: the producer always sees both workers.
 		watch, peer := filteredProjectRoster(t, a, b, a, b)
 		root := watch.root
-		got, retry, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+		got, retry, _ := root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 		if len(got) != 0 || len(retry) != 1 {
 			t.Fatalf("continued exclusion: delivered=%d pending=%d", len(got), len(retry))
 		}
-		root.requeueJobNotifications(retry)
+		root.jobNotifs.requeue(retry, root.sclock(), root.beginRetirementMutation, root.notify)
 		peer.setAllowed(a.Ref, true)
 		<-time.After(2 * time.Second)
 		synctest.Wait()
@@ -1993,7 +1994,7 @@ func TestProjectManagerRosterWatchRecoversPartialDelivery(t *testing.T) {
 		}
 		<-time.After(2 * time.Second)
 		synctest.Wait()
-		if extra := root.drainJobNotifications(); len(extra) != 0 || len(peer.ended) != 1 {
+		if extra := root.jobNotifs.drain(); len(extra) != 0 || len(peer.ended) != 1 {
 			t.Fatalf("unchanged roster: extra notifications=%d, closed streams=%d", len(extra), len(peer.ended))
 		}
 	})
@@ -2257,7 +2258,7 @@ func TestProjectManagerWatchEndsOnConfirmedDeletion(t *testing.T) {
 		id := result.(tool.StateResult).State.(watch.ToolResult).WatchID
 		defer root.cancelHubWatch(id)
 		synctest.Wait()
-		if root.peekNotifications() != 1 {
+		if root.jobNotifs.peek() != 1 {
 			t.Fatal("missing queued question")
 		}
 		peer.deleted = ref
@@ -2266,7 +2267,7 @@ func TestProjectManagerWatchEndsOnConfirmedDeletion(t *testing.T) {
 		if root.jobManager.hubWatchPresent(id) {
 			t.Fatal("watch still registered after the owner confirmed deletion")
 		}
-		got, retry, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+		got, retry, _ := root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 		if len(got) != 1 || !got[0].Watch.state.EndNotice || len(retry) != 0 {
 			t.Fatalf("expected only the watch end: deliveries=%d retries=%d", len(got), len(retry))
 		}
@@ -2280,7 +2281,7 @@ func TestProjectManagerWatchDropsQueuedActivity(t *testing.T) {
 	peer := &projectWatchPeer{allowed: map[string]bool{ref: true}}
 	root.SetHubClient(peer)
 	jm := root.jobManager
-	jm.enqueue = root.enqueueJobNotification
+	jm.enqueue = root.jobNotifs.enqueue
 	result, err := jm.configureHubWatch(ref, "instance", "generation", "local:manager", []string{"communicate"}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -2296,13 +2297,13 @@ func TestProjectManagerWatchDropsQueuedActivity(t *testing.T) {
 		}
 	}
 	fire("before-regroup")
-	queued := root.drainJobNotifications()
+	queued := root.jobNotifs.drain()
 	if len(queued) == 0 {
 		t.Fatal("observation was not queued")
 	}
 	peer.setAllowed(ref, false)
 	got, retry, _ := root.filterDeliverableJobNotifications(queued)
-	if len(got) != 0 || len(retry) != 0 || len(root.drainJobNotifications()) != 0 {
+	if len(got) != 0 || len(retry) != 0 || len(root.jobNotifs.drain()) != 0 {
 		t.Fatal("revoked activity or a diagnostic would wake the Manager")
 	}
 	var dropped bool
@@ -2316,7 +2317,7 @@ func TestProjectManagerWatchDropsQueuedActivity(t *testing.T) {
 	}
 	peer.setAllowed(ref, true)
 	fire("after-regroup")
-	got, _, _ = root.filterDeliverableJobNotifications(root.drainJobNotifications())
+	got, _, _ = root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 	if len(got) != 1 || got[0].Watch.state.Key.WatchID != result.WatchID {
 		t.Fatal("new activity did not reach the same watch")
 	}
@@ -2349,14 +2350,14 @@ func TestProjectManagerWatchDeliversQuestionAfterMembershipExclusion(t *testing.
 		first <- snapshot
 		<-time.After(3 * time.Second)
 		synctest.Wait()
-		got, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+		got, _, _ := root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 		if len(got) != 0 || len(peer.watches) != 1 {
 			t.Fatalf("while excluded: deliveries=%d subscriptions=%d", len(got), len(peer.watches))
 		}
 		peer.setAllowed(ref, true)
 		<-time.After(time.Second)
 		synctest.Wait()
-		got, _, _ = root.filterDeliverableJobNotifications(root.drainJobNotifications())
+		got, _, _ = root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 		if len(got) != 1 || got[0].Watch.state.Key.WatchID != id || got[0].Watch.state.TriggerIdentity != "worker/7@worker/question:current:question" {
 			t.Fatalf("recovered question deliveries=%d", len(got))
 		}
@@ -2366,7 +2367,7 @@ func TestProjectManagerWatchDeliversQuestionAfterMembershipExclusion(t *testing.
 		// A replay after delivery stays deduplicated.
 		stream <- snapshot
 		synctest.Wait()
-		got, _, _ = root.filterDeliverableJobNotifications(root.drainJobNotifications())
+		got, _, _ = root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 		if len(got) != 0 {
 			t.Fatalf("delivered question replayed %d times", len(got))
 		}
@@ -2462,7 +2463,7 @@ func TestProjectManagerWatchEveryPreservesCadenceAcrossMembershipLoss(t *testing
 
 				deliver := func() []deliverableJobNotification {
 					t.Helper()
-					got, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+					got, _, _ := root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 					for _, d := range got {
 						if err := d.Watch.settle(); err != nil {
 							t.Fatal(err)
@@ -2564,10 +2565,10 @@ func TestProjectManagerWatchEveryPreservesCadenceAcrossMembershipLoss(t *testing
 // connection still delivers.
 func TestManagerWatchSurvivesBindingOutageUntilConnectionRestores(t *testing.T) {
 	const ref, instance, generation = "local:worker", "worker-instance", "7@worker"
+	clk := newHubWatchTestClock()
 	fx := newOutageWatchFixture(t, ref, instance, generation, outageWatchOptions{
-		retryDelay:   time.Millisecond,
-		outageBudget: 5 * time.Second,
-		capacity:     2,
+		clock:    clk,
+		capacity: 2,
 	})
 	root, base, jm, watchID := fx.root, fx.base, fx.jm, fx.watchID
 
@@ -2578,7 +2579,7 @@ func TestManagerWatchSurvivesBindingOutageUntilConnectionRestores(t *testing.T) 
 	base.offline = true
 	base.mu.Unlock()
 	close(fx.first)
-	for range 7 {
+	for i := range 7 {
 		select {
 		case <-base.offlineReads:
 		case <-time.After(hubWatchTestHangGuard):
@@ -2586,6 +2587,10 @@ func TestManagerWatchSurvivesBindingOutageUntilConnectionRestores(t *testing.T) 
 				t.Fatal("binding outage ended the watch before the connection restored; a restored connection must retain the watch")
 			}
 			t.Fatal("state reads stopped failing while the binding was still offline")
+		}
+		wait := clk.awaitAfter(t, "outage retry timer")
+		if i < 6 {
+			clk.Advance(wait)
 		}
 	}
 	if !jm.hubWatchPresent(watchID) {
@@ -2625,20 +2630,31 @@ func TestManagerWatchSurvivesBindingOutageUntilConnectionRestores(t *testing.T) 
 // never succeeded.
 func TestManagerWatchOutagePastBudgetEndsDurably(t *testing.T) {
 	const ref, instance, generation = "local:worker", "worker-instance", "7@worker"
+	clk := newHubWatchTestClock()
 	fx := newOutageWatchFixture(t, ref, instance, generation, outageWatchOptions{
-		retryDelay:   time.Millisecond,
-		outageBudget: 50 * time.Millisecond,
-		capacity:     1,
+		clock:    clk,
+		capacity: 1,
 	})
 	base, jm, watchID := fx.base, fx.jm, fx.watchID
 
-	// The binding goes offline for the rest of the test; the outage outlasts
-	// the 50ms budget, so connection recovery is exhausted.
+	// The binding goes offline for the rest of the test; advance virtual time
+	// through the full backoff schedule so connection recovery hits the outage
+	// budget and ends the watch durably.
 	base.mu.Lock()
 	base.offline = true
 	base.mu.Unlock()
 	close(fx.first)
-	awaitWithin(t, hubWatchTestHangGuard, "durable end after the outage outlasted the budget", func() { <-base.ended })
+	for {
+		select {
+		case <-base.ended:
+			goto ended
+		case d := <-clk.afterCh:
+			clk.Advance(d)
+		case <-time.After(hubWatchTestHangGuard):
+			t.Fatal("timed out waiting for durable end after the outage outlasted the budget")
+		}
+	}
+ended:
 	if jm.hubWatchPresent(watchID) {
 		t.Fatal("outage past the budget left the watch armed")
 	}
@@ -2672,10 +2688,10 @@ func (c *failingRebindClient) Watch(ctx context.Context, request appwire.Session
 // re-register notice once the failures outlast the budget (job-control.md).
 func TestManagerWatchRetryableRebindFailuresExhaustTheOutageBudget(t *testing.T) {
 	const ref, instance, generation = "local:worker", "worker-instance", "7@worker"
+	clk := newHubWatchTestClock()
 	fx := newOutageWatchFixture(t, ref, instance, generation, outageWatchOptions{
-		retryDelay:   time.Millisecond,
-		outageBudget: 50 * time.Millisecond,
-		capacity:     1,
+		clock:    clk,
+		capacity: 1,
 		client: func(base *managerRecoverClient) SessionHubClient {
 			return &failingRebindClient{managerRecoverClient: base}
 		},
@@ -2702,7 +2718,17 @@ func TestManagerWatchRetryableRebindFailuresExhaustTheOutageBudget(t *testing.T)
 	// State reads now answer, so only the failing rebind attempts accrue
 	// against the budget; past it the episode must end durably, with the
 	// re-register notice as its one notice.
-	awaitWithin(t, hubWatchTestHangGuard, "durable end after retryable rebind failures outlasted the budget", func() { <-base.ended })
+	for {
+		select {
+		case <-base.ended:
+			goto ended
+		case d := <-clk.afterCh:
+			clk.Advance(d)
+		case <-time.After(hubWatchTestHangGuard):
+			t.Fatal("timed out waiting for durable end after retryable rebind failures outlasted the budget")
+		}
+	}
+ended:
 	if jm.hubWatchPresent(watchID) {
 		t.Fatal("retryable rebind failures past the budget left the watch armed")
 	}
@@ -2720,40 +2746,52 @@ func TestManagerWatchRetryableRebindFailuresExhaustTheOutageBudget(t *testing.T)
 // before the deadline.
 func TestManagerWatchBindingAnsweredInsideBudgetRetainsWatch(t *testing.T) {
 	const ref, instance, generation = "local:worker", "worker-instance", "7@worker"
+	clk := newHubWatchTestClock()
 	fx := newOutageWatchFixture(t, ref, instance, generation, outageWatchOptions{
-		retryDelay:   100 * time.Millisecond,
-		outageBudget: 2500 * time.Millisecond,
-		capacity:     2,
+		clock:    clk,
+		capacity: 2,
 	})
 	root, base, jm, watchID := fx.root, fx.base, fx.jm, fx.watchID
 
-	// Outage. With the 100ms base the failed reads land at roughly 0, 100,
-	// 300, 700 and 1500ms, and the next backoff would sleep well past the
-	// 2.5s deadline.
+	// Outage. With the 2s base capped at 30s, the first 6 failed reads land at
+	// 0, 2, 6, 14, 30, 60 and 90s; advancing past failure 6 leaves the final
+	// backoff pointing at the 2m deadline.
 	base.mu.Lock()
 	base.offline = true
 	base.mu.Unlock()
 	close(fx.first)
-	for range 5 {
+	for range 6 {
 		select {
 		case <-base.offlineReads:
 		case <-time.After(hubWatchTestHangGuard):
 			t.Fatal("state reads stopped failing while the binding was still offline")
 		}
+		clk.Advance(clk.awaitAfter(t, "outage retry timer"))
 	}
+	select {
+	case <-base.offlineReads:
+	case <-time.After(hubWatchTestHangGuard):
+		t.Fatal("state reads stopped failing while the binding was still offline")
+	}
+	clk.awaitAfter(t, "final deadline-capped outage retry timer")
 	// A rebind signal arrives now, while the binding is still down, so the
 	// loop consumes it here and every later wakeup is the backoff timer's.
 	second := make(chan appwire.SessionWatchUpdate, 4)
 	second <- fx.snapshot
 	base.streams <- second
 	root.HubBindingChanged()
-	// The binding answers again at roughly 1.7s: inside the budget, in the
-	// window after the last scheduled read (about 1.5s) that the deadline-
-	// capped backoff must still re-read, with margin for a loaded runner.
-	time.Sleep(200 * time.Millisecond)
+	select {
+	case <-base.offlineReads:
+	case <-time.After(hubWatchTestHangGuard):
+		t.Fatal("rebind signal did not trigger an offline state read")
+	}
+	finalWait := clk.awaitAfter(t, "post-signal deadline-capped outage retry timer")
+	// The binding answers again inside the budget, after the last scheduled
+	// read and before the deadline-capped backoff fires.
 	base.mu.Lock()
 	base.offline = false
 	base.mu.Unlock()
+	clk.Advance(finalWait)
 	awaitWithin(t, hubWatchTestHangGuard, "rebind after the binding answered inside the budget", func() { <-base.watches })
 	accepted := true
 	terminal := appwire.SessionObservationMetadata{Ref: ref, InstanceID: instance, GenerationID: generation, EntryID: "terminal:A", TurnID: "A", CausalKnown: true, TerminalAccepted: &accepted, EndTurn: true, EndReason: "done"}
@@ -2806,9 +2844,10 @@ func (c *flakyStateClient) failNext(n int) {
 func TestManagerWatchResolvesTransientFailureWithoutRebind(t *testing.T) {
 	const ref, instance, generation = "local:worker", "worker-instance", "7@worker"
 	ctx := t.Context()
+	clk := newHubWatchTestClock()
 	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) {
 		cfg.Manager = true
-		cfg.testOnly.hubWatchRetryDelay = time.Millisecond
+		cfg.clock = clk
 	})
 	first := make(chan appwire.SessionWatchUpdate, 1)
 	first <- managerWatchSnapshot(ref, instance, generation)
@@ -2847,7 +2886,9 @@ func TestManagerWatchResolvesTransientFailureWithoutRebind(t *testing.T) {
 	base.offline = false
 	base.mu.Unlock()
 
+	clk.Advance(clk.awaitAfter(t, "first retry after offline state read"))
 	awaitWithin(t, hubWatchTestHangGuard, "transient failure observed by the retry", func() { <-client.failed })
+	clk.Advance(clk.awaitAfter(t, "second retry after transient failure"))
 	// The retry proves the connection healthy again, so the watch must resolve
 	// into a durable end notice rather than staying suspended.
 	awaitWithin(t, hubWatchTestHangGuard, "durable end after the transient failure", func() { <-base.ended })
@@ -2927,7 +2968,7 @@ func TestProjectManagerTerminalCompletionMembershipLookup(t *testing.T) {
 			} else {
 				peer.failNext = true
 			}
-			got, retry, injected := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+			got, retry, injected := root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 			if len(got) != 0 || len(injected) != 0 {
 				t.Fatalf("ineligible completion delivered got=%d injected=%d", len(got), len(injected))
 			}
@@ -2941,14 +2982,14 @@ func TestProjectManagerTerminalCompletionMembershipLookup(t *testing.T) {
 				}
 				peer.setAllowed(ref, true)
 				peer.deleted = ""
-				got, retry, injected = root.filterDeliverableJobNotifications(root.drainJobNotifications())
+				got, retry, injected = root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 				if len(got) != 0 || len(retry) != 0 || len(injected) != 0 {
 					t.Fatalf("dropped completion recovered: got=%d retry=%d injected=%d", len(got), len(retry), len(injected))
 				}
 				if delivered := countKind(jobstore.EventWatchSendDelivered); delivered != 0 {
 					t.Fatalf("dropped completion delivered %d times", delivered)
 				}
-				if root.peekNotifications() != 0 {
+				if root.jobNotifs.peek() != 0 {
 					t.Fatal("confirmed exclusion queued a diagnostic notification")
 				}
 				return
@@ -2957,7 +2998,7 @@ func TestProjectManagerTerminalCompletionMembershipLookup(t *testing.T) {
 			if dropped := countKind(jobstore.EventWatchSendDropped); dropped != 0 {
 				t.Fatalf("uncertain completion drops = %d, want 0", dropped)
 			}
-			if root.peekNotifications() != 0 {
+			if root.jobNotifs.peek() != 0 {
 				t.Fatal("uncertain completion queued a diagnostic notification")
 			}
 			if len(retry) != 1 || retry[0].WatchSend == nil || retry[0].WatchSend.Key.WatchID != result.WatchID {
@@ -2965,17 +3006,17 @@ func TestProjectManagerTerminalCompletionMembershipLookup(t *testing.T) {
 			}
 			// Another uncertain read keeps the same completion pending and
 			// returns one retry token, not duplicate deliveries or notices.
-			root.requeueJobNotifications(retry)
+			root.jobNotifs.requeue(retry, root.sclock(), root.beginRetirementMutation, root.notify)
 			peer.failNext = true
-			got, retry, injected = root.filterDeliverableJobNotifications(root.drainJobNotifications())
+			got, retry, injected = root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 			if len(got) != 0 || len(injected) != 0 || len(retry) != 1 {
 				t.Fatalf("repeated uncertain read: got=%d retry=%d injected=%d", len(got), len(retry), len(injected))
 			}
 			requirePending(1)
 			// Once membership is confirmed, the held token renders and settles once.
-			root.requeueJobNotifications(retry)
+			root.jobNotifs.requeue(retry, root.sclock(), root.beginRetirementMutation, root.notify)
 			peer.setAllowed(ref, true)
-			got, retry, injected = root.filterDeliverableJobNotifications(root.drainJobNotifications())
+			got, retry, injected = root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 			if len(got) != 1 || len(retry) != 0 || len(injected) != 0 {
 				t.Fatalf("recovered completion: got=%d retry=%d injected=%d", len(got), len(retry), len(injected))
 			}
@@ -2992,10 +3033,10 @@ func TestProjectManagerTerminalCompletionMembershipLookup(t *testing.T) {
 			if dropped := countKind(jobstore.EventWatchSendDropped); dropped != 0 {
 				t.Fatalf("completion drops = %d, want 0", dropped)
 			}
-			if root.peekNotifications() != 0 {
+			if root.jobNotifs.peek() != 0 {
 				t.Fatal("recovered completion queued an extra notification")
 			}
-			if got, retry, injected = root.filterDeliverableJobNotifications(root.drainJobNotifications()); len(got)+len(retry)+len(injected) != 0 {
+			if got, retry, injected = root.filterDeliverableJobNotifications(root.jobNotifs.drain()); len(got)+len(retry)+len(injected) != 0 {
 				t.Fatalf("settled completion replayed: got=%d retry=%d injected=%d", len(got), len(retry), len(injected))
 			}
 		})
@@ -3415,7 +3456,7 @@ func TestHubWatchTerminalDeliveryRunawayDropStillDetaches(t *testing.T) {
 
 func configureLocalManagerRosterWatch(t *testing.T, root *Session) watch.Result {
 	t.Helper()
-	root.jobManager.enqueue = root.enqueueJobNotification
+	root.jobManager.enqueue = root.jobNotifs.enqueue
 	result, err := root.jobManager.configureHubRosterWatch(t.Context(), "local:manager", "")
 	if err != nil {
 		t.Fatal(err)

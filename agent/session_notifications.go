@@ -52,7 +52,7 @@ func (s *Session) acceptNotificationInput(ctx context.Context, turnID string) (p
 	// pending caller tokens onto its rail before draining so the frame renders in
 	// this same drive turn. Caller-only — sidecar delivery stays at the boundary.
 	s.jobManager.enqueueOwnCallerWatchSendTokens()
-	jobNotifs, retryJobNotifs, injectedJobNotifs := s.filterDeliverableJobNotifications(s.drainJobNotifications())
+	jobNotifs, retryJobNotifs, injectedJobNotifs := s.filterDeliverableJobNotifications(s.jobNotifs.drain())
 	jobNotifs, injectedJobNotifs = s.withoutAwaitingRequest(jobNotifs), s.withoutAwaitingRequest(injectedJobNotifs)
 	// THE RULE (LIFE-01, #2340) at the OPENING write. A watch notice this turn
 	// has no lease to carry is deferred to durable attention; the ordinary
@@ -70,9 +70,9 @@ func (s *Session) acceptNotificationInput(ctx context.Context, turnID string) (p
 	// unleased drive of an idle delegate would present the update and leave it
 	// pending.
 	hasDelegateUpdate := s.coversPresentedAttention(ctx) && s.hasPendingDelegateUpdateAttention()
-	s.requeueJobNotifications(retryJobNotifs)
+	s.jobNotifs.requeue(retryJobNotifs, s.sclock(), s.beginRetirementMutation, s.notify)
 	injectedFailures := s.markJobNotificationsDelivered(injectedJobNotifs)
-	s.requeueJobNotifications(injectedFailures)
+	s.jobNotifs.requeue(injectedFailures, s.sclock(), s.beginRetirementMutation, s.notify)
 	// A parked rail stands down here too, even with attention pending: the
 	// outer gate's carve-out reads the RAW queue depth, so a stale watch tick
 	// (a token whose watch died, a cleared timer) phantom-opens it. The park
@@ -84,7 +84,7 @@ func (s *Session) acceptNotificationInput(ctx context.Context, turnID string) (p
 	carried := s.jobNotificationsAwaitingRequest()
 	if len(jobNotifs) == 0 && len(carried) == 0 && !hasSteering && !hasDelegateUpdate && (!hasRootAttention || s.rootAttentionRailParked()) {
 		if len(retryJobNotifs) == 0 && len(injectedFailures) == 0 {
-			s.resetJobNotificationRetry()
+			s.jobNotifs.resetRetry()
 		}
 		s.finishNotificationNoop()
 		return false
@@ -122,7 +122,7 @@ func (s *Session) acceptNotificationInput(ctx context.Context, turnID string) (p
 		}
 		reminder = s.formatJobNotificationReminder(jobNotifs)
 		if err := errors.Join(s.appendSteeringTurnDurablyForOwner(reminder, events.SteeringKindNotification, turnID), sessionLifecycleFault(ctx, "append_notification")); err != nil {
-			s.requeueJobNotifications(delivery.Notifications[watchSendSettlement](jobNotifs))
+			s.jobNotifs.requeue(delivery.Notifications[watchSendSettlement](jobNotifs), s.sclock(), s.beginRetirementMutation, s.notify)
 			s.finishNotificationNoop()
 			return false
 		}
@@ -157,11 +157,11 @@ func (s *Session) settleDeliveredJobNotifications(ctx context.Context, jobNotifs
 		d.Watch.noteTranscribed()
 	}
 	deliveredFailures := s.markJobNotificationsDelivered(jobNotifs)
-	s.requeueJobNotifications(deliveredFailures)
+	s.jobNotifs.requeue(deliveredFailures, s.sclock(), s.beginRetirementMutation, s.notify)
 	if len(deliveredFailures) == 0 {
-		s.resetJobNotificationRetry()
+		s.jobNotifs.resetRetry()
 	}
-	s.countJobNotificationsDelivered(len(jobNotifs) - len(deliveredFailures))
+	s.jobNotifs.countDelivered(len(jobNotifs) - len(deliveredFailures))
 	// Settle caller-targeted watch sends only after the durable reminder turn
 	// persisted (above): the durable pending survives an appendSteeringTurnDurablyForOwner
 	// failure for re-token (at-least-once contract, spec §4.3).
@@ -177,10 +177,10 @@ func (s *Session) settleDeliveredJobNotifications(ctx context.Context, jobNotifs
 // awaitRequestForJobNotifications); a failed transcript write puts them all
 // back in the queue for the next wake.
 func (s *Session) injectLaterJobNotifications(ctx context.Context) {
-	jobNotifs, retryJobNotifs, injectedJobNotifs := s.filterDeliverableJobNotifications(s.drainJobNotifications())
+	jobNotifs, retryJobNotifs, injectedJobNotifs := s.filterDeliverableJobNotifications(s.jobNotifs.drain())
 	jobNotifs, injectedJobNotifs = s.withoutAwaitingRequest(jobNotifs), s.withoutAwaitingRequest(injectedJobNotifs)
-	s.requeueJobNotifications(retryJobNotifs)
-	s.requeueJobNotifications(s.markJobNotificationsDelivered(injectedJobNotifs))
+	s.jobNotifs.requeue(retryJobNotifs, s.sclock(), s.beginRetirementMutation, s.notify)
+	s.jobNotifs.requeue(s.markJobNotificationsDelivered(injectedJobNotifs), s.sclock(), s.beginRetirementMutation, s.notify)
 	// A watch notice can arrive after the opening drain and before this round's
 	// request is prepared. Writing it here would put it into history outside a
 	// leased generation, so defer it to durable attention while letting ordinary
@@ -191,7 +191,7 @@ func (s *Session) injectLaterJobNotifications(ctx context.Context) {
 	}
 	reminder := s.formatJobNotificationReminder(jobNotifs)
 	if err := s.appendSteeringTurnDurablyForOwner(reminder, events.SteeringKindNotification, s.activeTurnOwner()); err != nil {
-		s.requeueJobNotifications(delivery.Notifications[watchSendSettlement](jobNotifs))
+		s.jobNotifs.requeue(delivery.Notifications[watchSendSettlement](jobNotifs), s.sclock(), s.beginRetirementMutation, s.notify)
 		return
 	}
 	for _, n := range jobNotifs {
@@ -211,9 +211,9 @@ func (s *Session) injectLaterJobNotifications(ctx context.Context) {
 // call, as they always have: a restart during the call must find nothing
 // pending to render again.
 func (s *Session) awaitRequestForJobNotifications(ctx context.Context, jobNotifs []deliverableJobNotification) {
-	s.pendingJobNotifsMu.Lock()
-	settleNow := s.jobNotifs.Carry(jobNotifs)
-	s.pendingJobNotifsMu.Unlock()
+	s.jobNotifs.mu.Lock()
+	settleNow := s.jobNotifs.inbox.Carry(jobNotifs)
+	s.jobNotifs.mu.Unlock()
 	if len(settleNow) > 0 {
 		s.settleDeliveredJobNotifications(ctx, settleNow)
 	}
@@ -223,27 +223,27 @@ func (s *Session) awaitRequestForJobNotifications(ctx context.Context, jobNotifs
 // the transcript awaiting a request, so a wake that re-queues one cannot write
 // its reminder again or settle it before that request.
 func (s *Session) withoutAwaitingRequest(notifs []deliverableJobNotification) []deliverableJobNotification {
-	s.pendingJobNotifsMu.Lock()
-	awaited := s.jobNotifs.AwaitedKeys()
-	s.pendingJobNotifsMu.Unlock()
+	s.jobNotifs.mu.Lock()
+	awaited := s.jobNotifs.inbox.AwaitedKeys()
+	s.jobNotifs.mu.Unlock()
 	return delivery.WithoutAwaiting(notifs, awaited)
 }
 
 // jobNotificationsAwaitingRequest returns the completions whose reminder no
 // dispatched request has carried yet.
 func (s *Session) jobNotificationsAwaitingRequest() []deliverableJobNotification {
-	s.pendingJobNotifsMu.Lock()
-	defer s.pendingJobNotifsMu.Unlock()
-	return s.jobNotifs.CarriedCompletions()
+	s.jobNotifs.mu.Lock()
+	defer s.jobNotifs.mu.Unlock()
+	return s.jobNotifs.inbox.CarriedCompletions()
 }
 
 // settleJobNotificationsCarriedByRequest settles every completion awaiting a
 // request once the round loop has dispatched one: the request was built from
 // the transcript that holds their reminders.
 func (s *Session) settleJobNotificationsCarriedByRequest(ctx context.Context) {
-	s.pendingJobNotifsMu.Lock()
-	carried := s.jobNotifs.TakeCarried()
-	s.pendingJobNotifsMu.Unlock()
+	s.jobNotifs.mu.Lock()
+	carried := s.jobNotifs.inbox.TakeCarried()
+	s.jobNotifs.mu.Unlock()
 	if len(carried) > 0 {
 		s.settleDeliveredJobNotifications(ctx, carried)
 	}
@@ -260,12 +260,12 @@ func (s *Session) settleJobNotificationsCarriedByRequest(ctx context.Context) {
 // the completion owed under the paced retry, which backs off to
 // backoff.MaxDelay.
 func (s *Session) endTurnForJobNotificationsAwaitingRequest(admitted bool) {
-	s.pendingJobNotifsMu.Lock()
-	exhausted, owed := s.jobNotifs.EndTurn(admitted)
+	s.jobNotifs.mu.Lock()
+	exhausted, owed := s.jobNotifs.inbox.EndTurn(admitted)
 	if owed {
-		s.scheduleJobNotificationRetryLocked()
+		s.jobNotifs.scheduleRetryLocked(s.sclock(), s.beginRetirementMutation, s.notify)
 	}
-	s.pendingJobNotifsMu.Unlock()
+	s.jobNotifs.mu.Unlock()
 	if len(exhausted) > 0 {
 		s.settleDeliveredJobNotifications(context.Background(), exhausted)
 	}
