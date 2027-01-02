@@ -116,7 +116,7 @@ struct CardButtonLayoutTests {
         let question = try #require(store.onShow?.question)
         let first = try #require(question.options.first)
         store.setResolution(.option(labels: [first.label]), for: question.key)
-        let card = QuestionDock(scope: session.scope, room: nil, answered: {})
+        let card = QuestionDock(scope: session.scope, answered: {})
         let selected = try frame(filledWith: Theme.accentTint, in: card, size: .large)
         let others = try frame(filledWith: Theme.wash, in: card, size: .large)
         #expect(fillsTheCard(selected))

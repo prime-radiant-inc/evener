@@ -157,9 +157,12 @@ private struct QuestionComposer: View {
     private var store: QuestionStore { scope.questions }
     private var answer: AskAnswer? { store.answers[active.key] }
 
+    /// The questions in the batch that hold no answer yet.
+    private var unanswered: [AskQuestion.ID] {
+        batch.questions.filter { store.answers[$0.key]?.resolution == nil }.map(\.key)
+    }
+
     var body: some View {
-        let unanswered = batch.questions.filter { store.answers[$0.key]?.resolution == nil }.map(\.key)
-        let canSend = store.reply(for: batch.id) != nil && unanswered.isEmpty
         let next = Self.nextToAnswer(
             after: active, in: batch, answered: answer?.resolution != nil,
             unanswered: unanswered)
@@ -264,8 +267,7 @@ private struct QuestionComposer: View {
     }
 
     private var canSend: Bool {
-        let unanswered = batch.questions.filter { store.answers[$0.key]?.resolution == nil }
-        return store.reply(for: batch.id) != nil && unanswered.isEmpty
+        store.reply(for: batch.id) != nil && unanswered.isEmpty
     }
 
     /// Text pasted into the answer field becomes the answer.
