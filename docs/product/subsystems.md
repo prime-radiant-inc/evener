@@ -612,7 +612,7 @@ A full queue can drop local events until a lossless consumer registers;
 descendant forwarding continues independently. The [close deadline](../../agent/session_close.go)
 is published outside the stream lock so a waiting sender can observe it.
 
-S12 binds a [shell start](../../agent/delegate_tree_work.go) to the delegate
+S12 binds a [shell start](../../agent/delegate_tree_controller.go) to the delegate
 generation that admitted it. The [shell receipt and parent accounting](../../agent/internal/supervision/job/parent.go)
 stay with that generation even if the manager rebinds. The [delegate controller](../../agent/delegate_tree_controller.go)
 admits delegate turns and attention drives. The [root session](../../agent/session_init.go)

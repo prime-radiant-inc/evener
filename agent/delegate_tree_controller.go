@@ -15,13 +15,16 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/supervision/children"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
+	"primeradiant.com/evener/agent/internal/supervision/job"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
 )
 
 var (
-	errDelegateNotControllable = errors.New("not_controllable: delegate")
-	errDelegateStaleLease      = errors.New("stale_delegate_lease")
-	errDelegateTargetBusy      = errors.New("target_busy")
+	errDelegateNotControllable = delegatetree.ErrNotControllable
+	errDelegateStaleLease      = delegatetree.ErrStaleLease
+	errDelegateTargetBusy      = delegatetree.ErrTargetBusy
 )
 
 type delegateLifecycle string
@@ -1835,4 +1838,107 @@ func captureDelegateSnapshot(aggregate *delegatestore.Aggregate) delegateSnapsho
 		latestPacket:               aggregate.LatestPacket,
 		latestIntent:               aggregate.LatestIntent,
 	}
+}
+
+// SavedDelegateMeta delegates to delegatetree.SavedDelegateMeta using the
+// package's shared historical fold cache.
+func SavedDelegateMeta(ctx context.Context, stateDir, childSessionID string) (schema.SessionMeta, error) {
+	return delegatetree.SavedDelegateMeta(ctx, stateDir, childSessionID, historicalDelegateFoldCache, scanDelegateJournal)
+}
+
+func advertiseArtifactsDir(dir string) string {
+	return delegatetree.AdvertiseArtifactsDir(dir)
+}
+
+type delegateWorkToken struct{ processID uint64 }
+
+type delegateShellWork struct {
+	token     delegateWorkToken
+	owner     delegateLease
+	jobID     string
+	cancel    context.CancelFunc
+	committed bool
+}
+
+func (c *delegateTreeController) shellAdmission(owner delegateLease) job.ShellAdmission {
+	if c == nil || owner.delegateID == "" {
+		return nil
+	}
+	return func(jobID string) (*job.ShellReceipt, error) {
+		token, err := c.BeginShellWork(owner)
+		if err != nil {
+			return nil, err
+		}
+		return job.NewShellReceipt(
+			func(cancel context.CancelFunc) (bool, error) { return c.CommitShellWork(token, jobID, cancel) },
+			func() { _ = c.AbortShellWork(token) },
+			func() { _, _ = c.ReportShellFinished(token, jobID) },
+		), nil
+	}
+}
+
+func (c *delegateTreeController) BeginShellWork(owner delegateLease) (delegateWorkToken, error) {
+	release, err := c.beginRetirementMutation()
+	if err != nil {
+		return delegateWorkToken{}, err
+	}
+	defer release()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closing {
+		return delegateWorkToken{}, errDelegateTargetBusy
+	}
+	if _, _, err := c.admitLeaseLocked(owner, delegatestore.PhaseRunning); err != nil {
+		return delegateWorkToken{}, err
+	}
+	c.nextToken++
+	token := delegateWorkToken{processID: c.nextToken}
+	c.work[token.processID] = &delegateShellWork{token: token, owner: owner}
+	c.evidenceVersion++
+	return token, nil
+}
+
+func (c *delegateTreeController) CommitShellWork(token delegateWorkToken, shellJobID string, cancel context.CancelFunc) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	work := c.work[token.processID]
+	stopCovered := work != nil && c.stopCoversLocked(work.owner.delegateID)
+	cancelNow, err := delegatetree.ValidateShellWorkCommit(work != nil, work != nil && work.token == token, work != nil && work.committed, shellJobID, cancel, c.closing, stopCovered)
+	if err != nil {
+		return false, err
+	}
+	work.jobID, work.cancel, work.committed = shellJobID, cancel, true
+	if stopCovered {
+		c.stop.work[token] = shellJobID
+	}
+	c.evidenceVersion++
+	return cancelNow, nil
+}
+
+func (c *delegateTreeController) deleteShellWorkLocked(token delegateWorkToken) {
+	delete(c.work, token.processID)
+	untrackStopLocked(c, func(s *delegateStopState) map[delegateWorkToken]string { return s.work }, token)
+	c.evidenceVersion++
+}
+
+func (c *delegateTreeController) AbortShellWork(token delegateWorkToken) error {
+	defer c.retirementChanged()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if work := c.work[token.processID]; work == nil || work.token != token || work.committed {
+		return errDelegateStaleLease
+	}
+	c.deleteShellWorkLocked(token)
+	return nil
+}
+
+func (c *delegateTreeController) ReportShellFinished(token delegateWorkToken, shellJobID string) (delegateMutationPlans, error) {
+	defer c.retirementChanged()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if work := c.work[token.processID]; work == nil || work.token != token || !work.committed || work.jobID != shellJobID {
+		return delegateMutationPlans{}, errDelegateStaleLease
+	}
+	c.deleteShellWorkLocked(token)
+	return delegateMutationPlans{}, nil
 }
