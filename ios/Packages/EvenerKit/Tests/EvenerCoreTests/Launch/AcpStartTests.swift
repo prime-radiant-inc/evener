@@ -37,8 +37,7 @@ struct AcpStartTests {
         await store.setCwd("/project", refresh: false)
         // A remembered native choice must not ride the start: the hub
         // refuses any of these on a foreign harness.
-        store.setManager(true)
-        store.setProjectManager(true)
+        store.setManagerChoice(.thisProject)
         store.setAccessMode(.off)
         store.setPrompt("hello")
         #expect(!store.usesEvenerHarness)
@@ -184,16 +183,19 @@ struct AcpStartTests {
         #expect(store.harness == "codex")
         #expect(store.manager)
         #expect(store.projectManager)
+        #expect(store.managerChoice == .thisProject)
         #expect(!store.startsAsManager && !store.startsAsProjectManager)
         #expect(!store.usesEvenerHarness)
         #expect(store.knownForeignHarness)
         // Switching back to a native harness restores the remembered role,
         // and returning to the installed harness withholds it again.
         await store.selectHarness("")
+        #expect(store.managerChoice == .thisProject)
         #expect(store.startsAsManager && store.startsAsProjectManager)
         await store.selectHarness("codex")
         #expect(store.knownForeignHarness)
         #expect(store.manager && store.projectManager)
+        #expect(store.managerChoice == .thisProject)
         #expect(!store.startsAsManager && !store.startsAsProjectManager)
         // The remembered confinement holds Start explained, as a fresh
         // choice does.

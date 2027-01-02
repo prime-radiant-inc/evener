@@ -55,14 +55,31 @@ final class NewSessionTests: EvenerUITestCase {
         launch("-demo", "-sheet", "new-session")
         scrollUntilVisible(element("newSession.options"))
         tap("newSession.options")
-        let manager = waitFor("newSession.manager")
-        XCTAssertEqual(manager.value as? String, "0")
-        manager.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
-        waitUntil(manager, is: "value == '1'")
+        let off = waitFor("newSession.manager.option.off")
+        let allProjects = waitFor("newSession.manager.option.allProjects")
+        let thisProject = waitFor("newSession.manager.option.thisProject")
+        // Every choice shows at once, in order, with Off chosen on a fresh session.
+        XCTAssertLessThan(off.frame.minY, allProjects.frame.minY)
+        XCTAssertLessThan(allProjects.frame.minY, thisProject.frame.minY)
+        XCTAssertTrue(off.isSelected)
+        XCTAssertFalse(allProjects.isSelected)
+        XCTAssertFalse(thisProject.isSelected)
+        shot("new-session-manager")
+        scrollUntilVisible(thisProject)
+        thisProject.tap()
+        waitUntil("This project only becomes the single chosen option") {
+            thisProject.isSelected && !off.isSelected && !allProjects.isSelected
+        }
         goBack()
         scrollUntilVisible(element("newSession.options"))
         tap("newSession.options")
-        XCTAssertEqual(waitFor("newSession.manager").value as? String, "1")
+        let restored = waitFor("newSession.manager.option.thisProject")
+        XCTAssertTrue(restored.isSelected)
+        let next = waitFor("newSession.manager.option.allProjects")
+        next.tap()
+        waitUntil("All projects replaces This project only") {
+            next.isSelected && !restored.isSelected
+        }
     }
 
     func testInspectingPluginContentsPreservesTheLaunchSelection() {

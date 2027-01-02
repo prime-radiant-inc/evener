@@ -27,28 +27,20 @@ struct LaunchOptionsView: View {
                 // Manager is a native launch option: the hub refuses it on
                 // an installed harness, so the control is not offered there.
                 if !launch.knownForeignHarness {
-                    Toggle("Start as Manager", isOn: Binding(get: { launch.manager }, set: launch.setManager))
-                        .tint(Theme.accentFill)
-                        .accessibilityIdentifier("newSession.manager")
-                    if launch.manager {
-                        Picker("Scope", selection: Binding(get: { launch.projectManager }, set: launch.setProjectManager)) {
-                            Text("Global", comment: "Manager scope: supervise sessions and schedules across this hub.")
-                                .tag(false)
-                            Text("This project", comment: "Manager scope: supervise ordinary sessions and schedules in this project.")
-                                .tag(true)
-                        }
-                        .accessibilityIdentifier("newSession.managerScope")
+                    Picker("Manager", selection: Binding(get: { launch.managerChoice }, set: { launch.setManagerChoice($0) })) {
+                        Text("Off", comment: "Manager choice: start an ordinary session.")
+                            .tag(ManagerChoice.off)
+                            .accessibilityIdentifier("newSession.manager.option.off")
+                        Text("All projects", comment: "Manager choice: supervise sessions and schedules across every project reachable from this hub.")
+                            .tag(ManagerChoice.allProjects)
+                            .accessibilityIdentifier("newSession.manager.option.allProjects")
+                        Text("This project only", comment: "Manager choice: supervise sessions and schedules only in this project.")
+                            .tag(ManagerChoice.thisProject)
+                            .accessibilityIdentifier("newSession.manager.option.thisProject")
                     }
+                    .pickerStyle(.inline)
                 }
-            } header: { Text("Agent") } footer: {
-                if !launch.knownForeignHarness {
-                    if launch.startsAsProjectManager {
-                        Text("A Project Manager can coordinate ordinary sessions and schedules in this project.")
-                    } else {
-                        Text("A Manager can coordinate other sessions reachable from this hub.")
-                    }
-                }
-            }
+            } header: { Text("Agent") }
             if launch.usesEvenerHarness {
                 Section {
                     NavigationLink {
