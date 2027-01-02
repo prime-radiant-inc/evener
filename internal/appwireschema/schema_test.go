@@ -176,6 +176,15 @@ func TestCustomWireRulesAreDescribed(t *testing.T) {
 	if !slices.Equal(custom, []string{"NavigationInvalidationTarget"}) {
 		t.Errorf("types with custom encoding = %v", custom)
 	}
+	var extra []string
+	for name, typ := range schema.Types {
+		if typ.ExtraKeys {
+			extra = append(extra, name)
+		}
+	}
+	if !slices.Equal(extra, []string{"ThreadStartPartialErrorData"}) {
+		t.Errorf("types with extra keys = %v", extra)
+	}
 	for _, m := range schema.Methods {
 		if m.Name == appwire.MethodEvenerHostRequest && m.Result != "json" {
 			t.Errorf("forwarded result = %q, want json", m.Result)

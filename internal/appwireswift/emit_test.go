@@ -447,6 +447,9 @@ func TestCustomJSONTablesHaveNoDeadEntries(t *testing.T) {
 	for goType := range fieldOverrides {
 		listed = append(listed, goType)
 	}
+	for goType := range appwiregen.OmittedOnlyWhenNil {
+		listed = append(listed, goType)
+	}
 	for _, goType := range listed {
 		if !model.reg.seen[goType] {
 			t.Errorf("the custom JSON tables list %s, which the catalog does not reach", goType)
@@ -457,12 +460,17 @@ func TestCustomJSONTablesHaveNoDeadEntries(t *testing.T) {
 	}
 	for goType := range appwiregen.WireExtraFields {
 		if _, ok := appwiregen.ShapePreservingJSON[goType]; !ok {
-			t.Errorf("%s has extra wire fields but no shapePreservingJSON entry saying why", goType)
+			t.Errorf("%s has extra wire fields but no appwiregen.ShapePreservingJSON entry saying why", goType)
+		}
+	}
+	for goType := range appwiregen.OmittedOnlyWhenNil {
+		if _, ok := appwiregen.ShapePreservingJSON[goType]; !ok {
+			t.Errorf("%s omits fields only when nil but has no appwiregen.ShapePreservingJSON entry saying why", goType)
 		}
 	}
 	for goType := range fieldOverrides {
 		if _, ok := appwiregen.ShapePreservingJSON[goType]; !ok {
-			t.Errorf("%s has field overrides but no shapePreservingJSON entry saying why", goType)
+			t.Errorf("%s has field overrides but no appwiregen.ShapePreservingJSON entry saying why", goType)
 		}
 	}
 }
@@ -566,7 +574,7 @@ func TestErrorDataRootsCoverEveryErrorDataStruct(t *testing.T) {
 
 // The navigation snapshot metadata, the unauthenticated bootstrap bodies and
 // the JSON-RPC error envelope reach no catalog entry, yet clients decode them.
-func TestSwiftOnlyRootsAreGenerated(t *testing.T) {
+func TestUncataloguedRootsAreGenerated(t *testing.T) {
 	model := buildCatalog()
 	for _, roots := range [][]any{appwiregen.NavigationMetadataRoots, appwiregen.BootstrapRESTRoots, appwiregen.ErrorEnvelopeRoots} {
 		for _, v := range roots {

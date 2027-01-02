@@ -19463,6 +19463,7 @@
     },
     "ThreadStartPartialErrorData": {
       "kind": "struct",
+      "extraKeys": true,
       "fields": [
         {
           "name": "evenerErrorInfo",

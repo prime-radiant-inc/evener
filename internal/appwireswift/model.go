@@ -486,6 +486,10 @@ func (r *registry) fieldsOf(t reflect.Type) []fieldModel {
 		case omitempty && field.typ.kind != kindStruct && field.typ.kind != kindTime:
 			field.omit = omitEmpty
 		}
+		if appwiregen.OmittedOnlyWhenNil[t][jf.Name] {
+			field.optional = true
+			field.omit = omitEmpty
+		}
 		if override, ok := overrides[jf.Name]; ok {
 			override(&field)
 		}

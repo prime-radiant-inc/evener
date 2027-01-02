@@ -55,6 +55,9 @@ type Type struct {
 	// CustomEncoding marks a struct whose encoding has rules beyond its
 	// fields' own.
 	CustomEncoding bool `json:"customEncoding,omitempty"` //nolint:tagliatelle // camelCase, like the wire names it describes
+	// ExtraKeys marks a struct whose encoding adds keys its fields do not
+	// name.
+	ExtraKeys bool `json:"extraKeys,omitempty"` //nolint:tagliatelle // camelCase, like the wire names it describes
 	// Constants are a struct's fields that always hold one value, by name.
 	Constants map[string]string `json:"constants,omitempty"`
 	// Fields are a struct's, in wire order.
@@ -81,13 +84,6 @@ const (
 	omitEmpty = "empty"
 	omitZero  = "zero"
 )
-
-// omitOverrides replaces the omission rule of fields a custom marshaler writes
-// differently from their tag, by type and JSON name.
-var omitOverrides = map[reflect.Type]map[string]string{
-	// Omitted only when nil: an empty list is a decision, and Go writes it.
-	reflect.TypeFor[appwire.LaunchConfigLayer](): {"modelFallbacks": omitZero},
-}
 
 // builder collects the named types reached so far.
 type builder struct {
@@ -239,6 +235,7 @@ func (b *builder) structType(t reflect.Type) (string, error) {
 	described := Type{
 		Kind:           "struct",
 		CustomEncoding: appwiregen.ValueDependentJSON[t],
+		ExtraKeys:      appwiregen.ExtraKeysJSON[t] != "",
 		Constants:      appwire.StringDiscriminators[t],
 		Fields:         []Field{},
 	}
@@ -257,8 +254,9 @@ func (b *builder) structType(t reflect.Type) (string, error) {
 		case appwiregen.HasTagOption(jf.Opts, "omitempty"):
 			field.Omit = omitEmpty
 		}
-		if omit, ok := omitOverrides[t][jf.Name]; ok {
-			field.Omit = omit
+		// Omitted only when nil is what omitzero means.
+		if appwiregen.OmittedOnlyWhenNil[t][jf.Name] {
+			field.Omit = omitZero
 		}
 		described.Fields = append(described.Fields, field)
 	}

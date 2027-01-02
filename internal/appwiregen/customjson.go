@@ -44,7 +44,7 @@ var ShapePreservingJSON = map[reflect.Type]string{
 	// NavigationSnapshot also writes nil metadata as {}.
 	reflect.TypeFor[hubapi.NavigationSnapshot](): "encode writes nil arrays as [] and nil metadata as {}",
 	// LaunchConfigLayer writes modelFallbacks whenever it is non-nil, even
-	// empty; each generator overrides that field's omission rule to keep that.
+	// empty; OmittedOnlyWhenNil keeps that.
 	reflect.TypeFor[appwire.LaunchConfigLayer](): "encode writes a non-nil empty modelFallbacks",
 	// ThreadReadParams carries windowTransfer, a json:"-" field; its
 	// WireExtraFields entry adds the field back.
@@ -57,6 +57,13 @@ var ShapePreservingJSON = map[reflect.Type]string{
 // the other keys decodes the same JSON again as the type that names them.
 var ExtraKeysJSON = map[reflect.Type]string{
 	reflect.TypeFor[appwire.ThreadStartPartialErrorData](): "encode adds the original refusal's other data keys; decode them as that refusal's own error data type",
+}
+
+// OmittedOnlyWhenNil names, by type and JSON name, the fields a custom
+// marshaler leaves out only when nil, whatever their tag says.
+var OmittedOnlyWhenNil = map[reflect.Type]map[string]bool{
+	// An empty list is a decision, and Go writes it.
+	reflect.TypeFor[appwire.LaunchConfigLayer](): {"modelFallbacks": true},
 }
 
 // ValueDependentJSON lists types whose wire shape depends on a field's value,

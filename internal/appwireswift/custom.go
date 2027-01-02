@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"reflect"
 
-	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/hubapi"
 	"primeradiant.com/evener/internal/appwiregen"
 )
@@ -16,13 +15,6 @@ import (
 // fieldOverrides adjusts single generated fields, keyed by JSON name, where a
 // custom marshaler writes something other than the plain field would.
 var fieldOverrides = map[reflect.Type]map[string]func(*fieldModel){
-	reflect.TypeFor[appwire.LaunchConfigLayer](): {
-		// Omitted only when nil: an empty list is a decision, and Go writes it.
-		"modelFallbacks": func(f *fieldModel) {
-			f.optional = true
-			f.omit = omitEmpty
-		},
-	},
 	reflect.TypeFor[hubapi.NavigationSnapshot](): {
 		"metadata": func(f *fieldModel) { f.zeroOverride = ".object([:])" },
 	},

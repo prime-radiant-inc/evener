@@ -2,7 +2,7 @@
 
 Use AppWire, Evener's WebSocket protocol, when your application needs to list sessions, follow output or control running work. For a one-shot script, the [CLI](automation.md) is enough.
 
-Your client connects to `evener hub`, which routes requests to sessions. The protocol version must match exactly, so build client and server from the same checkout. The [protocol reference](appwire-protocol.md) lists every method and field. To generate types for a client in another language, read [appwire-protocol.json](appwire-protocol.json): the same methods, notifications and wire types as JSON.
+Your client connects to `evener hub`, which routes requests to sessions. The protocol version must match exactly, so build client and server from the same checkout. The [protocol reference](appwire-protocol.md) lists every method and field. To generate types for a client in another language, read [appwire-protocol.json](appwire-protocol.json): the same methods, notifications and wire types as JSON, in the format under [Protocol description](#protocol-description).
 
 ## Connect from a source checkout
 
@@ -121,3 +121,32 @@ A request timeout only stops waiting. The server may still do the work. The Type
 | `thread/start` failure without `createdRef` | A session may still exist. Don't retry automatically, unless it says `mutationOutcome: "notAccepted"`. |
 
 Servers limit request intake and can disconnect slow readers. Keep socket handling responsive, bound your render queues and resynchronize after a gap. Evener doesn't promise exactly-once delivery or unlimited retention.
+
+## Protocol description
+
+[appwire-protocol.json](appwire-protocol.json) has `schemaVersion`, `protocolVersion`, `methods`, `notifications` and `types`. `schemaVersion` changes only when an existing reader would break, so ignore keys you don't know.
+
+A method has `params` and either `result` or `resultArms`. A notification has a `payload`. Each of these, and each field's `type`, is one of:
+
+- `string`, `bool`, or a number named as in Go (`int`, `uint64`, `float64` and so on)
+- `bytes` (a base64 string), `time` (an RFC 3339 string) or `json` (any JSON)
+- `*T` (a `T` or null), `[]T` (an array) or `map[string]T` (an object)
+- a name in `types`
+
+A type's `kind` is `struct` or `string`. A `string` type lists known `values`. The list is open: accept values that aren't in it.
+
+A `struct` lists its `fields` in wire order. A field's `omit` says when the sender leaves it out:
+
+| `omit` | Left out when the value is |
+| --- | --- |
+| absent | Never left out. |
+| `"empty"` | `false`, `0`, `""`, null, or an empty array or object. A `*T` is left out only when null. A `time` or a named struct is always written. |
+| `"zero"` | The type's zero value. For an array or map that is null only, so an empty one is written and differs from a missing one. |
+
+A struct can also have these keys:
+
+- `constants` names the fields that always hold one value. When a method has `resultArms`, the result is one of those types: pick the one whose `constants` all match, and allow for an arm you don't know.
+- `customEncoding` means the fields alone don't say how to encode it, so write its encoder by hand. The one such type, `NavigationInvalidationTarget`, is sent with only `kind` when `kind` is `all_loaded_projects`. Every other kind sends `kind`, its non-empty selectors and `revision`, even when `revision` is 0.
+- `extraKeys` means the object can carry keys that `fields` doesn't list. Keep the raw JSON if you need them.
+
+Tolerate fields, methods and notifications you don't know. An array or map may arrive as null, which means empty.
