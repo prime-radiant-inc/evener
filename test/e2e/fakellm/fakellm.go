@@ -96,6 +96,8 @@ type reply struct {
 	status     int
 	errorCode  string
 	text       string
+	pieces     []string // text, as the deltas to stream it in; none means one
+	next       <-chan struct{}
 	toolName   string
 	toolArgs   map[string]any
 	toolID     string
@@ -192,6 +194,17 @@ func (s *Server) Next(done <-chan struct{}) (*Call, error) {
 // "stop", which ends the turn.
 func (c *Call) RespondText(text string) {
 	c.respond(reply{text: text})
+}
+
+// RespondTextInPieces is RespondText with the text in several deltas, for a
+// test that watches it grow. Each delta after the first, and the finish, waits
+// for a value from next. Closing next lets the rest go.
+//
+// Only a stream that waits receives from next: not one whose requester has gone
+// (see Cancelled), nor a reply to a request that doesn't stream, which gets the
+// whole text at once.
+func (c *Call) RespondTextInPieces(next <-chan struct{}, pieces ...string) {
+	c.respond(reply{text: strings.Join(pieces, ""), pieces: pieces, next: next})
 }
 
 // RespondHTTPError returns an external provider failure before streaming begins.
@@ -470,32 +483,48 @@ func (s *Server) writeSSE(w http.ResponseWriter, r *http.Request, rep reply) {
 		}
 	}
 
-	var delta map[string]any
+	var chunks []map[string]any
+	add := func(delta map[string]any) {
+		chunks = append(chunks, map[string]any{
+			"id": "fakellm-1", "model": ModelID, "choices": []any{map[string]any{"index": 0, "delta": delta, "finish_reason": nil}},
+		})
+	}
 	finish := "stop"
 	if rep.toolName != "" {
 		finish = "tool_calls"
-		delta = map[string]any{"tool_calls": []any{toolCallJSON(rep)}}
+		add(map[string]any{"tool_calls": []any{toolCallJSON(rep)}})
 	} else {
-		delta = map[string]any{"role": "assistant", "content": rep.text}
+		pieces := rep.pieces
+		if len(pieces) == 0 {
+			pieces = []string{rep.text}
+		}
+		for _, piece := range pieces {
+			add(map[string]any{"role": "assistant", "content": piece})
+		}
 	}
-	chunks := []map[string]any{
-		{"id": "fakellm-1", "model": ModelID, "choices": []any{map[string]any{"index": 0, "delta": delta, "finish_reason": nil}}},
-		{
-			"id":      "fakellm-1",
-			"model":   ModelID,
-			"choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": finish}},
-			"usage":   map[string]any{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
-		},
+	chunks = append(chunks, map[string]any{
+		"id":      "fakellm-1",
+		"model":   ModelID,
+		"choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": finish}},
+		"usage":   map[string]any{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+	})
+	// wait reports whether the requester is still there once gate lets go.
+	wait := func(gate <-chan struct{}) bool {
+		select {
+		case <-gate:
+			return true
+		case <-r.Context().Done():
+			return false
+		case <-s.closed:
+			return false
+		}
 	}
 	for i, chunk := range chunks {
-		if i > 0 && rep.holdFinish {
-			select {
-			case <-held:
-			case <-r.Context().Done():
-				return
-			case <-s.closed:
-				return
-			}
+		if i > 0 && rep.next != nil && !wait(rep.next) {
+			return
+		}
+		if i == len(chunks)-1 && rep.holdFinish && !wait(held) {
+			return
 		}
 		encoded, err := json.Marshal(chunk)
 		if err != nil {

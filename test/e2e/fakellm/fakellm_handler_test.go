@@ -153,6 +153,66 @@ func TestAHeldAnswerStreamsItsContentAndFinishesOnRequest(t *testing.T) {
 	})
 }
 
+func TestAnAnswerInPiecesStreamsEachPieceWhenItIsLetGo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Built in place: a listener's goroutine would keep the bubble busy.
+		srv := &Server{calls: make(chan *Call), closed: make(chan struct{}), held: make(chan struct{})}
+		rec := httptest.NewRecorder()
+		go srv.handleChat(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"stream":true,"tools":[{}]}`)))
+		call, err := srv.Next(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		next := make(chan struct{})
+		call.RespondTextInPieces(next, "one", "two", "three")
+
+		wantStream := func(pieces []string, finished bool) {
+			t.Helper()
+			synctest.Wait()
+			if got, done := streamedText(t, rec.Body.String()); !slices.Equal(got, pieces) || done != finished {
+				t.Fatalf("stream has pieces %q, finished %t; want %q, %t", got, done, pieces, finished)
+			}
+		}
+		wantStream([]string{"one"}, false)
+		next <- struct{}{}
+		wantStream([]string{"one", "two"}, false)
+		next <- struct{}{}
+		wantStream([]string{"one", "two", "three"}, false)
+		close(next)
+		wantStream([]string{"one", "two", "three"}, true)
+	})
+}
+
+// streamedText returns the content of each delta in an SSE stream, and whether
+// the stream has a finish reason.
+func streamedText(t *testing.T, stream string) (pieces []string, finished bool) {
+	t.Helper()
+	for line := range strings.Lines(stream) {
+		data, ok := strings.CutPrefix(strings.TrimSpace(line), "data: ")
+		if !ok || data == "[DONE]" {
+			continue
+		}
+		var chunk struct {
+			Choices []struct {
+				Delta struct {
+					Content string `json:"content"`
+				} `json:"delta"`
+				FinishReason string `json:"finish_reason"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			t.Fatal(err)
+		}
+		for _, choice := range chunk.Choices {
+			if choice.Delta.Content != "" {
+				pieces = append(pieces, choice.Delta.Content)
+			}
+			finished = finished || choice.FinishReason != ""
+		}
+	}
+	return pieces, finished
+}
+
 // TestHandleUnexpectedPath covers the catch-all 404 handler.
 func TestHandleUnexpectedPath(t *testing.T) {
 	srv, err := NewOn("127.0.0.1:0")
