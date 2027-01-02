@@ -7,7 +7,6 @@ import {
   buildDehydratedComposerInput,
   type ComposerMention,
   canonicalSkillNames,
-  type ImageMarkerRange,
   type InputAttachment,
   type ThreadModel,
   WireError,
@@ -36,8 +35,10 @@ import type {
 } from "./mutationOutbox";
 import type { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
 import { createSecureUUID } from "./secureUUID";
-import type { ComposerMutationRoute, DirectSendAdmission, ThreadsStoreState } from "./threads";
 import { isStorageTimeout, mapConflict } from "./threadsErrors";
+import type { ComposerMutationRoute, ComposerSubmission, DirectSendAdmission, ThreadsStoreState } from "./threadsTypes";
+
+export type { ComposerSubmission };
 
 type SendStore = StoreApi<ThreadsStoreState>;
 
@@ -176,19 +177,6 @@ export function markInputSubmission(
 ): () => void {
   if (!beginSharedSubmission(ref)) return () => {};
   return () => endSharedSubmission(ref);
-}
-
-export interface ComposerSubmission {
-  text: string;
-  attachments?: InputAttachment[];
-  skillNames?: readonly string[];
-  commandNames?: readonly string[];
-  mentions?: readonly ComposerMention[];
-  /** The adopted anchors this composition's text spells with no bytes behind
-   * them, by exact position, so a bounced row's repair deletes the adopted
-   * spelling and not an identical literal beside it. */
-  adoptedImageMarkers?: readonly number[];
-  adoptedImageRanges?: readonly ImageMarkerRange[];
 }
 
 /** Mentions a durable record may carry. File mention identity is

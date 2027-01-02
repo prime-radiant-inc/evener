@@ -18,7 +18,7 @@ import { normalizeItemToOutline } from "./bodyHydrator";
 import { captureOutlineHistory, hasIdentityOnlyRows, hasOutlineSession } from "./outlineTranscriptSync";
 import { filterOverlayNotices } from "./overlayNotices";
 import { shardedMap } from "./shardedMap";
-import type { ThreadsStoreState } from "./threads";
+import type { ThreadsStoreState } from "./threadsTypes";
 import type { ReceivedTranscriptUpdate } from "./transcriptResidency";
 
 type PublicationStore = StoreApi<ThreadsStoreState>;

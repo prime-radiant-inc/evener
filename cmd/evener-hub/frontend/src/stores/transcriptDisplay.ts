@@ -1,5 +1,7 @@
 import type { AppwireClientLike } from "@evener/appwire-client";
 import {
+  accessibleConfigSummary,
+  configFingerprint,
   createTranscriptDisplayStore,
   decodeLocalConfig,
   encodeLocalConfig,
@@ -17,16 +19,20 @@ import {
 } from "@evener/appwire-client";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
+import { transitionTranscriptViews } from "../panes/session/transcript/flow/transcriptViewRegistry";
 import { isMobileViewport, subscribeMobileViewport } from "../shell/useIsMobile";
 import { connectionStore } from "./connection";
+import { prepareConversationHandoff } from "./conversationClaimHandoff";
 import { migrateLegacyTranscriptDisplay, readTranscriptDisplayLocal, retireLegacyTranscriptKeys } from "./prefs";
 import { createReadyGenerationCallback } from "./readyGenerationCallback";
 import { createBrowserSync } from "./transcriptDisplay/crossTabSync";
 import { browserDraftStorage } from "./transcriptDisplay/draftStorage";
-import { LOCAL_KEYS, removeLocal, reportStorageResult, writeLocal } from "./transcriptDisplay/localStore";
-import { publishEffectiveTransition } from "./transcriptDisplay/transitions";
 
 export const TRANSCRIPT_DISPLAY_CHANNEL = "evener.transcript-display.v1";
+const LOCAL_KEYS: Record<ViewportClass, string> = {
+  desktop: "evener.prefs.transcriptDisplay.desktop",
+  mobile: "evener.prefs.transcriptDisplay.mobile",
+};
 // This store's own guard: keybindings.ts wires the same connectionStore
 // client through its own instance, so the two never contend over one shared
 // registration slot.
@@ -691,4 +697,81 @@ export function useTranscriptDisplayStore<T>(
   // optional selector to useStore's stricter TypeScript signature.
   // biome-ignore lint/correctness/useHookAtTopLevel: both arms call the same hook
   return selector ? useStore(transcriptDisplayStore, selector) : useStore(transcriptDisplayStore);
+}
+
+type StorageWarningSetter = (message: string | null) => void;
+
+function writeLocal(layout: ViewportClass, encoded: string): boolean {
+  return writeVerified(LOCAL_KEYS[layout], encoded);
+}
+
+function writeVerified(key: string, encoded: string): boolean {
+  try {
+    if (typeof localStorage === "undefined") throw new Error("localStorage is unavailable");
+    localStorage.setItem(key, encoded);
+    if (localStorage.getItem(key) !== encoded) throw new Error("localStorage did not retain the value");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function removeLocal(layout: ViewportClass): boolean {
+  try {
+    if (typeof localStorage === "undefined") throw new Error("localStorage is unavailable");
+    localStorage.removeItem(LOCAL_KEYS[layout]);
+    if (localStorage.getItem(LOCAL_KEYS[layout]) !== null) throw new Error("localStorage retained the value");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function reportStorageResult(setStorageWarning: StorageWarningSetter, localOK: boolean): void {
+  if (localOK) {
+    setStorageWarning(null);
+    return;
+  }
+  setStorageWarning(
+    "Transcript display changed for this tab, but browser storage is unavailable; it may not survive restart.",
+  );
+}
+
+interface EffectiveLayers {
+  viewport: ViewportClass;
+  local: Partial<Record<ViewportClass, TranscriptDisplayConfigV1>>;
+  hub: Partial<Record<ViewportClass, { revision: number; config: TranscriptDisplayConfigV1 }>>;
+}
+
+function effectiveForLayers(layers: EffectiveLayers, layout: ViewportClass): TranscriptDisplayConfigV1 {
+  return resolveEffectiveConfig({
+    local: layers.local[layout],
+    hub: layers.hub[layout],
+    layout,
+  });
+}
+
+function publishEffectiveTransition(
+  before: EffectiveLayers,
+  after: EffectiveLayers,
+  publish: () => void,
+  targetLayout: ViewportClass,
+  force = false,
+): void {
+  if (before.viewport !== after.viewport) prepareConversationHandoff(after.viewport);
+  const beforeConfig = effectiveForLayers(before, before.viewport);
+  const afterConfig = effectiveForLayers(after, after.viewport);
+  const afterFingerprint = configFingerprint(afterConfig);
+  const changed = configFingerprint(beforeConfig) !== afterFingerprint;
+  if (!changed && !force) {
+    publish();
+    return;
+  }
+  transitionTranscriptViews(publish, accessibleConfigSummary(afterConfig), {
+    fingerprint: afterFingerprint,
+    targetLayout,
+    force,
+    prepareRemount: force,
+    announce: changed,
+  });
 }
