@@ -320,8 +320,8 @@ The family, by file and function:
 | File | Function |
 | --- | --- |
 | `agent/watch_seqfuzz_test.go` | `TestWatchSeqFuzz` |
-| `agent/lifecycle_seqfuzz_test.go` | `TestLifecycleSeqFuzz` |
-| `agent/registry_schemafuzz_test.go` | `TestToolArgsSchemaFuzz` |
+| `agent/lock_order_test.go` | `TestLifecycleSeqFuzz` |
+| `agent/session_identity_naming_test.go` | `TestToolArgsSchemaFuzz` |
 | `agent/internal/contextmgr/fuzz_test.go` | `TestCompactionSeqFuzz` |
 | `agent/internal/contextmgr/fuzz_test.go` | `TestForceCompactDoubleLayerSeqFuzz` |
 | `agent/internal/contextmgr/fuzz_test.go` | `TestFc1MaybeCompactSeqFuzz` |

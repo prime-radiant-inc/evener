@@ -1909,7 +1909,7 @@ Subscribe: true}` on the same daemon connection before `TurnStart`. Without
 
 An agent-package test that both serves a session and asserts on its captured
 events needs exactly one event consumer. The serve helpers (`serveSession`,
-`serveSessionWithMutationStore` in `agent/session_active_turn_test.go`)
+`serveSessionWithMutationStore` in `agent/session_turn_boundary_test.go`)
 register the session's authoritative drain through `ConsumeEventsLossless`;
 stacking `captureEvents(s)` (`agent/session_skill_activation_test.go`) on
 top puts a second goroutine on the same event channel, and each emitted
@@ -1930,7 +1930,7 @@ then `<-drained`, then read the slice under the mutex. Never combine
 
 ## Provider Replay Prefix Byte Tests
 
-`agent/session_prefix_replay_http_test.go` drives the real Responses and Chat
+`agent/session_provenance_test.go` drives the real Responses and Chat
 Completions clients against a loopback `httptest.Server` and compares the raw
 request bytes, so a change to request shaping names the exact item that moved.
 Across turns, a cold restore, an env swap, a model switch-back and a root fork,

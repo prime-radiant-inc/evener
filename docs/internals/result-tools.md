@@ -109,12 +109,12 @@ profile from this launch's schema and decisions. Supply them again.
 A [restored delegate](../../agent/delegate_create.go) can rebind
 its recorded result schema. Registration never rewrites earlier calls.
 
-Use the [registration tests](../../agent/result_tool_test.go)
+Use the [registration tests](../../agent/session_drain_as_steer_turn_boundary_test.go)
 to check default, explicit, and renamed tools, invalid names, prompt
 comparison, and dispatch. Compare executor identities to catch an
 unwired tool without invoking unrelated tools. Exercise
-[collisions and restore](../../agent/result_tool_test.go) and
-[profile overrides](../../agent/result_tool_test.go) with the
+[collisions and restore](../../agent/session_drain_as_steer_turn_boundary_test.go) and
+[profile overrides](../../agent/session_drain_as_steer_turn_boundary_test.go) with the
 provider boundary scripted. Check the advertised and registered shapes,
 invalid decisions, missing fields, and captured value. Test CLI stdout
 separately.

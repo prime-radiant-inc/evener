@@ -198,9 +198,9 @@ Follow [Prompt Prose Is Not a Test Oracle](testing.md#prompt-prose-is-not-a-test
 
 Pin structural invariants in deterministic Go tests:
 
-- **Template inputs and branch coverage** ([`agent/system_prompt_test.go`](../../agent/system_prompt_test.go)): verify typed `promptData` inputs, operator-input propagation using opaque sentinels (`TestSystemPromptCarriesEachOperatorInputOnce`), and rendered session facts (`TestSystemPromptRendersTheSessionData`) across interactive, headless, one-shot, and delegate session shapes.
-- **Shipped-prompt tool sweep** ([`agent/bundled_prompt_tool_mentions_test.go`](../../agent/bundled_prompt_tool_mentions_test.go)): `TestShippedPromptsOnlyNameToolsTheSessionHas` sweeps every shipped agent's assembled system prompt against its actual registered tools so ungated tool mentions fail CI immediately.
-- **Cross-view capability agreement** ([`agent/oneshot_ceremony_test.go`](../../agent/oneshot_ceremony_test.go)): verify that the tool registry, wire `ToolDefinitions()`, `promptData.HasTool`, and rendered prompt sections agree on every omitted or gated capability.
+- **Template inputs and branch coverage** ([`agent/session_root_bare_text_fallback_test.go`](../../agent/session_root_bare_text_fallback_test.go)): verify typed `promptData` inputs, operator-input propagation using opaque sentinels (`TestSystemPromptCarriesEachOperatorInputOnce`), and rendered session facts (`TestSystemPromptRendersTheSessionData`) across interactive, headless, one-shot, and delegate session shapes.
+- **Shipped-prompt tool sweep** ([`agent/session_metrics_budget_test.go`](../../agent/session_metrics_budget_test.go)): `TestShippedPromptsOnlyNameToolsTheSessionHas` sweeps every shipped agent's assembled system prompt against its actual registered tools so ungated tool mentions fail CI immediately.
+- **Cross-view capability agreement** ([`agent/session_shutdown_test.go`](../../agent/session_shutdown_test.go)): verify that the tool registry, wire `ToolDefinitions()`, `promptData.HasTool`, and rendered prompt sections agree on every omitted or gated capability.
 
 ```sh
 go test ./agent -run 'TestShippedPromptsOnlyNameToolsTheSessionHas|TestSystemPrompt|TestOneShotOmitsCeremonyTools' -count=1
