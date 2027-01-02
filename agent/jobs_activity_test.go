@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,14 +16,26 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/activityquery"
+	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/bucketref"
+	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/supervision/job"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testswap"
+	"primeradiant.com/evener/internal/testwait"
+	"primeradiant.com/evener/llm"
 )
 
 // This file holds the six crux tests proving job-activity loading is a pure
@@ -1859,5 +1872,1587 @@ func seedBenchShellStarts(b *testing.B, s *Session, n int) {
 	}
 	if err := s.jobManager.store.AppendBatch(seed); err != nil {
 		b.Fatalf("seed journal: %v", err)
+	}
+}
+
+func seedWarmLiveChildActivity(t *testing.T, stateDir, delegateID, childID string, started, childStarted time.Time) (*Session, string) {
+	t.Helper()
+	s := newSession(t,
+		withDir(stateDir),
+		withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}),
+	)
+	descriptor := stableReadonlyDescriptor(s, delegateID)
+	descriptor.ChildSessionID = childID
+	descriptor.TranscriptRef = bucketref.RefFor("", childID)
+	seedFinishedActivityDelegate(t, s, delegateID, descriptor, started)
+
+	childJobsPath := s1cov_writeJobLog(t, stateDir, childID, jobstore.Event{
+		Kind: jobstore.EventJobStarted, TS: childStarted, JobID: "job_child",
+		Type: jobstore.JobShell, OwnerSessionID: childID, VisibleToSession: childID,
+		StartedAt: &childStarted, Description: "child shell",
+	})
+	savePastActivityMetaWithTreeRevision(t, stateDir, childID, "Child", s.ID(), 0)
+
+	if _, err := s.JobActivityTree(t.Context(), appwire.JobsListParams{}); err != nil {
+		t.Fatalf("warm the fold caches: %v", err)
+	}
+	return s, childJobsPath
+}
+
+func liveChildContinuationToken(s *Session, delegateID, childID string, jobsEpoch, delegatesEpoch uint64) string {
+	raw, err := json.Marshal(activityquery.Continuation{
+		Version:        3,
+		RootID:         s.ID(),
+		SessionID:      childID,
+		Path:           []string{delegateID},
+		JobsEpoch:      jobsEpoch,
+		DelegatesEpoch: delegatesEpoch,
+		Revision:       s.jobActivityClock.Revision(),
+	})
+	if err != nil {
+		panic(err)
+	}
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+func encodeAgentContinuation(cont activityquery.Continuation) string {
+	raw, err := json.Marshal(cont)
+	if err != nil {
+		panic(err)
+	}
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+func appendPastDelegateEvents(t *testing.T, stateDir, rootSessionID string, events ...delegatestore.Event) {
+	t.Helper()
+	store, err := delegatestore.Open(filepath.Join(jobsDir(stateDir, rootSessionID), "delegates.jsonl"))
+	if err != nil {
+		t.Fatalf("open delegate journal: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	existing, err := store.Load()
+	if err != nil {
+		t.Fatalf("load delegate journal: %v", err)
+	}
+	state, err := delegatestore.Fold(existing)
+	if err != nil {
+		t.Fatalf("fold delegate journal: %v", err)
+	}
+	if _, _, err := store.AppendBatch(state, events); err != nil {
+		t.Fatalf("append delegate events: %v", err)
+	}
+}
+
+func bumpFoldGeneration(t *testing.T, path string, observeAbsence func()) {
+	t.Helper()
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("remove %s: %v", path, err)
+	}
+	observeAbsence()
+	if err := os.WriteFile(path, saved, 0o600); err != nil {
+		t.Fatalf("restore %s: %v", path, err)
+	}
+}
+
+func seedFinishedActivityDelegate(t *testing.T, s *Session, delegateID string, descriptor delegatestore.Descriptor, started time.Time) {
+	t.Helper()
+	finish := delegateFinishFromRun(delegateTerminalRunInputs{
+		result:                  "complete",
+		communicated:            true,
+		structuredResultPresent: true,
+		descriptor:              descriptor,
+		startedAt:               started,
+		latestActivityAt:        started.Add(time.Second),
+		endedAt:                 started.Add(2 * time.Second),
+	})
+	seedStableReadonlyFinish(t, s, delegateID, descriptor, started, finish, true)
+}
+
+func seedRetainedActivityDelegate(t *testing.T, s *Session, delegateID string) {
+	t.Helper()
+	descriptor := stableReadonlyDescriptor(s, delegateID)
+	seedFinishedActivityDelegate(t, s, delegateID, descriptor, time.Unix(30, 0).UTC())
+}
+
+func pastStableDescriptor(ownerSessionID, childSessionID, task string) delegatestore.Descriptor {
+	return delegatestore.Descriptor{
+		ChildSessionID:   childSessionID,
+		TranscriptRef:    bucketref.RefFor("", childSessionID),
+		OwnerSessionID:   ownerSessionID,
+		VisibleSessionID: ownerSessionID,
+		Task:             task,
+		AgentType:        "general",
+		ToolNameCeiling:  []string{"communicate"},
+		Resumable:        true,
+	}
+}
+
+func writePastDelegates(t *testing.T, stateDir, rootSessionID string, descriptors ...delegatestore.Descriptor) {
+	t.Helper()
+	if err := os.MkdirAll(schema.SessionsDir(stateDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, descriptor := range descriptors {
+		writer, err := transcript.NewWriter(transcriptPath(stateDir, descriptor.ChildSessionID), transcript.Header{
+			SessionID:       descriptor.ChildSessionID,
+			ParentSessionID: descriptor.OwnerSessionID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store, err := delegatestore.Open(filepath.Join(jobsDir(stateDir, rootSessionID), "delegates.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := delegatestore.Fold(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := make([]delegatestore.Event, 0, len(descriptors))
+	for i, descriptor := range descriptors {
+		events = append(events, delegatestore.Event{
+			Kind:       delegatestore.EventDelegateCreated,
+			TS:         time.Unix(int64(i+1), 0).UTC(),
+			DelegateID: "dlg_" + strings.TrimPrefix(descriptor.ChildSessionID, "child"),
+			Created:    &delegatestore.DelegateCreated{Descriptor: descriptor},
+		})
+	}
+	if _, _, err := store.AppendBatch(state, events); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func savePastActivityMeta(t *testing.T, stateDir, sessionID, name string) {
+	t.Helper()
+	savePastActivityMetaWithTreeRevision(t, stateDir, sessionID, name, "", 0)
+}
+
+func savePastActivityMetaWithTreeRevision(t *testing.T, stateDir, sessionID, name, rootID string, revision uint64) {
+	t.Helper()
+	meta := schema.SessionMeta{ID: sessionID, ProfileID: "openai", Model: "gpt-5.2", Name: name, CreatedAt: time.Unix(1, 0).UTC(), UpdatedAt: time.Unix(1, 0).UTC(), JobTreeRevision: revision}
+	if strings.TrimSpace(rootID) != "" {
+		meta.JobTreeRootSessionID = rootID
+	}
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatalf("SaveSessionMeta(%s): %v", sessionID, err)
+	}
+}
+
+// TestLiveActivitySessionLabel covers liveActivitySessionLabel including the nil-session guard.
+func TestLiveActivitySessionLabel(t *testing.T) {
+	t.Parallel()
+	// Nil session.
+	if got := liveActivitySessionLabel(nil); got != "" {
+		t.Fatalf("nil: %q", got)
+	}
+	// Real session uses id as label when no name/prompt.
+	s := newTestSession(t)
+	label := liveActivitySessionLabel(s)
+	if label == "" {
+		t.Fatal("label should not be empty for a real session")
+	}
+}
+
+// TestDelegateStatusInfo_PayloadCapMatchesTheRead pins that the pushed
+// delegate status drops the usage and worktree the activity read omits when the
+// terminal packet's metadata runs past the payload cap. Without the same gate a
+// pushed row carries fields a reconciliation read at the same revision removes,
+// so the row flickers.
+func TestDelegateStatusInfo_PayloadCapMatchesTheRead(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)
+	metadata, err := json.Marshal(delegateTerminalPacketMetadata{
+		Task:            strings.Repeat("t", activityquery.MaxDelegatePayloadBytes),
+		CumulativeUsage: &schema.CumulativeUsage{InputTokens: 7, OutputTokens: 9, CacheReadTokens: 1, TotalTokens: 17},
+		Worktree:        &delegateTerminalWorktreeReport{Path: "/tmp/wt", Branch: "b", HeadSHA: "abc"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(metadata) <= activityquery.MaxDelegatePayloadBytes {
+		t.Fatalf("fixture metadata is %d bytes, want it over the %d-byte cap", len(metadata), activityquery.MaxDelegatePayloadBytes)
+	}
+	row := delegateSnapshot{
+		id: "dlg_1",
+		descriptor: delegatestore.Descriptor{
+			ChildSessionID: "child", TranscriptRef: "local:child",
+			OwnerSessionID: "root", Task: "brief",
+		},
+		lifecycle: delegateLifecycleRunning,
+		phase:     delegatestore.PhaseRunning,
+		latestPacket: &delegatestore.TerminalPacket{
+			Kind: delegatestore.PacketReported, Metadata: metadata,
+		},
+	}
+	info := delegateFrameStatusInfo(at, "root", row)
+	if info.Usage != nil {
+		t.Fatalf("pushed Usage = %+v, want it omitted over the %d-byte metadata cap", info.Usage, activityquery.MaxDelegatePayloadBytes)
+	}
+	if info.Worktree != nil {
+		t.Fatalf("pushed Worktree = %+v, want it omitted over the %d-byte metadata cap", info.Worktree, activityquery.MaxDelegatePayloadBytes)
+	}
+	// A diagnostics status is not the frame, so it keeps them: the cap governs
+	// push/read parity, not the detailed-status contract.
+	diagnostics := delegateStatusInfoFromSnapshot(at, "root", row)
+	if diagnostics.Usage == nil || diagnostics.Worktree == nil {
+		t.Fatalf("diagnostics status dropped usage/worktree over the metadata cap")
+	}
+	snap := activityquery.SessionSnapshot{
+		SessionID: "root", Ref: "local:root", RootID: "root",
+		Delegates: map[string]activityquery.DelegateRow{"dlg_1": delegateRowFromSnapshot(row)},
+	}
+	tree, err := activityquery.ProjectBoundedTree(snap, "root", 0, 0, 0, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delegate := tree.Root.Entries[0].Delegate
+	if delegate.Usage != nil || delegate.Worktree != nil {
+		t.Fatalf("read row carried usage/worktree the push omitted: %+v/%+v", delegate.Usage, delegate.Worktree)
+	}
+}
+
+// Issue #5012: a nested delegate's OwnerSessionID names the physical root that
+// admitted its runtime, while the session that ran its create is
+// VisibleSessionID. The live and historical jobs-activity rosters must
+// attribute the row to the creator, as job_list/job_status already do, not to
+// the root.
+
+func delegateCreatedBySession(delegateID, parentID, ownerSessionID, visibleSessionID, childSessionID string) delegatestore.Event {
+	return delegatestore.Event{
+		Kind:       delegatestore.EventDelegateCreated,
+		DelegateID: delegateID,
+		Created: &delegatestore.DelegateCreated{Descriptor: delegatestore.Descriptor{
+			ChildSessionID:   childSessionID,
+			TranscriptRef:    bucketref.RefFor("", childSessionID),
+			ParentDelegateID: parentID,
+			OwnerSessionID:   ownerSessionID,
+			VisibleSessionID: visibleSessionID,
+			Task:             "creator/owner distinction",
+			AgentType:        "general",
+			ToolNameCeiling:  []string{"communicate"},
+			Resumable:        true,
+		}},
+	}
+}
+
+func attachLiveDelegateController(t *testing.T, s *Session) *delegateTreeController {
+	t.Helper()
+	controller, _ := newDelegateControllerTestHarness(t, 10, 10)
+	controller.rootRuntime = s
+	s.delegateController = controller
+	return controller
+}
+
+func appendLiveDelegateEvents(controller *delegateTreeController, events ...delegatestore.Event) error {
+	controller.mu.Lock()
+	defer controller.mu.Unlock()
+	_, err := controller.appendLocked(events...)
+	return err
+}
+
+func nestedCreatorDelegates(rootID, middleID, leafID string) (delegatestore.Descriptor, delegatestore.Descriptor) {
+	middle := pastStableDescriptor(rootID, middleID, "middle task")
+	leaf := pastStableDescriptor(rootID, leafID, "leaf task")
+	leaf.ParentDelegateID = "dlg_" + strings.TrimPrefix(middleID, "child")
+	leaf.VisibleSessionID = middleID
+	return middle, leaf
+}
+
+func TestLiveActivityBaseAttributesNestedDelegateToCreator(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	controller := attachLiveDelegateController(t, s)
+	rootID := s.ID()
+
+	err := appendLiveDelegateEvents(controller,
+		delegateCreatedBySession("dlg_middle", "", rootID, rootID, "child-middle"),
+		delegateCreatedBySession("dlg_leaf", "dlg_middle", rootID, "child-middle", "child-leaf"),
+	)
+	if err != nil {
+		t.Fatalf("seed delegates: %v", err)
+	}
+
+	base, err := loadLiveActivityBase(context.Background(), s)
+	if err != nil {
+		t.Fatalf("loadLiveActivityBase: %v", err)
+	}
+	if _, ok := base.Snapshot.Delegates["dlg_middle"]; !ok {
+		t.Fatalf("root roster = %v, want the delegate it created", maps.Keys(base.Snapshot.Delegates))
+	}
+	if _, ok := base.Snapshot.Delegates["dlg_leaf"]; ok {
+		t.Fatalf("root roster = %v, want the nested delegate attributed to its creator, not the physical owner",
+			maps.Keys(base.Snapshot.Delegates))
+	}
+}
+
+// A live root seeds the delegate-journal root from its own resolved root
+// before visiting children. Without that seed, a first historical child whose
+// own meta is missing falls back to its own session ID, scans a nonexistent
+// per-child journal, and hides the nested delegates the shared journal
+// attributes to it.
+func TestLiveActivityTreeKeepsNestedDelegatesWhenFirstHistoricalChildMetaMissing(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	s := newSession(t,
+		withDir(stateDir),
+		withConfig(SessionConfig{StateDir: stateDir}),
+	)
+	rootID := s.ID()
+	middleID := "childlivemiddle"
+	leafID := "childliveleaf"
+	middleDelegateID := "dlg_" + strings.TrimPrefix(middleID, "child")
+	leafDelegateID := "dlg_" + strings.TrimPrefix(leafID, "child")
+	middle, leaf := nestedCreatorDelegates(rootID, middleID, leafID)
+	writePastDelegates(t, stateDir, rootID, middle, leaf)
+
+	started := time.Unix(9_100, 0).UTC()
+	s1cov_writeJobLog(t, stateDir, leafID, jobstore.Event{
+		Kind: jobstore.EventJobStarted, TS: started, JobID: "job_live_leaf", Type: jobstore.JobShell,
+		OwnerSessionID: leafID, VisibleToSession: leafID, StartedAt: &started,
+	})
+	savePastActivityMetaWithTreeRevision(t, stateDir, leafID, "Leaf", rootID, 0)
+
+	controller := attachLiveDelegateController(t, s)
+	err := appendLiveDelegateEvents(controller,
+		delegateCreatedBySession(middleDelegateID, "", rootID, rootID, middleID),
+	)
+	if err != nil {
+		t.Fatalf("seed live delegate: %v", err)
+	}
+
+	snapshot, _, _, err := activityTreeCaches().LoadLiveActivitySnapshot(context.Background(), stateDir, rootID, s.jobActivityClock, liveActivityBaseLoader(s), appwire.JobsListParams{})
+	if err != nil {
+		t.Fatalf("LoadLiveActivitySnapshot: %v", err)
+	}
+	middleRow, ok := snapshot.Delegates[middleDelegateID]
+	if !ok {
+		t.Fatalf("live root roster = %v, want the row it created", maps.Keys(snapshot.Delegates))
+	}
+	childID := middleRow.Descriptor.ChildSessionID
+	child := snapshot.Children[childID]
+	if child == nil {
+		t.Fatal("first historical child is absent: its nested delegates from the shared journal were hidden (#5643)")
+	}
+	if _, ok := child.Delegates[leafDelegateID]; !ok {
+		t.Fatalf("degraded child delegates = %v, want the nested delegate row", maps.Keys(child.Delegates))
+	}
+	leafChild := child.Children[leafID]
+	if leafChild == nil {
+		t.Fatal("nested leaf session did not load under the degraded child")
+	}
+	found := false
+	for record := range leafChild.Jobs.Records(leafID, jobstore.Shell, 0) {
+		if record != nil && record.JobID == "job_live_leaf" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("nested leaf jobs = %+v, want job %q", leafChild.Jobs, "job_live_leaf")
+	}
+}
+
+// TestJobActivityTree_LiveContinuationRejectedAfterRevisionChanges asserts
+// a live root's continuation is rejected on resume once the tree has
+// mutated since mint time: a live root's JobsEpoch/DelegatesEpoch are
+// always 0 (loadLiveActivityBase reads neither fold cache), so the epoch
+// check in loadActivitySnapshotForParams provides no protection
+// at all for a live continuation -- 0 == 0 always passes, even across a
+// real mutation. This mints a valid live continuation (Path nil, matching
+// markActivitySessionTruncated's own shape for the root's own list),
+// forces a real mutation on the live tree (bumping jobActivityClock the
+// same way an actual job-started/job-finished event would), and asserts
+// resuming with the now-stale continuation is rejected -- proving the
+// Revision check in loadActivitySnapshotForParams actually
+// fires, not just that continuations carry the field.
+func TestJobActivityTree_LiveContinuationRejectedAfterRevisionChanges(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	s := newSession(t,
+		withDir(stateDir),
+		withConfig(SessionConfig{StateDir: stateDir}),
+	)
+	if s.jobActivityClock == nil {
+		t.Fatal("expected a top-level live session to have a jobActivityClock")
+	}
+	cont := activityquery.Continuation{
+		Version:   3,
+		RootID:    s.ID(),
+		SessionID: s.ID(),
+		Revision:  s.jobActivityClock.Revision(),
+	}
+	token := encodeAgentContinuation(cont)
+	if token == "" {
+		t.Fatal("expected a non-empty encoded continuation")
+	}
+
+	// A real mutation on the live tree (the shape a job-started/finished
+	// event actually produces) bumps the clock's revision, making the
+	// continuation minted above stale.
+	s.jobActivityClock.NextRevision()
+
+	if _, err := s.JobActivityTree(t.Context(), appwire.JobsListParams{Continuation: token}); err == nil {
+		t.Fatal("expected the stale live continuation to be rejected")
+	} else if !strings.Contains(err.Error(), "live session changed") {
+		t.Fatalf("error = %v, want a live-session-changed staleness error", err)
+	}
+
+	// Sanity check the positive case: a continuation minted against the
+	// CURRENT revision is accepted.
+	fresh := activityquery.Continuation{
+		Version:   3,
+		RootID:    s.ID(),
+		SessionID: s.ID(),
+		Revision:  s.jobActivityClock.Revision(),
+	}
+	if _, err := s.JobActivityTree(t.Context(), appwire.JobsListParams{Continuation: encodeAgentContinuation(fresh)}); err != nil {
+		t.Fatalf("continuation minted against the current revision was rejected: %v", err)
+	}
+}
+
+// TestJobActivityTree_LiveRootChildContinuationSurvivesHistoricalEpochs pins
+// that a live root can page into a closed child. A live root reads neither
+// fold cache, so every generation it mints is zero; the child it points at is
+// read historically and reports the real generation of the journals it
+// folded. Comparing the two rejects a continuation minted seconds earlier
+// against journals nobody touched, and the branch becomes unreachable.
+func TestJobActivityTree_LiveRootChildContinuationSurvivesHistoricalEpochs(t *testing.T) {
+	t.Parallel()
+	stateDir := realTempDirForTest(t)
+	const delegateID = "dlg_live_epoch"
+	const childID = "childliveepoch"
+	s, _ := seedWarmLiveChildActivity(t, stateDir, delegateID, childID, time.Unix(10, 0).UTC(), time.Unix(20, 0).UTC())
+	// Restamp the delegate journal so the child's next historical read
+	// reports a nonzero generation.
+	bumpFoldGeneration(t, filepath.Join(jobsDir(stateDir, s.ID()), "delegates.jsonl"), func() {
+		if _, err := s.JobActivityTree(t.Context(), appwire.JobsListParams{}); err != nil {
+			t.Fatalf("observe the delegate journal gone: %v", err)
+		}
+	})
+	_, delegatesState, _, err := activityTreeCaches().ScanRootDelegateState(context.Background(), stateDir, s.ID())
+	if err != nil {
+		t.Fatalf("ScanRootDelegateState: %v", err)
+	}
+	childJobsPath := filepath.Join(jobsDir(stateDir, childID), "jobs.jsonl")
+	_, jobsEpoch, _, err := historicalJobFoldCache.Load(context.Background(), childJobsPath, scanJobJournal)
+	if err != nil {
+		t.Fatalf("load child jobs epoch: %v", err)
+	}
+	if delegatesState.Epoch == 0 {
+		t.Fatal("fixture did not move the delegate journal's generation; the mismatch under test cannot occur")
+	}
+
+	// What a page under this live root mints for the child: the child's own
+	// generations — the session the token targets is the one whose journals
+	// a resume folds — and the live revision.
+	token := liveChildContinuationToken(s, delegateID, childID, jobsEpoch, delegatesState.Epoch)
+	if _, err := s.JobActivityTree(t.Context(), appwire.JobsListParams{Continuation: token}); err != nil {
+		t.Fatalf("live root's own continuation into its untouched closed child was rejected: %v", err)
+	}
+}
+
+// TestJobActivityTree_LiveRootChildContinuationRejectedAfterTheChildIsRewritten
+// is the other half: a closed child's journal rewritten between mint and
+// resume has to be caught. The live root's revision cannot see it — that clock
+// moves for what the daemon does under this root, not for a file rewritten
+// out of band — so the generations the token carries are the only evidence,
+// and they are the target's own.
+func TestJobActivityTree_LiveRootChildContinuationRejectedAfterTheChildIsRewritten(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	const delegateID = "dlg_rewritten_child"
+	const childID = "childrewritten"
+	s, childJobsPath := seedWarmLiveChildActivity(t, stateDir, delegateID, childID, time.Unix(40, 0).UTC(), time.Unix(50, 0).UTC())
+	_, delegatesState, _, err := activityTreeCaches().ScanRootDelegateState(context.Background(), stateDir, s.ID())
+	if err != nil {
+		t.Fatalf("ScanRootDelegateState: %v", err)
+	}
+	_, jobsEpoch, _, err := historicalJobFoldCache.Load(context.Background(), childJobsPath, scanJobJournal)
+	if err != nil {
+		t.Fatalf("load child jobs epoch: %v", err)
+	}
+	token := liveChildContinuationToken(s, delegateID, childID, jobsEpoch, delegatesState.Epoch)
+
+	// The child's journal is replaced — the case a ResumeIndex is unsafe to
+	// apply across, and the one the root's clock never sees.
+	bumpFoldGeneration(t, childJobsPath, func() {
+		// Straight at the fold cache: a session load stats a jobs journal and
+		// skips it when it is missing, so only this read observes the absence
+		// that moves the generation.
+		if _, _, _, err := historicalJobFoldCache.Load(context.Background(), childJobsPath, scanJobJournal); err != nil {
+			t.Fatalf("observe the child journal gone: %v", err)
+		}
+	})
+
+	if _, err := s.JobActivityTree(t.Context(), appwire.JobsListParams{Continuation: token}); err == nil {
+		t.Fatal("resumed into a closed child whose journal was rewritten; want the continuation refused")
+	} else if !strings.Contains(err.Error(), "underlying journal changed") {
+		t.Fatalf("error = %v, want a journal-changed staleness error", err)
+	}
+}
+
+// TestJobActivityTree_LiveContinuationRejectedAfterADelegateAppears pins that
+// a live root's revision means "the shape of this tree changed", not only
+// "a shell job started or finished". A session's entries are its shell jobs
+// followed by its delegates in sorted order, so a delegate created between
+// pages inserts into that list and moves every entry after it: a ResumeIndex
+// minted before it lands somewhere else entirely, redelivering one entry and
+// stepping over another. The continuation has to be refused, the same as for
+// any other mutation the live fence exists to catch.
+func TestJobActivityTree_LiveContinuationRejectedAfterADelegateAppears(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	s := newSession(t,
+		withDir(stateDir),
+		withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}),
+	)
+	seedRetainedActivityDelegate(t, s, "dlg_b")
+	page, err := s.JobActivityTree(t.Context(), appwire.JobsListParams{})
+	if err != nil {
+		t.Fatalf("first page: %v", err)
+	}
+	if len(page.Root.Entries) != 1 {
+		t.Fatalf("first page entries = %d, want 1", len(page.Root.Entries))
+	}
+	token := encodeAgentContinuation(activityquery.Continuation{
+		Version:     3,
+		RootID:      s.ID(),
+		SessionID:   s.ID(),
+		ResumeIndex: 1,
+		Revision:    s.jobActivityClock.Revision(),
+	})
+
+	// A delegate created now sorts ahead of dlg_b and shifts it by one.
+	seedRetainedActivityDelegate(t, s, "dlg_a")
+
+	resumed, err := s.JobActivityTree(t.Context(), appwire.JobsListParams{Continuation: token})
+	if err == nil {
+		delivered := make([]string, 0, len(resumed.Root.Entries))
+		for _, entry := range resumed.Root.Entries {
+			if entry.Delegate != nil {
+				delivered = append(delivered, entry.Delegate.DelegateID)
+			}
+		}
+		t.Fatalf("resume delivered %v against a list that shifted under it; want the continuation refused", delivered)
+	}
+	if !strings.Contains(err.Error(), "live session changed") {
+		t.Fatalf("error = %v, want a live-session-changed staleness error", err)
+	}
+}
+
+// TestJobTreeShapeChange_SurvivesARestart pins that the revision a delegate
+// creation moves reaches the session's metadata. The live fence is only worth
+// the durability of the number behind it: a restart restores the clock from
+// the last saved revision, so a move that never reached disk lets a
+// continuation minted against the old delegate list be accepted against the
+// new one — the very reordering the fence exists to catch.
+func TestJobTreeShapeChange_SurvivesARestart(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	s := newSession(t,
+		withDir(stateDir),
+		withConfig(SessionConfig{StateDir: stateDir}),
+	)
+	s.maybeAutoSave()
+	before := s.jobActivityClock.Revision()
+
+	// What appending a delegate_created event does, and what the commit that
+	// appended it does once it is off the delegate tree's lock.
+	s.noteJobTreeShapeChange()
+	moved := s.jobActivityClock.Revision()
+	if moved <= before {
+		t.Fatalf("revision = %d, want it past %d", moved, before)
+	}
+	s.persistJobTreeShapeChange()
+
+	meta, err := schema.LoadSessionMeta(stateDir, s.ID())
+	if err != nil {
+		t.Fatalf("load meta: %v", err)
+	}
+	if meta.JobTreeRevision < moved {
+		t.Fatalf("persisted JobTreeRevision = %d, want at least %d -- a restart would restore a revision from before the delegate appeared and accept a continuation minted against the old list", meta.JobTreeRevision, moved)
+	}
+
+	// A restore reads that number back, so the continuation minted before the
+	// delegate appeared stays refused.
+	restored := supervision.NewJobActivityClock(s.ID())
+	restored.EnsureAtLeast(meta.JobTreeRevision)
+	if restored.Revision() < moved {
+		t.Fatalf("restored revision = %d, want at least %d", restored.Revision(), moved)
+	}
+}
+
+// The journal commits a delegate before its child has a transcript, so a
+// process lost in between, or a full disk, leaves a created delegate with no
+// transcript file, or with one that has no complete header line. The file of a
+// child that ran can be lost later. That delegate owes only what the journal
+// queues, and its siblings and the roster stay readable. A transcript that has a
+// header and cannot be read is still an error: its attention is unknown, not
+// absent.
+func TestLoadSessionDelegateStatus_ChildWithoutTranscript(t *testing.T) {
+	t.Parallel()
+	const (
+		rootID      = "attnabsentroot"
+		absentID    = "childattnabsent"
+		siblingID   = "childattnsibling"
+		absentRow   = "dlg_attnabsent"
+		siblingRow  = "dlg_attnsibling"
+		attentionID = "delegate:owed"
+	)
+	seed := func(t *testing.T) string {
+		t.Helper()
+		stateDir := t.TempDir()
+		writePastDelegates(t, stateDir, rootID,
+			pastStableDescriptor(rootID, absentID, "never started"),
+			pastStableDescriptor(rootID, siblingID, "sibling"))
+		writer, err := transcript.OpenWriter(transcriptPath(stateDir, siblingID))
+		if err != nil {
+			t.Fatalf("open sibling transcript: %v", err)
+		}
+		turn := schema.NewTurn(schema.TurnSteering, llm.User("report"))
+		turn.AttentionID = attentionID
+		if _, err := writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
+			t.Fatalf("append sibling attention: %v", err)
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatalf("close sibling transcript: %v", err)
+		}
+		if err := os.Remove(transcriptPath(stateDir, absentID)); err != nil {
+			t.Fatalf("remove child transcript: %v", err)
+		}
+		return stateDir
+	}
+	load := func(t *testing.T, stateDir string) map[string]bool {
+		t.Helper()
+		status, _, err := LoadSessionDelegateStatus(t.Context(), stateDir, rootID, schema.SessionMeta{ID: rootID})
+		if err != nil {
+			t.Fatalf("load delegate status: %v", err)
+		}
+		attention := make(map[string]bool, len(status))
+		for _, row := range status {
+			attention[row.DelegateID] = row.NeedsAttention
+		}
+		return attention
+	}
+
+	for name, content := range map[string][]byte{
+		"no transcript":                nil,
+		"empty transcript":             {},
+		"header cut short":             []byte(`{"kind":"header","format_vers`),
+		"blank line, header cut short": []byte("\n" + `{"kind":"header"`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			stateDir := seed(t)
+			if content != nil {
+				if err := os.WriteFile(transcriptPath(stateDir, absentID), content, 0o600); err != nil {
+					t.Fatalf("write child transcript: %v", err)
+				}
+			}
+			got := load(t, stateDir)
+			want := map[string]bool{absentRow: false, siblingRow: true}
+			if !maps.Equal(got, want) {
+				t.Fatalf("needs attention by delegate = %v, want %v", got, want)
+			}
+		})
+	}
+
+	for name, ran := range map[string]func(t *testing.T, stateDir string){
+		"transcript lost after a report": func(t *testing.T, stateDir string) {
+			appendPastDelegateEvents(t, stateDir, rootID,
+				delegateControllerRunStartedEvent(absentRow, 1, delegatestore.TriggerInitial, time.Unix(10, 0).UTC()),
+				delegatestore.Event{
+					Kind:       delegatestore.EventDelegateRunFinished,
+					DelegateID: absentRow,
+					RunFinished: &delegatestore.RunFinished{
+						Generation:  1,
+						Outcome:     delegatestore.Outcome{Status: delegatestore.OutcomeCompleted, EndedAt: time.Unix(15, 0).UTC()},
+						Disposition: delegatestore.DispositionReported,
+						DeliveryID:  absentRow + "/delivery/1",
+						Packet:      &delegatestore.TerminalPacket{Kind: delegatestore.PacketReported, Message: json.RawMessage(`"done"`)},
+					},
+				})
+		},
+		"transcript lost after the child was saved": func(t *testing.T, stateDir string) {
+			savePastActivityMeta(t, stateDir, absentID, "saved")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			stateDir := seed(t)
+			ran(t, stateDir)
+			got := load(t, stateDir)
+			want := map[string]bool{absentRow: false, siblingRow: true}
+			if !maps.Equal(got, want) {
+				t.Fatalf("needs attention by delegate = %v, want %v", got, want)
+			}
+			status, _, err := LoadSessionDelegateStatus(t.Context(), stateDir, rootID, schema.SessionMeta{ID: rootID})
+			if err != nil {
+				t.Fatalf("load delegate status: %v", err)
+			}
+			for _, row := range status {
+				if lost := row.DelegateID == absentRow; lost != (len(row.Diagnostics) > 0) {
+					t.Errorf("diagnostics of %s = %q, want some for the lost transcript alone", row.DelegateID, row.Diagnostics)
+				}
+			}
+		})
+	}
+
+	t.Run("damaged header before records", func(t *testing.T) {
+		t.Parallel()
+		stateDir := seed(t)
+		records, err := os.ReadFile(transcriptPath(stateDir, siblingID))
+		if err != nil {
+			t.Fatalf("read sibling transcript: %v", err)
+		}
+		_, entries, _ := strings.Cut(string(records), "\n")
+		if entries == "" {
+			t.Fatal("the sibling transcript holds no record behind its header")
+		}
+		damaged := `{"kind":"header","format_vers` + "\n" + entries
+		if err := os.WriteFile(transcriptPath(stateDir, absentID), []byte(damaged), 0o600); err != nil {
+			t.Fatalf("damage child transcript: %v", err)
+		}
+		if _, _, err := LoadSessionDelegateStatus(t.Context(), stateDir, rootID, schema.SessionMeta{ID: rootID}); err == nil {
+			t.Fatal("a damaged transcript that holds records read as no attention owed")
+		}
+	})
+
+	t.Run("journal still queues attention", func(t *testing.T) {
+		t.Parallel()
+		stateDir := seed(t)
+		appendPastDelegateEvents(t, stateDir, rootID, attentionQueuedEvent(absentRow, attentionID, true))
+		if got := load(t, stateDir); !got[absentRow] {
+			t.Fatalf("needs attention by delegate = %v, want the queued row raised", got)
+		}
+	})
+
+	t.Run("unreadable transcript", func(t *testing.T) {
+		t.Parallel()
+		stateDir := seed(t)
+		if err := os.Mkdir(transcriptPath(stateDir, absentID), 0o755); err != nil {
+			t.Fatalf("block child transcript: %v", err)
+		}
+		if _, _, err := LoadSessionDelegateStatus(t.Context(), stateDir, rootID, schema.SessionMeta{ID: rootID}); err == nil {
+			t.Fatal("an unreadable transcript read as no attention owed")
+		}
+	})
+}
+
+// addDrainChild registers a live direct child session under root.
+func addDrainChild(t *testing.T, root *Session) *Session {
+	t.Helper()
+	child := newSession(t)
+	root.subagents.mu.Lock()
+	root.subagents.children.Track(child.ID(), &subagent{id: child.ID(), sess: child})
+	root.subagents.mu.Unlock()
+	return child
+}
+
+// stopGateChild records that root's delegate for child was stopped by its
+// parent, which is what makes the drain treat child as stop-gated.
+func stopGateChild(t *testing.T, root, child *Session) {
+	t.Helper()
+	const delegateID = "dlg_drain_stop_gate"
+	started := agenttest.ClockStart().Add(-time.Second)
+	descriptor := stableToolDescriptor(root, delegateID, "")
+	descriptor.ChildSessionID = child.ID()
+	lease := delegateLease{delegateID: delegateID, generation: 1}
+	packet := delegatetree.StoppedTerminalPacket()
+	root.delegateController.mu.Lock()
+	defer root.delegateController.mu.Unlock()
+	if _, err := root.delegateController.appendLocked(
+		delegatestore.Event{Kind: delegatestore.EventDelegateCreated, DelegateID: delegateID, Created: &delegatestore.DelegateCreated{Descriptor: descriptor}},
+		delegateControllerRunStartedEvent(delegateID, lease.generation, delegatestore.TriggerInitial, started),
+		delegatestore.Event{Kind: delegatestore.EventDelegateSubtreeStopRequested, DelegateID: delegateID, SubtreeStopRequested: &delegatestore.SubtreeStopRequested{TargetDelegateID: delegateID}},
+		delegatetree.RunFinishedEvent(delegateLeaseToCore(lease), delegatestore.OutcomeStopped, delegatestore.DispositionTerminalError, "stopped_by_parent", agenttest.ClockStart(), delegatetree.DeliveryID(delegateID, lease.generation), &packet),
+	); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// neverProcess fails the test if the drain runs a notification turn.
+func neverProcess(t *testing.T) func(context.Context, string, []ImageAttachment, EntryKind) (string, error) {
+	return func(context.Context, string, []ImageAttachment, EntryKind) (string, error) {
+		t.Error("drain ran a notification turn")
+		return "", nil
+	}
+}
+
+// Notifying the drain twice before it looks leaves a single queued wake, and a
+// notify after it was consumed queues a new one.
+func TestDrainWakeCoalescesNotifications(t *testing.T) {
+	t.Parallel()
+	wake, notify := newDrainWake()
+	notify()
+	notify()
+	if !takeDrainWake(wake) {
+		t.Fatal("notify queued no wake")
+	}
+	if takeDrainWake(wake) {
+		t.Fatal("two notifies queued two wakes")
+	}
+	notify()
+	if !takeDrainWake(wake) {
+		t.Fatal("notify after the wake was consumed queued no wake")
+	}
+}
+
+// waitDrainWake says which rail released it, so the drain can carry a consumed
+// wake forward, and surfaces cancellation.
+func TestWaitDrainWakeReportsWhatReleasedTheWait(t *testing.T) {
+	t.Parallel()
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	queuedWake := func() chan struct{} {
+		wake := make(chan struct{}, 1)
+		wake <- struct{}{}
+		return wake
+	}
+	queuedRecheck := func() chan time.Time {
+		recheck := make(chan time.Time, 1)
+		recheck <- agenttest.ClockStart()
+		return recheck
+	}
+	for _, tc := range []struct {
+		name      string
+		ctx       context.Context
+		wake      chan struct{}
+		recheck   chan time.Time
+		wantWoke  bool
+		wantError error
+	}{
+		{name: "wake", ctx: context.Background(), wake: queuedWake(), recheck: make(chan time.Time), wantWoke: true},
+		{name: "recheck", ctx: context.Background(), wake: make(chan struct{}), recheck: queuedRecheck()},
+		{name: "cancelled", ctx: cancelled, wake: make(chan struct{}), recheck: make(chan time.Time), wantError: context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			woke, err := waitDrainWake(tc.ctx, tc.wake, tc.recheck)
+			if woke != tc.wantWoke || !errors.Is(err, tc.wantError) {
+				t.Fatalf("waitDrainWake = (%v, %v), want (%v, %v)", woke, err, tc.wantWoke, tc.wantError)
+			}
+		})
+	}
+}
+
+// A child whose job store cannot be read is reported as an error, not as
+// having no outstanding work.
+func TestDrainTreeHasOutstandingWorkReturnsChildStoreFault(t *testing.T) {
+	t.Parallel()
+	root := newSession(t)
+	child := addDrainChild(t, root)
+	if err := child.jobManager.closeStoreOnly(); err != nil {
+		t.Fatal(err)
+	}
+
+	outstanding, err := root.treeHasOutstandingWork()
+	if outstanding || !errors.Is(err, jobstore.ErrStoreClosed) {
+		t.Fatalf("treeHasOutstandingWork = (%v, %v), want (false, ErrStoreClosed)", outstanding, err)
+	}
+}
+
+// The drain neither returns quiescent nor spins when its own job store cannot
+// be read: it ends with the store's error, with or without the real kick.
+func TestDrainJobTreeReturnsStoreFault(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		drain func(*testing.T, *Session) (string, error)
+	}{
+		{name: "outstanding_scan", drain: func(t *testing.T, s *Session) (string, error) {
+			return s.drainJobTreeWith(context.Background(), make(chan time.Time), func(context.Context) error { return nil }, neverProcess(t))
+		}},
+		{name: "default_kick", drain: func(_ *testing.T, s *Session) (string, error) {
+			return s.drainJobTreeWith(context.Background(), make(chan time.Time), s.kickDriveTree, s.ProcessInputKind)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSession(t)
+			if err := s.jobManager.closeStoreOnly(); err != nil {
+				t.Fatal(err)
+			}
+			result, err := tc.drain(t, s)
+			if result != "" || !errors.Is(err, jobstore.ErrStoreClosed) {
+				t.Fatalf("drain = (%q, %v), want (empty, ErrStoreClosed)", result, err)
+			}
+		})
+	}
+}
+
+// A kick failure ends the drain with that failure before any notification turn.
+func TestDrainJobTreeReturnsKickFault(t *testing.T) {
+	t.Parallel()
+	want := errors.New("kick fault")
+	s := newSession(t)
+	result, err := s.drainJobTreeWith(context.Background(), make(chan time.Time), func(context.Context) error { return want }, neverProcess(t))
+	if result != "" || !errors.Is(err, want) {
+		t.Fatalf("drain = (%q, %v), want (empty, the kick fault)", result, err)
+	}
+}
+
+// A failed notification turn ends the drain with that failure.
+func TestDrainJobTreeReturnsNotificationTurnFault(t *testing.T) {
+	t.Parallel()
+	want := errors.New("turn fault")
+	s := newSession(t)
+	s.enqueueJobNotification(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, Status: delivery.JobNotificationEventWatch})
+	turns := 0
+	result, err := s.drainJobTreeWith(context.Background(), make(chan time.Time), func(context.Context) error { return nil },
+		func(context.Context, string, []ImageAttachment, EntryKind) (string, error) {
+			turns++
+			return "", want
+		})
+	if result != "" || !errors.Is(err, want) || turns != 1 {
+		t.Fatalf("drain = (%q, %v) after %d turns, want (empty, the turn fault) after 1", result, err, turns)
+	}
+}
+
+// The kick reaches this session and every live child, and a failure at either
+// level is returned.
+func TestDrainKickDriveTreeVisitsEveryLevelAndReturnsItsFaults(t *testing.T) {
+	t.Parallel()
+	want := errors.New("kick fault")
+	root := newSession(t)
+	child := addDrainChild(t, root)
+
+	var visited []*Session
+	if err := root.kickDriveTreeWith(context.Background(), func(s *Session, _ context.Context) error {
+		visited = append(visited, s)
+		return nil
+	}); err != nil {
+		t.Fatalf("kick: %v", err)
+	}
+	if len(visited) != 2 || visited[0] != root || visited[1] != child {
+		t.Fatalf("kicked sessions = %v, want root then child", visited)
+	}
+
+	for name, failing := range map[string]*Session{"root": root, "child": child} {
+		err := root.kickDriveTreeWith(context.Background(), func(s *Session, _ context.Context) error {
+			if s == failing {
+				return want
+			}
+			return nil
+		})
+		if !errors.Is(err, want) {
+			t.Fatalf("%s kick fault = %v, want the fault", name, err)
+		}
+	}
+}
+
+// A child its parent stopped is never driven and never holds the drain open,
+// even while it has attention queued.
+func TestDrainStopGatedChildIsNeitherKickedNorOutstanding(t *testing.T) {
+	t.Parallel()
+	root := newSession(t)
+	child := addDrainChild(t, root)
+	stopGateChild(t, root, child)
+	child.enqueueJobNotification(delivery.JobNotification{JobID: "gated-attention"})
+
+	if err := root.kickDriveTreeWith(context.Background(), func(s *Session, _ context.Context) error {
+		if s == child {
+			t.Error("kick drove the stop-gated child")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("kick: %v", err)
+	}
+	if outstanding, err := root.treeHasOutstandingWork(); err != nil || outstanding {
+		t.Fatalf("treeHasOutstandingWork = (%v, %v), want (false, nil)", outstanding, err)
+	}
+	if live, err := root.subtreeHasLiveComponent(); err != nil || live {
+		t.Fatalf("subtreeHasLiveComponent = (%v, %v), want (false, nil)", live, err)
+	}
+}
+
+// A session that is being retired refuses the kick's delivery flush, and that
+// refusal ends the kick before anything is driven.
+func TestDrainKickReturnsRetirementRefusalWithoutDriving(t *testing.T) {
+	t.Parallel()
+	root := newSession(t)
+	retirement := newRetiringRetirementController(t)
+	root.retirementController.Store(retirement.retirementController)
+
+	driven := false
+	err := root.kickDriveTreeWith(context.Background(), func(*Session, context.Context) error {
+		driven = true
+		return nil
+	})
+	if !errors.Is(err, ErrRetirementUnavailable) {
+		t.Fatalf("kick = %v, want ErrRetirementUnavailable", err)
+	}
+	if driven {
+		t.Fatal("kick drove the session after its flush was refused")
+	}
+}
+
+// backoffDrain runs the drain over live watch-send residue with a stub kick
+// that counts every pass the schedule allowed to kick. The residue keeps the
+// tree outstanding and live, so the loop parks after every pass and each
+// recheck tick releases exactly one pass.
+type backoffDrain struct {
+	recheck chan time.Time
+	kicks   *atomic.Int32
+	done    chan struct{}
+	cancel  context.CancelFunc
+}
+
+func startBackoffDrain(t *testing.T, sess *Session) *backoffDrain {
+	t.Helper()
+	seedWatchSendResidue(t, sess)
+	ctx, cancel := context.WithCancel(context.Background())
+	d := &backoffDrain{
+		recheck: make(chan time.Time),
+		kicks:   new(atomic.Int32),
+		done:    make(chan struct{}),
+		cancel:  cancel,
+	}
+	kick := func(context.Context) error {
+		d.kicks.Add(1)
+		return nil
+	}
+	go func() {
+		defer close(d.done)
+		_, _ = sess.drainJobTreeWith(ctx, d.recheck, kick, stallProcess)
+	}()
+	return d
+}
+
+func awaitDrainCancel(t *testing.T, cancel context.CancelFunc, done <-chan struct{}) {
+	t.Helper()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("drain did not return after context cancel")
+	}
+}
+
+// waitDrainBackoffKicks blocks until the drain's kick stub has run want times
+// (failing if the drain returns first or the deadline passes). A recheck send
+// completing proves only that waitDrainWake consumed the tick, not that the
+// released pass ran its kick gate — so tests must synchronize on this
+// observable count before asserting or cancelling, never straight after the
+// send loop.
+func waitDrainBackoffKicks(t *testing.T, done <-chan struct{}, kicks *atomic.Int32, want int32, what string) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for kicks.Load() < want {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: kicks = %d, want at least %d after 30s: the loop never ran its kick gate", what, kicks.Load(), want)
+		}
+		select {
+		case <-done:
+			t.Fatalf("%s: drain returned early with kicks = %d, want at least %d", what, kicks.Load(), want)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+// TestDrainIdleBackoffKickCadence pins the adaptive kick schedule added for
+// perf(drain-dirty): a drain that stays quiet (outstanding work remains but
+// nothing moves) kicks every pass for the first drainBackoffFullRatePasses
+// passes, then throttles to every drainBackoffSlowEvery-th pass, then to
+// every drainBackoffDeepEvery-th pass past drainBackoffDeepAfter. The
+// watchdog must stay unreachable throughout (live residue suppresses it), so a
+// missing kick shows up as a kick-count shortfall, not a verdict change.
+func TestDrainIdleBackoffKickCadence(t *testing.T) {
+	t.Parallel()
+	sess := newSession(t)
+	d := startBackoffDrain(t, sess)
+	defer d.cancel()
+
+	// Drive exactly drainBackoffDeepAfter+2*drainBackoffDeepEvery quiet
+	// passes and count the kicks the schedule allowed.
+	const passes = drainBackoffDeepAfter + 2*drainBackoffDeepEvery
+	// Expected kicks: full-rate prefix (one per pass) + slow tier (passes
+	// 16..47 kick when quietPasses%4==0) + deep tier (passes 48..87 kick when
+	// quietPasses%20==0). quietPasses equals the pass index (0-based) at the
+	// gate, so expected = 16 + (passes 16..47 with i%4==0) + (passes 48..87
+	// with i%20==0).
+	want := int32(drainBackoffFullRatePasses)
+	for i := drainBackoffFullRatePasses; i < passes; i++ {
+		every := drainBackoffSlowEvery
+		if i >= drainBackoffDeepAfter {
+			every = drainBackoffDeepEvery
+		}
+		if i%every == 0 {
+			want++
+		}
+	}
+	for range passes {
+		select {
+		case d.recheck <- time.Now():
+		case <-d.done:
+			t.Fatal("drain returned early; want it to keep waiting on live residue")
+		}
+		// Each send releases exactly one parked pass and the next send blocks
+		// until that pass parks again, so the send count equals the completed
+		// pass count. A completed send proves only that the tick was consumed,
+		// not that the released pass ran its kick gate — the final count is
+		// awaited on kicks below instead of assumed here.
+	}
+	// Synchronize on the observable kick count before cancelling: asserting
+	// straight after the send loop can miss the last pass's kick gate.
+	waitDrainBackoffKicks(t, d.done, d.kicks, want, "kick cadence")
+	awaitDrainCancel(t, d.cancel, d.done)
+
+	if got := d.kicks.Load(); got != want {
+		t.Fatalf("kicks over %d quiet passes = %d, want %d (full-rate %d + throttled cadence)", passes, got, want, drainBackoffFullRatePasses)
+	}
+}
+
+// TestDrainIdleBackoffWakeResetsToFullRate pins the other half of the schedule:
+// a wake edge (new work arriving mid-backoff) returns the loop to full-rate
+// kicks immediately instead of letting a completion wait out the throttle.
+func TestDrainIdleBackoffWakeResetsToFullRate(t *testing.T) {
+	t.Parallel()
+	sess := newSession(t)
+	d := startBackoffDrain(t, sess)
+	defer d.cancel()
+
+	// Push past the full-rate prefix into the throttled tier. Each send
+	// releases one parked pass, so the send count equals the completed pass
+	// count — but a completed send proves only that the tick was consumed, not
+	// that the released pass ran its kick gate. Wait for the observable count
+	// before reading it.
+	wantEntering := int32(drainBackoffFullRatePasses) + 1
+	for range drainBackoffFullRatePasses + 2 {
+		select {
+		case d.recheck <- time.Now():
+		case <-d.done:
+			t.Fatal("drain returned during backoff entry")
+		}
+	}
+	waitDrainBackoffKicks(t, d.done, d.kicks, wantEntering, "backoff entry")
+	before := d.kicks.Load()
+	if before != wantEntering {
+		t.Fatalf("kicks entering backoff = %d, want %d (prefix full-rate plus first slow-tier kick)", before, wantEntering)
+	}
+
+	// New work: a wake edge. Fire it with no recheck in flight — the wake
+	// channel is buffered, so the edge waits until the loop's next park (or
+	// its next top-edge read) instead of racing a concurrent recheck send in
+	// waitDrainWake's select. The next pass must kick despite the backoff.
+	sess.notify()
+	// Release further passes until the wake-triggered full-rate kick is
+	// observable. A released pass either consumes the edge at the top (kicking
+	// at full rate) or parks into it and carries it to the next pass, so the
+	// edge cannot be lost; the deadline only guards a genuine hang.
+	wakeDeadline := time.Now().Add(30 * time.Second)
+	for d.kicks.Load() < before+1 {
+		if time.Now().After(wakeDeadline) {
+			t.Fatalf("kicks after wake = %d, want at least %d: a wake must return the loop to full-rate kicks", d.kicks.Load(), before+1)
+		}
+		select {
+		case d.recheck <- time.Now():
+		case <-d.done:
+			t.Fatal("drain returned after wake; want another pass")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	awaitDrainCancel(t, d.cancel, d.done)
+	if got := d.kicks.Load(); got < before+1 {
+		t.Fatalf("kicks after wake = %d, want at least %d: a wake must return the loop to full-rate kicks", got, before+1)
+	}
+}
+
+// TestDrainBackoffFinalKickDeliversUnreachableChildPending is the regression
+// test for the backoff's skipped-kick hole: the quiescence scan
+// (treeHasOutstandingWork) deliberately excludes forwarded terminal/watch
+// records for unreachable children, and those surface only via
+// renderUnreachableChildPendings inside the kick (kickDriveTree ->
+// drainPendingWatchSends -> driveChildrenWithUndeliveredAttention). A pass
+// that skipped its kick could therefore return quiescent while such work
+// stayed undelivered. The fix runs one final unthrottled kick on the pass
+// that would return quiescent, then re-scans.
+//
+// The fixture pairs that work with long-lived outstanding residue
+// (seedWatchSendResidue): the residue holds the drain open through enough
+// quiet passes to reach a throttled (skipped-kick) pass, then goes away —
+// and the forwarded pending for the unreachable child is already seeded by
+// then. The next pass scans quiescent (the scan excludes forwarded copies by
+// design) with its kick skipped: without the fix it returns early with the
+// work undelivered; with the fix the final kick renders it and the loop runs
+// exactly one notification turn for it.
+func TestDrainBackoffFinalKickDeliversUnreachableChildPending(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, testDrainBackoffFinalKickDeliversUnreachableChildPending)
+}
+
+func testDrainBackoffFinalKickDeliversUnreachableChildPending(t *testing.T) {
+	sess := newSession(t)
+	seedWatchSendResidue(t, sess)
+	jm := sess.jobManager
+	if outstanding, err := sess.treeHasOutstandingWork(); err != nil || !outstanding {
+		t.Fatalf("precondition: residue must hold the drain open, got outstanding=%v err=%v", outstanding, err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	recheck := make(chan time.Time)
+	var kicks atomic.Int32
+	var turns atomic.Int32
+	kick := func(ctx context.Context) error {
+		kicks.Add(1)
+		return sess.kickDriveTree(ctx)
+	}
+	// The process stub consumes the rendered pending (as a notification
+	// turn's accept path would) and settles its durable copy, so the pass
+	// after the final kick sees genuine quiescence.
+	process := func(context.Context, string, []ImageAttachment, EntryKind) (string, error) {
+		turns.Add(1)
+		for _, n := range sess.drainJobNotifications() {
+			if n.TerminalGen == "" {
+				continue
+			}
+			if err := jm.appendEvent(jobstore.Event{
+				Kind: jobstore.EventJobNotificationDelivered, TS: jm.now(),
+				JobID: n.JobID, TerminalGen: n.TerminalGen,
+			}); err != nil {
+				t.Errorf("settle rendered pending: %v", err)
+			}
+		}
+		return "", nil
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = sess.drainJobTreeWith(ctx, recheck, kick, process)
+	}()
+
+	// Phase 1: finish the full-rate prefix and one skipped-kick pass.
+	// The drain runs its first pass (pass 0) before parking, so 17 sends
+	// release passes 1..17: passes 0..16 kick at full rate (17 kicks) and
+	// pass 17 (quietPasses=17, 17%4!=0) is the first pass that SKIPS its
+	// kick. A completed send proves only that the tick was consumed, not
+	// that the released pass ran its kick gate — so the streak below is
+	// pinned on the observable kick count, not the send count.
+	for range drainBackoffFullRatePasses + 1 {
+		select {
+		case recheck <- time.Now():
+		case <-done:
+			t.Fatal("drain returned before reaching a skipped-kick pass")
+		}
+	}
+	// The last recheck send only releases the pass. Wait until that pass has
+	// parked so it cannot inspect the fixture halfway through seeding.
+	synctest.Wait()
+	if got, want := kicks.Load(), int32(drainBackoffFullRatePasses)+1; got != want {
+		t.Fatalf("full-rate prefix kicks = %d, want %d", got, want)
+	}
+	// Phase 2: while the loop is parked awaiting pass 18, seed a forwarded
+	// terminal pending owned by a child that is nowhere in the live tree —
+	// not a live direct subagent, no delegate descriptor, so childResumable
+	// is false and the next kick renders it onto this session's rail — and
+	// clear the residue. Both are pure store/flag writes (appendEvent is
+	// store.Append: no enqueue, no wake), so the wake edge stays clear and
+	// pass 18 still skips its kick deterministically.
+	const childID = "child-gone"
+	now := jm.now()
+	gen := "gen-job_unreachable_tail"
+	for _, event := range []jobstore.Event{
+		{
+			Kind: jobstore.EventJobStarted, TS: now, JobID: "job_unreachable_tail",
+			Type: jobstore.JobShell, OwnerSessionID: childID, VisibleToSession: jm.sessionID,
+			StartedAt: &now, Command: "true", Description: "unreachable child shell",
+		},
+		{Kind: jobstore.EventJobFinished, TS: now, JobID: "job_unreachable_tail", Status: jobstore.StatusCompleted, Reason: "completed", EndedAt: &now, TerminalGen: gen},
+		{Kind: jobstore.EventJobNotificationPending, TS: now, JobID: "job_unreachable_tail", TerminalGen: gen},
+	} {
+		if err := jm.appendEvent(event); err != nil {
+			t.Fatalf("seed unreachable-child pending: %v", err)
+		}
+	}
+	jm.mu.Lock()
+	jm.watchSends.FinishRetry()
+	jm.mu.Unlock()
+	// The parked drain cannot change the fixture. Clearing the residue is
+	// synchronous, and the scan excludes the forwarded copy by design.
+	if outstanding, err := sess.treeHasOutstandingWork(); err != nil || outstanding {
+		t.Fatalf("precondition: tree must read quiescent after residue clear, got outstanding=%v err=%v", outstanding, err)
+	}
+	// Phase 3: release pass 18. Without the fix it returns quiescent with
+	// the pending undelivered (turns stays 0 and done closes); with the fix
+	// the final kick renders it onto the rail and the loop runs exactly one
+	// notification turn for it.
+	//
+	// The render itself raises no wake (enqueueJobNotification queues
+	// without notifying), so after a skipped pass's re-kick the loop parks
+	// with the work queued but no edge set. A recheck tick is what releases
+	// the confirming pass that runs the turn — and a test tick sent while
+	// the loop is still inside the re-kick waits for that park instead of
+	// racing it (the recheck channel is unbuffered). Keep sending until the
+	// turn is observable; the turn count, not the send count, is the signal.
+	// If done closes first with turns==0, that IS the bug under test: the
+	// drain returned quiescent on a skipped kick without rendering.
+	deadline := time.Now().Add(30 * time.Second)
+	for turns.Load() != 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("notification turns = %d, want 1: the final kick must surface the unreachable child's pending before the drain may return", turns.Load())
+		}
+		select {
+		case recheck <- time.Now():
+		case <-done:
+			if turns.Load() != 1 {
+				t.Fatalf("drain returned quiescent with notification turns = %d, want 1: a throttled pass stranded the unreachable child's pending", turns.Load())
+			}
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	awaitDrainCancel(t, cancel, done)
+	if got := turns.Load(); got != 1 {
+		t.Fatalf("notification turns = %d, want exactly 1", got)
+	}
+	if got := sess.peekNotifications(); got != 0 {
+		t.Fatalf("queued notifications after drain = %d, want 0: the turn must have consumed the render", got)
+	}
+	// At least the full-rate prefix (17) plus the skipped pass's re-kick ran:
+	// without the fix the drain returns quiescent with turns==0 and exactly
+	// the prefix count, so a shortfall here and the turn assertion above both
+	// fail. No exact upper bound: release ticks sent while the loop parks
+	// each run one more pass, so the confirming turn pass and any further
+	// re-kicks only add kicks past this floor.
+	if got, want := kicks.Load(), int32(drainBackoffFullRatePasses)+2; got < want {
+		t.Fatalf("kicks = %d, want at least %d (full-rate prefix plus the skipped pass's re-kick)", got, want)
+	}
+}
+
+// enqueueLeftoverNotification puts an in-memory notification for jobID on the
+// session's own rail, mirroring what a job that finalized during the final
+// round leaves behind when the model ends the turn anyway.
+func enqueueLeftoverNotification(t *testing.T, sess *Session, jobID string) {
+	t.Helper()
+	rec, err := sess.jobManager.loadStoredJob(jobID)
+	if err != nil {
+		t.Fatalf("load job store: %v", err)
+	}
+	if rec == nil {
+		t.Fatalf("job %s not in store", jobID)
+	}
+	sess.enqueueJobNotification(delivery.FromRecord(rec))
+}
+
+// seedWatchSendResidue leaves the job manager in the wedged-settlement state
+// the #329 hang trials showed around delegate-lane (dlg_*) watches: a stable
+// watch settlement claim that nothing in this process will ever finish. It
+// keeps hasPendingWatchSends true, which counts as BOTH outstanding work
+// (treeHasOutstandingWork) and a live/deliverable component
+// (subtreeHasLiveComponent) — so the drain neither quiesces nor ever reaches
+// the stall watchdog's verdict.
+func seedWatchSendResidue(t *testing.T, sess *Session) {
+	t.Helper()
+	jm := sess.jobManager
+	// A claimed batch whose retry was settled in memory leaves the claim
+	// alone: the drain's retry pass then stands down without settling it.
+	residue := watch.Settlement[*watchConfig]{Config: &watchConfig{}, State: jobstore.WatchSendState{DeliveryID: "wd_drain_residue"}}
+	jm.mu.Lock()
+	jm.watchSends.RememberRetry(residue)
+	if _, owned := jm.watchSends.ClaimRetries(); !owned {
+		jm.mu.Unlock()
+		t.Fatal("setup: the residue settlement claim must be taken")
+	}
+	jm.mu.Unlock()
+	jm.forgetStableWatchSettlementRetry(residue.State)
+
+	outstanding, err := sess.treeHasOutstandingWork()
+	if err != nil || !outstanding {
+		t.Fatalf("precondition: residue must count as outstanding work, got %v err=%v", outstanding, err)
+	}
+	live, err := sess.subtreeHasLiveComponent()
+	if err != nil || !live {
+		t.Fatalf("precondition: residue must suppress the stall watchdog, got live=%v err=%v", live, err)
+	}
+	stalled, err := sess.drainSubtreeIsStalled()
+	if err != nil || stalled {
+		t.Fatalf("precondition: residue must NOT read as a genuine stall, got stalled=%v err=%v", stalled, err)
+	}
+}
+
+// TestTerminalDrainExitsDespiteWatchSendResidue is the #329 dead-hang
+// regression (train-fasttext, count-dataset-tokens, filter-js-from-html): the
+// model ended the process-ending turn, no live work remains anywhere, but
+// watch-send residue keeps the drain outstanding AND keeps the stall watchdog
+// suppressed — a livelock that previously held the process open until the
+// harness killed it. Once the terminal communicate is accepted, residue with
+// no live work behind it must be abandoned so the process can exit.
+func TestTerminalDrainExitsDespiteWatchSendResidue(t *testing.T) {
+	t.Parallel()
+	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response { return agenttest.FinalResponse("all done") })
+	sess := newSession(t, withAdapter(adapter), withConfig(SessionConfig{
+		TurnEndsProcess: true,
+	}))
+
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.Budget(t))
+	defer cancel()
+	if _, err := sess.ProcessInput(ctx, "do the task", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	seedWatchSendResidue(t, sess)
+
+	drained, err := sess.DrainJobTree(ctx)
+	if err != nil {
+		t.Fatalf("DrainJobTree must exit cleanly past terminal residue, got: %v", err)
+	}
+	if drained != "" {
+		t.Fatalf("drain result = %q, want empty (no drain turn ran)", drained)
+	}
+	if ctx.Err() != nil {
+		t.Fatal("drain only returned because the context expired: this is the #329 hang")
+	}
+	if got := len(adapter.Requests()); got != 1 {
+		t.Fatalf("provider calls = %d, want 1", got)
+	}
+}
+
+// TestTerminalDrainKeepsFinalizingDelegateLive pins the finalize window the
+// #3531 drain flakes fall through. A delegate's run clears its own
+// running/finalizing flags (subagents.go, before announceFinishedGeneration)
+// while the controller still holds the generation finalizing until its tail
+// has announced the result. In that window the child is live work — its
+// completion is about to be delivered — so the terminal-residue verdict must
+// not read it as undeliverable residue and let the drain exit before the
+// result is announced. holdDelegateTail pins exactly that window with no
+// timing; the old inline predicate (running||finalizing||driving) reported the
+// child dead and the drain abandoned the still-owed completion, printing the
+// pre-drain "waiting" turn instead of the delegate's result.
+func TestTerminalDrainKeepsFinalizingDelegateLive(t *testing.T) {
+	held := holdDelegateTail(t, holdBeforeAnnouncement)
+	held.s.acceptTerminalCommunicate()
+
+	live, err := held.s.subtreeHasLiveTerminalDrainWork()
+	if err != nil {
+		t.Fatalf("subtreeHasLiveTerminalDrainWork: %v", err)
+	}
+	if !live {
+		t.Fatal("a delegate whose run ended but whose generation is still finalizing must keep the terminal drain live: its result has not been announced yet, so reading it as residue abandons the completion and exits before it is drained (issue #3531)")
+	}
+}
+
+// A drain waits out a delegate whose finished generation hasn't announced
+// its result yet: the child has stopped finalizing locally, but its result
+// still has to reach the parent, so the tree is not quiet.
+func TestDrainCountsADelegateWhoseResultIsUnannouncedAsOutstanding(t *testing.T) {
+	t.Parallel()
+	held := holdDelegateTail(t, holdBeforeAnnouncement)
+	defer held.release()
+	outstanding, err := held.s.treeHasOutstandingWork()
+	if err != nil {
+		t.Fatalf("treeHasOutstandingWork: %v", err)
+	}
+	if !outstanding {
+		t.Fatal("the tree read quiet while a finished generation's result was still unannounced")
+	}
+}
+
+// TestPostTerminalNotificationTurnEmptyResponseFinishesIdle is the other half
+// of the #329 sanitize-git-repo regression. A notification turn that
+// legitimately runs after the terminal communicate (a live job finished during
+// the drain) can meet a model that has nothing left to say — an empty
+// response. The empty-response retry path must not inject "please continue"
+// and resurrect a run the model already declared over: the turn finishes idle
+// on the first empty response, with no retry provider call.
+func TestPostTerminalNotificationTurnEmptyResponseFinishesIdle(t *testing.T) {
+	t.Parallel()
+	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response { return agenttest.FinalResponse("the answer") }, func(llm.Request) llm.Response {
+		return llm.Response{Message: llm.Message{Role: llm.RoleAssistant}}
+	})
+	sess := newSession(t, withAdapter(adapter), withConfig(SessionConfig{
+		TurnEndsProcess: true,
+	}))
+
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "do the task", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+
+	// A fresh completion arriving AFTER the terminal communicate (live-work
+	// shape): durable pending plus its queued notification.
+	seedOwnedDurablePending(t, sess.jobManager, "job-late", jobstore.JobShell)
+	enqueueLeftoverNotification(t, sess, "job-late")
+
+	out, err := sess.ProcessInputKind(ctx, "", nil, EntryNotification)
+	if err != nil {
+		t.Fatalf("notification turn: %v", err)
+	}
+	if out != "" {
+		t.Fatalf("notification turn result = %q, want empty", out)
+	}
+	if got := len(adapter.Requests()); got != 2 {
+		t.Fatalf("provider calls = %d, want 2: an empty post-terminal response must finish idle, not retry", got)
+	}
+}
+
+// TestNormalDrainStillWaitsOnWatchSendResidue pins the #329 design boundary:
+// WITHOUT a terminal communicate (the turn ended some other way), residue is
+// treated exactly as before — the drain keeps waiting for the machinery to
+// convert it, and only the caller's context bounds the wait. The discard rule
+// is gated on the model having explicitly ended the process-ending turn.
+func TestNormalDrainStillWaitsOnWatchSendResidue(t *testing.T) {
+	t.Parallel()
+	sess := newSession(t, withConfig(SessionConfig{
+		TurnEndsProcess: true,
+	}))
+	seedWatchSendResidue(t, sess)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	recheck := make(chan time.Time)
+	firstKick := make(chan struct{})
+	secondKick := make(chan struct{})
+	releaseKick := make(chan struct{})
+	var kickCount atomic.Int32
+	kick := func(context.Context) error {
+		switch kickCount.Add(1) {
+		case 1:
+			close(firstKick)
+		case 2:
+			close(secondKick)
+			<-releaseKick
+		}
+		return nil
+	}
+	type drainResult struct {
+		out string
+		err error
+	}
+	done := make(chan drainResult, 1)
+	go func() {
+		out, err := sess.drainJobTreeWith(ctx, recheck, kick, sess.ProcessInputKind)
+		done <- drainResult{out: out, err: err}
+	}()
+
+	<-firstKick
+	// An unbuffered recheck send completes only when waitDrainWake is actually
+	// parked on the drain's production select. The second kick proves the drain
+	// woke and began another pass without returning.
+	recheck <- agenttest.ClockStart()
+	<-secondKick
+	select {
+	case got := <-done:
+		t.Fatalf("normal drain returned after a real park while residue remained: %+v", got)
+	default:
+	}
+
+	// Release every test-owned waiter, then await deterministic cleanup.
+	cancel()
+	close(releaseKick)
+	got := <-done
+	if !errors.Is(got.err, context.Canceled) {
+		t.Fatalf("drain error after cancellation = %v, want context canceled", got.err)
+	}
+	if got.out != "" {
+		t.Fatalf("drain result after cancellation = %q, want empty", got.out)
 	}
 }
