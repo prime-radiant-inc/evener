@@ -9,21 +9,15 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/internal/delegatestore"
-	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
-	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/sandbox"
-	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
@@ -147,7 +141,7 @@ func TestDelegateShellRepairLeavesALiveSiblingsForwardedJobAlone(t *testing.T) {
 	}
 	repaired := false
 	for _, plan := range plans.shellRepairs {
-		if plan.delegateID == "dlg_branch_a" {
+		if plan.DelegateID == "dlg_branch_a" {
 			repaired = true
 		}
 		if err := executeDelegateShellRepair(plan, time.Unix(30, 0).UTC()); err != nil {
@@ -197,165 +191,6 @@ func TestDelegateShellRepairLeavesALiveSiblingsForwardedJobAlone(t *testing.T) {
 	}
 }
 
-func TestStableShellNotificationExcerptWithReadTranscript_OutputBytesMismatch(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	outputPath := filepath.Join(dir, "output.log")
-	if err := os.WriteFile(outputPath, []byte("hello world"), 0o644); err != nil {
-		t.Fatalf("write output: %v", err)
-	}
-	rec := &jobstore.JobRecord{
-		JobID:       "j1",
-		Status:      jobstore.StatusCompleted,
-		Type:        jobstore.JobShell,
-		OutputPath:  outputPath,
-		OutputBytes: 999, // mismatch with actual file size
-	}
-	got := delegatetree.StableShellNotificationExcerpt("/some/store/jobs.jsonl", rec, delivery.TranscriptReaderAbsent)
-	if got.Text != "" {
-		t.Fatalf("expected empty excerpt for bytes mismatch, got %#v", got)
-	}
-}
-
-func TestStableShellNotificationExcerptWithReadTranscript_DefaultPath(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	jobsDir := filepath.Join(dir, "jobs")
-	if err := os.MkdirAll(jobsDir, 0o755); err != nil {
-		t.Fatalf("mkdir jobs: %v", err)
-	}
-	content := "some output\n"
-	outputPath := filepath.Join(jobsDir, "job-shell.log")
-	if err := os.WriteFile(outputPath, []byte(content), 0o644); err != nil {
-		t.Fatalf("write output: %v", err)
-	}
-	// No OutputPath set: the function derives it from storePath + jobs/<JobID>.log
-	storePath := filepath.Join(dir, "jobs.jsonl")
-	rec := &jobstore.JobRecord{
-		JobID:       "job-shell",
-		Status:      jobstore.StatusCompleted,
-		Type:        jobstore.JobShell,
-		OutputBytes: int64(len(content)),
-	}
-	got := delegatetree.StableShellNotificationExcerpt(storePath, rec, delivery.TranscriptReaderAbsent)
-	if got.Text == "" {
-		t.Fatalf("expected non-empty excerpt from default path, got %#v", got)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// stableShellAttentionContent
-
-func TestStableShellAttentionContent(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	content := "completed output\n"
-	outputPath := filepath.Join(dir, "output.log")
-	if err := os.WriteFile(outputPath, []byte(content), 0o644); err != nil {
-		t.Fatalf("write output: %v", err)
-	}
-	rec := &jobstore.JobRecord{
-		JobID:       "j1",
-		Status:      jobstore.StatusCompleted,
-		Type:        jobstore.JobShell,
-		OutputPath:  outputPath,
-		OutputBytes: int64(len(content)),
-	}
-	desc := delegatestore.Descriptor{
-		ChildSessionID:  "child-sess",
-		ToolNameCeiling: []string{"read_transcript"},
-	}
-	got := delegatetree.StableShellAttentionContent("/store/jobs.jsonl", desc, rec)
-	if got == "" {
-		t.Fatal("expected non-empty content")
-	}
-
-	largeContent := "HEAD_MARKER_" + string(make([]byte, 8000)) + "_TAIL_MARKER"
-	largePath := filepath.Join(dir, "large.log")
-	if err := os.WriteFile(largePath, []byte(largeContent), 0o644); err != nil {
-		t.Fatalf("write large output: %v", err)
-	}
-	largeRec := &jobstore.JobRecord{
-		JobID:       "j2",
-		Status:      jobstore.StatusCompleted,
-		Type:        jobstore.JobShell,
-		OutputPath:  largePath,
-		OutputBytes: int64(len(largeContent)),
-	}
-	largeGot := delegatetree.StableShellAttentionContent("/store/jobs.jsonl", desc, largeRec)
-	if !contains(largeGot, "HEAD_MARKER_") || !contains(largeGot, "_TAIL_MARKER") {
-		t.Fatalf("expected head and tail markers in large stable shell attention, got %q", largeGot)
-	}
-	if !contains(largeGot, `read_transcript(transcript_ref="job:j2", offset_bytes=2048)`) {
-		t.Fatalf("expected offset_bytes=2048 continuation in large stable shell attention, got %q", largeGot)
-	}
-
-	// A code_mode_only delegate reads through run_code's bridge; its replay
-	// must stay byte-identical to the live path's nested wording, since a
-	// differing body under the same attention ID makes the durable append
-	// refuse and blocks resume.
-	codeDesc := delegatestore.Descriptor{
-		ChildSessionID:  "child-sess",
-		ToolNameCeiling: []string{"read_transcript", "run_code"},
-		Config:          schema.ConfigSnapshot{CodeMode: true, ToolMode: ToolModeCodeModeOnly},
-	}
-	codeGot := delegatetree.StableShellAttentionContent("/store/jobs.jsonl", codeDesc, largeRec)
-	if !contains(codeGot, "tools.read_transcript") {
-		t.Fatalf("a code_mode_only delegate's stable shell attention must route through run_code's bridge: %q", codeGot)
-	}
-	if contains(codeGot, "inspect with read_transcript(") {
-		t.Fatalf("the repair must not teach a direct call a code_mode_only delegate rejects: %q", codeGot)
-	}
-}
-
-// A failed gate's pending notification that survives a daemon restart replays
-// through this path; the replayed notice keeps the search cue the live path
-// delivers, pointing the model at the retained output instead of paging it.
-func TestStableShellAttentionContent_FailedJobCarriesSearchCue(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	outputPath := filepath.Join(dir, "failed.log")
-	out, err := jobstore.OpenOutput(outputPath, job.MaxOutputRetentionBytes)
-	if err != nil {
-		t.Fatalf("open output: %v", err)
-	}
-	head := "HEAD_MARKER_" + strings.Repeat("h", 4000)
-	middle := strings.Repeat("filler line\n", 200) +
-		"--- FAIL: TestWidget\n" +
-		"    widget_test.go:42: want 3, got 4\n" +
-		strings.Repeat("m", 10000) + "\n"
-	tail := strings.Repeat("t", 4000) + "_TAIL_MARKER"
-	content := head + middle + tail
-	if _, err := out.Append([]byte(content)); err != nil {
-		t.Fatalf("append output: %v", err)
-	}
-	if err := out.Close(); err != nil {
-		t.Fatalf("close output: %v", err)
-	}
-	exit := 1
-	rec := &jobstore.JobRecord{
-		JobID:       "jfail",
-		Status:      jobstore.StatusCommandExitedNonzero,
-		Type:        jobstore.JobShell,
-		OutputPath:  outputPath,
-		OutputBytes: int64(len(content)),
-		ExitCode:    &exit,
-	}
-	desc := delegatestore.Descriptor{
-		ChildSessionID:  "child-sess",
-		ToolNameCeiling: []string{"read_transcript"},
-	}
-	got := delegatetree.StableShellAttentionContent(filepath.Join(dir, "store.jsonl"), desc, rec)
-	for _, want := range []string{
-		`search failures with read_transcript(transcript_ref="job:jfail"`,
-		"HEAD_MARKER_",
-	} {
-		if !contains(got, want) {
-			t.Errorf("replayed failed-job notice missing %q, got %q", want, got)
-		}
-	}
-}
-
 func TestRepairStableShellAttentionForBootstrap_NilController(t *testing.T) {
 	t.Parallel()
 	err := repairStableShellAttentionForBootstrap(nil)
@@ -379,30 +214,6 @@ func TestRepairStableShellAttentionForBootstrap_DirectoryStoreFile(t *testing.T)
 }
 
 // ---------------------------------------------------------------------------
-// collectShellRuntimeLossEvidence
-
-func TestExecuteDelegateShellRepair_EmptyStorePath(t *testing.T) {
-	t.Parallel()
-	plan := delegateShellRepairPlan{delegateID: "dlg_1", storePath: ""}
-	err := executeDelegateShellRepair(plan, testNow())
-	if err == nil || !contains(err.Error(), "store path is empty") {
-		t.Fatalf("expected empty store path error, got %v", err)
-	}
-}
-
-func TestExecuteDelegateShellRepair_NonexistentStorePath(t *testing.T) {
-	t.Parallel()
-	plan := delegateShellRepairPlan{
-		delegateID: "dlg_1",
-		storePath:  "/nonexistent/path/jobs.jsonl",
-	}
-	err := executeDelegateShellRepair(plan, testNow())
-	if err == nil {
-		t.Fatalf("expected error for nonexistent store path")
-	}
-}
-
-// ---------------------------------------------------------------------------
 // collectDelegateReconcileEvidence
 
 func TestCollectDelegateReconcileEvidence_ShellStoreOnly(t *testing.T) {
@@ -415,14 +226,9 @@ func TestCollectDelegateReconcileEvidence_ShellStoreOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collectDelegateReconcileEvidence: %v", err)
 	}
-	if _, ok := got.shells["dlg_target"]; !ok {
-		t.Fatalf("expected shell evidence for dlg_target, got %#v", got.shells)
+	if _, ok := got.Shells["dlg_target"]; !ok {
+		t.Fatalf("expected shell evidence for dlg_target, got %#v", got.Shells)
 	}
-}
-
-// testNow returns a fixed time for deterministic tests.
-func testNow() time.Time {
-	return time.Unix(100, 0).UTC()
 }
 
 // scratchLeaseHeld reports whether a live owner still holds dir's scratch lease

@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 )
 
 var errDelegateDeliveryReceiverUnavailable = errors.New("delegate delivery receiver is unavailable")
@@ -783,7 +784,7 @@ func deliverDelegatePacket(plan delegateDeliveryPlan, receiver delegateDeliveryR
 // commits for one admitted inline delivery. carried results precede the
 // reply's own commit so their acknowledgments drain in order.
 func (c *delegateTreeController) inlineDeliveryResolution(plan delegateDeliveryPlan, token delegateDeliveryToken) delegateInlineResolution {
-	packet := cloneDelegateTerminalPacket(plan.packet)
+	packet := delegatetree.CloneTerminalPacket(plan.packet)
 	resolution := delegateInlineResolution{
 		packet: &packet,
 		commit: &delegateToolResultCommit{controller: c, token: token, deliveryID: plan.deliveryID, delegateID: plan.delegateID},
@@ -791,7 +792,7 @@ func (c *delegateTreeController) inlineDeliveryResolution(plan delegateDeliveryP
 	for _, earlier := range plan.carried {
 		earlierToken := c.admittedDeliveryToken(earlier.DeliveryID)
 		resolution.earlier = append(resolution.earlier, delegateInlineEarlier{
-			packet: cloneDelegateTerminalPacket(earlier.Packet),
+			packet: delegatetree.CloneTerminalPacket(earlier.Packet),
 			commit: &delegateToolResultCommit{controller: c, token: earlierToken, deliveryID: earlierToken.deliveryID, delegateID: plan.delegateID},
 		})
 	}
@@ -908,7 +909,7 @@ func (c *delegateTreeController) newHeadDeliveryPlanLocked(delegateID, deliveryI
 			return nil
 		}
 		for _, pending := range aggregate.PendingDeliveries[:at] {
-			pending.Packet = cloneDelegateTerminalPacket(pending.Packet)
+			pending.Packet = delegatetree.CloneTerminalPacket(pending.Packet)
 			carried = append(carried, pending)
 		}
 		head = aggregate.PendingDeliveries[at]
@@ -965,7 +966,7 @@ func (c *delegateTreeController) newHeadDeliveryPlanLocked(delegateID, deliveryI
 		ownerDelegateID: head.OwnerDelegateID,
 		waiter:          waiter,
 		inlineOnly:      head.InlineOnly,
-		packet:          cloneDelegateTerminalPacket(head.Packet),
+		packet:          delegatetree.CloneTerminalPacket(head.Packet),
 		claim:           claimToken,
 		receiver:        receiver,
 		carried:         carried,
@@ -1090,7 +1091,7 @@ func (c *delegateTreeController) retryDeliveryPlanLocked(receipt *delegateDelive
 		name:            aggregate.Descriptor.Name,
 		deliveryID:      head.DeliveryID,
 		ownerDelegateID: head.OwnerDelegateID,
-		packet:          cloneDelegateTerminalPacket(head.Packet),
+		packet:          delegatetree.CloneTerminalPacket(head.Packet),
 		claim:           receipt.claim,
 		receiver:        receiver,
 	}

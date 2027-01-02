@@ -22,9 +22,8 @@ or use Find. The session state or a delegate's parent conversation appears
 below the title. Tap a delegate's name to see its full identity. Look for
 the project at the top of the **Session details** menu.
 In landscape, while the on-screen keyboard is up for a message or an answer,
-the toolbar and the heading step aside. A question's card keeps the question,
-cut to what fits, your answer or note, and Next or Send beside it. It all comes
-back when the keyboard goes.
+the toolbar and the heading step aside. A question's composer opens upward
+over its field, as the message composer does.
 On a Duo the side toolbar stays. Nothing steps aside during Find, with a
 hardware keyboard, or at the accessibility text sizes.
 At the bottom of the thread, current activity appears just below the title.
@@ -101,10 +100,11 @@ note and custom text for that question, including text set aside while you
 try another option.
 
 Open a waiting question from the Board to see its formatted prompt, answer
-choices and any reason or fallback the agent provided. **Something else…**
-follows the choices, and once you choose one a field for an optional note
-follows it. The answer field and
-Next or Send button scroll with the question in the transcript. The message
+choices and any reason or fallback the agent provided. An answer field for
+your own words follows the choices, and once you choose an option a field for an
+optional note follows it. The answer field and Send sit in the composer capsule,
+and Next question and Skip for now sit under it. All of it scrolls with the
+question in the transcript. The message
 composer stays hidden while the question loads and until the last question
 clears, then returns with your draft. While a question or approval is pending,
 you can still select text and remove queued messages. **Quote in reply** and
@@ -798,7 +798,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `dock.harness.failure` | The explanation a failed harness generation leaves in place of the composer |
 | `harness.diagnostic`, `harness.diagnostic.details` | Why a harness failed, and the disclosure holding the hub's full report: under New session's problem; in `dock.harness.reconnect`, the failed Resume's, else the thread's harness failure; in `dock.harness.failure`, the thread's harness failure |
 | `dock.decisions` | The options for a harness permission choice |
-| `dock.question`, `dock.question.text`, `dock.question.option.<n>`, `.note`, `.other`, `.otherField`, `.previous`, `.next`, `.count`, `.continue`, `.send` | The question form in the transcript |
+| `dock.question`, `dock.question.text`, `dock.question.option.<n>`, `.note`, `.otherField`, `.previous`, `.next`, `.count`, `.continue`, `.send` | The question form in the transcript. Its answer field and Send sit in the composer capsule, with the conversation's `dock.add`, `dock.model` and `dock.effort` controls; Next question sits under the capsule |
 | `sheet.overview`, `sheet.overview.done`, `overview.directory.<section>` | Session details and its category destinations |
 | `overview.sections`, `overview.jump.<section>`, `overview.more.agents`, `.jobs`, `.watches` | Section navigation and additional activity pages |
 | `overview.agent`, `overview.agent.stop`, `overview.agent.stop.confirm`, `overview.job`, `overview.watch`, `overview.task` | Overview rows; Stop on a running agent and its confirmation |

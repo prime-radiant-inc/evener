@@ -106,9 +106,7 @@ func (c *delegateTreeController) retirementEvidence() ([]RetirementBlocker, []*S
 				blockers = append(blockers, RetirementBlocker{Category: "autonomous", SessionID: d.ChildSessionID, DelegateID: id})
 			}
 			local, err := retirement.ColdEvidence(c.stateDir, d.ChildSessionID, id)
-			for _, blocker := range local {
-				blockers = append(blockers, RetirementBlocker(blocker))
-			}
+			blockers = append(blockers, local...)
 			if err != nil {
 				return blockers, nil, err
 			}

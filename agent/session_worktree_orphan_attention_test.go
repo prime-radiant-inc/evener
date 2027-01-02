@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/supervision"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -71,7 +72,7 @@ type sharedDescendantLane struct {
 // reportAttentionID is the retained child's first report as the attention row
 // every scripted-presentation test expects pending.
 func (l *sharedDescendantLane) reportAttentionID() string {
-	return delegateAttentionID(delegateDeliveryID(l.sharedDelegateID, 1))
+	return delegateAttentionID(delegatetree.DeliveryID(l.sharedDelegateID, 1))
 }
 
 // delegateAttentionDiagnostics is the controller-owned state a scripted
@@ -121,8 +122,8 @@ func (l *sharedDescendantLane) attentionDiagnostics() delegateAttentionDiagnosti
 	controller.mu.Lock()
 	defer controller.mu.Unlock()
 	diag := delegateAttentionDiagnostics{
-		reportDeliveryID: delegateDeliveryID(l.sharedDelegateID, 1),
-		ownDeliveryID:    delegateDeliveryID(l.fixture.delegateID, 1),
+		reportDeliveryID: delegatetree.DeliveryID(l.sharedDelegateID, 1),
+		ownDeliveryID:    delegatetree.DeliveryID(l.fixture.delegateID, 1),
 	}
 	if agg := controller.durable[l.fixture.delegateID]; agg != nil {
 		diag.delegatePhase, diag.delegateGen, diag.delegateOpen = string(agg.Phase), agg.Generation, agg.CurrentRunOpen

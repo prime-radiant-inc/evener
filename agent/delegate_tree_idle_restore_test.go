@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/supervision/children"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -1409,94 +1410,6 @@ func childScratchDir(t *testing.T, sess *Session) string {
 	return dir
 }
 
-// ---------------------------------------------------------------------------
-// delegateReconcileEvidenceMatchesState
-// ---------------------------------------------------------------------------
-
-func TestDelegateReconcileEvidenceMatchesState(t *testing.T) {
-	t.Parallel()
-	t.Run("matching", func(t *testing.T) {
-		state := delegatestore.State{
-			"dlg_1": &delegatestore.Aggregate{},
-			"dlg_2": &delegatestore.Aggregate{},
-		}
-		evidence := delegateReconcileEvidence{
-			shells:    map[string]shellRuntimeLossEvidence{"dlg_1": {}, "dlg_2": {}},
-			attention: map[string][]string{"dlg_1": {}, "dlg_2": {}},
-		}
-		if !delegateReconcileEvidenceMatchesState(evidence, state) {
-			t.Fatalf("expected match")
-		}
-	})
-	t.Run("shell count mismatch", func(t *testing.T) {
-		state := delegatestore.State{
-			"dlg_1": &delegatestore.Aggregate{},
-		}
-		evidence := delegateReconcileEvidence{
-			shells:    map[string]shellRuntimeLossEvidence{"dlg_1": {}, "dlg_2": {}},
-			attention: map[string][]string{"dlg_1": {}},
-		}
-		if delegateReconcileEvidenceMatchesState(evidence, state) {
-			t.Fatalf("expected no match for shell count mismatch")
-		}
-	})
-	t.Run("attention count mismatch", func(t *testing.T) {
-		state := delegatestore.State{
-			"dlg_1": &delegatestore.Aggregate{},
-		}
-		evidence := delegateReconcileEvidence{
-			shells:    map[string]shellRuntimeLossEvidence{"dlg_1": {}},
-			attention: map[string][]string{"dlg_1": {}, "dlg_2": {}},
-		}
-		if delegateReconcileEvidenceMatchesState(evidence, state) {
-			t.Fatalf("expected no match for attention count mismatch")
-		}
-	})
-	t.Run("nil aggregate in state", func(t *testing.T) {
-		state := delegatestore.State{
-			"dlg_1": nil,
-		}
-		evidence := delegateReconcileEvidence{
-			shells:    map[string]shellRuntimeLossEvidence{"dlg_1": {}},
-			attention: map[string][]string{"dlg_1": {}},
-		}
-		if delegateReconcileEvidenceMatchesState(evidence, state) {
-			t.Fatalf("expected no match for nil aggregate")
-		}
-	})
-	t.Run("missing shell evidence", func(t *testing.T) {
-		state := delegatestore.State{
-			"dlg_1": &delegatestore.Aggregate{},
-			"dlg_2": &delegatestore.Aggregate{},
-		}
-		evidence := delegateReconcileEvidence{
-			shells:    map[string]shellRuntimeLossEvidence{"dlg_1": {}},
-			attention: map[string][]string{"dlg_1": {}, "dlg_2": {}},
-		}
-		if delegateReconcileEvidenceMatchesState(evidence, state) {
-			t.Fatalf("expected no match for missing shell evidence")
-		}
-	})
-	t.Run("missing attention evidence", func(t *testing.T) {
-		state := delegatestore.State{
-			"dlg_1": &delegatestore.Aggregate{},
-			"dlg_2": &delegatestore.Aggregate{},
-		}
-		evidence := delegateReconcileEvidence{
-			shells:    map[string]shellRuntimeLossEvidence{"dlg_1": {}, "dlg_2": {}},
-			attention: map[string][]string{"dlg_1": {}},
-		}
-		if delegateReconcileEvidenceMatchesState(evidence, state) {
-			t.Fatalf("expected no match for missing attention evidence")
-		}
-	})
-	t.Run("both empty", func(t *testing.T) {
-		if !delegateReconcileEvidenceMatchesState(delegateReconcileEvidence{}, delegatestore.State{}) {
-			t.Fatalf("expected match for both empty")
-		}
-	})
-}
-
 func TestDelegateControllerRestartThreeLevelTreeIsProviderFree(t *testing.T) {
 	c, path := newDelegateControllerTestHarness(t, 3, 1)
 	seedDelegateControllerRunning(t, c, "dlg_parent", "")
@@ -1606,28 +1519,28 @@ func TestDelegateControllerReconcileRequiresExactEvidenceSnapshot(t *testing.T) 
 	complete := emptyDelegateReconcileEvidence(c)
 	tests := map[string]func(delegateReconcileEvidence) delegateReconcileEvidence{
 		"missing shell": func(e delegateReconcileEvidence) delegateReconcileEvidence {
-			delete(e.shells, "dlg_target")
+			delete(e.Shells, "dlg_target")
 			return e
 		},
 		"missing attention": func(e delegateReconcileEvidence) delegateReconcileEvidence {
-			delete(e.attention, "dlg_target")
+			delete(e.Attention, "dlg_target")
 			return e
 		},
 		"extra shell": func(e delegateReconcileEvidence) delegateReconcileEvidence {
-			e.shells["dlg_extra"] = shellRuntimeLossEvidence{}
+			e.Shells["dlg_extra"] = shellRuntimeLossEvidence{}
 			return e
 		},
 		"extra attention": func(e delegateReconcileEvidence) delegateReconcileEvidence {
-			e.attention["dlg_extra"] = nil
+			e.Attention["dlg_extra"] = nil
 			return e
 		},
 	}
 	for name, mutate := range tests {
 		t.Run(name, func(t *testing.T) {
 			evidence := delegateReconcileEvidence{
-				evidenceVersion: complete.evidenceVersion,
-				shells:          map[string]shellRuntimeLossEvidence{"dlg_target": {}},
-				attention:       map[string][]string{"dlg_target": nil},
+				EvidenceVersion: complete.EvidenceVersion,
+				Shells:          map[string]shellRuntimeLossEvidence{"dlg_target": {}},
+				Attention:       map[string][]string{"dlg_target": nil},
 			}
 			if _, err := c.Reconcile(mutate(evidence)); !errors.Is(err, errDelegateTargetBusy) {
 				t.Fatalf("Reconcile error = %v, want exact-snapshot rejection", err)
@@ -1706,7 +1619,7 @@ func TestDelegateControllerRestartCleansAttentionWithoutRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collectDelegateReconcileEvidence: %v", err)
 	}
-	if got := evidence.attention["dlg_target"]; len(got) != 1 || got[0] != "attention-1" {
+	if got := evidence.Attention["dlg_target"]; len(got) != 1 || got[0] != "attention-1" {
 		t.Fatalf("pending attention = %#v", got)
 	}
 	plans, err := restarted.Reconcile(evidence)
@@ -1714,7 +1627,7 @@ func TestDelegateControllerRestartCleansAttentionWithoutRuntime(t *testing.T) {
 		t.Fatalf("cold attention plans = %#v err=%v", plans.attention, err)
 	}
 	appendColdAttentionResolutionMarker(t, transcriptPath(restarted.stateDir, "child-dlg_target"), "child-dlg_target", "attention-1", attentionfold.Discarded, 0)
-	if _, err := restarted.ReportAttentionResolved(requestSeq, evidence.evidenceVersion, "dlg_target", "attention-1", attentionfold.Discarded, nil); err != nil {
+	if _, err := restarted.ReportAttentionResolved(requestSeq, evidence.EvidenceVersion, "dlg_target", "attention-1", attentionfold.Discarded, nil); err != nil {
 		t.Fatalf("ReportAttentionResolved: %v", err)
 	}
 	evidence, err = collectDelegateReconcileEvidence(restarted.stateDir, restarted.ReconcileRequirements())
@@ -1941,7 +1854,7 @@ func TestDelegateControllerRestartFinishesEachPreparedPacketShape(t *testing.T) 
 		},
 		{
 			name:            "missing terminal",
-			wantPacket:      delegateMissingTerminalPacket(),
+			wantPacket:      delegatetree.MissingTerminalPacket(),
 			wantOutcome:     delegatestore.OutcomeFailed,
 			wantReason:      "missing_terminal",
 			wantDisposition: delegatestore.DispositionTerminalError,
@@ -1949,10 +1862,10 @@ func TestDelegateControllerRestartFinishesEachPreparedPacketShape(t *testing.T) 
 		{
 			name: "terminal error",
 			packet: func() *delegatestore.TerminalPacket {
-				packet := delegateTerminalErrorPacket("provider rejected request")
+				packet := delegatetree.TerminalErrorPacket("provider rejected request")
 				return &packet
 			}(),
-			wantPacket:      delegateTerminalErrorPacket("provider rejected request"),
+			wantPacket:      delegatetree.TerminalErrorPacket("provider rejected request"),
 			wantOutcome:     delegatestore.OutcomeFailed,
 			wantReason:      "terminal_error",
 			wantDisposition: delegatestore.DispositionTerminalError,
@@ -2008,7 +1921,7 @@ func TestDelegateControllerRestartStoppingFinishUsesCanonicalPacket(t *testing.T
 	appendDelegateControllerStopRequest(t, restarting, "dlg_restart")
 	restarted := reopenSettlingDelegateController(t, restarting, path)
 	evidence := emptyDelegateReconcileEvidence(restarted)
-	evidence.attention["dlg_restart"] = []string{"hold-stop-open"}
+	evidence.Attention["dlg_restart"] = []string{"hold-stop-open"}
 	if _, err := restarted.Reconcile(evidence); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}

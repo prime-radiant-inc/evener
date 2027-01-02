@@ -2,9 +2,13 @@ package vision
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
+	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
 )
@@ -66,4 +70,38 @@ func TestResolveVisionRoute(t *testing.T) {
 			t.Fatal("already attempted session model would run twice")
 		}
 	})
+}
+
+func TestSideChannelHelpersAndDescribe(t *testing.T) {
+	t.Parallel()
+	if got := Prompt("  "); !strings.HasSuffix(got, RequestContract) || strings.Count(got, RequestContract) != 1 {
+		t.Fatalf("Prompt(blank) = %q", got)
+	}
+	le := llm.ErrorFromHTTPStatus("openai", 400, "secret echo", nil, nil)
+	if FailureCause(errors.New("secret")) != "" || !strings.Contains(FailureCause(le), "openai, status 400") || strings.Contains(FailureCause(le), "secret echo") {
+		t.Fatalf("unexpected FailureCause: %q", FailureCause(le))
+	}
+	res := SideChannelResult{Description: "a chart", Elapsed: 42 * time.Millisecond, Usage: llm.Usage{InputTokens: 10, OutputTokens: 3}, Outcome: SideChannelSuccess}
+	if s := FormatSideChannelStats(res); !strings.HasPrefix(s, StatsOpen) || !strings.HasSuffix(s, StatsClose) || !strings.Contains(s, `"usage_available":true`) || !strings.Contains(s, `"elapsed_ms":42`) {
+		t.Fatalf("FormatSideChannelStats = %q", s)
+	}
+	if s := FormatDescriptionSteering("application/pdf", "/tmp/a.pdf", res); !strings.Contains(s, "Document description (from content analysis) for /tmp/a.pdf: a chart") || !strings.Contains(s, StatsOpen) {
+		t.Fatalf("FormatDescriptionSteering = %q", s)
+	}
+	if s := FormatSideChannelStats(SideChannelResult{Elapsed: 5 * time.Millisecond}); !strings.Contains(s, `"usage_available":false`) {
+		t.Fatalf("empty stats = %q", s)
+	}
+	profile := provider.NewOpenAIProfile("gpt-5.2")
+	client := llm.NewClient(llm.WithRegistry(profile.Registry()))
+	snap := Snapshot{Profile: profile, Route: Resolve(profile, "anthropic/claude-x")}
+	got, warnErr := snap.Describe(t.Context(), CallDeps{
+		Client: client,
+		Now:    func() time.Time { return time.Unix(100, 0) },
+		Complete: func(context.Context, *provider.Profile, singlecall.CompleteRequest) (singlecall.Completion, error) {
+			return singlecall.Completion{Response: llm.Response{Message: llm.Assistant("described"), Usage: llm.Usage{InputTokens: 7}}}, nil
+		},
+	}, MediaInput{Data: []byte("png"), MediaType: "image/png", Prompt: "what is this?"})
+	if warnErr != nil || got.Outcome != SideChannelSuccess || got.Description != "described" || got.Usage.InputTokens != 7 {
+		t.Fatalf("Describe = (%+v, %v)", got, warnErr)
+	}
 }

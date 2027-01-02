@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
@@ -435,8 +436,8 @@ func TestDelegateTools_LiveSteerRejectsIgnoredWait(t *testing.T) {
 
 	_, err := delegateSendTool(context.Background(), s, map[string]any{"to": "dlg_live_wait", "content": "steer now", "max_wait_ms": 1000}, 10_000)
 	busy := busyErrorOf(t, err)
-	if busy.reason != delegateBusyConcurrentSend {
-		t.Fatalf("live steer with positive max_wait_ms reason = %q, want %q", busy.reason, delegateBusyConcurrentSend)
+	if busy.Reason != delegateBusyConcurrentSend {
+		t.Fatalf("live steer with positive max_wait_ms reason = %q, want %q", busy.Reason, delegateBusyConcurrentSend)
 	}
 }
 
@@ -465,11 +466,11 @@ func TestDelegateSendTargetBusyCarriesReason(t *testing.T) {
 		updateSessionTestConfig(held.s, func(cfg *testConfig) { cfg.delegateFinalizationWaitCeiling = &ceiling })
 		outcome := (delegateRuntime{owner: held.s}).send(context.Background(), held.delegateID, "ping", 60_000)
 		busy := busyErrorOf(t, outcome.result.Err)
-		if busy.reason != delegateBusyFinalizing {
-			t.Fatalf("reason = %q, want %q", busy.reason, delegateBusyFinalizing)
+		if busy.Reason != delegateBusyFinalizing {
+			t.Fatalf("reason = %q, want %q", busy.Reason, delegateBusyFinalizing)
 		}
-		if busy.guidance() != delegateBusyRetryShortly || busy.retryAfter <= 0 {
-			t.Fatalf("guidance = %v retryAfter = %v, want a delayed retry", busy.guidance(), busy.retryAfter)
+		if busy.Guidance() != delegateBusyRetryShortly || busy.RetryAfter <= 0 {
+			t.Fatalf("guidance = %v retryAfter = %v, want a delayed retry", busy.Guidance(), busy.RetryAfter)
 		}
 	})
 
@@ -484,8 +485,8 @@ func TestDelegateSendTargetBusyCarriesReason(t *testing.T) {
 		}
 		defer func() { _ = c.AbortStart(first) }()
 		_, err = c.ReserveStart(actor, "dlg_target")
-		if busy := busyErrorOf(t, err); busy.reason != delegateBusyConcurrentSend {
-			t.Fatalf("reason = %q, want %q", busy.reason, delegateBusyConcurrentSend)
+		if busy := busyErrorOf(t, err); busy.Reason != delegateBusyConcurrentSend {
+			t.Fatalf("reason = %q, want %q", busy.Reason, delegateBusyConcurrentSend)
 		}
 	})
 
@@ -502,8 +503,8 @@ func TestDelegateSendTargetBusyCarriesReason(t *testing.T) {
 			held.child.mu.Unlock()
 		}()
 		outcome := (delegateRuntime{owner: held.s}).send(context.Background(), held.delegateID, "ping", 0)
-		if busy := busyErrorOf(t, outcome.result.Err); busy.reason != delegateBusyConcurrentSend {
-			t.Fatalf("reason = %q, want %q", busy.reason, delegateBusyConcurrentSend)
+		if busy := busyErrorOf(t, outcome.result.Err); busy.Reason != delegateBusyConcurrentSend {
+			t.Fatalf("reason = %q, want %q", busy.Reason, delegateBusyConcurrentSend)
 		}
 	})
 
@@ -515,8 +516,8 @@ func TestDelegateSendTargetBusyCarriesReason(t *testing.T) {
 		c.durable["dlg_target"].PendingStopSeq = 1
 		c.mu.Unlock()
 		_, err := c.ReserveStart(rootDelegateActor(c.rootSessionID), "dlg_target")
-		if busy := busyErrorOf(t, err); busy.reason != delegateBusyStopping {
-			t.Fatalf("reason = %q, want %q", busy.reason, delegateBusyStopping)
+		if busy := busyErrorOf(t, err); busy.Reason != delegateBusyStopping {
+			t.Fatalf("reason = %q, want %q", busy.Reason, delegateBusyStopping)
 		}
 	})
 
@@ -529,11 +530,11 @@ func TestDelegateSendTargetBusyCarriesReason(t *testing.T) {
 		c.mu.Unlock()
 		_, err := c.ReserveStart(rootDelegateActor(c.rootSessionID), "dlg_target")
 		busy := busyErrorOf(t, err)
-		if busy.reason != delegateBusyReclaiming {
-			t.Fatalf("reason = %q, want %q", busy.reason, delegateBusyReclaiming)
+		if busy.Reason != delegateBusyReclaiming {
+			t.Fatalf("reason = %q, want %q", busy.Reason, delegateBusyReclaiming)
 		}
-		if busy.guidance() != delegateBusyRetryShortly || busy.retryAfter <= 0 {
-			t.Fatalf("guidance = %v retryAfter = %v, want a delayed retry", busy.guidance(), busy.retryAfter)
+		if busy.Guidance() != delegateBusyRetryShortly || busy.RetryAfter <= 0 {
+			t.Fatalf("guidance = %v retryAfter = %v, want a delayed retry", busy.Guidance(), busy.RetryAfter)
 		}
 	})
 
@@ -546,11 +547,11 @@ func TestDelegateSendTargetBusyCarriesReason(t *testing.T) {
 		c.mu.Unlock()
 		_, err := c.ReserveStart(rootDelegateActor(c.rootSessionID), "dlg_target")
 		busy := busyErrorOf(t, err)
-		if busy.reason != delegateBusyNotResumable {
-			t.Fatalf("reason = %q, want %q", busy.reason, delegateBusyNotResumable)
+		if busy.Reason != delegateBusyNotResumable {
+			t.Fatalf("reason = %q, want %q", busy.Reason, delegateBusyNotResumable)
 		}
-		if busy.guidance() != delegateBusyDoNotRetry || busy.retryAfter != 0 {
-			t.Fatalf("guidance = %v retryAfter = %v, want no retry", busy.guidance(), busy.retryAfter)
+		if busy.Guidance() != delegateBusyDoNotRetry || busy.RetryAfter != 0 {
+			t.Fatalf("guidance = %v retryAfter = %v, want no retry", busy.Guidance(), busy.RetryAfter)
 		}
 	})
 
@@ -560,8 +561,8 @@ func TestDelegateSendTargetBusyCarriesReason(t *testing.T) {
 		seedDelegateControllerRunning(t, c, "dlg_target", "")
 		_, err := c.ReserveStart(rootDelegateActor(c.rootSessionID), "dlg_target")
 		busy := busyErrorOf(t, err)
-		if busy.reason != delegateBusyConcurrentSend || busy.guidance() != delegateBusyRetryShortly || busy.retryAfter <= 0 {
-			t.Fatalf("reason = %q guidance = %v retryAfter = %v, want concurrent_send delayed retry", busy.reason, busy.guidance(), busy.retryAfter)
+		if busy.Reason != delegateBusyConcurrentSend || busy.Guidance() != delegateBusyRetryShortly || busy.RetryAfter <= 0 {
+			t.Fatalf("reason = %q guidance = %v retryAfter = %v, want concurrent_send delayed retry", busy.Reason, busy.Guidance(), busy.RetryAfter)
 		}
 	})
 
@@ -577,8 +578,8 @@ func TestDelegateSendTargetBusyCarriesReason(t *testing.T) {
 		c.mu.Unlock()
 		_, err := c.ReserveStart(rootDelegateActor(c.rootSessionID), "dlg_target")
 		busy := busyErrorOf(t, err)
-		if busy.reason != delegateBusyLaneHandoff || busy.guidance() != delegateBusyRetryShortly || busy.retryAfter <= 0 {
-			t.Fatalf("reason = %q guidance = %v retryAfter = %v, want lane_handoff delayed retry", busy.reason, busy.guidance(), busy.retryAfter)
+		if busy.Reason != delegateBusyLaneHandoff || busy.Guidance() != delegateBusyRetryShortly || busy.RetryAfter <= 0 {
+			t.Fatalf("reason = %q guidance = %v retryAfter = %v, want lane_handoff delayed retry", busy.Reason, busy.Guidance(), busy.RetryAfter)
 		}
 	})
 
@@ -591,20 +592,20 @@ func TestDelegateSendTargetBusyCarriesReason(t *testing.T) {
 		c.mu.Unlock()
 		_, err := c.ReserveStart(rootDelegateActor(c.rootSessionID), "dlg_target")
 		busy := busyErrorOf(t, err)
-		if busy.reason != delegateBusyClosing || busy.guidance() != delegateBusyDoNotRetry {
-			t.Fatalf("reason = %q guidance = %v, want closing with no retry", busy.reason, busy.guidance())
+		if busy.Reason != delegateBusyClosing || busy.Guidance() != delegateBusyDoNotRetry {
+			t.Fatalf("reason = %q guidance = %v, want closing with no retry", busy.Reason, busy.Guidance())
 		}
 	})
 }
 
 func TestWithBusyReasonTypesOnlyUntypedBusy(t *testing.T) {
 	t.Parallel()
-	if busy := busyErrorOf(t, withBusyReason(errDelegateTargetBusy)); busy.reason != delegateBusyConcurrentSend {
-		t.Fatalf("untyped busy reason = %q, want %q", busy.reason, delegateBusyConcurrentSend)
+	if busy := busyErrorOf(t, withBusyReason(errDelegateTargetBusy)); busy.Reason != delegateBusyConcurrentSend {
+		t.Fatalf("untyped busy reason = %q, want %q", busy.Reason, delegateBusyConcurrentSend)
 	}
 	stopping := busyBecause(delegateBusyStopping)
-	if busy := busyErrorOf(t, withBusyReason(stopping)); busy.reason != delegateBusyStopping {
-		t.Fatalf("typed busy reason = %q, want it kept", busy.reason)
+	if busy := busyErrorOf(t, withBusyReason(stopping)); busy.Reason != delegateBusyStopping {
+		t.Fatalf("typed busy reason = %q, want it kept", busy.Reason)
 	}
 	other := errors.New("boom")
 	if got := withBusyReason(other); !errors.Is(got, other) {
@@ -618,18 +619,18 @@ func TestDelegateBusyGuidanceMatchesWhatHappensNext(t *testing.T) {
 	t.Parallel()
 	for _, reason := range []delegateBusyReason{delegateBusyStopping, delegateBusyConcurrentSend, delegateBusyReclaiming, delegateBusyLaneHandoff} {
 		busy := busyErrorOf(t, busyBecause(reason))
-		if busy.guidance() != delegateBusyRetryShortly || busy.retryAfter <= 0 {
-			t.Fatalf("%s: guidance = %v retryAfter = %v, want a delayed retry", reason, busy.guidance(), busy.retryAfter)
+		if busy.Guidance() != delegateBusyRetryShortly || busy.RetryAfter <= 0 {
+			t.Fatalf("%s: guidance = %v retryAfter = %v, want a delayed retry", reason, busy.Guidance(), busy.RetryAfter)
 		}
 	}
 	finalizing := busyErrorOf(t, finalizationOutwaited())
-	if finalizing.guidance() != delegateBusyRetryShortly || finalizing.retryAfter <= 0 {
-		t.Fatalf("finalizing guidance = %v retryAfter = %v, want a delayed retry", finalizing.guidance(), finalizing.retryAfter)
+	if finalizing.Guidance() != delegateBusyRetryShortly || finalizing.RetryAfter <= 0 {
+		t.Fatalf("finalizing guidance = %v retryAfter = %v, want a delayed retry", finalizing.Guidance(), finalizing.RetryAfter)
 	}
 	for _, reason := range []delegateBusyReason{delegateBusyClosing, delegateBusyNotResumable} {
 		busy := busyErrorOf(t, busyBecause(reason))
-		if busy.guidance() != delegateBusyDoNotRetry || busy.retryAfter != 0 {
-			t.Fatalf("%s: guidance = %v retryAfter = %v, want no retry", reason, busy.guidance(), busy.retryAfter)
+		if busy.Guidance() != delegateBusyDoNotRetry || busy.RetryAfter != 0 {
+			t.Fatalf("%s: guidance = %v retryAfter = %v, want no retry", reason, busy.Guidance(), busy.RetryAfter)
 		}
 	}
 }
@@ -904,7 +905,7 @@ func seedStableToolDelegate(t *testing.T, s *Session, id, parentID string, start
 	_, err := s.delegateController.appendLocked(
 		delegatestore.Event{Kind: delegatestore.EventDelegateCreated, DelegateID: id, Created: &delegatestore.DelegateCreated{Descriptor: descriptor}},
 		delegateControllerRunStartedEvent(id, 1, delegatestore.TriggerInitial, startedAt),
-		delegateRunFinishedEvent(delegateLease{delegateID: id, generation: 1}, delegatestore.OutcomeCompleted, delegatestore.DispositionReported, "", endedAt, delegateDeliveryID(id, 1), &packet),
+		delegatetree.RunFinishedEvent(delegateLeaseToCore(delegateLease{delegateID: id, generation: 1}), delegatestore.OutcomeCompleted, delegatestore.DispositionReported, "", endedAt, delegatetree.DeliveryID(id, 1), &packet),
 	)
 	s.delegateController.mu.Unlock()
 	if err != nil {
@@ -1316,8 +1317,8 @@ func stableReadonlyDescriptor(s *Session, id string) delegatestore.Descriptor {
 
 func seedStableReadonlyFinish(t *testing.T, s *Session, id string, descriptor delegatestore.Descriptor, startedAt time.Time, finish delegateFinish, acknowledge bool) {
 	t.Helper()
-	deliveryID := delegateDeliveryID(id, 1)
-	finished := delegateRunFinishedEvent(delegateLease{delegateID: id, generation: 1}, finish.outcome, finish.disposition, finish.reason, finish.endedAt, deliveryID, finish.packet)
+	deliveryID := delegatetree.DeliveryID(id, 1)
+	finished := delegatetree.RunFinishedEvent(delegateLeaseToCore(delegateLease{delegateID: id, generation: 1}), finish.outcome, finish.disposition, finish.reason, finish.endedAt, deliveryID, finish.packet)
 	finished.RunFinished.Outcome.Error = finish.errorText
 	finished.RunFinished.Outcome.ExhaustionBudget = finish.exhaustionBudget
 	finished.RunFinished.Outcome.ExhaustionLimit = finish.exhaustionLimit
@@ -1745,9 +1746,9 @@ func TestDelegateShell_RestartRepairsCompletionAttentionOnce(t *testing.T) {
 	}
 
 	plan := delegateShellRepairPlan{
-		delegateID:    "dlg_child",
-		storePath:     filepath.Join(jobsDir(tree.controller.stateDir, tree.child.ID()), "jobs.jsonl"),
-		runningJobIDs: []string{rec.JobID},
+		DelegateID:    "dlg_child",
+		StorePath:     filepath.Join(jobsDir(tree.controller.stateDir, tree.child.ID()), "jobs.jsonl"),
+		RunningJobIDs: []string{rec.JobID},
 	}
 	for i := range 2 {
 		if err := executeDelegateShellRepair(plan, time.Unix(200+int64(i), 0).UTC()); err != nil {

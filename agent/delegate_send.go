@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -516,7 +517,7 @@ func populateDelegateSendResult(result *sendMessageResult, packet delegatestore.
 	if result == nil {
 		return
 	}
-	finish := delegatePreparedFinish(packet)
+	finish := delegateFinishFromCore(delegatetree.PreparedFinish(packet))
 	result.Status = delegateOutcomeJobStatus(finish.outcome)
 	result.Reason = finish.reason
 	result.ExhaustionBudget = string(finish.exhaustionBudget)
@@ -694,7 +695,7 @@ func delegateFailedSendResult(started delegateStartCommit, plans delegateMutatio
 		result.Reason = snapshot.lastOutcome.Reason
 		result.Action = "completed"
 	}
-	deliveryID := delegateDeliveryID(started.lease.delegateID, started.lease.generation)
+	deliveryID := delegatetree.DeliveryID(started.lease.delegateID, started.lease.generation)
 	for _, delivery := range plans.deliveries {
 		if delivery.delegateID == started.lease.delegateID && delivery.deliveryID == deliveryID {
 			populateFailedSendResultFromPacket(&result, delivery.packet, nameMap...)

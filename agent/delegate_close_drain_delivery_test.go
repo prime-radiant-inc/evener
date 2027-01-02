@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/supervision"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -900,7 +901,7 @@ func TestDelegateCloseDrainReportsLostInlineResult(t *testing.T) {
 	// acknowledgment is the durable trace of a replay, so it must be absent: the
 	// delivery belongs to a delegate this stop never covered, and its own
 	// reconciliation still has to deliver it.
-	sibling := delegateDeliveryID("dlg_outside", 1)
+	sibling := delegatetree.DeliveryID("dlg_outside", 1)
 	if f.acknowledged(t)[sibling] {
 		t.Fatalf("the close-driven drain acknowledged delivery %q outside its subtree: a close drain must "+
 			"withhold a settled delivery plan and give its claim back, not replay it against a session "+
@@ -1811,7 +1812,7 @@ func pendingDeliveryIDs(c *delegateTreeController, delegateID string) []string {
 func TestHeldDeliveryReturnsToItsPlanWhenTheCarrierIsRefused(t *testing.T) {
 	c, _, held, carrying, waiter := heldDeliveryFixture(t)
 	forged := carrying
-	forged.packet = cloneDelegateTerminalPacket(carrying.packet)
+	forged.packet = delegatetree.CloneTerminalPacket(carrying.packet)
 	forged.packet.Message = []byte(`"forged"`)
 	if _, err := deliverDelegatePacket(forged, nil); err != nil {
 		t.Fatalf("refused carrier: %v", err)

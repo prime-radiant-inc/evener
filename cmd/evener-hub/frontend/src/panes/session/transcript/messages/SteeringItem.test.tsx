@@ -313,7 +313,7 @@ finished the lane
 // The openable shape: a delegate notification is the one block kind whose
 // transcript_ref, when present, names a child session thread, so it is the
 // one that carries the head's Open control. The live producer stamps
-// delegate_id only (delegate_delivery.go / delegate_runtime.go); the parser
+// delegate_id only (delegate_delivery.go / delegate_tree_controller.go); the parser
 // keeps transcript_ref for durable-transcript fidelity, and this fixture
 // exercises that contract shape.
 const DELEGATE_NOTIFICATION_STEERING = `<delegate-notification delegate_id="dlg_7" event="completed" status="completed" transcript_ref="local:ref_x">

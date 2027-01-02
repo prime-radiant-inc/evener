@@ -34,6 +34,9 @@ at most one minute of idle time, once the Hub confirms the session is
 still archived. If the Hub is unavailable, the worker stays open and
 tries again. You can still read the transcript,
 but unarchiving after exit cannot bring back the vendor conversation.
+Pending startup hook context or a hook stop keeps the worker open until
+the first prompt consumes it. A child with a finished background job can
+retire when it can recover the completion notice on its next run.
 
 ### Separate admission from delivery
 

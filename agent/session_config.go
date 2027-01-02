@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/locktrace"
+	"primeradiant.com/evener/agent/internal/retirement"
 	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/mcpconfig"
@@ -501,7 +502,7 @@ type spawnConfig struct {
 	delegateController *delegateTreeController
 	lockTracer         *locktrace.Tracer
 	// retirementController is inherited before initialization can launch work.
-	retirementController *RetirementController
+	retirementController *retirement.Controller
 
 	// delegateRootSessionID identifies the root session that owns the inherited
 	// controller. It is stable across every child construction in the tree.

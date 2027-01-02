@@ -35,7 +35,7 @@ struct NewSessionSheet: View {
                 // while that draft's start is out; a field that looked
                 // editable then would show text the draft never got.
                 let editable = launch.storageLoaded && !launch.submitting
-                PromptSection(launch: launch, focused: $promptFocused, start: start)
+                PromptSection(launch: launch, focused: $promptFocused, start: start, startHint: startHint)
                     .disabled(!editable)
                 LaunchStatusSection(launch: launch, slowStart: slowStart)
                 // A picker that opens takes the prompt's focus away. Otherwise
@@ -92,16 +92,6 @@ struct NewSessionSheet: View {
                         .accessibilityIdentifier("newSession.deleteDraft")
                     }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    InkIconButton("Start", systemImage: "paperplane.fill") {
-                        start()
-                    }
-                    .disabled(launch.startBlockReason != nil)
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .accessibilityHint(startHint ?? Text(verbatim: ""))
-                    .accessibilityIdentifier("newSession.start")
-                }
-                .sharedBackgroundVisibility(.hidden)
             }
         }
         .accessibilityIdentifier("sheet.newSession")
@@ -166,15 +156,20 @@ struct NewSessionSheet: View {
 
 // MARK: Prompt
 
-/// The first message: the largest thing on the sheet, growing with its text.
+/// The first message, as the regular composer: one glass capsule with the
+/// "+" menu, the prompt that grows with its text, Start at its trailing
+/// edge, and the model one tap away in its footer. Under it, the staged
+/// attachments as chips.
 private struct PromptSection: View {
     let launch: LaunchStore
     @Binding var focused: Bool
     let start: () -> Void
+    let startHint: Text?
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var selection = ComposerSelection()
     @State private var completionProblem: ComposerProblem?
+    @State private var attachmentProblem: String?
 
     var body: some View {
         let mentions = launch.promptMentions
@@ -184,34 +179,56 @@ private struct PromptSection: View {
             return NSRange(range, in: launch.prompt)
         }
         Section {
-            ComposerTextView(
-                text: { launch.prompt }, didEdit: { launch.setPrompt($0, replacing: $1, typing: true) },
-                selection: $selection,
-                focused: $focused,
-                mentions: { mentions },
-                attachmentRanges: { attachmentRanges },
-                accessibilityIdentifier: "newSession.prompt",
-                accessibilityLabel: String(localized: "Prompt", comment: "Accessibility label of the New session prompt."),
-                minLines: dynamicTypeSize.isAccessibilitySize ? 2 : 3,
-                lines: dynamicTypeSize.isAccessibilitySize ? 4 : 8,
-                enterToSend: false, send: {}, steer: {}, commandReturn: start
-            )
-            .overlay(alignment: .topLeading) {
-                if launch.prompt.isEmpty {
-                    Text("What should the agent do?", comment: "Placeholder of the New session prompt.")
-                        .textStyle(.message)
-                        .foregroundStyle(.placeholder)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 8) {
+                // The prompt is a field of several lines, so the capsule stays
+                // open: the prompt above, the model and Start on the row under it.
+                ComposerCapsule(stacksField: true) {
+                    LaunchAddMenu(launch: launch, selection: $selection.target, problem: $attachmentProblem) { symbol in
+                        insert(symbol)
+                        focused = true
+                    }
+                } field: {
+                    // One column, as in the conversation's composer: the strip
+                    // above the text, or the capsule would stack one over the other.
+                    VStack(alignment: .leading, spacing: 8) {
+                        CompletionStrip(target: .launch(launch), selection: $selection.target, focused: focused,
+                                        problem: $completionProblem)
+                        ComposerTextView(
+                            text: { launch.prompt }, didEdit: { launch.setPrompt($0, replacing: $1, typing: true) },
+                            selection: $selection,
+                            focused: $focused,
+                            mentions: { mentions },
+                            attachmentRanges: { attachmentRanges },
+                            accessibilityIdentifier: "newSession.prompt",
+                            accessibilityLabel: String(localized: "Prompt", comment: "Accessibility label of the New session prompt."),
+                            minLines: dynamicTypeSize.isAccessibilitySize ? 2 : 3,
+                            lines: dynamicTypeSize.isAccessibilitySize ? 4 : 8,
+                            enterToSend: false, send: {}, steer: {}, commandReturn: start
+                        )
+                        .overlay(alignment: .topLeading) {
+                            if launch.prompt.isEmpty {
+                                Text("What should the agent do?", comment: "Placeholder of the New session prompt.")
+                                    .textStyle(.message)
+                                    .foregroundStyle(.placeholder)
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                    }
+                } action: {
+                    InkIconButton("Start", systemImage: "paperplane.fill") {
+                        start()
+                    }
+                    .disabled(launch.startBlockReason != nil)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .accessibilityHint(startHint ?? Text(verbatim: ""))
+                    .accessibilityIdentifier("newSession.start")
+                } footer: {
+                    LaunchModelEntry(launch: launch, openingPicker: { focused = false })
                 }
+                LaunchAttachmentChips(launch: launch, problem: attachmentProblem)
             }
             .padding(.vertical, 4)
-            CompletionStrip(target: .launch(launch), selection: $selection.target, focused: focused,
-                            problem: $completionProblem)
-            LaunchAttachmentRow(launch: launch, selection: $selection.target) { symbol in
-                insert(symbol)
-                focused = true
-            }
         }
     }
 
@@ -222,6 +239,51 @@ private struct PromptSection: View {
         let next = prompt.replacingCharacters(in: range, with: text)
         launch.setPrompt(next, replacing: NSRange(range, in: prompt))
         selection.target = TextSelection(insertionPoint: next.index(next.startIndex, offsetBy: offset))
+    }
+}
+
+/// The model the session would start on, as one quiet entry in the composer's
+/// footer; it opens the catalog. An installed harness brings its own model,
+/// and the hub refuses a chosen one there, so the entry is not offered.
+private struct LaunchModelEntry: View {
+    let launch: LaunchStore
+    let openingPicker: () -> Void
+
+    var body: some View {
+        if !launch.knownForeignHarness {
+            NavigationLink {
+                ModelPicker(launch: launch)
+                    .onAppear(perform: openingPicker)
+            } label: {
+                HStack(alignment: .center, spacing: 3) {
+                    if let model = launch.model {
+                        LaunchWords.model(model)
+                    } else {
+                        LaunchWords.hubDefault
+                    }
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(.caption2, design: .default, weight: .semibold))
+                        .foregroundStyle(Theme.inkTertiary)
+                        .accessibilityHidden(true)
+                }
+                .textStyle(.supporting)
+                .foregroundStyle(Theme.inkSecondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(minHeight: Metrics.minimumTarget, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            // The label names the model, so a change is heard and read back.
+            .accessibilityLabel(modelName)
+            .accessibilityIdentifier("newSession.model")
+        }
+    }
+
+    /// The model the session would start on, for VoiceOver.
+    private var modelName: Text {
+        let name = launch.model.map(LaunchWords.modelName) ?? String(localized: "Hub default", comment: "Value of a New session row left to the hub's default.")
+        return Text("Model, \(name)")
     }
 }
 
@@ -388,24 +450,8 @@ private struct SetupSection: View {
             }
             .accessibilityIdentifier("newSession.project")
             // The model is a native launch option; an installed harness
-            // brings its own, and the hub refuses a chosen one there.
-            if !launch.knownForeignHarness {
-                NavigationLink {
-                    ModelPicker(launch: launch)
-                        .onAppear(perform: openingPicker)
-                } label: {
-                    LabeledContent {
-                        ModelValue(launch: launch)
-                    } label: {
-                        Label {
-                            Text("Model", comment: "Label of the New session row for the model.")
-                        } icon: {
-                            Image(systemName: "cpu")
-                        }
-                    }
-                }
-                .accessibilityIdentifier("newSession.model")
-            }
+            // brings its own, and the hub refuses a chosen one there. The
+            // model is chosen from the composer's footer, beside the prompt.
             // The effort is its own row while the chosen model offers one,
             // so it changes without reopening the catalog.
             if !launch.knownForeignHarness, !launch.efforts.isEmpty {
@@ -548,19 +594,6 @@ private struct SetupFooter: View {
         }
         .textStyle(.caption)
         .foregroundStyle(Theme.inkSecondary)
-    }
-}
-
-/// The chosen model, or the hub's default.
-private struct ModelValue: View {
-    let launch: LaunchStore
-
-    var body: some View {
-        if let model = launch.model {
-            LaunchWords.model(model).foregroundStyle(Theme.ink)
-        } else {
-            LaunchWords.hubDefault.foregroundStyle(Theme.inkSecondary)
-        }
     }
 }
 

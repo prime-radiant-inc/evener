@@ -136,6 +136,12 @@ public final class QuestionStore {
         setResolution(answer.freeDraft.map { .free(text: $0) }, for: key)
     }
 
+    /// Whether a typed answer was set aside when an option was chosen over it.
+    public func hasOwnAnswerSetAside(for key: AskQuestion.ID) -> Bool {
+        guard let answer = answers[key], case .option = answer.resolution else { return false }
+        return answer.freeDraft != nil
+    }
+
     public func setNote(_ note: String, for key: AskQuestion.ID) {
         guard !isSending(key) else { return }
         answers[key, default: AskAnswer()].note = note

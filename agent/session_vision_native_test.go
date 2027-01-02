@@ -22,6 +22,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/model/vision"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
@@ -51,7 +52,7 @@ func TestDescribeImage_StillDescribesPDFsWhenSessionModelSeesImages(t *testing.T
 	result := sess.describeImageCall(context.Background(), tool.ExecResult{
 		ImageData: []byte("%PDF-1.4 fake"), ImageMediaType: "application/pdf", ImagePrompt: "describe it",
 	})
-	if result.outcome != visionSideChannelSuccess || result.description != "session-described" {
+	if result.Outcome != vision.SideChannelSuccess || result.Description != "session-described" {
 		t.Fatalf("PDF result = %+v, want the side-channel description", result)
 	}
 	reqs := openai.Requests()
@@ -79,7 +80,7 @@ func TestDescribeImage_AnthropicPDFToolResultSkipsTheSideChannel(t *testing.T) {
 	result := sess.describeImageCall(context.Background(), tool.ExecResult{
 		ImageData: pdf, ImageMediaType: "application/pdf",
 	})
-	if result.outcome != visionSideChannelSuccess || result.description != "" {
+	if result.Outcome != vision.SideChannelSuccess || result.Description != "" {
 		t.Fatalf("result = %+v, want the native-delivery skip", result)
 	}
 	if reqs := anthropic.Requests(); len(reqs) != 0 {
@@ -106,7 +107,7 @@ func TestDescribeImage_TextOnlyPrimaryModelRunsSideChannel(t *testing.T) {
 	sess := newSession(t, withClient(newEmbeddedVisionClient(openai)), withProfile(NewOpenAIProfile("o3-mini")))
 
 	result := sess.describeImageCall(context.Background(), visionImageResult())
-	if result.outcome != visionSideChannelSuccess || result.description != "session-described" {
+	if result.Outcome != vision.SideChannelSuccess || result.Description != "session-described" {
 		t.Fatalf("text-only primary result = %+v, want side-channel description", result)
 	}
 	if len(openai.Requests()) != 1 {
@@ -155,7 +156,7 @@ func TestDescribeImage_FallsBackToSessionModelWhenConfiguredRouteFails(t *testin
 	sess := newVisionRouteSession(t, "gpt-5.2", openai, anthropic)
 
 	result := sess.describeImageCall(context.Background(), visionImageResult())
-	if result.outcome != visionSideChannelSuccess || result.description != "session-described" {
+	if result.Outcome != vision.SideChannelSuccess || result.Description != "session-described" {
 		t.Fatalf("fallback result = %+v, want the session model's description", result)
 	}
 	if len(anthropic.Requests()) != 1 {
@@ -180,8 +181,8 @@ func TestDescribeImage_NoSessionFallbackWhenSessionModelCannotSeeImages(t *testi
 	sess := newVisionRouteSession(t, "m", openai, anthropic)
 
 	result := sess.describeImageCall(context.Background(), visionImageResult())
-	if result.outcome != visionSideChannelProviderFailure {
-		t.Fatalf("text-only main outcome = %v, want provider failure", result.outcome)
+	if result.Outcome != vision.SideChannelProviderFailure {
+		t.Fatalf("text-only main outcome = %v, want provider failure", result.Outcome)
 	}
 	if len(anthropic.Requests()) != 1 {
 		t.Fatalf("configured-route calls = %d, want 1", len(anthropic.Requests()))
@@ -218,8 +219,8 @@ func TestDescribeImage_TextOnlySessionRefusesToDescribeOnRouteRefusal(t *testing
 	sess := newVisionRouteSession(t, "m", openai, anthropic)
 
 	result := sess.describeImageCall(context.Background(), visionImageResult())
-	if result.outcome != visionSideChannelProviderFailure {
-		t.Fatalf("text-only refusal outcome = %v, want provider failure", result.outcome)
+	if result.Outcome != vision.SideChannelProviderFailure {
+		t.Fatalf("text-only refusal outcome = %v, want provider failure", result.Outcome)
 	}
 	if len(anthropic.Requests()) != 1 {
 		t.Fatalf("configured-route calls = %d, want 1", len(anthropic.Requests()))
@@ -241,8 +242,8 @@ func TestDescribeImage_PDFRouteRefusalNeverFallsBackToAnImageOnlySessionModel(t 
 	result := sess.describeImageCall(context.Background(), tool.ExecResult{
 		ImageData: []byte("%PDF-1.4 fake"), ImageMediaType: "application/pdf",
 	})
-	if result.outcome != visionSideChannelProviderFailure {
-		t.Fatalf("PDF refusal outcome = %v, want provider failure", result.outcome)
+	if result.Outcome != vision.SideChannelProviderFailure {
+		t.Fatalf("PDF refusal outcome = %v, want provider failure", result.Outcome)
 	}
 	if len(anthropic.Requests()) != 1 {
 		t.Fatalf("configured-route calls = %d, want 1", len(anthropic.Requests()))
@@ -264,8 +265,8 @@ func TestDescribeImage_PDFRouteFailureDoesNotRetryOnAnImageOnlySessionModel(t *t
 	result := sess.describeImageCall(context.Background(), tool.ExecResult{
 		ImageData: []byte("%PDF-1.4 fake"), ImageMediaType: "application/pdf",
 	})
-	if result.outcome != visionSideChannelProviderFailure {
-		t.Fatalf("PDF route failure outcome = %v, want provider failure", result.outcome)
+	if result.Outcome != vision.SideChannelProviderFailure {
+		t.Fatalf("PDF route failure outcome = %v, want provider failure", result.Outcome)
 	}
 	if len(anthropic.Requests()) != 1 {
 		t.Fatalf("configured-route calls = %d, want 1", len(anthropic.Requests()))
@@ -288,7 +289,7 @@ func TestDescribeImage_PDFRouteRefusalFallsBackToADocumentCapableSessionModel(t 
 	result := sess.describeImageCall(context.Background(), tool.ExecResult{
 		ImageData: []byte("%PDF-1.4 fake"), ImageMediaType: "application/pdf",
 	})
-	if result.outcome != visionSideChannelSuccess || result.description != "session pdf description" {
+	if result.Outcome != vision.SideChannelSuccess || result.Description != "session pdf description" {
 		t.Fatalf("PDF refusal fallback result = %+v, want the session model's description", result)
 	}
 	if len(anthropic.Requests()) != 1 {
@@ -312,7 +313,7 @@ func TestDescribeImage_PDFRouteFailureRetriesOnADocumentCapableSessionModel(t *t
 	result := sess.describeImageCall(context.Background(), tool.ExecResult{
 		ImageData: []byte("%PDF-1.4 fake"), ImageMediaType: "application/pdf",
 	})
-	if result.outcome != visionSideChannelSuccess || result.description != "session pdf description" {
+	if result.Outcome != vision.SideChannelSuccess || result.Description != "session pdf description" {
 		t.Fatalf("PDF retry result = %+v, want the session model's description", result)
 	}
 	if len(anthropic.Requests()) != 1 {
@@ -354,8 +355,8 @@ func TestDescribeImage_UnroutableRouteBlindSessionModelReportsUnavailable(t *tes
 		withConfig(SessionConfig{VisionModel: "nosuchprov/vision-missing"}))
 
 	result := sess.describeImageCall(context.Background(), visionImageResult())
-	if result.outcome != visionSideChannelProviderFailure {
-		t.Fatalf("unroutable-route blind-session outcome = %v, want provider failure", result.outcome)
+	if result.Outcome != vision.SideChannelProviderFailure {
+		t.Fatalf("unroutable-route blind-session outcome = %v, want provider failure", result.Outcome)
 	}
 	if len(openai.Requests()) != 0 {
 		t.Fatalf("blind session received %d describe calls", len(openai.Requests()))
@@ -479,8 +480,8 @@ func TestDescribeImage_RouteFailureDoesNotRetryMediaOnAnInheritedRowProfile(t *t
 		withConfig(SessionConfig{VisionModel: "anthropic/claude-route-x"}))
 
 	result := sess.describeImageCall(context.Background(), visionImageResult())
-	if result.outcome != visionSideChannelProviderFailure {
-		t.Fatalf("route-failure outcome = %v, want provider failure", result.outcome)
+	if result.Outcome != vision.SideChannelProviderFailure {
+		t.Fatalf("route-failure outcome = %v, want provider failure", result.Outcome)
 	}
 	if len(anthropic.Requests()) != 1 {
 		t.Fatalf("configured-route calls = %d, want 1", len(anthropic.Requests()))
@@ -590,7 +591,7 @@ func TestDescribeImage_MismatchedRegistriesKeepTheSideChannel(t *testing.T) {
 		withConfig(SessionConfig{ModelFallbacks: []string{"fb-1"}}))
 
 	result := sess.describeImageCall(context.Background(), visionImageResult())
-	if result.outcome != visionSideChannelSuccess || result.description != "a png" {
+	if result.Outcome != vision.SideChannelSuccess || result.Description != "a png" {
 		t.Fatalf("client-registry result = %+v, want the side-channel description", result)
 	}
 	if len(gwAdapter.Requests()) != 1 {
@@ -632,7 +633,7 @@ func TestDescribeImage_MismatchedRegistryProfileDoesNotSkipForThePrimaryAlone(t 
 	sess := newSession(t, withClient(client), withProfile(sessionProfile))
 
 	result := sess.describeImageCall(context.Background(), visionImageResult())
-	if result.outcome != visionSideChannelSuccess || result.description != "a png" {
+	if result.Outcome != vision.SideChannelSuccess || result.Description != "a png" {
 		t.Fatalf("primary-mismatch result = %+v, want the side-channel description", result)
 	}
 	if len(gwAdapter.Requests()) != 1 {
@@ -650,8 +651,8 @@ func TestDescribeImage_AllModelsRefusedMakesNoExtraSessionAttempt(t *testing.T) 
 	sess := newVisionRouteSession(t, "gpt-5.2", openai, anthropic)
 
 	result := sess.describeImageCall(context.Background(), visionImageResult())
-	if result.outcome != visionSideChannelProviderFailure {
-		t.Fatalf("all-refused outcome = %v, want provider failure", result.outcome)
+	if result.Outcome != vision.SideChannelProviderFailure {
+		t.Fatalf("all-refused outcome = %v, want provider failure", result.Outcome)
 	}
 	if len(anthropic.Requests()) != 1 || len(openai.Requests()) != 1 {
 		t.Fatalf("calls = anthropic %d, session %d; want 1 each with no third attempt", len(anthropic.Requests()), len(openai.Requests()))
@@ -671,8 +672,8 @@ func TestDescribeImage_UnservableRouteReroutesWithoutRetry(t *testing.T) {
 		withConfig(SessionConfig{VisionModel: "nosuchprov/vision-missing"}))
 
 	result := sess.describeImageCall(context.Background(), visionImageResult())
-	if result.outcome != visionSideChannelProviderFailure {
-		t.Fatalf("rerouted failure outcome = %v, want provider failure", result.outcome)
+	if result.Outcome != vision.SideChannelProviderFailure {
+		t.Fatalf("rerouted failure outcome = %v, want provider failure", result.Outcome)
 	}
 	reqs := openai.Requests()
 	if len(reqs) != 1 {
@@ -690,8 +691,8 @@ func TestDescribeImage_RefusalFallbackFailureDoesNotRetryTheSessionModel(t *test
 	sess := newVisionRouteSession(t, "gpt-5.2", openai, anthropic)
 
 	result := sess.describeImageCall(context.Background(), visionImageResult())
-	if result.outcome != visionSideChannelProviderFailure {
-		t.Fatalf("refusal fallback failure outcome = %v, want provider failure", result.outcome)
+	if result.Outcome != vision.SideChannelProviderFailure {
+		t.Fatalf("refusal fallback failure outcome = %v, want provider failure", result.Outcome)
 	}
 	if len(anthropic.Requests()) != 1 || len(openai.Requests()) != 1 {
 		t.Fatalf("calls = anthropic %d, session %d; want 1 each with no retry", len(anthropic.Requests()), len(openai.Requests()))
@@ -711,8 +712,8 @@ func TestDescribeImage_OwnedTimeoutDoesNotRetryOnTheSessionModel(t *testing.T) {
 		}))
 
 	result := sess.describeImageCall(context.Background(), visionImageResult())
-	if result.outcome != visionSideChannelOwnedTimeout {
-		t.Fatalf("timeout outcome = %v, want owned timeout", result.outcome)
+	if result.Outcome != vision.SideChannelOwnedTimeout {
+		t.Fatalf("timeout outcome = %v, want owned timeout", result.Outcome)
 	}
 	if len(openai.Requests()) != 0 {
 		t.Fatalf("timeout retried on the session model: %d calls", len(openai.Requests()))
@@ -770,7 +771,7 @@ func visionModelOf(reqs []llm.Request) string {
 func assertNativeVisionSkip(t *testing.T, sess *Session, adapter *fakeErrAdapter) {
 	t.Helper()
 	result := sess.describeImageCall(context.Background(), visionImageResult())
-	if result.outcome != visionSideChannelSuccess || result.description != "" {
+	if result.Outcome != vision.SideChannelSuccess || result.Description != "" {
 		t.Fatalf("native-vision result = %+v, want success with no description", result)
 	}
 	if len(adapter.Requests()) != 0 {
@@ -832,19 +833,19 @@ func TestDescribeImage_ProviderFailureExposesOnlyStructuredCause(t *testing.T) {
 	t.Parallel()
 	sess := newVisionProviderFailureSession(t, visionRouteError("openai"))
 
-	var result visionSideChannelResult
+	var result vision.SideChannelResult
 	msgs := visionWarningMessages(sess, func() {
 		result = sess.describeImageCall(context.Background(), visionImageResult())
 	})
-	if result.outcome != visionSideChannelProviderFailure {
-		t.Fatalf("outcome = %v, want provider failure", result.outcome)
+	if result.Outcome != vision.SideChannelProviderFailure {
+		t.Fatalf("outcome = %v, want provider failure", result.Outcome)
 	}
 	for _, m := range msgs {
 		if strings.Contains(m, "vision route exploded") {
 			t.Fatalf("warning message = %q, want the provider's own text kept out", m)
 		}
 	}
-	steering := visionFailureSteering("/tmp/a.png", result)
+	steering := vision.FailureSteering("/tmp/a.png", result)
 	if !strings.Contains(steering, "status 500") {
 		t.Fatalf("steering = %q, want the structured status", steering)
 	}
@@ -862,14 +863,14 @@ func TestDescribeImage_CredentialEchoStaysOutOfSteeringAndWarning(t *testing.T) 
 	raw := map[string]any{"error": map[string]any{"code": "invalid_api_key"}}
 	sess := newVisionProviderFailureSession(t, llm.ErrorFromHTTPStatus("openai", 401, "invalid x-api-key "+echoed, raw, nil))
 
-	var result visionSideChannelResult
+	var result vision.SideChannelResult
 	msgs := visionWarningMessages(sess, func() {
 		result = sess.describeImageCall(context.Background(), visionImageResult())
 	})
-	if result.outcome != visionSideChannelProviderFailure {
-		t.Fatalf("outcome = %v, want provider failure", result.outcome)
+	if result.Outcome != vision.SideChannelProviderFailure {
+		t.Fatalf("outcome = %v, want provider failure", result.Outcome)
 	}
-	steering := visionFailureSteering("/tmp/a.png", result)
+	steering := vision.FailureSteering("/tmp/a.png", result)
 	if strings.Contains(steering, echoed) {
 		t.Fatalf("steering = %q, want the echoed credential kept out", steering)
 	}
@@ -889,14 +890,14 @@ func TestDescribeImage_UntypedFailureWarningStaysSanitized(t *testing.T) {
 	t.Parallel()
 	sess := newVisionProviderFailureSession(t, errors.New("dial https://request.example/secret failed"))
 
-	var result visionSideChannelResult
+	var result vision.SideChannelResult
 	msgs := visionWarningMessages(sess, func() {
 		result = sess.describeImageCall(context.Background(), visionImageResult())
 	})
-	if result.outcome != visionSideChannelProviderFailure {
-		t.Fatalf("outcome = %v, want provider failure", result.outcome)
+	if result.Outcome != vision.SideChannelProviderFailure {
+		t.Fatalf("outcome = %v, want provider failure", result.Outcome)
 	}
-	if steering := visionFailureSteering("/tmp/a.png", result); strings.Contains(steering, "request.example") {
+	if steering := vision.FailureSteering("/tmp/a.png", result); strings.Contains(steering, "request.example") {
 		t.Fatalf("steering = %q, want the untyped error's details kept out", steering)
 	}
 	if slices.ContainsFunc(msgs, func(m string) bool {

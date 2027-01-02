@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/hubtool"
 	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -88,8 +89,8 @@ func delegateSendTool(ctx context.Context, s *Session, args map[string]any, maxC
 	// context and can unwrap StructuredResult with exact StructuredResultSource
 	// fidelity.
 	sendSpec, _ := ctx.Value(ctxInlineDelegateSendSpecKey{}).(*inlineDelegateSendSpec)
-	if sendSpec == nil && s.addressesPeer(target) {
-		return s.sendToPeer(ctx, args)
+	if sendSpec == nil && hubtool.AddressesPeer(target, s.peerMessagingEnabled()) {
+		return s.hub.SendToPeer(ctx, sessionHubHost{s: s}, args)
 	}
 	wait := 0
 	if n, ok := tool.IntArg(args, "max_wait_ms"); ok {
