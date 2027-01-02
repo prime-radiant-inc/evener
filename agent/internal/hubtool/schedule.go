@@ -55,11 +55,25 @@ func ScheduleDefinition(name string) llm.ToolDefinition {
 							"type":        "string",
 							"description": "Absolute working directory; required unless session names an existing ref.",
 						},
-						"prompt":    map[string]any{"type": "string"},
-						"grace":     map[string]any{"type": "string"},
-						"max_run":   map[string]any{"type": "string"},
-						"keep_runs": map[string]any{"type": "integer"},
-						"enabled":   map[string]any{"type": "boolean"},
+						"prompt": map[string]any{"type": "string"},
+						"grace":  map[string]any{"type": "string"},
+						"max_run": map[string]any{
+							"type":        "string",
+							"description": "Longest run before the hub interrupts it. `maxRun` from schedule get is accepted as the same field.",
+						},
+						"maxRun": map[string]any{
+							"type":        "string",
+							"description": "Alias of max_run, matching the name returned by schedule get.",
+						},
+						"keep_runs": map[string]any{
+							"type":        "integer",
+							"description": "How many past runs to keep. `keepRuns` from schedule get is accepted as the same field.",
+						},
+						"keepRuns": map[string]any{
+							"type":        "integer",
+							"description": "Alias of keep_runs, matching the name returned by schedule get.",
+						},
+						"enabled": map[string]any{"type": "boolean"},
 					},
 				},
 				"limit":  map[string]any{"type": "integer", "default": 20},
@@ -75,18 +89,20 @@ type scheduleToolArgs struct {
 	Action string `json:"action"`
 	ID     string `json:"id"`
 	Job    *struct {
-		Name     string `json:"name"`
-		Cron     string `json:"cron"`
-		Timezone string `json:"timezone"`
-		Session  string `json:"session"`
-		Model    string `json:"model"`
-		Effort   string `json:"effort"`
-		CWD      string `json:"cwd"`
-		Prompt   string `json:"prompt"`
-		Grace    string `json:"grace"`
-		MaxRun   string `json:"max_run"`
-		KeepRuns *int   `json:"keep_runs"`
-		Enabled  *bool  `json:"enabled"`
+		Name          string `json:"name"`
+		Cron          string `json:"cron"`
+		Timezone      string `json:"timezone"`
+		Session       string `json:"session"`
+		Model         string `json:"model"`
+		Effort        string `json:"effort"`
+		CWD           string `json:"cwd"`
+		Prompt        string `json:"prompt"`
+		Grace         string `json:"grace"`
+		MaxRun        string `json:"max_run"`
+		MaxRunCamel   string `json:"maxRun"`
+		KeepRuns      *int   `json:"keep_runs"`
+		KeepRunsCamel *int   `json:"keepRuns"`
+		Enabled       *bool  `json:"enabled"`
 	} `json:"job"`
 	Limit  int    `json:"limit"`
 	Offset int    `json:"offset"`
@@ -111,11 +127,19 @@ func DecodeSchedule(args map[string]any) (appwire.ScheduleRequest, error) {
 		Offset: decoded.Offset,
 	}
 	if job := decoded.Job; job != nil {
+		maxRun, err := coalesceScheduleString("max_run", job.MaxRun, "maxRun", job.MaxRunCamel)
+		if err != nil {
+			return appwire.ScheduleRequest{}, err
+		}
+		keepRuns, err := coalesceScheduleInt("keep_runs", job.KeepRuns, "keepRuns", job.KeepRunsCamel)
+		if err != nil {
+			return appwire.ScheduleRequest{}, err
+		}
 		req.Job = &appwire.ScheduleJobInput{
 			Name: job.Name, Cron: job.Cron, Timezone: job.Timezone, Session: job.Session,
 			Model: job.Model, Effort: job.Effort, CWD: job.CWD, Prompt: job.Prompt,
-			Grace: job.Grace, MaxRun: job.MaxRun,
-			KeepRuns: job.KeepRuns, Enabled: job.Enabled,
+			Grace: job.Grace, MaxRun: maxRun,
+			KeepRuns: keepRuns, Enabled: job.Enabled,
 		}
 	}
 	if err := req.Validate(); err != nil {
@@ -140,6 +164,26 @@ func DecodeSchedule(args map[string]any) (appwire.ScheduleRequest, error) {
 		}
 	}
 	return req, nil
+}
+
+func coalesceScheduleString(snakeName, snake, camelName, camel string) (string, error) {
+	if snake != "" && camel != "" && snake != camel {
+		return "", appwire.InvalidParams(snakeName + " and " + camelName + " must match")
+	}
+	if snake != "" {
+		return snake, nil
+	}
+	return camel, nil
+}
+
+func coalesceScheduleInt(snakeName string, snake *int, camelName string, camel *int) (*int, error) {
+	if snake != nil && camel != nil && *snake != *camel {
+		return nil, appwire.InvalidParams(snakeName + " and " + camelName + " must match")
+	}
+	if snake != nil {
+		return snake, nil
+	}
+	return camel, nil
 }
 
 // ScheduleResult exposes only the schedule payload on success.

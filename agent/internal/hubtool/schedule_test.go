@@ -45,7 +45,7 @@ func TestDefScheduleSchema(t *testing.T) {
 	if err := json.Unmarshal(root.Properties["job"], &job); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"name", "cron", "timezone", "session", "cwd", "model", "effort", "prompt", "grace", "max_run", "keep_runs", "enabled"} {
+	for _, key := range []string{"name", "cron", "timezone", "session", "cwd", "model", "effort", "prompt", "grace", "max_run", "maxRun", "keep_runs", "keepRuns", "enabled"} {
 		if job.Properties[key] == nil {
 			t.Errorf("job.%s missing", key)
 		}
@@ -63,6 +63,7 @@ func TestDefScheduleSchema(t *testing.T) {
 		valid bool
 	}{
 		{`{"action":"create","job":{"cron":"@daily","timezone":"UTC","max_run":"45m","keep_runs":10}}`, true},
+		{`{"action":"update","id":"morning","job":{"cron":"@daily","timezone":"UTC","maxRun":"45m","keepRuns":20}}`, true},
 		{`{"action":"create","job":{"cron":"@daily","timezone":"UTC","sandbox":"off"}}`, false},
 		{`{"action":"list","extra":true}`, false},
 		{`{"action":"create","job":{"unknown":"x"}}`, false},
@@ -96,6 +97,17 @@ func TestScheduleToolRequest(t *testing.T) {
 			t.Fatalf("explicit=%v: job = %+v", explicit, req.Job)
 		}
 	}
+	fromGet, err := DecodeSchedule(map[string]any{
+		"action": "update",
+		"id":     "morning",
+		"job": map[string]any{
+			"name": "morning", "cron": "@daily", "timezone": "UTC", "session": "sticky",
+			"prompt": "changed", "grace": "5m", "maxRun": "45m", "keepRuns": 20, "enabled": true,
+		},
+	})
+	if err != nil || fromGet.Job == nil || fromGet.Job.MaxRun != "45m" || fromGet.Job.KeepRuns == nil || *fromGet.Job.KeepRuns != 20 {
+		t.Fatalf("get names = %+v, err = %v", fromGet.Job, err)
+	}
 }
 
 func TestScheduleToolInvalidArguments(t *testing.T) {
@@ -108,6 +120,8 @@ func TestScheduleToolInvalidArguments(t *testing.T) {
 		{"action": "list", "limit": json.Number("9223372036854775808")},
 		{"action": "create", "job": map[string]any{"keep_runs": 2.5}},
 		{"action": "create", "job": map[string]any{"sandbox": "off"}},
+		{"action": "create", "job": map[string]any{"max_run": "45m", "maxRun": "1h"}},
+		{"action": "create", "job": map[string]any{"keep_runs": 10, "keepRuns": 20}},
 	} {
 		_, err := DecodeSchedule(args)
 		if wire, ok := errors.AsType[appwire.WireError](err); !ok || wire.Code != appwire.CodeInvalidParams {
