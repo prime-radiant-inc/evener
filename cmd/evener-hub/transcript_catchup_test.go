@@ -341,6 +341,9 @@ func TestTranscriptCatchupInstalled(t *testing.T) {
 			if err != nil || batch.attempted > 2 || batch.inspected > 128 {
 				t.Fatalf("wake %d: %+v %v", wake, batch, err)
 			}
+			if !batch.preparing && !batch.wrapped && batch.archived != 2 {
+				t.Fatalf("wake %d stopped before filling both archive slots: %+v", wake, batch)
+			}
 			t.Logf("wake %d: %+v", wake, batch)
 			if batch.wrapped {
 				break

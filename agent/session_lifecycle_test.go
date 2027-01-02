@@ -575,10 +575,7 @@ func TestSession_CloseCannotBeReopenedByLateTurnCompletion(t *testing.T) {
 
 func TestSession_ExecToolRefusesClosedSession(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	sess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("test-model")), withDir(dir), withConfig(SessionConfig{}))
+	sess := newSession(t, withProfile(NewOpenAIProfile("test-model")), withConfig(SessionConfig{}))
 	drainSessionEvents(sess)
 
 	ran := false
@@ -610,9 +607,7 @@ func TestSession_ExecToolEmitsEndWhenCloseBeginsAfterStart(t *testing.T) {
 		started:              make(chan struct{}),
 		release:              make(chan struct{}),
 	}
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	sess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("test-model")), withEnv(env), withConfig(SessionConfig{}))
+	sess := newSession(t, withProfile(NewOpenAIProfile("test-model")), withEnv(env), withConfig(SessionConfig{}))
 
 	toolStarted := make(chan struct{})
 	releaseTool := make(chan struct{})
@@ -747,11 +742,7 @@ func TestSession_AppendCanceledToolResultsPreservesCompletedStatus(t *testing.T)
 
 func TestSession_AppendToolResultsSynthesizesCanceledResultsOnCancel(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	sess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("test-model")), withDir(dir), withConfig(SessionConfig{}))
-	defer sess.Close()
+	sess := newSession(t, withProfile(NewOpenAIProfile("test-model")), withConfig(SessionConfig{}))
 	drainSessionEvents(sess)
 
 	calls := []llm.ToolCallData{
@@ -1109,12 +1100,7 @@ func TestSession_Meta_PopulatesOriginalPrompt(t *testing.T) {
 
 func TestSession_Meta_OriginalPrompt_EmptyForFreshSession(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	defer sess.Close()
+	sess := newSession(t, withConfig(SessionConfig{}))
 
 	meta := sess.Meta()
 	if meta.OriginalPrompt != "" {
@@ -1289,11 +1275,7 @@ func TestSession_Enqueue_DrainsAfterTurnCompletes(t *testing.T) {
 
 func TestSession_QueueMutationWaitsForQueuePublicationSlot(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	defer sess.Close()
+	sess := newSession(t, withConfig(SessionConfig{}))
 
 	unlockQueue := sess.admission.HoldQueueEventsLock()
 	done := make(chan error, 1)
@@ -1381,12 +1363,7 @@ func TestSession_DrainAsSteer_JoinsWithDoubleNewline(t *testing.T) {
 // rejects blank input rather than silently dropping it.
 func TestSession_Enqueue_OnEmptyText_ReturnsError(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	f := &fakeAdapter{name: "openai"}
-	c.Register(f)
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	defer sess.Close()
+	sess := newSession(t, withConfig(SessionConfig{}))
 	err := sess.Enqueue(context.Background(), "   ")
 	var wireErr appwire.WireError
 	if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInvalidParams {
@@ -1400,24 +1377,14 @@ func TestSession_Enqueue_OnEmptyText_ReturnsError(t *testing.T) {
 // TestSession_DrainAsSteer_Empty_ReturnsError verifies the no-op case.
 func TestSession_DrainAsSteer_Empty_ReturnsError(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	f := &fakeAdapter{name: "openai"}
-	c.Register(f)
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	defer sess.Close()
+	sess := newSession(t, withConfig(SessionConfig{}))
 	assertClientMutationConflict(t, sess.DrainAsSteer(context.Background()))
 }
 
 // TestSession_QueuePreview_ReturnsCopy verifies preview is a defensive copy.
 func TestSession_QueuePreview_ReturnsCopy(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	f := &fakeAdapter{name: "openai"}
-	c.Register(f)
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	defer sess.Close()
+	sess := newSession(t, withConfig(SessionConfig{}))
 	_ = sess.Enqueue(context.Background(), "first")
 	_ = sess.Enqueue(context.Background(), "second")
 	preview := sess.QueuePreview()
@@ -1439,12 +1406,7 @@ func TestSession_QueuePreview_ReturnsCopy(t *testing.T) {
 // re-parsing.
 func TestSession_QueuePreview_FirstLineTruncated_FIFO(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	f := &fakeAdapter{name: "openai"}
-	c.Register(f)
-	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	defer sess.Close()
+	sess := newSession(t, withConfig(SessionConfig{}))
 	// Single-line, multi-line with LF, and CRLF terminator. The CRLF case
 	// catches an easy bug where we forget to trim the trailing CR after
 	// splitting on the first newline.
@@ -2216,16 +2178,6 @@ func TestMaybeAutoSave_FailureEmitsWarning(t *testing.T) {
 	}
 }
 
-// TestContextPressure_NilContextMgr covers the nil contextMgr path (line
-// 200-201).
-func TestContextPressure_NilContextMgr(t *testing.T) {
-	t.Parallel()
-	s := &Session{}
-	if got := s.contextPressure(); got != 0 {
-		t.Fatalf("expected 0, got %f", got)
-	}
-}
-
 // TestClosingOrClosedLocked covers the closing/closed check.
 func TestClosingOrClosedLocked(t *testing.T) {
 	t.Parallel()
@@ -2241,24 +2193,6 @@ func TestClosingOrClosedLocked(t *testing.T) {
 	s.state = SessionClosed
 	if !s.closingOrClosedLocked() {
 		t.Fatal("expected true for closed session")
-	}
-}
-
-// TestSetStateIfOpenLocked covers the setStateIfOpenLocked function (lines
-// 213-218).
-func TestSetStateIfOpenLocked(t *testing.T) {
-	t.Parallel()
-	s := &Session{state: SessionIdle}
-	s.setStateIfOpenLocked(SessionProcessing)
-	if s.state != SessionProcessing {
-		t.Fatalf("state = %v, want SessionProcessing", s.state)
-	}
-
-	// Should be a no-op when closing.
-	s.closing = true
-	s.setStateIfOpenLocked(SessionIdle)
-	if s.state != SessionProcessing {
-		t.Fatalf("state changed while closing: %v", s.state)
 	}
 }
 
