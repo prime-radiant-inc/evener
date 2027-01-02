@@ -299,12 +299,7 @@ func (s *Session) SyncExternalHumanNote(humanNote string) {
 	}
 	s.notes.Lock()
 	defer s.notes.Unlock()
-	cut, ok := s.notes.Snapshot()
-	if !ok {
-		s.mu.Lock()
-		cut = s.notes.StagedLocked()
-		s.mu.Unlock()
-	}
+	cut, _ := s.notes.Snapshot()
 	s.notes.Commit(cut, &humanNote)
 }
 

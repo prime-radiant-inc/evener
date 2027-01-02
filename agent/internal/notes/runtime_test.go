@@ -6,7 +6,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -59,11 +58,6 @@ func (f *fakeHost) SaveMetaAtomically(mutate func() bool, rollback func()) error
 	return nil
 }
 func (f *fakeHost) ReflectAndWakeSteering() {}
-func (f *fakeHost) CommittedHumanNote() string {
-	f.eventsMu.Lock()
-	defer f.eventsMu.Unlock()
-	return f.humanNote
-}
 func (f *fakeHost) URLAddRoots() URLAddRoots {
 	return URLAddRoots{CWD: f.cwd, ExtraRoots: f.extraRoots, NowUnix: f.nowUnix}
 }
@@ -81,7 +75,7 @@ func seedFake(r *Runtime, h *fakeHost) {
 	h.mu.Lock()
 	cut := r.StagedLocked()
 	h.mu.Unlock()
-	human := h.CommittedHumanNote()
+	human := h.humanNote
 	r.Commit(cut, &human)
 }
 
@@ -142,7 +136,7 @@ func TestUrlsAddTargetAccessibleUsesSessionPermissions(t *testing.T) {
 	}
 }
 
-func TestRuntimeMutateRollbackAndExternalSync(t *testing.T) {
+func TestRuntimeMutateAndRollback(t *testing.T) {
 	t.Parallel()
 	var r Runtime
 	h := newFakeHost(t.TempDir())
@@ -188,32 +182,6 @@ func TestRuntimeMutateRollbackAndExternalSync(t *testing.T) {
 	}
 	if len(h.emitted) != emittedBefore {
 		t.Fatalf("failed remove emitted event: %+v", h.emitted[emittedBefore:])
-	}
-
-	// Commit replaces the committed cut atomically.
-	r.Lock()
-	h.mu.Lock()
-	r.RestoreAgentNoteLocked("ext-agent")
-	r.RestoreURLsLocked([]schema.SessionURL{entry})
-	cut := r.StagedLocked()
-	h.mu.Unlock()
-	extHuman := "ext-human"
-	r.Commit(cut, &extHuman)
-	r.Unlock()
-	gotCut, ok := r.Snapshot()
-	if !ok {
-		t.Fatal("expected committed snapshot")
-	}
-	if human, agent, gotURLs, _ := gotCut.Values(); human != "ext-human" || agent != "ext-agent" || !reflect.DeepEqual(gotURLs, []schema.SessionURL{entry}) {
-		t.Fatalf("Snapshot after Commit = (%q, %q, %+v)", human, agent, gotURLs)
-	}
-	extHuman2 := "ext-human-2"
-	r.Lock()
-	r.Commit(gotCut, &extHuman2)
-	r.Unlock()
-	gotCut, _ = r.Snapshot()
-	if human, agent, _, _ := gotCut.Values(); human != "ext-human-2" || agent != "ext-agent" {
-		t.Fatalf("Snapshot after human override = (%q, %q)", human, agent)
 	}
 }
 

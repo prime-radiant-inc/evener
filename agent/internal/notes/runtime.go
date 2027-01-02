@@ -54,7 +54,6 @@ type Host interface {
 	SaveMetaAtomically(mutate func() bool, rollback func()) error
 	Emit(data events.EventData)
 	ReflectAndWakeSteering()
-	CommittedHumanNote() string
 	URLAddRoots() URLAddRoots
 }
 
@@ -175,19 +174,6 @@ func (r *Runtime) ResetAfterCompactionLocked() {
 	r.state.ResetAfterCompaction()
 }
 
-func (r *Runtime) commitWithFallbackHuman(h Host, staged Snapshot) Snapshot {
-	var humanOverride *string
-	if _, ok := r.state.Snapshot(); !ok {
-		ch := h.CommittedHumanNote()
-		humanOverride = &ch
-	}
-	r.state.Commit(staged, humanOverride)
-	if cut, ok := r.state.Snapshot(); ok {
-		return cut
-	}
-	return staged
-}
-
 // humanNoteValue normalizes a requested human note and reports whether it
 // differs from the committed value.
 func humanNoteValue(snapshot *mutationstore.Snapshot, note string) (stored string, changed bool) {
@@ -201,8 +187,7 @@ func humanNoteValue(snapshot *mutationstore.Snapshot, note string) (stored strin
 
 // SetHumanNote atomically accepts the canonical whiteboard and its notification.
 // The raw request is journaled so retries cannot change their payload.
-// fallback is used only if no cut has been committed yet.
-func (r *Runtime) SetHumanNote(h Host, deps Deps, fallback Snapshot, clientMutationID, note string) (appwire.NotesHumanSetResponse, error) {
+func (r *Runtime) SetHumanNote(h Host, deps Deps, clientMutationID, note string) (appwire.NotesHumanSetResponse, error) {
 	clientMutationID = strings.TrimSpace(clientMutationID)
 	if clientMutationID == "" {
 		return appwire.NotesHumanSetResponse{}, appwire.InvalidParams("clientMutationId is required")
@@ -248,17 +233,12 @@ func (r *Runtime) SetHumanNote(h Host, deps Deps, fallback Snapshot, clientMutat
 		if canonical := store.Committed().HumanNote; canonical != nil {
 			committedHuman = *canonical
 		}
-		base, ok := r.state.Snapshot()
-		if !ok {
-			base = fallback
-		}
+		base, _ := r.state.Snapshot()
 		r.state.Commit(base, &committedHuman)
 		h.ReflectAndWakeSteering()
 		if changed {
-			human, agentNote, _, _ := base.Values()
-			if cut, ok := r.state.Snapshot(); ok {
-				human, agentNote, _, _ = cut.Values()
-			}
+			cut, _ := r.state.Snapshot()
+			human, agentNote, _, _ := cut.Values()
 			h.Emit(notesUpdatedData(human, agentNote))
 		}
 	}
@@ -293,8 +273,7 @@ func ReplayHumanNoteResponse(sessionID, clientMutationID string, lookup mutation
 
 // RemoveSessionURL removes one URL list entry by id for the daemon's hub-side
 // urls/remove RPC, emitting EventUrlsUpdated with the same shape agent tools emit.
-// fallbackURLs is used only if no cut has been committed yet.
-func (r *Runtime) RemoveSessionURL(h Host, deps Deps, fallbackURLs []schema.SessionURL, outerID, id string) (bool, error) {
+func (r *Runtime) RemoveSessionURL(h Host, deps Deps, outerID, id string) (bool, error) {
 	outerID = strings.TrimSpace(outerID)
 	if outerID == "" {
 		return false, appwire.InvalidParams("clientMutationId is required")
@@ -319,8 +298,6 @@ func (r *Runtime) RemoveSessionURL(h Host, deps Deps, fallbackURLs []schema.Sess
 	var urls []schema.SessionURL
 	if cut, ok := r.state.Snapshot(); ok {
 		_, _, urls, _ = cut.Values()
-	} else {
-		urls = fallbackURLs
 	}
 	lookup, err := store.ReservePrepared(request, func(_ *mutationstore.Snapshot, record *mutationstore.Record) error {
 		if !slices.ContainsFunc(urls, func(entry schema.SessionURL) bool { return entry.ID == id }) {
@@ -343,7 +320,7 @@ func (r *Runtime) RemoveSessionURL(h Host, deps Deps, fallbackURLs []schema.Sess
 		return true, nil
 	case lookup.Disposition == mutationstore.DispositionJoined:
 		<-lookup.OwnerDone
-		return r.RemoveSessionURL(h, deps, fallbackURLs, outerID, id)
+		return r.RemoveSessionURL(h, deps, outerID, id)
 	}
 	if lookup.Lease == nil {
 		return false, appwire.InternalError("notes mutation owner is missing")
@@ -371,12 +348,9 @@ func (r *Runtime) RemoveSessionURL(h Host, deps Deps, fallbackURLs []schema.Sess
 				lookup.Lease.Release()
 				return false, err
 			}
-			// Re-read the committed cut (or previous staged snapshot on unseeded stores).
 			var emitURLs []schema.SessionURL
 			if cut, ok := r.state.Snapshot(); ok {
 				_, _, emitURLs, _ = cut.Values()
-			} else {
-				emitURLs = prev
 			}
 			h.Emit(urlsUpdatedData(emitURLs))
 			return applyUrlsRemoveResult(deps, store, lookup.Lease, outerID)
@@ -393,7 +367,8 @@ func (r *Runtime) RemoveSessionURL(h Host, deps Deps, fallbackURLs []schema.Sess
 		lookup.Lease.Release()
 		return false, err
 	}
-	cut := r.commitWithFallbackHuman(h, committedCut)
+	r.state.Commit(committedCut, nil)
+	cut, _ := r.state.Snapshot()
 	_, _, emitURLs, _ := cut.Values()
 	h.Emit(urlsUpdatedData(emitURLs))
 	return applyUrlsRemoveResult(deps, store, lookup.Lease, outerID)
@@ -432,7 +407,8 @@ func (r *Runtime) MutateAgentNote(h Host, note string) (stored string, changed b
 	if err != nil {
 		return stored, changed, "", "", err
 	}
-	cut := r.commitWithFallbackHuman(h, committedCut)
+	r.state.Commit(committedCut, nil)
+	cut, _ := r.state.Snapshot()
 	human, agent, _, _ = cut.Values()
 	if !changed {
 		return stored, false, human, agent, nil
@@ -467,7 +443,8 @@ func (r *Runtime) MutateURLAdd(h Host, rawURL, label string) (entry schema.Sessi
 	if err != nil {
 		return schema.SessionURL{}, nil, err
 	}
-	cut := r.commitWithFallbackHuman(h, committedCut)
+	r.state.Commit(committedCut, nil)
+	cut, _ := r.state.Snapshot()
 	_, _, urls, _ = cut.Values()
 	h.Emit(urlsUpdatedData(urls))
 	return entry, urls, nil
@@ -497,7 +474,8 @@ func (r *Runtime) MutateURLRemove(h Host, id string) (removed bool, urls []schem
 	if err != nil {
 		return false, nil, err
 	}
-	cut := r.commitWithFallbackHuman(h, committedCut)
+	r.state.Commit(committedCut, nil)
+	cut, _ := r.state.Snapshot()
 	_, _, urls, _ = cut.Values()
 	h.Emit(urlsUpdatedData(urls))
 	return true, urls, nil
@@ -566,13 +544,8 @@ func (r *Runtime) RegisterTools(reg *tool.Registry, register func(*tool.Registry
 	return register(reg, tool.RegisteredTool{
 		Definition: tool.DefNotesRead(),
 		Exec: func(_ context.Context, _ execenv.ExecutionEnvironment, _ map[string]any) (any, error) {
-			var human, agent string
-			var urls []schema.SessionURL
-			if cut, ok := r.state.Snapshot(); ok {
-				human, agent, urls, _ = cut.Values()
-			} else {
-				human = h.CommittedHumanNote()
-			}
+			cut, _ := r.state.Snapshot()
+			human, agent, urls, _ := cut.Values()
 			lines := []string{}
 			if human != "" {
 				lines = append(lines, FormatField("Human:", human))

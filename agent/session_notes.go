@@ -87,11 +87,11 @@ func (h sessionNotesHost) SaveMetaAtomically(mutate func() bool, rollback func()
 	return nil
 }
 
-func (h sessionNotesHost) CommittedHumanNote() string {
-	if h.s.clientMutations == nil {
+func (s *Session) committedHumanNote() string {
+	if s.clientMutations == nil {
 		return ""
 	}
-	if canonical := h.s.clientMutations.Committed().HumanNote; canonical != nil {
+	if canonical := s.clientMutations.Committed().HumanNote; canonical != nil {
 		return *canonical
 	}
 	return ""
@@ -133,35 +133,18 @@ func (s *Session) publishNotesStandaloneCommit() {
 	s.mu.Lock()
 	cut := s.notes.StagedLocked()
 	s.mu.Unlock()
-	var humanOverride *string
-	if _, ok := s.notes.Snapshot(); !ok {
-		ch := s.notesHost().CommittedHumanNote()
-		humanOverride = &ch
-	}
-	s.notes.Commit(cut, humanOverride)
+	s.notes.Commit(cut, nil)
 }
 
 // SetHumanNote atomically accepts the canonical whiteboard and its notification.
 func (s *Session) SetHumanNote(clientMutationID, note string) (appwire.NotesHumanSetResponse, error) {
-	var fallback notes.Snapshot
-	if _, ok := s.notes.Snapshot(); !ok {
-		s.mu.Lock()
-		fallback = s.notes.StagedLocked()
-		s.mu.Unlock()
-	}
-	return s.notes.SetHumanNote(s.notesHost(), s.notesDeps(), fallback, clientMutationID, note)
+	return s.notes.SetHumanNote(s.notesHost(), s.notesDeps(), clientMutationID, note)
 }
 
 // RemoveSessionURL removes one URL list entry by id for the daemon's hub-side
 // urls/remove RPC, emitting EventUrlsUpdated with the same shape agent tools emit.
 func (s *Session) RemoveSessionURL(outerID, id string) (bool, error) {
-	var fallbackURLs []schema.SessionURL
-	if _, ok := s.notes.Snapshot(); !ok {
-		s.mu.Lock()
-		fallbackURLs = s.notes.StagedURLsLocked()
-		s.mu.Unlock()
-	}
-	return s.notes.RemoveSessionURL(s.notesHost(), s.notesDeps(), fallbackURLs, outerID, id)
+	return s.notes.RemoveSessionURL(s.notesHost(), s.notesDeps(), outerID, id)
 }
 
 // AddSessionURLForTest adds one URL list entry for tests outside package agent.
@@ -191,7 +174,7 @@ func (s *Session) SessionURLsForTest() []schema.SessionURL {
 }
 
 func (s *Session) seedCommittedNotes() {
-	human := s.notesHost().CommittedHumanNote()
+	human := s.committedHumanNote()
 	s.mu.Lock()
 	cut := s.notes.StagedLocked()
 	s.mu.Unlock()
@@ -202,7 +185,7 @@ func (s *Session) notesLiveSnapshot() (human, agent string, urls []schema.Sessio
 	s.mu.Lock()
 	cut := s.notes.StagedLocked()
 	s.mu.Unlock()
-	human = s.notesHost().CommittedHumanNote()
+	human = s.committedHumanNote()
 	_, agent, urls, everProjected = cut.Values()
 	return human, agent, urls, everProjected
 }
