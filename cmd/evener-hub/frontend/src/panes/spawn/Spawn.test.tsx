@@ -5,14 +5,17 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { expect, onTestFinished, test, vi } from "vitest";
 import { stubViewportCapabilities } from "../../shell/appShellTestUtils";
 import { chromeStore } from "../../shell/chromeStore";
+import { paneFor } from "../../shell/paneRegistry";
 import { connectionStore } from "../../stores/connection";
 import { sessionSpawningOption } from "../../testing/launchOptionFixtures";
 import Welcome from "../welcome/Welcome";
+import "./index"; // registers the "spawn" pane type
 import { applySpawnURL, reseedSpawnDirectory, spawnDraftsStore } from "./spawnDrafts";
 import {
   accessRowTrigger,
   cwdRowTrigger,
   effortControl,
+  expectNoStart,
   expectWorkingDir,
   fillPrompt,
   installSpawnTestHooks,
@@ -24,9 +27,11 @@ import {
   openWorkingDir,
   readyClient,
   renderSpawn,
+  resolvesTo,
   settled,
   setupUser,
   setWorkingDir,
+  startCalls,
   workingDir,
 } from "./spawnTestUtils";
 
@@ -237,7 +242,7 @@ test("the card's model trigger names the required choice when the hub has no def
   const user = setupUser();
   renderSpawn(
     readyClient((f) => {
-      f.on("evener/launch/resolve", () => ({ effective: { model: "" }, layers: {}, provenance: {} }));
+      f.on("evener/launch/resolve", resolvesTo({ model: "" }));
       f.on("model/list", () => ({ data: [] }));
     }),
   );
@@ -776,7 +781,7 @@ test("Escape discards directory browsing while preserving the prompt and launch 
   const pathname = window.location.pathname;
   await user.keyboard("{Escape}");
   expect(screen.queryByRole("dialog", { name: "Choose directory" })).toBeNull();
-  expect(fake.calls.some((c) => c.method === "thread/start")).toBe(false);
+  expectNoStart(fake);
   expect(window.location.pathname).toBe(pathname);
   expect((screen.getByRole("textbox", { name: "Prompt" }) as HTMLDivElement).textContent).toBe(
     "my important draft text",
@@ -879,7 +884,7 @@ test("aborts with the validator message for a non-fixable working dir, then a co
   await user.click(screen.getByTestId("spawn-submit"));
 
   expect(await screen.findByText("path is not a directory")).toBeTruthy();
-  expect(fake.calls.some((c) => c.method === "thread/start")).toBe(false);
+  expectNoStart(fake);
   // Failure paths reset busy too, so the button stays usable while the user
   // corrects the path and retries.
   expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false);
@@ -890,7 +895,7 @@ test("aborts with the validator message for a non-fixable working dir, then a co
   await setWorkingDir(user, "/tmp/project");
   await user.click(screen.getByTestId("spawn-submit"));
 
-  await waitFor(() => expect(fake.calls.filter((c) => c.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
 });
 
 // The evener/path/validate response for an empty working directory mirrors
@@ -928,7 +933,7 @@ test("Spawn with the working directory left at its placeholder aborts visibly, n
   await user.click(button);
 
   expect(await screen.findByText("path is required")).toBeTruthy();
-  expect(fake.calls.some((c) => c.method === "thread/start")).toBe(false);
+  expectNoStart(fake);
   expect(window.location.pathname).toBe("/");
   // Released, not stuck disabled/"Spawning…".
   expect(button.disabled).toBe(false);
@@ -970,4 +975,11 @@ test("an open launch picker adopts a provider-file repair notification", async (
   ];
   act(() => fake.emitNotification({ method: "evener/auth/updated", params: {} }));
   await screen.findByText("work/repaired-model");
+});
+
+test("registers the spawn pane as a titled singleton", () => {
+  const pane = paneFor("spawn");
+  expect(pane.id).toBe("spawn");
+  expect(pane.singleton).toBe(true);
+  expect(pane.title({}, {})).not.toBe("");
 });

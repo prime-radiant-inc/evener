@@ -25,6 +25,7 @@ import {
   effortOptionValues,
   effortSelect,
   expectModelReadsDefault,
+  expectNoStart,
   expectResolvedDefaultModel,
   fillPrompt,
   installSpawnTestHooks,
@@ -44,6 +45,7 @@ import {
   settled,
   setupUser,
   setWorkingDir,
+  startCalls,
   submitAndReadStart,
 } from "./spawnTestUtils";
 
@@ -173,7 +175,7 @@ test.each<{
 test("Model reads as required (not '(default)') and Spawn is disabled when the hub has no default model", async () => {
   const user = setupUser();
   const fake = readyClient((f) => {
-    f.on("evener/launch/resolve", () => ({ effective: {}, layers: {}, provenance: {} }));
+    f.on("evener/launch/resolve", resolvesTo({}));
   });
   renderSpawn(fake);
   await settled();
@@ -189,13 +191,13 @@ test("Model reads as required (not '(default)') and Spawn is disabled when the h
   // button either (handleSpawn's own guard, not just the button's attribute).
   await fillPrompt(user, "do the thing");
   await user.keyboard("{Meta>}{Enter}{/Meta}");
-  expect(fake.calls.some((c) => c.method === "thread/start")).toBe(false);
+  expectNoStart(fake);
 });
 
 test("Choosing a model clears the required state and lets Start proceed", async () => {
   const user = setupUser();
   const fake = readyClient((f) => {
-    f.on("evener/launch/resolve", () => ({ effective: {}, layers: {}, provenance: {} }));
+    f.on("evener/launch/resolve", resolvesTo({}));
   });
   renderSpawn(fake);
   await settled();
@@ -274,7 +276,7 @@ function modelOverrideClient(): FakeClient {
         { field: "model", wireField: "model", label: "Model", group: "general", kind: "modelPicker", perLaunch: true },
       ],
     }));
-    f.on("evener/launch/resolve", () => ({ effective: {}, layers: {}, provenance: {} }));
+    f.on("evener/launch/resolve", resolvesTo({}));
   });
 }
 
@@ -328,11 +330,11 @@ test("changing the top-level Model clears a standing Advanced-options model over
   await fillPrompt(user, "model precedence");
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.some((c) => c.method === "thread/start")).toBe(true));
-  const params = fake.calls.find((c) => c.method === "thread/start")?.params as ThreadStartParams;
+  const params = startCalls(fake)[0];
   // The launched request carries what the top-level control displays, not the
   // stale override.
-  expect(params.model).toBe("anthropic/claude-sonnet-4-5");
-  expect(params.launchOverrides?.model).toBeUndefined();
+  expect(params?.model).toBe("anthropic/claude-sonnet-4-5");
+  expect(params?.launchOverrides?.model).toBeUndefined();
 });
 
 // The same mismatch applies to reasoning effort: changing the visible
@@ -369,9 +371,9 @@ test("changing the top-level Effort clears a standing Advanced-options effort ov
   await fillPrompt(user, "effort precedence");
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.some((c) => c.method === "thread/start")).toBe(true));
-  const params = fake.calls.find((c) => c.method === "thread/start")?.params as ThreadStartParams;
-  expect(params.reasoningEffort).toBe("low");
-  expect(params.launchOverrides?.reasoningEffort).toBeUndefined();
+  const params = startCalls(fake)[0];
+  expect(params?.reasoningEffort).toBe("low");
+  expect(params?.launchOverrides?.reasoningEffort).toBeUndefined();
 });
 
 test.each(["untouched", "Escape", "Enter"])("a later Advanced model wins at Start (picker: %s)", async (action) => {
@@ -424,8 +426,8 @@ test("an Advanced-options effort override set after the top-level Effort still w
   await fillPrompt(user, "effort override wins");
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.some((c) => c.method === "thread/start")).toBe(true));
-  const params = fake.calls.find((c) => c.method === "thread/start")?.params as ThreadStartParams;
-  expect(params.reasoningEffort).toBe("high");
+  const params = startCalls(fake)[0];
+  expect(params?.reasoningEffort).toBe("high");
 });
 
 // --- resolved-default labels -------------------------------------------------
@@ -618,7 +620,7 @@ test("missing provider prerequisite precedes the editable composer and suppresse
   const client = readyClient((fake) => {
     fake.on("evener/instance/list", () => ({ instances: [], availableProviders: [] }));
     fake.on("model/list", () => ({ data: [] }));
-    fake.on("evener/launch/resolve", () => ({ effective: { model: "" }, layers: {}, provenance: {} }));
+    fake.on("evener/launch/resolve", resolvesTo({ model: "" }));
   });
   connectionStore.getState().connect(client);
   renderSpawn(client);
@@ -663,7 +665,7 @@ test.each([false, true])(
     const user = setupUser();
     const unrelated = vi.fn();
     const fake = readyClient((client) => {
-      client.on("evener/launch/resolve", () => ({ effective: { sandbox: "read-only" }, layers: {}, provenance: {} }));
+      client.on("evener/launch/resolve", resolvesTo({ sandbox: "read-only" }));
     });
     connectionStore.getState().connect(fake);
     render(
@@ -741,7 +743,7 @@ test("access and composer defaults clear while the next directory is pending wit
 test("opening the access row focuses Access mode without opening Advanced options", async () => {
   const user = setupUser();
   const fake = readyClient((client) => {
-    client.on("evener/launch/resolve", () => ({ effective: { sandbox: "read-only" }, layers: {}, provenance: {} }));
+    client.on("evener/launch/resolve", resolvesTo({ sandbox: "read-only" }));
   });
   renderSpawn(fake);
   await settled();
@@ -1343,7 +1345,7 @@ test("an Advanced-options model override after onboarding satisfies the requirem
   await user.click((await screen.findAllByRole("option", { name: /Server choice/ }))[0]!);
 
   expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false);
-  expect(client.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+  expectNoStart(client);
 });
 
 test("keeps the form usable and leaves Model at '(default)' when no provider is credentialed at all", async () => {

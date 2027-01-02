@@ -17,6 +17,7 @@ import {
   completionNavigate,
   effortOptionValues,
   effortSelect,
+  expectNoStart,
   fillPrompt,
   installSpawnTestHooks,
   modelListRequests,
@@ -33,6 +34,7 @@ import {
   setupUser,
   setWorkingDir,
   startButton,
+  startCalls,
   startResponse,
   submitAndReadStart,
   waitForStartReady,
@@ -207,7 +209,7 @@ test("Start waits for the selected host's instance discovery", async () => {
   await setWorkingDir(user, "/tmp/project");
   await waitFor(() => expect(startButton().disabled).toBe(true));
   fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true });
-  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+  expectNoStart(fake);
 });
 
 test("an excluded resolved default cannot start through the button or keyboard", async () => {
@@ -219,7 +221,7 @@ test("an excluded resolved default cannot start through the button or keyboard",
   await waitFor(() => expect(startButton().disabled).toBe(true));
   fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true });
   await settled();
-  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+  expectNoStart(fake);
 });
 
 function remoteHubOffClient() {
@@ -249,7 +251,7 @@ test("a remote launch cannot fall through to its excluded default", async () => 
   await chooseHost("buildbox");
   await waitFor(() => expect(startButton().disabled).toBe(true));
   await fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true });
-  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+  expectNoStart(fake);
 });
 
 test("a remote draft launches an explicitly enabled hub-off default", async () => {
@@ -294,7 +296,7 @@ test.each([{ model: "openai/gpt-5" }, { fastCheapModel: "openai/gpt-5" }, { mode
     await settled();
     await user.click(startButton());
     await settled();
-    expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+    expectNoStart(fake);
   },
 );
 
@@ -471,7 +473,7 @@ test("a slash model from an excluded instance cannot start", async () => {
   await fillPrompt(user, "/model openai/gpt-5");
   await user.click(startButton());
   await settled();
-  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+  expectNoStart(fake);
 });
 
 test("a secondary default resolved during preflight uses the latest availability", async () => {
@@ -533,7 +535,7 @@ test("a secondary default resolved during preflight uses the latest availability
   );
   await settled();
   await act(async () => validation.resolve({ path: "/tmp/project", valid: true }));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
   expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
     launchOverrides: {
       fastCheapModel: "anthropic/claude-sonnet-4-5",
@@ -560,7 +562,7 @@ test("final reconciliation catches an instance excluded during preflight", async
   });
   await act(async () => validation.resolve({ path: "/tmp/project", valid: true }));
   await settled();
-  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+  expectNoStart(fake);
 });
 
 test("a credential change during preflight cannot validate a stale slash model", async () => {
@@ -581,7 +583,7 @@ test("a credential change during preflight cannot validate a stale slash model",
   act(() => fake.emitNotification({ method: "evener/auth/updated", params: { originClientId: "another-page" } }));
   await settled();
   await act(async () => validation.resolve({ path: "/tmp/project", valid: true }));
-  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+  expectNoStart(fake);
 });
 
 test("final reconciliation applies an Advanced primary chosen during preflight", async () => {
@@ -612,7 +614,7 @@ test("final reconciliation applies an Advanced primary chosen during preflight",
   expect(modelListRequests(fake)).toHaveLength(catalogRequests);
   await act(async () => validation.resolve({ path: "/tmp/project", valid: true }));
 
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
   expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
     model: "openai/gpt-5",
   });
@@ -841,7 +843,7 @@ test("broken provider files preserve draft filtering and make switches read-only
   await waitFor(() => expect((restored as HTMLButtonElement).disabled).toBe(true));
   fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true });
   await settled();
-  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+  expectNoStart(fake);
 });
 
 test("a host change clears the old host's availability overrides", async () => {
@@ -1269,5 +1271,5 @@ test("Create & start still blocks thread/start when every provider is excluded",
   const createIndex = fake.calls.findIndex((call) => call.method === "evener/dirs/create");
   expect(createIndex).toBeGreaterThanOrEqual(0);
   expect(fake.calls.some((call, index) => index > createIndex && call.method === "evener/launch/resolve")).toBe(true);
-  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+  expectNoStart(fake);
 });

@@ -8,6 +8,7 @@ import { getToasts } from "../../widgets/toast/store";
 import { errorToastsNaming, toastKinds } from "../../widgets/toast/toastTestUtils";
 import {
   effortControl,
+  expectNoStart,
   expectResolvedDefaultModel,
   fillPrompt,
   installSpawnTestHooks,
@@ -17,6 +18,7 @@ import {
   promptField,
   readyClient,
   renderSpawn,
+  resolvesTo,
   settled,
   setupUser,
   setWorkingDir,
@@ -105,7 +107,7 @@ test("a /model prompt starts a dormant session with the model on thread/start an
 test("a /model prompt bootstraps past the required-model guard with the value on thread/start and no literal first turn", async () => {
   const user = setupUser();
   const fake = readyClient((f) => {
-    f.on("evener/launch/resolve", () => ({ effective: { model: "" }, layers: {}, provenance: {} }));
+    f.on("evener/launch/resolve", resolvesTo({ model: "" }));
     f.on("model/list", () => ({ data: [{ provider: "openai", model: "gpt-5", displayName: "openai/gpt-5" }] }));
   });
   connectionStore.getState().connect(fake);
@@ -234,7 +236,7 @@ test("a /model value from the previous cwd does not validate after switching dir
   await user.click(screen.getByTestId("spawn-submit"));
 
   await waitFor(() => expect(screen.getByText(/\/model: unknown value "openai\/gpt-5"/)).toBeTruthy());
-  expect(fake.calls.some((c) => c.method === "thread/start")).toBe(false);
+  expectNoStart(fake);
   await act(async () => otherCatalog.resolve());
 });
 
@@ -286,7 +288,7 @@ test("a /reasoning-effort value from the previous cwd does not validate after sw
   await user.click(screen.getByTestId("spawn-submit"));
 
   await waitFor(() => expect(screen.getByText(/\/reasoning-effort: unknown value "high"/)).toBeTruthy());
-  expect(fake.calls.some((c) => c.method === "thread/start")).toBe(false);
+  expectNoStart(fake);
   await act(async () => otherCatalog.resolve());
 });
 
@@ -327,24 +329,6 @@ test("a model picked after a failed background load certifies the full picker ca
     modelProvider: "openai",
     model: "gpt-5-mini",
   });
-});
-
-test("an unknown /model value toasts, starts nothing, and leaves Start usable", async () => {
-  const user = setupUser();
-  const fake = readyClient();
-  renderSpawn(fake);
-  await settled();
-
-  await user.type(promptField(), "/model nope");
-  await user.keyboard("{Escape}");
-  await user.click(screen.getByTestId("spawn-submit"));
-
-  await waitFor(() => expect(errorToastsNaming('"nope"')).toHaveLength(1));
-  expect(fake.calls.some((c) => c.method === "thread/start")).toBe(false);
-  expect(fake.calls.some((c) => c.method === "thread/model/set")).toBe(false);
-  const button = screen.getByTestId("spawn-submit") as HTMLButtonElement;
-  expect(button.disabled).toBe(false);
-  expect(within(button).queryByRole("status")).toBeNull();
 });
 
 test("a known /model value starts before the pane catalog lands instead of fail-closing", async () => {
@@ -392,7 +376,7 @@ test("a shapeless /model value still refuses while the pane catalog is unloaded"
   await user.click(screen.getByTestId("spawn-submit"));
 
   await waitFor(() => expect(screen.getByText(/\/model: unknown value "foo"/)).toBeTruthy());
-  expect(fake.calls.some((c) => c.method === "thread/start")).toBe(false);
+  expectNoStart(fake);
 });
 
 test("a /model value bootstraps past the required-model guard after a failed catalog load", async () => {
@@ -403,7 +387,7 @@ test("a /model value bootstraps past the required-model guard after a failed cat
   // and the old bootstrap, which required a catalog match, left Start disabled
   // through this window even though thread/start would accept the value.
   const fake = readyClient((f) => {
-    f.on("evener/launch/resolve", () => ({ effective: { model: "" }, layers: {}, provenance: {} }));
+    f.on("evener/launch/resolve", resolvesTo({ model: "" }));
     f.on("model/list", () => {
       throw new Error("list down");
     });
@@ -425,27 +409,6 @@ test("a /model value bootstraps past the required-model guard after a failed cat
   await waitFor(() => expect(fake.calls.some((c) => c.method === "thread/start")).toBe(true));
   const start = fake.calls.find((c) => c.method === "thread/start");
   expect(start?.params).toMatchObject({ modelProvider: "openai", model: "gpt-5" });
-});
-
-test("a bare /goal toasts, starts nothing, and leaves Start usable", async () => {
-  const user = setupUser();
-  const fake = readyClient((f) => {
-    f.on("goal/set", () => ({ started: true }));
-  });
-  connectionStore.getState().connect(fake);
-  renderSpawn(fake);
-  await settled();
-
-  await user.type(promptField(), "/goal");
-  await user.keyboard("{Escape}");
-  await user.click(screen.getByTestId("spawn-submit"));
-
-  await waitFor(() => expect(toastKinds()).toEqual(["error"]));
-  expect(fake.calls.some((c) => c.method === "thread/start")).toBe(false);
-  expect(fake.calls.some((c) => c.method === "goal/set")).toBe(false);
-  const button = screen.getByTestId("spawn-submit") as HTMLButtonElement;
-  expect(button.disabled).toBe(false);
-  expect(within(button).queryByRole("status")).toBeNull();
 });
 
 test("plain text spawns with no goal/set call", async () => {
@@ -547,38 +510,52 @@ test("a /reasoning-effort prompt starts a dormant session with the effort on thr
   expect(getToasts()).toEqual([]);
 });
 
-test("an unknown /reasoning-effort value toasts, starts nothing, and leaves Start usable", async () => {
-  const user = setupUser();
-  const fake = readyClient();
-  renderSpawn(fake);
-  await settled();
+test.each([
+  {
+    label: "an unknown /model value",
+    prompt: "/model nope",
+    followUpMethod: "thread/model/set",
+    namedValue: '"nope"',
+  },
+  {
+    label: "a bare /goal",
+    prompt: "/goal",
+    followUpMethod: "goal/set",
+    namedValue: null,
+  },
+  {
+    label: "an unknown /reasoning-effort value",
+    prompt: "/reasoning-effort ultra",
+    followUpMethod: "thread/reasoning-effort/set",
+    namedValue: '"ultra"',
+  },
+  {
+    label: "a bare /reasoning-effort",
+    prompt: "/reasoning-effort",
+    followUpMethod: "thread/reasoning-effort/set",
+    namedValue: null,
+  },
+])(
+  "$label toasts, starts nothing, applies nothing, and leaves Start usable",
+  async ({ prompt, followUpMethod, namedValue }) => {
+    const user = setupUser();
+    const fake = readyClient((f) => {
+      if (followUpMethod === "goal/set") f.on("goal/set", () => ({ started: true }));
+    });
+    if (followUpMethod === "goal/set") connectionStore.getState().connect(fake);
+    renderSpawn(fake);
+    await settled();
 
-  await user.type(promptField(), "/reasoning-effort ultra");
-  await user.keyboard("{Escape}");
-  await user.click(screen.getByTestId("spawn-submit"));
+    await user.type(promptField(), prompt);
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByTestId("spawn-submit"));
 
-  await waitFor(() => expect(errorToastsNaming('"ultra"')).toHaveLength(1));
-  expect(fake.calls.some((c) => c.method === "thread/start")).toBe(false);
-  expect(fake.calls.some((c) => c.method === "thread/reasoning-effort/set")).toBe(false);
-  const button = screen.getByTestId("spawn-submit") as HTMLButtonElement;
-  expect(button.disabled).toBe(false);
-  expect(within(button).queryByRole("status")).toBeNull();
-});
-
-test("a bare /reasoning-effort toasts, starts nothing, applies nothing, and leaves Start usable", async () => {
-  const user = setupUser();
-  const fake = readyClient();
-  renderSpawn(fake);
-  await settled();
-
-  await user.type(promptField(), "/reasoning-effort");
-  await user.keyboard("{Escape}");
-  await user.click(screen.getByTestId("spawn-submit"));
-
-  await waitFor(() => expect(toastKinds()).toEqual(["error"]));
-  expect(fake.calls.some((c) => c.method === "thread/start")).toBe(false);
-  expect(fake.calls.some((c) => c.method === "thread/reasoning-effort/set")).toBe(false);
-  const button = screen.getByTestId("spawn-submit") as HTMLButtonElement;
-  expect(button.disabled).toBe(false);
-  expect(within(button).queryByRole("status")).toBeNull();
-});
+    if (namedValue !== null) await waitFor(() => expect(errorToastsNaming(namedValue)).toHaveLength(1));
+    else await waitFor(() => expect(toastKinds()).toEqual(["error"]));
+    expectNoStart(fake);
+    expect(fake.calls.some((c) => c.method === followUpMethod)).toBe(false);
+    const button = screen.getByTestId("spawn-submit") as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    expect(within(button).queryByRole("status")).toBeNull();
+  },
+);

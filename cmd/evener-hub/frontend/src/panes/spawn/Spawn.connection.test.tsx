@@ -7,7 +7,6 @@ import type {
   ModelDescriptor,
   ModelListParams,
   ModelListResponse,
-  ThreadStartParams,
 } from "@evener/appwire-client";
 import { WireError } from "@evener/appwire-client";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
@@ -24,6 +23,7 @@ import {
   chooseHost,
   completionDraft,
   cwdRowTrigger,
+  expectNoStart,
   expectWorkingDir,
   fillPrompt,
   installCanvasStubs,
@@ -42,6 +42,7 @@ import {
   settled,
   setupUser,
   setWorkingDir,
+  startCalls,
   startResponse,
   visitSpawnURL,
 } from "./spawnTestUtils";
@@ -263,7 +264,7 @@ test("automatic connection completion adopts the connected instance's marked def
   await waitFor(() => expect(screen.getByTestId("spawn-model-value").textContent).toBe("team-local/chosen"));
   // The setup flow owned focus when it closed, so the composer gets it back.
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Prompt" })));
-  expect(client.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+  expectNoStart(client);
   expect(client.calls.filter((call) => call.method === "evener/instance/setDefault")).toEqual([]);
 
   // The originating draft is preserved: prompt, attachment, directory, source,
@@ -282,8 +283,8 @@ test("automatic connection completion adopts the connected instance's marked def
   expect(fresh.at(-1)).toMatchObject({ cwd: "/tmp/auto-project", refresh: true });
 
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(client.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  const params = client.calls.find((call) => call.method === "thread/start")?.params as ThreadStartParams;
+  await waitFor(() => expect(startCalls(client)).toHaveLength(1));
+  const params = startCalls(client)[0];
   expect(params).toMatchObject({
     cwd: "/tmp/auto-project",
     model: "team-local/chosen",
@@ -358,7 +359,7 @@ test.each(UNMARKED_MODEL_CASES)(
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(modelState()).toBe("required");
     expect(modelValue().textContent).not.toContain("team-local/chosen");
-    expect(client.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+    expectNoStart(client);
     expect(client.calls.filter((call) => call.method === "evener/instance/setDefault")).toEqual([]);
   },
 );
@@ -425,7 +426,7 @@ test("automatic connection completion with no marker can still reach a manual ch
   expect(completionDraft("/tmp/auto-manual").fields.getState().modelChoiceRevision).toBe(1);
 
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(client.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(client)).toHaveLength(1));
   expect(client.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
     model: "team-local/chosen",
   });
@@ -585,7 +586,7 @@ test("automatic connection completion does not adopt over a /model choice made w
   expect(modelState()).toBe("required");
 
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(client.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(client)).toHaveLength(1));
   expect(client.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
     modelProvider: "team-local",
     model: "later",
@@ -715,7 +716,7 @@ test("automatic connection completion preserves an explicit empty /model choice 
   await user.click(modelTrigger());
   await user.click(await screen.findByRole("option", { name: /team-local\/chosen/ }));
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(client.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(client)).toHaveLength(1));
   expect(client.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
     model: "team-local/chosen",
   });
@@ -760,7 +761,7 @@ test.each(["draft", "harness", "host"])(
     expect(origin.fields.getState().model).toBe("");
     expect(document.activeElement).not.toBe(screen.getByRole("textbox", { name: "Prompt" }));
     expect(spawnDraftsStore.getState().current).toBe(origin);
-    expect(client.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+    expectNoStart(client);
     expect(client.calls.filter((call) => call.method === "evener/instance/setDefault")).toEqual([]);
   },
 );
@@ -811,7 +812,7 @@ test("navigation during a pending connection check dismisses its dialog and a fr
   expect(screen.getByRole("dialog")).toBeTruthy();
   expect(origin.fields.getState().prompt).toBe("revoke-a");
   expect(origin.fields.getState().model).toBe("");
-  expect(client.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+  expectNoStart(client);
   expect(client.calls.filter((call) => call.method === "evener/instance/setDefault")).toEqual([]);
 
   // The fresh dialog completes through the real connector.
@@ -846,7 +847,7 @@ test("automatic connection completion is retired by a pane remount", async () =>
   const draft = completionDraft("/tmp/auto-remount");
   expect(draft.fields.getState().model).toBe("");
   expect(modelState()).toBe("required");
-  expect(client.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+  expectNoStart(client);
 });
 
 test("automatic connection completion drops a late answer from a retired credential generation", async () => {
@@ -1245,7 +1246,7 @@ test("credential changes reload the cached model catalog and re-enter setup afte
       modelRequests++;
       return { data: configured ? [{ provider: "work", model: "test-model" }] : [] };
     });
-    fake.on("evener/launch/resolve", () => ({ effective: { model: "work/test-model" }, layers: {}, provenance: {} }));
+    fake.on("evener/launch/resolve", resolvesTo({ model: "work/test-model" }));
   });
   connectionStore.getState().connect(client);
   renderSpawn(client);
@@ -1301,7 +1302,7 @@ test.each([
   });
 
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(client.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(client)).toHaveLength(1));
   const params = client.calls.find((call) => call.method === "thread/start")?.params as Record<string, unknown>;
   expect(params.manager).toBe(choose === "off" ? undefined : true);
   expect("manager" in params).toBe(choose !== "off");
@@ -1336,7 +1337,7 @@ test("an unsupported harness never sends Manager flags from a stale draft", asyn
   expect(within(panel).queryByRole("radiogroup")).toBeNull();
 
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
   const params = fake.calls.find((call) => call.method === "thread/start")?.params as Record<string, unknown>;
   expect("manager" in params).toBe(false);
   expect("projectManager" in params).toBe(false);

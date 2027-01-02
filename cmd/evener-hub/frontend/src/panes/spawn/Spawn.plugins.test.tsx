@@ -15,6 +15,7 @@ import { extensionsStore } from "../../stores/extensions";
 import {
   completionDraft,
   completionNavigate,
+  expectNoStart,
   fillPrompt,
   installSpawnTestHooks,
   openDesktopPluginSelection,
@@ -26,6 +27,7 @@ import {
   settled,
   setupUser,
   setWorkingDir,
+  startCalls,
   startResponse,
   visitSpawnURL,
   waitForPluginPreviewState,
@@ -162,7 +164,7 @@ test.each(["bare return", "picker return", "remount", "unchanged"])(
     expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true);
     await user.click(promptField());
     await user.keyboard("{Meta>}{Enter}{/Meta}");
-    expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(0);
+    expectNoStart(fake);
     // A genuinely valid preview of the SAME selection is authoritative.
     previewMode = "valid";
     await user.click(within(screen.getByTestId("spawn-plugin-summary")).getByRole("button", { name: "Retry" }));
@@ -204,7 +206,7 @@ test.each(["failed", "loading then failed", "ready invalid", "newer origin selec
     await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false));
     await fillPrompt(user, "submitted-a");
     await user.click(screen.getByTestId("spawn-submit"));
-    await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+    await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
     if (scenario === "newer origin selection") await user.click(screen.getByRole("button", { name: "None" }));
     await setWorkingDir(user, "/tmp/completion-b");
     replacePrompt("unsent-b");
@@ -235,7 +237,7 @@ test.each(["failed", "loading then failed", "ready invalid", "newer origin selec
     );
     await user.click(promptField());
     await user.keyboard("{Meta>}{Enter}{/Meta}");
-    expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1);
+    expect(startCalls(fake)).toHaveLength(1);
   },
 );
 
@@ -537,7 +539,7 @@ test("known-invalid explicit selection stays blocked when an unrelated edit's re
   expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true);
 
   await user.keyboard("{Meta>}{Enter}{/Meta}");
-  expect(fake.calls.some((call) => call.method === "thread/start")).toBe(false);
+  expectNoStart(fake);
 });
 
 test("explicit empty plugin selection reaches Thread Start as an empty list", async () => {
@@ -661,7 +663,7 @@ test("retained stale plugin names block every submit path until removed", async 
   await user.keyboard("{Meta>}{Enter}{/Meta}");
   await user.click(screen.getByTestId("spawn-submit"));
   expect(fake.calls.filter((call) => call.method === "evener/path/validate")).toHaveLength(pathValidateCallsBefore);
-  expect(fake.calls.some((call) => call.method === "thread/start")).toBe(false);
+  expectNoStart(fake);
   expect(screen.getByRole("button", { name: "Remove gone" })).toBeTruthy();
 
   await user.click(screen.getByRole("button", { name: "Remove gone" }));

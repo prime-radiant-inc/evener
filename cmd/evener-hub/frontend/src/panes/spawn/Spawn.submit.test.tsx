@@ -16,10 +16,12 @@ import { SPAWN_DEFAULTS_PREFIX } from "./spawnDefaults";
 import { selectSpawnDirectory } from "./spawnDrafts";
 import {
   accessRowTrigger,
+  capableClient,
   chooseHost,
   effortControl,
   effortOptionValues,
   effortSelect,
+  expectNoStart,
   expectWorkingDir,
   fillPrompt,
   installCanvasStubs,
@@ -40,6 +42,7 @@ import {
   settled,
   setupUser,
   setWorkingDir,
+  startCalls,
   startResponse,
   visitSpawnURL,
 } from "./spawnTestUtils";
@@ -89,38 +92,42 @@ function pasteClipboard(el: HTMLElement, text: string, files: File[]): void {
   el.dispatchEvent(event);
 }
 
-// Files are opt-in: a controller that never advertised file input holds Start,
-// keeps the staged file, and says why - the chord included.
-test("a staged file holds Start when the controller does not advertise file input", async () => {
-  const fake = readyClient((f) => {
-    const initialize = f.initializeResult;
-    if (initialize !== null) {
-      f.scriptHandshake({ ...initialize, features: { ...initialize.features, fileInput: false } });
-    }
-  });
+// Files are opt-in: a controller that never advertised file input, or a
+// harness that does not accept files, holds Start, keeps the staged file, and
+// says why - the chord included.
+test.each([
+  {
+    reason: "the controller does not advertise file input",
+    configure: (f: FakeClient) => {
+      const initialize = f.initializeResult;
+      if (initialize !== null) {
+        f.scriptHandshake({ ...initialize, features: { ...initialize.features, fileInput: false } });
+      }
+    },
+    checkChord: true,
+  },
+  {
+    reason: "the selected harness does not take files",
+    configure: (f: FakeClient) => {
+      f.on("evener/harnesses/list", () => ({
+        data: [{ id: "evener", label: "evener", kind: "evener" }],
+      }));
+    },
+    checkChord: false,
+  },
+])("a staged file holds Start when $reason", async ({ configure, checkChord }) => {
+  const fake = readyClient(configure);
   renderSpawn(fake);
   await settled();
   stageFile();
   await screen.findByTestId("spawn-file-unsupported");
-  expect(screen.getByTestId("spawn-attachments")).toBeTruthy();
+  if (checkChord) expect(screen.getByTestId("spawn-attachments")).toBeTruthy();
   expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true });
-  await settled();
-  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
-});
-
-test("a staged file holds Start when the selected harness does not take files", async () => {
-  const fake = readyClient((f) => {
-    f.on("evener/harnesses/list", () => ({
-      data: [{ id: "evener", label: "evener", kind: "evener" }],
-    }));
-  });
-  renderSpawn(fake);
-  await settled();
-  stageFile();
-  await screen.findByTestId("spawn-file-unsupported");
-  expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true);
-  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+  if (checkChord) {
+    fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true });
+    await settled();
+  }
+  expectNoStart(fake);
 });
 
 test("choosing an ACP harness keeps a staged image removable and starts with text only", async () => {
@@ -146,7 +153,7 @@ test("choosing an ACP harness keeps a staged image removable and starts with tex
   expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true);
   fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true });
   await settled();
-  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+  expectNoStart(fake);
   await user.click(screen.getByRole("button", { name: "Remove notes.png" }));
   await fillPrompt(user, "review");
   await user.click(screen.getByTestId("spawn-submit"));
@@ -255,7 +262,7 @@ test("a remembered access restriction holds Start on an ACP harness until cleare
   await fillPrompt(user, "review");
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(toastKinds()).toContain("error"));
-  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+  expectNoStart(fake);
   // Clearing the remembered choice releases the start (the row stayed open).
   await user.selectOptions(screen.getByLabelText("Access mode"), "");
   await user.click(screen.getByTestId("spawn-submit"));
@@ -309,7 +316,7 @@ test("clearing the Access choice releases an Advanced-override confinement", asy
   await fillPrompt(user, "review");
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(toastKinds()).toContain("error"));
-  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+  expectNoStart(fake);
   // The default option is the way out: it clears the Access choice and the
   // Advanced override together, since the ACP panel cannot reach the latter.
   await user.click(accessRowTrigger());
@@ -467,7 +474,7 @@ test("a staged file holds Start until the harness list says it takes files", asy
   expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true);
   fireEvent.keyDown(promptField(), { key: "Enter", ctrlKey: true });
   await settled();
-  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+  expectNoStart(fake);
 
   await act(async () =>
     harnesses.resolve({ data: [{ id: "evener", label: "evener", kind: "evener", fileInput: true }] }),
@@ -554,7 +561,7 @@ test("failed creation retains images and advanced/plugin settings through remoun
   await user.type(screen.getByLabelText("Max rounds"), "7");
   await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false));
   await user.click(screen.getByTestId("spawn-submit"));
-  expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1);
+  expect(startCalls(fake)).toHaveLength(1);
   await screen.findByText(/draft-start-failure/);
   mounted.unmount();
   renderSpawn(fake);
@@ -645,7 +652,7 @@ test("late successful start removes only its staged marker and preserves an iden
   expect(promptField().textContent).toBe("go[image 1]");
 
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(client.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(client)).toHaveLength(1));
   await visitSpawnURL("/new?dir=/tmp/literal-marker-b");
   insertEditorTextAt(promptField(), 0, "[image 1] ");
   expect(promptField().textContent).toBe("[image 1] go[image 1]");
@@ -668,7 +675,7 @@ test("late successful start preserves a pasted literal after the staged marker w
   await screen.findByRole("button", { name: "View deleted.png" });
 
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(client.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(client)).toHaveLength(1));
   await visitSpawnURL("/new?dir=/tmp/deleted-marker-b");
   insertEditorTextAt(promptField(), 2, "", 11);
   expect(promptField().textContent).toBe("go");
@@ -697,7 +704,7 @@ test("late successful start preserves a shared attachment reusing a submitted ma
   await screen.findByRole("button", { name: "View first.png" });
   expect(promptField().textContent).toBe("submitted-a[image 1]");
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
 
   // Project B removes A's submitted tile and completes an empty attachment
   // snapshot, which restarts marker numbering at 1.
@@ -706,7 +713,7 @@ test("late successful start preserves a shared attachment reusing a submitted ma
   await waitFor(() => expect(screen.queryByRole("button", { name: "View first.png" })).toBeNull());
   expect(promptField().textContent).toBe("submitted-a");
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(2));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(2));
   await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Amarker-reuse-b"));
 
   // A new tile staged after B's cleanup reuses marker 1. A's late completion
@@ -754,7 +761,7 @@ test.each([false, true])(
     expect(within(editor).getAllByTestId("composer-command-chip")).toHaveLength(1);
     expect(within(editor).getAllByTestId("composer-skill-chip")).toHaveLength(1);
     await user.click(screen.getByTestId("spawn-submit"));
-    await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+    await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
     if (remount) {
       mounted.unmount();
       renderSpawn(fake);
@@ -930,7 +937,7 @@ test.each([
     }
     expect(screen.getByRole("img", { name: "a.png (still processing)" })).toBeTruthy();
     await user.click(screen.getByTestId("spawn-submit"));
-    expect(fake.calls.some((call) => call.method === "thread/start")).toBe(false);
+    expectNoStart(fake);
     selectEditorText(promptField(), promptField().textContent?.length ?? 0);
     await user.type(promptField(), "-newer", { skipClick: true });
     await visitSpawnURL("/new?dir=/tmp/draft-b");
@@ -963,7 +970,7 @@ test.each([
     // cannot fire even though the selected project differs from where it was
     // staged.
     await user.click(screen.getByTestId("spawn-submit"));
-    expect(fake.calls.some((call) => call.method === "thread/start")).toBe(false);
+    expectNoStart(fake);
     await act(async () => images[1]?.onload?.());
     await visitSpawnURL("/new?dir=/tmp/draft-b");
     await screen.findByRole("button", { name: "View b.png" });
@@ -1027,16 +1034,27 @@ test("a failed spawn leaves the prompt and attachment staged (failure paths keep
   expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false);
 });
 
-// The first-run worst moment - the hub is fine but no agent daemon could be
-// reached for cwd (thread/start rejects with the hubLaunch WireError family,
-// appwire.HubLaunchError's own discriminator). The raw launch-check text is
-// replaced with copy a person can act on, distinct from a genuinely
-// unreachable hub.
-test("a spawn that fails because no agent daemon could be reached shows actionable copy, not the raw launch-check text", async () => {
+// Distinct failure families map to actionable copy instead of raw wire text:
+// hubLaunch (no agent daemon responded) vs closed hub connection.
+test.each([
+  {
+    label: "no agent daemon could be reached",
+    error: () => new WireError("evener launch-check timed out", -32014, { evenerErrorInfo: "hubLaunch" }),
+    expected:
+      "Start failed: No agent daemon responded for this project. Start one by running evener in the repo, then retry.",
+    forbidden: /launch-check timed out/i,
+  },
+  {
+    label: "the hub connection is down",
+    error: () => new Error('AppwireClient: cannot call "thread/start" while state is "closed"'),
+    expected: "Start failed: Can't reach the hub right now.",
+    forbidden: /AppwireClient/i,
+  },
+])("a spawn that fails because $label shows actionable copy", async ({ error, expected, forbidden }) => {
   const user = setupUser();
   const fake = readyClient((f) => {
     f.on("thread/start", () => {
-      throw new WireError("evener launch-check timed out", -32014, { evenerErrorInfo: "hubLaunch" });
+      throw error();
     });
   });
   renderSpawn(fake);
@@ -1045,30 +1063,8 @@ test("a spawn that fails because no agent daemon could be reached shows actionab
   await fillPrompt(user, "do the thing");
   await user.click(screen.getByTestId("spawn-submit"));
 
-  await screen.findByText(
-    "Start failed: No agent daemon responded for this project. Start one by running evener in the repo, then retry.",
-  );
-  expect(screen.queryByText(/launch-check timed out/i)).toBeNull();
-});
-
-// The other failure family: the hub connection itself is down. This must keep
-// the hub-unreachable sentence, not the daemon-missing copy above - the two
-// are not interchangeable advice.
-test("a spawn that fails because the hub connection is down keeps the hub-unreachable message", async () => {
-  const user = setupUser();
-  const fake = readyClient((f) => {
-    f.on("thread/start", () => {
-      throw new Error('AppwireClient: cannot call "thread/start" while state is "closed"');
-    });
-  });
-  renderSpawn(fake);
-  await settled();
-
-  await fillPrompt(user, "do the thing");
-  await user.click(screen.getByTestId("spawn-submit"));
-
-  await screen.findByText("Start failed: Can't reach the hub right now.");
-  expect(screen.queryByText(/AppwireClient/i)).toBeNull();
+  await screen.findByText(expected);
+  expect(screen.queryByText(forbidden)).toBeNull();
 });
 
 test("re-enables the Spawn button after a successful start (post-success state hygiene)", async () => {
@@ -1145,7 +1141,7 @@ test("a failed directory creation toasts, closes the dialog and leaves Start usa
 
   await waitFor(() => expect(toastKinds()).toContain("error"));
   expect(screen.queryByRole("button", { name: "Create & start" })).toBeNull();
-  expect(fake.calls.some((c) => c.method === "thread/start")).toBe(false);
+  expectNoStart(fake);
   expectStartUsable();
 });
 
@@ -1167,7 +1163,7 @@ test("a remote /model value without a provider leaves Start usable", async () =>
 
   await waitFor(() => expect(toastKinds()).toContain("error"));
   await waitFor(() => expect(screen.getByText(/\/model: unknown value "foo"/)).toBeTruthy());
-  expect(fake.calls.some((call) => call.method === "thread/start")).toBe(false);
+  expectNoStart(fake);
   expectStartUsable();
 });
 
@@ -1285,7 +1281,7 @@ test("Three clicks in the same tick still spawn only one session", async () => {
 
   await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Aabc123"));
 
-  expect(fake.calls.filter((c) => c.method === "thread/start")).toHaveLength(1);
+  expect(startCalls(fake)).toHaveLength(1);
 });
 
 test("A successful spawn releases the guard for the next one", async () => {
@@ -1296,7 +1292,7 @@ test("A successful spawn releases the guard for the next one", async () => {
 
   await fillPrompt(user, "first session");
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((c) => c.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
 
   // The Spawn pane is a dockview singleton that can stay mounted behind the
   // session pane doSpawn navigates to (see doSpawn's own comment on the
@@ -1305,7 +1301,7 @@ test("A successful spawn releases the guard for the next one", async () => {
   await fillPrompt(user, "second session");
   await user.click(screen.getByTestId("spawn-submit"));
 
-  await waitFor(() => expect(fake.calls.filter((c) => c.method === "thread/start")).toHaveLength(2));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(2));
 });
 
 // The busy "Spawning…" state gets the Loader widget (widgets/loader) instead
@@ -1444,18 +1440,6 @@ test.each(["desktop", "mobile"])("%s directory picker follows route directory ch
   expectWorkingDir("/home/other");
 });
 
-function capableClient(configure?: (fake: FakeClient) => void) {
-  return readyClient((fake) => {
-    const init = fake.initializeResult;
-    if (!init) throw new Error("missing initializeResult");
-    fake.scriptHandshake({
-      ...init,
-      features: { ...init.features, threadStartIdempotency: true },
-    });
-    configure?.(fake);
-  });
-}
-
 test("reuses clientMutationId across transient failures, rotates on edit, and clears on success", async () => {
   installImageDecode({ mode: "settle" });
   const user = setupUser();
@@ -1482,7 +1466,7 @@ test("reuses clientMutationId across transient failures, rotates on edit, and cl
 
   // Unchanged retry reuses the exact same clientMutationId.
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((c) => c.method === "thread/start")).toHaveLength(2));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(2));
   const secondId = (fake.calls.filter((c) => c.method === "thread/start")[1]?.params as ThreadStartParams | undefined)
     ?.clientMutationId;
   expect(secondId).toBe(firstId);
@@ -1524,7 +1508,7 @@ test("mints a fresh clientMutationId when non-prompt launch fields change after 
 
   await fillPrompt(user, "keep prompt");
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((c) => c.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
 
   // Edit Manager choice -> fresh ID.
   await user.click(screen.getByText("Advanced"));
@@ -1532,30 +1516,30 @@ test("mints a fresh clientMutationId when non-prompt launch fields change after 
   const managerChoices = within(within(managerRole).getByRole("radiogroup")).getAllByRole("radio");
   await user.click(managerChoices[1] as HTMLElement);
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((c) => c.method === "thread/start")).toHaveLength(2));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(2));
 
   // Edit advanced override -> fresh ID.
   await user.clear(screen.getByLabelText("Max rounds"));
   await user.type(screen.getByLabelText("Max rounds"), "9");
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((c) => c.method === "thread/start")).toHaveLength(3));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(3));
 
   // Edit attachment -> fresh ID.
   act(() => pastePngInto(promptField(), "shot.png"));
   await screen.findByRole("button", { name: "View shot.png" });
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((c) => c.method === "thread/start")).toHaveLength(4));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(4));
 
   // Change model -> fresh ID.
   await pickModel(user, "gpt-5", "openai/gpt-5");
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((c) => c.method === "thread/start")).toHaveLength(5));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(5));
 
   // Change cwd -> fresh ID.
   await setWorkingDir(user, "/tmp/retry-fields-2");
   await fillPrompt(user, "keep prompt");
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((c) => c.method === "thread/start")).toHaveLength(6));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(6));
 
   const ids = fake.calls
     .filter((c) => c.method === "thread/start")
@@ -1588,12 +1572,12 @@ test("clears pendingStart on notAccepted and blocked failures, and omits clientM
 
   await fillPrompt(user, "same text");
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((c) => c.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
   const draft = selectSpawnDirectory("/tmp/clear-web");
   expect(draft.fields.getState().pendingStart).toBeNull();
 
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((c) => c.method === "thread/start")).toHaveLength(2));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(2));
   expect(draft.fields.getState().pendingStart).toBeNull();
 
   await user.click(screen.getByTestId("spawn-submit"));
@@ -1610,7 +1594,7 @@ test("clears pendingStart on notAccepted and blocked failures, and omits clientM
   await settled();
   await fillPrompt(user, "legacy");
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(olderFake.calls.filter((c) => c.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(olderFake)).toHaveLength(1));
   const legacyParams = olderFake.calls.find((c) => c.method === "thread/start")?.params as Record<string, unknown>;
   expect("clientMutationId" in legacyParams).toBe(false);
 });
@@ -1641,7 +1625,7 @@ async function startIdsAcross(failures: readonly Error[]): Promise<(string | und
   for (let press = 1; press <= failures.length + 1; press += 1) {
     await waitFor(expectStartUsable);
     await user.click(screen.getByTestId("spawn-submit"));
-    await waitFor(() => expect(fake.calls.filter((c) => c.method === "thread/start")).toHaveLength(press));
+    await waitFor(() => expect(startCalls(fake)).toHaveLength(press));
   }
   await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Astarted"));
   return fake.calls
@@ -1698,7 +1682,7 @@ test("keys capable remote hosts across retries while keeping older and unsettled
   await waitFor(() => expect(toastKinds()).toContain("error"));
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(window.location.pathname).toBe("/s/cap-host%3Aok1"));
-  const capStarts = fake.calls.filter((c) => c.method === "thread/start").map((c) => c.params as ThreadStartParams);
+  const capStarts = startCalls(fake);
   expect(capStarts).toHaveLength(2);
   expect(capStarts[0]?.source).toBe("cap-host");
   expect(capStarts[0]?.clientMutationId).toBeTruthy();
@@ -1779,7 +1763,7 @@ test.each([
     // Retrying replays the exact key, clears transient draft state, and opens the session.
     await user.click(screen.getByTestId("spawn-submit"));
     await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Areplayed-ok"));
-    const starts = fake.calls.filter((c) => c.method === "thread/start").map((c) => c.params as ThreadStartParams);
+    const starts = startCalls(fake);
     expect(starts).toHaveLength(2);
     expect(starts[1]?.clientMutationId).toBe(firstId);
     expect(draft.fields.getState().pendingStart).toBeNull();
@@ -1821,7 +1805,7 @@ test("a pre-dispatch directory creation error does not clear an earlier pendingS
 
   await fillPrompt(user, "keep idempotency key");
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((c) => c.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
   const draft = selectSpawnDirectory("/tmp/preflight-guard");
   const firstId = draft.fields.getState().pendingStart?.clientMutationId;
   expect(firstId).toBeTruthy();
@@ -1832,13 +1816,13 @@ test("a pre-dispatch directory creation error does not clear an earlier pendingS
   await user.click(await screen.findByRole("button", { name: "Create & start" }));
   await waitFor(() => expect(createAttempts).toBe(1));
   await waitFor(() => expectStartUsable());
-  expect(fake.calls.filter((c) => c.method === "thread/start")).toHaveLength(1);
+  expect(startCalls(fake)).toHaveLength(1);
   expect(draft.fields.getState().pendingStart?.clientMutationId).toBe(firstId);
 
   // Retry 2 reaches thread/start with the exact original clientMutationId.
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Aafter-create-error"));
-  const starts = fake.calls.filter((c) => c.method === "thread/start").map((c) => c.params as ThreadStartParams);
+  const starts = startCalls(fake);
   expect(starts).toHaveLength(2);
   expect(starts[1]?.clientMutationId).toBe(firstId);
 });
@@ -2012,7 +1996,7 @@ test("option discovery completing after an uncertain start keeps the retry clien
   await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
   await fillPrompt(user, "retry-me");
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
 
   // Discovery finishes before the user presses Start again without changing
   // any selector; the retry must reuse the exact same clientMutationId.
@@ -2032,7 +2016,7 @@ test("option discovery completing after an uncertain start keeps the retry clien
   });
   await screen.findByTestId("spawn-model-trigger");
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(2));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(2));
   const [first, second] = fake.calls.filter((call) => call.method === "thread/start");
   const firstParams = first?.params as Record<string, unknown> | undefined;
   const secondParams = second?.params as Record<string, unknown> | undefined;
@@ -2169,7 +2153,7 @@ test("the next start clears the harness diagnostic", async () => {
   await user.click(screen.getByTestId("spawn-submit"));
   await screen.findByTestId("spawn-harness-diagnostic");
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((c) => c.method === "thread/start")).toHaveLength(2));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(2));
   expect(screen.queryByTestId("spawn-harness-diagnostic")).toBeNull();
   await act(async () => second.resolve(startResponse("local:after-diagnostic")));
 });

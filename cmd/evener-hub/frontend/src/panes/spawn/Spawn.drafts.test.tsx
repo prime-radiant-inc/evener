@@ -22,6 +22,7 @@ import {
   completionNavigate,
   effortControl,
   effortOptionValues,
+  expectNoStart,
   expectWorkingDir,
   fillPrompt,
   installCanvasStubs,
@@ -41,6 +42,7 @@ import {
   setupUser,
   setWorkingDir,
   slashOptions,
+  startCalls,
   startResponse,
   visitSpawnURL,
 } from "./spawnTestUtils";
@@ -156,7 +158,7 @@ test.each(["unchanged", "picker", "picker return", "away", "route return", "remo
     const mounted = renderSpawn(fake);
     await fillPrompt(user, "submitted-a");
     await user.click(screen.getByTestId("spawn-submit"));
-    await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+    await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
     const origin = completionDraft("/tmp/completion-a");
     if (scenario.startsWith("picker")) {
       await setWorkingDir(user, "/tmp/completion-b");
@@ -207,11 +209,11 @@ test.each(["A first", "B first"])("completion ownership: concurrent launches fin
   renderSpawn(fake);
   await fillPrompt(user, "submitted-a");
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
   await setWorkingDir(user, "/tmp/completion-b");
   replacePrompt("submitted-b");
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(2));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(2));
   expect(fake.calls.filter((call) => call.method === "thread/start").map((call) => call.params)).toMatchObject([
     { cwd: "/tmp/completion-a", input: [{ type: "text", text: "submitted-a" }] },
     { cwd: "/tmp/completion-b", input: [{ type: "text", text: "submitted-b" }] },
@@ -306,7 +308,7 @@ test("completion ownership: a query-only navigation retires a pending launch's c
   renderSpawn(fake);
   await fillPrompt(user, "submitted-a");
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
   // Same draft, same pathname: only the query changes. The user's newest
   // navigation still wins over the older in-flight launch.
   await completionNavigate("/new?dir=/tmp/completion-a&prompt=updated");
@@ -328,7 +330,7 @@ test("completion menu ownership: a remounted prompt's cleared snapshot retires i
   await user.type(promptField(), "/re");
   await screen.findByTestId("composer-slash-menu");
   await user.keyboard("{Meta>}{Enter}{/Meta}");
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
   mounted.unmount();
   renderSpawn(fake, true, { connectStore: false });
   await screen.findByTestId("composer-slash-menu");
@@ -350,7 +352,7 @@ test.each(["unchanged", "newer prompt", "other draft"])("completion menu ownersh
   await user.type(promptField(), "/re");
   await screen.findByTestId("composer-slash-menu");
   await user.keyboard("{Meta>}{Enter}{/Meta}");
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
   if (scenario === "other draft") await setWorkingDir(user, "/tmp/completion-b");
   if (scenario !== "unchanged") {
     await user.clear(promptField());
@@ -1005,12 +1007,12 @@ test("late successful creation clears only the originating draft across remount 
   deliver("/new");
   deliver("/new");
   expect(completionDraft("/tmp/draft-a").fields.getState().prompt).toBe("submitted-sentinel\n\nfrom-extension");
-  expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(0);
+  expectNoStart(fake);
   act(() => pastePngInto(promptField(), "submitted.png"));
   await screen.findByRole("button", { name: "View submitted.png" });
   fireEvent.change(effortControl(), { target: { value: "high" } });
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
   mounted.unmount();
   renderSpawn(fake);
   expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true);
@@ -1035,11 +1037,11 @@ test("late successful creation clears only the originating draft across remount 
   expect(screen.getByRole("button", { name: "View other.png" })).toBeTruthy();
   expect((effortControl() as HTMLSelectElement).value).toBe("high");
   expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false);
-  expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1);
+  expect(startCalls(fake)).toHaveLength(1);
   expect(localStorage.getItem("evener-hub.spawn-defaults.global.working_dir")).toBe("/tmp/draft-a");
   await visitSpawnURL("/new?dir=/tmp/draft-b");
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(2));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(2));
   await act(async () => secondStarted.resolve(startResponse("local:def456")));
   expect(completionDraft("/tmp/draft-b").fields.getState().prompt).toBe("");
   expect(
@@ -1588,7 +1590,7 @@ test("a file-only share stages its file and acknowledges only when the new sessi
   expect(sharePlacedMessages(postMessage)).toEqual([]);
 
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
   expect(sharePlacedMessages(postMessage)).toEqual([]);
   await act(async () => started.resolve(startResponse("local:abc123")));
   await waitFor(() =>
@@ -1624,7 +1626,7 @@ test("two staged file shares each get acknowledged when the new session starts",
   expect(draft.attachments.getState().items.map((item) => item.name)).toEqual(["first.txt", "second.txt"]);
 
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
   expect(sharePlacedMessages(postMessage)).toEqual([]);
   await act(async () => started.resolve(startResponse("local:two-shares")));
   await waitFor(() =>
@@ -1657,7 +1659,7 @@ test("two staged text shares each get acknowledged when the new session starts",
   await waitFor(() => expect(pendingShareIds(draft)).toEqual(["first-text-share", "second-text-share"]));
 
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
   await act(async () => started.resolve(startResponse("local:two-texts")));
   await waitFor(() =>
     expect(sharePlacedMessages(postMessage)).toEqual([
@@ -1689,7 +1691,7 @@ test("a newline-ended caption reaches the launch verbatim and survives a later c
   await waitFor(() => expect(pendingShareIds(launched)).toEqual(["verbatim-caption"]));
 
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
   expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
     input: [{ type: "text", text: "single line\n" }],
   });
@@ -1749,7 +1751,7 @@ test("a carried caption keeps its final newline in the launch prompt", async () 
   expect(pendingShareIds(projectB)).toEqual(["final-newline"]);
 
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
   expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
     input: [{ type: "text", text: "carried line\n" }],
   });
@@ -1903,7 +1905,7 @@ test("an attachment that reuses a removed share tile's marker does not acknowled
   await waitFor(() => expect(screen.queryByText("notes.txt")).toBeNull());
 
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
   await act(async () => started.resolve(startResponse("local:marker-reuse")));
   await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Amarker-reuse"));
   expect(sharePlacedMessages(postMessage)).toEqual([]);
@@ -1916,7 +1918,7 @@ test("an attachment that reuses a removed share tile's marker does not acknowled
   expect(draft.attachments.getState().items.map((item) => item.marker)).toEqual([1]);
 
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(2));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(2));
   expect(sharePlacedMessages(postMessage)).toEqual([]);
   await act(async () => secondStart.resolve(startResponse("local:marker-reuse-2")));
   await settled();
@@ -1955,7 +1957,7 @@ test("a share that lost one of its tiles is not acknowledged as complete", async
   const partialTile = projectB.attachments.getState().items.find((item) => item.name === "kept.txt");
 
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
   await act(async () => started.resolve(startResponse("local:partial-carry")));
   await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Apartial-carry"));
   // The dropped tile never rides the launch, so the share is not placed and
@@ -2042,7 +2044,7 @@ test("a carried share that lost its only tile is not acknowledged from its capti
   await settled();
 
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
   await act(async () => started.resolve(startResponse("local:lost-tile")));
   await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Alost-tile"));
   expect(sharePlacedMessages(postMessage)).toEqual([{ type: "sharePlaced", path: "/new", id: "kept-tile-share" }]);
@@ -2077,7 +2079,7 @@ test("a text-and-file share stages both and acknowledges the share only when the
   expect(sharePlacedMessages(postMessage)).toEqual([]);
 
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
   expect(sharePlacedMessages(postMessage)).toEqual([]);
   await act(async () => started.resolve(startResponse("local:def456")));
   await waitFor(() =>
@@ -2115,7 +2117,7 @@ test("a share whose file was removed is not acknowledged when the launch carries
   expect(pendingShareIds(draft)).toEqual(["removed-file-share"]);
 
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
   expect(sharePlacedMessages(postMessage)).toEqual([]);
   await act(async () => started.resolve(startResponse("local:removed-file")));
   await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Aremoved-file"));
@@ -2173,7 +2175,7 @@ test("deleting a file share's caption keeps the share and its markers across a p
   }
 
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
   expect(sharePlacedMessages(postMessage)).toEqual([]);
   await act(async () => started.resolve(startResponse("local:caption-share")));
   await waitFor(() =>
@@ -2228,7 +2230,7 @@ test("a project switch keeps the shared file beside an existing attachment", asy
   expect(screen.getByText("shared-notes.txt")).toBeTruthy();
 
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
   expect(sharePlacedMessages(postMessage)).toEqual([]);
   await act(async () => started.resolve(startResponse("local:carry-occupied")));
   await waitFor(() =>
@@ -2380,7 +2382,7 @@ test("a file share with a post-admission file failure is not acknowledged on lau
   await waitFor(() => expect(draft.attachments.getState().items.every((item) => !item.pending)).toBe(true));
 
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
   expect(sharePlacedMessages(postMessage)).toEqual([]);
   await act(async () => started.resolve(startResponse("local:partial-share")));
   await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Apartial-share"));
@@ -2419,7 +2421,7 @@ test("prompt prefill detaches a file share's tile while keeping an unrelated att
   expect(screen.queryByText("shared-notes.txt")).toBeNull();
 
   await user.click(screen.getByTestId("spawn-submit"));
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
   const params = fake.calls.find((call) => call.method === "thread/start")?.params as
     | { input: Array<{ type: string }> }
     | undefined;

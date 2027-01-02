@@ -37,6 +37,34 @@ export function modelListRequests(fake: FakeClient): ModelListParams[] {
   return fake.calls.filter((call) => call.method === "model/list").map((call) => call.params as ModelListParams);
 }
 
+/** Returns every `thread/start` request sent by `fake`, in call order. */
+export function startCalls(fake: FakeClient): ThreadStartParams[] {
+  return fake.calls.filter((call) => call.method === "thread/start").map((call) => call.params as ThreadStartParams);
+}
+
+/** Asserts that `fake` sent no `thread/start` request. */
+export function expectNoStart(fake: FakeClient): void {
+  expect(startCalls(fake)).toHaveLength(0);
+}
+
+/** Returns `evener/host/request` calls sent by `fake`, optionally filtered by forwarded method. */
+export function forwardedCalls(fake: FakeClient, method?: string): HostRequestParams[] {
+  return fake.calls
+    .filter((call) => call.method === "evener/host/request")
+    .map((call) => call.params as HostRequestParams)
+    .filter((params) => method === undefined || params.method === method);
+}
+
+/** Builds a ready client that advertises `threadStartIdempotency: true`. */
+export function capableClient(configure?: (fake: FakeClient) => void): FakeClient {
+  return readyClient((fake) => {
+    const init = fake.initializeResult;
+    if (!init) throw new Error("missing initializeResult");
+    fake.scriptHandshake({ ...init, features: { ...init.features, threadStartIdempotency: true } });
+    configure?.(fake);
+  });
+}
+
 // connectStore wires `client` as the app's connected client, as the shell does:
 // the launch-config store behind the path and resolve reads speaks through it,
 // and so do the global stores that fetch on connect. Tests counting this pane's
@@ -256,8 +284,8 @@ export async function submitAndReadStart(
   fake: FakeClient,
 ): Promise<ThreadStartParams> {
   await user.click(startButton());
-  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
-  return fake.calls.find((call) => call.method === "thread/start")?.params as ThreadStartParams;
+  await waitFor(() => expect(startCalls(fake)).toHaveLength(1));
+  return startCalls(fake)[0] as ThreadStartParams;
 }
 
 export async function visitSpawnURL(url: string): Promise<void> {
