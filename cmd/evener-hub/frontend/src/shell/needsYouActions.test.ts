@@ -415,89 +415,51 @@ test("next and select navigate the exact server-ordered reader while More leaves
   controller.dispose();
 });
 
-test("Next advances when the new page sorts before the reader with more pages remaining", async () => {
-  const row = (name: string, day: number) => ({
-    ...needsYouRow(`local:${name}`),
-    updated_at: `2026-05-0${day}T00:00:00Z`,
-  });
-  const { client, offsets } = needsYouClient(
-    {
-      0: { sessions: [row("a", 1)], remaining: 3 },
-      1: { sessions: [row("b", 2), row("c", 3)], remaining: 1 },
-    },
-    { generationId: "recent-wrap", count: 4 },
-  );
-  navigationStore.init(client, capability("recent-wrap"));
-  await whenSectionSettled();
-  window.history.replaceState({}, "", "/s/local%3Aa");
-  workspaceStore.getState().openPane("session", { ref: "local:a" });
-  const oldOrder = prefsStore.getState().liveSessionOrder;
-  prefsStore.setState({ liveSessionOrder: "lastActivity" });
-  const controller = createNeedsYouController();
-  try {
-    await controller.next();
-    expect(offsets).toEqual([0, 1]);
-    expect(window.location.pathname).toBe("/s/local%3Ac");
-    expect(controller.getSnapshot().choices.map((choice) => choice.summary.ref)).toEqual([
-      "local:c",
-      "local:b",
-      "local:a",
-    ]);
-  } finally {
-    controller.dispose();
-    prefsStore.setState({ liveSessionOrder: oldOrder });
-  }
-});
-
-test("Next leads with a live Project Manager under both preferences while past Managers keep ordinary order", async () => {
-  const rows = [
-    {
-      ...needsYouRow("local:pm"),
-      manager: true,
-      project_manager: true,
-      created_at: "2026-05-01T00:00:00Z",
-      updated_at: "2026-05-01T00:00:00Z",
-    },
-    {
-      ...needsYouRow("local:past-pm"),
-      manager: true,
-      project_manager: true,
-      live: false,
-      created_at: "2026-05-04T00:00:00Z",
-      updated_at: "2026-04-01T00:00:00Z",
-    },
-    {
-      ...needsYouRow("local:worker"),
-      created_at: "2026-05-03T00:00:00Z",
-      updated_at: "2026-05-03T00:00:00Z",
-    },
-  ];
-  const { client } = needsYouClient(
-    { 0: { sessions: rows, remaining: 0 } },
-    { generationId: "manager-next", count: 3 },
-  );
-  navigationStore.init(client, capability("manager-next"));
-  await whenSectionSettled();
-  const oldOrder = prefsStore.getState().liveSessionOrder;
-  const controller = createNeedsYouController();
-  try {
-    for (const [order, expected] of [
-      ["createdAt", ["local:pm", "local:past-pm", "local:worker"]],
-      ["lastActivity", ["local:pm", "local:worker", "local:past-pm"]],
-    ] as const) {
-      prefsStore.setState({ liveSessionOrder: order });
+test.each([
+  { order: "createdAt", expected: ["local:c", "local:b", "local:d", "local:a"] },
+  { order: "lastActivity", expected: ["local:c", "local:d", "local:b", "local:a"] },
+] as const)(
+  "Next advances when the new page sorts before the reader under $order order",
+  async ({ order, expected }) => {
+    const row = (
+      name: string,
+      created: number,
+      updated: number,
+      overrides: Partial<NavigationSessionSummary> = {},
+    ) => ({
+      ...needsYouRow(`local:${name}`),
+      created_at: `2026-05-0${created}T00:00:00Z`,
+      updated_at: `2026-05-0${updated}T00:00:00Z`,
+      ...overrides,
+    });
+    const pm = { manager: true, project_manager: true, live: true };
+    const generationId = `recent-wrap-${order}`;
+    const { client, offsets } = needsYouClient(
+      {
+        0: { sessions: [row("a", 1, 1)], remaining: 4 },
+        1: { sessions: [row("b", 4, 2), row("c", 3, 3, pm), row("d", 2, 4)], remaining: 1 },
+      },
+      { generationId, count: 5 },
+    );
+    navigationStore.init(client, capability(generationId));
+    await whenSectionSettled();
+    window.history.replaceState({}, "", "/s/local%3Aa");
+    workspaceStore.getState().openPane("session", { ref: "local:a" });
+    const oldOrder = prefsStore.getState().liveSessionOrder;
+    prefsStore.setState({ liveSessionOrder: order });
+    const controller = createNeedsYouController();
+    try {
+      await controller.next();
+      expect(offsets).toEqual([0, 1]);
+      expect(window.location.pathname).toBe("/s/local%3Ac");
       expect(controller.getSnapshot().choices.map((choice) => choice.summary.ref)).toEqual(expected);
-      expect(controller.getSnapshot().nextRef).toBe("local:pm");
+      expect(controller.getSnapshot().nextRef).toBe(expected[1]);
+    } finally {
+      controller.dispose();
+      prefsStore.setState({ liveSessionOrder: oldOrder });
     }
-    await controller.next();
-    expect(window.location.pathname).toBe("/s/local%3Apm");
-    expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:pm" });
-    expect(controller.getSnapshot().nextRef).toBe("local:worker");
-  } finally {
-    controller.dispose();
-    prefsStore.setState({ liveSessionOrder: oldOrder });
-  }
-});
+  },
+);
 
 test("an incomplete last-loaded row demands one page before any wrap", async () => {
   const { client, offsets } = needsYouClient(

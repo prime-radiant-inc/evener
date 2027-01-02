@@ -67,8 +67,6 @@ export function compareSessionsByOrder(
   return aKey.localeCompare(bKey);
 }
 
-/** Only a running Project Manager takes section priority: ended and past rows
- * are not live, and a global Manager is not a project_manager. */
 function isLiveProjectManager(row: OrderableSession): boolean {
   return row.live === true && row.manager === true && row.project_manager === true;
 }

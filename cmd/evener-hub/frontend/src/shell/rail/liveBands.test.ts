@@ -83,110 +83,35 @@ describe("railLiveBands", () => {
   });
 
   test.each(["createdAt", "lastActivity"] as const)(
-    "a live Project Manager leads every band ahead of newer rows under %s order",
+    "live Project Managers lead every band and cycle under %s order",
     (order) => {
-      const pm = (ref: string, overrides: Partial<RailSession> = {}) =>
-        row(ref, {
+      const specs = [
+        { name: "needs", key: "needsYou", state: { state: "awaiting", ask_pending: true } },
+        { name: "working", key: "working", state: { state: "active" } },
+        { name: "waiting", key: "waiting", state: { state: "idle", wake_pending: true } },
+        { name: "idle", key: "idle", state: {} },
+      ] as const;
+      const pm = (name: string, kind: "created" | "activity", state: Partial<RailSession>) =>
+        row(`local:${name}-pm-${kind}`, {
           manager: true,
           project_manager: true,
           live: true,
-          created_at: at(1),
-          updated_at: at(1),
-          ...overrides,
+          created_at: at(kind === "created" ? 8 : 1),
+          updated_at: at(kind === "created" ? 2 : 8),
+          ...state,
         });
-      const bands = railLiveBands(
-        [
-          pm("local:pm-needs", { state: "awaiting", ask_pending: true }),
-          row("local:worker-needs", { state: "awaiting", ask_pending: true, created_at: at(9), updated_at: at(9) }),
-          pm("local:pm-working", { state: "active" }),
-          row("local:worker-working", { state: "active", created_at: at(9), updated_at: at(9) }),
-          pm("local:pm-waiting", { state: "idle", wake_pending: true }),
-          row("local:worker-waiting", { state: "idle", wake_pending: true, created_at: at(9), updated_at: at(9) }),
-          pm("local:pm-idle"),
-          row("local:worker-idle", { created_at: at(9), updated_at: at(9) }),
-        ],
-        [],
-        undefined,
-        order,
-      );
-      expect(refsOf(bands.needsYou)).toEqual(["local:pm-needs", "local:worker-needs"]);
-      expect(refsOf(bands.working)).toEqual(["local:pm-working", "local:worker-working"]);
-      expect(refsOf(bands.waiting)).toEqual(["local:pm-waiting", "local:worker-waiting"]);
-      expect(refsOf(bands.idle)).toEqual(["local:pm-idle", "local:worker-idle"]);
-    },
-  );
-
-  test("both session orders still order multiple live Project Managers and cycling", () => {
-    const pm = (ref: string, created: number, updated: number) =>
-      row(ref, {
-        manager: true,
-        project_manager: true,
-        live: true,
-        created_at: at(created),
-        updated_at: at(updated),
-      });
-    const activityFirst = pm("local:pm-activity", 1, 9);
-    const createdFirst = pm("local:pm-created", 8, 2);
-    const worker = row("local:worker", { created_at: at(9), updated_at: at(9) });
-    const live = [worker, activityFirst, createdFirst];
-    expect(refsOf(railLiveBands(live, [], undefined, "createdAt").idle)).toEqual([
-      "local:pm-created",
-      "local:pm-activity",
-      "local:worker",
-    ]);
-    expect(refsOf(railLiveBands(live, [], undefined, "lastActivity").idle)).toEqual([
-      "local:pm-activity",
-      "local:pm-created",
-      "local:worker",
-    ]);
-    expect(liveCycleRefs(live, [], false, "createdAt")).toEqual([
-      "local:pm-created",
-      "local:pm-activity",
-      "local:worker",
-    ]);
-    expect(liveCycleRefs(live, [], false, "lastActivity")).toEqual([
-      "local:pm-activity",
-      "local:pm-created",
-      "local:worker",
-    ]);
-  });
-
-  test.each(["createdAt", "lastActivity"] as const)(
-    "past, ended and global Managers keep ordinary order under %s",
-    (order) => {
-      const live = [
-        row("local:pm", {
-          manager: true,
-          project_manager: true,
-          live: true,
-          created_at: at(1),
-          updated_at: at(1),
-        }),
-        row("local:ended", {
-          manager: true,
-          project_manager: true,
-          live: false,
-          state: "ended",
-          created_at: at(8),
-          updated_at: at(8),
-        }),
-        row("local:past", {
-          manager: true,
-          project_manager: true,
-          live: false,
-          created_at: at(7),
-          updated_at: at(7),
-        }),
-        row("local:global", { manager: true, live: true, created_at: at(6), updated_at: at(6) }),
-        row("local:worker", { created_at: at(9), updated_at: at(9) }),
-      ];
-      expect(refsOf(railLiveBands(live, [], undefined, order).idle)).toEqual([
-        "local:pm",
-        "local:worker",
-        "local:ended",
-        "local:past",
-        "local:global",
+      const live = specs.flatMap(({ name, state }) => [
+        row(`local:${name}-worker`, { ...state, created_at: at(9), updated_at: at(9) }),
+        pm(name, "activity", state),
+        pm(name, "created", state),
       ]);
+      const bands = railLiveBands(live, [], undefined, order);
+      const expected = (name: string) =>
+        order === "createdAt"
+          ? [`local:${name}-pm-created`, `local:${name}-pm-activity`, `local:${name}-worker`]
+          : [`local:${name}-pm-activity`, `local:${name}-pm-created`, `local:${name}-worker`];
+      for (const { name, key } of specs) expect(refsOf(bands[key])).toEqual(expected(name));
+      expect(liveCycleRefs(live, [], false, order)).toEqual(specs.flatMap(({ name }) => expected(name)));
     },
   );
 

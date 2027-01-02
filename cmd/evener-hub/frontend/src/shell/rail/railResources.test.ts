@@ -273,84 +273,67 @@ describe("project session order", () => {
     expect([untimestamped, createdOnly, updated].sort(order)).toEqual([updated, createdOnly, untimestamped]);
   });
 
-  test("a live Project Manager leads combined project rows under both orders", () => {
-    const pm = row({
-      ref: "local:pm",
-      row_id: "navigation:local:pm",
-      title: "Manager",
-      manager: true,
-      project_manager: true,
-      live: true,
-      created_at: "2026-01-01T00:00:00Z",
-      updated_at: "2026-01-02T00:00:00Z",
-    });
-    const activityFirst = row({
-      ref: "local:activity",
-      row_id: "navigation:local:activity",
-      title: "Activity",
-      created_at: "2026-02-01T00:00:00Z",
-      updated_at: "2026-05-01T00:00:00Z",
-    });
-    const createdFirst = row({
-      ref: "local:created",
-      row_id: "navigation:local:created",
-      title: "Created",
-      created_at: "2026-03-01T00:00:00Z",
-      updated_at: "2026-04-01T00:00:00Z",
-    });
-    const { state, load } = projectCatalog(1);
-    load(
-      { resource: "project", projectKey: "p0" },
-      { current: { sessions: [createdFirst] }, recent: { sessions: [activityFirst, pm] } },
-    );
-    const refs = (order: "createdAt" | "lastActivity") =>
-      railResources(state, { order }).projects[0]?.sessions.map((session) => session.ref);
-    expect(refs("createdAt")).toEqual(["local:pm", "local:created", "local:activity"]);
-    expect(refs("lastActivity")).toEqual(["local:pm", "local:activity", "local:created"]);
-  });
-
-  test("non-live and global Managers keep ordinary order, including undated rows", () => {
-    const timestamped = (ref: string, day: number, overrides: Partial<RailSession> = {}) =>
+  test("live Project Managers lead combined project rows while other Managers keep ordinary order", () => {
+    const at = (day: number) => `2026-05-${String(day).padStart(2, "0")}T00:00:00Z`;
+    const session = (
+      ref: string,
+      created: number | undefined,
+      updated: number | undefined,
+      overrides: Partial<RailSession> = {},
+    ) =>
       row({
         ref,
         row_id: `navigation:${ref}`,
         title: ref,
-        created_at: `2026-05-${String(day).padStart(2, "0")}T00:00:00Z`,
-        updated_at: `2026-05-${String(day).padStart(2, "0")}T00:00:00Z`,
+        ...(created === undefined ? {} : { created_at: at(created) }),
+        ...(updated === undefined ? {} : { updated_at: at(updated) }),
         ...overrides,
       });
-    const worker = timestamped("local:worker", 9);
-    const ended = timestamped("local:ended", 8, {
-      manager: true,
-      project_manager: true,
-      live: false,
-      state: "ended",
-    });
-    const past = timestamped("local:past", 7, { manager: true, project_manager: true, live: false });
-    const global = timestamped("local:global", 6, { manager: true, live: true });
-    const pm = timestamped("local:pm", 1, { manager: true, project_manager: true, live: true });
-    const undated = row({ ref: "local:undated", row_id: "navigation:local:undated", title: "Undated" });
-    const undatedPm = row({
-      ref: "local:undated-pm",
-      row_id: "navigation:local:undated-pm",
-      title: "Undated PM",
-      manager: true,
-      project_manager: true,
-      live: true,
-    });
-    for (const mode of ["createdAt", "lastActivity"] as const) {
-      expect(
-        [worker, global, past, ended, pm, undated]
-          .sort((a, b) => compareSessionsByOrder(a, b, mode))
-          .map((session) => session.ref),
-      ).toEqual(["local:pm", "local:worker", "local:ended", "local:past", "local:global", "local:undated"]);
-      expect(
-        [undated, undatedPm].sort((a, b) => compareSessionsByOrder(a, b, mode)).map((session) => session.ref),
-      ).toEqual(["local:undated-pm", "local:undated"]);
-    }
-    expect(
-      [worker, undatedPm].sort((a, b) => compareSessionsByOrder(a, b, "createdAt")).map((session) => session.ref),
-    ).toEqual(["local:undated-pm", "local:worker"]);
+    const pm = { manager: true, project_manager: true, live: true };
+    const { state, load } = projectCatalog(1);
+    load(
+      { resource: "project", projectKey: "p0" },
+      {
+        current: {
+          sessions: [
+            session("local:worker-created", 9, 4),
+            session("local:ended-pm", 8, 3, { ...pm, live: false, state: "ended" }),
+            session("local:worker-activity", 3, 8),
+          ],
+        },
+        recent: {
+          sessions: [
+            session("local:global-pm", 6, 6, { manager: true, live: true }),
+            session("local:past-pm", 7, 5, { ...pm, live: false }),
+            session("local:undated-worker", undefined, undefined),
+            session("local:pm-live", 1, 2, pm),
+            session("local:pm-undated", undefined, undefined, pm),
+          ],
+        },
+      },
+    );
+    const refs = (order: "createdAt" | "lastActivity") =>
+      railResources(state, { order }).projects[0]?.sessions.map((item) => item.ref);
+    expect(refs("createdAt")).toEqual([
+      "local:pm-live",
+      "local:pm-undated",
+      "local:worker-created",
+      "local:ended-pm",
+      "local:past-pm",
+      "local:global-pm",
+      "local:worker-activity",
+      "local:undated-worker",
+    ]);
+    expect(refs("lastActivity")).toEqual([
+      "local:pm-live",
+      "local:pm-undated",
+      "local:worker-activity",
+      "local:global-pm",
+      "local:past-pm",
+      "local:worker-created",
+      "local:ended-pm",
+      "local:undated-worker",
+    ]);
   });
 });
 
