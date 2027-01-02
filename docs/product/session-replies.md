@@ -62,7 +62,7 @@ jobs running. Check the tool result for a warning about those jobs.
 
 - **Persistent root.** [`hasWakeableWork`](../../agent/session_state.go)
   checks managed jobs, including runs still finalizing, and working
-  children. It checks each [watch holder](../../agent/session_tools_jobs.go)
+  children. It checks each [watch holder](../../agent/watch_runtime.go)
   for a watch that can still fire or a notice in flight. It also counts
   runnable user steering, queued work, wakeable client starts, pending
   deliveries and attention retries, watch settlement retries, notification

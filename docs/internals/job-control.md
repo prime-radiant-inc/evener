@@ -728,7 +728,7 @@ runtime deadlines. A nested `tools.shell` request with a positive
 `timeout_ms` rejects detached mode.
 
 The launcher waits in a goroutine to reap the process. Its completion
-channel lets the [end-turn warning](../../agent/session_tools_jobs.go)
+channel lets the [end-turn warning](../../agent/jobs.go)
 list live PIDs without guessing from a recycled number. The process
 stays outside both the managed job table and environment cleanup.
 
@@ -1498,7 +1498,7 @@ pass its shell `job_...` or native delegate `dlg_...` ID as
 [`read_transcript`](../tools/transcripts.md). Neither operation
 waits for the job to finish.
 
-A running shell can return this [status](../../agent/session_tools_jobs.go).
+A running shell can return this [status](../../agent/internal/supervision/delegatetree/tool_format.go).
 
 ```json
 {
