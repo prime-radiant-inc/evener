@@ -28,8 +28,10 @@ func (s *Session) retirementInputBlockers() []RetirementBlocker {
 	if s.state == SessionProcessing || s.goal.InTurnLocked() || !s.turnStartedAt.IsZero() {
 		blockers = append(blockers, RetirementBlocker{Category: "turn", SessionID: s.id})
 	}
-	// Tools-only workers consume their own external startup state.
-	if s.inbox.HasQueued() || (!s.cfg.ToolsOnly && s.sessionStartHookStop != "") {
+	// External startup output waits for the first prompt. Resume hooks cannot
+	// reproduce it, and reading it must not start an autonomous turn.
+	startup := len(s.externalStartupContext) != 0 || s.externalStartupStop != ""
+	if s.inbox.HasQueued() || startup || (!s.cfg.ToolsOnly && s.sessionStartHookStop != "") {
 		blockers = append(blockers, RetirementBlocker{Category: "input", SessionID: s.id})
 	}
 	s.mu.Unlock()

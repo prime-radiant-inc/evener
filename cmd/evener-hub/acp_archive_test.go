@@ -378,7 +378,7 @@ func TestSavedACPLossAndExplicitResume(t *testing.T) {
 				t.Fatal(err)
 			}
 			args := strings.Fields(string(b))
-			want := []string{"serve", "--addr", rendezvous.UnixListenAddr, "--resume", id, "--dir", cwd, "--state-dir", filepath.Join(cfg.StateDir, "projects", "project-past-0000000000"), "--run-dir", cfg.RunDir, "--acp-harness", "fixture", "--daemon-idle-timeout", "23s"}
+			want := []string{"serve", "--addr", rendezvous.UnixListenAddr, "--resume", id, "--dir", cwd, "--state-dir", filepath.Join(cfg.StateDir, "projects", "project-past-0000000000"), "--run-dir", cfg.RunDir, "--acp-harness", "fixture"}
 			if !slices.Equal(args, want) {
 				t.Fatalf("resume argv = %q", args)
 			}
@@ -408,18 +408,24 @@ func TestSavedACPUnindexedHistoryPaging(t *testing.T) {
 	}
 }
 
-func TestSavedACPResumeRestoresArchivedIdlePolicy(t *testing.T) {
-	for _, path := range []string{"fresh", "abandoned", "joined"} {
+func TestACPOwnerIdlePolicy(t *testing.T) {
+	for _, path := range []string{"start", "fresh", "abandoned", "joined"} {
 		t.Run(path, func(t *testing.T) {
-			checkSavedACPResumePolicy(t, path)
+			checkACPOwnerPolicy(t, path, false)
 		})
+		if path != "start" {
+			t.Run(path+"-archived", func(t *testing.T) {
+				checkACPOwnerPolicy(t, path, true)
+			})
+		}
 	}
 }
 
-func checkSavedACPResumePolicy(t *testing.T, path string) {
+func checkACPOwnerPolicy(t *testing.T, path string, archived bool) {
 	cfg, id, _ := savedACPThread(t)
+	cfg.DaemonIdleTimeout = time.Hour
 	cfg.Archive = newArchiveDecisionStore(t)
-	if err := cfg.Archive.Set("", "session", id, true, time.Now()); err != nil {
+	if err := cfg.Archive.Set("", "session", id, archived, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	entry := residentEntryForTest(t, os.Getpid())
@@ -441,12 +447,19 @@ func checkSavedACPResumePolicy(t *testing.T, path string) {
 	owner := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	defer owner.Close()
 	entry.Endpoint = "ws" + strings.TrimPrefix(owner.URL, "http")
-	cfg.Spawner = &fakeRPCSpawner{resume: func(context.Context, hubcore.ResumeRequest) (rendezvous.Entry, error) {
-		return entry, nil
-	}}
+	cfg.Spawner = &fakeRPCSpawner{
+		spawn:  func(context.Context, hubcore.SpawnRequest) (rendezvous.Entry, error) { return entry, nil },
+		resume: func(context.Context, hubcore.ResumeRequest) (rendezvous.Entry, error) { return entry, nil },
+	}
 	hub, web := newHubRPCTestServerWithWeb(t, cfg)
 	defer hub.Close()
-	if path == "fresh" {
+	if path == "start" {
+		client := dialHubRPCInitialized(t, hub)
+		var response appwire.ThreadStartResponse
+		if err := client.Request(t.Context(), appwire.MethodThreadStart, appwire.ThreadStartParams{Harness: "fixture", CWD: acpTestHost(t)}, &response); err != nil {
+			t.Fatal(err)
+		}
+	} else if path == "fresh" {
 		client := dialHubRPCInitialized(t, hub)
 		var response appwire.ThreadResumeResponse
 		if err := client.Request(t.Context(), appwire.MethodThreadResume, appwire.ThreadResumeParams{Ref: localAppRef(id)}, &response); err != nil {
@@ -468,7 +481,11 @@ func checkSavedACPResumePolicy(t *testing.T, path string) {
 			}
 		}
 	}
-	if got := rec.recorded(); len(got) != 1 || !got[0].Archived || got[0].TimeoutMillis != appwire.DurationMillis(archivedSessionIdleTimeout) || got[0].Identity != daemonIdentity(entry) {
+	want := cfg.DaemonIdleTimeout
+	if archived {
+		want = archivedSessionIdleTimeout
+	}
+	if got := rec.recorded(); len(got) != 1 || got[0].Archived != archived || got[0].TimeoutMillis != appwire.DurationMillis(want) || got[0].Identity != daemonIdentity(entry) {
 		t.Fatalf("fresh owner received archive policy %+v", got)
 	}
 }

@@ -52,7 +52,7 @@ func TestACPStartUsesOwningHost(t *testing.T) {
 	}
 	req := spawnRequestForPlan(cfg, params, plan)
 	args := buildSpawnArgs(req)
-	if !slices.Equal(args, []string{"--addr", rendezvous.UnixListenAddr, "--dir", plan.workingDir, "--acp-harness", "fixture", "--daemon-idle-timeout", "0s"}) {
+	if !slices.Equal(args, []string{"--addr", rendezvous.UnixListenAddr, "--dir", plan.workingDir, "--acp-harness", "fixture"}) {
 		t.Fatal(args)
 	}
 }
@@ -71,7 +71,7 @@ func TestACPStartCarriesConfigOptions(t *testing.T) {
 	}
 	req := spawnRequestForPlan(cfg, params, plan)
 	args := buildSpawnArgs(req)
-	want := []string{"--addr", rendezvous.UnixListenAddr, "--dir", plan.workingDir, "--acp-harness", "fixture", "--daemon-idle-timeout", "0s",
+	want := []string{"--addr", rendezvous.UnixListenAddr, "--dir", plan.workingDir, "--acp-harness", "fixture",
 		"--acp-config-option", "model=opus", "--acp-config-option", "effort=high"}
 	if !slices.Equal(args, want) {
 		t.Fatal(args)
@@ -267,7 +267,7 @@ func TestACPSpawnSkipsNativeChecksAndUsesOnlyHostEnvironment(t *testing.T) {
 	if filepath.Dir(file) != filepath.Join(run, daemonLogDirName) {
 		t.Fatalf("diagnostic file %q is not beside the daemon log", file)
 	}
-	if got != fmt.Sprintf("serve\n--addr\n%s\n--dir\n%s\n--state-dir\n%s\n--run-dir\n%s\n--acp-harness\nfixture\n--daemon-idle-timeout\n7m0s\n%s\n%s\n", rendezvous.UnixListenAddr, plan.workingDir, defaultState, run, home, os.Getenv("XDG_STATE_HOME")) {
+	if got != fmt.Sprintf("serve\n--addr\n%s\n--dir\n%s\n--state-dir\n%s\n--run-dir\n%s\n--acp-harness\nfixture\n%s\n%s\n", rendezvous.UnixListenAddr, plan.workingDir, defaultState, run, home, os.Getenv("XDG_STATE_HOME")) {
 		t.Fatalf("unexpected worker arguments or authority: %q", b)
 	}
 }

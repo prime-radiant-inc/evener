@@ -5,9 +5,9 @@ import (
 	"primeradiant.com/evener/agent/internal/retirement"
 )
 
-// RetirementBlocked reports this host's local obligations, including jobs and
+// ExternalChildRetirementBlocked reports a host's local obligations, including jobs and
 // watches. The external owner fences admission and checks each host separately.
-func (s *Session) RetirementBlocked() bool {
+func ExternalChildRetirementBlocked(s *Session) bool {
 	blockers, err := s.retirementEvidence()
 	return err != nil || len(blockers) != 0
 }
@@ -36,6 +36,14 @@ func (s *Session) retirementEvidence() ([]RetirementBlocker, error) {
 	}
 	if s.jobManager != nil {
 		jobs := s.jobManager.retirementObservation(false)
+		if s.cfg.ToolsOnlyChild {
+			s.pendingJobNotifsMu.Lock()
+			jobs.ChildCompletions = s.jobNotifs.QueuedCompletions()
+			if len(jobs.ChildCompletions) != s.jobNotifs.Owed() {
+				blockers = append(blockers, RetirementBlocker{Category: "notification", SessionID: s.id})
+			}
+			s.pendingJobNotifsMu.Unlock()
+		}
 		local, err := jobs.Evidence(s.id)
 		for _, blocker := range local {
 			blockers = append(blockers, RetirementBlocker(blocker))
@@ -162,7 +170,8 @@ func (s *Session) retirementLocalBlockersWithNaming(includeNaming bool) []Retire
 	s.mu.Unlock()
 	s.pendingJobNotifsMu.Lock()
 	retry := s.jobNotifs.RetryState()
-	if s.jobNotifs.Owed() != 0 || retry.Active() || s.jobNotifyCallbacks != 0 {
+	// The full check matches child notices against their durable generations.
+	if (!s.cfg.ToolsOnlyChild && s.jobNotifs.Owed() != 0) || retry.Active() || s.jobNotifyCallbacks != 0 {
 		blockers = append(blockers, RetirementBlocker{Category: "notification", SessionID: s.id})
 	}
 	s.pendingJobNotifsMu.Unlock()

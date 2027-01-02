@@ -239,6 +239,14 @@ func localThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources *appso
 		_ = cfg.CreationStore.MarkUncertain(id)
 		return appwire.ThreadStartResponse{}, withWireDiagnostic(appwire.MutationUnknown(id, err.Error()), diagnostic, hasDiagnostic)
 	}
+	if plan.acpHarness != "" {
+		sessionID := cmp.Or(entry.SessionID, entry.ThreadID)
+		ownership := cfg.ResumeLocks.For(sessionID)
+		if err := ownership.LockContext(ctx); err == nil {
+			applyACPOwnerIdlePolicy(ctx, cfg, sources, sessionID, entry, true)
+			ownership.Unlock()
+		}
+	}
 	rosterRefreshed := false
 	if id != "" {
 		if entry.ThreadID == "" && entry.SessionID == "" && cfg.Roster != nil {
@@ -1145,7 +1153,7 @@ func finishAbandonedResume(cfg hubcore.WebConfig, sources *appsource.Registry, s
 	if err := ownership.LockContext(ctx); err != nil {
 		return
 	}
-	restoreArchivedIdlePolicy(ctx, cfg, sources, sessionID, entry, isACP)
+	applyACPOwnerIdlePolicy(ctx, cfg, sources, sessionID, entry, isACP)
 	ownership.Unlock()
 	if response, err := confirmResumedThread(ctx, cfg, sources, sessionID, entry, nil); err == nil {
 		sessionResumed(cfg, sources, sessionID, response.Thread, false)
@@ -1456,7 +1464,7 @@ func resumeThreadLockedLaunch(ctx context.Context, cfg hubcore.WebConfig, source
 		d, ok := acplaunch.DiagnosticOf(launchErr)
 		return appwire.ThreadResumeResponse{}, withWireDiagnostic(wire, d, ok)
 	}
-	restoreArchivedIdlePolicy(ctx, cfg, sources, sessionID, entry, resumeReq.ACPHarness != "")
+	applyACPOwnerIdlePolicy(ctx, cfg, sources, sessionID, entry, resumeReq.ACPHarness != "")
 	if supersededOwner != nil && cfg.ResumeLocks != nil {
 		// The replacement reached rendezvous, but its post-launch confirmation
 		// may still fail. Keep the exact replacement and superseded identity
@@ -1484,25 +1492,25 @@ func joinPendingResume(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 		d, ok := acplaunch.DiagnosticOf(err)
 		return appwire.ThreadResumeResponse{}, withWireDiagnostic(wire, d, ok)
 	}
-	restoreArchivedIdlePolicy(ctx, cfg, sources, sessionID, entry, isACP)
+	applyACPOwnerIdlePolicy(ctx, cfg, sources, sessionID, entry, isACP)
 	return confirmResumedThread(ctx, cfg, sources, sessionID, entry, nil)
 }
 
 // The caller holds session ownership so an unarchive cannot overtake the
-// decision read and nudge. A fresh ACP owner knows only the configured
-// timeout and may not be in the roster yet.
-func restoreArchivedIdlePolicy(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, sessionID string, entry rendezvous.Entry, isACP bool) {
-	if !isACP || cfg.Archive == nil {
+// decision read and nudge. Send the timeout to the exact rendezvous owner:
+// it may not be in the roster yet, and ACP launch requires no policy flags.
+func applyACPOwnerIdlePolicy(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, sessionID string, entry rendezvous.Entry, isACP bool) {
+	if !isACP {
 		return
 	}
-	decisions, err := cfg.Archive.Decisions()
-	if err != nil {
-		return
+	archived := false
+	if cfg.Archive != nil {
+		if decisions, err := cfg.Archive.Decisions(); err == nil {
+			id := hubcore.SessionDecisionID(decisions, sessionID, entry.WorkspaceRef)
+			archived = decisions[hubcore.ArchiveKey{Kind: "session", ID: id}]
+		}
 	}
-	id := hubcore.SessionDecisionID(decisions, sessionID, entry.WorkspaceRef)
-	if decisions[hubcore.ArchiveKey{Kind: "session", ID: id}] {
-		applyDaemonIdlePolicy(ctx, cfg, sources, entry, true)
-	}
+	applyDaemonIdlePolicy(ctx, cfg, sources, entry, archived)
 }
 
 // confirmResumedThread publishes a launched (or joined) daemon through

@@ -1,5 +1,7 @@
 package main
 
+import "primeradiant.com/evener/agent"
+
 func (d *acpDelegateDriver) BeginChildRun(sessionID string) (func(), error) {
 	if d.worker != nil {
 		if retirement := d.worker.retirement.Load(); retirement != nil {
@@ -18,7 +20,7 @@ func (w *acpWorker) delegateRetirementBlocked(archived bool) bool {
 		return false
 	}
 	for _, host := range d.liveChildFullHosts() {
-		if host.RetirementBlocked() {
+		if agent.ExternalChildRetirementBlocked(host) {
 			return true
 		}
 	}

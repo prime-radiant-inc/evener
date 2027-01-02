@@ -5,6 +5,9 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"syscall"
 	"testing"
 
 	"primeradiant.com/evener/agent"
@@ -122,10 +125,12 @@ func TestACPDelegateRetirementNeedsRecoverableChild(t *testing.T) {
 
 func TestACPDelegateRetirementWaitsForFullHostJob(t *testing.T) {
 	stateDir, cwd, id := t.TempDir(), t.TempDir(), identifier.MustNewSessionID()
-	host, err := openACPFullHost(acpFullHostOptions{
+	opts := acpFullHostOptions{
 		ctx: t.Context(), profile: acpprofile.Profile{ID: "claude", Agent: "claude"},
 		cwd: cwd, stateDir: stateDir, sessionID: id, tasks: taskpkg.NewTaskStore(stateDir, id),
-	})
+		isChild: true, treeRootID: identifier.MustNewSessionID(),
+	}
+	host, err := openACPFullHost(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,6 +147,37 @@ func TestACPDelegateRetirementWaitsForFullHostJob(t *testing.T) {
 	}
 	if !w.delegateRetirementBlocked(true) {
 		t.Fatal("archive would interrupt a child job")
+	}
+	completed := make(chan struct{}, 1)
+	host.session.SetNotifyFunc(func() { completed <- struct{}{} })
+	testwait.Until(t, "release child shell", func() bool {
+		gate, err := os.OpenFile(filepath.Join(cwd, "gate"), os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENXIO) {
+			return false
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return gate.Close() == nil
+	})
+	testwait.Receive(t, "pending terminal notice", completed)
+	blocked := w.delegateRetirementBlocked(true)
+	host.Close()
+	opts.resumed = true
+	resumed, err := openACPFullHost(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resumed.Close()
+	var notes []agent.ExternalNotification
+	if err := resumed.session.DrainExternalNotificationsBatch(func(batch []agent.ExternalNotification) error {
+		notes = batch
+		return nil
+	}); err != nil || len(notes) != 1 || notes[0].JobID == "" {
+		t.Fatalf("restored notices: %v, %v", notes, err)
+	}
+	if blocked {
+		t.Fatal("replayable child completion kept worker resident")
 	}
 }
 

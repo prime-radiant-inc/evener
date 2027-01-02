@@ -180,6 +180,18 @@ func (in *Inbox[W]) Owed() int {
 	return len(in.queued) + len(in.carried)
 }
 
+// QueuedCompletions snapshots the generations a parent-driven child needs
+// to recover on its next run. Watches and carried reminders are not replayable.
+func (in *Inbox[W]) QueuedCompletions() []AwaitedNotificationKey {
+	keys := make([]AwaitedNotificationKey, 0, len(in.queued))
+	for _, n := range in.queued {
+		if !n.IsWatch() {
+			keys = append(keys, AwaitedNotificationKey{JobID: n.JobID, TerminalGen: n.TerminalGen})
+		}
+	}
+	return keys
+}
+
 // Carry takes the batch whose reminder is now durable in the transcript. A
 // durable completion stays owed until a dispatched request carries it; a watch
 // frame has no replay detection, so it is handed back to settle now.

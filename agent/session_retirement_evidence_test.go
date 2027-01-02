@@ -740,7 +740,7 @@ func TestRetirementSafetyShellRecordLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertRetirementEvidenceBlocked(t, c, "job")
-	if !root.RetirementBlocked() {
+	if !ExternalChildRetirementBlocked(root) {
 		t.Fatal("external host ignored a running job")
 	}
 	// This is the owner's terminal-read settlement path: a result consumed
@@ -756,7 +756,7 @@ func TestRetirementSafetyShellRecordLifecycle(t *testing.T) {
 		t.Fatalf("original shell record not settled: %+v", got)
 	}
 	assertRetirementEvidenceEligible(t, c)
-	if root.RetirementBlocked() {
+	if ExternalChildRetirementBlocked(root) {
 		t.Fatal("settled job still blocks the external host")
 	}
 }
@@ -802,7 +802,7 @@ func TestRetirementWatchActiveRegistration(t *testing.T) {
 					t.Fatal(err)
 				}
 				assertRetirementEvidenceBlocked(t, c, "watch")
-				if !root.RetirementBlocked() {
+				if !ExternalChildRetirementBlocked(root) {
 					t.Fatal("external host ignored a registered watch")
 				}
 				if _, err := root.jobManager.clearWatchByID(registered.WatchID); err != nil {
