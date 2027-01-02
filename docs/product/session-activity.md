@@ -69,16 +69,16 @@ keeps its reading actions, including Copy and expand for code blocks.
 When matched prose or a sent message is taller than the reading area, Find and
 indexed search anchor the matched words. The rest of a plain passage remains
 in reading order around the match.
-Find binds typed words immediately and scans, matches and builds passages off
-the main actor. A refresh for the same words keeps the current matches until
-the new scan lands, streaming rows become searchable as they arrive, and
-Next or Previous tapped while a scan runs applies to the matches it publishes,
-with bounded progress while rows stream. Closing the results sheet stops its
-whole-conversation search, even if it is still queued. The local scan and
-pending Next and Previous taps continue. With no matches to show, the bar
-reports searching until the scan of visible rows finishes. Replacing
-the words, closing Find, changing the session or rebuilding the transcript
-discards an older scan so it cannot publish stale matches.
+Find shows typed words immediately and builds the list of matching passages
+off the main actor. As replies arrive, Find keeps the current results visible
+or shows that it’s searching if the list is empty. Next and Previous work
+even during the first scan. Find applies taps in order as results arrive,
+without waiting for a reply to finish streaming. Picking a passage overrides
+queued taps and keeps that passage selected across refreshes if it still matches.
+Closing the results sheet cancels its whole-conversation search, including a
+queued request. The local scan and pending Next and Previous taps continue.
+Changing the words or session, closing Find or rebuilding the transcript
+discards the old scan.
 While Find or indexed history has the reading surface, the draft editor yields
 and the current session's Stop and waiting-message controls stay available
 when there is work to interrupt or a message to manage.

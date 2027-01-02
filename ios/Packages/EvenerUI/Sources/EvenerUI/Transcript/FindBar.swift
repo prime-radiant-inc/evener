@@ -60,7 +60,7 @@ struct FindBar: View {
 
     var body: some View {
         let find = presentation.find
-        let hasMatches = find?.results.isEmpty == false
+        let canNavigate = presentation.canNavigateFind
         GlassEffectContainer(spacing: 8) {
             // At the largest sizes the field needs the whole width to show
             // what was typed, so the controls move under it.
@@ -71,10 +71,10 @@ struct FindBar: View {
                 field(find)
                 HStack(spacing: 8) {
                     GlassIconButton("Previous match", systemImage: "chevron.up") { presentation.findPrevious() }
-                        .disabled((!hasMatches && (find?.query.isEmpty != false || !presentation.canSearchEarlier)) || presentation.searchingEarlier)
+                        .disabled(!canNavigate)
                         .accessibilityIdentifier("find.previous")
                     GlassIconButton("Next match", systemImage: "chevron.down") { presentation.findNext() }
-                        .disabled((!hasMatches && !presentation.canSearchEarlier) || find?.query.isEmpty != false || presentation.searchingEarlier)
+                        .disabled(!canNavigate)
                         .accessibilityIdentifier("find.next")
                     GlassIconButton("Close Find", systemImage: "xmark") { presentation.endFind() }
                         .accessibilityIdentifier("find.done")

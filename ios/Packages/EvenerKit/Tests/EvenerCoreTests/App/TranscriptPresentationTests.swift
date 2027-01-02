@@ -316,12 +316,14 @@ struct TranscriptPresentationTests {
 
     @Test func findRapidNavigationWhileTheFirstScanRunsLandsOnPublishedMatches() async throws {
         let (_, hub, handle) = try await indexedSearchConversation(
-            latestTurn: Kit.turn("dense", 31, denseFindItems()))
+            latestTurn: Kit.turn("dense", 31, denseFindItems()), olderCursor: "")
         defer { handle.release(); hub.shutDown() }
         let presentation = handle.scope.presentation
         presentation.beginFind()
+        #expect(!presentation.canNavigateFind)
         presentation.setFindQuery("e", near: nil)
         #expect(presentation.find?.results.isEmpty == true)
+        #expect(presentation.canNavigateFind)
         presentation.findPrevious()
         presentation.findPrevious()
         #expect(presentation.findPending)
@@ -331,6 +333,9 @@ struct TranscriptPresentationTests {
                 && presentation.find?.current == 7165
         }
         #expect(presentation.find?.current == 7165)
+        presentation.setFindQuery("no such words", near: nil)
+        try await settled("the local search finishes") { !presentation.findPending }
+        #expect(!presentation.canNavigateFind)
     }
 
     @Test func findKeepsItsMatchesAndFindsAStreamingRowDuringARefresh() async throws {
@@ -365,15 +370,21 @@ struct TranscriptPresentationTests {
         #expect(presentation.find?.selected?.id == selected)
     }
 
-    @Test func findNextQueuedBeforeHitsYieldsToALaterResultSelection() async throws {
+    @Test(arguments: [false, true])
+    func findRefreshKeepsAnExplicitResultSelection(_ missingBoardHit: Bool) async throws {
         let (_, hub, handle) = try await indexedSearchConversation(
             latestTurn: Kit.turn("dense", 31, denseFindItems()), olderCursor: "")
         defer { handle.release(); hub.shutDown() }
         let scope = handle.scope
         let presentation = scope.presentation
-        presentation.beginFind()
-        presentation.setFindQuery("e", near: nil)
-        presentation.findNext()
+        if missingBoardHit {
+            presentation.revealBoardHit(SearchHit(transcriptKey: "missing-item"), query: "e")
+            try #require(presentation.boardHitUnavailable)
+        } else {
+            presentation.beginFind()
+            presentation.setFindQuery("e", near: nil)
+            presentation.findNext()
+        }
         #expect(presentation.findPending)
 
         let streamed = Kit.item("dense", 64) { item in
@@ -387,6 +398,7 @@ struct TranscriptPresentationTests {
         try await settled("the first publication shows the old snapshot's hits") {
             presentation.find?.results.count == 7168
         }
+        try #require(presentation.findSearching)
         let results = try #require(presentation.find?.results)
         let chosen = results[500].id
         presentation.selectMatch(chosen)
@@ -847,6 +859,27 @@ struct TranscriptPresentationTests {
         presentation.findPrevious()
         #expect(!presentation.searchingEarlier)
         try await settled("a known cursor enables search") { presentation.canSearchEarlier }
+    }
+
+    @Test(arguments: ["userMessage", "agentMessage"], [false, true])
+    func findSelectsTheEarlierMatchWithOneDownloadedHit(_ type: String, _ forward: Bool) async throws {
+        let (wire, hub, handle) = try await indexedSearchConversation()
+        defer { handle.release(); hub.shutDown() }
+        let presentation = handle.scope.presentation
+        presentation.beginFind()
+        presentation.setFindQuery("entry", near: nil)
+        try await settled("the downloaded match is selected") { presentation.find?.current == 0 }
+
+        if forward { presentation.findNext() } else { presentation.findPrevious() }
+        let frame = try #require(await wire.next(WireMethod.evenerThreadHistoryTurnsList.name))
+        let item = Kit.item("older", 0) { $0.type = type }
+        wire.reply(frame, Kit.page([Kit.turn("older", 1, [item])]))
+        try await settled("both matches land and paging stops") {
+            presentation.find?.results.count == 2 && !presentation.searchingEarlier
+        }
+        let selected = try #require(presentation.find?.selected)
+        let block = try #require(presentation.blocks.first { $0.id == selected.id.block })
+        #expect(block.turnId == item.turnId)
     }
 
     @Test func findReadsEarlierPagesAndLandsOnTheMatchingBlock() async throws {

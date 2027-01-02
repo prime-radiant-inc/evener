@@ -95,9 +95,16 @@ public final class TranscriptPresentation {
     /// A Find scan is running or waiting to publish.
     var findSearching: Bool { findSearch != nil }
     /// Find is waiting for results and has no current matches to show.
-    public private(set) var findPending = false
+    public var findPending: Bool {
+        guard let find, find.results.isEmpty, !findWords(find.query).isEmpty else { return false }
+        return findSearching || findNeedsRefresh
+    }
     private var hasUndownloadedHistory: Bool { thread.model?.olderCursor != nil || !unreadBodyPositions.isEmpty }
     public var canSearchEarlier: Bool { !showingLocatedHistory && thread.isConnectionReady && hasUndownloadedHistory }
+    public var canNavigateFind: Bool {
+        guard let find, !findWords(find.query).isEmpty, !searchingEarlier else { return false }
+        return findPending || !find.results.isEmpty || canSearchEarlier
+    }
     public var earlierSearchIncomplete: Bool {
         showingLocatedHistory || searchFailed || thread.model == nil || thread.model?.olderFrontier == .unknown
             || (!thread.isConnectionReady && hasUndownloadedHistory)
@@ -109,9 +116,8 @@ public final class TranscriptPresentation {
     @ObservationIgnored private var bodySearch: Task<Void, Never>?
     @ObservationIgnored private let findSearcher = FindSearcher()
     private var findSearch: Task<Void, Never>?
-    @ObservationIgnored private var findSearchGeneration = 0
-    @ObservationIgnored private var findPublishedVersion = -1
-    @ObservationIgnored private var pendingFindSelection: FindSelection?
+    private var findNeedsRefresh = false
+    @ObservationIgnored private var findStartBlock: String?
     @ObservationIgnored private var pendingFindNavigation: [FindNavigation] = []
     @ObservationIgnored private var findNavigationDeferred = false
     @ObservationIgnored private var seekingAll = false
@@ -156,12 +162,6 @@ public final class TranscriptPresentation {
     @ObservationIgnored private var ownWaiting: Set<String> = []
     @ObservationIgnored private var closed = false
     @ObservationIgnored private var arrangedInstance: SessionTranscript.DisplayIdentity?
-    @ObservationIgnored private var blocksVersion = 0
-
-    private enum FindSelection: Sendable {
-        case near(blockID: String?, selectsMatch: Bool)
-        case refresh
-    }
 
     private struct FindNavigation: Sendable {
         let direction: Int
@@ -716,7 +716,6 @@ public final class TranscriptPresentation {
         find = TranscriptFind(query: query, results: [], current: nil)
         findsOpenedWithOwnWords += 1
         setFindQuery(query, near: startBlockID, selectsMatch: false)
-        boardHitUnavailable = true
     }
 
     /// Searches the arranged transcript for `query`, ignoring case and
@@ -737,20 +736,15 @@ public final class TranscriptPresentation {
         // block, a card or the live end, is below them all.
         let atReadingPlace = !isFollowing && (blockID.map(TranscriptMatch.isAnchor) ?? true)
         let near = block(blockID) ?? (atReadingPlace ? block(startBlockID) : nil)
-        boardHitUnavailable = false
+        boardHitUnavailable = !selectsMatch
         stopSearchingEarlier()
         searchFailed = false
         resetFindWork()
-        let words = findWords(query)
         find = TranscriptFind(query: query, results: [], current: nil)
-        transcript.enableFullSearch(!words.isEmpty)
-        let selection = FindSelection.near(blockID: near, selectsMatch: selectsMatch)
-        pendingFindSelection = words.isEmpty ? nil : selection
-        findPending = !words.isEmpty
+        findStartBlock = near
+        findNeedsRefresh = !findWords(query).isEmpty
+        transcript.enableFullSearch(findNeedsRefresh)
         arrange()
-        if findSearch == nil, !words.isEmpty {
-            scheduleFindSearch(query: query, words: words, selection: selection)
-        }
     }
 
     /// The words Find searches for; a blank query leaves nothing to find.
@@ -758,110 +752,61 @@ public final class TranscriptPresentation {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Stops the scan in flight, if any. A scan that finishes after this
-    /// cannot publish.
-    private func cancelFindSearch() {
-        guard findSearch != nil else { return }
-        findSearchGeneration += 1
-        findSearch?.cancel()
-        findSearch = nil
-    }
-
     /// Drops pending Find work so a new query, closure or rebuild starts clean.
     private func resetFindWork() {
-        cancelFindSearch()
-        pendingFindSelection = nil
+        findSearch?.cancel()
+        findSearch = nil
+        findNeedsRefresh = false
+        findStartBlock = nil
         pendingFindNavigation = []
         findNavigationDeferred = false
-        findPending = false
-        findPublishedVersion = -1
     }
 
-    /// Scans a snapshot of the blocks off the main actor. A search for
-    /// changed blocks while this one runs queues behind it instead of
-    /// cancelling it, so streaming rows cannot starve Find.
-    private func scheduleFindSearch(query: String, words: String, selection: FindSelection) {
-        cancelFindSearch()
-        guard !words.isEmpty, let find else {
-            pendingFindSelection = nil
-            return
-        }
-        if find.results.isEmpty { findPending = true }
+    /// A stream can change the blocks faster than Find scans them. Finish the
+    /// current snapshot, then take one more with all the changes so far.
+    private func refreshFind() {
+        guard findNeedsRefresh, findSearch == nil, let find else { return }
+        findNeedsRefresh = false
+        let words = findWords(find.query)
+        guard !words.isEmpty else { return }
         let blocks = blocks.map(TranscriptMatch.searchBlock)
-        let version = blocksVersion
-        let identity = transcript.displayInstance
-        let generation = findSearchGeneration
         let searcher = findSearcher
         findSearch = Task { [weak self] in
             let matches = await searcher.matches(of: words, in: blocks)
             guard !Task.isCancelled, let self else { return }
-            self.publishFindSearch(
-                matches, generation: generation, identity: identity, version: version,
-                selection: selection, query: query)
+            findSearch = nil
+            guard let matches, transcript.loaded, transcript.displayInstance == arrangedInstance else { return }
+            publishFindMatches(matches)
         }
     }
 
-    private func publishFindSearch(
-        _ matches: [TranscriptMatch]?, generation: Int, identity: SessionTranscript.DisplayIdentity?,
-        version: Int, selection: FindSelection, query: String
-    ) {
-        guard generation == findSearchGeneration else { return }
-        findSearch = nil
-        guard !closed, transcript.displayInstance == identity, transcript.loaded,
-              let matches, let find, find.query == query else { return }
-        findPending = false
-        findPublishedVersion = version
-        switch selection {
-        case .near(let blockID, let selectsMatch):
-            var current: Int?
-            if selectsMatch, !matches.isEmpty {
-                current = matches.count - 1
-                if let blockID, let from = blocks.firstIndex(where: { $0.id == blockID }) {
+    /// The reader may have picked a different passage while the scan ran.
+    /// Use the reading place only until the first selection.
+    private func publishFindMatches(_ matches: [TranscriptMatch]) {
+        guard var find else { return }
+        if matches != find.results {
+            let selected = find.selected?.id
+            find.results = matches
+            find.current = selected.flatMap { id in matches.firstIndex { $0.id == id } }
+            if find.current == nil, !boardHitUnavailable, !matches.isEmpty {
+                find.current = matches.indices.last
+                if let findStartBlock, let from = blocks.firstIndex(where: { $0.id == findStartBlock }) {
                     let later = Set(blocks[from...].map(\.id))
-                    current = matches.firstIndex(where: { later.contains($0.id.block) }) ?? current
+                    find.current = matches.firstIndex(where: { later.contains($0.id.block) }) ?? find.current
                 }
             }
-            pendingFindSelection = nil
-            if find.results != matches || find.current != current {
-                var updated = find
-                updated.results = matches
-                updated.current = current
-                self.find = updated
-            }
-        case .refresh:
-            if matches != find.results {
-                var updated = find
-                let was = find.selected?.id
-                updated.results = matches
-                updated.current = was.flatMap { id in matches.firstIndex { $0.id == id } }
-                    ?? (matches.isEmpty || boardHitUnavailable ? nil : matches.count - 1)
-                self.find = updated
-            }
+            if find.current != nil { findStartBlock = nil }
+            self.find = find
         }
-        guard let updated = self.find else { return }
-        let words = findWords(updated.query)
-        guard !words.isEmpty else { return }
-        let stale = version != blocksVersion
-        let trailing: FindSelection
-        if case .near = selection, updated.current == nil {
-            trailing = selection
-        } else {
-            trailing = .refresh
-        }
-        if stale, !searchingEarlier, !pendingFindNavigation.isEmpty, !findNavigationDeferred {
-            findNavigationDeferred = true
-            scheduleFindSearch(query: updated.query, words: words, selection: trailing)
-            return
-        }
-        findNavigationDeferred = false
+        // Include arrivals at the boundary before wrapping, but never wait
+        // for a busy stream to stop before honoring the reader's taps.
+        findNavigationDeferred = findNeedsRefresh && !pendingFindNavigation.isEmpty && !findNavigationDeferred
         if searchingEarlier {
             continueSearchingEarlier()
-        } else {
+        } else if !findNavigationDeferred {
             resumePendingFindNavigation()
         }
-        if stale {
-            scheduleFindSearch(query: updated.query, words: words, selection: trailing)
-        }
+        refreshFind()
     }
 
     public func selectMatch(_ id: TranscriptMatch.ID) {
@@ -1081,39 +1026,6 @@ public final class TranscriptPresentation {
         return AgentLink(activity, agents: model.agentResolver.inlineAgents(for: activity.item)) != nil
     }
 
-    /// Finds again after the blocks changed, staying on the match the person
-    /// was on while it still matches.
-    private func refreshFind() {
-        guard let find else {
-            resetFindWork()
-            return
-        }
-        let words = findWords(find.query)
-        guard !words.isEmpty else {
-            resetFindWork()
-            if !find.results.isEmpty || find.current != nil {
-                var empty = find
-                empty.results = []
-                empty.current = nil
-                self.find = empty
-            }
-            return
-        }
-        // A scan already running publishes its snapshot, then scans any
-        // blocks that changed while it ran.
-        if findSearch != nil { return }
-        if findPublishedVersion == blocksVersion, pendingFindSelection == nil { return }
-        scheduleFindSearch(query: find.query, words: words, selection: pendingFindSelection ?? .refresh)
-    }
-
-    /// A reply's parsed words changed without changing its blocks, so Find's
-    /// snapshot is stale even though the block list is equal.
-    private func findTextChanged() {
-        guard !closed, find != nil else { return }
-        blocksVersion += 1
-        refreshFind()
-    }
-
     // MARK: Following the transcript
 
     /// The scope closed: nothing is arranged from now on.
@@ -1175,12 +1087,9 @@ public final class TranscriptPresentation {
                     self.find = find
                 }
             }
-            if let find = self.find {
-                findPending = !findWords(find.query).isEmpty
-            }
+            findNeedsRefresh = find != nil
             arrangedInstance = transcript.displayInstance
             blocks = []
-            blocksVersion += 1
             replies = [:]
             isReady = false
         }
@@ -1255,7 +1164,7 @@ public final class TranscriptPresentation {
         }
         if arranged != blocks {
             blocks = arranged
-            blocksVersion += 1
+            findNeedsRefresh = find != nil
         }
         updateBodyDemand(rows: transcript.searchRows ?? rows, blocks: arranged)
         if let nextPlace { settled(on: nextPlace) }
@@ -1413,8 +1322,10 @@ public final class TranscriptPresentation {
                         while let parse = reply?.pendingRowsParse {
                             reply?.pendingRowsParse = nil
                             await parse.value
-                            guard let self, !self.closed else { return }
-                            self.findTextChanged()
+                            guard let self, !self.closed, self.find != nil else { return }
+                            // Text can change without the paragraph changing identity.
+                            self.findNeedsRefresh = true
+                            self.refreshFind()
                         }
                     }
                 }
@@ -1425,7 +1336,7 @@ public final class TranscriptPresentation {
                 await parse.value
                 reply.parsing -= 1
                 guard let self, !self.closed, reply.parsing == 0 else { return }
-                self.findTextChanged()
+                self.findNeedsRefresh = self.find != nil
                 self.arrange()
             }
         }
