@@ -55,25 +55,53 @@ func ScopeBinding(projectID, scope string) (string, error) {
 	}
 }
 
-// Host supplies the Session-owned authority, clock, capability gates, and
-// transcript sink needed by Runtime without coupling memoryview to package agent.
+// Deps holds immutable session configuration, clock, and test seams for
+// Runtime operations that do not require Session locks.
+type Deps struct {
+	Disabled    bool
+	StateRoot   string
+	ProjectID   string
+	SessionID   string
+	SessionDone <-chan struct{}
+	Clock       clock.Clock
+	RealBudget  bool
+	BeforeIO    func(scope, operation string) error
+}
+
+func (d Deps) now() time.Time {
+	if d.Clock != nil {
+		return d.Clock.Now()
+	}
+	return clock.Real().Now()
+}
+
+func (d Deps) newTimer(dur time.Duration) clock.Timer {
+	if d.Clock != nil {
+		return d.Clock.NewTimer(dur)
+	}
+	return clock.Real().NewTimer(dur)
+}
+
+func (d Deps) beforeIO(scope, operation string) error {
+	if d.BeforeIO != nil {
+		return d.BeforeIO(scope, operation)
+	}
+	return nil
+}
+
+// Host supplies the Session-owned dynamic capability gates, tracker, closing
+// state, and transcript sink needed by Runtime without coupling memoryview to
+// package agent.
+// Implementations own their own locking; Host exposes no Lock, Unlock,
+// LockMetaSave, UnlockMetaSave, or *Locked methods.
 type Host interface {
-	Disabled() bool
-	StateRoot() string
-	ProjectID() string
-	SessionID() string
 	ContextEnabled() bool
 	SaveInstructionsEnabled() bool
 	GardeningSkillAvailable() bool
 	ProviderToolName(name string) string
 	FileToolTracker(env *execenv.LocalExecutionEnvironment) filetool.Tracker
 	IsClosing() bool
-	SessionDone() <-chan struct{}
-	Now() time.Time
-	NewTimer(d time.Duration) clock.Timer
 	AppendMemoryContext(msg llm.Message)
-	BeforeIO(scope, operation string) error
-	RealBudget() bool
 }
 
 // ContextSection builds one section of a boundary's memory-context message. It
@@ -176,20 +204,20 @@ func (r *Runtime) ReadPagesFor(scope string) []string {
 }
 
 // ScopeRoot returns the host directory of scope, or "" when unbound.
-func (r *Runtime) ScopeRoot(host Host, scope string) string {
-	relative, err := ScopeBinding(host.ProjectID(), scope)
+func (r *Runtime) ScopeRoot(deps Deps, scope string) string {
+	relative, err := ScopeBinding(deps.ProjectID, scope)
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(host.StateRoot(), relative)
+	return filepath.Join(deps.StateRoot, relative)
 }
 
 // OpenEnvironment opens scope, creating its directory if it is absent.
-func (r *Runtime) OpenEnvironment(host Host, scope string) (*execenv.LocalExecutionEnvironment, error) {
-	if host.Disabled() {
+func (r *Runtime) OpenEnvironment(host Host, deps Deps, scope string) (*execenv.LocalExecutionEnvironment, error) {
+	if deps.Disabled {
 		return nil, errors.New("memory is disabled or unbound")
 	}
-	relative, err := ScopeBinding(host.ProjectID(), scope)
+	relative, err := ScopeBinding(deps.ProjectID, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -215,10 +243,10 @@ func (r *Runtime) OpenEnvironment(host Host, scope string) (*execenv.LocalExecut
 	r.mu.Unlock()
 
 	// Root creation can stall too. Never hold session or runtime locks across host I/O.
-	err = host.BeforeIO(scope, "setup")
+	err = deps.beforeIO(scope, "setup")
 	var env *execenv.LocalExecutionEnvironment
 	if err == nil && root == nil {
-		root, err = execenv.NewConfinedFileRoot(host.StateRoot(), relative)
+		root, err = execenv.NewConfinedFileRoot(deps.StateRoot, relative)
 	}
 	if err == nil {
 		env, err = root.Open(previous)
@@ -268,9 +296,9 @@ func (r *Runtime) OpenEnvironment(host Host, scope string) (*execenv.LocalExecut
 // AcquireEnvironment leases scope's environment before the external pre-I/O
 // boundary. Requalification and Close stop admitting it, but cannot retire it
 // until the returned release function runs.
-func (r *Runtime) AcquireEnvironment(host Host, scope string) (*execenv.LocalExecutionEnvironment, func(), error) {
+func (r *Runtime) AcquireEnvironment(host Host, deps Deps, scope string) (*execenv.LocalExecutionEnvironment, func(), error) {
 	for {
-		env, err := r.OpenEnvironment(host, scope)
+		env, err := r.OpenEnvironment(host, deps, scope)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -333,10 +361,10 @@ func (r *Runtime) Close() {
 // write memory, then renders the scope's pages into p: "current", or "missing"
 // when the scope has no pages. A failed migration never blocks the rendering;
 // the next one retries it. A failed listing leaves p as it was.
-func (r *Runtime) RenderScope(ctx context.Context, host Host, env *execenv.LocalExecutionEnvironment, p *Projection) error {
+func (r *Runtime) RenderScope(ctx context.Context, host Host, deps Deps, env *execenv.LocalExecutionEnvironment, p *Projection) error {
 	if host.SaveInstructionsEnabled() {
 		if err := memorypages.MigrateScopeCtx(ctx, env); err != nil {
-			slog.Warn("memory migration failed; will retry on the next render", "session", host.SessionID(), "error", err)
+			slog.Warn("memory migration failed; will retry on the next render", "session", deps.SessionID, "error", err)
 		}
 	}
 	pages, err := memorypages.ListPagesCtx(ctx, env)
@@ -354,9 +382,9 @@ func (r *Runtime) RenderScope(ctx context.Context, host Host, env *execenv.Local
 
 // ReadScope reads scope's index and, beneath the same environment lease, the
 // current record of each named page. ctx is threaded to each page read.
-func (r *Runtime) ReadScope(ctx context.Context, host Host, scope string, pages []string) (Projection, map[string]PageRecord) {
+func (r *Runtime) ReadScope(ctx context.Context, host Host, deps Deps, scope string, pages []string) (Projection, map[string]PageRecord) {
 	p := Projection{Scope: scope, Status: "unavailable"}
-	env, release, err := r.AcquireEnvironment(host, scope)
+	env, release, err := r.AcquireEnvironment(host, deps, scope)
 	if err != nil {
 		return p, nil
 	}
@@ -379,10 +407,10 @@ func (r *Runtime) ReadScope(ctx context.Context, host Host, scope string, pages 
 		delete(r.indexReaders, scope)
 		r.mu.Unlock()
 	}()
-	if err := host.BeforeIO(scope, "index_read"); err != nil {
+	if err := deps.beforeIO(scope, "index_read"); err != nil {
 		return p, nil
 	}
-	_ = r.RenderScope(ctx, host, env, &p) // a failed rendering leaves p unavailable
+	_ = r.RenderScope(ctx, host, deps, env, &p) // a failed rendering leaves p unavailable
 	records := make(map[string]PageRecord, len(pages))
 	for _, page := range pages {
 		if err := ctx.Err(); err != nil {
@@ -410,7 +438,7 @@ func (r *Runtime) ReadScope(ctx context.Context, host Host, scope string, pages 
 // the written page's index line is patched into the scope's baseline, and a
 // page it read gets its new record. Neither is echoed back. Both come from one
 // read of the page at listed, the slash path the scope lists it at.
-func (r *Runtime) RecordOwnWrite(host Host, env *execenv.LocalExecutionEnvironment, scope, listed string) {
+func (r *Runtime) RecordOwnWrite(deps Deps, env *execenv.LocalExecutionEnvironment, scope, listed string) {
 	file := filepath.FromSlash(listed)
 	r.mu.Lock()
 	adopt := r.view.OwnWriteAdoptsBaseline(scope) && memorypages.IsPagePath(listed)
@@ -425,7 +453,7 @@ func (r *Runtime) RecordOwnWrite(host Host, env *execenv.LocalExecutionEnvironme
 	// session knew; a failed read itself is judged like any page read.
 	var raw []byte
 	var readErr error
-	ioErr := host.BeforeIO(scope, "record")
+	ioErr := deps.beforeIO(scope, "record")
 	var line string
 	if ioErr == nil {
 		raw, readErr = env.ReadFileRaw(filepath.Join(env.WorkingDirectory(), file))
@@ -461,7 +489,7 @@ func (r *Runtime) IndexSection(baseline Baseline, p Projection) ContextSection {
 
 // StartOrReuseFlight starts a background read for scope or returns the active
 // flight. Called only on the owner loop.
-func (r *Runtime) StartOrReuseFlight(host Host, scope string, pages []string) *IndexFlight {
+func (r *Runtime) StartOrReuseFlight(host Host, deps Deps, scope string, pages []string) *IndexFlight {
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
@@ -476,7 +504,7 @@ func (r *Runtime) StartOrReuseFlight(host Host, scope string, pages []string) *I
 	go func() {
 		// A background flight has no caller context to observe; the read runs
 		// under context.Background().
-		flight.Projection, flight.Pages = r.ReadScope(context.Background(), host, scope, pages)
+		flight.Projection, flight.Pages = r.ReadScope(context.Background(), host, deps, scope, pages)
 		close(flight.Done)
 	}()
 	return flight
@@ -520,8 +548,8 @@ func (r *Runtime) ResetAfterCompaction() {
 }
 
 // RestoreProjection seeds the scopes observed in restored or forked history.
-func (r *Runtime) RestoreProjection(host Host, observed []string) {
-	if host.Disabled() {
+func (r *Runtime) RestoreProjection(deps Deps, observed []string) {
+	if deps.Disabled {
 		return
 	}
 	r.view.Restore(observed)
@@ -538,9 +566,9 @@ const (
 
 // BoundaryWait returns the boundary's read budget. Under `go test` it defaults
 // long so loaded runners do not flake unrelated tests; tests exercising the
-// budget opt into the production value via host.RealBudget().
-func BoundaryWait(host Host) time.Duration {
-	if testing.Testing() && !host.RealBudget() {
+// budget opt into the production value via deps.RealBudget.
+func BoundaryWait(deps Deps) time.Duration {
+	if testing.Testing() && !deps.RealBudget {
 		return memoryTestBoundaryBudget
 	}
 	return memoryBoundaryBudget
@@ -548,16 +576,16 @@ func BoundaryWait(host Host) time.Duration {
 
 // MaybeAppendContext projects each scope's generated index, never page contents.
 // Every scope's news arrives in one message.
-func (r *Runtime) MaybeAppendContext(ctx context.Context, host Host, turnStart bool) {
-	if host.Disabled() || ctx.Err() != nil {
+func (r *Runtime) MaybeAppendContext(ctx context.Context, host Host, deps Deps, turnStart bool) {
+	if deps.Disabled || ctx.Err() != nil {
 		return
 	}
-	timer := host.NewTimer(BoundaryWait(host))
+	timer := deps.newTimer(BoundaryWait(deps))
 	defer timer.Stop()
 	flights := make(map[string]*IndexFlight)
 	var sections []ContextSection
 	for _, scope := range Scopes {
-		if _, err := ScopeBinding(host.ProjectID(), scope); !host.ContextEnabled() || err != nil {
+		if _, err := ScopeBinding(deps.ProjectID, scope); !host.ContextEnabled() || err != nil {
 			r.mu.Lock()
 			r.view.MarkStale(scope)
 			r.mu.Unlock()
@@ -574,13 +602,13 @@ func (r *Runtime) MaybeAppendContext(ctx context.Context, host Host, turnStart b
 		if turnStart {
 			pages = r.ReadPagesFor(scope)
 		}
-		flight := r.StartOrReuseFlight(host, scope, pages)
+		flight := r.StartOrReuseFlight(host, deps, scope, pages)
 		if flight == nil {
 			return
 		}
 		flights[scope] = flight
 	}
-	closed := host.SessionDone()
+	closed := deps.SessionDone
 	for _, scope := range Scopes {
 		flight := flights[scope]
 		if flight == nil {
@@ -639,30 +667,30 @@ const (
 	pathClosers = " \t\n\"'`)]:"
 )
 
-// RegisterTools registers the native memory tools backed by r and host.
-func RegisterTools(reg *tool.Registry, r *Runtime, host Host) error {
-	if host.Disabled() {
+// RegisterTools registers the native memory tools backed by r, host, and deps.
+func RegisterTools(reg *tool.Registry, r *Runtime, host Host, deps Deps) error {
+	if deps.Disabled {
 		return nil
 	}
 	tools := []tool.RegisteredTool{
 		{Definition: tool.DefMemoryRead(), ReadOnly: true, Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			return r.ExecRead(ctx, host, args)
+			return r.ExecRead(ctx, host, deps, args)
 		}},
 		{Definition: tool.DefMemoryWrite(), Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			return r.ExecWrite(ctx, host, args)
+			return r.ExecWrite(ctx, host, deps, args)
 		}},
 		{Definition: tool.DefMemoryEdit(), Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			return r.ExecEdit(ctx, host, args)
+			return r.ExecEdit(ctx, host, deps, args)
 		}},
 		{Definition: tool.MemoryDefinition(tool.DefGrep(), "memory_search"), ReadOnly: true, Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			return r.ExecSearch(ctx, host, args)
+			return r.ExecSearch(ctx, host, deps, args)
 		}},
 		{Definition: tool.DefMemoryDelete(), Exec: func(_ context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			return r.ExecDelete(host, args)
+			return r.ExecDelete(host, deps, args)
 		}},
 	}
 	for _, registered := range tools {
-		registered.Exec = ScopeRelativeErrors(host, registered.Exec)
+		registered.Exec = ScopeRelativeErrors(deps, registered.Exec)
 		if err := reg.Register(registered); err != nil {
 			return err
 		}
@@ -741,16 +769,16 @@ func endsPath(rest string) bool {
 
 // ScopeRelativeErrors wraps a memory tool's executor so that on failure its
 // error and any string output name paths relative to the scope root.
-func ScopeRelativeErrors(host Host, exec func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error)) func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+func ScopeRelativeErrors(deps Deps, exec func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error)) func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
 	return func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 		out, err := exec(ctx, env, args)
 		if err == nil {
 			return out, nil
 		}
-		relative, bindErr := ScopeBinding(host.ProjectID(), tool.StringArg(args, "scope"))
+		relative, bindErr := ScopeBinding(deps.ProjectID, tool.StringArg(args, "scope"))
 		var root string
 		if bindErr == nil {
-			root = filepath.Join(host.StateRoot(), relative)
+			root = filepath.Join(deps.StateRoot, relative)
 		}
 		if text, ok := out.(string); ok {
 			out = ScopeRelativeText(root, text)
@@ -771,9 +799,9 @@ func (e pathError) Error() string { return e.message }
 func (e pathError) Unwrap() error { return e.err }
 
 // fileArgs changes only path authority; shared executors own file semantics.
-func (r *Runtime) fileArgs(host Host, args map[string]any, key, operation string) (*execenv.LocalExecutionEnvironment, map[string]any, func(), error) {
+func (r *Runtime) fileArgs(host Host, deps Deps, args map[string]any, key, operation string) (*execenv.LocalExecutionEnvironment, map[string]any, func(), error) {
 	scope := tool.StringArg(args, "scope")
-	if _, err := ScopeBinding(host.ProjectID(), scope); err != nil {
+	if _, err := ScopeBinding(deps.ProjectID, scope); err != nil {
 		return nil, nil, nil, err
 	}
 	target := tool.StringArg(args, key)
@@ -784,13 +812,13 @@ func (r *Runtime) fileArgs(host Host, args map[string]any, key, operation string
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	env, release, err := r.AcquireEnvironment(host, scope)
+	env, release, err := r.AcquireEnvironment(host, deps, scope)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	forwarded := maps.Clone(args)
 	forwarded[key] = filepath.Join(env.WorkingDirectory(), target)
-	if err := host.BeforeIO(scope, operation); err != nil {
+	if err := deps.beforeIO(scope, operation); err != nil {
 		release()
 		return nil, nil, nil, err
 	}
@@ -798,7 +826,7 @@ func (r *Runtime) fileArgs(host Host, args map[string]any, key, operation string
 }
 
 // execOwnWrite runs a write, edit or delete of one memory file.
-func (r *Runtime) execOwnWrite(host Host, args map[string]any, operation string, write func(env *execenv.LocalExecutionEnvironment, forwarded map[string]any, stamp func([]byte) []byte) (any, error)) (any, error) {
+func (r *Runtime) execOwnWrite(host Host, deps Deps, args map[string]any, operation string, write func(env *execenv.LocalExecutionEnvironment, forwarded map[string]any, stamp func([]byte) []byte) (any, error)) (any, error) {
 	scope, file := tool.StringArg(args, "scope"), filepath.Clean(tool.StringArg(args, "file_path"))
 	if memorypages.IsIndexPath(file) {
 		return nil, ErrIndexGenerated
@@ -808,7 +836,7 @@ func (r *Runtime) execOwnWrite(host Host, args map[string]any, operation string,
 	if operation != "delete" && execenv.PathHasControl(file) {
 		return nil, ErrPathControlCharacter
 	}
-	env, forwarded, release, err := r.fileArgs(host, args, "file_path", operation)
+	env, forwarded, release, err := r.fileArgs(host, deps, args, "file_path", operation)
 	if err != nil {
 		return nil, err
 	}
@@ -817,7 +845,7 @@ func (r *Runtime) execOwnWrite(host Host, args map[string]any, operation string,
 	var notes string
 	stamp := func(raw []byte) []byte {
 		var stamped []byte
-		stamped, notes = StampPage(listed, raw, host.Now(), host.SessionID())
+		stamped, notes = StampPage(listed, raw, deps.now(), deps.SessionID)
 		return stamped
 	}
 	out, err := write(env, forwarded, stamp)
@@ -833,17 +861,17 @@ func (r *Runtime) execOwnWrite(host Host, args map[string]any, operation string,
 	if text, ok := out.(string); ok && notes != "" {
 		out = text + notes
 	}
-	r.RecordOwnWrite(host, env, scope, listed)
+	r.RecordOwnWrite(deps, env, scope, listed)
 	return out, nil
 }
 
 // ExecWrite executes memory_write.
-func (r *Runtime) ExecWrite(ctx context.Context, host Host, args map[string]any) (any, error) {
+func (r *Runtime) ExecWrite(ctx context.Context, host Host, deps Deps, args map[string]any) (any, error) {
 	page, err := memorypages.PageFromFields(tool.StringArg(args, "when"), tool.StringArg(args, "content"))
 	if err != nil {
 		return nil, err
 	}
-	return r.execOwnWrite(host, args, "write", func(env *execenv.LocalExecutionEnvironment, forwarded map[string]any, stamp func([]byte) []byte) (any, error) {
+	return r.execOwnWrite(host, deps, args, "write", func(env *execenv.LocalExecutionEnvironment, forwarded map[string]any, stamp func([]byte) []byte) (any, error) {
 		forwarded["content"] = string(stamp([]byte(page)))
 		return filetool.Write(ctx, env, forwarded, host.FileToolTracker(env))
 	})
@@ -897,16 +925,16 @@ func IndexSliceFooter(body, rendered, scope, toolName string) string {
 }
 
 // ExecRead executes memory_read.
-func (r *Runtime) ExecRead(ctx context.Context, host Host, args map[string]any) (any, error) {
+func (r *Runtime) ExecRead(ctx context.Context, host Host, deps Deps, args map[string]any) (any, error) {
 	scope, file := tool.StringArg(args, "scope"), filepath.Clean(tool.StringArg(args, "file_path"))
-	env, forwarded, release, err := r.fileArgs(host, args, "file_path", "read")
+	env, forwarded, release, err := r.fileArgs(host, deps, args, "file_path", "read")
 	if err != nil {
 		return nil, err
 	}
 	defer release()
 	if memorypages.IsIndexPath(file) {
 		var rendered Projection
-		if err := r.RenderScope(ctx, host, env, &rendered); err != nil {
+		if err := r.RenderScope(ctx, host, deps, env, &rendered); err != nil {
 			return nil, err
 		}
 		if rendered.Status == "missing" {
@@ -925,7 +953,7 @@ func (r *Runtime) ExecRead(ctx context.Context, host Host, args map[string]any) 
 	})
 	if err == nil {
 		size := len(raw)
-		recordErr := host.BeforeIO(scope, "record")
+		recordErr := deps.beforeIO(scope, "record")
 		if recordErr != nil {
 			raw = nil
 		}
@@ -949,8 +977,8 @@ func (r *Runtime) ExecRead(ctx context.Context, host Host, args map[string]any) 
 }
 
 // ExecEdit executes memory_edit.
-func (r *Runtime) ExecEdit(ctx context.Context, host Host, args map[string]any) (any, error) {
-	return r.execOwnWrite(host, args, "edit", func(env *execenv.LocalExecutionEnvironment, forwarded map[string]any, stamp func([]byte) []byte) (any, error) {
+func (r *Runtime) ExecEdit(ctx context.Context, host Host, deps Deps, args map[string]any) (any, error) {
+	return r.execOwnWrite(host, deps, args, "edit", func(env *execenv.LocalExecutionEnvironment, forwarded map[string]any, stamp func([]byte) []byte) (any, error) {
 		return filetool.EditWith(forwarded, host.FileToolTracker(env), func(path string, edits []execenv.FileEdit) (string, error) {
 			return env.EditFileBatchWithCtx(ctx, path, edits, stamp)
 		})
@@ -958,8 +986,8 @@ func (r *Runtime) ExecEdit(ctx context.Context, host Host, args map[string]any) 
 }
 
 // ExecSearch executes memory_search.
-func (r *Runtime) ExecSearch(ctx context.Context, host Host, args map[string]any) (any, error) {
-	env, forwarded, release, err := r.fileArgs(host, args, "path", "search")
+func (r *Runtime) ExecSearch(ctx context.Context, host Host, deps Deps, args map[string]any) (any, error) {
+	env, forwarded, release, err := r.fileArgs(host, deps, args, "path", "search")
 	if err != nil {
 		return nil, err
 	}
@@ -982,8 +1010,8 @@ func Search(ctx context.Context, env *execenv.LocalExecutionEnvironment, pagePat
 }
 
 // ExecDelete executes memory_delete.
-func (r *Runtime) ExecDelete(host Host, args map[string]any) (any, error) {
-	return r.execOwnWrite(host, args, "delete", func(env *execenv.LocalExecutionEnvironment, forwarded map[string]any, _ func([]byte) []byte) (any, error) {
+func (r *Runtime) ExecDelete(host Host, deps Deps, args map[string]any) (any, error) {
+	return r.execOwnWrite(host, deps, args, "delete", func(env *execenv.LocalExecutionEnvironment, forwarded map[string]any, _ func([]byte) []byte) (any, error) {
 		target := tool.StringArg(forwarded, "file_path")
 		guard := host.FileToolTracker(env)
 		warn := guard.ReadBeforeWriteWarning(target)

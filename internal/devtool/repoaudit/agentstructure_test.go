@@ -293,3 +293,105 @@ func TestCountAgentStructureMissingRequiredFiles(t *testing.T) {
 		t.Fatal("expected error when agent/session_testhooks.go is missing")
 	}
 }
+
+func TestCheckAgentHostInterfacesGuardrails(t *testing.T) {
+	t.Parallel()
+
+	t.Run("passing cases including BridgeHost above 10 and test files ignored", func(t *testing.T) {
+		t.Parallel()
+		root := writeTestTree(t, map[string]string{
+			"agent/internal/good/runtime.go": `package good
+type Host interface {
+	M1(); M2(); M3(); M4(); M5()
+	M6(); M7(); M8(); M9(); M10()
+}
+type SessionHost interface {
+	S1(); S2(); S3()
+}
+type BridgeHost interface {
+	B1(); B2(); B3(); B4(); B5(); B6()
+	B7(); B8(); B9(); B10(); B11(); B12()
+}
+type AgentHost interface {
+	A1(); A2(); A3(); A4(); A5(); A6()
+	A7(); A8(); A9(); A10(); A11()
+}
+type NotAnInterfaceHost struct{}
+`,
+			"agent/internal/good/runtime_test.go": `package good
+type Host interface {
+	Lock()
+	Unlock()
+	SaveLocked()
+}
+`,
+			"agent/internal/good/testdata/skip.go": `package skip
+type Host interface {
+	Lock()
+}
+`,
+			"agent/other.go": `package agent
+type Host interface {
+	Lock()
+}
+`,
+		})
+		var out strings.Builder
+		status := runChecks([]check{{"agent-structure-ratchets", func(a *audit) {
+			checkAgentHostInterfaces(a, root)
+		}}}, &out)
+		if status != 0 {
+			t.Fatalf("expected pass (status 0), got %d:\n%s", status, out.String())
+		}
+	})
+
+	t.Run("forbids Lock, Unlock, LockMetaSave, UnlockMetaSave, and *Locked on all *Host interfaces", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			iface  string
+			method string
+		}{
+			{"Host", "Lock"},
+			{"Host", "Unlock"},
+			{"SessionHost", "LockMetaSave"},
+			{"AgentHost", "UnlockMetaSave"},
+			{"BridgeHost", "MutateLocked"},
+		} {
+			root := writeTestTree(t, map[string]string{
+				"agent/internal/bad/runtime.go": "package bad\ntype " + tc.iface + " interface { " + tc.method + "() }\n",
+			})
+			var out strings.Builder
+			status := runChecks([]check{{"agent-structure-ratchets", func(a *audit) {
+				checkAgentHostInterfaces(a, root)
+			}}}, &out)
+			if status != 1 {
+				t.Fatalf("%s.%s: expected failure (status 1), got %d:\n%s", tc.iface, tc.method, status, out.String())
+			}
+			if !strings.Contains(out.String(), tc.method) {
+				t.Fatalf("%s.%s: output missing forbidden method name:\n%s", tc.iface, tc.method, out.String())
+			}
+		}
+	})
+
+	t.Run("caps Host and SessionHost at 10 methods", func(t *testing.T) {
+		t.Parallel()
+		for _, iface := range []string{"Host", "SessionHost"} {
+			root := writeTestTree(t, map[string]string{
+				"agent/internal/wide/runtime.go": "package wide\ntype " + iface + " interface {\n" +
+					"\tM1(); M2(); M3(); M4(); M5()\n" +
+					"\tM6(); M7(); M8(); M9(); M10(); M11()\n" +
+					"}\n",
+			})
+			var out strings.Builder
+			status := runChecks([]check{{"agent-structure-ratchets", func(a *audit) {
+				checkAgentHostInterfaces(a, root)
+			}}}, &out)
+			if status != 1 {
+				t.Fatalf("%s with 11 methods: expected failure (status 1), got %d:\n%s", iface, status, out.String())
+			}
+			if !strings.Contains(out.String(), iface) || !strings.Contains(out.String(), "11") {
+				t.Fatalf("%s with 11 methods: output missing iface or count:\n%s", iface, out.String())
+			}
+		}
+	})
+}

@@ -125,7 +125,7 @@ func (s *Session) nameSessionFromCompactionTurn(ctx context.Context, turn schema
 }
 
 func (s *Session) readMemoryIndex(scope string) memoryview.Projection {
-	p, _ := s.memory.ReadScope(context.Background(), s.memoryHost(), scope, nil)
+	p, _ := s.memory.ReadScope(context.Background(), s.memoryHost(), s.memoryDeps(), scope, nil)
 	return p
 }
 

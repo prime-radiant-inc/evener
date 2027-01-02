@@ -39,8 +39,6 @@ type sessionSkillHost struct{ s *Session }
 
 func (s *Session) skillHost() sessionSkillHost { return sessionSkillHost{s: s} }
 
-func (h sessionSkillHost) SaveMeta() error { return h.s.saveMeta() }
-
 func (h sessionSkillHost) AppendTurnDurably(live, persisted schema.Turn, onCommit func()) error {
 	s := h.s
 	return s.appendTurnAfterTranscriptWrite(
