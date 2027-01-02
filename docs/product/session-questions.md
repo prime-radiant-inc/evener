@@ -266,9 +266,9 @@ The field is always there for an answer in your own words. Typing in it
 replaces a chosen option, and tapping the field again brings a typed
 answer back after an option was chosen over it. A note added before
 choosing stays with the options above. With several questions, **Next
-question** sits in the composer until each one has an answer; then the
+question** waits under the composer until each one has an answer; then the
 paper plane sends the group. When another session waits, **Skip for now**
-under the composer leaves this question open and moves to it.
+beside it leaves this question open and moves to it.
 
 ### Which questions appear
 
