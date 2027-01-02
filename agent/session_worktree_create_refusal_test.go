@@ -62,10 +62,10 @@ func contextBoundScriptedGit(sr *scriptedLaneRepo) {
 func createLaneExpectations(t *testing.T, r *wtRepo, name string) (path, sidecar string) {
 	t.Helper()
 	st := r.s.worktreeStateSnapshot()
-	if err := st.resolutionError("create"); err != nil {
+	if err := st.ResolutionError("create"); err != nil {
 		t.Fatalf("worktree state: %v", err)
 	}
-	projectDir := filepath.Join(st.recordsRoot, st.project.ID)
+	projectDir := filepath.Join(st.RecordsRoot, st.Project.ID)
 	return filepath.Join(projectDir, filepath.FromSlash(name)), filepath.Join(worktree.MetaDir(projectDir), worktree.EncodeSidecarName(name)+".json")
 }
 

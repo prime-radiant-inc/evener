@@ -109,7 +109,7 @@ func TestALaneHoldingAnotherWorktreeIsKept(t *testing.T) {
 		}, false},
 		// A delegate whose start failed can be taken back long after its lane was cut.
 		{"rollback", seedDelegateLane, func(r *wtRepo, id string) error {
-			project := r.s.worktreeStateSnapshot().project
+			project := r.s.worktreeStateSnapshot().Project
 			root, err := r.s.worktreeRecordsRootForProject(r.s.currentStateDir(), project)
 			r.s.rollbackFreshDelegateWorktree(id, id, filepath.Join(root, project.ID, id), project)
 			return err
@@ -307,7 +307,7 @@ func TestWorktreeSweep_KeepsTheLaneTheSessionIsRootedInEvenWithoutARecordedPath(
 	t.Parallel()
 	r, rootedPath := newRepoWithRootedLane(t)
 	r.s.mu.Lock()
-	r.s.worktreeCurrentPath = ""
+	r.s.worktree.SetCurrent("", r.s.worktree.CurrentManaged())
 	r.s.mu.Unlock()
 
 	out, err := r.sweepOp(t)
@@ -337,7 +337,7 @@ func TestWorktreeSweep_KeepsTheLaneTheSessionIsRootedInsideOf(t *testing.T) {
 		t.Fatalf("mkdir: %v", err)
 	}
 	r.s.mu.Lock()
-	r.s.worktreeCurrentPath = ""
+	r.s.worktree.SetCurrent("", r.s.worktree.CurrentManaged())
 	r.s.env = r.s.env.(*execenv.LocalExecutionEnvironment).WithWorkingDirectory(sub)
 	r.s.mu.Unlock()
 

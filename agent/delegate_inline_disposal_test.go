@@ -1906,7 +1906,7 @@ func TestDelegateLaneHandoffDisposesNestedLaneUnderParentFence(t *testing.T) {
 	parentSession.delegateRootSessionID = r.s.id
 	parentSession.ownsDelegateController = false
 	parentSession.mu.Lock()
-	parentSession.worktreeGitVersionOK = true
+	parentSession.worktree.SetGitVersionOK(true)
 	parentSession.mu.Unlock()
 	r.s.subagents.mu.Lock()
 	r.s.subagents.children.Track(parentSession.id, &subagent{sess: parentSession})

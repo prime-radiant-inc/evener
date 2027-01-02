@@ -1142,7 +1142,7 @@ func TestDelegateWorktree_ResumabilityClosureFsyncPrecedesDestruction(t *testing
 	r := newWorktreeRepo(t)
 	id, lanePath, _ := r.seedStableIsolationLane(t)
 	closureVisible := false
-	r.s.worktreeDisposeBeforeRemove = func(string) {
+	r.s.worktree.Seams.DisposeBeforeRemove = func(string) {
 		events, err := r.s.delegateController.store.Load()
 		if err != nil {
 			t.Fatalf("load stable store at destruction boundary: %v", err)
@@ -1315,7 +1315,7 @@ func TestDelegateWorktree_AlreadyClosedLaneRevalidatesLateDurableRunningDescenda
 func TestDelegateWorktree_CleanupFailureReportsRetainedResidueWithoutReopen(t *testing.T) {
 	r := newWorktreeRepo(t)
 	id, lanePath, _ := r.seedStableIsolationLane(t)
-	r.s.worktreeDisposeBeforeRemove = func(path string) {
+	r.s.worktree.Seams.DisposeBeforeRemove = func(path string) {
 		if err := os.WriteFile(filepath.Join(path, "late-dirty"), []byte("retain"), 0o600); err != nil {
 			t.Fatalf("inject late dirty write: %v", err)
 		}

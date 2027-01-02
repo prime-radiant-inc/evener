@@ -21,15 +21,15 @@ import (
 func TestWorktreeStateResolutionErrorNil(t *testing.T) {
 	t.Parallel()
 	st := worktreeState{}
-	if err := st.resolutionError("test"); err != nil {
+	if err := st.ResolutionError("test"); err != nil {
 		t.Fatalf("expected nil for no error, got %v", err)
 	}
 }
 
 func TestWorktreeStateResolutionErrorWithErr(t *testing.T) {
 	t.Parallel()
-	st := worktreeState{err: errors.New("resolve failed")}
-	err := st.resolutionError("list")
+	st := worktreeState{Err: errors.New("resolve failed")}
+	err := st.ResolutionError("list")
 	if err == nil {
 		t.Fatalf("expected error")
 	}

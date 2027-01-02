@@ -51,7 +51,7 @@ func TestWorktreeSwitch_RefusedMidSwapRestoresThePreviousLocks(t *testing.T) {
 		t.Errorf("the refused switch left the previous lane %s locked with the closed session's marker %q; nothing will ever release it", laneB, reason)
 	}
 	r.s.mu.Lock()
-	current := r.s.worktreeCurrentPath
+	current := r.s.worktree.CurrentPath()
 	r.s.mu.Unlock()
 	if current != laneB {
 		t.Errorf("recorded current worktree = %q after the refused switch, want %q unchanged", current, laneB)

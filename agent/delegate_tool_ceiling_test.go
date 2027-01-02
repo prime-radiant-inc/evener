@@ -1684,7 +1684,7 @@ func newWorktreeProjectMCPFixture(t *testing.T) *worktreeProjectMCPFixture {
 		}))
 	sbxSetParentMode(t, f.root, infraSandboxHost(t), f.workspace, sandbox.ModeWorkspaceWrite)
 	f.root.mu.Lock()
-	f.root.worktreeGitVersionOK = true
+	f.root.worktree.SetGitVersionOK(true)
 	f.root.mu.Unlock()
 
 	startup := f.root.startupMCPProjectLayer()

@@ -318,7 +318,7 @@ func (s *Session) sharedRestoreEnvironment(descriptor delegatestore.Descriptor) 
 	if local, ok := s.env.(*execenv.LocalExecutionEnvironment); ok {
 		candidates = append(candidates, local)
 	}
-	candidates = append(candidates, s.worktreeRestoreEnv)
+	candidates = append(candidates, s.worktree.RestoreEnv())
 	if local, ok := s.parentSharedEnv.(*execenv.LocalExecutionEnvironment); ok {
 		candidates = append(candidates, local)
 	}

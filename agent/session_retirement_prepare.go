@@ -168,7 +168,7 @@ func (c *RetirementController) Prepare(ctx context.Context, claim *RetirementCla
 // git with no Session lock held. A runtime occupying no lane returns nil.
 func (s *Session) retirementLaneEvidence(ctx context.Context) ([]retirementLaneEvidence, error) {
 	s.mu.Lock()
-	path := s.worktreeCurrentPath
+	path := s.worktree.CurrentPath()
 	sessionID := s.id
 	delegateID := s.owningDelegateID
 	branch := s.envInfo.GitBranch

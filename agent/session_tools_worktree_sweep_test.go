@@ -338,11 +338,11 @@ func TestWorktreeSweep_RetiredPruneNameIsRefused(t *testing.T) {
 func TestSweepPolicy(t *testing.T) {
 	t.Parallel()
 	policy := sweepPolicy()
-	if !policy.abortOnError {
+	if !policy.AbortOnError {
 		t.Fatalf("expected abortOnError=true for sweep")
 	}
-	if policy.collection != worktree.Explicit {
-		t.Fatalf("sweep uses collection mode %v", policy.collection)
+	if policy.Collection != worktree.Explicit {
+		t.Fatalf("sweep uses collection mode %v", policy.Collection)
 	}
 }
 
@@ -848,7 +848,7 @@ func TestWorktreeSweep_Sweep1_SkipsProtectedMatrix(t *testing.T) {
 			contains:  true,
 			clearLive: true,
 			configure: func(t *testing.T, r *wtRepo, path string) {
-				r.s.worktreeLiveWorkStub = func(p string) []string {
+				r.s.worktree.Seams.LiveWorkStub = func(p string) []string {
 					if p == filepath.Clean(path) {
 						return []string{"job_live999 (shell, running)"}
 					}
@@ -935,7 +935,7 @@ func TestWorktreeSweep_Sweep1_SkipsProtectedMatrix(t *testing.T) {
 			}
 
 			if tc.clearLive {
-				r.s.worktreeLiveWorkStub = nil
+				r.s.worktree.Seams.LiveWorkStub = nil
 				out2, err := r.sweepOp(t)
 				if err != nil {
 					t.Fatalf("prune after clearing live stub: %v", err)
@@ -976,7 +976,7 @@ func hermeticRendezvous(t *testing.T, r *wtRepo) string {
 	t.Helper()
 	dir := t.TempDir()
 	r.s.mu.Lock()
-	r.s.worktreeRendezvousDir = dir
+	r.s.worktree.Seams.RendezvousDir = dir
 	r.s.mu.Unlock()
 	return dir
 }
@@ -1129,15 +1129,15 @@ func TestLaneResidueSweepSkipsOwnerLivenessProbes(t *testing.T) {
 	// The residue sweep's own call: the same snapshot, runner, listing, metaDir
 	// and policy runLaneResidueSweep passes collectRegisteredLanes.
 	st := r.s.worktreeStateSnapshot()
-	if st.env == nil || st.mainRepoRoot == "" || st.recordsRoot == "" {
+	if st.Env == nil || st.MainRepoRoot == "" || st.RecordsRoot == "" {
 		t.Fatalf("worktree state snapshot unusable: %+v", st)
 	}
-	run, control, done, err := r.s.worktreeControlRun(t.Context(), st.mainRepoRoot)
+	run, control, done, err := r.s.worktreeControlRun(t.Context(), st.MainRepoRoot)
 	if err != nil {
 		t.Fatalf("control run: %v", err)
 	}
 	defer done()
-	owned := worktree.ReadIndex(run, st.recordsRoot, st.project, r.s.cfg.WorktreeDir)
+	owned := worktree.ReadIndex(run, st.RecordsRoot, st.Project, r.s.cfg.WorktreeDir)
 	out, err := run("worktree", "list", "--porcelain")
 	if err != nil {
 		t.Fatalf("list worktrees: %v", err)
