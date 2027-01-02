@@ -294,25 +294,36 @@ struct BoardStoreTests {
     @Test func liveOrderSurvivesRelaunchAndLeavesProjectsAndPageReadsAlone() async throws {
         let persistence = InMemoryPersistence()
         let (harness, store) = try await started(persistence: persistence)
+        let manager = row("local:manager", state: "awaiting") {
+            $0.manager = true; $0.projectManager = true; $0.askPending = true
+            $0.createdAt = "2026-11-01T00:00:00Z"; $0.updatedAt = $0.createdAt
+        }
         let failure = row("local:failure", state: "errored") {
             $0.createdAt = "2026-12-01T00:00:00Z"; $0.updatedAt = "2026-12-03T00:00:00Z"
         }
         let question = row("local:question", state: "awaiting") {
             $0.askPending = true; $0.createdAt = "2026-12-02T00:00:00Z"; $0.updatedAt = $0.createdAt
         }
-        await harness.answerBoot(live: [failure, question], needsYou: [failure, question])
+        await harness.answerBoot(live: [failure, question, manager], needsYou: [failure, question, manager])
         await until { store.loaded && !store.reading }
         let deck = NeedsYouDeck()
         deck.sync(with: store)
         let card = try #require(deck.cards.first { $0.ref == failure.ref })
-        #expect(store.live.rows.map(\.ref) == [question.ref, failure.ref])
-        #expect(deck.cards.map(\.ref) == [question.ref, failure.ref])
+        #expect(store.live.rows.map(\.ref) == [manager.ref, question.ref, failure.ref])
+        #expect(store.bands.needsYou.map(\.ref) == [manager.ref, question.ref, failure.ref])
+        #expect(deck.cards.map(\.ref) == [manager.ref, question.ref, failure.ref])
+        #expect(deck.next(after: nil) == manager.ref)
+        #expect(deck.next(after: manager.ref) == question.ref)
+        #expect(deck.next(after: failure.ref) == manager.ref)
         store.selectLiveOrder(.lastActivity)
         deck.sync(with: store)
-        #expect(store.live.rows.map(\.ref) == [failure.ref, question.ref])
-        #expect(store.bands.needsYou.map(\.ref) == [failure.ref, question.ref])
-        #expect(deck.cards.map(\.ref) == [failure.ref, question.ref])
-        #expect(deck.cards.first === card)
+        #expect(store.live.rows.map(\.ref) == [manager.ref, failure.ref, question.ref])
+        #expect(store.bands.needsYou.map(\.ref) == [manager.ref, failure.ref, question.ref])
+        #expect(deck.cards.map(\.ref) == [manager.ref, failure.ref, question.ref])
+        #expect(deck.next(after: nil) == manager.ref)
+        #expect(deck.next(after: manager.ref) == failure.ref)
+        #expect(deck.next(after: question.ref) == manager.ref)
+        #expect(deck.cards.first { $0.ref == failure.ref } === card)
         #expect(await harness.sentBeforeProbe().allSatisfy { $0.navigationRead == nil })
         store.stop()
         let restored = BoardStore(session: harness.session, persistence: persistence)
@@ -702,11 +713,33 @@ struct BoardStoreTests {
         await expandedProject(harness, store)
         let new = row("local:new") { $0.createdAt = "2026-12-01T00:00:00Z" }
         let active = row("local:active") { $0.createdAt = "2026-11-01T00:00:00Z"; $0.updatedAt = "2026-12-02T00:00:00Z" }
+        let pm = row("local:pm") {
+            $0.manager = true; $0.projectManager = true
+            $0.createdAt = "2026-10-01T00:00:00Z"; $0.updatedAt = $0.createdAt
+        }
+        let past = row("local:past") {
+            $0.manager = true; $0.projectManager = true; $0.live = false
+            $0.createdAt = "2026-10-02T00:00:00Z"; $0.updatedAt = $0.createdAt
+        }
+        let ended = row("local:ended", state: "ended") {
+            $0.manager = true; $0.projectManager = true; $0.live = false
+            $0.createdAt = "2026-10-04T00:00:00Z"; $0.updatedAt = $0.createdAt
+        }
+        let global = row("local:global") {
+            $0.manager = true
+            $0.createdAt = "2026-09-01T00:00:00Z"; $0.updatedAt = "2026-10-15T00:00:00Z"
+        }
         harness.reply(await harness.read(currentKey), NavFixture.response(currentKey, sessions: [active]))
-        harness.reply(await harness.read(recentKey), NavFixture.response(recentKey, sessions: [new]))
-        await until { store.projectGroups.first?.sessions.map(\.ref) == [new.ref, active.ref] }
+        harness.reply(
+            await harness.read(recentKey),
+            NavFixture.response(recentKey, sessions: [new, pm, past, ended, global]))
+        let created = [pm.ref, new.ref, active.ref, ended.ref, past.ref, global.ref]
+        await until { store.projectGroups.first?.recent.loaded == true && store.projectGroups.first?.current.loaded == true }
+        #expect(store.projectGroups.first?.sessions.map(\.ref) == created)
         store.selectProjectOrder(.lastActivity)
-        #expect(store.projectGroups.first?.sessions.map(\.ref) == [active.ref, new.ref])
+        #expect(
+            store.projectGroups.first?.sessions.map(\.ref)
+                == [pm.ref, active.ref, new.ref, global.ref, ended.ref, past.ref])
         #expect(await harness.sentBeforeProbe().allSatisfy { $0.navigationRead == nil })
         store.stop()
         await harness.close()
