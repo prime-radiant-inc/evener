@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/supervision/children"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 )
@@ -122,7 +123,7 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) turn.R
 	var bareStop hooks.StopResult
 	quietCompanion := !bareQuiet && strings.TrimSpace(text) != "" && s.hasQuietCommunicateCall(calls)
 	if quietCompanion {
-		roundCtx = context.WithValue(roundCtx, communicateCompanionKey{}, &communicateCompanion{text: quietCompanionText(reply.Message.Content)})
+		roundCtx = context.WithValue(roundCtx, communicateCompanionKey{}, &communicateCompanion{text: toolexec.QuietCompanionText(reply.Message.Content)})
 	}
 	if bareReply && run.accepted.kept != nil {
 		bareStop = run.accepted.kept.hook

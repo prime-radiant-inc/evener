@@ -25,6 +25,7 @@ import (
 	"primeradiant.com/evener/agent/internal/naming"
 	"primeradiant.com/evener/agent/internal/notes"
 	"primeradiant.com/evener/agent/internal/skillstate"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/mcpauth"
@@ -591,7 +592,7 @@ func buildRestoredSessionConfig(meta *schema.SessionMeta, restoreCfg *RestoreSes
 		cfg.ModelFallbacks = append([]string(nil), restoreCfg.ModelFallbacks...)
 	}
 	if len(restoreCfg.PreloadTools) > 0 {
-		cfg.PreloadTools = mergePreloadTools(cfg.PreloadTools, restoreCfg.PreloadTools)
+		cfg.PreloadTools = toolcatalog.MergePreloadTools(cfg.PreloadTools, restoreCfg.PreloadTools)
 	}
 	if strings.TrimSpace(restoreCfg.ProviderIdleTimeout) != "" {
 		cfg.ProviderIdleTimeout = restoreCfg.ProviderIdleTimeout

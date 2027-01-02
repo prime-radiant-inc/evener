@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/artifactstore"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/searchresult"
 	"primeradiant.com/evener/agent/skill"
@@ -361,18 +362,12 @@ func TestCleanHybridPartitionsMCPToolsIntoRunCodeOnly(t *testing.T) {
 	}
 
 	// Outer tool_search misses on partitioned MCP tools in hybrid mode must point to run_code.
-	tsByName, err := hybridSess.execToolSearch(tripwireCtx(t), hybridSess.currentEnv(), map[string]any{"names": []any{"mcp__demo__op_a"}})
-	if err != nil {
-		t.Fatalf("execToolSearch(names): %v", err)
-	}
-	if sr, ok := tsByName.(tool.StateResult); !ok || !strings.Contains(sr.Output, "run_code") {
+	tsByName := toolcatalog.SearchDeferred(hybridSess.toolSearchSnapshot(), map[string]any{"names": []any{"mcp__demo__op_a"}})
+	if !strings.Contains(tsByName.Output, "run_code") {
 		t.Fatalf("hybrid tool_search(names=mcp__demo__op_a) = %#v, want output mentioning run_code", tsByName)
 	}
-	tsByQuery, err := hybridSess.execToolSearch(tripwireCtx(t), hybridSess.currentEnv(), map[string]any{"query": "demo"})
-	if err != nil {
-		t.Fatalf("execToolSearch(query): %v", err)
-	}
-	if sr, ok := tsByQuery.(tool.StateResult); !ok || !strings.Contains(sr.Output, "run_code") {
+	tsByQuery := toolcatalog.SearchDeferred(hybridSess.toolSearchSnapshot(), map[string]any{"query": "demo"})
+	if !strings.Contains(tsByQuery.Output, "run_code") {
 		t.Fatalf("hybrid tool_search(query=demo) = %#v, want output mentioning run_code", tsByQuery)
 	}
 
@@ -427,19 +422,13 @@ func TestCleanHybridPartitionsMCPToolsIntoRunCodeOnly(t *testing.T) {
 	if !dlgWire["mcp__demo__op_a"] {
 		t.Fatalf("hybrid delegate without run_code lost authorized MCP tool mcp__demo__op_a: %v", toolNamesFromDefinitions(delegateNoRunCode.ToolDefinitions()))
 	}
-	dlgSearchHit, err := delegateNoRunCode.execToolSearch(tripwireCtx(t), delegateNoRunCode.currentEnv(), map[string]any{"names": []any{"mcp__demo__op_a"}})
-	if err != nil {
-		t.Fatalf("execToolSearch(mcp__demo__op_a): %v", err)
-	}
-	if sr, ok := dlgSearchHit.(tool.StateResult); !ok || sr.IsError || !strings.Contains(sr.Output, "mcp__demo__op_a") {
+	dlgSearchHit := toolcatalog.SearchDeferred(delegateNoRunCode.toolSearchSnapshot(), map[string]any{"names": []any{"mcp__demo__op_a"}})
+	if dlgSearchHit.IsError || !strings.Contains(dlgSearchHit.Output, "mcp__demo__op_a") {
 		t.Fatalf("delegate without run_code tool_search(mcp__demo__op_a) = %#v, want schema discovery", dlgSearchHit)
 	}
-	dlgSearchMiss, err := delegateNoRunCode.execToolSearch(tripwireCtx(t), delegateNoRunCode.currentEnv(), map[string]any{"names": []any{"no_such_tool"}})
-	if err != nil {
-		t.Fatalf("execToolSearch(no_such_tool): %v", err)
-	}
-	if sr, ok := dlgSearchMiss.(tool.StateResult); ok && strings.Contains(sr.Output, "run_code") {
-		t.Fatalf("delegate without run_code emitted misleading run_code hint: %q", sr.Output)
+	dlgSearchMiss := toolcatalog.SearchDeferred(delegateNoRunCode.toolSearchSnapshot(), map[string]any{"names": []any{"no_such_tool"}})
+	if strings.Contains(dlgSearchMiss.Output, "run_code") {
+		t.Fatalf("delegate without run_code emitted misleading run_code hint: %q", dlgSearchMiss.Output)
 	}
 }
 

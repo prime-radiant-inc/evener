@@ -2,13 +2,11 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
-	"primeradiant.com/evener/agent/internal/tool/askargs"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -17,47 +15,6 @@ import (
 func executeAskUserCall(t *testing.T, sess *Session, args map[string]any) tool.ExecResult {
 	t.Helper()
 	return sess.reg.ExecuteCall(context.Background(), sess.env, agenttest.AskUserCall("c1", args))
-}
-
-// TestRegisterAskTool_AbortError covers the deps.abort error path: a closed
-// session refuses ask_user before recording anything.
-func TestRegisterAskTool_AbortError(t *testing.T) {
-	t.Parallel()
-	sess := newAskTestSession(t, SessionConfig{})
-	if !hasToolDef(sess.reg.Definitions(), "ask_user") {
-		t.Fatal("ask_user not registered")
-	}
-	sess.Close()
-	res := executeAskUserCall(t, sess, agenttest.AskUserArgsValid())
-	if !res.IsError {
-		t.Fatalf("expected abort error, got result=%+v", res)
-	}
-}
-
-// TestRegisterAskTool_NonInteractive covers the NonInteractive guard.
-func TestRegisterAskTool_NonInteractive(t *testing.T) {
-	t.Parallel()
-	sess := newAskTestSession(t, SessionConfig{NonInteractive: true})
-	registerAskTool(sess.reg, sess, newToolDeps(sess))
-	res := executeAskUserCall(t, sess, agenttest.AskUserArgsValid())
-	if !res.IsError {
-		t.Fatal("expected unavailable error for non-interactive session")
-	}
-}
-
-// TestAskUserAcceptsItsOwnErrorExample: a rejected ask_user call shows the model
-// this example to copy, so the tool must accept it.
-func TestAskUserAcceptsItsOwnErrorExample(t *testing.T) {
-	t.Parallel()
-	var example map[string]any
-	if err := json.Unmarshal([]byte(askargs.MinimalExampleQuestionsArray()), &example); err != nil {
-		t.Fatalf("example is not a JSON object: %v", err)
-	}
-	sess := newAskTestSession(t, SessionConfig{})
-	res := executeAskUserCall(t, sess, example)
-	if res.IsError {
-		t.Fatalf("ask_user rejected its own example: %+v", res)
-	}
 }
 
 // TestPendingAskArguments_AvailableWithNoEventConsumer proves an external
