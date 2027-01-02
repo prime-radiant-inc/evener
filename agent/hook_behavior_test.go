@@ -3,15 +3,18 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -20,6 +23,613 @@ import (
 	"primeradiant.com/evener/execsupport/shellquote"
 	"primeradiant.com/evener/llm"
 )
+
+// These tests prove the `continue: false` contract at each dispatch site that
+// consumes it: the hook's stopReason becomes the user-visible (or model-facing)
+// message AND the action the event guards actually stops. Each uses a real
+// `bash -c` hook echoing JSON on stdout, and asserts the real effect — a tool
+// that never ran, a turn that ended — never the hook script's raw output.
+
+// TestIntg_ExecTool_PreToolUseContinueFalseStopsTheTool proves a PreToolUse
+// continue:false stops the call: the tool never runs and the model receives the
+// hook's stopReason as the call's error result.
+func TestIntg_ExecTool_PreToolUseContinueFalseStopsTheTool(t *testing.T) {
+	t.Parallel()
+	sess, ran := intg_hookSession(t, `{
+		"hooks": {
+			"PreToolUse": [
+				{"matcher": "*", "hooks": [{"type": "command", "command": "echo '{\"continue\":false,\"stopReason\":\"stopped-by-intg-hook\"}'"}]}
+			]
+		}
+	}`)
+	collect := drainEvents(sess)
+
+	res := sess.execTool(context.Background(), intg_probeCall(`{"path":"original"}`), "")
+
+	if !res.IsError {
+		t.Fatalf("a continue:false tool call should be an error result; got %+v", res)
+	}
+	if res.Output != "stopped-by-intg-hook" {
+		t.Errorf("stop message = %q, want %q", res.Output, "stopped-by-intg-hook")
+	}
+	if got := ran.Load(); got != 0 {
+		t.Errorf("probe tool ran %d time(s) despite continue:false; want 0", got)
+	}
+	sess.Close()
+	collect()
+}
+
+// postHookFixture builds a session whose plugin declares one command hook on the
+// named event, answered by a scripted adapter so a test can see exactly how many
+// model requests happened.
+func postHookFixture(t *testing.T, event, command string, respond func(round int, req llm.Request) llm.Response) (*Session, *choiceAdapter) {
+	t.Helper()
+	hooksJSON, err := json.Marshal(map[string]any{"hooks": map[string]any{event: []any{
+		map[string]any{"hooks": []any{map[string]any{"type": "command", "command": command}}},
+	}}})
+	if err != nil {
+		t.Fatalf("encode hooks.json: %v", err)
+	}
+	pluginDir := writePluginHooks(t, "continue-false-plugin", string(hooksJSON))
+	adapter := newChoiceAdapter("openai", respond)
+	client := llm.NewClient()
+	client.Register(adapter)
+	sess := newSession(t, withClient(client), withConfig(SessionConfig{
+		StateDir:   t.TempDir(),
+		PluginDirs: []string{pluginDir},
+		testOnly:   testConfig{skipGitSnapshot: true},
+	}))
+	if sess.hookRunner == nil {
+		t.Fatalf("test setup: the plugin's %s hook did not reach a hook runner", event)
+	}
+	return sess, adapter
+}
+
+// TestPostToolUse_ContinueFalseEndsTheTurnAfterPersisting proves a PostToolUse
+// continue:false ends the turn after the round's tool results are already
+// durable: one model request total, the reason delivered as a user warning and a
+// steering turn, and the tool result still in history.
+func TestPostToolUse_ContinueFalseEndsTheTurnAfterPersisting(t *testing.T) {
+	t.Parallel()
+	cmd := `printf '%s' '{"continue":false,"stopReason":"post-tool-use stopped the turn"}'`
+	sess, adapter := postHookFixture(t, "PostToolUse", cmd, func(round int, req llm.Request) llm.Response {
+		if round > 0 {
+			t.Fatalf("the tool hook's continue:false must end the turn; reached request %d", round)
+		}
+		return agenttest.ToolCallResponse(batchShellCall("shell-0"))
+	})
+	warnings := collectWarnings(sess)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := sess.ProcessInput(ctx, "run a tool", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	awaitWarningNaming(t, warnings, "post-tool-use stopped the turn")
+	sess.Close()
+
+	if got := len(adapter.Requests()); got != 1 {
+		t.Fatalf("model requests = %d, want 1: continue:false stops the round loop", got)
+	}
+	if _, ok := findToolResultInHistory(sess.history, "shell-0"); !ok {
+		t.Fatal("the round's tool result is missing from history: results are persisted before the stop")
+	}
+	var steering []schema.Turn
+	for _, turn := range sess.history {
+		if turn.Kind == schema.TurnSteering && turn.SteeringKind == events.SteeringKindHookContext {
+			steering = append(steering, turn)
+		}
+	}
+	if len(steering) != 1 || !strings.Contains(steering[0].Message.Text(), "post-tool-use stopped the turn") {
+		t.Fatalf("hook-context steering turns = %+v, want one carrying the stop reason", steering)
+	}
+}
+
+// TestSubagentStop_ContinueFalseEndsTheRunWithNoContinuation proves a
+// SubagentStop continue:false ends the child run instead of starting the
+// continuation a block would: the stop reason becomes the run's result and no
+// model request follows.
+func TestSubagentStop_ContinueFalseEndsTheRunWithNoContinuation(t *testing.T) {
+	t.Parallel()
+	var requests atomic.Int32
+	subSess := newSession(t, withSteps(func(llm.Request) llm.Response {
+		requests.Add(1)
+		return agenttest.FinalResponse("ok")
+	}))
+	runner := hooks.NewRunner(nil, "")
+	runner.Add(plugin.HookSubagentStop, plugin.RegisteredHook{
+		Matcher: "*",
+		Type:    "command",
+		Command: `printf '%s' '{"continue":false,"stopReason":"subagent stop ended the run"}'`,
+		Timeout: 5,
+	})
+	subSess.hookRunner = runner
+	sub := &subagent{id: subSess.id, sess: subSess, status: SubagentRunning}
+	got, err := sub.runSubagentStopHook(context.Background(), "the delivered report", nil, nil)
+	if err != nil {
+		t.Fatalf("runSubagentStopHook: %v", err)
+	}
+	subSess.Close()
+
+	if got != "subagent stop ended the run" {
+		t.Errorf("run result = %q, want the hook's stopReason", got)
+	}
+	if n := requests.Load(); n != 0 {
+		t.Errorf("model requests = %d, want 0: a stop starts no continuation", n)
+	}
+	// The child reported on an earlier turn. The hook ended THIS run, so the
+	// terminal packet must carry the hook's reason, not the stale report.
+	subSess.mu.Lock()
+	subSess.comm.phase = commBoundarySettled
+	subSess.comm.reply = "the earlier report"
+	subSess.mu.Unlock()
+	finish := sub.buildDelegateFinish(got, nil, nil)
+	if finish.packet == nil {
+		t.Fatal("the hook-stopped run built no terminal packet")
+	}
+	var message string
+	if err := json.Unmarshal(finish.packet.Message, &message); err != nil {
+		t.Fatalf("decode terminal message: %v", err)
+	}
+	if message != "subagent stop ended the run" {
+		t.Errorf("terminal message = %q, want the hook's stopReason, not the child's earlier report", message)
+	}
+}
+
+// TestSessionStart_ContinueFalseDoesNotLeakPastAFailedAdmission proves a stop
+// recorded for an input that never ran does not swallow the next prompt. The
+// first prompt fails before its user turn is recorded; the second prompt is an
+// ordinary turn, must reach the model, and must get the model's answer.
+func TestSessionStart_ContinueFalseDoesNotLeakPastAFailedAdmission(t *testing.T) {
+	t.Parallel()
+	cmd := `printf '%s' '{"continue":false,"stopReason":"startup hook stopped the session"}'`
+	sess, adapter := postHookFixture(t, "SessionStart", cmd, func(_ int, _ llm.Request) llm.Response {
+		return agenttest.FinalResponse("second prompt answered")
+	})
+	if blockers := sess.retirementInputBlockers(); len(blockers) != 1 || blockers[0].Category != "input" {
+		t.Fatalf("pending startup stop blockers = %+v", blockers)
+	}
+	// Fail exactly the first input, before its user turn is recorded. The seam
+	// is the pre-incorporation failure a SessionStart stop can be recorded
+	// across; nil in production.
+	var refused atomic.Bool
+	sess.cfg.testOnly.failTurnBeforeRecording = func() error {
+		if refused.CompareAndSwap(false, true) {
+			return errors.New("first prompt refused")
+		}
+		return nil
+	}
+	warnings := collectWarnings(sess)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, err := sess.ProcessInput(ctx, "first prompt", nil)
+	if err == nil || !strings.Contains(err.Error(), "first prompt refused") {
+		t.Fatalf("first prompt error = %v, want the injected refusal", err)
+	}
+	if got := len(adapter.Requests()); got != 0 {
+		t.Fatalf("model requests after the failed admission = %d, want 0", got)
+	}
+	awaitWarningNaming(t, warnings, "startup hook stopped the session")
+	if blockers := sess.retirementInputBlockers(); len(blockers) != 0 {
+		t.Fatalf("consumed startup stop blockers = %+v", blockers)
+	}
+
+	text, err := sess.ProcessInput(ctx, "second prompt", nil)
+	if err != nil {
+		t.Fatalf("second prompt: %v", err)
+	}
+	sess.Close()
+
+	if got := len(adapter.Requests()); got != 1 {
+		t.Fatalf("model requests = %d, want 1: a stale SessionStart stop swallowed the second prompt", got)
+	}
+	if text != "second prompt answered" {
+		t.Fatalf("second prompt's answer = %q, want the model's reply: the stop leaked onto it", text)
+	}
+}
+
+// TestSubagentStop_ContinueFalseKeepsTheRunError proves a stop ends the run
+// without laundering a failure into success: a child whose run errored still
+// reports its error, even though the hook's stop supplies the result text.
+func TestSubagentStop_ContinueFalseKeepsTheRunError(t *testing.T) {
+	t.Parallel()
+	subSess := newSession(t, withSteps(func(llm.Request) llm.Response { return agenttest.FinalResponse("ok") }))
+	runner := hooks.NewRunner(nil, "")
+	runner.Add(plugin.HookSubagentStop, plugin.RegisteredHook{
+		Matcher: "*",
+		Type:    "command",
+		Command: `printf '%s' '{"continue":false,"stopReason":"subagent stop ended the run"}'`,
+		Timeout: 5,
+	})
+	subSess.hookRunner = runner
+	sub := &subagent{id: subSess.id, sess: subSess, status: SubagentRunning}
+	runErr := errors.New("provider exploded")
+
+	got, err := sub.runSubagentStopHook(context.Background(), "the delivered report", runErr, nil)
+	subSess.Close()
+
+	if got != "subagent stop ended the run" {
+		t.Errorf("run result = %q, want the hook's stopReason", got)
+	}
+	if !errors.Is(err, runErr) {
+		t.Fatalf("run error = %v, want the original run error: a stop must not report a failed child as completed", err)
+	}
+}
+
+// TestStop_ContinueFalseKeepsTerminalCommunicateBookkeeping proves a Stop hook's
+// continue:false does not skip the terminal-communicate latch the ordinary
+// communicate boundary performs. In a TurnEndsProcess session that latch is what
+// lets the drain discard watch frames the model declined to wait for and keeps
+// the process from waiting on undeliverable watch-send residue.
+func TestStop_ContinueFalseKeepsTerminalCommunicateBookkeeping(t *testing.T) {
+	t.Parallel()
+	cmd := `printf '%s' '{"continue":false,"stopReason":"stop hook ended the turn"}'`
+	sess, adapter := postHookFixture(t, "Stop", cmd, func(round int, req llm.Request) llm.Response {
+		if round > 0 {
+			t.Fatalf("the Stop hook's continue:false must end the turn; reached request %d", round)
+		}
+		return agenttest.FinalResponse("the vetoed reply")
+	})
+	sess.cfg.TurnEndsProcess = true
+	warnings := collectWarnings(sess)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := sess.ProcessInput(ctx, "answer me", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+
+	if !sess.hasAcceptedTerminalCommunicate() {
+		t.Error("the session never latched its terminal communicate; a TurnEndsProcess drain would keep waiting on watch residue")
+	}
+	if got := len(adapter.Requests()); got != 1 {
+		t.Errorf("model requests = %d, want 1", got)
+	}
+	awaitWarningNaming(t, warnings, "stop hook ended the turn")
+	sess.Close()
+}
+
+func TestPostToolHooks_ContinueFalseOnQuietYieldPublishesReason(t *testing.T) {
+	t.Parallel()
+	for _, event := range []string{"PostToolUse", "PostToolBatch"} {
+		t.Run(event, func(t *testing.T) {
+			t.Parallel()
+			cmd := `printf '%s' '{"continue":false,"stopReason":"hook stopped quiet yield"}'`
+			sess, adapter := postHookFixture(t, event, cmd, func(round int, _ llm.Request) llm.Response {
+				if round > 0 {
+					t.Fatalf("%s continue:false must end the turn; reached request %d", event, round)
+				}
+				return quietYieldResponse("quiet-0", `{"content":"no action needed","next":"log_quietly_and_end_turn"}`)
+			})
+			warnings := collectWarnings(sess)
+			enqueueCompletedJobNotification(t, sess, "finished-job")
+
+			ctx := tripwireCtx(t)
+			if _, err := sess.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
+				t.Fatalf("ProcessInputKind: %v", err)
+			}
+			requireQuietToolResult(t, sess, "quiet-0")
+			var steering []schema.Turn
+			for _, turn := range sess.history {
+				if turn.Kind == schema.TurnSteering && turn.SteeringKind == events.SteeringKindHookContext {
+					steering = append(steering, turn)
+				}
+			}
+			if len(steering) != 1 || !strings.Contains(steering[0].Message.Text(), "hook stopped quiet yield") {
+				t.Fatalf("hook-context steering turns = %+v, want one carrying the stop reason", steering)
+			}
+			if sess.quietlyYielded() {
+				t.Fatal("quietlyYielded() = true after a post-tool hook stopped the round")
+			}
+			awaitWarningNaming(t, warnings, "hook stopped quiet yield")
+			sess.Close()
+
+			if got := len(adapter.Requests()); got != 1 {
+				t.Fatalf("model requests = %d, want 1", got)
+			}
+		})
+	}
+}
+
+// writePluginHooks creates a plugin directory named name with the given
+// hooks.json contents and returns the plugin dir.
+func writePluginHooks(t *testing.T, name, hooksJSON string) string {
+	t.Helper()
+	dir := makePluginDir(t, name)
+	hooksDir := filepath.Join(dir, "hooks")
+	if err := os.MkdirAll(hooksDir, 0755); err != nil {
+		t.Fatalf("mkdir hooks: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(hooksDir, "hooks.json"), []byte(hooksJSON), 0644); err != nil {
+		t.Fatalf("write hooks.json: %v", err)
+	}
+	return dir
+}
+
+// sessionWarnings builds a session that loads the given plugin dir(s), closes
+// it, and returns every WarningData emitted on the session event stream.
+func sessionWarnings(t *testing.T, pluginDirs ...string) []events.WarningData {
+	t.Helper()
+	client := llm.NewClient()
+	workDir := t.TempDir()
+	sess, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(workDir), SessionConfig{PluginDirs: pluginDirs, testOnly: testConfig{skipGitSnapshot: true}})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	return drainWarnings(t, sess)
+}
+
+// TestInitPlugins_UnknownHookEventWarnsLoudly asserts that a plugin declaring a
+// hook for an unknown event name (a typo such as "PreToolUze") produces a loud
+// WARNING on the session stream naming the plugin and the offending event, and
+// saying the hook will never fire. Silent non-execution is the failure mode this
+// guards against.
+func TestInitPlugins_UnknownHookEventWarnsLoudly(t *testing.T) {
+	t.Parallel()
+	dir := writePluginHooks(t, "typo-plugin", `{
+		"hooks": {
+			"PreToolUze": [
+				{"matcher": "*", "hooks": [{"type": "command", "command": "echo oops"}]}
+			]
+		}
+	}`)
+
+	warnings := sessionWarnings(t, dir)
+
+	var found *events.WarningData
+	for i := range warnings {
+		if warnings[i].EventName == "PreToolUze" {
+			found = &warnings[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("expected a WARNING naming the unknown event PreToolUze; got %+v", warnings)
+	}
+	if found.PluginName != "typo-plugin" {
+		t.Errorf("PluginName = %q, want %q", found.PluginName, "typo-plugin")
+	}
+	msg := strings.ToLower(found.Message)
+	if !strings.Contains(msg, "not") || !strings.Contains(msg, "fire") {
+		t.Errorf("warning %q should say the event is not recognized and the hook will not fire", found.Message)
+	}
+}
+
+// TestInitPlugins_UnsupportedHookEventWarns asserts that a plugin declaring a
+// hook for a recognized-but-unsupported Claude event (one evener does not fire
+// yet, e.g. WorktreeCreate) produces a visible WARNING that the hook is
+// declared for a reserved event evener does not yet fire, so it will not run.
+func TestInitPlugins_UnsupportedHookEventWarns(t *testing.T) {
+	t.Parallel()
+	dir := writePluginHooks(t, "reserved-plugin", `{
+		"hooks": {
+			"WorktreeCreate": [
+				{"matcher": "*", "hooks": [{"type": "command", "command": "echo reserved"}]}
+			]
+		}
+	}`)
+
+	warnings := sessionWarnings(t, dir)
+
+	var found *events.WarningData
+	for i := range warnings {
+		if warnings[i].EventName == "WorktreeCreate" {
+			found = &warnings[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("expected a WARNING naming the reserved event WorktreeCreate; got %+v", warnings)
+	}
+	if found.PluginName != "reserved-plugin" {
+		t.Errorf("PluginName = %q, want %q", found.PluginName, "reserved-plugin")
+	}
+}
+
+// TestInitPlugins_UnsupportedHandlerTypeWarns asserts that a plugin declaring a
+// hook whose handler "type" is reserved/unsupported (http, mcp_tool, agent, or
+// anything other than command/prompt) on a SUPPORTED event produces a visible
+// WARNING naming the plugin, event, and the unsupported type, and saying the
+// handler will not run. Today such a handler is a silent no-op at dispatch; this
+// guards the docs' claim that these are "reserved and skipped WITH A DIAGNOSTIC".
+func TestInitPlugins_UnsupportedHandlerTypeWarns(t *testing.T) {
+	t.Parallel()
+	dir := writePluginHooks(t, "http-plugin", `{
+		"hooks": {
+			"PreToolUse": [
+				{"matcher": "*", "hooks": [{"type": "http", "url": "http://example"}]}
+			]
+		}
+	}`)
+
+	warnings := sessionWarnings(t, dir)
+
+	var found *events.WarningData
+	for i := range warnings {
+		if warnings[i].PluginName == "http-plugin" && strings.Contains(warnings[i].Message, "http") {
+			found = &warnings[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("expected a WARNING naming the unsupported handler type http; got %+v", warnings)
+	}
+	if found.EventName != "PreToolUse" {
+		t.Errorf("EventName = %q, want %q", found.EventName, "PreToolUse")
+	}
+	msg := strings.ToLower(found.Message)
+	if !strings.Contains(msg, "http") {
+		t.Errorf("warning %q should name the unsupported handler type", found.Message)
+	}
+	if !strings.Contains(msg, "not run") && !strings.Contains(msg, "will not") {
+		t.Errorf("warning %q should say the handler will not run", found.Message)
+	}
+}
+
+// TestInitPlugins_SupportedHandlerTypesNoTypeWarning is the negative control:
+// command and prompt handlers must NOT trigger an unsupported-handler-type
+// warning (Fix 4 must not over-warn on the supported types).
+func TestInitPlugins_SupportedHandlerTypesNoTypeWarning(t *testing.T) {
+	t.Parallel()
+	dir := writePluginHooks(t, "typed-plugin", `{
+		"hooks": {
+			"PreToolUse": [
+				{"matcher": "*", "hooks": [
+					{"type": "command", "command": "echo ok"},
+					{"type": "prompt", "prompt": "check it"}
+				]}
+			]
+		}
+	}`)
+
+	for _, w := range sessionWarnings(t, dir) {
+		if w.PluginName == "typed-plugin" && strings.Contains(strings.ToLower(w.Title), "handler") {
+			t.Errorf("command/prompt handlers must not warn as unsupported type; got %+v", w)
+		}
+	}
+}
+
+// TestInitPlugins_MCPPrefixedMatcherWarns proves a Claude-style
+// mcp__<server>__<tool> hook matcher — the form evener does not use, because
+// dispatch presents MCP tools by their registered <server>__<tool> name —
+// produces one recorded load diagnostic naming the matcher, and that the
+// flagged hook still registers. The registered-form plugin is the negative
+// control: a matcher that will match must stay silent.
+func TestInitPlugins_MCPPrefixedMatcherWarns(t *testing.T) {
+	t.Parallel()
+	claudeForm := writePluginHooks(t, "porting-plugin", `{
+		"hooks": {
+			"PreToolUse": [
+				{"matcher": "mcp__memory__search", "hooks": [{"type": "command", "command": "echo claude-form"}]}
+			]
+		}
+	}`)
+	registeredForm := writePluginHooks(t, "registered-plugin", `{
+		"hooks": {
+			"PreToolUse": [
+				{"matcher": "memory__.*", "hooks": [{"type": "command", "command": "echo registered-form"}]}
+			]
+		}
+	}`)
+
+	// The session itself, so the same run also proves the flagged hook was not
+	// dropped: a diagnostic never refuses a matcher, it only reports one.
+	sess, err := NewSession(llm.NewClient(), NewOpenAIProfile("gpt-5.2"),
+		execenv.NewLocalExecutionEnvironment(t.TempDir()),
+		SessionConfig{PluginDirs: []string{claudeForm, registeredForm}, testOnly: testConfig{skipGitSnapshot: true}})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+
+	var found []events.WarningData
+	var registered int
+	for _, w := range drainWarnings(t, sess) {
+		switch w.PluginName {
+		case "porting-plugin":
+			found = append(found, w)
+		case "registered-plugin":
+			registered++
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("expected exactly 1 diagnostic for the mcp__-form matcher, got %d: %+v", len(found), found)
+	}
+	if found[0].EventName != "PreToolUse" {
+		t.Errorf("EventName = %q, want %q", found[0].EventName, "PreToolUse")
+	}
+	if registered != 0 {
+		t.Errorf("a registered <server>__<tool> matcher must not warn; got %d warnings", registered)
+	}
+	if got := sess.hookRunner.SupportedSummary()[plugin.HookPreToolUse]; got != 2 {
+		t.Errorf("SupportedSummary[PreToolUse] = %d, want 2: both matchers must still register and load", got)
+	}
+}
+
+// TestInitPlugins_ValidHooksProduceNoWarning is the negative control: a plugin
+// whose hooks are all well-formed and target supported events must produce no
+// hook-misconfiguration warning (this is purely additive diagnostics; it must
+// not warn on healthy configs).
+func TestInitPlugins_ValidHooksProduceNoWarning(t *testing.T) {
+	t.Parallel()
+	dir := writePluginHooks(t, "good-plugin", `{
+		"hooks": {
+			"PreToolUse": [
+				{"matcher": "Bash|Edit", "hooks": [{"type": "command", "command": "echo ok"}]}
+			]
+		}
+	}`)
+
+	for _, w := range sessionWarnings(t, dir) {
+		if w.PluginName == "good-plugin" {
+			t.Errorf("well-formed hooks must not warn; got %+v", w)
+		}
+	}
+}
+
+// A plugin with one malformed command file still starts the session with its
+// healthy commands usable, and the skipped file is reported on the event stream
+// against the plugin that owns it.
+func TestNewSession_MalformedPluginCommandFileSkippedWithDiagnostic(t *testing.T) {
+	t.Parallel()
+	dir := makePluginDir(t, "partial")
+	commandsDir := filepath.Join(dir, "commands")
+	if err := os.MkdirAll(commandsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		"good.md": "do the good thing\n",
+		"bad.md":  "---\n: : not valid yaml :\n---\nbody\n",
+	} {
+		if err := os.WriteFile(filepath.Join(commandsDir, name), []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	sess, err := NewSession(llm.NewClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()),
+		SessionConfig{PluginDirs: []string{dir}, testOnly: testConfig{skipGitSnapshot: true}})
+	if err != nil {
+		t.Fatalf("NewSession must start with the healthy commands of a plugin that has a malformed one: %v", err)
+	}
+	if _, err := plugin.ResolveCommand(sess.pluginCommands, "partial:good"); err != nil {
+		t.Errorf("healthy command is not usable: %v", err)
+	}
+	if _, err := plugin.ResolveCommand(sess.pluginCommands, "partial:bad"); err == nil {
+		t.Error("malformed command resolved")
+	}
+
+	var named bool
+	for _, w := range drainWarnings(t, sess) {
+		if w.PluginName == "partial" && strings.Contains(w.Message, "bad.md") {
+			named = true
+		}
+	}
+	if !named {
+		t.Fatal("no warning for the plugin names the skipped file")
+	}
+}
+
+// A registered handler that declares no type is not one evener runs, so it is
+// reported once for its plugin and event like any other unsupported type.
+func TestUnsupportedHandlerTypeWarnings_UntypedHandlerWarns(t *testing.T) {
+	t.Parallel()
+	p := plugin.Instance{
+		Manifest: plugin.Manifest{Name: "untyped-plugin"},
+		Hooks: map[plugin.HookEvent][]plugin.RegisteredHook{
+			plugin.HookPreToolUse: {
+				{Matcher: "*", Type: "command", Command: "echo ok"},
+				{Matcher: "*"},
+			},
+		},
+	}
+	got := unsupportedHandlerTypeWarnings(p)
+	if len(got) != 1 {
+		t.Fatalf("warnings = %+v, want exactly the untyped handler", got)
+	}
+	if got[0].PluginName != "untyped-plugin" || got[0].EventName != string(plugin.HookPreToolUse) {
+		t.Fatalf("warning = %+v, want it attributed to the plugin and event", got[0])
+	}
+}
 
 // postToolBatchSentinel is the only text the fixture hook injects, so a request
 // carrying it carries the hook's additionalContext and nothing the prompt or a

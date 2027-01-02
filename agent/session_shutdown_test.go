@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -1129,5 +1131,649 @@ func TestInterruptRefusalNamesTheMissingTurn(t *testing.T) {
 	})
 	if err != nil || !second {
 		t.Fatalf("first Stop: %v, second sent: %v", err, second)
+	}
+}
+
+// signalBlockingAdapter blocks a model call until the turn's context is
+// cancelled, letting a test deliver cancellation at a known mid-turn point.
+type signalBlockingAdapter struct {
+	entered chan struct{}
+	once    sync.Once
+}
+
+func newSignalBlockingAdapter() *signalBlockingAdapter {
+	return &signalBlockingAdapter{entered: make(chan struct{})}
+}
+
+func (a *signalBlockingAdapter) Name() string { return "openai" }
+
+func (a *signalBlockingAdapter) Complete(ctx context.Context, _ llm.Request) (llm.Response, error) {
+	a.once.Do(func() { close(a.entered) })
+	<-ctx.Done()
+	return llm.Response{}, ctx.Err()
+}
+
+func (a *signalBlockingAdapter) Stream(context.Context, llm.Request) (llm.Stream, error) {
+	return nil, llm.ErrStreamUnsupported
+}
+
+type signalPreserveFixture struct {
+	dir         string
+	session     *Session
+	adapter     *signalBlockingAdapter
+	cancelSig   context.CancelFunc
+	runCtx      context.Context
+	started     appwire.TurnStartResponse
+	mutationID  string
+	processDone chan struct{}
+	processErr  chan error
+}
+
+func newSignalPreserveFixture(t *testing.T) *signalPreserveFixture {
+	t.Helper()
+	dir := t.TempDir()
+	signalCtx, cancelSig := context.WithCancel(context.Background())
+	runCtx, cancelRun := context.WithCancel(signalCtx)
+	runCtx = WithSignalShutdown(runCtx, signalCtx)
+	cfg := minimalTestSessionConfig(t)
+	cfg.LifetimeContext = runCtx
+	cfg.AgentsDocPath = filepath.Join(t.TempDir(), "missing-AGENTS.md")
+	adapter := newSignalBlockingAdapter()
+	session := newSession(t, withConfig(cfg), withStateDir(dir), withDir(dir), withAdapter(adapter))
+	f := &signalPreserveFixture{
+		dir:         dir,
+		session:     session,
+		adapter:     adapter,
+		cancelSig:   cancelSig,
+		runCtx:      runCtx,
+		mutationID:  "signal-turn",
+		processDone: make(chan struct{}),
+		processErr:  make(chan error, 1),
+	}
+	t.Cleanup(func() {
+		cancelSig()
+		cancelRun()
+	})
+	started, err := session.AcceptClientMutationStart(appwire.TurnStartParams{
+		ClientMutationID: f.mutationID,
+		Input:            []appwire.InputItem{{Type: "text", Text: "continue after restart"}},
+	})
+	if err != nil {
+		t.Fatalf("AcceptClientMutationStart: %v", err)
+	}
+	f.started = started
+	return f
+}
+
+func (f *signalPreserveFixture) startTurn(turnCtx context.Context, t *testing.T) {
+	t.Helper()
+	go func() {
+		defer close(f.processDone)
+		_, ran, err := f.session.ProcessClientMutationStart(turnCtx, nil)
+		if err == nil && !ran {
+			err = errors.New("turn did not run")
+		}
+		f.processErr <- err
+	}()
+	testwait.Receive(t, "the model request to reach the provider", f.adapter.entered)
+}
+
+// TestSignalShutdownPreservesInterruptedClientTurnForRestore pins the
+// supervisor-signal death class: the cancelled turn's durable client-mutation
+// execution stays pending, leaves its transcript execution open, and is
+// reclaimed by the replacement daemon from the ordinary restore path. The
+// reclaimed turn completes normally and no longer blocks idle retirement.
+func TestSignalShutdownPreservesInterruptedClientTurnForRestore(t *testing.T) {
+	t.Parallel()
+	f := newSignalPreserveFixture(t)
+	f.startTurn(f.runCtx, t)
+	f.cancelSig()
+	err := testwait.Receive(t, "the cancelled turn to return", f.processErr)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled turn error = %v, want context.Canceled", err)
+	}
+
+	snapshot := f.session.clientMutations.Snapshot()
+	pending, ok := snapshot.PendingExecutions[f.mutationID]
+	if !ok {
+		t.Fatalf("signal-cancelled turn was finalized instead of preserved: %+v", snapshot)
+	}
+	if pending.TurnID != f.started.Turn.ID || pending.Method != mutationstore.MethodStart || pending.ExecutionState != "incorporated" {
+		t.Fatalf("preserved pending = %+v, want the in-flight turn %q incorporated", pending, f.started.Turn.ID)
+	}
+	if snapshot.ActiveTurnID != f.started.Turn.ID {
+		t.Fatalf("ActiveTurnID = %q, want the preserved turn %q", snapshot.ActiveTurnID, f.started.Turn.ID)
+	}
+	record := snapshot.Journal[f.mutationID]
+	if record.OperationState == mutationstore.OperationTerminal {
+		t.Fatalf("journal record was finalized: %+v", record)
+	}
+
+	f.session.CloseForShutdown()
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), schema.SessionTranscriptPath(f.dir, f.session.ID()), f.dir)
+	if err != nil {
+		t.Fatalf("read transcript after shutdown: %v", err)
+	}
+	if !transcript.ExecutionTurns(slices.All(entries))[f.started.Turn.ID] {
+		t.Fatal("preserved turn's transcript execution was closed at shutdown")
+	}
+	for _, entry := range entries {
+		turn := entry.Turn
+		if turn.TurnID == f.started.Turn.ID && turn.Kind == schema.TurnCompletion {
+			t.Fatalf("preserved turn recorded a completion at shutdown: %+v", turn)
+		}
+		if turn.Kind == schema.TurnSteering && turn.OwningTurnID == f.started.Turn.ID {
+			t.Fatalf("preserved turn recorded an interrupt steering marker at shutdown: %+v", turn)
+		}
+	}
+
+	meta, err := schema.LoadSessionMeta(f.dir, f.session.ID())
+	if err != nil {
+		t.Fatalf("LoadSessionMeta: %v", err)
+	}
+	client := llm.NewClient()
+	client.Register(newFakeAdapter("openai", func(llm.Request) llm.Response {
+		return agenttest.FinalResponse("reclaimed")
+	}))
+	registerTestSessionNamer(client)
+	profile := withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2"))
+	restored, err := RestoreSessionFromMetaWithConfig(client, profile, execenv.NewLocalExecutionEnvironment(f.dir), meta, RestoreSessionConfig{
+		StateDir: f.dir,
+		testOnly: sharingHostProbe(testConfig{skipGitSnapshot: true}),
+	})
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	t.Cleanup(restored.Close)
+	if restored.recoveredTurnID != f.started.Turn.ID {
+		t.Fatalf("recoveredTurnID = %q, want %q", restored.recoveredTurnID, f.started.Turn.ID)
+	}
+	if runnableID, runnable := restored.runnableClientMutationStartTurnID(); !runnable || runnableID != f.started.Turn.ID {
+		t.Fatalf("runnable preserved turn = %q/%v, want %q runnable", runnableID, runnable, f.started.Turn.ID)
+	}
+	_, ran, err := restored.ProcessClientMutationStart(context.Background(), nil)
+	if err != nil || !ran {
+		t.Fatalf("reclaim ran %v err %v, want preserved turn %q to run", ran, err, f.started.Turn.ID)
+	}
+	settled := restored.clientMutations.Snapshot()
+	if len(settled.PendingExecutions) != 0 || settled.ActiveTurnID != "" {
+		t.Fatalf("reclaimed turn did not settle: %+v", settled)
+	}
+	record = settled.Journal[f.mutationID]
+	if record.OperationState != mutationstore.OperationTerminal {
+		t.Fatalf("reclaimed journal record = %+v, want terminal", record)
+	}
+	_, entries, _, err = transcriptview.ReadTranscript(context.Background(), schema.SessionTranscriptPath(f.dir, restored.ID()), f.dir)
+	if err != nil {
+		t.Fatalf("read transcript after reclaim: %v", err)
+	}
+	if transcript.ExecutionTurns(slices.All(entries))[f.started.Turn.ID] {
+		t.Fatalf("reclaimed turn %q is still open after completion", f.started.Turn.ID)
+	}
+	if restored.clientMutations.RetirementInputPending() {
+		t.Fatal("completed reclaimed turn still blocks idle retirement")
+	}
+	controller, err := NewRetirementController(0, clock.Real())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.AttachRoot(restored); err != nil {
+		t.Fatalf("AttachRoot: %v", err)
+	}
+	claim, state, err := controller.TryClaim(true)
+	if err != nil || claim == nil {
+		t.Fatalf("idle retirement after reclaimed turn = claim %v err %v snapshot %+v", claim, err, state)
+	}
+	_ = controller.Abort(claim, "prepare_failed")
+}
+
+// TestExplicitStopStillFinalizesUnderSignalMarkedContext pins the other side of
+// the split: an explicit Stop's own cancellation settles the turn and its
+// interrupt fence even though the daemon carries the signal-shutdown marker.
+func TestExplicitStopStillFinalizesUnderSignalMarkedContext(t *testing.T) {
+	t.Parallel()
+	f := newSignalPreserveFixture(t)
+	turnCtx, cancelTurn := context.WithCancel(f.runCtx)
+	defer cancelTurn()
+	f.startTurn(turnCtx, t)
+	var cancelOnce sync.Once
+	_, stopErr := f.session.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
+		ClientMutationID: "explicit-stop",
+	}, func() {
+		cancelOnce.Do(func() {
+			cancelTurn()
+			<-f.processDone
+		})
+	})
+	if stopErr != nil {
+		t.Fatalf("InterruptClientMutation: %v", stopErr)
+	}
+	err := testwait.Receive(t, "the stopped turn to return", f.processErr)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("stopped turn returned %v, want context.Canceled", err)
+	}
+	snapshot := f.session.clientMutations.Snapshot()
+	if len(snapshot.PendingExecutions) != 0 || snapshot.ActiveTurnID != "" || snapshot.InterruptFence != nil {
+		t.Fatalf("explicit Stop left durable work unsettled: %+v", snapshot)
+	}
+	record := snapshot.Journal[f.mutationID]
+	if record.OperationState != mutationstore.OperationTerminal || record.ExecutionState != "interrupted" {
+		t.Fatalf("explicit Stop record = %+v, want terminal interrupted", record)
+	}
+}
+
+// newDisposeCloseTestSession builds a minimal session for the dispose-vs-close
+// protocol tests (spec §P1 test 15). It runs no turn; only the lifecycle
+// concurrency primitives are exercised.
+func newDisposeCloseTestSession(t *testing.T) *Session {
+	t.Helper()
+	dir := t.TempDir()
+	c := llm.NewClient()
+	c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.FinalResponse("done") }))
+	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	return sess
+}
+
+// closeJoinArrivalWindow bounds how long a broken Close may take to walk past an
+// in-flight dispose/sweep and reach the post-join seam. With either Wait()
+// deleted, Close reaches the seam in microseconds on this minimal session (no
+// delegates, no subagents, no env teardown before the seam), so this leaves
+// well over two orders of magnitude of margin against goroutine scheduling
+// jitter. It is dead time only on the green path: a correct Close parks at the
+// join and never reaches the seam while the work is held, so phase 1 always
+// waits the full window before phase 2 releases the work. The bound is a
+// tripwire only — the synchronization mechanism is the seam channel, not time
+// (kata 0t1y: "Close has not returned yet" is unfalsifiable when Close blocks
+// on a join, so the join is observed from inside the closing goroutine at the
+// point immediately after both Wait() calls return).
+const closeJoinArrivalWindow = time.Second
+
+// closeJoinHangGuard is the generous tripwire ceiling on the phases that await
+// a real completion signal (the seam channel, the dispose/sweep release, or
+// Close's return). Every step here is in-process with no I/O, so these only
+// fire on a genuine hang, never on scheduler contention under a loaded suite.
+// It is a tripwire only — the synchronization mechanism is the seam channel,
+// not time (docs/developing-evener/testing.md Flakes and Timeouts; kata 0t1y).
+const closeJoinHangGuard = 30 * time.Second
+
+// TestSession_Close_JoinsInFlightDispose is spec test 15(a): an in-flight
+// dispose op admitted before Close (holding disposeWG) must block Close()'s
+// drain until it releases. Close cancels the turn ctx, then joins, then drains.
+//
+// The proof is a POSITIVE observation taken on the closing goroutine at the
+// closeAfterDisposeSweepJoin seam — the point in Close() immediately AFTER
+// disposeWG.Wait() and sweepWG.Wait() have returned — not by watching Close
+// fail to return. "Close has not returned yet" is unfalsifiable here (kata
+// 0t1y): Close's post-join teardown (tree stop, drain, env cleanup) takes
+// nonzero time, so a test that only checks Close has not returned at the
+// instant the dispose holder observes the ctx cancel stays green with the join
+// deleted — Close simply proceeds through the missing Wait and returns a few
+// microseconds later. Observing Close at the post-join seam, with the dispose
+// demonstrably still in flight, turns the red/green question into a positive
+// fact: a Close that reached the seam before the dispose released walked past
+// the join.
+func TestSession_Close_JoinsInFlightDispose(t *testing.T) {
+	t.Parallel()
+	sess := newDisposeCloseTestSession(t)
+
+	releaseDispose := make(chan struct{})
+	disposeReleased := make(chan struct{})
+	// seamArrived is buffered so the seam never blocks Close; seamRelease is
+	// what holds Close at the seam long enough for the test to assert ordering.
+	seamArrived := make(chan struct{}, 1)
+	seamRelease := make(chan struct{})
+	sess.cfg.testOnly.closeAfterDisposeSweepJoin = func() {
+		select {
+		case seamArrived <- struct{}{}:
+		default:
+		}
+		<-seamRelease
+	}
+
+	// Admit an in-flight dispose op and hold it on releaseDispose so it cannot
+	// release disposeWG until the test decides. beginDispose's Add happens
+	// before Close()'s Wait (the goroutine starts after the admission).
+	started := make(chan struct{})
+	admitted := make(chan bool, 1)
+	go func() {
+		ok := sess.beginDispose()
+		admitted <- ok
+		close(started)
+		if !ok {
+			return
+		}
+		<-releaseDispose
+		sess.endDispose()
+		close(disposeReleased)
+	}()
+	<-started
+	if !<-admitted {
+		t.Fatal("beginDispose refused admission before closing")
+	}
+
+	closeDone := make(chan struct{})
+	go func() {
+		sess.Close()
+		close(closeDone)
+	}()
+
+	// Phase 1 (red detection): if disposeWG.Wait() were deleted, Close would
+	// proceed to the seam while the dispose is still held. A seam arrival here
+	// is the failure; the bound is a tripwire only.
+	select {
+	case <-seamArrived:
+		close(seamRelease)
+		<-closeDone
+		t.Fatal("Close passed the dispose/sweep join while an in-flight dispose was still held (disposeWG.Wait() missing or ineffective)")
+	case <-time.After(closeJoinArrivalWindow):
+		// Correct: Close is parked at disposeWG.Wait() and has not reached the seam.
+	}
+
+	// Phase 2 (positive confirmation): release the dispose. Close's join
+	// returns and Close reaches the seam, where the dispose is now
+	// demonstrably done.
+	close(releaseDispose)
+	select {
+	case <-seamArrived:
+		// Correct: Close reached the post-join seam after the dispose released.
+	case <-time.After(closeJoinHangGuard):
+		close(seamRelease)
+		t.Fatal("Close never reached the post-dispose/sweep join after the in-flight dispose released")
+	}
+	// The dispose released strictly before Close reached the seam (it is what
+	// unblocked the join), so confirm that ordering.
+	select {
+	case <-disposeReleased:
+	case <-time.After(closeJoinHangGuard):
+		close(seamRelease)
+		t.Fatal("in-flight dispose never released its WaitGroup admission")
+	}
+	close(seamRelease)
+
+	select {
+	case <-closeDone:
+		// Correct: once the join drained, Close proceeded through teardown.
+	case <-time.After(closeJoinHangGuard):
+		t.Fatal("Close did not return after the in-flight dispose released and the join completed")
+	}
+}
+
+// TestSession_Close_JoinsInFlightSweep is spec test 15(a) for the sweep join:
+// an in-flight P3 open-pass residue sweep (holding sweepWG) must block
+// Close()'s drain until it releases. Same 0t1y positive-observation pattern
+// as the dispose test, observing at the post-join seam so deleting
+// sweepWG.Wait() reliably turns this red. The sweep is registered directly on
+// sweepWG (mirroring fireOpenLaneResidueSweep's Add idiom) so the Add happens
+// before Close()'s Wait without the full timer/local-env machinery; only the
+// join's behavior is under test, not the sweep's git work.
+func TestSession_Close_JoinsInFlightSweep(t *testing.T) {
+	t.Parallel()
+	sess := newDisposeCloseTestSession(t)
+
+	releaseSweep := make(chan struct{})
+	sweepReleased := make(chan struct{})
+	seamArrived := make(chan struct{}, 1)
+	seamRelease := make(chan struct{})
+	sess.cfg.testOnly.closeAfterDisposeSweepJoin = func() {
+		select {
+		case seamArrived <- struct{}{}:
+		default:
+		}
+		<-seamRelease
+	}
+
+	// Register an in-flight sweep on sweepWG and hold it on releaseSweep. The
+	// Add happens before Close()'s Wait because Close starts after this.
+	sess.sweepWG.Add(1)
+	go func() {
+		<-releaseSweep
+		sess.sweepWG.Done()
+		close(sweepReleased)
+	}()
+
+	closeDone := make(chan struct{})
+	go func() {
+		sess.Close()
+		close(closeDone)
+	}()
+
+	// Phase 1 (red detection): if sweepWG.Wait() were deleted, Close would
+	// proceed to the seam while the sweep is still held.
+	select {
+	case <-seamArrived:
+		close(seamRelease)
+		<-closeDone
+		t.Fatal("Close passed the dispose/sweep join while an in-flight sweep was still held (sweepWG.Wait() missing or ineffective)")
+	case <-time.After(closeJoinArrivalWindow):
+		// Correct: Close is parked at sweepWG.Wait() and has not reached the seam.
+	}
+
+	// Phase 2 (positive confirmation): release the sweep; Close reaches the seam.
+	close(releaseSweep)
+	select {
+	case <-seamArrived:
+		// Correct: Close reached the post-join seam after the sweep released.
+	case <-time.After(closeJoinHangGuard):
+		close(seamRelease)
+		t.Fatal("Close never reached the post-dispose/sweep join after the in-flight sweep released")
+	}
+	select {
+	case <-sweepReleased:
+	case <-time.After(closeJoinHangGuard):
+		close(seamRelease)
+		t.Fatal("in-flight sweep never released its WaitGroup admission")
+	}
+	close(seamRelease)
+
+	select {
+	case <-closeDone:
+	case <-time.After(closeJoinHangGuard):
+		t.Fatal("Close did not return after the in-flight sweep released and the join completed")
+	}
+}
+
+// TestSession_beginDispose_RefusedAfterClosing is spec test 15(b): once close
+// has set `closing`, no new dispose op may be admitted.
+func TestSession_beginDispose_RefusedAfterClosing(t *testing.T) {
+	t.Parallel()
+	sess := newDisposeCloseTestSession(t)
+	sess.Close()
+	if sess.beginDispose() {
+		t.Fatal("beginDispose admitted a dispose op after the session closed")
+	}
+}
+
+// TestSession_Close_ConcurrentCallsSafe is spec test 15(d): overlapping Close()
+// calls remain safe (closeOnce) even with the restructured set-flag → cancel →
+// join → drain preamble.
+func TestSession_Close_ConcurrentCallsSafe(t *testing.T) {
+	t.Parallel()
+	sess := newDisposeCloseTestSession(t)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			sess.Close()
+		})
+	}
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(closeJoinHangGuard):
+		t.Fatal("concurrent Close() calls deadlocked")
+	}
+}
+
+// TestTurnEndsProcessReachesChildSessions: children are built from the
+// parent's own toSnapshot (delegate_runtime describe, subagents' frozen
+// descriptor), so the flag has to ride the snapshot to reach them. Its json
+// tag alone is inert — SessionConfig persists through ConfigSnapshot, not
+// directly. A delegate of a one-shot run dies with the same process, so it
+// needs the same answer.
+func TestTurnEndsProcessReachesChildSessions(t *testing.T) {
+	t.Parallel()
+	parent := SessionConfig{TurnEndsProcess: true}
+	child := configFromSnapshot(parent.toSnapshot().Clone())
+	if !child.TurnEndsProcess {
+		t.Error("TurnEndsProcess did not survive the parent->child snapshot: a delegate of a one-shot run would not know its process dies with the turn")
+	}
+}
+
+// TestRestoreTakesTurnEndsProcessFromTheRestoringProcess: whether the process
+// outlives the turn belongs to whoever is restoring the session, not to the
+// session on disk. The same session id resumed by one-shot `evener run` dies
+// with its turn; resumed by the daemon it does not. So restore REPLACES the
+// persisted value rather than inheriting it — otherwise a run-created session
+// resumed under serve would treat background jobs as dying with the turn.
+func TestRestoreTakesTurnEndsProcessFromTheRestoringProcess(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name      string
+		persisted bool
+		restorer  bool
+	}{
+		{name: "serve resuming a one-shot session", persisted: true, restorer: false},
+		{name: "one-shot resuming a serve session", persisted: false, restorer: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			client := llm.NewClient()
+			client.Register(&fakeAdapter{name: "openai"})
+			meta := schema.SessionMeta{
+				ID:        "01KTURNENDSPROCESS000000000",
+				ProfileID: "openai",
+				Model:     "gpt-5.2",
+				Config:    schema.ConfigSnapshot{TurnEndsProcess: tt.persisted, NonInteractive: true},
+			}
+			sess, err := RestoreSessionFromMetaWithConfig(
+				client,
+				NewOpenAIProfile("gpt-5.2"),
+				execenv.NewLocalExecutionEnvironment(t.TempDir()),
+				meta,
+				RestoreSessionConfig{StateDir: t.TempDir(), TurnEndsProcess: tt.restorer},
+			)
+			if err != nil {
+				t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+			}
+			t.Cleanup(sess.Close)
+			if got := sess.cfg.TurnEndsProcess; got != tt.restorer {
+				t.Fatalf("restored TurnEndsProcess = %v, want the restoring process's %v (persisted was %v)", got, tt.restorer, tt.persisted)
+			}
+		})
+	}
+}
+
+// TestAskResponderAttachedIsLiveOnly: a responder belongs to the process that
+// attached it, not to the session. The flag offers ask_user in this process,
+// never reaches the snapshot, and leaves the persisted NonInteractive as the
+// session set it, so a resumed session is exactly what a plain run saves.
+func TestAskResponderAttachedIsLiveOnly(t *testing.T) {
+	t.Parallel()
+	cfg := SessionConfig{NonInteractive: true, AskResponderAttached: true}
+	if cfg.noOneToAsk() {
+		t.Error("a session with a responder attached reports nobody to ask")
+	}
+	snap := cfg.toSnapshot()
+	if !snap.NonInteractive {
+		t.Error("attaching a responder changed the persisted NonInteractive")
+	}
+	if configFromSnapshot(snap.Clone()).AskResponderAttached {
+		t.Error("AskResponderAttached survived the snapshot; a resume would think a responder is attached")
+	}
+	if !(&SessionConfig{NonInteractive: true}).noOneToAsk() {
+		t.Error("a non-interactive session with no responder reports someone to ask")
+	}
+}
+
+// TestRestoreKeepsPersistedNonInteractive: restore takes NonInteractive from
+// the snapshot whoever restores, so a serve-created interactive session
+// resumed once by one-shot `evener run` is still interactive under serve.
+func TestRestoreKeepsPersistedNonInteractive(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name      string
+		persisted bool
+		oneShot   bool
+		want      bool
+	}{
+		{name: "one-shot resuming an interactive session", persisted: false, oneShot: true, want: false},
+		{name: "one-shot resuming a non-interactive session", persisted: true, oneShot: true, want: true},
+		{name: "serve resuming an interactive session", persisted: false, oneShot: false, want: false},
+		{name: "serve resuming a non-interactive session", persisted: true, oneShot: false, want: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			client := llm.NewClient()
+			client.Register(&fakeAdapter{name: "openai"})
+			meta := schema.SessionMeta{
+				ID:        "01KONESHOTNONINTERACTIVE000",
+				ProfileID: "openai",
+				Model:     "gpt-5.2",
+				Config:    schema.ConfigSnapshot{NonInteractive: tt.persisted},
+			}
+			sess, err := RestoreSessionFromMetaWithConfig(
+				client,
+				NewOpenAIProfile("gpt-5.2"),
+				execenv.NewLocalExecutionEnvironment(t.TempDir()),
+				meta,
+				RestoreSessionConfig{StateDir: t.TempDir(), TurnEndsProcess: tt.oneShot},
+			)
+			if err != nil {
+				t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+			}
+			t.Cleanup(sess.Close)
+			if got := sess.cfg.NonInteractive; got != tt.want {
+				t.Fatalf("restored NonInteractive = %v, want %v (persisted %v, one-shot restorer %v)", got, tt.want, tt.persisted, tt.oneShot)
+			}
+		})
+	}
+}
+
+// TestFrozenDescriptorTakesTurnEndsProcessFromTheLiveParent pins the third
+// path, which the drain-guidance attempt missed: a stable delegate restarted
+// from its frozen descriptor. The descriptor's snapshot answers "what was this
+// delegate asked to be"; process lifetime belongs to the process now hosting
+// it. A descriptor frozen during a one-shot run and restarted under serve must
+// not carry true into the daemon, nor false the other way.
+func TestFrozenDescriptorTakesTurnEndsProcessFromTheLiveParent(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name   string
+		frozen bool
+		parent bool
+	}{
+		{name: "one-shot descriptor restarted under serve", frozen: true, parent: false},
+		{name: "serve descriptor restarted under one-shot", frozen: false, parent: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			frozenConfig := SessionConfig{TurnEndsProcess: tt.frozen, NonInteractive: true}.toSnapshot()
+			parentCfg := SessionConfig{TurnEndsProcess: tt.parent}
+			got := subagentConfigFromFrozenDescriptor(frozenConfig, parentCfg)
+			if got.TurnEndsProcess != tt.parent {
+				t.Fatalf("frozen-descriptor TurnEndsProcess = %v, want the live parent's %v (frozen was %v)", got.TurnEndsProcess, tt.parent, tt.frozen)
+			}
+			if !got.NonInteractive {
+				t.Fatal("frozen-descriptor merge dropped a descriptor-scoped field; the helper must still start from the snapshot")
+			}
+		})
+	}
+}
+
+func TestFrozenDescriptorTakesLifetimeContextFromLiveParent(t *testing.T) {
+	t.Parallel()
+	owner, cancelOwner := context.WithCancel(context.Background())
+	got := subagentConfigFromFrozenDescriptor(
+		SessionConfig{NonInteractive: true}.toSnapshot(),
+		SessionConfig{LifetimeContext: owner},
+	)
+	if got.LifetimeContext == nil {
+		t.Fatal("frozen delegate dropped the live parent's lifetime context")
+	}
+	cancelOwner()
+	select {
+	case <-got.LifetimeContext.Done():
+	default:
+		t.Fatal("frozen delegate lifetime outlived the live parent")
 	}
 }

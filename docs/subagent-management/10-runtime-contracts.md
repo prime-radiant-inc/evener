@@ -39,7 +39,7 @@ These current files are the implementation surface this contract should cite and
 - Job/delegate model-facing tools: `agent/session_tools_jobs.go` (with `session_tools_job_watch.go`, `session_tools_job_list.go`, `session_tools_job_status_stop.go`, `session_tools_delegate_send.go`), `agent/job_delegate.go`, `agent/internal/tool/definitions.go`.
 - Subagent runtime and policy checks: `agent/subagents.go`.
 - Subagent in-memory manager/status: `agent/subagent_manager.go`, `agent/status.go`.
-- Subagent policy tests, including grant-tool rejection: `agent/plugin_agents_integration_test.go`.
+- Subagent policy tests, including grant-tool rejection: `agent/plugin_integration_test.go`.
 - Session event taxonomy and payloads: `agent/events/events.go`, `agent/events/payloads.go`.
 - Event publication/streaming: `agent/session_events.go`, `agent/session_stream.go`.
 - Plugin manifest loading and `.codex-plugin` / `.claude-plugin` discovery: `agent/plugin/plugin.go`.
@@ -318,7 +318,7 @@ This type is illustrative. Runtime errors and validation diagnostics do not need
 
 Policy tests:
 
-- Existing grant-tool rejection remains covered by `agent/plugin_agents_integration_test.go`; extend it to assert children cannot gain tools hidden from the parent/session.
+- Existing grant-tool rejection remains covered by `agent/plugin_integration_test.go`; extend it to assert children cannot gain tools hidden from the parent/session.
 - `tools: all` plugin agent receives only the parent/session-effective child registry, excludes root-only management tools, and cannot re-enable tools filtered from the parent/session/profile.
 - Visibility/execution parity: a tool hidden from the model is also denied if returned by a forged/stale model response.
 - MCP unavailable tool behavior matches the configured fail-fast/partial mode.
