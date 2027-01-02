@@ -1735,3 +1735,85 @@ func mustWrite(t *testing.T, path, content string) {
 		t.Fatal(err)
 	}
 }
+
+// FuzzExpand drives expandGlobPattern with arbitrary patterns. The
+// brace-alternative expander is deliberately permissive: it accepts nested
+// groups, an empty alternative ("{,}" broadens rather than narrows), and skips
+// "[...]" character classes as literal spans.
+//
+// What expandGlobPattern guarantees, and what this target asserts:
+//   - never panics;
+//   - always terminates (maxGlobPatternExpansions bounds both recursion depth
+//     and the accumulated result size);
+//   - on success, returns between 1 and maxGlobPatternExpansions patterns, with
+//     no duplicates;
+//   - on success, every returned pattern is a fixed point of expandGlobPattern:
+//     it has no remaining top-level-comma brace group, so expanding it again is
+//     a no-op;
+//   - on failure (malformed braces or the expansion cap), returns a nil slice.
+func FuzzExpand(f *testing.F) {
+	seeds := []string{
+		"src/**/*.go",
+		"*.{ts,tsx,css}",
+		"src/{a,{b,c}}/*.go",
+		"report{,.md}",
+		`literal\{name\}.go`,
+		"a/{b,c",
+		"a/b}",
+		"a/{b,{c,d}",
+		strings.Repeat("{a,b}", 9),
+		"{,}",
+		"a{,}b",
+		"*.[{a,b}]",
+		"{}",
+		"",
+		`{a\,b,c}`,
+	}
+	for _, s := range seeds {
+		f.Add(s)
+	}
+
+	f.Fuzz(func(t *testing.T, pattern string) {
+		// Coverage-guided fuzzing can otherwise hand expandGlobPattern a
+		// pathological multi-megabyte pattern; maxGlobPatternExpansions bounds
+		// the RESULT, not the cost of getting an error on the way there for
+		// some shapes (e.g. a single huge comma-free brace group), so cap the
+		// input like the other size-sensitive fuzz targets in this repo do.
+		if len(pattern) > 4096 {
+			return
+		}
+
+		result, err := expandGlobPattern(pattern)
+
+		if err != nil {
+			if result != nil {
+				t.Fatalf("expandGlobPattern(%q) returned err=%v but non-nil result %#v", pattern, err, result)
+			}
+			return
+		}
+
+		if len(result) == 0 {
+			t.Fatalf("expandGlobPattern(%q) returned no error but zero patterns", pattern)
+		}
+		if len(result) > maxGlobPatternExpansions {
+			t.Fatalf("expandGlobPattern(%q) returned %d patterns, want <= %d (maxGlobPatternExpansions)", pattern, len(result), maxGlobPatternExpansions)
+		}
+		seen := make(map[string]struct{}, len(result))
+		for _, s := range result {
+			if _, dup := seen[s]; dup {
+				t.Fatalf("expandGlobPattern(%q) result %#v contains duplicate %q", pattern, result, s)
+			}
+			seen[s] = struct{}{}
+		}
+
+		for _, s := range result {
+			again, err := expandGlobPattern(s)
+			if err != nil {
+				t.Fatalf("expandGlobPattern(%q) (an output of expandGlobPattern(%q)) errored: %v", s, pattern, err)
+			}
+			if len(again) != 1 || again[0] != s {
+				t.Fatalf("expandGlobPattern not idempotent on its own output: expandGlobPattern(%q) = %#v, want [%q] (from expandGlobPattern(%q) = %#v)", s, again, s, pattern, result)
+			}
+		}
+	})
+}

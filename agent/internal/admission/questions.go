@@ -9,7 +9,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/mutationstore"
-	"primeradiant.com/evener/agent/internal/tool/askargs"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -76,7 +76,7 @@ func ParseAskQuestions(args map[string]any) ([]AskQuestion, error) {
 			om, _ := o.(map[string]any)
 			label := fmt.Sprint(om["label"])
 			if labelsSeen[label] {
-				errorMsg := "ask_user: option labels must be unique within a question. Minimal example:\n" + askargs.MinimalExampleQuestionsArray()
+				errorMsg := "ask_user: option labels must be unique within a question. Minimal example:\n" + tool.MinimalExampleQuestionsArray()
 				return nil, errors.New(errorMsg)
 			}
 			labelsSeen[label] = true
@@ -86,7 +86,7 @@ func ParseAskQuestions(args map[string]any) ([]AskQuestion, error) {
 			}
 		}
 		if recommendedCount > 1 {
-			errorMsg := "ask_user: at most one option may be recommended. Minimal example:\n" + askargs.MinimalExampleQuestionsArray()
+			errorMsg := "ask_user: at most one option may be recommended. Minimal example:\n" + tool.MinimalExampleQuestionsArray()
 			return nil, errors.New(errorMsg)
 		}
 		header, _ := qm["header"].(string)
@@ -106,7 +106,7 @@ func ParseAskUserCallArguments(argsJSON []byte) ([]schema.AskUserQuestion, error
 	if err := json.Unmarshal(argsJSON, &args); err != nil {
 		return nil, fmt.Errorf("ask_user arguments: %w", err)
 	}
-	normalized, err := askargs.NormalizeAskUserArgs(args)
+	normalized, err := tool.NormalizeAskUserArgs(args)
 	if err != nil {
 		return nil, err
 	}

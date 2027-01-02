@@ -2,7 +2,6 @@ package branch_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -18,8 +17,6 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/htmlapps"
 	"primeradiant.com/evener/agent/internal/conversation/branch"
-	"primeradiant.com/evener/agent/internal/displaytool"
-	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/schema/schematest"
@@ -336,16 +333,14 @@ func newDelegateSeedFixture(t *testing.T) delegateSeedFixture {
 	if err := os.WriteFile(src, []byte(seedDisplayContent), 0600); err != nil {
 		t.Fatal(err)
 	}
-	published, err := displaytool.Tool(stateDir, parentID, func(context.Context) string { return seedDisplayCallID }).
-		Exec(t.Context(), env, map[string]any{"path": seedDisplayPath})
+	display, err := htmlapps.Publish(t.Context(), stateDir, parentID, seedDisplayCallID, seedDisplayPath, env.OpenHTMLApp)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("display_html publish failed: %v", err)
 	}
-	result := published.(tool.StateResult)
-	if result.IsError {
-		t.Fatalf("display_html failed: %+v", result)
+	displayState, err := json.Marshal(display)
+	if err != nil {
+		t.Fatalf("marshal display_html state: %v", err)
 	}
-	display := result.State.(htmlapps.Display)
 	turns := []schema.Turn{
 		schema.NewTurn(schema.TurnUserInput, llm.User("inherited-user-sentinel")),
 		schema.NewTurn(schema.TurnAssistant, llm.Message{
@@ -359,7 +354,7 @@ func newDelegateSeedFixture(t *testing.T) delegateSeedFixture {
 			Role: llm.RoleTool,
 			Content: []llm.ContentPart{{
 				Kind:       llm.ContentToolResult,
-				ToolResult: &llm.ToolResultData{Name: "display_html", ToolCallID: seedDisplayCallID, ToolState: json.RawMessage(result.Output)},
+				ToolResult: &llm.ToolResultData{Name: "display_html", ToolCallID: seedDisplayCallID, ToolState: json.RawMessage(displayState)},
 			}},
 		}),
 		schema.NewTurn(schema.TurnAssistant, llm.Assistant("inherited-assistant-sentinel")),
