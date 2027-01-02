@@ -2,10 +2,22 @@ package agent
 
 import (
 	"bytes"
+	"compress/zlib"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"hash/crc32"
+	"image"
+	"io/fs"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -13,18 +25,27 @@ import (
 	"time"
 
 	"github.com/spf13/afero"
-
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/agenttest/sessiontest"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/sysmsg"
+	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
+	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testfs"
+	"primeradiant.com/evener/internal/testperm"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/registry"
+	"primeradiant.com/evener/test/e2e/fakellm"
 )
 
 // servedEvents makes s a served session (a daemon's authoritative event
@@ -2022,4 +2043,714 @@ func TestAMessageIsTriedOnceOnTheWakeOfARetry(t *testing.T) {
 		t.Errorf("messages that ran = %v, want the one once", ran)
 	}
 	requireNothingOwed(t, s)
+}
+
+// pinTestSnapshotConfigHome records the config home this test binary inherits,
+// so snapshotConfigHomeForkError can tell a test's own per-test override from the
+// process-wide isolation the binary established. TestMain calls it once, after it
+// has pointed HOME and XDG_CONFIG_HOME at a directory that outlives the tests and
+// before m.Run.
+func pinTestSnapshotConfigHome() {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return
+	}
+	testSnapshotConfigHome = dir
+}
+
+func TestMainPreservesCallerConfigWhenHomeCreationFails(t *testing.T) {
+	testperm.RequireUnwritableDirEnforced(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode := filepath.Join(dir, "go", "telemetry", "mode")
+	const sentinel = "local\n"
+	testfs.WriteFile(t, mode, sentinel)
+
+	// The child can inherit host-temp but cannot create a home beside it.
+	t.Setenv(sandboxtest.RootVar, "")
+	hostTemp, err := sandboxtest.RedirectHostTemp("evener-agent-home-denied-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(hostTemp.Root(), 0o700); err != nil {
+			t.Error(err)
+		}
+		if err := hostTemp.Discard(); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := os.Chmod(hostTemp.Root(), 0o555); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^$", "-test.parallel=2")
+	_, err = cmd.Output()
+	exit, ok := errors.AsType[*exec.ExitError](err)
+	if !ok || exit.ExitCode() != 2 {
+		t.Fatalf("TestMain exit = %v, want setup failure", err)
+	}
+	if !bytes.Contains(exit.Stderr, []byte(hostTemp.Root())) {
+		t.Errorf("TestMain did not identify the unwritable root: %s", exit.Stderr)
+	}
+	if got, err := os.ReadFile(mode); err != nil || string(got) != sentinel {
+		t.Fatalf("caller telemetry mode = %q (err=%v), want %q", got, err, sentinel)
+	}
+	entries, err := os.ReadDir(filepath.Dir(mode))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("caller telemetry files = %v (err=%v), want only the original mode file", entries, err)
+	}
+}
+
+// TestSnapshotConfigHomeForkRefusesAConfigHomeTheTestMoved is the runtime
+// replacement for the source-scanning config-home audit (#1527, #6110): a test
+// that moves the config home to its own temp dir and leaves the launch snapshot
+// on is refused where the snapshot forks `go env`, whatever shape its options
+// took. The test binary pins its own config home in TestMain, so a difference
+// here is this test's own doing.
+//
+// It cannot run in parallel: it moves process-wide HOME and XDG_CONFIG_HOME with
+// t.Setenv. Go's test driver runs every non-parallel top-level test to
+// completion, Setenv's restore included, before any parallel test body runs, so
+// omitting t.Parallel() is what keeps this safe rather than racy.
+func TestSnapshotConfigHomeForkRefusesAConfigHomeTheTestMoved(t *testing.T) {
+	moved := t.TempDir()
+	t.Setenv("HOME", moved)
+	t.Setenv("XDG_CONFIG_HOME", moved)
+
+	if err := snapshotConfigHomeForkError(); err == nil {
+		t.Fatal("the snapshot guard must refuse a config home this test moved")
+	}
+
+	_, err := NewSession(llm.NewClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()),
+		SessionConfig{testOnly: testConfig{minimalSystemPrompt: true, noSyncJobStore: true}})
+	if err == nil {
+		t.Fatal("NewSession must refuse the launch snapshot in a config home the test moved to its own temp dir")
+	}
+	if !errors.Is(err, errSnapshotConfigHomeFork) {
+		t.Errorf("refusal = %v, want errSnapshotConfigHomeFork", err)
+	}
+}
+
+// TestSnapshotConfigHomeForkAllowsAGatedFixtureWithAMovedHome proves the guard
+// costs nothing to the tests the audit used to steer: a session built through
+// newSession skips the launch snapshot, so a moved config home is never forked
+// into and the construction succeeds.
+func TestSnapshotConfigHomeForkAllowsAGatedFixtureWithAMovedHome(t *testing.T) {
+	moved := t.TempDir()
+	t.Setenv("HOME", moved)
+	t.Setenv("XDG_CONFIG_HOME", moved)
+
+	if sess := newSession(t); sess == nil {
+		t.Fatal("newSession must build a session in a moved config home: its fixture skips the snapshot")
+	}
+}
+
+// TestSnapshotConfigHomeForkAllowsThePinnedConfigHome proves the other side: the
+// config home the test binary pinned outlives the tests, so a session that takes
+// the snapshot in it still forks and still measures go.
+func TestSnapshotConfigHomeForkAllowsThePinnedConfigHome(t *testing.T) {
+	t.Parallel()
+	sess := newSession(t, withEnvironmentSnapshot())
+	if !sess.capabilities.ToolsProbed || !sess.capabilities.OnPath["go"] {
+		t.Fatalf("the snapshot in the pinned config home must still measure the toolchain: %+v", sess.capabilities)
+	}
+	mode, err := os.ReadFile(filepath.Join(testSnapshotConfigHome, "go", "telemetry", "mode"))
+	if err != nil || string(mode) != "off\n" {
+		t.Fatalf("pinned config home telemetry mode = %q (err=%v), want %q", string(mode), err, "off\n")
+	}
+	if _, err := os.Stat(filepath.Join(testSnapshotConfigHome, "go", "telemetry", "local")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("telemetry local dir must not be created when telemetry is off, stat err = %v", err)
+	}
+}
+
+// TestConfigHomeForkRefusal covers the decision itself: only a config home that
+// differs from the pinned one is refused, and no pinned home means no opinion.
+func TestConfigHomeForkRefusal(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		baseline string
+		current  string
+		refused  bool
+	}{
+		{name: "same home", baseline: "/home/u/.config", current: "/home/u/.config", refused: false},
+		{name: "same home spelled differently", baseline: "/home/u/.config/", current: "/home/u/./.config", refused: false},
+		{name: "no pinned home", baseline: "", current: "/tmp/TestX/001", refused: false},
+		{name: "moved to a temp home", baseline: "/home/u/.config", current: "/tmp/TestX/001", refused: true},
+		{name: "moved within the same parent", baseline: "/home/u/.config", current: "/home/u/other", refused: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := configHomeForkRefusal(tc.baseline, tc.current)
+			if !tc.refused {
+				if err != nil {
+					t.Fatalf("configHomeForkRefusal(%q, %q) must allow: %v", tc.baseline, tc.current, err)
+				}
+				return
+			}
+			if !errors.Is(err, errSnapshotConfigHomeFork) {
+				t.Fatalf("configHomeForkRefusal(%q, %q) = %v, want errSnapshotConfigHomeFork", tc.baseline, tc.current, err)
+			}
+		})
+	}
+	// A symlinked spelling of one directory is the same home; on a host whose
+	// temp dir has no symlink this degrades to the exact-string case above.
+	dir := t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err == nil {
+		if err := configHomeForkRefusal(dir, link); err != nil {
+			t.Errorf("a symlinked spelling of the pinned home must be allowed: %v", err)
+		}
+	}
+}
+
+func TestInvalidRasterToolResultRemainsRecoverable(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		path string
+		data []byte
+	}{
+		{name: "PNGWithMisleadingExtension", path: "frame.txt", data: pngWithExtraScanline(t)},
+		{name: "TruncatedBMP", path: "frame.bmp", data: bmpWithoutPixels()},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			testInvalidRasterToolResultRemainsRecoverable(t, test.path, test.data)
+		})
+	}
+}
+
+func testInvalidRasterToolResultRemainsRecoverable(t *testing.T, name string, data []byte) {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, name)
+	if _, _, err := image.DecodeConfig(bytes.NewReader(data)); err != nil {
+		t.Fatalf("malformed raster fixture must have a valid header: %v", err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatalf("write malformed raster: %v", err)
+	}
+
+	var requestErr error
+	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
+		return agenttest.ToolCallResponse(llm.ToolCallData{
+			ID:        "read_invalid_image",
+			Name:      "read_file",
+			Type:      "function",
+			Arguments: json.RawMessage(fmt.Sprintf(`{"file_path":%q,"intent":"inspect it"}`, name)),
+		})
+	}, func(req llm.Request) llm.Response {
+		result := findToolResult(req, "read_invalid_image")
+		switch {
+		case result == nil:
+			requestErr = fmt.Errorf("next request has no tool result: %+v", req.Messages)
+		case !result.IsError:
+			requestErr = fmt.Errorf("invalid image tool result is not an error: %+v", result)
+		case len(result.ImageData) != 0 || result.ImageMediaType != "":
+			requestErr = fmt.Errorf("invalid image bytes reached the next request: %+v", result)
+		case !strings.Contains(fmt.Sprint(result.Content), "invalid image data"):
+			requestErr = fmt.Errorf("tool error does not explain the invalid image: %+v", result)
+		}
+		return agenttest.FinalResponse("recovered")
+	})
+	client := llm.NewClient()
+	client.Register(adapter)
+	sess, err := NewSession(
+		client,
+		NewOpenAIProfile("gpt-5.2"),
+		execenv.NewLocalExecutionEnvironment(dir),
+		SessionConfig{AgentName: "explorer"},
+	)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(sess.Close)
+	drainEvents(sess)
+
+	out, err := sess.ProcessInput(context.Background(), "inspect "+name, nil)
+	if err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	if requestErr != nil {
+		t.Fatal(requestErr)
+	}
+	if strings.TrimSpace(out) != "recovered" {
+		t.Fatalf("output = %q, want recovered", out)
+	}
+}
+
+func bmpWithoutPixels() []byte {
+	data := make([]byte, 54)
+	copy(data, "BM")
+	binary.LittleEndian.PutUint32(data[2:6], 58)
+	binary.LittleEndian.PutUint32(data[10:14], 54)
+	binary.LittleEndian.PutUint32(data[14:18], 40)
+	binary.LittleEndian.PutUint32(data[18:22], 1)
+	binary.LittleEndian.PutUint32(data[22:26], 1)
+	binary.LittleEndian.PutUint16(data[26:28], 1)
+	binary.LittleEndian.PutUint16(data[28:30], 24)
+	binary.LittleEndian.PutUint32(data[34:38], 4)
+	return data
+}
+
+func pngWithExtraScanline(t *testing.T) []byte {
+	t.Helper()
+	var compressed bytes.Buffer
+	writer := zlib.NewWriter(&compressed)
+	if _, err := writer.Write([]byte{
+		0, 0, 0, 0,
+		0, 0, 0, 0,
+	}); err != nil {
+		t.Fatalf("compress malformed PNG pixels: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close malformed PNG compressor: %v", err)
+	}
+
+	ihdr := make([]byte, 13)
+	binary.BigEndian.PutUint32(ihdr[0:4], 1)
+	binary.BigEndian.PutUint32(ihdr[4:8], 1)
+	ihdr[8] = 8
+	ihdr[9] = 2
+
+	data := append([]byte{}, []byte("\x89PNG\r\n\x1a\n")...)
+	data = appendPNGChunk(data, "IHDR", ihdr)
+	data = appendPNGChunk(data, "IDAT", compressed.Bytes())
+	return appendPNGChunk(data, "IEND", nil)
+}
+
+func appendPNGChunk(dst []byte, kind string, data []byte) []byte {
+	length := make([]byte, 4)
+	binary.BigEndian.PutUint32(length, uint32(len(data)))
+	dst = append(dst, length...)
+	dst = append(dst, kind...)
+	dst = append(dst, data...)
+	checksum := crc32.ChecksumIEEE(append([]byte(kind), data...))
+	binary.BigEndian.PutUint32(length, checksum)
+	return append(dst, length...)
+}
+
+// copyCrashImage copies a running session's state directory as it stands. A
+// file that is gone before it is read was a temporary one.
+func copyCrashImage(t *testing.T, stateDir, image string) {
+	t.Helper()
+	if err := filepath.WalkDir(stateDir, func(path string, d fs.DirEntry, err error) error {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(stateDir, path)
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return os.MkdirAll(filepath.Join(image, rel), 0o700)
+		}
+		data, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(image, rel), data, 0o600)
+	}); err != nil {
+		t.Errorf("copy the crash image: %v", err)
+	}
+}
+
+// Every producer that manufactures machinery notification content for a
+// persisted message must set the part's Machinery flag at construction:
+// display-side filtering (apptranscript.UserFacingTextForTurn) matches the flag
+// alone, so an unflagged machinery note would leak into reloaded bubbles —
+// and an unflagged exact-block part is indistinguishable from a user pasting
+// the same block verbatim. These tests pin each producer site.
+
+// TestSteeringMessageToLLMFlagsNotificationText: notification-kind steering
+// (e.g. the cancelled-callback-watches restart notice) is session machinery;
+// human steering text is the user's own words and must stay unflagged.
+func TestSteeringMessageToLLMFlagsNotificationText(t *testing.T) {
+	t.Parallel()
+	notice := steeringMessage{
+		Text: callbackWatchesCancelledAtRestartMessage,
+		Kind: events.SteeringKindNotification,
+	}
+	msg := (&Session{}).steeringMessageToLLM(notice)
+	if len(msg.Content) != 1 || msg.Content[0].Kind != llm.ContentText {
+		t.Fatalf("notification steering parts=%+v, want one text part", msg.Content)
+	}
+	if !msg.Content[0].Machinery {
+		t.Fatalf("notification steering text must be flagged as machinery: %+v", msg.Content[0])
+	}
+
+	human := steeringMessage{Text: "look at this", Source: "user"}
+	humanMsg := (&Session{}).steeringMessageToLLM(human)
+	if len(humanMsg.Content) != 1 {
+		t.Fatalf("human steering parts=%+v", humanMsg.Content)
+	}
+	if humanMsg.Content[0].Machinery {
+		t.Fatal("human steering text must not be flagged as machinery")
+	}
+}
+
+// TestSkillDeliveryMessageKeepsNoteAndBodyInOneFlaggedPart: the
+// changed-on-disk carrier is one machinery-flagged part carrying the note
+// and the body concatenated exactly as before, so the wire text stays
+// byte-identical on every adapter — including chatcompletions'
+// textFromParts, which joins separate text parts with an extra newline.
+func TestSkillDeliveryMessageKeepsNoteAndBodyInOneFlaggedPart(t *testing.T) {
+	t.Parallel()
+	note := sysmsg.Notification(fmt.Sprintf("Skill %q changed on disk since its earlier activation; the complete current instructions follow.", "brioche"))
+	body := "# Brioche skill\nButter the pan."
+	msg := skillDeliveryMessage(note, body)
+	if len(msg.Content) != 1 {
+		t.Fatalf("parts=%+v, want the note and body in one part", msg.Content)
+	}
+	if msg.Content[0].Text != note+"\n\n"+body || !msg.Content[0].Machinery {
+		t.Fatalf("carrier part=%+v, want the flagged concatenation note+\\n\\n+body", msg.Content[0])
+	}
+	if got, want := msg.Text(), note+"\n\n"+body; got != want {
+		t.Fatalf("model-facing text changed: got %q, want %q", got, want)
+	}
+
+	plain := skillDeliveryMessage("", body)
+	if len(plain.Content) != 1 || plain.Content[0].Text != body || plain.Content[0].Machinery {
+		t.Fatalf("empty-note parts=%+v, want one ordinary unflagged body part", plain.Content)
+	}
+	if plain.Text() != body {
+		t.Fatalf("empty-note text=%q, want the body verbatim", plain.Text())
+	}
+}
+
+// TestRecordSkillReloadNotificationFlagsNotice: the reload explanations
+// (failure, reuse, context-budget) are block-wrapped machinery; the
+// recorded turn must flag its part.
+func TestRecordSkillReloadNotificationFlagsNotice(t *testing.T) {
+	t.Parallel()
+	s := newTestSessionForEnvctx(t)
+	notice := skillReloadReuseNotification("brioche")
+	outcome := schema.SkillActivationOutcome{Status: "failed"}
+	if err := s.recordSkillReloadNotification(notice, outcome, nil); err != nil {
+		t.Fatalf("recordSkillReloadNotification: %v", err)
+	}
+	s.mu.Lock()
+	last := s.history[len(s.history)-1]
+	s.mu.Unlock()
+	if len(last.Message.Content) != 1 || !last.Message.Content[0].Machinery {
+		t.Fatalf("recorded reload notice part=%+v, want one flagged machinery part", last.Message.Content)
+	}
+	if last.Message.Text() != notice {
+		t.Fatalf("recorded text=%q, want the notice verbatim", last.Message.Text())
+	}
+}
+
+// A model call's error can carry a provider's body, which can echo the
+// user's own request. The warnings built from those errors reach
+// Notification hooks, so each stays bare (#3386): these drive every such
+// warning through its real emit path with a body carrying a canary, and
+// check the warning names what happened without the body.
+const warningCanary = "user-private-prompt"
+
+// canaryStrategy is a context strategy whose calls fail with the canary.
+type canaryStrategy struct{}
+
+func (canaryStrategy) Name() string                 { return "canary" }
+func (canaryStrategy) Tools() []tool.RegisteredTool { return nil }
+func (canaryStrategy) ManageContext(context.Context, *[]schema.Turn, int, func(events.EventKind, events.EventData)) error {
+	return errors.New("summarizer said: " + warningCanary)
+}
+func (canaryStrategy) AfterAction(context.Context, []schema.Turn, *llm.Client) error {
+	return errors.New("summarizer said: " + warningCanary)
+}
+
+func canarySession(t *testing.T, steps ...func(llm.Request) (llm.Response, error)) (*Session, *fakeErrAdapter) {
+	t.Helper()
+	client := llm.NewClient()
+	adapter := newFakeErrAdapter("canary-provider", steps)
+	client.Register(adapter)
+	sess, err := NewSession(client, testOpenAICompatProfile("canary-provider", "canary-model", 0), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	return sess, adapter
+}
+
+// requireBareWarning finds the warning labelled label and checks it leaves
+// the canary out.
+func requireBareWarning(t *testing.T, captured []events.SessionEvent, label string) {
+	t.Helper()
+	found := false
+	for _, warning := range warningEvents(captured) {
+		if strings.Contains(warning.Message, warningCanary) {
+			t.Fatalf("warning %q carries the error body", warning.Message)
+		}
+		found = found || strings.HasPrefix(warning.Message, label)
+	}
+	if !found {
+		t.Fatalf("no %q warning in %+v", label, warningEvents(captured))
+	}
+}
+
+func TestModelCallWarningsLeaveTheErrorBodyOut(t *testing.T) {
+	t.Parallel()
+	body := "blocked by the content filter: messages[1].content began " + warningCanary
+
+	t.Run("content filter retry", func(t *testing.T) {
+		t.Parallel()
+		sess, _ := canarySession(t, func(llm.Request) (llm.Response, error) {
+			return llm.Response{}, llm.ErrorFromHTTPStatus("canary-provider", 400, "the response was "+body, nil, nil)
+		})
+		eventsDone := captureSessionEvents(sess)
+		_, _ = sess.ProcessInput(context.Background(), "task", nil)
+		sess.Close()
+		requireBareWarning(t, <-eventsDone, "Content filter hit")
+	})
+
+	t.Run("context length", func(t *testing.T) {
+		t.Parallel()
+		contextErr := func(llm.Request) (llm.Response, error) {
+			return llm.Response{}, llm.ErrorFromHTTPStatus("canary-provider", 413, "context length exceeded: "+body, nil, nil)
+		}
+		sess, _ := canarySession(t, slices.Repeat([]func(llm.Request) (llm.Response, error){contextErr}, 2)...)
+		eventsDone := captureSessionEvents(sess)
+		sess.strategy = nil
+		sess.contextMgr = nil
+		_, _ = sess.ProcessInput(context.Background(), "task", nil)
+		sess.Close()
+		requireBareWarning(t, <-eventsDone, "Context length exceeded")
+	})
+
+	t.Run("context strategy", func(t *testing.T) {
+		t.Parallel()
+		sess, _ := canarySession(t)
+		sess.strategy = canaryStrategy{}
+		eventsDone := captureSessionEvents(sess)
+		_, _ = sess.ProcessInput(context.Background(), "task", nil)
+		sess.Close()
+		requireBareWarning(t, <-eventsDone, "context strategy error")
+	})
+
+	t.Run("note elicitation", func(t *testing.T) {
+		t.Parallel()
+		sess, _ := canarySession(t)
+		sess.contextMgr.CheckpointThreshold = 0
+		sess.contextMgr.PreserveRecentTurns = 0
+		history := []schema.Turn{
+			schema.NewTurn(schema.TurnUserInput, llm.User("task")),
+			schema.NewTurn(schema.TurnAssistant, llm.Assistant("working")),
+		}
+		sess.elicitNoteFn = func(context.Context, []schema.Turn) (string, error) {
+			return "", llm.ErrorFromHTTPStatus("canary-provider", 400, body, nil, nil)
+		}
+		eventsDone := captureSessionEvents(sess)
+		sess.maybeElicitNoteBeforeCompaction(context.Background(), history, 0)
+		sess.Close()
+		requireBareWarning(t, <-eventsDone, "note elicitation failed")
+	})
+
+	t.Run("after action", func(t *testing.T) {
+		t.Parallel()
+		sess, _ := canarySession(t)
+		sess.strategy = canaryStrategy{}
+		eventsDone := captureSessionEvents(sess)
+		if err := sess.notifyStrategyAfterAction(context.Background()); err != nil {
+			t.Fatalf("notifyStrategyAfterAction: %v", err)
+		}
+		sess.Close()
+		requireBareWarning(t, <-eventsDone, "strategy AfterAction error")
+	})
+}
+
+func upgradeHashes(t *testing.T, root string) map[string]string {
+	t.Helper()
+	hashes := map[string]string{}
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		hashes[rel] = fmt.Sprintf("%x", sha256.Sum256(data))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hashes
+}
+
+func TestUpgradeRunbookPreservesHistoryAndContinuesInFreshRoot(t *testing.T) {
+	t.Parallel()
+	provider, err := fakellm.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer provider.Close()
+	client := llm.NewClient(llm.WithRegistry(mustTestRegistryOnly(map[string]registry.Provider{
+		"runbook": {Base: "openai-compatible", APIKey: "synthetic-runbook", Transport: registry.Transport{BaseURL: provider.BaseURL()}},
+	})))
+	profile := testOpenAICompatProfile("runbook", fakellm.ModelID, 100_000)
+	workspace := t.TempDir()
+	newSession := func(root string) *Session {
+		t.Helper()
+		session, err := NewSession(client, profile, execenv.NewLocalExecutionEnvironment(workspace), SessionConfig{
+			StateDir: root, ForceRealIO: true,
+			testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, sandboxProber: bwrapCapableProber(workspace)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		muteNoteElicitation(session)
+		t.Cleanup(session.Close)
+		return session
+	}
+	// Only the HTTP model boundary is scripted. A real write_file and communicate
+	// execute in the session loop and persist their results before ProcessInput returns.
+	completeTask := func(session *Session, filename string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { _, err := session.ProcessInput(ctx, "runbook-input-"+filename, nil); done <- err }()
+		call, err := provider.Next(ctx.Done())
+		if err != nil {
+			t.Fatal(err)
+		}
+		call.RespondToolCall("write_file", map[string]any{"file_path": filepath.Join(workspace, filename), "content": "runbook-artifact-" + filename})
+		call, err = provider.Next(ctx.Done())
+		if err != nil {
+			t.Fatal(err)
+		}
+		call.RespondToolCall("communicate", map[string]any{"next": "send_and_end_turn", "content": "runbook-result-" + filename, "output": map[string]any{"message": "", "data": map[string]any{}, "artifacts": []string{}}})
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-ctx.Done():
+			t.Fatal("scripted task did not complete")
+		}
+		data, err := os.ReadFile(filepath.Join(workspace, filename))
+		if err != nil || string(data) != "runbook-artifact-"+filename {
+			t.Fatal("task did not write its independent artifact")
+		}
+	}
+	original := t.TempDir()
+	seed := newSession(original)
+	completeTask(seed, "before-upgrade.txt")
+	meta := seed.Meta()
+	if err := schema.SaveSessionMeta(original, meta); err != nil {
+		t.Fatal(err)
+	}
+	seed.Close()
+	before := upgradeHashes(t, original)
+	copyRoot := func() string {
+		t.Helper()
+		root := filepath.Join(t.TempDir(), "copy")
+		if err := os.CopyFS(root, os.DirFS(original)); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(before, upgradeHashes(t, root)) {
+			t.Fatal("backup copy differs")
+		}
+		return root
+	}
+	compatible := copyRoot()
+	restored, err := restoreDelegateResourceBootstrapSession(client, profile, workspace, meta, compatible)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restored.Close)
+	muteNoteElicitation(restored)
+	completeTask(restored, "compatible.txt")
+	restored.Close()
+	_, restoredEntries, _, err := transcriptview.ReadTranscript(context.Background(), schema.SessionTranscriptPath(compatible, meta.ID), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restoredInputs []string
+	for _, entry := range restoredEntries {
+		if entry.Turn.Kind == schema.TurnUserInput {
+			restoredInputs = append(restoredInputs, entry.Turn.Message.Text())
+		}
+	}
+	if !reflect.DeepEqual(restoredInputs, []string{"runbook-input-before-upgrade.txt", "runbook-input-compatible.txt"}) {
+		t.Fatal("compatible continuation lost or replaced saved user input")
+	}
+
+	for _, watch := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy-watch-%t", watch), func(t *testing.T) {
+			root := copyRoot()
+			removeDelegateStoreIfPresent(t, root, meta.ID)
+			events := []jobstore.Event{{Kind: jobstore.EventJobStarted, JobID: "job_legacy_delegate", Type: jobstore.JobType(jobstore.DelegateResourceType), OwnerSessionID: meta.ID}}
+			if watch {
+				events = append(events, jobstore.Event{Kind: jobstore.EventWatchRegistered, WatchID: "watch_legacy", Watch: &jobstore.WatchEvent{Generation: "wg_legacy", OwnerSessionID: meta.ID, VisibleSessionID: meta.ID, Target: "job_legacy_delegate", SendTo: meta.ID, ConfigHash: "legacy"}})
+			}
+			appendLegacyBootstrapEvents(t, filepath.Join(jobsDir(root, meta.ID), "jobs.jsonl"), events...)
+			restored, err := restoreDelegateResourceBootstrapSession(client, profile, workspace, meta, root)
+			if err != nil {
+				t.Fatalf("legacy delegate state must not stop the session restoring: %v", err)
+			}
+			t.Cleanup(restored.Close)
+			muteNoteElicitation(restored)
+			completeTask(restored, fmt.Sprintf("legacy-%t.txt", watch))
+			restored.Close()
+			_, entries, _, err := transcriptview.ReadTranscript(context.Background(), schema.SessionTranscriptPath(root, meta.ID), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var inputs []string
+			for _, entry := range entries {
+				if entry.Turn.Kind == schema.TurnUserInput {
+					inputs = append(inputs, entry.Turn.Message.Text())
+				}
+			}
+			want := []string{"runbook-input-before-upgrade.txt", fmt.Sprintf("runbook-input-legacy-%t.txt", watch)}
+			if !reflect.DeepEqual(inputs, want) {
+				t.Fatalf("restored legacy session inputs = %v, want saved history kept and the new input appended", inputs)
+			}
+		})
+	}
+	freshRoot := t.TempDir()
+	fresh := newSession(freshRoot)
+	if fresh.ID() == meta.ID {
+		t.Fatal("fresh task reused incompatible identity")
+	}
+	completeTask(fresh, "fresh-root.txt")
+	fresh.Close()
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), schema.SessionTranscriptPath(freshRoot, fresh.ID()), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs := 0
+	for _, entry := range entries {
+		if entry.Turn.Kind == schema.TurnUserInput {
+			inputs++
+			if entry.Turn.Message.Text() != "runbook-input-fresh-root.txt" {
+				t.Fatal("fresh root imported old history")
+			}
+		}
+	}
+	if inputs != 1 {
+		t.Fatalf("fresh root user inputs = %d", inputs)
+	}
+	if !reflect.DeepEqual(before, upgradeHashes(t, original)) {
+		t.Fatal("upgrade rehearsal mutated original backup")
+	}
+	t.Log("legacy delegate and delegate-watch copies restored with the retired state ignored; compatible restore and separate fresh root completed real file-writing tasks through scripted HTTP provider")
 }
