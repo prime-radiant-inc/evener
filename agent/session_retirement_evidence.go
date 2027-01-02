@@ -2,8 +2,11 @@ package agent
 
 import (
 	"errors"
+	"reflect"
 	"time"
 
+	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/naming"
@@ -170,7 +173,9 @@ func (s *Session) retirementInputBlockers() []RetirementBlocker {
 	// External startup output waits for the first prompt. Resume hooks cannot
 	// reproduce it, and reading it must not start an autonomous turn.
 	startup := len(s.externalStartupContext) != 0 || s.externalStartupStop != ""
-	if s.inbox.HasQueued() || startup || (!s.cfg.ToolsOnly && s.sessionStartHookStop != "") {
+	// The full evidence read checks whether a child can restore its steering.
+	queued := s.inbox.InputDepth() != 0 || (!s.cfg.ToolsOnlyChild && s.inbox.HasQueued())
+	if queued || startup || (!s.cfg.ToolsOnly && s.sessionStartHookStop != "") {
 		blockers = append(blockers, RetirementBlocker{Category: "input", SessionID: s.id})
 	}
 	s.mu.Unlock()
@@ -204,12 +209,33 @@ func (s *Session) retirementDelegateBlockers() []RetirementBlocker {
 	return nil
 }
 
+// Child task reminders wait for the next run. Persistence failures only warn,
+// so compare the live queue with what resumeToolsOnly would actually restore.
+func childTaskSteeringReplayable(s *Session) bool {
+	s.mu.Lock()
+	queued := s.inbox.SteeringSnapshot()
+	s.mu.Unlock()
+	if len(queued) == 0 {
+		return true
+	}
+	for _, entry := range queued {
+		if entry.Kind != events.SteeringKindCurrentTask && entry.Kind != events.SteeringKindTasksDone {
+			return false
+		}
+	}
+	saved, err := loadQueues(s.stateDir, s.id)
+	return err == nil && reflect.DeepEqual(queued, admission.DaemonSourced(saved))
+}
+
 // retirementEvidence reads only this Session's owners. The shared delegate
 // controller invokes it once per exact resident, outside its mutex and before
 // revalidating the captured tree version and pointers. It never scans that tree.
 func (s *Session) retirementEvidence() ([]RetirementBlocker, error) {
 	blockers := s.retirementLocalBlockers()
 	blockers = append(blockers, s.retirementDelegateBlockers()...)
+	if s.cfg.ToolsOnlyChild && !childTaskSteeringReplayable(s) {
+		blockers = append(blockers, RetirementBlocker{Category: "input", SessionID: s.id})
+	}
 	// Root attention cached behind a Stop's park or a permanent provider
 	// failure's pause is not work this process can do: it waits for the user,
 	// and both the attention (transcript fold) and the park (the durable

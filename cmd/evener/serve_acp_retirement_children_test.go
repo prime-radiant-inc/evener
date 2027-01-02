@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/acpdelegate"
+	"primeradiant.com/evener/agent/events"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/acpprofile"
@@ -161,7 +162,23 @@ func TestACPDelegateRetirementWaitsForFullHostJob(t *testing.T) {
 		return gate.Close() == nil
 	})
 	testwait.Receive(t, "pending terminal notice", completed)
-	blocked := w.delegateRetirementBlocked(true)
+	if w.delegateRetirementBlocked(true) {
+		t.Fatal("replayable child completion kept worker resident")
+	}
+	host.session.SetNotifyFunc(nil)
+	for _, step := range []struct{ call, args string }{
+		{"add", `{"add":[{"description":"child task","prompt":"finish"}]}`},
+		{"start", `{"update":[{"id":1,"status":"in_progress"}]}`},
+		{"finish", `{"update":[{"id":1,"status":"done"}]}`},
+	} {
+		result, err := host.session.InvokeExternalTool(t.Context(), step.call, "task_list", []byte(step.args))
+		if err != nil || result.IsError {
+			t.Fatalf("task_list %s: %+v, %v", step.call, result, err)
+		}
+		if w.delegateRetirementBlocked(true) {
+			t.Errorf("replayable task update kept worker resident: %s", step.call)
+		}
+	}
 	host.Close()
 	opts.resumed = true
 	resumed, err := openACPFullHost(opts)
@@ -173,11 +190,8 @@ func TestACPDelegateRetirementWaitsForFullHostJob(t *testing.T) {
 	if err := resumed.session.DrainExternalNotificationsBatch(func(batch []agent.ExternalNotification) error {
 		notes = batch
 		return nil
-	}); err != nil || len(notes) != 1 || notes[0].JobID == "" {
+	}); err != nil || len(notes) != 3 || notes[0].JobID == "" || notes[1].Kind != events.SteeringKindCurrentTask || notes[2].Kind != events.SteeringKindTasksDone {
 		t.Fatalf("restored notices: %v, %v", notes, err)
-	}
-	if blocked {
-		t.Fatal("replayable child completion kept worker resident")
 	}
 }
 

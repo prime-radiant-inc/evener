@@ -18,7 +18,9 @@ unconfirmed decision reopens admission and rearms the idle timer. Turns,
 queued input, questions and unfinished delegate work still block retirement.
 Tools hosts retain startup hook context and stops until the first prompt.
 A parent-driven child can leave queued job completions for resume when its
-journal can replay each exact generation. Watches and retries still block.
+journal can replay each exact generation. Pending current-task and tasks-done
+reminders must match the steering queue that resume restores. Other steering,
+watches and retries still block.
 Retirement preserves the journal for resume or history-only access.
 
 The mechanism is daemon-owned. The daemon runs its own idle timer; the Hub
