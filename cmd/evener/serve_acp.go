@@ -43,7 +43,7 @@ func validateACPLaunch(fs *flag.FlagSet, fullMode bool) error {
 	var err error
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
-		case "acp-harness", "acp-config-option", "addr", "dir", "state-dir", "run-dir", "app-replay-size", "resume", "resume-last", "peer-messaging":
+		case "acp-harness", "acp-config-option", "addr", "dir", "state-dir", "run-dir", "app-replay-size", "resume", "resume-last", "peer-messaging", "daemon-idle-timeout":
 			return
 		case "sandbox", "sandbox-net", "disable-memory",
 			"skills-dir", "plugin-dir", "enabled-plugins", "plugin-root",
@@ -112,7 +112,7 @@ func initialConfigOptions(entries []string) ([]acp.InitialSessionConfigOption, e
 	return out, nil
 }
 
-func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, profileID, resume, cwd, stateDir, runDir, addr string, replaySize int, configOptions []string, diagnosticFile string, fullCfg acpFullLaunchConfig) (result error) {
+func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, profileID, resume, cwd, stateDir, runDir, addr string, replaySize int, configOptions []string, diagnosticFile string, fullCfg acpFullLaunchConfig, idleTimeout time.Duration) (result error) {
 	if err := validateLaunchConfigRoot(); err != nil {
 		return err
 	}
@@ -563,7 +563,17 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			driver.closeAll()
 		}()
 	}
-	if child != nil {
+	clock := deps.retirementClock
+	if clock == nil {
+		clock = agent.RealRetirementClock()
+	}
+	retirement, err := agent.NewRetirementController(idleTimeout, clock)
+	if err != nil {
+		return err
+	}
+	w.retirement.Store(retirement)
+	if child != nil && surfaces != nil {
+		surfaces.retirement = retirement
 		// The binding exists only once the vendor accepted session/new (or its
 		// supported resume) and the store the surface reads is bound; until
 		// then every tool call is a binding refusal. A history-only resume has
@@ -833,6 +843,10 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	entry := serveOwnerEntry(listener, id, ref, cwd, stateDir, token)
 	entry.Agent = profileID
 	registration := &rvreg.Registration{}
+	runRetirement, err := w.installRetirement(srv, registration, cancel, deps.confirmArchive)
+	if err != nil {
+		return err
+	}
 	if err = deps.register(registration, runDir, entry); err != nil {
 		return fmt.Errorf("register ACP owner: %w", err)
 	}
@@ -865,6 +879,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	if child != nil && fullHost != nil && !fullRevoked {
 		fullHost.startNotifications(w.daemonSteer, deps.diagnosticOut(), id)
 	}
+	w.wg.Go(runRetirement)
 	return serveOwnerHTTP(ctx, cancel, deps, srv, listener, listenerLifetime, w.closeAndReleaseStore)
 }
 

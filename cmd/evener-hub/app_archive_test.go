@@ -359,14 +359,33 @@ func TestArchiveSetNeverLengthensShorterConfiguredDeadline(t *testing.T) {
 	rec := idleTimeoutRecordingDaemon(t, &entry, false)
 	_, web, archive := archiveTestHubOver(t, hubcore.WebConfig{DaemonIdleTimeout: 30 * time.Second}, entry)
 
-	if _, err := dispatchArchiveSet(t, web, appwire.ArchiveParams{
-		Kind: appwire.ArchiveTargetSession, ID: entry.SessionID, Archived: true,
-	}); err != nil {
-		t.Fatalf("archive session: %v", err)
+	for i, archived := range []bool{true, false} {
+		if _, err := dispatchArchiveSet(t, web, appwire.ArchiveParams{
+			Kind: appwire.ArchiveTargetSession, ID: entry.SessionID, Archived: archived,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		assertSessionArchived(t, archive, entry.SessionID, archived)
+		got := rec.recorded()
+		if len(got) != i+1 || got[i].TimeoutMillis != (30*time.Second).Milliseconds() {
+			t.Fatalf("daemon received %+v, want unchanged 30s timeout", got)
+		}
+		if got[i].Archived != archived {
+			t.Fatalf("daemon received %+v, want archived=%t", got[i], archived)
+		}
 	}
-	assertSessionArchived(t, archive, entry.SessionID, true)
-	if got := rec.recorded(); len(got) != 1 || got[0].TimeoutMillis != (30*time.Second).Milliseconds() {
-		t.Fatalf("daemon received %+v, want the configured 30000 — archiving must never lengthen the deadline", got)
+}
+
+func TestHubDoesNotExposeDaemonArchivePolicy(t *testing.T) {
+	entry := residentEntryForTest(t, 4507)
+	rec := idleTimeoutRecordingDaemon(t, &entry, false)
+	_, web, _ := archiveTestHub(t, entry)
+	_, err := dispatchAppwire[appwire.DaemonIdleTimeoutSetResponse](t.Context(), t, web.appRPC.Router(), appwire.MethodEvenerDaemonIdleTimeoutSet, appwire.DaemonIdleTimeoutSetParams{
+		Identity: daemonIdentity(entry), TimeoutMillis: 1, Archived: true,
+	})
+	requireWireError(t, err, appwire.CodeMethodNotFound)
+	if got := rec.recorded(); len(got) != 0 {
+		t.Fatalf("daemon received client policy %+v", got)
 	}
 }
 

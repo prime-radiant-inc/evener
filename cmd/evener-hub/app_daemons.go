@@ -14,8 +14,40 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/hubendpoint"
 	"primeradiant.com/evener/rendezvous"
 )
+
+// ConfirmDaemonArchive checks the saved decision for this exact resident.
+// Discovery and authentication are repeated because the hub may have restarted.
+func ConfirmDaemonArchive(ctx context.Context, root, generation string) bool {
+	if root == "" || generation == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, attachDialTimeout)
+	defer cancel()
+	record, err := hubendpoint.Read(root)
+	if err != nil {
+		return false
+	}
+	origin, err := hubendpoint.ParseOrigin(record.LocalURL)
+	if err != nil {
+		return false
+	}
+	token, err := readAuthToken(root)
+	if err != nil {
+		return false
+	}
+	client, err := dialHubControl(ctx, origin, token, record)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = client.Close() }()
+	list, err := client.DaemonList(ctx, appwire.DaemonListParams{})
+	return err == nil && slices.ContainsFunc(list.Daemons, func(row appwire.DaemonResident) bool {
+		return row.Identity.Generation == generation && row.Archived
+	})
+}
 
 // daemonIdentity renders the exact ownership identity of one discovered
 // daemon from its current rendezvous entry. Generation is computed by

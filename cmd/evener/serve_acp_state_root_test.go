@@ -48,7 +48,7 @@ func TestServeACPTightensOnlyTheDefaultStateRoot(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			_ = serveACP(ctx, cancel, defaultServeDeps(), "fixture", id, t.TempDir(), tc.stateDir, t.TempDir(), "127.0.0.1:0", 0, nil, "", acpFullLaunchConfig{})
+			_ = serveACP(ctx, cancel, defaultServeDeps(), "fixture", id, t.TempDir(), tc.stateDir, t.TempDir(), "127.0.0.1:0", 0, nil, "", acpFullLaunchConfig{}, 0)
 			info, err := os.Stat(tc.root)
 			if err != nil {
 				t.Fatal(err)
@@ -68,7 +68,7 @@ func TestServeACPRootResumeRefusesTombstonedSession(t *testing.T) {
 	id := tombstoneACPSession(t, stateDir)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	err := serveACP(ctx, cancel, defaultServeDeps(), "fixture", id, cwd, stateDir, runDir, "127.0.0.1:0", 0, nil, "", acpFullLaunchConfig{})
+	err := serveACP(ctx, cancel, defaultServeDeps(), "fixture", id, cwd, stateDir, runDir, "127.0.0.1:0", 0, nil, "", acpFullLaunchConfig{}, 0)
 	if !errors.Is(err, schema.ErrSessionDeleted) {
 		t.Fatalf("serveACP resume of tombstoned session = %v, want ErrSessionDeleted", err)
 	}

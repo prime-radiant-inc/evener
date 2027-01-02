@@ -383,6 +383,13 @@ func (w *acpWorker) askPendingLocked() bool {
 // daemonSteer queues daemon-authored steering (task reminders) through the
 // shared input journal, then wakes a carrier when the worker is idle.
 func (w *acpWorker) daemonSteer(text, kind string) error {
+	if c := w.retirement.Load(); c != nil {
+		release, err := c.BeginMutation(w.id, "notification")
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 	w.mu.Lock()
 	journal, err := w.ensureInputLocked()
 	if err != nil {
@@ -540,6 +547,21 @@ func (w *acpWorker) startNextLocked() {
 	if w.active != nil || w.dead || w.shuttingDown.Load() || w.ctx.Err() != nil || w.child == nil || w.input == nil {
 		return
 	}
+	// A prompt outlives the AppWire request that admitted it. Keep its
+	// lease through settlement so none of that time counts as inactivity.
+	var release func()
+	if c := w.retirement.Load(); c != nil {
+		var err error
+		release, err = c.BeginMutation(w.id, "turn")
+		if err != nil {
+			return
+		}
+		defer func() {
+			if release != nil {
+				release()
+			}
+		}()
+	}
 	claim, ok, err := w.input.ClaimNextTurn(w.askPendingLocked())
 	if err != nil {
 		normalized := agent.NormalizeClientMutationError("", err)
@@ -554,6 +576,10 @@ func (w *acpWorker) startNextLocked() {
 		return
 	}
 	w.startClaimLocked(claim)
+	if w.active != nil && w.active.release == nil {
+		w.active.release = release
+		release = nil
+	}
 }
 
 // startClaimLocked writes the claimed turn's transcript rows, incorporates the

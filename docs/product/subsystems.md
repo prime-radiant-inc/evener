@@ -566,6 +566,10 @@ for fresh native roots before the first prompt. A pending hook stop or
 unrecorded reminder keeps the session resident under the
 [idle retirement rules](../internals/daemon-idle-retirement.md).
 
+S08 also owns [ACP worker retirement](../../cmd/evener/serve_acp_retirement.go).
+The Hub sends the archive decision separately from the timeout so a short
+timeout alone cannot end a [nonresumable conversation](acp-harnesses.md).
+
 The [conversation](../../agent/internal/conversation) pairs S09's
 [live history](../../agent/internal/conversation/history.go) with the S10
 [recorder](../../agent/internal/conversation/recorder.go). On resume it

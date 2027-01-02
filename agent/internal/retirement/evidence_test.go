@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
@@ -287,6 +288,14 @@ func TestRetirementNonBlockingJournalPendingBoundedRead(t *testing.T) {
 	}
 	if idle.NonBlockingEvidence("another-session", false) != nil {
 		t.Fatal("another session's Pending record counted as evidence")
+	}
+	child := JobObservation{Dir: dir, ChildCompletions: []delivery.AwaitedNotificationKey{{JobID: "job-bounded", TerminalGen: "other-generation"}}}
+	if got, err := child.Evidence(sessionID); err != nil || !slices.Equal(got, []Blocker{notification}) {
+		t.Fatalf("unrecoverable child notice = %+v, %v", got, err)
+	}
+	child.ChildCompletions[0].TerminalGen = "gen-bounded"
+	if got, err := child.Evidence(sessionID); err != nil || got != nil {
+		t.Fatalf("recoverable child notice = %+v, %v", got, err)
 	}
 
 	complete, err := os.ReadFile(path)

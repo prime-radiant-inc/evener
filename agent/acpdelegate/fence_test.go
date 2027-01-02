@@ -492,6 +492,28 @@ func TestStopChildSerializesDifferentTargetsInRequestOrder(t *testing.T) {
 	}
 }
 
+func TestRetirementWaitsForDelegateStop(t *testing.T) {
+	t.Parallel()
+	c, d, child := startFencedChild(t, "req-retire")
+	if !c.RetirementBlocked() {
+		t.Fatal("retirement admitted during a run")
+	}
+	if _, err := c.StopChild(t.Context(), child.ChildID, 0); err != nil {
+		t.Fatal(err)
+	}
+	nextClose(t, d, child.ChildID)
+	if !c.RetirementBlocked() {
+		t.Fatal("retirement admitted before teardown completed")
+	}
+	d.release(child.ChildID)
+	if _, err := c.StopChild(t.Context(), child.ChildID, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if c.RetirementBlocked() {
+		t.Fatal("closed child blocks retirement")
+	}
+}
+
 // TestStopChildHoldsConcurrencySlotUntilSettled: a stopping run holds its slot.
 func TestStopChildHoldsConcurrencySlotUntilSettled(t *testing.T) {
 	t.Parallel()
