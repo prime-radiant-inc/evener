@@ -47,11 +47,13 @@ func TestNavigationProjectionCoalescesSameRepositoryAcrossHosts(t *testing.T) {
 		"/local/evener":         {ID: repositoryTestLocalID, CanonicalPath: "/local/evener"},
 		"/remote/evener-mirror": {ID: repositoryTestRemoteID, CanonicalPath: "/remote/evener-mirror"},
 	}
-	tree := hubcore.BuildTreeAt(metas, nil, nil, now, resolved)
+	live := []hubcore.LiveEntry{{SessionID: remoteSession, Status: "idle", Manager: true, ProjectManager: true}}
+	tree := hubcore.BuildTreeAt(metas, live, nil, now, resolved)
 	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
 		GenerationID: "00112233445566778899aabbccddeeff",
 		Revision:     0,
 		Tree:         tree,
+		Live:         map[string]bool{remoteSession: true},
 		ProjectFavorite: map[string]bool{
 			"host-a\x00" + repositoryTestRemoteID: true,
 		},
@@ -98,6 +100,9 @@ func TestNavigationProjectionCoalescesSameRepositoryAcrossHosts(t *testing.T) {
 	}
 	if !gotSessions[localSession] || !gotSessions["01ARZ3NDEKTSV4RRFFQ69G5FAW"] {
 		t.Fatalf("coalesced project rows = %v, want both members' sessions", gotSessions)
+	}
+	if got := resource.Current.Sessions[0].SessionID; got != "01ARZ3NDEKTSV4RRFFQ69G5FAW" {
+		t.Fatalf("coalesced project first row = %q, want the live remote Project Manager", got)
 	}
 	location, ok := projection.locations["host-a:01ARZ3NDEKTSV4RRFFQ69G5FAW"]
 	if !ok {

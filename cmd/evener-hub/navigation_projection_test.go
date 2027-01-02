@@ -1637,3 +1637,215 @@ func TestNavigationProjectLastActivityFallsBackToCreatedAt(t *testing.T) {
 		t.Fatalf("lastActivity fallback order = %v, want %v", got, want)
 	}
 }
+
+// navigationManagerPageFixture builds a real hubcore tree with 50 active
+// workers and a live idle Project Manager that starts last in Live order.
+func navigationManagerPageFixture(t *testing.T, now time.Time) (hubcore.Tree, map[string]bool, []string) {
+	t.Helper()
+	const workerCount = 50
+	metas := make([]schema.SessionMeta, 0, workerCount+1)
+	live := make([]hubcore.LiveEntry, 0, workerCount+1)
+	liveIDs := make(map[string]bool, workerCount+1)
+	workerIDs := make([]string, 0, workerCount)
+	managerAt := now.Add(-52 * time.Minute)
+	metas = append(metas, schema.SessionMeta{ID: "project-manager", Name: "Project Manager", CreatedAt: managerAt, UpdatedAt: managerAt, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
+	live = append(live, hubcore.LiveEntry{SessionID: "project-manager", Status: "idle", Manager: true, ProjectManager: true, Entry: rendezvous.Entry{SessionID: "project-manager", StartedAt: managerAt}})
+	liveIDs["project-manager"] = true
+	for index := range workerCount {
+		id := fmt.Sprintf("worker-%02d", index+1)
+		workerIDs = append(workerIDs, id)
+		at := now.Add(-time.Duration(index+1) * time.Minute)
+		metas = append(metas, schema.SessionMeta{ID: id, Name: id, CreatedAt: at, UpdatedAt: at, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
+		live = append(live, hubcore.LiveEntry{SessionID: id, Status: "active", Entry: rendezvous.Entry{SessionID: id, StartedAt: at}})
+		liveIDs[id] = true
+	}
+	tree := hubcore.BuildTreeAt(metas, live, nil, now, map[string]identifier.Project{"/w": {ID: "project", CanonicalPath: "/w"}})
+	return tree, liveIDs, append([]string{"project-manager"}, workerIDs...)
+}
+
+// The real tree's 50 active workers page ahead of one idle live Project
+// Manager before priority. Afterwards the manager leads page one, worker-50
+// moves to page two, each class keeps its order, and the input stays intact.
+func TestNavigationLiveProjectManagerLeadsPages(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1_700_000_000, 0).UTC()
+	tree, liveIDs, want := navigationManagerPageFixture(t, now)
+	workerIDs := want[1:]
+	beforeLive := navigationTreeNodeIDs(tree.Live)
+	if !slices.Equal(beforeLive, append(slices.Clone(workerIDs), "project-manager")) {
+		t.Fatalf("Live precondition order = %v, want 50 workers then project-manager", beforeLive)
+	}
+	for _, row := range tree.Live[:len(workerIDs)] {
+		if row.State != "active" {
+			t.Fatalf("Live precondition worker %s state = %q, want active", row.ID, row.State)
+		}
+	}
+	if lead := tree.Live[len(workerIDs)]; lead.ID != "project-manager" || lead.State != "idle" || !lead.Manager || !lead.ProjectManager {
+		t.Fatalf("Live precondition last row = %+v, want live idle Project Manager", lead)
+	}
+	projectRows, _ := tree.Projects[0].TierRows("current")
+	beforeProject := navigationTreeNodeIDs(projectRows)
+	inputs := navigationBuildInputs{
+		GenerationID: "generation", Revision: 1, Tree: tree, Live: liveIDs,
+		PinSections:    []hubcore.PinSection{{ID: "pins", Name: "Pins", MemberCount: len(want)}},
+		PinAssignments: make(map[hubcore.ArchiveKey]hubcore.SessionPin, len(want)),
+	}
+	for _, row := range tree.Live {
+		inputs.PinAssignments[hubcore.SessionPinKey("", row.ID)] = hubcore.SessionPin{SessionID: row.ID, SectionID: "pins"}
+	}
+	projection, err := buildNavigationProjection(t.Context(), inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requirePrioritizedPages(t, want, func(offset uint32) (hubapi.NavigationArray[hubapi.NavigationSessionSummary], int) {
+		page := projection.LivePage(offset, maxNavigationSectionRows)
+		return page.Sessions, page.Remaining
+	})
+	requirePrioritizedPages(t, want, func(offset uint32) (hubapi.NavigationArray[hubapi.NavigationSessionSummary], int) {
+		page, ok := projection.PinSectionPage("pins", offset, maxNavigationSectionRows)
+		if !ok {
+			t.Fatal(`pin section "pins" is missing`)
+		}
+		return page.Sessions, page.Remaining
+	})
+	projectKey := tree.Projects[0].Key
+	for _, sortKey := range []string{"", "lastActivity"} {
+		requirePrioritizedPages(t, want, func(offset uint32) (hubapi.NavigationArray[hubapi.NavigationSessionSummary], int) {
+			page, err := projection.ProjectPage("", projectKey, "current", offset, maxNavigationSectionRows, sortKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return page.Sessions, page.Remaining
+		})
+	}
+	if got := navigationTreeNodeIDs(tree.Live); !slices.Equal(got, beforeLive) {
+		t.Fatalf("input Live order changed: %v, want %v", got, beforeLive)
+	}
+	afterProject, _ := tree.Projects[0].TierRows("current")
+	if got := navigationTreeNodeIDs(afterProject); !slices.Equal(got, beforeProject) {
+		t.Fatalf("input project tier changed: %v, want %v", got, beforeProject)
+	}
+}
+
+// Real hubcore Needs you ordering places failure, blocked and warning rows
+// ahead of a warning Project Manager; navigation puts the manager first and
+// keeps the alert order behind it.
+func TestNavigationLiveProjectManagerLeadsNeedsYou(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1_700_000_000, 0).UTC()
+	live := []hubcore.LiveEntry{
+		{SessionID: "project-manager", Status: "warning", Manager: true, ProjectManager: true, Entry: rendezvous.Entry{SessionID: "project-manager", StartedAt: now.Add(-time.Hour)}},
+		{SessionID: "failure", Status: "errored", Entry: rendezvous.Entry{SessionID: "failure", StartedAt: now.Add(-4 * time.Hour)}},
+		{SessionID: "blocked", Status: "awaiting", PendingAsk: true, Entry: rendezvous.Entry{SessionID: "blocked", StartedAt: now.Add(-3 * time.Hour)}},
+		{SessionID: "warning", Status: "warning", Entry: rendezvous.Entry{SessionID: "warning", StartedAt: now.Add(-2 * time.Hour)}},
+	}
+	tree := hubcore.BuildTreeAt(nil, live, nil, now, nil)
+	rows := tree.NeedsYou
+	before := navigationTreeNodeIDs(rows)
+	if len(rows) != 4 || rows[0].State != "errored" || rows[1].State != "awaiting" || !rows[1].AskPending || rows[2].State != "warning" || rows[3].State != "warning" || !rows[3].Manager || !rows[3].ProjectManager || !slices.Equal(before, []string{"failure", "blocked", "warning", "project-manager"}) {
+		t.Fatalf("NeedsYou precondition = %+v, want failure, blocked, warning and live warning Project Manager", rows)
+	}
+	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
+		GenerationID: "generation", Revision: 1, Tree: tree,
+		Live: map[string]bool{"project-manager": true, "failure": true, "blocked": true, "warning": true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := projection.NeedsYouPage(0, 3)
+	second := projection.NeedsYouPage(3, 3)
+	got := append(navigationPageSessionIDs(first.Sessions), navigationPageSessionIDs(second.Sessions)...)
+	if want := []string{"project-manager", "failure", "blocked", "warning"}; !slices.Equal(got, want) || first.Remaining != 1 || second.Remaining != 0 {
+		t.Fatalf("NeedsYou pages = %v remaining %d/%d, want %v remaining 1/0", got, first.Remaining, second.Remaining, want)
+	}
+	if got := navigationTreeNodeIDs(tree.NeedsYou); !slices.Equal(got, before) {
+		t.Fatalf("NeedsYou alert order changed: %v, want %v", got, before)
+	}
+}
+
+// Multiple live Project Managers keep the chosen date order among themselves
+// and ordinary rows keep it among themselves. Past, ended, global and
+// project-manager-only rows stay in the ordinary class; two groups sharing a
+// key exercise the merged project Recent tier.
+func TestNavigationLiveProjectManagerPriorityAndSortOrder(t *testing.T) {
+	t.Parallel()
+	at := time.Unix(1_700_000_000, 0).UTC()
+	row := func(id, ref, state string, manager, projectManager bool, createdAgo, updatedAgo time.Duration) hubcore.TreeNode {
+		return hubcore.TreeNode{
+			ID: id, Ref: ref, Title: id, Project: "p", Kind: "session", State: state,
+			Manager: manager, ProjectManager: projectManager,
+			CreatedAt: at.Add(-createdAgo), UpdatedAt: at.Add(-updatedAgo),
+		}
+	}
+	rows := []hubcore.TreeNode{
+		row("worker-newest", "", "idle", false, false, time.Minute, 6*time.Minute),
+		row("pm-by-id", "", "idle", true, true, 2*time.Minute, 5*time.Minute),
+		row("global-manager", "", "active", true, false, 3*time.Minute, 4*time.Minute),
+		row("ended-project-manager", "", "ended", true, true, 4*time.Minute, 3*time.Minute),
+		row("past-project-manager", "", "idle", true, true, 5*time.Minute, 2*time.Minute),
+		row("pm-by-ref", "local:pm-by-ref", "idle", true, true, 6*time.Minute, time.Minute),
+		row("project-manager-only", "", "idle", false, true, 7*time.Minute, 7*time.Minute),
+		row("worker-oldest", "", "idle", false, false, 8*time.Minute, 8*time.Minute),
+	}
+	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
+		GenerationID: "generation", Revision: 1,
+		Tree: hubcore.Tree{Projects: []hubcore.TreeProject{{Key: "p", Name: "p", Recent: rows[:4]}, {Key: "p", Name: "p", Recent: rows[4:]}}},
+		Live: map[string]bool{"worker-newest": true, "pm-by-id": true, "global-manager": true, "ended-project-manager": true, "local:pm-by-ref": true, "project-manager-only": true, "worker-oldest": true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, testCase := range []struct {
+		name    string
+		sortKey string
+		want    []string
+	}{
+		{
+			name:    "newest_created",
+			sortKey: "",
+			want:    []string{"pm-by-id", "pm-by-ref", "worker-newest", "global-manager", "ended-project-manager", "past-project-manager", "project-manager-only", "worker-oldest"},
+		},
+		{
+			name:    "recent_activity",
+			sortKey: "lastActivity",
+			want:    []string{"pm-by-ref", "pm-by-id", "past-project-manager", "ended-project-manager", "global-manager", "worker-newest", "project-manager-only", "worker-oldest"},
+		},
+	} {
+		page, err := projection.ProjectPage(navigationResourceProjects, "p", "recent", 0, 50, testCase.sortKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := navigationPageSessionIDs(page.Sessions); !slices.Equal(got, testCase.want) {
+			t.Fatalf("%s merged project order = %v, want %v", testCase.name, got, testCase.want)
+		}
+	}
+}
+
+func requirePrioritizedPages(t *testing.T, want []string, fetch func(offset uint32) (hubapi.NavigationArray[hubapi.NavigationSessionSummary], int)) {
+	t.Helper()
+	if len(want) != maxNavigationSectionRows+1 {
+		t.Fatalf("fixture has %d rows, want %d", len(want), maxNavigationSectionRows+1)
+	}
+	first, firstRemaining := fetch(0)
+	second, secondRemaining := fetch(maxNavigationSectionRows)
+	gotFirst, gotSecond := navigationPageSessionIDs(first), navigationPageSessionIDs(second)
+	if !slices.Equal(gotFirst, want[:maxNavigationSectionRows]) || !slices.Equal(gotSecond, want[maxNavigationSectionRows:]) || firstRemaining != 1 || secondRemaining != 0 {
+		t.Fatalf("pages = %v + %v remaining %d + %d, want %v + %v remaining 1 + 0", gotFirst, gotSecond, firstRemaining, secondRemaining, want[:maxNavigationSectionRows], want[maxNavigationSectionRows:])
+	}
+}
+
+func navigationPageSessionIDs(page hubapi.NavigationArray[hubapi.NavigationSessionSummary]) []string {
+	out := make([]string, len(page))
+	for index, row := range page {
+		out[index] = row.SessionID
+	}
+	return out
+}
+
+func navigationTreeNodeIDs(rows []hubcore.TreeNode) []string {
+	out := make([]string, len(rows))
+	for index, row := range rows {
+		out[index] = row.ID
+	}
+	return out
+}

@@ -438,7 +438,8 @@ controls inside the page.
 
 S02's Rail owns the sidebar boundary and session-row geometry for navigation
 context cards, and it lists projects by name and each project's sessions
-newest-created first by default so activity does not move rows. Archived
+newest-created first by default so activity does not move rows, with live
+Project Managers first. Archived
 sessions in the Archived sessions section and in hydrated archived projects
 fold under local calendar last-activity buckets: Today, Yesterday, This week,
 This month, Last month and Older, with Date unknown for rows lacking a
@@ -446,16 +447,19 @@ timestamp. The Projects/Hosts heading's view-options control (where host
 grouping is
 available) and Settings -> Appearance offer a project session order: Newest
 created keeps that default, and Recent activity orders each project's sessions
-by most recent activity, asking the
+by most recent activity; live Project Managers stay first before the date
+order. The rail asks the
 hub for the same order through the navigation read's `sortKey` when it
-advertises `navigationProjectSort` and ordering the rows it already has
+advertises `navigationProjectSort` and orders the rows it already has
 otherwise. Live groups sessions by attention in every mode.
 [The rail](../../cmd/evener-hub/frontend/src/shell/rail/liveBands.ts)
 splits Waiting out of the [TypeScript model's](../../appwire-client/typescript/state/navigation/liveAttention.ts)
 Working band. Its order control sorts each group by Newest created
-(default) or Recent activity. Desktop Alt+Shift+Left and Alt+Shift+Right
-follow that order. The iPhone Board classifies and sorts its rows in Swift.
-See [attention navigation](attention-navigation.md#live-bands-on-the-rail).
+(default) or Recent activity, keeping live Project Managers first. Desktop
+Alt+Shift+Left and Alt+Shift+Right follow that order. The iPhone Board
+classifies and sorts its rows in Swift with the same priority before its
+chosen date order.
+See [attention navigation](attention-navigation.md#live-project-managers).
 
 HoverCard's shared floating layer owns the body portal, measurement and
 reveal/dismiss lifetime. The session title and transcript entity links opt in
