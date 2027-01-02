@@ -177,6 +177,12 @@ type WatchSendRecord struct {
 	runs    map[watchRunBinding]watchRunFacts
 }
 
+// HasSend distinguishes a missing first write from an already settled send.
+func (r WatchSendRecord) HasSend(key WatchSendKey) bool {
+	_, settled := r.settled[key]
+	return settled || r.Pending[key] != nil
+}
+
 type watchRunBinding struct {
 	visible, id, generation string
 	source                  string

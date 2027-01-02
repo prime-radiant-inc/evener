@@ -1612,6 +1612,9 @@ func TestStableWatchPendingRunReplay(t *testing.T) {
 					wantKind, wantAttention = jobstore.EventWatchSendDropped, 0
 				}
 				log := loadJobStoreEvents(t, jm)
+				if got := countExactWatchSendEvents(log, jobstore.EventWatchSendPending, state); got != 1 {
+					t.Errorf("pending writes for %s:%d = %d, want 1", state.DeliveryID, state.UpdateSeq, got)
+				}
 				if got := countAttentionEntries(t, f.rootTranscriptPath, attentionID); got != wantAttention || countExactWatchSendEvents(log, wantKind, state) != 1 || len(jobstore.FoldWatchSends(log).Pending) != 0 {
 					t.Fatalf("attention count = %d, want %d and one %s at %s:%d", got, wantAttention, wantKind, state.DeliveryID, state.UpdateSeq)
 				}
