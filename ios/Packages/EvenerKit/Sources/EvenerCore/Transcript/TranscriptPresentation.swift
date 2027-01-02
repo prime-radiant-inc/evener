@@ -856,14 +856,8 @@ public final class TranscriptPresentation {
         findNavigationDeferred = false
         if searchingEarlier {
             continueSearchingEarlier()
-            if stale {
-                scheduleFindSearch(query: updated.query, words: words, selection: trailing)
-            }
-            return
-        }
-        while !searchingEarlier, !pendingFindNavigation.isEmpty {
-            let action = pendingFindNavigation.removeFirst()
-            startSearch(direction: action.direction, all: action.all)
+        } else {
+            resumePendingFindNavigation()
         }
         if stale {
             scheduleFindSearch(query: updated.query, words: words, selection: trailing)
@@ -938,7 +932,7 @@ public final class TranscriptPresentation {
         continueSearchingEarlier()
     }
 
-    /// Applies Find navigation queued while an earlier page was being searched.
+    /// Applies navigation queued during a scan, in tap order, until a page is needed.
     private func resumePendingFindNavigation() {
         guard !findPending, !findSearching else { return }
         while !searchingEarlier, !pendingFindNavigation.isEmpty {
@@ -948,6 +942,13 @@ public final class TranscriptPresentation {
     }
 
     public func stopSearchingEarlier() {
+        // The results sheet owns whole-conversation searches, even while
+        // queued behind a local scan. Next and Previous belong to the bar.
+        pendingFindNavigation.removeAll(where: \.all)
+        releaseEarlierSearch()
+    }
+
+    private func releaseEarlierSearch() {
         guard searchingEarlier else { return }
         thread.olderPages.cancel("find")
         releaseSearch?()
@@ -971,7 +972,7 @@ public final class TranscriptPresentation {
                 find.current = candidate != nil ? next : (searchDirection > 0 ? 0 : find.results.count - 1)
                 self.find = find
             }
-            stopSearchingEarlier()
+            releaseEarlierSearch()
             resumePendingFindNavigation()
             return
         }
@@ -1008,7 +1009,7 @@ public final class TranscriptPresentation {
         } else if candidate != nil, !seekingAll {
             find.current = next
             self.find = find
-            stopSearchingEarlier()
+            releaseEarlierSearch()
             resumePendingFindNavigation()
         } else if !seekingAll, searchDirection > 0, thread.model?.olderCursor != nil {
             // The next hit after the newest is the oldest hit in the whole
@@ -1022,7 +1023,7 @@ public final class TranscriptPresentation {
                 find.current = searchDirection > 0 ? 0 : find.results.count - 1
                 self.find = find
             }
-            stopSearchingEarlier()
+            releaseEarlierSearch()
             resumePendingFindNavigation()
         } else if let cursor = thread.model?.olderCursor, cursor != searchedCursor {
             searchedCursor = cursor

@@ -73,7 +73,9 @@ Find binds typed words immediately and scans, matches and builds passages off
 the main actor. A refresh for the same words keeps the current matches until
 the new scan lands, streaming rows become searchable as they arrive, and
 Next or Previous tapped while a scan runs applies to the matches it publishes,
-with bounded progress while rows stream. With no matches to show, the bar
+with bounded progress while rows stream. Closing the results sheet stops its
+whole-conversation search, even if it is still queued. The local scan and
+pending Next and Previous taps continue. With no matches to show, the bar
 reports searching until the scan of visible rows finishes. Replacing
 the words, closing Find, changing the session or rebuilding the transcript
 discards an older scan so it cannot publish stale matches.

@@ -651,7 +651,6 @@ struct TranscriptPresentationTests {
             presentation.blocks.contains { $0.turnId == "older" } && presentation.findSearching
         }
         let streamedTexts = ["floofmark uno e", "floofmark dos e", "floofmark sol e"]
-        var expected = 7170
         for (index, text) in streamedTexts.enumerated() {
             let item = Kit.item("dense", UInt(64 + index)) { item in
                 item.type = "userMessage"
@@ -663,9 +662,8 @@ struct TranscriptPresentationTests {
                 presentation.blocks.contains { $0.searchText.contains(text) }
             }
             try await settled("the publication \(index) lands") {
-                presentation.find?.results.count == expected
+                presentation.find?.results.count == 7170 + index
             }
-            expected += 1
         }
         let selected = try #require(presentation.find?.selected)
         let block = try #require(presentation.blocks.first { $0.id == selected.id.block })
@@ -1754,7 +1752,7 @@ struct TranscriptPresentationTests {
     @Test(arguments: [false, true])
     func aDisconnectedFindWrapsDownloadedMatchesAndReleasesOnlyItsOwnPage(_ anotherReader: Bool) async throws {
         let latest = Kit.turn("latest", 9, [Kit.item("latest", 5), Kit.item("latest", 8)])
-        let wire = try BoardHarness()
+        let wire = try BoardHarness(connectionClock: ManualClock())
         let storage = InMemoryPersistence()
         let hub = HubScope(hub: wire.session.hub, isDemo: false, session: wire.session, persistence: storage,
                            settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
@@ -1808,7 +1806,22 @@ struct TranscriptPresentationTests {
         try await wire.connect()
         try await answerLatest()
         try await settled("whole conversation search is available again") { presentation.canSearchEarlier && !scope.thread.isReading }
+        presentation.setFindQuery("entr", near: nil)
+        presentation.findPrevious()
         presentation.searchEntireConversation()
+        presentation.stopSearchingEarlier()
+        try await settled("the local scan finishes after the results sheet closes") { !presentation.findSearching }
+        #expect(presentation.find?.current == 0)
+        #expect(!pages.state.loading)
+        #expect(pages.state.pending == anotherReader)
+        let searchingAfterDismissal = presentation.searchingEarlier
+        try #require(!searchingAfterDismissal)
+
+        presentation.setFindQuery("entry", near: nil)
+        presentation.findPrevious()
+        presentation.searchEntireConversation()
+        try await settled("the local scan finishes with results open") { !presentation.findSearching }
+        try #require(presentation.searchingEarlier)
         wire.clock.advance(by: .seconds(30))
         let page = try #require(await wire.next(pageMethod))
         wire.reply(page, Kit.page([Kit.turn("older", 3, [Kit.item("older", 1)])]))
