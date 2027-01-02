@@ -322,7 +322,12 @@ model and reasoning effort; each opens its existing picker, and offline or
 read-only sessions show plain values without controls. Sending preserves
 the visible text and the exact occurrences selected from the catalog. The Share extension saves incoming files, photos,
 URLs and text until the user adds them to a draft. Saved conversations share a
-100 MB on-device history budget. Pairing again with a saved hub hands its
+100 MB on-device history budget. The Board keeps its last rows and their order
+through a disconnect. At launch it restores the saved Live and Needs you lists.
+Until the new Board arrives, All also shows saved conversations missing from
+those rows, pins and open projects as Recent. They open through the normal
+session route without implying a status, project or attention state.
+Pairing again with a saved hub hands its
 conversations, Board and notification record to the new credential, and the
 old connection can no longer change the saved conversations. Removing the hub
 clears them. When the hub in use refuses the phone's credential while the app is
@@ -330,7 +335,7 @@ on screen, the phone clears that hub's saved conversations and Board. A refusal
 seen only by a background refresh clears nothing, and neither does one from a
 hub that is not in use, so pairing again before a refusal in the foreground
 keeps the history. While the app is on screen and connected it
-keeps a saved copy of every Needs-you, Working, Waiting and Recent session on the Board,
+keeps a saved copy of every Needs-you, Working, Waiting and Idle session on the Board,
 opened or not, so any of them opens painted from the phone. Up to eight live
 sessions, most recently active first, keep a background subscription through
 the same shared lease their conversation joins, and their frames are written

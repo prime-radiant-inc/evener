@@ -480,6 +480,26 @@ final class BoardTests: EvenerUITestCase {
         waitFor("newSession.prompt")
     }
 
+    func testSearchShowsTheLostConnectionAlongsideLocalProjectMatches() {
+        launch("-reach", "lost")
+        let project = element("board.project.proj-7f3a91c2e0")
+        project.scrollIntoView(in: app)
+        waitFor(project)
+        let row = first("board.row.", in: element("board.section.recent"))
+        for _ in 0..<6 where !(row.exists && row.isHittable) { app.swipeDown() }
+        waitFor(row).tap()
+        waitFor("transcript")
+        returnToBoard()
+        waitFor("connection.line")
+
+        openSearch().typeText("harbor")
+        let results = waitFor("board.search.results")
+        waitFor(first("board.project.", in: results))
+        let cue = waitFor("connection.line")
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "connection.line").count, 1)
+        XCTAssertTrue(app.frame.contains(cue.frame))
+    }
+
     func testSearchKeepsEveryCharacterTyped() {
         launch("-demo")
         waitFor("board.section.needsYou")

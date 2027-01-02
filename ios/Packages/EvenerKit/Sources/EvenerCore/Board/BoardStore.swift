@@ -58,6 +58,48 @@ public final class BoardStore {
     /// Some rows shown were read over an earlier connection and the current
     /// one has not replaced them yet.
     public private(set) var retained = false
+    /// When the last saved Board changed. Restoring it does not freshen it.
+    public var updatedAt: Date? { savedSnapshot?.updatedAt }
+
+    /// A connected socket does not mean this connection's Board has arrived.
+    public var needsSavedConversations: Bool {
+        !session.isConnectionReady || boundGeneration != session.generation || !loaded || !needsYouWalked || retained
+    }
+
+    /// Search can load projects before Live. A pin page alone cannot take a
+    /// saved conversation's place in Recent while the Board is still loading.
+    public var showsPinsAndProjects: Bool { loaded || bands != BoardBands() || !projects.rows.isEmpty }
+
+    /// A saved Board can still be shown when the hub cannot refresh it.
+    /// While disconnected the connection line explains the interruption.
+    public var showsLoadNote: Bool {
+        session.isConnectionReady && (servesNavigation == false || failed)
+    }
+
+    /// Saved titles can open history, but say nothing about attention, current
+    /// state or project membership. Give the Board's own rows precedence.
+    public func recentConversations(
+        in saved: [SavedConversation], deck: NeedsYouDeck, groupedByHost: Bool = false
+    ) -> [SavedConversation] {
+        guard needsSavedConversations, !saved.isEmpty else { return [] }
+        // A successful retry can clear the card before navigation drops the failure.
+        var listed = Set(deck.cards.map(\.ref))
+        for band in BoardBand.allCases where band != .needsYou {
+            listed.formUnion(bands[band].map(\.ref))
+        }
+        if showsPinsAndProjects {
+            for section in pinSections { listed.formUnion(section.page.rows.map(\.ref)) }
+            for group in projectGroups where group.expanded {
+                // The catalog can drop a host before its retained rows refresh.
+                let hosts = group.project.boardHosts
+                for row in group.sessions where !groupedByHost || hosts.contains(row.hostId) {
+                    listed.insert(row.ref)
+                }
+            }
+        }
+        return saved.filter { listed.insert($0.ref).inserted }
+    }
+
     /// One of the Board's reads is out.
     public private(set) var reading = false
     /// One of the Board's reads failed; it is being retried.
@@ -79,7 +121,7 @@ public final class BoardStore {
     @ObservationIgnored private let snapshotKey: String
     /// The snapshot as last saved or restored, so an unchanged Board is not
     /// written again.
-    @ObservationIgnored private var savedSnapshot: BoardSnapshot?
+    private var savedSnapshot: BoardSnapshot?
     @ObservationIgnored private var readers: Readers?
     @ObservationIgnored private var kept = Kept()
     @ObservationIgnored private var paused = false
@@ -328,7 +370,7 @@ public final class BoardStore {
             : project.members.contains { !$0.workingDir.isEmpty }
         guard !project.isArchived, wireProjectKey(project.key) != "no-project", hasDirectory
         else { return nil }
-        let owners = project.sources.isEmpty ? [LaunchHost.local] : project.sources
+        let owners = project.boardHosts
         let sources = manifest?.sources ?? []
         if let host {
             guard owners.contains(host),
@@ -963,10 +1005,12 @@ public final class BoardStore {
     /// it is.
     private func saveSnapshot(_ readers: Readers) {
         guard readers.live.state.loaded, readers.needsYou.state.loaded else { return }
-        let snapshot = BoardSnapshot(
+        var snapshot = BoardSnapshot(
             live: readers.live.state.rows, needsYou: readers.needsYou.state.rows,
-            manifest: readers.manifest.state.loaded ? readers.manifest.state.manifest : savedSnapshot?.manifest)
-        guard snapshot != savedSnapshot else { return }
+            manifest: readers.manifest.state.loaded ? readers.manifest.state.manifest : savedSnapshot?.manifest,
+            updatedAt: savedSnapshot?.updatedAt)
+        guard snapshot != savedSnapshot || snapshot.updatedAt == nil else { return }
+        snapshot.updatedAt = clock.wallTime()
         do {
             try persistence.save(snapshot, forKey: snapshotKey)
             savedSnapshot = snapshot
@@ -1178,6 +1222,10 @@ public struct BoardPinSection: Identifiable, Hashable, Sendable {
     public var id: String { descriptor.id }
 }
 
+extension NavigationProjectSummary {
+    public var boardHosts: [String] { sources.isEmpty ? [LaunchHost.local] : sources }
+}
+
 /// A catalog project and the sessions read for it.
 public struct BoardProjectGroup: Identifiable, Hashable, Sendable {
     public let project: NavigationProjectSummary
@@ -1293,6 +1341,7 @@ struct BoardSnapshot: Codable, Equatable {
     var live: [NavigationSessionSummary]
     var needsYou: [NavigationSessionSummary]
     var manifest: NavigationManifest?
+    var updatedAt: Date?
 }
 
 extension NavigationPageState {
