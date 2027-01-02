@@ -373,7 +373,7 @@ func TestCorpusCoversEveryGeneratedType(t *testing.T) {
 			t.Errorf("corpus lacks a known or unknown %s", name)
 		}
 	}
-	for goType := range handwrittenTypes {
+	for goType := range appwiregen.ValueDependentJSON {
 		if len(variants[model.reg.byType[goType]]) != len(handwrittenCorpus[goType]) {
 			t.Errorf("corpus lacks the shapes of hand-written %s", goType.Name())
 		}
@@ -438,7 +438,7 @@ func TestCustomJSONTablesHaveNoDeadEntries(t *testing.T) {
 	for goType := range appwiregen.ExtraKeysJSON {
 		listed = append(listed, goType)
 	}
-	for goType := range handwrittenTypes {
+	for goType := range appwiregen.ValueDependentJSON {
 		listed = append(listed, goType)
 	}
 	for goType := range appwiregen.WireExtraFields {

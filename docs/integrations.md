@@ -124,7 +124,7 @@ Servers limit request intake and can disconnect slow readers. Keep socket handli
 
 ## Protocol description
 
-[appwire-protocol.json](appwire-protocol.json) has `schemaVersion`, `protocolVersion`, `methods`, `notifications` and `types`. `schemaVersion` changes only when an existing reader would break, so ignore keys you don't know.
+[appwire-protocol.json](appwire-protocol.json) has `schemaVersion`, `protocolVersion`, `methods`, `notifications`, `errorData` and `types`. `schemaVersion` changes only when an existing reader would break, so ignore keys you don't know.
 
 A method has `params` and either `result` or `resultArms`. A notification has a `payload`. Each of these, and each field's `type`, is one of:
 
@@ -140,7 +140,7 @@ A `struct` lists its `fields` in wire order. A field's `omit` says when the send
 | `omit` | Left out when the value is |
 | --- | --- |
 | absent | Never left out. |
-| `"empty"` | `false`, `0`, `""`, null, or an empty array or object. A `*T` is left out only when null. A `time` or a named struct is always written. |
+| `"empty"` | `false`, `0`, `""`, null, or an empty array or object. A `*T` is left out only when null. A `time` or a named struct is always written. A `json` field is left out only when there is no value at all, so `{}`, `[]`, `false` and `null` are written. |
 | `"zero"` | The type's zero value. For an array or map that is null only, so an empty one is written and differs from a missing one. |
 
 A struct can also have these keys:
@@ -149,4 +149,20 @@ A struct can also have these keys:
 - `customEncoding` means the fields alone don't say how to encode it, so write its encoder by hand. The one such type, `NavigationInvalidationTarget`, is sent with only `kind` when `kind` is `all_loaded_projects`. Every other kind sends `kind`, its non-empty selectors and `revision`, even when `revision` is 0.
 - `extraKeys` means the object can carry keys that `fields` doesn't list. Keep the raw JSON if you need them.
 
-Tolerate fields, methods and notifications you don't know. An array or map may arrive as null, which means empty.
+Tolerate fields, methods and notifications you don't know. An array or map may arrive as null, which means empty. The exception is a field marked `nullable`: null means the data is unavailable, and `[]` means there is none.
+
+### What `json` payloads hold
+
+A failed call answers with `WireError`. Its `data` can be absent; otherwise `data.evenerErrorInfo`, one of the `ErrorInfo` values, says which refusal it is. `errorData` names the types `data` can hold. Read it as `ErrorData` first, then as the type that has the extra fields you need. A refusal can carry keys of its own.
+
+An `evener/navigation/read` response has `data` only when `status` is `ok`, and `representation` says what it is: a `NavigationSnapshot` for `snapshot`, or a `NavigationDelta` against the `base` you sent for `delta`. The `resource` you asked for decides what `metadata` inside it holds. A delta leaves `metadata` out when it hasn't changed.
+
+| `resource` | `metadata` type |
+| --- | --- |
+| `manifest` | `NavigationManifest` |
+| `section`, `pin_section` | `NavigationSectionMetadata` |
+| `pin_catalog` | `NavigationPinSectionCatalogMetadata` |
+| `catalog` | `NavigationProjectCatalogMetadata` |
+| `project` | `NavigationProjectMetadata` |
+| `project_page` | `NavigationProjectPageMetadata` |
+| `location` | `NavigationSessionLocationMetadata` |

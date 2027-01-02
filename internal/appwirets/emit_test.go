@@ -995,11 +995,11 @@ func TestEmitCatalogCarriesFieldDocComments(t *testing.T) {
 	out := EmitCatalog()
 	body := interfaceBody(t, out, "ThreadItem")
 
-	wantDoc := "  /**\n" +
-		"   * OutputImages is omitzero; see the nil-vs-empty rule in output_images.go.\n" +
-		"   * Images stays omitempty: nothing removes an item's input images.\n" +
-		"   */\n" +
-		"  outputImages?: OutputImage[];"
+	doc := appwiregen.FieldDoc(reflect.TypeFor[appwire.ThreadItem]().PkgPath(), "ThreadItem", "OutputImages")
+	if doc == "" {
+		t.Fatal("ThreadItem.OutputImages has no doc comment to carry")
+	}
+	wantDoc := "  /**\n   * " + strings.ReplaceAll(doc, "\n", "\n   * ") + "\n   */\n  outputImages?: OutputImage[];"
 	if !strings.Contains(body, wantDoc) {
 		t.Fatalf("ThreadItem.outputImages missing its JSDoc doc comment:\n%s", body)
 	}

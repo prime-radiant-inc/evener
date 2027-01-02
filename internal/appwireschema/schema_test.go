@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appwiregen"
 )
@@ -164,7 +165,7 @@ func TestCustomWireRulesAreDescribed(t *testing.T) {
 	if got := field("LaunchConfigLayer", "modelFallbacks").Omit; got != "zero" {
 		t.Errorf("modelFallbacks omit = %q, want zero", got)
 	}
-	if got := field("ThreadReadParams", "windowTransfer"); got.Type != "*ThreadWindowTransfer" || got.Omit != "empty" {
+	if got := field("ThreadReadParams", "windowTransfer"); got.Type != "*ThreadWindowTransfer" || got.Omit != "empty" || got.Doc == "" {
 		t.Errorf("windowTransfer = %+v", got)
 	}
 	var custom []string
@@ -173,6 +174,7 @@ func TestCustomWireRulesAreDescribed(t *testing.T) {
 			custom = append(custom, name)
 		}
 	}
+	slices.Sort(custom)
 	if !slices.Equal(custom, []string{"NavigationInvalidationTarget"}) {
 		t.Errorf("types with custom encoding = %v", custom)
 	}
@@ -182,12 +184,61 @@ func TestCustomWireRulesAreDescribed(t *testing.T) {
 			extra = append(extra, name)
 		}
 	}
+	slices.Sort(extra)
 	if !slices.Equal(extra, []string{"ThreadStartPartialErrorData"}) {
 		t.Errorf("types with extra keys = %v", extra)
 	}
 	for _, m := range schema.Methods {
 		if m.Name == appwire.MethodEvenerHostRequest && m.Result != "json" {
 			t.Errorf("forwarded result = %q, want json", m.Result)
+		}
+	}
+}
+
+// A nullable array means something different when it is null than when it is
+// empty, so a reader must be told which fields those are.
+func TestNullableFieldsAreMarked(t *testing.T) {
+	var nullable []string
+	for name, typ := range buildSchema(t).Types {
+		for _, f := range typ.Fields {
+			if f.Nullable {
+				nullable = append(nullable, name+"."+f.Name)
+			}
+		}
+	}
+	slices.Sort(nullable)
+	if want := []string{"SessionTasksResponse.data", "TaskListResponse.data"}; !slices.Equal(nullable, want) {
+		t.Errorf("nullable fields = %v, want %v", nullable, want)
+	}
+}
+
+// Clients share these value sets whether or not a wire field has the type.
+func TestSharedEnumsAreDescribed(t *testing.T) {
+	schema := buildSchema(t)
+	want := map[string][]string{"SteeringKind": events.AllSteeringKinds}
+	for _, enum := range appwiregen.StringEnums {
+		want[enum.TypeName] = enum.Values
+	}
+	for name, values := range want {
+		if got := schema.Types[name]; got.Kind != "string" || !slices.Equal(got.Values, values) {
+			t.Errorf("%s = %s %v, want string %v", name, got.Kind, got.Values, values)
+		}
+	}
+}
+
+func TestErrorDataNamesTheErrorPayloads(t *testing.T) {
+	schema := buildSchema(t)
+	var want []string
+	for _, root := range appwiregen.ErrorDataRoots {
+		want = append(want, reflect.TypeOf(root).Name())
+	}
+	slices.Sort(want)
+	if !slices.Equal(schema.ErrorData, want) {
+		t.Errorf("errorData = %v, want %v", schema.ErrorData, want)
+	}
+	for _, name := range schema.ErrorData {
+		if !slices.ContainsFunc(schema.Types[name].Fields, func(f Field) bool { return f.Name == "evenerErrorInfo" }) {
+			t.Errorf("%s has no evenerErrorInfo to tell its refusal by", name)
 		}
 	}
 }

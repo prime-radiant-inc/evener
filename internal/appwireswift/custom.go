@@ -20,12 +20,6 @@ var fieldOverrides = map[reflect.Type]map[string]func(*fieldModel){
 	},
 }
 
-// handwrittenTypes are the value-dependent encodings, written by hand under
-// Sources/AppWireTypes/Handwritten. The generator emits no type for them but
-// still emits the types their fields use, and the conformance corpus covers
-// them with valid values.
-var handwrittenTypes = appwiregen.ValueDependentJSON
-
 // checkCustomJSON panics when a type the catalog reaches has a custom JSON
 // method appwiregen does not account for, since its generated shape could
 // silently disagree with what Go writes.

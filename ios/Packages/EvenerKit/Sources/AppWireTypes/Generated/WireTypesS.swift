@@ -1184,8 +1184,8 @@ public struct SearchHit: Codable, Hashable, Sendable {
 
 public struct SearchParams: Codable, Hashable, Sendable {
     public var query: String
-    /// Scope narrows every group of the answer (S14, spec 7.4): SearchScopeAll
-    /// (the default when absent), SearchScopeLive or SearchScopeArchived. An
+    /// Scope narrows every group of the answer: "all" (the
+    /// default when absent), "live" or "archived". An
     /// older hub ignores it and answers as for all; SearchResponse.Scope says
     /// whether it was applied.
     public var scope: String
@@ -1236,8 +1236,8 @@ public struct SearchParams: Codable, Hashable, Sendable {
 public struct SearchResponse: Codable, Hashable, Sendable {
     public var live: [SearchResult]
     public var past: [SearchResult]
-    /// InSessions lists the sessions whose messages match, each with its hits
-    /// (S14), newest session first: live sessions, then ended ones. Absent when
+    /// InSessions lists the sessions whose messages match, each with its hits,
+    /// newest session first: live sessions, then ended ones. Absent when
     /// none match, when the message index is unavailable, or on older hubs.
     public var inSessions: [SearchResult]
     /// Scope is the scope the answer applied. An older hub leaves it out, so a
@@ -1306,7 +1306,7 @@ public struct SearchResult: Codable, Hashable, Sendable {
     public var ref: String
     /// AskPending and ApprovalPending carry the flags a navigation row does: a
     /// live session is waiting on an answer to an ask_user question, or on a
-    /// person to allow or deny a sandbox escalation (M7). State keeps its real
+    /// person to allow or deny a sandbox escalation. State keeps its real
     /// value ("active" while an escalation blocks mid-turn), so a pending
     /// approval shows only in ApprovalPending. A past (ended) result carries
     /// neither. Additive: an older hub omits both, decoding as false.
@@ -1317,14 +1317,14 @@ public struct SearchResult: Codable, Hashable, Sendable {
     /// replied. Additive: an older hub omits it, decoding as false.
     public var awaitingAnswer: Bool
     /// Archived says the rail files the session as archived: its own archive
-    /// decision, its project's, or two weeks without activity (S14). Absent
+    /// decision, its project's, or two weeks without activity. Absent
     /// when it is not, and from an older hub.
     public var archived: Bool
     /// IsSubagent identifies a child even when its top-level ancestor cannot be resolved.
     public var isSubagent: Bool
     /// Hits are the session's newest messages that match the search, newest
     /// first, and HitCount how many match in all. Only an InSessions result
-    /// carries them (S14).
+    /// carries them.
     public var hits: [SearchHit]
     public var hitCount: Int
     /// TopLevel names the top-level session this hit groups under when the
@@ -1667,7 +1667,7 @@ public struct SessionActivity: Codable, Hashable, Sendable {
     /// QuietForMS is how long the session's whole tree has gone without
     /// transcript motion, as of this read. It is present only while the session
     /// is working and none of its subagents runs: an agent waiting on subagents
-    /// is never quiet or stuck (Jesse's ruling for S5), and a subagent inside
+    /// is never quiet or stuck, and a subagent inside
     /// one long model call emits nothing for minutes.
     public var quietForMs: Int?
     /// LatestIntent is what the session's own root turn last set out to do
@@ -4072,7 +4072,7 @@ public struct SessionObservationMetadata: Codable, Hashable, Sendable {
     public var answerToTurnIds: [String]
     /// ResolvedAskCalls carries admission's own per-call resolution evidence:
     /// the exact ask_user calls (execution turn AND call id) this accepted
-    /// input's admission CAPTURED, from schema.Turn.AskResolution. It is the
+    /// input's admission CAPTURED. It is the
     /// captured set, not a record of which calls this reply cleared: two fenced
     /// replies admitted against the same pending revision can carry the same
     /// capture, and the first to settle is the one that clears those calls.
@@ -4090,7 +4090,7 @@ public struct SessionObservationMetadata: Codable, Hashable, Sendable {
     public var resolvedAskCalls: [PendingAskCall]
     /// ResolvedAskLegacyCount says admission's capture ALSO held this many
     /// questions it could not name - the call-less population restored from
-    /// records that predate call ids (schema.AskResolution.LegacyCount).
+    /// records that predate call ids.
     /// ResolvedAskCalls cannot see them, so a client pairing a composed answer
     /// line to a named call by header must treat a nonzero count as
     /// unattributable: those questions' headers never reach the wire, and one of
@@ -6455,9 +6455,7 @@ public struct SessionWatchesResponse: Codable, Hashable, Sendable {
 public struct SettingsAgentEntry: Codable, Hashable, Sendable {
     public var name: String
     /// EditPath is an editor:// deep link to the agent's definition file. Always
-    /// empty today: built-in agents have no on-disk file to open. Kept for
-    /// shape parity with web_settings.go's agentDisplay.EditPath in case a
-    /// future on-disk agent source populates it.
+    /// empty: built-in agents have no on-disk file to open.
     public var editPath: String
 
     public init(
@@ -6495,34 +6493,26 @@ public struct SettingsAgentEntry: Codable, Hashable, Sendable {
 public struct SettingsHubOverview: Codable, Hashable, Sendable {
     public var speech: SpeechSettings?
     /// Version is the running hub's version string.
-    /// Source: web_settings.go settingsData.HubVersion (the package Version constant).
     public var version: String
     /// Commit is the git commit the binary was built from; empty in dev builds.
-    /// Source: web_settings.go settingsData.HubCommit (buildinfo.GitSHA).
     public var commit: String
-    /// BuildChannel is buildinfo.BuildChannel(): release, snapshot, or dev.
+    /// BuildChannel is the binary's build channel: release, snapshot, or dev.
     public var buildChannel: String
-    /// BuildTime is the ISO8601 timestamp embedded at build time (buildinfo.BuildTime).
+    /// BuildTime is the ISO8601 timestamp embedded at build time.
     public var buildTime: String
-    /// ReleaseTag is the GitHub release tag this build was published from (buildinfo.ReleaseTag).
+    /// ReleaseTag is the GitHub release tag this build was published from.
     public var releaseTag: String
     /// ListenAddr is the hub HTTP server's bind address.
-    /// Source: web_settings.go settingsData.HubAddr (cfg.HubAddr).
     public var listenAddr: String
     /// RunDir is the per-PID rendezvous directory the hub watches for live daemons.
-    /// Source: web_settings.go settingsData.RunDir (cfg.RunDir).
     public var runDir: String
     /// SpawnTimeout is how long the hub waits for a daemon to report ready after
-    /// spawn, rendered as a Go duration string. Source: cfg.SpawnTimeout
-    /// (hub.toml spawn_timeout).
+    /// spawn, rendered as a Go duration string. Set by spawn_timeout in hub.toml.
     public var spawnTimeout: String
     /// BearerTokenAge is a human-readable age of the hub's auth-token file (e.g.
     /// "created 3d ago" / "just now"), empty if unavailable.
-    /// Source: web_settings.go settingsData.BearerTokenAge (fileAgeHuman over
-    /// hubedge.TokenFileName under HubStateRoot).
     public var bearerTokenAge: String
-    /// PastIndex is nil only when no past-session index is configured
-    /// (cfg.Past == nil) — e.g. a minimal/test hub config.
+    /// PastIndex is nil only when no past-session index is configured.
     public var pastIndex: SettingsPastIndexOverview?
     /// OperationStoreQuarantine is present exactly when the hub's operation
     /// store carries a quarantine signal: a corrupt store file took the
@@ -6535,14 +6525,11 @@ public struct SettingsHubOverview: Codable, Hashable, Sendable {
     /// The signal is not an error and needs no operator action: the hub serves
     /// the replacement store. It is a health fact a client shows so an operator
     /// can find the set-aside file and its custody beside the store.
-    /// Source: hostops.Store.Quarantine, the signal cmd/evener-hub/main.go also
-    /// logs at startup.
     public var operationStoreQuarantine: SettingsOperationStoreQuarantine?
     /// DaemonIdleTimeoutMillis is the Hub's configured idle-retirement deadline
     /// for spawned daemons, in integer milliseconds; zero means automatic
     /// retirement is disabled. No omitempty: zero is a real configured state,
-    /// not "unknown". Source: cfg.DaemonIdleTimeout (hub.toml
-    /// daemon_idle_timeout, default 1h).
+    /// not "unknown". Set by daemon_idle_timeout in hub.toml (default 1h).
     public var daemonIdleTimeoutMillis: Int
 
     public init(

@@ -259,9 +259,11 @@ func (r *registry) addStruct(t reflect.Type) string {
 	if handwrittenSwiftNames[name] {
 		panic(fmt.Sprintf("appwireswift: %s would generate %s, which AppWireTypes declares by hand", appwiregen.TypeIdentity(t), name))
 	}
-	if handwrittenTypes[t] {
-		// The Swift type is written by hand, but the types its fields use
-		// are still generated.
+	if appwiregen.ValueDependentJSON[t] {
+		// The Swift type is written by hand under
+		// Sources/AppWireTypes/Handwritten. No type is emitted for it, but
+		// the types its fields use are, and the conformance corpus covers it
+		// with valid values.
 		r.byType[t] = name
 		r.fieldsOf(t)
 		return name

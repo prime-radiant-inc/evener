@@ -206,7 +206,7 @@ type EvenerThread struct {
 	WorkMillis          int64        `json:"workMillis,omitempty"`
 	ActiveTurnStartedAt int64        `json:"activeTurnStartedAt,omitempty"`
 	// Cost is the session's cumulative estimated dollar total — the "~$X.XX"
-	// string EstimateCost derives from Usage at the registry row's cost, the
+	// string derived from Usage at the registry row's cost, the
 	// session-scope sibling of the per-turn Turn.Cost (same shape, same "~"
 	// estimate marker). Empty (omitted) when Usage is nil or the row carries
 	// no cost: an honest "unknown" that renders no chip, never a
@@ -214,18 +214,18 @@ type EvenerThread struct {
 	// sub-cent priced session. Derived from the authoritative full-session
 	// cumulative Usage (the same total the token cluster trusts), never a
 	// page of client-loaded turns, so it is pagination-proof by construction.
-	// Stamped beside Usage at each EvenerThread producer (the server's live
-	// appThread and the hub's past-entry hydrate), so it stays current across
+	// Stamped beside Usage at each EvenerThread producer (the daemon's live
+	// thread and the hub's past-session entry), so it stays current across
 	// snapshots exactly as WorkMillis/Usage do. The whole cumulative Usage is
 	// priced at the thread's CURRENT model: after a mid-session model switch,
 	// earlier turns are repriced at current rates (the flat CumulativeUsage
-	// carries no per-model breakdown; identical to the legacy computation).
+	// carries no per-model breakdown).
 	Cost string `json:"cost,omitempty"`
 	// FailedToolCalls is how many of this session's tool calls failed — the
 	// session-scale count of exactly what the transcript marks with a failure
 	// glyph — a tool result carrying an error. A shell command that ran and
 	// exited nonzero is NOT counted: it shows as a small inline mark, not a
-	// failure (Jesse, 2026-10-16). It answers "did anything go wrong in here" without
+	// failure. It answers "did anything go wrong in here" without
 	// reading the transcript, which a client cannot answer for itself: a
 	// windowed thread/read hands it a fraction of the session, and a count over
 	// that fraction would report a comforting "0 failed" for a session full of
@@ -237,7 +237,7 @@ type EvenerThread struct {
 	// re-reading the file would return a floor (it is still being appended to)
 	// and counting in-memory history would shed whatever compaction summarized
 	// away. A cold session's count comes from the hub scanning the finished
-	// transcript. Both apply agent/transcript.FailedToolResult over the
+	// transcript. Both apply the same failed-result rule over the
 	// session's own span, so the figure does not move when a session goes cold.
 	//
 	// A pointer, because 0 and unknown are different claims and only one of
@@ -269,12 +269,12 @@ type EvenerThread struct {
 	AttentionLevel string `json:"attentionLevel,omitempty"`
 	AttentionAsOf  int64  `json:"attentionAsOf,omitempty"`
 	// PendingQuestion is the first question of the session's pending ask and
-	// how many the ask holds (S1b). The daemon reads both from one sample of
+	// how many the ask holds. The daemon reads both from one sample of
 	// the pending set, so it is present exactly when AskPending is true; it is
 	// absent from an older daemon. Snapshot-only: thread/status/changed
 	// carries AskPending, and nothing carries the question's text.
 	PendingQuestion *PendingQuestion `json:"pendingQuestion,omitempty"`
-	// Failure summarizes the failed turn the session rests on (S1c). It is
+	// Failure summarizes the failed turn the session rests on. It is
 	// present only while the thread's status is systemError, and absent from
 	// an older daemon and for a failure that recorded no diagnostic.
 	// Snapshot-only: no notification carries it.
@@ -288,7 +288,7 @@ type EvenerThread struct {
 	// client clears them when a read omits them.
 	HarnessFailure     *HarnessDiagnostic `json:"harnessFailure,omitempty"`
 	HarnessFailureText string             `json:"harnessFailureText,omitempty"`
-	// PendingEscalations is the M7 surface-on-entry snapshot: the redacted approval
+	// PendingEscalations is the surface-on-entry snapshot: the redacted approval
 	// cards for any sandbox-exemption escalations currently blocked on this session,
 	// so a client entering / reconnecting to / not-having-seen-live this session
 	// surfaces the card(s). It is a HUMAN-CLIENT field only — it is never part of the
@@ -323,30 +323,30 @@ type EvenerThread struct {
 	// a model ref. Snapshot-only like the effort fields beside it; live updates
 	// arrive as thread/vision-model/changed.
 	VisionModel string `json:"visionModel,omitempty"`
-	// Activity is the pulse meter of a live root session's whole tree (spec
-	// 16.4, S5): the root and every in-process descendant. It rides thread/list
+	// Activity is the pulse meter of a live root session's whole tree:
+	// the root and every in-process descendant. It rides thread/list
 	// rows only, never a thread/read snapshot, because nothing announces its
 	// changes to a subscriber; the hub serves it through evener/activity/read,
 	// never navigation. Absent on descendant rows and from an older daemon.
 	Activity *ThreadActivity `json:"activity,omitempty"`
 	// LastTurnEndedAt is when the session's last turn ended, in Unix
-	// milliseconds (S4); absent before any turn has ended and from an older
+	// milliseconds; absent before any turn has ended and from an older
 	// daemon. The hub compares it with its seen-through marker to tell a
 	// Finished session from an Idle one. Snapshot-only: no notification
 	// carries it.
 	LastTurnEndedAt int64 `json:"lastTurnEndedAt,omitempty"`
-	// LastMessage is the opening of the session's last agent message (S1d):
+	// LastMessage is the opening of the session's last agent message:
 	// one line of at most MaxMessageExcerptRunes, the agent's own words only,
 	// never its reasoning or a tool's output. Absent until the session has
 	// written a message, and from an older daemon. Snapshot-only: no
 	// notification carries it.
 	LastMessage string `json:"lastMessage,omitempty"`
-	// Subagents tallies a live root session's whole delegate tree (S3), read
+	// Subagents tallies a live root session's whole delegate tree, read
 	// from the root's delegate controller when the row is listed. It rides
 	// thread/list root rows only, when the tree has at least one subagent, and
 	// never a thread/read snapshot: no notification announces its changes.
 	Subagents *SubagentTally `json:"subagents,omitempty"`
-	// Access is what the session's sandbox lets it reach (S15): the sandbox
+	// Access is what the session's sandbox lets it reach: the sandbox
 	// mode it started under and whether that sandbox allows the network. Every
 	// current producer sets it; it is absent from an older daemon or hub, which
 	// a client reads as "not known". Snapshot-only: a session's sandbox is
@@ -354,8 +354,8 @@ type EvenerThread struct {
 	Access *ThreadAccess `json:"access,omitempty"`
 }
 
-// ThreadAccess is a session's sandbox mode and network setting (spec 8.6,
-// S15). Sandbox is the mode name a session starts with ("off", "read-only",
+// ThreadAccess is a session's sandbox mode and network setting.
+// Sandbox is the mode name a session starts with ("off", "read-only",
 // "workspace-write" or "restricted"). Network is true when the session may use
 // the network: always for "off", and for a sandboxed session unless it started
 // with the network turned off.
@@ -388,7 +388,7 @@ type ThreadActivity struct {
 }
 
 // SubagentTally counts a live root session's subagents, at every depth, by how
-// each one's latest run stands (spec 9, S3). Running: no run has ended yet, or
+// each one's latest run stands. Running: no run has ended yet, or
 // a run is open again after the last one ended. Failed: the latest run ended
 // failed or exhausted. Done: it ended any other way (completed, cancelled or
 // stopped), including a subagent idle between runs.
@@ -398,7 +398,7 @@ type SubagentTally struct {
 	Done    int `json:"done"`
 }
 
-// ThreadFailure summarizes the failed turn a session rests on (S1c): the
+// ThreadFailure summarizes the failed turn a session rests on: the
 // failure's headline (the diagnostic classifier's title, such as "Provider
 // error" or "Usage limit reached", cut to one line of MaxFailureTitleRunes)
 // and its structured cause. It never carries the failure's message, which can
@@ -423,7 +423,7 @@ type ThreadFailure struct {
 	WaitStartedAt uint64           `json:"waitStartedAt,omitempty"`
 }
 
-// PendingQuestion is the first question of a session's pending ask (S1b): what
+// PendingQuestion is the first question of a session's pending ask: what
 // its Needs you row says ("Question · keep or drop the implied options?") and
 // the option labels a long-press preview lists. The daemon cuts Question and
 // each label to one line (Excerpt, at MaxQuestionTextRunes and
@@ -732,17 +732,17 @@ type ThreadCapabilities struct {
 	// when all of those endpoints are wired; the hub's cold projections
 	// (past reads, close and gave-up frames, and list rows) advertise the same
 	// current-daemon floor, since each input-bearing mutation re-verifies
-	// against the live daemon. ValidateSkillInputSupport keeps skill items
+	// against the live daemon. Skill items are
 	// rejected wherever this capability is false.
 	SkillInput bool `json:"skillInput,omitempty"`
 	// CommandInput advertises canonical {type:"command", name} consumption
 	// on input-bearing mutations, with empty args and exact catalog identity.
 	CommandInput bool `json:"commandInput,omitempty"`
 	// FileInput advertises support for {type:"file"} input items on the
-	// input-bearing turn mutations. ValidateFileInputSupport keeps file items
+	// input-bearing turn mutations. File items are
 	// rejected wherever this capability is false.
 	FileInput bool `json:"fileInput,omitempty"`
-	// StopSubagent advertises evener/delegate/stop on a root session (S6):
+	// StopSubagent advertises evener/delegate/stop on a root session:
 	// true while its daemon wires the stop and the session is open. Absent
 	// from an older daemon, from a session with no daemon running (it runs no
 	// subagents), and from a subagent's own thread: the stop targets the root
@@ -794,7 +794,7 @@ type EvenerDiagnostics struct {
 	Agents     []string                `json:"agents,omitempty"`
 	// DelegateDiagnostics carries delegate-SUBSYSTEM diagnostics that are
 	// not about any one delegate -- e.g. the shared delegates.jsonl itself
-	// being unreadable (delegatestore.ErrLineTooLong), which yields zero
+	// being unreadable (a line too long), which yields zero
 	// delegates to attach a per-delegate diagnostic to. Delegates[].Diagnostics
 	// (EvenerDelegateInfo) is per-delegate and can only ever be populated
 	// when at least one delegate exists, so a diagnostic about the shared
@@ -872,7 +872,7 @@ type EvenerJobInfo struct {
 	FromWatch        bool   `json:"fromWatch,omitempty"`
 	Background       bool   `json:"background,omitempty"`
 	Command          string `json:"command,omitempty"`
-	// Intent is the tool call's `intent` argument (see WithIntentParameter):
+	// Intent is the tool call's `intent` argument:
 	// the model's own one-line statement of why the command is being run.
 	// Captured on the job record at launch so job surfaces (the sidebar rail,
 	// the activity panel) can show it alongside the command.

@@ -308,8 +308,7 @@ type AuthStatusResponse struct {
 	NeedsRefresh   bool   `json:"needsRefresh,omitempty"`
 	NeedsLogin     bool   `json:"needsLogin,omitempty"`
 	// RefreshRejected is true when the issuer permanently refused this
-	// instance's stored refresh token (authopenai.RefreshRejected):
-	// the access token may still be valid, but the session needs a fresh
+	// instance's stored refresh token: the access token may still be valid, but the session needs a fresh
 	// sign-in before its next refresh. It is why NeedsLogin can be true for a
 	// record whose access token has not expired, so a client must not read
 	// NeedsLogin alone as "the access token expired".
@@ -317,8 +316,7 @@ type AuthStatusResponse struct {
 	Error           string `json:"error,omitempty"`
 	// ConfigRevision is this instance's effective credential-configuration
 	// revision: a stable, keyed MAC the host re-resolves from the same state a
-	// credential write lands in (cmd/evener-hub/app_auth.go +
-	// hubcore.CredentialConfigRevision). It is keyed with the hub-held secret
+	// credential write lands in. It is keyed with the hub-held secret
 	// the endpoint fingerprints use, so a reader who can see it cannot recover a
 	// secret the covered destination carries - a base URL can hold one in its
 	// userinfo or query string, which this field must not expose. The remote
@@ -478,7 +476,7 @@ type ThreadStatusChangedParams struct {
 	// is otherwise snapshot-only, so after the user answers, every OTHER
 	// client keeps showing "question waiting" until its next read. The
 	// pending set clears only at a turn boundary (a resolving user turn, an
-	// interrupted turn: agent/session_tools_ask.go), which is exactly when a
+	// interrupted turn), which is exactly when a
 	// status change is announced, so this refreshes it when it can have moved
 	// and never polls.
 	//
@@ -511,8 +509,7 @@ type ThreadStatusChangedParams struct {
 	//
 	// A CLOSE frame is the one status a daemon does not fill in: what a thread
 	// can still be asked to do once its daemon is gone is the hub's answer, not
-	// the departing daemon's. The hub stamps that frame as it relays it
-	// (cmd/evener-hub/app_relay_types.go's stampStatusCapabilities), so a close
+	// the departing daemon's. The hub stamps that frame as it relays it, so a close
 	// still arrives carrying a set — the same one the next thread/read returns.
 	// A client that read the daemon's own all-false set there would lose the
 	// follow-up composer for a session the hub would happily resume.

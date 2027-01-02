@@ -83,19 +83,24 @@ var OpaqueResults = map[reflect.Type]bool{
 	reflect.TypeFor[json.RawMessage]():             true,
 }
 
-// IsNavigationArray reports whether t is an instantiation of
+// isNavigationArray reports whether t is an instantiation of
 // hubapi.NavigationArray, whose MarshalJSON writes nil as [].
-func IsNavigationArray(t reflect.Type) bool {
+func isNavigationArray(t reflect.Type) bool {
 	return t.PkgPath() == reflect.TypeFor[hubapi.Source]().PkgPath() && strings.HasPrefix(t.Name(), "NavigationArray[")
+}
+
+// threadReadExtraFields is what ThreadReadParams.MarshalJSON writes beyond the
+// struct's JSON-visible fields.
+type threadReadExtraFields struct {
+	// Only a hub sends windowTransfer; clients must not.
+	WindowTransfer *appwire.ThreadWindowTransfer `json:"windowTransfer,omitempty"` //nolint:tagliatelle // the wire name ThreadReadParams.MarshalJSON writes
 }
 
 // WireExtraFields adds the fields a custom marshaler writes beyond the
 // struct's own JSON-visible fields. The value is a struct whose fields are the
 // extra wire fields.
 var WireExtraFields = map[reflect.Type]reflect.Type{
-	reflect.TypeFor[appwire.ThreadReadParams](): reflect.TypeFor[struct {
-		WindowTransfer *appwire.ThreadWindowTransfer `json:"windowTransfer,omitempty"` //nolint:tagliatelle // the wire name ThreadReadParams.MarshalJSON writes
-	}](),
+	reflect.TypeFor[appwire.ThreadReadParams](): reflect.TypeFor[threadReadExtraFields](),
 }
 
 // JSONFieldsWithExtras returns t's JSON-visible fields plus the fields a
@@ -106,9 +111,6 @@ func JSONFieldsWithExtras(t reflect.Type) []WireField {
 	fields := WireFields(t)
 	if extra, ok := WireExtraFields[t]; ok {
 		for _, ef := range JSONFieldsWithExtras(extra) {
-			// The json:"-" field this stands in for documents itself as
-			// absent from the client schema, which is no longer true here, so
-			// the extra field carries no doc comment.
 			ef.Index = append([]int{t.NumField()}, ef.Index...)
 			fields = append(fields, ef)
 		}
@@ -142,6 +144,6 @@ func CustomJSONMethod(t reflect.Type) string {
 func AccountedCustomJSON(t reflect.Type) bool {
 	_, shapePreserving := ShapePreservingJSON[t]
 	_, extraKeys := ExtraKeysJSON[t]
-	return shapePreserving || extraKeys || ValueDependentJSON[t] || IsNavigationArray(t) ||
+	return shapePreserving || extraKeys || ValueDependentJSON[t] || isNavigationArray(t) ||
 		t == reflect.TypeFor[json.RawMessage]() || t == reflect.TypeFor[time.Time]()
 }

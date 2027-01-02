@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appwiregen"
 )
@@ -24,6 +25,9 @@ type Schema struct {
 	// Methods and Notifications are in catalog order.
 	Methods       []Method       `json:"methods"`
 	Notifications []Notification `json:"notifications"`
+	// ErrorData names, sorted, the types a failed call's WireError.data can
+	// hold.
+	ErrorData []string `json:"errorData"` //nolint:tagliatelle // camelCase, like the wire names it describes
 	// Types holds every named type the entries above reach, and the types a
 	// client needs that no entry names (appwiregen.UncataloguedRoots).
 	Types map[string]Type `json:"types"`
@@ -77,7 +81,9 @@ type Field struct {
 	// Omit is when the field is left off the wire: "" never, "empty" as Go's
 	// omitempty, "zero" as Go's omitzero.
 	Omit string `json:"omit,omitempty"`
-	Doc  string `json:"doc,omitempty"`
+	// Nullable marks a field whose null means something other than empty.
+	Nullable bool   `json:"nullable,omitempty"`
+	Doc      string `json:"doc,omitempty"`
 }
 
 const (
@@ -98,6 +104,23 @@ type builder struct {
 func build(roots ...any) (Schema, error) {
 	b := &builder{types: map[string]Type{}, goTypes: map[string]reflect.Type{}}
 	schema := Schema{SchemaVersion: schemaVersion, ProtocolVersion: appwire.ProtocolVersion, Types: b.types}
+	// SteeringKind has no Go type, so its name is held by none.
+	b.goTypes["SteeringKind"] = nil
+	b.types["SteeringKind"] = Type{Kind: "string", Values: events.AllSteeringKinds}
+	// Clients share these whether or not a wire field has the type.
+	for _, enum := range appwiregen.StringEnums {
+		if _, err := b.stringType(enum.GoType); err != nil {
+			return Schema{}, err
+		}
+	}
+	for _, root := range appwiregen.ErrorDataRoots {
+		name, err := b.valueType(root)
+		if err != nil {
+			return Schema{}, err
+		}
+		schema.ErrorData = append(schema.ErrorData, name)
+	}
+	slices.Sort(schema.ErrorData)
 	for _, m := range appwire.Methods {
 		method := Method{Name: m.Name, Scope: string(m.Scope), Summary: m.Summary}
 		var err error
@@ -192,43 +215,51 @@ func (b *builder) typeExpr(t reflect.Type) (string, error) {
 	return "", fmt.Errorf("unsupported kind %s (%s)", t.Kind(), t)
 }
 
-// claim reserves t's name in types. It reports false when t already holds it,
-// and fails when another Go type does.
-func (b *builder) claim(t reflect.Type) (bool, error) {
-	if t.Name() == "" {
+// claim reserves name in types for t. It reports false when t already holds it,
+// and fails when another type does.
+func (b *builder) claim(name string, t reflect.Type) (bool, error) {
+	if name == "" {
 		return false, fmt.Errorf("anonymous type %s has no name to describe it by", t)
 	}
-	if prev, ok := b.goTypes[t.Name()]; ok {
+	if prev, ok := b.goTypes[name]; ok {
 		if prev != t {
-			return false, fmt.Errorf("%s and %s share the name %s", appwiregen.TypeIdentity(prev), appwiregen.TypeIdentity(t), t.Name())
+			return false, fmt.Errorf("%s and %s share the name %s", appwiregen.TypeIdentity(prev), appwiregen.TypeIdentity(t), name)
 		}
 		return false, nil
 	}
-	b.goTypes[t.Name()] = t
+	b.goTypes[name] = t
 	return true, nil
 }
 
-// stringType describes a string type that declares constants by name, and any
-// other as a plain string.
+// stringType describes a string type by name when it is a shared enum or
+// declares constants, and any other as a plain string.
 func (b *builder) stringType(t reflect.Type) (string, error) {
+	name := t.Name()
 	var values []string
-	for _, constant := range appwiregen.StringConstants(t.PkgPath(), t.Name()) {
+	for _, constant := range appwiregen.StringConstants(t.PkgPath(), name) {
 		if !slices.Contains(values, constant.Value) {
 			values = append(values, constant.Value)
+		}
+	}
+	// The shared table is authoritative where it lists t: some of its values
+	// come from state machines rather than constants.
+	for _, enum := range appwiregen.StringEnums {
+		if enum.GoType == t {
+			name, values = enum.TypeName, enum.Values
 		}
 	}
 	if len(values) == 0 {
 		return "string", nil
 	}
-	fresh, err := b.claim(t)
+	fresh, err := b.claim(name, t)
 	if fresh {
-		b.types[t.Name()] = Type{Kind: "string", Values: values}
+		b.types[name] = Type{Kind: "string", Values: values}
 	}
-	return t.Name(), err
+	return name, err
 }
 
 func (b *builder) structType(t reflect.Type) (string, error) {
-	fresh, err := b.claim(t)
+	fresh, err := b.claim(t.Name(), t)
 	if !fresh {
 		return t.Name(), err
 	}
@@ -258,6 +289,7 @@ func (b *builder) structType(t reflect.Type) (string, error) {
 		if appwiregen.OmittedOnlyWhenNil[t][jf.Name] {
 			field.Omit = omitZero
 		}
+		field.Nullable = jf.Field.Tag.Get("appwire") == "nullable"
 		described.Fields = append(described.Fields, field)
 	}
 	b.types[t.Name()] = described

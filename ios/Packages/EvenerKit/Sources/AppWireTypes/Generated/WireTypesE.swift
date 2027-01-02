@@ -741,7 +741,7 @@ public struct EvenerDiagnostics: Codable, Hashable, Sendable {
     public var agents: [String]
     /// DelegateDiagnostics carries delegate-SUBSYSTEM diagnostics that are
     /// not about any one delegate -- e.g. the shared delegates.jsonl itself
-    /// being unreadable (delegatestore.ErrLineTooLong), which yields zero
+    /// being unreadable (a line too long), which yields zero
     /// delegates to attach a per-delegate diagnostic to. Delegates[].Diagnostics
     /// (EvenerDelegateInfo) is per-delegate and can only ever be populated
     /// when at least one delegate exists, so a diagnostic about the shared
@@ -922,7 +922,7 @@ public struct EvenerJobInfo: Codable, Hashable, Sendable {
     public var fromWatch: Bool
     public var background: Bool
     public var command: String
-    /// Intent is the tool call's `intent` argument (see WithIntentParameter):
+    /// Intent is the tool call's `intent` argument:
     /// the model's own one-line statement of why the command is being run.
     /// Captured on the job record at launch so job surfaces (the sidebar rail,
     /// the activity panel) can show it alongside the command.
@@ -1607,7 +1607,7 @@ public struct EvenerThread: Codable, Hashable, Sendable {
     public var workMillis: Int
     public var activeTurnStartedAt: Int
     /// Cost is the session's cumulative estimated dollar total — the "~$X.XX"
-    /// string EstimateCost derives from Usage at the registry row's cost, the
+    /// string derived from Usage at the registry row's cost, the
     /// session-scope sibling of the per-turn Turn.Cost (same shape, same "~"
     /// estimate marker). Empty (omitted) when Usage is nil or the row carries
     /// no cost: an honest "unknown" that renders no chip, never a
@@ -1615,18 +1615,18 @@ public struct EvenerThread: Codable, Hashable, Sendable {
     /// sub-cent priced session. Derived from the authoritative full-session
     /// cumulative Usage (the same total the token cluster trusts), never a
     /// page of client-loaded turns, so it is pagination-proof by construction.
-    /// Stamped beside Usage at each EvenerThread producer (the server's live
-    /// appThread and the hub's past-entry hydrate), so it stays current across
+    /// Stamped beside Usage at each EvenerThread producer (the daemon's live
+    /// thread and the hub's past-session entry), so it stays current across
     /// snapshots exactly as WorkMillis/Usage do. The whole cumulative Usage is
     /// priced at the thread's CURRENT model: after a mid-session model switch,
     /// earlier turns are repriced at current rates (the flat CumulativeUsage
-    /// carries no per-model breakdown; identical to the legacy computation).
+    /// carries no per-model breakdown).
     public var cost: String
     /// FailedToolCalls is how many of this session's tool calls failed — the
     /// session-scale count of exactly what the transcript marks with a failure
     /// glyph — a tool result carrying an error. A shell command that ran and
     /// exited nonzero is NOT counted: it shows as a small inline mark, not a
-    /// failure (Jesse, 2026-10-16). It answers "did anything go wrong in here" without
+    /// failure. It answers "did anything go wrong in here" without
     /// reading the transcript, which a client cannot answer for itself: a
     /// windowed thread/read hands it a fraction of the session, and a count over
     /// that fraction would report a comforting "0 failed" for a session full of
@@ -1638,7 +1638,7 @@ public struct EvenerThread: Codable, Hashable, Sendable {
     /// re-reading the file would return a floor (it is still being appended to)
     /// and counting in-memory history would shed whatever compaction summarized
     /// away. A cold session's count comes from the hub scanning the finished
-    /// transcript. Both apply agent/transcript.FailedToolResult over the
+    /// transcript. Both apply the same failed-result rule over the
     /// session's own span, so the figure does not move when a session goes cold.
     ///
     /// A pointer, because 0 and unknown are different claims and only one of
@@ -1670,12 +1670,12 @@ public struct EvenerThread: Codable, Hashable, Sendable {
     public var attentionLevel: String
     public var attentionAsOf: Int
     /// PendingQuestion is the first question of the session's pending ask and
-    /// how many the ask holds (S1b). The daemon reads both from one sample of
+    /// how many the ask holds. The daemon reads both from one sample of
     /// the pending set, so it is present exactly when AskPending is true; it is
     /// absent from an older daemon. Snapshot-only: thread/status/changed
     /// carries AskPending, and nothing carries the question's text.
     public var pendingQuestion: PendingQuestion?
-    /// Failure summarizes the failed turn the session rests on (S1c). It is
+    /// Failure summarizes the failed turn the session rests on. It is
     /// present only while the thread's status is systemError, and absent from
     /// an older daemon and for a failure that recorded no diagnostic.
     /// Snapshot-only: no notification carries it.
@@ -1689,7 +1689,7 @@ public struct EvenerThread: Codable, Hashable, Sendable {
     /// client clears them when a read omits them.
     public var harnessFailure: HarnessDiagnostic?
     public var harnessFailureText: String
-    /// PendingEscalations is the M7 surface-on-entry snapshot: the redacted approval
+    /// PendingEscalations is the surface-on-entry snapshot: the redacted approval
     /// cards for any sandbox-exemption escalations currently blocked on this session,
     /// so a client entering / reconnecting to / not-having-seen-live this session
     /// surfaces the card(s). It is a HUMAN-CLIENT field only — it is never part of the
@@ -1724,30 +1724,30 @@ public struct EvenerThread: Codable, Hashable, Sendable {
     /// a model ref. Snapshot-only like the effort fields beside it; live updates
     /// arrive as thread/vision-model/changed.
     public var visionModel: String
-    /// Activity is the pulse meter of a live root session's whole tree (spec
-    /// 16.4, S5): the root and every in-process descendant. It rides thread/list
+    /// Activity is the pulse meter of a live root session's whole tree:
+    /// the root and every in-process descendant. It rides thread/list
     /// rows only, never a thread/read snapshot, because nothing announces its
     /// changes to a subscriber; the hub serves it through evener/activity/read,
     /// never navigation. Absent on descendant rows and from an older daemon.
     public var activity: ThreadActivity?
     /// LastTurnEndedAt is when the session's last turn ended, in Unix
-    /// milliseconds (S4); absent before any turn has ended and from an older
+    /// milliseconds; absent before any turn has ended and from an older
     /// daemon. The hub compares it with its seen-through marker to tell a
     /// Finished session from an Idle one. Snapshot-only: no notification
     /// carries it.
     public var lastTurnEndedAt: Int
-    /// LastMessage is the opening of the session's last agent message (S1d):
+    /// LastMessage is the opening of the session's last agent message:
     /// one line of at most MaxMessageExcerptRunes, the agent's own words only,
     /// never its reasoning or a tool's output. Absent until the session has
     /// written a message, and from an older daemon. Snapshot-only: no
     /// notification carries it.
     public var lastMessage: String
-    /// Subagents tallies a live root session's whole delegate tree (S3), read
+    /// Subagents tallies a live root session's whole delegate tree, read
     /// from the root's delegate controller when the row is listed. It rides
     /// thread/list root rows only, when the tree has at least one subagent, and
     /// never a thread/read snapshot: no notification announces its changes.
     public var subagents: SubagentTally?
-    /// Access is what the session's sandbox lets it reach (S15): the sandbox
+    /// Access is what the session's sandbox lets it reach: the sandbox
     /// mode it started under and whether that sandbox allows the network. Every
     /// current producer sets it; it is absent from an older daemon or hub, which
     /// a client reads as "not known". Snapshot-only: a session's sandbox is

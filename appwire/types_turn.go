@@ -23,17 +23,15 @@ type Turn struct {
 	HasEarlierItems bool `json:"hasEarlierItems,omitempty"`
 	HasLaterItems   bool `json:"hasLaterItems,omitempty"`
 	// StartedAt and CompletedAt are Unix epoch MILLISECONDS (nil/0 when unset),
-	// the same scale as DurationMS and the web reducer's epoch-ms read. The
-	// appprojector/apptranscript producers stamp them via time.Time.UnixMilli.
+	// the same scale as DurationMS.
 	StartedAt   *int64 `json:"startedAt,omitempty"`
 	CompletedAt *int64 `json:"completedAt,omitempty"`
 	DurationMS  *int64 `json:"durationMs,omitempty"`
 	// Usage and Cost are the turn's own (not cumulative-session) token totals
 	// and estimated dollar cost — nil/empty when not computable (no usage
 	// data for this turn, or a registry row with no cost). Populated live by
-	// summing EventAssistantTextEnd's per-round usage across the turn
-	// (internal/appprojector), and for ended sessions by reading the
-	// persisted per-round schema.Turn.Usage (internal/apptranscript).
+	// summing the usage of each round in the turn, and for ended sessions
+	// from the usage the transcript records per round.
 	Usage *EvenerUsage `json:"usage,omitempty"`
 	Cost  string       `json:"cost,omitempty"`
 }
@@ -145,8 +143,7 @@ const (
 	// tools that were never recorded.
 	ThreadItemEventKindInterrupted ThreadItemEventKind = "interrupted"
 	// ThreadItemEventKindApprovalDecision marks the systemMessage item a
-	// human's Allow or Deny on a sandbox escalation leaves in history (S16).
-	// apptranscript.ApprovalDecisionAnnouncement documents its Raw.
+	// human's Allow or Deny on a sandbox escalation leaves in history.
 	ThreadItemEventKindApprovalDecision ThreadItemEventKind = "approval_decision"
 	// ThreadItemEventKindMemoryContext marks each systemMessage item a
 	// schema.TurnMemoryContext turn projects: one per section of the
@@ -228,22 +225,22 @@ type ThreadItem struct {
 	OutlineMeta *ThreadItemOutlineMeta `json:"outlineMeta,omitempty"`
 	InFlight    bool                   `json:"inFlight,omitempty"`
 	FetchCursor string                 `json:"fetchCursor,omitempty"`
-	// OutputImages is omitzero; see the nil-vs-empty rule in output_images.go.
-	// Images stays omitempty: nothing removes an item's input images.
+	// OutputImages distinguishes absent from empty: absent says nothing about
+	// the item's output images, and an empty list says they are gone. Images
+	// has no such distinction: nothing removes an item's input images.
 	OutputImages []OutputImage `json:"outputImages,omitzero"`
 	Status       string        `json:"status,omitempty"`
 	// PrevalOnly is true when Error came from a pre-dispatch rejection (an
 	// unknown tool name, or arguments that failed schema validation even
 	// after repair) rather than the tool's own execution - the call never
-	// reached ExecuteCall. A client uses this to tell a
+	// reached the tool. A client uses this to tell a
 	// self-corrected malformed-call bounce apart from a real execution
 	// failure or denial: same non-empty Error, different meaning. False (the
 	// default) for a real execution failure, and meaningless when Error is
 	// empty.
 	PrevalOnly bool `json:"prevalOnly,omitempty"`
 	// StartedAt and CompletedAt are Unix epoch MILLISECONDS (nil when unset),
-	// matching DurationMS's scale and the web reducer's epoch-ms read; stamped
-	// by the appprojector/apptranscript producers via time.Time.UnixMilli.
+	// matching DurationMS's scale.
 	StartedAt   *int64 `json:"startedAt,omitempty"`
 	CompletedAt *int64 `json:"completedAt,omitempty"`
 	// DurationMS is the item's real server-measured runtime in milliseconds
@@ -255,12 +252,10 @@ type ThreadItem struct {
 	// item kinds that have one:
 	//
 	//   - a shell tool call's process, promoted onto the settled
-	//     commandExecution item from the ToolState JSON snapshot the
-	//     projector/transcript already hold (the "exit_code" field of
-	//     shelltool.State, agent/internal/shelltool/format.go; wire-honesty
-	//     spec Part A);
+	//     commandExecution item from the "exit_code" field of the tool's
+	//     state snapshot;
 	//   - a hook's process, on a systemMessage item with EventKind
-	//     ThreadItemEventKindHookCompleted, from events.HookEndData.ExitCode.
+	//     ThreadItemEventKindHookCompleted.
 	//     Clients split "show every hook exit" from "show clean exits only"
 	//     on this number instead of re-parsing the "... exit N" announcement
 	//     prose, so rewording that text cannot change what a reader sees.
@@ -275,7 +270,7 @@ type ThreadItem struct {
 	// daemon/system steering.
 	Source string `json:"source,omitempty"`
 	// SteeringKind names what a daemon-originated steering item was
-	// (events.SteeringKind*), set at the injection site so a client labels it
+	// (a SteeringKind value), set at the injection site so a client labels it
 	// from ground truth instead of guessing from Text's prose. Empty on
 	// non-steering items and on steering items the daemon didn't classify.
 	SteeringKind     string `json:"steeringKind,omitempty"`
@@ -293,11 +288,10 @@ type ThreadItem struct {
 	// for items that are not projected from an ASSISTANT entry.
 	RoundID string `json:"roundId,omitempty"`
 	// CompletedAtEntry is, on a tool item, the entry ordinal + 1 of the
-	// TOOL_RESULTS entry that completed it (the spec's `completedAt`
-	// metadata; CompletedAt is the completion timestamp). 0 until results
-	// are recorded. Key and position stay the opener's, so the item never
-	// moves when it completes; a client drops the overlay's execution state
-	// for the item's key once it holds a non-zero value.
+	// TOOL_RESULTS entry that completed it (CompletedAt is the completion timestamp).
+	// 0 until results are recorded. Key and position stay the opener's, so the
+	// item never moves when it completes; a client drops the overlay's
+	// execution state for the item's key once it holds a non-zero value.
 	CompletedAtEntry uint64 `json:"completedAtEntry,omitempty"`
 	// Files are the non-inline attachments carried by a user message. They
 	// never carry raw bytes; Path names the materialized upload on the host
@@ -1102,13 +1096,11 @@ type ThreadForkParams struct {
 	// is mutually exclusive with SourceItemKey, EditedInput, DeferInput, and
 	// Label, and is only supported for local evener threads.
 	Aside bool `json:"aside,omitempty"`
-	// SourceItemKey names the divergence position as an item key
-	// (transcriptindex.ItemKey): a 0-based entry ordinal into the parent
+	// SourceItemKey names the divergence position as an item key: a
+	// 0-based entry ordinal into the parent
 	// transcript's ENTRY list — every entry, not just the ones that opened a
-	// turn — plus the content part that opened the item. The hub parses it
-	// with parseSourceItemKey, which turns the ordinal into the matching
-	// 1-based entry index and hands that straight to
-	// agent.ForkSessionAtUserTurn. Despite embedding a turn id, the key is
+	// turn — plus the content part that opened the item. The hub forks
+	// at the matching 1-based entry index. Despite embedding a turn id, the key is
 	// NOT read as one for this: send ThreadItem.TranscriptKey, never Turn.ID;
 	// the entry ordinal a live turn's own id implies coincides with its
 	// transcript entry index only on a transcript replayed from disk,

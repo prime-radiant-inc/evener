@@ -218,7 +218,7 @@ and list the outputs to compare in `make/linting.mk`.
 
 | Source | Outputs checked against `HEAD` |
 | --- | --- |
-| AppWire catalog | `docs/appwire-protocol.md`, `appwire-client/typescript/types.gen.ts`, the Swift `AppWireTypes/Generated` and `AppWireTypesTests/Generated` directories, and `AppWireTypesTests/Fixtures/conformance.json` |
+| AppWire catalog | `docs/appwire-protocol.md`, `docs/appwire-protocol.json`, `appwire-client/typescript/types.gen.ts`, the Swift `AppWireTypes/Generated` and `AppWireTypesTests/Generated` directories, and `AppWireTypesTests/Fixtures/conformance.json` |
 | `internal/effortts` | `appwire-client/typescript/reasoningEffort.gen.ts` |
 | Make annotations | `README.md`, `building.md`, `testing.md`, `linting.md`, `fuzzing.md`, and `coverage.md` in this directory |
 | `internal/knobtable` | `config-knobs.md` in this directory |
