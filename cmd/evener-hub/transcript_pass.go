@@ -89,10 +89,11 @@ func (p *transcriptPass) checkpoint(path string, next int) error {
 	return nil
 }
 
-// run spends one wake's budget, counting even keys that have since disappeared.
+// Every key costs an inspection. A refusal (false, nil) leaves both
+// the remaining maintenance budget and the archive count unchanged.
 // Only the caller can establish authority for the current history.
 func (p *transcriptPass) run(ctx context.Context, past *hubcore.PastIndex, cursorPath string, batch transcriptBatch,
-	inspect func(hubcore.PastEntry) bool, attempt func(hubcore.PastEntry) error,
+	inspect func(hubcore.PastEntry) bool, attempt func(hubcore.PastEntry) (bool, error),
 ) (transcriptBatch, error) {
 	if err := ctx.Err(); err != nil {
 		return batch, err
@@ -126,8 +127,14 @@ func (p *transcriptPass) run(ctx context.Context, past *hubcore.PastIndex, curso
 		if ctx.Err() != nil {
 			break
 		}
+		published, err := attempt(current)
+		if !published && err == nil {
+			continue
+		}
 		batch.attempted++
-		err := attempt(current)
+		if err == nil {
+			batch.archived++
+		}
 		failures = errors.Join(failures, err)
 		if transcriptStoragePressure(err) {
 			break

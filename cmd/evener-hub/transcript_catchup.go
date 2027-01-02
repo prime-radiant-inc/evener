@@ -174,18 +174,16 @@ func (w *transcriptCatchup) step(ctx context.Context, web *WebServer) (transcrip
 		failures = errors.Join(failures, transcriptAttemptError(err))
 		return ok && err == nil
 	}
-	archived := 0
 	var codec transcript.IdleBatch
-	attempt := func(entry hubcore.PastEntry) error {
+	attempt := func(entry hubcore.PastEntry) (bool, error) {
 		published, err := w.archive(ctx, web, entry, before, &codec)
-		if published && err == nil {
-			archived++
+		if !published {
+			err = transcriptAttemptError(err)
 		}
-		return transcriptAttemptError(err)
+		return published, err
 	}
 	cursor := filepath.Join(hubRoot, "transcript-catchup.json")
 	batch, err = w.pass.run(ctx, past, cursor, batch, inspect, attempt)
-	batch.archived = archived
 	if batch.wrapped {
 		w.families.close()
 		w.families = nil

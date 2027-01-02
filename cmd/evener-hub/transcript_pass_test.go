@@ -73,16 +73,16 @@ func TestTranscriptCatchupPassBoundsAndRevisits(t *testing.T) {
 		visited = append(visited, e.Row().ID)
 		return e.StateDir == second
 	}
-	attempt := func(e hubcore.PastEntry) error {
+	attempt := func(e hubcore.PastEntry) (bool, error) {
 		data, err := os.ReadFile(pastTranscriptPath(e))
 		if err != nil {
-			return err
+			return false, err
 		}
 		header, err := transcript.DecodeHeader(data)
 		if err == nil {
 			opened = append(opened, header.SessionID)
 		}
-		return err
+		return err == nil, err
 	}
 	for i, wake := range []struct {
 		batch transcriptBatch
@@ -90,8 +90,8 @@ func TestTranscriptCatchupPassBoundsAndRevisits(t *testing.T) {
 		err   error
 	}{
 		{transcriptBatch{inspected: 128}, prefix, nil},
-		{transcriptBatch{inspected: 2, attempted: 2}, suffix[:2], os.ErrNotExist},
-		{transcriptBatch{inspected: 1, attempted: 1, wrapped: true}, suffix[2:], nil},
+		{transcriptBatch{inspected: 2, attempted: 2, archived: 1}, suffix[:2], os.ErrNotExist},
+		{transcriptBatch{inspected: 1, attempted: 1, archived: 1, wrapped: true}, suffix[2:], nil},
 		{transcriptBatch{inspected: 128}, prefix, nil},
 	} {
 		if i == 1 {
@@ -113,7 +113,7 @@ func TestTranscriptCatchupPassBoundsAndRevisits(t *testing.T) {
 
 func TestTranscriptCatchupPassRecoveryBudget(t *testing.T) {
 	dir := hubtest.ProjectDir(t, t.TempDir(), "recovery")
-	ids := sortedTranscriptIDs(t, 2)
+	ids := sortedTranscriptIDs(t, 3)
 	for _, id := range ids {
 		pastEntryWithDetail(t, dir, schema.SessionMeta{ID: id})
 	}
@@ -121,13 +121,13 @@ func TestTranscriptCatchupPassRecoveryBudget(t *testing.T) {
 	var pass transcriptPass
 	var visited []string
 	eligible := func(hubcore.PastEntry) bool { return true }
-	attempt := func(entry hubcore.PastEntry) error {
+	attempt := func(entry hubcore.PastEntry) (bool, error) {
 		visited = append(visited, entry.Row().ID)
-		return nil
+		return entry.Row().ID != ids[0], nil
 	}
 	for i := range 2 {
 		batch, err := pass.run(t.Context(), past, filepath.Join(dir, "cursor"), transcriptBatch{attempted: 1}, eligible, attempt)
-		if err != nil || batch.attempted != 2 || batch.wrapped != (i == 1) || !slices.Equal(visited, ids[:i+1]) {
+		if err != nil || batch.attempted != 2 || batch.archived != 1 || batch.wrapped != (i == 1) || !slices.Equal(visited, ids[:i+2]) {
 			t.Fatalf("wake %d: %+v %v, attempts %v", i, batch, err, visited)
 		}
 	}
@@ -143,16 +143,16 @@ func TestTranscriptCatchupPassPressure(t *testing.T) {
 	cursor := filepath.Join(t.TempDir(), "cursor")
 	var visited []string
 	eligible := func(hubcore.PastEntry) bool { return true }
-	attempt := func(entry hubcore.PastEntry) error {
+	attempt := func(entry hubcore.PastEntry) (bool, error) {
 		visited = append(visited, entry.Row().ID)
 		if len(visited) == 1 {
-			return &os.PathError{Op: "write", Path: dir, Err: syscall.ENOSPC}
+			return true, &os.PathError{Op: "sync", Path: dir, Err: syscall.ENOSPC}
 		}
-		return nil
+		return true, nil
 	}
 	var pass transcriptPass
 	batch, err := pass.run(t.Context(), past, cursor, transcriptBatch{}, eligible, attempt)
-	if !errors.Is(err, syscall.ENOSPC) || batch.wrapped || batch.attempted != 1 || !slices.Equal(visited, ids[:1]) {
+	if !errors.Is(err, syscall.ENOSPC) || batch.wrapped || batch.attempted != 1 || batch.archived != 0 || !slices.Equal(visited, ids[:1]) {
 		t.Fatalf("storage pressure: %+v %v visits=%v", batch, err, visited)
 	}
 	pass = transcriptPass{}
@@ -178,7 +178,7 @@ func TestTranscriptCatchupPassRestartsAfterDeletedKey(t *testing.T) {
 	}
 	var attempted []string
 	inspect := func(hubcore.PastEntry) bool { return true }
-	attempt := func(e hubcore.PastEntry) error {
+	attempt := func(e hubcore.PastEntry) (bool, error) {
 		info, err := os.Stat(path)
 		if err != nil {
 			t.Fatal(err)
@@ -196,7 +196,7 @@ func TestTranscriptCatchupPassRestartsAfterDeletedKey(t *testing.T) {
 			t.Fatalf("cursor=%+v before %s err=%v", key, e.Row().ID, err)
 		}
 		attempted = append(attempted, e.Row().ID)
-		return nil
+		return true, nil
 	}
 	var pass transcriptPass
 	if _, err := pass.run(t.Context(), newRebuiltPastIndex(t, dir), path, transcriptBatch{}, inspect, attempt); err != nil || !slices.Equal(attempted, ids[1:3]) {
@@ -275,9 +275,9 @@ func TestTranscriptCatchupPassFailedCheckpoint(t *testing.T) {
 	var pass transcriptPass
 	var attempted []string
 	inspect := func(hubcore.PastEntry) bool { return true }
-	attempt := func(e hubcore.PastEntry) error {
+	attempt := func(e hubcore.PastEntry) (bool, error) {
 		attempted = append(attempted, e.Row().ID)
-		return nil
+		return true, nil
 	}
 	if got, err := pass.run(t.Context(), past, path, transcriptBatch{}, inspect, attempt); err == nil || got.attempted != 0 || len(attempted) != 0 {
 		t.Fatalf("blocked save batch=%+v attempted=%v err=%v", got, attempted, err)
@@ -309,12 +309,12 @@ func TestTranscriptCatchupPassRefreshesAtWrap(t *testing.T) {
 		}
 		return true
 	}
-	attempt := func(e hubcore.PastEntry) error {
+	attempt := func(e hubcore.PastEntry) (bool, error) {
 		if e.Row().ID == last && e.Row().Revision != 2 {
 			t.Fatalf("stale revision %d", e.Row().Revision)
 		}
 		attempted = append(attempted, e.Row().ID)
-		return nil
+		return true, nil
 	}
 	if _, err := pass.run(t.Context(), past, path, transcriptBatch{}, inspect, attempt); err != nil {
 		t.Fatal(err)
@@ -332,7 +332,7 @@ func TestTranscriptCatchupPassRefreshesAtWrap(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := pass.run(t.Context(), past, path, transcriptBatch{}, inspect, attempt)
-	if err != nil || got != (transcriptBatch{inspected: 4, attempted: 1, wrapped: true}) ||
+	if err != nil || got != (transcriptBatch{inspected: 4, attempted: 1, archived: 1, wrapped: true}) ||
 		!slices.Equal(visited, []string{ids[1], ids[2], changed, last}) || !slices.Equal(attempted, []string{ids[1], ids[2], last}) {
 		t.Fatalf("batch=%+v err=%v visited=%v attempted=%v", got, err, visited, attempted)
 	}
@@ -358,9 +358,9 @@ func TestTranscriptCatchupPassCancellation(t *testing.T) {
 		cancel()
 		return true
 	}
-	attempt := func(hubcore.PastEntry) error {
+	attempt := func(hubcore.PastEntry) (bool, error) {
 		t.Fatal("started expensive work after cancellation")
-		return nil
+		return false, nil
 	}
 	for _, inspected := range []int{1, 0} {
 		got, err := pass.run(ctx, past, path, transcriptBatch{}, inspect, attempt)
