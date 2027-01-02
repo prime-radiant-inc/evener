@@ -951,7 +951,7 @@ func mcpWarningFlushTruePath(t *testing.T) string {
 // has no plugin dirs, so it has no hookRunner to fire in the first place, and
 // no HOOK_START/HOOK_END should appear on the stream (mirrors the
 // no-panic/no-extra-emission assertion style of the recursion tests in
-// hook_notification_recursion_test.go).
+// session_hooks_test.go).
 func mcpWarningFlushAssert(t *testing.T, evs []events.SessionEvent) {
 	t.Helper()
 	sessionStartIdx := -1

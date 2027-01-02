@@ -71,7 +71,7 @@ executed by plan Phase 5.2 (`docs/superpowers/plans/2026-06-11-watch-mailbox.md`
   2's names `'target'`. Neither call returns `watching: true`, and
   neither reaches a handler. Pinned by
   `TestJobWatchRejectsRemovedPublicShapes`
-  (`agent/session_tools_jobs_watch_test.go#TestJobWatchRejectsRemovedPublicShapes`).
+  (`agent/session_tools_jobs_test.go#TestJobWatchRejectsRemovedPublicShapes`).
   <!-- The deleted handler-level messages ("job_watch uses source, not
        target"; "job_watch delivers to the watcher automatically; send
        is not a public argument", agent/session_tools_jobs.go:1984,1987)

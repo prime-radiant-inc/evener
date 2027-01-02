@@ -1805,7 +1805,7 @@ something only git can produce:
 - concurrency that relies on git's own index/ref locking to serialize
 
 Use the **scripted** boundary (`scriptedLaneRepo` or `scriptedWorktreeSession` in
-`agent/session_tools_worktree_scripted_test.go`) when the subject is Evener's own
+`agent/session_tools_worktree_switch_test.go`) when the subject is Evener's own
 behavior:
 
 - which validation or refusal rung fires (asserted as a sentinel or code, never as

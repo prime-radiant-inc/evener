@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
@@ -40,7 +39,10 @@ import (
 	"primeradiant.com/evener/execsupport/shellquote"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/testfs"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
+
+	"github.com/spf13/afero"
 )
 
 func hookPluginDirForEvent(t *testing.T, event, command string) string {
@@ -2811,5 +2813,472 @@ func TestRolePreloadKeepsFollowableSkillForSaveCapableSession(t *testing.T) {
 	requirePreloadRecords(t, s, gardeningMemorySkillName, followablePreloadName)
 	if got := s.cfg.spawn.activatedSkillBodies; len(got) != 2 {
 		t.Fatalf("save-capable session preload bodies = %d, want 2", len(got))
+	}
+}
+
+// drainWarnings closes the session and returns every WarningData emitted on its
+// event stream. The session must already be constructed.
+func drainWarnings(t *testing.T, sess *Session) []events.WarningData {
+	t.Helper()
+	sess.Close()
+	var warnings []events.WarningData
+	for ev := range sess.Events() {
+		if w, ok := ev.Data.(events.WarningData); ok {
+			warnings = append(warnings, w)
+		}
+	}
+	return warnings
+}
+
+// newPluginHookSession builds a session that loads pluginDirs and runs hook
+// commands in workDir.
+func newPluginHookSession(t *testing.T, workDir string, pluginDirs ...string) *Session {
+	t.Helper()
+	sess, err := NewSession(llm.NewClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(workDir), SessionConfig{PluginDirs: pluginDirs})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	return sess
+}
+
+// TestNewSession_InvalidMatcherNotificationHookDoesNotRecurse is the regression
+// gate for the stack-overflow crash. A plugin arms the cycle with a Notification
+// hook whose matcher is an invalid regex "(", and triggers it with a typo'd event
+// that produces a load-time config warning. Before the fix, emitting that warning
+// ran the Notification hook → RunNotification → MatchHooks → emit(EventWarning) →
+// … unbounded recursion → fatal stack overflow at NewSession. After the fix,
+// NewSession returns normally and the warnings stream is finite.
+//
+// A bare unbounded recursion would crash the whole test binary; this test simply
+// asserts NewSession completes and Close drains a finite stream — both impossible
+// if the recursion were still present.
+func TestNewSession_InvalidMatcherNotificationHookDoesNotRecurse(t *testing.T) {
+	t.Parallel()
+	dir := writePluginHooks(t, "recur-plugin", `{
+		"hooks": {
+			"Notification": [
+				{"matcher": "(", "hooks": [{"type": "command", "command": "echo notify"}]}
+			],
+			"PreToolUze": [
+				{"matcher": "*", "hooks": [{"type": "command", "command": "echo typo"}]}
+			]
+		}
+	}`)
+
+	client := llm.NewClient()
+	cfg := SessionConfig{PluginDirs: []string{dir}}
+
+	done := make(chan *Session, 1)
+	go func() {
+		sess, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), cfg)
+		if err != nil {
+			t.Errorf("NewSession: %v", err)
+			done <- nil
+			return
+		}
+		done <- sess
+	}()
+
+	var sess *Session
+	select {
+	case sess = <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("NewSession did not return within 30s — likely the warning→Notification recursion")
+	}
+	if sess == nil {
+		return
+	}
+
+	warnings := drainWarnings(t, sess)
+	// The config diagnostics (typo + invalid matcher) must still be visible.
+	if len(warnings) == 0 {
+		t.Fatalf("expected the hook-config diagnostics to be emitted; got none")
+	}
+}
+
+// TestNewSession_HookConfigWarningDoesNotRunNotificationHook asserts that a
+// load-time hook-CONFIG diagnostic (a typo'd event name) and a warning published
+// through EmitWarning do NOT spuriously run the plugin's Notification command
+// hook. The Notification hook writes a marker file; the marker must not exist
+// until a genuine model-facing warning is emitted through emit, which does run
+// the hook.
+func TestNewSession_HookConfigWarningDoesNotRunNotificationHook(t *testing.T) {
+	t.Parallel()
+	// The hook runs in the session's working directory, so a relative marker
+	// name stays intact even when a temporary path contains a space.
+	workDir := t.TempDir()
+	marker := filepath.Join(workDir, "notification-ran")
+	dir := writePluginHooks(t, "marker-plugin", `{
+		"hooks": {
+			"Notification": [
+				{"matcher": "*", "hooks": [{"type": "command", "command": "touch notification-ran"}]}
+			],
+			"PreToolUze": [
+				{"matcher": "*", "hooks": [{"type": "command", "command": "echo typo"}]}
+			]
+		}
+	}`)
+
+	sess := newPluginHookSession(t, workDir, dir)
+
+	// The Notification command hook must not have run at session start.
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatalf("Notification hook ran during NewSession (marker %q exists); config diagnostics must not fire the Notification hook", marker)
+	}
+	// EmitWarning is a user-visible diagnostic too: the warning must reach the
+	// stream without dispatching the Notification hook.
+	sess.EmitWarning(events.WarningData{Message: "diagnostic notice"})
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatalf("Notification hook ran on EmitWarning (marker %q exists); diagnostic warnings must not fire the Notification hook", marker)
+	}
+	// A genuine model-facing warning still runs the Notification hook.
+	sess.emit(events.WarningData{Message: "genuine warning"})
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("Notification hook did not run on an emitted warning (marker %q missing): %v", marker, err)
+	}
+
+	warnings := drainWarnings(t, sess)
+
+	// The typo diagnostic and the EmitWarning message must be visible...
+	var sawTypo, sawDiagnostic bool
+	for _, w := range warnings {
+		if w.EventName == "PreToolUze" {
+			sawTypo = true
+		}
+		if w.Message == "diagnostic notice" {
+			sawDiagnostic = true
+		}
+	}
+	if !sawTypo {
+		t.Fatalf("expected the PreToolUze typo diagnostic to be emitted; got %+v", warnings)
+	}
+	if !sawDiagnostic {
+		t.Fatalf("expected the EmitWarning diagnostic to be emitted; got %+v", warnings)
+	}
+}
+
+// TestEmitWarning_ConcurrentIndependentWarningsEachFireNotificationHook is the
+// regression gate for the over-suppression bug: two GENUINE, independent warnings
+// emitted concurrently from two goroutines (e.g. the session-namer goroutine's
+// "log open failed" overlapping the turn loop's "context length exceeded") must
+// EACH fire the Notification hook. A session-wide guard held for the full
+// synchronous duration of runNotificationHook makes the second emit lose the
+// CompareAndSwap and permanently drops its hook (no queue, no retry) — the hook
+// runs only once.
+//
+// The hook uses a two-phase design to prove genuine concurrency without relying on
+// wall-clock scheduling luck:
+//
+//  1. Each hook subprocess immediately appends to a "started" sentinel file, then
+//     sleeps briefly.
+//  2. The main goroutine polls the sentinel until it sees two entries, confirming
+//     both hooks are in-flight simultaneously.
+//  3. Only after that confirmation does the hook append to the final counter.
+//
+// If a session-wide guard drops the second invocation, the sentinel never reaches
+// two entries and the test times out with a clear message — independent of
+// scheduler ordering.
+func TestEmitWarning_ConcurrentIndependentWarningsEachFireNotificationHook(t *testing.T) {
+	t.Parallel()
+	counter := filepath.Join(t.TempDir(), "ran.log")
+	// started is the two-phase sentinel: each hook subprocess writes here first,
+	// before it sleeps, so the main goroutine can confirm both are running
+	// simultaneously before asserting the final counter.
+	started := filepath.Join(t.TempDir(), "started.log")
+
+	dir := writePluginHooks(t, "notif-plugin", fmt.Sprintf(`{
+		"hooks": {
+			"Notification": [
+				{"matcher": "*", "hooks": [{"type": "command", "command": "echo x >> %s; sleep 1; echo x >> %s"}]}
+			]
+		}
+	}`, started, counter))
+
+	sess := newPluginHookSession(t, t.TempDir(), dir)
+	var wg sync.WaitGroup
+	defer wg.Wait() // join the emitters even if UntilSeen gives up first
+	defer sess.Close()
+	drainEvents(sess) // keep the event channel moving; emit is best-effort anyway
+
+	// Two independent goroutines emit a genuine warning at the same time. emit runs
+	// the Notification hook synchronously in the calling goroutine, so both hook
+	// runs are in flight together — the collision the guard used to lose.
+	start := make(chan struct{})
+	for i := range 2 {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			<-start
+			sess.emit(events.WarningData{
+				Message: fmt.Sprintf("independent warning %d", n),
+			})
+		}(i)
+	}
+	close(start)
+
+	// Poll until both hooks have written to the sentinel (proving they are running
+	// simultaneously) or until the deadline. A session-wide guard that drops the
+	// second invocation means only one hook ever starts, so the sentinel stays at
+	// one entry and we time out — catching the bug regardless of scheduler ordering.
+	const hookStartTimeout = 5 * time.Second
+	deadline := time.Now().Add(hookStartTimeout)
+	var startedCount int
+	testwait.UntilSeen(t, "both concurrent Notification hooks to start", func() (bool, string) {
+		if !time.Now().Before(deadline) {
+			return true, fmt.Sprintf("%d of 2 hooks started", startedCount)
+		}
+		data, _ := os.ReadFile(started)
+		startedCount = strings.Count(string(data), "x")
+		return startedCount >= 2, fmt.Sprintf("%d of 2 hooks started", startedCount)
+	})
+
+	wg.Wait() // wait for all hook subprocesses to finish
+
+	if startedCount < 2 {
+		t.Fatalf("only %d of 2 Notification hooks started within %s; a session-wide guard is likely dropping the second concurrent invocation",
+			startedCount, hookStartTimeout)
+	}
+	data, _ := os.ReadFile(counter)
+	if got := strings.Count(string(data), "x"); got != 2 {
+		t.Fatalf("two concurrent independent warnings fired the Notification hook %d time(s), want 2 (the second was dropped by an over-broad guard); counter=%q", got, string(data))
+	}
+}
+
+// TestNewSession_InvalidMatcherWarnsOnce asserts that an invalid PreToolUse matcher
+// produces exactly one diagnostic warning at session start, regardless of how many
+// dispatches occur, and that the matcher diagnostic names the plugin.
+func TestNewSession_InvalidMatcherWarnsOnce(t *testing.T) {
+	t.Parallel()
+	dir := writePluginHooks(t, "badmatch-plugin", `{
+		"hooks": {
+			"PreToolUse": [
+				{"matcher": "(", "hooks": [{"type": "command", "command": "echo should-not-run"}]}
+			]
+		}
+	}`)
+
+	sess := newPluginHookSession(t, t.TempDir(), dir)
+
+	// Dispatch the invalid-matcher event several times; this must NOT add warnings.
+	for range 3 {
+		sess.hookRunner.MatchHooks("PreToolUse", "Bash")
+	}
+
+	warnings := drainWarnings(t, sess)
+
+	var matcherWarnings []events.WarningData
+	for _, w := range warnings {
+		if strings.Contains(strings.ToLower(w.Message), "matcher") {
+			matcherWarnings = append(matcherWarnings, w)
+		}
+	}
+	if len(matcherWarnings) != 1 {
+		t.Fatalf("expected exactly 1 invalid-matcher warning regardless of dispatch count, got %d: %+v", len(matcherWarnings), matcherWarnings)
+	}
+	if matcherWarnings[0].PluginName != "badmatch-plugin" {
+		t.Errorf("PluginName = %q, want %q", matcherWarnings[0].PluginName, "badmatch-plugin")
+	}
+}
+
+// TestNotificationHook_SystemMessageOutputDoesNotRecurse is the Phase B recursion
+// gate: a Notification hook whose OWN output is a systemMessage must not re-fire
+// the Notification hook. The systemMessage is delivered via deliverHookUserMessage
+// → emitDiagnosticWarning (which does not run the Notification hook); if it were
+// delivered via emit, the EventWarning would re-enter runNotificationHook and
+// recurse. The hook appends to a counter and prints a systemMessage; firing one
+// warning must run the hook exactly once.
+func TestNotificationHook_SystemMessageOutputDoesNotRecurse(t *testing.T) {
+	t.Parallel()
+	counter := filepath.Join(t.TempDir(), "ran.log")
+	dir := writePluginHooks(t, "notif-sysmsg-plugin", `{
+		"hooks": {
+			"Notification": [
+				{"matcher": "*", "hooks": [{"type": "command", "command": "echo x >> `+counter+`; echo '{\"systemMessage\":\"notice\"}'"}]}
+			]
+		}
+	}`)
+
+	sess := newPluginHookSession(t, t.TempDir(), dir)
+	defer sess.Close()
+	drainEvents(sess)
+
+	// Fire one genuine warning; emit runs the Notification hook synchronously.
+	sess.emit(events.WarningData{Message: "trigger"})
+
+	data, _ := os.ReadFile(counter)
+	if got := strings.Count(string(data), "x"); got != 1 {
+		t.Fatalf("Notification hook ran %d time(s), want 1 — a systemMessage output must not re-fire the Notification hook; counter=%q", got, string(data))
+	}
+}
+
+// TestStopFailure_FiresOnceAndNotStop proves a provider 429 ends the turn with
+// error=rate_limit, fires StopFailure exactly once, fires no Stop, and keeps
+// the salvaged draft.
+//
+// The failing round streams a draft and then dies mid-stream with a typed 429
+// on every attempt, so the retry group's consume-phase streak rule ends it with
+// a ProviderUnhealthyError wrapping that 429. Settlement therefore keeps the
+// draft, and the mapping has to read the rate limit through the wrapper rather
+// than call it unknown.
+//
+// The runner here has no hook lifecycle callback, while production wires one
+// that records a TurnHookCompleted per hook. Production's history therefore ends
+// TURN_FAILURE followed by one HOOK_COMPLETED per StopFailure hook; this test's
+// ends at the TURN_FAILURE. Assertions that need the turn tail therefore walk
+// the last non-hook turns rather than hardcode production's indices.
+func TestStopFailure_FiresOnceAndNotStop(t *testing.T) {
+	t.Parallel()
+	const draft = "the plan so far: step one, step two"
+	rateLimit := llm.ErrorFromHTTPStatus("openai", 429, "slow down", nil, nil)
+	a := &scriptedStreamAdapter{
+		provider: "openai",
+		script: map[string]func(*llm.ChanStream){
+			"primary": streamTextThenFail(draft, rateLimit),
+		},
+	}
+	sess := settlementSession(t, a)
+
+	dir := t.TempDir()
+	capture := filepath.Join(dir, "stop-failure-input.jsonl")
+	nameMatched := filepath.Join(dir, "stop-failure-runs.txt")
+	wrongName := filepath.Join(dir, "stop-failure-wrong-name")
+	stopMarker := filepath.Join(dir, "stop-ran")
+	runner := hooks.NewRunner(nil, "")
+	runner.Add(plugin.HookStopFailure, plugin.RegisteredHook{
+		Matcher: "*", Type: "command", Timeout: 5,
+		Command: "cat >> " + shellquote.Literal(capture),
+	})
+	runner.Add(plugin.HookStopFailure, plugin.RegisteredHook{
+		Matcher: "rate_limit", Type: "command", Timeout: 5,
+		Command: "printf 'run\\n' >> " + shellquote.Literal(nameMatched),
+	})
+	runner.Add(plugin.HookStopFailure, plugin.RegisteredHook{
+		Matcher: "server_error", Type: "command", Timeout: 5,
+		Command: "touch " + shellquote.Literal(wrongName),
+	})
+	runner.Add(plugin.HookStop, plugin.RegisteredHook{
+		Matcher: "*", Type: "command", Timeout: 5,
+		Command: "touch " + shellquote.Literal(stopMarker),
+	})
+	sess.hookRunner = runner
+	drainSessionEvents(sess)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := sess.ProcessInput(ctx, "write the plan", nil); err == nil {
+		t.Fatal("expected a provider error from ProcessInput")
+	}
+	hist := sessionHistory(sess)
+
+	// The dispatched input names the failure rate_limit. This is the mutation
+	// target: a mapping that answers "unknown" fails right here.
+	lines := captureLines(t, capture)
+	if len(lines) != 1 {
+		t.Fatalf("StopFailure ran %d times, want exactly once\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	var got struct {
+		HookEventName        string `json:"hook_event_name"`
+		Error                string `json:"error"`
+		ErrorDetails         string `json:"error_details"`
+		LastAssistantMessage string `json:"last_assistant_message"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &got); err != nil {
+		t.Fatalf("StopFailure input is not JSON: %v\n%s", err, lines[0])
+	}
+	if got.HookEventName != "StopFailure" {
+		t.Errorf("hook_event_name = %q, want %q", got.HookEventName, "StopFailure")
+	}
+	if got.Error != "rate_limit" {
+		t.Errorf("error = %q, want %q", got.Error, "rate_limit")
+	}
+	if !strings.Contains(got.ErrorDetails, "429") {
+		t.Errorf("error_details = %q, want the status %q", got.ErrorDetails, "429")
+	}
+
+	// The matcher target is the error name: the rate_limit hook fired once, the
+	// server_error hook did not fire at all.
+	if runs := captureLines(t, nameMatched); len(runs) != 1 {
+		t.Fatalf("the rate_limit-matched hook ran %d times, want exactly once", len(runs))
+	}
+	if _, err := os.Stat(wrongName); !os.IsNotExist(err) {
+		t.Fatalf("a server_error matcher fired for a rate limit; stat err = %v", err)
+	}
+
+	// The recorded failure text the conversation shows is last_assistant_message.
+	tail := nonHookTurns(hist)
+	failure := tail[len(tail)-1]
+	if failure.Kind != schema.TurnFailure || failure.Error == nil {
+		t.Fatalf("last turn = %s, want a TURN_FAILURE carrying its diagnostic", failure.Kind)
+	}
+	if got.LastAssistantMessage != failure.Error.Message {
+		t.Errorf("last_assistant_message = %q, want the recorded failure text %q", got.LastAssistantMessage, failure.Error.Message)
+	}
+
+	// Stop does not fire: a failed turn never reaches deliverIfCommunicated.
+	if _, err := os.Stat(stopMarker); !os.IsNotExist(err) {
+		t.Fatalf("Stop fired on a failure turn; stat err = %v", err)
+	}
+
+	// The salvaged draft survives into the transcript.
+	salvaged := tail[len(tail)-3]
+	if salvaged.Message.Text() != draft {
+		t.Errorf("salvaged turn text = %q, want the draft %q", salvaged.Message.Text(), draft)
+	}
+}
+
+// nonHookTurns drops the TurnHookCompleted records a configured runner's
+// lifecycle callback appends, so a test can assert on the turn tail a session
+// without that callback builds.
+func nonHookTurns(turns []schema.Turn) []schema.Turn {
+	out := make([]schema.Turn, 0, len(turns))
+	for _, turn := range turns {
+		if turn.Kind == schema.TurnHookCompleted {
+			continue
+		}
+		out = append(out, turn)
+	}
+	return out
+}
+
+func captureLines(t *testing.T, path string) []string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		// The hook never ran. An empty slice lets the caller report
+		// "ran 0 times", which is the regression the assertion is about.
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	var lines []string
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if strings.TrimSpace(line) != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// TestHookErrorDetails pins the StopFailure error_details format, so Task 9 can
+// state it as a contract: status and provider code, comma-separated, each part
+// present only when the error carries it.
+func TestHookErrorDetails(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"status only", llm.ErrorFromHTTPStatus("p", 429, "slow", nil, nil), "status=429"},
+		{"status and code", llm.ErrorFromHTTPStatus("p", 401, "bad key", map[string]any{
+			"error": map[string]any{"code": "invalid_api_key"},
+		}, nil), "status=401, code=invalid_api_key"},
+		{"neither", errors.New("weird"), ""},
+		{"non-HTTP provider error", llm.NewUnsupportedEndpointError("p", "no events", nil), ""},
+	}
+	for _, c := range cases {
+		if got := hookErrorDetails(c.err); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
 	}
 }
