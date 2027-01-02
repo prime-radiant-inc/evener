@@ -70,7 +70,6 @@ export interface ThreadsControlActionDeps {
   cancelPendingUserIntents(ref: string): void;
   cancelResumeSwapTarget(toRef: string | undefined): Promise<void>;
   cancelUnattemptedMutations(ref: string): Promise<void>;
-  discardCanceledMutations(targetRef: string): Promise<void>;
   endSharedSubmission(ref: string): void;
   endStop(ref: string, signalled: boolean): void;
   enqueueCommittedMutation(
@@ -97,12 +96,7 @@ export interface ThreadsControlActionDeps {
   ): Promise<MutationOutboxRecord | undefined>;
   getMutationRuntime(): MutationRuntime | null;
   handleNotification(n: AnyNotification): void;
-  markStopping(ref: string, stopping: boolean): void;
-  noteMutationStateChange(ref: string): void;
-  noteUnsentMessage(record: MutationOutboxRecord, requeuedAs?: string): void;
-  notifyMutationPersistence(targetRefs: Iterable<string>): void;
   putThreadModels(ref: string, thread: ThreadModel | undefined, watched: ThreadModel | undefined): void;
-  refreshMutationPinAfterRemoval(runtime: MutationRuntime, targetRef: string): Promise<void>;
   refreshMutationPins(runtime: MutationRuntime, targetRefs: Iterable<string>): Promise<void>;
   refreshWatchedThread(client: AppwireClientLike, epoch: number, ref: string, force?: boolean): Promise<void>;
   replaceThread(
@@ -117,19 +111,13 @@ export interface ThreadsControlActionDeps {
   requireClient(): AppwireClientLike;
   requireMutationRuntime(): MutationRuntime;
   requireReadyClient(timeoutMs?: number): Promise<AppwireClientLike>;
-  resumeFencedForSend(
-    ref: string,
-    automatic?: boolean,
-    inherited?: { stopEpoch?: number; stopGeneration?: number; userIntentStopGeneration?: number },
-  ): Promise<void>;
+  resumeFencedForSend(ref: string): Promise<void>;
   resumeSwapTargetFor(ref: string): string | undefined;
   retryPendingInputNow(ref: string): {
     pendingMutations: readonly PendingTurnEntry[] | null;
     pendingMutationsReady: boolean;
   };
-  scheduleMutationDispatch(runtime: MutationRuntime, targetRefs: Iterable<string>): void;
   sendMutationIntent(intent: MutationIntent, stopBarrier?: Promise<number>): Promise<string | undefined>;
-  syncTranscriptResidencyOwners(ref: string): void;
   takenBackMessage(ref: string, messageId: string): Promise<MutationRecoveryRecord | undefined>;
   trackedThreadModel(ref: string): ThreadModel | undefined;
 }

@@ -71,11 +71,7 @@ export interface ThreadsRecoveryDeps {
   notifyMutationPersistence(targetRefs: Iterable<string>, committed?: MutationCommit): void;
   outboxWriteDeps(): OutboxWriteDeps;
   requireMutationRuntime(): MutationRuntime;
-  resumeFencedForSend(
-    ref: string,
-    automatic?: boolean,
-    inherited?: { stopEpoch?: number; stopGeneration?: number; userIntentStopGeneration?: number },
-  ): Promise<void>;
+  resumeFencedForSend(ref: string): Promise<void>;
   sendResumesModel(ref: string): boolean;
   syncTranscriptResidencyOwners(ref: string): void;
   trackedThreadModel(ref: string): ThreadModel | undefined;

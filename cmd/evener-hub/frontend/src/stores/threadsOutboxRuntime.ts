@@ -47,7 +47,6 @@ import { removeThreadModelIndex, threadInstanceID } from "./threadsPublication";
 import { retryFailedAcceptedCopyReplay } from "./threadsResync";
 import type { MutationRuntime } from "./threadsSend";
 import type {
-  HydrationIntent,
   MutationPersistenceListener,
   MutationPersistenceSnapshot,
   PreviewEntry,
@@ -78,7 +77,6 @@ export interface ThreadsOutboxRuntimeDeps {
   inflightHydrates: { get(ref: string): Promise<unknown> | undefined; delete(ref: string): void };
   mutationPersistenceListeners: Set<MutationPersistenceListener>;
   unsentMessageListeners: Set<UnsentMessageListener>;
-  recordedElsewhereListeners: Set<RecordedElsewhereListener>;
   mutationStateGenerations: Map<string, number>;
   notesLatestIntentSequences: Map<string, number>;
   notesUpdateGenerations: Map<string, number>;
@@ -132,7 +130,6 @@ export interface ThreadsOutboxRuntimeDeps {
   retryWatchedHydration(client: AppwireClientLike, epoch: number, ref: string): Promise<void>;
   syncTranscriptResidencyOwners(ref: string): void;
   trackedThreadModel(ref: string): ThreadModel | undefined;
-  hydrationIntentFor?(ref: string): HydrationIntent;
 }
 
 export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
@@ -1190,7 +1187,6 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
 
   return {
     INDEXEDDB_UNAVAILABLE,
-    transientRefusalCancels,
     daemonlessResends,
     subscribeUnsentMessages,
     noteUnsentMessage,
@@ -1200,7 +1196,6 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
     announceRecorded,
     isCurrentMutationRuntime,
     notifyMutationPersistence,
-    applyClearResponse,
     currentDispatchClient,
     dropUnpinnedModel,
     refreshMutationPins,

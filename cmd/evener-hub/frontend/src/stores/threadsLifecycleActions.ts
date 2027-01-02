@@ -1,6 +1,5 @@
 // Thread lifecycle, watch, refresh, and older-history paging actions for the threads store.
 
-import type { ThreadItemPosition } from "@evener/appwire-client";
 import {
   type AppwireClientLike,
   ClientNotReadyError,
@@ -60,7 +59,6 @@ import { getReadyEpoch, getWiredClient } from "./wiredClient";
 export interface ThreadsLifecycleActionDeps {
   getStore(): StoreApi<ThreadsStoreState>;
   REQUIRE_READY_TIMEOUT_MS: number;
-  cacheLifetimeHeld: Map<string, boolean>;
   dispatchableMutationRefs: Set<string>;
   ensureGenerations: Map<string, number>;
   heldBackgroundOverlays: Map<string, ThreadModel["overlay"]>;
@@ -99,7 +97,6 @@ export interface ThreadsLifecycleActionDeps {
   pendingThreadHydrations: Map<string, PendingThreadHydration>;
   pendingWatchedHydrations: Map<string, PendingThreadHydration>;
   previewEntries: Map<string, PreviewEntry>;
-  threadReadSequences: Map<string, number>;
   trackedHydrationAttempts: Map<string, number>;
   trackedHydrationCompletions: Map<string, Promise<void>>;
   watchGenerations: Map<string, number>;
@@ -124,16 +121,7 @@ export interface ThreadsLifecycleActionDeps {
   dropUnpinnedModel(ref: string): void;
   endResumeSwap(fromRef: string): void;
   getMutationRuntime(): MutationRuntime | null;
-  hydrationIntentFor(ref: string): HydrationIntent;
   hydrationOwnerGeneration(kind: HydrationOwnerKind, ref: string): number;
-  olderItemsParams(
-    ref: string,
-    cursor: string | undefined,
-    client: AppwireClientLike,
-    before?: ThreadItemPosition,
-  ): Record<string, unknown>;
-  openOwnedHydration(kind: HydrationOwnerKind, ref: string): { firstHydration: Promise<ThreadModel | null> };
-  outlineWritesSuppressed(ref: string, access?: "display" | "storage"): boolean;
   publishAndReconcileThreadHydration(
     ref: string,
     pending: PendingThreadHydration,
@@ -160,7 +148,6 @@ export interface ThreadsLifecycleActionDeps {
     read: HydrationRead,
   ): Promise<ThreadHydration>;
   rearmRestartBlockingObligation(ref: string): void;
-  refreshMutationPins(runtime: MutationRuntime, targetRefs: Iterable<string>): Promise<void>;
   refreshTrackedThread(
     client: AppwireClientLike,
     epoch: number,
@@ -173,20 +160,6 @@ export interface ThreadsLifecycleActionDeps {
       reportFailure?: boolean;
     },
   ): Promise<number | undefined>;
-  refreshTrackedThreadNow(
-    client: AppwireClientLike,
-    epoch: number,
-    ref: string,
-    targetedResync: boolean,
-    opts?: {
-      intent?: HydrationIntent;
-      beforePublish?: () => void;
-      renewsOlderCursor?: boolean;
-      reportFailure?: boolean;
-    },
-    signal?: AbortSignal,
-  ): Promise<number | undefined>;
-  registerHydrationCompletion(ref: string, completion: Promise<void>): void;
   registerHydrationSettlement(ref: string, hydration: Promise<unknown>): Promise<void>;
   removeThreadModel(ref: string): void;
   removeWatchedThreadModel(ref: string): void;
@@ -199,17 +172,8 @@ export interface ThreadsLifecycleActionDeps {
     pending: PendingThreadHydration,
     pendingHydrations: Map<string, PendingThreadHydration>,
   ): void;
-  retireTrackedHydrationRegistration(ref: string): void;
-  retryTrackedHydration(client: AppwireClientLike, epoch: number, ref: string): Promise<void>;
-  savedFallbackPageParams(
-    model: ThreadModel,
-    ref: string,
-    gapBefore?: ThreadItemPosition,
-  ): { ref: string; itemsView: "full"; itemLimit: number; before: ThreadItemPosition } | undefined;
   scheduleMutationDispatch(runtime: MutationRuntime, targetRefs: Iterable<string>): void;
-  settleOwnedHydration(kind: HydrationOwnerKind, ref: string, model: ThreadModel): void;
   syncTranscriptResidencyOwners(ref: string): void;
-  trackedThreadModel(ref: string): ThreadModel | undefined;
 }
 
 export function createThreadLifecycleActions(

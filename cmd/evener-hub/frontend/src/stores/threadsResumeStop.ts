@@ -1121,24 +1121,13 @@ export function createThreadsResumeStop(deps: ThreadsResumeStopDeps) {
     get backpressureRetryScheduler() {
       return backpressureRetryScheduler;
     },
-    get resumeRetryScheduler() {
-      return resumeRetryScheduler;
-    },
     installHydrationRetrySchedulerForTests,
     installBackpressureRetrySchedulerForTests,
     installResumeRetrySchedulerForTests,
-    resumeRetries,
-    userIntentStopGenerations,
-    get userIntentStopSequence() {
-      return userIntentStopSequence;
-    },
     activeStops,
     shutdownDispatchGates,
     inFlightResumes,
-    pressJoinedResumes,
-    resumeSwapTargets,
     cancelPendingUserIntents,
-    markStopping,
     beginStop,
     endStop,
     armShutdownDispatchGate,

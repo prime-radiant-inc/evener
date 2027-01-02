@@ -84,9 +84,7 @@ import { createThreadsHydrationPublish } from "./threadsHydrationPublish";
 import {
   createThreadsHydrationRead,
   modelCatalogUpdatedHost,
-  olderItemsParams,
   outlineWritesSuppressed as outlineWritesSuppressedForStore,
-  savedFallbackPageParams,
 } from "./threadsHydrationRead";
 import { createThreadsNotifications } from "./threadsNotifications";
 import {
@@ -107,7 +105,6 @@ import type {
   MutationPersistenceListener,
   OwnedHydration,
   PreviewEntry,
-  RecordedElsewhereListener,
   ThreadsStoreState,
   UnsentMessageListener,
 } from "./threadsTypes";
@@ -586,7 +583,6 @@ let createMutationBroadcastChannelForTests: NonNullable<MutationOutboxOptions["c
 
 const mutationPersistenceListeners = new Set<MutationPersistenceListener>();
 const unsentMessageListeners = new Set<UnsentMessageListener>();
-const recordedElsewhereListeners = new Set<RecordedElsewhereListener>();
 
 // The reactive form of retryBlockedForTarget for a component rendering a
 // row's Retry affordance: subscribes to exactly that function's inputs (the
@@ -1523,7 +1519,6 @@ function replaceThread(
 const lifecycleActions = createThreadLifecycleActions({
   getStore: () => threadsStore,
   REQUIRE_READY_TIMEOUT_MS,
-  cacheLifetimeHeld,
   dispatchableMutationRefs,
   ensureGenerations,
   heldBackgroundOverlays,
@@ -1535,7 +1530,6 @@ const lifecycleActions = createThreadLifecycleActions({
   pendingThreadHydrations,
   pendingWatchedHydrations,
   previewEntries,
-  threadReadSequences,
   trackedHydrationAttempts,
   trackedHydrationCompletions,
   watchGenerations,
@@ -1549,20 +1543,13 @@ const lifecycleActions = createThreadLifecycleActions({
   dropUnpinnedModel: (...a) => dropUnpinnedModel(...a),
   endResumeSwap: (fromRef) => endResumeSwap(fromRef),
   getMutationRuntime: (...a) => getMutationRuntime(...a),
-  hydrationIntentFor,
   hydrationOwnerGeneration,
-  olderItemsParams,
-  openOwnedHydration,
-  outlineWritesSuppressed,
   publishAndReconcileThreadHydration: (...a) => publishAndReconcileThreadHydration(...a),
   publishWatchedHydration: (...a) => publishWatchedHydration(...a),
   putThreadModel,
   readThreadHydration: (...a) => readThreadHydration(...a),
   rearmRestartBlockingObligation,
-  refreshMutationPins: (...a) => refreshMutationPins(...a),
   refreshTrackedThread,
-  refreshTrackedThreadNow,
-  registerHydrationCompletion,
   registerHydrationSettlement,
   removeThreadModel,
   removeWatchedThreadModel,
@@ -1571,13 +1558,8 @@ const lifecycleActions = createThreadLifecycleActions({
   retireCanonicalHydrationOwnership,
   retireOwnedHydration,
   retirePendingHydration: (...a) => retirePendingHydration(...a),
-  retireTrackedHydrationRegistration,
-  retryTrackedHydration,
-  savedFallbackPageParams,
   scheduleMutationDispatch: (runtime, targetRefs) => scheduleMutationDispatch(runtime, targetRefs),
-  settleOwnedHydration,
   syncTranscriptResidencyOwners: (...a) => syncTranscriptResidencyOwners(...a),
-  trackedThreadModel,
 });
 
 const controlActions = createThreadControlActions({
@@ -1596,7 +1578,6 @@ const controlActions = createThreadControlActions({
   cancelPendingUserIntents: (...a) => cancelPendingUserIntents(...a),
   cancelResumeSwapTarget: (toRef) => cancelResumeSwapTarget(toRef),
   cancelUnattemptedMutations: (...a) => cancelUnattemptedMutations(...a),
-  discardCanceledMutations: (...a) => discardCanceledMutations(...a),
   endSharedSubmission: (...a) => endSharedSubmission(...a),
   endStop: (...a) => endStop(...a),
   enqueueCommittedMutation: (...a) => enqueueCommittedMutation(...a),
@@ -1604,12 +1585,7 @@ const controlActions = createThreadControlActions({
   enqueueMutationIntent: (...a) => enqueueMutationIntent(...a),
   getMutationRuntime: (...a) => getMutationRuntime(...a),
   handleNotification: (n) => handleNotification(n),
-  markStopping: (...a) => markStopping(...a),
-  noteMutationStateChange,
-  noteUnsentMessage: (...a) => noteUnsentMessage(...a),
-  notifyMutationPersistence: (...a) => notifyMutationPersistence(...a),
   putThreadModels,
-  refreshMutationPinAfterRemoval: (...a) => refreshMutationPinAfterRemoval(...a),
   refreshMutationPins: (...a) => refreshMutationPins(...a),
   refreshWatchedThread,
   replaceThread,
@@ -1617,12 +1593,10 @@ const controlActions = createThreadControlActions({
   requireClient,
   requireMutationRuntime: (...a) => requireMutationRuntime(...a),
   requireReadyClient,
-  resumeFencedForSend: (...a) => resumeFencedForSend(...a),
+  resumeFencedForSend: (ref) => resumeFencedForSend(ref),
   resumeSwapTargetFor: (ref) => resumeSwapTargetFor(ref),
   retryPendingInputNow: (...a) => retryPendingInputNow(...a),
-  scheduleMutationDispatch: (...a) => scheduleMutationDispatch(...a),
   sendMutationIntent: (...a) => sendMutationIntent(...a),
-  syncTranscriptResidencyOwners: (...a) => syncTranscriptResidencyOwners(...a),
   takenBackMessage: (...a) => takenBackMessage(...a),
   trackedThreadModel,
 });
@@ -1690,7 +1664,6 @@ const outboxRuntime = createThreadsOutboxRuntime({
   inflightHydrates,
   mutationPersistenceListeners,
   unsentMessageListeners,
-  recordedElsewhereListeners,
   mutationStateGenerations,
   notesLatestIntentSequences,
   notesUpdateGenerations,
@@ -1745,7 +1718,7 @@ const enqueue = createThreadsEnqueue({
   notifyMutationPersistence: outboxRuntime.notifyMutationPersistence,
   requireClient,
   requireReadyClient,
-  resumeFencedForSend: resumeStop.resumeFencedForSend,
+  resumeFencedForSend: (ref) => resumeStop.resumeFencedForSend(ref),
   syncTranscriptResidencyOwners: (...a) => syncTranscriptResidencyOwners(...a),
   trackedThreadModel,
   wakeForegroundDuringRecovery: outboxRuntime.wakeForegroundDuringRecovery,
@@ -1767,7 +1740,7 @@ const recovery = createThreadsRecovery({
   notifyMutationPersistence: outboxRuntime.notifyMutationPersistence,
   outboxWriteDeps,
   requireMutationRuntime: outboxRuntime.requireMutationRuntime,
-  resumeFencedForSend: resumeStop.resumeFencedForSend,
+  resumeFencedForSend: (ref) => resumeStop.resumeFencedForSend(ref),
   sendResumesModel: enqueue.sendResumesModel,
   syncTranscriptResidencyOwners: (...a) => syncTranscriptResidencyOwners(...a),
   trackedThreadModel,
@@ -1776,7 +1749,6 @@ const recovery = createThreadsRecovery({
 const {
   daemonlessResends,
   subscribeUnsentMessages,
-  noteUnsentMessage,
   subscribeRecordedElsewhere,
   publishRecordedElsewhere,
   latestReadSequence,
@@ -1802,7 +1774,6 @@ const {
   installResumeRetrySchedulerForTests,
   activeStops,
   cancelPendingUserIntents,
-  markStopping,
   beginStop,
   endStop,
   armShutdownDispatchGate,

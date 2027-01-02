@@ -48,11 +48,7 @@ export interface ThreadsEnqueueDeps {
   notifyMutationPersistence(targetRefs: Iterable<string>, committed?: MutationCommit): void;
   requireClient(): AppwireClientLike;
   requireReadyClient(timeoutMs?: number): Promise<AppwireClientLike>;
-  resumeFencedForSend(
-    ref: string,
-    automatic?: boolean,
-    inherited?: { stopEpoch?: number; stopGeneration?: number; userIntentStopGeneration?: number },
-  ): Promise<void>;
+  resumeFencedForSend(ref: string): Promise<void>;
   syncTranscriptResidencyOwners(ref: string): void;
   trackedThreadModel(ref: string): ThreadModel | undefined;
   wakeForegroundDuringRecovery(ref: string): void;
