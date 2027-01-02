@@ -16,7 +16,7 @@ import (
 // memoryContextRecord wraps sections the way agent/session_memory.go records
 // a memory-context message: one system-notification block around the
 // preamble and the sections. The agent-side producer fixture test
-// (agent/memory_context_wire_fixture_test.go) pins that the two agree against
+// (agent/memory_notes_projection_test.go) pins that the two agree against
 // the real Session.
 func memoryContextRecord(sections ...string) string {
 	return llm.SystemNotificationOpenTag + MemoryContextBody(sections) + llm.SystemNotificationCloseTag
