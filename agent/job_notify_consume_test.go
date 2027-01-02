@@ -2416,10 +2416,7 @@ func TestNotificationTurnAcknowledgesDurableCompletionQuietly(t *testing.T) {
 
 func TestJobNotificationTurnDeliversPendingDurableRecord(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.FinalResponse("ack") })
-	c.Register(adapter)
+	dir, c, adapter := newAckFakeClient(t)
 	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{})
 	if err != nil {
 		t.Fatal(err)
@@ -2461,10 +2458,7 @@ func TestJobNotificationTurnDeliversPendingDurableRecord(t *testing.T) {
 
 func TestJobNotificationTurnDeliversWatchNotification(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.FinalResponse("ack") })
-	c.Register(adapter)
+	dir, c, adapter := newAckFakeClient(t)
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
 	defer sess.Close()
 
@@ -2490,10 +2484,7 @@ func TestJobNotificationTurnDeliversWatchNotification(t *testing.T) {
 
 func TestWatchNotificationHistoryDoesNotSuppressDurableTerminalNotification(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.FinalResponse("ack") })
-	c.Register(adapter)
+	dir, c, adapter := newAckFakeClient(t)
 	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{})
 	if err != nil {
 		t.Fatal(err)
@@ -2529,10 +2520,7 @@ func TestWatchNotificationHistoryDoesNotSuppressDurableTerminalNotification(t *t
 
 func TestJobNotificationTurnRequeuesWhenDeliveredMarkFails(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.FinalResponse("ack") })
-	c.Register(adapter)
+	dir, c, adapter := newAckFakeClient(t)
 	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{})
 	if err != nil {
 		t.Fatal(err)
@@ -2624,10 +2612,7 @@ func TestJobNotificationTurnRequeuesWhenJobManagerMissing(t *testing.T) {
 
 func TestJobNotificationTurnRequeuesWhenStoreLoadFailsThenDelivers(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.FinalResponse("ack") })
-	c.Register(adapter)
+	dir, c, adapter := newAckFakeClient(t)
 	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{})
 	if err != nil {
 		t.Fatal(err)
@@ -2827,10 +2812,7 @@ func writeFinishedJobWithResult(t *testing.T, jm *jobManager, jobID string, jobT
 
 func newNotificationExcerptSession(t *testing.T) (*Session, *fakeAdapter) {
 	t.Helper()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.FinalResponse("ack") })
-	c.Register(adapter)
+	dir, c, adapter := newAckFakeClient(t)
 	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{})
 	if err != nil {
 		t.Fatal(err)
@@ -2860,10 +2842,7 @@ func deliveredNotificationText(t *testing.T, adapter *fakeAdapter) string {
 
 func newCodeModeNotificationExcerptSession(t *testing.T) (*Session, *fakeAdapter) {
 	t.Helper()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.FinalResponse("ack") })
-	c.Register(adapter)
+	dir, c, adapter := newAckFakeClient(t)
 	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
 		CodeMode:       true,
 		ToolMode:       ToolModeCodeModeOnly,
@@ -3451,4 +3430,13 @@ func TestAssistantNotificationTextDoesNotConsumeCompletionWake(t *testing.T) {
 			requireNotificationState(t, sess.jobManager, jobID, jobstore.NotifyDelivered)
 		})
 	}
+}
+
+func newAckFakeClient(t *testing.T) (string, *llm.Client, *fakeAdapter) {
+	t.Helper()
+	dir := t.TempDir()
+	c := llm.NewClient()
+	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.FinalResponse("ack") })
+	c.Register(adapter)
+	return dir, c, adapter
 }

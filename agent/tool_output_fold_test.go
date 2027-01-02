@@ -1452,17 +1452,7 @@ func TestToolOutputFold_ProviderContextLengthRetryDropsPendingPreview(t *testing
 	t.Run("repeated_preview_rejections_retry_digest_without_compacting", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
-		var lines []string
-		for i := range 260 {
-			tag := "row"
-			if i == 130 {
-				tag = "CTXLEN_RETRY_MID_8490"
-			}
-			lines = append(lines, fmt.Sprintf("CTXLEN_8490 %04d %s %s", i, tag, strings.Repeat("x", 84)))
-		}
-		if err := os.WriteFile(filepath.Join(dir, "corpus.txt"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		writeFoldCorpus(t, dir, "CTXLEN_8490", "CTXLEN_RETRY_MID_8490", "x", 84)
 
 		c := llm.NewClient()
 		secondIssued := false
@@ -1551,17 +1541,7 @@ func TestToolOutputFold_ProviderContextLengthRetryDropsPendingPreview(t *testing
 	t.Run("declined_preview_does_not_reoverlay_after_digest_compaction", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
-		var lines []string
-		for i := range 260 {
-			tag := "row"
-			if i == 130 {
-				tag = "DECLINED_MID_8490"
-			}
-			lines = append(lines, fmt.Sprintf("DECLINED_8490 %04d %s %s", i, tag, strings.Repeat("d", 82)))
-		}
-		if err := os.WriteFile(filepath.Join(dir, "corpus.txt"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		writeFoldCorpus(t, dir, "DECLINED_8490", "DECLINED_MID_8490", "d", 82)
 
 		c := llm.NewClient()
 		digestRejected := false
@@ -1623,17 +1603,7 @@ func TestToolOutputFold_ProviderContextLengthRetryDropsPendingPreview(t *testing
 	t.Run("final_allowed_round_retries_digest_within_round_cap", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
-		var lines []string
-		for i := range 260 {
-			tag := "row"
-			if i == 130 {
-				tag = "FINAL_ROUND_MID_8490"
-			}
-			lines = append(lines, fmt.Sprintf("FINAL_ROUND_8490 %04d %s %s", i, tag, strings.Repeat("r", 84)))
-		}
-		if err := os.WriteFile(filepath.Join(dir, "corpus.txt"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		writeFoldCorpus(t, dir, "FINAL_ROUND_8490", "FINAL_ROUND_MID_8490", "r", 84)
 
 		c := llm.NewClient()
 		adapter := &agenttest.ModelTrackingAdapter{
@@ -1683,17 +1653,7 @@ func TestToolOutputFold_ProviderContextLengthRetryDropsPendingPreview(t *testing
 		if err := os.WriteFile(filepath.Join(dir, "spec.pdf"), agenttest.PDF(t), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		var lines []string
-		for i := range 260 {
-			tag := "row"
-			if i == 130 {
-				tag = "PDF_PREVIEW_MID_8490"
-			}
-			lines = append(lines, fmt.Sprintf("PDF_PREVIEW_8490 %04d %s %s", i, tag, strings.Repeat("p", 84)))
-		}
-		if err := os.WriteFile(filepath.Join(dir, "corpus.txt"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		writeFoldCorpus(t, dir, "PDF_PREVIEW_8490", "PDF_PREVIEW_MID_8490", "p", 84)
 
 		err413 := llm.ErrorFromHTTPStatus("anthropic", 413, "request_too_large: request exceeds maximum size", nil, nil)
 		if llm.Kind(err413) != llm.KindContextLength || !model.IsDocumentPayloadSizeRejection(err413) {
@@ -1944,17 +1904,7 @@ func TestToolOutputFold_MeasuredBaselineHeadroomDeclinesPreview(t *testing.T) {
 	dir := t.TempDir()
 	// ~26 KiB across 260 lines: the staged one-turn preview is ~6,500 tokens,
 	// above the measured headroom left by the 44,000/45,000 provider counts.
-	var lines []string
-	for i := range 260 {
-		tag := "row"
-		if i == 130 {
-			tag = "MEASURED_MID_8492"
-		}
-		lines = append(lines, fmt.Sprintf("MEASURED_GREP_8492 %04d %s %s", i, tag, strings.Repeat("m", 82)))
-	}
-	if err := os.WriteFile(filepath.Join(dir, "corpus.txt"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFoldCorpus(t, dir, "MEASURED_GREP_8492", "MEASURED_MID_8492", "m", 82)
 
 	c := llm.NewClient()
 	adapter := newFakeAdapter("anthropic",
@@ -3185,18 +3135,37 @@ func TestCompactContext_RejectsWrongArgumentTypes(t *testing.T) {
 	}
 }
 
-func TestCompactTool_PinsAndRequests(t *testing.T) {
-	t.Parallel()
-	s := newTestSession(t)
+func writeFoldCorpus(t *testing.T, dir, prefix, midMarker, pad string, padLen int) {
+	t.Helper()
+	var lines []string
+	for i := range 260 {
+		tag := "row"
+		if i == 130 {
+			tag = midMarker
+		}
+		lines = append(lines, fmt.Sprintf("%s %04d %s %s", prefix, i, tag, strings.Repeat(pad, padLen)))
+	}
+	if err := os.WriteFile(filepath.Join(dir, "corpus.txt"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func execCompactContext(t *testing.T, s *Session, args map[string]any) (any, error) {
+	t.Helper()
 	rt := s.reg.Get("compact_context")
 	if rt == nil {
 		t.Fatal("compact tool not registered")
 	}
-	_, err := rt.Exec(context.Background(), nil, map[string]any{
+	return rt.Exec(context.Background(), nil, args)
+}
+
+func TestCompactTool_PinsAndRequests(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	if _, err := execCompactContext(t, s, map[string]any{
 		"note_to_self":            "keep the migration plan",
 		"compaction_instructions": "drop the build logs",
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("compact exec: %v", err)
 	}
 	if s.pinnedNote() != "keep the migration plan" {
@@ -3212,11 +3181,7 @@ func TestCompactTool_ClearNote_NoForce(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
 	s.setPinnedNote("old")
-	rt := s.reg.Get("compact_context")
-	if rt == nil {
-		t.Fatal("compact tool not registered")
-	}
-	if _, err := rt.Exec(context.Background(), nil, map[string]any{"note_to_self": ""}); err != nil {
+	if _, err := execCompactContext(t, s, map[string]any{"note_to_self": ""}); err != nil {
 		t.Fatalf("clear: %v", err)
 	}
 	if s.pinnedNote() != "" {
@@ -3230,11 +3195,10 @@ func TestCompactTool_ClearNote_NoForce(t *testing.T) {
 func TestCompactTool_DoubleCompact_Errors(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	rt := s.reg.Get("compact_context")
-	if _, err := rt.Exec(context.Background(), nil, map[string]any{"note_to_self": "a"}); err != nil {
+	if _, err := execCompactContext(t, s, map[string]any{"note_to_self": "a"}); err != nil {
 		t.Fatalf("first compact: %v", err)
 	}
-	if _, err := rt.Exec(context.Background(), nil, map[string]any{"note_to_self": "b"}); err == nil {
+	if _, err := execCompactContext(t, s, map[string]any{"note_to_self": "b"}); err == nil {
 		t.Fatal("second compact in the same round must error")
 	}
 	// The rejected second call must not have clobbered the accepted first note.
@@ -3243,93 +3207,49 @@ func TestCompactTool_DoubleCompact_Errors(t *testing.T) {
 	}
 }
 
-func TestCompactTool_LowPressurePredictionReflectsFoldableHistory(t *testing.T) {
+func TestCompactTool_LowPressurePrediction(t *testing.T) {
 	t.Parallel()
-	// 1. With empty history (no foldable turns) and light pressure, it matches predictionMessage for non-foldable light context.
-	sLight := newTestSession(t)
-	if sLight.hasFoldableHistory() {
-		t.Fatal("expected empty history to report no foldable turns")
+	seedTurns := func(s *Session, n int) {
+		s.mu.Lock()
+		for i := range n {
+			s.history = append(s.history, schema.NewTurn(schema.TurnUserInput, llm.User(fmt.Sprintf("turn %d", i))))
+		}
+		s.mu.Unlock()
 	}
-	rtLight := sLight.reg.Get("compact_context")
-	if rtLight == nil {
-		t.Fatal("compact tool not registered")
-	}
-	resLight, err := rtLight.Exec(context.Background(), nil, map[string]any{"note_to_self": "pinned note"})
-	if err != nil {
-		t.Fatalf("compact exec: %v", err)
-	}
-	srLight, ok := resLight.(tool.StateResult)
-	if !ok {
-		t.Fatalf("expected StateResult, got %T", resLight)
-	}
-	wantLight := skillstate.PredictionMessage(false, sLight.contextPressure(), false)
-	if srLight.Output != wantLight {
-		t.Fatalf("srLight.Output = %q, want %q", srLight.Output, wantLight)
-	}
-
-	// 2. With history larger than PreserveRecentTurns (e.g. 10 turns > 6), even at low pressure (< 0.30),
-	// it must match predictionMessage for seam compaction and differ from the light non-foldable prediction.
-	sHeavy := newTestSession(t)
-	sHeavy.mu.Lock()
-	for i := range 10 {
-		sHeavy.history = append(sHeavy.history, schema.NewTurn(schema.TurnUserInput, llm.User(fmt.Sprintf("turn %d", i))))
-	}
-	sHeavy.mu.Unlock()
-	if !sHeavy.hasFoldableHistory() {
-		t.Fatal("expected 10-turn history to report foldable turns")
-	}
-
-	rtHeavy := sHeavy.reg.Get("compact_context")
-	if rtHeavy == nil {
-		t.Fatal("compact tool not registered")
-	}
-	resHeavy, err := rtHeavy.Exec(context.Background(), nil, map[string]any{"note_to_self": "pinned note 2"})
-	if err != nil {
-		t.Fatalf("compact exec: %v", err)
-	}
-	srHeavy, ok := resHeavy.(tool.StateResult)
-	if !ok {
-		t.Fatalf("expected StateResult, got %T", resHeavy)
-	}
-	if srHeavy.Output == srLight.Output {
-		t.Fatalf("foldable history output must differ from non-foldable output: %q", srHeavy.Output)
-	}
-	wantHeavy := skillstate.PredictionMessage(false, 0.50, true)
-	if srHeavy.Output != wantHeavy {
-		t.Fatalf("srHeavy.Output = %q, want seam compaction prediction %q", srHeavy.Output, wantHeavy)
-	}
-}
-
-func TestCompactTool_LowPressurePredictionAtPreserveRecentBoundary(t *testing.T) {
-	t.Parallel()
-	s := newTestSession(t)
-	// Exactly 6 turns (equal to PreserveRecentTurns):
-	// During tool execution, TurnAssistant is turn 6, and TurnToolResults will be turn 7
-	// before compaction runs at the seam. hasFoldableHistory must account for it.
-	s.mu.Lock()
-	for i := range 6 {
-		s.history = append(s.history, schema.NewTurn(schema.TurnUserInput, llm.User(fmt.Sprintf("turn %d", i))))
-	}
-	s.mu.Unlock()
-
-	if !s.hasFoldableHistory() {
-		t.Fatal("expected 6-turn history to report foldable turns accounting for in-flight tool result")
-	}
-
-	rt := s.reg.Get("compact_context")
-	if rt == nil {
-		t.Fatal("compact tool not registered")
-	}
-	res, err := rt.Exec(context.Background(), nil, map[string]any{"note_to_self": "boundary note"})
-	if err != nil {
-		t.Fatalf("compact exec: %v", err)
-	}
-	sr, ok := res.(tool.StateResult)
-	if !ok {
-		t.Fatalf("expected StateResult, got %T", res)
-	}
-	want := skillstate.PredictionMessage(false, 0.50, true)
-	if sr.Output != want {
-		t.Fatalf("at boundary len==6, sr.Output = %q, want seam compaction prediction %q", sr.Output, want)
+	lightOut := ""
+	for _, tc := range []struct {
+		name         string
+		turns        int
+		wantFoldable bool
+		note         string
+		want         func(*Session) string
+	}{
+		{"empty_history", 0, false, "pinned note", func(s *Session) string { return skillstate.PredictionMessage(false, s.contextPressure(), false) }},
+		{"boundary_preserve_recent_6", 6, true, "boundary note", func(*Session) string { return skillstate.PredictionMessage(false, 0.50, true) }},
+		{"foldable_history_10", 10, true, "pinned note 2", func(*Session) string { return skillstate.PredictionMessage(false, 0.50, true) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestSession(t)
+			seedTurns(s, tc.turns)
+			if got := s.hasFoldableHistory(); got != tc.wantFoldable {
+				t.Fatalf("hasFoldableHistory(%d turns) = %v, want %v", tc.turns, got, tc.wantFoldable)
+			}
+			res, err := execCompactContext(t, s, map[string]any{"note_to_self": tc.note})
+			if err != nil {
+				t.Fatalf("compact exec: %v", err)
+			}
+			sr, ok := res.(tool.StateResult)
+			if !ok {
+				t.Fatalf("expected StateResult, got %T", res)
+			}
+			if tc.name == "empty_history" {
+				lightOut = sr.Output
+			} else if tc.name == "foldable_history_10" && lightOut != "" && sr.Output == lightOut {
+				t.Fatalf("foldable history output must differ from non-foldable output: %q", sr.Output)
+			}
+			if want := tc.want(s); sr.Output != want {
+				t.Fatalf("sr.Output = %q, want %q", sr.Output, want)
+			}
+		})
 	}
 }

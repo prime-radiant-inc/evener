@@ -2247,19 +2247,34 @@ func fallbackRequestEffort(req llm.Request) string {
 //
 // Primary claude-opus-4-6 supports "max"; the fallbacks top out at "high" (per
 // the embedded catalog), so a "max" request must reach each fallback as "high".
-// The cases also exercise the [1m] 1M-context suffix (stripped before catalog
-// lookup) and a date-versioned ID (inherits the family's catalog levels).
+// The cases cover [1m] suffix stripping, dated family inheritance, configured
+// per-model levels overriding catalog levels, non-reasoning fallbacks omitting
+// effort, and ollama skipping cross-provider catalog levels.
 func TestFallbackChain_ClampsToFallbackModelLevels(t *testing.T) {
 	t.Parallel()
+	anthropicPrimary := newAnthropicProfile("claude-opus-4-6")
+	nonReasoningPrimary := resolveTestProfile("lunaroute", lunarouteInstance(map[string]registry.Model{
+		"tiny-chat": {Caps: registry.Caps{Reasoning: new(false)}},
+	}), "glm-5.2-nvfp4")
+	configuredPrimary := resolveTestProfile("lunaroute", lunarouteInstance(map[string]registry.Model{
+		"glm-5.2": {Caps: registry.Caps{EffortValues: []string{"low", "medium"}}},
+	}), "glm-5.2-nvfp4")
+	ollamaPrimary := resolveTestProfile("local", map[string]registry.Provider{
+		"local": {Base: "ollama"},
+	}, "llama3:8b")
+
 	cases := []struct {
 		name          string
+		primary       *provider.Profile
 		fallback      string
 		sessionEffort string
 		want          string
+		wantNil       bool
 		wantEffortMsg string
 	}{
 		{
 			name:          "PlainFallbackModel",
+			primary:       anthropicPrimary,
 			fallback:      "claude-opus-4-5",
 			sessionEffort: "max",
 			want:          "high",
@@ -2267,6 +2282,7 @@ func TestFallbackChain_ClampsToFallbackModelLevels(t *testing.T) {
 		},
 		{
 			name:          "1MSuffix",
+			primary:       anthropicPrimary,
 			fallback:      "claude-opus-4-5[1m]",
 			sessionEffort: "max",
 			want:          "high",
@@ -2274,16 +2290,15 @@ func TestFallbackChain_ClampsToFallbackModelLevels(t *testing.T) {
 		},
 		{
 			name:          "DatedFallbackToFamilyLevels",
+			primary:       anthropicPrimary,
 			fallback:      "claude-opus-4-5-20251101[1m]",
 			sessionEffort: "max",
 			want:          "high",
 			wantEffortMsg: "fallback effort = %q, want high (max clamped to the opus-4-5 family levels for the dated [1m] fallback)",
 		},
 		{
-			// The fallback applies the same rule as the primary path: with
-			// no effort configured, a reasoning model gets the default,
-			// clamped to its own levels, rather than a reasoning-less request.
 			name:          "UnsetGetsDefault",
+			primary:       anthropicPrimary,
 			fallback:      "claude-opus-4-5",
 			sessionEffort: "",
 			want:          "medium",
@@ -2291,6 +2306,7 @@ func TestFallbackChain_ClampsToFallbackModelLevels(t *testing.T) {
 		},
 		{
 			name:          "ConfiguredLow",
+			primary:       anthropicPrimary,
 			fallback:      "claude-opus-4-5",
 			sessionEffort: "low",
 			want:          "low",
@@ -2298,6 +2314,7 @@ func TestFallbackChain_ClampsToFallbackModelLevels(t *testing.T) {
 		},
 		{
 			name:          "ConfiguredMedium",
+			primary:       anthropicPrimary,
 			fallback:      "claude-opus-4-5",
 			sessionEffort: "medium",
 			want:          "medium",
@@ -2305,6 +2322,7 @@ func TestFallbackChain_ClampsToFallbackModelLevels(t *testing.T) {
 		},
 		{
 			name:          "ConfiguredHigh",
+			primary:       anthropicPrimary,
 			fallback:      "claude-opus-4-5",
 			sessionEffort: "high",
 			want:          "high",
@@ -2312,83 +2330,50 @@ func TestFallbackChain_ClampsToFallbackModelLevels(t *testing.T) {
 		},
 		{
 			name:          "ConfiguredXhighClamps",
+			primary:       anthropicPrimary,
 			fallback:      "claude-opus-4-5",
 			sessionEffort: "xhigh",
 			want:          "high",
 			wantEffortMsg: "fallback effort = %q, want high (xhigh clamped to opus-4-5's levels)",
 		},
+		{
+			name:          "OmitsEffortWhenFallbackProfileDoesNotSupportReasoning",
+			primary:       nonReasoningPrimary,
+			fallback:      "tiny-chat",
+			sessionEffort: "max",
+			wantNil:       true,
+		},
+		{
+			name:          "ConfiguredLevelsBeatCatalog",
+			primary:       configuredPrimary,
+			fallback:      "glm-5.2",
+			sessionEffort: "max",
+			want:          "medium",
+			wantEffortMsg: "fallback ReasoningEffort = %q, want medium (configured levels beat catalog)",
+		},
+		{
+			name:          "OllamaSkipsCatalogLevels",
+			primary:       ollamaPrimary,
+			fallback:      "glm-5.2",
+			sessionEffort: "low",
+			want:          "low",
+			wantEffortMsg: "fallback ReasoningEffort = %q, want low (ollama must not inherit catalog levels)",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			req := runFallbackEffort(t, newAnthropicProfile("claude-opus-4-6"), tc.fallback, tc.sessionEffort)
+			req := runFallbackEffort(t, tc.primary, tc.fallback, tc.sessionEffort)
+			if tc.wantNil {
+				if req.ReasoningEffort != nil {
+					t.Fatal("fallback request set ReasoningEffort, want nil (fallback profile declared non-reasoning)")
+				}
+				return
+			}
 			if got := fallbackRequestEffort(req); got != tc.want {
 				t.Fatalf(tc.wantEffortMsg, got)
 			}
 		})
-	}
-}
-
-// A fallback carrying both a dated snapshot and the "[1m]" suffix
-// ("claude-opus-4-5-20251101[1m]") must still resolve the opus-4-5 family's
-// effort ladder — the registry folds the dated suffix onto the base row and
-// the "[1m]" row is an alias of it — otherwise a "max" request reaches the
-// 4.5 fallback unclamped.
-func TestFallbackChain_ClampsQualifiedDatedFallbackToFamilyLevels(t *testing.T) {
-	t.Parallel()
-	req := runFallbackEffort(t, newAnthropicProfile("claude-opus-4-6"), "claude-opus-4-5-20251101[1m]", "max")
-	if fbEffort := fallbackRequestEffort(req); fbEffort != "high" {
-		t.Fatalf("fallback effort = %q for model %q, want high (max clamped to the opus-4-5 family the dated/[1m] ref resolves to)", fbEffort, req.Model)
-	}
-}
-
-// When the fallback chain switches to a same-provider model explicitly
-// declared non-reasoning, the fallback request must not carry
-// reasoning_effort either — the guard on the primary path in
-// buildModelRequest does not cover the separately-constructed fallback
-// request in callModelWithFallback. Cross-provider fallbacks are rejected by
-// validateModelFallbacks, so both the primary ("glm-5.2-nvfp4") and the
-// fallback ("tiny-chat") live on the same "lunaroute" instance.
-func TestFallbackChain_OmitsEffortWhenFallbackProfileDoesNotSupportReasoning(t *testing.T) {
-	t.Parallel()
-	primary := resolveTestProfile("lunaroute", lunarouteInstance(map[string]registry.Model{
-		"tiny-chat": {Caps: registry.Caps{Reasoning: new(false)}},
-	}), "glm-5.2-nvfp4")
-	req := runFallbackEffort(t, primary, "tiny-chat", "max")
-	if req.ReasoningEffort != nil {
-		t.Fatal("fallback request set ReasoningEffort, want nil (fallback profile declared non-reasoning)")
-	}
-}
-
-// Explicit providers.toml thinking_levels on the fallback model are
-// authoritative: the fallback clamp must not replace them with catalog levels
-// for the same model id. glm-5.2 ships catalog levels [high, max]; the
-// instance here restricts it to [low, medium], so a session effort of "max"
-// must clamp DOWN to medium — with the old catalog-first behavior it would
-// stay at the catalog's "max".
-func TestFallbackChain_ConfiguredLevelsBeatCatalog(t *testing.T) {
-	t.Parallel()
-	primary := resolveTestProfile("lunaroute", lunarouteInstance(map[string]registry.Model{
-		"glm-5.2": {Caps: registry.Caps{EffortValues: []string{"low", "medium"}}},
-	}), "glm-5.2-nvfp4")
-	req := runFallbackEffort(t, primary, "glm-5.2", "max")
-	if got := fallbackRequestEffort(req); got != "medium" {
-		t.Fatalf("fallback ReasoningEffort = %q, want %q (configured levels beat catalog)", got, "medium")
-	}
-}
-
-// An ollama fallback model whose local name collides with another provider's
-// catalog id must clamp against its OWN instance's ladder: the registry never
-// crosses providers, so "glm-5.2" on an ollama instance is an uncatalogued row
-// with no ladder and effort "low" passes through unchanged (spec §7.4).
-func TestFallbackChain_OllamaSkipsCatalogLevels(t *testing.T) {
-	t.Parallel()
-	primary := resolveTestProfile("local", map[string]registry.Provider{
-		"local": {Base: "ollama"},
-	}, "llama3:8b")
-	req := runFallbackEffort(t, primary, "glm-5.2", "low")
-	if got := fallbackRequestEffort(req); got != "low" {
-		t.Fatalf("fallback ReasoningEffort = %q, want %q (ollama must not inherit catalog levels)", got, "low")
 	}
 }
 

@@ -310,10 +310,7 @@ func BenchmarkRootDelegateAttentionDelivery(b *testing.B) {
 func TestRootDelegateAttentionDeliveryDoesNotRedecodeTranscriptPrefix(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	root := newSession(t,
-		withDir(stateDir),
-		withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}),
-	)
+	root := newDepthOneSession(t, stateDir)
 	appendBulkHistory(t, root.attachedTranscript(), 256<<10)
 	deliverAndConsumeRootAttention(t, root, "delegate:dlg_prefix/delivery/1")
 

@@ -1148,10 +1148,7 @@ func enqueueCompletedJobNotification(t *testing.T, sess *Session, jobID string) 
 // the MODEL.
 func TestNotificationTurn_DrivesModelRequestWithReminder(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.FinalResponse("ack") })
-	c.Register(adapter)
+	dir, c, adapter := newAckFakeClient(t)
 	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
 		StateDir:         t.TempDir(),
 		MaxSubagentDepth: 1,
@@ -3159,7 +3156,7 @@ func TestSystemEventWireFixtures(t *testing.T) {
 		},
 		{
 			Case: "approval-allowed",
-			Note: "A NOTICE entry for a human's Allow on a sandbox escalation (session_escalation.go recordNotice): raw.approvalDecision carries the decision, startedAt when it was made.",
+			Note: "A NOTICE entry for a human's Allow on a sandbox escalation (session_notifications.go recordNotice): raw.approvalDecision carries the decision, startedAt when it was made.",
 			Item: noticed(t, "approval-allowed", 1, schema.Turn{Kind: schema.TurnNotice, Timestamp: wireFixtureStart, Notice: &schema.NoticeInfo{
 				Kind:             schema.NoticeApprovalDecision,
 				ApprovalDecision: &schema.ApprovalDecisionNotice{EscalationID: "esc_1_a", Approved: true, Tool: "write_file", Kind: "file_tool", DeniedPath: "/Users/j/sites/docs/index.md"},

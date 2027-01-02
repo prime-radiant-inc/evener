@@ -170,7 +170,7 @@ type Snapshot struct {
 	// Five runtime sites SET it, each while holding this store's serializer:
 	// AcceptClientMutationStart and claimClientMutationStart for turns a client
 	// asked for, popQueueHead for one claimed off the input queue,
-	// claimSteeringCarrierInput (session_client_mutation_queue.go) for the turn
+	// claimSteeringCarrierInput (session_client_mutation.go) for the turn
 	// a steer is handed to, and mintRunningTurnID (session_execution.go) for
 	// the turns the agent starts for itself — a goal continuation and a
 	// notification wake — which have no mutation to name them and would

@@ -415,7 +415,7 @@ branch on `type` and `id`; only shell rows carry `job_id`.
 ### Delegation allowance (recursive delegation)
 
 A child receives one less than its parent's allowance by default.
-At allowance two or higher, the [live schema](../../agent/session_tool_definitions.go)
+At allowance two or higher, the [live schema](../../agent/session_tool_registry.go)
 offers an optional integer `delegation_allowance`. Set it to `0`
 to create a leaf. At allowance one the only legal grant is zero,
 so the schema omits the parameter.
@@ -735,7 +735,7 @@ stays outside both the managed job table and environment cleanup.
 The native direct tool uses `shelltool.DetachSupported`. It omits detached
 mode if the environment has no capability reporter.
 
-- [Session definitions](../../agent/session_tool_definitions.go)
+- [Session definitions](../../agent/session_tool_registry.go)
   narrow the profile and registry fallback at construction and on an
   [environment swap](../../agent/session_envwork.go). Read `s.env`
   directly while holding `s.mu`. A delegate uses its own environment.

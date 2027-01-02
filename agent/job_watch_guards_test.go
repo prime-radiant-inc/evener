@@ -1248,9 +1248,7 @@ func requireSettlementRetryAcknowledges(t *testing.T, fixture *stableWatchRuntim
 // receipt fences the receiver's stop forever, and closing the root waits out
 // the close budget.
 func TestCoalescedStableWatchFrameReleasesSupersededReceipt(t *testing.T) {
-	fixture := newStableWatchRuntimeFixture(t, nil)
-	onSessionEventKD(fixture.sourceJM, events.EventCommunicate, events.CommunicateData{Message: "first"})
-	first := fixture.requireOnePending(t).state
+	fixture, _, _, first := newStableWatchWithFirstCommunicate(t)
 	onSessionEventKD(fixture.sourceJM, events.EventCommunicate, events.CommunicateData{Message: "second"})
 	second := fixture.requireOnePending(t).state
 	if second.DeliveryID == first.DeliveryID {
@@ -1263,9 +1261,7 @@ func TestCoalescedStableWatchFrameReleasesSupersededReceipt(t *testing.T) {
 // over it keeps the first receipt through the supersede, then stands down
 // without an error and releases it: the newer frame carries the content on.
 func TestInFlightSupersededStableWatchFrameStandsDown(t *testing.T) {
-	fixture := newStableWatchRuntimeFixture(t, nil)
-	onSessionEventKD(fixture.sourceJM, events.EventCommunicate, events.CommunicateData{Message: "first"})
-	first := fixture.requireOnePending(t).state
+	fixture, _, _, first := newStableWatchWithFirstCommunicate(t)
 	if !fixture.sourceJM.claimWatchSendDelivery(first.DeliveryID) {
 		t.Fatal("claim first frame")
 	}
@@ -1286,9 +1282,7 @@ func TestInFlightSupersededStableWatchFrameStandsDown(t *testing.T) {
 // frame stopped being the current pending one, releases the receipt with its
 // claim: the coalescing commit left the receipt to it.
 func TestSupersededStableWatchReceiptReleasesWithEarlyExitClaim(t *testing.T) {
-	fixture := newStableWatchRuntimeFixture(t, nil)
-	onSessionEventKD(fixture.sourceJM, events.EventCommunicate, events.CommunicateData{Message: "first"})
-	first := fixture.requireOnePending(t).state
+	fixture, _, _, first := newStableWatchWithFirstCommunicate(t)
 	if !fixture.sourceJM.claimWatchSendDelivery(first.DeliveryID) {
 		t.Fatal("claim first frame")
 	}
@@ -1306,10 +1300,7 @@ func TestSupersededStableWatchReceiptReleasesWithEarlyExitClaim(t *testing.T) {
 // superseded deliverer still stands down without a staleness error, and its
 // receipt goes with its claim, leaving none behind.
 func TestSupersededStableWatchDelivererAfterReplacementDelivered(t *testing.T) {
-	fixture := newStableWatchRuntimeFixture(t, nil)
-	cfg := fixture.onlyWatchConfig(t)
-	onSessionEventKD(fixture.sourceJM, events.EventCommunicate, events.CommunicateData{Message: "first"})
-	first := fixture.requireOnePending(t).state
+	fixture, cfg, _, first := newStableWatchWithFirstCommunicate(t)
 	if !fixture.sourceJM.claimWatchSendDelivery(first.DeliveryID) {
 		t.Fatal("claim first frame")
 	}
@@ -1332,11 +1323,7 @@ func TestSupersededStableWatchDelivererAfterReplacementDelivered(t *testing.T) {
 // stands down without a staleness error, and its receipt still goes once the
 // coalesce and its claim have both finished.
 func TestSupersededStableWatchDelivererBeforeRuntimeCommit(t *testing.T) {
-	fixture := newStableWatchRuntimeFixture(t, nil)
-	cfg := fixture.onlyWatchConfig(t)
-	jm := fixture.sourceJM
-	onSessionEventKD(jm, events.EventCommunicate, events.CommunicateData{Message: "first"})
-	first := fixture.requireOnePending(t).state
+	fixture, cfg, jm, first := newStableWatchWithFirstCommunicate(t)
 	if !jm.claimWatchSendDelivery(first.DeliveryID) {
 		t.Fatal("claim first frame")
 	}
@@ -1557,11 +1544,7 @@ func TestFailedReplacementLeavesThePublishedFrameWithItsOwnFire(t *testing.T) {
 // no longer pending, so nothing would redeliver it: its receipt stays held
 // for a settlement retry, which acknowledges it on the next pass.
 func TestSupersededAcceptedFrameRetriesItsAcknowledgement(t *testing.T) {
-	fixture := newStableWatchRuntimeFixture(t, nil)
-	cfg := fixture.onlyWatchConfig(t)
-	jm := fixture.sourceJM
-	onSessionEventKD(jm, events.EventCommunicate, events.CommunicateData{Message: "first"})
-	first := fixture.requireOnePending(t).state
+	fixture, cfg, jm, first := newStableWatchWithFirstCommunicate(t)
 	if !jm.claimWatchSendDelivery(first.DeliveryID) {
 		t.Fatal("claim first frame")
 	}
@@ -1653,11 +1636,7 @@ func TestSupersededTranscribedCallerFrameKeepsItsFire(t *testing.T) {
 // dropping its receipt. The deliverer's state at that point is a noted failed
 // acknowledgement and no claim.
 func TestAcceptedFrameReplacedAfterItsClaimRetriesItsAcknowledgement(t *testing.T) {
-	fixture := newStableWatchRuntimeFixture(t, nil)
-	cfg := fixture.onlyWatchConfig(t)
-	jm := fixture.sourceJM
-	onSessionEventKD(jm, events.EventCommunicate, events.CommunicateData{Message: "first"})
-	first := fixture.requireOnePending(t).state
+	fixture, cfg, jm, first := newStableWatchWithFirstCommunicate(t)
 	if !jm.claimWatchSendDelivery(first.DeliveryID) {
 		t.Fatal("claim first frame")
 	}
@@ -1678,11 +1657,7 @@ func TestAcceptedFrameReplacedAfterItsClaimRetriesItsAcknowledgement(t *testing.
 // the hand-off and the failed acknowledgement) is retired: noting the failed
 // acknowledgement keeps nothing, so no note outlives it.
 func TestFailedAcknowledgementOfRetiredFrameKeepsNoNote(t *testing.T) {
-	fixture := newStableWatchRuntimeFixture(t, nil)
-	cfg := fixture.onlyWatchConfig(t)
-	jm := fixture.sourceJM
-	onSessionEventKD(jm, events.EventCommunicate, events.CommunicateData{Message: "first"})
-	first := fixture.requireOnePending(t).state
+	_, cfg, jm, first := newStableWatchWithFirstCommunicate(t)
 	jm.releaseStableWatchReceipt(first.DeliveryID)
 	jm.noteUnsettledWatchSend(cfg, first, false)
 	jm.mu.Lock()
@@ -1699,11 +1674,7 @@ func TestFailedAcknowledgementOfRetiredFrameKeepsNoNote(t *testing.T) {
 // coalesce's later promotion makes a second one, which nothing releases. So
 // the frame is never visible to drains without a remembered receipt.
 func TestCoalescedFramePublishedOnlyAfterItsReceiptIsPromoted(t *testing.T) {
-	fixture := newStableWatchRuntimeFixture(t, nil)
-	cfg := fixture.onlyWatchConfig(t)
-	jm := fixture.sourceJM
-	onSessionEventKD(jm, events.EventCommunicate, events.CommunicateData{Message: "first"})
-	first := fixture.requireOnePending(t).state
+	fixture, cfg, jm, first := newStableWatchWithFirstCommunicate(t)
 	visibleWithoutReceipt := false
 	jm.watchReceiptBoundary = func() {
 		for _, p := range jm.pendingWatchSendDeliveries() {
@@ -1771,11 +1742,7 @@ func TestAcceptedFrameKeepsItsRetryThroughAFailedSupersededRedelivery(t *testing
 // again: a later turn would adopt the finished exchange and count a fresh watch
 // event as deeper than it is, dropping it as runaway.
 func TestRedeliveryDoesNotResurrectAResolvedCause(t *testing.T) {
-	fixture := newStableWatchRuntimeFixture(t, nil)
-	cfg := fixture.onlyWatchConfig(t)
-	jm := fixture.sourceJM
-	onSessionEventKD(jm, events.EventCommunicate, events.CommunicateData{Message: "first"})
-	first := fixture.requireOnePending(t).state
+	fixture, cfg, jm, first := newStableWatchWithFirstCommunicate(t)
 	attentionID := watch.StableAttentionID(first)
 	// The receiver takes the frame, then the settlement write fails, which is
 	// what leaves the frame pending with an outstanding acknowledgement.
@@ -1816,11 +1783,7 @@ func TestRedeliveryDoesNotResurrectAResolvedCause(t *testing.T) {
 // so it keeps its receipt and goes to the settlement retry, which arms and
 // acknowledges it.
 func TestAcceptedFrameWithFailedArmRetriesAfterACoalesce(t *testing.T) {
-	fixture := newStableWatchRuntimeFixture(t, nil)
-	cfg := fixture.onlyWatchConfig(t)
-	jm := fixture.sourceJM
-	onSessionEventKD(jm, events.EventCommunicate, events.CommunicateData{Message: "first"})
-	first := fixture.requireOnePending(t).state
+	fixture, cfg, jm, first := newStableWatchWithFirstCommunicate(t)
 	armFailure := errors.New("arm failed")
 	jm.stableWatchArmFailure = func(string) error { return armFailure }
 	if _, err := jm.deliverPendingWatchSend(cfg, first, false); !errors.Is(err, armFailure) {
@@ -1839,11 +1802,7 @@ func TestAcceptedFrameWithFailedArmRetriesAfterACoalesce(t *testing.T) {
 // acknowledging it. While the arm keeps failing, the retry and the receipt
 // stay; once it succeeds the frame is armed, acknowledged and released.
 func TestSettlementRetryArmsBeforeItAcknowledges(t *testing.T) {
-	fixture := newStableWatchRuntimeFixture(t, nil)
-	cfg := fixture.onlyWatchConfig(t)
-	jm := fixture.sourceJM
-	onSessionEventKD(jm, events.EventCommunicate, events.CommunicateData{Message: "first"})
-	first := fixture.requireOnePending(t).state
+	fixture, cfg, jm, first := newStableWatchWithFirstCommunicate(t)
 	armFailure := errors.New("arm failed")
 	jm.stableWatchArmFailure = func(string) error { return armFailure }
 	if _, err := jm.deliverPendingWatchSend(cfg, first, false); !errors.Is(err, armFailure) {
@@ -3337,4 +3296,13 @@ func TestPersistPendingWatchSendBatchesCapOverflowEvictions(t *testing.T) {
 	if len(cfg.pending) != runtimeBefore {
 		t.Fatalf("failed batch changed runtime pending %d -> %d, want unchanged", runtimeBefore, len(cfg.pending))
 	}
+}
+
+func newStableWatchWithFirstCommunicate(t *testing.T) (*stableWatchRuntimeFixture, *watchConfig, *jobManager, jobstore.WatchSendState) {
+	t.Helper()
+	fixture := newStableWatchRuntimeFixture(t, nil)
+	cfg := fixture.onlyWatchConfig(t)
+	jm := fixture.sourceJM
+	onSessionEventKD(jm, events.EventCommunicate, events.CommunicateData{Message: "first"})
+	return fixture, cfg, jm, fixture.requireOnePending(t).state
 }

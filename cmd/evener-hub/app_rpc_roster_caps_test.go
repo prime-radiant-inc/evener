@@ -61,7 +61,7 @@ func TestLocalDaemonEntriesFromRosterCarriesProbeCapabilitiesAndApprovalFlags(t 
 
 // TestLocalDaemonEntriesFromRosterAliasesInheritNoAskOrApproval pins who owns
 // a pending question and a pending approval: the root session. ask_user and
-// sandbox escalation are both root-only (agent/session_escalation.go's
+// sandbox escalation are both root-only (agent/session_notifications.go's
 // escalationAllowed mirrors ask_user's gate), so an in-process child's entry
 // must never carry them: a copied flag would put the root's question on the
 // child's row, and a controller hub reading this hub's list would show it, and

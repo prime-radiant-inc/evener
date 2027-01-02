@@ -210,7 +210,7 @@ private struct ApprovalWords {
     var grant: Text
 
     // Wire values of SandboxEscalationRequested. Go writes them inline:
-    // the tools in agent/session_escalation.go (escalatableTools), the
+    // the tools in agent/session_notifications.go (escalatableTools), the
     // path floor there too, the kinds in agent/sandbox/escalation.go, and
     // the mode names in agent/sandbox/policy.go (modeNames).
     private static let readTool = "read_file"

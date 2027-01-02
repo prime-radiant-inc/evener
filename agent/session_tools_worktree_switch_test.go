@@ -558,35 +558,30 @@ func TestWorktreeSwitch_FailedDepartureUnlockGivesTargetLockBack(t *testing.T) {
 	})
 }
 
-func TestWorktreeSwitch_RejectsInvalidName(t *testing.T) {
+func TestWorktreeSwitch_ArgumentValidation(t *testing.T) {
 	t.Parallel()
-	r := newScriptedLaneRepo(t).wt()
-	_, err := r.switchOp(t, map[string]any{"name": "has space"})
-	if err == nil {
-		t.Fatal("expected switch to reject an invalid name")
+	cases := []struct {
+		name    string
+		args    map[string]any
+		wantErr string
+	}{
+		{"invalid_name", map[string]any{"name": "has space"}, ""},
+		{"nonexistent_name", map[string]any{"name": "never-created"}, "no worktree at"},
+		{"neither_name_nor_path", map[string]any{}, ""},
+		{"both_name_and_path", map[string]any{"name": "A", "path": "/tmp/x"}, ""},
 	}
-}
-
-func TestWorktreeSwitch_NonexistentNameErrors(t *testing.T) {
-	t.Parallel()
-	r := newScriptedLaneRepo(t).wt()
-	_, err := r.switchOp(t, map[string]any{"name": "never-created"})
-	if err == nil {
-		t.Fatal("expected switch to a non-existent managed worktree to fail")
-	}
-	if !strings.Contains(err.Error(), "no worktree at") {
-		t.Errorf("error = %q, want it to contain %q", err.Error(), "no worktree at")
-	}
-}
-
-func TestWorktreeSwitch_RequiresExactlyOneOfNameOrPath(t *testing.T) {
-	t.Parallel()
-	r := newScriptedLaneRepo(t).wt()
-	if _, err := r.switchOp(t, map[string]any{}); err == nil {
-		t.Error("expected an error when neither name nor path is given")
-	}
-	if _, err := r.switchOp(t, map[string]any{"name": "A", "path": "/tmp/x"}); err == nil {
-		t.Error("expected an error when both name and path are given")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newScriptedLaneRepo(t).wt()
+			_, err := r.switchOp(t, tc.args)
+			if err == nil {
+				t.Fatalf("expected switch error for %s", tc.name)
+			}
+			if tc.wantErr != "" && !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("error = %q, want it to contain %q", err.Error(), tc.wantErr)
+			}
+		})
 	}
 }
 

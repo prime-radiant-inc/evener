@@ -750,3 +750,26 @@ func TestShortTimestamp(t *testing.T) {
 		t.Fatalf("valid: %q", got)
 	}
 }
+
+func TestClassifyStopOutcome(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		previous jobstore.Status
+		rec      *jobstore.JobRecord
+		want     string
+	}{
+		{name: "already terminal", previous: jobstore.StatusCompleted, rec: &jobstore.JobRecord{Status: jobstore.StatusCompleted}, want: "already_terminal"},
+		{name: "nil record", previous: jobstore.StatusRunning, rec: nil, want: "stop_requested"},
+		{name: "non-terminal record", previous: jobstore.StatusRunning, rec: &jobstore.JobRecord{Status: jobstore.StatusRunning}, want: "stop_requested"},
+		{name: "cancelled by request", previous: jobstore.StatusRunning, rec: &jobstore.JobRecord{Status: jobstore.StatusCancelled}, want: "cancelled_by_request"},
+		{name: "completed during stop", previous: jobstore.StatusRunning, rec: &jobstore.JobRecord{Status: jobstore.StatusCompleted}, want: "completed_during_stop"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := ClassifyStopOutcome(tc.previous, tc.rec); got != tc.want {
+				t.Fatalf("ClassifyStopOutcome(%q, %+v) = %q, want %q", tc.previous, tc.rec, got, tc.want)
+			}
+		})
+	}
+}

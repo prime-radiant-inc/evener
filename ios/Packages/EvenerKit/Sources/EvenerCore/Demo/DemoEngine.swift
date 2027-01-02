@@ -257,7 +257,7 @@ extension DemoWorld {
     }
 
     /// The call is blocked by the sandbox until the person decides
-    /// (agent/session_escalation.go:335-358).
+    /// (agent/session_notifications.go).
     private func escalate(_ index: Int, in session: DemoSession) {
         guard let tool = session.playback?.round?.round.tools[index], let escalation = tool.escalation else { return }
         let number = nextEscalationNumber

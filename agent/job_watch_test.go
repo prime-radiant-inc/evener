@@ -329,24 +329,174 @@ func onlyWatchConfigForTest(t *testing.T, jm *jobManager) *watchConfig {
 	panic("unreachable")
 }
 
-func TestConfigureWatchRequiresCondition(t *testing.T) {
+func TestConfigureWatchRejectsInvalidRequests(t *testing.T) {
 	t.Parallel()
-	jm := newTestJM(t)
-	_, err := jm.configureWatch(watch.Request{Target: "caller"})
-	if err == nil {
-		t.Fatal("a watch with no condition and clear=false must error")
-	}
-}
-
-func TestConfigureWatchRejectsNegativeProgressInterval(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	_, err := jm.configureWatch(watch.Request{Target: "caller", ProgressIntervalMS: -1})
-	if err == nil {
-		t.Fatal("negative progress interval must error")
-	}
-	if !strings.Contains(err.Error(), "progress_interval_ms must be non-negative") {
-		t.Fatalf("error = %v, want progress_interval_ms validation", err)
+	for _, tc := range []struct {
+		name  string
+		req   watch.Request
+		reqs  []watch.Request
+		want  string
+		check func(t *testing.T, err error)
+	}{
+		{
+			name: "empty target",
+			req:  watch.Request{Target: ""},
+		},
+		{
+			name: "missing condition",
+			req:  watch.Request{Target: "caller"},
+		},
+		{
+			name: "negative progress interval",
+			req:  watch.Request{Target: "caller", ProgressIntervalMS: -1},
+			check: func(t *testing.T, err error) {
+				if !strings.Contains(err.Error(), "progress_interval_ms must be non-negative") {
+					t.Fatalf("error = %v, want progress_interval_ms validation", err)
+				}
+			},
+		},
+		{
+			name: "unknown concrete target",
+			req:  watch.Request{Target: "job_does_not_exist", OutputMatch: "ready"},
+		},
+		{
+			name: "assistant.message event",
+			req:  watch.Request{Target: "caller", Events: []string{"assistant.message"}},
+			check: func(t *testing.T, err error) {
+				if !strings.Contains(err.Error(), "assistant.message is not watchable") || !strings.Contains(err.Error(), "use communicate") {
+					t.Fatalf("error = %v, want assistant.message/communicate guidance", err)
+				}
+			},
+		},
+		{
+			name: "output_match on session targets",
+			check: func(t *testing.T, err error) {
+				if !strings.Contains(err.Error(), "output_match watches concrete job output") {
+					t.Fatalf("error = %v, want output_match concrete-target validation", err)
+				}
+			},
+			reqs: []watch.Request{
+				{Target: "caller", OutputMatch: "ready"},
+				{Target: "*", OutputMatch: "ready"},
+			},
+		},
+		{
+			name: "output_match on caller communicate repair shape",
+			req:  watch.Request{Target: "caller", OutputMatch: "APPROVAL_REQUEST", Events: []string{"communicate"}},
+			check: func(t *testing.T, err error) {
+				if !strings.Contains(err.Error(), `source="parent"`) ||
+					!strings.Contains(err.Error(), `events ["communicate"]`) ||
+					!strings.Contains(err.Error(), "`communicate` (`next=\"send_and_end_turn\"`)") {
+					t.Fatalf("error = %v, want communicate repair shape", err)
+				}
+			},
+		},
+		{
+			name: "event_filter without events",
+			req:  watch.Request{Target: watch.Caller, EventFilter: &watch.EventFilter{ToolName: "read_file"}},
+			want: "event_filter requires events naming assistant.tool",
+		},
+		{
+			name: "event_filter wrong event",
+			req:  watch.Request{Target: watch.Caller, Events: []string{"communicate"}, EventFilter: &watch.EventFilter{ToolName: "read_file"}},
+			want: `source="parent"`,
+		},
+		{
+			name: "event_filter wildcard event",
+			req:  watch.Request{Target: watch.Caller, Events: []string{"*"}, EventFilter: &watch.EventFilter{Status: "ok"}},
+			want: `event_filter matches assistant.tool events`,
+		},
+		{
+			name: "event_filter bad status",
+			req:  watch.Request{Target: watch.Caller, Events: []string{"assistant.tool"}, EventFilter: &watch.EventFilter{Status: "pending"}},
+			want: `event_filter.status must be "ok" or "error"`,
+		},
+		{
+			name: "session event watch with progress",
+			req: watch.Request{
+				Target:             watch.Caller,
+				ProgressIntervalMS: watch.MinProgressIntervalMS,
+				Events:             []string{"assistant.tool"},
+				EventFilter:        &watch.EventFilter{ToolName: "read_file", Status: "ok"},
+				ReceiverSessionID:  "child_session",
+				ReceiverDelegateID: "dlg_child",
+			},
+			check: func(t *testing.T, err error) {
+				if !strings.Contains(err.Error(), "session event watches use events/event_filter/every") {
+					t.Fatalf("error = %v, want session event/progress mode guidance", err)
+				}
+			},
+		},
+		{
+			name: "every with multiple events",
+			req:  watch.Request{Target: "caller", Events: []string{"communicate", "job.notification"}, Every: 2},
+			check: func(t *testing.T, err error) {
+				if !strings.Contains(err.Error(), "every requires events naming exactly one kind") {
+					t.Fatalf("error = %v, want every requires events naming exactly one kind", err)
+				}
+			},
+		},
+		{
+			name: "every without events",
+			req:  watch.Request{Target: "caller", Every: 2},
+			check: func(t *testing.T, err error) {
+				if !strings.Contains(err.Error(), "every with no events has nothing to fire on") {
+					t.Fatalf("error = %v, want every with no events has nothing to fire on", err)
+				}
+			},
+		},
+		{
+			name: "bare every one",
+			req:  watch.Request{Target: "caller", Every: 1},
+			check: func(t *testing.T, err error) {
+				if !strings.Contains(err.Error(), "nothing to watch") {
+					t.Fatalf("error = %v, want nothing to watch", err)
+				}
+			},
+		},
+		{
+			name: "negative every",
+			reqs: []watch.Request{
+				{Target: "caller", Events: []string{"communicate"}, Every: -3},
+				{Target: "caller", Events: []string{"communicate", "job.notification"}, Every: -3},
+				{Target: "caller", Events: []string{"*"}, Every: -3},
+			},
+			check: func(t *testing.T, err error) {
+				if !strings.Contains(err.Error(), "every must be a positive count") {
+					t.Fatalf("error = %v, want every must be a positive count", err)
+				}
+			},
+		},
+		{
+			name: "every with wildcard event",
+			req:  watch.Request{Target: "caller", Events: []string{"*"}, Every: 3},
+			check: func(t *testing.T, err error) {
+				if !strings.Contains(err.Error(), "concrete event kind") {
+					t.Fatalf("error = %v, want rejection naming concrete event kind requirement", err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			reqs := tc.reqs
+			if len(reqs) == 0 {
+				reqs = []watch.Request{tc.req}
+			}
+			for _, req := range reqs {
+				jm := newTestJM(t)
+				res, err := jm.configureWatch(req)
+				if err == nil || res.Watching || jm.watchCount() != 0 {
+					t.Fatalf("configureWatch(%+v) = (%+v, %v), live watches = %d; want error and zero watches", req, res, err, jm.watchCount())
+				}
+				if tc.want != "" && !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("error = %v, want %q", err, tc.want)
+				}
+				if tc.check != nil {
+					tc.check(t, err)
+				}
+			}
+		})
 	}
 }
 
@@ -360,15 +510,6 @@ func TestConfigureWatchClampsProgressInterval(t *testing.T) {
 	}
 	if res.ProgressIntervalMS != watch.MinProgressIntervalMS {
 		t.Fatalf("progress interval = %d, want %d", res.ProgressIntervalMS, watch.MinProgressIntervalMS)
-	}
-}
-
-func TestConfigureWatchTargetNotFound(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	_, err := jm.configureWatch(watch.Request{Target: "job_does_not_exist", OutputMatch: "ready"})
-	if err == nil {
-		t.Fatal("an unknown concrete job target must error (target_not_found)")
 	}
 }
 
@@ -626,23 +767,6 @@ func TestConfigureWatchCollapsesDuplicateEventNames(t *testing.T) {
 	}
 }
 
-func TestConfigureWatchRejectsAssistantMessageEvent(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-
-	_, err := jm.configureWatch(watch.Request{Target: "caller", Events: []string{"assistant.message"}})
-
-	if err == nil || !strings.Contains(err.Error(), "assistant.message is not watchable") {
-		t.Fatalf("error = %v, want assistant.message guidance", err)
-	}
-	if !strings.Contains(err.Error(), "use communicate") {
-		t.Fatalf("error = %v, want communicate guidance", err)
-	}
-	if jm.watchCount() != 0 {
-		t.Fatalf("watch count = %d, want 0", jm.watchCount())
-	}
-}
-
 func TestConfigureWatchRejectsImpossibleConcreteJobEventWatches(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
@@ -703,93 +827,61 @@ func TestJobWatchAliasTargetWithoutContextFailsTargetNotFound(t *testing.T) {
 	}
 }
 
-func TestConfigureWatchRejectsOutputMatchOnSessionTargets(t *testing.T) {
+func TestJobWatchSendToInvalidTarget(t *testing.T) {
 	t.Parallel()
-	jm := newTestJM(t)
-	for _, target := range []string{"caller", "*"} {
-		t.Run(target, func(t *testing.T) {
-			_, err := jm.configureWatch(watch.Request{Target: target, OutputMatch: "ready"})
+	for _, tc := range []struct {
+		name   string
+		sendTo func(t *testing.T, jm *jobManager) string
+		check  func(t *testing.T, err error)
+	}{
+		{
+			name:   "main alias",
+			sendTo: func(*testing.T, *jobManager) string { return "main" },
+			check: func(t *testing.T, err error) {
+				if !strings.Contains(err.Error(), "target_not_found") {
+					t.Fatalf("error = %v, want target_not_found", err)
+				}
+			},
+		},
+		{
+			name: "known shell job",
+			sendTo: func(t *testing.T, jm *jobManager) string {
+				observer, _ := jm.createShell(createShellOpts{Command: "observer"})
+				return observer.JobID
+			},
+			check: func(t *testing.T, err error) {
+				if !strings.Contains(err.Error(), "job_id is a job/turn handle") {
+					t.Fatalf("error = %v, want job_id guidance", err)
+				}
+			},
+		},
+		{
+			name:   "watched alias",
+			sendTo: func(*testing.T, *jobManager) string { return "watched" },
+			check: func(t *testing.T, err error) {
+				if !strings.Contains(err.Error(), "watched is not a v1 delivery target") {
+					t.Fatalf("error = %v, want watched alias rejection", err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			jm := newTestJM(t)
+			watched, _ := jm.createShell(createShellOpts{Command: "watched"})
+			_, err := jm.configureWatch(watch.Request{
+				Target:      watched.JobID,
+				OutputMatch: "ready",
+				Send:        &watch.Send{To: tc.sendTo(t, jm)},
+			})
 			if err == nil {
-				t.Fatal("session target output_match watch must error")
+				t.Fatal("expected send target validation error")
 			}
-			if !strings.Contains(err.Error(), "output_match watches concrete job output") {
-				t.Fatalf("error = %v, want output_match concrete-target validation", err)
+			tc.check(t, err)
+			if jm.watchCount() != 0 {
+				t.Fatalf("watch count = %d, want 0", jm.watchCount())
 			}
 		})
-	}
-}
-
-func TestConfigureWatchOutputMatchOnCallerCommunicateGivesRepairShape(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-
-	_, err := jm.configureWatch(watch.Request{Target: "caller", OutputMatch: "APPROVAL_REQUEST", Events: []string{"communicate"}})
-
-	if err == nil {
-		t.Fatal("caller communicate output_match watch must error")
-	}
-	if !strings.Contains(err.Error(), `source="parent"`) ||
-		!strings.Contains(err.Error(), `events ["communicate"]`) ||
-		!strings.Contains(err.Error(), "`communicate` (`next=\"send_and_end_turn\"`)") {
-		t.Fatalf("error = %v, want communicate repair shape", err)
-	}
-}
-
-func TestJobWatchSendToMainAliasFailsTargetNotFound(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-
-	_, err := jm.configureWatch(watch.Request{
-		Target:      rec.JobID,
-		OutputMatch: "ready",
-		Send:        &watch.Send{To: "main"},
-	})
-
-	if err == nil || !strings.Contains(err.Error(), "target_not_found") {
-		t.Fatalf("error = %v, want target_not_found", err)
-	}
-	if jm.watchCount() != 0 {
-		t.Fatalf("watch count = %d, want 0", jm.watchCount())
-	}
-}
-
-func TestJobWatchSendToKnownShellJobFailsJobIDGuidance(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	watched, _ := jm.createShell(createShellOpts{Command: "watched"})
-	observer, _ := jm.createShell(createShellOpts{Command: "observer"})
-
-	_, err := jm.configureWatch(watch.Request{
-		Target:      watched.JobID,
-		OutputMatch: "ready",
-		Send:        &watch.Send{To: observer.JobID},
-	})
-
-	if err == nil || !strings.Contains(err.Error(), "job_id is a job/turn handle") {
-		t.Fatalf("error = %v, want job_id guidance", err)
-	}
-	if jm.watchCount() != 0 {
-		t.Fatalf("watch count = %d, want 0", jm.watchCount())
-	}
-}
-
-func TestJobWatchSendToWatchedFailsV1TargetValidation(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	watched, _ := jm.createShell(createShellOpts{Command: "watched"})
-
-	_, err := jm.configureWatch(watch.Request{
-		Target:      watched.JobID,
-		OutputMatch: "ready",
-		Send:        &watch.Send{To: "watched"},
-	})
-
-	if err == nil || !strings.Contains(err.Error(), "watched is not a v1 delivery target") {
-		t.Fatalf("error = %v, want watched alias rejection", err)
-	}
-	if jm.watchCount() != 0 {
-		t.Fatalf("watch count = %d, want 0", jm.watchCount())
 	}
 }
 
@@ -875,190 +967,45 @@ func TestClearWatchRemovesIt(t *testing.T) {
 	}
 }
 
-func TestConfigureWatchRejectsUnsupportedEventFilterShapes(t *testing.T) {
+// every:1 is the semantic default (fire on each occurrence), so it must read as
+// unset rather than trip the single-kind or wildcard requirement.
+func TestConfigureWatchEveryOneIsDefault(t *testing.T) {
 	t.Parallel()
-	tests := []struct {
-		name string
-		args watch.Request
-		want string
+	for _, tc := range []struct {
+		name           string
+		events         []string
+		checkZeroEvery bool
 	}{
-		{
-			name: "without_events",
-			args: watch.Request{Target: watch.Caller, EventFilter: &watch.EventFilter{ToolName: "read_file"}},
-			want: "event_filter requires events naming assistant.tool",
-		},
-		{
-			name: "wrong_event",
-			args: watch.Request{Target: watch.Caller, Events: []string{"communicate"}, EventFilter: &watch.EventFilter{ToolName: "read_file"}},
-			want: `source="parent"`,
-		},
-		{
-			name: "wildcard_event",
-			args: watch.Request{Target: watch.Caller, Events: []string{"*"}, EventFilter: &watch.EventFilter{Status: "ok"}},
-			want: `event_filter matches assistant.tool events`,
-		},
-		{
-			name: "bad_status",
-			args: watch.Request{Target: watch.Caller, Events: []string{"assistant.tool"}, EventFilter: &watch.EventFilter{Status: "pending"}},
-			want: `event_filter.status must be "ok" or "error"`,
-		},
-	}
-
-	for _, tc := range tests {
+		{name: "multiple event kinds", events: []string{"communicate", "job.notification"}, checkZeroEvery: true},
+		{name: "wildcard events", events: []string{"*"}},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			jm := newTestJM(t)
-			_, err := jm.configureWatch(tc.args)
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("error = %v, want %q", err, tc.want)
+			rec, err := jm.createShell(createShellOpts{Command: "sleep 30"})
+			if err != nil {
+				t.Fatalf("create shell: %v", err)
 			}
-			if jm.watchCount() != 0 {
-				t.Fatalf("watch count = %d, want 0", jm.watchCount())
+			t.Cleanup(func() { finishRunningTestJob(t, jm, rec.JobID) })
+			res, err := jm.configureWatch(watch.Request{
+				Target: rec.JobID,
+				Events: tc.events,
+				Every:  1,
+				Send:   &watch.Send{To: watch.Caller},
+			})
+			if err != nil {
+				t.Fatalf("every:1 with %v must be accepted as the default gate: %v", tc.events, err)
+			}
+			if !res.Watching || jm.watchCount() != 1 {
+				t.Fatalf("result = %+v, watch count = %d, want watching and count 1", res, jm.watchCount())
+			}
+			if tc.checkZeroEvery {
+				observed, _ := jm.observeWatchByID(res.WatchID)
+				if observed == nil || observed.TriggerEvery != 0 {
+					t.Fatalf("observed = %+v, want installed watch with triggerEvery=0", observed)
+				}
 			}
 		})
-	}
-}
-
-func TestConfigureWatchRejectsSessionEventWatchWithProgress(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-
-	_, err := jm.configureWatch(watch.Request{
-		Target:             watch.Caller,
-		ProgressIntervalMS: watch.MinProgressIntervalMS,
-		Events:             []string{"assistant.tool"},
-		EventFilter: &watch.EventFilter{
-			ToolName: "read_file",
-			Status:   "ok",
-		},
-		ReceiverSessionID:  "child_session",
-		ReceiverDelegateID: "dlg_child",
-	})
-	if err == nil {
-		t.Fatal("session event watch with periodic progress must fail")
-	}
-	if !strings.Contains(err.Error(), "session event watches use events/event_filter/every") {
-		t.Fatalf("error = %v, want session event/progress mode guidance", err)
-	}
-}
-
-func TestConfigureWatchRejectsEveryWithMultipleEvents(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-
-	_, err := jm.configureWatch(watch.Request{
-		Target: "caller",
-		Events: []string{"communicate", "job.notification"},
-		Every:  2,
-	})
-	if err == nil || !strings.Contains(err.Error(), "every requires events naming exactly one kind") {
-		t.Fatalf("error = %v, want every requires events naming exactly one kind", err)
-	}
-	if jm.watchCount() != 0 {
-		t.Fatalf("watch count = %d, want 0", jm.watchCount())
-	}
-
-	// every>1 with zero events should also fail (no event to throttle).
-	_, err = jm.configureWatch(watch.Request{Target: "caller", Every: 2})
-	if err == nil || !strings.Contains(err.Error(), "every with no events has nothing to fire on") {
-		t.Fatalf("bare every with no events: error = %v, want every with no events has nothing to fire on", err)
-	}
-
-	// every:1 reads as unset, so bare every:1 is a watch with no condition.
-	_, err = jm.configureWatch(watch.Request{Target: "caller", Every: 1})
-	if err == nil || !strings.Contains(err.Error(), "nothing to watch") {
-		t.Fatalf("bare every:1: error = %v, want nothing to watch", err)
-	}
-}
-
-// A negative every is not the same request as an absent one: it asks for a
-// throttle the daemon cannot honour. Accepting it and installing an unthrottled
-// watch delivers every matching event to a caller who asked for one in N, and
-// because the single-kind rule was gated on every>0, it also slipped a throttle
-// past the shapes that rule exists to refuse.
-func TestConfigureWatchRejectsNegativeEvery(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-
-	for _, events := range [][]string{{"communicate"}, {"communicate", "job.notification"}, {"*"}} {
-		_, err := jm.configureWatch(watch.Request{Target: "caller", Events: events, Every: -3})
-		if err == nil || !strings.Contains(err.Error(), "every must be a positive count") {
-			t.Fatalf("events %v with every:-3: error = %v, want every must be a positive count", events, err)
-		}
-		if jm.watchCount() != 0 {
-			t.Fatalf("events %v: watch count = %d, want 0 after a negative every was refused", events, jm.watchCount())
-		}
-	}
-}
-
-// every:1 is the semantic default (fire on each occurrence), so it must read as
-// unset rather than trip the single-kind requirement — models legitimately send
-// every:1 alongside multiple event kinds.
-func TestConfigureWatchEveryOneReadsAsUnset(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	rec, err := jm.createShell(createShellOpts{Command: "sleep 30"})
-	if err != nil {
-		t.Fatalf("create shell: %v", err)
-	}
-	t.Cleanup(func() { finishRunningTestJob(t, jm, rec.JobID) })
-	res, err := jm.configureWatch(watch.Request{
-		Target: rec.JobID,
-		Events: []string{"communicate", "job.notification"},
-		Every:  1,
-		Send:   &watch.Send{To: watch.Caller},
-	})
-	if err != nil {
-		t.Fatalf("every:1 with multiple event kinds must be accepted as the default gate: %v", err)
-	}
-	if !res.Watching {
-		t.Fatalf("result = %+v, want watching", res)
-	}
-
-	observed, _ := jm.observeWatchByID(res.WatchID)
-	if observed == nil {
-		t.Fatal("watch must be installed")
-	}
-	if observed.TriggerEvery != 0 {
-		t.Fatalf("triggerEvery = %d, want 0 (every:1 reads as unset)", observed.TriggerEvery)
-	}
-}
-
-func TestConfigureWatchEveryOneAllowsWildcardEvents(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	rec, err := jm.createShell(createShellOpts{Command: "sleep 30"})
-	if err != nil {
-		t.Fatalf("create shell: %v", err)
-	}
-	t.Cleanup(func() { finishRunningTestJob(t, jm, rec.JobID) })
-	_, err = jm.configureWatch(watch.Request{
-		Target: rec.JobID,
-		Events: []string{"*"},
-		Every:  1,
-		Send:   &watch.Send{To: watch.Caller},
-	})
-	if err != nil {
-		t.Fatalf("every:1 with wildcard events must be accepted as the default gate: %v", err)
-	}
-	if jm.watchCount() != 1 {
-		t.Fatalf("watch count = %d, want 1", jm.watchCount())
-	}
-}
-
-func TestConfigureWatchRejectsEveryWithWildcardEvent(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-
-	_, err := jm.configureWatch(watch.Request{
-		Target: "caller",
-		Events: []string{"*"},
-		Every:  3,
-	})
-	if err == nil || !strings.Contains(err.Error(), "concrete event kind") {
-		t.Fatalf("error = %v, want rejection naming concrete event kind requirement", err)
-	}
-	if jm.watchCount() != 0 {
-		t.Fatalf("watch count = %d, want 0", jm.watchCount())
 	}
 }
 
@@ -1771,16 +1718,7 @@ func TestJobProvenanceForWatch(t *testing.T) {
 	}
 }
 
-// configureWatch rejects an empty target before any normalization.
-func TestS1Cov_configureWatch_EmptyTarget(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	if res, err := jm.configureWatch(watch.Request{Target: ""}); err == nil || res.Watching || jm.watchCount() != 0 {
-		t.Fatalf("configure empty target = (%+v, %v), live watches = %d", res, err, jm.watchCount())
-	}
-}
-
-func TestS1Cov_validateWatchTarget_CorruptLog(t *testing.T) {
+func TestValidateWatchTargetCorruptLog(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	now := jm.now()
@@ -1997,31 +1935,32 @@ func TestConfigureWatchOnARunningJobWithAClosedStoreInstallsNothing(t *testing.T
 	}
 }
 
-func TestS1Cov_configureWatch_RegisterAppendFailure(t *testing.T) {
+func TestConfigureWatchRegistrationAppendFailure(t *testing.T) {
 	t.Parallel()
-	checkWatchRegistrationFailure(t, watch.Caller)
-}
-
-func TestW2Watch_configureWatchRegisteredAppendError(t *testing.T) {
-	t.Parallel()
-	checkWatchRegistrationFailure(t, "*")
-}
-
-func checkWatchRegistrationFailure(t *testing.T, target string) {
-	t.Helper()
-	jm := newTestJM(t)
-	t.Cleanup(func() { closeJobJournal(t, jm.store) })
-	fault := errors.New("injected watch-registered append failure")
-	w2watch_failAppendEventsOnKind(jm, jobstore.EventWatchRegistered, fault)
-	res, err := jm.configureWatch(watch.Request{Target: target, Events: []string{"job.notification"}})
-	if !errors.Is(err, fault) {
-		t.Fatalf("configureWatch error = %v, want registration failure", err)
-	}
-	if installed := jm.watchCount(); res.Watching || res.Fired || installed != 0 {
-		t.Fatalf("failed registration returned %+v with %d live watches", res, installed)
-	}
-	if records, err := jm.store.LoadWatches(); err != nil || len(records) != 0 {
-		t.Fatalf("durable watches after failed registration = (%+v, %v), want none", records, err)
+	for _, tc := range []struct {
+		name   string
+		target string
+	}{
+		{name: "caller", target: watch.Caller},
+		{name: "wildcard", target: "*"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			jm := newTestJM(t)
+			t.Cleanup(func() { closeJobJournal(t, jm.store) })
+			fault := errors.New("injected watch-registered append failure")
+			w2watch_failAppendEventsOnKind(jm, jobstore.EventWatchRegistered, fault)
+			res, err := jm.configureWatch(watch.Request{Target: tc.target, Events: []string{"job.notification"}})
+			if !errors.Is(err, fault) {
+				t.Fatalf("configureWatch error = %v, want registration failure", err)
+			}
+			if installed := jm.watchCount(); res.Watching || res.Fired || installed != 0 {
+				t.Fatalf("failed registration returned %+v with %d live watches", res, installed)
+			}
+			if records, err := jm.store.LoadWatches(); err != nil || len(records) != 0 {
+				t.Fatalf("durable watches after failed registration = (%+v, %v), want none", records, err)
+			}
+		})
 	}
 }
 

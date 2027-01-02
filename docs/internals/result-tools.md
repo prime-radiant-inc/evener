@@ -72,7 +72,7 @@ last among intrinsic tools so it can check what the session already owns.
   errors from this step during construction. After success, remove the canonical
   entry if the name changed. Leaving it in the registry advertises an
   unwired tool. Mutating the cached copy could change another session.
-- [`profileWireToolDefs`](../../agent/session_tool_definitions.go) applies
+- [`profileWireToolDefs`](../../agent/session_tool_registry.go) applies
   the same rename before comparing profile and advertised tools for the
   prompt. Renaming the tool must leave `communicate` off the list of
   unavailable tools.

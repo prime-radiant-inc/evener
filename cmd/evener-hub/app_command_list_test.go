@@ -234,7 +234,7 @@ func TestHubCommandList_MultiplePluginsSortedByName(t *testing.T) {
 // is fail-soft (finding #4): a broken/mid-edit plugin dir alongside a healthy
 // one must not abort the whole catalog with an error. This mirrors the
 // fail-soft loading session init already does for the exact same reason
-// (loadPluginsFailSoft in agent/session_plugins.go) — command/list must not
+// (loadPluginsFailSoft in agent/session_skills.go) — command/list must not
 // reintroduce the fragility that fix closed.
 func TestHubCommandList_BrokenPluginDirDoesNotBrickCatalog(t *testing.T) {
 	brokenDir := t.TempDir() // no .claude-plugin/plugin.json at all: Load fails.

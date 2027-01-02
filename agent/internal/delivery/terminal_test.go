@@ -580,3 +580,32 @@ func TestWatchSendTokenNotificationCopiesProvenance(t *testing.T) {
 		t.Fatalf("notification provenance = %p, want a distinct copy of %p", note.Provenance, state.Provenance)
 	}
 }
+
+func TestLimitWatchText(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("x", 100)
+	for _, tc := range []struct {
+		name      string
+		text      string
+		maxChars  int
+		want      string
+		wantRunes int
+	}{
+		{name: "no limit", text: "hello", maxChars: 0, want: "hello"},
+		{name: "within limit", text: "hello", maxChars: 10, want: "hello"},
+		{name: "truncated with indicator", text: long, maxChars: 20, want: "xxxxxxxx\n[truncated]", wantRunes: 20},
+		{name: "limit smaller than indicator", text: long, maxChars: 3, want: "xxx", wantRunes: 3},
+		{name: "multibyte whole runes", text: "αβγδεζηθικλμνξοπρστυφχψω", maxChars: 15, want: "αβγ\n[truncated]", wantRunes: 15},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := LimitWatchText(tc.text, tc.maxChars)
+			if got != tc.want {
+				t.Fatalf("LimitWatchText(%q, %d) = %q (%d runes), want %q", tc.text, tc.maxChars, got, len([]rune(got)), tc.want)
+			}
+			if tc.wantRunes > 0 && len([]rune(got)) != tc.wantRunes {
+				t.Fatalf("len([]rune(%q)) = %d, want %d", got, len([]rune(got)), tc.wantRunes)
+			}
+		})
+	}
+}

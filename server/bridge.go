@@ -78,7 +78,7 @@ import (
 // The other direction — a facet that SAMPLES under a lock an emitter holds —
 // has no self-deadlock to lean on and needed its own mechanism. Four locks are
 // held across live emits TODAY: Session.queueEventsMu
-// (agent/session_client_mutation_queue.go's reflectDurableInputQueue,
+// (agent/session_client_mutation.go's reflectDurableInputQueue,
 // agent/session_queue.go's popSteeringHead), queuePersistMu
 // (persistQueuesSnapshot), responseSideEffectsMu (agent/session_tools.go's
 // TOOL_CALL_END and its output-delta chunk loop, the highest-volume emit in the

@@ -124,7 +124,7 @@ func TestErrorAndSkippedToolResults(t *testing.T) {
 		t.Fatalf("SkippedToolResult(Canceled) = %+v", canceled)
 	}
 	other := SkippedToolResult(call, errors.New("paused"))
-	if !other.IsError || !strings.Contains(other.Output, "paused") {
+	if !other.IsError || other.CallID != call.ID || other.ToolName != call.Name || !strings.Contains(other.Output, "paused") {
 		t.Fatalf("SkippedToolResult(paused) = %+v", other)
 	}
 }

@@ -11,7 +11,7 @@ import (
 )
 
 // A memory-context message is one <system-notification> block that
-// agent/session_memory.go appends at a turn boundary. This file owns both its
+// agent/session_notes.go appends at a turn boundary. This file owns both its
 // wording and its parsing, so the producer and the projector cannot drift
 // apart. Inside the block, blank lines separate the preamble (said once) from
 // one section per thing a scope has to report:

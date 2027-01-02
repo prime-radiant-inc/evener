@@ -266,7 +266,7 @@ func TestASteerWhoseWakeNeverRanDoesNotHoldUpTheNextMessage(t *testing.T) {
 //
 // What this test settles is whether that gap actually strands the steering
 // today, or whether it is already closed by wakeForPendingSteering's
-// unconditional kick (agent/session_client_mutation_queue.go) -- added, per
+// unconditional kick (agent/session_client_mutation.go) -- added, per
 // its own doc comment, for exactly this race ("a turn can pass its final
 // steering drain and still own the turn id, so a steer arriving in that
 // window would be skipped ... and then never looked at again"). The turn

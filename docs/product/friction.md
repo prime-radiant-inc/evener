@@ -644,7 +644,7 @@ already pin against ordinary idle retirement, so this concerns runtime
 replacement/crash restoration rather than every idle transition.
 
 **Evidence.** [Goal restoration](../../agent/session_restore.go),
-[continuation callback wiring](../../agent/session_goal.go#L158), and daemon
+[continuation callback wiring](../../agent/session_notes.go#L1019), and daemon
 [wiring](../../cmd/evener/serve_bridge.go#L174) load and wire without a restore wake.
 Existing goal/ask tests distinguish persisted state from pending-question holds.
 
@@ -1166,7 +1166,7 @@ continue working throughout.
 and [RegisterTools](../../agent/internal/mcp/manager.go#L391) leave a
 first-connect failure unregistered; [RetryFailed](../../agent/internal/mcp/manager.go#L560)
 redials it and reports the recovery.
-[retryFailedMCP](../../agent/session_plugins.go) applies the tool policy and
+[retryFailedMCP](../../agent/session_skills.go) applies the tool policy and
 rebuilds the caches, and the round loop calls it before each round's request.
 `TestNewManager_SiblingSurvivesFailure` is a useful isolation control;
 the recovery itself is covered by the session-level tests against the stdio
@@ -1240,9 +1240,9 @@ delegates cannot escalate to the parent through it. Repeated approved file work
 can require repeated decisions. A batch patch applies its operations in order,
 so a permission error on a later one can follow successful earlier edits.
 
-**Evidence.** [Invocation grant](../../agent/session_escalation.go#L60),
-[eligibility/tool gates](../../agent/session_escalation.go#L107), and
-[rerun](../../agent/session_escalation.go#L231) define the limit.
+**Evidence.** [Invocation grant](../../agent/session_notifications.go#L616),
+[eligibility/tool gates](../../agent/session_notifications.go#L661), and
+[rerun](../../agent/session_notifications.go#L784) define the limit.
 The [ApplyPatch loop](../../agent/internal/tool/apply_patch.go#L28) applies each
 operation in order and returns on the first error. Consecutive update sections
 on one file are applied together, so a later section's error follows the
