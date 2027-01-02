@@ -167,6 +167,8 @@ public final class TranscriptPresentation {
     @ObservationIgnored private var ownWaiting: Set<String> = []
     @ObservationIgnored private var closed = false
     @ObservationIgnored private var arrangedInstance: SessionTranscript.DisplayIdentity?
+    /// The wire cursor can move ahead of the blocks while a reply parses.
+    @ObservationIgnored private var arrangedOlderCursor: String?
 
     private struct FindNavigation: Sendable {
         let direction: Int
@@ -776,7 +778,7 @@ public final class TranscriptPresentation {
         let words = findWords(find.query)
         guard !words.isEmpty else { return }
         let blocks = blocks.map(TranscriptMatch.searchBlock)
-        let olderCursor = thread.model?.olderCursor
+        let olderCursor = arrangedOlderCursor
         let searcher = findSearcher
         findSearch = Task { [weak self] in
             let matches = await searcher.matches(of: words, in: blocks)
@@ -811,7 +813,7 @@ public final class TranscriptPresentation {
         findNavigationDeferred = findNeedsRefresh && !pendingFindNavigation.isEmpty && !findNavigationDeferred
         if searchingEarlier {
             // Search a page that arrived during the scan before deciding to wrap.
-            if !findNeedsRefresh || olderCursor == thread.model?.olderCursor {
+            if olderCursor == thread.model?.olderCursor {
                 continueSearchingEarlier()
             }
         } else if !findNavigationDeferred {
@@ -1173,8 +1175,9 @@ public final class TranscriptPresentation {
                 ?? blocks[old...].first(where: { remaining.contains($0.id) })?.id
                 ?? blocks[..<old].last(where: { remaining.contains($0.id) })?.id
         }
-        if arranged != blocks {
+        if arranged != blocks || arrangedOlderCursor != thread.model?.olderCursor {
             blocks = arranged
+            arrangedOlderCursor = thread.model?.olderCursor
             findNeedsRefresh = find != nil
         }
         updateBodyDemand(rows: transcript.searchRows ?? rows, blocks: arranged)

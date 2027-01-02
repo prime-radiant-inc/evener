@@ -655,8 +655,8 @@ struct TranscriptPresentationTests {
         #expect(after.searchText == "alpha needle")
     }
 
-    @Test(arguments: [false, true])
-    func findEarlierPagingContinuesWhileStreamingAdvancesBlocks(_ streamFirst: Bool) async throws {
+    @Test(arguments: [false, true], ["userMessage", "agentMessage"])
+    func findEarlierPagingContinuesWhileStreamingAdvancesBlocks(_ streamFirst: Bool, _ type: String) async throws {
         let (wire, hub, handle) = try await indexedSearchConversation(
             latestTurn: Kit.turn("dense", 31, denseFindItems()))
         defer { handle.release(); hub.shutDown() }
@@ -680,8 +680,12 @@ struct TranscriptPresentationTests {
                 $0.text = "floofmark alpha e"
             },
             Kit.item("older", 1) {
-                $0.type = "userMessage"
+                $0.type = type
                 $0.text = "floofmark sigma e"
+                if type == "agentMessage" {
+                    // Keep the reply parsing past the scan without adding more hits.
+                    $0.text += "\n\n" + String(repeating: "- **task** `swift` [ok](#ok)\n", count: 3000)
+                }
             },
         ])
         func deliverPage() async throws {
