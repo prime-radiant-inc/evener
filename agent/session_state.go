@@ -134,7 +134,7 @@ func (s *Session) restingWireState() string {
 // turn, or when the failure recorded no diagnostic (a legacy entry): the row
 // still reads Failed, and there is nothing more to say.
 //
-// While a model call waits out a usage limit (session_quota_wait.go) the
+// While a model call waits out a usage limit (session_stream.go) the
 // session is busy in its turn, not resting, and this is that limit's summary
 // instead: the failure the call met, and when it resumes by itself.
 func (s *Session) RestingFailure() *appwire.ThreadFailure {

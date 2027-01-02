@@ -171,7 +171,7 @@ type Snapshot struct {
 	// AcceptClientMutationStart and claimClientMutationStart for turns a client
 	// asked for, popQueueHead for one claimed off the input queue,
 	// claimSteeringCarrierInput (session_client_mutation.go) for the turn
-	// a steer is handed to, and mintRunningTurnID (session_active_turn.go) for
+	// a steer is handed to, and mintRunningTurnID (session_execution.go) for
 	// the turns the agent starts for itself — a goal continuation and a
 	// notification wake — which have no mutation to name them and would
 	// otherwise publish an id these preconditions reject. The accept side names it only when the slot is FREE:

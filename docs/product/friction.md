@@ -482,7 +482,7 @@ retries, its `ActiveTurnID` can keep rejecting new messages after storage heals.
 Snapshot loading already removes demonstrably orphaned running-only IDs, but
 normal admission does not. Restart or an interrupt-style clear can recover it.
 
-**Evidence.** [release and scheduled retry](../../agent/session_active_turn.go#L242),
+**Evidence.** [release and scheduled retry](../../agent/session_execution.go#L1279),
 the [retry budget](../../agent/session.go#L1056), and load-time
 [forgetRunningTurnNoOneOwns](../../agent/internal/mutationstore/persist.go).
 Existing `TestReleaseRunningTurnIDRecoversFromARefusedWrite`,

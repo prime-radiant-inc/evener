@@ -2,6 +2,8 @@ package agent
 
 import (
 	"bytes"
+	"cmp"
+	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -19,7 +21,11 @@ import (
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/frontmatter"
+	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/shelltool"
+	"primeradiant.com/evener/agent/internal/skillstate"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/workspace"
 	"primeradiant.com/evener/agent/plugin"
@@ -638,4 +644,560 @@ func unreadableAppendWarning(paths []string) string {
 		return ""
 	}
 	return "system prompt append file(s) could not be read and were skipped: " + strings.Join(paths, ", ")
+}
+
+// promptData is the template context for system prompt rendering.
+// Assembled from session state; not a source of truth.
+type promptData struct {
+	// Resolution context
+	NonInteractive           bool
+	BaseInstructionsOverride string
+	// IsSubagent is true for a delegate session (isSubagentSession: a live
+	// spawn, or a session whose persisted meta marks it a subagent, never a
+	// forked root): delegates get their own delegation guidance and none of
+	// the root-only sections.
+	IsSubagent bool
+	// ToolsOnlyChild identifies a hosted ACP child with a per-prompt deadline.
+	ToolsOnlyChild bool
+	// SuppliedWorktree marks a delegate working in a worktree of its own.
+	SuppliedWorktree bool
+	// InteractiveEntityLinks is true for an interactive human-partner root
+	// session (isInteractiveRoot); one-shot/headless sessions (including
+	// --ask-responder) and subagents never receive this guidance.
+	InteractiveEntityLinks bool
+	// Surface is the provider surface the session's profile speaks
+	// ("openai", "anthropic", ...), for surface-specific guidance.
+	Surface string
+	// Role is the resolved role body: the role prompt override, or the bundled
+	// agent definition's body without its frontmatter.
+	Role string
+	// TurnEndsProcess is true in a one-shot run (`evener run`, and every
+	// delegate under it): the process exits once the turn's work drains, so a
+	// background shell job still running then is stopped instead of waking the
+	// session later.
+	TurnEndsProcess bool
+	// DetachSupported gates the Background work detach guidance, like the shell
+	// schema's mode: a wrapper-backed environment refuses DetachCommand
+	// (#4922), so the prompt must not send the model to detached.
+	DetachSupported bool
+	// MemoryRead gates the memory guidance section: memory is enabled, bound,
+	// and memory_read is callable. MemorySearch additionally requires
+	// memory_search.
+	MemoryRead   bool
+	MemorySearch bool
+	// MemorySaves is true when the session may be told to save memory (the
+	// memory save tools are callable).
+	MemorySaves bool
+	// ProjectMemory is true when memory is readable and a project id is set.
+	ProjectMemory bool
+
+	// Environment
+	WorkingDir      string
+	IsGitRepo       bool
+	GitBranch       string
+	Platform        string
+	OSVersion       string
+	Today           string
+	Model           string // from profile, not EnvironmentInfo
+	KnowledgeCutoff string
+	// ResourceCapsJSON carries the shared host limits from the trusted environment
+	// snapshot. The launch prompt omits this block when the limits are unknown.
+	ResourceCapsJSON string
+	// Sandbox is the pre-rendered workspace sandbox line for a sandboxed
+	// session ("<mode> (network on|off) — fixed for this session", plus the
+	// scratch directory path when one has been provisioned); empty when the
+	// session is unsandboxed, so the line is omitted (byte-identical to today).
+	Sandbox string
+	// Capabilities are the capability-preamble lines that follow the sandbox
+	// line: writable roots, masked-path count, PATH source, scratch vars, cache
+	// facts, and the session-start toolchain probe. Every line states a resolved
+	// policy fact or a measurement; an unrunnable probe renders "unprobed". An
+	// unsandboxed session gets this same block without the sandbox-derived lines
+	// (toolcatalog.CapabilityPreambleLines).
+	Capabilities []string
+
+	// Git
+	GitModifiedFiles  int
+	GitUntrackedFiles int
+	// GitStatusUnknown is true when the session-start status read was truncated
+	// or failed, so the two counts above are not a claim about the working tree;
+	// the template omits them rather than render a clean-repo number.
+	GitStatusUnknown bool
+	// GitSnapshotFailed is true when a git probe could not run or was cut short,
+	// so the repository fields are incomplete. The template must not turn that
+	// into "Not a git repository." — that is a positive claim empty data cannot
+	// support (#4517).
+	GitSnapshotFailed     bool
+	GitRecentCommitTitles []string
+	// CommitTrailer is the exact Co-authored-by line the model is told to end
+	// commit messages with. Empty when provenance is off or cannot be built.
+	CommitTrailer string
+
+	// Workspace
+	WorkspaceTree string
+	BuildInfo     string
+
+	// Skills
+	Skills               []skillEntry
+	HasUseSkill          bool
+	ActivatedSkillBodies []string
+
+	// Tool availability for the current role/session
+	CallableToolNames           []string
+	UnavailableProfileToolNames []string
+
+	// CallableTools is the set of canonical tool names this session's registry
+	// actually serves. Sections ask it through HasTool so a canned instruction
+	// never names a tool the session cannot call (ruled 2026-08-06) — the
+	// prompt-side twin of Session.canInstructTool.
+	CallableTools map[string]bool
+
+	// DirectReader reports whether the session's direct tool interface
+	// admits read_transcript as a plain tool call. The shell bullet words its
+	// reader recipe as a direct call only under this and routes through
+	// run_code in the HasTool-only branch: on the code_mode_only surface
+	// CallableTools keeps run_code-bridge tools whose plain calls the
+	// interface rejects.
+	DirectReader bool
+
+	// HasAskUser gates the ask-user prompt section (spec §4.5): true exactly
+	// when ask_user is registered, i.e. an interactive root session (spec §7).
+	HasAskUser bool
+
+	// Delegation capability (spec §1, §5): CanDelegate is true when this session
+	// has a positive allowance and the delegation tools are actually
+	// callable. Drives the subagent template's conditional delegation/background-
+	// jobs sections and the stated allowance.
+	CanDelegate         bool
+	DelegationAllowance int
+	ManagerEnabled      bool
+	ProjectManager      bool
+	ManagerDiscovery    bool
+	ManagerStatus       bool
+	WorktreeDisposeOnly bool
+
+	// Available agents (for delegate)
+	AvailableAgents []agentEntry
+
+	// Project docs
+	ProjectDocs []ProjectDoc
+	// IncludeProjectDocs gates the ProjectDocs block; the explorer role alone
+	// leaves it out (#2579). See includeProjectDocs for the full rule.
+	IncludeProjectDocs bool
+
+	// Result tool
+	ResultToolName string // "communicate" or override
+
+	// User instruction override (highest priority, appended last)
+	UserInstructionOverride string
+
+	// CLI appends (--system-prompt-append, applied after everything)
+	CLIAppends []string
+
+	// unreadableAppends lists SystemPromptAppend paths whose read failed, so
+	// renderSystemPrompt can disclose that the requested file was left out. It is not a template input.
+	unreadableAppends []string
+}
+
+// skillEntry is a skill for template rendering.
+type skillEntry struct {
+	Name        string
+	CatalogName string // name shown in the system prompt skill catalog
+	Description string
+	SkillFile   string // SKILL.md path (for read_file profiles)
+}
+
+func (s skillEntry) CatalogNameOrName() string {
+	if strings.TrimSpace(s.CatalogName) != "" {
+		return s.CatalogName
+	}
+	return s.Name
+}
+
+// agentTaskEntry is a summarized default task in a spawnable agent workflow.
+type agentTaskEntry struct {
+	Title                 string
+	Description           string
+	ReplacedByParentTasks bool
+}
+
+// agentEntry is a spawnable agent for template rendering: what the role is for
+// and which tasks it starts with.
+//
+// It carries no tool list on purpose. The launch prompt is immutable (#6959),
+// so a per-role capability list rendered into it describes launch time forever;
+// a config edit that makes a tool reachable would then leave the prompt and the
+// delegate schema advertising different capabilities on one request. The
+// delegate tool's agent_type description is rebuilt per request and is the
+// single source for current per-role tools.
+type agentEntry struct {
+	Name        string
+	Description string
+	TaskList    []agentTaskEntry
+}
+
+// ConciseDescription returns the normalized first sentence of Description (up to
+// 160 bytes) so the Turn-1 <available_agents> roster fits one crisp line per role.
+func (a agentEntry) ConciseDescription() string {
+	return boundedFirstSentence(a.Description, "", 160)
+}
+
+func boundedFirstSentence(s, empty string, maxBytes int) string {
+	text := strings.Join(strings.Fields(s), " ")
+	if text == "" {
+		return empty
+	}
+	for i := 0; i < len(text); i++ {
+		if (text[i] == '.' || text[i] == '!' || text[i] == '?') && (i+1 == len(text) || text[i+1] == ' ') {
+			text = text[:i+1]
+			break
+		}
+	}
+	if len(text) > maxBytes {
+		return strings.TrimSpace(runetrim.Cut(text, maxBytes-3)) + "..."
+	}
+	return text
+}
+
+func toolNamesFromDefinitions(defs []llm.ToolDefinition) []string {
+	names := make([]string, 0, len(defs))
+	seen := make(map[string]bool, len(defs))
+	for _, td := range defs {
+		if td.Name == "" || seen[td.Name] {
+			continue
+		}
+		seen[td.Name] = true
+		names = append(names, td.Name)
+	}
+	return names
+}
+
+func toolNameSetFromDefinitions(defs []llm.ToolDefinition) map[string]bool {
+	names := make(map[string]bool, len(defs))
+	for _, td := range defs {
+		if td.Name == "" {
+			continue
+		}
+		names[td.Name] = true
+	}
+	return names
+}
+
+func unavailableToolNames(profileDefs, actualDefs []llm.ToolDefinition) []string {
+	actual := toolNameSetFromDefinitions(actualDefs)
+	missing := make([]string, 0)
+	for _, td := range profileDefs {
+		if td.Name == "" || actual[td.Name] {
+			continue
+		}
+		missing = append(missing, td.Name)
+	}
+	return missing
+}
+
+func unavailableToolNamesWithCallable(profileDefs, actualDefs []llm.ToolDefinition, callable map[string]bool, nameMap map[string]string) []string {
+	actual := toolNameSetFromDefinitions(actualDefs)
+	missing := make([]string, 0)
+	for _, td := range profileDefs {
+		if td.Name == "" || actual[td.Name] {
+			continue
+		}
+		if callable[toolcatalog.CanonicalName(td.Name, nameMap)] {
+			continue
+		}
+		missing = append(missing, td.Name)
+	}
+	return missing
+}
+
+func summarizeTaskPrompt(prompt string) string {
+	return boundedFirstSentence(prompt, "(no description)", 120)
+}
+
+func agentTaskEntries(tasks []task.TaskTemplate) []agentTaskEntry {
+	entries := make([]agentTaskEntry, 0, len(tasks))
+	for _, task := range tasks {
+		entries = append(entries, agentTaskEntry{
+			Title:                 task.Title,
+			Description:           summarizeTaskPrompt(task.Prompt),
+			ReplacedByParentTasks: task.Insert == "parent_tasks",
+		})
+	}
+	return entries
+}
+
+// HasTool reports whether the session can actually call the named tool, by its
+// canonical name. Prompt sections call it — `{{ if .HasTool "read_transcript" }}`
+// — so instruction text is written only for tools the session has; a typed
+// agent's tools: allowlist deletes the rest, and a page of instructions for
+// deleted tools is a page the model can only fail.
+func (d promptData) HasTool(name string) bool {
+	return d.CallableTools[name]
+}
+
+// resolveRolePrompt returns the role body and its PROMPT_LOADED source: the
+// role prompt override when one is set, otherwise the bundled agent
+// definition's body with its frontmatter stripped. A bundled definition
+// reports its source even when its body is empty; an agent with no
+// definition, or one that does not parse, has no role and no source.
+func resolveRolePrompt(override, agentName string, agents fs.FS) (string, *promptSource) {
+	if body := strings.TrimSpace(override); body != "" {
+		return body, &promptSource{Label: "config:role_prompt_override", Size: len(body)}
+	}
+	raw, err := fs.ReadFile(agents, agentName+".md")
+	if err != nil {
+		return "", nil
+	}
+	doc, err := frontmatter.Parse(string(raw))
+	if err != nil {
+		return "", nil
+	}
+	body := strings.TrimSpace(doc.Body)
+	return body, &promptSource{Label: "agent:" + agentName, Size: len(body)}
+}
+
+var autoDisclosedGuideSkills = [5]string{
+	skill.RunningJobsSkillName,
+	skill.ReadingTranscriptsSkillName,
+	skill.UsingWorktreesSkillName,
+	skill.UsingCodeModeSkillName,
+	skill.WritingCodeWorkflowsSkillName,
+}
+
+type toolRoundDisclosures struct {
+	guideWants         [5]bool
+	skillNames         []string
+	jobLeadNote        string
+	needReadTranscript bool
+	needDelegateSend   bool
+}
+
+func (d *toolRoundDisclosures) delegateStarted(note string, overwriteNote bool) {
+	d.guideWants[0] = true
+	d.needReadTranscript = true
+	d.needDelegateSend = true
+	if overwriteNote || d.jobLeadNote == "" {
+		d.jobLeadNote = note
+	}
+}
+
+func (d *toolRoundDisclosures) backgroundJobStarted(note string) {
+	d.guideWants[0] = true
+	d.needReadTranscript = true
+	if d.jobLeadNote == "" {
+		d.jobLeadNote = note
+	}
+}
+
+func (d toolRoundDisclosures) hasSchemaTriggers() bool {
+	return len(d.skillNames) > 0 || d.guideWants[0] || d.needReadTranscript || d.needDelegateSend
+}
+
+func (s *Session) classifyToolRoundDisclosures(calls []llm.ToolCallData, results []tool.ExecResult) toolRoundDisclosures {
+	var out toolRoundDisclosures
+	for i := range min(len(calls), len(results)) {
+		res := results[i]
+		if (res.Truncated && strings.Contains(res.Output, `read_transcript(transcript_ref="artifact:`)) ||
+			strings.Contains(res.EphemeralPostFold, `read_transcript(transcript_ref="artifact:`) {
+			out.guideWants[1] = true
+			out.needReadTranscript = true
+		}
+		switch calls[i].Name {
+		case "use_skill":
+			if !res.IsError && !res.Rejected && !res.PrevalOnly && len(res.ToolState) > 0 {
+				var st skillToolState
+				if json.Unmarshal(res.ToolState, &st) == nil && st.Outcome.Identity.Name != "" {
+					out.skillNames = append(out.skillNames, st.Outcome.Identity.Name)
+				}
+			}
+		case "shell":
+			var st struct {
+				Mode      string `json:"mode"`
+				JobID     string `json:"job_id"`
+				TimedOut  bool   `json:"timed_out"`
+				Truncated *bool  `json:"truncated"`
+			}
+			if len(res.ToolState) > 0 && json.Unmarshal(res.ToolState, &st) == nil && st.JobID != "" {
+				if !res.IsError && (st.Mode == string(shelltool.Background) || st.TimedOut) {
+					out.guideWants[0] = true
+					if out.jobLeadNote == "" {
+						out.jobLeadNote = "Background job started. Manage or inspect jobs directly:"
+					}
+				}
+				isTruncated := st.Truncated != nil && *st.Truncated
+				out.guideWants[1] = out.guideWants[1] || isTruncated
+				if isTruncated || st.TimedOut || st.Mode != string(shelltool.Background) {
+					out.needReadTranscript = true
+				}
+			}
+		case "delegate":
+			if !res.IsError && !res.Rejected && !res.PrevalOnly {
+				var created struct {
+					DelegateID string `json:"delegate_id"`
+				}
+				if json.Unmarshal([]byte(cmp.Or(res.FullOutput, res.Output)), &created) == nil && created.DelegateID != "" {
+					out.delegateStarted("Delegate started. Manage or inspect delegates directly:", true)
+				}
+			}
+		case "manage_worktree":
+			out.guideWants[2] = out.guideWants[2] || (!res.Rejected && !res.PrevalOnly)
+		case "run_code":
+			if res.IsError && !res.Rejected && !res.PrevalOnly {
+				out.guideWants[3] = true
+			}
+			if res.Truncated || strings.Contains(res.Output, "artifact:") || strings.Contains(res.FullOutput, "artifact:") {
+				out.guideWants[1] = true
+				out.needReadTranscript = true
+			}
+			if res.CodeCallEvidence != nil && !res.Rejected && !res.PrevalOnly {
+				if len(res.CodeCallEvidence.AgentCalls) > 0 {
+					out.needReadTranscript = true
+					out.guideWants[4] = true
+				}
+				for _, tc := range res.CodeCallEvidence.ToolCalls {
+					if !tc.OK {
+						continue
+					}
+					switch tc.Tool {
+					case "delegate":
+						out.delegateStarted("Delegate started. Manage or inspect delegates directly:", false)
+					case "shell":
+						if tc.LaunchedHandle != "" {
+							out.backgroundJobStarted("Background job started. Manage or inspect jobs directly:")
+						}
+					case "manage_worktree":
+						out.guideWants[2] = true
+					}
+				}
+			}
+		}
+	}
+	out.guideWants[1] = out.guideWants[1] && s.canInstructTool("read_transcript")
+	return out
+}
+
+// skillAlreadyDisclosedInLiveHistory reports whether name is already active in
+// live context via a frozen preload, a live history carrier matching its
+// recorded ordinary activation, or an in-flight delivery obligation. The
+// history is hydrated for the carrier check: it reads skill content, which a
+// stub drops.
+func (s *Session) skillAlreadyDisclosedInLiveHistory(name string) bool {
+	s.mu.Lock()
+	entry := s.skills.Lifecycle().Inventory[name]
+	if entry.Preload != nil {
+		s.mu.Unlock()
+		return true
+	}
+	var ordinary *schema.SkillContentIdentity
+	if entry.Ordinary != nil {
+		identity := entry.Ordinary.Identity
+		ordinary = &identity
+	}
+	obligated := false
+	for _, obligation := range s.skills.Lifecycle().Obligations {
+		if obligation.Identity.Name == name {
+			obligated = true
+			break
+		}
+	}
+	s.mu.Unlock()
+	if obligated {
+		return true
+	}
+	if ordinary == nil {
+		return false
+	}
+	return skillstate.ContentInTurns(s.hydrateResidentTurns(func(schema.Turn) bool { return true }), *ordinary)
+}
+
+func (s *Session) pendingAutoDisclosedGuides(wants [5]bool) []string {
+	anyWant := false
+	for _, w := range wants {
+		if w {
+			anyWant = true
+			break
+		}
+	}
+	if !anyWant {
+		return nil
+	}
+	s.mu.Lock()
+	var candidates []string
+	for i, name := range autoDisclosedGuideSkills {
+		if wants[i] && s.isAutoDisclosedGuideLocked(name) {
+			candidates = append(candidates, name)
+		}
+	}
+	s.mu.Unlock()
+	var names []string
+	for _, name := range candidates {
+		if !s.skillAlreadyDisclosedInLiveHistory(name) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// maybeDiscloseGuidesForToolRound classifies post-tool-round outcomes once and
+// applies both deferred-tool schema disclosures (independent of bundled guide
+// availability) and any pending bundled guide skill activations.
+func (s *Session) maybeDiscloseGuidesForToolRound(ctx context.Context, calls []llm.ToolCallData, results []tool.ExecResult) error {
+	disclosures := s.classifyToolRoundDisclosures(calls, results)
+	hasSchemas := disclosures.hasSchemaTriggers()
+	if !hasSchemas && len(s.pendingAutoDisclosedGuides(disclosures.guideWants)) == 0 {
+		return nil
+	}
+	var cancelErr error
+	if abortErr := s.withResponseSideEffects(ctx, func() {
+		if hasSchemas {
+			s.steerToolRoundSchemaDisclosures(disclosures)
+		}
+		names := s.pendingAutoDisclosedGuides(disclosures.guideWants)
+		if len(names) == 0 {
+			return
+		}
+		opID, err := s.mintSkillOperationID()
+		if err != nil {
+			return
+		}
+		invocations := make([]skillstate.Invocation, 0, len(names))
+		for _, name := range names {
+			invocations = append(invocations, skillstate.Invocation{
+				Name:          name,
+				Route:         "auto_disclosure",
+				InvocationID:  opID + ":" + name,
+				AtomicGroupID: opID,
+			})
+		}
+		batch, err := s.prepareSkillActivations(ctx, invocations)
+		if err != nil {
+			if ctx.Err() != nil {
+				cancelErr = ctx.Err()
+				return
+			}
+			s.emit(delivery.WarningDataFromError("auto-disclosing bundled guide skill failed", err))
+			return
+		}
+		_ = s.admitSkillActivationBatch(batch)
+	}); abortErr != nil {
+		return abortErr
+	}
+	return cancelErr
+}
+
+func (s *Session) isAutoDisclosedGuideLocked(name string) bool {
+	d, ok := s.skills.Catalog().Entries[name]
+	if !ok || d.Unavailable || d.Controls.DisableModelInvocation {
+		return false
+	}
+	return skill.IsAutoDisclosedGuideSkill(d) && s.skillAvailableToSession(name)
+}
+
+func (s *Session) filterEnvTrackerBundledGuidesLocked() {
+	if s.envTracker == nil {
+		return
+	}
+	s.envTracker.FilterRuntimeSkills(func(name string) bool {
+		return !s.isAutoDisclosedGuideLocked(name)
+	})
 }

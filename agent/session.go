@@ -521,9 +521,9 @@ type Session struct {
 	// execution is the running execution's bookkeeping (session_execution.go).
 	execution executionState
 	// failedClosed is set when a served session fails closed
-	// (session_fail_closed.go).
+	// (session_stream.go).
 	failedClosed failClosedState
-	// disk is the wait for a disk that refused a write (session_fail_closed.go).
+	// disk is the wait for a disk that refused a write (session_stream.go).
 	disk diskWait
 	// userInputEntry is the 1-based entry index of the latest USER_INPUT
 	// entry the session recorded, 0 before one is; guarded by mu.
@@ -675,11 +675,11 @@ type Session struct {
 	inputsInFlight atomic.Int32
 
 	// quotaWait is the model call waiting out a provider usage limit, nil
-	// while none waits (session_quota_wait.go). quotaWakes counts the asks
+	// while none waits (session_stream.go). quotaWakes counts the asks
 	// (a user message, a model switch) for such a wait to retry now.
 	// quotaWaitStamps counts the wait identities this runtime issued. Its
 	// value is the sequence part of the most recently issued stamp, minted
-	// inside the durable boot generation's range (session_quota_wait.go), so
+	// inside the durable boot generation's range (session_stream.go), so
 	// a wait always compares greater than an earlier one even when wall-clock
 	// instants collide or step back. Guarded by mu.
 	quotaWait       *quotaWait
@@ -1011,7 +1011,7 @@ type Session struct {
 	// across.
 	turnNameRetryMu sync.Mutex
 	// turnNameRetry paces the re-wake for a notification that stood down
-	// unnamed. See scheduleRunningTurnNameRetry (session_active_turn.go).
+	// unnamed. See scheduleRunningTurnNameRetry (session_execution.go).
 	turnNameRetry backoff.Timer
 	// turnNameStoreUnhealthy latches the client-mutation-store failure warning
 	// to once per unhealthy episode. See warnStoreUnhealthyOnce.
@@ -1026,7 +1026,7 @@ type Session struct {
 	releaseRetryMu sync.Mutex
 	// runningTurnReleaseRetry paces re-attempts of a release write the client
 	// mutation store refused. See scheduleRunningTurnReleaseRetry
-	// (session_active_turn.go).
+	// (session_execution.go).
 	runningTurnReleaseRetry runningTurnReleaseRetryState
 	// outputReductionMu guards outputReductionWarned alone: the output clamp
 	// the session last warned about (see warnOutputReduction), empty while no

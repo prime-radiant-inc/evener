@@ -737,7 +737,7 @@ mode if the environment has no capability reporter.
 
 - [Session definitions](../../agent/session_tool_registry.go)
   narrow the profile and registry fallback at construction and on an
-  [environment swap](../../agent/session_env_swap.go). Read `s.env`
+  [environment swap](../../agent/session_envwork.go). Read `s.env`
   directly while holding `s.mu`. A delegate uses its own environment.
 - [Prompt data](../../agent/session_prompts.go), the [code mode
   summary](../../agent/internal/codemode/runtime.go), and drain guidance

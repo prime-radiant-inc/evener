@@ -322,7 +322,7 @@ Every route a skill can take, and what each one means:
 
 ### Automatic guides
 
-[After a native tool round](../../agent/session_guide_disclosures.go),
+[After a native tool round](../../agent/session_prompts.go),
 Evener can prepare several guides together. A delegate launch or
 background shell job can request `running-jobs`. A worktree call
 can request `using-worktrees`. A failed cell can request
