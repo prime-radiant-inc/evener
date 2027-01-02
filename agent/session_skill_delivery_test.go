@@ -1088,7 +1088,7 @@ func TestSkillDelivery_FrozenPlusOrdinary(t *testing.T) {
 	root, _, source := newOpaqueSkillProject(t)
 	adapter := newSingleRoundSkillAdapter()
 	s := newAnthropicSkillSession(t, adapter, root, withStateDir(t.TempDir()))
-	s.pluginAgents["preload-role"] = plugin.Agent{
+	s.plugins.agents["preload-role"] = plugin.Agent{
 		Name: "preload-role", PluginName: "test", AllTools: true,
 		SystemPrompt: "preload role", Skills: []string{"opaque"},
 	}

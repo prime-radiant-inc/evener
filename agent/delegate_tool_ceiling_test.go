@@ -102,7 +102,7 @@ func TestDelegateToolCeilingOmitsToolsTheChildCannotRegister(t *testing.T) {
 	// The roster render loses the same entries, so the prompt and the
 	// descriptor cannot disagree.
 	root.mu.Lock()
-	rendered := root.defaultToolNamesForAgent(root.pluginAgents["default"])
+	rendered := root.defaultToolNamesForAgent(root.plugins.agents["default"])
 	root.mu.Unlock()
 	for _, name := range []string{"session_control", cliTool} {
 		if slices.Contains(rendered, name) {
@@ -164,10 +164,10 @@ func TestDelegateToolCeilingKeepsCollisionWinnerWhenCLIEntryRollsBack(t *testing
 	// The fixture only proves anything if the collision really happened: the
 	// name is registered (by the winner) and the CLI server really failed.
 	if root.reg.Get(collided) == nil {
-		t.Fatalf("fixture did not register %q, so no collision was exercised; MCP tools: %v", collided, intg_toolDefNames(root.mcpTools))
+		t.Fatalf("fixture did not register %q, so no collision was exercised; MCP tools: %v", collided, intg_toolDefNames(root.mcp.ToolDefinitions()))
 	}
 	var sawFailed bool
-	for _, info := range root.mcpMgr.Servers() {
+	for _, info := range root.mcp.ServerInfos() {
 		if info.Name == "ceiling_col" && info.Status == "failed" && slices.Contains(info.Tools, collided) {
 			sawFailed = true
 		}
@@ -248,13 +248,13 @@ func TestShadowedCLIMCPEntryIsNeverContacted(t *testing.T) {
 	// has to be a CLI-supplied server that the PROJECT layer also declares, so the
 	// child rediscovers it there, and the parent must be connected to the CLI
 	// entry that won.
-	if servers := root.cliMCPServersSnapshot(); !servers["svc"] {
+	if servers := root.mcp.CLIMCPServersSnapshot(); !servers["svc"] {
 		t.Fatalf("fixture did not classify a CLI entry: servers=%v", servers)
 	}
 	// The project layer's namespace is reported, which is what keeps "svc"'s
 	// tools eligible for the child. A merged-view set could not see this server:
 	// the CLI entry replaced it.
-	if prefixes := root.cliMCPOtherNamespacesSnapshot(); !slices.Contains(prefixes, "svc") {
+	if prefixes := root.mcp.CLIMCPOtherNamespacesSnapshot(); !slices.Contains(prefixes, "svc") {
 		t.Fatalf("fixture did not shadow a CLI entry: other-layer namespaces=%v", prefixes)
 	}
 	if root.reg.Get("svc__echo") == nil {
@@ -311,7 +311,7 @@ func TestDelegateToolCeilingKeepsPluginToolACLIEntryShadows(t *testing.T) {
 	defer root.Close()
 
 	if root.reg.Get(shadowedTool) == nil {
-		t.Fatalf("root did not register %q, so the shadowing case never ran; MCP tools: %v", shadowedTool, intg_toolDefNames(root.mcpTools))
+		t.Fatalf("root did not register %q, so the shadowing case never ran; MCP tools: %v", shadowedTool, intg_toolDefNames(root.mcp.ToolDefinitions()))
 	}
 
 	result := root.createDelegate(context.Background(), delegateArgs{Task: "child-input", DelegationAllowance: new(0)})
@@ -323,7 +323,7 @@ func TestDelegateToolCeilingKeepsPluginToolACLIEntryShadows(t *testing.T) {
 		t.Errorf("child ceiling dropped %q, which the child registers through the plugin it still loads: %v", shadowedTool, descriptor.ToolNameCeiling)
 	}
 	root.mu.Lock()
-	rendered := root.defaultToolNamesForAgent(root.pluginAgents["default"])
+	rendered := root.defaultToolNamesForAgent(root.plugins.agents["default"])
 	root.mu.Unlock()
 	if !slices.Contains(rendered, shadowedTool) {
 		t.Errorf("<available_agents> roster dropped %q, which the child registers: %v", shadowedTool, rendered)
@@ -472,7 +472,7 @@ func TestLateRegistrationJudgesAgainstTheEffectiveCeiling(t *testing.T) {
 	// A real session, not a hand-built struct: retryFailedMCP ends by rebuilding the
 	// definition and prompt caches, which read the environment.
 	s := newSession(t, withDir(t.TempDir()), withConfig(SessionConfig{}))
-	s.mcpMgr = mgr
+	s.mcp.SetManager(mgr)
 	s.cfg.spawn.toolNameCeiling = []string{"read_file", "communicate"}
 	s.cfg.spawn.ceilingReachabilityExcluded = []string{recovered}
 	if err := s.reg.Register(regTool(llm.ToolDefinition{Name: "read_file", Description: "fixture"})); err != nil {
@@ -502,7 +502,7 @@ func TestLateRegistrationJudgesAgainstTheEffectiveCeiling(t *testing.T) {
 	// the frozen ceiling stays denied even when the registry holds it, so the
 	// effective ceiling RE-ADMITS recorded exclusions rather than widening every
 	// name.
-	s.mcpMgr = nil
+	s.mcp.SetManager(nil)
 	roleDenied := "job_status"
 	if err := s.reg.Register(regTool(llm.ToolDefinition{Name: roleDenied, Description: "fixture"})); err != nil {
 		t.Fatalf("register %q: %v", roleDenied, err)
@@ -618,7 +618,7 @@ func TestCLIMCPToolNamesFollowsTheRegistryNotTheStatus(t *testing.T) {
 			{Name: server, Status: status, Tools: []string{registered, unregistered, sharedTool}},
 			{Name: otherServer, Status: "connected", Tools: []string{otherTool}},
 		}
-		got := cliMCPToolNames(servers, nil, infos, reg)
+		got := mcp.CLIMCPToolNames(servers, nil, infos, reg)
 		if !got[registered] {
 			t.Errorf("status %q: %q is registered but not excluded, so a delegate would advertise it", status, registered)
 		}
@@ -636,7 +636,7 @@ func TestCLIMCPToolNamesFollowsTheRegistryNotTheStatus(t *testing.T) {
 	// A failed registration added nothing: every name it discovered belongs to
 	// whichever server actually registered it, so the CLI-only server claims
 	// none of them.
-	failed := cliMCPToolNames(
+	failed := mcp.CLIMCPToolNames(
 		map[string]bool{server: true},
 		nil,
 		[]mcpconfig.ServerInfo{{Name: server, Status: "failed", Tools: []string{registered, unregistered, sharedTool}}},
@@ -650,7 +650,7 @@ func TestCLIMCPToolNamesFollowsTheRegistryNotTheStatus(t *testing.T) {
 	// that name, so nothing the entry registered is excluded. That is now the
 	// prefix check's answer — the other layer's namespace is a prefix of the
 	// names the entry registered — rather than a separate shadowed set.
-	shadowed := cliMCPToolNames(
+	shadowed := mcp.CLIMCPToolNames(
 		map[string]bool{server: true},
 		[]string{server},
 		[]mcpconfig.ServerInfo{{Name: server, Status: "connected", Tools: []string{registered, sharedTool}}},
@@ -707,7 +707,7 @@ func TestCLIToolAnotherLayerAlsoSuppliesStaysEligible(t *testing.T) {
 		t.Fatalf("the project namespace is missing from %v; this test would pass without exercising the collision", prefixes)
 	}
 
-	got := cliMCPToolNames(servers, prefixes, infos, reg)
+	got := mcp.CLIMCPToolNames(servers, prefixes, infos, reg)
 	if got[collidingTool] {
 		t.Errorf("%q is excluded, but a project server named team exposing docs__lookup registers that same name, so the child can call it", collidingTool)
 	}
@@ -718,7 +718,7 @@ func TestCLIToolAnotherLayerAlsoSuppliesStaysEligible(t *testing.T) {
 	// Without the project layer the name really is CLI-only. This is what makes
 	// the eligibility above a consequence of the namespace rather than of any
 	// name escaping classification.
-	bare := cliMCPToolNames(servers, nil, infos, reg)
+	bare := mcp.CLIMCPToolNames(servers, nil, infos, reg)
 	if !bare[collidingTool] {
 		t.Errorf("%q is not excluded with no other layer configured, so the assertion above would hold for any name", collidingTool)
 	}
@@ -755,7 +755,7 @@ func TestCLIOverrideDoesNotHideTheNamespaceItReplaces(t *testing.T) {
 	// Another layer declares "team", so discovery reports its namespace and the
 	// child rediscovers the server the CLI overrode.
 	prefixes := []string{overridden}
-	if cliMCPToolNames(servers, prefixes, infos, reg)[collision] {
+	if mcp.CLIMCPToolNames(servers, prefixes, infos, reg)[collision] {
 		t.Errorf("%q is excluded, but the project server team that the CLI overrides registers that same name for the child", collision)
 	}
 	if !slices.Contains(prefixes, overridden) {
@@ -766,7 +766,7 @@ func TestCLIOverrideDoesNotHideTheNamespaceItReplaces(t *testing.T) {
 	// namespace and the name really is CLI-only. That is what makes the
 	// eligibility above a consequence of the other layer rather than of the name
 	// escaping classification.
-	if !cliMCPToolNames(servers, nil, infos, reg)[collision] {
+	if !mcp.CLIMCPToolNames(servers, nil, infos, reg)[collision] {
 		t.Errorf("%q is not excluded with no overridden server, so the assertion above would hold for any name", collision)
 	}
 }
@@ -802,7 +802,7 @@ func TestShadowedNamespaceSurvivesASeparateCLICollision(t *testing.T) {
 	// reconstructed from the merged result.
 	prefixes := []string{projectServer}
 
-	if cliMCPToolNames(servers, prefixes, infos, reg)[collision] {
+	if mcp.CLIMCPToolNames(servers, prefixes, infos, reg)[collision] {
 		t.Errorf("%q is excluded, but the child discovers the project server team behind the CLI override and that server supplies the name", collision)
 	}
 	if !slices.Contains(prefixes, projectServer) {
@@ -838,13 +838,13 @@ func TestNamespacePrefixUsesRegistrationSeparator(t *testing.T) {
 	}
 
 	// The compound name is reachable: "team" is a namespace the child keeps.
-	if !suppliedByAnotherLayer(compound, []string{projectServer}) {
+	if !mcp.SuppliedByAnotherLayer(compound, []string{projectServer}) {
 		t.Errorf("%q is not reachable through %q, but registration joins them with __ so the project server supplies it", compound, projectServer)
 	}
 
 	// The neighbouring server's name is NOT reachable through "github".
 	// This is the assertion a single-underscore separator fails.
-	if suppliedByAnotherLayer(neighbour, []string{plainProject}) {
+	if mcp.SuppliedByAnotherLayer(neighbour, []string{plainProject}) {
 		t.Errorf("%q is treated as reachable through %q, which is a different server: the roster would advertise a tool the child cannot discover", neighbour, plainProject)
 	}
 
@@ -852,7 +852,7 @@ func TestNamespacePrefixUsesRegistrationSeparator(t *testing.T) {
 	// name the child reaches through the project server is not.
 	servers := map[string]bool{cliServer: true}
 	infos := []mcpconfig.ServerInfo{{Name: cliServer, Status: "connected", Tools: []string{neighbour}}}
-	got := cliMCPToolNames(servers, []string{plainProject}, infos, reg)
+	got := mcp.CLIMCPToolNames(servers, []string{plainProject}, infos, reg)
 	if !got[neighbour] {
 		t.Errorf("%q is not excluded, but only the CLI server %q supplies it", neighbour, cliServer)
 	}
@@ -887,14 +887,14 @@ func TestPluginNamespaceSurvivesACLIOverride(t *testing.T) {
 
 	// The classification alone excludes the name — which is exactly why the
 	// plugin gate must withhold it.
-	if !cliMCPToolNames(servers, nil, infos, reg)[collision] {
+	if !mcp.CLIMCPToolNames(servers, nil, infos, reg)[collision] {
 		t.Fatalf("%q is not excluded by the classification alone, so the plugin gate below would pass vacuously", collision)
 	}
 
 	// A session that loads the plugin rediscovers the server itself, so the CLI
 	// half is withheld and the name survives the ceiling.
-	withPlugin := &Session{pluginMCPConfigs: []mcpconfig.ServerConfig{{Name: pluginServer}}}
-	withPlugin.setCLIMCPToolNames(map[string]bool{collision: true})
+	withPlugin := &Session{plugins: pluginState{mcpConfigs: []mcpconfig.ServerConfig{{Name: pluginServer}}}}
+	withPlugin.mcp.SetCLIMCPToolNames(map[string]bool{collision: true})
 	if got := withPlugin.removeChildUnreachableTools([]string{collision, "read_file"}, "", true); !slices.Contains(got, collision) {
 		t.Errorf("a session loading plugin server %q excluded %q, which its child rediscovers: %v", pluginServer, collision, got)
 	}
@@ -902,7 +902,7 @@ func TestPluginNamespaceSurvivesACLIOverride(t *testing.T) {
 	// A configured plugin directory that declared NO MCP entries is unverified
 	// for the same reason: it can gain one mid-session.
 	emptyPlugin := &Session{cfg: SessionConfig{PluginDirs: []string{t.TempDir()}}}
-	emptyPlugin.setCLIMCPToolNames(map[string]bool{collision: true})
+	emptyPlugin.mcp.SetCLIMCPToolNames(map[string]bool{collision: true})
 	if got := emptyPlugin.removeChildUnreachableTools([]string{collision}, "", true); !slices.Contains(got, collision) {
 		t.Errorf("a session with an unverified plugin directory excluded %q, which a child can rediscover: %v", collision, got)
 	}
@@ -910,7 +910,7 @@ func TestPluginNamespaceSurvivesACLIOverride(t *testing.T) {
 	// Without any plugin source the exclusion applies, so the eligibility above is
 	// the plugin gate's doing rather than a name always escaping classification.
 	noPlugins := &Session{}
-	noPlugins.setCLIMCPToolNames(map[string]bool{collision: true})
+	noPlugins.mcp.SetCLIMCPToolNames(map[string]bool{collision: true})
 	if got := noPlugins.removeChildUnreachableTools([]string{collision}, "", true); slices.Contains(got, collision) {
 		t.Errorf("with no plugin source, %q must stay excluded: %v", collision, got)
 	}
@@ -940,9 +940,9 @@ func TestChildUnreachableToolsFollowTheDelegateWorkspace(t *testing.T) {
 	env, _, evidence := workspaceCLIEvidenceFixture(t)
 	newSession := func() *Session {
 		s := &Session{env: env}
-		s.setManagerOnlyTools(map[string]bool{managerTool: true})
-		s.setCLIMCPToolNames(map[string]bool{cliTool: true})
-		s.setCLIMCPServers(map[string]bool{"svc": true}, evidence)
+		s.mcp.SetManagerOnlyTools(map[string]bool{managerTool: true})
+		s.mcp.SetCLIMCPToolNames(map[string]bool{cliTool: true})
+		s.mcp.RecordCLIMCPServers([]string{"svc"}, evidence)
 		return s
 	}
 	ceiling := []string{managerTool, cliTool, ordinary}
@@ -993,10 +993,10 @@ func TestChildUnreachableToolsFollowTheDelegateWorkspace(t *testing.T) {
 			t.Errorf("a workspace change must not re-admit the Manager-only tool %q: %v", managerTool, got)
 		}
 		// And the classification survives, so the exclusion can come back.
-		if servers := moved.cliMCPServersSnapshot(); len(servers) == 0 {
+		if servers := moved.mcp.CLIMCPServersSnapshot(); len(servers) == 0 {
 			t.Errorf("the workspace change erased the classification, so returning to the original workspace could not recover it")
 		}
-		if names := moved.cliMCPToolNamesSnapshot(); len(names) == 0 {
+		if names := moved.mcp.CLIMCPToolNamesSnapshot(); len(names) == 0 {
 			t.Errorf("the workspace change erased the CLI tool names")
 		}
 	})
@@ -1028,9 +1028,9 @@ func TestNoUserSkillsSuppressionKeepsCLIExclusionWorking(t *testing.T) {
 	}
 
 	s := &Session{env: env}
-	s.setManagerOnlyTools(nil)
-	s.setCLIMCPToolNames(map[string]bool{"svc__echo": true})
-	s.setCLIMCPServers(map[string]bool{"svc": true}, evidence)
+	s.mcp.SetManagerOnlyTools(nil)
+	s.mcp.SetCLIMCPToolNames(map[string]bool{"svc__echo": true})
+	s.mcp.RecordCLIMCPServers([]string{"svc"}, evidence)
 
 	exclude := s.probeCLIEvidenceFresh(context.Background(), s.currentEnv())
 	if !exclude {
@@ -1503,7 +1503,7 @@ func TestSandboxedDelegateDoesNotExpandNewlyDiscoveredProjectMCPConfig(t *testin
 	// And the child's own MCP manager holds the trusted server, not the project
 	// one: the layer was skipped, not merely failed to connect.
 	child.mu.Lock()
-	mgr := child.mcpMgr
+	mgr := child.mcp.Manager()
 	child.mu.Unlock()
 	if mgr == nil {
 		t.Fatal("child MCP manager is nil; the trusted global layer should still have been discovered")
@@ -1736,7 +1736,7 @@ func (f *worktreeProjectMCPFixture) requireEchoTool(sess *Session, label string)
 	if sess.reg.Get(toolName) == nil {
 		servers := map[string]string{}
 		sess.mu.Lock()
-		mgr := sess.mcpMgr
+		mgr := sess.mcp.Manager()
 		sess.mu.Unlock()
 		if mgr != nil {
 			for _, info := range mgr.Servers() {
@@ -1950,7 +1950,7 @@ func TestNestedSandboxedDelegateDoesNotEscalateFallbackProjectLayer(t *testing.T
 	// round: depth 1 DID discover the layer and DID register its server. Only
 	// the credential stayed withheld.
 	depth1Sess.mu.Lock()
-	manager := depth1Sess.mcpMgr
+	manager := depth1Sess.mcp.Manager()
 	depth1Sess.mu.Unlock()
 	if manager == nil {
 		t.Fatal("fixture is wrong: the depth-1 delegate registered no MCP manager, so the layer was skipped rather than partially expanded")
@@ -2029,7 +2029,7 @@ func TestNestedSandboxedDelegateDoesNotEscalateFallbackProjectLayer(t *testing.T
 	// The premise again: depth 2 DID discover the layer from its own fresh
 	// lookup. Only the credential stayed withheld.
 	depth2Sess.mu.Lock()
-	nestedManager := depth2Sess.mcpMgr
+	nestedManager := depth2Sess.mcp.Manager()
 	depth2Sess.mu.Unlock()
 	if nestedManager == nil {
 		t.Fatal("fixture is wrong: the depth-2 delegate registered no MCP manager, so the layer was skipped rather than restricted")

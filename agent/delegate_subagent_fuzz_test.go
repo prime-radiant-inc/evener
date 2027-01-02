@@ -478,7 +478,7 @@ The safz fuzz skill body, exercising frozen-skill population and restore.
 // prompt, a model override, and a tasked agent. Called on a freshly built parent
 // before any concurrent use, so the direct map write is race-free.
 func safzRegisterAgents(sess *Session) {
-	add := func(a plugin.Agent) { sess.pluginAgents[a.Name] = a }
+	add := func(a plugin.Agent) { sess.plugins.agents[a.Name] = a }
 	add(plugin.Agent{Name: "safz_alltools", AllTools: true, PluginName: "safz"})
 	add(plugin.Agent{Name: "safz_tools", Tools: []string{"read_file", "grep"}, PluginName: "safz"})
 	add(plugin.Agent{Name: "safz_prompt", SystemPrompt: "custom role prompt", PluginName: "safz", Description: "d"})

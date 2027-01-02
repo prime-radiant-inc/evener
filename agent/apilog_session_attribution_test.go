@@ -605,7 +605,7 @@ func TestModelSwitchLiveListingAttribution(t *testing.T) {
 		client.Use(logger)
 
 		sess := newModelSwitchAttributionSession(t, client, stateDir)
-		sess.pluginAgents = map[string]plugin.Agent{
+		sess.plugins.agents = map[string]plugin.Agent{
 			"reviewer": {
 				Name:       "reviewer",
 				Model:      "gpt-9.9-plugin-unavailable",
@@ -747,7 +747,7 @@ func TestPluginAgentModelListingAttribution(t *testing.T) {
 	client.Use(logger)
 
 	sess := newModelSwitchAttributionSession(t, client, stateDir)
-	sess.pluginAgents = map[string]plugin.Agent{
+	sess.plugins.agents = map[string]plugin.Agent{
 		"reviewer": {
 			Name:       "reviewer",
 			Model:      "gpt-5.3",
@@ -847,7 +847,7 @@ func TestPluginAgentModelListingAttributionThroughTurn(t *testing.T) {
 		t.Fatalf("NewSession: %v", err)
 	}
 	t.Cleanup(func() { sess.Close() })
-	sess.pluginAgents = map[string]plugin.Agent{
+	sess.plugins.agents = map[string]plugin.Agent{
 		"reviewer": {
 			Name:       "reviewer",
 			Model:      "gpt-5.3",

@@ -42,7 +42,7 @@ func TestProcessInputCompletedTurnDrainsCommandOnlyQueuedInput(t *testing.T) {
 	}}
 	s := newSession(t, withAdapter(adapter), withDir(root), withProfile(newAnthropicProfile("claude-test")),
 		withConfig(SessionConfig{StateDir: root, PluginDirs: []string{pluginDir}}))
-	if _, ok := s.pluginCommands["pkg:probe"]; !ok {
+	if _, ok := s.plugins.commands["pkg:probe"]; !ok {
 		t.Fatal("fixture canonical command pkg:probe was not discovered")
 	}
 	_, stop := captureEvents(s)

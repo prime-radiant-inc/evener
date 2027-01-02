@@ -51,7 +51,7 @@ func TestDelegateAdvertisesAgentTypeEnum(t *testing.T) {
 	}
 	defer sess.Close()
 
-	sess.pluginAgents = map[string]plugin.Agent{
+	sess.plugins.agents = map[string]plugin.Agent{
 		"implementer": {Name: "implementer", Description: "implement"},
 		"root-manager": {Name: "root-manager", Description: "manage agents", Tools: []string{
 			"delegate",
@@ -107,7 +107,7 @@ func TestAgentTypeRosterKeyedOnAllowance(t *testing.T) {
 		sess.mu.Lock()
 		sess.delegationAllowance = allowance
 		sess.mu.Unlock()
-		sess.pluginAgents = map[string]plugin.Agent{
+		sess.plugins.agents = map[string]plugin.Agent{
 			"implementer": {Name: "implementer", Description: "implement"},
 			"coordinator": {Name: "coordinator", Description: "coordinates agents", Tools: []string{
 				"delegate",
@@ -140,7 +140,7 @@ func TestAgentTypeRosterKeyedOnAllowance(t *testing.T) {
 		// defaultDelegateGrant(1) is 0, so every delegate started here is a leaf:
 		// the roles this roster offers must not claim the tools a leaf loses.
 		for _, role := range []string{"coordinator", "all"} {
-			tools := sess.defaultToolNamesForAgent(sess.pluginAgents[role])
+			tools := sess.defaultToolNamesForAgent(sess.plugins.agents[role])
 			for _, name := range []string{"delegate", "manage_worktree", "model_list"} {
 				if slices.Contains(tools, name) {
 					t.Errorf("%s advertises %s at allowance=1, but a delegate started here gets allowance 0; tools %v", role, name, tools)
@@ -152,7 +152,7 @@ func TestAgentTypeRosterKeyedOnAllowance(t *testing.T) {
 		if sess.reg.Get("urls_add") == nil {
 			t.Fatal("session registry has no urls_add; the roster fixture cannot prove the strip")
 		}
-		allTools := sess.defaultToolNamesForAgent(sess.pluginAgents["all"])
+		allTools := sess.defaultToolNamesForAgent(sess.plugins.agents["all"])
 		for _, tool := range []string{"ask_user", "urls_add", "urls_remove"} {
 			if slices.Contains(allTools, tool) {
 				t.Errorf("all-tools roster advertises %q; tools %v", tool, allTools)
@@ -166,11 +166,11 @@ func TestAgentTypeRosterKeyedOnAllowance(t *testing.T) {
 
 		// defaultDelegateGrant(2) is 1, so a delegate started here delegates in
 		// turn and the roster must say so for the roles that carry the tool.
-		coordinatorTools := sess.defaultToolNamesForAgent(sess.pluginAgents["coordinator"])
+		coordinatorTools := sess.defaultToolNamesForAgent(sess.plugins.agents["coordinator"])
 		if !slices.Contains(coordinatorTools, "delegate") {
 			t.Errorf("coordinator does not advertise delegate at allowance=2; tools %v", coordinatorTools)
 		}
-		allTools := sess.defaultToolNamesForAgent(sess.pluginAgents["all"])
+		allTools := sess.defaultToolNamesForAgent(sess.plugins.agents["all"])
 		for _, name := range []string{"delegate", "manage_worktree", "model_list"} {
 			if !slices.Contains(allTools, name) {
 				t.Errorf("all does not advertise %s at allowance=2; tools %v", name, allTools)
@@ -204,7 +204,7 @@ func TestAgentTypeRosterKeyedOnAllowance(t *testing.T) {
 		}
 
 		// A leaf grants nothing, so its roster claims no delegation tools.
-		coordinatorTools := sess.defaultToolNamesForAgent(sess.pluginAgents["coordinator"])
+		coordinatorTools := sess.defaultToolNamesForAgent(sess.plugins.agents["coordinator"])
 		if slices.Contains(coordinatorTools, "delegate") {
 			t.Errorf("coordinator roster advertises delegate at allowance=0; tools %v", coordinatorTools)
 		}
@@ -326,7 +326,7 @@ func TestDelegateCallResponseReportsSelectedAgentCapabilities(t *testing.T) {
 
 func delegateToolsForRegisteredAgent(t *testing.T, sess *Session, name string) []string {
 	t.Helper()
-	agent, ok := sess.pluginAgents[name]
+	agent, ok := sess.plugins.agents[name]
 	if !ok {
 		t.Fatalf("agent registry missing %q", name)
 	}
@@ -1374,7 +1374,7 @@ func TestDetailedStatusToolsOnlyListCallableTools(t *testing.T) {
 		hybrid.mu.Unlock()
 		t.Fatalf("register MCP tool: %v", err)
 	}
-	hybrid.mcpTools = append(hybrid.mcpTools, mcpDef)
+	hybrid.mcp.SetToolDefinitions(append(hybrid.mcp.ToolDefinitions(), mcpDef))
 	hybrid.rebuildToolDefsCache()
 	hybrid.mu.Unlock()
 	if !toolNames(hybrid.DetailedStatus())["demo__search"] {
@@ -1429,7 +1429,7 @@ func TestS3Cov_DetailedStatus_MCPBranch(t *testing.T) {
 	if err := mgr.RegisterTools(sess.reg); err != nil {
 		t.Fatalf("RegisterTools: %v", err)
 	}
-	sess.mcpMgr = mgr
+	sess.mcp.SetManager(mgr)
 	sess.mu.Lock()
 	sess.rebuildToolDefsCache()
 	sess.mu.Unlock()

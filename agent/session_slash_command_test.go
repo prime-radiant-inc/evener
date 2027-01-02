@@ -134,7 +134,7 @@ func TestExpandSlashCommandStandalonePreservesCommandPrecedence(t *testing.T) {
 	s.skills.SetDiscovery(skill.Catalog{Entries: map[string]skill.Descriptor{
 		"review": {CatalogName: "review", Controls: skill.InvocationControls{UserInvocable: true}, Meta: skill.SkillMeta{Name: "review", SkillFile: writeSkillBodyFile(t, "skill body")}},
 	}}, nil)
-	s.pluginCommands = map[string]plugin.Command{
+	s.plugins.commands = map[string]plugin.Command{
 		"review": {Name: "review", Body: "command $ARGUMENTS", Source: "project"},
 	}
 	_ = drainSlashEvents(s)
@@ -242,9 +242,9 @@ func TestEvenerwideCommand_LoadsWithNoPluginDirs(t *testing.T) {
 		t.Fatalf("NewSession: %v", err)
 	}
 	t.Cleanup(sess.Close)
-	cmd, err := plugin.ResolveCommand(sess.pluginCommands, "review")
+	cmd, err := plugin.ResolveCommand(sess.plugins.commands, "review")
 	if err != nil || cmd.Source != "project" {
-		t.Fatalf("pluginCommands = %v, want project command %q", sess.pluginCommands, "review")
+		t.Fatalf("pluginCommands = %v, want project command %q", sess.plugins.commands, "review")
 	}
 }
 
@@ -270,10 +270,10 @@ func TestEvenerwideCommand_HermeticHidesOperatorGlobal(t *testing.T) {
 	client.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.FinalResponse("ok") }))
 	sess := newSession(t, withClient(client), withDir(workDir), withConfig(SessionConfig{}))
 	t.Cleanup(sess.Close)
-	if _, err := plugin.ResolveCommand(sess.pluginCommands, "operator-cmd"); err == nil {
-		t.Errorf("operator user-global command reached a hermetic session: %v", sess.pluginCommands)
+	if _, err := plugin.ResolveCommand(sess.plugins.commands, "operator-cmd"); err == nil {
+		t.Errorf("operator user-global command reached a hermetic session: %v", sess.plugins.commands)
 	}
-	if cmd, err := plugin.ResolveCommand(sess.pluginCommands, "review"); err != nil || cmd.Source != "project" {
+	if cmd, err := plugin.ResolveCommand(sess.plugins.commands, "review"); err != nil || cmd.Source != "project" {
 		t.Errorf("project command must remain; got %+v", cmd)
 	}
 }
@@ -293,11 +293,11 @@ func TestEvenerwideCommand_ShadowsPluginBareName(t *testing.T) {
 		t.Fatalf("NewSession: %v", err)
 	}
 	t.Cleanup(sess.Close)
-	bare, err := plugin.ResolveCommand(sess.pluginCommands, "greet")
+	bare, err := plugin.ResolveCommand(sess.plugins.commands, "greet")
 	if err != nil || bare.Source == "plugin" {
 		t.Errorf("bare /greet resolved to %+v, want the evener-wide command", bare)
 	}
-	qualified, err := plugin.ResolveCommand(sess.pluginCommands, "greeter:greet")
+	qualified, err := plugin.ResolveCommand(sess.plugins.commands, "greeter:greet")
 	if err != nil || qualified.Source != "plugin" {
 		t.Errorf("/greeter:greet resolved to %+v, want the plugin command", qualified)
 	}
@@ -311,8 +311,8 @@ func TestEvenerwideCommand_DiscoveryWarningsQueued(t *testing.T) {
 	client.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.FinalResponse("ok") }))
 	sess := newSession(t, withClient(client), withDir(workDir), withConfig(SessionConfig{}))
 	t.Cleanup(sess.Close)
-	if len(sess.pluginCommands) != 0 {
-		t.Errorf("pluginCommands = %v, want the guarded file skipped", sess.pluginCommands)
+	if len(sess.plugins.commands) != 0 {
+		t.Errorf("pluginCommands = %v, want the guarded file skipped", sess.plugins.commands)
 	}
 	sess.Close()
 	var warned bool
@@ -837,7 +837,7 @@ func TestClientMutationCommandPreparationStartAndSteerRetry(t *testing.T) {
 			if len(adapter.Requests()) != 0 {
 				t.Fatal("failed input dispatched")
 			}
-			delete(s.pluginCommands, "pkg:probe")
+			delete(s.plugins.commands, "pkg:probe")
 			if strings.HasPrefix(route, "start/") {
 				if _, ran, err := s.ProcessClientMutationStart(context.Background(), nil); err != nil || !ran {
 					t.Fatalf("retry ran=%v err=%v", ran, err)
@@ -1131,7 +1131,7 @@ func TestClientMutationCommandPreparationAdmissionRetry(t *testing.T) {
 				}
 				// The accepted input owns the prepared bytes, not a fresh expansion
 				// of whatever the same catalog key happens to contain on retry.
-				delete(s.pluginCommands, "pkg:probe")
+				delete(s.plugins.commands, "pkg:probe")
 				if retry == "promote" || retry == "drain" {
 					if _, err := s.ProcessInput(context.Background(), "CARRIER_RETRY_318", nil); err != nil {
 						t.Fatal(err)
@@ -1337,7 +1337,7 @@ func TestClientMutationCommandSelectionQueueRestore(t *testing.T) {
 
 func TestDetailedStatusLoadedCommands(t *testing.T) {
 	s := newSession(t)
-	s.pluginCommands = map[string]plugin.Command{
+	s.plugins.commands = map[string]plugin.Command{
 		"pkg:z": {Name: "z", PluginName: "pkg", Source: "plugin", Body: "PRIVATE_BODY", File: "/private/command.md"},
 		"a":     {Name: "a", Source: "project", Description: "loaded winner", ArgumentHint: "[input]"},
 	}
@@ -1356,7 +1356,7 @@ func TestDetailedStatusLoadedCommands(t *testing.T) {
 	if s.DetailedStatus().Commands[0].Description != "loaded winner" {
 		t.Fatal("status mutated loaded inventory")
 	}
-	s.pluginCommands = nil
+	s.plugins.commands = nil
 	if s.DetailedStatus().Commands == nil {
 		t.Fatal("loaded empty inventory must be explicit")
 	}

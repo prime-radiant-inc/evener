@@ -40,7 +40,7 @@ func (s *Session) selectSubagentModel(
 	agentType = strings.TrimSpace(agentType)
 	var agent *plugin.Agent
 	if agentType != "" {
-		a, ok := s.pluginAgents[agentType]
+		a, ok := s.plugins.agents[agentType]
 		if !ok {
 			return subagentModelSelection{}, fmt.Errorf("unknown plugin agent type: %s", agentType)
 		}

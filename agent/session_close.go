@@ -539,9 +539,7 @@ func (s *Session) closeTerminal(ctx context.Context, options closeOptions) {
 	}
 	s.announceSessionEnd(budgetCtx, emitEnd, turns)
 
-	if s.mcpMgr != nil {
-		s.mcpMgr.Close()
-	}
+	s.mcp.Close()
 	// The session directories go last: SessionEnd hooks and MCP servers above
 	// still use them, and bubblewrap refuses a missing bind source.
 	if options.cleanupEnv {
@@ -617,9 +615,7 @@ func (s *Session) releaseForRetirement(ctx context.Context, options closeOptions
 		s.cleanupEnvironmentAtClose()
 	}
 
-	if s.mcpMgr != nil {
-		s.mcpMgr.Close()
-	}
+	s.mcp.Close()
 	s.endOwnedCurrentScratch()
 
 	// The fault seam is evaluated only under the non-terminal policy, so a set

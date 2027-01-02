@@ -442,8 +442,8 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// live server connections; every error return below this point must close
 	// it rather than orphan those connections.
 	defer func() {
-		if !restoreComplete && s.mcpMgr != nil {
-			s.mcpMgr.Close()
+		if !restoreComplete {
+			s.mcp.Close()
 		}
 	}()
 

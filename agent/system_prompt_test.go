@@ -284,7 +284,7 @@ func buildPromptDelegate(t *testing.T, allowance int, agentType string) *Session
 	}
 	parent := newSession(t, withDir(t.TempDir()), withConfig(cfg))
 	if agentType == "implementer" {
-		parent.pluginAgents[agentType] = coordinatorWorkflowAgentForTest(t, agentType)
+		parent.plugins.agents[agentType] = coordinatorWorkflowAgentForTest(t, agentType)
 	}
 	prepared := prepareStableChild(t, parent, delegateArgs{Task: "task", AgentType: agentType, DelegationAllowance: &allowance})
 	child := prepared.sub.sess
@@ -517,7 +517,7 @@ func TestInteractiveEntityLinksAppliesWithBaseInstructionsOverride(t *testing.T)
 func TestSystemPromptCarriesEachOperatorInputOnce(t *testing.T) {
 	t.Parallel()
 	root := buildRootInteractiveAnthropicSession(t)
-	root.pluginAgents["sentinel-agent"] = plugin.Agent{Name: "sentinel-agent", Description: sentinelAgent}
+	root.plugins.agents["sentinel-agent"] = plugin.Agent{Name: "sentinel-agent", Description: sentinelAgent}
 	cases := []struct {
 		name      string
 		session   *Session
@@ -621,8 +621,8 @@ func TestSystemPromptSiblingWorktreesShareLaunchInstructions(t *testing.T) {
 	wtGit(t, repo.mainRoot, "commit", "-m", commitTitle)
 	role := plugin.Agent{Name: "worker", SystemPrompt: sentinelRole, Skills: []string{"shared"}, AllTools: true}
 	reader := plugin.Agent{Name: "reader", SystemPrompt: "READER-b7c2", Tools: []string{"read_file", "use_skill"}}
-	repo.s.pluginAgents[role.Name] = role
-	repo.s.pluginAgents[reader.Name] = reader
+	repo.s.plugins.agents[role.Name] = role
+	repo.s.plugins.agents[reader.Name] = reader
 	child := func(role plugin.Agent, name string, allowance int) *Session {
 		t.Helper()
 		dir := filepath.Join(t.TempDir(), name)
@@ -766,7 +766,7 @@ func TestSystemPromptRendersTheSessionData(t *testing.T) {
 				s := buildRootInteractiveAnthropicSession(t)
 				// No prose uses this name, so finding it proves the agents list
 				// rendered it.
-				s.pluginAgents["fixture-agent-6d2b"] = plugin.Agent{Name: "fixture-agent-6d2b", Description: "Fixture agent."}
+				s.plugins.agents["fixture-agent-6d2b"] = plugin.Agent{Name: "fixture-agent-6d2b", Description: "Fixture agent."}
 				return s
 			},
 			values: func(d promptData) []promptValue {

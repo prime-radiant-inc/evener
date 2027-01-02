@@ -573,21 +573,21 @@ func newReadOnlyRoleFloorSession(t *testing.T, lane string, facts sandbox.HostFa
 	registerTestSessionNamer(childClient)
 	s := sbxDelegateSessionAt(t, facts, nil, lane, "role-floor-*", func() *llm.Client { return childClient })
 	t.Cleanup(s.Close)
-	s.pluginAgents["test:readonly-shell"] = plugin.Agent{
+	s.plugins.agents["test:readonly-shell"] = plugin.Agent{
 		Name:        "readonly-shell",
 		Description: "structured read-only shell scope",
 		Model:       "inherit",
 		Tools:       []string{"read_file", "shell"},
 		PluginName:  "test",
 	}
-	s.pluginAgents["test:filtered-mutator"] = plugin.Agent{
+	s.plugins.agents["test:filtered-mutator"] = plugin.Agent{
 		Name:        "filtered-mutator",
 		Description: "declares a root-only mutation tool unavailable to this leaf",
 		Model:       "inherit",
 		Tools:       []string{"read_file", "shell", "manage_worktree"},
 		PluginName:  "test",
 	}
-	s.pluginAgents["test:effective-mutator"] = plugin.Agent{
+	s.plugins.agents["test:effective-mutator"] = plugin.Agent{
 		Name:        "effective-mutator",
 		Description: "retains a registered workspace mutation tool",
 		Model:       "inherit",
@@ -895,7 +895,7 @@ func TestCreateDelegate_WriteBlockedParentCannotBeRelaxed(t *testing.T) {
 			lane, facts := sbxBwrapDelegateLane(t)
 			parent, _ := newReadOnlyRoleFloorSession(t, lane, facts)
 			setWriteBlockedRestrictedParent(t, parent, facts, lane)
-			parent.pluginAgents["test:mutating"] = plugin.Agent{
+			parent.plugins.agents["test:mutating"] = plugin.Agent{
 				Name:       "mutating",
 				Model:      "inherit",
 				Tools:      []string{"read_file", "write_file", "shell"},

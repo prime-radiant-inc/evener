@@ -325,8 +325,8 @@ func TestSkillCatalogPluginStartupMetadataOnly(t *testing.T) {
 	if err != nil || d.Meta.SkillFile != filepath.Join(first, "skills", "probe", "SKILL.md") {
 		t.Fatalf("startup source=%+v err=%v", d, err)
 	}
-	if len(sess.plugins) != 0 {
-		t.Fatalf("malformed and reserved duplicate plugins loaded: %+v", sess.plugins)
+	if len(sess.plugins.loaded) != 0 {
+		t.Fatalf("malformed and reserved duplicate plugins loaded: %+v", sess.plugins.loaded)
 	}
 	requireSkillCollision(t, sess, "selected", first, second)
 }
