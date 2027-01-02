@@ -176,7 +176,7 @@ func (g *wakeRevisionGate) replay(rev navigationSourceRevision, web *WebServer) 
 	}
 	// The broker confirms a disappeared roster row on the publish after the
 	// one that marked it missing, so a skipped wake still republishes.
-	web.navigation.roster.Republish()
+	web.roster.Republish()
 	return true
 }
 
@@ -219,7 +219,7 @@ func runHubAttention(ctx context.Context, web *WebServer, archive *hubcore.Archi
 	// Archiving clears human attention, not the Manager's live population.
 	// Reuse top-level eligibility without an archive suppression decision.
 	roster, _ := hubcore.DeriveAttentionFromRoots(roots, meta, snapshot.live, nil)
-	web.navigation.roster.Publish(roster, rosterIdentities(snapshot))
+	web.roster.Publish(roster, rosterIdentities(snapshot))
 	w.Tick(m, sum)
 	if snapshot.ownershipErr != nil || reconcileErr != nil || decisionsErr != nil {
 		// A degraded capture or failed archive work must not settle the

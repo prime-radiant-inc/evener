@@ -1366,7 +1366,7 @@ func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appso
 	return server, hostAdmin, hostManage, notices, authController
 }
 
-func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, resolve topLevelSessionResolver, appwireTrace *appserver.WebSocketTrace) (*appserver.Server, *hubHostAdminController, *hubHostManager, *hubNotices, *hubAuthController, *hubSchedules, *hubMCPAuthController) {
+func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, resolve topLevelSessionResolver, appwireTrace *appserver.WebSocketTrace, roster ...*attentionBroker) (*appserver.Server, *hubHostAdminController, *hubHostManager, *hubNotices, *hubAuthController, *hubSchedules, *hubMCPAuthController) {
 	// One fallback registry when cfg carries no live one, built once here so
 	// every host surface below — attach, management, and the admin proxy —
 	// validates against the same instance: a host added at runtime must be
@@ -1593,7 +1593,11 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 	if observeHubRelay != nil {
 		observeHubRelay(relay)
 	}
-	operations := registerThreadHandlers(server, cfg, sources, relay, hubLog, sessionControlOwners{navigation: navigation, resolve: resolve})
+	var sharedRoster *attentionBroker
+	if len(roster) != 0 {
+		sharedRoster = roster[0]
+	}
+	operations := registerThreadHandlers(server, cfg, sources, relay, hubLog, sessionControlOwners{navigation: navigation, resolve: resolve, roster: sharedRoster})
 	schedules := newHubSchedules(cfg, sources, relay, operations, server)
 	operations.schedules = schedules
 	registerScheduleHandlers(server, schedules)
@@ -1747,6 +1751,7 @@ func normalizedAdmissionRef(params appwire.ThreadReadParams) string {
 type sessionControlOwners struct {
 	navigation *NavigationService
 	resolve    topLevelSessionResolver
+	roster     *attentionBroker
 }
 
 func registerThreadHandlers(
@@ -1784,7 +1789,7 @@ func registerThreadHandlers(
 	})
 	operations := &sessionOperations{cfg: cfg, sources: sources, hubID: cfg.HubID, relays: relays, server: server}
 	if len(owners) != 0 {
-		operations.navigation, operations.resolve = owners[0].navigation, owners[0].resolve
+		operations.navigation, operations.resolve, operations.sharedRoster = owners[0].navigation, owners[0].resolve, owners[0].roster
 	}
 
 	readThread := operations.Read

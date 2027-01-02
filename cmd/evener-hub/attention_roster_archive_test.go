@@ -63,7 +63,7 @@ func TestHubRosterArchivedLiveSession(t *testing.T) {
 				setArchived()
 			}
 			publish()
-			sub, err := web.navigation.roster.Subscribe(appwire.ManagerView{Ref: "local:manager", Manager: true})
+			sub, err := web.roster.Subscribe(appwire.ManagerView{Ref: "local:manager", Manager: true})
 			if err != nil {
 				t.Fatal(err)
 			}
