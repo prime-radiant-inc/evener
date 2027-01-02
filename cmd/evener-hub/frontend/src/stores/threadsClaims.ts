@@ -27,7 +27,7 @@ import {
   releaseHistory,
   unpinMutation,
 } from "./threadOwners";
-import type { ThreadsStoreState } from "./threads";
+import type { ThreadsStoreState } from "./threadsTypes";
 import { getWiredClient } from "./wiredClient";
 
 /** The slice of the zustand store these helpers read and write. */

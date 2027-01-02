@@ -28,7 +28,7 @@ import {
 } from "./outlineTranscriptSync";
 import { adoptSessionActivityBootGeneration } from "./sessionActivity";
 import { backgroundHolds, canonicalThreadOwnerActive } from "./threadOwners";
-import type { ThreadsStoreState } from "./threads";
+import type { ThreadsStoreState } from "./threadsTypes";
 import { encodedPayloadBytes } from "./transcriptPayloadBudget";
 import type { ReceivedTranscriptUpdate } from "./transcriptResidency";
 import { getReadyEpoch, getWiredClient } from "./wiredClient";
