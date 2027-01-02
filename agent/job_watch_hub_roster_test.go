@@ -1823,7 +1823,7 @@ func TestHubRosterWatchSettledRebindDeliversDelta(t *testing.T) {
 func startProjectRoster(t *testing.T, a, b appwire.RosterEvent, fresh ...appwire.RosterEvent) (rosterRebindWatch, *projectWatchPeer) {
 	t.Helper()
 	root, peer := newProjectWatchSession(t, a.Ref)
-	peer.allowed[b.Ref] = true
+	peer.setAllowed(b.Ref, true)
 	for _, snapshot := range []appwire.SessionWatchUpdate{rosterUpdate(10, true, a, b), rosterUpdate(1, true, fresh...)} {
 		stream := make(chan appwire.SessionWatchUpdate, 1)
 		stream <- snapshot
@@ -1842,7 +1842,7 @@ func startProjectRoster(t *testing.T, a, b appwire.RosterEvent, fresh ...appwire
 func filteredProjectRoster(t *testing.T, a, b appwire.RosterEvent, fresh ...appwire.RosterEvent) (rosterRebindWatch, *projectWatchPeer) {
 	t.Helper()
 	watch, peer := startProjectRoster(t, a, b, fresh...)
-	peer.allowed[a.Ref] = false
+	peer.setAllowed(a.Ref, false)
 	initial := rosterFrameNotification(t, watch.root)
 	if entries := rosterFrameEntries(t, initial.Notification.WatchSendFrame); len(entries) != 1 || entries[0].Ref != b.Ref {
 		t.Fatalf("queued initial delivered %+v after A left the project", entries)
@@ -1885,7 +1885,7 @@ func TestProjectManagerRosterWatchRecoversMissedDelta(t *testing.T) {
 	t.Run("departure before retry", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			watch, peer := missedDelta(t, b)
-			peer.allowed[a.Ref] = false
+			peer.setAllowed(a.Ref, false)
 			<-time.After(2 * time.Second)
 			synctest.Wait()
 			root := watch.root
@@ -1930,14 +1930,14 @@ func TestProjectManagerRosterWatchRechecksQueuedEntriesAndReplacesScope(t *testi
 		if extra := watch.root.drainJobNotifications(); len(extra) != 0 || !watch.retains(b) || len(peer.ended) != 1 {
 			t.Fatalf("confirmed exclusion: extra notifications=%d, closed streams=%d", len(extra), len(peer.ended))
 		}
-		peer.allowed[b.Ref] = false
+		peer.setAllowed(b.Ref, false)
 		empty := watch.deliver(t, rosterUpdate(11, true))
 		frame := empty.Notification.WatchSendFrame
 		if rosterFrameField(frame, "roster_initial: ") == "" || len(rosterFrameEntries(t, frame)) != 0 || !watch.retains() {
 			t.Errorf("scope loss did not replace the roster with an empty snapshot: %s", frame)
 		}
 		watch.settleAndReset(t, empty)
-		peer.allowed[b.Ref] = true
+		peer.setAllowed(b.Ref, true)
 		rebound := watch.deliver(t, rosterUpdate(1, true, b))
 		frame = rebound.Notification.WatchSendFrame
 		if entries := rosterFrameEntries(t, frame); rosterFrameField(frame, "roster_initial: ") == "" || len(entries) != 1 || entries[0].Ref != b.Ref || !watch.retains(b) {
@@ -1979,7 +1979,7 @@ func TestProjectManagerRosterWatchRebind(t *testing.T) {
 		if err := root.jobManager.onHubRoster(watch.id, rosterUpdate(2, false, b)); err != nil {
 			t.Fatal(err)
 		}
-		peer.allowed[b.Ref] = false
+		peer.setAllowed(b.Ref, false)
 		if got, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications()); len(got) != 0 {
 			t.Fatal("delivered a worker's delta after it left the project")
 		}
@@ -2015,7 +2015,7 @@ func TestProjectManagerRosterWatchRecoversPartialDelivery(t *testing.T) {
 			t.Fatalf("continued exclusion: delivered=%d pending=%d", len(got), len(retry))
 		}
 		root.requeueJobNotifications(retry)
-		peer.allowed[a.Ref] = true
+		peer.setAllowed(a.Ref, true)
 		<-time.After(2 * time.Second)
 		synctest.Wait()
 		n := rosterFrameNotification(t, root)

@@ -964,10 +964,17 @@ func newOutageWatchFixture(t *testing.T, ref, instance, generation string, opts 
 // The peer's current target list is independent of the binding's lifetime.
 type projectWatchPeer struct {
 	*managerRecoverClient
-	allowed  map[string]bool
-	failNext bool
-	deleted  string
-	history  func(appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error)
+	membershipMu sync.Mutex
+	allowed      map[string]bool
+	failNext     bool
+	deleted      string
+	history      func(appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error)
+}
+
+func (p *projectWatchPeer) setAllowed(ref string, allowed bool) {
+	p.membershipMu.Lock()
+	defer p.membershipMu.Unlock()
+	p.allowed[ref] = allowed
 }
 
 func (p *projectWatchPeer) Invoke(_ context.Context, req appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
@@ -982,6 +989,8 @@ func (p *projectWatchPeer) Invoke(_ context.Context, req appwire.SessionOperatio
 	if len(req.WatchTargets) == 1 && req.WatchTargets[0] == p.deleted {
 		return response, appwire.WireError{Code: appwire.CodeUnavailable, Data: appwire.ErrorData{MutationOutcome: appwire.MutationOutcomeTargetDeleted}}
 	}
+	p.membershipMu.Lock()
+	defer p.membershipMu.Unlock()
 	for _, ref := range req.WatchTargets {
 		if p.allowed[ref] {
 			response.WatchTargets = append(response.WatchTargets, ref)
@@ -1012,7 +1021,7 @@ func TestProjectManagerWatchRecoversAfterMembershipReadFails(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				const ref, other = "remote:worker", "local:other"
 				root, peer := newProjectWatchSession(t, ref)
-				peer.allowed[other] = true
+				peer.setAllowed(other, true)
 				healthy := make(chan appwire.SessionWatchUpdate, 1)
 				healthy <- managerWatchSnapshot(other, "other", "3@other")
 				peer.streams <- healthy
@@ -1099,7 +1108,7 @@ func TestProjectManagerWatchRebindWaitsForCurrentMembership(t *testing.T) {
 			},
 		})
 		synctest.Wait()
-		peer.allowed[ref] = false
+		peer.setAllowed(ref, false)
 		accepted := true
 		terminal := appwire.SessionWatchUpdate{Event: "communicate", Metadata: appwire.SessionObservationMetadata{
 			Ref: ref, InstanceID: "worker-instance", GenerationID: "7@worker", EntryID: "terminal:A", TurnID: "A",
@@ -1120,14 +1129,14 @@ func TestProjectManagerWatchRebindWaitsForCurrentMembership(t *testing.T) {
 		if !fx.jm.hubWatchPresent(fx.watchID) || len(peer.watches) != 0 {
 			t.Fatalf("unconfirmed target: retained=%t resubscribed=%d", fx.jm.hubWatchPresent(fx.watchID), len(peer.watches))
 		}
-		peer.allowed[ref] = true
+		peer.setAllowed(ref, true)
 		<-time.After(time.Second)
 		synctest.Wait()
 		if len(peer.watches) != 1 {
 			t.Fatal("the new binding did not admit the watch")
 		}
 		// Membership can change again before the first snapshot arrives.
-		peer.allowed[ref] = false
+		peer.setAllowed(ref, false)
 		close(second)
 		synctest.Wait()
 		if !fx.jm.hubWatchPresent(fx.watchID) || len(peer.ended) != 2 {
@@ -1136,7 +1145,7 @@ func TestProjectManagerWatchRebindWaitsForCurrentMembership(t *testing.T) {
 		third := make(chan appwire.SessionWatchUpdate, 1)
 		third <- fx.snapshot
 		peer.streams <- third
-		peer.allowed[ref] = true
+		peer.setAllowed(ref, true)
 		<-time.After(time.Second)
 		synctest.Wait()
 		if !fx.jm.hubWatchPresent(fx.watchID) || len(peer.watches) != 2 || len(third) != 0 {
@@ -1293,7 +1302,7 @@ func TestProjectManagerWatchDropsQueuedActivity(t *testing.T) {
 	if len(queued) == 0 {
 		t.Fatal("observation was not queued")
 	}
-	peer.allowed[ref] = false
+	peer.setAllowed(ref, false)
 	got, retry, _ := root.filterDeliverableJobNotifications(queued)
 	if len(got) != 0 || len(retry) != 0 || len(root.drainJobNotifications()) != 0 {
 		t.Fatal("revoked activity or a diagnostic would wake the Manager")
@@ -1307,7 +1316,7 @@ func TestProjectManagerWatchDropsQueuedActivity(t *testing.T) {
 	if !dropped || !jm.hubWatchPresent(result.WatchID) {
 		t.Fatal("drop did not retire just the queued frame")
 	}
-	peer.allowed[ref] = true
+	peer.setAllowed(ref, true)
 	fire("after-regroup")
 	got, _, _ = root.filterDeliverableJobNotifications(root.drainJobNotifications())
 	if len(got) != 1 || got[0].Watch.state.Key.WatchID != result.WatchID {
@@ -1338,7 +1347,7 @@ func TestProjectManagerWatchDeliversQuestionAfterMembershipExclusion(t *testing.
 		defer root.cancelHubWatch(id)
 		synctest.Wait()
 
-		peer.allowed[ref] = false
+		peer.setAllowed(ref, false)
 		first <- snapshot
 		<-time.After(3 * time.Second)
 		synctest.Wait()
@@ -1346,7 +1355,7 @@ func TestProjectManagerWatchDeliversQuestionAfterMembershipExclusion(t *testing.
 		if len(got) != 0 || len(peer.watches) != 1 {
 			t.Fatalf("while excluded: deliveries=%d subscriptions=%d", len(got), len(peer.watches))
 		}
-		peer.allowed[ref] = true
+		peer.setAllowed(ref, true)
 		<-time.After(time.Second)
 		synctest.Wait()
 		got, _, _ = root.filterDeliverableJobNotifications(root.drainJobNotifications())
@@ -1492,13 +1501,13 @@ func TestProjectManagerWatchEveryPreservesCadenceAcrossMembershipLoss(t *testing
 				if mode == "membership read failed" {
 					peer.failNext = true
 				} else {
-					peer.allowed[ref] = false
+					peer.setAllowed(ref, false)
 				}
 				if got := deliver(); len(got) != 0 {
 					t.Fatalf("second observation delivered %d frames before recovery", len(got))
 				}
 				// Membership returns before the original stream notices the change.
-				peer.allowed[ref] = true
+				peer.setAllowed(ref, true)
 				<-time.After(2 * time.Second)
 				synctest.Wait()
 				active = second
@@ -1916,7 +1925,7 @@ func TestProjectManagerTerminalCompletionMembershipLookup(t *testing.T) {
 			if tc.deleted {
 				peer.deleted = ref
 			} else if tc.exclude {
-				peer.allowed[ref] = false
+				peer.setAllowed(ref, false)
 			} else {
 				peer.failNext = true
 			}
@@ -1932,7 +1941,7 @@ func TestProjectManagerTerminalCompletionMembershipLookup(t *testing.T) {
 				if dropped := countKind(jobstore.EventWatchSendDropped); dropped != 1 {
 					t.Fatalf("excluded completion drops = %d, want 1", dropped)
 				}
-				peer.allowed[ref] = true
+				peer.setAllowed(ref, true)
 				peer.deleted = ""
 				got, retry, injected = root.filterDeliverableJobNotifications(root.drainJobNotifications())
 				if len(got) != 0 || len(retry) != 0 || len(injected) != 0 {
@@ -1967,7 +1976,7 @@ func TestProjectManagerTerminalCompletionMembershipLookup(t *testing.T) {
 			requirePending(1)
 			// Once membership is confirmed, the held token renders and settles once.
 			root.requeueJobNotifications(retry)
-			peer.allowed[ref] = true
+			peer.setAllowed(ref, true)
 			got, retry, injected = root.filterDeliverableJobNotifications(root.drainJobNotifications())
 			if len(got) != 1 || len(retry) != 0 || len(injected) != 0 {
 				t.Fatalf("recovered completion: got=%d retry=%d injected=%d", len(got), len(retry), len(injected))
