@@ -813,7 +813,7 @@ the drain. Cancellation and errors still lead to session cleanup.
 A persistent server has no one-shot escalation.
 
 Test [delivery and follow-up work](../../cmd/evener/run_drain_test.go),
-[unwatched jobs](../../agent/session_jobtree_drain_undisposed_test.go),
+[unwatched jobs](../../agent/session_jobtree_drain_liveness_test.go),
 and [fatal errors](../../cmd/evener/run_drain_error_test.go) with
 scripted providers and the real session tree.
 

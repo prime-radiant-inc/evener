@@ -82,7 +82,7 @@ executed by plan Phase 5.2 (`docs/superpowers/plans/2026-06-11-watch-mailbox.md`
   self-delivery guard is GONE. `source: "self"` on a self-generated
   event kind installs (`watching: true`) and the runtime breaker bounds
   the loop instead — `TestJobWatchSelfSourceSelfKindInstalls`
-  (`agent/job_watch_loopguard_test.go#TestJobWatchSelfSourceSelfKindInstalls`). Falsification: an
+  (`agent/job_watch_guards_test.go#TestJobWatchSelfSourceSelfKindInstalls`). Falsification: an
   `invalid_request` here means the create-time guard came back, which
   contradicts the contract as it now reads — `docs/internals/job-control.md`
   "`job_watch`" "nothing is rejected at creation for being a potential
@@ -127,7 +127,7 @@ executed by plan Phase 5.2 (`docs/superpowers/plans/2026-06-11-watch-mailbox.md`
   rejection IS the incident assertion, and the step-5 tool calls under
   the step-3 and step-4 watches exercise the same fire-under-emit path
   with legal delivery. The incident shape survives only in
-  `agent/job_watch_deadlock_test.go`'s `newCallerSendWatchSession`
+  `agent/job_watch_guards_test.go`'s `newCallerSendWatchSession`
   helper, which installs it below the public tool schema on purpose —
   the deadlock regression keeps unit coverage this card cannot
   reproduce.

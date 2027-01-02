@@ -1,15 +1,19 @@
 package agent
 
 import (
+	"fmt"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -871,4 +875,1106 @@ func TestCovCurrentCausalProvenance(t *testing.T) {
 	if source.WatchKeys[0].WatchID != "watch_1" || source.Chain[0].DeliveryID != "delivery_1" {
 		t.Fatalf("mutating snapshot changed source: %#v", source)
 	}
+}
+
+// The thread LIST path holds every row ID before it samples any of them, so it
+// resolves the page in one call: one walk of the live tree answers the root, a
+// descendant that has rows, and a descendant that has none. An ID this session
+// cannot answer for is absent, which is the single-ID resolvers' nil; a known
+// descendant with no watches is present with a non-nil empty slice, which is how
+// its row sheds a cleared watch. No IDs means no answer map at all.
+func TestLiveWatchRowsForSessionsAnswersThePageInOneWalk(t *testing.T) {
+	t.Parallel()
+	root := newDescendantWatchSession(t)
+	child := newDescendantWatchSession(t)
+	grandchild := newDescendantWatchSession(t)
+	registerDescendantSession(t, root, child)
+	registerDescendantSession(t, child, grandchild)
+
+	rootWatch := installSessionWatch(t, root, "")
+	grandchildWatch := installSessionWatch(t, grandchild, "")
+
+	page := root.LiveWatchRowsForSessions([]string{root.ID(), child.ID(), grandchild.ID(), "nobody", ""})
+	if len(page) != 3 {
+		t.Fatalf("page answers = %+v, want exactly the root and its two live descendants", page)
+	}
+	if rows := page[root.ID()]; len(rows) != 1 || rows[0].ID != rootWatch {
+		t.Fatalf("root answer = %+v, want its own watch", rows)
+	}
+	childRows, present := page[child.ID()]
+	if !present || childRows == nil || len(childRows) != 0 {
+		t.Fatalf("known descendant with no watches = %+v (present %v), want a present non-nil empty answer", childRows, present)
+	}
+	if rows := page[grandchild.ID()]; len(rows) != 1 || rows[0].ID != grandchildWatch {
+		t.Fatalf("nested descendant answer = %+v, want its own watch", rows)
+	}
+	if _, present := page["nobody"]; present {
+		t.Fatalf("unknown ID was answered: %+v", page)
+	}
+	if _, present := page[""]; present {
+		t.Fatalf("empty ID was answered: %+v", page)
+	}
+	if got := root.LiveWatchRowsForSessions(nil); got != nil {
+		t.Fatalf("no IDs = %+v, want nil", got)
+	}
+}
+
+// A subagent session's own live watches appear on no row today: the daemon
+// projects only the root session's status, so the child's row carries none.
+// LiveWatchesForDescendant resolves a descendant session by ID and returns
+// exactly the rows that child's own projection would show, so the appwire thread
+// row can carry them. This is the parent/sibling isolation the hubcore watch
+// test pins: a root-receiver watch held by the child stays on the root's row,
+// and a child's own keyless watch never leaks onto the root's.
+func TestLiveWatchesForDescendantReturnsChildsOwnWatch(t *testing.T) {
+	t.Parallel()
+	root := newDescendantWatchSession(t)
+	child := newDescendantWatchSession(t)
+	registerDescendantSession(t, root, child)
+
+	childWatch := installSessionWatch(t, child, "")
+
+	got := root.LiveWatchesForDescendant(child.ID())
+	if len(got) != 1 || got[0].ID != childWatch {
+		t.Fatalf("descendant watches = %+v, want the child's own watch", got)
+	}
+	// The child's watch belongs to the child: the root's row must not claim it.
+	if rows := root.liveWatchStatuses(); len(rows) != 0 {
+		t.Fatalf("root projection = %+v, want no keyless descendant watch", rows)
+	}
+	// The root is not a descendant of itself; the seam must not answer for it.
+	if rows := root.LiveWatchesForDescendant(root.ID()); rows != nil {
+		t.Fatalf("root lookup through the descendant accessor = %+v, want nil", rows)
+	}
+}
+
+// A nested descendant is reached by recursing through its own parent. The lookup
+// snapshots the live child set once and reuses it for both the direct-match and
+// recursion loops; this pins the recursion still finds a grandchild's watch.
+func TestLiveWatchesForDescendantFindsNestedDescendant(t *testing.T) {
+	t.Parallel()
+	root := newDescendantWatchSession(t)
+	child := newDescendantWatchSession(t)
+	grandchild := newDescendantWatchSession(t)
+	registerDescendantSession(t, root, child)
+	registerDescendantSession(t, child, grandchild)
+
+	grandchildWatch := installSessionWatch(t, grandchild, "")
+
+	got := root.LiveWatchesForDescendant(grandchild.ID())
+	if len(got) != 1 || got[0].ID != grandchildWatch {
+		t.Fatalf("nested descendant watches = %+v, want the grandchild's own watch", got)
+	}
+}
+
+// A receiver watch for a descendant's work lives in that descendant's manager
+// with the root recorded as the receiver. It belongs on the root's row, so the
+// descendant accessor must not surface it on the child's row.
+func TestLiveWatchesForDescendantExcludesRootReceiverWatch(t *testing.T) {
+	t.Parallel()
+	root := newDescendantWatchSession(t)
+	child := newDescendantWatchSession(t)
+	registerDescendantSession(t, root, child)
+
+	receiverWatch := installDescendantReceiverWatch(t, root, child)
+
+	if rows := root.LiveWatchesForDescendant(child.ID()); len(rows) != 0 {
+		t.Fatalf("descendant watches = %+v, want none (the receiver is the root)", rows)
+	}
+	// The root's own row is resolved from the descendant managers too, and there
+	// the receiver watch belongs.
+	rows := root.LiveWatchRowsForSessions([]string{root.ID()})[root.ID()]
+	if len(rows) != 1 || rows[0].ID != receiverWatch {
+		t.Fatalf("root projection = %+v, want the root-receiver watch held by the child", rows)
+	}
+}
+
+// LiveWatchesForSession is the list path's seam. Unlike the narrower
+// LiveWatchesForDescendant it answers for the root's own row as well as a
+// descendant's, so a watch armed or cleared on the root since the last
+// diagnostics refresh shows up on the next list read. An unknown ID yields nil
+// (leave the cached projection alone); the known root with no watches yields a
+// non-nil empty answer (the root really has none now).
+func TestLiveWatchesForSessionAnswersForRootAndDescendant(t *testing.T) {
+	t.Parallel()
+	root := newDescendantWatchSession(t)
+	child := newDescendantWatchSession(t)
+	registerDescendantSession(t, root, child)
+
+	rootWatch := installSessionWatch(t, root, "")
+	childWatch := installSessionWatch(t, child, "")
+
+	rootRows := root.LiveWatchesForSession(root.ID())
+	if len(rootRows) != 1 || rootRows[0].ID != rootWatch {
+		t.Fatalf("root live watches = %+v, want the root's own watch", rootRows)
+	}
+	childRows := root.LiveWatchesForSession(child.ID())
+	if len(childRows) != 1 || childRows[0].ID != childWatch {
+		t.Fatalf("descendant live watches = %+v, want the child's own watch", childRows)
+	}
+	if rows := root.LiveWatchesForSession("nobody"); rows != nil {
+		t.Fatalf("unknown session = %+v, want nil", rows)
+	}
+	if rows := root.LiveWatchesForSession(""); rows != nil {
+		t.Fatalf("empty session = %+v, want nil", rows)
+	}
+}
+
+// The root with no watches answers with a non-nil empty slice, not nil: the list
+// path must be able to tell "the root has no watches now" from "this ID is
+// unknown", or a watch cleared since the last refresh could never leave the row.
+func TestLiveWatchesForSessionEmptyRootIsNotEmptyAnswer(t *testing.T) {
+	t.Parallel()
+	root := newDescendantWatchSession(t)
+	rows := root.LiveWatchesForSession(root.ID())
+	if rows == nil || len(rows) != 0 {
+		t.Fatalf("empty root live watches = %+v, want a non-nil empty answer", rows)
+	}
+}
+
+// A KNOWN descendant with no watches must answer with a non-nil empty slice, not
+// nil. The list path merges only a non-nil sample, so nil can only mean "this ID
+// is not a descendant I can see"; a descendant that just lost its last watch
+// would otherwise keep showing stale rows forever. The root, an empty ID, and an
+// unknown ID stay nil, and a nested known descendant with no watches is
+// non-nil empty too, so the recursion still distinguishes "found, empty" from
+// "not found".
+func TestLiveWatchesForDescendantKnownEmptyIsNotEmptyAnswer(t *testing.T) {
+	t.Parallel()
+	root := newDescendantWatchSession(t)
+	child := newDescendantWatchSession(t)
+	grandchild := newDescendantWatchSession(t)
+	registerDescendantSession(t, root, child)
+	registerDescendantSession(t, child, grandchild)
+
+	childRows := root.LiveWatchesForDescendant(child.ID())
+	if childRows == nil || len(childRows) != 0 {
+		t.Fatalf("known descendant with no watches = %+v, want a non-nil empty answer", childRows)
+	}
+	nestedRows := root.LiveWatchesForDescendant(grandchild.ID())
+	if nestedRows == nil || len(nestedRows) != 0 {
+		t.Fatalf("known nested descendant with no watches = %+v, want a non-nil empty answer", nestedRows)
+	}
+	if rows := root.LiveWatchesForDescendant(root.ID()); rows != nil {
+		t.Fatalf("root lookup through the descendant accessor = %+v, want nil", rows)
+	}
+	if rows := root.LiveWatchesForDescendant("nobody"); rows != nil {
+		t.Fatalf("unknown descendant = %+v, want nil", rows)
+	}
+	if rows := root.LiveWatchesForDescendant(""); rows != nil {
+		t.Fatalf("empty descendant ID = %+v, want nil", rows)
+	}
+}
+
+// liveWatchStatuses answers for a KNOWN session with no watches with the same
+// non-nil empty slice its public siblings use. nil there means "this session
+// cannot be answered for", never "it has no watches now", so a caller following
+// the documented contract cannot mis-handle the empty case.
+func TestLiveWatchStatusesKnownEmptyIsNotEmptyAnswer(t *testing.T) {
+	t.Parallel()
+	root := newDescendantWatchSession(t)
+	rows := root.liveWatchStatuses()
+	if rows == nil || len(rows) != 0 {
+		t.Fatalf("known empty session = %+v, want a non-nil empty answer", rows)
+	}
+}
+
+// The sampled envelope facet carries only what THIS session's manager owns; the
+// receiver rollup that reaches into a descendant's manager is sampled by the
+// thread LIST path instead. The split is the sampling contract's: a method on
+// the envelope surface runs on the event bridge, where taking another session's
+// manager lock could block event consumption (see session_envelope_sampling.go),
+// so the rollup has to leave the bridge -- and it does, because the LIST path
+// answers the same question outside it.
+func TestDetailedStatusWatchesStayOffTheDescendantManagers(t *testing.T) {
+	t.Parallel()
+	root := newDescendantWatchSession(t)
+	child := newDescendantWatchSession(t)
+	registerDescendantSession(t, root, child)
+
+	rootWatch := installSessionWatch(t, root, "")
+	installDescendantReceiverWatch(t, root, child)
+
+	ds := root.DetailedStatus()
+	if len(ds.Watches) != 1 || ds.Watches[0].ID != rootWatch {
+		t.Fatalf("DetailedStatus.Watches = %+v, want only the root manager's own row", ds.Watches)
+	}
+	// The LIST path still carries the receiver row, from the same walk it always
+	// used -- off the bridge.
+	page := root.LiveWatchRowsForSessions([]string{root.ID()})
+	rows := page[root.ID()]
+	if len(rows) != 2 {
+		t.Fatalf("list page rows = %+v, want the root's own row and the receiver row", rows)
+	}
+}
+
+func newDescendantWatchSession(t *testing.T) *Session {
+	t.Helper()
+	return newSession(t, withConfig(SessionConfig{
+		AgentsDocPath: filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+	}))
+}
+
+// installSessionWatch configures one real session-event watch on session's
+// manager, keyed to receiverSessionID when set, and returns its watch ID.
+func installSessionWatch(t *testing.T, session *Session, receiverSessionID string) string {
+	t.Helper()
+	res, err := session.jobManager.configureWatch(watch.Request{
+		Operation:         "create",
+		Source:            "self",
+		Target:            watch.Caller,
+		Events:            []string{"communicate"},
+		ReceiverSessionID: receiverSessionID,
+	})
+	if err != nil {
+		t.Fatalf("configure watch: %v", err)
+	}
+	return res.WatchID
+}
+
+// installDescendantReceiverWatch starts a running job in child and registers
+// the root's watch on it the way job_watch does, through the descendant owner
+// path, which places a concrete-job watch in the child's manager with the root
+// as receiver.
+func installDescendantReceiverWatch(t *testing.T, root, child *Session) string {
+	t.Helper()
+	jobID := startWatchTargetShell(t, child, "watched child job")
+	res, forwarded, err := root.configureDescendantReceiverWatch(watch.Request{
+		Operation:   "create",
+		Source:      jobID,
+		Target:      jobID,
+		OutputMatch: "READY",
+	})
+	if err != nil || !forwarded {
+		t.Fatalf("register descendant receiver watch: forwarded=%v err=%v", forwarded, err)
+	}
+	return res.WatchID
+}
+
+// registerDescendantSession installs child as a live direct child of root in the
+// manager the daemon reaches children through, removing it at cleanup.
+func registerDescendantSession(t *testing.T, root, child *Session) {
+	t.Helper()
+	root.subagents.track(&subagent{id: child.ID(), sess: child, running: true})
+	t.Cleanup(func() {
+		root.subagents.removeSession(child.ID(), child)
+	})
+}
+
+// The manager owns one live watch, one detached watch and one history row.
+// The receiver's watch must stay out of the manager's own projection.
+func seedWatchProjectionState(jm *jobManager) {
+	live := &watchConfig{
+		watchID: "watch-one", sourcePublic: "self", target: "job_one",
+		createdAt: agenttest.ClockStart(), accounting: fullWatchTimeline(),
+	}
+	detached := &watchConfig{
+		watchID: "watch-two", sourcePublic: "self", target: "job_two",
+		createdAt: agenttest.ClockStart(), accounting: watchAccounting(1, agenttest.ClockStart()),
+	}
+	jm.mu.Lock()
+	jm.watches.Put(watchKey{Target: "job_one"}, live)
+	jm.watches.Put(watchKey{Target: "job_recv", ReceiverSessionID: "RS", ReceiverDelegateID: "RD"}, &watchConfig{
+		watchID: "watch-recv", sourcePublic: "self", target: "job_recv",
+		receiverSessionID: "RS", receiverDelegateID: "RD", createdAt: agenttest.ClockStart(),
+	})
+	jm.watches.MarkDetached(detached)
+	// A live watch takes precedence over a detached copy with the same ID.
+	jm.watches.MarkDetached(&watchConfig{watchID: live.watchID})
+	jm.watchHistory = append(jm.watchHistory, watchHistoryEntry{
+		id: "watch-old", source: "self", target: "self",
+		condition: "after_seconds: 600", deliveries: 1,
+		endReason: "fired", endedAt: agenttest.ClockStart(),
+	})
+	jm.mu.Unlock()
+}
+
+// Visibility runs under jm.mu. The caller gets the lock back and a timeline
+// that remains intact after an at-cap delivery shifts the live ring.
+func TestWatchInspectSnapshotsCollectUnderTheLock(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	seedWatchProjectionState(jm)
+
+	visible := watch.VisibleTo(jm.sessionID)
+	pending, history := jm.watchInspectSnapshots(func(receiver watch.Receiver) bool {
+		if jm.mu.TryLock() {
+			jm.mu.Unlock()
+			t.Fatal("visibility ran outside the manager lock")
+		}
+		return visible(receiver)
+	})
+	if len(pending) != 2 {
+		t.Fatalf("watchInspectSnapshots returned %d configs, want the 1 live + 1 detached", len(pending))
+	}
+	if len(history) != 1 || history[0].ID != "watch-old" {
+		t.Fatalf("watchInspectSnapshots returned history %+v, want the 1 visible entry", history)
+	}
+	if !jm.mu.TryLock() {
+		t.Fatal("watchInspectSnapshots returned with jm.mu still held: the formatting that follows would run under the lock")
+	}
+	jm.mu.Unlock()
+
+	for i := range pending {
+		if pending[i].ID == "watch-one" {
+			checkFrozenWatchTimeline(t, jm, &pending[i])
+			return
+		}
+	}
+	t.Fatal("list omitted the live watch")
+}
+
+// TestWatchInspectSnapshotsPreserveRowsAndOrder pins that the collector plus the
+// pure formatter reproduce exactly what watchListToolResult returns: the same
+// rows in the same (source, id) order, over the same three sources. The
+// receiver list returns only the rows keyed to its receiver.
+func TestWatchInspectSnapshotsPreserveRowsAndOrder(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	seedWatchProjectionState(jm)
+
+	sessionPending, sessionHistory := jm.watchInspectSnapshots(watch.VisibleTo(jm.sessionID))
+	wantSession := watch.List(sessionPending, sessionHistory)
+	if got := jm.watchListToolResult(); !reflect.DeepEqual(got, wantSession) {
+		t.Fatalf("watchListToolResult = %+v, want the pure formatter's %+v", got, wantSession)
+	}
+	// The receiver row is invisible to the session listing but visible to the
+	// receiver listing; the receiver list also carries no history entry.
+	if wantSession.Count != 2 || len(wantSession.RecentWatches) != 1 {
+		t.Fatalf("session list = %+v, want 2 watches (1 live + 1 detached) and 1 recent", wantSession)
+	}
+
+	got := jm.watchListToolResultForReceiverShapes("RS", "RD")
+	if got.Count != 1 || len(got.Watches) != 1 || got.Watches[0].WatchID != "watch-recv" || len(got.RecentWatches) != 0 {
+		t.Fatalf("receiver list = %+v, want just the receiver-matching live watch", got)
+	}
+}
+
+// TestFindWatchInspectSnapshotCollectsUnderTheLock pins the inspect path's
+// seam. The finder copies the matched config under jm.mu and returns with the
+// lock free; the copy, not the live config, is what the caller formats.
+func TestFindWatchInspectSnapshotCollectsUnderTheLock(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	seedWatchProjectionState(jm)
+	jm.mu.Lock()
+	jm.watchHistory = append(jm.watchHistory,
+		watchHistoryEntry{id: "watch-two", endReason: "cleared"},
+		watchHistoryEntry{id: "watch-old", deliveries: 3},
+		watchHistoryEntry{id: "watch-old", receiverSessionID: "somebody_else", deliveries: 4},
+	)
+	jm.mu.Unlock()
+
+	visible := watch.VisibleTo(jm.sessionID)
+	match, ok := jm.findWatchInspectSnapshot("watch-one", visible)
+	if !ok || match.History != nil || match.Detached {
+		t.Fatalf("findWatchInspectSnapshot = %+v, %t, want the live watch-one config", match, ok)
+	}
+	if !jm.mu.TryLock() {
+		t.Fatal("findWatchInspectSnapshot returned with jm.mu still held")
+	}
+	jm.mu.Unlock()
+
+	got := match.Inspect()
+	if !got.Watching || got.WatchID != "watch-one" || got.Deliveries != watchDeliveryTimeCap {
+		t.Fatalf("formatted match = %+v, want the live watch-one row", got)
+	}
+	if want := jm.inspectWatchByID("watch-one"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("finder+format = %+v, want inspectWatchByID's %+v", got, want)
+	}
+	checkFrozenWatchTimeline(t, jm, &match.Snapshot)
+
+	// The detached and history legs resolve through the same finder, and a
+	// missing id reports no match.
+	if detached, ok := jm.findWatchInspectSnapshot("watch-two", visible); !ok || !detached.Detached {
+		t.Fatalf("detached finder = %+v, %t, want the terminalFlush watch", detached, ok)
+	}
+	if historical, ok := jm.findWatchInspectSnapshot("watch-old", visible); !ok || historical.History == nil || historical.Inspect().Deliveries != 3 {
+		t.Fatalf("history finder = %+v, %t, want the newest visible ring entry", historical, ok)
+	}
+	if _, ok := jm.findWatchInspectSnapshot("nope", visible); ok {
+		t.Fatal("finder reported a match for a missing id")
+	}
+}
+
+// TestWatchConfigSnapshotsWhereCollectsUnderTheLock pins the receiver-summary
+// collector: it selects by the supplied predicate, returns private copies, and
+// leaves jm.mu free. liveWatchSummariesForReceiver now formats those copies with
+// the same pure formatter liveWatchSummaries uses.
+func TestWatchConfigSnapshotsWhereCollectsUnderTheLock(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	seedWatchProjectionState(jm)
+
+	cfgs := jm.watchConfigSnapshotsWhere(watch.NewReceiver("RS", "RD").Matches)
+	if len(cfgs) != 1 || cfgs[0].ID != "watch-recv" {
+		t.Fatalf("watchConfigSnapshotsWhere = %+v, want just the receiver-matching config", cfgs)
+	}
+	if !jm.mu.TryLock() {
+		t.Fatal("watchConfigSnapshotsWhere returned with jm.mu still held")
+	}
+	jm.mu.Unlock()
+
+	got := watch.Summaries(cfgs)
+	want := jm.liveWatchSummariesForReceiver("RS", "RD")
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("watch.Summaries(snapshots) = %+v, want liveWatchSummariesForReceiver's %+v", got, want)
+	}
+}
+
+// TestVisibleWatchHistorySnapshotsCollectsUnderTheLock pins the history ring's
+// collector: latest first, only the entries visible to the session, private
+// values, and jm.mu free on return.
+func TestVisibleWatchHistorySnapshotsCollectsUnderTheLock(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	seedWatchProjectionState(jm)
+	jm.mu.Lock()
+	jm.watchHistory = append(jm.watchHistory, watchHistoryEntry{
+		id: "watch-hidden", source: "self", target: "job_hidden",
+		receiverSessionID: "somebody_else", endReason: "cleared", endedAt: agenttest.ClockStart(),
+	})
+	jm.mu.Unlock()
+
+	got := jm.visibleWatchHistorySnapshots(jm.sessionID)
+	if len(got) != 1 || got[0].ID != "watch-old" {
+		t.Fatalf("visibleWatchHistorySnapshots = %+v, want only the session-visible entry", got)
+	}
+	if !jm.mu.TryLock() {
+		t.Fatal("visibleWatchHistorySnapshots returned with jm.mu still held")
+	}
+	jm.mu.Unlock()
+
+	want := watch.RecentSummaries(got)
+	if live := jm.recentWatchSummaries(); !reflect.DeepEqual(live, want) {
+		t.Fatalf("recentWatchSummaries = %+v, want the pure formatter's %+v", live, want)
+	}
+}
+
+// TestActivityObservationsCollectUnderTheLock pins the manager-owned reads
+// activity queries use for a row, a summary count, a released receiver set and
+// one running job: each copies under jm.mu and returns with the lock free.
+func TestActivityObservationsCollectUnderTheLock(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	seedWatchProjectionState(jm)
+	assertUnlocked := func(method string) {
+		t.Helper()
+		if !jm.mu.TryLock() {
+			t.Fatalf("%s returned with jm.mu held", method)
+		}
+		jm.mu.Unlock()
+	}
+
+	live, history := jm.observeWatchByID("watch-one")
+	assertUnlocked("observeWatchByID")
+	if live == nil || live.ID != "watch-one" || history != nil {
+		t.Fatalf("observeWatchByID(watch-one) = %+v, %+v, want only the live snapshot", live, history)
+	}
+	checkFrozenWatchTimeline(t, jm, live)
+	live, history = jm.observeWatchByID("watch-old")
+	assertUnlocked("observeWatchByID(watch-old)")
+	if live != nil || history == nil || history.ID != "watch-old" || history.Deliveries != 1 ||
+		history.EndReason != "fired" || !history.EndedAt.Equal(agenttest.ClockStart()) {
+		t.Fatalf("observeWatchByID(watch-old) = %+v, %+v, want only the ended timer", live, history)
+	}
+	if missing, absent := jm.observeWatchByID("missing"); missing != nil || absent != nil {
+		t.Fatalf("observeWatchByID(missing) = %+v, %+v, want no observation", missing, absent)
+	}
+	assertUnlocked("observeWatchByID(missing)")
+
+	for _, tc := range []struct {
+		id        string
+		proven    bool
+		completed bool
+	}{
+		{id: "watch-one", proven: true},
+		{id: "watch-old", proven: true, completed: true},
+		{id: "missing"},
+	} {
+		proven, completed := jm.observeWatchCount(tc.id)
+		if proven != tc.proven || completed != tc.completed {
+			t.Fatalf("observeWatchCount(%q) = %t, %t, want %t, %t", tc.id, proven, completed, tc.proven, tc.completed)
+		}
+		assertUnlocked("observeWatchCount")
+	}
+
+	receivers := jm.claimReleasedWatchReceivers()
+	assertUnlocked("claimReleasedWatchReceivers")
+	if len(receivers) != 2 {
+		t.Fatalf("claimReleasedWatchReceivers = %v, want the manager and receiver sessions", receivers)
+	}
+	for _, receiver := range []string{jm.sessionID, "RS"} {
+		if _, ok := receivers[receiver]; !ok {
+			t.Fatalf("claimReleasedWatchReceivers = %v, missing %q", receivers, receiver)
+		}
+	}
+	if again := jm.claimReleasedWatchReceivers(); !reflect.DeepEqual(again, receivers) {
+		t.Fatalf("second claimReleasedWatchReceivers = %v, want %v", again, receivers)
+	}
+	assertUnlocked("claimReleasedWatchReceivers(second)")
+
+	nonDurable := &jobstore.JobRecord{JobID: "job_pending", Status: jobstore.StatusRunning, Command: "pending"}
+	durable := &jobstore.JobRecord{JobID: "job_live", Status: jobstore.StatusRunning, Command: "live"}
+	out, err := jobstore.OpenOutputNoSync(filepath.Join(t.TempDir(), "job_live.log"), 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := out.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := out.Append([]byte("held\n")); err != nil {
+		t.Fatal(err)
+	}
+	jm.mu.Lock()
+	jm.runs.Put(&job.Run{Rec: nonDurable})
+	jm.runs.Put(&job.Run{Rec: durable, Output: out, DurableStarted: true})
+	jm.mu.Unlock()
+
+	row, ok := jm.observeRunningJob("job_live", "local:holder")
+	assertUnlocked("observeRunningJob")
+	if !ok || row.Command != "live" || row.OwnerRef != "local:holder" || !row.HasOutput || row.OutputBytes != 5 {
+		t.Fatalf("observeRunningJob(job_live) = %+v, %t, want holder's live row and 5 output bytes", row, ok)
+	}
+	durable.Command = "mutated"
+	if row.Command != "live" {
+		t.Fatal("the activity row changed with the live record")
+	}
+	if _, ok := jm.observeRunningJob("job_pending", "local:holder"); ok {
+		t.Fatal("observeRunningJob observed a run before its durable start")
+	}
+	assertUnlocked("observeRunningJob(job_pending)")
+	if _, ok := jm.observeRunningJob("missing", "local:holder"); ok {
+		t.Fatal("observeRunningJob observed a missing job")
+	}
+	assertUnlocked("observeRunningJob(missing)")
+}
+
+// A progress-interval tick that carries no new output must not wake the model.
+// These tests pin the ruling on issue #501's tick-coalescing half: the watch
+// keeps its cadence and stays armed, but a tick with nothing new to say skips
+// the model-bearing delivery until there is something to act on.
+//
+// Every tick here is driven synchronously through fireProgressTick, the same
+// call the ticker goroutine makes, on an injected fake clock that never
+// advances — so the watch's own background ticker parks and the test owns the
+// cadence. Deliveries are counted through jm.enqueue, the seam the existing
+// progress-tick tests use, and through cfg.accounting.Deliveries(), which is the count
+// job_list reports.
+
+// coalesceHarness arms a concrete-job progress watch on a parked fake clock.
+type coalesceHarness struct {
+	jm       *jobManager
+	key      watchKey
+	cfg      *watchConfig
+	jobID    string
+	output   *jobstore.OutputStore
+	notified []delivery.JobNotification
+	start    time.Time
+}
+
+func newCoalesceHarness(t *testing.T) *coalesceHarness {
+	t.Helper()
+	jm := newTestJM(t)
+	cleanupJobManager(t, jm)
+	h := &coalesceHarness{jm: jm, start: time.Unix(1_700_000_000, 0).UTC()}
+	// The fake clock leaves the watch's background progress timer parked; every
+	// tick below does exactly the work that goroutine would do.
+	jm.clock = agenttest.NewFakeClockAt(h.start)
+	freezeClockAt(jm, h.start)
+	jm.enqueue = func(n delivery.JobNotification) { h.notified = append(h.notified, n) }
+
+	rec, err := jm.createShell(createShellOpts{Command: "x"})
+	if err != nil {
+		t.Fatalf("createShell: %v", err)
+	}
+	h.jobID = rec.JobID
+	run, _, _ := jm.recordForRead(rec.JobID)
+	h.output = run.Output
+
+	res, err := jm.configureWatch(watch.Request{Target: rec.JobID, ProgressIntervalMS: watch.MinProgressIntervalMS})
+	if err != nil {
+		t.Fatalf("configureWatch: %v", err)
+	}
+	jm.mu.Lock()
+	key, cfg, ok := jm.watchConfigByIDLocked(res.WatchID)
+	jm.mu.Unlock()
+	if !ok {
+		t.Fatalf("watch %s is not installed", res.WatchID)
+	}
+	h.key, h.cfg = key, cfg
+	return h
+}
+
+// cleanupJobManager tears a test job manager down in the order the package
+// relies on: abandon the running jobs (closing their output files and their done
+// channels, which retires any progress ticker still parked on a frozen clock)
+// before closing the manager and its store. Tests that leave a job running
+// without this leak file descriptors and parked goroutines into the rest of the
+// test binary.
+func cleanupJobManager(t *testing.T, jm *jobManager) {
+	t.Helper()
+	t.Cleanup(func() {
+		jm.abandonRunningJobs()
+		_ = jm.close()
+	})
+}
+
+// tick fires one progress tick at start+seconds and reports whether the ticker
+// is still armed.
+func (h *coalesceHarness) tick(t *testing.T, seconds int) bool {
+	t.Helper()
+	freezeClockAt(h.jm, h.start.Add(time.Duration(seconds)*time.Second))
+	return h.jm.fireProgressTick(h.key, h.cfg)
+}
+
+// produce appends output to the watched job, the growth a tick looks for.
+func (h *coalesceHarness) produce(t *testing.T, text string) {
+	t.Helper()
+	if _, err := h.jm.appendJobOutput(h.jobID, h.output, []byte(text)); err != nil {
+		t.Fatalf("append output: %v", err)
+	}
+}
+
+func (h *coalesceHarness) deliveries() int {
+	h.jm.mu.Lock()
+	defer h.jm.mu.Unlock()
+	return h.cfg.accounting.Deliveries()
+}
+
+func (h *coalesceHarness) installed() bool {
+	h.jm.mu.Lock()
+	defer h.jm.mu.Unlock()
+	live := h.jm.watches.Get(h.key)
+	return live == h.cfg
+}
+
+func (h *coalesceHarness) nextFire() (time.Time, bool) {
+	h.jm.mu.Lock()
+	defer h.jm.mu.Unlock()
+	interval := time.Duration(h.cfg.progressIntervalMS) * time.Millisecond
+	return h.cfg.clock.NextFire(h.cfg.createdAt, interval, h.cfg.oneShot, h.cfg.accounting.HasDeliveryTime())
+}
+
+// The central claim: with no new output, the second and third ticks deliver
+// nothing while the first still delivers. The watch stays armed throughout and
+// its cadence keeps advancing, so it is coalescing, not going inert.
+func TestProgressTickCoalescesTicksWithNoNewOutput(t *testing.T) {
+	t.Parallel()
+	h := newCoalesceHarness(t)
+
+	// First value: the very first tick delivers even though the job has
+	// produced nothing. The model must see the output's content at least once.
+	if !h.tick(t, 1) {
+		t.Fatal("the first progress tick retired the watch, want it armed")
+	}
+	if len(h.notified) != 1 || h.deliveries() != 1 {
+		t.Fatalf("first tick: notifications=%d deliveries=%d, want one of each",
+			len(h.notified), h.deliveries())
+	}
+
+	// Two empty ticks. Each still fires and still keeps the ticker armed.
+	for _, second := range []int{2, 3} {
+		if !h.tick(t, second) {
+			t.Fatalf("tick at +%ds retired the watch, want it armed and coalesced", second)
+		}
+		if got := h.deliveries(); got != 1 {
+			t.Fatalf("after the tick at +%ds: deliveries=%d, want 1 (an empty tick must not deliver)", second, got)
+		}
+		if got := len(h.notified); got != 1 {
+			t.Fatalf("after the tick at +%ds: notifications=%d, want 1 (an empty tick must not wake the model)", second, got)
+		}
+	}
+
+	// Liveness: the watch is still registered ...
+	if !h.installed() {
+		t.Fatal("a coalesced tick cleared its watch, want it still armed")
+	}
+	// ... and the coalesced tick is recorded as a fire on the cadence it kept.
+	want := h.start.Add(3*time.Second + time.Duration(watch.MinProgressIntervalMS)*time.Millisecond)
+	if got, ok := h.nextFire(); !ok || !got.Equal(want) {
+		t.Fatalf("next clock fire = %v, %t; want %v after the coalesced tick", got, ok, want)
+	}
+}
+
+// The boundary in the other direction: the tick immediately after new output
+// delivers, and the next empty tick after that coalesces again because the
+// delivered tick moved the baseline.
+func TestProgressTickDeliversAfterNewOutput(t *testing.T) {
+	t.Parallel()
+	h := newCoalesceHarness(t)
+
+	if !h.tick(t, 1) {
+		t.Fatal("the first progress tick retired the watch")
+	}
+	if !h.tick(t, 2) {
+		t.Fatal("an empty tick retired the watch")
+	}
+	if got := h.deliveries(); got != 1 {
+		t.Fatalf("deliveries before any output = %d, want 1", got)
+	}
+
+	h.produce(t, "still booting\n")
+	if !h.tick(t, 3) {
+		t.Fatal("the tick after new output retired the watch")
+	}
+	if got := h.deliveries(); got != 2 {
+		t.Fatalf("deliveries after new output = %d, want 2: the tick carried new bytes", got)
+	}
+
+	// The delivering tick is the new baseline, so a quiet tick coalesces again.
+	if !h.tick(t, 4) {
+		t.Fatal("the quiet tick after a delivering tick retired the watch")
+	}
+	if got := h.deliveries(); got != 2 {
+		t.Fatalf("deliveries after the following empty tick = %d, want 2", got)
+	}
+}
+
+// A target that is stopping is a state transition, never a quiet interval. The
+// tick that observes it delivers even though the job wrote nothing.
+func TestProgressTickNeverCoalescesAStoppingTarget(t *testing.T) {
+	t.Parallel()
+	h := newCoalesceHarness(t)
+
+	if !h.tick(t, 1) {
+		t.Fatal("the first progress tick retired the watch")
+	}
+	if !h.tick(t, 2) {
+		t.Fatal("an empty tick retired the watch")
+	}
+	if got := h.deliveries(); got != 1 {
+		t.Fatalf("deliveries before the stop = %d, want 1", got)
+	}
+
+	if _, err := h.jm.stop(h.jobID); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	if !h.tick(t, 3) {
+		t.Fatal("the tick on a stopping target retired the watch")
+	}
+	if got := h.deliveries(); got != 2 {
+		t.Fatalf("deliveries after the stop = %d, want 2: a stopping target is a state change, not an empty tick", got)
+	}
+}
+
+// A send-routed progress watch coalesces on the same rule: a quiet tick records
+// no send delivery, so the rail has nothing new to hand the observer.
+func TestProgressTickSendRailCoalescesWithNoNewOutput(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	cleanupJobManager(t, jm)
+	start := time.Unix(1_700_000_000, 0).UTC()
+	jm.clock = agenttest.NewFakeClockAt(start)
+	freezeClockAt(jm, start)
+
+	rec, err := jm.createShell(createShellOpts{Command: "x"})
+	if err != nil {
+		t.Fatalf("createShell: %v", err)
+	}
+	installWatchBelowValidation(t, jm, watch.Request{
+		Target:             rec.JobID,
+		ProgressIntervalMS: watch.MinProgressIntervalMS,
+		Send:               &watch.Send{To: "dlg_obs"},
+	})
+	cfg := onlyWatchConfigForTest(t, jm)
+	key := watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID, SendTo: "dlg_obs"}
+
+	// A non-same-watch provenance so the tick is not suppressed on the send path.
+	jm.mu.Lock()
+	run := jm.runs.Get(rec.JobID)
+	run.Rec.Provenance = provenance.Clone(nil)
+	jm.mu.Unlock()
+
+	tick := func(seconds int) bool {
+		freezeClockAt(jm, start.Add(time.Duration(seconds)*time.Second))
+		return jm.fireProgressTick(key, cfg)
+	}
+	if !tick(1) {
+		t.Fatal("the first send tick retired the watch")
+	}
+	pending := loadWatchSendRecord(t, jm).Pending
+	if len(pending) != 1 {
+		t.Fatalf("pending sends after the first tick = %d, want 1", len(pending))
+	}
+	// The frame's update sequence, not the pending count, is what proves a quiet
+	// tick recorded nothing: a redundant tick would REPLACE the frame under the
+	// same key, so a count of one survives a tick that rebuilds it. The sequence
+	// only advances when a new frame is minted (watchSendSnapshot), so holding it
+	// fixed across the empty ticks pins that no frame was minted at all.
+	var firstSeq uint64
+	for _, frame := range pending {
+		firstSeq = frame.UpdateSeq
+	}
+	if firstSeq == 0 {
+		t.Fatal("the first tick minted no update sequence, want a first frame")
+	}
+	for _, second := range []int{2, 3} {
+		if !tick(second) {
+			t.Fatalf("the send tick at +%ds retired the watch", second)
+		}
+		pending := loadWatchSendRecord(t, jm).Pending
+		if len(pending) != 1 {
+			t.Fatalf("pending sends after the empty tick at +%ds = %d, want 1", second, len(pending))
+		}
+		for _, frame := range pending {
+			if frame.UpdateSeq != firstSeq {
+				t.Fatalf("the empty tick at +%ds rewrote the pending frame: update sequence %d, want the first frame's %d",
+					second, frame.UpdateSeq, firstSeq)
+			}
+		}
+	}
+}
+
+// A coalesced tick must not swallow the job's terminal transition: the watch is
+// swept when the job finishes, and the model still hears that the job ended.
+func TestCoalescedProgressTickStillEndsWithTheJob(t *testing.T) {
+	t.Parallel()
+	h := newCoalesceHarness(t)
+
+	if !h.tick(t, 1) {
+		t.Fatal("the first progress tick retired the watch")
+	}
+	if !h.tick(t, 2) {
+		t.Fatal("an empty tick retired the watch")
+	}
+	before := len(h.notified)
+
+	code := 0
+	if err := h.jm.finalize(h.jobID, jobstore.StatusCompleted, "exit_zero", &code); err != nil {
+		t.Fatalf("finalize: %v", err)
+	}
+	if h.installed() {
+		t.Fatal("the watch survived its target going terminal")
+	}
+	if len(h.notified) != before+1 {
+		t.Fatalf("notifications after finalize = %d, want %d: the terminal transition must reach the model",
+			len(h.notified), before+1)
+	}
+	if last := h.notified[len(h.notified)-1]; last.Kind == delivery.JobNotificationKindWatch {
+		t.Fatalf("last notification = %+v, want the job terminal notification, not a watch tick", last)
+	}
+}
+
+// TestW2Conc_FireProgressTickClosingBails pins the closing guard: a progress
+// tick that fires while the manager is closing does nothing and reports false.
+func TestW2Conc_FireProgressTickClosingBails(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	rec, _ := jm.createShell(createShellOpts{Command: "x"})
+	cfg, err := newWatchConfig(watch.Request{Target: rec.JobID, ProgressIntervalMS: watch.MinProgressIntervalMS}, jm.now(), "")
+	if err != nil {
+		t.Fatalf("newWatchConfig: %v", err)
+	}
+	key := watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID}
+	jm.mu.Lock()
+	jm.watches.Put(key, cfg)
+	jm.closing = true
+	jm.mu.Unlock()
+
+	if jm.fireProgressTick(key, cfg) {
+		t.Fatal("fireProgressTick returned true while closing, want false")
+	}
+}
+
+// A watch cleared while its ticks are firing stays cleared, and a tick that
+// arrives afterwards does nothing.
+func TestW2Conc_FireProgressTickClearRace(t *testing.T) {
+	t.Parallel()
+	for range 50 {
+		jm := newTestJM(t)
+		res, err := jm.configureWatch(watch.Request{
+			Operation:     "create",
+			Source:        "self",
+			Target:        "self",
+			RepeatSeconds: 60,
+		})
+		if err != nil {
+			t.Fatalf("configureWatch: %v", err)
+		}
+		cfg := jm.watches.Get(watchKey{VisibleSessionID: jm.sessionID, Target: "self", Slot: res.WatchID})
+		key := watchKey{VisibleSessionID: jm.sessionID, Target: "self", Slot: res.WatchID}
+
+		ticking, done, stopped := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(stopped)
+			jm.fireProgressTick(key, cfg)
+			close(ticking)
+			for {
+				select {
+				case <-done:
+					return
+				default:
+					jm.fireProgressTick(key, cfg)
+				}
+			}
+		}()
+		<-ticking
+		if _, err := jm.clearWatchByID(res.WatchID); err != nil {
+			t.Fatalf("clearWatchByID: %v", err)
+		}
+		close(done)
+		<-stopped
+		if jm.fireProgressTick(key, cfg) {
+			t.Fatal("a tick fired for a cleared watch")
+		}
+		if managerWatchActive(jm, res.WatchID) {
+			t.Fatal("a racing tick reinstalled the cleared watch")
+		}
+	}
+}
+
+// TestW2Conc_FireProgressTickStaleConfigBails pins the config-mismatch guard: a
+// tick whose config no longer occupies its key (cleared/replaced) bails false.
+func TestW2Conc_FireProgressTickStaleConfigBails(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	rec, _ := jm.createShell(createShellOpts{Command: "x"})
+	cfg, err := newWatchConfig(watch.Request{Target: rec.JobID, ProgressIntervalMS: watch.MinProgressIntervalMS}, jm.now(), "")
+	if err != nil {
+		t.Fatalf("newWatchConfig: %v", err)
+	}
+	// Never installed into jm.watches, so jm.watches[key] != cfg.
+	key := watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID}
+	if jm.fireProgressTick(key, cfg) {
+		t.Fatal("fireProgressTick returned true for a config absent from its key, want false")
+	}
+}
+
+// TestW2Conc_FireProgressTickJobTargetGoneBails pins the dead-target guard: a
+// job-targeted tick whose job is no longer running bails false.
+func TestW2Conc_FireProgressTickJobTargetGoneBails(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	cfg, err := newWatchConfig(watch.Request{Target: "job_gone", ProgressIntervalMS: watch.MinProgressIntervalMS}, jm.now(), "")
+	if err != nil {
+		t.Fatalf("newWatchConfig: %v", err)
+	}
+	key := watchKey{VisibleSessionID: jm.sessionID, Target: "job_gone"}
+	jm.mu.Lock()
+	jm.watches.Put(key, cfg)
+	jm.mu.Unlock()
+
+	if jm.fireProgressTick(key, cfg) {
+		t.Fatal("fireProgressTick returned true for a non-running job target, want false")
+	}
+}
+
+// TestW2Conc_FireProgressTickCountsDeliveryAndStaysInstalled pins the
+// periodic-tick accounting arm: a notification tick counts its delivery and
+// leaves the watch installed. A periodic tick (job progress or a timer) is a
+// clock, not a condition, so it never ends the watch.
+func TestW2Conc_FireProgressTickCountsDeliveryAndStaysInstalled(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
+
+	rec, _ := jm.createShell(createShellOpts{Command: "x"})
+	cfg, err := newWatchConfig(watch.Request{Target: rec.JobID, ProgressIntervalMS: watch.MinProgressIntervalMS}, jm.now(), "")
+	if err != nil {
+		t.Fatalf("newWatchConfig: %v", err)
+	}
+	key := watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID}
+	jm.mu.Lock()
+	jm.watches.Put(key, cfg)
+	jm.mu.Unlock()
+
+	if !jm.fireProgressTick(key, cfg) {
+		t.Fatal("fireProgressTick returned false for a live watch, want true")
+	}
+	if cfg.accounting.Deliveries() != 1 {
+		t.Fatalf("deliveries = %d, want 1", cfg.accounting.Deliveries())
+	}
+	if len(notified) != 1 {
+		t.Fatalf("notifications = %+v, want the one progress tick", notified)
+	}
+	if !managerWatchActive(jm, cfg.watchID) {
+		t.Fatal("a periodic tick cleared the watch")
+	}
+}
+
+// TestW2Conc_FireProgressTickSendPathSnapshots pins the send (watch_send) arm:
+// a tick on a send-configured watch (not suppressed) snapshots a delivery and
+// records it as pending rather than enqueuing a notification.
+func TestW2Conc_FireProgressTickSendPathSnapshots(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+
+	rec, _ := jm.createShell(createShellOpts{Command: "x"})
+	installWatchBelowValidation(t, jm, watch.Request{
+		Target:             rec.JobID,
+		ProgressIntervalMS: watch.MinProgressIntervalMS,
+		Send:               &watch.Send{To: "dlg_obs"},
+	})
+	cfg := onlyWatchConfigForTest(t, jm)
+	key := watchKey{VisibleSessionID: jm.sessionID, Target: rec.JobID, SendTo: "dlg_obs"}
+
+	// A non-same-watch provenance so the tick is not suppressed and takes the
+	// send path.
+	jm.mu.Lock()
+	run := jm.runs.Get(rec.JobID)
+	run.Rec.Provenance = provenance.Clone(nil)
+	jm.mu.Unlock()
+
+	if !jm.fireProgressTick(key, cfg) {
+		t.Fatal("fireProgressTick returned false for a live send watch, want true")
+	}
+	if pending := loadWatchSendRecord(t, jm).Pending; len(pending) != 1 {
+		t.Fatalf("send-path tick pending = %+v, want one recorded delivery", pending)
+	}
+}
+
+// A thread LIST page resolves every row's watches in one call, so that call has
+// to stay linear in the page: one pass over the page's managers, not one pass
+// per row. This measures it over a page of subagent rows, which is the shape a
+// delegate- or subagent-heavy session actually presents.
+func BenchmarkLiveWatchRowsForSessions(b *testing.B) {
+	root := benchWatchTreeSession(b)
+	ids := make([]string, 0, benchPageSessions+1)
+	ids = append(ids, root.ID())
+	for index := range benchPageSessions {
+		child := benchWatchTreeSession(b)
+		root.subagents.mu.Lock()
+		root.subagents.children.Track(child.ID(), &subagent{id: child.ID(), sess: child, running: true})
+		root.subagents.mu.Unlock()
+		child.jobManager.mu.Lock()
+		for slot := range benchWatchesPerManager {
+			target := fmt.Sprintf("job_page_%02d_%02d", index, slot)
+			child.jobManager.watches.Put(watchKey{VisibleSessionID: child.ID(), Target: target}, &watchConfig{
+				watchID: target, sourcePublic: "self", target: target, createdAt: agenttest.ClockStart(),
+			})
+		}
+		child.jobManager.mu.Unlock()
+		ids = append(ids, child.ID())
+	}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		if rows := root.LiveWatchRowsForSessions(ids); len(rows) != len(ids) {
+			b.Fatalf("page rows = %d, want %d", len(rows), len(ids))
+		}
+	}
+}
+
+const (
+	benchPageSessions      = 48
+	benchWatchesPerManager = 4
+)
+
+func benchWatchTreeSession(b *testing.B) *Session {
+	b.Helper()
+	dir := b.TempDir()
+	sess, err := NewSession(benchClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		MaxSubagentDepth: 1,
+		StateDir:         dir,
+		testOnly:         testConfig{forceRealIO: true},
+	})
+	if err != nil {
+		b.Fatalf("NewSession: %v", err)
+	}
+	b.Cleanup(sess.Close)
+	return sess
 }
