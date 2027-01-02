@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,23 +15,28 @@ import (
 	"time"
 
 	"github.com/oklog/ulid/v2"
-
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/modelavailability"
 	"primeradiant.com/evener/agent/internal/naming"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/auth/openai"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/providers/google"
 	"primeradiant.com/evener/llm/registry"
 )
+
+// ── Provider instances ───────────────────────────────────────────────────────
 
 // Provider instance binding journeys (PRI-1880).
 //
@@ -46,7 +52,7 @@ import (
 // switches and resume all keep the name distinct from its base provider.
 // Session prompt-cache stamping belongs to the session for every instance and
 // the resolved row decides at dispatch which fields it carries (pinned in
-// session_openai_prompt_cache_test.go). Renamed-instance tool wiring stays
+// session_provider_errors_test.go). Renamed-instance tool wiring stays
 // pinned here with the google switch that replaces the openai wire aliases.
 
 // ── Fixture and resolvers ─────────────────────────────────────────────────────
@@ -2219,5 +2225,1124 @@ func TestProviderIdleAuxiliarySessionRequests(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// ── Fallback chain and continuation recovery ─────────────────────────────────
+
+// TestFallbackChain_MidChainProviderUnhealthyAbortsWalk: the primary rejects
+// permanently so the chain walks, the first fallback burns its consume-phase
+// streak and returns llm.ProviderUnhealthyError, and that verdict ends the
+// round — the second fallback is never tried and last-error-wins does not
+// replace the verdict with a later group's failure. An unhealthy verdict
+// indicts the provider's transport, which every same-provider fallback shares.
+func TestFallbackChain_MidChainProviderUnhealthyAbortsWalk(t *testing.T) {
+	t.Parallel()
+	permErr := llm.ErrorFromHTTPStatus("openai", 403, "primary denied", nil, nil)
+	midStreamErr := llm.ErrorFromHTTPStatus("openai", 503, "upstream stream died", nil, nil)
+	a := &scriptedStreamAdapter{
+		provider: "openai",
+		openErr: map[string]error{
+			"primary":    permErr,
+			"fallback-c": llm.ErrorFromHTTPStatus("openai", 403, "fallback-c denied", nil, nil),
+		},
+		script: map[string]func(*llm.ChanStream){
+			"fallback-b": streamThenFail("partial draft", midStreamErr),
+		},
+	}
+	sess := unhealthyChainSession(t, a)
+
+	_, _, _, _, err := sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, NewOpenAIProfile("primary"), unhealthyChainRequest(), nil, ""))
+
+	if _, ok := errors.AsType[*llm.ProviderUnhealthyError](err); !ok {
+		t.Fatalf("terminal error = %v (%T), want *llm.ProviderUnhealthyError from the fallback-b group", err, err)
+	}
+	got := a.Models()
+	// The primary's permanent rejection is not retried; fallback-b burns the
+	// four-attempt consume-phase streak; fallback-c is never reached.
+	want := []string{"primary", "fallback-b", "fallback-b", "fallback-b", "fallback-b"}
+	if len(got) != len(want) {
+		t.Fatalf("streamed models = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("streamed models = %v, want %v", got, want)
+		}
+	}
+}
+
+// TestFallbackChain_ResetsAssistantTextBetweenGroups: spec's "Group-transition
+// reset" — OnReset only fires between attempts WITHIN one group, so a chain
+// walk from a group that already delivered partial output leaves that
+// partial rendered above the next group's output. Before the fallback's
+// callModel runs, the session must emit EventAssistantTextReset exactly once
+// so the fallback's text replaces rather than appends to the primary's
+// dangling partial.
+func TestFallbackChain_ResetsAssistantTextBetweenGroups(t *testing.T) {
+	t.Parallel()
+	permErr := llm.ErrorFromHTTPStatus("openai", 403, "primary denied", nil, nil)
+	stop := llm.FinishReason{Reason: llm.FinishReasonStop, Raw: "stop"}
+	a := &scriptedStreamAdapter{
+		provider: "openai",
+		script: map[string]func(*llm.ChanStream){
+			"primary": streamThenFail("partial answer", permErr),
+			"fallback-b": func(st *llm.ChanStream) {
+				st.Send(llm.StreamEvent{Type: llm.StreamEventTextStart, TextID: "t0"})
+				st.Send(llm.StreamEvent{Type: llm.StreamEventTextDelta, TextID: "t0", Delta: "fallback answered"})
+				st.Send(llm.StreamEvent{Type: llm.StreamEventTextEnd, TextID: "t0"})
+				st.Send(llm.StreamEvent{Type: llm.StreamEventFinish, FinishReason: &stop})
+			},
+		},
+	}
+	sess := unhealthyPrimarySession(t, a, "fallback-b")
+	evs, mu, done := collectEvents(sess)
+
+	_, _, _, _, err := sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, NewOpenAIProfile("primary"), unhealthyChainRequest(), nil, ""))
+	if err != nil {
+		t.Fatalf("callModelWithFallback: %v, want nil (fallback should succeed)", err)
+	}
+
+	sess.Close()
+	<-done
+
+	mu.Lock()
+	var resets int
+	for _, ev := range *evs {
+		if ev.Kind == events.EventAssistantTextReset {
+			resets++
+		}
+	}
+	mu.Unlock()
+	if resets != 1 {
+		t.Fatalf("EventAssistantTextReset count = %d, want exactly 1 (once, before the fallback group runs)", resets)
+	}
+}
+
+// TestFallbackChain_NoResetWhenNoGroupProducedOutput is the negative control
+// for TestFallbackChain_ResetsAssistantTextBetweenGroups: the primary is
+// rejected at stream open (nothing ever rendered), so the fallback's
+// callModel must run with NO reset — there is nothing on screen to clear.
+// Without the BestSalvage() guard, an unconditional reset would still pass
+// the "exactly 1" assertion above (that test's primary always has output);
+// this is the case that actually discriminates a guarded reset from an
+// unconditional one.
+func TestFallbackChain_NoResetWhenNoGroupProducedOutput(t *testing.T) {
+	t.Parallel()
+	permErr := llm.ErrorFromHTTPStatus("openai", 403, "primary denied", nil, nil)
+	stop := llm.FinishReason{Reason: llm.FinishReasonStop, Raw: "stop"}
+	a := &scriptedStreamAdapter{
+		provider: "openai",
+		openErr: map[string]error{
+			"primary": permErr,
+		},
+		script: map[string]func(*llm.ChanStream){
+			"fallback-b": func(st *llm.ChanStream) {
+				st.Send(llm.StreamEvent{Type: llm.StreamEventTextStart, TextID: "t0"})
+				st.Send(llm.StreamEvent{Type: llm.StreamEventTextDelta, TextID: "t0", Delta: "fallback answered"})
+				st.Send(llm.StreamEvent{Type: llm.StreamEventTextEnd, TextID: "t0"})
+				st.Send(llm.StreamEvent{Type: llm.StreamEventFinish, FinishReason: &stop})
+			},
+		},
+	}
+	sess := unhealthyPrimarySession(t, a, "fallback-b")
+	evs, mu, done := collectEvents(sess)
+
+	_, _, _, _, err := sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, NewOpenAIProfile("primary"), unhealthyChainRequest(), nil, ""))
+	if err != nil {
+		t.Fatalf("callModelWithFallback: %v, want nil (fallback should succeed)", err)
+	}
+
+	sess.Close()
+	<-done
+
+	mu.Lock()
+	var resets int
+	for _, ev := range *evs {
+		if ev.Kind == events.EventAssistantTextReset {
+			resets++
+		}
+	}
+	mu.Unlock()
+	if resets != 0 {
+		t.Fatalf("EventAssistantTextReset count = %d, want 0 (the primary never rendered anything)", resets)
+	}
+}
+
+// TestContinuationRecovery_SkippedOnProviderUnhealthyVerdict: the primary group
+// burns its consume-phase streak and settles with llm.ProviderUnhealthyError.
+// The verdict wraps its last attempt error, and that attempt error names a
+// missing previous_response — so without a guard the verdict matches the
+// continuation-recovery predicate *through* the wrapped error and the round
+// spends a second full retry group against a provider RetryStream just declared
+// unhealthy. Exactly one group must run.
+func TestContinuationRecovery_SkippedOnProviderUnhealthyVerdict(t *testing.T) {
+	t.Parallel()
+	// A mid-stream in-band failure whose text names the anchor as missing: the
+	// only error shape that reaches the recovery predicate through the verdict.
+	midStreamErr := llm.ErrorFromHTTPStatus("openai", 503, "previous_response resp_anchor not found", nil, nil)
+	a := &scriptedStreamAdapter{
+		provider: "openai",
+		script: map[string]func(*llm.ChanStream){
+			"primary": streamThenFail("partial draft", midStreamErr),
+		},
+	}
+	sess := unhealthyPrimarySession(t, a)
+	drainSessionEvents(sess)
+
+	_, _, _, _, err := sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, NewOpenAIProfile("primary"), continuationRecoveryRequest(), []llm.Message{llm.User("full history")}, ""))
+
+	if _, ok := errors.AsType[*llm.ProviderUnhealthyError](err); !ok {
+		t.Fatalf("terminal error = %v (%T), want *llm.ProviderUnhealthyError", err, err)
+	}
+	reqs := a.Requests()
+	for _, req := range reqs {
+		if req.HistoryMode == llm.HistoryModeFullHistoryFallback {
+			t.Fatalf("continuation-recovery re-call issued after an unhealthy verdict (requests: %d)", len(reqs))
+		}
+	}
+	if len(reqs) != modelRetryFailFastAfter {
+		t.Fatalf("stream attempts = %d, want %d (the primary group alone)", len(reqs), modelRetryFailFastAfter)
+	}
+}
+
+// TestContinuationRecovery_SkippedWithoutRetainedHistory pins the retry's own
+// precondition: the rebuilt request sends the history the round retained, so a
+// delta paired with none must decline rather than dispatch a message-less
+// round.
+func TestContinuationRecovery_SkippedWithoutRetainedHistory(t *testing.T) {
+	t.Parallel()
+	anchorMissing := llm.ErrorFromHTTPStatus("openai", 404, "previous_response resp_anchor not found", nil, nil)
+	a := &scriptedStreamAdapter{
+		provider: "openai",
+		openErr:  map[string]error{"primary": anchorMissing},
+	}
+	policy := llm.RetryPolicy{MaxRetries: 0}
+	sess := newSession(t,
+		withAdapter(a),
+		withProfile(NewOpenAIProfile("primary")),
+		withConfig(SessionConfig{LLMRetryPolicy: &policy}),
+	)
+	drainSessionEvents(sess)
+
+	_, _, _, _, err := sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, NewOpenAIProfile("primary"), continuationRecoveryRequest(), nil, ""))
+
+	if !errors.Is(err, anchorMissing) {
+		t.Fatalf("terminal error = %v, want the anchor rejection itself — a message-less recovery round would replace it", err)
+	}
+	for _, req := range a.Requests() {
+		if req.HistoryMode == llm.HistoryModeFullHistoryFallback {
+			t.Fatalf("recovery re-call issued with no retained history: %+v", req)
+		}
+	}
+}
+
+func TestFallbackChain_ContinuationRejectionRetriesFullHistoryBeforeModelFallback(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c := llm.NewClient()
+
+	continuationErr := llm.ErrorFromHTTPStatus("openai", 404, "Previous response not found", map[string]any{
+		"error": map[string]any{
+			"code":    "previous_response_not_found",
+			"message": "Previous response not found",
+			"type":    "invalid_request_error",
+		},
+	}, nil)
+
+	f := &agenttest.ModelTrackingAdapter{
+		Provider: "openai",
+		Respond: func(req llm.Request) (llm.Response, error) {
+			switch len(req.Messages) {
+			case 1:
+				return llm.Response{}, continuationErr
+			case 2:
+				if req.Model != "primary" {
+					t.Fatalf("same-endpoint recovery model = %q, want primary", req.Model)
+				}
+				return agenttest.FinalResponse("full-history recovery answered"), nil
+			default:
+				t.Fatalf("unexpected request messages: %+v", req.Messages)
+				return llm.Response{}, nil
+			}
+		},
+	}
+	c.Register(f)
+
+	sess := openPrimaryFallbackSession(t, dir, c)
+	defer sess.Close()
+	drainSessionEvents(sess)
+
+	req := phase8DeltaRequest()
+	_, usedReq, attempt, _, err := sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, NewOpenAIProfile("primary"), req, phase8FullHistory(), ""))
+	if err != nil {
+		t.Fatalf("callModelWithFallback: %v", err)
+	}
+	if usedReq.HistoryMode != llm.HistoryModeFullHistoryFallback {
+		t.Fatalf("used history mode = %q, want %q", usedReq.HistoryMode, llm.HistoryModeFullHistoryFallback)
+	}
+	if attempt.HistoryMode != llm.HistoryModeFullHistoryFallback {
+		t.Fatalf("attempt history mode = %q, want %q", attempt.HistoryMode, llm.HistoryModeFullHistoryFallback)
+	}
+	requests := f.Requests()
+	if len(requests) != 2 {
+		t.Fatalf("request count = %d, want 2", len(requests))
+	}
+	if requests[0].HistoryMode != llm.HistoryModeResponsesDelta || requests[0].PreviousResponseID != "resp_phase8_anchor" {
+		t.Fatalf("first request = %+v", requests[0])
+	}
+	if requests[1].HistoryMode != llm.HistoryModeFullHistoryFallback ||
+		requests[1].PreviousResponseID != "" ||
+		requests[1].Continuation != nil ||
+		requestMessagesContainText(requests[1].Messages, "PHASE8_DELTA_ONLY_MARKER") ||
+		!requestMessagesContainText(requests[1].Messages, "PHASE8_FULL_HISTORY_MARKER") {
+		t.Fatalf("full-history retry request = %+v", requests[1])
+	}
+}
+
+func TestFallbackChain_ContinuationRecoveryFailureThenModelFallback(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c := llm.NewClient()
+
+	continuationErr := llm.ErrorFromHTTPStatus("openai", 404, "Previous response not found", map[string]any{
+		"error": map[string]any{"code": "previous_response_not_found", "message": "Previous response not found"},
+	}, nil)
+	recoveryErr := llm.ErrorFromHTTPStatus("openai", 403, "recovery denied", nil, nil)
+
+	f := &agenttest.ModelTrackingAdapter{
+		Provider: "openai",
+		Respond: func(req llm.Request) (llm.Response, error) {
+			switch req.Model {
+			case "primary":
+				if req.HistoryMode == llm.HistoryModeResponsesDelta {
+					return llm.Response{}, continuationErr
+				}
+				if req.HistoryMode == llm.HistoryModeFullHistoryFallback {
+					return llm.Response{}, recoveryErr
+				}
+			case "fallback-b":
+				return agenttest.FinalResponse("fallback model answered"), nil
+			}
+			t.Fatalf("unexpected request: model=%q history_mode=%q", req.Model, req.HistoryMode)
+			return llm.Response{}, nil
+		},
+	}
+	c.Register(f)
+
+	sess := openPrimaryFallbackSession(t, dir, c)
+	defer sess.Close()
+	drainSessionEvents(sess)
+
+	_, usedReq, _, _, err := sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, NewOpenAIProfile("primary"), phase8DeltaRequest(), phase8FullHistory(), ""))
+	if err != nil {
+		t.Fatalf("callModelWithFallback: %v", err)
+	}
+	if usedReq.Model != "fallback-b" || usedReq.HistoryMode != llm.HistoryModeFullHistory {
+		t.Fatalf("used request = %+v", usedReq)
+	}
+	got := f.Models()
+	want := []string{"primary", "primary", "fallback-b"}
+	if len(got) != len(want) {
+		t.Fatalf("models = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("models = %v, want %v", got, want)
+		}
+	}
+	requests := f.Requests()
+	if len(requests) != 3 {
+		t.Fatalf("request count = %d, want 3", len(requests))
+	}
+	if requests[2].HistoryMode != llm.HistoryModeFullHistory ||
+		requests[2].PreviousResponseID != "" ||
+		requests[2].Continuation != nil ||
+		requestMessagesContainText(requests[2].Messages, "PHASE8_DELTA_ONLY_MARKER") ||
+		!requestMessagesContainText(requests[2].Messages, "PHASE8_FULL_HISTORY_MARKER") {
+		t.Fatalf("model fallback request = %+v", requests[2])
+	}
+}
+
+func TestFallbackChain_NonContinuationErrorSkipsFullHistoryRetry(t *testing.T) {
+	dir := t.TempDir()
+	c := llm.NewClient()
+
+	invalidErr := llm.ErrorFromHTTPStatus("openai", 422, "input item is invalid", map[string]any{
+		"error": map[string]any{"code": "invalid_request_error", "message": "input item is invalid"},
+	}, nil)
+
+	f := &agenttest.ModelTrackingAdapter{
+		Provider: "openai",
+		Respond: func(req llm.Request) (llm.Response, error) {
+			switch req.Model {
+			case "primary":
+				return llm.Response{}, invalidErr
+			case "fallback-b":
+				return agenttest.FinalResponse("fallback model answered"), nil
+			}
+			t.Fatalf("unexpected model %q", req.Model)
+			return llm.Response{}, nil
+		},
+	}
+	c.Register(f)
+
+	sess := openPrimaryFallbackSession(t, dir, c)
+	defer sess.Close()
+	drainSessionEvents(sess)
+
+	_, _, _, _, err := sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, NewOpenAIProfile("primary"), phase8DeltaRequest(), phase8FullHistory(), ""))
+	if err != nil {
+		t.Fatalf("callModelWithFallback: %v", err)
+	}
+	got := f.Models()
+	want := []string{"primary", "fallback-b"}
+	if len(got) != len(want) {
+		t.Fatalf("models = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("models = %v, want %v", got, want)
+		}
+	}
+	requests := f.Requests()
+	if len(requests) != 2 {
+		t.Fatalf("request count = %d, want 2", len(requests))
+	}
+	if requests[1].HistoryMode != llm.HistoryModeFullHistory ||
+		requests[1].PreviousResponseID != "" ||
+		requests[1].Continuation != nil ||
+		requestMessagesContainText(requests[1].Messages, "PHASE8_DELTA_ONLY_MARKER") ||
+		!requestMessagesContainText(requests[1].Messages, "PHASE8_FULL_HISTORY_MARKER") {
+		t.Fatalf("model fallback request = %+v", requests[1])
+	}
+}
+
+func phase8DeltaRequest() llm.Request {
+	return llm.Request{
+		Provider:           "openai",
+		Model:              "primary",
+		HistoryMode:        llm.HistoryModeResponsesDelta,
+		PreviousResponseID: "resp_phase8_anchor",
+		Continuation: &llm.ContinuationMetadata{
+			PreviousResponseIDHash: "cont-handle-v1:response_id:phase8",
+		},
+		Messages: []llm.Message{
+			llm.User("PHASE8_DELTA_ONLY_MARKER"),
+		},
+	}
+}
+
+// phase8FullHistory is the message list the round kept when it cut the delta:
+// callModelWithFallback's own parameter now, never a request field.
+func phase8FullHistory() []llm.Message {
+	return []llm.Message{
+		llm.User("PHASE8_FULL_HISTORY_MARKER"),
+		llm.Assistant("prior assistant"),
+	}
+}
+
+func TestSession_WebSearch_FlagSetOnRequest(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c := llm.NewClient()
+	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
+		return wrapCommunicateResponse(llm.Response{
+			Message: llm.Message{
+				Role:    llm.RoleAssistant,
+				Content: []llm.ContentPart{{Kind: llm.ContentText, Text: "done"}},
+			},
+			Finish: llm.FinishReason{Reason: "stop"},
+			Usage:  llm.Usage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15},
+		})
+	})
+	c.Register(f)
+
+	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
+
+	ctx := tripwireCtx(t)
+	_, err := sess.ProcessInput(ctx, "hello", nil)
+	if err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+
+	reqs := f.Requests()
+	if len(reqs) == 0 {
+		t.Fatalf("no requests captured")
+	}
+	if !reqs[0].WebSearch {
+		t.Fatalf("WebSearch flag not set on request")
+	}
+}
+
+// TestSession_WebSearch_FlagNotSetWhenBaseURLDiverges pins that an
+// instance with its own base_url no longer inherits the vendor's
+// provider-level web_search (llm/registry's endpoint gate), so the request
+// this session builds must not carry the flag - a gateway that does not
+// implement the hosted tool rejects it, ending the session on turn one.
+// "gw" is the fixture's base=openai instance pointed at a different
+// base_url (profile_testhelpers_test.go); it never sets web_search itself.
+//
+// This test only proves the session's own derivation (providerWebSearchEnabled
+// -> profile.SupportsWebSearch -> registry.BoolValue) reads a gated profile
+// correctly - BoolValue collapses nil and false alike, so it would pass
+// unchanged whether the registry stripped WebSearch to nil or to false. It
+// cannot, on its own, see a fail-open gap at the wire-building layer, where
+// a caller that sets Request.WebSearch directly (bypassing
+// providerWebSearchEnabled entirely - cmd/llmcall's --web-search flag, for
+// one) would hit a protocol adapter's own gate (caps.WebSearch == nil ||
+// *caps.WebSearch), which treats nil as permissive. The wire-layer leak is
+// pinned separately and directly in llm/providers/responses
+// (TestBuildBody_WebSearchNilCapsIsFailOpen); this test closes the gap at
+// its own layer instead by also asserting the resolved Caps.WebSearch
+// pointer itself is explicit false, not nil, so a registry regression back
+// to nil'ing the cap fails here even though req.WebSearch would still read
+// false.
+func TestSession_WebSearch_FlagNotSetWhenBaseURLDiverges(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c := llm.NewClient()
+	f := newFakeAdapter("gw", func(req llm.Request) llm.Response {
+		return wrapCommunicateResponse(llm.Response{
+			Message: llm.Message{
+				Role:    llm.RoleAssistant,
+				Content: []llm.ContentPart{{Kind: llm.ContentText, Text: "done"}},
+			},
+			Finish: llm.FinishReason{Reason: "stop"},
+			Usage:  llm.Usage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15},
+		})
+	})
+	c.Register(f)
+
+	profile := resolveTestProfile("gw", nil, "gpt-5.2")
+	if profile.SupportsWebSearch() {
+		t.Fatal("pre-condition: gw must not resolve web_search (its base_url diverges from openai's default)")
+	}
+	if ws := profile.Resolved().Caps.WebSearch; ws == nil || *ws {
+		t.Fatalf("pre-condition: gw's resolved Caps.WebSearch must be an explicit false, not nil (nil is fail-open at the adapter layer): %v", ws)
+	}
+
+	sess := newSession(t, withClient(c), withProfile(withTestSessionNamer(c, profile)), withDir(dir), withConfig(SessionConfig{}))
+	defer sess.Close()
+
+	ctx := tripwireCtx(t)
+	_, err := sess.ProcessInput(ctx, "hello", nil)
+	if err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+
+	reqs := f.Requests()
+	if len(reqs) == 0 {
+		t.Fatalf("no requests captured")
+	}
+	if reqs[0].WebSearch {
+		t.Fatalf("WebSearch flag set on request for a base_url-diverged instance")
+	}
+}
+
+func TestSession_RecordInputTokens_SkipsWebSearchResponse(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c := llm.NewClient()
+
+	// Response 1: contains ContentWebSearch — inflated tokens should NOT be recorded.
+	// Response 2: no web search — tokens should be recorded normally.
+	c.Register(newFakeAdapter("anthropic", func(req llm.Request) llm.Response {
+		return wrapCommunicateResponse(llm.Response{
+			Message: llm.Message{
+				Role: llm.RoleAssistant,
+				Content: []llm.ContentPart{
+					{Kind: llm.ContentWebSearch, WebSearch: &llm.WebSearchData{Query: "test query"}},
+					{Kind: llm.ContentText, Text: "Found results via web search."},
+				},
+			},
+			Usage: llm.Usage{InputTokens: 200_000}, // inflated ~2x
+		})
+	}, func(req llm.Request) llm.Response {
+		return wrapCommunicateResponse(llm.Response{
+			Message: llm.Message{
+				Role:    llm.RoleAssistant,
+				Content: []llm.ContentPart{{Kind: llm.ContentText, Text: "done"}},
+			},
+			Usage: llm.Usage{InputTokens: 100_000}, // real count
+		})
+	}))
+
+	sess := newSession(t, withClient(c), withProfile(newAnthropicProfile("claude-opus-4-6")), withDir(dir), withConfig(SessionConfig{}))
+	defer sess.Close()
+
+	ctx := context.Background()
+
+	// First call: web search response with inflated tokens.
+	if _, err := sess.ProcessInput(ctx, "search something", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// The inflated 200K should NOT have been recorded as lastInputTokens;
+	// the prior value (0 for a fresh session) must be preserved.
+	lit := sess.contextMgr.LastInputTokens()
+	if lit != 0 {
+		t.Fatalf("lastInputTokens after web-search response = %d, want 0 (inflated tokens must not be recorded; prior value must be preserved)", lit)
+	}
+
+	// Second call: normal response.
+	if _, err := sess.ProcessInput(ctx, "follow up", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Now the real 100K should be recorded.
+	lit2 := sess.contextMgr.LastInputTokens()
+	if lit2 != 100_000 {
+		t.Fatalf("lastInputTokens after normal response = %d, want 100000", lit2)
+	}
+}
+
+// kata 3xbh: when the model API call fails mid-session and retries are
+// exhausted, ProcessInput must return the provider error to the caller
+// rather than swallow it and return ("", nil). Toil and other callers cannot
+// distinguish "agent finished" from "provider died" otherwise.
+func TestSession_ProvideErrorReturnsErrorToCaller(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c := llm.NewClient()
+	// Adapter that returns a non-retryable stream-open error mimicking the
+	// gpt-5.4 "failed on both endpoints" production failure: the provider
+	// stream cannot be opened at all.
+	f := &streamingAdapter{
+		name: "openai",
+		streamErr: llm.NewStreamError("openai",
+			`openai: model "gpt-5.4" failed on both endpoints — `+
+				`/v1/responses: empty stream (model not supported); `+
+				`/v1/chat/completions: openai error (status=403)`, nil),
+	}
+	c.Register(f)
+
+	// Zero retries so the test runs fast: one attempt, fail, propagate.
+	policy := llm.RetryPolicy{MaxRetries: 0}
+	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.4")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		LLMRetryPolicy: &policy,
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	defer sess.Close()
+	drainEvents(sess)
+
+	ctx := tripwireCtx(t)
+	out, err := sess.ProcessInput(ctx, "hi", nil)
+	if err == nil {
+		t.Fatalf("ProcessInput: got nil error, want provider error (got output %q)", out)
+	}
+	// The caller needs enough context to identify the failure as a provider
+	// error, not an agent-quiescence. The wrapper must mention "provider" so
+	// callers (e.g. toil) can pattern-match without parsing adapter-specific
+	// error message formats.
+	msg := err.Error()
+	if !strings.Contains(strings.ToLower(msg), "provider") {
+		t.Fatalf("ProcessInput error message does not contain \"provider\": %q", msg)
+	}
+	// And the original adapter detail must still be reachable via Unwrap so
+	// callers that want to log the underlying cause can still get it.
+	if !strings.Contains(msg, "failed on both endpoints") && !strings.Contains(msg, "openai") {
+		t.Fatalf("ProcessInput error message does not retain adapter detail: %q", msg)
+	}
+	// The underlying llm.Error must remain reachable via errors.As so callers
+	// inspecting status codes / provider names continue to work.
+	if _, ok := errors.AsType[llm.Error](err); !ok {
+		t.Fatalf("ProcessInput error does not unwrap to llm.Error: %v", err)
+	}
+}
+
+func TestSession_NonRetryableProviderErrorLeavesSessionIdle(t *testing.T) {
+	t.Parallel()
+	adapter := newFakeErrAdapter("kimi-anthropic", []func(llm.Request) (llm.Response, error){
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{}, llm.ErrorFromHTTPStatus(
+				"kimi-anthropic", http.StatusForbidden,
+				"billing-cycle quota exhausted", nil, nil,
+			)
+		},
+		func(llm.Request) (llm.Response, error) {
+			return agenttest.ToolCallResponse(communicateCall("after_failure", "recovered")), nil
+		},
+	})
+	client := llm.NewClient()
+	client.Register(adapter)
+	policy := llm.RetryPolicy{MaxRetries: 0}
+	sess, err := NewSession(
+		client,
+		namedInstanceProfile("kimi-anthropic", "kimi-for-coding", "k3"),
+		execenv.NewLocalExecutionEnvironment(t.TempDir()),
+		SessionConfig{LLMRetryPolicy: &policy},
+	)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(func() { sess.Close() })
+	sess.getOrCreateGoalStore().Set("recover from provider failure", sess.sclock().Now())
+
+	collect := drainEvents(sess)
+
+	_, processErr := sess.ProcessInput(context.Background(), "trigger quota failure", nil)
+	if processErr == nil || !strings.Contains(processErr.Error(), "billing-cycle quota exhausted") {
+		t.Fatalf("ProcessInput error = %v, want quota detail", processErr)
+	}
+	if _, ok := errors.AsType[llm.Error](processErr); !ok {
+		t.Fatalf("ProcessInput error does not unwrap to llm.Error: %v", processErr)
+	}
+	if got := len(adapter.Requests()); got != 1 {
+		t.Fatalf("provider requests after failure = %d, want 1", got)
+	}
+	if got := sess.State(); got != SessionIdle {
+		t.Fatalf("state after provider failure = %q, want %q", got, SessionIdle)
+	}
+	snap, ok := sess.getOrCreateGoalStore().Snapshot()
+	if !ok || snap.Status != goal.StatusBlocked {
+		t.Fatalf("goal after provider failure = %+v, want blocked", snap)
+	}
+
+	out, secondErr := sess.ProcessInput(context.Background(), "try again", nil)
+	if secondErr != nil || out != "recovered" {
+		t.Fatalf("second ProcessInput = (%q, %v), want (%q, nil)", out, secondErr, "recovered")
+	}
+	sess.Close()
+	evs := collect()
+
+	var errorEvents, turnEndedEvents, goalEndedEvents int
+	var blockedGoalEnded int
+	for _, ev := range evs {
+		switch ev.Kind {
+		case events.EventError:
+			errorEvents++
+		case events.EventTurnEnded:
+			turnEndedEvents++
+		case events.EventGoalEnded:
+			goalEndedEvents++
+			if data, ok := ev.Data.(events.GoalEndedData); ok && data.Status == string(goal.StatusBlocked) {
+				blockedGoalEnded++
+			}
+		}
+	}
+	if errorEvents == 0 {
+		t.Fatal("events contain no error event")
+	}
+	if turnEndedEvents == 0 {
+		t.Fatal("events contain no turn-ended event")
+	}
+	if goalEndedEvents != 1 || blockedGoalEnded != 1 {
+		t.Fatalf("provider failure emitted goal-ended events = %d (blocked = %d), want exactly one blocked report", goalEndedEvents, blockedGoalEnded)
+	}
+}
+
+// kata 3xbh: agent quiescence — the agent calls communicate and finishes
+// its turn — must still return (output, nil). This is the today-success
+// case; do not break it.
+func TestSession_AgentQuiescenceReturnsNilError(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c := llm.NewClient()
+	comm := communicateCall("c1", "done")
+	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
+		return agenttest.ToolCallResponse(comm)
+	})
+	c.Register(f)
+
+	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
+	drainEvents(sess)
+
+	ctx := tripwireCtx(t)
+	out, err := sess.ProcessInput(ctx, "hi", nil)
+	if err != nil {
+		t.Fatalf("ProcessInput: got error %v (output %q), want nil error", err, out)
+	}
+	if strings.TrimSpace(out) != "done" {
+		t.Fatalf("ProcessInput output: got %q want %q", out, "done")
+	}
+}
+
+func TestSession_ProviderErrorDoesNotRecordAssistantTurn(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c := llm.NewClient()
+	f := &streamingAdapter{
+		name: "openai",
+		streamErr: llm.NewStreamError("openai",
+			`openai: model "gpt-5.4" failed on both endpoints — `+
+				`/v1/responses: empty stream (model not supported); `+
+				`/v1/chat/completions: openai error (status=403)`, nil),
+	}
+	c.Register(f)
+
+	policy := llm.RetryPolicy{MaxRetries: 0}
+	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.4")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		StateDir:       dir,
+		LLMRetryPolicy: &policy,
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	drainEvents(sess)
+
+	ctx := tripwireCtx(t)
+	_, err = sess.ProcessInput(ctx, "hi", nil)
+	if err == nil {
+		t.Fatal("ProcessInput: got nil error, want provider error")
+	}
+	tpath := sess.TranscriptPath()
+	sess.Close()
+	if tpath == "" {
+		t.Fatal("TranscriptPath is empty; session lacks state dir")
+	}
+
+	data, rerr := transcriptview.ReadTranscriptFull(context.Background(), tpath, "")
+	if rerr != nil {
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", rerr)
+	}
+	for _, entry := range data.Entries {
+		if entry.Turn.Kind == schema.TurnAssistant {
+			t.Fatalf("terminal provider failure recorded assistant turn: %+v", entry.Turn)
+		}
+	}
+}
+
+func TestSession_SingleAttemptMetadataRecorded(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	client := llm.NewClient()
+	comm := communicateCall("c1", "ok")
+	client.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response {
+		resp := agenttest.ToolCallResponse(comm)
+		resp.ID = "resp_1"
+		resp.Provider = "openai"
+		resp.Model = req.Model
+		resp.Raw = map[string]any{"endpoint_url": "https://api.openai.com/v1/responses"}
+		return resp
+	}))
+	sess, err := NewSession(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{StateDir: dir})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	drainEvents(sess)
+	if _, err := sess.ProcessInput(context.Background(), "hi", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	tpath := sess.TranscriptPath()
+	sess.Close()
+	if tpath == "" {
+		t.Fatal("TranscriptPath is empty")
+	}
+	data, err := transcriptview.ReadTranscriptFull(context.Background(), tpath, "")
+	if err != nil {
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
+	}
+	if len(data.Entries) == 0 {
+		t.Fatalf("no transcript entries")
+	}
+	var assistant schema.Turn
+	for _, entry := range data.Entries {
+		if entry.Turn.Kind == schema.TurnAssistant {
+			assistant = entry.Turn
+		}
+	}
+	if assistant.Kind == "" {
+		t.Fatalf("no assistant transcript entry")
+	}
+	if assistant.ResponseID != "resp_1" {
+		t.Fatalf("ResponseID = %q", assistant.ResponseID)
+	}
+	if assistant.ResponseProvider != "openai" ||
+		assistant.ResponseModel != "gpt-5.2" ||
+		assistant.ResponseRequestModel != "gpt-5.2" ||
+		assistant.ResponseEndpoint != "https://api.openai.com/v1/responses" {
+		t.Fatalf("assistant response metadata = %+v", assistant)
+	}
+	if !strings.HasPrefix(assistant.AttemptGroupID, "ag_") {
+		t.Fatalf("AttemptGroupID = %q", assistant.AttemptGroupID)
+	}
+	if err := identifier.ValidateAgentCallID(assistant.AttemptGroupID); err != nil {
+		t.Fatalf("AttemptGroupID %q: %v", assistant.AttemptGroupID, err)
+	}
+	if assistant.ResponseContextMarker != "" ||
+		assistant.ResponseRequestFingerprint != "" ||
+		assistant.ResponseStorageScopeFingerprint != "" {
+		t.Fatalf("anchor eligibility metadata should stay empty in Phase 1A: %+v", assistant)
+	}
+	// An override serves this session, so no API attempt is begun and the
+	// turn records no wire protocol.
+	if assistant.ResponseProtocol != "" {
+		t.Fatalf("ResponseProtocol = %q, want empty for an override-served turn", assistant.ResponseProtocol)
+	}
+}
+
+func TestSession_SanitizesCustomAdapterEndpointMetadata(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		endpoint string
+		want     string
+	}{
+		{
+			name:     "credential components",
+			endpoint: "https://endpoint-user:endpoint-password@provider.test/v1/responses?credential=endpoint-query#endpoint-fragment",
+			want:     "https://provider.test/v1/responses",
+		},
+		{
+			name:     "invalid endpoint",
+			endpoint: "://not-a-valid-endpoint?credential=endpoint-query",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			client := llm.NewClient()
+			client.Register(newFakeAdapter("openai", func(llm.Request) llm.Response {
+				resp := agenttest.ToolCallResponse(communicateCall("c1", "ok"))
+				resp.Raw = map[string]any{"endpoint_url": tt.endpoint}
+				return resp
+			}))
+			sess, err := NewSession(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{StateDir: dir})
+			if err != nil {
+				t.Fatalf("NewSession: %v", err)
+			}
+			go func() {
+				for range sess.Events() {
+				}
+			}()
+			if _, err := sess.ProcessInput(context.Background(), "hi", nil); err != nil {
+				t.Fatalf("ProcessInput: %v", err)
+			}
+			transcriptPath := sess.TranscriptPath()
+			sess.Close()
+
+			data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath, "")
+			if err != nil {
+				t.Fatalf("transcriptview.ReadTranscriptFull: %v", err)
+			}
+			var assistant schema.Turn
+			for _, entry := range data.Entries {
+				if entry.Turn.Kind == schema.TurnAssistant {
+					assistant = entry.Turn
+				}
+			}
+			if got := assistant.ResponseEndpoint; got != tt.want {
+				t.Fatalf("ResponseEndpoint = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSingleAttemptRequestMetadataCreatesSemanticGroup(t *testing.T) {
+	t.Parallel()
+	req, attempt := singleAttemptRequestMetadata(llm.Request{
+		Model:       "gpt-5.2",
+		Provider:    "openai",
+		HistoryMode: llm.HistoryModeResponsesDelta,
+		Continuation: &llm.ContinuationMetadata{
+			PreviousResponseIDHash: "cont-handle-v1:response_id:abc",
+		},
+	})
+
+	if !strings.HasPrefix(attempt.AttemptGroupID, "ag_") {
+		t.Fatalf("AttemptGroupID = %q", attempt.AttemptGroupID)
+	}
+	if req.Continuation == nil || req.Continuation.PreviousResponseIDHash != "cont-handle-v1:response_id:abc" {
+		t.Fatalf("request continuation = %+v", req.Continuation)
+	}
+	if attempt.PreviousResponseIDHash != "cont-handle-v1:response_id:abc" {
+		t.Fatalf("PreviousResponseIDHash = %q", attempt.PreviousResponseIDHash)
+	}
+}
+
+func TestSingleAttemptRequestMetadataDefaultsToFullHistory(t *testing.T) {
+	t.Parallel()
+	req, attempt := singleAttemptRequestMetadata(llm.Request{Model: "gpt-5.2", Provider: "openai"})
+	if req.HistoryMode != llm.HistoryModeFullHistory || attempt.HistoryMode != llm.HistoryModeFullHistory {
+		t.Fatalf("history mode = request %q, attempt %q, want full history", req.HistoryMode, attempt.HistoryMode)
+	}
+	if attempt.AttemptGroupID == "" || attempt.RequestModel != "gpt-5.2" {
+		t.Fatalf("attempt = %+v, want a group id and the request model", attempt)
+	}
+}
+
+func TestResponseHasServerWebSearch(t *testing.T) {
+	t.Parallel()
+	if replay.ResponseHasServerWebSearch([]llm.ContentPart{{Kind: llm.ContentText, Text: "answer"}}) {
+		t.Fatal("a text-only response was read as a web search")
+	}
+	if !replay.ResponseHasServerWebSearch([]llm.ContentPart{{Kind: llm.ContentText}, {Kind: llm.ContentWebSearch}}) {
+		t.Fatal("a response with a web-search part was not detected")
+	}
+}
+
+// A profile whose row does not serve provider-native web search never enables
+// it; one that does enables it for a session with no sandbox.
+func TestProviderWebSearchEnabledFollowsTheProfileCapability(t *testing.T) {
+	t.Parallel()
+	s := newSession(t)
+	if s.providerWebSearchEnabled(withWebSearch(NewOpenAIProfile("gpt-5.2"), false)) {
+		t.Fatal("web search was enabled for a profile that does not serve it")
+	}
+	if !s.providerWebSearchEnabled(withWebSearch(NewOpenAIProfile("gpt-5.2"), true)) {
+		t.Fatal("web search was disabled for a profile that serves it")
+	}
+}
+
+// kata ts0x: when the agent loop terminates a turn because of a provider
+// failure (HTTP error from an adapter), the EventError it emits must carry a
+// structured Cause field. Downstream consumers (toil, hub, debug-run) today
+// substring-match the error message; a typed Cause lets them dispatch
+// reliably on provider/model/status.
+func TestProviderErrorEmitsStructuredCause(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c := llm.NewClient()
+	f := &streamingAdapter{
+		name:      "openai",
+		streamErr: llm.ErrorFromHTTPStatus("openai", 403, "access denied", nil, nil),
+	}
+	c.Register(f)
+
+	policy := llm.RetryPolicy{MaxRetries: 0}
+	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		LLMRetryPolicy: &policy,
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+
+	collect := drainEvents(sess)
+
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
+		t.Fatal("expected provider error from ProcessInput")
+	}
+	sess.Close()
+	evs := collect()
+
+	var found *events.SessionEvent
+	for i, ev := range evs {
+		if ev.Kind == events.EventError {
+			found = &evs[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatal("no EventError emitted for provider failure")
+	}
+	d, ok := found.Data.(events.ErrorData)
+	if !ok {
+		t.Fatalf("EventError data: got %T, want ErrorData", found.Data)
+	}
+	if d.Cause == nil {
+		t.Fatal("ErrorData.Cause is nil; expected structured provider cause")
+	}
+	if got, want := d.Cause.Kind, "provider"; got != want {
+		t.Errorf("Cause.Kind: got %q want %q", got, want)
+	}
+	if got, want := d.Cause.Provider, "openai"; got != want {
+		t.Errorf("Cause.Provider: got %q want %q", got, want)
+	}
+	if got, want := d.Cause.Model, "gpt-5.2"; got != want {
+		t.Errorf("Cause.Model: got %q want %q", got, want)
+	}
+	if got, want := d.Cause.Status, 403; got != want {
+		t.Errorf("Cause.Status: got %d want %d", got, want)
+	}
+}
+
+func TestProviderErrorTranscriptRemainsSemanticOnly(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c := llm.NewClient()
+	f := &streamingAdapter{
+		name:      "openai",
+		streamErr: llm.ErrorFromHTTPStatus("openai", 403, "access denied", nil, nil),
+	}
+	c.Register(f)
+
+	policy := llm.RetryPolicy{MaxRetries: 0}
+	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		StateDir:       dir,
+		LLMRetryPolicy: &policy,
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	drainEvents(sess)
+
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
+		t.Fatal("expected provider error from ProcessInput")
+	}
+	tpath := sess.TranscriptPath()
+	sess.Close()
+	if tpath == "" {
+		t.Fatal("TranscriptPath is empty; session lacks state dir")
+	}
+
+	data, rerr := transcriptview.ReadTranscriptFull(context.Background(), tpath, "")
+	if rerr != nil {
+		t.Fatalf("transcriptview.ReadTranscriptFull: %v", rerr)
+	}
+	for _, entry := range data.Entries {
+		if entry.Turn.Kind == schema.TurnAssistant {
+			t.Fatalf("provider error recorded assistant turn: %+v", entry.Turn)
+		}
+	}
+}
+
+// kata ts0x: non-provider errors (anything that does not unwrap to llm.Error
+// with a non-empty Provider) must leave ErrorData.Cause nil. Back-compat: a
+// nil Cause is the explicit signal that the failure source is unknown.
+func TestNonProviderErrorOmitsCause(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c := llm.NewClient()
+	f := &streamingAdapter{
+		name:      "openai",
+		streamErr: errors.New("opaque non-llm failure"),
+	}
+	c.Register(f)
+
+	policy := llm.RetryPolicy{MaxRetries: 0}
+	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		LLMRetryPolicy: &policy,
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	sess.getOrCreateGoalStore().Set("preserve generic failure behavior", sess.sclock().Now())
+
+	collect := drainEvents(sess)
+
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
+		t.Fatal("expected non-nil error from ProcessInput")
+	}
+	if got := sess.State(); got != SessionIdle {
+		t.Fatalf("state after non-provider failure = %q, want %q", got, SessionIdle)
+	}
+	if snap, ok := sess.getOrCreateGoalStore().Snapshot(); !ok || snap.Status != goal.StatusBlocked {
+		t.Fatalf("goal after non-provider failure = %+v, want blocked", snap)
+	}
+	sess.Close()
+	evs := collect()
+
+	var found *events.SessionEvent
+	for i, ev := range evs {
+		if ev.Kind == events.EventError {
+			found = &evs[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatal("no EventError emitted for non-provider failure")
+	}
+	d, ok := found.Data.(events.ErrorData)
+	if !ok {
+		t.Fatalf("EventError data: got %T, want ErrorData", found.Data)
+	}
+	if d.Cause != nil {
+		t.Fatalf("ErrorData.Cause: got %+v, want nil for non-provider error", d.Cause)
 	}
 }
