@@ -449,6 +449,56 @@ test("Next advances when the new page sorts before the reader with more pages re
   }
 });
 
+test("Next leads with a live Project Manager under both preferences while past Managers keep ordinary order", async () => {
+  const rows = [
+    {
+      ...needsYouRow("local:pm"),
+      manager: true,
+      project_manager: true,
+      created_at: "2026-05-01T00:00:00Z",
+      updated_at: "2026-05-01T00:00:00Z",
+    },
+    {
+      ...needsYouRow("local:past-pm"),
+      manager: true,
+      project_manager: true,
+      live: false,
+      created_at: "2026-05-04T00:00:00Z",
+      updated_at: "2026-04-01T00:00:00Z",
+    },
+    {
+      ...needsYouRow("local:worker"),
+      created_at: "2026-05-03T00:00:00Z",
+      updated_at: "2026-05-03T00:00:00Z",
+    },
+  ];
+  const { client } = needsYouClient(
+    { 0: { sessions: rows, remaining: 0 } },
+    { generationId: "manager-next", count: 3 },
+  );
+  navigationStore.init(client, capability("manager-next"));
+  await whenSectionSettled();
+  const oldOrder = prefsStore.getState().liveSessionOrder;
+  const controller = createNeedsYouController();
+  try {
+    for (const [order, expected] of [
+      ["createdAt", ["local:pm", "local:past-pm", "local:worker"]],
+      ["lastActivity", ["local:pm", "local:worker", "local:past-pm"]],
+    ] as const) {
+      prefsStore.setState({ liveSessionOrder: order });
+      expect(controller.getSnapshot().choices.map((choice) => choice.summary.ref)).toEqual(expected);
+      expect(controller.getSnapshot().nextRef).toBe("local:pm");
+    }
+    await controller.next();
+    expect(window.location.pathname).toBe("/s/local%3Apm");
+    expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:pm" });
+    expect(controller.getSnapshot().nextRef).toBe("local:worker");
+  } finally {
+    controller.dispose();
+    prefsStore.setState({ liveSessionOrder: oldOrder });
+  }
+});
+
 test("an incomplete last-loaded row demands one page before any wrap", async () => {
   const { client, offsets } = needsYouClient(
     (offset) =>

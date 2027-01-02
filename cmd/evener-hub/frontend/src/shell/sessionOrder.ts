@@ -37,8 +37,10 @@ function newestFirst(a: number | undefined, b: number | undefined): number {
 
 /** Orders sessions under the reader's chosen order. Projects match the hub's
  * project session comparator and break a final tie by row_id; Live passes
- * "ref" so the rendered band order and liveCycleRefs agree. Rows that carry
- * no readable stamp form one class at the end; two of them keep their input
+ * "ref" so the rendered band order and liveCycleRefs agree. A live Project
+ * Manager leads its section ahead of the date and undated comparisons; past,
+ * ended and global Managers keep the ordinary order. Rows that carry no
+ * readable stamp form one class at the end; two of them keep their input
  * order, and treating a row with one timestamped neighbour as equal to both
  * would make the comparator non-transitive. */
 export function compareSessionsByOrder(
@@ -47,6 +49,9 @@ export function compareSessionsByOrder(
   mode: ProjectSessionOrderPref = "createdAt",
   tieBreak: "row_id" | "ref" = "row_id",
 ): number {
+  const aLead = isLiveProjectManager(a);
+  const bLead = isLiveProjectManager(b);
+  if (aLead !== bLead) return aLead ? -1 : 1;
   const at = sessionOrderStamp(a, mode);
   const bt = sessionOrderStamp(b, mode);
   if (at === undefined && bt === undefined) return 0;
@@ -60,4 +65,10 @@ export function compareSessionsByOrder(
   const aKey = tieBreak === "ref" ? a.ref : (a.row_id ?? a.ref);
   const bKey = tieBreak === "ref" ? b.ref : (b.row_id ?? b.ref);
   return aKey.localeCompare(bKey);
+}
+
+/** Only a running Project Manager takes section priority: ended and past rows
+ * are not live, and a global Manager is not a project_manager. */
+function isLiveProjectManager(row: OrderableSession): boolean {
+  return row.live === true && row.manager === true && row.project_manager === true;
 }
