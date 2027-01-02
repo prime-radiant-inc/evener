@@ -264,7 +264,11 @@ type shellToolHost struct {
 }
 
 func (h shellToolHost) RefuseSleepOnly(command string) error {
-	return toolexec.RefuseSleepOnlyShell(command, h.session.resultToolName())
+	var resultTool string
+	if h.session != nil {
+		resultTool = h.session.resultToolName()
+	}
+	return toolexec.RefuseSleepOnlyShell(command, resultTool)
 }
 
 func (h shellToolHost) RecordDetached(started execenv.DetachedProcess) {
