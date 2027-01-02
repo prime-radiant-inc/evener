@@ -49,11 +49,11 @@ func (s *Session) composeHubToolsLocked() {
 		DelegationAllowance:  s.delegationAllowance,
 		PeerMessagingEnabled: s.peerMessagingEnabled(),
 		ApplyDelegateRoster: func(managerOnly map[string]bool, def *llm.ToolDefinition) {
-			s.setManagerOnlyTools(managerOnly)
+			s.mcp.SetManagerOnlyTools(managerOnly)
 			s.applyDelegateCapabilityRoster(def)
 		},
 	})
-	s.setManagerOnlyTools(managerOnly)
+	s.mcp.SetManagerOnlyTools(managerOnly)
 }
 
 func (s *Session) hubToolPolicy() hubtool.ToolPolicy {

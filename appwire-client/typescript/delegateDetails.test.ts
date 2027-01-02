@@ -7,10 +7,10 @@ import delegateOwedBootstrapGo from "../../agent/delegate_owed_bootstrap.go?raw"
 import delegateRuntimeGo from "../../agent/delegate_runtime.go?raw";
 import delegateSendGo from "../../agent/delegate_send.go?raw";
 import delegateTreeFinishGo from "../../agent/delegate_tree_finish.go?raw";
-import delegateTreeIntentsGo from "../../agent/delegate_tree_intents.go?raw";
 import delegateTreeRestoreGo from "../../agent/delegate_tree_restore.go?raw";
 import delegateTreeStartGo from "../../agent/delegate_tree_start.go?raw";
 import delegateStoreRecordGo from "../../agent/internal/delegatestore/record.go?raw";
+import delegateTreeIntentsGo from "../../agent/internal/supervision/delegatetree/intents.go?raw";
 import worktreeOccupantGo from "../../agent/internal/worktree/occupant.go?raw";
 import sessionBudgetGo from "../../agent/session_budget.go?raw";
 import subagentsGo from "../../agent/subagents.go?raw";

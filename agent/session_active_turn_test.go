@@ -468,7 +468,7 @@ func TestSessionStarterTaskRemainsLiteralAcrossRetry(t *testing.T) {
 	adapter := newMessagingAdapter()
 	root := newMessagingRoot(t, adapter, nil)
 	root.hookRunner = stoppingHook(plugin.HookUserPromptSubmit)
-	root.pluginCommands = map[string]plugin.Command{
+	root.plugins.commands = map[string]plugin.Command{
 		"review": {Name: "review", Body: "expanded $ARGUMENTS", Source: "project"},
 	}
 	starter := schema.SessionActor{Kind: "agent", AgentRef: "local:parent", AgentSessionID: "parent-session"}

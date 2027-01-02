@@ -140,15 +140,6 @@ func (s *Session) memoryFlightOf(scope string) *memoryview.IndexFlight {
 	return flight
 }
 
-// cliMCPToolNamesSnapshot returns the excluded CLI-only tool names under the
-// same lock the ceiling build uses, so a caller can assert that a swap kept the
-// classification rather than reading a half-cleared one.
-func (s *Session) cliMCPToolNamesSnapshot() map[string]bool {
-	s.delegateExclusionsMu.RLock()
-	defer s.delegateExclusionsMu.RUnlock()
-	return s.cliMCPToolNames
-}
-
 func (s *Session) defaultToolNamesForAgent(agent plugin.Agent) []string {
 	var registered map[string]bool
 	if s.reg != nil {

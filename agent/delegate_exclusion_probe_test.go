@@ -35,9 +35,9 @@ import (
 func TestWorkspaceChangeResetKeepsTheClassificationWithoutTheSessionLock(t *testing.T) {
 	t.Parallel()
 	s := &Session{}
-	s.setManagerOnlyTools(map[string]bool{"session_control": true})
-	s.setCLIMCPToolNames(map[string]bool{"svc__echo": true})
-	s.setCLIMCPServers(map[string]bool{"svc": true}, mcpconfig.ConfigEvidence{
+	s.mcp.SetManagerOnlyTools(map[string]bool{"session_control": true})
+	s.mcp.SetCLIMCPToolNames(map[string]bool{"svc__echo": true})
+	s.mcp.RecordCLIMCPServers([]string{"svc"}, mcpconfig.ConfigEvidence{
 		Project: mcpconfig.LayerEvidence{Path: "/repo/.evener/mcp.json", Digest: "abc"},
 	})
 	s.setRosterExclusion(true)
@@ -61,14 +61,12 @@ func TestWorkspaceChangeResetKeepsTheClassificationWithoutTheSessionLock(t *test
 	// when the session returns to the workspace its evidence describes; dropping
 	// it meant an environment swap silenced the exclusion for the rest of the
 	// session.
-	s.delegateExclusionsMu.RLock()
-	cli := s.cliMCPToolNames
-	evidence := s.cliMCPEvidence
-	s.delegateExclusionsMu.RUnlock()
+	cli := s.mcp.CLIMCPToolNamesSnapshot()
+	evidence := s.mcp.CLIMCPEvidenceSnapshot()
 	if len(cli) == 0 {
 		t.Error("the reset erased the CLI tool names, which a workspace change does not alter")
 	}
-	if evidence.layers.Project.Path == "" || evidence.layers.Project.Digest == "" {
+	if evidence.Project.Path == "" || evidence.Project.Digest == "" {
 		t.Errorf("the reset erased the evidence its classification was derived from: %+v", evidence)
 	}
 	if s.rosterExclusion() {
@@ -204,7 +202,7 @@ func TestExclusionDecisionFlipRebuildsBothRosterSurfaces(t *testing.T) {
 
 	const cliTool = "svc__echo"
 	s := newSession(t, withEnv(env))
-	s.pluginAgents = map[string]plugin.Agent{
+	s.plugins.agents = map[string]plugin.Agent{
 		"worker": {Name: "worker", Description: "does the work"},
 	}
 	if err := s.reg.Register(syntheticTool(cliTool)); err != nil {
@@ -214,8 +212,8 @@ func TestExclusionDecisionFlipRebuildsBothRosterSurfaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.setCLIMCPServers(map[string]bool{"svc": true}, evidence)
-	s.setCLIMCPToolNames(map[string]bool{cliTool: true})
+	s.mcp.RecordCLIMCPServers([]string{"svc"}, evidence)
+	s.mcp.SetCLIMCPToolNames(map[string]bool{cliTool: true})
 
 	// Settle both caches on the startup answer.
 	s.refreshCachesForExclusionChangeContext(context.Background())
@@ -294,7 +292,7 @@ func TestNarrowRebuildCannotLeaveTheRostersDisagreeing(t *testing.T) {
 
 	const cliTool = "svc__echo"
 	s := newSession(t, withEnv(env))
-	s.pluginAgents = map[string]plugin.Agent{
+	s.plugins.agents = map[string]plugin.Agent{
 		"worker": {Name: "worker", Description: "does the work"},
 	}
 	if err := s.reg.Register(syntheticTool(cliTool)); err != nil {
@@ -304,8 +302,8 @@ func TestNarrowRebuildCannotLeaveTheRostersDisagreeing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.setCLIMCPServers(map[string]bool{"svc": true}, evidence)
-	s.setCLIMCPToolNames(map[string]bool{cliTool: true})
+	s.mcp.RecordCLIMCPServers([]string{"svc"}, evidence)
+	s.mcp.SetCLIMCPToolNames(map[string]bool{cliTool: true})
 	s.refreshCachesForExclusionChangeContext(context.Background())
 	if !s.rosterExclusion() {
 		t.Fatal("fixture is wrong: the exclusion was not applied, so the flip below proves nothing")
@@ -490,8 +488,8 @@ func TestConfigEditAloneInvalidatesTheCachedAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.setCLIMCPServers(map[string]bool{"svc": true}, evidence)
-	s.setCLIMCPToolNames(map[string]bool{cliTool: true})
+	s.mcp.RecordCLIMCPServers([]string{"svc"}, evidence)
+	s.mcp.SetCLIMCPToolNames(map[string]bool{cliTool: true})
 
 	// The startup answer, reached through the request path itself.
 	s.refreshCachesForExclusionChangeContext(context.Background())
@@ -546,8 +544,8 @@ func TestWorktreeSpawnIsAPerSpawnExceptionNotARosterChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.setCLIMCPServers(map[string]bool{"svc": true}, evidence)
-	s.setCLIMCPToolNames(map[string]bool{cliTool: true})
+	s.mcp.RecordCLIMCPServers([]string{"svc"}, evidence)
+	s.mcp.SetCLIMCPToolNames(map[string]bool{cliTool: true})
 
 	// Settle the roster decision on the shared-workspace answer.
 	s.refreshCachesForExclusionChangeContext(context.Background())
@@ -593,8 +591,8 @@ func TestPluginMCPSourceKeepsCLINamesEligible(t *testing.T) {
 	// No plugin MCP sources: the evidence describes every layer the child reads,
 	// so a decision to exclude is honored.
 	plain := &Session{}
-	plain.setCLIMCPToolNames(map[string]bool{cliTool: true})
-	plain.setManagerOnlyTools(map[string]bool{"session_control": true})
+	plain.mcp.SetCLIMCPToolNames(map[string]bool{cliTool: true})
+	plain.mcp.SetManagerOnlyTools(map[string]bool{"session_control": true})
 	if got := plain.removeChildUnreachableTools([]string{cliTool}, "", true); slices.Contains(got, cliTool) {
 		t.Fatalf("with no plugin source the CLI-only name survived: %v", got)
 	}
@@ -602,9 +600,9 @@ func TestPluginMCPSourceKeepsCLINamesEligible(t *testing.T) {
 	// A plugin source the child reloads but the evidence cannot verify: the CLI
 	// half is inapplicable, so the name stays eligible while the Manager half still
 	// excludes. The probe reports false for such a session by construction.
-	withPlugin := &Session{pluginMCPConfigs: []mcpconfig.ServerConfig{{Name: "plugin_svc"}}}
-	withPlugin.setCLIMCPToolNames(map[string]bool{cliTool: true})
-	withPlugin.setManagerOnlyTools(map[string]bool{"session_control": true})
+	withPlugin := &Session{plugins: pluginState{mcpConfigs: []mcpconfig.ServerConfig{{Name: "plugin_svc"}}}}
+	withPlugin.mcp.SetCLIMCPToolNames(map[string]bool{cliTool: true})
+	withPlugin.mcp.SetManagerOnlyTools(map[string]bool{"session_control": true})
 	if withPlugin.probeCLIEvidenceFresh(context.Background(), nil) {
 		t.Fatal("a session with an unverifiable plugin source probed")
 	}
@@ -623,8 +621,8 @@ func TestPluginMCPSourceKeepsCLINamesEligible(t *testing.T) {
 	// pluginMCPConfigs says nothing about that, so the directory itself makes the
 	// source unverified — and the Manager half stays excluded regardless.
 	emptyPlugin := &Session{cfg: SessionConfig{PluginDirs: []string{"/plugins/quiet"}}}
-	emptyPlugin.setCLIMCPToolNames(map[string]bool{cliTool: true})
-	emptyPlugin.setManagerOnlyTools(map[string]bool{"session_control": true})
+	emptyPlugin.mcp.SetCLIMCPToolNames(map[string]bool{cliTool: true})
+	emptyPlugin.mcp.SetManagerOnlyTools(map[string]bool{"session_control": true})
 	if emptyPlugin.probeCLIEvidenceFresh(context.Background(), nil) {
 		t.Fatal("a session with a configured plugin directory probed")
 	}
@@ -657,7 +655,7 @@ func TestModelRequestRefreshesTheExclusionCachesWithoutASpawn(t *testing.T) {
 
 	const cliTool = "svc__echo"
 	s := newSession(t, withEnv(env))
-	s.pluginAgents = map[string]plugin.Agent{
+	s.plugins.agents = map[string]plugin.Agent{
 		"worker": {Name: "worker", Description: "does the work"},
 	}
 	// The name must exist in this session's own registry for the classification
@@ -671,8 +669,8 @@ func TestModelRequestRefreshesTheExclusionCachesWithoutASpawn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.setCLIMCPServers(map[string]bool{"svc": true}, evidence)
-	s.setCLIMCPToolNames(map[string]bool{cliTool: true})
+	s.mcp.RecordCLIMCPServers([]string{"svc"}, evidence)
+	s.mcp.SetCLIMCPToolNames(map[string]bool{cliTool: true})
 	// Settle the caches on the startup answer, so the edit below is the only
 	// thing that can move them.
 	s.refreshCachesForExclusionChangeContext(context.Background())
@@ -866,7 +864,7 @@ func TestDelegationDisabledSessionSkipsTheFreshnessProbe(t *testing.T) {
 	// Nothing to delegate to: no allowance, so hasConfiguredDelegateCapability
 	// is false and no surface this session exposes can carry the decision.
 	s.delegationAllowance = 0
-	s.setCLIMCPToolNames(map[string]bool{"svc__echo": true})
+	s.mcp.SetCLIMCPToolNames(map[string]bool{"svc__echo": true})
 
 	returned := make(chan struct{})
 	go func() {
@@ -897,11 +895,11 @@ func TestDelegatingSessionStillProbes(t *testing.T) {
 	if !s.hasConfiguredDelegateCapability() {
 		t.Fatal("fixture is wrong: the session cannot delegate, so the delegation gate would return before the probe")
 	}
-	s.setCLIMCPToolNames(map[string]bool{"svc__echo": true})
+	s.mcp.SetCLIMCPToolNames(map[string]bool{"svc__echo": true})
 	// Evidence captured from a DIFFERENT workspace, so a probe that runs answers
 	// "not current" — the observable half of having probed at all.
 	evidence := evidenceForOtherWorkspace(t)
-	s.setCLIMCPServers(map[string]bool{"svc": true}, evidence)
+	s.mcp.RecordCLIMCPServers([]string{"svc"}, evidence)
 	// The decision starts applied, so the probe's "not current" answer must CLEAR
 	// it: a session that skipped the probe would leave the stale denial standing.
 	s.setRosterExclusion(true)
@@ -945,11 +943,11 @@ func TestPluginMCPSourceSkipsTheFreshnessProbe(t *testing.T) {
 	if !s.hasConfiguredDelegateCapability() {
 		t.Fatal("fixture is wrong: the session cannot delegate, so the delegation gate would return before the probe")
 	}
-	s.setCLIMCPToolNames(map[string]bool{cliTool: true})
-	s.setManagerOnlyTools(map[string]bool{"session_control": true})
+	s.mcp.SetCLIMCPToolNames(map[string]bool{cliTool: true})
+	s.mcp.SetManagerOnlyTools(map[string]bool{"session_control": true})
 	// Evidence of this workspace, so a probe gets past the layer comparisons and
 	// asks git for the root, which the stalled environment below records.
-	s.setCLIMCPServers(map[string]bool{"svc": true}, evidenceFor(t, local))
+	s.mcp.RecordCLIMCPServers([]string{"svc"}, evidenceFor(t, local))
 	s.setRosterExclusion(true)
 
 	// The ceiling is asserted BEFORE the refresh, because the refresh rebuilds the
@@ -1024,8 +1022,8 @@ func TestRequestFreshnessRefreshIsBoundedByTheTurnContext(t *testing.T) {
 	s.mu.Lock()
 	s.env = env
 	s.mu.Unlock()
-	s.setCLIMCPToolNames(map[string]bool{"svc__echo": true})
-	s.setCLIMCPServers(map[string]bool{"svc": true}, evidence)
+	s.mcp.SetCLIMCPToolNames(map[string]bool{"svc__echo": true})
+	s.mcp.RecordCLIMCPServers([]string{"svc"}, evidence)
 	// The startup answer was the exclusion, which is the ordinary case this bound
 	// protects: a session that has something to lose.
 	s.setRosterExclusion(true)
@@ -1075,8 +1073,8 @@ func TestSpawnProbeIsBoundedByTheCallersContext(t *testing.T) {
 	env := newStalledGitEnv(local)
 
 	s := &Session{env: env}
-	s.setCLIMCPToolNames(map[string]bool{"svc__echo": true})
-	s.setCLIMCPServers(map[string]bool{"svc": true}, evidence)
+	s.mcp.SetCLIMCPToolNames(map[string]bool{"svc__echo": true})
+	s.mcp.RecordCLIMCPServers([]string{"svc"}, evidence)
 
 	// The waiter's own bound is short. A probe through Background() ignores it and
 	// blocks here instead.
@@ -1109,7 +1107,7 @@ func TestWorktreeSpawnDoesNotProbeAtAll(t *testing.T) {
 	stalled := newStalledGitEnv(local)
 
 	s := &Session{env: stalled}
-	s.setCLIMCPToolNames(map[string]bool{"svc__echo": true})
+	s.mcp.SetCLIMCPToolNames(map[string]bool{"svc__echo": true})
 
 	returned := make(chan bool, 1)
 	go func() {
@@ -1154,7 +1152,7 @@ func TestProbeDoesNotQueueBehindAnotherWorkspacesStall(t *testing.T) {
 	// goroutine is deliberately left running: it holds no session state, only a
 	// buffered channel nobody reads.
 	go func() {
-		(&Session{}).boundedEvidenceCurrent(context.Background(), cliMCPClassificationEvidence{layers: evidence}, stalled)
+		(&Session{}).mcp.BoundedEvidenceCurrent(context.Background(), evidence, stalled, nil)
 	}()
 	select {
 	case <-stalled.started:
@@ -1213,8 +1211,8 @@ func TestStaleProbeCannotEraseANewerWorkspaceDecision(t *testing.T) {
 
 	const cliTool = "svc__echo"
 	s := newSession(t, withEnv(envB))
-	s.setCLIMCPToolNames(map[string]bool{cliTool: true})
-	s.setCLIMCPServers(map[string]bool{"svc": true}, evidenceB)
+	s.mcp.SetCLIMCPToolNames(map[string]bool{cliTool: true})
+	s.mcp.RecordCLIMCPServers([]string{"svc"}, evidenceB)
 	s.setRosterExclusion(true)
 	// Hold B's first probe after its check has answered, before its caller
 	// collects the answer. The claim covers the check, not the delivery: a
@@ -1246,7 +1244,7 @@ func TestStaleProbeCannotEraseANewerWorkspaceDecision(t *testing.T) {
 	}
 
 	// The obsolete caller finishes its own question about A.
-	if !s.boundedEvidenceCurrent(context.Background(), cliMCPClassificationEvidence{layers: evidenceA}, envA) {
+	if !s.mcp.BoundedEvidenceCurrent(context.Background(), evidenceA, envA, s.cfg.testOnly.evidenceProbeChecked) {
 		t.Fatal("fixture is wrong: A's evidence did not verify against A, so the obsolete caller had no answer at all")
 	}
 	// It wrote nothing. There is no shared verdict for it to erase.
@@ -1285,8 +1283,8 @@ func TestTimedOutProbeLeavesTheRosterDecisionStanding(t *testing.T) {
 	env := newStalledGitEnv(local)
 
 	s := &Session{env: env}
-	s.setCLIMCPToolNames(map[string]bool{"svc__echo": true})
-	s.setCLIMCPServers(map[string]bool{"svc": true}, evidence)
+	s.mcp.SetCLIMCPToolNames(map[string]bool{"svc__echo": true})
+	s.mcp.RecordCLIMCPServers([]string{"svc"}, evidence)
 	s.setRosterExclusion(true)
 
 	// A bound far below the stall, so the probe returns while the read is stuck.
@@ -1321,8 +1319,8 @@ func TestProbeReturnsTheAnswerToItsCaller(t *testing.T) {
 	evidence := evidenceFor(t, env)
 
 	s := &Session{env: env}
-	s.setCLIMCPToolNames(map[string]bool{"svc__echo": true})
-	s.setCLIMCPServers(map[string]bool{"svc": true}, evidence)
+	s.mcp.SetCLIMCPToolNames(map[string]bool{"svc__echo": true})
+	s.mcp.RecordCLIMCPServers([]string{"svc"}, evidence)
 
 	if !s.probeCLIEvidenceFresh(context.Background(), env) {
 		t.Fatal("the probe did not report current evidence for the workspace the evidence describes")
@@ -1371,14 +1369,14 @@ func TestProbeSkipsWorkItCouldNotUse(t *testing.T) {
 		},
 		{
 			name: "plugin MCP config", names: named,
-			sess: &Session{pluginMCPConfigs: []mcpconfig.ServerConfig{{Name: "plugin_svc"}}},
+			sess: &Session{plugins: pluginState{mcpConfigs: []mcpconfig.ServerConfig{{Name: "plugin_svc"}}}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			local := newFreshnessWorkspace(t, "")
 			env := newStalledGitEnv(local)
-			tc.sess.setCLIMCPToolNames(tc.names)
-			tc.sess.setCLIMCPServers(map[string]bool{"svc": true}, evidenceFor(t, local))
+			tc.sess.mcp.SetCLIMCPToolNames(tc.names)
+			tc.sess.mcp.RecordCLIMCPServers([]string{"svc"}, evidenceFor(t, local))
 			ctx, cancel := context.WithCancel(context.Background())
 			answered := make(chan bool, 1)
 			go func() { answered <- tc.sess.probeCLIEvidenceFresh(ctx, env) }()
@@ -1416,8 +1414,8 @@ func TestProbeAgainstAChangedWorkspaceAnswersFalse(t *testing.T) {
 	evidence := evidenceFor(t, env)
 
 	s := &Session{env: env}
-	s.setCLIMCPToolNames(map[string]bool{"svc__echo": true})
-	s.setCLIMCPServers(map[string]bool{"svc": true}, evidence)
+	s.mcp.SetCLIMCPToolNames(map[string]bool{"svc__echo": true})
+	s.mcp.RecordCLIMCPServers([]string{"svc"}, evidence)
 	if !s.probeCLIEvidenceFresh(context.Background(), env) {
 		t.Fatal("fixture is wrong: the probe did not verify unchanged evidence, so the negative below proves nothing")
 	}
@@ -1555,8 +1553,8 @@ func TestProbeKeepsOneOutstandingCheckPerWorkspace(t *testing.T) {
 	t.Cleanup(release)
 
 	s := &Session{env: stalled}
-	s.setCLIMCPToolNames(map[string]bool{"svc__echo": true})
-	s.setCLIMCPServers(map[string]bool{"svc": true}, evidence)
+	s.mcp.SetCLIMCPToolNames(map[string]bool{"svc__echo": true})
+	s.mcp.RecordCLIMCPServers([]string{"svc"}, evidence)
 
 	// One request gives up while the check is still stuck. The check itself
 	// stays parked, exactly as a read on a stalled mount does.
@@ -1604,7 +1602,7 @@ func TestProbeKeepsOneOutstandingCheckPerWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("discover healthy: %v", err)
 	}
-	if !s.boundedEvidenceCurrent(context.Background(), cliMCPClassificationEvidence{layers: healthyEvidence}, healthy) {
+	if !s.mcp.BoundedEvidenceCurrent(context.Background(), healthyEvidence, healthy, s.cfg.testOnly.evidenceProbeChecked) {
 		t.Error("a stalled check in one workspace suppressed a healthy workspace's check")
 	}
 

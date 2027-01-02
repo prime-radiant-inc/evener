@@ -1519,7 +1519,7 @@ func retirementCreateListingBarrier(t *testing.T, beforeReservation bool) {
 	if _, reason := model.ResolvePluginAgentRef(root.client.Registry(), root.currentProfile(), barrierModel); reason != "" {
 		t.Fatalf("barrier model is not selectable: %s", reason)
 	}
-	root.pluginAgents["retirement-list"] = plugin.Agent{Model: barrierModel}
+	root.plugins.agents["retirement-list"] = plugin.Agent{Model: barrierModel}
 	result := make(chan delegateResult, 1)
 	go func() {
 		result <- root.createDelegate(context.Background(), delegateArgs{Task: "before-reservation-sentinel", AgentType: "retirement-list"})

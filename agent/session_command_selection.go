@@ -43,7 +43,7 @@ func (s *Session) prepareSelectedCommands(ctx context.Context, names []string) (
 			}
 			continue
 		}
-		if _, ok := s.pluginCommands[name]; !ok {
+		if _, ok := s.plugins.commands[name]; !ok {
 			return nil, fmt.Errorf("selected command %q is unavailable", name)
 		}
 	}
@@ -61,7 +61,7 @@ func (s *Session) prepareSelectedCommands(ctx context.Context, names []string) (
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		cmd := s.pluginCommands[name]
+		cmd := s.plugins.commands[name]
 		var body string
 		if cmd.Source == "plugin" {
 			if owner != "" {

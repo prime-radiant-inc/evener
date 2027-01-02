@@ -2,47 +2,353 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"strconv"
-	"strings"
 	"time"
 
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
-	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/supervision/children"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
+	"primeradiant.com/evener/agent/provenance"
 )
 
-const delegateFinishReasonLimit = 512
+const delegateFinishReasonLimit = delegatetree.FinishReasonLimit
 
-// cutFinishText bounds text a finish records to delegateFinishReasonLimit
-// bytes, cutting at a rune boundary so the journal and the wire never carry
-// half a character.
-func cutFinishText(text string) string {
-	return runetrim.Cut(text, delegateFinishReasonLimit)
-}
+func cutFinishText(text string) string     { return delegatetree.CutFinishText(text) }
+func boundedFinishText(text string) string { return delegatetree.BoundedFinishText(text) }
 
-// boundedFinishText is a finish's reason or error as recorded: trimmed, then
-// bounded (cutFinishText).
-func boundedFinishText(text string) string {
-	return cutFinishText(strings.TrimSpace(text))
-}
-
-type delegateSupervisionBoundary uint8
+type delegateSupervisionBoundary = delegatetree.SupervisionBoundary
 
 const (
-	delegateSupervisionProceed delegateSupervisionBoundary = iota
-	delegateSupervisionContinue
-	delegateSupervisionSuppress
+	delegateSupervisionProceed  = delegatetree.SupervisionProceed
+	delegateSupervisionContinue = delegatetree.SupervisionContinue
+	delegateSupervisionSuppress = delegatetree.SupervisionSuppress
 )
 
-type delegateSettlementMode uint8
+type delegateSettlementMode = delegatetree.SettlementMode
 
 const (
-	delegateSettlementOrdinary delegateSettlementMode = iota
-	delegateSettlementTerminal
+	delegateSettlementOrdinary = delegatetree.SettlementOrdinary
+	delegateSettlementTerminal = delegatetree.SettlementTerminal
 )
+
+type finishStalePolicy = delegatetree.FinishStalePolicy
+
+const (
+	finishStaleSuppress = delegatetree.FinishStaleSuppress
+	finishStaleSwallow  = delegatetree.FinishStaleSwallow
+)
+
+type finishLatchShape = delegatetree.FinishLatchShape
+
+const (
+	finishLatchTriple       = delegatetree.FinishLatchTriple
+	finishLatchRecoveryOnly = delegatetree.FinishLatchRecoveryOnly
+	finishLatchNone         = delegatetree.FinishLatchNone
+)
+
+type settledFinishDecision struct {
+	meta        delegateFinish
+	prepared    delegateFinish
+	outcome     delegatestore.OutcomeStatus
+	disposition delegatestore.RunDisposition
+	reason      string
+}
+
+func (f delegateFinish) toCore() delegatetree.Finish {
+	return delegatetree.Finish{
+		Outcome:             f.outcome,
+		Disposition:         f.disposition,
+		Reason:              f.reason,
+		ErrorText:           f.errorText,
+		Packet:              f.packet,
+		EndedAt:             f.endedAt,
+		ExhaustionBudget:    f.exhaustionBudget,
+		ExhaustionLimit:     f.exhaustionLimit,
+		ExhaustionResumable: f.exhaustionResumable,
+		HoldAttentionID:     f.holdAttentionID,
+	}
+}
+
+func delegateFinishFromCore(f delegatetree.Finish) delegateFinish {
+	return delegateFinish{
+		outcome:             f.Outcome,
+		disposition:         f.Disposition,
+		reason:              f.Reason,
+		errorText:           f.ErrorText,
+		packet:              f.Packet,
+		endedAt:             f.EndedAt,
+		exhaustionBudget:    f.ExhaustionBudget,
+		exhaustionLimit:     f.ExhaustionLimit,
+		exhaustionResumable: f.ExhaustionResumable,
+		holdAttentionID:     f.HoldAttentionID,
+	}
+}
+
+func delegateLeaseToCore(l delegateLease) delegatetree.Lease {
+	return delegatetree.Lease{DelegateID: l.delegateID, Generation: l.generation}
+}
+
+type finishIntent struct {
+	lease              delegateLease
+	finish             delegateFinish
+	cause              delegateCause
+	authorizedNoAction bool
+	stalePolicy        finishStalePolicy
+	latch              finishLatchShape
+}
+
+func (intent finishIntent) resolveStalePolicy(err error) error {
+	return delegatetree.ResolveStalePolicy(intent.stalePolicy, err)
+}
+
+type finishDecision struct {
+	err               error
+	events            []delegatestore.Event
+	closure           bool
+	lease             delegateLease
+	latchLive         *delegateLiveState
+	latch             finishLatchShape
+	releaseClaim      *delegateSettlementClaim
+	releaseGeneration bool
+	deliveryID        string
+	cause             delegateCause
+	bumpEvidence      bool
+	captureSnapshot   bool
+	recorded          bool
+	completion        children.CompletionDecision
+}
+
+type delegateCause struct {
+	sessionID string
+	lineage   *provenance.Causal
+}
+
+func (c *delegateTreeController) executeFinishDecisionLocked(decision finishDecision) (delegateMutationPlans, context.CancelFunc, error) {
+	if decision.err != nil || decision.events == nil {
+		return delegateMutationPlans{}, nil, decision.err
+	}
+	var appendErr error
+	var closurePlan delegateUpdatePlan
+	if decision.closure {
+		closurePlan, appendErr = c.appendResumabilityClosureLocked(decision.lease.delegateID, decision.events...)
+	} else {
+		_, appendErr = c.appendLocked(decision.events...)
+	}
+	if appendErr != nil {
+		if live := c.latchTargetLocked(decision); live != nil {
+			switch decision.latch {
+			case finishLatchRecoveryOnly:
+				live.recoveryRequired = true
+			case finishLatchNone:
+			default:
+				live.recoveryRequired = true
+				live.finalizationRecoveryRequired = true
+				live.recoveryRunnerPending = true
+			}
+		}
+		return delegateMutationPlans{}, nil, appendErr
+	}
+	plans := delegateMutationPlans{}
+	var cancel context.CancelFunc
+	if decision.releaseClaim != nil {
+		c.releaseSettlementClaimLocked(decision.releaseClaim.token)
+	}
+	if decision.releaseGeneration {
+		plans, cancel = c.generationFinishedPlansLocked(decision.lease, decision.deliveryID)
+		if decision.closure {
+			plans.updates[0] = closurePlan
+		}
+		c.registerDeliveryCauseLocked(decision.lease, decision.deliveryID, decision.cause)
+	}
+	if decision.bumpEvidence {
+		c.evidenceVersion++
+	}
+	if decision.captureSnapshot {
+		plans.updates = append(plans.updates, c.capturedPlanLocked(decision.lease.delegateID))
+	}
+	return plans, cancel, nil
+}
+
+func (c *delegateTreeController) latchTargetLocked(decision finishDecision) *delegateLiveState {
+	if decision.latchLive != nil {
+		return decision.latchLive
+	}
+	if live := c.live[decision.lease.delegateID]; live != nil && live.binding != nil && live.binding.Lease() == decision.lease {
+		return live
+	}
+	return nil
+}
+
+func (c *delegateTreeController) registerDeliveryCauseLocked(lease delegateLease, deliveryID string, cause delegateCause) {
+	if deliveryID == "" || cause.lineage == nil || !c.deliveryPendingLocked(lease.delegateID, deliveryID) {
+		return
+	}
+	c.rememberDeliveryCause(deliveryID, cause)
+}
+
+func (c *delegateTreeController) rememberDeliveryCause(deliveryID string, cause delegateCause) {
+	attentionID := delegateAttentionID(deliveryID)
+	c.attentionCauses.Remember(attentionID, provenance.WithMessage(cause.lineage, cause.sessionID, attentionID))
+}
+
+func (c *delegateTreeController) stopTracksFinalizationLocked(lease delegateLease) bool {
+	if c.stop == nil {
+		return false
+	}
+	if _, active := c.stop.active[lease]; !active {
+		return false
+	}
+	_, covered := c.stop.members[lease.delegateID]
+	return covered
+}
+
+func (c *delegateTreeController) authenticateSettlementClaimLocked(claim *delegateSettlementClaim) (*delegatestore.Aggregate, *delegateLiveState, error) {
+	if claim == nil || c.settlementClaims[claim.token] != claim {
+		return nil, nil, errDelegateStaleLease
+	}
+	if err := c.finalizationReadyLocked(claim); err != nil {
+		return nil, nil, err
+	}
+	return c.exactLeaseLocked(claim.lease)
+}
+
+type noActionClaimState struct {
+	ordinaryEligible bool
+	aggregate        *delegatestore.Aggregate
+	live             *delegateLiveState
+}
+
+func (c *delegateTreeController) authenticateNoActionClaimLocked(claim *delegateSettlementClaim, allowStopping bool, readyErr error) (noActionClaimState, error) {
+	if claim == nil || c.settlementClaims[claim.token] != claim {
+		return noActionClaimState{}, errDelegateStaleLease
+	}
+	if claim.mode != delegateSettlementOrdinary || !claim.runErrorKnown || claim.runErr != nil {
+		return noActionClaimState{}, errDelegateTargetBusy
+	}
+	if readyErr != nil {
+		return noActionClaimState{}, readyErr
+	}
+	aggregate, live, err := c.exactLeaseLocked(claim.lease)
+	if err != nil {
+		return noActionClaimState{}, err
+	}
+	phaseOK := aggregate.Phase == delegatestore.PhaseRunning || (allowStopping && aggregate.Phase == delegatestore.PhaseStopping)
+	if !phaseOK || !c.noActionBaseEligibleLocked(aggregate, live) || !noActionEvidenceEligible(live.binding.evidence) {
+		return noActionClaimState{}, errDelegateTargetBusy
+	}
+	return noActionClaimState{ordinaryEligible: true, aggregate: aggregate, live: live}, nil
+}
+
+func (c *delegateTreeController) reduceGenerationFinishIntent(intent finishIntent) finishDecision {
+	lease := intent.lease
+	aggregate, live, err := c.exactLeaseLocked(lease)
+	if err != nil {
+		return finishDecision{err: intent.resolveStalePolicy(err)}
+	}
+	if !intent.authorizedNoAction && aggregate.Phase == delegatestore.PhaseRunning && intent.finish.disposition == delegatestore.DispositionCompletedNoAction {
+		return finishDecision{err: errDelegateTargetBusy}
+	}
+	if live.finalizationRecoveryRequired {
+		return finishDecision{err: errDelegateTargetBusy}
+	}
+	if aggregate.Phase == delegatestore.PhaseRunning || aggregate.Phase == delegatestore.PhaseStopping {
+		if err := c.finalizationReadyForLeaseLocked(lease, live); err != nil {
+			return finishDecision{err: err}
+		}
+	}
+	if aggregate.Phase != delegatestore.PhaseStopping && aggregate.Trigger == delegatestore.TriggerAttention && len(live.attentionIDs) != 0 {
+		return finishDecision{err: errDelegateTargetBusy}
+	}
+	batch := delegatetree.BuildGenerationFinishBatch(delegateLeaseToCore(lease), aggregate, intent.finish.toCore(), c.now)
+	if batch.Err != nil {
+		return finishDecision{err: batch.Err}
+	}
+	latch, cause := intent.latch, intent.cause
+	if batch.Stopped {
+		// Match origin/main's PhaseStopping path, which omits intent.cause.
+		latch, cause = finishLatchTriple, delegateCause{}
+	}
+	return finishDecision{
+		events:            batch.Events,
+		closure:           batch.Closure,
+		latch:             latch,
+		latchLive:         live,
+		releaseGeneration: true,
+		lease:             lease,
+		deliveryID:        batch.DeliveryID,
+		cause:             cause,
+	}
+}
+
+func stoppedGenerationFinishEvent(lease delegateLease, packet *delegatestore.TerminalPacket, endedAt time.Time) (delegatestore.Event, string) {
+	return delegatetree.StoppedGenerationFinishEvent(delegateLeaseToCore(lease), packet, endedAt)
+}
+
+func (c *delegateTreeController) reduceStoppedGenerationFinishIntent(intent finishIntent) finishDecision {
+	events, deliveryID := delegatetree.StoppedFinishEvents(delegateLeaseToCore(intent.lease), intent.finish.toCore(), c.now)
+	return finishDecision{
+		events:            events,
+		latch:             intent.latch,
+		releaseGeneration: true,
+		lease:             intent.lease,
+		deliveryID:        deliveryID,
+		cause:             intent.cause,
+	}
+}
+
+func settledGenerationFinish(prepared delegatestore.TerminalPacket, incoming delegateFinish) settledFinishDecision {
+	d := delegatetree.SettledGenerationFinish(prepared, incoming.toCore())
+	return settledFinishDecision{meta: delegateFinishFromCore(d.Meta), prepared: delegateFinishFromCore(d.Prepared), outcome: d.Outcome, disposition: d.Disposition, reason: d.Reason}
+}
+
+func (c *delegateTreeController) reduceWorkAdmittedIntent(intent finishIntent) finishDecision {
+	if _, live, err := c.exactLeaseLocked(intent.lease); err != nil {
+		return finishDecision{err: err}
+	} else if live.binding.evidence.RequireReport() {
+		c.evidenceVersion++
+	}
+	return finishDecision{}
+}
+
+func (c *delegateTreeController) reduceCanAttentionNoActionIntent(intent finishIntent) finishDecision {
+	evidence, err := c.completionEvidenceLocked(intent.lease)
+	if err != nil {
+		return finishDecision{err: err}
+	}
+	return finishDecision{recorded: evidence.Facts().CanRecordNoAction()}
+}
+
+func (c *delegateTreeController) reduceAttentionNoActionIntent(intent finishIntent) finishDecision {
+	evidence, err := c.completionEvidenceLocked(intent.lease)
+	if err != nil {
+		return finishDecision{err: err}
+	}
+	if !evidence.RecordNoAction() {
+		return finishDecision{}
+	}
+	c.evidenceVersion++
+	return finishDecision{recorded: true}
+}
+
+func (c *delegateTreeController) reduceTerminalSeenIntent(intent finishIntent) finishDecision {
+	evidence, err := c.completionEvidenceLocked(intent.lease)
+	if err != nil {
+		return finishDecision{err: err}
+	}
+	if evidence.RecordTerminal() {
+		c.evidenceVersion++
+	}
+	return finishDecision{}
+}
+
+func (c *delegateTreeController) reduceCompletionDecisionIntent(intent finishIntent) finishDecision {
+	evidence, err := c.completionEvidenceLocked(intent.lease)
+	if err != nil {
+		return finishDecision{completion: children.NeedsNudge, err: err}
+	}
+	return finishDecision{completion: evidence.Facts().Decision()}
+}
 
 type delegateSettlementClaim struct {
 	token         uint64
@@ -53,39 +359,104 @@ type delegateSettlementClaim struct {
 	runErr        error
 }
 
-// SupervisionBoundary linearizes pending-steer and stop precedence before
-// ordinary nudge and hook work begins outside the controller mutex.
 func (c *delegateTreeController) SupervisionBoundary(lease delegateLease, mode delegateSettlementMode) (delegateSupervisionBoundary, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	decision := c.reduceSupervisionBoundaryIntent(finishIntent{lease: lease, mode: mode})
-	return decision.boundary, decision.err
+	aggregate, live, err := c.exactLeaseLocked(lease)
+	if err != nil {
+		return delegateSupervisionSuppress, err
+	}
+	if c.supervisionSuppressedLocked(aggregate, live) {
+		return delegateSupervisionSuppress, nil
+	}
+	return delegatetree.SupervisionDecision(aggregate.Phase, aggregate.Resumable, live.binding != nil && live.binding.Ready(), len(live.pendingSteers) != 0, mode)
 }
 
-// supervisionSuppressedLocked reports whether ordinary supervision must be suppressed
-// (controller closing, generation stopping or stop-pending, or recovery required).
-// The not-running/not-ready path (errDelegateTargetBusy) is not part of this predicate.
-// Caller holds c.mu.
 func (c *delegateTreeController) supervisionSuppressedLocked(aggregate *delegatestore.Aggregate, live *delegateLiveState) bool {
 	return c.closing || aggregate.Phase == delegatestore.PhaseStopping || aggregate.PendingStopSeq != 0 || live.recoveryRequired
 }
 
-// BeginRunFinalization makes the final pending-steer decision and fences new
-// runtime work while the runtime performs its last cleanup and samples terminal
-// evidence, joining any quiet-attention write already admitted for the exact
-// generation. Only ordinary finalization arbitrates pending steering. It binds
-// the sampled run error to the exact settlement claim; packetless no-action
-// authority requires that error to be known and nil.
 func (c *delegateTreeController) BeginRunFinalization(lease delegateLease, mode delegateSettlementMode, runErr error) (*delegateSettlementClaim, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	decision := c.reduceBeginFinalizationIntent(finishIntent{lease: lease, mode: mode, runErrorKnown: true, runErr: runErr})
-	return decision.claim, decision.continued, decision.err
+	var live *delegateLiveState
+	switch mode {
+	case delegateSettlementOrdinary:
+		_, admitted, err := c.admitLeaseLocked(lease, delegatestore.PhaseRunning)
+		if err != nil {
+			exactAggregate, exact, exactErr := c.exactLeaseLocked(lease)
+			if exactErr != nil {
+				return nil, false, exactErr
+			}
+			if c.stop == nil || exactAggregate.Phase != delegatestore.PhaseStopping || exactAggregate.PendingStopSeq != c.stop.requestSeq ||
+				!c.stopTracksFinalizationLocked(lease) || exact.recoveryRequired || exact.binding == nil || !exact.binding.Ready() {
+				return nil, false, err
+			}
+			admitted, mode = exact, delegateSettlementTerminal
+		}
+		live = admitted
+		if mode == delegateSettlementOrdinary && (len(live.pendingSteers) != 0 || c.hasSteeringClaimLocked(lease)) {
+			return nil, true, nil
+		}
+	case delegateSettlementTerminal:
+		aggregate, exact, err := c.exactLeaseLocked(lease)
+		if err != nil {
+			return nil, false, err
+		}
+		if (aggregate.Phase != delegatestore.PhaseRunning && aggregate.Phase != delegatestore.PhaseStopping) ||
+			exact.recoveryRequired || exact.binding == nil || !exact.binding.Ready() {
+			return nil, false, errDelegateTargetBusy
+		}
+		live = exact
+	default:
+		return nil, false, errDelegateTargetBusy
+	}
+	if c.hasSettlementClaimLocked(lease) {
+		return nil, false, errDelegateTargetBusy
+	}
+	c.nextToken++
+	var ready <-chan struct{}
+	if live.quietClaim != nil {
+		ready = live.quietClaim.done
+	} else {
+		closed := make(chan struct{})
+		close(closed)
+		ready = closed
+	}
+	claim := &delegateSettlementClaim{token: c.nextToken, lease: lease, mode: mode, ready: ready, runErrorKnown: true, runErr: runErr}
+	c.settlementClaims[claim.token] = claim
+	if c.stopTracksFinalizationLocked(lease) {
+		c.stop.settlementClaims[claim.token] = struct{}{}
+		c.signalStopProgressLocked()
+	}
+	c.evidenceVersion++
+	return claim, false, nil
 }
 
 func (c *delegateTreeController) CompleteSettlement(claim *delegateSettlementClaim, supplied *delegatestore.TerminalPacket) (delegateMutationPlans, error) {
 	c.mu.Lock()
-	plans, cancel, err := c.executeFinishDecisionLocked(c.reduceCompleteSettlementIntent(finishIntent{claim: claim, packet: supplied}))
+	var decision finishDecision
+	switch {
+	case claim == nil || claim.mode != delegateSettlementOrdinary || c.settlementClaims[claim.token] != claim:
+		decision.err = errDelegateStaleLease
+	default:
+		if err := c.finalizationReadyLocked(claim); err != nil {
+			decision.err = err
+		} else if aggregate, live, err := c.admitLeaseLocked(claim.lease, delegatestore.PhaseRunning); err != nil {
+			decision.err = err
+		} else if aggregate.Trigger == delegatestore.TriggerAttention && len(live.attentionIDs) != 0 {
+			decision.err = errDelegateTargetBusy
+		} else {
+			decision = finishDecision{
+				events:          []delegatestore.Event{delegatetree.SettlementPreparedEvent(delegateLeaseToCore(claim.lease), supplied)},
+				lease:           claim.lease,
+				releaseClaim:    claim,
+				bumpEvidence:    true,
+				captureSnapshot: true,
+			}
+		}
+	}
+	plans, cancel, err := c.executeFinishDecisionLocked(decision)
 	c.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -96,24 +467,38 @@ func (c *delegateTreeController) CompleteSettlement(claim *delegateSettlementCla
 func (c *delegateTreeController) AttentionResolutionsForFinalization(claim *delegateSettlementClaim) (delegateMutationPlans, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	decision := c.reduceAttentionResolutionsIntent(finishIntent{claim: claim})
-	if decision.err != nil {
-		return delegateMutationPlans{}, decision.err
+	aggregate, live, err := c.authenticateSettlementClaimLocked(claim)
+	if err != nil {
+		return delegateMutationPlans{}, err
 	}
 	return delegateMutationPlans{
-		attention:             decision.attentionPlans,
+		attention:             c.attentionResolutionPlansLocked(claim.lease, aggregate, live),
 		attentionFinalization: claim,
 	}, nil
 }
 
-// prepareNoAction binds the run's ordinary terminal fallback to the exact
-// eligible attention claim before process-local terminal state is published.
-// The claim stays live so only FinishNoAction can consume this authority.
 func (c *delegateTreeController) prepareNoAction(claim *delegateSettlementClaim, fallback delegateFinish) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	decision := c.reducePrepareNoActionIntent(finishIntent{claim: claim, finish: fallback})
-	return decision.recorded, decision.err
+	if claim == nil || c.settlementClaims[claim.token] != claim {
+		return false, errDelegateStaleLease
+	}
+	if err := c.finalizationReadyLocked(claim); err != nil {
+		if errors.Is(err, errDelegateTargetBusy) {
+			return false, nil
+		}
+		return false, err
+	}
+	state, err := c.authenticateNoActionClaimLocked(claim, false, nil)
+	if errors.Is(err, errDelegateTargetBusy) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	state.live.binding.evidence.RetainFallback(fallback)
+	c.evidenceVersion++
+	return true, nil
 }
 
 func (c *delegateTreeController) noActionBaseEligibleLocked(aggregate *delegatestore.Aggregate, live *delegateLiveState) bool {
@@ -125,30 +510,47 @@ func noActionEvidenceEligible(evidence *children.Evidence[delegateFinish]) bool 
 	return evidence != nil && evidence.Facts().Decision() == children.FinishNoAction
 }
 
-// RequireFinalizationRecovery latches an exact finalization whose external
-// attention persistence failed. The claim remains fenced until a durable stop
-// can atomically close the open generation and then discard pending attention.
 func (c *delegateTreeController) RequireFinalizationRecovery(claim *delegateSettlementClaim) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	decision := c.reduceRequireFinalizationRecoveryIntent(finishIntent{claim: claim})
-	return decision.err
+	if claim == nil || c.settlementClaims[claim.token] != claim {
+		return errDelegateStaleLease
+	}
+	_, live, err := c.exactLeaseLocked(claim.lease)
+	if err != nil {
+		return err
+	}
+	live.recoveryRequired = true
+	live.finalizationRecoveryRequired = true
+	live.recoveryRunnerPending = true
+	c.evidenceVersion++
+	if c.stopTracksFinalizationLocked(claim.lease) {
+		c.signalStopProgressLocked()
+	}
+	return nil
 }
 
-// ReportFinalizationQuiesced releases only the process-local runner fence for
-// the exact generation and resident runtime. Durable recovery authority remains
-// latched until reconciliation closes or repairs that generation. It is also
-// the finalization's release: the delegate takes its next start from here.
 func (c *delegateTreeController) ReportFinalizationQuiesced(lease delegateLease, runtime *Session) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// The finished generation's lease is no longer exact here, so the
-	// finalizing runtime is released by identity before the lease check.
 	if live := c.live[lease.delegateID]; live != nil && live.finalizing.Matches(lease, runtime) {
 		c.releaseFinalizationLocked(live)
 	}
-	decision := c.reduceReportQuiescedIntent(finishIntent{lease: lease, runtime: runtime, stalePolicy: finishStaleSwallow})
-	return decision.err
+	_, live, err := c.exactLeaseLocked(lease)
+	if err != nil {
+		return delegatetree.ResolveStalePolicy(finishStaleSwallow, err)
+	}
+	if live.binding == nil || live.binding.Runtime() != runtime {
+		return errDelegateStaleLease
+	}
+	if live.recoveryRequired && live.recoveryRunnerPending {
+		live.recoveryRunnerPending = false
+		c.evidenceVersion++
+		if c.stopTracksFinalizationLocked(lease) {
+			c.signalStopProgressLocked()
+		}
+	}
+	return nil
 }
 
 func (c *delegateTreeController) attentionResolutionPlansLocked(lease delegateLease, aggregate *delegatestore.Aggregate, live *delegateLiveState) []delegateAttentionCleanupPlan {
@@ -446,20 +848,27 @@ func (c *delegateTreeController) FinishGeneration(lease delegateLease, finish de
 // outcome that quieted it.
 func (c *delegateTreeController) FinishNoAction(claim *delegateSettlementClaim, holdAttentionID string) (delegateMutationPlans, error) {
 	c.mu.Lock()
-	if claim != nil && c.settlementClaims[claim.token] == claim {
-		c.drainWatchProducersLocked(claim.lease)
-	}
-	noAction := c.reduceNoActionFinishIntent(finishIntent{claim: claim})
-	if noAction.err != nil {
+	if claim == nil || c.settlementClaims[claim.token] != claim {
 		c.mu.Unlock()
-		return delegateMutationPlans{}, noAction.err
+		return delegateMutationPlans{}, errDelegateStaleLease
 	}
-	noAction.finish.holdAttentionID = holdAttentionID
-	plans, cancel, err := c.finishGenerationLocked(finishIntent{
-		lease:              claim.lease,
-		finish:             noAction.finish,
-		authorizedNoAction: true,
-	})
+	c.drainWatchProducersLocked(claim.lease)
+	state, err := c.authenticateNoActionClaimLocked(claim, true, c.finalizationReadyLocked(claim))
+	if err != nil {
+		c.mu.Unlock()
+		return delegateMutationPlans{}, err
+	}
+	fallback := state.live.binding.evidence.Fallback()
+	if fallback == nil {
+		c.mu.Unlock()
+		return delegateMutationPlans{}, errDelegateTargetBusy
+	}
+	finish := *fallback
+	if state.aggregate.Phase != delegatestore.PhaseStopping {
+		finish = delegateFinish{outcome: delegatestore.OutcomeCompleted, disposition: delegatestore.DispositionCompletedNoAction, reason: "attention_consumed_without_report", endedAt: fallback.endedAt}
+	}
+	finish.holdAttentionID = holdAttentionID
+	plans, cancel, err := c.finishGenerationLocked(finishIntent{lease: claim.lease, finish: finish, authorizedNoAction: true})
 	c.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -467,51 +876,21 @@ func (c *delegateTreeController) FinishNoAction(claim *delegateSettlementClaim, 
 	return plans, err
 }
 
-func (finish delegateFinish) Clone() delegateFinish {
-	cloned := finish
-	if finish.exhaustionResumable != nil {
-		resumable := *finish.exhaustionResumable
+func (f delegateFinish) Clone() delegateFinish {
+	cloned := f
+	if f.exhaustionResumable != nil {
+		resumable := *f.exhaustionResumable
 		cloned.exhaustionResumable = &resumable
 	}
-	if finish.packet != nil {
-		packet := cloneDelegateTerminalPacket(*finish.packet)
+	if f.packet != nil {
+		packet := cloneDelegateTerminalPacket(*f.packet)
 		cloned.packet = &packet
 	}
 	return cloned
 }
 
 func delegateFinishMetadataEvents(events []delegatestore.Event, lease delegateLease, finish delegateFinish, outcome delegatestore.OutcomeStatus, reason string) []delegatestore.Event {
-	if outcome == delegatestore.OutcomeFailed && finish.errorText != "" {
-		for i := range events {
-			if events[i].RunFinished != nil {
-				events[i].RunFinished.Outcome.Error = finish.errorText
-			}
-		}
-	}
-	if outcome != delegatestore.OutcomeExhausted {
-		return events
-	}
-	for i := range events {
-		if events[i].RunFinished == nil {
-			continue
-		}
-		events[i].RunFinished.Outcome.ExhaustionBudget = finish.exhaustionBudget
-		events[i].RunFinished.Outcome.ExhaustionLimit = finish.exhaustionLimit
-		if finish.exhaustionResumable != nil {
-			resumable := *finish.exhaustionResumable
-			events[i].RunFinished.Outcome.Resumable = &resumable
-		}
-	}
-	if finish.exhaustionResumable != nil && !*finish.exhaustionResumable {
-		events = append(events, delegatestore.Event{
-			Kind:       delegatestore.EventDelegateResumabilityClosed,
-			DelegateID: lease.delegateID,
-			ResumabilityClosed: &delegatestore.ResumabilityClosed{
-				Reason: reason,
-			},
-		})
-	}
-	return events
+	return delegatetree.FinishMetadataEvents(events, delegateLeaseToCore(lease), finish.toCore(), outcome, reason)
 }
 
 func (c *delegateTreeController) generationFinishedPlansLocked(lease delegateLease, deliveryID string) (delegateMutationPlans, context.CancelFunc) {
@@ -545,187 +924,32 @@ func (c *delegateTreeController) generationFinishedPlansLocked(lease delegateLea
 }
 
 func delegateRunFinishedEvent(lease delegateLease, outcome delegatestore.OutcomeStatus, disposition delegatestore.RunDisposition, reason string, endedAt time.Time, deliveryID string, packet *delegatestore.TerminalPacket) delegatestore.Event {
-	return delegatestore.Event{
-		Kind:       delegatestore.EventDelegateRunFinished,
-		DelegateID: lease.delegateID,
-		RunFinished: &delegatestore.RunFinished{
-			Generation: lease.generation,
-			Outcome: delegatestore.Outcome{
-				Status:  outcome,
-				Reason:  reason,
-				EndedAt: endedAt,
-			},
-			Disposition: disposition,
-			DeliveryID:  deliveryID,
-			Packet:      packet,
-		},
-	}
+	return delegatetree.RunFinishedEvent(delegateLeaseToCore(lease), outcome, disposition, reason, endedAt, deliveryID, packet)
 }
-
 func delegateDeliveryID(delegateID string, generation uint64) string {
-	return delegateID + "/delivery/" + strconv.FormatUint(generation, 10)
+	return delegatetree.DeliveryID(delegateID, generation)
 }
-
 func delegateMissingTerminalPacket() delegatestore.TerminalPacket {
-	return delegateTerminalErrorPacket("delegate completed without an accepted communicate result")
+	return delegatetree.MissingTerminalPacket()
 }
-
-// delegateStoppedTerminalPacket is the packet a parent's stop settles when the
-// run left none. Its metadata carries the same outcome and reason as the
-// RunFinished event it rides (stoppedGenerationFinishEvent), so the owner's
-// delegate-notification frame says the subagent was stopped instead of
-// leaving clients to read a bare terminal_error as a failure.
 func delegateStoppedTerminalPacket() delegatestore.TerminalPacket {
-	packet := delegateTerminalErrorPacket("stopped by parent")
-	// Marshal cannot fail on a struct of strings.
-	packet.Metadata, _ = json.Marshal(delegateTerminalPacketMetadata{
-		Outcome: delegatestore.OutcomeStopped,
-		Reason:  delegatestore.ReasonStoppedByParent,
-	})
-	return packet
+	return delegatetree.StoppedTerminalPacket()
 }
-
-// delegateStoppedRunPacket is the packet a parent's stop settles over a run
-// that reported before the stop landed. The report — its message, structured
-// result, warnings and evidence metadata — is kept; only the outcome and
-// reason are restamped as stopped, so the owner's frame reads the stop instead
-// of the report's own "completed". The kind becomes terminal_error to match
-// the stop finish's disposition, which also stops the fold (applyRunFinished)
-// from replacing it with its bare stop literal (#3114). A packet the run
-// already ended as is cloned untouched.
 func delegateStoppedRunPacket(packet delegatestore.TerminalPacket) delegatestore.TerminalPacket {
-	stopped := cloneDelegateTerminalPacket(packet)
-	if stopped.Kind != delegatestore.PacketReported {
-		return stopped
-	}
-	stopped.Kind = delegatestore.PacketTerminalError
-	// Rewrite only the outcome and reason so every other key the run wrote —
-	// name, task, worktree, scratch path, and any key this build does not know
-	// — survives. Malformed metadata cannot come from this process's own
-	// packets; a fresh stamp is still the right fallback if it somehow does.
-	metadata := map[string]json.RawMessage{}
-	if len(stopped.Metadata) > 0 {
-		if err := json.Unmarshal(stopped.Metadata, &metadata); err != nil {
-			metadata = map[string]json.RawMessage{}
-		}
-	}
-	// JSON null is valid terminal-packet metadata and unmarshals to a nil map;
-	// the assignments below would panic on it.
-	if metadata == nil {
-		metadata = map[string]json.RawMessage{}
-	}
-	metadata["outcome"], _ = json.Marshal(delegatestore.OutcomeStopped)
-	metadata["reason"], _ = json.Marshal(delegatestore.ReasonStoppedByParent)
-	if raw, err := json.Marshal(metadata); err == nil {
-		stopped.Metadata = raw
-	}
-	return stopped
+	return delegatetree.StoppedRunPacket(packet)
 }
-
 func delegateIsMissingTerminalPacket(packet delegatestore.TerminalPacket) bool {
-	want := delegateMissingTerminalPacket()
-	return packet.Kind == want.Kind &&
-		string(packet.Message) == string(want.Message) &&
-		len(packet.StructuredResult) == 0 &&
-		packet.StructuredResultValid == nil &&
-		packet.StructuredResultReason == "" &&
-		len(packet.Warnings) == 0 &&
-		len(packet.Metadata) == 0
+	return delegatetree.IsMissingTerminalPacket(packet)
 }
-
 func delegateTerminalErrorPacket(reason string) delegatestore.TerminalPacket {
-	message := reason
-	if message == "" {
-		message = "delegate generation ended before reporting a result"
-	}
-	raw, _ := json.Marshal(cutFinishText(message))
-	return delegatestore.TerminalPacket{Kind: delegatestore.PacketTerminalError, Message: raw}
+	return delegatetree.TerminalErrorPacket(reason)
 }
-
 func delegatePacketDisposition(packet delegatestore.TerminalPacket) delegatestore.RunDisposition {
-	if packet.Kind == delegatestore.PacketReported {
-		return delegatestore.DispositionReported
-	}
-	return delegatestore.DispositionTerminalError
+	return delegatetree.PacketDisposition(packet)
 }
-
 func delegatePreparedFinish(packet delegatestore.TerminalPacket) delegateFinish {
-	finish := delegateFinish{outcome: delegatestore.OutcomeFailed, disposition: delegatestore.DispositionTerminalError, reason: "terminal_error"}
-	if packet.Kind == delegatestore.PacketReported {
-		finish = delegateFinish{outcome: delegatestore.OutcomeCompleted, disposition: delegatestore.DispositionReported}
-	}
-	if delegateIsMissingTerminalPacket(packet) {
-		return delegateFinish{outcome: delegatestore.OutcomeFailed, disposition: delegatestore.DispositionTerminalError, reason: "missing_terminal"}
-	}
-	if len(packet.Metadata) == 0 {
-		return finish
-	}
-	var metadata delegateTerminalPacketMetadata
-	if err := json.Unmarshal(packet.Metadata, &metadata); err != nil {
-		return finish
-	}
-	if endedAt, err := time.Parse(time.RFC3339Nano, metadata.RunEndedAt); err == nil {
-		finish.endedAt = endedAt
-	}
-	if packet.Kind == delegatestore.PacketReported {
-		return finish
-	}
-	switch metadata.Outcome {
-	case delegatestore.OutcomeCancelled:
-		if metadata.Reason == "cancelled" {
-			finish.outcome = delegatestore.OutcomeCancelled
-			finish.reason = metadata.Reason
-		}
-		return finish
-	case delegatestore.OutcomeFailed:
-		if reason := boundedFinishText(metadata.Reason); reason != "" {
-			finish.reason = reason
-		}
-		finish.errorText = boundedFinishText(metadata.Error)
-		return finish
-	case delegatestore.OutcomeExhausted:
-	default:
-		return finish
-	}
-	if metadata.ExhaustionLimit <= 0 || metadata.ExhaustionResumable == nil {
-		return finish
-	}
-	resumable := *metadata.ExhaustionResumable
-	switch metadata.ExhaustionBudget {
-	case delegatestore.ExhaustionBudgetToolRounds:
-		if !resumable {
-			return finish
-		}
-		finish.reason = "tool_round_budget_exhausted"
-	case delegatestore.ExhaustionBudgetServerContinuations:
-		if !resumable {
-			return finish
-		}
-		finish.reason = "server_continuation_budget_exhausted"
-	case delegatestore.ExhaustionBudgetTurns:
-		if resumable {
-			return finish
-		}
-		finish.reason = "turn_budget_exhausted"
-	default:
-		return finish
-	}
-	finish.outcome = delegatestore.OutcomeExhausted
-	finish.exhaustionBudget = metadata.ExhaustionBudget
-	finish.exhaustionLimit = metadata.ExhaustionLimit
-	finish.exhaustionResumable = &resumable
-	return finish
+	return delegateFinishFromCore(delegatetree.PreparedFinish(packet))
 }
-
 func cloneDelegateTerminalPacket(packet delegatestore.TerminalPacket) delegatestore.TerminalPacket {
-	clone := packet
-	clone.Message = append(json.RawMessage(nil), packet.Message...)
-	clone.StructuredResult = append(json.RawMessage(nil), packet.StructuredResult...)
-	clone.Warnings = append([]string(nil), packet.Warnings...)
-	clone.Metadata = append(json.RawMessage(nil), packet.Metadata...)
-	if packet.StructuredResultValid != nil {
-		valid := *packet.StructuredResultValid
-		clone.StructuredResultValid = &valid
-	}
-	return clone
+	return delegatetree.CloneTerminalPacket(packet)
 }

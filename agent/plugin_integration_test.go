@@ -62,8 +62,8 @@ func TestInitPlugins_MergesEveryPlugin(t *testing.T) {
 		if _, ok := sess.skills.Catalog().Entries[name+":helper"]; !ok {
 			t.Errorf("session skills lack %s:helper: %v", name, keys(sess.skills.Catalog().Entries))
 		}
-		if _, ok := sess.pluginAgents[name+":helper"]; !ok {
-			t.Errorf("session agents lack %s:helper: %v", name, keys(sess.pluginAgents))
+		if _, ok := sess.plugins.agents[name+":helper"]; !ok {
+			t.Errorf("session agents lack %s:helper: %v", name, keys(sess.plugins.agents))
 		}
 		if !slices.Contains(commands, "echo "+name) {
 			t.Errorf("session hooks lack %s's: %v", name, commands)
@@ -676,7 +676,7 @@ func TestSpawnAgent_PluginAgentType_SystemPrompt(t *testing.T) {
 	defer sess.Close()
 
 	// Register a plugin agent
-	sess.pluginAgents = map[string]plugin.Agent{
+	sess.plugins.agents = map[string]plugin.Agent{
 		"my-plugin:reviewer": {
 			Name:         "reviewer",
 			Description:  "Code reviewer",
@@ -770,7 +770,7 @@ func TestSpawnAgent_PluginAgentType_Model(t *testing.T) {
 			}
 			defer sess.Close()
 
-			sess.pluginAgents = map[string]plugin.Agent{
+			sess.plugins.agents = map[string]plugin.Agent{
 				tc.agentKey: {
 					Name:         tc.agentName,
 					Description:  tc.description,
@@ -820,7 +820,7 @@ func TestSpawnAgent_PluginModelAvailability(t *testing.T) {
 		}
 		t.Cleanup(sess.Close)
 
-		sess.pluginAgents = map[string]plugin.Agent{
+		sess.plugins.agents = map[string]plugin.Agent{
 			agentType: {
 				Name:         "reviewer",
 				Model:        pluginModel,
@@ -923,7 +923,7 @@ func TestSpawnAgent_AvailablePluginModelWins(t *testing.T) {
 	defer sess.Close()
 
 	const agentType = "my-plugin:reviewer"
-	sess.pluginAgents = map[string]plugin.Agent{
+	sess.plugins.agents = map[string]plugin.Agent{
 		agentType: {
 			Name:         "reviewer",
 			Model:        "claude-sonnet-4-6",
@@ -973,7 +973,7 @@ func TestSpawnAgent_PluginAgentType_RestrictsTools(t *testing.T) {
 	}
 	defer sess.Close()
 
-	sess.pluginAgents = map[string]plugin.Agent{
+	sess.plugins.agents = map[string]plugin.Agent{
 		"my-plugin:reader": {
 			Name:         "reader",
 			Description:  "Read-only agent",
@@ -1052,7 +1052,7 @@ Inspect browser content.
 	if err != nil {
 		t.Fatalf("ParseAgent: %v", err)
 	}
-	sess.pluginAgents["superpowers-chrome:browser-user"] = parsed
+	sess.plugins.agents["superpowers-chrome:browser-user"] = parsed
 
 	toolNames := sess.defaultToolNamesForAgent(parsed)
 	for _, want := range []string{"use_skill", connectedMCP, "read_transcript"} {
@@ -1098,7 +1098,7 @@ func TestSpawnAgent_PluginAgentType_AllowanceGated(t *testing.T) {
 		sess.delegationAllowance = 0
 		sess.mu.Unlock()
 
-		sess.pluginAgents = map[string]plugin.Agent{"my-plugin:coordinator": coordinatorAgent}
+		sess.plugins.agents = map[string]plugin.Agent{"my-plugin:coordinator": coordinatorAgent}
 
 		result := sess.createDelegate(context.Background(), delegateArgs{Task: "try to coordinate", AgentType: "my-plugin:coordinator"})
 		if result.Err == nil {
@@ -1127,7 +1127,7 @@ func TestSpawnAgent_PluginAgentType_AllowanceGated(t *testing.T) {
 		}
 		defer sess.Close()
 
-		sess.pluginAgents = map[string]plugin.Agent{"my-plugin:coordinator": coordinatorAgent}
+		sess.plugins.agents = map[string]plugin.Agent{"my-plugin:coordinator": coordinatorAgent}
 
 		agentID := spawnRuntimeAgent(t, sess, delegateArgs{Task: "try to coordinate", AgentType: "my-plugin:coordinator"})
 		waitForRuntimeSubagent(t, sess, agentID)
@@ -1173,7 +1173,7 @@ func TestSpawnAgent_PluginAgentType_InjectsSkillContent(t *testing.T) {
 	}}
 
 	// Register a plugin agent that references this skill
-	sess.pluginAgents = map[string]plugin.Agent{
+	sess.plugins.agents = map[string]plugin.Agent{
 		"my-plugin:test-eng": {
 			Name:         "test-eng",
 			Description:  "Test engineer",
@@ -1357,22 +1357,22 @@ func TestPluginSelectionExcludedContributionsDoNotInitialize(t *testing.T) {
 	if slices.Contains(ds.Agents, "excluded:reviewer") {
 		t.Fatalf("excluded agent initialized: %+v", ds.Agents)
 	}
-	if _, ok := sess.pluginCommands["selected:hello"]; !ok {
-		t.Fatalf("selected command missing: %v", sess.pluginCommands)
+	if _, ok := sess.plugins.commands["selected:hello"]; !ok {
+		t.Fatalf("selected command missing: %v", sess.plugins.commands)
 	}
-	if _, ok := sess.pluginCommands["excluded:hello"]; ok {
-		t.Fatalf("excluded command initialized: %v", sess.pluginCommands)
+	if _, ok := sess.plugins.commands["excluded:hello"]; ok {
+		t.Fatalf("excluded command initialized: %v", sess.plugins.commands)
 	}
-	if !slices.Contains(intg_toolDefNames(sess.mcpTools), "plugin_selected_selected_mcp__echo") || sess.reg.Get("plugin_selected_selected_mcp__echo") == nil {
-		t.Fatalf("selected MCP tool missing: defs=%v registry=%v", intg_toolDefNames(sess.mcpTools), sess.reg.Names())
+	if !slices.Contains(intg_toolDefNames(sess.mcp.ToolDefinitions()), "plugin_selected_selected_mcp__echo") || sess.reg.Get("plugin_selected_selected_mcp__echo") == nil {
+		t.Fatalf("selected MCP tool missing: defs=%v registry=%v", intg_toolDefNames(sess.mcp.ToolDefinitions()), sess.reg.Names())
 	}
-	if slices.Contains(intg_toolDefNames(sess.mcpTools), "plugin_excluded_excluded_mcp__echo") || sess.reg.Get("plugin_excluded_excluded_mcp__echo") != nil {
-		t.Fatalf("excluded MCP tool initialized: defs=%v registry=%v", intg_toolDefNames(sess.mcpTools), sess.reg.Names())
+	if slices.Contains(intg_toolDefNames(sess.mcp.ToolDefinitions()), "plugin_excluded_excluded_mcp__echo") || sess.reg.Get("plugin_excluded_excluded_mcp__echo") != nil {
+		t.Fatalf("excluded MCP tool initialized: defs=%v registry=%v", intg_toolDefNames(sess.mcp.ToolDefinitions()), sess.reg.Names())
 	}
 	if !slices.Contains(sess.cfg.PluginDirs, selectedDir) || slices.Contains(sess.cfg.PluginDirs, excludedDir) {
 		t.Fatalf("session PluginDirs = %v", sess.cfg.PluginDirs)
 	}
-	for _, cfg := range sess.pluginMCPConfigs {
+	for _, cfg := range sess.plugins.mcpConfigs {
 		if strings.Contains(cfg.Command, excludedMCP) || slices.Contains(cfg.Args, excludedMCP) {
 			t.Fatalf("excluded MCP initialized: %+v", cfg)
 		}

@@ -833,7 +833,7 @@ func TestSubagentRegistryHasIntrinsicTools(t *testing.T) {
 		t.Run(agentType+"/leaf", func(t *testing.T) {
 			t.Parallel()
 			s := newMinimalSubagentSurfaceSession(t, bwrapCapableProber(t.TempDir()))
-			maps.Copy(s.pluginAgents, coordinatorAgents)
+			maps.Copy(s.plugins.agents, coordinatorAgents)
 			s.delegationAllowance = 1 // child grant 0: a leaf
 			child := prepareSubagentSurfaceSession(t, s, agentType)
 			for _, want := range intrinsicSubagentTools {

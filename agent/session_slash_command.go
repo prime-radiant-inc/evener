@@ -57,7 +57,7 @@ func (s *Session) expandSlashCommand(ctx context.Context, input string) slashInp
 	if name == "" {
 		return slashInputResult{Text: input}
 	}
-	cmd, cmdErr := plugin.ResolveCommand(s.pluginCommands, name)
+	cmd, cmdErr := plugin.ResolveCommand(s.plugins.commands, name)
 	if errors.Is(cmdErr, plugin.ErrAmbiguousCommand) {
 		// Two plugins define this bare name: report the candidates rather than
 		// guess, like an ambiguous skill suffix. The qualified form disambiguates.

@@ -48,7 +48,6 @@ import (
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/internal/worktree"
-	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/provider"
@@ -132,63 +131,14 @@ func (s *Session) nextJobTreeRevision(kind events.EventKind) (string, uint64, bo
 type Session struct {
 	conversation conversation.State
 	// hub owns the session's hub binding, watch cancellations, and Manager
-	// composition state. managerOnlyTools inside hub is guarded by
-	// delegateExclusionsMu; every other field is guarded by s.mu.
+	// composition state. All fields are guarded by s.mu; managerOnlyTools lives
+	// inside mcp under exclusionsMu.
 	hub hubtool.Runtime
-	// cliMCPServers names the MCP servers only the CLI layers declare (see
-	// initMCP), and cliMCPToolNames the tools they registered. Every spawn path
-	// clears MCPConfigFiles and MCPInline, so a child never discovers those
-	// servers, and the delegate tool ceiling must not advertise their tools. The
-	// server names are kept so a retry that heals one re-derives the tools.
-	cliMCPServers   map[string]bool
-	cliMCPToolNames map[string]bool
-	// oneShotOmittedTools records ceremony tools omitted solely because
-	// TurnEndsProcess was true (not denied by spawn policy), so default
-	// delegates record eligible notes_* tools as excluded for one-shot mode and
-	// regain them on a persistent resume. Guarded by delegateExclusionsMu.
-	oneShotOmittedTools map[string]bool
-	// cliMCPEvidence is the project-configuration evidence the classification
-	// above was derived from: the file the layer-2 project config resolves to,
-	// what it contained, and whether it existed. The classification is only
-	// sound while this still describes the session's current workspace, so a
-	// probe re-verifies it and leaves MCP names eligible when it cannot (see
-	// probeCLIEvidenceFresh).
-	cliMCPEvidence cliMCPClassificationEvidence
-	// rosterExcludesCLIMCP is the ONE roster decision both cached surfaces read:
-	// the <available_agents> roster in the system prompt and the delegate tool
-	// definition's agent_type description are rendered from this boolean, so the
-	// two cannot disagree about which CLI-only MCP names a delegate may use.
-	//
-	// There is exactly one writer rule, and it is what replaced the shared
-	// verdict plus two cache version stamps: the value is set where a
-	// workspace-scoped probe outcome can be APPLIED to this session's roster —
-	// session init, the environment-swap reset, and request preparation
-	// (refreshCachesForExclusionChangeContext). The probe itself never writes
-	// here, so a caller whose workspace has moved on cannot erase the decision
-	// the installed workspace established.
-	//
-	// It is guarded by delegateExclusionsMu rather than s.mu because the ceiling
-	// is built on both paths: request preparation renders the roster already
-	// holding s.mu, and delegate creation derives a ceiling without it.
-	rosterExcludesCLIMCP bool
-	// delegateExclusionsMu guards the two sets above. They cannot ride s.mu:
-	// the delegate-create path computes the ceiling without holding s.mu, while
-	// the prompt-render path computes it already holding s.mu, and s.mu is not
-	// reentrant. Nothing takes s.mu while holding this lock.
-	delegateExclusionsMu sync.RWMutex
-	// evidenceProbes names the workspaces that have a CLI-MCP evidence check
-	// outstanding: at most one per key, so a workspace whose mount has stopped
-	// answering gets ONE parked check rather than one per model request. A
-	// request that finds its workspace's key taken answers unknown reachability
-	// immediately instead of starting a second check into the same stall, and the
-	// goroutine that claimed the key removes it when it finally answers.
-	//
-	// It is a lock of its own, not a ride on delegateExclusionsMu: an entry is
-	// added and removed around a check that takes no other lock, and sharing the
-	// read-mostly lock would make every ceiling build wait on map bookkeeping it
-	// never reads.
-	evidenceProbesMu       sync.Mutex
-	evidenceProbes         map[string]struct{}
+	// mcp owns the MCP manager, cached tool definitions, startup project
+	// evidence, pending MCP diagnostic warnings, reconnect recovery flag, and
+	// CLI-MCP delegate exclusion/freshness-probe state (with its own leaf
+	// mutexes exclusionsMu and probesMu).
+	mcp                    mcp.Runtime
 	id                     string
 	cfg                    SessionConfig
 	delegateController     *delegateTreeController
@@ -942,23 +892,10 @@ type Session struct {
 	// Guarded by mu.
 	skills skillstate.Runtime
 
-	// MCP server connections
-	mcpMgr   *mcp.Manager
-	mcpTools []llm.ToolDefinition
-	// startupMCPProjectEvidence is the project layer THIS session read at its
-	// own startup, populated by initMCP from the same discovery pass that
-	// supplied its servers. It is what a sandboxed delegate this session
-	// constructs may expand through the process environment: the layer the
-	// launch already read, and not one a repository wrote into the workspace
-	// afterwards. Written once, under mu, during construction; read when a child
-	// is built.
-	startupMCPProjectEvidence mcpconfig.LayerEvidence
-
-	// Plugin-provided components
-	plugins             []plugin.Instance
-	pendingPluginEvents []events.PluginLoadedData
+	// plugins owns loaded plugin instances, events, commands, agents, MCP
+	// configs, and unsupported hook event diagnostics.
+	plugins             pluginState
 	pendingHookWarnings []events.WarningData
-	pendingMCPWarnings  []events.WarningData
 	// pendingInstructionWarnings holds the construction-time diagnostic that
 	// instruction docs overflowed their budget, until SESSION_START releases it.
 	pendingInstructionWarnings []events.WarningData
@@ -975,11 +912,6 @@ type Session struct {
 	// the Notification hook.
 	pendingTranscriptWarnings []events.WarningData
 	hookRunner                *hooks.Runner
-	// pluginCommands is the union of every loaded plugin's slash commands
-	// (namespaced "plugin-name:command-name") and all evener-wide commands
-	// (bare-name keys from .evener/commands and the user-global config dir).
-	// Looked up by expandSlashCommand via plugin.ResolveCommand.
-	pluginCommands map[string]plugin.Command
 	// pendingSessionStartKind defers restore SessionStart hook output until the
 	// first accepted real user turn. Deferred delegate restore side effects may run
 	// the hook earlier for lifecycle effects; pendingSessionStartResult preserves
@@ -1002,17 +934,6 @@ type Session struct {
 	// rendezvous when a user turn blocks behind in-flight restore hook execution.
 	// Nil in production.
 	pendingSessionStartWaitEntered func()
-	pluginAgents                   map[string]plugin.Agent
-	pluginMCPConfigs               []mcpconfig.ServerConfig
-	// cliMCPOtherNamespaces is the registered-name prefixes the NON-CLI config
-	// layers supply, recorded beside the CLI server sets it qualifies. A CLI
-	// tool whose full registered name starts with one of these can also be
-	// registered by a server the child keeps, so it is not CLI-only.
-	cliMCPOtherNamespaces []string
-	// unsupportedPluginHookEvents accumulates all Claude-recognized events
-	// declared by loaded plugins that evener does not currently fire.
-	// Populated by initPlugins; used by DetailedStatus for diagnostics.
-	unsupportedPluginHookEvents map[plugin.HookEvent]bool
 
 	// Tool names registered during session initialization (not custom).
 	coreToolNames map[string]bool
@@ -1196,11 +1117,10 @@ type Session struct {
 	// envContextFoldRemoved is set by a fold that folded the last environment
 	// block out of history. That request owes the model a restatement of it, and
 	// only that request does: a fold that kept the block still deduplicates.
-	envContextFoldRemoved  atomic.Bool
-	envContextMCPConnected atomic.Bool // set when round-start MCP redial connects new tools
-	systemPromptFrozen     bool        // cachedSystemPrompt is the immutable launch prompt
-	persistFallbackPrompt  bool        // a restored header carries none, so meta records it
-	savedFallbackPrompt    string      // the launch prompt as restored, before any scrub
+	envContextFoldRemoved atomic.Bool
+	systemPromptFrozen    bool   // cachedSystemPrompt is the immutable launch prompt
+	persistFallbackPrompt bool   // a restored header carries none, so meta records it
+	savedFallbackPrompt   string // the launch prompt as restored, before any scrub
 }
 
 // nameLocks binds the session's locks to the tracer shared by its tree.

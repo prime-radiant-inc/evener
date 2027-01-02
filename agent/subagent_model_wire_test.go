@@ -97,7 +97,7 @@ func TestSelectSubagentModel_BuiltinExplorerUsesSelectedModel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("builtinAgents: %v", err)
 	}
-	sess.pluginAgents = agents
+	sess.plugins.agents = agents
 
 	tests := []struct {
 		name          string
@@ -283,7 +283,7 @@ func TestSelectSubagentModel_PluginAvailabilityPrecedence(t *testing.T) {
 			adapter.models = tc.liveModels
 			adapter.mu.Unlock()
 			adapter.resetListCalls()
-			sess.pluginAgents = map[string]plugin.Agent{
+			sess.plugins.agents = map[string]plugin.Agent{
 				"reviewer": {
 					Name:       "reviewer",
 					Model:      tc.pluginModel,
@@ -702,7 +702,7 @@ func newPluginModelSelectionSession(
 		}),
 	)
 	adapter.resetListCalls()
-	sess.pluginAgents = map[string]plugin.Agent{
+	sess.plugins.agents = map[string]plugin.Agent{
 		"reviewer": {
 			Name:       "reviewer",
 			Model:      pluginModel,

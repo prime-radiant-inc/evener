@@ -69,7 +69,7 @@ type ComposeInput struct {
 	Policy               ToolPolicy
 	DelegationAllowance  int
 	PeerMessagingEnabled bool
-	// ApplyDelegateRoster publishes managerOnly (under delegateExclusionsMu)
+	// ApplyDelegateRoster publishes managerOnly (under mcp.Runtime.exclusionsMu)
 	// and writes the fresh capability roster onto def before delegate is
 	// registered, preserving the ordering invariant that roster generation
 	// observes this rebuild's managerOnly set.
@@ -98,8 +98,7 @@ var readToolNames = []string{"job_list", "job_status", "read_transcript", "model
 // Runtime owns a session's hub binding, watch cancellation handles, and Manager
 // tool composition state.
 //
-// Locking: managerOnlyTools is guarded by the host's delegate-exclusions lock.
-// All other fields are guarded by the host's primary lock (Host.Lock/Unlock).
+// Locking: all fields are guarded by the host's primary lock (Host.Lock/Unlock).
 type Runtime struct {
 	client       Client
 	generation   uint64
@@ -107,12 +106,9 @@ type Runtime struct {
 	watchSignal  chan struct{}
 	watchCancels map[string]context.CancelFunc
 	ordinary     map[string]*tool.RegisteredTool
-	// managerOnlyTools names the tools Manager composition registered with no
-	// ordinary registration behind them (see Compose). Every spawn path sets
-	// Manager=false, so a child never composes one, and the delegate tool
-	// ceiling must not advertise them.
-	managerOnlyTools map[string]bool
-	registry         *tool.Registry
+	// managerOnlyTools moved to agent/internal/mcp.Runtime so exclusionsMu stays
+	// alongside every field it guards; Compose publishes it via ApplyDelegateRoster.
+	registry *tool.Registry
 }
 
 // NewRuntime returns a Runtime with an initialized binding-change signal.
@@ -123,17 +119,14 @@ func NewRuntime(enabled bool) Runtime {
 	}
 }
 
-// Accessors below require Host.Lock except ManagerOnlyTools/SetManagerOnlyTools,
-// which require the host's delegate-exclusions lock.
-func (r *Runtime) Client() Client                            { return r.client }
-func (r *Runtime) Enabled() bool                             { return r.enabled }
-func (r *Runtime) SetEnabled(enabled bool)                   { r.enabled = enabled }
-func (r *Runtime) WatchSignal() chan struct{}                { return r.watchSignal }
-func (r *Runtime) HasOrdinary(name string) bool              { _, ok := r.ordinary[name]; return ok }
-func (r *Runtime) ManagerOnlyTools() map[string]bool         { return r.managerOnlyTools }
-func (r *Runtime) SetManagerOnlyTools(names map[string]bool) { r.managerOnlyTools = names }
-func (r *Runtime) HasWatchCancel(id string) bool             { return r.watchCancels[id] != nil }
-func (r *Runtime) WatchCancelCount() int                     { return len(r.watchCancels) }
+// Accessors below require Host.Lock.
+func (r *Runtime) Client() Client                { return r.client }
+func (r *Runtime) Enabled() bool                 { return r.enabled }
+func (r *Runtime) SetEnabled(enabled bool)       { r.enabled = enabled }
+func (r *Runtime) WatchSignal() chan struct{}    { return r.watchSignal }
+func (r *Runtime) HasOrdinary(name string) bool  { _, ok := r.ordinary[name]; return ok }
+func (r *Runtime) HasWatchCancel(id string) bool { return r.watchCancels[id] != nil }
+func (r *Runtime) WatchCancelCount() int         { return len(r.watchCancels) }
 
 // SetClientLocked installs only a runtime-private connection, advances the
 // binding generation, and wakes suspended watches. Caller holds Host.Lock.

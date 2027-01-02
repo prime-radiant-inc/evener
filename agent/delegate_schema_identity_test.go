@@ -114,12 +114,12 @@ func TestDelegateCapabilityRosterDistinguishingSummary(t *testing.T) {
 		"properties": map[string]any{},
 	}, func(context.Context, any) (any, error) { return "ok", nil })
 	sess.mu.Lock()
-	sess.pluginAgents["auditor:sec"] = plugin.Agent{
+	sess.plugins.agents["auditor:sec"] = plugin.Agent{
 		Name:       "sec",
 		PluginName: "auditor",
 		Tools:      []string{"read_file", "grep", "glob", "task_list", "use_skill", "communicate", "compact_context", "job_list", "job_status", "job_stop", "job_watch", "read_transcript", "plugin_auditor_sec__security_scan_db"},
 	}
-	sess.pluginAgents["minimal:core"] = plugin.Agent{
+	sess.plugins.agents["minimal:core"] = plugin.Agent{
 		Name:       "core",
 		PluginName: "minimal",
 		Tools:      []string{"read_file", "grep", "glob", "task_list", "use_skill", "communicate", "compact_context", "job_list", "job_status", "job_stop", "job_watch", "read_transcript"},
@@ -1588,9 +1588,9 @@ func TestUnresolvableGitRootKeepsCLINamesEligible(t *testing.T) {
 	// Step one: this evidence APPLIES the exclusion. Without this the second half
 	// would pass for the wrong reason.
 	confirmed := &Session{env: local}
-	confirmed.setManagerOnlyTools(nil)
-	confirmed.setCLIMCPServers(map[string]bool{"svc": true}, evidence)
-	confirmed.setCLIMCPToolNames(map[string]bool{"svc__echo": true})
+	confirmed.mcp.SetManagerOnlyTools(nil)
+	confirmed.mcp.RecordCLIMCPServers([]string{"svc"}, evidence)
+	confirmed.mcp.SetCLIMCPToolNames(map[string]bool{"svc__echo": true})
 	if !confirmed.probeCLIEvidenceFresh(context.Background(), confirmed.currentEnv()) {
 		t.Fatal("fixture is wrong: the evidence did not verify in the confirmed non-repository it was captured from")
 	}
@@ -1606,9 +1606,9 @@ func TestUnresolvableGitRootKeepsCLINamesEligible(t *testing.T) {
 		t.Fatalf("fixture is wrong: root=%q definitive=%v, want no root and no verdict", root, definitive)
 	}
 	s := &Session{env: unresolvable}
-	s.setManagerOnlyTools(nil)
-	s.setCLIMCPServers(map[string]bool{"svc": true}, evidence)
-	s.setCLIMCPToolNames(map[string]bool{"svc__echo": true})
+	s.mcp.SetManagerOnlyTools(nil)
+	s.mcp.RecordCLIMCPServers([]string{"svc"}, evidence)
+	s.mcp.SetCLIMCPToolNames(map[string]bool{"svc__echo": true})
 	exclude := s.probeCLIEvidenceFresh(context.Background(), s.currentEnv())
 	if exclude {
 		t.Fatal("fixture is wrong: an unresolvable root answered \"current\", so the exclusion below was never lifted")

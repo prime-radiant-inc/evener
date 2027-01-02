@@ -85,15 +85,15 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{agentPackagePath + "/internal/conversation", "ExecutionAnnouncements", "mu"}: lockOrder, // leaf under mu for sampling; under attentionMu, modelSwitchPublishMu, notesRuntime.mu and responseSideEffectsMu for publication
 
 	// Exclusion rules.
-	{agentPackagePath, "Session", "delegateExclusionsMu"}:        lockExclusion, // nothing takes s.mu while held
-	{agentPackagePath, "Session", "evidenceProbesMu"}:            lockExclusion, // no other lock, I/O, emit, or channel wait under it
-	{agentPackagePath, "Session", "laneEvidenceMu"}:              lockExclusion, // leaf: nothing is taken under it
-	{agentPackagePath, "Session", "childCommittedSendMu"}:        lockExclusion, // leaf: nothing is taken under it
-	{agentPackagePath, "Session", "uploadsInitMu"}:               lockExclusion, // no staging while the sweep holds it
-	{agentPackagePath, "Session", "externalSessionStartMu"}:      lockExclusion, // taken outside any worker lock
-	{agentPackagePath + "/internal/memoryview", "Runtime", "mu"}: lockExclusion, // no host I/O under it; shared through the pre-read window
-	{agentPackagePath, "Session", "turnNameRetryMu"}:             lockExclusion, // never held across notify, which takes s.mu
-	{agentPackagePath, "Session", "releaseRetryMu"}:              lockExclusion, // never held across notify, which takes s.mu
+	{agentPackagePath + "/internal/mcp", "Runtime", "exclusionsMu"}: lockExclusion, // nothing takes s.mu while held
+	{agentPackagePath + "/internal/mcp", "Runtime", "probesMu"}:     lockExclusion, // no other lock, I/O, emit, or channel wait under it
+	{agentPackagePath, "Session", "laneEvidenceMu"}:                 lockExclusion, // leaf: nothing is taken under it
+	{agentPackagePath, "Session", "childCommittedSendMu"}:           lockExclusion, // leaf: nothing is taken under it
+	{agentPackagePath, "Session", "uploadsInitMu"}:                  lockExclusion, // no staging while the sweep holds it
+	{agentPackagePath, "Session", "externalSessionStartMu"}:         lockExclusion, // taken outside any worker lock
+	{agentPackagePath + "/internal/memoryview", "Runtime", "mu"}:    lockExclusion, // no host I/O under it; shared through the pre-read window
+	{agentPackagePath, "Session", "turnNameRetryMu"}:                lockExclusion, // never held across notify, which takes s.mu
+	{agentPackagePath, "Session", "releaseRetryMu"}:                 lockExclusion, // never held across notify, which takes s.mu
 
 	{agentPackagePath + "/internal/codemode", "Runtime", "escMu"}:           lockExclusion, // leaf exclusion: at most one pending escalation card per cell
 	{agentPackagePath + "/internal/codemode", "Runtime", "mu"}:              lockExclusion, // leaf lock: never calls back into host
@@ -120,7 +120,6 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{"primeradiant.com/evener/agent", "owedBootstrapRestore", "mu"}:        lockUnclassified,
 	{"primeradiant.com/evener/agent", "sessionActivityIndexes", "Mutex"}:   lockUnclassified,
 	{"primeradiant.com/evener/agent", "sessionCodeAgentHost", "mu"}:        lockUnclassified,
-	{"primeradiant.com/evener/agent", "shellEvidenceMemo", "mu"}:           lockUnclassified,
 	// primeradiant.com/evener/agent/acpdelegate
 	{"primeradiant.com/evener/agent/acpdelegate", "Controller", "closeMu"}: lockUnclassified,
 	{"primeradiant.com/evener/agent/acpdelegate", "Controller", "mu"}:      lockUnclassified,
@@ -179,6 +178,8 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	// primeradiant.com/evener/agent/internal/supervision
 	{"primeradiant.com/evener/agent/internal/supervision", "JobStatusPolls", "mu"}:   lockUnclassified,
 	{"primeradiant.com/evener/agent/internal/supervision", "TreeCounter", "freedMu"}: lockUnclassified,
+	// primeradiant.com/evener/agent/internal/supervision/delegatetree
+	{"primeradiant.com/evener/agent/internal/supervision/delegatetree", "ShellEvidenceMemo", "mu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/supervision/job
 	{"primeradiant.com/evener/agent/internal/supervision/job", "ShellReceipt", "mu"}:     lockUnclassified,
 	{"primeradiant.com/evener/agent/internal/supervision/job", "StartOnlyContext", "mu"}: lockUnclassified,

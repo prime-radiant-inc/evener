@@ -292,7 +292,7 @@ func TestSession_HasBuiltinExplorerAgent(t *testing.T) {
 	sess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("gpt-5")), withDir(dir), withConfig(SessionConfig{}))
 	defer sess.Close()
 
-	explorer, ok := sess.pluginAgents["explorer"]
+	explorer, ok := sess.plugins.agents["explorer"]
 	if !ok {
 		t.Fatal("session should have built-in 'explorer' agent")
 	}
@@ -310,7 +310,7 @@ func TestSession_DoesNotLoadWorkflowPluginByDefault(t *testing.T) {
 	sess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("gpt-5")), withDir(dir), withConfig(SessionConfig{}))
 	defer sess.Close()
 
-	if _, ok := sess.pluginAgents["reviewer"]; ok {
+	if _, ok := sess.plugins.agents["reviewer"]; ok {
 		t.Fatal("vanilla session should not load the coordinator workflow reviewer agent")
 	}
 }
@@ -327,7 +327,7 @@ func TestSession_LoadsWorkflowReviewerAgentFromConfiguredPlugin(t *testing.T) {
 	}
 	defer sess.Close()
 
-	reviewer, ok := sess.pluginAgents["reviewer"]
+	reviewer, ok := sess.plugins.agents["reviewer"]
 	if !ok {
 		t.Fatal("session should expose the configured coordinator workflow reviewer agent")
 	}
@@ -364,7 +364,7 @@ func TestSession_PluginAgentOverridesBuiltin(t *testing.T) {
 	}
 	defer sess.Close()
 
-	explorer, ok := sess.pluginAgents["explorer"]
+	explorer, ok := sess.plugins.agents["explorer"]
 	if !ok {
 		t.Fatal("expected explorer agent in session")
 	}

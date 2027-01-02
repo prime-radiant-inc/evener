@@ -171,10 +171,10 @@ func (s *Session) emitSessionStartEnvelope(start events.SessionStartData, prompt
 		s.emit(w)
 	}
 	s.pendingTranscriptWarnings = nil
-	for _, data := range s.pendingPluginEvents {
+	for _, data := range s.plugins.pendingEvents {
 		s.emit(data)
 	}
-	s.pendingPluginEvents = nil
+	s.plugins.pendingEvents = nil
 	// Loud, visible warnings for misconfigured plugin hook declarations (unknown
 	// or recognized-but-unsupported event names, and invalid matchers), emitted
 	// after SESSION_START so they ride the same stream the CLI/TUI/web render.
@@ -186,10 +186,9 @@ func (s *Session) emitSessionStartEnvelope(start events.SessionStartData, prompt
 	s.pendingHookWarnings = nil
 	// Collected MCP connect/register failures (initMCP) ride the same
 	// diagnostic path: visible on the stream, no Notification hook.
-	for _, w := range s.pendingMCPWarnings {
+	for _, w := range s.mcp.FlushPendingWarnings() {
 		s.emitDiagnosticWarning(w)
 	}
-	s.pendingMCPWarnings = nil
 	// Instruction-doc truncation is a construction-time config diagnostic too:
 	// visible on the stream, no Notification hook (#1048).
 	for _, w := range s.pendingInstructionWarnings {

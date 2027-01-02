@@ -141,37 +141,10 @@ func (s *Session) noteOuterToolResult(call llm.ToolCallData, originalArgs json.R
 }
 
 func (s *Session) mcpToolNamespaces() map[string]string {
-	out := map[string]string{}
 	if s == nil {
-		return out
+		return map[string]string{}
 	}
-	if s.mcpMgr != nil {
-		for _, srv := range detailedStatusMCPServers(s) {
-			for _, toolName := range srv.Tools {
-				if srv.Name != "" {
-					out[toolName] = srv.Name
-				}
-			}
-		}
-	}
-	s.mu.Lock()
-	mcpTools := append([]llm.ToolDefinition(nil), s.mcpTools...)
-	s.mu.Unlock()
-	for _, td := range mcpTools {
-		if out[td.Name] != "" {
-			continue
-		}
-		if prefix, rest, ok := strings.Cut(td.Name, "__"); ok && prefix != "" {
-			if prefix == "mcp" {
-				if srv, _, ok2 := strings.Cut(rest, "__"); ok2 && srv != "" {
-					out[td.Name] = srv
-					continue
-				}
-			}
-			out[td.Name] = prefix
-		}
-	}
-	return out
+	return s.mcp.ToolNamespaces()
 }
 
 func (h sessionCodeModeHost) State() codemode.HostState {

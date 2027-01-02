@@ -412,7 +412,7 @@ func TestToolMode_CodeModeOnlyEnforcesDirectDispatchAllowsGoalAndImageAndSuppres
 		t.Fatalf("register late MCP tool: %v", err)
 	}
 	sess.mu.Lock()
-	sess.mcpTools = append(sess.mcpTools, lateTool)
+	sess.mcp.SetToolDefinitions(append(sess.mcp.ToolDefinitions(), lateTool))
 	sess.rebuildToolDefsCache()
 	sess.mu.Unlock()
 	prepared, err := sess.prepareModelRequestWithError(tripwireCtx(t), 2, new(events.RoundTimings))
@@ -725,7 +725,7 @@ func TestAutoDisclosure_UsingCodeModeTriggersOnLargeArtifactAnd15MCPTools(t *tes
 
 		sess.mu.Lock()
 		for i := range 15 {
-			sess.mcpTools = append(sess.mcpTools, llm.ToolDefinition{Name: "mcp__t" + string(rune('a'+i))})
+			sess.mcp.SetToolDefinitions(append(sess.mcp.ToolDefinitions(), llm.ToolDefinition{Name: "mcp__t" + string(rune('a'+i))}))
 		}
 		sess.mu.Unlock()
 
