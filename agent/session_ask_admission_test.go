@@ -5,8 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,7 +21,9 @@ import (
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/agenttest/asktest"
+	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
@@ -1421,5 +1426,1082 @@ func TestAskAnswerStartRestoresQueuedTurnBeforeAcceptedAnswer(t *testing.T) {
 	}
 	if next.ClientMutationID != "queued-answer" || next.StableTurnID != answer.Turn.ID {
 		t.Fatalf("claim after settlement = %#v, want the accepted answer %q", next, answer.Turn.ID)
+	}
+}
+
+func appendAsk(s *Session, question string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.questions.AppendCall([]admission.AskQuestion{{Question: question, Options: []string{"yes", "no"}}}, []byte(`{"questions":[{}]}`), s.execution.turnID, "call-"+question)
+	s.syncIdleBlockedLocked()
+}
+
+func TestAskFenceEmptyAndMalformedCaptureRefused(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, withConfig(minimalTestSessionConfig(t)), withStateDir(t.TempDir()))
+	s.SetBootGeneration("current")
+	_, pair := s.PendingAskSnapshot()
+	_, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{ClientMutationID: "empty-fence", Input: clientMutationInput("input", nil, nil), ExpectedAskRevision: &pair.Revision, ExpectedAskBootGeneration: pair.BootGeneration})
+	requireAskFenceError(t, err, appwire.ErrorAskFenceMismatch)
+	_, err = s.AcceptClientMutationSteer(appwire.TurnSteerParams{ClientMutationID: "empty-steer-fence", Input: clientMutationInput("input", nil, nil), ExpectedAskRevision: &pair.Revision, ExpectedAskBootGeneration: pair.BootGeneration})
+	requireAskFenceError(t, err, appwire.ErrorAskFenceMismatch)
+	// Inject the explicitly unreachable malformed representation directly:
+	// a nonempty question set whose exhaustive capture names nothing.
+	_, err = captureAskFence(&appwire.PendingQuestion{Count: 1}, pair, &pair.Revision, pair.BootGeneration)
+	requireAskFenceError(t, err, appwire.ErrorAskFenceMismatch)
+	armLiveAskExecution(s)
+	appendAsk(s, "legacy-test")
+	s.mu.Lock()
+	s.questions.Replace(append(s.questions.Questions(), admission.AskQuestion{Question: "legacy"}, admission.AskQuestion{Question: "partial-id", TurnID: "only-one-id"}))
+	s.mu.Unlock()
+	question, state := s.PendingAskSnapshot()
+	capture, err := captureAskFence(question, state, &state.Revision, state.BootGeneration)
+	if err != nil || len(capture.Resolution.Calls) != 1 || capture.Resolution.LegacyCount != 2 {
+		t.Fatalf("nonexhaustive capture=%+v err=%v", capture, err)
+	}
+}
+
+func TestAskFenceSteerCaptureSurvivesJournalReopenAndCopy(t *testing.T) {
+	t.Parallel()
+	s := newDurableAdmissionAskSession(t, SessionConfig{})
+	_, pair := seedAskFence(t, s, "current")
+	params := appwire.TurnSteerParams{ClientMutationID: "fenced-steer", Input: clientMutationInput("answer", nil, nil), ExpectedAskRevision: &pair.Revision, ExpectedAskBootGeneration: pair.BootGeneration}
+	first, err := s.AcceptClientMutationSteer(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := newClientMutationStore(s.stateDir, s.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := reopened.Snapshot().Journal[params.ClientMutationID]
+	p := record.Preconditions
+	if p.ExpectedAskRevision == nil || *p.ExpectedAskRevision != pair.Revision || p.ExpectedAskBootGeneration != pair.BootGeneration || len(p.AskCaptures) != 1 || !reflect.DeepEqual(p.AskCaptures[0].Resolution.Calls, pair.Calls) {
+		t.Fatalf("reopened capture=%+v", p)
+	}
+	p.AskCaptures[0].Resolution.Calls[0].CallID = "mutated-snapshot"
+	if got := reopened.Snapshot().Journal[params.ClientMutationID].Preconditions.AskCaptures[0].Resolution.Calls; !reflect.DeepEqual(got, pair.Calls) {
+		t.Fatalf("capture aliases snapshot=%+v", got)
+	}
+	s.clearAskPending()
+	replay, err := s.AcceptClientMutationSteer(params)
+	if err != nil || replay.Receipt.Disposition != appwire.MutationDispositionReplayed || replay.Receipt.TurnID != first.Receipt.TurnID {
+		t.Fatalf("replay=%+v err=%v", replay, err)
+	}
+}
+
+func TestAskFenceAdmissionRefusesStalePair(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"start", "queue", "steer"} {
+		t.Run(mode, func(t *testing.T) {
+			s := newSession(t, withConfig(minimalTestSessionConfig(t)), withStateDir(t.TempDir()))
+			armLiveAskExecution(s)
+			appendAsk(s, "Q1")
+			appendAsk(s, "Q2")
+			payload := []byte(`{"clientMutationId":"stale-answer","input":[{"type":"text","text":"answer-sentinel"}],"expectedAskRevision":1,"expectedAskBootGeneration":"previous-boot"}`)
+			accept := func() error {
+				switch mode {
+				case "start":
+					var params appwire.TurnStartParams
+					if err := json.Unmarshal(payload, &params); err != nil {
+						t.Fatal(err)
+					}
+					_, err := s.AcceptClientMutationStart(params)
+					return err
+				case "queue":
+					var params appwire.TurnQueueParams
+					if err := json.Unmarshal(payload, &params); err != nil {
+						t.Fatal(err)
+					}
+					_, err := s.AcceptClientMutationQueue(params)
+					return err
+				default:
+					var params appwire.TurnSteerParams
+					if err := json.Unmarshal(payload, &params); err != nil {
+						t.Fatal(err)
+					}
+					_, err := s.AcceptClientMutationSteer(params)
+					return err
+				}
+			}
+			for attempt := range 2 {
+				err := accept()
+				var wire appwire.WireError
+				if !errors.As(err, &wire) {
+					t.Fatalf("attempt %d admitted a stale answer, error=%v", attempt, err)
+				}
+				data, ok := appwire.DecodedErrorData(wire.Data)
+				if !ok || data.EvenerErrorInfo != "ask-fence-mismatch" || data.ClientMutationID != "stale-answer" || data.MutationOutcome != appwire.MutationOutcomeNotAccepted {
+					t.Fatalf("attempt %d refusal = %#v, error=%v", attempt, wire, err)
+				}
+			}
+			if got := s.askPendingCount(); got != 2 {
+				t.Fatalf("pending questions = %d, want 2", got)
+			}
+			snapshot := s.clientMutations.Snapshot()
+			if snapshot.Journal["stale-answer"].OperationState != mutationstore.OperationRejected || len(snapshot.InputQueue) != 0 || len(snapshot.PendingExecutions) != 0 {
+				t.Fatalf("refused mutation has runnable work: %+v", snapshot)
+			}
+			if got := s.clientMutationTranscriptItems("stale-answer", ""); got.User || got.Steering {
+				t.Fatalf("refused answer reached transcript: %+v", got)
+			}
+		})
+	}
+}
+
+func TestAskFenceDrainAndPromoteCarryCapturesAndUnfencedDominates(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"drain_fenced", "drain_mixed", "drain_extra_unfenced", "promote_fenced", "promote_unfenced"} {
+		t.Run(mode, func(t *testing.T) {
+			s := newDurableAdmissionAskSession(t, SessionConfig{})
+			_, initial := seedAskFence(t, s, "current")
+			enqueue := func(id string, fenced bool) {
+				p := appwire.TurnQueueParams{ClientMutationID: id, Input: clientMutationInput(id, nil, nil)}
+				if fenced {
+					_, pair := s.PendingAskSnapshot()
+					p.ExpectedAskRevision = &pair.Revision
+					p.ExpectedAskBootGeneration = pair.BootGeneration
+				}
+				if _, err := s.AcceptClientMutationQueue(p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			enqueue("source1", mode != "promote_unfenced")
+			appendFenceAsk(t, s, "ask2", initial.Calls[0].TurnID)
+			want := initial.Calls
+			if mode == "drain_fenced" || mode == "drain_mixed" {
+				enqueue("source2", mode == "drain_fenced")
+				if mode == "drain_fenced" {
+					_, pending := s.PendingAskSnapshot()
+					want = pending.Calls
+				}
+			}
+			appendFenceAsk(t, s, "ask3", initial.Calls[0].TurnID)
+			var err error
+			if mode == "promote_fenced" || mode == "promote_unfenced" {
+				_, err = s.AcceptClientMutationPromoteQueuedAsSteer(appwire.TurnPromoteQueuedAsSteerParams{ClientMutationID: "replacement", Index: 0})
+			} else {
+				snapshot := s.clientMutations.Snapshot()
+				p := appwire.TurnDrainAsSteerParams{ClientMutationID: "replacement", ExpectedQueueRevision: snapshot.QueueRevision}
+				if mode == "drain_extra_unfenced" {
+					p.Input = clientMutationInput("new unfenced input", nil, nil)
+				}
+				_, err = s.AcceptClientMutationDrainAsSteer(p)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			reopened, err := newClientMutationStore(s.stateDir, s.ID())
+			if err != nil {
+				t.Fatal(err)
+			}
+			record := reopened.Snapshot().Journal["replacement"]
+			fenced := mode == "drain_fenced" || mode == "promote_fenced"
+			if fenced {
+				captures := 1
+				if mode == "drain_fenced" {
+					captures = 2
+				}
+				if len(record.Preconditions.AskCaptures) != captures || !reflect.DeepEqual(record.Preconditions.AskResolution().Calls, want) {
+					t.Fatalf("replacement lost captures %+v", record.Preconditions)
+				}
+			} else if len(record.Preconditions.AskCaptures) != 0 {
+				t.Fatalf("unfenced source lost dominance %+v", record.Preconditions)
+			}
+			if !s.injectDrainedSteering() {
+				t.Fatal("replacement not delivered")
+			}
+			if fenced {
+				assertAskEvidence(t, s, "replacement", want, 0)
+			} else {
+				for _, turn := range s.history {
+					if turn.ClientMutationID == "replacement" && turn.AskResolution != nil {
+						t.Fatalf("unfenced replacement unexpectedly scoped %+v", turn)
+					}
+				}
+			}
+			assertPending := func(sess *Session) {
+				_, got := sess.PendingAskSnapshot()
+				switch mode {
+				case "drain_fenced":
+					assertFenceSurvivor(t, sess, "ask3")
+				case "promote_fenced":
+					if len(got.Calls) != 2 || got.Calls[0].CallID != "ask2" || got.Calls[1].CallID != "ask3" {
+						t.Fatalf("promote survivors %+v", got)
+					}
+				default:
+					if sess.askPendingCount() != 0 {
+						t.Fatalf("unfenced input not whole-set %+v", got)
+					}
+				}
+			}
+			assertPending(s)
+			assertPending(closeAndRestoreSession(t, s, s.stateDir))
+		})
+	}
+}
+
+func TestAskFenceSnapshotMetadataUsesFullLiveArguments(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                string
+		mutate              func(*schema.AskUserQuestion)
+		multiple            bool
+		complete, truncated bool
+	}{
+		{name: "complete", complete: true},
+		{name: "description", mutate: func(q *schema.AskUserQuestion) { q.Options[0].Description = "decision description" }},
+		{name: "recommended", mutate: func(q *schema.AskUserQuestion) { q.Options[0].Recommended = true }},
+		{name: "multi_select", mutate: func(q *schema.AskUserQuestion) { q.MultiSelect = true }},
+		{name: "why", mutate: func(q *schema.AskUserQuestion) { q.Why = "decision reason" }},
+		{name: "if_unanswered", mutate: func(q *schema.AskUserQuestion) { q.IfUnanswered = "fallback" }},
+		{name: "two_questions", multiple: true},
+		{name: "question_cut", mutate: func(q *schema.AskUserQuestion) { q.Question = strings.Repeat("界", 201) }, truncated: true},
+		{name: "label_cut", mutate: func(q *schema.AskUserQuestion) { q.Options[0].Label = strings.Repeat("界", 81) }, truncated: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestSession(t)
+			armLiveAskExecution(s)
+			s.SetBootGeneration("snapshot-boot")
+			q := schema.AskUserQuestion{Question: "question", Options: []schema.AskUserOption{{Label: "one"}, {Label: "two"}}}
+			if tc.mutate != nil {
+				tc.mutate(&q)
+			}
+			questions := []schema.AskUserQuestion{q}
+			if tc.multiple {
+				questions = append(questions, q)
+			}
+			args, err := json.Marshal(struct {
+				Questions []schema.AskUserQuestion `json:"questions"`
+			}{questions})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var input map[string]any
+			if err := json.Unmarshal(args, &input); err != nil {
+				t.Fatal(err)
+			}
+			// Input requires description even when empty, unlike persisted state.
+			for i, rawQuestion := range input["questions"].([]any) {
+				for j, option := range rawQuestion.(map[string]any)["options"].([]any) {
+					option.(map[string]any)["description"] = questions[i].Options[j].Description
+				}
+			}
+			res := s.reg.ExecuteCall(context.WithValue(tripwireCtx(t), ctxToolCallID, "displayed-call"), s.env, agenttest.AskUserCall("displayed-call", input))
+			if res.IsError {
+				t.Fatalf("fixture invalid %+v", res)
+			}
+			excerpt, state := s.PendingAskSnapshot()
+			if excerpt == nil || excerpt.Complete == nil || excerpt.Truncated == nil || *excerpt.Complete != tc.complete || *excerpt.Truncated != tc.truncated || excerpt.TurnID != "turn-live" || excerpt.CallID != "displayed-call" || excerpt.Count != len(questions) || state.BootGeneration != "snapshot-boot" || state.CompositeTotal != 1 || state.CalllessCount != 0 {
+				t.Fatalf("excerpt=%+v state=%+v", excerpt, state)
+			}
+			*excerpt.Complete = !*excerpt.Complete
+			*excerpt.Truncated = !*excerpt.Truncated
+			excerpt.Options[0] = "mutated"
+			state.Calls[0].CallID = "mutated"
+			again, calls := s.PendingAskSnapshot()
+			if *again.Complete != tc.complete || *again.Truncated != tc.truncated || again.Options[0] == "mutated" || calls.Calls[0].CallID != "displayed-call" {
+				t.Fatal("snapshot aliases session")
+			}
+		})
+	}
+}
+
+func TestAskFenceSnapshotExhaustiveAndDisplayedLegacyHasNoBorrowedIdentity(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	s.SetBootGeneration("current")
+	composites := appwire.MaxPendingAskComposites + 1
+	s.mu.Lock()
+	s.questions.Replace([]admission.AskQuestion{{Question: "first legacy"}})
+	s.syncIdleBlockedLocked()
+	for i := range composites {
+		s.execution.turnID = fmt.Sprintf("turn-%d", i)
+		s.questions.AppendCall([]admission.AskQuestion{{Question: "named"}}, []byte(`{"questions":[{"question":"named"}]}`), s.execution.turnID, fmt.Sprintf("call-%d", i))
+		s.syncIdleBlockedLocked()
+	}
+	s.mu.Unlock()
+	excerpt, state := s.PendingAskSnapshot()
+	if excerpt.TurnID != "" || excerpt.CallID != "" || excerpt.Complete != nil || excerpt.Truncated != nil || excerpt.Count != composites+1 || state.CompositeTotal != composites || len(state.Calls) != composites || state.CalllessCount != 1 || state.CallsTruncated {
+		t.Fatalf("owner clamped or borrowed displayed identity excerpt=%+v state=%+v", excerpt, state)
+	}
+	capture, err := captureAskFence(excerpt, state, &state.Revision, state.BootGeneration)
+	if err != nil || len(capture.Resolution.Calls) != composites || capture.Resolution.LegacyCount != 1 {
+		t.Fatalf("capture=%+v error=%v", capture, err)
+	}
+}
+
+func TestAskFenceChildBootDurableBeforeCreateAndResumeInput(t *testing.T) {
+	t.Parallel()
+	client := llm.NewClient()
+	requests := make(chan struct{}, 2)
+	var root *Session
+	providerInput := func(expected string) func(llm.Request) llm.Response {
+		return func(req llm.Request) llm.Response {
+			sub := root.getSub(req.SessionID)
+			if sub == nil {
+				t.Errorf("provider input has no adopted child runtime: %q", req.SessionID)
+			} else {
+				durable, err := os.ReadFile(schema.BootGenerationPath(root.stateDir, sub.sess.ID()))
+				if err != nil || sub.sess.BootGeneration() != expected || strings.TrimSpace(string(durable)) != expected {
+					t.Errorf("provider input generation=%q durable=%q error=%v, want %q", sub.sess.BootGeneration(), durable, err, expected)
+				}
+			}
+			requests <- struct{}{}
+			return agenttest.FinalResponse("child-result")
+		}
+	}
+	client.Register(newFakeAdapter("openai", providerInput("1")))
+	root = newSession(t, withClient(client), withConfig(SessionConfig{StateDir: t.TempDir(), MaxSubagentDepth: 1, testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true}}))
+	result := root.createDelegate(context.Background(), delegateArgs{Task: "child-input", DelegationAllowance: new(0)})
+	if result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	for cycle := range 2 {
+		sub := root.getSub(result.ChildSessionID)
+		if sub == nil {
+			t.Fatal("missing child")
+		}
+		sub.mu.Lock()
+		done := sub.done
+		sub.mu.Unlock()
+		select {
+		case <-done:
+		case <-tripwireCtx(t).Done():
+			t.Fatal("child did not finish")
+		}
+		select {
+		case <-requests:
+		default:
+			t.Fatal("provider input not reached")
+		}
+		generation := sub.sess.BootGeneration()
+		durable, err := os.ReadFile(schema.BootGenerationPath(root.stateDir, sub.sess.ID()))
+		if err != nil || generation != appwire.BootGeneration(uint64(cycle+1)) || strings.TrimSpace(string(durable)) != generation {
+			t.Fatalf("cycle=%d generation=%q durable=%q err=%v", cycle, generation, durable, err)
+		}
+		if cycle == 0 {
+			root.delegateController.mu.Lock()
+			root.delegateController.maxRetainedTerminal = 1
+			root.delegateController.mu.Unlock()
+			if err := root.reclaimDelegateRuntimeCapacity(1); err != nil {
+				t.Fatal(err)
+			}
+			if root.getSub(result.ChildSessionID) != nil {
+				t.Fatal("runtime not reclaimed")
+			}
+			client.Register(newFakeAdapter("openai", providerInput("2")))
+			outcome := (delegateRuntime{owner: root}).send(context.Background(), result.DelegateID, "followup-input", 0)
+			if outcome.result.Err != nil {
+				t.Fatal(outcome.result.Err)
+			}
+		}
+	}
+}
+
+func seedAskFence(t *testing.T, s *Session, generation string) (context.Context, *appwire.PendingAskState) {
+	t.Helper()
+	ctx := seedDurableAdmissionAsk(t, s)
+	s.SetBootGeneration(generation)
+	_, pair := s.PendingAskSnapshot()
+	return ctx, pair
+}
+
+func armLiveAskExecution(s *Session) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.execution.turnID = "turn-live"
+}
+
+// appendFenceAsk records a same-execution ask with the real transcript append
+// door, then runs the real ask tool's live append. No provider scheduling is
+// needed to place this specific admission-to-consumption interleaving.
+func appendFenceAsk(t *testing.T, s *Session, callID, turnID string) {
+	t.Helper()
+	call := agenttest.AskUserCall(callID, agenttest.AskUserArgsValid())
+	assistant := schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}}})
+	assistant.TurnID = turnID
+	result := schema.NewTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{Name: "ask_user", ToolCallID: callID, ToolState: asktest.CanonicalAskToolState(t, agenttest.AskUserArgsValid())}}}})
+	result.TurnID = turnID
+	for _, turn := range []schema.Turn{assistant, result} {
+		if err := s.appendTurnAfterTranscriptWrite(turn, func() error {
+			_, err := s.recordTranscriptLocked(turn, transcript.DoorDurable, transcript.PlaceInTurn(turnID))
+			return err
+		}, func() { s.history = append(s.history, turn) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.mu.Lock()
+	previous := s.execution.turnID
+	s.execution.turnID = turnID
+	s.mu.Unlock()
+	res := s.reg.ExecuteCall(context.WithValue(tripwireCtx(t), ctxToolCallID, callID), s.env, call)
+	s.mu.Lock()
+	s.execution.turnID = previous
+	s.mu.Unlock()
+	if res.IsError {
+		t.Fatalf("append ask failed: %+v", res)
+	}
+}
+
+func assertFenceSurvivor(t *testing.T, s *Session, callID string) {
+	t.Helper()
+	_, state := s.PendingAskSnapshot()
+	if s.askPendingCount() != 1 || len(state.Calls) != 1 || state.Calls[0].CallID != callID {
+		t.Fatalf("survivors=%+v questionCount=%d", state, s.askPendingCount())
+	}
+}
+
+func assertAskEvidence(t *testing.T, s *Session, id string, calls []appwire.PendingAskCall, legacy int) schema.Turn {
+	t.Helper()
+	for _, turn := range s.history {
+		if turn.ClientMutationID == id && turn.AskResolution != nil {
+			if !reflect.DeepEqual(turn.AskResolution.Calls, calls) || turn.AskResolution.LegacyCount != legacy {
+				t.Fatalf("resolving turn=%+v want calls=%+v legacy=%d", turn, calls, legacy)
+			}
+			return turn
+		}
+	}
+	t.Fatalf("no resolving evidence for %s", id)
+	return schema.Turn{}
+}
+
+func requireAskFenceError(t *testing.T, err error, info appwire.ErrorInfo) {
+	t.Helper()
+	var wire appwire.WireError
+	if !errors.As(err, &wire) {
+		t.Fatalf("error=%v, want typed %s", err, info)
+	}
+	data, ok := appwire.DecodedErrorData(wire.Data)
+	if !ok || data.EvenerErrorInfo != info {
+		t.Fatalf("error data=%+v, want %s", data, info)
+	}
+}
+
+// failedReplySession is an ask session whose provider permanently refuses the
+// model calls refuse selects (numbered from 0) and whose notification wakes are
+// queued for the test to serve, the way the serve loop's input channel does.
+type failedReplySession struct {
+	*Session
+	client *llm.Client
+	wakes  atomic.Int32
+	calls  atomic.Int32
+}
+
+func newFailedReplySession(t *testing.T, refuse func(call int) error) *failedReplySession {
+	t.Helper()
+	steps := []func(llm.Request) llm.Response{func(llm.Request) llm.Response {
+		return agenttest.ToolCallResponse(agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid()))
+	}}
+	for range 2 {
+		steps = append(steps, func(llm.Request) llm.Response { return agenttest.FinalResponse("noted") })
+	}
+	adapter := newFakeAdapter("openai", steps...)
+	client := llm.NewClient()
+	client.Register(adapter)
+	f := &failedReplySession{client: client}
+	client.Use(llm.MiddlewareFunc{
+		Stream: func(ctx context.Context, req llm.Request, next llm.StreamFunc) (llm.Stream, error) {
+			if err := refuse(int(f.calls.Add(1)) - 1); err != nil {
+				return nil, err
+			}
+			return next(ctx, req)
+		},
+	})
+	dir := t.TempDir()
+	// The clock stands still, so no backoff timer adds a wake of its own.
+	f.Session = newSession(t, withClient(client), withDir(dir), withClock(agenttest.NewFakeClock()), withConfig(SessionConfig{StateDir: dir}))
+	f.SetNotifyFunc(func() { f.wakes.Add(1) })
+	driveAsk(t, f.Session)
+	return f
+}
+
+// restart leaves f to the next daemon, as a process killed now does.
+func (f *failedReplySession) restart(t *testing.T) {
+	t.Helper()
+	dir, id := filepath.Join(t.TempDir(), "killed"), f.ID()
+	copyCrashImage(t, f.stateDir, dir)
+	meta, err := schema.LoadSessionMeta(dir, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Session, err = RestoreSessionFromMetaWithConfig(f.client, withTestSessionNamer(f.client, NewOpenAIProfile("gpt-5.2")),
+		execenv.NewLocalExecutionEnvironment(t.TempDir()), meta, RestoreSessionConfig{StateDir: dir, testOnly: testConfig{skipGitSnapshot: true, noSyncJobStore: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(f.Close)
+	f.SetNotifyFunc(func() { f.wakes.Add(1) })
+}
+
+// finishJob ends a background job and serves the wake it sends.
+func (f *failedReplySession) finishJob(t *testing.T, jobID string) {
+	t.Helper()
+	enqueueCompletedJobNotification(t, f.Session, jobID)
+	f.notify()
+	f.serveWake(t)
+}
+
+// serveWake runs the notification input one queued wake starts.
+func (f *failedReplySession) serveWake(t *testing.T) error {
+	t.Helper()
+	if f.wakes.Load() == 0 {
+		t.Fatal("no notification wake is queued")
+	}
+	f.wakes.Store(0)
+	_, err := f.ProcessInputKind(tripwireCtx(t), "", nil, EntryNotification)
+	return err
+}
+
+func refusedByProvider() error {
+	return llm.ErrorFromHTTPStatus("openai", 400, "refused", nil, nil)
+}
+
+// A completion whose wake the open question refused reaches the model once
+// after the reply's turn fails.
+func TestFailedReplyResendsNotificationWakeRefusedByAsk(t *testing.T) {
+	t.Parallel()
+	for _, jobs := range [][]string{{"job_a"}, {"job_a", "job_b"}} {
+		t.Run(fmt.Sprintf("%d jobs", len(jobs)), func(t *testing.T) {
+			t.Parallel()
+			f := newFailedReplySession(t, func(call int) error {
+				if call == 1 {
+					return refusedByProvider()
+				}
+				return nil
+			})
+			for _, id := range jobs {
+				f.finishJob(t, id)
+			}
+			if got := f.calls.Load(); got != 1 {
+				t.Fatalf("model calls while the question is open = %d, want 1", got)
+			}
+			if _, err := f.ProcessInput(tripwireCtx(t), "Postgres", nil); err == nil {
+				t.Fatal("the reply's turn did not fail (test setup broken)")
+			}
+			if err := f.serveWake(t); err != nil {
+				t.Fatalf("notification turn: %v", err)
+			}
+			if got := f.calls.Load(); got != 3 {
+				t.Errorf("model calls = %d, want 3", got)
+			}
+			for _, id := range jobs {
+				if n := countHistoryNeedle(f.Session, fmt.Sprintf(`job_id=%q`, id)); n != 1 {
+					t.Errorf("%s appears in the transcript %d times, want 1", id, n)
+				}
+				if n := notificationDeliveredCount(t, f.jobManager, id); n != 1 {
+					t.Errorf("%s recorded delivered %d times, want 1", id, n)
+				}
+			}
+			if f.wakes.Load() != 0 || f.peekNotifications() != 0 {
+				t.Errorf("after delivery: wakes = %d, owed = %d, want none", f.wakes.Load(), f.peekNotifications())
+			}
+		})
+	}
+}
+
+// A provider that refuses every request is asked once for the notices, and a
+// later failed turn asks no more.
+func TestFailedNotificationTurnSendsNoFurtherWake(t *testing.T) {
+	t.Parallel()
+	f := newFailedReplySession(t, func(call int) error {
+		if call >= 1 {
+			return refusedByProvider()
+		}
+		return nil
+	})
+	f.finishJob(t, "job_a")
+	if _, err := f.ProcessInput(tripwireCtx(t), "Postgres", nil); err == nil {
+		t.Fatal("the reply's turn did not fail (test setup broken)")
+	}
+	if err := f.serveWake(t); err == nil {
+		t.Fatal("the notification turn did not fail (test setup broken)")
+	}
+	if got := f.wakes.Load(); got != 0 {
+		t.Fatalf("wakes after the failed notification turn = %d, want 0", got)
+	}
+	if _, err := f.ProcessInput(tripwireCtx(t), "again", nil); err == nil {
+		t.Fatal("the later turn did not fail (test setup broken)")
+	}
+	if got := f.wakes.Load(); got != 0 {
+		t.Fatalf("wakes after a later failed turn = %d, want 0", got)
+	}
+}
+
+// A delegate's report whose wake the open question refused is held in the
+// transcript, not in the notification queue; the failed reply resends its wake
+// too.
+func TestFailedReplyResendsDelegateAttentionWakeRefusedByAsk(t *testing.T) {
+	t.Parallel()
+	f := newFailedReplySession(t, func(call int) error {
+		if call == 1 {
+			return refusedByProvider()
+		}
+		return nil
+	})
+	armOneRootAttention(t, f.Session, "dlg_a", "delegate:dlg_a/delivery/1")
+	if err := f.serveWake(t); err != nil {
+		t.Fatalf("refused wake: %v", err)
+	}
+	if _, err := f.ProcessInput(tripwireCtx(t), "Postgres", nil); err == nil {
+		t.Fatal("the reply's turn did not fail (test setup broken)")
+	}
+	if err := f.serveWake(t); err != nil {
+		t.Fatalf("notification turn: %v", err)
+	}
+	if f.hasPendingRootDelegateAttention() {
+		t.Error("the delegate's report is still pending")
+	}
+	if got := f.calls.Load(); got != 3 {
+		t.Errorf("model calls = %d, want 3", got)
+	}
+}
+
+// A reply whose turn is cancelled starts nothing: the notice stays owed to the
+// next input.
+func TestCancelledReplySendsNoNotificationWake(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(tripwireCtx(t))
+	defer cancel()
+	f := newFailedReplySession(t, func(call int) error {
+		if call == 1 {
+			cancel()
+			return context.Canceled
+		}
+		return nil
+	})
+	f.finishJob(t, "job_a")
+	if _, err := f.ProcessInput(ctx, "Postgres", nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("reply error = %v, want a cancellation", err)
+	}
+	if got := f.wakes.Load(); got != 0 {
+		t.Fatalf("wakes after a cancelled turn = %d, want 0", got)
+	}
+	if got := f.peekNotifications(); got != 1 {
+		t.Fatalf("owed notifications = %d, want 1", got)
+	}
+}
+
+// A reply that a hook kept from the model holds back the notice whose wake the
+// question refused, because the model would read that reply in the notice's turn.
+// The session rests, and the notice goes out with the next input, or behind it
+// when that one fails. A reply the model did read holds nothing back.
+func TestReplyAHookStoppedResendsTheRefusedWakeOnlyIfTheModelReadIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		hook            plugin.HookEvent
+		held, nextFails bool
+	}{
+		{name: "kept from the model", hook: plugin.HookUserPromptSubmit, held: true},
+		{name: "kept from the model, and the next input fails", hook: plugin.HookUserPromptSubmit, held: true, nextFails: true},
+		{name: "stopped behind the model's answer", hook: plugin.HookStop},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFailedReplySession(t, func(call int) error {
+				if call == 1 && tc.nextFails {
+					return refusedByProvider()
+				}
+				return nil
+			})
+			f.finishJob(t, "job_a")
+			f.hookRunner = stoppingHook(tc.hook)
+			if _, err := f.ProcessInput(tripwireCtx(t), "Postgres", nil); err != nil {
+				t.Fatalf("the stopped reply: %v", err)
+			}
+			f.hookRunner = nil
+			if tc.held {
+				if calls, wakes := f.calls.Load(), f.wakes.Load(); calls != 1 || wakes != 0 {
+					t.Fatalf("behind the stopped reply: %d model calls and %d wakes, want 1 and none", calls, wakes)
+				}
+				if state := f.WireState(); state != string(SessionIdle) {
+					t.Errorf("state = %q while nothing moves the session, want it at rest", state)
+				}
+				if _, err := f.ProcessInput(tripwireCtx(t), "go on", nil); (err != nil) != tc.nextFails {
+					t.Fatalf("the next input ended with %v", err)
+				}
+			}
+			if !tc.held || tc.nextFails {
+				if err := f.serveWake(t); err != nil {
+					t.Fatalf("notification turn: %v", err)
+				}
+			}
+			if n := notificationDeliveredCount(t, f.jobManager, "job_a"); n != 1 {
+				t.Errorf("the notice was delivered %d times, want once", n)
+			}
+			if f.wakes.Load() != 0 || f.peekNotifications() != 0 {
+				t.Errorf("after delivery: wakes = %d, owed = %d, want none", f.wakes.Load(), f.peekNotifications())
+			}
+		})
+	}
+}
+
+// stoppingHook runs a hook that ends the input at event.
+func stoppingHook(event plugin.HookEvent) *hooks.Runner {
+	runner := hooks.NewRunner(nil, "")
+	runner.Add(event, plugin.RegisteredHook{
+		Matcher: "*", Type: "command", Timeout: 5,
+		Command: `printf '%s' '{"continue":false,"stopReason":"enough"}'`,
+	})
+	return runner
+}
+
+// A prompt that a hook kept from the model is not read because a job ends behind
+// it: the job's notice waits for the person's next input, also over a restart.
+func TestAJobThatEndsBehindAStoppedPromptWaitsForTheNextInput(t *testing.T) {
+	t.Parallel()
+	for name, restart := range map[string]bool{"in the same daemon": false, "after a restart": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFailedReplySession(t, func(int) error { return nil })
+			f.hookRunner = stoppingHook(plugin.HookUserPromptSubmit)
+			if _, err := f.ProcessInput(tripwireCtx(t), "Postgres", nil); err != nil {
+				t.Fatalf("the stopped prompt: %v", err)
+			}
+			f.hookRunner = nil
+			if restart {
+				f.restart(t)
+			}
+			f.ConsumeEventsLossless(func(events.SessionEvent) {}, func() {})
+			f.finishJob(t, "job_a")
+			if calls, wakes := f.calls.Load(), f.wakes.Load(); calls != 1 || wakes != 0 {
+				t.Fatalf("behind the stopped prompt: %d model calls and %d wakes, want 1 and none", calls, wakes)
+			}
+			if state := f.WireState(); state != string(SessionIdle) {
+				t.Errorf("state = %q while nothing moves the session, want it at rest", state)
+			}
+			if _, err := f.ProcessInput(tripwireCtx(t), "go on", nil); err != nil {
+				t.Fatalf("the next input: %v", err)
+			}
+			if f.wakes.Load() != 0 {
+				if err := f.serveWake(t); err != nil {
+					t.Fatalf("notification turn: %v", err)
+				}
+			}
+			if n := notificationDeliveredCount(t, f.jobManager, "job_a"); n != 1 {
+				t.Errorf("the notice was delivered %d times, want once", n)
+			}
+			if f.wakes.Load() != 0 || f.peekNotifications() != 0 {
+				t.Errorf("after delivery: wakes = %d, owed = %d, want none", f.wakes.Load(), f.peekNotifications())
+			}
+		})
+	}
+}
+
+// A job ended behind a stopped prompt, and the turn of the next input fails before
+// it tells the notice. The session wakes once for it, also when the daemon was
+// started again meanwhile.
+func TestANoticeBehindAStoppedPromptGoesOutWhenTheNextInputFails(t *testing.T) {
+	t.Parallel()
+	for name, restart := range map[string]bool{"in the same daemon": false, "after a restart": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFailedReplySession(t, func(call int) error {
+				if call == 1 {
+					return refusedByProvider()
+				}
+				return nil
+			})
+			f.ConsumeEventsLossless(func(events.SessionEvent) {}, func() {})
+			f.hookRunner = stoppingHook(plugin.HookUserPromptSubmit)
+			if _, err := f.ProcessInput(tripwireCtx(t), "Postgres", nil); err != nil {
+				t.Fatalf("the stopped prompt: %v", err)
+			}
+			f.hookRunner = nil
+			f.finishJob(t, "job_a")
+			if restart {
+				f.restart(t)
+				f.ConsumeEventsLossless(func(events.SessionEvent) {}, func() {})
+			}
+			if calls, wakes := f.calls.Load(), f.wakes.Load(); calls != 1 || wakes != 0 {
+				t.Fatalf("behind the stopped prompt: %d model calls and %d wakes, want 1 and none", calls, wakes)
+			}
+			if _, err := f.ProcessInput(tripwireCtx(t), "go on", nil); err == nil {
+				t.Fatal("setup: the turn of the next input did not fail")
+			}
+			if wakes := f.wakes.Load(); wakes != 1 {
+				t.Fatalf("the session woke %d times behind the failed turn, want once", wakes)
+			}
+			if err := f.serveWake(t); err != nil {
+				t.Fatalf("notification turn: %v", err)
+			}
+			if n := notificationDeliveredCount(t, f.jobManager, "job_a"); n != 1 {
+				t.Errorf("the notice was delivered %d times, want once", n)
+			}
+			if f.wakes.Load() != 0 || f.peekNotifications() != 0 {
+				t.Errorf("after delivery: wakes = %d, owed = %d, want none", f.wakes.Load(), f.peekNotifications())
+			}
+		})
+	}
+}
+
+// TestAskUser_SteeringCarrierClaimAnswersAskFailsClosedForUnknownProvenance
+// covers RoboRev #1905 round 1's Low:
+// steeringCarrierClaimAnswersAsk read a MISSING client-mutation journal
+// record the same as a present-but-kindless one and answered true either
+// way, so a carrier claim whose journal entry was lost (or not yet visible)
+// would fail open and wrongly clear a still-unanswered ask. A carrier
+// identity's journal record must exist by construction (SetHumanNote/
+// AcceptClientMutationSteer write it before the entry is ever queued), so an
+// unknown id here is exactly the case with no evidence the steer answers
+// anything -- it must fail closed.
+func TestAskUser_SteeringCarrierClaimAnswersAskFailsClosedForUnknownProvenance(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c := llm.NewClient()
+	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{StateDir: dir}))
+	if err := sess.ensureClientMutationStore(); err != nil {
+		t.Fatalf("ensureClientMutationStore: %v", err)
+	}
+	identity := queuedClientMutationIdentity{ClientMutationID: "never-written", SteeringCarrier: true}
+	if got := sess.steeringCarrierClaimAnswersAsk(identity); got {
+		t.Fatal("steeringCarrierClaimAnswersAsk = true for a carrier identity with no journal record, want false (fail closed)")
+	}
+}
+
+// TestAskUser_AcceptSteeringCarrierInputTagsSteeringCarrierOnAppendFailureForAnAnsweringSteer
+// covers RoboRev #1905 round 1's Medium (session_ask_test.go:1464 in the
+// panel's numbering): neither TurnFailure tagging shape had a behavioral
+// test exercising the real drain path. This one drives an ANSWERING steer's
+// carrier through the real ProcessPendingUserInput/processOneInput entry
+// point (so the entry clear itself runs, exactly as
+// TestAskUser_HumanNoteDuringPendingAskDoesNotResolveIt drives the human-note
+// sibling) with its transcript append forced to fail
+// (acceptSteeringCarrierInput's carrierSteerUndelivered case), and asserts
+// the persisted TurnFailure carries SteeringCarrier=true alongside the live
+// askPendingCount the entry clear already resolved.
+func TestAskUser_AcceptSteeringCarrierInputTagsSteeringCarrierOnAppendFailureForAnAnsweringSteer(t *testing.T) {
+	t.Parallel()
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
+	sess, _ := newAskStateSession(t,
+		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
+	)
+
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "which db should we use?", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	if got := sess.askPendingCount(); got != 1 {
+		t.Fatalf("pre-carrier pending count = %d, want 1 (test setup broken)", got)
+	}
+
+	if err := sess.ensureClientMutationStore(); err != nil {
+		t.Fatalf("ensureClientMutationStore: %v", err)
+	}
+	if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{
+		ClientMutationID: "carrier-tag-1",
+		Input:            clientMutationInput("please hold", nil, nil),
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationSteer: %v", err)
+	}
+	refusal := refuseSteerAppends(sess, "carrier-tag-1")
+	refusal.refuse.Store(true)
+	if _, ran, err := sess.ProcessPendingUserInput(ctx, nil); err == nil || !ran {
+		t.Fatalf("ProcessPendingUserInput: ran=%v err=%v, want the injected append failure", ran, err)
+	}
+	if got := refusal.refusals.Load(); got != 1 {
+		t.Fatalf("steer append attempts = %d, want 1", got)
+	}
+
+	if got := sess.askPendingCount(); got != 0 {
+		t.Fatalf("live pending count after an answering carrier's failed append = %d, want 0 (the entry clear already resolved it)", got)
+	}
+	last := sess.history[len(sess.history)-1]
+	if last.Kind != schema.TurnFailure || last.Error == nil || !last.Error.SteeringCarrier {
+		t.Fatalf("last turn = %+v, want a TurnFailure tagged SteeringCarrier", last)
+	}
+}
+
+// TestProcessPendingUserInputReportsRanFalseWhenACarrierDrainsTwoFailedSteers
+// pins the reachable shape of RoboRev #3437's concern: ProcessPendingUserInput
+// claims one steering carrier, and that carrier's own drain retires EVERY
+// queued bad-skill steer (both shown below), so the drain ladder has no second
+// carrier left to claim and the claimed carrier's stand-down is reported once
+// as ran=false.
+func TestProcessPendingUserInputReportsRanFalseWhenACarrierDrainsTwoFailedSteers(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c := llm.NewClient()
+	c.Register(&fakeAdapter{name: "openai"})
+	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{StateDir: dir}))
+
+	ctx := tripwireCtx(t)
+	if err := sess.ensureClientMutationStore(); err != nil {
+		t.Fatalf("ensureClientMutationStore: %v", err)
+	}
+	for _, id := range []string{"carrier-two-1", "carrier-two-2"} {
+		if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{
+			ClientMutationID: id,
+			Input:            clientMutationInput("please hold", nil, []string{"no-such-skill"}),
+		}); err != nil {
+			t.Fatalf("AcceptClientMutationSteer(%s): %v", id, err)
+		}
+	}
+	if _, ran, err := sess.ProcessPendingUserInput(ctx, nil); ran || err != nil {
+		t.Fatalf("ProcessPendingUserInput: ran=%v err=%v, want ran=false err=nil", ran, err)
+	}
+	failures := 0
+	for _, turn := range sess.history {
+		if turn.Kind == schema.TurnFailure {
+			failures++
+		}
+	}
+	if failures != 2 {
+		t.Fatalf("TurnFailure turns = %d, want 2 (one claimed carrier drained both failed steers)", failures)
+	}
+}
+
+// TestSteeringCarrierStoodDownRemembersEveryTurn pins RoboRev #3437's fix: the
+// stand-down marker is a set keyed by turn id, so a later carrier's stand-down
+// cannot erase an earlier one. A single slot would drop turn_a and make
+// ProcessPendingUserInput report ran=true for a carrier that never started.
+func TestSteeringCarrierStoodDownRemembersEveryTurn(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	s.markSteeringCarrierStoodDown("turn_a")
+	s.markSteeringCarrierStoodDown("turn_b")
+	if !s.steeringCarrierStoodDown("turn_a") {
+		t.Fatal("a later stand-down erased turn_a: ProcessPendingUserInput would report ran=true for a carrier that never ran")
+	}
+	if !s.steeringCarrierStoodDown("turn_b") {
+		t.Fatal("turn_b's stand-down is not remembered")
+	}
+	if s.steeringCarrierStoodDown("turn_c") {
+		t.Fatal("turn_c never stood down but reads as stood down")
+	}
+	s.resetSteeringCarrierStoodDown()
+	if s.steeringCarrierStoodDown("turn_a") || s.steeringCarrierStoodDown("turn_b") {
+		t.Fatal("resetSteeringCarrierStoodDown left a marker behind")
+	}
+}
+
+// TestAskUser_RecordFailedSteeringSelectionTagsSteeringCarrierForAnAnsweringSteer
+// is the append-failure test's selection-failure sibling: an ANSWERING
+// steer's carrier claim whose own skill selection fails to prepare
+// (recordFailedSteeringSelection) must also persist SteeringCarrier=true.
+// Driven through the real ProcessPendingUserInput entry point, like the
+// append-failure test above, so the entry clear itself runs.
+func TestAskUser_RecordFailedSteeringSelectionTagsSteeringCarrierForAnAnsweringSteer(t *testing.T) {
+	t.Parallel()
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
+	sess, _ := newAskStateSession(t,
+		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
+	)
+
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "which db should we use?", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	if got := sess.askPendingCount(); got != 1 {
+		t.Fatalf("pre-carrier pending count = %d, want 1 (test setup broken)", got)
+	}
+
+	if err := sess.ensureClientMutationStore(); err != nil {
+		t.Fatalf("ensureClientMutationStore: %v", err)
+	}
+	if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{
+		ClientMutationID: "carrier-skill-tag-1",
+		Input:            clientMutationInput("please hold", nil, []string{"no-such-skill"}),
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationSteer: %v", err)
+	}
+	// errSteeringCarrierStoodDown is swallowed by processOneInput's own
+	// dispatch -- a graceful stand-down, not a visible failure -- but the
+	// carrier ran no model turn, so ProcessPendingUserInput must report
+	// ran=false (issue #185 item 3).
+	if _, ran, err := sess.ProcessPendingUserInput(ctx, nil); ran || err != nil {
+		t.Fatalf("ProcessPendingUserInput: ran=%v err=%v, want ran=false err=nil", ran, err)
+	}
+
+	if got := sess.askPendingCount(); got != 0 {
+		t.Fatalf("live pending count after an answering carrier's failed skill selection = %d, want 0 (the entry clear already resolved it)", got)
+	}
+	last := sess.history[len(sess.history)-1]
+	if last.Kind != schema.TurnFailure || last.Error == nil || !last.Error.SteeringCarrier {
+		t.Fatalf("last turn = %+v, want a TurnFailure tagged SteeringCarrier", last)
+	}
+}
+
+// TestAskUser_AcceptSteeringCarrierInputDoesNotTagSteeringCarrierOnAppendFailureForAHumanNote
+// is the append-failure test's human-note sibling: a human-note carrier's
+// entry clear is skipped (steeringCarrierClaimAnswersAsk), so its own
+// append failure must persist SteeringCarrier=false and leave the live
+// pending ask untouched.
+func TestAskUser_AcceptSteeringCarrierInputDoesNotTagSteeringCarrierOnAppendFailureForAHumanNote(t *testing.T) {
+	t.Parallel()
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
+	sess, _ := newAskStateSession(t,
+		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
+	)
+
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "which db should we use?", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	if got := sess.askPendingCount(); got != 1 {
+		t.Fatalf("pre-carrier pending count = %d, want 1 (test setup broken)", got)
+	}
+
+	if _, err := sess.SetHumanNote("note-tag-1", "watch the ingest path"); err != nil {
+		t.Fatalf("SetHumanNote: %v", err)
+	}
+	turnID, ok := sess.claimSteeringCarrierTurn()
+	if !ok {
+		t.Fatalf("claimSteeringCarrierTurn refused a queued note")
+	}
+	refusal := refuseSteerAppends(sess, "note-tag-1")
+	refusal.refuse.Store(true)
+	if err := sess.acceptSteeringCarrierInput(ctx, queuedClientMutationIdentity{ClientMutationID: "note-tag-1", StableTurnID: turnID, SteeringCarrier: true}); err == nil {
+		t.Fatal("acceptSteeringCarrierInput succeeded, want the injected append failure")
+	}
+
+	if got := sess.askPendingCount(); got != 1 {
+		t.Fatalf("live pending count after a human-note carrier's failed append = %d, want 1 (a note update never answers the ask)", got)
+	}
+	last := sess.history[len(sess.history)-1]
+	if last.Kind != schema.TurnFailure || last.Error == nil || last.Error.SteeringCarrier {
+		t.Fatalf("last turn = %+v, want a TurnFailure NOT tagged SteeringCarrier", last)
+	}
+}
+
+// TestAskUser_RecordFailedSteeringSelectionDoesNotTagSteeringCarrierForAHumanNoteClaim
+// is the selection-failure test's human-note sibling: SetHumanNote's own RPC
+// never attaches a skill selection (addPendingSteering posts only a text
+// InputItem), so this drives recordFailedSteeringSelection directly with a
+// synthetic human-note-kinded message over a REAL journal record (SetHumanNote
+// is still the one path that stamps SteeringKindHumanNote) to exercise the
+// shared predicate itself, matching TestAskUser_RecordFailedSteeringSelectionDoesNotTagAHumanNoteClaim's
+// setup but asserting the persisted tag and live count directly instead of
+// through a restore.
+func TestAskUser_RecordFailedSteeringSelectionDoesNotTagSteeringCarrierForAHumanNoteClaim(t *testing.T) {
+	t.Parallel()
+	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
+	sess, _ := newAskStateSession(t,
+		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
+	)
+
+	driveAsk(t, sess)
+
+	if _, err := sess.SetHumanNote("note-skill-tag-1", "watch the ingest path"); err != nil {
+		t.Fatalf("SetHumanNote: %v", err)
+	}
+	sess.setSteeringCarrierClaimDrain("note-skill-tag-1")
+	msg := steeringMessage{
+		ClientMutationID: "note-skill-tag-1",
+		Kind:             events.SteeringKindHumanNote,
+		Text:             "human updated their whiteboard: watch the ingest path",
+	}
+	if !sess.recordFailedSteeringSelection(msg, errors.New(`skill "no-such-skill" not found`)) {
+		t.Fatal("recordFailedSteeringSelection reported the record itself failed to append")
+	}
+	sess.setSteeringCarrierClaimDrain("")
+
+	if got := sess.askPendingCount(); got != 1 {
+		t.Fatalf("live pending count after the tagged failure = %d, want 1 (unaffected either way; the tag governs restore)", got)
+	}
+	last := sess.history[len(sess.history)-1]
+	if last.Kind != schema.TurnFailure || last.Error == nil || last.Error.SteeringCarrier {
+		t.Fatalf("last turn = %+v, want a TurnFailure NOT tagged SteeringCarrier", last)
 	}
 }
