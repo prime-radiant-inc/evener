@@ -22,7 +22,7 @@ func (jm *jobManager) admitWatchProducer(cfg *watchConfig) (*delegateWatchReceip
 func (jm *jobManager) admitWatchClear(cfg *watchConfig) (*delegateWatchReceipt, error) {
 	for {
 		receipt, err := jm.admitWatchProducer(cfg)
-		if seal, ok := err.(delegateFinalizingError); ok {
+		if seal, ok := errors.AsType[delegateFinalizingError](err); ok {
 			<-seal.released
 			continue
 		}

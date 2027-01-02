@@ -123,8 +123,8 @@ func (c *delegateTreeController) endRunWatches(jm *jobManager, lease delegateLea
 	if err != nil {
 		return err
 	}
-	for _, clear := range clears {
-		w := watches[clear.WatchID]
+	for _, event := range clears {
+		w := watches[event.WatchID]
 		if !w.NotifyOnRunEnd {
 			continue
 		}

@@ -182,10 +182,10 @@ func TestDelegateWatch_RunEndJournalCuts(t *testing.T) {
 					notice = *pending
 				}
 				if rows >= 3 {
-					clear := journal[2]
-					if clear.Kind != jobstore.EventWatchCleared || clear.WatchID != cfg.watchID || clear.Watch == nil ||
-						clear.Watch.Generation != cfg.generation || clear.Watch.EndReason != "auto_removed_terminal" {
-						t.Fatalf("clear = %+v", clear)
+					cleared := journal[2]
+					if cleared.Kind != jobstore.EventWatchCleared || cleared.WatchID != cfg.watchID || cleared.Watch == nil ||
+						cleared.Watch.Generation != cfg.generation || cleared.Watch.EndReason != "auto_removed_terminal" {
+						t.Fatalf("clear = %+v", cleared)
 					}
 				}
 				if rows == 4 && (!exactWatchSendEvent(journal[3], jobstore.EventWatchSendDelivered, notice) ||
