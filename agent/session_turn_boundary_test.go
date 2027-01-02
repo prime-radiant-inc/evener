@@ -118,13 +118,13 @@ func jobNotificationWakeSession(t *testing.T) (*Session, *boundaryRecorder) {
 	s := newTestSessionForEnvctx(t, withDir(dir))
 	rec := serveAndRecord(t, s)
 
-	jm, err := newJobManager(dir, s.ID(), s.enqueueJobNotification)
+	jm, err := newJobManager(dir, s.ID(), s.jobNotifs.enqueue)
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
 	s.jobManager = jm
 	appendPendingJobNotificationRecord(t, jm, s.ID())
-	s.enqueueJobNotification(delivery.JobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
+	s.jobNotifs.enqueue(delivery.JobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
 	return s, rec
 }
 
@@ -347,7 +347,7 @@ func TestWakeStandsDownWhileAUserTurnIsClaimed(t *testing.T) {
 	if _, starts := rec.snapshot(); len(starts) != 0 {
 		t.Fatalf("the wake opened %d turns while a user turn was claimed; it cannot name one, so it must not run one", len(starts))
 	}
-	if got := s.peekNotifications(); got == 0 {
+	if got := s.jobNotifs.peek(); got == 0 {
 		t.Fatal("the wake consumed its notifications while standing down; the user's turn tail has nothing left to deliver")
 	}
 }
@@ -3350,7 +3350,7 @@ func TestTurnRunDelegateAttentionWithPendingWork(t *testing.T) {
 	t.Parallel()
 	var s *Session
 	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
-		s.enqueueJobNotification(delivery.JobNotification{JobID: "finished-during-attention"})
+		s.jobNotifs.enqueue(delivery.JobNotification{JobID: "finished-during-attention"})
 		return bareTextResponse("Attention prose", llm.FinishReasonStop)
 	})
 	s, _, lease := newAttentionDelegateTestSession(t, t.TempDir(), adapter)
@@ -3359,8 +3359,8 @@ func TestTurnRunDelegateAttentionWithPendingWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if text != "" || !s.quietlyYielded() || s.peekNotifications() != 1 || len(adapter.Requests()) != 1 {
-		t.Fatalf("text=%q quiet=%v pending=%d requests=%d", text, s.quietlyYielded(), s.peekNotifications(), len(adapter.Requests()))
+	if text != "" || !s.quietlyYielded() || s.jobNotifs.peek() != 1 || len(adapter.Requests()) != 1 {
+		t.Fatalf("text=%q quiet=%v pending=%d requests=%d", text, s.quietlyYielded(), s.jobNotifs.peek(), len(adapter.Requests()))
 	}
 }
 

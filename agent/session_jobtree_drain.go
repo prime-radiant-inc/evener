@@ -290,7 +290,7 @@ func (s *Session) treeHasOutstandingWorkBesidesOwnJobs() (bool, error) {
 	if s.jobManager != nil && s.jobManager.hasPendingWatchSends() {
 		return true, nil
 	}
-	if s.peekNotifications() > 0 {
+	if s.jobNotifs.peek() > 0 {
 		return true, nil
 	}
 	if s.hasPendingDelegateDeliveries() {
@@ -596,7 +596,7 @@ func (s *Session) subtreeHasLiveComponent() (bool, error) {
 			return true, nil
 		}
 	}
-	if s.peekNotifications() > 0 {
+	if s.jobNotifs.peek() > 0 {
 		return true, nil
 	}
 	if s.hasPendingDelegateDeliveries() {
@@ -1190,7 +1190,7 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 		if flushErr := s.flushAwaitingDelegateAttentionResolutions(); flushErr != nil {
 			s.warnDelegateAttentionFailed(delegateAttentionResolveLabel, s.owningDelegateID, flushErr)
 		}
-		notificationTurnOwed := s.peekNotifications() > 0 || s.pendingRootDelegateAttention() || s.hasUndrivenDelegateUpdate(drivenUpdates)
+		notificationTurnOwed := s.jobNotifs.peek() > 0 || s.pendingRootDelegateAttention() || s.hasUndrivenDelegateUpdate(drivenUpdates)
 		if s.hasPendingStableSteering() && !notificationTurnOwed {
 			return lastResult, nil
 		}
@@ -1355,12 +1355,12 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 					return lastResult, err
 				}
 				backgroundEscalation.RecordAnnouncement(setKey)
-				deliveredBefore := s.jobNotificationsDelivered()
+				deliveredBefore := s.jobNotifs.deliveredCount()
 				res, perr := process(ctx, "", nil, EntryNotification)
 				if perr != nil {
 					s.emit(events.WarningData{Message: fmt.Sprintf(
 						"undisposed-background-job announcement turn failed: %v", perr)})
-				} else if res != "" && s.jobNotificationsDelivered() != deliveredBefore {
+				} else if res != "" && s.jobNotifs.deliveredCount() != deliveredBefore {
 					// A completion rode this request: the model answered it,
 					// so this reply is the run's answer (see above).
 					lastResult = res
@@ -1480,7 +1480,7 @@ func (s *Session) rematerializeDurablePendings() error {
 	}
 	// A non-empty queue is already on the delivery path; only a stranded durable
 	// pending (nothing queued to deliver it) needs re-materializing.
-	if s.peekNotifications() > 0 {
+	if s.jobNotifs.peek() > 0 {
 		return nil
 	}
 	return s.jobManager.enqueueStrandedShellNotifications()
@@ -1683,13 +1683,13 @@ func (s *Session) acceptTerminalCommunicate() {
 // reaches the model even though that turn's reply is itself a terminal
 // communicate.
 func (s *Session) discardTerminalWatchLeftovers() {
-	s.pendingJobNotifsMu.Lock()
-	droppedNotifs := s.jobNotifs.DropQueuedWatch()
+	s.jobNotifs.mu.Lock()
+	droppedNotifs := s.jobNotifs.inbox.DropQueuedWatch()
 	dropped := make([]string, 0, len(droppedNotifs))
 	for _, n := range droppedNotifs {
 		dropped = append(dropped, describeWatchLeftover(n))
 	}
-	s.pendingJobNotifsMu.Unlock()
+	s.jobNotifs.mu.Unlock()
 	if len(dropped) == 0 {
 		return
 	}

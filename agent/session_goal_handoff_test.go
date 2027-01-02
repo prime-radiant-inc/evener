@@ -215,7 +215,7 @@ func TestGoalRemindersFollowStops(t *testing.T) {
 // the drain picks a notification wake that filters to nothing at delivery: the
 // wake admits no turn and makes no boundary decision.
 func enqueueFilteredWatchTick(sess *Session) {
-	sess.enqueueJobNotification(delivery.JobNotification{
+	sess.jobNotifs.enqueue(delivery.JobNotification{
 		Kind:    delivery.JobNotificationKindWatch,
 		WatchID: "handoff-dead-watch",
 		JobID:   "handoff-dead-watch-job",
@@ -1387,7 +1387,7 @@ func TestGoalProgressClassifier_WaitingAndConcurrentRetarget(t *testing.T) {
 		}
 
 		// Deliver job notification: goal resumes via kick.
-		sess.enqueueJobNotification(delivery.WatchNotification("job_wait_classifier", "output_match: done"))
+		sess.jobNotifs.enqueue(delivery.WatchNotification("job_wait_classifier", "output_match: done"))
 		if _, err := sess.ProcessInputKind(tripwireCtx(t), "", nil, EntryNotification); err != nil {
 			t.Fatalf("ProcessInputKind notification: %v", err)
 		}
@@ -2254,7 +2254,7 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 		if snap := goalSnapshot(t, sess); snap.Status != goal.StatusComplete {
 			t.Fatalf("goal status = %q, want complete", snap.Status)
 		}
-		if sess.peekNotifications() == 0 {
+		if sess.jobNotifs.peek() == 0 {
 			t.Fatal("post-reply one-shot notification was unexpectedly consumed by inline drain")
 		}
 	})
@@ -2265,7 +2265,7 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 		evalSteps := []func(llm.Request) llm.Response{
 			func(llm.Request) llm.Response {
 				// Another routine watch progress tick arrives while the classifier is in flight.
-				sess.enqueueJobNotification(delivery.WatchNotification("bg-verbose-build", "progress: compiling 43/100"))
+				sess.jobNotifs.enqueue(delivery.WatchNotification("bg-verbose-build", "progress: compiling 43/100"))
 				return goalEvalResponse(goal.ProgressProgressing, "making edits while build runs", "", "")
 			},
 		}
@@ -2277,7 +2277,7 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 			store.RecordContinuation(false, time.Now())
 		}
 		// A routine watch progress tick is already queued when the continuation starts.
-		sess.enqueueJobNotification(delivery.WatchNotification("bg-verbose-build", "progress: compiling 42/100"))
+		sess.jobNotifs.enqueue(delivery.WatchNotification("bg-verbose-build", "progress: compiling 42/100"))
 
 		_, proceed, err := sess.evaluateDueGoalProgressAtContinuationStart(tripwireCtx(t), "continue", false)
 		if err != nil {

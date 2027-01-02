@@ -2371,17 +2371,17 @@ func TestDelegateIdleRelease_RefusesWhileManagerChildRuns(t *testing.T) {
 }
 
 func queueIdleReleaseJob(runtime *Session) func() {
-	runtime.pendingJobNotifsMu.Lock()
-	runtime.jobNotifs.Enqueue(delivery.JobNotification{
+	runtime.jobNotifs.mu.Lock()
+	runtime.jobNotifs.inbox.Enqueue(delivery.JobNotification{
 		Kind:   delivery.JobNotificationKindTerminal,
 		JobID:  "job-residue-sentinel",
 		Status: "completed",
 	})
-	runtime.pendingJobNotifsMu.Unlock()
+	runtime.jobNotifs.mu.Unlock()
 	return func() {
-		runtime.pendingJobNotifsMu.Lock()
-		runtime.jobNotifs.Drain()
-		runtime.pendingJobNotifsMu.Unlock()
+		runtime.jobNotifs.mu.Lock()
+		runtime.jobNotifs.inbox.Drain()
+		runtime.jobNotifs.mu.Unlock()
 	}
 }
 

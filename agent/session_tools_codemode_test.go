@@ -1994,7 +1994,7 @@ func TestCodeModeSandboxProbeReuse(t *testing.T) {
 		if probes != 1 {
 			t.Fatalf("sandboxProber called %d times, want 1", probes)
 		}
-		got := sess.sandboxHostFactsForEnv(env)
+		got := sess.sandboxHostFacts.forEnv(env, sess.cfg)
 		if got.Home != home || len(got.DeveloperToolRoots) != 1 || got.DeveloperToolRoots[0] != "/opt/dev-tools" {
 			t.Fatalf("sandboxHostFactsForEnv lost full facts: %+v", got)
 		}
@@ -2036,7 +2036,7 @@ func TestCodeModeSandboxProbeReuse(t *testing.T) {
 		if probes != 0 {
 			t.Fatalf("probeCodeWorkerHost called %d times with pre-probed facts, want 0", probes)
 		}
-		got := sess.sandboxHostFactsForEnv(env)
+		got := sess.sandboxHostFacts.forEnv(env, sess.cfg)
 		wantStateDir := schematest.ResolvedPath(t, stateDir)
 		if got.Home != home || got.SessionStateDir != wantStateDir || got.EvenerRunDir != runDir {
 			t.Fatalf("sandboxHostFactsForEnv = %+v, want home=%q state=%q run=%q", got, home, wantStateDir, runDir)
@@ -2068,7 +2068,7 @@ func TestCodeModeSandboxProbeReuse(t *testing.T) {
 		if probes != 1 {
 			t.Fatalf("sandboxProber called %d times, want 1", probes)
 		}
-		if got := sess.sandboxHostFactsForEnv(env); got.Home != testHome {
+		if got := sess.sandboxHostFacts.forEnv(env, sess.cfg); got.Home != testHome {
 			t.Fatalf("Home = %q, want test prober home %q", got.Home, testHome)
 		}
 	})
@@ -2151,7 +2151,7 @@ func TestCodeModeSandboxProbeReuse(t *testing.T) {
 		if probes != 1 {
 			t.Fatalf("sandboxProber called %d times on sandboxed resume, want 1", probes)
 		}
-		got := sess.sandboxHostFactsForEnv(env)
+		got := sess.sandboxHostFacts.forEnv(env, sess.cfg)
 		if got.Home != home || len(got.DeveloperToolRoots) != 1 || got.DeveloperToolRoots[0] != "/opt/dev-tools" {
 			t.Fatalf("sandboxHostFactsForEnv lost full facts on resume: %+v", got)
 		}
@@ -2196,7 +2196,7 @@ func TestCodeModeSandboxProbeReuse(t *testing.T) {
 		if probes != 1 {
 			t.Fatalf("sandboxProber called %d times on unsandboxed resume, want 1", probes)
 		}
-		if got := sess.sandboxHostFactsForEnv(env); got.Home != home {
+		if got := sess.sandboxHostFacts.forEnv(env, sess.cfg); got.Home != home {
 			t.Fatalf("Home = %q, want %q", got.Home, home)
 		}
 	})

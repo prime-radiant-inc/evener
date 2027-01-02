@@ -1453,32 +1453,43 @@ func (s *Session) startLaneEvidenceTicker(ctx context.Context) (stop func()) {
 	}
 }
 
+// laneEvidenceState guards the managed-job lane-evidence hold: the count of
+// this session's running managed jobs while it is a delegate child, and the
+// evidence ticker the first job started. A leaf like delegateDrain, the job
+// manager calls in and out of it at lifecycle transitions.
+// LOCK ORDER: mu is a leaf; the hold's ticker goroutine never re-enters it.
+type laneEvidenceState struct {
+	mu   sync.Mutex
+	jobs int
+	stop func()
+}
+
 func (s *Session) managedJobStarted() {
 	if s == nil || s.owningDelegateID == "" || s.delegateController == nil {
 		return
 	}
-	s.laneEvidenceMu.Lock()
-	s.laneEvidenceJobs++
-	if s.laneEvidenceJobs == 1 {
-		s.laneEvidenceStop = s.startLaneEvidenceTicker(s.sessionCtx)
+	s.laneEvidence.mu.Lock()
+	s.laneEvidence.jobs++
+	if s.laneEvidence.jobs == 1 {
+		s.laneEvidence.stop = s.startLaneEvidenceTicker(s.sessionCtx)
 	}
-	s.laneEvidenceMu.Unlock()
+	s.laneEvidence.mu.Unlock()
 }
 
 func (s *Session) managedJobFinished() {
 	if s == nil {
 		return
 	}
-	s.laneEvidenceMu.Lock()
-	if s.laneEvidenceJobs > 0 {
-		s.laneEvidenceJobs--
+	s.laneEvidence.mu.Lock()
+	if s.laneEvidence.jobs > 0 {
+		s.laneEvidence.jobs--
 	}
-	if s.laneEvidenceJobs == 0 && s.laneEvidenceStop != nil {
-		stop := s.laneEvidenceStop
-		s.laneEvidenceStop = nil
+	if s.laneEvidence.jobs == 0 && s.laneEvidence.stop != nil {
+		stop := s.laneEvidence.stop
+		s.laneEvidence.stop = nil
 		stop()
 	}
-	s.laneEvidenceMu.Unlock()
+	s.laneEvidence.mu.Unlock()
 	s.publishHoldAfterJobLeftRunning()
 }
 

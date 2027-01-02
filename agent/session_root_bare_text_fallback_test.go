@@ -303,7 +303,7 @@ func TestRootBareTextFallback(t *testing.T) {
 		}
 		env.releaseJob()
 		testwait.Until(t, "background job notification enqueued", func() bool {
-			return s.peekNotifications() > 0
+			return s.jobNotifs.peek() > 0
 		})
 
 		got2, err := s.ProcessInputKind(ctx, "", nil, EntryNotification)

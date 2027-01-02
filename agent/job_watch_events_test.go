@@ -1861,7 +1861,7 @@ func TestJobWatchAllowsDirectChildConcreteJobSourceAndManagesIt(t *testing.T) {
 	}
 
 	feedJob(child.jobManager, childJobID, []byte("server READY\n"))
-	if got := root.drainJobNotifications(); len(got) != 1 || got[0].JobID != childJobID {
+	if got := root.jobNotifs.drain(); len(got) != 1 || got[0].JobID != childJobID {
 		t.Fatalf("root notifications after match = %+v, want one child job watch notification", got)
 	}
 
@@ -1912,7 +1912,7 @@ func TestJobWatchAllowsDirectChildConcreteJobSourceAndManagesIt(t *testing.T) {
 	}
 
 	feedJob(child.jobManager, childJobID, []byte("server READY again\n"))
-	if got := root.drainJobNotifications(); len(got) != 0 {
+	if got := root.jobNotifs.drain(); len(got) != 0 {
 		t.Fatalf("root notifications after clear = %+v, want none", got)
 	}
 }
@@ -1955,7 +1955,7 @@ func TestJobWatchAllowsDescendantConcreteJobSource(t *testing.T) {
 	}
 
 	feedJob(worker.jobManager, workerJobID, []byte("worker "+match+"\n"))
-	rootNotified := root.drainJobNotifications()
+	rootNotified := root.jobNotifs.drain()
 	if len(rootNotified) != 1 {
 		t.Fatalf("root notifications = %+v, want one output-match notification", rootNotified)
 	}
@@ -1965,7 +1965,7 @@ func TestJobWatchAllowsDescendantConcreteJobSource(t *testing.T) {
 	if rootNotified[0].OriginWatchID != state.WatchID || !strings.Contains(rootNotified[0].Reason, match) {
 		t.Fatalf("notification = %+v, want output match from watch %s", rootNotified[0], state.WatchID)
 	}
-	if len(worker.drainJobNotifications()) != 0 {
+	if len(worker.jobNotifs.drain()) != 0 {
 		t.Fatal("descendant owner received the watcher notification; want ancestor watcher only")
 	}
 

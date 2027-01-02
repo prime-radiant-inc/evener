@@ -154,14 +154,14 @@ func (s *Session) DrainExternalNotifications(deliver func(ExternalNotification) 
 		return
 	}
 	reader := s.transcriptReader()
-	deliverable, unverified, injected := s.filterDeliverableJobNotifications(s.drainJobNotifications())
+	deliverable, unverified, injected := s.filterDeliverableJobNotifications(s.jobNotifs.drain())
 	if len(injected) > 0 {
 		if retry := s.markJobNotificationsDelivered(injected); len(retry) > 0 {
-			s.requeueJobNotifications(retry)
+			s.jobNotifs.requeue(retry, s.sclock(), s.beginRetirementMutation, s.notify)
 		}
 	}
 	if len(unverified) > 0 {
-		s.requeueJobNotifications(unverified)
+		s.jobNotifs.requeue(unverified, s.sclock(), s.beginRetirementMutation, s.notify)
 	}
 	for _, d := range deliverable {
 		n := d.Notification
@@ -170,11 +170,11 @@ func (s *Session) DrainExternalNotifications(deliver func(ExternalNotification) 
 			JobID: n.JobID,
 			Text:  delivery.FormatJobReminder(n, s.terminalNotificationExcerpt(n), reader, s.canInstructTool),
 		}); err != nil {
-			s.requeueJobNotifications([]delivery.JobNotification{n})
+			s.jobNotifs.requeue([]delivery.JobNotification{n}, s.sclock(), s.beginRetirementMutation, s.notify)
 			continue
 		}
 		if failed := s.markJobNotificationsDelivered([]deliverableJobNotification{d}); len(failed) > 0 {
-			s.requeueJobNotifications(failed)
+			s.jobNotifs.requeue(failed, s.sclock(), s.beginRetirementMutation, s.notify)
 		}
 		s.settleDeliveredWatchNotification(s.sessionCtx, d)
 	}
@@ -208,14 +208,14 @@ func (s *Session) DrainExternalNotificationsBatch(deliver func([]ExternalNotific
 		return deliver(nil)
 	}
 	reader := s.transcriptReader()
-	deliverable, unverified, injected := s.filterDeliverableJobNotifications(s.drainJobNotifications())
+	deliverable, unverified, injected := s.filterDeliverableJobNotifications(s.jobNotifs.drain())
 	if len(injected) > 0 {
 		if retry := s.markJobNotificationsDelivered(injected); len(retry) > 0 {
-			s.requeueJobNotifications(retry)
+			s.jobNotifs.requeue(retry, s.sclock(), s.beginRetirementMutation, s.notify)
 		}
 	}
 	if len(unverified) > 0 {
-		s.requeueJobNotifications(unverified)
+		s.jobNotifs.requeue(unverified, s.sclock(), s.beginRetirementMutation, s.notify)
 	}
 	steering := s.drainSteering()
 	batch := make([]ExternalNotification, 0, len(deliverable)+len(steering))
@@ -238,7 +238,7 @@ func (s *Session) DrainExternalNotificationsBatch(deliver func([]ExternalNotific
 	}
 	if err := deliver(batch); err != nil {
 		if len(deliverable) > 0 {
-			s.requeueJobNotifications(delivery.Notifications[watchSendSettlement](deliverable))
+			s.jobNotifs.requeue(delivery.Notifications[watchSendSettlement](deliverable), s.sclock(), s.beginRetirementMutation, s.notify)
 		}
 		if len(steering) > 0 {
 			s.prependSteering(steering)
@@ -247,7 +247,7 @@ func (s *Session) DrainExternalNotificationsBatch(deliver func([]ExternalNotific
 	}
 	if len(deliverable) > 0 {
 		if failed := s.markJobNotificationsDelivered(deliverable); len(failed) > 0 {
-			s.requeueJobNotifications(failed)
+			s.jobNotifs.requeue(failed, s.sclock(), s.beginRetirementMutation, s.notify)
 		}
 		for _, d := range deliverable {
 			s.settleDeliveredWatchNotification(s.sessionCtx, d)

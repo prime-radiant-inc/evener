@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
@@ -1902,7 +1903,7 @@ func (s *Session) driveChildrenWithUndeliveredAttention() {
 		if s.childDriveGated(child.id) {
 			continue
 		}
-		if child.peekNotifications() > 0 || child.jobManager.hasPendingWatchSends() {
+		if child.jobNotifs.peek() > 0 || child.jobManager.hasPendingWatchSends() {
 			if s.driveSubagentNotificationTurn(sub) {
 				// Settle the parent's forwarded drive signal on a successful
 				// handoff so the same stale pending does not re-drive forever; the
@@ -2067,7 +2068,7 @@ func (s *Session) renderUnreachableChildPendingsWithLoaders(
 		}
 		n := delivery.FromRecord(rec)
 		n.Reason = strings.TrimSpace("child unreachable: " + rec.Reason)
-		s.enqueueJobNotification(n)
+		s.jobNotifs.enqueue(n)
 	}
 	watchSends, err := loadWatchSends()
 	if err != nil {
@@ -2094,7 +2095,7 @@ func (s *Session) renderUnreachableChildPendingsWithLoaders(
 		}
 		n := watchSendDiagnosticNotification(state.Key.WatchID, state.Key.ResolvedWatchedIdentity, diagnosticReason)
 		n.Provenance = provenance.Clone(state.Provenance)
-		s.enqueueJobNotification(n)
+		s.jobNotifs.enqueue(n)
 	}
 }
 
@@ -2125,20 +2126,28 @@ func (s *Session) childStopGated(childSessionID string) bool {
 	return ok && delegateRowStopGated(row)
 }
 
-// childCommittedSendStart reports whether childSessionID has a committed send
-// start whose owning run has not yet taken the generation over (#940). The
-// claim is keyed by child session id, not by the child object, so it covers the
-// stretch CommitStart -> restoreIdleForSend -> admitReconstructed/AttachRuntime
-// where the child does not exist yet or is still idle and drivable. Every
-// wake-edge drivability check reads it, and driveSubagentNotificationTurn reads
-// it too, so the drive refuses without needing a resolved child object.
-func (s *Session) childCommittedSendStart(childSessionID string) bool {
-	if s == nil || childSessionID == "" {
+// childCommittedSendState holds the child SESSION ids with a committed send
+// start whose owning run has not yet taken the generation over. The claim is
+// keyed by id, not by the child object, so it covers the stretch from
+// CommitStart through restoreIdleForSend and admitReconstructed/AttachRuntime,
+// before the child is drivable. It is a leaf lock of its own — nothing is
+// acquired under it — and is deliberately separate from delegateDrain so the
+// send-start claim never couples to drain state.
+// LOCK ORDER: leaf.
+type childCommittedSendState struct {
+	mu       sync.Mutex
+	children map[string]struct{}
+}
+
+// held reports whether childSessionID has a committed send start whose owning
+// run has not yet taken the generation over.
+func (c *childCommittedSendState) held(childSessionID string) bool {
+	if childSessionID == "" {
 		return false
 	}
-	s.childCommittedSendMu.Lock()
-	defer s.childCommittedSendMu.Unlock()
-	_, held := s.childCommittedSendChildren[childSessionID]
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, held := c.children[childSessionID]
 	return held
 }
 
@@ -2152,37 +2161,37 @@ func (s *Session) childDriveGated(childSessionID string) bool {
 		s.childFatalRunGated(childSessionID) ||
 		s.childDrainAbandoned(childSessionID) ||
 		s.childDrainGracePending(childSessionID) ||
-		s.childCommittedSendStart(childSessionID)
+		(s != nil && s.childCommittedSend.held(childSessionID))
 }
 
-// claimChildCommittedSendStart takes the id-keyed committed-send-start claim.
-// It returns false when the claim is already held — a second committed start
-// racing on the same delegate — so the caller refuses as busy rather than
-// launching a second turn on the session the first start is about to run.
-func (s *Session) claimChildCommittedSendStart(childSessionID string) bool {
-	if s == nil || childSessionID == "" {
+// claim takes the id-keyed committed-send-start claim. It returns false when
+// the claim is already held — a second committed start racing on the same
+// delegate — so the caller refuses as busy rather than launching a second turn
+// on the session the first start is about to run.
+func (c *childCommittedSendState) claim(childSessionID string) bool {
+	if childSessionID == "" {
 		return false
 	}
-	s.childCommittedSendMu.Lock()
-	defer s.childCommittedSendMu.Unlock()
-	if _, held := s.childCommittedSendChildren[childSessionID]; held {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, held := c.children[childSessionID]; held {
 		return false
 	}
-	if s.childCommittedSendChildren == nil {
-		s.childCommittedSendChildren = make(map[string]struct{})
+	if c.children == nil {
+		c.children = make(map[string]struct{})
 	}
-	s.childCommittedSendChildren[childSessionID] = struct{}{}
+	c.children[childSessionID] = struct{}{}
 	return true
 }
 
-// releaseChildCommittedSendStart drops the id-keyed committed-send-start claim.
-func (s *Session) releaseChildCommittedSendStart(childSessionID string) {
-	if s == nil || childSessionID == "" {
+// release drops the id-keyed committed-send-start claim.
+func (c *childCommittedSendState) release(childSessionID string) {
+	if childSessionID == "" {
 		return
 	}
-	s.childCommittedSendMu.Lock()
-	delete(s.childCommittedSendChildren, childSessionID)
-	s.childCommittedSendMu.Unlock()
+	c.mu.Lock()
+	delete(c.children, childSessionID)
+	c.mu.Unlock()
 }
 
 // delegateRowStopGated is childStopGated's verdict on a row the caller already

@@ -227,7 +227,7 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) turn.R
 			s.finishProcessingAtFailureBoundary(ctx)
 			return turn.End("", nil)
 		}
-		if run.kind != EntryNotification && s.peekNotifications() > 0 {
+		if run.kind != EntryNotification && s.jobNotifs.peek() > 0 {
 			s.noteGoalBoundary(goal.MoreWork)
 			s.finishProcessingAtFailureBoundary(ctx)
 			return turn.End("", nil)
@@ -492,7 +492,7 @@ func (s *Session) executeRoundTools(ctx, roundCtx context.Context, run *turnRun,
 	// completion as an EntryNotification turn. A notification turn is that
 	// delivery already: it folds the arrival in at the start of its next
 	// round, once that round is certain to make a model request.
-	if run.kind != EntryNotification && s.peekNotifications() > 0 {
+	if run.kind != EntryNotification && s.jobNotifs.peek() > 0 {
 		s.noteGoalBoundary(goal.MoreWork)
 		s.finishProcessingAtFailureBoundary(ctx)
 		return turn.End("", nil)

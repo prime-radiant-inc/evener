@@ -1297,7 +1297,7 @@ func (s *Session) nameInputTurn(run *turnRun) bool {
 		// any wake state — the same ordering the name refusal below keeps.
 		// Job notifications are not the user's to stop mid-delivery, so a
 		// wake that carries any still runs.
-		if s.rootAttentionRailParked() && s.peekNotifications() == 0 {
+		if s.rootAttentionRailParked() && s.jobNotifs.peek() == 0 {
 			s.finishNotificationNoop()
 			return false
 		}

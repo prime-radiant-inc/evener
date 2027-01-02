@@ -21,6 +21,7 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
@@ -3140,10 +3141,44 @@ func managerWatchSnapshot(ref, instance, generation string) appwire.SessionWatch
 
 type outageWatchOptions struct {
 	projectManager bool
-	retryDelay     time.Duration
-	outageBudget   time.Duration
+	clock          clock.Clock
 	capacity       int
 	client         func(*managerRecoverClient) SessionHubClient
+}
+
+// hubWatchTestClock wraps FakeClock and reports every After delay once the
+// waiter is registered, so outage tests advance virtual time right after
+// consumeHubWatch parks on s.sclock().After without guessing waiter counts.
+type hubWatchTestClock struct {
+	*agenttest.FakeClock
+	afterCh chan time.Duration
+}
+
+func newHubWatchTestClock() *hubWatchTestClock {
+	return &hubWatchTestClock{
+		FakeClock: agenttest.NewFakeClock(),
+		afterCh:   make(chan time.Duration, 16),
+	}
+}
+
+func (c *hubWatchTestClock) After(d time.Duration) <-chan time.Time {
+	ch := c.FakeClock.After(d)
+	select {
+	case c.afterCh <- d:
+	default:
+	}
+	return ch
+}
+
+func (c *hubWatchTestClock) awaitAfter(t *testing.T, label string) time.Duration {
+	t.Helper()
+	select {
+	case d := <-c.afterCh:
+		return d
+	case <-time.After(hubWatchTestHangGuard):
+		t.Fatalf("timed out waiting for %s", label)
+		return 0
+	}
 }
 
 type outageWatchFixture struct {
@@ -3162,8 +3197,7 @@ func newOutageWatchFixture(t *testing.T, ref, instance, generation string, opts 
 	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) {
 		cfg.Manager = true
 		cfg.ProjectManager = opts.projectManager
-		cfg.testOnly.hubWatchRetryDelay = opts.retryDelay
-		cfg.testOnly.hubWatchStateOutageBudget = opts.outageBudget
+		cfg.clock = opts.clock
 	})
 	snapshot := managerWatchSnapshot(ref, instance, generation)
 	first := make(chan appwire.SessionWatchUpdate, 1)
@@ -3236,9 +3270,8 @@ func newProjectWatchSession(t *testing.T, ref string) (*Session, *projectWatchPe
 	t.Helper()
 	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) {
 		cfg.Manager, cfg.ProjectManager = true, true
-		cfg.testOnly.hubWatchRetryDelay = time.Second
 	})
-	root.jobManager.enqueue = root.enqueueJobNotification
+	root.jobManager.enqueue = root.jobNotifs.enqueue
 	peer := &projectWatchPeer{allowed: map[string]bool{ref: true}, managerRecoverClient: &managerRecoverClient{
 		view:    appwire.ManagerView{Ref: "local:manager", InstanceID: "manager", Manager: true, ProjectManager: true},
 		streams: make(chan chan appwire.SessionWatchUpdate, 2),
@@ -3296,14 +3329,14 @@ func TestProjectManagerWatchRecoversAfterMembershipReadFails(t *testing.T) {
 				synctest.Wait()
 				if phase != "individual snapshot" {
 					peer.failNext = true
-					got, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+					got, _, _ := root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 					if len(got) != 0 {
 						t.Errorf("failed membership check delivered %d frames", len(got))
 					}
 				}
 				<-time.After(2 * time.Second)
 				synctest.Wait()
-				got, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+				got, _, _ := root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 				if len(got) != 1 || got[0].Watch.state.Key.WatchID != id || !root.jobManager.hubWatchPresent(id) {
 					t.Fatalf("fresh deliveries=%d live=%t", len(got), root.jobManager.hubWatchPresent(id))
 				}
@@ -3319,7 +3352,7 @@ func TestProjectManagerWatchRecoversAfterMembershipReadFails(t *testing.T) {
 					Ref: other, InstanceID: "other", GenerationID: "3@other", EntryID: "fresh", CausalKnown: true,
 				}}
 				synctest.Wait()
-				got, _, _ = root.filterDeliverableJobNotifications(root.drainJobNotifications())
+				got, _, _ = root.filterDeliverableJobNotifications(root.jobNotifs.drain())
 				if len(got) != 1 || got[0].Watch.state.Key.WatchTarget != other || len(peer.watches) != 3 || len(peer.ended) != 1 {
 					t.Fatalf("other deliveries=%d subscriptions=%d canceled=%d", len(got), len(peer.watches), len(peer.ended))
 				}
@@ -3334,7 +3367,7 @@ func TestProjectManagerWatchRebindWaitsForCurrentMembership(t *testing.T) {
 		const ref = "remote:worker"
 		peer := &projectWatchPeer{allowed: map[string]bool{ref: true}}
 		fx := newOutageWatchFixture(t, ref, "worker-instance", "7@worker", outageWatchOptions{
-			projectManager: true, retryDelay: time.Second, outageBudget: 2 * time.Second, capacity: 3,
+			projectManager: true, capacity: 3,
 			client: func(base *managerRecoverClient) SessionHubClient {
 				peer.managerRecoverClient = base
 				return peer
@@ -3363,7 +3396,7 @@ func TestProjectManagerWatchRebindWaitsForCurrentMembership(t *testing.T) {
 			t.Fatalf("unconfirmed target: retained=%t resubscribed=%d", fx.jm.hubWatchPresent(fx.watchID), len(peer.watches))
 		}
 		peer.setAllowed(ref, true)
-		<-time.After(time.Second)
+		<-time.After(2 * time.Second)
 		synctest.Wait()
 		if len(peer.watches) != 1 {
 			t.Fatal("the new binding did not admit the watch")
@@ -3379,7 +3412,7 @@ func TestProjectManagerWatchRebindWaitsForCurrentMembership(t *testing.T) {
 		third <- fx.snapshot
 		peer.streams <- third
 		peer.setAllowed(ref, true)
-		<-time.After(time.Second)
+		<-time.After(2 * time.Second)
 		synctest.Wait()
 		if !fx.jm.hubWatchPresent(fx.watchID) || len(peer.watches) != 2 || len(third) != 0 {
 			t.Fatal("the watch did not recover from the fresh snapshot")
@@ -3464,7 +3497,7 @@ func TestProjectManagerWatchContinuationRebind(t *testing.T) {
 				second := make(chan appwire.SessionWatchUpdate, 1)
 				second <- appwire.SessionWatchUpdate{Metadata: snapshot.Metadata, Snapshot: &replay}
 				peer.streams <- second
-				<-time.After(time.Second)
+				<-time.After(2 * time.Second)
 				synctest.Wait()
 				completed := countWatchSends(t, root.jobManager, id, "worker/7@worker/terminal:B:communicate:completed")
 				ends = countWatchSends(t, root.jobManager, id, ref+"#ended")

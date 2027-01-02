@@ -210,7 +210,7 @@ func TestUsageLimitWaitsInsideTheModelCall(t *testing.T) {
 		t.Fatalf("goal after the wait = %+v, want its continuations to have run", snap)
 	}
 	_, _ = s.ProcessInputKind(context.Background(), "", nil, EntryNotification)
-	if got := s.jobNotificationsDelivered(); got != 1 {
+	if got := s.jobNotifs.deliveredCount(); got != 1 {
 		t.Fatalf("job notifications delivered = %d, want the one queued during the wait delivered once", got)
 	}
 	if !requestsContain(adapterRequests(adapter)[1:], "job_quota") {
@@ -748,7 +748,7 @@ func TestDelegateFinalizationTurnWaitsForQuota(t *testing.T) {
 	if status == SubagentFailed || fatal {
 		t.Fatalf("delegate after the reset: status=%q fatal-gated=%t, want it finished without failing", status, fatal)
 	}
-	if got := s.jobNotificationsDelivered(); got != 1 {
+	if got := s.jobNotifs.deliveredCount(); got != 1 {
 		t.Fatalf("job notifications delivered = %d, want the completion delivered once", got)
 	}
 	if !requestsContain(adapterRequests(adapter)[limited:], "job_owned_done") {
@@ -794,7 +794,7 @@ func TestIdleDelegateNotificationDriveWaitsForQuota(t *testing.T) {
 	if fatal {
 		t.Fatal("the drive turn that waited for quota gated the delegate as fatally failed")
 	}
-	if got := sub.sess.jobNotificationsDelivered(); got != 1 {
+	if got := sub.sess.jobNotifs.deliveredCount(); got != 1 {
 		t.Fatalf("job notifications delivered = %d, want the one the drive carried", got)
 	}
 }
@@ -875,7 +875,7 @@ func TestWaitingDriveGivesBackItsDriveSlot(t *testing.T) {
 	if !root.driveSubagentNotificationTurn(healthy) {
 		t.Fatal("a healthy child's drive could not launch: the waiting drive kept the only drive slot")
 	}
-	testwait.Until(t, "the healthy child's drive delivers", func() bool { return healthy.sess.jobNotificationsDelivered() == 1 })
+	testwait.Until(t, "the healthy child's drive delivers", func() bool { return healthy.sess.jobNotifs.deliveredCount() == 1 })
 	testwait.Until(t, "the healthy drive ends", func() bool { return !driving(healthy) })
 	if !limited.sess.waitingForQuota() {
 		t.Fatal("the limited child stopped waiting while its limit holds")
@@ -883,7 +883,7 @@ func TestWaitingDriveGivesBackItsDriveSlot(t *testing.T) {
 
 	adapter.limited.Store(false)
 	reachReset(clk)
-	testwait.Until(t, "the limited child's drive delivers after the reset", func() bool { return limited.sess.jobNotificationsDelivered() == 1 })
+	testwait.Until(t, "the limited child's drive delivers after the reset", func() bool { return limited.sess.jobNotifs.deliveredCount() == 1 })
 	testwait.Until(t, "the limited drive ends", func() bool { return !driving(limited) })
 	if got := adapter.refused.Load(); got != 1 {
 		t.Fatalf("requests against the limit = %d, want only the one that began the wait", got)
@@ -953,7 +953,7 @@ func TestNotificationArrivingDuringAWaitIsDeliveredOnce(t *testing.T) {
 	if run.err != nil {
 		t.Fatalf("the notification turn after the reset: %v", run.err)
 	}
-	if got := s.jobNotificationsDelivered(); got != 2 {
+	if got := s.jobNotifs.deliveredCount(); got != 2 {
 		t.Fatalf("job notifications delivered = %d, want each of the two delivered once", got)
 	}
 	reqs := adapterRequests(adapter)
@@ -1146,7 +1146,7 @@ func TestDriveHungTurnBoundStartsOverWhenAWaitEnds(t *testing.T) {
 	if fatal {
 		t.Fatal("the hung-turn bound cut loose a turn that had worked two minutes since its wait")
 	}
-	if got := sub.sess.jobNotificationsDelivered(); got != 1 {
+	if got := sub.sess.jobNotifs.deliveredCount(); got != 1 {
 		t.Fatalf("job notifications delivered = %d, want the drive's one", got)
 	}
 }
@@ -1288,7 +1288,7 @@ func TestModelSwitchWhileWaitingFiltersThisTurnsEarlierReasoning(t *testing.T) {
 		t.Fatal("the retry lost the earlier round's progress update itself")
 	}
 	_, _ = s.ProcessInputKind(context.Background(), "", nil, EntryNotification)
-	if got := s.jobNotificationsDelivered(); got != 1 {
+	if got := s.jobNotifs.deliveredCount(); got != 1 {
 		t.Fatalf("job notifications delivered = %d, want the one queued during the wait delivered once", got)
 	}
 	if status, iterations, _ := s.GoalStatus(); status == string(goal.StatusBlocked) && iterations == 0 {
@@ -1358,7 +1358,7 @@ func TestCapacityReclamationDoesNotRaceALaunchingDrive(t *testing.T) {
 	if driven.sess.isClosingOrClosed() {
 		t.Fatal("a reclamation tore down the runtime a launching drive was about to run its turn on")
 	}
-	testwait.Until(t, "the drive delivers", func() bool { return driven.sess.jobNotificationsDelivered() == 1 && !driving(driven) })
+	testwait.Until(t, "the drive delivers", func() bool { return driven.sess.jobNotifs.deliveredCount() == 1 && !driving(driven) })
 	driven.mu.Lock()
 	fatal := driven.fatalRunGated
 	driven.mu.Unlock()

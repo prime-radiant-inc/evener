@@ -942,7 +942,7 @@ func (s *Session) hasInlineDrainableNotification() bool {
 	if s.hasAcceptedTerminalCommunicate() {
 		return false
 	}
-	return s.peekNotifications() > 0 || s.pendingRootDelegateAttention()
+	return s.jobNotifs.peek() > 0 || s.pendingRootDelegateAttention()
 }
 
 func (s *Session) hasInlineDrainableTerminalCompletion() bool {
@@ -952,9 +952,9 @@ func (s *Session) hasInlineDrainableTerminalCompletion() bool {
 	if s.pendingRootDelegateAttention() {
 		return true
 	}
-	s.pendingJobNotifsMu.Lock()
-	defer s.pendingJobNotifsMu.Unlock()
-	return s.jobNotifs.Has(delivery.JobNotificationKindTerminal)
+	s.jobNotifs.mu.Lock()
+	defer s.jobNotifs.mu.Unlock()
+	return s.jobNotifs.inbox.Has(delivery.JobNotificationKindTerminal)
 }
 
 func (s *Session) evaluateGoalProgress(ctx context.Context, eval goal.EvalState, loopDetected bool) (goal.ProgressVerdict, error) {

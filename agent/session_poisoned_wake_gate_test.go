@@ -1402,7 +1402,7 @@ func TestDriveChildrenSettlesTheForwardedPendingAfterAHandoff(t *testing.T) {
 		root.sendersWG.Wait()
 	})
 	seedForwardedChildPending(t, root.jobManager, "job_child_tail", child.ID())
-	child.enqueueJobNotification(delivery.JobNotification{JobID: "job_child_tail", Status: "completed"})
+	child.jobNotifs.enqueue(delivery.JobNotification{JobID: "job_child_tail", Status: "completed"})
 
 	root.driveChildrenWithUndeliveredAttention()
 	if state := forwardedPendingNotifyState(t, root.jobManager, "job_child_tail"); state != jobstore.NotifyDelivered {
@@ -1417,7 +1417,7 @@ func TestWakeEdgeDriveSkipsAChildTheDrainAbandoned(t *testing.T) {
 	f.requestStop(t)
 	f.setSubagentRunning(false)
 	seedForwardedChildPending(t, f.root.jobManager, "job_child_tail", f.child.ID())
-	f.child.enqueueJobNotification(delivery.JobNotification{JobID: "job_child_tail", Status: "completed"})
+	f.child.jobNotifs.enqueue(delivery.JobNotification{JobID: "job_child_tail", Status: "completed"})
 	sub := f.root.getSub(f.child.ID())
 	if sub == nil {
 		t.Fatal("child is not tracked")
@@ -1435,7 +1435,7 @@ func TestWakeEdgeDriveSkipsAChildTheDrainAbandoned(t *testing.T) {
 	if state := forwardedPendingNotifyState(t, f.root.jobManager, "job_child_tail"); state != jobstore.NotifyPending {
 		t.Fatalf("forwarded pending notify state = %q, want %q: the wake-edge drive ran a stop-gated child", state, jobstore.NotifyPending)
 	}
-	if got := f.child.peekNotifications(); got != 1 {
+	if got := f.child.jobNotifs.peek(); got != 1 {
 		t.Fatalf("child queued notifications = %d, want its notice left queued", got)
 	}
 }

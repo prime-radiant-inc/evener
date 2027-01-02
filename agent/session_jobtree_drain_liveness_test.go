@@ -1109,7 +1109,7 @@ func TestDrainProgressRestartsSecondContinuousWindow(t *testing.T) {
 	f := newWedgedDelegateFixture(t, "dlg_progress_resets_second")
 	progressed := make(chan struct{}, 1)
 	process := func(context.Context, string, []ImageAttachment, EntryKind) (string, error) {
-		f.root.drainJobNotifications()
+		f.root.jobNotifs.drain()
 		progressed <- struct{}{}
 		return "", nil
 	}
@@ -1126,7 +1126,7 @@ func TestDrainProgressRestartsSecondContinuousWindow(t *testing.T) {
 	}
 
 	f.clk.Advance(DrainStallTimeout - time.Nanosecond)
-	f.root.enqueueJobNotificationAndNotify(delivery.JobNotification{JobID: "job_progress", Status: "completed"})
+	f.root.jobNotifs.enqueueAndNotify(delivery.JobNotification{JobID: "job_progress", Status: "completed"}, f.root.notify)
 	d.releaseKick(t)
 	<-progressed
 	// The successful notification turn continues directly into the next pass;
@@ -1341,7 +1341,7 @@ func TestDrainDoesNotDriveAChildItHasAbandoned(t *testing.T) {
 	// drive is not blocked by the row's busy flags and the gate is what decides.
 	f.setSubagentRunning(false)
 	seedForwardedChildPending(t, f.root.jobManager, "job_child_tail", f.child.ID())
-	f.child.enqueueJobNotification(delivery.JobNotification{JobID: "job_child_tail", Status: "completed"})
+	f.child.jobNotifs.enqueue(delivery.JobNotification{JobID: "job_child_tail", Status: "completed"})
 
 	drainStartedAt := f.clk.Now()
 	f.clk.Advance(DrainStallTimeout)
@@ -1518,18 +1518,18 @@ func TestQuietYieldDrainArmsAbandonmentAfterAcceptedTerminalTurn(t *testing.T) {
 	// One queued notification drives the post-yield turn. The injected process
 	// stands in for that turn: it consumes the notification and accepts the
 	// terminal communicate the model's reply would have accepted.
-	f.root.pendingJobNotifsMu.Lock()
-	f.root.jobNotifs.Enqueue(delivery.JobNotification{
+	f.root.jobNotifs.mu.Lock()
+	f.root.jobNotifs.inbox.Enqueue(delivery.JobNotification{
 		Kind:   delivery.JobNotificationKindTerminal,
 		JobID:  "job_quiet_terminal",
 		Status: "completed",
 	})
-	f.root.pendingJobNotifsMu.Unlock()
+	f.root.jobNotifs.mu.Unlock()
 	turnRan := make(chan struct{}, 1)
 	process := func(context.Context, string, []ImageAttachment, EntryKind) (string, error) {
-		f.root.pendingJobNotifsMu.Lock()
-		f.root.jobNotifs.Drain()
-		f.root.pendingJobNotifsMu.Unlock()
+		f.root.jobNotifs.mu.Lock()
+		f.root.jobNotifs.inbox.Drain()
+		f.root.jobNotifs.mu.Unlock()
 		f.root.acceptTerminalCommunicate()
 		select {
 		case turnRan <- struct{}{}:
@@ -2459,7 +2459,7 @@ func outstandingWorkReasons(s *Session) []string {
 			reasons = append(reasons, "hasPendingWatchSends")
 		}
 	}
-	if n := s.peekNotifications(); n > 0 {
+	if n := s.jobNotifs.peek(); n > 0 {
 		reasons = append(reasons, fmt.Sprintf("peekNotifications=%d", n))
 	}
 	if s.hasPendingRootDelegateAttention() {
@@ -2954,9 +2954,9 @@ func TestRematerializeOwnedDrainJobPendings(t *testing.T) {
 	if err := sess.rematerializeDurablePendings(); err != nil {
 		t.Fatalf("rematerializeDurablePendings: %v", err)
 	}
-	sess.pendingJobNotifsMu.Lock()
-	got := pendingJobNotifications(&sess.jobNotifs)
-	sess.pendingJobNotifsMu.Unlock()
+	sess.jobNotifs.mu.Lock()
+	got := pendingJobNotifications(&sess.jobNotifs.inbox)
+	sess.jobNotifs.mu.Unlock()
 	if len(got) != 1 {
 		t.Fatalf("rematerialized notifications = %+v, want one owned shell", got)
 	}
@@ -2995,7 +2995,7 @@ func TestDrainSettlesRootDurableOnlyPending(t *testing.T) {
 			sess := newSession(t, withSteps(steps...), withConfig(SessionConfig{}))
 			jm := sess.jobManager
 			seedOwnedDurablePending(t, jm, tt.jobID, tt.typ)
-			if p := sess.peekNotifications(); p != 0 {
+			if p := sess.jobNotifs.peek(); p != 0 {
 				t.Fatalf("precondition: expected empty in-memory queue, got %d", p)
 			}
 			if n, err := jm.outstandingDrainJobCount(); err != nil || n != 1 {
@@ -3008,7 +3008,7 @@ func TestDrainSettlesRootDurableOnlyPending(t *testing.T) {
 				t.Fatalf("DrainJobTree wedged on a durable-only pending: %v", err)
 			}
 			requireNotificationState(t, jm, tt.jobID, jobstore.NotifyDelivered)
-			if p := sess.peekNotifications(); p != 0 {
+			if p := sess.jobNotifs.peek(); p != 0 {
 				t.Fatalf("expected 0 pending notifications after drain, got %d", p)
 			}
 		})
@@ -3125,7 +3125,7 @@ func TestDrainSettlesChildDurableOnlyPending(t *testing.T) {
 			}()
 
 			seedOwnedDurablePending(t, child.jobManager, tt.jobID, tt.typ)
-			if p := child.peekNotifications(); p != 0 {
+			if p := child.jobNotifs.peek(); p != 0 {
 				t.Fatalf("precondition: child in-memory queue must be empty, got %d", p)
 			}
 
@@ -3255,7 +3255,7 @@ func TestDrainJobTreeWaitsForRunningDelegate(t *testing.T) {
 		t.Fatalf("tree remains outstanding after delegate drain: outstanding=%v err=%v reasons=%v",
 			outstanding, err, outstandingWorkReasons(sess))
 	}
-	if p := sess.peekNotifications(); p != 0 {
+	if p := sess.jobNotifs.peek(); p != 0 {
 		t.Fatalf("expected 0 pending notifications after drain, got %d", p)
 	}
 }
@@ -3323,7 +3323,7 @@ func TestDrainJobTreeWaitsForForegroundPromotedShell(t *testing.T) {
 	if n, err := sess.jobManager.outstandingDrainJobCount(); err != nil || n != 0 {
 		t.Fatalf("outstanding drain jobs after drain = %d (err %v), want 0", n, err)
 	}
-	if pending := sess.peekNotifications(); pending != 0 {
+	if pending := sess.jobNotifs.peek(); pending != 0 {
 		t.Fatalf("queued notifications after drain = %d, want 0", pending)
 	}
 }

@@ -77,7 +77,7 @@ func TestDelegateResourceSupervision_CommittedSendStartRollbackRedrivesBoth(t *t
 			// Both kinds of dropped wake arrive with the claim held: a queued
 			// child notification fires the wake edge, the armed attention fires
 			// it again, and the claim refuses each.
-			candidate.sess.enqueueJobNotification(delivery.JobNotification{
+			candidate.sess.jobNotifs.enqueue(delivery.JobNotification{
 				Kind:   delivery.JobNotificationKindWatch,
 				JobID:  "redrive-both-wake",
 				Status: delivery.JobNotificationEventWatch,
@@ -90,8 +90,8 @@ func TestDelegateResourceSupervision_CommittedSendStartRollbackRedrivesBoth(t *t
 			}
 			mu.Lock()
 			claimSeen = true
-			bothPending = root.childCommittedSendStart(childSessionID) &&
-				candidate.sess.peekNotifications() > 0 && len(pending) > 0
+			bothPending = root.childCommittedSend.held(childSessionID) &&
+				candidate.sess.jobNotifs.peek() > 0 && len(pending) > 0
 			mu.Unlock()
 			// Fail the send after the claim so the non-handoff rollback owns the
 			// re-drive.
@@ -122,7 +122,7 @@ func TestDelegateResourceSupervision_CommittedSendStartRollbackRedrivesBoth(t *t
 		if err != nil {
 			return false
 		}
-		return len(pending) == 0 && sub.sess.peekNotifications() == 0
+		return len(pending) == 0 && sub.sess.jobNotifs.peek() == 0
 	})
 	waitForStableSupervisionRun(t, root, fixture.childID)
 }
@@ -493,7 +493,7 @@ func TestDelegateResourceSupervision_AttentionNotificationRemainsNoAction(t *tes
 	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
 		func(llm.Request) llm.Response {
-			root.subagents.get(fixture.childID).sess.enqueueJobNotification(delivery.JobNotification{
+			root.subagents.get(fixture.childID).sess.jobNotifs.enqueue(delivery.JobNotification{
 				Kind:   delivery.JobNotificationKindWatch,
 				JobID:  "system-only",
 				Status: delivery.JobNotificationEventWatch,
@@ -667,7 +667,7 @@ func TestDelegateResourceSupervision_CompletionGateRecoversEveryCleanExit(t *tes
 				updateSessionTestConfig(sub.sess, func(cfg *testConfig) {
 					cfg.subagentNudgeSelected = func(updated bool) { nudgeUpdate <- updated }
 				})
-				sub.sess.enqueueJobNotification(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, JobID: "watch-test", Status: delivery.JobNotificationEventWatch})
+				sub.sess.jobNotifs.enqueue(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, JobID: "watch-test", Status: delivery.JobNotificationEventWatch})
 				return agenttest.CommunicateResponse(false, "work before notification")
 			},
 			func(llm.Request) llm.Response {
@@ -781,7 +781,7 @@ func TestDelegateResourceSupervision_CompletionGateRecoversEveryCleanExit(t *tes
 		fixture.adapter.setSteps([]func(llm.Request) llm.Response{
 			func(llm.Request) llm.Response {
 				sub := root.subagents.get(fixture.childID)
-				sub.sess.enqueueJobNotification(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, JobID: "post-drain", Status: delivery.JobNotificationEventWatch})
+				sub.sess.jobNotifs.enqueue(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, JobID: "post-drain", Status: delivery.JobNotificationEventWatch})
 				return agenttest.CommunicateResponse(false, "handoff")
 			},
 			func(llm.Request) llm.Response {

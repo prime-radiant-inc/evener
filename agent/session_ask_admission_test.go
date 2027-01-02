@@ -1993,8 +1993,8 @@ func TestFailedReplyResendsNotificationWakeRefusedByAsk(t *testing.T) {
 					t.Errorf("%s recorded delivered %d times, want 1", id, n)
 				}
 			}
-			if f.wakes.Load() != 0 || f.peekNotifications() != 0 {
-				t.Errorf("after delivery: wakes = %d, owed = %d, want none", f.wakes.Load(), f.peekNotifications())
+			if f.wakes.Load() != 0 || f.jobNotifs.peek() != 0 {
+				t.Errorf("after delivery: wakes = %d, owed = %d, want none", f.wakes.Load(), f.jobNotifs.peek())
 			}
 		})
 	}
@@ -2077,7 +2077,7 @@ func TestCancelledReplySendsNoNotificationWake(t *testing.T) {
 	if got := f.wakes.Load(); got != 0 {
 		t.Fatalf("wakes after a cancelled turn = %d, want 0", got)
 	}
-	if got := f.peekNotifications(); got != 1 {
+	if got := f.jobNotifs.peek(); got != 1 {
 		t.Fatalf("owed notifications = %d, want 1", got)
 	}
 }
@@ -2130,8 +2130,8 @@ func TestReplyAHookStoppedResendsTheRefusedWakeOnlyIfTheModelReadIt(t *testing.T
 			if n := notificationDeliveredCount(t, f.jobManager, "job_a"); n != 1 {
 				t.Errorf("the notice was delivered %d times, want once", n)
 			}
-			if f.wakes.Load() != 0 || f.peekNotifications() != 0 {
-				t.Errorf("after delivery: wakes = %d, owed = %d, want none", f.wakes.Load(), f.peekNotifications())
+			if f.wakes.Load() != 0 || f.jobNotifs.peek() != 0 {
+				t.Errorf("after delivery: wakes = %d, owed = %d, want none", f.wakes.Load(), f.jobNotifs.peek())
 			}
 		})
 	}
@@ -2182,8 +2182,8 @@ func TestAJobThatEndsBehindAStoppedPromptWaitsForTheNextInput(t *testing.T) {
 			if n := notificationDeliveredCount(t, f.jobManager, "job_a"); n != 1 {
 				t.Errorf("the notice was delivered %d times, want once", n)
 			}
-			if f.wakes.Load() != 0 || f.peekNotifications() != 0 {
-				t.Errorf("after delivery: wakes = %d, owed = %d, want none", f.wakes.Load(), f.peekNotifications())
+			if f.wakes.Load() != 0 || f.jobNotifs.peek() != 0 {
+				t.Errorf("after delivery: wakes = %d, owed = %d, want none", f.wakes.Load(), f.jobNotifs.peek())
 			}
 		})
 	}
@@ -2229,8 +2229,8 @@ func TestANoticeBehindAStoppedPromptGoesOutWhenTheNextInputFails(t *testing.T) {
 			if n := notificationDeliveredCount(t, f.jobManager, "job_a"); n != 1 {
 				t.Errorf("the notice was delivered %d times, want once", n)
 			}
-			if f.wakes.Load() != 0 || f.peekNotifications() != 0 {
-				t.Errorf("after delivery: wakes = %d, owed = %d, want none", f.wakes.Load(), f.peekNotifications())
+			if f.wakes.Load() != 0 || f.jobNotifs.peek() != 0 {
+				t.Errorf("after delivery: wakes = %d, owed = %d, want none", f.wakes.Load(), f.jobNotifs.peek())
 			}
 		})
 	}

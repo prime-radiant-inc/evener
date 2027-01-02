@@ -237,7 +237,7 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 	committedChildID := strings.TrimSpace(reservation.descriptor.ChildSessionID)
 	committedClaimHeld := false
 	if committedChildID != "" {
-		if !s.claimChildCommittedSendStart(committedChildID) {
+		if !s.childCommittedSend.claim(committedChildID) {
 			return abortStart(busyBecause(delegateBusyConcurrentSend))
 		}
 		committedClaimHeld = true
@@ -247,7 +247,7 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 			if observer := s.cfg.testOnly.delegateSendRollbackBeforeRedrive; observer != nil {
 				observer(committedChildID)
 			}
-			s.releaseChildCommittedSendStart(committedChildID)
+			s.childCommittedSend.release(committedChildID)
 			// The claim refused every drive for the claimed child that landed
 			// while it was held -- a child notification arriving mid-window runs
 			// the child's notify, driveChildIfNotStopGated, which returns early on
@@ -420,7 +420,7 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 	// on the run itself; the id-keyed claim has done its job and is released. The
 	// deferred release sees committedClaimHeld false and does nothing.
 	if committedClaimHeld {
-		s.releaseChildCommittedSendStart(committedChildID)
+		s.childCommittedSend.release(committedChildID)
 		committedClaimHeld = false
 	}
 	s.launchSubagentRun(runCtx, sub, runCancel, message, descriptorProvenance(started.descriptor))

@@ -540,7 +540,7 @@ func requireSessionLockNames(t *testing.T, s *Session) {
 		"Session.modelSwitchPublishMu":  &s.modelSwitchPublishMu.Identity,
 		"Session.attentionMu":           &s.attentionMu.Identity,
 		"executionAnnouncements.mu":     s.announcements.LockIdentity(),
-		"Session.pendingJobNotifsMu":    &s.pendingJobNotifsMu.Identity,
+		"Session.pendingJobNotifsMu":    &s.jobNotifs.mu.Identity,
 	} {
 		if lock.Rule != name || lock.Tracer != s.lockTracer {
 			t.Errorf("%s: got %q on tracer %p, want session tracer %p", name, lock.Rule, lock.Tracer, s.lockTracer)
@@ -951,7 +951,7 @@ func observeChildJobWatch(t *testing.T, rec *lockRecorder) {
 	requireWatchDelivered(t, root)
 	snap := rec.requireAcquired(t, "jobManager.mu", "jobManager.watchNotifyMu", "Session.pendingJobNotifsMu", "delegateTreeController.mu")
 	snap.requireOrdered(t, &root.delegateController.mu, &child.jobManager.mu)
-	snap.requireOrdered(t, &child.jobManager.watchNotifyMu, &root.pendingJobNotifsMu)
+	snap.requireOrdered(t, &child.jobManager.watchNotifyMu, &root.jobNotifs.mu)
 }
 
 // startWatchedShell keeps the job live until the root holds its watch. The
@@ -993,13 +993,13 @@ func startWatchedShell(t *testing.T, root, owner *Session) func() {
 
 func requireWatchDelivered(t *testing.T, root *Session) {
 	t.Helper()
-	pending := root.peekNotifications()
-	before := root.jobNotificationsDelivered()
+	pending := root.jobNotifs.peek()
+	before := root.jobNotifs.deliveredCount()
 	if _, err := root.DrainJobTree(tripwireCtx(t)); err != nil {
 		t.Fatal(err)
 	}
-	delivered := root.jobNotificationsDelivered() - before
-	if left := root.peekNotifications(); delivered == 0 || delivered != uint64(pending) || left != 0 {
+	delivered := root.jobNotifs.deliveredCount() - before
+	if left := root.jobNotifs.peek(); delivered == 0 || delivered != uint64(pending) || left != 0 {
 		t.Fatalf("root delivered %d of %d job notifications; %d still pending", delivered, pending, left)
 	}
 }
@@ -2407,7 +2407,7 @@ const notificationDrainCap = 8
 func drainJobNotificationTurns(sess *Session) {
 	ctx, cancel := context.WithTimeout(context.Background(), lifecycleCallTimeout)
 	defer cancel()
-	for i := 0; i < notificationDrainCap && sess.peekNotifications() > 0; i++ {
+	for i := 0; i < notificationDrainCap && sess.jobNotifs.peek() > 0; i++ {
 		_, _ = sess.ProcessInputKind(ctx, "", nil, EntryNotification)
 	}
 }

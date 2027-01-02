@@ -1577,7 +1577,7 @@ func TestReconcileOnRestoreRequeuesTerminalNotifications(t *testing.T) {
 			}
 			defer sess.Close()
 
-			if got := sess.peekNotifications(); got != 1 {
+			if got := sess.jobNotifs.peek(); got != 1 {
 				t.Fatalf("peekNotifications = %d, want 1", got)
 			}
 			var wakes int
@@ -1641,7 +1641,7 @@ func TestJobManagerNotificationCallbackWakesSession(t *testing.T) {
 	sess.SetNotifyFunc(func() { wakes++ })
 	sess.jobManager.enqueue(delivery.JobNotification{JobID: "job_done"})
 
-	if got := sess.peekNotifications(); got != 1 {
+	if got := sess.jobNotifs.peek(); got != 1 {
 		t.Fatalf("peekNotifications = %d, want 1", got)
 	}
 	if wakes != 1 {
@@ -1666,13 +1666,13 @@ func TestJobManagerNotificationCallbackRegistrationRace(t *testing.T) {
 		}
 	}()
 	for range 100 {
-		sess.enqueueJobNotificationAndNotify(delivery.JobNotification{JobID: "job_done"})
+		sess.jobNotifs.enqueueAndNotify(delivery.JobNotification{JobID: "job_done"}, sess.notify)
 	}
 	<-done
 
 	// All 100 notifications must have been enqueued without corruption despite
 	// concurrent SetNotifyFunc toggle (tests pendingJobNotifsMu correctness).
-	if got := sess.peekNotifications(); got != 100 {
+	if got := sess.jobNotifs.peek(); got != 100 {
 		t.Fatalf("peekNotifications = %d, want 100", got)
 	}
 	// A late-registered notifyFunc must fire immediately when notifications are

@@ -264,12 +264,12 @@ func (s *Session) retirementEvidence() ([]RetirementBlocker, error) {
 	if s.jobManager != nil {
 		jobs := s.jobManager.retirementObservation(false)
 		if s.cfg.ToolsOnlyChild {
-			s.pendingJobNotifsMu.Lock()
-			jobs.ChildCompletions = s.jobNotifs.QueuedCompletions()
-			if len(jobs.ChildCompletions) != s.jobNotifs.Owed() {
+			s.jobNotifs.mu.Lock()
+			jobs.ChildCompletions = s.jobNotifs.inbox.QueuedCompletions()
+			if len(jobs.ChildCompletions) != s.jobNotifs.inbox.Owed() {
 				blockers = append(blockers, RetirementBlocker{Category: "notification", SessionID: s.id})
 			}
-			s.pendingJobNotifsMu.Unlock()
+			s.jobNotifs.mu.Unlock()
 		}
 		local, err := jobs.Evidence(s.id)
 		blockers = append(blockers, local...)
@@ -391,13 +391,13 @@ func (s *Session) retirementLocalBlockersWithNaming(includeNaming bool) []Retire
 		blockers = append(blockers, RetirementBlocker{Category: "autonomous", SessionID: s.id})
 	}
 	s.mu.Unlock()
-	s.pendingJobNotifsMu.Lock()
-	retry := s.jobNotifs.RetryState()
+	s.jobNotifs.mu.Lock()
+	retry := s.jobNotifs.inbox.RetryState()
 	// The full check matches child notices against their durable generations.
-	if (!s.cfg.ToolsOnlyChild && s.jobNotifs.Owed() != 0) || retry.Active() || s.jobNotifyCallbacks != 0 {
+	if (!s.cfg.ToolsOnlyChild && s.jobNotifs.inbox.Owed() != 0) || retry.Active() || s.jobNotifs.callbacks != 0 {
 		blockers = append(blockers, RetirementBlocker{Category: "notification", SessionID: s.id})
 	}
-	s.pendingJobNotifsMu.Unlock()
+	s.jobNotifs.mu.Unlock()
 	return blockers
 }
 
