@@ -253,11 +253,21 @@ final class DockTests: EvenerUITestCase {
         // Nothing to send yet, and nothing running to stop.
         XCTAssertFalse(waitFor("dock.send").isEnabled)
         XCTAssertFalse(element("dock.stop").exists)
+        // The scroll content stops at the system rail. The scroll view extends under it.
+        let scroll = waitFor("transcript").scrollViews.firstMatch
+        let content = scroll.children(matching: .other).firstMatch.frame
+        let composer = waitFor("dock.composer")
+        let resting = composer.frame
         shot("dock-idle")
 
         type(message, into: "dock.field")
+        waitForKeyboard()
         XCTAssertTrue(element("dock.send").isEnabled)
         shot("dock-idle-typed")
+        for frame in [resting, composer.frame] {
+            XCTAssertEqual(frame.minX, content.minX, accuracy: 1)
+            XCTAssertEqual(frame.maxX, content.maxX, accuracy: 1)
+        }
         tap("dock.send")
 
         // The draft is the message now, and the message reaches the

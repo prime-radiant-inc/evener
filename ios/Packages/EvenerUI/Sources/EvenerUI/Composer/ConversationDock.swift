@@ -81,8 +81,10 @@ struct ConversationDock: View {
                 // first row to share cannot float up across the fold: the
                 // scroll's slot holds its line above the composer instead.
                 .frame(minHeight: reservesTriageLine ? Metrics.minimumTarget + Self.floatingClearance : 0)
+                .padding(.horizontal, Metrics.pageMargin)
                 // In a short window, permission actions sit beside the
                 // composer. One layout keeps the field's keyboard in place.
+                let companionEdges: Edge.Set = verticalSizeClass == .compact && showsComposer ? .leading : .horizontal
                 let essentials =
                     verticalSizeClass == .compact
                     ? AnyLayout(HStackLayout(alignment: .bottom, spacing: Self.gap))
@@ -93,15 +95,19 @@ struct ConversationDock: View {
                             .fixedSize(horizontal: verticalSizeClass == .compact, vertical: true)
                             .accessibilityElement(children: .contain)
                             .accessibilityIdentifier("dock.decisions")
+                            .padding(companionEdges, Metrics.pageMargin)
                     }
                     if showsComposer {
                         // The composer keeps its whole height whatever is above it.
                         HarnessReconnectBar(scope: scope)
+                            .padding(companionEdges, Metrics.pageMargin)
                         HarnessFailureBar(scope: scope)
+                            .padding(companionEdges, Metrics.pageMargin)
                         ComposerBar(scope: scope)
                             .fixedSize(horizontal: false, vertical: true)
                     } else if showsStop || (showsStopWhenDivided && room?.sharedWithTranscript == false) {
                         DockStop(scope: scope)
+                            .padding(.horizontal, Metrics.pageMargin)
                     }
                 }
                 .onGeometryChange(for: CGFloat.self) { proxy in
@@ -116,7 +122,6 @@ struct ConversationDock: View {
         // may already have appeared.
         .onAppear { scope.transcript.dockShowsWaiting = showsWaiting }
         .onChange(of: showsWaiting) { scope.transcript.dockShowsWaiting = showsWaiting }
-        .padding(.horizontal, Metrics.pageMargin)
         .padding(.top, Self.topInset)
         .padding(.bottom, Self.bottomInset)
         // The triage button floats over the transcript's last line and the
@@ -216,7 +221,7 @@ struct ConversationDock: View {
     static let floatingClearance: CGFloat = 10
     /// The trailing edge the floating triage button keeps for itself: its tap
     /// target, the edge inset it carries, and a gap before the content. The
-    /// reserve sits inside the dock's outer inset, so the content clears the
+    /// reserve sits inside the first row's inset, so the content clears the
     /// button by the inset and the gap together.
     private static let triageReserve: CGFloat = Metrics.minimumTarget + triageEdgeInset + gap
 
