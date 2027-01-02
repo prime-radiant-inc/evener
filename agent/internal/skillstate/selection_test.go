@@ -212,3 +212,47 @@ func TestSkillInventorySummaries_SortedWithDescriptionFallback(t *testing.T) {
 		t.Fatalf("InventoryNames = %v, want canonical order", names)
 	}
 }
+
+// TestCompactContext_SchemaAcceptsNullArguments pins the two documented
+// nullable arguments at the schema level. reload_skills' shape and the absence
+// of a required note_to_self are pinned in
+// TestSkillReloadSelection_CompactToolSchemaShape.
+func TestCompactContext_SchemaAcceptsNullArguments(t *testing.T) {
+	t.Parallel()
+
+	props, ok := DefCompact().Parameters["properties"].(map[string]any)
+	if !ok {
+		t.Fatalf("compact_context properties = %T, want map[string]any", DefCompact().Parameters["properties"])
+	}
+	for _, key := range []string{"note_to_self", "compaction_instructions"} {
+		prop, ok := props[key].(map[string]any)
+		if !ok {
+			t.Fatalf("compact_context missing %q; got properties %v", key, props)
+		}
+		types, ok := prop["type"].([]string)
+		if !ok {
+			t.Fatalf("%s type = %#v (%T), want a []string type list", key, prop["type"], prop["type"])
+		}
+		if !slices.Contains(types, "string") || !slices.Contains(types, "null") {
+			t.Errorf("%s schema type %v, want string-or-null", key, types)
+		}
+	}
+}
+
+func TestPredictionMessage(t *testing.T) {
+	t.Parallel()
+	pinnedLight := PredictionMessage(false, LowPressurePredict-0.1, false)
+	clearedLight := PredictionMessage(true, LowPressurePredict-0.1, false)
+	if pinnedLight == "" || pinnedLight == clearedLight {
+		t.Fatalf("pinned-light: %q, cleared-light: %q", pinnedLight, clearedLight)
+	}
+	pinnedLightFoldable := PredictionMessage(false, LowPressurePredict-0.1, true)
+	wantSeam := PredictionMessage(false, LowPressurePredict+0.1, true)
+	if pinnedLightFoldable != wantSeam || pinnedLightFoldable == pinnedLight {
+		t.Fatalf("pinned-light-foldable: %q, want %q (diff from %q)", pinnedLightFoldable, wantSeam, pinnedLight)
+	}
+	clearedHeavy := PredictionMessage(true, LowPressurePredict+0.1, true)
+	if clearedHeavy == "" || clearedHeavy == wantSeam || clearedHeavy == clearedLight {
+		t.Fatalf("cleared-heavy: %q", clearedHeavy)
+	}
+}

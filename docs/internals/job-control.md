@@ -732,7 +732,7 @@ channel lets the [end-turn warning](../../agent/session_tools_jobs.go)
 list live PIDs without guessing from a recycled number. The process
 stays outside both the managed job table and environment cleanup.
 
-The native direct tool uses `detachSupportedBy`. It omits detached
+The native direct tool uses `shelltool.DetachSupported`. It omits detached
 mode if the environment has no capability reporter.
 
 - [Session definitions](../../agent/session_tool_definitions.go)
@@ -748,7 +748,7 @@ mode if the environment has no capability reporter.
   exports [registry definitions](../../agent/tools_only.go) for
   the tools it serves. Either route can list a mode the sandbox
   wrapper will refuse.
-- [Call diagnostics](../../agent/session_tools_shell.go) narrow the
+- [Call diagnostics](../../agent/internal/shelltool/handler.go) narrow the
   mode choices for repair. The registry still validates the full
   enum. A valid request that reaches a wrapped local environment
   fails with `ErrDetachUnsupported` before process creation.

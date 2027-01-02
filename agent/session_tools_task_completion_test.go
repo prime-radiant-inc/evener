@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/tool"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/llm"
 )
@@ -257,17 +258,42 @@ func parseTaskCompletionLLMPayload(t *testing.T, message llm.Message) taskComple
 
 func TestTaskTool_UpdateCompletionUsesLegacySteerFallback(t *testing.T) {
 	t.Parallel()
-	h := newTaskToolHarness(t, []taskpkg.TaskInput{{Description: "finish", Prompt: "finish"}})
-	h.seedStatus(t, 1, taskpkg.TaskInProgress)
-
-	result := h.update(t, map[string]any{"id": 1, "status": "done"})
+	store := taskpkg.NewTaskStore(t.TempDir(), "task-tool")
+	if _, err := store.Append([]taskpkg.TaskInput{{Description: "finish", Prompt: "finish"}}); err != nil {
+		t.Fatalf("append tasks: %v", err)
+	}
+	if _, err := store.Update([]taskpkg.TaskUpdate{{ID: 1, Status: taskpkg.TaskInProgress}}); err != nil {
+		t.Fatalf("seed task 1 in_progress: %v", err)
+	}
+	var steers []string
+	deps := &toolDeps{
+		emit: func(events.EventData) {},
+		steer: func(text, _ string) error {
+			steers = append(steers, text)
+			return nil
+		},
+		resultToolName: func() string { return "communicate" },
+		taskGuard: taskGuard{
+			getOrCreateTaskStore: func() *taskpkg.TaskStore { return store },
+			markUsed:             func() {},
+		},
+	}
+	reg := tool.NewRegistry()
+	if err := registerTaskTools(reg, deps); err != nil {
+		t.Fatal(err)
+	}
+	result := reg.ExecuteCall(context.Background(), nil, llm.ToolCallData{
+		ID:        "task-call",
+		Name:      "task_list",
+		Arguments: json.RawMessage(`{"update":[{"id":1,"status":"done"}]}`),
+	})
 	if result.IsError {
 		t.Fatalf("done update failed: %s", result.Output)
 	}
-	if len(h.steers) != 1 {
-		t.Fatalf("legacy completion steering count = %d, want 1", len(h.steers))
+	if len(steers) != 1 {
+		t.Fatalf("legacy completion steering count = %d, want 1", len(steers))
 	}
-	payload := parseTaskCompletionLLMPayload(t, llm.User(h.steers[0]))
+	payload := parseTaskCompletionLLMPayload(t, llm.User(steers[0]))
 	if payload.CompletionState != "ready_for_final_output" || len(payload.BlockingDelegateIDs) != 0 {
 		t.Fatalf("legacy completion payload = %+v, want ready with no blocking delegates", payload)
 	}

@@ -2,14 +2,11 @@ package agent
 
 import (
 	"context"
-	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
 
@@ -17,14 +14,6 @@ func (jm *jobManager) setParentJobID(jobID string) {
 	jm.mu.Lock()
 	jm.parentJobID = jobID
 	jm.mu.Unlock()
-}
-
-func projectStableLiveActivityTree(clock *supervision.JobActivityClock, rootID string, load func() (*activitySessionSnapshot, int, int, error)) (appwire.JobActivityTree, error) {
-	return projectStableLiveActivityTreeAt(clock, rootID, time.Now().UTC(), load)
-}
-
-func projectActivitySession(snapshot activitySessionSnapshot, budget *activityBudget) appwire.JobActivitySession {
-	return projectActivitySessionAt(snapshot, budget, 0, nil, 0)
 }
 
 func delegateQuietAttentionID(lease delegateLease) string {

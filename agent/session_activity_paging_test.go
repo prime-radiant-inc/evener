@@ -73,7 +73,7 @@ func TestSessionActivityPageBudgetEscapedRowsRemainReachable(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			read.budget = 1
+			read.deps.Budget = 1
 			var cold appwire.SessionActivityPage
 			var coldRows int
 			switch resource {
@@ -81,15 +81,15 @@ func TestSessionActivityPageBudgetEscapedRowsRemainReachable(t *testing.T) {
 				value, readErr := read.delegatesPage(t.Context(), params)
 				cold, coldRows, err = value.Page, len(value.Delegates), readErr
 			case "jobs":
-				value, readErr := read.jobsPage(t.Context(), params)
+				value, readErr := read.deps.JobsPage(t.Context(), params)
 				cold, coldRows, err = value.Page, len(value.Jobs), readErr
 			default:
-				value, readErr := read.watchesPage(t.Context(), params)
+				value, readErr := read.deps.WatchesPage(t.Context(), params)
 				cold, coldRows, err = value.Page, len(value.Watches), readErr
 			}
 			read.index.release()
-			if err != nil || read.budget != 0 || coldRows != 0 || cold.Complete || cold.NextCursor == "" {
-				t.Fatalf("single work unit leaked partial rows: budget=%d rows=%d page=%+v err=%v", read.budget, coldRows, cold, err)
+			if err != nil || read.deps.Budget != 0 || coldRows != 0 || cold.Complete || cold.NextCursor == "" {
+				t.Fatalf("single work unit leaked partial rows: budget=%d rows=%d page=%+v err=%v", read.deps.Budget, coldRows, cold, err)
 			}
 			params.Cursor = cold.NextCursor
 			seen := 0
@@ -687,10 +687,17 @@ func TestSessionActivityDelegatePageWork(t *testing.T) {
 		controller := &delegateTreeController{durable: state, activityKeys: activityquery.DelegateKeys(state)}
 		index := &sessionActivityIndex{controller: controller}
 		return testing.AllocsPerRun(5, func() {
-			read := sessionActivityRead{index: index, rootID: "root", scope: appwire.SessionActivityScopeSubtree, budget: activityMaxWorkUnits}
-			read.context.SessionID = "root"
-			token := activityquery.Token{SessionID: read.context.SessionID, Scope: read.scope, After: controller.activityKeys[size-1]}
-			rows, _, err := read.captureDelegateCandidates(t.Context(), appwire.SessionActivityListParams{Limit: 1}, token, &activityquery.Walk{})
+			read := sessionActivityRead{
+				index: index,
+				deps: activityquery.ReadDeps{
+					RootID:  "root",
+					Scope:   appwire.SessionActivityScopeSubtree,
+					Context: appwire.SessionActivityContext{SessionID: "root"},
+					Budget:  activityquery.MaxWorkUnits,
+				},
+			}
+			token := activityquery.Token{SessionID: read.deps.Context.SessionID, Scope: read.deps.Scope, After: controller.activityKeys[size-1]}
+			rows, _, err := read.captureLiveDelegateCandidates(t.Context(), appwire.SessionActivityListParams{Limit: 1}, token, &activityquery.Walk{})
 			if err != nil || len(rows) != 1 || !rows[0].Included || rows[0].Key != controller.activityKeys[size-2] {
 				t.Fatalf("continuation: rows=%v error=%v", rows, err)
 			}

@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
 	"primeradiant.com/evener/agent/internal/sysmsg"
+	"primeradiant.com/evener/agent/internal/tasktool"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
@@ -208,7 +209,7 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 			}
 			seeded = true
 			summary := task.Summarize(childStore.View())
-			child.emit(taskUpdatedData(summary, child.taskStoreOwnerSessionID(), epoch, revision))
+			child.emit(tasktool.UpdatedData(summary, child.taskStoreOwnerSessionID(), epoch, revision))
 			return nil
 		}); err != nil {
 			child.discardRestoredCandidate()

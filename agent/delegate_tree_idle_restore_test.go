@@ -2073,7 +2073,9 @@ func TestDelegateWatch_RunEndMissingReceiverTranscript(t *testing.T) {
 			created := delegateControllerCreatedEvent("dlg_receiver", "dlg_source")
 			desc := &created.Created.Descriptor
 			desc.ResolvedModel, desc.ResolvedProfileID = "test-model", "test-profile"
-			writeRawSessionMeta(t, schema.SessionMetaPath(c.stateDir, desc.ChildSessionID), schema.SessionMeta{ID: desc.ChildSessionID})
+			if err := schema.SaveSessionMeta(c.stateDir, schema.SessionMeta{ID: desc.ChildSessionID}); err != nil {
+				t.Fatal(err)
+			}
 			c.mu.Lock()
 			_, err := c.appendLocked(created)
 			c.mu.Unlock()

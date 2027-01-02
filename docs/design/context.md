@@ -149,7 +149,7 @@ facts that drop out of the recent window are allowed to fade.
 The `compact_context` tool parses `note_to_self`, `compaction_instructions`, and
 `reload_skills` (into a `schema.SkillReloadSelection`) and calls
 `deps.requestSkillCompaction(ctx, note, instructions, selection)`
-(`agent/session_tools_compact.go`). `requestSkillCompaction`
+(`agent/internal/skillstate/compact_tool.go`). `requestSkillCompaction`
 (`agent/session_skills.go`, delegating to `agent/internal/skillstate/compaction.go`) records the intent as a generation-owned
 `SkillCompactionOperation` with origin `forced`, carrying the note, instructions,
 and reload selection; it arms the transient round-tail trigger (`forceRequested`

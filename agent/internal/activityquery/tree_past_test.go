@@ -1,4 +1,4 @@
-package agent
+package activityquery
 
 import (
 	"context"
@@ -6,19 +6,104 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/activitybound"
 	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/apptranscript"
 )
+
+var (
+	testJobFoldCache      = jobstore.NewCache(256)
+	testDelegateFoldCache = delegatestore.NewFoldCache(64)
+	testUsageCache        = apptranscript.NewTurnCache()
+	testScanJob           = jobstore.ScanEventsFrom
+	testScanDelegate      = delegatestore.ScanEventsFrom
+)
+
+func testTreeCaches() TreeCaches {
+	return TreeCaches{
+		Jobs:         testJobFoldCache,
+		Delegates:    testDelegateFoldCache,
+		Usage:        testUsageCache,
+		ScanJob:      testScanJob,
+		ScanDelegate: testScanDelegate,
+	}
+}
+
+func testLoadJobActivityTree(ctx context.Context, stateDir, sessionID string, params appwire.JobsListParams) (appwire.JobActivityTree, error) {
+	return testTreeCaches().LoadJobActivityTree(ctx, stateDir, sessionID, params)
+}
+
+func testNewHistoricalCache(ctx context.Context, rootID string) *historicalCache {
+	return newHistoricalCache(ctx, testTreeCaches(), rootID)
+}
+
+func testLoadHistoricalBase(stateDir, sessionID string, required bool, cache *historicalCache) (loadedBase, error) {
+	return loadHistoricalBase(stateDir, sessionID, required, cache)
+}
+
+func testLoadHistoricalStableActivity(cache *historicalCache, stateDir, rootSessionID, creatorSessionID string) (map[string]DelegateRow, JournalState, []string, error) {
+	return loadHistoricalStableActivity(cache, stateDir, rootSessionID, creatorSessionID)
+}
+
+func testLoadStableWithAttention(ctx context.Context, stateDir, rootSessionID, sessionID string) (map[string]AttentionEntry, []string, error) {
+	return testTreeCaches().LoadStableActivityWithAttention(ctx, stateDir, rootSessionID, sessionID)
+}
+
+func testProjectStableLiveTree(clock *supervision.JobActivityClock, rootID string, load func() (*SessionSnapshot, int, int, error)) (appwire.JobActivityTree, error) {
+	return ProjectStableLiveTree(clock, rootID, time.Now().UTC(), load)
+}
+
+func testProjectSession(snapshot SessionSnapshot, budget *activityBudget) appwire.JobActivitySession {
+	return projectSessionAt(snapshot, budget, 0, nil, 0)
+}
+
+func testRaceEnabled() bool {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return false
+	}
+	for _, s := range bi.Settings {
+		if s.Key == "-race" && s.Value == "true" {
+			return true
+		}
+	}
+	return false
+}
+
+func writeTestJobLog(t *testing.T, stateDir, sessID string, events ...jobstore.Event) string {
+	t.Helper()
+	dir := schema.SessionWorkDir(stateDir, sessID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "jobs.jsonl")
+	store, err := jobstore.OpenNoSync(path)
+	if err != nil {
+		t.Fatalf("open jobstore: %v", err)
+	}
+	for _, event := range events {
+		if err := store.Append(event); err != nil {
+			t.Fatalf("append %s: %v", event.Kind, err)
+		}
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close jobstore: %v", err)
+	}
+	return path
+}
 
 func TestLoadSessionJobActivityTree_FollowsOnlyDelegateChildren(t *testing.T) {
 	t.Parallel()
@@ -33,23 +118,23 @@ func TestLoadSessionJobActivityTree_FollowsOnlyDelegateChildren(t *testing.T) {
 		pastStableDescriptor(rootID, childID, "child task"),
 		pastStableDescriptor(rootID, strayID, "stray task"),
 	)
-	if err := os.WriteFile(transcriptPath(stateDir, childID), []byte("malformed eligible child transcript\n"), 0o600); err != nil {
+	if err := os.WriteFile(schema.SessionTranscriptPath(stateDir, childID), []byte("malformed eligible child transcript\n"), 0o600); err != nil {
 		t.Fatalf("corrupt child transcript: %v", err)
 	}
-	if err := os.Remove(transcriptPath(stateDir, strayID)); err != nil {
+	if err := os.Remove(schema.SessionTranscriptPath(stateDir, strayID)); err != nil {
 		t.Fatalf("remove stray transcript: %v", err)
 	}
-	s1cov_writeJobLog(t, stateDir, rootID,
+	writeTestJobLog(t, stateDir, rootID,
 		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_root_shell", Type: jobstore.JobShell, OwnerSessionID: rootID, VisibleToSession: rootID, StartedAt: &started, Description: "root shell"},
 	)
-	s1cov_writeJobLog(t, stateDir, childID,
+	writeTestJobLog(t, stateDir, childID,
 		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_child_shell", Type: jobstore.JobShell, OwnerSessionID: childID, VisibleToSession: childID, StartedAt: &started, Description: "child shell"},
 		jobstore.Event{Kind: jobstore.EventJobFinished, TS: ended, JobID: "job_child_shell", Status: jobstore.StatusCompleted, EndedAt: &ended},
 	)
 	savePastActivityMeta(t, stateDir, rootID, "Root")
 	savePastActivityMeta(t, stateDir, childID, "Child")
 
-	got, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{})
+	got, err := testLoadJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,14 +160,14 @@ func TestLoadSessionJobActivityTree_RejectsOutOfStateDirChild(t *testing.T) {
 	started := time.Unix(200, 0).UTC()
 
 	writePastDelegates(t, stateDir, rootID, pastStableDescriptor(rootID, childID, "outside"))
-	s1cov_writeJobLog(t, stateDir, rootID,
+	writeTestJobLog(t, stateDir, rootID,
 		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_root", Type: jobstore.JobShell, OwnerSessionID: rootID, VisibleToSession: rootID, StartedAt: &started},
 	)
 	savePastActivityMeta(t, stateDir, rootID, "Root")
 	writeRawSessionMeta(t, filepath.Join(stateDir, "sessions", childID+".meta.json"), schema.SessionMeta{
 		ID: childID, Name: "Outside", WorktreePath: filepath.Join(outsideStateDir, "evil"),
 	})
-	childJobsPath := s1cov_writeJobLog(t, outsideStateDir, childID,
+	childJobsPath := writeTestJobLog(t, outsideStateDir, childID,
 		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_outside_shell", Type: jobstore.JobShell, OwnerSessionID: childID, VisibleToSession: childID, StartedAt: &started},
 	)
 	before, err := os.Stat(childJobsPath)
@@ -90,7 +175,7 @@ func TestLoadSessionJobActivityTree_RejectsOutOfStateDirChild(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{})
+	got, err := testLoadJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,16 +199,16 @@ func TestLoadSessionJobActivityTree_UsesMaxPersistedRootRevisionAcrossDescendant
 	childID := "childrevision"
 	started := time.Unix(250, 0).UTC()
 	writePastDelegates(t, stateDir, rootID, pastStableDescriptor(rootID, childID, "revision"))
-	s1cov_writeJobLog(t, stateDir, rootID,
+	writeTestJobLog(t, stateDir, rootID,
 		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_root", Type: jobstore.JobShell, OwnerSessionID: rootID, VisibleToSession: rootID, StartedAt: &started},
 	)
-	s1cov_writeJobLog(t, stateDir, childID,
+	writeTestJobLog(t, stateDir, childID,
 		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_child", Type: jobstore.JobShell, OwnerSessionID: childID, VisibleToSession: childID, StartedAt: &started},
 	)
 	savePastActivityMetaWithTreeRevision(t, stateDir, rootID, "Root", "", 3)
 	savePastActivityMetaWithTreeRevision(t, stateDir, childID, "Child", rootID, 7)
 
-	got, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{})
+	got, err := testLoadJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +218,7 @@ func TestLoadSessionJobActivityTree_UsesMaxPersistedRootRevisionAcrossDescendant
 }
 
 // TestLoadSessionJobActivityTree_ReadsSharedDelegateJournalOncePerRoot
-// asserts loadHistoricalActivityBase scans the shared root delegates.jsonl
+// asserts testLoadHistoricalBase scans the shared root delegates.jsonl
 // exactly once per root, not once per visited session: root -> child1 ->
 // child2 are three visited sessions sharing one delegates.jsonl at the
 // root, and re-reading/re-folding it per session would make loading
@@ -149,13 +234,13 @@ func TestLoadSessionJobActivityTree_ReadsSharedDelegateJournalOncePerRoot(t *tes
 		pastStableDescriptor(rootID, child1ID, "child1 task"),
 		pastStableDescriptor(child1ID, child2ID, "child2 task"),
 	)
-	s1cov_writeJobLog(t, stateDir, rootID,
+	writeTestJobLog(t, stateDir, rootID,
 		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_root", Type: jobstore.JobShell, OwnerSessionID: rootID, VisibleToSession: rootID, StartedAt: &started},
 	)
-	s1cov_writeJobLog(t, stateDir, child1ID,
+	writeTestJobLog(t, stateDir, child1ID,
 		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_child1", Type: jobstore.JobShell, OwnerSessionID: child1ID, VisibleToSession: child1ID, StartedAt: &started},
 	)
-	s1cov_writeJobLog(t, stateDir, child2ID,
+	writeTestJobLog(t, stateDir, child2ID,
 		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_child2", Type: jobstore.JobShell, OwnerSessionID: child2ID, VisibleToSession: child2ID, StartedAt: &started},
 	)
 	savePastActivityMeta(t, stateDir, rootID, "Root")
@@ -163,14 +248,14 @@ func TestLoadSessionJobActivityTree_ReadsSharedDelegateJournalOncePerRoot(t *tes
 	savePastActivityMetaWithTreeRevision(t, stateDir, child2ID, "Child2", rootID, 0)
 
 	var delegateScans int32
-	original := scanDelegateJournal
-	scanDelegateJournal = func(ctx context.Context, path string, fromOffset int64, limits delegatestore.ScanLimits) ([]delegatestore.Event, int64, delegatestore.ReadDiagnostics, error) {
+	original := testScanDelegate
+	testScanDelegate = func(ctx context.Context, path string, fromOffset int64, limits delegatestore.ScanLimits) ([]delegatestore.Event, int64, delegatestore.ReadDiagnostics, error) {
 		atomic.AddInt32(&delegateScans, 1)
 		return original(ctx, path, fromOffset, limits)
 	}
-	defer func() { scanDelegateJournal = original }()
+	defer func() { testScanDelegate = original }()
 
-	got, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{})
+	got, err := testLoadJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,13 +287,13 @@ func TestLoadSessionJobActivityTree_StopsOpeningLaterSessionsAfterCancellation(t
 		pastStableDescriptor(rootID, child1ID, "child1 task"),
 		pastStableDescriptor(rootID, child2ID, "child2 task"),
 	)
-	s1cov_writeJobLog(t, stateDir, rootID,
+	writeTestJobLog(t, stateDir, rootID,
 		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_root", Type: jobstore.JobShell, OwnerSessionID: rootID, VisibleToSession: rootID, StartedAt: &started},
 	)
-	s1cov_writeJobLog(t, stateDir, child1ID,
+	writeTestJobLog(t, stateDir, child1ID,
 		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_child1", Type: jobstore.JobShell, OwnerSessionID: child1ID, VisibleToSession: child1ID, StartedAt: &started},
 	)
-	s1cov_writeJobLog(t, stateDir, child2ID,
+	writeTestJobLog(t, stateDir, child2ID,
 		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_child2", Type: jobstore.JobShell, OwnerSessionID: child2ID, VisibleToSession: child2ID, StartedAt: &started},
 	)
 	savePastActivityMeta(t, stateDir, rootID, "Root")
@@ -217,15 +302,15 @@ func TestLoadSessionJobActivityTree_StopsOpeningLaterSessionsAfterCancellation(t
 
 	ctx, cancel := context.WithCancel(context.Background())
 	var scannedPaths []string
-	original := scanJobJournal
-	scanJobJournal = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
+	original := testScanJob
+	testScanJob = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
 		scannedPaths = append(scannedPaths, path)
 		cancel() // cancel once the first session's own journal is reached
 		return original(ctx, path, fromOffset, limits)
 	}
-	defer func() { scanJobJournal = original }()
+	defer func() { testScanJob = original }()
 
-	if _, err := LoadSessionJobActivityTree(ctx, stateDir, rootID, appwire.JobsListParams{}); err == nil {
+	if _, err := testLoadJobActivityTree(ctx, stateDir, rootID, appwire.JobsListParams{}); err == nil {
 		t.Fatal("expected an error from a canceled request")
 	}
 	if len(scannedPaths) != 1 {
@@ -234,14 +319,14 @@ func TestLoadSessionJobActivityTree_StopsOpeningLaterSessionsAfterCancellation(t
 }
 
 // TestLoadSessionJobActivityTree_BoundsSingleSessionScanAtWorkUnitBudget
-// asserts PROJECTION bounds one response page at activityMaxWorkUnits
+// asserts PROJECTION bounds one response page at MaxWorkUnits
 // entries and mints a continuation that actually advances, even though
 // LOADING itself never stops at the budget: a session's jobs.jsonl
-// carries more valid job_started records than activityMaxWorkUnits, and
-// the whole session folds via historicalJobFoldCache regardless of size
+// carries more valid job_started records than MaxWorkUnits, and
+// the whole session folds via testJobFoldCache regardless of size
 // (200k events is a normal Tuesday; truncating legitimate history is
 // unacceptable). Decoding the minted continuation back out must show
-// ResumeIndex == activityMaxWorkUnits, not an opaque token a client can't
+// ResumeIndex == MaxWorkUnits, not an opaque token a client can't
 // reason about.
 func TestLoadSessionJobActivityTree_BoundsSingleSessionScanAtWorkUnitBudget(t *testing.T) {
 	t.Parallel()
@@ -249,36 +334,36 @@ func TestLoadSessionJobActivityTree_BoundsSingleSessionScanAtWorkUnitBudget(t *t
 	rootID := "rootbudget"
 	started := time.Unix(500, 0).UTC()
 
-	events := make([]jobstore.Event, 0, activityMaxWorkUnits+1)
-	for i := range activityMaxWorkUnits + 1 {
+	events := make([]jobstore.Event, 0, MaxWorkUnits+1)
+	for i := range MaxWorkUnits + 1 {
 		jobID := fmt.Sprintf("job_%d", i)
 		events = append(events, jobstore.Event{
 			Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 			OwnerSessionID: rootID, VisibleToSession: rootID, StartedAt: &started,
 		})
 	}
-	s1cov_writeJobLog(t, stateDir, rootID, events...)
+	writeTestJobLog(t, stateDir, rootID, events...)
 	savePastActivityMeta(t, stateDir, rootID, "Root")
 
-	got, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{})
+	got, err := testLoadJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{})
 	if err != nil {
-		t.Fatalf("LoadSessionJobActivityTree: %v, want a truncated tree, not a hard error", err)
+		t.Fatalf("testLoadJobActivityTree: %v, want a truncated tree, not a hard error", err)
 	}
 	if !got.Root.Branch.Truncated {
 		t.Fatalf("Root.Branch.Truncated = false, want true (projection stopped at the work-unit budget)")
 	}
-	if len(got.Root.Entries) != activityMaxWorkUnits {
-		t.Fatalf("got %d entries, want exactly activityMaxWorkUnits=%d", len(got.Root.Entries), activityMaxWorkUnits)
+	if len(got.Root.Entries) != MaxWorkUnits {
+		t.Fatalf("got %d entries, want exactly MaxWorkUnits=%d", len(got.Root.Entries), MaxWorkUnits)
 	}
 	if got.Root.Branch.Continuation == "" {
 		t.Fatal("Root.Branch.Continuation is empty, want a real, advancing continuation")
 	}
-	cont, err := decodeActivityContinuation(got.Root.Branch.Continuation, rootID)
+	cont, err := decodeContinuation(got.Root.Branch.Continuation, rootID)
 	if err != nil {
-		t.Fatalf("decodeActivityContinuation: %v", err)
+		t.Fatalf("decodeContinuation: %v", err)
 	}
-	if cont.ResumeIndex != activityMaxWorkUnits {
-		t.Fatalf("continuation ResumeIndex = %d, want %d (all %d rendered entries accounted for)", cont.ResumeIndex, activityMaxWorkUnits, activityMaxWorkUnits)
+	if cont.ResumeIndex != MaxWorkUnits {
+		t.Fatalf("continuation ResumeIndex = %d, want %d (all %d rendered entries accounted for)", cont.ResumeIndex, MaxWorkUnits, MaxWorkUnits)
 	}
 }
 
@@ -290,29 +375,29 @@ func outOfOrderJobsFixture(t *testing.T) (stateDir, rootID, jobsPath, continuati
 	stateDir = t.TempDir()
 	rootID = "outoforderroot"
 	started := time.Unix(900, 0).UTC()
-	events := make([]jobstore.Event, 0, activityMaxWorkUnits+1)
-	for i := 0; i <= activityMaxWorkUnits; i++ {
+	events := make([]jobstore.Event, 0, MaxWorkUnits+1)
+	for i := 0; i <= MaxWorkUnits; i++ {
 		events = append(events, jobstore.Event{
 			Kind: jobstore.EventJobStarted, TS: started, JobID: fmt.Sprintf("job_%03d", i),
 			Type: jobstore.JobShell, OwnerSessionID: rootID, VisibleToSession: rootID, StartedAt: &started,
 		})
 	}
-	jobsPath = s1cov_writeJobLog(t, stateDir, rootID, events...)
+	jobsPath = writeTestJobLog(t, stateDir, rootID, events...)
 	savePastActivityMeta(t, stateDir, rootID, "Root")
 
-	first, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{})
+	first, err := testLoadJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{})
 	if err != nil {
 		t.Fatalf("first page: %v", err)
 	}
 	if first.Root.Branch.Continuation == "" {
 		t.Fatal("first page minted no continuation")
 	}
-	cont, err := decodeActivityContinuation(first.Root.Branch.Continuation, rootID)
+	cont, err := decodeContinuation(first.Root.Branch.Continuation, rootID)
 	if err != nil {
-		t.Fatalf("decodeActivityContinuation: %v", err)
+		t.Fatalf("decodeContinuation: %v", err)
 	}
-	if cont.ResumeIndex != activityMaxWorkUnits {
-		t.Fatalf("continuation ResumeIndex = %d, want %d", cont.ResumeIndex, activityMaxWorkUnits)
+	if cont.ResumeIndex != MaxWorkUnits {
+		t.Fatalf("continuation ResumeIndex = %d, want %d", cont.ResumeIndex, MaxWorkUnits)
 	}
 	return stateDir, rootID, jobsPath, first.Root.Branch.Continuation
 }
@@ -350,10 +435,10 @@ func appendOutOfOrderJob(t *testing.T, jobsPath, rootID string) {
 // job exactly once.
 func assertContinuationRejectedAndFreshPageRecovers(t *testing.T, stateDir, rootID, continuation string) {
 	t.Helper()
-	if _, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: continuation}); err == nil {
+	if _, err := testLoadJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: continuation}); err == nil {
 		t.Fatal("resume after the reorder was accepted, want rejection")
 	}
-	fresh, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{})
+	fresh, err := testLoadJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{})
 	if err != nil {
 		t.Fatalf("fresh page after the rejected continuation: %v", err)
 	}
@@ -403,17 +488,17 @@ func TestLoadSessionJobActivityTree_OutOfOrderAppendWithUnchangedMTimeRefusesCon
 // rebuild has no prior and no value, but the path's ordering history survives
 // alongside the epoch state.
 func TestLoadSessionJobActivityTree_OutOfOrderAppendAfterEvictionRefusesContinuation(t *testing.T) {
-	originalCache := historicalJobFoldCache
-	historicalJobFoldCache = jobstore.NewCache(1)
-	t.Cleanup(func() { historicalJobFoldCache = originalCache })
+	originalCache := testJobFoldCache
+	testJobFoldCache = jobstore.NewCache(1)
+	t.Cleanup(func() { testJobFoldCache = originalCache })
 
 	stateDir, rootID, jobsPath, continuation := outOfOrderJobsFixture(t)
 	started := time.Unix(901, 0).UTC()
-	otherPath := s1cov_writeJobLog(t, stateDir, "outoforder-evictor", jobstore.Event{
+	otherPath := writeTestJobLog(t, stateDir, "outoforder-evictor", jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: "job_evictor",
 		Type: jobstore.JobShell, OwnerSessionID: "outoforder-evictor", VisibleToSession: "outoforder-evictor", StartedAt: &started,
 	})
-	if _, _, _, err := historicalJobFoldCache.Load(context.Background(), otherPath, scanJobJournal); err != nil {
+	if _, _, _, err := testJobFoldCache.Load(context.Background(), otherPath, testScanJob); err != nil {
 		t.Fatalf("evict the target fold: %v", err)
 	}
 	appendOutOfOrderJob(t, jobsPath, rootID)
@@ -448,7 +533,7 @@ func TestLoadSessionJobActivityTree_AppendWithUnchangedMTimeKeepsContinuation(t 
 	if err := os.Chtimes(jobsPath, before.ModTime(), before.ModTime()); err != nil {
 		t.Fatalf("restore jobs journal mtime: %v", err)
 	}
-	resumed, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: continuation})
+	resumed, err := testLoadJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: continuation})
 	if err != nil {
 		t.Fatalf("pure append with unchanged mtime refused a valid continuation: %v", err)
 	}
@@ -465,7 +550,7 @@ func TestLoadSessionJobActivityTree_AppendWithUnchangedMTimeKeepsContinuation(t 
 
 // TestLoadSessionJobActivityTree_StopsRecursingOnceWorkBudgetExhausted
 // covers the load-phase traversal-breadth bound: a root with more direct
-// delegate children than activityMaxWorkUnits must stop VISITING them
+// delegate children than MaxWorkUnits must stop VISITING them
 // (never open the ones past the budget) rather than only trimming the
 // rendered page afterward, so an unbounded tree of small sessions cannot
 // force O(sessions) file opens before projection's own budget ever
@@ -477,17 +562,17 @@ func TestLoadSessionJobActivityTree_StopsRecursingOnceWorkBudgetExhausted(t *tes
 	stateDir := t.TempDir()
 	rootID := "rootwidebudget"
 	started := time.Unix(600, 0).UTC()
-	s1cov_writeJobLog(t, stateDir, rootID,
+	writeTestJobLog(t, stateDir, rootID,
 		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_root", Type: jobstore.JobShell, OwnerSessionID: rootID, VisibleToSession: rootID, StartedAt: &started},
 	)
 	savePastActivityMeta(t, stateDir, rootID, "Root")
 
-	descriptors := make([]delegatestore.Descriptor, 0, activityMaxWorkUnits+1)
-	childJobsPaths := make([]string, 0, activityMaxWorkUnits+1)
-	for i := range activityMaxWorkUnits + 1 {
+	descriptors := make([]delegatestore.Descriptor, 0, MaxWorkUnits+1)
+	childJobsPaths := make([]string, 0, MaxWorkUnits+1)
+	for i := range MaxWorkUnits + 1 {
 		childID := fmt.Sprintf("childwidebudget%d", i)
 		descriptors = append(descriptors, pastStableDescriptor(rootID, childID, "may never be opened"))
-		childJobsPaths = append(childJobsPaths, s1cov_writeJobLog(t, stateDir, childID,
+		childJobsPaths = append(childJobsPaths, writeTestJobLog(t, stateDir, childID,
 			jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_" + childID, Type: jobstore.JobShell, OwnerSessionID: childID, VisibleToSession: childID, StartedAt: &started},
 		))
 		savePastActivityMetaWithTreeRevision(t, stateDir, childID, "Child", rootID, 0)
@@ -495,28 +580,28 @@ func TestLoadSessionJobActivityTree_StopsRecursingOnceWorkBudgetExhausted(t *tes
 	writePastDelegates(t, stateDir, rootID, descriptors...)
 
 	var scannedPaths []string
-	original := scanJobJournal
-	scanJobJournal = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
+	original := testScanJob
+	testScanJob = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
 		scannedPaths = append(scannedPaths, path)
 		return original(ctx, path, fromOffset, limits)
 	}
-	defer func() { scanJobJournal = original }()
+	defer func() { testScanJob = original }()
 
-	got, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{})
+	got, err := testLoadJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{})
 	if err != nil {
-		t.Fatalf("LoadSessionJobActivityTree: %v", err)
+		t.Fatalf("testLoadJobActivityTree: %v", err)
 	}
-	// Root's own rendered page ALSO truncates: 1 job + activityMaxWorkUnits+1
+	// Root's own rendered page ALSO truncates: 1 job + MaxWorkUnits+1
 	// delegate entries is itself over the (separate, projection-side)
-	// activityMaxWorkUnits budget.
+	// MaxWorkUnits budget.
 	if !got.Root.Branch.Truncated {
 		t.Fatalf("Root.Branch.Truncated = false, want true")
 	}
-	// root's own journal (1) + at most activityMaxWorkUnits children (the
-	// load-phase budget's own unit count), never all activityMaxWorkUnits+1.
-	wantScanned := activityMaxWorkUnits + 1
+	// root's own journal (1) + at most MaxWorkUnits children (the
+	// load-phase budget's own unit count), never all MaxWorkUnits+1.
+	wantScanned := MaxWorkUnits + 1
 	if len(scannedPaths) != wantScanned {
-		t.Fatalf("scanned %d job journals, want exactly %d (root plus at most activityMaxWorkUnits=%d children; at least one child must never be visited): %v", len(scannedPaths), wantScanned, activityMaxWorkUnits, scannedPaths)
+		t.Fatalf("scanned %d job journals, want exactly %d (root plus at most MaxWorkUnits=%d children; at least one child must never be visited): %v", len(scannedPaths), wantScanned, MaxWorkUnits, scannedPaths)
 	}
 	openedChildJournal := make(map[string]bool, len(scannedPaths))
 	for _, p := range scannedPaths {
@@ -529,7 +614,7 @@ func TestLoadSessionJobActivityTree_StopsRecursingOnceWorkBudgetExhausted(t *tes
 		}
 	}
 	if neverOpened != 1 {
-		t.Fatalf("%d child journals were never opened, want exactly 1 (activityMaxWorkUnits+1 children, activityMaxWorkUnits budget)", neverOpened)
+		t.Fatalf("%d child journals were never opened, want exactly 1 (MaxWorkUnits+1 children, MaxWorkUnits budget)", neverOpened)
 	}
 }
 
@@ -544,9 +629,9 @@ func TestLoadSessionJobActivityTree_StopsRecursingOnceWorkBudgetExhausted(t *tes
 // the revision is echoed from the token instead -- and the walk that used to
 // recompute it is gone.
 //
-// Fixture: root has exactly activityMaxWorkUnits (2000) direct stable
+// Fixture: root has exactly MaxWorkUnits (2000) direct stable
 // delegates -- one continuation target ("aaaspecial", named to sort first)
-// plus activityMaxWorkUnits-1 (1999) plain "wide" leaves (named to sort after
+// plus MaxWorkUnits-1 (1999) plain "wide" leaves (named to sort after
 // it). The continuation resolves to aaaspecial via exactly one hop. The walk
 // the revision used to require scanned every sibling; now none of the wide
 // siblings is opened, and the page carries the token's revision verbatim.
@@ -554,7 +639,7 @@ func TestLoadSessionJobActivityTree_ContinuationReportsTokenRevisionWithoutFullW
 	stateDir := t.TempDir()
 	rootID := "revisionsharebudgetroot"
 	started := time.Unix(600, 0).UTC()
-	s1cov_writeJobLog(t, stateDir, rootID,
+	writeTestJobLog(t, stateDir, rootID,
 		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_root", Type: jobstore.JobShell, OwnerSessionID: rootID, VisibleToSession: rootID, StartedAt: &started},
 	)
 	savePastActivityMeta(t, stateDir, rootID, "Root")
@@ -562,17 +647,17 @@ func TestLoadSessionJobActivityTree_ContinuationReportsTokenRevisionWithoutFullW
 	specialID := "aaaspecial"
 	var descriptors []delegatestore.Descriptor
 	descriptors = append(descriptors, pastStableDescriptor(rootID, specialID, "continuation target"))
-	specialJobsPath := s1cov_writeJobLog(t, stateDir, specialID,
+	specialJobsPath := writeTestJobLog(t, stateDir, specialID,
 		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_" + specialID, Type: jobstore.JobShell, OwnerSessionID: specialID, VisibleToSession: specialID, StartedAt: &started},
 	)
 	savePastActivityMetaWithTreeRevision(t, stateDir, specialID, "Special", rootID, 0)
 
-	const wideCount = activityMaxWorkUnits - 1
+	const wideCount = MaxWorkUnits - 1
 	wideJobsPaths := make([]string, 0, wideCount)
 	for i := range wideCount {
 		childID := fmt.Sprintf("widechild%04d", i)
 		descriptors = append(descriptors, pastStableDescriptor(rootID, childID, "wide sibling"))
-		wideJobsPaths = append(wideJobsPaths, s1cov_writeJobLog(t, stateDir, childID,
+		wideJobsPaths = append(wideJobsPaths, writeTestJobLog(t, stateDir, childID,
 			jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_" + childID, Type: jobstore.JobShell, OwnerSessionID: childID, VisibleToSession: childID, StartedAt: &started},
 		))
 		savePastActivityMetaWithTreeRevision(t, stateDir, childID, "Wide", rootID, 0)
@@ -580,23 +665,23 @@ func TestLoadSessionJobActivityTree_ContinuationReportsTokenRevisionWithoutFullW
 	writePastDelegates(t, stateDir, rootID, descriptors...)
 
 	const tokenRevision = 7
-	cont := activityContinuation{
-		Version: activityContinuationVersion, RootID: rootID, SessionID: specialID,
+	cont := Continuation{
+		Version: continuationVersion, RootID: rootID, SessionID: specialID,
 		Path: []string{"dlg_" + specialID}, Revision: tokenRevision,
 	}
-	token := encodeActivityContinuation(cont)
+	token := encodeContinuation(cont)
 
 	var scannedPaths []string
-	original := scanJobJournal
-	scanJobJournal = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
+	original := testScanJob
+	testScanJob = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
 		scannedPaths = append(scannedPaths, path)
 		return original(ctx, path, fromOffset, limits)
 	}
-	defer func() { scanJobJournal = original }()
+	defer func() { testScanJob = original }()
 
-	tree, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: token})
+	tree, err := testLoadJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: token})
 	if err != nil {
-		t.Fatalf("LoadSessionJobActivityTree: %v", err)
+		t.Fatalf("testLoadJobActivityTree: %v", err)
 	}
 	if tree.Revision != tokenRevision {
 		t.Fatalf("Revision = %d, want %d (a continuation must report the revision its token was minted against, not a recomputed one)", tree.Revision, tokenRevision)
@@ -621,11 +706,11 @@ func TestLoadSessionJobActivityTree_ContinuationReportsTokenRevisionWithoutFullW
 }
 
 // TestLoadSessionJobActivityTree_BoundsRecursionDepth asserts a chain of
-// sessions longer than activityMaxNewDepth is not recursed into during
+// sessions longer than MaxNewDepth is not recursed into during
 // LOAD (its jobs.jsonl must never be opened past that depth), not only
 // trimmed afterward in projection. Asserting on the wire-visible depth
 // alone would not catch a load-phase regression here: projection ALREADY
-// trims a too-deep tree to activityMaxNewDepth on its own, independently
+// trims a too-deep tree to MaxNewDepth on its own, independently
 // of load-time behavior, so a tree loaded fully unbounded would still
 // render with the same, already-truncated depth. The scan-call count is
 // what actually distinguishes "loaded everything, trimmed at render
@@ -634,14 +719,14 @@ func TestLoadSessionJobActivityTree_BoundsRecursionDepth(t *testing.T) {
 	stateDir := t.TempDir()
 	started := time.Unix(700, 0).UTC()
 
-	const chainLen = activityMaxNewDepth + 5
+	const chainLen = MaxNewDepth + 5
 	sessionIDs := make([]string, chainLen)
 	for i := range sessionIDs {
 		sessionIDs[i] = fmt.Sprintf("depthchain%d", i)
 	}
 	var descriptors []delegatestore.Descriptor
 	for i, id := range sessionIDs {
-		s1cov_writeJobLog(t, stateDir, id,
+		writeTestJobLog(t, stateDir, id,
 			jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_" + id, Type: jobstore.JobShell, OwnerSessionID: id, VisibleToSession: id, StartedAt: &started},
 		)
 		if i == 0 {
@@ -656,22 +741,22 @@ func TestLoadSessionJobActivityTree_BoundsRecursionDepth(t *testing.T) {
 	writePastDelegates(t, stateDir, sessionIDs[0], descriptors...)
 
 	var scannedPaths []string
-	original := scanJobJournal
-	scanJobJournal = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
+	original := testScanJob
+	testScanJob = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
 		scannedPaths = append(scannedPaths, path)
 		return original(ctx, path, fromOffset, limits)
 	}
-	defer func() { scanJobJournal = original }()
+	defer func() { testScanJob = original }()
 
-	got, err := LoadSessionJobActivityTree(context.Background(), stateDir, sessionIDs[0], appwire.JobsListParams{})
+	got, err := testLoadJobActivityTree(context.Background(), stateDir, sessionIDs[0], appwire.JobsListParams{})
 	if err != nil {
-		t.Fatalf("LoadSessionJobActivityTree: %v", err)
+		t.Fatalf("testLoadJobActivityTree: %v", err)
 	}
-	// Nodes at depth 0..activityMaxNewDepth (inclusive: activityMaxNewDepth+1
-	// nodes total) load fully; the node AT activityMaxNewDepth is the one
+	// Nodes at depth 0..MaxNewDepth (inclusive: MaxNewDepth+1
+	// nodes total) load fully; the node AT MaxNewDepth is the one
 	// whose own delegates don't get descended into, matching projection's
 	// existing depth semantics (kept identical on purpose, see below).
-	wantScanned := activityMaxNewDepth + 1
+	wantScanned := MaxNewDepth + 1
 	if len(scannedPaths) != wantScanned {
 		t.Fatalf("scanned %d job journals, want exactly %d (chain nodes past the depth bound must never be opened): %v", len(scannedPaths), wantScanned, scannedPaths)
 	}
@@ -692,8 +777,8 @@ func TestLoadSessionJobActivityTree_BoundsRecursionDepth(t *testing.T) {
 		session = *delegate.Child
 		depth++
 	}
-	if depth > activityMaxNewDepth {
-		t.Fatalf("loaded chain %d levels deep, want at most activityMaxNewDepth=%d", depth, activityMaxNewDepth)
+	if depth > MaxNewDepth {
+		t.Fatalf("loaded chain %d levels deep, want at most MaxNewDepth=%d", depth, MaxNewDepth)
 	}
 	// The delegate at the depth boundary reports an honest truncated branch
 	// that says where to read the rest — not a generic "child session
@@ -718,7 +803,7 @@ func TestLoadSessionJobActivityTree_BoundsRecursionDepth(t *testing.T) {
 	}
 	// And what that diagnostic tells the reader to do returns the page it
 	// promises: the child rendered from its own top, with its own budget.
-	direct, err := LoadSessionJobActivityTree(context.Background(), stateDir, stoppedAt.ChildSessionID, appwire.JobsListParams{})
+	direct, err := testLoadJobActivityTree(context.Background(), stateDir, stoppedAt.ChildSessionID, appwire.JobsListParams{})
 	if err != nil {
 		t.Fatalf("requesting %s directly, as the diagnostic says to: %v", stoppedAt.ChildSessionID, err)
 	}
@@ -731,35 +816,35 @@ func TestLoadSessionJobActivityTree_BoundsRecursionDepth(t *testing.T) {
 }
 
 // TestLoadSessionJobActivityTree_ContinuationAtMaxDepthLoadsTargetsOwnChildren
-// asserts a continuation whose path reaches exactly activityMaxNewDepth
+// asserts a continuation whose path reaches exactly MaxNewDepth
 // hops still lets the LOAD phase load the target's OWN children, rather
 // than treating them as already past the depth bound.
-// buildActivityFullSnapshot computes its load-phase depth from
+// buildFullSnapshot computes its load-phase depth from
 // len(visited)-1 -- the ancestor chain from the ORIGINAL root -- while
 // projection resets depth to 0 at the continuation target (startDepth =
 // -len(cont.Path), reaching 0 exactly at the target); without accounting
 // for that reset, the load phase would treat the target's children as
-// depth == activityMaxNewDepth (already past the bound) and replace them
+// depth == MaxNewDepth (already past the bound) and replace them
 // with empty placeholders, even though projection -- and any sane
 // reading of "how deep beneath the page I'm resuming into" -- allows a
-// full activityMaxNewDepth further beneath the target.
+// full MaxNewDepth further beneath the target.
 func TestLoadSessionJobActivityTree_ContinuationAtMaxDepthLoadsTargetsOwnChildren(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	started := time.Unix(700, 0).UTC()
 
-	// index activityMaxNewDepth is the continuation TARGET (reached via
-	// exactly activityMaxNewDepth hops from the root); index
-	// activityMaxNewDepth+1 is the target's OWN child -- the node that
+	// index MaxNewDepth is the continuation TARGET (reached via
+	// exactly MaxNewDepth hops from the root); index
+	// MaxNewDepth+1 is the target's OWN child -- the node that
 	// must be loaded for real, not left as a silent placeholder.
-	const chainLen = activityMaxNewDepth + 2
+	const chainLen = MaxNewDepth + 2
 	sessionIDs := make([]string, chainLen)
 	for i := range sessionIDs {
 		sessionIDs[i] = fmt.Sprintf("maxdepthchain%d", i)
 	}
 	var descriptors []delegatestore.Descriptor
 	for i, id := range sessionIDs {
-		s1cov_writeJobLog(t, stateDir, id,
+		writeTestJobLog(t, stateDir, id,
 			jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_" + id, Type: jobstore.JobShell, OwnerSessionID: id, VisibleToSession: id, StartedAt: &started},
 		)
 		if i == 0 {
@@ -774,25 +859,25 @@ func TestLoadSessionJobActivityTree_ContinuationAtMaxDepthLoadsTargetsOwnChildre
 	writePastDelegates(t, stateDir, sessionIDs[0], descriptors...)
 
 	// writePastDelegates assigns delegate IDs as "dlg_" + childSessionID.
-	path := make([]string, activityMaxNewDepth)
+	path := make([]string, MaxNewDepth)
 	for i := range path {
 		path[i] = "dlg_" + sessionIDs[i+1]
 	}
-	targetID := sessionIDs[activityMaxNewDepth]
-	cont := activityContinuation{
-		Version: activityContinuationVersion, RootID: sessionIDs[0], SessionID: targetID, Path: path,
+	targetID := sessionIDs[MaxNewDepth]
+	cont := Continuation{
+		Version: continuationVersion, RootID: sessionIDs[0], SessionID: targetID, Path: path,
 	}
-	token := encodeActivityContinuation(cont)
+	token := encodeContinuation(cont)
 
-	got, err := LoadSessionJobActivityTree(context.Background(), stateDir, sessionIDs[0], appwire.JobsListParams{Continuation: token})
+	got, err := testLoadJobActivityTree(context.Background(), stateDir, sessionIDs[0], appwire.JobsListParams{Continuation: token})
 	if err != nil {
-		t.Fatalf("LoadSessionJobActivityTree: %v", err)
+		t.Fatalf("testLoadJobActivityTree: %v", err)
 	}
 
-	// Descend Root -> Child -> Child -> ... exactly activityMaxNewDepth
+	// Descend Root -> Child -> Child -> ... exactly MaxNewDepth
 	// times to reach the continuation target's own projected node.
 	session := got.Root
-	for i := range activityMaxNewDepth {
+	for i := range MaxNewDepth {
 		var delegate *appwire.JobActivityDelegate
 		for j := range session.Entries {
 			if session.Entries[j].Delegate != nil {
@@ -800,7 +885,7 @@ func TestLoadSessionJobActivityTree_ContinuationAtMaxDepthLoadsTargetsOwnChildre
 			}
 		}
 		if delegate == nil || delegate.Child == nil {
-			t.Fatalf("descent stopped at hop %d, want to reach the continuation target at hop %d", i, activityMaxNewDepth)
+			t.Fatalf("descent stopped at hop %d, want to reach the continuation target at hop %d", i, MaxNewDepth)
 		}
 		session = *delegate.Child
 	}
@@ -809,7 +894,7 @@ func TestLoadSessionJobActivityTree_ContinuationAtMaxDepthLoadsTargetsOwnChildre
 	}
 
 	// The target's OWN child (one level beneath it, well within
-	// activityMaxNewDepth relative to the target) must be genuinely
+	// MaxNewDepth relative to the target) must be genuinely
 	// loaded -- not a depth-truncated placeholder.
 	var targetDelegate *appwire.JobActivityDelegate
 	for i := range session.Entries {
@@ -821,12 +906,12 @@ func TestLoadSessionJobActivityTree_ContinuationAtMaxDepthLoadsTargetsOwnChildre
 		t.Fatal("continuation target has no delegate entry for its own child")
 	}
 	if targetDelegate.Branch.Truncated {
-		t.Fatalf("target's own child branch.Truncated = true, want false -- it is only 1 level beneath the continuation target, nowhere near activityMaxNewDepth relative to it")
+		t.Fatalf("target's own child branch.Truncated = true, want false -- it is only 1 level beneath the continuation target, nowhere near MaxNewDepth relative to it")
 	}
 	if targetDelegate.Child == nil {
 		t.Fatal("target's own child was not loaded at all")
 	}
-	wantJobID := "job_" + sessionIDs[activityMaxNewDepth+1]
+	wantJobID := "job_" + sessionIDs[MaxNewDepth+1]
 	found := false
 	for _, entry := range targetDelegate.Child.Entries {
 		if entry.Job != nil && entry.Job.JobID == wantJobID {
@@ -842,7 +927,7 @@ func TestLoadSessionJobActivityTree_ContinuationAtMaxDepthLoadsTargetsOwnChildre
 // asserts a canceled request surfaces as a real error even when the
 // cancellation lands while loading a DESCENDANT, not the root: a
 // cancellation-during-the-root-scan test alone would never exercise the
-// buildActivityFullSnapshot loop's handling of a descendant's own
+// buildFullSnapshot loop's handling of a descendant's own
 // context.Canceled, which must propagate rather than being caught into
 // snapshot.Errors and returned as a silently-partial tree with err ==
 // nil.
@@ -857,13 +942,13 @@ func TestLoadSessionJobActivityTree_PropagatesCancellationFromDescendant(t *test
 		pastStableDescriptor(rootID, child1ID, "child1 task"),
 		pastStableDescriptor(child1ID, child2ID, "child2 task"),
 	)
-	s1cov_writeJobLog(t, stateDir, rootID,
+	writeTestJobLog(t, stateDir, rootID,
 		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_root", Type: jobstore.JobShell, OwnerSessionID: rootID, VisibleToSession: rootID, StartedAt: &started},
 	)
-	s1cov_writeJobLog(t, stateDir, child1ID,
+	writeTestJobLog(t, stateDir, child1ID,
 		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_child1", Type: jobstore.JobShell, OwnerSessionID: child1ID, VisibleToSession: child1ID, StartedAt: &started},
 	)
-	s1cov_writeJobLog(t, stateDir, child2ID,
+	writeTestJobLog(t, stateDir, child2ID,
 		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_child2", Type: jobstore.JobShell, OwnerSessionID: child2ID, VisibleToSession: child2ID, StartedAt: &started},
 	)
 	savePastActivityMeta(t, stateDir, rootID, "Root")
@@ -872,8 +957,8 @@ func TestLoadSessionJobActivityTree_PropagatesCancellationFromDescendant(t *test
 
 	ctx, cancel := context.WithCancel(context.Background())
 	calls := 0
-	original := scanJobJournal
-	scanJobJournal = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
+	original := testScanJob
+	testScanJob = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
 		calls++
 		if calls == 2 {
 			// Cancel while loading child1's OWN journal — a descendant, not
@@ -882,45 +967,45 @@ func TestLoadSessionJobActivityTree_PropagatesCancellationFromDescendant(t *test
 		}
 		return original(ctx, path, fromOffset, limits)
 	}
-	defer func() { scanJobJournal = original }()
+	defer func() { testScanJob = original }()
 
-	if _, err := LoadSessionJobActivityTree(ctx, stateDir, rootID, appwire.JobsListParams{}); err == nil {
+	if _, err := testLoadJobActivityTree(ctx, stateDir, rootID, appwire.JobsListParams{}); err == nil {
 		t.Fatal("expected a non-nil error when a descendant's load is canceled, got nil (silently-partial success)")
 	}
 	if calls != 2 {
-		t.Fatalf("scanJobJournal called %d times, want exactly 2 (root, then child1; child2 must never be reached once cancellation propagates)", calls)
+		t.Fatalf("testScanJob called %d times, want exactly 2 (root, then child1; child2 must never be reached once cancellation propagates)", calls)
 	}
 }
 
 // TestDecodeActivityContinuation_RejectsPathLongerThanMaxDepth asserts
 // continuation paths are bounded: they are client-controlled, so without
-// this cap a long valid path could force buildActivityContinuationAt to
+// this cap a long valid path could force buildContinuationAt to
 // open arbitrarily many historical sessions' files with no bound at all
 // (ordinary, non-continuation traversal's own depth limit is enforced by
-// buildActivityFullSnapshot's recursion, which this path-following code
+// buildFullSnapshot's recursion, which this path-following code
 // doesn't go through).
 func TestDecodeActivityContinuation_RejectsPathLongerThanMaxDepth(t *testing.T) {
 	t.Parallel()
-	// activityMaxContinuationPathLength (activityMaxNewDepth+1), not
-	// activityMaxNewDepth itself, is the real limit: the extra hop is slack
+	// maxContinuationPathLength (MaxNewDepth+1), not
+	// MaxNewDepth itself, is the real limit: the extra hop is slack
 	// this build still accepts (see that constant's doc comment), so this
 	// test's own path must exceed THAT to prove genuinely-too-long paths are
 	// rejected without also rejecting a token the decoder still honours.
-	path := make([]string, activityMaxContinuationPathLength+1)
+	path := make([]string, maxContinuationPathLength+1)
 	for i := range path {
 		path[i] = fmt.Sprintf("hop%d", i)
 	}
-	token := encodeActivityContinuation(activityContinuation{
-		Version: activityContinuationVersion, RootID: "root", SessionID: "session", Path: path,
+	token := encodeContinuation(Continuation{
+		Version: continuationVersion, RootID: "root", SessionID: "session", Path: path,
 	})
-	if _, err := decodeActivityContinuation(token, "root"); err == nil {
-		t.Fatal("expected an error for a continuation path longer than activityMaxContinuationPathLength")
+	if _, err := decodeContinuation(token, "root"); err == nil {
+		t.Fatal("expected an error for a continuation path longer than maxContinuationPathLength")
 	}
 }
 
 // TestBuildActivityContinuationAt_ExhaustedBudgetStopsBeforeLoadingMoreHops
 // asserts each continuation hop is charged against the shared load
-// budget the same way buildActivityFullSnapshot charges each child it
+// budget the same way buildFullSnapshot charges each child it
 // visits -- otherwise loadActivityBase (which opens files) would run
 // once per hop with no bound of its own. A budget that is already
 // exhausted before ANY hop is resolved must stop immediately, never
@@ -932,28 +1017,28 @@ func TestBuildActivityContinuationAt_ExhaustedBudgetStopsBeforeLoadingMoreHops(t
 	childID := "budgetpathchild"
 	started := time.Unix(6_000_000_000, 0).UTC()
 	writePastDelegates(t, stateDir, rootID, pastStableDescriptor(rootID, childID, "task"))
-	s1cov_writeJobLog(t, stateDir, rootID,
+	writeTestJobLog(t, stateDir, rootID,
 		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_root", Type: jobstore.JobShell, OwnerSessionID: rootID, VisibleToSession: rootID, StartedAt: &started},
 	)
 	// The child has its own valid, readable jobs.jsonl too: without this,
 	// loadActivityBase's "child session unavailable" error (a MISSING FILE,
 	// unrelated to budget) would make this test pass for the wrong reason.
-	s1cov_writeJobLog(t, stateDir, childID,
+	writeTestJobLog(t, stateDir, childID,
 		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_child", Type: jobstore.JobShell, OwnerSessionID: childID, VisibleToSession: childID, StartedAt: &started},
 	)
 	savePastActivityMeta(t, stateDir, rootID, "Root")
 	savePastActivityMetaWithTreeRevision(t, stateDir, childID, "Child", rootID, 0)
 
-	cache := newHistoricalActivityCache(context.Background(), rootID)
+	cache := testNewHistoricalCache(context.Background(), rootID)
 	cache.budget.usedWork = cache.budget.maxWorkUnits // pre-exhausted
 
 	// Path holds the DELEGATE ID (writePastDelegates assigns
 	// "dlg_" + childSessionID here), not the child session ID itself --
-	// buildActivityContinuationAt looks each hop up in
+	// buildContinuationAt looks each hop up in
 	// loaded.snapshot.Delegates, which is keyed by delegate ID.
-	cont := activityContinuation{Version: activityContinuationVersion, RootID: rootID, SessionID: childID, Path: []string{"dlg_" + childID}}
-	root := activitySessionLocator{stateDir: stateDir, sessionID: rootID}
-	if _, _, _, err := buildActivityContinuationAt(root, cont, 0, map[string]bool{rootID: true}, false, cache); err == nil {
+	cont := Continuation{Version: continuationVersion, RootID: rootID, SessionID: childID, Path: []string{"dlg_" + childID}}
+	root := sessionLocator{stateDir: stateDir, sessionID: rootID}
+	if _, _, _, err := buildContinuationAt(root, cont, 0, map[string]bool{rootID: true}, false, cache); err == nil {
 		t.Fatal("expected an error: the load budget is already exhausted before resolving even the first continuation hop")
 	}
 }
@@ -969,21 +1054,21 @@ func TestLoadSessionJobActivityTree_OversizedDelegateJournalLineDegradesWithDiag
 	rootID := "activitypathologicaldelegateroot"
 	writePastDelegates(t, stateDir, rootID, pastStableDescriptor(rootID, "child1", "a task long enough to exceed a tiny test line cap"))
 	started := time.Unix(7_000_000_000, 0).UTC()
-	s1cov_writeJobLog(t, stateDir, rootID,
+	writeTestJobLog(t, stateDir, rootID,
 		jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job_root", Type: jobstore.JobShell, OwnerSessionID: rootID, VisibleToSession: rootID, StartedAt: &started},
 	)
 	savePastActivityMeta(t, stateDir, rootID, "Root")
 
-	original := scanDelegateJournal
-	scanDelegateJournal = func(ctx context.Context, path string, fromOffset int64, limits delegatestore.ScanLimits) ([]delegatestore.Event, int64, delegatestore.ReadDiagnostics, error) {
+	original := testScanDelegate
+	testScanDelegate = func(ctx context.Context, path string, fromOffset int64, limits delegatestore.ScanLimits) ([]delegatestore.Event, int64, delegatestore.ReadDiagnostics, error) {
 		limits.MaxLineBytes = 20
 		return original(ctx, path, fromOffset, limits)
 	}
-	defer func() { scanDelegateJournal = original }()
+	defer func() { testScanDelegate = original }()
 
-	tree, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{})
+	tree, err := testLoadJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{})
 	if err != nil {
-		t.Fatalf("LoadSessionJobActivityTree: %v, want nil error -- an oversized delegate journal line must degrade the branch, not hard-fail the whole tree", err)
+		t.Fatalf("testLoadJobActivityTree: %v, want nil error -- an oversized delegate journal line must degrade the branch, not hard-fail the whole tree", err)
 	}
 	if len(tree.Root.Entries) == 0 {
 		t.Fatalf("Root.Entries is empty, want the root's own job still rendered despite the delegate journal failure")
@@ -1018,7 +1103,7 @@ func writePastDelegates(t *testing.T, stateDir, rootSessionID string, descriptor
 		t.Fatal(err)
 	}
 	for _, descriptor := range descriptors {
-		writer, err := transcript.NewWriter(transcriptPath(stateDir, descriptor.ChildSessionID), transcript.Header{
+		writer, err := transcript.NewWriter(schema.SessionTranscriptPath(stateDir, descriptor.ChildSessionID), transcript.Header{
 			SessionID:       descriptor.ChildSessionID,
 			ParentSessionID: descriptor.OwnerSessionID,
 		})
@@ -1029,7 +1114,7 @@ func writePastDelegates(t *testing.T, stateDir, rootSessionID string, descriptor
 			t.Fatal(err)
 		}
 	}
-	store, err := delegatestore.Open(filepath.Join(jobsDir(stateDir, rootSessionID), "delegates.jsonl"))
+	store, err := delegatestore.Open(filepath.Join(schema.SessionWorkDir(stateDir, rootSessionID), "delegates.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1058,7 +1143,7 @@ func writePastDelegates(t *testing.T, stateDir, rootSessionID string, descriptor
 // appendPastDelegateEvents adds events to a root's delegate journal.
 func appendPastDelegateEvents(t *testing.T, stateDir, rootSessionID string, events ...delegatestore.Event) {
 	t.Helper()
-	store, err := delegatestore.Open(filepath.Join(jobsDir(stateDir, rootSessionID), "delegates.jsonl"))
+	store, err := delegatestore.Open(filepath.Join(schema.SessionWorkDir(stateDir, rootSessionID), "delegates.jsonl"))
 	if err != nil {
 		t.Fatalf("open delegate journal: %v", err)
 	}
@@ -1083,12 +1168,12 @@ func savePastActivityMeta(t *testing.T, stateDir, sessionID, name string) {
 
 // TestLoadSessionJobActivityTree_WorkContinuationWalksRetainedJobsOnce drives
 // the public historical entry point through a session whose retained job count
-// exceeds activityMaxWorkUnits, following each minted continuation exactly as a
+// exceeds MaxWorkUnits, following each minted continuation exactly as a
 // client would. The first page stops at the work-unit bound and must hand back a
 // continuation that resumes AFTER the entries it already rendered; following it
 // must deliver every remaining job exactly once, in order, and terminate rather
 // than replaying the page's prefix. Every page must also stay within the
-// activityMaxWorkUnits bound, and the walk's revision -- seeded nonzero so a
+// MaxWorkUnits bound, and the walk's revision -- seeded nonzero so a
 // regression that echoes the first page's number but mints later tokens with
 // 0 cannot pass -- must be stable on every page AND inside every minted
 // continuation.
@@ -1096,7 +1181,7 @@ func TestLoadSessionJobActivityTree_WorkContinuationWalksRetainedJobsOnce(t *tes
 	t.Parallel()
 	stateDir := t.TempDir()
 	rootID := "workbudgetwalkroot"
-	const jobCount = activityMaxWorkUnits + 1
+	const jobCount = MaxWorkUnits + 1
 	const walkRevision = 5
 	events := make([]jobstore.Event, 0, jobCount)
 	for i := range jobCount {
@@ -1107,7 +1192,7 @@ func TestLoadSessionJobActivityTree_WorkContinuationWalksRetainedJobsOnce(t *tes
 			StartedAt: &ts,
 		})
 	}
-	s1cov_writeJobLog(t, stateDir, rootID, events...)
+	writeTestJobLog(t, stateDir, rootID, events...)
 	savePastActivityMetaWithTreeRevision(t, stateDir, rootID, "Root", "", walkRevision)
 
 	var delivered []string
@@ -1119,12 +1204,12 @@ func TestLoadSessionJobActivityTree_WorkContinuationWalksRetainedJobsOnce(t *tes
 		if pages > 3 {
 			t.Fatalf("walked %d pages without terminating -- a work-unit continuation is replaying instead of advancing", pages)
 		}
-		tree, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: continuation})
+		tree, err := testLoadJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: continuation})
 		if err != nil {
 			t.Fatalf("page %d: %v", pages, err)
 		}
-		if len(tree.Root.Entries) > activityMaxWorkUnits {
-			t.Fatalf("page %d returned %d entries, want at most activityMaxWorkUnits=%d", pages, len(tree.Root.Entries), activityMaxWorkUnits)
+		if len(tree.Root.Entries) > MaxWorkUnits {
+			t.Fatalf("page %d returned %d entries, want at most MaxWorkUnits=%d", pages, len(tree.Root.Entries), MaxWorkUnits)
 		}
 		if tree.Revision != walkRevision {
 			t.Fatalf("page %d reports revision %d, want %d -- a continuation page must report the revision its walk began at, or a revision-fencing client discards valid pages and refetches the root forever", pages, tree.Revision, walkRevision)
@@ -1143,9 +1228,9 @@ func TestLoadSessionJobActivityTree_WorkContinuationWalksRetainedJobsOnce(t *tes
 			t.Fatalf("page %d re-minted a continuation already handed out -- the walk can never advance past it", pages)
 		}
 		seenContinuations[next] = true
-		cont, err := decodeActivityContinuation(next, rootID)
+		cont, err := decodeContinuation(next, rootID)
 		if err != nil {
-			t.Fatalf("page %d: decodeActivityContinuation: %v", pages, err)
+			t.Fatalf("page %d: decodeContinuation: %v", pages, err)
 		}
 		if cont.Revision != walkRevision {
 			t.Fatalf("page %d minted a continuation carrying revision %d, want %d -- the token must carry the walk's revision, or the next page's echo would fall back to 0", pages, cont.Revision, walkRevision)
@@ -1203,15 +1288,15 @@ func writeRawSessionMeta(t *testing.T, path string, meta schema.SessionMeta) {
 }
 
 // TestLoadSessionJobActivityTree_SizeTrimResumesAfterRemovedEntriesWithoutOverlap
-// asserts trimActivityTrailingEntry's minted continuation actually resumes
+// asserts trimTrailingEntry's minted continuation actually resumes
 // after the removed entry: it must set ResumeIndex, or a resumed load
 // re-renders the target session from entry 0, redelivering everything the
 // first page already returned. This drives the actual trim-then-resume
-// round trip through the real entry point (LoadSessionJobActivityTree),
+// round trip through the real entry point (testLoadJobActivityTree),
 // following each minted continuation exactly as a client would, rather
 // than asserting on the decoded token's fields directly. One session with
 // jobCount jobs, each carrying a description large enough that the whole
-// set exceeds activityMaxEncodedBytes but no single entry does (so a page
+// set exceeds MaxEncodedBytes but no single entry does (so a page
 // never needs to trim its own only entry). The observable assertion:
 // walking every page via its own minted continuation delivers each job
 // exactly once, in order, with zero overlap and zero gap.
@@ -1230,7 +1315,7 @@ func TestLoadSessionJobActivityTree_SizeTrimResumesAfterRemovedEntriesWithoutOve
 			StartedAt: &ts, Description: description,
 		})
 	}
-	s1cov_writeJobLog(t, stateDir, rootID, events...)
+	writeTestJobLog(t, stateDir, rootID, events...)
 	savePastActivityMeta(t, stateDir, rootID, "Root")
 
 	var delivered []string
@@ -1241,7 +1326,7 @@ func TestLoadSessionJobActivityTree_SizeTrimResumesAfterRemovedEntriesWithoutOve
 		if pages > jobCount+1 {
 			t.Fatalf("too many pages (%d) without terminating -- resume is looping instead of advancing", pages)
 		}
-		tree, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: continuation})
+		tree, err := testLoadJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: continuation})
 		if err != nil {
 			t.Fatalf("page %d: %v", pages, err)
 		}
@@ -1255,8 +1340,8 @@ func TestLoadSessionJobActivityTree_SizeTrimResumesAfterRemovedEntriesWithoutOve
 		if err != nil {
 			t.Fatalf("page %d: marshal: %v", pages, err)
 		}
-		if len(raw) > activityMaxEncodedBytes {
-			t.Fatalf("page %d encoded %d bytes, over the %d-byte bound", pages, len(raw), activityMaxEncodedBytes)
+		if len(raw) > MaxEncodedBytes {
+			t.Fatalf("page %d encoded %d bytes, over the %d-byte bound", pages, len(raw), MaxEncodedBytes)
 		}
 		if tree.Root.Branch.Continuation == "" {
 			break
@@ -1279,7 +1364,7 @@ func TestLoadSessionJobActivityTree_SizeTrimResumesAfterRemovedEntriesWithoutOve
 
 // TestLoadSessionJobActivityTree_SizeTrimAdvancesPastEntryLargerThanAPage
 // pins paging progress across an entry whose own encoding exceeds
-// activityMaxEncodedBytes: no page can ever carry it, so the size trim must
+// MaxEncodedBytes: no page can ever carry it, so the size trim must
 // advance past it — reporting the omission through Branch.Error — instead of
 // re-minting a continuation that points back at the same entry and hands the
 // client an identical page forever. The fixture is one oversized shell job
@@ -1291,11 +1376,11 @@ func TestLoadSessionJobActivityTree_SizeTrimAdvancesPastEntryLargerThanAPage(t *
 	rootID := "oversizedentryroot"
 	oversizedStarted := time.Unix(3000, 0).UTC()
 	normalStarted := oversizedStarted.Add(time.Second)
-	s1cov_writeJobLog(t, stateDir, rootID,
+	writeTestJobLog(t, stateDir, rootID,
 		jobstore.Event{
 			Kind: jobstore.EventJobStarted, TS: oversizedStarted, JobID: "job_oversized",
 			Type: jobstore.JobShell, OwnerSessionID: rootID, VisibleToSession: rootID,
-			StartedAt: &oversizedStarted, Description: strings.Repeat("x", activityMaxEncodedBytes+(256<<10)),
+			StartedAt: &oversizedStarted, Description: strings.Repeat("x", MaxEncodedBytes+(256<<10)),
 		},
 		jobstore.Event{
 			Kind: jobstore.EventJobStarted, TS: normalStarted, JobID: "job_normal",
@@ -1314,7 +1399,7 @@ func TestLoadSessionJobActivityTree_SizeTrimAdvancesPastEntryLargerThanAPage(t *
 		if pages > 4 {
 			t.Fatalf("walked %d pages without terminating -- resume is looping instead of advancing past the oversized entry", pages)
 		}
-		tree, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: continuation})
+		tree, err := testLoadJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: continuation})
 		if err != nil {
 			t.Fatalf("page %d: %v", pages, err)
 		}
@@ -1377,7 +1462,7 @@ func TestLoadSessionJobActivityTree_SizeTrimResumesAtAbsoluteIndexOnLaterPages(t
 			StartedAt: &ts, Description: description,
 		})
 	}
-	s1cov_writeJobLog(t, stateDir, rootID, events...)
+	writeTestJobLog(t, stateDir, rootID, events...)
 	savePastActivityMeta(t, stateDir, rootID, "Root")
 
 	var delivered []string
@@ -1389,7 +1474,7 @@ func TestLoadSessionJobActivityTree_SizeTrimResumesAtAbsoluteIndexOnLaterPages(t
 		if pages > jobCount {
 			t.Fatalf("walked %d pages without reaching job_%02d -- resume is not advancing", pages, jobCount-1)
 		}
-		tree, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: continuation})
+		tree, err := testLoadJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: continuation})
 		if err != nil {
 			t.Fatalf("page %d: %v", pages, err)
 		}
@@ -1440,12 +1525,12 @@ func TestLoadSessionJobActivityTree_SizeTrimKeepsNestedEntryOverflowedByASibling
 	started := time.Unix(4000, 0).UTC()
 
 	writePastDelegates(t, stateDir, rootID, pastStableDescriptor(rootID, childID, "child task"))
-	s1cov_writeJobLog(t, stateDir, rootID, jobstore.Event{
+	writeTestJobLog(t, stateDir, rootID, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: "job_root_big",
 		Type: jobstore.JobShell, OwnerSessionID: rootID, VisibleToSession: rootID,
 		StartedAt: &started, Description: strings.Repeat("r", 3_900_000),
 	})
-	s1cov_writeJobLog(t, stateDir, childID, jobstore.Event{
+	writeTestJobLog(t, stateDir, childID, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: "job_child",
 		Type: jobstore.JobShell, OwnerSessionID: childID, VisibleToSession: childID,
 		StartedAt: &started, Description: strings.Repeat("c", 400_000),
@@ -1467,7 +1552,7 @@ func TestLoadSessionJobActivityTree_SizeTrimKeepsNestedEntryOverflowedByASibling
 		}
 		continuation := pending[0]
 		pending = pending[1:]
-		tree, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: continuation})
+		tree, err := testLoadJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: continuation})
 		if err != nil {
 			t.Fatalf("page %d: %v", pages, err)
 		}
@@ -1510,15 +1595,15 @@ func TestLoadSessionJobActivityTree_SizeTrimSkipsNestedEntryLargerThanAPage(t *t
 	started := time.Unix(5000, 0).UTC()
 
 	writePastDelegates(t, stateDir, rootID, pastStableDescriptor(rootID, childID, "child task"))
-	s1cov_writeJobLog(t, stateDir, rootID, jobstore.Event{
+	writeTestJobLog(t, stateDir, rootID, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: "job_root_small",
 		Type: jobstore.JobShell, OwnerSessionID: rootID, VisibleToSession: rootID,
 		StartedAt: &started, Description: "small root job",
 	})
-	s1cov_writeJobLog(t, stateDir, childID, jobstore.Event{
+	writeTestJobLog(t, stateDir, childID, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: "job_child_huge",
 		Type: jobstore.JobShell, OwnerSessionID: childID, VisibleToSession: childID,
-		StartedAt: &started, Description: strings.Repeat("h", activityMaxEncodedBytes+(256<<10)),
+		StartedAt: &started, Description: strings.Repeat("h", MaxEncodedBytes+(256<<10)),
 	})
 	savePastActivityMeta(t, stateDir, rootID, "Root")
 	savePastActivityMeta(t, stateDir, childID, "Child")
@@ -1534,7 +1619,7 @@ func TestLoadSessionJobActivityTree_SizeTrimSkipsNestedEntryLargerThanAPage(t *t
 		}
 		continuation := pending[0]
 		pending = pending[1:]
-		tree, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: continuation})
+		tree, err := testLoadJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: continuation})
 		if err != nil {
 			t.Fatalf("page %d: %v", pages, err)
 		}
@@ -1624,7 +1709,7 @@ func TestLoadSessionJobActivityTree_NestedContinuationSurvivesNonzeroFoldEpochs(
 	description := strings.Repeat("e", 250_000)
 
 	writePastDelegates(t, stateDir, rootID, pastStableDescriptor(rootID, childID, "child task"))
-	s1cov_writeJobLog(t, stateDir, rootID, jobstore.Event{
+	writeTestJobLog(t, stateDir, rootID, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: "job_root_small",
 		Type: jobstore.JobShell, OwnerSessionID: rootID, VisibleToSession: rootID,
 		StartedAt: &started, Description: "small root job",
@@ -1638,7 +1723,7 @@ func TestLoadSessionJobActivityTree_NestedContinuationSurvivesNonzeroFoldEpochs(
 			StartedAt: &ts, Description: description,
 		})
 	}
-	childJobsPath := s1cov_writeJobLog(t, stateDir, childID, childEvents...)
+	childJobsPath := writeTestJobLog(t, stateDir, childID, childEvents...)
 	savePastActivityMeta(t, stateDir, rootID, "Root")
 	// The child names the root, so both sessions read the root's shared
 	// delegate journal and report the same generation for it — the value a
@@ -1650,16 +1735,16 @@ func TestLoadSessionJobActivityTree_NestedContinuationSurvivesNonzeroFoldEpochs(
 	// page below is checked against a nonzero generation rather than the
 	// zeros a never-rewritten journal reports.
 	warm := func() {
-		if _, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{}); err != nil {
+		if _, err := testLoadJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{}); err != nil {
 			t.Fatalf("warm the fold caches: %v", err)
 		}
 	}
 	warm()
-	bumpFoldGeneration(t, filepath.Join(jobsDir(stateDir, rootID), "delegates.jsonl"), warm)
+	bumpFoldGeneration(t, filepath.Join(schema.SessionWorkDir(stateDir, rootID), "delegates.jsonl"), warm)
 	// A session load stats a missing jobs.jsonl and skips it without asking
 	// the fold cache, so that cache has to observe the absence itself.
 	bumpFoldGeneration(t, childJobsPath, func() {
-		if _, _, _, err := historicalJobFoldCache.Load(context.Background(), childJobsPath, scanJobJournal); err != nil {
+		if _, _, _, err := testJobFoldCache.Load(context.Background(), childJobsPath, testScanJob); err != nil {
 			t.Fatalf("observe the child jobs journal gone: %v", err)
 		}
 	})
@@ -1675,7 +1760,7 @@ func TestLoadSessionJobActivityTree_NestedContinuationSurvivesNonzeroFoldEpochs(
 		}
 		continuation := pending[0]
 		pending = pending[1:]
-		tree, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: continuation})
+		tree, err := testLoadJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: continuation})
 		if err != nil {
 			t.Fatalf("page %d: %v -- a continuation minted on a resumed page must carry the generations the next request checks", pages, err)
 		}
@@ -1697,7 +1782,7 @@ func TestLoadSessionJobActivityTree_NestedContinuationSurvivesNonzeroFoldEpochs(
 	}
 	sawJobsGeneration, sawDelegatesGeneration := false, false
 	for _, token := range walk.continuations {
-		cont, decodeErr := decodeActivityContinuation(token, rootID)
+		cont, decodeErr := decodeContinuation(token, rootID)
 		if decodeErr != nil {
 			t.Fatalf("decode a minted continuation: %v", decodeErr)
 		}
@@ -1753,7 +1838,7 @@ func TestLoadSessionJobActivityTree_SizeTrimSkipsOversizedEntryOnAResumedPage(t 
 		jobstore.Event{
 			Kind: jobstore.EventJobStarted, TS: oversizedAt, JobID: "job_oversized",
 			Type: jobstore.JobShell, OwnerSessionID: rootID, VisibleToSession: rootID,
-			StartedAt: &oversizedAt, Description: strings.Repeat("x", activityMaxEncodedBytes+(256<<10)),
+			StartedAt: &oversizedAt, Description: strings.Repeat("x", MaxEncodedBytes+(256<<10)),
 		},
 		jobstore.Event{
 			Kind: jobstore.EventJobStarted, TS: tailAt, JobID: "job_tail",
@@ -1761,7 +1846,7 @@ func TestLoadSessionJobActivityTree_SizeTrimSkipsOversizedEntryOnAResumedPage(t 
 			StartedAt: &tailAt, Description: "reachable only past the oversized job",
 		},
 	)
-	s1cov_writeJobLog(t, stateDir, rootID, events...)
+	writeTestJobLog(t, stateDir, rootID, events...)
 	savePastActivityMeta(t, stateDir, rootID, "Root")
 
 	var delivered []string
@@ -1774,7 +1859,7 @@ func TestLoadSessionJobActivityTree_SizeTrimSkipsOversizedEntryOnAResumedPage(t 
 		if pages > fillerCount {
 			t.Fatalf("walked %d pages without reaching job_tail; delivered %v", pages, delivered)
 		}
-		tree, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: continuation})
+		tree, err := testLoadJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: continuation})
 		if err != nil {
 			t.Fatalf("page %d: %v", pages, err)
 		}
@@ -1828,7 +1913,7 @@ func TestLoadSessionJobActivityTree_SizeTrimSkipsOversizedEntryOnAResumedPage(t 
 // the envelope whose own label alone used to exceed the limit. A session with
 // no generated name labels itself with its OriginalPrompt verbatim, so a
 // pasted multi-megabyte prompt made the response go out over
-// activityMaxEncodedBytes with nothing left to drop: the label is a fixed part
+// MaxEncodedBytes with nothing left to drop: the label is a fixed part
 // of every page reporting the session, including the ancestor chain of a
 // continuation. Projection now caps it — saying so with an ellipsis — so the
 // page fits and its entries still render. (The trim-level behavior when a
@@ -1849,16 +1934,16 @@ func TestLoadSessionJobActivityTree_CapsAnOversizedPromptLabel(t *testing.T) {
 			StartedAt: &ts, Description: "small job",
 		})
 	}
-	s1cov_writeJobLog(t, stateDir, rootID, events...)
+	writeTestJobLog(t, stateDir, rootID, events...)
 	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
 		ID: rootID, ProfileID: "openai", Model: "gpt-5.2",
-		OriginalPrompt: strings.Repeat("p", activityMaxEncodedBytes+(256<<10)),
+		OriginalPrompt: strings.Repeat("p", MaxEncodedBytes+(256<<10)),
 		CreatedAt:      time.Unix(1, 0).UTC(), UpdatedAt: time.Unix(1, 0).UTC(),
 	}); err != nil {
 		t.Fatalf("SaveSessionMeta: %v", err)
 	}
 
-	tree, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{})
+	tree, err := testLoadJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1866,8 +1951,8 @@ func TestLoadSessionJobActivityTree_CapsAnOversizedPromptLabel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(raw) > activityMaxEncodedBytes {
-		t.Fatalf("page = %d bytes, over the %d-byte limit", len(raw), activityMaxEncodedBytes)
+	if len(raw) > MaxEncodedBytes {
+		t.Fatalf("page = %d bytes, over the %d-byte limit", len(raw), MaxEncodedBytes)
 	}
 	if len(tree.Root.Entries) != 2 {
 		t.Fatalf("page rendered %d entries, want 2 -- the label is capped, so nothing had to be dropped", len(tree.Root.Entries))
@@ -1875,8 +1960,8 @@ func TestLoadSessionJobActivityTree_CapsAnOversizedPromptLabel(t *testing.T) {
 	if tree.Root.Branch.Error != "" {
 		t.Fatalf("branch error = %q, want none: the label is capped, not reported as unfittable", tree.Root.Branch.Error)
 	}
-	if n := len([]rune(tree.Root.Label)); n > activityMaxLabelRunes {
-		t.Fatalf("label = %d runes, want at most %d", n, activityMaxLabelRunes)
+	if n := len([]rune(tree.Root.Label)); n > activitybound.MaxLabelRunes {
+		t.Fatalf("label = %d runes, want at most %d", n, activitybound.MaxLabelRunes)
 	}
 	if !strings.HasSuffix(tree.Root.Label, "…") {
 		t.Fatalf("label %q does not say it was cut", tree.Root.Label)
@@ -1912,7 +1997,7 @@ func TestLoadSessionJobActivityTree_TrimmingADelegateKeepsItsChildReachable(t *t
 			StartedAt: &ts, Description: description,
 		})
 	}
-	s1cov_writeJobLog(t, stateDir, rootID, rootEvents...)
+	writeTestJobLog(t, stateDir, rootID, rootEvents...)
 	childEvents := make([]jobstore.Event, 0, childJobCount)
 	for i := range childJobCount {
 		ts := started.Add(time.Duration(100+i) * time.Second)
@@ -1922,7 +2007,7 @@ func TestLoadSessionJobActivityTree_TrimmingADelegateKeepsItsChildReachable(t *t
 			StartedAt: &ts, Description: description,
 		})
 	}
-	s1cov_writeJobLog(t, stateDir, childID, childEvents...)
+	writeTestJobLog(t, stateDir, childID, childEvents...)
 	savePastActivityMeta(t, stateDir, rootID, "Root")
 	savePastActivityMetaWithTreeRevision(t, stateDir, childID, "Child", rootID, 0)
 
@@ -1937,7 +2022,7 @@ func TestLoadSessionJobActivityTree_TrimmingADelegateKeepsItsChildReachable(t *t
 		}
 		continuation := pending[0]
 		pending = pending[1:]
-		tree, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: continuation})
+		tree, err := testLoadJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: continuation})
 		if err != nil {
 			t.Fatalf("page %d: %v", pages, err)
 		}
@@ -1982,15 +2067,15 @@ func TestLoadSessionJobActivityTree_TrimmingADelegateKeepsItsChildReachable(t *t
 // depth 0 however many hops led to it -- while the path a trim mints is
 // absolute, counted from the tree's root through the filtered ancestor
 // chain. A page resumed two hops down can therefore reach an absolute depth
-// of len(Path)+activityMaxNewDepth, and decodeActivityContinuation rejects
-// anything past activityMaxContinuationPathLength. If that arithmetic is
+// of len(Path)+MaxNewDepth, and decodeContinuation rejects
+// anything past maxContinuationPathLength. If that arithmetic is
 // reachable, the page hands back a token its own decoder refuses and the
 // subtree below it is stranded.
 func TestLoadSessionJobActivityTree_ResumedPageMintsADecodablePath(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	started := time.Unix(800, 0).UTC()
-	const chainLen = activityMaxNewDepth + 3
+	const chainLen = MaxNewDepth + 3
 	sessionIDs := make([]string, chainLen)
 	for i := range sessionIDs {
 		sessionIDs[i] = fmt.Sprintf("deep%d", i)
@@ -2014,7 +2099,7 @@ func TestLoadSessionJobActivityTree_ResumedPageMintsADecodablePath(t *testing.T)
 				})
 			}
 		}
-		s1cov_writeJobLog(t, stateDir, id, events...)
+		writeTestJobLog(t, stateDir, id, events...)
 		if i == 0 {
 			savePastActivityMeta(t, stateDir, id, "Root")
 		} else {
@@ -2028,20 +2113,20 @@ func TestLoadSessionJobActivityTree_ResumedPageMintsADecodablePath(t *testing.T)
 
 	// Resume two hops down, which is what makes the absolute path the trim
 	// mints longer than the depth budget alone would allow.
-	resume := encodeActivityContinuation(activityContinuation{
-		Version:   activityContinuationVersion,
+	resume := encodeContinuation(Continuation{
+		Version:   continuationVersion,
 		RootID:    sessionIDs[0],
 		SessionID: sessionIDs[2],
 		Path:      []string{"dlg_" + sessionIDs[1], "dlg_" + sessionIDs[2]},
 	})
-	tree, err := LoadSessionJobActivityTree(context.Background(), stateDir, sessionIDs[0], appwire.JobsListParams{Continuation: resume})
+	tree, err := testLoadJobActivityTree(context.Background(), stateDir, sessionIDs[0], appwire.JobsListParams{Continuation: resume})
 	if err != nil {
 		t.Fatalf("resume two hops down: %v", err)
 	}
 	var walk pastActivityWalk
 	collectPastActivityPage(t, &tree.Root, &walk)
 	for _, token := range walk.continuations {
-		if _, decodeErr := decodeActivityContinuation(token, sessionIDs[0]); decodeErr != nil {
+		if _, decodeErr := decodeContinuation(token, sessionIDs[0]); decodeErr != nil {
 			t.Fatalf("the page minted a token its own decoder refuses: %v -- the subtree below it cannot be requested", decodeErr)
 		}
 	}
@@ -2063,16 +2148,16 @@ func TestLoadSessionJobActivityTree_ResumedPageMintsADecodablePath(t *testing.T)
 		deepest = next
 		hops++
 	}
-	if hops != activityMaxNewDepth+2 {
-		t.Fatalf("the page reached %d hops below the root, want %d -- the fixture must resume 2 hops down and spend the whole depth budget past that", hops, activityMaxNewDepth+2)
+	if hops != MaxNewDepth+2 {
+		t.Fatalf("the page reached %d hops below the root, want %d -- the fixture must resume 2 hops down and spend the whole depth budget past that", hops, MaxNewDepth+2)
 	}
 	if !deepest.Branch.Truncated {
 		t.Fatalf("session %q lost an entry to the trim but is not marked truncated", deepest.SessionID)
 	}
 	if deepest.Branch.Continuation != "" {
-		t.Fatalf("session %q minted a continuation whose path (%d hops) exceeds %d; it must report itself instead", deepest.SessionID, hops, activityMaxContinuationPathLength)
+		t.Fatalf("session %q minted a continuation whose path (%d hops) exceeds %d; it must report itself instead", deepest.SessionID, hops, maxContinuationPathLength)
 	}
-	want := activityUnreachableByPathDiagnostic(deepest.SessionID)
+	want := unreachableByPathDiagnostic(deepest.SessionID)
 	copies := 0
 	for _, diagnostic := range deepest.Diagnostics {
 		if diagnostic == want {
@@ -2091,7 +2176,7 @@ func TestLoadSessionJobActivityTree_ResumedPageMintsADecodablePath(t *testing.T)
 // force a trim, with no jobs.jsonl of its own, and returns the root's
 // jobs.jsonl path and its delegate IDs in render order.
 //
-// Delegate prose is capped at projection time (activityMaxDelegateProseRunes),
+// Delegate prose is capped at projection time (activitybound.MaxDelegateProseRunes),
 // so an oversized descriptor task no longer makes a page big. The child's
 // shell-job description travels the same envelope uncapped, so that is what
 // forces the trim these fixtures need.
@@ -2105,7 +2190,7 @@ func seedAbsentJournalActivityRoot(t *testing.T, stateDir, rootID string, delega
 		childID := fmt.Sprintf("%schild%02d", rootID, i)
 		descriptors = append(descriptors, pastStableDescriptor(rootID, childID, "inspect child"))
 		ids = append(ids, "dlg_"+childID)
-		s1cov_writeJobLog(t, stateDir, childID, jobstore.Event{
+		writeTestJobLog(t, stateDir, childID, jobstore.Event{
 			Kind: jobstore.EventJobStarted, TS: started, JobID: "job_" + childID,
 			Type: jobstore.JobShell, OwnerSessionID: childID, VisibleToSession: childID, StartedAt: &started,
 			Description: description,
@@ -2114,7 +2199,7 @@ func seedAbsentJournalActivityRoot(t *testing.T, stateDir, rootID string, delega
 	}
 	savePastActivityMeta(t, stateDir, rootID, "Root")
 	writePastDelegates(t, stateDir, rootID, descriptors...)
-	rootJobsPath := filepath.Join(jobsDir(stateDir, rootID), "jobs.jsonl")
+	rootJobsPath := filepath.Join(schema.SessionWorkDir(stateDir, rootID), "jobs.jsonl")
 	if _, err := os.Stat(rootJobsPath); !os.IsNotExist(err) {
 		t.Fatalf("stat %s: %v, want the journal absent", rootJobsPath, err)
 	}
