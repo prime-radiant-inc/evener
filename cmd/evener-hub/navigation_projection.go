@@ -182,8 +182,8 @@ func buildNavigationProjection(ctx context.Context, inputs navigationBuildInputs
 		return navigationProjection{}, err
 	}
 	p := navigationProjection{inputs: cloned, pinSectionIDs: make(map[string]bool), projects: make(map[string]hubcore.TreeProject), catalogs: make(map[navigationResourceKind][]hubcore.TreeProject), locations: make(map[string]hubapi.NavigationSessionLocation), offlineSources: offlineSourceIDs(cloned.Sources), archivedLists: &sync.Map{}}
-	p.live = p.inputs.Tree.Live
-	p.needsYou = p.inputs.Tree.NeedsYou
+	p.live = p.prioritizeLiveProjectManagers(p.inputs.Tree.Live)
+	p.needsYou = p.prioritizeLiveProjectManagers(p.inputs.Tree.NeedsYou)
 	p.pinCandidates, err = navigationPinCandidatesContext(ctx, p.inputs.Tree)
 	if err != nil {
 		return navigationProjection{}, err
@@ -1727,6 +1727,7 @@ func (p navigationProjection) buildPinSectionsContext(ctx context.Context) ([]na
 			}
 			return cmp.Compare(a.ID, b.ID)
 		})
+		out[index].rows = p.prioritizeLiveProjectManagers(out[index].rows)
 	}
 	slices.SortStableFunc(out, func(a, b navigationPinSection) int {
 		if c := cmp.Compare(strings.ToLower(a.name), strings.ToLower(b.name)); c != 0 {
@@ -1855,10 +1856,13 @@ func (p *navigationProjector) projectTier(project hubcore.TreeProject, tier stri
 	// alternate order works on a copy. hubcore.TreeNodeLess orders by the most
 	// recent activity - unlike the tree's own created-order comparator - so a
 	// recent-activity page continues exactly where the previous one stopped.
+	// Live Project Managers lead before paging; the chosen date order remains
+	// effective within each class.
 	if sortKey == "lastActivity" {
 		rows = slices.Clone(rows)
 		slices.SortStableFunc(rows, hubcore.TreeNodeCompare)
 	}
+	rows = p.projection.prioritizeLiveProjectManagers(rows)
 	page, sourceRemaining := navigationPage(rows, offset, limit, maxNavigationSectionRows)
 	sessions := p.projectNodes(page, maxNavigationSectionRows)
 	return sessions, sourceRemaining + len(page) - len(sessions)
@@ -1934,7 +1938,7 @@ func (p navigationProjector) projectShallow(node hubcore.TreeNode) hubapi.Naviga
 		runningCommand = truncateNavigationRunes(job.Command, maxNavigationLabelRunes)
 		runningIntent = appwire.Excerpt(job.Intent, appwire.MaxIntentRunes)
 	}
-	live := p.projection.isLive(node.ID, ref.String()) && hubcore.NormalizeState(node.State) != "ended"
+	live := p.projection.isLive(node.ID, ref.String(), node.State)
 	return hubapi.NavigationSessionSummary{
 		Ref:       ref.String(),
 		HostID:    ref.SourceID,
@@ -2130,8 +2134,47 @@ func validNavigationTimestamp(value string) bool {
 	return true
 }
 
-func (p navigationProjection) isLive(id, ref string) bool {
-	return p.inputs.Live[id] || p.inputs.Live[ref]
+// isLive reports whether a row is live: its ID or canonical ref is in the live
+// set and its normalized state is not ended.
+func (p navigationProjection) isLive(id, ref, state string) bool {
+	return (p.inputs.Live[id] || p.inputs.Live[ref]) && hubcore.NormalizeState(state) != "ended"
+}
+
+// liveProjectManager reports whether a row is a live Project Manager: both
+// the Manager role and Project Manager scope are set and the row is live.
+// Past, ended and global Managers keep their ordinary order.
+func (p navigationProjection) liveProjectManager(node hubcore.TreeNode) bool {
+	if !node.Manager || !node.ProjectManager {
+		return false
+	}
+	ref, _ := navigationNodeRef(node)
+	return p.isLive(node.ID, ref.String(), node.State)
+}
+
+// prioritizeLiveProjectManagers returns rows with live Project Managers ahead
+// of every other row, preserving the order within each class. Rows already in
+// priority order are returned unchanged; otherwise a reordered copy leaves the
+// shared source slice intact.
+func (p navigationProjection) prioritizeLiveProjectManagers(rows []hubcore.TreeNode) []hubcore.TreeNode {
+	leading := 0
+	for leading < len(rows) && p.liveProjectManager(rows[leading]) {
+		leading++
+	}
+	if !slices.ContainsFunc(rows[leading:], p.liveProjectManager) {
+		return rows
+	}
+	out := make([]hubcore.TreeNode, 0, len(rows))
+	for _, row := range rows {
+		if p.liveProjectManager(row) {
+			out = append(out, row)
+		}
+	}
+	for _, row := range rows {
+		if !p.liveProjectManager(row) {
+			out = append(out, row)
+		}
+	}
+	return out
 }
 func (p navigationProjection) renameable(id, ref string) bool {
 	return p.inputs.Renameable[id] || p.inputs.Renameable[ref]

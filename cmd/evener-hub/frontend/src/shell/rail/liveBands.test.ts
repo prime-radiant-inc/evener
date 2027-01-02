@@ -82,6 +82,39 @@ describe("railLiveBands", () => {
     expect(refsOf(railLiveBands(live, [], undefined, "lastActivity").working)).toEqual(["local:a", "local:b"]);
   });
 
+  test.each(["createdAt", "lastActivity"] as const)(
+    "live Project Managers lead every band and cycle under %s order",
+    (order) => {
+      const specs = [
+        { name: "needs", key: "needsYou", state: { state: "awaiting", ask_pending: true } },
+        { name: "working", key: "working", state: { state: "active" } },
+        { name: "waiting", key: "waiting", state: { state: "idle", wake_pending: true } },
+        { name: "idle", key: "idle", state: {} },
+      ] as const;
+      const pm = (name: string, kind: "created" | "activity", state: Partial<RailSession>) =>
+        row(`local:${name}-pm-${kind}`, {
+          manager: true,
+          project_manager: true,
+          live: true,
+          created_at: at(kind === "created" ? 8 : 1),
+          updated_at: at(kind === "created" ? 2 : 8),
+          ...state,
+        });
+      const live = specs.flatMap(({ name, state }) => [
+        row(`local:${name}-worker`, { ...state, created_at: at(9), updated_at: at(9) }),
+        pm(name, "activity", state),
+        pm(name, "created", state),
+      ]);
+      const bands = railLiveBands(live, [], undefined, order);
+      const expected = (name: string) =>
+        order === "createdAt"
+          ? [`local:${name}-pm-created`, `local:${name}-pm-activity`, `local:${name}-worker`]
+          : [`local:${name}-pm-activity`, `local:${name}-pm-created`, `local:${name}-worker`];
+      for (const { name, key } of specs) expect(refsOf(bands[key])).toEqual(expected(name));
+      expect(liveCycleRefs(live, [], false, order)).toEqual(specs.flatMap(({ name }) => expected(name)));
+    },
+  );
+
   test("breaks equal title and timestamp ties by session ref for display and cycling", () => {
     const first = row("local:a", {
       title: "Shared",

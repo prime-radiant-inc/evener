@@ -60,6 +60,37 @@ describe("resource-local optimistic rail projection", () => {
     expect(got.pinSections.find((s) => s.id === "target")?.sessions.map((s) => s.ref)).toEqual(["keep", "a"]);
     expect(got.pinSections.find((s) => s.id === "target")?.sessions[1]?.title).toBe("authoritative");
   });
+  test("places a newly pinned live Project Manager after leading Managers and before loaded workers", () => {
+    const pm = (ref: string) =>
+      session({
+        ref,
+        row_id: `navigation:${ref}`,
+        session_id: ref,
+        title: ref,
+        manager: true,
+        project_manager: true,
+        live: true,
+      });
+    const leading = [pm("pm-lead-a"), pm("pm-lead-b")];
+    const workers = ["worker-a", "worker-b"].map((ref) =>
+      session({ ref, row_id: `navigation:${ref}`, session_id: ref, title: ref }),
+    );
+    const pinned = pm("pm-new");
+    const source = resources({
+      pinSections: [section("target", [...leading, ...workers])],
+      projects: [project({ sessions: [pinned] })],
+    });
+    const got = applyPending(source, [
+      { kind: "sessionPin", ref: pinned.ref, source: pinned, section: section("target") },
+    ]);
+    expect(got.pinSections.find((s) => s.id === "target")?.sessions.map((s) => s.ref)).toEqual([
+      "pm-lead-a",
+      "pm-lead-b",
+      "pm-new",
+      "worker-a",
+      "worker-b",
+    ]);
+  });
   test("rejects stale or disappeared project rows as pin sources", () => {
     const cached = session({ ref: "missing" });
     const source = resources();

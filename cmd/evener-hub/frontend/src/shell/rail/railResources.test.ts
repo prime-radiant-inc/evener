@@ -272,6 +272,69 @@ describe("project session order", () => {
     const order = (a: RailSession, b: RailSession) => compareSessionsByOrder(a, b, "lastActivity");
     expect([untimestamped, createdOnly, updated].sort(order)).toEqual([updated, createdOnly, untimestamped]);
   });
+
+  test("live Project Managers lead combined project rows while other Managers keep ordinary order", () => {
+    const at = (day: number) => `2026-05-${String(day).padStart(2, "0")}T00:00:00Z`;
+    const session = (
+      ref: string,
+      created: number | undefined,
+      updated: number | undefined,
+      overrides: Partial<RailSession> = {},
+    ) =>
+      row({
+        ref,
+        row_id: `navigation:${ref}`,
+        title: ref,
+        ...(created === undefined ? {} : { created_at: at(created) }),
+        ...(updated === undefined ? {} : { updated_at: at(updated) }),
+        ...overrides,
+      });
+    const pm = { manager: true, project_manager: true, live: true };
+    const { state, load } = projectCatalog(1);
+    load(
+      { resource: "project", projectKey: "p0" },
+      {
+        current: {
+          sessions: [
+            session("local:worker-created", 9, 4),
+            session("local:ended-pm", 8, 3, { ...pm, live: false, state: "ended" }),
+            session("local:worker-activity", 3, 8),
+          ],
+        },
+        recent: {
+          sessions: [
+            session("local:global-pm", 6, 6, { manager: true, live: true }),
+            session("local:past-pm", 7, 5, { ...pm, live: false }),
+            session("local:undated-worker", undefined, undefined),
+            session("local:pm-live", 1, 2, pm),
+            session("local:pm-undated", undefined, undefined, pm),
+          ],
+        },
+      },
+    );
+    const refs = (order: "createdAt" | "lastActivity") =>
+      railResources(state, { order }).projects[0]?.sessions.map((item) => item.ref);
+    expect(refs("createdAt")).toEqual([
+      "local:pm-live",
+      "local:pm-undated",
+      "local:worker-created",
+      "local:ended-pm",
+      "local:past-pm",
+      "local:global-pm",
+      "local:worker-activity",
+      "local:undated-worker",
+    ]);
+    expect(refs("lastActivity")).toEqual([
+      "local:pm-live",
+      "local:pm-undated",
+      "local:worker-activity",
+      "local:global-pm",
+      "local:past-pm",
+      "local:worker-created",
+      "local:ended-pm",
+      "local:undated-worker",
+    ]);
+  });
 });
 
 describe("project wire sort key", () => {

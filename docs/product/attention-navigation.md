@@ -7,9 +7,11 @@ example, a session with a warning and a running job can appear under
 
 ## Membership
 
-The hub queues failures first, requests for a reply or approval next,
-and other warnings and restarts last. Within each group it puts the oldest
-update first. See [`sortNeedsYou`](../../cmd/evener-hub/internal/hubcore/tree.go).
+The hubcore alert order ([`sortNeedsYou`](../../cmd/evener-hub/internal/hubcore/tree.go))
+queues failures first, requests for a reply or approval next, and other
+warnings and restarts last; within each group it puts the oldest update first.
+Needs you membership is unchanged. Navigation display puts live Project
+Managers ahead of that alert order ([Live Project Managers](#live-project-managers)).
 
 [`NeedsAction`](../../hubapi/attention.go) accepts a warning, a required
 restart, a pending approval, or an `awaiting` session with a pending
@@ -87,6 +89,17 @@ Search scoped to top-level sessions follows the navigation tree's lineage
 rules. It excludes nested fork originals and children reported by the live
 roster before limiting title or message results.
 
+## Live Project Managers
+
+Live Project Managers (`manager` and `project_manager` both set, live by ID or
+canonical ref and not ended; idle counts as live) lead their class in project
+tiers, Live, Needs you and named pins. The hub applies that order before
+slicing pages and clients keep it before their date preference, while the
+existing order remains within each class: Needs you's bands and oldest-first
+alert order, pins' activity order, and Newest created or Recent activity.
+Priority does not change membership; past, ended and global Managers keep
+ordinary order, and archives and search are untouched.
+
 ## Live bands on the rail
 
 The web rail groups loaded sessions under **Needs you**, **Working**,
@@ -98,25 +111,28 @@ its own keyboard stop even when it's the only group.
 combines Live and Needs you by session ref. It splits `waiting` rows out of the
 [TypeScript model's](../../appwire-client/typescript/state/navigation/liveAttention.ts)
 Working band, then sorts **each** group by **Newest created** (the default)
-or **Recent activity**. That choice changes the order you see, including
-the order of failures. **Needs you** follows the same Sessions list
-preference for loaded destinations. The hub still determines membership
-and which rows arrive on each page. Loading another page can change
-where a session falls in the browser's sorted list.
+or **Recent activity**, after [live Project Manager priority](#live-project-managers).
+That choice changes the order you see, including the order of failures.
+**Needs you** follows the same Sessions list preference for loaded
+destinations. The hub still determines membership and which rows arrive on
+each page, and applies the same priority before paging. Loading another page
+can change where a session falls in the browser's sorted list.
 
 Use the plain **+N older** row below the bands to load the next Live page.
 It can bring in more Working, Waiting, and Idle sessions. Needs you has
 its own paging control. Both can appear at once.
 
 - **Needs you** includes failures, questions, requests for a free-form
-  reply, approvals, restarts, and warnings that call for attention. The
-  queue pages independently of Live. Its **+N older** control sits inside
-  the fold and adds nothing to the session count. Even a row from Live
-  alone can create that fold. Only when no Needs you band renders does
-  **Needs you · +N older** appear after the bands. A failed read leaves
-  loaded rows in place, shows an error, and lets you retry with the same
-  control. Aging out of Live does not remove a session from Needs you.
-  When both sections supply a session, the rail uses its Needs you copy.
+  reply, approvals, restarts, and warnings that call for attention. Live
+  Project Managers lead the queue before its bands
+  ([Live Project Managers](#live-project-managers)). The queue pages
+  independently of Live. Its **+N older** control sits inside the fold and
+  adds nothing to the session count. Even a row from Live alone can create
+  that fold. Only when no Needs you band renders does **Needs you · +N older**
+  appear after the bands. A failed read leaves loaded rows in place, shows
+  an error, and lets you retry with the same control. Aging out of Live does
+  not remove a session from Needs you. When both sections supply a session,
+  the rail uses its Needs you copy.
 
   The web sidebar badge counts the queue, including failures. With a
   current manifest, [`selectNeedsYouCount`](../../appwire-client/typescript/state/navigation/selectors.ts)
@@ -190,9 +206,10 @@ but Live counts stay lower bounds until a fresh read confirms the end.
 [`BoardClassifier.bands`](../../ios/Packages/EvenerKit/Sources/EvenerCore/Board/BoardRow.swift)
 takes the first copy per ref, Live first, with separate [approval
 reconciliation](session-activity.md#navigation-session-status). Within
-each band the Board uses the saved Live order: newest creation first by
-default, or most recent activity first. Unavailable Live rows appear in
-Idle. A recovered failure can leave Needs you.
+each band the Board keeps
+[live Project Managers](#live-project-managers) first, then uses the saved
+Live order: newest creation first by default, or most recent activity first.
+Unavailable Live rows appear in Idle. A recovered failure can leave Needs you.
 
 The [iPhone Needs you queue](../../ios/Packages/EvenerKit/Sources/EvenerCore/App/NeedsYouDeck.swift)
 follows that same order, including failures. A later Needs you page can
