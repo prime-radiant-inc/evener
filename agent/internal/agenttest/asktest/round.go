@@ -6,7 +6,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
-	"primeradiant.com/evener/agent/internal/tool/askargs"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -17,7 +17,7 @@ import (
 // from the canonical state).
 func CanonicalAskToolState(t *testing.T, args map[string]any) []byte {
 	t.Helper()
-	normalized, err := askargs.NormalizeAskUserArgs(args)
+	normalized, err := tool.NormalizeAskUserArgs(args)
 	if err != nil {
 		t.Fatalf("normalize ask args: %v", err)
 	}

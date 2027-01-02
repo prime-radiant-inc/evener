@@ -1,20 +1,28 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
@@ -1089,4 +1097,917 @@ func TestColdCanceledPeerSubscribeReleasesOwningHub(t *testing.T) {
 	abortRead()
 	<-subscribed
 	awaitSubscriberCount(t, peerHub, membership, 0)
+}
+
+// A discarded saved diagnostic must not make an authoritative live read fail.
+// A directory at the journal path makes an attempted read fail even as root.
+// A live window that already supplies history is the whole answer. Saved
+// metadata only enriches it, so an unreadable meta.json must not discard the
+// live response and roll back its subscription; a read that needs saved turns
+// still surfaces the failure, and a cancelled read still fails.
+func TestMergePastThreadForReadKeepsTheLiveWindowWhenSavedMetaIsUnreadable(t *testing.T) {
+	cfg, entry := seedPastSessionWithShellExits(t, 0, []shellRound{{exitCode: 0}})
+	params := appwire.ThreadReadParams{Ref: "local:" + entry.Row().ID}
+	if err := os.WriteFile(schema.SessionMetaPath(entry.StateDir, entry.Row().ID), []byte("{not json"), 0o600); err != nil {
+		t.Fatalf("corrupt meta: %v", err)
+	}
+	live := appwire.Thread{
+		ID:        entry.Row().ID,
+		SessionID: entry.Row().ID,
+		Turns:     []appwire.Turn{{ID: "turn_live", Status: appwire.TurnStatusCompleted}},
+		Evener:    appwire.EvenerThread{Diagnostics: &appwire.EvenerDiagnostics{}, Tasks: &appwire.TaskAggregate{}},
+	}
+
+	got, err := mergePastThreadForRead(context.Background(), cfg, params, live, false)
+	if err != nil {
+		t.Fatalf("unreadable saved meta discarded the live window: %v", err)
+	}
+	if got.ID != live.ID || len(got.Turns) != 1 {
+		t.Fatalf("live window changed: %+v", got)
+	}
+
+	if _, err := mergePastThreadForRead(context.Background(), cfg, params, appwire.Thread{ID: entry.Row().ID}, true); err == nil {
+		t.Fatal("a read that depends on saved turns must surface an unreadable saved meta")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := mergePastThreadForRead(ctx, cfg, params, live, false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled read = %v, want context.Canceled", err)
+	}
+}
+
+func TestMergePastThreadForReadSkipsUnusedSavedDelegateDiagnostics(t *testing.T) {
+	cfg, entry := seedPastSessionWithShellExits(t, 0, []shellRound{{exitCode: 0}})
+	journalPath := filepath.Join(entry.StateDir, "sessions", entry.Row().ID, "delegates.jsonl")
+	if err := os.MkdirAll(journalPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store := task.NewTaskStore(entry.StateDir, entry.Row().ID)
+	if _, err := store.Append([]task.TaskInput{{Type: task.TaskTypeVerify, Description: "saved-task", Prompt: "fixture"}}); err != nil {
+		t.Fatal(err)
+	}
+	params := appwire.ThreadReadParams{Ref: "local:" + entry.Row().ID}
+	for _, tc := range []struct {
+		name             string
+		includeTurns     bool
+		emptyDiagnostics bool
+		liveTasks        *appwire.TaskAggregate
+	}{
+		{name: "metadata with live tasks", liveTasks: &appwire.TaskAggregate{}},
+		{name: "metadata with saved tasks"},
+		{name: "empty live diagnostics", emptyDiagnostics: true},
+		{name: "saved turn fallback", includeTurns: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			diagnostics := &appwire.EvenerDiagnostics{Tools: []appwire.EvenerToolInfo{{Name: "live-tool"}}}
+			wantTools := 1
+			if tc.emptyDiagnostics {
+				diagnostics = &appwire.EvenerDiagnostics{}
+				wantTools = 0
+			}
+			got, err := mergePastThreadForRead(context.Background(), cfg, params, appwire.Thread{
+				ID: entry.Row().ID, SessionID: entry.Row().ID,
+				Evener: appwire.EvenerThread{Diagnostics: diagnostics, Tasks: tc.liveTasks},
+			}, tc.includeTurns)
+			if err != nil {
+				t.Fatalf("live read depended on unused saved delegate journal: %v", err)
+			}
+			if got.Evener.Diagnostics != diagnostics || len(got.Evener.Diagnostics.Tools) != wantTools {
+				t.Fatalf("live diagnostics changed: %+v", got.Evener.Diagnostics)
+			}
+			if got.ModelProvider != entry.Row().Model || got.CWD != entry.Row().WorkingDir || got.CreatedAt != entry.Row().CreatedAt.Unix() {
+				t.Fatalf("saved metadata fallback lost: %+v", got)
+			}
+			if tc.liveTasks != nil {
+				if got.Evener.Tasks != tc.liveTasks || got.Evener.Tasks.Total != 0 {
+					t.Fatalf("authoritative empty live tasks replaced: %+v", got.Evener.Tasks)
+				}
+			} else if got.Evener.Tasks == nil || got.Evener.Tasks.Total != 1 || got.Evener.Tasks.Remaining != 1 {
+				t.Fatalf("saved task fallback lost: %+v", got.Evener.Tasks)
+			}
+			if tc.includeTurns && len(got.Turns) != 1 {
+				t.Fatalf("saved turns = %d, want 1", len(got.Turns))
+			}
+			if !tc.includeTurns && len(got.Turns) != 0 {
+				t.Fatalf("metadata read included turns: %+v", got.Turns)
+			}
+		})
+	}
+	t.Run("absent live diagnostics still consult saved journal", func(t *testing.T) {
+		_, err := mergePastThreadForRead(context.Background(), cfg, params, appwire.Thread{ID: entry.Row().ID}, false)
+		var pathErr *os.PathError
+		if !errors.As(err, &pathErr) || pathErr.Path != journalPath {
+			t.Fatalf("saved fallback error = %v, want PathError for %s", err, journalPath)
+		}
+	})
+	t.Run("remote does not consult local fallback", func(t *testing.T) {
+		live := appwire.Thread{ID: entry.Row().ID, Source: "remote", Evener: appwire.EvenerThread{Ref: "remote:" + entry.Row().ID}}
+		got, err := mergePastThreadForRead(context.Background(), cfg, params, live, true)
+		if err != nil || !reflect.DeepEqual(got, live) {
+			t.Fatalf("remote read changed by local saved state: got=%+v err=%v", got, err)
+		}
+	})
+}
+
+// liveOwnerRelaySource answers a live read with the identity it serves under
+// and no items: a daemon naming itself on a thread whose live projection has
+// nothing to show yet, which is exactly the reply that makes the saved-history
+// enrichment run.
+type liveOwnerRelaySource struct {
+	relayLifecycleSource
+	threadID       string
+	bootGeneration string
+	epoch          uint64
+}
+
+func (s *liveOwnerRelaySource) ID() string { return appwire.LocalSourceID }
+
+func (s *liveOwnerRelaySource) ReadThread(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+	return appwire.ThreadReadResponse{
+		Thread:         appwire.Thread{Evener: appwire.EvenerThread{Ref: "local:" + s.threadID}},
+		BootGeneration: s.bootGeneration,
+		Epoch:          s.epoch,
+	}, nil
+}
+
+// TestLiveReplyOwnerRidesTheEnrichmentFailure pins the identity the client
+// needs to retire the sequence it holds from a daemon that has been replaced.
+//
+// A live reply that carried a boot token and no items established an owner, so
+// a failure of the saved-history enrichment that followed it must carry THAT
+// owner, not "unknown-owner": the client uses the failure's identity to name
+// the replacement, and an ownerless stamp leaves the outgoing daemon's hold
+// sequence in place to outrank the replacement's first update.
+func TestLiveReplyOwnerRidesTheEnrichmentFailure(t *testing.T) {
+	cfg, entry, path := seedIndexedPastSession(t,
+		execution("turn_m1", schema.NewTurn(schema.TurnUserInput, llm.User("question"))),
+	)
+	// The enrichment read fails on its own: the transcript cannot be decoded.
+	// That is the failure whose stamp is under test, and its structured
+	// diagnostic must survive.
+	if err := os.WriteFile(path, []byte(`{"kind":"header","format_version":1}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sources := appsource.NewRegistry()
+	sources.Add(&liveOwnerRelaySource{threadID: entry.Row().ID, bootGeneration: appwire.BootGeneration(7), epoch: 3})
+
+	err := dispatchThreadReadOver(t, cfg, sources, appwire.ThreadReadParams{
+		Ref: "local:" + entry.Row().ID, IncludeTurns: true, ItemLimit: 40, RequestGeneration: 1,
+	})
+	wire, ok := errors.AsType[appwire.WireError](err)
+	if !ok {
+		t.Fatalf("enrichment failure = %T %v, want a WireError", err, err)
+	}
+	data, ok := wire.Data.(appwire.HistoryReadErrorData)
+	if !ok {
+		t.Fatalf("enrichment failure data = %#v, want HistoryReadErrorData", wire.Data)
+	}
+	if data.BootGeneration != appwire.BootGeneration(7) {
+		t.Fatalf("enrichment failure boot generation = %q, want the live reply's %q", data.BootGeneration, appwire.BootGeneration(7))
+	}
+	if data.Epoch == nil || *data.Epoch != 3 {
+		t.Fatalf("enrichment failure epoch = %v, want the live reply's 3", data.Epoch)
+	}
+	// Only the identity changes; the diagnostic still says what went wrong with
+	// the transcript.
+	if data.EvenerErrorInfo != appwire.ErrorTranscriptHistoryFailed {
+		t.Fatalf("enrichment failure info = %q, want %q", data.EvenerErrorInfo, appwire.ErrorTranscriptHistoryFailed)
+	}
+}
+
+// TestOwnerlessLiveReplyKeepsUnknownOwner is the other direction over the same
+// failing enrichment: a live reply that establishes no owner - here the hub's
+// own transcript-only answer - must still stamp unknown-owner. Claiming an
+// owner the read never established would clear a hold on a thread whose daemon
+// may still be running.
+func TestOwnerlessLiveReplyKeepsUnknownOwner(t *testing.T) {
+	cfg, entry, path := seedIndexedPastSession(t,
+		execution("turn_m1", schema.NewTurn(schema.TurnUserInput, llm.User("question"))),
+	)
+	if err := os.WriteFile(path, []byte(`{"kind":"header","format_version":1}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sources := appsource.NewRegistry()
+	sources.Add(&liveOwnerRelaySource{threadID: entry.Row().ID, bootGeneration: appwire.DaemonlessBootGeneration})
+
+	err := dispatchThreadReadOver(t, cfg, sources, appwire.ThreadReadParams{
+		Ref: "local:" + entry.Row().ID, IncludeTurns: true, ItemLimit: 40, RequestGeneration: 1,
+	})
+	requireSavedHistoryFailureStamp(t, err, appwire.UnknownOwnerBootGeneration)
+}
+
+// liveManagerThread reports whether read proves the live original manager for
+// instance: the daemon, not the saved transcript, served it with mutation
+// authority and published conversation provenance.
+func liveManagerThread(read appwire.ThreadReadResponse, instance string) bool {
+	e := read.Thread.Evener
+	return read.BootGeneration != "" && read.BootGeneration != appwire.DaemonlessBootGeneration &&
+		e.InstanceID == instance && e.Manager && e.MutationStateAuthoritative &&
+		e.ConversationProvenance != nil && e.ConversationProvenance.Authoritative
+}
+
+// liveRetryingThread is the live manager projection a retried read must
+// return: the identity and provenance fields a saved transcript cannot carry.
+func liveRetryingThread(sessionID string) appwire.Thread {
+	return appwire.Thread{
+		ID:        sessionID,
+		SessionID: sessionID,
+		Source:    "local",
+		Evener: appwire.EvenerThread{
+			Ref:                        "local:" + sessionID,
+			InstanceID:                 sessionID,
+			Manager:                    true,
+			MutationStateAuthoritative: true,
+			ConversationProvenance:     &appwire.ConversationProvenanceState{Version: 1, Authoritative: true, InstanceID: sessionID},
+		},
+	}
+}
+
+// recordingRetryWait records the pacing the retry asks for and returns at once.
+type recordingRetryWait struct {
+	mu     sync.Mutex
+	delays []time.Duration
+}
+
+func (w *recordingRetryWait) wait(_ context.Context, delay time.Duration) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.delays = append(w.delays, delay)
+	return nil
+}
+
+func (w *recordingRetryWait) recorded() []time.Duration {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]time.Duration(nil), w.delays...)
+}
+
+// newLiveReadHub serves one scripted live source over a real hub RPC server,
+// with the session's saved transcript available for the fallback path. read
+// answers the source's live read for the session it learns only here.
+func newLiveReadHub(t *testing.T, read func(sessionID string) (appsource.RelayReadResult, error), hooks hubcore.RelayLifecycleHooks) (*appwire.Client, *scriptedRelaySessionLease, string) {
+	t.Helper()
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-live-read-retry-0000000001")
+	sessionID := buildRPCParentSession(t, stateDir)
+	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+	lease := &scriptedRelaySessionLease{
+		deliveries: make(chan appsource.RelayDelivery),
+		readFunc:   func(appwire.ThreadReadParams) (appsource.RelayReadResult, error) { return read(sessionID) },
+	}
+	source := &relaySessionTestSource{thread: liveRetryingThread(sessionID), lease: lease}
+	sources := appsource.NewRegistry()
+	sources.Add(source)
+	appServer := newHubAppServer(testWebConfig(t, hubcore.WebConfig{
+		Past:       past,
+		RelayHooks: hooks,
+	}), sources)
+	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
+	t.Cleanup(hub.Close)
+	return dialHubRPCInitialized(t, hub), lease, sessionID
+}
+
+// newDaemonLiveReadHub serves a real LocalDaemonSource over an appserver
+// daemon whose thread/read answers read(call). withRoster adds a live roster
+// entry, so the caller's ownership recovery runs its re-resolve and its own
+// live read before the saved transcript.
+func newDaemonLiveReadHub(t *testing.T, read func(sessionID string, call int32) (appwire.ThreadReadResponse, error), withRoster bool, hooks hubcore.RelayLifecycleHooks) (*appwire.Client, *atomic.Int32, string) {
+	t.Helper()
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-daemon-live-read-0000000001")
+	sessionID := buildRPCParentSession(t, stateDir)
+	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+	var calls atomic.Int32
+	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
+	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		return read(sessionID, calls.Add(1))
+	})
+	upstream := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
+	t.Cleanup(upstream.Close)
+	entry := rendezvous.Entry{
+		SourceID: "local", ThreadID: sessionID, SessionID: sessionID,
+		WorkspaceRef: "local:" + sessionID, Endpoint: upstream.URL, Protocol: appwire.ProtocolVersion,
+	}
+	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+		return []appsource.LocalDaemonEntry{{Entry: entry}}
+	}, http.DefaultClient)
+	sources := appsource.NewRegistry()
+	sources.Add(source)
+	cfg := testWebConfig(t, hubcore.WebConfig{Past: past, RelayHooks: hooks})
+	if withRoster {
+		cfg.Roster = hubcore.NewRosterWithEntries(hubcore.LiveEntry{Entry: entry, SessionID: sessionID})
+		previous := hubRosterRefresh
+		hubRosterRefresh = func(context.Context, *hubcore.Roster) error { return nil }
+		t.Cleanup(func() { hubRosterRefresh = previous })
+	}
+	appServer := newHubAppServer(cfg, sources)
+	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
+	t.Cleanup(hub.Close)
+	return dialHubRPCInitialized(t, hub), &calls, sessionID
+}
+
+func liveReadParams(sessionID string) appwire.ThreadReadParams {
+	return appwire.ThreadReadParams{Ref: "local:" + sessionID, IncludeTurns: true, ItemsView: "full"}
+}
+
+// TestHubRPCNonSubscribedReadRetriesTransientLiveFailure pins that a client
+// read which loses one live read answers with the live manager, not with the
+// persisted transcript. The saved projection carries no mutation authority and
+// no published provenance, so the voice history baseline read saw a replaced
+// manager identity and failed. The counting hook proves the retry, not the
+// fixture, served the read.
+func TestHubRPCNonSubscribedReadRetriesTransientLiveFailure(t *testing.T) {
+	var attempts atomic.Int32
+	waits := &recordingRetryWait{}
+	var reads atomic.Int32
+	client, lease, sessionID := newLiveReadHub(t, func(id string) (appsource.RelayReadResult, error) {
+		if reads.Add(1) == 1 {
+			return appsource.RelayReadResult{}, appwire.SessionUnavailable("relay connection ended before route publication")
+		}
+		return appsource.RelayReadResult{
+			Response: appwire.ThreadReadResponse{Thread: liveRetryingThread(id), BootGeneration: "7"},
+			Handoff:  &recordingRelayHandoff{committed: make(chan struct{}), aborted: make(chan struct{})},
+		}, nil
+	}, hubcore.RelayLifecycleHooks{
+		BeforeReadThread: func() { attempts.Add(1) },
+		RetryWait:        waits.wait,
+	})
+	response, err := client.ThreadRead(context.Background(), liveReadParams(sessionID))
+	if err != nil {
+		t.Fatalf("non-subscribed thread/read: %v", err)
+	}
+	if response.BootGeneration != "7" || !liveManagerThread(response, sessionID) {
+		t.Fatalf("read answered with a saved projection instead of the live manager: boot=%q evener=%+v", response.BootGeneration, response.Thread.Evener)
+	}
+	if got := lease.readCallCount(); got != 2 {
+		t.Fatalf("live read calls = %d, want the failed read and its retry", got)
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("live read attempts through the relay = %d, want 2", got)
+	}
+	if got := waits.recorded(); len(got) != 0 {
+		t.Fatalf("first retry waited %v, want it immediate", got)
+	}
+}
+
+// TestHubRPCNonSubscribedReadRetriesSecondAttempt pins the paced attempt: the
+// first retry is immediate, and only the second pays liveReadRetryDelay.
+func TestHubRPCNonSubscribedReadRetriesSecondAttempt(t *testing.T) {
+	waits := &recordingRetryWait{}
+	var reads atomic.Int32
+	client, lease, sessionID := newLiveReadHub(t, func(id string) (appsource.RelayReadResult, error) {
+		if reads.Add(1) < 3 {
+			return appsource.RelayReadResult{}, appwire.SessionUnavailable("relay connection ended during thread rejoin")
+		}
+		return appsource.RelayReadResult{
+			Response: appwire.ThreadReadResponse{Thread: liveRetryingThread(id), BootGeneration: "7"},
+			Handoff:  &recordingRelayHandoff{committed: make(chan struct{}), aborted: make(chan struct{})},
+		}, nil
+	}, hubcore.RelayLifecycleHooks{RetryWait: waits.wait})
+	response, err := client.ThreadRead(context.Background(), liveReadParams(sessionID))
+	if err != nil {
+		t.Fatalf("non-subscribed thread/read: %v", err)
+	}
+	if !liveManagerThread(response, sessionID) {
+		t.Fatalf("third attempt did not serve the live manager: %+v", response.Thread.Evener)
+	}
+	if got := lease.readCallCount(); got != liveReadAttempts {
+		t.Fatalf("live read calls = %d, want %d", got, liveReadAttempts)
+	}
+	if got := waits.recorded(); len(got) != 1 || got[0] != liveReadRetryDelay {
+		t.Fatalf("retry waits = %v, want one %s", got, liveReadRetryDelay)
+	}
+}
+
+// TestHubRPCNonSubscribedReadRetryExhaustionReturnsPastTranscript pins the
+// production budget and sequence: three retried live reads, then the caller's
+// ownership recovery performs its own live read, and only then does the saved
+// transcript answer.
+func TestHubRPCNonSubscribedReadRetryExhaustionReturnsPastTranscript(t *testing.T) {
+	var attempts atomic.Int32
+	client, calls, sessionID := newDaemonLiveReadHub(t, func(string, int32) (appwire.ThreadReadResponse, error) {
+		return appwire.ThreadReadResponse{}, appwire.SessionUnavailable("canonical actor read failed")
+	}, true, hubcore.RelayLifecycleHooks{BeforeReadThread: func() { attempts.Add(1) }})
+	response, err := client.ThreadRead(context.Background(), liveReadParams(sessionID))
+	if err != nil {
+		t.Fatalf("non-subscribed thread/read: %v", err)
+	}
+	if response.Thread.ID != sessionID || response.BootGeneration != appwire.DaemonlessBootGeneration || response.Thread.Evener.MutationStateAuthoritative {
+		t.Fatalf("exhausted live read = %+v (boot %q), want the saved transcript", response.Thread.Evener, response.BootGeneration)
+	}
+	if got := calls.Load(); got != liveReadAttempts+1 {
+		t.Fatalf("daemon thread/read calls = %d, want %d retried reads plus the caller's recovery read", got, liveReadAttempts+1)
+	}
+	if got := attempts.Load(); got != liveReadAttempts+1 {
+		t.Fatalf("live read attempts through the relay = %d, want %d", got, liveReadAttempts+1)
+	}
+}
+
+// TestHubRPCNonSubscribedReadRetriesRealRelayFailure runs the retry over a real
+// LocalDaemonSource and RelaySession: the fake daemon fails one read and serves
+// the next, and the client read still returns the live manager.
+func TestHubRPCNonSubscribedReadRetriesRealRelayFailure(t *testing.T) {
+	var attempts atomic.Int32
+	client, calls, sessionID := newDaemonLiveReadHub(t, func(id string, call int32) (appwire.ThreadReadResponse, error) {
+		if call == 1 {
+			return appwire.ThreadReadResponse{}, appwire.SessionUnavailable("relay connection ended before route publication")
+		}
+		return appwire.ThreadReadResponse{Thread: liveRetryingThread(id), BootGeneration: "7"}, nil
+	}, false, hubcore.RelayLifecycleHooks{BeforeReadThread: func() { attempts.Add(1) }})
+	response, err := client.ThreadRead(context.Background(), liveReadParams(sessionID))
+	if err != nil {
+		t.Fatalf("non-subscribed thread/read: %v", err)
+	}
+	if !liveManagerThread(response, sessionID) {
+		t.Fatalf("real relay retry did not serve the live manager: boot=%q evener=%+v", response.BootGeneration, response.Thread.Evener)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("daemon thread/read calls = %d, want a failed read and its retry", got)
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("live read attempts through the relay = %d, want 2", got)
+	}
+}
+
+// TestHubRPCNonSubscribedReadStopsRetryingSlowFailure pins the retry budget: a
+// persistent slow failure is read once, because the caller's recovery read must
+// still fit inside the client's thread/read deadline before the saved answer.
+func TestHubRPCNonSubscribedReadStopsRetryingSlowFailure(t *testing.T) {
+	client, lease, sessionID := newLiveReadHub(t, func(string) (appsource.RelayReadResult, error) {
+		time.Sleep(liveReadRetryBudget + 50*time.Millisecond)
+		return appsource.RelayReadResult{}, appwire.SessionUnavailable("relay session is unavailable")
+	}, hubcore.RelayLifecycleHooks{})
+	response, err := client.ThreadRead(context.Background(), liveReadParams(sessionID))
+	if err != nil {
+		t.Fatalf("non-subscribed thread/read: %v", err)
+	}
+	if response.Thread.Evener.MutationStateAuthoritative {
+		t.Fatalf("slow failure did not fall back to the saved transcript: %+v", response.Thread.Evener)
+	}
+	if got := lease.readCallCount(); got != 1 {
+		t.Fatalf("live read calls = %d, want the slow failure read only", got)
+	}
+}
+
+// TestHubRPCNonSubscribedReadDoesNotRetryTerminalFailure pins the transient
+// filter: a terminal refusal is read once and still answers from the saved
+// transcript under the documented non-subscribing contract.
+func TestHubRPCNonSubscribedReadDoesNotRetryTerminalFailure(t *testing.T) {
+	client, lease, sessionID := newLiveReadHub(t, func(string) (appsource.RelayReadResult, error) {
+		return appsource.RelayReadResult{}, appwire.InvalidParams("read refused")
+	}, hubcore.RelayLifecycleHooks{})
+	response, err := client.ThreadRead(context.Background(), liveReadParams(sessionID))
+	if err != nil {
+		t.Fatalf("non-subscribed thread/read: %v", err)
+	}
+	if response.Thread.Evener.MutationStateAuthoritative {
+		t.Fatalf("terminal failure did not fall back to the saved transcript: %+v", response.Thread.Evener)
+	}
+	if got := lease.readCallCount(); got != 1 {
+		t.Fatalf("live read calls = %d, want the terminal read only", got)
+	}
+}
+
+// TestHubRPCNonSubscribedReadDoesNotRetryDeadSession pins the dead-session
+// short circuit: the caller's recovery refreshes the roster and answers from
+// the saved transcript without spending the retry budget on a gone session.
+func TestHubRPCNonSubscribedReadDoesNotRetryDeadSession(t *testing.T) {
+	client, lease, sessionID := newLiveReadHub(t, func(id string) (appsource.RelayReadResult, error) {
+		return appsource.RelayReadResult{}, appwire.SessionUnavailable("thread not found: " + id)
+	}, hubcore.RelayLifecycleHooks{})
+	response, err := client.ThreadRead(context.Background(), liveReadParams(sessionID))
+	if err != nil {
+		t.Fatalf("non-subscribed thread/read: %v", err)
+	}
+	if response.Thread.Evener.MutationStateAuthoritative {
+		t.Fatalf("dead session did not fall back to the saved transcript: %+v", response.Thread.Evener)
+	}
+	if got := lease.readCallCount(); got != 1 {
+		t.Fatalf("live read calls = %d, want the dead-session read only", got)
+	}
+}
+
+// sourceRetryHub is one live local daemon behind a registry whose local source
+// a test may transiently unregister, plus the seams that observe the read's
+// resolution retry and its daemon calls.
+type sourceRetryHub struct {
+	client    *appwire.Client
+	session   string
+	sources   *appsource.Registry
+	refreshes *atomic.Int32
+	calls     *atomic.Int32
+}
+
+// newSourceRetryHub builds the hub a resolution retry needs: a scripted live
+// daemon for one saved session, a matched roster entry, and a roster-refresh
+// seam the test counts. republish makes the seam put the transiently
+// unregistered source back: the roster refresh does not register sources
+// itself, so it is the concurrent registration that repairs the registry while
+// the refresh's window is open. The daemon answers every thread/read with the
+// live manager projection, so a live answer and a saved answer differ only in
+// authority.
+func newSourceRetryHub(t *testing.T, republish bool, configure ...func(*hubcore.WebConfig)) *sourceRetryHub {
+	t.Helper()
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-source-retry-0000000001")
+	sessionID := buildRPCParentSession(t, stateDir)
+	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+	var calls atomic.Int32
+	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
+	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		calls.Add(1)
+		return appwire.ThreadReadResponse{Thread: liveRetryingThread(sessionID), BootGeneration: "7"}, nil
+	})
+	upstream := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
+	t.Cleanup(upstream.Close)
+	entry := rendezvous.Entry{
+		SourceID: "local", ThreadID: sessionID, SessionID: sessionID,
+		WorkspaceRef: "local:" + sessionID, Endpoint: upstream.URL, Protocol: appwire.ProtocolVersion,
+	}
+	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+		return []appsource.LocalDaemonEntry{{Entry: entry}}
+	}, http.DefaultClient)
+	sources := appsource.NewRegistry()
+	sources.Add(source)
+	cfg := testWebConfig(t, hubcore.WebConfig{
+		Past:   past,
+		Roster: hubcore.NewRosterWithEntries(hubcore.LiveEntry{Entry: entry, SessionID: sessionID}),
+	})
+	for _, apply := range configure {
+		apply(&cfg)
+	}
+	var refreshes atomic.Int32
+	previous := hubRosterRefresh
+	hubRosterRefresh = func(context.Context, *hubcore.Roster) error {
+		refreshes.Add(1)
+		if republish {
+			sources.Add(source)
+		}
+		return nil
+	}
+	t.Cleanup(func() { hubRosterRefresh = previous })
+	appServer := newHubAppServer(cfg, sources)
+	t.Cleanup(func() { _ = appServer.Shutdown(context.Background()) })
+	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
+	t.Cleanup(hub.Close)
+	return &sourceRetryHub{
+		client:    dialHubRPCInitialized(t, hub),
+		session:   sessionID,
+		sources:   sources,
+		refreshes: &refreshes,
+		calls:     &calls,
+	}
+}
+
+// TestHubRPCThreadReadRetriesTransientSourceResolution pins the follow-up to
+// #5742: a read whose source cannot be resolved yet must refresh the roster and
+// resolve again before it answers from the persisted transcript. The saved
+// projection carries no mutation authority and no provenance, so clients read
+// it as a replaced manager. Here the local source is transiently unregistered
+// and a registration lands while the refresh's window is open, so the retried
+// resolution serves the live manager.
+func TestHubRPCThreadReadRetriesTransientSourceResolution(t *testing.T) {
+	fixture := newSourceRetryHub(t, true)
+	// The registration lost its race with the read: the source is gone when the
+	// read resolves it, and it is registered again during the refresh.
+	fixture.sources.Remove("local")
+
+	response, err := fixture.client.ThreadRead(context.Background(), liveReadParams(fixture.session))
+	if err != nil {
+		t.Fatalf("thread/read: %v", err)
+	}
+	if response.BootGeneration != "7" || !liveManagerThread(response, fixture.session) {
+		t.Fatalf("transient resolution failure answered with the saved projection: boot=%q evener=%+v", response.BootGeneration, response.Thread.Evener)
+	}
+	if got := fixture.refreshes.Load(); got != 1 {
+		t.Fatalf("roster refreshes = %d, want the one retry's refresh", got)
+	}
+	if got := fixture.calls.Load(); got != 1 {
+		t.Fatalf("daemon thread/read calls = %d, want the live read only", got)
+	}
+}
+
+// TestHubRPCThreadReadKeepsTargetDeletedResolutionTerminal pins the fence: a
+// target-deleted refusal on source resolution stays terminal and spends no
+// roster refresh. The deletion publishes between the read's entry check and the
+// resolution's own check under the ownership alias, exactly the window a retry
+// must not widen.
+func TestHubRPCThreadReadKeepsTargetDeletedResolutionTerminal(t *testing.T) {
+	store, err := hubcore.NewDeletionStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := deletionTargetState
+	var checks atomic.Int32
+	deletionTargetState = func(*hubcore.DeletionStore, string, string) (hubcore.DeletionState, bool) {
+		// The subscription admission and the read's own entry check pass; the
+		// deletion publishes before the resolution fences the target under the
+		// ownership alias.
+		return hubcore.DeletionStateDeleting, checks.Add(1) > 2
+	}
+	t.Cleanup(func() { deletionTargetState = original })
+	fixture := newSourceRetryHub(t, false, func(cfg *hubcore.WebConfig) { cfg.DeletionStore = store })
+
+	_, err = fixture.client.ThreadRead(context.Background(), liveReadParams(fixture.session))
+	if !isTargetDeletedError(err) {
+		t.Fatalf("deleting resolution error = %T %v, want targetDeleted", err, err)
+	}
+	// The first check is the subscription admission resolver, the second is the
+	// read's own entry fence, and the third is the one
+	// sourceForThreadWithDeletionFence runs. Pinning the count keeps this test
+	// exercising the resolution branch instead of an earlier check.
+	if got := checks.Load(); got != 3 {
+		t.Fatalf("deletion checks = %d, want admission, entry, and the resolution fence", got)
+	}
+	if got := fixture.refreshes.Load(); got != 0 {
+		t.Fatalf("roster refreshes = %d, want none for a target-deleted fence", got)
+	}
+	if got := fixture.calls.Load(); got != 0 {
+		t.Fatalf("daemon thread/read calls = %d, want no live read", got)
+	}
+}
+
+// TestHubRPCThreadReadResolutionRetryExhaustionServesSavedHistory pins the
+// fallback #5749 keeps: when the refreshed resolution still fails, the read
+// answers from the persisted transcript exactly as before, after one refresh
+// and without spending a live read.
+func TestHubRPCThreadReadResolutionRetryExhaustionServesSavedHistory(t *testing.T) {
+	fixture := newSourceRetryHub(t, false)
+	fixture.sources.Remove("local")
+
+	response, err := fixture.client.ThreadRead(context.Background(), liveReadParams(fixture.session))
+	if err != nil {
+		t.Fatalf("thread/read: %v", err)
+	}
+	if response.Thread.ID != fixture.session || response.BootGeneration != appwire.DaemonlessBootGeneration || response.Thread.Evener.MutationStateAuthoritative {
+		t.Fatalf("exhausted resolution = %+v (boot %q), want the saved transcript", response.Thread.Evener, response.BootGeneration)
+	}
+	if got := fixture.refreshes.Load(); got != 1 {
+		t.Fatalf("roster refreshes = %d, want the single retry's refresh", got)
+	}
+	if got := fixture.calls.Load(); got != 0 {
+		t.Fatalf("daemon thread/read calls = %d, want no live read", got)
+	}
+}
+
+// TestResolveReadSourceKeepsTheFirstErrorWhenTheRetryFails pins the error the
+// saved-history fallback reports when there is no past entry: the retry's own
+// failure does not replace the first resolution error, and the retry happens
+// exactly once.
+func TestResolveReadSourceKeepsTheFirstErrorWhenTheRetryFails(t *testing.T) {
+	sources := appsource.NewRegistry()
+	cfg := hubcore.WebConfig{Roster: hubcore.NewRosterWithEntries()}
+	var refreshes atomic.Int32
+	previous := hubRosterRefresh
+	hubRosterRefresh = func(context.Context, *hubcore.Roster) error {
+		refreshes.Add(1)
+		return nil
+	}
+	t.Cleanup(func() { hubRosterRefresh = previous })
+
+	_, err := resolveReadSource(t.Context(), cfg, sources, appwire.ThreadReadParams{Ref: localAppRef(webTestSessionID)})
+	if !errors.Is(err, appsource.ErrSourceNotFound) {
+		t.Fatalf("resolution error = %v, want the first attempt's source-not-found error", err)
+	}
+	if got := refreshes.Load(); got != 1 {
+		t.Fatalf("roster refreshes = %d, want exactly one", got)
+	}
+}
+
+// TestThreadReadKeepsPendingAskPageTerminalWithoutARetry pins that a
+// pending-ask page is neither retried nor answered from saved history: the page
+// names a live ask set that only a resolved source can answer.
+func TestThreadReadKeepsPendingAskPageTerminalWithoutARetry(t *testing.T) {
+	cfg := hubcore.WebConfig{Roster: hubcore.NewRosterWithEntries()}
+	var refreshes atomic.Int32
+	previous := hubRosterRefresh
+	hubRosterRefresh = func(context.Context, *hubcore.Roster) error {
+		refreshes.Add(1)
+		return nil
+	}
+	t.Cleanup(func() { hubRosterRefresh = previous })
+	// No local source: the page's resolution fails before any page can be read.
+	operations := newProjectReadOperations(t, cfg, nil)
+	revision, offset, limit := uint64(0), 0, 1
+
+	response, err := operations.read(context.Background(), appwire.ThreadReadParams{
+		Ref:                       localAppRef(webTestSessionID),
+		ExpectedAskRevision:       &revision,
+		ExpectedAskBootGeneration: "boot-1",
+		Offset:                    &offset,
+		Limit:                     &limit,
+	}, false)
+	if !errors.Is(err, appsource.ErrSourceNotFound) {
+		t.Fatalf("pending ask page error = %v, want the source-missing refusal", err)
+	}
+	if response.Thread.ID != "" || response.PendingAskPage != nil {
+		t.Fatalf("pending ask page answered without a source: %+v", response)
+	}
+	if got := refreshes.Load(); got != 0 {
+		t.Fatalf("roster refreshes = %d, want none for a pending ask page", got)
+	}
+}
+
+// unfinishedInputFixture is what a daemon killed after it accepted a message
+// and a queued follow-up, and before it recorded either, leaves on disk.
+type unfinishedInputFixture struct {
+	t        *testing.T
+	root     string
+	stateDir string
+	runDir   string
+	meta     schema.SessionMeta
+	// prober answers for the daemons whose files stand in runDir.
+	prober hubcore.Prober
+}
+
+const (
+	unfinishedStartID = "unfinished-start"
+	unfinishedQueueID = "unfinished-queue"
+)
+
+func newUnfinishedInputFixture(t *testing.T) *unfinishedInputFixture {
+	t.Helper()
+	const project = "project-unfinished-0000000000"
+	running := t.TempDir()
+	sess, err := agent.NewSession(
+		llm.NewClient(),
+		provider.NewOpenAIProfile("gpt-5.2"),
+		execenv.NewLocalExecutionEnvironment(t.TempDir()),
+		agent.SessionConfig{StateDir: filepath.Join(running, "projects", project), Sandbox: "off"},
+	)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(func() { sess.Close() })
+	ref := localAppRef(sess.ID())
+	if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
+		Ref: ref, ClientMutationID: unfinishedStartID, Input: []appwire.InputItem{{Type: "text", Text: "accepted message"}},
+	}); err != nil {
+		t.Fatalf("accept start: %v", err)
+	}
+	if _, err := sess.AcceptClientMutationQueue(appwire.TurnQueueParams{
+		Ref: ref, ClientMutationID: unfinishedQueueID, Input: []appwire.InputItem{{Type: "text", Text: "queued message"}},
+	}); err != nil {
+		t.Fatalf("accept queue: %v", err)
+	}
+	// The files as they are now are the ones a kill leaves: closing the
+	// session would settle it first.
+	crashed := t.TempDir()
+	if err := os.CopyFS(crashed, os.DirFS(running)); err != nil {
+		t.Fatal(err)
+	}
+	return &unfinishedInputFixture{
+		t: t, root: crashed, stateDir: filepath.Join(crashed, "projects", project), runDir: t.TempDir(), meta: sess.Meta(),
+		prober: fakeProber{shouldFail: true},
+	}
+}
+
+func (f *unfinishedInputFixture) journalPath() string {
+	return filepath.Join(f.stateDir, "mutations", f.meta.ID+".json")
+}
+
+// read is a fresh client's subscribing read of the saved session.
+func (f *unfinishedInputFixture) read() appwire.Thread {
+	f.t.Helper()
+	indexPastTranscriptForTest(f.t, f.stateDir, f.meta.ID)
+	roster := hubcore.NewRoster(f.runDir, f.prober)
+	roster.Refresh()
+	cfg := hubcore.WebConfig{
+		Past:   newRebuiltPastIndex(f.t, filepath.Join(f.root, "projects", "*")),
+		Roster: roster,
+		RunDir: f.runDir,
+	}
+	response := dispatchColdThreadRead(f.t, cfg, newExitedLocalRegistry(), appwire.ThreadReadParams{
+		Ref: localAppRef(f.meta.ID), IncludeTurns: true, ItemLimit: 40,
+	})
+	return response.Thread
+}
+
+func pendingMutationIDs(thread appwire.Thread) []string {
+	var ids []string
+	for _, pending := range thread.Evener.PendingMutations {
+		ids = append(ids, pending.ClientMutationID)
+	}
+	return ids
+}
+
+func recordedMutationIDs(thread appwire.Thread) []string {
+	var ids []string
+	for _, item := range flattenTestItems(thread.Turns) {
+		if item.ClientMutationID != "" {
+			ids = append(ids, item.ClientMutationID)
+		}
+	}
+	return ids
+}
+
+// The journal is the only place a killed daemon's accepted input still exists,
+// so a cold read has to report it, or the person types the message again and it
+// runs twice. Once a resumed daemon has recorded it, the transcript is its one
+// representation.
+func TestColdReadReportsAcceptedInputUntilTheResumedSessionRecordsIt(t *testing.T) {
+	f := newUnfinishedInputFixture(t)
+	journal, err := os.ReadFile(f.journalPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	waiting := f.read()
+	if got, want := pendingMutationIDs(waiting), []string{unfinishedQueueID, unfinishedStartID}; !slices.Equal(got, want) {
+		t.Fatalf("cold read pending mutations = %q, want %q", got, want)
+	}
+	if got, want := waiting.Evener.Queue.ClientMutationIDs, []string{unfinishedQueueID}; !slices.Equal(got, want) {
+		t.Errorf("cold read queue = %q, want %q", got, want)
+	}
+	if waiting.Evener.WaitingInputUnknown {
+		t.Error("cold read says its waiting input is unknown although it names it")
+	}
+	if got := recordedMutationIDs(waiting); len(got) != 0 {
+		t.Errorf("cold read records %q before anything ran", got)
+	}
+	if after, err := os.ReadFile(f.journalPath()); err != nil || !bytes.Equal(after, journal) {
+		t.Errorf("cold read changed the journal (err %v)", err)
+	}
+
+	client := llm.NewClient()
+	client.Register(&idempotencyTurnAdapter{})
+	client.Register(&retirementNamerAdapter{})
+	resumed, err := agent.RestoreSessionFromMetaWithConfig(
+		client,
+		provider.WithCheapModel(provider.NewOpenAIProfile("gpt-5.2"), retirementNamerProvider+"/namer"),
+		execenv.NewLocalExecutionEnvironment(t.TempDir()),
+		f.meta,
+		agent.RestoreSessionConfig{StateDir: f.stateDir},
+	)
+	if err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	defer resumed.Close()
+	if _, ran, err := resumed.ProcessClientMutationStart(t.Context(), nil); err != nil || !ran {
+		t.Fatalf("resumed start: ran=%v err=%v", ran, err)
+	}
+	for ran := true; ran; {
+		if _, ran, err = resumed.ProcessPendingUserInput(t.Context(), nil); err != nil {
+			t.Fatalf("resumed queue: %v", err)
+		}
+	}
+	resumed.Close()
+
+	settled := f.read()
+	if got := pendingMutationIDs(settled); len(got) != 0 || settled.Evener.Queue.Depth != 0 {
+		t.Errorf("after the resumed run: pending %q and queue depth %d, want neither", got, settled.Evener.Queue.Depth)
+	}
+	if got, want := recordedMutationIDs(settled), []string{unfinishedStartID, unfinishedQueueID}; !slices.Equal(got, want) {
+		t.Errorf("after the resumed run the transcript records %q, want each message once: %q", got, want)
+	}
+}
+
+// A running daemon answers for its own input. A saved read made while it
+// cannot be reached must not answer from the file it is changing.
+func TestSavedReadLeavesARunningDaemonsInputToIt(t *testing.T) {
+	f := newUnfinishedInputFixture(t)
+	writeRendezvous(t, f.runDir, localEntry("http://127.0.0.1:1", f.meta.ID))
+	f.prober = fakeProber{sessionID: f.meta.ID, status: appwire.ThreadStatusActive}
+	thread := f.read()
+	if got := pendingMutationIDs(thread); len(got) != 0 || thread.Evener.Queue.Depth != 0 {
+		t.Fatalf("saved read of a running session reports pending %q and queue depth %d, want neither", got, thread.Evener.Queue.Depth)
+	}
+	if !thread.Evener.WaitingInputUnknown {
+		t.Error("saved read of a running session passes for an answer about its waiting input")
+	}
+}
+
+// The journal is one part of a saved session. Damage to it costs the waiting
+// input and nothing else.
+func TestColdReadServesTheSessionWhenItsJournalCannotBeRead(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		damage  func(path string) error
+		unknown bool
+	}{
+		// A session without a journal never accepted input, so it owes none.
+		{"missing", os.Remove, false},
+		{"torn", func(path string) error { return os.Truncate(path, 40) }, true},
+		{"another version", func(path string) error {
+			return os.WriteFile(path, []byte(`{"version":99,"session_id":"other","inputs":[]}`), 0o600)
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newUnfinishedInputFixture(t)
+			if err := tc.damage(f.journalPath()); err != nil {
+				t.Fatal(err)
+			}
+			thread := f.read()
+			if thread.ID != f.meta.ID || thread.Status.Type != appwire.ThreadStatusNotLoaded {
+				t.Errorf("cold read = %q in status %q, want session %q saved", thread.ID, thread.Status.Type, f.meta.ID)
+			}
+			if got := pendingMutationIDs(thread); len(got) != 0 {
+				t.Errorf("cold read pending mutations = %q from an unreadable journal", got)
+			}
+			if got := thread.Evener.WaitingInputUnknown; got != tc.unknown {
+				t.Errorf("cold read says its waiting input is unknown = %v, want %v", got, tc.unknown)
+			}
+		})
+	}
 }

@@ -551,63 +551,54 @@ describe("TranscriptBody", () => {
     }
   });
 
-  test("moves focus from a keyed Tools call to its Intent action", async () => {
-    const geometry = { width: 500, viewportHeight: 300, rowHeights: [900] };
-    const harness = await mountConfigSwitch({
-      model: keyedToolFixture,
-      from: preset("tools"),
-      geometry,
+  test.each([
+    {
+      name: "moves focus from a keyed Tools call to its Intent action",
       viewId: "keyed-focus",
-    });
-    try {
-      const call = document.querySelector('[data-view-anchor-id="key-b"]');
-      if (!(call instanceof HTMLElement)) throw new Error("the keyed Tools call did not render an anchor");
-      const trigger = call.querySelector('[data-testid="tool-row-trigger"]');
-      if (!(trigger instanceof HTMLElement)) throw new Error("the keyed Tools call did not render a trigger");
-      trigger.focus();
-      expect(document.activeElement).toBe(trigger);
-      expect(captureTranscriptViews().get("keyed-focus")?.focusedEntryId).toBe("key-b");
-
-      // Intent names the same source item intent:<item id>, never the recorded
-      // transcript key the Tools row wears.
-      act(() => {
-        transitionTranscriptViews(() => harness.show(preset("intent")), "Intent", { fingerprint: "intent" });
-      });
-      await harness.settle();
-      await waitFor(() => {
-        expect(document.activeElement).not.toBe(screen.getByRole("region", { name: "Transcript" }));
-        expect(document.activeElement?.closest('[data-view-anchor-id="intent:tool_b"]')).not.toBeNull();
-      });
-    } finally {
-      harness.cleanup();
-    }
-  });
-
-  test("falls back to the transcript region when Chat hides a keyed Tools call", async () => {
-    const geometry = { width: 500, viewportHeight: 300, rowHeights: [900] };
-    const harness = await mountConfigSwitch({
-      model: keyedToolFixture,
-      from: preset("tools"),
-      geometry,
-      viewId: "keyed-chat-fallback",
-    });
-    try {
-      const call = document.querySelector('[data-view-anchor-id="key-b"]');
-      if (!(call instanceof HTMLElement)) throw new Error("the keyed Tools call did not render an anchor");
-      const trigger = call.querySelector('[data-testid="tool-row-trigger"]');
-      if (!(trigger instanceof HTMLElement)) throw new Error("the keyed Tools call did not render a trigger");
-      trigger.focus();
-      expect(document.activeElement).toBe(trigger);
-
+      targetPreset: "intent" as const,
+      label: "Intent",
+      checkFocusedAnchor: "intent:tool_b",
+    },
+    {
       // Chat folds both actions into one closed group whose own anchor names
       // only the first action. The focused second action is hidden, so focus
       // falls back to the region rather than matching the group by position.
+      name: "falls back to the transcript region when Chat hides a keyed Tools call",
+      viewId: "keyed-chat-fallback",
+      targetPreset: "chat" as const,
+      label: "Chat",
+      expectRegionFallback: true,
+    },
+  ])("$name", async ({ viewId, targetPreset, label, checkFocusedAnchor, expectRegionFallback }) => {
+    const geometry = { width: 500, viewportHeight: 300, rowHeights: [900] };
+    const harness = await mountConfigSwitch({
+      model: keyedToolFixture,
+      from: preset("tools"),
+      geometry,
+      viewId,
+    });
+    try {
+      const call = document.querySelector('[data-view-anchor-id="key-b"]');
+      if (!(call instanceof HTMLElement)) throw new Error("the keyed Tools call did not render an anchor");
+      const trigger = call.querySelector('[data-testid="tool-row-trigger"]');
+      if (!(trigger instanceof HTMLElement)) throw new Error("the keyed Tools call did not render a trigger");
+      trigger.focus();
+      expect(document.activeElement).toBe(trigger);
+      if (checkFocusedAnchor) expect(captureTranscriptViews().get(viewId)?.focusedEntryId).toBe("key-b");
+
       act(() => {
-        transitionTranscriptViews(() => harness.show(preset("chat")), "Chat", { fingerprint: "chat" });
+        transitionTranscriptViews(() => harness.show(preset(targetPreset)), label, { fingerprint: targetPreset });
       });
       await harness.settle();
-      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("region", { name: "Transcript" })));
-      expect(document.body.contains(trigger)).toBe(false);
+      if (expectRegionFallback) {
+        await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("region", { name: "Transcript" })));
+        expect(document.body.contains(trigger)).toBe(false);
+      } else {
+        await waitFor(() => {
+          expect(document.activeElement).not.toBe(screen.getByRole("region", { name: "Transcript" }));
+          expect(document.activeElement?.closest(`[data-view-anchor-id="${checkFocusedAnchor}"]`)).not.toBeNull();
+        });
+      }
     } finally {
       harness.cleanup();
     }
@@ -1261,78 +1252,63 @@ describe("TranscriptBody", () => {
     ).toBe("1");
   });
 
-  test("an actions-only failed turn renders one end cap after its terminal intent group", () => {
-    const failed = {
-      ...fixture,
-      turns: [
+  test.each([
+    {
+      name: "an actions-only failed turn renders one end cap after its terminal intent group",
+      turnId: "failed_actions_only",
+      error: "Actions-only turn failed",
+      scope: "failure:actions",
+      items: [
         {
-          id: "failed_actions_only",
-          status: "failed",
-          error: { message: "Actions-only turn failed" },
-          items: [
-            {
-              id: "failed_action",
-              turnId: "failed_actions_only",
-              type: "commandExecution",
-              toolName: "shell",
-              description: "Run the failing action",
-              status: "completed",
-            },
-          ],
+          id: "failed_action",
+          turnId: "failed_actions_only",
+          type: "commandExecution",
+          toolName: "shell",
+          description: "Run the failing action",
+          status: "completed",
         },
       ],
+    },
+    {
+      name: "a failed turn with earlier visible content renders one end cap after its terminal intent group",
+      turnId: "failed_with_message",
+      error: "Message turn failed",
+      scope: "failure:message",
+      precedingMessage: "Visible before the action",
+      items: [
+        {
+          id: "failed_message",
+          turnId: "failed_with_message",
+          type: "agentMessage",
+          text: "Visible before the action",
+          status: "completed",
+        },
+        {
+          id: "failed_after_message",
+          turnId: "failed_with_message",
+          type: "commandExecution",
+          toolName: "shell",
+          description: "Run after the message",
+          status: "completed",
+        },
+      ],
+    },
+  ])("$name", ({ turnId, error, scope, precedingMessage, items }) => {
+    const failed = {
+      ...fixture,
+      turns: [{ id: turnId, status: "failed", error: { message: error }, items }],
     } as unknown as ThreadModel;
-    render(
-      <TranscriptBody model={failed} config={preset("chat")} surface="preview" disclosureScope="failure:actions" />,
-    );
+    render(<TranscriptBody model={failed} config={preset("chat")} surface="preview" disclosureScope={scope} />);
 
     const group = screen.getByTestId("intent-group");
     const failures = screen.getAllByTestId("turn-failure");
     expect(failures).toHaveLength(1);
     const failure = failures[0];
-    if (failure === undefined) throw new Error("actions-only failure end cap did not render");
-    expect(group.compareDocumentPosition(failure) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
-  });
-
-  test("a failed turn with earlier visible content renders one end cap after its terminal intent group", () => {
-    const failed = {
-      ...fixture,
-      turns: [
-        {
-          id: "failed_with_message",
-          status: "failed",
-          error: { message: "Message turn failed" },
-          items: [
-            {
-              id: "failed_message",
-              turnId: "failed_with_message",
-              type: "agentMessage",
-              text: "Visible before the action",
-              status: "completed",
-            },
-            {
-              id: "failed_after_message",
-              turnId: "failed_with_message",
-              type: "commandExecution",
-              toolName: "shell",
-              description: "Run after the message",
-              status: "completed",
-            },
-          ],
-        },
-      ],
-    } as unknown as ThreadModel;
-    render(
-      <TranscriptBody model={failed} config={preset("chat")} surface="preview" disclosureScope="failure:message" />,
-    );
-
-    const message = screen.getByText("Visible before the action");
-    const group = screen.getByTestId("intent-group");
-    const failures = screen.getAllByTestId("turn-failure");
-    expect(failures).toHaveLength(1);
-    const failure = failures[0];
-    if (failure === undefined) throw new Error("message failure end cap did not render");
-    expect(message.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    if (failure === undefined) throw new Error("failure end cap did not render");
+    if (precedingMessage) {
+      const message = screen.getByText(precedingMessage);
+      expect(message.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    }
     expect(group.compareDocumentPosition(failure) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
   });
 
@@ -3420,9 +3396,36 @@ describe("stream settlement", () => {
     expect(reads).toBeGreaterThan(0);
   });
 
-  test("a settled streamed thought keeps its DOM node and the reader's expansion", async () => {
+  test.each([
+    {
+      name: "a settled streamed thought keeps its DOM node and the reader's expansion",
+      level: "tools" as const,
+      scope: "settle:thought",
+      withCall: false,
+      expectStartsClosed: true,
+    },
+    {
+      name: "a settled streamed thought inside an action group keeps its DOM node and expansion",
+      level: "intent" as const,
+      scope: "settle:group-thought",
+      withCall: true,
+      expectStartsClosed: false,
+    },
+  ])("$name", async ({ level, scope, withCall, expectStartsClosed }) => {
     const streamId = "stream:r1/0:reasoning";
     const summary = [["thinking about the needle"]];
+    const prefix = withCall
+      ? [
+          {
+            id: "call_reason",
+            turnId: "turn_reason",
+            type: "commandExecution",
+            toolName: "read_file",
+            description: "Read the file",
+            status: "completed",
+          },
+        ]
+      : [];
     const live = {
       ...fixture,
       turns: [
@@ -3430,6 +3433,7 @@ describe("stream settlement", () => {
           id: "turn_reason",
           status: "inProgress",
           items: [
+            ...prefix,
             {
               id: streamId,
               turnId: "turn_reason",
@@ -3450,6 +3454,7 @@ describe("stream settlement", () => {
           id: "turn_reason",
           status: "completed",
           items: [
+            ...prefix,
             {
               id: "recorded_reason",
               turnId: "turn_reason",
@@ -3463,103 +3468,23 @@ describe("stream settlement", () => {
         },
       ],
     } as ThreadModel;
-
-    const { rerender } = await act(async () =>
-      render(<TranscriptBody model={live} config={preset("tools")} surface="live" disclosureScope="settle:thought" />),
+    const config = preset(level);
+    const body = (model: ThreadModel) => (
+      <TranscriptBody model={model} config={config} surface="live" disclosureScope={scope} />
     );
+
+    const { rerender } = await act(async () => render(body(live)));
+    if (withCall) expect(screen.getByTestId("intent-group")).toBeTruthy();
     const thought = screen.getByTestId("think-block");
     const details = thought.querySelector("details");
     const thoughtSummary = details?.querySelector<HTMLElement>(":scope > summary");
     if (details === null || details === undefined || thoughtSummary === null || thoughtSummary === undefined)
       throw new Error("thought disclosure did not render");
-    expect(details.open).toBe(false);
-    await act(async () => {
-      fireEvent.click(thoughtSummary);
-    });
-    expect(details.open).toBe(true);
-
-    await act(async () => {
-      rerender(
-        <TranscriptBody model={settled} config={preset("tools")} surface="live" disclosureScope="settle:thought" />,
-      );
-    });
-    const grown = screen.getByTestId("think-block");
-    expect(grown).toBe(thought);
-    const grownDetails = grown.querySelector("details");
-    expect(grownDetails?.open).toBe(true);
-  });
-
-  test("a settled streamed thought inside an action group keeps its DOM node and expansion", async () => {
-    const streamId = "stream:r1/0:reasoning";
-    const summary = [["thinking about the needle"]];
-    const call = {
-      id: "call_reason",
-      turnId: "turn_reason",
-      type: "commandExecution",
-      toolName: "read_file",
-      description: "Read the file",
-      status: "completed",
-    };
-    const live = {
-      ...fixture,
-      turns: [
-        {
-          id: "turn_reason",
-          status: "inProgress",
-          items: [
-            call,
-            {
-              id: streamId,
-              turnId: "turn_reason",
-              type: "reasoning",
-              text: "",
-              status: "inProgress",
-              roundId: "r1",
-              reasoningSummaries: summary,
-            },
-          ],
-        },
-      ],
-    } as ThreadModel;
-    const settled = {
-      ...fixture,
-      turns: [
-        {
-          id: "turn_reason",
-          status: "completed",
-          items: [
-            call,
-            {
-              id: "recorded_reason",
-              turnId: "turn_reason",
-              type: "reasoning",
-              text: "thinking about the needle",
-              status: "completed",
-              roundId: "r1",
-              reasoningSummaries: summary,
-            },
-          ],
-        },
-      ],
-    } as ThreadModel;
-    const config = preset("intent");
-    const body = (model: ThreadModel) => (
-      <TranscriptBody model={model} config={config} surface="live" disclosureScope="settle:group-thought" />
-    );
-
-    const { rerender } = await act(async () => render(body(live)));
-    expect(screen.getByTestId("intent-group")).toBeTruthy();
-    const thought = screen.getByTestId("think-block");
-    const details = thought.querySelector("details");
-    const thoughtSummary = details?.querySelector(":scope > summary");
-    if (details === null || details === undefined || thoughtSummary === null || thoughtSummary === undefined)
-      throw new Error("thought disclosure did not render");
+    if (expectStartsClosed) expect(details.open).toBe(false);
     if (!details.open) await act(async () => fireEvent.click(thoughtSummary));
     expect(details.open).toBe(true);
 
-    await act(async () => {
-      rerender(body(settled));
-    });
+    await act(async () => rerender(body(settled)));
     const grown = screen.getByTestId("think-block");
     expect(grown).toBe(thought);
     expect(grown.querySelector("details")?.open).toBe(true);

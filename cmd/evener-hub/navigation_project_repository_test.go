@@ -1,7 +1,13 @@
 package hub
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -9,15 +15,33 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/hubapi"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/rendezvous"
 )
 
 const (
 	repositoryTestLocalID  = "local-evener-0123456789"
 	repositoryTestRemoteID = "remote-evener-0123456789"
 )
+
+func mustBuildNavProjection(t *testing.T, generationID string, revision uint64, tree hubcore.Tree) navigationProjection {
+	t.Helper()
+	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
+		GenerationID: generationID,
+		Revision:     revision,
+		Tree:         tree,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return projection
+}
 
 func TestNavigationProjectionCoalescesSameRepositoryAcrossHosts(t *testing.T) {
 	t.Parallel()
@@ -139,14 +163,7 @@ func TestNavigationProjectionKeepsUnrelatedSameRepositoryProjectsSeparate(t *tes
 		"/local/three": {ID: "local-three-0123456789", CanonicalPath: "/local/three"},
 	}
 	tree := hubcore.BuildTreeAt(metas, nil, nil, now, resolved)
-	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
-		GenerationID: "00112233445566778899aabbccddeeff",
-		Revision:     1,
-		Tree:         tree,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	projection := mustBuildNavProjection(t, "00112233445566778899aabbccddeeff", 1, tree)
 	catalog, err := projection.CatalogPage(navigationResourceProjects, 0, 100)
 	if err != nil {
 		t.Fatal(err)
@@ -199,14 +216,7 @@ func TestNavigationRepositoryKeysStaySeparateAcrossProjectsAndArchivedCatalogs(t
 		"/remote/old":    {ID: "old-remote-0123456789", CanonicalPath: "/remote/old"},
 	}
 	tree := hubcore.BuildTreeAt(metas, nil, nil, now, resolved)
-	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
-		GenerationID: "00112233445566778899aabbccddeeff",
-		Revision:     1,
-		Tree:         tree,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	projection := mustBuildNavProjection(t, "00112233445566778899aabbccddeeff", 1, tree)
 	active, err := projection.CatalogPage(navigationResourceProjects, 0, 100)
 	if err != nil {
 		t.Fatal(err)
@@ -258,14 +268,7 @@ func TestNavigationProjectionDoesNotCoalesceNoProjectRepository(t *testing.T) {
 		"/local/resolved": {ID: "local-resolved-0123456789", CanonicalPath: "/local/resolved"},
 	}
 	tree := hubcore.BuildTreeAt(metas, nil, nil, now, resolved)
-	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
-		GenerationID: "00112233445566778899aabbccddeeff",
-		Revision:     1,
-		Tree:         tree,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	projection := mustBuildNavProjection(t, "00112233445566778899aabbccddeeff", 1, tree)
 	catalog, err := projection.CatalogPage(navigationResourceProjects, 0, 100)
 	if err != nil {
 		t.Fatal(err)
@@ -312,14 +315,7 @@ func TestNavigationCoalescingPreservesNoProjectRowBeforeResolvedRepositoryProjec
 		"/srv/z-other":      {ID: "remote-z-other-0123456789", CanonicalPath: "/srv/z-other"},
 	}
 	tree := hubcore.BuildTreeAt(metas, nil, nil, now, resolved)
-	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
-		GenerationID: "00112233445566778899aabbccddeeff",
-		Revision:     1,
-		Tree:         tree,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	projection := mustBuildNavProjection(t, "00112233445566778899aabbccddeeff", 1, tree)
 	catalog, err := projection.CatalogPage(navigationResourceArchivedProjects, 0, 100)
 	if err != nil {
 		t.Fatal(err)
@@ -373,14 +369,7 @@ func TestNavigationProjectionLeavesOversizeRepositoryCoalescingSeparate(t *testi
 			}},
 		})
 	}
-	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
-		GenerationID: "00112233445566778899aabbccddeeff",
-		Revision:     1,
-		Tree:         hubcore.Tree{Projects: projects},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	projection := mustBuildNavProjection(t, "00112233445566778899aabbccddeeff", 1, hubcore.Tree{Projects: projects})
 	if got := len(projection.catalogs[navigationResourceProjects]); got != count {
 		t.Fatalf("active project count = %d, want %d separate rows when the merged row exceeds the catalog budget", got, count)
 	}
@@ -416,14 +405,7 @@ func TestNavigationArchivedListServesCoalescedRepositoryMembers(t *testing.T) {
 		"/remote/evener": {ID: repositoryTestRemoteID, CanonicalPath: "/remote/evener"},
 	}
 	tree := hubcore.BuildTreeAt(metas, nil, nil, now, resolved)
-	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
-		GenerationID: "00112233445566778899aabbccddeeff",
-		Revision:     1,
-		Tree:         tree,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	projection := mustBuildNavProjection(t, "00112233445566778899aabbccddeeff", 1, tree)
 	catalog, err := projection.CatalogPage(navigationResourceArchivedProjects, 0, 100)
 	if err != nil {
 		t.Fatal(err)
@@ -530,14 +512,7 @@ func repositoryRailRows(t *testing.T, sessions ...repositoryRailSession) []repos
 		}
 	}
 	tree := hubcore.BuildTreeAtWithReportedProjects(metas, nil, nil, now, resolved, reported)
-	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
-		GenerationID: "00112233445566778899aabbccddeeff",
-		Revision:     1,
-		Tree:         tree,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	projection := mustBuildNavProjection(t, "00112233445566778899aabbccddeeff", 1, tree)
 	var rows []repositoryRailRow
 	for _, kind := range []navigationResourceKind{navigationResourceProjects, navigationResourceArchivedProjects} {
 		catalog, err := projection.CatalogPage(kind, 0, 100)
@@ -1180,4 +1155,841 @@ func TestProjectSummaryCarriesRepository(t *testing.T) {
 		t.Fatalf("a project that recorded no origin carries repository %q, want none", plain.summary.Repository)
 	}
 	repositoryRailAssertEverySessionOnce(t, rows, 4)
+}
+
+// navigationCatalogSourceWithThreads is a scripted remote source that serves
+// more than one thread. A real attached host does exactly this, and the two
+// threads are what make the duplicate-key shape reachable: each thread whose
+// working directory resolves to no controller-local project and carries no
+// carried project identity becomes its own tree group, and every one of those
+// groups presents the shared "no-project" wire key.
+type navigationCatalogSourceWithThreads struct {
+	*scriptedAppSource
+	threads []appwire.Thread
+}
+
+func (s *navigationCatalogSourceWithThreads) ListThreads(context.Context, appwire.ThreadListParams) (appwire.ThreadListResponse, error) {
+	return appwire.ThreadListResponse{Data: s.threads}, nil
+}
+
+// A host that is merely attached must not be able to fail the catalog reads.
+// The tree groups sessions by canonical project identity, but the project's
+// wire Key is an *address*, not a unique row id: sessions whose working
+// directory resolves to no project (and that carry no carried identity) all
+// group under the shared "no-project" key while keeping their own grouping
+// path. Two such groups - or two of any tree projects that present one Key -
+// become two catalog rows, and two rows with one Key collapse onto a single
+// entity key. The navigation graph then fails its schema check with the
+// "graph" category, which is the live failure in issue #2123: the manifest
+// read succeeded while archived_projects answered an internal error.
+func TestNavigationCatalogGraphStaysValidWithASecondSource(t *testing.T) {
+	// Both working directories are host-side paths the controller cannot
+	// resolve, and neither thread carries a carried project identity, so each
+	// thread mints its own tree group that presents Key "no-project".
+	threads := []appwire.Thread{
+		{ID: "remote-one", SessionID: "remote-one", Source: "host-a", CWD: "/host-a/only/one",
+			Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle}},
+		{ID: "remote-two", SessionID: "remote-two", Source: "host-a", CWD: "/host-a/only/two",
+			Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle}},
+	}
+	base := time.Unix(1_700_000_000, 0).UTC()
+	web := NewWebServer(hubcore.WebConfig{HubAddr: "127.0.0.1:9180", Past: hubcore.NewPastIndex("")})
+	registry := appsource.NewRegistry()
+	registry.Add(&navigationCatalogSourceWithThreads{scriptedAppSource: &scriptedAppSource{id: "host-a"}, threads: threads})
+	web.sources = registry
+
+	service := newNavigationService(navigationServiceConfig{
+		Source:     webNavigationSource{web: web},
+		Generation: func() (string, error) { return "00112233445566778899aabbccddeeff", nil },
+		Now:        func() time.Time { return base },
+	})
+	for _, kind := range []navigationResourceKind{
+		navigationResourceManifest,
+		navigationResourceProjects,
+		navigationResourceArchivedProjects,
+		navigationResourceTestRuns,
+	} {
+		result, err := service.readV3(t.Context(), navigationResourceKey{Kind: kind, Limit: 100}, nil)
+		if err != nil {
+			t.Fatalf("%s read with an attached host: %v", kind, err)
+		}
+		if result.Response.Status != "ok" || len(result.Response.Data) == 0 {
+			t.Fatalf("%s response = %+v", kind, result.Response)
+		}
+	}
+}
+
+// The catalog's graph shape is exactly what the schema wants: one resource-root
+// container whose children are the catalog's entity keys, one entity per
+// project key. The duplicate groups collapse to a single addressable row, so
+// the client can never hydrate one row's Key from another group's detail.
+func TestNavigationCatalogGraphCollapsesDuplicateProjectKeys(t *testing.T) {
+	generation := "00112233445566778899aabbccddeeff"
+	duplicate := func(isArchived bool) []hubcore.TreeProject {
+		return []hubcore.TreeProject{
+			{Key: "no-project", Name: "one", IsArchived: isArchived,
+				Current: []hubcore.TreeNode{{ID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", Title: "one", Project: "one", Kind: "session", State: "idle"}}},
+			{Key: "no-project", Name: "two", IsArchived: isArchived,
+				Current: []hubcore.TreeNode{{ID: "01ARZ3NDEKTSV4RRFFQ69G5FAW", Title: "two", Project: "two", Kind: "session", State: "idle"}}},
+		}
+	}
+	catalogs := map[navigationResourceKind][]hubcore.TreeProject{
+		navigationResourceProjects:         duplicate(false),
+		navigationResourceArchivedProjects: duplicate(true),
+	}
+	for kind, projects := range catalogs {
+		t.Run(string(kind), func(t *testing.T) {
+			tree := hubcore.Tree{}
+			switch kind {
+			case navigationResourceProjects:
+				tree.Projects = projects
+			case navigationResourceArchivedProjects:
+				tree.ArchivedProjects = projects
+			}
+			projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{GenerationID: generation, Revision: 1, Tree: tree})
+			if err != nil {
+				t.Fatal(err)
+			}
+			resource, err := projection.CatalogPage(kind, 0, 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(resource.Projects); got != 1 {
+				t.Fatalf("catalog rows = %d, want one row per project key", got)
+			}
+			snapshot, err := normalizeNavigationResource(navigationResourceKey{Kind: kind, Limit: 100}, resource)
+			if err != nil {
+				t.Fatalf("catalog snapshot failed schema validation: %v", err)
+			}
+			if len(snapshot.Entities) != 1 || len(snapshot.Containers) != 1 {
+				t.Fatalf("shape = %d entities, %d containers; want 1 and 1", len(snapshot.Entities), len(snapshot.Containers))
+			}
+			root := snapshot.Containers[0]
+			if root.Owner.Kind != "resource_root" || root.Owner.Slot != "projects" || len(root.Children) != 1 || root.Children[0] != snapshot.Entities[0].Key {
+				t.Fatalf("root = %+v, entities = %+v", root, snapshot.Entities)
+			}
+			var summary hubapi.NavigationProjectSummary
+			if err := json.Unmarshal(snapshot.Entities[0].Value, &summary); err != nil {
+				t.Fatal(err)
+			}
+			if summary.Key != "no-project" {
+				t.Fatalf("entity key = %q, want the collapsed no-project address", summary.Key)
+			}
+			// The collapse must MERGE, not discard. The retained row addresses one
+			// project, and that project owns every session from every tree group
+			// that shared its Key: the buckets are the sole input to the project
+			// map, the manifest counts, and the location index, so a dropped group
+			// loses its sessions from the project entry and from a location lookup
+			// by ref.
+			project, ok := projection.Project("", "no-project", "")
+			if !ok {
+				t.Fatal("collapsed catalog row has no project entry")
+			}
+			ids := navigationProjectSessionIDs(t, project)
+			for _, want := range []string{"01ARZ3NDEKTSV4RRFFQ69G5FAV", "01ARZ3NDEKTSV4RRFFQ69G5FAW"} {
+				if !ids[want] {
+					t.Errorf("merged project sessions = %v, missing %q: the collapse dropped a group's sessions", ids, want)
+				}
+			}
+			if summary.SessionCount != 2 {
+				t.Errorf("catalog row session count = %d, want 2 (both groups)", summary.SessionCount)
+			}
+			// A merged group's session must still resolve through the location
+			// index. Read it the way the live path does - projection.Resource on a
+			// location key - so a dropped session surfaces as the "not found" shape
+			// rather than as a silently empty location.
+			for _, id := range []string{"01ARZ3NDEKTSV4RRFFQ69G5FAV", "01ARZ3NDEKTSV4RRFFQ69G5FAW"} {
+				ref := appwire.LocalRef(id).String()
+				object, _, err := projection.Resource(navigationResourceKey{Kind: navigationResourceLocation, ID: ref})
+				if err != nil {
+					t.Errorf("location read for merged session %q: %v", id, err)
+					continue
+				}
+				location, ok := object.(hubapi.NavigationSessionLocation)
+				if !ok {
+					t.Errorf("location read for %q returned %T", id, object)
+					continue
+				}
+				if location.ProjectKey != "no-project" || location.Session == nil || location.Session.SessionID != id {
+					t.Fatalf("location for %q = %+v", id, location)
+				}
+			}
+		})
+	}
+}
+
+// A Key present in two different buckets keeps a row in each catalog. Each
+// catalog page is validated on its own, so a cross-bucket repeat cannot produce
+// the duplicate-entity-key error; collapsing across buckets would instead empty
+// an unrelated catalog. This test pins that each bucket keeps its own row and
+// that both rows' sessions stay indexed.
+func TestNavigationCatalogGraphKeepsDuplicateKeyPerBucket(t *testing.T) {
+	generation := "00112233445566778899aabbccddeeff"
+	active := hubcore.TreeProject{Key: "no-project", Name: "active", Current: []hubcore.TreeNode{
+		{ID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", Title: "one", Project: "one", Kind: "session", State: "idle"},
+	}}
+	archived := hubcore.TreeProject{Key: "no-project", Name: "archived", IsArchived: true, Current: []hubcore.TreeNode{
+		{ID: "01ARZ3NDEKTSV4RRFFQ69G5FAW", Title: "two", Project: "two", Kind: "session", State: "idle"},
+	}}
+	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
+		GenerationID: generation, Revision: 1,
+		Tree: hubcore.Tree{Projects: []hubcore.TreeProject{active}, ArchivedProjects: []hubcore.TreeProject{archived}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []navigationResourceKind{navigationResourceProjects, navigationResourceArchivedProjects} {
+		resource, err := projection.CatalogPage(kind, 0, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(resource.Projects) != 1 {
+			t.Fatalf("%s rows = %d, want one row for the bucket's own group", kind, len(resource.Projects))
+		}
+		snapshot, err := normalizeNavigationResource(navigationResourceKey{Kind: kind, Limit: 100}, resource)
+		if err != nil {
+			t.Fatalf("%s snapshot failed schema validation: %v", kind, err)
+		}
+		if len(snapshot.Entities) != 1 || resource.Projects[0].Key != "no-project" {
+			t.Fatalf("%s shape = %d entities, row key %q", kind, len(snapshot.Entities), resource.Projects[0].Key)
+		}
+	}
+	// Both buckets' rows point at the shared Key, and a read of it names the
+	// first catalog holding it; the location index must still carry every
+	// session of every catalog.
+	for _, id := range []string{"01ARZ3NDEKTSV4RRFFQ69G5FAV", "01ARZ3NDEKTSV4RRFFQ69G5FAW"} {
+		ref := appwire.LocalRef(id).String()
+		object, _, err := projection.Resource(navigationResourceKey{Kind: navigationResourceLocation, ID: ref})
+		if err != nil {
+			t.Errorf("location read for merged session %q: %v", id, err)
+			continue
+		}
+		location, ok := object.(hubapi.NavigationSessionLocation)
+		if !ok || location.Session == nil || location.Session.SessionID != id {
+			t.Fatalf("location for %q = %T %+v", id, object, location)
+		}
+	}
+}
+
+// navigationProjectSessionIDs collects the session ids a project resource
+// exposes across its tiers, so a merge assertion can name the sessions that
+// survived instead of merely counting them.
+func navigationProjectSessionIDs(t *testing.T, resource hubapi.NavigationProjectResource) map[string]bool {
+	t.Helper()
+	ids := make(map[string]bool)
+	tiers := []hubapi.NavigationArray[hubapi.NavigationSessionSummary]{
+		resource.Current.Sessions,
+		resource.Recent.Sessions,
+		resource.Archived.Sessions,
+	}
+	for _, tier := range tiers {
+		for _, session := range tier {
+			ids[session.SessionID] = true
+		}
+	}
+	return ids
+}
+
+// navigationMergeGraphID renders a two-digit row suffix without pulling fmt into
+// this test file (which imports no formatter).
+func navigationMergeGraphID(n int) string {
+	return string(rune('0'+n/10)) + string(rune('0'+n%10))
+}
+
+// The catalog merge must not only keep every group's sessions; it must describe
+// them the way a tree-built project does. hubcore caps a tree-built project's
+// public tier at maxSidebarSessionsPerTier and reports the rows beyond it as the
+// per-tier overflow (More*), and its tiers are globally newest-created-first. A
+// merged row colliding on one Key must match: two groups that each exceed the
+// cap collapse to a project whose current overflow is the number of rows beyond
+// the cap, whose retained tier keeps every row so paging still reaches them, and
+// whose rows stay ordered by creation across both groups rather than in
+// group-append order.
+func TestNavigationCatalogGraphMergeCapsTiersAndKeepsCreationOrder(t *testing.T) {
+	generation := "00112233445566778899aabbccddeeff"
+	const capacity = hubcore.SidebarSessionPageSize
+	base := time.Unix(1_700_000_000, 0).UTC()
+	// capacity+5 current rows per group: each group overflows the cap on its
+	// own, so neither group's own MoreCurrent is set, yet the merged project
+	// overflows it. The "a" rows are two hours older than the "b" rows, so the
+	// newest-created session overall lives in the SECOND group and only a global
+	// re-sort lifts it above the whole first group.
+	group := func(prefix string, offset time.Duration) []hubcore.TreeNode {
+		rows := make([]hubcore.TreeNode, capacity+5)
+		for index := range rows {
+			updated := base.Add(-offset - time.Duration(index)*time.Minute)
+			id := prefix + "-" + navigationMergeGraphID(index)
+			rows[index] = hubcore.TreeNode{
+				ID:        id,
+				Title:     id,
+				Project:   prefix,
+				Kind:      "session",
+				State:     "idle",
+				CreatedAt: updated,
+				UpdatedAt: updated,
+			}
+		}
+		return rows
+	}
+	first := hubcore.TreeProject{Key: "no-project", Name: "one", Current: group("a", 2*time.Hour)}
+	second := hubcore.TreeProject{Key: "no-project", Name: "two", Current: group("b", 0)}
+	total := len(first.Current) + len(second.Current)
+	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
+		GenerationID: generation, Revision: 1,
+		Tree: hubcore.Tree{Projects: []hubcore.TreeProject{first, second}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The merged row states the overflow a tree-built project with the same
+	// sessions would: rows beyond the cap, not the sum of the groups' own
+	// (zero) overflow counts. The retained tier keeps every row, because
+	// TierRows falls back to it once the merge cannot carry hubcore's private
+	// slices forward.
+	merged := projection.projects["no-project"]
+	if len(merged.Current) != total {
+		t.Errorf("merged current tier = %d rows, want all %d retained for TierRows", len(merged.Current), total)
+	}
+	if merged.MoreCurrent != total-capacity {
+		t.Errorf("merged MoreCurrent = %d, want %d (total %d minus the kept cap)", merged.MoreCurrent, total-capacity, total)
+	}
+	if merged.MoreRecent != 0 || merged.MoreArchived != 0 {
+		t.Errorf("merged MoreRecent/MoreArchived = %d/%d, want 0/0", merged.MoreRecent, merged.MoreArchived)
+	}
+
+	// The catalog row a client reads carries the same shape: every session
+	// counted and the overflow beyond the cap stated.
+	catalog, err := projection.CatalogPage(navigationResourceProjects, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Projects) != 1 {
+		t.Fatalf("catalog rows = %d, want one row per project key", len(catalog.Projects))
+	}
+	if summary := catalog.Projects[0]; summary.SessionCount != total || summary.MoreCurrent != total-capacity {
+		t.Errorf("catalog summary = %d sessions, %d more current; want %d and %d", summary.SessionCount, summary.MoreCurrent, total, total-capacity)
+	}
+
+	// The retained rows are globally newest-created-first: the newest session
+	// of the second group sorts ahead of every row of the older first group.
+	// Appending group one before group two would leave "a-00" first.
+	if merged.Current[0].ID != "b-00" {
+		t.Errorf("merged current[0] = %q, want the newest row across both groups (b-00); tiers kept group-append order", merged.Current[0].ID)
+	}
+
+	// The project detail serves the same order, caps the initial page at the
+	// public tier, and pages through the retained rows beyond the cap instead of
+	// losing them to the merge.
+	project, ok := projection.Project("", "no-project", "")
+	if !ok {
+		t.Fatal("merged project missing from the project map")
+	}
+	if len(project.Current.Sessions) != capacity || project.Current.Sessions[0].SessionID != "b-00" {
+		t.Errorf("project current page = %d rows starting %q, want %d starting b-00", len(project.Current.Sessions), project.Current.Sessions[0].SessionID, capacity)
+	}
+	if project.Current.Remaining != total-capacity {
+		t.Errorf("project current remaining = %d, want %d", project.Current.Remaining, total-capacity)
+	}
+	page, err := projection.ProjectPage("", "no-project", "current", capacity, capacity, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Sessions) != capacity || page.Sessions[0].SessionID != "b-50" || page.Remaining != total-2*capacity {
+		t.Errorf("project page at offset %d = %d rows starting %q, %d remaining; want %d starting b-50, %d remaining", capacity, len(page.Sessions), page.Sessions[0].SessionID, page.Remaining, capacity, total-2*capacity)
+	}
+
+	// A session that only the retained union reaches keeps its location, so a
+	// direct lookup still resolves it after the merge.
+	last := "a-54"
+	ref := appwire.LocalRef(last).String()
+	object, _, err := projection.Resource(navigationResourceKey{Kind: navigationResourceLocation, ID: ref})
+	if err != nil {
+		t.Fatalf("location for beyond-cap session %q: %v", last, err)
+	}
+	location, ok := object.(hubapi.NavigationSessionLocation)
+	if !ok || location.Session == nil || location.Session.SessionID != last {
+		t.Fatalf("location for %q = %T %+v", last, object, location)
+	}
+}
+
+// A project-level mutation (delete, archive, favorite) is addressed by
+// (source, project ID) or refused, so the summary a client acts on must carry
+// the project's owning sources. The controller's own source is spelled "local"
+// on the wire, a controller-only project omits the field (the same default the
+// empty decision-key list applies), and a merged project keeps "local" next to
+// every host name so a caller can tell it apart from a remote-only project and
+// refuse a single-owner mutation instead of guessing.
+func TestProjectSummaryCarriesOwningSources(t *testing.T) {
+	cases := []struct {
+		name    string
+		sources []string
+		want    []string
+	}{
+		{name: "controller only", sources: []string{""}},
+		{name: "no recorded sources", sources: nil},
+		{name: "remote host", sources: []string{"host-a"}, want: []string{"host-a"}},
+		{name: "merged controller and host", sources: []string{"", "host-a"}, want: []string{"local", "host-a"}},
+		{name: "merged hosts", sources: []string{"host-a", "host-b"}, want: []string{"host-a", "host-b"}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			summary := navigationProjection{}.projectSummary(hubcore.TreeProject{Key: "p", Name: "Project", Sources: testCase.sources})
+			if !slices.Equal([]string(summary.Sources), testCase.want) {
+				t.Fatalf("summary.Sources = %#v, want %#v", []string(summary.Sources), testCase.want)
+			}
+			if !navigationProjectSummaryValid(summary) {
+				t.Fatalf("projected summary failed its own schema validation: %#v", summary)
+			}
+			raw, err := json.Marshal(summary)
+			if err != nil {
+				t.Fatalf("marshal summary: %v", err)
+			}
+			if len(testCase.want) == 0 {
+				if bytes.Contains(raw, []byte(`"sources"`)) {
+					t.Fatalf("controller-only project emitted a sources field: %s", raw)
+				}
+				return
+			}
+			wantJSON, err := json.Marshal(testCase.want)
+			if err != nil {
+				t.Fatalf("marshal want: %v", err)
+			}
+			if !bytes.Contains(raw, append([]byte(`"sources":`), wantJSON...)) {
+				t.Fatalf("summary %s does not carry sources %s", raw, wantJSON)
+			}
+		})
+	}
+}
+
+func TestNavigationPreservesKnownFavoritesDuringOwnershipFailure(t *testing.T) {
+	runDir := t.TempDir()
+	id := hubtest.SessionID(t)
+	writeRendezvous(t, runDir, rendezvous.Entry{PID: os.Getpid(), SessionID: id, ThreadID: id, WorkingDir: t.TempDir()})
+	roster := hubcore.NewRoster(runDir, fakeProber{sessionID: id, status: "idle"})
+	roster.Refresh()
+	favorites := closeOnCleanup(t, hubcore.NewFavoriteStore(filepath.Join(t.TempDir(), "index.db")))
+	if err := favorites.Set("", "session", id, true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	unresolved := hubtest.SessionID(t)
+	if err := favorites.Set("", "session", unresolved, true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	web := NewWebServer(hubcore.WebConfig{Roster: roster, Favorite: favorites})
+	source := webNavigationSource{web: web}
+	check := func(rename bool) {
+		t.Helper()
+		snapshot, err := source.Capture(t.Context(), "generation", time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(snapshot.Inputs.LiveEntries) != 1 || snapshot.Inputs.LiveEntries[0].SessionID != id {
+			t.Fatalf("known live row lost: %+v", snapshot.Inputs.LiveEntries)
+		}
+		if !snapshot.Inputs.SessionFavorite[id] {
+			t.Fatal("known favorite lost")
+		}
+		if got := snapshot.Inputs.Renameable[id]; got != rename {
+			t.Fatalf("rename=%v want=%v", got, rename)
+		}
+	}
+	check(true)
+	bad := filepath.Join(runDir, "424242.json")
+	if err := os.WriteFile(bad, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	roster.Refresh()
+	if roster.OwnershipError() == nil || roster.DaemonOwnershipAbsent() {
+		t.Fatal("incomplete discovery claimed absent ownership")
+	}
+	check(false)
+	decisions, err := favorites.Favorites()
+	if err != nil || !decisions[hubcore.ArchiveKey{Kind: "session", ID: id}] || !decisions[hubcore.ArchiveKey{Kind: "session", ID: unresolved}] {
+		t.Fatalf("favorite decision changed: %v %v", decisions, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := source.Capture(ctx, "generation", time.Now()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel error=%v", err)
+	}
+	if err := os.Remove(bad); err != nil {
+		t.Fatal(err)
+	}
+	roster.Refresh()
+	if roster.OwnershipError() != nil {
+		t.Fatal(roster.OwnershipError())
+	}
+	check(true)
+}
+
+func TestNavigationRowsOfferRenameOnlyWhereTheOwnerAcceptsIt(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-0123456789")
+	now := time.Unix(1_700_000_000, 0).UTC()
+	native := schema.SessionMeta{ID: hubtest.SessionID(t), Name: "native", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}}
+	foreign := schema.SessionMeta{ID: hubtest.SessionID(t), Name: "foreign", ACPHarness: "codex", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}}
+	for _, meta := range []schema.SessionMeta{native, foreign} {
+		if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := closeOnCleanup(t, hubcore.NewPastIndexWithDB(filepath.Join(root, "projects", "*"), filepath.Join(root, "index.db")))
+	if _, err := past.Rebuild(); err != nil {
+		t.Fatal(err)
+	}
+	web := NewWebServer(hubcore.WebConfig{Past: past, Roster: hubcore.NewRosterWithEntries()})
+	snapshot, err := (webNavigationSource{web: web}).Capture(t.Context(), "generation", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := snapshot.Inputs.Renameable[native.ID]; !got {
+		t.Errorf("native saved row rename = %t, want true", got)
+	}
+	if got := snapshot.Inputs.Renameable[foreign.ID]; got {
+		t.Errorf("foreign-harness saved row rename = %t, want false: the archive and the live owner both refuse the mutation", got)
+	}
+}
+
+func assertNavigationOwnershipReadOnly(t *testing.T, web *WebServer) {
+	t.Helper()
+	snapshot, err := (webNavigationSource{web: web}).Capture(t.Context(), "generation", time.Now())
+	if err != nil {
+		t.Fatalf("navigation read unavailable during ownership uncertainty: %v", err)
+	}
+	for id, renameable := range snapshot.Inputs.Renameable {
+		if isLocalRouteID(id) && renameable {
+			t.Errorf("local rename enabled during ownership uncertainty: %s", id)
+		}
+	}
+}
+
+// rootsOnlyWeb is a hub whose past index holds a root, its subagent and
+// grandchild, and an orphan subagent, with the root and both subagents live and
+// every subagent awaiting the user.
+func rootsOnlyWeb(t *testing.T) (*WebServer, *hubcore.PinSectionStore) {
+	t.Helper()
+	now := timeNowForTest()
+	pins := closeOnCleanup(t, hubcore.NewPinSectionStore(filepath.Join(t.TempDir(), "pins.db")))
+	root := liveForPinTest("01ROOT", "01CHILD")
+	root.Status = appwire.ThreadStatusIdle
+	child := liveForPinTest("01CHILD", "01GRAND")
+	child.Status = appwire.ThreadStatusAwaiting
+	child.PendingAsk = true
+	orphan := liveForPinTest("01ORPHAN")
+	orphan.Status = appwire.ThreadStatusAwaiting
+	web := NewWebServer(hubcore.WebConfig{
+		Past:        hubcore.NewPastIndex(""),
+		PinSections: pins,
+		Roster:      hubcore.NewRosterWithEntries(root, child, orphan),
+	})
+	web.injectMetasForTest([]schema.SessionMeta{
+		{ID: "01ROOT", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/work/p"}},
+		{ID: "01CHILD", ParentSessionID: "01ROOT", IsSubagent: true, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/work/p"}},
+		{ID: "01GRAND", ParentSessionID: "01CHILD", IsSubagent: true, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/work/p"}},
+		{ID: "01ORPHAN", ParentSessionID: "01GONE", IsSubagent: true, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/work/p"}},
+	})
+	section, _, err := pins.CreateOrReuseAndAssign("Research", "", "01ROOT", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"01CHILD", "01ORPHAN"} {
+		if _, _, err := pins.Assign(section.ID, "", id, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return web, pins
+}
+
+// No navigation section, project page or pin page carries a subagent row, and
+// a subagent's own attention never reaches Needs you.
+func TestNavigationListsRootsOnly(t *testing.T) {
+	web, pins := rootsOnlyWeb(t)
+	snapshot, err := (webNavigationSource{web: web}).Capture(t.Context(), "generation", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	projection, err := buildNavigationProjection(t.Context(), snapshot.Inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sections, err := pins.Sections()
+	if err != nil || len(sections) != 1 {
+		t.Fatalf("pin sections = %+v, %v", sections, err)
+	}
+	pinPage, ok := projection.PinSectionPage(sections[0].ID, 0, 0)
+	if !ok {
+		t.Fatal("pin section page missing")
+	}
+	pages := map[string]hubapi.NavigationSectionResource{
+		"live":      projection.LivePage(0, 0),
+		"needs you": projection.NeedsYouPage(0, 0),
+		"pin":       pinPage,
+	}
+	for _, project := range snapshot.Inputs.Tree.Projects {
+		for _, tier := range []string{"current", "recent", "archived"} {
+			page, err := projection.ProjectPage("", project.Key, tier, 0, 0, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			pages["project "+project.Key+" "+tier] = hubapi.NavigationSectionResource{Sessions: page.Sessions}
+		}
+	}
+	subagents := []string{"01CHILD", "01GRAND", "01ORPHAN"}
+	var visit func(name string, rows []hubapi.NavigationSessionSummary)
+	visit = func(name string, rows []hubapi.NavigationSessionSummary) {
+		for _, row := range rows {
+			if slices.Contains(subagents, row.SessionID) || row.Kind == "subagent" {
+				t.Errorf("%s carries subagent row %s", name, row.SessionID)
+			}
+			visit(name, row.Children)
+		}
+	}
+	for name, page := range pages {
+		visit(name, page.Sessions)
+	}
+	if got := pages["pin"].Sessions; len(got) != 1 || got[0].SessionID != "01ROOT" {
+		t.Errorf("pin rows = %+v, want only the root", got)
+	}
+	if got := pages["needs you"].Sessions; len(got) != 0 {
+		t.Errorf("needs you = %+v, want none: only the top-level agent can need the user", got)
+	}
+	if snapshot.Inputs.AttentionSummary.NeedsYou != 0 {
+		t.Errorf("attention summary = %+v, want no needs-you", snapshot.Inputs.AttentionSummary)
+	}
+}
+
+// A subagent has no row, so its location resolves by alias to its root's row,
+// and an orphan's location is gone.
+func TestNavigationSubagentLocationResolvesByAlias(t *testing.T) {
+	web, _ := rootsOnlyWeb(t)
+	location := func(id string) hubapi.NavigationSessionLocation {
+		t.Helper()
+		key := navigationResourceKey{Kind: navigationResourceLocation, ID: "local:" + id}
+		_, versioned, projection, err := web.navigation.versionedCore(t.Context(), key)
+		if err != nil {
+			t.Fatalf("location %s: %v", id, err)
+		}
+		object, _, err := projection.Resource(versioned)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return object.(hubapi.NavigationSessionLocation)
+	}
+	root := location("01ROOT")
+	for _, id := range []string{"01CHILD", "01GRAND"} {
+		got := location(id)
+		if got.TopLevel || got.TopLevelRef != root.Ref || got.ProjectKey != root.ProjectKey {
+			t.Errorf("location of %s = %+v, want it routed to root %s", id, got, root.Ref)
+		}
+	}
+	key := navigationResourceKey{Kind: navigationResourceLocation, ID: "local:01ORPHAN"}
+	response, err := web.navigation.readV3(t.Context(), key, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.Response.Status != "gone" {
+		t.Errorf("orphan location = %+v, want gone", response.Response)
+	}
+}
+
+// delegateLink records that a session spawned a child; parentDelegateID names
+// the delegate the spawn happened under, empty for a direct child of the root.
+type delegateLink struct{ childID, parentDelegateID string }
+
+// writeDelegateDescriptors writes the root-owned delegate journal a daemon
+// keeps, one descriptor per link, each under delegate id "dlg_<child>".
+func writeDelegateDescriptors(t *testing.T, stateDir, rootID string, links ...delegateLink) {
+	t.Helper()
+	path := filepath.Join(stateDir, "sessions", rootID, "delegates.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var events []map[string]any
+	for i, link := range links {
+		descriptor := map[string]any{"child_session_id": link.childID, "transcript_ref": "local:" + link.childID, "owner_session_id": rootID, "parent_delegate_id": link.parentDelegateID, "task": "sentinel", "agent_type": "explorer", "tool_name_ceiling": []string{"communicate"}, "resumable": true, "config": map[string]any{}}
+		events = append(events, map[string]any{"kind": "delegate_created", "seq": i + 1, "delegate_id": "dlg_" + link.childID, "created": map[string]any{"descriptor": descriptor}})
+	}
+	batch, err := json.Marshal(map[string]any{"events": events})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(append([]byte("{\"version\":1}\n"), batch...), '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Under a restart-required daemon, a fork continuation and a job-tree root keep
+// their restart_required state, including one reachable only through a
+// subagent. The subagents themselves produce no row and no ownership error,
+// even without a delegate descriptor.
+func TestNavigationRestartRequired_ForkAndJobTreeRootsKeepState(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "upgrade-0000000000")
+	daemonID := buildRPCParentSession(t, stateDir)
+	forkID, subID, bareSubID, viaSubID := mustSessionID(t), mustSessionID(t), mustSessionID(t), mustSessionID(t)
+	save := func(id, parent string, subagent bool) {
+		writer, err := transcript.NewWriter(filepath.Join(stateDir, "sessions", id+".transcript.jsonl"), transcript.Header{SessionID: id, ParentSessionID: parent, ProfileID: "openai", Model: "gpt-5"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{ID: id, ParentSessionID: parent, IsSubagent: subagent, JobTreeRootSessionID: daemonID, ProfileID: "openai", Model: "gpt-5"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(forkID, daemonID, false)
+	save(subID, daemonID, true)
+	save(bareSubID, daemonID, true)
+	save(viaSubID, subID, false)
+	writeDelegateDescriptors(t, stateDir, daemonID, delegateLink{childID: forkID}, delegateLink{childID: subID}, delegateLink{childID: viaSubID, parentDelegateID: "dlg_" + subID})
+
+	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+	runDir := t.TempDir()
+	writeRendezvous(t, runDir, rendezvous.Entry{PID: 1001, Protocol: "evener-appwire-v3", ThreadID: daemonID, SessionID: daemonID, Endpoint: protocolMismatchPeer(t)})
+	roster := liveClaimRoster(runDir, &hubcore.StatusProber{})
+	roster.Refresh()
+
+	web := &WebServer{cfg: hubcore.WebConfig{Past: past, Roster: roster}}
+	snapshot := web.navigationSnapshotInputs(t.Context())
+
+	restartRequired := func(id string) bool {
+		return slices.ContainsFunc(snapshot.live, func(entry hubcore.LiveEntry) bool {
+			return entry.SessionID == id && entry.Status == appwire.ThreadStatusRestartRequired
+		})
+	}
+	for name, id := range map[string]string{"fork continuation": forkID, "job-tree root under a subagent": viaSubID} {
+		if !restartRequired(id) {
+			t.Errorf("%s %s lost its restart_required state", name, id)
+		}
+	}
+	for _, id := range []string{subID, bareSubID} {
+		if slices.ContainsFunc(snapshot.live, func(entry hubcore.LiveEntry) bool { return entry.SessionID == id }) {
+			t.Errorf("subagent %s produced a live entry", id)
+		}
+	}
+	if snapshot.ownershipErr != nil {
+		t.Errorf("ownership error = %v, want none: a subagent's ownership is never verified", snapshot.ownershipErr)
+	}
+}
+
+// deletingSession returns the navigation row and location for a past session,
+// asserting the project listing and the deep link agree on the delete scope.
+func deletingSession(t *testing.T, projection navigationProjection, ref string) hubapi.NavigationSessionSummary {
+	t.Helper()
+	location, ok := projection.Location(ref)
+	if !ok || location.Session == nil {
+		t.Fatalf("no location for %q", ref)
+	}
+	project, ok := projection.Project("", location.ProjectKey, "")
+	if !ok {
+		t.Fatalf("no project %q for %q", location.ProjectKey, ref)
+	}
+	rows := append(append([]hubapi.NavigationSessionSummary{}, project.Current.Sessions...), project.Recent.Sessions...)
+	for _, row := range rows {
+		if row.Ref == ref {
+			return row
+		}
+	}
+	t.Fatalf("project %q does not list %q", location.ProjectKey, ref)
+	return hubapi.NavigationSessionSummary{}
+}
+
+// A single-session delete expands to the whole tree only for an ACP root with
+// delegated children. Every other row deletes just itself: an ACP root without
+// children, a native root (its native subagents are retained), and an ACP child.
+func TestNavigationDeletesChildrenScope(t *testing.T) {
+	now := time.Now()
+	delegated := func(id string, parent string) schema.SessionMeta {
+		return schema.SessionMeta{ID: id, IsSubagent: true, ParentSessionID: parent, JobTreeRootSessionID: parent, ACPHarness: "fixture", CreatedAt: now, UpdatedAt: now}
+	}
+	past := hubcore.NewPastIndex("")
+	past.SeedForTest([]schema.SessionMeta{
+		{ID: "acp-root", ACPHarness: "fixture", CreatedAt: now, UpdatedAt: now},
+		delegated("acp-child", "acp-root"),
+		{ID: "acp-alone", ACPHarness: "fixture", CreatedAt: now, UpdatedAt: now},
+		{ID: "native-root", CreatedAt: now, UpdatedAt: now},
+		{ID: "native-child", IsSubagent: true, ParentSessionID: "native-root", CreatedAt: now, UpdatedAt: now},
+	})
+	web := NewWebServer(hubcore.WebConfig{Past: past})
+	captured, err := (webNavigationSource{web: web}).Capture(t.Context(), "generation", now)
+	if err != nil {
+		t.Fatalf("Capture: %v", err)
+	}
+	projection, err := buildNavigationProjection(t.Context(), captured.Inputs)
+	if err != nil {
+		t.Fatalf("buildNavigationProjection: %v", err)
+	}
+
+	for _, fixture := range []struct {
+		ref  string
+		want bool
+	}{
+		{ref: "local:acp-root", want: true},
+		{ref: "local:acp-alone", want: false},
+		{ref: "local:native-root", want: false},
+	} {
+		listed := deletingSession(t, projection, fixture.ref)
+		location, _ := projection.Location(fixture.ref)
+		for name, got := range map[string]bool{"listing": listed.DeletesChildren, "location": location.Session.DeletesChildren} {
+			if got != fixture.want {
+				t.Errorf("%s %s deletes_children = %v, want %v", name, fixture.ref, got, fixture.want)
+			}
+		}
+	}
+
+	// A delegate never gets a top-level row of its own, so pin its exclusion
+	// where the delete scope is decided.
+	if ids := deletedSessionChildIDs(past.All()); ids["acp-child"] || ids["native-child"] {
+		t.Errorf("a delegate is marked as deleting children: %v", ids)
+	}
+}
+
+// A session id never contains ':', so a ref with more than one colon names no
+// session and must not parse into a host plus a colon-bearing session id.
+func TestNavigationRefRejectsColonInSessionID(t *testing.T) {
+	for _, id := range []string{"local:a:b", "host:a:b:c"} {
+		if ref, err := navigationRef(id); err == nil {
+			t.Fatalf("navigationRef(%q) = %+v, want error", id, ref)
+		}
+	}
+}
+
+func TestNavigationRefAcceptsBareAndQualifiedIDs(t *testing.T) {
+	for id, want := range map[string]string{"abc": "local:abc", "local:abc": "local:abc", "host-1:abc": "host-1:abc"} {
+		ref, err := navigationRef(id)
+		if err != nil || ref.String() != want {
+			t.Fatalf("navigationRef(%q) = %q, %v; want %q", id, ref.String(), err, want)
+		}
+	}
+}
+
+// A requested id matches a session when the strings are equal, when both name
+// the same ref (a bare id is the local ref), or when a bare request names the
+// thread of a local ref.
+func TestSessionRefMatchesID(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		requested string
+		actual    string
+		want      bool
+	}{
+		{name: "identical strings", requested: "local:s1", actual: "local:s1", want: true},
+		{name: "local ref against the bare id", requested: "local:abc", actual: "abc", want: true},
+		{name: "bare id against the local ref", requested: "abc", actual: "local:abc", want: true},
+		{name: "different local sessions", requested: "local:s1", actual: "local:s2", want: false},
+		{name: "bare id against a remote ref", requested: "abc", actual: "remote:abc", want: false},
+		{name: "remote ref against the bare id", requested: "remote:abc", actual: "abc", want: false},
+		{name: "same thread on different sources", requested: "remote1:abc", actual: "remote2:abc", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := sessionRefMatchesID(tc.requested, tc.actual); got != tc.want {
+				t.Fatalf("sessionRefMatchesID(%q, %q) = %v, want %v", tc.requested, tc.actual, got, tc.want)
+			}
+		})
+	}
 }

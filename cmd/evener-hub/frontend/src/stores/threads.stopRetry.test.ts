@@ -16,7 +16,6 @@ import {
   discardRecoveryMutation,
   notifyReadyForMutationDispatch,
   resendRecoveryMutation,
-  resumeStopBaseline,
   retryBlockedMutation,
   setMutationStorageForTests,
   subscribeMutationPersistence,
@@ -1298,10 +1297,7 @@ describe("Stop cancellation durability across reload, tabs, and resume", () => {
     // reconciliation publishes the live snapshot.
     fake.on("thread/resume", () => readResponse("ref_a", { status: { type: "idle" } }));
     fake.on("thread/read", (params) => readResponse(params.ref ?? "ref_a", { status: { type: "idle" } }));
-    const stopBaseline = resumeStopBaseline();
-    const { thread } = await fake.resumeThread("ref_a", { beforeRequest: stopBaseline });
-    const refreshedRef = thread.evener.ref;
-    await threadsStore.getState().refreshThread(refreshedRef, () => stopBaseline(refreshedRef));
+    await threadsStore.getState().resumeSession("ref_a");
 
     // The resume's reconciliation published the live, authoritative snapshot -
     // obligation cleared, ref re-armed by its still-canceled row - and resent

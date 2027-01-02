@@ -3198,7 +3198,7 @@ func TestChildCreatedLaneCreatePauseRestorePreservesWork(t *testing.T) {
 	}
 	parentCfg := worktreeTestSessionConfig()
 	parentCfg.StateDir = sr.stateDir
-	parentCfg.testOnly.worktreeGitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
+	parentCfg.testOnly.worktree.gitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
 		return sr.git.run
 	}
 	parent := newSession(t, withDir(sr.mainRoot), withConfig(parentCfg))

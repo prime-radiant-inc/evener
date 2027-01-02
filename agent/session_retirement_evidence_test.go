@@ -2496,7 +2496,7 @@ func TestRetirementAutonomousSweep(t *testing.T) {
 			}
 			entered, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 			var calls atomic.Int32
-			root.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+			root.cfg.testOnly.worktree.gitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
 				next := worktree.NewGitRunner(ctx, env)
 				return func(args ...string) (string, error) {
 					if calls.Add(1) == 1 && order == "callback-first" {
@@ -2562,7 +2562,7 @@ func TestRetirementAutonomousSweepRefusedRearms(t *testing.T) {
 		t.Fatal(err)
 	}
 	var calls atomic.Int32
-	root.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+	root.cfg.testOnly.worktree.gitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
 		next := worktree.NewGitRunner(ctx, env)
 		return func(args ...string) (string, error) {
 			calls.Add(1)
@@ -2630,7 +2630,7 @@ func TestRetirementAutonomousReLockRetryRefusedRearms(t *testing.T) {
 	var calls atomic.Int32
 	var failLock atomic.Bool
 	failLock.Store(true)
-	root.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+	root.cfg.testOnly.worktree.gitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
 		next := worktree.NewGitRunner(ctx, env)
 		return func(args ...string) (string, error) {
 			calls.Add(1)
@@ -2751,7 +2751,7 @@ func TestRetirementAutonomousReLock(t *testing.T) {
 			var pause atomic.Bool
 			pause.Store(order == "resume-first")
 			failLock.Store(order == "pending-retry" || order == "retry-first")
-			root.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+			root.cfg.testOnly.worktree.gitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
 				next := worktree.NewGitRunner(ctx, env)
 				return func(args ...string) (string, error) {
 					calls.Add(1)

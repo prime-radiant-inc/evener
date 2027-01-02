@@ -34,24 +34,24 @@ import {
   withTimeout,
 } from "./outlineModel";
 import {
+  claimOlderPrefetchKey,
   ensureSession,
+  getOutlineSession,
   isOutlineWriteSuppressed,
   localOutlineSession,
   notifyOutlineCommitted,
   type OlderPage,
   type OutlineOpen,
   type OutlineSession,
-  olderPrefetchFor,
+  openOlderReadSlot,
   outlineReadsDisabled,
   type PendingOlderPage,
   putOutlineSafely,
   readOutlineArchived,
   readOutlineFenceNow,
   serializeRefWrite,
-  sessions,
   trackWrite,
   tryCurrentTranscriptCachePort,
-  uncachedOlderReads,
 } from "./outlineRuntime";
 import { pauseOutlineSession, scheduleLiveWrite } from "./outlineWrites";
 import { transcriptCacheKey } from "./transcriptCachePort";
@@ -68,7 +68,7 @@ export function waitForOutlineBase(
 }
 
 export async function outlineWriteFence(ref: string): Promise<OutlineOpen | undefined> {
-  const session = sessions.get(ref);
+  const session = getOutlineSession(ref);
   const fence =
     session && session.fence !== NO_CACHE_FENCE
       ? session.fence
@@ -183,7 +183,7 @@ export async function openCachedOutline(
 // the boot generation may differ from the stored one.
 export function hubOutlineGap(ref: string, model: ThreadModel) {
   if (!model.capabilities?.pageBefore) return;
-  const session = sessions.get(ref);
+  const session = getOutlineSession(ref);
   if (!session?.paused && !isOutlineWriteSuppressed(ref, "display")) return;
   const history = model.history;
   if (
@@ -287,7 +287,7 @@ async function readFencedOutlinePage(
 
 /** Takes a prefetched older page for this cursor when one is already held. */
 export function takePrefetchedOlderPage(ref: string, cursor: string): ThreadTurnsListResponse | undefined {
-  const pages = sessions.get(ref)?.prefetchedOlder;
+  const pages = getOutlineSession(ref)?.prefetchedOlder;
   if (pages === undefined) return undefined;
   const page = pages.get(cursor);
   if (page === undefined) return undefined;
@@ -364,7 +364,7 @@ async function writeOlderOutlinePage(
 
 /** Reads and stores the next older outline chunk. */
 export async function prefetchOlderOutlineChunk(ref: string, cursor: string): Promise<CacheWriteOutcome | undefined> {
-  const session = sessions.get(ref);
+  const session = getOutlineSession(ref);
   if (session === undefined || session.client === undefined || session.outlineComplete || session.oldest === undefined)
     return undefined;
   if (isOutlineWriteSuppressed(ref)) return undefined;
@@ -379,10 +379,10 @@ export async function readOlderPage(
   readerStillOwns?: () => boolean,
 ): Promise<OlderPage | undefined> {
   const { ref, cursor, before, itemsView } = params;
-  const session = sessions.get(ref);
-  const reads = session?.client === client ? session.pendingOlder : uncachedOlderReads;
+  const session = getOutlineSession(ref);
   const key = JSON.stringify([ref, itemsView, params.itemLimit, cursor, before?.entry, before?.item]);
-  const pending = reads.get(key);
+  const slot = openOlderReadSlot(session, client, key);
+  const pending = slot.pending;
   if (pending && pending.readerStillOwns?.() !== false) {
     if (readerStillOwns) pending.readerStillOwns = readerStillOwns;
     return pending.result;
@@ -401,7 +401,7 @@ export async function readOlderPage(
       return;
   }
   const held = outline && cursor ? takePrefetchedOlderPage(ref, cursor) : undefined;
-  const current = () => reads.get(key) === read && (!outline || sessions.get(ref) === outline);
+  const current = () => slot.isCurrent(read) && (!outline || getOutlineSession(ref) === outline);
   const store = async (response: ThreadTurnsListResponse) => {
     if (!outline || !cursor || outline.outlineComplete || !outline.oldest || isOutlineWriteSuppressed(ref)) return;
     const outcome = historyFallback(response)
@@ -420,9 +420,9 @@ export async function readOlderPage(
       return { response, stash: store(response) };
     }),
   };
-  reads.set(key, read);
+  slot.set(read);
   const release = () => {
-    if (reads.get(key) === read) reads.delete(key);
+    slot.release(read);
   };
   // Memory-only readers can display the reply before storage finishes. A prefetch waits for both.
   void read.result.then((page) => page?.stash).then(release, release);
@@ -461,7 +461,7 @@ export function prefetchOlderOutlineAtMidpoint(
   firstVisible: ThreadItemPosition | undefined,
 ): void {
   if (historyFallback(model.servingFacts)) return;
-  const session = sessions.get(ref);
+  const session = getOutlineSession(ref);
   if (session === undefined || session.client === undefined || firstVisible === undefined || session.outlineComplete)
     return;
   const oldest = session.oldest;
@@ -471,14 +471,13 @@ export function prefetchOlderOutlineAtMidpoint(
   const cursor = session.olderCursor ?? model.olderCursor;
   if (cursor === undefined) return;
   const requestKey = `${oldest.entry}:${oldest.item}\0${cursor}`;
-  if (olderPrefetchFor.get(ref) === requestKey) return;
-  olderPrefetchFor.set(ref, requestKey);
+  if (!claimOlderPrefetchKey(ref, requestKey)) return;
   void trackWrite(prefetchOlderOutlineChunk(ref, cursor));
 }
 
 /** Hydrates a pending ask_user call whose body the outline omitted. */
 export function hydrateOmittedAskUser(ref: string, model: ThreadModel): void {
-  const session = sessions.get(ref);
+  const session = getOutlineSession(ref);
   if (session === undefined || model.askPending !== true) return;
   const omitted: ItemModel[] = [];
   for (const turn of model.history?.turns ?? []) {

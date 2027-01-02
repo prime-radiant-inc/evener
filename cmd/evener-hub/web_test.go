@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -18,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/buildinfo"
+	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/hubapi"
 	"primeradiant.com/evener/internal/appserver"
@@ -452,5 +456,622 @@ func TestLockForSessionUsesTheConfiguredResumeLocks(t *testing.T) {
 	}
 	if want := registry.For("s1"); lock != want {
 		t.Fatalf("lockForSession = %p, configured registry lock = %p", lock, want)
+	}
+}
+
+func webCoreRequest(t *testing.T, web *WebServer, method, target, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, target, strings.NewReader(body))
+	req.Header.Set("HX-Request", "true")
+	rec := httptest.NewRecorder()
+	web.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func TestWebCoreAPIHelpersAndRoutes(t *testing.T) {
+	web := newTestWebServerWithConfig(t, hubcore.WebConfig{})
+	firstLock := web.lockForSession("a")
+	if firstLock != web.lockForSession("a") {
+		t.Fatal("session lock was not stable")
+	}
+	if firstLock == web.lockForSession("b") {
+		t.Fatal("different sessions share one lock")
+	}
+
+	// An asset path fs.ValidPath rejects is not found; a valid one reaches the
+	// file server.
+	for _, tc := range []struct {
+		target string
+		want   int
+	}{
+		{"/ok", http.StatusNoContent},
+		{"/%ff", http.StatusNotFound},
+	} {
+		rec := httptest.NewRecorder()
+		validAssetPath(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })).
+			ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.target, nil))
+		if rec.Code != tc.want {
+			t.Fatalf("validAssetPath %s = %d, want %d", tc.target, rec.Code, tc.want)
+		}
+	}
+
+	for _, tc := range []struct{ id, wantRef, wantCanonical string }{
+		{id: "bare", wantRef: "local:bare", wantCanonical: "bare"},
+		{id: "local:thread", wantRef: "local:thread", wantCanonical: "thread"},
+		{id: "remote:thread", wantRef: "remote:thread", wantCanonical: "remote:thread"},
+	} {
+		if got := appRefFromRouteID(tc.id); got != tc.wantRef {
+			t.Fatalf("appRefFromRouteID(%q) = %q, want %q", tc.id, got, tc.wantRef)
+		}
+		if got := canonicalRouteID(tc.id); got != tc.wantCanonical {
+			t.Fatalf("canonicalRouteID(%q) = %q, want %q", tc.id, got, tc.wantCanonical)
+		}
+	}
+
+	// Pure wire/diagnostic helpers.
+	for _, tc := range []struct {
+		code int
+		want int
+	}{
+		{appwire.CodeInvalidParams, 400}, {appwire.CodeInvalidRequest, 400},
+		{appwire.CodeMethodNotFound, 404}, {appwire.CodeConflict, 409},
+		{appwire.CodeUnavailable, 503}, {appwire.CodeInternalError, 500},
+		{12345, 418},
+	} {
+		if got := statusForWireError(appwire.WireError{Code: tc.code}, 418); got != tc.want {
+			t.Fatalf("statusForWireError(%d)=%d, want %d", tc.code, got, tc.want)
+		}
+	}
+	if got := evenerErrorInfoFromData(map[string]any{"evenerErrorInfo": "map"}); got != "map" {
+		t.Fatal(got)
+	}
+	if got := evenerErrorInfoFromData(map[string]any{"evenerErrorInfo": 2}); got != "" {
+		t.Fatal(got)
+	}
+	if got := evenerErrorInfoFromData(nil); got != "" {
+		t.Fatal(got)
+	}
+	if got := evenerErrorInfoFromData(appwire.ErrorData{EvenerErrorInfo: appwire.ErrorInfo("typed")}); got != "typed" {
+		t.Fatal(got)
+	}
+
+	// Every page route not claimed by a specific handler, whatever its method,
+	// answers with the SPA shell that "/" answers with: client routing owns the
+	// path. Whether that shell is built is the one thing that varies by build.
+	shell := webCoreRequest(t, web, http.MethodGet, "/", "")
+	if shell.Code != http.StatusOK && shell.Code != http.StatusServiceUnavailable {
+		t.Fatalf("GET / = %d, want the app shell or its not-built answer", shell.Code)
+	}
+	for _, tc := range []struct{ method, target string }{
+		{http.MethodGet, "/new?dir=%20/tmp/x%20&prompt=hello"},
+		{http.MethodGet, "/missing"},
+		{http.MethodPost, "/_partials/workspace/empty"},
+		{http.MethodGet, "/_partials/unknown"},
+		{http.MethodGet, "/_partials/s/"},
+		{http.MethodGet, "/_partials/s/id/unknown"},
+	} {
+		rec := webCoreRequest(t, web, tc.method, tc.target, "")
+		if rec.Code != shell.Code || rec.Body.String() != shell.Body.String() {
+			t.Fatalf("%s %s = %d, want the shell's %d", tc.method, tc.target, rec.Code, shell.Code)
+		}
+	}
+
+	for _, tc := range []struct {
+		method, target string
+		want           int
+	}{
+		{http.MethodGet, "/manifest.webmanifest", http.StatusOK},
+		{http.MethodGet, "/api/health", http.StatusOK},
+		{http.MethodPost, "/api/health", http.StatusMethodNotAllowed},
+	} {
+		if rec := webCoreRequest(t, web, tc.method, tc.target, ""); rec.Code != tc.want {
+			t.Fatalf("%s %s = %d, want %d", tc.method, tc.target, rec.Code, tc.want)
+		}
+	}
+}
+
+// A session page is the SPA shell, its image route is the only sub-route, and
+// everything else under /s/{id}, including the retired form actions, is not
+// found, whatever the method.
+func TestSessionRoutesServeOnlyTheShellAndImages(t *testing.T) {
+	handler := newSandbox(t).Web.Handler()
+	do := func(method, target string) int {
+		req := httptest.NewRequest(method, target, nil)
+		req.Host = "127.0.0.1:9180"
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	for _, target := range []string{"/s/", "/s/" + sandboxSessionID + "/steer", "/s/" + sandboxSessionID + "/queue", "/s/" + sandboxSessionID + "/drain-as-steer", "/s/" + sandboxSessionID + "/promote-queued"} {
+		for _, method := range []string{http.MethodGet, http.MethodPost} {
+			if got := do(method, target); got != http.StatusNotFound {
+				t.Errorf("%s %s = %d, want 404", method, target, got)
+			}
+		}
+	}
+	if got := do(http.MethodGet, "/s/"+sandboxSessionID); got == http.StatusNotFound {
+		t.Errorf("GET session page = 404, want the SPA shell")
+	}
+}
+
+func TestWebDebugSubscriptionsRequiresAuthentication(t *testing.T) {
+	web := newTestWebServerWithConfig(t, hubcore.WebConfig{AuthToken: "debug-secret"})
+	req := httptest.NewRequest(http.MethodGet, "/api/debug/subscriptions", nil)
+	rec := httptest.NewRecorder()
+	web.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous status = %d, want 401", rec.Code)
+	}
+}
+
+func TestWebDebugSubscriptionsReturnsLiveRegistrySnapshot(t *testing.T) {
+	web := newTestWebServerWithConfig(t, hubcore.WebConfig{AuthToken: "debug-secret"})
+	seedSubscription(t, web.appRPC, "local:thread-http")
+
+	req := httptest.NewRequest(http.MethodGet, "/api/debug/subscriptions", nil)
+	req.Header.Set("Authorization", "Bearer debug-secret")
+	rec := httptest.NewRecorder()
+	web.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %q, want 200", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
+	}
+	var got appserver.SubscriptionDebugSnapshot
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode snapshot: %v (body %q)", err, rec.Body.String())
+	}
+	if len(got.Subscriptions) != 1 || got.Subscriptions[0].ConnectionID == "" || got.Subscriptions[0].ThreadID != "local:thread-http" || got.Subscriptions[0].Buffering {
+		t.Fatalf("subscriptions = %+v", got.Subscriptions)
+	}
+}
+
+// fetchManifest reads the manifest with the given headers and returns the id
+// and start_url an installed app would keep.
+func fetchManifest(t *testing.T, hub http.Handler, headers http.Header) (id, startURL string) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/manifest.webmanifest", nil)
+	req.Header = headers
+	rec := httptest.NewRecorder()
+	hub.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("manifest status: %d, body=%q", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/manifest+json") {
+		t.Errorf("manifest content-type: %q, want application/manifest+json", ct)
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("manifest Cache-Control = %q, want no-store", cc)
+	}
+	var m struct {
+		ID       string `json:"id"`
+		Name     string `json:"name"`
+		StartURL string `json:"start_url"`
+		Scope    string `json:"scope"`
+		Display  string `json:"display"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+		t.Fatalf("manifest is not valid JSON: %v\nbody=%q", err, rec.Body.String())
+	}
+	if m.Name == "" || m.Scope != "/" || m.Display != "standalone" {
+		t.Errorf("manifest lost its base fields: %+v", m)
+	}
+	return m.ID, m.StartURL
+}
+
+// openSignInLink opens a sign-in link in a browser holding the given cookies
+// and returns the one cookie the hub sets.
+func openSignInLink(t *testing.T, hub http.Handler, link string, cookies ...*http.Cookie) *http.Cookie {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, link, nil)
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	rec := httptest.NewRecorder()
+	hub.ServeHTTP(rec, req)
+	set := rec.Result().Cookies()
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/" || len(set) != 1 {
+		t.Fatalf("sign-in link: status %d to %q with %d cookies, want 302 to / with 1", rec.Code, rec.Header().Get("Location"), len(set))
+	}
+	return set[0]
+}
+
+// A home-screen launch on iOS has its own cookie jar, separate from the
+// browser that installed the app, so start_url must sign it in by itself. It
+// does so with the installing browser's own secret, never the hub token.
+func TestWeb_Manifest_StartURLJoinsTheRequestingBrowsersSession(t *testing.T) {
+	const token = "test-token-abc123"
+	hub := newTestWebServerWithConfig(t, hubcore.WebConfig{AuthToken: token, Past: hubcore.NewPastIndex("")}).Handler()
+
+	anon := httptest.NewRecorder()
+	hub.ServeHTTP(anon, httptest.NewRequest(http.MethodGet, "/manifest.webmanifest", nil))
+	if anon.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous manifest fetch: status %d, want 401", anon.Code)
+	}
+
+	signedIn := openSignInLink(t, hub, "/auth/"+token)
+	holdingToken := &http.Cookie{Name: signedIn.Name, Value: token}
+	for name, cookie := range map[string]*http.Cookie{"own secret": signedIn, "cookie still holding the hub token": holdingToken} {
+		t.Run(name, func(t *testing.T) {
+			_, startURL := fetchManifest(t, hub, http.Header{"Cookie": {cookie.String()}})
+			if strings.Contains(startURL, token) {
+				t.Fatal("start_url hands a browser the hub token")
+			}
+			app := openSignInLink(t, hub, startURL)
+			if app.Value == token || (cookie == signedIn && app.Value != signedIn.Value) {
+				t.Fatal("the installed app did not join the browser's session")
+			}
+			if again := openSignInLink(t, hub, startURL, app); again.Value != app.Value {
+				t.Error("a relaunch changed the installed app's session")
+			}
+			if _, got := fetchManifest(t, hub, http.Header{"Cookie": {app.String()}}); got != startURL {
+				t.Error("the installed app is offered a different link than it was installed with")
+			}
+		})
+	}
+}
+
+// Browsers identify an installed app by the manifest's id, or by start_url when
+// there is none. start_url differs per browser session, so the id must not.
+func TestWeb_Manifest_AppIdentityIsTheSameForEverySession(t *testing.T) {
+	const token = "test-token-abc123"
+	guarded := newTestWebServerWithConfig(t, hubcore.WebConfig{AuthToken: token, Past: hubcore.NewPastIndex("")}).Handler()
+	open := newTestWebServerWithConfig(t, hubcore.WebConfig{Past: hubcore.NewPastIndex("")}).Handler()
+	first := openSignInLink(t, guarded, "/auth/"+token)
+	second := openSignInLink(t, guarded, "/auth/"+token)
+	if first.Value == second.Value {
+		t.Fatal("two sign-ins shared one session")
+	}
+	for name, tc := range map[string]struct {
+		hub     http.Handler
+		headers http.Header
+	}{
+		"first session":  {guarded, http.Header{"Cookie": {first.String()}}},
+		"second session": {guarded, http.Header{"Cookie": {second.String()}}},
+		"bearer client":  {guarded, http.Header{"Authorization": {"Bearer " + token}}},
+		"guard disabled": {open, http.Header{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if id, _ := fetchManifest(t, tc.hub, tc.headers); id != "/" {
+				t.Fatal("the installed app's identity is not the hub's root")
+			}
+		})
+	}
+}
+
+// A bearer client already holds the hub token, and the native app builds its
+// direct sign-in link from this manifest. It gets back what it presented.
+func TestWeb_Manifest_BearerClientGetsAWorkingLink(t *testing.T) {
+	const token = "test-token-abc123"
+	hub := newTestWebServerWithConfig(t, hubcore.WebConfig{AuthToken: token, Past: hubcore.NewPastIndex("")}).Handler()
+	_, startURL := fetchManifest(t, hub, http.Header{"Authorization": {"Bearer " + token}})
+	if startURL != "/auth/"+token+"?next=%2F" {
+		t.Fatal("a bearer client's link does not carry the credential it presented")
+	}
+	if cookie := openSignInLink(t, hub, startURL); cookie.Value == token {
+		t.Fatal("the browser cookie holds the hub token")
+	}
+}
+
+// With the guard disabled (empty token, e.g. tests / loopback dev), the
+// manifest still serves and just points start_url at the app root.
+func TestWeb_Manifest_NoTokenServesPlainStartURL(t *testing.T) {
+	web := newTestWebServerWithConfig(t, hubcore.WebConfig{Past: hubcore.NewPastIndex("")})
+	req := httptest.NewRequest(http.MethodGet, "/manifest.webmanifest", nil)
+	req.Header.Set("Authorization", "Bearer unchecked") // /auth would refuse it
+	rec := httptest.NewRecorder()
+	web.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("manifest status: %d", rec.Code)
+	}
+	var m struct {
+		StartURL string `json:"start_url"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+		t.Fatalf("manifest is not valid JSON: %v", err)
+	}
+	if m.StartURL != "/" {
+		t.Errorf("start_url without a token should be \"/\", got %q", m.StartURL)
+	}
+}
+
+// Tests for POST /s/<id>/promote-queued (issue #22): the hub REST fallback
+// for the queue-preview row's promote action. The hub relays the index to
+// the daemon's turn/promoteQueuedAsSteer; failures surface honestly (400 on
+// a malformed body, 404 when the session isn't live, the daemon's Conflict
+// when the turn already ended or the index no longer resolves).
+
+// Tests for POST /s/<id>/cancel-queued (issue #23): the hub REST fallback
+// for the queue-preview row's cancel action (and the removal half of the
+// row's edit action). The hub relays the index to the daemon's
+// turn/cancelQueued and passes the removed-text echo back to the client;
+// failures surface honestly (400 on a malformed body, 404 when the session
+// isn't live, the daemon's Conflict when the index no longer resolves or
+// the queue shifted under the client's snapshot, review F1).
+
+// queuedRowRecordingSource is a scripted remote source that records the
+// queued-row params (promote or cancel) it was asked to relay.
+type queuedRowRecordingSource struct {
+	*scriptedAppSource
+	gotIndex      int
+	gotExpectedID string
+	calls         int
+	removedText   string
+}
+
+func (s *queuedRowRecordingSource) PromoteQueuedAsSteer(_ context.Context, params appwire.TurnPromoteQueuedAsSteerParams) (appwire.TurnPromoteQueuedAsSteerResponse, error) {
+	s.calls++
+	s.gotIndex = params.Index
+	s.gotExpectedID = params.ExpectedEntryID
+	return appwire.TurnPromoteQueuedAsSteerResponse{}, nil
+}
+
+func (s *queuedRowRecordingSource) CancelQueued(_ context.Context, params appwire.TurnCancelQueuedParams) (appwire.TurnCancelQueuedResponse, error) {
+	s.calls++
+	s.gotIndex = params.Index
+	s.gotExpectedID = params.ExpectedEntryID
+	return appwire.TurnCancelQueuedResponse{RemovedText: s.removedText}, nil
+}
+
+func newPromoteThread() appwire.Thread {
+	return appwire.Thread{
+		ID: "thread-1", SessionID: "thread-1", Source: "remote", Name: "promote test",
+		CWD: "/work/project", ModelProvider: "provider/model",
+		Status: appwire.ThreadStatus{Type: "active"},
+		Turns:  []appwire.Turn{{ID: "turn-1", Status: appwire.TurnStatusCompleted}},
+		Evener: appwire.EvenerThread{Ref: "remote:thread-1", ActiveTurnID: "turn-2",
+			Capabilities: appwire.ThreadCapabilities{Steer: true, Queue: true}},
+	}
+}
+
+// newCancelThread uses the REALISTIC mid-turn capability set (review C1):
+// Send is false while a turn is in flight — exactly when the queue preview
+// and its cancel/edit buttons exist. An earlier draft of this test stubbed
+// the impossible combination {Send:true, Steer:true, Queue:true}, which
+// masked that gating cancel on the Send capability 503'd every real
+// mid-turn cancel/edit.
+func newCancelThread() appwire.Thread {
+	return appwire.Thread{
+		ID: "thread-1", SessionID: "thread-1", Source: "remote", Name: "cancel test",
+		CWD: "/work/project", ModelProvider: "provider/model",
+		Status: appwire.ThreadStatus{Type: "active"},
+		Turns:  []appwire.Turn{{ID: "turn-1", Status: appwire.TurnStatusCompleted}},
+		Evener: appwire.EvenerThread{Ref: "remote:thread-1", ActiveTurnID: "turn-2",
+			Capabilities: appwire.ThreadCapabilities{Send: false, Steer: true, Queue: true}},
+	}
+}
+
+// newQueuedRowRelayServer registers source and returns the hub app server the
+// queued-row relay tests dispatch through.
+func newQueuedRowRelayServer(source *queuedRowRecordingSource) *appserver.Server {
+	registry := appsource.NewRegistry()
+	registry.Add(source)
+	return newHubAppServer(hubcore.WebConfig{Past: hubcore.NewPastIndex("")}, registry)
+}
+
+// TestHubRPCPromoteQueuedAsSteerRelays drives the appwire RPC path: the hub
+// app server must route turn/promoteQueuedAsSteer to the source owning the
+// ref, forwarding the index, and reject a negative index client-side.
+func TestHubRPCPromoteQueuedAsSteerRelays(t *testing.T) {
+	source := &queuedRowRecordingSource{
+		scriptedAppSource: &scriptedAppSource{id: "remote", thread: newPromoteThread()},
+		gotIndex:          -1,
+	}
+	server := newQueuedRowRelayServer(source)
+	dispatch := func(params appwire.TurnPromoteQueuedAsSteerParams) error {
+		_, err := dispatchAppwire[any](context.Background(), t, server.Router(), appwire.MethodTurnPromoteQueuedAsSteer, params)
+		return err
+	}
+
+	if err := dispatch(appwire.TurnPromoteQueuedAsSteerParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "thread-1", Ref: "remote:thread-1", Index: 2, ExpectedEntryID: "q_9_def"}); err != nil {
+		t.Fatalf("dispatch promote: %v", err)
+	}
+	if source.calls != 1 || source.gotIndex != 2 {
+		t.Fatalf("promote relay calls=%d index=%d, want 1/2", source.calls, source.gotIndex)
+	}
+	if source.gotExpectedID != "q_9_def" {
+		t.Fatalf("promote relay expectedEntryId=%q, want q_9_def", source.gotExpectedID)
+	}
+
+	err := dispatch(appwire.TurnPromoteQueuedAsSteerParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "thread-1", ExpectedEntryID: "test-entry", Ref: "remote:thread-1", Index: -1})
+	if err == nil {
+		t.Fatal("expected error for negative index")
+	}
+	var wireErr appwire.WireError
+	if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInvalidParams {
+		t.Fatalf("err=%v, want InvalidParams wire error", err)
+	}
+	if source.calls != 1 {
+		t.Fatalf("source called %d times after negative index, want 1", source.calls)
+	}
+}
+
+// TestHubRPCCancelQueuedRelays drives the appwire RPC path: the hub app
+// server must route turn/cancelQueued to the source owning the ref,
+// forwarding the index and echoing the removal, and reject a negative index
+// client-side. The scripted thread carries the realistic mid-turn caps
+// {Send:false, Steer:true, Queue:true} (review C1), so this also pins that
+// the relay gates on Queue — a Send-gated relay would 503 here.
+func TestHubRPCCancelQueuedRelays(t *testing.T) {
+	source := &queuedRowRecordingSource{
+		scriptedAppSource: &scriptedAppSource{id: "remote", thread: newCancelThread()},
+		gotIndex:          -1,
+	}
+	source.removedText = "echo me"
+	server := newQueuedRowRelayServer(source)
+	dispatch := func(params appwire.TurnCancelQueuedParams) (any, error) {
+		return dispatchAppwire[any](context.Background(), t, server.Router(), appwire.MethodTurnCancelQueued, params)
+	}
+
+	result, err := dispatch(appwire.TurnCancelQueuedParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "thread-1", Ref: "remote:thread-1", Index: 2, ExpectedEntryID: "q_9_def"})
+	if err != nil {
+		t.Fatalf("dispatch cancel: %v", err)
+	}
+	if source.calls != 1 || source.gotIndex != 2 {
+		t.Fatalf("cancel relay calls=%d index=%d, want 1/2", source.calls, source.gotIndex)
+	}
+	if source.gotExpectedID != "q_9_def" {
+		t.Fatalf("cancel relay expectedEntryId=%q, want q_9_def", source.gotExpectedID)
+	}
+	resp, ok := result.(appwire.TurnCancelQueuedResponse)
+	if !ok {
+		t.Fatalf("result type=%T, want TurnCancelQueuedResponse", result)
+	}
+	if resp.RemovedText != "echo me" {
+		t.Fatalf("removedText=%q, want echo me", resp.RemovedText)
+	}
+
+	_, err = dispatch(appwire.TurnCancelQueuedParams{ClientMutationID: "test-mutation", ExpectedInstanceID: "thread-1", ExpectedEntryID: "test-entry", Ref: "remote:thread-1", Index: -1})
+	if err == nil {
+		t.Fatal("expected error for negative index")
+	}
+	var wireErr appwire.WireError
+	if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInvalidParams {
+		t.Fatalf("err=%v, want InvalidParams wire error", err)
+	}
+	if source.calls != 1 {
+		t.Fatalf("source called %d times after negative index, want 1", source.calls)
+	}
+}
+
+// writeMCPFixture writes a minimal .mcp.json file with one stdio server and
+// one http server, matching mcpprobe's own test fixtures for a
+// deterministic available/unreachable pair.
+func writeMCPFixture(t *testing.T, dir, stdioCommand, httpURL string) string {
+	t.Helper()
+	path := filepath.Join(dir, "mcp.json")
+	data := `{"mcpServers": {
+		"local-tool": {"command": "` + stdioCommand + `"},
+		"remote-api": {"type": "http", "url": "` + httpURL + `"}
+	}}`
+	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+		t.Fatalf("writing mcp.json fixture: %v", err)
+	}
+	return path
+}
+
+// refusedURL returns an http:// URL nobody is listening on: bind a loopback
+// listener, then close it immediately, mirroring mcpprobe's own
+// TestProbe_ConnectionRefused_Unreachable fixture.
+//
+// The port is picked on 127.0.0.2 because the kernel can hand a port freed on
+// 127.0.0.1 to a parallel httptest server before the probe dials it, which
+// turns a refused-connection probe into a success. A socket bound to 127.0.0.1
+// does not answer connections addressed to 127.0.0.2, so no such server can
+// answer this one. A dial to the closed 127.0.0.2 port is refused immediately
+// rather than dropped, so the probe still reports the connection failure its
+// callers assert. A host that cannot bind the alias skips rather than fails.
+func refusedURL(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp4", "127.0.0.2:0")
+	if errors.Is(err, syscall.EADDRNOTAVAIL) {
+		t.Skipf("host cannot bind loopback alias: %v", err)
+	}
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	addr := l.Addr().String()
+	if err := l.Close(); err != nil {
+		t.Fatalf("closing listener: %v", err)
+	}
+	return "http://" + addr
+}
+
+func TestTildeHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, tc := range []struct {
+		name string
+		path string
+		want string
+	}{
+		{name: "under home", path: filepath.Join(home, "projects", "evener"), want: "~/projects/evener"},
+		{name: "home itself", path: home, want: "~"},
+		{name: "outside home", path: "/etc/passwd", want: "/etc/passwd"},
+		{name: "sibling sharing the home prefix", path: home + "b", want: home + "b"},
+		{name: "below a sibling sharing the home prefix", path: filepath.Join(home+"b", "x"), want: filepath.Join(home+"b", "x")},
+	} {
+		if got := tildeHome(tc.path); got != tc.want {
+			t.Errorf("%s: tildeHome(%q) = %q, want %q", tc.name, tc.path, got, tc.want)
+		}
+	}
+}
+
+func TestFileSizeHuman(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		size int64
+		want string
+	}{
+		{0, "0 B"},
+		{1<<10 - 1, "1023 B"},
+		{1 << 10, "1 KB"},
+		{2 << 10, "2 KB"},
+		{1<<20 - 1, "1023 KB"},
+		{1 << 20, "1 MB"},
+		{2 << 20, "2 MB"},
+		{1<<30 - 1, "1023 MB"},
+		{1 << 30, "1 GB"},
+	} {
+		path := filepath.Join(dir, fmt.Sprintf("size-%d", tc.size))
+		if err := os.WriteFile(path, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// A sparse file reaches the gigabyte boundary without writing the bytes.
+		if err := os.Truncate(path, tc.size); err != nil {
+			t.Fatal(err)
+		}
+		if got := fileSizeHuman(path); got != tc.want {
+			t.Errorf("fileSizeHuman(%d bytes) = %q, want %q", tc.size, got, tc.want)
+		}
+	}
+	if got := fileSizeHuman(filepath.Join(dir, "missing")); got != "" {
+		t.Errorf("fileSizeHuman(missing) = %q, want empty", got)
+	}
+}
+
+// Files younger than two minutes read alike. Older ones count minutes for two
+// hours, then hours for two days, then days, so ages one unit apart read
+// differently up to each boundary.
+func TestFileAgeHuman(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	aged := func(age time.Duration) string {
+		t.Helper()
+		path := filepath.Join(dir, fmt.Sprintf("aged-%d", age))
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now().Add(-age)
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+		return fileAgeHuman(path)
+	}
+	recent := aged(0)
+	if recent == "" {
+		t.Fatal("fileAgeHuman(just written) is empty, want an age")
+	}
+	if got := aged(time.Minute); got != recent {
+		t.Errorf("fileAgeHuman(1m) = %q, want the %q of a file just written", got, recent)
+	}
+	seen := map[string]time.Duration{recent: 0}
+	for _, age := range []time.Duration{
+		5 * time.Minute, 6 * time.Minute, 90 * time.Minute, 91 * time.Minute,
+		3 * time.Hour, 46 * time.Hour, 47 * time.Hour,
+		72 * time.Hour, 120 * time.Hour,
+	} {
+		got := aged(age)
+		if previous, dup := seen[got]; dup {
+			t.Errorf("fileAgeHuman(%v) = %q, the same as for %v", age, got, previous)
+		}
+		seen[got] = age
+	}
+	if got := fileAgeHuman(filepath.Join(dir, "missing")); got != "" {
+		t.Errorf("fileAgeHuman(missing) = %q, want empty", got)
 	}
 }

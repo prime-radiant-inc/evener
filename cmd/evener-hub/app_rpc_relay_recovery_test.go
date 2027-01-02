@@ -388,16 +388,13 @@ func TestHubRelayRecoveryEmitsThreadResyncBeforeReplacementNotifications(t *test
 			}
 			cfg := hubcore.WebConfig{Past: hubcore.NewPastIndex("")}
 			cfg.RelayHooks.RetryWait = retryClock.Wait
-			srv, _ := startRelayTestHub(t, cfg, source)
+			srv, web := startRelayTestHub(t, cfg, source)
 
 			client := dialHubRPCInitialized(t, srv)
 
 			notificationsA := openScriptedRelay(t, client, source, appwire.ThreadReadParams{Ref: "codex:" + tc.threadID, Subscribe: true})
-			select {
-			case got := <-client.Notifications():
-				t.Fatalf("initial relay emitted notification %+v, want none", got)
-			default:
-			}
+			awaitLiveHubSubscriptions(t, web.appRPC, 1)
+			requireNothingDelivered(t, web.appRPC, client)
 			notificationsA <- relayDeltaNotification(t, tc.threadID, "codex:"+tc.threadID, tc.initialDelta)
 			expectRelayDelta(t, client.Notifications(), tc.initialDelta)
 

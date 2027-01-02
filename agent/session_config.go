@@ -437,10 +437,7 @@ type SessionConfig struct {
 	// fsync, on-disk installation-ID persistence) that testSpeedIO
 	// (session_init.go) otherwise skips by default whenever running under
 	// `go test` (testing.Testing() is true for every test binary, including
-	// black-box and live/E2E ones outside this package). Package-agent's own
-	// tests reach that default through the unexported testOnly.forceRealIO
-	// field; this exported twin is the supported escape valve for a test in
-	// another package - which cannot reach an unexported field - whose own
+	// black-box and live/E2E ones outside this package). Tests whose own
 	// contract IS that I/O cost or its on-disk durability (e.g. asserting a
 	// stable installation ID across a restore, or that a transcript survives
 	// an unclean process exit). False in production, where it is inert

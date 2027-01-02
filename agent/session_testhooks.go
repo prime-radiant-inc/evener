@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"os"
 	"time"
 
 	"primeradiant.com/evener/agent/internal/attentionfold"
@@ -16,7 +15,6 @@ import (
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/tool"
-	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -188,10 +186,9 @@ type testConfig struct {
 	// delegateRuntimeReclaimClose replaces only the external Session close
 	// boundary used by admission-triggered stable-runtime reclamation.
 	delegateRuntimeReclaimClose func(*Session)
-	// delegateRestoreStat and delegateRestoreReadFile replace only restore-input
-	// filesystem reads for this session. Nil preserves the production paths.
-	delegateRestoreStat     func(string) (os.FileInfo, error)
-	delegateRestoreReadFile func(string) ([]byte, error)
+	// delegateRestoreFS replaces only restore-input filesystem reads for this
+	// session. Nil preserves the production OS filesystem.
+	delegateRestoreFS afero.Fs
 	// subagentRunIteration observes each production subagent input iteration.
 	// Tests use it only as a deterministic barrier around continuation decisions.
 	subagentRunIteration func(*subagent, int)
@@ -330,12 +327,6 @@ type testConfig struct {
 	// relative to the publish transaction. Nil in production.
 	afterFoldSideEffectsFlush func()
 
-	// worktreeGitRunner replaces only the Git subprocess boundary used by the
-	// native worktree lifecycle. Package-agent tests use it to replay the real
-	// Session lifecycle against a scripted Git model without launching a host
-	// process. Nil preserves the production runner.
-	worktreeGitRunner func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner
-
 	// environmentInfo replaces the host-derived environment snapshot for tests
 	// that need a LocalExecutionEnvironment's real filesystem semantics but
 	// must not invoke its OS-version subprocess. Nil preserves the production
@@ -345,11 +336,6 @@ type testConfig struct {
 	// contextStrategyOverride, when non-nil, is used instead of creating a
 	// strategy from the ContextStrategy string.
 	contextStrategyOverride contextmgr.Strategy
-
-	// compactionThresholdScale multiplies all compaction thresholds by this
-	// factor. 1.0 = defaults, 0.1 = trigger at 10% of normal pressure. 0 means
-	// use defaults.
-	compactionThresholdScale float64
 
 	// responsesContinuationSupportRegistry enables deterministic continuation
 	// slices without changing production endpoint-family defaults.
@@ -431,22 +417,11 @@ type testConfig struct {
 	delegateAttentionGiveUpAfter int
 
 	// namerClient, when non-nil, is the llm.Client the background session namer
-	// uses instead of the session's own. The namer runs on a detached goroutine,
-	// so routing it through a separate scripted client keeps its draw off the
-	// shared Responder — the same race childClientFactory avoids for children —
-	// letting the fuzz lifecycle harness exercise the namer goroutine
-	// deterministically (launch, decode, state mutation, join) alongside the other
-	// ops. Nil in production: the namer uses s.client unchanged.
+	// uses instead of the session's own, and launches the namer even with an
+	// empty StateDir so the fuzz lifecycle harness can exercise the namer
+	// goroutine without enabling StateDir disk churn. Nil in production: the
+	// namer uses s.client and keeps the StateDir gate unchanged.
 	namerClient *llm.Client
-
-	// forceSessionNamer, when true, launches the background namer even with an
-	// empty StateDir, so the fuzz lifecycle harness can exercise the namer
-	// goroutine WITHOUT enabling StateDir (which would autosave a meta file on
-	// nearly every op — disk churn the search cannot afford). With StateDir empty,
-	// the namer's own persistence (maybeAutoSave, appendSessionNamerLog) no-ops,
-	// so only the in-memory goroutine + decode + naming-state mutation run. False
-	// in production: the StateDir gate is unchanged.
-	forceSessionNamer bool
 
 	// skipGitSnapshot suppresses launch-time git metadata collection for tests
 	// whose contract is below the session prompt/environment snapshot layer.
@@ -463,16 +438,6 @@ type testConfig struct {
 	// noSyncJobStore skips jobstore fsyncs for tests whose contract is not crash
 	// durability. The event bytes and append/load behavior stay the same.
 	noSyncJobStore bool
-
-	// forceRealIO disables the test-binary-wide default (see testSpeedIO in
-	// session_init.go) that skips jobstore fsyncs, the transcript header fsync,
-	// and on-disk installation-ID persistence whenever running under `go test`.
-	// Known setters: BenchmarkNewSession, whose subject IS real
-	// session-construction I/O cost (the test-speed default would make it
-	// measure something other than what it claims); and
-	// TestSession_PopulatesModelRequestMetadata, which asserts the
-	// installation_id file exists on the real filesystem.
-	forceRealIO bool
 
 	// sandboxProber, when non-nil, supplies the host facts used to RE-RESOLVE a
 	// resumed delegate's persisted sandbox policy against its lane. Production
@@ -531,14 +496,6 @@ type testConfig struct {
 	// close cancels that work. Nil in production.
 	swapEnvAfterAdopt func(refreshCtx context.Context)
 
-	// enterWorktreeAfterSwap observes the point in enterWorktree right after
-	// the environment swap returned — the earliest point outside the swap a
-	// close can land — so a test can run one there against a session whose
-	// installed and parked environments are both already recorded. It is NOT
-	// a seam between the install and the record: those share one s.mu hold,
-	// and a seam between them would have to release it. Nil in production.
-	enterWorktreeAfterSwap func()
-
 	// metaFS, when non-nil, replaces the real OS filesystem for every
 	// session-meta read/write the Session performs directly (maybeAutoSave's
 	// schema.SaveSessionMeta, and the ownership-reload schema.LoadSessionMeta
@@ -548,12 +505,6 @@ type testConfig struct {
 	// already use). Tests inject afero.NewMemMapFs() to avoid real fsync-bearing
 	// meta-file IO; nil in production.
 	metaFS afero.Fs
-
-	// notesAutoSaveFault injects a deterministic metadata-persistence failure
-	// into the shared-notes mutation paths. Nil preserves the production
-	// save; a non-nil return is surfaced as the mutation error and blocks
-	// the success journal. Tests use it to prove durability gating.
-	notesAutoSaveFault func() error
 
 	// contentWindowClock, when non-nil, is the clock consumeModelStream reads
 	// to measure an attempt's content-event window (model.AttemptObservation.

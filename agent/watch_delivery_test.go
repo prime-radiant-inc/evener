@@ -1724,7 +1724,7 @@ func benchWatchTreeSession(b *testing.B) *Session {
 	sess, err := NewSession(benchClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
 		MaxSubagentDepth: 1,
 		StateDir:         dir,
-		testOnly:         testConfig{forceRealIO: true},
+		ForceRealIO:      true,
 	})
 	if err != nil {
 		b.Fatalf("NewSession: %v", err)

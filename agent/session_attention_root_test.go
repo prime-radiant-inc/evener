@@ -2771,11 +2771,14 @@ func TestDelegateAttention_ReachableColdOwnerRetainsAttentionAfterRestoreFailure
 
 	metaPath := filepath.Join(c.stateDir, schema.SessionsSubdir, "child-dlg_owner.meta.json")
 	fresh := newAttentionRepairRoot(c.stateDir, nil)
-	fresh.cfg.testOnly.delegateRestoreReadFile = func(path string) ([]byte, error) {
-		if path == metaPath {
-			return nil, &os.PathError{Op: "read", Path: path, Err: syscall.EIO}
-		}
-		return os.ReadFile(path)
+	fresh.cfg.testOnly.delegateRestoreFS = restoreInputFaultFS{
+		Fs: afero.NewOsFs(),
+		open: func(path string) (afero.File, error) {
+			if path == metaPath {
+				return nil, &os.PathError{Op: "read", Path: path, Err: syscall.EIO}
+			}
+			return afero.NewOsFs().Open(path)
+		},
 	}
 	if err := fresh.bootstrapDelegateResources(); err == nil {
 		t.Fatal("bootstrap accepted a transient cold-owner restore inspection failure")

@@ -1509,7 +1509,7 @@ func TestWorktreeSwap_CloseAfterTheEnterSettlesTheParkedEnvironmentScratch(t *te
 	closeBegun := make(chan struct{})
 	closeDone := make(chan struct{})
 	r.s.cfg.testOnly.closeAfterDisposeSweepJoin = func() { close(closeBegun) }
-	r.s.cfg.testOnly.enterWorktreeAfterSwap = func() {
+	r.s.cfg.testOnly.worktree.enterWorktreeAfterSwap = func() {
 		// Both halves of the swap's locked section are already visible: the
 		// lane clone is installed AND the launch environment is parked.
 		r.s.mu.Lock()
