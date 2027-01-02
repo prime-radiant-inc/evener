@@ -85,7 +85,13 @@ func registerJobToolsWith(reg *tool.Registry, register func(tool.RegisteredTool)
 				return s.hub.InvokeRead(ctx, sessionHubHost{s: s}, "job_status", args)
 			}
 			value, err := jobStatusTool(s, args, jobToolResultMaxChars(reg, "job_status"))
-			return s.refuseRepeatedJobStatus(strings.TrimSpace(tool.StringArg(args, "job_id")), value, err)
+			var state string
+			if err == nil {
+				if sr, ok := value.(tool.StateResult); ok {
+					state = jobStatusPollState(sr.State)
+				}
+			}
+			return toolexec.RefuseRepeatedJobStatus(&s.jobStatusPolls, strings.TrimSpace(tool.StringArg(args, "job_id")), state, s.resultToolName(), value, err)
 		},
 	}); err != nil {
 		return err

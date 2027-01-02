@@ -1533,7 +1533,7 @@ A running shell can return this [status](../../agent/session_tools_jobs.go).
   the latest settled run. A [quiet finish](../subagent-management/11-delegate-resource-model.md#one-exact-finalizer)
   can leave the parent with no new report.
 
-[Repeated reads](../../agent/session_tool_registry.go) of a running target
+[Repeated reads](../../agent/internal/toolexec/guards.go) of a running target
 can fail with `evener did not execute this call:`. Evener compares
 status and phase. For a delegate it also compares the attention flag
 and activity report count. Elapsed time makes no difference. A
@@ -1652,7 +1652,7 @@ the parent's jobs. An ordinary local ref cannot address a remote store.
 
 Before resolving the [retained log](../../agent/internal/jobview/retained.go),
 the [transcript tool](../../agent/internal/transcripttool/job.go) asks the
-[live owner](../../agent/session_tool_registry.go) to flush pending output
+[live owner](../../agent/jobs.go) to flush pending output
 metadata. For a job in another process, the reader sees only the published
 window. The journal reader
 tolerates an incomplete last line without repairing it. For terminal

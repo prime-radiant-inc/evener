@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -674,7 +675,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 			return snapshot(err)
 		}
 	}
-	if ovReq, ovBudget, ok := s.tryOverlayPendingToolPreviews(profile, route, baseReq, presentedTurns, unfoldedPreviews); ok {
+	if ovReq, ovBudget, ok := model.TryOverlayPendingToolPreviews(profile, route, baseReq, presentedTurns, unfoldedPreviews); ok {
 		req, fullHistory, deltaTurns, budget = ovReq, nil, nil, ovBudget
 		s.warnOutputReduction(profile, budget)
 	}
@@ -1760,7 +1761,7 @@ func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedMo
 			var budget llm.TokenBudget
 			fbReq, budget, budgetErr := fallbackRoute.Admit(fbReq)
 			if budgetErr == nil {
-				if ovReq, ovBudget, ovOK := s.tryOverlayPendingToolPreviews(fbProfile, fallbackRoute, fbReq, fallbackSource.turns, fallbackSource.previews); ovOK {
+				if ovReq, ovBudget, ovOK := model.TryOverlayPendingToolPreviews(fbProfile, fallbackRoute, fbReq, fallbackSource.turns, fallbackSource.previews); ovOK {
 					fbReq, budget = ovReq, ovBudget
 				}
 				s.warnOutputReduction(fbProfile, budget)
@@ -2158,4 +2159,18 @@ func (s *Session) describeImageCallFor(ctx context.Context, r tool.ExecResult, f
 		s.emit(delivery.BareWarningDataFromError("vision side-channel unavailable", warnErr))
 	}
 	return res
+}
+
+func (s *Session) snapshotPendingToolPreviewsLocked() map[string]string {
+	if len(s.pendingToolPreviews) == 0 {
+		return nil
+	}
+	return maps.Clone(s.pendingToolPreviews)
+}
+
+func (s *Session) clearPendingToolPreviewsLocked() {
+	if len(s.pendingToolPreviews) == 0 {
+		return
+	}
+	clear(s.pendingToolPreviews)
 }

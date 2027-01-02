@@ -64,6 +64,25 @@ func New(base string) (*Store, error) {
 	return newStore(base, budget{maxBytes: defaultMaxBytes, maxRefs: defaultMaxRefs})
 }
 
+// NewWithFallback creates a store under the process temp dir first, consulting
+// cacheDir only after the temp dir fails. A working temp dir costs one call and
+// no cache-directory filesystem probe.
+func NewWithFallback(cacheDir func() (string, error)) (*Store, error) {
+	store, tempErr := New("")
+	if tempErr == nil {
+		return store, nil
+	}
+	cache, cacheErr := cacheDir()
+	if cacheErr != nil {
+		return nil, errors.Join(tempErr, cacheErr)
+	}
+	store, cacheErr = New(cache)
+	if cacheErr != nil {
+		return nil, errors.Join(tempErr, cacheErr)
+	}
+	return store, nil
+}
+
 func newStore(base string, limit budget) (*Store, error) {
 	if base == "" {
 		base = os.TempDir()
