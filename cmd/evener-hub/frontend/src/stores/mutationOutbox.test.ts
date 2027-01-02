@@ -2,6 +2,7 @@
 
 import type { ComposerMention, InputItem } from "@evener/appwire-client";
 import type { MutationOutboxRecord, MutationOutboxStorage } from "@evener/appwire-client/state/mutation";
+import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { IDBDatabase, IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { beforeEach, describe, expect, test, vi } from "vitest";
@@ -922,19 +923,13 @@ describe("MutationOutbox discovery", () => {
 
   test("submission does not wait for background discovery to finish", async () => {
     const storage = new MutationOutboxIndexedDB({ indexedDB, databaseName });
-    let announceDiscovery: (() => void) | undefined;
-    let releaseDiscovery: (() => void) | undefined;
-    const discovered = new Promise<void>((resolve) => {
-      announceDiscovery = resolve;
-    });
-    const gate = new Promise<void>((resolve) => {
-      releaseDiscovery = resolve;
-    });
+    const discovered = deferred<void>();
+    const gate = deferred<void>();
     const outbox = new MutationOutbox(storage, {
       getClient: () => READY_CLIENT,
       onDiscover() {
-        announceDiscovery?.();
-        return gate;
+        discovered.resolve();
+        return gate.promise;
       },
       createBroadcastChannel: (name) => new TestBroadcastChannel(name, new Set()),
     });
@@ -944,11 +939,11 @@ describe("MutationOutbox discovery", () => {
       accepted = true;
     });
     try {
-      await discovered;
+      await discovered.promise;
       expect(await storage.listOutbox()).toHaveLength(1);
       expect(accepted).toBe(true);
     } finally {
-      releaseDiscovery?.();
+      gate.resolve();
       await submit;
       await outbox.stop();
       storage.close();
@@ -983,15 +978,12 @@ describe("MutationOutbox discovery", () => {
     const record = await storage.enqueueIntent(intent("discover after storage recovers"));
     const lifecycleWindow = new EventTarget();
     const discoveries: string[] = [];
-    let announceStartup: (() => void) | undefined;
-    const startupDiscovered = new Promise<void>((resolve) => {
-      announceStartup = resolve;
-    });
+    const startupDiscovered = deferred<void>();
     const outbox = new MutationOutbox(storage, {
       getClient: () => READY_CLIENT,
       onDiscover(_targets, reason) {
         discoveries.push(reason);
-        if (reason === "startup") announceStartup?.();
+        if (reason === "startup") startupDiscovered.resolve();
       },
       createBroadcastChannel: (name) => new TestBroadcastChannel(name, new Set()),
       lifecycleWindow,
@@ -999,14 +991,11 @@ describe("MutationOutbox discovery", () => {
       clearInterval() {},
     });
     await outbox.start();
-    await startupDiscovered;
+    await startupDiscovered.promise;
 
     const getAll = IDBObjectStore.prototype.getAll;
     let hold: ReturnType<typeof holdIndexedDBEvent> | undefined;
-    let announceRead: (() => void) | undefined;
-    const readHeld = new Promise<void>((resolve) => {
-      announceRead = resolve;
-    });
+    const readHeld = deferred<void>();
     const spy = vi.spyOn(IDBObjectStore.prototype, "getAll").mockImplementation(function (
       this: IDBObjectStore,
       ...args
@@ -1014,7 +1003,7 @@ describe("MutationOutbox discovery", () => {
       const request = getAll.apply(this, args);
       if (this.name === "outbox" && !hold) {
         hold = holdIndexedDBEvent(request, "success");
-        void hold.reached.then(() => announceRead?.());
+        void hold.reached.then(() => readHeld.resolve());
       }
       return request;
     });
@@ -1024,7 +1013,7 @@ describe("MutationOutbox discovery", () => {
       failure = error;
     });
     try {
-      await readHeld;
+      await readHeld.promise;
       await vi.runOnlyPendingTimersAsync();
       await ready;
       expect(failure).toBeUndefined();
@@ -1125,15 +1114,12 @@ describe("MutationOutbox discovery", () => {
     await storage.enqueueIntent(intent("waiting"));
     const intervals: Array<() => void> = [];
     const discoveries: string[] = [];
-    let releaseStartup: () => void = () => undefined;
-    const startupBlocked = new Promise<void>((resolve) => {
-      releaseStartup = resolve;
-    });
+    const startupBlocked = deferred<void>();
     const outbox = new MutationOutbox(storage, {
       getClient: () => READY_CLIENT,
       onDiscover: async (_targets, reason) => {
         discoveries.push(reason);
-        if (reason === "startup") await startupBlocked;
+        if (reason === "startup") await startupBlocked.promise;
       },
       setInterval(callback) {
         intervals.push(callback);
@@ -1146,7 +1132,7 @@ describe("MutationOutbox discovery", () => {
     await discovered(() => discoveries.includes("startup"));
     intervals[0]?.();
     const stopped = outbox.stop();
-    releaseStartup();
+    startupBlocked.resolve();
     await stopped;
     expect(discoveries).toEqual(["startup"]);
   });
@@ -1182,15 +1168,12 @@ describe("MutationOutbox discovery", () => {
     const intervals: Array<() => void> = [];
     const discoveries: string[] = [];
     let ready = true;
-    let releaseStartup: () => void = () => undefined;
-    const startupBlocked = new Promise<void>((resolve) => {
-      releaseStartup = resolve;
-    });
+    const startupBlocked = deferred<void>();
     const outbox = new MutationOutbox(storage, {
       getClient: () => (ready ? READY_CLIENT : null),
       onDiscover: async (_targets, reason) => {
         discoveries.push(reason);
-        if (reason === "startup") await startupBlocked;
+        if (reason === "startup") await startupBlocked.promise;
       },
       setInterval(callback) {
         intervals.push(callback);
@@ -1203,7 +1186,7 @@ describe("MutationOutbox discovery", () => {
     intervals[0]?.();
     // The connection drops while the queued interval scan waits its turn.
     ready = false;
-    releaseStartup();
+    startupBlocked.resolve();
     await outbox.stop();
     expect(discoveries).toEqual(["startup"]);
   });
@@ -1260,15 +1243,12 @@ describe("MutationOutbox discovery", () => {
     const lifecycleDocument = Object.assign(new EventTarget(), { visibilityState: "visible" });
     const intervals: Array<{ callback: () => void; milliseconds: number }> = [];
     const discoveries: Array<{ targets: string[]; reason: string }> = [];
-    let announceStartup: (() => void) | undefined;
-    const startupDiscovered = new Promise<void>((resolve) => {
-      announceStartup = resolve;
-    });
+    const startupDiscovered = deferred<void>();
     const outbox = new MutationOutbox(storage, {
       getClient: () => (ready ? READY_CLIENT : null),
       onDiscover: (targets, reason) => {
         discoveries.push({ targets, reason });
-        if (reason === "startup") announceStartup?.();
+        if (reason === "startup") startupDiscovered.resolve();
       },
       createBroadcastChannel: (name) => new TestBroadcastChannel(name, new Set()),
       lifecycleWindow,
@@ -1281,7 +1261,7 @@ describe("MutationOutbox discovery", () => {
     });
 
     await outbox.start();
-    await startupDiscovered;
+    await startupDiscovered.promise;
     expect(discoveries).toEqual([{ targets: ["local:thread-1", "local:thread-2"], reason: "startup" }]);
     expect(intervals).toHaveLength(1);
     expect(intervals[0]?.milliseconds).toBe(2000);

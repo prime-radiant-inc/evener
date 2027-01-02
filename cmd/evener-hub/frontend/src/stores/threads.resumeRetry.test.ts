@@ -2,27 +2,17 @@ import { deferred } from "@evener/appwire-client/testing/deferred";
 import "fake-indexeddb/auto";
 import type { ThreadReadResponse } from "@evener/appwire-client";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { act, cleanup, waitFor } from "@testing-library/react";
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import {
-  refreshPendingTurnsProjection,
-  resetPendingTurnsStoreForTests,
-} from "../panes/session/composer/queue/pendingTurnsStore";
+import { act, waitFor } from "@testing-library/react";
+import { expect, test } from "vitest";
+import { refreshPendingTurnsProjection } from "../panes/session/composer/queue/pendingTurnsStore";
 import { readResponse as sessionReadResponse } from "../panes/session/sessionTestUtils";
-import { resetSubagentModuleStoreForTests } from "../panes/session/transcript/tools/subagentModuleStore";
-import { resetWorkspaceStoreForTests } from "../shell/workspace";
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
-import { connectionStore, resetConnectionStoreForTests } from "./connection";
-import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
+import { connectionStore } from "./connection";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
-import { deleteMutationDatabase } from "./mutationOutboxTestUtils";
-import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
+import { installThreadsStoreLifecycle } from "./threadHydrationTestUtils";
 import {
   acquireBackgroundThread,
-  installHydrationRetrySchedulerForTests,
   removeQueuedMutation,
-  resetThreadsStoreForTests,
   sendResumesModel,
   setMutationStorageForTests,
   threadsStore,
@@ -36,36 +26,7 @@ import {
 } from "./threadsSessionActionsTestUtils";
 import { trackScheduledResumeRetries } from "./threadsStopDurabilityTestUtils";
 
-let restoreHydrationRetryScheduler: (() => void) | null = null;
-
-let cache: IndexedDBTranscriptCachePort;
-
-beforeEach(async () => {
-  resetConnectionStoreForTests();
-  resetThreadsStoreForTests();
-  resetPendingTurnsStoreForTests();
-  resetWorkspaceStoreForTests();
-  resetSubagentModuleStoreForTests();
-  restoreHydrationRetryScheduler = installHydrationRetrySchedulerForTests(() => () => undefined);
-  // The original mutation-database reset runs only on this imported fake IDB.
-  expect(indexedDB).toBeInstanceOf(IDBFactory);
-  await deleteMutationDatabase();
-  cache = new IndexedDBTranscriptCachePort({
-    indexedDB: new IDBFactory(),
-    keyRange: IDBKeyRange,
-    databaseName: `session-actions-entry-${crypto.randomUUID()}`,
-  });
-  setTranscriptCachePortForTests(cache);
-});
-
-afterEach(() => {
-  cleanup();
-  restoreHydrationRetryScheduler?.();
-  restoreHydrationRetryScheduler = null;
-  resetThreadsStoreForTests();
-  cache.close();
-  vi.restoreAllMocks();
-});
+installThreadsStoreLifecycle();
 
 function resumeRequiredResponse(ref: string): ThreadReadResponse {
   const response = readResponse(ref, { status: { type: "notLoaded" } });
@@ -1328,17 +1289,14 @@ test("a Stop that cancels the resume drive arms no automatic retry", async ({ on
   setMutationStorageForTests(storage);
   const fake = connectMutationClient();
   const ref = "local:resume-retry-stopped";
-  let resolveResume!: (response: ThreadReadResponse) => void;
-  const resumeHeld = new Promise<ThreadReadResponse>((resolve) => {
-    resolveResume = resolve;
-  });
+  const resumeHeld = deferred<ThreadReadResponse>();
   fake.on("thread/read", (params) => {
     if (!params.ref) throw new Error("thread/read test request requires ref");
     const response = sessionReadResponse(params.ref, { status: { type: "notLoaded" } });
     response.thread.evener.resumeRequired = params.ref === ref;
     return response;
   });
-  fake.on("thread/resume", () => resumeHeld);
+  fake.on("thread/resume", () => resumeHeld.promise);
   fake.on("thread/shutdown", () => ({}));
   await threadsStore.getState().ensureThread(ref);
   await flushIndexedDBUntil(() => false);
@@ -1356,7 +1314,7 @@ test("a Stop that cancels the resume drive arms no automatic retry", async ({ on
   // only fail the identity fence.
   await act(async () => {
     await threadsStore.getState().shutdown(ref);
-    resolveResume(sessionReadResponse(ref, { status: { type: "idle" } }));
+    resumeHeld.resolve(sessionReadResponse(ref, { status: { type: "idle" } }));
   });
   await waitFor(() => expect(threadsStore.getState().resumeFailures.get(ref)?.stopCanceled).toBe(true));
   expect(scheduledResumeRetries).toHaveLength(0);
@@ -1417,17 +1375,14 @@ test("a Stop followed by a rejected resume RPC arms no automatic retry", async (
   });
   await storage.markAttempted(standingRow.clientMutationId);
   await storage.markUnknown(standingRow.clientMutationId, "blockedUnknown");
-  let rejectResume!: (error: Error) => void;
-  const resumeHeld = new Promise<ThreadReadResponse>((_, reject) => {
-    rejectResume = reject;
-  });
+  const resumeHeld = deferred<ThreadReadResponse>();
   fake.on("thread/read", (params) => {
     if (!params.ref) throw new Error("thread/read test request requires ref");
     const response = sessionReadResponse(params.ref, { status: { type: "notLoaded" } });
     response.thread.evener.resumeRequired = params.ref === ref;
     return response;
   });
-  fake.on("thread/resume", () => resumeHeld);
+  fake.on("thread/resume", () => resumeHeld.promise);
   fake.on("thread/shutdown", () => ({}));
   await threadsStore.getState().ensureThread(ref);
   await flushIndexedDBUntil(() => false);
@@ -1442,7 +1397,7 @@ test("a Stop followed by a rejected resume RPC arms no automatic retry", async (
   await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1));
   await act(async () => {
     await threadsStore.getState().shutdown(ref);
-    rejectResume(new Error("connection reset by peer"));
+    resumeHeld.reject(new Error("connection reset by peer"));
   });
   await waitFor(() => expect(threadsStore.getState().resumeFailures.get(ref)?.stopCanceled).toBe(true));
   expect(scheduledResumeRetries).toHaveLength(0);
@@ -1461,10 +1416,7 @@ test("a Send press that joins an in-flight automatic drive still hears that driv
   const fake = connectMutationClient();
   const ref = "local:resume-press-joins-drive";
   let resumeAttempts = 0;
-  let rejectHeldResume!: (error: Error) => void;
-  const heldResume = new Promise<ThreadReadResponse>((_, reject) => {
-    rejectHeldResume = reject;
-  });
+  const heldResume = deferred<ThreadReadResponse>();
   fake.on("thread/read", () => {
     const response = sessionReadResponse(ref, { status: { type: "notLoaded" } });
     response.thread.evener.resumeRequired = true;
@@ -1473,7 +1425,7 @@ test("a Send press that joins an in-flight automatic drive still hears that driv
   fake.on("thread/resume", () => {
     resumeAttempts += 1;
     if (resumeAttempts === 1) throw new Error("rendezvous timed out (attempt 1)");
-    return heldResume;
+    return heldResume.promise;
   });
   await threadsStore.getState().ensureThread(ref);
   await flushIndexedDBUntil(() => false);
@@ -1501,7 +1453,7 @@ test("a Send press that joins an in-flight automatic drive still hears that driv
   // its toast identity is a fresh seq.
   const joinedFailureToken = `probe-joined-${crypto.randomUUID()}`;
   await act(async () => {
-    rejectHeldResume(new Error(joinedFailureToken));
+    heldResume.reject(new Error(joinedFailureToken));
   });
   await waitFor(() => expect(threadsStore.getState().resumeFailures.get(ref)?.message).toBe(joinedFailureToken));
   expect(threadsStore.getState().resumeFailures.get(ref)?.seq).not.toBe(firstFailureSeq);
@@ -1525,21 +1477,15 @@ test("a Stop on the resumed identity mid-drive arms no automatic retry", async (
   const fake = connectMutationClient();
   const ref = "local:resume-stop-resumed";
   const resumedRef = "local:resume-stop-resumed-2";
-  let resumeReadIssued!: () => void;
-  const resumeReadOnWire = new Promise<void>((resolve) => {
-    resumeReadIssued = resolve;
-  });
+  const resumeReadOnWire = deferred<void>();
   let holdResumedRead = true;
-  let rejectHeldRead!: (error: Error) => void;
-  const heldRead = new Promise<ThreadReadResponse>((_, reject) => {
-    rejectHeldRead = reject;
-  });
+  const heldRead = deferred<ThreadReadResponse>();
   fake.on("thread/read", (params) => {
     if (params.ref === resumedRef) {
       if (holdResumedRead) {
         holdResumedRead = false;
-        resumeReadIssued();
-        return heldRead;
+        resumeReadOnWire.resolve();
+        return heldRead.promise;
       }
       return sessionReadResponse(resumedRef, { status: { type: "idle" } });
     }
@@ -1560,11 +1506,11 @@ test("a Stop on the resumed identity mid-drive arms no automatic retry", async (
   // the wire when the user Stops the resumed session; that Stop refuses the
   // read, which rejects as a plain transport failure before any fence runs.
   await act(async () => {
-    await resumeReadOnWire;
+    await resumeReadOnWire.promise;
   });
   await act(async () => {
     await threadsStore.getState().shutdown(resumedRef);
-    rejectHeldRead(new Error("connection reset by peer"));
+    heldRead.reject(new Error("connection reset by peer"));
   });
   await waitFor(() => expect(threadsStore.getState().resumeFailures.get(ref)?.stopCanceled).toBe(true));
   expect(scheduledResumeRetries).toHaveLength(0);

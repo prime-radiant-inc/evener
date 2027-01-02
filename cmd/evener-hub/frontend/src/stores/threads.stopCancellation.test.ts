@@ -113,15 +113,12 @@ test("the first submission commits while startup discovery is stalled", async ({
   setMutationStorageForTests(storage);
   const getAll = IDBObjectStore.prototype.getAll;
   let hold: ReturnType<typeof holdIndexedDBEvent> | undefined;
-  let announceRead: (() => void) | undefined;
-  const readHeld = new Promise<void>((resolve) => {
-    announceRead = resolve;
-  });
+  const readHeld = deferred<void>();
   vi.spyOn(IDBObjectStore.prototype, "getAll").mockImplementation(function (this: IDBObjectStore, ...args) {
     const request = getAll.apply(this, args);
     if (this.name === "outbox" && !hold) {
       hold = holdIndexedDBEvent(request, "success");
-      void hold.reached.then(() => announceRead?.());
+      void hold.reached.then(() => readHeld.resolve());
     }
     return request;
   });
@@ -135,7 +132,7 @@ test("the first submission commits while startup discovery is stalled", async ({
   const fake = connectMutationClient();
   fake.on("turn/start", () => new Promise<never>(() => undefined));
   try {
-    await readHeld;
+    await readHeld.promise;
     await threadsStore.getState().send("ref_a", "saved before startup discovery finishes");
     expect(await storage.listOutbox("ref_a")).toMatchObject([
       {
@@ -151,36 +148,27 @@ test("the first submission commits while startup discovery is stalled", async ({
 
 test("reset retires an outbox discovery before the next runtime starts", async () => {
   const oldStorage = new MutationOutboxIndexedDB();
-  let finishOldDiscovery!: (scan: { targetRefs: string[]; hasWaitingWork: boolean }) => void;
-  const oldDiscovery = new Promise<{ targetRefs: string[]; hasWaitingWork: boolean }>((resolve) => {
-    finishOldDiscovery = resolve;
-  });
-  let announceDiscovery: (() => void) | undefined;
-  const discoveryStarted = new Promise<void>((resolve) => {
-    announceDiscovery = resolve;
-  });
+  const oldDiscovery = deferred<{ targetRefs: string[]; hasWaitingWork: boolean }>();
+  const discoveryStarted = deferred<void>();
   vi.spyOn(oldStorage, "scanTargetRefs").mockImplementationOnce(() => {
-    announceDiscovery?.();
-    return oldDiscovery;
+    discoveryStarted.resolve();
+    return oldDiscovery.promise;
   });
   setMutationStorageForTests(oldStorage);
 
   const oldRead = readMutationPersistence();
-  await discoveryStarted;
+  await discoveryStarted.promise;
   await oldRead;
   expect(oldStorage.scanTargetRefs).toHaveBeenCalledTimes(1);
   resetThreadsStoreForTests();
 
   const newStorage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(newStorage);
-  let newMutationDispatched!: () => void;
-  const dispatched = new Promise<void>((resolve) => {
-    newMutationDispatched = resolve;
-  });
+  const dispatched = deferred<void>();
   const fake = connectFakeClient("connecting");
   fake.on("thread/read", () => readResponse("stale_ref"));
   fake.on("turn/start", (params) => {
-    newMutationDispatched();
+    dispatched.resolve();
     return {
       turn: { id: "turn_new", status: "inProgress", itemsView: "" },
       receipt: mutationReceipt(params.clientMutationId),
@@ -188,9 +176,9 @@ test("reset retires an outbox discovery before the next runtime starts", async (
   });
   fake.emitReady();
   await threadsStore.getState().send("new_ref", "new runtime");
-  await dispatched;
+  await dispatched.promise;
 
-  finishOldDiscovery({ targetRefs: ["stale_ref"], hasWaitingWork: true });
+  oldDiscovery.resolve({ targetRefs: ["stale_ref"], hasWaitingWork: true });
   await newStorage.listOutbox();
 
   expect(fake.calls.filter((call) => call.method === "thread/read").map((call) => call.params)).not.toContainEqual(
@@ -200,17 +188,11 @@ test("reset retires an outbox discovery before the next runtime starts", async (
 
 test("reset retires an in-flight dispatcher's persistence callback", async () => {
   const oldStorage = new MutationOutboxIndexedDB();
-  let finishOldSettlement!: (settled: boolean) => void;
-  const oldSettlement = new Promise<boolean>((resolve) => {
-    finishOldSettlement = resolve;
-  });
-  let oldSettlementStarted!: () => void;
-  const settlementStarted = new Promise<void>((resolve) => {
-    oldSettlementStarted = resolve;
-  });
+  const oldSettlement = deferred<boolean>();
+  const settlementStarted = deferred<void>();
   vi.spyOn(oldStorage, "settleReceipt").mockImplementation(() => {
-    oldSettlementStarted();
-    return oldSettlement;
+    settlementStarted.resolve();
+    return oldSettlement.promise;
   });
   setMutationStorageForTests(oldStorage);
 
@@ -220,12 +202,12 @@ test("reset retires an in-flight dispatcher's persistence callback", async () =>
     receipt: mutationReceipt(params.clientMutationId),
   }));
   await threadsStore.getState().send("old_ref", "old runtime");
-  await settlementStarted;
+  await settlementStarted.promise;
 
   resetThreadsStoreForTests();
   const persisted: string[][] = [];
   const unsubscribe = subscribeMutationPersistence((targetRefs) => persisted.push(targetRefs));
-  finishOldSettlement(true);
+  oldSettlement.resolve(true);
   await settleCallerContinuations();
   unsubscribe();
 
@@ -289,32 +271,26 @@ test("reset retires an in-flight pin refresh before it can repin the next runtim
 
 test("reset retires a ready scan before it can pin refs in the next runtime", async () => {
   const oldStorage = new MutationOutboxIndexedDB();
-  let finishOldReadyScan!: (scan: { targetRefs: string[]; hasWaitingWork: boolean }) => void;
-  const oldReadyScan = new Promise<{ targetRefs: string[]; hasWaitingWork: boolean }>((resolve) => {
-    finishOldReadyScan = resolve;
-  });
-  let oldReadyScanStarted!: () => void;
-  const readyScanStarted = new Promise<void>((resolve) => {
-    oldReadyScanStarted = resolve;
-  });
+  const oldReadyScan = deferred<{ targetRefs: string[]; hasWaitingWork: boolean }>();
+  const readyScanStarted = deferred<void>();
   let scans = 0;
   vi.spyOn(oldStorage, "scanTargetRefs").mockImplementation(() => {
     scans += 1;
     if (scans === 1) return Promise.resolve({ targetRefs: [], hasWaitingWork: false });
-    oldReadyScanStarted();
-    return oldReadyScan;
+    readyScanStarted.resolve();
+    return oldReadyScan.promise;
   });
   setMutationStorageForTests(oldStorage);
 
   const oldClient = connectFakeClient("connecting");
   oldClient.emitReady();
-  await readyScanStarted;
+  await readyScanStarted.promise;
 
   resetThreadsStoreForTests();
   const newStorage = new MutationOutboxIndexedDB();
   vi.spyOn(newStorage, "scanTargetRefs").mockResolvedValue({ targetRefs: [], hasWaitingWork: false });
   setMutationStorageForTests(newStorage);
-  finishOldReadyScan({ targetRefs: ["stale_ref"], hasWaitingWork: true });
+  oldReadyScan.resolve({ targetRefs: ["stale_ref"], hasWaitingWork: true });
   await settleCallerContinuations();
 
   const newClient = new FakeClient("ready");
@@ -783,7 +759,40 @@ describe("Stop cancellation as durable outbox state", () => {
 
   // §9.5: the cancellation write is the cancel moment, so its failure aborts
   // the stop before the daemon is touched, and the stop stays retryable.
-  test("forceStop aborts before touching the daemon when the cancellation write fails", async () => {
+  test.each([
+    {
+      name: "forceStop",
+      run: () => threadsStore.getState().forceStop("ref_a"),
+      setup(fake: FakeClient) {
+        const rpc = vi.spyOn(fake, "forceStop").mockResolvedValue(undefined);
+        return {
+          expectUntouched() {
+            expect(rpc).not.toHaveBeenCalled();
+            // The abort leaves the user free to retry: the fence armed with the drain is restored.
+            expect(threadsStore.getState().restartBlockingObligations.has("ref_a")).toBe(false);
+          },
+          expectSent() {
+            expect(rpc).toHaveBeenCalledWith("ref_a");
+          },
+        };
+      },
+    },
+    {
+      name: "shutdown",
+      run: () => threadsStore.getState().shutdown("ref_a"),
+      setup(fake: FakeClient) {
+        fake.on("thread/shutdown", () => ({}));
+        return {
+          expectUntouched() {
+            expect(fake.calls.some((call) => call.method === "thread/shutdown")).toBe(false);
+          },
+          expectSent() {
+            expect(fake.calls.some((call) => call.method === "thread/shutdown")).toBe(true);
+          },
+        };
+      },
+    },
+  ])("$name aborts before touching the daemon when the cancellation write fails", async ({ run, setup }) => {
     let failWrites = true;
     const storage = new MutationOutboxIndexedDB({
       beforeCommit(operation) {
@@ -792,36 +801,14 @@ describe("Stop cancellation as durable outbox state", () => {
     });
     setMutationStorageForTests(storage);
     const fake = connectFakeClient();
-    const forceStopRpc = vi.spyOn(fake, "forceStop").mockResolvedValue(undefined);
+    const checks = setup(fake);
 
-    await expect(threadsStore.getState().forceStop("ref_a")).rejects.toThrow("storage unavailable");
-    expect(forceStopRpc).not.toHaveBeenCalled();
-    // The abort touched no daemon and leaves the user free to retry: the fence
-    // armed with the drain is restored to its captured state (none was armed).
-    expect(threadsStore.getState().restartBlockingObligations.has("ref_a")).toBe(false);
+    await expect(run()).rejects.toThrow("storage unavailable");
+    checks.expectUntouched();
 
     failWrites = false;
-    await threadsStore.getState().forceStop("ref_a");
-    expect(forceStopRpc).toHaveBeenCalledWith("ref_a");
-  });
-
-  test("shutdown aborts before touching the daemon when the cancellation write fails", async () => {
-    let failWrites = true;
-    const storage = new MutationOutboxIndexedDB({
-      beforeCommit(operation) {
-        if (failWrites && operation === "cancelUnattempted") throw new Error("storage unavailable");
-      },
-    });
-    setMutationStorageForTests(storage);
-    const fake = connectFakeClient();
-    fake.on("thread/shutdown", () => ({}));
-
-    await expect(threadsStore.getState().shutdown("ref_a")).rejects.toThrow("storage unavailable");
-    expect(fake.calls.some((call) => call.method === "thread/shutdown")).toBe(false);
-
-    failWrites = false;
-    await threadsStore.getState().shutdown("ref_a");
-    expect(fake.calls.some((call) => call.method === "thread/shutdown")).toBe(true);
+    await run();
+    checks.expectSent();
   });
 
   // §4's boundary: with no mutation store at all (IndexedDB unavailable to

@@ -1,27 +1,16 @@
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import "fake-indexeddb/auto";
 import { type TurnStartResponse, WireError } from "@evener/appwire-client";
-import { cleanup } from "@testing-library/react";
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import {
-  refreshPendingTurnsProjection,
-  resetPendingTurnsStoreForTests,
-} from "../panes/session/composer/queue/pendingTurnsStore";
+import { expect, test, vi } from "vitest";
+import { refreshPendingTurnsProjection } from "../panes/session/composer/queue/pendingTurnsStore";
 import {
   flushPendingTurnsProjectionForTests,
   settleProjectionWorkForTests,
 } from "../panes/session/composer/queue/testing/flushPendingTurnsProjection";
-import { resetSubagentModuleStoreForTests } from "../panes/session/transcript/tools/subagentModuleStore";
-import { resetWorkspaceStoreForTests } from "../shell/workspace";
-import { resetConnectionStoreForTests } from "./connection";
-import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import { MutationOutboxIndexedDB, MutationStorageTimeoutError } from "./mutationOutboxIndexedDB";
-import { deleteMutationDatabase } from "./mutationOutboxTestUtils";
-import { setTranscriptCachePortForTests } from "./outlineTranscriptSync";
+import { installThreadsStoreLifecycle } from "./threadHydrationTestUtils";
 import {
   installBackpressureRetrySchedulerForTests,
-  installHydrationRetrySchedulerForTests,
   notifyReadyForMutationDispatch,
   resetThreadsStoreForTests,
   setMutationStorageForTests,
@@ -34,51 +23,7 @@ import {
   readResponse,
 } from "./threadsSessionActionsTestUtils";
 
-interface ScheduledHydrationRetry {
-  attempt: number;
-  retry: () => void;
-  cancelled: boolean;
-}
-
-let scheduledHydrationRetries: ScheduledHydrationRetry[] = [];
-
-let restoreHydrationRetryScheduler: (() => void) | null = null;
-
-let cache: IndexedDBTranscriptCachePort;
-
-beforeEach(async () => {
-  resetConnectionStoreForTests();
-  resetThreadsStoreForTests();
-  resetPendingTurnsStoreForTests();
-  resetWorkspaceStoreForTests();
-  resetSubagentModuleStoreForTests();
-  scheduledHydrationRetries = [];
-  restoreHydrationRetryScheduler = installHydrationRetrySchedulerForTests((attempt, retry) => {
-    const scheduled: ScheduledHydrationRetry = { attempt, retry, cancelled: false };
-    scheduledHydrationRetries.push(scheduled);
-    return () => {
-      scheduled.cancelled = true;
-    };
-  });
-  // The original mutation-database reset runs only on this imported fake IDB.
-  expect(indexedDB).toBeInstanceOf(IDBFactory);
-  await deleteMutationDatabase();
-  cache = new IndexedDBTranscriptCachePort({
-    indexedDB: new IDBFactory(),
-    keyRange: IDBKeyRange,
-    databaseName: `session-actions-entry-${crypto.randomUUID()}`,
-  });
-  setTranscriptCachePortForTests(cache);
-});
-
-afterEach(() => {
-  cleanup();
-  restoreHydrationRetryScheduler?.();
-  restoreHydrationRetryScheduler = null;
-  resetThreadsStoreForTests();
-  cache.close();
-  vi.restoreAllMocks();
-});
+installThreadsStoreLifecycle();
 
 // The fixture's refusal message: one constant shared by every fake throw
 // and the passthrough assertion, so no assertion matches a duplicated

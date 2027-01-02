@@ -701,19 +701,32 @@ describe("useThreadsStore session actions (setModel/setReasoningEffort/setGoal/r
     expect(threadsStore.getState().threads.get("ref_a")?.goal).toBeNull();
   });
 
-  test("setGoal does not overwrite a newer accepted goal notification in either tracked map", async () => {
-    const fake = connectFakeClient();
-    let resolveSetGoal: (response: { started: boolean }) => void = () => {
-      throw new Error("goal/set handler was not reached");
-    };
-    const requestReachedHandler = nextHandledRequest(
-      fake,
-      "goal/set",
+  function deferRefreshReads(fake: FakeClient): {
+    reached: Promise<void>;
+    resolveAll(response: ThreadReadResponse): void;
+  } {
+    const refreshReads: Array<(response: ThreadReadResponse) => void> = [];
+    const reached = deferred<void>();
+    fake.on(
+      "thread/read",
       () =>
-        new Promise((resolve) => {
-          resolveSetGoal = resolve;
+        new Promise<ThreadReadResponse>((resolve) => {
+          refreshReads.push(resolve);
+          if (refreshReads.length === 2) reached.resolve();
         }),
     );
+    return {
+      reached: reached.promise,
+      resolveAll(response) {
+        for (const resolveRead of refreshReads) resolveRead(response);
+      },
+    };
+  }
+
+  test("setGoal does not overwrite a newer accepted goal notification in either tracked map", async () => {
+    const fake = connectFakeClient();
+    const setGoal = deferred<{ started: boolean }>();
+    const requestReachedHandler = nextHandledRequest(fake, "goal/set", () => setGoal.promise);
 
     const model = hydrateThread(readResponse("ref_a"), "ref_a", 1000);
     threadsStore.setState({
@@ -732,7 +745,7 @@ describe("useThreadsStore session actions (setModel/setReasoningEffort/setGoal/r
     expect(threadsStore.getState().threads.get("ref_a")?.goal).toEqual(pushedGoal);
     expect(threadsStore.getState().watchedThreads.get("ref_a")?.goal).toEqual(pushedGoal);
 
-    resolveSetGoal({ started: true });
+    setGoal.resolve({ started: true });
     await pending;
 
     expect(threadsStore.getState().threads.get("ref_a")?.goal).toEqual(pushedGoal);
@@ -745,37 +758,14 @@ describe("useThreadsStore session actions (setModel/setReasoningEffort/setGoal/r
     await threadsStore.getState().ensureThread("ref_a");
     await threadsStore.getState().watchThread("ref_a");
 
-    let resolveSetGoal: (response: { started: boolean }) => void = () => {
-      throw new Error("goal/set handler was not reached");
-    };
-    const setGoalReachedHandler = nextHandledRequest(
-      fake,
-      "goal/set",
-      () =>
-        new Promise((resolve) => {
-          resolveSetGoal = resolve;
-        }),
-    );
+    const setGoal = deferred<{ started: boolean }>();
+    const setGoalReachedHandler = nextHandledRequest(fake, "goal/set", () => setGoal.promise);
     const pending = threadsStore.getState().setGoal("ref_a", "local objective");
     await setGoalReachedHandler;
 
-    const refreshReads: Array<(response: ThreadReadResponse) => void> = [];
-    let resolveRefreshReadsReached: () => void = () => {
-      throw new Error("both hydration handlers were not reached");
-    };
-    const refreshReadsReached = new Promise<void>((resolve) => {
-      resolveRefreshReadsReached = resolve;
-    });
-    fake.on(
-      "thread/read",
-      () =>
-        new Promise<ThreadReadResponse>((resolve) => {
-          refreshReads.push(resolve);
-          if (refreshReads.length === 2) resolveRefreshReadsReached();
-        }),
-    );
+    const refresh = deferRefreshReads(fake);
     fake.emitNotification({ method: "evener/thread/resync", params: { threadId: "thr_ref_a", ref: "ref_a" } });
-    await refreshReadsReached;
+    await refresh.reached;
 
     const hydratedGoal = { objective: "authoritative objective", status: "active" as const, iterations: 6 };
     const authoritativeResponse = readResponse("ref_a", {
@@ -786,7 +776,7 @@ describe("useThreadsStore session actions (setModel/setReasoningEffort/setGoal/r
         goal: hydratedGoal,
       },
     });
-    for (const resolveRead of refreshReads) resolveRead(authoritativeResponse);
+    refresh.resolveAll(authoritativeResponse);
     await flushUntil(
       () =>
         threadsStore.getState().threads.get("ref_a")?.goal?.objective === hydratedGoal.objective &&
@@ -795,7 +785,7 @@ describe("useThreadsStore session actions (setModel/setReasoningEffort/setGoal/r
     expect(threadsStore.getState().threads.get("ref_a")?.goal).toEqual(hydratedGoal);
     expect(threadsStore.getState().watchedThreads.get("ref_a")?.goal).toEqual(hydratedGoal);
 
-    resolveSetGoal({ started: true });
+    setGoal.resolve({ started: true });
     await pending;
 
     expect(threadsStore.getState().threads.get("ref_a")?.goal).toEqual(hydratedGoal);
@@ -808,35 +798,12 @@ describe("useThreadsStore session actions (setModel/setReasoningEffort/setGoal/r
     await threadsStore.getState().ensureThread("ref_a");
     await threadsStore.getState().watchThread("ref_a");
 
-    const refreshReads: Array<(response: ThreadReadResponse) => void> = [];
-    let resolveRefreshReadsReached: () => void = () => {
-      throw new Error("both hydration handlers were not reached");
-    };
-    const refreshReadsReached = new Promise<void>((resolve) => {
-      resolveRefreshReadsReached = resolve;
-    });
-    fake.on(
-      "thread/read",
-      () =>
-        new Promise<ThreadReadResponse>((resolve) => {
-          refreshReads.push(resolve);
-          if (refreshReads.length === 2) resolveRefreshReadsReached();
-        }),
-    );
+    const refresh = deferRefreshReads(fake);
     fake.emitNotification({ method: "evener/thread/resync", params: { threadId: "thr_ref_a", ref: "ref_a" } });
-    await refreshReadsReached;
+    await refresh.reached;
 
-    let resolveSetGoal: (response: { started: boolean }) => void = () => {
-      throw new Error("goal/set handler was not reached");
-    };
-    const requestReachedHandler = nextHandledRequest(
-      fake,
-      "goal/set",
-      () =>
-        new Promise((resolve) => {
-          resolveSetGoal = resolve;
-        }),
-    );
+    const setGoal = deferred<{ started: boolean }>();
+    const requestReachedHandler = nextHandledRequest(fake, "goal/set", () => setGoal.promise);
 
     const pending = threadsStore.getState().setGoal("ref_a", "local objective");
     await requestReachedHandler;
@@ -849,7 +816,7 @@ describe("useThreadsStore session actions (setModel/setReasoningEffort/setGoal/r
       },
     });
 
-    resolveSetGoal({ started: true });
+    setGoal.resolve({ started: true });
     await pending;
 
     const fallbackGoal = { objective: "local objective", status: "active", iterations: 0 };
@@ -858,41 +825,23 @@ describe("useThreadsStore session actions (setModel/setReasoningEffort/setGoal/r
 
     threadsStore.getState().releaseThread("ref_a");
     threadsStore.getState().releaseWatchedThread("ref_a");
-    for (const resolveRead of refreshReads) resolveRead(readResponse("ref_a"));
+    refresh.resolveAll(readResponse("ref_a"));
   });
 
   test("buffered accepted goal notification invalidates a pending response fallback", async () => {
     const fake = connectFakeClient();
-    let resolveRead: (response: ThreadReadResponse) => void = () => {
-      throw new Error("thread/read handler was not reached");
-    };
-    const readReachedHandler = nextHandledRequest(
-      fake,
-      "thread/read",
-      () =>
-        new Promise<ThreadReadResponse>((resolve) => {
-          resolveRead = resolve;
-        }),
-    );
+    const read = deferred<ThreadReadResponse>();
+    const readReachedHandler = nextHandledRequest(fake, "thread/read", () => read.promise);
     const ensuring = threadsStore.getState().ensureThread("ref_a");
     await readReachedHandler;
 
-    let resolveSetGoal: (response: { started: boolean }) => void = () => {
-      throw new Error("goal/set handler was not reached");
-    };
-    const setGoalReachedHandler = nextHandledRequest(
-      fake,
-      "goal/set",
-      () =>
-        new Promise((resolve) => {
-          resolveSetGoal = resolve;
-        }),
-    );
+    const setGoal = deferred<{ started: boolean }>();
+    const setGoalReachedHandler = nextHandledRequest(fake, "goal/set", () => setGoal.promise);
     const pending = threadsStore.getState().setGoal("ref_a", "local objective");
     await setGoalReachedHandler;
 
     const cut = { reached: false };
-    resolveRead(markResponseCut(readResponse("ref_a"), cut));
+    read.resolve(markResponseCut(readResponse("ref_a"), cut));
     const pushedGoal = { objective: "buffered pushed objective", status: "active" as const, iterations: 3 };
     await emitAtResponseCut(cut, "ref_a", () =>
       fake.emitNotification({
@@ -903,7 +852,7 @@ describe("useThreadsStore session actions (setModel/setReasoningEffort/setGoal/r
     await ensuring;
     expect(threadsStore.getState().threads.get("ref_a")?.goal).toEqual(pushedGoal);
 
-    resolveSetGoal({ started: true });
+    setGoal.resolve({ started: true });
     await pending;
 
     expect(threadsStore.getState().threads.get("ref_a")?.goal).toEqual(pushedGoal);
@@ -987,37 +936,14 @@ describe("useThreadsStore session actions (setModel/setReasoningEffort/setGoal/r
     await threadsStore.getState().ensureThread("ref_a");
     await threadsStore.getState().watchThread("ref_a");
 
-    let resolveSetNote: (response: NotesHumanSetResponse) => void = () => {
-      throw new Error("notes/human/set handler was not reached");
-    };
-    const setNoteReachedHandler = nextHandledRequest(
-      fake,
-      "notes/human/set",
-      () =>
-        new Promise((resolve) => {
-          resolveSetNote = resolve;
-        }),
-    );
+    const setNote = deferred<NotesHumanSetResponse>();
+    const setNoteReachedHandler = nextHandledRequest(fake, "notes/human/set", () => setNote.promise);
     const pending = threadsStore.getState().setHumanNote("ref_a", "local note");
     const params = await setNoteReachedHandler;
 
-    const refreshReads: Array<(response: ThreadReadResponse) => void> = [];
-    let resolveRefreshReadsReached: () => void = () => {
-      throw new Error("both hydration handlers were not reached");
-    };
-    const refreshReadsReached = new Promise<void>((resolve) => {
-      resolveRefreshReadsReached = resolve;
-    });
-    fake.on(
-      "thread/read",
-      () =>
-        new Promise<ThreadReadResponse>((resolve) => {
-          refreshReads.push(resolve);
-          if (refreshReads.length === 2) resolveRefreshReadsReached();
-        }),
-    );
+    const refresh = deferRefreshReads(fake);
     fake.emitNotification({ method: "evener/thread/resync", params: { threadId: "thr_ref_a", ref: "ref_a" } });
-    await refreshReadsReached;
+    await refresh.reached;
 
     const authoritativeResponse = readResponse("ref_a", {
       evener: {
@@ -1027,7 +953,7 @@ describe("useThreadsStore session actions (setModel/setReasoningEffort/setGoal/r
         humanNote: "authoritative note",
       },
     });
-    for (const resolveRead of refreshReads) resolveRead(authoritativeResponse);
+    refresh.resolveAll(authoritativeResponse);
     await flushUntil(
       () =>
         threadsStore.getState().threads.get("ref_a")?.humanNote === "authoritative note" &&
@@ -1036,7 +962,7 @@ describe("useThreadsStore session actions (setModel/setReasoningEffort/setGoal/r
     expect(threadsStore.getState().threads.get("ref_a")?.humanNote).toBe("authoritative note");
     expect(threadsStore.getState().watchedThreads.get("ref_a")?.humanNote).toBe("authoritative note");
 
-    resolveSetNote({
+    setNote.resolve({
       note: "local note",
       receipt: {
         clientMutationId: params.clientMutationId,
@@ -1277,17 +1203,8 @@ describe("useThreadsStore session actions (setModel/setReasoningEffort/setGoal/r
     await threadsStore.getState().ensureThread("ref_a");
     await threadsStore.getState().watchThread("ref_a");
 
-    let resolveSetNote: (response: NotesHumanSetResponse) => void = () => {
-      throw new Error("notes/human/set handler was not reached");
-    };
-    const setNoteReachedHandler = nextHandledRequest(
-      fake,
-      "notes/human/set",
-      () =>
-        new Promise((resolve) => {
-          resolveSetNote = resolve;
-        }),
-    );
+    const setNote = deferred<NotesHumanSetResponse>();
+    const setNoteReachedHandler = nextHandledRequest(fake, "notes/human/set", () => setNote.promise);
     const pending = threadsStore.getState().setHumanNote("ref_a", "local note");
     const params = await setNoteReachedHandler;
 
@@ -1299,7 +1216,7 @@ describe("useThreadsStore session actions (setModel/setReasoningEffort/setGoal/r
     });
     expect(threadsStore.getState().threads.get("ref_a")?.sessionUrls).toEqual([{ id: "u1", url: "https://x.test/y" }]);
 
-    resolveSetNote({
+    setNote.resolve({
       note: "local note",
       receipt: {
         clientMutationId: params.clientMutationId,

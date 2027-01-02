@@ -1,4 +1,5 @@
 import type { NotesHumanSetParams, ThreadCapabilities, ThreadModel, ThreadReadResponse } from "@evener/appwire-client";
+import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { IDBFactory, IDBKeyRange, IDBObjectStore } from "fake-indexeddb";
@@ -131,13 +132,10 @@ function noteHarness() {
   const fake = new FakeClient("ready");
   connectionStore.getState().connect(fake);
   const seen: NotesHumanSetParams[] = [];
-  let resolveRequest: (params: NotesHumanSetParams) => void = () => {};
-  const request = new Promise<NotesHumanSetParams>((resolve) => {
-    resolveRequest = resolve;
-  });
+  const request = deferred<NotesHumanSetParams>();
   fake.on("notes/human/set", (params) => {
     seen.push(params);
-    resolveRequest(params);
+    request.resolve(params);
     return {
       note: params.note ?? "",
       receipt: {
@@ -148,7 +146,7 @@ function noteHarness() {
       },
     };
   });
-  return { fake, request, seen };
+  return { fake, request: request.promise, seen };
 }
 
 async function advance(ms: number): Promise<void> {
@@ -452,25 +450,23 @@ test.each(["Stop", "storage abort"] as const)(
       state: "blockedUnknown",
     });
     syncHumanNote(ref, "");
-    let announceReady!: () => void;
-    const ready = new Promise<void>((resolve) => {
-      announceReady = resolve;
-    });
+    const ready = deferred<void>();
     const { result } = renderHook(() => {
       const draft = useHumanNoteDraft(ref);
       useEffect(() => {
         if (draft?.submitted?.id === original.clientMutationId && draft.submitted.state === "blockedUnknown")
-          announceReady();
+          ready.resolve();
       }, [draft]);
       return draft;
     });
-    await waitFor(() => ready);
+    // Await the effect signal directly because this test fakes setInterval,
+    // which would freeze waitFor's retry timer on a throwing callback.
+    await act(async () => {
+      await ready.promise;
+    });
     expect(result.current?.submitted?.state).toBe("blockedUnknown");
     const before = result.current;
-    let announceLookup!: (hold: ReturnType<typeof holdIndexedDBEvent>) => void;
-    const lookup = new Promise<ReturnType<typeof holdIndexedDBEvent>>((resolve) => {
-      announceLookup = resolve;
-    });
+    const lookup = deferred<ReturnType<typeof holdIndexedDBEvent>>();
     let held: ReturnType<typeof holdIndexedDBEvent> | undefined;
     let intercepted = false;
     const get = IDBObjectStore.prototype.get;
@@ -481,7 +477,7 @@ test.each(["Stop", "storage abort"] as const)(
         if (outcome === "storage abort") this.transaction.abort();
         else {
           held = holdIndexedDBEvent(request, "success");
-          announceLookup(held);
+          lookup.resolve(held);
         }
       }
       return request;
@@ -499,7 +495,7 @@ test.each(["Stop", "storage abort"] as const)(
       saving = Promise.resolve(result.current?.flush?.());
     });
     if (outcome === "Stop") {
-      const boundary = await lookup;
+      const boundary = await lookup.promise;
       await boundary.reached;
       await act(async () => {
         await threadsStore.getState().forceStop(ref);
@@ -1384,18 +1380,15 @@ test("a due note judges the session by the read of the new connection, not the o
   write("kept words");
   await connection("reconnecting");
   await advance(10_000);
-  let answer!: () => void;
-  const answered = new Promise<void>((resolve) => {
-    answer = resolve;
-  });
+  const answered = deferred<void>();
   fake.on("thread/read", async () => {
-    await answered;
+    await answered.promise;
     return structuredClone(response);
   });
   await connection("ready");
   expect(await storage.listOutbox()).toEqual([]);
   response.thread.evener.instanceId = "instance-b";
-  answer();
+  answered.resolve();
   await settleStorage();
   await advance(10_000);
   await settleStorage();
@@ -1470,11 +1463,8 @@ test("a note due while its session is still being claimed is not sent into the c
   const ref = "ref-a";
   const { seen } = noteHarness();
   const model = noteModel(ref, { instanceId: "instance-a" });
-  let claimed!: () => void;
-  const claim = new Promise<void>((resolve) => {
-    claimed = resolve;
-  });
-  const ensureThread = vi.spyOn(threadsStore.getState(), "ensureThread").mockReturnValue(claim);
+  const claim = deferred<void>();
+  const ensureThread = vi.spyOn(threadsStore.getState(), "ensureThread").mockReturnValue(claim.promise);
   onTestFinished(() => ensureThread.mockRestore());
   threadsStore.setState({ threads: new Map([[ref, model]]) });
   syncHumanNote(ref, "");
@@ -1483,7 +1473,7 @@ test("a note due while its session is still being claimed is not sent into the c
   act(() => blurHumanNote(ref, Symbol("owner")));
   await advance(10_000);
   act(() => threadsStore.setState({ threads: new Map([[ref, { ...model, instanceId: "instance-b" }]]) }));
-  claimed();
+  claim.resolve();
   await settleStorage();
   expect(result.current).toMatchObject({ text: "kept words", dirty: true });
   expect(result.current?.error).toBeTruthy();

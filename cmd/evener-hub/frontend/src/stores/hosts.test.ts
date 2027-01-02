@@ -6,6 +6,7 @@
 // connection in beforeEach.
 
 import { AppwireClient, type HostListResponse, type HostRow, type RemovedRow, WireError } from "@evener/appwire-client";
+import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { FakeSocket } from "@evener/appwire-client/testing/fakeSocket";
 import { beforeEach, describe, expect, test, vi } from "vitest";
@@ -83,9 +84,8 @@ describe("client replacement", () => {
 
   test("a replacement drops the old quiet-read slot without disturbing the new connection's reads", async () => {
     const a = connectReadyFakeClient();
-    let settleOld!: (value: HostListResponse) => void;
-    const oldRead = new Promise<HostListResponse>((resolve) => (settleOld = resolve));
-    a.on("evener/host/list", () => oldRead);
+    const oldRead = deferred<HostListResponse>();
+    a.on("evener/host/list", () => oldRead.promise);
     void hostsStore.getState().refresh();
     await Promise.resolve();
     expect(hostsStore.getState().reading).toBe(1);
@@ -93,9 +93,8 @@ describe("client replacement", () => {
     // The replacement drops the old connection's quiet-read slot, so a refresh
     // issues its OWN request on the new client rather than joining the old one.
     const b = new FakeClient("ready");
-    let settleNew!: (value: HostListResponse) => void;
-    const newRead = new Promise<HostListResponse>((resolve) => (settleNew = resolve));
-    b.on("evener/host/list", () => newRead);
+    const newRead = deferred<HostListResponse>();
+    b.on("evener/host/list", () => newRead.promise);
     connectionStore.getState().connect(b);
     const nextRefresh = hostsStore.getState().refresh();
     await Promise.resolve();
@@ -104,11 +103,11 @@ describe("client replacement", () => {
 
     // The stale old read settles AFTER the new request started: it releases only
     // its own slot, so the new connection's read still owns the gate.
-    settleOld({ hosts: [row("alpha")] });
+    oldRead.resolve({ hosts: [row("alpha")] });
     for (let i = 0; i < 5; i++) await Promise.resolve();
     expect(hostsStore.getState().reading).toBe(1);
 
-    settleNew({ hosts: [row("alpha")] });
+    newRead.resolve({ hosts: [row("alpha")] });
     await nextRefresh;
     expect(hostsStore.getState().reading).toBe(0);
     expect(hostsStore.getState().publishedRevision).not.toBeNull();
@@ -154,8 +153,8 @@ describe("refresh", () => {
 
   test("a stale background refresh response cannot overwrite a newer fetch list", async () => {
     const fake = connectReadyFakeClient();
-    let resolveBackground!: (data: HostListResponse) => void;
-    fake.on("evener/host/list", () => new Promise<HostListResponse>((resolve) => (resolveBackground = resolve)));
+    const backgroundRead = deferred<HostListResponse>();
+    fake.on("evener/host/list", () => backgroundRead.promise);
     const background = hostsStore.getState().refresh();
 
     // The mutation path (add/remove/connect) re-reads with the quiet list
@@ -174,7 +173,7 @@ describe("refresh", () => {
     // The pre-mutation background response lands late and must be discarded
     // (round-4 M4): a latest-wins guard, or the older list would overwrite
     // the rows the mutation just changed.
-    resolveBackground({ hosts: [row("pre-mutation")] });
+    backgroundRead.resolve({ hosts: [row("pre-mutation")] });
     await background;
 
     load = hostsStore.getState().load;
@@ -271,8 +270,8 @@ describe("fetch", () => {
     // be discarded when a newer response actually PUBLISHED: a failed request
     // publishes nothing and invalidates nothing.
     const fake = connectReadyFakeClient();
-    let resolveFetch!: (data: HostListResponse) => void;
-    fake.on("evener/host/list", () => new Promise<HostListResponse>((resolve) => (resolveFetch = resolve)));
+    const pendingFetch = deferred<HostListResponse>();
+    fake.on("evener/host/list", () => pendingFetch.promise);
     const fetched = hostsStore.getState().fetch();
 
     // The background poll's request fails while fetch's is still in flight.
@@ -282,7 +281,7 @@ describe("fetch", () => {
 
     // fetch's own response lands last, with the older generation: it is the
     // only response that ever published, so the section must show its rows.
-    resolveFetch({ hosts: [row("m4")] });
+    pendingFetch.resolve({ hosts: [row("m4")] });
     await fetched;
 
     const load = hostsStore.getState().load;
@@ -799,8 +798,8 @@ describe("mutations", () => {
     fake.on("evener/host/list", () => ({ hosts: [row("alpha")] }));
     await hostsStore.getState().fetch();
 
-    let resolvePoll!: (data: HostListResponse) => void;
-    fake.on("evener/host/list", () => new Promise<HostListResponse>((resolve) => (resolvePoll = resolve)));
+    const pollRead = deferred<HostListResponse>();
+    fake.on("evener/host/list", () => pollRead.promise);
     const poll = hostsStore.getState().refresh();
 
     fake.on("evener/host/add", () => ({ outcome: "committed", host: row("beta") }));
@@ -809,7 +808,7 @@ describe("mutations", () => {
 
     // Distinct contents make the fence observable: these are the rows as of
     // the poll's issue, not the rows the section is showing.
-    resolvePoll({ hosts: [row("alpha"), row("stale")] });
+    pollRead.resolve({ hosts: [row("alpha"), row("stale")] });
     await poll;
 
     const load = hostsStore.getState().load;
@@ -823,15 +822,15 @@ describe("mutations", () => {
     fake.on("evener/host/list", () => ({ hosts: [row("alpha"), row("beta")] }));
     await hostsStore.getState().fetch();
 
-    let resolvePoll!: (data: HostListResponse) => void;
-    fake.on("evener/host/list", () => new Promise<HostListResponse>((resolve) => (resolvePoll = resolve)));
+    const pollRead = deferred<HostListResponse>();
+    fake.on("evener/host/list", () => pollRead.promise);
     const poll = hostsStore.getState().refresh();
 
     fake.on("evener/host/remove", () => ({ outcome: "committed", host: removedRow("beta") }));
     fake.on("evener/host/list", () => Promise.reject(new Error("list failed")));
     await hostsStore.getState().remove("beta");
 
-    resolvePoll({ hosts: [row("alpha"), row("beta"), row("stale")] });
+    pollRead.resolve({ hosts: [row("alpha"), row("beta"), row("stale")] });
     await poll;
 
     const load = hostsStore.getState().load;
@@ -851,8 +850,8 @@ describe("mutations", () => {
     fake.on("evener/host/list", () => ({ hosts: [row("alpha")] }));
     await hostsStore.getState().fetch();
 
-    let resolveFetch!: (data: HostListResponse) => void;
-    fake.on("evener/host/list", () => new Promise<HostListResponse>((resolve) => (resolveFetch = resolve)));
+    const pendingFetch = deferred<HostListResponse>();
+    fake.on("evener/host/list", () => pendingFetch.promise);
     const fetched = hostsStore.getState().fetch();
     expect(hostsStore.getState().load.phase).toBe("loading");
 
@@ -860,7 +859,7 @@ describe("mutations", () => {
     fake.on("evener/host/list", () => Promise.reject(new Error("list failed")));
     await hostsStore.getState().add({ name: "beta", address: "b.example" });
 
-    resolveFetch({ hosts: [row("alpha")] });
+    pendingFetch.resolve({ hosts: [row("alpha")] });
     await fetched;
 
     const load = hostsStore.getState().load;
