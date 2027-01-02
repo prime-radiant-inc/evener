@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -528,7 +529,23 @@ func (t admittedTransport) Connect(ctx context.Context) (mcpsdk.Connection, erro
 // of the fds the sandbox attached to it; the launcher owns its own copies from
 // the exec on. Every connect site goes through here, and the fds are released
 // whether the server started or not.
+func isNilTransport(transport mcpsdk.Transport) bool {
+	if transport == nil {
+		return true
+	}
+	rv := reflect.ValueOf(transport)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		return rv.IsNil()
+	default:
+		return false
+	}
+}
+
 func connectAndAdmit(ctx context.Context, client *mcpsdk.Client, transport mcpsdk.Transport) (*mcpsdk.ClientSession, error) {
+	if isNilTransport(transport) {
+		return nil, errors.New("mcp: nil transport")
+	}
 	if ct, ok := transport.(*mcpsdk.CommandTransport); ok && ct.Command != nil {
 		defer func() { _ = sandbox.Admit(ctx, ct.Command) }()
 		transport = admittedTransport{ct}
