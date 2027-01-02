@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -15,13 +16,20 @@ import (
 	"time"
 
 	"github.com/spf13/afero"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/goal"
+	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/provenance"
@@ -30,6 +38,1331 @@ import (
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
+
+// TestDelegateResourceSupervision_CommittedSendStartRollbackRedrivesBoth
+// pins the ORDERING half of the deferred-wake fix (#940): when BOTH a child
+// notification and armed stable attention land inside the committed-send-start
+// window, the rollback's re-drive must not strand one of them. The previous
+// inline order drove the notification turn first; driveSubagentNotificationTurn
+// sets sub.driving synchronously before it returns, so the immediate
+// driveDelegateAttention refused on that flag, and nothing retried it --
+// the notification turn's own re-drive check looks only at notifications, not
+// armed attention. The rollback now shares the wake edge's order
+// (driveChildIfNotStopGated: stable attention FIRST, whose run drains the
+// notification queue, then the notification turn), so neither stays pending.
+//
+// With the pre-fix order this test's final wait never sees the attention drain
+// and times out: that is the load-bearing falsification.
+func TestDelegateResourceSupervision_CommittedSendStartRollbackRedrivesBoth(t *testing.T) {
+	fixture := newColdDelegateFixture(t, "")
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
+		func(llm.Request) llm.Response {
+			return quietYieldResponse("attention-quiet", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
+		},
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("drained notification") },
+	})
+	root := restoreSupervisionRoot(t, fixture, nil)
+	sub := warmStableSupervisionDelegate(t, root, fixture)
+	waitForStableSupervisionRun(t, root, fixture.childID)
+
+	var mu sync.Mutex
+	var claimSeen, bothPending bool
+	updateSessionTestConfig(root, func(cfg *testConfig) {
+		cfg.delegateSendStartClaimed = func(childSessionID string) {
+			candidate := root.subagents.get(childSessionID)
+			if candidate == nil || candidate.sess == nil {
+				return
+			}
+			// Both kinds of dropped wake arrive with the claim held: a queued
+			// child notification fires the wake edge, the armed attention fires
+			// it again, and the claim refuses each.
+			candidate.sess.enqueueJobNotification(delivery.JobNotification{
+				Kind:   delivery.JobNotificationKindWatch,
+				JobID:  "redrive-both-wake",
+				Status: delivery.JobNotificationEventWatch,
+			})
+			candidate.sess.notify()
+			armStableSupervisionAttention(t, candidate, "attention:redrive-both", "inspect before the drive is admitted")
+			pending, err := candidate.sess.pendingDelegateAttentionIDs()
+			if err != nil {
+				t.Errorf("inspect armed attention: %v", err)
+			}
+			mu.Lock()
+			claimSeen = true
+			bothPending = root.childCommittedSendStart(childSessionID) &&
+				candidate.sess.peekNotifications() > 0 && len(pending) > 0
+			mu.Unlock()
+			// Fail the send after the claim so the non-handoff rollback owns the
+			// re-drive.
+			abortDelegateStartReservation(root, fixture.delegateID)
+		}
+	})
+
+	outcome := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "must not launch", 1000)
+	if outcome.result.Err == nil {
+		t.Fatalf("aborted committed send start = %#v, want refusal", outcome.result)
+	}
+
+	mu.Lock()
+	seen, pendingBoth := claimSeen, bothPending
+	mu.Unlock()
+	if !seen {
+		t.Fatal("the committed send start claim was never observed")
+	}
+	if !pendingBoth {
+		t.Fatal("the claim did not leave both a notification and the armed attention pending")
+	}
+
+	// With the fix the attention is driven first and its run drains the
+	// notification, so both queues empty. With the pre-fix notification-first
+	// order the attention stays pending and this bounds out.
+	testwait.Until(t, "attention and notification both redriven after the rollback", func() bool {
+		pending, err := sub.sess.pendingDelegateAttentionIDs()
+		if err != nil {
+			return false
+		}
+		return len(pending) == 0 && sub.sess.peekNotifications() == 0
+	})
+	waitForStableSupervisionRun(t, root, fixture.childID)
+}
+
+// TestDelegateResourceSupervision_SendRefusedWhileChildFinalizing pins the
+// delegate send admission guard (#940 review): a send must refuse busy while
+// the target child's finalizer is still live, exactly as the sibling drive
+// guard in driveDelegateAttention already does. `running` goes false at
+// the top of the run's finalize block, before FinishGeneration moves the
+// aggregate back to idle and before finalizing is cleared, so a send landing in
+// that window would otherwise pass a guard that checks only running/driving,
+// set driving, and start a run concurrently with the in-flight finalizer.
+//
+// The reachable idle+finalizing ordering has no test seam: the
+// subagentAfterFinalStatePublish hook fires BEFORE FinishGeneration, so the
+// aggregate still reads Running there and a send is refused by ReserveStart
+// before it ever reaches this guard. This test therefore sets the finalizing
+// flag on the quiescent retained child directly -- the guard under test reads
+// exactly this flag under sub.mu, so the state is faithful to the race window
+// even though it is installed rather than raced.
+func TestDelegateResourceSupervision_SendRefusedWhileChildFinalizing(t *testing.T) {
+	fixture := newColdDelegateFixture(t, "")
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("must not have started") },
+	})
+	root := restoreSupervisionRoot(t, fixture, nil)
+	sub := warmStableSupervisionDelegate(t, root, fixture)
+	waitForStableSupervisionRun(t, root, fixture.childID)
+
+	sub.mu.Lock()
+	if sub.running || sub.driving {
+		sub.mu.Unlock()
+		t.Fatal("retained child is not quiescent before the finalizing pin")
+	}
+	sub.finalizing = true
+	sub.mu.Unlock()
+
+	outcome := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "must be refused while finalizing", 0)
+	sub.mu.Lock()
+	sub.finalizing = false
+	sub.mu.Unlock()
+
+	if !errors.Is(outcome.result.Err, errDelegateTargetBusy) {
+		t.Fatalf("send while child finalizing = %+v, want target busy", outcome.result)
+	}
+	if outcome.result.Action == "started" || outcome.result.Action == "steered" {
+		t.Fatalf("send while child finalizing action = %q, want a busy refusal", outcome.result.Action)
+	}
+	waitForStableSupervisionRun(t, root, fixture.childID)
+}
+
+// abortDelegateStartReservation aborts the delegate's outstanding start
+// reservation from inside a test seam, forcing the in-flight send down a
+// non-handoff exit after it has taken the committed-send-start claim.
+func abortDelegateStartReservation(root *Session, delegateID string) {
+	c := root.delegateController
+	c.mu.Lock()
+	var receipt *delegateStartReservation
+	for _, record := range c.reservations {
+		if record != nil && record.delegateID == delegateID {
+			receipt = record.receipt
+			break
+		}
+	}
+	c.mu.Unlock()
+	if receipt != nil {
+		_ = c.AbortStart(receipt)
+	}
+}
+
+// TestDelegateResourceSupervision_CommittedSendStartContentionRefusesSecondSend
+// pins the contention path on the SAME child session id: while one send for the
+// delegate holds the committed-send-start window, a second send for that same
+// child must refuse busy and must not launch a second run. The second send is
+// issued from the first send's claim seam, so it lands with the first
+// reservation outstanding and the claim held.
+//
+// Reachability (#940): this is the reachable contention path. The
+// claimChildCommittedSendStart refusal branch in delegateRuntime.send is a
+// defensive guard that no public call sequence can enter:
+//   - ReserveStart refuses a second reservation for one delegateID
+//     (delegate_tree_start.go "for _, existing := range c.reservations"),
+//   - the run-started event moves the aggregate to PhaseRunning, so ReserveStart
+//     refuses again between CommitStart and the hand-off (fold.go PhaseRunning),
+//   - child session ids are minted uniquely per delegate
+//     (delegate_tree_start.go ReserveCreate "identifier.MustNewSessionID"), so
+//     two different delegates can never share the claim's key.
+//
+// The busy refusal asserted here is therefore produced by ReserveStart's
+// reservation guard, not by the claim branch. The claim branch is still correct
+// as defence in depth, but it cannot be driven from the public API.
+func TestDelegateResourceSupervision_CommittedSendStartContentionRefusesSecondSend(t *testing.T) {
+	fixture := newColdDelegateFixture(t, "")
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("contended send result") },
+	})
+	root := restoreSupervisionRoot(t, fixture, nil)
+	warmStableSupervisionDelegate(t, root, fixture)
+	waitForStableSupervisionRun(t, root, fixture.childID)
+
+	var mu sync.Mutex
+	var second sendMessageResult
+	var secondSeen bool
+	updateSessionTestConfig(root, func(cfg *testConfig) {
+		cfg.delegateSendStartClaimed = func(string) {
+			mu.Lock()
+			defer mu.Unlock()
+			if secondSeen {
+				return
+			}
+			secondSeen = true
+			// A concurrent positive-wait send for the same child, landing with
+			// the first reservation outstanding. It must refuse busy rather than
+			// start a second run on this session.
+			second = (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "contending send", 1000).result
+		}
+	})
+
+	outcome := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "winning send", 0)
+	if outcome.result.Err != nil || outcome.result.Action != "started" {
+		t.Fatalf("winning send = %#v, want started", outcome.result)
+	}
+
+	mu.Lock()
+	seen := secondSeen
+	contended := second
+	mu.Unlock()
+	if !seen {
+		t.Fatal("the committed send start claim was never observed")
+	}
+	if !errors.Is(contended.Err, errDelegateTargetBusy) {
+		t.Fatalf("contending send error = %v, want target busy", contended.Err)
+	}
+	if contended.Action == "started" || contended.Action == "steered" {
+		t.Fatalf("contending send action = %q, want a busy refusal", contended.Action)
+	}
+	waitForStableSupervisionRun(t, root, fixture.childID)
+	// Only the warm run and the winning send's run were launched.
+	if got := supervisionRequestCount(fixture.adapter); got != 2 {
+		t.Fatalf("provider requests = %d, want warm plus exactly one contended winner run", got)
+	}
+}
+
+// A busy child the controller can't see (here: the controller has released
+// the finalization, and the child is marked driving, standing in for a drive
+// in flight on an idle child) is refused before anything is committed, by
+// the send's own look at the child.
+func TestDelegateSendToABusyChildTheControllerCantSeeIsARefusal(t *testing.T) {
+	t.Parallel()
+	held := holdDelegateReleasedByTheController(t)
+	defer held.release()
+	// The controller no longer holds the delegate, so a refusal can only
+	// come from the send's own look at the child.
+	assertStartAdmitted(t, held.s.delegateController, held.delegateID, "once the controller has released the finalization")
+	held.child.mu.Lock()
+	held.child.driving = true
+	held.child.mu.Unlock()
+	defer func() {
+		held.child.mu.Lock()
+		held.child.driving = false
+		held.child.mu.Unlock()
+	}()
+	before := delegateAggregateSnapshot(t, held.s.delegateController, held.delegateID)
+	res := executeDelegateTool(context.Background(), held.s, "call_send", "delegate_send", map[string]any{"to": held.delegateID, "content": "Is drain ordering fine?"})
+	if !res.IsError || !strings.Contains(res.Output, "target_busy") {
+		t.Fatalf("a send to a busy child = %q (error %v), want a target_busy refusal", res.Output, res.IsError)
+	}
+	assertDelegateUnchanged(t, held.s.delegateController, held.delegateID, before, "the refused send")
+}
+
+// A send whose child turns busy after the send resolved it is refused as
+// target_busy with nothing written: the send takes the child's drive guard
+// before it commits its start, so no start is committed that the child then
+// can't take. The hook stands in for a real racer that doesn't check the
+// send's claim, such as trySetDisposeGate gating the child for disposal.
+func TestDelegateSendToAChildThatTurnsBusyCommitsNothing(t *testing.T) {
+	t.Parallel()
+	held := holdDelegateReleasedByTheController(t)
+	defer held.release()
+	updateSessionTestConfig(held.s, func(cfg *testConfig) {
+		cfg.delegateSendChildResolved = func(sub *subagent) {
+			sub.mu.Lock()
+			sub.driving = true
+			sub.mu.Unlock()
+		}
+	})
+	defer func() {
+		held.child.mu.Lock()
+		held.child.driving = false
+		held.child.mu.Unlock()
+	}()
+	before := delegateAggregateSnapshot(t, held.s.delegateController, held.delegateID)
+	res := executeDelegateTool(context.Background(), held.s, "call_send", "delegate_send", map[string]any{"to": held.delegateID, "content": "Is drain ordering fine?"})
+	if !res.IsError || !strings.Contains(res.Output, "target_busy") {
+		t.Fatalf("a send to a child that turned busy = %q (error %v), want a target_busy refusal", res.Output, res.IsError)
+	}
+	assertDelegateUnchanged(t, held.s.delegateController, held.delegateID, before, "the refused send")
+}
+
+// A resident child's drive guard is held from before the send commits its
+// start until the run takes it over. A disposal that races the commit
+// (trySetDisposeGate, which refuses only a running or driving child) is
+// refused, so it can't gate a child that has just been handed a generation.
+func TestDelegateSendHoldsAResidentChildsGuardThroughItsCommit(t *testing.T) {
+	t.Parallel()
+	held := holdDelegateReleasedByTheController(t)
+	defer held.release()
+	c := held.s.delegateController
+	var guardTaken, probed, disposalWon atomic.Bool
+	updateSessionTestConfig(held.s, func(cfg *testConfig) {
+		cfg.delegateSendChildResolved = func(*subagent) { guardTaken.Store(true) }
+	})
+	// The controller reads its clock inside CommitStart, which is where the
+	// probe races the commit.
+	c.mu.Lock()
+	now := c.now
+	c.now = func() time.Time {
+		if guardTaken.Load() && probed.CompareAndSwap(false, true) {
+			if held.child.trySetDisposeGate() {
+				disposalWon.Store(true)
+				held.child.clearDisposeGate()
+			}
+		}
+		return now()
+	}
+	c.mu.Unlock()
+	res := executeDelegateTool(context.Background(), held.s, "call_send", "delegate_send", map[string]any{"to": held.delegateID, "content": "Is drain ordering fine?"})
+	if !probed.Load() {
+		t.Fatal("the probe never ran during the send's commit")
+	}
+	if disposalWon.Load() {
+		t.Fatal("a disposal gated the child while the send committed its start: the send wasn't holding its drive guard")
+	}
+	if !sendTaken(res) {
+		t.Fatalf("send = %q (error %v), want it taken", res.Output, res.IsError)
+	}
+}
+
+// If a different subagent replaces the resident child between the send's
+// guard and its commit, the send gives the resident's guard back before it
+// guards the replacement: the resident is never left marked driving, which
+// would keep every later drive off it.
+func TestDelegateSendReleasesAResidentReplacedAfterItsCommit(t *testing.T) {
+	t.Parallel()
+	held := holdDelegateReleasedByTheController(t)
+	defer held.release()
+	resident := held.child
+	// The replacement is busy, so the send refuses it after the commit and
+	// nothing runs on either.
+	replacement := &subagent{id: resident.id, sess: resident.sess, driving: true}
+	manager := held.s.subagents
+	var swapped atomic.Bool
+	updateSessionTestConfig(held.s, func(cfg *testConfig) {
+		cfg.delegateSendChildResolved = func(sub *subagent) {
+			if sub == resident && swapped.CompareAndSwap(false, true) {
+				manager.track(replacement)
+			}
+		}
+	})
+	// Cleanups run last-registered first: the resident goes back before the
+	// session closes.
+	t.Cleanup(func() {
+		manager.track(resident)
+	})
+	executeDelegateTool(context.Background(), held.s, "call_send", "delegate_send", map[string]any{"to": held.delegateID, "content": "Is drain ordering fine?"})
+	if !swapped.Load() {
+		t.Fatal("the resident was never replaced")
+	}
+	resident.mu.Lock()
+	driving := resident.driving
+	resident.mu.Unlock()
+	if driving {
+		t.Fatal("the replaced resident was left marked driving")
+	}
+}
+
+// A delegate_send that asks to wait, whose committed start a covering stop
+// ends before the send hands the start to a run, is answered with the stopped
+// outcome at once. Closing the start settles the generation, so the send must
+// not sit out its whole max_wait waiting for an inline delivery the covering
+// stop will never hand it (#3502).
+func TestDelegateSendStartAStopEndedIsReportedStopped(t *testing.T) {
+	fixture := newColdDelegateFixture(t, "")
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
+	})
+	root := restoreSupervisionRoot(t, fixture, nil)
+	warmStableSupervisionDelegate(t, root, fixture)
+	waitForStableSupervisionRun(t, root, fixture.childID)
+
+	// A covering stop lands in the send's committed-start window, between the
+	// commit and the start-input hand-off, so the send's own BeginStartInput
+	// finds the generation already Stopping.
+	var stopMu sync.Mutex
+	var stopErr error
+	updateSessionTestConfig(root, func(cfg *testConfig) {
+		cfg.delegateSendStartCommitted = func(*subagent) {
+			_, _, _, err := root.delegateController.StopSubtree(rootDelegateActor(root.ID()), fixture.delegateID)
+			stopMu.Lock()
+			stopErr = err
+			stopMu.Unlock()
+		}
+	})
+	start := time.Now()
+	outcome := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "send into a stop", 5_000)
+	elapsed := time.Since(start)
+
+	stopMu.Lock()
+	err := stopErr
+	stopMu.Unlock()
+	if err != nil {
+		t.Fatalf("stop the delegate in the send's committed-start window: %v", err)
+	}
+	if got := string(outcome.result.Status); got != "stopped" {
+		t.Fatalf("send whose start a stop ended reported status %q, want stopped: %+v", got, outcome.result)
+	}
+	if elapsed >= 2*time.Second {
+		t.Fatalf("send whose start a stop ended waited %s, want it answered as soon as the start closed", elapsed)
+	}
+}
+
+func TestDelegateResourceSupervision_AttentionGoalContinuationRequiresReport(t *testing.T) {
+	fixture := newColdDelegateFixture(t, "")
+	bare := func(llm.Request) llm.Response {
+		return llm.Response{Message: llm.Assistant("bare without communicate")}
+	}
+	var root *Session
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
+		func(llm.Request) llm.Response {
+			started, err := root.subagents.get(fixture.childID).sess.SetGoal(context.Background(), "finish continuation work")
+			if err != nil || started {
+				t.Errorf("SetGoal during attention = started:%t err:%v, want deferred", started, err)
+			}
+			return quietYieldResponse("attention-quiet", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
+		},
+		bare, bare, bare, bare,
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("continuation report") },
+	})
+	root = restoreSupervisionRoot(t, fixture, nil)
+	sub := warmStableSupervisionDelegate(t, root, fixture)
+	snapshots := make(chan delegateCompletionSnapshot, 1)
+	updateSessionTestConfig(sub.sess, func(cfg *testConfig) {
+		cfg.subagentBeforeSettlement = captureStableCompletionSnapshot(snapshots)
+	})
+	armStableSupervisionAttention(t, sub, "attention:goal", "inspect before continuation")
+	waitForStableSupervisionRun(t, root, fixture.childID)
+
+	snapshot := <-snapshots
+	if snapshot.requirement != children.ReportRequired || !snapshot.terminalSeen {
+		t.Fatalf("attention continuation evidence = %#v, want report-required terminal", snapshot)
+	}
+	finished := latestDelegateControllerRunFinished(t, root.delegateController, fixture.delegateID)
+	aggregate := delegateAggregateSnapshot(t, root.delegateController, fixture.delegateID)
+	if finished.Disposition != delegatestore.DispositionReported || finished.DeliveryID == "" || aggregate.LatestPacket == nil || aggregate.LatestPacket.Kind != delegatestore.PacketReported {
+		t.Fatalf("attention continuation finish = %#v aggregate=%#v, want reported delivery", finished, aggregate)
+	}
+	if got := supervisionRequestCount(fixture.adapter); got != 7 {
+		t.Fatalf("provider requests = %d, want warm, attention, four continuation attempts, and recovery report", got)
+	}
+}
+
+func TestDelegateResourceSupervision_AttentionNotificationRemainsNoAction(t *testing.T) {
+	fixture := newColdDelegateFixture(t, "")
+	var root *Session
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
+		func(llm.Request) llm.Response {
+			root.subagents.get(fixture.childID).sess.enqueueJobNotification(delivery.JobNotification{
+				Kind:   delivery.JobNotificationKindWatch,
+				JobID:  "system-only",
+				Status: delivery.JobNotificationEventWatch,
+			})
+			return quietYieldResponse("attention-quiet", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
+		},
+		func(llm.Request) llm.Response {
+			return quietYieldResponse("notification-quiet", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
+		},
+	})
+	root = restoreSupervisionRoot(t, fixture, nil)
+	sub := warmStableSupervisionDelegate(t, root, fixture)
+	snapshots := make(chan delegateCompletionSnapshot, 1)
+	updateSessionTestConfig(sub.sess, func(cfg *testConfig) {
+		cfg.subagentBeforeSettlement = captureStableCompletionSnapshot(snapshots)
+	})
+	armStableSupervisionAttention(t, sub, "attention:notification", "inspect before notification")
+	waitForStableSupervisionRun(t, root, fixture.childID)
+
+	snapshot := <-snapshots
+	if snapshot.requirement != children.AttentionOnly || snapshot.outcome != children.AttentionNoAction || snapshot.terminalSeen {
+		t.Fatalf("system-only attention evidence = %#v, want attention no-action", snapshot)
+	}
+	finished := latestDelegateControllerRunFinished(t, root.delegateController, fixture.delegateID)
+	if finished.Disposition != delegatestore.DispositionCompletedNoAction || finished.DeliveryID != "" {
+		t.Fatalf("system-only attention finish = %#v, want private no-action", finished)
+	}
+	if got := supervisionRequestCount(fixture.adapter); got != 3 {
+		t.Fatalf("provider requests = %d, want warm, attention, and notification only", got)
+	}
+}
+
+func TestDelegateResourceSupervision_QuietShellAttentionCompletesNoActionWithoutSecondReport(t *testing.T) {
+	fixture := newColdDelegateFixture(t, "")
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
+		func(llm.Request) llm.Response {
+			return quietYieldResponse("attention-quiet", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
+		},
+	})
+	root := restoreSupervisionRoot(t, fixture, nil)
+	sub := warmStableSupervisionDelegate(t, root, fixture)
+
+	shell := createDelegateShell(t, sub.sess.jobManager, "bare attention incident")
+	finishDelegateShell(t, sub.sess.jobManager, shell.JobID)
+	waitForStableSupervisionRun(t, root, fixture.childID)
+
+	if got := supervisionRequestCount(fixture.adapter); got != 2 {
+		t.Fatalf("provider requests = %d, want warm report plus one quiet shell-attention response", got)
+	}
+	stored := loadStableShellRecord(t, sub.sess.jobManager, shell.JobID)
+	attentionID := job.ShellAttentionID(shell.JobID, stored.TerminalGen)
+	// A quiet shell attention row is consumed in the store when a settled
+	// request presents it, not by a resolution marker in the transcript.
+	pendingShell, err := sub.sess.pendingDelegateAttentionIDs()
+	if err != nil {
+		t.Fatalf("read shell attention: %v", err)
+	}
+	if slices.Contains(pendingShell, attentionID) {
+		t.Fatalf("shell attention %q is still queued, want consumed", attentionID)
+	}
+
+	finished := latestDelegateControllerRunFinished(t, root.delegateController, fixture.delegateID)
+	aggregate := delegateAggregateSnapshot(t, root.delegateController, fixture.delegateID)
+	if aggregate.LatestOutcome == nil || aggregate.LatestOutcome.Status != delegatestore.OutcomeCompleted ||
+		finished.Disposition != delegatestore.DispositionCompletedNoAction || finished.Packet != nil || finished.DeliveryID != "" ||
+		len(aggregate.PendingDeliveries) != 0 {
+		t.Fatalf("private no-action completion = finished:%#v aggregate:%#v", finished, aggregate)
+	}
+	parentPending, err := attentionReader.Pending(transcriptPath(root.stateDir, root.ID()), root.ID())
+	if err != nil {
+		t.Fatalf("read parent attention: %v", err)
+	}
+	if len(parentPending) != 0 {
+		t.Fatalf("parent pending attention = %#v, want no second result notification", parentPending)
+	}
+}
+
+func TestDelegateResourceSupervision_ExplicitAttentionCommunicateRemainsReported(t *testing.T) {
+	fixture := newColdDelegateFixture(t, "")
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("attention report") },
+	})
+	root := restoreSupervisionRoot(t, fixture, nil)
+	sub := warmStableSupervisionDelegate(t, root, fixture)
+	snapshots := make(chan delegateCompletionSnapshot, 1)
+	updateSessionTestConfig(sub.sess, func(cfg *testConfig) {
+		cfg.subagentBeforeSettlement = captureStableCompletionSnapshot(snapshots)
+	})
+	armStableSupervisionAttention(t, sub, "attention:reported", "report the completed work")
+	waitForStableSupervisionRun(t, root, fixture.childID)
+	snapshot := <-snapshots
+	if !snapshot.terminalSeen || snapshot.outcome != children.NoOutcome {
+		t.Fatalf("explicit attention evidence = %#v, want existing reported path", snapshot)
+	}
+	if got := supervisionRequestCount(fixture.adapter); got != 2 {
+		t.Fatalf("provider requests = %d, want no recovery after explicit attention communicate", got)
+	}
+}
+
+func TestDelegateResourceSupervision_UserRunWithoutCommunicateRemainsMissingTerminal(t *testing.T) {
+	fixture := newColdDelegateFixture(t, "")
+	bare := func(llm.Request) llm.Response {
+		return llm.Response{Message: llm.Assistant("bare without communicate")}
+	}
+	for range 8 {
+		fixture.adapter.appendSteps(bare)
+	}
+	root := restoreSupervisionRoot(t, fixture, nil)
+	snapshots := make(chan delegateCompletionSnapshot, 1)
+	root.cfg.testOnly.subagentBeforeSettlement = captureStableCompletionSnapshot(snapshots)
+	outcome := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "inspect", 60_000)
+	abortUnpersistedDelegateOutcome(t, outcome)
+	snapshot := <-snapshots
+	if snapshot.requirement != children.ReportRequired || snapshot.outcome != children.NoOutcome || snapshot.terminalSeen {
+		t.Fatalf("user-run evidence = %#v, want report-required missing terminal", snapshot)
+	}
+	assertSingleRecoveryNudge(t, fixture.adapter)
+}
+
+func TestDelegateResourceSupervision_CompletionGateRecoversEveryCleanExit(t *testing.T) {
+	notReportingYet := func(llm.Request) llm.Response { return llm.Response{Message: llm.Assistant("not reporting yet")} }
+	t.Run("no-tool response cannot return cleanly without one bounded recovery nudge", func(t *testing.T) {
+		fixture := newColdDelegateFixture(t, "")
+		bare := func(llm.Request) llm.Response { return llm.Response{Message: llm.Assistant("bare response")} }
+		fixture.adapter.setSteps([]func(llm.Request) llm.Response{bare, bare, bare, bare,
+			func(llm.Request) llm.Response { return agenttest.FinalResponse("recovered") }})
+		root := restoreSupervisionRoot(t, fixture, nil)
+		outcome := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "inspect", 60_000)
+		abortUnpersistedDelegateOutcome(t, outcome)
+		assertSingleRecoveryNudge(t, fixture.adapter)
+	})
+
+	t.Run("tool-bearing observer handoff cannot return cleanly without one bounded recovery nudge", func(t *testing.T) {
+		fixture := newColdDelegateFixture(t, "")
+		var root *Session
+		fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response {
+				if _, err := jobWatchToolWithContext(t.Context(), root, map[string]any{
+					"operation": "create",
+					"source":    fixture.delegateID,
+					"events":    []any{"communicate"},
+				}, 4096); err != nil {
+					t.Fatalf("watch delegate: %v", err)
+				}
+				return agenttest.CommunicateResponse(false, "handoff")
+			},
+			func(llm.Request) llm.Response { return agenttest.FinalResponse("recovered") },
+		})
+		root = restoreSupervisionRoot(t, fixture, nil)
+		outcome := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "inspect", 60_000)
+		abortUnpersistedDelegateOutcome(t, outcome)
+		log, err := jobstore.ReadEvents(filepath.Join(jobsDir(fixture.stateDir, fixture.childID), "jobs.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i := indexWatchEvent(log, jobstore.EventWatchSendDelivered); i < 0 || log[i].WatchSend.EndNotice || log[i].WatchSend.ReceiverSessionID != root.ID() {
+			t.Fatal("observer did not receive the delegate's frame")
+		}
+		assertSingleRecoveryNudge(t, fixture.adapter)
+	})
+
+	t.Run("a reportless notification cannot return cleanly without one bounded recovery nudge", func(t *testing.T) {
+		fixture := newColdDelegateFixture(t, "")
+		var root *Session
+		nudgeUpdate := make(chan bool, 1)
+		fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response {
+				sub := root.subagents.get(fixture.childID)
+				updateSessionTestConfig(sub.sess, func(cfg *testConfig) {
+					cfg.subagentNudgeSelected = func(updated bool) { nudgeUpdate <- updated }
+				})
+				sub.sess.enqueueJobNotification(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, JobID: "watch-test", Status: delivery.JobNotificationEventWatch})
+				return agenttest.CommunicateResponse(false, "work before notification")
+			},
+			func(llm.Request) llm.Response {
+				return quietYieldResponse("dead-wait", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
+			},
+			notReportingYet, notReportingYet, notReportingYet, notReportingYet,
+			func(llm.Request) llm.Response { return agenttest.FinalResponse("recovered") },
+		})
+		root = restoreSupervisionRoot(t, fixture, nil)
+		outcome := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "inspect", 60_000)
+		abortUnpersistedDelegateOutcome(t, outcome)
+		assertSingleRecoveryNudge(t, fixture.adapter)
+		select {
+		case updated := <-nudgeUpdate:
+			if !updated {
+				t.Fatal("the reminder ignored the non-terminal update across the notification turn")
+			}
+		default:
+			t.Fatal("the recovery nudge selected no reminder")
+		}
+	})
+
+	t.Run("goal-controlled cap cannot return cleanly without one bounded recovery nudge", func(t *testing.T) {
+		fixture := newColdDelegateFixtureConfigured(t, "", func(descriptor *delegatestore.Descriptor) {
+			descriptor.Config.MaxToolRoundsPerInput = goal.GoalTurnMaxRounds
+		})
+		enteredFinalBare := make(chan struct{})
+		releaseFinalBare := make(chan struct{})
+		bare := func(llm.Request) llm.Response {
+			return llm.Response{Message: llm.Assistant("bare before continuation")}
+		}
+		fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+			bare, bare, bare,
+			func(llm.Request) llm.Response {
+				close(enteredFinalBare)
+				<-releaseFinalBare
+				return bare(llm.Request{})
+			},
+		})
+		for range goal.GoalTurnMaxRounds {
+			fixture.adapter.appendSteps(func(llm.Request) llm.Response {
+				return agenttest.CommunicateResponse(false, "goal partial")
+			})
+		}
+		fixture.adapter.appendSteps(func(llm.Request) llm.Response { return agenttest.FinalResponse("recovered") })
+		root := restoreSupervisionRoot(t, fixture, nil)
+		snapshots := make(chan delegateCompletionSnapshot, 1)
+		root.cfg.testOnly.subagentBeforeSettlement = captureStableCompletionSnapshot(snapshots)
+		started := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "continue goal", 0)
+		if started.result.Err != nil {
+			t.Fatalf("start goal-cap run: %v", started.result.Err)
+		}
+		<-enteredFinalBare
+		steered := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "continue through goal-controlled cap", 0)
+		if steered.result.Err != nil || steered.result.Action != "steered" {
+			t.Fatalf("steer goal-cap run = %#v", steered.result)
+		}
+		close(releaseFinalBare)
+		waitForStableSupervisionRun(t, root, fixture.childID)
+		if snapshot := <-snapshots; !snapshot.terminalSeen {
+			t.Fatalf("goal-cap recovery evidence = %#v, want terminal after bounded nudge", snapshot)
+		}
+		assertSingleRecoveryNudge(t, fixture.adapter)
+	})
+
+	t.Run("blocked hook continuation cannot return cleanly without one bounded recovery nudge", func(t *testing.T) {
+		fixture := newColdDelegateFixture(t, "")
+		bare := func(llm.Request) llm.Response {
+			return llm.Response{Message: llm.Assistant("hook continuation without report")}
+		}
+		fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
+			func(llm.Request) llm.Response {
+				return quietYieldResponse("attention-quiet", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
+			},
+			bare, bare, bare, bare,
+			func(llm.Request) llm.Response { return agenttest.FinalResponse("recovered after hook") },
+		})
+		root := restoreSupervisionRoot(t, fixture, nil)
+		sub := warmStableSupervisionDelegate(t, root, fixture)
+		sub.sess.hookRunner = stableSupervisionStopHook(`{"decision":"block","reason":"address hook feedback"}`)
+		armStableSupervisionAttention(t, sub, "attention:blocked-hook", "run blocked hook")
+		waitForStableSupervisionRun(t, root, fixture.childID)
+		assertSingleRecoveryNudge(t, fixture.adapter)
+	})
+
+	t.Run("unblocked hook model context cannot return cleanly without one bounded recovery nudge", func(t *testing.T) {
+		fixture := newColdDelegateFixture(t, "")
+		fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
+			func(llm.Request) llm.Response {
+				return quietYieldResponse("attention-quiet", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
+			},
+			func(llm.Request) llm.Response { return agenttest.FinalResponse("recovered after context") },
+		})
+		root := restoreSupervisionRoot(t, fixture, nil)
+		sub := warmStableSupervisionDelegate(t, root, fixture)
+		sub.sess.hookRunner = stableSupervisionStopHook(`{"hookSpecificOutput":{"additionalContext":"hook model context"}}`)
+		armStableSupervisionAttention(t, sub, "attention:hook-context", "run context hook")
+		waitForStableSupervisionRun(t, root, fixture.childID)
+		assertSingleRecoveryNudge(t, fixture.adapter)
+		requests := fixture.adapter.Requests()
+		if !requestMessagesContainText(requests[len(requests)-1].Messages, "hook model context") {
+			t.Fatalf("recovery request omitted unblocked hook context: %#v", requests[len(requests)-1].Messages)
+		}
+	})
+
+	t.Run("post-drain owner steering cannot return cleanly without one bounded recovery nudge", func(t *testing.T) {
+		fixture := newColdDelegateFixture(t, "")
+		var root *Session
+		fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response {
+				sub := root.subagents.get(fixture.childID)
+				sub.sess.enqueueJobNotification(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, JobID: "post-drain", Status: delivery.JobNotificationEventWatch})
+				return agenttest.CommunicateResponse(false, "handoff")
+			},
+			func(llm.Request) llm.Response {
+				return quietYieldResponse("dead-wait", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
+			},
+			notReportingYet, notReportingYet, notReportingYet, notReportingYet,
+			func(llm.Request) llm.Response { return agenttest.FinalResponse("recovered") },
+			func(llm.Request) llm.Response { return agenttest.FinalResponse("steering handled") },
+		})
+		root = restoreSupervisionRoot(t, fixture, nil)
+		steered := false
+		root.cfg.testOnly.subagentBeforeSettlement = func(sub *subagent) {
+			if steered {
+				return
+			}
+			steered = true
+			plans, err := root.delegateController.Steer(context.Background(), rootDelegateActor(root.delegateRootSessionID), fixture.delegateID, "post-drain steering")
+			if err != nil {
+				t.Errorf("post-drain Steer: %v", err)
+				return
+			}
+			if err := sub.sess.executeDelegateMutationPlans(plans); err != nil {
+				t.Errorf("execute post-drain steering: %v", err)
+			}
+		}
+		outcome := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "inspect", 60_000)
+		abortUnpersistedDelegateOutcome(t, outcome)
+		assertSingleRecoveryNudge(t, fixture.adapter)
+		requests := fixture.adapter.Requests()
+		if !requestMessagesContainText(requests[len(requests)-1].Messages, "post-drain steering") {
+			t.Fatalf("post-drain continuation omitted owner steering: %#v", requests[len(requests)-1].Messages)
+		}
+	})
+}
+
+// Unlike the before-announcement control, this holds generation 1 after its
+// inline result has reached the waiter. The caller acknowledges that exact
+// result before arming attention, while only the controller finalizing claim
+// still fences generation 2. A passing run is a control, not a reproduction of
+// the intermittent original blocked/context hook failures.
+func TestDelegateResourceSupervision_PostAcknowledgementAttentionBeforeRelease(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, attentionID, hookOutput string
+		bareContinuations             int
+		wantRequests                  int
+	}{
+		{"blocked_hook", "attention:postack-blocked-hook", `{"decision":"block","reason":"address hook feedback"}`, 4, 7},
+		{"unblocked_hook_context", "attention:postack-hook-context", `{"hookSpecificOutput":{"additionalContext":"hook model context"}}`, 0, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newColdDelegateFixture(t, "")
+			fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+				func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
+				func(llm.Request) llm.Response {
+					return quietYieldResponse("attention-quiet", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
+				},
+			})
+			for range tc.bareContinuations {
+				fixture.adapter.appendSteps(func(llm.Request) llm.Response {
+					return llm.Response{Message: llm.Assistant("hook continuation without report")}
+				})
+			}
+			fixture.adapter.appendSteps(func(llm.Request) llm.Response { return agenttest.FinalResponse("recovered after hook") })
+			root := restoreSupervisionRoot(t, fixture, nil)
+			entered := make(chan delegateLease, 1)
+			release := make(chan struct{})
+			var once sync.Once
+			unblock := func() { once.Do(func() { close(release) }) }
+			// Registered after root.Close, so every failure releases the barrier
+			// before cleanup tries to join the real runner.
+			t.Cleanup(unblock)
+			defer unblock()
+			root.cfg.testOnly.subagentBeforeGenerationReleased = func(_ *subagent, lease delegateLease) {
+				if lease.generation == 1 {
+					entered <- lease
+					<-release
+				}
+			}
+			sub := warmStableSupervisionDelegate(t, root, fixture)
+			var warmLease delegateLease
+			select {
+			case warmLease = <-entered:
+			case <-time.After(30 * time.Second):
+				t.Fatal("warm announcement never reached the pre-release barrier")
+			}
+			if warmLease != (delegateLease{delegateID: fixture.delegateID, generation: 1}) {
+				t.Fatalf("warm barrier lease = %#v, want exact generation 1", warmLease)
+			}
+			warmFinish := latestDelegateControllerRunFinished(t, root.delegateController, fixture.delegateID)
+			events, err := root.delegateController.store.Load()
+			if err != nil {
+				t.Fatalf("load warm acknowledgement: %v", err)
+			}
+			acknowledged := false
+			for _, event := range events {
+				if event.DelegateID == fixture.delegateID && event.DeliveryAcknowledged != nil && event.DeliveryAcknowledged.DeliveryID == warmFinish.DeliveryID {
+					acknowledged = true
+				}
+			}
+			if warmFinish.Generation != warmLease.generation || warmFinish.DeliveryID == "" || !acknowledged {
+				t.Fatalf("warm exact delivery not durably acknowledged before attention: finish=%#v acknowledged=%t", warmFinish, acknowledged)
+			}
+			c := root.delegateController
+			assertWarmFence := func() {
+				t.Helper()
+				c.mu.Lock()
+				aggregate, live := c.durable[fixture.delegateID], c.live[fixture.delegateID]
+				retained := live != nil && live.finalizing.Matches(warmLease, sub.sess)
+				closedRun := aggregate != nil && aggregate.Generation == warmLease.generation && !aggregate.CurrentRunOpen && len(aggregate.PendingDeliveries) == 0
+				c.mu.Unlock()
+				sub.mu.Lock()
+				childIdle := !sub.running && !sub.driving && !sub.finalizing
+				warmDoneOpen := sub.done != nil && !supervision.ChannelClosed(sub.done)
+				sub.mu.Unlock()
+				if !retained || !closedRun || !childIdle || !warmDoneOpen {
+					t.Fatalf("post-ack fence = retained:%t closedRun:%t childIdle:%t warmDoneOpen:%t", retained, closedRun, childIdle, warmDoneOpen)
+				}
+			}
+			assertWarmFence()
+			sub.sess.hookRunner = stableSupervisionStopHook(tc.hookOutput)
+			armStableSupervisionAttention(t, sub, tc.attentionID, "postack-attention-sentinel")
+			if !root.driveDelegateAttention(sub) {
+				t.Fatal("real post-ack drive did not handle pending attention")
+			}
+			assertWarmFence()
+			// The store row is the authority: the accepted trigger waits
+			// unheld in the queue while the warm generation holds the run open.
+			rows := pendingAttentionRowsForTest(t, c, fixture.delegateID)
+			if len(rows) != 1 || rows[0].AttentionID != tc.attentionID || rows[0].HeldThrough != 0 {
+				t.Fatalf("held generation attention rows = %#v, want the unheld trigger", rows)
+			}
+			unblock()
+			waitForStableSupervisionRun(t, root, fixture.childID)
+			assertSingleRecoveryNudge(t, fixture.adapter)
+			finished := latestDelegateControllerRunFinished(t, c, fixture.delegateID)
+			if finished.Generation != 2 || finished.Disposition != delegatestore.DispositionReported || finished.DeliveryID == "" {
+				t.Fatalf("post-ack attention finish = %#v, want reported generation 2", finished)
+			}
+			rows = pendingAttentionRowsForTest(t, c, fixture.delegateID)
+			if len(rows) != 0 {
+				t.Fatalf("post-ack pending attention = %#v, want the presented trigger consumed", rows)
+			}
+			requests := fixture.adapter.Requests()
+			if len(requests) != tc.wantRequests || !requestMessagesContainText(requests[1].Messages, "postack-attention-sentinel") {
+				t.Fatalf("post-ack provider requests = %#v, want %d including exact attention payload", requests, tc.wantRequests)
+			}
+			if tc.name == "unblocked_hook_context" && !requestMessagesContainText(requests[len(requests)-1].Messages, "hook model context") {
+				t.Fatalf("recovery request omitted unblocked hook context: %#v", requests[len(requests)-1].Messages)
+			}
+		})
+	}
+}
+
+func TestDelegateResourceSupervision_AutoNudgeOccursOnceForEligibleBuiltin(t *testing.T) {
+	fixture := newColdDelegateFixture(t, "")
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return agenttest.EmptyResponse() },
+		func(llm.Request) llm.Response { return agenttest.EmptyResponse() },
+		func(llm.Request) llm.Response { return agenttest.EmptyResponse() },
+		func(llm.Request) llm.Response { return agenttest.EmptyResponse() },
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("recovered after the one nudge") },
+	})
+	root := restoreSupervisionRoot(t, fixture, nil)
+	outcome := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "inspect", 60_000)
+	abortUnpersistedDelegateOutcome(t, outcome)
+	if outcome.result.Err != nil || outcome.result.Status != jobstore.StatusCompleted || !strings.Contains(outcome.result.Output, "recovered after the one nudge") {
+		t.Fatalf("nudged stable delegate = %#v", outcome.result)
+	}
+	if got := supervisionRequestCount(fixture.adapter); got != 5 {
+		t.Fatalf("provider requests = %d, want four empty attempts plus one nudge", got)
+	}
+}
+
+func TestDelegateResourceSupervision_AutoNudgeSuppressedByCancellationAndExhaustion(t *testing.T) {
+	// The stop is recorded during the last empty attempt and the run's context
+	// is still live, so the run ends owing a report with an error that would
+	// otherwise earn a nudge.
+	t.Run("cancellation", func(t *testing.T) {
+		fixture := newColdDelegateFixture(t, "")
+		var root *Session
+		fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response { return agenttest.EmptyResponse() },
+			func(llm.Request) llm.Response { return agenttest.EmptyResponse() },
+			func(llm.Request) llm.Response { return agenttest.EmptyResponse() },
+			func(llm.Request) llm.Response {
+				sub := root.subagents.get(fixture.childID)
+				sub.mu.Lock()
+				sub.cancelRequested = true
+				sub.mu.Unlock()
+				return agenttest.EmptyResponse()
+			},
+			func(llm.Request) llm.Response { return agenttest.FinalResponse("nudged after the stop") },
+		})
+		root = restoreSupervisionRoot(t, fixture, nil)
+		started := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "start", 0)
+		if started.result.Err != nil {
+			t.Fatalf("start stable delegate: %v", started.result.Err)
+		}
+		waitForStableSupervisionRun(t, root, fixture.childID)
+		if got := supervisionRequestCount(fixture.adapter); got != 4 {
+			t.Fatalf("cancelled provider requests = %d, want the four empty attempts and no nudge", got)
+		}
+	})
+
+	t.Run("exhaustion", func(t *testing.T) {
+		fixture := newColdDelegateFixtureConfigured(t, "", func(descriptor *delegatestore.Descriptor) {
+			descriptor.Config.MaxToolRoundsPerInput = 1
+		})
+		fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response { return agenttest.CommunicateResponse(false, "continue") },
+		})
+		root := restoreSupervisionRoot(t, fixture, nil)
+		outcome := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "exhaust", 60_000)
+		abortUnpersistedDelegateOutcome(t, outcome)
+		if outcome.result.Err != nil || outcome.result.Status != jobstore.StatusExhausted {
+			t.Fatalf("exhausted stable delegate = %#v", outcome.result)
+		}
+		if got := supervisionRequestCount(fixture.adapter); got != 1 {
+			t.Fatalf("exhausted provider requests = %d, want no nudge", got)
+		}
+	})
+}
+
+func TestDelegateResourceSupervision_FatalFailureBeatsPendingSteer(t *testing.T) {
+	fatalErr := llm.ErrorFromHTTPStatus("openai", 403, "fatal turn", nil, nil)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	adapter := newFakeErrAdapter("openai", []func(llm.Request) (llm.Response, error){
+		func(llm.Request) (llm.Response, error) {
+			close(entered)
+			<-release
+			return llm.Response{}, fatalErr
+		},
+		func(llm.Request) (llm.Response, error) {
+			return agenttest.FinalResponse("unexpected continuation after fatal failure"), nil
+		},
+	})
+	fixture := newColdDelegateFixture(t, "")
+	client := llm.NewClient()
+	client.Register(adapter)
+	fixture.client = client
+	root := restoreSupervisionRoot(t, fixture, nil)
+	started := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "start", 0)
+	if started.result.Err != nil {
+		t.Fatalf("start stable delegate: %v", started.result.Err)
+	}
+	<-entered
+	child := root.subagents.get(fixture.childID)
+	if child == nil || child.sess == nil {
+		t.Fatalf("stable child %q was not tracked", fixture.childID)
+	}
+	phaseBeforeFinish := make(chan delegatestore.Phase, 1)
+	updateSessionTestConfig(child.sess, func(cfg *testConfig) {
+		cfg.subagentAfterFinalStatePublish = func(got *subagent) {
+			got.sess.delegateController.mu.Lock()
+			aggregate := got.sess.delegateController.durable[fixture.delegateID]
+			phase := aggregate.Phase
+			got.sess.delegateController.mu.Unlock()
+			phaseBeforeFinish <- phase
+		}
+	})
+	steered := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "accepted before fatal failure", 0)
+	if steered.result.Err != nil || steered.result.Action != "steered" {
+		t.Fatalf("steer stable delegate = %#v", steered.result)
+	}
+	close(release)
+	waitForStableSupervisionRun(t, root, fixture.childID)
+	if got := len(adapter.Requests()); got != 1 {
+		t.Fatalf("provider requests after fatal failure = %d, want no steering continuation", got)
+	}
+	if got := <-phaseBeforeFinish; got != delegatestore.PhaseRunning {
+		t.Fatalf("fatal generation phase before atomic finish = %s, want running without a prepared-only state", got)
+	}
+	assertStableSupervisionOutcome(t, root, fixture.delegateID, delegatestore.OutcomeFailed)
+}
+
+func TestDelegateResourceSupervision_ExhaustionBeatsPendingSteer(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	fixture := newColdDelegateFixtureConfigured(t, "", func(descriptor *delegatestore.Descriptor) {
+		descriptor.Config.MaxToolRoundsPerInput = 1
+	})
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response {
+			close(entered)
+			<-release
+			return agenttest.CommunicateResponse(false, "exhaust this activation")
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.FinalResponse("unexpected continuation after exhaustion")
+		},
+	})
+	root := restoreSupervisionRoot(t, fixture, nil)
+	started := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "start", 0)
+	if started.result.Err != nil {
+		t.Fatalf("start stable delegate: %v", started.result.Err)
+	}
+	<-entered
+	steered := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "accepted before exhaustion", 0)
+	if steered.result.Err != nil || steered.result.Action != "steered" {
+		t.Fatalf("steer stable delegate = %#v", steered.result)
+	}
+	close(release)
+	waitForStableSupervisionRun(t, root, fixture.childID)
+	if got := supervisionRequestCount(fixture.adapter); got != 1 {
+		t.Fatalf("provider requests after exhaustion = %d, want no steering continuation", got)
+	}
+	assertStableSupervisionOutcome(t, root, fixture.delegateID, delegatestore.OutcomeExhausted)
+}
+
+func TestDelegateResourceSupervision_CancellationBeatsPendingSteer(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	continued := make(chan struct{})
+	var continuedOnce sync.Once
+	fixture := newColdDelegateFixture(t, "")
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{func(llm.Request) llm.Response {
+		close(entered)
+		<-release
+		return agenttest.FinalResponse("cancelled result")
+	}})
+	root := restoreSupervisionRoot(t, fixture, nil)
+	root.cfg.testOnly.subagentRunIteration = func(_ *subagent, iteration int) {
+		if iteration > 1 {
+			continuedOnce.Do(func() { close(continued) })
+		}
+	}
+	started := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "start", 0)
+	if started.result.Err != nil {
+		t.Fatalf("start stable delegate: %v", started.result.Err)
+	}
+	<-entered
+	steered := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "accepted before cancellation", 0)
+	if steered.result.Err != nil || steered.result.Action != "steered" {
+		t.Fatalf("steer stable delegate = %#v", steered.result)
+	}
+	sub := root.subagents.get(fixture.childID)
+	if sub == nil {
+		t.Fatal("stable child was not tracked")
+	}
+	sub.mu.Lock()
+	sub.cancelRequested = true
+	cancel := sub.cancel
+	done := sub.done
+	sub.mu.Unlock()
+	if cancel == nil || done == nil {
+		t.Fatal("stable child has no cancellable generation")
+	}
+	cancel()
+	close(release)
+	select {
+	case <-done:
+	case <-continued:
+		root.delegateController.mu.Lock()
+		root.delegateController.live[fixture.delegateID].pendingSteers = nil
+		root.delegateController.mu.Unlock()
+		<-done
+		t.Fatal("cancelled generation entered a steering continuation")
+	}
+	if got := supervisionRequestCount(fixture.adapter); got != 1 {
+		t.Fatalf("provider requests after cancellation = %d, want no steering continuation", got)
+	}
+	assertStableSupervisionOutcome(t, root, fixture.delegateID, delegatestore.OutcomeCancelled)
+}
+
+func assertStableSupervisionOutcome(t *testing.T, root *Session, delegateID string, want delegatestore.OutcomeStatus) {
+	t.Helper()
+	root.delegateController.mu.Lock()
+	aggregate := root.delegateController.durable[delegateID]
+	root.delegateController.mu.Unlock()
+	if aggregate == nil || aggregate.LatestOutcome == nil || aggregate.LatestOutcome.Status != want {
+		t.Fatalf("stable delegate outcome = %#v, want %s", aggregate, want)
+	}
+}
+
+func TestDelegateResourceSupervision_PendingSteerPrecedesAutoNudge(t *testing.T) {
+	enteredFinalEmpty := make(chan struct{})
+	releaseFinalEmpty := make(chan struct{})
+	fixture := newColdDelegateFixture(t, "")
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return agenttest.EmptyResponse() },
+		func(llm.Request) llm.Response { return agenttest.EmptyResponse() },
+		func(llm.Request) llm.Response { return agenttest.EmptyResponse() },
+		func(llm.Request) llm.Response {
+			close(enteredFinalEmpty)
+			<-releaseFinalEmpty
+			return agenttest.EmptyResponse()
+		},
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("continued after steering") },
+	})
+	root := restoreSupervisionRoot(t, fixture, nil)
+	started := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "start", 0)
+	if started.result.Err != nil {
+		t.Fatalf("start stable delegate: %v", started.result.Err)
+	}
+	<-enteredFinalEmpty
+	steered := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "priority steering", 0)
+	if steered.result.Err != nil || steered.result.Action != "steered" {
+		t.Fatalf("steer stable delegate = %#v", steered.result)
+	}
+	close(releaseFinalEmpty)
+	waitForStableSupervisionRun(t, root, fixture.childID)
+	requests := fixture.adapter.Requests()
+	if len(requests) != 5 {
+		t.Fatalf("provider requests = %d, want four empty attempts plus steering continuation", len(requests))
+	}
+	if requestMessagesContainText(requests[4].Messages, communicateNudge("communicate")) {
+		t.Fatalf("pending steer was delayed behind auto-nudge: %#v", requests[4].Messages)
+	}
+	if !requestMessagesContainText(requests[4].Messages, "priority steering") {
+		t.Fatalf("steering continuation omitted accepted steer: %#v", requests[4].Messages)
+	}
+}
+
+func TestDelegateResourceSupervision_LateOrdinarySteerPreservesOwnedWorkForContinuation(t *testing.T) {
+	enteredInitialRequest := make(chan struct{})
+	releaseInitialRequest := make(chan struct{})
+	ownedWorkStopped := make(chan struct{}, 1)
+	stoppedBeforeContinuation := make(chan bool, 1)
+	releaseContinuation := make(chan struct{})
+	lateSteer := make(chan sendMessageResult, 1)
+	var child *subagent
+	var ownedShell *job.Run
+	bare := func(llm.Request) llm.Response {
+		return llm.Response{Message: llm.Assistant("bare text without communicate")}
+	}
+	fixture := newColdDelegateFixture(t, "")
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response {
+			close(enteredInitialRequest)
+			<-releaseInitialRequest
+			return bare(llm.Request{})
+		},
+		bare,
+		bare,
+		bare,
+		bare,
+		bare,
+		bare,
+		bare,
+		func(llm.Request) llm.Response {
+			select {
+			case <-ownedWorkStopped:
+				stoppedBeforeContinuation <- true
+			default:
+				stoppedBeforeContinuation <- false
+			}
+			<-releaseContinuation
+			return agenttest.FinalResponse("continued after late nudge steering")
+		},
+	})
+	root := restoreSupervisionRoot(t, fixture, nil)
+	started := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "start", 0)
+	if started.result.Err != nil {
+		t.Fatalf("start stable delegate: %v", started.result.Err)
+	}
+	<-enteredInitialRequest
+	child = root.subagents.get(fixture.childID)
+	if child == nil || child.sess == nil || child.sess.jobManager == nil {
+		t.Fatalf("stable child %q has no managed-work runtime", fixture.childID)
+	}
+	ownedShell = job.NewRun(&jobstore.JobRecord{
+		JobID:          "job_late_nudge_owned_shell",
+		Type:           jobstore.JobShell,
+		Status:         jobstore.StatusRunning,
+		OwnerSessionID: child.sess.ID(),
+	}, nil, nil)
+	ownedShell.Signal = func() {
+		ownedWorkStopped <- struct{}{}
+		ownedShell.CloseDone()
+	}
+	ownedShell.DurableStarted = true
+	child.sess.jobManager.mu.Lock()
+	child.sess.jobManager.runs.Put(ownedShell)
+	child.sess.jobManager.mu.Unlock()
+	t.Cleanup(func() {
+		child.sess.jobManager.mu.Lock()
+		child.sess.jobManager.runs.Remove(ownedShell.Rec.JobID)
+		child.sess.jobManager.mu.Unlock()
+		ownedShell.CloseDone()
+	})
+	var steerOnce sync.Once
+	updateSessionTestConfig(child.sess, func(cfg *testConfig) {
+		cfg.subagentBeforeSettlement = func(*subagent) {
+			steerOnce.Do(func() {
+				lateSteer <- (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "late steering at ordinary settlement", 0).result
+			})
+		}
+	})
+	close(releaseInitialRequest)
+	child.mu.Lock()
+	done := child.done
+	child.mu.Unlock()
+	if steered := <-lateSteer; steered.Err != nil || steered.Action != "steered" {
+		t.Fatalf("late ordinary steer = %#v", steered)
+	}
+	var stopped bool
+	select {
+	case stopped = <-stoppedBeforeContinuation:
+		child.sess.jobManager.mu.Lock()
+		child.sess.jobManager.runs.Remove(ownedShell.Rec.JobID)
+		child.sess.jobManager.mu.Unlock()
+		ownedShell.CloseDone()
+		close(releaseContinuation)
+		<-done
+	case <-done:
+		close(releaseContinuation)
+		t.Fatal("ordinary missing-terminal path settled without honoring late steering")
+	}
+	if stopped {
+		t.Fatal("ordinary missing-terminal path stopped owned work before honoring late steering")
+	}
+	requests := fixture.adapter.Requests()
+	if len(requests) != 9 || !requestMessagesContainText(requests[8].Messages, "late steering at ordinary settlement") {
+		t.Fatalf("late nudge continuation requests = %d, final history %#v", len(requests), requests[len(requests)-1].Messages)
+	}
+}
+
+func TestDelegateResourceSupervision_LateCancellationBeatsSettlementSteer(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	continued := make(chan struct{})
+	lateCancel := make(chan sendMessageResult, 1)
+	fixture := newColdDelegateFixture(t, "")
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response {
+			close(entered)
+			<-release
+			return agenttest.FinalResponse("result before late cancellation")
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.FinalResponse("unexpected continuation after late cancellation")
+		},
+	})
+	root := restoreSupervisionRoot(t, fixture, nil)
+	started := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "start", 0)
+	if started.result.Err != nil {
+		t.Fatalf("start stable delegate: %v", started.result.Err)
+	}
+	<-entered
+	child := root.subagents.get(fixture.childID)
+	if child == nil || child.sess == nil {
+		t.Fatalf("stable child %q was not tracked", fixture.childID)
+	}
+	var cancelOnce sync.Once
+	updateSessionTestConfig(child.sess, func(cfg *testConfig) {
+		cfg.subagentRunIteration = func(_ *subagent, iteration int) {
+			if iteration > 1 {
+				select {
+				case <-continued:
+				default:
+					close(continued)
+				}
+			}
+		}
+		cfg.subagentBeforeSettlement = func(got *subagent) {
+			cancelOnce.Do(func() {
+				lateCancel <- (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "steer admitted at cancellation boundary", 0).result
+				got.mu.Lock()
+				got.cancelRequested = true
+				cancel := got.cancel
+				got.mu.Unlock()
+				if cancel != nil {
+					cancel()
+				}
+			})
+		}
+	})
+	close(release)
+	waitForStableSupervisionRun(t, root, fixture.childID)
+	if steered := <-lateCancel; steered.Err != nil || steered.Action != "steered" {
+		t.Fatalf("late cancellation steer = %#v", steered)
+	}
+	select {
+	case <-continued:
+		t.Fatal("cancellation admitted at the settlement boundary entered a steering continuation")
+	default:
+	}
+	assertStableSupervisionOutcome(t, root, fixture.delegateID, delegatestore.OutcomeCancelled)
+}
 
 // A running delegate's update joins its own delivery queue behind whatever is
 // already there. Only the head is planned, and its plan is the update's.

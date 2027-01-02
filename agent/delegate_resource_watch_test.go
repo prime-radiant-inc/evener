@@ -1,35 +1,699 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/spf13/afero"
+
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/attentionfold"
-	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
-	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
+	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
+
+// Nothing else repairs the journal of a delegate that is closed for good, and
+// retirement refuses a tree whose journals do not read to their end.
+func TestBootstrapWatchRepairRepairsATornIdleJournal(t *testing.T) {
+	c, _ := newDelegateControllerTestHarness(t, 1, 1)
+	seedDelegateControllerIdle(t, c, "dlg_a", "")
+	path := seedSettledShellJournal(t, c, "dlg_a")
+	whole, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(slices.Clone(whole), `{"kind":"job_st`...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := repairStableWatchDeliveriesForBootstrap(c); err != nil {
+		t.Fatal(err)
+	}
+	repaired, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(repaired, whole) {
+		t.Fatalf("journal after repair ends %q, want the torn record gone", repaired[len(whole)-1:])
+	}
+}
+
+// Every resume runs the watch repair over every journal in the tree, and nearly
+// all of them hold no watch delivery to repair.
+func TestBootstrapWatchRepairDecodesAnIdleJournalOnce(t *testing.T) {
+	c, _ := newDelegateControllerTestHarness(t, 1, 1)
+	seedDelegateControllerIdle(t, c, "dlg_a", "")
+	seedSettledShellJournal(t, c, "dlg_a")
+	const eventsPerJournal = 4
+	decoded := countJournalDecodes(t)
+	if err := repairStableWatchDeliveriesForBootstrap(c); err != nil {
+		t.Fatal(err)
+	}
+	if got := decoded.Load(); got != eventsPerJournal {
+		t.Fatalf("repairing an idle journal of %d events decoded %d", eventsPerJournal, got)
+	}
+}
+
+// reserveWorktreeIsolatedDelegate takes a create reservation for a delegate
+// spawned with isolation:"worktree", which is what prepareIsolation needs
+// before it can cut the lane.
+func reserveWorktreeIsolatedDelegate(t *testing.T, root *Session, task string) (delegateRuntime, *delegateStartReservation, identifier.Project) {
+	return reserveWorktreeIsolatedDelegateArgs(t, root, delegateArgs{Task: task, Isolation: "worktree", DelegationAllowance: new(0)})
+}
+
+// reserveWorktreeIsolatedDelegateArgs is the args-carrying core of
+// reserveWorktreeIsolatedDelegate: it takes a create reservation for the
+// worktree-isolated delegate described by args, which is what prepareIsolation
+// needs before it can cut the lane.
+func reserveWorktreeIsolatedDelegateArgs(t *testing.T, root *Session, args delegateArgs) (delegateRuntime, *delegateStartReservation, identifier.Project) {
+	t.Helper()
+	runtime := delegateRuntime{owner: root}
+	ctx := context.Background()
+	selection, err := root.selectSubagentModel(ctx, args.Model, args.AgentType)
+	if err != nil {
+		t.Fatalf("selectSubagentModel: %v", err)
+	}
+	toolNameCeiling, _ := root.delegateEffectiveToolNameCeiling(context.Background(), selection, args, args.Isolation)
+	descriptor, project, err := runtime.describe(ctx, args, args.Task, args.Isolation, nil, selection, toolNameCeiling)
+	if err != nil {
+		t.Fatalf("describe delegate: %v", err)
+	}
+	reservation, err := root.delegateController.ReserveCreate(rootDelegateActor(root.ID()), descriptor)
+	if err != nil {
+		t.Fatalf("ReserveCreate: %v", err)
+	}
+	return runtime, reservation, project
+}
+
+// assertNoDelegateLane checks that nothing of an isolation lane for delegateID
+// remains: no worktree, no branch, no sidecar.
+func assertNoDelegateLane(t *testing.T, r *wtRepo, delegateID, lanePath string) {
+	t.Helper()
+	if worktree.CheckoutPresent(lanePath) {
+		t.Errorf("the isolation lane %s was left behind", lanePath)
+	}
+	if r.branchExists(t, delegateID) {
+		t.Errorf("the branch %q cut for the isolation lane was left behind", delegateID)
+	}
+	sidecar := filepath.Join(r.metaDir(t, r.canonicalMain(t)), worktree.EncodeSidecarName(delegateID)+".json")
+	if _, err := os.Stat(sidecar); err == nil {
+		t.Errorf("the sidecar %s was left behind", sidecar)
+	}
+}
+
+// Cutting a delegate's isolation lane forks git on the PARENT's environment,
+// the one Close reaps the process table of. It is not a manage_worktree
+// operation, so the dispatch's close fence never sees it: without an admission
+// of its own, a close that begins while the lane's git is in flight walks
+// straight past it and cleans the environment underneath, leaving a
+// half-created lane nobody owns.
+func TestDelegateIsolation_CloseWaitsForTheLaneCreateItRaces(t *testing.T) {
+	r := newWorktreeRepo(t)
+	root := r.s
+	runtime, reservation, project := reserveWorktreeIsolatedDelegate(t, root, "close under the lane create")
+	lanePath := reservation.worktreePath
+
+	closeBegun := make(chan struct{})
+	closeDone := make(chan struct{})
+	envCleaned := make(chan struct{})
+	var cleanedOnce sync.Once
+	var held, cleanupDuringCreate atomic.Bool
+
+	root.cfg.testOnly.closeAfterDisposeSweepJoin = func() { close(closeBegun) }
+	root.cfg.testOnly.envCleanupObserved = func(execenv.ExecutionEnvironment) {
+		cleanedOnce.Do(func() { close(envCleaned) })
+	}
+	closeAwaiting := observeCloseAwaitingEnvWork(root)
+	root.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+		inner := worktree.NewGitRunner(ctx, env)
+		return func(args ...string) (string, error) {
+			if len(args) >= 2 && args[0] == "worktree" && args[1] == "add" && held.CompareAndSwap(false, true) {
+				go func() {
+					defer close(closeDone)
+					root.Close()
+				}()
+				<-closeBegun
+				if closeWalkedPastHeldWork(t, closeAwaiting, envCleaned) {
+					cleanupDuringCreate.Store(true)
+				}
+			}
+			return inner(args...)
+		}
+	}
+
+	isolation, err := runtime.prepareIsolation(context.Background(), reservation, project, nil)
+	if !held.Load() {
+		t.Fatal("the create never reached git worktree add; the test observed nothing")
+	}
+	<-closeDone
+
+	if cleanupDuringCreate.Load() {
+		t.Error("the close cleaned the environment while the delegate lane's create still held its git")
+	}
+	if err != nil {
+		assertNoDelegateLane(t, r, reservation.delegateID, lanePath)
+		return
+	}
+	t.Cleanup(func() { isolation.cleanup(root, reservation.delegateID) })
+	if !worktree.CheckoutPresent(isolation.worktreePath) {
+		t.Errorf("the create reported success but left no lane at %s", isolation.worktreePath)
+	}
+}
+
+// A spawn that reaches the isolation step once the close has begun cannot be
+// fenced — the close may already be past its join — so cutting the lane would
+// add a locked worktree, a branch and a sidecar against an environment being
+// reaped and stores being closed. The refusal has to reach the caller with no
+// git run at all.
+func TestDelegateIsolation_LaneCreateAfterCloseBeganIsRefused(t *testing.T) {
+	r := newWorktreeRepo(t)
+	root := r.s
+	runtime, reservation, project := reserveWorktreeIsolatedDelegate(t, root, "spawn after close began")
+	lanePath := reservation.worktreePath
+
+	root.Close()
+
+	var calls atomic.Int64
+	root.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+		inner := worktree.NewGitRunner(ctx, env)
+		return func(args ...string) (string, error) {
+			calls.Add(1)
+			return inner(args...)
+		}
+	}
+
+	isolation, err := runtime.prepareIsolation(context.Background(), reservation, project, nil)
+	if !errors.Is(err, errWorktreeOpWhileClosing) {
+		t.Fatalf("isolation prepared while closing = %v, want the closing refusal", err)
+	}
+	if isolation.worktreePath != "" || isolation.env != nil {
+		t.Errorf("refused isolation = %+v, want nothing built", isolation)
+	}
+	if got := calls.Load(); got != 0 {
+		t.Errorf("the refused create ran %d git commands, want none", got)
+	}
+	assertNoDelegateLane(t, r, reservation.delegateID, lanePath)
+}
+
+// A failure arm of the isolation step owes the lane's admission a release the
+// moment its rollback returns: nothing later in the spawn will ever release it.
+// A leak stays invisible until a close arrives, and then the fence join waits
+// out the whole cascade budget on work that finished long ago and cleans the
+// environment under a warning naming a lane already taken back.
+func TestDelegateIsolation_FailedIsolationReleasesTheLaneAdmission(t *testing.T) {
+	r := newWorktreeRepo(t)
+	root := r.s
+	runtime, reservation, project := reserveWorktreeIsolatedDelegate(t, root, "isolation environment failure")
+	lanePath := reservation.worktreePath
+	// Fail the delegate's environment step, which is the arm that rolls the
+	// just-cut lane back from inside the admission the cut was made under.
+	root.cfg.testOnly.subagentPrepareFault = func(point string) error {
+		if point == "working_dir_env" {
+			return errors.New("this environment does not support a working_dir override")
+		}
+		return nil
+	}
+	warnings := collectWarningsUntilClosed(root)
+
+	if _, err := runtime.prepareIsolation(context.Background(), reservation, project, nil); err == nil {
+		t.Fatal("prepareIsolation succeeded with the delegate's environment step faulted, want a failure")
+	}
+	assertNoDelegateLane(t, r, reservation.delegateID, lanePath)
+
+	// Bound the close only now: the rollback above needs the production budget
+	// for its own git, while the close needs a deadline short enough that
+	// waiting one out is a test failure rather than a slow test.
+	shortenCloseCascadeBudget(t, 200*time.Millisecond)
+	root.Close()
+
+	if got := fenceWarnings(<-warnings); len(got) != 0 {
+		t.Errorf("the close waited out its budget on an admission the failed isolation step never released: %q", got)
+	}
+}
+
+// isolation.cleanup's admission is owed a release the moment its rollback
+// returns, and a successful spawn's lane admission is owed the same the moment
+// its own git settles — nothing downstream of createDelegate ever releases
+// either one. A leak on either path stays invisible until a close arrives, and
+// then the fence join spends the whole cascade budget waiting on work that
+// already finished.
+func TestDelegateIsolation_LaneRollbackReleasesItsAdmission(t *testing.T) {
+	t.Run("rollback", func(t *testing.T) {
+		r := newWorktreeRepo(t)
+		root := r.s
+		wantErr := errors.New("injected construction failure")
+		root.cfg.testOnly.subagentPrepareFault = func(point string) error {
+			if point == "new_session" {
+				return wantErr
+			}
+			return nil
+		}
+
+		warnings := collectWarningsUntilClosed(root)
+
+		result := root.createDelegate(context.Background(), delegateArgs{
+			Task:                "lane rollback releases its admission",
+			Isolation:           "worktree",
+			DelegationAllowance: new(0),
+		})
+		if !errors.Is(result.Err, wantErr) {
+			t.Fatalf("createDelegate error = %v, want the injected construction failure", result.Err)
+		}
+
+		// Bound the close only now: the rollback above needs the production
+		// budget for its own git, while the close needs a deadline short
+		// enough that waiting one out is a test failure rather than a slow
+		// test.
+		shortenCloseCascadeBudget(t, 200*time.Millisecond)
+		root.Close()
+
+		if got := fenceWarnings(<-warnings); len(got) != 0 {
+			t.Errorf("the close waited out its budget on an admission the lane rollback never released: %q", got)
+		}
+	})
+
+	t.Run("success", func(t *testing.T) {
+		r := newWorktreeRepo(t)
+		root := r.s
+
+		warnings := collectWarningsUntilClosed(root)
+
+		result := root.createDelegate(context.Background(), delegateArgs{
+			Task:                "lane rollback releases its admission",
+			Isolation:           "worktree",
+			DelegationAllowance: new(0),
+		})
+		if result.Err != nil {
+			t.Fatalf("createDelegate: %v", result.Err)
+		}
+
+		shortenCloseCascadeBudget(t, 200*time.Millisecond)
+		root.Close()
+
+		if got := fenceWarnings(<-warnings); len(got) != 0 {
+			t.Errorf("the close waited out its budget on an admission the successful spawn never released: %q", got)
+		}
+	})
+}
+
+// The other tests in this file reach isolation.cleanup directly, at the
+// chokepoint every rollback funnels through. This one drives the real path a
+// construction failure takes through createDelegate itself: prepareIsolation
+// succeeds, CommitStart succeeds, construct fails on the injected fault, and
+// failCommittedStart's ordinary arm is the one that calls isolation.cleanup —
+// proving the admission the design adds actually reaches a lane cut and torn
+// down by the real spawn, not only one this file built by hand for
+// prepareIsolation's other tests.
+func TestDelegateIsolation_CloseWaitsForTheRollbackOfAFailedConstruct(t *testing.T) {
+	r := newWorktreeRepo(t)
+	root := r.s
+
+	wantErr := errors.New("injected construction failure")
+	var constructFailed atomic.Bool
+	root.cfg.testOnly.subagentPrepareFault = func(point string) error {
+		if point == "new_session" {
+			constructFailed.Store(true)
+			return wantErr
+		}
+		return nil
+	}
+
+	closeBegun := make(chan struct{})
+	closeDone := make(chan struct{})
+	envCleaned := make(chan struct{})
+	var cleanedOnce sync.Once
+	var held, cleanupDuringRollback atomic.Bool
+
+	root.cfg.testOnly.closeAfterDisposeSweepJoin = func() { close(closeBegun) }
+	root.cfg.testOnly.envCleanupObserved = func(execenv.ExecutionEnvironment) {
+		cleanedOnce.Do(func() { close(envCleaned) })
+	}
+	closeAwaiting := observeCloseAwaitingEnvWork(root)
+	root.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+		inner := worktree.NewGitRunner(ctx, env)
+		return func(args ...string) (string, error) {
+			if len(args) >= 2 && args[0] == "worktree" && args[1] == "unlock" && constructFailed.Load() && held.CompareAndSwap(false, true) {
+				go func() {
+					defer close(closeDone)
+					root.Close()
+				}()
+				<-closeBegun
+				if closeWalkedPastHeldWork(t, closeAwaiting, envCleaned) {
+					cleanupDuringRollback.Store(true)
+				}
+			}
+			return inner(args...)
+		}
+	}
+
+	result := root.createDelegate(context.Background(), delegateArgs{
+		Task:                "close under a failed construct's rollback",
+		Isolation:           "worktree",
+		DelegationAllowance: new(0),
+	})
+	if !errors.Is(result.Err, wantErr) {
+		t.Fatalf("createDelegate error = %v, want the injected construction failure", result.Err)
+	}
+	if !held.Load() {
+		t.Fatal("the rollback never reached the lane's git; the test observed nothing")
+	}
+	<-closeDone
+
+	if cleanupDuringRollback.Load() {
+		t.Error("the close cleaned the environment while the failed construct's rollback still held its git")
+	}
+}
+
+// The test above races the close against a rollback already under way: the
+// close starts once the rollback's git is in flight, so cleanup's own
+// admission attempt still has a chance to be taken before closing flips. This
+// one removes that chance. The close starts from inside the construct fault
+// itself and reaches closeAfterDisposeSweepJoin — closing already true —
+// before the fault even returns, so cleanup's admission attempt is refused
+// from the first instant it could run. A per-rollback admission cannot fence
+// this; only one taken before prepareIsolation and held for the whole spawn
+// can.
+func TestDelegateIsolation_CloseBegunBeforeTheRollbackStillFencesIt(t *testing.T) {
+	r := newWorktreeRepo(t)
+	root := r.s
+
+	wantErr := errors.New("injected construction failure")
+	var constructFailed atomic.Bool
+	closeBegun := make(chan struct{})
+	closeDone := make(chan struct{})
+	envCleaned := make(chan struct{})
+	rollbackHeld := make(chan struct{})
+	var cleanedOnce sync.Once
+	var held, cleanupDuringRollback atomic.Bool
+
+	root.cfg.testOnly.subagentPrepareFault = func(point string) error {
+		if point == "new_session" {
+			constructFailed.Store(true)
+			go func() {
+				defer close(closeDone)
+				root.Close()
+			}()
+			<-closeBegun
+			return wantErr
+		}
+		return nil
+	}
+	// closing is already set here, so holding the close at its dispose/sweep
+	// join until the rollback's git is held removes nothing this test relies
+	// on. It only keeps the close from arriving at the environment-work join
+	// before the work this test fences exists, where an admission that ended
+	// too early would still be seen blocking the join.
+	root.cfg.testOnly.closeAfterDisposeSweepJoin = func() {
+		close(closeBegun)
+		awaitCloseFenceSignal(t, rollbackHeld, "the rollback holding its git")
+	}
+	root.cfg.testOnly.envCleanupObserved = func(execenv.ExecutionEnvironment) {
+		cleanedOnce.Do(func() { close(envCleaned) })
+	}
+	closeAwaiting := observeCloseAwaitingEnvWork(root)
+	root.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+		inner := worktree.NewGitRunner(ctx, env)
+		return func(args ...string) (string, error) {
+			if len(args) >= 2 && args[0] == "worktree" && args[1] == "unlock" && constructFailed.Load() && held.CompareAndSwap(false, true) {
+				close(rollbackHeld)
+				if closeWalkedPastHeldWork(t, closeAwaiting, envCleaned) {
+					cleanupDuringRollback.Store(true)
+				}
+			}
+			return inner(args...)
+		}
+	}
+
+	result := root.createDelegate(context.Background(), delegateArgs{
+		Task:                "close begun before the rollback still fences it",
+		Isolation:           "worktree",
+		DelegationAllowance: new(0),
+	})
+	if !errors.Is(result.Err, wantErr) {
+		t.Fatalf("createDelegate error = %v, want the injected construction failure", result.Err)
+	}
+	if !held.Load() {
+		t.Fatal("the rollback never reached the lane's git; the test observed nothing")
+	}
+	<-closeDone
+
+	if cleanupDuringRollback.Load() {
+		t.Error("the close cleaned the environment while the rollback still held its git, even though closing was already set before the rollback began")
+	}
+}
+
+// prepareIsolation's own admission fences the lane's create, but that
+// admission dies the instant prepareIsolation returns; the rollback the
+// design actually cares about runs well after that, from failCommittedStart,
+// under nothing but the admission delegateRuntime.create takes BEFORE calling
+// prepareIsolation and holds for the whole spawn. This test starts the close
+// while the lane create's own git is still in flight — under prepareIsolation's
+// admission, not the outer one — and proves the outer admission is already
+// live by then and stays live long enough to fence the rollback that follows.
+// Moving delegateRuntime.create's beginEnvWork to after prepareIsolation
+// returns would still pass every other test in this file; this is the one
+// that would catch it, because there would be no admission at all covering
+// the window this test opens.
+//
+// The construct fault is load-bearing, not incidental: a close that begins
+// this early sets Session.closing before prepareIsolation's git even resumes,
+// and delegateRuntime.adopt checks that flag directly, so an unforced spawn
+// fails there instead — after a full child session has already been built.
+// That child inherits this session's cfg.testOnly hooks, and its own close
+// would invoke closeAfterDisposeSweepJoin and envCleanupObserved a second
+// time, double-closing this test's channels. Forcing construct to fail at
+// "new_session" fails the spawn before any child session exists, which is
+// also the failure this test means to pin: the rollback of a lane whose
+// construction never got that far.
+func TestDelegateIsolation_CloseDuringTheLaneCreateStillFencesTheRollback(t *testing.T) {
+	r := newWorktreeRepo(t)
+	root := r.s
+
+	wantErr := errors.New("injected construction failure")
+	root.cfg.testOnly.subagentPrepareFault = func(point string) error {
+		if point == "new_session" {
+			return wantErr
+		}
+		return nil
+	}
+
+	closeBegun := make(chan struct{})
+	closeDone := make(chan struct{})
+	envCleaned := make(chan struct{})
+	rollbackHeld := make(chan struct{})
+	var cleanedOnce sync.Once
+	var heldCreate, heldRollback, cleanupDuringRollback atomic.Bool
+
+	// The close begins under the lane create, and closing is set before this
+	// seam runs. Holding it here until the rollback's git is held keeps it from
+	// arriving at the environment-work join while only the create's own
+	// admission is live: arriving then would prove that admission, not the
+	// outer one this test is about.
+	root.cfg.testOnly.closeAfterDisposeSweepJoin = func() {
+		close(closeBegun)
+		awaitCloseFenceSignal(t, rollbackHeld, "the rollback holding its git")
+	}
+	root.cfg.testOnly.envCleanupObserved = func(execenv.ExecutionEnvironment) {
+		cleanedOnce.Do(func() { close(envCleaned) })
+	}
+	closeAwaiting := observeCloseAwaitingEnvWork(root)
+	root.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+		inner := worktree.NewGitRunner(ctx, env)
+		return func(args ...string) (string, error) {
+			if len(args) >= 2 && args[0] == "worktree" && args[1] == "add" && heldCreate.CompareAndSwap(false, true) {
+				go func() {
+					defer close(closeDone)
+					root.Close()
+				}()
+				<-closeBegun
+			}
+			if len(args) >= 2 && args[0] == "worktree" && args[1] == "unlock" && heldRollback.CompareAndSwap(false, true) {
+				close(rollbackHeld)
+				if closeWalkedPastHeldWork(t, closeAwaiting, envCleaned) {
+					cleanupDuringRollback.Store(true)
+				}
+			}
+			return inner(args...)
+		}
+	}
+
+	result := root.createDelegate(context.Background(), delegateArgs{
+		Task:                "close during the lane create still fences the rollback",
+		Isolation:           "worktree",
+		DelegationAllowance: new(0),
+	})
+	if !errors.Is(result.Err, wantErr) {
+		t.Fatalf("createDelegate error = %v, want the injected construction failure", result.Err)
+	}
+	if !heldCreate.Load() {
+		t.Fatal("the create never reached git worktree add; the test observed nothing")
+	}
+	if !heldRollback.Load() {
+		t.Fatal("the rollback never reached git worktree unlock; the test observed nothing")
+	}
+	<-closeDone
+
+	if cleanupDuringRollback.Load() {
+		t.Error("the close cleaned the environment while the rollback still held its git, even though the close began under the lane create's own admission rather than the rollback's")
+	}
+}
+
+// TestDelegateIsolation_FenceWarningNamesTheSpawnOrTheRollback pins the two
+// labels the outer admission wears through the fence's own diagnostics: a
+// reader of a shutdown warning sees the spawn's name while its lane create is
+// still in flight, and the rollback's name once a failed spawn's cleanup has
+// begun undoing that lane — never the other way around.
+func TestDelegateIsolation_FenceWarningNamesTheSpawnOrTheRollback(t *testing.T) {
+	// A close that gives up on a healthy spawn's lane create must not tell its
+	// reader a rollback is running: nothing has been rolled back, and naming
+	// this a rollback would send them looking for cleanup that never started.
+	t.Run("spawn", func(t *testing.T) {
+		r := newWorktreeRepo(t)
+		root := r.s
+		warnings := collectWarningsUntilClosed(root)
+		budget := shortenCloseCascadeBudget(t, 200*time.Millisecond)
+
+		createHeld := make(chan struct{})
+		closeBegun := make(chan struct{})
+		closeDone := make(chan struct{})
+		var held atomic.Bool
+
+		// The close cannot reach the fence before the create is holding: it
+		// blocks here until createHeld closes.
+		root.cfg.testOnly.closeAfterDisposeSweepJoin = func() {
+			close(closeBegun)
+			<-createHeld
+		}
+		root.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+			inner := worktree.NewGitRunner(ctx, env)
+			return func(args ...string) (string, error) {
+				if len(args) >= 2 && args[0] == "worktree" && args[1] == "add" && held.CompareAndSwap(false, true) {
+					go func() {
+						defer close(closeDone)
+						root.Close()
+					}()
+					close(createHeld)
+					time.Sleep(2 * budget)
+				}
+				return inner(args...)
+			}
+		}
+
+		// The outcome past this point is a race against the close's own
+		// teardown and is not what this test pins; only the label the fence
+		// already gave up and warned about matters.
+		root.createDelegate(context.Background(), delegateArgs{
+			Task:                "healthy spawn under the close fence",
+			Isolation:           "worktree",
+			DelegationAllowance: new(0),
+		})
+		<-closeDone
+
+		if !held.Load() {
+			t.Fatal("the create never reached git worktree add; the test observed nothing")
+		}
+		found := fenceWarnings(<-warnings)
+		if len(found) != 1 {
+			t.Fatalf("fence warnings = %q, want exactly one naming the spawn the close walked past", found)
+		}
+		if !strings.Contains(found[0], "delegate start on lane ") {
+			t.Errorf("fence warning %q does not name the spawn still cutting its lane", found[0])
+		}
+		if strings.Contains(found[0], "rollback") {
+			t.Errorf("fence warning %q calls the healthy spawn a rollback while nothing has been rolled back", found[0])
+		}
+	})
+
+	// A close that gives up on a failed spawn's cleanup must name the
+	// rollback, not the create the rollback has already begun undoing — the
+	// label tells the reader what is actually running on the environment the
+	// close is about to reap.
+	t.Run("rollback", func(t *testing.T) {
+		r := newWorktreeRepo(t)
+		root := r.s
+		warnings := collectWarningsUntilClosed(root)
+		budget := shortenCloseCascadeBudget(t, 200*time.Millisecond)
+
+		rollbackStarted := make(chan struct{})
+		closeBegun := make(chan struct{})
+		closeDone := make(chan struct{})
+		var held atomic.Bool
+		var lanePath string
+
+		wantErr := errors.New("injected construction failure")
+		root.cfg.testOnly.subagentPrepareFault = func(point string) error {
+			if point == "new_session" {
+				go func() {
+					defer close(closeDone)
+					root.Close()
+				}()
+				<-closeBegun
+				return wantErr
+			}
+			return nil
+		}
+		// The close reaches the fence only after cleanup has renamed the
+		// admission: it blocks here until rollbackStarted closes.
+		root.cfg.testOnly.closeAfterDisposeSweepJoin = func() {
+			close(closeBegun)
+			<-rollbackStarted
+		}
+		root.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+			inner := worktree.NewGitRunner(ctx, env)
+			return func(args ...string) (string, error) {
+				if len(args) == 3 && args[0] == "worktree" && args[1] == "unlock" && held.CompareAndSwap(false, true) {
+					lanePath = args[2]
+					close(rollbackStarted)
+					time.Sleep(2 * budget)
+				}
+				return inner(args...)
+			}
+		}
+
+		result := root.createDelegate(context.Background(), delegateArgs{
+			Task:                "failed spawn's rollback under the close fence",
+			Isolation:           "worktree",
+			DelegationAllowance: new(0),
+		})
+		<-closeDone
+
+		if !errors.Is(result.Err, wantErr) {
+			t.Fatalf("createDelegate error = %v, want the injected construction failure", result.Err)
+		}
+		if !held.Load() {
+			t.Fatal("the rollback never reached git worktree unlock; the test observed nothing")
+		}
+		found := fenceWarnings(<-warnings)
+		if len(found) != 1 {
+			t.Fatalf("fence warnings = %q, want exactly one naming the rollback the close walked past", found)
+		}
+		if want := "delegate lane rollback for " + lanePath; !strings.Contains(found[0], want) {
+			t.Errorf("fence warning %q does not say %q", found[0], want)
+		}
+	})
+}
 
 const expectedDelegateWatchSourceKind watch.SourceKind = 3
 
@@ -2634,288 +3298,4 @@ func TestDelegateResourceStop_RootCloseAbortsUnpersistedInlineDeliveryCommit(t *
 	if stop != nil || aggregate == nil || aggregate.PendingStopSeq != 0 || deliveries != 0 {
 		t.Fatalf("close with unpersisted inline result = stop:%#v aggregate:%#v deliveries:%d", stop, aggregate, deliveries)
 	}
-}
-
-func TestDelegateResourceStop_ForegroundShellTimeoutAbortsUncommittedReceipt(t *testing.T) {
-	c, jm, lease, clock := newStableShellReceiptHarness(t)
-	failAppendN(jm, jobstore.EventJobStarted, 1)
-	executor := newDelayedSuccessStreamingExecutor()
-	t.Cleanup(func() {
-		select {
-		case <-executor.release:
-		default:
-			close(executor.release)
-		}
-	})
-	beforeToken := c.nextToken
-	result := make(chan shelltool.Result, 1)
-	go func() {
-		result <- runShell(context.Background(), jm, executor, shelltool.Request{Command: "timeout before commit", BlockTimeoutMS: shellReceiptBlockTimeoutMS})
-	}()
-	clock.Advance(clock.awaitBlockTimer(t))
-	got := <-result
-	if got.Reason != "start_failed" {
-		t.Fatalf("foreground timeout commit failure = %+v, want start_failed", got)
-	}
-	c.mu.Lock()
-	workCount := len(c.work)
-	afterToken := c.nextToken
-	c.mu.Unlock()
-	if afterToken != beforeToken+1 || workCount != 0 {
-		t.Fatalf("uncommitted timeout receipt token %d→%d work=%d, want one Begin followed by exact Abort", beforeToken, afterToken, workCount)
-	}
-	if _, err := c.FinishGeneration(lease, delegateFinish{outcome: delegatestore.OutcomeFailed, reason: "test complete"}); err != nil {
-		t.Fatalf("finish stable owner: %v", err)
-	}
-}
-
-func TestDelegateResourceStop_ForegroundShellTimeoutReportsCommittedShellOnce(t *testing.T) {
-	c, jm, lease, clock := newStableShellReceiptHarness(t)
-	// The decoy is a sentry: it is a parked waiter of the class that stole the
-	// old count-based advance (#6003). The duration wait below cannot consume
-	// it; a revert to BlockUntil(1) can. See shellReceiptClock.
-	decoy := clock.AfterFunc(time.Hour, func() {})
-	defer decoy.Stop()
-	executor := newDelayedSuccessStreamingExecutor()
-	result := make(chan shelltool.Result, 1)
-	go func() {
-		result <- runShell(context.Background(), jm, executor, shelltool.Request{Command: "promote then finish", BlockTimeoutMS: shellReceiptBlockTimeoutMS})
-	}()
-	clock.Advance(clock.awaitBlockTimer(t))
-	var got shelltool.Result
-	select {
-	case got = <-result:
-	case <-time.After(30 * time.Second):
-		t.Fatal("runShell did not return after the block timer advanced")
-	}
-	if got.JobID == "" || got.Reason != "foreground_timeout" {
-		t.Fatalf("foreground timeout = %+v, want promoted shell", got)
-	}
-	c.mu.Lock()
-	var token delegateWorkToken
-	for _, work := range c.work {
-		if work.committed && work.jobID == got.JobID {
-			token = work.token
-		}
-	}
-	c.mu.Unlock()
-	if token == (delegateWorkToken{}) {
-		t.Fatalf("promoted shell %q has no committed controller receipt", got.JobID)
-	}
-	// Rebinding the resident child affects new starts only. The promoted
-	// shell still belongs to the run that admitted it.
-	finishDelegateDeliveryGeneration(t, c, lease, "first")
-	next := startDelegateSuccessorGeneration(t, c, lease.delegateID, &Session{jobManager: jm})
-	defer finishDelegateDeliveryGeneration(t, c, next, "second")
-	jm.bindDelegateParent(c, next.delegateID, c.shellAdmission(next), nil, nil)
-	c.mu.Lock()
-	work := c.work[token.processID]
-	pinned := work != nil && work.owner == lease
-	c.mu.Unlock()
-	close(executor.release)
-	waitForShellDone(t, jm, got.JobID)
-	if !pinned {
-		t.Fatal("rebind lost the original generation's shell reservation")
-	}
-	c.mu.Lock()
-	workCount := len(c.work)
-	c.mu.Unlock()
-	if workCount != 0 {
-		t.Fatalf("finished promoted shell retained %d controller receipts", workCount)
-	}
-	if _, err := c.ReportShellFinished(token, got.JobID); !errors.Is(err, errDelegateStaleLease) {
-		t.Fatalf("second ReportShellFinished = %v, want exact-once stale receipt", err)
-	}
-}
-
-// A finalizing shell leaves jm.runs before it resolves its stable-delegate
-// receipt, so a wait that reads only the run registry reports a shell finished
-// while the controller still holds its process receipt. The wait must outlive
-// the running-map entry and settle on the receipt.
-func TestDelegateResourceStop_FinishedShellWaitOutlivesRunningMapRemoval(t *testing.T) {
-	c, jm, _, _ := newStableShellReceiptHarness(t)
-	const jobID = "job_finalizing"
-	_, _, begin := jm.currentJobParent()
-	receipt, err := begin(jobID)
-	if err != nil {
-		t.Fatalf("begin stable shell receipt: %v", err)
-	}
-	if err := receipt.Commit(func() {}); err != nil {
-		t.Fatalf("commit stable shell receipt: %v", err)
-	}
-
-	// jm.runs deliberately holds no entry for jobID: this is the exact
-	// finalization window, after the removal and before the receipt is dropped.
-	// The receipt is released on the wait's own look at it, so only a wait that
-	// looks past the run registry at all can settle here.
-	setShellReceiptPollHook(t, func(polled string) {
-		if polled == jobID {
-			receipt.Finish()
-		}
-	})
-
-	waitForShellDone(t, jm, jobID)
-
-	c.mu.Lock()
-	workCount := len(c.work)
-	c.mu.Unlock()
-	if workCount != 0 {
-		t.Fatalf("wait settled with %d controller receipts still held", workCount)
-	}
-}
-
-func TestDelegateResourceStop_ShellAdmissionSurvivesWatchDetachAndClose(t *testing.T) {
-	c, jm, _, _ := newStableShellReceiptHarness(t)
-	// Shell admission belongs to the bound generation, independent of the
-	// controller used for watches.
-	jm.mu.Lock()
-	jm.watchTree = nil
-	jm.mu.Unlock()
-	run, err := jm.newDelayedShell(shelltool.Request{Command: "true"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if run.DelegateShell == nil {
-		jm.discardDelayedShell(run)
-		t.Fatal("shell started without a reservation")
-	}
-	// A close can abandon the running entry as the start commits. Either
-	// ordering must settle the original reservation exactly once.
-	go jm.abandonRunningJobs()
-	if err := run.DelegateShell.Commit(run.Signal); err != nil {
-		t.Error(err)
-	}
-	select {
-	case <-run.Done():
-	case <-time.After(30 * time.Second):
-		t.Fatal("close did not resolve the shell")
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if len(c.work) != 0 {
-		t.Fatalf("close left %d shell reservations", len(c.work))
-	}
-}
-
-func TestDelegateResourceStop_TimeoutRaceCannotLeakStopMembership(t *testing.T) {
-	c, jm, lease, clock := newStableShellReceiptHarness(t)
-	executor := newSignalCompletesStreamingExecutor()
-	result := make(chan shelltool.Result, 1)
-	go func() {
-		result <- runShell(context.Background(), jm, executor, shelltool.Request{Command: "timeout races stop", BlockTimeoutMS: shellReceiptBlockTimeoutMS})
-	}()
-	clock.awaitBlockTimer(t)
-	// Capture the exact completion before cancellation. Finalization removes the
-	// job from jm.runs before it resolves the stable-delegate receipt and
-	// closes done, so a lookup after the race can mistake "removed" for "done".
-	jm.mu.Lock()
-	runningJobs := jm.runs.Len()
-	var shellDone <-chan struct{}
-	for _, run := range jm.runs.All() {
-		shellDone = run.Done()
-	}
-	jm.mu.Unlock()
-	if runningJobs != 1 || shellDone == nil {
-		t.Fatalf("running shells before stop = %d, want one completion signal", runningJobs)
-	}
-	stopResult, cancelPlan, _, err := c.StopSubtree(rootDelegateActor("root-session"), lease.delegateID)
-	if err != nil {
-		t.Fatalf("StopSubtree: %v", err)
-	}
-	c.mu.Lock()
-	workMembership := len(c.stop.work)
-	c.mu.Unlock()
-	if workMembership != 1 {
-		t.Fatalf("stop captured %d foreground shell receipts, want one uncommitted receipt", workMembership)
-	}
-	executeDelegateCancelPlan(cancelPlan)
-	clock.Advance(shellReceiptBlockTimeout)
-	got := <-result
-	if got.Settle != nil {
-		got.JobID = got.Settle(true)
-	}
-	select {
-	case <-shellDone:
-	case <-time.After(30 * time.Second):
-		t.Fatal("timeout-race shell did not finish")
-	}
-	if _, err := c.FinishGeneration(lease, delegateFinish{}); err != nil {
-		t.Fatalf("FinishGeneration after shell race: %v", err)
-	}
-	if _, err := c.Reconcile(emptyDelegateReconcileEvidence(c)); err != nil {
-		t.Fatalf("Reconcile after timeout race: %v", err)
-	}
-	select {
-	case <-stopResult.done:
-	default:
-		t.Fatal("timeout race leaked stop membership")
-	}
-	c.mu.Lock()
-	workCount := len(c.work)
-	c.mu.Unlock()
-	if workCount != 0 {
-		t.Fatalf("timeout race retained %d controller shell receipts", workCount)
-	}
-}
-
-// shellReceiptClock signals every timer runShell arms. BlockUntil(n) accepts
-// any parked waiter — a reminder AfterFunc, a finalize backoff sleep — so a
-// test that advances the clock after it can fire before runShell arms its
-// block timer, leaving runShell parked in its select forever (#6003). These
-// fixtures wait on the block timer's own creation instead.
-type shellReceiptClock struct {
-	*agenttest.FakeClock
-	timers chan time.Duration
-}
-
-// shellReceiptBlockTimeoutMS is the foreground block request these fixtures
-// pass to runShell. The request is rounded up to job.MinBlockTimeoutMS, and
-// that floor is the duration runShell arms.
-const shellReceiptBlockTimeoutMS = 1
-
-const shellReceiptBlockTimeout = time.Duration(job.MinBlockTimeoutMS) * time.Millisecond
-
-func newShellReceiptClock() *shellReceiptClock {
-	return &shellReceiptClock{FakeClock: agenttest.NewFakeClock(), timers: make(chan time.Duration, 1)}
-}
-
-func (c *shellReceiptClock) NewTimer(d time.Duration) clock.Timer {
-	timer := c.FakeClock.NewTimer(d)
-	select {
-	case c.timers <- d:
-	default:
-		// One slot holds the only timer these fixtures arm. A dropped signal
-		// fails awaitBlockTimer loudly instead of parking runShell here.
-	}
-	return timer
-}
-
-// awaitBlockTimer waits until runShell arms its foreground block timer. These
-// fixtures pass MaxRuntimeMS zero, so runShell creates no other timer before
-// the block timeout; a different timer being armed first is reported rather
-// than silently advanced past.
-func (c *shellReceiptClock) awaitBlockTimer(t *testing.T) time.Duration {
-	t.Helper()
-	select {
-	case armed := <-c.timers:
-		if armed != shellReceiptBlockTimeout {
-			t.Fatalf("shell armed timer %s, want the %s block timeout", armed, shellReceiptBlockTimeout)
-		}
-		return armed
-	case <-time.After(30 * time.Second):
-		t.Fatalf("runShell never armed its %s block timeout", shellReceiptBlockTimeout)
-		return 0
-	}
-}
-
-func newStableShellReceiptHarness(t *testing.T) (*delegateTreeController, *jobManager, delegateLease, *shellReceiptClock) {
-	t.Helper()
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerRunning(t, c, "dlg_target", "")
-	lease := delegateLease{delegateID: "dlg_target", generation: 1}
-	jm := newTestJM(t)
-	clock := newShellReceiptClock()
-	jm.clock = clock
-	jm.bindDelegateParent(c, lease.delegateID, c.shellAdmission(lease), nil, nil)
-	return c, jm, lease, clock
 }

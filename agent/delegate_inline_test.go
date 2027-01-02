@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +26,7 @@ import (
 	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/worktree"
+	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
@@ -2318,5 +2320,1073 @@ func TestInlineDelegate_ConcurrentWaitsShareSingleResult(t *testing.T) {
 		if out.err != nil || out.res.Text != "shared-wait-ok" {
 			t.Fatalf("wait[%d] = (text:%q err:%v), want shared-wait-ok", idx, out.res.Text, out.err)
 		}
+	}
+}
+
+// Stopping an inline worktree child, or tearing down its cell, disposes the
+// lane on the lane cleanup budget. The stop's own deadline bounds the stop
+// only. A caller that has gone away, as after an interrupt, does not end the
+// disposal. A cleanup budget too short for the disposal leaves the lane in
+// place: Stop reports it, and a dispose or the session's close finishes it.
+
+func TestInlineDelegate_StopRemovesTheWorktreeLaneAfterTheCallerIsCancelled(t *testing.T) {
+	t.Parallel()
+	started := make(chan struct{})
+	r := newInlineWorktreeRepo(t, blockingWorktreeChildren(started))
+	spawned := spawnWorktreeChild(t, r, "outer-cancelled-stop", "cell-cancelled-stop", started)
+	lanePath := worktreeChildLane(t, r, spawned)
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	stopOut, err := r.s.codeMode.AgentHost().Stop(cancelled, spawned.ID)
+	if err != nil {
+		t.Fatalf("stop worktree child: %v", err)
+	}
+	if worktree.CheckoutPresent(lanePath) {
+		t.Fatalf("lane %s was kept after the caller was cancelled; the disposal ran on the caller's context instead of the cleanup budget", lanePath)
+	}
+	if got, _ := stopOut.(map[string]any)["worktree"]; got != nil {
+		t.Fatalf("Stop reported a kept worktree %v; want none", got)
+	}
+	assertInlineChildReleased(t, r, spawned.ID)
+}
+
+func TestInlineDelegate_TeardownCellRemovesWorktreeLanesAfterTheCallerIsCancelled(t *testing.T) {
+	t.Parallel()
+	firstStarted := make(chan struct{})
+	secondStarted := make(chan struct{})
+	r := newInlineWorktreeRepo(t, blockingWorktreeChildren(firstStarted, secondStarted))
+	const cellID = "cell-cancelled-teardown"
+	first := spawnWorktreeChild(t, r, "outer-cancelled-teardown-1", cellID, firstStarted)
+	second := spawnWorktreeChild(t, r, "outer-cancelled-teardown-2", cellID, secondStarted)
+	lanes := []string{worktreeChildLane(t, r, first), worktreeChildLane(t, r, second)}
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	r.s.codeMode.AgentHost().TeardownCell(cancelled, cellID)
+	for _, lanePath := range lanes {
+		if worktree.CheckoutPresent(lanePath) {
+			t.Fatalf("lane %s was kept after the caller was cancelled; its disposal ran on the caller's context instead of the cleanup budget", lanePath)
+		}
+	}
+}
+
+func TestInlineDelegate_StopKeepsTheWorktreeLaneWhenTheCleanupBudgetRunsOut(t *testing.T) {
+	started := make(chan struct{})
+	r := newInlineWorktreeRepo(t, blockingWorktreeChildren(started))
+	spawned := spawnWorktreeChild(t, r, "outer-short-budget-stop", "cell-short-budget-stop", started)
+	lanePath := worktreeChildLane(t, r, spawned)
+
+	// The cleanup budget has already run out, while the stop's own deadline has
+	// plenty of time.
+	shortenCloseCascadeBudget(t, 0)
+
+	stopOut, err := r.s.codeMode.AgentHost().Stop(context.Background(), spawned.ID)
+	if err != nil {
+		t.Fatalf("stop worktree child: %v", err)
+	}
+	if !worktree.CheckoutPresent(lanePath) {
+		t.Fatalf("lane %s was removed with no cleanup budget left; its disposal ran on the stop's own deadline instead of the cleanup budget", lanePath)
+	}
+	stopMap, ok := stopOut.(map[string]any)
+	if !ok {
+		t.Fatalf("Stop returned %T (%v), want map[string]any", stopOut, stopOut)
+	}
+	if got, _ := stopMap["worktree"].(string); filepath.Clean(got) != filepath.Clean(lanePath) {
+		t.Fatalf("Stop reported worktree %q, want the lane it kept %q", got, lanePath)
+	}
+}
+
+func TestInlineDelegate_TeardownCellKeepsWorktreeLanesWhenTheCleanupBudgetRunsOut(t *testing.T) {
+	firstStarted := make(chan struct{})
+	secondStarted := make(chan struct{})
+	r := newInlineWorktreeRepo(t, blockingWorktreeChildren(firstStarted, secondStarted))
+	const cellID = "cell-short-budget-teardown"
+	first := spawnWorktreeChild(t, r, "outer-short-budget-teardown-1", cellID, firstStarted)
+	second := spawnWorktreeChild(t, r, "outer-short-budget-teardown-2", cellID, secondStarted)
+	lanes := []string{worktreeChildLane(t, r, first), worktreeChildLane(t, r, second)}
+
+	// The cleanup budget has already run out, while the teardown's own deadline
+	// has plenty of time.
+	shortenCloseCascadeBudget(t, 0)
+
+	r.s.codeMode.AgentHost().TeardownCell(context.Background(), cellID)
+	for _, lanePath := range lanes {
+		if !worktree.CheckoutPresent(lanePath) {
+			t.Fatalf("lane %s was removed with no cleanup budget left; its disposal ran on the teardown's own deadline instead of the cleanup budget", lanePath)
+		}
+	}
+}
+
+// blockingWorktreeChildren scripts one waiting child per channel: the i-th
+// child closes started[i] when it begins and waits until it is stopped.
+func blockingWorktreeChildren(started ...chan struct{}) *inlineBlockingAdapter {
+	scripts := make([]func(context.Context, llm.Request) (llm.Response, error), len(started))
+	for i, begun := range started {
+		scripts[i] = func(ctx context.Context, _ llm.Request) (llm.Response, error) {
+			close(begun)
+			<-ctx.Done()
+			return llm.Response{}, ctx.Err()
+		}
+	}
+	return &inlineBlockingAdapter{childScripts: scripts}
+}
+
+func newInlineWorktreeRepo(t *testing.T, adapter *inlineBlockingAdapter) *wtRepo {
+	t.Helper()
+	client := llm.NewClient()
+	client.Register(adapter)
+	r := newWorktreeRepoWithConfig(t, SessionConfig{
+		StateDir:         t.TempDir(),
+		MaxSubagentDepth: 2,
+		testOnly:         testConfig{minimalSystemPrompt: true, noSyncJobStore: true},
+	}, withClient(client), withProfile(withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2"))))
+	adapter.setRootID(r.s.ID())
+	return r
+}
+
+// spawnWorktreeChild starts an inline child in its own worktree and returns
+// once the child is running.
+func spawnWorktreeChild(t *testing.T, r *wtRepo, outerCallID, cellID string, started <-chan struct{}) codemode.BridgeAgentSpawnResult {
+	t.Helper()
+	spawned, err := r.s.codeMode.AgentHost().Spawn(context.Background(), context.Background(), outerCallID, cellID, codemode.BridgeAgentRunRequest{
+		Prompt:    "worktree child",
+		Isolation: "worktree",
+	})
+	if err != nil {
+		t.Fatalf("spawn worktree child: %v", err)
+	}
+	<-started
+	return spawned
+}
+
+func worktreeChildLane(t *testing.T, r *wtRepo, spawned codemode.BridgeAgentSpawnResult) string {
+	t.Helper()
+	lanePath := delegateAggregateSnapshot(t, r.s.delegateController, spawned.ID).Descriptor.WorkingDir
+	if !worktree.CheckoutPresent(lanePath) {
+		t.Fatalf("worktree lane %s is not present after spawn", lanePath)
+	}
+	return lanePath
+}
+
+// assertInlineChildReleased fails when a stopped child still holds a resident
+// session.
+func assertInlineChildReleased(t *testing.T, r *wtRepo, id string) {
+	t.Helper()
+	r.s.delegateController.mu.Lock()
+	live := r.s.delegateController.live[id]
+	r.s.delegateController.mu.Unlock()
+	if live != nil && live.runtime != nil {
+		t.Fatalf("stopped child %s still holds its resident session", id)
+	}
+}
+
+// The parent and child use real sessions, tools and managed git worktrees; only
+// model responses are scripted so both lifecycle branches stay deterministic.
+func TestDelegateDisposalHint_DelegateSendReportsFinalWorktreeState(t *testing.T) {
+	for _, dirty := range []bool{false, true} {
+		name := "clean"
+		if dirty {
+			name = "dirty"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var childSteps []func(llm.Request) llm.Response
+			if dirty {
+				childSteps = append(childSteps,
+					func(llm.Request) llm.Response {
+						return agenttest.ToolCallResponse(writeFileCall("dirty-file", "CHILD_WORK.txt", "dirty worktree e2e"))
+					},
+					func(req llm.Request) llm.Response {
+						if text := toolResultTextForCall(req, "dirty-file"); !strings.Contains(text, "wrote 18 bytes to CHILD_WORK.txt") {
+							t.Errorf("write_file result = %q, want success", text)
+						}
+						return communicateWithDefaultOutput("created the uncommitted file")
+					},
+				)
+			} else {
+				childSteps = append(childSteps, func(llm.Request) llm.Response {
+					return communicateWithDefaultOutput("made no worktree changes")
+				})
+			}
+			childSteps = append(childSteps, func(llm.Request) llm.Response {
+				return communicateWithDefaultOutput("follow-up complete")
+			})
+			childClient := llm.NewClient()
+			childClient.Register(newFakeAdapter("openai", childSteps...))
+			registerTestSessionNamer(childClient)
+
+			repo := newRetirementWorktreeRepo(t)
+			repo.s.cfg.testOnly.childClientFactory = func() *llm.Client { return childClient }
+
+			var created delegateCreateResult
+			var sendOutput string
+			// sendRequested makes the fetch turn a one-shot: the product folds a
+			// child's pending report into the next turn as a steering row, so the
+			// fetch input need not be the request's last user message, and it never
+			// leaves history once it has run.
+			sendRequested := false
+			createArgs, err := json.Marshal(map[string]any{
+				"prompt":    "Create CHILD_WORK.txt in your worktree and report completion.",
+				"isolation": "worktree",
+				"name":      "disposal-hint-e2e",
+			})
+			if err != nil {
+				t.Fatalf("marshal delegate args: %v", err)
+			}
+			parentAdapter := &agenttest.ScriptedAdapter{Provider: "openai", Responder: func(req llm.Request) llm.Response {
+				if created.DelegateID == "" {
+					if creationOutput := toolResultTextForCall(req, "create-worktree"); creationOutput != "" {
+						if err := json.Unmarshal([]byte(creationOutput), &created); err != nil {
+							t.Errorf("decode delegate creation result %q: %v", creationOutput, err)
+							return communicateWithDefaultOutput("delegate creation result could not be decoded")
+						}
+						return communicateWithDefaultOutput("child created")
+					}
+					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "create-worktree", Name: "delegate", Arguments: createArgs, Type: "function"})
+				}
+				if output := toolResultTextForCall(req, "send-worktree"); output != "" {
+					sendOutput = output
+					return communicateWithDefaultOutput("delegate result received")
+				}
+				if !sendRequested && requestContainsText(req, "fetch final child result") {
+					sendRequested = true
+					args, err := json.Marshal(map[string]any{
+						"to":          created.DelegateID,
+						"content":     "Report completion and make no further filesystem changes.",
+						"max_wait_ms": 60_000,
+					})
+					if err != nil {
+						t.Errorf("marshal delegate_send args: %v", err)
+						return communicateWithDefaultOutput("delegate_send args could not be encoded")
+					}
+					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "send-worktree", Name: "delegate_send", Arguments: args, Type: "function"})
+				}
+				return communicateWithDefaultOutput("delegate notification received")
+			}}
+			repo.s.client.Register(parentAdapter)
+
+			turnCtx := tripwireCtx(t)
+			if _, err := repo.s.ProcessInput(turnCtx, "create isolated child", nil); err != nil {
+				t.Fatalf("create-child ProcessInput: %v", err)
+			}
+			if created.DelegateID == "" || created.ChildSessionID == "" {
+				t.Fatalf("delegate creation result = %+v", created)
+			}
+			// Unchanged is what a finished run left, so a start never claims it.
+			if created.Worktree != nil && created.Worktree.Unchanged {
+				t.Fatalf("creation result says the lane is unchanged: %+v", created.Worktree)
+			}
+			if created.Worktree == nil || created.Worktree.Path == "" {
+				t.Fatalf("delegate creation omitted its isolated worktree: %+v", created)
+			}
+			child := repo.s.subagents.get(created.ChildSessionID)
+			if child == nil {
+				t.Fatalf("created child session %q is missing", created.ChildSessionID)
+			}
+			waitSubagentRun(t, child)
+
+			if _, err := repo.s.ProcessInput(turnCtx, "fetch final child result", nil); err != nil {
+				t.Fatalf("delegate_send ProcessInput: %v", err)
+			}
+			if !strings.Contains(sendOutput, "dirty="+strconv.FormatBool(dirty)) {
+				t.Fatalf("delegate_send output = %q, want dirty=%t", sendOutput, dirty)
+			}
+			if !strings.Contains(sendOutput, created.Worktree.Path) || !strings.Contains(sendOutput, created.Worktree.Branch) {
+				t.Fatalf("delegate_send output omitted its worktree identity: %q", sendOutput)
+			}
+			status := strings.TrimSpace(wtGit(t, created.Worktree.Path, "status", "--short"))
+			if dirty {
+				contents, err := os.ReadFile(filepath.Join(created.Worktree.Path, "CHILD_WORK.txt"))
+				if err != nil || string(contents) != "dirty worktree e2e" {
+					t.Fatalf("child worktree file = %q, err=%v", contents, err)
+				}
+				if status != "?? CHILD_WORK.txt" {
+					t.Fatalf("dirty child worktree status = %q, want untracked CHILD_WORK.txt", status)
+				}
+				lane := filepath.Join(repo.s.stateDir, "worktrees")
+				if !strings.Contains(sendOutput, lane) {
+					t.Fatalf("dirty delegate_send output omitted worktree location: %q", sendOutput)
+				}
+			} else if status != "" {
+				t.Fatalf("clean child worktree status = %q, want clean", status)
+			}
+			// The finish result carries the signal the parent disposes on, and
+			// finishing never removes the lane.
+			finished := finishedDelegateWorktree(t, repo.s, created.DelegateID)
+			if finished.Unchanged == dirty || finished.Dirty != dirty {
+				t.Fatalf("finish result worktree = %+v, want unchanged=%t", finished, !dirty)
+			}
+			if !strings.Contains(finished.DisposalHint, created.DelegateID) {
+				t.Fatalf("finish result omitted its disposal hint: %+v", finished)
+			}
+			if !worktree.CheckoutPresent(created.Worktree.Path) {
+				t.Fatal("finishing removed the delegate's lane")
+			}
+		})
+	}
+}
+
+func TestDelegateDisposalHint_UsesImmediateParentToolCapability(t *testing.T) {
+	for _, parentCanManage := range []bool{false, true} {
+		name := "parent-without-manage-worktree"
+		if parentCanManage {
+			name = "parent-with-manage-worktree"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			repo := newRetirementWorktreeRepo(t)
+			root := repo.s
+			if root.reg.Get("manage_worktree") == nil {
+				t.Fatal("root session must retain manage_worktree for this scenario")
+			}
+
+			parentTools := []string{"delegate", "delegate_send", "write_file"}
+			if parentCanManage {
+				parentTools = append(parentTools, "manage_worktree")
+			}
+			const coordinatorType = "test:limited-coordinator"
+			root.plugins.agents[coordinatorType] = plugin.Agent{
+				Name:         "limited-coordinator",
+				Model:        "inherit",
+				Tools:        parentTools,
+				SystemPrompt: "Use the supplied tools.",
+				PluginName:   "test",
+			}
+
+			nestedArgs, err := json.Marshal(map[string]any{
+				"prompt":    "Create a dirty isolated child worktree.",
+				"isolation": "worktree",
+				"name":      "nested-dirty-hint",
+			})
+			if err != nil {
+				t.Fatalf("marshal nested delegate args: %v", err)
+			}
+			parentSteps := []func(llm.Request) llm.Response{
+				func(llm.Request) llm.Response {
+					return communicateWithDefaultOutput("coordinator ready")
+				},
+				func(llm.Request) llm.Response {
+					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "create-nested", Name: "delegate", Arguments: nestedArgs, Type: "function"})
+				},
+				func(req llm.Request) llm.Response {
+					if toolResultTextForCall(req, "create-nested") == "" {
+						t.Error("coordinator did not receive its nested delegate creation result")
+					}
+					return communicateWithDefaultOutput("nested child launched")
+				},
+			}
+			for range 4 {
+				parentSteps = append(parentSteps, func(llm.Request) llm.Response {
+					return communicateWithDefaultOutput("parent handled child notification")
+				})
+			}
+			parentClient := llm.NewClient()
+			parentClient.Register(newFakeAdapter("openai", parentSteps...))
+			registerTestSessionNamer(parentClient)
+
+			childClient := llm.NewClient()
+			childClient.Register(newFakeAdapter("openai", func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(writeFileCall("dirty-file", "CHILD_WORK.txt", "nested dirty worktree"))
+			}, func(req llm.Request) llm.Response {
+				if toolResultTextForCall(req, "dirty-file") == "" {
+					t.Error("child did not receive its file-write result")
+				}
+				return communicateWithDefaultOutput("child worktree updated")
+			}))
+			registerTestSessionNamer(childClient)
+
+			clients := make(chan *llm.Client, 2)
+			clients <- parentClient
+			clients <- childClient
+			root.cfg.testOnly.childClientFactory = func() *llm.Client { return <-clients }
+
+			allowance := 1
+			coordinator := root.createDelegate(context.Background(), delegateArgs{
+				Task:                "coordinator startup",
+				AgentType:           coordinatorType,
+				DelegationAllowance: &allowance,
+			})
+			if coordinator.Err != nil {
+				t.Fatalf("create coordinator: %v", coordinator.Err)
+			}
+			parent := root.subagents.get(coordinator.ChildSessionID)
+			if parent == nil || parent.sess == nil {
+				t.Fatalf("coordinator session %q is missing", coordinator.ChildSessionID)
+			}
+			if got := parent.sess.reg.Get("manage_worktree") != nil; got != parentCanManage {
+				t.Fatalf("coordinator manage_worktree capability = %t, want %t", got, parentCanManage)
+			}
+			waitSubagentRun(t, parent)
+
+			outcome := (delegateRuntime{owner: root}).send(context.Background(), coordinator.DelegateID, "create nested dirty child", 60_000)
+			if outcome.result.Err != nil {
+				t.Fatalf("send nested-create to coordinator: %v", outcome.result.Err)
+			}
+			settleSendDelivery(t, root, outcome)
+
+			var nestedID string
+			root.delegateController.mu.Lock()
+			for id, aggregate := range root.delegateController.durable {
+				if aggregate.Descriptor.ParentDelegateID == coordinator.DelegateID {
+					nestedID = id
+					break
+				}
+			}
+			root.delegateController.mu.Unlock()
+			if nestedID == "" {
+				t.Fatalf("coordinator %q did not create a nested delegate", coordinator.DelegateID)
+			}
+			nested := delegateAggregateSnapshot(t, root.delegateController, nestedID)
+			if nested.Descriptor.ParentDelegateID != coordinator.DelegateID {
+				t.Fatalf("nested delegate parent = %q, want coordinator %q", nested.Descriptor.ParentDelegateID, coordinator.DelegateID)
+			}
+			child := parent.sess.subagents.get(nested.Descriptor.ChildSessionID)
+			if child == nil {
+				t.Fatalf("nested child session %q is missing", nested.Descriptor.ChildSessionID)
+			}
+			waitSubagentRun(t, child)
+
+			nested = delegateAggregateSnapshot(t, root.delegateController, nestedID)
+			if nested.LatestPacket == nil {
+				t.Fatal("nested delegate has no terminal packet")
+			}
+			var metadata delegateTerminalPacketMetadata
+			if err := json.Unmarshal(nested.LatestPacket.Metadata, &metadata); err != nil {
+				t.Fatalf("decode nested terminal metadata: %v", err)
+			}
+			if metadata.Worktree == nil || !metadata.Worktree.Dirty {
+				t.Fatalf("nested terminal worktree report = %+v, want dirty worktree", metadata.Worktree)
+			}
+			if got := metadata.Worktree.DisposalHint != ""; got != parentCanManage {
+				t.Fatalf("nested disposal hint present = %t, want %t based on immediate parent's capability", got, parentCanManage)
+			}
+			worktreePath := nested.Descriptor.WorkingDir
+			if contents, err := os.ReadFile(filepath.Join(worktreePath, "CHILD_WORK.txt")); err != nil || string(contents) != "nested dirty worktree" {
+				t.Fatalf("nested worktree file = %q, err=%v", contents, err)
+			}
+			if status := strings.TrimSpace(wtGit(t, worktreePath, "status", "--short")); status != "?? CHILD_WORK.txt" {
+				t.Fatalf("nested dirty worktree status = %q", status)
+			}
+		})
+	}
+}
+
+func TestDisposalHint_StableOwnedDelegateDistinguishesDirtyWorktree(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	desc := delegatestore.Descriptor{OwnerSessionID: s.id}
+	clean := s.delegateDisposalHint(desc, "dlg_01ISODISPOSALHINT0000001", false, false)
+	dirty := s.delegateDisposalHint(desc, "dlg_01ISODISPOSALHINT0000001", true, false)
+	if clean == "" || dirty == "" {
+		t.Fatalf("clean hint %q and dirty hint %q must both be present", clean, dirty)
+	}
+	if clean == dirty {
+		t.Fatalf("dirty hint must differ from clean disposal guidance: %q", dirty)
+	}
+	if !strings.Contains(dirty, "force_dirty") {
+		t.Fatalf("dirty hint must identify the explicit discard option: %q", dirty)
+	}
+}
+
+func TestDisposalHint_JSONRoundTripEmitsField(t *testing.T) {
+	t.Parallel()
+	in := &delegateWorktreeReport{Path: "/lane", Branch: "b", HeadSHA: "abc123", DisposalHint: "cleanup guidance"}
+	blob, err := json.Marshal(in)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(blob), `"disposal_hint":`) {
+		t.Fatalf("JSON missing disposal_hint key: %s", blob)
+	}
+	var back delegateWorktreeReport
+	if err := json.Unmarshal(blob, &back); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if back.DisposalHint != in.DisposalHint || back.HeadSHA != "abc123" {
+		t.Fatalf("round trip = %+v", back)
+	}
+}
+
+func TestDisposalHint_EmptyHintOmittedFromJSON(t *testing.T) {
+	t.Parallel()
+	blob, err := json.Marshal(&delegateWorktreeReport{Path: "/lane", Branch: "b"})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(blob), "disposal_hint") {
+		t.Fatalf("empty hint must be omitted, got: %s", blob)
+	}
+}
+
+func TestDisposalHint_StableOwnershipAndToolGate(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	id := "dlg_01ISODISPOSALHINT0000001"
+	if got := s.delegateDisposalHint(delegatestore.Descriptor{OwnerSessionID: "another-session"}, id, true, false); got != "" {
+		t.Fatalf("foreign descriptor hint = %q", got)
+	}
+	s.reg.Remove("manage_worktree")
+	if got := s.delegateDisposalHint(delegatestore.Descriptor{OwnerSessionID: s.id}, id, true, false); got != "" {
+		t.Fatalf("session without dispose tool hint = %q", got)
+	}
+}
+
+func TestDisposalHint_UsesCreatorNotPhysicalOwner(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	id := "dlg_01ISODISPOSALHINT0000001"
+	// A delegate this session created: the root admitted the runtime, so the
+	// owner is someone else and only VisibleSessionID names this session.
+	desc := delegatestore.Descriptor{OwnerSessionID: "root-session", VisibleSessionID: s.id}
+	if got := s.delegateDisposalHint(desc, id, false, false); !strings.Contains(got, id) {
+		t.Fatalf("creator disposal hint = %q, want one naming %s", got, id)
+	}
+	// The physical owner is not the creator and must not receive the hint.
+	desc = delegatestore.Descriptor{OwnerSessionID: s.id, VisibleSessionID: "another-session"}
+	if got := s.delegateDisposalHint(desc, id, false, false); got != "" {
+		t.Fatalf("physical-owner hint = %q, want none", got)
+	}
+}
+
+func TestDisposalHint_TerminalMetadataAndInlineResultPreserveHint(t *testing.T) {
+	t.Parallel()
+	hint := "inspect before disposal; force_dirty discards changes"
+	inputs := delegateTerminalRunInputs{
+		descriptor: delegatestore.Descriptor{OwnerSessionID: "owner"},
+		worktree:   &delegateWorktreeReport{Path: "/lane", Branch: "feature", HeadSHA: "abc123", Ahead: 2, Dirty: true, Unchanged: true, DisposalHint: hint},
+	}
+	metadata := delegateTerminalMetadataFromRun(inputs)
+	if metadata.Worktree == nil || metadata.Worktree.DisposalHint != hint || !metadata.Worktree.Dirty {
+		t.Fatalf("terminal worktree metadata = %+v", metadata.Worktree)
+	}
+	rawMetadata, err := json.Marshal(metadata)
+	if err != nil {
+		t.Fatalf("marshal terminal metadata: %v", err)
+	}
+	packet := delegatestore.TerminalPacket{Kind: delegatestore.PacketReported, Metadata: rawMetadata}
+	var result sendMessageResult
+	populateDelegateSendResult(&result, packet)
+	if result.Worktree == nil || result.Worktree.DisposalHint != hint || !result.Worktree.Dirty || !result.Worktree.Unchanged {
+		t.Fatalf("inline worktree result = %+v", result.Worktree)
+	}
+}
+
+func TestDisposalHint_NonIsolatedDelegateHasNoReport(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	if report := s.descriptorWorktreeReport(delegatestore.Descriptor{OwnerSessionID: s.id}, false); report != nil {
+		t.Fatalf("non-isolated delegate report = %+v", report)
+	}
+}
+
+// finishedDelegateWorktree reads the worktree report in the delegate's settled
+// terminal packet, the one its parent receives.
+func finishedDelegateWorktree(t *testing.T, s *Session, delegateID string) delegateTerminalWorktreeReport {
+	t.Helper()
+	for _, row := range delegateRowsForSession(s, true) {
+		if row.snapshot.id != delegateID || row.snapshot.latestPacket == nil {
+			continue
+		}
+		var metadata delegateTerminalPacketMetadata
+		if err := json.Unmarshal(row.snapshot.latestPacket.Metadata, &metadata); err != nil {
+			t.Fatalf("decode terminal metadata: %v", err)
+		}
+		if metadata.Worktree != nil {
+			return *metadata.Worktree
+		}
+	}
+	t.Fatalf("delegate %s has no finished worktree report", delegateID)
+	return delegateTerminalWorktreeReport{}
+}
+
+// keep_branch disposal against real git: the checkout goes, the branch stays.
+
+func laneTip(t *testing.T, r *wtRepo, ref string) string {
+	t.Helper()
+	return strings.TrimSpace(wtGit(t, r.mainRoot, "rev-parse", ref))
+}
+
+func TestDisposeKeepBranch_UnmergedLaneKeepsItsCommits(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	id, lanePath, _ := r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
+	commitStableLaneChange(t, lanePath)
+	tip := laneTip(t, r, canaryLaneBranch)
+
+	res, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{KeepBranch: true})
+	if err != nil {
+		t.Fatalf("dispose keep_branch: %v", err)
+	}
+	if !res.BranchKept || res.Branch != canaryLaneBranch {
+		t.Errorf("result = %+v, want kept branch %s", res, canaryLaneBranch)
+	}
+	if worktree.CheckoutPresent(lanePath) {
+		t.Error("lane folder survived")
+	}
+	if got := laneTip(t, r, canaryLaneBranch); got != tip {
+		t.Errorf("branch tip = %s, want %s", got, tip)
+	}
+	assertStableWorktreeResumable(t, r.s.delegateController, id, false)
+
+	// Disposing again, after the branch has merged, leaves the kept branch alone.
+	wtGit(t, r.mainRoot, "merge", "--ff-only", canaryLaneBranch)
+	again, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{})
+	if err != nil {
+		t.Fatalf("second dispose: %v", err)
+	}
+	if !again.AlreadyDisposed || !again.BranchKept || !r.branchExists(t, canaryLaneBranch) {
+		t.Errorf("second dispose = %+v, want already disposed with the branch kept", again)
+	}
+}
+
+func TestDisposeKeepBranch_UncommittedChangesNeedForceDirty(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	id, lanePath, _ := r.seedStableIsolationLane(t)
+	if err := os.WriteFile(filepath.Join(lanePath, "dirty"), []byte("preserve"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{Force: true, KeepBranch: true}); err == nil {
+		t.Fatal("dirty lane disposed without force_dirty")
+	}
+	if _, err := os.Stat(filepath.Join(lanePath, "dirty")); err != nil {
+		t.Fatalf("refusal removed the uncommitted file: %v", err)
+	}
+	assertStableWorktreeResumable(t, r.s.delegateController, id, true)
+
+	res, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{ForceDirty: true, KeepBranch: true})
+	if err != nil {
+		t.Fatalf("force_dirty: %v", err)
+	}
+	if worktree.CheckoutPresent(lanePath) || !r.branchExists(t, res.Branch) {
+		t.Errorf("want folder gone and branch %s kept", res.Branch)
+	}
+}
+
+// Commits reachable only from the lane's HEAD go away with the folder, so
+// keeping the branch is not enough to keep the work.
+func TestDisposeKeepBranch_RefusesCommitsTheBranchDoesNotHold(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	id, lanePath, _ := r.seedStableIsolationLane(t)
+	wtGit(t, lanePath, "checkout", "--detach")
+	commitStableLaneChange(t, lanePath)
+
+	// force_dirty discards uncommitted files, never commits.
+	for _, forceDirty := range []bool{false, true} {
+		if _, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{ForceDirty: forceDirty, KeepBranch: true}); err == nil {
+			t.Fatalf("force_dirty=%t disposed a lane whose HEAD commits are not on its branch", forceDirty)
+		}
+	}
+	if !worktree.CheckoutPresent(lanePath) {
+		t.Fatal("refusal removed the lane")
+	}
+	assertStableWorktreeResumable(t, r.s.delegateController, id, true)
+}
+
+// keep_branch keeps the branch's commits whether or not the lane has them
+// checked out.
+func TestDisposeKeepBranch_BranchCommitsWithHeadAtBase(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	id, lanePath, baseSHA := r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
+	commitStableLaneChange(t, lanePath)
+	tip := laneTip(t, r, canaryLaneBranch)
+	wtGit(t, lanePath, "checkout", "--detach", baseSHA)
+
+	res, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{KeepBranch: true})
+	if err != nil {
+		t.Fatalf("dispose keep_branch: %v", err)
+	}
+	if !res.BranchKept || worktree.CheckoutPresent(lanePath) || laneTip(t, r, canaryLaneBranch) != tip {
+		t.Errorf("result = %+v, want the folder gone and the branch kept at %s", res, tip)
+	}
+}
+
+// Commits another branch or a tag holds outlive the folder, so they do not
+// block disposal.
+func TestDisposeKeepBranch_CommitsAnotherRefHolds(t *testing.T) {
+	t.Parallel()
+	for _, ref := range []string{"branch", "tag"} {
+		t.Run(ref, func(t *testing.T) {
+			t.Parallel()
+			r := newWorktreeRepo(t)
+			id, lanePath, _ := r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
+			wtGit(t, lanePath, "checkout", "--detach")
+			commitStableLaneChange(t, lanePath)
+			wtGit(t, lanePath, ref, "holds-head")
+
+			if _, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{KeepBranch: true}); err != nil {
+				t.Fatalf("dispose keep_branch: %v", err)
+			}
+			if worktree.CheckoutPresent(lanePath) || !r.branchExists(t, canaryLaneBranch) {
+				t.Error("want the folder gone and the branch kept")
+			}
+		})
+	}
+}
+
+// force drops commits only the lane's HEAD holds, and the result names that
+// HEAD so they can be recovered.
+func TestDisposeForce_NamesDiscardedHead(t *testing.T) {
+	t.Parallel()
+	for _, keepBranch := range []bool{false, true} {
+		t.Run(fmt.Sprintf("keep_branch=%t", keepBranch), func(t *testing.T) {
+			t.Parallel()
+			r := newWorktreeRepo(t)
+			id, lanePath, _ := r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
+			wtGit(t, lanePath, "checkout", "--detach")
+			commitStableLaneChange(t, lanePath)
+			head := laneTip(t, &wtRepo{mainRoot: lanePath}, "HEAD")
+
+			out, err := r.removeOp(t, map[string]any{"operation": "dispose", "id": id, "force": true, "keep_branch": keepBranch})
+			if err != nil {
+				t.Fatalf("dispose force: %v", err)
+			}
+			if warning, _ := out["warning"].(string); !strings.Contains(warning, head) {
+				t.Errorf("warning %q does not name %s", warning, head)
+			}
+			if worktree.CheckoutPresent(lanePath) {
+				t.Error("lane folder survived")
+			}
+		})
+	}
+}
+
+// With the folder deleted, git's worktree record is all that holds a detached
+// HEAD: keep_branch refuses without force, as remove does.
+func TestDisposeKeepBranch_DeletedFolderWithDetachedCommits(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	id, lanePath, _ := r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
+	wtGit(t, lanePath, "checkout", "--detach")
+	commitStableLaneChange(t, lanePath)
+	head := strings.TrimSpace(wtGit(t, lanePath, "rev-parse", "HEAD"))
+	wtGit(t, r.mainRoot, "worktree", "unlock", lanePath)
+	if err := os.RemoveAll(lanePath); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{KeepBranch: true}); err == nil {
+		t.Fatal("disposed a lane whose record alone holds commits")
+	}
+	assertStableWorktreeResumable(t, r.s.delegateController, id, true)
+
+	res, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{Force: true, KeepBranch: true})
+	if err != nil {
+		t.Fatalf("dispose force: %v", err)
+	}
+	if !strings.Contains(res.Warning, head) {
+		t.Errorf("warning %q does not name %s", res.Warning, head)
+	}
+}
+
+func TestDisposeKeepBranch_HalfRemovedUnmergedLane(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	id, lanePath, _ := r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
+	commitStableLaneChange(t, lanePath)
+	tip := laneTip(t, r, canaryLaneBranch)
+	halfRemoveLane(t, r, lanePath)
+
+	res, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{KeepBranch: true})
+	if err != nil {
+		t.Fatalf("dispose keep_branch: %v", err)
+	}
+	if !res.BranchKept || laneTip(t, r, canaryLaneBranch) != tip {
+		t.Errorf("result = %+v, want the branch kept at %s", res, tip)
+	}
+	sc, err := worktree.ReadSidecar(r.metaDir(t, r.canonicalMain(t)), id)
+	if err != nil || !sc.WorktreeRemoved || sc.TipSHAAtRemoval != tip {
+		t.Errorf("sidecar = %+v err=%v, want a removal record at %s", sc, err, tip)
+	}
+}
+
+func TestDisposeKeepBranch_ToolArgumentAndResult(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	id, lanePath, _ := r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
+	commitStableLaneChange(t, lanePath)
+
+	// removeOp runs any manage_worktree operation; the argument overrides it.
+	out, err := r.removeOp(t, map[string]any{"operation": "dispose", "id": id, "keep_branch": true})
+	if err != nil {
+		t.Fatalf("dispose keep_branch: %v", err)
+	}
+	if out["branch"] != canaryLaneBranch || out["branch_kept"] != true {
+		t.Errorf("tool result = %v, want branch %s kept", out, canaryLaneBranch)
+	}
+	if worktree.CheckoutPresent(lanePath) || !r.branchExists(t, canaryLaneBranch) {
+		t.Error("want the folder gone and the branch kept")
+	}
+}
+
+// keep_branch on a lane whose folder is already gone.
+
+// deleteLaneFolder removes the folder by hand, leaving git's locked record.
+func deleteLaneFolder(t *testing.T, lanePath string) {
+	t.Helper()
+	if err := os.RemoveAll(lanePath); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func hasWorktreeRecord(t *testing.T, r *wtRepo, lanePath string) bool {
+	t.Helper()
+	porcelain := worktree.ParsePorcelain(wtGit(t, r.mainRoot, "worktree", "list", "--porcelain"))
+	_, ok := worktree.EntryAt(porcelain, lanePath)
+	return ok
+}
+
+func TestDisposeKeepBranch_DeletedFolderReleasesTheBranch(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	id, lanePath, _ := r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
+	commitStableLaneChange(t, lanePath)
+	deleteLaneFolder(t, lanePath)
+
+	var childID string
+	for _, snap := range r.s.delegateController.ownedStableWorktreeSnapshots(r.s) {
+		if snap.delegateID == id {
+			childID = snap.descriptor.ChildSessionID
+			break
+		}
+	}
+	if childID == "" {
+		t.Fatal("seeded lane did not record a child session ID")
+	}
+	parentScratch, err := sandbox.OpenSessionScratch("", r.s.scratchTreeRootID(), r.s.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(parentScratch.Dir, "keep.txt"), []byte("parent"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = parentScratch.Retain()
+	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(parentScratch.Dir)) })
+	childScratch, err := sandbox.OpenSessionScratch("", r.s.scratchTreeRootID(), childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(childScratch.Dir, "work.txt"), []byte("child"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = childScratch.Retain()
+
+	if _, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{KeepBranch: true}); err != nil {
+		t.Fatalf("dispose keep_branch: %v", err)
+	}
+	if hasWorktreeRecord(t, r, lanePath) {
+		t.Fatal("git still records the dead worktree")
+	}
+	if _, err := os.Lstat(childScratch.Dir); !os.IsNotExist(err) {
+		t.Errorf("deleted-checkout keep_branch left child scratch %s: %v", childScratch.Dir, err)
+	}
+	if _, err := os.Stat(filepath.Join(parentScratch.Dir, "keep.txt")); err != nil {
+		t.Errorf("deleted-checkout keep_branch removed parent scratch: %v", err)
+	}
+	wtGit(t, r.mainRoot, "checkout", canaryLaneBranch)
+}
+
+func TestDisposeKeepBranch_DeletedFolderKeepsAForeignLock(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	id, lanePath, _ := r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
+	wtGit(t, r.mainRoot, "worktree", "unlock", lanePath)
+	wtGit(t, r.mainRoot, "worktree", "lock", "--reason", "someone else's", lanePath)
+	deleteLaneFolder(t, lanePath)
+
+	if _, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{KeepBranch: true}); err != nil {
+		t.Fatalf("dispose keep_branch: %v", err)
+	}
+	if !hasWorktreeRecord(t, r, lanePath) || !r.branchExists(t, canaryLaneBranch) {
+		t.Error("want the foreign-locked record and the branch left alone")
+	}
+}
+
+// A retry after a disposal that died before writing its removal record.
+func TestDisposeKeepBranch_AlreadyDisposedWithoutRecordKeepsTheBranch(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	// No commits: the branch is merged, which plain disposal deletes.
+	id, lanePath, _ := r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
+	halfRemoveLane(t, r, lanePath)
+	if _, _, _, err := r.s.delegateController.closeStableWorktreeResumability(r.s, id, stableWorktreeDisposalReason, false); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{KeepBranch: true})
+	if err != nil {
+		t.Fatalf("dispose keep_branch: %v", err)
+	}
+	if !res.BranchKept || !r.branchExists(t, canaryLaneBranch) {
+		t.Errorf("result = %+v, want the branch kept", res)
+	}
+}
+
+// When git cannot confirm the branch, keep_branch reports that and deletes
+// nothing.
+func TestDisposeKeepBranch_HalfRemovedBranchCheckFailureDeletesNothing(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	failure := errors.New("git broke")
+	var deleted bool
+	run := worktree.GitRunner(func(args ...string) (string, error) {
+		deleted = deleted || slices.Contains(args, "-D")
+		if slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "refs/heads/") }) {
+			return "", failure
+		}
+		return "", nil
+	})
+	metaDir := t.TempDir()
+	lane := isolationLane{delegateID: "dlg_x", path: "/gone", branch: "work", keepBranch: true}
+	if err := worktree.WriteSidecarExcl(metaDir, "dlg_x", worktree.Sidecar{Name: "dlg_x"}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := s.worktreeRuntime().KeepHalfRemovedBranch(run, execenv.NewLocalExecutionEnvironment(t.TempDir()), lane.toWorktree(), metaDir)
+	if !errors.Is(err, failure) {
+		t.Errorf("err = %v, want the git failure", err)
+	}
+	if deleted {
+		t.Error("keep_branch deleted the branch")
+	}
+	if _, err := worktree.ReadSidecar(metaDir, "dlg_x"); err != nil {
+		t.Errorf("the lane's record is gone: %v", err)
+	}
+}
+
+// A disposal can die after it closed the delegate and before it released the
+// lock. Disposing again still clears git's record of the deleted folder.
+func TestDispose_AlreadyDisposedClearsItsOwnLock(t *testing.T) {
+	t.Parallel()
+	for _, keepBranch := range []bool{false, true} {
+		t.Run(fmt.Sprintf("keep_branch=%t", keepBranch), func(t *testing.T) {
+			t.Parallel()
+			r := newWorktreeRepo(t)
+			id, lanePath, _ := r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
+			if _, _, _, err := r.s.delegateController.closeStableWorktreeResumability(r.s, id, stableWorktreeDisposalReason, false); err != nil {
+				t.Fatal(err)
+			}
+			deleteLaneFolder(t, lanePath)
+
+			if _, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{KeepBranch: keepBranch}); err != nil {
+				t.Fatalf("dispose: %v", err)
+			}
+			if hasWorktreeRecord(t, r, lanePath) {
+				t.Error("git still records the dead worktree")
+			}
+			if r.branchExists(t, canaryLaneBranch) != keepBranch {
+				t.Errorf("branch kept = %t, want %t", !keepBranch, keepBranch)
+			}
+		})
+	}
+}
+
+// A worktree someone adds for the kept branch, where the lane was, is theirs.
+func TestDispose_AgainKeepsAWorktreeAddedForTheKeptBranch(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	id, lanePath, _ := r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
+	if _, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{KeepBranch: true}); err != nil {
+		t.Fatalf("dispose keep_branch: %v", err)
+	}
+	wtGit(t, r.mainRoot, "worktree", "add", lanePath, canaryLaneBranch)
+
+	for _, opts := range []worktree.DisposeOptions{{}, {KeepBranch: true}, {Force: true, ForceDirty: true}} {
+		_, _ = r.s.worktreeDispose(context.Background(), id, opts)
+		if !worktree.CheckoutPresent(lanePath) || !hasWorktreeRecord(t, r, lanePath) || !r.branchExists(t, canaryLaneBranch) {
+			t.Fatalf("dispose %+v took a worktree that is not the delegate's", opts)
+		}
+	}
+}
+
+// The divergent-branch lifecycle canary (the delegate-lane branch-names
+// design): one lane shape — a git branch that differs from its directory name —
+// driven through every branch-acting disposal surface. Every test cuts its lane
+// on a mnemonic branch and asserts the surface deletes or reports THAT branch,
+// never the delegate id, so a surface that regresses to the name fails
+// behaviorally. This is the only enforcement available for a rule the Go
+// compiler cannot check.
+//
+// REAL git throughout: each assertion is a registry or ref effect (a branch
+// deleted, a worktree deregistered, a sidecar removed) only git can produce —
+// exactly what the divergent shape stresses, because the branch the surface
+// must act on is not the name it addresses the lane by.
+
+const canaryLaneBranch = "canary-mnemonic-lane"
+
+// halfRemoveLane takes a LOCKED lane out of band down to the half-removed
+// residue shape: worktree gone, branch and sidecar remain (a crash between `git
+// worktree remove` and the branch delete).
+func halfRemoveLane(t *testing.T, r *wtRepo, lanePath string) {
+	t.Helper()
+	wtGit(t, r.mainRoot, "worktree", "unlock", lanePath)
+	wtGit(t, r.mainRoot, "worktree", "remove", "--force", "--", lanePath)
+}
+
+func assertCanaryLaneGone(t *testing.T, r *wtRepo, delegateID, lanePath string) {
+	t.Helper()
+	assertNoDelegateLane(t, r, delegateID, lanePath)
+	if r.branchExists(t, canaryLaneBranch) {
+		t.Error("the named branch survived")
+	}
+}
+
+// The full-lane dispose arm must delete the named branch and report it.
+func TestDelegateLaneBranchCanary_DisposeFullLane(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	id, lanePath, _ := r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
+
+	res, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{})
+	if err != nil {
+		t.Fatalf("dispose: %v", err)
+	}
+	if res.Branch != canaryLaneBranch {
+		t.Errorf("result Branch = %q, want %q", res.Branch, canaryLaneBranch)
+	}
+	assertCanaryLaneGone(t, r, id, lanePath)
+}
+
+// A lane record that never resolved its branch (a future caller's omission)
+// must not let the mechanics delete the sidecar and strand the real branch
+// behind it: nothing is touched, and the lane stays exactly as it was.
+func TestDelegateLaneBranchCanary_UnresolvedBranchLeavesLaneForSweep(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	id, lanePath, _ := r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
+
+	local := r.s.currentEnv().(*execenv.LocalExecutionEnvironment)
+	controlEnv, _, done, ok := worktree.LaneControlEnv(local, r.s.currentStateDir(), lanePath)
+	if !ok {
+		t.Fatal("LaneControlEnv failed")
+	}
+	defer done()
+	run := r.s.newWorktreeGitRunner(context.Background(), controlEnv)
+	metaDir := r.metaDir(t, r.canonicalMain(t))
+	entry, lockErr := worktree.ReadEntry(run, lanePath)
+	if lockErr != nil || !entry.Locked {
+		t.Fatalf("lock state: locked=%v err=%v", entry.Locked, lockErr)
+	}
+	st := entry.LockState(r.s.id, id)
+
+	outcome, _ := r.s.worktreeRuntime().DisposeUnchangedLaneMechanics(run, controlEnv, st, worktree.IsolationLane{DelegateID: id, Path: lanePath}, metaDir, downgradeUnlockKeep, false, r.s.worktree.Seams.DisposeBeforeRemove)
+
+	if outcome != laneDeclined {
+		t.Fatalf("outcome = %v, want laneDeclined (nothing touched)", outcome)
+	}
+	if !r.lanePresent(lanePath) {
+		t.Error("the lane directory was touched")
+	}
+	if !r.branchExists(t, canaryLaneBranch) {
+		t.Error("the named branch was touched")
+	}
+	if _, err := worktree.ReadSidecar(metaDir, id); err != nil {
+		t.Errorf("the sidecar was deleted: %v", err)
 	}
 }

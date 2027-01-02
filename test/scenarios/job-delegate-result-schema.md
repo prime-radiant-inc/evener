@@ -221,9 +221,9 @@ own `transcript_ref`, the `delegate_send` result, or `delegates.jsonl`.
   `wait_ignored_reason`; retry the same follow-up after DLG1's terminal
   notification instead of treating the refusal as schema loss. The race
   guarantee is pinned by
-  `agent/delegate_resource_runtime_test.go#TestDelegateResourceRuntime_PositiveWaitCannotSteerAfterIdleToRunningTransition`
+  `agent/delegate_resource_bootstrap_test.go#TestDelegateResourceRuntime_PositiveWaitCannotSteerAfterIdleToRunningTransition`
   and the tool-facing fields by
-  `agent/delegate_resource_tools_test.go#TestDelegateTools_LiveSteerRejectsIgnoredWait`,
+  `agent/delegate_resource_runtime_test.go#TestDelegateTools_LiveSteerRejectsIgnoredWait`,
   which asserts the positive-wait running-target refusal (`call.IsError` and
   `call.Output == "target_busy"`).
   By contrast, a zero/omitted-wait send to a running delegate may live-steer:
@@ -231,7 +231,7 @@ own `transcript_ref`, the `delegate_send` result, or `delegates.jsonl`.
   `delegate_id`, `type`, `status:"running"`, `action:"steered"`, and
   `running_in_background:true`, with no successor generation. That branch is
   pinned by
-  `agent/delegate_resource_runtime_test.go#TestDelegateResourceRuntime_RunningSendDoesNotStartSuccessor`.
+  `agent/delegate_resource_bootstrap_test.go#TestDelegateResourceRuntime_RunningSendDoesNotStartSuccessor`.
   Once DLG1 is terminal, the positive-wait send takes the idle
   `ReserveStart`/`CommitStart` path and may return the normal completed or
   timed-out started result described above; it is not a live-steer result.
