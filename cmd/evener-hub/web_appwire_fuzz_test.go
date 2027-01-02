@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,61 +11,23 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
-	authopenai "primeradiant.com/evener/auth/openai"
 	"primeradiant.com/evener/fuzz/schemagen"
 	"primeradiant.com/evener/fuzz/typegen"
 	"primeradiant.com/evener/internal/appserver"
-	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/internal/selfupdate"
 )
 
-// errSandboxAuthOffline is returned by the sandbox's stubbed OAuth network
-// seams. A device/login handler that reaches a real provider call gets this
-// instead, so the fuzz can never dial an issuer.
-var errSandboxAuthOffline = errors.New("sandbox: auth network disabled")
-
-// installSandboxAuthSeam points a freshly built hub auth controller at contained
-// temp dirs and replaces its four OAuth network seams with offline stubs, so the
-// device/login methods (and the instances controller, which shares this auth
-// controller's stateDir + creds store) exercise their real logic without ever
-// dialing a provider or writing into the real OAuth state/credentials files. The
-// hook is default-off in production (newHubAuthControllerWithStore leaves it nil);
-// the test sets it before the hub is built and clears it on cleanup.
-//
-// It returns the path of a path-traversal canary: a .json file planted ONE LEVEL
-// ABOVE the contained OAuth state dir. evener/instance/remove forwards its fuzzed
-// name into authopenai.DeleteAuth, which joins it straight into a filesystem path
-// (stateDir/auth/<name>.json); a name like "../../canary" therefore resolves to
-// this canary. The oracle re-arms it before every input and fails if a handler
-// deleted it — that is an arbitrary-file-deletion path escape.
-func installSandboxAuthSeam(tb testing.TB) (canaryPath string) {
+// plantSandboxCanary writes a .json canary one level above the sandbox's OAuth
+// state dir (Root/state). evener/instance/remove forwards its fuzzed name into
+// authopenai.DeleteAuth, which joins it into stateDir/auth/<name>.json; a name
+// like "../../canary" resolves to this canary. The oracle re-arms it before
+// every input and fails if a handler deleted it.
+func plantSandboxCanary(tb testing.TB, root string) string {
 	tb.Helper()
-	base := tb.TempDir()
-	stateDir := filepath.Join(base, "state")
-	credsPath := filepath.Join(base, "credentials.toml")
-	canaryPath = filepath.Join(base, "canary.json")
+	canaryPath := filepath.Join(root, "canary.json")
 	if err := os.WriteFile(canaryPath, []byte("canary"), 0o600); err != nil {
 		tb.Fatal(err)
 	}
-	hubAuthControllerSetup = func(c *hubAuthController) {
-		c.stateDir = stateDir
-		if store, err := credentials.LoadStore(credsPath); err == nil {
-			c.creds = store
-		}
-		c.requestDeviceCode = func(context.Context, *http.Client, authopenai.Config) (authopenai.DeviceCode, error) {
-			return authopenai.DeviceCode{UserCode: "FUZZ", VerificationURL: "http://sandbox.invalid", Interval: time.Second}, nil
-		}
-		c.pollDeviceOnce = func(context.Context, *http.Client, authopenai.Config, authopenai.DeviceCode) (authopenai.DeviceCodeSuccess, bool, error) {
-			return authopenai.DeviceCodeSuccess{}, true, nil // always pending: never exchanges, never writes
-		}
-		c.exchangeDevice = func(context.Context, *http.Client, authopenai.Config, string, string) (authopenai.TokenSet, error) {
-			return authopenai.TokenSet{}, errSandboxAuthOffline
-		}
-		c.exchangeCode = func(context.Context, *http.Client, authopenai.Config, authopenai.TokenExchangeRequest) (authopenai.TokenSet, error) {
-			return authopenai.TokenSet{}, errSandboxAuthOffline
-		}
-	}
-	tb.Cleanup(func() { hubAuthControllerSetup = nil })
 	return canaryPath
 }
 
@@ -186,10 +146,10 @@ func pinSandboxCWD(raw []byte, cwd string) []byte {
 // this target.
 func FuzzAppWireDispatch(f *testing.F) {
 	stubSelfUpdate(f)
-	canary := installSandboxAuthSeam(f)
 	deny := installDenyTransport(f)
 
 	s := newSandbox(f)
+	canary := plantSandboxCanary(f, s.Root)
 	router := s.Web.appRPC.Router()
 	methods := hubMethodNames()
 	paramsReg := buildParamsRegistry()

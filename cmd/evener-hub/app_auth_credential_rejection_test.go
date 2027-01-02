@@ -89,7 +89,7 @@ func newRejectionController(t *testing.T, client credentialProbeClient) (*hubAut
 	if err := holder.Reload(); err != nil {
 		t.Fatalf("registry: %v", err)
 	}
-	c := newHubAuthControllerWithStore(t.TempDir(), store)
+	c := newHubAuthControllerWithOptions(t.TempDir(), AuthOptions{Store: store})
 	c.stateDir = stateDir
 	c.reg = holder
 	c.credentialTestLoader = func(string, bool) (credentialProbeClient, error) { return client, nil }

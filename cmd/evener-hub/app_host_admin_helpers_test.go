@@ -3,7 +3,6 @@ package hub
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net"
 	"sync"
 	"testing"
@@ -12,6 +11,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 )
 
 // hostAdminCall is one request the scripted remote hub received.
@@ -237,16 +237,7 @@ func okReply() hostAdminReply {
 
 func assertWireCode(t *testing.T, err error, want int) {
 	t.Helper()
-	if err == nil {
-		t.Fatalf("expected a wire error with code %d, got nil", want)
-	}
-	var wire appwire.WireError
-	if !errors.As(err, &wire) {
-		t.Fatalf("error = %T %v, want appwire.WireError", err, err)
-	}
-	if wire.Code != want {
-		t.Fatalf("wire code = %d (%s), want %d", wire.Code, wire.Message, want)
-	}
+	hubtest.AssertWireCode(t, err, want)
 }
 
 // waitHostSubscribers waits until source reports want live host-level

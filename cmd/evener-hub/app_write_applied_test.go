@@ -858,7 +858,7 @@ func TestInstances_AppliedMarkerBelongsToTheCallThatWrote(t *testing.T) {
 // every other client's provider list stale.
 func TestAuth_LoginCompleteWhoseStatusReadFailsIsStillApplied(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
-	ctrl := newHubAuthController()
+	ctrl := newHubAuthControllerWithOptions("", AuthOptions{})
 	ctrl.stateDir = t.TempDir()
 	attachTestRegistry(t, ctrl)
 	ctrl.cfg = authopenai.Config{IssuerBaseURL: "https://auth.example.test"}
@@ -898,16 +898,31 @@ func TestAuth_LoginCompleteWhoseStatusReadFailsIsStillApplied(t *testing.T) {
 		return realLoad(dir, name)
 	}
 
+	var commits []authCommitted
+	ctrl.OnCommitted(func(committed authCommitted) {
+		commits = append(commits, committed)
+	})
+
 	_, err = ctrl.LoginComplete(context.Background(), appwire.AuthLoginCompleteParams{
-		Provider:    "openai-codex",
-		FlowID:      start.FlowID,
-		RedirectURL: "http://localhost:1455/auth/callback?code=auth-code&state=" + url.QueryEscape(state),
+		Provider:       "openai-codex",
+		FlowID:         start.FlowID,
+		OriginClientId: "tab-a",
+		RedirectURL:    "http://localhost:1455/auth/callback?code=auth-code&state=" + url.QueryEscape(state),
 	})
 	if err == nil {
 		t.Fatal("LoginComplete = nil, want the failed status read reported")
 	}
 	if !hubcore.WriteDidApply(err) {
 		t.Fatalf("LoginComplete = %v (%T), want an applied write: the record is already saved", err, err)
+	}
+	if len(commits) != 1 {
+		t.Fatalf("OnCommitted calls = %d, want 1: an applied write whose status read failed must still commit for broadcasts", len(commits))
+	}
+	if !hubcore.WriteDidApply(commits[0].Err) {
+		t.Fatalf("committed Err = %v (%T), want hubcore.ErrWriteApplied", commits[0].Err, commits[0].Err)
+	}
+	if commits[0].OriginClientID != "tab-a" {
+		t.Fatalf("committed OriginClientID = %q, want %q", commits[0].OriginClientID, "tab-a")
 	}
 	// Read through the real loader, so this is the state directory's answer and
 	// not the failing hook's: without a saved record this would not be the

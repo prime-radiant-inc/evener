@@ -102,7 +102,7 @@ func TestAuth_KeyResolutionHappensBeforeTheCredentialLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadStore: %v", err)
 	}
-	c := newHubAuthControllerWithStore(stateDir, store)
+	c := newHubAuthControllerWithOptions(stateDir, AuthOptions{Store: store})
 	attachTestRegistry(t, c)
 
 	// The assertion a client of the credentials pane sends, asked before the
@@ -143,7 +143,7 @@ func TestAuth_ConditionalSetResolvesTheKeyBeforeTheCredentialLock(t *testing.T) 
 	if err != nil {
 		t.Fatalf("LoadStore: %v", err)
 	}
-	c := newHubAuthControllerWithStore(stateDir, store)
+	c := newHubAuthControllerWithOptions(stateDir, AuthOptions{Store: store})
 	attachTestRegistry(t, c)
 
 	probe := installKeyResolutionProbe(t, namedLock{name: "the credential lock (credMu)", lock: &c.credMu})

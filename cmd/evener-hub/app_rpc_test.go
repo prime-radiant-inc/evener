@@ -980,8 +980,9 @@ func TestHubRPCTestServerGivesEachTestItsOwnRoots(t *testing.T) {
 }
 
 // TestHubRPCTestServerGivesEachTestItsOwnCredentials pins the credential half
-// of the same contract. newHubAuthControllerWithStore ignores its state-root
-// argument, so a nil CredsStore lands on the process-wide XDG-derived
+// of the same contract. newHubAuthControllerWithOptions ignores its state-root
+// argument when Store is nil only if stateRoot is empty, so a nil CredsStore
+// without an owned root can land on the process-wide XDG-derived
 // credentials.toml: two parallel tests calling evener/auth/apiKey/set read
 // each other's keys, and one calling apiKey/clear wipes the other's.
 func TestHubRPCTestServerGivesEachTestItsOwnCredentials(t *testing.T) {
@@ -1034,8 +1035,8 @@ func TestBareHubConfigKeepsAuthStateUnderItsHubStateRoot(t *testing.T) {
 	if got, want := auth.creds.Path(), filepath.Join(filepath.Dir(root), "credentials.toml"); got != want {
 		t.Fatalf("credential store = %q, want the store beside the owned auth root %q", got, want)
 	}
-	if key := endpointFingerprintKey(auth.stateDir); len(key) == 0 {
-		t.Fatal("auth state dir did not yield an endpoint fingerprint key")
+	if _, err := auth.Status(appwire.AuthStatusParams{Provider: "openai"}); err != nil {
+		t.Fatalf("Status(openai): %v", err)
 	}
 	info, err := os.Stat(filepath.Join(root, endpointFingerprintKeyFile))
 	if err != nil {
@@ -1191,7 +1192,7 @@ func TestHubRPCRegistersExpectedHandlerSet(t *testing.T) {
 	dir := t.TempDir()
 	tomlPath := writeProvidersToml(t, dir, "[providers.my-openai]\nbase = \"openai\"\napi_key = \"sk-inline\"\n")
 	// One store for the registry and the auth controller both: a nil CredsStore
-	// makes newHubAuthControllerWithStore fall back to the on-disk default
+	// makes newHubAuthControllerWithOptions fall back to the on-disk default
 	// store under the ambient HOME/XDG env, which the whole package shares.
 	credsStore := newTestCredentialsStore(t)
 	var liveModelsCalled atomic.Bool

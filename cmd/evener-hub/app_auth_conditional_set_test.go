@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	authopenai "primeradiant.com/evener/auth/openai"
 	"primeradiant.com/evener/auth/openai/oaitest"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -752,7 +753,7 @@ func TestAuth_ConditionalSetRefusesWhenTheRevisionKeyIsUnavailable(t *testing.T)
 		if err == nil {
 			t.Fatalf("ApiKeyConditionalSet landed a key with no usable revision key (ExpectedRevision=%q)", expected)
 		}
-		assertWireCode(t, err, appwire.CodeConflict)
+		hubtest.AssertWireCode(t, err, appwire.CodeConflict)
 	}
 	if value, ok := loadStoredKey(t, dir, "work-ant"); ok {
 		t.Fatalf("stored key = %q, want nothing written while the revision cannot be keyed", value)
@@ -888,7 +889,7 @@ base_url = "http://127.0.0.1:10/v1"
 	if err == nil {
 		t.Fatal("ApiKeyConditionalSet applied a write carrying a stale ExpectedRevision; it must be refused")
 	}
-	assertWireCode(t, err, appwire.CodeConflict)
+	hubtest.AssertWireCode(t, err, appwire.CodeConflict)
 
 	// Nothing was written: the concurrent actor's key survives.
 	value, ok := loadStoredKey(t, dir, "work-ant")
@@ -927,7 +928,7 @@ func TestAuth_ApiKeyConditionalSet_RefusesStaleSource(t *testing.T) {
 	if err == nil {
 		t.Fatal("ApiKeyConditionalSet applied a write carrying a stale ExpectedSource; it must be refused")
 	}
-	assertWireCode(t, err, appwire.CodeConflict)
+	hubtest.AssertWireCode(t, err, appwire.CodeConflict)
 	if value, ok := loadStoredKey(t, dir, "work-ant"); !ok || value != "sk-other" {
 		t.Fatalf("stored key = %q present=%v, want the concurrent actor's sk-other", value, ok)
 	}
@@ -1140,7 +1141,7 @@ func TestAuth_ApiKeyConditionalSet_RefusesAStaleViewOfANonKeyCapableScheme(t *te
 	}); err == nil {
 		t.Fatal("ApiKeyConditionalSet applied a write carrying the stale revision of a scheme that has since become key-capable")
 	} else {
-		assertWireCode(t, err, appwire.CodeConflict)
+		hubtest.AssertWireCode(t, err, appwire.CodeConflict)
 	}
 	if _, has := loadStoredKey(t, dir, "gateway"); has {
 		t.Fatal("a key was stored for an instance whose observed configuration no longer matched")
@@ -1223,7 +1224,7 @@ func TestAuth_ApiKeyConditionalSet_RejectsEmptyValue(t *testing.T) {
 	if err == nil {
 		t.Fatal("ApiKeyConditionalSet accepted an empty value")
 	}
-	assertWireCode(t, err, appwire.CodeInvalidParams)
+	hubtest.AssertWireCode(t, err, appwire.CodeInvalidParams)
 }
 
 // TestAuth_ApiKeyConditionalSet_SkippedSetDoesNotReload pins the write-only

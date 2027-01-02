@@ -515,7 +515,7 @@ func TestAuth_DevicePollRestartsAFlowWhoseKeyWasLost(t *testing.T) {
 // not land on a destination the user did not sign in for.
 func TestAuth_CopilotDevicePollRefusesARecordForAnEndpointThatMoved(t *testing.T) {
 	ctrl, transport, now := newCopilotDeviceTestController(t, copilotEndpointToml)
-	transport.polls = []string{`{"access_token":"github-access-token","token_type":"bearer","scope":"read:user"}`}
+	transport.Polls = []string{`{"access_token":"github-access-token","token_type":"bearer","scope":"read:user"}`}
 	flowID := startCopilotDeviceFlow(t, ctrl, "work")
 	renameProvidersEntry(t, ctrl, ctrl.providersConfigPath, copilotMovedEndpointToml)
 	*now = now.Add(5 * time.Second)
@@ -524,7 +524,7 @@ func TestAuth_CopilotDevicePollRefusesARecordForAnEndpointThatMoved(t *testing.T
 	if !errors.Is(err, errEndpointMoved) {
 		t.Fatalf("DevicePoll = %v, want the refusal for the endpoint the flow was started on", err)
 	}
-	if calls := transport.callCount("/login/oauth/access_token"); calls != 1 {
+	if calls := transport.CallCount("/login/oauth/access_token"); calls != 1 {
 		t.Fatalf("GitHub poll calls = %d, want 1: the refusal lands after the poll, before the save", calls)
 	}
 	if _, err := githubcopilot.LoadAuth(ctrl.stateDir, "work"); !errors.Is(err, githubcopilot.ErrAuthNotFound) {
@@ -541,7 +541,7 @@ func TestAuth_CopilotDeviceStartRefusesADestinationItCannotKey(t *testing.T) {
 
 	_, err := ctrl.DeviceStart(context.Background(), appwire.AuthDeviceStartParams{Provider: "work"})
 	assertFlowEndpointRefusal(t, err)
-	if calls := transport.callCount("/login/device/code"); calls != 0 {
+	if calls := transport.CallCount("/login/device/code"); calls != 0 {
 		t.Fatalf("device-code requests = %d, want 0 before the unkeyable refusal", calls)
 	}
 }
@@ -553,7 +553,7 @@ func TestAuth_CopilotDeviceStartRefusesADestinationItCannotKey(t *testing.T) {
 // completes.
 func TestAuth_CopilotDevicePollRestartsAFlowWhoseKeyWasLost(t *testing.T) {
 	ctrl, transport, now := newCopilotDeviceTestController(t, copilotEndpointToml)
-	transport.polls = []string{
+	transport.Polls = []string{
 		`{"access_token":"github-access-token","token_type":"bearer","scope":"read:user"}`,
 		`{"access_token":"github-access-token-2","token_type":"bearer","scope":"read:user"}`,
 	}

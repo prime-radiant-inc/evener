@@ -74,7 +74,7 @@ func retainedProviderFixture(t *testing.T, config string) *instancesFixture {
 // assertPublishesSecrets checks that a child started with env masks each path.
 func assertPublishesSecrets(t *testing.T, env []string, paths ...string) {
 	t.Helper()
-	values := envToMap(env)
+	values := hubcore.EnvToMap(env)
 	lookup := func(name string) (string, bool) { v, ok := values[name]; return v, ok }
 	secrets := userdirs.ProviderCredentialPaths(lookup, "")
 	for _, want := range paths {
@@ -149,7 +149,7 @@ func TestNeverLoadedProviderFilePublishesItsOriginal(t *testing.T) {
 
 func loadChildRegistry(t *testing.T, env []string) *registry.Registry {
 	t.Helper()
-	values := envToMap(env)
+	values := hubcore.EnvToMap(env)
 	store, err := credentials.LoadStore(values["EVENER_CREDENTIALS_CONFIG"])
 	if err != nil {
 		t.Fatal(err)

@@ -21,7 +21,6 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/internal/credentials"
-	"primeradiant.com/evener/internal/testswap"
 	"primeradiant.com/evener/llm/registry"
 )
 
@@ -528,7 +527,7 @@ func TestCopilotReloadKeepsConnectionAndRosterBesideGatewayGeneration(t *testing
 func TestCopilotDeviceLoginDoesNotEchoItsOwnRecordWrite(t *testing.T) {
 	f := newInstancesFixture(t, nil)
 	transport := newCopilotDeviceTransport()
-	transport.polls = []string{
+	transport.Polls = []string{
 		`{"error":"authorization_pending"}`,
 		`{"access_token":"github-access-token","token_type":"bearer","scope":"read:user"}`,
 	}
@@ -539,19 +538,16 @@ func TestCopilotDeviceLoginDoesNotEchoItsOwnRecordWrite(t *testing.T) {
 		defer clockMu.Unlock()
 		now = next
 	}
-	previous := hubAuthControllerSetup
-	hubAuthControllerSetup = func(c *hubAuthController) {
-		c.client = &http.Client{Transport: transport}
-		c.copilotService = githubcopilot.NewService(c.copilotCfg, c.client)
-		c.now = func() time.Time {
+	hub, web := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{
+		Registry:            f.ctl.reg,
+		ProvidersConfigPath: f.tomlPath,
+		CredsStore:          f.store,
+		AuthHTTPClient:      &http.Client{Transport: transport},
+		AuthNow: func() time.Time {
 			clockMu.Lock()
 			defer clockMu.Unlock()
 			return now
-		}
-	}
-	t.Cleanup(func() { hubAuthControllerSetup = previous })
-	hub, web := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{
-		Registry: f.ctl.reg, ProvidersConfigPath: f.tomlPath, CredsStore: f.store,
+		},
 	})
 	defer hub.Close()
 	// Startup observations belong to the process, not to this client.
@@ -598,10 +594,9 @@ func TestCopilotDeviceLoginDoesNotEchoItsOwnRecordWrite(t *testing.T) {
 	}
 }
 
-// Not parallel: swaps providerReloadNow.
 func TestProviderFileBacksOffUnchangedFailuresAndRecoversOnEdit(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	testswap.Swap(t, &providerReloadNow, func() time.Time { return now })
 
 	dir := t.TempDir()
 	path := writeProvidersToml(t, dir, "[providers.work\n")
@@ -614,7 +609,11 @@ func TestProviderFileBacksOffUnchangedFailuresAndRecoversOnEdit(t *testing.T) {
 	if err := reg.Reload(); err == nil {
 		t.Fatal("invalid startup unexpectedly loaded")
 	}
-	ctl := &hubInstancesController{reg: reg, providersConfigPath: path}
+	ctl := newHubInstancesController(InstancesConfig{
+		Registry:            reg,
+		ProvidersConfigPath: path,
+		Now:                 func() time.Time { return now },
+	})
 
 	// Initial observation sees fileChanged == true and reloads once.
 	before := loads
