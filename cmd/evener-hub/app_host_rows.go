@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hosts"
 )
 
 // hostOnline reports whether host currently has a live channel. It reads the
@@ -105,7 +106,7 @@ func (m *hubHostManager) hostRow(ctx context.Context, host hostreg.Host) appwire
 	// the retention below keeps the previously known values for the fields
 	// whose lookup failed instead of blanking them with the failed read's
 	// empties.
-	var validity hostFactsValidity
+	var validity hosts.FactsValidity
 	var (
 		client   *appwire.Client
 		attached bool
@@ -128,7 +129,7 @@ func (m *hubHostManager) hostRow(ctx context.Context, host hostreg.Host) appwire
 				// retain it.
 				fileInput := hs.Features.FileInput
 				row.FileInput = &fileInput
-				validity.handshake = true
+				validity.Handshake = true
 			}
 		}
 		if m.cfg.facts != nil {
@@ -136,7 +137,7 @@ func (m *hubHostManager) hostRow(ctx context.Context, host hostreg.Host) appwire
 				row.HubVersion = facts.HubVersion
 				row.OS = facts.OS
 				row.Arch = facts.Arch
-				validity.facts = true
+				validity.Facts = true
 			}
 			// A facts-read failure keeps the row attached: the dial
 			// the attach already completed is authoritative
@@ -179,9 +180,9 @@ func (m *hubHostManager) hostRow(ctx context.Context, host hostreg.Host) appwire
 	// re-recorded on the next row build.
 	m.cfg.mu.Lock()
 	if m.hostEntryCurrent(host) && !m.isMutating(host.Name) {
-		m.cfg.state.apply(&row, host.Generation)
+		m.cfg.state.Apply(&row, host.Generation)
 		if row.Attached {
-			m.cfg.state.recordKnown(row, validity, host.Generation)
+			m.cfg.state.RecordKnown(row, validity, host.Generation)
 		}
 	}
 	m.cfg.mu.Unlock()

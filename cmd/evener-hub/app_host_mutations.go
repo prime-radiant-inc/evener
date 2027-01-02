@@ -40,6 +40,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hosts"
 )
 
 // teardownCommittedArm renders the union's teardown-failure arm for one
@@ -366,7 +367,7 @@ func (m *hubHostManager) AddResult(ctx context.Context, params appwire.HostAddPa
 	if _, ok := m.cfg.hosts.Get(entry.Name); ok {
 		return appwire.HostMutationResult{}, appwire.InvalidParams(fmt.Sprintf("host %q: %v", entry.Name, hostreg.ErrDuplicateHost))
 	}
-	priorState := m.cfg.state.detach(entry.Name)
+	priorState := m.cfg.state.Detach(entry.Name)
 	if m.testOnlyParkInCommit != nil {
 		// The park lands after the retained-state reset and before the first
 		// store take: that is the window a concurrent attach's lifecycle event
@@ -377,7 +378,7 @@ func (m *hubHostManager) AddResult(ctx context.Context, params appwire.HostAddPa
 	reAddedFromTombstone := m.cfg.store.hasTombstone(entry.Name)
 	identity, err := m.cfg.hosts.Stamp(entry)
 	if err != nil {
-		m.cfg.state.restore(entry.Name, priorState)
+		m.cfg.state.Restore(entry.Name, priorState)
 		return appwire.HostMutationResult{}, err
 	}
 	entry = stampedEntry(entry, identity)
@@ -406,7 +407,7 @@ func (m *hubHostManager) AddResult(ctx context.Context, params appwire.HostAddPa
 	plan.reconcileFingerprint, _ = hubTOMLFingerprintAt(m.cfg.configPath)
 	if err := m.stageCommit(plan, m.nowTime()); err != nil {
 		err = m.compensateStagedWrite(plan, prev, err)
-		m.cfg.state.restore(entry.Name, priorState)
+		m.cfg.state.Restore(entry.Name, priorState)
 		return appwire.HostMutationResult{}, err
 	}
 	// The add's runtime transition is the registry insert below, and it has no
@@ -423,7 +424,7 @@ func (m *hubHostManager) AddResult(ctx context.Context, params appwire.HostAddPa
 		return m.compensateStagedCommit(plan, prev, priorState, err)
 	}
 	if err := m.addHostToRegistry(entry); err != nil {
-		m.cfg.state.restore(entry.Name, priorState)
+		m.cfg.state.Restore(entry.Name, priorState)
 		err = m.rollbackHubTOML(prev, unionHosts(prev, append([]hostreg.Host(nil), entry)), err, m.compensationChange(plan))
 		return appwire.HostMutationResult{}, err
 	}
@@ -476,10 +477,10 @@ func (m *hubHostManager) compensateStagedWrite(plan *hostCommitPlan, previous []
 // pre-mutation set; the file is restored to the re-read preimage so a foreign
 // edit in the window survives (spec §6 step (4)), the staged records go with it,
 // and the typed refusal is returned.
-func (m *hubHostManager) compensateStagedCommit(plan *hostCommitPlan, previous []hostreg.Host, priorState *hostAttachRecord, cause error) (appwire.HostMutationResult, error) {
+func (m *hubHostManager) compensateStagedCommit(plan *hostCommitPlan, previous []hostreg.Host, priorState *hosts.AttachRecord, cause error) (appwire.HostMutationResult, error) {
 	adopted := m.adoptedPreimage(plan, previous)
 	err := m.rollbackHubTOML(adopted, unionHosts(adopted, plan.Entries), cause, m.compensationChange(plan))
-	m.cfg.state.restore(plan.Name, priorState)
+	m.cfg.state.Restore(plan.Name, priorState)
 	return appwire.HostMutationResult{}, err
 }
 

@@ -14,6 +14,7 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hosts"
 	"primeradiant.com/evener/cmd/evener-hub/internal/httpsec"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubedge"
@@ -35,7 +36,7 @@ type WebServer struct {
 	// config-notification fan-outs. main.go binds its hostAttached wakeup to
 	// the sshconn attach-event path so an EventAttached rebinds a
 	// backoff-sleeping fan-out immediately.
-	hostAdmin *hubHostAdminController
+	hostAdmin *hosts.AdminController
 	// hostManage is the host-management controller (add/list/status/remove/
 	// update). main.go binds its event recorder to the same sshconn lifecycle
 	// path, so host rows retain attach state from the manager's events.

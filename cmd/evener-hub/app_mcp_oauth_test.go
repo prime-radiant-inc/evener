@@ -28,6 +28,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
+	hostspkg "primeradiant.com/evener/cmd/evener-hub/internal/hosts"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/plugins"
 	"primeradiant.com/evener/internal/testperm"
@@ -1886,8 +1887,8 @@ func TestHubMCPOAuth_RemoteForwarding(t *testing.T) {
 			t.Fatalf("hostreg.New: %v", err)
 		}
 		recorder := newRecordingBroadcaster()
-		controller := newHubHostAdminController(recorder, hosts, sources)
-		controller.start(t.Context())
+		controller := hostspkg.NewAdminController(recorder, hosts, sources)
+		controller.Start(t.Context())
 
 		sources.Add(source)
 		waitHostSubscribers(t, source, 1)

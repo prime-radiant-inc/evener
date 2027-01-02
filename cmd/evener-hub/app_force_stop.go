@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hosts"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/rendezvous"
@@ -36,7 +37,7 @@ func forceStopRemoteThread(ctx context.Context, cfg hubcore.WebConfig, params ap
 	if _, ok := cfg.RemoteHostRegistry.Get(host); !ok {
 		return appwire.InvalidParams(fmt.Sprintf("unknown host %q", host))
 	}
-	remote, err := attachedRemoteHostSource(sources, host)
+	remote, err := hosts.AttachedRemoteHostSource(sources, host)
 	if err != nil {
 		return err
 	}

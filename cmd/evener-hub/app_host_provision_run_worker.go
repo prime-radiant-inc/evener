@@ -27,6 +27,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostprovision"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hosts"
 	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -45,7 +46,7 @@ func (p *hubHostProvisioner) executeProvisionWork(ctx context.Context, work prov
 			"provision "+work.record.Host+" failed: the host is no longer registered")
 		return
 	}
-	remote, err := p.admin.remoteSourceFor(entry.Name)
+	remote, err := p.admin.RemoteSourceFor(entry.Name)
 	if err != nil {
 		p.finishProvisionRun(ctx, ops, work, appwire.ProvisionReport{},
 			scrubTextURLs(err.Error()))
@@ -761,8 +762,8 @@ func (s *provisionRunState) runCredentials() {
 // pushCredential pushes one credential and records its outcome. It returns
 // true when the run must stop because the channel dropped.
 func (s *provisionRunState) pushCredential(selection appwire.ProvisionSelection, name, value string, base appwire.ProvisionItemResult) bool {
-	kind := classifyStoredCredential(value)
-	if kind == credKindUnrecognized {
+	kind := hosts.ClassifyStoredCredential(value)
+	if kind == hosts.CredKindUnrecognized {
 		base.Action = appwire.ProvisionResultSkipped
 		base.Reason = "the stored value begins with a brace or bracket, so it cannot be told apart from a credential document and is never copied"
 		s.record(base)
@@ -775,7 +776,7 @@ func (s *provisionRunState) pushCredential(selection appwire.ProvisionSelection,
 		s.record(base)
 		return s.failed(err)
 	}
-	if kind == credKindGoogleJSON {
+	if kind == hosts.CredKindGoogleJSON {
 		if proceed, stop := s.allowCredentialDestination(name, base); !proceed {
 			return stop
 		}

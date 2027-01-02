@@ -36,6 +36,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hosts"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/internal/appserver"
@@ -221,7 +222,7 @@ func (c hostRunningConfig) freeSpaceFor(root string) (uint64, error) {
 	if c.freeSpace != nil {
 		return c.freeSpace(root)
 	}
-	return hostStateRootFreeSpace(root)
+	return hosts.StateRootFreeSpace(root)
 }
 
 // writeProbeIn runs the write probe for one state root.

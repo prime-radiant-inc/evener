@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hosts"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/testwait"
 )
@@ -181,7 +182,7 @@ func TestForwardedHostReadAdmitsOnlyOrderFreeReads(t *testing.T) {
 		{appwire.MethodEvenerHostRequest, forward(appwire.MethodMCPServerOAuthComplete), false},
 		{appwire.MethodEvenerHostRequest, forward(appwire.MethodMCPServerOAuthLogout), false},
 	} {
-		pool, got := forwardedHostRead(tc.method, tc.params)
+		pool, got := hosts.ForwardedHostRead(tc.method, tc.params)
 		if got != tc.want {
 			t.Errorf("forwardedHostRead(%s, %s) = %v, want %v", tc.method, tc.params, got, tc.want)
 		}

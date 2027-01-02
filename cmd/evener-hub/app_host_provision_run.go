@@ -113,7 +113,7 @@ func (p *hubHostProvisioner) Run(ctx context.Context, params appwire.HostProvisi
 		return appwire.HostProvisionRunResponse{}, appwire.InternalError(
 			"the host admin controller is not configured, so the run cannot resolve its remote source")
 	}
-	if _, err := p.admin.remoteSourceFor(entry.Name); err != nil {
+	if _, err := p.admin.RemoteSourceFor(entry.Name); err != nil {
 		return appwire.HostProvisionRunResponse{}, err
 	}
 

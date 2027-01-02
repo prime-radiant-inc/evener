@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/fspaths"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hosts"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/envvars"
 )
@@ -113,7 +114,7 @@ func (s *fileSearchService) Search(ctx context.Context, params appwire.FilesSear
 			if err := refuseRemoteOrigin(ctx, "forward remote file search"); err != nil {
 				return appwire.FilesSearchResponse{}, err
 			}
-			remote, err := attachedRemoteHostSource(s.sources, parsed.SourceID)
+			remote, err := hosts.AttachedRemoteHostSource(s.sources, parsed.SourceID)
 			if err != nil {
 				return appwire.FilesSearchResponse{}, err
 			}

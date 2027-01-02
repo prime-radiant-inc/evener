@@ -116,7 +116,7 @@ func (m *hubHostManager) logf(format string, args ...any) {
 // records: the event arrives with the per-host lock held, so it must never
 // call back into the manager.
 func (m *hubHostManager) observeEvent(ev sshconn.Event) {
-	m.cfg.state.observe(ev)
+	m.cfg.state.Observe(ev)
 }
 
 // hostManageHandler wraps one host-management handler with the
@@ -410,7 +410,7 @@ func (m *hubHostManager) dropHostDerivedState(name string) {
 	if m.cfg.sources != nil {
 		m.cfg.sources.Remove(name)
 	}
-	m.cfg.state.remove(name)
+	m.cfg.state.Remove(name)
 	if m.cfg.remoteCache != nil {
 		m.cfg.remoteCache.RemoveSource(name)
 	}
@@ -431,7 +431,7 @@ func (m *hubHostManager) forgetAttachedHost(name string) {
 // retireHostRegistration clears retained attach state for the replaced
 // generation and drops the host's startup-reconnect record.
 func (m *hubHostManager) retireHostRegistration(name string, generation uint64) {
-	m.cfg.state.retire(name, generation)
+	m.cfg.state.Retire(name, generation)
 	m.forgetAttachedHost(name)
 }
 

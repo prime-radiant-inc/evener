@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hosts"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
 	"primeradiant.com/evener/internal/testwait"
@@ -421,13 +422,7 @@ func TestHostManageUpdateMintsOneGenerationWithNoManager(t *testing.T) {
 	if after.Generation != before.Generation+1 {
 		t.Fatalf("generation = %d after editing %d, want exactly one advance to %d", after.Generation, before.Generation, before.Generation+1)
 	}
-	f.m.cfg.state.mu.Lock()
-	rec := f.m.cfg.state.records["side"]
-	var mark uint64
-	if rec != nil {
-		mark = rec.retiredThrough
-	}
-	f.m.cfg.state.mu.Unlock()
+	mark := f.m.cfg.state.RetiredThrough("side")
 	if mark != before.Generation {
 		t.Fatalf("retired mark = %d, want the pre-swap generation %d", mark, before.Generation)
 	}
@@ -928,10 +923,10 @@ func TestHostManageUpdateClearsFactsRecordedWhileWaitingForTheGate(t *testing.T)
 	// before the swap would.
 	preSwap, _ := pu.m.cfg.hosts.Get("side")
 	pu.m.cfg.mu.Lock()
-	pu.m.cfg.state.recordKnown(appwire.HostRow{
+	pu.m.cfg.state.RecordKnown(appwire.HostRow{
 		Name: "side", Attached: true, ServerName: "old-server", ServerVersion: "0.1.0",
 		HubVersion: "9.9.9", OS: "linux", Arch: "arm64",
-	}, hostFactsValidity{handshake: true, facts: true}, preSwap.Generation)
+	}, hosts.FactsValidity{Handshake: true, Facts: true}, preSwap.Generation)
 	pu.m.cfg.mu.Unlock()
 	pu.m.observeEvent(sshconn.Event{Host: "side", Kind: sshconn.EventFailed, Err: errors.New("old attach failed")})
 
@@ -1086,10 +1081,10 @@ func TestHostManageUpdateClearsTheAttachRecord(t *testing.T) {
 	f.m.observeEvent(sshconn.Event{Host: "side", Kind: sshconn.EventState, State: sshconn.StateAttaching})
 	live, _ := f.hosts.Get("side")
 	f.m.cfg.mu.Lock()
-	f.m.cfg.state.recordKnown(appwire.HostRow{
+	f.m.cfg.state.RecordKnown(appwire.HostRow{
 		Name: "side", Attached: true, ServerName: "remote-hub", ServerVersion: "0.1.0",
 		HubVersion: "9.9.9", OS: "linux", Arch: "arm64",
-	}, hostFactsValidity{handshake: true, facts: true}, live.Generation)
+	}, hosts.FactsValidity{Handshake: true, Facts: true}, live.Generation)
 	f.m.cfg.mu.Unlock()
 
 	before, err := f.m.Status(context.Background(), appwire.HostStatusParams{Name: "side"})
@@ -1145,10 +1140,10 @@ func TestHostManageUpdateHoldsRetainedStateOutOfAnInFlightMutation(t *testing.T)
 	f.m.observeEvent(sshconn.Event{Host: "side", Kind: sshconn.EventState, State: sshconn.StateAttaching})
 	live, _ := f.hosts.Get("side")
 	f.m.cfg.mu.Lock()
-	f.m.cfg.state.recordKnown(appwire.HostRow{
+	f.m.cfg.state.RecordKnown(appwire.HostRow{
 		Name: "side", Attached: true, ServerName: "remote-hub", ServerVersion: "0.1.0",
 		HubVersion: "9.9.9", OS: "linux", Arch: "arm64",
-	}, hostFactsValidity{handshake: true, facts: true}, live.Generation)
+	}, hosts.FactsValidity{Handshake: true, Facts: true}, live.Generation)
 	// Take the mark the update path takes, in the same commit-phase hold.
 	f.m.markMutating("side")
 	f.m.cfg.mu.Unlock()
@@ -1624,29 +1619,19 @@ func TestHostManageUpdateStaleRowCannotResurrectRetiredState(t *testing.T) {
 		HubVersion: "9.9.9", OS: "linux", Arch: "arm64",
 	}
 	m.cfg.mu.Lock()
-	m.cfg.state.recordKnown(staleAttached, hostFactsValidity{handshake: true, facts: true}, staleEntry.Generation)
+	m.cfg.state.RecordKnown(staleAttached, hosts.FactsValidity{Handshake: true, Facts: true}, staleEntry.Generation)
 	m.cfg.mu.Unlock()
-	m.cfg.state.mu.Lock()
-	rec := m.cfg.state.records["side"]
-	var (
-		known   appwire.HostRow
-		errText string
-		mark    uint64
-	)
-	if rec != nil {
-		known = rec.known
-		errText = rec.lastErr
-		mark = rec.retiredThrough
-	}
-	m.cfg.state.mu.Unlock()
+	mark := m.cfg.state.RetiredThrough("side")
 	if mark != staleEntry.Generation {
 		t.Fatalf("retired mark = %d, want the retired generation %d", mark, staleEntry.Generation)
 	}
-	if known.ServerName != "" || known.ServerVersion != "" || known.HubVersion != "" || known.OS != "" || known.Arch != "" {
-		t.Fatalf("record after the stale write = %+v, want the retired identity's facts gone", known)
+	clearedCheck := appwire.HostRow{Name: "side"}
+	m.cfg.state.Apply(&clearedCheck, staleEntry.Generation+1)
+	if clearedCheck.ServerName != "" || clearedCheck.ServerVersion != "" || clearedCheck.HubVersion != "" || clearedCheck.OS != "" || clearedCheck.Arch != "" {
+		t.Fatalf("record after the stale write = %+v, want the retired identity's facts gone", clearedCheck)
 	}
-	if errText != "" {
-		t.Fatalf("record attach error after the stale write = %q, want it empty", errText)
+	if clearedCheck.LastAttachErr != "" {
+		t.Fatalf("record attach error after the stale write = %q, want it empty", clearedCheck.LastAttachErr)
 	}
 
 	// An offline row built from the retired generation folds nothing either: the
@@ -1654,7 +1639,7 @@ func TestHostManageUpdateStaleRowCannotResurrectRetiredState(t *testing.T) {
 	// retired facts.
 	staleOffline := appwire.HostRow{Name: "side"}
 	m.cfg.mu.Lock()
-	m.cfg.state.apply(&staleOffline, staleEntry.Generation)
+	m.cfg.state.Apply(&staleOffline, staleEntry.Generation)
 	m.cfg.mu.Unlock()
 	if staleOffline.MidAttach || staleOffline.LastAttachErr != "" {
 		t.Fatalf("stale offline row = %+v, want no retired attach state folded in", staleOffline)
@@ -1670,9 +1655,9 @@ func TestHostManageUpdateStaleRowCannotResurrectRetiredState(t *testing.T) {
 		HubVersion: "1.2.3", OS: "darwin", Arch: "arm64",
 	}
 	m.cfg.mu.Lock()
-	m.cfg.state.recordKnown(freshAttached, hostFactsValidity{handshake: true, facts: true}, newEntry.Generation)
+	m.cfg.state.RecordKnown(freshAttached, hosts.FactsValidity{Handshake: true, Facts: true}, newEntry.Generation)
 	freshOffline := appwire.HostRow{Name: "side"}
-	m.cfg.state.apply(&freshOffline, newEntry.Generation)
+	m.cfg.state.Apply(&freshOffline, newEntry.Generation)
 	m.cfg.mu.Unlock()
 	if freshOffline.ServerName != "new-hub" || freshOffline.ServerVersion != "1.0.0" ||
 		freshOffline.HubVersion != "1.2.3" || freshOffline.OS != "darwin" || freshOffline.Arch != "arm64" {

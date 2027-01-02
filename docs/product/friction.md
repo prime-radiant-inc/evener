@@ -240,7 +240,7 @@ differs from the available
 [remote sign-in](../../cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsHostScope.tsx#L188)
 and [credential transfer](../../cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsHostScope.tsx#L432)
 actions. `useProviderSetup` already preserves exact-host scope. The
-[transfer implementation](../../cmd/evener-hub/app_host_credentials.go#L38)
+[transfer implementation](../../cmd/evener-hub/internal/hosts/credentials.go)
 copies eligible API keys to matching remote instances; it does not create
 missing custom provider instances or transfer stored credential JSON.
 
@@ -316,7 +316,7 @@ ties reports to the transport generation;
 hides a settled report after replacement, and the unknown-outcome branch asks
 for manual investigation. `CredentialsHostScope.push.test.tsx` pins timeout,
 in-flight connection replacement and settled-then-replaced presentation. The
-server's [conditional credential writes](../../cmd/evener-hub/app_host_credentials.go)
+server's [conditional credential writes](../../cmd/evener-hub/internal/hosts/credentials.go)
 check the remote source and configuration revision before changing an entry.
 
 **Decision.** Keep completed results available with their actual originating hub

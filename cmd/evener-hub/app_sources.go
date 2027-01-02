@@ -280,21 +280,7 @@ func isOlderPeerWindowRefusal(err error) bool {
 // map[string]any on others, so a shape that is not already typed is
 // re-marshaled rather than asserted.
 func typedWireErrorData(err error) (appwire.ErrorData, bool) {
-	wireErr, ok := wireErrorFromError(err)
-	if !ok || wireErr.Data == nil {
-		return appwire.ErrorData{}, false
-	}
-	data, ok := wireErr.Data.(appwire.ErrorData)
-	if !ok {
-		raw, merr := json.Marshal(wireErr.Data)
-		if merr != nil {
-			return appwire.ErrorData{}, false
-		}
-		if json.Unmarshal(raw, &data) != nil {
-			return appwire.ErrorData{}, false
-		}
-	}
-	return data, true
+	return hubcore.TypedWireErrorData(err)
 }
 
 func deletionThreadID(ref, threadID string) string {

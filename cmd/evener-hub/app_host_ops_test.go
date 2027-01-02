@@ -796,7 +796,7 @@ func TestHostPlanDriftDisabledAndDiagnostics(t *testing.T) {
 			},
 		})
 		m.cfg.clientIfAttached = func(string) (*appwire.Client, bool) { return nil, false }
-		m.cfg.state.observe(sshconn.Event{
+		m.cfg.state.Observe(sshconn.Event{
 			Host: "m4",
 			Kind: sshconn.EventFailed,
 			Err:  fmt.Errorf("%w: unexpected arguments: endpoint", sshconn.ErrEndpointMigration),
@@ -817,7 +817,7 @@ func TestHostPlanDriftDisabledAndDiagnostics(t *testing.T) {
 
 		// Retiring that generation drops the stale pre-edit diagnostic.
 		entry, _ := m.cfg.hosts.Get("m4")
-		m.cfg.state.retire("m4", entry.Generation)
+		m.cfg.state.Retire("m4", entry.Generation)
 		afterEdit, err := m.Plan(context.Background(), appwire.HostPlanParams{Name: "m4"})
 		if err != nil || afterEdit.HostPlanNoToken == nil || afterEdit.StaleFacts.Reason != appwire.HostPlanReasonUnattached {
 			t.Fatalf("Plan(after retire) = (%+v, %v), want unattached", afterEdit, err)

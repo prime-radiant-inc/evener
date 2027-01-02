@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hosts"
 )
 
 // hostAdminCall is one request the scripted remote hub received.
@@ -206,12 +207,12 @@ func scriptedHostAdmin(
 	t *testing.T,
 	online bool,
 	handle func(method string, params json.RawMessage) hostAdminReply,
-) (*hubHostAdminController, *recordingBroadcaster, func() []hostAdminCall) {
+) (*hosts.AdminController, *recordingBroadcaster, func() []hostAdminCall) {
 	t.Helper()
 	client, calls, _ := newScriptedAdminClient(t, handle)
-	sources, hosts := scriptedRemoteHost(t, client, online)
+	sources, hostsReg := scriptedRemoteHost(t, client, online)
 	recorder := newRecordingBroadcaster()
-	return newHubHostAdminController(recorder, hosts, sources), recorder, calls
+	return hosts.NewAdminController(recorder, hostsReg, sources), recorder, calls
 }
 
 // scriptedRemoteHost registers client as remote host m4's component-05

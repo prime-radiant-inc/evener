@@ -88,10 +88,7 @@ func TestHostManageAddKeepsConcurrentAttachStateRecordedMidCommit(t *testing.T) 
 	// and the assertions below catch the erasure the finding names.
 	sweepDeadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(sweepDeadline) {
-		m.cfg.state.mu.Lock()
-		rec := m.cfg.state.records["side"]
-		m.cfg.state.mu.Unlock()
-		if rec == nil {
+		if !m.cfg.state.HasRecord("side") {
 			break
 		}
 		time.Sleep(100 * time.Microsecond)
