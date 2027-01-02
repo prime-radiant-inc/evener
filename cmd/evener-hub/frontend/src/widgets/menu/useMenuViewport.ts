@@ -12,15 +12,16 @@ import {
 } from "./menuGeometry";
 import { classifyScrollerScroll, recordFor, type ScrollerRecord } from "./scrollerTracking";
 
-export interface UseMenuViewportOptions {
-  isOpen: boolean;
-  ownerDocument: Document;
+export interface MenuViewportRefs {
   rootRef: RefObject<HTMLDivElement | null>;
   triggerRef: RefObject<HTMLButtonElement | null>;
   popupRef: RefObject<HTMLUListElement | null>;
   anchoredTriggerRef: RefObject<AnchoredTrigger | null>;
   triggerVisibleAtLastPlacementRef: RefObject<boolean>;
   scrollerRecordsRef: RefObject<WeakMap<Element, ScrollerRecord>>;
+}
+
+export interface MenuViewportActions {
   placeMenu: () => void;
   placeAfterLayout: () => void;
   viewportMovedSincePlacement: () => boolean;
@@ -29,22 +30,24 @@ export interface UseMenuViewportOptions {
   closeMenuRestoringFocusWithoutScroll: () => void;
 }
 
-export function useMenuViewport({
-  isOpen,
-  ownerDocument,
-  rootRef,
-  triggerRef,
-  popupRef,
-  anchoredTriggerRef,
-  triggerVisibleAtLastPlacementRef,
-  scrollerRecordsRef,
-  placeMenu,
-  placeAfterLayout,
-  viewportMovedSincePlacement,
-  revealFocusedRowIfClipped,
-  closeMenu,
-  closeMenuRestoringFocusWithoutScroll,
-}: UseMenuViewportOptions) {
+export interface UseMenuViewportOptions {
+  isOpen: boolean;
+  ownerDocument: Document;
+  refs: MenuViewportRefs;
+  actions: MenuViewportActions;
+}
+
+export function useMenuViewport({ isOpen, ownerDocument, refs, actions }: UseMenuViewportOptions) {
+  const { rootRef, triggerRef, popupRef, anchoredTriggerRef, triggerVisibleAtLastPlacementRef, scrollerRecordsRef } =
+    refs;
+  const {
+    placeMenu,
+    placeAfterLayout,
+    viewportMovedSincePlacement,
+    revealFocusedRowIfClipped,
+    closeMenu,
+    closeMenuRestoringFocusWithoutScroll,
+  } = actions;
   // The growth is recorded separately from the rect because a clamp has a CAUSE
   // and only one: a taller viewport leaves less content below the current
   // offset. It cannot be read off the rect's own record, because the pass the

@@ -571,18 +571,22 @@ export function Menu({ trigger, icon, label, items, triggerTabIndex, variant = "
   useMenuViewport({
     isOpen,
     ownerDocument,
-    rootRef,
-    triggerRef,
-    popupRef,
-    anchoredTriggerRef,
-    triggerVisibleAtLastPlacementRef,
-    scrollerRecordsRef,
-    placeMenu,
-    placeAfterLayout,
-    viewportMovedSincePlacement,
-    revealFocusedRowIfClipped,
-    closeMenu,
-    closeMenuRestoringFocusWithoutScroll,
+    refs: {
+      rootRef,
+      triggerRef,
+      popupRef,
+      anchoredTriggerRef,
+      triggerVisibleAtLastPlacementRef,
+      scrollerRecordsRef,
+    },
+    actions: {
+      placeMenu,
+      placeAfterLayout,
+      viewportMovedSincePlacement,
+      revealFocusedRowIfClipped,
+      closeMenu,
+      closeMenuRestoringFocusWithoutScroll,
+    },
   });
 
   const iconOnly = label !== undefined;
