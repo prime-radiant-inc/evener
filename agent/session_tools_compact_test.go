@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -91,32 +91,6 @@ func TestCompactContext_RejectsWrongArgumentTypes(t *testing.T) {
 	}
 }
 
-// TestCompactContext_SchemaAcceptsNullArguments pins the two documented
-// nullable arguments at the schema level. reload_skills' shape and the absence
-// of a required note_to_self are pinned in
-// TestSkillReloadSelection_CompactToolSchemaShape.
-func TestCompactContext_SchemaAcceptsNullArguments(t *testing.T) {
-	t.Parallel()
-
-	props, ok := defCompact().Parameters["properties"].(map[string]any)
-	if !ok {
-		t.Fatalf("compact_context properties = %T, want map[string]any", defCompact().Parameters["properties"])
-	}
-	for _, key := range []string{"note_to_self", "compaction_instructions"} {
-		prop, ok := props[key].(map[string]any)
-		if !ok {
-			t.Fatalf("compact_context missing %q; got properties %v", key, props)
-		}
-		types, ok := prop["type"].([]string)
-		if !ok {
-			t.Fatalf("%s type = %#v (%T), want a []string type list", key, prop["type"], prop["type"])
-		}
-		if !slices.Contains(types, "string") || !slices.Contains(types, "null") {
-			t.Errorf("%s schema type %v, want string-or-null", key, types)
-		}
-	}
-}
-
 func TestCompactTool_PinsAndRequests(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
@@ -175,24 +149,6 @@ func TestCompactTool_DoubleCompact_Errors(t *testing.T) {
 	}
 }
 
-func TestPredictionMessage(t *testing.T) {
-	t.Parallel()
-	pinnedLight := predictionMessage(false, lowPressurePredict-0.1, false)
-	clearedLight := predictionMessage(true, lowPressurePredict-0.1, false)
-	if pinnedLight == "" || pinnedLight == clearedLight {
-		t.Fatalf("pinned-light: %q, cleared-light: %q", pinnedLight, clearedLight)
-	}
-	pinnedLightFoldable := predictionMessage(false, lowPressurePredict-0.1, true)
-	wantSeam := predictionMessage(false, lowPressurePredict+0.1, true)
-	if pinnedLightFoldable != wantSeam || pinnedLightFoldable == pinnedLight {
-		t.Fatalf("pinned-light-foldable: %q, want %q (diff from %q)", pinnedLightFoldable, wantSeam, pinnedLight)
-	}
-	clearedHeavy := predictionMessage(true, lowPressurePredict+0.1, true)
-	if clearedHeavy == "" || clearedHeavy == wantSeam || clearedHeavy == clearedLight {
-		t.Fatalf("cleared-heavy: %q", clearedHeavy)
-	}
-}
-
 func TestCompactTool_LowPressurePredictionReflectsFoldableHistory(t *testing.T) {
 	t.Parallel()
 	// 1. With empty history (no foldable turns) and light pressure, it matches predictionMessage for non-foldable light context.
@@ -212,7 +168,7 @@ func TestCompactTool_LowPressurePredictionReflectsFoldableHistory(t *testing.T) 
 	if !ok {
 		t.Fatalf("expected StateResult, got %T", resLight)
 	}
-	wantLight := predictionMessage(false, sLight.contextPressure(), false)
+	wantLight := skillstate.PredictionMessage(false, sLight.contextPressure(), false)
 	if srLight.Output != wantLight {
 		t.Fatalf("srLight.Output = %q, want %q", srLight.Output, wantLight)
 	}
@@ -244,7 +200,7 @@ func TestCompactTool_LowPressurePredictionReflectsFoldableHistory(t *testing.T) 
 	if srHeavy.Output == srLight.Output {
 		t.Fatalf("foldable history output must differ from non-foldable output: %q", srHeavy.Output)
 	}
-	wantHeavy := predictionMessage(false, 0.50, true)
+	wantHeavy := skillstate.PredictionMessage(false, 0.50, true)
 	if srHeavy.Output != wantHeavy {
 		t.Fatalf("srHeavy.Output = %q, want seam compaction prediction %q", srHeavy.Output, wantHeavy)
 	}
@@ -278,7 +234,7 @@ func TestCompactTool_LowPressurePredictionAtPreserveRecentBoundary(t *testing.T)
 	if !ok {
 		t.Fatalf("expected StateResult, got %T", res)
 	}
-	want := predictionMessage(false, 0.50, true)
+	want := skillstate.PredictionMessage(false, 0.50, true)
 	if sr.Output != want {
 		t.Fatalf("at boundary len==6, sr.Output = %q, want seam compaction prediction %q", sr.Output, want)
 	}

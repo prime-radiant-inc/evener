@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/supervision/children"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
@@ -832,12 +833,12 @@ func (h *delegateLifecycleHarness) opOrdinaryFinish(op lifecycleOp) string {
 		finish.packet = &packet
 		finish.disposition = delegatestore.DispositionReported
 	case 1:
-		packet := delegateTerminalErrorPacket("lifecycle terminal error")
+		packet := delegatetree.TerminalErrorPacket("lifecycle terminal error")
 		finish.packet = &packet
 		finish.outcome = delegatestore.OutcomeFailed
 		finish.disposition = delegatestore.DispositionTerminalError
 	default:
-		packet := delegateTerminalErrorPacket("lifecycle missing terminal")
+		packet := delegatetree.TerminalErrorPacket("lifecycle missing terminal")
 		finish.packet = &packet
 		finish.outcome = delegatestore.OutcomeFailed
 		finish.disposition = delegatestore.DispositionTerminalError

@@ -20,11 +20,11 @@ struct CardButtonLayoutTests {
         persistence: InMemoryPersistence(), http: URLSessionHubHTTPClient(),
         client: ClientInfo(name: "evener-ios-tests", version: "1")))
 
-    /// The pixels of `view`, at one a point, four bytes each.
+    /// The pixels of `view`, at one a point, four bytes each. The picture is
+    /// drawn through `drawnPicture`, whose pixels are ready when it returns:
+    /// a card holding a UIKit-backed field can take longer than `cgImage` waits.
     private func pixels(_ view: some View) throws -> (bytes: [UInt8], width: Int, height: Int) {
-        let renderer = ImageRenderer(content: view)
-        renderer.scale = 1
-        let image = try #require(renderer.cgImage)
+        let image = try #require(drawnPicture(of: view).cgImage)
         var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
         bytes.withUnsafeMutableBytes { buffer in
             let context = CGContext(
@@ -116,7 +116,7 @@ struct CardButtonLayoutTests {
         let question = try #require(store.onShow?.question)
         let first = try #require(question.options.first)
         store.setResolution(.option(labels: [first.label]), for: question.key)
-        let card = QuestionDock(scope: session.scope, room: nil, answered: {})
+        let card = QuestionDock(scope: session.scope, answered: {})
         let selected = try frame(filledWith: Theme.accentTint, in: card, size: .large)
         let others = try frame(filledWith: Theme.wash, in: card, size: .large)
         #expect(fillsTheCard(selected))

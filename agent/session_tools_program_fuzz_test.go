@@ -44,7 +44,7 @@ import (
 // deliberately does not implement StreamingExecutor, keeping shell on the
 // synchronous buffered path owned by session_tools_shell.go.
 //
-// Registry: native:agent:.:FuzzShellToolsBufferedProgram::session_tools_shell.go#registerShellTools
+// Registry: native:agent:.:FuzzShellToolsBufferedProgram::session_tool_registry.go#registerShellTools
 func FuzzShellToolsBufferedProgram(f *testing.F) {
 	for _, seed := range [][]byte{
 		nil,                              // normal success, defaults

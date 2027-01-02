@@ -235,7 +235,7 @@ export function delegateEndingText(delegate: DelegateEndingFields): string | und
 
 // The codes a delegate's resumability closes with that the run-ending
 // vocabulary doesn't carry: the eight restore-input codes
-// (agent/delegate_runtime.go's notResumable* constants, returned by
+// (agent/delegate_tree_controller.go's notResumable* constants, returned by
 // missingDelegateRestoreInputReason) and worktree disposal
 // (agent/internal/worktree/occupant.go). The other closure codes -
 // construction_failed, launch_failed, artifacts_dir_failed,

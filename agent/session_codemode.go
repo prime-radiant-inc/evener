@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/artifactstore"
 	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/plugin"
@@ -229,7 +230,7 @@ func (h sessionCodeModeHost) Catalog() codemode.CatalogSnapshot {
 		Tools:                  tools,
 		NameMap:                s.currentToolNameMap(),
 		MCPNamespaces:          s.mcpToolNamespaces(),
-		ShellNestedDescription: tool.DefShellNestedReader(detachSupportedBy(s.currentEnv()), s.canInstructTool("read_transcript")).Description,
+		ShellNestedDescription: tool.DefShellNestedReader(shelltool.DetachSupported(s.currentEnv()), s.canInstructTool("read_transcript")).Description,
 	}
 }
 

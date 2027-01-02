@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/provenance"
@@ -477,7 +478,7 @@ func TestDelegateSendWaitAnswersWhileAnEarlierResultIsDeferred(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fold the root transcript: %v", err)
 	}
-	if fold.DeliveryCommits[delegateDeliveryID(id, 1)] != "send" || fold.DeliveryCommits[delegateDeliveryID(id, 2)] != "send" {
+	if fold.DeliveryCommits[delegatetree.DeliveryID(id, 1)] != "send" || fold.DeliveryCommits[delegatetree.DeliveryID(id, 2)] != "send" {
 		t.Fatalf("delivery commits = %v, want both on the send call", fold.DeliveryCommits)
 	}
 }
@@ -999,7 +1000,7 @@ func TestDelegateUpdateSurvivesRestart(t *testing.T) {
 				UpdatePosted: &delegatestore.UpdatePosted{Generation: 1, Message: "RESTART_UPDATE: which table holds the drain cursor?"}},
 		)
 		updateID := delegateAttentionID(delegatestore.UpdateDeliveryID(fixture.delegateID, appended[1].Seq))
-		reportID := delegateAttentionID(delegateDeliveryID(fixture.delegateID, 1))
+		reportID := delegateAttentionID(delegatetree.DeliveryID(fixture.delegateID, 1))
 		fixture.adapter.setSteps([]func(llm.Request) llm.Response{
 			func(llm.Request) llm.Response { return agenttest.FinalResponse("noted after the restart") },
 		})
@@ -1353,7 +1354,7 @@ func TestDelegateDrainAnnouncementReportReplacesTheEarlierReport(t *testing.T) {
 func TestIsDelegateUpdateAttentionIDClassifiesReopenedRows(t *testing.T) {
 	t.Parallel()
 	update := delegateAttentionID(delegatestore.UpdateDeliveryID("dlg_worker", 7))
-	report := delegateAttentionID(delegateDeliveryID("dlg_worker", 3))
+	report := delegateAttentionID(delegatetree.DeliveryID("dlg_worker", 3))
 	cases := []struct {
 		attentionID string
 		want        bool

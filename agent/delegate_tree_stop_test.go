@@ -236,7 +236,7 @@ func TestDelegateControllerStopRescansCancellationAttentionBeforeCompletion(t *t
 		t.Fatalf("StopSubtree: %v", err)
 	}
 	evidence := emptyDelegateReconcileEvidence(c)
-	evidence.attention["dlg_target"] = []string{"attention-1"}
+	evidence.Attention["dlg_target"] = []string{"attention-1"}
 	plans, err := c.Reconcile(evidence)
 	if err != nil {
 		t.Fatalf("Reconcile attention: %v", err)
@@ -249,7 +249,7 @@ func TestDelegateControllerStopRescansCancellationAttentionBeforeCompletion(t *t
 		t.Fatal("stop completed before attention resolution")
 	default:
 	}
-	if _, err := c.ReportAttentionResolved(result.requestSeq, evidence.evidenceVersion, "dlg_target", "attention-1", attentionfold.Discarded, nil); err != nil {
+	if _, err := c.ReportAttentionResolved(result.requestSeq, evidence.EvidenceVersion, "dlg_target", "attention-1", attentionfold.Discarded, nil); err != nil {
 		t.Fatalf("ReportAttentionResolved: %v", err)
 	}
 	if _, err := c.Reconcile(evidence); !errors.Is(err, errDelegateTargetBusy) {
@@ -689,69 +689,6 @@ func TestStopReceiptIntersectsMembersLockedNeitherCovered(t *testing.T) {
 	receipt := &delegateWatchReceipt{sourceDelegateID: "dlg_1", receiverDelegateID: "dlg_2"}
 	if c.stopReceiptIntersectsMembersLocked(receipt, map[string]struct{}{"dlg_3": {}}) {
 		t.Fatalf("expected false for neither covered")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// classifyDelegateStopAdmission
-// ---------------------------------------------------------------------------
-
-func TestClassifyDelegateStopAdmissionAlreadyIdle(t *testing.T) {
-	t.Parallel()
-	state := delegatestore.State{
-		"dlg_1": &delegatestore.Aggregate{CurrentRunOpen: false},
-	}
-	members := map[string]struct{}{"dlg_1": {}}
-	lifecycle, outcome := classifyDelegateStopAdmission(state, "dlg_1", members)
-	if lifecycle != delegateLifecycleIdle {
-		t.Fatalf("expected idle lifecycle, got %v", lifecycle)
-	}
-	if outcome != "already_idle" {
-		t.Fatalf("expected 'already_idle', got %q", outcome)
-	}
-}
-
-func TestClassifyDelegateStopAdmissionCancelledByRequest(t *testing.T) {
-	t.Parallel()
-	state := delegatestore.State{
-		"dlg_1": &delegatestore.Aggregate{CurrentRunOpen: true},
-	}
-	members := map[string]struct{}{"dlg_1": {}}
-	lifecycle, outcome := classifyDelegateStopAdmission(state, "dlg_1", members)
-	if lifecycle != delegateLifecycleRunning {
-		t.Fatalf("expected running lifecycle, got %v", lifecycle)
-	}
-	if outcome != "cancelled_by_request" {
-		t.Fatalf("expected 'cancelled_by_request', got %q", outcome)
-	}
-}
-
-func TestClassifyDelegateStopAdmissionTargetRunningMemberIdle(t *testing.T) {
-	t.Parallel()
-	state := delegatestore.State{
-		"dlg_1": &delegatestore.Aggregate{CurrentRunOpen: true},
-		"dlg_2": &delegatestore.Aggregate{CurrentRunOpen: false},
-	}
-	members := map[string]struct{}{"dlg_1": {}, "dlg_2": {}}
-	lifecycle, outcome := classifyDelegateStopAdmission(state, "dlg_1", members)
-	if lifecycle != delegateLifecycleRunning {
-		t.Fatalf("expected running lifecycle (target is running), got %v", lifecycle)
-	}
-	if outcome != "cancelled_by_request" {
-		t.Fatalf("expected 'cancelled_by_request' (target running), got %q", outcome)
-	}
-}
-
-func TestClassifyDelegateStopAdmissionNilTarget(t *testing.T) {
-	t.Parallel()
-	state := delegatestore.State{}
-	members := map[string]struct{}{"dlg_1": {}}
-	lifecycle, outcome := classifyDelegateStopAdmission(state, "dlg_missing", members)
-	if lifecycle != delegateLifecycleIdle {
-		t.Fatalf("expected idle for nil target, got %v", lifecycle)
-	}
-	if outcome != "already_idle" {
-		t.Fatalf("expected 'already_idle' for nil target, got %q", outcome)
 	}
 }
 

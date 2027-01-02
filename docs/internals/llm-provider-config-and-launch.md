@@ -785,7 +785,7 @@ On the `openai-chat` protocol, an uncatalogued model whose `input_modalities` ar
 
 A `read_file` of a PDF never renders pages into pixels locally: the file's raw
 bytes travel to the vision model as a base64 document part
-(`agent/session_tools_vision.go`; `input_file`/`file` parts per protocol), and
+(`agent/internal/model/vision/sidechannel.go`; `input_file`/`file` parts per protocol), and
 **rendering the document is the provider's job**. Consequences:
 
 - A provider or gateway that cannot render PDF documents fails the side-channel

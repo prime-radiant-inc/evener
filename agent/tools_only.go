@@ -35,14 +35,7 @@ var ErrNotToolsOnlySession = errors.New("session is not configured for external 
 
 // ExternalCompactionRequest carries the parsed arguments of a compact_context
 // call on a ToolsOnly root session.
-type ExternalCompactionRequest struct {
-	NoteToSelf             string
-	CompactionInstructions string
-	ReloadSkills           []string
-	ReloadSkillsState      string
-	ReloadSkillsError      string
-	ClearOnly              bool
-}
+type ExternalCompactionRequest = skillstate.ExternalCompactionRequest
 
 // ExternalToolResult is the structured outcome of one InvokeExternalTool call.
 type ExternalToolResult struct {

@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
 	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/sysmsg"
+	"primeradiant.com/evener/agent/internal/tasktool"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/worktree"
@@ -1733,7 +1734,7 @@ func (s *Session) seedChildTasks(subSess *Session, agent *plugin.Agent, frozen *
 				return err
 			}
 			summary := taskpkg.Summarize(subStore.View())
-			subSess.emit(taskUpdatedData(summary, subSess.taskStoreOwnerSessionID(), epoch, revision))
+			subSess.emit(tasktool.UpdatedData(summary, subSess.taskStoreOwnerSessionID(), epoch, revision))
 			return nil
 		})
 		if err := populateErr; err != nil {

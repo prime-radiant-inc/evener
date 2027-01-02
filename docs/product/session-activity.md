@@ -189,7 +189,7 @@ needs no ask paging or fence. `needsResponse` can describe a legacy or remote
 actionable.
 
 With [peer tools](session-input.md#messages-from-other-sessions), the
-[peer listing tool](../../agent/session_tools_peers.go) serves `job_list` with
+[peer listing tool](../../agent/internal/hubtool/peers.go) serves `job_list` with
 `peers` and lists other running top-level sessions. Local sessions come first,
 then directly connected hubs by host name or controller hub ID. Within each hub,
 sessions sort by process start time, newest first, with ties broken by session

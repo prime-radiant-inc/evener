@@ -25,6 +25,7 @@ import (
 	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/retainedoutput"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
@@ -649,7 +650,7 @@ func TestFailedRunCarriesItsErrorThroughReplay(t *testing.T) {
 	if err := json.Unmarshal(finish.packet.Metadata, &metadata); err != nil || metadata.Error != "provider returned 500" {
 		t.Fatalf("metadata error=%q (%v)", metadata.Error, err)
 	}
-	if replayed := delegatePreparedFinish(*finish.packet); replayed.errorText != "provider returned 500" {
+	if replayed := delegateFinishFromCore(delegatetree.PreparedFinish(*finish.packet)); replayed.errorText != "provider returned 500" {
 		t.Fatalf("replayed error=%q", replayed.errorText)
 	}
 	// A leading newline is not an empty first line.
@@ -669,14 +670,14 @@ func TestFinishEventsCarryAFailedRunsError(t *testing.T) {
 	lease := delegateLease{delegateID: "dlg_1", generation: 1}
 	finish := delegateFinish{outcome: delegatestore.OutcomeFailed, reason: "failed", errorText: "provider returned 500"}
 	events := delegateFinishMetadataEvents(
-		[]delegatestore.Event{delegateRunFinishedEvent(lease, finish.outcome, delegatestore.DispositionTerminalError, finish.reason, time.Time{}, "", nil)},
+		[]delegatestore.Event{delegatetree.RunFinishedEvent(delegateLeaseToCore(lease), finish.outcome, delegatestore.DispositionTerminalError, finish.reason, time.Time{}, "", nil)},
 		lease, finish, finish.outcome, finish.reason,
 	)
 	if got := events[0].RunFinished.Outcome.Error; got != "provider returned 500" {
 		t.Fatalf("finish event error=%q", got)
 	}
 	stopped := delegateFinishMetadataEvents(
-		[]delegatestore.Event{delegateRunFinishedEvent(lease, delegatestore.OutcomeCancelled, delegatestore.DispositionTerminalError, "cancelled", time.Time{}, "", nil)},
+		[]delegatestore.Event{delegatetree.RunFinishedEvent(delegateLeaseToCore(lease), delegatestore.OutcomeCancelled, delegatestore.DispositionTerminalError, "cancelled", time.Time{}, "", nil)},
 		lease, delegateFinish{outcome: delegatestore.OutcomeCancelled, errorText: "context canceled"}, delegatestore.OutcomeCancelled, "cancelled",
 	)
 	if got := stopped[0].RunFinished.Outcome.Error; got != "" {

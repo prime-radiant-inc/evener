@@ -40,6 +40,7 @@ import (
 	"primeradiant.com/evener/agent/internal/naming"
 	"primeradiant.com/evener/agent/internal/notes"
 	"primeradiant.com/evener/agent/internal/readhistory"
+	"primeradiant.com/evener/agent/internal/retirement"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/supervision"
@@ -329,7 +330,7 @@ type Session struct {
 	// retirementController is process-owned and published atomically so admission
 	// never nests the controller mutex with a Session lock. Nil leaves ordinary
 	// non-daemon sessions unchanged; descendants inherit it before starting work.
-	retirementController atomic.Pointer[RetirementController]
+	retirementController atomic.Pointer[retirement.Controller]
 	// parentReports is where this session, as a stable delegate's child, reports
 	// its progress. A parent may bind a new run while a turn of the last one still
 	// reports, so each binding is published whole. Nil reports nothing.
