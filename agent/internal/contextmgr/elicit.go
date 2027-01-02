@@ -158,3 +158,68 @@ func elicitEntry(t schema.Turn) (label, body string) {
 	}
 	return label, body
 }
+
+// formatLoadedSkillList renders the loaded-skill bullet list shared by compact
+// nudge and early-disclosure notices. Names only: descriptions belong to the
+// elicitation prompt, where the model must choose reloads by content.
+func formatLoadedSkillList(loadedNames []string) string {
+	if len(loadedNames) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(" Skills loaded in this session:\n")
+	for _, name := range loadedNames {
+		fmt.Fprintf(&b, "- %s\n", name)
+	}
+	return b.String()
+}
+
+func appendCompactSkillReloadAdvice(advice string, loadedNames []string) string {
+	list := formatLoadedSkillList(loadedNames)
+	if list == "" {
+		return advice
+	}
+	return advice + list + "Compaction drops their instruction bodies; pass the exact names " +
+		"you want restored as compact_context's reload_skills array ([] reloads none)."
+}
+
+// SelfCompactNudge is the low-headroom warning. The pressure is real either
+// way; only the remedy is tool-dependent, so a session without compact_context
+// gets the same warning worded as something it can actually do. loadedNames
+// lists the session's successfully loaded skills: the compact-tool remedy asks
+// which to reload via reload_skills; the no-tool remedy lists them for
+// awareness and never requests a structured selection the model cannot submit.
+func SelfCompactNudge(canCompact bool, loadedNames []string) string {
+	if !canCompact {
+		list := formatLoadedSkillList(loadedNames)
+		advice := "You are running low on context-window headroom. Summarize and drop stale " +
+			"context in your next messages — restate the exact details that must survive " +
+			"(ids, paths, numbers, decisions, next steps) and stop carrying the rest " +
+			"forward. If you don't, an automatic compaction will run without your steering."
+		if list == "" {
+			return advice
+		}
+		return advice + list + "An automatic compaction may drop their instruction bodies; " +
+			"re-invoke the ones you still need afterward."
+	}
+	advice := "You are running low on context-window headroom. If you are " +
+		"at or near a clean stopping point, call the `compact_context` tool now to fold " +
+		"older history into a summary checkpoint and free headroom — include a note_to_self " +
+		"with the exact details that must survive (and optional compaction_instructions). " +
+		"If you don't, an automatic compaction will run without your steering."
+	return appendCompactSkillReloadAdvice(advice, loadedNames)
+}
+
+// EarlyCompactDisclosure builds the one-time early compact_context disclosure
+// message after context grows past the cycle's disclosure threshold.
+func EarlyCompactDisclosure(usedTokens int, loadedNames []string) string {
+	approxK := (usedTokens + 500) / 1000
+	advice := fmt.Sprintf(
+		"Context has grown to ~%dk tokens. Before your next tool call or large step, "+
+			"call `compact_context` now to fold older history into a summary checkpoint, "+
+			"keeping exact details in `note_to_self`. Delaying leaves this growing history "+
+			"on every later request.",
+		approxK,
+	)
+	return appendCompactSkillReloadAdvice(advice, loadedNames)
+}

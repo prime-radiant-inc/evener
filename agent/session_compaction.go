@@ -2,24 +2,28 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
-	"primeradiant.com/evener/agent/internal/delivery"
-	"primeradiant.com/evener/agent/internal/model/replay"
-	"primeradiant.com/evener/agent/internal/naming"
-	"primeradiant.com/evener/agent/internal/skillstate"
-
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/model/replay"
+	"primeradiant.com/evener/agent/internal/naming"
+	"primeradiant.com/evener/agent/internal/skillstate"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
+	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/registry"
 )
 
 // compactionTrigger is the PreCompact/PostCompact matcher value (Claude's
@@ -1322,4 +1326,718 @@ func joinCancel(primary, secondary context.Context) context.Context {
 		}
 	}()
 	return ctx
+}
+
+// requestedCompaction is a compaction a client asked for. It is work of the
+// session: requests start it or join it, and none of them waits for its end.
+type requestedCompaction struct {
+	cancel context.CancelFunc
+	// done is closed once nothing of the compaction runs.
+	done chan struct{}
+}
+
+// SetCompactionRunningFunc installs a callback that learns when a requested
+// compaction starts and when it is over. serve wires it to Server.SetCompacting.
+// Install it before the session takes requests.
+func (s *Session) SetCompactionRunningFunc(fn func(running bool)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.compactionRunning = fn
+}
+
+// RequestCompaction starts a compaction for a client, or joins the requested one
+// that runs, so a session has at most one. It returns why it cannot start, and
+// otherwise nil at once. The compaction goes on until it is done or fails, a Stop
+// ends it, or the session closes. A failure is published as a warning; one that
+// was ended publishes nothing.
+func (s *Session) RequestCompaction() error {
+	// The lease outlives the request, whose own ends with its handler: the
+	// process stays resident until the compaction is over.
+	release, err := s.beginRetirementMutation("turn")
+	if err != nil {
+		return err
+	}
+	// Read before mu, which it takes itself.
+	refusal := s.compactionRefusal()
+	s.mu.Lock()
+	switch {
+	case s.closingOrClosedLocked():
+		refusal = errors.New("session is closed")
+	case s.requestedCompaction != nil:
+		refusal = nil
+	}
+	if refusal != nil || s.requestedCompaction != nil {
+		s.mu.Unlock()
+		release()
+		return refusal
+	}
+	ctx, cancel := context.WithCancel(s.sessionContext())
+	compaction := &requestedCompaction{cancel: cancel, done: make(chan struct{})}
+	s.requestedCompaction = compaction
+	report := s.compactionRunning
+	s.sendersWG.Add(1) // under mu and gated on closing, so Close joins it
+	s.mu.Unlock()
+	if report != nil {
+		// Before the answer, so the client that asked finds the work it can stop.
+		report(true)
+	}
+	go func() {
+		defer s.sendersWG.Done()
+		defer cancel()
+		err := s.compact(ctx)
+		if report != nil {
+			report(false)
+		}
+		s.mu.Lock()
+		// Only now can the next one start, so the reports of two never cross.
+		s.requestedCompaction = nil
+		s.mu.Unlock()
+		if err != nil && ctx.Err() == nil {
+			s.emit(events.WarningData{Message: err.Error()})
+		}
+		release()
+		close(compaction.done)
+	}()
+	return nil
+}
+
+// compactionRequested reports a requested compaction that is not over.
+func (s *Session) compactionRequested() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.requestedCompaction != nil
+}
+
+// stopRequestedCompaction ends the running requested compaction, if any, and
+// returns once nothing of it runs.
+func (s *Session) stopRequestedCompaction() {
+	s.mu.Lock()
+	compaction := s.requestedCompaction
+	s.mu.Unlock()
+	if compaction != nil {
+		compaction.cancel()
+		<-compaction.done
+	}
+}
+
+// maybeElicitNoteBeforeCompaction implements Variant B of the forced-note
+// mechanism: when a compaction is imminent (pressure ≥ CheckpointThreshold) and
+// no note is already set, ask the model for the must-keep-verbatim details and pin
+// them, so the compaction hands them forward. Runs before ManageContext folds the
+// history. Best-effort: a failed elicitation just warns and lets the normal
+// compaction proceed.
+//
+// It skips when a note is already set — the agent's own compact-tool note (or a
+// note elicited earlier this cycle) wins and is never overwritten; the slot reopens
+// when a winning compaction claims the note at publication
+// (claimPinnedNoteLocked), so the next cycle re-elicits fresh facts. It also
+// skips when any pending or published-but-undelivered compaction operation
+// owns the cycle: the accepted response is recorded once per cycle, so that
+// latch is also the first-wins rule for the reload selection — a later
+// elicitation can never overwrite the concrete selection the cycle already
+// owns, not even with an invalid one.
+//
+// The note generation is captured BEFORE the elicitor call; the acceptance
+// (acceptAutomaticSkillCompaction) is rejected when the note changed or an
+// operation appeared mid-elicitation, and persists the elicited response as a
+// generation-owned automatic operation before any compaction runs.
+func (s *Session) maybeElicitNoteBeforeCompaction(ctx context.Context, history []schema.Turn, sysPromptChars int) {
+	if s.contextMgr == nil {
+		return
+	}
+	if s.pinnedNote() != "" {
+		return // a note is already set — don't overwrite the agent's (or this cycle's) note
+	}
+	if s.pendingSkillCompactionSnapshot() != nil {
+		return // an operation already owns this compaction cycle — its response is recorded
+	}
+	_, pressure, prof := s.contextMgr.EstimateStatusFor(history, sysPromptChars)
+	if pressure < s.contextMgr.CheckpointThresholdFor(prof) {
+		return // no compaction imminent — nothing to capture yet
+	}
+	// Elicit only over the prefix the compaction will fold into a lossy summary;
+	// the most-recent PreserveRecentTurns survive verbatim and need no rescuing.
+	preserve := s.contextMgr.PreserveRecentTurns
+	cutoff, foldableExists := contextmgr.FoldablePrefix(history, preserve)
+	if !foldableExists {
+		return // nothing will be folded yet — nothing to capture
+	}
+	foldable := history[:cutoff]
+
+	// Capture the note generation before the actual elicitor call, so the
+	// acceptance can reject a response that raced a note change.
+	_, capturedNoteGen := s.pinnedNoteSnapshot()
+
+	inventory := s.advertisedSkillInventory()
+	var raw string
+	var err error
+	if fn := s.elicitNoteFn; fn != nil {
+		raw, err = fn(ctx, foldable)
+	} else {
+		if !s.contextMgr.HasClient() {
+			return // no elicitor available (no client) — skip silently
+		}
+		raw, err = s.contextMgr.ElicitNote(ctx, foldable, skillstate.InventorySummaries(inventory))
+	}
+	if err != nil {
+		s.emit(delivery.BareWarningDataFromError("note elicitation failed", err))
+		return
+	}
+	// Split the selection block from the free-text note and accept both as one
+	// generation-owned automatic operation. An invalid selection preserves the
+	// note verbatim; a rejected acceptance (stale generation, or an operation
+	// that appeared mid-elicitation) records nothing, so a losing attempt
+	// writes no metadata. A whitespace-only elicited note pins nothing — the
+	// same visible note behavior the pre-persistence elicitor had.
+	note, selection := skillstate.ParseReloadElicitation(raw, inventory)
+	if strings.TrimSpace(note) == "" {
+		note = ""
+	}
+	if _, err := s.acceptAutomaticSkillCompaction(ctx, capturedNoteGen, note, selection); err != nil {
+		s.emit(events.WarningData{Message: "persisting the elicited compaction intent failed: " + err.Error()})
+	}
+}
+
+func (s *Session) setPinnedNote(note string) {
+	s.mu.Lock()
+	s.pinnedNoteText = note
+	s.pinnedNoteGen++
+	s.mu.Unlock()
+}
+
+// pinnedNote returns the current agent-authored note (empty if none).
+func (s *Session) pinnedNote() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pinnedNoteText
+}
+
+// hasFoldableHistory reports whether s.history holds turns older than
+// PreserveRecentTurns that a compaction would fold. It simulates the
+// in-flight TurnToolResults turn that persistToolResults is guaranteed to
+// append before applyPendingForceCompact runs at the round seam.
+func (s *Session) hasFoldableHistory() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	preserve := 6
+	if s.contextMgr != nil {
+		preserve = s.contextMgr.PreserveRecentTurns
+	}
+	return contextmgr.HasFoldableTurns(s.history, preserve)
+}
+
+// pinnedNoteSnapshot returns the current note together with its generation,
+// so a fold capturing the note for handoff can later claim exactly what it
+// captured (claimPinnedNoteLocked) instead of blindly clearing whatever is
+// pinned by then.
+func (s *Session) pinnedNoteSnapshot() (note string, gen uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pinnedNoteText, s.pinnedNoteGen
+}
+
+// claimPinnedNoteLocked consumes the pinned note a fold captured at
+// generation gen — but only if that is still the live generation: a note set
+// (or cleared and re-set) since the capture belongs to the NEXT compaction
+// cycle and must survive this fold's claim. Runs inside the publication
+// transaction; callers hold s.mu.
+func (s *Session) claimPinnedNoteLocked(gen uint64) {
+	if s.pinnedNoteGen != gen {
+		return
+	}
+	s.pinnedNoteText = ""
+	s.pinnedNoteGen++
+}
+
+// restorePinnedNoteLocked puts back the note a fold captured for handoff when
+// that fold's transcript commit was withheld: the handoff steering turn the
+// claim was spending never landed, so the note must stay durably pending for
+// the next cycle, or the metadata save would persist the claim's cleared
+// note and a restart would lose it with no surviving record. The rewind is
+// guarded exactly like the claim: only the claim's own generation bump may
+// be undone — anything else that moved the generation (or a note set since)
+// belongs to whoever wrote it and stays theirs. Callers hold s.mu.
+func (s *Session) restorePinnedNoteLocked(note string, gen uint64) {
+	if s.pinnedNoteGen != gen+1 || s.pinnedNoteText != "" {
+		return
+	}
+	s.pinnedNoteText = note
+	s.pinnedNoteGen = gen
+}
+
+func (s *Session) steerCompactNotice(msg string, discloseCompact bool, failPrefix string) bool {
+	var keys []string
+	if discloseCompact {
+		var notice string
+		notice, keys = s.discloseAutomaticDeferredTools("", []string{"compact_context"}, nil)
+		if notice != "" {
+			msg += "\n" + notice
+		}
+	}
+	if err := s.steerKindWithSchemaKeys(msg, events.SteeringKindCompactNudge, keys); err != nil {
+		s.emitDiagnosticWarning(events.WarningData{Message: fmt.Sprintf("%s: %v", failPrefix, err)})
+		return false
+	}
+	return true
+}
+
+func (s *Session) fireWarnCompactNudge() bool {
+	s.mu.Lock()
+	if s.nudgedSinceCompact {
+		s.mu.Unlock()
+		return false
+	}
+	s.nudgedSinceCompact = true
+	s.mu.Unlock()
+	canCompact := s.canInstructTool("compact_context")
+	nudge := contextmgr.SelfCompactNudge(canCompact, skillstate.InventoryNames(s.advertisedSkillInventory()))
+	if !s.steerCompactNotice(nudge, canCompact, "compact nudge admission failed") {
+		s.mu.Lock()
+		s.nudgedSinceCompact = false
+		s.mu.Unlock()
+		return false
+	}
+	return true
+}
+
+func (s *Session) fireEarlyCompactDisclosure(usedTokens int) bool {
+	s.mu.Lock()
+	if s.nudgedSinceCompact || s.earlyCompactDisclosedSinceCompact {
+		s.mu.Unlock()
+		return false
+	}
+	s.earlyCompactDisclosedSinceCompact = true
+	s.mu.Unlock()
+	msg := contextmgr.EarlyCompactDisclosure(usedTokens, skillstate.InventoryNames(s.advertisedSkillInventory()))
+	if !s.steerCompactNotice(msg, true, "early compact disclosure admission failed") {
+		s.mu.Lock()
+		s.earlyCompactDisclosedSinceCompact = false
+		s.mu.Unlock()
+		return false
+	}
+	return true
+}
+
+type compactSteerOptions struct {
+	allowWarn  bool
+	allowEarly bool
+	taskSeam   bool
+}
+
+// taskResultsCompletedWithRemaining reports whether any successful task_list
+// call in results newly transitioned a task to done while actionable tasks
+// still remain.
+func taskResultsCompletedWithRemaining(results []tool.ExecResult) bool {
+	for _, res := range results {
+		if res.IsError || res.ToolName != "task_list" {
+			continue
+		}
+		var states []TaskToolState
+		if len(res.ToolState) == 0 || json.Unmarshal(res.ToolState, &states) != nil {
+			continue
+		}
+		completedAny := false
+		actionableRemain := false
+		for _, st := range states {
+			if st.Status == taskpkg.TaskDone && st.Settled != nil && *st.Settled {
+				completedAny = true
+			}
+			if st.Status != taskpkg.TaskDone && st.Status != taskpkg.TaskCancelled {
+				actionableRemain = true
+			}
+		}
+		if completedAny && actionableRemain {
+			return true
+		}
+	}
+	return false
+}
+
+// maybeSteerCompact evaluates compaction steering with one history snapshot and
+// one context estimate. When allowWarn is set, crossing WarnThreshold emits the
+// low-headroom warning nudge. Below that threshold, allowEarly lets foldable
+// history trigger a one-time disclosure based on growth since the first
+// request of this cycle. Both latches reset on compaction.
+func (s *Session) maybeSteerCompact(sysPromptChars int, opts compactSteerOptions) bool {
+	if s.contextMgr == nil {
+		return false
+	}
+	if !opts.allowWarn && !s.canInstructTool("compact_context") {
+		return false
+	}
+	s.mu.Lock()
+	if s.nudgedSinceCompact {
+		s.mu.Unlock()
+		return false
+	}
+	earlyEligible := opts.allowEarly && !s.earlyCompactDisclosedSinceCompact
+	if !opts.allowWarn && !earlyEligible {
+		s.mu.Unlock()
+		return false
+	}
+	var foldable bool
+	if earlyEligible {
+		_, foldable = contextmgr.FoldablePrefix(s.history, s.contextMgr.PreserveRecentTurns)
+		if !opts.allowWarn && !foldable {
+			s.mu.Unlock()
+			return false
+		}
+	}
+	hist := append([]schema.Turn{}, s.history...)
+	s.mu.Unlock()
+
+	metrics, pressure, prof := s.contextMgr.EstimateStatusFor(hist, sysPromptChars)
+	if pressure >= s.contextMgr.WarnThresholdFor(prof) {
+		if !opts.allowWarn {
+			return false
+		}
+		return s.fireWarnCompactNudge()
+	}
+	if !earlyEligible || !foldable || !s.canInstructTool("compact_context") {
+		return false
+	}
+	// An explicit compact_at_percent or model compaction_threshold is the
+	// operator's chosen prompt point. Do not add an earlier disclosure on top
+	// of it; the configured warn and checkpoint layers still run.
+	if s.contextMgr.HasExplicitCompactConfig(prof) {
+		return false
+	}
+	baseline, ok := s.contextMgr.EarlyCompactBaseline(prof, sysPromptChars)
+	if !ok {
+		return false
+	}
+	threshold := contextmgr.EarlyCompactThresholdTokens(metrics.Window, baseline, opts.taskSeam)
+	if threshold <= 0 || metrics.Used < threshold {
+		return false
+	}
+	return s.fireEarlyCompactDisclosure(metrics.Used)
+}
+
+// maybeNudgeSelfCompact injects a one-time steering nudge when pressure crosses
+// WarnThreshold. Best-effort: a single large tool result can jump past the
+// checkpoint threshold before this fires; the checkpoint/summary fallback is the
+// guarantee. The nudge is queued via Steer; the round loop drains it into history
+// at the next tool-round seam (injectPostToolSteering), so the agent acts on it at
+// its next seam — if the nudging round is the turn's last, it carries to the next
+// turn. The latch resets on any compaction. Returns true if it nudged.
+//
+// Assumes the single per-session turn goroutine: the production caller and the
+// latch resets all run on that goroutine, so the unlocked pressure read between
+// the latch check and set cannot double-fire.
+func (s *Session) maybeNudgeSelfCompact(sysPromptChars int) bool {
+	return s.maybeSteerCompact(sysPromptChars, compactSteerOptions{allowWarn: true})
+}
+
+// requestForceCompact records that a compaction was requested for the round
+// tail. One per round: a second request before the transient is consumed is an
+// error so distinct per-round intents are never silently clobbered. This is
+// the transient trigger primitive; the compact tool's durable intent is the
+// generation-owned operation requestSkillCompaction persists, and a restored
+// forced operation re-arms this same transient at resume.
+func (s *Session) requestForceCompact(instructions string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.forceRequested {
+		return errors.New("a compaction is already pending this round")
+	}
+	s.forceRequested = true
+	s.pendingInstructions = instructions
+	return nil
+}
+
+// applyPendingForceCompact runs an agent-requested compaction at the tool-round
+// tail. The transient round request is only the per-round trigger: it is cleared
+// here, but the instructions come from the pending forced operation's owner
+// snapshot (retained until publication or terminal cancellation) when one
+// exists — never consumed from the transient — so a crash between the tool call
+// and this tail cannot lose the steering. A bare transient without an
+// operation (the requestForceCompact primitive) keeps its own instructions.
+//
+// The pending FORCED operation is captured here — this dispatch is its
+// REQUESTING caller — and handed to the fold, whose winning publication claims
+// exactly that generation. An automatic operation is never captured by this
+// path: only the per-request fold that elicited it can claim it. On total
+// publication loss, foldWithForceCompact retires the captured forced operation
+// (forced_not_published); on conflict the caller's compaction_instructions are
+// still intent, not pressure, and losing them without a trace hides real
+// steering loss.
+func (s *Session) applyPendingForceCompact(ctx context.Context) {
+	s.mu.Lock()
+	requested := s.forceRequested
+	instructions := s.pendingInstructions
+	s.forceRequested = false
+	s.pendingInstructions = ""
+	var captured *schema.SkillCompactionOperation
+	if op := s.skills.Lifecycle().PendingCompaction; op != nil && op.Origin == skillstate.OriginForced && op.Phase == skillstate.PhasePending {
+		// The persisted owner snapshot wins over the transient copy.
+		instructions = op.Instructions
+		captured = &schema.SkillCompactionOperation{
+			Generation:     op.Generation,
+			Origin:         op.Origin,
+			Instructions:   op.Instructions,
+			NoteGeneration: op.NoteGeneration,
+			Selection:      schema.SkillReloadSelection{State: op.Selection.State, Names: slices.Clone(op.Selection.Names), ErrorCode: op.Selection.ErrorCode},
+			Phase:          op.Phase,
+		}
+	}
+	s.mu.Unlock()
+	if !requested || s.contextMgr == nil {
+		return
+	}
+
+	// compact_context runs mid-turn, at every round tail, so this can race
+	// another ForceCompact/ManageContext publisher (Compact(), the
+	// content-filter retry, or the round loop's own ManageContext).
+	// foldWithForceCompact retries once against the current history on
+	// conflict; on total failure this is a best-effort self-compaction, so
+	// the fold's own loss stays silent
+	// rather than retrying indefinitely or failing the round — a competing
+	// fold already relieved whatever pressure prompted this one. The forced
+	// operation's terminal retirement notice (when one was captured) is
+	// emitted by the fold driver itself. The
+	// caller's compaction_instructions are different: they are intent, not
+	// pressure, and the competitor did not honor them, so losing them
+	// without a trace hides real steering loss.
+	if ok, refusal := s.foldWithForceCompact(ctx, instructions, captured, triggerAuto, false); !ok {
+		if strings.TrimSpace(instructions) != "" {
+			reason := "a concurrent compaction published first"
+			if refusal != nil {
+				// The same distinction Compact draws: naming a competitor that
+				// does not exist sends the model's next attempt at the same
+				// steering into a fold the transcript will refuse again.
+				reason = refusal.Error()
+			}
+			s.emit(events.WarningData{Message: "compact_context instructions were not applied — " + reason + ": " + instructions})
+		}
+		return
+	}
+
+	s.maybeAutoSave()
+}
+
+// takeForceRequest consumes a pending force request (called once at the round tail).
+func (s *Session) takeForceRequest() (instructions string, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.forceRequested {
+		return "", false
+	}
+	instructions = s.pendingInstructions
+	s.forceRequested = false
+	s.pendingInstructions = ""
+	return instructions, true
+}
+
+// ctxHost adapts a *Session to the contextmgr.Host seam. contextmgr.Host
+// requires exported methods (a Go interface with unexported methods can only be
+// satisfied within its own package), but the session-side primitives behind
+// them — emit, withResponseSideEffects — are deliberately internal. The adapter
+// bridges the two: it exposes the exported method set contextmgr needs without
+// growing Session's public surface.
+type ctxHost struct{ s *Session }
+
+var _ contextmgr.Host = (*ctxHost)(nil)
+
+// Emit forwards an event to the session's emitter.
+func (h *ctxHost) Emit(_ events.EventKind, data events.EventData) { h.s.emit(data) }
+
+// WithResponseSideEffects runs fn under the session's response side-effect lock.
+func (h *ctxHost) WithResponseSideEffects(ctx context.Context, fn func()) error {
+	return h.s.withResponseSideEffects(ctx, fn)
+}
+
+// StateDir returns the session's configured state directory.
+func (h *ctxHost) StateDir() string { return h.s.StateDir() }
+
+// ID returns the session's identifier.
+func (h *ctxHost) ID() string { return h.s.ID() }
+
+// Profile returns the session's current provider profile.
+func (h *ctxHost) Profile() *provider.Profile { return h.s.Profile() }
+
+// ContextMetrics describes the estimated current context size, all in tokens.
+// It is an alias for schema.ContextMetrics so the type that callers (the hub
+// and serve.go) already consume off package agent stays identical after the
+// underlying struct moved to schema.
+type ContextMetrics = schema.ContextMetrics
+
+// ContextStatus returns one snapshot's estimated context use and pressure.
+//
+// The history copy is shallow: the new slice shares each turn's nested values.
+// That is safe under the existing invariant that published turns are replaced,
+// not mutated in place. ContextStatus relies on that same invariant and does
+// not introduce a stronger immutability guarantee.
+//
+// The snapshot is taken under s.mu's read lock and the estimate runs after the
+// unlock. The lock is a reader, not a writer, because the sample must not exclude
+// the emit path's provenance read: on a read/write lock a pending writer blocks new
+// readers, so an exclusive sample here stalls every concurrent emit for the whole
+// sample. The context manager's own lock is taken inside this one (ObserveHistory),
+// and contextmgr never calls back into Session, so the pair has no reverse edge to
+// cycle on.
+func (s *Session) ContextStatus() (ContextMetrics, float64) {
+	if s.contextMgr == nil {
+		return ContextMetrics{}, 0
+	}
+	s.mu.RLock()
+	// Copy only the turns the manager has not walked: an append leaves the
+	// revision alone, so the ordinary post-append sample copies the appended
+	// tail rather than the transcript. The copy was the largest part of a
+	// sample's cost at scale (8.24 MB of 8.96 MB at 10,000 turns), and its only
+	// purpose is to let the estimate run unlocked.
+	covered, _ := s.contextMgr.ObserveHistory(s.historyRevision, len(s.history))
+	var hist []schema.Turn
+	if covered < len(s.history) {
+		hist = append([]schema.Turn{}, s.history[covered:]...)
+	}
+	histLen := len(s.history)
+	revision := s.historyRevision
+	s.mu.RUnlock()
+	// The manager holds the profile that answered the last round (a fallback
+	// replaces it), so its window, usage and source come from one snapshot.
+	metrics, pressure, profile, ok := s.contextMgr.EstimateStatusForHistory(hist, histLen, 0, revision)
+	if !ok {
+		// The memo could not answer for the whole history. Take the copy and ask
+		// again rather than report a prefix.
+		s.mu.RLock()
+		hist = append([]schema.Turn{}, s.history...)
+		histLen = len(s.history)
+		revision = s.historyRevision
+		s.mu.RUnlock()
+		metrics, pressure, profile, _ = s.contextMgr.EstimateStatusForHistory(hist, histLen, 0, revision)
+	}
+	_, metrics.WindowSource = budgetingWindow(profile)
+	return metrics, pressure
+}
+
+// budgetingWindow is the window a session on profile budgets against and where
+// it came from: the profile's own window, or the context manager's assumed one
+// when the model's is unknown.
+func budgetingWindow(profile *provider.Profile) (window int, source string) {
+	if profile == nil {
+		return 0, ""
+	}
+	window, _ = contextmgr.EffectiveWindow(profile)
+	return window, profile.ContextWindowSource()
+}
+
+// contextMetrics returns the estimated context use for this session. Each call
+// takes one full sample.
+func (s *Session) contextMetrics() ContextMetrics {
+	metrics, _ := s.ContextStatus()
+	return metrics
+}
+
+// repairOrphanedToolResults captures, repairs, and publishes s.history under
+// ONE critical section: a turn appended concurrently is either inside the
+// captured history (and so preserved by the repair) or lands after the
+// publish, and a fold publishing concurrently either wins before the capture
+// (so the repair operates on its result) or conflicts on the revision this
+// bump moves (a snapshot/repair/replace split across two lock acquisitions
+// would drop concurrent appends and clobber concurrent publishes). ctx
+// scopes only the post-repair watch-send retry; boundary callers with no
+// turn context pass context.Background().
+func (s *Session) repairOrphanedToolResults(ctx context.Context, reason string) int {
+	if hook := s.cfg.testOnly.beforeHistoryRepairPublish; hook != nil {
+		hook()
+	}
+	s.mu.Lock()
+	repaired, repairs, insertedAt := conversation.RepairOrphanedToolResults(s.history)
+	if repairs > 0 {
+		s.history = repaired
+		// A synthetic turn spliced at or before the N4 boundary shifts every
+		// in-flight turn right by one, so the boundary moves with them —
+		// atomically with the mutation, in this same locked section. The
+		// image-ownership baseline moves by the same rule. "At or before" is
+		// deliberate: a synthetic landing exactly at the boundary completes
+		// the pre-boundary call it repairs (a call at or after the boundary
+		// always yields a synthetic strictly past it), so the boundary must
+		// still move past the insertion. insertedAt ascends in post-repair
+		// coordinates, matching this incremental comparison.
+		s.turnBoundaries.Grow(insertedAt, true)
+		// Repair splices a synthetic turn wherever the orphaned tool call
+		// was, not just at the end — a fold snapshotted before this must not
+		// be able to publish over it.
+		s.bumpHistoryRevisionLocked()
+	}
+	s.mu.Unlock()
+
+	if repairs > 0 {
+		msg := fmt.Sprintf("Recovered %d interrupted tool call(s)", repairs)
+		if reason != "" {
+			msg += ": " + reason
+		}
+		s.emit(events.WarningData{Message: msg})
+		s.maybeAutoSave()
+		s.retryPendingCallerWatchSendsAfterRepair(ctx)
+	}
+	return repairs
+}
+
+func (s *Session) retryPendingCallerWatchSendsAfterRepair(ctx context.Context) {
+	if err := s.drainPendingWatchSends(ctx); err != nil {
+		s.emit(events.WarningData{Message: "watch send retry after history repair failed: " + err.Error()})
+	}
+}
+
+// hydrateResidentTurns copies the resident turns a structural predicate matches
+// and hydrates the copies outside the session lock. A reader that needs payloads
+// captures the turns it will read instead of reading the transcript under s.mu.
+func (s *Session) hydrateResidentTurns(match func(schema.Turn) bool) []schema.Turn {
+	s.mu.Lock()
+	var matched []schema.Turn
+	for _, turn := range s.history {
+		if match(turn) {
+			matched = append(matched, turn)
+		}
+	}
+	s.mu.Unlock()
+	return s.hydration.HydrateTurnsBestEffort(s.TranscriptPath(), s.stateDir, matched)
+}
+
+// hydrateResidentTurn is hydrateResidentTurns for a reader that needs one turn:
+// the first resident match, or the newest when newest is set.
+func (s *Session) hydrateResidentTurn(newest bool, match func(schema.Turn) bool) (schema.Turn, bool) {
+	s.mu.Lock()
+	index := -1
+	for offset := range len(s.history) {
+		i := offset
+		if newest {
+			i = len(s.history) - 1 - offset
+		}
+		if match(s.history[i]) {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		s.mu.Unlock()
+		return schema.Turn{}, false
+	}
+	turn := s.history[index]
+	s.mu.Unlock()
+	return s.hydration.HydrateTurnsBestEffort(s.TranscriptPath(), s.stateDir, []schema.Turn{turn})[0], true
+}
+
+// stubResidentHistoryLocked releases every decoded payload from the hydration
+// memo, then reduces every eligible resident turn to its priced residue through
+// the context manager. Callers hold attentionMu and s.mu, the order every
+// transcript writer follows; the sweep runs at the processed boundary alone, so
+// a turn still in flight is either absent from history or inside the recent
+// tail, and no floor argument is needed.
+//
+// The memo reset comes first so the turn that just finished is over and its
+// decoded payloads go before the next turn's stubs arrive: what stays resident
+// between turns is the stubs, and hydration re-decodes each stub once for the
+// turn that asks. The returned count is how many turns were reduced.
+func (s *Session) stubResidentHistoryLocked(res registry.Resolved) int {
+	s.hydration.Reset()
+	if s.contextMgr == nil {
+		return 0
+	}
+	cutoff, _ := contextmgr.FoldablePrefix(s.history, s.contextMgr.PreserveRecentTurns)
+	if cutoff <= 0 {
+		return 0
+	}
+	return s.contextMgr.StubResidentHistory(s.history, cutoff, res, s.profile)
 }

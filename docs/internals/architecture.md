@@ -450,7 +450,7 @@ to the transcript only when the turn succeeds.
 between tool rounds (`injectPostToolSteering`, `agent/session_tool_round.go`), at the
 processing-finish boundary (`finishProcessingAtBoundary`, `agent/session_state.go`),
 in the notification-accept path (`acceptNotificationInput`), and after restore /
-history-repair (`agent/history_repair.go`). Caller-targeted sends ride the
+history-repair (`agent/session_compaction.go`). Caller-targeted sends ride the
 notification queue as wake tokens keyed by watch ID; the accept path deduplicates them
 against current pending state and settles delivery in that turn. Stable
 delegate-source deliveries bind the typed `dlg_...` source/receiver through the

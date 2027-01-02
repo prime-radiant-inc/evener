@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/sysmsg"
@@ -169,7 +170,7 @@ func TestSystemEventWireFixtures(t *testing.T) {
 		{
 			Case: "steer-compact-nudge",
 			Note: "The low-headroom nudge (selfCompactNudge).",
-			Item: steer(t, "steer-compact-nudge", events.SteeringKindCompactNudge, selfCompactNudge(true, nil)),
+			Item: steer(t, "steer-compact-nudge", events.SteeringKindCompactNudge, contextmgr.SelfCompactNudge(true, nil)),
 		},
 		{
 			Case: "steer-no-tool-calls",

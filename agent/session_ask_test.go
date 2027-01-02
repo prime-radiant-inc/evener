@@ -1057,7 +1057,7 @@ func TestAskUser_RestoreRederivesIdleAfterAnsweredAsk(t *testing.T) {
 // TestAskUser_RestoreRederivesIdleAfterInterruptedAsk covers spec §6's
 // never-pending carve-out: a crash between the model's ask_user tool call and
 // the tool actually executing leaves an orphaned call with no ack anywhere in
-// the transcript. ResumeHistory's own orphan repair (history_repair.go) turns
+// the transcript. ResumeHistory's own orphan repair (session_compaction.go) turns
 // that into a synthetic TOOL_RESULTS turn named "ask_user" so a provider
 // never sees a dangling call — but that synthetic result is marked IsError,
 // so it must NOT be mistaken for the ack (spec: "an interrupted ack-less ask

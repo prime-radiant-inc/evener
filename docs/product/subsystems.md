@@ -572,7 +572,7 @@ The [conversation](../../agent/internal/conversation) pairs S09's
 [reconstructs history](../../agent/internal/conversation/recovery.go) from
 retained entries, [repairs interrupted tool rounds](../../agent/internal/conversation/repair.go)
 and maps fork boundaries and public ordinals to the repaired history.
-[Session](../../agent/history_repair.go) publishes live repairs and retries
+[Session](../../agent/session_compaction.go) publishes live repairs and retries
 pending watch sends. The recorder tracks
 turns held before attachment, results still owed and the entries a fold must
 replay. A tool can keep private evidence in the model context while writing
