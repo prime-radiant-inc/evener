@@ -343,7 +343,7 @@ func TestSavedACPLossAndExplicitResume(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cfg.Spawner = &HubSpawner{EvenerBinary: bin, RunDir: cfg.RunDir}
+			cfg.Spawner = &HubSpawner{Cfg: Config{DaemonIdleTimeout: 23 * time.Second}, EvenerBinary: bin, RunDir: cfg.RunDir}
 			hub := newHubRPCTestServer(t, cfg)
 			defer hub.Close()
 			client := dialHubRPCInitialized(t, hub)
@@ -405,6 +405,89 @@ func TestSavedACPUnindexedHistoryPaging(t *testing.T) {
 	page, err := client.ThreadTurnsList(t.Context(), appwire.ThreadTurnsListParams{Ref: ref, Cursor: read.OlderCursor, ItemLimit: 1, ItemsView: appwire.ItemsViewOutline})
 	if err != nil || len(page.Data) != 1 {
 		t.Errorf("older page=%+v err=%v", page.Data, err)
+	}
+}
+
+func TestACPOwnerIdlePolicy(t *testing.T) {
+	for _, path := range []string{"start", "fresh", "abandoned", "joined"} {
+		t.Run(path, func(t *testing.T) {
+			checkACPOwnerPolicy(t, path, false)
+		})
+		if path != "start" {
+			t.Run(path+"-archived", func(t *testing.T) {
+				checkACPOwnerPolicy(t, path, true)
+			})
+		}
+	}
+}
+
+func checkACPOwnerPolicy(t *testing.T, path string, archived bool) {
+	cfg, id, _ := savedACPThread(t)
+	cfg.DaemonIdleTimeout = time.Hour
+	cfg.Archive = newArchiveDecisionStore(t)
+	if err := cfg.Archive.Set("", "session", id, archived, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	entry := residentEntryForTest(t, os.Getpid())
+	entry.SessionID, entry.ThreadID, entry.WorkspaceRef = id, id, localAppRef(id)
+	thread := appwire.Thread{ID: id, SessionID: id, Source: "local", Evener: appwire.EvenerThread{Ref: localAppRef(id), Harness: "fixture"}}
+	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "owner", SourceID: "local"})
+	var rec idleTimeoutRecorder
+	appserver.HandleTyped(daemon.Router(), appwire.MethodEvenerDaemonIdleTimeoutSet, func(_ context.Context, params appwire.DaemonIdleTimeoutSetParams) (appwire.DaemonIdleTimeoutSetResponse, error) {
+		if lock := cfg.ResumeLocks.For(id); lock.TryLock() {
+			lock.Unlock()
+			t.Error("archive policy delivered outside session ownership")
+		}
+		rec.record(params)
+		return appwire.DaemonIdleTimeoutSetResponse{Lifecycle: *residentLifecycleForTest()}, nil
+	})
+	appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		return appwire.ThreadReadResponse{Thread: thread}, nil
+	})
+	owner := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
+	defer owner.Close()
+	entry.Endpoint = "ws" + strings.TrimPrefix(owner.URL, "http")
+	cfg.Spawner = &fakeRPCSpawner{
+		spawn:  func(context.Context, hubcore.SpawnRequest) (rendezvous.Entry, error) { return entry, nil },
+		resume: func(context.Context, hubcore.ResumeRequest) (rendezvous.Entry, error) { return entry, nil },
+	}
+	hub, web := newHubRPCTestServerWithWeb(t, cfg)
+	defer hub.Close()
+	switch path {
+	case "start":
+		client := dialHubRPCInitialized(t, hub)
+		var response appwire.ThreadStartResponse
+		if err := client.Request(t.Context(), appwire.MethodThreadStart, appwire.ThreadStartParams{Harness: "fixture", CWD: acpTestHost(t)}, &response); err != nil {
+			t.Fatal(err)
+		}
+	case "fresh":
+		client := dialHubRPCInitialized(t, hub)
+		var response appwire.ThreadResumeResponse
+		if err := client.Request(t.Context(), appwire.MethodThreadResume, appwire.ThreadResumeParams{Ref: localAppRef(id)}, &response); err != nil {
+			t.Fatal(err)
+		}
+	default:
+		claim, _ := cfg.ResumeLocks.ClaimPendingLaunch(id, resumeRendezvousTimeout)
+		claim.HandOff()
+		claim.Settle(entry, nil)
+		if path == "abandoned" {
+			finishAbandonedResume(web.cfg, web.sources, id, claim, true)
+		} else {
+			lock := cfg.ResumeLocks.For(id)
+			lock.Lock()
+			_, err := joinPendingResume(t.Context(), web.cfg, web.sources, id, claim, "", true)
+			lock.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	want := cfg.DaemonIdleTimeout
+	if archived {
+		want = archivedSessionIdleTimeout
+	}
+	if got := rec.recorded(); len(got) != 1 || got[0].Archived != archived || got[0].TimeoutMillis != appwire.DurationMillis(want) || got[0].Identity != daemonIdentity(entry) {
+		t.Fatalf("fresh owner received archive policy %+v", got)
 	}
 }
 

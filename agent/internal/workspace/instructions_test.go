@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/envvars/userdirs"
 )
 
 func requireTruncatedDoc(t *testing.T, content, prefix string) {
@@ -284,5 +286,179 @@ func TestFormatByteCount(t *testing.T) {
 		if got := formatByteCount(tc.in); got != tc.want {
 			t.Fatalf("formatByteCount(%d) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestLoadProjectDocs_WalksFromGitRootToWorkingDir_InDepthOrder(t *testing.T) {
+	t.Parallel()
+	root := gitProbeRoot(t)
+
+	nested := filepath.Join(root, "a", "b")
+	touchFile(t, filepath.Join(root, "AGENTS.md"), "ROOT\n")
+	touchFile(t, filepath.Join(root, "a", "AGENTS.md"), "A\n")
+	touchFile(t, filepath.Join(nested, "AGENTS.md"), "B\n")
+
+	env := execenv.NewLocalExecutionEnvironment(nested)
+	docs, overflow := LoadProjectDocs(env, "AGENTS.md")
+	if overflow != nil {
+		t.Fatalf("did not expect truncation")
+	}
+	if got, want := len(docs), 3; got != want {
+		t.Fatalf("docs: got %d want %d (%v)", got, want, docs)
+	}
+	if docs[0].Path != "AGENTS.md" {
+		t.Fatalf("doc0 path: %q", docs[0].Path)
+	}
+	if docs[1].Path != filepath.Join("a", "AGENTS.md") {
+		t.Fatalf("doc1 path: %q", docs[1].Path)
+	}
+	if docs[2].Path != filepath.Join("a", "b", "AGENTS.md") {
+		t.Fatalf("doc2 path: %q", docs[2].Path)
+	}
+	if docs, overflow := LoadProjectDocs(nil, "AGENTS.md"); docs != nil || overflow != nil {
+		t.Fatal("absent workspace must return nil docs without overflow")
+	}
+	if docs, overflow := LoadProjectDocs(env, "missing"); docs == nil || len(docs) != 0 || overflow != nil {
+		t.Fatal("valid empty search must return an empty slice without overflow")
+	}
+}
+
+func TestLoadUserDoc_ReadsTheConfigRootFile(t *testing.T) {
+	t.Parallel()
+	configRoot := t.TempDir()
+	path := filepath.Join(configRoot, "AGENTS.md")
+	touchFile(t, path, "PERSONAL\n")
+	doc, ok := LoadUserDoc(path)
+	if !ok {
+		t.Fatal("expected the personal doc to load")
+	}
+	if doc.Path != path {
+		t.Fatalf("path: %q", doc.Path)
+	}
+	if doc.Content != "PERSONAL\n" {
+		t.Fatalf("content: %q", doc.Content)
+	}
+}
+
+func TestLoadUserDoc_MissingOrBlankFileIsAbsent(t *testing.T) {
+	t.Parallel()
+	if _, ok := LoadUserDoc(filepath.Join(t.TempDir(), "AGENTS.md")); ok {
+		t.Fatal("a missing file must not load")
+	}
+	blank := filepath.Join(t.TempDir(), "AGENTS.md")
+	touchFile(t, blank, "  \n\n")
+	if _, ok := LoadUserDoc(blank); ok {
+		t.Fatal("a blank file must not load")
+	}
+	if _, ok := LoadUserDoc(""); ok {
+		t.Fatal("an empty path must not load")
+	}
+}
+
+func TestLoadUserDoc_CollapsesTheHomeDirectoryToTilde(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, ".config", "evener", "AGENTS.md")
+	touchFile(t, path, "x\n")
+	doc, ok := LoadUserDoc(path)
+	if !ok {
+		t.Fatal("expected the personal doc to load")
+	}
+	if doc.Path != "~/.config/evener/AGENTS.md" {
+		t.Fatalf("path: %q, want the tilde-collapsed display path", doc.Path)
+	}
+}
+
+// The path the loader is handed is the file it reads, whatever the process
+// environment would resolve on its own: a hub whose launch config overrides
+// XDG_CONFIG_HOME per launch hands its own concrete path to the session, and
+// Settings and that session have to agree on the file.
+func TestLoadUserDoc_ReadsTheGivenPathNotTheEnvironment(t *testing.T) {
+	decoyConfigHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", decoyConfigHome)
+	decoyRoot := userdirs.DefaultConfigRoot()
+	if err := os.MkdirAll(decoyRoot, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	touchFile(t, filepath.Join(decoyRoot, "AGENTS.md"), "DECOY\n")
+	wanted := filepath.Join(t.TempDir(), "AGENTS.md")
+	touchFile(t, wanted, "EXPLICIT\n")
+
+	doc, ok := LoadUserDoc(wanted)
+	if !ok {
+		t.Fatal("expected the explicitly named file to load")
+	}
+	if doc.Content != "EXPLICIT\n" {
+		t.Fatalf("content = %q, want the file at the given path", doc.Content)
+	}
+	if docs, overflow := LoadInstructionDocs(nil, ""); docs == nil || len(docs) != 0 || overflow != nil {
+		t.Fatal("empty user path must disable the personal doc even with a populated config root")
+	}
+}
+
+func requireUserDoc(t *testing.T, path string) InstructionDoc {
+	t.Helper()
+	doc, ok := LoadUserDoc(path)
+	if !ok || doc.Path == "" {
+		t.Fatalf("missing personal document for %q", path)
+	}
+	return doc
+}
+
+func TestLoadInstructionDocs_PersonalDocComesFirst(t *testing.T) {
+	t.Parallel()
+	root := gitProbeRoot(t)
+	touchFile(t, filepath.Join(root, "AGENTS.md"), "ROOT\n")
+	personalPath := filepath.Join(t.TempDir(), "AGENTS.md")
+	touchFile(t, personalPath, "PERSONAL\n")
+
+	env := execenv.NewLocalExecutionEnvironment(root)
+	docs, overflow := LoadInstructionDocs(env, personalPath, "AGENTS.md")
+	if overflow != nil {
+		t.Fatal("did not expect truncation")
+	}
+	if len(docs) != 2 {
+		t.Fatalf("docs: got %d want 2 (%v)", len(docs), docs)
+	}
+	if docs[0].Path != personalPath || docs[0].Content != "PERSONAL\n" {
+		t.Fatalf("doc0 = %+v, want the personal doc first", docs[0])
+	}
+	if docs[1].Path != "AGENTS.md" || docs[1].Content != "ROOT\n" {
+		t.Fatalf("doc1 = %+v, want the repo doc second", docs[1])
+	}
+
+	t.Run("same file in both scopes and repeated provider names", func(t *testing.T) {
+		path := filepath.Join(root, "AGENTS.md")
+		touchFile(t, filepath.Join(root, "extra"), "other")
+		want := []InstructionDoc{{Path: requireUserDoc(t, path).Path, Content: "ROOT\n"}, docs[1], {Path: "extra", Content: "other"}, docs[1]}
+		got, overflow := LoadInstructionDocs(env, path, "AGENTS.md", " ", " extra ", "AGENTS.md")
+		if overflow != nil || !slices.Equal(got, want) {
+			t.Fatalf("repeated inputs: docs = %+v, overflow = %+v", got, overflow)
+		}
+		body := strings.Repeat("x", 32_769)
+		touchFile(t, path, body)
+		if raw := requireUserDoc(t, path); raw.Content != body {
+			t.Fatal("the standalone loader must read the entire file")
+		}
+		personal, personalCut := LoadInstructionDocs(nil, path)
+		project, projectCut := LoadProjectDocs(env, "AGENTS.md")
+		both, bothCut := LoadInstructionDocs(env, path, "AGENTS.md")
+		if personalCut == nil || projectCut == nil || bothCut == nil || len(both) != 2 || !slices.Equal(personal, both[:1]) || !slices.Equal(project, both[1:]) {
+			t.Fatal("combined overflow must preserve each independently truncated document")
+		}
+		if both[0].Content == both[1].Content {
+			t.Fatal("identical input must have distinct markers in the two scopes")
+		}
+	})
+}
+
+func TestLoadInstructionDocs_MissingPersonalDocChangesNothing(t *testing.T) {
+	t.Parallel()
+	root := gitProbeRoot(t)
+	touchFile(t, filepath.Join(root, "AGENTS.md"), "ROOT\n")
+	env := execenv.NewLocalExecutionEnvironment(root)
+	docs, _ := LoadInstructionDocs(env, filepath.Join(t.TempDir(), "AGENTS.md"), "AGENTS.md")
+	if len(docs) != 1 || docs[0].Path != "AGENTS.md" {
+		t.Fatalf("docs = %+v, want only the repo doc", docs)
 	}
 }

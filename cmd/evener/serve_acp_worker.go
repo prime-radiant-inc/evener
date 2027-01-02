@@ -26,6 +26,7 @@ import (
 )
 
 type acpRun struct {
+	release            func()
 	id                 string
 	claim              agent.HeadlessInputClaim
 	updates            *acpUpdates
@@ -64,7 +65,8 @@ type acpWorker struct {
 	// MCP surface reads it from its HTTP goroutines, which can serve calls
 	// before the install, so both sides go through the atomic pointer and an
 	// early emit just sees nil.
-	srv atomic.Pointer[server.Server]
+	srv        atomic.Pointer[server.Server]
+	retirement atomic.Pointer[agent.RetirementController]
 	// delegates is the delegate lifecycle controller this worker hosts, and
 	// driver the runtime it drives. Both are published once setup binds them.
 	delegates               atomic.Pointer[acpdelegate.Controller]
@@ -234,6 +236,9 @@ func (w *acpWorker) settleLocked(run *acpRun, result acpclient.PromptResult) {
 	w.emit(events.New(events.ExecutionEndedData{TurnID: run.id, Status: acpWireTurnStatus(status)}))
 	if w.pendingCompaction != nil && w.pendingCompaction.TurnID == run.id {
 		w.pendingCompaction = nil
+	}
+	if run.release != nil {
+		defer run.release()
 	}
 	w.active = nil
 	close(run.done)

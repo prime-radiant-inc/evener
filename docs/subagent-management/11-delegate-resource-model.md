@@ -1223,7 +1223,7 @@ hook veto.
 
 ### communicate
 
-For `next="send_and_end_turn"` the [tool](../../agent/session_tools_communicate.go)
+For `next="send_and_end_turn"` the [tool](../../agent/internal/toolexec/communicate_handler.go)
 validates the result. [`acceptCommunicateTerminalAs`](../../agent/session.go)
 captures the winning call's text and structured output together under
 the session lock. A competing terminal call can return `accepted: false`.

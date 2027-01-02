@@ -659,6 +659,9 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 		cleanupFull()
 		return fail(err)
 	}
+	if childSurfaces != nil && d.worker != nil {
+		childSurfaces.retirement = d.worker.retirement.Load()
+	}
 	childSurfaces.markCommitted()
 	// The history hooks and the child's row must exist before any turn is
 	// recorded: a subscriber that arrives first still covers the first entry.
@@ -1051,8 +1054,11 @@ func (d *acpDelegateDriver) child(childID string) *acpDelegateChild {
 // session. A child retired outside its settlement answers false, so the
 // controller resumes it instead of sending to a session nobody holds.
 func (d *acpDelegateDriver) ChildLive(childID string) bool {
-	live := d.child(childID)
-	return live != nil && !exited(live.session.TransportDone()) && !exited(live.session.Done())
+	return d.child(childID).live()
+}
+
+func (child *acpDelegateChild) live() bool {
+	return child != nil && !exited(child.session.TransportDone()) && !exited(child.session.Done())
 }
 
 // publishChild records one hosted child's event on the root that serves it.

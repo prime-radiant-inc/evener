@@ -239,7 +239,7 @@ Tool calls reset consecutive empty and bare-text retries, while totals
 still bound repeated bursts across the input.
 
 Each [provider attempt](../../agent/turn_attempt.go) passes a
-[prepared call](../../agent/prepared_model_call.go) directly from request
+[prepared call](../../agent/session_model_switch.go) directly from request
 assembly to dispatch. It carries the primary request and its priced route.
 If a fallback runs, it can project the original messages for its own model,
 including images the primary could not use.

@@ -1316,6 +1316,50 @@ func TestToolsOnlyExternalCompactionAndSkillReload(t *testing.T) {
 	}
 }
 
+func TestToolsOnlyRetirementWaitsForFirstPrompt(t *testing.T) {
+	for _, tc := range []struct {
+		name, output string
+		stop         bool
+	}{
+		{"context", `{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"first"}}`, false},
+		{"stop", `{"continue":false,"stopReason":"blocked"}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			command, err := json.Marshal("printf '%s' '" + tc.output + "'")
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := writePluginHooks(t, "startup", `{"hooks":{"SessionStart":[{"matcher":"startup","hooks":[{"type":"command","command":`+string(command)+`}]}]}}`)
+			prof := provider.NewExternalHarnessProfile(provider.ExternalHarnessProfileOptions{HarnessID: "claude"})
+			s, err := NewSession(nil, prof, execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{
+				ToolsOnly: true, StateDir: t.TempDir(), PluginDirs: []string{dir}, SessionStartKind: plugin.SessionStartKindStartup,
+				testOnly: testConfig{skipGitSnapshot: true},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			c, err := NewRetirementController(0, RealRetirementClock())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := c.AttachExternalRoot(s, func() []RetirementBlocker { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			if claim, _, err := c.TryClaim(true); err != nil || claim != nil {
+				t.Fatalf("claim before first prompt: %v, %v", claim, err)
+			}
+			contexts, stop := s.TakeExternalStartupContext()
+			if (stop != "") != tc.stop || (len(contexts) != 0) == tc.stop {
+				t.Fatalf("context=%v, stop=%q", contexts, stop)
+			}
+			if claim, blockers, err := c.TryClaim(true); err != nil || claim == nil {
+				t.Fatalf("blockers after consumption: %v, %v", blockers, err)
+			}
+		})
+	}
+}
+
 func TestToolsOnlyPluginHooksSkillsAndDeferredSessionStart(t *testing.T) {
 	t.Parallel()
 	workDir := t.TempDir()

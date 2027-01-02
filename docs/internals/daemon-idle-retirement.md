@@ -2,9 +2,26 @@
 
 A daemon that the Hub launches retires itself after an hour of *proven*
 inactivity, so long-running idle sessions stop holding a process, a listener and
-a runtime tree. Retirement is non-terminal: the saved root stays resumable, and
+a runtime tree. For native sessions, the saved root stays resumable, and
 the next message to the same session starts a replacement that restores the same
 identity.
+
+[ACP workers](../../cmd/evener/serve_acp_retirement.go) use the same timer,
+admission rules and ownership checks. An unarchived live vendor session
+requires advertised resume support and a saved vendor ID to retire. The
+Hub sends the timeout and archive decision to the exact owner over AppWire
+after start or resume rendezvous. Only an explicit
+archive decision lifts that requirement; unarchiving restores it. Before
+giving up a live root or child that cannot resume, the worker verifies its
+exact generation against the Hub's saved archive decision. A missing or
+unconfirmed decision reopens admission and rearms the idle timer. Turns,
+queued input, questions and unfinished delegate work still block retirement.
+Tools hosts retain startup hook context and stops until the first prompt.
+A parent-driven child can leave queued job completions for resume when its
+journal can replay each exact generation. Pending current-task and tasks-done
+reminders must match the steering queue that resume restores. Other steering,
+watches and retries still block.
+Retirement preserves the journal for resume or history-only access.
 
 The mechanism is daemon-owned. The daemon runs its own idle timer; the Hub
 observes and recovers, and never signals a process to retire it. Detached
