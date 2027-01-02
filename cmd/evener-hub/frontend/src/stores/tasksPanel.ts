@@ -9,7 +9,7 @@
 import { createTasksPanelStore, type TasksPanelState } from "@evener/appwire-client";
 import { useStore } from "zustand";
 import { registerPanelStoreEvictor } from "./panelStoreEviction";
-import { threadsStore } from "./threads";
+import { registerThreadsTestReset, threadsStore } from "./threads";
 
 export const tasksPanelStore = createTasksPanelStore((ref) => threadsStore.getState().listTasks(ref));
 
@@ -30,3 +30,5 @@ export function useTasksPanelStore<T>(selector?: (state: TasksPanelState) => T):
 export function resetTasksPanelStoreForTests(): void {
   tasksPanelStore.getState().resetForTests();
 }
+
+registerThreadsTestReset(resetTasksPanelStoreForTests);

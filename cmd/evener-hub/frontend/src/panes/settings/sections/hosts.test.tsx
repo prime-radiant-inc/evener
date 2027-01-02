@@ -36,7 +36,9 @@ function refusalReasons(container: HTMLElement): (string | null)[] {
 // row is found by the host's name, the fixture's own data.
 async function openHost(name: string): Promise<HTMLElement> {
   const label = await screen.findByText(name, { selector: "button *" });
-  fireEvent.click(label.closest("button")!);
+  const button = label.closest("button");
+  if (button === null) throw new Error(`no row button for ${name}`);
+  fireEvent.click(button);
   return screen.findByRole("dialog", { name });
 }
 
@@ -57,6 +59,206 @@ function planFixture(overrides: Partial<HostPlan> = {}): HostPlan {
     runningHealthy: true,
     ...overrides,
   };
+}
+
+// operationRecord is one `evener/host/operations` record (deploy-pipeline spec
+// 08b §10).
+function operationRecord(overrides: Partial<OperationRecord> = {}): OperationRecord {
+  return {
+    id: "op-1",
+    clientOperationId: "client-op-1",
+    host: "beta",
+    generation: 1,
+    incarnationId: "inc-1",
+    kind: "deploy",
+    state: "running",
+    progress: [],
+    createdAt: "2026-09-28T08:00:00Z",
+    updatedAt: "2026-09-28T08:00:05Z",
+    hostRemoved: false,
+    ...overrides,
+  };
+}
+
+function unattachedPlan(host: string) {
+  return {
+    outcome: "no-token" as const,
+    staleFacts: { message: `host "${host}" is not attached`, attached: false, reason: "unattached" as const },
+    terminal: false,
+  };
+}
+
+function remnantOpenPlan(host: string, remnantId: string) {
+  return {
+    outcome: "no-token" as const,
+    staleFacts: {
+      message: `host "${host}" is fenced by an open teardown remnant`,
+      attached: true,
+      reason: "remnant-open" as const,
+    },
+    terminal: false,
+    remnantId,
+  };
+}
+
+function remnantOpenError(host: string, remnantId: string): WireError {
+  return new WireError(`host "${host}" is fenced by an open teardown remnant`, -32013, {
+    evenerErrorInfo: "remnant-open",
+    remnantId,
+  });
+}
+
+function teardownBusyError(host = "beta"): WireError {
+  return new WireError(`host "${host}" is busy: a live teardown attempt owns the remnant`, -32014, {
+    evenerErrorInfo: "host-busy-transient",
+  });
+}
+
+function teardownUnknownError(remnantId = "remnant-7"): WireError {
+  return new WireError(`teardown remnant "${remnantId}" is unknown or purged`, -32001, {
+    evenerErrorInfo: "teardown-unknown-key",
+    remnantId,
+  });
+}
+
+function teardownComplete(host: string, remnantId = "remnant-7") {
+  return {
+    outcome: "teardown-complete" as const,
+    hostKind: "live" as const,
+    host: hostRow({ name: host, address: "b.example" }),
+    remnantId,
+  };
+}
+
+function recoveredCleared(remnantId: string, clearedName = "beta") {
+  return {
+    outcome: "recovered-cleared" as const,
+    remnantId,
+    clearedName,
+    clearedAt: "2026-09-28T09:30:00Z",
+    hostKind: "live" as const,
+  };
+}
+
+function scriptPlannedDeploy(
+  fake: FakeClient,
+  options: { plan?: HostPlan; token?: string; deployState?: "pending" | "running" | "failed" } = {},
+): void {
+  fake.on("evener/host/plan", () => ({
+    outcome: "planned",
+    plan: options.plan ?? planFixture(),
+    token: options.token ?? "tok-1",
+  }));
+  fake.on("evener/host/deploy", () => ({
+    id: "op-1",
+    clientOperationId: "client-op-1",
+    state: options.deployState ?? "pending",
+  }));
+}
+
+async function withFakeIntervals(fn: () => Promise<void>): Promise<void> {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    await fn();
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+// renderHosts mounts the hosts section against `rows` - or a provider that
+// answers each refresh, for rows that change out-of-band - and returns the
+// fake client it connected.
+function renderHosts(rows: HostRow[] | (() => HostRow[])): FakeClient {
+  const fake = connectReadyFakeClient();
+  fake.on("evener/host/list", () => ({ hosts: typeof rows === "function" ? rows() : rows }));
+  render(<HostsSection sectionId="hosts" />);
+  return fake;
+}
+
+// openHostAction opens a host's sheet from the list, activates `action` on it,
+// and returns the dialog it opens. Deploy and Restart confirmations are titled
+// for the host; the repair dialog's remnant name is passed as `dialogName`.
+async function openHostAction(
+  user: ReturnType<typeof userEvent.setup>,
+  name: string,
+  action: string,
+  dialogName?: string,
+): Promise<HTMLElement> {
+  const sheet = await openHost(name);
+  await user.click(within(sheet).getByRole("button", { name: action }));
+  const title = dialogName ?? (action === "Restart" ? `Restart ${name}?` : `Deploy ${name}`);
+  return screen.findByRole("dialog", { name: title });
+}
+
+// submitDeploy waits for the planned target path inside an open Deploy dialog,
+// confirms Deploy, and waits for the confirmation dialog to close.
+async function submitDeploy(dialog: HTMLElement, name: string, targetPath = "/srv/evener/evener"): Promise<void> {
+  await waitFor(() => expect(within(dialog).getByText(targetPath)).toBeTruthy());
+  fireEvent.click(within(dialog).getByRole("button", { name: "Deploy" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: `Deploy ${name}` })).toBeNull());
+}
+
+// startDeploy drives one Deploy dialog to a started operation, the row the
+// operations poll then tracks.
+async function startDeploy(
+  fake: FakeClient,
+  options: { rows?: HostRow[] | (() => HostRow[]); deployState?: "pending" | "running" | "failed" } = {},
+): Promise<{ betaSheet: HTMLElement; view: ReturnType<typeof render> }> {
+  const rows = options.rows ?? [hostRow({ name: "beta", address: "b.example" })];
+  fake.on("evener/host/list", () => ({ hosts: typeof rows === "function" ? rows() : rows }));
+  scriptPlannedDeploy(fake, { deployState: options.deployState });
+  const view = render(<HostsSection sectionId="hosts" />);
+  const betaSheet = await openHost("beta");
+  fireEvent.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
+  const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
+  await submitDeploy(dialog, "beta");
+  return { betaSheet, view };
+}
+
+/** The `data-state` of the operation a host row shows, or null when it shows none. */
+function operationState(hostRow: HTMLElement): string | null {
+  return hostRow.querySelector("[data-testid='host-operation']")?.getAttribute("data-state") ?? null;
+}
+
+// operationReads counts mounted detail-poll reads (`{name, id}`), excluding
+// the one-shot `{latest: true}` hydration read when a host sheet opens.
+const operationReads = (fake: FakeClient): number =>
+  fake.calls.filter(
+    (call) =>
+      call.method === "evener/host/operations" && (call.params as { id?: string } | undefined)?.id !== undefined,
+  ).length;
+
+/** What the host list's own polite status region announces, as "host:reason"
+ * pairs: the list states a host's trouble without the sheet being open. */
+function listAnnouncements(): string[] {
+  return [...document.querySelectorAll("[role='status'] [data-host][data-reason]")].map(
+    (entry) => `${entry.getAttribute("data-host")}:${entry.getAttribute("data-reason")}`,
+  );
+}
+
+/** The host's row in the list (not its sheet), found by the host's name. */
+function listRowFor(name: string): HTMLElement {
+  const item = screen.getAllByRole("listitem").find((candidate) => within(candidate).queryByText(name) !== null);
+  if (item === undefined) throw new Error(`no list row for ${name}`);
+  return item;
+}
+
+// A diagnostic's technical detail stays folded behind its surface's disclosure
+// until the operator opens it.
+async function expectFoldedDetail(container: HTMLElement, testId: string, detail: string): Promise<void> {
+  const disclosure = container.querySelector(`[data-testid="${testId}"]`) as HTMLDetailsElement | null;
+  expect(disclosure).not.toBeNull();
+  expect(disclosure?.open).toBe(false);
+  expect(container.querySelector("pre code")).toBeNull();
+  const summary = disclosure?.querySelector("summary");
+  if (!summary) throw new Error(`disclosure ${testId} has no summary`);
+  fireEvent.click(summary);
+  await waitFor(() => expect(container.querySelector("pre code")?.textContent).toBe(detail));
+}
+
+async function closeSheet(name: string): Promise<void> {
+  fireEvent.click(within(screen.getByRole("dialog", { name })).getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name })).toBeNull());
 }
 
 beforeEach(() => {
@@ -363,9 +565,8 @@ test("Connect drives evener/host/attach and fails with retry intact", async () =
   await waitFor(() => expect(within(betaSheet).getByRole("button", { name: "Connect" })).toBeTruthy());
 });
 
-test("an external detach converges via the mounted poll: attached -> Connect offered", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  try {
+test("an external detach converges via the mounted poll: attached -> Connect offered", () =>
+  withFakeIntervals(async () => {
     let detached = false;
     renderHosts(() => [
       detached
@@ -377,16 +578,13 @@ test("an external detach converges via the mounted poll: attached -> Connect off
 
     // The host drops out-of-band — a detach this tab observed no action for
     // (the SSH supervisor gave up, another client's remove). No row is
-    // mid-attach, so only the pane's mounted poll re-reads the rows
-    // (round-4 M3): without it the row stays "online" with no Connect button.
+    // mid-attach, so only the pane's mounted poll re-reads the rows:
+    // without it the row stays "online" with no Connect button.
     detached = true;
     await act(() => vi.advanceTimersByTimeAsync(HOST_POLL_MS));
 
     await waitFor(() => expect(within(betaSheet).getByRole("button", { name: "Connect" })).toBeTruthy());
-  } finally {
-    vi.useRealTimers();
-  }
-});
+  }));
 
 test("remove confirms then calls evener/host/remove", async () => {
   const user = userEvent.setup();
@@ -465,9 +663,8 @@ test("a client-unreachable load failure never shows the client's raw wiring mess
   expect(screen.queryByText(/AppwireClient/i)).toBeNull();
 });
 
-test("a server-side mid-attach row settles via the poll: in-progress -> failed re-enables Connect", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  try {
+test("a server-side mid-attach row settles via the poll: in-progress -> failed re-enables Connect", () =>
+  withFakeIntervals(async () => {
     let settled = false;
     renderHosts(() => [
       settled
@@ -495,10 +692,7 @@ test("a server-side mid-attach row settles via the poll: in-progress -> failed r
     await waitFor(() =>
       expect(within(betaSheet).getByRole("alert").textContent).toContain("dial tcp: connection refused"),
     );
-  } finally {
-    vi.useRealTimers();
-  }
-});
+  }));
 
 // The sheet opens with Connect focused. Pressing Enter right away disables it
 // while the attach runs; the keyboard must stay on a control inside the sheet
@@ -555,7 +749,6 @@ test("a structured attach diagnostic shows its summary and hides the raw detail 
 
   const betaSheet = await openHost("beta");
   expect(within(betaSheet).getByRole("alert").textContent).toContain(diagnostic.summary);
-  expect(betaSheet.querySelector("pre code")).toBeNull();
   await expectFoldedDetail(betaSheet, "host-attach-diagnostic:beta", diagnostic.detail);
   expect(betaSheet.querySelector('[data-testid="host-attach-diagnostic:beta"]')?.getAttribute("open")).not.toBeNull();
 });
@@ -728,18 +921,16 @@ test("Deploy confirmation distinguishes remote-installer mutable snapshot tip fr
 test("the confirmation submits exactly the displayed plan's token and operation ID", async () => {
   const user = userEvent.setup();
   const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
-  fake.on("evener/host/plan", () => ({ outcome: "planned", plan: planFixture(), token: "tok-1" }));
-  fake.on("evener/host/deploy", () => ({ id: "op-1", clientOperationId: "client-op-1", state: "pending" }));
+  scriptPlannedDeploy(fake);
   const dialog = await openHostAction(user, "beta", "Deploy");
-  await waitFor(() => expect(within(dialog).getByText("/srv/evener/evener")).toBeTruthy());
-  await user.click(within(dialog).getByRole("button", { name: "Deploy" }));
+  await submitDeploy(dialog, "beta");
 
-  await waitFor(() => expect(fake.calls.filter((c) => c.method === "evener/host/deploy")).toHaveLength(1));
-  const call = fake.calls.find((c) => c.method === "evener/host/deploy")!;
-  expect(call.params).toMatchObject({ name: "beta", token: "tok-1" });
-  expect((call.params as { operationId: string }).operationId).not.toBe("");
-  // The started operation closes the confirmation.
-  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Deploy beta" })).toBeNull());
+  const calls = fake.calls.filter((c) => c.method === "evener/host/deploy");
+  expect(calls).toHaveLength(1);
+  const first = calls[0];
+  if (!first) throw new Error("expected one deploy call");
+  expect(first.params).toMatchObject({ name: "beta", token: "tok-1" });
+  expect((first.params as { operationId: string }).operationId).not.toBe("");
 });
 
 test("a stale token re-plans and re-renders the confirmation before any retry", async () => {
@@ -793,7 +984,6 @@ test("a no-token plan's raw sshconn error hides its raw detail until Technical d
   );
   expect(within(dialog).getByRole("alert").textContent).not.toContain("sshconn:");
   expect(dialog.textContent).not.toContain("sshconn:");
-  expect(dialog.querySelector("pre code")).toBeNull();
   expect((within(dialog).getByRole("button", { name: "Deploy" }) as HTMLButtonElement).disabled).toBe(true);
   await expectFoldedDetail(dialog, "deploy-no-token-diagnostic:beta", rawMessage);
 });
@@ -916,12 +1106,7 @@ test.each(noTokenScenarios)("the no-token $reason arm $outcome", async (scenario
     fake.on("evener/host/attach", () => ({ attached: true, host: "beta" }));
   }
   if (scenario.teardownRetry) {
-    fake.on("evener/host/teardown-retry", () => ({
-      outcome: "teardown-complete",
-      hostKind: "live",
-      host: hostRow({ name: "beta", address: "b.example" }),
-      remnantId: "remnant-7",
-    }));
+    fake.on("evener/host/teardown-retry", () => teardownComplete("beta", "remnant-7"));
   }
   const dialog = await openHostAction(user, "beta", "Deploy");
   if (scenario.showsAlert) {
@@ -959,8 +1144,7 @@ test.each(noTokenScenarios)("the no-token $reason arm $outcome", async (scenario
     await waitFor(() => expect(within(dialog).getByText("/srv/evener/evener")).toBeTruthy());
   }
   if (scenario.foldsRawRpc) {
-    await user.click(within(dialog).getByText("Technical details"));
-    await waitFor(() => expect(dialog.querySelector("pre code")?.textContent).toBe(scenario.message));
+    await expectFoldedDetail(dialog, "deploy-no-token-diagnostic:beta", scenario.message);
   }
   if (scenario.teardownRetry) {
     // Submitting the repair calls teardown-retry with exactly the remnant id and
@@ -1185,122 +1369,16 @@ test("a surfaced restart stale-entry names the operation, not a plan", async () 
   fake.on("evener/host/restart", () => {
     throw new WireError('host "beta": registration moved; retry', -32013, { evenerErrorInfo: "stale-entry" });
   });
-  const betaSheet = await openHost("beta");
-  await user.click(within(betaSheet).getByRole("button", { name: "Restart" }));
-  const dialog = await screen.findByRole("dialog", { name: "Restart beta?" });
+  const dialog = await openHostAction(user, "beta", "Restart");
   await user.click(within(dialog).getByRole("button", { name: "Restart" }));
 
   await waitFor(() => expect(refusalReasons(dialog)).toEqual(["stale-entry"]));
 });
 
-// --- S15: operations polling, progress/terminal render, replay ---------------
+// --- Operations polling, progress/terminal render, and replay ----------------
 
-// operationRecord is one `evener/host/operations` record (deploy-pipeline spec
-// 08b §10).
-function operationRecord(overrides: Partial<OperationRecord> = {}): OperationRecord {
-  return {
-    id: "op-1",
-    clientOperationId: "client-op-1",
-    host: "beta",
-    generation: 1,
-    incarnationId: "inc-1",
-    kind: "deploy",
-    state: "running",
-    progress: [],
-    createdAt: "2026-09-28T08:00:00Z",
-    updatedAt: "2026-09-28T08:00:05Z",
-    hostRemoved: false,
-    ...overrides,
-  };
-}
-
-// renderHosts mounts the hosts section against `rows` - or a provider that
-// answers each refresh, for rows that change out-of-band - and returns the
-// fake client it connected.
-function renderHosts(rows: HostRow[] | (() => HostRow[])): FakeClient {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: typeof rows === "function" ? rows() : rows }));
-  render(<HostsSection sectionId="hosts" />);
-  return fake;
-}
-
-// openHostAction opens a host's sheet from the list, activates `action` on it,
-// and returns the dialog it opens. Deploy and Restart confirmations are titled
-// for the host; the repair dialog's remnant name is passed as `dialogName`.
-async function openHostAction(
-  user: ReturnType<typeof userEvent.setup>,
-  name: string,
-  action: string,
-  dialogName?: string,
-): Promise<HTMLElement> {
-  const sheet = await openHost(name);
-  await user.click(within(sheet).getByRole("button", { name: action }));
-  const title = dialogName ?? (action === "Restart" ? `Restart ${name}?` : `Deploy ${name}`);
-  return screen.findByRole("dialog", { name: title });
-}
-
-// startDeploy drives one Deploy dialog to a started operation, the row the
-// operations poll then tracks.
-async function startDeploy(fake: FakeClient): Promise<{ betaSheet: HTMLElement; view: ReturnType<typeof render> }> {
-  fake.on("evener/host/list", () => ({ hosts: [hostRow({ name: "beta", address: "b.example" })] }));
-  fake.on("evener/host/plan", () => ({ outcome: "planned", plan: planFixture(), token: "tok-1" }));
-  fake.on("evener/host/deploy", () => ({ id: "op-1", clientOperationId: "client-op-1", state: "pending" }));
-  const view = render(<HostsSection sectionId="hosts" />);
-  const betaSheet = await openHost("beta");
-  fireEvent.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
-  const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
-  await waitFor(() => expect(within(dialog).getByText("/srv/evener/evener")).toBeTruthy());
-  fireEvent.click(within(dialog).getByRole("button", { name: "Deploy" }));
-  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Deploy beta" })).toBeNull());
-  return { betaSheet, view };
-}
-
-/** The `data-state` of the operation a host row shows, or null when it shows none. */
-function operationState(hostRow: HTMLElement): string | null {
-  return hostRow.querySelector("[data-testid='host-operation']")?.getAttribute("data-state") ?? null;
-}
-
-// operationReads counts mounted detail-poll reads (`{name, id}`), excluding
-// the one-shot `{latest: true}` hydration read when a host sheet opens.
-const operationReads = (fake: FakeClient): number =>
-  fake.calls.filter(
-    (call) =>
-      call.method === "evener/host/operations" && (call.params as { id?: string } | undefined)?.id !== undefined,
-  ).length;
-
-/** What the host list's own polite status region announces, as "host:reason"
- * pairs: the list states a host's trouble without the sheet being open. */
-function listAnnouncements(): string[] {
-  return [...document.querySelectorAll("[role='status'] [data-host][data-reason]")].map(
-    (entry) => `${entry.getAttribute("data-host")}:${entry.getAttribute("data-reason")}`,
-  );
-}
-
-/** The host's row in the list (not its sheet), found by the host's name. */
-function listRowFor(name: string): HTMLElement {
-  const item = screen.getAllByRole("listitem").find((candidate) => within(candidate).queryByText(name) !== null);
-  if (item === undefined) throw new Error(`no list row for ${name}`);
-  return item;
-}
-
-// A diagnostic's technical detail stays folded behind its surface's disclosure
-// until the operator opens it.
-async function expectFoldedDetail(container: HTMLElement, testId: string, detail: string): Promise<void> {
-  const disclosure = container.querySelector(`[data-testid="${testId}"]`) as HTMLDetailsElement;
-  expect(disclosure).not.toBeNull();
-  expect(disclosure.open).toBe(false);
-  fireEvent.click(disclosure.querySelector("summary")!);
-  await waitFor(() => expect(container.querySelector("pre code")?.textContent).toBe(detail));
-}
-
-async function closeSheet(name: string): Promise<void> {
-  fireEvent.click(within(screen.getByRole("dialog", { name })).getByRole("button", { name: "Close" }));
-  await waitFor(() => expect(screen.queryByRole("dialog", { name })).toBeNull());
-}
-
-test("a failed deploy states its reason on the list row and announces it, sheet closed", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  try {
+test("a failed deploy states its reason on the list row and announces it, sheet closed", () =>
+  withFakeIntervals(async () => {
     const fake = connectReadyFakeClient();
     let record = operationRecord({ state: "running", progress: [{ ts: "t", message: "installing" }] });
     fake.on("evener/host/operations", () => ({ operations: [record] }));
@@ -1314,10 +1392,7 @@ test("a failed deploy states its reason on the list row and announces it, sheet 
     await act(() => vi.advanceTimersByTimeAsync(OPERATION_POLL_MS));
     await waitFor(() => expect(listAnnouncements()).toEqual(["beta:operation-failed"]));
     expect(listRowFor("beta").textContent).toContain(verbatim);
-  } finally {
-    vi.useRealTimers();
-  }
-});
+  }));
 
 test("reopening a host sheet after journal retention clears the cached failure everywhere", async () => {
   const fake = connectReadyFakeClient();
@@ -1351,9 +1426,8 @@ test("reopening a host sheet after journal retention clears the cached failure e
   expect(within(sheet).queryByText("deploy failed")).toBeNull();
 });
 
-test("a stopped operation read is announced at the list level, sheet closed", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  try {
+test("a stopped operation read is announced at the list level, sheet closed", () =>
+  withFakeIntervals(async () => {
     const fake = connectReadyFakeClient();
     fake.on("evener/host/operations", () => ({
       operations: [operationRecord({ state: "running", progress: [{ ts: "t", message: "installing" }] })],
@@ -1366,10 +1440,7 @@ test("a stopped operation read is announced at the list level, sheet closed", as
     connectionStore.setState({ client: null });
     await act(() => vi.advanceTimersByTimeAsync(OPERATION_POLL_MS));
     await waitFor(() => expect(listAnnouncements()).toEqual(["beta:operation-unavailable"]));
-  } finally {
-    vi.useRealTimers();
-  }
-});
+  }));
 
 // An open remnant blocks Deploy, so the list has to say so before anyone opens
 // the host: the row carries a state the remnant-free twin does not, and the
@@ -1382,9 +1453,8 @@ test("an open remnant shows on its list row and is announced, without opening th
   expect(rowState("beta")).not.toBe(rowState("alpha"));
 });
 
-test("an operation's progress renders on its host row, then its failure renders verbatim", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  try {
+test("an operation's progress renders on its host row, then its failure renders verbatim", () =>
+  withFakeIntervals(async () => {
     const fake = connectReadyFakeClient();
     let record = operationRecord({
       state: "running",
@@ -1406,38 +1476,51 @@ test("an operation's progress renders on its host row, then its failure renders 
     await act(() => vi.advanceTimersByTimeAsync(OPERATION_POLL_MS));
     await waitFor(() => expect(within(betaSheet).getByText(verbatim)).toBeTruthy());
     expect(operationState(betaSheet)).toBe("failed");
-  } finally {
-    vi.useRealTimers();
-  }
-});
+  }));
 
-test("a failed operation's structured diagnostic hides its raw detail until Technical details is expanded", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  try {
+test.each([
+  {
+    name: "a failed operation's structured diagnostic hides its raw detail until Technical details is expanded",
+    result: {
+      ok: false,
+      message: 'restarting the hub on host "beta" failed',
+      diagnostic: {
+        code: "restart-failed",
+        summary: 'restarting the hub on host "beta" failed',
+        detail: "sshconn: hub restart failed: exit status 1: the process did not come back",
+      },
+    },
+    expectedSummary: 'restarting the hub on host "beta" failed',
+    excludedFromRow: ["sshconn:", "exit status"],
+    expectedDetail: "sshconn: hub restart failed: exit status 1: the process did not come back",
+  },
+  {
+    name: "a legacy raw operation message folds behind Technical details without a structured diagnostic",
+    result: {
+      ok: false,
+      message: 'command "uname -s": run failed: exit status 255: Host key verification failed.',
+    },
+    expectedSummary: "Host key verification failed.",
+    excludedFromRow: ["exit status"],
+    expectedDetail: 'command "uname -s": run failed: exit status 255: Host key verification failed.',
+  },
+])("$name", ({ result, expectedSummary, excludedFromRow, expectedDetail }) =>
+  withFakeIntervals(async () => {
     const fake = connectReadyFakeClient();
-    const diagnostic = {
-      code: "restart-failed",
-      summary: 'restarting the hub on host "beta" failed',
-      detail: "sshconn: hub restart failed: exit status 1: the process did not come back",
-    };
     fake.on("evener/host/operations", () => ({
-      operations: [
-        operationRecord({ state: "failed", result: { ok: false, message: diagnostic.summary, diagnostic } }),
-      ],
+      operations: [operationRecord({ state: "failed", result })],
     }));
     const { betaSheet } = await startDeploy(fake);
     await act(() => vi.advanceTimersByTimeAsync(OPERATION_POLL_MS));
 
-    await waitFor(() => expect(within(betaSheet).getByRole("alert").textContent).toContain(diagnostic.summary));
-    expect(listRowFor("beta").textContent).toContain(diagnostic.summary);
-    expect(listRowFor("beta").textContent).not.toContain("sshconn:");
-    expect(listRowFor("beta").textContent).not.toContain("exit status");
-    expect(betaSheet.querySelector("pre code")).toBeNull();
-    await expectFoldedDetail(betaSheet, "host-operation-diagnostic:beta", diagnostic.detail);
-  } finally {
-    vi.useRealTimers();
-  }
-});
+    await waitFor(() => expect(within(betaSheet).getByRole("alert").textContent).toContain(expectedSummary));
+    expect(listRowFor("beta").textContent).toContain(expectedSummary);
+    for (const token of excludedFromRow) {
+      expect(listRowFor("beta").textContent).not.toContain(token);
+    }
+    await expectFoldedDetail(betaSheet, "host-operation-diagnostic:beta", expectedDetail);
+  }),
+);
 
 test("a replacement failure starts its Technical details collapsed and an identical re-render keeps it open", async () => {
   const first = {
@@ -1464,14 +1547,12 @@ test("a replacement failure starts its Technical details collapsed and an identi
   const betaSheet = await openHost("beta");
   const disclosure = () => betaSheet.querySelector('[data-testid="host-attach-diagnostic:beta"]') as HTMLDetailsElement;
   await waitFor(() => expect(within(betaSheet).getByRole("alert").textContent).toContain(first.summary));
-  fireEvent.click(disclosure().querySelector("summary")!);
-  await waitFor(() => expect(betaSheet.querySelector("pre code")?.textContent).toBe(first.detail));
+  await expectFoldedDetail(betaSheet, "host-attach-diagnostic:beta", first.detail);
   expect(disclosure().open).toBe(true);
 
   diagnostic = second;
   await act(async () => hostsStore.getState().refresh());
   await waitFor(() => expect(within(betaSheet).getByRole("alert").textContent).toContain(second.summary));
-  expect(betaSheet.querySelector("pre code")).toBeNull();
   await expectFoldedDetail(betaSheet, "host-attach-diagnostic:beta", second.detail);
   address = "b2.example";
   await act(async () => hostsStore.getState().refresh());
@@ -1479,43 +1560,9 @@ test("a replacement failure starts its Technical details collapsed and an identi
   expect(disclosure().open).toBe(true);
 });
 
-test("a legacy raw operation message folds behind Technical details without a structured diagnostic", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  try {
+test("a replayed operation renders its past terminal outcome, never a fresh Deploying row", () =>
+  withFakeIntervals(async () => {
     const fake = connectReadyFakeClient();
-    const raw = 'command "uname -s": run failed: exit status 255: Host key verification failed.';
-    fake.on("evener/host/operations", () => ({
-      operations: [operationRecord({ state: "failed", result: { ok: false, message: raw } })],
-    }));
-    const { betaSheet } = await startDeploy(fake);
-    await act(() => vi.advanceTimersByTimeAsync(OPERATION_POLL_MS));
-
-    await waitFor(() =>
-      expect(within(betaSheet).getByRole("alert").textContent).toContain("Host key verification failed."),
-    );
-    expect(listRowFor("beta").textContent).toContain("Host key verification failed.");
-    expect(listRowFor("beta").textContent).not.toContain("exit status");
-    const operationDisclosure = betaSheet.querySelector(
-      '[data-testid="host-operation-diagnostic:beta"]',
-    ) as HTMLDetailsElement;
-    expect(operationDisclosure.open).toBe(false);
-    expect(betaSheet.querySelector("pre code")).toBeNull();
-
-    fireEvent.click(operationDisclosure.querySelector("summary")!);
-    await waitFor(() => expect(betaSheet.querySelector("pre code")?.textContent).toBe(raw));
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-test("a replayed operation renders its past terminal outcome, never a fresh Deploying row", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  try {
-    const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
-    fake.on("evener/host/plan", () => ({ outcome: "planned", plan: planFixture(), token: "tok-1" }));
-    // The dedup hit answers the existing record (08b §10): the retry reuses the
-    // client operation ID and the hub returns this operation, not a new one.
-    fake.on("evener/host/deploy", () => ({ id: "op-1", clientOperationId: "client-op-1", state: "failed" }));
     const verbatim = "deploy failed: the remote service did not come back healthy";
     // A tombstoned replay (S6's `compacted` marker) carries the retained result.
     fake.on("evener/host/operations", () => ({
@@ -1526,12 +1573,9 @@ test("a replayed operation renders its past terminal outcome, never a fresh Depl
         } as unknown as OperationRecord,
       ],
     }));
-    const betaSheet = await openHost("beta");
-    fireEvent.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
-    const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
-    await waitFor(() => expect(within(dialog).getByText("/srv/evener/evener")).toBeTruthy());
-    fireEvent.click(within(dialog).getByRole("button", { name: "Deploy" }));
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Deploy beta" })).toBeNull());
+    // The dedup hit answers the existing record (08b §10): the retry reuses the
+    // client operation ID and the hub returns this operation, not a new one.
+    const { betaSheet } = await startDeploy(fake, { deployState: "failed" });
 
     // The terminal seed is read once for its retained body: the row renders the
     // past outcome, marked as the compacted replay — not a running operation.
@@ -1539,14 +1583,10 @@ test("a replayed operation renders its past terminal outcome, never a fresh Depl
     await waitFor(() => expect(within(betaSheet).getByText(verbatim)).toBeTruthy());
     expect(operationState(betaSheet)).toBe("failed");
     expect(within(betaSheet).getByTestId("host-operation-replay")).toBeTruthy();
-  } finally {
-    vi.useRealTimers();
-  }
-});
+  }));
 
-test("the mounted poll stops reading once the record is terminal", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  try {
+test("the mounted poll stops reading once the record is terminal", () =>
+  withFakeIntervals(async () => {
     const fake = connectReadyFakeClient();
     fake.on("evener/host/operations", () => ({
       operations: [operationRecord({ state: "complete", result: { ok: true, message: "deployed 1.5.0" } })],
@@ -1561,14 +1601,10 @@ test("the mounted poll stops reading once the record is terminal", async () => {
     // A terminal record ends the loop: further ticks issue no reads.
     await act(() => vi.advanceTimersByTimeAsync(OPERATION_POLL_MS * 3));
     expect(operationReads(fake)).toBe(reads);
-  } finally {
-    vi.useRealTimers();
-  }
-});
+  }));
 
-test("unmounting the section stops the operation poll", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  try {
+test("unmounting the section stops the operation poll", () =>
+  withFakeIntervals(async () => {
     const fake = connectReadyFakeClient();
     fake.on("evener/host/operations", () => ({
       operations: [operationRecord({ state: "running", progress: [{ ts: "t", message: "installing" }] })],
@@ -1581,14 +1617,10 @@ test("unmounting the section stops the operation poll", async () => {
     view.unmount();
     await act(() => vi.advanceTimersByTimeAsync(OPERATION_POLL_MS * 3));
     expect(operationReads(fake)).toBe(reads);
-  } finally {
-    vi.useRealTimers();
-  }
-});
+  }));
 
-test("a stopped read renders a visible progress state on the row, never a silent stall", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  try {
+test("a stopped read renders a visible progress state on the row, never a silent stall", () =>
+  withFakeIntervals(async () => {
     const fake = connectReadyFakeClient();
     fake.on("evener/host/operations", () => ({
       operations: [operationRecord({ state: "running", progress: [{ ts: "t", message: "installing" }] })],
@@ -1603,17 +1635,11 @@ test("a stopped read renders a visible progress state on the row, never a silent
     await act(() => vi.advanceTimersByTimeAsync(OPERATION_POLL_MS));
     await waitFor(() => expect(within(betaSheet).getByRole("alert")).toBeTruthy());
     expect(within(betaSheet).getByText("installing")).toBeTruthy();
-  } finally {
-    vi.useRealTimers();
-  }
-});
+  }));
 
-test("a slow read is not re-issued by later ticks, and still publishes when it lands", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  try {
-    const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
-    fake.on("evener/host/plan", () => ({ outcome: "planned", plan: planFixture(), token: "tok-1" }));
-    fake.on("evener/host/deploy", () => ({ id: "op-1", clientOperationId: "client-op-1", state: "pending" }));
+test("a slow read is not re-issued by later ticks, and still publishes when it lands", () =>
+  withFakeIntervals(async () => {
+    const fake = connectReadyFakeClient();
     const settlements: Array<{
       resolve: (value: { operations: OperationRecord[] }) => void;
       reject: (err: unknown) => void;
@@ -1626,12 +1652,7 @@ test("a slow read is not re-issued by later ticks, and still publishes when it l
         settlements.push({ resolve, reject });
       });
     });
-    const betaSheet = await openHost("beta");
-    fireEvent.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
-    const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
-    await waitFor(() => expect(within(dialog).getByText("/srv/evener/evener")).toBeTruthy());
-    fireEvent.click(within(dialog).getByRole("button", { name: "Deploy" }));
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Deploy beta" })).toBeNull());
+    const { betaSheet } = await startDeploy(fake);
 
     // The first tick's read hangs. Later ticks must not pile more reads on top
     // of it (one outstanding read per operation)...
@@ -1641,39 +1662,30 @@ test("a slow read is not re-issued by later ticks, and still publishes when it l
     // ...and when it lands, its record still publishes: the tick never issued a
     // newer read that would have starved this one.
     await act(async () => {
-      settlements[0]!.resolve({
+      settlements[0]?.resolve({
         operations: [operationRecord({ state: "complete", result: { ok: true, message: "deployed 1.5.0" } })],
       });
     });
     await waitFor(() => expect(within(betaSheet).getByText("deployed 1.5.0")).toBeTruthy());
     expect(within(betaSheet).getByText("Deploy complete")).toBeTruthy();
-  } finally {
-    vi.useRealTimers();
-  }
-});
+  }));
 
-test("an operation from a previous incarnation is not rendered, and still settles", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  try {
+test("an operation from a previous incarnation is not rendered, and still settles", () =>
+  withFakeIntervals(async () => {
     let reCreated = false;
     let record = operationRecord({
       state: "running",
       progress: [{ ts: "t", message: "old incarnation work" }],
     });
-    const fake = renderHosts(() => [
-      reCreated
-        ? hostRow({ name: "beta", address: "b.example", generation: 9, incarnationId: "inc-9" })
-        : hostRow({ name: "beta", address: "b.example" }),
-    ]);
-    fake.on("evener/host/plan", () => ({ outcome: "planned", plan: planFixture(), token: "tok-1" }));
-    fake.on("evener/host/deploy", () => ({ id: "op-1", clientOperationId: "client-op-1", state: "pending" }));
+    const fake = connectReadyFakeClient();
     fake.on("evener/host/operations", () => ({ operations: [record] }));
-    const betaSheet = await openHost("beta");
-    fireEvent.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
-    const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
-    await waitFor(() => expect(within(dialog).getByText("/srv/evener/evener")).toBeTruthy());
-    fireEvent.click(within(dialog).getByRole("button", { name: "Deploy" }));
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Deploy beta" })).toBeNull());
+    const { betaSheet } = await startDeploy(fake, {
+      rows: () => [
+        reCreated
+          ? hostRow({ name: "beta", address: "b.example", generation: 9, incarnationId: "inc-9" })
+          : hostRow({ name: "beta", address: "b.example" }),
+      ],
+    });
 
     // The operation runs on the incarnation the row displays (generation 1):
     // its progress renders.
@@ -1695,24 +1707,14 @@ test("an operation from a previous incarnation is not rendered, and still settle
     await waitFor(() => expect(hostOpsStore.getState().operations.beta?.state).toBe("failed"));
     expect(within(betaSheet).queryByText("old incarnation work")).toBeNull();
     expect(operationState(betaSheet)).toBeNull();
-  } finally {
-    vi.useRealTimers();
-  }
-});
+  }));
 
 test("a dedup hit that is still running does not toast a fresh start", async () => {
-  const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
-  fake.on("evener/host/plan", () => ({ outcome: "planned", plan: planFixture(), token: "tok-1" }));
+  const fake = connectReadyFakeClient();
+  fake.on("evener/host/operations", () => ({ operations: [operationRecord({ state: "running" })] }));
   // 08b §10: a fresh create reports `pending`; a dedup hit answers the existing
   // record's actual state — a still-running operation is a replay too.
-  fake.on("evener/host/deploy", () => ({ id: "op-1", clientOperationId: "client-op-1", state: "running" }));
-  fake.on("evener/host/operations", () => ({ operations: [operationRecord({ state: "running" })] }));
-  const betaSheet = await openHost("beta");
-  fireEvent.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
-  const dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
-  await waitFor(() => expect(within(dialog).getByText("/srv/evener/evener")).toBeTruthy());
-  fireEvent.click(within(dialog).getByRole("button", { name: "Deploy" }));
-  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Deploy beta" })).toBeNull());
+  const { betaSheet } = await startDeploy(fake, { deployState: "running" });
 
   // An informational replay notice, never the success toast of a fresh start.
   expect(toastKinds()).toEqual(["info"]);
@@ -1728,12 +1730,7 @@ test("a remnant-gated row carries the teardown-retry affordance and submits its 
     hostRow({ name: "alpha", address: "a.example" }),
     hostRow({ name: "beta", openRemnantId: "remnant-7" }),
   ]);
-  fake.on("evener/host/teardown-retry", () => ({
-    outcome: "teardown-complete",
-    hostKind: "live",
-    host: hostRow({ name: "beta" }),
-    remnantId: "remnant-7",
-  }));
+  fake.on("evener/host/teardown-retry", () => teardownComplete("beta", "remnant-7"));
   const alphaSheet = await openHost("alpha");
   // Only a row whose name holds an open remnant carries the repair.
   expect(within(alphaSheet).queryByRole("button", { name: "Teardown retry" })).toBeNull();
@@ -1752,9 +1749,7 @@ test("a live-attempt busy refusal renders the typed busy with retry-later, never
   const user = userEvent.setup();
   const fake = renderHosts([hostRow({ name: "beta", openRemnantId: "remnant-7" })]);
   fake.on("evener/host/teardown-retry", () => {
-    throw new WireError('host "beta" is busy: a live teardown attempt owns the remnant', -32014, {
-      evenerErrorInfo: "host-busy-transient",
-    });
+    throw teardownBusyError("beta");
   });
   const dialog = await openHostAction(user, "beta", "Teardown retry", "Repair remnant remnant-7");
   await user.click(within(dialog).getByRole("button", { name: "Teardown retry" }));
@@ -1768,17 +1763,8 @@ test("a live-attempt busy refusal renders the typed busy with retry-later, never
 test("an escalated row offers the audited recover and collects its attestation", async () => {
   const user = userEvent.setup();
   const fake = renderHosts([hostRow({ name: "beta", openRemnantId: "remnant-7", escalationAgeSec: 7200 })]);
-  fake.on("evener/host/teardown-recover", (params) => ({
-    outcome: "recovered-cleared",
-    remnantId: params.remnantId,
-    clearedName: "beta",
-    clearedAt: "2026-09-28T09:30:00Z",
-    hostKind: "live",
-  }));
-  const betaSheet = await openHost("beta");
-  // §13: past the escalation bound the row carries the recover affordance.
-  await user.click(within(betaSheet).getByRole("button", { name: "Recover remnant" }));
-  const dialog = await screen.findByRole("dialog", { name: "Repair remnant remnant-7" });
+  fake.on("evener/host/teardown-recover", (params) => recoveredCleared(params.remnantId, "beta"));
+  const dialog = await openHostAction(user, "beta", "Recover remnant", "Repair remnant remnant-7");
 
   // The wire's attestation fields, field-for-field (registry spec 08 §11).
   expect((within(dialog).getByLabelText("Statement") as HTMLInputElement).value).toBe("teardown-verified-absent");
@@ -1926,20 +1912,10 @@ test("the restart surface continues after the remnant resolves, against a fresh 
   const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
   let fenced = true;
   fake.on("evener/host/restart", () => {
-    if (fenced) {
-      throw new WireError('host "beta" is fenced by an open teardown remnant', -32013, {
-        evenerErrorInfo: "remnant-open",
-        remnantId: "remnant-7",
-      });
-    }
+    if (fenced) throw remnantOpenError("beta", "remnant-7");
     return { id: "op-9", clientOperationId: "client-op-9", state: "pending" };
   });
-  fake.on("evener/host/teardown-retry", () => ({
-    outcome: "teardown-complete",
-    hostKind: "live",
-    host: hostRow({ name: "beta" }),
-    remnantId: "remnant-7",
-  }));
+  fake.on("evener/host/teardown-retry", () => teardownComplete("beta", "remnant-7"));
   const dialog = await openHostAction(user, "beta", "Restart");
   await user.click(within(dialog).getByRole("button", { name: "Restart" }));
   await waitFor(() => expect(within(dialog).getByText(/remnant-7/)).toBeTruthy());
@@ -2002,20 +1978,9 @@ test("closing the repair dialog drops its refusal, so a later opening starts cle
 test("closing the deploy dialog drops its remnant repair state", async () => {
   const user = userEvent.setup();
   const fake = renderHosts([hostRow({ name: "beta", address: "b.example" })]);
-  fake.on("evener/host/plan", () => ({
-    outcome: "no-token",
-    staleFacts: {
-      message: 'host "beta" is fenced by an open teardown remnant',
-      attached: true,
-      reason: "remnant-open",
-    },
-    terminal: false,
-    remnantId: "remnant-7",
-  }));
+  fake.on("evener/host/plan", () => remnantOpenPlan("beta", "remnant-7"));
   fake.on("evener/host/teardown-retry", () => {
-    throw new WireError('host "beta" is busy: a live teardown attempt owns the remnant', -32014, {
-      evenerErrorInfo: "host-busy-transient",
-    });
+    throw teardownBusyError("beta");
   });
   const dialog = await openHostAction(user, "beta", "Deploy");
   await waitFor(() => expect(within(dialog).getByText(/remnant-7/)).toBeTruthy());
@@ -2089,23 +2054,9 @@ test("a resolved remnant's inline state never suppresses a new remnant's repair"
   let plans = 0;
   fake.on("evener/host/plan", () => {
     plans += 1;
-    return {
-      outcome: "no-token",
-      staleFacts: {
-        message: 'host "beta" is fenced by an open teardown remnant',
-        attached: true,
-        reason: "remnant-open",
-      },
-      terminal: false,
-      remnantId: plans === 1 ? "remnant-7" : "remnant-8",
-    };
+    return remnantOpenPlan("beta", plans === 1 ? "remnant-7" : "remnant-8");
   });
-  fake.on("evener/host/teardown-retry", () => ({
-    outcome: "teardown-complete",
-    hostKind: "live",
-    host: hostRow({ name: "beta" }),
-    remnantId: "remnant-7",
-  }));
+  fake.on("evener/host/teardown-retry", () => teardownComplete("beta", "remnant-7"));
   const dialog = await openHostAction(user, "beta", "Deploy");
   await waitFor(() => expect(within(dialog).getByText(/remnant-7/)).toBeTruthy());
   await user.click(within(dialog).getByRole("button", { name: "Teardown retry" }));
@@ -2126,10 +2077,7 @@ test("a refusal that forbids recovery never offers the recover escalation", asyn
   const user = userEvent.setup();
   const fake = renderHosts([hostRow({ name: "beta", openRemnantId: "remnant-7", escalationAgeSec: 7200 })]);
   fake.on("evener/host/teardown-retry", () => {
-    throw new WireError('teardown remnant "remnant-7" is unknown or purged', -32001, {
-      evenerErrorInfo: "teardown-unknown-key",
-      remnantId: "remnant-7",
-    });
+    throw teardownUnknownError("remnant-7");
   });
   const dialog = await openHostAction(user, "beta", "Teardown retry", "Repair remnant remnant-7");
   await user.click(within(dialog).getByRole("button", { name: "Teardown retry" }));
@@ -2146,18 +2094,9 @@ test("a successful recovery leaves the attestation form and shows the continuati
     hostRow({ name: "beta", address: "b.example", openRemnantId: "remnant-7", escalationAgeSec: 7200 }),
   ]);
   fake.on("evener/host/restart", () => {
-    throw new WireError('host "beta" is fenced by an open teardown remnant', -32013, {
-      evenerErrorInfo: "remnant-open",
-      remnantId: "remnant-7",
-    });
+    throw remnantOpenError("beta", "remnant-7");
   });
-  fake.on("evener/host/teardown-recover", (params) => ({
-    outcome: "recovered-cleared",
-    remnantId: params.remnantId,
-    clearedName: "beta",
-    clearedAt: "2026-09-28T09:30:00Z",
-    hostKind: "live",
-  }));
+  fake.on("evener/host/teardown-recover", (params) => recoveredCleared(params.remnantId, "beta"));
   const dialog = await openHostAction(user, "beta", "Restart");
   await user.click(within(dialog).getByRole("button", { name: "Restart" }));
   await waitFor(() => expect(within(dialog).getByText(/remnant-7/)).toBeTruthy());
@@ -2182,18 +2121,8 @@ test("a refused recovery resumes the recovery with its attestation, never a bare
   let recovers = 0;
   fake.on("evener/host/teardown-recover", (params) => {
     recovers += 1;
-    if (recovers === 1) {
-      throw new WireError('host "beta" is busy: a live teardown attempt owns the remnant', -32014, {
-        evenerErrorInfo: "host-busy-transient",
-      });
-    }
-    return {
-      outcome: "recovered-cleared",
-      remnantId: params.remnantId,
-      clearedName: "beta",
-      clearedAt: "2026-09-28T09:30:00Z",
-      hostKind: "live",
-    };
+    if (recovers === 1) throw teardownBusyError("beta");
+    return recoveredCleared(params.remnantId, "beta");
   });
   const dialog = await openHostAction(user, "beta", "Recover remnant", "Repair remnant remnant-7");
   await user.type(within(dialog).getByLabelText("Operator"), "operator-1");
@@ -2212,9 +2141,8 @@ test("a refused recovery resumes the recovery with its attestation, never a bare
 
 // --- S16 round-3 review fixes -------------------------------------------------
 
-test("a resolved repair still offers its continuation after a later poll", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  try {
+test("a resolved repair still offers its continuation after a later poll", () =>
+  withFakeIntervals(async () => {
     let plans = 0;
     const fake = renderHosts([hostRow({ name: "beta", address: "b.example", openRemnantId: "remnant-7" })]);
     fake.on("evener/host/operations", () => ({
@@ -2223,32 +2151,16 @@ test("a resolved repair still offers its continuation after a later poll", async
     fake.on("evener/host/plan", () => {
       plans += 1;
       if (plans === 1) return { outcome: "planned", plan: planFixture(), token: "tok-1" };
-      return {
-        outcome: "no-token",
-        staleFacts: {
-          message: 'host "beta" is fenced by an open teardown remnant',
-          attached: true,
-          reason: "remnant-open",
-        },
-        terminal: false,
-        remnantId: "remnant-7",
-      };
+      return remnantOpenPlan("beta", "remnant-7");
     });
     fake.on("evener/host/deploy", () => ({ id: "op-1", clientOperationId: "client-op-1", state: "pending" }));
-    fake.on("evener/host/teardown-retry", () => ({
-      outcome: "teardown-complete",
-      hostKind: "live",
-      host: hostRow({ name: "beta" }),
-      remnantId: "remnant-7",
-    }));
+    fake.on("evener/host/teardown-retry", () => teardownComplete("beta", "remnant-7"));
     const betaSheet = await openHost("beta");
 
     // A tracked operation exists (the deploy the row's dialog started).
     fireEvent.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
     let dialog = await screen.findByRole("dialog", { name: "Deploy beta" });
-    await waitFor(() => expect(within(dialog).getByText("/srv/evener/evener")).toBeTruthy());
-    fireEvent.click(within(dialog).getByRole("button", { name: "Deploy" }));
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Deploy beta" })).toBeNull());
+    await submitDeploy(dialog, "beta");
     await act(() => vi.advanceTimersByTimeAsync(OPERATION_POLL_MS));
     await waitFor(() => expect(hostOpsStore.getState().operations.beta?.fetched).toBe(true));
 
@@ -2264,10 +2176,7 @@ test("a resolved repair still offers its continuation after a later poll", async
 
     await act(() => vi.advanceTimersByTimeAsync(OPERATION_POLL_MS));
     expect(within(dialog).getByRole("button", { name: "Plan again" })).toBeTruthy();
-  } finally {
-    vi.useRealTimers();
-  }
-});
+  }));
 
 test("a teardown-unknown-key refusal offers a re-read path out, not a dead end", async () => {
   const user = userEvent.setup();
@@ -2361,105 +2270,119 @@ test("opening a host sheet without a locally tracked operation loads the host's 
   await waitFor(() => expect(within(sheet).getByTestId("host-operation")).toBeTruthy());
   expect(opCalls).toContainEqual({ name: "m5max", latest: true, limit: 200 });
   expect(within(sheet).getByRole("alert").textContent).toBe(summary);
-  expect(sheet.querySelector("pre code")).toBeNull();
   await expectFoldedDetail(sheet, "host-operation-diagnostic:m5max", detail);
 });
 
-test("connecting a detached host replaces a previously loaded failed operation with the newer persisted record", async () => {
+test.each([
+  {
+    name: "connecting a detached host replaces a previously loaded failed operation with the newer persisted record",
+    trigger: "connect" as const,
+    host: "m5max",
+    oldMessage: "old provisioning failure",
+    oldDetail: "raw old detail",
+    oldOpId: "op-1",
+    newOpId: "op-2",
+  },
+  {
+    name: "HostSheet refreshes the latest operation when a detached host attaches in the background",
+    trigger: "background" as const,
+    host: "flower-garden",
+    oldMessage: "old background failure",
+    oldDetail: "sshconn: deploy failed: old stderr",
+    oldOpId: "op-bg-fail",
+    newOpId: "op-bg-ok",
+  },
+])("$name", async ({ trigger, host, oldMessage, oldDetail, oldOpId, newOpId }) => {
   const user = userEvent.setup();
   let attached = false;
   let latestRecord = operationRecord({
-    id: "op-1",
-    host: "m5max",
+    id: oldOpId,
+    host,
     generation: 2,
     incarnationId: "inc-2",
     state: "failed",
     result: {
       ok: false,
-      message: "old provisioning failure",
-      diagnostic: { code: "deploy-failed", summary: "old provisioning failure", detail: "raw old detail" },
+      message: oldMessage,
+      diagnostic: { code: "deploy-failed", summary: oldMessage, detail: oldDetail },
     },
   });
+  const okRecord = operationRecord({
+    id: newOpId,
+    host,
+    generation: 2,
+    incarnationId: "inc-2",
+    state: "complete",
+    result: { ok: true, message: "operation complete" },
+  });
   const fake = renderHosts(() => [
-    hostRow({ name: "m5max", address: "m5max.example", attached, generation: 2, incarnationId: "inc-2" }),
+    hostRow({ name: host, address: `${host}.example`, attached, generation: 2, incarnationId: "inc-2" }),
   ]);
   fake.on("evener/host/operations", () => ({ operations: [latestRecord] }));
-  fake.on("evener/host/attach", () => {
-    attached = true;
-    latestRecord = operationRecord({
-      id: "op-2",
-      host: "m5max",
-      generation: 2,
-      incarnationId: "inc-2",
-      state: "complete",
-      result: { ok: true, message: "operation complete" },
+  if (trigger === "connect") {
+    fake.on("evener/host/attach", () => {
+      attached = true;
+      latestRecord = okRecord;
+      return { attached: true, host };
     });
-    return { attached: true, host: "m5max" };
-  });
+  }
 
-  const sheet = await openHost("m5max");
-  await waitFor(() => expect(within(sheet).getByRole("alert").textContent).toBe("old provisioning failure"));
+  const sheet = await openHost(host);
+  await waitFor(() => expect(within(sheet).getByRole("alert").textContent).toBe(oldMessage));
 
-  await user.click(within(sheet).getByRole("button", { name: "Connect" }));
+  if (trigger === "connect") {
+    await user.click(within(sheet).getByRole("button", { name: "Connect" }));
+  } else {
+    attached = true;
+    latestRecord = okRecord;
+    await act(async () => {
+      await hostsStore.getState().refresh();
+    });
+  }
   await waitFor(() => expect(operationState(sheet)).toBe("complete"));
-  expect(within(sheet).queryByText("old provisioning failure")).toBeNull();
+  expect(within(sheet).queryByText(oldMessage)).toBeNull();
 });
 
-test("a failed Connect toast on HostSheet shows only the concise summary, not the raw sshconn refusal", async () => {
+const rawBuildStampError =
+  'host attach deploy failed: sshconn: deployed build is not stamped by this controller: host "flower-garden" still reports version "oldsha" after this controller deployed its build, want "newsha"; set -deploy-binary <path>';
+const buildStampSummary = "host build verification failed after deploy";
+
+test.each([
+  {
+    name: "a failed Connect toast on HostSheet shows only the concise summary, not the raw sshconn refusal",
+    includeRowDiagnostic: true,
+    expectedSummary: buildStampSummary,
+  },
+  {
+    name: "a failed Connect toast falls back to normalizing the raw RPC refusal when the row carries no diagnostic",
+    includeRowDiagnostic: false,
+    expectedSummary: undefined,
+  },
+])("$name", async ({ includeRowDiagnostic, expectedSummary }) => {
   const user = userEvent.setup();
-  const fake = connectReadyFakeClient();
-  const rawAttachError =
-    'host attach deploy failed: sshconn: deployed build is not stamped by this controller: host "flower-garden" still reports version "oldsha" after this controller deployed its build, want "newsha"; set -deploy-binary <path>';
-  const canonicalSummary = "host build verification failed after deploy";
   let listCalls = 0;
-  fake.on("evener/host/list", () => {
+  const fake = renderHosts(() => {
     listCalls += 1;
-    return {
-      hosts: [
-        hostRow({
-          name: "flower-garden",
-          address: "fg.example",
-          attached: false,
-          ...(listCalls > 1
-            ? {
-                lastAttachError: canonicalSummary,
-                lastAttachDiagnostic: {
-                  code: "deploy-failed",
-                  summary: canonicalSummary,
-                  detail: rawAttachError,
-                },
-              }
-            : {}),
-        }),
-      ],
-    };
+    return [
+      hostRow({
+        name: "flower-garden",
+        address: "fg.example",
+        attached: false,
+        ...(includeRowDiagnostic && listCalls > 1
+          ? {
+              lastAttachError: buildStampSummary,
+              lastAttachDiagnostic: {
+                code: "deploy-failed",
+                summary: buildStampSummary,
+                detail: rawBuildStampError,
+              },
+            }
+          : {}),
+      }),
+    ];
   });
   fake.on("evener/host/attach", () => {
-    throw new WireError(rawAttachError, -32001, { evenerErrorInfo: "hub-launch-failed" });
-  });
-
-  render(<HostsSection sectionId="hosts" />);
-  const sheet = await openHost("flower-garden");
-  await user.click(within(sheet).getByRole("button", { name: "Connect" }));
-  await waitFor(() => expect(toastKinds()).toEqual(["error"]));
-  const toastText = getToasts()[0]?.text ?? "";
-  expect(toastText).toContain("flower-garden");
-  expect(toastText).toContain(canonicalSummary);
-  expect(toastText).not.toContain("host attach deploy failed");
-  expect(toastText).not.toContain("set -deploy-binary");
-  // The refreshed sheet renders the canonical summary inline and keeps raw
-  // text folded behind Technical details.
-  expect(within(sheet).getByText(canonicalSummary)).toBeTruthy();
-  expect(sheet.textContent).not.toContain("set -deploy-binary");
-});
-
-test("a failed Connect toast falls back to normalizing the raw RPC refusal when the row carries no diagnostic", async () => {
-  const user = userEvent.setup();
-  const rawAttachError =
-    'host attach deploy failed: sshconn: deployed build is not stamped by this controller: host "flower-garden" still reports version "oldsha" after this controller deployed its build, want "newsha"; set -deploy-binary <path>';
-  const fake = renderHosts([hostRow({ name: "flower-garden", address: "fg.example", attached: false })]);
-  fake.on("evener/host/attach", () => {
-    throw new WireError(rawAttachError, -32001, { evenerErrorInfo: "hub-launch-failed" });
+    throw new WireError(rawBuildStampError, -32001, { evenerErrorInfo: "hub-launch-failed" });
   });
 
   const sheet = await openHost("flower-garden");
@@ -2469,6 +2392,11 @@ test("a failed Connect toast falls back to normalizing the raw RPC refusal when 
   expect(toastText).toContain("flower-garden");
   expect(toastText).not.toContain("host attach deploy failed");
   expect(toastText).not.toContain("set -deploy-binary");
+  if (expectedSummary !== undefined) {
+    expect(toastText).toContain(expectedSummary);
+    expect(within(sheet).getByText(expectedSummary)).toBeTruthy();
+    expect(sheet.textContent).not.toContain("set -deploy-binary");
+  }
 });
 
 test("HostSheet reissues latest-operation hydration when a reconnecting connection recovers", async () => {
@@ -2517,109 +2445,89 @@ test("HostSheet reissues latest-operation hydration when a reconnecting connecti
   expect(sheet.textContent).not.toContain("disk full");
 });
 
-test("DeployDialog Connect-and-plan folds raw sshconn deploy push failures behind Technical details", async () => {
+const connectAndPlanDiagnosticCases = [
+  {
+    name: "DeployDialog Connect-and-plan folds raw sshconn deploy push failures behind Technical details",
+    rpcError:
+      'host attach deploy failed: sshconn: deploy failed: host "m5max" push /opt/evener/evener: run failed: exit status 1: mv: permission denied',
+    initialDiag: undefined,
+    refreshedDiag: undefined,
+    expectedAlertContains: "push /opt/evener/evener",
+    expectedAlertExact: undefined,
+    excludedAlert: ["deploy failed:", "exit status 1", "permission denied"],
+    expectedReason: "unknown",
+    foldedDetail:
+      'host attach deploy failed: sshconn: deploy failed: host "m5max" push /opt/evener/evener: run failed: exit status 1: mv: permission denied',
+  },
+  {
+    name: "DeployDialog Connect-and-plan surfaces the refreshed row's structured ssh-host-key diagnostic inline",
+    rpcError:
+      'remote hub unavailable: m5max: sshconn: ssh channel start failed: host "m5max" preflight: exit status 255: Host key verification failed.',
+    initialDiag: undefined,
+    refreshedDiag: {
+      code: "ssh-host-key",
+      summary:
+        'SSH host key for "m5max" could not be verified; verify the server key and update the controller account\'s known_hosts.',
+      detail:
+        'remote hub unavailable: m5max: sshconn: ssh channel start failed: host "m5max" preflight: exit status 255: Host key verification failed.',
+    },
+    expectedAlertContains: undefined,
+    expectedAlertExact:
+      'SSH host key for "m5max" could not be verified; verify the server key and update the controller account\'s known_hosts.',
+    excludedAlert: [],
+    expectedReason: undefined,
+    foldedDetail:
+      'remote hub unavailable: m5max: sshconn: ssh channel start failed: host "m5max" preflight: exit status 255: Host key verification failed.',
+  },
+  {
+    name: "DeployDialog Connect-and-plan ignores an unchanged stale row diagnostic and falls back to the fresh refusal",
+    rpcError: "sshconn: ssh channel start failed: exit status 255: Permission denied (publickey).",
+    initialDiag: {
+      code: "ssh-unreachable",
+      summary: "stale network timeout from an earlier attempt",
+      detail: "sshconn: dial timeout",
+    },
+    refreshedDiag: undefined,
+    expectedAlertContains: undefined,
+    expectedAlertExact: "Permission denied (publickey).",
+    excludedAlert: ["stale network timeout"],
+    expectedReason: undefined,
+    foldedDetail: undefined,
+  },
+];
+
+test.each(connectAndPlanDiagnosticCases)("$name", async (scenario) => {
   const user = userEvent.setup();
-  const rawPushFailure =
-    'host attach deploy failed: sshconn: deploy failed: host "m5max" push /opt/evener/evener: run failed: exit status 1: mv: permission denied';
-  const fake = renderHosts([hostRow({ name: "m5max", address: "m5.example", attached: false })]);
-  fake.on("evener/host/plan", () => ({
-    outcome: "no-token",
-    staleFacts: { message: 'host "m5max" is not attached', attached: false, reason: "unattached" },
-    terminal: false,
-  }));
-  fake.on("evener/host/attach", () => {
-    throw new WireError(rawPushFailure, -32001, { evenerErrorInfo: "hub-launch-failed" });
-  });
-
-  const dialog = await openHostAction(user, "m5max", "Deploy");
-  await user.click(await within(dialog).findByRole("button", { name: "Connect and plan" }));
-
-  const alert = await within(dialog).findByRole("alert");
-  expect(alert.textContent).toContain("push /opt/evener/evener");
-  expect(alert.textContent).not.toContain("deploy failed:");
-  expect(alert.textContent).not.toContain("exit status 1");
-  expect(alert.textContent).not.toContain("permission denied");
-  expect(alert.getAttribute("data-reason")).toBe("unknown");
-  expect(within(dialog).getByRole("button", { name: "Connect and plan" })).toBeTruthy();
-  await expectFoldedDetail(dialog, "deploy-error-diagnostic:m5max", rawPushFailure);
-});
-
-test("DeployDialog Connect-and-plan surfaces the refreshed row's structured ssh-host-key diagnostic inline", async () => {
-  const user = userEvent.setup();
-  const rawHostKeyErr =
-    'remote hub unavailable: m5max: sshconn: ssh channel start failed: host "m5max" preflight: exit status 255: Host key verification failed.';
-  const structuredSummary =
-    'SSH host key for "m5max" could not be verified; verify the server key and update the controller account\'s known_hosts.';
-  const structuredDiag = {
-    code: "ssh-host-key",
-    summary: structuredSummary,
-    detail: rawHostKeyErr,
-  };
   let attachFailed = false;
-  const fake = renderHosts(() => [
-    hostRow({
-      name: "m5max",
-      address: "m5.example",
-      attached: false,
-      ...(attachFailed ? { lastAttachError: rawHostKeyErr, lastAttachDiagnostic: structuredDiag } : {}),
-    }),
-  ]);
-  fake.on("evener/host/plan", () => ({
-    outcome: "no-token",
-    staleFacts: { message: 'host "m5max" is not attached', attached: false, reason: "unattached" },
-    terminal: false,
-  }));
+  const fake = renderHosts(() => {
+    const diag = attachFailed && scenario.refreshedDiag ? scenario.refreshedDiag : scenario.initialDiag;
+    return [
+      hostRow({
+        name: "m5max",
+        address: "m5.example",
+        attached: false,
+        ...(diag ? { lastAttachError: diag.detail, lastAttachDiagnostic: diag } : {}),
+      }),
+    ];
+  });
+  fake.on("evener/host/plan", () => unattachedPlan("m5max"));
   fake.on("evener/host/attach", () => {
     attachFailed = true;
-    throw new WireError(rawHostKeyErr, -32001, { evenerErrorInfo: "hub-launch-failed" });
+    throw new WireError(scenario.rpcError, -32001, { evenerErrorInfo: "hub-launch-failed" });
   });
 
   const dialog = await openHostAction(user, "m5max", "Deploy");
   await user.click(await within(dialog).findByRole("button", { name: "Connect and plan" }));
 
   const alert = await within(dialog).findByRole("alert");
-  expect(alert.textContent).toBe(structuredSummary);
+  if (scenario.expectedAlertExact !== undefined) expect(alert.textContent).toBe(scenario.expectedAlertExact);
+  if (scenario.expectedAlertContains !== undefined) expect(alert.textContent).toContain(scenario.expectedAlertContains);
+  for (const excluded of scenario.excludedAlert) expect(alert.textContent).not.toContain(excluded);
+  if (scenario.expectedReason !== undefined) expect(alert.getAttribute("data-reason")).toBe(scenario.expectedReason);
   expect(within(dialog).getByRole("button", { name: "Connect and plan" })).toBeTruthy();
-
-  const disclosure = dialog.querySelector('[data-testid="deploy-error-diagnostic:m5max"]') as HTMLDetailsElement;
-  expect(disclosure).not.toBeNull();
-  expect(disclosure.open).toBe(false);
-  fireEvent.click(disclosure.querySelector("summary")!);
-  await waitFor(() => expect(dialog.querySelector("pre code")?.textContent).toBe(rawHostKeyErr));
-});
-
-test("DeployDialog Connect-and-plan ignores an unchanged stale row diagnostic and falls back to the fresh refusal", async () => {
-  const user = userEvent.setup();
-  const staleDiag = {
-    code: "ssh-unreachable",
-    summary: "stale network timeout from an earlier attempt",
-    detail: "sshconn: dial timeout",
-  };
-  const freshRefusal = "sshconn: ssh channel start failed: exit status 255: Permission denied (publickey).";
-  const fake = renderHosts([
-    hostRow({
-      name: "m5max",
-      address: "m5.example",
-      attached: false,
-      lastAttachError: staleDiag.detail,
-      lastAttachDiagnostic: staleDiag,
-    }),
-  ]);
-  fake.on("evener/host/plan", () => ({
-    outcome: "no-token",
-    staleFacts: { message: 'host "m5max" is not attached', attached: false, reason: "unattached" },
-    terminal: false,
-  }));
-  fake.on("evener/host/attach", () => {
-    throw new WireError(freshRefusal, -32001, { evenerErrorInfo: "hub-launch-failed" });
-  });
-
-  const dialog = await openHostAction(user, "m5max", "Deploy");
-  await user.click(await within(dialog).findByRole("button", { name: "Connect and plan" }));
-
-  const alert = await within(dialog).findByRole("alert");
-  expect(alert.textContent).toBe("Permission denied (publickey).");
-  expect(alert.textContent).not.toContain("stale network timeout");
+  if (scenario.foldedDetail !== undefined) {
+    await expectFoldedDetail(dialog, "deploy-error-diagnostic:m5max", scenario.foldedDetail);
+  }
 });
 
 test("HostSheet shows a retryable Connect SSH refusal behind Technical details and clears it on retry and attach", async () => {
@@ -2677,13 +2585,7 @@ test("Connect and plan refreshes HostSheet's saved operation failure when Connec
   ]);
   fake.on("evener/host/operations", () => ({ operations: [latestRecord] }));
   fake.on("evener/host/plan", () => {
-    if (!attached) {
-      return {
-        outcome: "no-token",
-        staleFacts: { message: 'host "flower-garden" is not attached', attached: false, reason: "unattached" },
-        terminal: false,
-      };
-    }
+    if (!attached) return unattachedPlan("flower-garden");
     return { outcome: "planned", plan: planFixture(), token: "tok-1" };
   });
   fake.on("evener/host/attach", () => {
@@ -2710,50 +2612,6 @@ test("Connect and plan refreshes HostSheet's saved operation failure when Connec
 
   await waitFor(() => expect(operationState(sheet)).toBe("complete"));
   expect(within(sheet).queryByText("old provisioning failure")).toBeNull();
-});
-
-test("HostSheet refreshes the latest operation when a detached host attaches in the background", async () => {
-  let attached = false;
-  let latestRecord = operationRecord({
-    id: "op-bg-fail",
-    host: "flower-garden",
-    generation: 2,
-    incarnationId: "inc-2",
-    state: "failed",
-    result: {
-      ok: false,
-      message: "old background failure",
-      diagnostic: {
-        code: "deploy-failed",
-        summary: "old background failure",
-        detail: "sshconn: deploy failed: old stderr",
-      },
-    },
-  });
-  const fake = renderHosts(() => [
-    hostRow({ name: "flower-garden", address: "fg.example", attached, generation: 2, incarnationId: "inc-2" }),
-  ]);
-  fake.on("evener/host/operations", () => ({ operations: [latestRecord] }));
-
-  const sheet = await openHost("flower-garden");
-  await waitFor(() => expect(within(sheet).getByText("old background failure")).toBeTruthy());
-
-  // Hub attaches the host out-of-band without changing generation/incarnationId.
-  attached = true;
-  latestRecord = operationRecord({
-    id: "op-bg-ok",
-    host: "flower-garden",
-    generation: 2,
-    incarnationId: "inc-2",
-    state: "complete",
-    result: { ok: true, message: "operation complete" },
-  });
-  await act(async () => {
-    await hostsStore.getState().refresh();
-  });
-
-  await waitFor(() => expect(operationState(sheet)).toBe("complete"));
-  expect(within(sheet).queryByText("old background failure")).toBeNull();
 });
 
 test("RestartDialog folds a raw sshconn refusal behind Technical details", async () => {

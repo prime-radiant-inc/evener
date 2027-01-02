@@ -9,11 +9,13 @@ import { readResponse as sessionReadResponse } from "../panes/session/sessionTes
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
 import { connectionStore } from "./connection";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
+import { isSendResumes } from "./recoveryFence";
 import { installThreadsStoreLifecycle } from "./threadHydrationTestUtils";
 import {
   acquireBackgroundThread,
+  hasBlockedUnknown,
+  hasQueuedNonSend,
   removeQueuedMutation,
-  sendResumesModel,
   setMutationStorageForTests,
   threadsStore,
 } from "./threads";
@@ -27,6 +29,20 @@ import {
 import { trackScheduledResumeRetries } from "./threadsStopDurabilityTestUtils";
 
 installThreadsStoreLifecycle();
+
+function sendResumesModel(ref: string): boolean {
+  const state = threadsStore.getState();
+  const model = state.threads.get(ref);
+  return (
+    model !== undefined &&
+    isSendResumes(model, state.restartBlockingObligations.has(ref), {
+      stopInFlight: state.stoppingRefs.has(ref),
+      uncertainMessages: hasBlockedUnknown(ref),
+      queuedNonSend: hasQueuedNonSend(ref),
+      mutationStateAuthoritative: state.mutationAuthorityRefs.has(ref),
+    })
+  );
+}
 
 function resumeRequiredResponse(ref: string): ThreadReadResponse {
   const response = readResponse(ref, { status: { type: "notLoaded" } });

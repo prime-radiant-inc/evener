@@ -151,7 +151,7 @@ type RecordedRequest struct {
 	Body     []byte
 }
 
-// Server is a local TLS server with the test CA wired into Client.
+// Server is a scripted OAuth server with a Client that reaches it.
 // It records every request and serves responses from the script.
 type Server struct {
 	URL        string
@@ -214,6 +214,26 @@ func (h *RequestHold) wait() { <-h.release }
 // Release. The server is closed by t.Cleanup.
 func NewServer(t *testing.T, script *Script, holds ...*RequestHold) *Server {
 	t.Helper()
+	server := newScriptedServer(t, script, holds...)
+	httpServer := QuietTLSServer(t, http.HandlerFunc(server.handle))
+	server.URL = httpServer.URL
+	server.Client = httpServer.Client()
+	server.HTTPServer = httpServer
+	return server
+}
+
+// NewInMemoryServer is NewServer without a socket, so a test can use it inside
+// a testing/synctest bubble. Client reaches it at any https URL.
+func NewInMemoryServer(t *testing.T, script *Script) *Server {
+	t.Helper()
+	server := newScriptedServer(t, script)
+	server.HTTPServer = httptest.NewTestServer(t, http.HandlerFunc(server.handle))
+	server.Client = server.HTTPServer.Client()
+	server.URL = "https://oauth.example.com"
+	return server
+}
+
+func newScriptedServer(t *testing.T, script *Script, holds ...*RequestHold) *Server {
 	if script == nil {
 		script = NewScript()
 	}
@@ -225,10 +245,6 @@ func NewServer(t *testing.T, script *Script, holds ...*RequestHold) *Server {
 	if len(holds) > 0 {
 		server.hold = holds[0]
 	}
-	httpServer := QuietTLSServer(t, http.HandlerFunc(server.handle))
-	server.URL = httpServer.URL
-	server.Client = httpServer.Client()
-	server.HTTPServer = httpServer
 	return server
 }
 

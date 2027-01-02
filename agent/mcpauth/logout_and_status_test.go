@@ -1967,7 +1967,10 @@ func startTLSOAuthTestServer(t *testing.T, script *oauthScript, holds ...*oauthR
 	if script == nil {
 		script = newOAuthScript()
 	}
-	server := oauthservertest.NewServer(t, script.Script, holds...)
+	return wrapOAuthTestServer(oauthservertest.NewServer(t, script.Script, holds...), script)
+}
+
+func wrapOAuthTestServer(server *oauthservertest.Server, script *oauthScript) *oauthTestServer {
 	return &oauthTestServer{
 		Server: server,
 		script: script,

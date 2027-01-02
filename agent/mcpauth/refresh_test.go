@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/internal/testwait"
@@ -180,60 +181,39 @@ func TestTokenManager_RefreshRotationConcurrent(t *testing.T) {
 
 	t.Run("refresh timeout bounds request independent of caller context", func(t *testing.T) {
 		t.Parallel()
-		seen := make(chan struct{})
-		release := make(chan struct{})
-		var seenOnce sync.Once
-		var releaseOnce sync.Once
-		releaseHandler := func() { releaseOnce.Do(func() { close(release) }) }
-		t.Cleanup(releaseHandler)
-		server := newQuietTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/warmup" {
-				w.WriteHeader(http.StatusNoContent)
-				return
+		// On the bubble's clock the timeout can only expire once the request
+		// is waiting at the token endpoint.
+		synctest.Test(t, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewTestServer(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				// The server notices the client leaving only once the body is read.
+				_, _ = io.Copy(io.Discard, r.Body)
+				<-r.Context().Done()
+			}))
+			store, _ := newStoreTestRoot(t)
+			record := tokenManagerTestRecord("https://auth.example.com/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
+			saveStoreTestToken(t, store, record)
+			const refreshTimeout = 50 * time.Millisecond
+			manager := NewTokenManager(store, ManagerOptions{
+				HTTPClient:     server.Client(),
+				Now:            func() time.Time { return tokenManagerTestNow },
+				RefreshTimeout: refreshTimeout,
+			})
+			started := time.Now()
+			_, err := refreshTestToken(context.Background(), manager, record, "", Config{})
+			if elapsed := time.Since(started); elapsed != refreshTimeout {
+				t.Fatalf("Refresh returned after %v, want the %v refresh timeout", elapsed, refreshTimeout)
 			}
-			seenOnce.Do(func() { close(seen) })
-			<-release
-			writeTokenManagerJSON(w, flowTestTokenSuccess("late-access-token", "late-refresh-token", ""))
-		}))
-		client := server.Client()
-		// Warm the pooled TLS connection before starting the 50ms RefreshTimeout
-		// so cold TLS handshakes under -race load cannot expire before dispatch.
-		warmResp, err := client.Get(server.URL + "/warmup")
-		if err != nil {
-			t.Fatalf("warmup TLS connection: %v", err)
-		}
-		_, _ = io.Copy(io.Discard, warmResp.Body)
-		_ = warmResp.Body.Close()
-		store, _ := newStoreTestRoot(t)
-		record := tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		saveStoreTestToken(t, store, record)
-		manager := NewTokenManager(store, ManagerOptions{
-			HTTPClient:     client,
-			Now:            func() time.Time { return tokenManagerTestNow },
-			RefreshTimeout: 50 * time.Millisecond,
+			if got := requests.Load(); got != 1 {
+				t.Fatalf("token endpoint saw %d requests, want 1", got)
+			}
+			requireAuthErrorKind(t, err, ErrKindReauthRequired)
+			stored := loadStoredTokenRecord(t, store, tokenManagerTestIssuer, tokenManagerTestEndpoint)
+			if stored.State != TokenStateReauthRequired {
+				t.Fatalf("stored state = %q, want %q after ambiguous timeout", stored.State, TokenStateReauthRequired)
+			}
 		})
-		results := make(chan tokenManagerRefreshResult, 1)
-		go func() {
-			updated, err := refreshTestToken(context.Background(), manager, record, "", Config{})
-			results <- tokenManagerRefreshResult{record: updated, err: err}
-		}()
-		select {
-		case <-seen:
-		case early := <-results:
-			t.Fatalf("Refresh returned before token endpoint saw request: record=%+v err=%v", early.record, early.err)
-		case <-time.After(5 * time.Second):
-			t.Fatal("timed out waiting for token request")
-		}
-		result := testwait.Receive(t, "the token refresh to return", results)
-		releaseHandler()
-		if result.err == nil {
-			t.Fatal("Refresh succeeded despite a hung token endpoint")
-		}
-		requireAuthErrorKind(t, result.err, ErrKindReauthRequired)
-		stored := loadStoredTokenRecord(t, store, tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		if stored.State != TokenStateReauthRequired {
-			t.Fatalf("stored state = %q, want %q after ambiguous timeout", stored.State, TokenStateReauthRequired)
-		}
 	})
 
 	t.Run("caller cancellation does not abort in-flight refresh", func(t *testing.T) {

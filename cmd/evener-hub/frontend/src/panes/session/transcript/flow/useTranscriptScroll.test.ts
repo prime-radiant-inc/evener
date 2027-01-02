@@ -1170,58 +1170,60 @@ describe("clearing the pill", () => {
 // even when nothing new has arrived - and a jump that lands short must leave
 // it on offer rather than stranding the reader with no affordance.
 describe("the pill while scrolled back (no new content)", () => {
-  test("scrolling away from the bottom makes the pill visible even when nothing new arrived", () => {
-    const { result, el, set } = mountScroll({ metrics: AT_BOTTOM, model: model([turn("t1", ["i1"])]) });
-    expect(result.current.pillVisible).toBe(false);
-    expect(result.current.pillCount).toBe(0);
-
-    act(() => {
-      set(SCROLLED_AWAY);
-      el.dispatchEvent(new Event("scroll"));
-    });
-
-    expect(result.current.pillVisible).toBe(true);
-    // Still no count - nothing arrived; the pill is the plain jump-to-latest form.
-    expect(result.current.pillCount).toBe(0);
-    expect(result.current.pillError).toBe(false);
-  });
-
-  test("scrolling back to the bottom hides the pill again", () => {
-    const { result, el, set } = mountScroll({ metrics: AT_BOTTOM, model: model([turn("t1", ["i1"])]) });
-
-    act(() => {
-      set(SCROLLED_AWAY);
-      el.dispatchEvent(new Event("scroll"));
-    });
-    expect(result.current.pillVisible).toBe(true);
-
-    act(() => {
-      set(AT_BOTTOM);
-      el.dispatchEvent(new Event("scroll"));
-    });
-    expect(result.current.pillVisible).toBe(false);
-  });
-
-  test("an attention-worthy thread upgrades the scrolled-back pill to needs-you even at count 0", () => {
-    const { result, rerender, el, set } = mountScroll({ metrics: AT_BOTTOM, model: model([turn("t1", ["i1"])]) });
-
-    act(() => {
-      set(SCROLLED_AWAY);
-      el.dispatchEvent(new Event("scroll"));
-    });
-    expect(result.current.pillNeedsYou).toBe(false);
-
-    // The awaiting flip can land after the reader scrolled away (no new
-    // items at all) - the visible pill still upgrades in place.
-    rerender({ model: model([turn("t1", ["i1"])], { askPending: true }) });
-    expect(result.current.pillNeedsYou).toBe(true);
-  });
-
-  test("at the bottom, an attention-worthy thread alone does not show the pill", () => {
-    const { result } = mountScroll({ metrics: AT_BOTTOM, model: model([turn("t1", ["i1"])], { askPending: true }) });
-
-    expect(result.current.pillVisible).toBe(false);
-    expect(result.current.pillNeedsYou).toBe(false);
+  test.each([
+    {
+      name: "scrolling away from the bottom makes the pill visible even when nothing new arrived",
+      initialModel: model([turn("t1", ["i1"])]),
+      actions: ["scrollAway"] as const,
+      expected: { pillVisible: true, pillCount: 0, pillError: false },
+    },
+    {
+      name: "scrolling back to the bottom hides the pill again",
+      initialModel: model([turn("t1", ["i1"])]),
+      actions: ["scrollAway", "scrollBottom"] as const,
+      expected: { pillVisible: false },
+    },
+    {
+      // The awaiting flip can land after the reader scrolled away (no new
+      // items at all) - the visible pill still upgrades in place.
+      name: "an attention-worthy thread upgrades the scrolled-back pill to needs-you even at count 0",
+      initialModel: model([turn("t1", ["i1"])]),
+      actions: ["scrollAway", "askPending"] as const,
+      expected: { pillNeedsYou: true },
+    },
+    {
+      name: "at the bottom, an attention-worthy thread alone does not show the pill",
+      initialModel: model([turn("t1", ["i1"])], { askPending: true }),
+      actions: [] as const,
+      expected: { pillVisible: false, pillNeedsYou: false },
+    },
+  ])("$name", ({ initialModel, actions, expected }) => {
+    const { result, rerender, el, set } = mountScroll({ metrics: AT_BOTTOM, model: initialModel });
+    if (actions.length > 0 && actions[0] === "scrollAway") {
+      expect(result.current.pillVisible).toBe(false);
+      expect(result.current.pillCount).toBe(0);
+    }
+    for (const action of actions) {
+      if (action === "scrollAway") {
+        act(() => {
+          set(SCROLLED_AWAY);
+          el.dispatchEvent(new Event("scroll"));
+        });
+        expect(result.current.pillVisible).toBe(true);
+      } else if (action === "scrollBottom") {
+        act(() => {
+          set(AT_BOTTOM);
+          el.dispatchEvent(new Event("scroll"));
+        });
+      } else {
+        expect(result.current.pillNeedsYou).toBe(false);
+        rerender({ model: model([turn("t1", ["i1"])], { askPending: true }) });
+      }
+    }
+    if (expected.pillVisible !== undefined) expect(result.current.pillVisible).toBe(expected.pillVisible);
+    if (expected.pillCount !== undefined) expect(result.current.pillCount).toBe(expected.pillCount);
+    if (expected.pillError !== undefined) expect(result.current.pillError).toBe(expected.pillError);
+    if (expected.pillNeedsYou !== undefined) expect(result.current.pillNeedsYou).toBe(expected.pillNeedsYou);
   });
 
   test("a jump that lands short of the bottom leaves the pill on offer instead of stranding the reader", () => {
@@ -1475,87 +1477,87 @@ describe("jumpToBottom landing reliability", () => {
     }
   });
 
+  function withHiddenDocument(run: () => void): void {
+    const original = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState");
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    try {
+      run();
+    } finally {
+      Reflect.deleteProperty(document, "visibilityState");
+      if (original) Object.defineProperty(Document.prototype, "visibilityState", original);
+    }
+  }
+
   test("the hidden document cancels the pending clearing frame and frees its handle", () => {
     // Same reason the session switch does it: without the null, markGesture sees
     // a non-null handle on the next gesture, returns early, and that marker
     // never gets a clearing frame at all.
     const frames = captureFrames();
-    const original = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState");
-    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
     try {
-      const { el, set } = mountAtBottom();
+      withHiddenDocument(() => {
+        const { el, set } = mountAtBottom();
 
-      const forFirst = frames.scheduledBy(() => dragMarksWhileFramesAreStalled(el));
-      expect(forFirst).toHaveLength(1);
+        const forFirst = frames.scheduledBy(() => dragMarksWhileFramesAreStalled(el));
+        expect(forFirst).toHaveLength(1);
 
-      act(() => document.dispatchEvent(new Event("visibilitychange")));
-      expect(frames.cancelled).toContain(forFirst[0]);
+        act(() => document.dispatchEvent(new Event("visibilitychange")));
+        expect(frames.cancelled).toContain(forFirst[0]);
 
-      const forSecond = frames.scheduledBy(() => dragMarksWhileFramesAreStalled(el));
-      expect(forSecond).toHaveLength(1);
+        const forSecond = frames.scheduledBy(() => dragMarksWhileFramesAreStalled(el));
+        expect(forSecond).toHaveLength(1);
 
-      act(() => frames.run(forSecond));
-      act(() => landCorrection(el, set));
+        act(() => frames.run(forSecond));
+        act(() => landCorrection(el, set));
 
-      expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
+        expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
+      });
     } finally {
-      Reflect.deleteProperty(document, "visibilityState");
-      if (original) Object.defineProperty(Document.prototype, "visibilityState", original);
       frames.restore();
     }
   });
 
-  test("the document becoming hidden ends the standing veto", () => {
-    const original = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState");
-    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
-    try {
-      const { el, set } = mountAtBottom();
-
-      holdButtonThenLetTheMarkExpire(el, MIDDLE_DOWN, MIDDLE_DRAG);
-      act(() => document.dispatchEvent(new Event("visibilitychange")));
-      act(() => landCorrection(el, set));
-
-      expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
-    } finally {
-      Reflect.deleteProperty(document, "visibilityState");
-      if (original) Object.defineProperty(Document.prototype, "visibilityState", original);
-    }
-  });
-
-  test("a marker pending when the document goes hidden does not veto the correction after return", () => {
-    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
-    const original = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState");
-    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
-    try {
-      const { el, set } = mountAtBottom();
-
-      dragMarksWhileFramesAreStalled(el);
-      act(() => document.dispatchEvent(new Event("visibilitychange")));
-      act(() => landCorrection(el, set));
-
-      expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
-    } finally {
-      Reflect.deleteProperty(document, "visibilityState");
-      if (original) Object.defineProperty(Document.prototype, "visibilityState", original);
-      raf.mockRestore();
-    }
-  });
-
-  test("a visibilitychange back to visible leaves a pending marker alone", () => {
-    // The counterpart of the standing-veto control below: the marker's clear is
-    // for the hidden edge too, not for any visibilitychange.
-    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
-    try {
+  test.each([
+    {
+      name: "the document becoming hidden ends the standing veto",
+      hidden: true,
+      stallRaf: false,
+      arm: (el: HTMLElement) => holdButtonThenLetTheMarkExpire(el, MIDDLE_DOWN, MIDDLE_DRAG),
+      expectedTop: TRUE_BOTTOM_AFTER_GROWTH,
+      expectPill: false,
+    },
+    {
+      name: "a marker pending when the document goes hidden does not veto the correction after return",
+      hidden: true,
+      stallRaf: true,
+      arm: dragMarksWhileFramesAreStalled,
+      expectedTop: TRUE_BOTTOM_AFTER_GROWTH,
+      expectPill: false,
+    },
+    {
+      // The counterpart of the standing-veto control: the marker's clear is
+      // for the hidden edge too, not for any visibilitychange.
+      name: "a visibilitychange back to visible leaves a pending marker alone",
+      hidden: false,
+      stallRaf: true,
+      arm: dragMarksWhileFramesAreStalled,
+      expectedTop: PORT_AFTER_GROWTH.scrollTop,
+      expectPill: true,
+    },
+  ])("$name", ({ hidden, stallRaf, arm, expectedTop, expectPill }) => {
+    const raf = stallRaf ? vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0) : undefined;
+    const run = () => {
       const { el, set, result } = mountAtBottom();
-
-      dragMarksWhileFramesAreStalled(el);
+      arm(el);
       act(() => document.dispatchEvent(new Event("visibilitychange")));
       act(() => landCorrection(el, set));
-
-      expect(el.scrollTop).toBe(PORT_AFTER_GROWTH.scrollTop);
-      expect(result.current.pillVisible).toBe(true);
+      expect(el.scrollTop).toBe(expectedTop);
+      if (expectPill) expect(result.current.pillVisible).toBe(true);
+    };
+    try {
+      if (hidden) withHiddenDocument(run);
+      else run();
     } finally {
-      raf.mockRestore();
+      raf?.mockRestore();
     }
   });
 
@@ -3092,7 +3094,16 @@ describe("the error anchor (failed turn)", () => {
     expect(result.current.pillArrowDirection).toBe("down");
   });
 
-  test("the pill's arrow points down when the error anchor is within or below the visible range", () => {
+  test.each([
+    {
+      name: "the pill's arrow points down when the error anchor is within or below the visible range",
+      visibleRange: { startIndex: 1, endIndex: 1 },
+    },
+    {
+      name: "the pill's arrow points down when the error anchor is below the visible range",
+      visibleRange: { startIndex: 0, endIndex: 0 },
+    },
+  ])("$name", ({ visibleRange }) => {
     const { result, rerender, el, setVisibleRange } = mountScroll({
       metrics: SCROLLED_AWAY,
       model: model([turn("t1", ["i1"])]),
@@ -3102,32 +3113,12 @@ describe("the error anchor (failed turn)", () => {
     rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
     expect(result.current.pillError).toBe(true);
 
-    // Scroll so the visible range includes the anchor (index 1)
     act(() => {
-      setVisibleRange({ startIndex: 1, endIndex: 1 });
+      setVisibleRange(visibleRange);
       el.dispatchEvent(new Event("scroll"));
     });
 
-    expect(result.current.pillArrowDirection).toBe("down"); // Anchor is in visible range
-  });
-
-  test("the pill's arrow points down when the error anchor is below the visible range", () => {
-    const { result, rerender, el, setVisibleRange } = mountScroll({
-      metrics: SCROLLED_AWAY,
-      model: model([turn("t1", ["i1"])]),
-      loadOlder: vi.fn(() => Promise.resolve()).mockResolvedValue(undefined),
-    });
-
-    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
-    expect(result.current.pillError).toBe(true);
-
-    // Scroll so the visible range is above the anchor (index 1)
-    act(() => {
-      setVisibleRange({ startIndex: 0, endIndex: 0 });
-      el.dispatchEvent(new Event("scroll"));
-    });
-
-    expect(result.current.pillArrowDirection).toBe("down"); // Anchor is below visible range
+    expect(result.current.pillArrowDirection).toBe("down");
   });
 
   // Wire-true siblings: the failed-turn rows below construct t2
@@ -3589,67 +3580,58 @@ describe("prepend anchoring (loadOlder resolving)", () => {
     expect(result.current.pillCount).toBe(0);
   });
 
-  test("a prepend does NOT write scrollTop itself - the end-anchored VirtualList owns position anchoring across a prepend", () => {
-    // The virtualizer's anchorTo:"end" re-anchors the visible row across a
-    // prepend using REAL per-item geometry; this hook owns pure bookkeeping on
-    // a prepend (baseline/pill, error-anchor index shift - the other tests in
-    // this block). The DOM's scrollTop is the list's to move, never the
-    // hook's: the sentinel below must survive.
-    const { rerender, el, set } = mountScroll({
+  test.each([
+    {
+      // The virtualizer's anchorTo:"end" owns position across a prepend;
+      // this hook must leave the DOM's scrollTop untouched.
+      name: "a prepend does NOT write scrollTop itself - the end-anchored VirtualList owns position anchoring across a prepend",
       metrics: { scrollTop: 200, scrollHeight: 500, clientHeight: 100 },
-      model: model([turn("t2", ["i2"])]),
-    });
-    el.scrollTop = 200;
-
-    set({ scrollHeight: 800 });
-    rerender({ model: model([turn("t1", ["i1a", "i1b", "i1c"]), turn("t2", ["i2"])]) });
-
-    expect(el.scrollTop).toBe(200);
-  });
-
-  test("an append (no first-turn-id change) does NOT run the prepend scroll correction", () => {
-    const { rerender, el, set } = mountScroll({ metrics: AT_BOTTOM, model: model([turn("t1", ["i1"])]) });
-    el.scrollTop = 111; // arbitrary sentinel the stick/no-op path must not touch via the prepend math
-
-    set({ scrollHeight: 2000 });
-    rerender({ model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]) });
-
-    // The stick-to-bottom path uses scrollToIndex (asserted elsewhere), not
-    // a raw scrollTop write - this proves the PREPEND correction code path
-    // specifically didn't also fire and stomp scrollTop on an append.
-    expect(el.scrollTop).toBe(111);
-  });
-
-  test("a prepend while following the bottom re-targets the end", () => {
-    // The mount's scrollToIndex(count-1, {align:"end"}) starts virtual-core's
-    // reconcile loop, which keeps re-targeting the row INDEX it was handed. A
-    // prepend shifts every row's index, so that index now names a row a page
-    // above the true end, and the reconcile drags the viewport up there
-    // (reproduced in the browser), leaving the reader short of the latest
-    // with the jump-to-latest pill showing. Re-issuing the end target with
-    // the NEW last row is what keeps the reconcile pointed at the bottom.
-    const { rerender, scrollToIndex } = mountScroll({
+      initial: [turn("t2", ["i2"])],
+      next: [turn("t1", ["i1a", "i1b", "i1c"]), turn("t2", ["i2"])],
+      sentinel: 200,
+      scrollHeight: 800,
+    },
+    {
+      // The stick-to-bottom path uses scrollToIndex, not a raw scrollTop write.
+      name: "an append (no first-turn-id change) does NOT run the prepend scroll correction",
       metrics: AT_BOTTOM,
-      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-    });
-    scrollToIndex.mockClear(); // drop the initial-mount positioning call
-
-    // t0 prepended above t1-t2, the reader still at the bottom.
-    rerender({ model: model([turn("t0", ["i0"]), turn("t1", ["i1"]), turn("t2", ["i2"])]) });
-
-    expect(scrollToIndex).toHaveBeenCalledWith(2, { align: "end" });
+      initial: [turn("t1", ["i1"])],
+      next: [turn("t1", ["i1"]), turn("t2", ["i2"])],
+      sentinel: 111,
+      scrollHeight: 2000,
+    },
+  ])("$name", ({ metrics, initial, next, sentinel, scrollHeight }) => {
+    const { rerender, el, set } = mountScroll({ metrics, model: model(initial) });
+    el.scrollTop = sentinel;
+    set({ scrollHeight });
+    rerender({ model: model(next) });
+    expect(el.scrollTop).toBe(sentinel);
   });
 
-  test("a prepend while scrolled away does NOT re-target the end", () => {
-    const { rerender, scrollToIndex } = mountScroll({
+  test.each([
+    {
+      // Re-issuing the end target with the new last row keeps virtual-core's
+      // reconcile loop pointed at the bottom after a prepend shifts indices.
+      name: "a prepend while following the bottom re-targets the end",
+      metrics: AT_BOTTOM,
+      expectRetarget: true,
+    },
+    {
+      name: "a prepend while scrolled away does NOT re-target the end",
       metrics: SCROLLED_AWAY,
+      expectRetarget: false,
+    },
+  ])("$name", ({ metrics, expectRetarget }) => {
+    const { rerender, scrollToIndex } = mountScroll({
+      metrics,
       model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
     });
     scrollToIndex.mockClear();
 
     rerender({ model: model([turn("t0", ["i0"]), turn("t1", ["i1"]), turn("t2", ["i2"])]) });
 
-    expect(scrollToIndex).not.toHaveBeenCalled();
+    if (expectRetarget) expect(scrollToIndex).toHaveBeenCalledWith(2, { align: "end" });
+    else expect(scrollToIndex).not.toHaveBeenCalled();
   });
 
   // The error anchor is stored by turn ID and resolved to its current row
@@ -4169,56 +4151,44 @@ describe("ref change on a persistent pane instance (sidebar click to a different
     expect(el.scrollTop).toBe(900);
   });
 
-  test("changing ref re-runs the scroll-to-bottom for the new session", () => {
-    const { rerender, scrollToIndex } = mountScroll({
+  test.each([
+    {
+      name: "changing ref re-runs the scroll-to-bottom for the new session",
       metrics: AT_BOTTOM,
-      model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]),
-      ref: "ref_a",
-    });
-    // Initial mount scrolled to bottom for ref_a.
-    expect(scrollToIndex).toHaveBeenCalledWith(1, { align: "end" });
-    scrollToIndex.mockClear();
-
-    // Sidebar click to a different session reuses the same hook instance.
-    rerender({ ref: "ref_b" });
-
-    // The new session must also land at the bottom.
-    expect(scrollToIndex).toHaveBeenCalledWith(1, { align: "end" });
-  });
-
-  test("changing ref resets the pill count and baseline, so the new session doesn't inherit the old one's unseen count", () => {
-    const { result, rerender, scrollToIndex } = mountScroll({
+      initial: [turn("t1", ["i1"]), turn("t2", ["i2"])],
+      next: [turn("t1", ["i1"]), turn("t2", ["i2"])],
+      assertInitialEnd: true,
+    },
+    {
+      name: "changing ref resets the pill count and baseline, so the new session doesn't inherit the old one's unseen count",
       metrics: SCROLLED_AWAY,
-      model: model([turn("t1", ["i1"])]),
-      ref: "ref_a",
-    });
-    // Append while scrolled away -> pill counts for ref_a.
-    rerender({ ref: "ref_a", model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]) });
-    expect(result.current.pillCount).toBe(1);
-
-    // Switch to ref_b (sidebar click). Pill must reset to 0 and the scroll-to-bottom must fire.
-    scrollToIndex.mockClear();
-    rerender({ ref: "ref_b", model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]) });
-
-    expect(result.current.pillCount).toBe(0);
-    expect(scrollToIndex).toHaveBeenCalledWith(1, { align: "end" });
-  });
-
-  test("changing ref clears an active error anchor so the new session doesn't inherit the old one's failed-turn anchor", () => {
-    const { result, rerender, scrollToIndex } = mountScroll({
+      initial: [turn("t1", ["i1"])],
+      append: [turn("t1", ["i1"]), turn("t2", ["i2"])],
+      next: [turn("t1", ["i1"]), turn("t2", ["i2"])],
+      expectedBefore: { pillCount: 1 },
+      expectedAfter: { pillCount: 0 },
+    },
+    {
+      name: "changing ref clears an active error anchor so the new session doesn't inherit the old one's failed-turn anchor",
       metrics: SCROLLED_AWAY,
-      model: model([turn("t1", ["i1"])]),
-      ref: "ref_a",
-    });
-    // Append a failed turn on ref_a (scrolled away) -> becomes the error anchor.
-    rerender({ ref: "ref_a", model: model([turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })]) });
-    expect(result.current.pillError).toBe(true);
+      initial: [turn("t1", ["i1"])],
+      append: [turn("t1", ["i1"]), turn("t2", ["i2"], { status: "failed" })],
+      next: [turn("t1", ["i1"]), turn("t2", ["i2"])],
+      expectedBefore: { pillError: true },
+      expectedAfter: { pillError: false },
+    },
+  ])("$name", ({ metrics, initial, append, next, assertInitialEnd, expectedBefore, expectedAfter }) => {
+    const { result, rerender, scrollToIndex } = mountScroll({ metrics, model: model(initial), ref: "ref_a" });
+    if (assertInitialEnd) expect(scrollToIndex).toHaveBeenCalledWith(1, { align: "end" });
+    if (append) rerender({ ref: "ref_a", model: model(append) });
+    if (expectedBefore?.pillCount !== undefined) expect(result.current.pillCount).toBe(expectedBefore.pillCount);
+    if (expectedBefore?.pillError !== undefined) expect(result.current.pillError).toBe(expectedBefore.pillError);
 
-    // Switch to ref_b (no failed turn). The error anchor must clear.
     scrollToIndex.mockClear();
-    rerender({ ref: "ref_b", model: model([turn("t1", ["i1"]), turn("t2", ["i2"])]) });
+    rerender({ ref: "ref_b", model: model(next) });
 
-    expect(result.current.pillError).toBe(false);
+    if (expectedAfter?.pillCount !== undefined) expect(result.current.pillCount).toBe(expectedAfter.pillCount);
+    if (expectedAfter?.pillError !== undefined) expect(result.current.pillError).toBe(expectedAfter.pillError);
     expect(scrollToIndex).toHaveBeenCalledWith(1, { align: "end" });
   });
 });
@@ -4910,92 +4880,79 @@ describe("native key scrolling that begins a frame later", () => {
     };
   }
 
-  test("the key's first scroll event, one frame late, is recorded as the reader's movement", () => {
-    const reader = mountKeyReader();
+  test.each([
+    {
+      name: "the key's first scroll event, one frame late, is recorded as the reader's movement",
+      run: (reader: ReturnType<typeof mountKeyReader>) => {
+        reader.shiftSpace();
+        reader.runFrame();
+        reader.scrollTo(880);
+        expect(reader.onReaderMovement).toHaveBeenCalledWith(900);
+      },
+    },
+    {
+      // Chrome sometimes starts the smooth scroll a frame later still, so the
+      // key's first scroll event is not delivered until the third frame.
+      name: "the key's first scroll event, on the third frame, is recorded as the reader's movement",
+      run: (reader: ReturnType<typeof mountKeyReader>) => {
+        reader.shiftSpace();
+        reader.runFrame();
+        reader.runFrame();
+        reader.scrollTo(880);
+        expect(reader.onReaderMovement).toHaveBeenCalledWith(900);
+      },
+    },
+    {
+      name: "a measurement correction between the key and its scroll leaves the key's movement recorded",
+      run: (reader: ReturnType<typeof mountKeyReader>) => {
+        reader.shiftSpace();
+        reader.growAbove(100);
+        reader.runFrame();
+        reader.scrollTo(980);
+        expect(reader.onReaderMovement).toHaveBeenCalledTimes(1);
+        expect(reader.onReaderMovement).toHaveBeenCalledWith(1000);
+      },
+    },
+    {
+      name: "a key whose scroll never starts stops counting as a gesture after its third frame",
+      run: (reader: ReturnType<typeof mountKeyReader>) => {
+        reader.shiftSpace();
+        reader.runFrame();
+        reader.runFrame();
+        reader.runFrame();
+        reader.scrollTo(880);
+        expect(reader.onReaderMovement).not.toHaveBeenCalled();
+      },
+    },
+    {
+      // Over-marking is the harmful direction: a key whose scroll never starts
+      // must not veto the bottom-hold correction once its frames are over.
+      name: "a correction after an un-scrolled key's three frames is still applied",
+      port: { scrollTop: 1500, scrollHeight: 2000, clientHeight: 500 },
+      run: (reader: ReturnType<typeof mountKeyReader>) => {
+        reader.shiftSpace();
+        reader.runFrame();
+        reader.runFrame();
+        reader.runFrame();
+        reader.growBelow(300);
+        expect(reader.el.scrollTop).toBe(1800);
+      },
+    },
+    {
+      name: "a key whose instant scroll consumed its marker lends no extra frames to the next gesture",
+      run: (reader: ReturnType<typeof mountKeyReader>) => {
+        reader.shiftSpace();
+        reader.scrollTo(880);
+        reader.wheelUp();
+        reader.runFrame();
+        reader.scrollTo(860);
+        expect(reader.onReaderMovement).not.toHaveBeenCalledWith(880);
+      },
+    },
+  ])("$name", ({ port, run }) => {
+    const reader = mountKeyReader(port);
     try {
-      reader.shiftSpace();
-      reader.runFrame();
-      reader.scrollTo(880);
-
-      expect(reader.onReaderMovement).toHaveBeenCalledWith(900);
-    } finally {
-      reader.restore();
-    }
-  });
-
-  // Chrome sometimes starts the smooth scroll a frame later still, so the
-  // key's first scroll event is not delivered until the third frame.
-  test("the key's first scroll event, on the third frame, is recorded as the reader's movement", () => {
-    const reader = mountKeyReader();
-    try {
-      reader.shiftSpace();
-      reader.runFrame();
-      reader.runFrame();
-      reader.scrollTo(880);
-
-      expect(reader.onReaderMovement).toHaveBeenCalledWith(900);
-    } finally {
-      reader.restore();
-    }
-  });
-
-  test("a measurement correction between the key and its scroll leaves the key's movement recorded", () => {
-    const reader = mountKeyReader();
-    try {
-      reader.shiftSpace();
-      reader.growAbove(100);
-      reader.runFrame();
-      reader.scrollTo(980);
-
-      expect(reader.onReaderMovement).toHaveBeenCalledTimes(1);
-      expect(reader.onReaderMovement).toHaveBeenCalledWith(1000);
-    } finally {
-      reader.restore();
-    }
-  });
-
-  test("a key whose scroll never starts stops counting as a gesture after its third frame", () => {
-    const reader = mountKeyReader();
-    try {
-      reader.shiftSpace();
-      reader.runFrame();
-      reader.runFrame();
-      reader.runFrame();
-      reader.scrollTo(880);
-
-      expect(reader.onReaderMovement).not.toHaveBeenCalled();
-    } finally {
-      reader.restore();
-    }
-  });
-
-  // Over-marking is the harmful direction: a key whose scroll never starts
-  // must not veto the bottom-hold correction once its frames are over.
-  test("a correction after an un-scrolled key's three frames is still applied", () => {
-    const reader = mountKeyReader({ scrollTop: 1500, scrollHeight: 2000, clientHeight: 500 });
-    try {
-      reader.shiftSpace();
-      reader.runFrame();
-      reader.runFrame();
-      reader.runFrame();
-      reader.growBelow(300);
-
-      expect(reader.el.scrollTop).toBe(1800);
-    } finally {
-      reader.restore();
-    }
-  });
-
-  test("a key whose instant scroll consumed its marker lends no extra frames to the next gesture", () => {
-    const reader = mountKeyReader();
-    try {
-      reader.shiftSpace();
-      reader.scrollTo(880);
-      reader.wheelUp();
-      reader.runFrame();
-      reader.scrollTo(860);
-
-      expect(reader.onReaderMovement).not.toHaveBeenCalledWith(880);
+      run(reader);
     } finally {
       reader.restore();
     }
@@ -5065,15 +5022,23 @@ describe("a native backward key arms the reading-point rule at keydown", () => {
 });
 
 describe("no-model / not-yet-mounted safety", () => {
-  test("model undefined (thread still loading): no crash, empty result", () => {
-    const { result } = mountScroll({ metrics: AT_BOTTOM, model: undefined });
-
-    expect(result.current.pillCount).toBe(0);
-    expect(result.current.pillNeedsYou).toBe(false);
-    expect(() => result.current.jumpToBottom()).not.toThrow();
-  });
-
-  test("listRef.current null (VirtualList not yet mounted, e.g. an empty transcript): no crash", () => {
+  test.each([
+    {
+      name: "model undefined (thread still loading): no crash, empty result",
+      mounted: true,
+    },
+    {
+      name: "listRef.current null (VirtualList not yet mounted, e.g. an empty transcript): no crash",
+      mounted: false,
+    },
+  ])("$name", ({ mounted }) => {
+    if (mounted) {
+      const { result } = mountScroll({ metrics: AT_BOTTOM, model: undefined });
+      expect(result.current.pillCount).toBe(0);
+      expect(result.current.pillNeedsYou).toBe(false);
+      expect(() => result.current.jumpToBottom()).not.toThrow();
+      return;
+    }
     const notMountedRef = createRef<VirtualListHandle>() as React.RefObject<VirtualListHandle | null>;
     const { result } = renderHook(() =>
       useTranscriptScroll({
@@ -5083,120 +5048,107 @@ describe("no-model / not-yet-mounted safety", () => {
         loadOlder: vi.fn(() => Promise.resolve()),
       }),
     );
-
     expect(result.current.pillCount).toBe(0);
   });
 });
 
 describe("ask dock activation edge", () => {
-  // The pending-questions dock is a virtual row now (TranscriptBody's
-  // trailingRow), and an in-progress ask_user item COMPLETING activates it
-  // without any turn/item shape change - neither itemCount nor firstTurnId
-  // nor failedTurns moves, so the content-changed effect never fires for
-  // it. Without a dedicated edge, the dock would appear invisibly below a
-  // scrolled-away reader while the composer's input row is hidden, leaving
-  // no visible path to the answer controls.
-  test("a dock activating while the reader is scrolled away surfaces the new-content pill as needs-you", () => {
-    const { result, rerender, scrollToIndex } = mountScroll({
+  // The pending-questions dock is a virtual row whose activation changes no
+  // turn/item shape, so a dedicated edge surfaces the needs-you pill for a
+  // scrolled-away reader without duplicating it at the bottom or on initial open.
+  test.each([
+    {
+      name: "a dock activating while the reader is scrolled away surfaces the new-content pill as needs-you",
       metrics: SCROLLED_AWAY,
-      model: model([turn("t1", ["i1"])]),
-      loadOlder: vi.fn(),
-      askDockPending: false,
-      askDockActivationEpoch: 0,
+      initialAskPending: false,
+      initialDock: false,
+      initialEpoch: 0,
       renderedRowCount: 1,
-    });
-    expect(result.current.pillCount).toBe(0);
-
-    // The item completes: the transcript's shape is unchanged, only the
-    // dock activates (and the wire's askPending flips, which is what makes
-    // the pill needs-you). The row count grows by the synthetic dock row.
-    rerender({
-      model: model([turn("t1", ["i1"])], { askPending: true }),
-      askDockPending: true,
-      askDockActivationEpoch: 1,
-      renderedRowCount: 2,
-    });
-
-    expect(result.current.pillCount).toBe(1);
-    expect(result.current.pillNeedsYou).toBe(true);
-
-    // The pill's jump lands on the dock row itself and clears the count.
-    act(() => result.current.jumpToBottom());
-    expect(scrollToIndex).toHaveBeenLastCalledWith(1, { align: "end" });
-    expect(result.current.pillCount).toBe(0);
-  });
-
-  test("a dock activating while the reader is at the bottom adds no pill", () => {
-    const { result, rerender } = mountScroll({
+      next: { askPending: true, askDockPending: true, askDockActivationEpoch: 1, renderedRowCount: 2 },
+      expectedCount: 1,
+      expectedNeedsYou: true,
+      jumpLandsAt: 1,
+    },
+    {
+      name: "a dock activating while the reader is at the bottom adds no pill",
       metrics: AT_BOTTOM,
-      model: model([turn("t1", ["i1"])]),
-      loadOlder: vi.fn(),
-      askDockPending: false,
-      askDockActivationEpoch: 0,
-    });
-
-    rerender({
-      model: model([turn("t1", ["i1"])], { askPending: true }),
-      askDockPending: true,
-      askDockActivationEpoch: 1,
-    });
-
-    // The end-anchored list already followed the appended row into view -
-    // a pill would claim there is something unseen when there is not.
-    expect(result.current.pillCount).toBe(0);
-  });
-
-  test("a session opened with an already-pending ask does not fire the edge", () => {
-    const { result } = mountScroll({
+      initialAskPending: false,
+      initialDock: false,
+      initialEpoch: 0,
+      next: { askPending: true, askDockPending: true, askDockActivationEpoch: 1 },
+      expectedCount: 0,
+    },
+    {
+      name: "a session opened with an already-pending ask does not fire the edge",
       metrics: SCROLLED_AWAY,
-      model: model([turn("t1", ["i1"])], { askPending: true }),
-      loadOlder: vi.fn(),
-      askDockPending: true,
-      askDockActivationEpoch: 1,
-    });
-    // Initial mount scrolls to the end (the dock row is visible) - nothing
-    // is unseen, so no pill.
-    expect(result.current.pillCount).toBe(0);
-  });
-
-  test("an atomic pending-set replacement re-fires the edge for a scrolled-away reader", () => {
-    // Pending throughout: a snapshot resync swapped the old (answered
-    // elsewhere) batch for a new one. askDockPending never leaves true,
-    // so a boolean edge could never re-fire - the epoch is the signal.
-    const { result, rerender } = mountScroll({
+      initialAskPending: true,
+      initialDock: true,
+      initialEpoch: 1,
+      expectedCount: 0,
+    },
+    {
+      // Pending throughout: a snapshot resync swapped the old batch for a new
+      // one, so askDockPending stays true and the epoch is the edge signal.
+      name: "an atomic pending-set replacement re-fires the edge for a scrolled-away reader",
       metrics: SCROLLED_AWAY,
-      model: model([turn("t1", ["i1"])], { askPending: true }),
-      loadOlder: vi.fn(),
-      askDockPending: true,
-      askDockActivationEpoch: 1,
-    });
-    expect(result.current.pillCount).toBe(0); // mount: no edge
-
-    rerender({ model: model([turn("t1", ["i1"])], { askPending: true }), askDockActivationEpoch: 2 });
-
-    expect(result.current.pillCount).toBe(1);
-    expect(result.current.pillNeedsYou).toBe(true);
-  });
-});
-
-test("the pill is needs-you on the dock edge even when the wire's snapshot-only askPending has not landed", () => {
-  // model.askPending stays FALSE throughout: the field is
-  // snapshot-authoritative (only hydrateThread sets it - no notification
-  // carries it, per reducer.test.ts), so a live-arriving ask leaves it
-  // unset until the next snapshot. The dock's own pending signal is the
-  // live one.
-  const { result, rerender } = mountScroll({
-    metrics: SCROLLED_AWAY,
-    model: model([turn("t1", ["i1"])]),
-    loadOlder: vi.fn(),
-    askDockPending: false,
-    askDockActivationEpoch: 0,
-  });
-
-  rerender({ model: model([turn("t1", ["i1"])]), askDockPending: true, askDockActivationEpoch: 1 });
-
-  expect(result.current.pillCount).toBe(1);
-  expect(result.current.pillNeedsYou).toBe(true);
+      initialAskPending: true,
+      initialDock: true,
+      initialEpoch: 1,
+      next: { askPending: true, askDockActivationEpoch: 2 },
+      expectedCount: 1,
+      expectedNeedsYou: true,
+    },
+    {
+      // model.askPending stays false until the next snapshot; the dock's own
+      // pending signal is the live one.
+      name: "the pill is needs-you on the dock edge even when the wire's snapshot-only askPending has not landed",
+      metrics: SCROLLED_AWAY,
+      initialAskPending: false,
+      initialDock: false,
+      initialEpoch: 0,
+      next: { askPending: false, askDockPending: true, askDockActivationEpoch: 1 },
+      expectedCount: 1,
+      expectedNeedsYou: true,
+    },
+  ])(
+    "$name",
+    ({
+      metrics,
+      initialAskPending,
+      initialDock,
+      initialEpoch,
+      renderedRowCount,
+      next,
+      expectedCount,
+      expectedNeedsYou,
+      jumpLandsAt,
+    }) => {
+      const { result, rerender, scrollToIndex } = mountScroll({
+        metrics,
+        model: model([turn("t1", ["i1"])], { askPending: initialAskPending }),
+        loadOlder: vi.fn(),
+        askDockPending: initialDock,
+        askDockActivationEpoch: initialEpoch,
+        renderedRowCount,
+      });
+      expect(result.current.pillCount).toBe(0);
+      if (next) {
+        rerender({
+          model: model([turn("t1", ["i1"])], { askPending: next.askPending }),
+          ...(next.askDockPending !== undefined ? { askDockPending: next.askDockPending } : {}),
+          askDockActivationEpoch: next.askDockActivationEpoch,
+          ...(next.renderedRowCount !== undefined ? { renderedRowCount: next.renderedRowCount } : {}),
+        });
+      }
+      expect(result.current.pillCount).toBe(expectedCount);
+      if (expectedNeedsYou !== undefined) expect(result.current.pillNeedsYou).toBe(expectedNeedsYou);
+      if (jumpLandsAt !== undefined) {
+        act(() => result.current.jumpToBottom());
+        expect(scrollToIndex).toHaveBeenLastCalledWith(jumpLandsAt, { align: "end" });
+        expect(result.current.pillCount).toBe(0);
+      }
+    },
+  );
 });
 
 // Upward lookahead pages older turns only on the reader's own upward movement,

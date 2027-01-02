@@ -19,7 +19,9 @@ import { registerPanelStoreEvictor, schedulePanelStoreEviction } from "./panelSt
 import {
   noteSaveWaits,
   readMutationPersistence,
+  registerThreadsTestReset,
   retryBlockedMutation,
+  subscribeHumanNoteAcknowledgements,
   subscribeMutationPersistence,
   threadsStore,
 } from "./threads";
@@ -598,6 +600,9 @@ function hasNothingPending(draft: HumanNoteDraft): boolean {
     draft.flush === undefined
   );
 }
+
+registerThreadsTestReset(resetHumanNoteDrafts);
+subscribeHumanNoteAcknowledgements(acknowledgeHumanNote);
 
 registerPanelStoreEvictor({
   refs: () => drafts.getState().records.keys(),

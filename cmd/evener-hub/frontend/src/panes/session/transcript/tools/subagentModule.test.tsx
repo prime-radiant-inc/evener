@@ -86,6 +86,71 @@ function delegateItem(overrides: Partial<ItemModel> = {}): ItemModel {
   return item({ toolName: "delegate", ...overrides });
 }
 
+function delegateLaunch(
+  id: string,
+  delegateId: string,
+  status: string,
+  options: {
+    callId?: string;
+    turnId?: string;
+    description?: string;
+    prompt?: string;
+    transcriptRef?: string;
+    reason?: string;
+    startedAt?: string;
+    completedAt?: string;
+    outputExtra?: Record<string, unknown>;
+  } = {},
+): ItemModel {
+  const { callId, turnId, description, prompt, transcriptRef, reason, startedAt, completedAt, outputExtra } = options;
+  return delegateItem({
+    id,
+    callId: callId ?? `call_${id}`,
+    ...(turnId !== undefined ? { turnId } : {}),
+    ...(description !== undefined ? { description } : {}),
+    ...(prompt !== undefined ? { argumentsJSON: JSON.stringify({ prompt }) } : {}),
+    ...(startedAt !== undefined ? { startedAt } : {}),
+    ...(completedAt !== undefined ? { completedAt } : {}),
+    output: JSON.stringify({
+      delegate_id: delegateId,
+      status,
+      ...(transcriptRef !== undefined ? { transcript_ref: transcriptRef } : {}),
+      ...(reason !== undefined ? { reason } : {}),
+      ...outputExtra,
+    }),
+  });
+}
+
+function renderDelegateBody(delegate: ItemModel, options: { live?: boolean; sessionRef?: string; now?: number } = {}) {
+  const Body = toolRendererFor("delegate").body;
+  if (!Body) throw new Error("delegate descriptor has no body renderer");
+  const card = <Body item={delegate} live={options.live ?? false} sessionRef={options.sessionRef} />;
+  return render(
+    options.now === undefined ? (
+      card
+    ) : (
+      <SessionNowContext.Provider value={options.now}>{card}</SessionNowContext.Provider>
+    ),
+  );
+}
+
+function renderDelegateTool(
+  delegate: ItemModel,
+  options: { turn?: TurnModel; live?: boolean; sessionRef?: string; now?: number } = {},
+) {
+  const turn = options.turn ?? { id: delegate.turnId, status: "completed", items: [] };
+  const node = (
+    <ToolCallItem item={delegate} turn={turn} live={options.live ?? false} sessionRef={options.sessionRef} />
+  );
+  return render(
+    options.now === undefined ? (
+      node
+    ) : (
+      <SessionNowContext.Provider value={options.now}>{node}</SessionNowContext.Provider>
+    ),
+  );
+}
+
 // Several tests read the expanded recent-activity region; one helper keeps
 // the click-through in step with the button's label.
 async function openRecentActivity(user: ReturnType<typeof userEvent.setup>, row: HTMLElement) {
@@ -134,45 +199,79 @@ test("resolveRowKey: prefers delegateId, then the fallback", () => {
   expect(resolveRowKey("x", "f")).not.toBe(resolveRowKey(undefined, "x"));
 });
 
-test("rowFromDelegateItem uses stable delegate_id and rejects activation-only job_id", () => {
-  const stable = rowFromDelegateItem(
-    delegateItem({
-      callId: "call_stable",
-      argumentsJSON: JSON.stringify({ prompt: "inspect" }),
-      output: JSON.stringify({
-        delegate_id: "dlg_stable",
-        status: "running",
-        transcript_ref: "local:sess_child",
-      }),
+test.each([
+  {
+    name: "rowFromDelegateItem uses stable delegate_id and rejects activation-only job_id",
+    item: delegateLaunch("stable", "dlg_stable", "running", {
+      prompt: "inspect",
+      transcriptRef: "local:sess_child",
     }),
-  );
-  expect(stable).toMatchObject({
-    rowKey: "dlg:dlg_stable",
-    row: { delegateId: "dlg_stable", transcriptRef: "local:sess_child" },
-  });
-  expect(stable?.row).not.toHaveProperty("jobId");
-
-  expect(
-    rowFromDelegateItem(
-      delegateItem({
-        callId: "call_legacy",
-        argumentsJSON: JSON.stringify({ prompt: "legacy" }),
-        output: JSON.stringify({ job_id: "job_legacy", status: "running" }),
-      }),
-    ),
-  ).toBeNull();
-});
-
-test("an empty delegate_id counts as absent - no card, the standalone status line stays", () => {
-  // str() returns the empty string for "", so the card gate must test
-  // truthiness, not just presence: a receipt with an empty id is
-  // activation-only, exactly like one with no id at all.
-  expect(delegateOutputHasCard({ delegate_id: "" })).toBe(false);
-  expect(
-    rowFromDelegateItem(delegateItem({ output: JSON.stringify({ delegate_id: "", status: "running" }) })),
-  ).toBeNull();
-  expect(delegateOutputHasCard({ delegate_id: "dlg_1" })).toBe(true);
-  expect(delegateOutputHasCard(undefined)).toBe(true);
+    expected: {
+      rowKey: "dlg:dlg_stable",
+      row: { delegateId: "dlg_stable", transcriptRef: "local:sess_child" },
+    },
+    absentProp: "jobId",
+  },
+  {
+    name: "rowFromDelegateItem rejects activation-only job_id",
+    item: delegateItem({
+      callId: "call_legacy",
+      argumentsJSON: JSON.stringify({ prompt: "legacy" }),
+      output: JSON.stringify({ job_id: "job_legacy", status: "running" }),
+    }),
+    expected: null,
+  },
+  {
+    // str() returns the empty string for "", so the card gate must test
+    // truthiness, not just presence: a receipt with an empty id is
+    // activation-only, exactly like one with no id at all.
+    name: "an empty delegate_id counts as absent - no card, the standalone status line stays",
+    item: delegateItem({ output: JSON.stringify({ delegate_id: "", status: "running" }) }),
+    expected: null,
+    cardChecks: [
+      [{ delegate_id: "" }, false],
+      [{ delegate_id: "dlg_1" }, true],
+      [undefined, true],
+    ] as [Record<string, unknown> | undefined, boolean][],
+  },
+  {
+    name: "rowFromDelegateItem mounts a card from outlineMeta.delegate when output is stripped",
+    item: {
+      id: "delegate_item",
+      turnId: "turn_1",
+      type: "commandExecution",
+      toolName: "delegate",
+      text: "",
+      callId: "call_1",
+      bodyOmitted: true,
+      outlineMeta: {
+        delegate: {
+          delegateId: "dlg_outlined",
+          transcriptRef: "host:child",
+          status: "completed",
+          reason: "goal_met",
+          promptPreview: "do the thing",
+        },
+      },
+    } as unknown as ItemModel,
+    expected: {
+      rowKey: resolveRowKey("dlg_outlined", "call_1"),
+      row: { delegateId: "dlg_outlined", transcriptRef: "host:child", receiptStatus: "completed" },
+    },
+  },
+])("$name", ({ item: candidate, expected, absentProp, cardChecks }) => {
+  const projected = rowFromDelegateItem(candidate);
+  if (expected === null) {
+    expect(projected).toBeNull();
+  } else {
+    expect(projected).toMatchObject(expected);
+    if (absentProp) expect(projected?.row).not.toHaveProperty(absentProp);
+  }
+  if (cardChecks) {
+    for (const [raw, hasCard] of cardChecks) {
+      expect(delegateOutputHasCard(raw)).toBe(hasCard);
+    }
+  }
 });
 
 // --- delegate descriptor: summary ----------------------------------------
@@ -302,79 +401,66 @@ test("delegate cards with the same ids read stable status only from their own se
 // Invocation timestamps are not child runtime. Stable projection timing is
 // tested independently below.
 test("a settled delegate never presents the launch-call duration as child runtime", () => {
-  const d = toolRendererFor("delegate");
-  const Body = d.body!;
   const startedMs = 1_700_000_000_000; // 2023-11-14T22:13:20Z — a realistic epoch-ms
-  const settled = delegateItem({
-    id: "d_done",
-    callId: "call_done",
-    argumentsJSON: JSON.stringify({ prompt: "did the thing" }),
-    output: JSON.stringify({ delegate_id: "job_d", status: "completed", transcript_ref: "ref_d" }),
+  const settled = delegateLaunch("d_done", "job_d", "completed", {
+    prompt: "did the thing",
+    transcriptRef: "ref_d",
     startedAt: new Date(startedMs).toISOString(),
     completedAt: new Date(startedMs + 12_000).toISOString(),
   });
-  render(<Body item={settled} live={false} />);
+  renderDelegateBody(settled);
   const row = screen.getByTestId("subagent-row");
   expect(within(row).getByTestId("subagent-stats").dataset.clockMs).toBeUndefined();
 });
 
-test("a failed card carries the danger rail itself - there is no module chrome to average it away", () => {
-  const d = toolRendererFor("delegate");
-  const Body = d.body!;
-  const failed = delegateItem({
-    id: "d_fail",
-    callId: "call_fail",
-    argumentsJSON: JSON.stringify({ prompt: "will fail" }),
-    output: JSON.stringify({ delegate_id: "job_f", status: "failed", transcript_ref: "ref_f", reason: "build error" }),
-  });
-  seedCurrentDelegate("ref_current", "job_f", "failed", "build error", { transcriptRef: "ref_f" });
-  render(<Body item={failed} live={false} sessionRef="ref_current" />);
-  const row = screen.getByTestId("subagent-row");
-  expect(row.dataset.kind).toBe("failed");
-  // The folded quote IS the failure reason, verbatim, ✕-marked - the exception
-  // earns the explanation without a click.
-  expect(within(row).getByTestId("subagent-quote").textContent).toBe("✕ build error");
-});
-
 // The hub's reason is a code; a failed card leads with the run's cause, else
-// the code in words.
+// the code in words. With no stable delegate to read, the card reads the tool
+// output's reason code in words as well, never snake_case.
 test.each([
-  ["failed", { error: "provider returned 500" }, "✕ provider returned 500"],
-  ["runtime_lost", {}, "✕ runtime lost"],
-])("a failed card with reason %s says the ending in words", (reason, overrides, quote) => {
-  const d = toolRendererFor("delegate");
-  const Body = d.body!;
-  const failed = delegateItem({
-    id: "d_fail",
-    callId: "call_fail",
-    argumentsJSON: JSON.stringify({ prompt: "will fail" }),
-    output: JSON.stringify({ delegate_id: "job_f", status: "failed", transcript_ref: "ref_f", reason }),
+  {
+    name: "a failed card carries the danger rail itself - there is no module chrome to average it away",
+    reason: "build error",
+    seed: true,
+    overrides: {},
+    quote: "✕ build error",
+    checkKind: "failed",
+  },
+  {
+    name: "a failed card with reason failed says the ending in words",
+    reason: "failed",
+    seed: true,
+    overrides: { error: "provider returned 500" },
+    quote: "✕ provider returned 500",
+  },
+  {
+    name: "a failed card with reason runtime_lost says the ending in words",
+    reason: "runtime_lost",
+    seed: true,
+    overrides: {},
+    quote: "✕ runtime lost",
+  },
+  {
+    name: "a failed card with no stable delegate says the tool output's reason code in words",
+    reason: "runtime_lost",
+    seed: false,
+    overrides: {},
+    quoteContains: "runtime lost",
+    notContains: "runtime_lost",
+  },
+])("$name", ({ reason, seed, overrides, quote, quoteContains, notContains, checkKind }) => {
+  const failed = delegateLaunch("d_fail", "job_f", "failed", {
+    prompt: "will fail",
+    transcriptRef: "ref_f",
+    reason,
   });
-  seedCurrentDelegate("ref_current", "job_f", "failed", reason, { ...overrides, transcriptRef: "ref_f" });
-  render(<Body item={failed} live={false} sessionRef="ref_current" />);
-  expect(within(screen.getByTestId("subagent-row")).getByTestId("subagent-quote").textContent).toBe(quote);
-});
-
-// With no stable delegate to read, the card and its launch receipt read the
-// tool output's reason, a code too: both say it in words, never snake_case.
-test("a failed card with no stable delegate says the tool output's reason code in words", () => {
-  const d = toolRendererFor("delegate");
-  const Body = d.body!;
-  const failed = delegateItem({
-    id: "d_fail_raw",
-    callId: "call_fail_raw",
-    argumentsJSON: JSON.stringify({ prompt: "will fail" }),
-    output: JSON.stringify({
-      delegate_id: "job_raw",
-      status: "failed",
-      transcript_ref: "ref_raw",
-      reason: "runtime_lost",
-    }),
-  });
-  render(<Body item={failed} live={false} />);
+  if (seed) seedCurrentDelegate("ref_current", "job_f", "failed", reason, { ...overrides, transcriptRef: "ref_f" });
+  renderDelegateBody(failed, seed ? { sessionRef: "ref_current" } : undefined);
   const row = screen.getByTestId("subagent-row");
-  expect(within(row).getByTestId("subagent-quote").textContent).toContain("runtime lost");
-  expect(row.textContent).not.toContain("runtime_lost");
+  if (checkKind) expect(row.dataset.kind).toBe(checkKind);
+  const quoteText = within(row).getByTestId("subagent-quote").textContent;
+  if (quote !== undefined) expect(quoteText).toBe(quote);
+  if (quoteContains !== undefined) expect(quoteText).toContain(quoteContains);
+  if (notContains !== undefined) expect(row.textContent).not.toContain(notContains);
 });
 
 // A child deliberately killed with job_stop (or reconciled to
@@ -383,16 +469,12 @@ test("a failed card with no stable delegate says the tool output's reason code i
 // finished its task cleanly. Nothing broke, so it is not "failed", and it is
 // not "done" either.
 test("A cancelled child gets its own distinct stopped kind", () => {
-  const d = toolRendererFor("delegate");
-  const Body = d.body!;
-  const stopped = delegateItem({
-    id: "d_stopped",
-    callId: "call_stopped",
-    argumentsJSON: JSON.stringify({ prompt: "misbehaving, killed" }),
-    output: JSON.stringify({ delegate_id: "job_stopped", status: "cancelled", transcript_ref: "ref_stopped" }),
+  const stopped = delegateLaunch("d_stopped", "job_stopped", "cancelled", {
+    prompt: "misbehaving, killed",
+    transcriptRef: "ref_stopped",
   });
   seedCurrentDelegate("ref_current", "job_stopped", "cancelled", undefined, { transcriptRef: "ref_stopped" });
-  render(<Body item={stopped} live={false} sessionRef="ref_current" />);
+  renderDelegateBody(stopped, { sessionRef: "ref_current" });
   const row = screen.getByTestId("subagent-row");
   expect(row.dataset.kind).toBe("stopped");
   // The card is headless - no tag, no task text inside; identity lives on the
@@ -403,108 +485,81 @@ test("A cancelled child gets its own distinct stopped kind", () => {
 // --- open-transcript action -----------------------------------------------
 
 function delegateWithTranscriptRef(ref: string): ItemModel {
-  return delegateItem({
-    id: "d_ref",
+  return delegateLaunch("d_ref", "job_ref", "running", {
     callId: "call_ref",
-    argumentsJSON: JSON.stringify({ prompt: "has a transcript" }),
-    output: JSON.stringify({ delegate_id: "job_ref", status: "running", transcript_ref: ref }),
+    prompt: "has a transcript",
+    transcriptRef: ref,
   });
 }
 
-test("opening the conversation takes the plain full-screen main slot (mobile / no dockview host)", async () => {
-  registerDockviewApi(null); // StackHost registers no api - the mobile signal
-  const user = userEvent.setup();
-  const turn: TurnModel = { id: "turn_open_mobile", status: "completed", items: [] };
-  render(
-    <ToolCallItem
-      item={{ ...delegateWithTranscriptRef("ref_child_open"), turnId: turn.id }}
-      turn={turn}
-      live={false}
-    />,
-  );
-  const button = screen.getByRole("button", { name: "Open conversation" });
-  expect(button.textContent).toBe(""); // the one icon-only form: no visible words
-  expect(button.querySelector("svg")).toBeTruthy();
-  expect(button.getAttribute("aria-label")).toBeTruthy();
-  await user.click(button);
-  const panes = workspaceStore.getState().panes;
-  // The row opens the child's live conversation pane against the child's own
-  // ref.
-  const opened = panes.find((p) => p.type === "session");
-  expect(opened?.params).toEqual({ ref: "ref_child_open" });
-  // Slots are desktop geometry; StackHost has no groups and shows the focused
-  // pane full-screen, so the first-pane-takes-main rule is all that applies.
-  expect(opened?.slot).toBe("main");
-  // The conversation opens no transcript-type pane.
-  expect(panes.some((p) => p.type === "transcript")).toBe(false);
-});
-
-test("opening the conversation lands in the secondary group, not the main one (desktop host present)", async () => {
-  registerDockviewApi(fakeApi());
-  // The main slot already holds the pane being read.
-  workspaceStore.getState().openPane("session", { ref: "ref_parent_view" });
-  const user = userEvent.setup();
-  const turn: TurnModel = { id: "turn_open_desktop", status: "completed", items: [] };
-  render(
-    <ToolCallItem
-      item={{ ...delegateWithTranscriptRef("ref_child_open"), turnId: turn.id }}
-      turn={turn}
-      live={false}
-    />,
-  );
-  await user.click(screen.getByRole("button", { name: /open conversation/i }));
-  const opened = workspaceStore
-    .getState()
-    .panes.find((p) => p.type === "session" && (p.params as { ref?: unknown }).ref === "ref_child_open");
-  expect(opened?.params).toEqual({ ref: "ref_child_open" });
-  // The main slot already holds the pane being read, so this lands beside it
-  // rather than replacing it - which is what "open conversation" means here.
-  expect(opened?.slot).toBe("secondary");
-});
-
-test("Opening the conversation keeps the enclosing session as the reader's return target", async () => {
-  registerDockviewApi(fakeApi());
-  const user = userEvent.setup();
-  const turn: TurnModel = { id: "turn_open_parentref", status: "completed", items: [] };
-  render(
-    <ToolCallItem
-      item={{ ...delegateWithTranscriptRef("ref_child_open"), turnId: turn.id }}
-      turn={turn}
-      live={false}
-      sessionRef="ref_parent_session"
-    />,
-  );
-  await user.click(screen.getByRole("button", { name: /open conversation/i }));
-  // The conversation pane carries no parentRef param; the return path lives
-  // in the workspace instead: with no main pane to destroy, the funnel places
-  // the enclosing session in main and the child opens beside it, so the
-  // reader always has the enclosing session to go back to.
-  const opened = workspaceStore
-    .getState()
-    .panes.find((p) => p.type === "session" && (p.params as { ref?: unknown }).ref === "ref_child_open");
-  expect(opened?.params).toEqual({ ref: "ref_child_open" });
-  expect(workspaceStore.getState().mainPane()).toMatchObject({
-    type: "session",
-    params: { ref: "ref_parent_session" },
-  });
-  expect(opened?.slot).toBe("secondary");
-});
-
-test("With no enclosing session ref available the conversation still opens (no crash)", async () => {
-  registerDockviewApi(fakeApi());
-  const user = userEvent.setup();
-  const turn: TurnModel = { id: "turn_open_noparent", status: "completed", items: [] };
-  render(
-    <ToolCallItem
-      item={{ ...delegateWithTranscriptRef("ref_child_open"), turnId: turn.id }}
-      turn={turn}
-      live={false}
-    />,
-  );
-  await user.click(screen.getByRole("button", { name: /open conversation/i }));
-  const opened = workspaceStore.getState().panes.find((p) => p.type === "session");
-  expect(opened?.params).toEqual({ ref: "ref_child_open" });
-});
+test.each([
+  {
+    name: "opening the conversation takes the plain full-screen main slot (mobile / no dockview host)",
+    turnId: "turn_open_mobile",
+    dockview: false,
+    seedMain: false,
+    expectedSlot: "main" as const,
+    checkIconOnly: true,
+    checkNoTranscriptPane: true,
+  },
+  {
+    name: "opening the conversation lands in the secondary group, not the main one (desktop host present)",
+    turnId: "turn_open_desktop",
+    dockview: true,
+    seedMain: true,
+    expectedSlot: "secondary" as const,
+  },
+  {
+    name: "Opening the conversation keeps the enclosing session as the reader's return target",
+    turnId: "turn_open_parentref",
+    dockview: true,
+    seedMain: false,
+    sessionRef: "ref_parent_session",
+    expectedSlot: "secondary" as const,
+    expectedMainRef: "ref_parent_session",
+  },
+  {
+    name: "With no enclosing session ref available the conversation still opens (no crash)",
+    turnId: "turn_open_noparent",
+    dockview: true,
+    seedMain: false,
+  },
+])(
+  "$name",
+  async ({
+    turnId,
+    dockview,
+    seedMain,
+    sessionRef,
+    expectedSlot,
+    expectedMainRef,
+    checkIconOnly,
+    checkNoTranscriptPane,
+  }) => {
+    registerDockviewApi(dockview ? fakeApi() : null);
+    if (seedMain) workspaceStore.getState().openPane("session", { ref: "ref_parent_view" });
+    const user = userEvent.setup();
+    renderDelegateTool({ ...delegateWithTranscriptRef("ref_child_open"), turnId }, { sessionRef });
+    const button = screen.getByRole("button", { name: "Open conversation" });
+    if (checkIconOnly) {
+      expect(button.textContent).toBe(""); // the one icon-only form: no visible words
+      expect(button.querySelector("svg")).toBeTruthy();
+      expect(button.getAttribute("aria-label")).toBeTruthy();
+    }
+    await user.click(button);
+    const panes = workspaceStore.getState().panes;
+    const opened = panes.find((p) => p.type === "session" && (p.params as { ref?: unknown }).ref === "ref_child_open");
+    expect(opened?.params).toEqual({ ref: "ref_child_open" });
+    if (expectedSlot) expect(opened?.slot).toBe(expectedSlot);
+    if (expectedMainRef) {
+      expect(workspaceStore.getState().mainPane()).toMatchObject({
+        type: "session",
+        params: { ref: expectedMainRef },
+      });
+    }
+    if (checkNoTranscriptPane) expect(panes.some((p) => p.type === "transcript")).toBe(false);
+  },
+);
 
 test("no open-conversation button when the row has no transcriptRef yet", () => {
   const noRef = delegateItem({
@@ -621,9 +676,7 @@ function mountDelegateCard({
   const fake = new FakeClient("ready");
   fake.on("thread/read", child);
   connectionStore.getState().connect(fake);
-  const Body = toolRendererFor("delegate").body!;
-  const card = <Body item={item} live={false} />;
-  render(now === undefined ? card : <SessionNowContext.Provider value={now}>{card}</SessionNowContext.Provider>);
+  renderDelegateBody(item, { now });
 }
 
 test("mounted delegate cards only watch child history while in view", async () => {
@@ -834,15 +887,9 @@ test("expanding a card lists recent quotes - intents plain, messages italic - ea
 });
 
 test("an expanded card with no child activity yet says so instead of rendering an empty list", async () => {
-  const Body = toolRendererFor("delegate").body!;
-  const running = delegateItem({
-    id: "d_empty_quotes",
-    callId: "call_empty_quotes",
-    argumentsJSON: JSON.stringify({ prompt: "just spawned" }),
-    output: JSON.stringify({ delegate_id: "job_eq", status: "running" }),
-  });
+  const running = delegateLaunch("d_empty_quotes", "job_eq", "running", { prompt: "just spawned" });
   const user = userEvent.setup();
-  render(<Body item={running} live={false} />);
+  renderDelegateBody(running);
 
   const row = screen.getByTestId("subagent-row");
   await user.click(within(row).getByRole("button", { name: /show recent activity/i }));
@@ -852,17 +899,14 @@ test("an expanded card with no child activity yet says so instead of rendering a
 });
 
 test("an empty running delegate keeps only the recent activity disclosure until opened", async () => {
-  const Body = toolRendererFor("delegate").body!;
-  const running = delegateItem({
-    id: "d_closed_empty_quotes",
-    callId: "call_closed_empty_quotes",
-    argumentsJSON: JSON.stringify({ prompt: "just spawned" }),
-    output: JSON.stringify({ delegate_id: "job_ceq", status: "running", transcript_ref: "ref_closed_empty" }),
+  const running = delegateLaunch("d_closed_empty_quotes", "job_ceq", "running", {
+    prompt: "just spawned",
+    transcriptRef: "ref_closed_empty",
   });
   threadsStore.setState((state) => ({
     watchedThreads: new Map(state.watchedThreads).set("ref_closed_empty", { turns: [] } as unknown as ThreadModel),
   }));
-  render(<Body item={running} live />);
+  renderDelegateBody(running, { live: true });
   const card = screen.getByTestId("subagent-row");
   expect(card.dataset.kind).toBe("running");
   expect(screen.queryByTestId("empty-state")).toBeNull();
@@ -994,16 +1038,9 @@ test("the Activity feed elides round_timings items and ordinals count only real 
 });
 
 test("No Job detail section renders when no exhaustion fields are set", async () => {
-  const d = toolRendererFor("delegate");
-  const Body = d.body!;
-  const settled = delegateItem({
-    id: "d_noexhaust",
-    callId: "call_noexhaust",
-    argumentsJSON: JSON.stringify({ prompt: "quick task" }),
-    output: JSON.stringify({ delegate_id: "job_noex", status: "completed" }),
-  });
+  const settled = delegateLaunch("d_noexhaust", "job_noex", "completed", { prompt: "quick task" });
   const user = userEvent.setup();
-  render(<Body item={settled} live={false} />);
+  renderDelegateBody(settled);
 
   const row = screen.getByTestId("subagent-row");
   await openRecentActivity(user, row);
@@ -1013,18 +1050,15 @@ test("No Job detail section renders when no exhaustion fields are set", async ()
 // A resumable delegate renders no Job section; the exhaustion evidence that
 // explains an "Exhausted" lifecycle still renders alone.
 test("a resumable delegate renders no Job section; exhaustion evidence still renders alone", async () => {
-  const Body = toolRendererFor("delegate").body!;
   const user = userEvent.setup();
 
   // Resumable on the stable projection: the seed carries resumable: true.
   seedCurrentDelegate("ref_job", "dlg_job", "running", undefined, { resumable: true });
-  const resumable = delegateItem({
-    id: "d_job_resumable",
-    callId: "call_job_resumable",
-    argumentsJSON: JSON.stringify({ prompt: "resumable child" }),
-    output: JSON.stringify({ delegate_id: "dlg_job", status: "running", transcript_ref: "local:child" }),
+  const resumable = delegateLaunch("d_job_resumable", "dlg_job", "running", {
+    prompt: "resumable child",
+    transcriptRef: "local:child",
   });
-  const { unmount } = render(<Body item={resumable} live={false} sessionRef="ref_job" />);
+  const { unmount } = renderDelegateBody(resumable, { sessionRef: "ref_job" });
   let row = screen.getByTestId("subagent-row");
   await openRecentActivity(user, row);
   expect(screen.queryByTestId("subagent-job-detail")).toBeNull();
@@ -1032,19 +1066,11 @@ test("a resumable delegate renders no Job section; exhaustion evidence still ren
 
   // Exhaustion evidence on the launch receipt (no stable projection): the
   // section renders the budget and nothing else.
-  const exhausted = delegateItem({
-    id: "d_job_exhaustion",
-    callId: "call_job_exhaustion",
-    argumentsJSON: JSON.stringify({ prompt: "budgeted child" }),
-    output: JSON.stringify({
-      delegate_id: "dlg_budget",
-      status: "exhausted",
-      resumable: true,
-      exhaustion_budget: "3",
-      exhaustion_limit: 3,
-    }),
+  const exhausted = delegateLaunch("d_job_exhaustion", "dlg_budget", "exhausted", {
+    prompt: "budgeted child",
+    outputExtra: { resumable: true, exhaustion_budget: "3", exhaustion_limit: 3 },
   });
-  render(<Body item={exhausted} live={false} />);
+  renderDelegateBody(exhausted);
   row = screen.getByTestId("subagent-row");
   await openRecentActivity(user, row);
   const detail = within(row).getByTestId("subagent-job-detail");
@@ -1145,24 +1171,13 @@ function renderRunningStableDelegate(key: string): HTMLElement {
     transcriptRef: `ref_${key}_child`,
   });
 
-  const Body = toolRendererFor("delegate").body!;
-  render(
-    <SessionNowContext.Provider value={now}>
-      <Body
-        item={delegateItem({
-          id: `d_${key}`,
-          callId: `call_${key}`,
-          argumentsJSON: JSON.stringify({ prompt: `fixture ${key}` }),
-          output: JSON.stringify({
-            delegate_id: `dlg_${key}`,
-            status: "running",
-            transcript_ref: `ref_${key}_child`,
-          }),
-        })}
-        live={false}
-        sessionRef={`parent_${key}`}
-      />
-    </SessionNowContext.Provider>,
+  renderDelegateBody(
+    delegateLaunch(`d_${key}`, `dlg_${key}`, "running", {
+      callId: `call_${key}`,
+      prompt: `fixture ${key}`,
+      transcriptRef: `ref_${key}_child`,
+    }),
+    { sessionRef: `parent_${key}`, now },
   );
   return screen.getByTestId("subagent-row");
 }
@@ -1203,20 +1218,12 @@ test("the folded latest-tool-use quote renders below the merged status line", as
 });
 
 test("a running receipt without stable run timing does not invent a child clock", () => {
-  const Body = toolRendererFor("delegate").body!;
   const now = 1_700_000_221_000;
-  const running = delegateItem({
-    id: "d_clock",
-    callId: "call_clock",
-    argumentsJSON: JSON.stringify({ prompt: "timing me" }),
-    output: JSON.stringify({ delegate_id: "job_clock", status: "running" }),
+  const running = delegateLaunch("d_clock", "job_clock", "running", {
+    prompt: "timing me",
     startedAt: new Date(now - 221_000).toISOString(),
   });
-  render(
-    <SessionNowContext.Provider value={now}>
-      <Body item={running} live={false} />
-    </SessionNowContext.Provider>,
-  );
+  renderDelegateBody(running, { now });
   const stats = within(screen.getByTestId("subagent-row")).getByTestId("subagent-stats");
   expect(stats.dataset.clockMs).toBeUndefined();
 });
@@ -1480,35 +1487,22 @@ test("the status word and status line carry one identity across both surfaces", 
 // The card has no head (tag + open): the delegate tool row it sits under
 // carries identity and the open control.
 test("the card is headless: no tag, no open button inside it", () => {
-  const Body = toolRendererFor("delegate").body!;
-  const running = delegateItem({
-    id: "d_headless",
-    callId: "call_headless",
-    argumentsJSON: JSON.stringify({ prompt: "identity is above me" }),
-    output: JSON.stringify({ delegate_id: "job_headless", status: "running", transcript_ref: "ref_headless" }),
+  const running = delegateLaunch("d_headless", "job_headless", "running", {
+    prompt: "identity is above me",
+    transcriptRef: "ref_headless",
   });
-  render(<Body item={running} live={false} />);
+  renderDelegateBody(running);
   const row = screen.getByTestId("subagent-row");
   expect(within(row).queryByTestId("subagent-tag")).toBeNull();
   expect(within(row).queryByRole("button", { name: /open conversation/i })).toBeNull();
 });
 
 test("a headless card exposes hidden identity and status, a visible status shape, and a controlled disclosure", async () => {
-  const Body = toolRendererFor("delegate").body!;
   const user = userEvent.setup();
   seedCurrentDelegate("ref_accessible", "dlg_accessible", "completed");
-  render(
-    <Body
-      item={delegateItem({
-        id: "d_accessible",
-        callId: "call_accessible",
-        argumentsJSON: JSON.stringify({ prompt: "accessible child" }),
-        output: JSON.stringify({ delegate_id: "dlg_accessible", status: "completed" }),
-      })}
-      live={false}
-      sessionRef="ref_accessible"
-    />,
-  );
+  renderDelegateBody(delegateLaunch("d_accessible", "dlg_accessible", "completed", { prompt: "accessible child" }), {
+    sessionRef: "ref_accessible",
+  });
 
   const row = screen.getByTestId("subagent-row");
   // The row announces which delegate it is and its status, in words a
@@ -1786,57 +1780,28 @@ test("the delegate card watches the projection's controller-qualified child ref"
   ).toEqual(["host:child"]);
 });
 
-test("rowFromDelegateItem mounts a card from outlineMeta.delegate when output is stripped", () => {
-  const item = {
-    id: "delegate_item",
-    turnId: "turn_1",
-    type: "commandExecution",
-    toolName: "delegate",
-    text: "",
-    callId: "call_1",
-    bodyOmitted: true,
-    outlineMeta: {
-      delegate: {
-        delegateId: "dlg_outlined",
-        transcriptRef: "host:child",
-        status: "completed",
-        reason: "goal_met",
-        promptPreview: "do the thing",
-      },
-    },
-  } as unknown as ItemModel;
-
-  const projected = rowFromDelegateItem(item);
-  expect(projected?.row.delegateId).toBe("dlg_outlined");
-  expect(projected?.row.transcriptRef).toBe("host:child");
-  expect(projected?.row.receiptStatus).toBe("completed");
-  expect(projected?.rowKey).toBe(resolveRowKey("dlg_outlined", "call_1"));
-});
-
-test("deriveQuotes reads outlineMeta.firstSubstantiveLine for a stripped agent message", () => {
-  const item = {
+test.each([
+  {
+    name: "deriveQuotes reads outlineMeta.firstSubstantiveLine for a stripped agent message",
     id: "quoted",
-    turnId: "turn_1",
-    type: "agentMessage",
     text: "",
-    bodyOmitted: true,
-    outlineMeta: { firstSubstantiveLine: "Did the thing" },
-  } as unknown as ItemModel;
-
-  expect(deriveQuotes([item])).toEqual([{ id: "quoted", text: "Did the thing", msg: true }]);
-});
-
-test("deriveQuotes falls back to outlineMeta.firstSubstantiveLine when the preview is only headings", () => {
-  const item = {
+  },
+  {
+    name: "deriveQuotes falls back to outlineMeta.firstSubstantiveLine when the preview is only headings",
     id: "quoted_heading",
+    text: "## Summary\n### Details",
+  },
+])("$name", ({ id, text }) => {
+  const quoted = {
+    id,
     turnId: "turn_1",
     type: "agentMessage",
-    text: "## Summary\n### Details",
+    text,
     bodyOmitted: true,
     outlineMeta: { firstSubstantiveLine: "Did the thing" },
   } as unknown as ItemModel;
 
-  expect(deriveQuotes([item])).toEqual([{ id: "quoted_heading", text: "Did the thing", msg: true }]);
+  expect(deriveQuotes([quoted])).toEqual([{ id, text: "Did the thing", msg: true }]);
 });
 
 // A page of history that is read anew has no turn without a recorded item, so
