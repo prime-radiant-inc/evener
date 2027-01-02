@@ -1807,7 +1807,7 @@ sample of the old handle can now read closed or poisoned even though
 the session can record again.
 
 The [turn gate](../../agent/session_lifecycle.go) handles a missing
-transcript first. [`refuseOnCurrentUnhealthyTranscript`](../../agent/session_transcript_refusal.go)
+transcript first. [`refuseOnCurrentUnhealthyTranscript`](../../agent/session_transcript.go)
 checks the sampled writer outside `Session.mu`. Before acting on a
 refusal, read the attached pointer again. Retry only on replacement.
 A closed current writer still refuses. For poison, latch failure on

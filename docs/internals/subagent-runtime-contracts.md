@@ -243,7 +243,7 @@ chooses before sandbox setup, worktree creation, and child startup.
 1. Try the trimmed role preference unless empty or exactly `inherit`.
    If it succeeds, ignore even an invalid explicit `model` in the call.
 2. Otherwise resolve the caller's nonblank `model` with
-   `resolveProfileForRef` and [`resolveModelSwitchTarget`](../../agent/session_set_model.go).
+   `resolveProfileForRef` and [`resolveModelSwitchTarget`](../../agent/session_model_switch.go).
    Resolution or membership errors stop the launch. A listing failure
    alone can still allow this explicit choice.
 3. With no explicit fallback, inherit the current profile.
@@ -277,7 +277,7 @@ A configured instance can serve a matching ID, including a custom one.
 | A usable listing includes the model, or an error-free listing has `Usable == false` | Accept the candidate and try `client.Resolve` for metadata |
 
 The listing uses the caller's context with a two-second
-[metadata timeout](../../agent/live_model_metadata.go) and the
+[metadata timeout](../../agent/session_model_switch.go) and the
 adapter's listing timeout policy. `liveModelFor` compares IDs,
 allowing whitespace and case differences. A family name alone
 cannot match a dated ID. Acceptance doesn't guarantee a successful

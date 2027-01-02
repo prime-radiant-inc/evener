@@ -1150,7 +1150,7 @@ that ran the round and before any later entry: results the disk still refuses
 refuse the entry behind them too. The exceptions are results whose effect is
 undone with the write (a delegate's delivery, a loaded skill, a code workspace
 change) and the acknowledged question of a canceled round. The stopped
-session ([`session_fail_closed.go`](../../agent/session_fail_closed.go)) owns
+session ([`session_stream.go`](../../agent/session_stream.go)) owns
 its recovery: it retries with backoff while it stays open, reopening a poisoned
 writer, and admits input again once the
 [mutation journal](../../agent/internal/mutationstore/store.go) holds that the

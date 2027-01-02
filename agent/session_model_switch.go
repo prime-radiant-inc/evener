@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -683,4 +684,406 @@ func hasSingleCallUsage(u llm.Usage) bool {
 		u.CacheReadTokens != nil ||
 		u.CacheWriteTokens != nil ||
 		u.CacheWrite1hTokens != nil
+}
+
+// formatContentKinds renders content kinds for an error message.
+func formatContentKinds(kinds []llm.ContentKind) string {
+	strs := make([]string, len(kinds))
+	for i, k := range kinds {
+		strs[i] = string(k)
+	}
+	return strings.Join(strs, ", ")
+}
+
+// modelSwitchEnumerationTimeout mirrors launchcheck's live model enumeration
+// budget (cmd/evener/internal/launchcheck/launchcheck.go's validateLaunchCheckModel)
+// for the analogous membership check SetModel performs.
+const modelSwitchEnumerationTimeout = 8 * time.Second
+
+// resolveModelSwitchTarget lists the target instance ONCE and reuses the
+// listing for both metadata fill (WithResolved) and membership validation
+// (validateModelSwitchMembership), rather than issuing two independent listing
+// calls to the same instance for the same switch. A second call would double
+// the network latency/timeout budget per switch and open a TOCTOU window where
+// the provider's model list could change between the metadata-fill call and
+// the membership-check call, letting the two disagree about availability.
+// The instance and listing the enumeration produced are returned alongside the
+// resolved profile so a queueing caller (Session.SetModel's queue path) can
+// carry them to the switch's later application instead of enumerating again.
+// sessionID attributes the canonical API-log attempt this listing produces
+// (llm.WithAPILogContext), matching resolveLiveModelProfileWithEnumerationTimeout's
+// pre-session counterpart — every caller here (SetModel, subagent model
+// selection) runs on an already-existing session, so sessionID is always that
+// session's own id.
+func resolveModelSwitchTarget(client *llm.Client, profile *provider.Profile, sessionID string, timeout llm.AdapterTimeout, primedInstance string, primed *llm.ModelListing) (resolved *provider.Profile, listedInstance string, listing *llm.ModelListing, err error) {
+	return resolveModelSwitchTargetContext(context.Background(), client, profile, sessionID, timeout, primedInstance, primed)
+}
+
+func resolveModelSwitchTargetContext(parentCtx context.Context, client *llm.Client, profile *provider.Profile, sessionID string, timeout llm.AdapterTimeout, primedInstance string, primed *llm.ModelListing) (resolved *provider.Profile, listedInstance string, listing *llm.ModelListing, err error) {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	if err := validateVertexInteractionsModel(client, profile); err != nil {
+		return profile, "", nil, err
+	}
+	if primed != nil && primedInstance == profile.ID() {
+		// SetModel already listed this instance before it took the session
+		// lock. Reuse that listing: a second fetch could return empty and clear
+		// the rows the resolve just applied, and it would cost another full
+		// enumeration budget.
+		if res, err := client.Resolve(profile.ID() + "/" + profile.Model()); err == nil {
+			profile = profile.WithResolved(res)
+		}
+		if err := validateVertexInteractionsModel(client, profile); err != nil {
+			return profile, primedInstance, primed, err
+		}
+		if err := validateModelSwitchMembership(client, profile, *primed); err != nil {
+			return profile, primedInstance, primed, err
+		}
+		return profile, primedInstance, primed, nil
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, modelSwitchEnumerationTimeout)
+	defer cancel()
+	ctx = llm.WithModelListingTimeout(ctx, timeout)
+	if sessionID != "" {
+		ctx = llm.WithAPILogContext(ctx, sessionID)
+	}
+	filled, enumeration := fillLiveModelMetadata(ctx, client, profile)
+	if enumeration.err != nil {
+		if parentCtx.Err() != nil {
+			return filled, "", nil, parentCtx.Err()
+		}
+		if err := validateVertexInteractionsModel(client, filled); err != nil {
+			return filled, "", nil, err
+		}
+		// Fail open unconditionally: an instance that cannot be listed at all
+		// and any listing failure (timeout, auth error, etc.) both accept the
+		// switch, with no live metadata to fill and no listing to carry.
+		return filled, "", nil, nil
+	}
+	if err := validateModelSwitchMembership(client, filled, enumeration.listing); err != nil {
+		return filled, "", nil, err
+	}
+	return filled, profile.ID(), &enumeration.listing, nil
+}
+
+// validateModelSwitchMembership is the switch-time membership policy. The
+// client settles servability first: a reference the registry refuses outright
+// (spec §7.3 — an id off the Codex allowlist is the only such case) reports
+// the resolver's own error. Everything else is checked against the listing the
+// caller already fetched (resolveModelSwitchTarget): a usable listing must
+// carry the model, and an account-owned roster that answered with no usable
+// row is proof the target is unavailable. A failed fetch or a static fallback
+// is not evidence of absence. The listing's rows are already filtered by the §5
+// visibility rule, so no second visibility pass runs here;
+// fail-open-on-listing-error is handled by the caller, before this is called.
+func validateModelSwitchMembership(client *llm.Client, profile *provider.Profile, listing llm.ModelListing) error {
+	if err := validateVertexInteractionsModel(client, profile); err != nil {
+		return err
+	}
+	if client == nil || profile == nil {
+		return nil
+	}
+	if !client.CanServe(profile.ID(), profile.Model()) {
+		_, err := client.Resolve(profile.ID() + "/" + profile.Model())
+		return client.CodexRosterRefusal(profile.ID(), profile.Model(), err)
+	}
+	if client.ListingProvesUnavailable(profile.ID(), listing) {
+		return modelSwitchNotAvailableError(client, profile, listing)
+	}
+	if !listing.Usable {
+		return nil // static fallback: every servable id is accepted (spec §7.3, §8.1)
+	}
+	if _, ok := liveModelFor(listing.Models, profile.Model()); ok {
+		return nil
+	}
+	return modelSwitchNotAvailableError(client, profile, listing)
+}
+
+// modelSwitchNotAvailableError reports a target the instance's listing does
+// not serve, naming any other configured instance whose catalog serves it.
+func modelSwitchNotAvailableError(client *llm.Client, profile *provider.Profile, listing llm.ModelListing) error {
+	return &llm.ModelNotAvailableError{
+		Instance:     profile.ID(),
+		Model:        profile.Model(),
+		Available:    cappedModelIDs(listing.Models),
+		Alternatives: client.AlternativeInstancesForModel(profile.Model(), profile.ID()),
+	}
+}
+
+func validateVertexInteractionsResolved(res registry.Resolved, model, instance string) error {
+	if res.Transport.Preset == registry.PresetVertexGemini && !registry.VertexSupportsGeminiModel(res.WireID) {
+		return fmt.Errorf("model %q on %s is not supported by Vertex AI Interactions API (use a Gemini 3.1+/4 model such as gemini-3.8-flash)", model, instance)
+	}
+	return nil
+}
+
+func validateVertexInteractionsModel(client *llm.Client, profile *provider.Profile) error {
+	if profile == nil || client.ServesOverride(profile.ID()) {
+		return nil
+	}
+	cause := validateVertexInteractionsResolved(profile.Resolved(), profile.Model(), profile.ID())
+	if cause == nil {
+		return nil
+	}
+	return &llm.ModelNotAvailableError{
+		Instance:     profile.ID(),
+		Model:        profile.Model(),
+		Alternatives: client.AlternativeInstancesForModel(profile.Model(), profile.ID()),
+		Cause:        cause,
+	}
+}
+
+// googleMigrationTargetError returns an error only when a persisted target
+// names retired google-vertex-express (without a custom instance in reg) or a
+// Vertex AI Gemini model unsupported by /interactions. Temporarily disabled
+// models and missing credentials are NOT pruned here so user choices survive in
+// meta.json until re-enabled.
+func googleMigrationTargetError(client *llm.Client, reg *registry.Registry, targetProvider, targetModel string) error {
+	if client.ServesOverride(targetProvider) {
+		return nil
+	}
+	var cause error
+	if strings.EqualFold(targetProvider, "google-vertex-express") && (reg == nil || !reg.HasInstance("google-vertex-express")) {
+		cause = fmt.Errorf("provider %q is retired", targetProvider)
+	} else if reg != nil {
+		if res, err := reg.ResolveInstanceModelFacts(targetProvider, targetModel); err == nil {
+			cause = validateVertexInteractionsResolved(res, targetModel, targetProvider)
+		}
+	}
+	if cause == nil {
+		return nil
+	}
+	return &llm.ModelNotAvailableError{
+		Instance:     targetProvider,
+		Model:        targetModel,
+		Alternatives: client.AlternativeInstancesForModel(targetModel, targetProvider),
+		Cause:        cause,
+	}
+}
+
+// googleMigrationCheapModelError checks a persisted SessionMeta.CheapModel
+// candidate only for retired google-vertex-express or unsupported Vertex
+// Gemini models, keeping temporarily disabled or uncredentialed choices intact.
+func (s *Session) googleMigrationCheapModelError(candidate *provider.Profile) error {
+	if candidate == nil {
+		return nil
+	}
+	cheapProv, cheapModel := candidate.CheapModelRef()
+	reg := candidate.Registry()
+	if reg == nil && s.client != nil {
+		reg = s.client.Registry()
+	}
+	if err := googleMigrationTargetError(s.client, reg, cheapProv, cheapModel); err != nil {
+		return err
+	}
+	if reg == nil && cheapProv == candidate.ID() {
+		return validateVertexInteractionsModel(s.client, candidate.WithModel(cheapModel))
+	}
+	return nil
+}
+
+// googleMigrationFallbackError checks a persisted ModelFallbacks entry only for
+// retired google-vertex-express or unsupported Vertex Gemini models.
+func (s *Session) googleMigrationFallbackError(fbModel string) error {
+	var reg *registry.Registry
+	if s.profile != nil {
+		reg = s.profile.Registry()
+	}
+	if reg == nil && s.client != nil {
+		reg = s.client.Registry()
+	}
+	fbProv, fbMod := "", fbModel
+	parts := strings.SplitN(fbModel, "/", 2)
+	if s.profile != nil {
+		if len(parts) == 2 && s.profile.CrossProviderRef(fbModel) {
+			fbProv, fbMod = parts[0], parts[1]
+		} else {
+			fbProv = s.profile.ID()
+			if len(parts) == 2 && strings.EqualFold(parts[0], fbProv) {
+				fbMod = parts[1]
+			}
+		}
+	} else if len(parts) == 2 {
+		fbProv, fbMod = parts[0], parts[1]
+	}
+	if err := googleMigrationTargetError(s.client, reg, fbProv, fbMod); err != nil {
+		return err
+	}
+	if reg == nil && s.profile != nil && fbProv == s.profile.ID() {
+		return validateVertexInteractionsModel(s.client, s.profile.WithModel(fbModel))
+	}
+	return nil
+}
+
+// maxModelAlternatives caps how many live-list alternatives a not-a-member
+// error names, so a large instance catalog doesn't blow up the message.
+const maxModelAlternatives = 20
+
+// cappedModelIDs renders the sorted, deduplicated model IDs from a listing,
+// capped at maxModelAlternatives with a "+N more" entry when there are more.
+func cappedModelIDs(models []registry.Resolved) []string {
+	seen := make(map[string]bool, len(models))
+	var ids []string
+	for _, row := range models {
+		if seen[row.ModelID] {
+			continue
+		}
+		seen[row.ModelID] = true
+		ids = append(ids, row.ModelID)
+	}
+	slices.Sort(ids)
+	if len(ids) == 0 {
+		return nil
+	}
+	if len(ids) > maxModelAlternatives {
+		extra := len(ids) - maxModelAlternatives
+		return append(ids[:maxModelAlternatives:maxModelAlternatives], fmt.Sprintf("+%d more", extra))
+	}
+	return ids
+}
+
+const liveModelMetadataTimeout = 2 * time.Second
+
+type liveModelEnumeration struct {
+	listing llm.ModelListing
+	err     error
+}
+
+// StartupModelListing is the live listing a launcher already fetched for the
+// session's model instance. NewSession and restore reuse it instead of asking
+// the provider a second time: a transient empty second response would clear
+// the live rows the initial resolve applied and reject a model the provider
+// serves. Runtime-only; never persisted.
+type StartupModelListing struct {
+	Instance string
+	Listing  llm.ModelListing
+}
+
+// resolveLiveModelProfileWithEnumerationTimeout lists the profile's instance
+// under a fixed timeout. sessionID attributes the canonical API-log attempt
+// this listing produces (llm.WithAPILogContext) when the caller already has
+// one in scope — a restore's meta.ID, or a durable delegate's
+// controller-reserved cfg.spawn.sessionID; pass "" when no session id exists
+// yet (a brand-new root session), which leaves the attempt in the shared
+// unattributed bucket exactly as before.
+func resolveLiveModelProfileWithEnumerationTimeout(client *llm.Client, profile *provider.Profile, sessionID string, timeout llm.AdapterTimeout) (*provider.Profile, liveModelEnumeration) {
+	ctx, cancel := context.WithTimeout(context.Background(), liveModelMetadataTimeout)
+	defer cancel()
+	ctx = llm.WithModelListingTimeout(ctx, timeout)
+	if sessionID != "" {
+		ctx = llm.WithAPILogContext(ctx, sessionID)
+	}
+	return fillLiveModelMetadata(ctx, client, profile)
+}
+
+// fillLiveModelMetadata is the shared fetch-and-fill core behind
+// resolveLiveModelProfileValidated and
+// resolveModelSwitchTarget: it lists the profile's instance ONCE, applying a
+// live listing to the registry, then overlays the freshly resolved record onto
+// the profile. It returns the listing so a caller can additionally run a
+// membership check against the same listing or preserve the failure in a
+// startup snapshot without a second listing call (avoiding both the extra
+// network latency and a TOCTOU window where the provider's list could change
+// between two calls). The profile is returned unchanged on nil inputs or any
+// listing error; callers choose their own fail-open policy.
+func fillLiveModelMetadata(ctx context.Context, client *llm.Client, profile *provider.Profile) (*provider.Profile, liveModelEnumeration) {
+	if client == nil || profile == nil {
+		return profile, liveModelEnumeration{err: errors.New("live model metadata inputs are nil")}
+	}
+	listing, err := client.Models(ctx, profile.ID())
+	if err != nil {
+		return profile, liveModelEnumeration{err: err}
+	}
+	if res, err := client.Resolve(profile.ID() + "/" + profile.Model()); err == nil {
+		profile = profile.WithResolved(res)
+	}
+	return profile, liveModelEnumeration{listing: listing}
+}
+
+// resolveLiveModelProfileValidated is NewSession's live-model seam: it fills
+// live model metadata (fillLiveModelMetadata, 2s budget) and, only when
+// enumeration succeeded, runs validateModelSwitchMembership against the same
+// listing — the same membership policy SetModel and delegate dispatch
+// apply, so a session can no longer launch with a model the provider's live
+// list definitively doesn't carry. Fails open (nil error, profile unchanged
+// modulo any metadata fill) on any enumeration failure, matching NewSession's
+// prior unvalidated behavior in that case. sessionID is forwarded to
+// resolveLiveModelProfileWithEnumerationTimeout for API-log attribution; see
+// its doc comment.
+func resolveLiveModelProfileValidated(client *llm.Client, profile *provider.Profile, sessionID string, timeout llm.AdapterTimeout) (*provider.Profile, liveModelEnumeration, error) {
+	if err := validateVertexInteractionsModel(client, profile); err != nil {
+		return profile, liveModelEnumeration{}, err
+	}
+	filled, enumeration := resolveLiveModelProfileWithEnumerationTimeout(client, profile, sessionID, timeout)
+	if err := validateVertexInteractionsModel(client, filled); err != nil {
+		return filled, enumeration, err
+	}
+	if enumeration.err == nil {
+		if err := validateModelSwitchMembership(client, filled, enumeration.listing); err != nil {
+			return filled, enumeration, err
+		}
+	}
+	return filled, enumeration, nil
+}
+
+// resolveStartupModelProfile is NewSession's and restore's seam: when the
+// launcher already listed this instance, reuse that listing for the metadata
+// fill and the membership check instead of fetching again.
+func resolveStartupModelProfile(client *llm.Client, profile *provider.Profile, sessionID string, timeout llm.AdapterTimeout, primed *StartupModelListing) (*provider.Profile, liveModelEnumeration, error) {
+	if err := validateVertexInteractionsModel(client, profile); err != nil {
+		return profile, liveModelEnumeration{}, err
+	}
+	if primed == nil || primed.Instance != profile.ID() || !primed.Listing.Usable {
+		return resolveLiveModelProfileValidated(client, profile, sessionID, timeout)
+	}
+	if res, err := client.Resolve(profile.ID() + "/" + profile.Model()); err == nil {
+		profile = profile.WithResolved(res)
+	}
+	if err := validateVertexInteractionsModel(client, profile); err != nil {
+		return profile, liveModelEnumeration{listing: primed.Listing}, err
+	}
+	enumeration := liveModelEnumeration{listing: primed.Listing}
+	if err := validateModelSwitchMembership(client, profile, primed.Listing); err != nil {
+		return profile, enumeration, err
+	}
+	return profile, enumeration, nil
+}
+
+// resolveStartupModelProfileWithReuse is the restore path's fail-open form:
+// it reuses a launcher listing when one is present and otherwise fetches,
+// without adding a membership rejection restore did not already make.
+func resolveStartupModelProfileWithReuse(client *llm.Client, profile *provider.Profile, sessionID string, timeout llm.AdapterTimeout, primed *StartupModelListing) (*provider.Profile, liveModelEnumeration) {
+	if primed == nil || primed.Instance != profile.ID() || !primed.Listing.Usable {
+		return resolveLiveModelProfileWithEnumerationTimeout(client, profile, sessionID, timeout)
+	}
+	if res, err := client.Resolve(profile.ID() + "/" + profile.Model()); err == nil {
+		profile = profile.WithResolved(res)
+	}
+	return profile, liveModelEnumeration{listing: primed.Listing}
+}
+
+// liveModelFor finds model among the listed rows: exact id first, then the
+// same id with surrounding whitespace trimmed, then a case-insensitive match.
+func liveModelFor(models []registry.Resolved, model string) (registry.Resolved, bool) {
+	trimmedModel := strings.TrimSpace(model)
+	if trimmedModel == "" {
+		return registry.Resolved{}, false
+	}
+	for _, row := range models {
+		if row.ModelID == model {
+			return row, true
+		}
+	}
+	for _, row := range models {
+		if strings.TrimSpace(row.ModelID) == trimmedModel {
+			return row, true
+		}
+	}
+	for _, row := range models {
+		if strings.EqualFold(strings.TrimSpace(row.ModelID), trimmedModel) {
+			return row, true
+		}
+	}
+	return registry.Resolved{}, false
 }

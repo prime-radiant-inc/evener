@@ -1,20 +1,28 @@
 package agent
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"iter"
+	"maps"
 	"slices"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/llm"
 )
 
 // An execution is one real run of the model for one input: from its
@@ -695,4 +703,682 @@ func (s *Session) queueTurnBudgetWarning() {
 	}
 	s.inbox.AppendSteering(steeringMessage{Text: text})
 	s.turnBudgetWarningEmitted = true
+}
+
+// recordedRound is the last model round of an execution, as its transcript
+// entries tell it.
+type recordedRound struct {
+	started   time.Time
+	assistant schema.Turn
+	// messages are the round's COMMUNICATE entries, in delivery order.
+	messages []schema.Turn
+	// unresolved are the round's calls with no recorded result.
+	unresolved []llm.ToolCallData
+	// draft is whether the round's results hold its answer for a Stop hook.
+	draft bool
+	// over is whether a reopen marker or a recorded failure followed the
+	// round, so that nothing in it ended the turn.
+	over bool
+	// spent is how many rounds with calls the execution recorded, this one
+	// included.
+	spent int
+}
+
+// lastRecordedRounds reads the last model round of every execution unsettled
+// names, and which of them have their completion. A reopen marker takes the
+// completion before it back.
+func lastRecordedRounds(entries iter.Seq2[int, transcript.Entry], unsettled map[string]bool) (rounds map[string]*recordedRound, ended map[string]bool) {
+	rounds, ended = map[string]*recordedRound{}, map[string]bool{}
+	started := map[string]time.Time{}
+	for _, entry := range entries {
+		turn := entry.Turn
+		if turn.Format == 0 || turn.OriginalOrdinal != nil || !unsettled[turn.TurnID] {
+			continue
+		}
+		if started[turn.TurnID].IsZero() || turn.Kind == schema.TurnReopen {
+			started[turn.TurnID] = turn.Timestamp
+		}
+		if turn.Kind == schema.TurnReopen || turn.Kind == schema.TurnCompletion {
+			ended[turn.TurnID] = turn.Kind == schema.TurnCompletion
+		}
+		round := rounds[turn.TurnID]
+		switch {
+		case turn.Kind == schema.TurnAssistant:
+			next := &recordedRound{started: started[turn.TurnID], assistant: turn, unresolved: conversation.AssistantToolCalls(turn.Message)}
+			if round != nil {
+				next.spent = round.spent
+			}
+			if len(next.unresolved) > 0 {
+				next.spent++
+			}
+			rounds[turn.TurnID] = next
+		case round == nil:
+		case turn.Kind == schema.TurnReopen || turn.Kind == schema.TurnFailure:
+			round.over = true
+		case turn.Kind == schema.TurnCommunicate && turn.Communicate != nil:
+			round.messages = append(round.messages, turn)
+		case turn.Kind == schema.TurnToolResults:
+			for _, part := range turn.Message.Content {
+				if part.ToolResult == nil {
+					continue
+				}
+				round.unresolved = slices.DeleteFunc(round.unresolved, func(call llm.ToolCallData) bool { return call.ID == part.ToolResult.ToolCallID })
+				if state, ok := schema.DecodeCommunicateToolState(part.ToolResult.ToolState); ok && state.BoundaryPending {
+					round.draft = true
+				}
+			}
+		}
+	}
+	return rounds, ended
+}
+
+// answer is the entry that gave the round's final answer, or nil when the turn
+// was not over: the round only reported progress, a Stop hook (stopHook tells
+// whether one is configured) had yet to decide on the answer, a question asked
+// beside it may never have been posted, or the turn failed or reopened after
+// the round. What a Stop hook decided is recorded with the completion alone, so
+// an answer it had allowed counts as undecided until then.
+func (r *recordedRound) answer(stopHook bool, canonicalName func(string) string) *schema.Turn {
+	if r.over {
+		return nil
+	}
+	for _, call := range r.unresolved {
+		if canonicalName(call.Name) == askUserToolName {
+			return nil
+		}
+	}
+	if r.assistant.AcceptedReply {
+		return &r.assistant
+	}
+	for i, message := range r.messages {
+		if !message.Communicate.EndTurn {
+			continue
+		}
+		// An answer that waits for the user goes to no Stop hook, and a hook's
+		// own replacement answer has already been decided on.
+		if message.Communicate.AwaitAnswer || message.AcceptedReply || !stopHook && !r.draft {
+			return &r.messages[i]
+		}
+		return nil
+	}
+	return nil
+}
+
+// results is the tool-results message the crash cut off. A delivered message
+// gets the result its call would have returned: only the first that ended the
+// turn was accepted as its answer. Any other call's outcome is unknown.
+func (r *recordedRound) results(canonicalName func(string) string) llm.Message {
+	message := conversation.SyntheticToolResultsTurn(r.unresolved).Message
+	answered := false
+	for _, delivered := range r.messages {
+		info := delivered.Communicate
+		accepted := !info.EndTurn || !answered
+		answered = answered || info.EndTurn
+		for _, part := range message.Content {
+			if part.ToolResult.ToolCallID != info.CallID {
+				continue
+			}
+			next := tool.CommunicateNextSendAndContinue
+			if info.AwaitAnswer {
+				next = tool.CommunicateNextSendAndAwaitAnswer
+			} else if info.EndTurn {
+				next = tool.CommunicateNextSendAndEndTurn
+			}
+			verdict := toolexec.CommunicateVerdict{Next: next, Accepted: accepted, Inbox: []string{}}
+			output, state := verdict.Encode()
+			// A turn that runs on did not end with this answer. Its completion
+			// names the one it does end with.
+			state.BoundaryPending = r.over && accepted && info.EndTurn && !info.AwaitAnswer
+			toolState, _ := json.Marshal(state)
+			*part.ToolResult = llm.ToolResultData{
+				ToolCallID: info.CallID,
+				Name:       canonicalName(part.ToolResult.Name),
+				Content:    output,
+				ToolState:  toolState,
+			}
+		}
+	}
+	return message
+}
+
+// settleEndedInputs settles the client message of every turn ended names, whose
+// completion the transcript holds: that turn is over, and only the disk kept
+// its message owed.
+func (s *Session) settleEndedInputs(ended map[string]bool, failed func(error)) {
+	for _, turnID := range slices.Sorted(maps.Keys(ended)) {
+		if !ended[turnID] {
+			continue
+		}
+		if _, err := s.settleEndedInput(turnID); err != nil {
+			failed(unfinishedAnswer(err))
+		}
+	}
+}
+
+// finishAnsweredExecutions finishes every open execution whose final answer the
+// transcript holds in its last round: the user has that answer, so running the
+// turn again would give another. It marks each closed in executions and reports
+// whether it recorded anything.
+//
+// A client message's work is settled before the entries that finish its turn
+// are written, as when a turn ends normally: a crash in between leaves an open
+// execution that owes no run, which the next restore finishes the same way. A
+// turn an accepted Stop names stays the Stop's to end.
+func (s *Session) finishAnsweredExecutions(rounds map[string]*recordedRound, executions map[string]bool, failed func(error)) bool {
+	recorded := false
+	for _, turnID := range slices.Sorted(maps.Keys(rounds)) {
+		if !executions[turnID] {
+			continue
+		}
+		round := rounds[turnID]
+		answer := round.answer(s.hasReplyStopHook(), s.canonicalToolName)
+		if answer == nil {
+			continue
+		}
+		settled, err := s.settleEndedInput(turnID)
+		if err != nil {
+			failed(unfinishedAnswer(err))
+		}
+		if !settled {
+			continue
+		}
+		executions[turnID] = false
+		wrote, err := s.recordAnsweredTurnEnd(turnID, round, answer)
+		if err != nil {
+			failed(unfinishedAnswer(err))
+		}
+		recorded = recorded || wrote
+	}
+	return recorded
+}
+
+func unfinishedAnswer(err error) error {
+	return fmt.Errorf("finishing an answered turn failed: %w", err)
+}
+
+// settleEndedInput retires the client message turnID ran for, if any. It
+// reports false when the turn is not this recovery's to finish: a Stop names
+// it, or its message is still in another state than running. A settled message
+// the disk refused to save is an error beside true.
+func (s *Session) settleEndedInput(turnID string) (bool, error) {
+	if s.clientMutations == nil {
+		return true, nil
+	}
+	snapshot := s.clientMutations.Snapshot()
+	if stopEndsTurn(snapshot, turnID) {
+		return false, nil
+	}
+	for id, pending := range snapshot.PendingExecutions {
+		if pending.TurnID != turnID {
+			continue
+		}
+		if !s.clientMutationUserTranscriptIncorporated(id, turnID) {
+			return false, nil
+		}
+		if _, err := s.completeClientMutationTurnWithState(id, "terminal"); err != nil {
+			return errors.Is(err, mutationstore.ErrUnsaved), err
+		}
+	}
+	return true, nil
+}
+
+// stopEndsTurn reports whether an accepted Stop ends turnID: its fence names
+// the turn, or it has already settled the turn's message as interrupted, which
+// comes before the turn's completion is recorded. The Stop's own record proves
+// nothing: a message it put back on the queue runs again under the same name.
+func stopEndsTurn(snapshot mutationstore.Snapshot, turnID string) bool {
+	if snapshot.InterruptFence != nil && snapshot.InterruptFence.ExpectedTurnID == turnID {
+		return true
+	}
+	for _, record := range snapshot.Journal {
+		if record.StableTurnID == turnID && record.ExecutionState == "interrupted" &&
+			(record.Method == mutationstore.MethodStart || record.Method == mutationstore.MethodQueue) {
+			return true
+		}
+	}
+	return false
+}
+
+// recordAnsweredTurnEnd records what the crash cut off after answer: the
+// round's missing tool results, while they can still follow it, and the
+// completion, which carries the time the answer was given. It reports whether it
+// recorded anything.
+func (s *Session) recordAnsweredTurnEnd(turnID string, round *recordedRound, answer *schema.Turn) (recorded bool, err error) {
+	recorded, err = s.recordMissingResults(turnID, round)
+	if err != nil && !recorded {
+		return false, err
+	}
+	message := lastAgentText(answer.Message)
+	if answer.Communicate != nil {
+		message = answer.Communicate.Message
+	}
+	s.mu.Lock()
+	s.noteAgentMessageLocked(message)
+	if answer.Timestamp.After(s.lastTurnEndedAt) {
+		s.lastTurnEndedAt = answer.Timestamp
+	}
+	s.mu.Unlock()
+	rec, err := s.recordInTurn(turnID, schema.Turn{Kind: schema.TurnCompletion, Completion: &schema.TurnCompletionInfo{
+		Status:      schema.TurnCompleted,
+		CompletedAt: answer.Timestamp,
+		DurationMS:  max(answer.Timestamp.Sub(round.started).Milliseconds(), 0),
+	}})
+	return recorded || rec.Recorded, err
+}
+
+// resumeCutOffRound goes on from the last round turnID recorded before it was
+// cut short, its reopen marker being recorded: the rounds it ran stay spent, and
+// every call that round left without a result gets one. The marker comes first,
+// so readers know that the call's run had ended and the result only explains it.
+// A crash in between leaves the round as it was, and the next restore finds the
+// same calls again. It returns the error of a write that did not record them.
+func (s *Session) resumeCutOffRound(turnID string) error {
+	s.mu.Lock()
+	round := s.cutOffRounds[turnID]
+	delete(s.cutOffRounds, turnID)
+	if round != nil {
+		s.execution.spentRounds = round.spent
+	}
+	s.mu.Unlock()
+	if round == nil {
+		return nil
+	}
+	round.over = true
+	_, err := s.recordMissingResults(turnID, round)
+	if err != nil {
+		s.emit(events.WarningData{Message: fmt.Sprintf("transcript write failed: %v", err)})
+	}
+	return err
+}
+
+// recordMissingResults records a result for every call of round that has none,
+// and reports whether it did.
+//
+// A result can only be recorded while it still follows its round in the model's
+// history. Behind any other turn, a reload would hand the provider a result
+// without its call, so such a round keeps the history repair's stand-in alone.
+func (s *Session) recordMissingResults(turnID string, round *recordedRound) (recorded bool, err error) {
+	if len(round.unresolved) == 0 {
+		return false, nil
+	}
+	callID := round.unresolved[0].ID
+	s.mu.Lock()
+	follows := s.toolResultStandInLocked(callID, true) >= 0
+	s.mu.Unlock()
+	if !follows {
+		return false, nil
+	}
+	rec, err := s.recordInTurn(turnID, s.newToolResultsTurn(round.results(s.canonicalToolName)))
+	if rec.Recorded {
+		s.replaceToolResultStandIn(callID, rec.Turn)
+	}
+	return rec.Recorded, err
+}
+
+// replaceToolResultStandIn puts a recorded tool-results turn where the history
+// repair stood in for it, behind the last assistant turn, so the model reads
+// the outcomes the transcript holds.
+func (s *Session) replaceToolResultStandIn(callID string, recorded schema.Turn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if at := s.toolResultStandInLocked(callID, false); at >= 0 {
+		s.history[at] = recorded
+		s.bumpHistoryRevisionLocked()
+	}
+}
+
+// toolResultStandInLocked is the place in history of the tool results that
+// answer callID behind the last assistant turn, or -1. With latest, nothing
+// that ends a tool round may follow them. Callers hold s.mu.
+func (s *Session) toolResultStandInLocked(callID string, latest bool) int {
+	for i, turn := range slices.Backward(s.history) {
+		switch {
+		case turn.Kind == schema.TurnToolResults && slices.ContainsFunc(turn.Message.Content, func(part llm.ContentPart) bool {
+			return part.ToolResult != nil && part.ToolResult.ToolCallID == callID
+		}):
+			return i
+		case turn.Kind == schema.TurnAssistant || latest && !conversation.KeepsToolRoundOpen(turn.Kind):
+			return -1
+		}
+	}
+	return -1
+}
+
+// A turn's identity has one owner: whatever opened it. A client's turn/start
+// and a queued message claimed off the input queue arrive already named — the
+// reservation before the turn runs is what makes them retry-safe across a
+// crash. Everything else — a goal continuation, a job or delegate
+// notification wake — is named here, so the id the daemon publishes is always
+// an id the mutation preconditions accept, and Steer, Send and Stop work on
+// every turn rather than only on the ones a client started.
+//
+// The id is minted, never adopted. An ActiveTurnID this call did not write
+// belongs to a mutation that is about to run; taking it would let a Stop
+// aimed at that mutation cancel this turn instead, and mark a message the
+// user sent — and the session never ran — "interrupted".
+
+// servedByDaemon reports whether a daemon is draining this session's events,
+// which is the same thing as "a client can address this session's turns".
+// ConsumeEventsLossless is the only writer of the flag and has only root-path
+// callers, so in-process subagents and one-shot CLI runs read false.
+//
+// It gates both halves of naming a turn: whether to reserve a durable id at
+// all, and whether to announce the turn on the wire. A session no client
+// watches needs neither, and paying for them would put a durable write on
+// every delegate wake.
+func (s *Session) servedByDaemon() bool {
+	return s.stream.hasConsumer()
+}
+
+// turnNameRefusal says WHY mintRunningTurnID declined to name a turn. An empty
+// id alone conflates three situations that want three different answers from
+// the caller: a name another mutation is running will be handed back, a store
+// that would not take the write says nothing at all about the name, and a
+// session nobody serves never wanted one. Collapsing the middle case into the
+// others is what let a failing disk read as a stale name (kata ajg5).
+type turnNameRefusal int
+
+const (
+	// turnNameMinted is the non-refusal: an id was taken.
+	turnNameMinted turnNameRefusal = iota
+	// turnNameUnserved: no daemon drains this session, so no client can address
+	// its turns and none needs a durable name. Not a failure.
+	turnNameUnserved
+	// turnNameHeld: another mutation owns the slot. Whether THIS name comes
+	// back is a separate question (runningTurnNameHasOwner); that it is held
+	// is what this reports.
+	turnNameHeld
+	// turnNameFenced: an accepted interrupt is already ending a turn. Distinct
+	// from turnNameHeld because a fence over a turn the daemon never named
+	// carries the EMPTY name that turn had, so runningTurnNameHasOwner -- which
+	// asks about ActiveTurnID alone -- answers false for it. Collapsing the two
+	// sent a Stop pressed on an unnamed turn into the stale-name arm, which
+	// warns and does not re-arm; the fence clears two durable writes later.
+	turnNameFenced
+	// turnNameStoreFailed: the durable store could not be opened or written.
+	// The name may be perfectly free; nobody can tell from here.
+	turnNameStoreFailed
+)
+
+// mintRunningTurnID names the turn that is about to run and records it as the
+// durable authority, or returns "" when this turn must run unnamed, with the
+// reason. The caller carries the id to the turn's opening event; "" there means
+// the daemon could not name this turn.
+func (s *Session) mintRunningTurnID() (string, turnNameRefusal) {
+	// A session nobody serves has no client to name a turn to. In-process
+	// subagents share the parent's StateDir (subagents.go), so this gate is
+	// the difference between a durable write per delegate wake and none.
+	if !s.servedByDaemon() {
+		return "", turnNameUnserved
+	}
+	if err := s.ensureClientMutationStore(); err != nil {
+		s.warnStoreUnhealthyOnce(fmt.Sprintf("open client mutation store: %v", err))
+		return "", turnNameStoreFailed
+	}
+	var turnID string
+	refusal := turnNameMinted
+	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		// Both refusals mirror every other durable entry point: an interrupt
+		// is already ending a turn, or a mutation already owns the slot.
+		// Running unnamed is the pre-existing behaviour for this turn kind, so
+		// refusing costs nothing that was not already lost. Which one it was is
+		// carried out because the caller waits differently for each.
+		if snapshot.InterruptFence != nil {
+			refusal = turnNameFenced
+			return nil
+		}
+		if snapshot.ActiveTurnID != "" {
+			refusal = turnNameHeld
+			return nil
+		}
+		var record mutationstore.Record
+		admission.ReserveTurnID(snapshot, &record)
+		snapshot.ActiveTurnID = record.StableTurnID
+		turnID = record.StableTurnID
+		refusal = turnNameMinted
+		return nil
+	}); err != nil {
+		s.warnStoreUnhealthyOnce(fmt.Sprintf("name running turn failed: %v", err))
+		return "", turnNameStoreFailed
+	}
+	// The store took a write, so the next failure is news again.
+	s.clearStoreUnhealthyWarning()
+	return turnID, refusal
+}
+
+// warnStoreUnhealthyOnce reports a client-mutation-store failure at most once
+// per unhealthy episode, and clearStoreUnhealthyWarning ends the episode on the
+// next write the store accepts.
+//
+// The latch exists because this warning is on a retry loop. s.emit for
+// EventWarning fires the user's Notification hook unconditionally
+// (session_events.go's emitWithProvenance), unlike emitDiagnosticWarning, so a
+// store that is permanently unwritable -- a read-only mount, a full disk, a
+// deleted state dir -- otherwise costs a thread-visible warning AND a hook
+// subprocess on every retry for the life of the daemon. The diagnostic is worth
+// saying; it is worth saying once, and the hook is what makes repeating it
+// expensive rather than merely noisy.
+func (s *Session) warnStoreUnhealthyOnce(message string) {
+	s.turnNameRetryMu.Lock()
+	alreadyWarned := s.turnNameStoreUnhealthy
+	s.turnNameStoreUnhealthy = true
+	s.turnNameRetryMu.Unlock()
+	if alreadyWarned {
+		return
+	}
+	s.emit(events.WarningData{Message: message})
+}
+
+func (s *Session) clearStoreUnhealthyWarning() {
+	s.turnNameRetryMu.Lock()
+	s.turnNameStoreUnhealthy = false
+	s.turnNameRetryMu.Unlock()
+}
+
+// scheduleRunningTurnNameRetry arms ONE paced wake for a notification that
+// stood down because it could not name its turn.
+//
+// It replaces the immediate notify() that stand-down used to fire. That kick
+// was a hot loop for as long as its condition held: the serve loop reads the
+// wake, finds the name still unavailable, stands down and kicks again. The
+// condition was assumed to be brief -- a client turn/start that would finish
+// and hand the name back -- but a mutation store failing writes holds it
+// indefinitely, because the pending turn can then neither be claimed nor
+// released. The guard that was supposed to catch a name nobody would return
+// (runningTurnNameHasOwner) reads such a turn as owned, so it passes.
+//
+// The wake stays guaranteed rather than best-effort; only its timing changes.
+// Stand-downs coalesce into the one armed timer, and each firing that does not
+// clear the condition doubles the delay to the same ceiling job notifications
+// use, so a persistently unhappy disk costs a wake every few seconds instead of
+// a full core.
+func (s *Session) scheduleRunningTurnNameRetry(ceiling time.Duration) {
+	s.turnNameRetryMu.Lock()
+	if s.turnNameRetry.Active() {
+		s.turnNameRetryMu.Unlock()
+		return
+	}
+	delay, generation := s.turnNameRetry.Arm()
+	s.turnNameRetryMu.Unlock()
+	s.sclock().AfterFunc(delay, func() {
+		s.turnNameRetryMu.Lock()
+		if !s.turnNameRetry.Fire(generation) {
+			s.turnNameRetryMu.Unlock()
+			return
+		}
+		s.turnNameRetry.Settle(true, delay, ceiling)
+		s.turnNameRetryMu.Unlock()
+		s.notify()
+	})
+}
+
+// resetRunningTurnNameRetry drops the backoff and cancels any armed retry once
+// a wake has been named. Bumping the generation is what stops an already-armed
+// timer firing a wake nothing is waiting for.
+func (s *Session) resetRunningTurnNameRetry() {
+	s.turnNameRetryMu.Lock()
+	s.turnNameRetry.Reset()
+	s.turnNameRetryMu.Unlock()
+}
+
+// runningTurnNameHasOwner reports whether a pending client mutation owns the
+// name currently held -- which is the same thing as "somebody is going to run
+// that turn and then release it".
+//
+// It is the live reading of the rule forgetRunningTurnNoOneOwns applies at
+// load: a name no pending execution claims belongs to a turn that will never
+// finish, because there is nothing left to finish it. A caller that wants to
+// wait for the name must not wait on one of those.
+func (s *Session) runningTurnNameHasOwner() bool {
+	if s.clientMutations == nil {
+		return false
+	}
+	snapshot := s.clientMutations.Committed()
+	if snapshot.ActiveTurnID == "" {
+		return false
+	}
+	for _, pending := range snapshot.PendingExecutions {
+		if pending.TurnID == snapshot.ActiveTurnID {
+			return true
+		}
+	}
+	return false
+}
+
+// turnNameReleaseResult says what became of a release of the running turn's
+// name. A write the store refused has stranded a name that names a dead turn,
+// a slot this turn does not own has stranded nothing, and a released name is
+// the ordinary end of a turn -- three situations the caller cannot tell apart
+// from the durable slot alone once the write is over.
+type turnNameReleaseResult int
+
+const (
+	// turnNameReleased: the slot named this turn and no longer does.
+	turnNameReleased turnNameReleaseResult = iota
+	// turnNameReleaseNoop: this turn ran unnamed, or the slot already names
+	// another mutation's turn. Nothing of this turn's was in the slot, so a
+	// store that refused the write left nothing behind.
+	turnNameReleaseNoop
+	// turnNameReleaseStoreFailed: the slot still names this turn because the
+	// durable store would not take the write. Every later turn on the session
+	// is refused against that name until it is cleared.
+	turnNameReleaseStoreFailed
+)
+
+// releaseRunningTurnID clears an id minted by mintRunningTurnID. It is a
+// no-op for any other id, so a turn that ended after a client mutation took
+// the slot cannot clear that mutation's identity out from under its own
+// settle path.
+//
+// A store that refuses the write is the case that strands the session. The id
+// left in the slot names a turn that is already over, and what would take the
+// slot next waits behind it -- mintRunningTurnID answers turnNameHeld and no
+// steering carrier is claimed -- while the only thing that clears such a name,
+// forgetRunningTurnNoOneOwns, runs at load and nowhere else. So the write is
+// re-attempted rather than dropped (kata fbmy).
+func (s *Session) releaseRunningTurnID(turnID string) turnNameReleaseResult {
+	if turnID == "" || s.clientMutations == nil {
+		return turnNameReleaseNoop
+	}
+	clearing := false
+	err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		if snapshot.ActiveTurnID != turnID {
+			return nil
+		}
+		snapshot.ActiveTurnID = ""
+		clearing = true
+		return nil
+	})
+	if !clearing {
+		// The closure decides this before the write is attempted, so the answer
+		// holds either way: nothing of this turn's was in the slot, and a
+		// refused write therefore stranded nothing to retry.
+		//
+		// It also ends any strand that WAS outstanding. The slot holding some
+		// other id means the name this session was stuck on is gone -- an
+		// interrupt cleared it mid-unwind and a client mutation claimed it
+		// (session_client_mutation.go's compare-and-clear note) -- so the
+		// budget belongs to whatever fails next, not to that.
+		s.clearRunningTurnReleaseRetry()
+		return turnNameReleaseNoop
+	}
+	if err != nil {
+		s.warnStoreUnhealthyOnce(fmt.Sprintf("release running turn failed: %v", err))
+		s.scheduleRunningTurnReleaseRetry(turnID)
+		return turnNameReleaseStoreFailed
+	}
+	// The store took a write, so the next failure is news again.
+	s.clearStoreUnhealthyWarning()
+	s.clearRunningTurnReleaseRetry()
+	return turnNameReleased
+}
+
+// scheduleRunningTurnReleaseRetry arms ONE paced re-attempt of a release write
+// the store refused, or -- once the budget is spent -- says so and stops.
+//
+// It re-attempts the WRITE, which is what separates it from
+// scheduleRunningTurnNameRetry. Mint runs on every wake, so re-waking the serve
+// loop is enough to re-enter it; release runs once, in the unwind of the turn
+// that held the name, and nothing re-enters it. A wake would find the name
+// still held and stand down again.
+//
+// The delay doubles to the ceiling job notifications use, and the budget is
+// finite. Unlike the stand-down's re-wake, which can poll a broken mount
+// forever because each poll costs only a wake, this loop is holding a name no
+// later turn can take, so it has to end in an answer.
+func (s *Session) scheduleRunningTurnReleaseRetry(turnID string) {
+	s.releaseRetryMu.Lock()
+	if s.runningTurnReleaseRetry.attempts >= runningTurnReleaseRetryLimit {
+		s.releaseRetryMu.Unlock()
+		// Reset the budget so a later episode -- the slot cleared by the
+		// interrupt path, then a new turn's release hits a failing store -- gets
+		// its full retry count rather than inheriting this one's exhaustion. The
+		// name this episode stranded is still held; the reset is for whatever
+		// fails next, not for this name.
+		s.clearRunningTurnReleaseRetry()
+		// Loud, not diagnostic: the name is still held, and nothing in this
+		// process clears it. forgetRunningTurnNoOneOwns drops an ActiveTurnID no
+		// pending execution claims at daemon load, so that is the event the
+		// warning names, not a "session restart".
+		s.emit(events.WarningData{
+			Message: fmt.Sprintf(
+				"running turn %s could not be released after %d attempts; this session refuses every later turn until the daemon restarts (the stale turn name is cleared at daemon load)",
+				turnID, runningTurnReleaseRetryLimit),
+		})
+		return
+	}
+	s.runningTurnReleaseRetry.attempts++
+	delay, generation := s.runningTurnReleaseRetry.Arm()
+	s.runningTurnReleaseRetry.Settle(true, delay, backoff.MaxDelay)
+	s.releaseRetryMu.Unlock()
+
+	s.sclock().AfterFunc(delay, func() {
+		s.releaseRetryMu.Lock()
+		current := s.runningTurnReleaseRetry.Fire(generation)
+		s.releaseRetryMu.Unlock()
+		if !current {
+			return
+		}
+		if s.releaseRunningTurnID(turnID) != turnNameReleased {
+			return
+		}
+		// The name is free again, and nothing else will notice: whatever stood
+		// down for it is waiting out a backoff of its own -- as long as
+		// turnNameStoreRetryMaxDelay -- with no way to learn that the answer
+		// changed early. The steering carrier's claim refused the taken slot
+		// too (admission.SteeringCarrierRailOpen); the wake carries what it held back.
+		s.wakeForPendingSteering()
+		s.notify()
+	})
+}
+
+// clearRunningTurnReleaseRetry drops the backoff and strands any armed
+// re-attempt once there is no longer a name of this turn's stuck in the slot.
+// Bumping the generation is what stops a timer already in flight writing again
+// behind it.
+func (s *Session) clearRunningTurnReleaseRetry() {
+	s.releaseRetryMu.Lock()
+	s.runningTurnReleaseRetry.Reset()
+	s.runningTurnReleaseRetry.attempts = 0
+	s.releaseRetryMu.Unlock()
 }

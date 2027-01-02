@@ -253,7 +253,7 @@ file pane in one session. An image, a file from another session,
 and a same-named upload at a different target remain separate.
 
 If a link keeps opening the previous checkout, trace the switch.
-The [agent](../../agent/session_env_swap.go) installs the new directory
+The [agent](../../agent/session_envwork.go) installs the new directory
 before emitting `EnvironmentChangedData`. The [server](../../server/appwire_record_events.go)
 updates the root session's working directory or the delegate's
 thread projection and requests a resync. Check the next thread read.
