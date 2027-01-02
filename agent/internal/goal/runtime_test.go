@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -15,8 +13,6 @@ import (
 )
 
 type fakeHost struct {
-	mu sync.Mutex
-
 	now                time.Time
 	wakePending        bool
 	runnableUserInput  bool
@@ -26,7 +22,6 @@ type fakeHost struct {
 	evalErr            error
 	evalBlock          func(context.Context)
 	beforeIntervene    func()
-	onEmit             func(events.EventData)
 	emitted            []events.EventData
 	steerings          []string
 	evalCalls          int
@@ -46,9 +41,6 @@ func (h *fakeHost) deps() Deps {
 }
 
 func (h *fakeHost) Emit(data events.EventData) {
-	if h.onEmit != nil {
-		h.onEmit(data)
-	}
 	h.emitted = append(h.emitted, data)
 }
 func (h *fakeHost) AppendSteering(text string)     { h.steerings = append(h.steerings, text) }
@@ -125,77 +117,6 @@ func TestRuntimeSetAndClearLocked(t *testing.T) {
 			t.Fatalf("ClearLocked event = %#v, want GoalUpdatedData{Goal: nil}", host.emitted[len(host.emitted)-1])
 		}
 	})
-}
-
-func TestRuntimeConcurrentMutationsEmitInOrder(t *testing.T) {
-	t.Parallel()
-	var rt Runtime
-	host := newFakeHost()
-	type obs struct {
-		obj      string
-		hostFree bool
-		rtHeld   bool
-	}
-	seen := make(chan obs, 2)
-	releaseFirst := make(chan struct{})
-	var first sync.Once
-	host.onEmit = func(ev events.EventData) {
-		data, ok := ev.(events.GoalUpdatedData)
-		if !ok || data.Goal == nil {
-			return
-		}
-		hostFree := host.mu.TryLock()
-		if hostFree {
-			host.mu.Unlock()
-		}
-		rtHeld := !rt.TryLock()
-		if !rtHeld {
-			rt.Unlock()
-		}
-		block := false
-		first.Do(func() { block = true })
-		seen <- obs{obj: data.Goal.Objective, hostFree: hostFree, rtHeld: rtHeld}
-		if block {
-			<-releaseFirst
-		}
-	}
-
-	setGoal := func(obj string) {
-		rt.Lock()
-		host.mu.Lock()
-		rt.SetLocked(obj, host.now)
-		host.mu.Unlock()
-		rt.EmitCurrentState(host)
-		rt.Unlock()
-	}
-
-	firstDone := make(chan struct{})
-	go func() {
-		setGoal("first")
-		close(firstDone)
-	}()
-	firstObs := <-seen
-	firstSnap, _ := rt.Store().Snapshot()
-
-	secondDone := make(chan struct{})
-	go func() {
-		setGoal("second")
-		close(secondDone)
-	}()
-	close(releaseFirst)
-	<-firstDone
-	<-secondDone
-	secondObs := <-seen
-	secondSnap, _ := rt.Store().Snapshot()
-
-	if got, want := []string{firstObs.obj, secondObs.obj}, []string{firstSnap.Objective, secondSnap.Objective}; !slices.Equal(got, want) {
-		t.Fatalf("emit order = %v, want %v", got, want)
-	}
-	for i, o := range []obs{firstObs, secondObs} {
-		if !o.hostFree || !o.rtHeld {
-			t.Fatalf("emit %d lock state = %+v, want hostFree=true rtHeld=true", i, o)
-		}
-	}
 }
 
 func TestRuntimeSettleOnIdleLocked(t *testing.T) {

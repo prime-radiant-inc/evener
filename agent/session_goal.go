@@ -244,12 +244,6 @@ func (s *Session) takeGoalHandoff() goal.Handoff {
 	return s.goal.TakeHandoffLocked()
 }
 
-func (s *Session) takeContinuationRunSignals() (stoodDown, loopDetected bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.takeContinuationRunSignalsLocked()
-}
-
 func (s *Session) takeContinuationRunSignalsLocked() (stoodDown, loopDetected bool) {
 	stoodDown = s.contStoodDown
 	s.contStoodDown = false
