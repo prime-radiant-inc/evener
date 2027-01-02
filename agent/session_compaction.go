@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/naming"
 	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
@@ -430,7 +431,7 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	// provider measured is still the one resident — by construction, not by this
 	// branch keeping a count it would otherwise drop.
 	if commit.actualCompaction {
-		s.prunePendingToolPreviewsLocked()
+		toolexec.PrunePendingToolPreviews(s.pendingToolPreviews, s.history)
 		if s.contextMgr != nil {
 			s.contextMgr.ResetAfterCompaction()
 		}

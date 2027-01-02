@@ -24,7 +24,6 @@ import (
 	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/skillstate"
-	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
@@ -38,7 +37,6 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
 	taskpkg "primeradiant.com/evener/agent/task"
-	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
 
@@ -271,7 +269,11 @@ type shellToolHost struct {
 }
 
 func (h shellToolHost) RefuseSleepOnly(command string) error {
-	return h.session.refuseSleepOnlyShell(command)
+	var resultTool string
+	if h.session != nil {
+		resultTool = h.session.resultToolName()
+	}
+	return toolexec.RefuseSleepOnlyShell(command, resultTool)
 }
 
 func (h shellToolHost) RecordDetached(started execenv.DetachedProcess) {
@@ -378,148 +380,6 @@ func (s *Session) readAdvertisedBundledFile(source string) ([]byte, bool) {
 		return data, true
 	}
 	return nil, false
-}
-
-func registerModelListTool(reg *tool.Registry, s *Session) error {
-	return reg.Register(tool.RegisteredTool{
-		Definition: tool.DefModelList(), ReadOnly: true,
-		Exec: func(_ context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			cursor, _ := args["cursor"].(string)
-			// Zero leaves a bound unspecified, for Page to fill from the
-			// cursor or the defaults.
-			count, bytes := 0, 0
-			if n, ok := args["max_count"].(float64); ok && n > 0 {
-				count = int(n)
-			}
-			if n, ok := args["max_bytes"].(float64); ok && n > 0 {
-				bytes = int(n)
-			}
-			if count > modelavailability.DefaultInlineMaxCount || bytes > modelavailability.DefaultInlineMaxBytes {
-				return nil, errors.New("page bounds exceed contract")
-			}
-			page, err := s.modelSnapshot.Page(cursor, count, bytes)
-			if err != nil {
-				// A non-nil value beside an error is rendered instead of the
-				// error, so the model would see an empty page.
-				return nil, err
-			}
-			return page, nil
-		},
-	})
-}
-
-func enforceModelListJSONLimits(reg *tool.Registry) {
-	if reg == nil {
-		return
-	}
-	registered := reg.Get("model_list")
-	if registered == nil {
-		return
-	}
-
-	override := schema.ToolOutputLimit{Strategy: registered.Limit.Strategy}
-	if registered.Limit.MaxChars < modelavailability.DefaultInlineMaxBytes {
-		override.MaxChars = modelavailability.DefaultInlineMaxBytes
-	}
-	if registered.Limit.MaxLines > 0 && registered.Limit.MaxLines <= modelavailability.DefaultInlineMaxBytes {
-		override.MaxLines = modelavailability.DefaultInlineMaxBytes + 1
-	}
-	if override.MaxChars == 0 && override.MaxLines == 0 {
-		return
-	}
-	reg.OverrideLimits(map[string]schema.ToolOutputLimit{"model_list": override})
-}
-
-// StopJobForManager delegates to the ordinary human job_stop owner. The
-// preflight prevents a refused terminal or unknown target from stopping its
-// children before the owner can report the refusal.
-func (s *Session) StopJobForManager(ctx context.Context, params appwire.SessionJobStopParams) (appwire.SessionJobStopResponse, error) {
-	if !strings.HasPrefix(params.JobID, "job_") || params.MaxWaitMS < 0 {
-		return appwire.SessionJobStopResponse{}, appwire.InvalidParams("job stop requires a job_ target and non-negative maxWaitMs")
-	}
-	_, record, err := s.nestedOrLocalJobManager(params.JobID)
-	if err != nil {
-		return appwire.SessionJobStopResponse{}, err
-	}
-	if record == nil || record.Status.IsTerminal() {
-		return appwire.SessionJobStopResponse{}, appwire.InvalidParams("job is already terminal")
-	}
-	args := map[string]any{"job_id": params.JobID, "include_children": params.IncludeChildren, "max_wait_ms": params.MaxWaitMS}
-	result, err := jobStopTool(ctx, s, args, 0)
-	if err != nil {
-		return appwire.SessionJobStopResponse{}, err
-	}
-	state := result.(tool.StateResult).State.(jobStopResult)
-	return appwire.SessionJobStopResponse{JobID: state.JobID, Status: state.Status, Outcome: state.Outcome}, nil
-}
-
-// StopOwnedDelegateForManager uses the human job_stop dlg_ route, not the
-// distinct single-run DelegateStopParams RPC.
-func (s *Session) StopOwnedDelegateForManager(ctx context.Context, params appwire.SessionOwnedDelegateStopParams) (appwire.SessionJobStopResponse, error) {
-	if !strings.HasPrefix(params.DelegateID, "dlg_") || params.MaxWaitMS < 0 {
-		return appwire.SessionJobStopResponse{}, appwire.InvalidParams("owned delegate stop requires a dlg_ target and non-negative maxWaitMs")
-	}
-	if controller := s.delegateController; controller != nil {
-		controller.mu.Lock()
-		members := controller.subtreeMembersLocked(params.DelegateID)
-		settled := !controller.runtimeReclamationIntersectsProcessWorkLocked(members)
-		for id := range members {
-			aggregate := controller.durable[id]
-			if aggregate == nil || aggregate.CurrentRunOpen || aggregate.PendingStopSeq != 0 {
-				settled = false
-				break
-			}
-		}
-		var status string
-		if settled {
-			// A closed generation can still own shell receipts after exhaustion.
-			// Only a work-free subtree may bypass the shared human stop owner.
-			status = string(controller.captureDelegateSnapshotLocked(params.DelegateID).lifecycle)
-		}
-		controller.mu.Unlock()
-		if settled {
-			return appwire.SessionJobStopResponse{JobID: params.DelegateID, Status: status, Outcome: "already_stopped"}, nil
-		}
-	}
-	result, err := jobStopTool(ctx, s, map[string]any{"job_id": params.DelegateID, "max_wait_ms": params.MaxWaitMS}, 0)
-	if err != nil {
-		return appwire.SessionJobStopResponse{}, err
-	}
-	state := result.(tool.StateResult).State.(jobStopResult)
-	return appwire.SessionJobStopResponse{JobID: state.JobID, Status: state.Status, Outcome: state.Outcome}, nil
-}
-
-// flushLiveJobOutput publishes the output metadata of a job this process is
-// still running. Path readers clamp to the published window, so the publish is
-// what makes bytes appended since the last barrier visible to them. The job ID
-// encodes its owner, and watchHolderSessions names every live session in this
-// process (the root, delegates, and their descendants), so one lookup covers a
-// reader in this session, a delegate, or an ancestor. A saved or out-of-process
-// job has no live holder and keeps the sidecar it has.
-func (s *Session) flushLiveJobOutput(jobID string) error {
-	holder := s.jobOwnerSession(jobID)
-	if holder == nil || holder.jobManager == nil {
-		return nil
-	}
-	return holder.jobManager.flushLiveJobOutput(jobID)
-}
-
-// jobOwnerSession finds the live session a job ID's encoded owner names, when
-// that session is in this process's session tree. It covers reads in either
-// direction: a delegate reading its root's job, or a session reading another
-// live delegate's job. An unencoded ID or an owner outside the live tree names
-// no running store.
-func (s *Session) jobOwnerSession(jobID string) *Session {
-	encoded := jobview.EncodedJobOwner(jobID)
-	if encoded == "" {
-		return nil
-	}
-	for _, holder := range s.watchHolderSessions() {
-		if holder.id == encoded {
-			return holder
-		}
-	}
-	return nil
 }
 
 type askToolHost struct {
@@ -800,7 +660,7 @@ func registerCoreTools(reg *tool.Registry, s *Session) error {
 	}
 	if s.modelSnapshot != nil {
 		if _, inline := inlineModelSnapshot(*s.modelSnapshot); !inline {
-			if err := registerModelListTool(reg, s); err != nil {
+			if err := toolexec.RegisterModelListTool(reg, func() *modelavailability.Snapshot { return s.modelSnapshot }); err != nil {
 				return err
 			}
 		}
@@ -949,61 +809,6 @@ func CoreToolNames() ([]string, error) {
 		kept = append(kept, name)
 	}
 	return kept, nil
-}
-
-// errWaitRefused marks a call refused because its only purpose is to wait. The
-// runtime offers no wait primitive: an agent with nothing else to do ends its
-// turn and the completion wakes it.
-var errWaitRefused = errors.New("wait-shaped call")
-
-// waitRefusalError is the refusal's error. Its text follows the breaker's park
-// convention (tool.ParkPrefix), which other layers count refusals by.
-type waitRefusalError struct{ text string }
-
-func (e waitRefusalError) Error() string        { return tool.ParkPrefix + e.text }
-func (e waitRefusalError) Is(target error) bool { return target == errWaitRefused }
-
-func (s *Session) waitRefusal(what string) error {
-	return waitRefusalError{what + " " + tool.EndTurnToWait(s.resultToolName())}
-}
-
-// jobStatusPollState is the state a running target's job_status result reports
-// apart from its ever-advancing clocks, or "" when the target is not running
-// (a finished target is always worth reading).
-func jobStatusPollState(state any) string {
-	switch st := state.(type) {
-	case jobview.JobStatus:
-		return supervision.JobStatusPollState(st.Status, st.Phase, st.RunningForMS)
-	case delegateStatusResult:
-		return supervision.DelegateStatusPollState(st.Status, st.Phase, st.NeedsAttention, st.ActivityReports, st.RunningForMS)
-	}
-	return ""
-}
-
-// refuseRepeatedJobStatus turns a job_status result into a refusal when it
-// repeats the previous call's news-free state. Results that are not a status
-// projection pass through.
-func (s *Session) refuseRepeatedJobStatus(target string, value any, err error) (any, error) {
-	if err != nil {
-		return value, err
-	}
-	sr, ok := value.(tool.StateResult)
-	if !ok {
-		return value, nil
-	}
-	state := jobStatusPollState(sr.State)
-	if s.jobStatusPolls.RepeatsWithoutNews(target, state) {
-		return "", s.waitRefusal(target + " is still running and its status and phase have not changed since your last job_status call.")
-	}
-	return value, nil
-}
-
-// refuseSleepOnlyShell refuses a shell command that only sleeps.
-func (s *Session) refuseSleepOnlyShell(command string) error {
-	if !shelltool.IsSleepOnlyCommand(command) {
-		return nil
-	}
-	return s.waitRefusal("this command only sleeps, and it was not run. Run the work you are waiting for as a background job, then do other work or stop.")
 }
 
 type delegateCreateResult = delegatetree.CreateResult
