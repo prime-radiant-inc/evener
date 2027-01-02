@@ -903,7 +903,7 @@ private struct TranscriptList: View {
             passageResult = result
         }
         .task(id: layout) {
-            guard let layout, layout.standsApart || layout.resting != nil else { return }
+            guard let layout, layout.standsApart || layout.room != nil else { return }
             await Task.yield()
             guard !Task.isCancelled, shownPassage?.anchor == layout.anchor else { return }
             revealPassage(layout.anchor, layout.resting.map { UnitPoint(x: 0.5, y: $0) })
@@ -923,6 +923,9 @@ private struct TranscriptList: View {
         if let measured, let line = measured.line, let viewportHeight,
            let resting = PassagePlacement.resting(line: line, blockHeight: measured.height, room: viewportHeight) {
             layout.resting = resting
+        }
+        // The returning composer can cover even a short passage after Find closes.
+        if layout.resting != nil || activePassageAnchor == nil {
             layout.room = viewportHeight
         }
         return layout
