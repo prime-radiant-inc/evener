@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,13 +18,16 @@ import (
 	"primeradiant.com/evener/agent/internal/doctortool"
 	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/goal"
+	"primeradiant.com/evener/agent/internal/hubtool"
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/modelavailability"
 	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/supervision"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/supervision/job"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tasktool"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
@@ -1000,4 +1004,139 @@ func (s *Session) refuseSleepOnlyShell(command string) error {
 		return nil
 	}
 	return s.waitRefusal("this command only sleeps, and it was not run. Run the work you are waiting for as a background job, then do other work or stop.")
+}
+
+type delegateCreateResult = delegatetree.CreateResult
+
+var marshalDelegateCreateResult = delegatetree.MarshalCreateResult
+
+func registerDelegateTool(reg *tool.Registry, s *Session) error {
+	reg.Remove("delegate")
+	if err := reg.Register(tool.RegisteredTool{
+		Definition:    s.delegateToolDefinition(),
+		NormalizeArgs: delegatetree.NormalizeArgs,
+		PreValidate:   delegatetree.SandboxPrevalidator(reg),
+		Limit:         schema.ToolOutputLimit{MaxChars: jobToolResultDefaultMaxChar, Strategy: schema.TruncTail},
+		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+			_ = env
+			return delegateCreateTool(ctx, s, args, jobToolResultMaxChars(reg, "delegate"))
+		},
+	}); err != nil {
+		return err
+	}
+	reg.Remove("delegate_send")
+	definition := tool.DefDelegateSendNamed(s.resultToolName())
+	if s.peerMessagingEnabled() {
+		definition = tool.WithPeerRecipient(definition)
+	}
+	return reg.Register(tool.RegisteredTool{
+		Definition: definition,
+		Limit:      schema.ToolOutputLimit{MaxChars: delegateReportWholeMaxChars, Strategy: schema.TruncTail},
+		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+			_ = env
+			return delegateSendTool(ctx, s, args, jobToolResultMaxChars(reg, "delegate_send"))
+		},
+	})
+}
+
+func delegateSendTool(ctx context.Context, s *Session, args map[string]any, maxChars int) (any, error) {
+	target := strings.TrimSpace(tool.StringArg(args, "to"))
+	if target == watch.Caller {
+		return nil, errors.New(`invalid_request: delegate_send reaches only your own delegates; to message your parent, call communicate with next="send_and_continue"`)
+	}
+	message := strings.TrimSpace(tool.StringArg(args, "content"))
+	// Inline agents.send inside run_code supplies its send spec through
+	// context and can unwrap StructuredResult with exact StructuredResultSource
+	// fidelity.
+	sendSpec, _ := ctx.Value(ctxInlineDelegateSendSpecKey{}).(*inlineDelegateSendSpec)
+	if sendSpec == nil && hubtool.AddressesPeer(target, s.peerMessagingEnabled()) {
+		return s.hub.SendToPeer(ctx, sessionHubHost{s: s}, args)
+	}
+	wait := 0
+	if n, ok := tool.IntArg(args, "max_wait_ms"); ok {
+		if n < 0 {
+			return nil, errors.New("invalid_request: max_wait_ms must be non-negative")
+		}
+		wait = n
+	}
+	if wait > 0 {
+		wait = int(jobview.ClampBlockTimeout(wait).Milliseconds())
+	}
+	outcome := (delegateRuntime{owner: s}).send(ctx, target, message, wait)
+	if sendSpec != nil {
+		copied := outcome.result
+		sendSpec.result = &copied
+	}
+	if outcome.result.Err != nil && outcome.result.DelegateID == "" {
+		return nil, outcome.result.Err
+	}
+	if outcome.commit != nil {
+		commits := append(slices.Clone(outcome.earlierCommits), outcome.commit)
+		outerCallID, _ := ctx.Value(ctxOuterToolCallID).(string)
+		if sendSpec == nil && outerCallID != "" {
+			// A nested run_code tools.delegate_send call can filter, discard, or
+			// truncate the delegate reply before the outer tool result persists,
+			// and may send to the same delegate again in the same cell. Release
+			// the inline receipt and replay the durable delivery through the
+			// owner's normal notification path so reports and earlier updates are
+			// acknowledged only once durably written onto the parent transcript.
+			releaseNestedDelegateDeliveryCommits(s, commits)
+		} else {
+			callID, _ := ctx.Value(ctxToolCallID).(string)
+			if sendSpec != nil && sendSpec.outerCallID != "" {
+				callID = sendSpec.outerCallID
+			}
+			if callID == "" {
+				for _, commit := range commits {
+					_, _ = commit.Complete(false)
+				}
+				return nil, errors.New("delegate result cannot be committed outside a tool round")
+			}
+			for _, commit := range commits {
+				s.queueDelegateDeliveryCommit(callID, commit)
+			}
+		}
+	}
+	if len(outcome.result.Tools) > 0 {
+		outcome.result.Tools = toolcatalog.ProviderVisibleNames(outcome.result.Tools, s.currentToolNameMap())
+	}
+	return marshalDelegateSendResult(outcome.result, maxChars, s.currentToolNameMap())
+}
+
+func delegateCreateTool(ctx context.Context, s *Session, args map[string]any, maxChars int) (string, error) {
+	if _, exists := args["max_wait_ms"]; exists {
+		return "", errors.New("invalid_request: delegate creation does not accept max_wait_ms")
+	}
+	decoded, err := delegatetree.DecodeArgs(args)
+	if err != nil {
+		return "", err
+	}
+	if spec, ok := ctx.Value(ctxInlineDelegateSpecKey{}).(*inlineDelegateCreateSpec); ok && spec != nil && len(decoded.Tools) == 0 && len(spec.tools) > 0 {
+		decoded.Tools = spec.tools
+	}
+	result := s.createDelegate(ctx, decoded)
+	if result.Err != nil && result.DelegateID == "" {
+		return "", result.Err
+	}
+	out := delegateCreateResult{
+		DelegateID:     result.DelegateID,
+		ChildSessionID: result.ChildSessionID,
+		Type:           result.Type,
+		Status:         string(result.Status),
+		Name:           result.Name,
+		AgentType:      result.AgentType,
+		Tools:          toolcatalog.ProviderVisibleNames(result.Tools, s.currentToolNameMap()),
+		Reason:         result.Reason,
+		Resumable:      result.Resumable,
+		TranscriptRef:  result.TranscriptRef,
+		Model:          result.Model,
+		Sandbox:        result.Sandbox,
+		Worktree:       result.Worktree,
+		ArtifactsDir:   result.ArtifactsDir,
+		Warnings:       append([]string(nil), result.Warnings...),
+	}
+	if result.Err != nil {
+		out.StartError = result.Err.Error()
+	}
+	return marshalDelegateCreateResult(out, maxChars)
 }
