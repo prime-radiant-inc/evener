@@ -126,11 +126,7 @@ func TestHubRosterWatchDeliveredFrame(t *testing.T) {
 	t.Parallel()
 	root := newMessagingRoot(t, newMessagingAdapter(), nil)
 	jm := root.jobManager
-	jm.enqueue = root.enqueueJobNotification
-	result, err := jm.configureHubRosterWatch(t.Context(), "local:manager", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := configureLocalManagerRosterWatch(t, root)
 	want := appwire.RosterEvent{Ref: "local:worker", Title: "A worker", Level: "needs_you", AskPending: true, ApprovalPending: true, NeedsResponse: true, Kind: "needs_you"}
 	if err := jm.onHubRoster(result.WatchID, rosterUpdate(1, true, want)); err != nil {
 		t.Fatal(err)
@@ -182,11 +178,7 @@ func TestHubRosterWatchPendingAppendFailureRecoversFullSnapshot(t *testing.T) {
 	t.Parallel()
 	root := newMessagingRoot(t, newMessagingAdapter(), nil)
 	jm := root.jobManager
-	jm.enqueue = root.enqueueJobNotification
-	result, err := jm.configureHubRosterWatch(t.Context(), "local:manager", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := configureLocalManagerRosterWatch(t, root)
 	a, b := rosterEntry("local:a", "new"), rosterEntry("local:b", "needs_you")
 	if err := jm.onHubRoster(result.WatchID, rosterUpdate(10, true, a)); err != nil {
 		t.Fatal(err)
@@ -208,7 +200,7 @@ func TestHubRosterWatchPendingAppendFailureRecoversFullSnapshot(t *testing.T) {
 		}
 		return originalAppend(event)
 	}
-	err = jm.onHubRoster(result.WatchID, rosterUpdate(11, false, b))
+	err := jm.onHubRoster(result.WatchID, rosterUpdate(11, false, b))
 	jm.appendEvent = originalAppend
 	if !failed {
 		t.Fatal("delta never attempted the pending append failure seam")
@@ -252,11 +244,7 @@ func TestHubRosterWatchRecoveryInitialReplacesDeltaAfterSettledResync(t *testing
 	t.Parallel()
 	root := newMessagingRoot(t, newMessagingAdapter(), nil)
 	jm := root.jobManager
-	jm.enqueue = root.enqueueJobNotification
-	result, err := jm.configureHubRosterWatch(t.Context(), "local:manager", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := configureLocalManagerRosterWatch(t, root)
 	if err := jm.onHubRoster(result.WatchID, appwire.SessionWatchUpdate{Roster: &appwire.SessionRosterUpdate{Revision: 1, Resync: true}}); err != nil {
 		t.Fatal(err)
 	}
@@ -297,11 +285,7 @@ func TestHubRosterWatchPendingInitialMarkerSurvivesDelta(t *testing.T) {
 		t.Run(fmt.Sprintf("recovery=%t", recovery), func(t *testing.T) {
 			root := newMessagingRoot(t, newMessagingAdapter(), nil)
 			jm := root.jobManager
-			jm.enqueue = root.enqueueJobNotification
-			result, err := jm.configureHubRosterWatch(t.Context(), "local:manager", "")
-			if err != nil {
-				t.Fatal(err)
-			}
+			result := configureLocalManagerRosterWatch(t, root)
 			if recovery {
 				if err := jm.onHubRoster(result.WatchID, appwire.SessionWatchUpdate{Roster: &appwire.SessionRosterUpdate{Revision: 1, Resync: true}}); err != nil {
 					t.Fatal(err)
@@ -345,11 +329,7 @@ func TestHubRosterWatchWorkerClearBaseline(t *testing.T) {
 	t.Parallel()
 	root := newMessagingRoot(t, newMessagingAdapter(), nil)
 	jm := root.jobManager
-	jm.enqueue = root.enqueueJobNotification
-	result, err := jm.configureHubRosterWatch(t.Context(), "local:manager", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := configureLocalManagerRosterWatch(t, root)
 	entry := appwire.RosterEvent{ID: "before-clear", Ref: "local:worker", Level: "idle", Kind: "idle"}
 	if err := jm.onHubRoster(result.WatchID, rosterUpdate(1, true, entry)); err != nil {
 		t.Fatal(err)
@@ -380,11 +360,7 @@ func TestHubRosterWatchEmptyInitial(t *testing.T) {
 	t.Parallel()
 	root := newMessagingRoot(t, newMessagingAdapter(), nil)
 	jm := root.jobManager
-	jm.enqueue = root.enqueueJobNotification
-	result, err := jm.configureHubRosterWatch(t.Context(), "local:manager", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := configureLocalManagerRosterWatch(t, root)
 	if err := jm.onHubRoster(result.WatchID, rosterUpdate(1, true)); err != nil {
 		t.Fatal(err)
 	}
@@ -414,11 +390,7 @@ func TestHubRosterWatchEmptyResyncRecovery(t *testing.T) {
 		t.Run(fmt.Sprintf("recovery_notice_queued=%t", queued), func(t *testing.T) {
 			root := newMessagingRoot(t, newMessagingAdapter(), nil)
 			jm := root.jobManager
-			jm.enqueue = root.enqueueJobNotification
-			result, err := jm.configureHubRosterWatch(t.Context(), "local:manager", "")
-			if err != nil {
-				t.Fatal(err)
-			}
+			result := configureLocalManagerRosterWatch(t, root)
 			if err := jm.onHubRoster(result.WatchID, rosterUpdate(1, true, rosterEntry("local:gone", "new"))); err != nil {
 				t.Fatal(err)
 			}
@@ -614,11 +586,7 @@ func TestHubRosterWatchCoalescesMultilineNote(t *testing.T) {
 func TestHubRosterWatchPreservesResyncAcrossQueuedDelta(t *testing.T) {
 	t.Parallel()
 	root := newMessagingRoot(t, newMessagingAdapter(), nil)
-	root.jobManager.enqueue = root.enqueueJobNotification
-	result, err := root.jobManager.configureHubRosterWatch(t.Context(), "local:manager", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := configureLocalManagerRosterWatch(t, root)
 	if err := root.jobManager.onHubRoster(result.WatchID, appwire.SessionWatchUpdate{Roster: &appwire.SessionRosterUpdate{Revision: 1, Resync: true}}); err != nil {
 		t.Fatal(err)
 	}
@@ -650,11 +618,7 @@ func TestHubRosterWatchPreservesResyncAcrossQueuedDelta(t *testing.T) {
 func TestHubRosterWatchLargeRecoveryFrame(t *testing.T) {
 	t.Parallel()
 	root := newMessagingRoot(t, newMessagingAdapter(), nil)
-	root.jobManager.enqueue = root.enqueueJobNotification
-	result, err := root.jobManager.configureHubRosterWatch(t.Context(), "local:manager", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := configureLocalManagerRosterWatch(t, root)
 	if err := root.jobManager.onHubRoster(result.WatchID, appwire.SessionWatchUpdate{Roster: &appwire.SessionRosterUpdate{Revision: 1, Resync: true}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1699,11 +1663,7 @@ func newRosterWatchRoot(t *testing.T, configure func(*SessionConfig)) (*Session,
 	t.Helper()
 	root := newMessagingRoot(t, newMessagingAdapter(), configure)
 	jm := root.jobManager
-	jm.enqueue = root.enqueueJobNotification
-	result, err := jm.configureHubRosterWatch(t.Context(), "local:manager", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := configureLocalManagerRosterWatch(t, root)
 	return root, jm, result.WatchID
 }
 
@@ -3451,4 +3411,14 @@ func TestHubWatchTerminalDeliveryRunawayDropStillDetaches(t *testing.T) {
 	if !foundDrop || !foundDiagnostic {
 		t.Fatalf("runaway drop recorded=%v, watch diagnostic=%v", foundDrop, foundDiagnostic)
 	}
+}
+
+func configureLocalManagerRosterWatch(t *testing.T, root *Session) watch.Result {
+	t.Helper()
+	root.jobManager.enqueue = root.enqueueJobNotification
+	result, err := root.jobManager.configureHubRosterWatch(t.Context(), "local:manager", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
 }

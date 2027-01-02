@@ -1079,3 +1079,33 @@ func TestCovCloneWatchSendArgs(t *testing.T) {
 		t.Fatal("clone should be independent")
 	}
 }
+
+func TestResolveSendTarget(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		target       string
+		watchedJobID string
+		want         string
+		wantErr      bool
+	}{
+		{name: "non-watched alias returned as-is", target: "caller", watchedJobID: "job_1", want: "caller"},
+		{name: "watched alias resolves to job", target: Watched, watchedJobID: "job_42", want: "job_42"},
+		{name: "watched alias with empty jobID errors", target: Watched, watchedJobID: "", wantErr: true},
+		{name: "watched alias with session target errors", target: Watched, watchedJobID: Caller, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := ResolveSendTarget(tc.target, tc.watchedJobID)
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "watched_unresolved") {
+					t.Fatalf("ResolveSendTarget(%q, %q) = (%q, %v), want watched_unresolved error", tc.target, tc.watchedJobID, got, err)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("ResolveSendTarget(%q, %q) = (%q, %v), want (%q, nil)", tc.target, tc.watchedJobID, got, err, tc.want)
+			}
+		})
+	}
+}

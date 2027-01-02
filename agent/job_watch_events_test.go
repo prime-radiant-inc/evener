@@ -2595,20 +2595,6 @@ func TestWatchLostAtRestartDelegateMessage(t *testing.T) {
 // watchSendStateLess
 // ---------------------------------------------------------------------------
 
-func TestWatchSendStateLess(t *testing.T) {
-	t.Parallel()
-	t1 := time.Now()
-	t2 := t1.Add(time.Second)
-	a := &jobstore.WatchSendState{CreatedAt: t1, UpdatedAt: t1, UpdateSeq: 1, Key: jobstore.WatchSendKey{VisibleSessionID: "a"}}
-	b := &jobstore.WatchSendState{CreatedAt: t2, UpdatedAt: t2, UpdateSeq: 2, Key: jobstore.WatchSendKey{VisibleSessionID: "b"}}
-	if !watchSendStateLess(a, b) {
-		t.Fatalf("expected a < b")
-	}
-	if watchSendStateLess(b, a) {
-		t.Fatalf("expected b >= a")
-	}
-}
-
 // s1cov_baseKey is a fully-populated key whose fields tests mutate one at a time
 // to walk every tie-break branch of watchSendKeyLess.
 func s1cov_baseKey() jobstore.WatchSendKey {
@@ -2654,7 +2640,7 @@ func TestS1Cov_watchSendKeyLess(t *testing.T) {
 	}
 }
 
-func TestS1Cov_watchSendStateLess(t *testing.T) {
+func TestWatchSendStateLess(t *testing.T) {
 	t.Parallel()
 	t0 := time.Unix(1000, 0).UTC()
 	t1 := t0.Add(time.Second)
@@ -2662,28 +2648,29 @@ func TestS1Cov_watchSendStateLess(t *testing.T) {
 		return &jobstore.WatchSendState{CreatedAt: created, UpdatedAt: updated, UpdateSeq: seq, Key: k}
 	}
 	key := s1cov_baseKey()
-
-	// CreatedAt differs.
-	if !watchSendStateLess(mk(t0, t0, 0, key), mk(t1, t0, 0, key)) {
-		t.Fatal("earlier CreatedAt must be less")
-	}
-	// CreatedAt equal, UpdatedAt differs.
-	if !watchSendStateLess(mk(t0, t0, 0, key), mk(t0, t1, 0, key)) {
-		t.Fatal("earlier UpdatedAt must be less")
-	}
-	// CreatedAt/UpdatedAt equal, UpdateSeq differs.
-	if !watchSendStateLess(mk(t0, t0, 1, key), mk(t0, t0, 2, key)) {
-		t.Fatal("lower UpdateSeq must be less")
-	}
-	// All equal but key differs → delegates to watchSendKeyLess.
 	bigKey := s1cov_baseKey()
 	bigKey.WatchGeneration = "zzz"
-	if !watchSendStateLess(mk(t0, t0, 0, key), mk(t0, t0, 0, bigKey)) {
-		t.Fatal("must delegate to key compare")
-	}
-	// Fully equal → false.
-	if watchSendStateLess(mk(t0, t0, 0, key), mk(t0, t0, 0, key)) {
-		t.Fatal("equal states must not be less")
+
+	for _, tc := range []struct {
+		name string
+		a, b *jobstore.WatchSendState
+		want bool
+	}{
+		{name: "earlier CreatedAt", a: mk(t0, t0, 0, key), b: mk(t1, t0, 0, key), want: true},
+		{name: "earlier UpdatedAt", a: mk(t0, t0, 0, key), b: mk(t0, t1, 0, key), want: true},
+		{name: "lower UpdateSeq", a: mk(t0, t0, 1, key), b: mk(t0, t0, 2, key), want: true},
+		{name: "delegates to key compare", a: mk(t0, t0, 0, key), b: mk(t0, t0, 0, bigKey), want: true},
+		{name: "equal states", a: mk(t0, t0, 0, key), b: mk(t0, t0, 0, key), want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := watchSendStateLess(tc.a, tc.b); got != tc.want {
+				t.Fatalf("watchSendStateLess(a, b) = %t, want %t", got, tc.want)
+			}
+			if tc.want && watchSendStateLess(tc.b, tc.a) {
+				t.Fatalf("watchSendStateLess(b, a) = true, want false when a < b")
+			}
+		})
 	}
 }
 
@@ -3155,34 +3142,6 @@ func TestCovSettleWatchSendLocked(t *testing.T) {
 	wantLast := jobstore.WatchSendKey{WatchTarget: fmt.Sprintf("job_overflow_%d", defaultWatchSendPendingCap+4)}
 	if cfg.settledOrder[0] != wantFirst || cfg.settledOrder[len(cfg.settledOrder)-1] != wantLast {
 		t.Fatalf("retained settled range = (%+v, %+v), want (%+v, %+v)", cfg.settledOrder[0], cfg.settledOrder[len(cfg.settledOrder)-1], wantFirst, wantLast)
-	}
-}
-
-// TestCovResolveWatchSendTarget covers watch.ResolveSendTarget.
-func TestCovResolveWatchSendTarget(t *testing.T) {
-	t.Parallel()
-	// Non-watched alias — returned as-is.
-	got, err := watch.ResolveSendTarget("caller", "job_1")
-	if err != nil || got != "caller" {
-		t.Fatalf("watch.ResolveSendTarget(caller) = (%q, %v), want (caller, nil)", got, err)
-	}
-
-	// Watched alias with concrete job — resolves to watched job.
-	got, err = watch.ResolveSendTarget(watch.Watched, "job_42")
-	if err != nil || got != "job_42" {
-		t.Fatalf("watch.ResolveSendTarget(watched, job_42) = (%q, %v), want (job_42, nil)", got, err)
-	}
-
-	// Watched alias with empty jobID — error.
-	got, err = watch.ResolveSendTarget(watch.Watched, "")
-	if err == nil || !strings.Contains(err.Error(), "watched_unresolved") {
-		t.Fatalf("watch.ResolveSendTarget(watched, empty) = (%q, %v), want error", got, err)
-	}
-
-	// Watched alias with session target (caller) — error.
-	got, err = watch.ResolveSendTarget(watch.Watched, watch.Caller)
-	if err == nil || !strings.Contains(err.Error(), "watched_unresolved") {
-		t.Fatalf("watch.ResolveSendTarget(watched, caller) = (%q, %v), want error", got, err)
 	}
 }
 

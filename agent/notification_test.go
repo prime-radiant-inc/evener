@@ -1148,10 +1148,7 @@ func enqueueCompletedJobNotification(t *testing.T, sess *Session, jobID string) 
 // the MODEL.
 func TestNotificationTurn_DrivesModelRequestWithReminder(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.FinalResponse("ack") })
-	c.Register(adapter)
+	dir, c, adapter := newAckFakeClient(t)
 	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
 		StateDir:         t.TempDir(),
 		MaxSubagentDepth: 1,

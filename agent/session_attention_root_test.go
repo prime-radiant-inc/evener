@@ -39,10 +39,7 @@ import (
 func TestRootDelegateAttention_DurableAppendWaitsForSourceSettlementBeforeWake(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	root := newSession(t,
-		withDir(stateDir),
-		withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}),
-	)
+	root := newDepthOneSession(t, stateDir)
 	wakes := make(chan struct{}, 1)
 	root.SetNotifyFunc(func() { wakes <- struct{}{} })
 
@@ -130,9 +127,7 @@ func TestRootDelegateAttention_MidTurnArmedAttentionConsumedWithoutRedundantWake
 		midTurnAppendErr error
 		midTurnArmErr    error
 	)
-	root = newSession(t,
-		withDir(stateDir),
-		withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}),
+	root = newDepthOneSession(t, stateDir,
 		withSteps(
 			func(llm.Request) llm.Response {
 				calls++
@@ -215,9 +210,7 @@ func TestRootDelegateAttention_PostBuildArmedAttentionStaysPendingForWake(t *tes
 		lateAppendErr error
 		lateArmErr    error
 	)
-	root = newSession(t,
-		withDir(stateDir),
-		withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}),
+	root = newDepthOneSession(t, stateDir,
 		withSteps(
 			func(llm.Request) llm.Response {
 				calls++
@@ -300,9 +293,7 @@ func TestRootDelegateAttention_EmptySnapshotNotificationTurnConsumesCoveredDeliv
 		appendErr   error
 		armErr      error
 	)
-	root = newSession(t,
-		withDir(stateDir),
-		withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}),
+	root = newDepthOneSession(t, stateDir,
 		withSteps(
 			func(llm.Request) llm.Response {
 				calls++
@@ -367,9 +358,7 @@ func TestRootDelegateAttention_UserTurnConsumesCoveredMidTurnDelivery(t *testing
 		appendErr   error
 		armErr      error
 	)
-	root = newSession(t,
-		withDir(stateDir),
-		withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}),
+	root = newDepthOneSession(t, stateDir,
 		withSteps(
 			func(llm.Request) llm.Response {
 				if appendErr == nil {
@@ -437,9 +426,7 @@ func TestRootDelegateAttention_UserTurnConsumesAttentionArmedBeforeTurn(t *testi
 		requests int
 		sawIt    bool
 	)
-	root = newSession(t,
-		withDir(stateDir),
-		withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}),
+	root = newDepthOneSession(t, stateDir,
 		withSteps(
 			func(req llm.Request) llm.Response {
 				requests++
@@ -495,9 +482,7 @@ func TestRootDelegateAttention_PreArmedAttentionNotPresentedKeepsItsNotification
 		notificationSaw bool
 		appendErr       error
 	)
-	root = newSession(t,
-		withDir(stateDir),
-		withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}),
+	root = newDepthOneSession(t, stateDir,
 		withSteps(
 			func(llm.Request) llm.Response {
 				requests++
@@ -545,10 +530,7 @@ func TestRootDelegateAttention_CoverageIncludesAttentionArmedBeforeTurnBegin(t *
 		preContent = `<delegate-notification delegate_id="dlg_boundary">armed before the turn</delegate-notification>`
 		midContent = `<delegate-notification delegate_id="dlg_boundary">armed mid-turn</delegate-notification>`
 	)
-	root := newSession(t,
-		withDir(stateDir),
-		withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}),
-	)
+	root := newDepthOneSession(t, stateDir)
 	if _, err := root.appendDelegateNotificationDurably(preTurnID, preContent); err != nil {
 		t.Fatalf("append pre-turn attention: %v", err)
 	}
@@ -602,10 +584,7 @@ func TestRootDelegateAttention_CoverageIncludesAttentionArmedBeforeTurnBegin(t *
 func rootWithMidTurnAttention(t *testing.T, attentionID, content string) (*Session, []schema.Turn) {
 	t.Helper()
 	stateDir := t.TempDir()
-	root := newSession(t,
-		withDir(stateDir),
-		withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}),
-	)
+	root := newDepthOneSession(t, stateDir)
 	root.resetAttentionCoverage()
 	if _, err := root.appendDelegateNotificationDurably(attentionID, content); err != nil {
 		t.Fatalf("append attention: %v", err)
@@ -699,10 +678,7 @@ func TestRootDelegateAttention_CoverageCreditsOnlySettledRounds(t *testing.T) {
 		attentionID = "delegate:dlg_settled/delivery/1"
 		content     = `<delegate-notification delegate_id="dlg_settled">must be settled to count</delegate-notification>`
 	)
-	root := newSession(t,
-		withDir(stateDir),
-		withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}),
-	)
+	root := newDepthOneSession(t, stateDir)
 	root.resetAttentionCoverage()
 	if _, err := root.appendDelegateNotificationDurably(attentionID, content); err != nil {
 		t.Fatalf("append attention: %v", err)
@@ -833,10 +809,7 @@ func TestRootDelegateAttention_PanicUnwindDoesNotConsumeCoverage(t *testing.T) {
 		attentionID = "delegate:dlg_panic/delivery/1"
 		content     = `<delegate-notification delegate_id="dlg_panic">panic must not consume</delegate-notification>`
 	)
-	root := newSession(t,
-		withDir(stateDir),
-		withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}),
-	)
+	root := newDepthOneSession(t, stateDir)
 	if _, err := root.appendDelegateNotificationDurably(attentionID, content); err != nil {
 		t.Fatalf("append attention: %v", err)
 	}
@@ -875,9 +848,7 @@ func TestRootDelegateAttention_CoveredResolutionFailureDoesNotFailUserTurn(t *te
 	)
 	var root *Session
 	var wakeTurnSaw bool
-	root = newSession(t,
-		withDir(stateDir),
-		withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}),
+	root = newDepthOneSession(t, stateDir,
 		withSteps(
 			func(llm.Request) llm.Response {
 				if _, err := root.appendDelegateNotificationDurably(attentionID, content); err != nil {
@@ -922,10 +893,7 @@ func TestRootDelegateAttention_CoveredResolutionFailureDoesNotFailUserTurn(t *te
 func TestRootDelegateAttention_FailedTurnWithSnapshotSkipsFoldRead(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	root := newSession(t,
-		withDir(stateDir),
-		withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}),
-	)
+	root := newDepthOneSession(t, stateDir)
 	const (
 		snapshotID = "delegate:dlg_snapshotfail/delivery/1"
 		coveredID  = "delegate:dlg_coveredfail/delivery/1"
@@ -966,10 +934,7 @@ func TestRootDelegateAttention_FailedTurnWithSnapshotSkipsFoldRead(t *testing.T)
 func TestRootDelegateAttention_FailedEmptySnapshotTurnStillReadsFold(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	root := newSession(t,
-		withDir(stateDir),
-		withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}),
-	)
+	root := newDepthOneSession(t, stateDir)
 	const coveredID = "delegate:dlg_coveredgate/delivery/1"
 	if _, err := root.appendDelegateNotificationDurably(coveredID, `<delegate-notification delegate_id="dlg_coveredgate">gate needs the fold</delegate-notification>`); err != nil {
 		t.Fatalf("append attention: %v", err)
@@ -3103,4 +3068,12 @@ func pathIndex(paths []string, want string) int {
 		}
 	}
 	return -1
+}
+
+func newDepthOneSession(t *testing.T, stateDir string, opts ...sessionOpt) *Session {
+	t.Helper()
+	all := make([]sessionOpt, 0, len(opts)+2)
+	all = append(all, withDir(stateDir), withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}))
+	all = append(all, opts...)
+	return newSession(t, all...)
 }
