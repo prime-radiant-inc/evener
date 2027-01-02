@@ -265,7 +265,7 @@ lives only in a tool result (`contextmgr.TestElicitNoteCapturesToolResult`), and
 full-loop test against a real OAuth `gpt-5.5` session — two turns, a real compaction
 folding ~130K→40 tokens, with no `compact_context` call by the agent — that the harness elicits
 a note the compaction hands back carrying the folded id verbatim
-(`agent/forced_note_live_test.go`, `//go:build eval`).
+(`agent/live_eval_test.go`, `//go:build eval`).
 
 ## Compaction Layers
 
