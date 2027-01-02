@@ -80,16 +80,38 @@ function seedHosts(sources: { id: string; label: string; kind: string; online: b
   connectionStore.setState({ state: hubReady ? "ready" : "reconnecting" });
 }
 
-test.each([true, false, undefined])("Manager projection %s is read-only in session details", (manager) => {
-  openPanel(testModel({ manager }));
+test.each([
+  { name: "an ordinary session", role: {}, scope: null },
+  { name: "a default Global Manager", role: { manager: true }, scope: "global" },
+  { name: "a Project Manager", role: { manager: true, projectManager: true }, scope: "project" },
+  { name: "an ordinary Manager flag", role: { manager: false }, scope: null },
+  { name: "a lone ProjectManager modifier", role: { manager: false, projectManager: true }, scope: null },
+])("$name projects a read-only role in session details", ({ role, scope }) => {
+  openPanel(testModel(role));
   expect(screen.queryByRole("switch")).toBeNull();
   const indication = screen.queryByTestId("session-details-manager");
-  if (manager) {
+  if (scope !== null) {
     expect(indication?.closest("dd")).toBeTruthy();
     expect(indication?.closest("button")).toBeNull();
+    expect(indication?.querySelector("[data-scope]")?.getAttribute("data-scope")).toBe(scope);
+    expect(indication?.textContent?.trim()).toBeTruthy();
   } else {
     expect(indication).toBeNull();
   }
+});
+
+test("Global and Project Manager roles render distinct visible scope labels", () => {
+  render(
+    <>
+      <DetailsPanelBody model={testModel({ manager: true })} now={0} />
+      <DetailsPanelBody model={testModel({ manager: true, projectManager: true })} now={0} />
+    </>,
+  );
+  const indications = screen.getAllByTestId("session-details-manager");
+  expect(indications).toHaveLength(2);
+  expect(indications[0]?.querySelector("[data-scope]")?.getAttribute("data-scope")).toBe("global");
+  expect(indications[1]?.querySelector("[data-scope]")?.getAttribute("data-scope")).toBe("project");
+  expect(indications[0]?.textContent).not.toBe(indications[1]?.textContent);
 });
 
 test("details body shows a locally resolved pair when the wire carries none", () => {

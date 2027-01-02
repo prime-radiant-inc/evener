@@ -636,9 +636,10 @@ func (s *Server) SetWorkingDir(dir string) {
 // SetManager publishes the start-time Manager property onto the thread
 // envelope for owners without a full ThreadEnvelopeSource (such as a full-mode
 // ACP root), so thread/read and thread/list advertise Evener.Manager accurately.
-func (s *Server) SetManager(on bool) {
+func (s *Server) SetManager(on, project bool) {
 	s.mu.Lock()
 	s.appEnvelope.Manager = on
+	s.appEnvelope.ProjectManager = project
 	s.mu.Unlock()
 }
 

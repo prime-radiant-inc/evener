@@ -233,6 +233,7 @@ const SESSION_KEYS = valueRecordKeys<NavigationSessionSummary>(
     favorite: "optional",
     rename: "optional",
     manager: "optional",
+    project_manager: "optional",
     ask_pending: "optional",
     awaiting_answer: "optional",
     approval_pending: "optional",
@@ -429,6 +430,7 @@ function sessionFieldsValue(value: unknown): value is Record<string, unknown> & 
     optional(value.favorite, bool) &&
     optional(value.rename, bool) &&
     optional(value.manager, bool) &&
+    optional(value.project_manager, bool) &&
     optional(value.ask_pending, bool) &&
     optional(value.awaiting_answer, bool) &&
     optional(value.approval_pending, bool) &&

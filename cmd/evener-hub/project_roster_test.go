@@ -324,3 +324,47 @@ func TestRecordedSessionProjectsKeyEachSessionAsTheTreeDoes(t *testing.T) {
 		t.Fatalf("recorded projects = %v, want %v", got, want)
 	}
 }
+
+func TestRecordedSessionProjectsRequireRemoteEvidence(t *testing.T) {
+	project := identifier.Project{ID: "home-project", CanonicalPath: "/src"}
+	snapshot := navigationSnapshot{
+		metas:    []schema.SessionMeta{{ID: "host:worker", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/src"}}},
+		live:     []hubcore.LiveEntry{{SessionID: "host:worker", WorkingDir: "/src", Project: project}},
+		projects: map[string]identifier.Project{"/src": project},
+	}
+	if got := snapshot.recordedSessionProjects(); len(got) != 0 {
+		t.Fatalf("host did not confirm the project: %v", got)
+	}
+}
+
+func TestProjectManagerScheduleProjectResolution(t *testing.T) {
+	owner, _, _, caller := managerReadFixture(t)
+	managerProjectFixture(t, owner)
+	caller.ProjectManager = true
+	project, err := owner.managerProject(t.Context(), caller)
+	if err != nil || project != (appwire.SessionCallerScope{Repository: "example.org/repo"}) {
+		t.Fatalf("manager project = %+v, %v", project, err)
+	}
+	if scope, manager, err := owner.sessionProject(t.Context(), "remote:shared"); err != nil || manager || scope != project {
+		t.Fatalf("archived target = %+v, manager %v, %v", scope, manager, err)
+	}
+	clone, plain := t.TempDir(), t.TempDir()
+	owner.navigation = projectsNavigation(t, map[string]string{clone: project.Repository, plain: ""})
+	for dir, want := range map[string]appwire.SessionCallerScope{
+		clone: project, plain: {Directory: resolvedProject(t, plain).ID, Host: appwire.LocalSourceID},
+	} {
+		if scope, err := owner.launchProject(t.Context(), dir); err != nil || scope != want {
+			t.Fatalf("launch %s = %+v, %v; want %+v", dir, scope, err, want)
+		}
+	}
+	cfg, id := confirmedStoppedDeletionFixture(t)
+	owner.cfg = cfg
+	ref := localAppRef(id)
+	if _, _, err := owner.sessionProject(t.Context(), ref); err == nil || isTargetDeletedError(err) {
+		t.Fatalf("unconfirmed target treated as present or deleted: %v", err)
+	}
+	markStoppedTargetDeleted(t, cfg, id, hubcore.DeletionStateDeleted)
+	if _, _, err := owner.sessionProject(t.Context(), ref); !isTargetDeletedError(err) {
+		t.Fatalf("deleted target = %v", err)
+	}
+}

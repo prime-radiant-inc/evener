@@ -928,7 +928,7 @@ func TestRemoteHubMutationMapsTransportFailures(t *testing.T) {
 func TestRemoteACPPermissionKeepsOptionAndRejectsManager(t *testing.T) {
 	source, calls := newScriptedRemote(t, "host", func(string, json.RawMessage) scriptedReply { return scriptedReply{result: map[string]any{}} })
 	p := appwire.ACPPermissionResolveParams{Ref: testControllerRef, RequestID: "boot.1", OptionID: "allow-once#91"}
-	if err := source.ResolveACPPermission(WithManagerInputCaller(t.Context(), "host:child"), p); err == nil {
+	if err := source.ResolveACPPermission(WithManagerInputCaller(t.Context(), appwire.ManagerView{Ref: "host:child", Manager: true}), p); err == nil {
 		t.Fatal("manager reached remote human endpoint")
 	}
 	if err := source.ResolveACPPermission(t.Context(), p); err != nil {

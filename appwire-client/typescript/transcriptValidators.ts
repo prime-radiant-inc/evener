@@ -127,8 +127,9 @@ function validSessionActor(value: unknown): boolean {
     );
   }
   return (
-    hasOnlyKeys(value, ["kind", "managerRef"]) &&
+    hasOnlyKeys(value, ["kind", "managerRef", "projectManager"]) &&
     (value.kind === "human" || value.kind === "manager") &&
+    (value.projectManager === undefined || (value.kind === "manager" && typeof value.projectManager === "boolean")) &&
     (value.managerRef === undefined || typeof value.managerRef === "string")
   );
 }

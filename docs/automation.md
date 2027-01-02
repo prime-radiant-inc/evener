@@ -160,25 +160,32 @@ The hub can run a task on a timetable, so you don't need `cron` or a CI schedule
 
 ## Manager sessions
 
-A Manager can find, watch and control sessions its hub can reach, including sessions you started separately, sessions on connected hosts and other Managers.
+When starting a native Evener session, select **Start as Manager** under **Advanced** on the web or **Options** → **Agent** on iOS. Choose how much of your work it can supervise:
 
-When starting a native Evener session, select **Start as Manager** under **Advanced** on the web or **Options** → **Agent** on iOS. The hub rejects this option for external ACP harnesses.
+- **Global** (the default for Managers) can manage any session its hub can reach, including other Global Managers and Project Managers.
+- **This project** can manage ordinary sessions and [scheduled jobs](schedules.md#project-managers) in this Evener project. A Project Manager can't manage another Manager, even in the same checkout.
 
-From the command line, use `evener serve --manager` for native Evener or `evener serve --manager --acp-harness <id>` for an installed ACP harness configured for full mode. A one-shot run can't be a Manager.
+Both scopes include connected hosts. Evener groups clones and worktrees by their shared recorded repository. Otherwise the project is specific to a directory on one host. Matching paths on two machines aren't enough. If the hub loses track of a session's project, a Project Manager's watch pauses until the hub can confirm it again.
 
-The choice is permanent for that session. It survives resume, restart and Clear; forks and new sessions don't get it. The session list marks Managers with a chip.
+For example, ask a Project Manager:
 
-For example, ask a native Evener Manager with delegation enabled:
+> Watch the test session on the build host. Every weekday at 8am Pacific, have it summarize the overnight failures. Don't push or merge.
+
+From a shell, use `evener serve --manager` for Global or `evener serve --project-manager` for This project. For an installed full-mode ACP harness, add `--acp-harness <id>` to either command. Only the CLI supports starting an ACP Manager. One-shot runs can't be Managers.
+
+The session list shows the role. Resume, restart and Clear keep it. Forks, delegates and new sessions don't inherit it. Project scope limits the Manager tools. Use a [sandbox](sandboxing.md) to limit what commands can do.
+
+To start an independent worker in a directory you specify, ask a native Evener **Global Manager** with delegation enabled:
 
 > Start a worker in /srv/projects/myapp to fix the failing tests. Tell me when it has a question or finishes.
 
-The worker is an independent session. It can keep running after the Manager's turn ends. A full-mode ACP Manager can supervise existing sessions, but it can't use `delegate` with `hub` to start a worker.
+The worker can keep running after the Manager's turn ends. Only a native Global Manager can use `delegate` with `hub` to start one. Project Managers can still use ordinary delegation and [same-project starts](#sessions-that-start-sessions) where enabled.
 
-A Manager can answer other sessions' questions and approvals, send them messages, stop their work, and archive or delete sessions. Your tool policy still applies, so say what it must not do.
+A Manager can answer questions and decide sandbox approvals for sessions it supervises. It cannot decide ACP permission requests. It can also send messages, stop work, and archive or delete sessions. Your tool policy still applies, so say what the Manager must not do.
 
 <a id="manager-questions-and-fenced-answers"></a>
 
-If it says Manager tools are unavailable, the hub connection dropped; ordinary work continues. A Manager on another machine uses that machine's hub; see [remote Managers](evener-hub-remote-operations.md#remote-manager-and-input-support).
+If the hub connection drops, Manager tools become unavailable and ordinary work continues. A Manager on another machine uses that machine's hub; see [remote Managers](evener-hub-remote-operations.md#managers-on-remote-machines).
 
 The exact tool requests are in the [Manager tool reference](../internal/bundled/skills/operating-evener/references/managers.md).
 

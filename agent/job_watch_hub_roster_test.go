@@ -1820,6 +1820,220 @@ func TestHubRosterWatchSettledRebindDeliversDelta(t *testing.T) {
 	}
 }
 
+func startProjectRoster(t *testing.T, a, b appwire.RosterEvent, fresh ...appwire.RosterEvent) (rosterRebindWatch, *projectWatchPeer) {
+	t.Helper()
+	root, peer := newProjectWatchSession(t, a.Ref)
+	peer.allowed[b.Ref] = true
+	for _, snapshot := range []appwire.SessionWatchUpdate{rosterUpdate(10, true, a, b), rosterUpdate(1, true, fresh...)} {
+		stream := make(chan appwire.SessionWatchUpdate, 1)
+		stream <- snapshot
+		peer.streams <- stream
+	}
+	if _, err := root.configureHubWatchRuntime(t.Context(), map[string]any{"operation": "create", "hub": map[string]any{"scope": "top_level"}}); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := root.jobManager.rosterConsumer()
+	t.Cleanup(func() { root.cancelHubWatch(id) })
+	waitForTestSignal(t, peer.watches, "initial project roster subscription")
+	synctest.Wait()
+	return rosterRebindWatch{root: root, id: id}, peer
+}
+
+func filteredProjectRoster(t *testing.T, a, b appwire.RosterEvent, fresh ...appwire.RosterEvent) (rosterRebindWatch, *projectWatchPeer) {
+	t.Helper()
+	watch, peer := startProjectRoster(t, a, b, fresh...)
+	peer.allowed[a.Ref] = false
+	initial := rosterFrameNotification(t, watch.root)
+	if entries := rosterFrameEntries(t, initial.Notification.WatchSendFrame); len(entries) != 1 || entries[0].Ref != b.Ref {
+		t.Fatalf("queued initial delivered %+v after A left the project", entries)
+	}
+	if err := initial.Watch.settle(); err != nil {
+		t.Fatal(err)
+	}
+	waitForTestSignal(t, peer.watches, "replacement project roster subscription")
+	synctest.Wait()
+	return watch, peer
+}
+
+func TestProjectManagerRosterWatchRecoversMissedDelta(t *testing.T) {
+	t.Parallel()
+	a, b := rosterEntry("local:a", "needs_you"), rosterEntry("remote:b", "needs_you")
+	changed := a
+	changed.Level, changed.Kind = "error", "error"
+	missedDelta := func(t *testing.T, fresh ...appwire.RosterEvent) (rosterRebindWatch, *projectWatchPeer) {
+		t.Helper()
+		watch, peer := startProjectRoster(t, a, b, fresh...)
+		root := watch.root
+		initial := rosterFrameNotification(t, root)
+		if rows := rosterFrameEntries(t, initial.Notification.WatchSendFrame); len(rows) != 2 {
+			t.Fatalf("initial rows=%+v, want A and B", rows)
+		}
+		if err := initial.Watch.settle(); err != nil {
+			t.Fatal(err)
+		}
+		if err := root.jobManager.onHubRoster(watch.id, rosterUpdate(11, false, changed)); err != nil {
+			t.Fatal(err)
+		}
+		peer.failNext = true
+		got, retry, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+		if len(got) != 0 || len(retry) != 1 {
+			t.Errorf("unconfirmed delta: delivered=%d pending=%d", len(got), len(retry))
+		}
+		root.requeueJobNotifications(retry)
+		return watch, peer
+	}
+	t.Run("departure before retry", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			watch, peer := missedDelta(t, b)
+			peer.allowed[a.Ref] = false
+			<-time.After(2 * time.Second)
+			synctest.Wait()
+			root := watch.root
+			if got, retry, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications()); len(got) != 0 || len(retry) != 0 {
+				t.Fatalf("excluded delta: delivered=%d pending=%d", len(got), len(retry))
+			}
+			<-time.After(2 * time.Second)
+			synctest.Wait()
+			frame := rosterFrameNotification(t, root).Notification.WatchSendFrame
+			if rows := rosterFrameEntries(t, frame); len(rows) != 1 || rows[0].Ref != b.Ref || rosterFrameField(frame, "roster_initial: ") == "" {
+				t.Fatalf("replacement rows=%+v, want only B after A left", rows)
+			}
+		})
+	})
+	synctest.Test(t, func(t *testing.T) {
+		watch, _ := missedDelta(t, changed, b)
+		root := watch.root
+		root.HubBindingChanged()
+		synctest.Wait()
+		<-time.After(2 * time.Second)
+		synctest.Wait()
+		recovered := rosterFrameNotification(t, root)
+		frame := recovered.Notification.WatchSendFrame
+		if rows := rosterFrameEntries(t, frame); len(rows) != 1 || !equalRosterEvent(rows[0], changed) || rosterFrameField(frame, "roster_initial: ") != "" {
+			t.Fatalf("recovered rows=%+v, want only A's change=%+v", rows, changed)
+		}
+		watch.settleAndReset(t, recovered)
+		if err := root.jobManager.onHubRoster(watch.id, rosterUpdate(1, true, changed, b)); err != nil {
+			t.Fatal(err)
+		}
+		if got := root.drainJobNotifications(); len(got) != 0 {
+			t.Fatalf("unchanged rebind queued %d notifications", len(got))
+		}
+	})
+}
+
+func TestProjectManagerRosterWatchRechecksQueuedEntriesAndReplacesScope(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		a, b := rosterEntry("local:a", "idle"), rosterEntry("remote:b", "idle")
+		watch, peer := filteredProjectRoster(t, a, b, b)
+		if extra := watch.root.drainJobNotifications(); len(extra) != 0 || !watch.retains(b) || len(peer.ended) != 1 {
+			t.Fatalf("confirmed exclusion: extra notifications=%d, closed streams=%d", len(extra), len(peer.ended))
+		}
+		peer.allowed[b.Ref] = false
+		empty := watch.deliver(t, rosterUpdate(11, true))
+		frame := empty.Notification.WatchSendFrame
+		if rosterFrameField(frame, "roster_initial: ") == "" || len(rosterFrameEntries(t, frame)) != 0 || !watch.retains() {
+			t.Errorf("scope loss did not replace the roster with an empty snapshot: %s", frame)
+		}
+		watch.settleAndReset(t, empty)
+		peer.allowed[b.Ref] = true
+		rebound := watch.deliver(t, rosterUpdate(1, true, b))
+		frame = rebound.Notification.WatchSendFrame
+		if entries := rosterFrameEntries(t, frame); rosterFrameField(frame, "roster_initial: ") == "" || len(entries) != 1 || entries[0].Ref != b.Ref || !watch.retains(b) {
+			t.Fatalf("reconnect did not restore the scoped snapshot: %+v", entries)
+		}
+	})
+}
+
+func TestProjectManagerRosterWatchRebind(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		a, b := rosterEntry("local:a", "idle"), rosterEntry("remote:b", "idle")
+		watch, peer := filteredProjectRoster(t, a, b, b)
+		root := watch.root
+		root.jobManager.resetHubRosterRevision(watch.id)
+		if err := root.jobManager.onHubRoster(watch.id, rosterUpdate(1, true, b)); err != nil {
+			t.Fatal(err)
+		}
+		if got := root.drainJobNotifications(); len(got) != 0 {
+			t.Fatalf("unchanged rebind queued %d notifications", len(got))
+		}
+
+		root.jobManager.resetHubRosterRevision(watch.id)
+		b.RosterInstanceID = "replacement"
+		cleared := watch.deliver(t, rosterUpdate(1, true, b))
+		frame := cleared.Notification.WatchSendFrame
+		if rows := rosterFrameEntries(t, frame); len(rows) != 1 || rows[0].Kind != "new" || rosterFrameField(frame, "roster_initial: ") != "" {
+			t.Fatalf("Clear did not report just the new instance: %+v", rows)
+		}
+		if err := cleared.Watch.settle(); err != nil {
+			t.Fatal(err)
+		}
+
+		// B leaves the project between queueing an update and delivering it.
+		fresh := make(chan appwire.SessionWatchUpdate, 1)
+		fresh <- rosterUpdate(1, true)
+		peer.streams <- fresh
+		b.Level, b.Kind = "error", "error"
+		if err := root.jobManager.onHubRoster(watch.id, rosterUpdate(2, false, b)); err != nil {
+			t.Fatal(err)
+		}
+		peer.allowed[b.Ref] = false
+		if got, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications()); len(got) != 0 {
+			t.Fatal("delivered a worker's delta after it left the project")
+		}
+		<-time.After(2 * time.Second)
+		synctest.Wait()
+		frame = rosterFrameNotification(t, root).Notification.WatchSendFrame
+		if len(rosterFrameEntries(t, frame)) != 0 || rosterFrameField(frame, "roster_initial: ") == "" {
+			t.Fatalf("previously visible worker not cleared: %s", frame)
+		}
+	})
+}
+
+func TestProjectManagerRosterWatchRecoversPartialDelivery(t *testing.T) {
+	t.Parallel()
+	t.Run("owner confirms deletion during recovery", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			a, b := rosterEntry("local:a", "idle"), rosterEntry("remote:b", "idle")
+			watch, peer := filteredProjectRoster(t, a, b, a, b)
+			peer.deleted = a.Ref
+			got, retry, _ := watch.root.filterDeliverableJobNotifications(watch.root.drainJobNotifications())
+			if len(got) != 0 || len(retry) != 0 || !watch.root.jobManager.hubWatchPresent(watch.id) {
+				t.Fatalf("deleted row: delivered=%d pending=%d", len(got), len(retry))
+			}
+		})
+	})
+	synctest.Test(t, func(t *testing.T) {
+		a, b := rosterEntry("local:a", "idle"), rosterEntry("remote:b", "idle")
+		// Neither stream has a delta: the producer always sees both workers.
+		watch, peer := filteredProjectRoster(t, a, b, a, b)
+		root := watch.root
+		got, retry, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+		if len(got) != 0 || len(retry) != 1 {
+			t.Fatalf("continued exclusion: delivered=%d pending=%d", len(got), len(retry))
+		}
+		root.requeueJobNotifications(retry)
+		peer.allowed[a.Ref] = true
+		<-time.After(2 * time.Second)
+		synctest.Wait()
+		n := rosterFrameNotification(t, root)
+		frame := n.Notification.WatchSendFrame
+		if entries := rosterFrameEntries(t, frame); len(entries) != 1 || entries[0].Ref != a.Ref || rosterFrameField(frame, "roster_initial: ") != "" {
+			t.Fatalf("recovery delivered %+v, want only A as a delta", entries)
+		}
+		if err := n.Watch.settle(); err != nil {
+			t.Fatal(err)
+		}
+		<-time.After(2 * time.Second)
+		synctest.Wait()
+		if extra := root.drainJobNotifications(); len(extra) != 0 || len(peer.ended) != 1 {
+			t.Fatalf("unchanged roster: extra notifications=%d, closed streams=%d", len(extra), len(peer.ended))
+		}
+	})
+}
+
 func TestHubRosterWatchRebindDiscoversWorkingWorker(t *testing.T) {
 	t.Parallel()
 	watch := newRosterRebindWatch(t)
@@ -1880,7 +2094,7 @@ func TestHubRosterWatchSupersededRebindKeepsWatch(t *testing.T) {
 		if !root.installHubWatchSubscription(jm, id, cancel, done) {
 			t.Fatal("roster subscription not installed")
 		}
-		go root.consumeHubWatch(life, id, appwire.SessionWatchRequest{Scope: "top_level"}, "local:manager", "manager-instance", currentHubSignal(root), updates, rosterUpdate(1, true, a), done)
+		go root.consumeHubWatch(life, id, appwire.SessionWatchRequest{Scope: "top_level"}, "local:manager", "manager-instance", currentHubSignal(root), hubWatchStream{updates: updates}, rosterUpdate(1, true, a), done)
 		// The consumer captured its binding and is waiting on the stream.
 		synctest.Wait()
 		// A replaced transport wakes the suspended consumer, which rebinds on
@@ -1946,7 +2160,7 @@ func TestHubRosterWatchLateConsumerKeepsWatch(t *testing.T) {
 		if binding == currentHubSignal(root) {
 			t.Fatal("replacement did not install a new binding signal")
 		}
-		go root.consumeHubWatch(base, id, appwire.SessionWatchRequest{Scope: "top_level"}, "local:manager", "manager-instance", binding, updates, rosterUpdate(1, true, a), done)
+		go root.consumeHubWatch(base, id, appwire.SessionWatchRequest{Scope: "top_level"}, "local:manager", "manager-instance", binding, hubWatchStream{updates: updates}, rosterUpdate(1, true, a), done)
 		synctest.Wait()
 		jm.mu.Lock()
 		_, cfg, live := jm.watchConfigByIDLocked(id)
@@ -1987,7 +2201,7 @@ func TestHubRosterWatchSupersededStateEndKeepsWatch(t *testing.T) {
 		if !root.installHubWatchSubscription(jm, id, cancel, done) {
 			t.Fatal("roster subscription not installed")
 		}
-		go root.consumeHubWatch(base, id, appwire.SessionWatchRequest{Scope: "top_level"}, "local:manager", "manager-instance", currentHubSignal(root), updates, rosterUpdate(1, true, a), done)
+		go root.consumeHubWatch(base, id, appwire.SessionWatchRequest{Scope: "top_level"}, "local:manager", "manager-instance", currentHubSignal(root), hubWatchStream{updates: updates}, rosterUpdate(1, true, a), done)
 		// The consumer's state read is in flight when the handoff cancels it.
 		<-peer.entered
 		root.cancelHubWatch(id)
@@ -2035,7 +2249,7 @@ func TestHubRosterWatchReconnectDuringStateKeepsWatch(t *testing.T) {
 		if !root.installHubWatchSubscription(jm, id, cancel, done) {
 			t.Fatal("roster subscription not installed")
 		}
-		go root.consumeHubWatch(base, id, appwire.SessionWatchRequest{Scope: "top_level"}, "local:manager", "manager-instance", currentHubSignal(root), updates, rosterUpdate(1, true, a), done)
+		go root.consumeHubWatch(base, id, appwire.SessionWatchRequest{Scope: "top_level"}, "local:manager", "manager-instance", currentHubSignal(root), hubWatchStream{updates: updates}, rosterUpdate(1, true, a), done)
 		// The state check is in flight when the transport reconnects.
 		<-first.entered
 		root.SetHubClient(fresh)

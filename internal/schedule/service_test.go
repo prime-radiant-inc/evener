@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/appwire"
 )
 
 func newService(t *testing.T, def *Definition, js *JobState) (*Service, *harness) {
@@ -24,6 +26,170 @@ func validInput() JobInput {
 	return JobInput{
 		Name: "morning", Cron: "0 9 * * *", Timezone: "UTC", Session: SessionSticky,
 		Model: "model", CWD: "/tmp", Prompt: "run",
+	}
+}
+
+var (
+	projectA = appwire.SessionCallerScope{Repository: "example.org/a"}
+	projectB = appwire.SessionCallerScope{Directory: "checkout", Host: appwire.LocalSourceID}
+)
+
+func TestProjectOperationsUseTargetsAndPersistScope(t *testing.T) {
+	def := testDef("operator")
+	svc, h := newService(t, &def, &JobState{LastSlot: baseNow.Add(-time.Hour)})
+	h.ad.projects = map[string]appwire.SessionCallerScope{"/tmp": projectA, "/other": projectB, "remote:s2": projectB, "local:s1": projectA}
+	a, b := WithProject(h.ctx, projectA), WithProject(h.ctx, projectB)
+	in := validInput()
+	in.Session, in.CWD = "remote:s2", "/tmp"
+	if _, err := svc.Create(a, in); err == nil {
+		t.Fatal("cwd overrode the explicit target")
+	}
+	foreign, err := svc.Create(b, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := foreign.Definition.ID
+	views, _, err := svc.ListWithWarnings(a)
+	if err != nil || len(views) != 1 || views[0].Definition.ID != h.id {
+		t.Fatalf("views = %+v, err = %v", views, err)
+	}
+	if _, err := svc.Get(a, id); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("foreign get = %v", err)
+	}
+	if _, err := svc.Runs(a, id, 1, 0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("foreign runs = %v", err)
+	}
+	if err := svc.Update(a, id, validInput()); err == nil {
+		t.Fatal("imported foreign job")
+	}
+	in.Session, in.CWD = SessionFresh, "/other"
+	if err := svc.Update(a, h.id, in); err == nil {
+		t.Fatal("exported local job")
+	}
+	h.ad.targets["remote:s2"] = Target{Exists: true}
+	if _, err := svc.RunNow(a, id); err == nil || len(h.ad.starts) != 0 {
+		t.Fatalf("foreign run = %v, starts = %+v", err, h.ad.starts)
+	}
+	if err := svc.Delete(a, id); err == nil {
+		t.Fatal("deleted foreign job")
+	}
+	if err := svc.Update(a, h.id, validInput()); err != nil {
+		t.Fatal(err)
+	}
+	view, err := svc.Get(a, h.id)
+	if err != nil || view.Definition.CreatedBy != def.CreatedBy || view.Definition.Session != SessionSticky {
+		t.Fatalf("replacement = %+v, err = %v", view, err)
+	}
+	if _, err := svc.RunNow(a, h.id); err != nil || len(h.ad.creates) != 1 || !h.state(t).LastSlot.Equal(baseNow.Add(-time.Hour)) {
+		t.Fatalf("manual launch = %+v, err = %v", h.ad.creates, err)
+	}
+	if err := h.store.Save(emptyState()); err != nil {
+		t.Fatal(err)
+	}
+	svc = NewService(h.dir, h.store, NewLoop(h.dir, h.store, h.ad))
+	h.ad.projects["/tmp"], h.ad.projects["remote:s2"] = projectB, projectA
+	if _, err := svc.Get(b, h.id); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("replacement lost original scope: %v", err)
+	}
+	if _, err := svc.Get(a, id); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("created job lost original scope: %v", err)
+	}
+	if _, err := svc.Get(h.ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	h.ad.projects["remote:s2"] = projectB
+	if err := svc.Delete(b, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProjectViewsFilterBeforePagingAndRejectForeignWork(t *testing.T) {
+	def := testDef("retargeted")
+	def.Session = SessionFresh
+	for _, live := range []string{"pending", "active"} {
+		t.Run(live, func(t *testing.T) {
+			js := &JobState{TargetSession: "remote:old", FailStreak: 2,
+				Runs:    []Run{{Ref: "remote:old"}, {Ref: "local:manager"}, {Ref: "local:mine", RunID: "r2"}, {}, {Ref: "local:mine", RunID: "r1"}},
+				Notices: []Notice{{Ref: "remote:old"}, {Ref: "local:mine"}}}
+			if live == "pending" {
+				js.Pending = &PendingAttempt{Ref: "remote:old"}
+			} else {
+				js.ActiveRun = runningRun(baseNow, baseNow)
+				js.ActiveRun.Ref = "remote:old"
+			}
+			svc, h := newService(t, &def, js)
+			h.ad.projects = map[string]appwire.SessionCallerScope{"/tmp": projectA, "remote:old": projectB, "local:mine": projectA, "local:manager": projectA}
+			h.ad.manager = "local:manager"
+			ctx := WithProject(h.ctx, projectA)
+			view, err := svc.Get(ctx, h.id)
+			if err != nil || view.Pending != nil || view.ActiveRun != nil || view.TargetSession != "" || view.FailStreak != 0 || view.LastRun == nil || view.LastRun.RunID != "r2" || view.LastNotice == nil || view.LastNotice.Ref != "local:mine" {
+				t.Fatalf("scoped view = %+v, err = %v", view, err)
+			}
+			page, err := svc.Runs(ctx, h.id, 1, 1)
+			if err != nil || len(page) != 1 || page[0].RunID != "r1" {
+				t.Fatalf("scoped page = %+v, err = %v", page, err)
+			}
+			if err := svc.Update(ctx, h.id, validInput()); err == nil {
+				t.Fatal("changed job affecting foreign work")
+			}
+			if _, err := svc.RunNow(ctx, h.id); err == nil {
+				t.Fatal("ran job over foreign work")
+			}
+			if err := svc.Delete(ctx, h.id); err == nil {
+				t.Fatal("removed job affecting foreign work")
+			}
+			view, err = svc.Get(h.ctx, h.id)
+			if err != nil || view.Definition.Session != SessionFresh || view.LastRun.Ref != "remote:old" || len(h.ad.interrupts)+len(h.ad.creates) != 0 {
+				t.Fatalf("unexpected changes: %+v, %v", view, err)
+			}
+		})
+	}
+}
+
+func TestProjectSeesAutoPauseAfterHistoryPruning(t *testing.T) {
+	def := testDef("operator")
+	def.KeepRuns = 1
+	svc, h := newService(t, &def, &JobState{LastSlot: baseNow.Add(-time.Hour)})
+	h.ad.projects = map[string]appwire.SessionCallerScope{def.CWD: projectA}
+	h.ad.createFn = func(LaunchInput) (LaunchResult, error) { return LaunchResult{}, ErrLaunchRejected }
+	ctx := WithProject(h.ctx, projectA)
+	for i := 0; i <= failStreakLimit; i++ {
+		h.ad.setNow(baseNow.Add(time.Duration(i) * time.Hour))
+		mustTick(t, h)
+	}
+	if js := h.state(t); len(h.ad.creates) != failStreakLimit || len(js.Runs) != 1 || js.PausedBy != PausedByFailStreak {
+		t.Fatalf("launches=%d state=%+v", len(h.ad.creates), js)
+	}
+	view, err := svc.Get(ctx, h.id)
+	if err != nil || view.PausedBy != PausedByFailStreak || view.LastRun == nil || view.LastRun.Status != StatusFailed {
+		t.Fatalf("project view=%+v err=%v", view, err)
+	}
+	if err := svc.SetEnabled(ctx, h.id, true); err != nil {
+		t.Fatal(err)
+	}
+	views, _, err := svc.ListWithWarnings(ctx)
+	if err != nil || len(views) != 1 || views[0].PausedBy != "" || views[0].FailStreak != 0 {
+		t.Fatalf("enabled views=%+v err=%v", views, err)
+	}
+}
+
+func TestProjectReadsRequireVerifiableStickyState(t *testing.T) {
+	def := testDef("sticky")
+	svc, h := newService(t, &def, &JobState{TargetSession: "remote:old"})
+	h.ad.projects = map[string]appwire.SessionCallerScope{"/tmp": projectA, "local:s1": projectA, "remote:old": projectB}
+	ctx := WithProject(h.ctx, projectA)
+	explicit := testDef("explicit")
+	explicit.Session = "local:s1"
+	h.rewriteDefinition(t, explicit, baseNow)
+	if err := os.WriteFile(filepath.Join(h.dir, "state.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	views, _, err := svc.ListWithWarnings(ctx)
+	if err != nil || len(views) != 1 || views[0].Definition.ID != explicit.ID {
+		t.Fatalf("visible jobs = %+v, err = %v", views, err)
+	}
+	if _, err := svc.Get(ctx, h.id); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unverified binding: %v", err)
 	}
 }
 
@@ -48,6 +214,62 @@ func TestCreateMintsIDAndWritesDefinition(t *testing.T) {
 	js := h.stateFor(t, view.Definition.ID)
 	if js == nil || js.PausedBy != "" || !js.LastSlot.Equal(baseNow) {
 		t.Fatalf("state = %+v", js)
+	}
+}
+
+func TestProjectRecoversStickyRunAtCreationTime(t *testing.T) {
+	for _, edit := range []string{"unchanged", "changed launch", "disabled"} {
+		t.Run(edit, func(t *testing.T) {
+			seed := testDef("seed")
+			seed.Enabled = false
+			svc, h := newService(t, &seed, nil)
+			h.ad.projects = map[string]appwire.SessionCallerScope{"/tmp": projectA, "local:s1": projectA}
+			ctx := WithProject(h.ctx, projectA)
+			in := validInput()
+			view, err := svc.Create(ctx, in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := view.Definition.ID
+			h.ad.createFn = func(LaunchInput) (LaunchResult, error) { return LaunchResult{}, context.DeadlineExceeded }
+			if _, err := svc.RunNow(ctx, id); !errors.Is(err, context.DeadlineExceeded) || len(h.ad.creates) != 1 {
+				t.Fatalf("RunNow: err=%v launches=%+v", err, h.ad.creates)
+			}
+			switch edit {
+			case "changed launch":
+				in.Model = "another-model"
+				err = svc.Update(ctx, id, in)
+			case "disabled":
+				err = svc.SetEnabled(ctx, id, false)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.ad.launchFn = func(key string) (LaunchResult, string, error) {
+				if key != h.ad.creates[0].ClientMutationID {
+					t.Fatalf("unexpected creation key %q", key)
+				}
+				return LaunchResult{Ref: "local:s1", TurnID: "accepted"}, "initial", nil
+			}
+			h.loop = NewLoop(h.dir, h.store, h.ad)
+			h.ad.setNow(baseNow.Add(time.Minute))
+			mustTick(t, h)
+			js := h.stateFor(t, id)
+			if js.ActiveRun == nil || js.ActiveRun.TurnID != "accepted" || js.Pending != nil {
+				t.Fatalf("recovered state=%+v", js)
+			}
+			if edit != "unchanged" {
+				if js.TargetSession != "" {
+					t.Fatalf("edited job inherited %q", js.TargetSession)
+				}
+				return
+			}
+			h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
+			mustTick(t, h)
+			if _, err := h.loop.RunNow(ctx, id); err != nil || len(h.ad.creates) != 1 || len(h.ad.starts) != 1 || h.ad.starts[0].Ref != "local:s1" {
+				t.Fatalf("next run: err=%v launches=%+v starts=%+v binding=%q", err, h.ad.creates, h.ad.starts, js.TargetSession)
+			}
+		})
 	}
 }
 

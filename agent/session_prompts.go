@@ -343,6 +343,7 @@ func (s *Session) buildPromptData(env execenv.ExecutionEnvironment) (promptData,
 	data.DelegationAllowance = s.delegationAllowance
 	data.CanDelegate = s.canPromptDelegation()
 	data.ManagerEnabled = s.hub.Enabled()
+	data.ProjectManager = s.hub.Enabled() && s.cfg.ProjectManager
 	data.ManagerDiscovery = s.hub.Enabled() && s.reg.Get("job_list") != nil
 	data.ManagerStatus = s.hub.Enabled() && s.reg.Get("job_status") != nil
 	data.WorktreeDisposeOnly = s.worktreeDisposeOnlySurface()

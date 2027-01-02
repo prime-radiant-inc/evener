@@ -18,6 +18,12 @@ A job normally uses the same session every time, so it remembers earlier runs. Y
 
 If you use a session you also work in, a scheduled run **interrupts whatever it's doing**. It waits if the session has a question or approval open for you.
 
+## Project Managers
+
+Ask a [Project Manager](automation.md#manager-sessions) to schedule work for its project. It can also inspect, change, run or delete existing jobs for that project, including ones you created. It can't target another Manager. For a session on a connected host, give it the session link. New scheduled sessions start on the Manager's own hub.
+
+When a Project Manager creates or replaces a job, the hub saves the project with the job. The schedule still runs after the Manager exits. **Run now** leaves the definition and next scheduled time alone.
+
 ## Check, pause or delete a job
 
 `/schedules` shows each job's next run, its last result and its history. Turn off **Enabled** to pause a job. Deleting a job also cancels a run in progress. To change the task or the time, ask Evener.
@@ -29,6 +35,7 @@ Results stay on this page and in the session. A failed run doesn't appear under 
 - **The machine was asleep or off.** When the hub is back it runs the latest missed time, if that was less than six hours ago. Earlier ones are skipped.
 - **The last run was still going.** The new one is skipped. A run is stopped after 45 minutes.
 - **It failed five times in a row.** The job pauses. Fix the cause, then turn **Enabled** back on.
+- **The project changed.** A `project_mismatch` result means the target no longer matches the job's saved project. Check the target session and the launch directory. Future runs resume when they match again. To deliberately change projects, ask a Global Manager to replace the job or edit its definition yourself.
 
 You can ask Evener to change the six-hour and 45-minute limits. For anything else, ask it why the job didn't run, or run `evener doctor schedules` on the hub's machine.
 

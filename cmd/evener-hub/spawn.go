@@ -291,6 +291,7 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 	// A start-time property, assigned here rather than read from launch config:
 	// only a start request can grant it, and the daemon persists it itself.
 	req.Resolved.Manager = req.Manager
+	req.Resolved.ProjectManager = req.ProjectManager
 	applyHubAPILogDefault(&req.Resolved, h.Cfg.APILog)
 	req.RunDir = h.RunDir
 	if req.Resolved.Effective.AppReplaySize != nil {
@@ -628,6 +629,7 @@ func buildResumeArgs(req hubcore.ResumeRequest) []string {
 	// already exists; rendering it here would let a resume re-decide a start-time
 	// property the session already owns.
 	resumeResolved.Manager = false
+	resumeResolved.ProjectManager = false
 	// Session spawning is a fresh-launch capability. The resumed daemon restores
 	// the persisted state of an existing session, so a resume never re-decides it
 	// or forwards the startup flag.

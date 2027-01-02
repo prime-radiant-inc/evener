@@ -278,14 +278,14 @@ type boundSessionOperations struct {
 
 type sessionBindingContextKey struct{}
 
-func sessionInputProof(ctx context.Context, callerRef string) (*appwire.SessionActorProof, error) {
+func sessionInputProof(ctx context.Context, caller appwire.ManagerView) (*appwire.SessionActorProof, error) {
 	binding, ok := ctx.Value(sessionBindingContextKey{}).(appwire.SessionBinding)
-	if !ok || binding.BindingID == "" || binding.Ref != callerRef {
+	if !ok || binding.BindingID == "" || binding.Ref != caller.Ref {
 		return nil, appwire.InvalidRequest("authenticated session binding is required")
 	}
 	// The target source fills BindingID from the connection it actually uses.
 	// This binding only authenticates the caller at the hub boundary.
-	return &appwire.SessionActorProof{CallerRef: callerRef, Actor: appwire.SessionActor{Kind: "manager"}}, nil
+	return &appwire.SessionActorProof{CallerRef: caller.Ref, Actor: appwire.SessionActor{Kind: "manager", ProjectManager: caller.ProjectManager}}, nil
 }
 
 func (o *sessionOperations) install() {
@@ -329,7 +329,7 @@ func (o *sessionOperations) registerRemoteInput() {
 		// The authenticated peer admits its own Manager. Qualify that caller so
 		// the target's saved actor cannot be mistaken for a session on this hub.
 		caller.SourceID = peer
-		proof := &appwire.SessionActorProof{CallerRef: caller.String(), Actor: appwire.SessionActor{Kind: "manager"}}
+		proof := &appwire.SessionActorProof{CallerRef: caller.String(), Actor: appwire.SessionActor{Kind: "manager", ProjectManager: input.ProjectManager}}
 		decode := func(out any) error {
 			decoder := json.NewDecoder(bytes.NewReader(input.Params))
 			decoder.DisallowUnknownFields()
@@ -434,7 +434,10 @@ func (b *boundSessionOperations) localCaller() (appwire.ManagerView, error) {
 	if err != nil {
 		return appwire.ManagerView{}, err
 	}
-	return appwire.ManagerView{Ref: thread.Evener.Ref, InstanceID: thread.Evener.InstanceID, Manager: thread.Evener.Manager}, nil
+	return appwire.ManagerView{
+		Ref: thread.Evener.Ref, InstanceID: thread.Evener.InstanceID,
+		Manager: thread.Evener.Manager, ProjectManager: thread.Evener.ProjectManager,
+	}, nil
 }
 
 func (b *boundSessionOperations) Invoke(ctx context.Context, request appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
@@ -523,17 +526,47 @@ func (o *sessionOperations) Invoke(ctx context.Context, caller appwire.ManagerVi
 	if !caller.Manager {
 		return response, appwire.InvalidRequest("session is not a Manager")
 	}
-	ctx = appsource.WithManagerInputCaller(ctx, caller.Ref)
-	response.Actor = appwire.SessionActor{Kind: "manager", ManagerRef: caller.Ref}
+	ctx = appsource.WithManagerInputCaller(ctx, caller)
+	response.Actor = appwire.SessionActor{Kind: "manager", ManagerRef: caller.Ref, ProjectManager: caller.ProjectManager}
 	var proof *appwire.SessionActorProof
 	if request.Start != nil || request.Queue != nil || request.Steer != nil || request.Control != nil {
-		proof, err = sessionInputProof(ctx, caller.Ref)
+		proof, err = sessionInputProof(ctx, caller)
 		if err != nil {
 			return response, err
 		}
 	}
+	if request.WatchTargets != nil {
+		check, err := o.managerTargetFilter(ctx, caller)
+		if err != nil {
+			return response, err
+		}
+		for _, ref := range request.WatchTargets {
+			allowed, err := check(ref)
+			// Single watches retire on deletion and pause on uncertainty.
+			// A roster can still deliver its confirmed entries.
+			if err != nil && len(request.WatchTargets) == 1 {
+				if o.ownerConfirmsDeletion(ctx, ref) {
+					return response, targetDeletedError(ref, "")
+				}
+				return response, err
+			}
+			if allowed {
+				response.WatchTargets = append(response.WatchTargets, ref)
+			}
+		}
+		return response, nil
+	}
+	// Discovery filters its own rows and the scheduler checks both definitions
+	// and actual work targets. Model listings have no session target.
+	if caller.ProjectManager && request.Discover == nil && request.Schedule == nil && request.Models == nil {
+		allowed, err := o.projectOperationTargets(ctx, caller, request)
+		if err != nil {
+			return response, err
+		}
+		ctx = context.WithValue(ctx, projectTargetsKey{}, allowed)
+	}
 	if request.Discover != nil {
-		discovery, err := o.discover(ctx, *request.Discover)
+		discovery, err := o.discover(ctx, caller, *request.Discover)
 		if err != nil {
 			return response, err
 		}
@@ -598,13 +631,18 @@ func (o *sessionOperations) Invoke(ctx context.Context, caller appwire.ManagerVi
 			response.FollowUps = []appwire.SessionStatusFollowUp{{Tool: "job_list", Arguments: appwire.SessionStatusArguments{Hub: appwire.SessionStatusTarget{Mode: "tasks", Ref: request.Tasks.Ref, Offset: *page.NextOffset, Limit: request.Tasks.Limit, Snapshot: page.Snapshot}}}}
 		}
 	} else if request.Job != nil {
-		job, err := hubJobsGet(ctx, o.cfg, o.sources, *request.Job)
+		job, err := o.managerJob(ctx, *request.Job)
 		if err != nil {
 			return response, err
 		}
 		response.Job = &job
 		response.FollowUps = []appwire.SessionStatusFollowUp{{Tool: "read_transcript", Arguments: appwire.SessionStatusArguments{Hub: appwire.SessionStatusTarget{Ref: request.Job.Ref, JobID: request.Job.JobID}}}}
 	} else if request.JobOutput != nil {
+		if caller.ProjectManager {
+			if _, err := o.managerJob(ctx, appwire.JobsGetParams{Ref: request.JobOutput.Ref, JobID: request.JobOutput.JobID}); err != nil {
+				return response, err
+			}
+		}
 		output, err := hubJobsOutput(ctx, o.cfg, o.sources, *request.JobOutput)
 		if err != nil {
 			return response, err
@@ -708,7 +746,7 @@ func (o *sessionOperations) Invoke(ctx context.Context, caller appwire.ManagerVi
 		}
 		response.Stop = &stop
 	} else if request.Schedule != nil {
-		sched, err := handleScheduleArm(appsource.WithManagerInputCaller(ctx, ""), o.schedules, caller, *request.Schedule)
+		sched, err := handleScheduleArm(appsource.WithManagerInputCaller(ctx, appwire.ManagerView{}), o.schedules, caller, *request.Schedule)
 		if err != nil {
 			return response, err
 		}
@@ -750,6 +788,9 @@ func (o *sessionOperations) fetch(ctx context.Context, request appwire.SessionFe
 		return appwire.SessionFetchResponse{}, err
 	}
 	journal, journalKnown := o.canonicalItemStore().journalTarget(requestedCursor.Token)
+	if allowed := projectTargets(ctx); allowed != nil && journal != "" && !allowed(managerOwnerRef(request.Ref, localAppRef(journal))) {
+		return appwire.SessionFetchResponse{}, appwire.InvalidRequest("transcript owner is not confirmed in this project")
+	}
 	switch cursor.Origin {
 	case appitempaging.FetchCursorOriginServingDaemon:
 		read, err := o.read(ctx, appwire.ThreadReadParams{Ref: request.Ref, FetchCursor: validationCursor}, false)

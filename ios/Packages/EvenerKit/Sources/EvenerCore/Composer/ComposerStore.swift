@@ -229,7 +229,7 @@ public final class ComposerStore {
     @ObservationIgnored private let draftWrites = DraftWriter()
     /// The queue can drop a promoted entry before the session names its steer.
     /// Keep the sender for the preview only, keyed by the promotion's own id.
-    @ObservationIgnored private var promotedSenders: [String: String] = [:]
+    @ObservationIgnored private var promotedSenders: [String: SessionActor] = [:]
     /// Hears the id of a message the person took back that provably never left
     /// this phone.
     @ObservationIgnored var onTakenBack: (@MainActor (String) -> Void)?
@@ -551,10 +551,10 @@ public final class ComposerStore {
     public var pendingInputs: [PendingInput] {
         var inputs = runtime.pendingInputs(for: ref)
         guard !promotedSenders.isEmpty else { return inputs }
-        var visible: [String: String] = [:]
+        var visible: [String: SessionActor] = [:]
         for index in inputs.indices where inputs[index].promotedEntryId != nil {
             let id = inputs[index].id
-            inputs[index].promotedManagerRef = promotedSenders[id]
+            inputs[index].promotedSender = promotedSenders[id]
             visible[id] = promotedSenders[id]
         }
         promotedSenders = visible
@@ -885,7 +885,7 @@ public final class ComposerStore {
             composerMentions: restorable?.mentions,
             barrier: barrier
         )
-        promotedSenders[record.clientMutationId] = row.managerRef
+        promotedSenders[record.clientMutationId] = row.actor
         return record
     }
 

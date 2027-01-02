@@ -166,6 +166,10 @@ func (s *Server) metersMovedAtRestLocked() bool {
 // absent-means-no-update rule (reducer.ts) treats an omitted field as "keep
 // the prior value", so a client showing "question waiting" would never see
 // it clear if this only stamped true and left false off.
+//
+// The same envelope sample supplies the pending question's observation
+// identity, so a live question matches the snapshot that replays it without
+// carrying any question content on the status frame.
 func (s *Server) stampAskPendingOnStatusChange(method string, params any) any {
 	if method != appwire.NotifyThreadStatusChanged {
 		return params
@@ -174,8 +178,16 @@ func (s *Server) stampAskPendingOnStatusChange(method string, params any) any {
 	if !ok {
 		return params
 	}
-	pending := s.envelopeAskPending()
+	s.mu.RLock()
+	pending := s.appEnvelope.PendingQuestion != nil
+	state := s.appEnvelope.PendingAsk
+	questionID := ""
+	if pending && state != nil {
+		questionID = appwire.QuestionObservationEntryID(appwire.EvenerThread{PendingAsk: state})
+	}
+	s.mu.RUnlock()
 	status.AskPending = &pending
+	status.PendingQuestionID = questionID
 	return status
 }
 

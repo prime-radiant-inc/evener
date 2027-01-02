@@ -154,7 +154,8 @@ type threadEnvelope struct {
 	// Manager is the session's start-time Manager property, persisted in its
 	// meta. Like Access it is fixed when the session starts, so the seed at
 	// identity install is the sample that matters: nothing can move it later.
-	Manager bool
+	Manager        bool
+	ProjectManager bool
 	// SessionSpawning is the session's persisted start-time child-session
 	// spawning allowance, sampled beside Manager from its meta.
 	SessionSpawning bool
@@ -641,6 +642,7 @@ func (s *Server) refreshFacets(facets envelopeFacet) {
 			next.LastMessage = meta.LastMessage
 			next.Access = appwire.SessionAccess(meta.Config.Sandbox, meta.Config.SandboxNet)
 			next.Manager = meta.Manager
+			next.ProjectManager = meta.ProjectManager
 			next.SessionSpawning = meta.Config.SessionSpawning
 			next.DisableMemory = meta.Config.DisableMemory
 			next.NonInteractive = meta.Config.NonInteractive
@@ -849,6 +851,7 @@ func (e *threadEnvelope) assign(facets envelopeFacet, next threadEnvelope, cwdSt
 		e.LastMessage = next.LastMessage
 		e.Access = next.Access
 		e.Manager = next.Manager
+		e.ProjectManager = next.ProjectManager
 		e.SessionSpawning = next.SessionSpawning
 		e.DisableMemory = next.DisableMemory
 		e.NonInteractive = next.NonInteractive

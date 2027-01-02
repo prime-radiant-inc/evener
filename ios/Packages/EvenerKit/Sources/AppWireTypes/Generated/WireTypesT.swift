@@ -3436,6 +3436,8 @@ public struct ThreadStartParams: Codable, Hashable, Sendable {
     /// reach. It is a start-time property, not a setting: the daemon persists it
     /// with the session, so a resume keeps it and nothing can turn it off.
     public var manager: Bool
+    /// ProjectManager limits a Manager to its own Evener project. Requires Manager.
+    public var projectManager: Bool
     /// ConfigOptions carries the harness config option values the client chose
     /// for an ACP harness launch. Empty for native Evener launches.
     public var configOptions: [HarnessConfigOptionChoice]
@@ -3455,6 +3457,7 @@ public struct ThreadStartParams: Codable, Hashable, Sendable {
         nonInteractive: Bool? = nil,
         launchOverrides: LaunchConfigLayer? = nil,
         manager: Bool = false,
+        projectManager: Bool = false,
         configOptions: [HarnessConfigOptionChoice] = [],
         clientMutationId: String = ""
     ) {
@@ -3469,6 +3472,7 @@ public struct ThreadStartParams: Codable, Hashable, Sendable {
         self.nonInteractive = nonInteractive
         self.launchOverrides = launchOverrides
         self.manager = manager
+        self.projectManager = projectManager
         self.configOptions = configOptions
         self.clientMutationId = clientMutationId
     }
@@ -3485,6 +3489,7 @@ public struct ThreadStartParams: Codable, Hashable, Sendable {
         case nonInteractive
         case launchOverrides
         case manager
+        case projectManager
         case configOptions
         case clientMutationId
     }
@@ -3506,6 +3511,7 @@ public struct ThreadStartParams: Codable, Hashable, Sendable {
         self.nonInteractive = try container.decodeIfPresent(Bool.self, forKey: .nonInteractive)
         self.launchOverrides = try container.decodeIfPresent(LaunchConfigLayer.self, forKey: .launchOverrides)
         self.manager = try container.decodeIfPresent(Bool.self, forKey: .manager) ?? false
+        self.projectManager = try container.decodeIfPresent(Bool.self, forKey: .projectManager) ?? false
         self.configOptions = try container.decodeIfPresent([HarnessConfigOptionChoice].self, forKey: .configOptions) ?? []
         self.clientMutationId = try container.decodeIfPresent(String.self, forKey: .clientMutationId) ?? ""
     }
@@ -3538,6 +3544,9 @@ public struct ThreadStartParams: Codable, Hashable, Sendable {
         try container.encodeIfPresent(self.launchOverrides, forKey: .launchOverrides)
         if self.manager {
             try container.encode(self.manager, forKey: .manager)
+        }
+        if self.projectManager {
+            try container.encode(self.projectManager, forKey: .projectManager)
         }
         if !self.configOptions.isEmpty {
             try container.encode(self.configOptions, forKey: .configOptions)
@@ -3776,6 +3785,12 @@ public struct ThreadStatusChangedParams: Codable, Hashable, Sendable {
     /// waiting": a client that cleared the flag on absence would stop showing a
     /// question the hydrate legitimately gave it.
     public var askPending: Bool?
+    /// PendingQuestionID is the opaque observation identity of the pending
+    /// set described by AskPending. A Manager watch derives the same identity
+    /// from pendingAsk.revision on a snapshot, so reconnecting does not count
+    /// a live question twice. The ID carries no question text and is absent
+    /// when no question is pending or the producer lacks pending-ask state.
+    public var pendingQuestionId: String
     /// AwaitingAnswer carries EvenerThread.AwaitingAnswer — the agent ended its
     /// turn awaiting the human's reply — for the same reason AskPending rides
     /// along: it is otherwise snapshot-only, and it clears at a turn boundary,
@@ -3836,6 +3851,7 @@ public struct ThreadStatusChangedParams: Codable, Hashable, Sendable {
         status: ThreadStatus = ThreadStatus(),
         failedToolCalls: Int? = nil,
         askPending: Bool? = nil,
+        pendingQuestionId: String = "",
         awaitingAnswer: Bool? = nil,
         capabilities: ThreadCapabilities? = nil,
         activeTurnId: String = "",
@@ -3847,6 +3863,7 @@ public struct ThreadStatusChangedParams: Codable, Hashable, Sendable {
         self.status = status
         self.failedToolCalls = failedToolCalls
         self.askPending = askPending
+        self.pendingQuestionId = pendingQuestionId
         self.awaitingAnswer = awaitingAnswer
         self.capabilities = capabilities
         self.activeTurnId = activeTurnId
@@ -3860,6 +3877,7 @@ public struct ThreadStatusChangedParams: Codable, Hashable, Sendable {
         case status
         case failedToolCalls
         case askPending
+        case pendingQuestionId
         case awaitingAnswer
         case capabilities
         case activeTurnId
@@ -3878,6 +3896,7 @@ public struct ThreadStatusChangedParams: Codable, Hashable, Sendable {
         self.status = try container.decodeIfPresent(ThreadStatus.self, forKey: .status) ?? ThreadStatus()
         self.failedToolCalls = try container.decodeIfPresent(Int.self, forKey: .failedToolCalls)
         self.askPending = try container.decodeIfPresent(Bool.self, forKey: .askPending)
+        self.pendingQuestionId = try container.decodeIfPresent(String.self, forKey: .pendingQuestionId) ?? ""
         self.awaitingAnswer = try container.decodeIfPresent(Bool.self, forKey: .awaitingAnswer)
         self.capabilities = try container.decodeIfPresent(ThreadCapabilities.self, forKey: .capabilities)
         self.activeTurnId = try container.decodeIfPresent(String.self, forKey: .activeTurnId) ?? ""
@@ -3892,6 +3911,9 @@ public struct ThreadStatusChangedParams: Codable, Hashable, Sendable {
         try container.encode(self.status, forKey: .status)
         try container.encodeIfPresent(self.failedToolCalls, forKey: .failedToolCalls)
         try container.encodeIfPresent(self.askPending, forKey: .askPending)
+        if !self.pendingQuestionId.isEmpty {
+            try container.encode(self.pendingQuestionId, forKey: .pendingQuestionId)
+        }
         try container.encodeIfPresent(self.awaitingAnswer, forKey: .awaitingAnswer)
         try container.encodeIfPresent(self.capabilities, forKey: .capabilities)
         if !self.activeTurnId.isEmpty {

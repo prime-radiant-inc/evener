@@ -502,6 +502,7 @@ func (s *Session) metaWithNotes(human, agentNote string, urls []schema.SessionUR
 		CheapModel:               s.profile.CheapModelRefString(),
 		VisionModel:              s.cfg.VisionModel,
 		Manager:                  s.cfg.Manager,
+		ProjectManager:           s.cfg.ProjectManager,
 		Config:                   s.cfg.toSnapshot(),
 		EnvInfo:                  s.envInfo,
 		CreatedAt:                s.createdAt,

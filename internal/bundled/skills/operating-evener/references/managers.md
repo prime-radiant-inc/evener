@@ -4,15 +4,22 @@ The exact requests a Manager session can make: discovering and watching other se
 
 ## Who is a Manager
 
-A session is a Manager only if it started as one: **Start as Manager** in the new-session form, `evener serve --manager`, or `manager: true` in AppWire `thread/start`. It cannot be added or removed later. It survives resume, restart and Clear; forks and new sessions do not inherit it. A one-shot `evener` run cannot be a Manager. The role can't be granted by tool arguments.
+A session is a Manager only if it started as one. Choose **Start as Manager** in the new-session form, then choose a scope:
 
-A Manager reaches sessions through its own hub, including connected hosts and other Managers. On another machine, that is that machine's hub. The session's tool policy still applies to every call. If the hub connection drops, Manager calls report unavailable and ordinary work continues.
+- **Global** (default): `evener serve --manager` or `manager: true` in AppWire `thread/start`. You can supervise sessions your hub can reach, including both kinds of Manager.
+- **This project**: `evener serve --project-manager` or `manager: true` with `projectManager: true`. You can supervise ordinary sessions in your current Evener project, including on connected hosts with the same recorded repository. Without one, the host and canonical project directory must match. You cannot supervise another Manager.
+
+Resume, restart and Clear preserve the role and scope. Forks, delegates and new sessions do not inherit them. A one-shot run cannot be a Manager. The session's tool policy still applies. If the hub connection drops, Manager calls report unavailable and ordinary work continues.
+
+The hub checks direct refs, job and transcript owners, and affected descendants. A pasted link cannot extend your reach. Where peer messaging is enabled, you can still send a peer a message outside your scope. Leave out `input_mode`: a peer message cannot answer on that session's behalf.
 
 Managers also have the `schedule` tool: see `use_skill(skill_name="operating-evener", doc="references/schedules.md")`.
 
 ## Watch the top-level roster
 
-`job_watch` with `{"operation":"create","hub":{"scope":"top_level"}}` registers one watch over all top-level sessions, excluding your own. The first notification is the full roster. Later ones report `new`, `needs_you`, `error` and `disappeared`, with source-qualified refs. The watch takes a `note`, delivered with every notification.
+`job_watch` with `{"operation":"create","hub":{"scope":"top_level"}}` registers one watch over eligible top-level sessions, excluding your own. The first notification is the full scoped roster. Later ones report `new`, `needs_you`, `error` and `disappeared`, with source-qualified refs. The watch takes a `note`, delivered with every notification.
+
+When project grouping changes, replace your roster with the new snapshot, even if empty. Losing project membership does not mean a session ended. A watch on that session pauses and resumes from current state when the hub can confirm membership again.
 
 Read `level` and the reason flags before acting. On the initial
 snapshot both `working` and `waiting` travel under `kind:"idle"`.
@@ -119,6 +126,8 @@ Name jobs by owner ref and job ID together. Local transcript arguments (JSONL, e
 Results include `servedFrom`, `asOf` and `latestExecutionTurnId`. A saved-history fallback (`live-read-empty` or `live-read-failed`) does not prove there is no newer work. Before treating an answer as current, compare the status read's `instanceId` and `activeTurnId` with the history's live instance and latest execution. A missing value, or `servingFactsUnavailableReason`, means unknown.
 
 ## Start an independent worker
+
+Only a native Global Manager with `delegate` can use this mode. Project Managers can use ordinary delegation and `start_session` for the same project when enabled.
 
 Call `delegate` with `prompt` and `hub:{cwd,model,watch:{events,completion}}`, plus optional `host` and `reasoning_effort`. It creates an ordinary top-level session, attaches the watch, reads its state and then sends the prompt. Use `events:["question","communicate"]` and `completion:true` to hear about questions and results with no browser open.
 

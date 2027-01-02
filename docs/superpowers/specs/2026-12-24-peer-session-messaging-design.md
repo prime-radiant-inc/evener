@@ -21,7 +21,7 @@ Jesse decided:
 - **Sessions on connected hosts take part both ways.** They can see and message sessions on the controller.
 - **One switch per hub: all on or all off.** There is no per-project or per-session setting.
 
-The earlier [Manager design](2026-10-20-session-manager-design.md) also applies: extend `delegate_send` rather than add a second send tool, and reuse existing controls and notifications.
+As with [Manager sessions](../../internals/managers.md), extend `delegate_send` rather than add a second send tool, and reuse existing controls and notifications.
 
 Everything else here is my proposal. The choices most worth a look are in [Choices to review](#choices-to-review).
 

@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/appitempaging"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/llm"
@@ -61,9 +62,9 @@ func (*windowReadCapableManagerSource) CachedThreadCapabilities(string, string) 
 func (s *managerReadSource) ThreadActivityRead(_ context.Context, p appwire.SessionActivityReadParams) (appwire.SessionActivitySummary, error) {
 	s.activityCalls = append(s.activityCalls, appwire.SessionActivityRequest{Ref: p.Ref, Scope: p.Scope, Resource: appwire.SessionActivityResourceSummary})
 	if s.partial {
-		return appwire.SessionActivitySummary{Context: appwire.SessionActivityContext{Ref: p.Ref, Availability: "retained"}, Issues: []appwire.SessionActivityIssue{{Ref: p.Ref, Code: "source_unavailable"}}, RefreshPending: true, Jobs: appwire.SessionActivityCounts{Known: false}}, nil
+		return appwire.SessionActivitySummary{Context: appwire.SessionActivityContext{Ref: p.Ref, SessionID: s.thread.SessionID, Availability: "retained"}, Issues: []appwire.SessionActivityIssue{{Ref: p.Ref, Code: "source_unavailable"}}, RefreshPending: true, Jobs: appwire.SessionActivityCounts{Known: false}}, nil
 	}
-	return appwire.SessionActivitySummary{Context: appwire.SessionActivityContext{Ref: p.Ref, RootRef: "local:manager", ParentRef: "local:manager", AncestryKnown: true, Availability: "live"}, Jobs: appwire.SessionActivityCounts{Known: true, Total: 1}}, nil
+	return appwire.SessionActivitySummary{Context: appwire.SessionActivityContext{Ref: p.Ref, SessionID: s.thread.SessionID, RootRef: "local:manager", ParentRef: "local:manager", AncestryKnown: true, Availability: "live"}, Jobs: appwire.SessionActivityCounts{Known: true, Total: 1}}, nil
 }
 func (s *managerReadSource) ThreadJobsList(_ context.Context, p appwire.SessionActivityListParams) (appwire.SessionJobsResponse, error) {
 	s.activityCalls = append(s.activityCalls, appwire.SessionActivityRequest{Ref: p.Ref, Scope: p.Scope, Cursor: p.Cursor, Limit: p.Limit, Resource: appwire.SessionActivityResourceJobs})
@@ -71,7 +72,7 @@ func (s *managerReadSource) ThreadJobsList(_ context.Context, p appwire.SessionA
 	if p.Cursor == "" && s.activityNextCursor != "" {
 		page.Complete, page.NextCursor = false, s.activityNextCursor
 	}
-	return appwire.SessionJobsResponse{Context: appwire.SessionActivityContext{Ref: p.Ref, RootRef: "local:manager", ParentRef: "local:manager", AncestryKnown: true, Availability: "live"}, Page: page, Jobs: []appwire.JobActivityJob{{JobID: "child-job", OwnerRef: p.Ref}}}, nil
+	return appwire.SessionJobsResponse{Context: appwire.SessionActivityContext{Ref: p.Ref, SessionID: s.thread.SessionID, RootRef: "local:manager", ParentRef: "local:manager", AncestryKnown: true, Availability: "live"}, Page: page, Jobs: []appwire.JobActivityJob{{JobID: "child-job", OwnerRef: p.Ref, OwnerSessionID: s.thread.SessionID}}}, nil
 }
 
 func (s *managerReadSource) ReadThread(ctx context.Context, p appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
@@ -283,6 +284,138 @@ func TestManagerTaskPageFillsTheCap(t *testing.T) {
 	}
 }
 
+func managerProjectFixture(t *testing.T, owner *sessionOperations) *testNavigationSource {
+	t.Helper()
+	source := newTestNavigationSource(peerEpoch)
+	source.inputs.SessionProjects = map[string]identifier.Project{
+		"manager": {ID: "home"}, "shared": {ID: "home"}, "remote:shared": {ID: "clone"},
+	}
+	source.inputs.Tree.Projects = []hubcore.TreeProject{
+		{Key: "home", Name: "home", Repository: "example.org/repo", Current: []hubcore.TreeNode{
+			{ID: "manager", Manager: true, Kind: "session"}, {ID: "shared", Kind: "session"},
+		}},
+		{Key: "clone", Name: "clone", Repository: "example.org/repo", Sources: []string{"remote"}, Archived: []hubcore.TreeNode{
+			{ID: "remote:shared", Kind: "session"},
+		}},
+	}
+	owner.navigation = newTestNavigationService(t, source)
+	return source
+}
+
+func TestProjectManagerDiscoveryAndReadsFollowCurrentGrouping(t *testing.T) {
+	owner, local, remote, global := managerReadFixture(t)
+	source := managerProjectFixture(t, owner)
+	project := global
+	project.ProjectManager = true
+	remote.thread.CreatedAt = 2
+	local.thread.CreatedAt = 1
+	read := appwire.SessionOperationRequest{Read: &appwire.ThreadReadParams{Ref: "remote:shared"}}
+	page := func(caller appwire.ManagerView) appwire.ThreadListResponse {
+		return managerInvoke(t, owner, caller, appwire.SessionOperationRequest{Discover: &appwire.ThreadListParams{Limit: 1}}).Discover.Threads
+	}
+	first := page(project)
+	if len(first.Data) != 1 || first.Data[0].Evener.Ref != "remote:shared" || first.NextCursor == "" {
+		t.Fatalf("shared repository page = %+v", first)
+	}
+	managerInvoke(t, owner, project, read)
+	for _, tc := range []struct {
+		name   string
+		change func(*navigationBuildInputs)
+	}{
+		{"conflicting origin", func(in *navigationBuildInputs) { in.Tree.Projects[0].Repository = "" }},
+		{"same directory on another host", func(in *navigationBuildInputs) {
+			in.Tree.Projects[1].Repository = ""
+			in.SessionProjects["remote:shared"] = identifier.Project{ID: "home"}
+		}},
+		{"another Manager", func(in *navigationBuildInputs) {
+			in.Tree.Projects[0].Repository, in.Tree.Projects[1].Repository = "example.org/repo", "example.org/repo"
+			in.SessionProjects["remote:shared"] = identifier.Project{ID: "clone"}
+			in.Tree.Projects[1].Archived[0].Manager = true
+		}},
+		{"unconfirmed target", func(in *navigationBuildInputs) {
+			in.Tree.Projects[1].Archived[0].Manager = false
+			delete(in.SessionProjects, "remote:shared")
+		}},
+	} {
+		source.mu.Lock()
+		tc.change(&source.inputs)
+		source.revision++
+		source.mu.Unlock()
+		if rows := page(project); len(rows.Data) != 1 || rows.Data[0].Evener.Ref != "local:shared" || rows.NextCursor != "" {
+			t.Errorf("%s: scoped page = %+v", tc.name, rows)
+		}
+		before := remote.instanceReads
+		if _, err := owner.Invoke(t.Context(), project, read); err == nil || remote.instanceReads != before {
+			t.Errorf("%s: direct read reached excluded target", tc.name)
+		}
+		managerInvoke(t, owner, global, read)
+	}
+	source.mu.Lock()
+	source.inputs.SessionProjects["remote:shared"] = identifier.Project{ID: "clone"}
+	source.revision++
+	source.mu.Unlock()
+	managerInvoke(t, owner, project, read)
+}
+
+func TestProjectManagerWatchHistoryAdmission(t *testing.T) {
+	owner, _, remote, caller := managerReadFixture(t)
+	caller.ProjectManager = true
+	managerProjectFixture(t, owner)
+	const ref = "remote:excluded"
+	read := &appwire.ThreadReadParams{
+		Ref: ref, HeldSnapshot: &appwire.SnapshotIdentity{Incarnation: "history", Length: 2},
+		AnswerContinuation: &appwire.AnswerContinuationQuery{AncestorTurnID: "A", CandidateTurnID: "B"},
+	}
+	for _, state := range []string{"unconfirmed target", "navigation unavailable"} {
+		if state == "navigation unavailable" {
+			owner.navigation = nil
+		}
+		requireProjectRefusal(t, owner, appwire.SessionOperationRequest{Turns: &appwire.ThreadTurnsListParams{Ref: ref}})
+		for _, request := range []appwire.SessionOperationRequest{
+			{Read: read}, {Turns: &appwire.ThreadTurnsListParams{Ref: ref, ItemLimit: 1}},
+		} {
+			_, err := owner.Invoke(t.Context(), caller, request)
+			wire := appserver.WireError(err)
+			data, _ := appwire.DecodedErrorData(wire.Data)
+			if wire.Code != appwire.CodeUnavailable || data.EvenerErrorInfo != appwire.ErrorActionUnavailable || data.RetryDisposition != appwire.RetryDispositionAutomatic || data.MutationOutcome != "" || remote.instanceReads != 0 {
+				t.Errorf("%s: turns=%t code=%d data=%+v dispatches=%d", state, request.Turns != nil, wire.Code, data, remote.instanceReads)
+			}
+		}
+	}
+}
+
+func TestProjectManagerChecksJobJournalAndRunnerBeforeOutput(t *testing.T) {
+	owner, _, remote, global := managerReadFixture(t)
+	managerProjectFixture(t, owner)
+	project := global
+	project.ProjectManager = true
+	const jobID = "job_a"
+	const ref = "remote:shared"
+	get := appwire.SessionOperationRequest{Job: &appwire.JobsGetParams{Ref: ref, JobID: jobID}}
+	output := appwire.SessionOperationRequest{JobOutput: &appwire.JobsOutputParams{Ref: ref, JobID: jobID}}
+	remote.output = map[string]string{jobID: "result"}
+	remote.jobs = make(map[string]appwire.JobActivityJob)
+	for _, job := range []appwire.JobActivityJob{
+		{JobID: jobID, OwnerRef: "local:shared", OwnerSessionID: "excluded"},
+		{JobID: jobID, OwnerRef: "local:excluded", OwnerSessionID: "shared"},
+		{JobID: jobID, OwnerRef: "another:shared", OwnerSessionID: "shared"},
+		{JobID: jobID, OwnerRef: "local:shared"},
+	} {
+		remote.jobs[jobID] = job
+		requireProjectRefusal(t, owner, get)
+		requireProjectRefusal(t, owner, output)
+	}
+	if len(remote.outputCalls) != 0 {
+		t.Fatalf("read excluded output: %+v", remote.outputCalls)
+	}
+	managerInvoke(t, owner, global, output)
+	remote.jobs[jobID] = appwire.JobActivityJob{JobID: jobID, OwnerRef: "local:shared", OwnerSessionID: "shared"}
+	managerInvoke(t, owner, project, get)
+	if got := managerInvoke(t, owner, project, output); got.JobOutput.Data.Data != remote.output[jobID] {
+		t.Fatalf("qualified owner output = %+v", got.JobOutput)
+	}
+}
+
 func TestManagerReadContracts(t *testing.T) {
 	owner, local, remote, caller := managerReadFixture(t)
 	seenBefore, err := owner.cfg.SessionSeen.Snapshot()
@@ -444,7 +577,7 @@ func TestManagerDiscoveryExplicitFailureFailsWhole(t *testing.T) {
 func TestManagerDiscoveryExplicitUnattachedSourceFailsWhole(t *testing.T) {
 	owner, _, _, _ := managerReadFixture(t)
 
-	response, err := owner.discover(t.Context(), appwire.ThreadListParams{SourceIDs: []string{"empty"}})
+	response, err := owner.discover(t.Context(), appwire.ManagerView{Manager: true}, appwire.ThreadListParams{SourceIDs: []string{"empty"}})
 	if err == nil {
 		t.Fatalf("explicit unattached discovery served a response: %+v", response)
 	}
@@ -589,6 +722,143 @@ func TestManagerReadActivityFollowUpPreservesScope(t *testing.T) {
 	managerInvoke(t, owner, caller, appwire.SessionOperationRequest{Activity: &next.SessionActivityRequest})
 	if len(local.activityCalls) != 2 || local.activityCalls[1].Ref != "local:shared" || local.activityCalls[1].Resource != appwire.SessionActivityResourceJobs || local.activityCalls[1].Scope != appwire.SessionActivityScopeSubtree || local.activityCalls[1].Limit != 1 || local.activityCalls[1].Cursor != "older-subtree-jobs" {
 		t.Fatalf("second activity page changed owner, scope or limit: %+v", local.activityCalls)
+	}
+}
+
+func TestProjectManagerActivityFollowsCurrentGrouping(t *testing.T) {
+	owner, _, _, global := managerReadFixture(t)
+	project := global
+	project.ProjectManager = true
+	source := managerProjectFixture(t, owner)
+	cfg, root, child, stateDir := seedPastSessionWithActivity(t, 0)
+	owner.cfg.Past, owner.sources = cfg.Past, newExitedLocalRegistry()
+	now := time.Unix(1700000000, 0).UTC()
+	job := func(id, owner string, second int) map[string]any {
+		at := now.Add(time.Duration(second) * time.Second)
+		return map[string]any{"kind": "job_started", "job_id": id, "type": "shell", "background": true,
+			"ts": at, "started_at": at, "owner_session_id": owner, "visible_to_session_id": owner, "status": "running"}
+	}
+	watch := func(holder string, at time.Time) map[string]any {
+		return map[string]any{"kind": "watch_registered", "ts": at, "watch_id": "watch_" + holder, "watch": map[string]any{
+			"owner_session_id": holder, "visible_session_id": holder, "target": "self", "generation": "g", "config_hash": "hash",
+			"config": map[string]any{"receiver_session_id": root, "target": "self"}}}
+	}
+	writePersistedActivityLog(t, stateDir, root, now, []map[string]any{watch(root, now.Add(time.Millisecond)), job("job_old", root, 1), job("job_copy", child, 2), job("job_new", root, 4)})
+	writePersistedActivityLog(t, stateDir, child, now, []map[string]any{watch(child, now), job("job_child", child, 3)})
+	group := func(inProject bool) {
+		source.mu.Lock()
+		defer source.mu.Unlock()
+		home := &source.inputs.Tree.Projects[0]
+		home.Current = []hubcore.TreeNode{home.Current[0], {ID: root, Kind: "session"}, {ID: child, Kind: "session"}}
+		source.inputs.SessionProjects[root] = identifier.Project{ID: home.Key}
+		if inProject {
+			source.inputs.SessionProjects[child] = identifier.Project{ID: home.Key}
+		} else {
+			delete(source.inputs.SessionProjects, child)
+		}
+		source.revision++
+	}
+	group(true)
+	read := func(caller appwire.ManagerView, resource appwire.SessionActivityResource, scope appwire.SessionActivityScope, limit int, cursor string) *appwire.SessionActivityResponse {
+		t.Helper()
+		return managerInvoke(t, owner, caller, appwire.SessionOperationRequest{Activity: &appwire.SessionActivityRequest{
+			Ref: "local:" + root, Resource: resource, Scope: scope, Cursor: cursor, Limit: limit,
+		}}).Activity
+	}
+	subtree := appwire.SessionActivityScopeSubtree
+	first := read(project, appwire.SessionActivityResourceJobs, subtree, 1, "").Jobs
+	if len(first.Jobs) != 1 || first.Jobs[0].JobID != "job_new" || first.Page.NextCursor == "" {
+		t.Fatalf("first page = %+v", first)
+	}
+	group(false)
+	last := read(project, appwire.SessionActivityResourceJobs, subtree, 1, first.Page.NextCursor).Jobs
+	if len(last.Jobs) != 1 || last.Jobs[0].JobID != "job_old" || !last.Page.Complete || last.Page.NextCursor != "" {
+		t.Errorf("continuation after regrouping = %+v", last)
+	}
+	if all := read(global, appwire.SessionActivityResourceJobs, subtree, 10, "").Jobs; len(all.Jobs) != 4 || all.Jobs[2].OwnerRef != "local:"+root || all.Jobs[2].OwnerSessionID != child {
+		t.Fatalf("global jobs including the forwarded copy = %+v", all)
+	}
+	if page := read(project, appwire.SessionActivityResourceJobs, subtree, 2, "").Jobs; len(page.Jobs) != 2 || page.Jobs[0].JobID != "job_new" || page.Jobs[1].JobID != "job_old" || !page.Page.Complete {
+		t.Errorf("project page = %+v", page)
+	}
+	for _, scope := range []appwire.SessionActivityScope{appwire.SessionActivityScopeSession, subtree} {
+		if all := read(global, appwire.SessionActivityResourceWatches, scope, 10, "").Watches; len(all.Watches) != 2 {
+			t.Fatalf("global watches = %+v", all)
+		}
+		if page := read(project, appwire.SessionActivityResourceWatches, scope, 1, "").Watches; len(page.Watches) != 1 || page.Watches[0].SourceRef != "local:"+root || !page.Page.Complete || page.Page.NextCursor != "" {
+			t.Errorf("project watches = %+v", page)
+		}
+		if page := read(project, appwire.SessionActivityResourceDelegates, scope, 10, "").Delegates; len(page.Delegates) != 0 || !page.Page.Complete {
+			t.Errorf("project delegates = %+v", page)
+		}
+		if all := read(global, appwire.SessionActivityResourceSummary, scope, 0, "").Summary; all.Delegates.Total != 1 || all.Watches.Total != 2 || scope == subtree && all.Jobs.Total != 4 {
+			t.Fatalf("global summary = %+v", all)
+		}
+		badge := read(project, appwire.SessionActivityResourceSummary, scope, 0, "").Summary
+		unknown := appwire.SessionActivityCounts{}
+		if badge.Delegates != unknown || badge.ActiveDelegatePrefix != nil || badge.Watches != unknown ||
+			scope == subtree && badge.Jobs != unknown || scope != subtree && (!badge.Jobs.Known || badge.Jobs.Total != 2) {
+			t.Errorf("project summary = %+v", badge)
+		}
+	}
+	group(true)
+	page := read(project, appwire.SessionActivityResourceDelegates, subtree, 10, "").Delegates
+	if len(page.Delegates) != 1 || page.Delegates[0].ChildRef != "local:"+child || page.Delegates[0].OwnerRef != "local:"+root || page.Delegates[0].DelegateID != "dlg_child" {
+		t.Errorf("restored child = %+v", page)
+	}
+}
+
+func TestProjectManagerActivityChecksResolvedSession(t *testing.T) {
+	owner, _, remote, project := managerReadFixture(t)
+	project.ProjectManager = true
+	managerProjectFixture(t, owner)
+	for _, resource := range []appwire.SessionActivityResource{appwire.SessionActivityResourceJobs, appwire.SessionActivityResourceSummary} {
+		request := appwire.SessionOperationRequest{Activity: &appwire.SessionActivityRequest{Ref: "remote:shared", Resource: resource}}
+		remote.thread.SessionID = "shared"
+		page := managerInvoke(t, owner, project, request).Activity
+		if resource == appwire.SessionActivityResourceJobs && (len(page.Jobs.Jobs) != 1 || page.Jobs.Jobs[0].OwnerRef != "remote:shared") {
+			t.Fatalf("qualified jobs = %+v", page.Jobs)
+		}
+		remote.thread.SessionID = "unconfirmed"
+		if _, err := owner.Invoke(t.Context(), project, request); err == nil {
+			t.Errorf("%s accepted an unconfirmed session behind an eligible ref", resource)
+		}
+	}
+}
+
+func TestProjectManagerActivityKeepsChildWithoutExcludedAncestry(t *testing.T) {
+	owner, _, _, global := managerReadFixture(t)
+	cfg, root, child, stateDir := seedPastSessionWithActivity(t, 1)
+	meta, err := schema.LoadSessionMeta(stateDir, child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.IsSubagent, meta.ParentSessionID, meta.JobTreeRootSessionID = true, root, root
+	meta.EnvInfo.WorkingDir = t.TempDir()
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := identifier.NewSessionID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{ID: manager, Manager: true, ProjectManager: true, EnvInfo: meta.EnvInfo}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.Past.Rebuild(); err != nil {
+		t.Fatal(err)
+	}
+	web := NewWebServer(testWebConfig(t, cfg))
+	owner.cfg, owner.navigation, owner.sources = web.cfg, web.navigation, newExitedLocalRegistry()
+	project := appwire.ManagerView{Ref: localAppRef(manager), Manager: true, ProjectManager: true}
+	request := appwire.SessionOperationRequest{Activity: &appwire.SessionActivityRequest{Ref: "local:" + child, Resource: appwire.SessionActivityResourceJobs}}
+	all := managerInvoke(t, owner, global, request).Activity.Jobs
+	if all.Context.RootRef != "local:"+root || len(all.Context.Ancestors) == 0 {
+		t.Fatalf("global child context = %+v", all.Context)
+	}
+	page := managerInvoke(t, owner, project, request).Activity.Jobs
+	if len(page.Jobs) != 1 || page.Jobs[0].OwnerSessionID != child || page.Context.RootRef != "" || page.Context.ParentRef != "" || page.Context.DelegateID != "" || len(page.Context.Ancestors) != 0 || page.Context.AncestryKnown {
+		t.Errorf("child page = %+v", page)
 	}
 }
 

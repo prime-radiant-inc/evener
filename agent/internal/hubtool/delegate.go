@@ -1,6 +1,7 @@
 package hubtool
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -65,7 +66,7 @@ func DelegateDefinition(def llm.ToolDefinition, ordinary bool) llm.ToolDefinitio
 		props["prompt"].(map[string]any)["description"] = "The created session's opening prompt, submitted after creation and the requested watch are confirmed. State the assignment the new session should start with, including any paths or constraints it needs; it starts with no other context."
 		effort["description"] = "Reasoning effort for the created session (low, medium, or high). Absent keeps the hub's launch default."
 	}
-	def.Description += " In a Manager session, hub={cwd,model,watch} creates an independent top-level session, attaches the requested watch and reads its initial state before sending prompt; reasoning_effort sets the created session's reasoning effort, and the other owned-delegate arguments do not apply to hub creation and are refused. hub.host names any host the hub can reach; absent means this hub. Creation, watch and input are reported separately. A failed watch leaves the created session empty; an unknown launch is never retried, and an unknown or unreachable host is refused by the hub. Hub results are not owned delegate reports."
+	def.Description += " In a Global Manager session, hub={cwd,model,watch} creates an independent top-level session, attaches the requested watch and reads its initial state before sending prompt; reasoning_effort sets the created session's reasoning effort, and the other owned-delegate arguments do not apply to hub creation and are refused. hub.host names any host the hub can reach; absent means this hub. Creation, watch and input are reported separately. A failed watch leaves the created session empty; an unknown launch is never retried, and an unknown or unreachable host is refused by the hub. Hub results are not owned delegate reports."
 	def.Parameters = params
 	return WithStrictOff(def)
 }
@@ -99,6 +100,10 @@ func DelegatePrevalidator(base, composed llm.ToolDefinition, previous func(map[s
 				return previous(args)
 			}
 			return nil
+		}
+		// Repair must not turn a worker request into an owned delegation.
+		if _, available := hubBranch["hub"]; !available {
+			return errors.New("invalid_request: only a Global Manager can create a session with delegate.hub")
 		}
 		var extras []string
 		for field, value := range args {

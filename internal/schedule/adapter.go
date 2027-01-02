@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"time"
+
+	"primeradiant.com/evener/appwire"
 )
 
 const (
@@ -24,6 +26,7 @@ const (
 	ReasonTargetBusy        = "target_busy"
 	ReasonTargetMissing     = "target_missing"
 	ReasonTargetUnavailable = "target_unavailable"
+	ReasonProjectMismatch   = "project_mismatch"
 	ReasonQueuedBehindAsk   = "queued_behind_ask"
 	ReasonInterruptPending  = "interrupt_pending"
 	ReasonResumeRequired    = "resume_required"
@@ -121,7 +124,13 @@ type RunStatus struct {
 // Adapter is the hub-facing boundary consumed by Loop.
 type Adapter interface {
 	Now() time.Time
-	ReadTarget(ctx context.Context, ref string) (Target, error)
+	// TargetProject resolves a session ref or a launch directory and reports whether the session is a Manager.
+	TargetProject(ctx context.Context, ref, cwd string) (appwire.SessionCallerScope, bool, error)
+	// A project-scoped target is missing only when its owner confirms deletion.
+	ReadTarget(ctx context.Context, ref string, projectScoped bool) (Target, error)
+	// LookupLaunch reads a keyed creation without starting a session. An incomplete
+	// launch may have a ref and initial mutation ID but no recorded turn yet.
+	LookupLaunch(key string) (launch LaunchResult, initialMutationID string, err error)
 	LookupAcceptedStart(ctx context.Context, ref string, mutationIDs []string) (TurnResult, bool, error)
 	CreateSession(ctx context.Context, in LaunchInput) (LaunchResult, error)
 	StartTurn(ctx context.Context, in TurnInput) (TurnResult, error)

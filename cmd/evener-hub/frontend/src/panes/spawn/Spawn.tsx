@@ -79,6 +79,7 @@ import {
   type ModelCatalogEntry,
   PaneScaffold,
   PromptCard,
+  RadioGroup,
   Select,
   SendIcon,
   ShortcutList,
@@ -93,6 +94,7 @@ import { mergeCatalogEntry, mergeCatalogSnapshot } from "../../widgets/modelCata
 import { HarnessDiagnosticNotice } from "../harness/HarnessDiagnosticNotice";
 import { ModelSwitchTrigger } from "../session/chrome/ModelSwitchTrigger";
 import { ReasoningEffortControl } from "../session/chrome/ReasoningEffortControl";
+import { sessionManagerLabel } from "../session/chrome/SessionAboutParts";
 import { AttachmentTile } from "../session/composer/AttachmentTile";
 import { AttachControl } from "../session/composer/attachments/AttachControl";
 import { filesFromClipboard } from "../session/composer/attachments/clipboard";
@@ -262,6 +264,7 @@ const CLASS = {
   branchParen: requireClass(styles.branchParen, "spawn.module.css", "branchParen"),
   branch: requireClass(styles.branch, "spawn.module.css", "branch"),
   accessNote: requireClass(styles.accessNote, "spawn.module.css", "accessNote"),
+  managerRole: requireClass(styles.managerRole, "spawn.module.css", "managerRole"),
   quietRows: requireClass(styles.quietRows, "spawn.module.css", "quietRows"),
   quietRow: requireClass(styles.quietRow, "spawn.module.css", "quietRow"),
   desktopOnly: requireClass(styles.desktopOnly, "spawn.module.css", "desktopOnly"),
@@ -356,9 +359,14 @@ function pluginCountSummary(enabledCount: number, totalCount: number): string {
   return `${enabledCount} of ${totalCount}`;
 }
 
-function advancedSummaryLabel(overrideCount: number, manager: boolean, customHarnessLabel: string | null): string {
+function advancedSummaryLabel(
+  overrideCount: number,
+  manager: boolean,
+  projectManager: boolean,
+  customHarnessLabel: string | null,
+): string {
   const parts: string[] = [];
-  if (manager) parts.push("Manager");
+  if (manager) parts.push(sessionManagerLabel(projectManager ? "project" : "global"));
   if (customHarnessLabel !== null) parts.push(customHarnessLabel);
   if (overrideCount > 0) parts.push(overrideCount === 1 ? "1 override" : `${overrideCount} overrides`);
   return parts.length > 0 ? parts.join(", ") : "Defaults";
@@ -421,7 +429,8 @@ function SpawnForm({
   const toasts = useToasts();
   const advancedOwnerRef = useRef<HTMLDivElement>(null);
   const [source, setSource] = useDraftField(draft, "source");
-  const [manager, setManager] = useDraftField(draft, "manager");
+  const [manager] = useDraftField(draft, "manager");
+  const [projectManager, setProjectManager] = useDraftField(draft, "projectManager");
   // The manifest carries every configured launch source (Component 06a). It is
   // empty until it loads, and in the common single-host case holds only
   // "local" - either way no picker renders, so the existing form is unchanged.
@@ -531,10 +540,8 @@ function SpawnForm({
   const [harness] = useDraftField(draft, "harness");
   const [harnesses, setHarnesses] = useState<HarnessDescriptor[]>([]);
   const [harnessesHostSettled, setHarnessesHostSettled] = useState<string | null>(null);
-  const selectedHarness =
-    harnessesHostSettled === submittedSource
-      ? harnesses.find((candidate) => candidate.id === (harness || "evener"))
-      : undefined;
+  const hostHarnesses = harnessesHostSettled === submittedSource ? harnesses : [];
+  const selectedHarness = hostHarnesses.find((candidate) => candidate.id === (harness || "evener"));
   // A custom ID is opaque until this host describes it. Only legacy and
   // native runtimes take Evener launch settings; ACP takes plain text.
   const nativeSettings = selectedHarness ? selectedHarness.kind !== "acp" : harnessUsesEvenerModels(harness, []);
@@ -1909,17 +1916,13 @@ function SpawnForm({
   // selectors, and the launch never depends on them.
   useEffect(() => {
     setAcpConfigOptions([]);
-    const selected =
-      harnessesHostSettled === submittedSource
-        ? harnesses.find((candidate) => candidate.id === (harness || "evener"))
-        : undefined;
-    if (selected?.kind !== "acp") return;
-    if (selected.configOptions?.length) {
-      setAcpConfigOptions(selected.configOptions);
+    if (selectedHarness?.kind !== "acp") return;
+    if (selectedHarness.configOptions?.length) {
+      setAcpConfigOptions(selectedHarness.configOptions);
       return;
     }
     let active = true;
-    void hostRequest(client, submittedSource, "evener/harness/options", { harness: selected.id }).then(
+    void hostRequest(client, submittedSource, "evener/harness/options", { harness: selectedHarness.id }).then(
       (r) => {
         if (active) setAcpConfigOptions(r.options ?? []);
       },
@@ -1930,7 +1933,7 @@ function SpawnForm({
     return () => {
       active = false;
     };
-  }, [client, submittedSource, harness, harnesses, harnessesHostSettled]);
+  }, [client, submittedSource, selectedHarness]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: entering a draft or retrying refreshes its native schema along with the harness catalog
   useEffect(() => {
@@ -2475,6 +2478,17 @@ function SpawnForm({
     }
   }, [automaticFallback, knownEffortLevels, reasoningEffort, setReasoningEffort, scopedModelCatalog]);
 
+  // A restored draft may name an ACP harness while carrying a Manager role.
+  // Once the host's harness catalog settles, drop a role that harness cannot
+  // start with, just as choosing that harness directly does.
+  useEffect(() => {
+    if (harnessesHostSettled !== submittedSource || nativeSettings) return;
+    const fields = draft.fields.getState();
+    if (fields.manager || fields.projectManager) {
+      draft.fields.setState({ manager: false, projectManager: false });
+    }
+  }, [draft, harnessesHostSettled, submittedSource, nativeSettings]);
+
   function handlePluginSelectionChange(next: PluginSelectionState): void {
     setKnownSelectionIssues((issues) => {
       if (next.mode === "default") return [];
@@ -2485,7 +2499,13 @@ function SpawnForm({
   }
 
   function chooseHarness(target: SpawnDraft, next: string): void {
-    target.fields.setState({ harness: next, harnessChosen: true });
+    const nextSelected = hostHarnesses.find((candidate) => candidate.id === (next || "evener"));
+    const supportsManager = nextSelected ? nextSelected.kind !== "acp" : harnessUsesEvenerModels(next, []);
+    target.fields.setState({
+      harness: next,
+      harnessChosen: true,
+      ...(supportsManager ? {} : { manager: false, projectManager: false }),
+    });
     if (!harnessSupportsPluginSelection(next, harnesses)) {
       target.fields.setState({ pluginSelection: { mode: "default" }, knownSelectionIssues: [] });
     }
@@ -2494,6 +2514,10 @@ function SpawnForm({
     // shaped (floor §1.10).
     const { model: current } = target.fields.getState();
     if (!harnessUsesEvenerModels(next, harnesses) || !current.includes("/")) setDraftField(target, "model", "");
+  }
+
+  function chooseManager(next: boolean): void {
+    draft.fields.setState({ manager: next, projectManager: false });
   }
 
   // Touching the visible top-level Model or Effort control is the user's newest
@@ -2867,6 +2891,7 @@ function SpawnForm({
         launchOverrides: Object.keys(overrides).length > 0 ? overrides : undefined,
         // Start-time role: an ordinary launch omits it entirely.
         manager,
+        projectManager: manager && projectManager,
       }),
     };
     const hubFeatures = client.initializeResult?.features;
@@ -3257,7 +3282,7 @@ function SpawnForm({
       ? (harnessOptions.find((option) => option.value === harness)?.label ?? harness)
       : null;
   const advancedSummary = nativeSettings
-    ? advancedSummaryLabel(Object.keys(advancedOverrides).length, manager, customHarnessLabel)
+    ? advancedSummaryLabel(Object.keys(advancedOverrides).length, manager, projectManager, customHarnessLabel)
     : customHarnessLabel;
   const emptyPrompt = prompt.trim() === "" && attachments.items.length === 0;
   const startShortcut =
@@ -3985,12 +4010,30 @@ function SpawnForm({
                 />
               )}
               {nativeSettings && (
-                <Switch
-                  label="Start as Manager"
-                  description="The session can manage any session its hub can reach. This is a start-time property: it lasts until the session ends."
-                  checked={manager}
-                  onChange={setManager}
-                />
+                <div className={CLASS.managerRole} data-testid="spawn-manager-role">
+                  <Switch
+                    label="Start as Manager"
+                    description="The session can manage other sessions. This is a start-time property: it lasts until the session ends."
+                    checked={manager}
+                    onChange={chooseManager}
+                  />
+                  {manager && (
+                    <RadioGroup
+                      label="Manager scope"
+                      value={projectManager ? "project" : "global"}
+                      options={[
+                        { value: "global", label: "Global" },
+                        { value: "project", label: "This project" },
+                      ]}
+                      onChange={(value) => setProjectManager(value === "project")}
+                      description={
+                        projectManager
+                          ? "This project: manages ordinary sessions and schedules in this project only."
+                          : "Global: manages sessions and schedules across its hub."
+                      }
+                    />
+                  )}
+                </div>
               )}
             </AdvancedOptions>
           </div>

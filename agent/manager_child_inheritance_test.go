@@ -19,6 +19,9 @@ func assertOrdinaryManagerChild(t *testing.T, child *Session) {
 	if meta.Manager || meta.Config.Manager || child.cfg.Manager {
 		t.Errorf("ordinary child inherited Manager: metadata=%v snapshot=%v runtime=%v", meta.Manager, meta.Config.Manager, child.cfg.Manager)
 	}
+	if meta.ProjectManager || meta.Config.ProjectManager || child.cfg.ProjectManager {
+		t.Error("ordinary child inherited Project Manager scope")
+	}
 	if child.reg.Get("session_control") != nil {
 		t.Error("ordinary child registered session_control")
 	}
@@ -47,6 +50,7 @@ func TestManagerForkAsideDoNotInheritRole(t *testing.T) {
 				t.Fatal(err)
 			}
 			meta.Manager, meta.Config.Manager = true, true
+			meta.ProjectManager, meta.Config.ProjectManager = true, true
 			if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
 				t.Fatal(err)
 			}
@@ -64,7 +68,7 @@ func TestManagerForkAsideDoNotInheritRole(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if childMeta.Manager || childMeta.Config.Manager {
+				if childMeta.Manager || childMeta.Config.Manager || childMeta.ProjectManager || childMeta.Config.ProjectManager {
 					t.Errorf("cycle %d persisted child inherited Manager", cycle)
 				}
 				client := llm.NewClient()
@@ -87,7 +91,7 @@ func TestManagerForkAsideDoNotInheritRole(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !unchanged.Manager || !unchanged.Config.Manager {
+			if !unchanged.Manager || !unchanged.Config.Manager || !unchanged.ProjectManager || !unchanged.Config.ProjectManager {
 				t.Error("fork changed parent Manager role")
 			}
 		})
@@ -99,7 +103,7 @@ func TestDelegateManagerRoleNotInheritedOnCreateOrResume(t *testing.T) {
 	client := llm.NewClient()
 	requests := make(chan llm.Request, 8)
 	client.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response { requests <- req; return agenttest.FinalResponse("child-result") }))
-	root := newSession(t, withClient(client), withConfig(SessionConfig{Manager: true, StateDir: t.TempDir(), MaxSubagentDepth: 1, testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true}}))
+	root := newSession(t, withClient(client), withConfig(SessionConfig{Manager: true, ProjectManager: true, StateDir: t.TempDir(), MaxSubagentDepth: 1, testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true}}))
 	defer root.Close()
 	result := root.createDelegate(context.Background(), delegateArgs{Task: "child-input", DelegationAllowance: new(0)})
 	if result.Err != nil {
@@ -116,7 +120,7 @@ func TestDelegateManagerRoleNotInheritedOnCreateOrResume(t *testing.T) {
 		testwait.Receive(t, "the scripted child to complete", done)
 		assertOrdinaryManagerChild(t, sub.sess)
 		descriptor := delegateAggregateSnapshot(t, root.delegateController, result.DelegateID).Descriptor
-		if descriptor.Config.Manager {
+		if descriptor.Config.Manager || descriptor.Config.ProjectManager {
 			t.Error("frozen delegate descriptor inherited Manager")
 		}
 		select {
@@ -142,7 +146,7 @@ func TestDelegateManagerRoleNotInheritedOnCreateOrResume(t *testing.T) {
 			}
 		}
 	}
-	if !root.Meta().Manager || !root.cfg.Manager {
+	if meta := root.Meta(); !meta.Manager || !meta.ProjectManager || !root.cfg.Manager || !root.cfg.ProjectManager {
 		t.Error("delegate changed root Manager role")
 	}
 }

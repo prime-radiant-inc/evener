@@ -82,6 +82,8 @@ type EvenerThread struct {
 	// session itself. It is not a runtime setting: nothing can turn it on or
 	// off after the session starts.
 	Manager bool `json:"manager,omitempty"`
+	// ProjectManager limits supervision to ordinary sessions in this project.
+	ProjectManager bool `json:"projectManager,omitempty"`
 	// SessionSpawning is the session's start-time allowance to start
 	// independent child sessions, reported by the session itself. It is not a
 	// runtime setting: nothing can turn it on or off after the session starts.

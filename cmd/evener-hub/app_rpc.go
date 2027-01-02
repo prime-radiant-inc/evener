@@ -209,6 +209,7 @@ func localDaemonEntriesFromRoster(live []hubcore.LiveEntry) []appsource.LocalDae
 			PendingAsk:          item.PendingAsk,
 			AwaitingAnswer:      item.AwaitingAnswer,
 			Manager:             item.Manager,
+			ProjectManager:      item.ProjectManager,
 			PendingEscalation:   item.PendingEscalation,
 			PendingEscalations:  item.PendingEscalations,
 			PendingQuestion:     item.PendingQuestion,

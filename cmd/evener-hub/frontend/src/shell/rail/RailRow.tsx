@@ -96,6 +96,8 @@ import {
   SessionUsageGroup,
   sessionDetailRow,
   sessionGitRows,
+  sessionManagerLabel,
+  sessionManagerScope,
 } from "../../panes/session/chrome/SessionAboutParts";
 import { modelLabel } from "../../panes/session/chrome/statusFormat";
 import { useSessionHost } from "../../panes/session/chrome/useSessionHost";
@@ -759,7 +761,10 @@ function SessionContextCard({
   const hydrated = useHoverThreadModel(session.ref, client);
   // The rail row's own field is immediate; an older hub names the role only in
   // the hydrated thread, which stays the fallback until that hub upgrades.
-  const isManager = session.manager === true || hydrated?.manager === true;
+  const managerScope =
+    session.manager === true
+      ? sessionManagerScope(true, session.project_manager ?? hydrated?.projectManager)
+      : sessionManagerScope(hydrated?.manager, hydrated?.projectManager);
   const notesReadable = hydrated !== undefined && canReadSharedNotes(hydrated);
   const humanNote = notesReadable && hasNoteText(hydrated.humanNote) ? hydrated.humanNote : "";
   const agentNote = notesReadable && hasNoteText(hydrated.agentNote) ? hydrated.agentNote : "";
@@ -863,8 +868,10 @@ function SessionContextCard({
               })
             : null,
           !shortViewport ? machineDetailRow("Session ID", threadId, "session-details-id") : null,
-          isManager && !tightViewport
-            ? sessionDetailRow("Role", "Manager", { testId: "session-details-manager" })
+          managerScope && !tightViewport
+            ? sessionDetailRow("Role", <span data-scope={managerScope}>{sessionManagerLabel(managerScope)}</span>, {
+                testId: "session-details-manager",
+              })
             : null,
           !tightViewport && !previewsTrimRows && pinSection ? sessionDetailRow("Pinned", pinSection) : null,
           !shortViewport && tier ? sessionDetailRow("Tier", tier) : null,
@@ -1056,10 +1063,17 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
       Not started
     </span>
   ) : null;
+  const managerBadgeScope = sessionManagerScope(session.manager, session.project_manager);
   const managerBadge =
-    session.manager === true ? (
-      <Chip variant="quiet" tone="neutral" kind="manager" data-testid="rail-row-manager-badge">
-        Manager
+    managerBadgeScope !== null ? (
+      <Chip
+        variant="quiet"
+        tone="neutral"
+        kind="manager"
+        data-testid="rail-row-manager-badge"
+        data-scope={managerBadgeScope}
+      >
+        {sessionManagerLabel(managerBadgeScope)}
       </Chip>
     ) : null;
   const project = session.project?.trim();

@@ -132,3 +132,103 @@ func TestRecordedStatusFrameCarriesAskState(t *testing.T) {
 		})
 	}
 }
+
+// A status frame carries the pending question's observation identity from the
+// same envelope sample as AskPending, matching the snapshot identity and
+// surviving the active-to-settled transition while the question waits.
+func TestRecordedStatusFrameCarriesPendingQuestionIdentity(t *testing.T) {
+	srv := NewServer(ServerConfig{})
+	setAppIdentity(t, srv, "local", "th_1")
+	question := &appwire.PendingQuestion{
+		Question: "Which one?",
+		Options:  []string{"A", "B"},
+		Count:    2,
+		TurnID:   "turn-ask",
+		CallID:   "call-ask",
+	}
+	state := &appwire.PendingAskState{Version: 1, InstanceID: "th_1", Revision: 0}
+	setEnvelope(srv, func(e *stubThreadEnvelopeSource) {
+		e.askPending = true
+		e.question = question
+		e.pendingAsk = state
+	})
+	want := appwire.QuestionObservationEntryID(appwire.EvenerThread{PendingAsk: state})
+
+	startExecution(srv, "th_1", "t_go")
+	statuses := statusNotifications(t, srv, "th_1")
+	active := statuses[len(statuses)-1]
+	if active.AskPending == nil || !*active.AskPending || active.PendingQuestionID != want {
+		t.Fatalf("active status askPending=%v pendingQuestionId=%q, want true %q", active.AskPending, active.PendingQuestionID, want)
+	}
+	if got := appwire.QuestionObservationEntryID(srv.appThread().Evener); got != active.PendingQuestionID {
+		t.Fatalf("active snapshot question identity = %q, want stamped %q", got, active.PendingQuestionID)
+	}
+
+	srv.RecordAppEvent(events.SessionEvent{
+		Kind:      events.EventSessionEnd,
+		SessionID: "th_1",
+		Data:      events.SessionEndData{Reason: "input_complete", State: appwire.ThreadStatusAwaiting},
+	})
+	statuses = statusNotifications(t, srv, "th_1")
+	settled := statuses[len(statuses)-1]
+	if settled.PendingQuestionID != want {
+		t.Fatalf("settled status pendingQuestionId = %q, want the active question identity %q", settled.PendingQuestionID, want)
+	}
+	if got := appwire.QuestionObservationEntryID(srv.appThread().Evener); got != want {
+		t.Fatalf("settled snapshot question identity = %q, want %q", got, want)
+	}
+
+	nextState := &appwire.PendingAskState{Version: 1, InstanceID: "th_1", Revision: 7}
+	setEnvelope(srv, func(e *stubThreadEnvelopeSource) { e.pendingAsk = nextState })
+	startExecution(srv, "th_1", "t_next")
+	statuses = statusNotifications(t, srv, "th_1")
+	changed := statuses[len(statuses)-1]
+	wantNext := appwire.QuestionObservationEntryID(appwire.EvenerThread{PendingAsk: nextState})
+	if wantNext == want || changed.PendingQuestionID != wantNext {
+		t.Fatalf("changed status pendingQuestionId = %q, want %q (prior %q)", changed.PendingQuestionID, wantNext, want)
+	}
+	if got := appwire.QuestionObservationEntryID(srv.appThread().Evener); got != wantNext {
+		t.Fatalf("changed snapshot question identity = %q, want %q", got, wantNext)
+	}
+
+	// Clearing the question advances the pending-ask revision and drops both
+	// the pending flag and the status question identity.
+	clearedState := &appwire.PendingAskState{Version: 1, InstanceID: "th_1", Revision: 8}
+	setEnvelope(srv, func(e *stubThreadEnvelopeSource) {
+		e.askPending = false
+		e.question = nil
+		e.pendingAsk = clearedState
+	})
+	srv.RecordAppEvent(events.SessionEvent{
+		Kind:      events.EventSessionEnd,
+		SessionID: "th_1",
+		Data:      events.SessionEndData{Reason: "input_complete", State: appwire.ThreadStatusIdle},
+	})
+	statuses = statusNotifications(t, srv, "th_1")
+	cleared := statuses[len(statuses)-1]
+	if cleared.AskPending == nil || *cleared.AskPending || cleared.PendingQuestionID != "" {
+		t.Fatalf("cleared status askPending=%v pendingQuestionId=%q, want false and empty", cleared.AskPending, cleared.PendingQuestionID)
+	}
+}
+
+// A source that reports no pending-ask state carries no question identity even
+// while its separate pending question makes AskPending true.
+func TestRecordedStatusFrameOmitsPendingQuestionIdentityWithoutState(t *testing.T) {
+	srv := NewServer(ServerConfig{})
+	setAppIdentity(t, srv, "local", "th_1")
+	setEnvelope(srv, func(e *stubThreadEnvelopeSource) {
+		e.askPending = true
+		e.question = &appwire.PendingQuestion{Question: "No state?", Count: 1}
+		e.pendingAsk = nil
+	})
+	srv.RecordAppEvent(events.SessionEvent{
+		Kind:      events.EventSessionEnd,
+		SessionID: "th_1",
+		Data:      events.SessionEndData{Reason: "input_complete", State: appwire.ThreadStatusAwaiting},
+	})
+	statuses := statusNotifications(t, srv, "th_1")
+	stateless := statuses[len(statuses)-1]
+	if stateless.AskPending == nil || !*stateless.AskPending || stateless.PendingQuestionID != "" {
+		t.Fatalf("state-less status askPending=%v pendingQuestionId=%q, want true and empty", stateless.AskPending, stateless.PendingQuestionID)
+	}
+}

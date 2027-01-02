@@ -49,6 +49,7 @@ type scriptedSource struct {
 	onStart          func(context.Context, appwire.TurnStartParams) (appwire.TurnStartResponse, error)
 	onInterrupt      func(context.Context, appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error)
 	onMutationStatus func(context.Context, appwire.MutationStatusParams) (appwire.MutationStatusResponse, error)
+	onMetadataRead   func(context.Context, string) (appwire.ThreadReadResponse, error)
 }
 
 func (s *scriptedSource) ID() string { return s.id }
@@ -95,6 +96,13 @@ func (s *scriptedSource) MutationStatus(ctx context.Context, params appwire.Muta
 		return s.onMutationStatus(ctx, params)
 	}
 	return appwire.MutationStatusResponse{Receipts: []appwire.MutationReceipt{}}, nil
+}
+
+func (s *scriptedSource) ReadThreadMetadata(ctx context.Context, ref string) (appwire.ThreadReadResponse, error) {
+	if s.onMetadataRead != nil {
+		return s.onMetadataRead(ctx, ref)
+	}
+	return appwire.ThreadReadResponse{}, errors.New("unexpected ReadThreadMetadata")
 }
 
 func stubThreadReadResp(bootGen, id, ref, instID, statusType string, turns ...appwire.Turn) appwire.ThreadReadResponse {
@@ -204,7 +212,7 @@ func TestScheduleAdapter_StartTurnRequiresInstanceID(t *testing.T) {
 		t.Fatalf("daemon startCalls = %d, want 0 when ExpectedInstanceID is empty", got)
 	}
 
-	target, err := f.adapter.ReadTarget(ctx, daemon.ref)
+	target, err := f.adapter.ReadTarget(ctx, daemon.ref, false)
 	if err != nil || !target.Exists || target.InstanceID == "" {
 		t.Fatalf("ReadTarget = (%+v, %v), want existing target with instance ID", target, err)
 	}
@@ -259,9 +267,49 @@ func TestScheduleAdapter_ReadTargetReportsBusyTurn(t *testing.T) {
 	waitCtx, cancelWait := scheduleBoundedContext(t)
 	defer cancelWait()
 	testwait.Until(t, "ReadTarget reports turn 2 ActiveTurnID", func() bool {
-		tgt, readErr := f.adapter.ReadTarget(waitCtx, created.Ref)
+		tgt, readErr := f.adapter.ReadTarget(waitCtx, created.Ref, false)
 		return readErr == nil && tgt.ActiveTurnID == started.TurnID && tgt.Busy
 	})
+}
+
+func TestScheduleAdapter_CancelOrphanedLaunchAfterLostReply(t *testing.T) {
+	ctx, cancel := scheduleBoundedContext(t)
+	defer cancel()
+	prov, entered, release := newBlockingTurnProvider(0)
+	defer release()
+	f := newScheduleRPCWebFixture(t, prov)
+	slot := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
+	key := schedule.ClientMutationID("orphan", slot, "run")
+	created, err := f.adapter.CreateSession(ctx, schedule.LaunchInput{
+		JobID: "orphan", Input: "run", Model: "openai/gpt-5.2", CWD: f.workDir, ClientMutationID: key,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// The creation reached the hub but the scheduler only persisted its pre-send record.
+	dir := t.TempDir()
+	store := schedule.NewStore(filepath.Join(dir, "state.json"))
+	p := &schedule.PendingAttempt{RunID: "run1", Slot: slot, StartMutationID: key, CWD: f.workDir}
+	if err := store.Save(schedule.State{Jobs: map[string]*schedule.JobState{"orphan": {Pending: p}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := schedule.NewLoop(dir, store, f.adapter).Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := state.Jobs["orphan"]
+	if js.Pending != nil || js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].TurnID != created.TurnID || js.Runs[0].Ref != created.Ref || js.Runs[0].Status != schedule.StatusCancelled {
+		t.Fatalf("orphan: %+v", js)
+	}
+	f.waitIdle(t, created.Ref)
 }
 
 func TestScheduleAdapter_PollTurnMidRunClearReportsDaemonDead(t *testing.T) {
@@ -390,7 +438,7 @@ func TestScheduleAdapter_RemoteReadTargetDefersOnUnconfirmedRead(t *testing.T) {
 
 	for _, wantRestart := range []bool{false, true} {
 		restart.Store(wantRestart)
-		tgt, err := f.adapter.ReadTarget(ctx, "peer-unconfirmed:sess-r")
+		tgt, err := f.adapter.ReadTarget(ctx, "peer-unconfirmed:sess-r", false)
 		data, ok := typedWireErrorData(err)
 		if err == nil || tgt.Exists || !ok || data.RetryDisposition != appwire.RetryDispositionAutomatic {
 			t.Fatalf("ReadTarget(restart=%v) = (%+v, %v, data=%+v ok=%v), want retryable deferral", wantRestart, tgt, err, data, ok)
@@ -917,7 +965,7 @@ func TestScheduleAdapter_PollTurnColdRemoteCrashedAndLocalVanished(t *testing.T)
 	t.Run("unattached_configured_remote_host_returns_Unavailable_not_missing", func(t *testing.T) {
 		f := newScheduleRPCWebFixture(t, nil)
 		f.adapter.cfg.RemoteHosts = []hostreg.Host{{Name: "peer-offline"}}
-		tgt, err := f.adapter.ReadTarget(ctx, "peer-offline:sess-1")
+		tgt, err := f.adapter.ReadTarget(ctx, "peer-offline:sess-1", false)
 		var wire appwire.WireError
 		if !errors.As(err, &wire) || wire.Code != appwire.CodeUnavailable || tgt.Exists {
 			t.Fatalf("ReadTarget(unregistered configured host) = (%+v, %v), want CodeUnavailable, Exists=false", tgt, err)
@@ -928,7 +976,7 @@ func TestScheduleAdapter_PollTurnColdRemoteCrashedAndLocalVanished(t *testing.T)
 		f.web.sources.Add(&scriptedSource{id: "peer-offline", onRead: func(_ context.Context, _ appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 			return appwire.ThreadReadResponse{}, appwire.SessionUnavailable("remote hub unavailable: peer-offline")
 		}})
-		tgt2, err2 := f.adapter.ReadTarget(ctx, "peer-offline:sess-1")
+		tgt2, err2 := f.adapter.ReadTarget(ctx, "peer-offline:sess-1", false)
 		var wire2 appwire.WireError
 		if !errors.As(err2, &wire2) || wire2.Code != appwire.CodeUnavailable || tgt2.Exists {
 			t.Fatalf("ReadTarget(registered unattached host) = (%+v, %v), want CodeUnavailable, Exists=false", tgt2, err2)
@@ -967,5 +1015,92 @@ func TestScheduleAdapter_StartTurnLeavesUnwatchedDaemonSubscribersZero(t *testin
 	f.startCompletedTurn(t, daemon, "sched-watched-2", "run with viewer")
 	if got := daemon.daemon.AppServer().SubscriberCount(daemon.ref); got != 1 {
 		t.Fatalf("daemon SubscriberCount(%q) after watched RequireIdle StartTurn = %d, want 1", daemon.ref, got)
+	}
+}
+
+func TestScheduleAdapter_TargetProjectRemoteOwnerDeletion(t *testing.T) {
+	const remoteRef = "remote:shared"
+	wantProject := appwire.SessionCallerScope{Repository: "example.org/repo"}
+	notLoaded := stubThreadReadResp("live-boot", "shared", remoteRef, "inst-remote", appwire.ThreadStatusNotLoaded)
+	notLoaded.Thread.Evener.Manager = true
+	for _, tc := range []struct {
+		name        string
+		detachOwner bool
+		listed      bool
+		metadata    appwire.ThreadReadResponse
+		ownerErr    error
+		wantMissing bool
+	}{
+		{name: "in_project_uses_navigation_without_owner_read", listed: true},
+		{name: "owner_typed_deletion_maps_to_target_missing", ownerErr: targetDeletedError(remoteRef, ""), wantMissing: true},
+		{name: "transient_owner_unavailable_stays_unknown", ownerErr: appwire.SessionUnavailable("remote hub unavailable: remote")},
+		{name: "temporary_unavailable_stays_unknown", ownerErr: appwire.Unavailable("source temporarily unavailable")},
+		{name: "owner_resource_not_found_is_not_confirmed_deletion", ownerErr: appwire.ResourceNotFound("session not found: remote:shared")},
+		{name: "owner_not_loaded_stays_unknown_without_exposing_metadata", metadata: notLoaded},
+		{name: "unattached_owner_stays_unknown", detachOwner: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			metadataCalls := 0
+			remote := &scriptedSource{
+				id: "remote",
+				onRead: func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+					t.Error("unexpected full thread read")
+					return appwire.ThreadReadResponse{}, errors.New("unexpected ReadThread")
+				},
+				onMetadataRead: func(_ context.Context, ref string) (appwire.ThreadReadResponse, error) {
+					metadataCalls++
+					if ref != remoteRef {
+						t.Errorf("owner metadata ref = %q, want %q", ref, remoteRef)
+					}
+					return tc.metadata, tc.ownerErr
+				},
+			}
+			sources := appsource.NewRegistry()
+			if !tc.detachOwner {
+				sources.Add(remote)
+			}
+			owner := &sessionOperations{sources: sources}
+			nav := managerProjectFixture(t, owner)
+			wantReads := 0
+			if !tc.listed {
+				nav.mu.Lock()
+				nav.inputs.Tree.Projects[1].Archived = nil
+				delete(nav.inputs.SessionProjects, remoteRef)
+				nav.revision++
+				nav.mu.Unlock()
+				if !tc.detachOwner {
+					wantReads = 1
+				}
+			}
+			adapter := newHubScheduleAdapter(owner.cfg, sources, nil, owner, nil)
+			scope, manager, err := adapter.TargetProject(t.Context(), remoteRef, "")
+			if metadataCalls != wantReads {
+				t.Fatalf("owner metadata reads = %d, want %d", metadataCalls, wantReads)
+			}
+			// A queued completion must settle on confirmed deletion, but survive
+			// incomplete navigation and transient owner failures.
+			view := appwire.ManagerView{Ref: "local:manager", Manager: true, ProjectManager: true}
+			watch, watchErr := owner.Invoke(t.Context(), view, appwire.SessionOperationRequest{WatchTargets: []string{remoteRef}})
+			if metadataCalls != 2*wantReads {
+				t.Fatalf("combined owner metadata reads = %d, want %d", metadataCalls, 2*wantReads)
+			}
+			if manager || !tc.listed && (scope != (appwire.SessionCallerScope{}) || len(watch.WatchTargets) != 0) {
+				t.Fatalf("unexpected target metadata: scope=%+v manager=%v targets=%v", scope, manager, watch.WatchTargets)
+			}
+			switch {
+			case tc.listed:
+				if err != nil || scope != wantProject || watchErr != nil || !slices.Equal(watch.WatchTargets, []string{remoteRef}) {
+					t.Fatalf("listed: scope=%+v err=%v targets=%v watchErr=%v", scope, err, watch.WatchTargets, watchErr)
+				}
+			case tc.wantMissing:
+				if !errors.Is(err, schedule.ErrTargetMissing) || !isTargetDeletedError(watchErr) {
+					t.Fatalf("deleted: schedule=%v watch=%v", err, watchErr)
+				}
+			default:
+				if err == nil || errors.Is(err, schedule.ErrTargetMissing) || watchErr == nil || isTargetDeletedError(watchErr) {
+					t.Fatalf("unconfirmed: schedule=%v watch=%v", err, watchErr)
+				}
+			}
+		})
 	}
 }

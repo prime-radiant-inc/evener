@@ -626,7 +626,7 @@ func (f *scheduleRPCWebFixture) waitIdle(t *testing.T, ref string) schedule.Targ
 	waitCtx, cancelWait := scheduleBoundedContext(t)
 	defer cancelWait()
 	testwait.UntilSeen(t, "target "+ref+" becomes idle", func() (bool, string) {
-		tgt, readErr := f.adapter.ReadTarget(waitCtx, ref)
+		tgt, readErr := f.adapter.ReadTarget(waitCtx, ref, false)
 		if readErr == nil && tgt.Exists && !tgt.Busy && tgt.ActiveTurnID == "" {
 			idle = tgt
 			return true, ""

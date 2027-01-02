@@ -148,7 +148,9 @@ func ToArgs(r Resolved) []string {
 	// Boolean flag, rendered only when set: Manager is a start-time property and
 	// absent is the ordinary session. Unlike the idle deadline there is no
 	// "explicitly off" distinction worth carrying to every ordinary launch.
-	if r.Manager {
+	if r.ProjectManager {
+		out = append(out, "--project-manager")
+	} else if r.Manager {
 		out = append(out, "--manager")
 	}
 	if r.PeerMessaging {

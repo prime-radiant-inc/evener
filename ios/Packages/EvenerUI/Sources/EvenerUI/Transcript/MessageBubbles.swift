@@ -18,22 +18,25 @@ private extension SessionActor {
 }
 
 struct ManagerSenderLink: View {
-    let ref: String
+    let actor: SessionActor?
     @Environment(AppModel.self) private var app
 
     var body: some View {
-        Button { app.router.push(.session(ref: ref)) } label: {
-            HStack(spacing: 4) {
-                Text("Manager · \(ref)", comment: "The session that sent a message. Opens that conversation.")
-                    .textStyle(.caption)
-                Image(systemName: "chevron.forward").accessibilityHidden(true)
+        if let actor, let ref = actor.managerSessionRef,
+           let role = StateWords.managerRole(manager: true, projectManager: actor.projectManager) {
+            Button { app.router.push(.session(ref: ref)) } label: {
+                HStack(spacing: 4) {
+                    Text("\(role) · \(ref)", comment: "The session that sent a message. Opens that conversation.")
+                        .textStyle(.caption)
+                    Image(systemName: "chevron.forward").accessibilityHidden(true)
+                }
+                .foregroundStyle(Theme.accentInk)
+                .frame(minHeight: Metrics.minimumTarget)
+                .contentShape(Rectangle())
             }
-            .foregroundStyle(Theme.accentInk)
-            .frame(minHeight: Metrics.minimumTarget)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("message.manager.\(ref)")
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("message.manager.\(ref)")
     }
 }
 
@@ -111,7 +114,7 @@ struct PendingBubble: View, Equatable {
         // Read here, in the body, so that a change draws this equatable view again.
         let canDiscard = isLocal && composer.actions(for: pending).contains(.remove)
         VStack(alignment: .leading, spacing: Space.xs) {
-            if let ref = pending.managerRef { ManagerSenderLink(ref: ref) }
+            ManagerSenderLink(actor: pending.actor)
             VStack(alignment: .leading, spacing: 5) {
                 if !pending.text.isEmpty {
                     Text(verbatim: pending.text)

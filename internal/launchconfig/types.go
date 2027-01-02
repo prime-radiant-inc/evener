@@ -114,7 +114,8 @@ type Resolved struct {
 	// Like DaemonIdleTimeout it is a runtime-only launch parameter, never read
 	// from or written to launch.toml: the Hub assigns it from the start request,
 	// and the daemon persists it with the session so a resume keeps it.
-	Manager bool
+	Manager        bool
+	ProjectManager bool
 	// DaemonNice is a runtime-only launch parameter like DaemonIdleTimeout: the
 	// Hub's configured scheduling niceness for the daemon it is about to start.
 	// It is never read from or written to launch.toml; the Hub assigns it on

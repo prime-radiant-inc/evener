@@ -2,7 +2,7 @@
 
 **Revised surface: extend eight existing tools and add only `session_control`.** Use manager-only parameters on `delegate` for top-level creation and `job_stop` for existing human stop actions, as Jesse directed. Remove proposed `session_list`, `session_read`, `session_send` and `session_start`.
 
-This updates the audit's original two-new-tool recommendation after Jesse chose manager-only creation and stop parameters. The [manager design](2026-10-20-session-manager-design.md) incorporates this reduction and is approved. Existing product code remains paused and preserved pending review of the replacement implementation plan; this audit describes planned behavior, not an implemented interface.
+This audit records the choice of Manager-only creation and stop parameters over two new tools. See [Manager sessions](../../internals/managers.md) for the implemented interface and scope rules.
 
 ## What gets smaller
 

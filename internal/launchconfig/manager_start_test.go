@@ -1,6 +1,7 @@
 package launchconfig
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -12,28 +13,22 @@ import (
 // persisted meta. If ToArgs rendered it unconditionally like the idle deadline,
 // a resume that left the field zero would silently demote a Manager session.
 func TestToArgsManagerIsStartOnly(t *testing.T) {
-	ordinary := ToArgs(Resolved{})
-	for _, arg := range ordinary {
-		if arg == "--manager" {
-			t.Fatalf("an ordinary launch rendered --manager: %v", ordinary)
-		}
-	}
-	manager := ToArgs(Resolved{Manager: true})
-	found := false
-	for _, arg := range manager {
-		if arg == "--manager" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("a Manager launch did not render --manager: %v", manager)
-	}
-	// It is a bare boolean, never a key/value pair: a following token would be
-	// read as a positional argument by the flag parser.
-	for i, arg := range manager {
-		if arg == "--manager" && i+1 < len(manager) {
-			if next := manager[i+1]; !strings.HasPrefix(next, "--") {
-				t.Fatalf("--manager took %q as a value instead of standing alone", next)
+	for _, tc := range []struct {
+		launch Resolved
+		flag   string
+	}{
+		{Resolved{}, ""},
+		{Resolved{Manager: true}, "--manager"},
+		{Resolved{Manager: true, ProjectManager: true}, "--project-manager"},
+	} {
+		args := ToArgs(tc.launch)
+		for _, flag := range []string{"--manager", "--project-manager"} {
+			i := slices.Index(args, flag)
+			if (i >= 0) != (flag == tc.flag) {
+				t.Errorf("Manager flag: want %q, got %v", tc.flag, args)
+			}
+			if i >= 0 && i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
+				t.Errorf("%s took %q as a value instead of standing alone", flag, args[i+1])
 			}
 		}
 	}

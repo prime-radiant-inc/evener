@@ -21,9 +21,13 @@ type fakeAdapter struct {
 	mu          sync.Mutex
 	now         time.Time
 	targets     map[string]Target
+	projects    map[string]appwire.SessionCallerScope
+	projectErr  map[string]error
+	manager     string
 	readErr     error
 	readFn      func(ref string) (Target, error)
 	lookupFn    func(ref string, mutationIDs []string) (TurnResult, bool, error)
+	launchFn    func(key string) (LaunchResult, string, error)
 	createFn    func(LaunchInput) (LaunchResult, error)
 	startFn     func(TurnInput) (TurnResult, error)
 	interruptFn func(ref, instanceID, mutationID string) error
@@ -35,13 +39,20 @@ type fakeAdapter struct {
 	polls       int
 }
 
+func (a *fakeAdapter) TargetProject(_ context.Context, ref, cwd string) (appwire.SessionCallerScope, bool, error) {
+	if ref == "" {
+		ref = cwd
+	}
+	return a.projects[ref], ref == a.manager, a.projectErr[ref]
+}
+
 func (a *fakeAdapter) Now() time.Time {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.now
 }
 
-func (a *fakeAdapter) ReadTarget(_ context.Context, ref string) (Target, error) {
+func (a *fakeAdapter) ReadTarget(_ context.Context, ref string, _ bool) (Target, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.readErr != nil {
@@ -55,6 +66,13 @@ func (a *fakeAdapter) ReadTarget(_ context.Context, ref string) (Target, error) 
 		return Target{}, ErrTargetMissing
 	}
 	return target, nil
+}
+
+func (a *fakeAdapter) LookupLaunch(key string) (LaunchResult, string, error) {
+	if a.launchFn != nil {
+		return a.launchFn(key)
+	}
+	return LaunchResult{}, "", nil
 }
 
 func (a *fakeAdapter) LookupAcceptedStart(_ context.Context, ref string, mutationIDs []string) (TurnResult, bool, error) {
@@ -223,6 +241,517 @@ func mustTick(t *testing.T, h *harness) {
 	t.Helper()
 	if err := h.loop.Tick(h.ctx); err != nil {
 		t.Fatalf("tick: %v", err)
+	}
+}
+
+func projectJob(t *testing.T, session string, state *JobState) (*Service, *harness) {
+	t.Helper()
+	def := testDef("scoped")
+	svc, h := newService(t, &def, state)
+	h.ad.projects = map[string]appwire.SessionCallerScope{"/tmp": projectA, "local:s1": projectA, "remote:old": projectA}
+	h.ad.setNow(baseNow.Add(-time.Hour))
+	in := validInput()
+	in.Session, in.Cron = session, def.Cron
+	if err := svc.Update(WithProject(h.ctx, projectA), h.id, in); err != nil {
+		t.Fatal(err)
+	}
+	h.ad.setNow(baseNow)
+	h.loop = NewLoop(h.dir, h.store, h.ad)
+	return NewService(h.dir, h.store, h.loop), h
+}
+
+func TestProjectLaunchRequiresCurrentDirectoryAfterReset(t *testing.T) {
+	for _, mode := range []string{SessionFresh, SessionSticky} {
+		t.Run(mode, func(t *testing.T) {
+			svc, h := projectJob(t, mode, &JobState{TargetSession: "remote:old"})
+			if err := h.store.Save(emptyState()); err != nil {
+				t.Fatal(err)
+			}
+			h.ad.projects["/tmp"] = projectB
+			if _, err := svc.RunNow(h.ctx, h.id); err == nil {
+				t.Fatal("manual run widened definition")
+			}
+			mustTick(t, h)
+			if js := h.state(t); len(h.ad.creates) != 0 || js == nil || js.Pending != nil || !hasNoticeForTest(js.Notices, NoticeKindBlocked, "") {
+				t.Fatalf("foreign launch = %+v, state = %+v", h.ad.creates, js)
+			}
+			h.ad.projects["/tmp"] = projectA
+			h.ad.setNow(baseNow.Add(time.Hour))
+			mustTick(t, h)
+			if len(h.ad.creates) != 1 || h.state(t).ActiveRun == nil {
+				t.Fatalf("recovered launch = %+v", h.ad.creates)
+			}
+		})
+	}
+}
+
+func TestProjectStickyWaitsForEvidenceAndOnlyReplacesDeletedTarget(t *testing.T) {
+	for _, outcome := range []string{"missing", "restored", "foreign", "manager"} {
+		t.Run(outcome, func(t *testing.T) {
+			svc, h := projectJob(t, SessionSticky, &JobState{TargetSession: "remote:old"})
+			h.ad.projectErr = map[string]error{"remote:old": context.DeadlineExceeded}
+			if _, err := svc.RunNow(h.ctx, h.id); err == nil || h.state(t).Pending != nil {
+				t.Fatalf("manual uncertain target: %v", err)
+			}
+			mustTick(t, h)
+			if js := h.state(t); js.Pending == nil || js.Pending.Ref != "remote:old" || len(h.ad.starts)+len(h.ad.creates) != 0 {
+				t.Fatalf("uncertain target: %+v", js)
+			}
+			delete(h.ad.projectErr, "remote:old")
+			h.ad.targets["remote:old"] = Target{Exists: true}
+			switch outcome {
+			case "missing":
+				h.ad.projectErr["remote:old"] = ErrTargetMissing
+				delete(h.ad.targets, "remote:old")
+			case "foreign":
+				h.ad.projects["remote:old"] = projectB
+			case "manager":
+				h.ad.manager = "remote:old"
+			}
+			h.ad.setNow(baseNow.Add(time.Minute))
+			mustTick(t, h)
+			js := h.state(t)
+			if js.Pending != nil || (len(h.ad.creates) == 1) != (outcome == "missing") || (len(h.ad.starts) == 1) != (outcome == "restored") || js.ActiveRun == nil && !hasNoticeForTest(js.Notices, NoticeKindBlocked, "") {
+				t.Fatalf("retry: starts=%+v creates=%+v state=%+v", h.ad.starts, h.ad.creates, js)
+			}
+		})
+	}
+}
+
+func TestProjectChangeBeforeInputOrInterrupt(t *testing.T) {
+	for _, active := range []bool{false, true} {
+		_, h := projectJob(t, "remote:old", nil)
+		h.ad.readFn = func(ref string) (Target, error) {
+			h.ad.projects[ref] = projectB
+			return Target{Exists: true, ActiveTurn: active, ActiveTurnID: "other"}, nil
+		}
+		mustTick(t, h)
+		if js := h.state(t); len(h.ad.starts)+len(h.ad.interrupts) != 0 || js.Pending != nil || !hasNoticeForTest(js.Notices, NoticeKindBlocked, "") {
+			t.Fatalf("active=%t starts=%+v interrupts=%+v state=%+v", active, h.ad.starts, h.ad.interrupts, js)
+		}
+	}
+}
+
+func TestProjectManualRunKeepsRestrictionAfterOperatorRetarget(t *testing.T) {
+	def := testDef("operator")
+	svc, h := newService(t, &def, nil)
+	h.ad.projects = map[string]appwire.SessionCallerScope{"/tmp": projectA, "local:s1": projectA}
+	if _, err := svc.RunNow(WithProject(h.ctx, projectA), h.id); err != nil {
+		t.Fatal(err)
+	}
+	h.ad.projects["/tmp"], h.ad.projects["local:s1"] = projectB, projectB
+	if _, err := svc.Get(WithProject(h.ctx, projectB), h.id); err != nil {
+		t.Fatalf("manual run rewrote operator definition: %v", err)
+	}
+	in := validInput()
+	in.Session = SessionFresh
+	if err := svc.Update(h.ctx, h.id, in); err != nil {
+		t.Fatal(err)
+	}
+	h.ad.targets["local:s1"] = Target{Exists: true, ActiveTurnID: "t1", InstanceID: "i1"}
+	if err := svc.Delete(h.ctx, h.id); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.ad.interrupts) != 0 {
+		t.Fatalf("interrupted retargeted manual run: %+v", h.ad.interrupts)
+	}
+}
+
+func projectPendingStart(t *testing.T) (*Service, *harness) {
+	t.Helper()
+	svc, h := projectJob(t, "remote:old", nil)
+	h.ad.targets["remote:old"] = Target{Exists: true, InstanceID: "i1"}
+	h.ad.startFn = func(TurnInput) (TurnResult, error) { return TurnResult{}, context.DeadlineExceeded }
+	mustTick(t, h)
+	first := h.state(t).Pending
+	if first == nil || len(h.ad.starts) != 1 || first.StartMutationID != h.ad.starts[0].ClientMutationID || first.StartMutationID == "" {
+		t.Fatalf("lost response: %+v", first)
+	}
+	return svc, h
+}
+
+func TestProjectPendingStartDoesNotFollowClear(t *testing.T) {
+	for _, active := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replacement_active=%t", active), func(t *testing.T) {
+			_, h := projectPendingStart(t)
+			h.loop = NewLoop(h.dir, h.store, h.ad)
+			target := Target{Exists: true, InstanceID: "replacement", ActiveTurn: active}
+			if active {
+				target.ActiveTurnID = "unrelated"
+			}
+			h.ad.targets["remote:old"] = target
+			h.ad.startFn = nil
+			mustTick(t, h)
+			js := h.state(t)
+			if len(h.ad.starts) != 1 || len(h.ad.interrupts) != 0 || js.Pending != nil || js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusInterrupted {
+				t.Fatalf("after Clear: starts=%+v interrupts=%v state=%+v", h.ad.starts, h.ad.interrupts, js)
+			}
+		})
+	}
+}
+
+func TestProjectManualLostReplyTracksOriginalTurn(t *testing.T) {
+	def := testDef("operator")
+	def.Session, def.Enabled = "remote:old", false
+	last := baseNow.Add(-time.Hour)
+	svc, h := newService(t, &def, &JobState{LastSlot: last})
+	ctx := WithProject(h.ctx, projectA)
+	h.ad.projects = map[string]appwire.SessionCallerScope{def.Session: projectA}
+	h.ad.targets[def.Session] = Target{Exists: true, InstanceID: "i1"}
+	h.ad.startFn = func(in TurnInput) (TurnResult, error) {
+		if p := h.state(t).Pending; p == nil || p.StartMutationID != in.ClientMutationID || p.Ref != in.Ref || p.Project == nil || *p.Project != projectA {
+			t.Errorf("start not recoverable before dispatch: %+v", p)
+		}
+		return TurnResult{}, context.DeadlineExceeded
+	}
+	if _, err := svc.RunNow(ctx, h.id); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("RunNow: %v", err)
+	}
+	h.loop = NewLoop(h.dir, h.store, h.ad)
+	if _, err := h.loop.RunNow(ctx, h.id); !errors.Is(err, ErrTargetBusy) || len(h.ad.starts) != 1 {
+		t.Fatalf("repeat: err=%v starts=%+v", err, h.ad.starts)
+	}
+	h.ad.lookupFn = func(ref string, ids []string) (TurnResult, bool, error) {
+		return TurnResult{TurnID: "accepted", InstanceID: "i1"}, ref == def.Session && slices.Equal(ids, []string{h.ad.starts[0].ClientMutationID}), nil
+	}
+	h.ad.targets[def.Session] = Target{Exists: true, InstanceID: "i1", ActiveTurnID: "accepted"}
+	h.ad.pollFn = func(_, _, _ string) (RunStatus, error) { return RunStatus{Status: StatusRunning}, nil }
+	h.ad.setNow(baseNow.Add(time.Minute))
+	mustTick(t, h)
+	if r := h.state(t).ActiveRun; r == nil || !r.Manual || r.TurnID != "accepted" || !r.StartedAt.Equal(baseNow) || r.Project == nil || *r.Project != projectA {
+		t.Fatalf("manual recovery: %+v", r)
+	}
+	h.ad.setNow(baseNow.Add(def.MaxRun))
+	mustTick(t, h)
+	js := h.state(t)
+	if len(h.ad.interrupts) != 1 || len(h.ad.starts) != 1 || js.Pending != nil || js.ActiveRun != nil || !js.LastSlot.Equal(last) || len(js.Notices) != 0 || len(js.Runs) != 1 || !js.Runs[0].Manual || js.Runs[0].Status != StatusInterrupted {
+		t.Fatalf("manual timeout: interrupts=%v state=%+v", h.ad.interrupts, js)
+	}
+}
+
+func TestRunNowUnconfirmedReceiptBlocksOverlappingSlot(t *testing.T) {
+	def := testDef("operator")
+	def.Session, def.Cron, def.Grace = "remote:old", "* * * * *", time.Minute
+	svc, h := newService(t, &def, &JobState{LastSlot: baseNow})
+	h.ad.targets[def.Session] = Target{Exists: true, InstanceID: "i1"}
+	h.ad.startFn = func(TurnInput) (TurnResult, error) { return TurnResult{}, context.DeadlineExceeded }
+	if _, err := svc.RunNow(h.ctx, h.id); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("RunNow: %v", err)
+	}
+	h.ad.lookupFn = func(string, []string) (TurnResult, bool, error) { return TurnResult{}, false, context.DeadlineExceeded }
+	slot := baseNow.Add(2 * time.Minute)
+	h.ad.setNow(slot)
+	mustTick(t, h)
+	js := h.state(t)
+	if js.Pending == nil || !js.Pending.Manual || !js.LastSlot.Equal(slot) || len(js.Runs) != 1 || js.Runs[0].Reason != ReasonOverlapSkip || len(js.Notices) != 1 || !hasNoticeForSlot(js.Notices, NoticeKindBlocked, slot) {
+		t.Fatalf("during lookup outage: %+v", js)
+	}
+	h.ad.lookupFn = nil
+	mustTick(t, h)
+	if js := h.state(t); js.Pending != nil || js.ActiveRun != nil || len(h.ad.starts) != 1 || len(js.Runs) != 1 || len(js.Notices) != 1 {
+		t.Fatalf("after confirmed absence: starts=%+v state=%+v", h.ad.starts, js)
+	}
+}
+
+func TestRunNowRecoveredLaunchDoesNotBindEditedDisabledJob(t *testing.T) {
+	def := testDef("operator")
+	def.Session = SessionFresh
+	svc, h := newService(t, &def, nil)
+	h.ad.createFn = func(LaunchInput) (LaunchResult, error) { return LaunchResult{}, context.DeadlineExceeded }
+	if _, err := svc.RunNow(h.ctx, h.id); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("RunNow: %v", err)
+	}
+	def.Session, def.Enabled, def.CWD = SessionSticky, false, "/tmp/new"
+	h.rewriteDefinition(t, def, baseNow.Add(time.Second))
+	h.ad.launchFn = func(string) (LaunchResult, string, error) {
+		return LaunchResult{Ref: "local:old", TurnID: "accepted"}, "initial", nil
+	}
+	h.ad.setNow(baseNow.Add(2 * time.Second))
+	mustTick(t, h)
+	if js := h.state(t); js.ActiveRun == nil || js.ActiveRun.Ref != "local:old" || js.TargetSession != "" || js.Pending != nil {
+		t.Fatalf("after disabled edit: %+v", js)
+	}
+}
+
+func TestProjectManualStickyLaunchRecoversInitialMutation(t *testing.T) {
+	def := testDef("sticky")
+	def.Enabled = false
+	svc, h := newService(t, &def, &JobState{TargetSession: "local:old"})
+	ctx := WithProject(h.ctx, projectA)
+	h.ad.projects = map[string]appwire.SessionCallerScope{def.CWD: projectA, "local:old": projectA, "local:new": projectB}
+	h.ad.targets["local:old"] = Target{Exists: true, InstanceID: "old"}
+	h.ad.startFn = func(TurnInput) (TurnResult, error) { return TurnResult{}, ErrTargetMissing }
+	h.ad.createFn = func(in LaunchInput) (LaunchResult, error) {
+		p := h.state(t).Pending
+		if p == nil || p.Ref != "" || p.CWD != def.CWD || p.StartMutationID != in.ClientMutationID || !p.Manual {
+			t.Errorf("before replacement launch: %+v", p)
+		}
+		return LaunchResult{}, context.DeadlineExceeded
+	}
+	if _, err := svc.RunNow(ctx, h.id); !errors.Is(err, context.DeadlineExceeded) || len(h.ad.creates) != 1 {
+		t.Fatalf("RunNow: err=%v creates=%v", err, h.ad.creates)
+	}
+	launch := func(key string) (LaunchResult, string, error) {
+		if key != h.ad.creates[0].ClientMutationID {
+			t.Fatalf("unexpected creation key %q", key)
+		}
+		return LaunchResult{Ref: "local:new", SessionID: "new", InstanceID: "i2"}, "initial", nil
+	}
+	h.ad.launchFn = launch
+	if view, err := svc.Get(ctx, h.id); err != nil || view.Pending != nil {
+		t.Errorf("scoped get exposed foreign pending launch: %+v, %v", view, err)
+	}
+	if views, _, err := svc.ListWithWarnings(ctx); err != nil || len(views) != 1 || views[0].Pending != nil {
+		t.Errorf("scoped list exposed foreign pending launch: %+v, %v", views, err)
+	}
+	if view, err := svc.Get(h.ctx, h.id); err != nil || view.Pending == nil {
+		t.Errorf("operator lost pending launch: %+v, %v", view, err)
+	}
+	if err := svc.Update(ctx, h.id, validInput()); !errors.Is(err, ErrNotFound) {
+		t.Errorf("scoped update over foreign pending launch: %v", err)
+	}
+	if err := svc.SetEnabled(ctx, h.id, true); !errors.Is(err, ErrNotFound) {
+		t.Errorf("scoped set enabled over foreign pending launch: %v", err)
+	}
+	if _, err := svc.RunNow(ctx, h.id); !errors.Is(err, ErrNotFound) {
+		t.Errorf("scoped run now over foreign pending launch: %v", err)
+	}
+	h.ad.launchFn = func(string) (LaunchResult, string, error) {
+		return LaunchResult{}, "", errors.New("creation unavailable")
+	}
+	if view, err := svc.Get(ctx, h.id); err != nil || view.Pending != nil {
+		t.Errorf("scoped get exposed unconfirmed pending launch: %+v, %v", view, err)
+	}
+	if err := svc.Update(ctx, h.id, validInput()); !errors.Is(err, ErrNotFound) {
+		t.Errorf("scoped update over unconfirmed pending launch: %v", err)
+	}
+	h.ad.launchFn = launch
+	h.ad.lookupFn = func(ref string, ids []string) (TurnResult, bool, error) {
+		if h.ad.projects[ref] != projectA || ref != "local:new" || !slices.Equal(ids, []string{"initial"}) {
+			t.Fatalf("unauthorized or misdirected lookup: ref=%s ids=%v", ref, ids)
+		}
+		return TurnResult{TurnID: "accepted"}, true, nil
+	}
+	if err := svc.Delete(ctx, h.id); !errors.Is(err, ErrNotFound) || h.state(t) == nil || h.state(t).Pending == nil {
+		t.Fatalf("unconfirmed delete: err=%v state=%+v", err, h.state(t))
+	}
+	h.ad.projects["local:new"] = projectA
+	h.loop = NewLoop(h.dir, h.store, h.ad)
+	mustTick(t, h)
+	js := h.state(t)
+	if js.ActiveRun == nil || js.ActiveRun.TurnID != "accepted" || !js.ActiveRun.Manual || js.ActiveRun.InstanceID != "i2" || js.TargetSession != "local:new" || js.Pending != nil || len(h.ad.creates) != 1 || len(h.ad.starts) != 1 {
+		t.Fatalf("recovered launch: %+v", js)
+	}
+}
+
+func TestProjectDeleteAfterLostStart(t *testing.T) {
+	for _, path := range []string{"operator", "disable", "hand_disabled"} {
+		t.Run(path, func(t *testing.T) {
+			def := testDef("operator")
+			def.Session = "remote:old"
+			if path != "operator" {
+				def.Project = &projectA
+			}
+			svc, h := newService(t, &def, nil)
+			h.ad.projects = map[string]appwire.SessionCallerScope{def.Session: projectA}
+			h.ad.targets[def.Session] = Target{Exists: true, InstanceID: "i1"}
+			h.ad.startFn = func(TurnInput) (TurnResult, error) { return TurnResult{}, context.DeadlineExceeded }
+			mustTick(t, h)
+			if len(h.ad.starts) != 1 {
+				t.Fatalf("starts=%+v", h.ad.starts)
+			}
+			ctx := WithProject(h.ctx, projectA)
+			h.ad.lookupFn = func(string, []string) (TurnResult, bool, error) { return TurnResult{}, false, context.DeadlineExceeded }
+			switch path {
+			case "disable":
+				if err := svc.SetEnabled(ctx, h.id, false); err != nil {
+					t.Fatal(err)
+				}
+			case "hand_disabled":
+				def.Enabled = false
+				h.rewriteDefinition(t, def, baseNow)
+			}
+			if path != "operator" {
+				mustTick(t, h)
+				if js := h.state(t); js.Pending == nil || len(js.Runs) != 0 || len(h.ad.interrupts) != 0 {
+					t.Fatalf("disabled before receipt: %+v", js)
+				}
+			}
+			h.ad.lookupFn = func(ref string, ids []string) (TurnResult, bool, error) {
+				return TurnResult{TurnID: "accepted", InstanceID: "i1"}, ref == def.Session && slices.Contains(ids, h.ad.starts[0].ClientMutationID), nil
+			}
+			h.ad.targets[def.Session] = Target{Exists: true, InstanceID: "i1", ActiveTurnID: "accepted"}
+			if path != "operator" {
+				mustTick(t, h)
+				if js := h.state(t); js.ActiveRun == nil || js.ActiveRun.TurnID != "accepted" || len(h.ad.interrupts) != 0 {
+					t.Fatalf("disabled after receipt: %+v", js)
+				}
+			}
+			if err := svc.Delete(ctx, h.id); err != nil || len(h.ad.interrupts) != 1 || len(h.ad.starts) != 1 || h.state(t) != nil {
+				t.Fatalf("delete: err=%v interrupts=%v starts=%v state=%+v", err, h.ad.interrupts, h.ad.starts, h.state(t))
+			}
+		})
+	}
+}
+
+func TestProjectPendingReceiptSurvivesRetargetAndEvidenceLoss(t *testing.T) {
+	svc, h := projectPendingStart(t)
+	first := h.state(t).Pending
+	in := validInput()
+	in.Session, in.Prompt = SessionFresh, "another prompt"
+	if err := svc.Update(h.ctx, h.id, in); err != nil {
+		t.Fatal(err)
+	}
+	delete(h.ad.projects, "remote:old")
+	lookups := 0
+	h.ad.lookupFn = func(ref string, ids []string) (TurnResult, bool, error) {
+		lookups++
+		if ref != first.Ref || !slices.Contains(ids, first.StartMutationID) {
+			t.Fatalf("lookup = %q %v", ref, ids)
+		}
+		if lookups == 1 {
+			return TurnResult{}, false, context.DeadlineExceeded
+		}
+		return TurnResult{TurnID: "accepted", InstanceID: "i1"}, true, nil
+	}
+	mustTick(t, h)
+	if lookups != 0 || h.state(t).Pending == nil {
+		t.Fatalf("unverified lookup: %d", lookups)
+	}
+	h.ad.projects["remote:old"] = projectA
+	mustTick(t, h)
+	mustTick(t, h)
+	if run := h.state(t).ActiveRun; run == nil || run.Ref != first.Ref || run.TurnID != "accepted" || len(h.ad.starts) != 1 || len(h.ad.creates) != 0 {
+		t.Fatalf("adoption=%+v, starts=%+v", run, h.ad.starts)
+	}
+	h.ad.projects["remote:old"] = projectB
+	h.ad.targets["remote:old"] = Target{Exists: true, ActiveTurnID: "accepted", InstanceID: "i1"}
+	h.ad.pollFn = func(_, _, _ string) (RunStatus, error) { return RunStatus{Status: StatusRunning}, nil }
+	h.ad.setNow(baseNow.Add(time.Hour))
+	mustTick(t, h)
+	if js := h.state(t); len(h.ad.interrupts) != 0 || js.ActiveRun != nil || !hasNoticeForTest(js.Notices, NoticeKindBlocked, "") {
+		t.Fatalf("retargeted active run: %+v, interrupts=%v", js, h.ad.interrupts)
+	}
+}
+
+func TestProjectRetryAdoptsAnAlreadyIdleTurn(t *testing.T) {
+	_, h := projectPendingStart(t)
+	h.ad.lookupFn = func(ref string, ids []string) (TurnResult, bool, error) {
+		first := h.ad.starts[0]
+		return TurnResult{TurnID: "accepted"}, ref == first.Ref && slices.Contains(ids, first.ClientMutationID), nil
+	}
+	mustTick(t, h)
+	if js := h.state(t); len(h.ad.starts) != 1 || js.ActiveRun == nil || js.ActiveRun.TurnID != "accepted" {
+		t.Fatalf("starts = %+v, state = %+v", h.ad.starts, js)
+	}
+}
+
+func TestProjectDeleteReconcilesPendingStart(t *testing.T) {
+	for _, scoped := range []bool{true, false} {
+		t.Run(fmt.Sprintf("project_caller=%t", scoped), func(t *testing.T) {
+			svc, h := projectPendingStart(t)
+			first := h.ad.starts[0]
+			in := validInput()
+			in.Session = SessionFresh
+			if err := svc.Update(h.ctx, h.id, in); err != nil {
+				t.Fatal(err)
+			}
+			ctx := h.ctx
+			if scoped {
+				ctx = WithProject(ctx, projectA)
+			}
+			h.ad.lookupFn = func(string, []string) (TurnResult, bool, error) {
+				return TurnResult{}, false, context.DeadlineExceeded
+			}
+			err := svc.Delete(ctx, h.id)
+			if js := h.state(t); err == nil || js == nil || js.Pending == nil || js.Pending.StartMutationID != first.ClientMutationID {
+				t.Fatalf("unresolved delete: err=%v, state=%+v", err, js)
+			}
+			if _, err := svc.Get(h.ctx, h.id); (err == nil) != scoped {
+				t.Fatalf("definition after refusal: %v", err)
+			}
+			h.ad.lookupFn = func(ref string, ids []string) (TurnResult, bool, error) {
+				return TurnResult{TurnID: "accepted", InstanceID: "i1"}, ref == first.Ref && slices.Contains(ids, first.ClientMutationID), nil
+			}
+			h.ad.targets[first.Ref] = Target{Exists: true, InstanceID: "i1", ActiveTurnID: "accepted"}
+			if scoped {
+				if err := svc.Delete(ctx, h.id); err != nil || h.state(t) != nil {
+					t.Fatalf("delete after receipt recovery: %v", err)
+				}
+			} else {
+				mustTick(t, h)
+				if js := h.state(t); js.Pending != nil || js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusCancelled {
+					t.Fatalf("orphan cancellation: %+v", js)
+				}
+			}
+			if len(h.ad.starts) != 1 || len(h.ad.interrupts) != 1 || len(h.ad.creates) != 0 {
+				t.Fatalf("starts=%v interrupts=%v creates=%v", h.ad.starts, h.ad.interrupts, h.ad.creates)
+			}
+		})
+	}
+}
+
+func TestProjectOrphanChecksPendingTargetBeforeReceipt(t *testing.T) {
+	_, h := projectPendingStart(t)
+	if err := os.Remove(filepath.Join(h.dir, h.id+".toml")); err != nil {
+		t.Fatal(err)
+	}
+	ref := h.ad.starts[0].Ref
+	delete(h.ad.projects, ref)
+	h.ad.lookupFn = func(string, []string) (TurnResult, bool, error) {
+		t.Fatal("queried a receipt without confirming the target project")
+		return TurnResult{}, false, nil
+	}
+	if err := h.loop.Tick(h.ctx); !errors.Is(err, errProjectUnknown) || h.state(t).Pending == nil {
+		t.Fatalf("unverified orphan: err=%v, state=%+v", err, h.state(t))
+	}
+	h.ad.projects[ref] = projectB
+	mustTick(t, h)
+	if js := h.state(t); js.Pending != nil || !hasNoticeForTest(js.Notices, NoticeKindBlocked, ReasonProjectMismatch) || len(h.ad.interrupts) != 0 {
+		t.Fatalf("orphan after project change: state=%+v, interrupts=%v", js, h.ad.interrupts)
+	}
+}
+
+func TestProjectQueuedAskSurvivesUncertainPreStartCheck(t *testing.T) {
+	_, h := projectJob(t, "remote:old", nil)
+	h.ad.targets["remote:old"] = Target{Exists: true, AwaitingHuman: true}
+	mustTick(t, h)
+	h.ad.readFn = func(ref string) (Target, error) {
+		delete(h.ad.projects, ref)
+		return Target{Exists: true}, nil
+	}
+	mustTick(t, h)
+	if pending := h.state(t).Pending; pending == nil || pending.Reason != ReasonQueuedBehindAsk {
+		t.Errorf("pending after lost evidence = %+v", pending)
+	}
+	h.ad.readFn = nil
+	h.ad.projects["remote:old"] = projectA
+	h.ad.targets["remote:old"] = Target{Exists: true, ActiveTurn: true, ActiveTurnID: "answer"}
+	mustTick(t, h)
+	if len(h.ad.interrupts)+len(h.ad.starts) != 0 {
+		t.Fatalf("answer turn: interrupts=%v starts=%v", h.ad.interrupts, h.ad.starts)
+	}
+	h.ad.targets["remote:old"] = Target{Exists: true}
+	mustTick(t, h)
+	if js := h.state(t); len(h.ad.starts) != 1 || !hasNoticeForTest(js.Notices, NoticeKindDelivered, ReasonQueuedBehindAsk) {
+		t.Fatalf("starts=%v notices=%+v", h.ad.starts, js.Notices)
+	}
+}
+
+func TestProjectDeleteRechecksImmediatelyBeforeInterrupt(t *testing.T) {
+	svc, h := projectJob(t, "remote:old", nil)
+	h.ad.targets["remote:old"] = Target{Exists: true}
+	mustTick(t, h)
+	h.ad.readFn = func(ref string) (Target, error) {
+		h.ad.projects[ref] = projectB
+		return Target{Exists: true, ActiveTurnID: "t1", InstanceID: "i1"}, nil
+	}
+	if err := svc.Delete(WithProject(h.ctx, projectA), h.id); err == nil {
+		t.Fatal("deleted despite membership loss")
+	}
+	view, err := svc.Get(h.ctx, h.id)
+	if err != nil || view.ActiveRun == nil || len(h.ad.interrupts) != 0 {
+		t.Fatalf("work after refusal = %+v, %v, interrupts = %v", view, err, h.ad.interrupts)
 	}
 }
 
@@ -1329,7 +1858,7 @@ func TestRunNowDispatchesWithoutMovingLastSlot(t *testing.T) {
 	def := testDef("job")
 	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
 	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
-	run, err := h.loop.RunNow(h.ctx, def)
+	run, err := h.loop.RunNow(h.ctx, def.ID)
 	if err != nil {
 		t.Fatalf("run now: %v", err)
 	}
@@ -1346,14 +1875,18 @@ func TestRunNowRefusals(t *testing.T) {
 	def := testDef("job")
 	h := newHarness(t, def, &JobState{TargetSession: "local:s1"})
 	h.ad.targets["local:s1"] = Target{Exists: true, Busy: true}
-	if _, err := h.loop.RunNow(h.ctx, def); !errors.Is(err, ErrTargetBusy) {
+	if _, err := h.loop.RunNow(h.ctx, def.ID); !errors.Is(err, ErrTargetBusy) {
 		t.Fatalf("busy err = %v", err)
 	}
 	h.ad.targets["local:s1"] = Target{Exists: true, ResumeRequired: true}
-	if _, err := h.loop.RunNow(h.ctx, def); !errors.Is(err, ErrLaunchRejected) {
+	if _, err := h.loop.RunNow(h.ctx, def.ID); !errors.Is(err, ErrLaunchRejected) {
 		t.Fatalf("resume err = %v", err)
 	}
 	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
+	h.ad.startFn = func(TurnInput) (TurnResult, error) { return TurnResult{}, ErrTargetBusy }
+	if _, err := h.loop.RunNow(h.ctx, def.ID); !errors.Is(err, ErrTargetBusy) || h.state(t).Pending != nil {
+		t.Fatalf("busy refusal: err=%v state=%+v", err, h.state(t))
+	}
 	pending := &PendingAttempt{RunID: "run_pending", Slot: baseNow, Reason: ReasonTargetBusy, StartedAt: baseNow}
 	waiting := emptyState()
 	waiting.Jobs["job"] = &JobState{TargetSession: "local:s1", Pending: pending}
@@ -1361,7 +1894,7 @@ func TestRunNowRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	startsBefore := len(h.ad.starts)
-	if _, err := h.loop.RunNow(h.ctx, def); !errors.Is(err, ErrTargetBusy) {
+	if _, err := h.loop.RunNow(h.ctx, def.ID); !errors.Is(err, ErrTargetBusy) {
 		t.Fatalf("pending err = %v, want ErrTargetBusy", err)
 	}
 	if len(h.ad.starts) != startsBefore {
@@ -1376,7 +1909,7 @@ func TestRunNowRefusals(t *testing.T) {
 	if err := h.store.Save(live); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.loop.RunNow(h.ctx, def); !errors.Is(err, ErrActiveRun) {
+	if _, err := h.loop.RunNow(h.ctx, def.ID); !errors.Is(err, ErrActiveRun) {
 		t.Fatalf("active run err = %v", err)
 	}
 }
@@ -1560,7 +2093,7 @@ func TestStartedAtUsesPostDispatchClock(t *testing.T) {
 		return LaunchResult{Ref: "local:s1", SessionID: "s1", InstanceID: "i1", TurnID: "t1"}, nil
 	}
 
-	run, err := h.loop.RunNow(h.ctx, def)
+	run, err := h.loop.RunNow(h.ctx, def.ID)
 	if err != nil {
 		t.Fatalf("RunNow: %v", err)
 	}

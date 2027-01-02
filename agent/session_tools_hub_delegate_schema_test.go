@@ -148,6 +148,37 @@ func TestManagerDelegateSchemaFollowsProfile(t *testing.T) {
 	}
 }
 
+func TestProjectManagerDelegateOnlyAcceptsOwnedWork(t *testing.T) {
+	t.Parallel()
+	root := newManagerPromptRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) {
+		cfg.Manager, cfg.ProjectManager = true, true
+	})
+	registered := root.reg.Get("delegate")
+	if registered == nil {
+		t.Fatal("owned delegation unavailable")
+	}
+	for _, tc := range []struct {
+		args string
+		want bool
+	}{
+		{`{"prompt":"task","name":"worker","intent":"delegate work"}`, true},
+		{`{"prompt":"task","hub":{"cwd":"/tmp","model":"fake/model","watch":{"completion":true}},"intent":"create worker"}`, false},
+	} {
+		call := llm.ToolCallData{ID: "worker", Name: "delegate", Arguments: json.RawMessage(tc.args)}
+		prepared := toolexec.PrepareToolCall(call, registered, []string{"delegate"}, "delegate", "communicate", "")
+		if (prepared.PrevalErr == "") != tc.want {
+			t.Errorf("%s: prepared=%t, want %t: %s", tc.args, prepared.PrevalErr == "", tc.want, prepared.PrevalErr)
+		}
+	}
+	root.mu.Lock()
+	root.profile = &provider.Profile{}
+	root.rebuildToolDefsCache()
+	root.mu.Unlock()
+	if root.reg.Get("delegate") != nil {
+		t.Error("delegate available without an owned-delegate profile")
+	}
+}
+
 // TestHubDelegateSchemaCarriesTheCurrentRoster pins that a Manager session's
 // delegate schema carries the same role capabilities the prompt renders.
 func TestHubDelegateSchemaCarriesTheCurrentRoster(t *testing.T) {

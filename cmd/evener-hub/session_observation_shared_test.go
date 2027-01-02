@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -53,6 +54,116 @@ func TestManagerWatchRejectsMalformedSharedEvidence(t *testing.T) {
 	}
 }
 
+func watchRemoteSource(ctx context.Context, t *testing.T, source *aliasRelaySource) *appsource.RemoteHubSource {
+	t.Helper()
+	remoteSources := appsource.NewRegistry()
+	remoteSources.Add(source)
+	// The remote peer is a current hub, so it carries a hub identity and
+	// advertises session tools over Initialize.
+	remoteServer := newHubAppServer(testWebConfig(t, hubcore.WebConfig{HubID: "hub-test"}), remoteSources)
+	t.Cleanup(func() { _ = remoteServer.Shutdown(context.Background()) })
+	remoteHTTP := httptest.NewServer(http.HandlerFunc(remoteServer.ServeWebSocket))
+	t.Cleanup(remoteHTTP.Close)
+	remoteClient := dialHubRPC(t, remoteHTTP)
+	t.Cleanup(func() { _ = remoteClient.Close() })
+	if _, err := remoteClient.Initialize(ctx, appwire.InitializeParams{}); err != nil {
+		t.Fatal(err)
+	}
+	return appsource.NewRemoteHubSource("remote", nil, func(context.Context, string) (*appwire.Client, error) { return remoteClient, nil })
+}
+
+func watchManagerBinding(owner *sessionOperations, id string, project bool) *boundSessionOperations {
+	local := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+		entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, SourceID: "local", SessionID: id, InstanceID: id, WorkspaceRef: "local:" + id}
+		return []appsource.LocalDaemonEntry{{Entry: entry, SessionID: id, Manager: true, ProjectManager: project}}
+	}, nil)
+	return &boundSessionOperations{owner: owner, local: local, binding: appwire.SessionBinding{Ref: "local:" + id, InstanceID: id, BindingID: id}}
+}
+
+func TestProjectManagerWatchPausesAndRecoversOnCurrentRemoteSnapshot(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	upstream := &aliasRelaySource{pool: &aliasRelayPool{}}
+	sources := appsource.NewRegistry()
+	sources.Add(watchRemoteSource(ctx, t, upstream))
+	cfg := testWebConfig(t, hubcore.WebConfig{})
+	server := newHubAppServer(cfg, sources)
+	defer server.Shutdown(ctx)
+	owner := &sessionOperations{cfg: cfg, sources: sources, server: server}
+	navigation := managerProjectFixture(t, owner)
+	project := watchManagerBinding(owner, "manager", true)
+	global := watchManagerBinding(owner, "global", false)
+	req := appwire.SessionWatchRequest{Ref: "remote:shared", Events: []string{"question", "status"}}
+	setWatchRepository(navigation, "")
+	if _, err := project.Watch(ctx, req); err == nil || upstream.acquireCallCount() != 0 {
+		t.Fatal("denied watch reached the remote worker")
+	}
+	setWatchRepository(navigation, "example.org/repo")
+	watch := func(b *boundSessionOperations) <-chan appwire.SessionWatchUpdate {
+		t.Helper()
+		updates, err := b.Watch(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if u := testwait.Receive(t, "initial snapshot", updates); u.Snapshot == nil || u.Metadata.Ref != req.Ref {
+			t.Fatalf("initial = %+v", u)
+		}
+		return updates
+	}
+	scoped, all := watch(project), watch(global)
+	next := func(updates <-chan appwire.SessionWatchUpdate, event string) {
+		t.Helper()
+		for {
+			u := testwait.Receive(t, event, updates)
+			if u.Snapshot != nil || u.Notification != nil && u.Notification.Method == appwire.NotifyEvenerThreadResync {
+				continue
+			}
+			if u.Event != event || u.Metadata.Ref != req.Ref {
+				t.Fatalf("update = %+v, want %s", u, event)
+			}
+			return
+		}
+	}
+	emit := func() {
+		upstream.pool.emit(t, appwire.Notification{Method: appwire.NotifyThreadStatusChanged, Params: json.RawMessage(`{"ref":"local:shared","threadId":"shared","askPending":true}`)})
+		next(all, "question")
+		next(all, "status")
+	}
+	emit()
+	// The same frame emits question then status. Leave the status pending.
+	next(scoped, "question")
+	setWatchRepository(navigation, "")
+	owner.rosterBroker().Republish()
+	testwait.Until(t, "only Global watching the target", func() bool { return server.SubscriberCount(req.Ref) == 1 })
+	emit()
+	setWatchRepository(navigation, "example.org/repo")
+	owner.rosterBroker().Republish()
+	if u := testwait.Receive(t, "current remote snapshot", scoped); u.Snapshot == nil || u.Metadata.Ref != req.Ref {
+		t.Fatalf("first scoped update after recovery = %+v", u)
+	}
+	emit()
+	next(scoped, "question")
+	next(scoped, "status")
+
+	// A target can disappear while its subscription is paused. The owner
+	// confirms deletion when it comes back without the row.
+	setWatchRepository(navigation, "")
+	owner.rosterBroker().Republish()
+	testwait.Until(t, "scoped watch paused", func() bool { return server.SubscriberCount(req.Ref) == 1 })
+	sources.Add(&scriptedSource{id: "remote", onMetadataRead: func(_ context.Context, ref string) (appwire.ThreadReadResponse, error) {
+		return appwire.ThreadReadResponse{}, targetDeletedError(ref, "")
+	}})
+	navigation.mu.Lock()
+	navigation.inputs.SessionProjects = maps.Clone(navigation.inputs.SessionProjects)
+	delete(navigation.inputs.SessionProjects, req.Ref)
+	navigation.revision++
+	navigation.mu.Unlock()
+	owner.rosterBroker().Republish()
+	if _, open := <-scoped; open || ctx.Err() != nil {
+		t.Fatalf("deleted target: stream open=%t context=%v", open, ctx.Err())
+	}
+}
+
 func testManagerWatchSharedRemoteSubscribersAndAliases(t *testing.T, malformed *appwire.Notification) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -62,20 +173,7 @@ func testManagerWatchSharedRemoteSubscribersAndAliases(t *testing.T, malformed *
 		"root-thread":  {SourceID: "local", ThreadID: "root-thread"},
 		"child-thread": {SourceID: "local", ThreadID: "root-thread"},
 	}}
-	remoteSources := appsource.NewRegistry()
-	remoteSources.Add(source)
-	// The remote peer is a current hub, so it carries a hub identity and
-	// advertises session tools over Initialize.
-	remoteServer := newHubAppServer(testWebConfig(t, hubcore.WebConfig{HubID: "hub-test"}), remoteSources)
-	defer remoteServer.Shutdown(ctx)
-	remoteHTTP := httptest.NewServer(http.HandlerFunc(remoteServer.ServeWebSocket))
-	defer remoteHTTP.Close()
-	remoteClient := dialHubRPC(t, remoteHTTP)
-	defer remoteClient.Close()
-	if _, err := remoteClient.Initialize(ctx, appwire.InitializeParams{}); err != nil {
-		t.Fatal(err)
-	}
-	remote := appsource.NewRemoteHubSource("remote", nil, func(context.Context, string) (*appwire.Client, error) { return remoteClient, nil })
+	remote := watchRemoteSource(ctx, t, source)
 	local := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
 		var entries []appsource.LocalDaemonEntry
 		for _, id := range []string{"manager-one", "manager-two"} {

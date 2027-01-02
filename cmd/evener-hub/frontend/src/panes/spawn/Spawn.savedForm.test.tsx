@@ -14,7 +14,7 @@ import { requestResult } from "../../stores/idbConnection";
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";
 import { insertEditorTextAt, replaceEditorText, selectEditorText } from "../session/testing/editor";
 import { SignInsCard } from "../settings/sections/signIns";
-import { readAttachmentBytes, savedDrafts } from "./spawnDraftStorage";
+import { readAttachmentBytes, SPAWN_DRAFT_PREFIX, savedDrafts } from "./spawnDraftStorage";
 import { resetSpawnDraftsForTests, selectSpawnDirectory, spawnDraftsStore, updateSpawnPrompt } from "./spawnDrafts";
 import {
   chooseHost,
@@ -161,6 +161,88 @@ test("a reload brings back the text, the picture, the machine, the folder and th
   expect(params).toMatchObject({ cwd: "/srv/project", source: "buildbox", reasoningEffort: "high" });
   expect(params?.model).toContain("gpt-5");
   expect(params?.input?.find((item) => item.type === "image")?.data).toBe(btoa("\x09\x09\x09"));
+});
+
+test("a project Manager scope survives reload and reaches the wire with both flags", async () => {
+  const user = setupUser();
+  const client = capableClient();
+  await openForm(client);
+  type("manage this project");
+  await user.click(screen.getByTestId("spawn-advanced-summary"));
+  const panel = screen.getByTestId("spawn-advanced-options");
+  const managerRole = within(panel).getByTestId("spawn-manager-role");
+  await user.click(within(managerRole).getByRole("switch"));
+  const scope = within(managerRole).getByRole("radiogroup");
+  await user.click(within(scope).getAllByRole("radio")[1] as HTMLElement);
+  expect(draft().fields.getState()).toMatchObject({ manager: true, projectManager: true });
+
+  await reload(client);
+  expect(draft().fields.getState()).toMatchObject({ manager: true, projectManager: true });
+  await user.click(screen.getByTestId("spawn-advanced-summary"));
+  const restoredRole = within(screen.getByTestId("spawn-advanced-options")).getByTestId("spawn-manager-role");
+  const restored = within(restoredRole).getByRole("radiogroup");
+  const restoredRadios = within(restored).getAllByRole("radio");
+  expect(restoredRadios[0]?.getAttribute("aria-checked")).toBe("false");
+  expect(restoredRadios[1]?.getAttribute("aria-checked")).toBe("true");
+
+  await pressStart();
+  await waitFor(() => expect(starts(client)).toHaveLength(1));
+  expect(starts(client)[0]).toMatchObject({ manager: true, projectManager: true });
+});
+
+test("a saved draft without a Manager scope restores Global and sends only the Manager flag", async () => {
+  const user = setupUser();
+  const client = capableClient();
+  await openForm(client);
+  type("existing manager draft");
+  await user.click(screen.getByTestId("spawn-advanced-summary"));
+  const panel = screen.getByTestId("spawn-advanced-options");
+  await user.click(within(within(panel).getByTestId("spawn-manager-role")).getByRole("switch"));
+  expect(draft().fields.getState()).toMatchObject({ manager: true, projectManager: false });
+  const saved = savedDrafts()[0];
+  if (!saved) throw new Error("missing saved draft");
+  const fields: Record<string, unknown> = { ...saved.fields };
+  delete fields.projectManager;
+  localStorage.setItem(`${SPAWN_DRAFT_PREFIX}${saved.id}`, JSON.stringify({ ...saved, fields }));
+
+  await reload(client);
+  expect(draft().fields.getState()).toMatchObject({ manager: true, projectManager: false });
+  await pressStart();
+  await waitFor(() => expect(starts(client)).toHaveLength(1));
+  expect(starts(client)[0]?.manager).toBe(true);
+  expect(starts(client)[0] !== undefined && "projectManager" in (starts(client)[0] ?? {})).toBe(false);
+});
+
+test("changing a reopened form's Manager scope starts under a new id", async () => {
+  const user = setupUser();
+  const answer = deferred<ThreadStartResponse>();
+  const dying = capableClient((fake) => fake.on("thread/start", () => answer.promise));
+  await openForm(dying);
+  type("scope identity");
+  await user.click(screen.getByTestId("spawn-advanced-summary"));
+  await user.click(
+    within(within(screen.getByTestId("spawn-advanced-options")).getByTestId("spawn-manager-role")).getByRole("switch"),
+  );
+  await pressStart();
+  await waitFor(() => expect(starts(dying)).toHaveLength(1));
+  const first = starts(dying)[0];
+  expect(first?.clientMutationId).toBeTruthy();
+  expect(first?.manager).toBe(true);
+  expect(first !== undefined && "projectManager" in (first ?? {})).toBe(false);
+
+  const next = capableClient();
+  await reload(next);
+  expect(draft().fields.getState()).toMatchObject({ manager: true, projectManager: false });
+  await user.click(screen.getByTestId("spawn-advanced-summary"));
+  const panel = screen.getByTestId("spawn-advanced-options");
+  const role = within(panel).getByTestId("spawn-manager-role");
+  const radios = within(within(role).getByRole("radiogroup")).getAllByRole("radio");
+  await user.click(radios[1] as HTMLElement);
+  await pressStart();
+  await waitFor(() => expect(starts(next)).toHaveLength(1));
+  expect(starts(next)[0]).toMatchObject({ manager: true, projectManager: true });
+  expect(starts(next)[0]?.clientMutationId).toBeTruthy();
+  expect(starts(next)[0]?.clientMutationId).not.toBe(first?.clientMutationId);
 });
 
 test("a new tab opens the form edited last, and a named folder opens its own", async () => {

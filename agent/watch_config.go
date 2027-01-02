@@ -175,10 +175,13 @@ type watchConfig struct {
 	// previous_status; empty means the watch has not learned one yet.
 	hubStatus          string
 	hubSeen            map[string]bool
+	hubRefresh         func()
 	hubSuspended       bool
 	rosterRevision     uint64
 	rosterBaseline     map[string]appwire.AttentionEntry
+	rosterWithheld     map[string]bool
 	rosterBound        bool
+	rosterProject      bool
 	rosterNeedsResync  bool
 	rosterConsumerDone chan struct{}
 	target             string

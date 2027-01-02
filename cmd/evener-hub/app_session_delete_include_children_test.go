@@ -12,6 +12,23 @@ import (
 // ref-only delete of an ended ACP root removes only that session and keeps its
 // saved delegated child transcripts; includeChildren removes the whole tree.
 func TestSessionDeleteIncludeChildrenScope(t *testing.T) {
+	t.Run("project manager cannot delete an unconfirmed child", func(t *testing.T) {
+		fixture := buildACPDeleteProject(t, 1)
+		web := NewWebServer(fixture.cfg(t, fixture.past(t)))
+		owner := &sessionOperations{cfg: web.cfg, sources: web.sources}
+		source := managerProjectFixture(t, owner)
+		source.inputs.Tree.Projects[0].Current[1].ID = fixture.parentID
+		source.inputs.SessionProjects[fixture.parentID] = source.inputs.SessionProjects["shared"]
+		owner.navigation.deleteSession = web.sessionDelete
+		params := appwire.SessionDeleteParams{Ref: localAppRef(fixture.parentID), IncludeChildren: true}
+		requireProjectRefusal(t, owner, appwire.SessionOperationRequest{Control: &appwire.SessionControlRequest{Action: "delete", Delete: &params}})
+		for _, id := range []string{fixture.parentID, fixture.childIDs[0]} {
+			if _, err := os.Stat(schema.SessionMetaPath(fixture.stateDir, id)); err != nil {
+				t.Fatalf("refused delete touched %s: %v", id, err)
+			}
+		}
+	})
+
 	t.Run("ref only keeps saved ACP children", func(t *testing.T) {
 		fixture := buildACPDeleteProject(t, 1)
 		childID := fixture.childIDs[0]

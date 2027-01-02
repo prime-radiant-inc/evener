@@ -187,6 +187,17 @@ func TestThreadStartIdempotencyPreSpawnAndPreExecRefusals(t *testing.T) {
 	if data.MutationOutcome != appwire.MutationOutcomeNotAccepted || data.ClientMutationID != "mut-missing-cwd" {
 		t.Fatalf("missing cwd data=%+v", data)
 	}
+	for _, params := range []appwire.ThreadStartParams{
+		{CWD: cwd, Model: "openai/gpt-5", ProjectManager: true},
+		{CWD: cwd, ClientMutationID: "mut-project-only", Model: "openai/gpt-5", ProjectManager: true},
+		{CWD: cwd, ClientMutationID: "mut-acp-manager", Harness: "claude", Manager: true, ProjectManager: true},
+	} {
+		_, err := appwiretest.ThreadStart(t.Context(), client, params)
+		wire, data := wireErrorData(t, err)
+		if wire.Code != appwire.CodeInvalidParams || data.MutationOutcome != appwire.MutationOutcomeNotAccepted || data.ClientMutationID != params.ClientMutationID {
+			t.Errorf("invalid Manager start %q: code=%d data=%+v", params.ClientMutationID, wire.Code, data)
+		}
+	}
 
 	// Pre-spawn refusal: voice presentation on public RPC
 	_, err = appwiretest.ThreadStart(context.Background(), client, appwire.ThreadStartParams{
@@ -1195,6 +1206,7 @@ func TestThreadStartIdempotencyPayloadConflictAndTargetDeleted(t *testing.T) {
 	cwd := t.TempDir()
 	params := appwire.ThreadStartParams{
 		ClientMutationID: "mut-conflict-del",
+		Manager:          true,
 		Model:            "openai/gpt-5",
 		CWD:              cwd,
 	}
@@ -1209,6 +1221,19 @@ func TestThreadStartIdempotencyPayloadConflictAndTargetDeleted(t *testing.T) {
 	_, data := wireErrorData(t, err)
 	if data.EvenerErrorInfo != appwire.ErrorConflictingMutationID || data.MutationOutcome != appwire.MutationOutcomeNotAccepted || data.ClientMutationID != params.ClientMutationID {
 		t.Fatalf("conflict data = %+v", data)
+	}
+
+	changed = params
+	changed.ProjectManager = true
+	_, err = appwiretest.ThreadStart(t.Context(), client, changed)
+	_, data = wireErrorData(t, err)
+	if data.EvenerErrorInfo != appwire.ErrorConflictingMutationID || data.MutationOutcome != appwire.MutationOutcomeNotAccepted {
+		t.Fatalf("scope change replayed a global start: %+v", data)
+	}
+	changed.Manager = false
+	_, err = appwiretest.ThreadStart(t.Context(), client, changed)
+	if wire, data := wireErrorData(t, err); wire.Code != appwire.CodeInvalidParams || data.MutationOutcome != appwire.MutationOutcomeNotAccepted {
+		t.Fatalf("malformed scope reached replay: %+v", data)
 	}
 
 	// Deleted session on completed record
@@ -1349,6 +1374,9 @@ func TestThreadStartIdempotencyRemoteCapableForwardsAndDedups(t *testing.T) {
 		mu.Lock()
 		seenMutationIDs = append(seenMutationIDs, params.ClientMutationID)
 		mu.Unlock()
+		if !params.Manager || !params.ProjectManager {
+			t.Error("remote start lost Project Manager scope")
+		}
 		n := remoteSpawns.Add(1)
 		disp := appwire.MutationDispositionApplied
 		if n > 1 {
@@ -1383,6 +1411,8 @@ func TestThreadStartIdempotencyRemoteCapableForwardsAndDedups(t *testing.T) {
 
 	params := appwire.ThreadStartParams{
 		ClientMutationID: "mut-remote-cap",
+		Manager:          true,
+		ProjectManager:   true,
 		Source:           "remote-a",
 		Model:            "openai/gpt-5",
 		CWD:              "/remote/work",

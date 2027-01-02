@@ -52,6 +52,9 @@ export interface SpawnRequest {
   // ThreadStartParams.manager; false is OMITTED from the wire so an ordinary
   // launch stays byte-identical to before this control existed.
   manager?: boolean;
+  // Limit that Manager to its own Evener project. Only meaningful beside
+  // manager: true; false is omitted from the wire.
+  projectManager?: boolean;
   clientMutationId?: string;
 }
 
@@ -82,7 +85,10 @@ function threadStartMeta(req: SpawnRequest): Omit<ThreadStartParams, "input" | "
   const launchOverrides = mergeAccessModeSandbox(req.launchOverrides, req.accessMode ?? "");
   if (launchOverrides) meta.launchOverrides = launchOverrides;
   if (req.source && req.source !== "local") meta.source = req.source;
-  if (req.manager) meta.manager = true;
+  if (req.manager) {
+    meta.manager = true;
+    if (req.projectManager) meta.projectManager = true;
+  }
   return meta;
 }
 

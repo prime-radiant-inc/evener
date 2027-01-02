@@ -168,11 +168,12 @@ type SessionMeta struct {
 	// Manager records that this session was started as a Manager. It is a
 	// launch property the daemon owns, persisted here so a resume keeps it: the
 	// hub never re-asserts it, and nothing disables it.
-	Manager   bool            `json:"manager,omitempty"`
-	Config    ConfigSnapshot  `json:"config"`     // the session's configuration
-	EnvInfo   EnvironmentInfo `json:"env_info"`   // captured environment description
-	CreatedAt time.Time       `json:"created_at"` // when the session was first created
-	UpdatedAt time.Time       `json:"updated_at"` // last time the meta was written
+	Manager        bool            `json:"manager,omitempty"`
+	ProjectManager bool            `json:"project_manager,omitempty"`
+	Config         ConfigSnapshot  `json:"config"`     // the session's configuration
+	EnvInfo        EnvironmentInfo `json:"env_info"`   // captured environment description
+	CreatedAt      time.Time       `json:"created_at"` // when the session was first created
+	UpdatedAt      time.Time       `json:"updated_at"` // last time the meta was written
 	// Revision is a monotonic per-session counter bumped on every save, so two
 	// revisions that share a timestamp (a fork tag or an ObservedBy append
 	// re-saves without advancing UpdatedAt) can still be ordered. Zero on metas

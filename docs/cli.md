@@ -128,9 +128,9 @@ Each command has its own flags: run `evener COMMAND --help`. The one-shot option
 
 `serve` takes all one-shot options except `--resume-with`, `--list-sessions`, `--no-default-marketplaces`, `--timeout` and `--ask-responder`.
 
-It adds `--addr`, `--run-dir`, `--app-replay-size` (default 1000), `--non-interactive`, `--model-fallback` (repeatable), `--daemon-idle-timeout` (default 0, never retire), `--project-mcp-config` (repeatable; an `--mcp-config` file that the project named, so it needs approval), `--acp-harness`, `--acp-config-option` (repeatable), `--agents-doc`, `--plugin-root`, `--manager`, `--session-spawning` and `--peer-messaging`.
+It adds `--addr`, `--run-dir`, `--app-replay-size` (default 1000), `--non-interactive`, `--model-fallback` (repeatable), `--daemon-idle-timeout` (default 0, never retire), `--project-mcp-config` (repeatable; an `--mcp-config` file that the project named, so it needs approval), `--acp-harness`, `--acp-config-option` (repeatable), `--agents-doc`, `--plugin-root`, `--manager`, `--project-manager`, `--session-spawning` and `--peer-messaging`.
 
-`--manager` starts the session as a [Manager](automation.md#manager-sessions). It is saved with the session and can't be turned off.
+`--manager` starts a [Global Manager](automation.md#manager-sessions). `--project-manager` implies `--manager` and limits supervision to ordinary sessions and schedules in the same Evener project, including on connected hosts. Both work with native Evener and full-mode ACP. The session keeps its original role and scope on resume.
 
 `--session-spawning` allows a fresh native root session to [start independent sessions](automation.md#sessions-that-start-sessions). It is saved with the session and is not reapplied on resume. The [host default](configuration.md#session-spawning) is off.
 

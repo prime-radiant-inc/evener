@@ -411,6 +411,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	appReplaySize := fs.Int("app-replay-size", 0, "AppWire notification replay ring size (default 1000)")
 	nonInteractive := fs.Bool("non-interactive", false, "mark this daemon session as headless/non-interactive")
 	managerMode := fs.Bool("manager", false, "start this session as a Manager of the sessions its hub can reach (a start-time property; persisted with the session)")
+	projectManager := fs.Bool("project-manager", false, "start this session as a Manager limited to its own project (implies --manager)")
 	sessionSpawning := fs.Bool("session-spawning", false, "allow this native root session to start independent child sessions (a start-time property; persisted with the session)")
 	peerMessaging := fs.Bool("peer-messaging", false, "offer the tools for listing and messaging this hub's other sessions (the Hub passes its peer_messaging setting)")
 	pluginRoot := fs.String("plugin-root", "", "internal plugin registry root override")
@@ -571,7 +572,8 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 				agentName:          *lf.agentName,
 				disableMemory:      *lf.disableMemory,
 				nonInteractive:     *nonInteractive,
-				manager:            *managerMode,
+				manager:            *managerMode || *projectManager,
+				projectManager:     *projectManager,
 				peerMessaging:      *peerMessaging,
 				preloadTools:       []string(lf.preloadTools),
 				codeMode:           *lf.codeMode,
@@ -769,7 +771,8 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		VisionModel:                 visionModelVal,
 		PreloadTools:                []string(lf.preloadTools),
 		NonInteractive:              *nonInteractive,
-		Manager:                     *managerMode,
+		Manager:                     *managerMode || *projectManager,
+		ProjectManager:              *projectManager,
 		SessionSpawning:             *sessionSpawning,
 		PeerMessaging:               *peerMessaging,
 		SystemPromptAsUser:          *lf.systemPromptAsUser,

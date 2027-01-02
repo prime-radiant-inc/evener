@@ -39,7 +39,7 @@ func TestManagerDiscoveryRosterPopulationAndDroppedDelivery(t *testing.T) {
 	entries, _ := hubcore.DeriveAttention(snapshot.metas, snapshot.live, nil)
 	owner.rosterBroker().Publish(entries, rosterIdentities(snapshot))
 	// No watch is registered, so there can be no successful push delivery.
-	discovery, err := owner.discover(t.Context(), appwire.ThreadListParams{IncludeSubagents: true})
+	discovery, err := owner.discover(t.Context(), appwire.ManagerView{Manager: true}, appwire.ThreadListParams{IncludeSubagents: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestManagerDiscoveryKeepsFresherAskBesideStaleAttention(t *testing.T) {
 	owner.rosterBroker().Publish(map[string]appwire.AttentionEntry{"old-identity": {ID: "old-identity", Level: "idle", PublishedAt: 1700000000001}}, func(string) (rosterIdentity, bool) {
 		return rosterIdentity{Ref: "local:shared", InstanceID: "instance-local"}, true
 	})
-	got, err := owner.discover(t.Context(), appwire.ThreadListParams{})
+	got, err := owner.discover(t.Context(), appwire.ManagerView{Manager: true}, appwire.ThreadListParams{})
 	if err != nil {
 		t.Fatal(err)
 	}

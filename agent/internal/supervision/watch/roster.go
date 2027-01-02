@@ -3,6 +3,7 @@ package watch
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -135,6 +136,50 @@ func MergeRosterFrames(previous, current string, revision uint64) (string, strin
 	dropped, newDropped := hubRosterFrameDropped(previous), hubRosterFrameDropped(current)
 	dropped.count += newDropped.count
 	dropped.refs = append(dropped.refs, newDropped.refs...)
+	return renderRosterFrame(previous, current, revision, merged, dropped)
+}
+
+// FilterRosterFrame rechecks the entire queued view in one membership read.
+// Recovery refs can name sessions even when the roster budget omitted the rows.
+// A nil result means the read failed, so even an initial frame must wait.
+func FilterRosterFrame(frame string, revision uint64, authorize func(refs []string, initial bool) map[string]bool) string {
+	payload := rosterFrameField(frame, "roster_events: ")
+	if payload == "" {
+		return frame
+	}
+	var entries []json.RawMessage
+	if json.Unmarshal([]byte(payload), &entries) != nil {
+		return ""
+	}
+	dropped := hubRosterFrameDropped(frame)
+	refs := make([]string, 0, len(entries)+len(dropped.refs))
+	for _, entry := range entries {
+		refs = append(refs, hubRosterEntryRef(entry))
+	}
+	initial := strings.Contains(frame, "\nroster_initial: true\n")
+	allowed := authorize(append(refs, dropped.refs...), initial)
+	if allowed == nil {
+		return ""
+	}
+	kept := entries[:0]
+	for i, entry := range entries {
+		if allowed[refs[i]] {
+			kept = append(kept, entry)
+		}
+	}
+	// The segment budget may have omitted even the names of some rows.
+	// Remove only the named rows that failed the current membership check.
+	named := len(dropped.refs)
+	dropped.refs = slices.DeleteFunc(dropped.refs, func(ref string) bool { return !allowed[ref] })
+	dropped.count -= named - len(dropped.refs)
+	if len(kept)+dropped.count == 0 && !initial {
+		return ""
+	}
+	filtered, _ := renderRosterFrame(frame, frame, revision, kept, dropped)
+	return filtered
+}
+
+func renderRosterFrame(previous, current string, revision uint64, merged []json.RawMessage, dropped hubRosterDropped) (string, string) {
 	trigger := rosterTrigger(revision, len(merged)+dropped.count)
 	markers := ""
 	if strings.Contains(previous, "\nroster_resync: true\n") {

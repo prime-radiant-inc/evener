@@ -12,20 +12,22 @@ import (
 	"primeradiant.com/evener/identifier"
 )
 
-// treeProjects returns the project rows of the current tree, active and
-// archived, and maps each session the tree files to its project. It waits for
-// a current build the way a navigation read does, and reads both from the one
-// build so rows and sessions cannot come from different trees.
-func (s *NavigationService) treeProjects(ctx context.Context) ([]hubcore.TreeProject, map[string]identifier.Project, error) {
+// projectSnapshot keeps project rows, session identities and roles from the
+// same immutable build, including for a scan that outlives a refresh.
+func (o *sessionOperations) projectSnapshot(ctx context.Context) (navigationProjection, error) {
+	s := o.navigation
+	if s == nil {
+		return navigationProjection{}, appwire.Unavailable("navigation unavailable")
+	}
 	if _, err := s.ensureSnapshot(ctx, false, nil); err != nil {
-		return nil, nil, err
+		return navigationProjection{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.core == nil {
-		return nil, nil, navigationUnavailable(errors.New("navigation core unavailable"))
+		return navigationProjection{}, navigationUnavailable(errors.New("navigation core unavailable"))
 	}
-	return navigationProjectBuckets(s.core.projection.inputs.Tree).all(), s.core.projection.inputs.SessionProjects, nil
+	return s.core.projection, nil
 }
 
 // projectRoster answers another hub's request for this hub's own projects and
@@ -107,16 +109,13 @@ type treeIndex struct {
 // listings and sends read. A project the hub holds for one of its hosts
 // belongs to that host's own answer, so those rows are not read.
 func (o *sessionOperations) ownProjects(ctx context.Context) ([]appwire.ProjectRosterProject, treeIndex, error) {
-	if o.navigation == nil {
-		return nil, treeIndex{}, appwire.Unavailable("navigation unavailable")
-	}
-	rows, recorded, err := o.navigation.treeProjects(ctx)
+	p, err := o.projectSnapshot(ctx)
 	if err != nil {
 		return nil, treeIndex{}, err
 	}
 	projects := []appwire.ProjectRosterProject{}
-	index := treeIndex{repositories: map[string]string{}, recorded: recorded}
-	byRepository := hubcore.BuildRepositoryIndex(rows)
+	index := treeIndex{repositories: map[string]string{}, recorded: p.inputs.SessionProjects}
+	byRepository := hubcore.BuildRepositoryIndex(navigationProjectBuckets(p.inputs.Tree).all())
 	for _, repository := range slices.Sorted(maps.Keys(byRepository)) {
 		for _, member := range byRepository[repository] {
 			if member.Source != "" {

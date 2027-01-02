@@ -179,9 +179,7 @@ struct TranscriptBlockView: View, Equatable {
         switch row.content {
         case .user(let message):
             TranscriptByline(block: block)
-            if let ref = message.actor?.managerSessionRef {
-                ManagerSenderLink(ref: ref)
-            }
+            ManagerSenderLink(actor: message.actor)
             if !message.files.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(message.files.enumerated()), id: \.offset) { _, attachment in

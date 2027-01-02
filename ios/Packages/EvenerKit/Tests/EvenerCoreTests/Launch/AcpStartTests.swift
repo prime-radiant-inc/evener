@@ -38,6 +38,7 @@ struct AcpStartTests {
         // A remembered native choice must not ride the start: the hub
         // refuses any of these on a foreign harness.
         store.setManager(true)
+        store.setProjectManager(true)
         store.setAccessMode(.off)
         store.setPrompt("hello")
         #expect(!store.usesEvenerHarness)
@@ -51,12 +52,14 @@ struct AcpStartTests {
         #expect(params.modelProvider.isEmpty && params.model.isEmpty && params.reasoningEffort.isEmpty)
         #expect(params.launchOverrides == nil)
         #expect(!params.manager)
+        #expect(!params.projectManager)
         // The wire itself carries none of the native options.
         #expect(start.handlerParams["model"] == nil)
         #expect(start.handlerParams["modelProvider"] == nil)
         #expect(start.handlerParams["reasoningEffort"] == nil)
         #expect(start.handlerParams["launchOverrides"] == nil)
         #expect(start.handlerParams["manager"] == nil)
+        #expect(start.handlerParams["projectManager"] == nil)
         hub.reply(start, startedThread())
         #expect(createdRef(await starting.value) != nil)
         await hub.shutDown()
@@ -166,7 +169,7 @@ struct AcpStartTests {
             draft: LaunchDraft(
                 source: LaunchHost.local, cwd: "/project", prompt: "hello", attachments: [],
                 model: LaunchModelChoice(provider: "p", model: "a"), reasoning: "high",
-                accessMode: .readOnly, harness: "codex", manager: true),
+                accessMode: .readOnly, harness: "codex", manager: true, projectManager: true),
             unconfirmed: false,
             clientMutationId: nil
         ), forKey: LaunchStore.draftKey(hubID: hub.session.hub.id))
@@ -180,8 +183,18 @@ struct AcpStartTests {
         try await load.value
         #expect(store.harness == "codex")
         #expect(store.manager)
+        #expect(store.projectManager)
+        #expect(!store.startsAsManager && !store.startsAsProjectManager)
         #expect(!store.usesEvenerHarness)
         #expect(store.knownForeignHarness)
+        // Switching back to a native harness restores the remembered role,
+        // and returning to the installed harness withholds it again.
+        await store.selectHarness("")
+        #expect(store.startsAsManager && store.startsAsProjectManager)
+        await store.selectHarness("codex")
+        #expect(store.knownForeignHarness)
+        #expect(store.manager && store.projectManager)
+        #expect(!store.startsAsManager && !store.startsAsProjectManager)
         // The remembered confinement holds Start explained, as a fresh
         // choice does.
         #expect(store.heldHarnessConfinement == .readOnly)
@@ -194,6 +207,9 @@ struct AcpStartTests {
         #expect(params.modelProvider.isEmpty && params.model.isEmpty && params.reasoningEffort.isEmpty)
         #expect(params.launchOverrides == nil)
         #expect(!params.manager)
+        #expect(!params.projectManager)
+        #expect(start.handlerParams["manager"] == nil)
+        #expect(start.handlerParams["projectManager"] == nil)
         hub.reply(start, startedThread())
         #expect(createdRef(await starting.value) != nil)
         await hub.shutDown()

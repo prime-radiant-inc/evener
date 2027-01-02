@@ -430,6 +430,7 @@ type ApprovalDecisionNotice struct {
 type SessionActor struct {
 	Kind           string `json:"kind"`
 	ManagerRef     string `json:"manager_ref,omitempty"`
+	ProjectManager bool   `json:"project_manager,omitempty"`
 	AgentRef       string `json:"agent_ref,omitempty"`
 	AgentSessionID string `json:"agent_session_id,omitempty"`
 }

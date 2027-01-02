@@ -287,6 +287,17 @@ func waitOnCreationOwner(ctx context.Context, id string, owner *CreationOwner, o
 	}
 }
 
+// LookupStart reads a creation without acquiring it or replaying its initial
+// input. An active owner can still submit that input, so absence is not final.
+func (s *CreationStore) LookupStart(id string) (CreationRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.owners[id] != nil {
+		return CreationRecord{}, appwire.Unavailable("session creation is in progress")
+	}
+	return cloneCreationRecord(s.records[id]), nil
+}
+
 // CommitSpawned persists the spawned ref, session ID, and instance ID before ReadThread/StartTurn.
 // published is true once the state file rename succeeded even if dir fsync failed.
 func (s *CreationStore) CommitSpawned(id, createdRef, sessionID, instanceID string) (bool, error) {

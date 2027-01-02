@@ -30,12 +30,12 @@ import (
 // runs; CreatedAt and UpdatedAt order and age the row; TurnCount and
 // AcceptedInputTurns decide dormancy; Model, LastMessage and LastTurnEndedAt are
 // row facts for an ended session; ObservedBy re-saves without moving UpdatedAt;
-// Manager is the role the row marks; JobTreeRootSessionID feeds the
+// Manager and ProjectManager mark the role and scope; JobTreeRootSessionID feeds the
 // restart-required ownership walk; MCPToolsEnabled lets an archived navigation
 // row advertise the session's MCP surface tools.
 var shownMetaFields = []string{
 	"ID", "Name", "ForkLabel", "ParentSessionID", "IsSubagent", "WorkspaceRef",
-	"Origin", "Model", "Manager", "MCPToolsEnabled", "CreatedAt", "UpdatedAt", "LastTurnEndedAt", "LastMessage",
+	"Origin", "Model", "Manager", "ProjectManager", "MCPToolsEnabled", "CreatedAt", "UpdatedAt", "LastTurnEndedAt", "LastMessage",
 	"TurnCount", "AcceptedInputTurns", "ObservedBy",
 	"WorktreePath", "WorktreeManaged", "WorktreeRestoreRoot",
 	"EnvInfo.WorkingDir", "EnvInfo.GitBranch", "EnvInfo.GitOriginURL", "JobTreeRootSessionID",

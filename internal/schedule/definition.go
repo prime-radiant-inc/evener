@@ -2,6 +2,7 @@ package schedule
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -49,6 +50,10 @@ type Definition struct {
 	KeepRuns  int
 	CreatedBy string
 	CreatedAt time.Time
+	Project   *appwire.SessionCallerScope
+	// Manual dispatch and a definition edit can share a timestamp. Compare
+	// the file itself, before applying the caller's project restriction.
+	stickyRevision string
 }
 
 type FileError struct { // associates a load or validation error with a path
@@ -76,6 +81,8 @@ type rawDefinition struct {
 	KeepRuns  *int    `toml:"keep_runs"`
 	CreatedBy *string `toml:"created_by"`
 	CreatedAt *string `toml:"created_at"`
+	// The optional project table restricts the job independently of its author.
+	Project *appwire.SessionCallerScope `toml:"project"`
 }
 
 // LoadDefinition reads, defaults, and validates one TOML definition. Unknown keys
@@ -88,6 +95,9 @@ func LoadDefinition(path string) (Definition, error) {
 	def, err := parseDefinition(path, data)
 	if err != nil {
 		return Definition{}, fmt.Errorf("%w: %w", ErrValidation, err)
+	}
+	if def.Session == SessionSticky {
+		def.stickyRevision = fmt.Sprintf("%x", sha256.Sum256(data))
 	}
 	return def, nil
 }
@@ -118,6 +128,7 @@ func parseDefinition(path string, data []byte) (Definition, error) {
 		MaxRun:    DefaultMaxRun,
 		KeepRuns:  DefaultKeepRuns,
 		CreatedBy: DefaultCreatedBy,
+		Project:   raw.Project,
 	}
 	if raw.Name != nil && strings.TrimSpace(*raw.Name) != "" {
 		def.Name = *raw.Name
@@ -208,6 +219,9 @@ func LoadDir(dir string) ([]Definition, []FileError) { // lexical order; invalid
 }
 
 func validate(d Definition) error { // enforces semantic invariants without file I/O
+	if d.Project != nil && !validProject(*d.Project) {
+		return errors.New("project must specify a repository or a host and directory")
+	}
 	if !jobIDPattern.MatchString(d.ID) || strings.Contains(d.ID, "..") {
 		return fmt.Errorf("id %q must match [a-z0-9][a-z0-9._-]{0,63} without '..'", d.ID)
 	}
@@ -333,6 +347,8 @@ type tomlDefinition struct {
 	KeepRuns  int    `toml:"keep_runs"`
 	CreatedBy string `toml:"created_by"`
 	CreatedAt string `toml:"created_at,omitempty"`
+	// Tables follow all scalar fields in a TOML document.
+	Project *appwire.SessionCallerScope `toml:"project,omitempty"`
 }
 
 func writeDefinitionFile(path string, def Definition) error {
@@ -341,6 +357,7 @@ func writeDefinitionFile(path string, def Definition) error {
 		Session: def.Session, Model: def.Model, Effort: def.Effort, CWD: def.CWD, Prompt: def.Prompt,
 		Sandbox: def.Sandbox, Grace: FormatDuration(def.Grace), MaxRun: FormatDuration(def.MaxRun),
 		KeepRuns: def.KeepRuns, CreatedBy: def.CreatedBy, CreatedAt: FormatUTCTime(def.CreatedAt),
+		Project: def.Project,
 	}
 	data, err := toml.Marshal(doc)
 	if err != nil {

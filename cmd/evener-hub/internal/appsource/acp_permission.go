@@ -12,7 +12,7 @@ type ACPPermissionSource interface {
 }
 
 func requireHumanPermissionCaller(ctx context.Context) error {
-	if caller, _ := ctx.Value(managerInputCallerKey{}).(string); caller != "" {
+	if caller, _ := ctx.Value(managerInputCallerKey{}).(appwire.ManagerView); caller.Ref != "" {
 		return appwire.InvalidRequest("a Manager cannot decide ACP permissions")
 	}
 	return nil

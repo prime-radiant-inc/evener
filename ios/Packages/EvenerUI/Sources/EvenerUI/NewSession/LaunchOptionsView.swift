@@ -30,9 +30,24 @@ struct LaunchOptionsView: View {
                     Toggle("Start as Manager", isOn: Binding(get: { launch.manager }, set: launch.setManager))
                         .tint(Theme.accentFill)
                         .accessibilityIdentifier("newSession.manager")
+                    if launch.manager {
+                        Picker("Scope", selection: Binding(get: { launch.projectManager }, set: launch.setProjectManager)) {
+                            Text("Global", comment: "Manager scope: supervise sessions and schedules across this hub.")
+                                .tag(false)
+                            Text("This project", comment: "Manager scope: supervise ordinary sessions and schedules in this project.")
+                                .tag(true)
+                        }
+                        .accessibilityIdentifier("newSession.managerScope")
+                    }
                 }
             } header: { Text("Agent") } footer: {
-                if !launch.knownForeignHarness { Text("A Manager can coordinate other sessions reachable from this hub.") }
+                if !launch.knownForeignHarness {
+                    if launch.startsAsProjectManager {
+                        Text("A Project Manager can coordinate ordinary sessions and schedules in this project.")
+                    } else {
+                        Text("A Manager can coordinate other sessions reachable from this hub.")
+                    }
+                }
             }
             if launch.usesEvenerHarness {
                 Section {

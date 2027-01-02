@@ -242,7 +242,7 @@ func (r *sessionMessageRates) envelope(sender, id string) (appwire.SessionMessag
 // roster.
 func (o *sessionOperations) message(ctx context.Context, caller appwire.ManagerView, m appwire.SessionMessageRequest) (appwire.SessionMessageResponse, error) {
 	var none appwire.SessionMessageResponse
-	if _, err := sessionInputProof(ctx, caller.Ref); err != nil {
+	if _, err := sessionInputProof(ctx, caller); err != nil {
 		return none, err
 	}
 	if m.From != nil {

@@ -584,8 +584,9 @@ private struct OptionsValue: View {
         if !launch.harness.isEmpty && !launch.usesEvenerHarness {
             parts.append(Text(verbatim: launch.harness))
         }
-        if launch.manager == true {
-            parts.append(Text("Manager", comment: "Part of the New session options summary: the session starts as Manager."))
+        if let manager = StateWords.managerRole(
+            manager: launch.startsAsManager, projectManager: launch.startsAsProjectManager) {
+            parts.append(manager)
         }
         if let plugins = launch.enabledPlugins, !plugins.isEmpty {
             parts.append(Text("\(plugins.count) plugins", comment: "Part of the New session options summary. The placeholder is a count."))

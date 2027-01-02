@@ -49,7 +49,7 @@ func validateACPLaunch(fs *flag.FlagSet, fullMode bool) error {
 			"skills-dir", "plugin-dir", "enabled-plugins", "plugin-root",
 			"mcp", "mcp-config", "trust-project-mcp",
 			"system-prompt", "system-prompt-append", "agents-doc", "agent",
-			"non-interactive", "manager",
+			"non-interactive", "manager", "project-manager",
 			"preload-tool", "code-mode", "tool-mode",
 			"commit-provenance", "worktree-dir":
 			if fullMode {
@@ -259,6 +259,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 				effectiveLaunch.disableMemory = effectiveLaunch.disableMemory || resumedMeta.Config.DisableMemory
 				effectiveLaunch.pluginDirs = slices.Clone(resumedMeta.Config.PluginDirs)
 				effectiveLaunch.manager = resumedMeta.Config.Manager || resumedMeta.Manager
+				effectiveLaunch.projectManager = resumedMeta.Config.ProjectManager || resumedMeta.ProjectManager
 				effectiveLaunch.nonInteractive = resumedMeta.Config.NonInteractive
 				if len(resumedMeta.Config.SkillsDirs) > 0 && len(effectiveLaunch.skillsDirs) == 0 {
 					effectiveLaunch.skillsDirs = slices.Clone(resumedMeta.Config.SkillsDirs)
@@ -493,6 +494,8 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 				meta.Config.NonInteractive = fullCfg.nonInteractive
 				meta.Config.Manager = fullCfg.manager
 				meta.Manager = fullCfg.manager
+				meta.Config.ProjectManager = fullCfg.projectManager
+				meta.ProjectManager = fullCfg.projectManager
 				meta.Config.CommitProvenance = fullCfg.commitProvenance
 				meta.Config.WorktreeDir = fullCfg.worktreeDir
 				meta.Config.PreloadTools = slices.Clone(fullCfg.preloadTools)
@@ -584,6 +587,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	mcpDelegationEnabled := delegationEver
 	mcpFullMode := fullEver
 	mcpManager := fullEver && fullCfg.manager
+	mcpProjectManager := fullEver && fullCfg.projectManager
 	if (!mcpToolsEnabled || !mcpDelegationEnabled || !mcpFullMode || !mcpManager) && resume != "" {
 		// A resumed root that opted in keeps its human-verb, task, and activity
 		// surfaces even when the harness could not be restored: the persisted
@@ -595,6 +599,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			mcpDelegationEnabled = mcpDelegationEnabled || len(meta.MCPChildrenEnabled) > 0
 			mcpFullMode = mcpFullMode || meta.MCPMode == acpprofile.MCPModeFull
 			mcpManager = mcpManager || (mcpFullMode && (meta.Manager || meta.Config.Manager))
+			mcpProjectManager = mcpProjectManager || (mcpFullMode && (meta.ProjectManager || meta.Config.ProjectManager))
 		}
 	}
 	srv := server.NewServer(server.ServerConfig{ACPHarness: profileID, MCPToolsEnabled: mcpToolsEnabled, MCPDelegationEnabled: mcpDelegationEnabled, AppReplaySize: replaySize, HubToken: token, AllowedHost: serveAllowedHost(listener), StateDir: stateDir})
@@ -757,7 +762,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	}
 	srv.UpdateSessionInfo(id, "", "")
 	srv.SetWorkingDir(cwd)
-	srv.SetManager(mcpManager)
+	srv.SetManager(mcpManager, mcpProjectManager)
 	srv.SetState(appwire.ThreadStatusIdle)
 	srv.SetShutdownFunc(cancel)
 	srv.SetPreShutdownFunc(func() {

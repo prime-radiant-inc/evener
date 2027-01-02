@@ -307,6 +307,16 @@ func (snapshot navigationSnapshot) recordedSessionProjects() map[string]identifi
 			projects[entry.SessionID] = entry.Project
 		}
 	}
+	// The display tree may group an unresolved path with another host's
+	// candidate. Only the host that owns a session can confirm its project.
+	for id := range projects {
+		if !strings.Contains(id, ":") {
+			continue
+		}
+		if snapshot.reportedProjects[id].ID == "" || favoriteSessionSourceQuality(id, snapshot.remoteOwnership, snapshot.remoteMembers, snapshot.remoteIncompleteIDs) != hubcore.FavoriteAuthorityComplete {
+			delete(projects, id)
+		}
+	}
 	return projects
 }
 
@@ -1015,7 +1025,9 @@ func (s *WebServer) listRemoteSourceWithFallbackState(ctx context.Context, sourc
 	cursor := ""
 	seenCursors := make(map[string]struct{})
 	for {
-		resp, err := source.ListThreads(ctx, appwire.ThreadListParams{IncludeSubagents: true, Cursor: cursor})
+		// A saved session outside the default preview can change the whole
+		// checkout's repository grouping, even for the most recent row.
+		resp, err := source.ListThreads(ctx, appwire.ThreadListParams{IncludeSubagents: true, Cursor: cursor, Limit: discoveryRosterLimit})
 		if err != nil {
 			return remoteSourceFetch{threads: s.lastGoodThreadsForSource(source.ID())}, false
 		}
@@ -1184,6 +1196,7 @@ func appThreadTreeEntries(thread appwire.Thread) (schema.SessionMeta, hubcore.Li
 		// The role comes from the same remote thread projection, so an ended or
 		// offline host's last-known row keeps the badge its live row showed.
 		Manager:            thread.Evener.Manager,
+		ProjectManager:     thread.Evener.ProjectManager,
 		TurnCount:          thread.Evener.TurnCount,
 		AcceptedInputTurns: thread.Evener.AcceptedInputTurns,
 	}

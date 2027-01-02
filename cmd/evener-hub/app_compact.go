@@ -66,6 +66,9 @@ func offerThreadClear(ctx context.Context, cfg hubcore.WebConfig, sources *appso
 			if err := threadActionRefusal(resp.Thread, "clear", params.ClientMutationID); err != nil {
 				return appwire.ThreadClearResponse{}, err
 			}
+			if err := checkProjectDaemonControl(ctx, source, params.Ref); err != nil {
+				return appwire.ThreadClearResponse{}, refusedBeforeSend(params.ClientMutationID, err)
+			}
 		}
 		return source.ClearThread(ctx, params)
 	})

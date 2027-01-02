@@ -176,7 +176,8 @@ struct BoardSessionRowLabel: View, Equatable {
         let roomy = dynamicTypeSize.isAccessibilitySize
         let age = row.activityDate.map { BoardWords.age(of: $0, now: now) }
         let project = isNested || row.project.isEmpty ? nil : Text(verbatim: row.project)
-        let manager = row.summary.manager ? Text("Manager") : nil
+        let manager = StateWords.managerRole(
+            manager: row.summary.manager, projectManager: row.summary.projectManager)
         let facts = BoardWords.joined([project, remoteHost?.fontWeight(.medium), manager, age])
         return MarkedRow {
             mark

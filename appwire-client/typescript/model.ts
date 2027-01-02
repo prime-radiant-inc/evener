@@ -526,6 +526,8 @@ export interface ThreadModel {
   resumeOnlyFoldable?: boolean;
   /** The session's immutable start-time Manager property, projected by its daemon. */
   manager?: boolean;
+  /** Whether that Manager is limited to ordinary sessions in its own Evener project. */
+  projectManager?: boolean;
   // The provider instance the snapshot named for the running model
   // (Thread.evener.profile), kept apart from model/modelProvider because it is
   // what makes a snapshot's raw model id addressable as "provider/model".

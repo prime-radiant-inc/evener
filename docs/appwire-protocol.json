@@ -33,14 +33,14 @@
     {
       "name": "evener/runtime/session/state",
       "scope": "connection",
-      "summary": "Private reverse request on a bound runtime connection, reads the session's own start-time Manager property.",
+      "summary": "Private reverse request on a bound runtime connection to read the session's start-time Manager role and scope.",
       "params": "SessionRuntimeRequest",
       "result": "ManagerView"
     },
     {
       "name": "evener/runtime/session/invoke",
       "scope": "connection",
-      "summary": "Private reverse request on a current Manager binding for one typed discovery, read, create, input, control or stop operation.",
+      "summary": "Private reverse request for one typed session operation on the current binding. The hub checks the caller's grants, including Manager scope for supervision, queued watch targets and schedules.",
       "params": "SessionRuntimeRequest",
       "result": "SessionOperationResponse"
     },
@@ -4080,6 +4080,12 @@
           "type": "bool",
           "omit": "empty",
           "doc": "Manager is the session's start-time Manager property, reported by the\nsession itself. It is not a runtime setting: nothing can turn it on or\noff after the session starts."
+        },
+        {
+          "name": "projectManager",
+          "type": "bool",
+          "omit": "empty",
+          "doc": "ProjectManager limits supervision to ordinary sessions in this project."
         },
         {
           "name": "sessionSpawning",
@@ -9817,6 +9823,11 @@
           "name": "manager",
           "type": "bool",
           "omit": "empty"
+        },
+        {
+          "name": "projectManager",
+          "type": "bool",
+          "omit": "empty"
         }
       ]
     },
@@ -11265,6 +11276,11 @@
           "type": "bool",
           "omit": "empty",
           "doc": "Manager marks a session started as a Manager: an immutable start-time\nproperty, so a client can mark the role on the row without a metadata\nread. Absent on an ordinary session and from an older hub."
+        },
+        {
+          "name": "project_manager",
+          "type": "bool",
+          "omit": "empty"
         },
         {
           "name": "branch",
@@ -14858,6 +14874,11 @@
           "omit": "empty"
         },
         {
+          "name": "projectManager",
+          "type": "bool",
+          "omit": "empty"
+        },
+        {
           "name": "agentRef",
           "type": "string",
           "omit": "empty"
@@ -15914,6 +15935,12 @@
           "name": "projects",
           "type": "*ProjectRosterParams",
           "omit": "empty"
+        },
+        {
+          "name": "watchTargets",
+          "type": "[]string",
+          "omit": "empty",
+          "doc": "WatchTargets rechecks queued observations on the bound runtime connection."
         }
       ]
     },
@@ -16023,6 +16050,12 @@
           "name": "followUps",
           "type": "[]SessionStatusFollowUp",
           "omit": "empty"
+        },
+        {
+          "name": "watchTargets",
+          "type": "[]string",
+          "omit": "empty",
+          "doc": "WatchTargets contains only refs the caller can still observe."
         }
       ]
     },
@@ -16765,6 +16798,11 @@
         {
           "name": "callerRef",
           "type": "string"
+        },
+        {
+          "name": "projectManager",
+          "type": "bool",
+          "omit": "empty"
         },
         {
           "name": "method",
@@ -19591,6 +19629,12 @@
           "doc": "Manager starts this session as a Manager of the sessions its hub can\nreach. It is a start-time property, not a setting: the daemon persists it\nwith the session, so a resume keeps it and nothing can turn it off."
         },
         {
+          "name": "projectManager",
+          "type": "bool",
+          "omit": "empty",
+          "doc": "ProjectManager limits a Manager to its own Evener project. Requires Manager."
+        },
+        {
           "name": "configOptions",
           "type": "[]HarnessConfigOptionChoice",
           "omit": "empty",
@@ -19722,6 +19766,12 @@
           "type": "*bool",
           "omit": "empty",
           "doc": "AskPending carries EvenerThread.AskPending — \"this session is waiting on\na human answer\" — for the reason the failure count rides along above: it\nis otherwise snapshot-only, so after the user answers, every OTHER\nclient keeps showing \"question waiting\" until its next read. The\npending set clears only at a turn boundary (a resolving user turn, an\ninterrupted turn), which is exactly when a\nstatus change is announced, so this refreshes it when it can have moved\nand never polls.\n\nABSENT MEANS \"NO UPDATE\" (an old daemon omits it), never \"no question\nwaiting\": a client that cleared the flag on absence would stop showing a\nquestion the hydrate legitimately gave it."
+        },
+        {
+          "name": "pendingQuestionId",
+          "type": "string",
+          "omit": "empty",
+          "doc": "PendingQuestionID is the opaque observation identity of the pending\nset described by AskPending. A Manager watch derives the same identity\nfrom pendingAsk.revision on a snapshot, so reconnecting does not count\na live question twice. The ID carries no question text and is absent\nwhen no question is pending or the producer lacks pending-ask state."
         },
         {
           "name": "awaitingAnswer",

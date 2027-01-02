@@ -279,21 +279,58 @@ test("sets source for a non-local choice", async () => {
   });
 });
 
-test("an ordinary launch omits the Manager start flag entirely", async () => {
+test("an ordinary launch omits both Manager start flags entirely", async () => {
   const fake = new FakeClient("ready");
   fake.on("thread/start", () => startResponse("local:plain"));
   await startThread(fake, { cwd: "/tmp/p", prompt: "hello" });
   const params = fake.calls[0]?.params as Record<string, unknown>;
   expect("manager" in params).toBe(false);
+  expect("projectManager" in params).toBe(false);
 });
 
-test("choosing Manager sends manager:true on thread/start", async () => {
+test("choosing Global Manager sends manager:true without projectManager on thread/start", async () => {
   const fake = new FakeClient("ready");
   fake.on("thread/start", () => startResponse("local:boss"));
   const result = await startThread(fake, { cwd: "/tmp/p", prompt: "hello", manager: true });
   const params = fake.calls[0]?.params as Record<string, unknown>;
   expect(params.manager).toBe(true);
+  expect("projectManager" in params).toBe(false);
   expect(result.ref).toBe("local:boss");
+});
+
+test("choosing Project Manager sends both manager:true and projectManager:true on thread/start", async () => {
+  const fake = new FakeClient("ready");
+  fake.on("thread/start", () => startResponse("local:scoped-boss"));
+  await startThread(fake, {
+    cwd: "/tmp/p",
+    prompt: "hello",
+    manager: true,
+    projectManager: true,
+  });
+  const params = fake.calls[0]?.params as Record<string, unknown>;
+  expect(params).toMatchObject({ manager: true, projectManager: true });
+});
+
+test("a lone projectManager modifier never reaches thread/start", async () => {
+  const fake = new FakeClient("ready");
+  fake.on("thread/start", () => startResponse("local:ordinary"));
+  await startThread(fake, {
+    cwd: "/tmp/p",
+    prompt: "hello",
+    projectManager: true,
+  });
+  const params = fake.calls[0]?.params as Record<string, unknown>;
+  expect("manager" in params).toBe(false);
+  expect("projectManager" in params).toBe(false);
+});
+
+test("spawnRequestFingerprint follows the wire Manager scope and ignores a lone modifier", () => {
+  const base: SpawnRequest = { cwd: "/tmp/p", prompt: "hello" };
+  const globalManager = spawnRequestFingerprint({ ...base, manager: true });
+  const projectManager = spawnRequestFingerprint({ ...base, manager: true, projectManager: true });
+  expect(globalManager).not.toBe(spawnRequestFingerprint(base));
+  expect(projectManager).not.toBe(globalManager);
+  expect(spawnRequestFingerprint({ ...base, projectManager: true })).toBe(spawnRequestFingerprint(base));
 });
 
 test("buildThreadStartParams excludes clientMutationId and startThread sends it only when supplied", async () => {

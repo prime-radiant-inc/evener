@@ -47,6 +47,7 @@ func TestValidateACPLaunchFullModeFlags(t *testing.T) {
 		fs.Int("app-replay-size", 0, "")
 		fs.Bool("non-interactive", false, "")
 		fs.Bool("manager", false, "")
+		fs.Bool("project-manager", false, "")
 		fs.Bool("session-spawning", false, "")
 		fs.Bool("peer-messaging", false, "")
 		fs.String("plugin-root", "", "")
@@ -68,6 +69,7 @@ func TestValidateACPLaunchFullModeFlags(t *testing.T) {
 		{"--acp-harness=claude", "--trust-project-mcp"},
 		{"--acp-harness=claude", "--system-prompt=/tmp/sys.md", "--system-prompt-append=/tmp/app.md", "--agents-doc=/tmp/AGENTS.md", "--agent=explorer"},
 		{"--acp-harness=claude", "--non-interactive", "--manager"},
+		{"--acp-harness=claude", "--project-manager"},
 		{"--acp-harness=claude", "--preload-tool=grep", "--code-mode", "--tool-mode=hybrid"},
 		{"--acp-harness=claude", "--commit-provenance=off"},
 	}
@@ -450,19 +452,19 @@ func TestServeACPFullParityAskUserPluginsAndToolState(t *testing.T) {
 
 	// Publishing Manager on a full-mode ACP server exposes Evener.Manager=true
 	// over both thread/read and thread/list so the hub admits Manager tool calls.
-	srv.SetManager(true)
+	srv.SetManager(true, true)
 	mgrRead, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: ref})
 	if err != nil {
 		t.Fatalf("ThreadRead(manager): %v", err)
 	}
-	if !mgrRead.Thread.Evener.Manager {
+	if !mgrRead.Thread.Evener.Manager || !mgrRead.Thread.Evener.ProjectManager {
 		t.Fatalf("expected ThreadRead Evener.Manager=true for full-mode Manager")
 	}
 	mgrList, err := client.ThreadList(t.Context(), appwire.ThreadListParams{})
 	if err != nil {
 		t.Fatalf("ThreadList(manager): %v", err)
 	}
-	if len(mgrList.Data) == 0 || !mgrList.Data[0].Evener.Manager {
+	if len(mgrList.Data) == 0 || !mgrList.Data[0].Evener.Manager || !mgrList.Data[0].Evener.ProjectManager {
 		t.Fatalf("expected ThreadList Evener.Manager=true for full-mode Manager, got %+v", mgrList.Data)
 	}
 }

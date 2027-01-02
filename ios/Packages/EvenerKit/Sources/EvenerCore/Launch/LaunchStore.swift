@@ -16,6 +16,7 @@ public struct LaunchDraft: Codable, Hashable, Sendable {
     public var accessMode: AccessMode?
     public var harness: String?
     public var manager: Bool?
+    public var projectManager: Bool? = nil
     public var enabledPlugins: [String]?
     public var catalog: [CatalogSelection]?
     var promptMentions: [InputMention]? = nil
@@ -148,6 +149,13 @@ public final class LaunchStore {
     public var promptAttachmentAnchors: [ComposerAttachmentAnchor] { stagedAnchors ?? [] }
     public private(set) var harness = ""
     public private(set) var manager = false
+    public private(set) var projectManager = false
+    /// Whether this launch can start a Manager. A known foreign harness
+    /// cannot start one, though the remembered Manager choice stays in the
+    /// draft for switching back to a native harness.
+    public var startsAsManager: Bool { manager && !knownForeignHarness }
+    /// Whether this launch will start a Manager scoped to its project.
+    public var startsAsProjectManager: Bool { projectManager && startsAsManager }
     public private(set) var enabledPlugins: [String]?
     public private(set) var selections: [CatalogSelection] = []
     private var harnessAnswer: (host: String, descriptors: [HarnessDescriptor])?
@@ -861,7 +869,17 @@ public final class LaunchStore {
 
     public func setManager(_ enabled: Bool) {
         guard editable else { return }
-        update { manager = enabled }
+        update {
+            manager = enabled
+            if !enabled { projectManager = false }
+        }
+    }
+
+    /// Scopes a Manager to the form's chosen project instead of the whole
+    /// hub. Only a Manager has a scope.
+    public func setProjectManager(_ enabled: Bool) {
+        guard editable else { return }
+        update { projectManager = enabled && manager }
     }
 
     public func selectPlugins(_ names: [String]?) {
@@ -965,6 +983,7 @@ public final class LaunchStore {
             advancedDrafts = []
             harness = ""
             manager = false
+            projectManager = false
             enabledPlugins = nil
             if hostChanged { projects = [] }
             cwd = setup.cwd
@@ -1243,7 +1262,8 @@ public final class LaunchStore {
             model: acpHarness ? "" : model?.model ?? "",
             reasoningEffort: acpHarness ? "" : reasoningEffort,
             launchOverrides: acpHarness ? nil : launchOverrides,
-            manager: acpHarness ? false : manager
+            manager: startsAsManager,
+            projectManager: startsAsProjectManager
         )
         update {
             submitting = true
@@ -1435,6 +1455,7 @@ public final class LaunchStore {
             self.nextPromptMarker = nil
             self.harness = ""
             self.manager = false
+            self.projectManager = false
             self.enabledPlugins = nil
             self.advancedDrafts = []
             self.selections = []
@@ -1458,6 +1479,7 @@ public final class LaunchStore {
             model: model.map(LaunchModelChoice.init),
             reasoning: reasoning,
             accessMode: accessMode, harness: harness.isEmpty ? nil : harness, manager: manager ? true : nil,
+            projectManager: manager && projectManager ? true : nil,
             enabledPlugins: enabledPlugins, catalog: selections.isEmpty ? nil : selections,
             promptMentions: inlineSelections, promptAnchors: stagedAnchors, nextPromptMarker: nextPromptMarker,
             advanced: advancedDrafts.isEmpty ? nil : advancedDrafts
@@ -1593,6 +1615,7 @@ public final class LaunchStore {
                 accessMode = draft.accessMode
                 harness = draft.harness ?? ""
                 manager = draft.manager == true
+                projectManager = draft.manager == true && draft.projectManager == true
                 enabledPlugins = draft.enabledPlugins
                 advancedDrafts = draft.advanced ?? []
                 selections = draft.catalog ?? []

@@ -106,12 +106,12 @@ extension WireMethod where Params == SessionBinding, Result == SessionBinding {
 }
 
 extension WireMethod where Params == SessionRuntimeRequest, Result == ManagerView {
-    /// Private reverse request on a bound runtime connection, reads the session's own start-time Manager property.
+    /// Private reverse request on a bound runtime connection to read the session's start-time Manager role and scope.
     public static var evenerRuntimeSessionState: WireMethod<SessionRuntimeRequest, ManagerView> { WireMethod<SessionRuntimeRequest, ManagerView>("evener/runtime/session/state") }
 }
 
 extension WireMethod where Params == SessionRuntimeRequest, Result == SessionOperationResponse {
-    /// Private reverse request on a current Manager binding for one typed discovery, read, create, input, control or stop operation.
+    /// Private reverse request for one typed session operation on the current binding. The hub checks the caller's grants, including Manager scope for supervision, queued watch targets and schedules.
     public static var evenerRuntimeSessionInvoke: WireMethod<SessionRuntimeRequest, SessionOperationResponse> { WireMethod<SessionRuntimeRequest, SessionOperationResponse>("evener/runtime/session/invoke") }
 }
 

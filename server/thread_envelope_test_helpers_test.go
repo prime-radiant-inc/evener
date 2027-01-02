@@ -36,6 +36,7 @@ type stubThreadEnvelopeSource struct {
 	failedToolCalls        int
 	failuresMeasured       bool
 	askPending             bool
+	pendingAsk             *appwire.PendingAskState
 	awaitingAnswer         bool
 	awaitingAnswerTurnID   string
 	question               *appwire.PendingQuestion
@@ -80,7 +81,7 @@ func (s *stubThreadEnvelopeSource) PendingQuestion() *appwire.PendingQuestion {
 }
 
 func (s *stubThreadEnvelopeSource) PendingAskSnapshot() (*appwire.PendingQuestion, *appwire.PendingAskState) {
-	return s.PendingQuestion(), nil
+	return s.PendingQuestion(), s.pendingAsk
 }
 
 func (s *stubThreadEnvelopeSource) AwaitingAnswerState() (bool, string) {

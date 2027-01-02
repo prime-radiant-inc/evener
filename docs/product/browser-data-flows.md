@@ -459,7 +459,14 @@ for the background queue.
   A directory picked in the form targets the host it was browsed on. A
   harness chosen in the form comes along, unless that directory's draft already
   holds a choice for the same host. [thread/start](../../cmd/evener-hub/frontend/src/panes/spawn/startThread.ts)
-  carries launch choices and input directly. An explicit Session spawning
+  carries launch choices and input directly. The draft keeps **Start as Manager**
+  and its scope in Advanced. Enabling Manager selects Global. Choosing an ACP
+  harness clears both fields, as does restoring a draft once the selected
+  host confirms the harness is ACP. A Manager start sends `manager: true`;
+  **This project** adds `projectManager: true`. The rail reads `manager` and
+  `project_manager` from navigation. Session details read `manager` and
+  `projectManager` from `thread.evener`. Both show the role read-only.
+  An explicit Session spawning
   choice in Advanced travels with the draft: Default omits `sessionSpawning`
   from `launchOverrides`, On sends `true`, and Off sends `false` to override a
   global On. The choice applies only to the session being started; a resumed
@@ -510,6 +517,8 @@ for the background queue.
   keeps that sender until the recorded item replaces the waiting message.
   On both rows, the [sender link](../../cmd/evener-hub/frontend/src/shell/SessionRefLink.tsx)
   opens the session named by the Manager's `actor.managerRef`, including the host.
+  `actor.projectManager` distinguishes Project Manager input from Global
+  Manager input, even when the sender's session is no longer open.
   The store notes in memory which starts arrived with no parked message ahead
   of them, because the set does not say.
   A read marked `waitingInputUnknown` replaces neither the queue nor the pending

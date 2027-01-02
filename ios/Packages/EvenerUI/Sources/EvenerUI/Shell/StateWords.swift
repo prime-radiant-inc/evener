@@ -38,6 +38,14 @@ extension BoardState {
 /// The reasons a session is worth a look when the hub gives no detail, for
 /// the Board, the banner and a notification alike.
 enum StateWords {
+    /// The Manager role with its scope, or nil for an ordinary session.
+    static func managerRole(manager: Bool, projectManager: Bool) -> Text? {
+        guard manager else { return nil }
+        return projectManager
+            ? Text("Project Manager", comment: "Role of a Manager limited to its own project.")
+            : Text("Global Manager", comment: "Role of a Manager that supervises sessions across its hub.")
+    }
+
     static let untitled = LocalizedStringResource(
         "Untitled session", comment: "Stands in for the name of a session that has none yet.")
     static let question = LocalizedStringResource(
