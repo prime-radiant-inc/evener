@@ -699,7 +699,7 @@ func enableRunCodeOnRoot(t *testing.T, root *Session) {
 	root.cfg.CodeMode = true
 	root.codeMode.Pool().Close()
 	root.codeMode = newCodeModeRuntime(root, newTestCodeWorkerPoolStub(t, nil), true)
-	if err := root.codeMode.RegisterTools(root.reg); err != nil {
+	if err := root.codeMode.RegisterTools(root.reg, root.execRunCode); err != nil {
 		t.Fatalf("register run_code on root: %v", err)
 	}
 }
