@@ -760,6 +760,11 @@ final class DockTests: EvenerUITestCase {
         XCTAssertGreaterThanOrEqual(field.frame.minY, note.frame.maxY, "the field is above the note")
         // A chosen option, so Send is ready and the note stays optional.
         XCTAssertTrue(element("dock.question.send").isEnabled)
+        // Tapping the field without typing leaves the chosen option in place.
+        field.tap()
+        XCTAssertTrue(waitFor("dock.question.option.0").isSelected, "tapping the field dropped the chosen option")
+        XCTAssertTrue(waitFor("dock.question.send").isEnabled)
+        waitFor("dock.question.note")
     }
 
     /// The model and effort in the question's composer open their pickers,
@@ -768,13 +773,16 @@ final class DockTests: EvenerUITestCase {
         launch("-demo", "-session", "question")
         let field = waitFor("dock.question.otherField")
         field.tap()
+        field.typeText("Keep a week")
         waitFor("dock.model")
         waitFor("dock.effort")
         shot("dock-question-model-effort")
         tap("dock.effort")
         waitFor("session.effort.option.low").tap()
         waitUntilGone(element("session.effort.option.low"))
+        // A typed answer keeps the composer open, so the model stays in reach.
         waitFor("dock.model")
+        XCTAssertEqual(waitFor("dock.question.otherField").value as? String, "Keep a week")
         dismissTranscriptKeyboard()
         waitFor("dock.model")
         tap("dock.model")

@@ -188,27 +188,31 @@ private struct PromptSection: View {
                         focused = true
                     }
                 } field: {
-                    CompletionStrip(target: .launch(launch), selection: $selection.target, focused: focused,
-                                    problem: $completionProblem)
-                    ComposerTextView(
-                        text: { launch.prompt }, didEdit: { launch.setPrompt($0, replacing: $1, typing: true) },
-                        selection: $selection,
-                        focused: $focused,
-                        mentions: { mentions },
-                        attachmentRanges: { attachmentRanges },
-                        accessibilityIdentifier: "newSession.prompt",
-                        accessibilityLabel: String(localized: "Prompt", comment: "Accessibility label of the New session prompt."),
-                        minLines: dynamicTypeSize.isAccessibilitySize ? 2 : 3,
-                        lines: dynamicTypeSize.isAccessibilitySize ? 4 : 8,
-                        enterToSend: false, send: {}, steer: {}, commandReturn: start
-                    )
-                    .overlay(alignment: .topLeading) {
-                        if launch.prompt.isEmpty {
-                            Text("What should the agent do?", comment: "Placeholder of the New session prompt.")
-                                .textStyle(.message)
-                                .foregroundStyle(.placeholder)
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
+                    // One column, as in the conversation's composer: the strip
+                    // above the text, or the capsule would stack one over the other.
+                    VStack(alignment: .leading, spacing: 8) {
+                        CompletionStrip(target: .launch(launch), selection: $selection.target, focused: focused,
+                                        problem: $completionProblem)
+                        ComposerTextView(
+                            text: { launch.prompt }, didEdit: { launch.setPrompt($0, replacing: $1, typing: true) },
+                            selection: $selection,
+                            focused: $focused,
+                            mentions: { mentions },
+                            attachmentRanges: { attachmentRanges },
+                            accessibilityIdentifier: "newSession.prompt",
+                            accessibilityLabel: String(localized: "Prompt", comment: "Accessibility label of the New session prompt."),
+                            minLines: dynamicTypeSize.isAccessibilitySize ? 2 : 3,
+                            lines: dynamicTypeSize.isAccessibilitySize ? 4 : 8,
+                            enterToSend: false, send: {}, steer: {}, commandReturn: start
+                        )
+                        .overlay(alignment: .topLeading) {
+                            if launch.prompt.isEmpty {
+                                Text("What should the agent do?", comment: "Placeholder of the New session prompt.")
+                                    .textStyle(.message)
+                                    .foregroundStyle(.placeholder)
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            }
                         }
                     }
                 } action: {

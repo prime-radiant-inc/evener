@@ -243,7 +243,8 @@ private struct QuestionComposer: View {
         .onChange(of: focused) { _, gained in
             // An option chosen over a typed answer sets that text aside; the
             // field gives it back as soon as the person comes to write again.
-            if gained, case .option = answer?.resolution { store.writeOwnAnswer(for: active.key) }
+            // An option chosen with nothing typed stays until the person types.
+            if gained, store.hasOwnAnswerSetAside(for: active.key) { store.writeOwnAnswer(for: active.key) }
         }
         .onChange(of: answer?.resolution) { _, resolution in
             // An option chosen with the keyboard still up leaves the field, so

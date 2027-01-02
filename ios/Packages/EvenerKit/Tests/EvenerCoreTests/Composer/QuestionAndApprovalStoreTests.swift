@@ -60,7 +60,9 @@ struct QuestionStoreTests {
         let custom = AskResolution.free(text: "Another answer")
         let option = AskResolution.option(labels: ["No"])
         store.setResolution(custom, for: key)
+        #expect(!store.hasOwnAnswerSetAside(for: key))
         store.setResolution(option, for: key)
+        #expect(store.hasOwnAnswerSetAside(for: key))
         let chosen = AskAnswer(resolution: option)
         #expect(store.reply(for: batch.id) == AskQuestions.reply(to: batch.questions, answers: [key: chosen]))
         let data = try JSONEncoder().encode(store.answers[key])
@@ -69,6 +71,8 @@ struct QuestionStoreTests {
         #expect(store.answers[key]?.resolution == custom)
         store.setResolution(nil, for: key)
         store.setResolution(option, for: key)
+        // Nothing was typed before this option, so none is set aside.
+        #expect(!store.hasOwnAnswerSetAside(for: key))
         store.writeOwnAnswer(for: key)
         #expect(store.answers[key]?.resolution == nil)
     }

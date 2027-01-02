@@ -605,8 +605,9 @@ the diamond.
 **Inline decisions (board 31).** A question card or an approval card is the
 transcript's last item and scrolls with it; it is never inside Steps and
 never in the dock. Its prompt is SF prose; its option rows are full-width
-wash at `block` radius with the mark beside the first line, followed by
-"Something else…" and an optional note field. The primary action answers it
+wash at `block` radius with the mark beside the first line, followed by the
+composer capsule, which holds the field for an answer in the person's own words
+and Send. The primary action answers it
 ("Send answer", "Allow once") in blue; "Deny" is quiet. "Skip for now" is a
 quiet button that appears only when another waiting session is a
 destination: it leaves the question or approval pending and moves to the
