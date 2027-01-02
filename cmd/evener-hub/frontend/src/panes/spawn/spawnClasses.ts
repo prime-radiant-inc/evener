@@ -1,0 +1,32 @@
+import { requireClass } from "../../widgets/internal/requireClass";
+import styles from "./spawn.module.css";
+
+export const CLASS = {
+  form: requireClass(styles.form, "spawn.module.css", "form"),
+  startReason: requireClass(styles.startReason, "spawn.module.css", "startReason"),
+  chordHints: requireClass(styles.chordHints, "spawn.module.css", "chordHints"),
+  dirValue: requireClass(styles.dirValue, "spawn.module.css", "dirValue"),
+  dirPath: requireClass(styles.dirPath, "spawn.module.css", "dirPath"),
+  dirParent: requireClass(styles.dirParent, "spawn.module.css", "dirParent"),
+  dirLeaf: requireClass(styles.dirLeaf, "spawn.module.css", "dirLeaf"),
+  branchGroup: requireClass(styles.branchGroup, "spawn.module.css", "branchGroup"),
+  branchParen: requireClass(styles.branchParen, "spawn.module.css", "branchParen"),
+  branch: requireClass(styles.branch, "spawn.module.css", "branch"),
+  accessNote: requireClass(styles.accessNote, "spawn.module.css", "accessNote"),
+  managerRole: requireClass(styles.managerRole, "spawn.module.css", "managerRole"),
+  quietRows: requireClass(styles.quietRows, "spawn.module.css", "quietRows"),
+  quietRow: requireClass(styles.quietRow, "spawn.module.css", "quietRow"),
+  desktopOnly: requireClass(styles.desktopOnly, "spawn.module.css", "desktopOnly"),
+  quietSummary: requireClass(styles.quietSummary, "spawn.module.css", "quietSummary"),
+  quietSummaryValue: requireClass(styles.quietSummaryValue, "spawn.module.css", "quietSummaryValue"),
+  quietButtonSummary: requireClass(styles.quietButtonSummary, "spawn.module.css", "quietButtonSummary"),
+  rowChevron: requireClass(styles.rowChevron, "spawn.module.css", "rowChevron"),
+  quietSummaryAction: requireClass(styles.quietSummaryAction, "spawn.module.css", "quietSummaryAction"),
+  attachments: requireClass(styles.attachments, "spawn.module.css", "attachments"),
+  leading: requireClass(styles.leading, "spawn.module.css", "leading"),
+  modelTrigger: requireClass(styles.modelTrigger, "spawn.module.css", "modelTrigger"),
+  mobileConfig: requireClass(styles.mobileConfig, "spawn.module.css", "mobileConfig"),
+  promptIntro: requireClass(styles.promptIntro, "spawn.module.css", "promptIntro"),
+  promptHeading: requireClass(styles.promptHeading, "spawn.module.css", "promptHeading"),
+  promptAnchor: requireClass(styles.promptAnchor, "spawn.module.css", "promptAnchor"),
+};

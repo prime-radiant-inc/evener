@@ -235,7 +235,7 @@ configure one on that host and offers a retry check. Existing host-scoped
 credential push and remote Codex sign-in live in Settings, so the user must find
 that route and return to the draft.
 
-**Evidence.** [Spawn provider gate](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx#L2582)
+**Evidence.** [Spawn provider gate](../../cmd/evener-hub/frontend/src/panes/spawn/SpawnNotices.tsx#L68-L87)
 differs from the available
 [remote sign-in](../../cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsHostScope.tsx#L188)
 and [credential transfer](../../cmd/evener-hub/frontend/src/panes/settings/sections/credentials/CredentialsHostScope.tsx#L432)
