@@ -138,7 +138,7 @@ func TestWorktreeDispose_CleansResidentPointerWhenCleanupKeepsLane(t *testing.T)
 	r := newWorktreeRepo(t)
 	delegateID, lanePath, _ := r.seedIsolationLane(t)
 	_, childID := attachResidentUnlockChild(t, r, delegateID)
-	r.s.worktreeDisposeBeforeRemove = func(path string) {
+	r.s.worktree.Seams.DisposeBeforeRemove = func(path string) {
 		_ = os.WriteFile(filepath.Join(path, "late-dirty.txt"), []byte("late\n"), 0o644)
 	}
 

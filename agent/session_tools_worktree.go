@@ -4,25 +4,87 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/identifier"
 )
 
-// worktreeTestSeams provides per-session failure injection at filesystem and
-// sandbox boundaries that cannot be made to fail reliably under a temp dir.
-// It lives in cfg.testOnly and is zero in production, so the wrappers below
-// preserve the normal direct calls.
-type worktreeTestSeams struct {
-	useControlPolicy      func(*execenv.LocalExecutionEnvironment, string) error
-	enterWorktree         func(string, bool) error
-	writeSidecar          func(string, string, worktree.Sidecar) error
-	deleteSidecar         func(string, string) error
-	updateSidecar         func(string, string, func(*worktree.Sidecar)) error
-	beforeLaneLockRewrite func(string)
+// Type aliases preserving the public root agent API surface unchanged.
+type (
+	WorktreeResult       = worktree.CreateResult
+	WorktreeSwitchResult = worktree.SwitchResult
+	WorktreeExitResult   = worktree.ExitResult
+	WorktreeRemoveResult = worktree.RemoveResult
+	WorktreeAdoptResult  = worktree.AdoptResult
+	WorktreeListEntry    = worktree.ListEntry
+	WorktreeListResult   = worktree.ListResult
+	WorktreeSweepEntry   = worktree.SweepEntry
+	WorktreeSweepResult  = worktree.SweepResult
+
+	worktreeCreateCoreResult = worktree.CreateCoreResult
+	removeTarget             = worktree.RemoveTarget
+)
+
+var (
+	errWorktreeOutsideManagedRoot   = worktree.ErrOutsideManagedRoot
+	errWorktreeDetachedHead         = worktree.ErrDetachedHead
+	errWorktreeBranchNameMismatch   = worktree.ErrBranchNameMismatch
+	errWorktreeLockedByAnotherOwner = worktree.ErrLockedByAnotherOwner
+	errWorktreeAlreadyManaged       = worktree.ErrAlreadyManaged
+)
+
+const (
+	defaultWorktreeListLimit = 15
+	maxWorktreeListLimit     = 15
+)
+
+type worktreeGuard struct {
+	beginOp      func(label string) (envWorkID, bool)
+	endOp        func(envWorkID)
+	create       func(ctx context.Context, name, baseRef string) (WorktreeResult, error)
+	switchByName func(ctx context.Context, name string) (WorktreeSwitchResult, error)
+	switchByPath func(ctx context.Context, path string) (WorktreeSwitchResult, error)
+	adoptOp      func(ctx context.Context, path string) (WorktreeAdoptResult, error)
+	exitOp       func(ctx context.Context) (WorktreeExitResult, error)
+	removeOp     func(ctx context.Context, name string, force, forceDirty, deleteBranch bool) (WorktreeRemoveResult, error)
+	listOp       func(ctx context.Context, pagination ...int) (WorktreeListResult, error)
+	sweepOp      func(ctx context.Context, orphanedDelegateDays float64) (WorktreeSweepResult, error)
+	disposeOp    func(ctx context.Context, id string, opts worktree.DisposeOptions) (WorktreeDisposeResult, error)
+	unlockOp     func(ctx context.Context, id string) (WorktreeUnlockResult, error)
+	disposeOnly  func() bool
+}
+
+func (s *Session) worktreeDisposeOnlySurface() bool {
+	return s.worktreeDisposeOnly
+}
+
+func (s *Session) serveDisposeOnlyWorktreeTool() error {
+	existing := s.reg.Get("manage_worktree")
+	if existing == nil {
+		return nil
+	}
+	s.worktreeDisposeOnly = true
+	t := *existing
+	t.Definition = tool.DefManageWorktreeDisposeOnly()
+	t.Schema = nil
+	t.Execute = nil
+	if seam := s.cfg.testOnly.registerTool; seam != nil {
+		return seam(s.reg, t)
+	}
+	return s.reg.Register(t)
+}
+
+func worktreeOpLabel(operation string, args map[string]any) string {
+	return worktree.OpLabel(operation, args)
 }
 
 func (s *Session) useWorktreeControlPolicy(env *execenv.LocalExecutionEnvironment, root string) error {
@@ -53,330 +115,15 @@ func (s *Session) updateWorktreeSidecar(dir, name string, mutate func(*worktree.
 	return worktree.UpdateSidecar(dir, name, mutate)
 }
 
-// worktreeState is the snapshot worktreeStateSnapshot returns: the
-// current env, the saved restore env, the resolved canonical Project, the
-// records root, and the managed worktree path the session currently
-// occupies (empty when none). env and restoreEnv are nil when the session env
-// is not a LocalExecutionEnvironment.
-type worktreeState struct {
-	env             *execenv.LocalExecutionEnvironment
-	restoreEnv      *execenv.LocalExecutionEnvironment
-	project         identifier.Project
-	mainRepoRoot    string
-	recordsRoot     string
-	currentWorktree string
-	currentManaged  bool
-	err             error
-}
-
-// worktreeAnchorGoneError reports that the session's recorded working directory
-// — the anchor every relative path resolves against — has been deleted out from
-// under a running session (issue #4671). It names the dead path and the recovery
-// so no surface leaks the bare resolve-project lstat, and no surface silently
-// recreates the directory.
-type worktreeAnchorGoneError struct{ path string }
-
-func (e *worktreeAnchorGoneError) Error() string {
-	return fmt.Sprintf(
-		"session working directory %s no longer exists; re-anchor the session to an existing directory (for example the main checkout) or run git worktree operations from the main checkout",
-		e.path)
-}
-
-// WorktreeResult is what a successful create returns to the handler and, via
-// the tool result, to the model (spec §3 step 9): the new worktree's absolute
-// path, its branch, the base commit it was cut from, and the resolved main
-// repo root.
-type WorktreeResult struct {
-	Path     string
-	Branch   string
-	BaseSHA  string
-	MainRoot string
-}
-
-// WorktreeSwitchResult is what a successful switch returns (spec §4 switch
-// by-name step 6 / by-path step 3): the worktree's absolute path and branch,
-// and whether entering it was a no-op because the session already occupied it
-// (spec §4 switch by-name step 1).
-type WorktreeSwitchResult struct {
-	Path   string
-	Branch string
-	NoOp   bool
-}
-
-// WorktreeExitResult is what a successful exit returns (spec §4 exit step 6):
-// the restored root and the path of the worktree just left. Warning is set
-// only when the restore landed the session in a managed worktree that turned
-// out to be locked by a foreign owner — exit warns and co-occupies rather
-// than refusing, since a restore has to land somewhere (spec §4 exit step 4;
-// §5 "Restores follow the same rule").
-type WorktreeExitResult struct {
-	RestoredRoot string
-	LeftPath     string
-	Warning      string
-}
-
-// WorktreeRemoveResult is what a successful remove returns (spec §5 remove
-// step 11): the removed path and branch name, whether the branch was
-// deleted, and why it was kept when deletion was requested but refused
-// (BranchKeptReason, empty when deletion was not requested or it succeeded).
-// The worktree removal itself (spec §5 remove step 8) is the primary action
-// and always either succeeds or the whole call errors — a delete_branch
-// refusal (step 9) is reported here rather than as an error, since step 11
-// requires reporting "whether the branch was deleted" as part of a
-// confirmation, not failing the call after the worktree is already gone.
-// Warning mirrors WorktreeExitResult's: set only when remove-current's
-// restore landed in a foreign-locked managed worktree (spec §5 "Restores
-// follow the same rule").
-type WorktreeRemoveResult struct {
-	Path             string
-	Branch           string
-	BranchDeleted    bool
-	BranchKeptReason string
-	Warning          string
-}
-
-// WorktreeAdoptResult is what a successful adopt returns: the adopted
-// worktree's path, the managed name it now answers to (its path relative to
-// the managed root), its branch, and the base commit recorded in the sidecar
-// adopt wrote.
-type WorktreeAdoptResult struct {
-	Path    string
-	Name    string
-	Branch  string
-	BaseSHA string
-}
-
-// WorktreeListEntry is one worktree in the manage_worktree list result (spec
-// §5 list step 3): path, branch, current occupancy, lock state, prunable
-// annotation, and disposal-relevant staleness state pulled from the metadata
-// sidecar plus cheap git queries. HasMetadata is false for a sidecar-less
-// worktree; the metadata-derived fields (CreatorSession, DelegateID,
-// CreatedAt, AgeSeconds, BaseSHA, MergeTarget, AheadCommits, Merged,
-// MergedArm, MergeTargetUnknown) are then zero values rather than an error —
-// list surfaces provenance-unknown entries instead of refusing them.
-//
-// DirtyUnknown and AheadUnknown mark the two reads whose zero value is an
-// affirmative "this lane holds nothing" — the answer that makes abandoning it
-// look safe. When their git read fails they are set rather than left to
-// degrade into "clean, 0 ahead". Merged has no such flag: its zero value is
-// "not merged", which errs toward keeping the lane.
-type WorktreeListEntry struct {
-	Name           string
-	Path           string
-	Branch         string
-	Current        bool
-	Locked         bool
-	LockReason     string
-	Prunable       bool
-	PrunableReason string
-
-	HasMetadata    bool
-	CreatorSession string
-	DelegateID     string
-	CreatedAt      string
-	AgeSeconds     float64
-
-	Dirty              bool
-	DirtyUnknown       bool
-	BaseSHA            string
-	AheadCommits       int
-	AheadUnknown       bool
-	MergeTarget        string
-	Merged             bool
-	MergedArm          string
-	MergeTargetUnknown bool
-}
-
-// WorktreeSweepEntry is one worktree or sidecar the sweep touched or decided to
-// leave alone (spec §5 sweep's report shape: "Report removed and skipped
-// entries with per-entry reasons"). Path is empty for a sweep-2 entry whose
-// worktree directory is already gone — only its sidecar and/or branch remain.
-// An entry with none of the Removed flags set belongs in the tool dispatch's
-// "skipped" bucket; any flag set belongs in "removed" (adopted's
-// sidecar-only removal is a "removed" entry with BranchRemoved false).
-type WorktreeSweepEntry struct {
-	Name            string
-	Path            string
-	WorktreeRemoved bool
-	BranchRemoved   bool
-	SidecarRemoved  bool
-	Reason          string
-}
-
-// WorktreeSweepResult is the outcome of the sweep operation (spec §5 sweep,
-// all three sweeps): every entry the sweep removed something from, every entry it
-// left alone with a reason, and whether the repo-wide git registry hygiene
-// sweep (sweep 3) ran.
-type WorktreeSweepResult struct {
-	Removed []WorktreeSweepEntry
-	Skipped []WorktreeSweepEntry
-	// Unlocked names delegate lanes the orphan arm released without
-	// collecting: their parent provably cannot act as the disposer, and the
-	// lane holds work the ordinary gates kept. The lane stays, unlocked and
-	// visible to the merge and force paths (#5471).
-	Unlocked           []WorktreeSweepEntry
-	RegistryPruned     bool
-	RegistrySkipReason string
-}
-
-// worktreeGuard gives the handler complete operations. Session owns the
-// environment changes and live-work checks within each operation.
-type worktreeGuard struct {
-	// beginOp admits a whole manage_worktree call on the session's close fence,
-	// labelled for a fence warning. ok is false when the session is already
-	// closing, in which case the operation runs unfenced — there is nothing left
-	// to fence it against. A true return MUST be paired with endOp.
-	beginOp func(label string) (envWorkID, bool)
-	// endOp releases an admission obtained from beginOp.
-	endOp func(envWorkID)
-	// create runs the create operation (spec §3) and returns its result.
-	create func(ctx context.Context, name, baseRef string) (WorktreeResult, error)
-	// switchByName runs the switch-by-name operation (spec §4 switch, by name).
-	switchByName func(ctx context.Context, name string) (WorktreeSwitchResult, error)
-	// switchByPath runs the switch-by-path operation (spec §4 switch, by path),
-	// including the managed-directory reroute to switchByName's choreography.
-	switchByPath func(ctx context.Context, path string) (WorktreeSwitchResult, error)
-	// adoptOp runs the adopt operation: convert an unmanaged worktree under the
-	// managed root into a managed one by writing its metadata sidecar. It is
-	// the ONLY way anything becomes managed after the fact — nothing in list,
-	// remove or sweep ever adopts (spec §6 "Metadata sidecar").
-	adoptOp func(ctx context.Context, path string) (WorktreeAdoptResult, error)
-	// exitOp runs the exit operation (spec §4 exit): the operation-level
-	// choreography (leave-unlock, restore, idempotent restore-relock) layered
-	// on top of the exitWorktree env-restore primitive above.
-	exitOp func(ctx context.Context) (WorktreeExitResult, error)
-	// removeOp runs the remove operation (spec §5 remove, all eleven steps).
-	// force overrides provenance/merge gating; forceDirty separately overrides
-	// the uncommitted-work refusal so forcing past an ownership/merge gate
-	// cannot collaterally discard an uncommitted edit.
-	removeOp func(ctx context.Context, name string, force, forceDirty, deleteBranch bool) (WorktreeRemoveResult, error)
-	// listOp runs the list operation (spec §5 list, all three steps).
-	listOp func(ctx context.Context, pagination ...int) (WorktreeListResult, error)
-	// sweepOp runs the sweep operation (spec §5 sweep, all three sweeps).
-	// orphanedDelegateDays arms the orphan reclaim arm (#5471) when > 0.
-	sweepOp func(ctx context.Context, orphanedDelegateDays float64) (WorktreeSweepResult, error)
-	// disposeOp runs the dispose operation (spec §P1): retire a delegate's
-	// isolation worktree lane by id. force overrides an unmerged-commits refusal;
-	// forceDirty separately overrides an uncommitted-changes refusal (orthogonal,
-	// like remove).
-	disposeOp func(ctx context.Context, id string, opts worktree.DisposeOptions) (WorktreeDisposeResult, error)
-	// unlockOp runs the unlock operation (issue #481): release a direct
-	// worktree-isolated delegate's evener:dlg: lane lock without retiring the
-	// delegate or touching its resumability, worktree, branch or work.
-	unlockOp func(ctx context.Context, id string) (WorktreeUnlockResult, error)
-	// disposeOnly reports whether this session is served the dispose-only
-	// manage_worktree surface (delegate-lane disposal spec §P1 "Availability"):
-	// a worktree-isolated coordinator that may only dispose its own delegates'
-	// lanes. When true the handler refuses every operation except dispose. The
-	// registry can add or remove only whole tools, not individual operations, so
-	// the dispose-only schema variant is paired with this in-handler gate.
-	disposeOnly func() bool
-}
-
-// worktreeDisposeOnlySurface reports whether this session is served the
-// dispose-only manage_worktree surface. It backs the handler gate seam
-// (worktreeGuard.disposeOnly). The flag is write-once during session init,
-// before any tool call runs, so no lock is needed.
-func (s *Session) worktreeDisposeOnlySurface() bool {
-	return s.worktreeDisposeOnly
-}
-
-// serveDisposeOnlyWorktreeTool swaps the full manage_worktree tool for its
-// dispose-only variant (spec §P1 "Availability"), preserving the same tool name
-// and executor. The executor gates non-dispose operations via the
-// worktreeDisposeOnly flag this method sets. Called from initSessionState for a
-// worktree-isolated coordinator, on both the spawn and restore paths.
-func (s *Session) serveDisposeOnlyWorktreeTool() error {
-	existing := s.reg.Get("manage_worktree")
-	if existing == nil {
-		return nil
-	}
-	s.worktreeDisposeOnly = true
-	t := *existing
-	t.Definition = tool.DefManageWorktreeDisposeOnly()
-	// Drop the copied full schema: Register compiles one for the narrowed
-	// parameters.
-	t.Schema = nil
-	t.Execute = nil
-	if seam := s.cfg.testOnly.registerTool; seam != nil {
-		return seam(s.reg, t)
-	}
-	return s.reg.Register(t)
-}
-
-// errWorktreeOpWhileClosing is what the manage_worktree dispatch, and the
-// isolation step of a delegate spawned with isolation:"worktree", return when
-// the session began closing before the work could be admitted on the close
-// fence. It is the operation-level sibling of errSwapWhileClosing: unadmitted
-// work cannot be waited for, and the close may already be past its join, so the
-// only safe answer is to run nothing at all.
-var errWorktreeOpWhileClosing = errors.New("the session is closing; operation refused")
-
-var (
-	// ErrWorktreeInvalidLimit is returned when manage_worktree list receives a limit <= 0.
-	ErrWorktreeInvalidLimit = errors.New("limit must be greater than 0")
-	// ErrWorktreeInvalidOffset is returned when manage_worktree list receives a negative offset.
-	ErrWorktreeInvalidOffset = errors.New("offset must be non-negative")
-)
-
-// worktreeOpLabel names a manage_worktree call for a close-fence warning: the
-// operation, and the target it acts on when the arguments carry one. The
-// argument names are the schema's own (name for create/switch/remove, path for
-// switch-by-path and adopt, id for dispose), so an unrecognized shape degrades
-// to the bare operation rather than guessing.
-func worktreeOpLabel(operation string, args map[string]any) string {
-	label := "manage_worktree " + operation
-	for _, key := range []string{"name", "path", "id"} {
-		if target, ok := args[key].(string); ok && strings.TrimSpace(target) != "" {
-			return label + " " + strings.TrimSpace(target)
-		}
-	}
-	return label
-}
-
-// registerWorktreeTool registers the manage_worktree lifecycle tool (spec §2)
-// directly on the registry, mirroring registerGoalTools/registerTaskTools:
-// registry-only, not part of any provider profile's own tool definitions.
-// Register with ReadOnly unset (false) — even the list operation is part of a
-// stateful lifecycle tool and must serialize with env-changing operations.
 func registerWorktreeTool(reg *tool.Registry, deps *toolDeps) error {
-	if err := deps.register(reg, tool.RegisteredTool{
+	return deps.register(reg, tool.RegisteredTool{
 		Definition: tool.DefManageWorktree(),
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			_ = env // the guard reads/writes the session env under s.mu; the passed env is currentEnv()
+			_ = env
 			operation, _ := args["operation"].(string)
-			// Dispose-only surface (spec §P1 "Availability"): a worktree-isolated
-			// coordinator gets the dispose-only schema variant, but the registry can
-			// only add or remove whole tools — so the handler enforces the same
-			// restriction, refusing every op except dispose with the isolation
-			// rationale (a session inside a lane that could create/switch/remove
-			// worktrees would be able to force-remove sibling lanes the parent
-			// created; see rootOnlyWorktreeTools).
 			if operation != "dispose" && deps.worktreeGuard.disposeOnly != nil && deps.worktreeGuard.disposeOnly() {
 				return nil, fmt.Errorf("manage_worktree %s: refused — you run inside your own isolation worktree lane, so you may only dispose your own delegates' lanes (operation=dispose); creating, switching, listing, removing, sweeping, or unlocking worktrees could disturb the sibling lanes your parent created", operation)
 			}
-			// Admit the WHOLE operation on the close fence, here, at the one
-			// entry every operation passes through (worktreeGuard is wired only
-			// from newToolDeps, and the sole direct call to an op function —
-			// remove's cascade into dispose — is itself inside a dispatched
-			// operation). Every arm runs git on the session's execution
-			// environment and most of them move lanes and locks around, so a
-			// close must wait for the operation rather than reap the process
-			// table under its git or unlock a lane it is still moving. Only some
-			// operations swap the environment, so the swap's own admission
-			// covers only those, and it does not begin until after an op's core
-			// has already run; this one spans the call. The swap and rollback
-			// admissions nest inside it and carry the finer labels a fence
-			// warning wants once the operation is past its core.
-			//
-			// A REFUSED admission refuses the operation. Every other admission
-			// in this file proceeds unfenced when it cannot be admitted, because
-			// each of those is an undo the session already owes and dropping it
-			// would leave residue; this one is work that has not started, and
-			// close may already be past its join, so running it would lock
-			// lanes and write sidecars against an environment being reaped and
-			// stores being closed. Refusing costs a tool call that a closing
-			// session was never going to complete anyway.
 			if deps.worktreeGuard.beginOp != nil {
 				admission, ok := deps.worktreeGuard.beginOp(worktreeOpLabel(operation, args))
 				if !ok {
@@ -533,7 +280,6 @@ func registerWorktreeTool(reg *tool.Registry, deps *toolDeps) error {
 				if limit > maxWorktreeListLimit {
 					limit = maxWorktreeListLimit
 				}
-
 				offset := 0
 				var hasOffset bool
 				if raw, ok := args["offset"]; ok {
@@ -553,7 +299,6 @@ func registerWorktreeTool(reg *tool.Registry, deps *toolDeps) error {
 						return nil, fmt.Errorf("invalid offset type %T", raw)
 					}
 				}
-
 				res, err := deps.worktreeGuard.listOp(ctx, limit, offset)
 				if err != nil {
 					return nil, err
@@ -582,8 +327,6 @@ func registerWorktreeTool(reg *tool.Registry, deps *toolDeps) error {
 				}
 				return ret, nil
 			case "sweep":
-				// The operation ignores arguments that pick one lane; accepting one would sweep every lane
-				// while the caller believes one lane was named.
 				for _, selector := range []string{"name", "id", "path"} {
 					if value, _ := args[selector].(string); strings.TrimSpace(value) != "" {
 						return nil, fmt.Errorf("manage_worktree sweep: %s is not accepted; sweep covers every managed worktree in this project; to clear one lane use remove with name and delete_branch=true, or dispose with the id of a worktree-isolated delegate this session owns", selector)
@@ -660,8 +403,604 @@ func registerWorktreeTool(reg *tool.Registry, deps *toolDeps) error {
 				return nil, fmt.Errorf("manage_worktree: unknown operation %q", operation)
 			}
 		},
-	}); err != nil {
-		return err
+	})
+}
+
+func (s *Session) worktreeCreateCore(ctx context.Context, active *execenv.LocalExecutionEnvironment, name, branch, baseRef string, ev worktree.LockEvent, lockReason, errPrefix string, sidecarMutate func(*worktree.Sidecar)) (worktreeCreateCoreResult, error) {
+	return s.worktreeRuntime().CreateCore(ctx, active, name, branch, baseRef, ev, lockReason, errPrefix, sidecarMutate)
+}
+
+func (s *Session) takeBackFailedAdd(mainRoot, lanePath, lockReason, branch, metaDir, name string) error {
+	return s.worktreeRuntime().TakeBackFailedAdd(mainRoot, lanePath, lockReason, branch, metaDir, name)
+}
+
+func (s *Session) rollbackFreshWorktree(run worktree.GitRunner, control *execenv.LocalExecutionEnvironment, lanePath, branch, metaDir, sidecarName string) error {
+	return s.worktreeRuntime().RollbackFresh(run, control, lanePath, branch, metaDir, sidecarName)
+}
+
+func (s *Session) worktreeCreate(ctx context.Context, name, baseRef string) (WorktreeResult, error) {
+	if err := s.worktreeAnchorGone(); err != nil {
+		return WorktreeResult{}, err
 	}
+	active, ok := s.currentEnv().(*execenv.LocalExecutionEnvironment)
+	if !ok {
+		return WorktreeResult{}, errWorktreeLocalEnvRequired
+	}
+	marker := worktree.FormatSessionMarker(s.id)
+	res, err := s.worktreeCreateCore(ctx, active, name, name, baseRef, worktree.EvCreate, marker, "manage_worktree create", nil)
+	if err != nil {
+		return WorktreeResult{}, err
+	}
+	defer res.Done()
+	entered := false
+	createAdmission, createFenced := s.beginEnvWork("create " + res.Path)
+	defer func() {
+		if createFenced {
+			defer s.endEnvWork(createAdmission)
+		}
+		if entered {
+			return
+		}
+		if createFenced {
+			s.relabelEnvWork(createAdmission, "create rollback for "+res.Path)
+		}
+		run, control, done, err := s.worktreeCleanupRun(res.MainRoot)
+		if err != nil {
+			s.emit(events.WarningData{Message: fmt.Sprintf("rolling back worktree %s after a failed create failed: %v", res.Path, err)})
+			return
+		}
+		defer done()
+		if rbErr := s.rollbackFreshWorktree(run, control, res.Path, res.Branch, res.MetaDir, name); rbErr != nil {
+			s.emit(events.WarningData{Message: fmt.Sprintf("rolling back worktree %s after a failed create failed: %v", res.Path, rbErr)})
+		}
+	}()
+	if err := s.leaveCurrentWorktree(res.Run); err != nil {
+		return WorktreeResult{}, err
+	}
+	if err := s.enterWorktree(res.Path, true); err != nil {
+		return WorktreeResult{}, err
+	}
+	entered = true
+	return WorktreeResult{Path: res.Path, Branch: res.Branch, BaseSHA: res.BaseSHA, MainRoot: res.MainRoot}, nil
+}
+
+func (s *Session) createDelegateWorktree(ctx context.Context, delegateID, branch string) (path, laneBranch, baseSHA, mainRoot string, project identifier.Project, err error) {
+	active, ok := s.currentEnv().(*execenv.LocalExecutionEnvironment)
+	if !ok {
+		return "", "", "", "", identifier.Project{}, errors.New(`delegate isolation:"worktree" requires a local execution environment`)
+	}
+	if branch == "" {
+		branch = delegateID
+	}
+	lockReason := worktree.FormatDelegateMarker(delegateID, s.id)
+	res, err := s.worktreeCreateCore(ctx, active, delegateID, branch, "", worktree.EvDelegateCreate, lockReason, `delegate isolation:"worktree"`, func(sc *worktree.Sidecar) {
+		sc.DelegateID = delegateID
+	})
+	if err != nil {
+		return "", "", "", "", identifier.Project{}, err
+	}
+	res.Done()
+	return res.Path, res.Branch, res.BaseSHA, res.MainRoot, res.Project, nil
+}
+
+func (s *Session) rollbackFreshDelegateWorktree(delegateID, branch, lanePath string, project identifier.Project) {
+	if project.ID == "" || project.CanonicalPath == "" {
+		return
+	}
+	recordsRoot, err := s.worktreeRecordsRootForProject(s.currentStateDir(), project)
+	if err != nil {
+		return
+	}
+	run, control, done, err := s.worktreeCleanupRun(project.CanonicalPath)
+	if err != nil {
+		return
+	}
+	defer done()
+	_ = s.rollbackFreshWorktree(run, control, lanePath, branch, worktree.MetaDir(filepath.Join(recordsRoot, project.ID)), delegateID)
+}
+
+func (s *Session) worktreeEnterManaged(st worktreeState, run worktree.GitRunner, path string) (WorktreeSwitchResult, error) {
+	target := filepath.Clean(path)
+	errContext := "target"
+	if st.CurrentWorktree != "" && filepath.Clean(st.CurrentWorktree) == target {
+		errContext = "current worktree"
+	}
+	porcelain, err := worktree.ReadPorcelain(run)
+	if err != nil {
+		return WorktreeSwitchResult{}, fmt.Errorf("manage_worktree switch: inspecting the %s lock: %w", errContext, err)
+	}
+	return s.worktreeEnterManagedWithPorcelain(st, run, target, porcelain)
+}
+
+func (s *Session) worktreeEnterManagedWithPorcelain(st worktreeState, run worktree.GitRunner, path string, porcelain []worktree.PorcelainEntry) (WorktreeSwitchResult, error) {
+	target := filepath.Clean(path)
+	entry, _ := worktree.EntryAt(porcelain, target)
+	lock := entry.Occupancy(target, s.id)
+	if st.CurrentWorktree != "" && filepath.Clean(st.CurrentWorktree) == target {
+		if err := lock.CheckCurrent(); err != nil {
+			return WorktreeSwitchResult{}, err
+		}
+		return WorktreeSwitchResult{Path: target, Branch: worktree.BranchAtRoot(run, target), NoOp: true}, nil
+	}
+	if _, err := os.Stat(filepath.Join(target, ".git")); err != nil {
+		return WorktreeSwitchResult{}, fmt.Errorf("manage_worktree switch: no worktree at %s", target)
+	}
+	acquired, err := lock.Enter(run)
+	if err != nil {
+		return WorktreeSwitchResult{}, err
+	}
+	entered := false
+	if acquired {
+		switchAdmission, switchFenced := s.beginEnvWork("switch to " + target)
+		defer func() {
+			if switchFenced {
+				defer s.endEnvWork(switchAdmission)
+			}
+			if entered {
+				return
+			}
+			if switchFenced {
+				s.relabelEnvWork(switchAdmission, "switch target unlock for "+target)
+			}
+			unlock, _, done, err := s.worktreeCleanupRun(st.MainRepoRoot)
+			if err != nil {
+				s.emit(events.WarningData{Message: fmt.Sprintf("unlocking switch target %s after a failed switch failed: %v", target, err)})
+				return
+			}
+			defer done()
+			if _, unlockErr := unlock("worktree", "unlock", target); unlockErr != nil {
+				s.emit(events.WarningData{Message: fmt.Sprintf("unlocking switch target %s after a failed switch failed: %v", target, unlockErr)})
+			}
+		}()
+	}
+	if err := s.leaveCurrentWorktreeFromPorcelain(run, porcelain); err != nil {
+		return WorktreeSwitchResult{}, err
+	}
+	if err := s.enterWorktree(target, true); err != nil {
+		return WorktreeSwitchResult{}, err
+	}
+	entered = true
+	return WorktreeSwitchResult{Path: target, Branch: worktree.BranchAtRoot(run, target)}, nil
+}
+
+func (s *Session) worktreeSwitchByName(ctx context.Context, name string) (WorktreeSwitchResult, error) {
+	if err := worktree.ValidateName(name); err != nil {
+		return WorktreeSwitchResult{}, fmt.Errorf("manage_worktree switch: %w", err)
+	}
+	st, err := s.worktreeLifecyclePrelude("switch", false)
+	if err != nil {
+		return WorktreeSwitchResult{}, err
+	}
+	run, _, done, err := s.worktreeControlRun(ctx, st.MainRepoRoot)
+	if err != nil {
+		return WorktreeSwitchResult{}, err
+	}
+	defer done()
+	owned := worktree.ReadIndex(run, st.RecordsRoot, st.Project, s.cfg.WorktreeDir)
+	target, record := owned.ByName(name)
+	if record == nil {
+		if _, err := os.Stat(target); err == nil {
+			return s.worktreeSwitchByPath(ctx, target)
+		}
+	} else if err := worktree.RequireLaneNotMoved(run, *record, target); err != nil {
+		return WorktreeSwitchResult{}, fmt.Errorf("manage_worktree switch: %w", err)
+	}
+	return s.worktreeEnterManaged(st, run, target)
+}
+
+func (s *Session) worktreeSwitchByPath(ctx context.Context, rawPath string) (WorktreeSwitchResult, error) {
+	st, err := s.worktreeLifecyclePrelude("switch", false)
+	if err != nil {
+		return WorktreeSwitchResult{}, err
+	}
+	canonicalArg, err := filepath.EvalSymlinks(rawPath)
+	if err != nil {
+		return WorktreeSwitchResult{}, fmt.Errorf("manage_worktree switch: path %q does not exist", rawPath)
+	}
+	canonicalArg = filepath.Clean(canonicalArg)
+	run, _, done, err := s.worktreeControlRun(ctx, st.MainRepoRoot)
+	if err != nil {
+		return WorktreeSwitchResult{}, err
+	}
+	defer done()
+	porcelain, err := worktree.ReadPorcelain(run)
+	if err != nil {
+		return WorktreeSwitchResult{}, fmt.Errorf("manage_worktree switch: listing worktrees: %w", err)
+	}
+	var matchedPath, matchedBranch string
+	found := false
+	for _, e := range porcelain {
+		cp, evErr := filepath.EvalSymlinks(e.Path)
+		if evErr != nil {
+			continue
+		}
+		if filepath.Clean(cp) == canonicalArg {
+			matchedPath, matchedBranch, found = e.Path, strings.TrimPrefix(e.Branch, "refs/heads/"), true
+			break
+		}
+	}
+	if !found {
+		return WorktreeSwitchResult{}, fmt.Errorf("manage_worktree switch: %q is not a worktree registered to this repository", rawPath)
+	}
+	owned := worktree.ReadIndex(run, st.RecordsRoot, st.Project, s.cfg.WorktreeDir)
+	if owned.Records(canonicalArg) {
+		return s.worktreeEnterManagedWithPorcelain(st, run, matchedPath, porcelain)
+	}
+	if st.CurrentWorktree != "" && filepath.Clean(st.CurrentWorktree) == filepath.Clean(matchedPath) {
+		return WorktreeSwitchResult{Path: matchedPath, Branch: matchedBranch, NoOp: true}, nil
+	}
+	if err := s.leaveCurrentWorktreeFromPorcelain(run, porcelain); err != nil {
+		return WorktreeSwitchResult{}, err
+	}
+	if err := s.enterWorktree(matchedPath, false); err != nil {
+		return WorktreeSwitchResult{}, err
+	}
+	return WorktreeSwitchResult{Path: matchedPath, Branch: matchedBranch}, nil
+}
+
+func (s *Session) worktreeAdopt(ctx context.Context, rawPath string) (WorktreeAdoptResult, error) {
+	return s.worktreeRuntime().Adopt(ctx, rawPath)
+}
+
+func (s *Session) worktreeExit(ctx context.Context) (WorktreeExitResult, error) {
+	return s.worktreeRuntime().ExitOp(ctx, func(lane string) {
+		s.mu.Lock()
+		s.worktree.SetCurrent(lane, true)
+		s.mu.Unlock()
+	})
+}
+
+func (s *Session) applyRestoreLandRelockFromPorcelain(run worktree.GitRunner, restoredRoot string, owned worktree.Index, porcelain []worktree.PorcelainEntry) (string, error) {
+	lane, warning, err := s.worktreeRuntime().ApplyRestoreLandRelockFromPorcelain(run, restoredRoot, owned, porcelain)
+	if err != nil {
+		return "", err
+	}
+	if lane != "" {
+		s.mu.Lock()
+		s.worktree.SetCurrent(lane, true)
+		s.mu.Unlock()
+	}
+	return warning, nil
+}
+
+func (s *Session) worktreeList(ctx context.Context, pagination ...int) (WorktreeListResult, error) {
+	return s.worktreeRuntime().List(ctx, pagination...)
+}
+
+func partitionWorktreeListEntries(entries []WorktreeListEntry) (managed, unmanaged []WorktreeListEntry) {
+	return worktree.PartitionListEntries(entries)
+}
+
+func worktreeUnmanagedEntryToMap(e WorktreeListEntry) map[string]any {
+	return worktree.UnmanagedEntryToMap(e)
+}
+
+func worktreeListSummary(entries, unmanaged []WorktreeListEntry) string {
+	return worktree.ListSummary(entries, unmanaged)
+}
+
+func worktreeListSummaryPagedWithTotals(entries, unmanaged []WorktreeListEntry, truncated bool, nextOffset, totalEntries, totalUnmanaged int) string {
+	return worktree.ListSummaryPagedWithTotals(entries, unmanaged, truncated, nextOffset, totalEntries, totalUnmanaged)
+}
+
+func worktreeListEntryToMap(e WorktreeListEntry) map[string]any {
+	return worktree.ListEntryToMap(e)
+}
+
+func worktreeSweepEntryToMap(e WorktreeSweepEntry) map[string]any {
+	return worktree.SweepEntryToMap(e)
+}
+
+func worktreeSweepEntryMaps(es []WorktreeSweepEntry) []map[string]any {
+	return worktree.SweepEntryMaps(es)
+}
+
+func worktreeUnmanagedSummary(unmanaged []WorktreeListEntry) string {
+	return worktree.UnmanagedSummary(unmanaged)
+}
+
+func worktreeUnmanagedSummaryPaged(unmanaged []WorktreeListEntry, totalUnmanaged int) string {
+	return worktree.UnmanagedSummaryPaged(unmanaged, totalUnmanaged)
+}
+
+func ctxCancelled(ctx context.Context) bool {
+	return ctx.Err() != nil
+}
+
+func (s *Session) worktreeSweep(ctx context.Context, orphanedDelegateDays float64) (WorktreeSweepResult, error) {
+	return s.worktreeRuntime().Sweep(ctx, orphanedDelegateDays, s.worktree.Seams.BeforeStrandedMarkerRelease)
+}
+
+func sweepPolicy() laneSweepPolicy {
+	return worktree.DefaultSweepPolicy()
+}
+
+func (s *Session) collectRegisteredLanes(ctx context.Context, run worktree.GitRunner, control *execenv.LocalExecutionEnvironment, managed []worktree.ManagedEntry, metaDir string, policy laneSweepPolicy) (removed, skipped, unlocked []WorktreeSweepEntry) {
+	return s.worktreeRuntime().CollectRegisteredLanes(ctx, run, control, managed, metaDir, policy, s.worktree.Seams.BeforeStrandedMarkerRelease)
+}
+
+func (s *Session) reconcileOrphanSidecars(ctx context.Context, run worktree.GitRunner, managed []worktree.ManagedEntry, metaDir string, policy laneSweepPolicy) (removed, skipped []WorktreeSweepEntry, err error) {
+	return s.worktreeRuntime().ReconcileOrphanSidecars(ctx, run, managed, metaDir, policy)
+}
+
+func (s *Session) collectLane(run worktree.GitRunner, control *execenv.LocalExecutionEnvironment, metaDir, name, branch, path string, hasWorktree bool, policy laneSweepPolicy) (warning string, err error) {
+	return s.worktreeRuntime().CollectLane(run, control, metaDir, name, branch, path, hasWorktree, policy)
+}
+
+func (s *Session) releaseStrandedOwnMarker(files execenv.FileMutator, lanePath string) (released bool, err error) {
+	return s.worktreeRuntime().ReleaseStrandedOwnMarker(files, lanePath, s.worktree.Seams.BeforeStrandedMarkerRelease)
+}
+
+func (s *Session) pruneGitRegistry(run worktree.GitRunner, control *execenv.LocalExecutionEnvironment, owned worktree.Index) (ran bool, skipReason string, err error) {
+	return s.worktreeRuntime().PruneGitRegistry(run, control, owned)
+}
+
+func (s *Session) orphanedDelegateMarker(ctx context.Context, reason string, minInactivity time.Duration, now time.Time, memo map[string]delegatestore.State) (worktree.Marker, orphanedBasis, bool) {
+	return s.worktreeRuntime().OrphanedDelegateMarker(ctx, reason, minInactivity, now, memo)
+}
+
+func (s *Session) parentStoreClosedDelegate(ctx context.Context, parentSID, delegateID string, memo map[string]delegatestore.State) bool {
+	return worktree.ParentStoreClosedDelegate(ctx, s.stateDir, parentSID, delegateID, memo)
+}
+
+func (s *Session) releaseOrphanedDelegateMarker(files execenv.FileMutator, lanePath string, expected worktree.Marker, basis orphanedBasis, minInactivity time.Duration) (bool, error) {
+	return s.worktreeRuntime().ReleaseOrphanedDelegateMarker(files, lanePath, expected, basis, minInactivity, s.worktree.Seams.BeforeStrandedMarkerRelease)
+}
+
+func (s *Session) parentStillInactive(m worktree.Marker, minInactivity time.Duration) bool {
+	return s.worktreeRuntime().ParentStillInactive(m, minInactivity)
+}
+
+func delegateJournalOwner(stateDir, sid string) string {
+	return worktree.DelegateJournalOwner(stateDir, sid)
+}
+
+func managedWorktreeExists(worktreePath string) bool {
+	return worktree.ManagedWorktreeExists(worktreePath)
+}
+
+func guardRemoveDirty(run worktree.GitRunner, sc worktree.Sidecar, target string, forceDirty bool) error {
+	return worktree.GuardRemoveDirty(run, sc, target, forceDirty)
+}
+
+func deleteRemovedBranch(run worktree.GitRunner, result *WorktreeRemoveResult, branch string, sc worktree.Sidecar, force, deleteBranch bool) error {
+	return worktree.DeleteRemovedBranch(run, result, branch, sc, force, deleteBranch)
+}
+
+func (s *Session) recordRemovedLane(run worktree.GitRunner, metaDir, name, branch string, branchDeleted bool) error {
+	return s.worktreeRuntime().RecordRemovedLane(run, metaDir, name, branch, branchDeleted)
+}
+
+func (s *Session) resolveRemoveTarget(st worktreeState, run worktree.GitRunner, name string) (removeTarget, error) {
+	return s.worktreeRuntime().ResolveRemoveTarget(st, run, name)
+}
+
+func (s *Session) worktreeRemove(ctx context.Context, name string, force, forceDirty, deleteBranch bool) (WorktreeRemoveResult, error) {
+	if err := worktree.ValidateName(name); err != nil {
+		return WorktreeRemoveResult{}, fmt.Errorf("manage_worktree remove: %w", err)
+	}
+	st, err := s.worktreeLifecyclePrelude("remove", false)
+	if err != nil {
+		return WorktreeRemoveResult{}, err
+	}
+	run, control, done, err := s.worktreeControlRun(ctx, st.MainRepoRoot)
+	if err != nil {
+		return WorktreeRemoveResult{}, err
+	}
+	defer done()
+	rt, err := s.resolveRemoveTarget(st, run, name)
+	if err != nil {
+		return WorktreeRemoveResult{}, err
+	}
+	target := rt.Path
+	removalControl, doneRemoval := s.worktreeRemovalControl(control, rt.Owned.MetaDir, target, rt.Record)
+	defer doneRemoval()
+	laneRun, doneRead := s.worktreeLaneReadRunner(ctx, run, control, rt.Owned.MetaDir, target, rt.Record)
+	defer doneRead()
+	if err := requireRemovableLane(run, removalControl, target); err != nil {
+		return WorktreeRemoveResult{}, fmt.Errorf("manage_worktree remove: %w", err)
+	}
+	activeLane, _ := rt.Owned.LaneHolding(st.Env.WorkingDirectory())
+	currentlyInside := activeLane == worktree.CanonicalOrClean(target)
+	porcelain, err := worktree.ReadPorcelain(run)
+	if err != nil {
+		return WorktreeRemoveResult{}, fmt.Errorf("manage_worktree remove: inspecting the target lock: %w", err)
+	}
+	entry, _ := worktree.EntryAt(porcelain, target)
+	unlockAtRestore, err := entry.Occupancy(target, s.id).BeforeRemoval(run, currentlyInside)
+	if err != nil {
+		return WorktreeRemoveResult{}, err
+	}
+	forceCascade, err := s.guardRemoveLiveWork(target, force)
+	if err != nil {
+		return WorktreeRemoveResult{}, err
+	}
+	branch := rt.Record.BranchOrName()
+	if err := guardRemoveDirty(laneRun, rt.Record, target, forceDirty); err != nil {
+		return WorktreeRemoveResult{}, err
+	}
+	discardWarning, err := worktree.CheckRecordOnlyCommits(run, "remove", porcelain, target, force)
+	if err != nil {
+		return WorktreeRemoveResult{}, err
+	}
+	removeWarning, err := s.restoreFromRemovedWorktree(run, rt, porcelain, currentlyInside, unlockAtRestore)
+	if err != nil {
+		return WorktreeRemoveResult{}, err
+	}
+	cascadeWarning := ""
+	if n := len(forceCascade.SharedChildIDs); n > 0 {
+		cascadeWarning = fmt.Sprintf("Retired %d retained shared-workspace subagent(s) so the lane could be removed.", n)
+	}
+	var retiredShared []retiredSharedScratch
+	if forceCascade.count() > 0 {
+		var cascaded WorktreeRemoveResult
+		var extraWarn string
+		var finished bool
+		cascaded, retiredShared, extraWarn, finished, err = s.disposeRetainedIdleBeforeRemove(ctx, run, rt, branch, forceCascade, cascadeWarning)
+		if err != nil {
+			return WorktreeRemoveResult{}, err
+		}
+		cascadeWarning = strings.TrimSpace(cascadeWarning + " " + extraWarn)
+		if finished {
+			var scratchWarns []string
+			for _, child := range retiredShared {
+				if warn := s.disposeOwnedChildScratch(child.id, child.sess); warn != "" {
+					scratchWarns = append(scratchWarns, warn)
+				}
+			}
+			if len(scratchWarns) > 0 {
+				cascaded.Warning = strings.TrimSpace(cascaded.Warning + " " + strings.Join(scratchWarns, "; "))
+			}
+			return cascaded, nil
+		}
+	}
+	leftoverWarning, err := removeLane(laneRun, removalControl, target, forceDirty)
+	if err != nil {
+		return WorktreeRemoveResult{}, fmt.Errorf("manage_worktree remove: git worktree remove failed: %w", err)
+	}
+	var scratchWarns []string
+	for _, child := range retiredShared {
+		if warn := s.disposeOwnedChildScratch(child.id, child.sess); warn != "" {
+			scratchWarns = append(scratchWarns, warn)
+		}
+	}
+	warnings := slices.DeleteFunc(append([]string{removeWarning, cascadeWarning, discardWarning, leftoverWarning}, scratchWarns...), func(w string) bool { return w == "" })
+	result := WorktreeRemoveResult{Path: target, Branch: branch, Warning: strings.Join(warnings, " ")}
+	if err := deleteRemovedBranch(run, &result, branch, rt.Record, force, deleteBranch); err != nil {
+		return WorktreeRemoveResult{}, err
+	}
+	if err := s.recordRemovedLane(run, rt.Owned.MetaDir, name, branch, result.BranchDeleted); err != nil {
+		return WorktreeRemoveResult{}, err
+	}
+	return result, nil
+}
+
+func (s *Session) guardRemoveLiveWork(target string, force bool) (retainedIdleDisposal, error) {
+	var forceCascade retainedIdleDisposal
+	if live := s.liveWorkUnder(target); len(live) > 0 {
+		eligible := false
+		if force {
+			if plan, ok := s.retainedIdleDisposal(target, live); ok {
+				forceCascade = plan
+				eligible = true
+			}
+		}
+		if !eligible {
+			if hint := s.disposeHintForRetainedIdle(target, live); hint != "" {
+				return retainedIdleDisposal{}, fmt.Errorf("manage_worktree remove: live work under %s: %s. %s", target, strings.Join(live, ", "), hint)
+			}
+			return retainedIdleDisposal{}, fmt.Errorf("manage_worktree remove: live work under %s: %s", target, strings.Join(live, ", "))
+		}
+	}
+	return forceCascade, nil
+}
+
+func (s *Session) restoreFromRemovedWorktree(run worktree.GitRunner, rt removeTarget, porcelain []worktree.PorcelainEntry, currentlyInside, unlockAtRestore bool) (string, error) {
+	st, target := rt.State, rt.Path
+	var removeWarning string
+	if currentlyInside {
+		if st.RestoreEnv == nil {
+			return "", errors.New("manage_worktree remove: no safe restore env for the currently-occupied worktree (it was never entered via manage_worktree); refusing to remove the active root")
+		}
+		if unlockAtRestore {
+			if _, err := run("worktree", "unlock", target); err != nil {
+				return "", fmt.Errorf("manage_worktree remove: unlocking before restore: %w", err)
+			}
+		}
+		restoredRoot, _, err := s.exitWorktree()
+		if err != nil {
+			return "", err
+		}
+		warning, err := s.applyRestoreLandRelockFromPorcelain(run, restoredRoot, rt.Owned, porcelain)
+		if err != nil {
+			return "", err
+		}
+		removeWarning = warning
+	}
+	return removeWarning, nil
+}
+
+type retiredSharedScratch struct {
+	id   string
+	sess *Session
+}
+
+func (s *Session) disposeRetainedIdleBeforeRemove(ctx context.Context, run worktree.GitRunner, rt removeTarget, branch string, cascade retainedIdleDisposal, cascadeWarning string) (result WorktreeRemoveResult, retired []retiredSharedScratch, extraWarning string, finished bool, err error) {
+	name, target := rt.Name, rt.Path
+	targetIsCascadeLane := slices.Contains(cascade.StableDelegateIDs, name)
+	var disposeWarnings []string
+	for _, dlg := range cascade.StableDelegateIDs {
+		res, err := s.worktreeDispose(ctx, dlg, worktree.DisposeOptions{})
+		if err != nil {
+			return WorktreeRemoveResult{}, nil, "", false, fmt.Errorf(
+				"manage_worktree remove: cannot first dispose retained-idle lane %s: %w. "+
+					"remove's force runs the sanctioned cascade only and never widens dispose's own gates; "+
+					"run `manage_worktree op=dispose id=%s force=true` yourself if you mean to discard that lane's work",
+				dlg, err, dlg)
+		}
+		if res.Warning != "" {
+			disposeWarnings = append(disposeWarnings, res.Warning)
+		}
+	}
+	extraWarning = strings.Join(disposeWarnings, "; ")
+	for _, childID := range cascade.SharedChildIDs {
+		var childSess *Session
+		if s.subagents != nil {
+			if sub := s.subagents.get(childID); sub != nil {
+				childSess = sub.sess
+			}
+		}
+		if err := s.retireRetainedSharedChild(ctx, target, childID); err != nil {
+			return WorktreeRemoveResult{}, nil, "", false, err
+		}
+		retired = append(retired, retiredSharedScratch{id: childID, sess: childSess})
+	}
+	if targetIsCascadeLane {
+		if managedWorktreeExists(target) {
+			return WorktreeRemoveResult{}, nil, "", false, fmt.Errorf("manage_worktree remove: %s became dirty during the cascade and was kept by dispose, not removed; it remains resumable via delegate_send or a later remove/dispose", target)
+		}
+		return WorktreeRemoveResult{Path: target, Branch: branch, BranchDeleted: !worktree.BranchExists(run, branch), Warning: strings.TrimSpace(cascadeWarning + " " + extraWarning)}, retired, extraWarning, true, nil
+	}
+	if live := s.liveWorkUnder(target); len(live) > 0 {
+		return WorktreeRemoveResult{}, nil, "", false, fmt.Errorf("manage_worktree remove: live work under %s: %s", target, strings.Join(live, ", "))
+	}
+	return WorktreeRemoveResult{}, retired, extraWarning, false, nil
+}
+
+func (s *Session) retireRetainedSharedChild(ctx context.Context, lanePath, childID string) error {
+	if s.subagents == nil || s.delegateController == nil {
+		return fmt.Errorf("manage_worktree remove: retained shared-workspace subagent %s cannot be resolved; retry", childID)
+	}
+	sub := s.subagents.get(childID)
+	if sub == nil || sub.sess == nil {
+		return fmt.Errorf("manage_worktree remove: retained shared-workspace subagent %s is no longer tracked; retry", childID)
+	}
+	if !sub.trySetDisposeGate() {
+		return fmt.Errorf("manage_worktree remove: retained shared-workspace subagent %s became active; retry once it is idle", childID)
+	}
+	gateHeld := true
+	defer func() {
+		if gateHeld {
+			sub.clearDisposeGate()
+		}
+	}()
+	recorded := worktree.CanonicalOrClean(strings.TrimSpace(sub.sess.currentEnv().WorkingDirectory()))
+	if recorded == "" || !identifier.PathUnder(recorded, worktree.CanonicalOrClean(lanePath)) {
+		return fmt.Errorf("manage_worktree remove: retained shared-workspace subagent %s no longer works under %s; retry", childID, lanePath)
+	}
+	if s.subtreeWatchesTargeting(sub.sess.owningDelegateID, childID) {
+		return fmt.Errorf("manage_worktree remove: retained shared-workspace subagent %s is the target of an armed or pending watch; clear the watch before removing the lane", childID)
+	}
+	plans, err := s.delegateController.closeSharedDelegateResumability(s, sub.sess.owningDelegateID, sharedWorkspaceLaneRemovalReason)
+	if err != nil {
+		return fmt.Errorf("manage_worktree remove: closing retained shared-workspace subagent %s: %w", childID, err)
+	}
+	s.delegateController.emitDelegateUpdates(plans)
+	if err := teardownChildSessionWithPolicy(ctx, sub.sess, releaseTerminal); err != nil {
+		return fmt.Errorf("manage_worktree remove: retiring retained shared-workspace subagent %s: %w", childID, err)
+	}
+	s.subagents.removeSession(childID, sub.sess)
+	s.delegateController.detachReleasedLaneRuntime(sub.sess.owningDelegateID, sub.sess)
+	gateHeld = false
 	return nil
 }

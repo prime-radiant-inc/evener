@@ -91,7 +91,7 @@ func newScriptedLaneRepoWithConfig(t *testing.T, cfg SessionConfig) *scriptedLan
 	s := newSession(t, withDir(root), withConfig(cfg))
 	s.stateDir = stateDir
 	s.mu.Lock()
-	s.worktreeGitVersionOK = true
+	s.worktree.SetGitVersionOK(true)
 	s.mu.Unlock()
 
 	clock, _ := cfg.clock.(*agenttest.FakeClock)
@@ -243,7 +243,7 @@ func (r *scriptedLaneRepo) sessionAt(t *testing.T, dir string) *scriptedLaneRepo
 	s := newSession(t, withDir(dir), withConfig(cfg))
 	s.stateDir = r.stateDir
 	s.mu.Lock()
-	s.worktreeGitVersionOK = true
+	s.worktree.SetGitVersionOK(true)
 	s.mu.Unlock()
 	return &scriptedLaneRepo{t: t, s: s, git: r.git, mainRoot: r.mainRoot, stateDir: r.stateDir, clock: r.clock}
 }
@@ -373,7 +373,7 @@ func (r *scriptedLaneRepo) launchInside(t *testing.T, dir string) *scriptedLaneR
 	s := newSession(t, withDir(dir), withConfig(cfg))
 	s.stateDir = r.stateDir
 	s.mu.Lock()
-	s.worktreeGitVersionOK = true
+	s.worktree.SetGitVersionOK(true)
 	s.mu.Unlock()
 	return &scriptedLaneRepo{t: t, s: s, git: r.git, mainRoot: r.mainRoot, stateDir: r.stateDir, clock: r.clock}
 }

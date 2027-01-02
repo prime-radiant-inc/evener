@@ -117,8 +117,8 @@ func TestWorktreeSweep_StrandedOwnMarkerOnASkippedLaneKeepsItsLock(t *testing.T)
 		{
 			name: "live work under it",
 			prepare: func(t *testing.T, r *wtRepo, lanePath string) {
-				r.s.worktreeLiveWorkStub = func(string) []string { return []string{"live-real"} }
-				t.Cleanup(func() { r.s.worktreeLiveWorkStub = nil })
+				r.s.worktree.Seams.LiveWorkStub = func(string) []string { return []string{"live-real"} }
+				t.Cleanup(func() { r.s.worktree.Seams.LiveWorkStub = nil })
 			},
 		},
 	} {
@@ -296,7 +296,7 @@ func TestWorktreeSweep_NeverReleasesAMarkerThatChangedAfterItWasConfirmed(t *tes
 	strandedPath, _ := r.strandOwnMarker(t)
 	foreign := worktree.FormatSessionMarker("another_session")
 
-	r.s.worktreeBeforeStrandedMarkerRelease = func(lanePath string) {
+	r.s.worktree.Seams.BeforeStrandedMarkerRelease = func(lanePath string) {
 		wtGit(t, r.mainRoot, "worktree", "unlock", lanePath)
 		wtGit(t, r.mainRoot, "worktree", "lock", "--reason", foreign, lanePath)
 	}

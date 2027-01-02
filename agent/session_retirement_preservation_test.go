@@ -385,7 +385,7 @@ func newRetirementWorktreeRepo(t *testing.T) *wtRepo {
 	cfg.StateDir = stateDir
 	s := newSession(t, withDir(root), withConfig(cfg))
 	s.mu.Lock()
-	s.worktreeGitVersionOK = true
+	s.worktree.SetGitVersionOK(true)
 	s.mu.Unlock()
 	return &wtRepo{s: s, mainRoot: root, stateDir: stateDir, head: head}
 }
@@ -398,7 +398,7 @@ func newRetirementForeignSession(t *testing.T, repo *wtRepo) *Session {
 	cfg.StateDir = repo.stateDir
 	s := newSession(t, withDir(repo.mainRoot), withConfig(cfg))
 	s.mu.Lock()
-	s.worktreeGitVersionOK = true
+	s.worktree.SetGitVersionOK(true)
 	s.mu.Unlock()
 	return s
 }

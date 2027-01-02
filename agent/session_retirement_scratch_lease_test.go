@@ -93,7 +93,7 @@ func TestRetirementSettlesOwnEnvironmentScratch(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(parkedScratch) })
 	root.mu.Lock()
-	root.worktreeRestoreEnv = parked
+	root.worktree.Reset(root.worktree.CurrentPath(), root.worktree.CurrentManaged(), parked)
 	root.mu.Unlock()
 
 	root.endRetirementScratch()

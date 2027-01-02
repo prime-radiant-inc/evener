@@ -79,7 +79,7 @@ func TestWorktreeLockEditStaysInTheRegistryEntryItOpened(t *testing.T) {
 	}
 	defer done()
 	var elsewhere string
-	r.s.worktreeBeforeStrandedMarkerRelease = func(string) { elsewhere = replaceRegistryWithLink(t, r.mainRoot) }
+	r.s.worktree.Seams.BeforeStrandedMarkerRelease = func(string) { elsewhere = replaceRegistryWithLink(t, r.mainRoot) }
 
 	if _, err := r.s.releaseStrandedOwnMarker(control, lane); err != nil {
 		t.Logf("release refused: %v", err)

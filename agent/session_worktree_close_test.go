@@ -385,7 +385,7 @@ func TestDisposeRacingDirtyWrite_DowngradesToKeepUnlocked(t *testing.T) {
 	delegateID, lanePath, _ := r.seedIsolationLane(t)
 	// Seam: dirty the lane immediately before the non-force remove so git
 	// refuses it, exercising the downgrade path.
-	r.s.worktreeDisposeBeforeRemove = func(p string) {
+	r.s.worktree.Seams.DisposeBeforeRemove = func(p string) {
 		_ = os.WriteFile(filepath.Join(p, "raced.txt"), []byte("late\n"), 0o644)
 	}
 
@@ -668,7 +668,7 @@ func TestDisposeUnchangedLaneMechanics_RelockPolicy(t *testing.T) {
 	lane := isolationLane{delegateID: delegateID, path: lanePath, branch: delegateID}
 	metaDir := r.metaDir(t, r.canonicalMain(t))
 	run, control, st := r.laneDisposalRunner(t, lane)
-	r.s.worktreeDisposeBeforeRemove = func(p string) {
+	r.s.worktree.Seams.DisposeBeforeRemove = func(p string) {
 		_ = os.WriteFile(filepath.Join(p, "raced.txt"), []byte("late\n"), 0o644)
 	}
 
@@ -705,7 +705,7 @@ func TestDisposeUnchangedLaneMechanics_UnlockPolicy(t *testing.T) {
 	lane := isolationLane{delegateID: delegateID, path: lanePath, branch: delegateID}
 	metaDir := r.metaDir(t, r.canonicalMain(t))
 	run, control, st := r.laneDisposalRunner(t, lane)
-	r.s.worktreeDisposeBeforeRemove = func(p string) {
+	r.s.worktree.Seams.DisposeBeforeRemove = func(p string) {
 		_ = os.WriteFile(filepath.Join(p, "raced.txt"), []byte("late\n"), 0o644)
 	}
 
@@ -1305,7 +1305,7 @@ func TestUnlockOwnManagedWorktreeAtClose_NonLocalEnvNoOp(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	r.s.mu.Lock()
-	path := r.s.worktreeCurrentPath
+	path := r.s.worktree.CurrentPath()
 	r.s.env = &timeoutEnv{wd: path}
 	r.s.mu.Unlock()
 

@@ -2690,7 +2690,7 @@ func TestWorktreeSweep_OrphanArmRestoresWhenParentWakesDuringRelease(t *testing.
 	// eligibility plan, before the lock is claimed. A resume leaves the same
 	// fresh-transcript signal here.
 	var wakeErr error
-	r.s.worktreeBeforeStrandedMarkerRelease = func(lanePath string) {
+	r.s.worktree.Seams.BeforeStrandedMarkerRelease = func(lanePath string) {
 		if lanePath != lane {
 			return
 		}
@@ -2799,7 +2799,7 @@ func TestWorktreeSweep_OrphanArmSparesLiveOwnerWhileWakeRuns(t *testing.T) {
 		t.Fatalf("backdate the parent's transcript: %v", err)
 	}
 	releaseAttempted := false
-	r.s.worktreeBeforeStrandedMarkerRelease = func(p string) {
+	r.s.worktree.Seams.BeforeStrandedMarkerRelease = func(p string) {
 		if p == lanePath {
 			releaseAttempted = true
 		}
