@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/spf13/afero"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/attentionfold"
@@ -1307,7 +1309,7 @@ func (s *Session) bootstrapDelegateResources() error {
 		_ = store.Close()
 		return fmt.Errorf("repair stable shell attention: %w", err)
 	}
-	missingInputs, err := missingDelegateRestoreInputs(s.stateDir, controller, s.delegateRestoreStat, s.delegateRestoreReadFile)
+	missingInputs, err := missingDelegateRestoreInputs(s.stateDir, controller, s.delegateRestoreFS())
 	if err != nil {
 		_ = store.Close()
 		return fmt.Errorf("inspect delegate restore inputs: %w", err)
@@ -1558,8 +1560,7 @@ func reconcileDelegateResourcesForBootstrap(controller *delegateTreeController) 
 func missingDelegateRestoreInputs(
 	stateDir string,
 	controller *delegateTreeController,
-	stat func(string) (os.FileInfo, error),
-	readFile func(string) ([]byte, error),
+	fs afero.Fs,
 ) (map[string]string, error) {
 	controller.mu.Lock()
 	ids := make([]string, 0, len(controller.durable))
@@ -1575,7 +1576,7 @@ func missingDelegateRestoreInputs(
 	slices.Sort(ids)
 	reasons := make(map[string]string)
 	for _, id := range ids {
-		reason, err := missingDelegateRestoreInputReason(stateDir, descriptors[id], stat, readFile)
+		reason, err := missingDelegateRestoreInputReason(stateDir, descriptors[id], fs)
 		if err != nil {
 			return nil, fmt.Errorf("delegate %s: %w", id, err)
 		}
@@ -1589,8 +1590,7 @@ func missingDelegateRestoreInputs(
 func missingDelegateRestoreInputReason(
 	stateDir string,
 	descriptor delegatestore.Descriptor,
-	stat func(string) (os.FileInfo, error),
-	readFile func(string) ([]byte, error),
+	fs afero.Fs,
 ) (string, error) {
 	childID := strings.TrimSpace(descriptor.ChildSessionID)
 	if childID == "" || strings.TrimSpace(descriptor.Task) == "" || strings.TrimSpace(descriptor.AgentType) == "" || strings.TrimSpace(descriptor.ResolvedProfileID) == "" || strings.TrimSpace(descriptor.ResolvedModel) == "" {
@@ -1604,7 +1604,7 @@ func missingDelegateRestoreInputReason(
 		return notResumableMissingChildSessionMeta, nil
 	}
 	if workingDir := strings.TrimSpace(descriptor.WorkingDir); workingDir != "" {
-		if _, err := stat(workingDir); err != nil {
+		if _, err := fs.Stat(workingDir); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				return notResumableWorkingDirMissing, nil
 			}
@@ -1612,7 +1612,7 @@ func missingDelegateRestoreInputReason(
 		}
 	}
 	metaPath := schema.SessionMetaPath(stateDir, childID)
-	metaBytes, err := readFile(metaPath)
+	metaBytes, err := afero.ReadFile(fs, metaPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return notResumableMissingChildSessionMeta, nil
@@ -1627,7 +1627,7 @@ func missingDelegateRestoreInputReason(
 		return notResumableCorruptChildSessionMeta, nil
 	}
 	path := schema.SessionTranscriptPath(stateDir, childID)
-	if _, err := stat(path); err != nil {
+	if _, err := fs.Stat(path); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return notResumableMissingChildTranscript, nil
 		}
@@ -1652,18 +1652,11 @@ func missingDelegateRestoreInputReason(
 	return "", nil
 }
 
-func (s *Session) delegateRestoreStat(path string) (os.FileInfo, error) {
-	if stat := s.cfg.testOnly.delegateRestoreStat; stat != nil {
-		return stat(path)
+func (s *Session) delegateRestoreFS() afero.Fs {
+	if fs := s.cfg.testOnly.delegateRestoreFS; fs != nil {
+		return fs
 	}
-	return os.Stat(path)
-}
-
-func (s *Session) delegateRestoreReadFile(path string) ([]byte, error) {
-	if readFile := s.cfg.testOnly.delegateRestoreReadFile; readFile != nil {
-		return readFile(path)
-	}
-	return os.ReadFile(path)
+	return afero.NewOsFs()
 }
 
 func delegateRestoreOperationalIOError(err error) bool {

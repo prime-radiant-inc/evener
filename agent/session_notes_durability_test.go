@@ -455,7 +455,7 @@ func TestReadersSeeOnlyCommittedNotesWhileSaveIsParked(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := notesCut{human: "committed human note", agent: "committed agent note"}
-		checkParked(t, s, "agent-note", &s.cfg.testOnly.notesAutoSaveFault, func() error {
+		checkParked(t, s, "agent-note", attachNotesMetaFault(s), func() error {
 			_, _, _, _, err := s.notes.MutateAgentNote(s.notesHost(), "tentative agent note")
 			return err
 		}, want, []string{"tentative agent note"}, []string{"committed agent note"}, func(err error) {
@@ -470,7 +470,7 @@ func TestReadersSeeOnlyCommittedNotesWhileSaveIsParked(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := notesCut{human: "committed human note", urls: []schema.SessionURL{committed}}
-		checkParked(t, s, "URL-add", &s.cfg.testOnly.notesAutoSaveFault, func() error {
+		checkParked(t, s, "URL-add", attachNotesMetaFault(s), func() error {
 			_, _, err := s.notes.MutateURLAdd(s.notesHost(), "https://tentative.test/tentative", "tentative")
 			return err
 		}, want, []string{"tentative.test"}, []string{"committed.test/committed"}, func(err error) {
@@ -489,7 +489,7 @@ func TestReadersSeeOnlyCommittedNotesWhileSaveIsParked(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := notesCut{human: "committed human note", urls: []schema.SessionURL{keep, doomed}}
-		checkParked(t, s, "URL-remove", &s.cfg.testOnly.notesAutoSaveFault, func() error {
+		checkParked(t, s, "URL-remove", attachNotesMetaFault(s), func() error {
 			removed, _, err := s.notes.MutateURLRemove(s.notesHost(), doomed.ID)
 			if err == nil && !removed {
 				return errors.New("parked removal did not remove the entry")
@@ -537,7 +537,7 @@ func runParkedAtomicCut(t *testing.T, s *Session, mutate func() error) (previous
 	if !previous.everProjected {
 		t.Fatalf("seed did not project notes context; previous cut = %s", previous)
 	}
-	release := parkNotesSave(t, &s.cfg.testOnly.notesAutoSaveFault, mutate)
+	release := parkNotesSave(t, attachNotesMetaFault(s), mutate)
 	parked = readNotesProjectionCut(s)
 	mutationErr := release(nil)
 	if mutationErr != nil {
@@ -646,16 +646,28 @@ type notesRenameFailureFS struct {
 	fail   bool
 	err    error
 	before func()
+	fault  func() error
 }
 
 func (fs *notesRenameFailureFS) Rename(old, newPath string) error {
 	if fs.before != nil {
 		fs.before()
 	}
+	if fs.fault != nil {
+		if err := fs.fault(); err != nil {
+			return err
+		}
+	}
 	if fs.fail {
 		return fs.err
 	}
 	return fs.Fs.Rename(old, newPath)
+}
+
+func attachNotesMetaFault(s *Session) *func() error {
+	fs := &notesRenameFailureFS{Fs: afero.NewOsFs()}
+	s.cfg.testOnly.metaFS = fs
+	return &fs.fault
 }
 
 func TestNotesMetadataFailureCannotEscapeAutosave(t *testing.T) {
@@ -986,7 +998,8 @@ func TestNotesPersistenceFailureBlocksSuccessJournal(t *testing.T) {
 	s := newDurableHumanNoteSession(t)
 	injected := errors.New("injected meta save failure")
 	s.clientMutations.Faults.BeforeEffectSnapshotRename = func() error { return injected }
-	s.cfg.testOnly.notesAutoSaveFault = func() error { return injected }
+	metaFault := attachNotesMetaFault(s)
+	*metaFault = func() error { return injected }
 	if _, err := s.SetHumanNote("outer-f4a", "doomed note"); err == nil {
 		t.Fatalf("human save err = %v, want injected failure", err)
 	}
@@ -1006,7 +1019,7 @@ func TestNotesPersistenceFailureBlocksSuccessJournal(t *testing.T) {
 	}
 	// Recovery completes the durable write: with the fault cleared, the
 	// still-owned reservation's retry persists and journals success.
-	s.cfg.testOnly.notesAutoSaveFault = nil
+	*metaFault = nil
 	mustSetHumanNote(t, s, "outer-f4a", "doomed note")
 	if rec := s.clientMutations.Snapshot().Journal["outer-f4a"]; rec.OperationState != mutationstore.OperationApplied {
 		t.Fatalf("retry state = %q, want applied", rec.OperationState)
@@ -1835,9 +1848,11 @@ func TestRemoveSessionURLReusedIDWithDifferentInputConflicts(t *testing.T) {
 func TestFailedURLRemoveRetryDelivers(t *testing.T) {
 	t.Parallel()
 	s := newNotesToolSession(t)
+	s.stateDir = t.TempDir()
 	entry := mustAddNotesURL(t, s, "https://x.test/g2", "")
 	injected := errors.New("injected meta save failure")
-	s.cfg.testOnly.notesAutoSaveFault = func() error { return injected }
+	metaFault := attachNotesMetaFault(s)
+	*metaFault = func() error { return injected }
 	if _, err := s.RemoveSessionURL("outer-g2b", entry.ID); !errors.Is(err, injected) {
 		t.Fatalf("remove err = %v, want injected failure", err)
 	}
@@ -1845,7 +1860,7 @@ func TestFailedURLRemoveRetryDelivers(t *testing.T) {
 		t.Fatalf("url list after failed remove = %+v, want the entry restored", got)
 	}
 	drainNotesEvents(s)
-	s.cfg.testOnly.notesAutoSaveFault = nil
+	*metaFault = nil
 	removed, err := s.RemoveSessionURL("outer-g2b", entry.ID)
 	if err != nil || !removed {
 		t.Fatalf("retry remove = %v, %v; want true, nil", removed, err)

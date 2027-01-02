@@ -923,7 +923,7 @@ func TestJobListLabelPreviewBoundaries(t *testing.T) {
 		{"", strings.Repeat(" ", 200) + "hidden", &fallback, "", "…"},
 		{"", "", nil, "", ""},
 	} {
-		out := jobListResult{Items: []jobListEntry{{ID: "job_boundary", Type: "shell", Status: "completed", Name: tc.name, Description: tc.description, Command: tc.command}}, Count: 1, Total: 1}
+		out := delegatetree.JobListResult{Items: []jobListEntry{{ID: "job_boundary", Type: "shell", Status: "completed", Name: tc.name, Description: tc.description, Command: tc.command}}, Count: 1, Total: 1}
 		text := delegatetree.FormatJobList(out, jobToolResultDefaultMaxChar)
 		lines := strings.Split(text, "\n")
 		if !utf8.ValidString(text) || len(lines) != 4 {
@@ -944,7 +944,7 @@ func TestJobListLabelPreviewBoundaries(t *testing.T) {
 
 func TestJobListLabelNonpositiveBudget(t *testing.T) {
 	t.Parallel()
-	out := jobListResult{Count: 100, Total: 100}
+	out := delegatetree.JobListResult{Count: 100, Total: 100}
 	name, description := strings.Repeat("界", 200), strings.Repeat("🙂", 200)
 	var ids []string
 	for i := range 100 {
@@ -967,7 +967,7 @@ func TestJobListLabelFixedContentBudget(t *testing.T) {
 	t.Parallel()
 	reason := strings.Repeat("R", 600)
 	exit := 17
-	out := jobListResult{
+	out := delegatetree.JobListResult{
 		Items: []jobListEntry{{ID: "job_fixed", Type: "shell", Status: "command_exited_nonzero", Depth: 2,
 			Name: strings.Repeat("界", 201), Description: strings.Repeat("🙂", 201), Reason: &reason, ExitCode: &exit, TotalBytes: 123}},
 		Count: 1, Total: 1, TurnSlots: &turnSlotOccupancy{InUse: 2, Cap: 3, Jobs: 1, Drives: 1}, DelegationAllowance: 4,
@@ -1049,7 +1049,7 @@ func seedJobListLabelDelegate(t *testing.T, s *Session, id string, d delegatesto
 	}
 }
 
-func executeJobListLabels(t *testing.T, s *Session, args map[string]any) (tooldefs.ExecResult, jobListResult) {
+func executeJobListLabels(t *testing.T, s *Session, args map[string]any) (tooldefs.ExecResult, delegatetree.JobListResult) {
 	t.Helper()
 	if args == nil {
 		args = map[string]any{}
@@ -1062,7 +1062,7 @@ func executeJobListLabels(t *testing.T, s *Session, args map[string]any) (toolde
 	if call.IsError || call.Err != nil {
 		t.Fatalf("job_list: %v", call.Err)
 	}
-	var state jobListResult
+	var state delegatetree.JobListResult
 	if err := json.Unmarshal(call.ToolState, &state); err != nil {
 		t.Fatal(err)
 	}
@@ -1080,7 +1080,7 @@ func jobListLabelIDs(text string) []string {
 	return ids
 }
 
-func assertJobListLabelPage(t *testing.T, call tooldefs.ExecResult, state jobListResult, ids []string, offset, total, budget int) {
+func assertJobListLabelPage(t *testing.T, call tooldefs.ExecResult, state delegatetree.JobListResult, ids []string, offset, total, budget int) {
 	t.Helper()
 	if call.Truncated || !utf8.ValidString(call.Output) || utf8.RuneCountInString(call.Output) > budget {
 		t.Errorf("page output: %d runes, truncated %t", utf8.RuneCountInString(call.Output), call.Truncated)
@@ -1121,7 +1121,7 @@ func BenchmarkFormatJobListLabels(b *testing.B) {
 		for _, size := range []int{200, 4 << 20} {
 			b.Run(fmt.Sprintf("rows%d/bytes%d", count, size), func(b *testing.B) {
 				description := strings.Repeat("x", size)
-				out := jobListResult{Count: count, Total: count}
+				out := delegatetree.JobListResult{Count: count, Total: count}
 				for i := range count {
 					out.Items = append(out.Items, jobListEntry{ID: fmt.Sprintf("dlg_%03d", i), Type: "delegate", Status: "idle", Name: strings.Repeat("n", 200), Description: description})
 				}
@@ -1136,7 +1136,7 @@ func BenchmarkFormatJobListLabels(b *testing.B) {
 	}
 }
 
-func jobListState(t *testing.T, s *Session, args map[string]any) jobListResult {
+func jobListState(t *testing.T, s *Session, args map[string]any) delegatetree.JobListResult {
 	t.Helper()
 	value, err := jobListTool(s, args, 1<<20)
 	if err != nil {
@@ -1146,9 +1146,9 @@ func jobListState(t *testing.T, s *Session, args map[string]any) jobListResult {
 	if !ok {
 		t.Fatalf("jobListTool result = %T, want StateResult", value)
 	}
-	result, ok := stateResult.State.(jobListResult)
+	result, ok := stateResult.State.(delegatetree.JobListResult)
 	if !ok {
-		t.Fatalf("jobListTool state = %T, want jobListResult", stateResult.State)
+		t.Fatalf("jobListTool state = %T, want delegatetree.JobListResult", stateResult.State)
 	}
 	return result
 }
@@ -1538,7 +1538,7 @@ func TestJobListFiltersWithoutReDecodingUnchangedHistoricalJobs(t *testing.T) {
 	const allocRuns = 50
 	measureFiltered := func(args map[string]any, wantIDs []string) float64 {
 		t.Helper()
-		var got jobListResult
+		var got delegatetree.JobListResult
 		allocs := testing.AllocsPerRun(allocRuns, func() {
 			got = jobListState(t, s, args)
 		})

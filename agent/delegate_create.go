@@ -776,7 +776,7 @@ func (runtime delegateRuntime) preseedInput(child *Session, input, transcriptPat
 	); err != nil {
 		return err
 	}
-	data, err := transcriptview.ReadStrictChildTranscript(transcriptPath, child.stateDir, child.ID(), child.strictTranscriptMaxLineBytes)
+	data, err := transcriptview.ReadStrictChildTranscript(transcriptPath, child.stateDir, child.ID(), 0)
 	if err != nil {
 		return fmt.Errorf("read back child input transcript: %w", err)
 	}
@@ -1030,7 +1030,7 @@ type delegateForkSnapshot struct {
 func (s *Session) snapshotDelegateContextWithWorkspace() (delegateForkSnapshot, error) {
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	data, err := transcriptview.ReadStrictChildTranscript(transcriptPath(s.stateDir, s.id), s.stateDir, s.id, s.strictTranscriptMaxLineBytes)
+	data, err := transcriptview.ReadStrictChildTranscript(transcriptPath(s.stateDir, s.id), s.stateDir, s.id, 0)
 	if err != nil {
 		return delegateForkSnapshot{}, fmt.Errorf("fork delegate context: %w", err)
 	}

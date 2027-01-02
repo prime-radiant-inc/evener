@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
@@ -1823,7 +1824,7 @@ func TestJobWatchAllowsDirectChildConcreteJobSourceAndManagesIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("child jobListTool: %v", err)
 	}
-	childJobList := childJobListOut.(tooldefs.StateResult).State.(jobListResult)
+	childJobList := childJobListOut.(tooldefs.StateResult).State.(delegatetree.JobListResult)
 	if len(childJobList.Watches) != 0 || len(childJobList.RecentWatches) != 0 {
 		t.Fatalf("child owner job_list watches = %+v recent=%+v, want no ancestor-owned watch", childJobList.Watches, childJobList.RecentWatches)
 	}
@@ -1897,7 +1898,7 @@ func TestJobWatchAllowsDirectChildConcreteJobSourceAndManagesIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("child jobListTool after clear: %v", err)
 	}
-	childJobList = childJobListOut.(tooldefs.StateResult).State.(jobListResult)
+	childJobList = childJobListOut.(tooldefs.StateResult).State.(delegatetree.JobListResult)
 	if len(childJobList.Watches) != 0 || len(childJobList.RecentWatches) != 0 {
 		t.Fatalf("child owner job_list watches after clear = %+v recent=%+v, want no receiver-owned history", childJobList.Watches, childJobList.RecentWatches)
 	}

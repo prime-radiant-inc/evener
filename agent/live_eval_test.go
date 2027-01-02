@@ -387,13 +387,13 @@ func TestForcedNoteLive(t *testing.T) {
 	// The real window (272K) can't be forced small, so clamp thresholds to their
 	// 0.20 floor and feed a large early turn.
 	var sc SessionConfig
-	sc.testOnly.compactionThresholdScale = 0.1
 
 	dir := t.TempDir()
 	sess, err := NewSession(client, prof, execenv.NewLocalExecutionEnvironment(dir), sc)
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
+	contextmgr.ApplyThresholdScale(sess.contextMgr, 0.1)
 	// Preserve only the single most-recent turn so the fact-bearing first turn ages
 	// into the about-to-be-folded prefix by turn 2 (and is therefore in scope for
 	// the elicitor, and actually folded by the compaction).

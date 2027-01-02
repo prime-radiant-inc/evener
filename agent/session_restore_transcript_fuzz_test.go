@@ -446,7 +446,7 @@ func srspRestoreWorktree(t *testing.T, mode byte) {
 		wantReentry = false
 	case 7:
 		meta.WorktreeManaged = true
-		h.s.cfg.testOnly.worktreeGitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
+		h.s.cfg.testOnly.worktree.gitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
 			return func(...string) (string, error) { return "", errors.New("srsp: porcelain unavailable") }
 		}
 		wantReentry = false
@@ -467,7 +467,7 @@ func srspRestoreWorktree(t *testing.T, mode byte) {
 		meta.WorktreeManaged = true
 		entry.lockReason = ""
 		faults := &worktreeFaults{git: h.git, lockErr: map[string]error{filepath.Clean(path): errors.New("srsp: lock denied")}}
-		h.s.cfg.testOnly.worktreeGitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner { return faults.run }
+		h.s.cfg.testOnly.worktree.gitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner { return faults.run }
 		wantReentry = false
 	case 11:
 		meta.WorktreeManaged = true

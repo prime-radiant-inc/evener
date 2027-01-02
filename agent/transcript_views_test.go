@@ -33,6 +33,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/model/replay"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
@@ -1338,7 +1339,7 @@ func TestForeignTranscriptReadDoesNotBroadenJobTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("job_list: %v", err)
 	}
-	listed := listedValue.(tool.StateResult).State.(jobListResult)
+	listed := listedValue.(tool.StateResult).State.(delegatetree.JobListResult)
 	for _, job := range listed.Items {
 		if job.JobID == foreignJobID {
 			t.Fatalf("job_list disclosed foreign job %q", foreignJobID)

@@ -67,24 +67,26 @@ type (
 // worktreeTestSeams provides per-session failure injection at filesystem and
 // sandbox boundaries. Zero in production.
 type worktreeTestSeams struct {
-	useControlPolicy      func(*execenv.LocalExecutionEnvironment, string) error
-	enterWorktree         func(string, bool) error
-	writeSidecar          func(string, string, worktree.Sidecar) error
-	deleteSidecar         func(string, string) error
-	updateSidecar         func(string, string, func(*worktree.Sidecar)) error
-	beforeLaneLockRewrite func(string)
+	useControlPolicy       func(*execenv.LocalExecutionEnvironment, string) error
+	enterWorktree          func(string, bool) error
+	enterWorktreeAfterSwap func()
+	writeSidecar           func(string, string, worktree.Sidecar) error
+	deleteSidecar          func(string, string) error
+	updateSidecar          func(string, string, func(*worktree.Sidecar)) error
+	beforeLaneLockRewrite  func(string)
+	gitRunner              func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner
 }
 
-func (s worktreeTestSeams) toWorktree(gitRunner func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner, afterSwap func()) worktree.TestSeams {
+func (s worktreeTestSeams) toWorktree() worktree.TestSeams {
 	return worktree.TestSeams{
 		UseControlPolicy:       s.useControlPolicy,
 		EnterWorktree:          s.enterWorktree,
-		EnterWorktreeAfterSwap: afterSwap,
+		EnterWorktreeAfterSwap: s.enterWorktreeAfterSwap,
 		WriteSidecar:           s.writeSidecar,
 		DeleteSidecar:          s.deleteSidecar,
 		UpdateSidecar:          s.updateSidecar,
 		BeforeLaneLockRewrite:  s.beforeLaneLockRewrite,
-		GitRunner:              gitRunner,
+		GitRunner:              s.gitRunner,
 	}
 }
 
@@ -194,7 +196,7 @@ func (s *Session) worktreeRuntime() worktree.Runtime {
 		RecordsRoot:   s.worktreeRecordsRootForProject,
 		CleanupBudget: closePassBudget,
 		EndScratch:    endEnvironmentScratch,
-		Seams:         s.cfg.testOnly.worktree.toWorktree(s.cfg.testOnly.worktreeGitRunner, s.cfg.testOnly.enterWorktreeAfterSwap),
+		Seams:         s.cfg.testOnly.worktree.toWorktree(),
 	}
 	return worktree.NewRuntime(deps, worktreeHost{s: s})
 }
