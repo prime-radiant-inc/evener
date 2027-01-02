@@ -26,9 +26,21 @@ struct SessionInfoFields: View {
     private var canSetGoal: Bool { scope.supports(.goal) }
     private var canBeginEdit: Bool { editing == nil }
 
+    private var role: Text? {
+        if let model = scope.thread.model {
+            return StateWords.managerRole(manager: model.manager, projectManager: model.projectManager)
+        }
+        guard let row else { return nil }
+        return StateWords.managerRole(manager: row.manager, projectManager: row.projectManager)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if !name.isEmpty || canRename { nameControl; failure(.name) }
+            if let role {
+                SessionInfoValue(label: Text("Role"), value: role)
+                    .accessibilityIdentifier("overview.info.role")
+            }
             if canSetGoal || !objective.isEmpty { goalControl; failure(.goal) }
             if let model = scope.thread.model { agentControls(model) }
             failure(.effort)

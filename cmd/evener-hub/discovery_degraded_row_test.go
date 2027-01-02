@@ -105,7 +105,7 @@ func TestManagerDiscoveryReportsCancellationOverDegradedRows(t *testing.T) {
 	owner, _, _, _ := degradedDiscoveryFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := owner.discover(ctx, appwire.ThreadListParams{Limit: 1}); !errors.Is(err, context.Canceled) {
+	if _, err := owner.discover(ctx, appwire.ManagerView{Manager: true}, appwire.ThreadListParams{Limit: 1}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled discovery error = %v, want context.Canceled", err)
 	}
 }

@@ -486,4 +486,4 @@ check **Customize shortcuts** for a shortcut bound to that letter.
 ## Next
 
 - [Memory](memory.md) keeps decisions for later, and [extensions](extensions.md) hold reusable procedures.
-- [Automation](automation.md) covers unattended runs and [Manager sessions](automation.md#manager-sessions), which start and steer other sessions.
+- [Automation](automation.md) covers unattended runs and [Manager sessions](automation.md#manager-sessions), which supervise work in one project or across your hub.

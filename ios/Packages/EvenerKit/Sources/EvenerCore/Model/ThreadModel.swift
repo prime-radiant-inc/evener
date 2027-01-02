@@ -54,6 +54,7 @@ public struct ThreadModel: Hashable, Sendable {
     /// A turn/start now would be admitted and would fold in the resume.
     public var resumeOnlyFoldable: Bool
     public var manager: Bool
+    public var projectManager: Bool
     /// The provider instance the snapshot named for its model.
     public var modelProfile: String?
     public var modelProvider: String
@@ -173,6 +174,7 @@ public struct ThreadModel: Hashable, Sendable {
         self.resumeRequired = false
         self.resumeOnlyFoldable = false
         self.manager = false
+        self.projectManager = false
         self.modelProvider = ""
         self.model = ""
         self.visionModel = ""

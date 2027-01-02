@@ -38,6 +38,7 @@ extension ThreadModel {
         defaultReasoningEffort = evener.defaultReasoningEffort.nonEmpty
         visionModel = evener.visionModel
         manager = evener.manager
+        projectManager = evener.projectManager
         askPending = evener.askPending
         awaitingAnswer = evener.awaitingAnswer
         pendingEscalations = evener.pendingEscalations

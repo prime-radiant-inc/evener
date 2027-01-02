@@ -146,4 +146,34 @@ struct BoardRowLineTests {
         }
         #expect(height(dated, size: .largestDrawn) == height(undated, size: .largestDrawn))
     }
+
+    @Test func aManagersScopeShowsInItsRowAndSpokenLabel() throws {
+        func session(manager: Bool, projectManager: Bool) -> BoardRow {
+            row(state: "idle") {
+                $0.manager = manager
+                $0.projectManager = projectManager
+            }
+        }
+        func rendered(_ row: BoardRow) throws -> Data {
+            let label = BoardSessionRowLabel(row: row, isNested: false)
+                .frame(width: Self.width, alignment: .leading)
+            return try #require(try drawnPicture(of: label).pngData())
+        }
+        func spoken(_ row: BoardRow) throws -> Data {
+            try #require(try drawnPicture(of: row.spokenLabel(
+                now: .now, includeProject: false, remoteHost: nil)).pngData())
+        }
+
+        let ordinary = session(manager: false, projectManager: false)
+        let global = session(manager: true, projectManager: false)
+        let project = session(manager: true, projectManager: true)
+        let plain = try rendered(ordinary)
+        let globalRow = try rendered(global)
+        let projectRow = try rendered(project)
+        #expect(globalRow != plain)
+        #expect(projectRow != globalRow)
+        #expect(projectRow != plain)
+        #expect(try spoken(ordinary) != spoken(global))
+        #expect(try spoken(global) != spoken(project))
+    }
 }

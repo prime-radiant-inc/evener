@@ -2193,16 +2193,10 @@ func pastRowInstanceID(ctx context.Context, cfg hubcore.WebConfig, row hubcore.P
 	return row.ID
 }
 
-// pastRowThreadBase is the saved row's merge-visible projection: identity,
-// title, ordering timestamps, turn-history evidence, and project fields.
-// pastEntryThreadSummary builds the served row on top of it (status, notes,
-// usage, capabilities, roots), and the live-row merge of a thread list copies
-// from it directly —
-// the fields a merge consumes are the ones this constructor owns, so the two
-// paths cannot drift. Status, notes, cost, reasoning, resume requirements,
-// roots, and capabilities stay with their own paths, as does the harness
-// label, whose read-only effects each path applies through
-// applyArchiveHarnessIdentity.
+// pastRowThreadBase projects the resident fields shared by full and degraded
+// reads. The session's role must survive a failed detail read, since another
+// hub uses this listing to decide which sessions a Manager can supervise.
+// The live-row merge copies only the fields it needs from this projection.
 func pastRowThreadBase(row hubcore.PastRow) appwire.Thread {
 	title, name := pastRowThreadTitle(row)
 	ref, parentRef, kind := pastRowThreadIdentity(row)
@@ -2222,6 +2216,8 @@ func pastRowThreadBase(row hubcore.PastRow) appwire.Thread {
 			Ref:                ref,
 			ParentRef:          parentRef,
 			Kind:               kind,
+			Manager:            row.Manager,
+			ProjectManager:     row.ProjectManager,
 			Profile:            row.ProfileID,
 			ForkLabel:          row.ForkLabel,
 			TurnCount:          row.TurnCount,
@@ -2440,7 +2436,6 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	// forkFromTurn on these sessions, so the wire must carry one. AskPending
 	// stays false: a past session has no live ask to be pending.
 	thread.Evener.InstanceID = pastRowInstanceID(ctx, cfg, row)
-	thread.Evener.Manager = row.Manager
 	thread.Evener.Goal = persistedGoalState(meta.Goal)
 	thread = stampPastHumanNote(entry, thread)
 	thread.Evener.AgentNote = agent.SanitizeNoteTextForDisplay(meta.AgentNote)

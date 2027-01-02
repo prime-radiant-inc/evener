@@ -517,6 +517,38 @@ struct DemoHubTests {
         #expect(after.filter { $0.ref == first.thread.evener.ref }.count == 1)
     }
 
+    @Test func aProjectManagerStartProjectsItsScopeAndProjectOnlyIsRefused() async throws {
+        let h = try await DemoHarness()
+        let directory = try #require(try await h.client.recentProjects().first)
+        let prompt = [InputItem(type: DemoValue.textInput, text: "Watch this project.")]
+        let project = try await h.client.call(
+            .threadStart,
+            ThreadStartParams(cwd: directory, input: prompt, manager: true, projectManager: true))
+        #expect(project.thread.evener.manager && project.thread.evener.projectManager)
+        let global = try await h.client.call(
+            .threadStart,
+            ThreadStartParams(cwd: directory, input: prompt, manager: true))
+        #expect(global.thread.evener.manager && !global.thread.evener.projectManager)
+
+        let rows = try await h.client.rows("live")
+        let projectRow = try #require(rows.first { $0.ref == project.thread.evener.ref })
+        let globalRow = try #require(rows.first { $0.ref == global.thread.evener.ref })
+        #expect(projectRow.manager && projectRow.projectManager)
+        #expect(globalRow.manager && !globalRow.projectManager)
+
+        let read = try await h.client.history(project.thread.evener.ref)
+        #expect(read.thread.evener.manager && read.thread.evener.projectManager)
+
+        do {
+            _ = try await h.client.call(
+                .threadStart,
+                ThreadStartParams(cwd: directory, input: prompt, projectManager: true))
+            Issue.record("a project-only start was accepted")
+        } catch let error as WireCallError {
+            #expect(error.code == DemoWireError.invalidParamsCode)
+        }
+    }
+
     @Test func theNewSessionFormHasProjectsModelsAndDefaults() async throws {
         let h = try await DemoHarness()
         let directory = try #require(try await h.client.recentProjects().first)

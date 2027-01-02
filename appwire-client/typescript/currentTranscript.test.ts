@@ -796,7 +796,7 @@ describe("current transcript checkpoints", () => {
   it("restores queue senders and non-negative attachment counts", () => {
     const encoded = currentTranscriptState(hydrateThread(currentRead("local:queue-counts"), "local:queue-counts", 10));
     if (!encoded) throw new Error("versioned fixture history did not encode");
-    const actors = [{ kind: "manager", managerRef: "local:sender" }];
+    const actors = [{ kind: "manager", managerRef: "local:sender", projectManager: true }];
     const decoded = decodeCurrentTranscriptState({
       ...encoded,
       fields: {
@@ -1569,7 +1569,7 @@ describe("current transcript checkpoints", () => {
         frontierId: "frontier",
         sourceItemId: "item_full",
       },
-      actor: { kind: "manager", managerRef: "hub:manager" },
+      actor: { kind: "manager", managerRef: "hub:manager", projectManager: true },
       observation: {
         ref: "local:observed",
         instanceId: "observed-instance",

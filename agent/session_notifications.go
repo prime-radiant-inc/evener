@@ -286,6 +286,7 @@ func (s *Session) filterDeliverableJobNotifications(raw []delivery.JobNotificati
 	}
 	survivors := make([]deliverableJobNotification, 0, len(raw))
 	durableRaw := make([]delivery.JobNotification, 0, len(raw))
+	var retryRaw []delivery.JobNotification
 	seenTok := make(map[jobstore.WatchSendKey]bool)
 	for _, n := range raw {
 		if n.WatchSend != nil {
@@ -298,6 +299,17 @@ func (s *Session) filterDeliverableJobNotifications(raw []delivery.JobNotificati
 			}
 			seenTok[n.WatchSend.Key] = true
 			render, err := send.prepare(&n)
+			if render && s.cfg.ProjectManager {
+				var retry bool
+				n.WatchSendFrame, retry = send.filterProjectWatchFrame(s.sessionCtx, sessionHubHost{s: s}, n.WatchSendFrame)
+				if retry {
+					render = false
+					retryRaw = append(retryRaw, n)
+				} else if n.WatchSendFrame == "" {
+					render = false
+					err = send.jm.dropWatchSend(send.state, send.cfg, "")
+				}
+			}
 			if err != nil {
 				s.emit(events.WarningData{Message: "watch send settle failed: " + err.Error()})
 			}
@@ -323,14 +335,14 @@ func (s *Session) filterDeliverableJobNotifications(raw []delivery.JobNotificati
 		durableRaw = append(durableRaw, n)
 	}
 	if len(durableRaw) == 0 {
-		return survivors, nil, nil
+		return survivors, retryRaw, nil
 	}
 	if s.jobManager == nil {
-		return survivors, durableRaw, nil
+		return survivors, append(retryRaw, durableRaw...), nil
 	}
 	recs, err := s.jobManager.loadNotificationJobRecords(durableRaw)
 	if err != nil {
-		return survivors, durableRaw, nil
+		return survivors, append(retryRaw, durableRaw...), nil
 	}
 	alreadyInjected := make(map[string]bool, len(durableRaw))
 	for _, n := range durableRaw {
@@ -344,7 +356,7 @@ func (s *Session) filterDeliverableJobNotifications(raw []delivery.JobNotificati
 	}
 	durableSurvivors, injected := delivery.ClassifyDurable[watchSendSettlement](durableRaw, recs, alreadyInjected)
 	survivors = append(survivors, durableSurvivors...)
-	return survivors, nil, injected
+	return survivors, retryRaw, injected
 }
 
 // loadNotificationJobRecords reads the durable job records named by the

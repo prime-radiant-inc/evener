@@ -167,6 +167,10 @@ func TestManagerHumanControlsParity(t *testing.T) {
 			}
 			_, humanErr := human.appRPC.Router().Dispatch(t.Context(), appwire.Request{ID: appwire.NewIntID(1), Method: tc.method, Params: payloads[tc.name]})
 			owner := &sessionOperations{cfg: manager.cfg, sources: manager.sources, navigation: manager.navigation, resolve: manager.resolveTopLevelSessionRef, server: manager.appRPC}
+			requireProjectRefusal(t, owner, appwire.SessionOperationRequest{Control: &tc.request})
+			if after := controlStoresSnapshot(t, manager); !reflect.DeepEqual(beforeManagerStores, after) {
+				t.Fatal("unconfirmed project changed a control store")
+			}
 			_, managerErr := owner.Control(t.Context(), tc.request)
 			if (humanErr == nil) != tc.accepted || (managerErr == nil) != tc.accepted {
 				t.Fatalf("human=%v manager=%v accepted=%v", humanErr, managerErr, tc.accepted)
@@ -210,6 +214,49 @@ func controlStoresSnapshot(t *testing.T, w *WebServer) any {
 		t.Fatal(err)
 	}
 	return struct{ Archive, Pins, Seen any }{archive, pins, seen.Records}
+}
+
+func requireProjectRefusal(t *testing.T, owner *sessionOperations, request appwire.SessionOperationRequest) {
+	t.Helper()
+	caller := appwire.ManagerView{Manager: true, ProjectManager: true, Ref: "local:manager", InstanceID: "manager-instance"}
+	ctx := context.WithValue(t.Context(), sessionBindingContextKey{}, appwire.SessionBinding{Ref: caller.Ref, InstanceID: caller.InstanceID, HubID: "hub-test", BindingID: "authenticated-binding"})
+	if _, err := owner.Invoke(ctx, caller, request); err == nil || appserver.WireError(err).Code != appwire.CodeInvalidRequest {
+		t.Fatalf("project admission did not refuse before dispatch: %v", err)
+	}
+}
+
+func TestProjectManagerChecksEveryOperationTarget(t *testing.T) {
+	owner, _, _, caller := managerReadFixture(t)
+	managerProjectFixture(t, owner)
+	const foreign = "other:shared"
+	marks := []appwire.SessionSeenMark{{Ref: "local:shared", SeenThrough: 1}, {Ref: caller.Ref, SeenThrough: 1}}
+	for name, request := range map[string]appwire.SessionOperationRequest{
+		"read":                  {Read: &appwire.ThreadReadParams{Ref: foreign}},
+		"continuation":          {Turns: &appwire.ThreadTurnsListParams{Ref: foreign, Cursor: "opaque"}},
+		"fetch":                 {Fetch: &appwire.SessionFetchRequest{Ref: foreign, FetchCursor: "opaque"}},
+		"tasks":                 {Tasks: &appwire.SessionTasksRequest{Ref: foreign}},
+		"activity":              {Activity: &appwire.SessionActivityRequest{Ref: foreign, Resource: appwire.SessionActivityResourceSummary}},
+		"job":                   {Job: &appwire.JobsGetParams{Ref: foreign, JobID: "job_a"}},
+		"output":                {JobOutput: &appwire.JobsOutputParams{Ref: foreign, JobID: "job_a"}},
+		"create":                {Create: &appwire.ThreadStartParams{CWD: t.TempDir()}},
+		"start":                 {Start: &appwire.TurnStartParams{Ref: foreign}},
+		"queue":                 {Queue: &appwire.TurnQueueParams{Ref: foreign}},
+		"steer":                 {Steer: &appwire.TurnSteerParams{Ref: foreign}},
+		"conflicting resume":    {Control: &appwire.SessionControlRequest{Action: "resume", Resume: &appwire.ThreadResumeParams{Ref: "local:shared", Session: "manager"}}},
+		"conflicting interrupt": {Stop: &appwire.SessionStopRequest{Mode: "interrupt", Interrupt: &appwire.TurnInterruptParams{Ref: "local:shared", ThreadID: "manager"}}},
+		"mixed batch":           {Control: &appwire.SessionControlRequest{Action: "seen", Seen: &appwire.SessionSeenSetParams{Sessions: marks}}},
+	} {
+		t.Run(name, func(t *testing.T) { requireProjectRefusal(t, owner, request) })
+	}
+	if after, err := owner.cfg.SessionSeen.Snapshot(); err != nil || len(after.Records) != 0 {
+		t.Fatalf("partial write on refusal: %+v %v", after, err)
+	}
+	caller.ProjectManager = true
+	ctx := context.WithValue(t.Context(), sessionBindingContextKey{}, appwire.SessionBinding{Ref: caller.Ref, BindingID: "authenticated-binding"})
+	control := appwire.SessionControlRequest{Action: "seen", Seen: &appwire.SessionSeenSetParams{Sessions: marks[:1]}}
+	if got, err := owner.Invoke(ctx, caller, appwire.SessionOperationRequest{Control: &control}); err != nil || !got.Control.Seen.Changed {
+		t.Fatalf("in-project write: %+v %v", got, err)
+	}
 }
 
 func TestManagerHumanControlsAttributionAndClosedUnion(t *testing.T) {
@@ -321,6 +368,7 @@ func TestManagerStopModesOwners(t *testing.T) {
 			}
 			_, humanErr := human.appRPC.Router().Dispatch(t.Context(), appwire.Request{ID: appwire.NewIntID(1), Method: tc.method, Params: raw})
 			owner := &sessionOperations{cfg: manager.cfg, sources: manager.sources}
+			requireProjectRefusal(t, owner, appwire.SessionOperationRequest{Stop: &tc.request})
 			_, managerErr := owner.Stop(t.Context(), tc.request)
 			if humanErr == nil || managerErr == nil {
 				t.Fatalf("missing owner accepted stop: human=%v Manager=%v", humanErr, managerErr)

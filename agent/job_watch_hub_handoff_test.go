@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
@@ -905,10 +906,11 @@ func managerWatchSnapshot(ref, instance, generation string) appwire.SessionWatch
 }
 
 type outageWatchOptions struct {
-	retryDelay   time.Duration
-	outageBudget time.Duration
-	capacity     int
-	client       func(*managerRecoverClient) SessionHubClient
+	projectManager bool
+	retryDelay     time.Duration
+	outageBudget   time.Duration
+	capacity       int
+	client         func(*managerRecoverClient) SessionHubClient
 }
 
 type outageWatchFixture struct {
@@ -926,6 +928,7 @@ func newOutageWatchFixture(t *testing.T, ref, instance, generation string, opts 
 	t.Helper()
 	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) {
 		cfg.Manager = true
+		cfg.ProjectManager = opts.projectManager
 		cfg.testOnly.hubWatchRetryDelay = opts.retryDelay
 		cfg.testOnly.hubWatchStateOutageBudget = opts.outageBudget
 	})
@@ -933,11 +936,11 @@ func newOutageWatchFixture(t *testing.T, ref, instance, generation string, opts 
 	first := make(chan appwire.SessionWatchUpdate, 1)
 	first <- snapshot
 	base := &managerRecoverClient{
-		view:         appwire.ManagerView{Ref: "local:manager", InstanceID: "manager-instance", Manager: true},
+		view:         appwire.ManagerView{Ref: "local:manager", InstanceID: "manager-instance", Manager: true, ProjectManager: opts.projectManager},
 		streams:      make(chan chan appwire.SessionWatchUpdate, opts.capacity),
 		watches:      make(chan struct{}, opts.capacity),
 		offlineReads: make(chan struct{}, 16),
-		ended:        make(chan struct{}, 2),
+		ended:        make(chan struct{}, opts.capacity),
 	}
 	base.streams <- first
 	if opts.client != nil {
@@ -956,6 +959,605 @@ func newOutageWatchFixture(t *testing.T, ref, instance, generation string, opts 
 		t.Fatal("missing journal owner")
 	}
 	return outageWatchFixture{root: root, jm: jm, base: base, first: first, snapshot: snapshot, watchID: watchID}
+}
+
+// The peer's current target list is independent of the binding's lifetime.
+type projectWatchPeer struct {
+	*managerRecoverClient
+	membershipMu sync.Mutex
+	allowed      map[string]bool
+	failNext     bool
+	deleted      string
+	history      func(appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error)
+}
+
+func (p *projectWatchPeer) setAllowed(ref string, allowed bool) {
+	p.membershipMu.Lock()
+	defer p.membershipMu.Unlock()
+	p.allowed[ref] = allowed
+}
+
+func (p *projectWatchPeer) Invoke(_ context.Context, req appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+	var response appwire.SessionOperationResponse
+	if p.history != nil && (req.Read != nil || req.Turns != nil) {
+		return p.history(req)
+	}
+	if p.failNext && len(req.WatchTargets) != 0 {
+		p.failNext = false
+		return response, context.DeadlineExceeded
+	}
+	if len(req.WatchTargets) == 1 && req.WatchTargets[0] == p.deleted {
+		return response, appwire.WireError{Code: appwire.CodeUnavailable, Data: appwire.ErrorData{MutationOutcome: appwire.MutationOutcomeTargetDeleted}}
+	}
+	p.membershipMu.Lock()
+	defer p.membershipMu.Unlock()
+	for _, ref := range req.WatchTargets {
+		if p.allowed[ref] {
+			response.WatchTargets = append(response.WatchTargets, ref)
+		}
+	}
+	return response, nil
+}
+
+func newProjectWatchSession(t *testing.T, ref string) (*Session, *projectWatchPeer) {
+	t.Helper()
+	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) {
+		cfg.Manager, cfg.ProjectManager = true, true
+		cfg.testOnly.hubWatchRetryDelay = time.Second
+	})
+	root.jobManager.enqueue = root.enqueueJobNotification
+	peer := &projectWatchPeer{allowed: map[string]bool{ref: true}, managerRecoverClient: &managerRecoverClient{
+		view:    appwire.ManagerView{Ref: "local:manager", InstanceID: "manager", Manager: true, ProjectManager: true},
+		streams: make(chan chan appwire.SessionWatchUpdate, 2),
+		watches: make(chan struct{}, 3), ended: make(chan struct{}, 3),
+	}}
+	root.SetHubClient(peer)
+	return root, peer
+}
+
+func TestProjectManagerWatchRecoversAfterMembershipReadFails(t *testing.T) {
+	for _, phase := range []string{"roster delivery", "individual snapshot", "individual delivery", "unchanged question"} {
+		t.Run(phase, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const ref, other = "remote:worker", "local:other"
+				root, peer := newProjectWatchSession(t, ref)
+				peer.setAllowed(other, true)
+				healthy := make(chan appwire.SessionWatchUpdate, 1)
+				healthy <- managerWatchSnapshot(other, "other", "3@other")
+				peer.streams <- healthy
+				otherWatch, err := root.configureHubWatchRuntime(t.Context(), map[string]any{"operation": "create", "hub": map[string]any{"ref": other, "events": []string{"communicate"}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer root.cancelHubWatch(otherWatch.(tool.StateResult).State.(watch.ToolResult).WatchID)
+				synctest.Wait()
+				request := map[string]any{"ref": ref, "events": []string{"question"}}
+				first, current := make(chan appwire.SessionWatchUpdate, 1), make(chan appwire.SessionWatchUpdate, 1)
+				if phase == "roster delivery" {
+					request = map[string]any{"scope": "top_level"}
+					row := rosterEntry(ref, "idle")
+					first <- rosterUpdate(1, true, row)
+					// Identical republications generate no deltas on the live stream.
+					current <- rosterUpdate(2, true, row)
+				} else {
+					firstTurn := "old"
+					if phase == "unchanged question" {
+						firstTurn = "current"
+					}
+					for stream, turn := range map[chan appwire.SessionWatchUpdate]string{first: firstTurn, current: "current"} {
+						snapshot := managerWatchSnapshot(ref, "worker", "7@worker")
+						snapshot.Snapshot.Thread.Evener.AskPending = true
+						snapshot.Snapshot.Thread.Evener.ActiveTurnID = turn
+						stream <- snapshot
+					}
+				}
+				peer.streams <- first
+				peer.streams <- current
+				peer.failNext = phase == "individual snapshot"
+				res, err := root.configureHubWatchRuntime(t.Context(), map[string]any{"operation": "create", "hub": request})
+				if err != nil {
+					t.Fatal(err)
+				}
+				id := res.(tool.StateResult).State.(watch.ToolResult).WatchID
+				defer root.cancelHubWatch(id)
+				synctest.Wait()
+				if phase != "individual snapshot" {
+					peer.failNext = true
+					got, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+					if len(got) != 0 {
+						t.Errorf("failed membership check delivered %d frames", len(got))
+					}
+				}
+				<-time.After(2 * time.Second)
+				synctest.Wait()
+				got, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+				if len(got) != 1 || got[0].Watch.state.Key.WatchID != id || !root.jobManager.hubWatchPresent(id) {
+					t.Fatalf("fresh deliveries=%d live=%t", len(got), root.jobManager.hubWatchPresent(id))
+				}
+				if phase == "roster delivery" {
+					frame := got[0].Notification.WatchSendFrame
+					if entries := rosterFrameEntries(t, frame); len(entries) != 1 || entries[0].Ref != ref || rosterFrameField(frame, "roster_initial: ") == "" {
+						t.Fatalf("recovered roster = %+v", entries)
+					}
+				} else if got[0].Watch.state.TriggerIdentity != "worker/7@worker/question:current:question" {
+					t.Fatalf("fresh question identity = %q", got[0].Watch.state.TriggerIdentity)
+				}
+				healthy <- appwire.SessionWatchUpdate{Event: "communicate", Metadata: appwire.SessionObservationMetadata{
+					Ref: other, InstanceID: "other", GenerationID: "3@other", EntryID: "fresh", CausalKnown: true,
+				}}
+				synctest.Wait()
+				got, _, _ = root.filterDeliverableJobNotifications(root.drainJobNotifications())
+				if len(got) != 1 || got[0].Watch.state.Key.WatchTarget != other || len(peer.watches) != 3 || len(peer.ended) != 1 {
+					t.Fatalf("other deliveries=%d subscriptions=%d canceled=%d", len(got), len(peer.watches), len(peer.ended))
+				}
+			})
+		})
+	}
+}
+
+func TestProjectManagerWatchRebindWaitsForCurrentMembership(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const ref = "remote:worker"
+		peer := &projectWatchPeer{allowed: map[string]bool{ref: true}}
+		fx := newOutageWatchFixture(t, ref, "worker-instance", "7@worker", outageWatchOptions{
+			projectManager: true, retryDelay: time.Second, outageBudget: 2 * time.Second, capacity: 3,
+			client: func(base *managerRecoverClient) SessionHubClient {
+				peer.managerRecoverClient = base
+				return peer
+			},
+		})
+		synctest.Wait()
+		peer.setAllowed(ref, false)
+		accepted := true
+		terminal := appwire.SessionWatchUpdate{Event: "communicate", Metadata: appwire.SessionObservationMetadata{
+			Ref: ref, InstanceID: "worker-instance", GenerationID: "7@worker", EntryID: "terminal:A", TurnID: "A",
+			CausalKnown: true, TerminalAccepted: &accepted, EndTurn: true, EndReason: "done",
+		}}
+		fx.first <- terminal
+		synctest.Wait()
+		if !fx.jm.hubWatchPresent(fx.watchID) || len(peer.ended) != 1 {
+			t.Fatal("an excluded terminal event must retire only the stream")
+		}
+		second := make(chan appwire.SessionWatchUpdate, 1)
+		peer.streams <- second
+		fx.root.HubBindingChanged()
+		close(fx.first)
+		// A healthy binding with an unconfirmed target is not an outage.
+		<-time.After(3 * time.Second)
+		synctest.Wait()
+		if !fx.jm.hubWatchPresent(fx.watchID) || len(peer.watches) != 0 {
+			t.Fatalf("unconfirmed target: retained=%t resubscribed=%d", fx.jm.hubWatchPresent(fx.watchID), len(peer.watches))
+		}
+		peer.setAllowed(ref, true)
+		<-time.After(time.Second)
+		synctest.Wait()
+		if len(peer.watches) != 1 {
+			t.Fatal("the new binding did not admit the watch")
+		}
+		// Membership can change again before the first snapshot arrives.
+		peer.setAllowed(ref, false)
+		close(second)
+		synctest.Wait()
+		if !fx.jm.hubWatchPresent(fx.watchID) || len(peer.ended) != 2 {
+			t.Fatalf("after denied snapshot: live=%t retired streams=%d", fx.jm.hubWatchPresent(fx.watchID), len(peer.ended))
+		}
+		third := make(chan appwire.SessionWatchUpdate, 1)
+		third <- fx.snapshot
+		peer.streams <- third
+		peer.setAllowed(ref, true)
+		<-time.After(time.Second)
+		synctest.Wait()
+		if !fx.jm.hubWatchPresent(fx.watchID) || len(peer.watches) != 2 || len(third) != 0 {
+			t.Fatal("the watch did not recover from the fresh snapshot")
+		}
+		third <- terminal
+		synctest.Wait()
+		// Each subscription retires once. Only the confirmed observation
+		// can produce a durable completion.
+		completed := countWatchSends(t, fx.jm, fx.watchID, "worker-instance/7@worker/terminal:A:communicate:completed")
+		if fx.jm.hubWatchPresent(fx.watchID) || len(peer.ended) != 3 || completed != 1 {
+			t.Fatalf("after recovery: canceled subscriptions=%d completions=%d", len(peer.ended), completed)
+		}
+	})
+}
+
+func TestProjectManagerWatchContinuationRebind(t *testing.T) {
+	unavailable := func(retry appwire.RetryDisposition, outcome appwire.MutationOutcome) error {
+		return appwire.WireError{Code: appwire.CodeUnavailable, Data: appwire.ErrorData{
+			EvenerErrorInfo: appwire.ErrorActionUnavailable, RetryDisposition: retry, MutationOutcome: outcome,
+		}}
+	}
+	for _, tc := range []struct {
+		name    string
+		refusal error
+		rebind  bool
+	}{
+		{"recovered before recheck", unavailable(appwire.RetryDispositionAutomatic, ""), true},
+		{"invalid request", appwire.InvalidRequest("invalid history query"), false},
+		{"blocked", unavailable(appwire.RetryDispositionBlocked, ""), false},
+		{"deleted", unavailable(appwire.RetryDispositionNone, appwire.MutationOutcomeTargetDeleted), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const ref = "remote:worker"
+				root, peer := newProjectWatchSession(t, ref)
+				snapshot := managerWatchSnapshot(ref, "worker", "7@worker")
+				snapshot.Snapshot.Thread.Evener.ActiveTurnID = "A"
+				snapshot.Snapshot.Snapshot = &appwire.SnapshotIdentity{Incarnation: "history", Length: 2}
+				accepted := true
+				terminal := appwire.SessionObservationMetadata{
+					Ref: ref, InstanceID: "worker", GenerationID: "7@worker", EntryID: "terminal:B", TurnID: "B",
+					CausalKnown: true, TerminalAccepted: &accepted, EndTurn: true, EndReason: "done",
+				}
+				first := make(chan appwire.SessionWatchUpdate, 2)
+				first <- snapshot
+				first <- appwire.SessionWatchUpdate{Event: "communicate", Metadata: terminal}
+				peer.streams <- first
+				reads := 0
+				peer.history = func(req appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+					reads++
+					if req.Read == nil || req.Read.AnswerContinuation == nil {
+						t.Error("expected an answer continuation read")
+					}
+					if reads == 1 {
+						// The hub alone saw the exclusion. Every membership check succeeds.
+						return appwire.SessionOperationResponse{}, tc.refusal
+					}
+					read := *snapshot.Snapshot
+					read.AnswerContinuation = &appwire.AnswerContinuationVerdict{AncestorTurnID: "A", CandidateTurnID: "B", Matches: true}
+					versioned := appwire.HistoryReadResponse(read)
+					return appwire.SessionOperationResponse{Read: &versioned}, nil
+				}
+				result, err := root.configureHubWatchRuntime(t.Context(), map[string]any{"operation": "create", "hub": map[string]any{"ref": ref, "events": []string{"communicate"}, "completion": true}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				id := result.(tool.StateResult).State.(watch.ToolResult).WatchID
+				defer root.cancelHubWatch(id)
+				synctest.Wait()
+				ends := countWatchSends(t, root.jobManager, id, ref+"#ended")
+				if !tc.rebind {
+					if reads != 1 || ends != 1 || root.jobManager.hubWatchPresent(id) {
+						t.Fatalf("permanent failure: reads=%d ends=%d", reads, ends)
+					}
+					return
+				}
+				if reads != 1 || ends != 0 || !root.jobManager.hubWatchPresent(id) || len(peer.ended) != 1 {
+					t.Fatalf("after refusal: reads=%d ends=%d live=%t retired=%d", reads, ends, root.jobManager.hubWatchPresent(id), len(peer.ended))
+				}
+				replay := *snapshot.Snapshot
+				replay.Thread.Turns = []appwire.Turn{{ID: "B", Items: []appwire.ThreadItem{{Observation: &terminal}}}}
+				second := make(chan appwire.SessionWatchUpdate, 1)
+				second <- appwire.SessionWatchUpdate{Metadata: snapshot.Metadata, Snapshot: &replay}
+				peer.streams <- second
+				<-time.After(time.Second)
+				synctest.Wait()
+				completed := countWatchSends(t, root.jobManager, id, "worker/7@worker/terminal:B:communicate:completed")
+				ends = countWatchSends(t, root.jobManager, id, ref+"#ended")
+				if reads != 2 || completed != 1 || ends != 0 || root.jobManager.hubWatchPresent(id) || len(peer.watches) != 2 {
+					t.Fatalf("after recovery: reads=%d completions=%d subscriptions=%d", reads, completed, len(peer.watches))
+				}
+			})
+		})
+	}
+}
+
+func TestProjectManagerWatchEndsOnConfirmedDeletion(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const ref = "remote:worker"
+		root, peer := newProjectWatchSession(t, ref)
+		stream := make(chan appwire.SessionWatchUpdate, 1)
+		snapshot := managerWatchSnapshot(ref, "worker", "1@worker")
+		snapshot.Snapshot.Thread.Evener.AskPending = true
+		stream <- snapshot
+		peer.streams <- stream
+		result, err := root.configureHubWatchRuntime(t.Context(), map[string]any{"operation": "create", "hub": map[string]any{"ref": ref, "events": []string{"question"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := result.(tool.StateResult).State.(watch.ToolResult).WatchID
+		defer root.cancelHubWatch(id)
+		synctest.Wait()
+		if root.peekNotifications() != 1 {
+			t.Fatal("missing queued question")
+		}
+		peer.deleted = ref
+		close(stream)
+		synctest.Wait()
+		if root.jobManager.hubWatchPresent(id) {
+			t.Fatal("watch still registered after the owner confirmed deletion")
+		}
+		got, retry, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+		if len(got) != 1 || !got[0].Watch.state.EndNotice || len(retry) != 0 {
+			t.Fatalf("expected only the watch end: deliveries=%d retries=%d", len(got), len(retry))
+		}
+	})
+}
+
+func TestProjectManagerWatchDropsQueuedActivity(t *testing.T) {
+	t.Parallel()
+	const ref = "remote:worker"
+	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager, cfg.ProjectManager = true, true })
+	peer := &projectWatchPeer{allowed: map[string]bool{ref: true}}
+	root.SetHubClient(peer)
+	jm := root.jobManager
+	jm.enqueue = root.enqueueJobNotification
+	result, err := jm.configureHubWatch(ref, "instance", "generation", "local:manager", []string{"communicate"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fire := func(entry string) {
+		t.Helper()
+		if err := jm.onHubObservation(result.WatchID, appwire.SessionWatchUpdate{
+			Event: "communicate", Metadata: appwire.SessionObservationMetadata{
+				Ref: ref, InstanceID: "instance", GenerationID: "generation", EntryID: entry, CausalKnown: true,
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fire("before-regroup")
+	queued := root.drainJobNotifications()
+	if len(queued) == 0 {
+		t.Fatal("observation was not queued")
+	}
+	peer.setAllowed(ref, false)
+	got, retry, _ := root.filterDeliverableJobNotifications(queued)
+	if len(got) != 0 || len(retry) != 0 || len(root.drainJobNotifications()) != 0 {
+		t.Fatal("revoked activity or a diagnostic would wake the Manager")
+	}
+	var dropped bool
+	for _, event := range loadJobStoreEvents(t, jm) {
+		if event.Kind == jobstore.EventWatchSendDropped && event.WatchSend.Key.WatchID == result.WatchID {
+			dropped = true
+		}
+	}
+	if !dropped || !jm.hubWatchPresent(result.WatchID) {
+		t.Fatal("drop did not retire just the queued frame")
+	}
+	peer.setAllowed(ref, true)
+	fire("after-regroup")
+	got, _, _ = root.filterDeliverableJobNotifications(root.drainJobNotifications())
+	if len(got) != 1 || got[0].Watch.state.Key.WatchID != result.WatchID {
+		t.Fatal("new activity did not reach the same watch")
+	}
+}
+
+// Only the consumer sees the exclusion. The hub has no change to report on
+// the original stream, so only a fresh subscription can recover the question.
+func TestProjectManagerWatchDeliversQuestionAfterMembershipExclusion(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const ref = "remote:worker"
+		root, peer := newProjectWatchSession(t, ref)
+		first := make(chan appwire.SessionWatchUpdate, 1)
+		first <- managerWatchSnapshot(ref, "worker", "7@worker")
+		peer.streams <- first
+		snapshot := managerWatchSnapshot(ref, "worker", "7@worker")
+		snapshot.Snapshot.Thread.Evener.AskPending = true
+		snapshot.Snapshot.Thread.Evener.ActiveTurnID = "current"
+		stream := make(chan appwire.SessionWatchUpdate, 1)
+		stream <- snapshot
+		peer.streams <- stream
+		res, err := root.configureHubWatchRuntime(t.Context(), map[string]any{"operation": "create", "hub": map[string]any{"ref": ref, "events": []string{"question"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := res.(tool.StateResult).State.(watch.ToolResult).WatchID
+		defer root.cancelHubWatch(id)
+		synctest.Wait()
+
+		peer.setAllowed(ref, false)
+		first <- snapshot
+		<-time.After(3 * time.Second)
+		synctest.Wait()
+		got, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+		if len(got) != 0 || len(peer.watches) != 1 {
+			t.Fatalf("while excluded: deliveries=%d subscriptions=%d", len(got), len(peer.watches))
+		}
+		peer.setAllowed(ref, true)
+		<-time.After(time.Second)
+		synctest.Wait()
+		got, _, _ = root.filterDeliverableJobNotifications(root.drainJobNotifications())
+		if len(got) != 1 || got[0].Watch.state.Key.WatchID != id || got[0].Watch.state.TriggerIdentity != "worker/7@worker/question:current:question" {
+			t.Fatalf("recovered question deliveries=%d", len(got))
+		}
+		if err := got[0].Watch.settle(); err != nil {
+			t.Fatal(err)
+		}
+		// A replay after delivery stays deduplicated.
+		stream <- snapshot
+		synctest.Wait()
+		got, _, _ = root.filterDeliverableJobNotifications(root.drainJobNotifications())
+		if len(got) != 0 {
+			t.Fatalf("delivered question replayed %d times", len(got))
+		}
+	})
+}
+
+// With every: N, a queued Nth observation dropped before delivery by a
+// membership exclusion or failed membership read is still owed once when the
+// same generation's observation reappears. Its replay must not advance the
+// throttle count as a new occurrence, and cadence for later observations stays
+// unchanged. A live question uses the server-stamped pendingQuestionId, so it
+// matches the snapshot that replays it after reentry, across an active-turn
+// change, and without conflating a distinct same-turn question.
+func TestProjectManagerWatchEveryPreservesCadenceAcrossMembershipLoss(t *testing.T) {
+	for _, mode := range []string{"membership excluded", "membership read failed", "later observation interleaves", "live question and snapshot reentry"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const ref = "remote:worker"
+				liveMode := mode == "live question and snapshot reentry"
+				root, peer := newProjectWatchSession(t, ref)
+				questions := map[string]struct {
+					turn, call string
+					revision   uint64
+				}{
+					"q1": {turn: "q1", call: "call-q1", revision: 1},
+					"q2": {turn: "q2", call: "call-q2", revision: 2},
+					"q3": {turn: "q3", call: "call-q3", revision: 3},
+					"q4": {turn: "q2", call: "call-q4", revision: 4},
+				}
+				questionEvener := func(turn string) appwire.EvenerThread {
+					question := questions[turn]
+					return appwire.EvenerThread{
+						Ref: ref, InstanceID: "worker", AskPending: true,
+						PendingQuestion: &appwire.PendingQuestion{
+							Question: "Question " + turn, Count: 1,
+							TurnID: question.turn, CallID: question.call,
+						},
+						PendingAsk: &appwire.PendingAskState{Version: 1, Revision: question.revision},
+					}
+				}
+				questionSnapshot := func(turn string) appwire.SessionWatchUpdate {
+					snapshot := managerWatchSnapshot(ref, "worker", "7@worker")
+					if liveMode {
+						snapshot.Snapshot.Thread.Status = appwire.ThreadStatus{Type: appwire.ThreadStatusAwaiting}
+						snapshot.Snapshot.Thread.Evener = questionEvener(turn)
+					} else {
+						snapshot.Snapshot.Thread.Evener.AskPending = true
+						snapshot.Snapshot.Thread.Evener.ActiveTurnID = turn
+					}
+					return snapshot
+				}
+				liveQuestion := func(turn string) appwire.SessionWatchUpdate {
+					evener := questionEvener(turn)
+					askPending := true
+					entryID := appwire.QuestionObservationEntryID(evener)
+					notification := appwire.NotificationMessage(appwire.NotifyThreadStatusChanged, appwire.ThreadStatusChangedParams{
+						ThreadID: "worker", Ref: ref, Status: appwire.ThreadStatus{Type: appwire.ThreadStatusAwaiting},
+						AskPending: &askPending, EndedTurnID: questions[turn].turn, PendingQuestionID: entryID,
+					}).Notification
+					return appwire.SessionWatchUpdate{
+						Event:        "question",
+						Notification: notification,
+						Metadata: appwire.SessionObservationMetadata{
+							Ref: ref, InstanceID: "worker", GenerationID: "7@worker",
+							EntryID: entryID, CausalKnown: true,
+						},
+					}
+				}
+				expectedIdentity := func(turn string) string {
+					if liveMode {
+						return "worker/7@worker/" + appwire.QuestionObservationEntryID(questionEvener(turn)) + ":question"
+					}
+					return "worker/7@worker/question:" + turn + ":question"
+				}
+				first := make(chan appwire.SessionWatchUpdate, 16)
+				first <- managerWatchSnapshot(ref, "worker", "7@worker")
+				peer.streams <- first
+				active := first
+				second := make(chan appwire.SessionWatchUpdate, 4)
+				second <- questionSnapshot("q2")
+				peer.streams <- second
+				res, err := root.configureHubWatchRuntime(t.Context(), map[string]any{
+					"operation": "create",
+					"hub":       map[string]any{"ref": ref, "events": []string{"question"}},
+					"every":     float64(2),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				id := res.(tool.StateResult).State.(watch.ToolResult).WatchID
+				defer root.cancelHubWatch(id)
+				synctest.Wait()
+
+				deliver := func() []deliverableJobNotification {
+					t.Helper()
+					got, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+					for _, d := range got {
+						if err := d.Watch.settle(); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return got
+				}
+				observeSnapshot := func(turn string) {
+					t.Helper()
+					active <- questionSnapshot(turn)
+					synctest.Wait()
+				}
+				observe := func(turn string) {
+					t.Helper()
+					if liveMode {
+						active <- liveQuestion(turn)
+						synctest.Wait()
+						return
+					}
+					observeSnapshot(turn)
+				}
+				// q1 was the first selected observation: silent.
+				observe("q1")
+				if got := deliver(); len(got) != 0 {
+					t.Fatalf("first observation delivered %d frames, want silent", len(got))
+				}
+				// q2 is the second: queued, then dropped before delivery.
+				observe("q2")
+				if mode == "later observation interleaves" {
+					// q3 counts silently while q2 is still queued: dropping q2
+					// must not disturb q3's place in the cadence.
+					observe("q3")
+				}
+				if mode == "membership read failed" {
+					peer.failNext = true
+				} else {
+					peer.setAllowed(ref, false)
+				}
+				if got := deliver(); len(got) != 0 {
+					t.Fatalf("second observation delivered %d frames before recovery", len(got))
+				}
+				// Membership returns before the original stream notices the change.
+				peer.setAllowed(ref, true)
+				<-time.After(2 * time.Second)
+				synctest.Wait()
+				active = second
+				// The same q2 observation delivers once after membership returns.
+				got := deliver()
+				gotIdentity := ""
+				if len(got) == 1 {
+					gotIdentity = got[0].Watch.state.TriggerIdentity
+				}
+				if len(got) != 1 || got[0].Watch.state.Key.WatchID != id || gotIdentity != expectedIdentity("q2") {
+					t.Fatalf("recovered q2 deliveries=%d identity=%q want %q", len(got), gotIdentity, expectedIdentity("q2"))
+				}
+				// A replay of q2 after real settlement stays deduplicated, and
+				// the deliberately suppressed q1 never replays from a snapshot.
+				observeSnapshot("q2")
+				observeSnapshot("q1")
+				if liveMode {
+					// The same pending ask under a later active turn is not a new
+					// question, so it must not advance the throttle count.
+					activeReplay := questionSnapshot("q2")
+					activeReplay.Snapshot.Thread.Evener.ActiveTurnID = "later-turn"
+					active <- activeReplay
+					synctest.Wait()
+				}
+				if got := deliver(); len(got) != 0 {
+					t.Fatalf("already seen replay delivered %d frames", len(got))
+				}
+				// Cadence continues unchanged: q3 silent, q4 delivers.
+				if mode != "later observation interleaves" {
+					observe("q3")
+					if got := deliver(); len(got) != 0 {
+						t.Fatalf("q3 delivered %d frames, want silent", len(got))
+					}
+				}
+				observe("q4")
+				got = deliver()
+				gotIdentity = ""
+				if len(got) == 1 {
+					gotIdentity = got[0].Watch.state.TriggerIdentity
+				}
+				if len(got) != 1 || gotIdentity != expectedIdentity("q4") || expectedIdentity("q4") == expectedIdentity("q2") {
+					t.Fatalf("q4 deliveries=%d identity=%q want %q", len(got), gotIdentity, expectedIdentity("q4"))
+				}
+				observeSnapshot("q4")
+				if got := deliver(); len(got) != 0 {
+					t.Fatalf("delivered q4 replayed %d frames", len(got))
+				}
+			})
+		})
+	}
 }
 
 // A binding outage must not end a watch whose connection comes back
@@ -1260,6 +1862,145 @@ func TestManagerWatchResolvesTransientFailureWithoutRebind(t *testing.T) {
 	}
 	if !noticed {
 		t.Fatalf("watch ended without a durable re-register notice: %+v", result)
+	}
+}
+
+// A completed watch has no live subscription left to replay its terminal
+// observation, so an uncertain project-membership read must retain its pending
+// send for retry instead of dropping it. A confirmed exclusion still drops it.
+func TestProjectManagerTerminalCompletionMembershipLookup(t *testing.T) {
+	t.Parallel()
+	const ref, instance, generation = "remote:worker", "worker-instance", "7@worker"
+	const identity = "worker-instance/7@worker/terminal:A:communicate:completed"
+	for _, tc := range []struct {
+		name    string
+		exclude bool
+		deleted bool
+	}{
+		{name: "failed read retains pending until recovery"},
+		{name: "confirmed exclusion drops pending", exclude: true},
+		{name: "confirmed deletion drops pending", deleted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, peer := newProjectWatchSession(t, ref)
+			result, err := root.jobManager.configureHubWatch(ref, instance, generation, "local:manager", []string{"communicate"}, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			accepted := true
+			if err := root.jobManager.onHubObservation(result.WatchID, appwire.SessionWatchUpdate{
+				Event: "communicate",
+				Metadata: appwire.SessionObservationMetadata{
+					Ref: ref, InstanceID: instance, GenerationID: generation,
+					EntryID: "terminal:A", TurnID: "A", CausalKnown: true,
+					TerminalAccepted: &accepted, EndTurn: true, EndReason: "done",
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if root.jobManager.hubWatchPresent(result.WatchID) {
+				t.Fatal("accepted terminal observation did not end the watch")
+			}
+			countKind := func(kind jobstore.EventKind) int {
+				t.Helper()
+				count := 0
+				for _, event := range loadJobStoreEvents(t, root.jobManager) {
+					if event.Kind == kind && event.WatchSend != nil && event.WatchSend.Key.WatchID == result.WatchID {
+						count++
+					}
+				}
+				return count
+			}
+			requirePending := func(want int) {
+				t.Helper()
+				pending := root.jobManager.pendingWatchSendDeliveries()
+				if len(pending) != want {
+					t.Fatalf("pending sends = %d, want %d", len(pending), want)
+				}
+				if want == 1 && pending[0].state.TriggerIdentity != identity {
+					t.Fatalf("pending send identity = %q, want %q", pending[0].state.TriggerIdentity, identity)
+				}
+			}
+			requirePending(1)
+			if tc.deleted {
+				peer.deleted = ref
+			} else if tc.exclude {
+				peer.setAllowed(ref, false)
+			} else {
+				peer.failNext = true
+			}
+			got, retry, injected := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+			if len(got) != 0 || len(injected) != 0 {
+				t.Fatalf("ineligible completion delivered got=%d injected=%d", len(got), len(injected))
+			}
+			if tc.exclude || tc.deleted {
+				if len(retry) != 0 {
+					t.Fatalf("excluded completion returned %d retries", len(retry))
+				}
+				requirePending(0)
+				if dropped := countKind(jobstore.EventWatchSendDropped); dropped != 1 {
+					t.Fatalf("excluded completion drops = %d, want 1", dropped)
+				}
+				peer.setAllowed(ref, true)
+				peer.deleted = ""
+				got, retry, injected = root.filterDeliverableJobNotifications(root.drainJobNotifications())
+				if len(got) != 0 || len(retry) != 0 || len(injected) != 0 {
+					t.Fatalf("dropped completion recovered: got=%d retry=%d injected=%d", len(got), len(retry), len(injected))
+				}
+				if delivered := countKind(jobstore.EventWatchSendDelivered); delivered != 0 {
+					t.Fatalf("dropped completion delivered %d times", delivered)
+				}
+				if root.peekNotifications() != 0 {
+					t.Fatal("confirmed exclusion queued a diagnostic notification")
+				}
+				return
+			}
+			requirePending(1)
+			if dropped := countKind(jobstore.EventWatchSendDropped); dropped != 0 {
+				t.Fatalf("uncertain completion drops = %d, want 0", dropped)
+			}
+			if root.peekNotifications() != 0 {
+				t.Fatal("uncertain completion queued a diagnostic notification")
+			}
+			if len(retry) != 1 || retry[0].WatchSend == nil || retry[0].WatchSend.Key.WatchID != result.WatchID {
+				t.Fatalf("uncertain completion retries = %#v, want its token once", retry)
+			}
+			// Another uncertain read keeps the same completion pending and
+			// returns one retry token, not duplicate deliveries or notices.
+			root.requeueJobNotifications(retry)
+			peer.failNext = true
+			got, retry, injected = root.filterDeliverableJobNotifications(root.drainJobNotifications())
+			if len(got) != 0 || len(injected) != 0 || len(retry) != 1 {
+				t.Fatalf("repeated uncertain read: got=%d retry=%d injected=%d", len(got), len(retry), len(injected))
+			}
+			requirePending(1)
+			// Once membership is confirmed, the held token renders and settles once.
+			root.requeueJobNotifications(retry)
+			peer.setAllowed(ref, true)
+			got, retry, injected = root.filterDeliverableJobNotifications(root.drainJobNotifications())
+			if len(got) != 1 || len(retry) != 0 || len(injected) != 0 {
+				t.Fatalf("recovered completion: got=%d retry=%d injected=%d", len(got), len(retry), len(injected))
+			}
+			if got[0].Watch.state.TriggerIdentity != identity || got[0].Notification.WatchSendFrame == "" {
+				t.Fatalf("recovered completion = %+v", got[0].Watch.state)
+			}
+			if err := got[0].Watch.settle(); err != nil {
+				t.Fatalf("settle recovered completion: %v", err)
+			}
+			requirePending(0)
+			if delivered := countKind(jobstore.EventWatchSendDelivered); delivered != 1 {
+				t.Fatalf("completion delivered records = %d, want 1", delivered)
+			}
+			if dropped := countKind(jobstore.EventWatchSendDropped); dropped != 0 {
+				t.Fatalf("completion drops = %d, want 0", dropped)
+			}
+			if root.peekNotifications() != 0 {
+				t.Fatal("recovered completion queued an extra notification")
+			}
+			if got, retry, injected = root.filterDeliverableJobNotifications(root.drainJobNotifications()); len(got)+len(retry)+len(injected) != 0 {
+				t.Fatalf("settled completion replayed: got=%d retry=%d injected=%d", len(got), len(retry), len(injected))
+			}
+		})
 	}
 }
 

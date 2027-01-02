@@ -21,6 +21,14 @@ test("SessionActor uses actor kind to select the supplied speaker identity", () 
   );
   expect(screen.queryByText(speaker)).toBeNull();
 
+  const globalSender = screen.getByRole("link").textContent;
+  rerender(
+    <UserMessageView item={{ ...base, actor: { kind: "manager", managerRef, projectManager: true } }} name={speaker} />,
+  );
+  const projectSender = screen.getByRole("link", { name: new RegExp(managerRef) });
+  expect(projectSender.getAttribute("href")).toBe("/s/local%3Amanager-origin");
+  expect(projectSender.textContent).not.toBe(globalSender);
+
   rerender(<UserMessageView item={{ ...base, actor: { kind: "manager" } }} name={speaker} />);
   expect(screen.queryByRole("link")).toBeNull();
   expect(screen.queryByText(speaker)).toBeNull();

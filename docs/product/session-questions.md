@@ -205,8 +205,13 @@ complete, untruncated, and the only question in the observed set. Otherwise it
 reads every named ask's canonical content before answering.
 
 `thread/status/changed` carries `askPending` and `awaitingAnswer` with each
-status, so an open client shows and clears a wait without a read. An older
-daemon omits them, which means "no update", never "no question". The browser
+status, so an open client shows and clears a wait without a read. While a
+native ask is pending, `pendingQuestionId` identifies that revision of the
+pending set without including question text. [Manager watches](../internals/managers.md#roster-watch)
+use it to recognize the same question on reconnect.
+
+An older daemon may omit the wait flags. This means "no update", never
+"no question". The browser
 takes such a frame as a reason for one read of an open or watched session when
 the status changes to `awaiting`, or changes while the page still shows a wait
 and the session has not shut down. The read brings the question, or takes away

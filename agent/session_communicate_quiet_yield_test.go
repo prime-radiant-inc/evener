@@ -1761,8 +1761,9 @@ func TestManagerRequestAllBranches(t *testing.T) {
 		{"delegate", `{"prompt":"sentinel","hub":{"cwd":"/workspace","model":"fake/model","watch":{"events":[],"completion":true}}}`, `{"prompt":"sentinel"}`},
 		{"job_stop", `{"hub":{"mode":"shutdown","arguments":{"ref":"local:worker"}}}`, `{"job_id":"job_worker"}`},
 		{"session_control", `{"action":"rename","arguments":{"ref":"local:worker","name":"sentinel"}}`, ""},
+		{"schedule", `{"action":"list"}`, ""},
 	}
-	for _, mode := range []string{"all", "read-only", "control-only", "none", "denied", "ordinary"} {
+	for _, mode := range []string{"all", "project", "read-only", "control-only", "none", "denied", "ordinary"} {
 		t.Run(mode, func(t *testing.T) {
 			allowed := []string(nil)
 			switch mode {
@@ -1777,6 +1778,7 @@ func TestManagerRequestAllBranches(t *testing.T) {
 			adapter.script("root", func(llm.Request) llm.Response { return agenttest.FinalResponse("capture") })
 			root := newManagerPromptRoot(t, adapter, func(cfg *SessionConfig) {
 				cfg.Manager = mode != "ordinary"
+				cfg.ProjectManager = mode == "project"
 				cfg.spawn.allowedToolNames = allowed
 				if mode == "denied" {
 					for _, tc := range cases {
@@ -1784,6 +1786,8 @@ func TestManagerRequestAllBranches(t *testing.T) {
 					}
 				}
 			})
+			data, _ := root.buildPromptData(root.env)
+			checkPromptInput(t, "ProjectManager", data.ProjectManager, mode == "project")
 			if _, err := root.ProcessInput(t.Context(), "capture", nil); err != nil {
 				t.Fatal(err)
 			}
@@ -1814,8 +1818,9 @@ func TestManagerRequestAllBranches(t *testing.T) {
 				t.Run(tc.name, func(t *testing.T) {
 					index := slices.IndexFunc(req.Tools, func(td llm.ToolDefinition) bool { return td.Name == tc.name })
 					want := mode != "denied" && (allowed == nil || slices.Contains(allowed, tc.name)) && (mode != "ordinary" || tc.ordinary != "")
-					if (index >= 0) != want {
-						t.Fatalf("advertised=%t, want %t", index >= 0, want)
+					registered := root.reg.Get(tc.name) != nil
+					if (index >= 0) != want || registered != want {
+						t.Fatalf("advertised=%t, registered=%t, want %t", index >= 0, registered, want)
 					}
 					var params map[string]any
 					if index >= 0 && !root.isDeferredTool(tc.name) {
@@ -1840,10 +1845,9 @@ func TestManagerRequestAllBranches(t *testing.T) {
 						args["intent"] = "sentinel"
 						return compiled.Validate(args)
 					}
-					if err := validate(tc.manager); mode != "ordinary" && err != nil {
-						t.Errorf("advertised schema rejects implemented Manager branch: %v", err)
-					} else if mode == "ordinary" && err == nil {
-						t.Error("ordinary request advertises Manager branch")
+					manager := mode != "ordinary" && (mode != "project" || tc.name != "delegate")
+					if err := validate(tc.manager); (err == nil) != manager {
+						t.Errorf("Manager branch accepted=%t, want %t: %v", err == nil, manager, err)
 					}
 					if tc.ordinary != "" {
 						// These directly registered reads are absent from the provider

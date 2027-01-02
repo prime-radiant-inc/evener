@@ -2349,17 +2349,20 @@ public struct SessionActivitySummary: Codable, Hashable, Sendable {
 public struct SessionActor: Codable, Hashable, Sendable {
     public var kind: String
     public var managerRef: String
+    public var projectManager: Bool
     public var agentRef: String
     public var agentSessionId: String
 
     public init(
         kind: String = "",
         managerRef: String = "",
+        projectManager: Bool = false,
         agentRef: String = "",
         agentSessionId: String = ""
     ) {
         self.kind = kind
         self.managerRef = managerRef
+        self.projectManager = projectManager
         self.agentRef = agentRef
         self.agentSessionId = agentSessionId
     }
@@ -2367,6 +2370,7 @@ public struct SessionActor: Codable, Hashable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case kind
         case managerRef
+        case projectManager
         case agentRef
         case agentSessionId
     }
@@ -2379,6 +2383,7 @@ public struct SessionActor: Codable, Hashable, Sendable {
         let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
         self.kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? ""
         self.managerRef = try container.decodeIfPresent(String.self, forKey: .managerRef) ?? ""
+        self.projectManager = try container.decodeIfPresent(Bool.self, forKey: .projectManager) ?? false
         self.agentRef = try container.decodeIfPresent(String.self, forKey: .agentRef) ?? ""
         self.agentSessionId = try container.decodeIfPresent(String.self, forKey: .agentSessionId) ?? ""
     }
@@ -2388,6 +2393,9 @@ public struct SessionActor: Codable, Hashable, Sendable {
         try container.encode(self.kind, forKey: .kind)
         if !self.managerRef.isEmpty {
             try container.encode(self.managerRef, forKey: .managerRef)
+        }
+        if self.projectManager {
+            try container.encode(self.projectManager, forKey: .projectManager)
         }
         if !self.agentRef.isEmpty {
             try container.encode(self.agentRef, forKey: .agentRef)
@@ -4229,6 +4237,8 @@ public struct SessionOperationRequest: Codable, Hashable, Sendable {
     public var message: SessionMessageRequest?
     public var spawn: SessionSpawnRequest?
     public var projects: ProjectRosterParams?
+    /// WatchTargets rechecks queued observations on the bound runtime connection.
+    public var watchTargets: [String]
 
     public init(
         discover: ThreadListParams? = nil,
@@ -4250,7 +4260,8 @@ public struct SessionOperationRequest: Codable, Hashable, Sendable {
         peers: SessionPeersRequest? = nil,
         message: SessionMessageRequest? = nil,
         spawn: SessionSpawnRequest? = nil,
-        projects: ProjectRosterParams? = nil
+        projects: ProjectRosterParams? = nil,
+        watchTargets: [String] = []
     ) {
         self.discover = discover
         self.read = read
@@ -4272,6 +4283,7 @@ public struct SessionOperationRequest: Codable, Hashable, Sendable {
         self.message = message
         self.spawn = spawn
         self.projects = projects
+        self.watchTargets = watchTargets
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -4295,6 +4307,7 @@ public struct SessionOperationRequest: Codable, Hashable, Sendable {
         case message
         case spawn
         case projects
+        case watchTargets
     }
 
     public init(from decoder: any Decoder) throws {
@@ -4323,6 +4336,7 @@ public struct SessionOperationRequest: Codable, Hashable, Sendable {
         self.message = try container.decodeIfPresent(SessionMessageRequest.self, forKey: .message)
         self.spawn = try container.decodeIfPresent(SessionSpawnRequest.self, forKey: .spawn)
         self.projects = try container.decodeIfPresent(ProjectRosterParams.self, forKey: .projects)
+        self.watchTargets = try container.decodeIfPresent([String].self, forKey: .watchTargets) ?? []
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -4347,6 +4361,9 @@ public struct SessionOperationRequest: Codable, Hashable, Sendable {
         try container.encodeIfPresent(self.message, forKey: .message)
         try container.encodeIfPresent(self.spawn, forKey: .spawn)
         try container.encodeIfPresent(self.projects, forKey: .projects)
+        if !self.watchTargets.isEmpty {
+            try container.encode(self.watchTargets, forKey: .watchTargets)
+        }
     }
 }
 
@@ -4372,6 +4389,8 @@ public struct SessionOperationResponse: Codable, Hashable, Sendable {
     public var message: SessionMessageResponse?
     public var projects: ProjectRosterResponse?
     public var followUps: [SessionStatusFollowUp]
+    /// WatchTargets contains only refs the caller can still observe.
+    public var watchTargets: [String]
 
     public init(
         actor: SessionActor = SessionActor(),
@@ -4394,7 +4413,8 @@ public struct SessionOperationResponse: Codable, Hashable, Sendable {
         peers: SessionPeersResponse? = nil,
         message: SessionMessageResponse? = nil,
         projects: ProjectRosterResponse? = nil,
-        followUps: [SessionStatusFollowUp] = []
+        followUps: [SessionStatusFollowUp] = [],
+        watchTargets: [String] = []
     ) {
         self.actor = actor
         self.discover = discover
@@ -4417,6 +4437,7 @@ public struct SessionOperationResponse: Codable, Hashable, Sendable {
         self.message = message
         self.projects = projects
         self.followUps = followUps
+        self.watchTargets = watchTargets
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -4441,6 +4462,7 @@ public struct SessionOperationResponse: Codable, Hashable, Sendable {
         case message
         case projects
         case followUps
+        case watchTargets
     }
 
     public init(from decoder: any Decoder) throws {
@@ -4470,6 +4492,7 @@ public struct SessionOperationResponse: Codable, Hashable, Sendable {
         self.message = try container.decodeIfPresent(SessionMessageResponse.self, forKey: .message)
         self.projects = try container.decodeIfPresent(ProjectRosterResponse.self, forKey: .projects)
         self.followUps = try container.decodeIfPresent([SessionStatusFollowUp].self, forKey: .followUps) ?? []
+        self.watchTargets = try container.decodeIfPresent([String].self, forKey: .watchTargets) ?? []
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -4496,6 +4519,9 @@ public struct SessionOperationResponse: Codable, Hashable, Sendable {
         try container.encodeIfPresent(self.projects, forKey: .projects)
         if !self.followUps.isEmpty {
             try container.encode(self.followUps, forKey: .followUps)
+        }
+        if !self.watchTargets.isEmpty {
+            try container.encode(self.watchTargets, forKey: .watchTargets)
         }
     }
 }
@@ -6037,21 +6063,25 @@ public struct SessionTasksResponse: Codable, Hashable, Sendable {
 
 public struct SessionToolsInput: Codable, Hashable, Sendable {
     public var callerRef: String
+    public var projectManager: Bool
     public var method: String
     public var params: JSONValue
 
     public init(
         callerRef: String = "",
+        projectManager: Bool = false,
         method: String = "",
         params: JSONValue = .null
     ) {
         self.callerRef = callerRef
+        self.projectManager = projectManager
         self.method = method
         self.params = params
     }
 
     private enum CodingKeys: String, CodingKey {
         case callerRef
+        case projectManager
         case method
         case params
     }
@@ -6063,6 +6093,7 @@ public struct SessionToolsInput: Codable, Hashable, Sendable {
         }
         let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
         self.callerRef = try container.decodeIfPresent(String.self, forKey: .callerRef) ?? ""
+        self.projectManager = try container.decodeIfPresent(Bool.self, forKey: .projectManager) ?? false
         self.method = try container.decodeIfPresent(String.self, forKey: .method) ?? ""
         self.params = try container.decodeIfPresent(JSONValue.self, forKey: .params) ?? .null
     }
@@ -6070,6 +6101,9 @@ public struct SessionToolsInput: Codable, Hashable, Sendable {
     public func encode(to encoder: any Encoder) throws {
         var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(self.callerRef, forKey: .callerRef)
+        if self.projectManager {
+            try container.encode(self.projectManager, forKey: .projectManager)
+        }
         try container.encode(self.method, forKey: .method)
         try container.encode(self.params, forKey: .params)
     }

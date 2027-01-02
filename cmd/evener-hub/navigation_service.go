@@ -1808,7 +1808,7 @@ func (e *navigationFingerprintEncoder) writeSessionSummaryWithoutChildren(ctx co
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	e.writeStructHeader(41)
+	e.writeStructHeader(42)
 	if err := e.writeString(ctx, value.Ref); err != nil {
 		return err
 	}
@@ -1831,6 +1831,7 @@ func (e *navigationFingerprintEncoder) writeSessionSummaryWithoutChildren(ctx co
 		return err
 	}
 	e.writeBool(value.Manager)
+	e.writeBool(value.ProjectManager)
 	if err := e.writeString(ctx, value.Branch); err != nil {
 		return err
 	}
@@ -2533,6 +2534,19 @@ func (s webNavigationSource) Capture(ctx context.Context, generation string, now
 	inputs := navigationBuildInputsFromTreeSnapshot(generation, 0, tree, s.web.apiTreeSources(), attention, snapshot.live, favoriteView, projectFavoritePresentation(favoriteView), sections, assignments, snapshot.acpThreadIDs)
 	inputs.SessionSeen = seen
 	inputs.SessionProjects = snapshot.recordedSessionProjects()
+	inputs.OrdinarySubagents = hubcore.RunningSubagentIDs(snapshot.live)
+	for _, meta := range snapshot.metas {
+		if meta.Manager {
+			delete(inputs.OrdinarySubagents, meta.ID)
+		} else if meta.IsSubagent {
+			inputs.OrdinarySubagents[meta.ID] = true
+		}
+	}
+	for _, entry := range snapshot.live {
+		if entry.Manager {
+			delete(inputs.OrdinarySubagents, entry.SessionID)
+		}
+	}
 	inputs.DeletesChildren = snapshot.deletesChildren
 	for _, ref := range snapshot.remoteRenameable {
 		inputs.Renameable[ref] = true

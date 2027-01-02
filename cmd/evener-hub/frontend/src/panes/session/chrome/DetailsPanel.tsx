@@ -59,6 +59,8 @@ import {
   SessionUsageGroup,
   sessionDetailRow,
   sessionGitRows,
+  sessionManagerLabel,
+  sessionManagerScope,
 } from "./SessionAboutParts";
 import { modelLabel } from "./statusFormat";
 import { useSessionHost } from "./useSessionHost";
@@ -340,6 +342,7 @@ export function DetailsPanelBody({
     awaitingAnswer: model.awaitingAnswer,
   });
   const stateLabel = model.status.type === "notLoaded" ? "Not loaded" : STATE_LABELS[cadence];
+  const managerScope = sessionManagerScope(model.manager, model.projectManager);
   const sessionRows = [
     sessionDetailRow(
       "State",
@@ -354,7 +357,11 @@ export function DetailsPanelBody({
       <SessionModelValue label={modelLabel(model.modelProvider, model.model)} effort={effort} />,
       { testId: "session-details-model", mono: true },
     ),
-    model.manager ? sessionDetailRow("Role", "Manager", { testId: "session-details-manager" }) : null,
+    managerScope
+      ? sessionDetailRow("Role", <span data-scope={managerScope}>{sessionManagerLabel(managerScope)}</span>, {
+          testId: "session-details-manager",
+        })
+      : null,
   ];
 
   const launchRows = [

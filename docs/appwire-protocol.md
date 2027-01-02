@@ -196,6 +196,28 @@ authoritative empty inventory. Neither permits controller catalog fallback.
 `evener/command/list` remains controller-wide discovery for the separate palette;
 `evener/spawn/slashCatalog` supplies target-scoped pre-session discovery.
 
+## Manager scope
+
+On `thread/start`, omit both flags for an ordinary session. Send `manager: true`
+for a Global Manager and add `projectManager: true` for a Project Manager.
+The hub rejects `projectManager: true` on its own and Manager starts with an
+external ACP harness. Resume, restart and Clear keep the session's role and
+scope. Read them from `thread.evener.manager` and `thread.evener.projectManager`
+or from `manager` and `project_manager` on a navigation row.
+
+The bound runtime reports the caller's role and scope. A Global Manager can
+supervise both kinds of Manager. The hub admits a Project Manager's operations
+only for ordinary sessions in the same current Evener project, including on
+connected hosts. A direct ref, cursor or previous subscription grants no
+authority. `watchTargets` rechecks queued observations before delivery.
+The hub checks [scheduled work](product/scheduled-jobs.md#project-managers)
+against the actual targets and retains the project on restricted attempts.
+
+For Manager input, `actor.managerRef` identifies the authenticated sender and
+`actor.projectManager` records its scope in waiting and recorded messages.
+The hub supplies these fields via the private binding and peer bridge.
+See [Manager sessions](internals/managers.md) for target and watch behavior.
+
 ## Request methods
 
 `Scope` is which binaries expose the method: **both** (hub and daemon), **hub**
@@ -211,8 +233,8 @@ no router (reserved).
 | `ping` | connection | [EmptyParams](#emptyparams) | [EmptyResponse](#emptyresponse) | Connection keepalive, answered directly before the initialize gate (the browser's app-level heartbeat). |
 | `evener/hub/session-tools/identify` | connection | [SessionToolsPeerParams](#sessiontoolspeerparams) | [SessionToolsPeerResponse](#sessiontoolspeerresponse) | Private peer identity exchange on an authenticated, negotiated hub bridge; a hub ID is not a credential. |
 | `evener/runtime/session/bind` | connection | [SessionBinding](#sessionbinding) | [SessionBinding](#sessionbinding) | Private authenticated hub-to-runtime binding, accepted only by explicitly installed daemon handlers after initialize. |
-| `evener/runtime/session/state` | connection | [SessionRuntimeRequest](#sessionruntimerequest) | [ManagerView](#managerview) | Private reverse request on a bound runtime connection, reads the session's own start-time Manager property. |
-| `evener/runtime/session/invoke` | connection | [SessionRuntimeRequest](#sessionruntimerequest) | [SessionOperationResponse](#sessionoperationresponse) | Private reverse request on a current Manager binding for one typed discovery, read, create, input, control or stop operation. |
+| `evener/runtime/session/state` | connection | [SessionRuntimeRequest](#sessionruntimerequest) | [ManagerView](#managerview) | Private reverse request on a bound runtime connection to read the session's start-time Manager role and scope. |
+| `evener/runtime/session/invoke` | connection | [SessionRuntimeRequest](#sessionruntimerequest) | [SessionOperationResponse](#sessionoperationresponse) | Private reverse request for one typed session operation on the current binding. The hub checks the caller's grants, including Manager scope for supervision, queued watch targets and schedules. |
 | `evener/runtime/session/watch` | connection | [SessionRuntimeRequest](#sessionruntimerequest) | [EmptyResponse](#emptyresponse) | Private reverse request for a Manager observation lease through the Manager's bound hub and shared subscriptions for local or remote targets, with initial snapshot, live events and accepted-terminal completion. |
 | `evener/runtime/session/unwatch` | connection | [SessionRuntimeRequest](#sessionruntimerequest) | [EmptyResponse](#emptyresponse) | Private reverse request, detaches one Manager observation lease from its bound connection. |
 | `evener/runtime/session/cancel` | connection | [SessionRuntimeCancel](#sessionruntimecancel) | [EmptyResponse](#emptyresponse) | Private reverse request, cancels the identified negative requestId on this authenticated binding. Available at operation capacity, completed calls are no-ops. |
@@ -1400,6 +1422,7 @@ Underlying Go kind: `string` (no struct fields).
 | `pendingAsk` | \*[appwire.PendingAskState](#pendingaskstate) | yes |  |
 | `latestExecutionTurnId` | string | yes |  |
 | `manager` | bool | yes |  |
+| `projectManager` | bool | yes |  |
 | `sessionSpawning` | bool | yes |  |
 | `disableMemory` | bool | yes |  |
 | `nonInteractive` | bool | yes |  |
@@ -3366,6 +3389,7 @@ Underlying Go kind: `struct` (no struct fields).
 | `ref` | string |  |  |
 | `instanceId` | string |  |  |
 | `manager` | bool | yes |  |
+| `projectManager` | bool | yes |  |
 
 
 ### `MarketplaceAddParams`
@@ -4895,6 +4919,7 @@ Underlying Go kind: `string` (no struct fields).
 |-------|---------|-----------|----------|
 | `kind` | string |  |  |
 | `managerRef` | string | yes |  |
+| `projectManager` | bool | yes |  |
 | `agentRef` | string | yes |  |
 | `agentSessionId` | string | yes |  |
 
@@ -5257,6 +5282,7 @@ Underlying Go kind: `string` (no struct fields).
 | `message` | \*[appwire.SessionMessageRequest](#sessionmessagerequest) | yes |  |
 | `spawn` | \*[appwire.SessionSpawnRequest](#sessionspawnrequest) | yes |  |
 | `projects` | \*[appwire.ProjectRosterParams](#projectrosterparams) | yes |  |
+| `watchTargets` | []string | yes |  |
 
 
 ### `SessionOperationResponse`
@@ -5284,6 +5310,7 @@ Underlying Go kind: `string` (no struct fields).
 | `message` | \*[appwire.SessionMessageResponse](#sessionmessageresponse) | yes |  |
 | `projects` | \*[appwire.ProjectRosterResponse](#projectrosterresponse) | yes |  |
 | `followUps` | [][appwire.SessionStatusFollowUp](#sessionstatusfollowup) | yes |  |
+| `watchTargets` | []string | yes |  |
 
 
 ### `SessionOwnedDelegateStopParams`
@@ -5606,6 +5633,7 @@ Underlying Go kind: `string` (no struct fields).
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `callerRef` | string |  |  |
+| `projectManager` | bool | yes |  |
 | `method` | string |  |  |
 | `params` | jsontext.Value |  |  |
 
@@ -6476,6 +6504,7 @@ Underlying Go kind: `string` (no struct fields).
 | `nonInteractive` | \*bool | yes |  |
 | `launchOverrides` | \*[appwire.LaunchConfigLayer](#launchconfiglayer) | yes |  |
 | `manager` | bool | yes |  |
+| `projectManager` | bool | yes |  |
 | `configOptions` | [][appwire.HarnessConfigOptionChoice](#harnessconfigoptionchoice) | yes |  |
 | `clientMutationId` | string | yes |  |
 
@@ -6516,6 +6545,7 @@ Underlying Go kind: `string` (no struct fields).
 | `status` | [appwire.ThreadStatus](#threadstatus) |  |  |
 | `failedToolCalls` | \*int | yes |  |
 | `askPending` | \*bool | yes |  |
+| `pendingQuestionId` | string | yes |  |
 | `awaitingAnswer` | \*bool | yes |  |
 | `capabilities` | \*[appwire.ThreadCapabilities](#threadcapabilities) | yes |  |
 | `activeTurnId` | string | yes |  |

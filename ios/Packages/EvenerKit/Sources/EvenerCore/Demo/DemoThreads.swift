@@ -97,7 +97,8 @@ extension DemoWorld {
                     ? PendingAskState(version: 1, instanceId: session.id, revision: session.askRevision,
                                       calls: session.pendingAskCalls, bootGeneration: session.bootGeneration)
                     : nil,
-                manager: session.manager, ref: session.ref, instanceId: session.instanceID,
+                manager: session.manager, projectManager: session.projectManager,
+                ref: session.ref, instanceId: session.instanceID,
                 parentRef: (session.parentID ?? session.forkedFromID).map { "\(DemoValue.localSource):\($0)" } ?? "",
                 kind: session.threadKind,
                 profile: session.model.provider,

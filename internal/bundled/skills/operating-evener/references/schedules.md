@@ -6,6 +6,10 @@ Exact behavior of scheduled jobs: the file format, run outcomes, and saved state
 
 A Manager session has the `schedule` tool: `list`, `get`, `create`, `update`, `delete`, `run_now`, and `runs`. `update` replaces the whole definition, so `get` the job first and resubmit every value that should stay. Omitted settings return to their defaults.
 
+A Project Manager can manage jobs on its own hub that target ordinary sessions in its current Evener project, whoever created them. Use the session ref for a connected host. For `fresh` or `sticky`, the launch directory must be local and in the project. A sticky job's saved session must qualify too. An unreachable session is not a deleted one.
+
+The hub sets `[project]` on `create` and `update`. The job keeps that project after the Manager exits or `state.json` resets. A Project Manager's `run_now` restricts just the attempt and leaves the next scheduled time alone. Missing history or an unavailable job can mean the hub cannot confirm its targets. Ask a Global Manager or the operator to change projects.
+
 Any other session on the hub's machine writes a TOML file. The hub picks up new and changed files on its own.
 
 ```toml
@@ -72,6 +76,7 @@ The hub checks every 5 seconds, and each job has at most one active run.
 | Situation | What the hub does |
 | --- | --- |
 | The previous run is still going | Records `skipped` (`overlap_skip`) |
+| The target no longer belongs to the saved project | Records `skipped` (`project_mismatch`); check the session and launch directory before the next slot |
 | The session is waiting on the user's answer | Leaves the question open and waits (`queued_behind_ask`) until the session is idle or `grace` runs out |
 | The session has queued input, a pending approval, or an unprocessed change | Waits within `grace` (`target_busy`) |
 | The session is busy with an ordinary turn and nothing waits on the user | Interrupts that turn and sends the scheduled prompt |

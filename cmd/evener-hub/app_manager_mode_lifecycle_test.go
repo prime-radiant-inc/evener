@@ -13,6 +13,12 @@ import (
 )
 
 func TestManagerModeClearColdRead(t *testing.T) {
+	t.Run("global", func(t *testing.T) { checkManagerModeClearColdRead(t, false) })
+	t.Run("project", func(t *testing.T) { checkManagerModeClearColdRead(t, true) })
+}
+
+func checkManagerModeClearColdRead(t *testing.T, project bool) {
+	t.Helper()
 	f := &daemonRetirementProcessFixture{t: t, cfg: DefaultConfig(), params: map[string]appwire.TurnStartParams{}, turnMutations: map[string]string{}}
 	f.setupRoots(t)
 	f.stateDir = filepath.Join(f.root, "manager-0123456789")
@@ -29,8 +35,11 @@ func TestManagerModeClearColdRead(t *testing.T) {
 	before := f.handleCount()
 	launchCtx, cancel := context.WithTimeout(t.Context(), f.watchdogBudget())
 	defer cancel()
-	request := f.launchRequest()
-	request.Manager = true
+	base := f.launchRequest()
+	plan := localSpawnPlan{resolved: base.Resolved, workingDir: base.WorkingDir}
+	plan.modelRef.Provider = base.Provider
+	request := spawnRequestForPlan(hubcore.WebConfig{}, appwire.ThreadStartParams{Manager: true, ProjectManager: project}, plan)
+	request.StateDir, request.RunDir = base.StateDir, base.RunDir
 	entry, err := f.hub.Spawn(launchCtx, request)
 	if err != nil {
 		t.Fatal(err)
@@ -58,7 +67,7 @@ func TestManagerModeClearColdRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !initial.Thread.Evener.Manager {
+	if !initial.Thread.Evener.Manager || initial.Thread.Evener.ProjectManager != project {
 		t.Fatalf("start flag absent from live projection: %+v", initial.Thread.Evener)
 	}
 	turn, err := f.startMutation("manager-fork-seed")
@@ -96,15 +105,15 @@ func TestManagerModeClearColdRead(t *testing.T) {
 	if cleared.Thread.Evener.Ref != ref {
 		t.Fatalf("Clear ref = %q, want %q", cleared.Thread.Evener.Ref, ref)
 	}
-	if !cleared.Thread.Evener.Manager {
+	if !cleared.Thread.Evener.Manager || cleared.Thread.Evener.ProjectManager != project {
 		t.Fatalf("Clear lost Manager: %+v", cleared.Thread.Evener)
 	}
 	meta, err := schema.LoadSessionMeta(f.stateDir, instance)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if meta.ID != instance || !meta.Manager {
-		t.Fatalf("persisted ID/Manager = %q/%t, want %q/true", meta.ID, meta.Manager, instance)
+	if meta.ID != instance || !meta.Manager || meta.ProjectManager != project {
+		t.Fatalf("persisted ID/role = %q/%t/%t, want %q/true/%t", meta.ID, meta.Manager, meta.ProjectManager, instance, project)
 	}
 	roster.Refresh()
 	for _, includeTurns := range []bool{false, true} {
@@ -133,7 +142,7 @@ func TestManagerModeClearColdRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if selectedBefore.Thread.Evener.Ref != ref || selectedBefore.Thread.Evener.InstanceID != instance || !selectedBefore.Thread.Evener.Manager {
+	if selectedBefore.Thread.Evener.Ref != ref || selectedBefore.Thread.Evener.InstanceID != instance || !selectedBefore.Thread.Evener.Manager || selectedBefore.Thread.Evener.ProjectManager != project {
 		t.Fatalf("current instance alias before second Clear = %+v", selectedBefore.Thread.Evener)
 	}
 	second, err := client.ThreadClear(t.Context(), appwire.ThreadClearParams{Ref: ref, ClientMutationID: "manager-clear-again", ExpectedInstanceID: instance})
@@ -141,7 +150,7 @@ func TestManagerModeClearColdRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	currentInstance := second.Thread.Evener.InstanceID
-	if currentInstance == "" || currentInstance == instance || second.Thread.Evener.Ref != ref || !second.Thread.Evener.Manager {
+	if currentInstance == "" || currentInstance == instance || second.Thread.Evener.Ref != ref || !second.Thread.Evener.Manager || second.Thread.Evener.ProjectManager != project {
 		t.Fatalf("second Clear projection = %+v, previous instance %q", second.Thread.Evener, instance)
 	}
 	roster.Refresh()
@@ -155,14 +164,14 @@ func TestManagerModeClearColdRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if liveRead.Thread.Evener.Ref != ref || liveRead.Thread.Evener.InstanceID != currentInstance || !liveRead.Thread.Evener.Manager {
+	if liveRead.Thread.Evener.Ref != ref || liveRead.Thread.Evener.InstanceID != currentInstance || !liveRead.Thread.Evener.Manager || liveRead.Thread.Evener.ProjectManager != project {
 		t.Fatalf("live alias after second Clear = %+v, want instance %s", liveRead.Thread.Evener, currentInstance)
 	}
 	selected, err := aliasClient.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: "local:" + instance, Subscribe: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if selected.Thread.Evener.Ref != "local:"+instance || selected.Thread.Evener.InstanceID != instance || !selected.Thread.Evener.Manager {
+	if selected.Thread.Evener.Ref != "local:"+instance || selected.Thread.Evener.InstanceID != instance || !selected.Thread.Evener.Manager || selected.Thread.Evener.ProjectManager != project {
 		t.Fatalf("historical sibling was rerouted after second Clear: %+v", selected.Thread.Evener)
 	}
 	if err := client.ThreadShutdown(t.Context(), appwire.ThreadShutdownParams{Ref: ref}); err != nil {
@@ -190,7 +199,7 @@ func TestManagerModeClearColdRead(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if read.Thread.Evener.Ref != selected.ref || read.Thread.Evener.InstanceID != selected.instance || !read.Thread.Evener.Manager {
+		if read.Thread.Evener.Ref != selected.ref || read.Thread.Evener.InstanceID != selected.instance || !read.Thread.Evener.Manager || read.Thread.Evener.ProjectManager != project {
 			t.Errorf("cold read %s = %+v, want instance %s as %s with Manager", selected.requested, read.Thread.Evener, selected.instance, selected.ref)
 		}
 	}
@@ -208,7 +217,7 @@ func TestManagerModeClearColdRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if forked.Thread.Evener.Manager {
+	if forked.Thread.Evener.Manager || forked.Thread.Evener.ProjectManager {
 		t.Fatalf("fork inherited Manager: %+v", forked.Thread.Evener)
 	}
 	const legacyID = "02wMz5Txv1C3Hut0M8GCeB"
@@ -217,7 +226,7 @@ func TestManagerModeClearColdRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	legacy, err := cold.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: "local:" + legacyID})
-	if err != nil || legacy.Thread.Evener.Manager {
+	if err != nil || legacy.Thread.Evener.Manager || legacy.Thread.Evener.ProjectManager {
 		t.Fatalf("legacy session inherited Manager: %+v %v", legacy, err)
 	}
 
@@ -240,7 +249,7 @@ func TestManagerModeClearColdRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resumed.Thread.Evener.Ref != ref || resumed.Thread.Evener.InstanceID != currentInstance || !resumed.Thread.Evener.Manager {
+	if resumed.Thread.Evener.Ref != ref || resumed.Thread.Evener.InstanceID != currentInstance || !resumed.Thread.Evener.Manager || resumed.Thread.Evener.ProjectManager != project {
 		t.Fatalf("resumed projection = %+v", resumed.Thread.Evener)
 	}
 	if err := f.launchInitial(); err != nil {
@@ -251,7 +260,7 @@ func TestManagerModeClearColdRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if newRoot.Thread.Evener.Ref == ref || newRoot.Thread.Evener.Manager {
+	if newRoot.Thread.Evener.Ref == ref || newRoot.Thread.Evener.Manager || newRoot.Thread.Evener.ProjectManager {
 		t.Fatalf("new root inherited Manager: %+v", newRoot.Thread.Evener)
 	}
 }

@@ -71,6 +71,7 @@ type ComposeInput struct {
 	EventKindNames       []string
 	Policy               ToolPolicy
 	DelegationAllowance  int
+	ProjectManager       bool
 	PeerMessagingEnabled bool
 	// ApplyDelegateRoster publishes managerOnly (under mcp.Runtime.exclusionsMu)
 	// and writes the fresh capability roster onto def before delegate is
@@ -335,7 +336,26 @@ func (r *Runtime) composeDelegateTool(host Host, reg *tool.Registry, in ComposeI
 	base := r.ordinary[name]
 	registered := *base
 	ordinary := r.OrdinaryAvailable(in.ProfileDefs, name)
-	registered.Definition = DelegateDefinition(registered.Definition, ordinary)
+	if in.ProjectManager && !ordinary {
+		reg.Remove(name)
+		return
+	}
+	if !in.ProjectManager {
+		registered.Definition = DelegateDefinition(registered.Definition, ordinary)
+		registered.Execute = nil
+		registered.Exec = func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+			if _, ok := args["hub"]; ok {
+				if host.InlineDelegate(ctx) {
+					return nil, appwire.InvalidRequest("hub creation is unavailable for inline agents")
+				}
+				return r.CreateDelegate(ctx, host, args)
+			}
+			if !ordinary {
+				return nil, appwire.InvalidRequest("ordinary delegation is unavailable")
+			}
+			return base.Exec(ctx, env, args)
+		}
+	}
 	// Write the capability roster here on every rebuild so this schema stays
 	// aligned with the prompt roster.
 	if in.ApplyDelegateRoster != nil {
@@ -343,19 +363,6 @@ func (r *Runtime) composeDelegateTool(host Host, reg *tool.Registry, in ComposeI
 	}
 	registered.PreValidate = DelegatePrevalidator(base.Definition, registered.Definition, registered.PreValidate)
 	registered.Schema = nil
-	registered.Execute = nil
-	registered.Exec = func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-		if _, ok := args["hub"]; ok {
-			if host.InlineDelegate(ctx) {
-				return nil, appwire.InvalidRequest("hub creation is unavailable for inline agents")
-			}
-			return r.CreateDelegate(ctx, host, args)
-		}
-		if !ordinary {
-			return nil, appwire.InvalidRequest("ordinary delegation is unavailable")
-		}
-		return base.Exec(ctx, env, args)
-	}
 	_ = reg.Register(registered)
 }
 

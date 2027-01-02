@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -105,7 +106,7 @@ func TestDiscoveryRosterDoesNotLoadEveryMeta(t *testing.T) {
 	owner, _ := slimRosterFixture(t, roster)
 	loaded := recordPastMetaLoads(t)
 
-	result, err := owner.discover(context.Background(), appwire.ThreadListParams{Limit: page})
+	result, err := owner.discover(context.Background(), appwire.ManagerView{Manager: true}, appwire.ThreadListParams{Limit: page})
 	if err != nil {
 		t.Fatalf("discovery: %v", err)
 	}
@@ -119,6 +120,50 @@ func TestDiscoveryRosterDoesNotLoadEveryMeta(t *testing.T) {
 		if loaded.Count(thread.ID) != 1 {
 			t.Fatalf("returned row %s decoded %d meta.json files, want exactly 1", thread.ID, loaded.Count(thread.ID))
 		}
+	}
+}
+
+// The background refresh needs every saved row for navigation and project
+// membership. Only ordinary thread/list needs the full detail of its page.
+func TestRemoteRefreshUsesResidentSavedRows(t *testing.T) {
+	const total = 101
+	peer := testWebConfig(t, benchThreadListHub(t, 0, total))
+	saved := peer.Past.All()
+	oldest := saved[total-1]
+	writeReflectedHumanNoteSnapshot(t, oldest.StateDir, oldest.Row().ID, "note", oldest.Row().ID)
+	loaded := recordPastMetaLoads(t)
+	previous := readPersistedHumanNote
+	var notes atomic.Int32
+	readPersistedHumanNote = func(stateDir, sessionID string) (string, bool, error) {
+		notes.Add(1)
+		return previous(stateDir, sessionID)
+	}
+	t.Cleanup(func() { readPersistedHumanNote = previous })
+
+	controller, source := coldPeerController(t, peer, newExitedLocalRegistry())
+	web := NewWebServer(testWebConfig(t, hubcore.WebConfig{}))
+	web.sources = controller.sources
+	got := web.refreshRemoteThreadSnapshot(t.Context())
+	if !got.complete || len(got.threads) != total {
+		t.Fatalf("refresh complete = %v, rows = %d, want all %d", got.complete, len(got.threads), total)
+	}
+	for i, thread := range got.threads {
+		row := saved[i].Row()
+		if thread.Evener.Ref != "peer:"+row.ID || thread.CWD != row.WorkingDir || thread.Name == "" ||
+			thread.ProjectID == "" || thread.Status.Type != appwire.ThreadStatusNotLoaded || !thread.Evener.Capabilities.Rename {
+			t.Fatalf("refresh lost navigation facts for saved row %d (%s)", i, row.ID)
+		}
+	}
+	if meta, note := totalPastMetaLoads(loaded), notes.Load(); meta != 0 || note != 0 {
+		t.Errorf("refresh read %d meta.json and %d human notes for %d saved rows, want no detail reads", meta, note, total)
+	}
+
+	full, err := source.ListThreads(t.Context(), appwire.ThreadListParams{IncludeSubagents: true, Limit: discoveryRosterLimit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(full.Data) != total || full.Data[total-1].Evener.HumanNote != oldest.Row().ID {
+		t.Fatalf("ordinary thread/list lost detail for the last saved row %s", oldest.Row().ID)
 	}
 }
 
@@ -156,7 +201,7 @@ func TestDiscoveryFiltersRunOnRows(t *testing.T) {
 	}})
 	owner := &sessionOperations{cfg: cfg, sources: sources, server: server, relays: newHubRelay(server, cfg, sources)}
 
-	first, err := owner.discover(context.Background(), appwire.ThreadListParams{Limit: 2})
+	first, err := owner.discover(context.Background(), appwire.ManagerView{Manager: true}, appwire.ThreadListParams{Limit: 2})
 	if err != nil {
 		t.Fatalf("unfiltered discovery: %v", err)
 	}
@@ -170,7 +215,7 @@ func TestDiscoveryFiltersRunOnRows(t *testing.T) {
 		t.Fatalf("saved delegate status = %q, want %q from its daemon row", got, appwire.ThreadStatusRestartRequired)
 	}
 
-	statusFiltered, err := owner.discover(context.Background(), appwire.ThreadListParams{Limit: 2, Statuses: []string{appwire.ThreadStatusRestartRequired}})
+	statusFiltered, err := owner.discover(context.Background(), appwire.ManagerView{Manager: true}, appwire.ThreadListParams{Limit: 2, Statuses: []string{appwire.ThreadStatusRestartRequired}})
 	if err != nil {
 		t.Fatalf("status-filtered discovery: %v", err)
 	}
@@ -178,7 +223,7 @@ func TestDiscoveryFiltersRunOnRows(t *testing.T) {
 		t.Fatalf("status-filtered page = %v, want [%s]", got, delegate)
 	}
 
-	sourceFiltered, err := owner.discover(context.Background(), appwire.ThreadListParams{Limit: 2, SourceIDs: []string{appwire.LocalSourceID}})
+	sourceFiltered, err := owner.discover(context.Background(), appwire.ManagerView{Manager: true}, appwire.ThreadListParams{Limit: 2, SourceIDs: []string{appwire.LocalSourceID}})
 	if err != nil {
 		t.Fatalf("source-filtered discovery: %v", err)
 	}
@@ -338,7 +383,7 @@ func TestDiscoveryPageKeepsProjectIdentity(t *testing.T) {
 	sources := appsource.NewRegistry()
 	owner := &sessionOperations{cfg: cfg, sources: sources, server: server, relays: newHubRelay(server, cfg, sources)}
 
-	discovered, err := owner.discover(context.Background(), appwire.ThreadListParams{Limit: 10})
+	discovered, err := owner.discover(context.Background(), appwire.ManagerView{Manager: true}, appwire.ThreadListParams{Limit: 10})
 	if err != nil {
 		t.Fatalf("discovery: %v", err)
 	}
@@ -380,7 +425,7 @@ func TestFilteredLiveRowCostsNoDetailLoad(t *testing.T) {
 	owner := &sessionOperations{cfg: cfg, sources: sources, server: server, relays: newHubRelay(server, cfg, sources)}
 
 	loaded := recordPastMetaLoads(t)
-	result, err := owner.discover(context.Background(), appwire.ThreadListParams{Limit: 10, Statuses: []string{appwire.ThreadStatusNotLoaded}})
+	result, err := owner.discover(context.Background(), appwire.ManagerView{Manager: true}, appwire.ThreadListParams{Limit: 10, Statuses: []string{appwire.ThreadStatusNotLoaded}})
 	if err != nil {
 		t.Fatalf("discovery: %v", err)
 	}

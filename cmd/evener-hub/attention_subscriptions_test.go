@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"runtime"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/hubapi"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -32,6 +34,159 @@ func TestScopeWatchValidation(t *testing.T) {
 			t.Errorf("validSessionWatch(%+v) = %t, want %t", tc.request, got, tc.valid)
 		}
 	}
+}
+
+func setWatchRepository(source *testNavigationSource, repo string) {
+	source.mu.Lock()
+	defer source.mu.Unlock()
+	source.inputs.Tree.Projects = slices.Clone(source.inputs.Tree.Projects)
+	source.inputs.Tree.Projects[0].Repository = repo
+	source.revision++
+}
+
+func TestProjectManagerWatchTargets(t *testing.T) {
+	owner, _, _, global := managerReadFixture(t)
+	source := managerProjectFixture(t, owner)
+	project := global
+	project.ProjectManager = true
+	r := appwire.SessionOperationRequest{WatchTargets: []string{"remote:shared", "local:shared", "local:manager", "local:unknown"}}
+	check := func(view appwire.ManagerView, want ...string) {
+		t.Helper()
+		if got := managerInvoke(t, owner, view, r).WatchTargets; !slices.Equal(got, want) {
+			t.Fatalf("allowed targets = %v, want %v", got, want)
+		}
+	}
+	check(project, "remote:shared", "local:shared")
+	setWatchRepository(source, "")
+	check(project, "local:shared")
+	source.mu.Lock()
+	clone := source.inputs.SessionProjects["remote:shared"]
+	source.inputs.SessionProjects["remote:shared"] = source.inputs.SessionProjects["shared"]
+	source.inputs.Tree.Projects[1].Repository = ""
+	source.revision++
+	source.mu.Unlock()
+	check(project, "local:shared")
+	source.mu.Lock()
+	source.inputs.SessionProjects["remote:shared"] = clone
+	source.inputs.Tree.Projects[0].Repository, source.inputs.Tree.Projects[1].Repository = "example.org/repo", "example.org/repo"
+	source.inputs.Tree.Projects[1].Archived[0].Manager = true
+	source.revision++
+	source.mu.Unlock()
+	check(project, "local:shared")
+	project.Ref = "local:unknown"
+	check(project)
+	check(global, r.WatchTargets...)
+	global.Manager = false
+	if _, err := owner.Invoke(t.Context(), global, r); err == nil {
+		t.Fatal("non-Manager checked watch targets")
+	}
+}
+
+func TestProjectManagerWatchTargetsReportsUnavailableSnapshot(t *testing.T) {
+	owner, _, _, view := managerReadFixture(t)
+	source := managerProjectFixture(t, owner)
+	view.ProjectManager = true
+	r := appwire.SessionOperationRequest{WatchTargets: []string{"remote:shared"}}
+	unavailable := func(reason string) {
+		t.Helper()
+		if got, err := owner.Invoke(t.Context(), view, r); err == nil || len(got.WatchTargets) != 0 {
+			t.Fatalf("%s: allowed=%v err=%v", reason, got.WatchTargets, err)
+		}
+	}
+	source.mu.Lock()
+	source.err = context.DeadlineExceeded
+	source.revision++
+	source.mu.Unlock()
+	unavailable("unavailable snapshot")
+	source.mu.Lock()
+	source.err = nil
+	source.inputs.Sources = []hubapi.Source{{ID: "remote", Kind: "remote", Label: "Remote", Online: false}}
+	source.revision++
+	source.mu.Unlock()
+	unavailable("offline owner")
+	roster := appwire.SessionOperationRequest{WatchTargets: []string{"remote:shared", "local:shared"}}
+	if got := managerInvoke(t, owner, view, roster).WatchTargets; !slices.Equal(got, []string{"local:shared"}) {
+		t.Fatalf("available roster targets = %v", got)
+	}
+	for _, id := range []string{"remote:shared", "manager"} {
+		// An incomplete refresh retains the display row without project evidence.
+		source.mu.Lock()
+		source.inputs.Sources[0].Online = true
+		project := source.inputs.SessionProjects[id]
+		delete(source.inputs.SessionProjects, id)
+		source.revision++
+		source.mu.Unlock()
+		unavailable(id)
+		source.mu.Lock()
+		source.inputs.SessionProjects[id] = project
+		source.revision++
+		source.mu.Unlock()
+	}
+	if got := managerInvoke(t, owner, view, r).WatchTargets; !slices.Equal(got, r.WatchTargets) {
+		t.Fatalf("recovered snapshot: allowed=%v", got)
+	}
+	setWatchRepository(source, "")
+	if got := managerInvoke(t, owner, view, r).WatchTargets; len(got) != 0 {
+		t.Fatalf("different project: allowed=%v", got)
+	}
+}
+
+func TestProjectManagerRosterRefreshesOnRegrouping(t *testing.T) {
+	owner, _, _, global := managerReadFixture(t)
+	source := managerProjectFixture(t, owner)
+	broker := owner.rosterBroker()
+	entries := map[string]appwire.AttentionEntry{
+		"remote:shared": {ID: "shared", Level: "working"},
+		"local:unknown": {ID: "unknown", Level: "idle"},
+	}
+	publish := func() {
+		broker.Publish(entries, func(id string) (rosterIdentity, bool) { return rosterIdentity{Ref: id}, true })
+	}
+	publish()
+	all, err := broker.Subscribe(global)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer all.Cancel()
+	if got := testwait.Receive(t, "global initial", all.Updates); len(got.Events) != 2 {
+		t.Fatalf("global initial = %+v", got)
+	}
+	updates, err := watchManagerBinding(owner, "manager", true).Watch(t.Context(), appwire.SessionWatchRequest{Scope: "top_level"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(initial bool, kind string) {
+		t.Helper()
+		r := testwait.Receive(t, "project roster", updates).Roster
+		if r == nil || r.Initial != initial || r.Resync {
+			t.Fatalf("scoped roster = %+v, want initial=%v", r, initial)
+		}
+		if kind == "" {
+			if len(r.Events) != 0 {
+				t.Fatalf("want empty scoped roster, got %+v", r.Events)
+			}
+		} else if len(r.Events) != 1 || r.Events[0].Ref != "remote:shared" || r.Events[0].Kind != kind {
+			t.Fatalf("scoped roster events = %+v, want remote:shared kind=%q", r.Events, kind)
+		}
+	}
+	check(true, "idle")
+	entries["remote:shared"] = appwire.AttentionEntry{ID: "shared", Level: "needs_you", AskPending: true}
+	publish()
+	check(false, "needs_you")
+	setWatchRepository(source, "")
+	broker.Republish()
+	check(true, "")
+	entries["remote:shared"] = appwire.AttentionEntry{ID: "shared", Level: "error"}
+	if got := testwait.Receive(t, "global question", all.Updates); len(got.Events) != 1 || got.Events[0].Kind != "needs_you" {
+		t.Fatalf("global question = %+v", got)
+	}
+	publish()
+	if got := testwait.Receive(t, "global error", all.Updates); len(got.Events) != 1 || got.Events[0].Kind != "error" {
+		t.Fatalf("global error = %+v", got)
+	}
+	setWatchRepository(source, "example.org/repo")
+	broker.Republish()
+	check(true, "error")
 }
 
 func TestRosterGlobalInitialAndDeltas(t *testing.T) {

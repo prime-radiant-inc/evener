@@ -45,7 +45,8 @@ type LiveEntry struct {
 	// Manager is the session's own start-time Manager property, as its daemon
 	// projects it. It is fixed for the session's life, so one probe answer
 	// stays current for the entry's lifetime.
-	Manager bool
+	Manager        bool
+	ProjectManager bool
 	// PendingEscalations holds only native sandbox cards, oldest first. An ACP
 	// permission sets PendingEscalation without adding a sandbox card.
 	// A card carries the full literal denied path for informed consent, so it
@@ -177,7 +178,8 @@ type ProbeResult struct {
 	PendingEscalation   bool
 	// Manager mirrors LiveEntry.Manager: the session's own start-time Manager
 	// property, as its daemon projects it on the root row.
-	Manager bool
+	Manager        bool
+	ProjectManager bool
 	// PendingEscalations mirrors LiveEntry.PendingEscalations: the blocked
 	// cards from the same root row, in raise order.
 	PendingEscalations []appwire.SandboxEscalationRequested

@@ -255,6 +255,8 @@ type SessionConfig struct {
 	// reach. A start-time property: set once at launch, persisted with the
 	// session, and never changed afterwards.
 	Manager bool `json:"manager,omitempty"`
+	// ProjectManager restricts Manager supervision to this session's project.
+	ProjectManager bool `json:"project_manager,omitempty"`
 	// SessionSpawning lets this session start independent sessions. Resume
 	// restores the original launch decision, regardless of the hub default.
 	SessionSpawning bool `json:"session_spawning,omitempty"`
@@ -735,6 +737,7 @@ func (c SessionConfig) toSnapshot() schema.ConfigSnapshot {
 		AgentsDocPath:               c.AgentsDocPath,
 		NonInteractive:              c.NonInteractive,
 		Manager:                     c.Manager,
+		ProjectManager:              c.ProjectManager,
 		SessionSpawning:             c.SessionSpawning,
 		TurnEndsProcess:             c.TurnEndsProcess,
 		ContextStrategy:             c.ContextStrategy,
@@ -815,6 +818,7 @@ func configFromSnapshot(s schema.ConfigSnapshot) SessionConfig {
 		UserInstructionOverride:     s.UserInstructionOverride,
 		AgentName:                   s.AgentName,
 		Manager:                     s.Manager,
+		ProjectManager:              s.ProjectManager,
 		SessionSpawning:             s.SessionSpawning,
 		ReasoningEffort:             s.ReasoningEffort,
 		SkillsDirs:                  s.SkillsDirs,

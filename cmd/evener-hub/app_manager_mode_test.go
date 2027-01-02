@@ -6,17 +6,29 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 )
 
 // Manager belongs to the session's start-time metadata. A hub capability pass
 // must preserve both the positive and negative projection without a store.
 func TestManagerProjectionPreservesSessionProperty(t *testing.T) {
-	for _, manager := range []bool{false, true} {
-		thread := appwire.Thread{Evener: appwire.EvenerThread{Ref: "local:workspace", InstanceID: "instance", Manager: manager}}
+	for _, role := range []appwire.ManagerView{{}, {Manager: true}, {Manager: true, ProjectManager: true}} {
+		role.Ref, role.InstanceID = "local:workspace", "instance"
+		thread := appwire.Thread{Evener: appwire.EvenerThread{Ref: role.Ref, InstanceID: role.InstanceID, Manager: role.Manager, ProjectManager: role.ProjectManager}}
 		projected := applyHubCapabilities(hubcore.WebConfig{}, thread)
-		if projected.Evener.Manager != manager || projected.Evener.Ref != thread.Evener.Ref || projected.Evener.InstanceID != thread.Evener.InstanceID {
+		if projected.Evener.Manager != role.Manager || projected.Evener.ProjectManager != role.ProjectManager || projected.Evener.Ref != role.Ref || projected.Evener.InstanceID != role.InstanceID {
 			t.Fatalf("hub changed session-owned projection: %+v", projected.Evener)
+		}
+		entry := hubcore.LiveEntry{SessionID: role.InstanceID}
+		entry.WorkspaceRef, entry.InstanceID = role.Ref, role.InstanceID
+		entry = hubcore.LiveEntryThreadFacts(entry, hubcore.ProbeResultFromThread(projected))
+		local := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+			return localDaemonEntriesFromRoster([]hubcore.LiveEntry{entry})
+		}, nil)
+		bound := boundSessionOperations{local: local, binding: appwire.SessionBinding{Ref: role.Ref, InstanceID: role.InstanceID}}
+		if got, err := bound.State(t.Context()); err != nil || got != role {
+			t.Fatalf("probed caller = %+v, %v; want %+v", got, err, role)
 		}
 	}
 }
@@ -55,7 +67,7 @@ func TestManagerLegacySavedSessionRemainsOrdinary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if read.Thread.Evener.Manager || read.Thread.Evener.InstanceID != id {
+	if read.Thread.Evener.Manager || read.Thread.Evener.ProjectManager || read.Thread.Evener.InstanceID != id {
 		t.Fatalf("legacy session projection: %+v", read.Thread.Evener)
 	}
 }

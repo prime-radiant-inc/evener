@@ -66,7 +66,7 @@ func ReadDefinition(def llm.ToolDefinition, ordinary bool) llm.ToolDefinition {
 				"limit":    map[string]any{"type": "integer", "minimum": 0},
 			}},
 		}}
-		def.Description += " Manager hub discovery returns source-qualified sessions and every configured source, including empty hosts, at one builtAt moment. Local roster rows may carry activeTurnId, activeTurnStartedAt, quietForMs, and probeState (fresh or retained); crashed rows remain listed with status.type systemError and crashed true but cannot route live work. Sources reports answered, attempted-failed, skipped-unattached, or not-selected. Disk-index, alias, and remote rows omit local probe facts. Set hub.mode to discovery. Do not combine hub with ordinary job filters. Discovery rows are ordered by creation time, newest first, then by source-qualified ref, so successive reads are diffable; pass the returned nextCursor to continue after the last row of a page. statusOnly trims each row to its identity and lifecycle state, dropping preview, name, and per-job detail."
+		def.Description += " Manager hub discovery returns source-qualified sessions in your scope and every configured source, including empty hosts, at one builtAt moment. Local roster rows may carry activeTurnId, activeTurnStartedAt, quietForMs, and probeState (fresh or retained); crashed rows remain listed with status.type systemError and crashed true but cannot route live work. Sources reports answered, attempted-failed, skipped-unattached, or not-selected. Disk-index, alias, and remote rows omit local probe facts. Set hub.mode to discovery. Do not combine hub with ordinary job filters. Discovery rows are ordered by creation time, newest first, then by source-qualified ref, so successive reads are diffable; pass the returned nextCursor to continue after the last row of a page. statusOnly trims each row to its identity and lifecycle state, dropping preview, name, and per-job detail."
 	case "model_list":
 		hub["properties"] = map[string]any{"host": map[string]any{"type": "string"}, "cwd": map[string]any{"type": "string"}, "refresh": map[string]any{"type": "boolean"}}
 		hub["required"] = []string{"host"}
@@ -216,7 +216,7 @@ func SendDefinition(def llm.ToolDefinition, ordinary, peers bool) llm.ToolDefini
 			}}},
 		},
 	}
-	def.Description += " To send to a session on your Manager hub, set to to its canonical source-qualified ref and supply input_mode, client_mutation_id, expected_instance_id, and exactly one of content or typed input. Optionally supply both expected_ask_revision (zero is valid) and expected_ask_boot_generation to fence an answer against the observed pending set; omission keeps unfenced input behavior. These ask fields are not accepted on owned-delegate messages. The result is a human input receipt, not an owned delegate report. A notification does not answer a pending question."
+	def.Description += " To send input to a session in your Manager scope, set `to` to its canonical source-qualified ref and supply input_mode, client_mutation_id, expected_instance_id, and exactly one of content or typed input. Optionally supply both expected_ask_revision (zero is valid) and expected_ask_boot_generation to fence an answer against the observed pending set; omission keeps unfenced input behavior. These ask fields are not accepted on owned-delegate messages. The result is a human input receipt, not an owned delegate report. A notification does not answer a pending question."
 	inputBranch := map[string]any{
 		"type": "object", "required": manager["required"], "oneOf": manager["oneOf"], "anyOf": manager["anyOf"],
 		"not": map[string]any{"type": "object", "required": []string{"max_wait_ms"}},
@@ -230,7 +230,7 @@ func SendDefinition(def llm.ToolDefinition, ordinary, peers bool) llm.ToolDefini
 		// only the text alternative excludes a retry.
 		delete(messageBranch, "required")
 		messageBranch["anyOf"] = disjointRequiresAny("retryMessageId", "content")
-		def.Description += " A peer message sets to to a peer session ref or `" + tool.ProjectRecipient + "` with content or retryMessageId: the receiver answers it as its own notification."
+		def.Description += " For a peer notification, set `to` to a peer session ref or `" + tool.ProjectRecipient + "` with content or retryMessageId and omit input_mode. Peer policy allows messages across projects and to other Managers without granting supervision."
 	}
 	toDescription := "An owned delegate_id (`dlg_...`) for ordinary messages, or a canonical source-qualified session ref with input_mode for Manager input."
 	peerRecipient := "a peer session ref or `" + tool.ProjectRecipient + "`"

@@ -597,9 +597,10 @@ func TestJobListRefusesPeersWhenUnavailable(t *testing.T) {
 func TestDelegateSendReachesPeerFromEveryTopLevelSession(t *testing.T) {
 	t.Parallel()
 	for name, change := range map[string]func(*SessionConfig){
-		"ordinary":       nil,
-		"delegation off": func(c *SessionConfig) { c.DisableSubagents = true },
-		"harness":        func(c *SessionConfig) { c.ToolsOnly = true },
+		"ordinary":        nil,
+		"project manager": func(c *SessionConfig) { c.Manager, c.ProjectManager = true, true },
+		"delegation off":  func(c *SessionConfig) { c.DisableSubagents = true },
+		"harness":         func(c *SessionConfig) { c.ToolsOnly = true },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -918,6 +919,7 @@ func TestStartSessionDoesNotDependOnDelegationManagerOrPeers(t *testing.T) {
 	for name, change := range map[string]func(*SessionConfig){
 		"spawning only":       nil,
 		"manager also":        func(c *SessionConfig) { c.Manager = true },
+		"project manager":     func(c *SessionConfig) { c.Manager, c.ProjectManager = true, true },
 		"peer messaging also": func(c *SessionConfig) { c.PeerMessaging = true },
 		"delegation disabled": func(c *SessionConfig) { c.DisableSubagents = true },
 	} {

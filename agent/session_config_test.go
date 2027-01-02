@@ -1954,6 +1954,20 @@ func TestSessionConfigDisableSubagents(t *testing.T) {
 	}
 }
 
+func TestProjectManagerSnapshotRoundTrip(t *testing.T) {
+	t.Parallel()
+	var saved schema.ConfigSnapshot
+	if err := json.Unmarshal([]byte(`{"manager":true,"project_manager":true}`), &saved); err != nil {
+		t.Fatal(err)
+	}
+	s := newSession(t, withConfig(configFromSnapshot(saved)))
+	defer s.Close()
+	meta := s.Meta()
+	if !meta.Manager || !meta.ProjectManager || !meta.Config.Manager || !meta.Config.ProjectManager {
+		t.Fatalf("restored role = %t/%t, snapshot = %t/%t", meta.Manager, meta.ProjectManager, meta.Config.Manager, meta.Config.ProjectManager)
+	}
+}
+
 func TestSessionSpawningSnapshotRoundTrip(t *testing.T) {
 	t.Parallel()
 	for _, enabled := range []bool{false, true} {

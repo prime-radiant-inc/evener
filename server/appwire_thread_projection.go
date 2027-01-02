@@ -101,6 +101,7 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 	defaultReasoningEffort := envelope.DefaultReasoningEffort
 	visionModel := envelope.VisionModel
 	manager := envelope.Manager
+	projectManager := envelope.ProjectManager
 	sessionSpawning := envelope.SessionSpawning
 	disableMemory := envelope.DisableMemory
 	nonInteractive := envelope.NonInteractive
@@ -176,6 +177,7 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 			DefaultReasoningEffort: defaultReasoningEffort,
 			VisionModel:            visionModel,
 			Manager:                manager,
+			ProjectManager:         projectManager,
 			SessionSpawning:        sessionSpawning,
 			DisableMemory:          disableMemory,
 			NonInteractive:         nonInteractive,

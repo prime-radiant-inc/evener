@@ -357,7 +357,19 @@ func TestSessionOperationPendingAskPageValidation(t *testing.T) {
 }
 
 func TestSessionToolsClosedOperationUnion(t *testing.T) {
-	for _, raw := range []string{`{}`, `{"discover":{},"read":{"ref":"local:a"}}`, `{"fetch":{"ref":"local:a","fetchCursor":"item"},"turns":{"ref":"local:a"}}`, `{"fetch":{"ref":"local:a","fetchCursor":"item"},"jobOutput":{"jobId":"job"}}`, `{"method":"thread/read"}`, `{"discover":{},"caller":"local:forged"}`, `{"read":{"ref":"local:a","includeTurns":true}}`, `{"read":{"ref":"local:a","subscribe":true}}`} {
+	for _, raw := range []string{
+		`{"watchTargets":[]}`,
+		`{"watchTargets":["local:a","b"]}`,
+		`{"watchTargets":["local:a"],"read":{"ref":"local:a"}}`,
+		`{}`,
+		`{"discover":{},"read":{"ref":"local:a"}}`,
+		`{"fetch":{"ref":"local:a","fetchCursor":"item"},"turns":{"ref":"local:a"}}`,
+		`{"fetch":{"ref":"local:a","fetchCursor":"item"},"jobOutput":{"jobId":"job"}}`,
+		`{"method":"thread/read"}`,
+		`{"discover":{},"caller":"local:forged"}`,
+		`{"read":{"ref":"local:a","includeTurns":true}}`,
+		`{"read":{"ref":"local:a","subscribe":true}}`,
+	} {
 		t.Run(raw, func(t *testing.T) {
 			var request SessionOperationRequest
 			if err := json.Unmarshal([]byte(raw), &request); err == nil {
@@ -366,6 +378,7 @@ func TestSessionToolsClosedOperationUnion(t *testing.T) {
 		})
 	}
 	for _, raw := range []string{
+		`{"watchTargets":["local:a","remote:b"]}`,
 		`{"discover":{"sourceIds":["local"],"limit":5}}`,
 		`{"read":{"ref":"local:a"}}`,
 		`{"turns":{"ref":"local:a","turnWindow":{"latest":1},"itemTypes":["messages"]}}`,

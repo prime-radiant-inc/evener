@@ -156,7 +156,8 @@ struct LaunchStoreTests {
         try await hub.answer("evener/harnesses/list", #"{"data":[{"id":"work","kind":"evener","fileInput":true}]}"#)
         try await load.value
         await store.selectHarness("work")
-        store.setManager(true)
+        store.setManagerChoice(.allProjects)
+        #expect(store.managerChoice == .allProjects)
         store.selectPlugins([])
         store.setPrompt("hello")
         let reopened = makeStore(hub, persistence: storage)
@@ -165,9 +166,125 @@ struct LaunchStoreTests {
         let params = try startParams(request)
         #expect(params.harness == "work")
         #expect(params.manager)
+        #expect(!params.projectManager)
+        #expect(request.handlerParams["projectManager"] == nil)
         #expect(params.launchOverrides?.enabledPlugins == [])
         hub.reply(request, startedThread())
         #expect(createdRef(await starting.value) != nil)
+        await hub.shutDown()
+    }
+
+    @Test(arguments: [
+        (ManagerChoice.off, false, false),
+        (ManagerChoice.allProjects, true, false),
+        (ManagerChoice.thisProject, true, true),
+    ])
+    func aStartSendsTheManagerChoiceOnlyWhenChosen(
+        choice: ManagerChoice, manager: Bool, projectManager: Bool
+    ) async throws {
+        let hub = try LaunchHub()
+        await hub.connect()
+        let store = makeStore(hub)
+        await store.setCwd("/project", refresh: false)
+        store.setPrompt("hello")
+        store.setManagerChoice(choice)
+        #expect(store.managerChoice == choice)
+        #expect(store.manager == manager)
+        #expect(store.projectManager == projectManager)
+        #expect(store.startsAsManager == manager)
+        #expect(store.startsAsProjectManager == projectManager)
+
+        let starting = Task { await store.start() }
+        let request = try await hub.request("thread/start")
+        let params = try startParams(request)
+        #expect(params.manager == manager)
+        #expect(params.projectManager == projectManager)
+        #expect(request.handlerParams["manager"] == (manager ? .bool(true) : nil))
+        #expect(request.handlerParams["projectManager"] == (projectManager ? .bool(true) : nil))
+        hub.reply(request, startedThread())
+        #expect(createdRef(await starting.value) != nil)
+        await hub.shutDown()
+    }
+
+    @Test(arguments: [
+        (nil, nil, ManagerChoice.off),
+        (false, false, ManagerChoice.off),
+        (false, true, ManagerChoice.off),
+        (nil, true, ManagerChoice.off),
+        (true, nil, ManagerChoice.allProjects),
+        (true, false, ManagerChoice.allProjects),
+        (true, true, ManagerChoice.thisProject),
+    ] as [(Bool?, Bool?, ManagerChoice)])
+    func savedManagerFlagsRestoreToOneChoice(
+        manager: Bool?, projectManager: Bool?, choice: ManagerChoice
+    ) throws {
+        let hub = try LaunchHub()
+        let persistence = InMemoryPersistence()
+        try persistence.save(
+            SavedLaunchDraft(
+                draft: LaunchDraft(
+                    source: LaunchHost.local, cwd: "", prompt: "hello", attachments: [], model: nil, reasoning: "",
+                    accessMode: nil, harness: nil, manager: manager, projectManager: projectManager),
+                unconfirmed: false, clientMutationId: nil),
+            forKey: LaunchStore.draftKey(hubID: hub.session.hub.id))
+        let store = makeStore(hub, persistence: persistence)
+        #expect(store.managerChoice == choice)
+        #expect(store.manager == (choice != .off))
+        #expect(store.projectManager == (choice == .thisProject))
+        #expect(store.startsAsManager == (choice != .off))
+        #expect(store.startsAsProjectManager == (choice == .thisProject))
+    }
+
+    @Test func managerChoiceTravelsWithTheDraftAndNeverBecomesAStickyDefault() async throws {
+        let hub = try LaunchHub(auto: ["model/list": "{}"])
+        await hub.connect()
+        let persistence = InMemoryPersistence()
+        let store = makeStore(hub, persistence: persistence)
+        await store.setCwd("/project", refresh: false)
+        store.setManagerChoice(.thisProject)
+        #expect(store.manager && store.projectManager && store.managerChoice == .thisProject)
+
+        // The saved draft keeps the choice.
+        let reopened = makeStore(hub, persistence: persistence)
+        #expect(reopened.manager && reopened.projectManager && reopened.managerChoice == .thisProject)
+
+        // Each choice replaces the last: no scope rides without Manager, and
+        // every choice clears the parts it does not choose.
+        for next in [ManagerChoice.off, .allProjects, .thisProject, .off, .allProjects] {
+            reopened.setManagerChoice(next)
+            #expect(reopened.managerChoice == next)
+            #expect(reopened.manager == (next != .off))
+            #expect(reopened.projectManager == (next == .thisProject))
+        }
+
+        // A draft saved with only the project flag keeps no Manager authority.
+        let key = LaunchStore.draftKey(hubID: hub.session.hub.id)
+        try persistence.save(
+            SavedLaunchDraft(
+                draft: LaunchDraft(
+                    source: LaunchHost.local, cwd: "/project", prompt: "", attachments: [], model: nil, reasoning: "",
+                    accessMode: nil, harness: nil, manager: false, projectManager: true),
+                unconfirmed: false, clientMutationId: nil), forKey: key)
+        let invalid = makeStore(hub, persistence: persistence)
+        #expect(!invalid.manager && !invalid.projectManager && invalid.managerChoice == .off)
+
+        // A successful start clears both for the next New session.
+        reopened.setManagerChoice(.thisProject)
+        reopened.setPrompt("hello")
+        #expect(reopened.manager && reopened.projectManager && reopened.managerChoice == .thisProject)
+        let starting = Task { await reopened.start() }
+        let request = try await hub.request("thread/start")
+        let params = try startParams(request)
+        #expect(params.manager && params.projectManager)
+        hub.reply(request, startedThread())
+        #expect(createdRef(await starting.value) != nil)
+        #expect(!reopened.manager && !reopened.projectManager && reopened.managerChoice == .off)
+
+        // The remembered setup opens Off, never with the previous choice.
+        reopened.setManagerChoice(.thisProject)
+        await reopened.setCwd("/project", refresh: false)
+        await reopened.applySetup(LaunchSetup(host: LaunchHost.local, cwd: "/project", model: nil, effort: "", accessMode: nil))
+        #expect(!reopened.manager && !reopened.projectManager && reopened.managerChoice == .off)
         await hub.shutDown()
     }
 
@@ -1053,6 +1170,7 @@ struct LaunchStoreTests {
         let store = makeStore(hub, persistence: persistence)
         await store.setCwd("/project", refresh: false)
         store.setAccessMode(.readOnly)
+        store.setManagerChoice(.thisProject)
         store.setPrompt("throw me away", typing: true)
         store.discard()
         #expect(store.source == LaunchHost.local)
@@ -1062,6 +1180,7 @@ struct LaunchStoreTests {
         #expect(store.model == nil)
         #expect(store.reasoning == "")
         #expect(store.accessMode == nil)
+        #expect(!store.manager && !store.projectManager && store.managerChoice == .off)
         #expect(store.problem == nil)
         #expect(makeStore(hub, persistence: persistence).prompt == "")
     }

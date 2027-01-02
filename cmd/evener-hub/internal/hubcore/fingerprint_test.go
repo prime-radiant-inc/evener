@@ -17,7 +17,7 @@ import (
 // contract even when a production list loses or narrows a field.
 var fingerprintShownMetaFields = []string{
 	"ID", "Name", "ForkLabel", "ParentSessionID", "IsSubagent", "WorkspaceRef",
-	"Origin", "Model", "Manager", "MCPToolsEnabled", "CreatedAt", "UpdatedAt", "LastTurnEndedAt", "LastMessage",
+	"Origin", "Model", "Manager", "ProjectManager", "MCPToolsEnabled", "CreatedAt", "UpdatedAt", "LastTurnEndedAt", "LastMessage",
 	"TurnCount", "AcceptedInputTurns", "ObservedBy",
 	"WorktreePath", "WorktreeManaged", "WorktreeRestoreRoot",
 	"EnvInfo.WorkingDir", "EnvInfo.GitBranch", "EnvInfo.GitOriginURL", "JobTreeRootSessionID",
@@ -33,7 +33,7 @@ var fingerprintShownRosterFields = []string{
 	"Status", "ActiveTurnID", "ActiveTurnStartedAt", "ProbeState", "Crashed", "PendingAsk", "AwaitingAnswer", "PendingEscalation",
 	"PendingEscalations.EscalationID",
 	"PendingQuestion", "PendingAskState", "Failure",
-	"Capabilities", "CapabilitiesKnown", "Manager",
+	"Capabilities", "CapabilitiesKnown", "Manager", "ProjectManager",
 	"RunningSubagentIDs", "RunningSubagentStates", "ChildWatches", "ChildQuotaWaits",
 	"RunningJobs.JobID", "RunningJobs.JobType", "RunningJobs.Status",
 	"RunningJobs.Command", "RunningJobs.Task", "RunningJobs.Reason", "RunningJobs.Intent",

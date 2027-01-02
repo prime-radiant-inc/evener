@@ -1211,6 +1211,7 @@ func (s *Session) prepareSubagentRunFromSelection(
 	subCfg.StartupWarnings = nil
 	// Ordinary children never inherit the parent's session-start role.
 	subCfg.Manager = false
+	subCfg.ProjectManager = false
 	subCfg.SessionSpawning = false
 	subCfg.artifactStore = s.artifactStore
 	subCfg.artifactStoreInherited = true

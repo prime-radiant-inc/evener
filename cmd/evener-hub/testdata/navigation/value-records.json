@@ -8,6 +8,7 @@
     "state": "active",
     "kind": "session",
     "manager": true,
+    "project_manager": true,
     "branch": "main",
     "favorite": true,
     "rename": true,

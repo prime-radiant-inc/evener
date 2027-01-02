@@ -52,7 +52,7 @@ func (s *Server) SetSessionTools(current func() *agent.Session) {
 						case proof.Actor.Kind == "peer" && proof.Actor.AgentSessionID == "":
 							return schema.SessionActor{Kind: "peer"}, nil
 						case proof.Actor.Kind == "manager" && proof.Actor.AgentSessionID == "":
-							return schema.SessionActor{Kind: "manager", ManagerRef: proof.CallerRef}, nil
+							return schema.SessionActor{Kind: "manager", ManagerRef: proof.CallerRef, ProjectManager: proof.Actor.ProjectManager}, nil
 						case proof.Actor.Kind == "agent" && appwire.ValidRefPart(proof.Actor.AgentSessionID):
 							return schema.SessionActor{Kind: "agent", AgentRef: proof.CallerRef, AgentSessionID: proof.Actor.AgentSessionID}, nil
 						}
@@ -128,8 +128,12 @@ func (c *runtimeHubClients) State(ctx context.Context) (appwire.ManagerView, err
 	if err != nil {
 		return appwire.ManagerView{}, err
 	}
-	session := client.session
-	return appwire.ManagerView{Ref: client.binding.Ref, InstanceID: client.binding.InstanceID, Manager: session != nil && session.Meta().Manager}, nil
+	view := appwire.ManagerView{Ref: client.binding.Ref, InstanceID: client.binding.InstanceID}
+	if client.session != nil {
+		meta := client.session.Meta()
+		view.Manager, view.ProjectManager = meta.Manager, meta.ProjectManager
+	}
+	return view, nil
 }
 
 // admitted returns the hub client operations run through. A Manager session is

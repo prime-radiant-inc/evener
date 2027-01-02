@@ -27,8 +27,8 @@ Definitions and runtime state stay strictly separated:
   It holds a schema `version` (`1`) and a per-job map of `last_slot`,
   `fail_streak`, `paused_by` (`""` or `"fail_streak"`), `target_session` (for
   sticky jobs), an optional `active_run` (`running`), an optional `pending`
-  attempt waiting inside grace, and bounded newest-first slices of terminal
-  `runs` and outcome `notices` (trimmed to `keep_runs`).
+  attempt awaiting dispatch or a start receipt, and newest-first lists of
+  terminal `runs` and outcome `notices` (trimmed to `keep_runs`).
 - **Next fire is derived, never stored.** On every read and tick, the hub
   derives due and upcoming occurrences from `<id>.toml`, `last_slot`, and the
   current wall clock. Deleting `state.json` loses run history and sticky
@@ -66,6 +66,7 @@ as warnings and skipped by the dispatch loop until fixed).
 | `keep_runs` | No | `20` | Terminal run records retained in `state.json` per job (`>= 1`). |
 | `created_by` | No | `"file"` / `"user"` / `"model:<ref>"` | Provenance marker set at creation and preserved across updates. |
 | `created_at` | No | creation time / mtime | RFC3339 UTC timestamp preserved across updates. |
+| `[project]` | No | Unrestricted | Project saved by the hub when a Project Manager creates or replaces the job: a normalized repository or a host and canonical project directory. |
 
 ### Cron and DST rules
 
@@ -97,6 +98,62 @@ remain valid wake targets and auto-resume when a scheduled turn arrives:
   `sandbox` on an explicit ref is refused because the target session already
   owns its execution boundary.
 
+### Project Managers
+
+Both [Manager scopes](../internals/managers.md#project-admission) use the same
+service on the Manager's hub. A remote session ref selects a target on that
+host, not a different schedule directory. `created_by` records provenance.
+The [project checks](../../internal/schedule/project.go) use the job's targets,
+including for jobs written by an operator or another Manager:
+
+- An explicit ref must name an ordinary session in the Manager's current
+  project. A `cwd` cannot override the ref.
+- A fresh launch checks the project of the canonical directory the hub will
+  use to start the session. A sticky job checks that directory and its saved
+  target. Only confirmed deletion permits replacement of an existing binding.
+  The scheduler checks with the owning hub when a target disappears from
+  the roster or a read cannot find a listed session. Until the owner confirms
+  deletion, scheduled fires retry within grace and sticky targets stay bound.
+  Losing `state.json` resets the binding; an unreadable file does not.
+- `list`, `get` and `runs` omit unconfirmed jobs. The service checks active
+  and pending work, runs and notices against their own targets before
+  including them in summaries or pages. `runs` pages omit notices. Reusing
+  a job ID cannot expose earlier runs in a different project. A job's
+  current pause stays visible even
+  when filtering or `keep_runs` hides the history behind its failure count.
+- `create` checks the proposed definition. `update` checks both the existing
+  and proposed definitions. `update`, `delete` and `run_now` also require all
+  affected pending and active work to qualify. If a launch reply is missing,
+  the service checks the session named in the hub's creation record as well as
+  the launch directory. An unavailable record hides the pending work and blocks
+  the change. Manager edits still respect operator-only sandbox settings.
+
+The hub writes `[project]` on a Project Manager's `create` or `update`.
+The restriction survives the creator's exit, hub restart and loss of
+`state.json`. For example, if the creator's checkout loses its association
+with a repository, the Manager loses access to the job, but a target in a
+matching remote clone still qualifies. A Global Manager can replace the
+definition without the restriction. Toggling **Enabled** keeps it.
+
+`run_now` by a Project Manager restricts that attempt even on an unrestricted
+job. It leaves the file and next cron slot alone. Pending and active attempts
+keep their own restriction across definition edits. The scheduler checks it
+before launching, sending input or interrupting a turn, including cancellation.
+When recovering a new session, it checks the actual session as well as the
+launch directory before using the session's receipt.
+
+```mermaid
+flowchart LR
+  A[Restricted attempt] --> B{Target still matches?}
+  B -->|Yes| C[Apply normal dispatch rules]
+  B -->|Unknown| D[Retry within cron grace or refuse manual run]
+  B -->|No| E[Skip with project_mismatch]
+```
+
+A confirmed mismatch blocks that attempt without redirecting work. Later
+slots can run when the target matches again. Replacing the job never grants
+permission to interrupt an earlier attempt outside its own project.
+
 ## Dispatch loop and lifecycle
 
 [`internal/schedule/loop.go`](../../internal/schedule/loop.go) and
@@ -108,6 +165,24 @@ or cancel orphaned runs whose `.toml` files were removed, then ticks every 5
 seconds. A capacity-1 semaphore (`passSem`) serializes `Tick`, `RunNow`,
 `Cancel`, `Update`, and `SetEnabled` without holding `Store` locks across
 adapter RPCs.
+
+Before sending a scheduled or manual prompt, the hub saves the attempt's
+project restriction, destination, start time and mutation ID. If a reply is
+lost, the next tick can identify the turn even after a hub restart:
+
+- For an existing session, the hub checks the original instance and mutation
+  receipt. If Clear replaced the instance, a scheduled retry ends as
+  `interrupted` instead of sending to or interrupting the replacement.
+- For a fresh session or sticky replacement, the hub reads the creation
+  record by mutation ID. It uses the recorded turn or looks up the initial
+  input's separate mutation ID on the created session. A creation still in
+  progress is unresolved, not proof that the turn never started.
+- An accepted turn becomes `active_run`. Recovery counts `max_run` from the
+  saved dispatch time. A direct success counts from the start reply.
+- A manual sticky launch records the job file's fingerprint. Recovery binds
+  the new session if the file still matches, even when creation and `run_now`
+  share a timestamp. If the file changed, the hub tracks the accepted turn
+  without binding it to the edited job.
 
 ```mermaid
 flowchart LR
@@ -123,28 +198,18 @@ Each job has at most one `active_run` (always `running` when present):
    turn is still active.
 2. **Evaluate due slot:** For enabled, unpaused jobs, compute
    `slot = LatestSlot(last_slot, now, loc)`:
-   - A persisted `pending` attempt is reconciled against the current
-     definition before it is retried. If the TOML is now disabled, the stale
-     attempt finishes as `cancelled` (`disabled`), emits a `blocked` notice
-     with that reason, clears `pending`, and advances `last_slot`. If a TOML
-     edit moved the definition-mtime/created-at anchor to or past the pending
-     slot, an attempt that already dispatched first looks up its accepted-start
-     receipt on the original ref using the persisted mutation ID; when found it
-     adopts the turn on that session without changing the sticky target
-     binding. A receipt lookup error keeps the attempt pending inside `grace`;
-     if the receipt still cannot be read when `grace` expires, the attempt
-     finishes as `missed` (`grace_expired`) with a `blocked` notice carrying
-     `target_unavailable`, and the edited definition evaluates its own new
-     slots. A superseded attempt that never started cancels as `cancelled`
-     (`superseded`) with a `blocked` notice, clears `pending`, and advances
-     `last_slot`; a valid edited definition still evaluates its own new slots.
-     An unchanged enabled pending attempt holds
-     its slot and is retried on every tick inside `grace`. When the slot
-     passes `grace`, the pending attempt finishes as `missed`
-     (`grace_expired`), emits a `blocked` notice carrying the pending reason,
-     clears `pending`, and advances `last_slot`; the same tick then evaluates
-     any newer due slot through ordinary dispatch instead of recording that
-     newer slot as an overlap.
+   - A pending scheduled slot retries on each tick inside `grace` while its
+     definition stays enabled and unchanged. Before abandoning a dispatched
+     slot, the hub checks for an accepted turn. If the definition's mtime or
+     creation time has reached or passed that slot, the hub tracks an accepted
+     turn without changing the edited job's sticky binding. An unstarted
+     superseded slot ends as `cancelled` (`superseded`).
+     If grace expires without a confirmed start, the slot ends as `missed`
+     (`grace_expired`). Its `blocked` notice carries the pending reason, or
+     `target_unavailable` for an unreadable receipt. Both outcomes clear
+     `pending`, advance `last_slot` and allow the same tick to evaluate a newer
+     due slot. [Disable and manual starts](#failure-streaks-manual-runs-and-delete)
+     have separate recovery rules.
      While a pending attempt retries, each new cron occurrence after the
      pending slot is recorded as a `skipped` (`overlap_skip`) run and
      `blocked` notice, advancing the `last_slot` watermark without canceling
@@ -235,26 +300,27 @@ Needs-you or attention focus.
   clears `paused_by` and `fail_streak` and rebases `last_slot` to `now` so
   disabled-window slots are not backfilled. Omitting `enabled` in `Update`
   preserves `existing.Enabled` without unpausing a streak pause.
-- **Disable cancels a pending fire:** disabling via `SetEnabled(false)` or
-  `Update` with `enabled = false` discards any `pending` attempt in the same
-  state update as the definition change: it records a `cancelled` run
-  (`reason = "disabled"`), advances `last_slot` to the cancelled slot, clears
-  `pending`, and emits a `blocked` notice carrying `disabled`. The job's
-  `active_run` lifecycle is unchanged. A hand-edited TOML that sets
-  `enabled = false` reconciles the same way on the next tick.
-- **Manual run (`RunNow`):** Uses the immediate-refusal dispatch path: refuses
-  with `active_run` while `active_run` is set, with `target_busy` while a
-  scheduled pending attempt is waiting, or with `target_busy` /
-  `target_missing` / launch rejection when the target cannot accept a turn,
-  and never modifies `last_slot` or re-enables a paused job.
-  A stopped session with unfinished input resumes and refuses with
-  `target_busy` while that input runs.
-- **Delete (`Service.Delete` / `Loop.Cancel`):** Removes `<id>.toml` (returning
-  `ErrNotFound` when absent), then cancels any `active_run` (interrupting only
-  when `sameActiveTurn` matches, and polling to preserve an already-terminal
-  outcome on `ErrInterruptConflict` or turn mismatch). Any `active_run` whose
-  `.toml` file was deleted externally is cancelled automatically on the next
-  5-second tick.
+- **Disable:** A scheduled slot that never started ends as `cancelled`
+  (`disabled`), advances `last_slot` and emits a `blocked` notice. For a
+  dispatched attempt the hub waits for receipt evidence, even while disabled.
+  It tracks an accepted turn through completion or `max_run` without sending
+  the prompt again. A hand edit takes effect on the next tick.
+- **Manual run (`RunNow`):** The hub refuses a busy, missing or rejected
+  target immediately. A stopped session with unfinished input resumes and
+  refuses with `target_busy` while that input runs. After an uncertain reply,
+  the hub checks for a receipt without resending. Another `RunNow` is blocked
+  until the hub rules out acceptance or the accepted run ends. Manual runs
+  emit no scheduled notice, leave `last_slot` alone and never re-enable a
+  paused job. Cron slots due while the job is occupied still record
+  `overlap_skip`.
+- **Delete (`Service.Delete` / `Loop.Cancel`):** A Project Manager's delete
+  resolves pending starts and cancels accepted work before removing the file,
+  including operator jobs and launches without a saved session ref. An
+  unconfirmed cancellation leaves the definition in place. An unrestricted
+  delete removes the file first. If cancellation fails or an operator removes
+  the file directly, the scheduler retries on subsequent ticks. It interrupts
+  only the matching active turn and checks for a terminal outcome on an
+  interrupt conflict or turn mismatch.
 
 ## Hub adapter, atomic `RequireIdle`, and remote targets
 

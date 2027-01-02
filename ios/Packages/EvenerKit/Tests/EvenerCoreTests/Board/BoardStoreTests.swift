@@ -241,6 +241,27 @@ struct BoardStoreTests {
         await harness.close()
     }
 
+    @Test func aBoardRowKeepsTheManagersScope() async throws {
+        let (harness, store) = try await started()
+        let observation = store.observe()
+        defer { observation.end() }
+        await harness.answerBoot(live: [
+            row("local:global") { $0.manager = true },
+            row("local:project") {
+                $0.manager = true
+                $0.projectManager = true
+            },
+        ])
+        await until { store.loaded && !store.reading }
+        let rows = Dictionary(uniqueKeysWithValues: store.live.rows.map { ($0.ref, $0) })
+        #expect(rows["local:global"]?.summary.manager == true)
+        #expect(rows["local:global"]?.summary.projectManager == false)
+        #expect(rows["local:project"]?.summary.manager == true)
+        #expect(rows["local:project"]?.summary.projectManager == true)
+        store.stop()
+        await harness.close()
+    }
+
     // A hub that stops serving navigation leaves the Board with what it last
     // read, said to be from an earlier connection, as across a reconnect.
     @Test func aHubThatStopsServingNavigationKeepsTheRowsAsRetained() async throws {

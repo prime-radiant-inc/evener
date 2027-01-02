@@ -195,14 +195,19 @@ func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 			return err
 		}
 	}
-	if js.Pending != nil && js.ActiveRun == nil {
-		if !job.def.Enabled {
-			_, err = l.cancelPendingJob(job.def, now, ReasonDisabled)
-			return err
-		}
+	if p := js.Pending; p != nil && js.ActiveRun == nil {
 		anchor := definitionSlotAnchor(job.def.CreatedAt, job.fileMtime)
-		if !anchor.IsZero() && !js.Pending.Slot.After(anchor) {
-			if js, err = l.supersedePendingJob(ctx, job.def, js, now); err != nil {
+		reason := ""
+		switch {
+		case !job.def.Enabled || p.Reason == ReasonDisabled:
+			reason = ReasonDisabled
+		case !anchor.IsZero() && !p.Slot.After(anchor):
+			reason = ReasonSuperseded
+		case now.Sub(p.Slot) > job.def.Grace:
+			reason = ReasonGraceExpired
+		}
+		if p.Manual || reason != "" {
+			if js, err = l.reconcilePending(ctx, job, js, reason, now); err != nil || js.Pending != nil && !p.Manual {
 				return err
 			}
 		}
@@ -213,17 +218,8 @@ func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if js.Pending != nil && now.Sub(js.Pending.Slot) > job.def.Grace {
-		pending := *js.Pending
-		if err := l.recordTerminalOutcome(job.def, &pending, pending.Slot, StatusMissed, ReasonGraceExpired, "", now); err != nil {
-			return err
-		}
-		if js, err = l.loadJobState(job.def.ID); err != nil {
-			return err
-		}
-	}
-	if js.Pending != nil {
-		slot := job.cron.LatestSlot(jobSlotAnchor(job.def.CreatedAt, job.fileMtime, js, now), now, job.loc)
+	slot := job.cron.LatestSlot(jobSlotAnchor(job.def.CreatedAt, job.fileMtime, js, now), now, job.loc)
+	if js.Pending != nil && !js.Pending.Manual {
 		if !slot.IsZero() && slot.After(js.Pending.Slot) {
 			if err := l.recordTerminalOutcome(job.def, nil, slot, StatusSkipped, ReasonOverlapSkip, "", now); err != nil {
 				return err
@@ -236,11 +232,11 @@ func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 		_, err = l.dispatchJob(ctx, job.def, js, pending.Slot, false, now)
 		return err
 	}
-	slot := job.cron.LatestSlot(jobSlotAnchor(job.def.CreatedAt, job.fileMtime, js, now), now, job.loc)
 	switch {
 	case slot.IsZero():
 		return nil
-	case js.ActiveRun != nil:
+	case js.ActiveRun != nil || js.Pending != nil:
+		// An unconfirmed manual start occupies the job but has no cron slot to retry.
 		return l.recordTerminalOutcome(job.def, nil, slot, StatusSkipped, ReasonOverlapSkip, "", now)
 	case now.Sub(slot) > job.def.Grace:
 		return l.recordTerminalOutcome(job.def, nil, slot, StatusMissed, ReasonGraceExpired, "", now)
@@ -249,20 +245,30 @@ func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 	return err
 }
 
-func (l *Loop) RunNow(ctx context.Context, job Definition) (Run, error) {
-	if err := validate(job); err != nil {
+func (l *Loop) RunNow(ctx context.Context, id string) (Run, error) {
+	if err := validateIDCall(ctx, id); err != nil {
 		return Run{}, err
 	}
 	if err := l.acquirePass(ctx); err != nil {
 		return Run{}, err
 	}
 	defer l.releasePass()
-	if l.jobFileMissing(job.ID) {
-		return Run{}, fmt.Errorf("%w: %s", ErrNotFound, job.ID)
+	job, err := LoadDefinition(filepath.Join(l.dir, id+".toml"))
+	if err != nil {
+		if callerProject(ctx) != nil {
+			return Run{}, ErrNotFound
+		}
+		return Run{}, notFoundOrErr(id, err)
 	}
 	js, err := l.loadJobState(job.ID)
 	if err != nil {
 		return Run{}, err
+	}
+	if err := l.authorizeJob(ctx, job, js, true); err != nil {
+		return Run{}, err
+	}
+	if project := callerProject(ctx); project != nil {
+		job.Project = project
 	}
 	if js.ActiveRun != nil {
 		return Run{}, fmt.Errorf("%w: %w", ErrActiveRun, ErrTargetBusy)
@@ -282,27 +288,26 @@ func (l *Loop) Cancel(ctx context.Context, jobID string) error {
 	return l.cancelLocked(ctx, jobID)
 }
 
+// A start may already be running even if its response was lost.
+func (js *JobState) hasTurnToCancel() bool {
+	if js == nil {
+		return false
+	}
+	p := js.Pending
+	return js.ActiveRun != nil || p != nil && p.StartMutationID != ""
+}
+
 func (l *Loop) cancelLocked(ctx context.Context, jobID string) error {
 	st, roErr := l.store.Load()
 	if roErr != nil {
 		return roErr
 	}
 	js := st.Jobs[jobID]
-	if js == nil {
+	if js == nil || js.ActiveRun == nil && js.Pending == nil {
 		return nil
 	}
-	if js.ActiveRun == nil {
-		if js.Pending == nil {
-			return nil
-		}
-		_, err := l.mutateJob(jobID, 0, func(cur *JobState) bool {
-			if cur.Pending == nil {
-				return false
-			}
-			cur.Pending = nil
-			return true
-		})
-		return err
+	if !js.hasTurnToCancel() {
+		return l.clearPending(jobID, 0)
 	}
 	def, loadErr := LoadDefinition(filepath.Join(l.dir, jobID+".toml"))
 	if loadErr != nil {
@@ -319,7 +324,7 @@ func (l *Loop) cancelLockedWithKeepRunsAndDrop(ctx context.Context, jobID string
 		return roErr
 	}
 	js := st.Jobs[jobID]
-	if js != nil && js.ActiveRun != nil {
+	if js.hasTurnToCancel() {
 		def := Definition{ID: jobID, KeepRuns: keepRuns}
 		if err := l.cancelLockedWithKeepRuns(ctx, def, js); err != nil {
 			return err
@@ -338,11 +343,40 @@ func (l *Loop) cancelLockedWithKeepRunsAndDrop(ctx context.Context, jobID string
 }
 
 func (l *Loop) cancelLockedWithKeepRuns(ctx context.Context, def Definition, js *JobState) error {
+	if js.ActiveRun == nil {
+		p := js.Pending
+		accepted, found, err := l.lookupAcceptedStart(ctx, p, []string{p.StartMutationID})
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			if callerProject(ctx) == nil && (errors.Is(err, errProjectMismatch) || errors.Is(err, ErrTargetMissing)) {
+				return l.settleDispatchFailure(def, p, p.RunID, p.Slot, p.Ref, err, l.adapter.Now().UTC().Truncate(time.Second))
+			}
+			return err
+		}
+		if !found {
+			return l.clearPending(def.ID, def.KeepRuns)
+		}
+		run, err := l.adopt(def, p, accepted, p.StartedAt, false)
+		if err != nil {
+			return err
+		}
+		js.ActiveRun, js.Pending = &run, nil
+	}
 	run := *js.ActiveRun
 	finalStatus, finalErr := StatusCancelled, ""
 	if ref := refForRun(def, js, &run); run.Status == StatusRunning && ref != "" {
+		project := cmp.Or(run.Project, callerProject(ctx))
+		if err := l.checkProject(ctx, project, ref, ""); err != nil {
+			if callerProject(ctx) != nil || errors.Is(err, errProjectUnknown) {
+				return err
+			}
+			_, err := l.settleUnverifiedRun(def, js, err, l.adapter.Now().UTC().Truncate(time.Second))
+			return err
+		}
 		readCtx, cancelRead := l.adapterCallContext(ctx)
-		target, readErr := l.adapter.ReadTarget(readCtx, ref)
+		target, readErr := l.adapter.ReadTarget(readCtx, ref, project != nil)
 		cancelRead()
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -352,6 +386,9 @@ func (l *Loop) cancelLockedWithKeepRuns(ctx context.Context, def Definition, js 
 		}
 		needPoll := false
 		if readErr == nil && target.Exists {
+			if err := l.checkProject(ctx, project, ref, ""); err != nil {
+				return err
+			}
 			if sameActiveTurn(run, target) {
 				intCtx, cancelInt := l.adapterCallContext(ctx)
 				intErr := l.adapter.Interrupt(intCtx, ref, cmp.Or(run.InstanceID, target.InstanceID), def.ID+"|"+run.RunID+"|cancel")
@@ -393,16 +430,20 @@ func (l *Loop) cancelLockedWithKeepRuns(ctx context.Context, def Definition, js 
 		return err
 	}
 	if js.Pending != nil {
-		_, err := l.mutateJob(def.ID, def.KeepRuns, func(cur *JobState) bool {
-			if cur.Pending == nil {
-				return false
-			}
-			cur.Pending = nil
-			return true
-		})
-		return err
+		return l.clearPending(def.ID, def.KeepRuns)
 	}
 	return nil
+}
+
+func (l *Loop) clearPending(jobID string, keepRuns int) error {
+	_, err := l.mutateJob(jobID, keepRuns, func(cur *JobState) bool {
+		if cur.Pending == nil {
+			return false
+		}
+		cur.Pending = nil
+		return true
+	})
+	return err
 }
 
 func (l *Loop) cancelPendingJob(def Definition, now time.Time, reason string) (*JobState, error) {
@@ -533,6 +574,8 @@ func cancelPendingAttempt(cur *JobState, now time.Time, reason string) bool {
 	pending := *cur.Pending
 	run := Run{RunID: pending.RunID, Slot: pending.Slot, Status: StatusCancelled, Reason: reason, EndedAt: now}
 	notice := Notice{Kind: NoticeKindBlocked, Slot: pending.Slot, At: now, Reason: reason, RunID: pending.RunID}
+	run.Project, run.Ref, run.CWD = pending.Project, pending.Ref, pending.CWD
+	notice.Project, notice.Ref, notice.CWD = pending.Project, pending.Ref, pending.CWD
 	cur.Runs = append([]Run{run}, cur.Runs...)
 	advanceLastSlot(cur, pending.Slot)
 	cur.Pending = nil
@@ -543,14 +586,17 @@ func cancelPendingAttempt(cur *JobState, now time.Time, reason string) bool {
 func applyEnabledTransition(wasEnabled, enabled, explicitEnable bool, now time.Time) func(*JobState) bool {
 	return func(cur *JobState) bool {
 		changed := false
-		if !enabled && cur.Pending != nil {
-			changed = cancelPendingAttempt(cur, now, ReasonDisabled) || changed
+		if p := cur.Pending; p != nil && (!enabled || !wasEnabled) && !p.Manual {
+			if p.StartMutationID == "" {
+				changed = cancelPendingAttempt(cur, now, ReasonDisabled)
+			} else {
+				// Re-enabling cannot turn an unresolved receipt into a retry.
+				changed = p.Reason != ReasonDisabled
+				p.Reason = ReasonDisabled
+			}
 		}
 		if enabled && (!wasEnabled || (explicitEnable && cur.PausedBy != "")) {
-			if cur.Pending != nil {
-				cancelPendingAttempt(cur, now, ReasonDisabled)
-			}
-			cur.PausedBy, cur.FailStreak, cur.LastSlot, cur.Pending = "", 0, now, nil
+			cur.PausedBy, cur.FailStreak, cur.LastSlot = "", 0, now
 			return true
 		}
 		return changed

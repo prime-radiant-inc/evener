@@ -79,7 +79,13 @@ func TestCreationStoreRoundTripAllFourStatesAndStripsSnapshots(t *testing.T) {
 	if _, err := store.CommitSpawned("m-spawned", "local:sess-1", "sess-1", "inst-1"); err != nil {
 		t.Fatalf("CommitSpawned: %v", err)
 	}
+	if _, err := store.LookupStart("m-spawned"); err == nil {
+		t.Fatal("lookup treated an in-flight start as settled")
+	}
 	store.ReleaseOwner(spawnedRes.Owner, appwire.ThreadStartResponse{}, errors.New("partial turn failure"))
+	if rec, err := store.LookupStart("m-spawned"); err != nil || rec.CreatedRef != "local:sess-1" || rec.InitialTurnMutationID != "turn-m-1" {
+		t.Fatalf("lookup after owner release: %+v, %v", rec, err)
+	}
 
 	// 3. completed persisted with stripped turns & turn items
 	compRes, err := store.Acquire(t.Context(), "m-completed", hash, true, "turn-m-2")

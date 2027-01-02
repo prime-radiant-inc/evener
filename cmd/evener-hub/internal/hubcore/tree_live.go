@@ -298,19 +298,19 @@ func (lv *treeLive) modelFor(id string) string {
 	return ""
 }
 
-// managerFor resolves a session's immutable start-time Manager property (S06)
-// from whichever source has answered: a live entry's bit once its daemon has
+// managerFor resolves a session's immutable Manager role and scope
+// from whichever source has answered: a live entry once its daemon has
 // probed, else the meta a resume keeps. A rendezvous entry registered before
 // its first probe carries no answer, so the fallback keeps a resumed Manager's
 // rows marked.
-func (lv *treeLive) managerFor(id string) bool {
+func (lv *treeLive) managerFor(id string) (manager, projectManager bool) {
 	if entry, live := lv.liveMap[id]; live && entry.Manager {
-		return true
+		return true, entry.ProjectManager
 	}
 	if m, ok := lv.metaMap[id]; ok {
-		return m.Manager
+		return m.Manager, m.ProjectManager
 	}
-	return false
+	return false, false
 }
 
 // turnEndedAtFor resolves a live session's last turn end from the same live
@@ -357,6 +357,7 @@ func (lv *treeLive) dormantFor(id string) bool {
 // caller overlays the meta-derived and node-specific ones.
 func (lv *treeLive) fieldsFor(id string) TreeNode {
 	approval := lv.firstApprovalFor(id)
+	manager, projectManager := lv.managerFor(id)
 	return TreeNode{
 		Ref:             lv.refs[id],
 		State:           lv.stateFor(id),
@@ -376,7 +377,8 @@ func (lv *treeLive) fieldsFor(id string) TreeNode {
 		TurnEndedAt:     lv.turnEndedAtFor(id),
 		LastMessage:     lv.lastMessageFor(id),
 		Model:           lv.modelFor(id),
-		Manager:         lv.managerFor(id),
+		Manager:         manager,
+		ProjectManager:  projectManager,
 		WakePending:     wakeSourceArmed(lv.liveMap[id]),
 	}
 }

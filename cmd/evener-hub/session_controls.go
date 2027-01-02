@@ -150,7 +150,15 @@ func (o *sessionOperations) Stop(ctx context.Context, request appwire.SessionSto
 		if summary.Context.DelegateID != "" && summary.Context.DelegateID != params.DelegateID {
 			return out, appwire.InvalidParams("delegateId does not match addressed descendant")
 		}
-		params.Ref = summary.Context.RootRef
+		if allowed := projectTargets(ctx); allowed != nil {
+			root, err := checkProjectStop(ctx, o.sources, allowed, params.Ref, summary.Context, request)
+			if err != nil {
+				return out, err
+			}
+			params.Ref = root
+		} else {
+			params.Ref = summary.Context.RootRef
+		}
 		params.ThreadID = ""
 		result, err := stopDelegateControl(ctx, o.cfg, o.sources, params)
 		out.Delegate = &result
@@ -165,6 +173,110 @@ func (o *sessionOperations) Stop(ctx context.Context, request appwire.SessionSto
 		return out, forceStopThread(ctx, o.cfg, *request.ForceStop, o.sources)
 	}
 	return out, appwire.InvalidParams("unknown session stop mode")
+}
+
+// A resumed delegate may run in its own daemon under a historical tree root.
+func projectStopOwner(allowed func(string) bool, ref string, activity appwire.SessionActivityContext) (string, error) {
+	root := managerOwnerRef(ref, activity.RootRef)
+	if !allowed(root) || !allowed(managerOwnerRef(ref, activity.Ref)) || !allowed(managerOwnerRef(ref, localAppRef(activity.SessionID))) {
+		return "", appwire.InvalidRequest("stop owner is not confirmed in this project")
+	}
+	return root, nil
+}
+
+// A stop can name a root and select a different session by delegate ID.
+// Single-run stops leave children running; owned stops cancel the subtree.
+func checkProjectStop(ctx context.Context, sources *appsource.Registry, allowed func(string) bool, ref string, activity appwire.SessionActivityContext, request appwire.SessionStopRequest) (string, error) {
+	root, err := projectStopOwner(allowed, ref, activity)
+	if err != nil || request.Job != nil {
+		return root, err
+	}
+	source, err := sourceForThread(sources, root, "")
+	if err != nil {
+		return "", err
+	}
+	return checkProjectDelegates(ctx, source, allowed, root, &request)
+}
+
+// Clear and shutdown close the daemon's whole delegate tree, as does force stop.
+func checkProjectDaemonControl(ctx context.Context, source appsource.Source, ref string) error {
+	allowed := projectTargets(ctx)
+	if allowed == nil {
+		return nil
+	}
+	_, err := checkProjectDelegates(ctx, source, allowed, ref, nil)
+	return err
+}
+
+func checkProjectDelegates(ctx context.Context, source appsource.Source, allowed func(string) bool, root string, delegateStop *appwire.SessionStopRequest) (string, error) {
+	wholeDaemon := delegateStop == nil
+	singleDelegate := !wholeDaemon && delegateStop.Delegate != nil
+	params := appwire.SessionActivityListParams{Ref: root, Scope: appwire.SessionActivityScopeSubtree}
+	var targetConfirmed bool
+	var confirmed map[string]bool
+	var children map[string][]string
+	if !wholeDaemon && !singleDelegate {
+		confirmed = make(map[string]bool)
+		children = make(map[string][]string)
+	}
+	for {
+		page, err := source.ThreadDelegatesList(ctx, params)
+		if err != nil {
+			return "", err
+		}
+		if wholeDaemon {
+			if page.Scope != params.Scope || (page.Page.Complete && !page.Context.AncestryKnown) {
+				return "", appwire.InvalidRequest("daemon ownership is not confirmed in this project")
+			}
+			root, err = projectStopOwner(allowed, params.Ref, page.Context)
+			if err != nil {
+				return "", err
+			}
+		}
+		for _, row := range page.Delegates {
+			inProject := managerOwnerRef(root, row.RootRef) == root &&
+				allowed(managerOwnerRef(root, row.OwnerRef)) && allowed(managerOwnerRef(root, row.ChildRef))
+			switch {
+			case wholeDaemon:
+				if !inProject {
+					return "", appwire.InvalidRequest("delegate subtree is not confirmed in this project")
+				}
+			case singleDelegate:
+				if row.DelegateID == delegateStop.Delegate.DelegateID {
+					targetConfirmed = inProject
+				}
+			default:
+				confirmed[row.DelegateID] = inProject
+				children[row.ParentDelegateID] = append(children[row.ParentDelegateID], row.DelegateID)
+			}
+		}
+		if page.Page.Complete && len(page.Page.Issues) == 0 {
+			break
+		}
+		if page.Page.NextCursor == "" || page.Page.NextCursor == params.Cursor || len(page.Page.Issues) != 0 {
+			return "", appwire.InvalidRequest("delegate tree is incomplete")
+		}
+		params.Cursor = page.Page.NextCursor
+	}
+	if wholeDaemon {
+		return root, nil
+	}
+	if singleDelegate {
+		if !targetConfirmed {
+			return "", appwire.InvalidRequest("delegate is not confirmed in this project")
+		}
+		return root, nil
+	}
+	pending := []string{delegateStop.OwnedDelegate.DelegateID}
+	for len(pending) > 0 {
+		id := pending[0]
+		if !confirmed[id] {
+			return "", appwire.InvalidRequest("delegate subtree is not confirmed in this project")
+		}
+		delete(confirmed, id)
+		pending = append(pending[1:], children[id]...)
+	}
+	return root, nil
 }
 
 func stopJobControl(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, request appwire.SessionStopRequest) (appwire.SessionStopResponse, error) {
@@ -209,6 +321,12 @@ func stopJobControl(ctx context.Context, cfg hubcore.WebConfig, sources *appsour
 	// source namespace when forwarding to the owner of this addressed ref.
 	root.SourceID = addressed.SourceID
 	ownerRef := root.String()
+	allowed := projectTargets(ctx)
+	if allowed != nil {
+		if _, err := checkProjectStop(ctx, sources, allowed, ref, summary.Context, request); err != nil {
+			return out, err
+		}
+	}
 	if request.OwnedDelegate != nil && summary.Context.DelegateID != "" && summary.Context.DelegateID != request.OwnedDelegate.DelegateID {
 		return out, appwire.InvalidParams("delegateId does not match addressed descendant")
 	}
@@ -237,6 +355,9 @@ func stopJobControl(ctx context.Context, cfg hubcore.WebConfig, sources *appsour
 			job, err := source.JobGet(ctx, appwire.JobsGetParams{Ref: ownerRef, JobID: request.Job.JobID})
 			if err != nil {
 				return out, err
+			}
+			if allowed != nil && !managerJobAllowed(allowed, ref, job.Data) {
+				return out, appwire.InvalidRequest("job owner is not confirmed in this project")
 			}
 			jobOwner, ownerErr := appwire.ParseRef(job.Data.OwnerRef)
 			if ownerErr != nil || job.Data.JobID != request.Job.JobID || job.Data.OwnerSessionID != summary.Context.SessionID || jobOwner.ThreadID != summary.Context.SessionID || job.Data.Type != "shell" || job.Data.Terminal {

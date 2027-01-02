@@ -2,8 +2,6 @@ package agent
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/hubtool"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/appwire"
 )
@@ -98,9 +97,13 @@ func (jm *jobManager) onHubRoster(id string, update appwire.SessionWatchUpdate) 
 		jm.mu.Unlock()
 		return nil
 	}
+	// An in-stream project snapshot replaces the view. A rebind with the
+	// same members only reports changed observations and Clear replacements.
+	replaceScope := cfg.rosterProject && (cfg.rosterBound ||
+		len(cfg.rosterWithheld) == 0 && len(r.Events) != len(cfg.rosterBaseline))
 	cfg.rosterRevision, cfg.rosterBound = r.Revision, true
 	var changed []appwire.RosterEvent
-	deliverInitial := r.Initial && (cfg.rosterBaseline == nil || cfg.rosterNeedsResync)
+	deliverInitial := r.Initial && (replaceScope || cfg.rosterBaseline == nil || cfg.rosterNeedsResync)
 	switch {
 	case r.Resync:
 		alreadyResync := cfg.rosterNeedsResync
@@ -118,18 +121,31 @@ func (jm *jobManager) onHubRoster(id string, update appwire.SessionWatchUpdate) 
 				continue
 			}
 			next[event.Ref] = appwire.CloneAttentionEntry(event.AttentionEntry)
+			if deliverInitial {
+				changed = append(changed, event)
+				continue
+			}
 			old, known := cfg.rosterBaseline[event.Ref]
+			known = known && !cfg.rosterWithheld[event.Ref]
 			// Fresh observation time alone is not a new roster fact on rebind.
 			old.PublishedAt = event.PublishedAt
 			if !known || !appwire.EqualAttentionEntry(old, event.AttentionEntry) {
-				if !deliverInitial && (!known || old.ID != event.ID || old.RosterInstanceID != event.RosterInstanceID) {
+				if !known || old.ID != event.ID || old.RosterInstanceID != event.RosterInstanceID {
 					event.Kind = "new"
 				}
 				changed = append(changed, event)
 			}
 		}
-		for ref, old := range cfg.rosterBaseline {
-			if _, present := next[ref]; !present {
+		if !deliverInitial {
+			for ref, old := range cfg.rosterBaseline {
+				if _, present := next[ref]; present {
+					continue
+				}
+				if cfg.rosterProject {
+					// Losing membership is not a disappearance.
+					deliverInitial, changed = true, r.Events
+					break
+				}
 				changed = append(changed, appwire.RosterEvent{AttentionEntry: old, Kind: "disappeared"})
 			}
 		}
@@ -153,6 +169,9 @@ func (jm *jobManager) onHubRoster(id string, update appwire.SessionWatchUpdate) 
 			}
 			changed = append(changed, event)
 		}
+	}
+	if r.Resync || deliverInitial || (r.Initial && len(changed) == 0) {
+		cfg.rosterWithheld = nil
 	}
 	if !r.Resync && !deliverInitial && len(changed) == 0 {
 		jm.mu.Unlock()
@@ -343,14 +362,7 @@ func (jm *jobManager) onHubObservationPayload(watchID string, update appwire.Ses
 		if update.Snapshot.Thread.Evener.AskPending {
 			question := update.Metadata
 			pending := update.Snapshot.Thread.Evener.PendingQuestion
-			// A settled ask has no active turn: its own turn, when the daemon
-			// reported one, is the ended turn the live status notification
-			// names, and it identifies the entry too.
-			turnID := update.Snapshot.Thread.Evener.ActiveTurnID
-			if turnID == "" && pending != nil {
-				turnID = pending.TurnID
-			}
-			question.EntryID = "question:" + turnID
+			question.EntryID = appwire.QuestionObservationEntryID(update.Snapshot.Thread.Evener)
 			payload := watch.HubObservation{
 				Event: "question",
 				Status: &appwire.ThreadStatusChangedParams{
@@ -360,8 +372,6 @@ func (jm *jobManager) onHubObservationPayload(watchID string, update appwire.Ses
 				Question: pending,
 			}
 			if pending != nil {
-				identity := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%d", pending.Question, pending.Count)))
-				question.EntryID += ":" + hex.EncodeToString(identity[:])
 				if payload.Status.ActiveTurnID == "" {
 					payload.Status.EndedTurnID = pending.TurnID
 				}
@@ -462,7 +472,12 @@ func (jm *jobManager) onHubObservationPayload(watchID string, update appwire.Ses
 	if cfg.hubSeen == nil {
 		cfg.hubSeen = map[string]bool{}
 	}
-	if cfg.hubSeen[identity] {
+	// A present true means the observation is handled (suppressed or queued
+	// for delivery). A present false means it was counted but its queued
+	// delivery was dropped by a membership exclusion: a replay still owes that
+	// delivery and must not count as a new throttle occurrence.
+	seen, counted := cfg.hubSeen[identity]
+	if seen {
 		jm.mu.Unlock()
 		return nil
 	}
@@ -500,16 +515,17 @@ func (jm *jobManager) onHubObservationPayload(watchID string, update appwire.Ses
 	// replay-gap evidence is recovery information, so neither is throttled.
 	// The counter is the ordinary path's own cfg.eventCount, which the
 	// ordinary evaluator never advances for a hub config (see
-	// configureHubWatchContext).
-	if m.CausalKnown && !complete && cfg.triggerEvery > 0 {
-		cfg.eventCount++
-		if cfg.eventCount%cfg.triggerEvery != 0 {
-			cfg.hubSeen[identity] = true
-			jm.mu.Unlock()
-			return nil
+	// configureHubWatchContext). An owed replay (present false marker) skips
+	// this count and the match call: both already happened when it queued.
+	if !counted && m.CausalKnown && !complete {
+		if cfg.triggerEvery > 0 {
+			cfg.eventCount++
+			if cfg.eventCount%cfg.triggerEvery != 0 {
+				cfg.hubSeen[identity] = true
+				jm.mu.Unlock()
+				return nil
+			}
 		}
-	}
-	if m.CausalKnown && !complete {
 		cfg.accounting.Match()
 	}
 	// The completion's dedup marker commits only after its terminal send
@@ -824,7 +840,7 @@ func (s *Session) configureHubWatchRuntime(ctx context.Context, args map[string]
 	if err != nil {
 		return nil, err
 	}
-	if !state.Manager {
+	if !state.Manager || state.ProjectManager != s.cfg.ProjectManager {
 		return nil, appwire.InvalidRequest("session is not a Manager")
 	}
 	var rosterManager *jobManager
@@ -873,14 +889,14 @@ func (s *Session) configureHubWatchRuntime(ctx context.Context, args map[string]
 		cancel()
 		return nil, appwire.InvalidRequest("Manager tool unavailable")
 	}
-	updates, err := client.Watch(watchCtx, request)
+	stream, err := openHubWatch(watchCtx, client, request, s.cfg.ProjectManager)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
 	var first appwire.SessionWatchUpdate
 	select {
-	case first = <-updates:
+	case first = <-stream.updates:
 	case <-ctx.Done():
 		cancel()
 		return nil, ctx.Err()
@@ -931,6 +947,7 @@ func (s *Session) configureHubWatchRuntime(ctx context.Context, args map[string]
 	// or the durable watch ended; do not end the winner in the deferred cleanup.
 	rosterHandoffID = ""
 	if installed {
+		jm.setHubWatchRefresh(result.WatchID, stream.refresh)
 		if request.Scope == "top_level" {
 			// Only the installed transport may reset revisions or apply its initial.
 			// The replacement gate keeps another setup out until this is complete.
@@ -943,7 +960,7 @@ func (s *Session) configureHubWatchRuntime(ctx context.Context, args map[string]
 			}
 			rosterHandoffID = ""
 		}
-		go s.consumeHubWatch(watchCtx, result.WatchID, request, state.Ref, state.InstanceID, boundSignal, updates, first, done)
+		go s.consumeHubWatch(watchCtx, result.WatchID, request, state.Ref, state.InstanceID, boundSignal, stream, first, done)
 	}
 	return watch.MarshalResult(result, jobToolResultDefaultMaxChar)
 }
@@ -952,7 +969,7 @@ func (s *Session) installHubWatchSubscription(jm *jobManager, id string, cancel 
 	s.mu.Lock()
 	retired, installed := s.hub.InstallWatchLocked(id, cancel, jm.hubWatchPresent, func() {
 		if len(done) != 0 && done[0] != nil {
-			jm.recordRosterConsumerDone(id, done[0])
+			jm.recordRosterConsumerDone(id, done[0], s.cfg.ProjectManager)
 		}
 	})
 	s.mu.Unlock()
@@ -970,6 +987,159 @@ func (s *Session) cancelHubWatch(id string) {
 	s.hub.CancelWatch(&s.mu, id)
 }
 
+// A membership check can drop an observation without the hub seeing a
+// membership change. Refresh only this subscription for a current snapshot.
+type hubWatchStream struct {
+	updates     <-chan appwire.SessionWatchUpdate
+	refresh     context.CancelFunc
+	interrupted <-chan struct{}
+}
+
+func (stream hubWatchStream) needsRefresh() bool {
+	return supervision.ChannelClosed(stream.interrupted)
+}
+
+func openHubWatch(ctx context.Context, client SessionHubClient, request appwire.SessionWatchRequest, projectManager bool) (hubWatchStream, error) {
+	var stream hubWatchStream
+	if projectManager {
+		ctx, stream.refresh = context.WithCancel(ctx)
+		stream.interrupted = ctx.Done()
+	}
+	var err error
+	stream.updates, err = client.Watch(ctx, request)
+	if err != nil && stream.refresh != nil {
+		stream.refresh()
+	}
+	return stream, err
+}
+
+func (jm *jobManager) setHubWatchRefresh(id string, refresh context.CancelFunc) {
+	if refresh == nil {
+		return
+	}
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	if _, cfg, ok := jm.watchConfigByIDLocked(id); ok {
+		cfg.hubRefresh = refresh
+	}
+}
+
+// The bound hub owns current project membership, including for frames queued
+// before a regrouping or restored from the watch journal. A nil result means
+// the read failed; an empty map confirms no targets are in scope. Only a
+// positive deletion result makes a single-target exclusion permanent.
+func (h sessionHubHost) watchTargets(ctx context.Context, refs []string) (allowed map[string]bool, deleted bool) {
+	if len(refs) == 0 {
+		return map[string]bool{}, false
+	}
+	client := h.ClientState().Client
+	if client == nil {
+		return nil, false
+	}
+	ctx, cancel := context.WithTimeout(ctx, watch.HubReadBudget)
+	defer cancel()
+	response, err := client.Invoke(ctx, appwire.SessionOperationRequest{WatchTargets: refs})
+	if err != nil {
+		if wire, ok := errors.AsType[appwire.WireError](err); ok && len(refs) == 1 {
+			data, _ := appwire.DecodedErrorData(wire.Data)
+			if data.MutationOutcome == appwire.MutationOutcomeTargetDeleted {
+				return map[string]bool{}, true
+			}
+		}
+		return nil, false
+	}
+	allowed = make(map[string]bool, len(response.WatchTargets))
+	for _, ref := range response.WatchTargets {
+		allowed[ref] = true
+	}
+	return allowed, false
+}
+
+// filterProjectWatchFrame applies current project membership to a queued
+// caller frame. The second result keeps an undelivered roster recovery or
+// detached terminal send on the notification queue for a paced retry.
+func (w watchSendSettlement) filterProjectWatchFrame(ctx context.Context, host sessionHubHost, frame string) (string, bool) {
+	ref := w.state.Key.WatchTarget
+	if ref == hubRosterWatchKey {
+		var retry bool
+		authorize := func(refs []string, initial bool) map[string]bool {
+			allowed, deleted := host.watchTargets(ctx, refs)
+			if allowed == nil && !initial {
+				// Retry the pending delta against current membership. A newer
+				// frame can supersede it without losing the visible baseline.
+				retry = true
+				return nil
+			}
+			withheld := make(map[string]bool)
+			for _, ref := range refs {
+				if !deleted && allowed != nil && !allowed[ref] {
+					withheld[ref] = true
+				}
+			}
+			missing := allowed == nil || len(withheld) != 0
+			w.jm.mu.Lock()
+			// The broker may never repeat a filtered row. Reopen once for a
+			// current view, then pace an entirely withheld recovery on the
+			// existing notification queue until membership or the view changes.
+			retry = missing && len(w.cfg.rosterWithheld) != 0 && len(allowed) == 0
+			refresh := w.cfg.hubRefresh
+			if !retry {
+				w.cfg.rosterWithheld = withheld
+				// A filtered initial replaces the Manager's view. A filtered
+				// delta still leaves its previous row visible until a new
+				// snapshot accounts for it. A failed read delivered no view.
+				if allowed == nil {
+					w.cfg.rosterBaseline = nil
+				} else if initial {
+					for ref := range withheld {
+						delete(w.cfg.rosterBaseline, ref)
+					}
+				}
+			}
+			w.jm.mu.Unlock()
+			if missing && !retry && refresh != nil {
+				refresh()
+			}
+			return allowed
+		}
+		w.jm.mu.Lock()
+		revision := w.cfg.rosterRevision
+		w.jm.mu.Unlock()
+		filtered := watch.FilterRosterFrame(frame, revision, authorize)
+		return filtered, retry
+	}
+	// Hub targets are qualified refs. Timers, jobs and delegates on the
+	// same pending-send rail have local identities.
+	if _, err := appwire.ParseRef(ref); err != nil {
+		return frame, false
+	}
+	allowed, deleted := host.watchTargets(ctx, []string{ref})
+	// A teardown notice describes the registration, never the target's work.
+	if allowed[ref] || deleted && w.state.EndNotice {
+		return frame, false
+	}
+	w.jm.mu.Lock()
+	terminal := w.jm.watches.IsDetached(w.cfg)
+	refresh := w.cfg.hubRefresh
+	if !terminal {
+		// The live-watch frame was dropped without delivery: keep a counted
+		// observation known with a false marker so its same-generation replay
+		// delivers once when membership allows it again without advancing the
+		// every-Nth count.
+		if _, counted := w.cfg.hubSeen[w.state.TriggerIdentity]; counted {
+			w.cfg.hubSeen[w.state.TriggerIdentity] = false
+		}
+	}
+	w.jm.mu.Unlock()
+	if terminal {
+		return "", allowed == nil
+	}
+	if refresh != nil {
+		refresh()
+	}
+	return "", false
+}
+
 // consumeHubWatch owns just a transport subscription. The job manager owns
 // durable watch state, delivery identities, provenance and restart teardown.
 // callerRef and callerInstance name the Manager whose binding admitted the
@@ -979,7 +1149,7 @@ func (s *Session) cancelHubWatch(id string) {
 // transport exists, so a closed stream is a rebind rather than a stream
 // that ended on a healthy connection. It is passed in because the consumer
 // goroutine can start after that replacement is installed.
-func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwire.SessionWatchRequest, callerRef, callerInstance string, boundSignal <-chan struct{}, updates <-chan appwire.SessionWatchUpdate, initial appwire.SessionWatchUpdate, done ...chan struct{}) {
+func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwire.SessionWatchRequest, callerRef, callerInstance string, boundSignal <-chan struct{}, stream hubWatchStream, initial appwire.SessionWatchUpdate, done ...chan struct{}) {
 	if len(done) != 0 && done[0] != nil {
 		defer close(done[0])
 	}
@@ -1001,14 +1171,31 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 	stateFailures := 0
 	var outageStart time.Time
 	var history watch.HubHistory
+	allowed := func() bool {
+		if !s.cfg.ProjectManager || request.Scope != "" {
+			return true
+		}
+		targets, deleted := sessionHubHost{s: s}.watchTargets(ctx, []string{request.Ref})
+		if deleted {
+			endWatch("target deleted")
+		}
+		if !targets[request.Ref] {
+			stream.refresh()
+		}
+		return targets[request.Ref]
+	}
 	observe := func(update appwire.SessionWatchUpdate) error {
 		if request.Scope == "top_level" {
 			return jm.onHubRoster(id, update)
 		}
+		if !allowed() {
+			return nil
+		}
 		if err := history.Observe(update.Snapshot); err != nil {
 			return err
 		}
-		return jm.onHubObservationLookup(id, update, false, func(ref, instance, generation, ancestor, candidate string) (bool, error) {
+		var scopeLost bool
+		err := jm.onHubObservationLookup(id, update, false, func(ref, instance, generation, ancestor, candidate string) (bool, error) {
 			lookup, err := history.Continuation(ref, instance, generation, ancestor, candidate)
 			if err != nil {
 				return false, err
@@ -1025,7 +1212,17 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 					jm.resumeHubWatch(id)
 					return matches, nil
 				}
-				if !retry {
+				var wire appwire.WireError
+				if s.cfg.ProjectManager && errors.As(err, &wire) && wire.Code == appwire.CodeUnavailable {
+					data, _ := appwire.DecodedErrorData(wire.Data)
+					if data.MutationOutcome == appwire.MutationOutcomeTargetDeleted ||
+						data.RetryDisposition == appwire.RetryDispositionBlocked || data.RetryDisposition == appwire.RetryDispositionNone {
+						return false, err
+					}
+					scopeLost = data.EvenerErrorInfo == appwire.ErrorActionUnavailable &&
+						data.RetryDisposition == appwire.RetryDispositionAutomatic && data.MutationOutcome == ""
+				}
+				if scopeLost || !retry {
 					return false, err
 				}
 				jm.suspendHubWatch(id)
@@ -1039,6 +1236,13 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 				}
 			}
 		})
+		// Abort the whole replay before retiring the stream. Rebind checks
+		// the Manager, current membership and worker identity again.
+		if err != nil && scopeLost {
+			stream.refresh()
+			return nil
+		}
+		return err
 	}
 	for {
 		if err := observe(initial); err != nil {
@@ -1052,16 +1256,21 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 			return
 		}
 		jm.resumeHubWatch(id)
-	stream:
+	readStream:
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case update, ok := <-updates:
-				if !ok {
-					break stream
+			case <-stream.interrupted:
+				break readStream
+			case update, ok := <-stream.updates:
+				if !ok || stream.needsRefresh() {
+					break readStream
 				}
 				if request.Scope == "" && update.Snapshot != nil && (update.Metadata.Ref != initial.Metadata.Ref || update.Metadata.InstanceID != initial.Metadata.InstanceID || update.Metadata.GenerationID != initial.Metadata.GenerationID) {
+					if !allowed() {
+						continue
+					}
 					endWatch("target replaced; re-register")
 					return
 				}
@@ -1083,6 +1292,7 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 		// Quiet: the rebind loop's outcome decides whether this loss is
 		// noticed at all (job-control.md).
 		jm.suspendHubWatchQuiet(id)
+		refresh := stream.needsRefresh()
 		for ctx.Err() == nil && jm.hubWatchPresent(id) {
 			s.mu.Lock()
 			client, signal := s.hub.Client(), s.hub.WatchSignal()
@@ -1100,7 +1310,7 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 			state, err := client.State(stateCtx)
 			cancel()
 			if err == nil {
-				if !state.Manager || state.Ref != callerRef || state.InstanceID != callerInstance {
+				if !state.Manager || state.ProjectManager != s.cfg.ProjectManager || state.Ref != callerRef || state.InstanceID != callerInstance {
 					endWatch("Manager binding no longer serves this session; re-register")
 					return
 				}
@@ -1128,15 +1338,39 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 					}
 					continue
 				}
+				// The binding can be healthy while the project is uncertain. Wait
+				// for current evidence, then open a fresh stream on this binding.
+				if refresh || !allowed() {
+					if !jm.hubWatchPresent(id) {
+						return
+					}
+					refresh = false
+					boundSignal = nil
+					stateFailures, outageStart = 0, time.Time{}
+					select {
+					case <-ctx.Done():
+						return
+					case <-signal:
+					case <-time.After(s.hubWatchStateRetryDelay(1)):
+					}
+					continue
+				}
 				if signal == boundSignal {
 					endWatch("observation subscription ended unexpectedly; re-register")
 					return
 				}
-				rebound, watchErr := client.Watch(ctx, request)
+				if stream.refresh != nil {
+					stream.refresh()
+				}
+				rebound, watchErr := openHubWatch(ctx, client, request, s.cfg.ProjectManager)
 				if watchErr == nil {
+					stream = rebound
+					jm.setHubWatchRefresh(id, stream.refresh)
 					var snapshot appwire.SessionWatchUpdate
+					var open bool
 					select {
-					case snapshot = <-rebound:
+					case snapshot, open = <-stream.updates:
+					case <-stream.interrupted:
 					case <-ctx.Done():
 						return
 					}
@@ -1149,19 +1383,29 @@ func (s *Session) consumeHubWatch(ctx context.Context, id string, request appwir
 					if ctx.Err() != nil {
 						return
 					}
-					if (request.Scope == "top_level" && (snapshot.Roster == nil || !snapshot.Roster.Initial)) || (request.Scope == "" && (snapshot.Snapshot == nil || snapshot.Metadata.InstanceID != initial.Metadata.InstanceID || snapshot.Metadata.GenerationID != initial.Metadata.GenerationID || snapshot.Metadata.Ref != initial.Metadata.Ref)) {
+					if stream.needsRefresh() {
+						refresh = true
+						continue
+					}
+					if !open || (request.Scope == "top_level" && (snapshot.Roster == nil || !snapshot.Roster.Initial)) || (request.Scope == "" && (snapshot.Snapshot == nil || snapshot.Metadata.InstanceID != initial.Metadata.InstanceID || snapshot.Metadata.GenerationID != initial.Metadata.GenerationID || snapshot.Metadata.Ref != initial.Metadata.Ref)) {
+						if !allowed() {
+							continue
+						}
 						endWatch("target replaced or observation unavailable; re-register")
 						return
 					}
 					if request.Scope == "top_level" {
 						jm.resetHubRosterRevision(id)
 					}
-					updates, initial, boundSignal = rebound, snapshot, signal
+					initial, boundSignal = snapshot, signal
 					stateFailures = 0
 					outageStart = time.Time{}
 					break
 				}
 				if permanentHubWatchError(watchErr) {
+					if !allowed() {
+						continue
+					}
 					endWatch("observation subscription rejected: " + watchErr.Error())
 					return
 				}
@@ -1271,11 +1515,12 @@ func (jm *jobManager) ownsRosterConsumer(id string, done <-chan struct{}) bool {
 
 // recordRosterConsumerDone records the transport completion signal on the
 // roster watch registration id, when it is still present.
-func (jm *jobManager) recordRosterConsumerDone(id string, done chan struct{}) {
+func (jm *jobManager) recordRosterConsumerDone(id string, done chan struct{}, project bool) {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
 	if _, cfg, ok := jm.watchConfigByIDLocked(id); ok {
 		cfg.rosterConsumerDone = done
+		cfg.rosterProject = project
 	}
 }
 

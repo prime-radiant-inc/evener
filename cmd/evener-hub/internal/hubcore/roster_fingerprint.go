@@ -34,14 +34,14 @@ import (
 // LastTurnEndedAt turns a row Finished when a turn starts and ends between two
 // probes; ActiveTurnID and ActiveTurnStartedAt move when a turn starts or
 // settles; ProbeState moves when a local probe is retained or recovers;
-// CurrentModel is what a model switch moves; Manager is the role the row
-// marks.
+// CurrentModel is what a model switch moves; Manager and ProjectManager
+// mark the role and scope on the row.
 var rosterShownFields = []string{
 	"probedName",
 	"Status", "ActiveTurnID", "ActiveTurnStartedAt", "ProbeState", "Crashed", "PendingAsk", "AwaitingAnswer", "PendingEscalation",
 	"PendingEscalations.EscalationID",
 	"PendingQuestion", "PendingAskState", "Failure",
-	"Capabilities", "CapabilitiesKnown", "Manager",
+	"Capabilities", "CapabilitiesKnown", "Manager", "ProjectManager",
 	"RunningSubagentIDs", "RunningSubagentStates", "ChildWatches", "ChildQuotaWaits",
 	"RunningJobs.JobID", "RunningJobs.JobType", "RunningJobs.Status",
 	"RunningJobs.Command", "RunningJobs.Task", "RunningJobs.Reason", "RunningJobs.Intent",

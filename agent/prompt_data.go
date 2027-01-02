@@ -136,6 +136,7 @@ type promptData struct {
 	CanDelegate         bool
 	DelegationAllowance int
 	ManagerEnabled      bool
+	ProjectManager      bool
 	ManagerDiscovery    bool
 	ManagerStatus       bool
 	WorktreeDisposeOnly bool

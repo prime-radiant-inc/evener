@@ -75,11 +75,12 @@ func TestThreadEnvelopeSeedProjectsManagerFromMeta(t *testing.T) {
 	srv := newIdentifiedTestServer(t, "local", "th_1")
 	source := &stubThreadEnvelopeSource{}
 	source.meta.Manager = true
+	source.meta.ProjectManager = true
 	publishEnvelope(srv, source)
 
 	thread := readThreadOverWire(t, srv, "local:th_1")
-	if !thread.Evener.Manager {
-		t.Fatal("thread.Evener.Manager = false, want the meta's start-time Manager")
+	if !thread.Evener.Manager || !thread.Evener.ProjectManager {
+		t.Fatal("thread missing start-time Project Manager role")
 	}
 }
 
@@ -90,7 +91,7 @@ func TestThreadEnvelopeSeedLeavesManagerFalseWhenNotStarted(t *testing.T) {
 	publishEnvelope(srv, &stubThreadEnvelopeSource{})
 
 	thread := readThreadOverWire(t, srv, "local:th_1")
-	if thread.Evener.Manager {
+	if thread.Evener.Manager || thread.Evener.ProjectManager {
 		t.Fatal("thread.Evener.Manager = true, want false for an ordinary session")
 	}
 }

@@ -9,17 +9,24 @@ import SurfaceGallery, { SURFACE_GALLERY_SECTIONS } from "./SurfaceGallery";
 import ChromeSurfaceSection from "./surface-sections/chrome";
 
 test.each([
-  ["ordinary", false],
-  ["manager", true],
-  ["existing", false],
-])("Manager gallery %s projects a read-only session role", async (state, manager) => {
+  ["ordinary", null],
+  ["manager", "global"],
+  ["project-manager", "project"],
+  ["existing", null],
+] as const)("Manager gallery %s projects a read-only session role", async (state, scope) => {
   await act(async () => {
     render(<ChromeSurfaceSection />);
   });
   const row = screen.getAllByTestId(`manager-fixture-${state}`)[0];
   if (!row) throw new Error("missing fixture row");
   expect(within(row).queryByRole("switch")).toBeNull();
-  expect(within(row).queryByTestId("session-details-manager") !== null).toBe(manager);
+  const indication = within(row).queryByTestId("session-details-manager");
+  if (scope === null) {
+    expect(indication).toBeNull();
+  } else {
+    expect(indication?.querySelector("[data-scope]")?.getAttribute("data-scope")).toBe(scope);
+    expect(indication?.textContent?.trim()).toBeTruthy();
+  }
 });
 
 afterEach(() => {

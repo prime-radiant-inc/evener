@@ -294,6 +294,7 @@ type acpFullLaunchConfig struct {
 	disableMemory      bool
 	nonInteractive     bool
 	manager            bool
+	projectManager     bool
 	peerMessaging      bool
 	preloadTools       []string
 	codeMode           bool
@@ -411,6 +412,7 @@ func openACPFullHost(opts acpFullHostOptions) (*acpFullHost, error) {
 		DisableSubagents:     true,
 		NonInteractive:       opts.isChild || opts.launch.nonInteractive,
 		Manager:              !opts.isChild && opts.launch.manager,
+		ProjectManager:       !opts.isChild && opts.launch.projectManager,
 		PeerMessaging:        !opts.isChild && opts.launch.peerMessaging,
 		SystemPromptFile:     opts.launch.systemPromptFile,
 		SystemPromptAppend:   slices.Clone(opts.launch.systemPromptAppend),

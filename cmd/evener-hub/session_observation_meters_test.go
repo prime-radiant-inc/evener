@@ -22,8 +22,9 @@ import (
 // the test moves. The samples no event of the test asks for stay unanswered.
 type meteredSession struct {
 	daemonserver.ThreadEnvelopeSource
-	used     int
-	question *appwire.PendingQuestion
+	used       int
+	question   *appwire.PendingQuestion
+	pendingAsk *appwire.PendingAskState
 }
 
 func (s *meteredSession) ContextStatus() (daemonserver.ContextMetrics, float64) {
@@ -35,7 +36,11 @@ func (*meteredSession) WorkMetrics() (int64, *appwire.EvenerUsage, int64) { retu
 func (*meteredSession) SessionMeta() schema.SessionMeta { return schema.SessionMeta{} }
 
 func (s *meteredSession) PendingAskSnapshot() (*appwire.PendingQuestion, *appwire.PendingAskState) {
-	return s.question, nil
+	state := s.pendingAsk
+	if state == nil {
+		state = &appwire.PendingAskState{Version: 1}
+	}
+	return s.question, state
 }
 
 func (*meteredSession) AwaitingAnswerState() (bool, string) { return false, "" }
@@ -125,6 +130,11 @@ func (w meteredWatch) moveFiguresAtRest(used int) {
 // answerQuestion takes the question back without a status of its own.
 func (w meteredWatch) answerQuestion() {
 	w.session.question = nil
+	revision := uint64(1)
+	if w.session.pendingAsk != nil {
+		revision = w.session.pendingAsk.Revision + 1
+	}
+	w.session.pendingAsk = &appwire.PendingAskState{Version: 1, Revision: revision}
 	w.daemon.RefreshPendingAsk()
 }
 
@@ -184,6 +194,7 @@ func TestWatchIgnoresARepeatOfWhatItsSnapshotSaid(t *testing.T) {
 
 		// No frame announces this question, as when the hub lost one.
 		watch.session.question = question
+		watch.session.pendingAsk = &appwire.PendingAskState{Version: 1, Revision: 1}
 		watch.daemon.RefreshPendingAsk()
 		watch.broadcast(appwire.NotifyEvenerThreadResync, appwire.ThreadResyncParams{Ref: meteredWatchRef, ThreadID: meteredWatchInstance})
 		if update := watch.next(); update.Notification == nil || update.Notification.Method != appwire.NotifyEvenerThreadResync {
@@ -197,4 +208,37 @@ func TestWatchIgnoresARepeatOfWhatItsSnapshotSaid(t *testing.T) {
 
 		watch.assertHears(t, appwire.ThreadStatusActive)
 	})
+}
+
+// A live question observation must carry the same entry identity a snapshot
+// reports for the same pending question. The status frame's stamped
+// pendingQuestionId supplies it, so a dropped live question matches the
+// snapshot that replays it on re-admission instead of counting as a new
+// question.
+func TestQuestionWatchLiveEntryMatchesSnapshotIdentity(t *testing.T) {
+	question := &appwire.PendingQuestion{
+		Question: "Which one?",
+		Options:  []string{"A", "B"},
+		Count:    2,
+		TurnID:   "turn-ask",
+		CallID:   "call-ask",
+	}
+	watch := watchMeteredSession(t, &meteredSession{used: 100}, "question")
+	watch.nextSnapshot(t, false)
+
+	watch.session.question = question
+	watch.session.pendingAsk = &appwire.PendingAskState{Version: 1, Revision: 3}
+	watch.daemon.RefreshPendingAskAndNotify()
+
+	update := watch.next()
+	if update.Event != "question" || update.Snapshot != nil || update.Notification == nil {
+		t.Fatalf("update = %+v, want a live question", update)
+	}
+	want := appwire.QuestionObservationEntryID(appwire.EvenerThread{
+		AskPending: true,
+		PendingAsk: watch.session.pendingAsk,
+	})
+	if update.Metadata.EntryID != want {
+		t.Fatalf("live question entry identity = %q, want snapshot identity %q", update.Metadata.EntryID, want)
+	}
 }

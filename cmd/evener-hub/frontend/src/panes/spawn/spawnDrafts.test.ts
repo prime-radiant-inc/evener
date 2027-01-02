@@ -5,6 +5,7 @@
 // and stays with its own draft rather than leaking to another scope.
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { computeTextDigest } from "../../stores/attachmentHydration";
 import { stagedImageRangesAddedBy } from "../session/composer/skillDocument";
 import { defaultsKeyFor, GLOBAL_MODEL_KEY, GLOBAL_WORKING_DIR_KEY } from "./spawnDefaults";
 import {
@@ -16,6 +17,7 @@ import {
   setDraftField,
   spawnDraftsStore,
   spawnMessageKey,
+  startFormKey,
   updateSpawnPrompt,
 } from "./spawnDrafts";
 
@@ -45,6 +47,51 @@ describe("spawnMessageKey", () => {
       ],
     };
     expect(spawnMessageKey(completed, [])).toBe(spawnMessageKey(plain, []));
+  });
+});
+
+describe("startFormKey", () => {
+  test("keeps an existing Global form's digest while a Project scope extends it", () => {
+    const form = {
+      prompt: "hello",
+      skillNames: [],
+      commandNames: [],
+      harness: "",
+      harnessOptionChoices: null,
+      model: "",
+      sessionInstances: null,
+      reasoningEffort: "",
+      accessMode: "",
+      source: "local",
+      manager: true,
+      projectManager: false,
+      advancedOverrides: {},
+      advancedValues: {},
+      pluginSelection: { mode: "default" as const },
+    };
+    const legacy = computeTextDigest(
+      JSON.stringify([
+        "/tmp/form",
+        "local",
+        "hello",
+        [],
+        [],
+        [],
+        [],
+        "",
+        null,
+        "",
+        null,
+        "",
+        "",
+        true,
+        [],
+        [],
+        form.pluginSelection,
+      ]),
+    );
+    expect(startFormKey("/tmp/form", form, [])).toBe(legacy);
+    expect(startFormKey("/tmp/form", { ...form, projectManager: true }, [])).not.toBe(legacy);
   });
 });
 

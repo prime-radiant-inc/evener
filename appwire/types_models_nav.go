@@ -484,6 +484,12 @@ type ThreadStatusChangedParams struct {
 	// waiting": a client that cleared the flag on absence would stop showing a
 	// question the hydrate legitimately gave it.
 	AskPending *bool `json:"askPending,omitempty"`
+	// PendingQuestionID is the opaque observation identity of the pending
+	// set described by AskPending. A Manager watch derives the same identity
+	// from pendingAsk.revision on a snapshot, so reconnecting does not count
+	// a live question twice. The ID carries no question text and is absent
+	// when no question is pending or the producer lacks pending-ask state.
+	PendingQuestionID string `json:"pendingQuestionId,omitempty"`
 	// AwaitingAnswer carries EvenerThread.AwaitingAnswer — the agent ended its
 	// turn awaiting the human's reply — for the same reason AskPending rides
 	// along: it is otherwise snapshot-only, and it clears at a turn boundary,

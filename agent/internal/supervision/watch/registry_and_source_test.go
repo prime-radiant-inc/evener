@@ -260,13 +260,36 @@ func TestHubRosterSegmentWholeEntryBoundary(t *testing.T) {
 			body, segment := rosterFrameForTest(t, appwire.SessionRosterUpdate{Events: rows})
 			return body + segment
 		}
-		merged, _ := MergeRosterFrames(batch("local:"), batch("remote:"), 0)
+		local := batch("local:")
+		merged, _ := MergeRosterFrames(local, batch("remote:"), 0)
 		refs := rosterJSONForTest[[]string](t, rosterFrameField(merged, "roster_dropped_refs: "))
 		recovery := rosterJSONForTest[map[string]json.RawMessage](t, rosterFrameField(merged, "roster_recovery: "))
 		kept := rosterJSONForTest[[]appwire.RosterEvent](t, rosterFrameField(merged, "roster_events: "))
 		revision, changes := rosterTriggerNumbersForTest(t, merged)
 		if rosterFrameField(merged, "roster_dropped: ") != "70" || !slices.Equal(refs, want[:64]) || string(recovery["unlisted"]) != "6" || revision != 0 || changes != len(kept)+70 {
 			t.Fatalf("inherited refs=%v recovery=%s trigger=%d changes=%d kept=%d", refs, recovery, revision, changes, len(kept))
+		}
+		checkScoped := func(frame string, visible []string, unlisted int) {
+			t.Helper()
+			scoped := FilterRosterFrame(frame, 7, func(refs []string, _ bool) map[string]bool {
+				allowed := make(map[string]bool)
+				for _, ref := range refs {
+					allowed[ref] = slices.Contains(visible, ref)
+				}
+				return allowed
+			})
+			refs := rosterJSONForTest[[]string](t, rosterFrameField(scoped, "roster_dropped_refs: "))
+			revision, changes := rosterTriggerNumbersForTest(t, scoped)
+			recovery := rosterJSONForTest[map[string]json.RawMessage](t, rosterFrameField(scoped, "roster_recovery: "))
+			if !slices.Equal(refs, visible) || revision != 7 || changes != len(visible)+unlisted || rosterFrameField(scoped, "roster_dropped: ") != strconv.Itoa(changes) || string(recovery["unlisted"]) != strconv.Itoa(unlisted) {
+				t.Fatalf("scoped recovery refs=%v revision=%d changes=%d recovery=%s", refs, revision, changes, recovery)
+			}
+		}
+		checkScoped(merged, want[:64], 6)
+		checkScoped(merged, []string{want[1], want[20]}, 6)
+		checkScoped(local, []string{want[1], want[20]}, 0)
+		if frame := FilterRosterFrame(merged, 7, func([]string, bool) map[string]bool { return nil }); frame != "" {
+			t.Fatal("revoked recovery refs triggered a roster delivery")
 		}
 	})
 }

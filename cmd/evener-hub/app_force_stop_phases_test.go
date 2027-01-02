@@ -14,7 +14,7 @@ func TestForceStopDescendantsScanWithoutAJournalFencesNothing(t *testing.T) {
 	for name, stateDir := range map[string]string{"no state dir": "", "no delegate journal": t.TempDir()} {
 		t.Run(name, func(t *testing.T) {
 			d := &forceStopDescendants{locks: locks, stateDir: stateDir, sessionID: "01ABCDEFGHJKMNPQRSTVWXYZ01", fenced: map[string]bool{}}
-			if err := d.scan(context.Background()); err != nil {
+			if err := d.scan(context.Background(), nil); err != nil {
 				t.Fatalf("scan: %v", err)
 			}
 			if len(d.fences) != 0 {
@@ -28,7 +28,7 @@ func TestForceStopDescendantsScanWithoutAJournalFencesNothing(t *testing.T) {
 
 func TestForceStopDescendantsScanRefusesAnUnreadableJournalAsUnavailable(t *testing.T) {
 	d := &forceStopDescendants{locks: hubcore.NewResumeLocks(), stateDir: t.TempDir(), sessionID: "not a session id", fenced: map[string]bool{}}
-	err := d.scan(context.Background())
+	err := d.scan(context.Background(), nil)
 	var wire appwire.WireError
 	if !errors.As(err, &wire) || wire.Code != appwire.CodeUnavailable {
 		t.Fatalf("scan error = %v, want an unavailable wire error", err)

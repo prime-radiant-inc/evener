@@ -167,7 +167,9 @@ extension BoardRow {
     /// then its state, then what the eye reads beside it.
     func spokenLabel(now: Date, includeProject: Bool, remoteHost: Text?) -> Text {
         var parts: [Text] = [titleText]
-        if summary.manager { parts.append(Text("Manager")) }
+        if let role = StateWords.managerRole(manager: summary.manager, projectManager: summary.projectManager) {
+            parts.append(role)
+        }
         if let word = state.word { parts.append(word) }
         switch state {
         case .working, .waiting:
