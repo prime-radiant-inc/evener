@@ -63,12 +63,11 @@ var BuildVersion = "dev"
 // on-disk installation-ID persistence) that every construction pays for but
 // that only crash-durability tests actually exercise. testing.Testing()
 // reports true only inside a binary built by `go test`, so production
-// callers (never built that way) are unaffected; cfg.ForceRealIO (exported,
-// for a black-box/live test in another package) or its package-internal
-// twin cfg.testOnly.forceRealIO lets a test whose own subject IS that I/O
-// cost (BenchmarkNewSession) opt back into the production path.
+// callers (never built that way) are unaffected; cfg.ForceRealIO lets a test
+// whose own subject IS that I/O cost or on-disk durability opt back into the
+// production path.
 func testSpeedIO(cfg SessionConfig) bool {
-	return testing.Testing() && !cfg.ForceRealIO && !cfg.testOnly.forceRealIO
+	return testing.Testing() && !cfg.ForceRealIO
 }
 
 // resolveInstallationID loads or creates the installation ID for stateDir.
@@ -405,7 +404,6 @@ func (s *Session) installContextStrategy() error {
 	if percent := s.cfg.CompactAtPercent; percent > 0 {
 		s.contextMgr.SetExplicitCompactAt(float64(percent) / 100)
 	}
-	contextmgr.ApplyThresholdScale(s.contextMgr, s.cfg.testOnly.compactionThresholdScale)
 	s.contextMgr.OnCompactionTurn = s.handleCompactionTurn
 	strategy, err := selectStrategy(s.cfg, s.contextMgr, s)
 	if err != nil {

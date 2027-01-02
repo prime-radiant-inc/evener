@@ -35,7 +35,7 @@ func (s *Session) sessionNamerUsable() bool {
 
 //go:fix inline
 func (s *Session) launchInitialPromptNamer(ctx context.Context, input string, taskActor ...*schema.SessionActor) {
-	if s.stateDir == "" && !s.cfg.testOnly.forceSessionNamer {
+	if s.stateDir == "" && s.cfg.testOnly.namerClient == nil {
 		return
 	}
 	if !s.sessionNamerUsable() {

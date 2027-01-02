@@ -19,6 +19,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -349,33 +350,35 @@ func TestExecCommandBufferedReturnsWhenChildHoldsOutputPipe(t *testing.T) {
 // plumbing configures and consumes a scripted runtime rather than requiring a
 // helper process or an ambient executable.
 func TestCommandRuntimeFactoryDrivesExecArgvWithoutForking(t *testing.T) {
-	root := t.TempDir()
-	command := &scriptedCommandRuntime{
-		args:   []string{"tool", "--check"},
-		stdout: "scripted stdout",
-		stderr: "scripted stderr",
-		pid:    4242,
-	}
-	env := NewLocalExecutionEnvironment(root)
-	env.EnvPolicy = EnvPolicyNone
-	env.commandFactory = scriptedCommandFactory{argv: command}
+	synctest.Test(t, func(t *testing.T) {
+		root := t.TempDir()
+		command := &scriptedCommandRuntime{
+			args:   []string{"tool", "--check"},
+			stdout: "scripted stdout",
+			stderr: "scripted stderr",
+			pid:    4242,
+		}
+		env := NewLocalExecutionEnvironment(root)
+		env.EnvPolicy = EnvPolicyNone
+		env.commandFactory = scriptedCommandFactory{argv: command}
 
-	result, err := env.ExecArgv(context.Background(), "tool", []string{"--check"}, 100, "", map[string]string{"VISIBLE": "yes"})
-	if err != nil {
-		t.Fatalf("ExecArgv: %v", err)
-	}
-	if result.Stdout != command.stdout || result.Stderr != command.stderr || result.ExitCode != 0 {
-		t.Fatalf("ExecArgv result = %+v", result)
-	}
-	if command.config.Dir != root {
-		t.Fatalf("runtime dir = %q, want %q", command.config.Dir, root)
-	}
-	if !strings.Contains(strings.Join(command.config.Env, "\n"), "VISIBLE=yes") {
-		t.Fatalf("runtime env = %v, want explicit variable", command.config.Env)
-	}
-	if command.startCalls != 1 || command.waitCalls != 1 {
-		t.Fatalf("runtime lifecycle start=%d wait=%d, want 1/1", command.startCalls, command.waitCalls)
-	}
+		result, err := env.ExecArgv(context.Background(), "tool", []string{"--check"}, 100, "", map[string]string{"VISIBLE": "yes"})
+		if err != nil {
+			t.Fatalf("ExecArgv: %v", err)
+		}
+		if result.Stdout != command.stdout || result.Stderr != command.stderr || result.ExitCode != 0 {
+			t.Fatalf("ExecArgv result = %+v", result)
+		}
+		if command.config.Dir != root {
+			t.Fatalf("runtime dir = %q, want %q", command.config.Dir, root)
+		}
+		if !strings.Contains(strings.Join(command.config.Env, "\n"), "VISIBLE=yes") {
+			t.Fatalf("runtime env = %v, want explicit variable", command.config.Env)
+		}
+		if command.startCalls != 1 || command.waitCalls != 1 {
+			t.Fatalf("runtime lifecycle start=%d wait=%d, want 1/1", command.startCalls, command.waitCalls)
+		}
+	})
 }
 
 // TestSystemCommandRuntimeConfigurationMatchesDirectCommandSetup locks the

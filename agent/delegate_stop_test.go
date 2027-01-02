@@ -712,7 +712,7 @@ func seedVisibilityDelegate(t *testing.T, c *delegateTreeController, id, parentI
 	}
 }
 
-func delegateVisibilityRowIDs(rows jobListResult) []string {
+func delegateVisibilityRowIDs(rows delegatetree.JobListResult) []string {
 	ids := make([]string, 0, len(rows.Items))
 	for _, row := range rows.Items {
 		ids = append(ids, row.ID)

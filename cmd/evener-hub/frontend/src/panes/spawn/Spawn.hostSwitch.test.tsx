@@ -13,8 +13,8 @@ import { expect, test, vi } from "vitest";
 import { connectionStore } from "../../stores/connection";
 import { navigationStore } from "../../stores/navigation/store";
 import { getToasts } from "../../widgets/toast/store";
-import { CONNECT_ATTACH_TIMEOUT_MS } from "./Spawn";
 import { selectSpawnDirectory, setDraftField, spawnDraftsStore } from "./spawnDrafts";
+import { CONNECT_ATTACH_TIMEOUT_MS } from "./spawnFormModel";
 import {
   chooseHost,
   completionDraft,

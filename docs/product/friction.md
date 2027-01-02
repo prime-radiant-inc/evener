@@ -1425,7 +1425,7 @@ These are useful patterns and preservation checks, rather than new fix requests.
   refreshes tracked history when `isStaleCursorError` identifies a stale cursor.
   iPhone first connection and initial transcript reads have separate retry owners.
   A fallback button by itself does not establish a manual-only experience.
-- Browser [IndexedDB recovery](../../cmd/evener-hub/frontend/src/stores/mutationOutboxIndexedDB.ts#L717)
+- Browser [IndexedDB recovery](../../cmd/evener-hub/frontend/src/stores/mutationOutboxIndexedDB.ts#L606)
   bounds opening and transaction stalls, retires stale handles and rejects late
   owners. Browser unknown mutations also trigger discovery/reconciliation. The iPhone
   app's scan rechecks them while connected. Uncertain commit

@@ -2972,7 +2972,7 @@ func benchClient() *llm.Client {
 
 // BenchmarkNewSession measures full session construction against a real local
 // execution environment (the path that forks git rev-parse and compiles tool
-// schemas). forceRealIO opts this benchmark out of the test-binary-wide
+// schemas). ForceRealIO opts this benchmark out of the test-binary-wide
 // no-fsync default (testSpeedIO in session_init.go): its subject IS real
 // construction I/O cost, including the jobstore/transcript/installation-ID
 // fsyncs every other test in this package is now exempted from.
@@ -2985,7 +2985,7 @@ func BenchmarkNewSession(b *testing.B) {
 		sess, err := NewSession(c, prof, execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
 			MaxSubagentDepth: 1,
 			StateDir:         stateDir,
-			testOnly:         testConfig{forceRealIO: true},
+			ForceRealIO:      true,
 		})
 		if err != nil {
 			b.Fatalf("NewSession: %v", err)

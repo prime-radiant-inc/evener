@@ -435,22 +435,28 @@ function PaletteBody({
 
   const { seekingOlder, olderSearchMatched, findInSessionItemId, findInSessionBeforePreviews, startOlderSearch } =
     usePaletteOlderSearch({
-      paletteOpen,
-      mode,
-      trimmedQuery,
-      activeThread,
-      displayConfig,
-      mermaidVersion,
-      inSessionMatches,
-      inSessionItemIds,
-      olderPageKey,
-      olderLoading,
-      olderPermanent,
-      readerActive,
-      retryError,
-      findOlder,
-      cancelFindOlder,
-      onError: setError,
+      query: {
+        paletteOpen,
+        mode,
+        trimmedQuery,
+        onError: setError,
+      },
+      matches: {
+        activeThread,
+        displayConfig,
+        mermaidVersion,
+        inSessionMatches,
+        inSessionItemIds,
+      },
+      paging: {
+        olderPageKey,
+        olderLoading,
+        olderPermanent,
+        readerActive,
+        retryError,
+        findOlder,
+        cancelFindOlder,
+      },
     });
 
   const searchResp = searchResult !== null && searchResult.query === trimmedQuery ? searchResult.resp : null;

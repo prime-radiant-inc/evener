@@ -1499,7 +1499,7 @@ func armCloseDuringSwap(r *wtRepo, before func()) <-chan struct{} {
 // is built with, the way the real runner does: a runner bound to a cancelled
 // request context fails every command.
 func contextBoundScriptedGit(sr *scriptedLaneRepo) {
-	sr.s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, _ execenv.ExecutionEnvironment) worktree.GitRunner {
+	sr.s.cfg.testOnly.worktree.gitRunner = func(ctx context.Context, _ execenv.ExecutionEnvironment) worktree.GitRunner {
 		return func(args ...string) (string, error) {
 			if err := ctx.Err(); err != nil {
 				return "", err
@@ -1627,8 +1627,8 @@ func TestWorktreeCreate_CloseWaitsForTheRefusedCreateRollback(t *testing.T) {
 	// the close reaching environment cleanup while it is held. The wait happens
 	// BEFORE the scripted double is entered, so it never blocks the close's own
 	// git behind it.
-	base := r.s.cfg.testOnly.worktreeGitRunner
-	r.s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+	base := r.s.cfg.testOnly.worktree.gitRunner
+	r.s.cfg.testOnly.worktree.gitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
 		inner := base(ctx, env)
 		return func(args ...string) (string, error) {
 			if len(args) == 3 && args[0] == "worktree" && args[1] == "unlock" && args[2] == path &&
@@ -1688,8 +1688,8 @@ func TestWorktreeCreate_FenceWarningNamesTheRollbackOnceItHasStarted(t *testing.
 	// The rollback's lane unlock runs after the admission has been relabelled.
 	// Signal from there, then hold past the whole budget so the fence gives up
 	// while the rollback is the thing in flight.
-	base := r.s.cfg.testOnly.worktreeGitRunner
-	r.s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+	base := r.s.cfg.testOnly.worktree.gitRunner
+	r.s.cfg.testOnly.worktree.gitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
 		inner := base(ctx, env)
 		return func(args ...string) (string, error) {
 			if len(args) == 3 && args[0] == "worktree" && args[1] == "unlock" && args[2] == path &&
@@ -1755,7 +1755,7 @@ func TestFailedCreateKeepsAWorktreeItDidNotAdd(t *testing.T) {
 			other.stateDir = packageFixtureTempDir(t, "worktree-other-state-*")
 			other.s.stateDir, other.s.cfg.StateDir, other.s.cfg.WorktreeDir = other.stateDir, other.stateDir, inCheckout
 			var lane string
-			r.s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+			r.s.cfg.testOnly.worktree.gitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
 				git := worktree.NewGitRunner(ctx, env)
 				return func(args ...string) (string, error) {
 					if lane == "" && len(args) > 1 && args[0] == "worktree" && args[1] == "add" {
@@ -1827,6 +1827,12 @@ func TestWorktreeRootResolutionErrorDoesNotSelectFallbackIdentity(t *testing.T) 
 // installWorktreeSeams registers test seams for s for the rest of the test.
 func installWorktreeSeams(t *testing.T, s *Session, seams worktreeTestSeams) {
 	t.Helper()
+	if seams.gitRunner == nil {
+		seams.gitRunner = s.cfg.testOnly.worktree.gitRunner
+	}
+	if seams.enterWorktreeAfterSwap == nil {
+		seams.enterWorktreeAfterSwap = s.cfg.testOnly.worktree.enterWorktreeAfterSwap
+	}
 	s.cfg.testOnly.worktree = seams
 }
 
@@ -1846,7 +1852,7 @@ func TestRollbackFreshDelegateWorktreeUsesCarriedProjectMetadataDir(t *testing.T
 			return nil
 		},
 	})
-	s.cfg.testOnly.worktreeGitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
+	s.cfg.testOnly.worktree.gitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
 		return func(...string) (string, error) { return "", nil }
 	}
 

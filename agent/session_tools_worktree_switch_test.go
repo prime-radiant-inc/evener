@@ -2119,8 +2119,8 @@ func TestWorktreeSwitch_CloseWaitsForTheRefusedSwitchTargetUnlock(t *testing.T) 
 	// unlock targets lane b (the recorded current worktree), so only the
 	// rollback can match. The wait happens before the scripted double is
 	// entered, so it never blocks the close's git behind it.
-	base := r.s.cfg.testOnly.worktreeGitRunner
-	r.s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+	base := r.s.cfg.testOnly.worktree.gitRunner
+	r.s.cfg.testOnly.worktree.gitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
 		inner := base(ctx, env)
 		return func(args ...string) (string, error) {
 			if len(args) == 3 && args[0] == "worktree" && args[1] == "unlock" && args[2] == laneA &&
@@ -2180,7 +2180,7 @@ func TestWorktreeControlRunUsesConfiguredGitRunner(t *testing.T) {
 		testOnly: testConfig{
 			skipGitSnapshot: true,
 			environmentInfo: scriptedEnvironmentInfo,
-			worktreeGitRunner: func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
+			worktree: worktreeTestSeams{gitRunner: func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
 				called = true
 				return func(args ...string) (string, error) {
 					if len(args) != 1 || args[0] != "sentinel" {
@@ -2188,7 +2188,7 @@ func TestWorktreeControlRunUsesConfiguredGitRunner(t *testing.T) {
 					}
 					return "scripted", nil
 				}
-			},
+			}},
 		},
 	}))
 
@@ -2381,9 +2381,9 @@ func newScriptedWorktreeSession(t *testing.T) *scriptedWorktreeSession {
 			minimalSystemPrompt:         true,
 			minimalWorktreeToolRegistry: true,
 			noSyncJobStore:              true,
-			worktreeGitRunner: func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
+			worktree: worktreeTestSeams{gitRunner: func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
 				return git.run
-			},
+			}},
 			environmentInfo: scriptedEnvironmentInfo,
 		},
 	}
@@ -2553,7 +2553,7 @@ func newScriptedLaneRepoWithConfig(t *testing.T, cfg SessionConfig) *scriptedLan
 	cfg.testOnly.minimalSystemPrompt = true
 	cfg.testOnly.noSyncJobStore = true
 	cfg.testOnly.environmentInfo = scriptedEnvironmentInfo
-	cfg.testOnly.worktreeGitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
+	cfg.testOnly.worktree.gitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
 		return git.run
 	}
 
@@ -2628,7 +2628,7 @@ func (r *scriptedLaneRepo) removeLane(t *testing.T, path string) {
 func (r *scriptedLaneRepo) failLockRunner() (*atomic.Bool, *scriptedLaneObserver) {
 	var fail atomic.Bool
 	obs := &scriptedLaneObserver{r: r}
-	r.s.cfg.testOnly.worktreeGitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
+	r.s.cfg.testOnly.worktree.gitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
 		return func(args ...string) (string, error) {
 			obs.mu.Lock()
 			defer obs.mu.Unlock()
@@ -2672,8 +2672,8 @@ func (r *scriptedLaneRepo) stableDisposalClosurePresent(t *testing.T, delegateID
 // (git refusing to remove a dirty worktree, or to lock an already-locked one).
 // mw receives the next runner in the chain, so wraps compose.
 func (r *scriptedLaneRepo) wrapRunner(mw func(next worktree.GitRunner, args []string) (string, error)) {
-	inner := r.s.cfg.testOnly.worktreeGitRunner
-	r.s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+	inner := r.s.cfg.testOnly.worktree.gitRunner
+	r.s.cfg.testOnly.worktree.gitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
 		next := inner(ctx, env)
 		return func(args ...string) (string, error) { return mw(next, args) }
 	}
@@ -2705,7 +2705,7 @@ func (r *scriptedLaneRepo) sessionAt(t *testing.T, dir string) *scriptedLaneRepo
 	cfg.StateDir = r.stateDir
 	cfg.clock = r.s.cfg.clock
 	cfg.testOnly.environmentInfo = scriptedEnvironmentInfo
-	cfg.testOnly.worktreeGitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
+	cfg.testOnly.worktree.gitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
 		return r.git.run
 	}
 
@@ -2741,7 +2741,7 @@ func (r *scriptedLaneRepo) addLane(t *testing.T, name, path string) {
 // leaving every other command to the scripted model — the fixture for the
 // once-per-session version preflight.
 func (r *scriptedLaneRepo) reportGitVersion(version string) {
-	r.s.cfg.testOnly.worktreeGitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
+	r.s.cfg.testOnly.worktree.gitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
 		return func(args ...string) (string, error) {
 			if len(args) == 1 && args[0] == "version" {
 				return "git version " + version + "\n", nil
@@ -2835,7 +2835,7 @@ func (r *scriptedLaneRepo) launchInside(t *testing.T, dir string) *scriptedLaneR
 	cfg.StateDir = r.stateDir
 	cfg.clock = r.s.cfg.clock
 	cfg.testOnly.environmentInfo = scriptedGitRepoEnvironmentInfo
-	cfg.testOnly.worktreeGitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
+	cfg.testOnly.worktree.gitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
 		return r.git.run
 	}
 
@@ -2884,9 +2884,9 @@ func (r *scriptedLaneRepo) restoreConfig() RestoreSessionConfig {
 		minimalSystemPrompt: true,
 		noSyncJobStore:      true,
 		environmentInfo:     scriptedEnvironmentInfo,
-		worktreeGitRunner: func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
+		worktree: worktreeTestSeams{gitRunner: func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
 			return r.git.run
-		},
+		}},
 	}}
 }
 
@@ -2994,7 +2994,7 @@ func (scriptedGitExitError) ExitCode() int   { return 1 }
 // single command under test is synthetic, and the surrounding operation runs
 // against the real repository exactly as before.
 func scriptedGitRunner(s *Session, script func(args []string) (string, error, bool)) {
-	s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+	s.cfg.testOnly.worktree.gitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
 		delegate := worktree.NewGitRunner(ctx, env)
 		return func(args ...string) (string, error) {
 			if out, err, handled := script(args); handled {
@@ -3012,9 +3012,9 @@ func scriptedGitRunner(s *Session, script func(args []string) (string, error, bo
 // not run again, otherwise the command runs normally.
 func withWorktreeGitRunner(t *testing.T, s *Session, intercept func(ctx context.Context, inner worktree.GitRunner, args []string) (out string, err error, handled bool)) {
 	t.Helper()
-	base := s.cfg.testOnly.worktreeGitRunner
-	t.Cleanup(func() { s.cfg.testOnly.worktreeGitRunner = base })
-	s.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+	base := s.cfg.testOnly.worktree.gitRunner
+	t.Cleanup(func() { s.cfg.testOnly.worktree.gitRunner = base })
+	s.cfg.testOnly.worktree.gitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
 		inner := worktree.NewGitRunner(ctx, env)
 		if base != nil {
 			inner = base(ctx, env)

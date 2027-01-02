@@ -12,7 +12,6 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
-	"primeradiant.com/evener/agent/internal/tool/askargs"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -20,7 +19,7 @@ import (
 
 // TestParseAskUserCallArgumentsBatchForm checks that a batch-form ask_user
 // call's raw arguments (as events.ToolCallStartData.ArgumentsJSON captures
-// them, before askargs.NormalizeAskUserArgs runs) parse into full questions, including
+// them, before tool.NormalizeAskUserArgs runs) parse into full questions, including
 // each option's detail text — the piece AskQuestion and PendingQuestion
 // deliberately omit, per session_tools_ask.go's own doc comments.
 func TestParseAskUserCallArgumentsBatchForm(t *testing.T) {
@@ -118,7 +117,7 @@ func TestParseAskUserCallArgumentsInvalidJSON(t *testing.T) {
 }
 
 // TestParseAskUserCallArgumentsSemanticViolation propagates
-// askargs.NormalizeAskUserArgs/ParseAskQuestions-style semantic errors (duplicate
+// tool.NormalizeAskUserArgs/ParseAskQuestions-style semantic errors (duplicate
 // labels), the same rule the live Exec enforces.
 func TestParseAskUserCallArgumentsSemanticViolation(t *testing.T) {
 	raw := `{"questions":[{"question":"Which?","options":[{"label":"A","description":"x"},{"label":"A","description":"y"}]}]}`
@@ -831,7 +830,7 @@ func TestRegisterAskTool_NonInteractive(t *testing.T) {
 func TestAskUserAcceptsItsOwnErrorExample(t *testing.T) {
 	t.Parallel()
 	var example map[string]any
-	if err := json.Unmarshal([]byte(askargs.MinimalExampleQuestionsArray()), &example); err != nil {
+	if err := json.Unmarshal([]byte(tool.MinimalExampleQuestionsArray()), &example); err != nil {
 		t.Fatalf("example is not a JSON object: %v", err)
 	}
 	host := &fakeAskHost{hasPartner: true}

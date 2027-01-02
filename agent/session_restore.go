@@ -183,9 +183,7 @@ type RestoreSessionConfig struct {
 	ProjectMCPConfigFiles []string
 
 	// ForceRealIO carries through to the restored Session's SessionConfig.
-	// See SessionConfig.ForceRealIO's own comment (session_config.go) - the
-	// same exported escape valve for a black-box/live test in another
-	// package that cannot reach the unexported testOnly.forceRealIO field.
+	// See SessionConfig.ForceRealIO's own comment (session_config.go).
 	ForceRealIO   bool
 	artifactStore artifactStore
 	// artifactStoreInherited marks a store handed down by the parent runtime.

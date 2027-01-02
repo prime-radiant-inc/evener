@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
@@ -2271,5 +2273,132 @@ func TestPastThreadDetailServesTheFullPromptTitle(t *testing.T) {
 	}
 	if strings.Contains(listed.Preview, tail) || strings.Contains(listed.Name, tail) {
 		t.Fatal("list projection served the full prompt instead of the row's bounded prefix")
+	}
+}
+
+// A live daemon's projection omits EvenerThread.kind, so the hub fills it from
+// the session meta it already indexes. Fork children need it to keep their
+// inherited transcript prefix out of their own token total.
+func TestStampHubThreadKindNamesLiveForksAndSubagents(t *testing.T) {
+	newID := func() string {
+		id, err := identifier.NewSessionID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	rootID, forkID, delegateID := newID(), newID(), newID()
+	past := hubcore.NewPastIndex("")
+	past.SeedForTest([]schema.SessionMeta{
+		{ID: rootID},
+		{ID: forkID, ParentSessionID: rootID},
+		{ID: delegateID, ParentSessionID: rootID, IsSubagent: true},
+	})
+	cfg := hubcore.WebConfig{Past: past}
+	local := func(id string) appwire.Thread {
+		return appwire.Thread{ID: id, Evener: appwire.EvenerThread{
+			Ref: appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: id}.String(),
+		}}
+	}
+	for _, tc := range []struct {
+		name   string
+		thread appwire.Thread
+		want   string
+	}{
+		{"root", local(rootID), ""},
+		{"fork child", local(forkID), "fork"},
+		{"delegate", local(delegateID), "subagent"},
+		{"existing kind", func() appwire.Thread {
+			thread := local(forkID)
+			thread.Evener.Kind = "session"
+			return thread
+		}(), "session"},
+		{"remote ref", appwire.Thread{ID: forkID, Evener: appwire.EvenerThread{
+			Ref: appwire.Ref{SourceID: "host-a", ThreadID: forkID}.String(),
+		}}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := stampHubThreadKind(cfg, tc.thread).Evener.Kind; got != tc.want {
+				t.Fatalf("kind = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStampHubThreadKindWithoutPastIndexIsANoOp(t *testing.T) {
+	thread := appwire.Thread{ID: "01ARZ3NDEKTSV4RRFFQ69G5FAW", Evener: appwire.EvenerThread{
+		Ref: appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: "01ARZ3NDEKTSV4RRFFQ69G5FAW"}.String(),
+	}}
+	if got := stampHubThreadKind(hubcore.WebConfig{}, thread).Evener.Kind; got != "" {
+		t.Fatalf("kind = %q with no past index, want empty", got)
+	}
+}
+
+// The writer creates the mirror directory before opening SQLite. Detect that
+// attempt without waiting for the held transaction's busy timeout.
+type historySearchFS struct {
+	afero.Fs
+	beforeWrite func()
+}
+
+func (fs historySearchFS) MkdirAll(name string, mode os.FileMode) error {
+	fs.beforeWrite()
+	return fs.Fs.MkdirAll(name, mode)
+}
+
+func TestHistoryReadDoesNotWaitForFTSWriter(t *testing.T) {
+	for _, path := range []string{"roster", "saved"} {
+		t.Run(path, func(t *testing.T) {
+			root := t.TempDir()
+			project := hubtest.ProjectDir(t, root, "history")
+			dbPath := filepath.Join(t.TempDir(), "search.db")
+			past := closeOnCleanup(t, hubcore.NewPastIndexWithDB(filepath.Join(root, "*"), dbPath))
+			meta := schema.SessionMeta{ID: hubtest.SessionID(t), OriginalPrompt: strings.Repeat("header ", 40)}
+			if path == "roster" {
+				if err := schema.SaveSessionMeta(project, meta); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := past.RebuildContext(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			meta.OriginalPrompt += "новый"
+			meta.AcceptedInputTurns = 1
+			seedPastJournal(t, project, meta.ID, "", meta,
+				execution("turn_m1", schema.NewTurn(schema.TurnAssistant, llm.Assistant("saved"))),
+				completedExecution("turn_m1"))
+			holder, err := sql.Open("sqlite", "file:"+dbPath+"?_txlock=immediate")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Close() }()
+			tx, err := holder.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback() }()
+			past.SetFs(historySearchFS{afero.NewOsFs(), func() { t.Fatal("history entered the search writer") }})
+			changes := 0
+			past.SetOnRootChange(func() { changes++ })
+			if path == "roster" {
+				refreshPastOnStatus(past)(meta.ID)
+			} else {
+				ops := sessionOperations{cfg: hubcore.WebConfig{Past: past}, sources: appsource.NewRegistry()}
+				resp, err := ops.read(t.Context(), appwire.ThreadReadParams{Ref: "local:" + meta.ID, IncludeTurns: true}, false)
+				if err != nil || resp.Thread.ID != meta.ID || len(resp.Thread.Turns) != 1 {
+					t.Fatalf("saved read id=%q turns=%d err=%v", resp.Thread.ID, len(resp.Thread.Turns), err)
+				}
+			}
+			if e, ok := past.FindIndexed(meta.ID); !ok || e.Row().AcceptedInputTurns != 1 || changes != 1 {
+				t.Fatalf("resident row indexed=%v inputs=%d changes=%d", ok, e.Row().AcceptedInputTurns, changes)
+			}
+			if err := tx.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			past.SetFs(afero.NewOsFs())
+			if hits := past.Search("новый", 1, 0); len(hits) != 1 || hits[0].Row().ID != meta.ID || changes != 1 {
+				t.Fatalf("search catch-up hits=%d changes=%d", len(hits), changes)
+			}
+		})
 	}
 }

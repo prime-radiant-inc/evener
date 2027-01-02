@@ -11,6 +11,7 @@ import { refreshPendingTurnsProjection } from "../panes/session/composer/queue/p
 import { flushPendingTurnsProjectionForTests } from "../panes/session/composer/queue/testing/flushPendingTurnsProjection";
 import { connectionStore } from "./connection";
 import { MutationOutboxIndexedDB } from "./mutationOutboxIndexedDB";
+import { isResumeOnly, isSendResumes } from "./recoveryFence";
 import { holdNextWriteTransaction } from "./testing/stalledIndexedDB";
 import {
   installThreadsStoreLifecycle,
@@ -22,11 +23,8 @@ import {
   hasQueuedNonSend,
   putThreadModel,
   resumeOnlyDispatchable,
-  resumeOnlyModel,
-  resumeStopBaseline,
   resumeStopFence,
   retryBlockedMutation,
-  sendResumesModel,
   setMutationStorageForTests,
   threadsStore,
 } from "./threads";
@@ -44,6 +42,34 @@ import {
 } from "./threadsSessionActionsTestUtils";
 
 installThreadsStoreLifecycle();
+
+function resumeOnlyModel(ref: string): boolean {
+  const state = threadsStore.getState();
+  const model = state.threads.get(ref);
+  return (
+    model !== undefined &&
+    isResumeOnly(model, {
+      stopInFlight: state.stoppingRefs.has(ref),
+      uncertainMessages: hasBlockedUnknown(ref),
+      queuedNonSend: hasQueuedNonSend(ref),
+      mutationStateAuthoritative: state.mutationAuthorityRefs.has(ref),
+    })
+  );
+}
+
+function sendResumesModel(ref: string): boolean {
+  const state = threadsStore.getState();
+  const model = state.threads.get(ref);
+  return (
+    model !== undefined &&
+    isSendResumes(model, state.restartBlockingObligations.has(ref), {
+      stopInFlight: state.stoppingRefs.has(ref),
+      uncertainMessages: hasBlockedUnknown(ref),
+      queuedNonSend: hasQueuedNonSend(ref),
+      mutationStateAuthoritative: state.mutationAuthorityRefs.has(ref),
+    })
+  );
+}
 
 type RefreshStopStatus = "idle" | "restartRequired";
 
@@ -1228,18 +1254,22 @@ test("a refresh overtaken before its tail recheck cannot unwind the newer resume
 test("a fence captured before a Stop still fires after the ref is released", async () => {
   setMutationStorageForTests(new MutationOutboxIndexedDB());
   const fake = connectFakeClient("connecting");
+  const resumeHeld = deferred<ThreadReadResponse>();
   fake.on("thread/read", () => readResponse("ref_a", { status: { type: "idle" } }));
+  fake.on("thread/resume", () => resumeHeld.promise);
   fake.on("thread/shutdown", () => ({}));
   fake.emitReady();
   await threadsStore.getState().ensureThread("ref_a");
   // Captured before any Stop: the ref's absent entry reads as 0.
   const fence = resumeStopFence("ref_a");
-  const baseline = resumeStopBaseline();
+  const resume = threadsStore.getState().resumeSession("ref_a");
+  await flushUntil(() => fake.calls.some((call) => call.method === "thread/resume"));
   await threadsStore.getState().shutdown("ref_a");
   threadsStore.getState().releaseThread("ref_a");
+  resumeHeld.resolve(readResponse("ref_a", { status: { type: "idle" } }));
+  await resume;
   expect(fence).toThrow("Stop canceled this pending action");
-  expect(() => baseline("ref_a")).toThrow("Stop canceled this pending action");
-  expect(() => baseline()).toThrow("Stop canceled this pending action");
+  expect(threadsStore.getState().resumeFailures.get("ref_a")?.stopCanceled).toBe(true);
 });
 
 // Stop generations persist for the page session. Retention makes release
@@ -1254,7 +1284,13 @@ test("a fence captured before a Stop still fires after the ref is released", asy
 test("releasing a ref retains its Stop generation across release and re-ensure", async () => {
   setMutationStorageForTests(new MutationOutboxIndexedDB());
   const fake = connectFakeClient("connecting");
+  let resumeCount = 0;
+  const secondResumeHeld = deferred<ThreadReadResponse>();
   fake.on("thread/read", () => readResponse("ref_a", { status: { type: "idle" } }));
+  fake.on("thread/resume", () => {
+    resumeCount += 1;
+    return resumeCount === 1 ? readResponse("ref_a", { status: { type: "idle" } }) : secondResumeHeld.promise;
+  });
   fake.on("thread/shutdown", () => ({}));
   fake.emitReady();
   await threadsStore.getState().ensureThread("ref_a");
@@ -1262,20 +1298,22 @@ test("releasing a ref retains its Stop generation across release and re-ensure",
   // Captured after the Stop: quiet before AND after a bare release - the
   // retained value is exactly the captured baseline.
   const settledFence = resumeStopFence("ref_a");
-  const settledBaseline = resumeStopBaseline();
   threadsStore.getState().releaseThread("ref_a");
   settledFence();
-  settledBaseline("ref_a");
-  settledBaseline();
+  await threadsStore.getState().resumeSession("ref_a");
+  expect(threadsStore.getState().resumeFailures.has("ref_a")).toBe(false);
   // A fence captured before a SECOND Stop still fires: retention never
   // recycles the first Stop's value, and the sequence never reissues it.
   const staleFence = resumeStopFence("ref_a");
-  const staleBaseline = resumeStopBaseline();
   await threadsStore.getState().ensureThread("ref_a");
+  const secondResume = threadsStore.getState().resumeSession("ref_a");
+  await flushUntil(() => resumeCount === 2);
   await threadsStore.getState().shutdown("ref_a");
-  expect(staleFence).toThrow("Stop canceled this pending action");
-  expect(() => staleBaseline("ref_a")).toThrow("Stop canceled this pending action");
   threadsStore.getState().releaseThread("ref_a");
+  secondResumeHeld.resolve(readResponse("ref_a", { status: { type: "idle" } }));
+  await secondResume;
+  expect(staleFence).toThrow("Stop canceled this pending action");
+  expect(threadsStore.getState().resumeFailures.get("ref_a")?.stopCanceled).toBe(true);
 });
 
 // The no-ref form of the baseline is the beforeRequest fence: the resume RPC's
@@ -1288,21 +1326,31 @@ test("the global resume Stop baseline fires on any ref's Stop and on nothing els
   setMutationStorageForTests(new MutationOutboxIndexedDB());
   const fake = connectFakeClient("connecting");
   fake.on("thread/read", (params) => readResponse(params.ref ?? "ref_a", { status: { type: "idle" } }));
+  fake.on("thread/resume", (params) => readResponse(params.ref ?? "ref_a", { status: { type: "idle" } }));
   fake.on("thread/shutdown", () => ({}));
   fake.emitReady();
   await threadsStore.getState().ensureThread("ref_a");
   await threadsStore.getState().ensureThread("ref_b");
-  const baseline = resumeStopBaseline();
-  // Nothing moved: quiet.
-  baseline();
-  // A Stop against ANY ref - not just the one a fence could name - fires it.
+  const gate = deferred<void>();
+  const origResumeThread = fake.resumeThread.bind(fake);
+  const resumeSpy = vi.spyOn(fake, "resumeThread").mockImplementationOnce(async (ref, options) => {
+    await gate.promise;
+    return origResumeThread(ref, options);
+  });
+  const firstResume = threadsStore.getState().resumeSession("ref_a");
+  await flushUntil(() => resumeSpy.mock.calls.length === 1);
+  // A Stop against ANY ref - not just the one a fence could name - fires it
+  // before the request leaves the client.
   await threadsStore.getState().shutdown("ref_b");
-  expect(() => baseline()).toThrow("Stop canceled this pending action");
-  // A baseline taken after that Stop is quiet again, and a bare release of an
-  // already-stopped ref does not move it.
-  const settled = resumeStopBaseline();
+  gate.resolve();
+  await firstResume;
+  expect(threadsStore.getState().resumeFailures.get("ref_a")?.stopCanceled).toBe(true);
+  expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(0);
+  // A subsequent resume after releasing the stopped ref proceeds cleanly.
   threadsStore.getState().releaseThread("ref_b");
-  settled();
+  await threadsStore.getState().resumeSession("ref_a");
+  expect(threadsStore.getState().resumeFailures.has("ref_a")).toBe(false);
+  expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
   threadsStore.getState().releaseThread("ref_a");
 });
 

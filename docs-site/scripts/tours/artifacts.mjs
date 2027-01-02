@@ -16,7 +16,7 @@ export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 // test locations, never error prose, paths, URLs, or driver argument values.
 export function classifyTourFailure(output) {
  const summary={step:'unknown',code:'unknown',location:'unknown'};
- const files=['tutorial_config_test.go','tutorial_config_identity_test.go','tutorial_daily_test.go','tutorial_extensions_test.go','tutorial_receipt_test.go','tutorial_tours_test.go','tutorial_support_test.go'];
+ const files=['tutorial_config_test.go','tutorial_config_identity_test.go','tutorial_daily_test.go','tutorial_extensions_test.go','tutorial_receipt_test.go','tutorial_recovery_test.go','tutorial_tours_test.go','tutorial_support_test.go'];
  const actions=['open','configure','start','capture','close','send','stop','steer'];
  const phases=['browser launch','authentication','new session','directory-open','directory-path','folder-confirm','model selection'];
  for(const line of output.split('\n')) {

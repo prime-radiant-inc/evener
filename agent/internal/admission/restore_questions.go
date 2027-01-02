@@ -7,7 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/conversation"
-	"primeradiant.com/evener/agent/internal/tool/askargs"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
@@ -493,7 +493,7 @@ func questionsFromAskCalls(history []schema.Turn, toolResultsIdx int, wantCallID
 				continue // unparseable JSON; skip this call, never fail the restore
 			}
 			// Normalize shorthand form into batch form
-			normalized, err := askargs.NormalizeAskUserArgs(args)
+			normalized, err := tool.NormalizeAskUserArgs(args)
 			if err != nil {
 				continue // invalid shape; skip this call, never fail the restore
 			}

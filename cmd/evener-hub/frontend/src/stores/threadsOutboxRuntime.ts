@@ -18,7 +18,6 @@ import {
 import type { StoreApi } from "zustand/vanilla";
 import { hydrateMutationPayload } from "./attachmentHydration";
 import { browserBroadcastChannelFactory } from "./browserBroadcastChannel";
-import { acknowledgeHumanNote } from "./humanNoteDrafts";
 import type { MutationOutboxOptions } from "./mutationOutbox";
 import {
   effectiveWireId,
@@ -77,6 +76,7 @@ export interface ThreadsOutboxRuntimeDeps {
   inflightHydrates: { get(ref: string): Promise<unknown> | undefined; delete(ref: string): void };
   mutationPersistenceListeners: Set<MutationPersistenceListener>;
   unsentMessageListeners: Set<UnsentMessageListener>;
+  onHumanNoteAcknowledged(record: MutationRecord, note: string): void;
   mutationStateGenerations: Map<string, number>;
   notesLatestIntentSequences: Map<string, number>;
   notesUpdateGenerations: Map<string, number>;
@@ -1028,7 +1028,7 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
       onHumanNoteReconciled: (record) => {
         if (!isCurrentMutationRuntime(runtime)) return;
         const model = deps.trackedThreadModel(record.targetRef);
-        if (model) acknowledgeHumanNote(record, model.humanNote);
+        if (model) deps.onHumanNoteAcknowledged(record, model.humanNote);
       },
       prepareHumanNoteResponse: (record) => {
         const ref = record.targetRef;
@@ -1051,7 +1051,7 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
               })),
             }));
           }
-          acknowledgeHumanNote(
+          deps.onHumanNoteAcknowledged(
             record,
             current ? response.note : (deps.trackedThreadModel(ref)?.humanNote ?? response.note),
           );

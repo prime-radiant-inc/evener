@@ -3323,11 +3323,12 @@ func TestHubRelayPublicationWaitsForHeldTargetAlias(t *testing.T) {
 		},
 	}
 	locks := hubcore.NewResumeLocks()
-	hub, _ := newRelayTestServerWithConfig(t, hubcore.WebConfig{
+	hub, appServer := newRelayTestServerWithConfig(t, hubcore.WebConfig{
 		DeletionStore: store,
 		ResumeLocks:   locks,
 	}, source)
 	client := subscribeRelayRoute(context.Background(), t, hub, ref)
+	awaitLiveHubSubscriptions(t, appServer, 1)
 	// Hold the alias exactly as a long-running Resume request does. The
 	// subscription above must have released it first.
 	held := locks.For(threadID)
@@ -3355,24 +3356,23 @@ func TestHubRelayPublicationWaitsForHeldTargetAlias(t *testing.T) {
 		t.Fatal("held target alias acknowledged the frame before it could publish")
 	case <-time.After(100 * time.Millisecond):
 	}
-	select {
-	case notification := <-client.Notifications():
-		t.Fatalf("held target alias published notification %+v", notification)
-	default:
-	}
+	requireNothingDelivered(t, appServer, client)
 	release()
 	select {
 	case <-acknowledged:
 	case <-time.After(time.Second):
 		t.Fatal("released target alias never published the acknowledged frame")
 	}
-	select {
-	case notification := <-client.Notifications():
-		if notification.Method != appwire.NotifyOverlayDelta {
-			t.Fatalf("released target alias published %s, want %s", notification.Method, appwire.NotifyOverlayDelta)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("released target alias dropped the acknowledged frame")
+	notification := testwait.Receive(t, "the released target alias notification", client.Notifications())
+	if notification.Method != appwire.NotifyOverlayDelta {
+		t.Fatalf("released target alias published %s, want %s", notification.Method, appwire.NotifyOverlayDelta)
+	}
+	var params appwire.OverlayDeltaParams
+	if err := json.Unmarshal(notification.Params, &params); err != nil {
+		t.Fatalf("unmarshal released target alias notification: %v", err)
+	}
+	if params.Delta != "delayed not dropped" {
+		t.Fatalf("released target alias delta = %q, want %q", params.Delta, "delayed not dropped")
 	}
 }
 

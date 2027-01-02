@@ -1,6 +1,7 @@
 import type {
   AppwireClientLike,
   ComposerMention,
+  InputAttachment,
   InstanceEntry,
   LaunchConfigLayer,
   PluginSelectionState,
@@ -37,6 +38,7 @@ import { saveDefaults } from "./spawnDefaults";
 import { completeLaunch } from "./spawnDraftStorage";
 import {
   markModelChoice,
+  type PendingStart,
   type SpawnDraft,
   settleStartedForm,
   shareIsPlaced,
@@ -83,54 +85,473 @@ export interface LaunchDecisionSnapshot {
   allowAutomaticFallback: boolean;
 }
 
-export interface UseSpawnSubmissionArgs {
-  client: AppwireClientLike;
-  draft: SpawnDraft;
-  focused: boolean;
-  toasts: ReturnType<typeof useToasts>;
-  cwd: string;
+export interface SpawnSubmissionTarget {
   sources: Source[];
   chosenSource: Source | undefined;
   submittedSource: string;
   startHostAway: boolean;
   remoteLaunch: boolean;
-  harness: string;
   activeHarnessId: string;
   nativeSettings: boolean;
   usesEvenerModels: boolean;
   pluginSelectionSupported: boolean;
-  pluginSelection: PluginSelectionState;
-  pluginSelectionBlocked: boolean;
   harnessConfigChoices: { configId: string; value: string }[];
-  hostCatalogPending: boolean;
-  modelHostPending: boolean;
-  harnessUnavailable: boolean;
-  modelRequired: boolean;
-  sessionModelExcluded: boolean;
-  providerRequired: boolean;
-  providerInstancesPending: boolean;
-  memoryOffHeld: boolean;
-  fileStartBlocked: boolean;
-  hasUnbackedReference: boolean;
+}
+
+export interface SpawnSubmissionGates {
+  /** Gates `handleSpawn` (mirrors the disabled Start button and submit chord). */
+  spawnBlocked: boolean;
+  /** Gates `handleCreateConfirm` while host catalogs or attachments are unsettled. */
+  createConfirmBlocked: boolean;
+  /** Checked in both `handleSpawn` and `doSpawn`. */
+  pluginSelectionBlocked: boolean;
+  /** Remembered confinement cannot ride an installed-harness launch; toasts inside `doSpawn`. */
   acpConfinement: boolean;
-  accessMode: string;
-  reasoningEffort: string;
-  manager: boolean;
-  projectManager: boolean;
-  prompt: string;
-  skillNames: string[];
-  commandNames: string[];
-  mentions: ComposerMention[] | undefined;
+}
+
+export interface SpawnSubmissionComposer {
   attachments: ReturnType<typeof useAttachments>;
   positionedStagedMarkers: MutableRefObject<Set<string>>;
+  updatePrompt: (next: string) => void;
+}
+
+export interface SpawnSubmissionLaunch {
   launchDecisionRef: MutableRefObject<LaunchDecisionSnapshot>;
   resolveConfig: (overrides: LaunchConfigLayer) => Promise<{ effective: LaunchConfigLayer }>;
   setDefaultPreview: (next: { draft: SpawnDraft; host: string; effective: LaunchConfigLayer } | null) => void;
   setResolveStatus: (next: "pending" | "ready" | "error") => void;
-  setBusy: (next: boolean) => void;
-  setBusyStartedAt: (next: number | null) => void;
-  updatePrompt: (next: string) => void;
   handlePluginSelectionChange: (next: PluginSelectionState) => void;
+}
+
+export interface UseSpawnSubmissionArgs {
+  client: AppwireClientLike;
+  draft: SpawnDraft;
+  focused: boolean;
+  toasts: ReturnType<typeof useToasts>;
+  target: SpawnSubmissionTarget;
+  gates: SpawnSubmissionGates;
+  composer: SpawnSubmissionComposer;
+  launch: SpawnSubmissionLaunch;
+}
+
+interface LaunchPromptSnapshot {
+  revision: number;
+  message: string;
+  shareIds: string[];
+  attachments: InputAttachment[];
+  attachmentStagedIds: Set<string>;
+  prompt: string;
+  skillNames: string[];
+  commandNames: string[];
+  mentions: ComposerMention[] | undefined;
+  harness: string;
+  accessMode: string;
+  reasoningEffort: string;
+  manager: boolean;
+  projectManager: boolean;
+  pluginSelection: PluginSelectionState;
+}
+
+type DraftFields = ReturnType<SpawnDraft["fields"]["getState"]>;
+
+type BuiltinMatch = ReturnType<typeof matchBuiltinInvocation>;
+
+type PrepareSpawnResult =
+  | { kind: "block"; markModelChoice: boolean; errorMessage?: string }
+  | {
+      kind: "ready";
+      markModelChoice: boolean;
+      builtinMatch: BuiltinMatch;
+      latestSessionInstances: SessionInstanceSelection | null;
+      latestModel: string;
+      resolvedReq: SpawnRequest;
+    };
+
+interface StartIdempotencyResult {
+  spawnReq: SpawnRequest;
+  clientMutationId: string | undefined;
+  retriesUncertainStart: boolean;
+  nextPendingStart: PendingStart | null | undefined;
+}
+
+const ACP_CONFINEMENT_ERROR =
+  "The remembered access restriction cannot be applied to an installed harness. Clear the Access choice to start.";
+
+function computeEffectiveLaunchDefaults(latestLaunch: LaunchDecisionSnapshot, resolvedOverride?: LaunchResolution) {
+  return {
+    defaultStatus: resolvedOverride ? resolvedOverride.status : latestLaunch.defaultStatus,
+    defaultModel: resolvedOverride ? (resolvedOverride.effective?.model ?? "").trim() : latestLaunch.defaultModel,
+    fastCheapModel: resolvedOverride ? resolvedOverride.effective?.fastCheapModel : latestLaunch.fastCheapModel,
+    modelFallbacks: resolvedOverride ? resolvedOverride.effective?.modelFallbacks : latestLaunch.modelFallbacks,
+    catalog: latestLaunch.scopeMismatch ? null : latestLaunch.catalog,
+  };
+}
+
+function isInheritedProviderConfigured(
+  ref: string,
+  latestLaunch: LaunchDecisionSnapshot,
+  latestSessionInstances: SessionInstanceSelection | null,
+  submittedSource: string,
+): boolean {
+  const slash = ref.indexOf("/");
+  if (slash <= 0 || !latestLaunch.settled) return true;
+  const provider = ref.slice(0, slash).trim().toLowerCase();
+  const instance = latestLaunch.instances.find((candidate) => candidate.name.trim().toLowerCase() === provider);
+  if (!instance) return true;
+  const override =
+    latestSessionInstances?.source === submittedSource ? latestSessionInstances.enabled[instance.name] : undefined;
+  return !instance.hidden && !instance.loadError && (override ?? !instance.disabled);
+}
+
+// A prompt carrying attachments or tokens is never intercepted as a frontend
+// builtin, and non-Evener harnesses always spawn verbatim.
+function matchSubmissionBuiltin(submission: LaunchPromptSnapshot, pluginSelectionSupported: boolean): BuiltinMatch {
+  if (
+    !pluginSelectionSupported ||
+    submission.attachments.length > 0 ||
+    submission.skillNames.length > 0 ||
+    submission.commandNames.length > 0
+  ) {
+    return null;
+  }
+  return matchBuiltinInvocation(submission.prompt, spawnBuiltinCommands());
+}
+
+function resolveSlashLaunch(
+  builtinMatch: BuiltinMatch,
+  target: SpawnSubmissionTarget,
+  latestLaunch: LaunchDecisionSnapshot,
+  latestFields: DraftFields,
+  defaults: ReturnType<typeof computeEffectiveLaunchDefaults>,
+  beforeSlash: ReturnType<typeof resolveSessionLaunchModel>,
+): { kind: "block"; errorMessage: string } | { kind: "ok"; scalars: SpawnLaunchScalars | null } {
+  if (!builtinMatch) return { kind: "ok", scalars: null };
+  const availableCatalog =
+    defaults.catalog === null ? null : { ...defaults.catalog, models: beforeSlash.availableModels ?? [] };
+  const launch = resolveSpawnBuiltinLaunch({
+    match: builtinMatch,
+    remoteLaunch: target.remoteLaunch,
+    scopedModelCatalog: availableCatalog,
+    effortCatalog: defaults.catalog,
+    modelCatalogScopeMismatch: latestLaunch.scopeMismatch,
+    effortModel: slashEffortValidationModel({
+      requested: builtinMatch.command.id === "reasoning-effort" ? builtinMatch.argsText.trim() : "",
+      originalModel: latestFields.model || defaults.defaultModel,
+      selectedModel: beforeSlash.primary,
+      catalog: defaults.catalog,
+    }),
+    reasoningEffort: latestFields.reasoningEffort,
+  });
+  if (launch.kind === "block") return { kind: "block", errorMessage: spawnBuiltinBlockMessage(launch) };
+  return { kind: "ok", scalars: launch.kind === "scalars" ? launch.scalars : null };
+}
+
+function applyInheritedFastCheapModel(
+  overrides: LaunchConfigLayer,
+  effectiveFastCheapModel: string,
+  submittedDecisionPrimary: string,
+  latestLaunch: LaunchDecisionSnapshot,
+  latestSessionInstances: SessionInstanceSelection | null,
+  submittedSource: string,
+  primaryInstance: ReturnType<typeof sessionPrimaryInstance>,
+  latestCatalog: ModelCatalog | null,
+): LaunchConfigLayer {
+  const qualified = sessionQualifyFastCheapModel(
+    effectiveFastCheapModel,
+    latestLaunch.instances,
+    latestSessionInstances,
+    submittedSource,
+    latestLaunch.settled,
+    primaryInstance,
+    latestCatalog,
+  );
+  if (qualified !== effectiveFastCheapModel) return { ...overrides, fastCheapModel: qualified };
+  const configured = isInheritedProviderConfigured(
+    effectiveFastCheapModel,
+    latestLaunch,
+    latestSessionInstances,
+    submittedSource,
+  );
+  if (
+    configured &&
+    sessionDefaultOptedIn(effectiveFastCheapModel, latestLaunch.instances, latestSessionInstances, submittedSource)
+  ) {
+    return { ...overrides, fastCheapModel: effectiveFastCheapModel };
+  }
+  if (!configured && submittedDecisionPrimary) return { ...overrides, fastCheapModel: submittedDecisionPrimary };
+  return overrides;
+}
+
+function resolveOverridesAndScalars(input: {
+  latestFields: DraftFields;
+  latestLaunch: LaunchDecisionSnapshot;
+  defaults: ReturnType<typeof computeEffectiveLaunchDefaults>;
+  submittedDecision: ReturnType<typeof resolveSessionLaunchModel>;
+  slashScalars: SpawnLaunchScalars | null;
+  slashLaunchModel: string | null;
+  target: SpawnSubmissionTarget;
+}) {
+  const { latestFields, latestLaunch, defaults, submittedDecision, slashScalars, slashLaunchModel, target } = input;
+  const latestSessionInstances = latestFields.sessionInstances;
+  const latestAdvancedOverrides = latestFields.advancedOverrides;
+  const primaryInstance = sessionPrimaryInstance(submittedDecision.primary);
+  let overrides = target.pluginSelectionSupported
+    ? withPluginSelection(latestAdvancedOverrides, latestFields.pluginSelection)
+    : withPluginSelection(latestAdvancedOverrides, { mode: "default" });
+  // The decision already carries Advanced model precedence and canonical identity.
+  overrides = { ...overrides };
+  delete overrides.model;
+  if (typeof overrides.fastCheapModel === "string" && overrides.fastCheapModel.trim() !== "") {
+    overrides = {
+      ...overrides,
+      fastCheapModel: sessionQualifyFastCheapModel(
+        overrides.fastCheapModel,
+        latestLaunch.instances,
+        latestSessionInstances,
+        target.submittedSource,
+        latestLaunch.settled,
+        primaryInstance,
+        defaults.catalog,
+      ),
+    };
+  }
+  if (latestAdvancedOverrides.modelFallbacks === undefined && defaults.modelFallbacks !== undefined) {
+    overrides = {
+      ...overrides,
+      modelFallbacks: defaults.modelFallbacks.filter((ref) =>
+        sessionProviderEnabled(
+          ref,
+          latestLaunch.instances,
+          latestSessionInstances,
+          target.submittedSource,
+          latestLaunch.settled,
+          primaryInstance,
+          defaults.catalog,
+        ),
+      ),
+    };
+  }
+  const resolved = resolveScalars(
+    {
+      model: submittedDecision.submit ? submittedDecision.primary : "",
+      reasoningEffort: latestFields.reasoningEffort,
+    },
+    overrides,
+  );
+  const effectiveEffort = slashScalars?.reasoningEffort ?? resolved.reasoningEffort;
+  const finalEffortLevels = catalogEffortLevels(submittedDecision.entry);
+  const dropEffort =
+    (submittedDecision.automatic || slashLaunchModel !== null) &&
+    effectiveEffort !== undefined &&
+    effectiveEffort !== "" &&
+    effectiveEffort !== "none" &&
+    finalEffortLevels !== null &&
+    !finalEffortLevels.includes(effectiveEffort);
+  const launchEffort = dropEffort ? "" : effectiveEffort;
+  if (dropEffort && overrides.reasoningEffort !== undefined) {
+    overrides = { ...overrides };
+    delete overrides.reasoningEffort;
+  }
+  const scalars = {
+    modelProvider: slashScalars?.modelProvider ?? resolved.modelProvider,
+    model: slashScalars?.model ?? resolved.model,
+    reasoningEffort: launchEffort,
+  };
+  if (!latestAdvancedOverrides.fastCheapModel && defaults.fastCheapModel) {
+    overrides = applyInheritedFastCheapModel(
+      overrides,
+      defaults.fastCheapModel,
+      submittedDecision.primary,
+      latestLaunch,
+      latestSessionInstances,
+      target.submittedSource,
+      primaryInstance,
+      defaults.catalog,
+    );
+  }
+  return { overrides, scalars };
+}
+
+function buildSpawnRequest(
+  submission: LaunchPromptSnapshot,
+  cwd: string,
+  target: SpawnSubmissionTarget,
+  builtinMatch: BuiltinMatch,
+  scalars: { modelProvider?: string; model?: string; reasoningEffort?: string },
+  overrides: LaunchConfigLayer,
+): SpawnRequest {
+  return {
+    cwd,
+    harness: submission.harness || undefined,
+    source: target.submittedSource,
+    ...(target.harnessConfigChoices.length > 0 && { harnessConfigOptions: target.harnessConfigChoices }),
+    // A matched builtin is consumed: its invocation text is stripped so the
+    // session starts dormant/configured rather than with a literal slash line
+    // as its first turn. Anything else spawns verbatim.
+    prompt: builtinMatch ? "" : submission.prompt,
+    ...(target.nativeSettings && {
+      attachments: submission.attachments,
+      skillNames: submission.skillNames,
+      commandNames: submission.commandNames,
+      mentions: submission.mentions,
+      modelProvider: scalars.modelProvider,
+      model: scalars.model,
+      reasoningEffort: scalars.reasoningEffort,
+      accessMode: submission.accessMode,
+      launchOverrides: Object.keys(overrides).length > 0 ? overrides : undefined,
+      // Start-time role: an ordinary launch omits it entirely.
+      manager: submission.manager,
+      projectManager: submission.manager && submission.projectManager,
+    }),
+  };
+}
+
+function prepareSpawnRequest(input: {
+  submission: LaunchPromptSnapshot;
+  cwd: string;
+  latestFields: DraftFields;
+  latestLaunch: LaunchDecisionSnapshot;
+  resolvedOverride?: LaunchResolution;
+  target: SpawnSubmissionTarget;
+}): PrepareSpawnResult {
+  const { submission, cwd, latestFields, latestLaunch, resolvedOverride, target } = input;
+  // Preflight may have yielded to model, availability, credential, or scope
+  // changes. Recompute from the latest draft and the same complete snapshot.
+  if (latestLaunch.scope !== `${submission.harness}\0${cwd}` || latestLaunch.source !== target.submittedSource) {
+    return { kind: "block", markModelChoice: false };
+  }
+  const defaults = computeEffectiveLaunchDefaults(latestLaunch, resolvedOverride);
+  const latestDecisionInput = {
+    slashModel: null,
+    overrides: latestFields.advancedOverrides,
+    model: latestFields.model,
+    defaultModel: defaults.defaultModel,
+    defaultStatus: defaults.defaultStatus,
+    catalog: defaults.catalog,
+    instances: latestLaunch.instances,
+    selection: latestFields.sessionInstances,
+    source: target.submittedSource,
+    settled: latestLaunch.settled,
+    allowAutomaticFallback: latestLaunch.allowAutomaticFallback,
+  };
+  const beforeSlash = resolveSessionLaunchModel(latestDecisionInput);
+  const builtinMatch = matchSubmissionBuiltin(submission, target.pluginSelectionSupported);
+  const slashResult = resolveSlashLaunch(builtinMatch, target, latestLaunch, latestFields, defaults, beforeSlash);
+  if (slashResult.kind === "block") {
+    return { kind: "block", markModelChoice: false, errorMessage: slashResult.errorMessage };
+  }
+  const slashScalars = slashResult.scalars;
+  const shouldMarkModelChoice = builtinMatch?.command.id === "model";
+  const slashLaunchModel =
+    shouldMarkModelChoice && slashScalars?.modelProvider && slashScalars.model
+      ? `${slashScalars.modelProvider}/${slashScalars.model}`
+      : null;
+  const submittedDecision = resolveSessionLaunchModel({ ...latestDecisionInput, slashModel: slashLaunchModel });
+  const { overrides, scalars } = resolveOverridesAndScalars({
+    latestFields,
+    latestLaunch,
+    defaults,
+    submittedDecision,
+    slashScalars,
+    slashLaunchModel,
+    target,
+  });
+  const draftExclusions = sessionHasDraftExclusions(
+    latestLaunch.instances,
+    latestFields.sessionInstances,
+    target.submittedSource,
+  );
+  const unresolvedExclusions = defaults.defaultStatus !== "ready" && draftExclusions;
+  const defaultSubmit = !scalars.modelProvider && !scalars.model && defaults.defaultModel === "" && draftExclusions;
+  if (
+    target.usesEvenerModels &&
+    (submittedDecision.pending ||
+      submittedDecision.excluded ||
+      submittedDecision.secondaryExcluded ||
+      unresolvedExclusions ||
+      defaultSubmit)
+  ) {
+    return { kind: "block", markModelChoice: shouldMarkModelChoice };
+  }
+  return {
+    kind: "ready",
+    markModelChoice: shouldMarkModelChoice,
+    builtinMatch,
+    latestSessionInstances: latestFields.sessionInstances,
+    latestModel: latestFields.model,
+    resolvedReq: buildSpawnRequest(submission, cwd, target, builtinMatch, scalars, overrides),
+  };
+}
+
+function resolveStartIdempotency(input: {
+  client: AppwireClientLike;
+  target: SpawnSubmissionTarget;
+  cwd: string;
+  latestFields: DraftFields;
+  submission: LaunchPromptSnapshot;
+  resolvedReq: SpawnRequest;
+}): StartIdempotencyResult {
+  const { client, target, cwd, latestFields, submission, resolvedReq } = input;
+  const hubFeatures = client.initializeResult?.features;
+  const supportsStartIdempotency =
+    hubFeatures?.threadStartIdempotency === true &&
+    (isLocalHost(target.submittedSource) || target.chosenSource?.threadStartIdempotency === true);
+  // Nobody has said yet whether the hub or the host takes a key. That is no
+  // reason to let go of one an unanswered start went out under.
+  const startIdempotencyUnknown =
+    hubFeatures === undefined ||
+    (hubFeatures.threadStartIdempotency === true &&
+      !isLocalHost(target.submittedSource) &&
+      target.sources.length === 0);
+  const form = startFormKey(
+    cwd,
+    {
+      ...latestFields,
+      source: target.submittedSource,
+      prompt: submission.prompt,
+      skillNames: submission.skillNames,
+      commandNames: submission.commandNames,
+      mentions: submission.mentions,
+    },
+    submission.attachments,
+  );
+  const existing = latestFields.pendingStart;
+  // A key from a saved form or an unanswered start goes back with the request it
+  // went out with: what the hub defaults fill in may not have loaded again, or
+  // may have changed.
+  const { composition, launch } = splitSpawnRequest(resolvedReq);
+  const repeatsForm =
+    existing !== null && (existing.fingerprint === null || existing.uncertain) && existing.form === form;
+  const spawnReq: SpawnRequest = repeatsForm
+    ? { ...completeLaunch(existing.launch, latestFields.advancedOverrides), ...composition }
+    : resolvedReq;
+  const fingerprint = spawnRequestFingerprint(spawnReq);
+  const repeatsExisting = existing !== null && (repeatsForm || existing.fingerprint === fingerprint);
+  if (repeatsExisting && (supportsStartIdempotency || startIdempotencyUnknown)) {
+    return {
+      spawnReq,
+      clientMutationId: existing.clientMutationId,
+      retriesUncertainStart: existing.uncertain,
+      nextPendingStart: undefined,
+    };
+  }
+  if (supportsStartIdempotency) {
+    const clientMutationId = createSecureUUID();
+    // Saved with the form before the request leaves, so a page that ends here
+    // still knows the key.
+    return {
+      spawnReq,
+      clientMutationId,
+      retriesUncertainStart: false,
+      nextPendingStart: { clientMutationId, fingerprint, uncertain: false, form, launch },
+    };
+  }
+  return {
+    spawnReq,
+    clientMutationId: undefined,
+    retriesUncertainStart: false,
+    nextPendingStart: existing !== null ? null : undefined,
+  };
 }
 
 export function useSpawnSubmission({
@@ -138,51 +559,13 @@ export function useSpawnSubmission({
   draft,
   focused,
   toasts,
-  cwd,
-  sources,
-  chosenSource,
-  submittedSource,
-  startHostAway,
-  remoteLaunch,
-  harness,
-  activeHarnessId,
-  nativeSettings,
-  usesEvenerModels,
-  pluginSelectionSupported,
-  pluginSelection,
-  pluginSelectionBlocked,
-  harnessConfigChoices,
-  hostCatalogPending,
-  modelHostPending,
-  harnessUnavailable,
-  modelRequired,
-  sessionModelExcluded,
-  providerRequired,
-  providerInstancesPending,
-  memoryOffHeld,
-  fileStartBlocked,
-  hasUnbackedReference,
-  acpConfinement,
-  accessMode,
-  reasoningEffort,
-  manager,
-  projectManager,
-  prompt,
-  skillNames,
-  commandNames,
-  mentions,
-  attachments,
-  positionedStagedMarkers,
-  launchDecisionRef,
-  resolveConfig,
-  setDefaultPreview,
-  setResolveStatus,
-  setBusy,
-  setBusyStartedAt,
-  updatePrompt,
-  handlePluginSelectionChange,
+  target,
+  gates,
+  composer,
+  launch,
 }: UseSpawnSubmissionArgs) {
   const busyRef = draft.busyRef;
+  const { submittedSource, startHostAway, activeHarnessId, nativeSettings } = target;
   const [createDialogPath, setCreateDialogPath] = useDraftField(draft, "createDialogPath");
   // The host that preflighted createDialogPath. The pair is one action: the
   // dialog offers to create a path ON the host that just validated it, and the
@@ -216,15 +599,12 @@ export function useSpawnSubmission({
   // every exit from an attempt (success, refusal, thrown error) hands Start
   // back through finishBusy.
   function startBusy(): void {
-    draft.fields.setState({ startDiagnostic: null });
     busyRef.current = true;
-    setBusy(true);
-    setBusyStartedAt(Date.now());
+    draft.fields.setState({ startDiagnostic: null, busy: true, busyStartedAt: Date.now() });
   }
   function finishBusy(): void {
     busyRef.current = false;
-    setBusy(false);
-    setBusyStartedAt(null);
+    draft.fields.setState({ busy: false, busyStartedAt: null });
   }
   function isCurrentDraft(): boolean {
     return spawnDraftsStore.getState().current?.fields === draft.fields;
@@ -274,41 +654,49 @@ export function useSpawnSubmission({
     return () => active && viewOwnership.current === owner && isCurrentDraft() && window.location.pathname === "/new";
   }
 
-  function captureLaunchPrompt() {
-    const {
-      prompt: currentPrompt,
-      promptRevision,
-      pendingShares,
-      skillNames: currentSkills,
-      commandNames: currentCommands,
-      mentions: currentMentions,
-    } = draft.fields.getState();
+  function captureLaunchPrompt(): LaunchPromptSnapshot {
+    const fields = draft.fields.getState();
     // Snapshot settled attachments and their tile keys together with the prompt
     // before directory preflight or creation awaits, so anything staged during
     // the wait stays in the draft rather than riding the earlier launch.
-    const submittedAttachments = attachments.toInputAttachments();
+    const submittedAttachments = composer.attachments.toInputAttachments();
     // The identities of exactly the tiles `toInputAttachments` carries: a tile
     // still encoding has no bytes on the launch and cannot place its share.
-    const carriedTiles = attachments.items.filter(carriesBytes);
+    const carriedTiles = composer.attachments.items.filter(carriesBytes);
     const attachmentStagedIds = new Set(stagedIdsOf(carriedTiles));
     return {
-      revision: promptRevision,
+      revision: fields.promptRevision,
       message: spawnMessageKey(
-        { prompt: currentPrompt, skillNames: currentSkills, commandNames: currentCommands, mentions: currentMentions },
+        {
+          prompt: fields.prompt,
+          skillNames: fields.skillNames,
+          commandNames: fields.commandNames,
+          mentions: fields.mentions,
+        },
         [...attachmentStagedIds],
       ),
-      shareIds: pendingShares
-        .filter((share) => shareIsPlaced(share, currentPrompt, attachmentStagedIds))
+      shareIds: fields.pendingShares
+        .filter((share) => shareIsPlaced(share, fields.prompt, attachmentStagedIds))
         .map((share) => share.id),
       attachments: submittedAttachments,
       attachmentStagedIds,
+      prompt: fields.prompt,
+      skillNames: fields.skillNames,
+      commandNames: fields.commandNames,
+      mentions: fields.mentions,
+      harness: fields.harness,
+      accessMode: fields.accessMode,
+      reasoningEffort: fields.reasoningEffort,
+      manager: fields.manager,
+      projectManager: fields.projectManager,
+      pluginSelection: fields.pluginSelection,
     };
   }
 
   // The submitted tiles still present under their original staging identity.
   // A late completion must not consume a newer tile that reused a marker number
   // after the shared attachment store restarted at 1.
-  function survivingSubmittedAttachmentMarkers(submission: ReturnType<typeof captureLaunchPrompt>): Set<string> {
+  function survivingSubmittedAttachmentMarkers(submission: LaunchPromptSnapshot): Set<string> {
     const markers = new Set<string>();
     for (const item of draft.attachments.getState().items) {
       if (item.stagedId === undefined || !submission.attachmentStagedIds.has(item.stagedId)) continue;
@@ -338,303 +726,111 @@ export function useSpawnSubmission({
     finishBusy();
   }
 
+  function finalizeStartedLaunch(
+    ref: string,
+    submission: LaunchPromptSnapshot,
+    plan: Extract<PrepareSpawnResult, { kind: "ready" }>,
+    clientMutationId: string | undefined,
+    ownsLaunchView: () => boolean,
+  ): void {
+    // Each share the launch placed is acknowledged on its own: each owns a
+    // separate App Group copy, so one share's receipt never stands for another's.
+    const placedShareIds = plan.builtinMatch ? [] : submission.shareIds;
+    for (const id of placedShareIds) tellIPhoneHost({ type: "sharePlaced", path: "/new", id });
+    // Reset transient form state on success before navigating away: the spawn
+    // pane is a dockview singleton that can stay mounted behind the session
+    // pane, so sticky defaults stay while the one-shot prompt and attachments
+    // reset.
+    settleStartedForm(draft, clientMutationId, submission.message, (preserveSharedComposition) => {
+      // Availability is one-shot. A newer change made while start was pending
+      // belongs to the next launch and must survive this one's cleanup.
+      if (draft.fields.getState().sessionInstances === plan.latestSessionInstances) {
+        draft.fields.setState({ sessionInstances: null });
+      }
+      draft.fields.setState({
+        pendingStart: null,
+        omittedForm: null,
+        pendingShares: withoutPlacedShares(draft.fields.getState().pendingShares, placedShareIds),
+      });
+      if (preserveSharedComposition) return;
+      if (draft.fields.getState().promptRevision === submission.revision) {
+        composer.updatePrompt("");
+      }
+      composer.attachments.clearSubmitted(survivingSubmittedAttachmentMarkers(submission));
+      if (draft.fields.getState().prompt === "") composer.positionedStagedMarkers.current.clear();
+    });
+    if (plan.builtinMatch && plan.builtinMatch.command.id === "goal") {
+      // Post-start application runs after navigation so awaiting goal/set
+      // never holds the UI in "Starting…" once the session exists.
+      void runSpawnBuiltinAfterStart(plan.builtinMatch.command.id, plan.builtinMatch.argsText, ref, toasts);
+    }
+    saveDefaults({
+      cwd: draft.cwd,
+      harness: submission.harness,
+      model: plan.latestModel,
+      accessMode: submission.accessMode,
+      reasoningEffort: submission.reasoningEffort,
+      harnessUsesEvenerModels: target.usesEvenerModels,
+      // A remote launch's cwd/model describe the selected host, not this
+      // controller, so they must not overwrite global local defaults.
+      remoteLaunch: target.remoteLaunch,
+    });
+    if (draft.fields.getState().pluginSelection === submission.pluginSelection) {
+      launch.handlePluginSelectionChange({ mode: "default" });
+    }
+    finishBusy();
+    const url = paneToURL("session", { ref });
+    if (url && ownsLaunchView()) navigate(url);
+  }
+
   async function doSpawn(
-    submission: ReturnType<typeof captureLaunchPrompt>,
+    submission: LaunchPromptSnapshot,
     ownsLaunchView: () => boolean,
     resolvedOverride?: LaunchResolution,
   ): Promise<void> {
-    if (pluginSelectionBlocked) {
+    if (gates.pluginSelectionBlocked) {
       finishBusy();
       return;
     }
     // A remembered confinement cannot ride an installed-harness launch (it
     // would be dropped), and it must not be silently bypassed either: hold
     // every start until the Access choice is cleared.
-    if (acpConfinement) {
-      toasts.push(
-        "error",
-        "The remembered access restriction cannot be applied to an installed harness. Clear the Access choice to start.",
-        "spawn-acp-confinement",
-      );
+    if (gates.acpConfinement) {
+      toasts.push("error", ACP_CONFINEMENT_ERROR, "spawn-acp-confinement");
       finishBusy();
       return;
     }
-    // Submit interception for the pre-session builtins (spawnSlashMenu's
-    // allowlist: goal, model, reasoning-effort). Composer's own guard, ported:
-    // a prompt carrying attachments is never read as a command, and on a
-    // non-evener harness there is no menu and no interception - the prompt
-    // always spawns verbatim (same pluginSelectionSupported gate as slashOpen).
-    // A match is CONSUMED like in-session Composer: the invocation text is
-    // stripped from the start input (these builtins are frontend-only, so the
-    // daemon would only receive the literal slash line as noise), and the
-    // builtin applies through its own path instead. Non-builtin prompts
-    // (including plugin commands/skills) still spawn verbatim - the daemon
-    // expands those in the first input itself.
-    //
-    // /goal applies post-start via runSpawnBuiltinAfterStart (goal/set has no
-    // processing gate - it queues behind the running turn). /model and
-    // /reasoning-effort ride thread/start as launch scalars instead: a
-    // post-start thread/model/set now queues behind the first turn rather
-    // than refusing, but the effort source reads the new thread from
-    // threadsStore, which is empty until the session pane hydrates - so
-    // neither follow-up mutation can work. Their values are pre-start
-    // validated here (there is no cheaper moment to refuse), then folded
-    // into the start call under the chips, which keeps floor §1.11
-    // precedence (explicit slash value wins over ambient form state).
-    const builtinMatch =
-      pluginSelectionSupported &&
-      submission.attachments.length === 0 &&
-      skillNames.length === 0 &&
-      commandNames.length === 0
-        ? matchBuiltinInvocation(prompt, spawnBuiltinCommands())
-        : null;
-    // Preflight may have yielded to model, availability, credential, or scope
-    // changes. Recompute from the latest draft and the same complete snapshot.
     const latestFields = draft.fields.getState();
-    const latestSessionInstances = latestFields.sessionInstances;
-    const latestAdvancedOverrides = latestFields.advancedOverrides;
-    const latestLaunch = launchDecisionRef.current;
-    if (latestLaunch.scope !== `${harness}\0${cwd}` || latestLaunch.source !== submittedSource) {
-      finishBusy();
-      return;
-    }
-    const effectiveDefaultStatus = resolvedOverride ? resolvedOverride.status : latestLaunch.defaultStatus;
-    const effectiveDefaultModel = resolvedOverride
-      ? (resolvedOverride.effective?.model ?? "").trim()
-      : latestLaunch.defaultModel;
-    const effectiveFastCheapModel = resolvedOverride
-      ? resolvedOverride.effective?.fastCheapModel
-      : latestLaunch.fastCheapModel;
-    const effectiveModelFallbacks = resolvedOverride
-      ? resolvedOverride.effective?.modelFallbacks
-      : latestLaunch.modelFallbacks;
-    const latestCatalog = latestLaunch.scopeMismatch ? null : latestLaunch.catalog;
-    const latestDecisionInput = {
-      slashModel: null,
-      overrides: latestAdvancedOverrides,
-      model: latestFields.model,
-      defaultModel: effectiveDefaultModel,
-      defaultStatus: effectiveDefaultStatus,
-      catalog: latestCatalog,
-      instances: latestLaunch.instances,
-      selection: latestSessionInstances,
-      source: submittedSource,
-      settled: latestLaunch.settled,
-      allowAutomaticFallback: latestLaunch.allowAutomaticFallback,
-    };
-    const beforeSlash = resolveSessionLaunchModel(latestDecisionInput);
-    const availableCatalog =
-      latestCatalog === null ? null : { ...latestCatalog, models: beforeSlash.availableModels ?? [] };
-    let slashScalars: SpawnLaunchScalars | null = null;
-    if (builtinMatch) {
-      const launch = resolveSpawnBuiltinLaunch({
-        match: builtinMatch,
-        remoteLaunch,
-        scopedModelCatalog: availableCatalog,
-        effortCatalog: latestCatalog,
-        modelCatalogScopeMismatch: latestLaunch.scopeMismatch,
-        effortModel: slashEffortValidationModel({
-          requested: builtinMatch.command.id === "reasoning-effort" ? builtinMatch.argsText.trim() : "",
-          originalModel: latestFields.model || effectiveDefaultModel,
-          selectedModel: beforeSlash.primary,
-          catalog: latestCatalog,
-        }),
-        reasoningEffort: latestFields.reasoningEffort,
-      });
-      if (launch.kind === "block") {
-        toasts.push("error", spawnBuiltinBlockMessage(launch));
-        finishBusy();
-        return;
-      }
-      if (launch.kind === "scalars") slashScalars = launch.scalars;
-    }
-    if (builtinMatch?.command.id === "model") markModelChoice(draft);
-    const slashLaunchModel =
-      builtinMatch?.command.id === "model" && slashScalars?.modelProvider && slashScalars.model
-        ? `${slashScalars.modelProvider}/${slashScalars.model}`
-        : null;
-    const submittedDecision = resolveSessionLaunchModel({
-      ...latestDecisionInput,
-      slashModel: slashLaunchModel,
+    const plan = prepareSpawnRequest({
+      submission,
+      cwd: draft.cwd,
+      latestFields,
+      latestLaunch: launch.launchDecisionRef.current,
+      resolvedOverride,
+      target,
     });
-    const primaryInstance = sessionPrimaryInstance(submittedDecision.primary);
-    const providerAllowed = (ref: string) =>
-      sessionProviderEnabled(
-        ref,
-        latestLaunch.instances,
-        latestSessionInstances,
-        submittedSource,
-        latestLaunch.settled,
-        primaryInstance,
-        latestCatalog,
-      );
-    let overrides = pluginSelectionSupported
-      ? withPluginSelection(latestAdvancedOverrides, latestFields.pluginSelection)
-      : withPluginSelection(latestAdvancedOverrides, { mode: "default" });
-    // The decision already carries Advanced model precedence and canonical identity.
-    overrides = { ...overrides };
-    delete overrides.model;
-    if (typeof overrides.fastCheapModel === "string" && overrides.fastCheapModel.trim() !== "") {
-      overrides = {
-        ...overrides,
-        fastCheapModel: sessionQualifyFastCheapModel(
-          overrides.fastCheapModel,
-          latestLaunch.instances,
-          latestSessionInstances,
-          submittedSource,
-          latestLaunch.settled,
-          primaryInstance,
-          latestCatalog,
-        ),
-      };
-    }
-    if (latestAdvancedOverrides.modelFallbacks === undefined && effectiveModelFallbacks !== undefined) {
-      overrides = {
-        ...overrides,
-        modelFallbacks: effectiveModelFallbacks.filter(providerAllowed),
-      };
-    }
-    const resolved = resolveScalars(
-      {
-        model: submittedDecision.submit ? submittedDecision.primary : "",
-        reasoningEffort: latestFields.reasoningEffort,
-      },
-      overrides,
-    );
-    const effectiveEffort = slashScalars?.reasoningEffort ?? resolved.reasoningEffort;
-    const finalEffortLevels = catalogEffortLevels(submittedDecision.entry);
-    const launchEffort =
-      (submittedDecision.automatic || slashLaunchModel !== null) &&
-      effectiveEffort !== undefined &&
-      effectiveEffort !== "" &&
-      effectiveEffort !== "none" &&
-      finalEffortLevels !== null &&
-      !finalEffortLevels.includes(effectiveEffort)
-        ? ""
-        : effectiveEffort;
-    if (launchEffort !== effectiveEffort && overrides.reasoningEffort !== undefined) {
-      overrides = { ...overrides };
-      delete overrides.reasoningEffort;
-    }
-    const scalars: { modelProvider?: string; model?: string; reasoningEffort?: string } = {
-      modelProvider: slashScalars?.modelProvider ?? resolved.modelProvider,
-      model: slashScalars?.model ?? resolved.model,
-      reasoningEffort: launchEffort,
-    };
-    const inheritedProviderConfigured = (ref: string) => {
-      const slash = ref.indexOf("/");
-      if (slash <= 0 || !latestLaunch.settled) return true;
-      const provider = ref.slice(0, slash).trim().toLowerCase();
-      const instance = latestLaunch.instances.find((candidate) => candidate.name.trim().toLowerCase() === provider);
-      if (!instance) return true;
-      const override =
-        latestSessionInstances?.source === submittedSource ? latestSessionInstances.enabled[instance.name] : undefined;
-      return !instance.hidden && !instance.loadError && (override ?? !instance.disabled);
-    };
-    const draftExclusions = sessionHasDraftExclusions(latestLaunch.instances, latestSessionInstances, submittedSource);
-    const unresolvedExclusions = effectiveDefaultStatus !== "ready" && draftExclusions;
-    const defaultSubmit = !scalars.modelProvider && !scalars.model && effectiveDefaultModel === "" && draftExclusions;
-    if (!latestAdvancedOverrides.fastCheapModel && effectiveFastCheapModel) {
-      const inherited = effectiveFastCheapModel;
-      const qualified = sessionQualifyFastCheapModel(
-        inherited,
-        latestLaunch.instances,
-        latestSessionInstances,
-        submittedSource,
-        latestLaunch.settled,
-        primaryInstance,
-        latestCatalog,
-      );
-      if (qualified !== inherited) {
-        overrides = { ...overrides, fastCheapModel: qualified };
-      } else if (
-        sessionDefaultOptedIn(inherited, latestLaunch.instances, latestSessionInstances, submittedSource) &&
-        inheritedProviderConfigured(inherited)
-      ) {
-        overrides = { ...overrides, fastCheapModel: inherited };
-      } else if (!inheritedProviderConfigured(inherited) && submittedDecision.primary) {
-        overrides = { ...overrides, fastCheapModel: submittedDecision.primary };
-      }
-    }
-    if (
-      usesEvenerModels &&
-      (submittedDecision.pending ||
-        submittedDecision.excluded ||
-        submittedDecision.secondaryExcluded ||
-        unresolvedExclusions ||
-        defaultSubmit)
-    ) {
+    if (plan.markModelChoice) markModelChoice(draft);
+    if (plan.kind === "block") {
+      if (plan.errorMessage !== undefined) toasts.push("error", plan.errorMessage);
       finishBusy();
       return;
     }
-    const resolvedReq: SpawnRequest = {
-      cwd,
-      harness: harness || undefined,
-      source: submittedSource,
-      ...(harnessConfigChoices.length > 0 && { harnessConfigOptions: harnessConfigChoices }),
-      // A matched builtin is consumed: its invocation text is stripped so the
-      // session starts dormant/configured rather than with a literal slash
-      // line as its first turn. Anything else spawns verbatim.
-      prompt: builtinMatch ? "" : prompt,
-      ...(nativeSettings && {
-        attachments: submission.attachments,
-        skillNames,
-        commandNames,
-        mentions,
-        modelProvider: scalars.modelProvider,
-        model: scalars.model,
-        reasoningEffort: scalars.reasoningEffort,
-        accessMode,
-        launchOverrides: Object.keys(overrides).length > 0 ? overrides : undefined,
-        // Start-time role: an ordinary launch omits it entirely.
-        manager,
-        projectManager: manager && projectManager,
-      }),
-    };
-    const hubFeatures = client.initializeResult?.features;
-    const supportsStartIdempotency =
-      hubFeatures?.threadStartIdempotency === true &&
-      (isLocalHost(submittedSource) || chosenSource?.threadStartIdempotency === true);
-    // Nobody has said yet whether the hub or the host takes a key. That is no
-    // reason to let go of one an unanswered start went out under.
-    const startIdempotencyUnknown =
-      hubFeatures === undefined ||
-      (hubFeatures.threadStartIdempotency === true && !isLocalHost(submittedSource) && sources.length === 0);
-    const form = startFormKey(
-      cwd,
-      { ...latestFields, source: submittedSource, prompt, skillNames, commandNames, mentions },
-      submission.attachments,
-    );
-    const existing = draft.fields.getState().pendingStart;
-    // A key from a saved form or an unanswered start goes back with the request it
-    // went out with: what the hub defaults fill in may not have loaded again, or
-    // may have changed.
-    const { composition, launch } = splitSpawnRequest(resolvedReq);
-    const repeatsForm =
-      existing !== null && (existing.fingerprint === null || existing.uncertain) && existing.form === form;
-    const spawnReq: SpawnRequest = repeatsForm
-      ? { ...completeLaunch(existing.launch, latestFields.advancedOverrides), ...composition }
-      : resolvedReq;
-    const fingerprint = spawnRequestFingerprint(spawnReq);
-    const repeatsExisting = existing !== null && (repeatsForm || existing.fingerprint === fingerprint);
-    let clientMutationId: string | undefined;
-    let retriesUncertainStart = false;
-    if (repeatsExisting && (supportsStartIdempotency || startIdempotencyUnknown)) {
-      clientMutationId = existing.clientMutationId;
-      retriesUncertainStart = existing.uncertain;
-    } else if (supportsStartIdempotency) {
-      clientMutationId = createSecureUUID();
-      // Saved with the form before the request leaves, so a page that ends here
-      // still knows the key.
-      draft.fields.setState({ pendingStart: { clientMutationId, fingerprint, uncertain: false, form, launch } });
-    } else if (existing !== null) {
-      draft.fields.setState({ pendingStart: null });
+    const idempotency = resolveStartIdempotency({
+      client,
+      target,
+      cwd: draft.cwd,
+      latestFields,
+      submission,
+      resolvedReq: plan.resolvedReq,
+    });
+    if (idempotency.nextPendingStart !== undefined) {
+      draft.fields.setState({ pendingStart: idempotency.nextPendingStart });
     }
     let ref: string;
     try {
       ({ ref } = await startThread(client, {
-        ...spawnReq,
-        ...(clientMutationId ? { clientMutationId } : {}),
+        ...idempotency.spawnReq,
+        ...(idempotency.clientMutationId ? { clientMutationId: idempotency.clientMutationId } : {}),
       }));
     } catch (err) {
       // The wire boundary refused the staging itself (a cap the tiles grew
@@ -647,133 +843,31 @@ export function useSpawnSubmission({
       }
       reportStartFailure(err, {
         startDispatched: true,
-        retryablePendingStart: clientMutationId !== undefined,
-        retriesUncertainStart,
+        retryablePendingStart: idempotency.clientMutationId !== undefined,
+        retriesUncertainStart: idempotency.retriesUncertainStart,
       });
       return;
     }
-    // The App Group file keeps a share until the person starts the session and
-    // the hub accepts it.
-    // Every share the launch placed is acknowledged on its own: each owns a
-    // separate App Group copy, so one share's receipt never stands for another's.
-    const placedShareIds = builtinMatch ? [] : submission.shareIds;
-    for (const id of placedShareIds) tellIPhoneHost({ type: "sharePlaced", path: "/new", id });
-    // Reset transient form state on success, before navigating away (floor
-    // §1.14 L186: the pending-attachment bag is cleared and the paste
-    // marker-counter reset). The spawn pane is a dockview singleton that can
-    // still be mounted behind the session pane this navigates to, so without
-    // this an already-sent prompt/image stays staged and re-sendable if the
-    // user returns to it. Sticky defaults (harness/model/cwd/access
-    // mode, floor §1.9-§1.10) are deliberately left untouched - only the
-    // one-shot prompt/attachments reset.
-    settleStartedForm(draft, clientMutationId, submission.message, (preserveSharedComposition) => {
-      // Availability is one-shot. A newer change made while start was pending
-      // belongs to the next launch and must survive this one's cleanup.
-      if (draft.fields.getState().sessionInstances === latestSessionInstances) {
-        draft.fields.setState({ sessionInstances: null });
-      }
-      draft.fields.setState({
-        pendingStart: null,
-        omittedForm: null,
-        pendingShares: withoutPlacedShares(draft.fields.getState().pendingShares, placedShareIds),
-      });
-      if (preserveSharedComposition) return;
-      if (draft.fields.getState().promptRevision === submission.revision) {
-        updatePrompt("");
-      }
-      attachments.clearSubmitted(survivingSubmittedAttachmentMarkers(submission));
-      if (draft.fields.getState().prompt === "") positionedStagedMarkers.current.clear();
-    });
-    if (builtinMatch && builtinMatch.command.id === "goal") {
-      // Post-start application runs AFTER navigation below: awaiting goal/set
-      // here would hold the UI in "Starting…" for the RPC timeout on a
-      // delayed follow-up even though the session already exists (and a retry
-      // could then create a duplicate session). Failure still toasts without
-      // blocking anything - the session started fine, only the follow-up
-      // setting failed. Not awaited: the pane stays mounted behind the
-      // session pane (floor §1.14), and toasts are global, so the outcome
-      // still surfaces.
-      void runSpawnBuiltinAfterStart(builtinMatch.command.id, builtinMatch.argsText, ref, toasts);
-    }
-    saveDefaults({
-      cwd,
-      harness,
-      model: latestFields.model,
-      accessMode,
-      reasoningEffort,
-      harnessUsesEvenerModels: usesEvenerModels,
-      // A remote launch's cwd/model describe the selected host, not this
-      // controller, so they must not overwrite the global scalar defaults a
-      // later local spawn reads.
-      remoteLaunch,
-    });
-    if (draft.fields.getState().pluginSelection === pluginSelection) {
-      handlePluginSelectionChange({ mode: "default" });
-    }
-    // Same defect class: both callers set busy=true before awaiting this
-    // function but only their OWN catch blocks ever reset it back to false,
-    // so a success fell through with the button stuck disabled/"Starting…"
-    // forever on a pane that can outlive the navigation below.
-    finishBusy();
-    const url = paneToURL("session", { ref });
-    if (url && ownsLaunchView()) navigate(url);
+    finalizeStartedLaunch(ref, submission, plan, idempotency.clientMutationId, ownsLaunchView);
   }
 
   async function handleSpawn(): Promise<void> {
-    // kata 61v2: busyRef, not `busy` state - see its declaration for why.
-    if (busyRef.current || startHostAway) return;
-    // kata xgk8: the Start button is already disabled in this state, but the
-    // ⌘/Ctrl+Enter chord (handlePromptKeyDown) reaches this function directly
-    // - a submit that CANNOT succeed must never fire regardless of path in.
-    // The field's own inline note already says why, so no toast here.
-    if (modelRequired || sessionModelExcluded || providerRequired || providerInstancesPending) return;
-    if (pluginSelectionBlocked) return;
-    // The selected host's harness/schema answers are still in flight, so the
-    // draft's launch config has not been reconciled against them yet - a submit
-    // now could carry a value the host does not offer. Same reasoning as the
-    // disabled Start button; this catches the ⌘/Ctrl+Enter chord.
-    // The model list is the same question asked of the same host, and it is the
-    // field the harness/schema answer cannot vouch for, so it gates here too.
-    if (hostCatalogPending || modelHostPending || harnessUnavailable) return;
-    // A Memory Off the chosen host hasn't confirmed it can honor must never
-    // ride a submission - the older host would silently drop the field and
-    // start the session with memory on. Same reasoning as the disabled Start
-    // button; this catches the ⌘/Ctrl+Enter chord.
-    if (memoryOffHeld) return;
-    // A staged file this target cannot take must never ride the launch. The
-    // notice beside the draft says why; the chord reaches this function with
-    // no disabled control to stop it.
-    if (fileStartBlocked || hasUnbackedReference) return;
-    if (attachments.hasPending) {
+    if (busyRef.current || startHostAway || gates.spawnBlocked) return;
+    if (composer.attachments.hasPending) {
       toasts.push("error", "Attachment is still processing.");
       return;
     }
-    // A blank prompt is NOT an error: it starts a dormant session, which is
-    // what the prompt placeholder promises. buildInput drops the empty text
-    // item, and hubThreadStart starts a turn only for a non-empty input
-    // (cmd/evener-hub/app_threadlifecycle.go), so the session is created and
-    // simply waits for its first prompt in the session composer.
     startBusy();
     const submission = captureLaunchPrompt();
     const ownsLaunchView = captureLaunchView();
     try {
-      // The working-directory preflight is host-scoped (component 07b):
-      // evener/path/validate and evener/dirs/create answer for the hub they
-      // reach, so a remote target's cwd is checked - and offered for creation -
-      // on the SELECTED HOST through evener/host/request, the same host the
-      // launch will use.
-      const outcome = await preflightDir(client, cwd, submittedSource);
+      const outcome = await preflightDir(client, draft.cwd, submittedSource);
       if (outcome.kind === "abort") {
         toasts.push("error", outcome.message);
         finishBusy();
         return;
       }
       if (outcome.kind === "offer-create") {
-        // Stamped with the host this preflight ran against (submittedSource is
-        // the value the request carried), so the confirmation is bound to that
-        // host rather than to whatever is selected when it is answered. The
-        // launch target, not the picker's settled value: with the manifest still
-        // in flight the two differ, and the request followed submittedSource.
         setCreateDialogPath(outcome.path);
         setCreateDialogHost(submittedSource);
         finishBusy();
@@ -786,17 +880,9 @@ export function useSpawnSubmission({
   }
 
   async function handleCreateConfirm(): Promise<void> {
-    if (busyRef.current) return; // same re-entrancy guard as handleSpawn (kata 61v2)
+    if (busyRef.current) return;
     const path = createDialogPath;
     if (path === null) return;
-    // The confirmation belongs to the host that preflighted this path, not to
-    // the host selected when the button is clicked: confirming across a host
-    // change would create the path and start the session on a machine the user
-    // never checked, with a draft that machine never offered. The host-switch
-    // effect above dismisses the dialog, so this catches a confirm that raced
-    // it or a dialog restored from the draft onto a selection that has since
-    // moved. Abort rather than re-home: re-running the preflight against the
-    // new host would take a second, materially different action off one click.
     if (createDialogHost !== submittedSource) {
       toasts.push(
         "error",
@@ -805,23 +891,7 @@ export function useSpawnSubmission({
       closeCreateDialog();
       return;
     }
-    // The gate handleSpawn enforces (and the disabled Start button mirrors): the
-    // selected host's harness/schema and model answers are still in flight, so
-    // its launch config has not been reconciled against them and a submit could
-    // carry a value that host does not offer. No toast: both requests always
-    // SETTLE - a refusal releases the gate too - so a click here is
-    // held briefly, never dead-ended, and the same reasoning as handleSpawn's
-    // applies (the state is already explained, and a repeating chord must not
-    // stack toasts).
-    if (
-      startHostAway ||
-      hostCatalogPending ||
-      modelHostPending ||
-      harnessUnavailable ||
-      fileStartBlocked ||
-      hasUnbackedReference
-    )
-      return;
+    if (startHostAway || gates.createConfirmBlocked) return;
     startBusy();
     const submission = captureLaunchPrompt();
     const ownsLaunchView = captureLaunchView();
@@ -832,16 +902,16 @@ export function useSpawnSubmission({
         const latestFields = draft.fields.getState();
         const resolveOverrides = mergeAccessModeSandbox(latestFields.advancedOverrides, latestFields.accessMode) ?? {};
         try {
-          const result = await resolveConfig(resolveOverrides);
+          const result = await launch.resolveConfig(resolveOverrides);
           if (ownsLaunchView()) {
-            setDefaultPreview({ draft, host: submittedSource, effective: result.effective });
-            setResolveStatus("ready");
+            launch.setDefaultPreview({ draft, host: submittedSource, effective: result.effective });
+            launch.setResolveStatus("ready");
           }
           resolvedOverride = { status: "ready", effective: result.effective };
         } catch {
           if (ownsLaunchView()) {
-            setDefaultPreview(null);
-            setResolveStatus("error");
+            launch.setDefaultPreview(null);
+            launch.setResolveStatus("error");
           }
           resolvedOverride = { status: "error", effective: null };
         }

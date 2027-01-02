@@ -646,7 +646,6 @@ export function createThreadsEnqueue(deps: ThreadsEnqueueDeps) {
     retryPendingInputNow,
     beginSharedSubmission,
     endSharedSubmission,
-    resumeOnlyModel,
     sendResumesModel,
     sendDrivenModel,
     resumeOnlyDispatchable,

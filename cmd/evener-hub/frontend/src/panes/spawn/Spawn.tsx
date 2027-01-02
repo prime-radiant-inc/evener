@@ -51,8 +51,6 @@ import { useSpawnPromptComposer } from "./useSpawnPromptComposer";
 import { useSpawnProviderOnboarding } from "./useSpawnProviderOnboarding";
 import { useSpawnSubmission } from "./useSpawnSubmission";
 
-export { CONNECT_ATTACH_TIMEOUT_MS } from "./spawnFormModel";
-
 // No route params: /new resolves to spawn with an empty param object; the
 // ?dir=/?prompt= prefill is read from window.location.search, not params.
 export type SpawnPaneParams = Record<string, never>;
@@ -111,8 +109,8 @@ function SpawnForm({
   const [sessionInstances, setSessionInstances] = useDraftField(draft, "sessionInstances");
   const [storedStartDiagnostic] = useDraftField(draft, "startDiagnostic");
   const [omittedForm, setOmittedForm] = useDraftField(draft, "omittedForm");
-  const [busy, setBusy] = useDraftField(draft, "busy");
-  const [busyStartedAt, setBusyStartedAt] = useDraftField(draft, "busyStartedAt");
+  const [busy] = useDraftField(draft, "busy");
+  const [busyStartedAt] = useDraftField(draft, "busyStartedAt");
 
   const readAdvancedValues = useCallback(() => draft.fields.getState().advancedValues, [draft]);
   const pluginSelectionRef = useRef(pluginSelection);
@@ -334,49 +332,52 @@ function SpawnForm({
     draft,
     focused,
     toasts,
-    cwd,
-    sources,
-    chosenSource,
-    submittedSource,
-    startHostAway,
-    remoteLaunch,
-    harness,
-    activeHarnessId,
-    nativeSettings,
-    usesEvenerModels,
-    pluginSelectionSupported,
-    pluginSelection,
-    pluginSelectionBlocked,
-    harnessConfigChoices: hostCatalogs.harnessConfigChoices,
-    hostCatalogPending: hostCatalogs.hostCatalogPending,
-    modelHostPending,
-    harnessUnavailable: hostCatalogs.harnessUnavailable,
-    modelRequired: launchConfig.modelRequired,
-    sessionModelExcluded: launchConfig.sessionModelExcluded,
-    providerRequired,
-    providerInstancesPending,
-    memoryOffHeld: launchConfig.memoryOffHeld,
-    fileStartBlocked: composer.fileStartBlocked,
-    hasUnbackedReference: composer.hasUnbackedReference,
-    acpConfinement: launchConfig.acpConfinement,
-    accessMode,
-    reasoningEffort,
-    manager,
-    projectManager,
-    prompt: composer.prompt,
-    skillNames: composer.skillNames,
-    commandNames: composer.commandNames,
-    mentions: composer.mentions,
-    attachments: composer.attachments,
-    positionedStagedMarkers: composer.positionedStagedMarkers,
-    launchDecisionRef: launchConfig.launchDecisionRef,
-    resolveConfig: launchConfig.resolveConfig,
-    setDefaultPreview: launchConfig.setDefaultPreview,
-    setResolveStatus: launchConfig.setResolveStatus,
-    setBusy,
-    setBusyStartedAt,
-    updatePrompt: composer.updatePrompt,
-    handlePluginSelectionChange,
+    target: {
+      sources,
+      chosenSource,
+      submittedSource,
+      startHostAway,
+      remoteLaunch,
+      activeHarnessId,
+      nativeSettings,
+      usesEvenerModels,
+      pluginSelectionSupported,
+      harnessConfigChoices: hostCatalogs.harnessConfigChoices,
+    },
+    gates: {
+      spawnBlocked:
+        launchConfig.modelRequired ||
+        launchConfig.sessionModelExcluded ||
+        providerRequired ||
+        providerInstancesPending ||
+        pluginSelectionBlocked ||
+        hostCatalogs.hostCatalogPending ||
+        modelHostPending ||
+        hostCatalogs.harnessUnavailable ||
+        launchConfig.memoryOffHeld ||
+        composer.fileStartBlocked ||
+        composer.hasUnbackedReference,
+      createConfirmBlocked:
+        hostCatalogs.hostCatalogPending ||
+        modelHostPending ||
+        hostCatalogs.harnessUnavailable ||
+        composer.fileStartBlocked ||
+        composer.hasUnbackedReference,
+      pluginSelectionBlocked,
+      acpConfinement: launchConfig.acpConfinement,
+    },
+    composer: {
+      attachments: composer.attachments,
+      positionedStagedMarkers: composer.positionedStagedMarkers,
+      updatePrompt: composer.updatePrompt,
+    },
+    launch: {
+      launchDecisionRef: launchConfig.launchDecisionRef,
+      resolveConfig: launchConfig.resolveConfig,
+      setDefaultPreview: launchConfig.setDefaultPreview,
+      setResolveStatus: launchConfig.setResolveStatus,
+      handlePluginSelectionChange,
+    },
   });
 
   function handlePromptKeyDown(event: React.KeyboardEvent<HTMLDivElement>): void {
