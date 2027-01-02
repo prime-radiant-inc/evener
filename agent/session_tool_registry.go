@@ -386,7 +386,13 @@ func registerCoreTools(reg *tool.Registry, s *Session) error {
 		}
 	}
 	if s.cfg.SessionSpawning && !s.isSubagentSession() {
-		if err := registerStartSessionTool(reg, s); err != nil {
+		if err := reg.Register(tool.RegisteredTool{
+			Definition: DefStartSession(),
+			OmitIntent: true,
+			Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+				return s.hub.StartSession(ctx, sessionHubHost{s: s}, startSessionToolName, args)
+			},
+		}); err != nil {
 			return err
 		}
 	}
@@ -461,7 +467,13 @@ func registerCoreTools(reg *tool.Registry, s *Session) error {
 		reg.Remove("manage_worktree")
 		reg.SetResultToolName("")
 		if s.peerMessagingEnabled() {
-			if err := registerPeerSendTool(reg, s); err != nil {
+			if err := reg.Register(tool.RegisteredTool{
+				Definition: tool.DefPeerSend(),
+				Limit:      schema.ToolOutputLimit{MaxChars: jobToolResultDefaultMaxChar, Strategy: schema.TruncTail},
+				Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+					return s.hub.SendToPeer(ctx, sessionHubHost{s: s}, args)
+				},
+			}); err != nil {
 				return err
 			}
 		}

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/hubtool"
+	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/llm"
 )
 
@@ -77,6 +78,15 @@ func (s *Session) hubToolDeniedAgainst(ceiling []string, name string) bool {
 	return s.hubToolPolicy().DeniedAgainst(ceiling, name)
 }
 
+// peerMessagingEnabled reports whether this session is offered the tools for
+// its hub's other sessions. Delegates work through their parent. A top-level
+// Manager messages a peer through the same send path, beside the input route
+// it keeps for explicit Manager input. Every input is fixed when the session
+// starts, so the advertised tools never change under a cached prompt.
+func (s *Session) peerMessagingEnabled() bool {
+	return s.cfg.PeerMessaging && !s.isSubagentSession()
+}
+
 // sessionHubHost adapts *Session to hubtool.Host without widening Session's
 // method surface.
 type sessionHubHost struct {
@@ -87,24 +97,24 @@ func (h sessionHubHost) ClientState() hubtool.ClientState {
 	h.s.mu.Lock()
 	defer h.s.mu.Unlock()
 	hubEnabled := h.s.hub.Enabled()
+	peerEnabled := h.s.peerMessagingEnabled()
 	return hubtool.ClientState{
-		Client:      h.s.hub.Client(),
-		HubEnabled:  hubEnabled,
-		WaitEnabled: hubEnabled || h.s.peerMessagingEnabled() || h.s.cfg.SessionSpawning,
-		Closing:     h.s.closing,
-		WatchSignal: h.s.hub.WatchSignal(),
-		Policy:      h.s.hubToolPolicy(),
+		Client:                 h.s.hub.Client(),
+		HubEnabled:             hubEnabled,
+		WaitEnabled:            hubEnabled || peerEnabled || h.s.cfg.SessionSpawning,
+		PeerMessagingEnabled:   peerEnabled,
+		SessionSpawningEnabled: h.s.cfg.SessionSpawning && !h.s.isSubagentSession(),
+		Closing:                h.s.closing,
+		WatchSignal:            h.s.hub.WatchSignal(),
+		Policy:                 h.s.hubToolPolicy(),
 	}
 }
 func (h sessionHubHost) InlineDelegate(ctx context.Context) bool {
 	return ctx.Value(ctxInlineDelegateSpecKey{}) != nil
 }
-func (h sessionHubHost) AddressesPeer(ref string) bool {
-	return h.s.addressesPeer(ref)
-}
-func (h sessionHubHost) SendToPeer(ctx context.Context, args map[string]any) (any, error) {
-	return h.s.sendToPeer(ctx, args)
-}
 func (h sessionHubHost) ConfigureWatch(ctx context.Context, args map[string]any) (any, error) {
 	return h.s.configureHubWatchRuntime(ctx, args)
+}
+func (h sessionHubHost) ActiveProvenance() *provenance.Causal {
+	return h.s.activeCausalProvenance()
 }
