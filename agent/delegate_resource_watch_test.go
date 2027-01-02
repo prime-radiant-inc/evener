@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/shelltool"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/schema"
@@ -1557,7 +1558,7 @@ func TestStableWatchPendingRunReplay(t *testing.T) {
 					t.Fatal(err)
 				}
 				lease := delegateLease{delegateID: state.SourceDelegateID, generation: state.SourceDelegateGeneration}
-				deliveryID := delegateDeliveryID(lease.delegateID, lease.generation)
+				deliveryID := delegatetree.DeliveryID(lease.delegateID, lease.generation)
 				appendController := func(rows ...delegatestore.Event) {
 					t.Helper()
 					c.mu.Lock()
@@ -1568,7 +1569,7 @@ func TestStableWatchPendingRunReplay(t *testing.T) {
 				}
 				appendController(delegatestore.Event{Kind: delegatestore.EventDelegateTerminalPrepared, DelegateID: lease.delegateID,
 					TerminalPrepared: &delegatestore.TerminalPrepared{Generation: lease.generation, Packet: delegateControllerReportedPacket("result")}},
-					delegateRunFinishedEvent(lease, delegatestore.OutcomeCompleted, delegatestore.DispositionReported, "", c.now(), deliveryID, nil))
+					delegatetree.RunFinishedEvent(delegateLeaseToCore(lease), delegatestore.OutcomeCompleted, delegatestore.DispositionReported, "", c.now(), deliveryID, nil))
 				ack := delegatestore.Event{Kind: delegatestore.EventDelegateDeliveryAcknowledged, DelegateID: lease.delegateID,
 					DeliveryAcknowledged: &delegatestore.DeliveryAcknowledged{DeliveryID: deliveryID}}
 				if !tc.busy {

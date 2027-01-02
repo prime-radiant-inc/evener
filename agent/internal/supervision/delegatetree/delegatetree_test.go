@@ -6,12 +6,17 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 )
@@ -362,5 +367,281 @@ func TestSavedDelegateMeta(t *testing.T) {
 	_, err = SavedDelegateRoot(context.Background(), stateDir, transcript.Header{SessionID: "sess-x", ParentSessionID: "sess-x"})
 	if err == nil {
 		t.Fatal("expected cycle error")
+	}
+}
+
+func TestStableShellNotificationExcerpt(t *testing.T) {
+	t.Parallel()
+	t.Run("output bytes mismatch returns empty", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		outputPath := filepath.Join(dir, "output.log")
+		if err := os.WriteFile(outputPath, []byte("hello world"), 0o644); err != nil {
+			t.Fatalf("write output: %v", err)
+		}
+		rec := &jobstore.JobRecord{
+			JobID:       "j1",
+			Status:      jobstore.StatusCompleted,
+			Type:        jobstore.JobShell,
+			OutputPath:  outputPath,
+			OutputBytes: 999,
+		}
+		if got := StableShellNotificationExcerpt("/some/store/jobs.jsonl", rec, delivery.TranscriptReaderAbsent); got.Text != "" {
+			t.Fatalf("expected empty excerpt for bytes mismatch, got %#v", got)
+		}
+	})
+
+	t.Run("default path derived from storePath", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		jDir := filepath.Join(dir, "jobs")
+		if err := os.MkdirAll(jDir, 0o755); err != nil {
+			t.Fatalf("mkdir jobs: %v", err)
+		}
+		content := "some output\n"
+		if err := os.WriteFile(filepath.Join(jDir, "job-shell.log"), []byte(content), 0o644); err != nil {
+			t.Fatalf("write output: %v", err)
+		}
+		rec := &jobstore.JobRecord{
+			JobID:       "job-shell",
+			Status:      jobstore.StatusCompleted,
+			Type:        jobstore.JobShell,
+			OutputBytes: int64(len(content)),
+		}
+		if got := StableShellNotificationExcerpt(filepath.Join(dir, "jobs.jsonl"), rec, delivery.TranscriptReaderAbsent); got.Text == "" {
+			t.Fatalf("expected non-empty excerpt from default path, got %#v", got)
+		}
+	})
+}
+
+func TestStableShellAttentionContent(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	content := "completed output\n"
+	outputPath := filepath.Join(dir, "output.log")
+	if err := os.WriteFile(outputPath, []byte(content), 0o644); err != nil {
+		t.Fatalf("write output: %v", err)
+	}
+	rec := &jobstore.JobRecord{
+		JobID:       "j1",
+		Status:      jobstore.StatusCompleted,
+		Type:        jobstore.JobShell,
+		OutputPath:  outputPath,
+		OutputBytes: int64(len(content)),
+	}
+	desc := delegatestore.Descriptor{
+		ChildSessionID:  "child-sess",
+		ToolNameCeiling: []string{"read_transcript"},
+	}
+	if got := StableShellAttentionContent("/store/jobs.jsonl", desc, rec); got == "" {
+		t.Fatal("expected non-empty content")
+	}
+
+	largeContent := "HEAD_MARKER_" + string(make([]byte, 8000)) + "_TAIL_MARKER"
+	largePath := filepath.Join(dir, "large.log")
+	if err := os.WriteFile(largePath, []byte(largeContent), 0o644); err != nil {
+		t.Fatalf("write large output: %v", err)
+	}
+	largeRec := &jobstore.JobRecord{
+		JobID:       "j2",
+		Status:      jobstore.StatusCompleted,
+		Type:        jobstore.JobShell,
+		OutputPath:  largePath,
+		OutputBytes: int64(len(largeContent)),
+	}
+	largeGot := StableShellAttentionContent("/store/jobs.jsonl", desc, largeRec)
+	if !strings.Contains(largeGot, "HEAD_MARKER_") || !strings.Contains(largeGot, "_TAIL_MARKER") {
+		t.Fatalf("expected head and tail markers in large stable shell attention, got %q", largeGot)
+	}
+	if !strings.Contains(largeGot, `read_transcript(transcript_ref="job:j2", offset_bytes=2048)`) {
+		t.Fatalf("expected offset_bytes=2048 continuation in large stable shell attention, got %q", largeGot)
+	}
+
+	codeDesc := delegatestore.Descriptor{
+		ChildSessionID:  "child-sess",
+		ToolNameCeiling: []string{"read_transcript", "run_code"},
+		Config:          schema.ConfigSnapshot{CodeMode: true, ToolMode: toolcatalog.ModeCodeModeOnly},
+	}
+	codeGot := StableShellAttentionContent("/store/jobs.jsonl", codeDesc, largeRec)
+	if !strings.Contains(codeGot, "tools.read_transcript") {
+		t.Fatalf("a code_mode_only delegate's stable shell attention must route through run_code's bridge: %q", codeGot)
+	}
+	if strings.Contains(codeGot, "inspect with read_transcript(") {
+		t.Fatalf("the repair must not teach a direct call a code_mode_only delegate rejects: %q", codeGot)
+	}
+}
+
+func TestStableShellAttentionContent_FailedJobCarriesSearchCue(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	outputPath := filepath.Join(dir, "failed.log")
+	out, err := jobstore.OpenOutput(outputPath, job.MaxOutputRetentionBytes)
+	if err != nil {
+		t.Fatalf("open output: %v", err)
+	}
+	content := "HEAD_MARKER_" + strings.Repeat("h", 4000) +
+		strings.Repeat("filler line\n", 200) +
+		"--- FAIL: TestWidget\n    widget_test.go:42: want 3, got 4\n" +
+		strings.Repeat("m", 10000) + "\n" +
+		strings.Repeat("t", 4000) + "_TAIL_MARKER"
+	if _, err := out.Append([]byte(content)); err != nil {
+		t.Fatalf("append output: %v", err)
+	}
+	if err := out.Close(); err != nil {
+		t.Fatalf("close output: %v", err)
+	}
+	exit := 1
+	rec := &jobstore.JobRecord{
+		JobID:       "jfail",
+		Status:      jobstore.StatusCommandExitedNonzero,
+		Type:        jobstore.JobShell,
+		OutputPath:  outputPath,
+		OutputBytes: int64(len(content)),
+		ExitCode:    &exit,
+	}
+	desc := delegatestore.Descriptor{
+		ChildSessionID:  "child-sess",
+		ToolNameCeiling: []string{"read_transcript"},
+	}
+	got := StableShellAttentionContent(filepath.Join(dir, "store.jsonl"), desc, rec)
+	for _, want := range []string{`search failures with read_transcript(transcript_ref="job:jfail"`, "HEAD_MARKER_"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("replayed failed-job notice missing %q, got %q", want, got)
+		}
+	}
+}
+
+func TestExecuteShellRepair_InvalidStorePaths(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(20, 0).UTC()
+	for name, path := range map[string]string{
+		"empty":       "",
+		"nonexistent": filepath.Join(t.TempDir(), "missing", "jobs.jsonl"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if err := ExecuteShellRepair(ShellRepairPlan{DelegateID: "dlg_1", StorePath: path}, now); err == nil {
+				t.Fatalf("expected error for %s store path", name)
+			}
+		})
+	}
+}
+
+func TestFilterRepairableShellEvidence(t *testing.T) {
+	t.Parallel()
+	ev := ShellRuntimeLossEvidence{
+		RunningJobIDs:       []string{"live", "dead"},
+		PendingNotification: []ShellNotificationIdentity{{JobID: "live", TerminalGeneration: "g1"}, {JobID: "dead", TerminalGeneration: "g2"}},
+		TerminalWatchJobIDs: []string{"live", "dead"},
+		UnnotifiedTerminal:  []ShellNotificationIdentity{{JobID: "live", TerminalGeneration: "g3"}, {JobID: "dead", TerminalGeneration: "g4"}},
+	}
+	if unchanged := FilterRepairableShellEvidence(ev, nil); !reflect.DeepEqual(unchanged, ev) {
+		t.Fatalf("nil liveJobIDs modified evidence: %#v", unchanged)
+	}
+	got := FilterRepairableShellEvidence(ev, map[string]struct{}{"live": {}})
+	want := ShellRuntimeLossEvidence{
+		RunningJobIDs:       []string{"dead"},
+		PendingNotification: []ShellNotificationIdentity{{JobID: "dead", TerminalGeneration: "g2"}},
+		TerminalWatchJobIDs: []string{"dead"},
+		UnnotifiedTerminal:  []ShellNotificationIdentity{{JobID: "dead", TerminalGeneration: "g4"}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("filtered = %#v, want %#v", got, want)
+	}
+}
+
+func TestReconcileEvidenceMatchesState(t *testing.T) {
+	t.Parallel()
+	a := &delegatestore.Aggregate{}
+	b := &delegatestore.Aggregate{}
+	for _, tc := range []struct {
+		name      string
+		state     delegatestore.State
+		shells    map[string]ShellRuntimeLossEvidence
+		attention map[string][]string
+		want      bool
+	}{
+		{"empty", delegatestore.State{}, nil, nil, true},
+		{"matching", delegatestore.State{"a": a, "b": b}, map[string]ShellRuntimeLossEvidence{"a": {}, "b": {}}, map[string][]string{"a": nil, "b": nil}, true},
+		{"shell count mismatch", delegatestore.State{"a": a}, map[string]ShellRuntimeLossEvidence{"a": {}, "b": {}}, map[string][]string{"a": nil}, false},
+		{"attention count mismatch", delegatestore.State{"a": a}, map[string]ShellRuntimeLossEvidence{"a": {}}, map[string][]string{"a": nil, "b": nil}, false},
+		{"nil aggregate", delegatestore.State{"a": nil}, map[string]ShellRuntimeLossEvidence{"a": {}}, map[string][]string{"a": nil}, false},
+		{"missing shell", delegatestore.State{"a": a, "b": b}, map[string]ShellRuntimeLossEvidence{"a": {}}, map[string][]string{"a": nil, "b": nil}, false},
+		{"missing attention", delegatestore.State{"a": a, "b": b}, map[string]ShellRuntimeLossEvidence{"a": {}, "b": {}}, map[string][]string{"a": nil}, false},
+	} {
+		if got := ReconcileEvidenceMatchesState(ReconcileEvidence{Shells: tc.shells, Attention: tc.attention}, tc.state); got != tc.want {
+			t.Fatalf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	scoped := ReconcileEvidence{
+		StopRequestSeq: 7,
+		Shells:         map[string]ShellRuntimeLossEvidence{"a": {}, "b": {}},
+		Attention:      map[string][]string{"b": nil},
+	}
+	members := map[string]struct{}{"b": {}}
+	if !StopReconcileEvidenceMatchesState(scoped, delegatestore.State{"a": a, "b": b}, 7, members) {
+		t.Fatal("expected scoped evidence to match active stop")
+	}
+	if StopReconcileEvidenceMatchesState(scoped, delegatestore.State{"a": a, "b": b}, 8, members) {
+		t.Fatal("expected mismatched stop sequence to fail")
+	}
+	if StopReconcileEvidenceMatchesState(scoped, delegatestore.State{"a": a, "b": b}, 7, nil) {
+		t.Fatal("expected nil stop members to fail")
+	}
+	if StopReconcileEvidenceMatchesState(scoped, delegatestore.State{"a": a, "b": nil}, 7, members) {
+		t.Fatal("expected nil member aggregate to fail")
+	}
+}
+
+func TestLeafFirstAndStopAdmission(t *testing.T) {
+	t.Parallel()
+	state := delegatestore.State{
+		"root":  {DelegateID: "root", CurrentRunOpen: false},
+		"mid_b": {DelegateID: "mid_b", Descriptor: delegatestore.Descriptor{ParentDelegateID: "root"}},
+		"mid_a": {DelegateID: "mid_a", Descriptor: delegatestore.Descriptor{ParentDelegateID: "root"}, CurrentRunOpen: true},
+		"leaf":  {DelegateID: "leaf", Descriptor: delegatestore.Descriptor{ParentDelegateID: "mid_a"}},
+	}
+	if got := Depth(state, "leaf"); got != 3 {
+		t.Fatalf("Depth(leaf) = %d, want 3", got)
+	}
+	if got, want := MemberIDsLeafFirst(state, map[string]struct{}{"root": {}, "mid_b": {}, "mid_a": {}, "leaf": {}}), []string{"leaf", "mid_a", "mid_b", "root"}; !slices.Equal(got, want) {
+		t.Fatalf("MemberIDsLeafFirst = %v, want %v", got, want)
+	}
+	for _, tc := range []struct {
+		target  string
+		members map[string]struct{}
+		wantLC  Lifecycle
+		wantOut string
+	}{
+		{"root", map[string]struct{}{"root": {}, "mid_a": {}}, LifecycleIdle, "cancelled_by_request"},
+		{"mid_a", map[string]struct{}{"mid_a": {}, "mid_b": {}}, LifecycleRunning, "cancelled_by_request"},
+		{"root", map[string]struct{}{"root": {}, "mid_b": {}}, LifecycleIdle, "already_idle"},
+		{"missing", map[string]struct{}{"root": {}}, LifecycleIdle, "already_idle"},
+	} {
+		if lc, out := ClassifyStopAdmission(state, tc.target, tc.members); lc != tc.wantLC || out != tc.wantOut {
+			t.Fatalf("ClassifyStopAdmission(%s) = (%q, %q), want (%q, %q)", tc.target, lc, out, tc.wantLC, tc.wantOut)
+		}
+	}
+}
+
+func TestBusyErrorSemantics(t *testing.T) {
+	t.Parallel()
+	for _, permanent := range []BusyReason{BusyClosing, BusyNotResumable} {
+		err := BusyBecause(permanent)
+		if !errors.Is(err, ErrTargetBusy) {
+			t.Fatalf("%s must match ErrTargetBusy", permanent)
+		}
+		var busy BusyError
+		if !errors.As(err, &busy) || busy.Guidance() != BusyDoNotRetry || busy.RetryAfter != 0 {
+			t.Fatalf("%s busy = %#v, want do-not-retry with zero delay", permanent, busy)
+		}
+	}
+	var fin BusyError
+	if !errors.As(BusyBecause(BusyFinalizing), &fin) || fin.Guidance() != BusyRetryShortly || fin.RetryAfter != FinalizationRetryAfter {
+		t.Fatalf("finalizing busy = %#v, want %v retry", fin, FinalizationRetryAfter)
+	}
+	var other BusyError
+	if !errors.As(BusyBecause(BusyStopping), &other) || other.Guidance() != BusyRetryShortly || other.RetryAfter != BusyRetryAfter {
+		t.Fatalf("stopping busy = %#v, want %v retry", other, BusyRetryAfter)
 	}
 }

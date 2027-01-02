@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
@@ -1296,7 +1297,7 @@ func TestDelegateAttention_RestartRearmsColdChildAndDrainsExactAttention(t *test
 					Packet:     packet,
 				},
 			},
-			delegateRunFinishedEvent(lease, delegatestore.OutcomeCompleted, delegatestore.DispositionReported, "", time.Unix(1_700_000_402, 0).UTC(), delegateDeliveryID(fixture.delegateID, 1), nil),
+			delegatetree.RunFinishedEvent(delegateLeaseToCore(lease), delegatestore.OutcomeCompleted, delegatestore.DispositionReported, "", time.Unix(1_700_000_402, 0).UTC(), delegatetree.DeliveryID(fixture.delegateID, 1), nil),
 		})
 		if closeErr := store.Close(); err == nil {
 			err = closeErr
@@ -1311,7 +1312,7 @@ func TestDelegateAttention_RestartRearmsColdChildAndDrainsExactAttention(t *test
 		if err != nil {
 			t.Fatalf("read root delivery replay after corruption: %v", err)
 		}
-		deliveryAttentionID := delegateAttentionID(delegateDeliveryID(fixture.delegateID, 1))
+		deliveryAttentionID := delegateAttentionID(delegatetree.DeliveryID(fixture.delegateID, 1))
 		if _, deliveredBeforeAdmission := rootFold.Content[deliveryAttentionID]; !deliveredBeforeAdmission {
 			t.Fatalf("prepared delivery %q was not drained before owed-generation scan", deliveryAttentionID)
 		}

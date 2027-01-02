@@ -29,6 +29,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/worktree"
@@ -123,7 +124,7 @@ func TestStopDriverColdDeliveryClose(t *testing.T) {
 
 	parentSessionID := "child-" + parentDelegate
 	parentPath := transcriptPath(stateDir, parentSessionID)
-	deliveryID := delegateDeliveryID(childDelegate, 1)
+	deliveryID := delegatetree.DeliveryID(childDelegate, 1)
 	attentionID := delegateAttentionID(deliveryID)
 
 	type coldOpenObservation struct {
@@ -645,7 +646,7 @@ func TestDelegateStopPassThatFailsKeepsTheDeliveriesItPlanned(t *testing.T) {
 	if err := f.drain(t, 30*time.Second); err != nil {
 		t.Fatalf("stop drain after the journal recovered: %v", err)
 	}
-	if other := delegateDeliveryID("dlg_other", 1); !f.acknowledged(t)[other] {
+	if other := delegatetree.DeliveryID("dlg_other", 1); !f.acknowledged(t)[other] {
 		t.Fatalf("delivery %q was never made", other)
 	}
 }
@@ -751,14 +752,14 @@ func TestDelegateStopReconcileRejectsScopedEvidence(t *testing.T) {
 		change func(*delegateTreeController, *delegateReconcileEvidence)
 	}{
 		{"request sequence mismatch", func(_ *delegateTreeController, evidence *delegateReconcileEvidence) {
-			evidence.stopRequestSeq++
+			evidence.StopRequestSeq++
 		}},
 		{"same count different member", func(_ *delegateTreeController, evidence *delegateReconcileEvidence) {
-			delete(evidence.attention, "dlg_child")
-			evidence.attention["dlg_unrelated"] = nil
+			delete(evidence.Attention, "dlg_child")
+			evidence.Attention["dlg_unrelated"] = nil
 		}},
 		{"missing member", func(_ *delegateTreeController, evidence *delegateReconcileEvidence) {
-			delete(evidence.attention, "dlg_child")
+			delete(evidence.Attention, "dlg_child")
 		}},
 		{"stale evidence version", func(c *delegateTreeController, _ *delegateReconcileEvidence) {
 			c.mu.Lock()
@@ -776,17 +777,17 @@ func TestDelegateStopReconcileRejectsScopedEvidence(t *testing.T) {
 			}
 			stop := c.stopForResult(result)
 			requirements, current := c.stopReconcileRequirements(stop)
-			if !current || requirements.stopRequestSeq == 0 || requirements.stopRequestSeq != stop.requestSeq {
+			if !current || requirements.StopRequestSeq == 0 || requirements.StopRequestSeq != stop.requestSeq {
 				t.Fatal("requirements are not bound to the current stop")
 			}
 			evidence, err := collectDelegateReconcileEvidence(c.stateDir, requirements)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(evidence.shells) != 3 || len(evidence.attention) != 2 {
+			if len(evidence.Shells) != 3 || len(evidence.Attention) != 2 {
 				t.Fatal("scoped evidence omitted shells or included unrelated attention")
 			}
-			if _, included := evidence.attention["dlg_unrelated"]; included {
+			if _, included := evidence.Attention["dlg_unrelated"]; included {
 				t.Fatal("scoped evidence included unrelated attention")
 			}
 			test.change(c, &evidence)
@@ -898,7 +899,7 @@ func reconcileStopOnce(t *testing.T, c *delegateTreeController, stop *delegateSt
 	}
 	for _, plan := range plans.shellRepairs {
 		if err := executeDelegateShellRepair(plan, c.now()); err != nil {
-			t.Fatalf("repair the journal of %s: %v", plan.delegateID, err)
+			t.Fatalf("repair the journal of %s: %v", plan.DelegateID, err)
 		}
 	}
 }

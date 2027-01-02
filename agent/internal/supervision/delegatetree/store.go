@@ -16,7 +16,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
+	"time"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/transcriptview"
@@ -239,4 +241,159 @@ func ReadSavedTranscriptHeader(ctx context.Context, stateDir, sessionID string) 
 		return transcript.Header{}, &transcript.SessionIDMismatchError{HeaderSessionID: header.SessionID, RequestedSessionID: sessionID}
 	}
 	return header, nil
+}
+
+// Lifecycle is a delegate's coarse run state on the tree snapshot.
+type Lifecycle string
+
+const (
+	LifecycleRunning Lifecycle = "running"
+	LifecycleIdle    Lifecycle = "idle"
+)
+
+// BusyReason says why a send was refused as ErrTargetBusy.
+type BusyReason string
+
+const (
+	// BusyFinalizing: the delegate's finished generation has not released its
+	// finalization within the send's wait ceiling. Clears when the finalize
+	// tail releases, which no notification is guaranteed to announce.
+	BusyFinalizing BusyReason = "finalizing"
+	// BusyStopping: a stop is pending or in progress on the delegate; it ends
+	// idle (retry succeeds) or closed (not_resumable).
+	BusyStopping BusyReason = "stopping"
+	// BusyConcurrentSend: another send, drive or run holds the delegate's next
+	// generation.
+	BusyConcurrentSend BusyReason = "concurrent_send"
+	// BusyReclaiming: the delegate's idle runtime is being released.
+	BusyReclaiming BusyReason = "reclaiming"
+	// BusyLaneHandoff: a lane handoff covers the delegate.
+	BusyLaneHandoff BusyReason = "lane_handoff"
+	// BusyClosing: the controller is closing, so this session takes no further
+	// sends. Permanent for this session.
+	BusyClosing BusyReason = "closing"
+	// BusyNotResumable: the delegate was closed or lost its resumability
+	// (turn budget exhausted, worktree disposed). Permanent.
+	BusyNotResumable BusyReason = "not_resumable"
+)
+
+// FinalizationRetryAfter is the retry hint for a send that outwaited a
+// finalization: the delegate's finalize tail is slow, so an immediate retry
+// fails the same way.
+const FinalizationRetryAfter = 5 * time.Second
+
+// BusyRetryAfter is the retry hint for refusals whose cause clears within
+// moments.
+const BusyRetryAfter = 2 * time.Second
+
+// BusyGuidance is what the caller should do next, matching what the system
+// does after the refusal. Guidance never depends on a notification: none is
+// guaranteed to announce that a refusal cleared.
+type BusyGuidance int
+
+const (
+	// BusyRetryShortly: the cause clears on its own; retry after RetryAfter.
+	BusyRetryShortly BusyGuidance = iota
+	// BusyDoNotRetry: the cause is permanent; retrying cannot succeed.
+	BusyDoNotRetry
+)
+
+// BusyError is ErrTargetBusy with the reason the model needs to act on it.
+// RetryAfter is set exactly when Guidance is BusyRetryShortly.
+type BusyError struct {
+	Reason     BusyReason
+	RetryAfter time.Duration
+}
+
+// BusyBecause is the refusal for reason with its default retry hint.
+func BusyBecause(reason BusyReason) error {
+	e := BusyError{Reason: reason}
+	switch {
+	case e.Guidance() == BusyDoNotRetry:
+	case reason == BusyFinalizing:
+		e.RetryAfter = FinalizationRetryAfter
+	default:
+		e.RetryAfter = BusyRetryAfter
+	}
+	return e
+}
+
+func (e BusyError) Guidance() BusyGuidance {
+	switch e.Reason {
+	case BusyClosing, BusyNotResumable:
+		return BusyDoNotRetry
+	default:
+		return BusyRetryShortly
+	}
+}
+
+func (e BusyError) Is(target error) bool { return target == ErrTargetBusy }
+
+func (e BusyError) Error() string {
+	msg := fmt.Sprintf("%s: reason=%s", ErrTargetBusy.Error(), e.Reason)
+	switch e.Reason {
+	case BusyNotResumable:
+		return msg + ". Nothing was sent. This delegate can take no more input; start a new delegate or report what you have."
+	case BusyClosing:
+		return msg + ". Nothing was sent. This session is shutting down and takes no further sends; do not retry."
+	case BusyFinalizing:
+		msg += fmt.Sprintf(" retry_after_ms=%d", e.RetryAfter.Milliseconds())
+		return msg + ". Nothing was sent. Retry after the retry_after_ms delay; a report from the delegate may also arrive, but do not rely on one."
+	default:
+		msg += fmt.Sprintf(" retry_after_ms=%d", e.RetryAfter.Milliseconds())
+		return msg + ". Nothing was sent. Retry after the retry_after_ms delay; nothing will announce that it cleared."
+	}
+}
+
+// CompareLeafFirst orders delegates deepest-first, then by ID. The teardown
+// claim, bootstrap admission, and reclamation waves all share it so a change
+// to leaf-first semantics cannot diverge between them.
+func CompareLeafFirst(depthA int, idA string, depthB int, idB string) int {
+	if c := cmp.Compare(depthB, depthA); c != 0 {
+		return c
+	}
+	return cmp.Compare(idA, idB)
+}
+
+// Depth returns the ancestor hop count of delegateID in state.
+func Depth(state delegatestore.State, delegateID string) int {
+	depth := 0
+	for delegateID != "" {
+		aggregate := state[delegateID]
+		if aggregate == nil {
+			break
+		}
+		depth++
+		delegateID = aggregate.Descriptor.ParentDelegateID
+	}
+	return depth
+}
+
+// MemberIDsLeafFirst returns members ordered deepest-first, then by ID.
+func MemberIDsLeafFirst(state delegatestore.State, members map[string]struct{}) []string {
+	ids := make([]string, 0, len(members))
+	depths := make(map[string]int, len(members))
+	for id := range members {
+		ids = append(ids, id)
+		depths[id] = Depth(state, id)
+	}
+	slices.SortFunc(ids, func(a, b string) int {
+		return CompareLeafFirst(depths[a], a, depths[b], b)
+	})
+	return ids
+}
+
+// ClassifyStopAdmission reports targetID's prior lifecycle and whether any
+// member in members has an open run ("cancelled_by_request" vs "already_idle").
+func ClassifyStopAdmission(state delegatestore.State, targetID string, members map[string]struct{}) (Lifecycle, string) {
+	previousLifecycle := LifecycleIdle
+	if aggregate := state[targetID]; aggregate != nil && aggregate.CurrentRunOpen {
+		previousLifecycle = LifecycleRunning
+	}
+	for id := range members {
+		if aggregate := state[id]; aggregate != nil && aggregate.CurrentRunOpen {
+			return previousLifecycle, "cancelled_by_request"
+		}
+	}
+	return previousLifecycle, "already_idle"
 }

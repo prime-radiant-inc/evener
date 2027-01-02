@@ -207,7 +207,7 @@ func pendingDeliveryIDShapeError(delegateID string, delivery delegatestore.Pendi
 		}
 		return nil
 	}
-	if want := delegateDeliveryID(delegateID, delivery.Generation); delivery.DeliveryID != want {
+	if want := delegatetree.DeliveryID(delegateID, delivery.Generation); delivery.DeliveryID != want {
 		return fmt.Errorf("delivery ID %q, want %q", delivery.DeliveryID, want)
 	}
 	return nil
@@ -246,12 +246,11 @@ func FuzzDelegateRestartEquivalence(f *testing.F) {
 			t.Fatalf("restart constructed runtime/provider state: %#v", restarted.live)
 		}
 		for name, controller := range map[string]*delegateTreeController{"uninterrupted": uninterrupted, "restarted": restarted} {
-			rawShell, err := delegatetree.CollectShellRuntimeLossEvidence(filepath.Join(jobsDir(controller.stateDir, "child-dlg_child"), "jobs.jsonl"))
-			shell := shellRuntimeLossEvidence{runningJobIDs: rawShell.RunningJobIDs, pendingNotification: fromCoreShellIDs(rawShell.PendingNotification), terminalWatchJobIDs: rawShell.TerminalWatchJobIDs, unnotifiedTerminal: fromCoreShellIDs(rawShell.UnnotifiedTerminal)}
+			shell, err := delegatetree.CollectShellRuntimeLossEvidence(filepath.Join(jobsDir(controller.stateDir, "child-dlg_child"), "jobs.jsonl"))
 			if err != nil {
 				t.Fatalf("%s collect repaired shell: %v", name, err)
 			}
-			if len(shell.runningJobIDs) != 0 || len(shell.pendingNotification) != 0 {
+			if len(shell.RunningJobIDs) != 0 || len(shell.PendingNotification) != 0 {
 				t.Fatalf("%s shell evidence survived quiescence: %#v", name, shell)
 			}
 		}

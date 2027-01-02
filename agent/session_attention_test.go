@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/model/replay"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
@@ -1076,7 +1077,7 @@ func TestDelegateAttention_RestartReplaysCallerDeliveryCommitWithoutDuplicateToo
 	fresh.delegateDeliveryMu.Lock()
 	queued := append([]delegateDeliveryPlan(nil), fresh.pendingDelegateDeliveries...)
 	fresh.delegateDeliveryMu.Unlock()
-	if len(pending) != 1 || pending[0].DeliveryID != delegateDeliveryID("dlg_target", 2) || claims != 1 || len(queued) != 1 || queued[0].deliveryID != pending[0].DeliveryID {
+	if len(pending) != 1 || pending[0].DeliveryID != delegatetree.DeliveryID("dlg_target", 2) || claims != 1 || len(queued) != 1 || queued[0].deliveryID != pending[0].DeliveryID {
 		t.Fatalf("cold replay pending=%#v claims=%d queued=%#v, want only claimed N+1 queued for attachment", pending, claims, queued)
 	}
 
@@ -1105,14 +1106,14 @@ func TestDelegateAttention_RestartReplaysCallerDeliveryCommitWithoutDuplicateToo
 		if turn.AttentionID == delegateAttentionID(firstPlan.deliveryID) {
 			firstAttention++
 		}
-		if turn.AttentionID == delegateAttentionID(delegateDeliveryID("dlg_target", 2)) {
+		if turn.AttentionID == delegateAttentionID(delegatetree.DeliveryID("dlg_target", 2)) {
 			secondAttention++
 		}
 	}
 	if toolResults != 1 || firstAttention != 0 || secondAttention != 1 {
 		t.Fatalf("replayed transcript counts tool_results=%d N_attention=%d N+1_attention=%d", toolResults, firstAttention, secondAttention)
 	}
-	if len(fold.PendingIDs()) != 1 || fold.PendingIDs()[0] != delegateAttentionID(delegateDeliveryID("dlg_target", 2)) {
+	if len(fold.PendingIDs()) != 1 || fold.PendingIDs()[0] != delegateAttentionID(delegatetree.DeliveryID("dlg_target", 2)) {
 		t.Fatalf("final pending attention = %#v, want N+1 only", fold.PendingIDs())
 	}
 	fresh.delegateController.mu.Lock()
@@ -1191,7 +1192,7 @@ func TestDelegateAttention_BootstrapDrainsRestoredStopAttention(t *testing.T) {
 	fresh.delegateDeliveryMu.Lock()
 	queued := append([]delegateDeliveryPlan(nil), fresh.pendingDelegateDeliveries...)
 	fresh.delegateDeliveryMu.Unlock()
-	if claims != 1 || len(queued) != 1 || queued[0].deliveryID != delegateDeliveryID(delegateID, 1) {
+	if claims != 1 || len(queued) != 1 || queued[0].deliveryID != delegatetree.DeliveryID(delegateID, 1) {
 		t.Fatalf("restored stop delivery claims=%d queued=%#v, want one preserved terminal delivery", claims, queued)
 	}
 }
@@ -1226,7 +1227,7 @@ func TestDelegateAttention_RestoreReconcilesColdCommitBeforeProviderMetadata(t *
 	result := schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed(callID, "delegate_send", "done", false))
 	result.DelegateDeliveryCommits = []schema.DelegateDeliveryCommit{{
 		ToolCallID: callID,
-		DeliveryID: delegateDeliveryID("dlg_target", 1),
+		DeliveryID: delegatetree.DeliveryID("dlg_target", 1),
 	}}
 	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{ID: rootSessionID}, result)
 
@@ -1317,8 +1318,8 @@ func TestDelegateAttention_ColdReplayRefoldsNextSameOwnerCommit(t *testing.T) {
 	message.Content = append(message.Content, second.Content...)
 	results := schema.NewTurn(schema.TurnToolResults, message)
 	results.DelegateDeliveryCommits = []schema.DelegateDeliveryCommit{
-		{ToolCallID: "call-a", DeliveryID: delegateDeliveryID("dlg_child_a", 1)},
-		{ToolCallID: "call-b", DeliveryID: delegateDeliveryID("dlg_child_b", 1)},
+		{ToolCallID: "call-a", DeliveryID: delegatetree.DeliveryID("dlg_child_a", 1)},
+		{ToolCallID: "call-b", DeliveryID: delegatetree.DeliveryID("dlg_child_b", 1)},
 	}
 	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "child-dlg_parent"}, results)
 	before, err := os.ReadFile(path)
@@ -1365,7 +1366,7 @@ func TestDelegateAttention_ColdReplayRefoldsMixedSameOwnerCommits(t *testing.T) 
 	results := schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed("call-b", "delegate_send", "second", false))
 	results.DelegateDeliveryCommits = []schema.DelegateDeliveryCommit{{
 		ToolCallID: "call-b",
-		DeliveryID: delegateDeliveryID("dlg_child_b", 1),
+		DeliveryID: delegatetree.DeliveryID("dlg_child_b", 1),
 	}}
 	transcripttest.SeedTranscript(t, c.stateDir, schema.SessionMeta{ID: "child-dlg_parent"}, results)
 
@@ -1391,8 +1392,8 @@ func TestDelegateAttention_ColdReplayRefoldsMixedSameOwnerCommits(t *testing.T) 
 	if err != nil {
 		t.Fatalf("read mixed cold replay fold: %v", err)
 	}
-	aID := delegateAttentionID(delegateDeliveryID("dlg_child_a", 1))
-	bID := delegateAttentionID(delegateDeliveryID("dlg_child_b", 1))
+	aID := delegateAttentionID(delegatetree.DeliveryID("dlg_child_a", 1))
+	bID := delegateAttentionID(delegatetree.DeliveryID("dlg_child_b", 1))
 	if _, exists := fold.Content[bID]; exists {
 		t.Fatalf("already-committed child B gained duplicate attention %q", bID)
 	}
@@ -1424,7 +1425,7 @@ func TestDelegateAttention_LiveReplayHonorsDurableCallerCommit(t *testing.T) {
 	t.Cleanup(func() { _ = root.closeAttachedTranscript() })
 	c.rootRuntime = root
 
-	deliveryID := delegateDeliveryID("dlg_target", 1)
+	deliveryID := delegatetree.DeliveryID("dlg_target", 1)
 	results := schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed("delegate-call", "delegate_send", "done", false))
 	results.DelegateDeliveryCommits = []schema.DelegateDeliveryCommit{{
 		ToolCallID: "delegate-call",
@@ -1527,7 +1528,7 @@ func TestDelegateAttention_PostAckArmReadFailureRetriesExactID(t *testing.T) {
 	if _, err := root.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("consume retried exact attention: %v", err)
 	}
-	attentionID := delegateAttentionID(delegateDeliveryID("dlg_target", 1))
+	attentionID := delegateAttentionID(delegatetree.DeliveryID("dlg_target", 1))
 	fold, err := attentionfold.Read(transcriptPath(stateDir, root.ID()), root.ID())
 	if err != nil {
 		t.Fatalf("read retried attention fold: %v", err)
@@ -1697,7 +1698,7 @@ func TestDelegateAttention_RestoreSessionStartCountsColdReplayAppend(t *testing.
 	seedDelegateControllerIdle(t, c, "dlg_target", "")
 	seedDelegateControllerDelivery(t, c, "dlg_target")
 	seedDelegateControllerDelivery(t, c, "dlg_target")
-	firstDeliveryID := delegateDeliveryID("dlg_target", 1)
+	firstDeliveryID := delegatetree.DeliveryID("dlg_target", 1)
 	if err := store.Close(); err != nil {
 		t.Fatalf("close delegate store: %v", err)
 	}
@@ -1732,7 +1733,7 @@ func TestDelegateAttention_RestoreSessionStartCountsColdReplayAppend(t *testing.
 	if err != nil {
 		t.Fatalf("read restored transcript: %v", err)
 	}
-	if len(entries) != 2 || entries[1].Turn.AttentionID != delegateAttentionID(delegateDeliveryID("dlg_target", 2)) {
+	if len(entries) != 2 || entries[1].Turn.AttentionID != delegateAttentionID(delegatetree.DeliveryID("dlg_target", 2)) {
 		t.Fatalf("restored transcript entries = %#v, want committed N plus N+1 attention", entries)
 	}
 	if start.TranscriptEntries != len(entries) {

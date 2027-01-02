@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/fuzz/aliascheck"
 )
@@ -59,7 +60,7 @@ func FuzzAgentClonesShareNoMutableState(f *testing.F) {
 			{name: "delegate terminal packet", run: func(d int) (any, any) {
 				var v delegatestore.TerminalPacket
 				aliascheck.Populate(reflect.ValueOf(&v).Elem(), d)
-				return v, cloneDelegateTerminalPacket(v)
+				return v, delegatetree.CloneTerminalPacket(v)
 			}},
 			{name: "watch event filter", run: func(d int) (any, any) {
 				var v watch.EventFilter

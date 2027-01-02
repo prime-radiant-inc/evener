@@ -25,6 +25,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/shelltool"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
@@ -2040,13 +2041,12 @@ func TestChangedDrainHoldAncestorsSurvivesInterleavedRead(t *testing.T) {
 	// parent's hold before changedDrainHoldAncestorsLocked runs for the emission.
 	c.mu.Lock()
 	pkt := delegatestore.TerminalPacket{Kind: delegatestore.PacketReported, Message: json.RawMessage(`"done"`)}
-	if _, err := c.appendLocked(delegateRunFinishedEvent(
-		delegateLease{delegateID: tree.grandchildID, generation: 2},
+	if _, err := c.appendLocked(delegatetree.RunFinishedEvent(delegateLeaseToCore(delegateLease{delegateID: tree.grandchildID, generation: 2}),
 		delegatestore.OutcomeCompleted,
 		delegatestore.DispositionReported,
 		"",
 		time.Now().UTC(),
-		delegateDeliveryID(tree.grandchildID, 2),
+		delegatetree.DeliveryID(tree.grandchildID, 2),
 		&pkt,
 	)); err != nil {
 		c.mu.Unlock()

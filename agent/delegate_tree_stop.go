@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -617,39 +616,15 @@ func (c *delegateTreeController) cancelPlanForStopLocked(stop *delegateStopState
 }
 
 func (c *delegateTreeController) memberIDsLeafFirstLocked(members map[string]struct{}) []string {
-	ids := make([]string, 0, len(members))
-	depths := make(map[string]int, len(members))
-	for id := range members {
-		ids = append(ids, id)
-		depths[id] = c.delegateDepthLocked(id)
-	}
-	slices.SortFunc(ids, func(a, b string) int {
-		return compareDelegateLeafFirst(depths[a], a, depths[b], b)
-	})
-	return ids
+	return delegatetree.MemberIDsLeafFirst(c.durable, members)
 }
 
-// compareDelegateLeafFirst orders delegates deepest-first, then by ID. The
-// teardown claim, bootstrap admission, and reclamation waves all share it so
-// a change to leaf-first semantics cannot diverge between them.
 func compareDelegateLeafFirst(depthA int, idA string, depthB int, idB string) int {
-	if c := cmp.Compare(depthB, depthA); c != 0 {
-		return c
-	}
-	return cmp.Compare(idA, idB)
+	return delegatetree.CompareLeafFirst(depthA, idA, depthB, idB)
 }
 
 func (c *delegateTreeController) delegateDepthLocked(delegateID string) int {
-	depth := 0
-	for delegateID != "" {
-		aggregate := c.durable[delegateID]
-		if aggregate == nil {
-			break
-		}
-		depth++
-		delegateID = aggregate.Descriptor.ParentDelegateID
-	}
-	return depth
+	return delegatetree.Depth(c.durable, delegateID)
 }
 
 func deriveDelegateChildrenIndex(state delegatestore.State) map[string]map[string]struct{} {
@@ -672,16 +647,7 @@ func (c *delegateTreeController) stopResultLocked(stop *delegateStopState) deleg
 }
 
 func classifyDelegateStopAdmission(state delegatestore.State, targetID string, members map[string]struct{}) (delegateLifecycle, string) {
-	previousLifecycle := delegateLifecycleIdle
-	if aggregate := state[targetID]; aggregate != nil && aggregate.CurrentRunOpen {
-		previousLifecycle = delegateLifecycleRunning
-	}
-	for id := range members {
-		if aggregate := state[id]; aggregate != nil && aggregate.CurrentRunOpen {
-			return previousLifecycle, "cancelled_by_request"
-		}
-	}
-	return previousLifecycle, "already_idle"
+	return delegatetree.ClassifyStopAdmission(state, targetID, members)
 }
 
 func (c *delegateTreeController) subtreeMembersLocked(targetID string) map[string]struct{} {

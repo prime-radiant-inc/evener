@@ -392,6 +392,22 @@ answers. Exercise keyboard opening, rotation, and dismissal in Safari
 and as a Home Screen app. A simulated viewport cannot verify physical
 cutouts or the on-screen keyboard.
 
+## Answer a question on the iPhone
+
+The question is a card in the conversation, and it ends in the same
+composer the conversation uses: the "+" menu, a field, and the paper
+plane that sends. At rest these share one row. While you write, the
+field opens upward and the model and effort appear in the row beneath
+it, and the paper plane stays in reach above the keyboard.
+
+The field is always there for an answer in your own words. Typing in it
+replaces a chosen option, and tapping the field again brings a typed
+answer back after an option was chosen over it. Once an option is
+chosen, a note can be added beside the options above. With several questions, **Next
+question** waits under the composer until each one has an answer; then the
+paper plane sends the group. When another session waits, **Skip for now**
+beside it leaves this question open and moves to it.
+
 ## An answer that is taken back
 
 A client stops offering a question once its answer is in the outbox, before

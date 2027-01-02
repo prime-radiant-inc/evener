@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delivery"
@@ -20,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/internal/model/vision"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/internal/tasktool"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/sandbox"
@@ -1077,7 +1079,7 @@ func (s *Session) latchedImageDropAnnotation(tr *llm.ToolResultData) string {
 			return ""
 		}
 	}
-	return visionUnavailableSteering("")
+	return vision.UnavailableSteering("")
 }
 
 // projectToolResultMediaFor returns messages with tool-result media bytes the
@@ -2033,4 +2035,127 @@ func responseModelShifted(profile *provider.Profile, requested, served string) b
 			(res.Model.AliasOf == "" || registry.ModelFamilyShifted(res.Model.AliasOf, served))
 	}
 	return true
+}
+
+func (s *Session) describeImage(ctx context.Context, r tool.ExecResult) string {
+	return s.describeImageCall(ctx, r).Description
+}
+
+func (s *Session) seesToolResultMediaLocked(profile *provider.Profile, mediaType string) bool {
+	return vision.SeesToolResultMedia(profile, mediaType, s.isNativeImageUnsupportedLocked(profile))
+}
+
+func (s *Session) isNativeImageUnsupported(profile *provider.Profile) bool {
+	if s == nil || profile == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.isNativeImageUnsupportedForLocked(profile.ID(), profile.Model())
+}
+
+func (s *Session) isNativeImageUnsupportedLocked(profile *provider.Profile) bool {
+	return profile != nil && s.isNativeImageUnsupportedForLocked(profile.ID(), profile.Model())
+}
+
+func (s *Session) isNativeImageUnsupportedForLocked(providerName, modelID string) bool {
+	return s != nil && s.mediaReplay.IsNativeImageUnsupportedFor(providerName, modelID)
+}
+
+func (s *Session) latchNativeImageUnsupported(providerName, modelID string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key, latched := s.mediaReplay.LatchNativeImageUnsupported(providerName, modelID)
+	if latched && s.profile != nil && strings.TrimSpace(s.profile.ID()) == key.Provider && strings.TrimSpace(s.profile.Model()) == key.Model {
+		s.rebuildToolDefsCache()
+	}
+}
+
+// runVisionSideChannelForResult executes describeImageCallFor for one media-bearing
+// tool result and queues the resulting description or unavailable steering.
+// Shared between persistToolResults and native-image rejection recovery.
+func (s *Session) runVisionSideChannelForResult(ctx context.Context, path string, r tool.ExecResult, forRecovery bool) error {
+	res := s.describeImageCallFor(ctx, r, forRecovery)
+	switch res.Outcome {
+	case vision.SideChannelOwnedTimeout, vision.SideChannelProviderFailure,
+		vision.SideChannelUndeliverableDocument, vision.SideChannelUnsupportedImage:
+		s.mu.Lock()
+		s.mediaReplay.MarkToolResultImageDescribed(r.CallID)
+		s.mu.Unlock()
+		owner := admission.NewTurnOwner()
+		if abortErr := s.withResponseSideEffects(ctx, func() {
+			s.trySteerTurnOwnedMessage(steeringMessage{Text: vision.FailureSteering(path, res), Kind: events.SteeringKindImageDescription}, owner)
+		}); abortErr != nil {
+			return abortErr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	case vision.SideChannelParentCanceled:
+		return ctx.Err()
+	default:
+		if res.Description == "" {
+			return nil
+		}
+		s.mu.Lock()
+		s.mediaReplay.MarkToolResultImageDescribed(r.CallID)
+		s.mu.Unlock()
+		var steerErr error
+		if abortErr := s.withResponseSideEffects(ctx, func() {
+			steerErr = s.steerKind(vision.FormatDescriptionSteering(r.ImageMediaType, path, res), events.SteeringKindImageDescription)
+		}); abortErr != nil {
+			return abortErr
+		}
+		if steerErr != nil {
+			return steerErr
+		}
+	}
+	return nil
+}
+
+func (s *Session) describeImageCall(ctx context.Context, r tool.ExecResult) vision.SideChannelResult {
+	return s.describeImageCallFor(ctx, r, false)
+}
+
+func (s *Session) describeImageCallFor(ctx context.Context, r tool.ExecResult, forRecovery bool) vision.SideChannelResult {
+	if len(r.ImageData) == 0 || s.cfg.AgentName == "explorer" {
+		// Skip empty payloads and explorer agents — they're just inventorying files.
+		return vision.SideChannelResult{Outcome: vision.SideChannelSuccess}
+	}
+	// A concurrent SetModel must not split the route from its rejection state.
+	s.mu.Lock()
+	profile := s.profile
+	snapshot := vision.Snapshot{
+		Profile:                 profile,
+		ForRecovery:             forRecovery,
+		SessionImageUnsupported: s.isNativeImageUnsupportedLocked(profile),
+		Route:                   vision.Resolve(profile, s.cfg.VisionModel),
+	}
+	snapshot.RouteImageUnsupported = s.isNativeImageUnsupportedForLocked(snapshot.Route.Provider, snapshot.Route.Model)
+	s.mu.Unlock()
+
+	idleTimeout, _ := ParseProviderIdleTimeout(s.cfg.ProviderIdleTimeout)
+	res, warnErr := snapshot.Describe(ctx, vision.CallDeps{
+		Client:        s.client,
+		Complete:      s.auxLLM.Complete,
+		Now:           s.sclock().Now,
+		Timeout:       max(s.cfg.testOnly.visionSideChannelTimeout, 0),
+		IdleTimeout:   idleTimeout,
+		ApplyMetadata: s.applyModelRequestMetadata,
+	}, vision.MediaInput{
+		Data:      r.ImageData,
+		MediaType: r.ImageMediaType,
+		Prompt:    r.ImagePrompt,
+	})
+	if warnErr != nil {
+		// Provider response text can echo request or credential material, so the
+		// warning stays label-only and classifies the error through the shared
+		// bare form (the same rule model-call warnings follow); only structured
+		// provider metadata reaches steering.
+		s.emit(delivery.BareWarningDataFromError("vision side-channel unavailable", warnErr))
+	}
+	return res
 }

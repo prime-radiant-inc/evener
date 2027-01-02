@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/supervision/children"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/task"
@@ -577,7 +578,7 @@ func (c *delegateTreeController) settleFailedStartLocked(lease delegateLease, li
 		}
 		return delegateMutationPlans{updates: []delegateUpdatePlan{c.capturedPlanLocked(lease.delegateID)}}, nil, err
 	}
-	plans, cancel := c.generationFinishedPlansLocked(lease, delegateDeliveryID(lease.delegateID, lease.generation))
+	plans, cancel := c.generationFinishedPlansLocked(lease, delegatetree.DeliveryID(lease.delegateID, lease.generation))
 	if closes {
 		plans.updates[0] = closurePlan
 	}
@@ -1026,7 +1027,7 @@ func terminalFinishBatch(lease delegateLease, status delegatestore.OutcomeStatus
 				EndedAt: endedAt,
 			},
 			Disposition: delegatestore.DispositionTerminalError,
-			DeliveryID:  delegateDeliveryID(lease.delegateID, lease.generation),
+			DeliveryID:  delegatetree.DeliveryID(lease.delegateID, lease.generation),
 		},
 	}
 	return prepared, finished

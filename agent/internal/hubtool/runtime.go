@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/transcripttool"
+	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/identifier"
@@ -51,12 +52,14 @@ func (p ToolPolicy) DeniedAgainst(ceiling []string, name string) bool {
 // ClientState is a lock-free snapshot of the session's hub binding state and
 // spawn-time tool policy.
 type ClientState struct {
-	Client      Client
-	HubEnabled  bool
-	WaitEnabled bool // HubEnabled || peerMessagingEnabled || sessionSpawning
-	Closing     bool
-	WatchSignal <-chan struct{}
-	Policy      ToolPolicy
+	Client                 Client
+	HubEnabled             bool
+	WaitEnabled            bool // HubEnabled || peerMessagingEnabled || sessionSpawning
+	PeerMessagingEnabled   bool
+	SessionSpawningEnabled bool
+	Closing                bool
+	WatchSignal            <-chan struct{}
+	Policy                 ToolPolicy
 }
 
 // ComposeInput is the Session.mu-guarded snapshot passed to Runtime.Compose.
@@ -82,9 +85,8 @@ type ComposeInput struct {
 type Host interface {
 	ClientState() ClientState
 	InlineDelegate(ctx context.Context) bool
-	AddressesPeer(ref string) bool
-	SendToPeer(ctx context.Context, args map[string]any) (any, error)
 	ConfigureWatch(ctx context.Context, args map[string]any) (any, error)
+	ActiveProvenance() *provenance.Causal
 }
 
 var composedToolNames = []string{
@@ -411,8 +413,8 @@ func (r *Runtime) composeSendTool(host Host, reg *tool.Registry, in ComposeInput
 		if _, err := appwire.ParseRef(to); err == nil {
 			// A peer ref with no Manager input field is a message to that
 			// session; with one, it is input the hub applies for the Manager.
-			if !HasManagerInput(args) && host.AddressesPeer(to) {
-				return host.SendToPeer(ctx, args)
+			if !HasManagerInput(args) && AddressesPeer(to, host.ClientState().PeerMessagingEnabled) {
+				return r.SendToPeer(ctx, host, args)
 			}
 			return r.InvokeInput(ctx, host, args)
 		}

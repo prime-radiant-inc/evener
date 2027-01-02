@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appprojector"
 	"primeradiant.com/evener/internal/testwait"
@@ -255,7 +256,7 @@ func TestSessionActivitySummaryUsesDelegateTerminalClassifier(t *testing.T) {
 	s := newSession(t)
 	c := s.delegateController
 	at := time.Unix(100, 0).UTC()
-	finish := delegateRunFinishedEvent(delegateLease{delegateID: "dlg_exhausted", generation: 1}, delegatestore.OutcomeExhausted, delegatestore.DispositionTerminalError, "turn_budget_exhausted", at, delegateDeliveryID("dlg_exhausted", 1), &delegatestore.TerminalPacket{Kind: delegatestore.PacketTerminalError, Message: json.RawMessage(`"exhausted"`)})
+	finish := delegatetree.RunFinishedEvent(delegateLeaseToCore(delegateLease{delegateID: "dlg_exhausted", generation: 1}), delegatestore.OutcomeExhausted, delegatestore.DispositionTerminalError, "turn_budget_exhausted", at, delegatetree.DeliveryID("dlg_exhausted", 1), &delegatestore.TerminalPacket{Kind: delegatestore.PacketTerminalError, Message: json.RawMessage(`"exhausted"`)})
 	resumable := false
 	finish.RunFinished.Outcome.ExhaustionBudget = delegatestore.ExhaustionBudgetTurns
 	finish.RunFinished.Outcome.ExhaustionLimit = 1
@@ -671,7 +672,7 @@ func TestSessionActivityReportPreviewFollowsSettledGeneration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	appendEvents(delegatestore.Event{Kind: delegatestore.EventDelegateCreated, DelegateID: id, Created: &delegatestore.DelegateCreated{Descriptor: descriptor}}, delegateControllerRunStartedEvent(id, 1, delegatestore.TriggerInitial, at), delegateRunFinishedEvent(delegateLease{delegateID: id, generation: 1}, delegatestore.OutcomeCompleted, delegatestore.DispositionReported, "", at.Add(time.Second), delegateDeliveryID(id, 1), &packet))
+	appendEvents(delegatestore.Event{Kind: delegatestore.EventDelegateCreated, DelegateID: id, Created: &delegatestore.DelegateCreated{Descriptor: descriptor}}, delegateControllerRunStartedEvent(id, 1, delegatestore.TriggerInitial, at), delegatetree.RunFinishedEvent(delegateLeaseToCore(delegateLease{delegateID: id, generation: 1}), delegatestore.OutcomeCompleted, delegatestore.DispositionReported, "", at.Add(time.Second), delegatetree.DeliveryID(id, 1), &packet))
 	assertReport := func(want string, generation uint64) {
 		t.Helper()
 		for _, snapshot := range s.delegateController.Snapshot().rows {
@@ -713,13 +714,13 @@ func TestSessionActivityReportPreviewFollowsSettledGeneration(t *testing.T) {
 	packet.Message = json.RawMessage(`"second report"`)
 	appendEvents(delegatestore.Event{Kind: delegatestore.EventDelegateTerminalPrepared, DelegateID: id, TerminalPrepared: &delegatestore.TerminalPrepared{Generation: 2, Packet: packet}})
 	assertReport("", 2)
-	appendEvents(delegateRunFinishedEvent(delegateLease{delegateID: id, generation: 2}, delegatestore.OutcomeCompleted, delegatestore.DispositionReported, "", at.Add(3*time.Second), delegateDeliveryID(id, 2), nil))
+	appendEvents(delegatetree.RunFinishedEvent(delegateLeaseToCore(delegateLease{delegateID: id, generation: 2}), delegatestore.OutcomeCompleted, delegatestore.DispositionReported, "", at.Add(3*time.Second), delegatetree.DeliveryID(id, 2), nil))
 	assertReport("second report", 2)
 	captured := candidate.Project()
 	if captured.RunGeneration != 1 || captured.ReportPreview != "first report" {
 		t.Fatalf("captured report changed with controller: %+v", captured)
 	}
-	appendEvents(delegateControllerRunStartedEvent(id, 3, delegatestore.TriggerAttention, at.Add(4*time.Second)), delegateRunFinishedEvent(delegateLease{delegateID: id, generation: 3}, delegatestore.OutcomeCompleted, delegatestore.DispositionCompletedNoAction, "", at.Add(5*time.Second), "", nil))
+	appendEvents(delegateControllerRunStartedEvent(id, 3, delegatestore.TriggerAttention, at.Add(4*time.Second)), delegatetree.RunFinishedEvent(delegateLeaseToCore(delegateLease{delegateID: id, generation: 3}), delegatestore.OutcomeCompleted, delegatestore.DispositionCompletedNoAction, "", at.Add(5*time.Second), "", nil))
 	assertReport("", 3)
 }
 
@@ -888,7 +889,7 @@ func TestSessionActivityOpenGenerationOmitsPriorOutcome(t *testing.T) {
 			appendEvents(delegatestore.Event{Kind: delegatestore.EventDelegateTerminalPrepared, DelegateID: id, TerminalPrepared: &delegatestore.TerminalPrepared{Generation: 2, Packet: packet}})
 			assertRows("prepared open generation", 2, delegatestore.PhaseSettling, open)
 			assertProjectedFrame("prepared open generation", 2, delegatestore.PhaseSettling, open)
-			appendEvents(delegateRunFinishedEvent(delegateLease{delegateID: id, generation: 2}, delegatestore.OutcomeCompleted, delegatestore.DispositionReported, "", at.Add(3*time.Second), delegateDeliveryID(id, 2), nil))
+			appendEvents(delegatetree.RunFinishedEvent(delegateLeaseToCore(delegateLease{delegateID: id, generation: 2}), delegatestore.OutcomeCompleted, delegatestore.DispositionReported, "", at.Add(3*time.Second), delegatetree.DeliveryID(id, 2), nil))
 			assertRows("settled second generation", 2, delegatestore.PhaseIdle, second)
 			assertProjectedFrame("settled second generation", 2, delegatestore.PhaseIdle, second)
 
@@ -1105,7 +1106,7 @@ func TestSessionActivityReportCaptureBudgetPreservesPageContinuation(t *testing.
 		_, err := s.delegateController.appendLocked(
 			delegatestore.Event{Kind: delegatestore.EventDelegateCreated, DelegateID: id, Created: &delegatestore.DelegateCreated{Descriptor: descriptor}},
 			delegateControllerRunStartedEvent(id, 1, delegatestore.TriggerInitial, started),
-			delegateRunFinishedEvent(delegateLease{delegateID: id, generation: 1}, delegatestore.OutcomeCompleted, delegatestore.DispositionReported, "", started.Add(time.Second), delegateDeliveryID(id, 1), packet),
+			delegatetree.RunFinishedEvent(delegateLeaseToCore(delegateLease{delegateID: id, generation: 1}), delegatestore.OutcomeCompleted, delegatestore.DispositionReported, "", started.Add(time.Second), delegatetree.DeliveryID(id, 1), packet),
 		)
 		s.delegateController.mu.Unlock()
 		if err != nil {

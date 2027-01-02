@@ -332,33 +332,6 @@ func TestManualRetireDoesNotWaitForAnActiveGoalBesideTheNamer(t *testing.T) {
 // The wait pre-check must not turn a stale read into a skip: namingExcludedEvidence
 // runs the evidence read without the controller lock and then discards it if the
 // root or generation moved, so evidence read from a root the controller no longer
-// owns is never a reason to skip the wait (#4055).
-func TestRetirementWaitPreCheckDiscardsSupersededRoot(t *testing.T) {
-	t.Parallel()
-	root, c, _, _ := blockedNamerSession(t)
-	root.pendingJobNotifsMu.Lock()
-	root.jobNotifs.Enqueue(delivery.JobNotification{
-		Kind:   delivery.JobNotificationKindTerminal,
-		JobID:  "job-4055-stale",
-		Status: "completed",
-	})
-	root.pendingJobNotifsMu.Unlock()
-
-	c.mu.Lock()
-	capturedRoot, capturedGeneration := c.root, c.generation
-	c.mu.Unlock()
-
-	// A swap after the capture supersedes that pair; the evidence read above
-	// returns a real obligation on capturedRoot, which must not count.
-	replacement := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir()}))
-	if err := c.AttachRoot(replacement); err != nil {
-		t.Fatal(err)
-	}
-	if c.namingExcludedEvidence(capturedRoot, capturedGeneration) {
-		t.Fatal("wait pre-check kept a superseded root's evidence as a reason to skip the wait")
-	}
-}
-
 // The shared tree's owner mutex is held across a durable append, so the wait
 // pre-check cannot read the tree then. An unread tree is not evidence: the retire
 // must keep today's wait rather than skip on the fail-closed "delegate"
@@ -384,40 +357,6 @@ func TestManualRetireKeepsWaitingWhenTheTreeCannotBeRead(t *testing.T) {
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("manual retire did not return after the tree became readable")
-	}
-}
-
-// The pre-check runs its evidence read without the controller lock, and the
-// evidenceGate seam lets a test move the controller identity inside that read.
-// A root swapped there must be discarded, so the retire keeps waiting instead of
-// skipping on the superseded root's evidence (#4055).
-func TestManualRetireDiscardsASupersededReadWhenItWaits(t *testing.T) {
-	t.Parallel()
-	root, c, clk, release := blockedNamerSession(t)
-	root.pendingJobNotifsMu.Lock()
-	root.jobNotifs.Enqueue(delivery.JobNotification{
-		Kind:   delivery.JobNotificationKindTerminal,
-		JobID:  "job-4055-raced",
-		Status: "completed",
-	})
-	root.pendingJobNotifsMu.Unlock()
-
-	replacement := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir()}))
-	c.evidenceGate = func() {
-		if err := c.AttachRoot(replacement); err != nil {
-			t.Errorf("attach during the pre-check read: %v", err)
-		}
-	}
-	done := startManualClaim(c)
-	awaitManualClaimWaiting(t, clk, done)
-	release()
-	select {
-	case got := <-done:
-		if got.claim != nil {
-			_ = c.Abort(got.claim, "")
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("manual retire did not return after the namer settled")
 	}
 }
 

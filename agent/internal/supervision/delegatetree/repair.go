@@ -583,3 +583,79 @@ func WatchEndNoticeEvents(watches map[string]*jobstore.WatchRecord, record *jobs
 	}
 	return events
 }
+
+// FilterRepairableShellEvidence drops jobs owned by committed live shell work.
+// Callers hold the owning controller's mutex when gathering liveJobIDs.
+func FilterRepairableShellEvidence(evidence ShellRuntimeLossEvidence, liveJobIDs map[string]struct{}) ShellRuntimeLossEvidence {
+	if len(liveJobIDs) == 0 {
+		return evidence
+	}
+	filtered := ShellRuntimeLossEvidence{}
+	for _, jobID := range evidence.RunningJobIDs {
+		if _, live := liveJobIDs[jobID]; !live {
+			filtered.RunningJobIDs = append(filtered.RunningJobIDs, jobID)
+		}
+	}
+	for _, notification := range evidence.PendingNotification {
+		if _, live := liveJobIDs[notification.JobID]; !live {
+			filtered.PendingNotification = append(filtered.PendingNotification, notification)
+		}
+	}
+	for _, jobID := range evidence.TerminalWatchJobIDs {
+		if _, live := liveJobIDs[jobID]; !live {
+			filtered.TerminalWatchJobIDs = append(filtered.TerminalWatchJobIDs, jobID)
+		}
+	}
+	for _, notification := range evidence.UnnotifiedTerminal {
+		if _, live := liveJobIDs[notification.JobID]; !live {
+			filtered.UnnotifiedTerminal = append(filtered.UnnotifiedTerminal, notification)
+		}
+	}
+	return filtered
+}
+
+// StopReconcileEvidenceMatchesState reports whether evidence covers every
+// durable shell ledger and exactly the active stop's attention membership. An
+// omitted member is not an empty pending-attention set.
+func StopReconcileEvidenceMatchesState(evidence ReconcileEvidence, state delegatestore.State, stopRequestSeq uint64, stopMembers map[string]struct{}) bool {
+	if stopMembers == nil || evidence.StopRequestSeq != stopRequestSeq || len(evidence.Shells) != len(state) || len(evidence.Attention) != len(stopMembers) {
+		return false
+	}
+	for id, aggregate := range state {
+		if aggregate == nil {
+			return false
+		}
+		if _, exists := evidence.Shells[id]; !exists {
+			return false
+		}
+	}
+	for id := range stopMembers {
+		if state[id] == nil {
+			return false
+		}
+		if _, exists := evidence.Attention[id]; !exists {
+			return false
+		}
+	}
+	return true
+}
+
+// ReconcileEvidenceMatchesState reports whether evidence covers every durable
+// shell ledger and attention transcript.
+func ReconcileEvidenceMatchesState(evidence ReconcileEvidence, state delegatestore.State) bool {
+	if len(evidence.Shells) != len(state) || len(evidence.Attention) != len(state) {
+		return false
+	}
+	for id, aggregate := range state {
+		if aggregate == nil {
+			return false
+		}
+		if _, exists := evidence.Shells[id]; !exists {
+			return false
+		}
+		if _, exists := evidence.Attention[id]; !exists {
+			return false
+		}
+	}
+	return true
+}

@@ -883,7 +883,7 @@ func (f delegateFinish) Clone() delegateFinish {
 		cloned.exhaustionResumable = &resumable
 	}
 	if f.packet != nil {
-		packet := cloneDelegateTerminalPacket(*f.packet)
+		packet := delegatetree.CloneTerminalPacket(*f.packet)
 		cloned.packet = &packet
 	}
 	return cloned
@@ -921,35 +921,4 @@ func (c *delegateTreeController) generationFinishedPlansLocked(lease delegateLea
 	}
 	plans.deliveries = append(plans.deliveries, c.replayDeliveriesForOwnerLocked(lease.delegateID)...)
 	return plans, cancel
-}
-
-func delegateRunFinishedEvent(lease delegateLease, outcome delegatestore.OutcomeStatus, disposition delegatestore.RunDisposition, reason string, endedAt time.Time, deliveryID string, packet *delegatestore.TerminalPacket) delegatestore.Event {
-	return delegatetree.RunFinishedEvent(delegateLeaseToCore(lease), outcome, disposition, reason, endedAt, deliveryID, packet)
-}
-func delegateDeliveryID(delegateID string, generation uint64) string {
-	return delegatetree.DeliveryID(delegateID, generation)
-}
-func delegateMissingTerminalPacket() delegatestore.TerminalPacket {
-	return delegatetree.MissingTerminalPacket()
-}
-func delegateStoppedTerminalPacket() delegatestore.TerminalPacket {
-	return delegatetree.StoppedTerminalPacket()
-}
-func delegateStoppedRunPacket(packet delegatestore.TerminalPacket) delegatestore.TerminalPacket {
-	return delegatetree.StoppedRunPacket(packet)
-}
-func delegateIsMissingTerminalPacket(packet delegatestore.TerminalPacket) bool {
-	return delegatetree.IsMissingTerminalPacket(packet)
-}
-func delegateTerminalErrorPacket(reason string) delegatestore.TerminalPacket {
-	return delegatetree.TerminalErrorPacket(reason)
-}
-func delegatePacketDisposition(packet delegatestore.TerminalPacket) delegatestore.RunDisposition {
-	return delegatetree.PacketDisposition(packet)
-}
-func delegatePreparedFinish(packet delegatestore.TerminalPacket) delegateFinish {
-	return delegateFinishFromCore(delegatetree.PreparedFinish(packet))
-}
-func cloneDelegateTerminalPacket(packet delegatestore.TerminalPacket) delegatestore.TerminalPacket {
-	return delegatetree.CloneTerminalPacket(packet)
 }

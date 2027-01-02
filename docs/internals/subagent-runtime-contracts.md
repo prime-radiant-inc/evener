@@ -143,7 +143,7 @@ execution environment, sandbox wrapper and scratch directory.
 
 Once a session or subtree starts closing or stopping,
 [`delegateTreeController`](../../agent/delegate_tree_controller.go)
-and [`delegateRuntime`](../../agent/delegate_runtime.go) block new
+and [`delegateRuntime`](../../agent/delegate_tree_controller.go) block new
 child, model, and shell work beneath it.
 
 Not yet centralized (these hold today via code ordering / per-feature resolution, not a
@@ -437,7 +437,7 @@ sites:
 - `web_fetch` cheap-model summarization (`agent/internal/webfetch/fetch.go` `fetch`),
 - session auto-naming ([`naming.Infer`](../../agent/internal/naming/inference.go),
   an advisory call whose failure leaves the session usable),
-- image description (`describeImage`, `agent/session_tools_vision.go` — side-channel call, no
+- image description (`describeImage`, `agent/internal/model/vision/sidechannel.go` — side-channel call, no
   `Tools` set),
 - prompt hooks (`agent/internal/hooks/hooks.go` `clientAdapter`/`executePromptHook`),
 - context-manager strategies (fork-summarize, recursive distill, checkpoint prediction,

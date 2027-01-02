@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/model/vision"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/turn"
@@ -199,7 +200,7 @@ func TestDescribeImage_VisionSettingOffNoneDisabled(t *testing.T) {
 			sess := newSession(t, withAdapter(openai), withProfile(NewOpenAIProfile("gpt-5.2-codex")),
 				withConfig(SessionConfig{VisionModel: setting}))
 			result := sess.describeImageCall(context.Background(), visionImageResult())
-			if result.outcome != visionSideChannelSuccess || result.description != "" {
+			if result.Outcome != vision.SideChannelSuccess || result.Description != "" {
 				t.Fatalf("setting %q result = %+v, want success with no description", setting, result)
 			}
 			if len(openai.Requests()) != 0 {
@@ -362,7 +363,7 @@ func TestDescribeImage_NormalizesDocumentMediaTypes(t *testing.T) {
 	result := sess.describeImageCall(context.Background(), tool.ExecResult{
 		ImageData: []byte("%PDF-1.4 fake"), ImageMediaType: " Application/PDF ", ImagePrompt: "describe",
 	})
-	if result.outcome != visionSideChannelSuccess || result.description != "a pdf" {
+	if result.Outcome != vision.SideChannelSuccess || result.Description != "a pdf" {
 		t.Fatalf("normalized-PDF result = %+v, want the side-channel description", result)
 	}
 	reqs := openai.Requests()
@@ -449,7 +450,7 @@ func TestDescribeImage_GooglePDFRoutingAndSingleDelivery(t *testing.T) {
 			sess := newSession(t, withClient(client), withProfile(resolveClientProfile(t, client, "pdfgoogle/pdf-model")), withConfig(cfg))
 			pdf := []byte("%PDF-1.4 pdf-data-4463")
 			result := sess.describeImageCall(context.Background(), tool.ExecResult{ImageData: pdf, ImageMediaType: "application/pdf"})
-			if result.outcome != visionSideChannelSuccess || result.description != "pdf-result-4463" {
+			if result.Outcome != vision.SideChannelSuccess || result.Description != "pdf-result-4463" {
 				t.Fatalf("route=%s: result=%+v, want Google PDF description", route, result)
 			}
 			wantConfiguredCalls := 0
@@ -479,7 +480,7 @@ func TestDescribeImage_GooglePDFRoutingAndSingleDelivery(t *testing.T) {
 			_, err = client.Complete(context.Background(), llm.Request{Provider: "pdfgoogle", Model: "pdf-model", Messages: []llm.Message{
 				{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "call-4463", Name: "read_file", Arguments: json.RawMessage(`{}`)}}}},
 				{Role: llm.RoleTool, Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: retained}}},
-				llm.User(result.description),
+				llm.User(result.Description),
 			}})
 			if err != nil {
 				t.Fatal(err)
@@ -501,7 +502,7 @@ func TestDescribeImage_GooglePDFRoutingAndSingleDelivery(t *testing.T) {
 						if item.Type == "document" || item.Type == "image" {
 							t.Fatal("PDF was delivered again in the serving request")
 						}
-						if item.Text == result.description {
+						if item.Text == result.Description {
 							descriptions++
 						}
 					}
@@ -633,7 +634,7 @@ func TestDescribeImage_ChatRouteWithPdfInputCarriesFilePart(t *testing.T) {
 		ImageMediaType: "application/pdf",
 		ImagePrompt:    "describe the document",
 	})
-	if result.outcome != visionSideChannelSuccess || result.description != "file-result-5472" {
+	if result.Outcome != vision.SideChannelSuccess || result.Description != "file-result-5472" {
 		t.Fatalf("PDF describe result = %+v, want the scripted description", result)
 	}
 	if got := len(*requests); got != 1 {
@@ -670,11 +671,11 @@ func TestDescribeImage_ChatRoutePDFNeverReachesTheWire(t *testing.T) {
 	if got := len(*requests); got != 0 {
 		t.Fatalf("provider requests = %d, want 0: the document cannot reach a chat-completions describe request; wire body: %v", got, *requests)
 	}
-	if result.outcome == visionSideChannelSuccess || result.description != "" {
+	if result.Outcome == vision.SideChannelSuccess || result.Description != "" {
 		t.Fatalf("PDF describe unexpectedly succeeded: %+v", result)
 	}
-	if result.outcome != visionSideChannelUndeliverableDocument {
-		t.Fatalf("PDF describe outcome = %v, want the undeliverable-document outcome", result.outcome)
+	if result.Outcome != vision.SideChannelUndeliverableDocument {
+		t.Fatalf("PDF describe outcome = %v, want the undeliverable-document outcome", result.Outcome)
 	}
 }
 
@@ -724,8 +725,8 @@ func TestDescribeImage_ConfiguredChatVisionRouteBlocksDocumentsOnly(t *testing.T
 		ImageMediaType: "application/pdf",
 		ImagePrompt:    "describe the document",
 	})
-	if result.outcome != visionSideChannelUndeliverableDocument {
-		t.Fatalf("configured-route PDF outcome = %v, want the undeliverable-document outcome", result.outcome)
+	if result.Outcome != vision.SideChannelUndeliverableDocument {
+		t.Fatalf("configured-route PDF outcome = %v, want the undeliverable-document outcome", result.Outcome)
 	}
 	if got := len(*requests); got != 0 {
 		t.Fatalf("configured-route provider requests = %d, want 0", got)
@@ -736,7 +737,7 @@ func TestDescribeImage_ConfiguredChatVisionRouteBlocksDocumentsOnly(t *testing.T
 		ImageMediaType: "image/png",
 		ImagePrompt:    "describe the image",
 	})
-	if image.outcome != visionSideChannelSuccess || image.description != "image-result-5472" {
+	if image.Outcome != vision.SideChannelSuccess || image.Description != "image-result-5472" {
 		t.Fatalf("configured-route image result = %+v, want the scripted description", image)
 	}
 }
@@ -753,7 +754,7 @@ func TestDescribeImage_ChatRouteStillDescribesImages(t *testing.T) {
 		ImageMediaType: "image/png",
 		ImagePrompt:    "describe the image",
 	})
-	if native.outcome != visionSideChannelSuccess || native.description != "" || len(*requests) != 0 {
+	if native.Outcome != vision.SideChannelSuccess || native.Description != "" || len(*requests) != 0 {
 		t.Fatalf("default chat vision result = %+v (requests=%d), want native skip", native, len(*requests))
 	}
 	sess.cfg.VisionModel = "chatvision/vision-model"
@@ -762,7 +763,7 @@ func TestDescribeImage_ChatRouteStillDescribesImages(t *testing.T) {
 		ImageMediaType: "image/png",
 		ImagePrompt:    "describe the image",
 	})
-	if result.outcome != visionSideChannelSuccess || result.description != "image-result-5472" {
+	if result.Outcome != vision.SideChannelSuccess || result.Description != "image-result-5472" {
 		t.Fatalf("image describe result = %+v, want the scripted description", result)
 	}
 	if got := len(*requests); got != 1 {
@@ -841,7 +842,7 @@ func TestDescribeImage_ChatVisionRouteFallsBackToDocumentCapableSessionModel(t *
 		ImageMediaType: "application/pdf",
 		ImagePrompt:    "describe the document",
 	})
-	if result.outcome != visionSideChannelSuccess || result.description != "pdf-result-chat-fallback" {
+	if result.Outcome != vision.SideChannelSuccess || result.Description != "pdf-result-chat-fallback" {
 		t.Fatalf("PDF describe via document-capable session model = %+v, want the scripted description", result)
 	}
 	if chatRequests != 0 {
@@ -887,11 +888,11 @@ func TestVisionPromptContractIsUnconditional(t *testing.T) {
 			t.Fatalf("prompt does not preserve intent: %q", prompt)
 		}
 		gotSuffix := strings.TrimPrefix(prompt, wantPrefix)
-		if gotSuffix != visionRequestContract {
+		if gotSuffix != vision.RequestContract {
 			t.Fatalf("prompt contract = %q, want one shared contract", gotSuffix)
 		}
-		if strings.Count(prompt, visionRequestContract) != 1 {
-			t.Fatalf("prompt contains %d contract copies, want one", strings.Count(prompt, visionRequestContract))
+		if strings.Count(prompt, vision.RequestContract) != 1 {
+			t.Fatalf("prompt contains %d contract copies, want one", strings.Count(prompt, vision.RequestContract))
 		}
 		if suffix == "" {
 			suffix = gotSuffix

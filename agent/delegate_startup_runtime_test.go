@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	tool "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/plugin"
@@ -1726,7 +1727,7 @@ func requireFailedStartReportedOnce(t *testing.T, root *Session, delegateID stri
 	if aggregate.CurrentRunOpen || aggregate.LatestOutcome == nil || aggregate.LatestOutcome.Status != delegatestore.OutcomeFailed {
 		t.Fatalf("aggregate = %#v, want a settled failed generation", aggregate)
 	}
-	reportID := delegateAttentionID(delegateDeliveryID(delegateID, 1))
+	reportID := delegateAttentionID(delegatetree.DeliveryID(delegateID, 1))
 	if got := countAttentionEntries(t, transcriptPath(root.stateDir, root.ID()), reportID); got != 1 {
 		t.Fatalf("report %s is in the owner's transcript %d times, want once", reportID, got)
 	}
