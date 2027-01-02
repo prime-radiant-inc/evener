@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
@@ -1605,58 +1606,46 @@ func TestDelegateQuietAttentionIDAndContent(t *testing.T) {
 	}
 }
 
-// TestCovRunDelegateQuietWatchdogTick_NilSession covers
-// runDelegateQuietWatchdogTick nil guard.
-func TestCovRunDelegateQuietWatchdogTick_NilSession(t *testing.T) {
+func TestDelegateQuietWatchdogNilGuards(t *testing.T) {
 	t.Parallel()
-	var s *Session
-	err := s.runDelegateQuietWatchdogTick(delegateLease{}, time.Now())
-	if !errors.Is(err, errDelegateDeliveryReceiverUnavailable) {
-		t.Fatalf("nil session error = %v, want %v", err, errDelegateDeliveryReceiverUnavailable)
-	}
-}
-
-// TestCovStartDelegateQuietWatchdog_NilCtx covers startDelegateQuietWatchdog
-// with nil context.
-func TestCovStartDelegateQuietWatchdog_NilCtx(t *testing.T) {
-	t.Parallel()
-	s := &Session{}
-	var ctx context.Context
-	cancel := s.startDelegateQuietWatchdog(ctx, delegateLease{})
-	if cancel == nil {
-		t.Fatal("cancel should not be nil")
-	}
-	cancel()
-}
-
-// TestCovReportActivity_NilController covers ReportActivity nil guard.
-func TestCovReportActivity_NilController(t *testing.T) {
-	t.Parallel()
-	var c *delegateTreeController
-	err := c.ReportActivity(delegateLease{}, time.Now())
-	if err == nil || !errors.Is(err, errDelegateStaleLease) {
-		t.Fatalf("nil controller: %v", err)
-	}
-}
-
-// TestCovBeginQuietAttention_NilReceiver covers BeginQuietAttention nil receiver.
-func TestCovBeginQuietAttention_NilReceiver(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{}
-	_, err := c.BeginQuietAttention(nil, delegateLease{}, time.Now())
-	if !errors.Is(err, errDelegateDeliveryReceiverUnavailable) {
-		t.Fatalf("nil receiver error = %v, want %v", err, errDelegateDeliveryReceiverUnavailable)
-	}
-}
-
-// TestCovCompleteQuietAttention_NilController covers CompleteQuietAttention nil guard.
-func TestCovCompleteQuietAttention_NilController(t *testing.T) {
-	t.Parallel()
-	var c *delegateTreeController
-	err := c.CompleteQuietAttention(nil, false)
-	if err == nil || !errors.Is(err, errDelegateStaleLease) {
-		t.Fatalf("nil controller: %v", err)
-	}
+	t.Run("tick_nil_session", func(t *testing.T) {
+		t.Parallel()
+		var s *Session
+		if err := s.runDelegateQuietWatchdogTick(delegateLease{}, time.Now()); !errors.Is(err, errDelegateDeliveryReceiverUnavailable) {
+			t.Fatalf("nil session error = %v, want %v", err, errDelegateDeliveryReceiverUnavailable)
+		}
+	})
+	t.Run("start_nil_ctx", func(t *testing.T) {
+		t.Parallel()
+		s := &Session{}
+		var ctx context.Context
+		cancel := s.startDelegateQuietWatchdog(ctx, delegateLease{})
+		if cancel == nil {
+			t.Fatal("cancel should not be nil")
+		}
+		cancel()
+	})
+	t.Run("report_activity_nil_controller", func(t *testing.T) {
+		t.Parallel()
+		var c *delegateTreeController
+		if err := c.ReportActivity(delegateLease{}, time.Now()); !errors.Is(err, errDelegateStaleLease) {
+			t.Fatalf("nil controller: %v", err)
+		}
+	})
+	t.Run("begin_quiet_attention_nil_receiver", func(t *testing.T) {
+		t.Parallel()
+		c := &delegateTreeController{}
+		if _, err := c.BeginQuietAttention(nil, delegateLease{}, time.Now()); !errors.Is(err, errDelegateDeliveryReceiverUnavailable) {
+			t.Fatalf("nil receiver error = %v, want %v", err, errDelegateDeliveryReceiverUnavailable)
+		}
+	})
+	t.Run("complete_quiet_attention_nil_controller", func(t *testing.T) {
+		t.Parallel()
+		var c *delegateTreeController
+		if err := c.CompleteQuietAttention(nil, false); !errors.Is(err, errDelegateStaleLease) {
+			t.Fatalf("nil controller: %v", err)
+		}
+	})
 }
 
 const owedNews = "OWED_NEWS: the suite passed"
@@ -3323,5 +3312,152 @@ func TestSubagentStart_SecondLaunchDoesNotDuplicateContext(t *testing.T) {
 	}
 	if count, wrapped := subagentStartHookContextTurns(child); count != 1 || !wrapped {
 		t.Fatalf("child hook-context turns after the second launch = %d (wrapped=%v), want the single copy it already held", count, wrapped)
+	}
+}
+
+// The in-flight boundary indexes the projection CompleteModelRequest returns,
+// so it moves with every row that projection removes: a late steer it drops,
+// and a bound steer it lifts to the tail.
+func TestDelegateControllerModelRequestShiftsInFlightBoundary(t *testing.T) {
+	t.Run("late steer", func(t *testing.T) {
+		c, runtime := newControllerWithSteerRuntime(t)
+		lease := delegateLease{delegateID: "dlg_target", generation: 1}
+		runtime.mu.Lock()
+		runtime.history = []schema.Turn{schema.NewTurn(schema.TurnUserInput, llm.User("prior"))}
+		runtime.mu.Unlock()
+		claim, err := c.BeginModelRequest(lease)
+		if err != nil {
+			t.Fatalf("BeginModelRequest: %v", err)
+		}
+		if _, err := c.Steer(context.Background(), rootDelegateActor("root-session"), lease.delegateID, "late steer"); err != nil {
+			t.Fatalf("Steer: %v", err)
+		}
+		// [prior, late steer, in-flight]: the dropped steer sits below the boundary.
+		runtime.mu.Lock()
+		runtime.history = append(runtime.history, schema.NewTurn(schema.TurnAssistant, llm.Assistant("in flight")))
+		runtime.turnBoundaries = replay.Boundaries{InFlight: 2, Image: 2}
+		runtime.mu.Unlock()
+		projection := runtime.delegateModelHistorySnapshotWithCoverage()
+		presented, scope, err := c.CompleteModelRequest(claim, projection.turns, replay.Scope{Boundaries: projection.boundaries})
+		if err != nil {
+			t.Fatalf("CompleteModelRequest: %v", err)
+		}
+		if len(presented) != 2 || scope.Boundaries.InFlight != 1 || scope.Boundaries.Image != 1 || presented[scope.Boundaries.InFlight].Kind != schema.TurnAssistant {
+			t.Fatalf("projected %d turns with boundaries (in-flight %d, image %d), want 2 and (1, 1) at the in-flight turn", len(presented), scope.Boundaries.InFlight, scope.Boundaries.Image)
+		}
+	})
+
+	t.Run("bound steer", func(t *testing.T) {
+		c, runtime := newControllerWithSteerRuntime(t)
+		lease := delegateLease{delegateID: "dlg_target", generation: 1}
+		if _, err := c.Steer(context.Background(), rootDelegateActor("root-session"), lease.delegateID, "bound steer"); err != nil {
+			t.Fatalf("Steer: %v", err)
+		}
+		// [bound steer, in-flight]: lifting the steer to the tail moves the
+		// in-flight turn one position left.
+		runtime.mu.Lock()
+		runtime.history = append(runtime.history, schema.NewTurn(schema.TurnAssistant, llm.Assistant("in flight")))
+		runtime.turnBoundaries = replay.Boundaries{InFlight: 1, Image: 1}
+		runtime.mu.Unlock()
+		claim, err := c.BeginModelRequest(lease)
+		if err != nil {
+			t.Fatalf("BeginModelRequest: %v", err)
+		}
+		projection := runtime.delegateModelHistorySnapshotWithCoverage()
+		presented, scope, err := c.CompleteModelRequest(claim, projection.turns, replay.Scope{Boundaries: projection.boundaries})
+		if err != nil {
+			t.Fatalf("CompleteModelRequest: %v", err)
+		}
+		if len(presented) != 2 || scope.Boundaries.InFlight != 0 || scope.Boundaries.Image != 0 || presented[scope.Boundaries.InFlight].Kind != schema.TurnAssistant {
+			t.Fatalf("projected %d turns with boundaries (in-flight %d, image %d), want 2 and (0, 0) at the in-flight turn", len(presented), scope.Boundaries.InFlight, scope.Boundaries.Image)
+		}
+	})
+}
+
+func TestDelegateControllerModelRequestUsesOutgoingReplayScope(t *testing.T) {
+	profile := namedInstanceProfile("ant", "anthropic", "claude-sonnet-4-5")
+	runtime := newSession(t, withAdapter(&fakeAdapter{name: "ant"}), withProfile(profile))
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+	lease := delegateLease{delegateID: "dlg_target", generation: 1}
+	runtime.delegateController = c
+	c.mu.Lock()
+	c.live[lease.delegateID].bindFixtureRuntime(runtime)
+	c.mu.Unlock()
+	prior := assistantThinkingTurn("ant", "claude-opus-4-6", "claude-opus-4-6")
+	prior.StableTurnID = "turn_prior_model"
+	runtime.mu.Lock()
+	runtime.history = []schema.Turn{prior}
+	runtime.turnBoundaries.InFlight = len(runtime.history)
+	runtime.mu.Unlock()
+	ctx := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, lease)
+	var timings events.RoundTimings
+	prepared, err := runtime.prepareModelRequestWithError(ctx, 1, &timings)
+	history := prepared.history
+	if err != nil {
+		t.Fatalf("prepare delegate model request: %v", err)
+	}
+	if hasContentKind(history, llm.ContentThinking) {
+		t.Fatalf("delegate request replayed thinking from a different anthropic model: %#v", history)
+	}
+	if !hasContentKind(history, llm.ContentText) {
+		t.Fatalf("delegate request stripped ordinary answer text: %#v", history)
+	}
+}
+
+// The held-row filter drops turns from the projection, so every turn after a
+// dropped one moves one position left; the in-flight boundary is an index into
+// the projection, and a drop strictly before it must move the boundary with it
+// — the same rule the resident drop applies to replay.Boundaries.InFlight. Unshifted,
+// the run's first in-flight turn falls below the boundary and loses its N4
+// exemption: a same-protocol fallback that changes models mid-run strips its
+// thinking from the outgoing request.
+func TestHeldAttentionDropShiftsTheInFlightBoundary(t *testing.T) {
+	profile := namedInstanceProfile("ant", "anthropic", "claude-sonnet-4-5")
+	runtime := newSession(t, withAdapter(&fakeAdapter{name: "ant"}), withProfile(profile))
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+	lease := delegateLease{delegateID: "dlg_target", generation: 1}
+	runtime.delegateController = c
+	c.mu.Lock()
+	c.live[lease.delegateID].bindFixtureRuntime(runtime)
+	c.mu.Unlock()
+
+	const heldID = "delegate:dlg_worker/delivery/1/reopened/2"
+	held := schema.NewTurn(schema.TurnSteering, llm.User("held report"))
+	held.AttentionID = heldID
+	inFlight := assistantThinkingTurn("ant", "claude-opus-4-6", "claude-opus-4-6")
+	runtime.mu.Lock()
+	runtime.history = []schema.Turn{held, inFlight}
+	runtime.turnBoundaries.InFlight = 1
+	runtime.mu.Unlock()
+	c.seedAttentionRowForTest("dlg_target", heldID, true)
+	if err := c.holdDelegateAttention("dlg_target", heldID, 1); err != nil {
+		t.Fatalf("hold attention: %v", err)
+	}
+
+	ctx := context.WithValue(context.WithValue(context.Background(), delegateRunLeaseContextKey{}, lease), delegateAttentionRunContextKey{}, struct{}{})
+	var timings events.RoundTimings
+	prepared, err := runtime.prepareModelRequestWithError(ctx, 1, &timings)
+	history := prepared.history
+	if err != nil {
+		t.Fatalf("prepare delegate model request: %v", err)
+	}
+	if !hasContentKind(history, llm.ContentThinking) {
+		t.Fatalf("the held-row drop moved the in-flight boundary past the run's first turn, stripping its thinking on the model switch: %#v", history)
+	}
+}
+
+type delegateBlockingContextStrategy struct {
+	spyStrategy
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (s *delegateBlockingContextStrategy) ManageContext(ctx context.Context, _ *[]schema.Turn, _ int, _ func(events.EventKind, events.EventData)) error {
+	close(s.entered)
+	select {
+	case <-s.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }

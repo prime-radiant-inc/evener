@@ -950,31 +950,6 @@ func TestDelegateLegacyDormancy_NoActivationAliasResolvesForLiveControl(t *testi
 	}
 }
 
-func TestDelegateLegacyDormancy_StableWatchJournalStillDelivers(t *testing.T) {
-	TestDelegateWatch_ReceiverFsyncPrecedesDeliveredAck(t)
-}
-
-func TestDelegateLegacyDormancy_QuietSupervisionStillDelivers(t *testing.T) {
-	TestDelegateResourceSupervision_QuietWatchdogUsesTenMinuteThresholdAndThirtySecondChecks(t)
-}
-
-func TestDelegateLegacyDormancy_RetentionStillReclaimsOnAdmission(t *testing.T) {
-	TestDelegateRuntimeReclaim_CreateAndColdRestoreTriggerReclamation(t)
-}
-
-func TestDelegateLegacyDormancy_ShellParentDelegateIDStillRoutes(t *testing.T) {
-	TestDelegateShell_ParentDelegateIDReplacesSyntheticParentJob(t)
-	TestDelegateShell_OutputStatusWatchAndStopRemainJobAddressed(t)
-}
-
-func TestDelegateLegacyDormancy_HistoricalSendStillRendersReadOnly(t *testing.T) {
-	TestDelegateReadOnly_HistoricalSendRendersWithoutLiveAlias(t)
-}
-
-func TestDelegateLegacyDormancy_LegacyLifecycleAndWatchRowsAreIgnored(t *testing.T) {
-	TestDelegateResourceBootstrap_LegacyDelegateStateIsIgnoredAndStartupProceeds(t)
-}
-
 func TestDelegateWorktree_LiveGuardUsesDelegateState(t *testing.T) {
 	r := newWorktreeRepo(t)
 	id, lanePath, _ := r.seedStableIsolationLane(t)

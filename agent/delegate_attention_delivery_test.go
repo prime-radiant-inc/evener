@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -2073,817 +2074,423 @@ func TestDelegateFailedTurnLeavesPresentedAttentionPending(t *testing.T) {
 // delegatestore.AttentionProjectionEligible
 // ---------------------------------------------------------------------------
 
-func TestDelegateAttentionProjectionEligibleNilAggregate(t *testing.T) {
-	t.Parallel()
-	state := delegatestore.State{"dlg_1": nil}
-	if delegatestore.AttentionProjectionEligible(state, "dlg_1") {
-		t.Fatalf("expected false for nil aggregate")
-	}
-}
-
-func TestDelegateAttentionProjectionEligibleNotResumable(t *testing.T) {
-	t.Parallel()
-	state := delegatestore.State{
-		"dlg_1": &delegatestore.Aggregate{Resumable: false},
-	}
-	if delegatestore.AttentionProjectionEligible(state, "dlg_1") {
-		t.Fatalf("expected false for non-resumable")
-	}
-}
-
-func TestDelegateAttentionProjectionEligiblePendingStop(t *testing.T) {
-	t.Parallel()
-	state := delegatestore.State{
-		"dlg_1": &delegatestore.Aggregate{Resumable: true, PendingStopSeq: 5},
-	}
-	if delegatestore.AttentionProjectionEligible(state, "dlg_1") {
-		t.Fatalf("expected false for pending stop")
-	}
-}
-
-func TestDelegateAttentionProjectionEligiblePhaseClosed(t *testing.T) {
-	t.Parallel()
-	state := delegatestore.State{
-		"dlg_1": &delegatestore.Aggregate{Resumable: true, Phase: delegatestore.PhaseClosed},
-	}
-	if delegatestore.AttentionProjectionEligible(state, "dlg_1") {
-		t.Fatalf("expected false for closed phase")
-	}
-}
-
-func TestDelegateAttentionProjectionEligiblePhaseStopping(t *testing.T) {
-	t.Parallel()
-	state := delegatestore.State{
-		"dlg_1": &delegatestore.Aggregate{Resumable: true, Phase: delegatestore.PhaseStopping},
-	}
-	if delegatestore.AttentionProjectionEligible(state, "dlg_1") {
-		t.Fatalf("expected false for stopping phase")
-	}
-}
-
-func TestDelegateAttentionProjectionEligibleEligible(t *testing.T) {
-	t.Parallel()
-	state := delegatestore.State{
-		"dlg_1": &delegatestore.Aggregate{Resumable: true, Phase: delegatestore.PhaseIdle},
-	}
-	if !delegatestore.AttentionProjectionEligible(state, "dlg_1") {
-		t.Fatalf("expected true for eligible delegate")
-	}
-}
-
-func TestDelegateAttentionProjectionEligibleAncestorNotResumable(t *testing.T) {
-	t.Parallel()
-	state := delegatestore.State{
-		"dlg_1": &delegatestore.Aggregate{
-			Resumable:  true,
-			Phase:      delegatestore.PhaseIdle,
-			Descriptor: delegatestore.Descriptor{ParentDelegateID: "dlg_parent"},
-		},
-		"dlg_parent": &delegatestore.Aggregate{Resumable: false},
-	}
-	if delegatestore.AttentionProjectionEligible(state, "dlg_1") {
-		t.Fatalf("expected false for non-resumable ancestor")
-	}
-}
-
-func TestDelegateAttentionProjectionEligibleAncestorNil(t *testing.T) {
-	t.Parallel()
-	state := delegatestore.State{
-		"dlg_1": &delegatestore.Aggregate{
-			Resumable:  true,
-			Phase:      delegatestore.PhaseIdle,
-			Descriptor: delegatestore.Descriptor{ParentDelegateID: "dlg_missing"},
-		},
-	}
-	if delegatestore.AttentionProjectionEligible(state, "dlg_1") {
-		t.Fatalf("expected false for nil ancestor")
-	}
-}
-
-func TestDelegateAttentionProjectionEligibleAncestorEligible(t *testing.T) {
-	t.Parallel()
-	state := delegatestore.State{
-		"dlg_1": &delegatestore.Aggregate{
-			Resumable:  true,
-			Phase:      delegatestore.PhaseIdle,
-			Descriptor: delegatestore.Descriptor{ParentDelegateID: "dlg_parent"},
-		},
-		"dlg_parent": &delegatestore.Aggregate{Resumable: true, Phase: delegatestore.PhaseIdle},
-	}
-	if !delegatestore.AttentionProjectionEligible(state, "dlg_1") {
-		t.Fatalf("expected true for eligible with resumable ancestor")
-	}
-}
-
-func TestDelegateAttentionProjectionEligibleCycle(t *testing.T) {
-	t.Parallel()
-	state := delegatestore.State{
-		"dlg_1": &delegatestore.Aggregate{
-			Resumable:  true,
-			Phase:      delegatestore.PhaseIdle,
-			Descriptor: delegatestore.Descriptor{ParentDelegateID: "dlg_2"},
-		},
-		"dlg_2": &delegatestore.Aggregate{
-			Resumable:  true,
-			Phase:      delegatestore.PhaseIdle,
-			Descriptor: delegatestore.Descriptor{ParentDelegateID: "dlg_1"},
-		},
-	}
-	if delegatestore.AttentionProjectionEligible(state, "dlg_1") {
-		t.Fatalf("expected false for cycle")
-	}
-}
-
-func TestDelegateAttentionProjectionEligibleEmptyParent(t *testing.T) {
-	t.Parallel()
-	state := delegatestore.State{
-		"dlg_1": &delegatestore.Aggregate{
-			Resumable:  true,
-			Phase:      delegatestore.PhaseIdle,
-			Descriptor: delegatestore.Descriptor{ParentDelegateID: ""},
-		},
-	}
-	if !delegatestore.AttentionProjectionEligible(state, "dlg_1") {
-		t.Fatalf("expected true for empty parent (root delegate)")
-	}
-}
-
-// TestDelegateAttentionProjectionEligible covers the pure helper function.
 func TestDelegateAttentionProjectionEligible(t *testing.T) {
-	c, _ := newControllerWithIdleDelegate(t, "dlg_idle")
-	c.mu.Lock()
-	durable := c.durable
-	c.mu.Unlock()
-	// An idle delegate should be eligible.
-	if !delegatestore.AttentionProjectionEligible(durable, "dlg_idle") {
-		t.Fatal("expected idle delegate to be eligible")
+	t.Run("controller_harness", func(t *testing.T) {
+		c, _ := newControllerWithIdleDelegate(t, "dlg_idle")
+		c.mu.Lock()
+		durable := c.durable
+		c.mu.Unlock()
+		if !delegatestore.AttentionProjectionEligible(durable, "dlg_idle") {
+			t.Fatal("expected idle delegate to be eligible")
+		}
+		if delegatestore.AttentionProjectionEligible(durable, "nonexistent") {
+			t.Fatal("expected nonexistent delegate to NOT be eligible")
+		}
+	})
+	cases := []struct {
+		name  string
+		state delegatestore.State
+		want  bool
+	}{
+		{name: "nil_aggregate", state: delegatestore.State{"dlg_1": nil}, want: false},
+		{name: "not_resumable", state: delegatestore.State{"dlg_1": {Resumable: false}}, want: false},
+		{name: "pending_stop", state: delegatestore.State{"dlg_1": {Resumable: true, PendingStopSeq: 5}}, want: false},
+		{name: "phase_closed", state: delegatestore.State{"dlg_1": {Resumable: true, Phase: delegatestore.PhaseClosed}}, want: false},
+		{name: "phase_stopping", state: delegatestore.State{"dlg_1": {Resumable: true, Phase: delegatestore.PhaseStopping}}, want: false},
+		{name: "eligible", state: delegatestore.State{"dlg_1": {Resumable: true, Phase: delegatestore.PhaseIdle}}, want: true},
+		{
+			name: "ancestor_not_resumable",
+			state: delegatestore.State{
+				"dlg_1":      {Resumable: true, Phase: delegatestore.PhaseIdle, Descriptor: delegatestore.Descriptor{ParentDelegateID: "dlg_parent"}},
+				"dlg_parent": {Resumable: false},
+			},
+			want: false,
+		},
+		{
+			name:  "ancestor_nil",
+			state: delegatestore.State{"dlg_1": {Resumable: true, Phase: delegatestore.PhaseIdle, Descriptor: delegatestore.Descriptor{ParentDelegateID: "dlg_missing"}}},
+			want:  false,
+		},
+		{
+			name: "ancestor_eligible",
+			state: delegatestore.State{
+				"dlg_1":      {Resumable: true, Phase: delegatestore.PhaseIdle, Descriptor: delegatestore.Descriptor{ParentDelegateID: "dlg_parent"}},
+				"dlg_parent": {Resumable: true, Phase: delegatestore.PhaseIdle},
+			},
+			want: true,
+		},
+		{
+			name: "cycle",
+			state: delegatestore.State{
+				"dlg_1": {Resumable: true, Phase: delegatestore.PhaseIdle, Descriptor: delegatestore.Descriptor{ParentDelegateID: "dlg_2"}},
+				"dlg_2": {Resumable: true, Phase: delegatestore.PhaseIdle, Descriptor: delegatestore.Descriptor{ParentDelegateID: "dlg_1"}},
+			},
+			want: false,
+		},
+		{
+			name:  "empty_parent",
+			state: delegatestore.State{"dlg_1": {Resumable: true, Phase: delegatestore.PhaseIdle, Descriptor: delegatestore.Descriptor{ParentDelegateID: ""}}},
+			want:  true,
+		},
 	}
-	// Nonexistent delegate: not eligible.
-	if delegatestore.AttentionProjectionEligible(durable, "nonexistent") {
-		t.Fatal("expected nonexistent delegate to NOT be eligible")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// noteDelegateAttentionLocked (through noteDelegateAttentionForTest)
-// ---------------------------------------------------------------------------
-
-func TestNoteDelegateAttentionLockedEmptyDelegateID(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{}
-	if c.noteDelegateAttentionForTest("", "att_1") {
-		t.Fatalf("expected false for empty delegate ID")
-	}
-}
-
-func TestNoteDelegateAttentionLockedEmptyAttentionID(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{"dlg_1": {}},
-	}
-	if c.noteDelegateAttentionForTest("dlg_1", "") {
-		t.Fatalf("expected false for empty attention ID")
-	}
-}
-
-func TestNoteDelegateAttentionLockedNilAggregate(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{},
-	}
-	if c.noteDelegateAttentionForTest("dlg_missing", "att_1") {
-		t.Fatalf("expected false for nil aggregate")
-	}
-}
-
-func TestNoteDelegateAttentionLockedNew(t *testing.T) {
-	t.Parallel()
-	c, _ := newControllerWithIdleDelegate(t, "dlg_1")
-	if !c.noteDelegateAttentionForTest("dlg_1", "att_1") {
-		t.Fatalf("expected true for new attention")
-	}
-	if got := c.attentionWakeIDsForTest("dlg_1"); len(got) != 1 {
-		t.Fatalf("queue holds %v, want 1 attention ID", got)
-	}
-	if _, committed := c.attentionCommittedWakeIDsForTest("dlg_1")["att_1"]; !committed {
-		t.Fatal("noting new attention did not mark its wake committed")
-	}
-	c.mu.Lock()
-	needsAttention := c.durable["dlg_1"].NeedsAttention
-	c.mu.Unlock()
-	if !needsAttention {
-		t.Fatal("noting new attention did not derive NeedsAttention from its row")
-	}
-}
-
-func TestNoteDelegateAttentionLockedDuplicate(t *testing.T) {
-	t.Parallel()
-	c, _ := newControllerWithIdleDelegate(t, "dlg_1")
-	c.seedAttentionRowForTest("dlg_1", "att_1", true)
-	if c.noteDelegateAttentionForTest("dlg_1", "att_1") {
-		t.Fatalf("expected false for duplicate attention")
-	}
-}
-
-// A start commit copies the rows its generation carries into the durable queue
-// uncommitted. Committing one of them for the first time is new attention to
-// the drive: it reports true, so the caller knows the wake published, and the
-// row takes the committed mark its arm's wake owns.
-func TestNoteDelegateAttentionLockedCommitsACopiedRider(t *testing.T) {
-	t.Parallel()
-	c, _ := newControllerWithIdleDelegate(t, "dlg_1")
-	c.seedAttentionRowForTest("dlg_1", "att_1", false)
-	if !c.noteDelegateAttentionForTest("dlg_1", "att_1") {
-		t.Fatalf("expected true for a copied rider's first commit")
-	}
-	if _, committed := c.attentionCommittedWakeIDsForTest("dlg_1")["att_1"]; !committed {
-		t.Fatal("the copied rider was not marked committed")
-	}
-	if got := c.attentionWakeIDsForTest("dlg_1"); len(got) != 1 {
-		t.Fatalf("committing the rider changed the queue to %v, want its one row", got)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := delegatestore.AttentionProjectionEligible(tc.state, "dlg_1"); got != tc.want {
+				t.Fatalf("AttentionProjectionEligible() = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
 // ---------------------------------------------------------------------------
-// forgetDelegateAttentionLocked
+// noteDelegateAttentionLocked / forgetDelegateAttentionLocked
 // ---------------------------------------------------------------------------
+
+func TestNoteDelegateAttentionLocked(t *testing.T) {
+	t.Parallel()
+	t.Run("empty_delegate_id", func(t *testing.T) {
+		t.Parallel()
+		c := &delegateTreeController{}
+		if c.noteDelegateAttentionForTest("", "att_1") {
+			t.Fatalf("expected false for empty delegate ID")
+		}
+	})
+	t.Run("empty_attention_id", func(t *testing.T) {
+		t.Parallel()
+		c := &delegateTreeController{durable: map[string]*delegatestore.Aggregate{"dlg_1": {}}}
+		if c.noteDelegateAttentionForTest("dlg_1", "") {
+			t.Fatalf("expected false for empty attention ID")
+		}
+	})
+	t.Run("nil_aggregate", func(t *testing.T) {
+		t.Parallel()
+		c := &delegateTreeController{durable: map[string]*delegatestore.Aggregate{}}
+		if c.noteDelegateAttentionForTest("dlg_missing", "att_1") {
+			t.Fatalf("expected false for nil aggregate")
+		}
+	})
+	t.Run("new", func(t *testing.T) {
+		t.Parallel()
+		c, _ := newControllerWithIdleDelegate(t, "dlg_1")
+		if !c.noteDelegateAttentionForTest("dlg_1", "att_1") {
+			t.Fatalf("expected true for new attention")
+		}
+		if got := c.attentionWakeIDsForTest("dlg_1"); len(got) != 1 {
+			t.Fatalf("queue holds %v, want 1 attention ID", got)
+		}
+		if _, committed := c.attentionCommittedWakeIDsForTest("dlg_1")["att_1"]; !committed {
+			t.Fatal("noting new attention did not mark its wake committed")
+		}
+		c.mu.Lock()
+		needsAttention := c.durable["dlg_1"].NeedsAttention
+		c.mu.Unlock()
+		if !needsAttention {
+			t.Fatal("noting new attention did not derive NeedsAttention from its row")
+		}
+	})
+	t.Run("duplicate", func(t *testing.T) {
+		t.Parallel()
+		c, _ := newControllerWithIdleDelegate(t, "dlg_1")
+		c.seedAttentionRowForTest("dlg_1", "att_1", true)
+		if c.noteDelegateAttentionForTest("dlg_1", "att_1") {
+			t.Fatalf("expected false for duplicate attention")
+		}
+	})
+	// A start commit copies the rows its generation carries into the durable
+	// queue uncommitted. Committing one for the first time reports true and
+	// marks the row committed.
+	t.Run("commits_copied_rider", func(t *testing.T) {
+		t.Parallel()
+		c, _ := newControllerWithIdleDelegate(t, "dlg_1")
+		c.seedAttentionRowForTest("dlg_1", "att_1", false)
+		if !c.noteDelegateAttentionForTest("dlg_1", "att_1") {
+			t.Fatalf("expected true for a copied rider's first commit")
+		}
+		if _, committed := c.attentionCommittedWakeIDsForTest("dlg_1")["att_1"]; !committed {
+			t.Fatal("the copied rider was not marked committed")
+		}
+		if got := c.attentionWakeIDsForTest("dlg_1"); len(got) != 1 {
+			t.Fatalf("committing the rider changed the queue to %v, want its one row", got)
+		}
+	})
+}
 
 func TestForgetDelegateAttentionLocked(t *testing.T) {
 	t.Parallel()
-	c, _ := newControllerWithIdleDelegate(t, "dlg_1")
-	c.seedAttentionRowForTest("dlg_1", "att_1", true)
-	c.seedAttentionRowForTest("dlg_1", "att_2", true)
-	c.mu.Lock()
-	err := c.forgetDelegateAttentionLocked("dlg_1", "att_1")
-	c.mu.Unlock()
-	if err != nil {
-		t.Fatalf("forget att_1: %v", err)
-	}
-	if _, exists := attentionWakeIDsOf(c, "dlg_1")["att_1"]; exists {
-		t.Fatalf("expected att_1 to be resolved")
-	}
-	if _, committed := c.attentionCommittedWakeIDsForTest("dlg_1")["att_1"]; committed {
-		t.Fatalf("forgetting att_1 left its committed row behind")
-	}
-	if ids := c.attentionWakeIDsForTest("dlg_1"); len(ids) != 1 {
-		t.Fatalf("queue = %v, want dlg_1 to still owe att_2", ids)
-	}
-}
-
-func TestForgetDelegateAttentionLockedLastID(t *testing.T) {
-	t.Parallel()
-	c, _ := newControllerWithIdleDelegate(t, "dlg_1")
-	c.seedAttentionRowForTest("dlg_1", "att_1", true)
-	c.mu.Lock()
-	err := c.forgetDelegateAttentionLocked("dlg_1", "att_1")
-	rows := len(c.durable["dlg_1"].PendingAttention)
-	needsAttention := c.durable["dlg_1"].NeedsAttention
-	c.mu.Unlock()
-	if err != nil {
-		t.Fatalf("forget att_1: %v", err)
-	}
-	if rows != 0 {
-		t.Fatalf("expected an empty queue once the last ID is forgotten, got %d rows", rows)
-	}
-	if needsAttention {
-		t.Fatal("forgetting the last row left NeedsAttention raised")
-	}
-}
-
-func TestForgetDelegateAttentionLockedNonExistent(t *testing.T) {
-	t.Parallel()
-	c, _ := newControllerWithIdleDelegate(t, "dlg_1")
-	c.seedAttentionRowForTest("dlg_1", "att_1", true)
-	c.mu.Lock()
-	before := c.durable["dlg_1"].ProjectionRevision
-	err := c.forgetDelegateAttentionLocked("dlg_1", "att_missing")
-	after := c.durable["dlg_1"].ProjectionRevision
-	c.mu.Unlock()
-	if err != nil {
-		t.Fatalf("forgetting a missing ID: %v", err)
-	}
-	if after != before {
-		t.Fatalf("forgetting a missing ID appended an event: revision %d -> %d", before, after)
-	}
-	if _, kept := attentionWakeIDsOf(c, "dlg_1")["att_1"]; !kept {
-		t.Fatal("forgetting a missing ID resolved an existing row")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// hasPendingDelegateAttention
-// ---------------------------------------------------------------------------
-
-func TestHasPendingDelegateAttentionNil(t *testing.T) {
-	t.Parallel()
-	var c *delegateTreeController
-	if c.hasPendingDelegateAttention() {
-		t.Fatalf("expected false for nil controller")
-	}
-}
-
-func TestHasPendingDelegateAttentionEmpty(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		attention: map[string]*delegateAttentionState{},
-		durable:   map[string]*delegatestore.Aggregate{},
-	}
-	if c.hasPendingDelegateAttention() {
-		t.Fatalf("expected false for empty")
-	}
-}
-
-func TestHasPendingDelegateAttentionWithPending(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {
-				Resumable: true,
-				Phase:     delegatestore.PhaseIdle,
-				PendingAttention: []delegatestore.PendingAttention{
-					{AttentionID: "att_1", Committed: true},
-				},
-			},
-		},
-	}
-	if !c.hasPendingDelegateAttention() {
-		t.Fatalf("expected true for pending attention")
-	}
-}
-
-func TestHasPendingDelegateAttentionNotResumable(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {
-				Resumable: false,
-				PendingAttention: []delegatestore.PendingAttention{
-					{AttentionID: "att_1", Committed: true},
-				},
-			},
-		},
-	}
-	if c.hasPendingDelegateAttention() {
-		t.Fatalf("expected false for non-resumable")
-	}
-}
-
-func TestHasPendingDelegateAttentionClosedPhase(t *testing.T) {
-	t.Parallel()
-	// The fold cannot produce {Resumable: true, Phase: PhaseClosed}: every
-	// transition into PhaseClosed requires a non-resumable delegate. Build the
-	// fixture through the controller's own append/fold path.
-	c, _ := newDelegateControllerTestHarness(t, 4, 2)
-	seedDelegateControllerIdle(t, c, "dlg_1", "")
-	if !c.noteDelegateAttention("dlg_1", "att_1") {
-		t.Fatal("note delegate attention")
-	}
-	closeDelegateControllerResumability(t, c, "dlg_1", "test-closure")
-	c.mu.Lock()
-	aggregate := c.durable["dlg_1"]
-	c.mu.Unlock()
-	if aggregate == nil || aggregate.Resumable || aggregate.Phase != delegatestore.PhaseClosed {
-		t.Fatalf("folded closed aggregate = %#v, want closed and not resumable", aggregate)
-	}
-	if c.hasPendingDelegateAttention() {
-		t.Fatalf("expected false for a closed delegate's retained wake")
-	}
-}
-
-func TestHasPendingDelegateAttentionEmptyQueue(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {Resumable: true},
-		},
-	}
-	if c.hasPendingDelegateAttention() {
-		t.Fatalf("expected false for an empty queue")
-	}
-}
-
-// TestHasPendingDelegateAttention_NoPending covers the path where there are
-// no pending attention IDs.
-func TestHasPendingDelegateAttention_NoPending(t *testing.T) {
-	c, _ := newControllerWithIdleDelegate(t, "dlg_idle")
-	if c.hasPendingDelegateAttention() {
-		t.Fatal("expected false with no pending attention")
-	}
+	t.Run("leaves_other_rows", func(t *testing.T) {
+		t.Parallel()
+		c, _ := newControllerWithIdleDelegate(t, "dlg_1")
+		c.seedAttentionRowForTest("dlg_1", "att_1", true)
+		c.seedAttentionRowForTest("dlg_1", "att_2", true)
+		c.mu.Lock()
+		err := c.forgetDelegateAttentionLocked("dlg_1", "att_1")
+		c.mu.Unlock()
+		if err != nil {
+			t.Fatalf("forget att_1: %v", err)
+		}
+		if _, exists := attentionWakeIDsOf(c, "dlg_1")["att_1"]; exists {
+			t.Fatalf("expected att_1 to be resolved")
+		}
+		if _, committed := c.attentionCommittedWakeIDsForTest("dlg_1")["att_1"]; committed {
+			t.Fatalf("forgetting att_1 left its committed row behind")
+		}
+		if ids := c.attentionWakeIDsForTest("dlg_1"); len(ids) != 1 {
+			t.Fatalf("queue = %v, want dlg_1 to still owe att_2", ids)
+		}
+	})
+	t.Run("last_id_lowers_flag", func(t *testing.T) {
+		t.Parallel()
+		c, _ := newControllerWithIdleDelegate(t, "dlg_1")
+		c.seedAttentionRowForTest("dlg_1", "att_1", true)
+		c.mu.Lock()
+		err := c.forgetDelegateAttentionLocked("dlg_1", "att_1")
+		rows := len(c.durable["dlg_1"].PendingAttention)
+		needsAttention := c.durable["dlg_1"].NeedsAttention
+		c.mu.Unlock()
+		if err != nil {
+			t.Fatalf("forget att_1: %v", err)
+		}
+		if rows != 0 {
+			t.Fatalf("expected an empty queue once the last ID is forgotten, got %d rows", rows)
+		}
+		if needsAttention {
+			t.Fatal("forgetting the last row left NeedsAttention raised")
+		}
+	})
+	t.Run("non_existent_is_noop", func(t *testing.T) {
+		t.Parallel()
+		c, _ := newControllerWithIdleDelegate(t, "dlg_1")
+		c.seedAttentionRowForTest("dlg_1", "att_1", true)
+		c.mu.Lock()
+		before := c.durable["dlg_1"].ProjectionRevision
+		err := c.forgetDelegateAttentionLocked("dlg_1", "att_missing")
+		after := c.durable["dlg_1"].ProjectionRevision
+		c.mu.Unlock()
+		if err != nil {
+			t.Fatalf("forgetting a missing ID: %v", err)
+		}
+		if after != before {
+			t.Fatalf("forgetting a missing ID appended an event: revision %d -> %d", before, after)
+		}
+		if _, kept := attentionWakeIDsOf(c, "dlg_1")["att_1"]; !kept {
+			t.Fatal("forgetting a missing ID resolved an existing row")
+		}
+	})
 }
 
 // ---------------------------------------------------------------------------
-// hasRunnableDelegateAttention
+// hasPendingDelegateAttention / attention nil & empty guards
 // ---------------------------------------------------------------------------
 
-func TestHasRunnableDelegateAttentionNil(t *testing.T) {
+func TestHasPendingDelegateAttention(t *testing.T) {
 	t.Parallel()
-	var c *delegateTreeController
-	if c.hasRunnableDelegateAttention() {
-		t.Fatalf("expected false for nil controller")
+	cases := []struct {
+		name string
+		c    *delegateTreeController
+		want bool
+	}{
+		{name: "nil_controller", c: nil, want: false},
+		{name: "empty", c: &delegateTreeController{attention: map[string]*delegateAttentionState{}, durable: map[string]*delegatestore.Aggregate{}}, want: false},
+		{name: "with_pending", c: &delegateTreeController{durable: map[string]*delegatestore.Aggregate{"dlg_1": {Resumable: true, Phase: delegatestore.PhaseIdle, PendingAttention: []delegatestore.PendingAttention{{AttentionID: "att_1", Committed: true}}}}}, want: true},
+		{name: "not_resumable", c: &delegateTreeController{durable: map[string]*delegatestore.Aggregate{"dlg_1": {Resumable: false, PendingAttention: []delegatestore.PendingAttention{{AttentionID: "att_1", Committed: true}}}}}, want: false},
+		{name: "empty_queue", c: &delegateTreeController{durable: map[string]*delegatestore.Aggregate{"dlg_1": {Resumable: true}}}, want: false},
 	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.c.hasPendingDelegateAttention(); got != tc.want {
+				t.Fatalf("hasPendingDelegateAttention() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	t.Run("closed_phase", func(t *testing.T) {
+		t.Parallel()
+		c, _ := newDelegateControllerTestHarness(t, 4, 2)
+		seedDelegateControllerIdle(t, c, "dlg_1", "")
+		if !c.noteDelegateAttention("dlg_1", "att_1") {
+			t.Fatal("note delegate attention")
+		}
+		closeDelegateControllerResumability(t, c, "dlg_1", "test-closure")
+		c.mu.Lock()
+		aggregate := c.durable["dlg_1"]
+		c.mu.Unlock()
+		if aggregate == nil || aggregate.Resumable || aggregate.Phase != delegatestore.PhaseClosed {
+			t.Fatalf("folded closed aggregate = %#v, want closed and not resumable", aggregate)
+		}
+		if c.hasPendingDelegateAttention() {
+			t.Fatalf("expected false for a closed delegate's retained wake")
+		}
+	})
+	t.Run("idle_delegate_no_pending", func(t *testing.T) {
+		c, _ := newControllerWithIdleDelegate(t, "dlg_idle")
+		if c.hasPendingDelegateAttention() {
+			t.Fatal("expected false with no pending attention")
+		}
+	})
 }
 
-func TestHasRunnableDelegateAttentionEmpty(t *testing.T) {
+func TestDelegateAttentionNilAndEmptyGuards(t *testing.T) {
+	t.Run("has_runnable_nil", func(t *testing.T) {
+		t.Parallel()
+		var c *delegateTreeController
+		if c.hasRunnableDelegateAttention() {
+			t.Fatalf("expected false for nil controller")
+		}
+	})
+	t.Run("has_runnable_empty", func(t *testing.T) {
+		t.Parallel()
+		c := &delegateTreeController{attention: map[string]*delegateAttentionState{}, durable: map[string]*delegatestore.Aggregate{}}
+		if c.hasRunnableDelegateAttention() {
+			t.Fatalf("expected false for empty")
+		}
+	})
+	t.Run("retry_later_nil", func(t *testing.T) {
+		t.Parallel()
+		var c *delegateTreeController
+		c.retryDelegateAttentionLater()
+	})
+	t.Run("retry_later_nil_root", func(t *testing.T) {
+		t.Parallel()
+		(&delegateTreeController{}).retryDelegateAttentionLater()
+	})
+	t.Run("next_idle_nil", func(t *testing.T) {
+		t.Parallel()
+		var c *delegateTreeController
+		if _, _, ok := c.nextIdleDelegateAttention(); ok {
+			t.Fatalf("expected false for nil controller")
+		}
+	})
+	t.Run("next_idle_empty", func(t *testing.T) {
+		t.Parallel()
+		c := &delegateTreeController{attention: map[string]*delegateAttentionState{}, durable: map[string]*delegatestore.Aggregate{}}
+		if _, _, ok := c.nextIdleDelegateAttention(); ok {
+			t.Fatalf("expected false for empty")
+		}
+	})
+	t.Run("next_idle_no_pending", func(t *testing.T) {
+		c, _ := newControllerWithIdleDelegate(t, "dlg_idle")
+		if _, _, pending := c.nextIdleDelegateAttention(); pending {
+			t.Fatal("expected pending=false with no attention")
+		}
+	})
+	t.Run("permanently_fenced_nil", func(t *testing.T) {
+		t.Parallel()
+		var c *delegateTreeController
+		if c.permanentlyFencedDelegateAttention() != nil {
+			t.Fatalf("expected nil for nil controller")
+		}
+	})
+	t.Run("permanently_fenced_empty", func(t *testing.T) {
+		c, _ := newControllerWithIdleDelegate(t, "dlg_idle")
+		if plans := c.permanentlyFencedDelegateAttention(); len(plans) != 0 {
+			t.Fatalf("expected 0 fenced plans, got %d", len(plans))
+		}
+	})
+	t.Run("note_attention_nil", func(t *testing.T) {
+		t.Parallel()
+		var c *delegateTreeController
+		if c.noteDelegateAttention("dlg_1", "att_1") {
+			t.Fatalf("expected false for nil controller")
+		}
+	})
+}
+
+func TestTryOpenDelegateAttention(t *testing.T) {
 	t.Parallel()
-	c := &delegateTreeController{
-		attention: map[string]*delegateAttentionState{},
-		durable:   map[string]*delegatestore.Aggregate{},
+	cases := []struct {
+		name        string
+		c           *delegateTreeController
+		delegateID  string
+		attentionID string
+	}{
+		{name: "nil_controller", c: nil, delegateID: "dlg_1", attentionID: "att_1"},
+		{name: "empty_delegate_id", c: &delegateTreeController{}, delegateID: "", attentionID: "att_1"},
+		{name: "empty_attention_id", c: &delegateTreeController{}, delegateID: "dlg_1", attentionID: ""},
+		{name: "nil_aggregate", c: &delegateTreeController{durable: map[string]*delegatestore.Aggregate{}}, delegateID: "dlg_missing", attentionID: "att_1"},
 	}
-	if c.hasRunnableDelegateAttention() {
-		t.Fatalf("expected false for empty")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if _, _, _, _, err := tc.c.tryOpenDelegateAttention(tc.delegateID, tc.attentionID); err == nil || !errors.Is(err, errDelegateNotControllable) {
+				t.Fatalf("expected errDelegateNotControllable, got %v", err)
+			}
+		})
 	}
+	t.Run("already_exists", func(t *testing.T) {
+		t.Parallel()
+		c, _ := newControllerWithIdleDelegate(t, "dlg_1")
+		c.seedAttentionRowForTest("dlg_1", "att_1", true)
+		added, blocker, _, emit, err := c.tryOpenDelegateAttention("dlg_1", "att_1")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if added {
+			t.Fatalf("expected added=false for a committed row")
+		}
+		if blocker != nil {
+			t.Fatalf("expected nil blocker")
+		}
+		if emit {
+			t.Fatalf("expected emit=false")
+		}
+	})
 }
 
-// ---------------------------------------------------------------------------
-// retryDelegateAttentionLater
-// ---------------------------------------------------------------------------
-
-func TestRetryDelegateAttentionLaterNil(t *testing.T) {
+func TestDelegateAttentionWillRaiseLocked(t *testing.T) {
 	t.Parallel()
-	var c *delegateTreeController
-	c.retryDelegateAttentionLater() // should be a no-op
+	cases := []struct {
+		name       string
+		durable    map[string]*delegatestore.Aggregate
+		delegateID string
+		want       bool
+	}{
+		{name: "nil_aggregate", durable: map[string]*delegatestore.Aggregate{}, delegateID: "dlg_missing", want: false},
+		{name: "needs_attention", durable: map[string]*delegatestore.Aggregate{"dlg_1": {NeedsAttention: true, Resumable: true, Phase: delegatestore.PhaseIdle}}, delegateID: "dlg_1", want: false},
+		{name: "not_resumable", durable: map[string]*delegatestore.Aggregate{"dlg_1": {NeedsAttention: false, Resumable: false}}, delegateID: "dlg_1", want: false},
+		{name: "pending_stop", durable: map[string]*delegatestore.Aggregate{"dlg_1": {NeedsAttention: false, Resumable: true, PendingStopSeq: 5}}, delegateID: "dlg_1", want: false},
+		{name: "phase_closed", durable: map[string]*delegatestore.Aggregate{"dlg_1": {NeedsAttention: false, Resumable: true, Phase: delegatestore.PhaseClosed}}, delegateID: "dlg_1", want: false},
+		{name: "phase_stopping", durable: map[string]*delegatestore.Aggregate{"dlg_1": {NeedsAttention: false, Resumable: true, Phase: delegatestore.PhaseStopping}}, delegateID: "dlg_1", want: false},
+		{name: "eligible", durable: map[string]*delegatestore.Aggregate{"dlg_1": {NeedsAttention: false, Resumable: true, Phase: delegatestore.PhaseIdle}}, delegateID: "dlg_1", want: true},
+		{name: "repairs_unraised_queued_row", durable: map[string]*delegatestore.Aggregate{"dlg_1": {NeedsAttention: false, Resumable: true, Phase: delegatestore.PhaseIdle, PendingAttention: []delegatestore.PendingAttention{{AttentionID: "att_1", Committed: true}}}}, delegateID: "dlg_1", want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := &delegateTreeController{durable: tc.durable}
+			if got := c.delegateAttentionWillRaiseLocked(tc.delegateID); got != tc.want {
+				t.Fatalf("delegateAttentionWillRaiseLocked(%q) = %v, want %v", tc.delegateID, got, tc.want)
+			}
+		})
+	}
 }
 
-func TestRetryDelegateAttentionLaterNilRoot(t *testing.T) {
+func TestDelegateAttentionWakeEligibleLocked(t *testing.T) {
 	t.Parallel()
-	c := &delegateTreeController{}
-	c.retryDelegateAttentionLater() // should be a no-op
-}
-
-// ---------------------------------------------------------------------------
-// nextIdleDelegateAttention
-// ---------------------------------------------------------------------------
-
-func TestNextIdleDelegateAttentionNil(t *testing.T) {
-	t.Parallel()
-	var c *delegateTreeController
-	_, _, ok := c.nextIdleDelegateAttention()
-	if ok {
-		t.Fatalf("expected false for nil controller")
+	cases := []struct {
+		name       string
+		c          *delegateTreeController
+		delegateID string
+		want       bool
+	}{
+		{name: "closing", c: &delegateTreeController{closing: true, durable: map[string]*delegatestore.Aggregate{"dlg_1": {}}}, delegateID: "dlg_1", want: false},
+		{name: "nil_aggregate", c: &delegateTreeController{durable: map[string]*delegatestore.Aggregate{}}, delegateID: "dlg_missing", want: false},
+		{name: "not_idle", c: &delegateTreeController{durable: map[string]*delegatestore.Aggregate{"dlg_1": {Phase: delegatestore.PhaseRunning, Resumable: true}}}, delegateID: "dlg_1", want: false},
+		{name: "not_resumable", c: &delegateTreeController{durable: map[string]*delegatestore.Aggregate{"dlg_1": {Phase: delegatestore.PhaseIdle, Resumable: false}}}, delegateID: "dlg_1", want: false},
+		{name: "pending_stop", c: &delegateTreeController{durable: map[string]*delegatestore.Aggregate{"dlg_1": {Phase: delegatestore.PhaseIdle, Resumable: true, PendingStopSeq: 3}}}, delegateID: "dlg_1", want: false},
+		{name: "with_binding", c: &delegateTreeController{durable: map[string]*delegatestore.Aggregate{"dlg_1": {Phase: delegatestore.PhaseIdle, Resumable: true}}, live: map[string]*delegateLiveState{"dlg_1": {binding: &delegateRuntimeBinding{}}}}, delegateID: "dlg_1", want: false},
+		{name: "with_recovery", c: &delegateTreeController{durable: map[string]*delegatestore.Aggregate{"dlg_1": {Phase: delegatestore.PhaseIdle, Resumable: true}}, live: map[string]*delegateLiveState{"dlg_1": {recoveryRequired: true}}}, delegateID: "dlg_1", want: false},
+		{name: "eligible", c: &delegateTreeController{durable: map[string]*delegatestore.Aggregate{"dlg_1": {Phase: delegatestore.PhaseIdle, Resumable: true}}}, delegateID: "dlg_1", want: true},
+		{name: "attention_reservation", c: &delegateTreeController{durable: map[string]*delegatestore.Aggregate{"dlg_1": {Phase: delegatestore.PhaseIdle, Resumable: true}}, reservations: map[uint64]*delegateStartRecord{1: {delegateID: "dlg_1", trigger: delegatestore.TriggerAttention}}}, delegateID: "dlg_1", want: true},
+		{name: "non_attention_reservation", c: &delegateTreeController{durable: map[string]*delegatestore.Aggregate{"dlg_1": {Phase: delegatestore.PhaseIdle, Resumable: true}}, reservations: map[uint64]*delegateStartRecord{1: {delegateID: "dlg_1", trigger: delegatestore.TriggerOwnerInput}}}, delegateID: "dlg_1", want: false},
 	}
-}
-
-func TestNextIdleDelegateAttentionEmpty(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		attention: map[string]*delegateAttentionState{},
-		durable:   map[string]*delegatestore.Aggregate{},
-	}
-	_, _, ok := c.nextIdleDelegateAttention()
-	if ok {
-		t.Fatalf("expected false for empty")
-	}
-}
-
-// TestNextIdleDelegateAttention_NoPending covers the path where there are
-// no pending attention IDs.
-func TestNextIdleDelegateAttention_NoPending(t *testing.T) {
-	c, _ := newControllerWithIdleDelegate(t, "dlg_idle")
-	_, _, pending := c.nextIdleDelegateAttention()
-	if pending {
-		t.Fatal("expected pending=false with no attention")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// permanentlyFencedDelegateAttention
-// ---------------------------------------------------------------------------
-
-func TestPermanentlyFencedDelegateAttentionNil(t *testing.T) {
-	t.Parallel()
-	var c *delegateTreeController
-	if c.permanentlyFencedDelegateAttention() != nil {
-		t.Fatalf("expected nil for nil controller")
-	}
-}
-
-// TestPermanentlyFencedDelegateAttention covers the method with no fenced
-// delegates.
-func TestPermanentlyFencedDelegateAttention(t *testing.T) {
-	c, _ := newControllerWithIdleDelegate(t, "dlg_idle")
-	plans := c.permanentlyFencedDelegateAttention()
-	if len(plans) != 0 {
-		t.Fatalf("expected 0 fenced plans, got %d", len(plans))
-	}
-}
-
-// ---------------------------------------------------------------------------
-// noteDelegateAttention (public, nil-safe)
-// ---------------------------------------------------------------------------
-
-func TestNoteDelegateAttentionNil(t *testing.T) {
-	t.Parallel()
-	var c *delegateTreeController
-	if c.noteDelegateAttention("dlg_1", "att_1") {
-		t.Fatalf("expected false for nil controller")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// tryOpenDelegateAttention nil/empty
-// ---------------------------------------------------------------------------
-
-func TestTryOpenDelegateAttentionNilController(t *testing.T) {
-	t.Parallel()
-	var c *delegateTreeController
-	_, _, _, _, err := c.tryOpenDelegateAttention("dlg_1", "att_1")
-	if err == nil || !errors.Is(err, errDelegateNotControllable) {
-		t.Fatalf("expected errDelegateNotControllable, got %v", err)
-	}
-}
-
-func TestTryOpenDelegateAttentionEmptyDelegateID(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{}
-	_, _, _, _, err := c.tryOpenDelegateAttention("", "att_1")
-	if err == nil || !errors.Is(err, errDelegateNotControllable) {
-		t.Fatalf("expected errDelegateNotControllable, got %v", err)
-	}
-}
-
-func TestTryOpenDelegateAttentionEmptyAttentionID(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{}
-	_, _, _, _, err := c.tryOpenDelegateAttention("dlg_1", "")
-	if err == nil || !errors.Is(err, errDelegateNotControllable) {
-		t.Fatalf("expected errDelegateNotControllable, got %v", err)
-	}
-}
-
-func TestTryOpenDelegateAttentionNilAggregate(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{},
-	}
-	_, _, _, _, err := c.tryOpenDelegateAttention("dlg_missing", "att_1")
-	if err == nil || !errors.Is(err, errDelegateNotControllable) {
-		t.Fatalf("expected errDelegateNotControllable for nil aggregate, got %v", err)
-	}
-}
-
-func TestTryOpenDelegateAttentionAlreadyExists(t *testing.T) {
-	t.Parallel()
-	c, _ := newControllerWithIdleDelegate(t, "dlg_1")
-	c.seedAttentionRowForTest("dlg_1", "att_1", true)
-	added, blocker, _, emit, err := c.tryOpenDelegateAttention("dlg_1", "att_1")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if added {
-		t.Fatalf("expected added=false for a committed row")
-	}
-	if blocker != nil {
-		t.Fatalf("expected nil blocker")
-	}
-	if emit {
-		t.Fatalf("expected emit=false")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// delegateAttentionWillRaiseLocked
-// ---------------------------------------------------------------------------
-
-func TestDelegateAttentionWillRaiseLockedNilAggregate(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{},
-	}
-	if c.delegateAttentionWillRaiseLocked("dlg_missing") {
-		t.Fatalf("expected false for a nil aggregate")
-	}
-}
-
-func TestDelegateAttentionWillRaiseLockedNeedsAttention(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {NeedsAttention: true, Resumable: true, Phase: delegatestore.PhaseIdle},
-		},
-	}
-	if c.delegateAttentionWillRaiseLocked("dlg_1") {
-		t.Fatalf("expected false when NeedsAttention is already raised")
-	}
-}
-
-func TestDelegateAttentionWillRaiseLockedNotResumable(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {NeedsAttention: false, Resumable: false},
-		},
-	}
-	if c.delegateAttentionWillRaiseLocked("dlg_1") {
-		t.Fatalf("expected false for a non-resumable delegate")
-	}
-}
-
-func TestDelegateAttentionWillRaiseLockedPendingStop(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {NeedsAttention: false, Resumable: true, PendingStopSeq: 5},
-		},
-	}
-	if c.delegateAttentionWillRaiseLocked("dlg_1") {
-		t.Fatalf("expected false for a pending stop")
-	}
-}
-
-func TestDelegateAttentionWillRaiseLockedPhaseClosed(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {NeedsAttention: false, Resumable: true, Phase: delegatestore.PhaseClosed},
-		},
-	}
-	if c.delegateAttentionWillRaiseLocked("dlg_1") {
-		t.Fatalf("expected false for a closed phase")
-	}
-}
-
-func TestDelegateAttentionWillRaiseLockedPhaseStopping(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {NeedsAttention: false, Resumable: true, Phase: delegatestore.PhaseStopping},
-		},
-	}
-	if c.delegateAttentionWillRaiseLocked("dlg_1") {
-		t.Fatalf("expected false for a stopping phase")
-	}
-}
-
-func TestDelegateAttentionWillRaiseLockedEligible(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {
-				NeedsAttention: false,
-				Resumable:      true,
-				Phase:          delegatestore.PhaseIdle,
-			},
-		},
-	}
-	if !c.delegateAttentionWillRaiseLocked("dlg_1") {
-		t.Fatalf("expected true for an eligible delegate with an empty queue")
-	}
-}
-
-// A queued row with the projection still false is exactly the inconsistent
-// state the next queue-changing event repairs: the projection is derived from
-// the unheld rows, so the raise is still owed.
-func TestDelegateAttentionWillRaiseLockedRepairsAnUnraisedQueuedRow(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {
-				NeedsAttention: false,
-				Resumable:      true,
-				Phase:          delegatestore.PhaseIdle,
-				PendingAttention: []delegatestore.PendingAttention{
-					{AttentionID: "att_1", Committed: true},
-				},
-			},
-		},
-	}
-	if !c.delegateAttentionWillRaiseLocked("dlg_1") {
-		t.Fatalf("expected true: the unraised pending row still owes its projection")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// delegateAttentionWakeEligibleLocked
-// ---------------------------------------------------------------------------
-
-func TestDelegateAttentionWakeEligibleLockedClosing(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		closing: true,
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {},
-		},
-	}
-	if c.delegateAttentionWakeEligibleLocked("dlg_1") {
-		t.Fatalf("expected false for closing controller")
-	}
-}
-
-func TestDelegateAttentionWakeEligibleLockedNilAggregate(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{},
-	}
-	if c.delegateAttentionWakeEligibleLocked("dlg_missing") {
-		t.Fatalf("expected false for nil aggregate")
-	}
-}
-
-func TestDelegateAttentionWakeEligibleLockedNotIdle(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {Phase: delegatestore.PhaseRunning, Resumable: true},
-		},
-	}
-	if c.delegateAttentionWakeEligibleLocked("dlg_1") {
-		t.Fatalf("expected false for non-idle phase")
-	}
-}
-
-func TestDelegateAttentionWakeEligibleLockedNotResumable(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {Phase: delegatestore.PhaseIdle, Resumable: false},
-		},
-	}
-	if c.delegateAttentionWakeEligibleLocked("dlg_1") {
-		t.Fatalf("expected false for non-resumable")
-	}
-}
-
-func TestDelegateAttentionWakeEligibleLockedPendingStop(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {Phase: delegatestore.PhaseIdle, Resumable: true, PendingStopSeq: 3},
-		},
-	}
-	if c.delegateAttentionWakeEligibleLocked("dlg_1") {
-		t.Fatalf("expected false for pending stop")
-	}
-}
-
-func TestDelegateAttentionWakeEligibleLockedWithBinding(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {Phase: delegatestore.PhaseIdle, Resumable: true},
-		},
-		live: map[string]*delegateLiveState{
-			"dlg_1": {binding: &delegateRuntimeBinding{}},
-		},
-	}
-	if c.delegateAttentionWakeEligibleLocked("dlg_1") {
-		t.Fatalf("expected false for live with binding")
-	}
-}
-
-func TestDelegateAttentionWakeEligibleLockedWithRecovery(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {Phase: delegatestore.PhaseIdle, Resumable: true},
-		},
-		live: map[string]*delegateLiveState{
-			"dlg_1": {recoveryRequired: true},
-		},
-	}
-	if c.delegateAttentionWakeEligibleLocked("dlg_1") {
-		t.Fatalf("expected false for recoveryRequired")
-	}
-}
-
-func TestDelegateAttentionWakeEligibleLockedEligible(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {Phase: delegatestore.PhaseIdle, Resumable: true},
-		},
-	}
-	if !c.delegateAttentionWakeEligibleLocked("dlg_1") {
-		t.Fatalf("expected true for eligible delegate")
-	}
-}
-
-func TestDelegateAttentionWakeEligibleLockedWithAttentionReservation(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {Phase: delegatestore.PhaseIdle, Resumable: true},
-		},
-		reservations: map[uint64]*delegateStartRecord{
-			1: {delegateID: "dlg_1", trigger: delegatestore.TriggerAttention},
-		},
-	}
-	if !c.delegateAttentionWakeEligibleLocked("dlg_1") {
-		t.Fatalf("expected true for attention reservation")
-	}
-}
-
-func TestDelegateAttentionWakeEligibleLockedWithNonAttentionReservation(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {Phase: delegatestore.PhaseIdle, Resumable: true},
-		},
-		reservations: map[uint64]*delegateStartRecord{
-			1: {delegateID: "dlg_1", trigger: delegatestore.TriggerOwnerInput},
-		},
-	}
-	if c.delegateAttentionWakeEligibleLocked("dlg_1") {
-		t.Fatalf("expected false for non-attention reservation")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.c.delegateAttentionWakeEligibleLocked(tc.delegateID); got != tc.want {
+				t.Fatalf("delegateAttentionWakeEligibleLocked(%q) = %v, want %v", tc.delegateID, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -3264,5 +2871,580 @@ func TestTakeOwedAttentionAdmissionNil(t *testing.T) {
 	var c *delegateTreeController
 	if c.takeOwedAttentionAdmission() {
 		t.Fatalf("expected false for nil controller")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// finalizationReadyForLeaseLocked / claims
+// ---------------------------------------------------------------------------
+
+func TestFinalizationReadyForLeaseLocked(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		setup   func() (*delegateTreeController, delegateLease, *delegateLiveState)
+		wantErr error
+	}{
+		{
+			name: "quiet_claim_active",
+			setup: func() (*delegateTreeController, delegateLease, *delegateLiveState) {
+				return &delegateTreeController{}, delegateLease{delegateID: "dlg_1"}, &delegateLiveState{quietClaim: &delegateQuietAttentionClaim{}}
+			},
+			wantErr: errDelegateTargetBusy,
+		},
+		{
+			name: "no_claim",
+			setup: func() (*delegateTreeController, delegateLease, *delegateLiveState) {
+				return &delegateTreeController{settlementClaims: map[uint64]*delegateSettlementClaim{}}, delegateLease{delegateID: "dlg_1"}, &delegateLiveState{}
+			},
+		},
+		{
+			name: "with_claim",
+			setup: func() (*delegateTreeController, delegateLease, *delegateLiveState) {
+				c, claim := readySettlementFixture()
+				return c, claim.lease, c.live["dlg_1"]
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c, lease, live := tc.setup()
+			err := c.finalizationReadyForLeaseLocked(lease, live)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("finalizationReadyForLeaseLocked() = %v, want %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestHasSettlementClaimLocked(t *testing.T) {
+	t.Run("running_delegate_no_claim", func(t *testing.T) {
+		c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.hasSettlementClaimLocked(delegateLease{delegateID: "dlg_target", generation: 1}) {
+			t.Fatal("expected false with no settlement claim")
+		}
+	})
+	lease := delegateLease{delegateID: "dlg_1", generation: 1}
+	cases := []struct {
+		name   string
+		claims map[uint64]*delegateSettlementClaim
+		query  delegateLease
+		want   bool
+	}{
+		{name: "empty", claims: map[uint64]*delegateSettlementClaim{}, query: lease, want: false},
+		{name: "found", claims: map[uint64]*delegateSettlementClaim{1: {lease: lease}}, query: lease, want: true},
+		{name: "different_generation", claims: map[uint64]*delegateSettlementClaim{1: {lease: lease}}, query: delegateLease{delegateID: "dlg_1", generation: 2}, want: false},
+		{name: "nil_claim", claims: map[uint64]*delegateSettlementClaim{1: nil}, query: lease, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := &delegateTreeController{settlementClaims: tc.claims}
+			if got := c.hasSettlementClaimLocked(tc.query); got != tc.want {
+				t.Fatalf("hasSettlementClaimLocked() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestHasSteeringClaimLocked(t *testing.T) {
+	t.Run("running_delegate_no_claim", func(t *testing.T) {
+		c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.hasSteeringClaimLocked(delegateLease{delegateID: "dlg_target", generation: 1}) {
+			t.Fatal("expected false with no steering claim")
+		}
+	})
+	lease := delegateLease{delegateID: "dlg_1", generation: 1}
+	cases := []struct {
+		name   string
+		claims map[uint64]*delegateSteeringClaim
+		want   bool
+	}{
+		{name: "empty", claims: map[uint64]*delegateSteeringClaim{}, want: false},
+		{name: "found", claims: map[uint64]*delegateSteeringClaim{1: {lease: lease}}, want: true},
+		{name: "nil_claim", claims: map[uint64]*delegateSteeringClaim{1: nil}, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := &delegateTreeController{steeringClaims: tc.claims}
+			if got := c.hasSteeringClaimLocked(lease); got != tc.want {
+				t.Fatalf("hasSteeringClaimLocked() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestReleaseSettlementClaimLocked(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		settlement map[uint64]*delegateSettlementClaim
+		stop       *delegateStopState
+		releaseID  uint64
+	}{
+		{name: "basic", settlement: map[uint64]*delegateSettlementClaim{1: {}}, releaseID: 1},
+		{name: "with_stop", settlement: map[uint64]*delegateSettlementClaim{1: {}}, stop: &delegateStopState{settlementClaims: map[uint64]struct{}{1: {}}}, releaseID: 1},
+		{name: "non_existent", settlement: map[uint64]*delegateSettlementClaim{}, releaseID: 999},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := &delegateTreeController{settlementClaims: tc.settlement, stop: tc.stop}
+			c.releaseSettlementClaimLocked(tc.releaseID)
+			if _, exists := c.settlementClaims[tc.releaseID]; exists {
+				t.Fatalf("expected claim %d to be deleted", tc.releaseID)
+			}
+			if tc.stop != nil {
+				if _, exists := c.stop.settlementClaims[tc.releaseID]; exists {
+					t.Fatalf("expected claim %d to be deleted from stop", tc.releaseID)
+				}
+			}
+		})
+	}
+}
+
+// ---------------------------------------------------------------------------
+// releaseSettlementClaimsForLeaseLocked
+// ---------------------------------------------------------------------------
+
+func TestReleaseSettlementClaimsForLeaseLocked(t *testing.T) {
+	t.Parallel()
+	lease := delegateLease{delegateID: "dlg_1", generation: 1}
+	c := &delegateTreeController{
+		settlementClaims: map[uint64]*delegateSettlementClaim{
+			1: {lease: lease},
+			2: {lease: delegateLease{delegateID: "dlg_2", generation: 1}},
+		},
+	}
+	c.releaseSettlementClaimsForLeaseLocked(lease)
+	if _, exists := c.settlementClaims[1]; exists {
+		t.Fatalf("expected claim 1 to be deleted")
+	}
+	if _, exists := c.settlementClaims[2]; !exists {
+		t.Fatalf("expected claim 2 to remain")
+	}
+}
+
+// TestStoppedGenerationFinishEventIsTheSingleHome pins the stop-finish decision
+// that the generation finish reducer and the start-failure and recovery
+// finishers now share. Rebuilding the stopped outcome, reason, packet, or
+// delivery ID by hand at any site is how the copies drift, so this is the
+// regression test for the fold. It fails to build before the shared home
+// exists.
+func TestStoppedGenerationFinishEventIsTheSingleHome(t *testing.T) {
+	lease := delegateLease{delegateID: "dlg_target", generation: 3}
+	endedAt := time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC)
+	wantDelivery := "dlg_target/delivery/3"
+
+	t.Run("synthetic stopped packet", func(t *testing.T) {
+		event, deliveryID := stoppedGenerationFinishEvent(lease, nil, endedAt)
+		if deliveryID != wantDelivery {
+			t.Fatalf("deliveryID = %q, want %q", deliveryID, wantDelivery)
+		}
+		assertStoppedGenerationFinishEvent(t, event, lease, endedAt, wantDelivery, delegatetree.StoppedTerminalPacket())
+	})
+
+	t.Run("run-loop packet is carried", func(t *testing.T) {
+		supplied := delegatetree.TerminalErrorPacket("cancelled on the way out")
+		event, _ := stoppedGenerationFinishEvent(lease, &supplied, endedAt)
+		assertStoppedGenerationFinishEvent(t, event, lease, endedAt, wantDelivery, supplied)
+	})
+}
+
+func assertStoppedGenerationFinishEvent(t *testing.T, event delegatestore.Event, lease delegateLease, endedAt time.Time, deliveryID string, packet delegatestore.TerminalPacket) {
+	t.Helper()
+	if event.Kind != delegatestore.EventDelegateRunFinished || event.DelegateID != lease.delegateID || event.RunFinished == nil {
+		t.Fatalf("event = %#v, want a RunFinished for %s", event, lease.delegateID)
+	}
+	finished := event.RunFinished
+	if finished.Generation != lease.generation ||
+		finished.Outcome.Status != delegatestore.OutcomeStopped ||
+		finished.Outcome.Reason != "stopped_by_parent" ||
+		!finished.Outcome.EndedAt.Equal(endedAt) ||
+		finished.Disposition != delegatestore.DispositionTerminalError ||
+		finished.DeliveryID != deliveryID {
+		t.Fatalf("finished = %#v, want stopped/terminal_error/stopped_by_parent at %v", finished, endedAt)
+	}
+	if finished.Packet == nil || !reflect.DeepEqual(*finished.Packet, packet) {
+		t.Fatalf("finished.Packet = %#v, want %#v", finished.Packet, packet)
+	}
+}
+
+// TestReduceStoppedGenerationFinishIntentCarriesReleaseAndLatch pins that the
+// stop-finish decision asks for the generation release and carries the site's
+// append-failure latch shape, so a site cannot silently drop either.
+func TestReduceStoppedGenerationFinishIntentCarriesReleaseAndLatch(t *testing.T) {
+	c, _ := newDelegateControllerTestHarness(t, 1, 1)
+	lease := delegateLease{delegateID: "dlg_target", generation: 1}
+	decision := c.reduceStoppedGenerationFinishIntent(finishIntent{lease: lease, latch: finishLatchRecoveryOnly})
+	if len(decision.events) != 1 {
+		t.Fatalf("events = %#v, want one RunFinished", decision.events)
+	}
+	if !decision.releaseGeneration || decision.deliveryID != "dlg_target/delivery/1" || decision.latch != finishLatchRecoveryOnly {
+		t.Fatalf("decision = %#v, want releaseGeneration with delivery ID and recovery-only latch", decision)
+	}
+}
+
+// TestSettledGenerationFinishMatchesPreFoldNormalization pins that the shared
+// prepared-terminal normalization reproduces, input for input, the outcome
+// selection the generation finish's Settling branch used before the fold. The
+// reference is an independent copy of that pre-fold logic, so any divergence in
+// the shared home fails here.
+func TestSettledGenerationFinishMatchesPreFoldNormalization(t *testing.T) {
+	resumable := true
+	terminalErrorMetadata, _ := json.Marshal(delegateTerminalPacketMetadata{
+		Outcome:    delegatestore.OutcomeFailed,
+		Reason:     "runtime_exploded",
+		RunEndedAt: "2026-09-28T11:59:00Z",
+	})
+	exhaustedMetadata, _ := json.Marshal(delegateTerminalPacketMetadata{
+		Outcome:             delegatestore.OutcomeExhausted,
+		RunEndedAt:          "2026-09-28T11:59:00Z",
+		ExhaustionBudget:    delegatestore.ExhaustionBudgetToolRounds,
+		ExhaustionLimit:     7,
+		ExhaustionResumable: &resumable,
+	})
+	reportedMetadata, _ := json.Marshal(delegateTerminalPacketMetadata{
+		Outcome:    delegatestore.OutcomeCompleted,
+		RunEndedAt: "2026-09-28T11:58:00Z",
+	})
+	terminalError := delegatestore.TerminalPacket{Kind: delegatestore.PacketTerminalError, Metadata: terminalErrorMetadata}
+	exhausted := delegatestore.TerminalPacket{Kind: delegatestore.PacketTerminalError, Metadata: exhaustedMetadata}
+	reported := delegatestore.TerminalPacket{Kind: delegatestore.PacketReported, Metadata: reportedMetadata}
+
+	cases := []struct {
+		name     string
+		prepared delegatestore.TerminalPacket
+		incoming delegateFinish
+	}{
+		{"reported", reported, delegateFinish{}},
+		{"missing terminal", delegatetree.MissingTerminalPacket(), delegateFinish{}},
+		{"terminal error takes incoming failure", terminalError, delegateFinish{outcome: delegatestore.OutcomeFailed, reason: "run_loop_failed"}},
+		{"terminal error ignores incoming completion", terminalError, delegateFinish{outcome: delegatestore.OutcomeCompleted}},
+		{"terminal error ignores empty incoming", terminalError, delegateFinish{}},
+		{"exhausted carries through", exhausted, delegateFinish{}},
+		{"exhausted outranks incoming failure", exhausted, delegateFinish{outcome: delegatestore.OutcomeFailed, reason: "run_loop_failed"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := settledGenerationFinish(tc.prepared, tc.incoming)
+			wantMeta, wantOutcome, wantDisposition, wantReason := preFoldSettledGenerationFinish(tc.prepared, tc.incoming)
+			if !reflect.DeepEqual(got.meta, wantMeta) {
+				t.Fatalf("meta = %#v, want %#v", got.meta, wantMeta)
+			}
+			if got.outcome != wantOutcome || got.disposition != wantDisposition || got.reason != wantReason {
+				t.Fatalf("outcome/disposition/reason = %q/%q/%q, want %q/%q/%q",
+					got.outcome, got.disposition, got.reason, wantOutcome, wantDisposition, wantReason)
+			}
+			if !reflect.DeepEqual(got.prepared, delegateFinishFromCore(delegatetree.PreparedFinish(tc.prepared))) {
+				t.Fatalf("prepared = %#v, want delegatePreparedFinish result", got.prepared)
+			}
+		})
+	}
+}
+
+// preFoldSettledGenerationFinish is the generation finish's Settling-branch
+// normalization as it read before the fold. It is the independent reference the
+// shared home must reproduce.
+func preFoldSettledGenerationFinish(prepared delegatestore.TerminalPacket, incoming delegateFinish) (delegateFinish, delegatestore.OutcomeStatus, delegatestore.RunDisposition, string) {
+	finish := incoming
+	preparedFinish := delegateFinishFromCore(delegatetree.PreparedFinish(prepared))
+	outcome, disposition, reason := preparedFinish.outcome, preparedFinish.disposition, preparedFinish.reason
+	if prepared.Kind == delegatestore.PacketTerminalError && !delegatetree.IsMissingTerminalPacket(prepared) &&
+		incoming.outcome != "" && incoming.outcome != delegatestore.OutcomeCompleted {
+		outcome = incoming.outcome
+		disposition = delegatestore.DispositionTerminalError
+		reason = incoming.reason
+	} else if preparedFinish.outcome == delegatestore.OutcomeExhausted {
+		finish = preparedFinish
+	}
+	return finish, outcome, disposition, reason
+}
+
+// TestStoppedGenerationFinishOverReportedRunReadsStopped covers the fold's
+// bare-literal hole (#3114): a parent's stop that lands after the run already
+// reported must still reach its owner reading "stopped", and must keep the
+// report and its evidence rather than replacing them with the bare stop
+// literal. The fold delivers the packet the stop finish records, so the
+// recorded packet is what both the live frame and a replay read.
+func TestStoppedGenerationFinishOverReportedRunReadsStopped(t *testing.T) {
+	t.Parallel()
+	reported := delegateFinishFromRun(delegateTerminalRunInputs{
+		result:       "the settle pass now waits for the drain",
+		communicated: true,
+		descriptor:   notificationWireDescriptor("Fix race in tree settle"),
+		startedAt:    time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC),
+		endedAt:      time.Date(2026, 9, 1, 10, 2, 0, 0, time.UTC),
+	}).packet
+	if reported.Kind != delegatestore.PacketReported {
+		t.Fatalf("run packet kind = %q, want reported", reported.Kind)
+	}
+	event, deliveryID := stoppedGenerationFinishEvent(
+		delegateLease{delegateID: "dlg_stop_report", generation: 1},
+		reported,
+		time.Date(2026, 9, 1, 10, 3, 0, 0, time.UTC),
+	)
+	if deliveryID != "dlg_stop_report/delivery/1" {
+		t.Fatalf("delivery id = %q, want dlg_stop_report/delivery/1", deliveryID)
+	}
+	packet := event.RunFinished.Packet
+	if packet == nil {
+		t.Fatal("stopped-reported finish carries no packet")
+	}
+	var metadata delegateTerminalPacketMetadata
+	if err := json.Unmarshal(packet.Metadata, &metadata); err != nil {
+		t.Fatalf("packet metadata: %v (%s)", err, packet.Metadata)
+	}
+	if metadata.Outcome != delegatestore.OutcomeStopped || metadata.Reason != delegatestore.ReasonStoppedByParent {
+		t.Fatalf("recorded packet metadata = %+v, want outcome stopped, reason stopped_by_parent", metadata)
+	}
+	var message string
+	if err := json.Unmarshal(packet.Message, &message); err != nil {
+		t.Fatalf("packet message: %v", err)
+	}
+	if message != "the settle pass now waits for the drain" {
+		t.Fatalf("recorded packet lost the report: message = %q", message)
+	}
+	if metadata.Name != "Fix race in tree settle" || metadata.Task == "" {
+		t.Fatalf("recorded packet lost the run's evidence: %+v", metadata)
+	}
+
+	state := foldedStopAfterReport(t, event)
+	deliveries := state["dlg_stop_report"].PendingDeliveries
+	if len(deliveries) != 1 {
+		t.Fatalf("deliveries = %#v, want the stopped report queued once", deliveries)
+	}
+	// The fold must deliver the recorded report, not synthesize its own bare
+	// stop packet: a bare literal also reads outcome stopped, so only the
+	// message and evidence prove the fold kept this packet.
+	var deliveredMessage string
+	if err := json.Unmarshal(deliveries[0].Packet.Message, &deliveredMessage); err != nil {
+		t.Fatalf("delivered packet message: %v", err)
+	}
+	if deliveredMessage != message {
+		t.Fatalf("delivered packet message = %q, want the run's report %q", deliveredMessage, message)
+	}
+	var delivered delegateTerminalPacketMetadata
+	if err := json.Unmarshal(deliveries[0].Packet.Metadata, &delivered); err != nil {
+		t.Fatalf("delivered packet metadata: %v", err)
+	}
+	if delivered.Outcome != delegatestore.OutcomeStopped || delivered.Reason != delegatestore.ReasonStoppedByParent {
+		t.Fatalf("delivered packet = %+v, want outcome stopped, reason stopped_by_parent", delivered)
+	}
+	if delivered.Name != metadata.Name || delivered.Task != metadata.Task {
+		t.Fatalf("delivered packet lost the run's evidence: %+v", delivered)
+	}
+}
+
+// TestDelegateStoppedRunPacket pins the restamp itself: a reported run keeps
+// every metadata key it wrote while only outcome and reason change, and a run
+// that already ended (a terminal-error packet) is cloned untouched.
+func TestDelegateStoppedRunPacket(t *testing.T) {
+	t.Parallel()
+
+	t.Run("reported run keeps its report and evidence", func(t *testing.T) {
+		rawMessage, err := json.Marshal("the settle pass now waits for the drain")
+		if err != nil {
+			t.Fatalf("marshal message: %v", err)
+		}
+		packet := delegatestore.TerminalPacket{
+			Kind:     delegatestore.PacketReported,
+			Message:  rawMessage,
+			Metadata: json.RawMessage(`{"outcome":"completed","name":"Fix race","task":"settle","future_key":"kept"}`),
+		}
+		got := delegatetree.StoppedRunPacket(packet)
+		if got.Kind != delegatestore.PacketTerminalError {
+			t.Fatalf("kind = %q, want terminal_error", got.Kind)
+		}
+		var message string
+		if err := json.Unmarshal(got.Message, &message); err != nil || message != "the settle pass now waits for the drain" {
+			t.Fatalf("message = %q (err %v), want the run's report", message, err)
+		}
+		var metadata map[string]json.RawMessage
+		if err := json.Unmarshal(got.Metadata, &metadata); err != nil {
+			t.Fatalf("metadata: %v (%s)", err, got.Metadata)
+		}
+		if string(metadata["outcome"]) != `"stopped"` || string(metadata["reason"]) != `"stopped_by_parent"` {
+			t.Fatalf("metadata = %s, want outcome stopped, reason stopped_by_parent", got.Metadata)
+		}
+		if string(metadata["name"]) != `"Fix race"` || string(metadata["task"]) != `"settle"` {
+			t.Fatalf("restamp lost the run's evidence: %s", got.Metadata)
+		}
+		if string(metadata["future_key"]) != `"kept"` {
+			t.Fatalf("restamp dropped an unknown metadata key: %s", got.Metadata)
+		}
+		if packet.Kind != delegatestore.PacketReported {
+			t.Fatalf("restamp mutated its input: kind = %q", packet.Kind)
+		}
+	})
+
+	t.Run("already-terminal packet is cloned untouched", func(t *testing.T) {
+		original := delegatetree.TerminalErrorPacket("cancelled on the way out")
+		got := delegatetree.StoppedRunPacket(original)
+		if got.Kind != original.Kind || string(got.Message) != string(original.Message) ||
+			string(got.Metadata) != string(original.Metadata) {
+			t.Fatalf("got %#v, want the terminal-error packet untouched", got)
+		}
+	})
+
+	t.Run("null metadata is replaced, not panicked on", func(t *testing.T) {
+		rawMessage, err := json.Marshal("a report with null metadata")
+		if err != nil {
+			t.Fatalf("marshal message: %v", err)
+		}
+		got := delegatetree.StoppedRunPacket(delegatestore.TerminalPacket{
+			Kind:     delegatestore.PacketReported,
+			Message:  rawMessage,
+			Metadata: json.RawMessage(`null`),
+		})
+		var metadata delegateTerminalPacketMetadata
+		if err := json.Unmarshal(got.Metadata, &metadata); err != nil {
+			t.Fatalf("metadata: %v (%s)", err, got.Metadata)
+		}
+		if metadata.Outcome != delegatestore.OutcomeStopped || metadata.Reason != delegatestore.ReasonStoppedByParent {
+			t.Fatalf("metadata = %+v, want outcome stopped, reason stopped_by_parent", metadata)
+		}
+	})
+}
+
+// foldedStopAfterReport folds the one sequence the hole needs: a root delegate
+// that reported, then a subtree stop rooted at itself (its owner is outside
+// the stop), then its stopped finish.
+func foldedStopAfterReport(t *testing.T, finish delegatestore.Event) delegatestore.State {
+	t.Helper()
+	finish.Seq = 4
+	events := []delegatestore.Event{
+		{
+			Kind:       delegatestore.EventDelegateCreated,
+			Seq:        1,
+			DelegateID: "dlg_stop_report",
+			Created: &delegatestore.DelegateCreated{Descriptor: delegatestore.Descriptor{
+				ChildSessionID:  "session_dlg_stop_report",
+				TranscriptRef:   "transcript:dlg_stop_report",
+				OwnerSessionID:  "root_session",
+				Task:            "fix the race in tree settle",
+				AgentType:       "worker",
+				ToolNameCeiling: []string{"communicate"},
+				Resumable:       true,
+			}},
+		},
+		{
+			Kind:       delegatestore.EventDelegateRunStarted,
+			Seq:        2,
+			DelegateID: "dlg_stop_report",
+			RunStarted: &delegatestore.RunStarted{
+				Generation: 1,
+				Trigger:    delegatestore.TriggerInitial,
+				StartedAt:  time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC),
+			},
+		},
+		{
+			Kind:       delegatestore.EventDelegateSubtreeStopRequested,
+			Seq:        3,
+			DelegateID: "dlg_stop_report",
+			SubtreeStopRequested: &delegatestore.SubtreeStopRequested{
+				TargetDelegateID: "dlg_stop_report",
+			},
+		},
+		finish,
+	}
+	state, err := delegatestore.Fold(events)
+	if err != nil {
+		t.Fatalf("Fold stop-after-report: %v", err)
+	}
+	return state
+}
+
+// ---------------------------------------------------------------------------
+// delegateFinishMetadataEvents
+// ---------------------------------------------------------------------------
+
+func TestDelegateFinishMetadataEvents(t *testing.T) {
+	t.Parallel()
+	resumableFalse := false
+	resumableTrue := true
+	cases := []struct {
+		name      string
+		events    []delegatestore.Event
+		finish    delegateFinish
+		outcome   delegatestore.OutcomeStatus
+		reason    string
+		wantCount int
+		check     func(t *testing.T, got []delegatestore.Event)
+	}{
+		{
+			name:      "non_exhausted",
+			events:    []delegatestore.Event{{Kind: delegatestore.EventDelegateRunFinished, RunFinished: &delegatestore.RunFinished{}}},
+			outcome:   delegatestore.OutcomeCompleted,
+			reason:    "test",
+			wantCount: 1,
+		},
+		{
+			name:      "exhausted",
+			events:    []delegatestore.Event{{Kind: delegatestore.EventDelegateRunFinished, RunFinished: &delegatestore.RunFinished{}}},
+			finish:    delegateFinish{exhaustionBudget: delegatestore.ExhaustionBudgetTurns, exhaustionLimit: 10},
+			outcome:   delegatestore.OutcomeExhausted,
+			reason:    "test",
+			wantCount: 1,
+			check: func(t *testing.T, got []delegatestore.Event) {
+				if got[0].RunFinished.Outcome.ExhaustionBudget != delegatestore.ExhaustionBudgetTurns {
+					t.Fatalf("expected budget set")
+				}
+				if got[0].RunFinished.Outcome.ExhaustionLimit != 10 {
+					t.Fatalf("expected limit set")
+				}
+			},
+		},
+		{
+			name:      "exhausted_non_resumable",
+			events:    []delegatestore.Event{{Kind: delegatestore.EventDelegateRunFinished, RunFinished: &delegatestore.RunFinished{}}},
+			finish:    delegateFinish{exhaustionResumable: &resumableFalse},
+			outcome:   delegatestore.OutcomeExhausted,
+			reason:    "reason",
+			wantCount: 2,
+			check: func(t *testing.T, got []delegatestore.Event) {
+				if got[1].Kind != delegatestore.EventDelegateResumabilityClosed {
+					t.Fatalf("expected resumability closed event")
+				}
+			},
+		},
+		{
+			name:      "exhausted_resumable",
+			events:    []delegatestore.Event{{Kind: delegatestore.EventDelegateRunFinished, RunFinished: &delegatestore.RunFinished{}}},
+			finish:    delegateFinish{exhaustionResumable: &resumableTrue},
+			outcome:   delegatestore.OutcomeExhausted,
+			reason:    "reason",
+			wantCount: 1,
+			check: func(t *testing.T, got []delegatestore.Event) {
+				if got[0].RunFinished.Outcome.Resumable == nil || !*got[0].RunFinished.Outcome.Resumable {
+					t.Fatalf("expected resumable=true set on outcome")
+				}
+			},
+		},
+		{
+			name:      "no_run_finished",
+			events:    []delegatestore.Event{{Kind: delegatestore.EventDelegateResumabilityClosed}},
+			outcome:   delegatestore.OutcomeExhausted,
+			reason:    "reason",
+			wantCount: 1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := delegateFinishMetadataEvents(tc.events, delegateLease{delegateID: "dlg_1"}, tc.finish, tc.outcome, tc.reason)
+			if len(got) != tc.wantCount {
+				t.Fatalf("len(events) = %d, want %d", len(got), tc.wantCount)
+			}
+			if tc.check != nil {
+				tc.check(t, got)
+			}
+		})
 	}
 }

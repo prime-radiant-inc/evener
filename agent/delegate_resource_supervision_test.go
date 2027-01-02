@@ -1447,25 +1447,19 @@ func TestDelegateResourceSupervision_OrdinaryMissingTerminalCleanupPrecedesPacke
 	}
 }
 
-func TestDelegateResourceSupervision_SubagentStopRunsAfterFinishAndBeforeContinuation(t *testing.T) {
-	observation := runStableSubagentStopHook(t, true)
-	if !observation.continuationSawHook || observation.providerRequests != 2 || observation.hookRuns != 1 {
-		t.Fatalf("blocking SubagentStop ordering = %#v", observation)
-	}
-}
-
-func TestDelegateResourceSupervision_SubagentStopBlockingStartsOneContinuation(t *testing.T) {
-	observation := runStableSubagentStopHook(t, true)
-	if observation.providerRequests != 2 || observation.hookRuns != 1 || !strings.Contains(observation.output, "continued after hook") {
-		t.Fatalf("blocking SubagentStop continuation = %#v", observation)
-	}
-}
-
-func TestDelegateResourceSupervision_SubagentStopNonblockingStartsNoContinuation(t *testing.T) {
-	observation := runStableSubagentStopHook(t, false)
-	if observation.providerRequests != 1 || observation.hookRuns != 1 || !strings.Contains(observation.output, "initial result") {
-		t.Fatalf("nonblocking SubagentStop = %#v", observation)
-	}
+func TestDelegateResourceSupervision_SubagentStopHook(t *testing.T) {
+	t.Run("blocking_runs_after_finish_and_continues_once", func(t *testing.T) {
+		observation := runStableSubagentStopHook(t, true)
+		if !observation.continuationSawHook || observation.providerRequests != 2 || observation.hookRuns != 1 || !strings.Contains(observation.output, "continued after hook") {
+			t.Fatalf("blocking SubagentStop = %#v", observation)
+		}
+	})
+	t.Run("nonblocking_starts_no_continuation", func(t *testing.T) {
+		observation := runStableSubagentStopHook(t, false)
+		if observation.providerRequests != 1 || observation.hookRuns != 1 || !strings.Contains(observation.output, "initial result") {
+			t.Fatalf("nonblocking SubagentStop = %#v", observation)
+		}
+	})
 }
 
 func TestDelegateResourceSupervision_SubtreeStopSuppressesSubagentStop(t *testing.T) {

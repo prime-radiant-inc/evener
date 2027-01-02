@@ -683,7 +683,7 @@ func TestDelegateSendPreseedDisclosesNewlyNamedToolsBeforeTheMessage(t *testing.
 		t.Fatalf("delegate_send: %v", outcome.result.Err)
 	}
 	if outcome.commit != nil {
-		abortUnpersistedStableDelegateOutcome(t, outcome)
+		abortUnpersistedDelegateOutcome(t, outcome)
 	}
 	fixture.waitForChildRunComplete(t, created.ChildSessionID)
 
@@ -1264,57 +1264,50 @@ func TestPopulateDelegateSendResult(t *testing.T) {
 	}
 }
 
-func TestPopulateDelegateSendResult_InvalidMetadata(t *testing.T) {
+func TestPopulateDelegateSendResult_EdgeCases(t *testing.T) {
 	t.Parallel()
-	packet := delegatestore.TerminalPacket{
-		Kind:     delegatestore.PacketTerminalError,
-		Metadata: json.RawMessage(`{invalid`),
-	}
-	var result sendMessageResult
-	populateDelegateSendResult(&result, packet)
-	// With invalid metadata, metadata-derived fields stay zero.
-	if result.Task != "" || result.Worktree != nil {
-		t.Fatalf("invalid metadata should leave fields empty: task=%q worktree=%v", result.Task, result.Worktree)
-	}
-	// Status should be Failed for terminal error.
-	if result.Status != jobstore.StatusFailed {
-		t.Errorf("status = %q, want failed", result.Status)
-	}
-}
-
-func TestPopulateDelegateSendResult_NoMetadata(t *testing.T) {
-	t.Parallel()
-	// Packet with no metadata: finish comes from delegatePreparedFinish with
-	// default outcome.
-	packet := delegatestore.TerminalPacket{
-		Kind:    delegatestore.PacketReported,
-		Message: json.RawMessage(`"done"`),
-	}
-	var result sendMessageResult
-	populateDelegateSendResult(&result, packet)
-	if result.Status != jobstore.StatusCompleted {
-		t.Errorf("status = %q, want completed", result.Status)
-	}
-	if result.Output != "done" {
-		t.Errorf("output = %q", result.Output)
-	}
-}
-
-func TestPopulateDelegateSendResult_StructuredResultOnly(t *testing.T) {
-	t.Parallel()
-	// StructuredResult present but StructuredResultValid nil.
-	packet := delegatestore.TerminalPacket{
-		Kind:             delegatestore.PacketReported,
-		StructuredResult: json.RawMessage(`{"result":"data"}`),
-	}
-	var result sendMessageResult
-	populateDelegateSendResult(&result, packet)
-	if !result.StructuredResultValidSet {
-		t.Error("StructuredResultValidSet should be true when StructuredResult is present")
-	}
-	if result.StructuredResultValid {
-		t.Error("StructuredResultValid should be false (default) when packet value is nil")
-	}
+	t.Run("invalid_metadata", func(t *testing.T) {
+		t.Parallel()
+		var result sendMessageResult
+		populateDelegateSendResult(&result, delegatestore.TerminalPacket{
+			Kind:     delegatestore.PacketTerminalError,
+			Metadata: json.RawMessage(`{invalid`),
+		})
+		if result.Task != "" || result.Worktree != nil {
+			t.Fatalf("invalid metadata should leave fields empty: task=%q worktree=%v", result.Task, result.Worktree)
+		}
+		if result.Status != jobstore.StatusFailed {
+			t.Errorf("status = %q, want failed", result.Status)
+		}
+	})
+	t.Run("no_metadata", func(t *testing.T) {
+		t.Parallel()
+		var result sendMessageResult
+		populateDelegateSendResult(&result, delegatestore.TerminalPacket{
+			Kind:    delegatestore.PacketReported,
+			Message: json.RawMessage(`"done"`),
+		})
+		if result.Status != jobstore.StatusCompleted {
+			t.Errorf("status = %q, want completed", result.Status)
+		}
+		if result.Output != "done" {
+			t.Errorf("output = %q", result.Output)
+		}
+	})
+	t.Run("structured_result_only", func(t *testing.T) {
+		t.Parallel()
+		var result sendMessageResult
+		populateDelegateSendResult(&result, delegatestore.TerminalPacket{
+			Kind:             delegatestore.PacketReported,
+			StructuredResult: json.RawMessage(`{"result":"data"}`),
+		})
+		if !result.StructuredResultValidSet {
+			t.Error("StructuredResultValidSet should be true when StructuredResult is present")
+		}
+		if result.StructuredResultValid {
+			t.Error("StructuredResultValid should be false (default) when packet value is nil")
+		}
+	})
 }
 
 func TestCovDescriptorProvenance(t *testing.T) {

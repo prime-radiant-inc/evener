@@ -1013,3 +1013,389 @@ func TestMarshalCreateResultDropOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestDeliveryID(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		delegateID string
+		generation uint64
+		want       string
+	}{
+		{name: "nonzero_generation", delegateID: "dlg_1", generation: 3, want: "dlg_1/delivery/3"},
+		{name: "zero_generation", delegateID: "dlg_1", generation: 0, want: "dlg_1/delivery/0"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := DeliveryID(tc.delegateID, tc.generation); got != tc.want {
+				t.Fatalf("DeliveryID(%q, %d) = %q, want %q", tc.delegateID, tc.generation, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSyntheticTerminalPackets(t *testing.T) {
+	t.Parallel()
+	t.Run("missing_terminal", func(t *testing.T) {
+		t.Parallel()
+		packet := MissingTerminalPacket()
+		if packet.Kind != delegatestore.PacketTerminalError {
+			t.Fatalf("kind = %v", packet.Kind)
+		}
+		var msg string
+		if err := json.Unmarshal(packet.Message, &msg); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if !strings.Contains(msg, "without an accepted communicate result") {
+			t.Fatalf("unexpected message: %q", msg)
+		}
+	})
+	t.Run("stopped", func(t *testing.T) {
+		t.Parallel()
+		packet := StoppedTerminalPacket()
+		if packet.Kind != delegatestore.PacketTerminalError {
+			t.Fatalf("kind = %v", packet.Kind)
+		}
+		var msg string
+		if err := json.Unmarshal(packet.Message, &msg); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if msg != "stopped by parent" {
+			t.Fatalf("expected 'stopped by parent', got %q", msg)
+		}
+		var metadata TerminalPacketMetadata
+		if err := json.Unmarshal(packet.Metadata, &metadata); err != nil {
+			t.Fatalf("metadata: %v (%s)", err, packet.Metadata)
+		}
+		if metadata.Outcome != delegatestore.OutcomeStopped || metadata.Reason != "stopped_by_parent" {
+			t.Fatalf("metadata = %+v, want outcome stopped, reason stopped_by_parent", metadata)
+		}
+	})
+}
+
+func TestIsMissingTerminalPacket(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		packet func() delegatestore.TerminalPacket
+		want   bool
+	}{
+		{name: "missing_terminal", packet: MissingTerminalPacket, want: true},
+		{name: "reported", packet: func() delegatestore.TerminalPacket {
+			return delegatestore.TerminalPacket{Kind: delegatestore.PacketReported}
+		}, want: false},
+		{name: "with_structured_result", packet: func() delegatestore.TerminalPacket {
+			p := MissingTerminalPacket()
+			p.StructuredResult = json.RawMessage(`{}`)
+			return p
+		}, want: false},
+		{name: "with_warnings", packet: func() delegatestore.TerminalPacket {
+			p := MissingTerminalPacket()
+			p.Warnings = []string{"warning"}
+			return p
+		}, want: false},
+		{name: "with_metadata", packet: func() delegatestore.TerminalPacket {
+			p := MissingTerminalPacket()
+			p.Metadata = json.RawMessage(`{}`)
+			return p
+		}, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := IsMissingTerminalPacket(tc.packet()); got != tc.want {
+				t.Fatalf("IsMissingTerminalPacket = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTerminalErrorPacket(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name        string
+		reason      string
+		wantKind    delegatestore.PacketKind
+		wantMsg     string
+		checkMaxLen bool
+	}{
+		{name: "message", reason: "some error", wantKind: delegatestore.PacketTerminalError, wantMsg: "some error"},
+		{name: "empty_default", reason: "", wantMsg: "delegate generation ended before reporting a result"},
+		{name: "truncated", reason: strings.Repeat("x", FinishReasonLimit+100), checkMaxLen: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			packet := TerminalErrorPacket(tc.reason)
+			if tc.wantKind != "" && packet.Kind != tc.wantKind {
+				t.Fatalf("kind = %v, want %v", packet.Kind, tc.wantKind)
+			}
+			var msg string
+			if err := json.Unmarshal(packet.Message, &msg); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if tc.checkMaxLen {
+				if len(msg) > FinishReasonLimit {
+					t.Fatalf("expected truncation to %d, got %d", FinishReasonLimit, len(msg))
+				}
+				return
+			}
+			if msg != tc.wantMsg {
+				t.Fatalf("msg = %q, want %q", msg, tc.wantMsg)
+			}
+		})
+	}
+}
+
+func TestPacketDisposition(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		kind delegatestore.PacketKind
+		want delegatestore.RunDisposition
+	}{
+		{name: "reported", kind: delegatestore.PacketReported, want: delegatestore.DispositionReported},
+		{name: "terminal_error", kind: delegatestore.PacketTerminalError, want: delegatestore.DispositionTerminalError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			packet := delegatestore.TerminalPacket{Kind: tc.kind}
+			if got := PacketDisposition(packet); got != tc.want {
+				t.Fatalf("PacketDisposition(%v) = %v, want %v", tc.kind, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPreparedFinish(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC()
+	resumableTrue := true
+	mustMeta := func(m TerminalPacketMetadata) json.RawMessage {
+		t.Helper()
+		raw, err := json.Marshal(m)
+		if err != nil {
+			t.Fatalf("marshal metadata: %v", err)
+		}
+		return raw
+	}
+	cases := []struct {
+		name            string
+		packet          delegatestore.TerminalPacket
+		wantOutcome     delegatestore.OutcomeStatus
+		wantDisposition delegatestore.RunDisposition
+		wantReason      string
+		wantEndedAt     time.Time
+		wantBudget      delegatestore.ExhaustionBudget
+		wantLimit       int
+		wantResumable   *bool
+	}{
+		{
+			name:            "reported",
+			packet:          delegatestore.TerminalPacket{Kind: delegatestore.PacketReported},
+			wantOutcome:     delegatestore.OutcomeCompleted,
+			wantDisposition: delegatestore.DispositionReported,
+		},
+		{
+			name:        "missing_terminal",
+			packet:      MissingTerminalPacket(),
+			wantOutcome: delegatestore.OutcomeFailed,
+			wantReason:  "missing_terminal",
+		},
+		{
+			name:        "terminal_error_no_metadata",
+			packet:      delegatestore.TerminalPacket{Kind: delegatestore.PacketTerminalError},
+			wantOutcome: delegatestore.OutcomeFailed,
+			wantReason:  "terminal_error",
+		},
+		{
+			name: "with_metadata",
+			packet: delegatestore.TerminalPacket{
+				Kind: delegatestore.PacketTerminalError,
+				Metadata: mustMeta(TerminalPacketMetadata{
+					RunEndedAt: now.Format(time.RFC3339Nano),
+					Outcome:    delegatestore.OutcomeFailed,
+					Reason:     "custom failure",
+				}),
+			},
+			wantOutcome: delegatestore.OutcomeFailed,
+			wantReason:  "custom failure",
+			wantEndedAt: now,
+		},
+		{
+			name: "cancelled",
+			packet: delegatestore.TerminalPacket{
+				Kind: delegatestore.PacketTerminalError,
+				Metadata: mustMeta(TerminalPacketMetadata{
+					Outcome: delegatestore.OutcomeCancelled,
+					Reason:  "cancelled",
+				}),
+			},
+			wantOutcome: delegatestore.OutcomeCancelled,
+			wantReason:  "cancelled",
+		},
+		{
+			name: "server_continuation_exhaustion",
+			packet: delegatestore.TerminalPacket{
+				Kind: delegatestore.PacketTerminalError,
+				Metadata: mustMeta(TerminalPacketMetadata{
+					Outcome:             delegatestore.OutcomeExhausted,
+					ExhaustionBudget:    delegatestore.ExhaustionBudgetServerContinuations,
+					ExhaustionLimit:     8,
+					ExhaustionResumable: &resumableTrue,
+				}),
+			},
+			wantOutcome:   delegatestore.OutcomeExhausted,
+			wantReason:    "server_continuation_budget_exhausted",
+			wantBudget:    delegatestore.ExhaustionBudgetServerContinuations,
+			wantLimit:     8,
+			wantResumable: &resumableTrue,
+		},
+		{
+			name: "cancelled_wrong_reason",
+			packet: delegatestore.TerminalPacket{
+				Kind: delegatestore.PacketTerminalError,
+				Metadata: mustMeta(TerminalPacketMetadata{
+					Outcome: delegatestore.OutcomeCancelled,
+					Reason:  "other_reason",
+				}),
+			},
+			wantOutcome: delegatestore.OutcomeFailed,
+		},
+		{
+			name:        "invalid_metadata",
+			packet:      delegatestore.TerminalPacket{Kind: delegatestore.PacketTerminalError, Metadata: json.RawMessage("invalid")},
+			wantOutcome: delegatestore.OutcomeFailed,
+			wantReason:  "terminal_error",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			finish := PreparedFinish(tc.packet)
+			if finish.Outcome != tc.wantOutcome {
+				t.Fatalf("outcome = %v, want %v", finish.Outcome, tc.wantOutcome)
+			}
+			if tc.wantDisposition != "" && finish.Disposition != tc.wantDisposition {
+				t.Fatalf("disposition = %v, want %v", finish.Disposition, tc.wantDisposition)
+			}
+			if tc.wantReason != "" && finish.Reason != tc.wantReason {
+				t.Fatalf("reason = %q, want %q", finish.Reason, tc.wantReason)
+			}
+			if !tc.wantEndedAt.IsZero() && !finish.EndedAt.Equal(tc.wantEndedAt) {
+				t.Fatalf("endedAt = %v, want %v", finish.EndedAt, tc.wantEndedAt)
+			}
+			if tc.wantBudget != "" && finish.ExhaustionBudget != tc.wantBudget {
+				t.Fatalf("exhaustionBudget = %q, want %q", finish.ExhaustionBudget, tc.wantBudget)
+			}
+			if tc.wantLimit != 0 && finish.ExhaustionLimit != tc.wantLimit {
+				t.Fatalf("exhaustionLimit = %d, want %d", finish.ExhaustionLimit, tc.wantLimit)
+			}
+			if tc.wantResumable != nil {
+				if finish.ExhaustionResumable == nil || *finish.ExhaustionResumable != *tc.wantResumable {
+					t.Fatalf("exhaustionResumable = %v, want %v", finish.ExhaustionResumable, *tc.wantResumable)
+				}
+			}
+		})
+	}
+}
+
+func TestCloneTerminalPacket(t *testing.T) {
+	t.Parallel()
+	t.Run("deep_copy_slices_and_raw", func(t *testing.T) {
+		t.Parallel()
+		original := delegatestore.TerminalPacket{
+			Kind:     delegatestore.PacketTerminalError,
+			Message:  json.RawMessage(`"original"`),
+			Warnings: []string{"w1"},
+			Metadata: json.RawMessage(`{"key":"val"}`),
+		}
+		clone := CloneTerminalPacket(original)
+		if clone.Kind != original.Kind {
+			t.Fatalf("kind mismatch")
+		}
+		clone.Message[0] = 'X'
+		if original.Message[0] == 'X' {
+			t.Fatalf("expected Message to be deep-copied")
+		}
+		clone.Warnings[0] = "modified"
+		if original.Warnings[0] == "modified" {
+			t.Fatalf("expected Warnings to be deep-copied")
+		}
+	})
+	t.Run("structured_result_valid_cloned", func(t *testing.T) {
+		t.Parallel()
+		valid := true
+		original := delegatestore.TerminalPacket{
+			StructuredResult:      json.RawMessage(`{}`),
+			StructuredResultValid: &valid,
+		}
+		clone := CloneTerminalPacket(original)
+		if clone.StructuredResultValid == nil || !*clone.StructuredResultValid {
+			t.Fatalf("expected StructuredResultValid to be cloned")
+		}
+		*clone.StructuredResultValid = false
+		if !*original.StructuredResultValid {
+			t.Fatalf("expected original to be unaffected")
+		}
+	})
+	t.Run("nil_structured_result_valid", func(t *testing.T) {
+		t.Parallel()
+		original := delegatestore.TerminalPacket{StructuredResultValid: nil}
+		clone := CloneTerminalPacket(original)
+		if clone.StructuredResultValid != nil {
+			t.Fatalf("expected nil preserved")
+		}
+	})
+}
+
+func TestRunFinishedEvent(t *testing.T) {
+	t.Parallel()
+	t.Run("with_packet", func(t *testing.T) {
+		t.Parallel()
+		lease := Lease{DelegateID: "dlg_1", Generation: 5}
+		now := time.Date(2025, 6, 15, 10, 0, 0, 0, time.UTC)
+		packet := &delegatestore.TerminalPacket{Kind: delegatestore.PacketTerminalError, Message: json.RawMessage(`"err"`)}
+		event := RunFinishedEvent(lease, delegatestore.OutcomeFailed, delegatestore.DispositionTerminalError, "test_reason", now, "del_1", packet)
+		if event.Kind != delegatestore.EventDelegateRunFinished {
+			t.Fatalf("kind = %v", event.Kind)
+		}
+		if event.DelegateID != "dlg_1" {
+			t.Fatalf("delegateID = %q", event.DelegateID)
+		}
+		if event.RunFinished == nil {
+			t.Fatalf("expected RunFinished")
+		}
+		if event.RunFinished.Generation != 5 {
+			t.Fatalf("generation = %d", event.RunFinished.Generation)
+		}
+		if event.RunFinished.Outcome.Status != delegatestore.OutcomeFailed {
+			t.Fatalf("outcome = %v", event.RunFinished.Outcome.Status)
+		}
+		if event.RunFinished.Outcome.Reason != "test_reason" {
+			t.Fatalf("reason = %q", event.RunFinished.Outcome.Reason)
+		}
+		if !event.RunFinished.Outcome.EndedAt.Equal(now) {
+			t.Fatalf("endedAt = %v", event.RunFinished.Outcome.EndedAt)
+		}
+		if event.RunFinished.Disposition != delegatestore.DispositionTerminalError {
+			t.Fatalf("disposition = %v", event.RunFinished.Disposition)
+		}
+		if event.RunFinished.DeliveryID != "del_1" {
+			t.Fatalf("deliveryID = %q", event.RunFinished.DeliveryID)
+		}
+		if event.RunFinished.Packet == nil {
+			t.Fatalf("expected packet")
+		}
+	})
+	t.Run("nil_packet", func(t *testing.T) {
+		t.Parallel()
+		lease := Lease{DelegateID: "dlg_1", Generation: 1}
+		event := RunFinishedEvent(lease, delegatestore.OutcomeCompleted, delegatestore.DispositionReported, "done", time.Now(), "del_1", nil)
+		if event.RunFinished.Packet != nil {
+			t.Fatalf("expected nil packet")
+		}
+	})
+}

@@ -27,8 +27,10 @@ import (
 	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
+	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/agent/schema"
+	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -1145,54 +1147,42 @@ func TestDelegateWatch_RunEndJournalCuts(t *testing.T) {
 // ClaimRuntimeReclamation: guards, selection, and fencing
 // ---------------------------------------------------------------------------
 
-// TestClaimRuntimeReclamation_NilController covers the nil-controller guard
-// (lines 38-39).
-func TestClaimRuntimeReclamation_NilController(t *testing.T) {
-	t.Parallel()
-	var c *delegateTreeController
-	_, err := c.ClaimRuntimeReclamation(1)
-	if err == nil {
-		t.Fatal("expected error for nil controller")
-	}
-}
-
-// TestClaimRuntimeReclamation_ZeroRequired covers the required<=0 path
-// (lines 41-42).
-func TestClaimRuntimeReclamation_ZeroRequired(t *testing.T) {
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	claim, err := c.ClaimRuntimeReclamation(0)
-	if err != nil || claim != nil {
-		t.Fatalf("expected nil claim, nil error for required=0, got claim=%v err=%v", claim, err)
-	}
-	claim, err = c.ClaimRuntimeReclamation(-1)
-	if err != nil || claim != nil {
-		t.Fatalf("expected nil claim, nil error for required<0, got claim=%v err=%v", claim, err)
-	}
-}
-
-// TestClaimRuntimeReclamation_Closing covers the closing path (lines 46-47).
-func TestClaimRuntimeReclamation_Closing(t *testing.T) {
-	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
-	c.mu.Lock()
-	c.closing = true
-	c.mu.Unlock()
-	_, err := c.ClaimRuntimeReclamation(1)
-	if err == nil {
-		t.Fatal("expected error for closing controller")
-	}
-}
-
-// TestClaimRuntimeReclamation_NoResident covers the needed<=0 path
-// (lines 56-58) where there are no resident terminal runtimes to reclaim.
-func TestClaimRuntimeReclamation_NoResident(t *testing.T) {
-	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
-	claim, err := c.ClaimRuntimeReclamation(1)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if claim != nil {
-		t.Fatal("expected nil claim when no resident terminal runtimes")
-	}
+func TestClaimRuntimeReclamation_Guards(t *testing.T) {
+	t.Run("nil_controller", func(t *testing.T) {
+		t.Parallel()
+		var c *delegateTreeController
+		if _, err := c.ClaimRuntimeReclamation(1); err == nil {
+			t.Fatal("expected error for nil controller")
+		}
+	})
+	t.Run("zero_or_negative_required", func(t *testing.T) {
+		c, _ := newDelegateControllerTestHarness(t, 1, 1)
+		for _, req := range []int{0, -1} {
+			claim, err := c.ClaimRuntimeReclamation(req)
+			if err != nil || claim != nil {
+				t.Fatalf("ClaimRuntimeReclamation(%d) = (%v, %v), want (nil, nil)", req, claim, err)
+			}
+		}
+	})
+	t.Run("closing", func(t *testing.T) {
+		c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+		c.mu.Lock()
+		c.closing = true
+		c.mu.Unlock()
+		if _, err := c.ClaimRuntimeReclamation(1); err == nil {
+			t.Fatal("expected error for closing controller")
+		}
+	})
+	t.Run("no_resident", func(t *testing.T) {
+		c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+		claim, err := c.ClaimRuntimeReclamation(1)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if claim != nil {
+			t.Fatal("expected nil claim when no resident terminal runtimes")
+		}
+	})
 }
 
 func TestDelegateRuntimeReclaim_UsesPublicMaxRetainedTerminalDefault2048(t *testing.T) {
@@ -1374,89 +1364,77 @@ func TestDelegateRuntimeReclaim_OrdinaryPendingSteerStillPinsTheSubtree(t *testi
 // Claim eligibility predicates
 // ---------------------------------------------------------------------------
 
-func TestDelegateIDInSetEmptyID(t *testing.T) {
+func TestDelegateIDInSet(t *testing.T) {
 	t.Parallel()
-	if delegateIDInSet("", map[string]struct{}{"dlg_1": {}}) {
-		t.Fatalf("expected false for empty ID")
+	cases := []struct {
+		name string
+		id   string
+		set  map[string]struct{}
+		want bool
+	}{
+		{name: "empty_id", id: "", set: map[string]struct{}{"dlg_1": {}}, want: false},
+		{name: "found", id: "dlg_1", set: map[string]struct{}{"dlg_1": {}}, want: true},
+		{name: "not_found", id: "dlg_2", set: map[string]struct{}{"dlg_1": {}}, want: false},
+		{name: "empty_map", id: "dlg_1", set: map[string]struct{}{}, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := delegateIDInSet(tc.id, tc.set); got != tc.want {
+				t.Fatalf("delegateIDInSet(%q) = %v, want %v", tc.id, got, tc.want)
+			}
+		})
 	}
 }
 
-func TestDelegateIDInSetFound(t *testing.T) {
+func TestReclamationCoversLocked(t *testing.T) {
 	t.Parallel()
-	if !delegateIDInSet("dlg_1", map[string]struct{}{"dlg_1": {}}) {
-		t.Fatalf("expected true for found ID")
-	}
-}
-
-func TestDelegateIDInSetNotFound(t *testing.T) {
-	t.Parallel()
-	if delegateIDInSet("dlg_2", map[string]struct{}{"dlg_1": {}}) {
-		t.Fatalf("expected false for not found")
-	}
-}
-
-func TestDelegateIDInSetEmptyMap(t *testing.T) {
-	t.Parallel()
-	if delegateIDInSet("dlg_1", map[string]struct{}{}) {
-		t.Fatalf("expected false for empty map")
-	}
-}
-
-func TestReclamationCoversLockedEmptyID(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{reclaiming: map[string]uint64{}}
-	if c.reclamationCoversLocked("") {
-		t.Fatalf("expected false for empty ID")
-	}
-}
-
-func TestReclamationCoversLockedDirect(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		reclaiming: map[string]uint64{"dlg_1": 1},
-	}
-	if !c.reclamationCoversLocked("dlg_1") {
-		t.Fatalf("expected true for directly reclaimed")
-	}
-}
-
-func TestReclamationCoversLockedAncestor(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		reclaiming: map[string]uint64{"dlg_parent": 1},
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1":      {Descriptor: delegatestore.Descriptor{ParentDelegateID: "dlg_parent"}},
-			"dlg_parent": {},
+	cases := []struct {
+		name string
+		c    *delegateTreeController
+		id   string
+		want bool
+	}{
+		{name: "empty_id", c: &delegateTreeController{reclaiming: map[string]uint64{}}, id: "", want: false},
+		{name: "direct", c: &delegateTreeController{reclaiming: map[string]uint64{"dlg_1": 1}}, id: "dlg_1", want: true},
+		{
+			name: "ancestor",
+			c: &delegateTreeController{
+				reclaiming: map[string]uint64{"dlg_parent": 1},
+				durable: map[string]*delegatestore.Aggregate{
+					"dlg_1":      {Descriptor: delegatestore.Descriptor{ParentDelegateID: "dlg_parent"}},
+					"dlg_parent": {},
+				},
+			},
+			id:   "dlg_1",
+			want: true,
+		},
+		{
+			name: "not_covered",
+			c: &delegateTreeController{
+				reclaiming: map[string]uint64{"dlg_other": 1},
+				durable:    map[string]*delegatestore.Aggregate{"dlg_1": {Descriptor: delegatestore.Descriptor{ParentDelegateID: ""}}},
+			},
+			id:   "dlg_1",
+			want: false,
+		},
+		{
+			name: "nil_aggregate",
+			c: &delegateTreeController{
+				reclaiming: map[string]uint64{},
+				durable:    map[string]*delegatestore.Aggregate{"dlg_1": nil},
+			},
+			id:   "dlg_1",
+			want: false,
 		},
 	}
-	if !c.reclamationCoversLocked("dlg_1") {
-		t.Fatalf("expected true for ancestor reclaimed")
-	}
-}
-
-func TestReclamationCoversLockedNotCovered(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		reclaiming: map[string]uint64{"dlg_other": 1},
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {Descriptor: delegatestore.Descriptor{ParentDelegateID: ""}},
-		},
-	}
-	if c.reclamationCoversLocked("dlg_1") {
-		t.Fatalf("expected false for not covered")
-	}
-}
-
-func TestReclamationCoversLockedNilAggregate(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		reclaiming: map[string]uint64{},
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": nil,
-		},
-	}
-	if c.reclamationCoversLocked("dlg_1") {
-		t.Fatalf("expected false for nil aggregate")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.c.reclamationCoversLocked(tc.id); got != tc.want {
+				t.Fatalf("reclamationCoversLocked(%q) = %v, want %v", tc.id, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -1471,119 +1449,50 @@ func terminalIdleAggregate() *delegatestore.Aggregate {
 	}
 }
 
-func TestIsResidentTerminalRuntimeLockedNilAggregate(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{}
-	if c.isResidentTerminalRuntimeLocked("dlg_1", nil) {
-		t.Fatalf("expected false for nil aggregate")
-	}
-}
-
-func TestIsResidentTerminalRuntimeLockedCurrentRunOpen(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{}
-	agg := terminalIdleAggregate()
-	agg.CurrentRunOpen = true
-	if c.isResidentTerminalRuntimeLocked("dlg_1", agg) {
-		t.Fatalf("expected false for CurrentRunOpen")
-	}
-}
-
-func TestIsResidentTerminalRuntimeLockedNoOutcome(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{}
-	agg := terminalIdleAggregate()
-	agg.LatestOutcome = nil
-	if c.isResidentTerminalRuntimeLocked("dlg_1", agg) {
-		t.Fatalf("expected false for nil LatestOutcome")
-	}
-}
-
-func TestIsResidentTerminalRuntimeLockedWrongPhase(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{}
-	agg := terminalIdleAggregate()
-	agg.Phase = delegatestore.PhaseRunning
-	if c.isResidentTerminalRuntimeLocked("dlg_1", agg) {
-		t.Fatalf("expected false for running phase")
-	}
-}
-
-func TestIsResidentTerminalRuntimeLockedNoLive(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{live: map[string]*delegateLiveState{}}
-	agg := terminalIdleAggregate()
-	if c.isResidentTerminalRuntimeLocked("dlg_1", agg) {
-		t.Fatalf("expected false for no live state")
-	}
-}
-
-func TestIsResidentTerminalRuntimeLockedWithBinding(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		live: map[string]*delegateLiveState{
-			"dlg_1": {binding: &delegateRuntimeBinding{}, runtime: &Session{}},
-		},
-	}
-	agg := terminalIdleAggregate()
-	if c.isResidentTerminalRuntimeLocked("dlg_1", agg) {
-		t.Fatalf("expected false for live with binding")
-	}
-}
-
-func TestIsResidentTerminalRuntimeLockedNoRuntime(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		live: map[string]*delegateLiveState{
-			"dlg_1": {binding: nil, runtime: nil},
-		},
-	}
-	agg := terminalIdleAggregate()
-	if c.isResidentTerminalRuntimeLocked("dlg_1", agg) {
-		t.Fatalf("expected false for no runtime")
-	}
-}
-
-func TestIsResidentTerminalRuntimeLockedEligible(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		live: map[string]*delegateLiveState{
-			"dlg_1": {binding: nil, runtime: &Session{}},
-		},
-	}
-	agg := terminalIdleAggregate()
-	if !c.isResidentTerminalRuntimeLocked("dlg_1", agg) {
-		t.Fatalf("expected true for eligible terminal runtime")
-	}
-}
-
-func TestIsResidentTerminalRuntimeLockedClosedPhase(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		live: map[string]*delegateLiveState{
-			"dlg_1": {binding: nil, runtime: &Session{}},
-		},
-	}
-	agg := terminalIdleAggregate()
-	agg.Phase = delegatestore.PhaseClosed
-	if !c.isResidentTerminalRuntimeLocked("dlg_1", agg) {
-		t.Fatalf("expected true for closed phase")
-	}
-}
-
-// TestIsResidentTerminalRuntimeLocked covers the helper function.
 func TestIsResidentTerminalRuntimeLocked(t *testing.T) {
-	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	// Running delegate with no live runtime: not resident terminal.
-	agg := c.durable["dlg_target"]
-	if c.isResidentTerminalRuntimeLocked("dlg_target", agg) {
-		t.Fatal("expected false for running delegate without terminal state")
+	t.Run("running_delegate_harness", func(t *testing.T) {
+		c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.isResidentTerminalRuntimeLocked("dlg_target", c.durable["dlg_target"]) {
+			t.Fatal("expected false for running delegate without terminal state")
+		}
+		if c.isResidentTerminalRuntimeLocked("nonexistent", nil) {
+			t.Fatal("expected false for nonexistent delegate")
+		}
+	})
+	cases := []struct {
+		name string
+		live map[string]*delegateLiveState
+		agg  func() *delegatestore.Aggregate
+		want bool
+	}{
+		{name: "nil_aggregate", agg: func() *delegatestore.Aggregate { return nil }, want: false},
+		{name: "current_run_open", agg: func() *delegatestore.Aggregate { a := terminalIdleAggregate(); a.CurrentRunOpen = true; return a }, want: false},
+		{name: "no_outcome", agg: func() *delegatestore.Aggregate { a := terminalIdleAggregate(); a.LatestOutcome = nil; return a }, want: false},
+		{name: "wrong_phase", agg: func() *delegatestore.Aggregate {
+			a := terminalIdleAggregate()
+			a.Phase = delegatestore.PhaseRunning
+			return a
+		}, want: false},
+		{name: "no_live", live: map[string]*delegateLiveState{}, agg: terminalIdleAggregate, want: false},
+		{name: "with_binding", live: map[string]*delegateLiveState{"dlg_1": {binding: &delegateRuntimeBinding{}, runtime: &Session{}}}, agg: terminalIdleAggregate, want: false},
+		{name: "no_runtime", live: map[string]*delegateLiveState{"dlg_1": {}}, agg: terminalIdleAggregate, want: false},
+		{name: "eligible", live: map[string]*delegateLiveState{"dlg_1": {runtime: &Session{}}}, agg: terminalIdleAggregate, want: true},
+		{name: "closed_phase", live: map[string]*delegateLiveState{"dlg_1": {runtime: &Session{}}}, agg: func() *delegatestore.Aggregate {
+			a := terminalIdleAggregate()
+			a.Phase = delegatestore.PhaseClosed
+			return a
+		}, want: true},
 	}
-	// Nonexistent delegate: not resident terminal.
-	if c.isResidentTerminalRuntimeLocked("nonexistent", nil) {
-		t.Fatal("expected false for nonexistent delegate")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := &delegateTreeController{live: tc.live}
+			if got := c.isResidentTerminalRuntimeLocked("dlg_1", tc.agg()); got != tc.want {
+				t.Fatalf("isResidentTerminalRuntimeLocked() = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -1600,326 +1509,52 @@ func TestResidentDelegateRuntime(t *testing.T) {
 	}
 }
 
-func TestRuntimeReclamationIntersectsProcessWorkLockedNoStop(t *testing.T) {
+func TestRuntimeReclamationIntersectsProcessWorkLocked(t *testing.T) {
 	t.Parallel()
-	c := &delegateTreeController{
-		reclaiming:   map[string]uint64{},
-		reservations: map[uint64]*delegateStartRecord{},
+	cases := []struct {
+		name    string
+		c       *delegateTreeController
+		members map[string]struct{}
+		want    bool
+	}{
+		{name: "no_stop", c: &delegateTreeController{reclaiming: map[string]uint64{}, reservations: map[uint64]*delegateStartRecord{}}, want: false},
+		{name: "with_stop", c: &delegateTreeController{stop: &delegateStopState{members: map[string]struct{}{"dlg_1": {}}}, reclaiming: map[string]uint64{}}, want: true},
+		{name: "with_reclaiming", c: &delegateTreeController{reclaiming: map[string]uint64{"dlg_1": 1}}, want: true},
+		{name: "steering_claims", c: &delegateTreeController{steeringClaims: map[uint64]*delegateSteeringClaim{1: {delegateID: "dlg_1"}}}, want: true},
+		{name: "steering_claims_nil", c: &delegateTreeController{steeringClaims: map[uint64]*delegateSteeringClaim{1: nil}}, want: false},
+		{name: "model_claims", c: &delegateTreeController{modelClaims: map[uint64]*delegateModelRequestClaim{1: {lease: delegateLease{delegateID: "dlg_1"}}}}, want: true},
+		{name: "model_claims_nil", c: &delegateTreeController{modelClaims: map[uint64]*delegateModelRequestClaim{1: nil}}, want: false},
+		{name: "settlement_claims", c: &delegateTreeController{settlementClaims: map[uint64]*delegateSettlementClaim{1: {lease: delegateLease{delegateID: "dlg_1"}}}}, want: true},
+		{name: "settlement_claims_nil", c: &delegateTreeController{settlementClaims: map[uint64]*delegateSettlementClaim{1: nil}}, want: false},
+		{name: "work", c: &delegateTreeController{work: map[uint64]*delegateShellWork{1: {owner: delegateLease{delegateID: "dlg_1"}}}}, want: true},
+		{name: "work_nil", c: &delegateTreeController{work: map[uint64]*delegateShellWork{1: nil}}, want: false},
+		{name: "deliveries_delegate_id", c: &delegateTreeController{deliveries: map[uint64]*delegateDeliveryAdmission{1: {delegateID: "dlg_1"}}}, want: true},
+		{name: "deliveries_owner_id", c: &delegateTreeController{deliveries: map[uint64]*delegateDeliveryAdmission{1: {ownerID: "dlg_parent"}}}, members: map[string]struct{}{"dlg_parent": {}}, want: true},
+		{name: "deliveries_nil", c: &delegateTreeController{deliveries: map[uint64]*delegateDeliveryAdmission{1: nil}}, want: false},
+		{name: "delivery_claims_delegate_id", c: &delegateTreeController{deliveryClaims: map[string]*delegateDeliveryClaim{"claim-1": {delegateID: "dlg_1"}}}, want: true},
+		{name: "delivery_claims_owner_id", c: &delegateTreeController{deliveryClaims: map[string]*delegateDeliveryClaim{"claim-1": {ownerID: "dlg_parent"}}}, members: map[string]struct{}{"dlg_parent": {}}, want: true},
+		{name: "delivery_claims_nil", c: &delegateTreeController{deliveryClaims: map[string]*delegateDeliveryClaim{"claim-1": nil}}, want: false},
+		{name: "quiet_claims", c: &delegateTreeController{quietClaims: map[uint64]*delegateQuietAttentionClaim{1: {lease: delegateLease{delegateID: "dlg_1"}}}}, want: true},
+		{name: "quiet_claims_nil", c: &delegateTreeController{quietClaims: map[uint64]*delegateQuietAttentionClaim{1: nil}}, want: false},
+		{name: "watch_enqueues_source", c: &delegateTreeController{watchEnqueues: map[uint64]*delegateWatchReceipt{1: {sourceDelegateID: "dlg_1"}}}, want: true},
+		{name: "watch_enqueues_receiver", c: &delegateTreeController{watchEnqueues: map[uint64]*delegateWatchReceipt{1: {receiverDelegateID: "dlg_1"}}}, want: true},
+		{name: "watch_enqueues_nil", c: &delegateTreeController{watchEnqueues: map[uint64]*delegateWatchReceipt{1: nil}}, want: false},
+		{name: "watch_deliveries_source", c: &delegateTreeController{watchDeliveries: map[uint64]*delegateWatchReceipt{1: {sourceDelegateID: "dlg_1"}}}, want: true},
+		{name: "watch_deliveries_receiver", c: &delegateTreeController{watchDeliveries: map[uint64]*delegateWatchReceipt{1: {receiverDelegateID: "dlg_1"}}}, want: true},
+		{name: "watch_deliveries_nil", c: &delegateTreeController{watchDeliveries: map[uint64]*delegateWatchReceipt{1: nil}}, want: false},
+		{name: "reconcile_order", c: &delegateTreeController{reconcileOrder: []delegateLease{{delegateID: "dlg_other"}, {delegateID: "dlg_1"}}}, want: true},
 	}
-	if c.runtimeReclamationIntersectsProcessWorkLocked(map[string]struct{}{"dlg_1": {}}) {
-		t.Fatalf("expected false with no process work")
-	}
-}
-
-func TestRuntimeReclamationIntersectsProcessWorkLockedWithStop(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		stop:       &delegateStopState{members: map[string]struct{}{"dlg_1": {}}},
-		reclaiming: map[string]uint64{},
-	}
-	if !c.runtimeReclamationIntersectsProcessWorkLocked(map[string]struct{}{"dlg_1": {}}) {
-		t.Fatalf("expected true with stop covering member")
-	}
-}
-
-func TestRuntimeReclamationIntersectsProcessWorkLockedWithReclaiming(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		reclaiming: map[string]uint64{"dlg_1": 1},
-	}
-	if !c.runtimeReclamationIntersectsProcessWorkLocked(map[string]struct{}{"dlg_1": {}}) {
-		t.Fatalf("expected true with reclaiming member")
-	}
-}
-
-// TestRuntimeReclamationIntersectsProcessWorkLocked_SteeringClaims covers the
-// steeringClaims branch (lines 274-278).
-func TestRuntimeReclamationIntersectsProcessWorkLocked_SteeringClaims(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		steeringClaims: map[uint64]*delegateSteeringClaim{
-			1: {delegateID: "dlg_1"},
-		},
-	}
-	if !c.runtimeReclamationIntersectsProcessWorkLocked(map[string]struct{}{"dlg_1": {}}) {
-		t.Fatal("expected true for steeringClaims match")
-	}
-}
-
-// TestRuntimeReclamationIntersectsProcessWorkLocked_SteeringClaimsNil covers the
-// nil-claim skip within the steeringClaims loop.
-func TestRuntimeReclamationIntersectsProcessWorkLocked_SteeringClaimsNil(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		steeringClaims: map[uint64]*delegateSteeringClaim{
-			1: nil,
-		},
-	}
-	if c.runtimeReclamationIntersectsProcessWorkLocked(map[string]struct{}{"dlg_1": {}}) {
-		t.Fatal("expected false for nil steeringClaim")
-	}
-}
-
-// TestRuntimeReclamationIntersectsProcessWorkLocked_ModelClaims covers the
-// modelClaims branch (lines 279-283).
-func TestRuntimeReclamationIntersectsProcessWorkLocked_ModelClaims(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		modelClaims: map[uint64]*delegateModelRequestClaim{
-			1: {lease: delegateLease{delegateID: "dlg_1"}},
-		},
-	}
-	if !c.runtimeReclamationIntersectsProcessWorkLocked(map[string]struct{}{"dlg_1": {}}) {
-		t.Fatal("expected true for modelClaims match")
-	}
-}
-
-func TestRuntimeReclamationIntersectsProcessWorkLocked_ModelClaimsNil(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		modelClaims: map[uint64]*delegateModelRequestClaim{
-			1: nil,
-		},
-	}
-	if c.runtimeReclamationIntersectsProcessWorkLocked(map[string]struct{}{"dlg_1": {}}) {
-		t.Fatal("expected false for nil modelClaim")
-	}
-}
-
-// TestRuntimeReclamationIntersectsProcessWorkLocked_SettlementClaims covers the
-// settlementClaims branch (lines 284-288).
-func TestRuntimeReclamationIntersectsProcessWorkLocked_SettlementClaims(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		settlementClaims: map[uint64]*delegateSettlementClaim{
-			1: {lease: delegateLease{delegateID: "dlg_1"}},
-		},
-	}
-	if !c.runtimeReclamationIntersectsProcessWorkLocked(map[string]struct{}{"dlg_1": {}}) {
-		t.Fatal("expected true for settlementClaims match")
-	}
-}
-
-func TestRuntimeReclamationIntersectsProcessWorkLocked_SettlementClaimsNil(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		settlementClaims: map[uint64]*delegateSettlementClaim{
-			1: nil,
-		},
-	}
-	if c.runtimeReclamationIntersectsProcessWorkLocked(map[string]struct{}{"dlg_1": {}}) {
-		t.Fatal("expected false for nil settlementClaim")
-	}
-}
-
-// TestRuntimeReclamationIntersectsProcessWorkLocked_Work covers the work
-// branch (lines 289-293).
-func TestRuntimeReclamationIntersectsProcessWorkLocked_Work(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		work: map[uint64]*delegateShellWork{
-			1: {owner: delegateLease{delegateID: "dlg_1"}},
-		},
-	}
-	if !c.runtimeReclamationIntersectsProcessWorkLocked(map[string]struct{}{"dlg_1": {}}) {
-		t.Fatal("expected true for work match")
-	}
-}
-
-func TestRuntimeReclamationIntersectsProcessWorkLocked_WorkNil(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		work: map[uint64]*delegateShellWork{
-			1: nil,
-		},
-	}
-	if c.runtimeReclamationIntersectsProcessWorkLocked(map[string]struct{}{"dlg_1": {}}) {
-		t.Fatal("expected false for nil work")
-	}
-}
-
-// TestRuntimeReclamationIntersectsProcessWorkLocked_Deliveries covers the
-// deliveries branch (lines 294-298), testing both delegateID and ownerID.
-func TestRuntimeReclamationIntersectsProcessWorkLocked_Deliveries(t *testing.T) {
-	t.Parallel()
-	t.Run("delegateID match", func(t *testing.T) {
-		c := &delegateTreeController{
-			deliveries: map[uint64]*delegateDeliveryAdmission{
-				1: {delegateID: "dlg_1"},
-			},
-		}
-		if !c.runtimeReclamationIntersectsProcessWorkLocked(map[string]struct{}{"dlg_1": {}}) {
-			t.Fatal("expected true for deliveries delegateID match")
-		}
-	})
-	t.Run("ownerID match", func(t *testing.T) {
-		c := &delegateTreeController{
-			deliveries: map[uint64]*delegateDeliveryAdmission{
-				1: {ownerID: "dlg_parent"},
-			},
-		}
-		if !c.runtimeReclamationIntersectsProcessWorkLocked(map[string]struct{}{"dlg_parent": {}}) {
-			t.Fatal("expected true for deliveries ownerID match")
-		}
-	})
-	t.Run("nil receipt", func(t *testing.T) {
-		c := &delegateTreeController{
-			deliveries: map[uint64]*delegateDeliveryAdmission{
-				1: nil,
-			},
-		}
-		if c.runtimeReclamationIntersectsProcessWorkLocked(map[string]struct{}{"dlg_1": {}}) {
-			t.Fatal("expected false for nil delivery receipt")
-		}
-	})
-}
-
-// TestRuntimeReclamationIntersectsProcessWorkLocked_DeliveryClaims covers the
-// deliveryClaims branch (lines 299-303), testing both delegateID and ownerID.
-func TestRuntimeReclamationIntersectsProcessWorkLocked_DeliveryClaims(t *testing.T) {
-	t.Parallel()
-	t.Run("delegateID match", func(t *testing.T) {
-		c := &delegateTreeController{
-			deliveryClaims: map[string]*delegateDeliveryClaim{
-				"claim-1": {delegateID: "dlg_1"},
-			},
-		}
-		if !c.runtimeReclamationIntersectsProcessWorkLocked(map[string]struct{}{"dlg_1": {}}) {
-			t.Fatal("expected true for deliveryClaims delegateID match")
-		}
-	})
-	t.Run("ownerID match", func(t *testing.T) {
-		c := &delegateTreeController{
-			deliveryClaims: map[string]*delegateDeliveryClaim{
-				"claim-1": {ownerID: "dlg_parent"},
-			},
-		}
-		if !c.runtimeReclamationIntersectsProcessWorkLocked(map[string]struct{}{"dlg_parent": {}}) {
-			t.Fatal("expected true for deliveryClaims ownerID match")
-		}
-	})
-	t.Run("nil claim", func(t *testing.T) {
-		c := &delegateTreeController{
-			deliveryClaims: map[string]*delegateDeliveryClaim{
-				"claim-1": nil,
-			},
-		}
-		if c.runtimeReclamationIntersectsProcessWorkLocked(map[string]struct{}{"dlg_1": {}}) {
-			t.Fatal("expected false for nil delivery claim")
-		}
-	})
-}
-
-// TestRuntimeReclamationIntersectsProcessWorkLocked_QuietClaims covers the
-// quietClaims branch (lines 304-308).
-func TestRuntimeReclamationIntersectsProcessWorkLocked_QuietClaims(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		quietClaims: map[uint64]*delegateQuietAttentionClaim{
-			1: {lease: delegateLease{delegateID: "dlg_1"}},
-		},
-	}
-	if !c.runtimeReclamationIntersectsProcessWorkLocked(map[string]struct{}{"dlg_1": {}}) {
-		t.Fatal("expected true for quietClaims match")
-	}
-}
-
-func TestRuntimeReclamationIntersectsProcessWorkLocked_QuietClaimsNil(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		quietClaims: map[uint64]*delegateQuietAttentionClaim{
-			1: nil,
-		},
-	}
-	if c.runtimeReclamationIntersectsProcessWorkLocked(map[string]struct{}{"dlg_1": {}}) {
-		t.Fatal("expected false for nil quietClaim")
-	}
-}
-
-// TestRuntimeReclamationIntersectsProcessWorkLocked_WatchEnqueues covers the
-// watchEnqueues branch (lines 309-313), testing both source and receiver.
-func TestRuntimeReclamationIntersectsProcessWorkLocked_WatchEnqueues(t *testing.T) {
-	t.Parallel()
-	t.Run("source match", func(t *testing.T) {
-		c := &delegateTreeController{
-			watchEnqueues: map[uint64]*delegateWatchReceipt{
-				1: {sourceDelegateID: "dlg_1"},
-			},
-		}
-		if !c.runtimeReclamationIntersectsProcessWorkLocked(map[string]struct{}{"dlg_1": {}}) {
-			t.Fatal("expected true for watchEnqueues source match")
-		}
-	})
-	t.Run("receiver match", func(t *testing.T) {
-		c := &delegateTreeController{
-			watchEnqueues: map[uint64]*delegateWatchReceipt{
-				1: {receiverDelegateID: "dlg_1"},
-			},
-		}
-		if !c.runtimeReclamationIntersectsProcessWorkLocked(map[string]struct{}{"dlg_1": {}}) {
-			t.Fatal("expected true for watchEnqueues receiver match")
-		}
-	})
-	t.Run("nil receipt", func(t *testing.T) {
-		c := &delegateTreeController{
-			watchEnqueues: map[uint64]*delegateWatchReceipt{
-				1: nil,
-			},
-		}
-		if c.runtimeReclamationIntersectsProcessWorkLocked(map[string]struct{}{"dlg_1": {}}) {
-			t.Fatal("expected false for nil watch enqueue receipt")
-		}
-	})
-}
-
-// TestRuntimeReclamationIntersectsProcessWorkLocked_WatchDeliveries covers the
-// watchDeliveries branch (lines 314-318).
-func TestRuntimeReclamationIntersectsProcessWorkLocked_WatchDeliveries(t *testing.T) {
-	t.Parallel()
-	t.Run("source match", func(t *testing.T) {
-		c := &delegateTreeController{
-			watchDeliveries: map[uint64]*delegateWatchReceipt{
-				1: {sourceDelegateID: "dlg_1"},
-			},
-		}
-		if !c.runtimeReclamationIntersectsProcessWorkLocked(map[string]struct{}{"dlg_1": {}}) {
-			t.Fatal("expected true for watchDeliveries source match")
-		}
-	})
-	t.Run("receiver match", func(t *testing.T) {
-		c := &delegateTreeController{
-			watchDeliveries: map[uint64]*delegateWatchReceipt{
-				1: {receiverDelegateID: "dlg_1"},
-			},
-		}
-		if !c.runtimeReclamationIntersectsProcessWorkLocked(map[string]struct{}{"dlg_1": {}}) {
-			t.Fatal("expected true for watchDeliveries receiver match")
-		}
-	})
-	t.Run("nil receipt", func(t *testing.T) {
-		c := &delegateTreeController{
-			watchDeliveries: map[uint64]*delegateWatchReceipt{
-				1: nil,
-			},
-		}
-		if c.runtimeReclamationIntersectsProcessWorkLocked(map[string]struct{}{"dlg_1": {}}) {
-			t.Fatal("expected false for nil watch delivery receipt")
-		}
-	})
-}
-
-// TestRuntimeReclamationIntersectsProcessWorkLocked_ReconcileOrder covers the
-// reconcileOrder branch (lines 319-323).
-func TestRuntimeReclamationIntersectsProcessWorkLocked_ReconcileOrder(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		reconcileOrder: []delegateLease{
-			{delegateID: "dlg_other"},
-			{delegateID: "dlg_1"},
-		},
-	}
-	if !c.runtimeReclamationIntersectsProcessWorkLocked(map[string]struct{}{"dlg_1": {}}) {
-		t.Fatal("expected true for reconcileOrder match")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			members := tc.members
+			if members == nil {
+				members = map[string]struct{}{"dlg_1": {}}
+			}
+			if got := tc.c.runtimeReclamationIntersectsProcessWorkLocked(members); got != tc.want {
+				t.Fatalf("runtimeReclamationIntersectsProcessWorkLocked() = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -3295,5 +2930,526 @@ func TestRetirementColdDelegatePendingOutcomeBlocks(t *testing.T) {
 		return b.Category == "delegate" && b.DelegateID == "cold-pending"
 	}) {
 		t.Fatalf("missing cold delegate blocker: %+v", state)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// terminalFinishBatch
+// ---------------------------------------------------------------------------
+
+func TestTerminalFinishBatch(t *testing.T) {
+	t.Parallel()
+	lease := delegateLease{delegateID: "dlg_1", generation: 3}
+	now := time.Date(2025, 6, 15, 10, 30, 0, 0, time.UTC)
+	packet := delegatestore.TerminalPacket{Kind: delegatestore.PacketTerminalError, Message: json.RawMessage(`"test"`)}
+
+	terminal, finish := terminalFinishBatch(lease, delegatestore.OutcomeFailed, "test_reason", now, packet)
+
+	if terminal.Kind != delegatestore.EventDelegateTerminalPrepared {
+		t.Fatalf("terminal kind = %v", terminal.Kind)
+	}
+	if terminal.DelegateID != "dlg_1" {
+		t.Fatalf("delegateID = %q", terminal.DelegateID)
+	}
+	if terminal.TerminalPrepared == nil {
+		t.Fatalf("expected TerminalPrepared")
+	}
+	if terminal.TerminalPrepared.Generation != 3 {
+		t.Fatalf("generation = %d", terminal.TerminalPrepared.Generation)
+	}
+	if terminal.TerminalPrepared.Packet.Kind != delegatestore.PacketTerminalError {
+		t.Fatalf("packet kind = %v", terminal.TerminalPrepared.Packet.Kind)
+	}
+
+	if finish.Kind != delegatestore.EventDelegateRunFinished {
+		t.Fatalf("finish kind = %v", finish.Kind)
+	}
+	if finish.RunFinished == nil {
+		t.Fatalf("expected RunFinished")
+	}
+	if finish.RunFinished.Outcome.Status != delegatestore.OutcomeFailed {
+		t.Fatalf("outcome = %v", finish.RunFinished.Outcome.Status)
+	}
+	if finish.RunFinished.Outcome.Reason != "test_reason" {
+		t.Fatalf("reason = %q", finish.RunFinished.Outcome.Reason)
+	}
+	if !finish.RunFinished.Outcome.EndedAt.Equal(now) {
+		t.Fatalf("endedAt = %v", finish.RunFinished.Outcome.EndedAt)
+	}
+	if finish.RunFinished.Disposition != delegatestore.DispositionTerminalError {
+		t.Fatalf("disposition = %v", finish.RunFinished.Disposition)
+	}
+	if finish.RunFinished.DeliveryID != delegatetree.DeliveryID("dlg_1", 3) {
+		t.Fatalf("deliveryID = %q", finish.RunFinished.DeliveryID)
+	}
+}
+
+func TestDelegateWatch_FinishModes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		disposition delegatestore.RunDisposition
+		emit        bool
+		every       int
+		wantNotice  bool
+	}{
+		{"reported/frame", delegatestore.DispositionReported, true, 1, false},
+		{"reported/silent", delegatestore.DispositionReported, false, 1, true},
+		{"reported/suppressed", delegatestore.DispositionReported, true, 2, true},
+		{"failed/frame", delegatestore.DispositionTerminalError, true, 1, false},
+		{"failed/silent", delegatestore.DispositionTerminalError, false, 1, true},
+		{"quiet/frame", delegatestore.DispositionCompletedNoAction, true, 1, false},
+		{"quiet/silent", delegatestore.DispositionCompletedNoAction, false, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var f *stableWatchRuntimeFixture
+			if tc.disposition == delegatestore.DispositionCompletedNoAction {
+				c, path := newControllerWithIdleDelegate(t, "dlg_source")
+				startDelegateAttentionEvidenceGeneration(t, c, "dlg_source")
+				f = bindStableWatchRuntime(t, nil, c, path)
+			} else {
+				f = newStableWatchRuntimeBase(t, nil)
+			}
+			_, err := jobWatchToolWithContext(t.Context(), f.root, map[string]any{
+				"operation": "create", "source": "dlg_source", "events": []any{"assistant.tool"}, "every": tc.every,
+			}, 4096)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := f.onlyWatchConfig(t)
+			lease := leaseForRun(cfg.sourceDelegateID, cfg.sourceGeneration)
+			if tc.emit {
+				onSessionEventKD(f.sourceJM, events.EventToolCallEnd, events.ToolCallEndData{ToolName: "read_file"})
+				if _, err := f.sourceJM.drainWatchSends(""); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			var plans delegateMutationPlans
+			switch tc.disposition {
+			case delegatestore.DispositionReported:
+				packet := delegateControllerReportedPacket("result")
+				if continued, _, err := f.controller.prepareSettlementForTest(lease, &packet); err != nil || continued {
+					t.Fatalf("prepare reported result: continued=%t err=%v", continued, err)
+				}
+				plans, err = f.controller.FinishGeneration(lease, delegateFinish{})
+			case delegatestore.DispositionTerminalError:
+				plans, err = f.controller.FinishGeneration(lease, delegateFinish{outcome: delegatestore.OutcomeFailed, reason: "provider_failed"})
+			case delegatestore.DispositionCompletedNoAction:
+				plans, err = finishQuietWatchRun(t, f.controller, lease)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			finish := latestDelegateControllerRunFinished(t, f.controller, lease.delegateID)
+			if finish.Disposition != tc.disposition {
+				t.Fatalf("disposition = %s, want %s", finish.Disposition, tc.disposition)
+			}
+			var want []string
+			if tc.disposition != delegatestore.DispositionCompletedNoAction {
+				want = append(want, delegateAttentionID(finish.DeliveryID))
+			}
+			got := drainWatchRunAttention(t, f, plans, len(want))
+			clears := storedWatchSendEvents(t, f.sourceJM, jobstore.EventWatchCleared)
+			if len(clears) != 1 || clears[0].WatchID != cfg.watchID || clears[0].Watch.Generation != cfg.generation {
+				t.Fatalf("watch clears = %+v", clears)
+			}
+			sends := storedWatchSendEvents(t, f.sourceJM, jobstore.EventWatchSendDelivered)
+			if len(sends) != 1 {
+				t.Fatalf("watch deliveries = %d, want 1", len(sends))
+			}
+			send := sends[0].WatchSend
+			if send.EndNotice != tc.wantNotice || send.Key.WatchID != cfg.watchID || send.Key.WatchGeneration != cfg.generation {
+				t.Fatalf("unexpected delivery: %+v", send)
+			}
+			id := watch.StableAttentionID(*send)
+			if tc.wantNotice {
+				want = append(want, id)
+			} else {
+				want = append([]string{id}, want...)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("receiver attention = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func finishQuietWatchRun(t *testing.T, c *delegateTreeController, lease delegateLease) (delegateMutationPlans, error) {
+	t.Helper()
+	if recorded, err := c.recordAttentionNoAction(lease); err != nil || !recorded {
+		t.Fatalf("record no action: recorded=%t err=%v", recorded, err)
+	}
+	claim, continued, err := c.BeginRunFinalization(lease, delegateSettlementOrdinary, nil)
+	if err != nil || continued {
+		t.Fatalf("begin finalization: continued=%t err=%v", continued, err)
+	}
+	testwait.Receive(t, "quiet finalization", claim.ready)
+	if prepared, err := c.prepareNoAction(claim, delegateFinishFromRun(delegateTerminalRunInputs{})); err != nil || !prepared {
+		t.Fatalf("prepare no action: prepared=%t err=%v", prepared, err)
+	}
+	return c.FinishNoAction(claim, "")
+}
+
+func TestDelegateWatch_FinishFailedStartOnlyReportsFailure(t *testing.T) {
+	t.Parallel()
+	c, path := newControllerWithIdleDelegate(t, "dlg_source")
+	started := commitDelegateControllerStart(t, c, "dlg_source")
+	f := bindStableWatchRuntime(t, nil, c, path)
+	// A committed start cannot promise an end notice before it becomes ready.
+	if _, err := jobWatchToolWithContext(t.Context(), f.root, map[string]any{
+		"operation": "create", "source": "dlg_source", "events": []any{"assistant.tool"},
+	}, 4096); err == nil {
+		t.Fatal("watch accepted before input admission")
+	}
+	plans, _, err := c.FailCommittedStart(started.lease, delegateFinish{}, "construction_failed", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish := latestDelegateControllerRunFinished(t, c, started.lease.delegateID)
+	got := drainWatchRunAttention(t, f, plans, 1)
+	if finish.Outcome.Status != delegatestore.OutcomeFailed || !slices.Equal(got, []string{delegateAttentionID(finish.DeliveryID)}) {
+		t.Fatalf("outcome = %s, receiver attention = %v", finish.Outcome.Status, got)
+	}
+}
+
+func drainWatchRunAttention(t *testing.T, f *stableWatchRuntimeFixture, plans delegateMutationPlans, wantPackets int) []string {
+	t.Helper()
+	if len(plans.deliveries) != wantPackets {
+		t.Fatalf("ordinary packets = %d, want %d", len(plans.deliveries), wantPackets)
+	}
+	for _, plan := range plans.deliveries {
+		if _, deferred, err := f.root.acceptDelegateDeliveryPlan(plan); err != nil || deferred {
+			t.Fatalf("deliver packet: deferred=%t err=%v", deferred, err)
+		}
+	}
+	if err := f.root.drainPendingWatchSends(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, e := range readAttentionTranscriptEntries(t, f.rootTranscriptPath) {
+		ids = append(ids, e.Turn.AttentionID)
+	}
+	return ids
+}
+
+// ---------------------------------------------------------------------------
+// delegateControllerRunStartedEvent
+// ---------------------------------------------------------------------------
+
+func TestDelegateControllerRunStartedEvent(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2025, 6, 15, 10, 30, 0, 0, time.UTC)
+	event := delegateControllerRunStartedEvent("dlg_1", 5, delegatestore.TriggerAttention, now)
+	if event.Kind != delegatestore.EventDelegateRunStarted {
+		t.Fatalf("kind = %v", event.Kind)
+	}
+	if event.DelegateID != "dlg_1" {
+		t.Fatalf("delegateID = %q", event.DelegateID)
+	}
+	if event.RunStarted == nil {
+		t.Fatalf("expected RunStarted")
+	}
+	if event.RunStarted.Generation != 5 {
+		t.Fatalf("generation = %d", event.RunStarted.Generation)
+	}
+	if event.RunStarted.Trigger != delegatestore.TriggerAttention {
+		t.Fatalf("trigger = %v", event.RunStarted.Trigger)
+	}
+	if !event.RunStarted.StartedAt.Equal(now) {
+		t.Fatalf("startedAt = %v", event.RunStarted.StartedAt)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// cloneDelegateStartDescriptor
+// ---------------------------------------------------------------------------
+
+func TestCloneDelegateStartDescriptor(t *testing.T) {
+	t.Parallel()
+	t.Run("basic", func(t *testing.T) {
+		desc := delegatestore.Descriptor{
+			Task:       "do something",
+			AgentType:  "default",
+			Resumable:  true,
+			WorkingDir: "/path",
+		}
+		clone := cloneDelegateStartDescriptor(desc)
+		if clone.Task != "do something" || clone.AgentType != "default" {
+			t.Fatalf("clone fields wrong: %+v", clone)
+		}
+	})
+	t.Run("slices deep-copied", func(t *testing.T) {
+		desc := delegatestore.Descriptor{
+			TaskTemplates:      []taskpkg.TaskTemplate{{Title: "t1"}},
+			ToolNameCeiling:    []string{"tool1"},
+			FrozenSkillNames:   []string{"skill1"},
+			FrozenSkillBodies:  []string{"body1"},
+			ResultSchema:       json.RawMessage(`{"type":"object"}`),
+			ExplicitToolGrants: []string{"grant1"},
+		}
+		clone := cloneDelegateStartDescriptor(desc)
+		// Modify original
+		desc.TaskTemplates[0] = taskpkg.TaskTemplate{Title: "modified"}
+		desc.ToolNameCeiling[0] = "modified"
+		desc.FrozenSkillNames[0] = "modified"
+		desc.FrozenSkillBodies[0] = "modified"
+		desc.ExplicitToolGrants[0] = "modified"
+		// Verify clone is unaffected
+		if clone.TaskTemplates[0].Title != "t1" {
+			t.Fatalf("TaskTemplates not deep-copied")
+		}
+		if clone.ToolNameCeiling[0] != "tool1" {
+			t.Fatalf("ToolNameCeiling not deep-copied")
+		}
+		if clone.FrozenSkillNames[0] != "skill1" {
+			t.Fatalf("FrozenSkillNames not deep-copied")
+		}
+		if clone.FrozenSkillBodies[0] != "body1" {
+			t.Fatalf("FrozenSkillBodies not deep-copied")
+		}
+		if clone.ExplicitToolGrants[0] != "grant1" {
+			t.Fatalf("ExplicitToolGrants not deep-copied")
+		}
+	})
+	t.Run("sandbox deep-copied", func(t *testing.T) {
+		network := true
+		desc := delegatestore.Descriptor{
+			Sandbox: &delegatestore.SandboxSnapshot{
+				Network:            &network,
+				DenylistAdd:        []string{"x"},
+				DenylistRemove:     []string{"y"},
+				ExtraWritableRoots: []string{"/w"},
+				ExtraReadRoots:     []string{"/r"},
+			},
+		}
+		clone := cloneDelegateStartDescriptor(desc)
+		if clone.Sandbox == nil {
+			t.Fatalf("expected sandbox to be cloned")
+		}
+		if clone.Sandbox.Network == nil {
+			t.Fatalf("expected network to be cloned")
+		}
+		// Modify original
+		desc.Sandbox.DenylistAdd[0] = "modified"
+		*desc.Sandbox.Network = false
+		// Verify clone is unaffected
+		if clone.Sandbox.DenylistAdd[0] != "x" {
+			t.Fatalf("DenylistAdd not deep-copied")
+		}
+		if *clone.Sandbox.Network != true {
+			t.Fatalf("Network not deep-copied")
+		}
+	})
+	t.Run("nil sandbox", func(t *testing.T) {
+		desc := delegatestore.Descriptor{}
+		clone := cloneDelegateStartDescriptor(desc)
+		if clone.Sandbox != nil {
+			t.Fatalf("expected nil sandbox preserved")
+		}
+	})
+	t.Run("provenance cloned", func(t *testing.T) {
+		desc := delegatestore.Descriptor{
+			Provenance: &provenance.Causal{ChainTruncated: true},
+		}
+		clone := cloneDelegateStartDescriptor(desc)
+		if clone.Provenance == nil {
+			t.Fatalf("expected provenance to be cloned")
+		}
+		if !clone.Provenance.ChainTruncated {
+			t.Fatalf("expected ChainTruncated to be preserved")
+		}
+	})
+}
+
+func TestDelegateControllerCreatedAppendFailurePublishesNothing(t *testing.T) {
+	c, path := newDelegateControllerTestHarness(t, 1, 1)
+	reservation, err := c.ReserveCreate(rootDelegateActor("root-session"), delegateControllerCreateDescriptor())
+	if err != nil {
+		t.Fatalf("ReserveCreate: %v", err)
+	}
+	beforeBytes := readDelegateControllerFile(t, path)
+	if err := c.store.Close(); err != nil {
+		t.Fatalf("Close store: %v", err)
+	}
+	commit, err := c.CommitStart(reservation)
+	if err == nil {
+		t.Fatal("CommitStart succeeded after store close")
+	}
+	if len(commit.plan.rows) != 0 {
+		t.Fatalf("failed commit published plan %#v", commit.plan)
+	}
+	if len(c.durable) != 0 || len(c.live) != 0 {
+		t.Fatalf("failed create published durable=%#v live=%#v", c.durable, c.live)
+	}
+	if turns, drives := c.capacityInUse(); turns != 0 || drives != 0 {
+		t.Fatalf("capacity after failed create = (%d, %d), want zero", turns, drives)
+	}
+	if got := readDelegateControllerFile(t, path); !bytes.Equal(got, beforeBytes) {
+		t.Fatalf("bytes changed after failed create:\n got %q\nwant %q", got, beforeBytes)
+	}
+}
+
+func TestDelegateControllerRunStartedAppendFailureDoesNotInstallBinding(t *testing.T) {
+	c, path := newControllerWithIdleDelegate(t, "dlg_target")
+	reservation, err := c.ReserveStart(rootDelegateActor("root-session"), "dlg_target")
+	if err != nil {
+		t.Fatalf("ReserveStart: %v", err)
+	}
+	beforeBytes := readDelegateControllerFile(t, path)
+	if err := c.store.Close(); err != nil {
+		t.Fatalf("Close store: %v", err)
+	}
+	commit, err := c.CommitStart(reservation)
+	if err == nil {
+		t.Fatal("CommitStart succeeded after store close")
+	}
+	if len(commit.plan.rows) != 0 {
+		t.Fatalf("failed run start published plan %#v", commit.plan)
+	}
+	aggregate := c.durable["dlg_target"]
+	if aggregate.Generation != 0 || aggregate.Phase != delegatestore.PhaseIdle {
+		t.Fatalf("aggregate after failed run start = %#v", aggregate)
+	}
+	if live := c.live["dlg_target"]; live != nil && live.binding != nil {
+		t.Fatalf("binding installed after failed run start: %#v", live.binding)
+	}
+	if turns, _ := c.capacityInUse(); turns != 0 {
+		t.Fatalf("capacity after failed run start = %d, want zero", turns)
+	}
+	if got := readDelegateControllerFile(t, path); !bytes.Equal(got, beforeBytes) {
+		t.Fatalf("bytes changed after failed run start:\n got %q\nwant %q", got, beforeBytes)
+	}
+}
+
+func TestDelegateControllerCreateCommitIsOneAtomicBatch(t *testing.T) {
+	c, path := newDelegateControllerTestHarness(t, 1, 1)
+	reservation, err := c.ReserveCreate(rootDelegateActor("root-session"), delegateControllerCreateDescriptor())
+	if err != nil {
+		t.Fatalf("ReserveCreate: %v", err)
+	}
+	started, err := c.CommitStart(reservation)
+	if err != nil {
+		t.Fatalf("CommitStart: %v", err)
+	}
+	raw := readDelegateControllerFile(t, path)
+	lines := bytes.Split(bytes.TrimSuffix(raw, []byte{'\n'}), []byte{'\n'})
+	if len(lines) != 2 || !bytes.Contains(lines[1], []byte(`"delegate_created"`)) || !bytes.Contains(lines[1], []byte(`"delegate_run_started"`)) {
+		t.Fatalf("create commit is not one created+run-started batch:\n%s", raw)
+	}
+	if row := started.plan.rows[0]; row.id != reservation.delegateID || row.lifecycle != delegateLifecycleRunning || row.revision != 2 || row.transcriptRef != reservation.descriptor.TranscriptRef {
+		t.Fatalf("create commit plan = %#v", row)
+	}
+	live := c.live[reservation.delegateID]
+	if live == nil || live.binding == nil || live.binding.Lease() != started.lease || live.binding.Runtime() != nil || live.binding.Ready() {
+		t.Fatalf("create commit live state = %#v, want exact non-launched binding", live)
+	}
+	if turns, drives := c.capacityInUse(); turns != 1 || drives != 0 {
+		t.Fatalf("create commit capacity = (%d,%d), want (1,0)", turns, drives)
+	}
+	events, err := c.store.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	folded, err := delegatestore.Fold(events)
+	if err != nil {
+		t.Fatalf("Fold: %v", err)
+	}
+	if !reflect.DeepEqual(folded, c.durable) {
+		t.Fatalf("create commit fold differs from c.durable:\n got %#v\nwant %#v", folded, c.durable)
+	}
+}
+
+func commitUnattachedDelegateStart(t *testing.T, c *delegateTreeController, id string) delegateStartCommit {
+	t.Helper()
+	reservation, err := c.ReserveStart(rootDelegateActor("root-session"), id)
+	if err != nil {
+		t.Fatalf("reserve %s start: %v", id, err)
+	}
+	started, err := c.CommitStart(reservation)
+	if err != nil {
+		t.Fatalf("commit %s start: %v", id, err)
+	}
+	return started
+}
+
+func TestDelegateControllerCommittedUnreadyStartAdmitsOnlyStopOrFinish(t *testing.T) {
+	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
+	started := commitUnattachedDelegateStart(t, c, "dlg_target")
+	if _, err := c.BeginModelRequest(started.lease); !errors.Is(err, errDelegateTargetBusy) {
+		t.Fatalf("BeginModelRequest unready error = %v, want busy", err)
+	}
+	if err := c.BeginTool(started.lease); !errors.Is(err, errDelegateTargetBusy) {
+		t.Fatalf("BeginTool unready error = %v, want busy", err)
+	}
+	runtime := &Session{}
+	if err := c.AttachRuntime(started.lease, runtime); err != nil {
+		t.Fatalf("AttachRuntime: %v", err)
+	}
+	if _, err := c.BeginModelRequest(started.lease); !errors.Is(err, errDelegateTargetBusy) {
+		t.Fatalf("BeginModelRequest before input error = %v, want busy", err)
+	}
+	plan, err := c.FinishGeneration(started.lease, delegateFinish{outcome: delegatestore.OutcomeStopped, reason: "stopped_before_launch"})
+	if err != nil {
+		t.Fatalf("FinishGeneration exact unready lease: %v", err)
+	}
+	if row := plan.updates[0].rows[0]; row.lifecycle != delegateLifecycleIdle || row.lastOutcome == nil || row.lastOutcome.Status != delegatestore.OutcomeStopped {
+		t.Fatalf("finish plan = %#v, want idle stopped", row)
+	}
+}
+
+func TestDelegateControllerExactFinishSettlesStoppingGeneration(t *testing.T) {
+	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
+	started := commitUnattachedDelegateStart(t, c, "dlg_target")
+	c.mu.Lock()
+	_, err := c.appendLocked(delegatestore.Event{
+		Kind:       delegatestore.EventDelegateSubtreeStopRequested,
+		DelegateID: "dlg_target",
+		SubtreeStopRequested: &delegatestore.SubtreeStopRequested{
+			TargetDelegateID: "dlg_target",
+		},
+	})
+	c.mu.Unlock()
+	if err != nil {
+		t.Fatalf("append stop request: %v", err)
+	}
+	if _, err := c.BeginModelRequest(started.lease); !errors.Is(err, errDelegateTargetBusy) {
+		t.Fatalf("BeginModelRequest while stopping error = %v, want busy", err)
+	}
+	plan, err := c.FinishGeneration(started.lease, delegateFinish{outcome: delegatestore.OutcomeFailed, reason: "cancelled"})
+	if err != nil {
+		t.Fatalf("FinishGeneration stopping exact lease: %v", err)
+	}
+	row := plan.updates[0].rows[0]
+	if row.phase != delegatestore.PhaseStopping || row.lastOutcome == nil || row.lastOutcome.Status != delegatestore.OutcomeStopped || row.lastOutcome.Reason != "stopped_by_parent" {
+		t.Fatalf("stopping finish plan = %#v", row)
+	}
+	if turns, _ := c.capacityInUse(); turns != 0 {
+		t.Fatalf("capacity after stopping finish = %d, want zero", turns)
+	}
+}
+
+func TestDelegateControllerAdmitStartInputSuccessMarksReady(t *testing.T) {
+	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
+	started, _ := commitAttachedDelegateControllerStart(t, c, "dlg_target")
+	calls := 0
+	plan, err := c.AdmitStartInput(started.lease, func() error {
+		calls++
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("AdmitStartInput: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("input admission calls = %d, want 1", calls)
+	}
+	if row := plan.updates[0].rows[0]; row.lifecycle != delegateLifecycleRunning {
+		t.Fatalf("successful input plan = %#v, want running", row)
+	}
+	if _, err := completeDelegateModelRequest(c, started.lease); err != nil {
+		t.Fatalf("BeginModelRequest ready start: %v", err)
+	}
+	if err := c.BeginTool(started.lease); err != nil {
+		t.Fatalf("BeginTool ready start: %v", err)
 	}
 }
