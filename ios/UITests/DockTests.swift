@@ -571,7 +571,9 @@ final class DockTests: EvenerUITestCase {
         tap("conversation.deferDecision")
         waitFor("dock.question")
         let custom = "Two weeks offline"
-        waitFor("dock.question.otherField").typeText(custom)
+        let field = waitFor("dock.question.otherField")
+        field.tap()
+        field.typeText(custom)
         // In a short window the keyboard leaves room for just the prompt,
         // the active field and Send. Put it away to see the other controls.
         waitForKeyboard()
