@@ -484,7 +484,7 @@ Fork and subagent are **distinct relations** sharing lineage fields, kept explic
   `IsSubagent` is true when spawned with a parent and false for a fork.
 - **Parent lineage is immutable and preserved** across meta rewrite and resume
   (`ParentSessionID`/`DivergenceTurn` are write-once; round-tripped by the meta save
-  path; covered by `agent/fork_test.go`
+  path; covered by `agent/session_quota_wait_test.go`
   `TestForkSession_ChildLineagePreservedAcrossMetaRewrite` /
   `TestForkSession_ParentForkLabelPreservedAcrossMetaRewrite`).
 - **The `ForkLabel` lives on the parent**, not the child (the child's is empty), so the

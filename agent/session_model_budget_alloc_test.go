@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"unsafe"
 
+	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
@@ -27,6 +29,8 @@ import (
 	_ "primeradiant.com/evener/llm/providers/google" // the round prepares through the real Gemini builder
 	"primeradiant.com/evener/llm/registry"
 )
+
+// ── Model budget allocation ──────────────────────────────────────────────────
 
 // responsesRouteOn returns a resolved Responses row with the strict-tools
 // capability as given. The row is built here rather than taken from the live
@@ -2172,4 +2176,1226 @@ func BenchmarkBuildModelRequest(b *testing.B) {
 			}
 		}
 	})
+}
+
+// ── Fallback effort selection ────────────────────────────────────────────────
+
+// runFallbackEffort builds a session whose primary call is refused by the
+// provider and whose same-provider fallback answers, then returns the request
+// the fallback received. Every test here pins the effort a fallback route is
+// asked for, so the helper fails when the fallback is never invoked.
+func runFallbackEffort(t *testing.T, primary *provider.Profile, fallback, effort string) llm.Request {
+	t.Helper()
+	dir := t.TempDir()
+	c := llm.NewClient()
+	permErr := llm.ErrorFromHTTPStatus(primary.ID(), 403, "primary denied", nil, nil)
+	adapter := &agenttest.ModelTrackingAdapter{Provider: primary.ID()}
+	adapter.Respond = func(req llm.Request) (llm.Response, error) {
+		if req.Model == fallback {
+			return agenttest.FinalResponse("fallback answered"), nil
+		}
+		return llm.Response{}, permErr
+	}
+	c.Register(adapter)
+	policy := llm.RetryPolicy{MaxRetries: 0}
+	sess, err := NewSession(c, withTestSessionNamer(c, primary), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		StateDir:        dir,
+		LLMRetryPolicy:  &policy,
+		ModelFallbacks:  []string{fallback},
+		ReasoningEffort: effort,
+		testOnly:        testConfig{metaFS: afero.NewMemMapFs()},
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(sess.Close)
+	drainEvents(sess)
+
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "hi", nil); err != nil {
+		t.Fatalf("ProcessInput: %v (fallback should succeed)", err)
+	}
+	invoked := false
+	var fallbackReq llm.Request
+	for _, req := range adapter.Requests() {
+		switch req.Model {
+		case fallback:
+			invoked = true
+			fallbackReq = req
+		case primary.Model():
+		default:
+			t.Errorf("unexpected model %q", req.Model)
+		}
+	}
+	if !invoked {
+		t.Fatal("fallback model was not invoked")
+	}
+	return fallbackReq
+}
+
+func fallbackRequestEffort(req llm.Request) string {
+	if req.ReasoningEffort == nil {
+		return ""
+	}
+	return *req.ReasoningEffort
+}
+
+// When the primary fails over to a same-provider fallback whose model supports
+// FEWER effort levels, the fallback request must clamp to the FALLBACK model's
+// levels — not the primary's. WithModel keeps the primary's levels for anthropic,
+// so the clamp consults the catalog for the fallback model.
+//
+// Primary claude-opus-4-6 supports "max"; the fallbacks top out at "high" (per
+// the embedded catalog), so a "max" request must reach each fallback as "high".
+// The cases also exercise the [1m] 1M-context suffix (stripped before catalog
+// lookup) and a date-versioned ID (inherits the family's catalog levels).
+func TestFallbackChain_ClampsToFallbackModelLevels(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name          string
+		fallback      string
+		sessionEffort string
+		want          string
+		wantEffortMsg string
+	}{
+		{
+			name:          "PlainFallbackModel",
+			fallback:      "claude-opus-4-5",
+			sessionEffort: "max",
+			want:          "high",
+			wantEffortMsg: "fallback effort = %q, want high (max clamped to the fallback model's catalog levels)",
+		},
+		{
+			name:          "1MSuffix",
+			fallback:      "claude-opus-4-5[1m]",
+			sessionEffort: "max",
+			want:          "high",
+			wantEffortMsg: "fallback effort = %q, want high (max clamped to opus-4-5 catalog levels after stripping [1m])",
+		},
+		{
+			name:          "DatedFallbackToFamilyLevels",
+			fallback:      "claude-opus-4-5-20251101[1m]",
+			sessionEffort: "max",
+			want:          "high",
+			wantEffortMsg: "fallback effort = %q, want high (max clamped to the opus-4-5 family levels for the dated [1m] fallback)",
+		},
+		{
+			// The fallback applies the same rule as the primary path: with
+			// no effort configured, a reasoning model gets the default,
+			// clamped to its own levels, rather than a reasoning-less request.
+			name:          "UnsetGetsDefault",
+			fallback:      "claude-opus-4-5",
+			sessionEffort: "",
+			want:          "medium",
+			wantEffortMsg: "fallback effort = %q, want medium (the default, within opus-4-5's levels)",
+		},
+		{
+			name:          "ConfiguredLow",
+			fallback:      "claude-opus-4-5",
+			sessionEffort: "low",
+			want:          "low",
+			wantEffortMsg: "fallback effort = %q, want low (a configured low effort is within opus-4-5's levels)",
+		},
+		{
+			name:          "ConfiguredMedium",
+			fallback:      "claude-opus-4-5",
+			sessionEffort: "medium",
+			want:          "medium",
+			wantEffortMsg: "fallback effort = %q, want medium (a configured medium effort is within opus-4-5's levels)",
+		},
+		{
+			name:          "ConfiguredHigh",
+			fallback:      "claude-opus-4-5",
+			sessionEffort: "high",
+			want:          "high",
+			wantEffortMsg: "fallback effort = %q, want high (a configured high effort is within opus-4-5's levels)",
+		},
+		{
+			name:          "ConfiguredXhighClamps",
+			fallback:      "claude-opus-4-5",
+			sessionEffort: "xhigh",
+			want:          "high",
+			wantEffortMsg: "fallback effort = %q, want high (xhigh clamped to opus-4-5's levels)",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			req := runFallbackEffort(t, newAnthropicProfile("claude-opus-4-6"), tc.fallback, tc.sessionEffort)
+			if got := fallbackRequestEffort(req); got != tc.want {
+				t.Fatalf(tc.wantEffortMsg, got)
+			}
+		})
+	}
+}
+
+// A fallback carrying both a dated snapshot and the "[1m]" suffix
+// ("claude-opus-4-5-20251101[1m]") must still resolve the opus-4-5 family's
+// effort ladder — the registry folds the dated suffix onto the base row and
+// the "[1m]" row is an alias of it — otherwise a "max" request reaches the
+// 4.5 fallback unclamped.
+func TestFallbackChain_ClampsQualifiedDatedFallbackToFamilyLevels(t *testing.T) {
+	t.Parallel()
+	req := runFallbackEffort(t, newAnthropicProfile("claude-opus-4-6"), "claude-opus-4-5-20251101[1m]", "max")
+	if fbEffort := fallbackRequestEffort(req); fbEffort != "high" {
+		t.Fatalf("fallback effort = %q for model %q, want high (max clamped to the opus-4-5 family the dated/[1m] ref resolves to)", fbEffort, req.Model)
+	}
+}
+
+// When the fallback chain switches to a same-provider model explicitly
+// declared non-reasoning, the fallback request must not carry
+// reasoning_effort either — the guard on the primary path in
+// buildModelRequest does not cover the separately-constructed fallback
+// request in callModelWithFallback. Cross-provider fallbacks are rejected by
+// validateModelFallbacks, so both the primary ("glm-5.2-nvfp4") and the
+// fallback ("tiny-chat") live on the same "lunaroute" instance.
+func TestFallbackChain_OmitsEffortWhenFallbackProfileDoesNotSupportReasoning(t *testing.T) {
+	t.Parallel()
+	primary := resolveTestProfile("lunaroute", lunarouteInstance(map[string]registry.Model{
+		"tiny-chat": {Caps: registry.Caps{Reasoning: new(false)}},
+	}), "glm-5.2-nvfp4")
+	req := runFallbackEffort(t, primary, "tiny-chat", "max")
+	if req.ReasoningEffort != nil {
+		t.Fatal("fallback request set ReasoningEffort, want nil (fallback profile declared non-reasoning)")
+	}
+}
+
+// Explicit providers.toml thinking_levels on the fallback model are
+// authoritative: the fallback clamp must not replace them with catalog levels
+// for the same model id. glm-5.2 ships catalog levels [high, max]; the
+// instance here restricts it to [low, medium], so a session effort of "max"
+// must clamp DOWN to medium — with the old catalog-first behavior it would
+// stay at the catalog's "max".
+func TestFallbackChain_ConfiguredLevelsBeatCatalog(t *testing.T) {
+	t.Parallel()
+	primary := resolveTestProfile("lunaroute", lunarouteInstance(map[string]registry.Model{
+		"glm-5.2": {Caps: registry.Caps{EffortValues: []string{"low", "medium"}}},
+	}), "glm-5.2-nvfp4")
+	req := runFallbackEffort(t, primary, "glm-5.2", "max")
+	if got := fallbackRequestEffort(req); got != "medium" {
+		t.Fatalf("fallback ReasoningEffort = %q, want %q (configured levels beat catalog)", got, "medium")
+	}
+}
+
+// An ollama fallback model whose local name collides with another provider's
+// catalog id must clamp against its OWN instance's ladder: the registry never
+// crosses providers, so "glm-5.2" on an ollama instance is an uncatalogued row
+// with no ladder and effort "low" passes through unchanged (spec §7.4).
+func TestFallbackChain_OllamaSkipsCatalogLevels(t *testing.T) {
+	t.Parallel()
+	primary := resolveTestProfile("local", map[string]registry.Provider{
+		"local": {Base: "ollama"},
+	}, "llama3:8b")
+	req := runFallbackEffort(t, primary, "glm-5.2", "low")
+	if got := fallbackRequestEffort(req); got != "low" {
+		t.Fatalf("fallback ReasoningEffort = %q, want %q (ollama must not inherit catalog levels)", got, "low")
+	}
+}
+
+// ── Model switch: late/concurrent picks and boundary checks ──────────────────
+
+// TestLateOlderPickAppliesWhenTheNewerPickFailsAtTheBoundary pins the queue's
+// ordering under the interleaving roborev found on #6683: pick A (older) has a
+// slow preflight, pick B (newer) stores first, then A's preflight finishes. An
+// implementation that lets the newer store stop the older pick from queueing
+// reproduces #6621 exactly - if B then fails the boundary's deferred history
+// check, neither pick applies.
+//
+// The queue must instead keep both and let the pop choose. B's target cannot
+// carry the content the turn adds before the boundary, so B is rejected there
+// and A, still queued, must be what the next turn runs on.
+func TestLateOlderPickAppliesWhenTheNewerPickFailsAtTheBoundary(t *testing.T) {
+	dir := t.TempDir()
+	openaiAdapter := &gatedListingAdapter{name: "openai"}
+	glmAdapter := &gatedListingAdapter{name: "glm"}
+	s := newSession(t,
+		withAdapter(openaiAdapter),
+		withAdapter(glmAdapter),
+		withDir(dir),
+		withConfig(SessionConfig{
+			StateDir:         dir,
+			MaxSubagentDepth: 1,
+			ResolveProfile:   testResolver,
+			testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+		}))
+	// B's target speaks the Chat protocol (unrepresentable for a non-user
+	// document); A's target is OpenAI Responses and can carry it. That
+	// asymmetry is what makes B fail at the boundary while A survives.
+	doc := documentTurn()
+	doc.Message.Role = llm.RoleAssistant
+	if len(model.UnrepresentableHistoryKinds([]schema.Turn{doc}, registry.ProtocolOpenAIChat)) == 0 {
+		t.Fatal("pre-condition: a non-user document must be unrepresentable for B's target")
+	}
+	if got := len(model.UnrepresentableHistoryKinds([]schema.Turn{doc}, NewOpenAIProfile("gpt-5.4").Protocol())); got != 0 {
+		t.Fatalf("pre-condition: A's target must carry the document, got %d offending kinds", got)
+	}
+
+	releaseA := make(chan struct{})
+	aListingCalled := make(chan struct{}, 1)
+	openaiAdapter.models = []func() ([]registry.Model, error){
+		// A's preflight: parked until B has stored, so A arrives last.
+		func() ([]registry.Model, error) {
+			aListingCalled <- struct{}{}
+			<-releaseA
+			return []registry.Model{{ID: "gpt-5.2"}, {ID: "gpt-5.4"}}, nil
+		},
+	}
+	glmAdapter.models = []func() ([]registry.Model, error){
+		// B's preflight: resolves and queues immediately.
+		func() ([]registry.Model, error) { return []registry.Model{{ID: "glm-test"}}, nil },
+	}
+
+	aDone, bDone := make(chan error, 1), make(chan error, 1)
+	openaiAdapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response {
+			go func() { aDone <- s.SetModel("", "gpt-5.4") }()
+			// B enters its own preflight only once A has claimed its parked
+			// listing, so the two route deterministically.
+			go func() {
+				<-aListingCalled
+				bDone <- s.SetModel("", "glm/glm-test")
+			}()
+			return agenttest.CommunicateResponse(true, "first turn done")
+		},
+		func(llm.Request) llm.Response { return agenttest.CommunicateResponse(true, "queued turn done") },
+	})
+	serveSessionWithMutationStore(t, s)
+	queueOneMutation(t, s, "cm-late-older-pick", "the queued message")
+	// The boundary hook is the rendezvous: B has stored by now, so releasing
+	// A here makes A the late arrival. The content B cannot carry is added
+	// before A finishes, so it is settled history when the boundary runs.
+	hookOnce := make(chan struct{}, 1)
+	updateSessionTestConfig(s, func(cfg *testConfig) {
+		cfg.afterCommunicateBoundary = func(*Session) {
+			select {
+			case hookOnce <- struct{}{}:
+				if err := <-bDone; err != nil {
+					t.Errorf("newer pick: %v", err)
+				}
+				s.appendTurn(schema.TurnAssistant, doc.Message)
+				close(releaseA)
+				if err := <-aDone; err != nil {
+					t.Errorf("older pick: %v", err)
+				}
+			default:
+			}
+		}
+	})
+
+	if _, err := s.ProcessInput(context.Background(), "first message", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+
+	requests := openaiAdapter.Requests()
+	if len(requests) != 2 {
+		t.Fatalf("model requests = %d, want the first turn and the drained queued message (2)", len(requests))
+	}
+	if requests[1].Model != "gpt-5.4" {
+		t.Fatalf("the queued message ran on model %q; the newer pick fails its deferred history check, so the older still-queued pick must apply (%q)", requests[1].Model, "gpt-5.4")
+	}
+	if got := s.Profile().Model(); got != "gpt-5.4" {
+		t.Fatalf("selected model = %q; the older pick must be selected once the newer one is rejected (%q)", got, "gpt-5.4")
+	}
+}
+
+// TestBusyRequeueDoesNotCancelAnOlderPickItMightStillFail pins the re-queue's
+// acceptance rule: a pick that finds a turn in flight queues for that turn's
+// boundary, where the history check runs again against what the turn appended.
+// Queuing therefore must not mark the pick accepted, or it cancels an older
+// pick that would still have been valid.
+func TestBusyRequeueDoesNotCancelAnOlderPickItMightStillFail(t *testing.T) {
+	dir := t.TempDir()
+	openaiAdapter := &gatedListingAdapter{name: "openai"}
+	glmAdapter := &gatedListingAdapter{name: "glm"}
+	s := newSession(t,
+		withAdapter(openaiAdapter),
+		withAdapter(glmAdapter),
+		withDir(dir),
+		withConfig(SessionConfig{
+			StateDir:         dir,
+			MaxSubagentDepth: 1,
+			ResolveProfile:   testResolver,
+			testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+		}))
+	doc := documentTurn()
+	doc.Message.Role = llm.RoleAssistant
+	if len(model.UnrepresentableHistoryKinds([]schema.Turn{doc}, registry.ProtocolOpenAIChat)) == 0 {
+		t.Fatal("pre-condition: a non-user document must be unrepresentable for B's target")
+	}
+
+	releaseB, releaseA := make(chan struct{}), make(chan struct{})
+	bListingCalled, aListingCalled := make(chan struct{}, 1), make(chan struct{}, 1)
+	glmAdapter.models = []func() ([]registry.Model, error){
+		func() ([]registry.Model, error) {
+			bListingCalled <- struct{}{}
+			<-releaseB
+			return []registry.Model{{ID: "glm-test"}}, nil
+		},
+	}
+	openaiAdapter.models = []func() ([]registry.Model, error){
+		func() ([]registry.Model, error) {
+			aListingCalled <- struct{}{}
+			<-releaseA
+			return []registry.Model{{ID: "gpt-5.2"}, {ID: "gpt-5.4"}}, nil
+		},
+	}
+
+	// Both picks are admitted at rest, before any turn runs, so each takes the
+	// at-rest path and reaches the busy re-queue once the turn starts. A is
+	// admitted first, so it owns the older issue; B is admitted second and
+	// finishes first, which is the interleaving the re-queue rule is about.
+	bDone, aDone := make(chan error, 1), make(chan error, 1)
+	go func() { aDone <- s.SetModel("", "gpt-5.4") }()
+	<-aListingCalled
+	go func() { bDone <- s.SetModel("", "glm/glm-test") }()
+	<-bListingCalled
+
+	openaiAdapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response {
+			// The turn is in flight now: release B, which re-queues, adding
+			// history the boundary's check will reject.
+			close(releaseB)
+			if err := <-bDone; err != nil {
+				t.Errorf("newer pick: %v", err)
+			}
+			s.appendTurn(schema.TurnAssistant, doc.Message)
+			// Then release A: it finds a turn in flight and re-queues too.
+			close(releaseA)
+			if err := <-aDone; err != nil {
+				t.Errorf("older pick: %v", err)
+			}
+			return agenttest.CommunicateResponse(true, "first turn done")
+		},
+		func(llm.Request) llm.Response { return agenttest.CommunicateResponse(true, "queued turn done") },
+	})
+	serveSessionWithMutationStore(t, s)
+	queueOneMutation(t, s, "cm-busy-requeue", "the queued message")
+
+	if _, err := s.ProcessInput(context.Background(), "first message", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+
+	requests := openaiAdapter.Requests()
+	if len(requests) != 2 {
+		t.Fatalf("model requests = %d, want the first turn and the drained queued message (2)", len(requests))
+	}
+	if requests[1].Model != "gpt-5.4" {
+		t.Fatalf("the queued message ran on model %q; the re-queued newer pick fails its deferred history check, so the older re-queued pick must apply (%q)", requests[1].Model, "gpt-5.4")
+	}
+	if got := s.Profile().Model(); got != "gpt-5.4" {
+		t.Fatalf("selected model = %q; the older pick must be selected once the newer one is rejected (%q)", got, "gpt-5.4")
+	}
+}
+
+// TestRejectedPickDoesNotCancelAnEarlierQueuedPick pins the watermark's
+// acceptance rule: a pick that fails validation (here, an unresolvable ref)
+// must not advance it, or the switch queued before it would drop as superseded
+// at the boundary.
+func TestRejectedPickDoesNotCancelAnEarlierQueuedPick(t *testing.T) {
+	dir := t.TempDir()
+	listModels := attemptRecordingLiveModels("openai", "gpt-5.2", "gpt-5.4")
+	adapter := &fakeAdapter{
+		name:       "openai",
+		liveModels: func(ctx context.Context) ([]registry.Model, error) { return listModels(ctx) },
+	}
+	s := newSession(t, withAdapter(adapter), withDir(dir), withConfig(SessionConfig{
+		StateDir:         dir,
+		MaxSubagentDepth: 1,
+		testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+	}))
+	adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response {
+			if err := s.SetModel("", "gpt-5.4"); err != nil {
+				t.Errorf("accepted pick: %v", err)
+			}
+			if err := s.SetModel("", "bogus/no-such-model"); err == nil {
+				t.Error("the bogus pick was accepted; its validation must fail")
+			}
+			return agenttest.CommunicateResponse(true, "first turn done")
+		},
+		func(llm.Request) llm.Response { return agenttest.CommunicateResponse(true, "queued turn done") },
+	})
+	serveSessionWithMutationStore(t, s)
+	queueOneMutation(t, s, "cm-rejected-pick", "the queued message")
+
+	if _, err := s.ProcessInput(context.Background(), "first message", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+
+	requests := adapter.Requests()
+	if len(requests) != 2 {
+		t.Fatalf("model requests = %d, want the first turn and the drained queued message (2)", len(requests))
+	}
+	if requests[1].Model != "gpt-5.4" {
+		t.Fatalf("the queued message ran on model %q; a rejected later pick must not cancel the accepted queued switch (%q)", requests[1].Model, "gpt-5.4")
+	}
+}
+
+// TestSupersededLoopTopApplicationAppliesTheNewerQueuedPick pins the loop's
+// re-drain: when the pending application the loop popped is superseded while
+// it refetches, the newer pick queued in the meantime must still apply before
+// the turn the loop is about to admit.
+func TestSupersededLoopTopApplicationAppliesTheNewerQueuedPick(t *testing.T) {
+	dir := t.TempDir()
+	adapter := &gatedListingAdapter{name: "openai"}
+	releaseLoopFetch := make(chan struct{})
+	loopFetchCalled := make(chan struct{}, 1)
+	s := newSession(t, withAdapter(adapter), withDir(dir), withConfig(SessionConfig{
+		StateDir:         dir,
+		MaxSubagentDepth: 1,
+		testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+	}))
+	adapter.models = []func() ([]registry.Model, error){
+		// The queued pick's preflight fails open, so the loop-top application
+		// must refetch.
+		func() ([]registry.Model, error) { return nil, errors.New("pick-time listing unavailable") },
+		// The loop-top refetch, parked while the newer pick queues.
+		func() ([]registry.Model, error) {
+			loopFetchCalled <- struct{}{}
+			<-releaseLoopFetch
+			return nil, errors.New("loop listing unavailable")
+		},
+		// The newer pick's preflight.
+		func() ([]registry.Model, error) { return nil, errors.New("newer pick listing unavailable") },
+	}
+	adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response {
+			if err := s.SetModel("", "gpt-5.4"); err != nil {
+				t.Errorf("queued pick: %v", err)
+			}
+			return agenttest.CommunicateResponse(true, "first turn done")
+		},
+		func(llm.Request) llm.Response { return agenttest.CommunicateResponse(true, "queued turn done") },
+	})
+	serveSessionWithMutationStore(t, s)
+	queueOneMutation(t, s, "cm-loop-superseded", "the queued message")
+	// While the loop-top application's refetch is parked, a newer pick queues
+	// from its own goroutine and releases the refetch once it has stored.
+	go func() {
+		<-loopFetchCalled
+		if err := s.SetModel("", "gpt-4.1-mini"); err != nil {
+			t.Errorf("newer pick: %v", err)
+		}
+		close(releaseLoopFetch)
+	}()
+
+	if _, err := s.ProcessInput(context.Background(), "first message", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+
+	requests := adapter.Requests()
+	if len(requests) != 2 {
+		t.Fatalf("model requests = %d, want the first turn and the drained queued message (2)", len(requests))
+	}
+	if requests[1].Model != "gpt-4.1-mini" {
+		t.Fatalf("the queued message ran on model %q; a newer pick queued while the loop's application refetched must apply before the turn it admits (%q)", requests[1].Model, "gpt-4.1-mini")
+	}
+}
+
+// TestCommittedSwitchPublicationsLandInCommitOrder pins the publication lock's
+// span: a queued application that committed its swap publishes before a newer
+// at-rest pick that arrives while the older application sits between its swap
+// and its publication. The newer pick's application cannot commit inside that
+// window, so both publications land - the older first, the newer last - and
+// subscribers end on the newer model without the older one ever publishing
+// over it.
+func TestCommittedSwitchPublicationsLandInCommitOrder(t *testing.T) {
+	dir := t.TempDir()
+	listModels := attemptRecordingLiveModels("openai", "gpt-5.2", "gpt-5.4", "gpt-4.1-mini")
+	adapter := &fakeAdapter{
+		name:       "openai",
+		liveModels: func(ctx context.Context) ([]registry.Model, error) { return listModels(ctx) },
+	}
+	s := newSession(t, withAdapter(adapter), withDir(dir), withConfig(SessionConfig{
+		StateDir:         dir,
+		MaxSubagentDepth: 1,
+		testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+	}))
+	adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response {
+			// The queued pick: mid-turn, so it stores and the idle tail
+			// applies it.
+			if err := s.SetModel("", "gpt-5.4"); err != nil {
+				t.Errorf("queued pick: %v", err)
+			}
+			return agenttest.CommunicateResponse(true, "first turn done")
+		},
+	})
+	// Gate the queued application between its swap and its publication: the
+	// newer pick's application then waits on the publication lock until the
+	// older application has told its story. One-shot: the newer pick's own
+	// publication passes the gate without parking.
+	releaseAPublish := make(chan struct{})
+	aPublishEntered := make(chan struct{}, 1)
+	hookOnce := make(chan struct{}, 1)
+	updateSessionTestConfig(s, func(cfg *testConfig) {
+		cfg.beforeModelSwitchPublish = func() {
+			select {
+			case hookOnce <- struct{}{}:
+				aPublishEntered <- struct{}{}
+				<-releaseAPublish
+			default:
+			}
+		}
+	})
+
+	evs, stop := captureEvents(s)
+	newerDone := make(chan error, 1)
+	go func() {
+		<-aPublishEntered
+		// Release the older application first: its publication owns the lock,
+		// and the newer pick's application waits behind it.
+		close(releaseAPublish)
+		newerDone <- s.SetModel("", "gpt-4.1-mini")
+	}()
+
+	if _, err := s.ProcessInput(context.Background(), "the only turn", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	if err := <-newerDone; err != nil {
+		t.Fatalf("newer pick: %v", err)
+	}
+	stop()
+
+	var order []string
+	for _, ev := range *evs {
+		if d, ok := ev.Data.(events.ModelChangedData); ok {
+			order = append(order, d.NewModel)
+		}
+	}
+	want := []string{"gpt-5.4", "gpt-4.1-mini"}
+	if len(order) != 2 || order[0] != want[0] || order[1] != want[1] {
+		t.Fatalf("model-changed publications = %v, want the committed switch's publication to land before the newer pick's (%v)", order, want)
+	}
+	if got := s.Profile().Model(); got != "gpt-4.1-mini" {
+		t.Fatalf("profile model = %q, want the newer pick (%q)", got, "gpt-4.1-mini")
+	}
+}
+
+// TestNewerPickReconcilesToolsAgainstTheProfileItActuallyReplaces pins the
+// commit path's transition facts: a pick classifies its switch against the
+// profile current when it validated, but commits later, and an older pick's
+// application can move the session through another provider while this one
+// sat parked in its live-listing preflight. The commit must reconcile the
+// provider-specific tools against the profile it actually replaces, so a
+// same-provider pick landing past an intervening cross-provider switch still
+// re-registers the tools that switch removed.
+func TestNewerPickReconcilesToolsAgainstTheProfileItActuallyReplaces(t *testing.T) {
+	dir := t.TempDir()
+	googleAdapter := &gatedListingAdapter{name: "google"}
+	openaiAdapter := &gatedListingAdapter{name: "openai"}
+	s := newSession(t,
+		withAdapter(googleAdapter),
+		withAdapter(openaiAdapter),
+		withProfile(newGeminiProfile("gemini-2.5-pro")),
+		withDir(dir),
+		withConfig(SessionConfig{
+			StateDir:         dir,
+			MaxSubagentDepth: 1,
+			testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+		}))
+	hasWireTool := func(name string) bool {
+		for _, td := range s.ToolDefinitions() {
+			if td.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+	if s.reg.Get("web_search") != nil {
+		t.Fatal("pre-condition: google session must not register legacy web_search function tool")
+	}
+	if !hasWireTool("run_shell_command") || hasWireTool("shell") {
+		t.Fatal("pre-condition: the session must start with google wire tool aliases")
+	}
+	// The fixture session carries no cross-instance resolver; production wires
+	// cfg.ResolveProfile to the client's registry, so wire the same here and the
+	// openai pick resolves as the cross-provider switch it is.
+	s.resolveProfile = func(ref string) (*provider.Profile, error) {
+		res, err := s.client.Resolve(ref)
+		if err != nil {
+			return nil, err
+		}
+		return provider.FromResolved(res, s.client.Registry()), nil
+	}
+	// Armed after construction: NewSession's startup resolve must not consume
+	// the picks' scripted listing calls.
+	releaseOlder, releaseNewer := make(chan struct{}), make(chan struct{})
+	olderCalled, newerCalled := make(chan struct{}, 1), make(chan struct{}, 1)
+	openaiAdapter.models = []func() ([]registry.Model, error){
+		func() ([]registry.Model, error) {
+			olderCalled <- struct{}{}
+			<-releaseOlder
+			return []registry.Model{{ID: "gpt-5.2"}}, nil
+		},
+	}
+	googleAdapter.models = []func() ([]registry.Model, error){
+		func() ([]registry.Model, error) {
+			newerCalled <- struct{}{}
+			<-releaseNewer
+			return []registry.Model{{ID: "gemini-2.5-pro"}}, nil
+		},
+	}
+
+	// The older pick (openai) is admitted first and parks in its enumeration
+	// after classifying its cross-provider switch against the google profile.
+	olderDone := make(chan error, 1)
+	go func() { olderDone <- s.SetModel("", "openai/gpt-5.2") }()
+	<-olderCalled
+	// The newer pick (google) is admitted second: it classifies itself
+	// same-provider against the still-google profile, then parks in its own
+	// enumeration. Its commit lands after the older pick's, which the
+	// acceptance watermark permits: neither application superseded the other.
+	newerDone := make(chan error, 1)
+	go func() { newerDone <- s.SetModel("", "gemini-2.5-pro") }()
+	<-newerCalled
+
+	// The older pick's enumeration returns and its commit lands while the
+	// newer pick is still parked: google -> openai, wire tools updated.
+	close(releaseOlder)
+	if err := <-olderDone; err != nil {
+		t.Fatalf("older pick: %v", err)
+	}
+	if !hasWireTool("shell") || hasWireTool("run_shell_command") {
+		t.Fatal("pre-condition: the intervening openai switch must update wire tool aliases")
+	}
+
+	// The newer pick's enumeration returns and its commit lands on the openai
+	// profile: the transition it actually replaces is openai -> google, and
+	// the google wire tool aliases must be restored.
+	close(releaseNewer)
+	if err := <-newerDone; err != nil {
+		t.Fatalf("newer pick: %v", err)
+	}
+	if !hasWireTool("run_shell_command") || hasWireTool("shell") {
+		t.Fatal("google wire tool aliases missing after a same-provider pick landed past an intervening cross-provider switch")
+	}
+	if got := s.Profile().Model(); got != "gemini-2.5-pro" {
+		t.Fatalf("profile model = %q; the newer pick must own the outcome (%q)", got, "gemini-2.5-pro")
+	}
+}
+
+// TestACommittedSwitchPublishesEvenWhenANewerQueuedPickLaterFails pins the
+// publication contract behind supersession: a newer pick can queue while an
+// older switch is committing, and that queued pick can still fail its deferred
+// validation at the boundary it was waiting for. Suppressing an already
+// committed switch's publication because a newer pick queued would then leave
+// the session running a model no marker or event ever named - subscribers
+// keep showing the previous model with nothing to correct them. A switch that
+// has committed its swap must publish; supersession belongs before the swap,
+// never after it.
+func TestACommittedSwitchPublishesEvenWhenANewerQueuedPickLaterFails(t *testing.T) {
+	dir := t.TempDir()
+	openaiAdapter := &fakeAdapter{
+		name: "openai",
+		liveModels: func(context.Context) ([]registry.Model, error) {
+			return []registry.Model{{ID: "gpt-5.2"}, {ID: "gpt-5.4"}}, nil
+		},
+	}
+	glmAdapter := &fakeAdapter{
+		name: "glm",
+		liveModels: func(context.Context) ([]registry.Model, error) {
+			return []registry.Model{{ID: "glm-test"}}, nil
+		},
+	}
+	s := newSession(t,
+		withAdapter(openaiAdapter),
+		withAdapter(glmAdapter),
+		withDir(dir),
+		withConfig(SessionConfig{
+			StateDir:         dir,
+			MaxSubagentDepth: 1,
+			ResolveProfile:   testResolver,
+			testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+		}))
+	// Pre-condition: the newer queued pick's target must fail the deferred
+	// history check. OpenAIChat carries USER documents as file parts (#5485)
+	// but still drops non-user ones, so the seeded history carries an
+	// assistant-role document.
+	doc := documentTurn()
+	doc.Message.Role = llm.RoleAssistant
+	if len(model.UnrepresentableHistoryKinds([]schema.Turn{doc}, registry.ProtocolOpenAIChat)) == 0 {
+		t.Fatal("pre-condition: a non-user document must be unrepresentable for the queued pick's OpenAIChat target")
+	}
+	s.appendTurn(schema.TurnAssistant, doc.Message)
+
+	releaseAPublish := make(chan struct{})
+	aPublishEntered := make(chan struct{}, 1)
+	hookOnce := make(chan struct{}, 1)
+	updateSessionTestConfig(s, func(cfg *testConfig) {
+		cfg.beforeModelSwitchPublish = func() {
+			select {
+			case hookOnce <- struct{}{}:
+				aPublishEntered <- struct{}{}
+				<-releaseAPublish
+			default:
+			}
+		}
+	})
+	openaiAdapter.setSteps([]func(llm.Request) llm.Response{
+		// Turn 1: pick A mid-turn; the pick queues for this turn's boundary.
+		func(llm.Request) llm.Response {
+			if err := s.SetModel("", "gpt-5.4"); err != nil {
+				t.Errorf("mid-turn pick of A: %v", err)
+			}
+			return agenttest.CommunicateResponse(true, "first turn done")
+		},
+		func(llm.Request) llm.Response { return agenttest.CommunicateResponse(true, "queued turn done") },
+	})
+	// Serve the session through this test's own lossless consumer: one drain
+	// owns the events, so nothing races the capture for them.
+	var evMu sync.Mutex
+	evs := []events.SessionEvent{}
+	drained := make(chan struct{})
+	s.ConsumeEventsLossless(func(ev events.SessionEvent) {
+		evMu.Lock()
+		evs = append(evs, ev)
+		evMu.Unlock()
+	}, func() { close(drained) })
+	if err := s.ensureClientMutationStore(); err != nil {
+		t.Fatalf("ensureClientMutationStore: %v", err)
+	}
+	queueOneMutation(t, s, "cm-committed-publish", "the message queued behind the first turn")
+
+	// The RPC-side goroutine: while A's application sits between its swap and
+	// its publication, the newer pick arrives and queues for the next
+	// boundary. One-shot hook: A's own publication is the one parked.
+	go func() {
+		<-aPublishEntered
+		if err := s.SetModel("", "glm/glm-test"); err != nil {
+			t.Errorf("queued pick of B: %v", err)
+		}
+		close(releaseAPublish)
+	}()
+
+	// The one input drains turn 1, applies A at the boundary (parked, then
+	// released past B's queueing), runs the queued message on A's model, and
+	// at its tail pops B - whose deferred history check fails there, so the
+	// pick is dropped with a warning, not a switch.
+	if _, err := s.ProcessInput(context.Background(), "the first message", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	s.Close()
+	<-drained
+
+	var last events.ModelChangedData
+	sawModelChanged := false
+	var nextModel []events.NextModelChangedData
+	evMu.Lock()
+	for _, ev := range evs {
+		if d, ok := ev.Data.(events.ModelChangedData); ok {
+			last = d
+			sawModelChanged = true
+		}
+		if d, ok := ev.Data.(events.NextModelChangedData); ok {
+			nextModel = append(nextModel, d)
+		}
+	}
+	evMu.Unlock()
+	if !sawModelChanged || last.NewModel != "gpt-5.4" {
+		t.Fatalf("the last thread/model/changed named %q (seen any = %t); the session runs the committed switch's model %q even though the newer queued pick failed its deferred history check, so the committed switch's publication must not be suppressed", last.NewModel, sawModelChanged, "gpt-5.4")
+	}
+	if got := s.Profile().Model(); got != "gpt-5.4" {
+		t.Fatalf("profile model = %q, want the committed switch's model %q; the failed queued pick must not swap", got, "gpt-5.4")
+	}
+	// The acceptance publications must keep a subscriber's label truthful
+	// throughout: A's pick is announced when it queues, B's pick is announced
+	// when it queues, A's commit re-asserts B (the commit frame names the model
+	// the session runs now, so the newer accepted pick must follow it), and
+	// B's deferred rejection must retract its announcement back to the model
+	// the session actually runs — the last acceptance names A again, never B,
+	// so no surface keeps showing a pick that failed.
+	wantNext := []struct{ provider, model string }{
+		{"openai", "gpt-5.4"},
+		{"glm", "glm-test"},
+		{"glm", "glm-test"},
+		{"openai", "gpt-5.4"},
+	}
+	if len(nextModel) != len(wantNext) {
+		t.Fatalf("next-model announcements = %+v, want %d: A accepted, B accepted, B re-asserted at A's commit, B's failed deferred check reverting to A", nextModel, len(wantNext))
+	}
+	for i, want := range wantNext {
+		if nextModel[i].Provider != want.provider || nextModel[i].Model != want.model {
+			t.Fatalf("next-model announcement %d = %s/%s, want %s/%s", i, nextModel[i].Provider, nextModel[i].Model, want.provider, want.model)
+		}
+	}
+	// Commit-relative order: B's acceptance precedes A's commit publication,
+	// and the re-assertion follows it - the commit frame names the model the
+	// session runs now, so the re-assertion is what keeps a subscriber's
+	// label from resting on the committed model until B's own boundary.
+	evMu.Lock()
+	bAccept, aCommit, bReassert := -1, -1, -1
+	for i, ev := range evs {
+		if d, ok := ev.Data.(events.NextModelChangedData); ok && d.Model == "glm-test" {
+			if bAccept < 0 {
+				bAccept = i
+			} else if aCommit >= 0 && bReassert < 0 {
+				bReassert = i
+			}
+		}
+		if d, ok := ev.Data.(events.ModelChangedData); ok && d.NewModel == "gpt-5.4" {
+			aCommit = i
+		}
+	}
+	evMu.Unlock()
+	if bAccept < 0 || aCommit <= bAccept || bReassert <= aCommit {
+		t.Fatalf("commit-relative order = B accepted at %d, A committed at %d, B re-asserted at %d; the acceptance must precede the commit that would bury it and the re-assertion must follow that commit", bAccept, aCommit, bReassert)
+	}
+}
+
+// stagedLadderProtocol is an instance whose live listing names the target's
+// effort tiers only from its second listing on: the session's startup capture
+// saw the model reason without naming tiers, and the pick's own fetch is what
+// carries them. The listing must run through the transport protocol - a
+// registered adapter override's rows are never applied to the registry's live
+// layer - for the tiers to reach a later resolve. The transport stubs come
+// from windowListingProtocol; only the staged ListModels is this test's own.
+type stagedLadderProtocol struct {
+	windowListingProtocol
+	instance string
+	mu       sync.Mutex
+	calls    int
+}
+
+func (p *stagedLadderProtocol) ListModels(_ context.Context, res registry.Resolved) ([]registry.Model, error) {
+	if res.Instance != p.instance {
+		return []registry.Model{{ID: "gpt-launch"}}, nil
+	}
+	p.mu.Lock()
+	p.calls++
+	call := p.calls
+	p.mu.Unlock()
+	if call < 2 {
+		return []registry.Model{{ID: "gpt-tier", Caps: registry.Caps{Reasoning: new(true)}}}, nil
+	}
+	return []registry.Model{{ID: "gpt-tier", Caps: registry.Caps{Reasoning: new(true), EffortValues: []string{"low", "high"}}}}, nil
+}
+
+// newStagedLadderProtocol returns the id's registered ladder protocol,
+// resetting its listing counter for a repeated test run, or registers a new
+// one serving instance.
+func newStagedLadderProtocol(id, instance string) *stagedLadderProtocol {
+	if existing, ok := llm.ProtocolFor(id); ok {
+		p, ok := existing.(*stagedLadderProtocol)
+		if !ok {
+			panic("staged ladder protocol registered with another type")
+		}
+		p.mu.Lock()
+		p.calls = 0
+		p.mu.Unlock()
+		return p
+	}
+	p := &stagedLadderProtocol{instance: instance}
+	p.id = id
+	llm.RegisterProtocol(p)
+	return p
+}
+
+func (p *stagedLadderProtocol) listingCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.calls
+}
+
+// TestQueuedPickAnnouncementCarriesTheLiveListedReasoningLadder pins the
+// acceptance against the profile the pick-time enumeration enriched: the
+// target's static registry row reasons but names no effort tiers, and the
+// instance's live listing is the only place the tiers appear. The acceptance
+// must publish the enriched ladder - what the boundary's commit frame already
+// carries - or the composer's effort ladder is empty between the pick and its
+// boundary.
+func TestQueuedPickAnnouncementCarriesTheLiveListedReasoningLadder(t *testing.T) {
+	const protocolID = "test-proto-agent-queue-ladder"
+	proto := newStagedLadderProtocol(protocolID, "lunaroute")
+	dir := t.TempDir()
+	r, err := registry.Load(
+		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
+		registry.WithStateRoot(t.TempDir()),
+		registry.WithEnv(func(string) (string, bool) { return "", false }),
+		registry.WithInstances(map[string]registry.Provider{
+			"home": {
+				Base: "openai-compatible", APIKey: "test",
+				Transport: registry.Transport{BaseURL: "https://home.example.com/v1"},
+				Models:    map[string]registry.Model{"gpt-launch": {}},
+			},
+			"lunaroute": {
+				Base: "openai-compatible", APIKey: "test",
+				Transport: registry.Transport{BaseURL: "https://lunaroute.example.com/v1"},
+				Protocol:  protocolID,
+				Models: map[string]registry.Model{
+					// The static row reasons but names no ladder; only the
+					// instance's live listing carries the tiers.
+					"gpt-tier": {Caps: registry.Caps{Reasoning: new(true)}},
+				},
+			},
+		}),
+	)
+	if err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+	client := llm.NewClient(llm.WithRegistry(r))
+	homeAdapter := &fakeAdapter{
+		name:       "home",
+		liveModels: func(context.Context) ([]registry.Model, error) { return []registry.Model{{ID: "gpt-launch"}}, nil },
+	}
+	client.Register(homeAdapter)
+	// Every other instance gets a scripted adapter so the session's startup
+	// enumeration stays offline; lunaroute keeps none, so its listings run
+	// through the staged transport protocol.
+	for _, inst := range r.Instances() {
+		if inst.Name != "home" && inst.Name != "lunaroute" {
+			client.Register(&fakeAdapter{name: inst.Name})
+		}
+	}
+	launch, err := provider.Resolve(r, "home/gpt-launch")
+	if err != nil {
+		t.Fatalf("launch profile: %v", err)
+	}
+	s := newSession(t,
+		withClient(client),
+		withProfile(launch),
+		withDir(dir),
+		withConfig(SessionConfig{
+			StateDir:         dir,
+			MaxSubagentDepth: 1,
+			ResolveProfile: func(ref string) (*provider.Profile, error) {
+				return provider.Resolve(r, ref)
+			},
+			testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+		}))
+	var pickUsage ContextMetrics
+	var pickPressure float64
+	homeAdapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response {
+			if err := s.SetModel("", "lunaroute/gpt-tier"); err != nil {
+				t.Errorf("mid-turn pick: %v", err)
+			}
+			// Sampled in the same step as the pick: the acceptance frame
+			// describes this same session state, so what thread/read would
+			// answer here is what the frame must carry.
+			pickUsage, pickPressure = s.ContextStatus()
+			return agenttest.CommunicateResponse(true, "first turn done")
+		},
+	})
+
+	var evMu sync.Mutex
+	evs := []events.SessionEvent{}
+	drained := make(chan struct{})
+	s.ConsumeEventsLossless(func(ev events.SessionEvent) {
+		evMu.Lock()
+		evs = append(evs, ev)
+		evMu.Unlock()
+	}, func() { close(drained) })
+	if _, err := s.ProcessInput(context.Background(), "the only turn", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	s.Close()
+	<-drained
+
+	var acceptance *events.NextModelChangedData
+	evMu.Lock()
+	for _, ev := range evs {
+		if d, ok := ev.Data.(events.NextModelChangedData); ok {
+			acceptance = &d
+		}
+	}
+	evMu.Unlock()
+	if acceptance == nil {
+		t.Fatal("no acceptance announcement for the queued pick")
+	}
+	if acceptance.Provider != "lunaroute" || acceptance.Model != "gpt-tier" {
+		t.Fatalf("acceptance = %s/%s, want lunaroute/gpt-tier", acceptance.Provider, acceptance.Model)
+	}
+	if len(acceptance.ReasoningEffortLevels) != 2 || acceptance.ReasoningEffortLevels[0] != "low" || acceptance.ReasoningEffortLevels[1] != "high" {
+		t.Fatalf("acceptance ladder = %v, want the live listing's [low high]", acceptance.ReasoningEffortLevels)
+	}
+	// The frame's context figures are the status sample's for this same
+	// state: a subscriber's meter and thread/read must never disagree about
+	// the running model's context.
+	if acceptance.ContextUsed != pickUsage.Used ||
+		acceptance.ContextWindow != pickUsage.Window ||
+		acceptance.ContextPressure != pickPressure ||
+		acceptance.ContextAssumed != pickUsage.Assumed ||
+		acceptance.CompactionThreshold != pickUsage.CompactionThreshold {
+		t.Fatalf("acceptance context = used %d window %d pressure %.4f assumed %t threshold %d, want the status sample's used %d window %d pressure %.4f assumed %t threshold %d",
+			acceptance.ContextUsed, acceptance.ContextWindow, acceptance.ContextPressure, acceptance.ContextAssumed, acceptance.CompactionThreshold,
+			pickUsage.Used, pickUsage.Window, pickPressure, pickUsage.Assumed, pickUsage.CompactionThreshold)
+	}
+	if got := proto.listingCount(); got < 2 {
+		t.Fatalf("lunaroute listed %d times, want the pick's fetch among them", got)
+	}
+}
+
+// TestRejectedDeferredPickDoesNotCancelAnEarlierValidPick pins the ordering in
+// issue #6621: pick A is valid, pick B is later and fails only the boundary's
+// deferred history check. B's rejection must not take A's accepted choice with
+// it.
+//
+// The pair is the whole matrix the store and the commit check must agree on:
+//   - valid then invalid: A applies even though B was picked later.
+//   - invalid then valid: B's rejection leaves nothing queued, so A applies.
+//
+// The assertions are behavioral: the model each turn actually ran on and the
+// session's selected model. B's pick is shown to pass pick-time validation
+// (SetModel returns nil for it) while its target cannot carry the settled
+// history, so the only place it can fail is the boundary - which is the path
+// that used to cancel A.
+func TestRejectedDeferredPickDoesNotCancelAnEarlierValidPick(t *testing.T) {
+	t.Run("valid then invalid", func(t *testing.T) {
+		dir := t.TempDir()
+		listModels := attemptRecordingLiveModels("openai", "gpt-5.2", "gpt-5.4")
+		openaiAdapter := &fakeAdapter{
+			name:       "openai",
+			liveModels: func(ctx context.Context) ([]registry.Model, error) { return listModels(ctx) },
+		}
+		glmAdapter := &fakeAdapter{
+			name: "glm",
+			liveModels: func(context.Context) ([]registry.Model, error) {
+				return []registry.Model{{ID: "glm-test"}}, nil
+			},
+		}
+		s := newSession(t,
+			withAdapter(openaiAdapter),
+			withAdapter(glmAdapter),
+			withDir(dir),
+			withConfig(SessionConfig{
+				StateDir:         dir,
+				MaxSubagentDepth: 1,
+				ResolveProfile:   testResolver,
+				testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+			}))
+		// B's target speaks the Chat protocol, which cannot carry a non-user
+		// document, while A's target (OpenAI Responses) can. That asymmetry is
+		// what makes B fail at the boundary and A survive it.
+		doc := documentTurn()
+		doc.Message.Role = llm.RoleAssistant
+		if len(model.UnrepresentableHistoryKinds([]schema.Turn{doc}, registry.ProtocolOpenAIChat)) == 0 {
+			t.Fatal("pre-condition: a non-user document must be unrepresentable for B's target")
+		}
+		if got := len(model.UnrepresentableHistoryKinds([]schema.Turn{doc}, NewOpenAIProfile("gpt-5.4").Protocol())); got != 0 {
+			t.Fatalf("pre-condition: A's target must carry the document, got %d offending kinds", got)
+		}
+
+		openaiAdapter.setSteps([]func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response {
+				// A is valid: it resolves, passes membership, and queues.
+				if err := s.SetModel("", "gpt-5.4"); err != nil {
+					t.Errorf("valid pick: %v", err)
+				}
+				// The content B cannot carry arrives after A queued, so only
+				// B's deferred check sees it.
+				s.appendTurn(schema.TurnAssistant, doc.Message)
+				// B passes pick-time resolution and membership; only the
+				// boundary rejects it.
+				if err := s.SetModel("", "glm/glm-test"); err != nil {
+					t.Errorf("B must pass pick-time validation and fail only at the boundary, got: %v", err)
+				}
+				return agenttest.CommunicateResponse(true, "first turn done")
+			},
+			func(llm.Request) llm.Response { return agenttest.CommunicateResponse(true, "queued turn done") },
+		})
+		serveSessionWithMutationStore(t, s)
+		queueOneMutation(t, s, "cm-valid-then-invalid", "the queued message")
+
+		if _, err := s.ProcessInput(context.Background(), "first message", nil); err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+
+		requests := openaiAdapter.Requests()
+		if len(requests) != 2 {
+			t.Fatalf("model requests = %d, want the first turn and the drained queued message (2)", len(requests))
+		}
+		if requests[1].Model != "gpt-5.4" {
+			t.Fatalf("the queued message ran on model %q; the rejected later pick must not cancel the earlier valid pick (%q)", requests[1].Model, "gpt-5.4")
+		}
+		if got := s.Profile().Model(); got != "gpt-5.4" {
+			t.Fatalf("selected model = %q after the later pick's deferred rejection; the earlier valid pick must still be selected (%q)", got, "gpt-5.4")
+		}
+	})
+
+	t.Run("invalid then valid", func(t *testing.T) {
+		dir := t.TempDir()
+		listModels := attemptRecordingLiveModels("openai", "gpt-5.2", "gpt-5.4")
+		openaiAdapter := &fakeAdapter{
+			name:       "openai",
+			liveModels: func(ctx context.Context) ([]registry.Model, error) { return listModels(ctx) },
+		}
+		s := newSession(t,
+			withAdapter(openaiAdapter),
+			withDir(dir),
+			withConfig(SessionConfig{
+				StateDir:         dir,
+				MaxSubagentDepth: 1,
+				testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+			}))
+		openaiAdapter.setSteps([]func(llm.Request) llm.Response{
+			func(llm.Request) llm.Response {
+				if err := s.SetModel("", "bogus/no-such-model"); err == nil {
+					t.Error("the invalid pick was accepted; it must be rejected")
+				}
+				// The rejection must not change the selection on its own.
+				if got := s.Profile().Model(); got != "gpt-5.2" {
+					t.Fatalf("the rejected pick changed the selected model to %q; a rejection selects nothing (%q)", got, "gpt-5.2")
+				}
+				if err := s.SetModel("", "gpt-5.4"); err != nil {
+					t.Errorf("the valid pick after a rejection: %v", err)
+				}
+				return agenttest.CommunicateResponse(true, "first turn done")
+			},
+			func(llm.Request) llm.Response { return agenttest.CommunicateResponse(true, "queued turn done") },
+		})
+		serveSessionWithMutationStore(t, s)
+		queueOneMutation(t, s, "cm-invalid-then-valid", "the queued message")
+
+		if _, err := s.ProcessInput(context.Background(), "first message", nil); err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+
+		requests := openaiAdapter.Requests()
+		if len(requests) != 2 {
+			t.Fatalf("model requests = %d, want the first turn and the drained queued message (2)", len(requests))
+		}
+		if requests[1].Model != "gpt-5.4" {
+			t.Fatalf("the queued message ran on model %q; the valid pick after a rejection must apply (%q)", requests[1].Model, "gpt-5.4")
+		}
+		if got := s.Profile().Model(); got != "gpt-5.4" {
+			t.Fatalf("selected model = %q, want the later valid pick (%q)", got, "gpt-5.4")
+		}
+	})
+}
+
+// TestSetModelDropsWhenSessionStartsClosingDuringListing pins the commit
+// window after a pick's live listing: a session that starts closing while the
+// listing is in flight keeps its model, and the pick is not an error.
+func TestSetModelDropsWhenSessionStartsClosingDuringListing(t *testing.T) {
+	t.Parallel()
+	adapter := &gatedListingAdapter{name: "openai"}
+	s := newSession(t, withAdapter(adapter))
+	// Armed after construction so NewSession's own startup listing does not
+	// consume the gate.
+	listingEntered := make(chan struct{})
+	releaseListing := make(chan struct{})
+	adapter.models = []func() ([]registry.Model, error){
+		func() ([]registry.Model, error) {
+			close(listingEntered)
+			<-releaseListing
+			return []registry.Model{{ID: "gpt-5.4"}}, nil
+		},
+	}
+	before := s.currentProfile().Model()
+
+	pickDone := make(chan error, 1)
+	go func() { pickDone <- s.SetModel("", "gpt-5.4") }()
+	<-listingEntered
+	s.mu.Lock()
+	s.closing = true
+	s.mu.Unlock()
+	close(releaseListing)
+
+	if err := <-pickDone; err != nil {
+		t.Fatalf("SetModel on a closing session: %v", err)
+	}
+	if got := s.currentProfile().Model(); got != before {
+		t.Fatalf("closing session changed model from %q to %q", before, got)
+	}
 }

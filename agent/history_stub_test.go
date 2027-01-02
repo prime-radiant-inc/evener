@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -19,12 +20,16 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/sessionlog"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/transcriptview"
+	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/task"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -2121,5 +2126,1193 @@ func BenchmarkPrepareModelRequestHistoryStubMemo(b *testing.B) {
 				prepareRequestHistoryRound(b, s)
 			}
 		})
+	}
+}
+
+// snapshotFakeAdapter is a minimal adapter for session restore and auto-save tests.
+type snapshotFakeAdapter struct {
+	name string
+	// liveModels, when set, scripts the adapter's llm.LiveModelLister
+	// listing; an unscripted fake cannot list models at all.
+	liveModels func(ctx context.Context) ([]registry.Model, error)
+
+	mu       sync.Mutex
+	requests []llm.Request
+}
+
+func (a *snapshotFakeAdapter) Name() string { return a.name }
+
+// LiveModels implements llm.LiveModelLister when a test scripts a listing.
+func (a *snapshotFakeAdapter) LiveModels(ctx context.Context) ([]registry.Model, error) {
+	if a.liveModels == nil {
+		return nil, errors.New("snapshot fake adapter does not list models")
+	}
+	return a.liveModels(ctx)
+}
+func (a *snapshotFakeAdapter) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
+	_ = ctx
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.requests = append(a.requests, req)
+	return wrapCommunicateResponse(llm.Response{Provider: a.name, Model: req.Model, Message: llm.Assistant("restored response")}), nil
+}
+func (a *snapshotFakeAdapter) Stream(ctx context.Context, req llm.Request) (llm.Stream, error) {
+	return nil, llm.ErrStreamUnsupported
+}
+func (a *snapshotFakeAdapter) Requests() []llm.Request {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]llm.Request{}, a.requests...)
+}
+
+func TestSession_AutoSave_WritesMetaAfterProcessInput(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	c := llm.NewClient()
+	c.Register(&snapshotFakeAdapter{name: "openai"})
+
+	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		MaxToolRoundsPerInput: 200,
+		StateDir:              dir,
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+
+	// Drain events to prevent channel blocking.
+	drainSessionEvents(sess)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	_, err = sess.ProcessInput(ctx, "hello", nil)
+	if err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	sess.Close()
+
+	// A meta file should exist (not a full snapshot).
+	list, err := schema.ListSessionMetas(dir)
+	if err != nil {
+		t.Fatalf("ListSessionMetas: %v", err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("expected 1 saved session meta, got %d", len(list))
+	}
+	meta := list[0]
+	if meta.ID != sess.ID() {
+		t.Fatalf("saved id: got %q want %q", meta.ID, sess.ID())
+	}
+	if meta.ProfileID != "openai" {
+		t.Fatalf("profile_id: got %q want %q", meta.ProfileID, "openai")
+	}
+
+	// History should be in the transcript, not the meta.
+	tpath := schema.SessionTranscriptPath(dir, sess.ID())
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), tpath, "")
+	if err != nil {
+		t.Fatalf("transcriptview.ReadTranscript: %v", err)
+	}
+	if len(entries) < 3 {
+		t.Fatalf("expected at least 3 transcript entries, got %d", len(entries))
+	}
+	if entries[0].Turn.Kind != schema.TurnEnvironment {
+		t.Fatalf("entry[0].kind: got %q want %q", entries[0].Turn.Kind, schema.TurnEnvironment)
+	}
+	if entries[1].Turn.Kind != schema.TurnUserInput {
+		t.Fatalf("entry[1].kind: got %q want %q", entries[1].Turn.Kind, schema.TurnUserInput)
+	}
+	if entries[2].Turn.Kind != schema.TurnAssistant {
+		t.Fatalf("entry[2].kind: got %q want %q", entries[2].Turn.Kind, schema.TurnAssistant)
+	}
+}
+
+func TestSession_AutoSave_PersistsToolResults(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	c := llm.NewClient()
+	comm := communicateCall("c1", "done")
+	c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response {
+		return agenttest.ToolCallResponse(comm)
+	}))
+
+	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		MaxToolRoundsPerInput: 200,
+		StateDir:              dir,
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	drainSessionEvents(sess)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	out, err := sess.ProcessInput(ctx, "hello", nil)
+	if err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	if strings.TrimSpace(out) != "done" {
+		t.Fatalf("ProcessInput returned %q, want %q", out, "done")
+	}
+	sess.Close()
+
+	// Meta file should exist.
+	list, err := schema.ListSessionMetas(dir)
+	if err != nil {
+		t.Fatalf("ListSessionMetas: %v", err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("expected 1 saved session meta, got %d", len(list))
+	}
+
+	// Tool results should be in the transcript.
+	tpath := schema.SessionTranscriptPath(dir, sess.ID())
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), tpath, "")
+	if err != nil {
+		t.Fatalf("transcriptview.ReadTranscript: %v", err)
+	}
+
+	pendingToolCalls := map[string]struct{}{}
+	seenToolResult := false
+	for _, entry := range entries {
+		for _, part := range entry.Turn.Message.Content {
+			switch part.Kind {
+			case llm.ContentToolCall:
+				if part.ToolCall != nil && part.ToolCall.ID != "" {
+					pendingToolCalls[part.ToolCall.ID] = struct{}{}
+				}
+			case llm.ContentToolResult:
+				if part.ToolResult != nil && part.ToolResult.ToolCallID != "" {
+					delete(pendingToolCalls, part.ToolResult.ToolCallID)
+					if part.ToolResult.ToolCallID == "c1" {
+						seenToolResult = true
+					}
+				}
+			}
+		}
+	}
+
+	if !seenToolResult {
+		t.Fatal("expected transcript to include communicate tool_result")
+	}
+	if len(pendingToolCalls) != 0 {
+		t.Fatalf("expected no dangling tool calls in transcript, got %d", len(pendingToolCalls))
+	}
+}
+
+func TestSession_AutoSave_DoesNotPersistMidToolRound(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	c := llm.NewClient()
+	blockCall := llm.ToolCallData{
+		ID:        "block-1",
+		Name:      "block_tool",
+		Arguments: json.RawMessage(`{}`),
+	}
+	c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response {
+		return agenttest.ToolCallResponse(blockCall)
+	}, func(req llm.Request) llm.Response {
+		return agenttest.FinalResponse("done")
+	}))
+
+	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		MaxToolRoundsPerInput: 200,
+		StateDir:              dir,
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	defer sess.Close()
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	sess.registerTool("block_tool", "blocks until released", map[string]any{}, func(ctx context.Context, args any) (any, error) {
+		select {
+		case <-started:
+		default:
+			close(started)
+		}
+		<-release
+		return "ok", nil
+	})
+
+	drainSessionEvents(sess)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := sess.ProcessInput(ctx, "hello", nil)
+		done <- err
+	}()
+
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatalf("tool did not start: %v", ctx.Err())
+	}
+
+	// NewSession writes the initial meta so the hub can discover the session
+	// before any turn completes. No additional saves should happen mid-tool-round.
+	list, err := schema.ListSessionMetas(dir)
+	if err != nil {
+		t.Fatalf("ListSessionMetas: %v", err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("expected 1 meta (from session creation) before tool result, got %d", len(list))
+	}
+
+	close(release)
+
+	if err := <-done; err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+
+	list2, err := schema.ListSessionMetas(dir)
+	if err != nil {
+		t.Fatalf("ListSessionMetas after completion: %v", err)
+	}
+	if len(list2) != 1 {
+		t.Fatalf("expected 1 meta after completion, got %d", len(list2))
+	}
+
+	// Verify tool results are complete in the transcript.
+	tpath := schema.SessionTranscriptPath(dir, sess.ID())
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), tpath, "")
+	if err != nil {
+		t.Fatalf("transcriptview.ReadTranscript: %v", err)
+	}
+
+	pending := map[string]struct{}{}
+	for _, entry := range entries {
+		for _, part := range entry.Turn.Message.Content {
+			switch part.Kind {
+			case llm.ContentToolCall:
+				if part.ToolCall != nil && part.ToolCall.ID != "" {
+					pending[part.ToolCall.ID] = struct{}{}
+				}
+			case llm.ContentToolResult:
+				if part.ToolResult != nil && part.ToolResult.ToolCallID != "" {
+					delete(pending, part.ToolResult.ToolCallID)
+				}
+			}
+		}
+	}
+	if len(pending) != 0 {
+		t.Fatalf("expected no dangling tool calls in transcript, got %d", len(pending))
+	}
+}
+
+func TestRestoreSession_AutoSaveContinues(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	c := llm.NewClient()
+	c.Register(&snapshotFakeAdapter{name: "openai"})
+
+	// Phase 1: Create a new session with auto-save and process input.
+	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		MaxToolRoundsPerInput: 200,
+		StateDir:              dir,
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	drainSessionEvents(sess)
+
+	ctx := context.Background()
+	if _, err := sess.ProcessInput(ctx, "first task", nil); err != nil {
+		t.Fatalf("ProcessInput #1: %v", err)
+	}
+	sess.Close()
+
+	// Verify initial meta was saved.
+	list, err := schema.ListSessionMetas(dir)
+	if err != nil {
+		t.Fatalf("ListSessionMetas after phase 1: %v", err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("expected 1 session after phase 1, got %d", len(list))
+	}
+	initialTurnCount := list[0].TurnCount
+
+	// Verify transcript has the initial history.
+	tpath := schema.SessionTranscriptPath(dir, sess.ID())
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), tpath, "")
+	if err != nil {
+		t.Fatalf("transcriptview.ReadTranscript after phase 1: %v", err)
+	}
+	initialEntryCount := len(entries)
+	if initialEntryCount < 2 {
+		t.Fatalf("expected at least 2 transcript entries after phase 1, got %d", initialEntryCount)
+	}
+
+	// Phase 2: Restore from meta + transcript and process more input.
+	meta := list[0]
+	sess2, err := RestoreSessionFromMeta(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), meta, dir)
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMeta: %v", err)
+	}
+	drainSessionEvents(sess2)
+
+	if _, err := sess2.ProcessInput(ctx, "second task", nil); err != nil {
+		t.Fatalf("ProcessInput #2: %v", err)
+	}
+	sess2.Close()
+
+	// Verify the meta was updated with new turns.
+	list2, err := schema.ListSessionMetas(dir)
+	if err != nil {
+		t.Fatalf("ListSessionMetas after phase 2: %v", err)
+	}
+	if len(list2) != 1 {
+		t.Fatalf("expected 1 session after phase 2, got %d", len(list2))
+	}
+	if list2[0].TurnCount <= initialTurnCount {
+		t.Fatalf("turn count did not increase after resume: got %d, was %d", list2[0].TurnCount, initialTurnCount)
+	}
+
+	// Verify the transcript grew with new entries.
+	_, entries2, _, err := transcriptview.ReadTranscript(context.Background(), tpath, "")
+	if err != nil {
+		t.Fatalf("transcriptview.ReadTranscript after phase 2: %v", err)
+	}
+	if len(entries2) <= initialEntryCount {
+		t.Fatalf("transcript did not grow after resume: got %d entries, was %d", len(entries2), initialEntryCount)
+	}
+
+	// Verify the transcript has both original and new user inputs.
+	var userTexts []string
+	for _, entry := range entries2 {
+		if entry.Turn.Kind == schema.TurnUserInput {
+			userTexts = append(userTexts, entry.Turn.Message.Text())
+		}
+	}
+	if len(userTexts) < 2 {
+		t.Fatalf("expected at least 2 user turns, got %d", len(userTexts))
+	}
+	if userTexts[0] != "first task" {
+		t.Fatalf("first user text: got %q want %q", userTexts[0], "first task")
+	}
+	if userTexts[1] != "second task" {
+		t.Fatalf("second user text: got %q want %q", userTexts[1], "second task")
+	}
+}
+
+// TestMetaTurnCount_CountsModelResponses verifies that meta.json turn_count
+// reflects the number of model responses (LLM round-trips), not the number
+// of user input submissions.
+func TestRestoreSession_RestoresCheapModelRouting(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c := llm.NewClient()
+	c.Register(&snapshotFakeAdapter{name: "openai"})
+
+	// A session configured with a cross-provider cheap model persists it...
+	profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), "anthropic/claude-haiku-4-5-20251001")
+	sess, err := NewSession(c, profile, execenv.NewLocalExecutionEnvironment(dir), SessionConfig{StateDir: dir})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	drainSessionEvents(sess)
+	meta := sess.Meta()
+	sess.Close()
+	if meta.CheapModel != "anthropic/claude-haiku-4-5-20251001" {
+		t.Fatalf("meta.CheapModel = %q, want anthropic/claude-haiku-4-5-20251001", meta.CheapModel)
+	}
+
+	// ...and a resume from that meta (with a cheap-less base profile, as the hub
+	// does not re-pass the launch arg) restores the cheap routing.
+	sess2, err := RestoreSessionFromMeta(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), meta, dir)
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMeta: %v", err)
+	}
+	drainSessionEvents(sess2)
+	defer sess2.Close()
+
+	prov, model := sess2.profile.CheapModelRef()
+	if prov != "anthropic" || model != "claude-haiku-4-5-20251001" {
+		t.Fatalf("restored CheapModelRef = (%q, %q), want (anthropic, claude-haiku-4-5-20251001)", prov, model)
+	}
+}
+
+func TestMetaTurnCount_CountsModelResponses(t *testing.T) {
+	t.Parallel()
+	c := llm.NewClient()
+	callNum := 0
+	var mu sync.Mutex
+	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
+		mu.Lock()
+		callNum++
+		mu.Unlock()
+		call := llm.ToolCallData{
+			ID:        "c1",
+			Name:      "read_file",
+			Arguments: json.RawMessage(`{"file_path":"a.txt"}`),
+			Type:      "function",
+		}
+		return llm.Response{
+			Message: llm.Message{
+				Role:    llm.RoleAssistant,
+				Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}},
+			},
+			Finish: llm.FinishReason{Reason: "tool_calls"},
+		}
+	}, func(req llm.Request) llm.Response {
+		mu.Lock()
+		callNum++
+		mu.Unlock()
+		call := llm.ToolCallData{
+			ID:        "c2",
+			Name:      "read_file",
+			Arguments: json.RawMessage(`{"file_path":"b.txt"}`),
+			Type:      "function",
+		}
+		return llm.Response{
+			Message: llm.Message{
+				Role:    llm.RoleAssistant,
+				Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}},
+			},
+			Finish: llm.FinishReason{Reason: "tool_calls"},
+		}
+	}, func(req llm.Request) llm.Response {
+		mu.Lock()
+		callNum++
+		mu.Unlock()
+		return wrapCommunicateResponse(llm.Response{
+			Message: llm.Assistant("all done"),
+			Finish:  llm.FinishReason{Reason: "stop"},
+		})
+	})
+	c.Register(f)
+
+	dir := t.TempDir()
+	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir),
+		SessionConfig{StateDir: dir})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	drainSessionEvents(sess)
+
+	// One user input, but three model responses (2 tool rounds + 1 final text).
+	if _, err := sess.ProcessInput(context.Background(), "do stuff", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	sess.Close()
+
+	mu.Lock()
+	totalCalls := callNum
+	mu.Unlock()
+	if totalCalls != 3 {
+		t.Fatalf("expected 3 LLM calls, got %d", totalCalls)
+	}
+
+	// The meta.json turn_count should reflect all 3 model responses,
+	// not just 1 (the number of user inputs).
+	metas, err := schema.ListSessionMetas(dir)
+	if err != nil {
+		t.Fatalf("ListSessionMetas: %v", err)
+	}
+	if len(metas) != 1 {
+		t.Fatalf("expected 1 meta, got %d", len(metas))
+	}
+	if metas[0].TurnCount != 3 {
+		t.Fatalf("meta turn_count: got %d, want 3 (should count model responses, not user inputs)", metas[0].TurnCount)
+	}
+}
+
+func TestSessionMeta_OriginalPrompt_RoundTrip(t *testing.T) {
+	t.Parallel()
+	original := schema.SessionMeta{
+		ID:             "01TEST0001",
+		ProfileID:      "openai-gpt-5",
+		Model:          "gpt-5.2",
+		EnvInfo:        schema.EnvironmentInfo{WorkingDir: "/tmp/x"},
+		CreatedAt:      time.Date(2026, 5, 7, 14, 32, 11, 0, time.UTC),
+		UpdatedAt:      time.Date(2026, 5, 7, 14, 32, 11, 0, time.UTC),
+		TurnCount:      3,
+		OriginalPrompt: "fix the bug in handler",
+	}
+	data, err := json.Marshal(original)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if got := string(data); !strings.Contains(got, "original_prompt") || strings.Contains(got, "original_task") {
+		t.Fatalf("expected current original_prompt JSON only, got: %s", got)
+	}
+	var got schema.SessionMeta
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if got.OriginalPrompt != "fix the bug in handler" {
+		t.Fatalf("OriginalPrompt: got %q, want %q", got.OriginalPrompt, "fix the bug in handler")
+	}
+}
+
+func TestSessionMeta_NameFields_RoundTrip(t *testing.T) {
+	t.Parallel()
+	updatedAt := time.Date(2026, 5, 20, 14, 32, 11, 0, time.UTC)
+	original := schema.SessionMeta{
+		ID:            "01TEST0001",
+		Name:          "Fix Handler Bug",
+		NameSource:    "prompt",
+		NameUpdatedAt: updatedAt,
+	}
+	data, err := json.Marshal(original)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	gotJSON := string(data)
+	for _, want := range []string{"name", "name_source", "name_updated_at"} {
+		if !strings.Contains(gotJSON, want) {
+			t.Fatalf("expected %q in JSON, got: %s", want, gotJSON)
+		}
+	}
+	var got schema.SessionMeta
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if got.Name != original.Name {
+		t.Fatalf("Name: got %q, want %q", got.Name, original.Name)
+	}
+	if got.NameSource != original.NameSource {
+		t.Fatalf("NameSource: got %q, want %q", got.NameSource, original.NameSource)
+	}
+	if !got.NameUpdatedAt.Equal(updatedAt) {
+		t.Fatalf("NameUpdatedAt: got %v, want %v", got.NameUpdatedAt, updatedAt)
+	}
+}
+
+func TestSessionMeta_NameFields_OmitEmpty(t *testing.T) {
+	t.Parallel()
+	meta := schema.SessionMeta{ID: "01TEST0001"}
+	data, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	got := string(data)
+	for _, field := range []string{"name", "name_source", "name_updated_at"} {
+		if strings.Contains(got, field) {
+			t.Fatalf("expected empty name fields to be omitted, got: %s", got)
+		}
+	}
+}
+
+func TestSessionDisplayName(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		meta schema.SessionMeta
+		want string
+	}{
+		{
+			name: "name wins over original prompt",
+			meta: schema.SessionMeta{ID: "01TEST0001", Name: "Generated Name", OriginalPrompt: "original prompt"},
+			want: "Generated Name",
+		},
+		{
+			name: "original prompt wins over ID",
+			meta: schema.SessionMeta{ID: "01TEST0001", OriginalPrompt: "original prompt"},
+			want: "original prompt",
+		},
+		{
+			name: "ID used when both are blank",
+			meta: schema.SessionMeta{ID: "01TEST0001"},
+			want: "01TEST0001",
+		},
+		{
+			name: "whitespace is trimmed",
+			meta: schema.SessionMeta{ID: "  01TEST0001  ", Name: "  Generated Name  ", OriginalPrompt: "  original prompt  "},
+			want: "Generated Name",
+		},
+		{
+			name: "blank name falls back after trimming",
+			meta: schema.SessionMeta{ID: "01TEST0001", Name: "  ", OriginalPrompt: "  original prompt  "},
+			want: "original prompt",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := schema.SessionDisplayName(tt.meta); got != tt.want {
+				t.Fatalf("SessionDisplayName() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSessionMeta_OriginalPrompt_OmitEmpty(t *testing.T) {
+	t.Parallel()
+	meta := schema.SessionMeta{ID: "01TEST0001"}
+	data, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if got := string(data); strings.Contains(got, "original_prompt") || strings.Contains(got, "original_task") {
+		t.Fatalf("expected original prompt fields to be omitted when empty, got: %s", got)
+	}
+}
+
+func TestSessionMeta_ForkFieldsRoundTrip(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	meta := schema.SessionMeta{
+		ID:              "01CHILD",
+		ParentSessionID: "01PARENT",
+		DivergenceTurn:  7,
+		ForkLabel:       "before TDD",
+		UpdatedAt:       time.Now(),
+	}
+	if err := schema.SaveSessionMeta(dir, meta); err != nil {
+		t.Fatal(err)
+	}
+	got, err := schema.LoadSessionMeta(dir, "01CHILD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ParentSessionID != "01PARENT" {
+		t.Errorf("ParentSessionID: %q", got.ParentSessionID)
+	}
+	if got.DivergenceTurn != 7 {
+		t.Errorf("DivergenceTurn: %d", got.DivergenceTurn)
+	}
+	if got.ForkLabel != "before TDD" {
+		t.Errorf("ForkLabel: %q", got.ForkLabel)
+	}
+}
+
+// fullSessionConfig builds a SessionConfig with every persisted wire field set
+// to a non-zero value, plus one engine-only field (StateDir) to prove engine
+// fields are excluded from the persisted form. It is the shared fixture for the
+// golden meta.json characterization and the SessionConfig<->ConfigSnapshot
+// converter-fidelity test below.
+func fullSessionConfig() SessionConfig {
+	disableLoop := false
+	sandboxNet := true
+	return SessionConfig{
+		MaxToolRoundsPerInput:   150,
+		MaxTurns:                20,
+		DefaultCommandTimeoutMS: 5000,
+		MaxCommandTimeoutMS:     300000,
+		MaxSubagentDepth:        2,
+		ToolOutputLimits: map[string]schema.ToolOutputLimit{
+			"shell": {MaxChars: 1000, MaxLines: 50, Strategy: schema.TruncHeadTail},
+		},
+		UserInstructionOverride:     "be concise",
+		AgentName:                   "reviewer",
+		ReasoningEffort:             "high",
+		SkillsDirs:                  []string{"/a/skills"},
+		MCPConfigFiles:              []string{"/a/mcp.json"},
+		ProjectMCPConfigFiles:       []string{"/a/mcp.json"},
+		MCPInline:                   []string{"srv:cmd --flag"},
+		PluginDirs:                  []string{"/a/plugins"},
+		SystemPromptFile:            "/a/prompt.txt",
+		SystemPromptAppend:          []string{"/a/append.txt"},
+		NonInteractive:              true,
+		TurnEndsProcess:             true,
+		ContextStrategy:             "compact",
+		ShareTasksWithChildren:      true,
+		ResultToolName:              "respond",
+		EnableLoopDetection:         &disableLoop,
+		LoopDetectionWindow:         15,
+		SystemPromptAsUser:          true,
+		ModelFallbacks:              []string{"openai/gpt-5", "anthropic/claude"},
+		OpenAIResponsesContinuation: "auto",
+		Sandbox:                     "restricted",
+		SandboxNet:                  &sandboxNet,
+		StateDir:                    "/engine/state", // engine-only: must NOT reach the persisted form
+	}
+}
+
+// goldenMeta builds a SessionMeta with every serializable field set to a
+// non-zero value, so marshaling it exercises the complete meta.json wire format
+// — every SessionConfig wire field (projected through ConfigSnapshot), the
+// full EnvironmentInfo (including the nested WorkspaceInfo), and every
+// SessionMeta field. It is the fixture for the persistence-carve
+// characterization tests below.
+func goldenMeta() schema.SessionMeta {
+	return schema.SessionMeta{
+		ID:        "01JTESTGOLDEN0000000000001",
+		ProfileID: "openai",
+		Model:     "gpt-5.2",
+		Config:    fullSessionConfig().toSnapshot(),
+		EnvInfo: schema.EnvironmentInfo{
+			WorkingDir:            "/work",
+			Platform:              "darwin",
+			OSVersion:             "Darwin 25.5.0",
+			Today:                 "2026-06-02",
+			KnowledgeCutoff:       "2026-01-01",
+			IsGitRepo:             true,
+			GitBranch:             "main",
+			GitOriginURL:          "git@github.com:x/y.git",
+			GitModifiedFiles:      3,
+			GitUntrackedFiles:     1,
+			GitRecentCommitTitles: []string{"fix a", "feat b"},
+			Workspace:             schema.WorkspaceInfo{Tree: "root/\n  a.go", BuildInfo: "Go module"},
+		},
+		CreatedAt:       time.Date(2026, 1, 15, 10, 0, 0, 0, time.UTC),
+		UpdatedAt:       time.Date(2026, 1, 15, 10, 5, 0, 0, time.UTC),
+		TurnCount:       7,
+		LastInputTokens: 12345,
+		Name:            "Golden Session",
+		NameSource:      "prompt",
+		NameUpdatedAt:   time.Date(2026, 1, 15, 10, 4, 0, 0, time.UTC),
+		OriginalPrompt:  "do the thing",
+		ParentSessionID: "01PARENT",
+		DivergenceTurn:  4,
+		ForkLabel:       "before TDD",
+		IsSubagent:      true,
+		Origin:          "test",
+		Goal: &schema.GoalSnapshot{
+			Objective:        "write all the tests",
+			Status:           "active",
+			Iterations:       3,
+			NoProgressStreak: 1,
+			MadeProgressOnce: true,
+			StopReason:       "no progress",
+			CreatedAt:        time.Date(2026, 1, 15, 10, 0, 0, 0, time.UTC),
+			UpdatedAt:        time.Date(2026, 1, 15, 10, 3, 0, 0, time.UTC),
+		},
+		CumulativeUsage: schema.CumulativeUsage{InputTokens: 100, OutputTokens: 200, CacheReadTokens: 50, TotalTokens: 300},
+		WorkMillis:      45000,
+	}
+}
+
+// goldenMetaJSON is the frozen meta.json wire format produced by goldenMeta().
+// The persistence carve (relocating SessionMeta/EnvironmentInfo/WorkspaceInfo to
+// schema and splitting SessionConfig's wire fields into schema.ConfigSnapshot)
+// MUST preserve this byte-for-byte. A changed, dropped, or reordered field here
+// means an older binary's meta.json no longer round-trips — a corrupt resume.
+const goldenMetaJSON = `{"id":"01JTESTGOLDEN0000000000001","profile_id":"openai","model":"gpt-5.2","config":{"max_tool_rounds_per_input":150,"max_turns":20,"default_command_timeout_ms":5000,"max_command_timeout_ms":300000,"max_subagent_depth":2,"tool_output_limits":{"shell":{"max_chars":1000,"max_lines":50,"strategy":"head_tail"}},"user_instruction_override":"be concise","agent_name":"reviewer","reasoning_effort":"high","skills_dirs":["/a/skills"],"mcp_config_files":["/a/mcp.json"],"project_mcp_config_files":["/a/mcp.json"],"mcp_inline":["srv:cmd --flag"],"plugin_dirs":["/a/plugins"],"system_prompt_file":"/a/prompt.txt","system_prompt_append":["/a/append.txt"],"non_interactive":true,"turn_ends_process":true,"context_strategy":"compact","share_tasks_with_children":true,"result_tool_name":"respond","enable_loop_detection":false,"loop_detection_window":15,"model_fallbacks":["openai/gpt-5","anthropic/claude"],"system_prompt_as_user":true,"openai_responses_continuation":"auto","sandbox":"restricted","sandbox_net":true},"env_info":{"working_dir":"/work","platform":"darwin","os_version":"Darwin 25.5.0","today":"2026-06-02","knowledge_cutoff":"2026-01-01","is_git_repo":true,"git_branch":"main","git_origin_url":"git@github.com:x/y.git","git_modified_files":3,"git_untracked_files":1,"git_recent_commit_titles":["fix a","feat b"],"workspace":{"tree":"root/\n  a.go","build_info":"Go module"}},"created_at":"2026-01-15T10:00:00Z","updated_at":"2026-01-15T10:05:00Z","turn_count":7,"last_input_tokens":12345,"name":"Golden Session","name_source":"prompt","name_updated_at":"2026-01-15T10:04:00Z","original_prompt":"do the thing","parent_session_id":"01PARENT","divergence_turn":4,"fork_label":"before TDD","is_subagent":true,"origin":"test","goal":{"objective":"write all the tests","status":"active","iterations":3,"no_progress_streak":1,"made_progress_once":true,"stop_reason":"no progress","created_at":"2026-01-15T10:00:00Z","updated_at":"2026-01-15T10:03:00Z"},"cumulative_usage":{"input_tokens":100,"output_tokens":200,"cache_read_tokens":50,"total_tokens":300},"work_millis":45000}`
+
+func TestSessionMeta_GoldenWireFormat(t *testing.T) {
+	t.Parallel()
+	data, err := json.Marshal(goldenMeta())
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if string(data) != goldenMetaJSON {
+		t.Fatalf("meta.json wire format drift:\n got: %s\nwant: %s", data, goldenMetaJSON)
+	}
+}
+
+// TestSessionMeta_GoldenRoundTrip verifies the golden meta.json unmarshals and
+// re-marshals to identical bytes: every persisted field survives a load/save cycle.
+func TestSessionMeta_GoldenRoundTrip(t *testing.T) {
+	t.Parallel()
+	var meta schema.SessionMeta
+	if err := json.Unmarshal([]byte(goldenMetaJSON), &meta); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	data, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatalf("re-marshal: %v", err)
+	}
+	if string(data) != goldenMetaJSON {
+		t.Fatalf("round-trip drift:\n got: %s\nwant: %s", data, goldenMetaJSON)
+	}
+}
+
+// TestConfigSnapshot_ConverterFidelity proves the SessionConfig<->ConfigSnapshot
+// converters carry every persisted wire field with no drops or swaps. Because the
+// two structs share identical json tags, a faithful conversion marshals to
+// identical bytes; a dropped or misrouted field surfaces as a byte difference.
+// Engine-only json:"-" fields (e.g. StateDir) are excluded from both sides.
+func TestConfigSnapshot_ConverterFidelity(t *testing.T) {
+	t.Parallel()
+	cfg := fullSessionConfig()
+
+	cfgJSON, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal cfg: %v", err)
+	}
+	snapJSON, err := json.Marshal(cfg.toSnapshot())
+	if err != nil {
+		t.Fatalf("marshal snapshot: %v", err)
+	}
+	if !bytes.Equal(cfgJSON, snapJSON) {
+		t.Fatalf("toSnapshot dropped or misrouted a field:\n cfg:  %s\n snap: %s", cfgJSON, snapJSON)
+	}
+
+	backJSON, err := json.Marshal(configFromSnapshot(cfg.toSnapshot()))
+	if err != nil {
+		t.Fatalf("marshal round-trip: %v", err)
+	}
+	if !bytes.Equal(backJSON, cfgJSON) {
+		t.Fatalf("configFromSnapshot dropped or misrouted a field:\n want: %s\n got:  %s", cfgJSON, backJSON)
+	}
+}
+
+// TestConfigSnapshot_VisionModelRoundTrip covers the new VisionModel field
+// explicitly with a non-zero value, because the existing converter-fidelity test
+// uses fullSessionConfig which does not set it and omitempty hides zero values.
+func TestConfigSnapshot_VisionModelRoundTrip(t *testing.T) {
+	t.Parallel()
+	cfg := SessionConfig{VisionModel: "anthropic/claude-haiku-4-5"}
+	out := configFromSnapshot(cfg.toSnapshot())
+	if out.VisionModel != cfg.VisionModel {
+		t.Fatalf("VisionModel did not round-trip: got %q, want %q", out.VisionModel, cfg.VisionModel)
+	}
+
+	snapJSON, err := json.Marshal(cfg.toSnapshot())
+	if err != nil {
+		t.Fatalf("marshal snapshot: %v", err)
+	}
+	if !strings.Contains(string(snapJSON), `"vision_model"`) {
+		t.Fatalf("snapshot JSON missing vision_model field: %s", snapJSON)
+	}
+}
+
+func TestConfigSnapshot_PreloadToolsRoundTrip(t *testing.T) {
+	t.Parallel()
+	cfg := SessionConfig{PreloadTools: []string{"manage_worktree", "task_list"}}
+	out := configFromSnapshot(cfg.toSnapshot())
+	if len(out.PreloadTools) != 2 || out.PreloadTools[0] != "manage_worktree" || out.PreloadTools[1] != "task_list" {
+		t.Fatalf("PreloadTools did not round-trip: got %v, want %v", out.PreloadTools, cfg.PreloadTools)
+	}
+	snapJSON, err := json.Marshal(cfg.toSnapshot())
+	if err != nil {
+		t.Fatalf("marshal snapshot: %v", err)
+	}
+	if !strings.Contains(string(snapJSON), `"preload_tools"`) {
+		t.Fatalf("snapshot JSON missing preload_tools field: %s", snapJSON)
+	}
+}
+
+// TestConfigSnapshot_CodeModeRoundTrip verifies CodeMode round-trips through
+// SessionConfig<->ConfigSnapshot while engine-only CodeWorkerCommand is omitted
+// from persisted JSON.
+func TestConfigSnapshot_CodeModeRoundTrip(t *testing.T) {
+	t.Parallel()
+	cfg := SessionConfig{
+		MaxSubagentDepth:  2,
+		CodeMode:          true,
+		ToolMode:          ToolModeCodeModeOnly,
+		CodeWorkerCommand: []string{"/usr/local/bin/evener", "_code-worker"},
+	}
+	snap := cfg.toSnapshot()
+	out := configFromSnapshot(snap)
+	if out.CodeMode != cfg.CodeMode || out.ToolMode != cfg.ToolMode {
+		t.Fatalf("CodeMode/ToolMode round-trip mismatch: got (%v, %q), want (%v, %q)", out.CodeMode, out.ToolMode, cfg.CodeMode, cfg.ToolMode)
+	}
+	if len(out.CodeWorkerCommand) != 0 {
+		t.Fatalf("CodeWorkerCommand must not persist via snapshot, got %v", out.CodeWorkerCommand)
+	}
+	cfgJSON, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal cfg: %v", err)
+	}
+	snapJSON, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatalf("marshal snap: %v", err)
+	}
+	if !bytes.Equal(cfgJSON, snapJSON) {
+		t.Fatalf("SessionConfig and ConfigSnapshot JSON diverge:\n cfg:  %s\n snap: %s", cfgJSON, snapJSON)
+	}
+}
+
+func TestTurn_JSONRoundTrip(t *testing.T) {
+	t.Parallel()
+	orig := schema.Turn{
+		Kind:    schema.TurnAssistant,
+		Message: llm.Assistant("hello world"),
+	}
+	data, err := json.Marshal(orig)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	// Verify snake_case JSON keys.
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("unmarshal raw: %v", err)
+	}
+	if _, ok := raw["kind"]; !ok {
+		t.Fatalf("expected 'kind' key in JSON, got keys: %v", raw)
+	}
+	if _, ok := raw["message"]; !ok {
+		t.Fatalf("expected 'message' key in JSON, got keys: %v", raw)
+	}
+
+	var got schema.Turn
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if got.Kind != orig.Kind {
+		t.Fatalf("kind: got %q want %q", got.Kind, orig.Kind)
+	}
+	if got.Message.Role != orig.Message.Role {
+		t.Fatalf("role: got %q want %q", got.Message.Role, orig.Message.Role)
+	}
+	if got.Message.Text() != orig.Message.Text() {
+		t.Fatalf("text: got %q want %q", got.Message.Text(), orig.Message.Text())
+	}
+}
+
+func TestTurn_JSONRoundTrip_ToolResult(t *testing.T) {
+	t.Parallel()
+	orig := schema.Turn{
+		Kind:    schema.TurnTool,
+		Message: llm.ToolResultNamed("call-123", "read_file", "file contents here", false),
+	}
+	data, err := json.Marshal(orig)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var got schema.Turn
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if got.Kind != schema.TurnTool {
+		t.Fatalf("kind: got %q want %q", got.Kind, schema.TurnTool)
+	}
+	if got.Message.ToolCallID != "call-123" {
+		t.Fatalf("tool_call_id: got %q want %q", got.Message.ToolCallID, "call-123")
+	}
+}
+
+func TestTurn_JSONRoundTrip_ToolResults(t *testing.T) {
+	t.Parallel()
+	orig := schema.Turn{
+		Kind: schema.TurnToolResults,
+		Message: llm.Message{
+			Role: llm.RoleTool,
+			Content: []llm.ContentPart{
+				{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "c1", Name: "read_file", Content: "file A contents", IsError: false}},
+				{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "c2", Name: "write_file", Content: "wrote ok", IsError: false}},
+			},
+		},
+	}
+	data, err := json.Marshal(orig)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var got schema.Turn
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if got.Kind != schema.TurnToolResults {
+		t.Fatalf("kind: got %q want %q", got.Kind, schema.TurnToolResults)
+	}
+	if len(got.Message.Content) != 2 {
+		t.Fatalf("content parts: got %d want 2", len(got.Message.Content))
+	}
+	if got.Message.Content[0].ToolResult.ToolCallID != "c1" {
+		t.Fatalf("content[0].tool_call_id: got %q want %q", got.Message.Content[0].ToolResult.ToolCallID, "c1")
+	}
+	if got.Message.Content[1].ToolResult.ToolCallID != "c2" {
+		t.Fatalf("content[1].tool_call_id: got %q want %q", got.Message.Content[1].ToolResult.ToolCallID, "c2")
+	}
+}
+
+func TestToolOutputLimit_JSONRoundTrip(t *testing.T) {
+	t.Parallel()
+	orig := schema.ToolOutputLimit{
+		MaxChars: 50000,
+		MaxLines: 200,
+		Strategy: schema.TruncHeadTail,
+	}
+	data, err := json.Marshal(orig)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	// Verify field names in JSON.
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("unmarshal raw: %v", err)
+	}
+	if _, ok := raw["max_chars"]; !ok {
+		t.Fatalf("expected max_chars key in JSON, got keys: %v", raw)
+	}
+	if _, ok := raw["max_lines"]; !ok {
+		t.Fatalf("expected max_lines key in JSON, got keys: %v", raw)
+	}
+	if _, ok := raw["strategy"]; !ok {
+		t.Fatalf("expected strategy key in JSON, got keys: %v", raw)
+	}
+
+	var got schema.ToolOutputLimit
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if got != orig {
+		t.Fatalf("round-trip: got %+v want %+v", got, orig)
+	}
+}
+
+func TestEnvironmentInfo_JSONRoundTrip(t *testing.T) {
+	t.Parallel()
+	orig := schema.EnvironmentInfo{
+		WorkingDir:            "/home/user/project",
+		Platform:              "linux",
+		OSVersion:             "Ubuntu 22.04",
+		Today:                 "2025-01-15",
+		KnowledgeCutoff:       "2025-04-01",
+		IsGitRepo:             true,
+		GitBranch:             "main",
+		GitModifiedFiles:      3,
+		GitUntrackedFiles:     1,
+		GitRecentCommitTitles: []string{"fix: typo", "feat: add login"},
+	}
+	data, err := json.Marshal(orig)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("unmarshal raw: %v", err)
+	}
+	// Verify snake_case keys.
+	for _, key := range []string{"working_dir", "platform", "is_git_repo", "git_branch"} {
+		if _, ok := raw[key]; !ok {
+			t.Fatalf("expected %q key in JSON, got keys: %v", key, raw)
+		}
+	}
+
+	var got schema.EnvironmentInfo
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if got.WorkingDir != orig.WorkingDir {
+		t.Fatalf("working_dir: got %q want %q", got.WorkingDir, orig.WorkingDir)
+	}
+	if got.GitBranch != orig.GitBranch {
+		t.Fatalf("git_branch: got %q want %q", got.GitBranch, orig.GitBranch)
+	}
+	if got.GitModifiedFiles != orig.GitModifiedFiles {
+		t.Fatalf("git_modified_files: got %d want %d", got.GitModifiedFiles, orig.GitModifiedFiles)
+	}
+	if len(got.GitRecentCommitTitles) != len(orig.GitRecentCommitTitles) {
+		t.Fatalf("git_recent_commit_titles: got %v want %v", got.GitRecentCommitTitles, orig.GitRecentCommitTitles)
+	}
+}
+
+func TestSessionConfig_JSONOmitsFunctionFields(t *testing.T) {
+	t.Parallel()
+	cfg := SessionConfig{
+		MaxToolRoundsPerInput:   200,
+		MaxTurns:                50,
+		DefaultCommandTimeoutMS: 10000,
+		UserInstructionOverride: "be helpful",
+		ReasoningEffort:         "high",
+		LLMSleep:                func(ctx context.Context, d time.Duration) error { return nil }, // function field; should be omitted
+	}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("unmarshal raw: %v", err)
+	}
+	// Function fields should not appear in JSON.
+	for _, key := range []string{"llm_sleep", "LLMSleep"} {
+		if _, ok := raw[key]; ok {
+			t.Fatalf("function field %q should not be in JSON", key)
+		}
+	}
+	// Serializable fields should be present.
+	if _, ok := raw["max_tool_rounds_per_input"]; !ok {
+		t.Fatalf("expected max_tool_rounds_per_input key in JSON, got keys: %v", raw)
+	}
+	if _, ok := raw["reasoning_effort"]; !ok {
+		t.Fatalf("expected reasoning_effort key in JSON, got keys: %v", raw)
+	}
+
+	// Round-trip the serializable subset.
+	var got SessionConfig
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if got.MaxToolRoundsPerInput != cfg.MaxToolRoundsPerInput {
+		t.Fatalf("max_tool_rounds: got %d want %d", got.MaxToolRoundsPerInput, cfg.MaxToolRoundsPerInput)
+	}
+	if got.ReasoningEffort != cfg.ReasoningEffort {
+		t.Fatalf("reasoning_effort: got %q want %q", got.ReasoningEffort, cfg.ReasoningEffort)
+	}
+	if got.LLMSleep != nil {
+		t.Fatalf("expected LLMSleep to be nil after round-trip")
+	}
+}
+
+// TestSessionConfig_SpawnFieldsDropOnPersist pins the load-bearing persistence
+// invariant for the spawn sub-struct: spawnConfig is tagged json:"-" on
+// SessionConfig, so a populated spawn drops entirely on marshal and is the zero
+// spawnConfig on unmarshal. This reproduces the pre-refactor per-field json:"-"
+// behavior the subagent restore path depends on -- a restored subagent must get
+// spawn.depth==0 / spawn.parentSessionID=="" so ATIF root-export gating and the
+// subagent-management-is-top-level guards stay correct. If this test fails,
+// someone likely added json tags to spawnConfig; do not do that.
+func TestSessionConfig_SpawnFieldsDropOnPersist(t *testing.T) {
+	t.Parallel()
+	cfg := SessionConfig{
+		MaxToolRoundsPerInput: 200,
+		spawn: spawnConfig{
+			parentSessionID:      "01PARENT",
+			parentToolCallID:     "call_abc",
+			parentSteer:          func(string, *provenance.Causal, string) error { return nil },
+			subagentTask:         "do the thing",
+			depth:                3,
+			sharedTaskStore:      task.NewTaskStore("", "01PARENT"),
+			rolePromptOverride:   "be a reviewer",
+			activatedSkillBodies: []string{"skill-body"},
+			allowedToolNames:     []string{"read_file"},
+			deniedToolNames:      []string{"shell"},
+		},
+	}
+
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+
+	// No spawn key and none of the nested field names leak into the JSON.
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("unmarshal raw: %v", err)
+	}
+	for _, key := range []string{
+		"spawn", "parent_session_id", "parentSessionID", "subagent_task",
+		"parent_steer", "parentSteer", "depth", "shared_task_store", "role_prompt_override",
+		"allowed_tool_names", "denied_tool_names",
+	} {
+		if _, ok := raw[key]; ok {
+			t.Fatalf("spawn-related key %q must not appear in persisted JSON, got keys: %v", key, raw)
+		}
+	}
+
+	// Round-trip yields the zero spawnConfig (drop-on-persist + zero-on-restore).
+	// spawnConfig has slice fields, so check the components rather than == .
+	var got SessionConfig
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	s := got.spawn
+	if s.parentSessionID != "" || s.parentToolCallID != "" || s.subagentTask != "" ||
+		s.parentSteer != nil || s.depth != 0 || s.sharedTaskStore != nil || s.rolePromptOverride != "" ||
+		s.activatedSkillBodies != nil || s.allowedToolNames != nil || s.deniedToolNames != nil {
+		t.Fatalf("restored spawn must be the zero spawnConfig, got %+v", s)
+	}
+}
+
+func TestSession_ID_ReturnsCompactSessionID(t *testing.T) {
+	t.Parallel()
+	c := llm.NewClient()
+	c.Register(&fakeAdapter{name: "openai"})
+	sess, err := NewSession(c, NewOpenAIProfile("test-model"), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	defer sess.Close()
+
+	id := sess.ID()
+	if id == "" {
+		t.Fatalf("ID() returned empty string")
+	}
+	if err := identifier.ValidateSessionID(id); err != nil {
+		t.Fatalf("ID() %q is not a valid session ID: %v", id, err)
 	}
 }

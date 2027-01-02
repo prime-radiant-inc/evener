@@ -170,7 +170,7 @@ A [fork](../../agent/internal/conversation/branch/fork.go) starts with the child
 setting and inherits a recorded restriction from a root parent.
 It skips a delegate parent's restriction because the child starts
 as a root. The child's own registry determines its next save.
-Test both [parent cases](../../agent/fork_test.go), a
+Test both [parent cases](../../agent/session_quota_wait_test.go), a
 [disabled launch](../../cmd/evener-hub/app_spawn_slashcatalog_availability_test.go),
 and [saved sessions](../../cmd/evener-hub/app_threadread_skillavailability_test.go).
 
@@ -387,7 +387,7 @@ instructions for a tool it cannot call.
    revision on change. `seedFrozenSkillPreloads` fills missing records
    without overwriting restored ones.
 
-[Preload tests](../../agent/session_skills_test.go)
+[Preload tests](../../agent/session_hooks_test.go)
 check typed request envelopes and inventory records, including a
 restore with no matching body in the spawn configuration. The
 [cold restore fixture](../../agent/delegate_tree_helpers_test.go)
@@ -847,7 +847,7 @@ the model's tool calls and the user-input hook for a typed command.
 
 Exercise [discovery and ambiguity](../../agent/plugin/plugin_test.go),
 [expansion](../../agent/command/expand_test.go), and
-[session routing](../../agent/session_slash_command_test.go) together.
+[session routing](../../agent/session_frontier_test.go) together.
 Check the [launch catalog](../../cmd/evener-hub/app_spawn_slashcatalog_test.go)
 and [hub catalog](../../cmd/evener-hub/app_command_list_test.go)
 separately. Retain cases with zero plugins and with a project
