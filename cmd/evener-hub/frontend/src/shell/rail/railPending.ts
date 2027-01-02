@@ -8,6 +8,7 @@ import {
   type ResourceState,
   requiredRevision,
 } from "@evener/appwire-client/state/navigation";
+import { isLiveProjectManager } from "../sessionOrder";
 import type { RailPinSection, RailProject, RailSession } from "./railNodes";
 import { isTopLevelSession } from "./sessionKind";
 
@@ -167,7 +168,12 @@ function applySessionPin(
     found = true;
     const index = (section.sessions ?? []).findIndex((session) => session.ref === op.ref);
     const sessions = [...without];
-    sessions.splice(index < 0 ? sessions.length : Math.min(index, sessions.length), 0, {
+    let insertAt = index >= 0 ? Math.min(index, sessions.length) : sessions.length;
+    if (index < 0 && isLiveProjectManager(source)) {
+      const firstOrdinary = sessions.findIndex((session) => !isLiveProjectManager(session));
+      if (firstOrdinary >= 0) insertAt = firstOrdinary;
+    }
+    sessions.splice(insertAt, 0, {
       ...source,
       pin_section_id: op.section.id,
     });

@@ -67,6 +67,6 @@ export function compareSessionsByOrder(
   return aKey.localeCompare(bKey);
 }
 
-function isLiveProjectManager(row: OrderableSession): boolean {
+export function isLiveProjectManager(row: NavigationSessionSummary): boolean {
   return row.live === true && row.manager === true && row.project_manager === true;
 }
