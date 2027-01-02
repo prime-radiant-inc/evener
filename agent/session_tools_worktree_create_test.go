@@ -699,7 +699,7 @@ func TestWorktreeCreateCore_BranchDiffersFromName(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	active := r.s.currentEnv().(*execenv.LocalExecutionEnvironment)
-	res, err := r.s.worktreeCreateCore(t.Context(), active, "lane-dir", "feat/mnemonic", "", worktree.EvCreate, worktree.FormatSessionMarker(r.s.id), "manage_worktree create", nil)
+	res, err := r.s.worktreeRuntime().CreateCore(t.Context(), active, "lane-dir", "feat/mnemonic", "", worktree.EvCreate, worktree.FormatSessionMarker(r.s.id), "manage_worktree create", nil)
 	if err != nil {
 		t.Fatalf("worktreeCreateCore: %v", err)
 	}
@@ -941,7 +941,7 @@ func TestWorktreeCreate_NotInGitRepo(t *testing.T) {
 	dir := t.TempDir() // no `git init`
 	s := newSession(t, withDir(dir))
 
-	_, err := s.worktreeCreate(context.Background(), "x", "")
+	_, err := s.worktreeRuntime().Create(context.Background(), "x", "")
 	if err == nil {
 		t.Fatal("expected create outside a git repo to error")
 	}
@@ -958,7 +958,7 @@ func TestWorktreeCreate_NonLocalEnvErrors(t *testing.T) {
 	r.s.env = &timeoutEnv{wd: r.mainRoot}
 	r.s.mu.Unlock()
 
-	_, err := r.s.worktreeCreate(context.Background(), "x", "")
+	_, err := r.s.worktreeRuntime().Create(context.Background(), "x", "")
 	if err == nil || !strings.Contains(err.Error(), "local execution environment") {
 		t.Fatalf("want a clear non-local-env error, got %v", err)
 	}
@@ -1004,7 +1004,7 @@ func TestWorktreeCreateCore_ControlEnvNonLocalEnvErrors(t *testing.T) {
 	r.s.mu.Unlock()
 
 	marker := worktree.FormatSessionMarker(r.s.id)
-	_, err := r.s.worktreeCreateCore(context.Background(), active, "x", "x", "", worktree.EvCreate, marker, "test", nil)
+	_, err := r.s.worktreeRuntime().CreateCore(context.Background(), active, "x", "x", "", worktree.EvCreate, marker, "test", nil)
 	if err == nil || !strings.Contains(err.Error(), "local execution environment") {
 		t.Fatalf("worktreeCreateCore with a decoupled non-local session env: err = %v, want a local-execution-environment error", err)
 	}
@@ -1334,7 +1334,7 @@ func TestWorktreeCreateCore_UnexpectedLockEventLeavesNoLane(t *testing.T) {
 	const name = "unexpected-event"
 	active := h.s.currentEnv().(*execenv.LocalExecutionEnvironment)
 
-	_, err := h.s.worktreeCreateCore(
+	_, err := h.s.worktreeRuntime().CreateCore(
 		context.Background(),
 		active,
 		name,
@@ -1509,7 +1509,7 @@ func contextBoundScriptedGit(sr *scriptedLaneRepo) {
 // sidecar, so a refusal test can assert both are gone.
 func createLaneExpectations(t *testing.T, r *wtRepo, name string) (path, sidecar string) {
 	t.Helper()
-	st := r.s.worktreeStateSnapshot()
+	st := r.s.worktreeRuntime().ResolveState(false)
 	if err := st.ResolutionError("create"); err != nil {
 		t.Fatalf("worktree state: %v", err)
 	}
@@ -1575,7 +1575,7 @@ func TestWorktreeCreate_RefusedMidSwapRollsBackOnACancelledRequestContext(t *tes
 	defer cancel()
 	closeDone := armCloseDuringSwap(r, cancel)
 
-	_, err := r.s.worktreeCreate(ctx, "lane", "")
+	_, err := r.s.worktreeRuntime().Create(ctx, "lane", "")
 	<-closeDone
 
 	if err == nil {
@@ -1594,7 +1594,7 @@ func TestWorktreeCreate_FailureAfterTheCoreRollsBack(t *testing.T) {
 	boom := errors.New("injected enter failure")
 	installWorktreeSeams(t, r.s, worktreeTestSeams{enterWorktree: func(string, bool) error { return boom }})
 
-	_, err := r.s.worktreeCreate(context.Background(), "lane", "")
+	_, err := r.s.worktreeRuntime().Create(context.Background(), "lane", "")
 
 	if !errors.Is(err, boom) {
 		t.Fatalf("create error = %v, want the injected %v", err, boom)
@@ -1737,7 +1737,7 @@ func TestFailedCreateKeepsAWorktreeItDidNotAdd(t *testing.T) {
 	ctx := context.Background()
 	inCheckout := filepath.Join(".evener", "worktrees")
 	occupy := func(t *testing.T, r *wtRepo) string {
-		res, err := r.s.worktreeCreate(ctx, "same", "")
+		res, err := r.s.worktreeRuntime().Create(ctx, "same", "")
 		if err != nil {
 			t.Fatalf("create: %v", err)
 		}
@@ -1777,7 +1777,7 @@ func TestFailedCreateKeepsAWorktreeItDidNotAdd(t *testing.T) {
 			r.s.cfg.WorktreeDir = inCheckout
 			lane, owner := setUp(t, r)
 
-			if res, err := r.s.worktreeCreate(ctx, "same", ""); err == nil {
+			if res, err := r.s.worktreeRuntime().Create(ctx, "same", ""); err == nil {
 				t.Fatalf("created %s over a worktree", res.Path)
 			}
 
@@ -1923,7 +1923,7 @@ func TestWorktreeControlEnv_NonLocalEnvErrors(t *testing.T) {
 	s.env = &timeoutEnv{wd: "/tmp"}
 	s.mu.Unlock()
 
-	_, err := s.worktreeControlEnv("/tmp")
+	_, err := s.worktreeRuntime().ControlEnv("/tmp")
 	if err == nil || err.Error() != "manage_worktree requires a local execution environment" {
 		t.Fatalf("worktreeControlEnv with a non-local env: err = %v, want the local-execution-environment error", err)
 	}
@@ -1980,14 +1980,14 @@ func TestWorktreeListSummaryLine(t *testing.T) {
 		{Name: "untouched-lane", AheadCommits: 0, Dirty: false, Merged: true},
 		{Name: "work-lane", AheadCommits: 1, Dirty: false, Merged: false},
 	}
-	got := worktreeListSummary(entries, nil)
+	got := worktree.ListSummary(entries, nil)
 	for _, want := range []string{"2 managed worktree", "untouched-lane", "work-lane", "0 ahead", "1 ahead"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("list summary missing %q\ngot: %s", want, got)
 		}
 	}
-	if worktreeListSummary(nil, nil) != "0 managed worktree(s)." {
-		t.Fatalf("empty summary = %q", worktreeListSummary(nil, nil))
+	if worktree.ListSummary(nil, nil) != "0 managed worktree(s)." {
+		t.Fatalf("empty summary = %q", worktree.ListSummary(nil, nil))
 	}
 }
 
@@ -1996,7 +1996,7 @@ func TestWorktreeListSummaryLine(t *testing.T) {
 // with the zero values that read as "empty and clean".
 func TestWorktreeListSummaryUnknownState(t *testing.T) {
 	t.Parallel()
-	got := worktreeListSummary([]WorktreeListEntry{
+	got := worktree.ListSummary([]WorktreeListEntry{
 		{Name: "unreadable", DirtyUnknown: true, AheadUnknown: true},
 	}, nil)
 	for _, want := range []string{"ahead unknown", "dirty unknown"} {

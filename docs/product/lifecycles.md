@@ -420,7 +420,7 @@ turn keeps its own rules: of two that finish, the later one folds again on what
 the first left. A pending question refuses a new request (see
 [session questions](session-questions.md#compaction-and-recovery)).
 
-The [session](../../agent/session_compaction_request.go) owns the work, and the
+The [session](../../agent/session_compaction.go) owns the work, and the
 [server](../../server/server.go) publishes the status.
 
 ### MCP OAuth

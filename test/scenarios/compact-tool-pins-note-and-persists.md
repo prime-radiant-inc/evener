@@ -4,7 +4,7 @@
 `self-compaction-tool`): the `compact` core tool
 (`agent/internal/skillstate/compact_tool.go`), the pinned-note re-stamp inside
 `runPreCompactHook` (`agent/session_compaction.go`), the round-tail force
-(`agent/session_self_compact.go` `applyPendingForceCompact` →
+(`agent/session_compaction.go` `applyPendingForceCompact` →
 `agent/session_lifecycle.go`), and persistence via `SessionMeta.PinnedNote`
 (`agent/schema/snapshot.go`, `agent/session_state.go`). The unit/-race tests
 (`agent/session_self_compact_test.go`, `…compact_test.go`) prove the wiring in
@@ -122,7 +122,7 @@ compaction runs.
    guarantee broke). More than one *current* `[NOTE TO SELF]` block for a single
    compaction ⇒ the one-shot consume regressed: `runPreCompactHook` stamps the
    handoff and immediately calls `clearPinnedNote()` in the same breath
-   (`agent/session_compaction.go:165-168`, `session_self_compact.go:65-68`), so
+   (`agent/session_compaction.go`), so
    the note can only be re-stamped once per pin. There is no separate
    strip-pass function.
 

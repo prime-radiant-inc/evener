@@ -1606,7 +1606,7 @@ func (s *Session) sessionContext() context.Context {
 	return context.Background()
 }
 
-// The contextmgr.Host seam is satisfied by the ctxHost adapter (context_host.go),
+// The contextmgr.Host seam is satisfied by the ctxHost adapter (session_compaction.go),
 // not by *Session directly: contextmgr.Host requires exported Emit / Snapshot /
 // WithResponseSideEffects methods, and we do not want those on the public Session
 // surface, so the adapter forwards them to the Session's internal methods.

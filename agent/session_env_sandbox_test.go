@@ -1083,7 +1083,7 @@ func TestWorktreeSwap_CloseBudgetExpiringOnTheEnvWorkFenceNamesWhatItWalkedPast(
 // shortenCloseCascadeBudget cuts the shared close-cascade budget for one test
 // and restores it afterwards, so a fence test can watch the join give up
 // without waiting out the shipped budget. The close-budget accessor is what
-// both ensureCloseBudget and worktreeCleanupRun read.
+// both ensureCloseBudget and worktree.Runtime.CleanupRun read.
 //
 // The budget is one value for the whole process: a test that ran beside this
 // one would close and dispose on the short budget too. Setenv refuses a parallel

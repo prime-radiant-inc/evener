@@ -1834,28 +1834,6 @@ func appendDelegateAttentionResolutions(writer *transcript.Writer, place transcr
 	return nil
 }
 
-func attentionTransparentRecentCutoff(history []schema.Turn, preserveRecent int) (int, bool) {
-	if preserveRecent <= 0 {
-		return len(history), len(history) != 0
-	}
-	seen := 0
-	for i, turn := range slices.Backward(history) {
-		if turn.Kind == schema.TurnAttentionResolution {
-			continue
-		}
-		seen++
-		if seen == preserveRecent {
-			for j := i - 1; j >= 0; j-- {
-				if history[j].Kind != schema.TurnAttentionResolution {
-					return i, true
-				}
-			}
-			return 0, false
-		}
-	}
-	return 0, false
-}
-
 // dropUnleasedWatchAttentionTurns keeps unresolved WATCH attention out of an
 // UNLEASED turn's projection, by durable identity (LIFE-01, #2340).
 //

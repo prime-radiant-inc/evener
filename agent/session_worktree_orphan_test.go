@@ -99,7 +99,7 @@ func (r *wtRepo) delegateLane(t *testing.T, name, dlg, parentSID string) string 
 	if !ok {
 		t.Fatal("delegateLane requires a local execution environment")
 	}
-	res, err := r.s.worktreeCreateCore(t.Context(), active, name, name, "", worktree.EvDelegateCreate,
+	res, err := r.s.worktreeRuntime().CreateCore(t.Context(), active, name, name, "", worktree.EvDelegateCreate,
 		worktree.FormatDelegateMarker(dlg, parentSID), "orphan-arm test lane",
 		func(sc *worktree.Sidecar) { sc.DelegateID = dlg })
 	if err != nil {
@@ -466,7 +466,7 @@ func TestWorktreeSweep_OrphanArmSparesNestedLaneWhileRootHoldsLivelock(t *testin
 func TestOrphanArmDisarmsWithoutStateDir(t *testing.T) {
 	t.Parallel()
 	s := &Session{id: "034nonpersistentses0000", stateDir: ""}
-	if _, _, ok := s.orphanedDelegateMarker(context.Background(),
+	if _, _, ok := s.worktreeRuntime().OrphanedDelegateMarker(context.Background(),
 		worktree.FormatDelegateMarker("dlg_034somebody00000", "034someparent000000000"),
 		7*24*time.Hour, time.Now(), nil); ok {
 		t.Fatal("the orphan arm claimed a lane without a state directory")

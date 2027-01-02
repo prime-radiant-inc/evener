@@ -228,7 +228,8 @@ private struct PromptSection: View {
                 }
                 LaunchAttachmentChips(launch: launch, problem: attachmentProblem)
             }
-            .padding(.vertical, 4)
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
         }
     }
 

@@ -164,7 +164,7 @@ operation associated with the cleared note, returns generation 0, and arms no
 compaction; a forced operation and its round trigger survive, so a compaction
 already requested by an earlier call still runs.
 
-`requestForceCompact` (`agent/session_self_compact.go`) is not on this path: it
+`requestForceCompact` (`agent/session_compaction.go`) is not on this path: it
 remains a transient round-trigger primitive that only tests call.
 
 After the tool round drains, `applyPendingForceCompact` consumes the trigger. It
@@ -210,7 +210,7 @@ hardest-to-recover details survive a compaction even when the agent never calls
 
 When a compaction is imminent — pressure at or above `CheckpointThreshold` — and **no
 note is already set**, `maybeElicitNoteBeforeCompaction` (in
-`agent/session_self_compact.go`) runs *before* `ManageContext` folds the history. It
+`agent/session_compaction.go`) runs *before* `ManageContext` folds the history. It
 asks the model, via `Manager.ElicitNote`, to enumerate everything that must survive
 verbatim, with the prompt explicitly targeting the classes a lossy summary erodes:
 opaque tokens, IDs, hashes, version tags, exact numbers and thresholds,

@@ -1504,7 +1504,7 @@ func TestWorktreeRemove_MissingProvenanceIsRefusedBeforeTheDirtinessProbe(t *tes
 	sr, path := removalCandidate(t)
 	r := sr.wt()
 	metaDir := r.metaDir(t, r.canonicalMain(t))
-	if err := r.s.deleteWorktreeSidecar(metaDir, "lane"); err != nil {
+	if err := r.s.worktreeRuntime().DeleteSidecar(metaDir, "lane"); err != nil {
 		t.Fatalf("delete sidecar: %v", err)
 	}
 
@@ -1897,7 +1897,7 @@ func TestWorktreeDeadAnchor_ListEnumeratesLiveLanes(t *testing.T) {
 	t.Parallel()
 	r, dead, live := anchorGoneRepo(t)
 
-	res, err := r.s.worktreeList(t.Context())
+	res, err := r.s.worktreeRuntime().List(t.Context())
 	if err != nil {
 		t.Fatalf("worktreeList with a dead anchor = %v, want no error", err)
 	}
@@ -1947,7 +1947,7 @@ func TestWorktreeDeadAnchor_MutatingOpsRefuseNamed(t *testing.T) {
 	check("create", createErr)
 	_, removeErr := r.s.worktreeRemove(t.Context(), "live-lane", false, false, false)
 	check("remove", removeErr)
-	_, sweepErr := r.s.worktreeSweep(t.Context(), 0)
+	_, sweepErr := r.s.worktreeRuntime().Sweep(t.Context(), 0, r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 	check("sweep", sweepErr)
 
 	// Each refusal aborts before touching anything: create made no lane, remove
@@ -2025,7 +2025,7 @@ func TestWorktreeDeadAnchor_LiveAnchorListStillWorks(t *testing.T) {
 	}
 	path := res["path"].(string)
 
-	listRes, err := r.s.worktreeList(t.Context())
+	listRes, err := r.s.worktreeRuntime().List(t.Context())
 	if err != nil {
 		t.Fatalf("worktreeList with a live anchor = %v, want no error", err)
 	}

@@ -649,7 +649,7 @@ func seedRetainedSharedDelegateAtPath(t *testing.T, s *Session, child *Session, 
 // TestWorktreeSweep_Sweep1_SkipsLiveRealBackgroundShellJob mirrors
 // TestWorktreeSweep_Sweep1_SkipsLiveViaStub but drives a real background
 // shell job through the same liveWorkUnder scan remove uses, confirming
-// sweep's call site (session_tools_worktree.go's sweep 1) sees the real
+// sweep's call site (runtime_sweep.go's sweep 1) sees the real
 // plumbing too, not just the stub seam.
 func TestWorktreeSweep_Sweep1_SkipsLiveRealBackgroundShellJob(t *testing.T) {
 	t.Parallel()
@@ -708,70 +708,6 @@ func TestWorktreeSweep_Sweep1_SkipsLiveRealBackgroundShellJob(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// isDelegateID
-// ---------------------------------------------------------------------------
-
-func TestIsDelegateID(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		id   string
-		want bool
-	}{
-		{"dlg_abc123", true},
-		{"dlg_", true},
-		{"dlg_034BxDnVFQ8wWCICfOqgk5", true},
-		{"job_abc", false},
-		{"abc123", false},
-		{"", false},
-		{"DLG_abc", false}, // case sensitive
-		{" dlg_abc", false},
-	}
-	for _, tc := range tests {
-		if got := isDelegateID(tc.id); got != tc.want {
-			t.Errorf("isDelegateID(%q) = %v, want %v", tc.id, got, tc.want)
-		}
-	}
-}
-
-// ---------------------------------------------------------------------------
-// disposeAlreadyDisposedGone
-// ---------------------------------------------------------------------------
-
-func TestDisposeAlreadyDisposedGone(t *testing.T) {
-	t.Parallel()
-	t.Run("not-exist error", func(t *testing.T) {
-		result := disposeAlreadyDisposedGone("dlg_1", "/lane/path", os.ErrNotExist)
-		if result.DelegateID != "dlg_1" {
-			t.Fatalf("delegateID = %q", result.DelegateID)
-		}
-		if result.LanePath != "/lane/path" {
-			t.Fatalf("lanePath = %q", result.LanePath)
-		}
-		if result.Branch != "dlg_1" {
-			t.Fatalf("branch = %q", result.Branch)
-		}
-		if !result.AlreadyDisposed {
-			t.Fatalf("expected alreadyDisposed=true")
-		}
-		if !strings.Contains(result.Message, "already gone") {
-			t.Fatalf("message = %q", result.Message)
-		}
-	})
-	t.Run("other error", func(t *testing.T) {
-		result := disposeAlreadyDisposedGone("dlg_2", "/path", errors.New("permission denied"))
-		if !result.AlreadyDisposed {
-			t.Fatalf("expected alreadyDisposed=true")
-		}
-		if !strings.Contains(result.Message, "permission denied") {
-			t.Fatalf("expected error message in: %q", result.Message)
-		}
-		if !strings.Contains(result.Message, "could not be read") {
-			t.Fatalf("expected 'could not be read' in: %q", result.Message)
-		}
-	})
-}
-
-// ---------------------------------------------------------------------------
 // stableWorktreeDisposalReason constant
 // ---------------------------------------------------------------------------
 
@@ -807,18 +743,6 @@ func TestWatchesTargetingEmpty(t *testing.T) {
 	// Call watchesTargeting — it will lock jm.mu and iterate the empty watch registry
 	if jm.watchesTargeting("dlg_test", "") {
 		t.Fatalf("expected false with empty watches")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// disposeAlreadyDisposedGone: verifies Branch is set to the delegate id
-// ---------------------------------------------------------------------------
-
-func TestDisposeAlreadyDisposedGoneBranch(t *testing.T) {
-	t.Parallel()
-	result := disposeAlreadyDisposedGone("dlg_branch_test", "/path", os.ErrNotExist)
-	if result.Branch != "dlg_branch_test" {
-		t.Fatalf("branch = %q, want 'dlg_branch_test'", result.Branch)
 	}
 }
 
