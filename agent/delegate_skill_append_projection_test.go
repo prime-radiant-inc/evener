@@ -43,11 +43,11 @@ func TestDelegateSkillAppendProjectsBetweenSnapshotsTurnOnce(t *testing.T) {
 	// notification turn for it in the next round and sets appendedNotifications,
 	// so the request rebuilds through rebuildForAppendedSkillTurns.
 	sub.sess.mu.Lock()
-	sub.sess.skillLifecycle.Obligations = append(sub.sess.skillLifecycle.Obligations, schema.SkillDeliveryObligation{
+	sub.sess.skills.Lifecycle().Obligations = append(sub.sess.skills.Lifecycle().Obligations, schema.SkillDeliveryObligation{
 		InvocationID: "inv-4261",
 		Route:        "model_tool",
 	})
-	sub.sess.skillLifecycle.Revision++
+	sub.sess.skills.Lifecycle().Revision++
 	sub.sess.mu.Unlock()
 
 	// A turn lands after the round's history snapshot and before the delegate
@@ -96,12 +96,12 @@ func TestDelegateRebuildWithholdsSteerAppendedAfterSnapshot(t *testing.T) {
 	// appends a typed failure notification and sets appendedNotifications, so
 	// the round rebuilds through rebuildForAppendedSkillTurns.
 	runtime.mu.Lock()
-	runtime.skillLifecycle.Obligations = append(runtime.skillLifecycle.Obligations, schema.SkillDeliveryObligation{
+	runtime.skills.Lifecycle().Obligations = append(runtime.skills.Lifecycle().Obligations, schema.SkillDeliveryObligation{
 		InvocationID: "inv-7205",
 		Identity:     schema.SkillContentIdentity{Name: skill.GardeningMemorySkillName},
 		Route:        "model_tool",
 	})
-	runtime.skillLifecycle.Revision++
+	runtime.skills.Lifecycle().Revision++
 	runtime.mu.Unlock()
 
 	const marker = "steer appended after the snapshot (7205)"
@@ -173,12 +173,12 @@ func TestDelegateRebuildEstimatesWithoutWithheldSteer(t *testing.T) {
 	c.mu.Unlock()
 
 	runtime.mu.Lock()
-	runtime.skillLifecycle.Obligations = append(runtime.skillLifecycle.Obligations, schema.SkillDeliveryObligation{
+	runtime.skills.Lifecycle().Obligations = append(runtime.skills.Lifecycle().Obligations, schema.SkillDeliveryObligation{
 		InvocationID: "inv-7205-estimate",
 		Identity:     schema.SkillContentIdentity{Name: skill.GardeningMemorySkillName},
 		Route:        "model_tool",
 	})
-	runtime.skillLifecycle.Revision++
+	runtime.skills.Lifecycle().Revision++
 	runtime.mu.Unlock()
 
 	// A grounded measured baseline makes the manager's estimate ride the

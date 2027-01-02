@@ -111,9 +111,9 @@ func plantOrdinaryRecord(t *testing.T, s *Session, root, name string, userAuthor
 		UserAuthorized: userAuthorized,
 	}
 	s.mu.Lock()
-	entry := s.skillLifecycle.Inventory[name]
+	entry := s.skills.Lifecycle().Inventory[name]
 	entry.Ordinary = &record
-	s.skillLifecycle.Inventory[name] = entry
+	s.skills.Lifecycle().Inventory[name] = entry
 	s.mu.Unlock()
 	return identity
 }
@@ -137,9 +137,9 @@ func plantPreloadRecord(t *testing.T, s *Session, name, description string) {
 	t.Helper()
 	record := schema.FrozenSkillPreload{Name: name, Description: description, Source: "preload://" + name, FileDigest: "opaque-preload-" + name, RenderedDigest: "opaque-preload-" + name}
 	s.mu.Lock()
-	entry := s.skillLifecycle.Inventory[name]
+	entry := s.skills.Lifecycle().Inventory[name]
 	entry.Preload = &record
-	s.skillLifecycle.Inventory[name] = entry
+	s.skills.Lifecycle().Inventory[name] = entry
 	s.mu.Unlock()
 }
 
@@ -866,7 +866,7 @@ func TestSkillReload_Budget_PreparedReminderCountsAgainstAdmission(t *testing.T)
 			},
 		})
 		s.mu.Lock()
-		s.skillLifecycle.PendingHandoffs = receipts
+		s.skills.Lifecycle().PendingHandoffs = receipts
 		s.mu.Unlock()
 		batch, outcomes, staged, err := s.prepareCompactedSkillReloads(context.Background())
 		if err != nil {
@@ -995,7 +995,7 @@ func TestSkillReload_Budget_StagedNotificationsStayWithinWindow(t *testing.T) {
 		plantPreloadRecord(t, s, fmt.Sprintf("bulk%02d", i), "bulk fixture description")
 	}
 	s.mu.Lock()
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{
+	s.skills.Lifecycle().PendingHandoffs = []schema.SkillCompactionReceipt{
 		{
 			Phase: "delivered",
 			Operation: schema.SkillCompactionOperation{
@@ -1299,7 +1299,7 @@ func TestSkillReloadReminder_CarriesDiscoveryDiagnostics(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
 	missing := filepath.Join(t.TempDir(), "gone", "SKILL.md")
-	s.skillLifecycle.Inventory["opaque"] = schema.SkillInventoryEntry{Ordinary: &schema.OrdinarySkillActivation{
+	s.skills.Lifecycle().Inventory["opaque"] = schema.SkillInventoryEntry{Ordinary: &schema.OrdinarySkillActivation{
 		Identity:       schema.SkillContentIdentity{Name: "opaque", DeclaredName: "opaque", Source: missing, FileDigest: "f", RenderedDigest: "r"},
 		Controls:       schema.SkillInvocationControls{UserInvocable: true},
 		Route:          "user_slash",
@@ -1350,7 +1350,7 @@ func TestSkillInventorySummary_UnavailableWithoutSaveTools(t *testing.T) {
 	}
 	s := newTestSession(t)
 	for _, name := range names {
-		s.skillLifecycle.Inventory[name] = schema.SkillInventoryEntry{Ordinary: &schema.OrdinarySkillActivation{
+		s.skills.Lifecycle().Inventory[name] = schema.SkillInventoryEntry{Ordinary: &schema.OrdinarySkillActivation{
 			Identity:     schema.SkillContentIdentity{Name: name, DeclaredName: name, Source: filepath.Join(root, "skills", name, "SKILL.md"), FileDigest: "f", RenderedDigest: "r"},
 			Controls:     schema.SkillInvocationControls{UserInvocable: true},
 			Route:        "model_tool",
@@ -1379,7 +1379,7 @@ func TestSelfCompactAdvertisedInventoryOmitsUnfollowableSkill(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
 	for _, name := range []string{gardeningMemorySkillName, "plain"} {
-		s.skillLifecycle.Inventory[name] = schema.SkillInventoryEntry{Ordinary: &schema.OrdinarySkillActivation{
+		s.skills.Lifecycle().Inventory[name] = schema.SkillInventoryEntry{Ordinary: &schema.OrdinarySkillActivation{
 			Identity: schema.SkillContentIdentity{Name: name, DeclaredName: name, Source: "/nonexistent/SKILL.md"},
 		}}
 	}
@@ -1402,7 +1402,7 @@ func TestSelfCompactAdvertisedInventoryOmitsUnfollowableSkill(t *testing.T) {
 // on the next attempt or after a restart.
 func TestSkillReloadReminder_ConsumesReceiptOnlyAfterDurableAdmission(t *testing.T) {
 	s := newTestSession(t)
-	s.skillLifecycle.Inventory["opaque"] = schema.SkillInventoryEntry{Ordinary: &schema.OrdinarySkillActivation{
+	s.skills.Lifecycle().Inventory["opaque"] = schema.SkillInventoryEntry{Ordinary: &schema.OrdinarySkillActivation{
 		Identity: schema.SkillContentIdentity{
 			Name:           "opaque",
 			DeclaredName:   "opaque",
@@ -1466,7 +1466,7 @@ func TestSkillReloadReminder_DurableReminderConsumedAtRestore(t *testing.T) {
 	if got := countSkillReloadReminderTurns(s); got != 0 {
 		t.Fatalf("test setup: the reminder turn already joined history %d time(s)", got)
 	}
-	skillstate.Reconcile(slices.All(entries), &s.skillLifecycle, s.id)
+	skillstate.Reconcile(slices.All(entries), s.skills.Lifecycle(), s.id)
 
 	if handoffs := pendingHandoffsSnapshot(s); len(handoffs) != 0 {
 		t.Fatalf("the durable reminder left its handoff pending: %+v", handoffs)
@@ -1508,7 +1508,7 @@ func TestSkillReloadReminder_FitFailureConsumesEarlierReminders(t *testing.T) {
 		t.Fatal("test setup: the planted inventory is empty")
 	}
 	s.mu.Lock()
-	revision := s.skillLifecycle.Revision
+	revision := s.skills.Lifecycle().Revision
 	sys := s.cachedSystemPrompt
 	history := append([]schema.Turn{}, s.history...)
 	s.mu.Unlock()
@@ -1538,7 +1538,7 @@ func TestSkillReloadReminder_FitFailureConsumesEarlierReminders(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{
+	s.skills.Lifecycle().PendingHandoffs = []schema.SkillCompactionReceipt{
 		{
 			Phase: "delivered",
 			Operation: schema.SkillCompactionOperation{
@@ -1696,7 +1696,7 @@ func TestSkillReload_DuplicateSelectionsAdmitOneBody(t *testing.T) {
 	t.Parallel()
 	s, _ := newOrdinaryReloadSession(t, "BODY_reload_duplicate", "SUMMARY_duplicate")
 	s.mu.Lock()
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{
+	s.skills.Lifecycle().PendingHandoffs = []schema.SkillCompactionReceipt{
 		{
 			Phase: "delivered",
 			Operation: schema.SkillCompactionOperation{
@@ -1758,10 +1758,10 @@ func TestSkillReload_IncompleteIdentitySelectionRetiresReceipt(t *testing.T) {
 	s, _ := newOrdinaryReloadSession(t, "BODY_reload_legacy", "SUMMARY_legacy")
 	s.mu.Lock()
 	// A legacy activation: an ordinary record with no recorded identity at all.
-	s.skillLifecycle.Inventory["scope:probe"] = schema.SkillInventoryEntry{
+	s.skills.Lifecycle().Inventory["scope:probe"] = schema.SkillInventoryEntry{
 		Ordinary: &schema.OrdinarySkillActivation{Description: "legacy-probe"},
 	}
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
+	s.skills.Lifecycle().PendingHandoffs = []schema.SkillCompactionReceipt{{
 		Phase: "delivered",
 		Operation: schema.SkillCompactionOperation{
 			Generation:    1,
@@ -1832,7 +1832,7 @@ func countReloadOutcomes(s *Session, invocationID string) int {
 // invocation identity a retry re-derives is publicationID + ":" + name.
 func plantReloadReceipt(s *Session, publicationID string, selection schema.SkillReloadSelection) {
 	s.mu.Lock()
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
+	s.skills.Lifecycle().PendingHandoffs = []schema.SkillCompactionReceipt{{
 		Phase: "delivered",
 		Operation: schema.SkillCompactionOperation{
 			Generation:    1,
@@ -2008,9 +2008,9 @@ func publishReloadDuringSave(s *Session, selection schema.SkillReloadSelection) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	op := &schema.SkillCompactionOperation{Generation: 2, Selection: selection, Phase: skillstate.PhasePending}
-	s.skillLifecycle.PendingCompaction = op
-	receipt := skillstate.Claim(&s.skillLifecycle, s.id, op, true)
-	skillstate.CompletePublication(&s.skillLifecycle, *receipt)
+	s.skills.Lifecycle().PendingCompaction = op
+	receipt := skillstate.Claim(s.skills.Lifecycle(), s.id, op, true)
+	skillstate.CompletePublication(s.skills.Lifecycle(), *receipt)
 	return receipt.Operation.PublicationID
 }
 

@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/hubtool"
-	"primeradiant.com/evener/agent/internal/liveeval"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/internal/credentials"
@@ -20,8 +20,8 @@ import (
 )
 
 func TestLiveGeminiManagerToolSchemas(t *testing.T) {
-	if !liveeval.Enabled(os.Getenv(liveeval.OptInEnv)) {
-		t.Skipf("set %s=1 to run live Gemini Manager tool schema validation", liveeval.OptInEnv)
+	if !contextmgr.LiveEvalEnabled(os.Getenv(contextmgr.LiveEvalOptInEnv)) {
+		t.Skipf("set %s=1 to run live Gemini Manager tool schema validation", contextmgr.LiveEvalOptInEnv)
 	}
 	targetRef := strings.TrimSpace(os.Getenv("EVENER_LIVE_GEMINI_REF"))
 	if targetRef == "" {

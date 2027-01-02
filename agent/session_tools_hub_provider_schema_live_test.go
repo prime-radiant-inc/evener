@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/internal/liveeval"
+	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/providers/tokenauth"
@@ -37,8 +37,8 @@ var liveCopilotGeminiModels = []string{"gemini-3.8-flash", "gemini-4-carbon"}
 // state root: the registry and the scoped authenticator both read the paths the
 // launch would use.
 func TestManagerProviderSchemasAgainstCopilotGeminiLive(t *testing.T) {
-	if !liveeval.Enabled(os.Getenv(liveeval.OptInEnv)) {
-		t.Skipf("set %s=1 to run the live Copilot Gemini schema gate", liveeval.OptInEnv)
+	if !contextmgr.LiveEvalEnabled(os.Getenv(contextmgr.LiveEvalOptInEnv)) {
+		t.Skipf("set %s=1 to run the live Copilot Gemini schema gate", contextmgr.LiveEvalOptInEnv)
 	}
 	providersConfig, authPath, err := memoryEvalDiscover()
 	if err != nil {

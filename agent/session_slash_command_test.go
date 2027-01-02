@@ -86,7 +86,7 @@ func TestExpandSlashCommandStandaloneSkillResolution(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := newTestSession(t)
-			s.skills = tt.skills
+			s.skills.SetDiscovery(tt.skills, nil)
 			_ = drainSlashEvents(s)
 
 			got := s.expandSlashCommand(context.Background(), tt.input)
@@ -123,9 +123,9 @@ func TestExpandSlashCommandStandaloneSkillResolution(t *testing.T) {
 
 func TestExpandSlashCommandStandalonePreservesCommandPrecedence(t *testing.T) {
 	s := newTestSession(t)
-	s.skills = skill.Catalog{Entries: map[string]skill.Descriptor{
+	s.skills.SetDiscovery(skill.Catalog{Entries: map[string]skill.Descriptor{
 		"review": {CatalogName: "review", Controls: skill.InvocationControls{UserInvocable: true}, Meta: skill.SkillMeta{Name: "review", SkillFile: writeSkillBodyFile(t, "skill body")}},
-	}}
+	}}, nil)
 	s.pluginCommands = map[string]plugin.Command{
 		"review": {Name: "review", Body: "command $ARGUMENTS", Source: "project"},
 	}
@@ -166,7 +166,7 @@ func TestExpandSlashCommandStandaloneUnknownAndAmbiguousFallThrough(t *testing.T
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := newTestSession(t)
-			s.skills = tt.skills
+			s.skills.SetDiscovery(tt.skills, nil)
 			_ = drainSlashEvents(s)
 			got := s.expandSlashCommand(context.Background(), tt.input)
 			if tt.ambiguous {
@@ -189,9 +189,9 @@ func TestExpandSlashCommandStandaloneUnknownAndAmbiguousFallThrough(t *testing.T
 
 func TestExpandSlashCommandStandaloneBodyLoadFailureWarnsWithoutActivation(t *testing.T) {
 	s := newTestSession(t)
-	s.skills = skill.Catalog{Entries: map[string]skill.Descriptor{
+	s.skills.SetDiscovery(skill.Catalog{Entries: map[string]skill.Descriptor{
 		"simplify": {CatalogName: "simplify", Controls: skill.InvocationControls{UserInvocable: true}, Meta: skill.SkillMeta{Name: "simplify", SkillFile: filepath.Join(t.TempDir(), "missing", "SKILL.md")}},
-	}}
+	}}, nil)
 	_ = drainSlashEvents(s)
 
 	got := s.expandSlashCommand(context.Background(), "/simplify context")
@@ -634,8 +634,8 @@ func TestInitPlugins_BrokenPluginDoesNotBlockHealthyPlugins(t *testing.T) {
 	}
 	defer sess.Close()
 
-	if _, ok := sess.skills.Entries["healthy-plugin:my-skill"]; !ok {
-		t.Errorf("expected healthy-plugin's skill to load despite the broken dir, got skills: %v", keys(sess.skills.Entries))
+	if _, ok := sess.skills.Catalog().Entries["healthy-plugin:my-skill"]; !ok {
+		t.Errorf("expected healthy-plugin's skill to load despite the broken dir, got skills: %v", keys(sess.skills.Catalog().Entries))
 	}
 }
 

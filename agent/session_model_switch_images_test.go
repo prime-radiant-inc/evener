@@ -1072,12 +1072,12 @@ func TestImageBlindSkillRebuildKeepsSteeringImageAdmittedMidTurn(t *testing.T) {
 	// One pending delivery obligation whose skill this session cannot follow
 	// appends a typed failure notification, so the round rebuilds through
 	// rebuildForAppendedSkillTurns.
-	sess.skillLifecycle.Obligations = append(sess.skillLifecycle.Obligations, schema.SkillDeliveryObligation{
+	sess.skills.Lifecycle().Obligations = append(sess.skills.Lifecycle().Obligations, schema.SkillDeliveryObligation{
 		InvocationID: "inv-steering-image",
 		Identity:     schema.SkillContentIdentity{Name: skill.GardeningMemorySkillName},
 		Route:        "model_tool",
 	})
-	sess.skillLifecycle.Revision++
+	sess.skills.Lifecycle().Revision++
 	sess.mu.Unlock()
 	adapter.setSteps([]func(req llm.Request) llm.Response{
 		func(req llm.Request) llm.Response { return agenttest.FinalResponse("ok") },

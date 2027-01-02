@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -12,16 +14,22 @@ import (
 	"time"
 
 	"github.com/spf13/afero"
-
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/fuzz/reflectfill"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
 
@@ -1035,4 +1043,981 @@ func TestDelegateTools_SendReplyNumbersSeveralEarlierResults(t *testing.T) {
 	}
 	assertOrdered(t, "delegate_send text", value.(toolpkg.StateResult).Output,
 		"earlier result 1 of 2", "FIRST", "earlier result 2 of 2", "SECOND", "latest result:", "THIRD")
+}
+
+func TestDelegateReadOnly_HistoricalSendRendersWithoutLiveAlias(t *testing.T) {
+	line := renderedToolCardLine(t, "job_send_message", `{"target":"job_historical_activation","message":"what happened?"}`)
+	if !strings.Contains(line, "job_historical_activation `what happened?`") {
+		t.Fatalf("historical send card = %q", line)
+	}
+}
+
+func TestDelegateReadOnly_ActivityPreservesTimingUsageQuietWorktreeAndDiagnostics(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	s := newSession(t,
+		withDir(stateDir),
+		withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}),
+	)
+	descriptor := stableReadonlyDescriptor(s, "dlg_rich")
+	descriptor.Task = "inspect retained evidence"
+	descriptor.Description = "keep all terminal fields"
+	descriptor.AgentType = "explorer"
+	descriptor.RequestedModel = "frontier"
+	descriptor.ResolvedProfileID = "openai"
+	descriptor.ResolvedModel = "gpt-5.2"
+	descriptor.Config.ReasoningEffort = "high"
+	descriptor.DelegationAllowance = 3
+	descriptor.ParentWatchGranted = true
+	descriptor.ResultSchema = json.RawMessage(`{"type":"string"}`)
+	startedAt := time.Unix(10, 0).UTC()
+	latestAt := time.Unix(14, 0).UTC()
+	endedAt := time.Unix(18, 0).UTC()
+	finish := delegateFinishFromRun(delegateTerminalRunInputs{
+		result:                  "complete",
+		communicated:            true,
+		structuredResult:        nil,
+		structuredResultPresent: true,
+		descriptor:              descriptor,
+		startedAt:               startedAt,
+		latestActivityAt:        latestAt,
+		endedAt:                 endedAt,
+		usage: schema.CumulativeUsage{
+			InputTokens: 7, OutputTokens: 11, CacheReadTokens: 3, TotalTokens: 21,
+		},
+		worktree: &delegateWorktreeReport{
+			Path: "/tmp/delegate-rich", Branch: "delegate-rich", HeadSHA: "abc123", Ahead: 2, Dirty: true,
+		},
+	})
+	finish.packet.Warnings = []string{"cleanup retained one diagnostic"}
+	seedStableReadonlyFinish(t, s, "dlg_rich", descriptor, startedAt, finish, true)
+
+	tree, err := s.JobActivityTree(t.Context(), appwire.JobsListParams{})
+	if err != nil {
+		t.Fatalf("JobActivityTree: %v", err)
+	}
+	row := stableReadonlyActivityRow(t, tree, "dlg_rich")
+	for key, want := range map[string]any{
+		"type":                   "delegate",
+		"status":                 "idle",
+		"outcome":                "completed",
+		"task":                   "inspect retained evidence",
+		"description":            "keep all terminal fields",
+		"agentType":              "explorer",
+		"requestedModel":         "frontier",
+		"resolvedProfileId":      "openai",
+		"resolvedModel":          "gpt-5.2",
+		"reasoningEffort":        "high",
+		"runStartedAt":           startedAt.Format(time.RFC3339Nano),
+		"runEndedAt":             endedAt.Format(time.RFC3339Nano),
+		"latestActivityAt":       endedAt.Format(time.RFC3339Nano),
+		"durationMs":             float64(8000),
+		"structuredResultValid":  false,
+		"structuredResultReason": "schema_validation_failed",
+		"delegationAllowance":    float64(3),
+		"parentWatchGranted":     true,
+	} {
+		if got := row[key]; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s = %#v, want %#v; row=%#v", key, got, want, row)
+		}
+	}
+	if got, present := row["structuredResult"]; !present || got != nil {
+		t.Fatalf("explicit-null structured result = (%#v, %v), want present null", got, present)
+	}
+	if row["message"] != "complete" {
+		t.Fatalf("message = %#v", row["message"])
+	}
+	warnings, _ := row["warnings"].([]any)
+	if len(warnings) != 1 || warnings[0] != "cleanup retained one diagnostic" {
+		t.Fatalf("warnings = %#v", row["warnings"])
+	}
+	usage, _ := row["usage"].(map[string]any)
+	if usage["inputTokens"] != float64(7) || usage["outputTokens"] != float64(11) || usage["cacheReadTokens"] != float64(3) || usage["totalTokens"] != float64(21) {
+		t.Fatalf("usage = %#v", usage)
+	}
+	worktree, _ := row["worktree"].(map[string]any)
+	if worktree["path"] != "/tmp/delegate-rich" || worktree["branch"] != "delegate-rich" || worktree["headSha"] != "abc123" || worktree["ahead"] != float64(2) || worktree["dirty"] != true {
+		t.Fatalf("worktree = %#v", worktree)
+	}
+}
+
+func TestDelegateReadOnly_OneSampledClockDrivesQuietRunningAndDuration(t *testing.T) {
+	t.Parallel()
+	s := newSession(t)
+	seedStableToolRunningDelegate(t, s, "dlg_clock_a", "", time.Unix(100, 0).UTC())
+	seedStableToolRunningDelegate(t, s, "dlg_clock_b", "", time.Unix(200, 0).UTC())
+	now := time.Unix(1000, 0).UTC()
+	counting := &stableReadonlyCountingClock{Clock: s.sclock(), now: now}
+	s.clock = counting
+
+	tree, err := s.JobActivityTree(t.Context(), appwire.JobsListParams{})
+	if err != nil {
+		t.Fatalf("JobActivityTree: %v", err)
+	}
+	if got := counting.calls.Load(); got != 1 {
+		t.Fatalf("projection sampled clock %d times, want exactly 1", got)
+	}
+	for _, tc := range []struct {
+		id      string
+		started time.Time
+	}{
+		{id: "dlg_clock_a", started: time.Unix(100, 0).UTC()},
+		{id: "dlg_clock_b", started: time.Unix(200, 0).UTC()},
+	} {
+		row := stableReadonlyActivityRow(t, tree, tc.id)
+		want := float64(now.Sub(tc.started).Milliseconds())
+		if row["runningForMs"] != want || row["quietForMs"] != want {
+			t.Errorf("%s timing = running:%#v quiet:%#v, want %v from one sampled instant", tc.id, row["runningForMs"], row["quietForMs"], want)
+		}
+		if _, exists := row["durationMs"]; exists {
+			t.Errorf("%s running row unexpectedly has durationMs: %#v", tc.id, row)
+		}
+	}
+}
+
+func TestDelegateReadOnly_ColdAndLiveProjectionMatch(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	s := newSession(t,
+		withDir(stateDir),
+		withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}),
+	)
+	descriptor := stableReadonlyDescriptor(s, "dlg_parity")
+	startedAt := time.Unix(100, 0).UTC()
+	finish := delegateFinishFromRun(delegateTerminalRunInputs{
+		result: "done", communicated: true, descriptor: descriptor,
+		startedAt: startedAt, latestActivityAt: startedAt.Add(time.Second), endedAt: startedAt.Add(2 * time.Second),
+	})
+	seedStableReadonlyFinish(t, s, "dlg_parity", descriptor, startedAt, finish, true)
+
+	live, err := s.JobActivityTree(t.Context(), appwire.JobsListParams{})
+	if err != nil {
+		t.Fatalf("live JobActivityTree: %v", err)
+	}
+	cold, err := LoadSessionJobActivityTree(context.Background(), stateDir, s.ID(), appwire.JobsListParams{})
+	if err != nil {
+		t.Fatalf("cold LoadSessionJobActivityTree: %v", err)
+	}
+	liveRow := stableReadonlyActivityRow(t, live, "dlg_parity")
+	coldRow := stableReadonlyActivityRow(t, cold, "dlg_parity")
+	if !reflect.DeepEqual(coldRow, liveRow) {
+		t.Fatalf("cold/live stable delegate mismatch:\n cold=%#v\n live=%#v", coldRow, liveRow)
+	}
+}
+
+func TestDelegateReadOnly_ActivityProjectsPublicLifecycleAndInternalPhase(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	s := newSession(t,
+		withDir(stateDir),
+		withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}),
+	)
+	settlingID := "dlg_activity_settling"
+	settlingDescriptor := stableReadonlyDescriptor(s, settlingID)
+	closedID := "dlg_activity_closed"
+	closedDescriptor := stableReadonlyDescriptor(s, closedID)
+	startedAt := time.Unix(100, 0).UTC()
+	packet := delegateControllerReportedPacket("settling")
+	s.delegateController.mu.Lock()
+	_, err := s.delegateController.appendLocked(
+		delegatestore.Event{
+			Kind:       delegatestore.EventDelegateCreated,
+			DelegateID: settlingID,
+			Created:    &delegatestore.DelegateCreated{Descriptor: settlingDescriptor},
+		},
+		delegateControllerRunStartedEvent(settlingID, 1, delegatestore.TriggerInitial, startedAt),
+		delegatestore.Event{
+			Kind:       delegatestore.EventDelegateTerminalPrepared,
+			DelegateID: settlingID,
+			TerminalPrepared: &delegatestore.TerminalPrepared{
+				Generation: 1,
+				Packet:     packet,
+			},
+		},
+		delegatestore.Event{
+			Kind:       delegatestore.EventDelegateCreated,
+			DelegateID: closedID,
+			Created:    &delegatestore.DelegateCreated{Descriptor: closedDescriptor},
+		},
+		delegatestore.Event{
+			Kind:               delegatestore.EventDelegateResumabilityClosed,
+			DelegateID:         closedID,
+			ResumabilityClosed: &delegatestore.ResumabilityClosed{Reason: "test closure"},
+		},
+	)
+	s.delegateController.mu.Unlock()
+	if err != nil {
+		t.Fatalf("seed stable activity phases: %v", err)
+	}
+
+	live, err := s.JobActivityTree(t.Context(), appwire.JobsListParams{})
+	if err != nil {
+		t.Fatalf("live JobActivityTree: %v", err)
+	}
+	cold, err := LoadSessionJobActivityTree(context.Background(), stateDir, s.ID(), appwire.JobsListParams{})
+	if err != nil {
+		t.Fatalf("cold LoadSessionJobActivityTree: %v", err)
+	}
+	for source, tree := range map[string]appwire.JobActivityTree{"live": live, "cold": cold} {
+		for _, tc := range []struct {
+			id        string
+			lifecycle string
+			phase     string
+		}{
+			{id: settlingID, lifecycle: "running", phase: "settling"},
+			{id: closedID, lifecycle: "idle", phase: "closed"},
+		} {
+			row := stableReadonlyActivityRow(t, tree, tc.id)
+			if row["lifecycle"] != tc.lifecycle || row["status"] != tc.lifecycle || row["phase"] != tc.phase {
+				t.Errorf("%s activity %s lifecycle/status/phase = %#v/%#v/%#v, want %q/%q/%q", source, tc.id, row["lifecycle"], row["status"], row["phase"], tc.lifecycle, tc.lifecycle, tc.phase)
+			}
+		}
+	}
+}
+
+func TestDelegateReadOnly_MissingFilesRemainMissing(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	sessionID := identifier.MustNewSessionID()
+	sessionDir := jobsDir(stateDir, sessionID)
+	if _, err := LoadSessionJobActivityTree(context.Background(), stateDir, sessionID, appwire.JobsListParams{}); err != nil {
+		t.Fatalf("LoadSessionJobActivityTree missing state: %v", err)
+	}
+	if _, err := os.Stat(sessionDir); !os.IsNotExist(err) {
+		t.Fatalf("read-only cold projection created %s: %v", sessionDir, err)
+	}
+}
+
+type stableReadonlyCountingClock struct {
+	clock.Clock
+	now   time.Time
+	calls atomic.Int32
+}
+
+func (c *stableReadonlyCountingClock) Now() time.Time {
+	call := c.calls.Add(1)
+	return c.now.Add(time.Duration(call-1) * time.Hour)
+}
+
+func stableReadonlyDescriptor(s *Session, id string) delegatestore.Descriptor {
+	return delegatestore.Descriptor{
+		ChildSessionID:   "child-" + id,
+		TranscriptRef:    "local:child-" + id,
+		OwnerSessionID:   s.ID(),
+		VisibleSessionID: s.ID(),
+		Task:             "task " + id,
+		Description:      "description " + id,
+		AgentType:        "general",
+		ResolvedModel:    "gpt-5.2",
+		ToolNameCeiling:  []string{"communicate"},
+		Resumable:        true,
+	}
+}
+
+func seedStableReadonlyFinish(t *testing.T, s *Session, id string, descriptor delegatestore.Descriptor, startedAt time.Time, finish delegateFinish, acknowledge bool) {
+	t.Helper()
+	deliveryID := delegateDeliveryID(id, 1)
+	finished := delegateRunFinishedEvent(delegateLease{delegateID: id, generation: 1}, finish.outcome, finish.disposition, finish.reason, finish.endedAt, deliveryID, finish.packet)
+	finished.RunFinished.Outcome.Error = finish.errorText
+	finished.RunFinished.Outcome.ExhaustionBudget = finish.exhaustionBudget
+	finished.RunFinished.Outcome.ExhaustionLimit = finish.exhaustionLimit
+	if finish.exhaustionResumable != nil {
+		value := *finish.exhaustionResumable
+		finished.RunFinished.Outcome.Resumable = &value
+	}
+	events := []delegatestore.Event{
+		{Kind: delegatestore.EventDelegateCreated, DelegateID: id, Created: &delegatestore.DelegateCreated{Descriptor: descriptor}},
+		delegateControllerRunStartedEvent(id, 1, delegatestore.TriggerInitial, startedAt),
+		finished,
+	}
+	if acknowledge {
+		events = append(events, delegatestore.Event{
+			Kind: delegatestore.EventDelegateDeliveryAcknowledged, DelegateID: id,
+			DeliveryAcknowledged: &delegatestore.DeliveryAcknowledged{DeliveryID: deliveryID},
+		})
+	}
+	s.delegateController.mu.Lock()
+	_, err := s.delegateController.appendLocked(events...)
+	s.delegateController.mu.Unlock()
+	if err != nil {
+		t.Fatalf("seed stable read-only delegate %s: %v", id, err)
+	}
+}
+
+func stableReadonlyActivityRow(t *testing.T, tree appwire.JobActivityTree, delegateID string) map[string]any {
+	t.Helper()
+	for _, entry := range tree.Root.Entries {
+		if entry.Delegate == nil || entry.Delegate.DelegateID != delegateID {
+			continue
+		}
+		raw, err := json.Marshal(entry.Delegate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var row map[string]any
+		if err := json.Unmarshal(raw, &row); err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	t.Fatalf("stable delegate %s absent from activity tree: %#v", delegateID, tree.Root.Entries)
+	return nil
+}
+
+func stableReadonlyRootDiagnostics(t *testing.T, tree appwire.JobActivityTree) []string {
+	t.Helper()
+	raw, err := json.Marshal(tree.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root map[string]any
+	if err := json.Unmarshal(raw, &root); err != nil {
+		t.Fatal(err)
+	}
+	values, _ := root["diagnostics"].([]any)
+	diagnostics := make([]string, 0, len(values))
+	for _, value := range values {
+		if text, ok := value.(string); ok {
+			diagnostics = append(diagnostics, text)
+		}
+	}
+	return diagnostics
+}
+
+func seedStableReadonlyTornJournal(t *testing.T, stateDir, sessionID string) string {
+	t.Helper()
+	path := filepath.Join(jobsDir(stateDir, sessionID), "delegates.jsonl")
+	store, err := delegatestore.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	descriptor := delegatestore.Descriptor{
+		ChildSessionID: "child-torn", TranscriptRef: "local:child-torn",
+		OwnerSessionID: sessionID, VisibleSessionID: sessionID,
+		Task: "retain torn tail", AgentType: "general", ToolNameCeiling: []string{"communicate"}, Resumable: true,
+	}
+	startedAt := time.Unix(50, 0).UTC()
+	_, _, err = store.AppendBatch(make(delegatestore.State), []delegatestore.Event{
+		{Kind: delegatestore.EventDelegateCreated, DelegateID: "dlg_torn", Created: &delegatestore.DelegateCreated{Descriptor: descriptor}},
+		delegateControllerRunStartedEvent("dlg_torn", 1, delegatestore.TriggerInitial, startedAt),
+	})
+	if err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteString(`{"events":[`); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// A cancelled evener/jobs/list request stops the live session's tree build
+// before it opens the next exited descendant's job journal.
+//
+// The cancellation lands on the FIRST exited descendant's journal, not on the
+// live root's: cancelling during the root's own scan proves only that the root
+// read stops, and would leave a build that kept walking descendants after that
+// unobserved. Cancelling here also proves the fixture reaches the descendants at
+// all, since the assertion below cannot pass unless the second one was skipped.
+func TestJobActivityTree_CancelReachesDescendantScans(t *testing.T) {
+	stateDir := t.TempDir()
+	s := newSession(t,
+		withDir(stateDir),
+		withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}),
+	)
+	startedAt := time.Unix(10, 0).UTC()
+	for _, id := range []string{"dlg_a", "dlg_b"} {
+		descriptor := stableReadonlyDescriptor(s, id)
+		finish := delegateFinishFromRun(delegateTerminalRunInputs{
+			result:           "complete",
+			communicated:     true,
+			descriptor:       descriptor,
+			startedAt:        startedAt,
+			latestActivityAt: startedAt,
+			endedAt:          startedAt.Add(time.Second),
+		})
+		seedStableReadonlyFinish(t, s, id, descriptor, startedAt, finish, true)
+		s1cov_writeJobLog(t, stateDir, descriptor.ChildSessionID,
+			jobstore.Event{Kind: jobstore.EventJobStarted, TS: startedAt, JobID: "job_" + id, Type: jobstore.JobShell, OwnerSessionID: descriptor.ChildSessionID, VisibleToSession: descriptor.ChildSessionID, StartedAt: &startedAt},
+		)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	var scanned []string
+	original := scanJobJournal
+	scanJobJournal = func(ctx context.Context, path string, fromOffset int64, limits jobstore.ScanLimits) ([]jobstore.Event, int64, error) {
+		scanned = append(scanned, path)
+		// The live root's own journal folds first and must complete; only an
+		// exited descendant's journal cancels the request.
+		if filepath.Base(filepath.Dir(path)) != s.ID() {
+			cancel()
+		}
+		return original(ctx, path, fromOffset, limits)
+	}
+	t.Cleanup(func() { scanJobJournal = original })
+
+	if _, err := s.JobActivityTree(ctx, appwire.JobsListParams{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("JobActivityTree error = %v, want context.Canceled", err)
+	}
+	if len(scanned) != 2 {
+		t.Fatalf("scanned %v, want the live root's journal then exactly one exited descendant", scanned)
+	}
+	for _, path := range scanned {
+		if strings.Contains(filepath.Base(filepath.Dir(path)), "dlg_b") {
+			t.Fatalf("scanned %v: the second descendant's journal was opened after cancellation", scanned)
+		}
+	}
+}
+
+type delegateShellTree struct {
+	controller *delegateTreeController
+	root       *Session
+	child      *Session
+	grandchild *Session
+	rootJM     *jobManager
+	childJM    *jobManager
+	grandJM    *jobManager
+}
+
+func TestDelegateShell_ParentDelegateIDReplacesSyntheticParentJob(t *testing.T) {
+	tree := newDelegateShellTree(t)
+	rec := createDelegateShell(t, tree.childJM, "typed parent")
+
+	stored := loadStableShellRecord(t, tree.childJM, rec.JobID)
+	fields := stableShellRecordFields(t, stored)
+	if got := fields["parent_delegate_id"]; got != "dlg_child" {
+		t.Fatalf("shell parent_delegate_id = %v, want dlg_child", got)
+	}
+	if got := fields["parent_job_id"]; got != nil {
+		t.Fatalf("shell retained synthetic parent_job_id = %v", got)
+	}
+	if !strings.HasPrefix(rec.JobID, "job_") || rec.Type != jobstore.JobShell {
+		t.Fatalf("stable delegate shell identity = %q/%q, want job_*/shell", rec.JobID, rec.Type)
+	}
+}
+
+func TestDelegateShell_CompletionAttentionReachesDirectOwner(t *testing.T) {
+	tree := newDelegateShellTree(t)
+	rec := createDelegateShell(t, tree.childJM, "notify direct owner")
+	finishDelegateShell(t, tree.childJM, rec.JobID)
+
+	stored := loadStableShellRecord(t, tree.childJM, rec.JobID)
+	attentionID := job.ShellAttentionID(rec.JobID, stored.TerminalGen)
+	childFold, err := attentionfold.Read(transcriptPath(tree.controller.stateDir, tree.child.ID()), tree.child.ID())
+	if err != nil {
+		t.Fatalf("read direct owner attention: %v", err)
+	}
+	message, pending := childFold.Content[attentionID]
+	if !pending {
+		t.Fatalf("direct owner attention missing exact shell identity %q", attentionID)
+	}
+	rootFold, err := attentionfold.Read(transcriptPath(tree.controller.stateDir, tree.root.ID()), tree.root.ID())
+	if err != nil {
+		t.Fatalf("read ancestor attention: %v", err)
+	}
+	if _, leaked := rootFold.Content[attentionID]; leaked {
+		t.Fatalf("ancestor transcript received child-owned shell attention %q", attentionID)
+	}
+	if !strings.Contains(message.Text(), `<job-notification job_id="`+rec.JobID+`"`) ||
+		!strings.Contains(message.Text(), `job_type="shell"`) || strings.Contains(message.Text(), "delegate-notification") {
+		t.Fatalf("shell completion attention = %q", message.Text())
+	}
+	if stored.TerminalGen == "" || stored.NotifyState != jobstore.NotifyDelivered {
+		t.Fatalf("terminal shell = %+v, want durable generation and acknowledged direct-owner attention", stored)
+	}
+	if got := tree.child.peekNotifications(); got != 0 {
+		t.Fatalf("direct owner retained %d legacy shell notifications", got)
+	}
+
+	retryTree := newDelegateShellTree(t)
+	retryTree.child.sessionCtx = t.Context()
+	run, err := retryTree.childJM.newDelayedShell(shelltool.Request{Command: "true", Description: "retry direct owner arm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := retryTree.childJM.commitDelayedShell(run); err != nil {
+		t.Fatal(err)
+	}
+	jobID := run.Rec.JobID
+	injected := errors.New("injected stable shell arm failure")
+	faulted := false
+	retryTree.child.cfg.testOnly.delegateAttentionArmFault = func() error {
+		if faulted {
+			return nil
+		}
+		faulted = true
+		return injected
+	}
+	code := 0
+	if err := retryTree.childJM.finalize(jobID, jobstore.StatusCompleted, "exit_zero", &code); !errors.Is(err, injected) {
+		t.Fatalf("first shell finalization error = %v, want %v", err, injected)
+	}
+	pendingRecord := loadStableShellRecord(t, retryTree.childJM, jobID)
+	if pendingRecord.NotifyState != jobstore.NotifyPending || pendingRecord.TerminalGen == "" {
+		t.Fatalf("failed shell arm = %+v, want pending with a terminal generation", pendingRecord)
+	}
+	pendingRun, _, _ := retryTree.childJM.recordForRead(jobID)
+	running := pendingRun != nil
+	retryTree.child.laneEvidenceMu.Lock()
+	jobs := retryTree.child.laneEvidenceJobs
+	retryTree.child.laneEvidenceMu.Unlock()
+	if !running || jobs != 1 {
+		t.Fatalf("failed shell arm: running=%t held jobs=%d, want true/1", running, jobs)
+	}
+	// The ancestor goes away after the owner arms the wake, before the
+	// manager forwards the acknowledgement. The direct owner stays live.
+	retryTree.childJM.testOnlyAfterStableAttentionArm = func(string) {
+		lease := delegateLease{delegateID: "dlg_child", generation: 1}
+		retryTree.childJM.bindDelegateParent(retryTree.controller, lease.delegateID, retryTree.controller.shellAdmission(lease), nil, retryTree.child.stableJobBinding())
+	}
+	finishDelegateShell(t, retryTree.childJM, jobID)
+	retryStored := loadStableShellRecord(t, retryTree.childJM, jobID)
+	retryAttentionID := job.ShellAttentionID(jobID, pendingRecord.TerminalGen)
+	entries := countAttentionEntries(t, transcriptPath(retryTree.controller.stateDir, retryTree.child.ID()), retryAttentionID)
+	if retryStored.NotifyState != jobstore.NotifyDelivered || retryStored.TerminalGen != pendingRecord.TerminalGen || entries != 1 || retryTree.child.peekNotifications() != 0 {
+		t.Fatalf("retried shell = %+v, entries=%d, want one direct delivery of %s", retryStored, entries, retryAttentionID)
+	}
+	if ancestor := loadStableShellRecord(t, retryTree.rootJM, jobID); ancestor.NotifyState != jobstore.NotifyPending {
+		t.Fatalf("detached ancestor got acknowledgement: %+v", ancestor)
+	}
+	retryTree.child.laneEvidenceMu.Lock()
+	jobs, stop := retryTree.child.laneEvidenceJobs, retryTree.child.laneEvidenceStop
+	retryTree.child.laneEvidenceMu.Unlock()
+	if jobs != 0 || stop != nil {
+		t.Fatalf("retried shell: held jobs=%d ticker=%t, want 0/false", jobs, stop != nil)
+	}
+}
+
+func TestDelegateShell_CompletionUsesExactDurableAttention(t *testing.T) {
+	tree := newDelegateShellTree(t)
+	path := transcriptPath(tree.controller.stateDir, tree.child.ID())
+	rec := createDelegateShell(t, tree.childJM, "exact durable attention")
+	lease := delegateLease{delegateID: "dlg_child", generation: 1}
+	finish := delegateFinishFromRun(delegateTerminalRunInputs{result: "owner idle", communicated: true})
+	continued, _, err := tree.controller.prepareSettlementForTest(lease, finish.packet)
+	if err != nil || continued {
+		t.Fatalf("settle owning delegate generation = continued:%t err:%v", continued, err)
+	}
+	_, err = tree.controller.FinishGeneration(lease, finish)
+	if err != nil {
+		t.Fatalf("finish owning delegate generation: %v", err)
+	}
+	finishDelegateShell(t, tree.childJM, rec.JobID)
+
+	stored := loadStableShellRecord(t, tree.childJM, rec.JobID)
+	attentionID := "shell:" + rec.JobID + ":" + stored.TerminalGen
+	fold, err := attentionfold.Read(path, tree.child.ID())
+	if err != nil {
+		t.Fatalf("read shell attention: %v", err)
+	}
+	message, pending := fold.Content[attentionID]
+	if !pending || !strings.Contains(message.Text(), `<job-notification job_id="`+rec.JobID+`"`) {
+		t.Fatalf("shell attention %q = %#v, want exact durable terminal block", attentionID, message)
+	}
+	if stored.NotifyState != jobstore.NotifyDelivered {
+		t.Fatalf("terminal shell notify state = %q, want delivered after receiver fsync", stored.NotifyState)
+	}
+	if got := tree.child.peekNotifications(); got != 0 {
+		t.Fatalf("stable shell left %d legacy notification tokens", got)
+	}
+}
+
+func TestDelegateShell_AncestorCanSeeDescendantShell(t *testing.T) {
+	tree := newDelegateShellTree(t)
+	rec := createDelegateShell(t, tree.grandJM, "visible descendant")
+
+	out, err := jobListTool(tree.root, map[string]any{"include_descendants": true}, 1<<20)
+	if err != nil {
+		t.Fatalf("job_list(include_descendants): %v", err)
+	}
+	var payload struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal(handlerJSON(t, out), &payload); err != nil {
+		t.Fatalf("decode descendant list: %v", err)
+	}
+	row := stableShellJobRow(payload.Items, rec.JobID)
+	if row == nil {
+		t.Fatalf("ancestor items = %+v, want descendant shell %q", payload.Items, rec.JobID)
+	}
+	if got := row["parent_delegate_id"]; got != "dlg_grandchild" {
+		t.Fatalf("descendant public parent_delegate_id = %v, want dlg_grandchild", got)
+	}
+	if got := row["parent_job_id"]; got != nil {
+		t.Fatalf("descendant public row retained synthetic parent_job_id = %v", got)
+	}
+}
+
+func TestDelegateShell_AncestorCannotControlWithoutDirectDelegateHandle(t *testing.T) {
+	tree := newDelegateShellTree(t)
+	rec := createDelegateShell(t, tree.grandJM, "direct edge only")
+	var signals atomic.Int32
+	run, _, _ := tree.grandJM.recordForRead(rec.JobID)
+	tree.grandJM.setShellSignal(run, func() { signals.Add(1) })
+
+	if _, err := tree.root.stopNestedOrLocal(rec.JobID); err == nil || !strings.Contains(err.Error(), `direct delegate "dlg_child"`) {
+		t.Fatalf("ancestor stop error = %v, want direct delegate dlg_child guidance", err)
+	}
+	if got := signals.Load(); got != 0 {
+		t.Fatalf("ancestor stop signalled descendant shell %d times, want 0", got)
+	}
+	if _, err := tree.child.stopNestedOrLocal(rec.JobID); err != nil {
+		t.Fatalf("direct stable delegate owner could not stop job-addressed shell: %v", err)
+	}
+	if got := signals.Load(); got != 1 {
+		t.Fatalf("direct owner stop signals = %d, want 1", got)
+	}
+}
+
+func TestDelegateShell_OutputStatusWatchAndStopRemainJobAddressed(t *testing.T) {
+	tree := newDelegateShellTree(t)
+	rec := createDelegateShell(t, tree.childJM, "job controls")
+	var signals atomic.Int32
+	run, _, _ := tree.childJM.recordForRead(rec.JobID)
+	tree.childJM.setShellSignal(run, func() { signals.Add(1) })
+	output := run.Output
+	if _, err := tree.childJM.appendJobOutput(rec.JobID, output, []byte("stable shell output\n")); err != nil {
+		t.Fatalf("append shell output: %v", err)
+	}
+
+	status, err := jobStatusTool(tree.root, map[string]any{"job_id": rec.JobID}, 1<<20)
+	if err != nil {
+		t.Fatalf("job_status(%s): %v", rec.JobID, err)
+	}
+	var statusState map[string]any
+	if err := json.Unmarshal(handlerJSON(t, status), &statusState); err != nil {
+		t.Fatalf("decode job_status: %v", err)
+	}
+	if statusState["job_id"] != rec.JobID || statusState["kind"] != "shell" {
+		t.Fatalf("job_status state = %+v, want job-addressed shell", statusState)
+	}
+
+	ownerJM, ownerRec, err := tree.root.nestedOrLocalJobManager(rec.JobID)
+	if err != nil || ownerJM != tree.childJM || ownerRec == nil {
+		t.Fatalf("job output route = manager %p record %+v err %v, want direct child manager", ownerJM, ownerRec, err)
+	}
+	text, _, _, err := ownerJM.readOutput(rec.JobID, 1024)
+	if err != nil || text != "stable shell output\n" {
+		t.Fatalf("job output = %q, %v", text, err)
+	}
+
+	watch, err := jobWatchTool(tree.root, map[string]any{
+		"operation":    "create",
+		"source":       rec.JobID,
+		"output_match": "next line",
+	}, 1<<20)
+	if err != nil {
+		t.Fatalf("job_watch(%s): %v", rec.JobID, err)
+	}
+	if !strings.Contains(string(handlerJSON(t, watch)), rec.JobID) {
+		t.Fatalf("job watch state = %s, want job source %q", handlerJSON(t, watch), rec.JobID)
+	}
+
+	stopped, err := jobStopTool(context.Background(), tree.root, map[string]any{"job_id": rec.JobID}, 1<<20)
+	if err != nil {
+		t.Fatalf("job_stop(%s): %v", rec.JobID, err)
+	}
+	if !strings.Contains(string(handlerJSON(t, stopped)), rec.JobID) || signals.Load() != 1 {
+		t.Fatalf("job stop = %s signals=%d, want job-addressed stop", handlerJSON(t, stopped), signals.Load())
+	}
+}
+
+func TestDelegateShell_RestartRepairsCompletionAttentionOnce(t *testing.T) {
+	tree := newDelegateShellTree(t)
+	rec := createDelegateShell(t, tree.childJM, "repair after restart")
+	run, _, _ := tree.childJM.recordForRead(rec.JobID)
+	if err := run.Output.Close(); err != nil {
+		t.Fatalf("close crashed shell output: %v", err)
+	}
+	if err := tree.childJM.closeStoreOnly(); err != nil {
+		t.Fatalf("close crashed shell store: %v", err)
+	}
+
+	plan := delegateShellRepairPlan{
+		delegateID:    "dlg_child",
+		storePath:     filepath.Join(jobsDir(tree.controller.stateDir, tree.child.ID()), "jobs.jsonl"),
+		runningJobIDs: []string{rec.JobID},
+	}
+	for i := range 2 {
+		if err := executeDelegateShellRepair(plan, time.Unix(200+int64(i), 0).UTC()); err != nil {
+			t.Fatalf("restart shell repair %d: %v", i+1, err)
+		}
+	}
+
+	restoredJM, err := newJobManagerNoSync(tree.controller.stateDir, tree.child.ID(), tree.child.enqueueJobNotificationAndNotify)
+	if err != nil {
+		t.Fatalf("reopen child job manager: %v", err)
+	}
+	t.Cleanup(func() { _ = restoredJM.closeStoreOnly() })
+	restoredJM.watchTree = tree.controller
+	tree.child.jobManager = restoredJM
+	bindDelegateActivity(tree.child, tree.controller, delegateLease{delegateID: "dlg_child", generation: 1})
+	if err := restoredJM.recoverForwardedTerminalEvents(); err != nil {
+		t.Fatalf("recover forwarded terminal shell: %v", err)
+	}
+	if err := restoredJM.armPendingTerminalNotifications(); err != nil {
+		t.Fatalf("arm repaired shell completion: %v", err)
+	}
+	if err := restoredJM.recoverForwardedPendingNotifications(); err != nil {
+		t.Fatalf("recover forwarded shell attention: %v", err)
+	}
+
+	events, err := restoredJM.store.LoadEvents()
+	if err != nil {
+		t.Fatalf("load repaired shell events: %v", err)
+	}
+	finished, pending := 0, 0
+	for _, event := range events {
+		if event.JobID != rec.JobID {
+			continue
+		}
+		switch event.Kind {
+		case jobstore.EventJobFinished:
+			finished++
+		case jobstore.EventJobNotificationPending:
+			pending++
+		}
+	}
+	if finished != 1 || pending != 1 {
+		t.Fatalf("repaired shell durable events = finished:%d pending:%d, want 1/1", finished, pending)
+	}
+	attentionID := job.ShellAttentionID(rec.JobID, loadStableShellRecord(t, restoredJM, rec.JobID).TerminalGen)
+	fold, err := attentionfold.Read(transcriptPath(tree.controller.stateDir, tree.child.ID()), tree.child.ID())
+	if err != nil {
+		t.Fatalf("read repaired shell attention: %v", err)
+	}
+	message, pendingAttention := fold.Content[attentionID]
+	if !pendingAttention || !strings.Contains(message.Text(), `<job-notification job_id="`+rec.JobID+`"`) || !strings.Contains(message.Text(), `job_type="shell"`) {
+		t.Fatalf("repaired shell completion attention %q = %#v", attentionID, message)
+	}
+	if got := tree.child.peekNotifications(); got != 0 {
+		t.Fatalf("repaired shell queued %d legacy notification tokens", got)
+	}
+	forwarded := loadStableShellRecord(t, tree.rootJM, rec.JobID)
+	if !forwarded.Status.IsTerminal() || forwarded.TerminalGen == "" {
+		t.Fatalf("ancestor repaired shell visibility = %+v, want terminal generation", forwarded)
+	}
+}
+
+func TestDelegateShell_ColdRestartRearmsExactCompletionAttention(t *testing.T) {
+	fixture := newColdDelegateFixture(t, "")
+	childJM, err := newJobManagerNoSync(fixture.stateDir, fixture.childID, nil)
+	if err != nil {
+		t.Fatalf("open cold child job manager: %v", err)
+	}
+	childJM.parentDelegateID = fixture.delegateID
+	childJM.now = func() time.Time { return time.Unix(300, 0).UTC() }
+	rec, err := childJM.createShell(createShellOpts{Command: "true", Description: "cold shell attention"})
+	if err != nil {
+		_ = childJM.closeStoreOnly()
+		t.Fatalf("create cold stable shell: %v", err)
+	}
+	code := 0
+	if err := childJM.finalize(rec.JobID, jobstore.StatusCompleted, "exit_zero", &code); err != nil {
+		_ = childJM.closeStoreOnly()
+		t.Fatalf("finish cold stable shell: %v", err)
+	}
+	if err := childJM.closeStoreOnly(); err != nil {
+		t.Fatalf("close cold child job manager: %v", err)
+	}
+
+	attentionSeen := false
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		func(request llm.Request) llm.Response {
+			attentionSeen = requestContainsText(request, `<job-notification job_id="`+rec.JobID+`"`)
+			return agenttest.CommunicateResponse(true, "cold shell completion handled")
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.CommunicateResponse(true, "root drained cold shell delegate completion")
+		},
+	})
+	root := restoreSupervisionRoot(t, fixture, nil)
+	if got := len(fixture.adapter.Requests()); got != 0 {
+		t.Fatalf("provider requests during cold shell repair = %d, want 0", got)
+	}
+	if !root.sessionWorkPending() {
+		t.Fatal("cold stable shell completion did not rearm root work-pending")
+	}
+	if _, err := root.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
+		t.Fatalf("drive cold shell attention: %v", err)
+	}
+	waitForStableSupervisionRun(t, root, fixture.childID)
+	if !attentionSeen {
+		t.Fatal("cold shell attention generation omitted the exact durable terminal block")
+	}
+	if _, err := root.DrainJobTree(context.Background()); err != nil {
+		t.Fatalf("drain cold shell attention: %v", err)
+	}
+	restoredJM, err := newJobManagerNoSync(fixture.stateDir, fixture.childID, nil)
+	if err != nil {
+		t.Fatalf("reopen cold child job manager: %v", err)
+	}
+	t.Cleanup(func() { _ = restoredJM.closeStoreOnly() })
+	stored := loadStableShellRecord(t, restoredJM, rec.JobID)
+	attentionID := job.ShellAttentionID(rec.JobID, stored.TerminalGen)
+	sub := root.subagents.get(fixture.childID)
+	if sub == nil {
+		t.Fatalf("cold shell child %q was not tracked", fixture.childID)
+	}
+	controller := sub.sess.delegateController
+	controller.mu.Lock()
+	aggregate := controller.durable[sub.sess.owningDelegateID]
+	var stillQueued bool
+	if aggregate != nil {
+		for _, row := range aggregate.PendingAttention {
+			if row.AttentionID == attentionID {
+				stillQueued = true
+			}
+		}
+	}
+	controller.mu.Unlock()
+	if stillQueued {
+		t.Fatalf("cold shell attention %q is still queued, want consumed", attentionID)
+	}
+	if stored.NotifyState != jobstore.NotifyDelivered {
+		t.Fatalf("cold shell notification state = %q, want delivered", stored.NotifyState)
+	}
+}
+
+func newDelegateShellTree(t *testing.T) *delegateShellTree {
+	t.Helper()
+	controller, _ := newDelegateControllerTestHarness(t, 3, 1)
+	seedDelegateControllerRunning(t, controller, "dlg_child", "")
+	seedDelegateControllerRunning(t, controller, "dlg_grandchild", "dlg_child")
+
+	newManager := func(sessionID string) *jobManager {
+		jm, err := newJobManagerNoSync(controller.stateDir, sessionID, nil)
+		if err != nil {
+			t.Fatalf("new job manager %s: %v", sessionID, err)
+		}
+		jm.now = func() time.Time { return time.Unix(100, 0).UTC() }
+		jm.newJobID = func(string) (string, error) {
+			return "job_" + strings.ReplaceAll(sessionID, "-", "_"), nil
+		}
+		jm.watchTree = controller
+		return jm
+	}
+	rootJM := newManager("root-session")
+	childJM := newManager("child-dlg_child")
+	grandJM := newManager("child-dlg_grandchild")
+	root := &Session{
+		id: "root-session", stateDir: controller.stateDir, jobManager: rootJM,
+		delegateController: controller, delegateRootSessionID: "root-session",
+		subagents: newSubagentManager(nil), state: SessionIdle,
+	}
+	child := &Session{
+		id: "child-dlg_child", stateDir: controller.stateDir, jobManager: childJM,
+		delegateController: controller, delegateRootSessionID: "root-session", owningDelegateID: "dlg_child",
+		subagents: newSubagentManager(nil), state: SessionIdle,
+	}
+	grandchild := &Session{
+		id: "child-dlg_grandchild", stateDir: controller.stateDir, jobManager: grandJM,
+		delegateController: controller, delegateRootSessionID: "root-session", owningDelegateID: "dlg_grandchild",
+		subagents: newSubagentManager(nil), state: SessionIdle,
+	}
+	for _, session := range []*Session{root, child, grandchild} {
+		writer, err := transcript.NewWriter(transcriptPath(controller.stateDir, session.ID()), transcript.Header{SessionID: session.ID()})
+		if err != nil {
+			t.Fatalf("create %s transcript: %v", session.ID(), err)
+		}
+		session.attachTranscript(writer, nil)
+		t.Cleanup(func() { _ = session.closeAttachedTranscript() })
+	}
+	rootJM.enqueue = root.enqueueJobNotificationAndNotify
+	childJM.enqueue = child.enqueueJobNotificationAndNotify
+	grandJM.enqueue = grandchild.enqueueJobNotificationAndNotify
+	root.subagents.track(&subagent{id: child.id, sess: child, status: SubagentRunning})
+	child.subagents.track(&subagent{id: grandchild.id, sess: grandchild, status: SubagentRunning})
+	controller.mu.Lock()
+	controller.rootRuntime = root
+	controller.live["dlg_child"].bindFixtureRuntime(child)
+	controller.live["dlg_grandchild"].bindFixtureRuntime(grandchild)
+	controller.mu.Unlock()
+	bindDelegateActivity(child, controller, delegateLease{delegateID: "dlg_child", generation: 1})
+	bindDelegateActivity(grandchild, controller, delegateLease{delegateID: "dlg_grandchild", generation: 1})
+
+	tree := &delegateShellTree{
+		controller: controller, root: root, child: child, grandchild: grandchild,
+		rootJM: rootJM, childJM: childJM, grandJM: grandJM,
+	}
+	t.Cleanup(func() {
+		for _, jm := range []*jobManager{grandJM, childJM, rootJM} {
+			jm.mu.Lock()
+			ids := make([]string, 0, jm.runs.Len())
+			for id := range jm.runs.All() {
+				ids = append(ids, id)
+			}
+			jm.mu.Unlock()
+			for _, id := range ids {
+				code := 0
+				_ = jm.finalize(id, jobstore.StatusCompleted, "test_cleanup", &code)
+			}
+		}
+		_ = grandJM.closeStoreOnly()
+		_ = childJM.closeStoreOnly()
+		_ = rootJM.closeStoreOnly()
+	})
+	return tree
+}
+
+func createDelegateShell(t *testing.T, jm *jobManager, description string) *jobstore.JobRecord {
+	t.Helper()
+	rec, err := jm.createShell(createShellOpts{Command: "sleep 30", Description: description})
+	if err != nil {
+		t.Fatalf("create stable delegate shell: %v", err)
+	}
+	return rec
+}
+
+func finishDelegateShell(t *testing.T, jm *jobManager, jobID string) {
+	t.Helper()
+	code := 0
+	if err := jm.finalize(jobID, jobstore.StatusCompleted, "exit_zero", &code); err != nil {
+		t.Fatalf("finalize stable delegate shell: %v", err)
+	}
+}
+
+func stableShellRecordFields(t *testing.T, rec *jobstore.JobRecord) map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatalf("marshal shell record: %v", err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatalf("decode shell record: %v", err)
+	}
+	return fields
+}
+
+func stableShellJobRow(rows []map[string]any, jobID string) map[string]any {
+	for _, row := range rows {
+		if row["job_id"] == jobID {
+			return row
+		}
+	}
+	return nil
+}
+
+func loadStableShellRecord(t *testing.T, jm *jobManager, jobID string) *jobstore.JobRecord {
+	t.Helper()
+	rec, err := jm.loadStoredJob(jobID)
+	if err != nil {
+		t.Fatalf("load shell records: %v", err)
+	}
+	if rec == nil {
+		t.Fatalf("shell record %q missing", jobID)
+	}
+	return rec
 }
