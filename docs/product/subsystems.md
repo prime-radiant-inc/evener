@@ -651,7 +651,7 @@ snapshots. The [watch ledger](../../agent/internal/supervision/watch/pending.go)
 rejects stale sends and plans replacements under the manager lock. The previous
 frame stays published until the manager records the replacement in the journal.
 
-The [delegate controller](../../agent/delegate_watch_run.go) ends matching
+The [delegate controller](../../agent/delegate_tree_watch.go) ends matching
 when the watched run ends. The source journal retains pending frames or, for
 a silent watch that promises one, a single end notice. The notice follows any
 ordinary result for the same receiver. [Recovery](../internals/job-control.md#restart-behavior)
