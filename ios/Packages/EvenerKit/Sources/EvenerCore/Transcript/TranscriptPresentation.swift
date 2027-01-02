@@ -21,6 +21,11 @@ public struct TranscriptFind: Hashable, Sendable {
         selected?.id.block
     }
     public var selected: TranscriptMatch? { current.map { results[$0] } }
+
+    /// Keep the scroll target in the list while a new query is scanning.
+    /// The old passage is never a result the reader can navigate to.
+    fileprivate var previousPassage: TranscriptMatch?
+    public var passage: TranscriptMatch? { selected ?? previousPassage }
 }
 
 /// Scans prepared transcript blocks for Find away from the main actor, one
@@ -281,7 +286,7 @@ public final class TranscriptPresentation {
     /// transcript saved, else the first block of the row it saved, else the first reply they have not seen
     /// when the transcript says to open there.
     public var startBlockID: String? {
-        if let passage = find?.selected ?? readingPassage, place == passage.id.block,
+        if let passage = find?.passage ?? readingPassage, place == passage.id.block,
            blocks.contains(where: { $0.id == passage.id.block }) {
             return passage.anchor
         }
@@ -353,7 +358,7 @@ public final class TranscriptPresentation {
     /// The person stopped scrolling with this block at the top, away from
     /// the live end. The place is saved, so it outlives the session's scope.
     public func settled(on blockID: String) {
-        if let selected = find?.selected ?? readingPassage, selected.containsAnchor(blockID) {
+        if let selected = find?.passage ?? readingPassage, selected.containsAnchor(blockID) {
             settled(on: selected.id.block)
             return
         }
@@ -725,7 +730,7 @@ public final class TranscriptPresentation {
     /// on.
     public func setFindQuery(_ query: String, near blockID: String?, selectsMatch: Bool = true) {
         guard find != nil else { return }
-        let selected = find?.selected
+        let selected = find?.passage
         func block(_ id: String?) -> String? {
             guard let id else { return nil }
             if let selected, selected.containsAnchor(id) { return selected.id.block }
@@ -740,9 +745,10 @@ public final class TranscriptPresentation {
         stopSearchingEarlier()
         searchFailed = false
         resetFindWork()
-        find = TranscriptFind(query: query, results: [], current: nil)
         findStartBlock = near
         findNeedsRefresh = !findWords(query).isEmpty
+        find = TranscriptFind(query: query, results: [], current: nil,
+                              previousPassage: findNeedsRefresh ? selected : nil)
         transcript.enableFullSearch(findNeedsRefresh)
         arrange()
     }
@@ -784,7 +790,8 @@ public final class TranscriptPresentation {
     /// Use the reading place only until the first selection.
     private func publishFindMatches(_ matches: [TranscriptMatch]) {
         guard var find else { return }
-        if matches != find.results {
+        if find.previousPassage != nil || matches != find.results {
+            find.previousPassage = nil
             let selected = find.selected?.id
             find.results = matches
             find.current = selected.flatMap { id in matches.firstIndex { $0.id == id } }

@@ -247,6 +247,31 @@ struct TranscriptPresentationTests {
         #expect(presentation.find == nil)
     }
 
+    @Test func findKeepsTheScrollTargetWhileTheNextQueryIsPending() async throws {
+        let (_, scope) = try await longConversation()
+        let presentation = scope.presentation
+        presentation.beginFind()
+        presentation.setFindQuery("budg", near: nil)
+        try await settled("the first passage lands") { presentation.find?.selected != nil }
+        let match = try #require(presentation.find?.selected)
+        presentation.leftEnd()
+        presentation.settled(on: match.anchor)
+
+        for query in ["budge", "budget"] {
+            presentation.setFindQuery(query, near: match.anchor)
+            #expect(presentation.findPending)
+            #expect(presentation.find?.results.isEmpty == true)
+            #expect(presentation.find?.selected == nil)
+            #expect(presentation.startBlockID == match.anchor)
+        }
+        try await settled("the refined matches land") { !presentation.findPending }
+        #expect(presentation.find?.selected?.anchor == match.anchor)
+
+        presentation.setFindQuery("no such words anywhere", near: match.anchor)
+        try await settled("the miss lands") { !presentation.findPending }
+        #expect(presentation.startBlockID == match.id.block)
+    }
+
     /// Typing a common word over a dense conversation gives the query back
     /// immediately. The scan and its passages land later.
     @Test func findBindsTheQueryBeforeADenseScanLands() async throws {

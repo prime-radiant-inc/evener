@@ -425,7 +425,7 @@ private struct TranscriptPage: View {
                 if isAtEnd != new.atEnd { isAtEnd = new.atEnd }
                 if presentation.find != nil {
                     if phase == .interacting || phase == .decelerating { presentation.leftEnd() }
-                    else if new.viewportHeight < old.viewportHeight, let opening, presentation.find?.selected?.anchor == opening { show(opening) }
+                    else if new.viewportHeight < old.viewportHeight, let opening, presentation.find?.passage?.anchor == opening { show(opening) }
                     return
                 }
                 if opening != nil {
@@ -496,7 +496,7 @@ private struct TranscriptPage: View {
                     // A move to the end that came to rest short of it, on
                     // rows it had only guessed at, finishes the way.
                     if !isAtEnd { pinToEnd() }
-                } else if previous == .animating, let selected = presentation.find?.selected {
+                } else if previous == .animating, let selected = presentation.find?.passage {
                     // Find centers the passage. The neighboring row at the
                     // top of the screen is not the destination to restore.
                     presentation.settled(on: selected.anchor)
@@ -532,7 +532,7 @@ private struct TranscriptPage: View {
                 // it is wanted too.
                 if nearTop { readOlder() }
             }
-            .onChange(of: presentation.find?.selected) { previous, found in
+            .onChange(of: presentation.find?.passage) { previous, found in
                 if let found { show(found.anchor) }
                 else if let previous, opening == previous.anchor { opening = nil }
             }
@@ -606,7 +606,7 @@ private struct TranscriptPage: View {
         if let matchRest, matchRest.anchor == anchor, matchRest.finding == (presentation.find != nil) {
             return matchRest.point
         }
-        if presentation.find?.selected?.anchor == anchor
+        if presentation.find?.passage?.anchor == anchor
             || (presentation.boardHitAnchor != nil && presentation.readingPassage?.anchor == anchor) {
             return .center
         }
@@ -685,14 +685,11 @@ private struct TranscriptPage: View {
 
     /// Brings the match Find is on to the middle of the screen.
     private func show(_ blockID: String) {
-        // The person asked to go there, so the end no longer holds them,
-        // even when Reduce Motion makes the move a still jump.
         opening = blockID
         presentation.leftEnd()
         presentation.settled(on: blockID)
-        withAnimation(reduceMotion ? nil : .default) {
-            position.scrollTo(id: division.rowID(for: blockID), anchor: openingAlignment(for: blockID))
-        }
+        // A new keystroke can replace the target before an animated scroll moves.
+        position.scrollTo(id: division.rowID(for: blockID), anchor: openingAlignment(for: blockID))
     }
 
     /// The name this view asks for older pages under.
@@ -789,7 +786,7 @@ private struct TranscriptList: View {
 
     /// The match Find is on, or the one kept once it closes.
     private var shownPassage: TranscriptMatch? {
-        if let find = presentation.find { return find.selected }
+        if let find = presentation.find { return find.passage }
         return presentation.readingPassage
     }
 
@@ -853,12 +850,10 @@ private struct TranscriptList: View {
         let runs = division.divide(blocks, at: selectedIndex)
         LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(runs.above) { block in row(displayed(block), words: words) }
-            if let selected, let index = selectedIndex {
-                matchedRow(displayed(blocks[index]), match: selected, words: words, finding: find != nil,
+            if let selected, let block = runs.match {
+                matchedRow(displayed(block), match: selected, words: words, finding: find != nil,
                            splitStyle: split?.scan?.allowsSplit(using: passageResult) == false ? nil : split?.style,
                            inline: inline, useExactAnchor: standsApart, navigating: measuresInline)
-            } else if let block = runs.match {
-                row(block, words: words)
             }
             ForEach(runs.below, id: \.rowIDBelowMatch) { block in
                 row(block, words: words, anchor: block.rowIDBelowMatch)
@@ -892,6 +887,10 @@ private struct TranscriptList: View {
         .environment(\.transcriptOpeners, exchangeOpeners(in: blocks))
         .multilineTextAlignment(.leading)
         .scrollTargetLayout()
+        // The first split invalidates the undivided stack's height estimates.
+        // Keep the new stack as the reader steps between matches or reads on,
+        // so replacing it doesn't interrupt a jump.
+        .id(division.lastMatchID != nil)
         // A passage apart from its block goes back into it to be measured
         // anew. One marked in its block measures itself.
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _ in

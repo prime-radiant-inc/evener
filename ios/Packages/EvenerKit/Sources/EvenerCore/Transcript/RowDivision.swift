@@ -6,11 +6,11 @@
 /// and never draws again. So a row below the match has an id of its own, and
 /// a row that passes to the other side of a match is a new row to the list.
 /// Once a match goes, as when Find closes or the person reads on, the
-/// division stays where it was, so no row is made anew then, and only
-/// another match moves it.
+/// division stays where it was. The former match joins the run above, so
+/// its ordinary row never moves between the match slot and that run.
 @MainActor
 public final class RowDivision {
-    private var match: TranscriptBlock.ID?
+    public private(set) var lastMatchID: TranscriptBlock.ID?
     private var below: ArraySlice<TranscriptBlock> = []
 
     public init() {}
@@ -19,9 +19,10 @@ public final class RowDivision {
     /// they were last divided. Before the first match every block is above.
     public func divide(_ blocks: [TranscriptBlock], at index: Int?)
         -> (above: ArraySlice<TranscriptBlock>, match: TranscriptBlock?, below: ArraySlice<TranscriptBlock>) {
-        if let at = index ?? match.flatMap({ id in blocks.firstIndex { $0.id == id } }) {
-            match = blocks[at].id
+        if let at = index ?? lastMatchID.flatMap({ id in blocks.firstIndex { $0.id == id } }) {
+            lastMatchID = blocks[at].id
             below = blocks[(at + 1)...]
+            if index == nil { return (blocks[...at], nil, below) }
             return (blocks[..<at], blocks[at], below)
         }
         // A block only Find showed goes when Find closes, and so can the
