@@ -2579,7 +2579,7 @@ func TestManagerWatchSurvivesBindingOutageUntilConnectionRestores(t *testing.T) 
 	base.offline = true
 	base.mu.Unlock()
 	close(fx.first)
-	for range 7 {
+	for i := range 7 {
 		select {
 		case <-base.offlineReads:
 		case <-time.After(hubWatchTestHangGuard):
@@ -2588,7 +2588,10 @@ func TestManagerWatchSurvivesBindingOutageUntilConnectionRestores(t *testing.T) 
 			}
 			t.Fatal("state reads stopped failing while the binding was still offline")
 		}
-		clk.Advance(clk.awaitAfter(t, "outage retry timer"))
+		wait := clk.awaitAfter(t, "outage retry timer")
+		if i < 6 {
+			clk.Advance(wait)
+		}
 	}
 	if !jm.hubWatchPresent(watchID) {
 		t.Fatal("binding outage ended the watch before the connection restored; a restored connection must retain the watch")

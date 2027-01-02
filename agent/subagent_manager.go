@@ -1368,8 +1368,9 @@ func (s *Session) prepareSubagentEnvironmentFor(workingDir string, requested *sa
 			err = fault
 		} else {
 			policy := *requested
-			policy.InfraReadRoots = SessionInfraRoots(s.configSnapshot(), local)
-			resolved, err = delegatebox.ResolveForLaunch(local, policy, s.sandboxHostFacts.forEnv(local, s.cfg))
+			cfg := s.configSnapshot()
+			policy.InfraReadRoots = SessionInfraRoots(cfg, local)
+			resolved, err = delegatebox.ResolveForLaunch(local, policy, s.sandboxHostFacts.forEnv(local, cfg))
 		}
 		if err != nil {
 			local.DisposeSandboxScratch()
@@ -1476,7 +1477,7 @@ func (s *Session) delegateSandboxHost() sandbox.HostFacts {
 	if s == nil {
 		return sandbox.RealProber{}.Probe()
 	}
-	return s.sandboxHostFacts.forEnv(s.currentEnv(), s.cfg)
+	return s.sandboxHostFacts.forEnv(s.currentEnv(), s.configSnapshot())
 }
 
 func (s *Session) delegateFileToolEnforceable() bool {

@@ -2720,12 +2720,15 @@ func TestEverySamplingRelevantMutexIsClassified(t *testing.T) {
 		typ  reflect.Type
 	}{
 		{"Session", reflect.TypeFor[Session]()},
+		{"childCommittedSendState", reflect.TypeFor[childCommittedSendState]()},
 		{"closeDeadline", reflect.TypeFor[closeDeadline]()},
 		{"children.Drain", reflect.TypeFor[children.Drain]()},
 		{"eventStream", reflect.TypeFor[eventStream]()},
 		{"executionAnnouncements", reflect.TypeFor[conversation.ExecutionAnnouncements]()},
 		{"admissionRuntime", reflect.TypeFor[admission.Runtime]()},
 		{"goalRuntime", reflect.TypeFor[goal.Runtime]()},
+		{"jobNotificationState", reflect.TypeFor[jobNotificationState]()},
+		{"laneEvidenceState", reflect.TypeFor[laneEvidenceState]()},
 		{"mcpRuntime", reflect.TypeFor[mcp.Runtime]()},
 		{"memoryRuntime", reflect.TypeFor[memoryview.Runtime]()},
 		{"notesRuntime", reflect.TypeFor[notes.Runtime]()},
