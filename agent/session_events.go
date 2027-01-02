@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/model"
+	"primeradiant.com/evener/agent/internal/tasktool"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolname"
 	"primeradiant.com/evener/agent/plugin"
@@ -224,7 +225,7 @@ func (s *Session) sessionToolInfos() []appwire.EvenerToolInfo {
 func (s *Session) currentWorkSeedData() *events.CurrentWorkSeedData {
 	seed := &events.CurrentWorkSeedData{}
 	if tasks, err := s.TasksWithError(); err == nil {
-		state := taskStateData(task.Summarize(tasks))
+		state := tasktool.StateData(task.Summarize(tasks))
 		seed.Tasks = &state
 	}
 	if goal := s.Meta().Goal; goal != nil {

@@ -2,7 +2,7 @@
 
 **What this covers**: the agent-invoked self-compaction tool (branch
 `self-compaction-tool`): the `compact` core tool
-(`agent/session_tools_compact.go`), the pinned-note re-stamp inside
+(`agent/internal/skillstate/compact_tool.go`), the pinned-note re-stamp inside
 `runPreCompactHook` (`agent/session_compaction.go`), the round-tail force
 (`agent/session_self_compact.go` `applyPendingForceCompact` →
 `agent/session_lifecycle.go`), and persistence via `SessionMeta.PinnedNote`

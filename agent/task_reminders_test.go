@@ -148,9 +148,24 @@ func executeTaskList(t *testing.T, sess *Session, id, args string) tool.ExecResu
 	return res
 }
 
+func decodeTaskToolStarted(t *testing.T, res tool.ExecResult, id int) *bool {
+	t.Helper()
+	var state []TaskToolState
+	if err := json.Unmarshal(res.ToolState, &state); err != nil {
+		t.Fatalf("decode task tool state: %v; raw=%s", err, res.ToolState)
+	}
+	for _, entry := range state {
+		if entry.ID == id {
+			return entry.Started
+		}
+	}
+	t.Fatalf("task state has no task %d: %+v", id, state)
+	return nil
+}
+
 func assertTaskBSteering(t *testing.T, sess *Session, res tool.ExecResult) {
 	t.Helper()
-	started := taskStateEntry(t, decodeTaskToolState(t, res), 2).Started
+	started := decodeTaskToolStarted(t, res, 2)
 	if started == nil || !*started {
 		t.Fatalf("missing start marker for task 2: %s", res.ToolState)
 	}
@@ -204,7 +219,7 @@ func TestTaskListTool_ManualInProgressFiresSteering(t *testing.T) {
 	res := executeTaskList(t, sess, "c2", `{"update":[{"id":2,"status":"in_progress"}]}`)
 	assertTaskBSteering(t, sess, res)
 	res = executeTaskList(t, sess, "c3", `{"update":[{"id":2,"status":"in_progress","notes":"still working"}]}`)
-	if started := taskStateEntry(t, decodeTaskToolState(t, res), 2).Started; started == nil || *started {
+	if started := decodeTaskToolStarted(t, res, 2); started == nil || *started {
 		t.Fatalf("reasserting the current task should set started=false: %s", res.ToolState)
 	}
 }

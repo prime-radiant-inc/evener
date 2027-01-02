@@ -328,7 +328,7 @@ func TestCompleteOrHandleKeptToolResultOverflow(t *testing.T) {
 		if err := os.WriteFile(path, []byte(want.String()), 0o600); err != nil {
 			t.Fatalf("write fixture: %v", err)
 		}
-		args, err := json.Marshal(map[string]string{"command": "cat -- " + shellSingleQuote(path)})
+		args, err := json.Marshal(map[string]string{"command": "cat -- " + shelltool.SingleQuote(path)})
 		if err != nil {
 			t.Fatalf("marshal args: %v", err)
 		}
@@ -391,7 +391,7 @@ func TestCompleteOrHandleKeptToolResultOverflow(t *testing.T) {
 		if err := os.WriteFile(path, []byte(want.String()), 0o600); err != nil {
 			t.Fatalf("write fixture: %v", err)
 		}
-		args, err := json.Marshal(map[string]string{"command": "cat -- " + shellSingleQuote(path)})
+		args, err := json.Marshal(map[string]string{"command": "cat -- " + shelltool.SingleQuote(path)})
 		if err != nil {
 			t.Fatalf("marshal args: %v", err)
 		}

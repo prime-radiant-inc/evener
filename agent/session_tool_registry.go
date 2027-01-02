@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"time"
@@ -13,8 +14,11 @@ import (
 	"primeradiant.com/evener/agent/internal/doctortool"
 	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/goal"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/singlecall"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/supervision/job"
+	"primeradiant.com/evener/agent/internal/tasktool"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/internal/transcripttool"
@@ -219,15 +223,6 @@ func (s *Session) fileToolTracker(env execenv.ExecutionEnvironment) filetool.Tra
 type taskGuard struct {
 	getOrCreateTaskStore func() *taskpkg.TaskStore
 	markUsed             func()
-	// beforeBareTaskView is a test-only scheduling seam immediately before a
-	// bare task-list view. Production leaves it nil.
-	beforeBareTaskView func()
-	// afterFailedTaskReload is a test-only scheduling seam after a failed retry
-	// Load has released the store lock. Production leaves it nil.
-	afterFailedTaskReload func()
-	// beforeAutoAdvance is a test-only seam immediately before a post-commit
-	// auto-advance update. Production leaves it nil.
-	beforeAutoAdvance func()
 }
 
 func (g taskGuard) Store() *taskpkg.TaskStore { return g.getOrCreateTaskStore() }
@@ -235,6 +230,102 @@ func (g taskGuard) Store() *taskpkg.TaskStore { return g.getOrCreateTaskStore() 
 // MarkUsed records that the task_list tool was invoked this round (updates the
 // reminder counters under s.mu).
 func (g taskGuard) MarkUsed() { g.markUsed() }
+
+type taskToolHost struct{ deps *toolDeps }
+
+func (h taskToolHost) Store() *taskpkg.TaskStore { return h.deps.taskGuard.Store() }
+func (h taskToolHost) MarkUsed()                 { h.deps.taskGuard.MarkUsed() }
+func (h taskToolHost) Emit(d events.EventData)   { h.deps.emit(d) }
+func (h taskToolHost) Steer(t, k string) error   { return h.deps.steer(t, k) }
+func (h taskToolHost) BlockingDelegateIDs() []string {
+	if h.deps.blockingDelegateIDs == nil {
+		return nil
+	}
+	return h.deps.blockingDelegateIDs()
+}
+func (h taskToolHost) SendCompletionSteering(blockingDelegateIDs []string, allDone bool) error {
+	return h.deps.sendTaskCompletionSteering(taskReminderTerminalWhileDelegatesRun(h.deps.resultToolName(), blockingDelegateIDs, allDone), blockingDelegateIDs)
+}
+
+func registerTaskTools(reg *tool.Registry, deps *toolDeps) error {
+	return tasktool.Register(reg, deps.register, deps.reasoningEffortLevels, taskToolHost{deps: deps})
+}
+
+type shellToolHost struct {
+	session *Session
+	deps    *toolDeps
+}
+
+func (h shellToolHost) RefuseSleepOnly(command string) error {
+	return h.session.refuseSleepOnlyShell(command)
+}
+
+func (h shellToolHost) RecordDetached(started execenv.DetachedProcess) {
+	if h.session != nil {
+		h.session.recordDetachedProcess(started)
+	}
+}
+
+func (h shellToolHost) CommandTimeouts() (int, int) {
+	if h.deps == nil || h.deps.cmdTimeouts == nil {
+		return 0, 0
+	}
+	return h.deps.cmdTimeouts()
+}
+
+func (h shellToolHost) RunStreaming(ctx context.Context, se execenv.StreamingExecutor, req shelltool.Request) (shelltool.Result, error) {
+	if h.session == nil || h.session.jobManager == nil {
+		return shelltool.Result{}, errors.New("shell jobs require an initialized JobManager")
+	}
+	return runShell(ctx, h.session.jobManager, se, req), nil
+}
+
+func (h shellToolHost) Notice() shelltool.Notice {
+	return shelltool.Notice{
+		TurnEndsProcess: h.session.cfg.TurnEndsProcess,
+		ResultToolName:  h.session.resultToolName(),
+		NoResultTool:    h.session.cfg.ToolsOnly,
+		NoAutoWake:      h.session.cfg.ToolsOnlyChild,
+	}
+}
+
+func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
+	outerCallID := func(ctx context.Context) string {
+		id, _ := ctx.Value(ctxOuterToolCallID).(string)
+		return id
+	}
+	return shelltool.Register(reg, deps.register, outerCallID, shellToolHost{session: s, deps: deps})
+}
+
+type compactToolHost struct{ deps *toolDeps }
+
+func (h compactToolHost) SkillInventory() map[string]schema.SkillInventoryEntry {
+	return h.deps.skillInventory()
+}
+
+func (h compactToolHost) RequestCompaction(ctx context.Context, note, instructions string, sel schema.SkillReloadSelection) (uint64, error) {
+	return h.deps.requestSkillCompaction(ctx, note, instructions, sel)
+}
+
+func (h compactToolHost) ExternalCompaction(ctx context.Context, req skillstate.ExternalCompactionRequest) (string, bool, error) {
+	if h.deps.externalCompaction == nil {
+		return "", false, nil
+	}
+	out, err := h.deps.externalCompaction(ctx, req)
+	return out, true, err
+}
+
+func (h compactToolHost) Pressure() float64 {
+	return h.deps.pressure()
+}
+
+func (h compactToolHost) HasFoldableHistory() bool {
+	return h.deps.hasFoldableHistory != nil && h.deps.hasFoldableHistory()
+}
+
+func registerCompactTool(reg *tool.Registry, deps *toolDeps) error {
+	return skillstate.RegisterCompact(reg, deps.register, compactToolHost{deps: deps})
+}
 
 func (s *Session) transcriptSources() *transcripttool.Sources {
 	return &transcripttool.Sources{

@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/workspace"
 	"primeradiant.com/evener/agent/sandbox"
@@ -238,7 +239,7 @@ func (s *Session) buildPromptData(env execenv.ExecutionEnvironment) (promptData,
 		InteractiveEntityLinks:   s.isInteractiveRoot(),
 		Surface:                  s.profile.Surface(),
 		TurnEndsProcess:          s.cfg.TurnEndsProcess,
-		DetachSupported:          detachSupportedBy(env),
+		DetachSupported:          shelltool.DetachSupported(env),
 		MemoryRead:               read,
 		MemorySearch:             read && s.canInstructTool("memory_search"),
 		MemorySaves:              saves,

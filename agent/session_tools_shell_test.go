@@ -32,11 +32,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-type bufferedShellEnv struct {
-	agenttest.FakeEnv
-	timeoutMS int
-}
-
 type cancellationGrepEnv struct {
 	agenttest.FakeEnv
 	started chan struct{}
@@ -91,15 +86,6 @@ func TestGrepFilesExecToolPassesCancellationContext(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("registered grep_files did not stop after context cancellation")
 	}
-}
-
-func (e *bufferedShellEnv) ExecCommand(_ context.Context, _ string, timeoutMS int, _ string, _ map[string]string) (execenv.ExecResult, error) {
-	e.timeoutMS = timeoutMS
-	return execenv.ExecResult{
-		ExitCode:   -1,
-		DurationMS: int64(timeoutMS),
-		TimedOut:   true,
-	}, nil
 }
 
 type detachedShellEnv struct {
@@ -415,25 +401,6 @@ func TestShellBackgroundCompletionRetainsUnterminatedOutput(t *testing.T) {
 	}
 	if !strings.Contains(transcript.Content, "done") {
 		t.Fatalf("transcript content = %q, want unterminated shell output", transcript.Content)
-	}
-}
-
-func TestBufferedShellHonorsMaxRuntime(t *testing.T) {
-	t.Parallel()
-	env := &bufferedShellEnv{}
-	out, err := runBufferedShell(context.Background(), env, nil, shelltool.Request{
-		Command:        "sleep 30",
-		BlockTimeoutMS: 5000,
-		MaxRuntimeMS:   1000,
-	})
-	if err != nil {
-		t.Fatalf("runBufferedShell: %v", err)
-	}
-	if env.timeoutMS != 1000 {
-		t.Fatalf("ExecCommand timeout = %d, want max_runtime_ms cap 1000", env.timeoutMS)
-	}
-	if !strings.Contains(out.Output, "max_runtime_ms") {
-		t.Fatalf("timeout output = %q, want max_runtime_ms guidance", out.Output)
 	}
 }
 
@@ -1111,20 +1078,6 @@ func TestShellToolSandboxOffCwdOutsideWorkingDirectory(t *testing.T) {
 	}
 }
 
-func TestShellToolConfinedCwdOutsideWorkingDirectory(t *testing.T) {
-	t.Parallel()
-	for _, policy := range []sandbox.ResolvedPolicy{
-		{Mode: sandbox.ModeReadOnly}, {Mode: sandbox.ModeWorkspaceWrite}, {Mode: sandbox.ModeRestricted}, {Mode: sandbox.ModeOff, WriteBlocked: true},
-	} {
-		env := execenv.NewLocalExecutionEnvironment(t.TempDir())
-		t.Cleanup(env.Cleanup)
-		env.Sandbox = &policy
-		if _, err := resolveShellWorkingDir(env, t.TempDir()); err == nil {
-			t.Fatalf("policy %+v accepted external cwd", policy)
-		}
-	}
-}
-
 // TestShellToolConfinedCwdRefusalPreservesWorkViaCd pins the actionable-refusal
 // resolution for issue #4332: a confined session still refuses an outside cwd,
 // and the caller's operation succeeds through the documented `cd <path> && …`
@@ -1161,7 +1114,7 @@ func TestShellToolConfinedCwdRefusalPreservesWorkViaCd(t *testing.T) {
 		t.Fatalf("refused command still read the outside file: %s", res.Output)
 	}
 
-	cdArgs, err := json.Marshal(map[string]any{"command": fmt.Sprintf("cd %s && cat marker.txt", shellSingleQuote(outside))})
+	cdArgs, err := json.Marshal(map[string]any{"command": fmt.Sprintf("cd %s && cat marker.txt", shelltool.SingleQuote(outside))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1278,7 +1231,7 @@ func TestShellModeDetachedFollowsEnvironment(t *testing.T) {
 		}
 		want := []any{"foreground", "background"}
 		requireShellModeEnum(t, s, "sandboxed session", want...)
-		preparedMode, _ := s.shellToolForDiagnostics(s.reg.Get("shell")).Definition.Parameters["properties"].(map[string]any)["mode"].(map[string]any)
+		preparedMode, _ := shelltool.NarrowToolForDiagnostics(s.reg.Get("shell"), s.currentEnv()).Definition.Parameters["properties"].(map[string]any)["mode"].(map[string]any)
 		if got := preparedMode["enum"]; !reflect.DeepEqual(got, want) {
 			t.Fatalf("shell repair schema mode enum = %#v, want %#v; validation prose would still list detached", got, want)
 		}
@@ -1337,70 +1290,8 @@ func TestShellModeDetachedFollowsEnvironment(t *testing.T) {
 	})
 }
 
-func TestShellCwdWithShellOperatorsGetsPathHint(t *testing.T) {
-	t.Parallel()
-	if runtime.GOOS == "windows" {
-		t.Skip("directory names with ; are POSIX-only")
-	}
-	root := t.TempDir()
-	if err := os.Mkdir(filepath.Join(root, "a;b"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	env := execenv.NewLocalExecutionEnvironment(root)
-	t.Cleanup(env.Cleanup)
-
-	got, err := resolveShellWorkingDir(env, "a;b")
-	if err != nil || got != filepath.Join(root, "a;b") {
-		t.Fatalf("existing directory a;b = %q, %v; want it accepted", got, err)
-	}
-	for _, fragment := range []string{
-		"missing 2>/dev/null || sed -n 1p x",
-		"missing && ls",
-		"missing | head",
-		"missing; ls",
-		"cd missing",
-		"ls -la missing",
-		"git -C missing status",
-	} {
-		if _, err := resolveShellWorkingDir(env, fragment); !errors.Is(err, errShellCwdIsCommand) {
-			t.Fatalf("cwd %q error = %v, want errShellCwdIsCommand", fragment, err)
-		}
-	}
-	_, err = resolveShellWorkingDir(env, "my missing dir")
-	if !errors.Is(err, errShellCwdNotFound) || errors.Is(err, errShellCwdIsCommand) {
-		t.Fatalf("missing path with spaces error = %v, want only errShellCwdNotFound", err)
-	}
-	_, err = resolveShellWorkingDir(env, "missing")
-	if !errors.Is(err, errShellCwdNotFound) || errors.Is(err, errShellCwdIsCommand) {
-		t.Fatalf("plain missing path error = %v, want only errShellCwdNotFound", err)
-	}
-}
-
 func TestShellTimeoutPolicyOneShotDefaults(t *testing.T) {
 	t.Parallel()
-
-	t.Run("policy helper", func(t *testing.T) {
-		t.Parallel()
-		interactive := &toolDeps{cmdTimeouts: func() (int, int) { return job.DefaultBlockTimeoutMS, job.MaxBlockTimeoutMS }}
-		oneShot := &toolDeps{turnEndsProcess: true, cmdTimeouts: func() (int, int) { return job.DefaultBlockTimeoutMS, job.MaxBlockTimeoutMS }}
-		oneShotCustomDef := &toolDeps{turnEndsProcess: true, cmdTimeouts: func() (int, int) { return 30_000, job.MaxBlockTimeoutMS }}
-
-		if got := applyShellTimeoutPolicy(interactive, shelltool.Request{Mode: shelltool.Foreground}); got.BlockTimeoutMS != job.DefaultBlockTimeoutMS {
-			t.Fatalf("interactive foreground BlockTimeoutMS = %d, want %d", got.BlockTimeoutMS, job.DefaultBlockTimeoutMS)
-		}
-		if got := applyShellTimeoutPolicy(oneShot, shelltool.Request{Mode: shelltool.Foreground}); got.BlockTimeoutMS != job.DefaultBlockTimeoutMS {
-			t.Fatalf("one-shot foreground BlockTimeoutMS = %d, want %d", got.BlockTimeoutMS, job.DefaultBlockTimeoutMS)
-		}
-		if got := applyShellTimeoutPolicy(oneShot, shelltool.Request{Mode: shelltool.Foreground, BlockTimeoutMS: 45_000}); got.BlockTimeoutMS != 45_000 {
-			t.Fatalf("one-shot explicit BlockTimeoutMS = %d, want 45000", got.BlockTimeoutMS)
-		}
-		if got := applyShellTimeoutPolicy(oneShot, shelltool.Request{Mode: shelltool.Background}); got.BlockTimeoutMS != job.DefaultBlockTimeoutMS {
-			t.Fatalf("one-shot background BlockTimeoutMS = %d, want %d", got.BlockTimeoutMS, job.DefaultBlockTimeoutMS)
-		}
-		if got := applyShellTimeoutPolicy(oneShotCustomDef, shelltool.Request{Mode: shelltool.Foreground}); got.BlockTimeoutMS != 30_000 {
-			t.Fatalf("one-shot custom default BlockTimeoutMS = %d, want 30000", got.BlockTimeoutMS)
-		}
-	})
 
 	t.Run("session tool execution", func(t *testing.T) {
 		t.Parallel()
