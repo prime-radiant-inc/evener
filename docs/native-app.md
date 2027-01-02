@@ -55,17 +55,12 @@ If a failed turn offers **Retry**, check what it already did before
 you try again.
 
 A session under **Waiting** has finished its turn. A delegate, job, or
-watch can wake it. You can leave it alone. **Recent** lists sessions
+watch can wake it. You can leave it alone. **Idle** lists sessions
 at rest and can include sessions whose host is offline.
 
-Use the shortcuts or **Sections** menu to jump to **Needs you**,
-**Working**, **Waiting**, **Recent**, or **Projects**. They appear
-when at least two of those sections have entries. Pinned sections
-have no shortcut.
-
-A `+` beside a **Working**, **Waiting**, or **Recent** count means
-more sessions may be available. Scroll to the end of the live
-sessions to load more.
+Tap **Needs you**, **Working**, **Waiting**, or **Idle** to see just
+those sessions. Tap **All** to bring back every group, including pins
+and projects. A `+` after a count means it can grow as more sessions load.
 
 ### Read the activity meter
 
@@ -142,7 +137,14 @@ Turn them on under **Settings → Notifications**. There's no push server, so **
 
 ## Offline reading
 
-The app caches up to 100 MB of transcripts. When a hub is unreachable, open **On this iPhone** on the Board to read them and keep drafting. **Settings → Storage → Clear downloaded history** removes the cache and keeps your drafts and queued messages.
+When the hub is unreachable, open a saved conversation from its usual
+row on the **Board** to read it or keep drafting. If you don't see it,
+tap **All** and look under **Recent**. While the app reconnects, that
+section lists saved conversations that don't appear elsewhere on the Board.
+
+The app caches up to 100 MB of transcripts across all your hubs.
+**Settings → Storage → Clear downloaded history** removes those copies
+and keeps your drafts and queued messages.
 
 ## Update the app
 
