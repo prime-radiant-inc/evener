@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,15 +10,25 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/supervision/children"
+	"primeradiant.com/evener/agent/internal/supervision/job"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -1238,5 +1249,1083 @@ func TestAwaitAnswerFailedWakePreservesPausedGoal(t *testing.T) {
 	}
 	if snap := goalSnapshot(t, s); snap.Iterations < 1 {
 		t.Fatalf("goal did not resume after answer: iterations=%d status=%q", snap.Iterations, snap.Status)
+	}
+}
+
+// newTestSessionForState builds a fresh idle session (no events drained) for
+// direct testing of the settle-state helpers, mirroring the construction
+// pattern used by session_lifecycle_test.go / session_goal_test.go.
+func newTestSessionForState(t *testing.T) *Session {
+	t.Helper()
+	c := llm.NewClient()
+	c.Register(newFakeAdapter("openai"))
+	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("test-model")), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{testOnly: sharingHostProbe(testConfig{})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sess
+}
+
+func TestSettleGoalOnIdle_ReportsKick(t *testing.T) {
+	t.Parallel()
+	sess := newTestSessionForState(t)
+	// No goal set: settle must report kicked=false.
+	if kicked := sess.settleGoalOnIdle(); kicked {
+		t.Fatal("settleGoalOnIdle with no goal reported kicked=true")
+	}
+	// Active goal + wired kick: settle must kick and report it.
+	kickCh := make(chan string, 1)
+	sess.SetKickFunc(func(p string) { kickCh <- p })
+	if _, err := sess.SetGoal(context.Background(), "test objective"); err != nil {
+		t.Fatal(err)
+	}
+	<-kickCh // drain the SetGoal idle-kick itself
+	sess.mu.Lock()
+	sess.goal.SetInTurnLocked(true) // simulate the turn-tail window
+	sess.mu.Unlock()
+	if kicked := sess.settleGoalOnIdle(); !kicked {
+		t.Fatal("settleGoalOnIdle with an active goal did not report kicked=true")
+	}
+	select {
+	case <-kickCh:
+	default:
+		t.Fatal("settleGoalOnIdle reported kicked but no kick arrived")
+	}
+}
+
+func TestProcessInput_InterruptStaysIdle(t *testing.T) {
+	t.Parallel()
+	c := llm.NewClient()
+	called, blocker := make(chan struct{}), make(chan struct{})
+	// The reply that arrives after the interrupt asks a question, which is what
+	// would arm awaiting had the turn not been interrupted.
+	c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response { close(called); <-blocker; return askAwaitingResponse(req) }))
+	sess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("test-model")), withDir(t.TempDir()), withConfig(SessionConfig{}))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _, _ = sess.ProcessInput(ctx, "hello", nil); close(done) }()
+	<-called
+	cancel()
+	close(blocker)
+	<-done
+	if got := sess.State(); got != SessionIdle {
+		t.Fatalf("interrupted turn left state %q, want idle", got)
+	}
+}
+
+func TestProcessInput_NextInputClearsAwaiting(t *testing.T) {
+	t.Parallel()
+	c := llm.NewClient()
+	c.Register(newFakeAdapter("openai", askAwaitingResponse, func(llm.Request) llm.Response { return agenttest.FinalResponse("answered") }))
+	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("test-model")), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "first", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := sess.State(); got != SessionAwaiting {
+		t.Fatalf("state = %q, want awaiting before second input", got)
+	}
+	if _, err := sess.ProcessInput(ctx, "second", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := sess.State(); got != SessionIdle {
+		t.Fatalf("state after the answering turn = %q, want idle", got)
+	}
+}
+
+func TestWireState_RunningChildDoesNotMakeIdleParentActive(t *testing.T) {
+	t.Parallel()
+	parent := newTestSessionForState(t)
+	child := newTestSessionForState(t)
+	parent.subagents.track(&subagent{id: child.ID(), sess: child, running: true})
+
+	if got := parent.WireState(); got != string(SessionIdle) {
+		t.Fatalf("WireState with only a running child = %q, want %q", got, SessionIdle)
+	}
+	if !parent.autonomyInFlight() {
+		t.Fatal("a running child must remain autonomy in flight for settle and restore")
+	}
+}
+
+// Only a child doing work counts as autonomy: running, being driven, or
+// finalizing a generation. A finished child's runtime kept warm for a quick
+// follow-up will not move its parent, nor will a closed one.
+func TestAutonomyInFlight_CountsOnlyWorkingChildren(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                                 string
+		running, driving, finalizing, closed bool
+		want                                 bool
+	}{
+		{name: "running", running: true, want: true},
+		{name: "driving", driving: true, want: true},
+		{name: "finalizing", finalizing: true, want: true},
+		{name: "warm idle", want: false},
+		{name: "closed", running: true, closed: true, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			parent := newTestSessionForState(t)
+			child := newTestSessionForState(t)
+			parent.subagents.track(&subagent{id: child.ID(), sess: child, running: tc.running, driving: tc.driving, finalizing: tc.finalizing, closed: tc.closed})
+			if got := parent.autonomyInFlight(); got != tc.want {
+				t.Fatalf("autonomyInFlight = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A child that has stopped finalizing locally still counts as work until its
+// finalize tail releases the delegate's finalization: its report may not have
+// reached the parent yet.
+func TestAutonomyInFlight_CountsChildInFinalizeTail(t *testing.T) {
+	t.Parallel()
+	c, _ := newDelegateControllerTestHarness(t, 4, 2)
+	parent := newTestSessionForState(t)
+	parent.delegateController = c
+	child := newTestSessionForState(t)
+	child.owningDelegateID = "dlg_tail"
+	parent.subagents.track(&subagent{id: child.ID(), sess: child})
+	if parent.autonomyInFlight() {
+		t.Fatal("a warm idle child with no finalization counted as work")
+	}
+	c.mu.Lock()
+	c.live["dlg_tail"] = &delegateLiveState{runtime: child, finalizing: children.NewFinalization(delegateLease{delegateID: "dlg_tail"}, child)}
+	c.mu.Unlock()
+	if !parent.autonomyInFlight() {
+		t.Fatal("a child in its finalize tail must count as work")
+	}
+}
+
+func TestWireState_PendingParentWorkMakesIdleParentActive(t *testing.T) {
+	t.Parallel()
+	withNotification := newTestSessionForState(t)
+	// Idle with no autonomy: wire state == raw state.
+	if got := withNotification.WireState(); got != string(SessionIdle) {
+		t.Fatalf("WireState idle = %q", got)
+	}
+	withNotification.enqueueJobNotification(delivery.JobNotification{})
+	if got := withNotification.WireState(); got != string(SessionProcessing) {
+		t.Fatalf("WireState with pending notification = %q, want %q", got, SessionProcessing)
+	}
+
+	withQueuedInput := newTestSessionForState(t)
+	if err := withQueuedInput.Enqueue(context.Background(), "queued follow-up"); err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+	if got := withQueuedInput.WireState(); got != string(SessionProcessing) {
+		t.Fatalf("WireState with queued input = %q, want %q", got, SessionProcessing)
+	}
+}
+
+// TestWireState_AwaitingOutranksAutonomy pins the projection precedence rule:
+// the autonomy-in-flight override upgrades idle ONLY — awaiting is never
+// masked as "active". Today the settle suppressors keep the two from
+// coexisting at the settle itself, but a notification can land after the
+// session has settled awaiting, and the ask-user-question design makes the
+// coexistence routine: an asking session rests awaiting while its children
+// run and their completion notifications queue behind the entry gate. If the
+// override ever outranked awaiting, the question would read as "working"
+// forever while the wakes that could clear it stay gated on the very answer
+// the user was never told to give.
+func TestWireState_AwaitingOutranksAutonomy(t *testing.T) {
+	t.Parallel()
+	c := llm.NewClient()
+	c.Register(newFakeAdapter("openai", askAwaitingResponse))
+	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("test-model")), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "hello", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := sess.State(); got != SessionAwaiting {
+		t.Fatalf("state after clean completion = %q, want %q", got, SessionAwaiting)
+	}
+	// A job notification lands after the session settled awaiting.
+	sess.enqueueJobNotification(delivery.JobNotification{})
+	if got := sess.WireState(); got != string(SessionAwaiting) {
+		t.Fatalf("WireState awaiting+pending notification = %q, want %q (awaiting outranks autonomy)", got, SessionAwaiting)
+	}
+}
+
+func TestRestore_UserLastTurnStaysIdle(t *testing.T) {
+	t.Parallel()
+	c := llm.NewClient()
+	blocker := make(chan struct{})
+	c.Register(newFakeAdapter("openai", askAwaitingResponse, func(req llm.Request) llm.Response { <-blocker; return agenttest.FinalResponse("late") }))
+	dir := t.TempDir()
+	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("test-model")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{StateDir: dir, testOnly: sharingHostProbe(testConfig{})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	if _, err := sess.ProcessInput(ctx, "question", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := sess.State(); got != SessionAwaiting {
+		t.Fatalf("state after ask_user = %q, want %q (test setup broken)", got, SessionAwaiting)
+	}
+	done := make(chan struct{})
+	go func() { _, _ = sess.ProcessInput(ctx, "dangling question", nil); close(done) }()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	close(blocker)
+	<-done
+	id := sess.ID()
+	sess.Close()
+
+	meta, err := schema.LoadSessionMeta(dir, id)
+	if err != nil {
+		t.Fatalf("LoadSessionMeta: %v", err)
+	}
+
+	c2 := llm.NewClient()
+	c2.Register(&fakeAdapter{name: "openai"})
+	restored, err := RestoreSessionFromMeta(c2, withTestSessionNamer(c2, NewOpenAIProfile("test-model")), execenv.NewLocalExecutionEnvironment(dir), meta, dir)
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMeta: %v", err)
+	}
+	defer restored.Close()
+	if got := restored.State(); got != SessionIdle {
+		t.Fatalf("restored user-last session state = %q, want idle", got)
+	}
+}
+
+// A live child must not replace the pending ask as the resting state.
+func TestAwaitingWithLiveChild(t *testing.T) {
+	t.Parallel()
+	c := llm.NewClient()
+	c.Register(newFakeAdapter("openai", askAwaitingResponse))
+	sess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("test-model")), withDir(t.TempDir()), withConfig(SessionConfig{}))
+	defer sess.Close()
+	child := newTestSessionForState(t)
+	sess.subagents.mu.Lock()
+	sess.subagents.children.Track(child.ID(), &subagent{id: child.ID(), sess: child, running: true})
+	sess.subagents.mu.Unlock()
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "hello", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := sess.State(); got != SessionAwaiting {
+		t.Fatalf("state = %q, want awaiting while the question remains pending", got)
+	}
+}
+
+// restoreAfter runs inputs through a fresh session scripted with steps, then
+// restores it, returning the live and restored states.
+func restoreAfter(t *testing.T, steps []func(llm.Request) llm.Response, run func(context.Context, *Session)) (live, restored SessionState) {
+	t.Helper()
+	dir, meta, live := saveAfter(t, steps, run)
+	again := restoreSaved(t, dir, meta, RestoreSessionConfig{})
+	defer again.Close()
+	return live, again.State()
+}
+
+// saveAfter runs inputs through a fresh session scripted with steps, closes
+// it, and returns its state dir, saved meta, and the state it closed in.
+func saveAfter(t *testing.T, steps []func(llm.Request) llm.Response, run func(context.Context, *Session)) (string, schema.SessionMeta, SessionState) {
+	t.Helper()
+	c := llm.NewClient()
+	c.Register(newFakeAdapter("openai", steps...))
+	dir := t.TempDir()
+	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("test-model")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{StateDir: dir, testOnly: sharingHostProbe(testConfig{})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	run(ctx, sess)
+	live := sess.State()
+	id := sess.ID()
+	sess.Close()
+	meta, err := schema.LoadSessionMeta(dir, id)
+	if err != nil {
+		t.Fatalf("LoadSessionMeta: %v", err)
+	}
+	return dir, meta, live
+}
+
+// restoreSaved restores a session saveAfter saved, with cfg's runtime-only
+// restore configuration. The caller closes it.
+func restoreSaved(t *testing.T, dir string, meta schema.SessionMeta, cfg RestoreSessionConfig) *Session {
+	t.Helper()
+	c := llm.NewClient()
+	c.Register(&fakeAdapter{name: "openai"})
+	cfg.StateDir = dir
+	cfg.testOnly = sharingHostProbe(cfg.testOnly)
+	sess, err := RestoreSessionFromMetaWithConfig(c, withTestSessionNamer(c, NewOpenAIProfile("test-model")), execenv.NewLocalExecutionEnvironment(dir), meta, cfg)
+	if err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	return sess
+}
+
+// A tool result replaced by a failed PostToolUse hook keeps its typed state.
+func TestExecTool_HookContextFailureKeepsToolState(t *testing.T) {
+	t.Parallel()
+	sess, _ := intg_hookSession(t, `{
+		"hooks": {
+			"PostToolUse": [
+				{"matcher": "*", "hooks": [{"type": "command", "command": "echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"post-context-note\"}}'"}]}
+			]
+		}
+	}`)
+	defer sess.Close()
+	sess.registerTool("stateful_probe", "returns tool state", map[string]any{"type": "object"}, func(context.Context, any) (any, error) {
+		quiet := true
+		return tool.StateResult{Output: "ok", State: schema.CommunicateToolState{Quiet: &quiet}}, nil
+	})
+	// A retiring session refuses the hook context's steering.
+	retirement, err := NewRetirementController(0, clock.Real())
+	if err != nil {
+		t.Fatal(err)
+	}
+	retirement.mu.Lock()
+	retirement.phase = "claimed"
+	retirement.mu.Unlock()
+	sess.retirementController.Store(retirement)
+
+	res := sess.execTool(context.Background(), llm.ToolCallData{ID: "call_state", Name: "stateful_probe", Arguments: json.RawMessage(`{}`)}, "")
+	if !res.IsError {
+		t.Fatalf("result = %+v, want the hook-failure error", res)
+	}
+	if string(res.ToolState) != `{"communicate_quiet":true}` {
+		t.Fatalf("tool state = %s, want the original kept", res.ToolState)
+	}
+}
+
+// A delegate report must not displace a pending question.
+func TestAwaitingAtSettleWithPendingDelegateReport(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	f := newFakeAdapter("openai", askAwaitingResponse)
+	sess := newSession(t, withDir(stateDir), withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}), withAdapter(f))
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "hello", nil); err != nil {
+		t.Fatal(err)
+	}
+	// Settle again from idle, now beside a warm idle reporter whose report is
+	// armed: the delegate finished while the turn was writing its question.
+	sess.mu.Lock()
+	sess.state = SessionIdle
+	sess.mu.Unlock()
+	child := newTestSessionForState(t)
+	sess.subagents.track(&subagent{id: child.ID(), sess: child})
+	const id = "delegate:dlg_x/delivery/1"
+	if ok, err := sess.appendDelegateNotificationDurably(id, `<delegate-notification delegate_id="dlg_x">done</delegate-notification>`); err != nil || !ok {
+		t.Fatalf("append delegate notification: %v %v", ok, err)
+	}
+	if err := sess.armDelegateAttention(id); err != nil {
+		t.Fatal(err)
+	}
+	sess.armAwaitingAtSettle()
+	if got := sess.State(); got != SessionAwaiting {
+		t.Fatalf("state = %q, want awaiting with a pending ask and delegate report", got)
+	}
+}
+
+func askAwaitingResponse(llm.Request) llm.Response {
+	return agenttest.ToolCallResponse(agenttest.AskUserCall("ask-awaiting", agenttest.AskUserArgsValid()))
+}
+
+func TestPendingQuestionRestsAwaitingWithInputQueued(t *testing.T) {
+	t.Parallel()
+	sess := newSession(t, withSteps(askAwaitingResponse))
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "hello", nil); err != nil {
+		t.Fatal(err)
+	}
+	// Settle again from idle with a message queued, as a human-note carrier
+	// round that left the question pending would.
+	sess.mu.Lock()
+	sess.state = SessionIdle
+	sess.mu.Unlock()
+	if err := sess.Enqueue(ctx, "later"); err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+	sess.armAwaitingAtSettle()
+	if got := sess.State(); got != SessionAwaiting {
+		t.Fatalf("state = %q, want awaiting while the question is pending", got)
+	}
+}
+
+// A pending question upgrades only an open, idle session: a settle that
+// finds the session still processing, or closing, leaves that state alone.
+func TestPendingQuestionUpgradesOnlyAnOpenIdleSession(t *testing.T) {
+	t.Parallel()
+	sess := newSession(t, withSteps(askAwaitingResponse))
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "hello", nil); err != nil {
+		t.Fatal(err)
+	}
+	sess.mu.Lock()
+	sess.state = SessionProcessing
+	sess.mu.Unlock()
+	sess.armAwaitingAtSettle()
+	if got := sess.State(); got != SessionProcessing {
+		t.Fatalf("state = %q, want processing left alone", got)
+	}
+	// A retiring session is closing while its state still reads idle, so
+	// only the closing check keeps the settle from upgrading it.
+	sess.mu.Lock()
+	sess.state = SessionIdle
+	sess.closing = true
+	sess.mu.Unlock()
+	sess.armAwaitingAtSettle()
+	if got := sess.State(); got != SessionIdle {
+		t.Fatalf("state = %q while closing, want idle left alone", got)
+	}
+}
+
+func TestFilteredWakeKeepsAnIdleRest(t *testing.T) {
+	t.Parallel()
+	sess := newSession(t, withSteps(func(llm.Request) llm.Response { return agenttest.FinalResponse("done") }))
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "hello", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sess.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
+		t.Fatalf("filtered wake: %v", err)
+	}
+	if got := sess.State(); got != SessionIdle {
+		t.Fatalf("state after a filtered wake = %q, want idle", got)
+	}
+}
+
+// TestSessionHasWakeableWork pins every wake source hasWakeableWork counts
+// for a resting session, plus the bare session it must refuse: a wake exists
+// when autonomous work or user steering is runnable, a managed job runs or
+// finalizes, a question waits on the user, or any holder manager keeps an armed
+// watch that can deliver a wake. Detached processes and held or daemon steering
+// do not count.
+func TestSessionHasWakeableWork(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		want bool
+		seed func(t *testing.T, s *Session)
+	}{
+		{
+			name: "bare session has no wakeable work",
+			want: false,
+			seed: func(_ *testing.T, _ *Session) {},
+		},
+		{
+			name: "pending job notification wakes",
+			want: true,
+			seed: func(_ *testing.T, s *Session) {
+				s.enqueueJobNotificationAndNotify(delivery.JobNotification{})
+			},
+		},
+		{
+			name: "working subagent wakes",
+			want: true,
+			seed: func(t *testing.T, s *Session) {
+				child := newTestSessionForState(t)
+				s.subagents.track(&subagent{id: child.ID(), sess: child, running: true})
+			},
+		},
+		{
+			name: "running detached process alone cannot wake",
+			want: false,
+			seed: func(_ *testing.T, s *Session) {
+				s.recordDetachedProcess(execenv.DetachedProcess{PID: 4321, Done: make(chan struct{})})
+			},
+		},
+		{
+			name: "running managed job wakes",
+			want: true,
+			seed: func(t *testing.T, s *Session) {
+				now := time.Now().UTC()
+				if err := s.jobManager.appendEvent(jobstore.Event{
+					Kind: jobstore.EventJobStarted, TS: now, JobID: "job_x",
+					Type: jobstore.JobShell, OwnerSessionID: s.ID(), StartedAt: &now,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if ids := sessionRunningJobIDs(s); len(ids) != 1 || ids[0] != "job_x" {
+					t.Fatalf("sessionRunningJobIDs = %v, want [job_x]", ids)
+				}
+			},
+		},
+		{
+			name: "runnable user steering wakes",
+			want: true,
+			seed: func(t *testing.T, s *Session) {
+				if err := s.SteerFromUser("please continue"); err != nil {
+					t.Fatal(err)
+				}
+				if !s.hasRunnableUserSteering() {
+					t.Fatal("user steering was not admitted")
+				}
+			},
+		},
+		{
+			name: "Stop-held user steering cannot wake",
+			want: false,
+			seed: func(t *testing.T, s *Session) {
+				if err := s.SteerFromUser("please continue"); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+					snapshot.SteeringHeld = true
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if !s.hasPendingUserSteering() || s.hasRunnableUserSteering() {
+					t.Fatal("user steering must remain pending but held")
+				}
+			},
+		},
+		{
+			name: "daemon steering alone cannot wake",
+			want: false,
+			seed: func(t *testing.T, s *Session) {
+				if err := s.Steer("context for the next turn"); err != nil {
+					t.Fatal(err)
+				}
+				if !s.hasPendingSteering() || s.hasRunnableUserSteering() {
+					t.Fatal("only daemon steering must be pending")
+				}
+			},
+		},
+		{
+			name: "live managed run wakes without a running journal record",
+			want: true,
+			seed: func(_ *testing.T, s *Session) {
+				jm := s.jobManager
+				jm.mu.Lock()
+				jm.runs.Put(&job.Run{Rec: &jobstore.JobRecord{JobID: "job_finalizing"}})
+				jm.mu.Unlock()
+			},
+		},
+		{
+			name: "pending question wakes",
+			want: true,
+			seed: func(_ *testing.T, s *Session) {
+				s.mu.Lock()
+				s.questions.Replace(append(s.questions.Questions(), admission.AskQuestion{}))
+				s.mu.Unlock()
+			},
+		},
+		{
+			name: "armed timer watch in own manager wakes",
+			want: true,
+			seed: func(t *testing.T, s *Session) {
+				t.Cleanup(s.Close)
+				if _, err := s.jobManager.configureWatch(watch.Request{
+					Target:       watch.Caller,
+					Source:       "self",
+					AfterSeconds: 3600,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "idle child manager watch wakes root receiver",
+			want: true,
+			seed: func(t *testing.T, s *Session) {
+				child := newTestSessionForState(t)
+				t.Cleanup(child.Close)
+				s.subagents.track(&subagent{id: child.ID(), sess: child})
+				if _, err := child.jobManager.configureWatch(watch.Request{
+					Target: watch.Caller, Source: "self", AfterSeconds: 3600,
+					ReceiverSessionID: s.ID(), ReceiverNotify: s.enqueueJobNotificationAndNotify,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if s.hasWorkingSubagent() || child.autonomyInFlight() {
+					t.Fatal("child must be idle")
+				}
+				if s.jobManager.hasArmedWatch() || !child.jobManager.hasArmedWatch() {
+					t.Fatal("only the child's manager must hold an armed watch")
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestSessionForState(t)
+			tc.seed(t, s)
+			if got := s.hasWakeableWork(); got != tc.want {
+				t.Fatalf("hasWakeableWork = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSessionHasWakeableWorkTimerHandoff(t *testing.T) {
+	t.Parallel()
+	s := newTestSessionForState(t)
+	t.Cleanup(s.Close)
+	jm := s.jobManager
+	res, err := jm.configureWatch(watch.Request{
+		Target: watch.Caller, Source: "self", AfterSeconds: 3600,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jm.mu.Lock()
+	key, cfg, ok := jm.watchConfigByIDLocked(res.WatchID)
+	jm.mu.Unlock()
+	if !ok {
+		t.Fatal("timer was not registered")
+	}
+	enqueue := jm.enqueue
+	observed := false
+	jm.enqueue = func(n delivery.JobNotification) {
+		observed = true
+		if !jm.hasNoticeEmissionInFlight() {
+			t.Error("timer emission must remain in flight during enqueue")
+		}
+		if jm.hasArmedWatch() || s.peekNotifications() != 0 {
+			t.Error("timer must be spent before its notification reaches the queue")
+		}
+		if !s.hasWakeableWork() {
+			t.Error("firing timer must remain wakeable until enqueue")
+		}
+		enqueue(n)
+	}
+	if jm.fireProgressTick(key, cfg) {
+		t.Fatal("one-shot timer must retire")
+	}
+	jm.mu.Lock()
+	inFlight := jm.noticesInFlight
+	jm.mu.Unlock()
+	if inFlight != 0 || jm.hasArmedWatch() {
+		t.Fatal("spent timer must have no remaining producer signal")
+	}
+	if !observed || s.peekNotifications() != 1 || !s.hasWakeableWork() {
+		t.Fatal("timer must hand off to one queued notification")
+	}
+}
+
+// An event watch's notification must keep the receiving session wakeable
+// from the fire until it is queued, on every fire.
+func TestSessionHasWakeableWorkEventWatchHandoff(t *testing.T) {
+	t.Parallel()
+	root := newTestSessionForState(t)
+	t.Cleanup(root.Close)
+	child := newTestSessionForState(t)
+	t.Cleanup(child.Close)
+	root.subagents.track(&subagent{id: child.ID(), sess: child})
+	jm := child.jobManager
+	observed := 0
+	_, err := jm.configureWatch(watch.Request{
+		Target: "*", Events: []string{"job.notification"}, ReceiverSessionID: root.ID(),
+		ReceiverNotify: func(n delivery.JobNotification) {
+			observed++
+			if !jm.hasNoticeEmissionInFlight() {
+				t.Error("event watch emission must be in flight until its notification is queued")
+			}
+			if !root.hasWakeableWork() {
+				t.Error("event watch must keep the receiver wakeable until enqueue")
+			}
+			root.enqueueJobNotificationAndNotify(n)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fire := func() {
+		jm.onSessionEvent(events.SessionEvent{
+			Kind: events.EventJobFinished, SessionID: child.ID(), Data: events.JobFinishedData{},
+		})
+	}
+	settled := func(wantQueued int) {
+		t.Helper()
+		jm.mu.Lock()
+		inFlight := jm.noticesInFlight
+		jm.mu.Unlock()
+		if inFlight != 0 {
+			t.Fatal("handed-off event watch must leave no notice emission in flight")
+		}
+		if observed != wantQueued || root.peekNotifications() != wantQueued || !root.hasWakeableWork() {
+			t.Fatalf("handoff = observed:%d queued:%d wakeable:%t, want %d queued notifications", observed, root.peekNotifications(), root.hasWakeableWork(), wantQueued)
+		}
+	}
+	if root.hasWorkingSubagent() || child.autonomyInFlight() {
+		t.Fatal("child must be idle")
+	}
+	fire()
+	settled(1)
+	fire()
+	settled(2)
+}
+
+func TestSessionHasWakeableWorkJobFinalizationHandoff(t *testing.T) {
+	t.Parallel()
+	s := newTestSessionForState(t)
+	t.Cleanup(s.Close)
+	jm := s.jobManager
+	rec, err := jm.createShell(createShellOpts{Command: "true"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pendingObserved := false
+	jm.testOnlyAfterNotifyPendingAppend = func(jobID string) {
+		pendingObserved = true
+		if !jm.hasLiveRuns() {
+			t.Error("finalizing run must stay live at the notification-pending seam")
+		}
+		if !jm.hasNoticeEmissionInFlight() {
+			t.Error("job emission must already be in flight at the notification-pending seam")
+		}
+		if jobID != rec.JobID || len(sessionRunningJobIDs(s)) != 0 || s.peekNotifications() != 0 {
+			t.Error("terminal job must no longer be journaled running, with notification not yet queued")
+		}
+		if !s.hasWakeableWork() {
+			t.Error("finalizing live run must remain wakeable")
+		}
+	}
+	enqueue := jm.enqueue
+	enqueueObserved := false
+	jm.enqueue = func(n delivery.JobNotification) {
+		enqueueObserved = true
+		if !jm.hasNoticeEmissionInFlight() {
+			t.Error("job emission must remain in flight during enqueue")
+		}
+		if jm.hasLiveRuns() || s.peekNotifications() != 0 {
+			t.Error("run must be removed before its notification reaches the queue")
+		}
+		if !s.hasWakeableWork() {
+			t.Error("removed run must remain wakeable until enqueue")
+		}
+		enqueue(n)
+	}
+	if err := jm.finalizeWithRun(rec.JobID, func(*job.Run) (jobstore.Status, string, *int, error) {
+		return jobstore.StatusCompleted, "", nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	jm.mu.Lock()
+	inFlight := jm.noticesInFlight
+	jm.mu.Unlock()
+	if inFlight != 0 || jm.hasLiveRuns() {
+		t.Fatal("finalized job must have no remaining producer signal")
+	}
+	if !pendingObserved || !enqueueObserved || s.peekNotifications() != 1 || !s.hasWakeableWork() {
+		t.Fatal("job finalization must hand off to one queued notification")
+	}
+}
+
+func TestCommunicateQuietYieldRefusalKeepsTheSessionAlive(t *testing.T) {
+	t.Parallel()
+	s, adapter := newExecutionSession(t)
+	adapter.Script(
+		respond(quietYieldResponse("comm-1", `{"content":"waiting on nothing","next":"log_quietly_and_end_turn"}`)),
+		respond(agenttest.ToolCallResponse(communicateCallArgs("comm-2", map[string]any{"content": "done", "next": "send_and_end_turn"}))),
+	)
+	if _, err := s.ProcessInput(context.Background(), "talk", nil); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	communicates := entriesOfKind(transcriptTurnsOf(t, s), schema.TurnCommunicate)
+	if len(communicates) != 1 || communicates[0].Communicate.CallID != "comm-2" {
+		t.Fatalf("communicates = %+v; want exactly the done call from the correction round", communicates)
+	}
+}
+
+// A root that waits must be woken by the work it waits on and order what it
+// runs next. A root that yields with communicate({}) while a delegate still
+// runs sleeps idle with the delegate blocked, and the delegate's report wakes
+// it into a turn that presents the report to the model. A person's message goes
+// ahead of everything the session would do next on its own once the turn that
+// runs has ended, steering left behind rides in that start's turn, cancelling a
+// queued message ahead of a start wakes the start, and a session with no serve
+// loop keeps a dead daemon's start accepted without holding anything else up.
+
+const waitingStartObjective = "objective-of-the-active-goal"
+
+// recordTurns scripts a model that ends every turn at once. It records what
+// opened each one -- the message, "notice" or "goal" -- and then calls during,
+// if set, with that name while the turn runs.
+func recordTurns(sess **Session, opened *[]string, during func(turn string)) []func(llm.Request) llm.Response {
+	return slices.Repeat([]func(llm.Request) llm.Response{func(req llm.Request) llm.Response {
+		turn := lastTextMessage(req)
+		switch {
+		case lastMessageIsNotification(req):
+			turn = "notice"
+		case strings.Contains(turn, waitingStartObjective):
+			turn = "goal"
+			_ = (*sess).ClearGoal() // One continuation is enough.
+		}
+		*opened = append(*opened, turn)
+		if during != nil {
+			during(turn)
+		}
+		return agenttest.FinalResponse("done")
+	}}, 8)
+}
+
+// A root that yields with communicate({}) while a delegate still runs sleeps idle with
+// the delegate blocked, and the delegate's report wakes it into a turn that
+// presents the report to the model. This is the contract the prompt's wait
+// line promises: ending the turn on a running delegate loses nothing, because
+// the report comes back.
+//
+// The child is held on reportGate until the root is provably idle, so the
+// wake the test observes can only come from a report that arrived AFTER the
+// wait; a child that answered during the first turn would prove nothing.
+func TestWaitingRootIsWokenByItsDelegateReport(t *testing.T) {
+	t.Parallel()
+	adapter := newMessagingAdapter("WAITED-CHILD")
+	adapter.script("root",
+		func(llm.Request) llm.Response {
+			return delegateToolResponse("del_wait", "WAITED-CHILD: report the answer.")
+		},
+		func(llm.Request) llm.Response {
+			return quietYieldResponse("wait-for-child", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
+		},
+		func(req llm.Request) llm.Response {
+			if !requestContainsText(req, "CHILD-ANSWER") {
+				return communicateWithDefaultOutput("woke without the child's report")
+			}
+			return communicateWithDefaultOutput("got the answer")
+		},
+	)
+	reportGate := make(chan struct{})
+	releaseReport := sync.OnceFunc(func() { close(reportGate) })
+	t.Cleanup(releaseReport)
+	adapter.script("WAITED-CHILD", func(llm.Request) llm.Response {
+		<-reportGate
+		return communicateWithDefaultOutput("CHILD-ANSWER")
+	})
+	root := newMessagingRoot(t, adapter, func(cfg *SessionConfig) { cfg.NonInteractive = false })
+	wakes := make(chan struct{}, 8)
+	root.SetNotifyFunc(func() {
+		select {
+		case wakes <- struct{}{}:
+		default:
+		}
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), stallHandshakeTimeout)
+	defer cancel()
+	if _, err := root.ProcessInput(ctx, "start", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+
+	requireQuietToolResult(t, root, "wait-for-child")
+
+	// The root accepted the waiting turn end and rested: it is idle, it asks
+	// nobody for attention, and the child has not answered yet.
+	if got := root.State(); got != SessionIdle {
+		t.Fatalf("root state after a waiting turn end = %q, want %q: a wait asks nobody for attention", got, SessionIdle)
+	}
+	if len(rootPendingAttention(root)) != 0 {
+		t.Fatal("the child's report reached the root before the wait settled: the wake would not prove causality")
+	}
+	// Delegate creation launches the child in its own goroutine, so the root
+	// finishing its turn says nothing about the child having reached the
+	// provider yet. Wait for that request, then assert it is still the only
+	// one: the child is parked on reportGate, not answering.
+	if got := len(adapter.waitForRequests(t, "WAITED-CHILD", 1)); got != 1 {
+		t.Fatalf("child requests = %d, want the single blocked request only", got)
+	}
+
+	// Release the child. Its report raises the wake a served root listens on.
+	releaseReport()
+	select {
+	case <-wakes:
+	case <-time.After(stallHandshakeTimeout):
+		t.Fatal("the child's report did not wake the waiting root: a wait would have stranded the result")
+	}
+	testwait.Until(t, "the child's report attention to arm", func() bool {
+		return len(rootAttentionFold(t, root).PendingIDs()) > 0
+	})
+
+	// The wake starts the root's turn, which presents the report to the model.
+	if _, err := root.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
+		t.Fatalf("root notification turn: %v", err)
+	}
+	requests := adapter.requestsFor("root")
+	if len(requests) == 0 {
+		t.Fatal("the root made no model request")
+	}
+	if !requestContainsText(requests[len(requests)-1], "CHILD-ANSWER") {
+		t.Fatal("the root's notification turn did not present the child's report")
+	}
+
+	// The reported answer, not the wait line, is the root's latest turn end.
+	reply, reported := root.communicatedReply()
+	if !reported {
+		t.Fatal("the root accepted no turn-ending communicate")
+	}
+	var envelope struct{ Message string }
+	if err := json.Unmarshal([]byte(reply), &envelope); err != nil {
+		t.Fatalf("root's reply is not the canonical output envelope (%v): %q", err, reply)
+	}
+	if got := strings.TrimSpace(envelope.Message); got != "got the answer" {
+		t.Fatalf("root's last report = %q, want the answer its wake produced", got)
+	}
+}
+
+// A person's message goes ahead of everything the session would do next on its
+// own once the turn that runs has ended.
+func TestAWaitingStartRunsBeforeTheSessionsOwnWork(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		goal   bool
+		during func(t *testing.T, sess *Session, turn string)
+		want   []string
+	}{
+		"a job notice": {
+			during: func(t *testing.T, sess *Session, turn string) {
+				if turn == "running" {
+					enqueueCompletedJobNotification(t, sess, "finished-job")
+					startMutation(t, sess, "start")
+				}
+			},
+			want: []string{"running", "start", "notice"},
+		},
+		"a goal continuation put off for a job notice": {
+			goal: true,
+			during: func(t *testing.T, sess *Session, turn string) {
+				switch turn {
+				case "running":
+					enqueueCompletedJobNotification(t, sess, "finished-job")
+				case "notice":
+					startMutation(t, sess, "start")
+				}
+			},
+			want: []string{"running", "notice", "start", "goal"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var sess *Session
+			var opened []string
+			sess = newSession(t, withConfig(SessionConfig{}), withSteps(recordTurns(&sess, &opened, func(turn string) { tc.during(t, sess, turn) })...))
+			sess.SetClientMutationStartWakeFunc(func() {})
+			if tc.goal {
+				sess.getOrCreateGoalStore().Set(waitingStartObjective, time.Now())
+			}
+			startMutation(t, sess, "running")
+
+			runServeProbes(t, sess)
+			if !slices.Equal(opened, tc.want) {
+				t.Fatalf("turns ran as %q, want %q", opened, tc.want)
+			}
+		})
+	}
+}
+
+// Steering a turn left behind rides in the turn of a start accepted before it.
+func TestSteeringLeftBehindAWaitingStartRidesInItsTurn(t *testing.T) {
+	t.Parallel()
+	var sess *Session
+	sess = newOrderTestSession(t, t.TempDir(), func(llm.Request) llm.Response {
+		startMutation(t, sess, "start")
+		steerMutation(t, sess, "steer")
+		return agenttest.FinalResponse("done")
+	})
+	startMutation(t, sess, "running")
+
+	runServeProbes(t, sess)
+	turnOf := map[string]string{}
+	for _, entry := range transcriptTurnsOf(t, sess) {
+		if entry.Kind == schema.TurnUserInput || entry.Kind == schema.TurnSteering && entry.ClientMutationID != "" {
+			turnOf[entry.Message.Text()] = entry.TurnID
+		}
+	}
+	if turnOf["steer"] == "" || turnOf["steer"] != turnOf["start"] {
+		t.Fatalf("messages ran in the turns %q, want the steer in the start's", turnOf)
+	}
+}
+
+// The serve loop asks for a start and then for queued input. A message that is
+// cancelled between the two leaves both empty-handed, so the cancel sends the
+// loop round again.
+func TestCancellingTheMessageAheadOfAStartWakesTheStart(t *testing.T) {
+	t.Parallel()
+	sess := newOrderTestSession(t, t.TempDir(), nil)
+	queueOneMutation(t, sess, "cm-ahead", "ahead")
+	startMutation(t, sess, "start")
+	wakes := 0
+	sess.SetClientMutationStartWakeFunc(func() { wakes++ })
+	if wakes != 0 {
+		t.Fatalf("a start behind a queued message woke the loop %d times", wakes)
+	}
+	if _, err := sess.AcceptClientMutationCancelQueued(appwire.TurnCancelQueuedParams{ClientMutationID: "cancel"}); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	if wakes != 1 {
+		t.Fatalf("the cancel woke the start %d times, want once", wakes)
+	}
+}
+
+// A session no serve loop drives runs no start. One that a dead daemon left
+// waits for the next daemon and keeps nothing else from running.
+func TestAStartHoldsNothingUpWithoutAServeLoop(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		goal   bool
+		queued bool
+		during func(t *testing.T, sess *Session, turn string)
+		want   []string
+	}{
+		"a goal":           {goal: true, want: []string{"go", "goal"}},
+		"a queued message": {queued: true, want: []string{"go", "behind"}},
+		"a steer the turn did not take": {
+			queued: true,
+			during: func(t *testing.T, sess *Session, turn string) {
+				if turn == "behind" {
+					steerMutation(t, sess, "steer")
+				}
+			},
+			want: []string{"go", "behind", "steer"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			crashed := newOrderTestSession(t, dir, nil)
+			startMutation(t, crashed, "left")
+			if tc.queued {
+				queueOneMutation(t, crashed, "cm-behind", "behind")
+			}
+			crashed.Close()
+
+			meta, err := schema.LoadSessionMeta(dir, crashed.ID())
+			if err != nil {
+				t.Fatalf("load the session: %v", err)
+			}
+			var restored *Session
+			var opened []string
+			client := llm.NewClient()
+			client.Register(newFakeAdapter("openai", recordTurns(&restored, &opened, func(turn string) {
+				if tc.during != nil {
+					tc.during(t, restored, turn)
+				}
+			})...))
+			restored, err = RestoreSessionFromMetaWithConfig(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), meta,
+				RestoreSessionConfig{StateDir: dir, testOnly: sharingHostProbe(testConfig{})})
+			if err != nil {
+				t.Fatalf("restore the session: %v", err)
+			}
+			t.Cleanup(restored.Close)
+			if tc.goal {
+				restored.getOrCreateGoalStore().Set(waitingStartObjective, time.Now())
+			}
+
+			if _, err := restored.ProcessInput(tripwireCtx(t), "go", nil); err != nil {
+				t.Fatalf("ProcessInput: %v", err)
+			}
+			if !slices.Equal(opened, tc.want) {
+				t.Fatalf("turns ran as %q, want %q", opened, tc.want)
+			}
+			if left := restored.clientMutations.Snapshot().PendingExecutions["cm-left"]; left.ExecutionState != "accepted" {
+				t.Fatalf("the start is %q, want it still accepted", left.ExecutionState)
+			}
+		})
 	}
 }
