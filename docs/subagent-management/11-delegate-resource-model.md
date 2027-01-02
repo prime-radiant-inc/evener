@@ -1074,7 +1074,7 @@ For other finishes, `FinishGeneration` follows these steps.
 2. Resolve stop precedence from current controller state.
 3. In `settling`, use the prepared packet. In `running`, keep the
    supplied packet. For example, a [`SubagentStart`
-   hook](../../agent/subagent_hooks_surface_test.go) returning `continue: false`
+   hook](../../agent/subagent_hooks_model_test.go) returning `continue: false`
    can finish the run as `completed` with its stop reason in a `reported`
    packet. If a required packet is missing, synthesize a `terminal_error`.
    A completion missing its required packet fails with `missing_terminal`.
