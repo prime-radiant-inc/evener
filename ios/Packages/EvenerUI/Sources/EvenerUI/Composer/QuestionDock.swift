@@ -157,6 +157,10 @@ private struct QuestionComposer: View {
     private var store: QuestionStore { scope.questions }
     private var answer: AskAnswer? { store.answers[active.key] }
 
+    /// Whether the person is writing an answer: the field has the keyboard or
+    /// holds a typed answer. The capsule rests on one row until then.
+    private var isAnswering: Bool { focused || freeText?.isEmpty == false }
+
     /// The questions in the batch that hold no answer yet.
     private var unanswered: [AskQuestion.ID] {
         batch.questions.filter { store.answers[$0.key]?.resolution == nil }.map(\.key)
@@ -177,7 +181,9 @@ private struct QuestionComposer: View {
                     .padding(.leading, 12)
                     .padding(.bottom, 6)
             }
-            ComposerCapsule(stacksField: true) {
+            // The capsule rests on one row and opens upward while the person
+            // writes, as the conversation's composer does.
+            ComposerCapsule(stacksField: isAnswering) {
                 AddMenu(count: 0, acceptsFiles: false, acceptsAttachments: false, preparing: 0,
                         stage: { _ in }, pasteText: paste)
             } field: {
@@ -211,7 +217,11 @@ private struct QuestionComposer: View {
                         .accessibilityIdentifier("dock.question.continue")
                     }
                     Spacer(minLength: 0)
-                    ComposerModelEffort(scope: scope, open: { _ in })
+                    // The model and effort take the footer's room only while the
+                    // person is answering; at rest the row holds the field alone.
+                    if isAnswering {
+                        ComposerModelEffort(scope: scope, open: { _ in })
+                    }
                 }
             }
         }

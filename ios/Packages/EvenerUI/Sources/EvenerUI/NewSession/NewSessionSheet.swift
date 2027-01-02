@@ -181,7 +181,7 @@ private struct PromptSection: View {
         }
         Section {
             VStack(alignment: .leading, spacing: 8) {
-                ComposerCapsule(stacksField: true) {
+                ComposerCapsule(stacksField: focused || !launch.prompt.isEmpty) {
                     LaunchAddMenu(launch: launch, selection: $selection.target, problem: $attachmentProblem) { symbol in
                         insert(symbol)
                         focused = true

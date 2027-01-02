@@ -714,14 +714,21 @@ final class DockTests: EvenerUITestCase {
         XCTAssertTrue(card.contains(field.frame))
         for control in [add, send] {
             XCTAssertTrue(card.contains(control.frame), "\(control.identifier) left the card")
-            XCTAssertGreaterThanOrEqual(min(control.frame.width, control.frame.height), 44)
+            // Frames round down a fraction of a point short of the target.
+            XCTAssertGreaterThanOrEqual(min(control.frame.width, control.frame.height) + 1, 44)
         }
-        // The capsule's two poses: at rest the actions sit on the row under
-        // the field, the add menu at its leading edge and Send at its
-        // trailing corner. Typing keeps that arrangement and keeps Send in
-        // reach above the keyboard.
-        XCTAssertLessThanOrEqual(field.frame.maxY, send.frame.minY + 1, "Send is not under the field")
-        XCTAssertLessThan(add.frame.midX, send.frame.midX, "Send is not at the trailing edge")
+        // The capsule's two poses. At rest the row holds the add menu, the
+        // field and Send, and nothing sits under the field. While the person
+        // writes, the field stacks above the footer's model and effort, and
+        // Send stays in reach above the keyboard.
+        let restingUnderField = ["dock.model", "dock.effort", "dock.question.send"].compactMap { id in
+            element(id).exists ? element(id) : nil
+        }
+        for control in restingUnderField {
+            XCTAssertFalse(
+                control.frame.intersects(field.frame),
+                "\(control.identifier) \(control.frame) is under the resting field \(field.frame)")
+        }
         XCTAssertLessThan(add.frame.minX, field.frame.minX + 1)
         XCTAssertFalse(send.isEnabled)
         field.tap()
@@ -729,6 +736,12 @@ final class DockTests: EvenerUITestCase {
         XCTAssertTrue(send.isEnabled)
         let keyboard = waitForKeyboard()
         XCTAssertLessThanOrEqual(send.frame.maxY, keyboard.frame.minY + 1, "Send is under the keyboard")
+        XCTAssertFalse(
+            send.frame.intersects(field.frame),
+            "Send \(send.frame) is under the field while typing \(field.frame)")
+        for id in ["dock.model", "dock.effort"] {
+            XCTAssertTrue(waitFor(id).isHittable, "\(id) is not reachable while answering")
+        }
         shot("dock-question-composer")
         tap("dock.question.send")
         waitUntilGone(element("dock.question"))
