@@ -27,6 +27,7 @@ import (
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
@@ -2078,9 +2079,9 @@ func TestCompleteSingleShot_EmitsSubLMUsageEventIncludingSchemaError(t *testing.
 		t.Fatalf("subEvents[1] = %+v", subEvents[1])
 	}
 
-	// Verify codeCallsAndUsageFromResults rolls LLMCalls usage onto TurnToolResults
+	// Verify toolexec.CodeCallsAndUsageFromResults rolls LLMCalls usage onto TurnToolResults
 	// and withEntryModel preserves empty Model on TurnToolResults carrying CodeCalls.
-	codeCalls, usage, _ := codeCallsAndUsageFromResults([]tool.ExecResult{{
+	codeCalls, usage, _ := toolexec.CodeCallsAndUsageFromResults([]tool.ExecResult{{
 		ToolName: "run_code",
 		CallID:   "outer-1",
 		CodeCallEvidence: &schema.CodeCallEvidence{

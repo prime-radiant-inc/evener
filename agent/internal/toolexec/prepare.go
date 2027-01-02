@@ -331,3 +331,24 @@ func deepestValidationError(err error) *jsonschema.ValidationError {
 	}
 	return ve
 }
+
+// ApplyUpdatedToolInput merges a hook's updatedInput map over call's decoded
+// arguments using registered's decoder and writes the merged JSON back.
+func ApplyUpdatedToolInput(call *llm.ToolCallData, registered tool.RegisteredTool, updated map[string]any) error {
+	if call == nil || len(updated) == 0 {
+		return nil
+	}
+	args := map[string]any{}
+	if len(call.Arguments) > 0 {
+		if err := registered.UnmarshalArguments(call.Arguments, &args); err != nil {
+			return err
+		}
+	}
+	maps.Copy(args, updated)
+	b, err := json.Marshal(args)
+	if err != nil {
+		return err
+	}
+	call.Arguments = json.RawMessage(b)
+	return nil
+}
