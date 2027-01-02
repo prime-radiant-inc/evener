@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -24,9 +25,11 @@ import (
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/naming"
+	"primeradiant.com/evener/agent/internal/retirement"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -748,13 +751,28 @@ func newSettledRetirementRoot(t *testing.T) (*Session, *RetirementController, ti
 	return root, c, settleRetirement(c)
 }
 
-// settleRetirement records the controller's settled instant the way Run's
-// evaluate does, and returns it.
+// settleRetirement records the controller's settled instant through Run's
+// first evaluation, and returns it.
 func settleRetirement(c *RetirementController) time.Time {
-	settled := c.clock.Now()
-	c.mu.Lock()
-	c.eligibleSince = settled
-	c.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = c.Run(ctx, func(context.Context, *RetirementClaim) error { return nil }, nil)
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	var settled time.Time
+	for time.Now().Before(deadline) {
+		if settled = c.Snapshot().EligibleSince; !settled.IsZero() {
+			break
+		}
+		runtime.Gosched()
+	}
+	cancel()
+	<-done
+	if settled.IsZero() {
+		panic("settleRetirement: Run did not establish EligibleSince")
+	}
 	return settled
 }
 
@@ -1364,5 +1382,379 @@ func TestRetirementPreparationUnreadableColdEvidenceStaysResident(t *testing.T) 
 	}
 	if err := c.Abort(claim, "prepare_failed"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+type idleRetirementRoot struct{}
+
+func (idleRetirementRoot) AttachRetirementController(*retirement.Controller) bool { return true }
+func (idleRetirementRoot) NonBlockingRetirementEvidence(bool) []RetirementBlocker { return nil }
+func (idleRetirementRoot) FenceAndReadRetirementEvidence(*RetirementClaim) ([]RetirementBlocker, error) {
+	return nil, nil
+}
+func (idleRetirementRoot) ClearRetirementFence(*RetirementClaim) {}
+func (idleRetirementRoot) WakeRunnableInputAfterResidency()      {}
+
+// newRetiringRetirementController returns a controller in the retiring phase
+// (admission closed) through the real AttachRoot -> TryClaim -> Commit path.
+func newRetiringRetirementController(t *testing.T) *RetirementController {
+	t.Helper()
+	c, err := NewRetirementController(0, clock.Real())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.retirementController.AttachRoot(idleRetirementRoot{}); err != nil {
+		t.Fatal(err)
+	}
+	claim, _, err := c.TryClaim(true)
+	if err != nil || claim == nil {
+		t.Fatalf("TryClaim = %v, %v", claim, err)
+	}
+	if err := c.Commit(claim); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func hasRetirementBlocker(blockers []RetirementBlocker, category string) bool {
+	return slices.ContainsFunc(blockers, func(b RetirementBlocker) bool { return b.Category == category })
+}
+
+func hasRetirementBlockerFor(blockers []RetirementBlocker, category, sessionID string) bool {
+	return slices.ContainsFunc(blockers, func(b RetirementBlocker) bool { return b.Category == category && b.SessionID == sessionID })
+}
+
+func TestRetirementSettledBlockerIsNotReportedAsCurrent(t *testing.T) {
+	t.Parallel()
+	root := newQueuePersistTestSession(t, t.TempDir())
+	defer root.Close()
+	c := retirementEvidenceController(t, root)
+
+	root.mu.Lock()
+	root.inbox.ReflectClientInput([]queuedInput{{ID: "held", Text: "held input"}})
+	root.mu.Unlock()
+
+	claim, state, err := c.TryClaim(true)
+	if err != nil || claim != nil {
+		t.Fatalf("queued input did not refuse the claim: claim=%v err=%v state=%+v", claim, err, state)
+	}
+	if !hasRetirementBlocker(state.Blockers, "input") {
+		t.Fatalf("refusal lost the queued-input blocker: %+v", state)
+	}
+
+	root.mu.Lock()
+	root.inbox.ReflectClientInput(nil)
+	root.mu.Unlock()
+
+	if snap := c.Snapshot(); hasRetirementBlocker(snap.Blockers, "input") {
+		t.Fatalf("settled input blocker still reported as current: %+v", snap.Blockers)
+	}
+}
+
+func TestRetirementEarlyReturnDoesNotPresentResolvedBlocker(t *testing.T) {
+	t.Parallel()
+	root := newQueuePersistTestSession(t, t.TempDir())
+	defer root.Close()
+	c := retirementEvidenceController(t, root)
+
+	root.mu.Lock()
+	root.inbox.ReflectClientInput([]queuedInput{{ID: "held", Text: "held input"}})
+	root.mu.Unlock()
+	claim, state, err := c.TryClaim(true)
+	if err != nil || claim != nil {
+		t.Fatalf("queued input did not refuse the claim: claim=%v err=%v state=%+v", claim, err, state)
+	}
+	if !hasRetirementBlocker(state.Blockers, "input") {
+		t.Fatalf("refusal lost the queued-input blocker: %+v", state)
+	}
+
+	root.mu.Lock()
+	root.inbox.ReflectClientInput(nil)
+	root.mu.Unlock()
+
+	release, err := c.BeginMutation(root.ID(), "turn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+
+	_, snapshot, err := c.TryClaim(true)
+	if err != nil {
+		t.Fatalf("early-return claim: %v", err)
+	}
+	if hasRetirementBlocker(snapshot.Blockers, "input") {
+		t.Fatalf("early return re-presented a resolved obligation: %+v", snapshot.Blockers)
+	}
+	if !hasRetirementBlocker(snapshot.Blockers, "turn") {
+		t.Fatalf("early return dropped the live obligation: %+v", snapshot.Blockers)
+	}
+}
+
+func TestRetirementEarlyReturnDoesNotLeakPreviousRootRefusal(t *testing.T) {
+	t.Parallel()
+	first := newQueuePersistTestSession(t, t.TempDir())
+	defer first.Close()
+	c := retirementEvidenceController(t, first)
+
+	first.mu.Lock()
+	first.inbox.ReflectClientInput([]queuedInput{{ID: "held", Text: "held input"}})
+	first.mu.Unlock()
+	claim, state, err := c.TryClaim(true)
+	if err != nil || claim != nil {
+		t.Fatalf("queued input did not refuse the claim: claim=%v err=%v state=%+v", claim, err, state)
+	}
+	if !hasRetirementBlocker(state.Blockers, "input") {
+		t.Fatalf("refusal lost the queued-input blocker: %+v", state)
+	}
+
+	second := newQueuePersistTestSession(t, t.TempDir())
+	defer second.Close()
+	if err := c.AttachRoot(second); err != nil {
+		t.Fatal(err)
+	}
+
+	release, err := c.BeginMutation(second.ID(), "turn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+
+	_, snapshot, err := c.TryClaim(true)
+	if err != nil {
+		t.Fatalf("early-return claim: %v", err)
+	}
+	if hasRetirementBlocker(snapshot.Blockers, "input") {
+		t.Fatalf("previous root's refusal leaked into the new root: %+v", snapshot.Blockers)
+	}
+	if !hasRetirementBlocker(snapshot.Blockers, "turn") {
+		t.Fatalf("new root's live obligation missing: %+v", snapshot.Blockers)
+	}
+	for _, blocker := range snapshot.Blockers {
+		if blocker.SessionID == first.ID() {
+			t.Fatalf("snapshot presents an obligation owned by the previous root: %+v", snapshot.Blockers)
+		}
+	}
+}
+
+func TestRetirementEarlyReturnReportsFreshNonLeaseObligation(t *testing.T) {
+	t.Parallel()
+	root := newQueuePersistTestSession(t, t.TempDir())
+	defer root.Close()
+	c := retirementEvidenceController(t, root)
+
+	release, err := c.BeginMutation(root.ID(), "turn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+
+	root.mu.Lock()
+	root.inbox.ReflectClientInput([]queuedInput{{ID: "held", Text: "held input"}})
+	root.mu.Unlock()
+
+	claim, snapshot, err := c.TryClaim(true)
+	if err != nil {
+		t.Fatalf("early-return claim: %v", err)
+	}
+	if claim != nil {
+		t.Fatalf("early return admitted a claim: %+v", snapshot)
+	}
+	if !hasRetirementBlockerFor(snapshot.Blockers, "input", root.ID()) {
+		t.Fatalf("early return dropped the fresh non-lease obligation: %+v", snapshot.Blockers)
+	}
+	if !hasRetirementBlockerFor(snapshot.Blockers, "turn", root.ID()) {
+		t.Fatalf("early return dropped the live lease: %+v", snapshot.Blockers)
+	}
+}
+
+func TestRetirementNonBlockingEvidenceFailsClosedOnOwnerContention(t *testing.T) {
+	t.Parallel()
+	root, tree, c := newRetirementDelegateController(t)
+	defer root.Close()
+
+	release, err := c.BeginMutation(root.ID(), "turn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+
+	tree.mu.Lock()
+	_, snapshot, err := c.TryClaim(true)
+	tree.mu.Unlock()
+	if err != nil {
+		t.Fatalf("early-return claim: %v", err)
+	}
+	if !hasRetirementBlockerFor(snapshot.Blockers, "delegate", root.ID()) {
+		t.Fatalf("owner contention reported the tree clear: %+v", snapshot.Blockers)
+	}
+	for _, blocker := range snapshot.Blockers {
+		if blocker.Category == "delegate" && blocker.DelegateID != "" {
+			t.Fatalf("placeholder named a delegate it never read: %+v", snapshot.Blockers)
+		}
+	}
+}
+
+type retirementAckClock struct {
+	*agenttest.FakeClock
+	mu      sync.Mutex
+	arms    chan time.Duration
+	disarms chan struct{}
+	timers  []*retirementAckTimer
+}
+
+func newRetirementAckClock() *retirementAckClock {
+	return &retirementAckClock{
+		FakeClock: agenttest.NewFakeClock(),
+		arms:      make(chan time.Duration, 32),
+		disarms:   make(chan struct{}, 32),
+	}
+}
+
+func (c *retirementAckClock) NewTimer(d time.Duration) clock.Timer {
+	tm := &retirementAckTimer{clk: c, c: make(chan time.Time, 1)}
+	c.mu.Lock()
+	c.timers = append(c.timers, tm)
+	c.mu.Unlock()
+	c.arms <- d
+	return tm
+}
+
+func (c *retirementAckClock) fire(t *testing.T) {
+	t.Helper()
+	c.mu.Lock()
+	if len(c.timers) == 0 {
+		c.mu.Unlock()
+		t.Fatal("fire with no timer created")
+	}
+	tm := c.timers[len(c.timers)-1]
+	c.mu.Unlock()
+	select {
+	case tm.c <- c.Now():
+	case <-time.After(10 * time.Second):
+		t.Fatal("timer channel never drained; Run is not selecting on it")
+	}
+}
+
+func (c *retirementAckClock) awaitArm(t *testing.T) time.Duration {
+	t.Helper()
+	select {
+	case d := <-c.arms:
+		return d
+	case <-time.After(10 * time.Second):
+		t.Fatal("no timer arm observed")
+		return 0
+	}
+}
+
+type retirementAckTimer struct {
+	clk *retirementAckClock
+	c   chan time.Time
+}
+
+func (t *retirementAckTimer) C() <-chan time.Time        { return t.c }
+func (t *retirementAckTimer) Reset(d time.Duration) bool { t.clk.arms <- d; return true }
+func (t *retirementAckTimer) Stop() bool                 { t.clk.disarms <- struct{}{}; return true }
+
+type retirementRunHarness struct {
+	ctrl  *RetirementController
+	calls chan *RetirementClaim
+	done  chan error
+}
+
+func startRetirementRun(t *testing.T, ctrl *RetirementController, consume func(context.Context, *RetirementClaim) error) *retirementRunHarness {
+	t.Helper()
+	h := &retirementRunHarness{
+		ctrl:  ctrl,
+		calls: make(chan *RetirementClaim, 8),
+		done:  make(chan error, 1),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() {
+		h.done <- ctrl.Run(ctx, func(runCtx context.Context, claim *RetirementClaim) error {
+			h.calls <- claim
+			return consume(runCtx, claim)
+		}, nil)
+	}()
+	return h
+}
+
+func (h *retirementRunHarness) awaitCall(t *testing.T) *RetirementClaim {
+	t.Helper()
+	select {
+	case c := <-h.calls:
+		return c
+	case <-time.After(10 * time.Second):
+		t.Fatal("retire consumer not called")
+		return nil
+	}
+}
+
+func (h *retirementRunHarness) awaitPhase(t *testing.T, phase string) {
+	t.Helper()
+	testwait.Until(t, "retirement phase "+phase, func() bool {
+		return h.ctrl.Snapshot().Phase == phase
+	})
+}
+
+func commitClaim(ctrl *RetirementController) func(context.Context, *RetirementClaim) error {
+	return func(ctx context.Context, claim *RetirementClaim) error {
+		if _, err := ctrl.Prepare(ctx, claim); err != nil {
+			_ = ctrl.Abort(claim, "prepare_failed")
+			return err
+		}
+		return ctrl.Commit(claim)
+	}
+}
+
+func TestRetirementTimerPreparationFailureRearmsFreshInterval(t *testing.T) {
+	t.Parallel()
+	clk := newRetirementAckClock()
+	ctrl, err := NewRetirementController(time.Hour, clk)
+	if err != nil {
+		t.Fatalf("NewRetirementController: %v", err)
+	}
+	calls := 0
+	consume := func(runCtx context.Context, claim *RetirementClaim) error {
+		calls++
+		if calls == 1 {
+			canceled, cancel := context.WithCancel(context.Background())
+			cancel()
+			if _, err := ctrl.Prepare(canceled, claim); err == nil {
+				t.Errorf("Prepare with a canceled context must fail")
+			}
+			if err := ctrl.Abort(claim, "prepare_failed"); err != nil {
+				t.Errorf("Abort: %v", err)
+			}
+			return errors.New("prepare failed")
+		}
+		if _, err := ctrl.Prepare(runCtx, claim); err != nil {
+			return err
+		}
+		return ctrl.Commit(claim)
+	}
+	h := startRetirementRun(t, ctrl, consume)
+	root := newQueuePersistTestSession(t, t.TempDir())
+	if err := h.ctrl.AttachRoot(root); err != nil {
+		t.Fatalf("AttachRoot: %v", err)
+	}
+	clk.awaitArm(t)
+
+	clk.Advance(time.Hour)
+	clk.fire(t)
+	h.awaitCall(t)
+	if d := clk.awaitArm(t); d != time.Hour {
+		t.Fatalf("re-arm after preparation failure = %v, want a fresh full 1h interval", d)
+	}
+	if got := h.ctrl.Snapshot().Failure; got != "prepare_failed" {
+		t.Fatalf("failure = %q, want prepare_failed recorded", got)
+	}
+
+	clk.Advance(time.Hour)
+	clk.fire(t)
+	h.awaitCall(t)
+	h.awaitPhase(t, "retiring")
+	if calls != 2 {
+		t.Fatalf("consumer calls = %d, want 2", calls)
 	}
 }

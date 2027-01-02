@@ -110,7 +110,7 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	// Unclassified locks, grouped by package path and owner type.
 	// primeradiant.com/evener/agent
 	{agentPackagePath + "/internal/admission", "HeadlessStore", "mu"}:    lockUnclassified,
-	{"primeradiant.com/evener/agent", "RetirementController", "mu"}:      lockUnclassified,
+	{agentPackagePath + "/internal/retirement", "Controller", "mu"}:      lockUnclassified,
 	{"primeradiant.com/evener/agent", "delegateQuietWatchHost", "mu"}:    lockUnclassified,
 	{"primeradiant.com/evener/agent", "diskWait", "mu"}:                  lockUnclassified,
 	{"primeradiant.com/evener/agent", "driveTurn", "mu"}:                 lockUnclassified,

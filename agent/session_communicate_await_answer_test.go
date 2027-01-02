@@ -16,7 +16,6 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
-	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/mutationstore"
@@ -1581,14 +1580,8 @@ func TestExecTool_HookContextFailureKeepsToolState(t *testing.T) {
 		return tool.StateResult{Output: "ok", State: schema.CommunicateToolState{Quiet: &quiet}}, nil
 	})
 	// A retiring session refuses the hook context's steering.
-	retirement, err := NewRetirementController(0, clock.Real())
-	if err != nil {
-		t.Fatal(err)
-	}
-	retirement.mu.Lock()
-	retirement.phase = "claimed"
-	retirement.mu.Unlock()
-	sess.retirementController.Store(retirement)
+	retirement := newRetiringRetirementController(t)
+	sess.retirementController.Store(retirement.retirementController)
 
 	res := sess.execTool(context.Background(), llm.ToolCallData{ID: "call_state", Name: "stateful_probe", Arguments: json.RawMessage(`{}`)}, "")
 	if !res.IsError {

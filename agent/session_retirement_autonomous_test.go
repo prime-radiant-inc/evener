@@ -1288,9 +1288,7 @@ func retirementNotificationRetryWake(t *testing.T, attachBefore bool) {
 	root.requeueJobNotifications(original)
 	clk.BlockUntil(1)
 	if attachBefore {
-		c.mu.Lock()
-		c.eligibleSince = clk.Now()
-		c.mu.Unlock()
+		settleRetirement(c)
 	}
 	wakesBefore := wakes.Load()
 	armed.Store(true)
