@@ -18,7 +18,7 @@ import (
 	"primeradiant.com/evener/identifier"
 )
 
-// Type aliases preserving the public root agent API surface unchanged.
+// WorktreeResult and sibling aliases preserve the root agent API surface unchanged.
 type (
 	WorktreeResult       = worktree.CreateResult
 	WorktreeSwitchResult = worktree.SwitchResult
@@ -85,13 +85,6 @@ func (s *Session) serveDisposeOnlyWorktreeTool() error {
 
 func worktreeOpLabel(operation string, args map[string]any) string {
 	return worktree.OpLabel(operation, args)
-}
-
-func (s *Session) useWorktreeControlPolicy(env *execenv.LocalExecutionEnvironment, root string) error {
-	if hook := s.cfg.testOnly.worktree.useControlPolicy; hook != nil {
-		return hook(env, root)
-	}
-	return env.UseControlPolicy(root)
 }
 
 func (s *Session) writeWorktreeSidecar(dir, name string, sidecar worktree.Sidecar) error {
@@ -410,10 +403,6 @@ func (s *Session) worktreeCreateCore(ctx context.Context, active *execenv.LocalE
 	return s.worktreeRuntime().CreateCore(ctx, active, name, branch, baseRef, ev, lockReason, errPrefix, sidecarMutate)
 }
 
-func (s *Session) takeBackFailedAdd(mainRoot, lanePath, lockReason, branch, metaDir, name string) error {
-	return s.worktreeRuntime().TakeBackFailedAdd(mainRoot, lanePath, lockReason, branch, metaDir, name)
-}
-
 func (s *Session) rollbackFreshWorktree(run worktree.GitRunner, control *execenv.LocalExecutionEnvironment, lanePath, branch, metaDir, sidecarName string) error {
 	return s.worktreeRuntime().RollbackFresh(run, control, lanePath, branch, metaDir, sidecarName)
 }
@@ -719,10 +708,6 @@ func (s *Session) collectRegisteredLanes(ctx context.Context, run worktree.GitRu
 	return s.worktreeRuntime().CollectRegisteredLanes(ctx, run, control, managed, metaDir, policy, s.worktree.Seams.BeforeStrandedMarkerRelease)
 }
 
-func (s *Session) reconcileOrphanSidecars(ctx context.Context, run worktree.GitRunner, managed []worktree.ManagedEntry, metaDir string, policy laneSweepPolicy) (removed, skipped []WorktreeSweepEntry, err error) {
-	return s.worktreeRuntime().ReconcileOrphanSidecars(ctx, run, managed, metaDir, policy)
-}
-
 func (s *Session) collectLane(run worktree.GitRunner, control *execenv.LocalExecutionEnvironment, metaDir, name, branch, path string, hasWorktree bool, policy laneSweepPolicy) (warning string, err error) {
 	return s.worktreeRuntime().CollectLane(run, control, metaDir, name, branch, path, hasWorktree, policy)
 }
@@ -731,28 +716,8 @@ func (s *Session) releaseStrandedOwnMarker(files execenv.FileMutator, lanePath s
 	return s.worktreeRuntime().ReleaseStrandedOwnMarker(files, lanePath, s.worktree.Seams.BeforeStrandedMarkerRelease)
 }
 
-func (s *Session) pruneGitRegistry(run worktree.GitRunner, control *execenv.LocalExecutionEnvironment, owned worktree.Index) (ran bool, skipReason string, err error) {
-	return s.worktreeRuntime().PruneGitRegistry(run, control, owned)
-}
-
 func (s *Session) orphanedDelegateMarker(ctx context.Context, reason string, minInactivity time.Duration, now time.Time, memo map[string]delegatestore.State) (worktree.Marker, orphanedBasis, bool) {
 	return s.worktreeRuntime().OrphanedDelegateMarker(ctx, reason, minInactivity, now, memo)
-}
-
-func (s *Session) parentStoreClosedDelegate(ctx context.Context, parentSID, delegateID string, memo map[string]delegatestore.State) bool {
-	return worktree.ParentStoreClosedDelegate(ctx, s.stateDir, parentSID, delegateID, memo)
-}
-
-func (s *Session) releaseOrphanedDelegateMarker(files execenv.FileMutator, lanePath string, expected worktree.Marker, basis orphanedBasis, minInactivity time.Duration) (bool, error) {
-	return s.worktreeRuntime().ReleaseOrphanedDelegateMarker(files, lanePath, expected, basis, minInactivity, s.worktree.Seams.BeforeStrandedMarkerRelease)
-}
-
-func (s *Session) parentStillInactive(m worktree.Marker, minInactivity time.Duration) bool {
-	return s.worktreeRuntime().ParentStillInactive(m, minInactivity)
-}
-
-func delegateJournalOwner(stateDir, sid string) string {
-	return worktree.DelegateJournalOwner(stateDir, sid)
 }
 
 func managedWorktreeExists(worktreePath string) bool {

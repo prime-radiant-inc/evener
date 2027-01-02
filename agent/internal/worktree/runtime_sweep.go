@@ -385,12 +385,12 @@ func (r Runtime) ReconcileOrphanSidecars(ctx context.Context, run GitRunner, man
 			unrecorded[e.Name] = true
 		}
 	}
-	sidecars, corrupt, err := ListSidecarsWithErrors(metaDir)
-	if err != nil {
-		if os.IsNotExist(err) {
+	sidecars, corrupt, listErr := ListSidecarsWithErrors(metaDir)
+	if listErr != nil {
+		if os.IsNotExist(listErr) {
 			return nil, nil, nil
 		}
-		return nil, nil, fmt.Errorf("manage_worktree sweep: listing metadata: %w", err)
+		return nil, nil, fmt.Errorf("manage_worktree sweep: listing metadata: %w", listErr)
 	}
 	grace := policy.Grace
 	if grace == 0 {

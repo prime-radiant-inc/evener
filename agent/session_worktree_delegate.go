@@ -839,14 +839,6 @@ func (s *Session) unlockLaneIfOwn(run worktree.GitRunner, ev worktree.LockEvent,
 	}
 }
 
-func (s *Session) inspectDelegateLaneLock(local *execenv.LocalExecutionEnvironment, lane isolationLane) (delegateLaneLockPlan, error) {
-	return s.worktreeRuntime().InspectDelegateLaneLock(local, lane.toWorktree())
-}
-
-func (s *Session) lockDelegateLane(local *execenv.LocalExecutionEnvironment, lane isolationLane) error {
-	return s.worktreeRuntime().LockDelegateLane(local, lane.toWorktree())
-}
-
 func (s *Session) resumeReLockOwnLanes() {
 	work, admitted := s.beginEnvWork("resume-lane-relock")
 	if !admitted {

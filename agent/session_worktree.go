@@ -26,7 +26,6 @@ type (
 	downgradePolicy         = worktree.DowngradePolicy
 	laneDisposalOutcome     = worktree.LaneDisposalOutcome
 	reLockOutcome           = worktree.ReLockOutcome
-	delegateLaneLockPlan    = worktree.DelegateLaneLockPlan
 	orphanedBasis           = worktree.OrphanedBasis
 	laneSweepPolicy         = worktree.SweepPolicy
 )
@@ -98,9 +97,11 @@ const (
 var (
 	errWorktreeLocalEnvRequired = worktree.ErrLocalEnvRequired
 	errWorktreeOpWhileClosing   = worktree.ErrOpWhileClosing
-	ErrWorktreeInvalidLimit     = worktree.ErrInvalidLimit
-	ErrWorktreeInvalidOffset    = worktree.ErrInvalidOffset
-	errDelegateLaneHeld         = worktree.ErrDelegateLaneHeld
+	// ErrWorktreeInvalidLimit is returned when manage_worktree list receives a limit <= 0.
+	ErrWorktreeInvalidLimit = worktree.ErrInvalidLimit
+	// ErrWorktreeInvalidOffset is returned when manage_worktree list receives a negative offset.
+	ErrWorktreeInvalidOffset = worktree.ErrInvalidOffset
+	errDelegateLaneHeld      = worktree.ErrDelegateLaneHeld
 )
 
 // worktreeHost implements worktree.Host (6 methods, zero Lock/Unlock/*Locked).
@@ -158,20 +159,12 @@ func (s *Session) currentStateDir() string {
 	return s.stateDir
 }
 
-func (s *Session) ensureWorktreeGitVersion(run worktree.GitRunner) error {
-	return s.worktreeRuntime().EnsureGitVersion(run)
-}
-
 func (s *Session) leaveCurrentWorktree(run worktree.GitRunner) error {
 	return s.worktreeRuntime().LeaveCurrent(run)
 }
 
 func (s *Session) leaveCurrentWorktreeFromPorcelain(run worktree.GitRunner, porcelain []worktree.PorcelainEntry) error {
 	return s.worktreeRuntime().LeaveCurrentFromPorcelain(run, porcelain)
-}
-
-func (s *Session) occupiesManagedLane(path string) bool {
-	return s.worktreeRuntime().OccupiesManagedLane(path)
 }
 
 func (s *Session) worktreeControlRun(ctx context.Context, mainRepoRoot string) (worktree.GitRunner, *execenv.LocalExecutionEnvironment, func(), error) {
@@ -196,10 +189,6 @@ func (s *Session) worktreeLifecyclePrelude(op string, allowAnchorFallback bool) 
 
 func (s *Session) worktreeStateSnapshot() worktreeState {
 	return s.worktreeRuntime().ResolveState(false)
-}
-
-func (s *Session) worktreeStateSnapshotWith(allowAnchorFallback bool) worktreeState {
-	return s.worktreeRuntime().ResolveState(allowAnchorFallback)
 }
 
 func (s *Session) worktreeAnchorGone() error {
@@ -274,10 +263,6 @@ func (s *Session) applyInitInsideWorktreeLock() {
 	}
 }
 
-func (s *Session) worktreeOwnerProbe() worktree.OwnerProbe {
-	return s.worktreeRuntime().OwnerProbe()
-}
-
 func (s *Session) acquireSessionLivelock() {
 	if s.isSubagentSession() {
 		return
@@ -313,28 +298,12 @@ func (s *Session) worktreeLaneReadRunner(ctx context.Context, run worktree.GitRu
 	return s.worktreeRuntime().LaneReadRunner(ctx, run, control, metaDir, lanePath, sc)
 }
 
-func sandboxed(env *execenv.LocalExecutionEnvironment) bool {
-	return worktree.Sandboxed(env)
-}
-
 func requireRemovableLane(run worktree.GitRunner, control *execenv.LocalExecutionEnvironment, lanePath string) error {
 	return worktree.RequireRemovableLane(run, control, lanePath)
 }
 
 func removeLane(run worktree.GitRunner, control *execenv.LocalExecutionEnvironment, lanePath string, force bool) (string, error) {
 	return worktree.RemoveLane(run, control, lanePath, force)
-}
-
-func removeFreshLane(run worktree.GitRunner, control *execenv.LocalExecutionEnvironment, lanePath string) (string, error) {
-	return worktree.RemoveFreshLane(run, control, lanePath, endEnvironmentScratch)
-}
-
-func (s *Session) managedLaneHolder(mainRoot, metaDir, lanePath string, sc worktree.Sidecar) (cleanLane, holder string, ok bool) {
-	return worktree.ManagedLaneHolder(s.cfg.WorktreeDir, mainRoot, metaDir, lanePath, sc)
-}
-
-func (s *Session) trustedWorktreeHolder(holder, recordsRoot, recordsDir string, project identifier.Project) (string, bool) {
-	return worktree.TrustedHolder(s.cfg.WorktreeDir, holder, recordsRoot, recordsDir, project)
 }
 
 func (s *Session) liveWorkUnder(path string) []string {
@@ -512,7 +481,9 @@ var (
 	laneSweepDelay               = 10 * time.Minute
 	laneGrace                    = 30 * time.Minute
 	closeBudgetMintHook          func()
-	ObserveCloseStopJoinBudget   func(stopDeadline, cascadeDeadline time.Time, cascadeBudget time.Duration)
+	// ObserveCloseStopJoinBudget is a test observation seam called when
+	// closeStopJoinContext bounds a stop join under a cascade deadline.
+	ObserveCloseStopJoinBudget func(stopDeadline, cascadeDeadline time.Time, cascadeBudget time.Duration)
 )
 
 type closePassBudgetOverride struct{ budget time.Duration }

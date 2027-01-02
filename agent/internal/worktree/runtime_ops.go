@@ -109,42 +109,6 @@ type SweepResult struct {
 	RegistrySkipReason string
 }
 
-// DisposeResult is the outcome of a delegate lane dispose operation.
-type DisposeResult struct {
-	DelegateID      string
-	Path            string
-	Branch          string
-	AlreadyDisposed bool
-	Kept            bool
-	KeptReason      string
-	WorktreeRemoved bool
-	BranchDeleted   bool
-	SidecarRemoved  bool
-	Warning         string
-}
-
-// UnlockResult is the outcome of a delegate lane unlock operation.
-type UnlockResult struct {
-	DelegateID string
-	LanePath   string
-	Branch     string
-	Message    string
-}
-
-// DisposeAlreadyDisposedGone builds the DisposeResult for an already-disposed
-// delegate whose lane directory is no longer present.
-func DisposeAlreadyDisposedGone(id, lanePath string, scErr error) DisposeResult {
-	res := DisposeResult{
-		DelegateID:      id,
-		Path:            lanePath,
-		AlreadyDisposed: true,
-	}
-	if scErr != nil && !os.IsNotExist(scErr) {
-		res.Warning = fmt.Sprintf("delegate %s was already disposed, and its lane at %s is gone, but its sidecar could not be read: %v", id, lanePath, scErr)
-	}
-	return res
-}
-
 // CreateCoreResult carries CreateCore's outputs.
 type CreateCoreResult struct {
 	Path, Branch, BaseSHA, MainRoot string
