@@ -644,11 +644,11 @@ func captureActivityDelegate(t *testing.T, s *Session, id string, limit int) act
 		t.Fatal(err)
 	}
 	defer read.index.release()
-	token, walk, err := read.index.Token(params, appwire.SessionActivityResourceDelegates, s.ID(), activityMaxTokenBytes)
+	token, walk, err := read.index.Token(params, appwire.SessionActivityResourceDelegates, s.ID(), activityquery.MaxTokenBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	candidates, complete, err := read.captureDelegateCandidates(t.Context(), params, token, walk)
+	candidates, complete, err := read.captureLiveDelegateCandidates(t.Context(), params, token, walk)
 	if err != nil || !complete || len(candidates) != 1 || candidates[0].Key.ID != id {
 		t.Fatalf("capture %s: candidates=%d complete=%v err=%v", id, len(candidates), complete, err)
 	}
@@ -727,7 +727,7 @@ func TestSessionActivityDelegateReadUsesBoundedTerminalMetadata(t *testing.T) {
 	t.Parallel()
 	const fields = `{"cumulative_usage":{"total_tokens":17},"worktree":{"path":"/wt","ahead":2,"dirty":true},`
 	const empty = fields + `"task":""}`
-	padding := strings.Repeat("x", activityMaxDelegatePayloadBytes-len(empty))
+	padding := strings.Repeat("x", activityquery.MaxDelegatePayloadBytes-len(empty))
 	for _, tc := range []struct {
 		name     string
 		metadata string
@@ -909,7 +909,7 @@ func TestSessionActivityReportPreviewMatchesProjectedFrame(t *testing.T) {
 	s := newActivitySession(t, "no-personal-AGENTS.md")
 	at := time.Unix(300, 0).UTC()
 	id := "dlg_preview_parity"
-	message := json.RawMessage(`"` + strings.Repeat("界", activityMaxDelegateProseRunes*2) + `"`)
+	message := json.RawMessage(`"` + strings.Repeat("界", activitybound.MaxDelegateProseRunes*2) + `"`)
 	packet := delegatestore.TerminalPacket{Kind: delegatestore.PacketReported, Message: message}
 	seedStableReadonlyFinish(t, s, id, stableToolDescriptor(s, id, ""), at, delegateFinish{outcome: delegatestore.OutcomeCompleted, disposition: delegatestore.DispositionReported, endedAt: at.Add(time.Second), packet: &packet}, true)
 
@@ -1027,7 +1027,7 @@ func TestSessionActivityReportPreviewHugeRetainedReport(t *testing.T) {
 			t.Fatalf("rows=%d", len(page.Delegates))
 		}
 		row := page.Delegates[0]
-		if row.RunGeneration != 1 || row.ReportPreview != strings.Repeat("😀", activityMaxDelegateProseRunes-1)+"…" || !row.ReportPreviewTruncated {
+		if row.RunGeneration != 1 || row.ReportPreview != strings.Repeat("😀", activitybound.MaxDelegateProseRunes-1)+"…" || !row.ReportPreviewTruncated {
 			t.Fatalf("generation=%d preview runes=%d truncated=%v", row.RunGeneration, utf8.RuneCountInString(row.ReportPreview), row.ReportPreviewTruncated)
 		}
 		encoded, err := json.Marshal(page)
@@ -1098,7 +1098,7 @@ func TestSessionActivityReportCaptureBudgetPreservesPageContinuation(t *testing.
 		id := fmt.Sprintf("dlg_report_budget_%03d", i)
 		descriptor := stableToolDescriptor(s, id, "")
 		// Wide facts force response admission to exclude a later captured row.
-		descriptor.Description = strings.Repeat("😀", activityMaxDelegateProseRunes)
+		descriptor.Description = strings.Repeat("😀", activitybound.MaxDelegateProseRunes)
 		descriptor.Task = descriptor.Description
 		started := at.Add(time.Duration(i) * time.Second)
 		s.delegateController.mu.Lock()
@@ -1117,12 +1117,12 @@ func TestSessionActivityReportCaptureBudgetPreservesPageContinuation(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, walk, err := read.index.Token(params, appwire.SessionActivityResourceDelegates, s.ID(), activityMaxTokenBytes)
+	token, walk, err := read.index.Token(params, appwire.SessionActivityResourceDelegates, s.ID(), activityquery.MaxTokenBytes)
 	if err != nil {
 		read.index.release()
 		t.Fatal(err)
 	}
-	candidates, complete, err := read.captureDelegateCandidates(t.Context(), params, token, walk)
+	candidates, complete, err := read.captureLiveDelegateCandidates(t.Context(), params, token, walk)
 	read.index.release()
 	if err != nil {
 		t.Fatal(err)
@@ -1152,7 +1152,7 @@ func TestSessionActivityReportCaptureBudgetPreservesPageContinuation(t *testing.
 				t.Fatalf("duplicate delegate %s", row.DelegateID)
 			}
 			seen[row.DelegateID] = true
-			if row.RunGeneration != 1 || row.ReportPreview != strings.Repeat("😀", activityMaxDelegateProseRunes-1)+"…" || !row.ReportPreviewTruncated {
+			if row.RunGeneration != 1 || row.ReportPreview != strings.Repeat("😀", activitybound.MaxDelegateProseRunes-1)+"…" || !row.ReportPreviewTruncated {
 				t.Fatalf("lost settled report facts for %s", row.DelegateID)
 			}
 		}
@@ -1174,7 +1174,7 @@ func TestSessionActivityReportPreviewPreservesPageMembership(t *testing.T) {
 	t.Parallel()
 	s := newActivitySession(t, "no-personal-AGENTS.md")
 	at := time.Unix(100, 0).UTC()
-	report := strings.Repeat("\x01", activityMaxDelegateProseRunes+1)
+	report := strings.Repeat("\x01", activitybound.MaxDelegateProseRunes+1)
 	message, err := json.Marshal(report)
 	if err != nil {
 		t.Fatal(err)
@@ -1304,7 +1304,7 @@ func TestSessionActivityWarmCountsBoundedSuffixAcrossOwners(t *testing.T) {
 		t.Fatalf("warm=%+v error=%v", page, err)
 	}
 	for owner, store := range stores {
-		events := make([]jobstore.Event, activityMaxWorkUnits+1)
+		events := make([]jobstore.Event, activityquery.MaxWorkUnits+1)
 		for i := range events {
 			events[i] = jobstore.Event{Kind: jobstore.EventJobStarted, JobID: fmt.Sprintf("shell_%d", i), Type: jobstore.JobShell, Background: true, OwnerSessionID: owner, TS: at, StartedAt: &at}
 		}
@@ -1330,7 +1330,7 @@ func TestSessionActivityWarmCountsBoundedSuffixAcrossOwners(t *testing.T) {
 		t.Fatalf("bounded warm summary=%+v error=%v", first, err)
 	}
 	previous := folded()
-	if previous > activityMaxWorkUnits {
+	if previous > activityquery.MaxWorkUnits {
 		t.Fatalf("summary exceeded fold budget: %d", previous)
 	}
 	var busy string
@@ -1339,7 +1339,7 @@ func TestSessionActivityWarmCountsBoundedSuffixAcrossOwners(t *testing.T) {
 			busy = owner
 		}
 	}
-	extra := make([]jobstore.Event, activityMaxWorkUnits)
+	extra := make([]jobstore.Event, activityquery.MaxWorkUnits)
 	for i := range extra {
 		extra[i] = jobstore.Event{Kind: jobstore.EventJobStarted, JobID: fmt.Sprintf("new_shell_%d", i), Type: jobstore.JobShell, Background: true, OwnerSessionID: busy, TS: at, StartedAt: &at}
 	}
@@ -1352,7 +1352,7 @@ func TestSessionActivityWarmCountsBoundedSuffixAcrossOwners(t *testing.T) {
 			t.Fatal(err)
 		}
 		current := folded()
-		if current-previous > activityMaxWorkUnits {
+		if current-previous > activityquery.MaxWorkUnits {
 			t.Fatalf("summary exceeded shared source budget: %d", current-previous)
 		}
 		previous = current
@@ -1364,7 +1364,7 @@ func TestSessionActivityWarmCountsBoundedSuffixAcrossOwners(t *testing.T) {
 			}
 		}
 		if next.Jobs.Known {
-			if next.Jobs.Total != 2*(activityMaxWorkUnits+1)+len(extra) || summaryRefreshPending(t, next) {
+			if next.Jobs.Total != 2*(activityquery.MaxWorkUnits+1)+len(extra) || summaryRefreshPending(t, next) {
 				t.Fatalf("recovered=%+v", next)
 			}
 			bytes, scans := index.RawBytes, index.scanCalls
@@ -1447,7 +1447,7 @@ func TestSessionActivityWarmCountsDoNotAdvancePartialColdSource(t *testing.T) {
 	stateDir := t.TempDir()
 	id := "warmpartialcold"
 	savePastActivityMeta(t, stateDir, id, "Root")
-	writeActivityJobLogFast(t, stateDir, id, activityMaxWorkUnits+1)
+	writeActivityJobLogFast(t, stateDir, id, activityquery.MaxWorkUnits+1)
 	params := appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", id)}
 	page, err := LoadSessionActivityJobs(t.Context(), stateDir, id, appwire.SessionActivityListParams{Ref: params.Ref})
 	if err != nil || page.Page.Complete {
@@ -1739,7 +1739,7 @@ func establishedUnavailableSummarySources(t *testing.T, count int, padding strin
 
 func TestSessionActivityWarmSummaryIssuesRespectResponseBudget(t *testing.T) {
 	t.Parallel()
-	s, owners := establishedUnavailableSummarySources(t, activityMaxWorkUnits, strings.Repeat("x", 110))
+	s, owners := establishedUnavailableSummarySources(t, activityquery.MaxWorkUnits, strings.Repeat("x", 110))
 	params := appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", s.ID())}
 	seen := make(map[string]bool)
 	for attempt := range 2 {
@@ -1778,8 +1778,8 @@ func TestSessionActivityWarmSummaryFailedAttemptsConsumeWorkBudget(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		read.budget = 3
-		summary, err := read.summary(t.Context())
+		read.deps.Budget = 3
+		summary, err := read.deps.Summary(t.Context())
 		read.index.release()
 		if err != nil {
 			t.Fatal(err)
@@ -1787,8 +1787,8 @@ func TestSessionActivityWarmSummaryFailedAttemptsConsumeWorkBudget(t *testing.T)
 		for _, issue := range summary.Issues {
 			seen[issue.Ref] = true
 		}
-		if len(summary.Issues) != 3 || !summary.RefreshPending || read.budget != 0 {
-			t.Fatalf("failed attempts bypassed work budget: issues=%d owners=%d pending=%v budget=%d", len(summary.Issues), len(owners), summary.RefreshPending, read.budget)
+		if len(summary.Issues) != 3 || !summary.RefreshPending || read.deps.Budget != 0 {
+			t.Fatalf("failed attempts bypassed work budget: issues=%d owners=%d pending=%v budget=%d", len(summary.Issues), len(owners), summary.RefreshPending, read.deps.Budget)
 		}
 	}
 	if len(seen) != len(owners) {
@@ -1806,12 +1806,12 @@ func TestSessionActivityWarmSummaryRejectsUnrepresentableEnvelope(t *testing.T) 
 	defer read.index.release()
 	// The context alone fits its boundary, but leaves no room for summary
 	// counters and metadata. The response must retain a typed failure.
-	read.context.Ref = strings.Repeat("x", activityquery.PageBytes-2300)
-	encoded, err := json.Marshal(read.context)
+	read.deps.Context.Ref = strings.Repeat("x", activityquery.PageBytes-2300)
+	encoded, err := json.Marshal(read.deps.Context)
 	if err != nil || len(encoded) > activityquery.PageBytes-2048 {
 		t.Fatalf("context does not fit its own boundary: bytes=%d error=%v", len(encoded), err)
 	}
-	_, err = read.summary(t.Context())
+	_, err = read.deps.Summary(t.Context())
 	var wire appwire.WireError
 	if !errors.As(err, &wire) || wire.Code != appwire.CodeUnavailable {
 		t.Fatalf("unrepresentable summary envelope: %v", err)
@@ -1959,7 +1959,7 @@ func TestSessionActivityWarmCountsFoldNewDescendantInBoundedSteps(t *testing.T) 
 		t.Fatal(err)
 	}
 	child, store := newSessionActivityChildJournal(t, s, "dlg_new", at)
-	batch := make([]jobstore.Event, activityMaxWorkUnits+1)
+	batch := make([]jobstore.Event, activityquery.MaxWorkUnits+1)
 	for i := range batch {
 		batch[i] = jobstore.Event{Kind: jobstore.EventJobStarted, JobID: fmt.Sprintf("shell_%d", i), Type: jobstore.JobShell, Background: true, OwnerSessionID: child, TS: at, StartedAt: &at}
 	}

@@ -849,7 +849,7 @@ has its header but cannot be read fails the read: its attention is unknown, not
 absent. The next daemon start closes a delegate that has no transcript or header
 as not resumable and keeps the session.
 
-The [live and stored readers](../../agent/session_activity_delegates.go) share
+The [live and stored readers](../../agent/session_activity.go) share
 one [delegate projection](../../agent/internal/activityquery/delegates.go).
 Only the live reader samples current activity time, intent and drain holds
 under the controller lock. It releases the lock before decoding reports and
@@ -1220,7 +1220,7 @@ so a running job can append after an empty read.
 The log uses byte offsets. The two inventories have separate cursors.
 
 - `evener/thread/jobs/list` lists background jobs in the chosen
-  scope. Its [thread index](../../agent/session_activity_jobs.go) reads bounded
+  scope. Its [thread index](../../agent/internal/activityquery/pages.go) reads bounded
   journal pages with `jobstore.ReadPage`. Pass `page.nextCursor` back as `cursor` with the same
   selection when present, even if the page has no jobs.
 - `evener/jobs/list` can include foreground records for diagnostics.

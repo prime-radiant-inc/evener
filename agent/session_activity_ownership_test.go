@@ -17,6 +17,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/bucketref"
@@ -146,7 +147,7 @@ func TestSessionActivityBackgroundExcludedGapHasBoundedContinuation(t *testing.T
 		t.Fatal(err)
 	}
 	defer store.Close()
-	const count = activityMaxWorkUnits + 5
+	const count = activityquery.MaxWorkUnits + 5
 	events := make([]jobstore.Event, count)
 	for i := range events {
 		at := time.Unix(int64(i+1), 0).UTC()
