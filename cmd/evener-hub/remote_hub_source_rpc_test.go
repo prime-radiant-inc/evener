@@ -3,9 +3,13 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -13,8 +17,14 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/fuzz/reflectfill"
+	"primeradiant.com/evener/hubapi"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/appitempaging"
+	"primeradiant.com/evener/rendezvous"
+	"primeradiant.com/evener/server"
 )
 
 type remoteHubCall struct {
@@ -220,6 +230,21 @@ func newScriptedRemoteClient(t *testing.T) *appwire.Client {
 // remoteHubRPC serves a scripted remote hub named h1 behind a hub web source
 // and returns an initialized hub RPC client on that source together with the
 // calls the remote hub recorded.
+func remoteHubThreadReadRPC(t *testing.T, thread appwire.Thread) *appwire.Client {
+	t.Helper()
+	rpc, _ := remoteHubRPC(t, func(method string, _ json.RawMessage) any {
+		switch method {
+		case appwire.MethodInitialize:
+			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
+		case appwire.MethodThreadRead:
+			return appwire.ThreadReadResponse{Thread: thread}
+		default:
+			return appwire.EmptyResponse{}
+		}
+	})
+	return rpc
+}
+
 func remoteHubRPC(t *testing.T, handle func(method string, params json.RawMessage) any) (*appwire.Client, func() []remoteHubCall) {
 	t.Helper()
 	remote, calls := newScriptedRemoteHub(t, handle)
@@ -602,16 +627,7 @@ func TestHubRPCThreadReadDoesNotEnrichRemoteFilesAsLocal(t *testing.T) {
 			Status: appwire.TurnStatusCompleted,
 		}},
 	}
-	rpc, _ := remoteHubRPC(t, func(method string, _ json.RawMessage) any {
-		switch method {
-		case appwire.MethodInitialize:
-			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
-		case appwire.MethodThreadRead:
-			return appwire.ThreadReadResponse{Thread: remoteThread}
-		default:
-			return appwire.EmptyResponse{}
-		}
-	})
+	rpc := remoteHubThreadReadRPC(t, remoteThread)
 
 	resp, err := rpc.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "h1:t1", IncludeTurns: true, ItemsView: "fragment"})
 	if err != nil {
@@ -655,16 +671,7 @@ func TestHubRPCThreadReadDoesNotStampRemoteImageURLs(t *testing.T) {
 			Status: appwire.TurnStatusCompleted,
 		}},
 	}
-	rpc, _ := remoteHubRPC(t, func(method string, _ json.RawMessage) any {
-		switch method {
-		case appwire.MethodInitialize:
-			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
-		case appwire.MethodThreadRead:
-			return appwire.ThreadReadResponse{Thread: remoteThread}
-		default:
-			return appwire.EmptyResponse{}
-		}
-	})
+	rpc := remoteHubThreadReadRPC(t, remoteThread)
 
 	resp, err := rpc.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "h1:t1", IncludeTurns: true, ItemsView: "fragment"})
 	if err != nil {
@@ -734,16 +741,7 @@ func TestHubRPCThreadReadRewritesRemoteImageRoutes(t *testing.T) {
 			Status: appwire.TurnStatusCompleted,
 		}},
 	}
-	rpc, _ := remoteHubRPC(t, func(method string, _ json.RawMessage) any {
-		switch method {
-		case appwire.MethodInitialize:
-			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
-		case appwire.MethodThreadRead:
-			return appwire.ThreadReadResponse{Thread: remoteThread}
-		default:
-			return appwire.EmptyResponse{}
-		}
-	})
+	rpc := remoteHubThreadReadRPC(t, remoteThread)
 
 	resp, err := rpc.ThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "h1:t1", IncludeTurns: true, ItemsView: "fragment"})
 	if err != nil {
@@ -816,16 +814,7 @@ func TestHubRPCSubagentPreviewRewritesRemoteImageRoutes(t *testing.T) {
 			Status: appwire.TurnStatusCompleted,
 		}},
 	}
-	rpc, _ := remoteHubRPC(t, func(method string, _ json.RawMessage) any {
-		switch method {
-		case appwire.MethodInitialize:
-			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
-		case appwire.MethodThreadRead:
-			return appwire.ThreadReadResponse{Thread: remoteThread}
-		default:
-			return appwire.EmptyResponse{}
-		}
-	})
+	rpc := remoteHubThreadReadRPC(t, remoteThread)
 
 	var preview appwire.EvenerSubagentPreviewResponse
 	if err := rpc.Request(context.Background(), appwire.MethodEvenerSubagentPreview, appwire.EvenerSubagentPreviewParams{Ref: "h1:t1"}, &preview); err != nil {
@@ -918,16 +907,7 @@ func TestHubRPCThreadReadBoundsRemoteItemPage(t *testing.T) {
 			},
 		}},
 	}
-	rpc, _ := remoteHubRPC(t, func(method string, _ json.RawMessage) any {
-		switch method {
-		case appwire.MethodInitialize:
-			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
-		case appwire.MethodThreadRead:
-			return appwire.ThreadReadResponse{Thread: oversized}
-		default:
-			return appwire.EmptyResponse{}
-		}
-	})
+	rpc := remoteHubThreadReadRPC(t, oversized)
 
 	resp, err := rpc.ThreadRead(context.Background(), appwire.ThreadReadParams{
 		Ref:          "h1:t1",
@@ -964,5 +944,1063 @@ func TestAnnotateThreadProjectsSkipsRemoteThreads(t *testing.T) {
 	if threads[1].ProjectID != "remote-project-id" || threads[1].ProjectPath != "/remote/repo" {
 		t.Fatalf("remote project = (%q, %q), want the remote-provided values",
 			threads[1].ProjectID, threads[1].ProjectPath)
+	}
+}
+
+// allRemoteThreadFeatures is the handshake feature set every action-forwarding
+// remote hub advertises. Tests vary it per scenario.
+func allRemoteThreadFeatures() appwire.FeatureSet {
+	return appwire.FeatureSet{
+		ThreadList:      true,
+		ThreadTurnsList: true,
+		TurnStart:       true,
+		TurnSteer:       true,
+		ThreadClear:     true,
+		ThreadShutdown:  true,
+		ForkFromTurn:    true,
+		FileInput:       true,
+	}
+}
+
+// allRemoteDaemonCapabilities is what a healthy remote session advertises for
+// its own daemon.
+func allRemoteDaemonCapabilities() appwire.ThreadCapabilities {
+	return appwire.ThreadCapabilities{
+		VoicePresentationContextV1: true,
+		Send:                       true,
+		Steer:                      true,
+		Interrupt:                  true,
+		Compact:                    true,
+		Clear:                      true,
+		ForkFromTurn:               true,
+		Shutdown:                   true,
+		ChangeModel:                true,
+		ChangeVisionModel:          true,
+		Queue:                      true,
+		Goal:                       true,
+		SharedNotes:                true,
+		Rename:                     true,
+		SkillInput:                 true,
+		CommandInput:               true,
+		StopSubagent:               true,
+		PageBefore:                 true,
+		FileInput:                  true,
+	}
+}
+
+// remoteCapabilityFixture builds the production source registry around one
+// configured host whose remote hub advertises features in its initialize
+// handshake.
+func remoteCapabilityFixture(t *testing.T, status string, clientFeatures appwire.FeatureSet) *appsource.Registry {
+	t.Helper()
+	client, _ := newScriptedRemoteHub(t, func(method string, _ json.RawMessage) any {
+		switch method {
+		case appwire.MethodInitialize:
+			return appwire.InitializeResponse{
+				ProtocolVersion: appwire.ProtocolVersion,
+				SourceID:        "local",
+				Features:        clientFeatures,
+			}
+		case appwire.MethodThreadList:
+			return appwire.ThreadListResponse{Data: []appwire.Thread{{
+				ID:     "t1",
+				Source: "local",
+				Status: appwire.ThreadStatus{Type: status},
+				Evener: appwire.EvenerThread{Ref: "local:t1", Capabilities: allRemoteDaemonCapabilities()},
+			}}}
+		default:
+			return appwire.EmptyResponse{}
+		}
+	})
+	cfg := hubcore.WebConfig{
+		RemoteHosts: []hostreg.Host{{Name: "h1", SSH: "h1.example"}},
+		RemoteHostClient: func(context.Context, string) (*appwire.Client, error) {
+			return client, nil
+		},
+		RemoteHostClientIfAttached: func(string) (*appwire.Client, bool) {
+			return client, true
+		},
+	}
+	return newHubSourceRegistry(cfg)
+}
+
+func listRemoteThreadCapabilities(t *testing.T, registry *appsource.Registry) appwire.ThreadCapabilities {
+	t.Helper()
+	source, ok := registry.Source("h1")
+	if !ok {
+		t.Fatal("production registry has no source for h1")
+	}
+	resp, err := source.ListThreads(t.Context(), appwire.ThreadListParams{SourceIDs: []string{"h1"}})
+	if err != nil {
+		t.Fatalf("list remote threads: %v", err)
+	}
+	if len(resp.Data) != 1 {
+		t.Fatalf("remote threads = %d, want 1", len(resp.Data))
+	}
+	return resp.Data[0].Evener.Capabilities
+}
+
+// The capability mask must advertise the actions the peer advertises and the
+// controller forwards, not the static Shutdown-only set that left remote
+// sessions with no Send, Steer or Queue controls.
+func TestRemoteHostEffectiveThreadCapabilitiesFollowThePeerHandshake(t *testing.T) {
+	features := allRemoteThreadFeatures()
+	registry := remoteCapabilityFixture(t, appwire.ThreadStatusIdle, features)
+
+	want := appwire.ThreadCapabilities{
+		Send:              true,
+		Steer:             true,
+		Interrupt:         true,
+		Compact:           true,
+		Clear:             true,
+		ForkFromTurn:      true,
+		Shutdown:          true,
+		ChangeModel:       true,
+		ChangeVisionModel: true,
+		Queue:             true,
+		Goal:              true,
+		SharedNotes:       true,
+		Rename:            true,
+		SkillInput:        true,
+		CommandInput:      true,
+		StopSubagent:      true,
+		FileInput:         true,
+	}
+	if got := listRemoteThreadCapabilities(t, registry); got != want {
+		t.Fatalf("remote thread capabilities = %+v, want %+v", got, want)
+	}
+}
+
+// File input crosses the host boundary only when the peer hub's handshake and
+// the remote daemon's own projection both claim it.
+func TestRemoteHostFileInputFollowsBothCapabilities(t *testing.T) {
+	for _, supported := range []bool{true, false} {
+		t.Run(map[bool]string{true: "supported", false: "unsupported"}[supported], func(t *testing.T) {
+			features := allRemoteThreadFeatures()
+			features.FileInput = supported
+			registry := remoteCapabilityFixture(t, appwire.ThreadStatusIdle, features)
+			if got := listRemoteThreadCapabilities(t, registry); got.FileInput != supported {
+				t.Fatalf("FileInput = %v, want %v", got.FileInput, supported)
+			}
+		})
+	}
+}
+
+// A hub-level feature the peer disclaims stays masked even when its daemon
+// claims the action, while the actions with no hub-level feature bit follow the
+// daemon's own claim.
+func TestRemoteHostCapabilitiesMaskDisclaimedHubFeatures(t *testing.T) {
+	registry := remoteCapabilityFixture(t, appwire.ThreadStatusIdle, appwire.FeatureSet{})
+
+	got := listRemoteThreadCapabilities(t, registry)
+	if got.Send || got.Steer || got.Clear || got.ForkFromTurn || got.Shutdown {
+		t.Fatalf("disclaimed hub features survived the mask: %+v", got)
+	}
+	want := appwire.ThreadCapabilities{
+		Interrupt:         true,
+		Compact:           true,
+		ChangeModel:       true,
+		ChangeVisionModel: true,
+		Queue:             true,
+		Goal:              true,
+		SharedNotes:       true,
+		Rename:            true,
+		SkillInput:        true,
+		CommandInput:      true,
+		StopSubagent:      true,
+	}
+	if got != want {
+		t.Fatalf("effective capabilities = %+v, want %+v", got, want)
+	}
+}
+
+// A remote session whose daemon is not running is the composer case from
+// #4874: the client offers its follow-up Send only when the thread advertises
+// Send, and the first Send resumes the session on its own host.
+func TestRemoteHostShutDownSessionAdvertisesSend(t *testing.T) {
+	features := allRemoteThreadFeatures()
+	registry := remoteCapabilityFixture(t, appwire.ThreadStatusNotLoaded, features)
+
+	got := listRemoteThreadCapabilities(t, registry)
+	if !got.Send {
+		t.Fatalf("notLoaded remote session capabilities = %+v, want Send advertised", got)
+	}
+}
+
+// Remote turn methods reach the peer's public hub input, not its journal-backed
+// voice transport. Even an explicit peer claim cannot make that path preserve
+// trusted presentation evidence, so ordinary Send and Steer remain available
+// while the voice capability stays masked.
+func TestRemoteHostVoicePresentationStaysMaskedAtPublicHubBoundary(t *testing.T) {
+	features := allRemoteThreadFeatures()
+	features.VoicePresentationContextV1 = true
+	registry := remoteCapabilityFixture(t, appwire.ThreadStatusIdle, features)
+	if got := listRemoteThreadCapabilities(t, registry); got.VoicePresentationContextV1 || !got.Send || !got.Steer {
+		t.Fatalf("remote capabilities = %+v, want ordinary Send and Steer without voice presentation", got)
+	}
+
+	peer := newHubAppServer(hubcore.WebConfig{}, appsource.NewRegistry())
+	defer peer.Shutdown(t.Context())
+	transport, err := peer.NewInProcessTransport(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := appwire.NewClient(transport)
+	client.Start(t.Context())
+	defer client.Close()
+	mustInitializeHubClient(t, client)
+	if !client.Features().VoicePresentationContextV1 {
+		t.Fatal("peer does not advertise its own voice presentation support")
+	}
+	source := appsource.NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) {
+		return client, nil
+	})
+	input := []appwire.InputItem{{Type: "text", Text: "REFERENCE-149", VoicePresentation: &appwire.VoicePresentationContext{
+		Version: 1, DeliveryID: "delivery", BindingID: "binding", Epoch: "epoch", InstanceID: "instance",
+		CanonicalSourceItemID: "source", OriginatingRequestID: "request", FrontierID: "frontier",
+		RunGeneration: 1, PresentationGeneration: 1, GeneratedTranscript: "SPEECH-151", SampleRateHz: 24000,
+		Items: []appwire.VoicePresentationItem{{ResponseID: "response", ItemID: "item", GeneratedSamples: 480, QueuedSamples: 480, PlayedSamples: 240}},
+	}}}
+	for _, method := range []string{appwire.MethodTurnStart, appwire.MethodTurnSteer} {
+		t.Run(method, func(t *testing.T) {
+			if err := appwire.ValidateVoicePresentationInput(input, method, "human", "instance"); err != nil {
+				t.Fatalf("invalid presentation fixture: %v", err)
+			}
+			// The controller's private identity cannot cross the peer transport.
+			ctx := context.WithValue(t.Context(), voicePresentationContextKey{}, true)
+			var err error
+			if method == appwire.MethodTurnStart {
+				_, err = source.StartTurn(ctx, appwire.TurnStartParams{Ref: "host:thread", ExpectedInstanceID: "instance", ClientMutationID: "mutation", Input: input})
+			} else {
+				_, err = source.SteerTurn(ctx, appwire.TurnSteerParams{Ref: "host:thread", ExpectedInstanceID: "instance", ClientMutationID: "mutation", Input: input})
+			}
+			wire, ok := wireErrorFromError(err)
+			if !ok || wire.Code != appwire.CodeInvalidParams {
+				t.Fatalf("forwarded presentation reached session routing: %v", err)
+			}
+		})
+	}
+}
+
+// An explicit Connect reads nothing from the remote hub beyond the attach
+// itself: the thread mask comes from the client's initialize response, so no
+// hub-scope surface is read to warm it.
+func TestHostAttachReadsNoHubScopeSurfaces(t *testing.T) {
+	features := allRemoteThreadFeatures()
+	client, calls := newScriptedRemoteHub(t, func(method string, _ json.RawMessage) any {
+		switch method {
+		case appwire.MethodInitialize:
+			return appwire.InitializeResponse{
+				ProtocolVersion: appwire.ProtocolVersion,
+				SourceID:        "local",
+				Features:        features,
+			}
+		case appwire.MethodThreadList:
+			return appwire.ThreadListResponse{Data: []appwire.Thread{{
+				ID:     "t1",
+				Source: "local",
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+				Evener: appwire.EvenerThread{Ref: "local:t1", Capabilities: allRemoteDaemonCapabilities()},
+			}}}
+		default:
+			return appwire.EmptyResponse{}
+		}
+	})
+	source := appsource.NewRemoteHubSource("h1", nil, func(context.Context, string) (*appwire.Client, error) {
+		return client, nil
+	})
+	sources := appsource.NewRegistry()
+	sources.Add(source)
+	hosts, err := hostreg.New([]hostreg.Host{{Name: "h1", SSH: "h1.example"}})
+	if err != nil {
+		t.Fatalf("hostreg.New: %v", err)
+	}
+	cfg := hubcore.WebConfig{
+		RemoteHosts: []hostreg.Host{{Name: "h1", SSH: "h1.example"}},
+		RemoteHostClient: func(context.Context, string) (*appwire.Client, error) {
+			return client, nil
+		},
+	}
+	if _, err := hubHostAttach(t.Context(), cfg, sources, hosts, appwire.HostAttachParams{Host: "h1"}); err != nil {
+		t.Fatalf("attach: %v", err)
+	}
+
+	hubScope := map[string]bool{
+		appwire.MethodEvenerLaunchGetLayer: true,
+		appwire.MethodEvenerLaunchResolve:  true,
+		appwire.MethodModelList:            true,
+		appwire.MethodEvenerPluginList:     true,
+		appwire.MethodEvenerAuthList:       true,
+		appwire.MethodEvenerInstanceList:   true,
+	}
+	for _, call := range calls() {
+		if hubScope[call.method] {
+			t.Errorf("attach read a hub-scope surface: %s", call.method)
+		}
+	}
+	got := listRemoteThreadCapabilities(t, sources)
+	if !got.Send || !got.Steer || !got.Queue {
+		t.Fatalf("thread mask did not follow the client's features: %+v", got)
+	}
+}
+
+// A Clear replaces the session behind a ref that stays the same. Every action a
+// person takes on the ref afterwards reaches the replacement, also when the
+// session's daemon runs behind another hub.
+func TestActionsReachClearedSessionOnRemoteHost(t *testing.T) {
+	const (
+		ref     = "local:before"
+		farRef  = "far:before"
+		current = "after"
+	)
+	text := []appwire.InputItem{{Type: "text", Text: "carry on"}}
+	skill := []appwire.InputItem{{Type: "skill", Name: "review"}}
+	for name, tc := range map[string]struct {
+		method string
+		params any
+	}{
+		"start":            {appwire.MethodTurnStart, appwire.TurnStartParams{Ref: farRef, ClientMutationID: "m1", ExpectedInstanceID: current, Input: text}},
+		"steer":            {appwire.MethodTurnSteer, appwire.TurnSteerParams{Ref: farRef, ClientMutationID: "m1", ExpectedInstanceID: current, Input: text}},
+		"steer with skill": {appwire.MethodTurnSteer, appwire.TurnSteerParams{Ref: farRef, ClientMutationID: "m1", ExpectedInstanceID: current, Input: skill}},
+		"interrupt":        {appwire.MethodTurnInterrupt, appwire.TurnInterruptParams{Ref: farRef, ClientMutationID: "m1", ExpectedInstanceID: current}},
+		"approve":          {appwire.MethodEvenerSandboxEscalationResolve, appwire.SandboxEscalationResolveParams{Ref: farRef, EscalationID: "esc_1", Approve: true}},
+		"stop delegate":    {appwire.MethodEvenerDelegateStop, appwire.DelegateStopParams{Ref: farRef, DelegateID: "dlg_1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reached := make(chan string, 1)
+			receipt := func(method, id string) appwire.MutationReceipt {
+				reached <- method
+				return appwire.MutationReceipt{ClientMutationID: id, ThreadID: current, InstanceID: current, TurnID: "turn_1"}
+			}
+			daemon := server.NewServer(server.ServerConfig{})
+			for _, id := range []string{"before", current} {
+				identity, err := server.PrepareAppIdentityForRef("local", id, ref, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				daemon.ReplaceAppIdentity(identity, nil)
+			}
+			daemon.SetRetrySafeTurnFunctions(server.RetrySafeTurnFunctions{
+				Start: func(p appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
+					return appwire.TurnStartResponse{Receipt: receipt(appwire.MethodTurnStart, p.ClientMutationID)}, nil
+				},
+				Steer: func(p appwire.TurnSteerParams) (appwire.TurnSteerResponse, error) {
+					return appwire.TurnSteerResponse{Receipt: receipt(appwire.MethodTurnSteer, p.ClientMutationID)}, nil
+				},
+				Queue: func(appwire.TurnQueueParams) (appwire.TurnQueueResponse, error) {
+					return appwire.TurnQueueResponse{}, nil
+				},
+				Drain: func(appwire.TurnDrainAsSteerParams) (appwire.TurnDrainAsSteerResponse, error) {
+					return appwire.TurnDrainAsSteerResponse{}, nil
+				},
+				Interrupt: func(_ context.Context, p appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
+					return appwire.TurnInterruptResponse{Receipt: receipt(appwire.MethodTurnInterrupt, p.ClientMutationID)}, nil
+				},
+			})
+			daemon.SetSandboxEscalationResolveFunc(func(string, bool) error {
+				reached <- appwire.MethodEvenerSandboxEscalationResolve
+				return nil
+			})
+			daemon.SetDelegateStopFunc(func(string) (appwire.DelegateStopOutcome, error) {
+				reached <- appwire.MethodEvenerDelegateStop
+				return appwire.DelegateStopStopping, nil
+			})
+			upstream := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
+			t.Cleanup(upstream.Close)
+
+			far := newWebSourceTestServer(t, appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+				return []appsource.LocalDaemonEntry{{Entry: rendezvous.Entry{
+					SourceID: "local", ThreadID: current, SessionID: current, WorkspaceRef: ref,
+					Endpoint: upstream.URL, Protocol: appwire.ProtocolVersion,
+				}}}
+			}, http.DefaultClient))
+			client := dialHubRPCInitialized(t, nearHubOf(t, far))
+
+			if err := client.Request(t.Context(), tc.method, tc.params, nil); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case got := <-reached:
+				if got != tc.method {
+					t.Fatalf("daemon served %q, want %q", got, tc.method)
+				}
+			default:
+				t.Fatal("the action was answered without reaching the session's daemon")
+			}
+		})
+	}
+}
+
+// remoteMutation is one request a client's outbox delivers, addressed to the
+// session h1:t1 on another machine.
+type remoteMutation struct {
+	method string
+	params func(clientMutationID string) any
+}
+
+func remoteMutations() []remoteMutation {
+	const ref, instance = "h1:t1", "inst_1"
+	input := []appwire.InputItem{{Type: "text", Text: "next"}}
+	return []remoteMutation{
+		{appwire.MethodTurnStart, func(id string) any {
+			return appwire.TurnStartParams{Ref: ref, ClientMutationID: id, ExpectedInstanceID: instance, Input: input}
+		}},
+		{appwire.MethodTurnQueue, func(id string) any {
+			return appwire.TurnQueueParams{Ref: ref, ClientMutationID: id, ExpectedInstanceID: instance, Input: input}
+		}},
+		{appwire.MethodTurnSteer, func(id string) any {
+			return appwire.TurnSteerParams{Ref: ref, ClientMutationID: id, ExpectedInstanceID: instance, Input: input}
+		}},
+		{appwire.MethodTurnDrainAsSteer, func(id string) any {
+			return appwire.TurnDrainAsSteerParams{Ref: ref, ClientMutationID: id, ExpectedInstanceID: instance}
+		}},
+		{appwire.MethodTurnPromoteQueuedAsSteer, func(id string) any {
+			return appwire.TurnPromoteQueuedAsSteerParams{Ref: ref, ClientMutationID: id, ExpectedInstanceID: instance, ExpectedEntryID: "q1"}
+		}},
+		{appwire.MethodTurnInterrupt, func(id string) any {
+			return appwire.TurnInterruptParams{Ref: ref, ClientMutationID: id, ExpectedInstanceID: instance}
+		}},
+		{appwire.MethodNotesHumanSet, func(id string) any {
+			return appwire.NotesHumanSetParams{Ref: ref, ClientMutationID: id, ExpectedInstanceID: instance, Note: "note"}
+		}},
+		{appwire.MethodThreadClear, func(id string) any {
+			return appwire.ThreadClearParams{Ref: ref, ClientMutationID: id, ExpectedInstanceID: instance}
+		}},
+	}
+}
+
+// requireMutationVerdict asserts what a refused mutation tells its client: which
+// mutation it was, whether it can have happened, and whether to send it again.
+func requireMutationVerdict(t *testing.T, err error, id string, outcome appwire.MutationOutcome, disposition appwire.RetryDisposition) appwire.ErrorData {
+	t.Helper()
+	_, data := wireErrorData(t, err)
+	if data.ClientMutationID != id || data.MutationOutcome != outcome || data.RetryDisposition != disposition {
+		t.Fatalf("refusal data = %+v, want mutation %q outcome %q disposition %q", data, id, outcome, disposition)
+	}
+	return data
+}
+
+// A client keeps every delivery attempt whose fate it was not told as evidence
+// that the message may have arrived. While the hub has no channel to the host,
+// nothing was sent, and the refusal has to say so for each mutation.
+func TestHubRPCMutationForUnattachedHostIsNotAccepted(t *testing.T) {
+	source := appsource.NewRemoteHubSource("h1", nil, unusedRemoteHostClient)
+	source.SetHostClientIfAttached(func(string) (*appwire.Client, bool) { return nil, false })
+	client := dialHubRPCInitialized(t, newWebSourceTestServer(t, source))
+
+	for _, mutation := range remoteMutations() {
+		t.Run(mutation.method, func(t *testing.T) {
+			id := "cm-" + mutation.method
+			err := client.Request(context.Background(), mutation.method, mutation.params(id), nil)
+			data := requireMutationVerdict(t, err, id, appwire.MutationOutcomeNotAccepted, appwire.RetryDispositionAutomatic)
+			if data.EvenerErrorInfo != appwire.ErrorSessionUnavailable {
+				t.Fatalf("evenerErrorInfo = %q, want %q", data.EvenerErrorInfo, appwire.ErrorSessionUnavailable)
+			}
+		})
+	}
+}
+
+// The channel can also go while a start is under way. Before turn/start is on
+// the wire that is still a refusal with nothing sent; from then on the host may
+// have run the message.
+func TestHubRPCTurnStartOutcomeWhenTheHostChannelGoes(t *testing.T) {
+	cases := []struct {
+		name    string
+		lostOn  string
+		outcome appwire.MutationOutcome
+	}{
+		{"while the hub prepares the start", appwire.MethodThreadRead, appwire.MutationOutcomeNotAccepted},
+		{"after the start was sent", appwire.MethodTurnStart, appwire.MutationOutcomeUnknown},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var remote *appwire.Client
+			remote, _ = newScriptedRemoteHub(t, func(method string, params json.RawMessage) any {
+				if method == tc.lostOn {
+					_ = remote.Close()
+				}
+				return scriptedRemoteThreadT1(method, params)
+			})
+			source := appsource.NewRemoteHubSource("h1", nil, unusedRemoteHostClient)
+			source.SetHostClientIfAttached(func(string) (*appwire.Client, bool) { return remote, true })
+			client := dialHubRPCInitialized(t, newWebSourceTestServer(t, source))
+
+			_, err := client.TurnStart(context.Background(), appwire.TurnStartParams{
+				Ref: "h1:t1", ClientMutationID: "cm-1", ExpectedInstanceID: "inst_1",
+				Input: []appwire.InputItem{{Type: "text", Text: "next"}},
+			})
+			requireMutationVerdict(t, err, "cm-1", tc.outcome, appwire.RetryDispositionAutomatic)
+		})
+	}
+}
+
+// threadListBudgetSource is the fan-out's seam for a source that needs a
+// deadline of its own; the remote hub source must satisfy it.
+var _ threadListBudgetSource = (*appsource.RemoteHubSource)(nil)
+
+// The per-source fan-out budget exists to bound a local daemon's cheap loopback
+// list. A remote host's first list instead pays that host's SSH attach, so a
+// caller that applies the local budget to it cuts a working attach off, and the
+// timeout that results is indistinguishable from a broken host: an unfiltered
+// list then drops the whole host and still reports success. Here the attach
+// outlasts the local budget and the host's threads must still be listed.
+func TestHubRPCThreadListServesRemoteHostWhoseAttachOutlastsLocalBudget(t *testing.T) {
+	remote, _ := newScriptedRemoteHub(t, func(method string, _ json.RawMessage) any {
+		switch method {
+		case appwire.MethodInitialize:
+			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
+		case appwire.MethodThreadList:
+			return appwire.ThreadListResponse{Data: []appwire.Thread{{
+				ID:        "t1",
+				SessionID: "t1",
+				Source:    "local",
+				Evener:    appwire.EvenerThread{Ref: "local:t1"},
+			}}}
+		default:
+			return appwire.EmptyResponse{}
+		}
+	})
+	// The connector stands in for sshconn.Ensure: it hands back a client only
+	// once the cold attach has finished, and gives up when its context does. The
+	// attach here outlasts threadListSourceTimeout, so the local budget alone
+	// cannot serve this list.
+	source := appsource.NewRemoteHubSource("h1", nil, func(ctx context.Context, _ string) (*appwire.Client, error) {
+		select {
+		case <-time.After(threadListSourceTimeout + 500*time.Millisecond):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return remote, nil
+	})
+
+	srv := newWebSourceTestServer(t, source)
+
+	rpc := dialHubRPCInitialized(t, srv)
+
+	resp, err := rpc.ThreadList(context.Background(), appwire.ThreadListParams{})
+	if err != nil {
+		t.Fatalf("ThreadList: %v", err)
+	}
+	if len(resp.Data) != 1 {
+		t.Fatalf("thread list = %+v, want the cold remote host's row: an unfiltered list dropped a host whose attach outlasted the local budget", resp.Data)
+	}
+	if resp.Data[0].Source != "h1" || resp.Data[0].ID != "t1" {
+		t.Fatalf("row = %+v, want the h1 row", resp.Data[0])
+	}
+}
+
+// budgetedThreadListSource answers only after delay, and reports its own list
+// deadline so the fan-out can budget for it. A source that reports nothing
+// keeps the caller's default budget (see threadListTimeoutFor).
+type budgetedThreadListSource struct {
+	*scriptedAppSource
+	budget time.Duration
+	delay  time.Duration
+}
+
+func (s *budgetedThreadListSource) ThreadListBudget() time.Duration { return s.budget }
+
+func (s *budgetedThreadListSource) ListThreads(ctx context.Context, _ appwire.ThreadListParams) (appwire.ThreadListResponse, error) {
+	select {
+	case <-time.After(s.delay):
+		return appwire.ThreadListResponse{Data: []appwire.Thread{s.thread}}, nil
+	case <-ctx.Done():
+		return appwire.ThreadListResponse{}, ctx.Err()
+	}
+}
+
+// A source that reports its own list budget is not cut off by the local-daemon
+// default, and a source that reports none still is: the local daemon's semantics
+// are unchanged, because it is the source — not the fan-out — that knows whether
+// its list has to attach anything.
+func TestHubThreadListUsesSourceReportedBudget(t *testing.T) {
+	slow := 250 * time.Millisecond
+	const fallback = 25 * time.Millisecond
+	sources := appsource.NewRegistry()
+	sources.Add(&budgetedThreadListSource{
+		scriptedAppSource: &scriptedAppSource{id: "budgeted", thread: appwire.Thread{ID: "budgeted-thread", Source: "budgeted"}},
+		budget:            time.Minute,
+		delay:             slow,
+	})
+	sources.Add(&budgetedThreadListSource{
+		scriptedAppSource: &scriptedAppSource{id: "unbudgeted", thread: appwire.Thread{ID: "unbudgeted-thread", Source: "unbudgeted"}},
+		delay:             slow,
+	})
+
+	response, err := hubThreadListWithSourceTimeout(context.Background(), hubcore.WebConfig{}, sources, appwire.ThreadListParams{}, fallback)
+	if err != nil {
+		t.Fatalf("hubThreadList: %v", err)
+	}
+	if len(response.Data) != 1 || response.Data[0].Source != "budgeted" {
+		t.Fatalf("threads = %+v, want only the source that budgeted for its list", response.Data)
+	}
+}
+
+// The remote list budget is a documented number with two jobs: it must outlast
+// the ssh transport's own connect bound (10s), so a host that cannot be reached
+// fails on the transport rather than on the list budget, and it must stay well
+// under sshconn's preflight and deploy bounds (70s and 10m), which no list may
+// block on. This pins the number and that the fan-out honours it for the real
+// source.
+func TestRemoteHubSourceThreadListBudget(t *testing.T) {
+	source := appsource.NewRemoteHubSource("h1", nil, nil)
+	budget := source.ThreadListBudget()
+	if budget != 15*time.Second {
+		t.Fatalf("remote list budget = %s, want the documented 15s", budget)
+	}
+	if budget <= 10*time.Second {
+		t.Fatalf("remote list budget = %s, want more than the ssh transport's 10s connect bound", budget)
+	}
+	if budget > 30*time.Second {
+		t.Fatalf("remote list budget = %s, want a bounded list", budget)
+	}
+	if got := threadListTimeoutFor(source, threadListSourceTimeout); got != budget {
+		t.Fatalf("fan-out budget for a remote source = %s, want the source's %s", got, budget)
+	}
+}
+
+// The hub's own list rows carry a root's task progress, pending question and
+// failure summary, and an in-process subagent alias carries only the fields
+// it owns. Every field of live starts non-zero (reflectfill.Fill), so
+// comparing the WHOLE alias entry against an explicit "want" of only the
+// fields the alias is meant to carry means a field added to the root later (a
+// last message) needs no field-specific "only on the root" test of its own,
+// and no update to this fixture: any root-only field the alias literal in
+// localDaemonEntriesFromRoster accidentally starts copying makes the
+// comparison fail the moment it stops being nil/zero on one side only (S13b
+// and S1b; fixes #2589).
+func TestLocalDaemonEntriesFromRosterAliasCarriesOnlyItsOwnFields(t *testing.T) {
+	var live hubcore.LiveEntry
+	reflectfill.Fill(t, reflect.ValueOf(&live).Elem(), "hubcore.LiveEntry")
+	// Fields that drive the alias's construction, rather than being carried
+	// or withheld verbatim, need specific, mutually consistent values instead
+	// of the filler's arbitrary ones.
+	rootEntry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1:50001/rpc", ThreadID: "sess_root", SessionID: "sess_root"}
+	live.Entry = rootEntry
+	live.SessionID = "sess_root"
+	live.Crashed = false // a crashed entry is skipped entirely; must not be filled true
+	live.RunningSubagentIDs = []string{"sess_child"}
+	live.RunningSubagentStates = map[string]string{"sess_child": "working"}
+	childWatches := []appwire.EvenerWatchInfo{{ID: "watch_child"}}
+	live.ChildWatches = map[string][]appwire.EvenerWatchInfo{"sess_child": childWatches}
+
+	entries := localDaemonEntriesFromRoster([]hubcore.LiveEntry{live})
+	if len(entries) != 2 {
+		t.Fatalf("entries = %+v, want the root and its one alias", entries)
+	}
+	if !reflect.DeepEqual(entries[0].Tasks, live.Tasks) {
+		t.Fatalf("root entry tasks = %+v, want %+v", entries[0].Tasks, live.Tasks)
+	}
+	if !reflect.DeepEqual(entries[0].PendingQuestion, live.PendingQuestion) {
+		t.Fatalf("root entry question = %+v, want %+v", entries[0].PendingQuestion, live.PendingQuestion)
+	}
+	if !reflect.DeepEqual(entries[0].Failure, live.Failure) {
+		t.Fatalf("root entry failure = %+v, want %+v", entries[0].Failure, live.Failure)
+	}
+	if entries[0].LastMessage != live.LastMessage {
+		t.Fatalf("root entry last message = %q, want %q", entries[0].LastMessage, live.LastMessage)
+	}
+	want := appsource.LocalDaemonEntry{
+		Entry:             rootEntry,
+		SessionID:         "sess_child",
+		OwnerSessionID:    "sess_root",
+		Status:            "working",
+		Watches:           childWatches,
+		Capabilities:      live.Capabilities,
+		CapabilitiesKnown: true,
+		ReadOnlyAlias:     true,
+	}
+	if !reflect.DeepEqual(entries[1], want) {
+		t.Fatalf("alias entry = %+v, want only its own fields %+v", entries[1], want)
+	}
+}
+
+// A controller reads a remote host's task progress off its list row, so the
+// remote live row carries its task line like a local one (S13b).
+func TestNavigationRemoteLiveRowCarriesItsTaskProgress(t *testing.T) {
+	projection := remoteNavigationProjection(t, []appwire.Thread{{
+		ID: "planned", Source: "host-a", Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
+		Evener: appwire.EvenerThread{Tasks: &appwire.TaskAggregate{Total: 7, Done: 3, Remaining: 4, Current: &appwire.TaskSummary{ID: 4, Description: "Fix the settle/drain race"}}},
+	}})
+	want := &hubapi.NavigationTaskProgress{Total: 7, Done: 3, CurrentID: 4, Current: "Fix the settle/drain race"}
+	if row := navigationProjectedSummary(t, projection, "host-a:planned"); !reflect.DeepEqual(row.Tasks, want) {
+		t.Fatalf("remote row tasks = %+v, want %+v", row.Tasks, want)
+	}
+}
+
+// The hub's own list rows name a root's current model and never lend it to
+// the root's in-process subagent aliases.
+func TestLocalDaemonEntriesFromRosterNameTheCurrentModelOnlyOnTheRoot(t *testing.T) {
+	entries := localDaemonEntriesFromRoster([]hubcore.LiveEntry{{
+		Entry:     rendezvous.Entry{ThreadID: "sess_root", SessionID: "sess_root", Model: "kimi-k3"},
+		SessionID: "sess_root", Status: appwire.ThreadStatusIdle,
+		RunningSubagentIDs: []string{"sess_child"}, CurrentModel: "gpt-5.6",
+	}})
+	if len(entries) != 2 || entries[0].CurrentModel != "gpt-5.6" || entries[1].CurrentModel != "" {
+		t.Fatalf("entries = %+v, want the root's current model and none on its alias", entries)
+	}
+}
+
+func TestNavigationRemoteRowsNameTheirModelAndCarryTheirLastMessage(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		threads    []appwire.Thread
+		sources    []appsource.Source
+		capturedAt time.Time
+		field      func(hubapi.NavigationSessionSummary) string
+		fieldWords string
+		want       map[string]string
+	}{
+		// A controller reads a remote host's model off its list row, so the remote row
+		// names it like a local one: an online host's live row from the row as its
+		// live entry, and an offline host's last-known row, which is not live, from
+		// the row as its meta (S17).
+		{
+			name: "online and offline remote rows name their model",
+			threads: []appwire.Thread{
+				{ID: "online-thread", Source: "remote-online", ModelProvider: "gpt-5.6", Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle}},
+				{ID: "offline-thread", Source: "remote-offline", ModelProvider: "claude-opus-4-7", Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle}},
+			},
+			sources: []appsource.Source{
+				&offlineStubSource{scriptedAppSource: &scriptedAppSource{id: "remote-online"}, online: true},
+				&offlineStubSource{scriptedAppSource: &scriptedAppSource{id: "remote-offline"}, online: false},
+			},
+			capturedAt: time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC),
+			field:      func(row hubapi.NavigationSessionSummary) string { return row.ModelName },
+			fieldWords: "model name",
+			want: map[string]string{
+				"remote-online:online-thread":   "Gpt 5.6",
+				"remote-offline:offline-thread": "Claude Opus 4 7",
+			},
+		},
+		// A controller reads a remote host's last message off its list row, so the
+		// remote row carries it like a local one: an online host's live row from the
+		// row as its live entry, and an offline host's last-known row, which is not
+		// live, from the row as its meta (S1d).
+		{
+			name: "online and offline remote rows carry their last message",
+			threads: []appwire.Thread{
+				{ID: "online-thread", Source: "remote-online", Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle}, Evener: appwire.EvenerThread{LastMessage: "The online host's words."}},
+				{ID: "offline-thread", Source: "remote-offline", Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle}, Evener: appwire.EvenerThread{LastMessage: "The offline host's words."}},
+			},
+			sources: []appsource.Source{
+				&offlineStubSource{scriptedAppSource: &scriptedAppSource{id: "remote-online"}, online: true},
+				&offlineStubSource{scriptedAppSource: &scriptedAppSource{id: "remote-offline"}, online: false},
+			},
+			capturedAt: time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC),
+			field:      func(row hubapi.NavigationSessionSummary) string { return row.LastMessage },
+			fieldWords: "last message",
+			want: map[string]string{
+				"remote-online:online-thread":   "The online host's words.",
+				"remote-offline:offline-thread": "The offline host's words.",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cache := &hubcore.RemoteThreadCache{}
+			cache.Store(remoteThreadSnapshotForTest(tc.threads, true), nil)
+			registry := appsource.NewRegistry()
+			for _, source := range tc.sources {
+				registry.Add(source)
+			}
+			web := NewWebServer(hubcore.WebConfig{RemoteThreadCache: cache})
+			web.sources = registry
+
+			captured, err := (webNavigationSource{web: web}).Capture(t.Context(), "generation", tc.capturedAt)
+			if err != nil {
+				t.Fatalf("Capture: %v", err)
+			}
+			projection, err := buildNavigationProjection(t.Context(), captured.Inputs)
+			if err != nil {
+				t.Fatalf("buildNavigationProjection: %v", err)
+			}
+			for ref, want := range tc.want {
+				if row := navigationProjectedSummary(t, projection, ref); tc.field(row) != want {
+					t.Errorf("%s %s = %q (live %v), want %q", ref, tc.fieldWords, tc.field(row), row.Live, want)
+				}
+			}
+		})
+	}
+}
+
+// The hub's own list rows carry a root's turn end and never lend it to the
+// root's in-process subagent aliases: a child's row is not the root's turn.
+func TestLocalDaemonEntriesFromRosterCarryTheTurnEndOnlyOnTheRoot(t *testing.T) {
+	ended := time.Date(2026, 9, 26, 11, 58, 0, 123_000_000, time.UTC)
+	entries := localDaemonEntriesFromRoster([]hubcore.LiveEntry{{
+		Entry:     rendezvous.Entry{ThreadID: "sess_root", SessionID: "sess_root"},
+		SessionID: "sess_root", Status: appwire.ThreadStatusIdle,
+		RunningSubagentIDs: []string{"sess_child"}, LastTurnEndedAt: ended,
+	}})
+	if len(entries) != 2 || entries[0].LastTurnEndedAt != ended.UnixMilli() || entries[1].LastTurnEndedAt != 0 {
+		t.Fatalf("entries = %+v, want the root at %d and its alias with none", entries, ended.UnixMilli())
+	}
+}
+
+// A controller reads a remote host's turn end off its list row, so the remote
+// live row carries turn_ended_at and unseen exactly like a local one (S4).
+func TestNavigationRemoteLiveRowCarriesTurnEndAndUnseen(t *testing.T) {
+	ended := time.Now().UTC().Truncate(time.Millisecond).Add(-time.Minute)
+	cache := &hubcore.RemoteThreadCache{}
+	cache.Store(remoteThreadSnapshotForTest([]appwire.Thread{{
+		ID: "th_1", Source: "host-a", Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+		Evener: appwire.EvenerThread{Ref: "host-a:th_1", LastTurnEndedAt: ended.UnixMilli()},
+	}}, true), nil)
+	registry := appsource.NewRegistry()
+	registry.Add(&offlineStubSource{scriptedAppSource: &scriptedAppSource{id: "host-a"}, online: true})
+	web := NewWebServer(hubcore.WebConfig{HubAddr: "127.0.0.1:9180", RemoteThreadCache: cache, Past: hubcore.NewPastIndex("")})
+	web.sources = registry
+
+	snapshot := web.navigationSnapshotInputs(t.Context())
+	tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, map[hubcore.ArchiveKey]bool{}, snapshot.sessionProjects())
+	inputs := navigationBuildInputsFromTreeSnapshot("generation", 1, tree, web.apiTreeSources(), hubapi.AttentionSummary{}, snapshot.live, nil, nil, nil, nil, nil)
+	inputs.SessionSeen = hubcore.SessionSeenSnapshot{Epoch: ended.Add(-time.Hour)}
+	projection, err := buildNavigationProjection(t.Context(), inputs)
+	if err != nil {
+		t.Fatalf("buildNavigationProjection: %v", err)
+	}
+	row := navigationProjectedSummary(t, projection, "host-a:th_1")
+	if row.TurnEndedAt == nil || !row.TurnEndedAt.Equal(ended) || !row.Unseen {
+		t.Fatalf("remote row = %+v, want turn end %v and unseen", row, ended)
+	}
+}
+
+// The hub's own list rows carry a root's tally and never lend it to the root's
+// in-process subagent aliases.
+func TestLocalDaemonEntriesFromRosterCarryTheTallyOnlyOnTheRoot(t *testing.T) {
+	tally := appwire.SubagentTally{Running: 1, Done: 2}
+	entries := localDaemonEntriesFromRoster([]hubcore.LiveEntry{{
+		Entry:     rendezvous.Entry{ThreadID: "sess_root", SessionID: "sess_root"},
+		SessionID: "sess_root", Status: appwire.ThreadStatusActive,
+		RunningSubagentIDs: []string{"sess_child"}, Subagents: tally,
+	}})
+	if len(entries) != 2 || entries[0].Subagents != tally || entries[1].Subagents != (appwire.SubagentTally{}) {
+		t.Fatalf("entries = %+v, want the root's tally %+v and none on its alias", entries, tally)
+	}
+}
+
+// A controller reads a remote host's tally off its list row, so the remote
+// live row carries subagents exactly like a local one (S3), and a remote row
+// whose tree has no subagent carries no key.
+func TestNavigationRemoteLiveRowCarriesItsSubagentTally(t *testing.T) {
+	projection := remoteNavigationProjection(t, []appwire.Thread{
+		{ID: "coordinating", Source: "host-a", Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive}, Evener: appwire.EvenerThread{Subagents: &appwire.SubagentTally{Running: 3, Failed: 1}}},
+		{ID: "alone", Source: "host-a", Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle}},
+	})
+	row := navigationProjectedSummary(t, projection, "host-a:coordinating")
+	if want := (hubapi.NavigationSubagentTally{Running: 3, Failed: 1}); row.Subagents == nil || *row.Subagents != want {
+		t.Fatalf("remote row tally = %+v, want %+v", row.Subagents, want)
+	}
+	if _, carried := navigationSummaryJSONFields(t, navigationProjectedSummary(t, projection, "host-a:alone"))["subagents"]; carried {
+		t.Fatal("a remote row with no subagent carries the subagents key")
+	}
+}
+
+// A controller reads a remote host's failure summary off its list row, so the
+// remote Failed row says why exactly like a local one (S1c).
+func TestNavigationRemoteRowCarriesItsFailure(t *testing.T) {
+	projection := remoteNavigationProjection(t, []appwire.Thread{{
+		ID: "failed", Source: "host-a", Status: appwire.ThreadStatus{Type: appwire.ThreadStatusSystemError},
+		Evener: appwire.EvenerThread{Failure: &appwire.ThreadFailure{Title: "Usage limit reached", Cause: &appwire.DiagnosticCause{Kind: "provider", Provider: "codex-jesse-fsck.com", Status: 429}}},
+	}})
+	want := &hubapi.NavigationFailure{Title: "Usage limit reached", CauseKind: "provider", Provider: "codex-jesse-fsck.com", Status: 429}
+	if row := navigationProjectedSummary(t, projection, "host-a:failed"); row.State != "errored" || !reflect.DeepEqual(row.Failure, want) {
+		t.Fatalf("remote row = state %q, failure %+v; want errored with %+v", row.State, row.Failure, want)
+	}
+}
+
+// A controller reads a remote host's pending question off its list row, so
+// the remote row names it exactly like a local one (S1b).
+func TestNavigationRemoteRowCarriesItsPendingQuestion(t *testing.T) {
+	projection := remoteNavigationProjection(t, []appwire.Thread{{
+		ID: "asking", Source: "host-a", Status: appwire.ThreadStatus{Type: appwire.ThreadStatusAwaiting},
+		Evener: appwire.EvenerThread{AskPending: true, PendingQuestion: &appwire.PendingQuestion{Question: "Which datastore?", Options: []string{"Postgres", "SQLite"}, Count: 2}},
+	}})
+	want := &hubapi.NavigationQuestion{Text: "Which datastore?", Options: []string{"Postgres", "SQLite"}, Count: 2}
+	if row := navigationProjectedSummary(t, projection, "host-a:asking"); !row.AskPending || !reflect.DeepEqual(row.Question, want) {
+		t.Fatalf("remote row = ask %v, question %+v; want %+v", row.AskPending, row.Question, want)
+	}
+}
+
+func unusedRemoteHostClient(context.Context, string) (*appwire.Client, error) {
+	return nil, errors.New("remote host client is not used in this test")
+}
+
+func TestNewHubSourceRegistryRegistersRemoteHosts(t *testing.T) {
+	registry := newHubSourceRegistry(hubcore.WebConfig{
+		Roster: hubcore.NewRosterWithEntries(),
+		RemoteHosts: []hostreg.Host{
+			{Name: "h1", SSH: "h1.example"},
+			{Name: "h2", SSH: "h2.example"},
+		},
+		RemoteHostClient: unusedRemoteHostClient,
+	})
+	for _, id := range []string{"local", "h1", "h2"} {
+		if _, ok := registry.Source(id); !ok {
+			t.Errorf("source %q not registered", id)
+		}
+	}
+}
+
+func TestNewHubSourceRegistryWithoutHostsOnlyLocal(t *testing.T) {
+	registry := newHubSourceRegistry(hubcore.WebConfig{Roster: hubcore.NewRosterWithEntries()})
+	if _, ok := registry.Source("local"); !ok {
+		t.Fatal("local source not registered")
+	}
+	if _, ok := registry.Source("h1"); ok {
+		t.Fatal("h1 registered without configured hosts")
+	}
+}
+
+// A registry built without a roster has no local source at all: the hub always
+// wires one (main.go), and a lookup of a local ref must fail as "source not
+// found" rather than find a source that lists nothing. Remote hosts do not
+// depend on the local roster, so a configured one is still registered.
+func TestNewHubSourceRegistryWithoutARosterRegistersOnlyRemoteHosts(t *testing.T) {
+	registry := newHubSourceRegistry(hubcore.WebConfig{
+		RemoteHosts:      []hostreg.Host{{Name: "h1", SSH: "h1.example"}},
+		RemoteHostClient: unusedRemoteHostClient,
+	})
+	if _, ok := registry.Source("local"); ok {
+		t.Fatal("local source registered without a roster")
+	}
+	if _, ok := registry.Source("h1"); !ok {
+		t.Fatal("h1 not registered although it is configured")
+	}
+}
+
+func TestNewHubSourceRegistryEmptyRefDefaultsLocal(t *testing.T) {
+	registry := newHubSourceRegistry(hubcore.WebConfig{
+		Roster:           hubcore.NewRosterWithEntries(),
+		RemoteHosts:      []hostreg.Host{{Name: "h1", SSH: "h1.example"}},
+		RemoteHostClient: unusedRemoteHostClient,
+	})
+	source, err := sourceForThread(registry, "", "")
+	if err != nil {
+		t.Fatalf("sourceForThread: %v", err)
+	}
+	if source.ID() != "local" {
+		t.Fatalf("empty-ref default source = %q, want local", source.ID())
+	}
+	host, err := sourceForThread(registry, "h1:session", "")
+	if err != nil {
+		t.Fatalf("sourceForThread(host ref): %v", err)
+	}
+	if host.ID() != "h1" {
+		t.Fatalf("host ref source = %q, want h1", host.ID())
+	}
+}
+
+func TestNewHubSourceRegistrySkipsHostsWithoutClient(t *testing.T) {
+	var registry *appsource.Registry
+	diagnostic := captureHubStderr(t, func() {
+		registry = newHubSourceRegistry(hubcore.WebConfig{
+			RemoteHosts: []hostreg.Host{
+				{Name: "h1", SSH: "h1.example"},
+				{Name: "h2", SSH: "h2.example"},
+			},
+		})
+	})
+
+	if _, ok := registry.Source("h1"); ok {
+		t.Fatal("h1 registered without a remote host client")
+	}
+	if !strings.Contains(diagnostic, "h1") || !strings.Contains(diagnostic, "h2") {
+		t.Fatalf("diagnostic = %q, want it to name both skipped hosts", diagnostic)
+	}
+}
+
+// A plain (non-subscribe) thread/read starts a relay for a remote hub source,
+// exactly as it does for the local daemon: the hub's default relay policy is
+// true and 05b implements SubscribeThread, so the relay's attach is a real
+// subscription the source can retire. 05a overrode both answers to false only
+// while SubscribeThread was staged, which would have discarded every read.
+func TestRemoteHubSourceRelaysPlainThreadRead(t *testing.T) {
+	source := appsource.NewRemoteHubSource("h1", nil, unusedRemoteHostClient)
+	if !relayOnThreadRead(source) {
+		t.Fatal("RemoteHubSource does not relay a plain thread read; SubscribeThread is implemented and owns the subscription")
+	}
+	if !sourceSupportsThreadRelay(source) {
+		t.Fatal("RemoteHubSource reports no relay fan-out; a subscribed read would never reach SubscribeThread")
+	}
+}
+
+func TestRemoteHubSourceWireMethodsInHubCatalog(t *testing.T) {
+	hubMethods := map[string]bool{}
+	for _, name := range appwire.CatalogMethodNames(appwire.ScopeHub) {
+		hubMethods[name] = true
+	}
+	for _, method := range []string{
+		appwire.MethodThreadList,
+		appwire.MethodThreadRead,
+		appwire.MethodThreadTurnsList,
+		appwire.MethodModelList,
+	} {
+		if !hubMethods[method] {
+			t.Errorf("wire method %q is not in CatalogMethodNames(ScopeHub)", method)
+		}
+	}
+}
+
+// runMain builds one registry entry per validated [[hosts]] entry and hands the
+// same slice to the web config as RemoteHosts (one source per host), so this
+// mapping is the only place a configured field can be lost before either
+// consumer sees it. This asserts every field on purpose, the way config_test.go
+// pins the validation round-trip: a field added to HostConfig or hostreg.Host
+// but not to the mapping would otherwise reach sshconn zeroed — a non-default
+// ConfigPath would make the bridge attach with the wrong hub.toml, and a
+// non-default Addr would make the restart/health probes address the default
+// listener instead of the configured one.
+func TestHostRegistryEntriesCarryEveryHostField(t *testing.T) {
+	want := hostreg.Host{
+		Name:       "alpha",
+		SSH:        "alpha.example",
+		User:       "deploy",
+		EvenerPath: "/opt/evener/bin/evener",
+		ConfigPath: "/etc/evener/alpha-hub.toml",
+		Addr:       "127.0.0.1:9280",
+		Roots:      []string{"/srv/one", "/srv/two"},
+	}
+	cfg := Config{Hosts: []HostConfig{{
+		Name:       want.Name,
+		SSH:        want.SSH,
+		User:       want.User,
+		EvenerPath: want.EvenerPath,
+		ConfigPath: want.ConfigPath,
+		Addr:       want.Addr,
+		Roots:      want.Roots,
+	}}}
+
+	entries := hostRegistryEntries(loadedConfig{Config: cfg})
+	if len(entries) != 1 || !reflect.DeepEqual(entries[0], want) {
+		t.Fatalf("hostRegistryEntries() = %+v, want [%+v]", entries, want)
+	}
+
+	// The registry main.go hands to sshconn.New must store the same values.
+	registry, err := hostreg.New(hostRegistryEntries(loadedConfig{Config: cfg}))
+	if err != nil {
+		t.Fatalf("hostreg.New(hostRegistryEntries(loadedConfig{Config: cfg})): %v", err)
+	}
+	registered, ok := registry.Get("alpha")
+	if !ok {
+		t.Fatal("alpha missing from the registry built from the config")
+	}
+	// The differences from the configured literal are exactly the fields the
+	// registry owns: Add stamps the insert generation, and (registry spec 08 §1)
+	// mints the incarnation id and the first presence epoch beside it, so a
+	// byte-identical re-add of the name is a different identity. Everything else
+	// must round-trip unchanged, and the minted pair itself must have the
+	// shape the spec pins.
+	if len(registered.IncarnationID) != 36 {
+		t.Fatalf("registry.Get(alpha).IncarnationID = %q, want a minted 36-byte incarnation id", registered.IncarnationID)
+	}
+	if registered.PresenceEpoch != 1 {
+		t.Fatalf("registry.Get(alpha).PresenceEpoch = %d, want the first presence value 1", registered.PresenceEpoch)
+	}
+	want.Generation = 1
+	want.IncarnationID = registered.IncarnationID
+	want.PresenceEpoch = registered.PresenceEpoch
+	if !reflect.DeepEqual(registered, want) {
+		t.Fatalf("registry.Get(%q) = %+v, want %+v", "alpha", registered, want)
 	}
 }

@@ -18,8 +18,14 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/appwire/appwiretest"
+	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/apptranscript"
+	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/internal/testperm"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/internal/transcriptindex"
@@ -1719,5 +1725,567 @@ func TestDetachedRepairLoggingKeepsTheSinkTheRegistryWasArmedWith(t *testing.T) 
 		if !strings.Contains(line, base) {
 			t.Fatalf("repair log = %q, want every line naming %s", string(logged), base)
 		}
+	}
+}
+
+// shellRound describes one assistant round in a seeded transcript: a shell call
+// and its result — the exit code the result carries, and whether the result
+// itself errored. A nonzero exit ALONE is not a failure, so the count moves
+// only on isError.
+type shellRound struct {
+	exitCode int64
+	isError  bool
+}
+
+// seedPastSessionWithShellExits writes a real transcript of shell calls with
+// the given exit codes, plus a meta. divergenceTurn > 0 makes it a fork child
+// whose entries before that ordinal are the inherited parent prefix.
+//
+// The id is minted rather than passed in: PastIndex.Rebuild silently drops any
+// session whose id fails identifier.ValidateSessionID.
+func seedPastSessionWithShellExits(t testing.TB, divergenceTurn int, rounds []shellRound) (hubcore.WebConfig, hubcore.PastEntry) {
+	t.Helper()
+	now := time.Unix(1700000000, 0).UTC()
+	meta := schema.SessionMeta{
+		ProfileID: "anthropic", Model: "claude-opus-4-5",
+		CreatedAt: now, UpdatedAt: now, TurnCount: len(rounds) * 2,
+		EnvInfo:        schema.EnvironmentInfo{WorkingDir: "/tmp/project"},
+		DivergenceTurn: divergenceTurn,
+	}
+	if divergenceTurn > 0 {
+		meta.ParentSessionID = identifier.MustNewSessionID()
+	}
+	idx, sessionID, _ := seedPastProjectState(t, "project-failures", "", meta, func(stateDir, sessionID string) {
+		w, err := transcript.NewWriter(filepath.Join(stateDir, "sessions", sessionID+".transcript.jsonl"), transcript.Header{
+			SessionID: sessionID, CreatedAt: now, ProfileID: "anthropic", Model: "claude-opus-4-5",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Fixture, not a durability test: batch the writes so seeding does not pay
+		// one fsync per Append.
+		w.SyncInterval = time.Hour
+		for i, round := range rounds {
+			id := "call_" + string(rune('a'+i%26))
+			state, err := json.Marshal(map[string]any{"exit_code": round.exitCode})
+			if err != nil {
+				t.Fatal(err)
+			}
+			announce := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{
+				Kind:     llm.ContentToolCall,
+				ToolCall: &llm.ToolCallData{ID: id, Name: "shell", Arguments: json.RawMessage(`{"command":"go test ./..."}`)},
+			}}}
+			results := llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{{
+				Kind:       llm.ContentToolResult,
+				ToolResult: &llm.ToolResultData{ToolCallID: id, Name: "shell", Content: "output", ToolState: state, IsError: round.isError},
+			}}}
+			if _, err := w.Record(schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("run it")}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.Record(schema.Turn{Kind: schema.TurnAssistant, Message: announce}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.Record(schema.Turn{Kind: schema.TurnToolResults, Message: results}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		indexPastTranscriptForTest(t, stateDir, sessionID)
+	})
+	entry, ok := idx.Find(sessionID)
+	if !ok {
+		t.Fatalf("past index did not find seeded session %s", sessionID)
+	}
+	return hubcore.WebConfig{Past: idx}, entry
+}
+
+// A reader cannot tell whether a session contained a failure without scrolling
+// all of it. The read path reports the count the session's own chrome can
+// state.
+func TestPastThreadRead_ReportsTheFailedToolCallCountFromTheFullTranscript(t *testing.T) {
+	// Two nonzero exits alone (not failures) and one errored result (a failure):
+	// the count is the errored one, never the exit codes.
+	cfg, entry := seedPastSessionWithShellExits(t, 0, []shellRound{{exitCode: 0}, {exitCode: 1}, {isError: true}, {exitCode: 127}, {exitCode: 0}})
+
+	thread := readSeededThread(t, cfg, entry)
+
+	if thread.Evener.FailedToolCalls == nil {
+		t.Fatal("thread.Evener.FailedToolCalls = nil, want the full-transcript count")
+	}
+	if got := *thread.Evener.FailedToolCalls; got != 1 {
+		t.Fatalf("thread.Evener.FailedToolCalls = %d, want 1 (the errored result, not the two exit codes)", got)
+	}
+}
+
+// A clean session reports a REAL zero, not an absence. The distinction is the
+// whole reason the field is a pointer: the client renders zero as nothing, but
+// a future surface that wants to say "nothing failed" must be able to tell
+// "measured, none" from "nobody counted".
+func TestPastThreadRead_ReportsZeroForASessionWhereNothingFailed(t *testing.T) {
+	cfg, entry := seedPastSessionWithShellExits(t, 0, []shellRound{{exitCode: 0}, {exitCode: 0}, {exitCode: 0}})
+
+	thread := readSeededThread(t, cfg, entry)
+
+	if thread.Evener.FailedToolCalls == nil {
+		t.Fatal("thread.Evener.FailedToolCalls = nil, want a measured 0 for a clean session")
+	}
+	if got := *thread.Evener.FailedToolCalls; got != 0 {
+		t.Fatalf("thread.Evener.FailedToolCalls = %d, want 0", got)
+	}
+}
+
+// A fork child's transcript opens with a verbatim copy of the parent's prefix.
+// Those failures were the parent's; attributing them to the child is the same
+// bug DivergenceTurn already prevents for tokens.
+func TestPastThreadRead_ForkFailureCountExcludesTheInheritedParentPrefix(t *testing.T) {
+	// Rounds 1-2 (entries 1-6: user+announce+results each) are the parent's;
+	// the child's own history starts at entry 7.
+	cfg, entry := seedPastSessionWithShellExits(t, 7, []shellRound{{isError: true}, {isError: true}, {isError: true}})
+
+	thread := readSeededThread(t, cfg, entry)
+
+	if thread.Evener.FailedToolCalls == nil {
+		t.Fatal("thread.Evener.FailedToolCalls = nil, want the child's own count")
+	}
+	if got := *thread.Evener.FailedToolCalls; got != 1 {
+		t.Fatalf("thread.Evener.FailedToolCalls = %d, want 1 (the parent's two failures are not the child's)", got)
+	}
+}
+
+// A legacy format_version 1 transcript is unreadable, so the count is UNKNOWN
+// and stays absent — and the rest of the thread still projects. Reporting a
+// comforting 0 for a session nobody can read is the exact misreading this
+// count exists to prevent.
+func TestPastThreadRead_LegacyTranscriptLeavesTheFailureCountAbsent(t *testing.T) {
+	cfg, entry := seedPastSessionWithShellExits(t, 0, []shellRound{{isError: true}})
+	path := filepath.Join(entry.StateDir, "sessions", entry.Row().ID+".transcript.jsonl")
+	if err := os.WriteFile(path, []byte(`{"kind":"header","format_version":1}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	thread := readSeededThread(t, cfg, entry)
+
+	if thread.Evener.FailedToolCalls != nil {
+		t.Fatalf("thread.Evener.FailedToolCalls = %d, want absent for an unreadable transcript", *thread.Evener.FailedToolCalls)
+	}
+	if thread.ID != entry.Row().ID {
+		t.Fatalf("thread.ID = %q, want the rest of the projection intact", thread.ID)
+	}
+}
+
+func TestPastThreadRead_MissingTranscriptLeavesTheFailureCountAbsent(t *testing.T) {
+	cfg, entry := seedPastSessionWithShellExits(t, 0, []shellRound{{isError: true}})
+	if err := os.Remove(filepath.Join(entry.StateDir, "sessions", entry.Row().ID+".transcript.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+
+	thread := readSeededThread(t, cfg, entry)
+
+	if thread.Evener.FailedToolCalls != nil {
+		t.Fatalf("thread.Evener.FailedToolCalls = %d, want absent when the transcript is gone", *thread.Evener.FailedToolCalls)
+	}
+}
+
+// A windowed thread/read can omit older items, so the derived failure count
+// must come from the full transcript and must not move with the window the
+// response returns.
+func TestPastThreadRead_FailureCountIsIndependentOfTheTurnWindow(t *testing.T) {
+	cfg, entry := seedPastSessionWithShellExits(t, 0, []shellRound{{exitCode: 1}, {isError: true}, {exitCode: 1}, {isError: true}, {exitCode: 1}})
+
+	resp, ok := requirePastThreadReadResponse(t, cfg, appwire.ThreadReadParams{
+		Ref: "local:" + entry.Row().ID, IncludeTurns: true, ItemLimit: 1,
+	})
+	if !ok {
+		t.Fatalf("past thread %s not found", entry.Row().ID)
+	}
+
+	if resp.OlderCursor == "" {
+		t.Fatal("OlderCursor is empty; the fixture must actually truncate for this test to mean anything")
+	}
+	if resp.Thread.Evener.FailedToolCalls == nil {
+		t.Fatal("thread.Evener.FailedToolCalls = nil on a windowed read, want the full-transcript count")
+	}
+	if got := *resp.Thread.Evener.FailedToolCalls; got != 2 {
+		t.Fatalf("windowed read reported %d failures, want 2 (the whole transcript's errored results, not the window's)", got)
+	}
+}
+
+// The thread-list and transcript-target sweeps run this projector once per
+// session in the state dir. A transcript scan per entry there costs a read of
+// every transcript on disk, so the sweep path must stay off it and report
+// absent instead.
+func TestPastEntryThread_DoesNotDeriveTheFailureCountOnTheListSweepPath(t *testing.T) {
+	cfg, entry := seedPastSessionWithShellExits(t, 0, []shellRound{{isError: true}, {isError: true}})
+
+	thread, err := pastEntryThread(context.Background(), cfg, entry, pastThreadMeta(t, entry), false)
+	if err != nil {
+		t.Fatalf("pastEntryThread: %v", err)
+	}
+
+	if thread.Evener.FailedToolCalls != nil {
+		t.Fatalf("sweep projector reported %d failures; it must not scan transcripts", *thread.Evener.FailedToolCalls)
+	}
+}
+
+func TestPastThreadListDoesNotDiscoverSkills(t *testing.T) {
+	cfg, entry := seedPastSessionWithSkillFixtures(t)
+	var calls int
+	previous := discoverPastThreadSkillCatalog
+	discoverPastThreadSkillCatalog = func(schema.SessionMeta) pastThreadSkillCatalog {
+		calls++
+		return pastThreadSkillCatalog{Skills: []appwire.EvenerSkillInfo{{Name: "unexpected"}}}
+	}
+	t.Cleanup(func() { discoverPastThreadSkillCatalog = previous })
+
+	if _, err := pastEntryThread(context.Background(), cfg, entry, pastThreadMeta(t, entry), false); err != nil {
+		t.Fatal(err)
+	}
+	sources := appsource.NewRegistry()
+	live := appwire.Thread{ID: "live", SessionID: "live", Source: "fixture", Evener: appwire.EvenerThread{Ref: "fixture:live"}}
+	sources.Add(&listThreadSource{id: "fixture", thread: live, relayLifecycleSource: relayLifecycleSource{thread: live}})
+	if _, err := hubThreadList(context.Background(), cfg, sources, appwire.ThreadListParams{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hubThreadTranscriptList(context.Background(), cfg, sources, appwire.ThreadTranscriptListParams{Ref: "fixture:live"}); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 {
+		t.Fatalf("thread/navigation sweep made %d cold skill-discovery calls, want 0", calls)
+	}
+}
+
+func TestPastThreadTurnsListDoesNotDiscoverSkills(t *testing.T) {
+	cfg, entry := seedPastSessionWithSkillFixtures(t)
+	var calls int
+	previous := discoverPastThreadSkillCatalog
+	discoverPastThreadSkillCatalog = func(schema.SessionMeta) pastThreadSkillCatalog {
+		calls++
+		return pastThreadSkillCatalog{Skills: []appwire.EvenerSkillInfo{{Name: "unexpected"}}}
+	}
+	t.Cleanup(func() { discoverPastThreadSkillCatalog = previous })
+
+	_, ok, err := pastThreadTurnsList(context.Background(), cfg, appwire.ThreadTurnsListParams{Ref: "local:" + entry.Row().ID, ItemLimit: 1})
+	if err != nil || !ok {
+		t.Fatalf("pastThreadTurnsList = %v, %v", err, ok)
+	}
+	if calls != 0 {
+		t.Fatalf("turn-page sweep made %d cold skill-discovery calls, want 0", calls)
+	}
+}
+
+func TestMergePastThreadForReadKeepsLiveDiagnostics(t *testing.T) {
+	cfg, entry := seedPastSessionWithSkillFixtures(t)
+	var calls int
+	previous := discoverPastThreadSkillCatalog
+	discoverPastThreadSkillCatalog = func(schema.SessionMeta) pastThreadSkillCatalog {
+		calls++
+		return pastThreadSkillCatalog{Skills: []appwire.EvenerSkillInfo{{Name: "unexpected"}}}
+	}
+	t.Cleanup(func() { discoverPastThreadSkillCatalog = previous })
+	liveDiagnostics := &appwire.EvenerDiagnostics{Tools: []appwire.EvenerToolInfo{{Name: "live-tool"}}}
+	got, err := mergePastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + entry.Row().ID}, appwire.Thread{
+		ID: entry.Row().ID, SessionID: entry.Row().ID, Evener: appwire.EvenerThread{Diagnostics: liveDiagnostics},
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Evener.Diagnostics != liveDiagnostics || len(got.Evener.Diagnostics.Skills) != 0 || len(got.Evener.Diagnostics.Tools) != 1 {
+		t.Fatalf("live diagnostics were replaced or changed: %+v", got.Evener.Diagnostics)
+	}
+	if calls != 0 {
+		t.Fatalf("live diagnostics caused %d discarded discovery calls, want 0", calls)
+	}
+}
+
+func TestMergePastThreadForReadUsesPastDiagnosticsWhenLiveAbsent(t *testing.T) {
+	cfg, entry := seedPastSessionWithSkillFixtures(t)
+	got, err := mergePastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + entry.Row().ID}, appwire.Thread{
+		ID: entry.Row().ID, SessionID: entry.Row().ID,
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Evener.Diagnostics == nil || !hasSkill(got.Evener.Diagnostics.Skills, "project-skill") {
+		t.Fatalf("past diagnostics were not copied: %+v", got.Evener.Diagnostics)
+	}
+}
+
+// A saved session's metadata file can become unreadable while its transcript
+// and index stay readable. The roster still offers the session from its
+// resident row, so the read must serve the turns from the index and omit only
+// the fields and totals the missing metadata carried.
+func TestSavedReadServesTurnsWhenTheMetaFileIsUnreadable(t *testing.T) {
+	cfg, entry, _ := seedIndexedPastSession(t,
+		schema.NewTurn(schema.TurnUserInput, llm.User("fixture-question")),
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("fixture-answer")),
+	)
+	meta, err := schema.LoadSessionMeta(entry.StateDir, entry.Row().ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.VisionModel = "fixture-vision"
+	meta.CumulativeUsage = schema.CumulativeUsage{InputTokens: 7, OutputTokens: 5, TotalTokens: 12}
+	const savedNote = "Saved: keep this."
+	writeReflectedHumanNoteSnapshot(t, entry.StateDir, entry.Row().ID, "degraded-note", savedNote)
+	scratchBase := testfs.CanonicalTempDir(t)
+	meta.ScratchTempDir = scratchBase
+	scratchDir := scratchTreePath(scratchBase, entry.Row().ID, entry.Row().ID)
+	if err := os.MkdirAll(scratchDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.SaveSessionMeta(entry.StateDir, meta); err != nil {
+		t.Fatal(err)
+	}
+	// Re-index the saved revision so the resident row carries the scratch
+	// identity it recorded, the way a stopped session's scan sees it.
+	if _, err := cfg.Past.Rebuild(); err != nil {
+		t.Fatal(err)
+	}
+	hub, _ := newHubRPCTestServerWithWeb(t, cfg)
+	t.Cleanup(hub.Close)
+	client := dialHubRPCInitialized(t, hub)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	params := appwire.ThreadReadParams{Ref: "local:" + entry.Row().ID, IncludeTurns: true, ItemLimit: 1}
+	// The intact read proves the seeded metadata reaches the wire, so the
+	// second read's assertions below can tell a degraded answer from a
+	// fabricated one.
+	healthy, err := client.ThreadRead(ctx, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if healthy.Thread.Evener.VisionModel != "fixture-vision" {
+		t.Fatalf("healthy read VisionModel = %q, want the seeded value", healthy.Thread.Evener.VisionModel)
+	}
+	if healthy.Thread.Evener.Usage == nil {
+		t.Fatal("healthy read dropped the metadata's cumulative usage")
+	}
+	if healthy.Thread.Evener.HumanNote != savedNote {
+		t.Fatalf("healthy read HumanNote = %q, want the saved note", healthy.Thread.Evener.HumanNote)
+	}
+	if healthy.Thread.Evener.ScratchDir != scratchDir {
+		t.Fatalf("healthy read ScratchDir = %q, want the retained directory %q", healthy.Thread.Evener.ScratchDir, scratchDir)
+	}
+	metaPath := filepath.Join(entry.StateDir, "sessions", entry.Row().ID+".meta.json")
+	if err := os.WriteFile(metaPath, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	degraded, err := client.ThreadRead(ctx, params)
+	if err != nil {
+		t.Fatalf("saved read with an unreadable metadata file must still serve the transcript: %v", err)
+	}
+	if len(degraded.Thread.Turns) == 0 {
+		t.Fatal("degraded read served no turns from the readable index")
+	}
+	if degraded.Thread.Evener.ArtifactsDir != healthy.Thread.Evener.ArtifactsDir || degraded.Thread.Evener.ArtifactsDir == "" {
+		t.Fatalf("degraded read ArtifactsDir = %q, want the healthy read's %q", degraded.Thread.Evener.ArtifactsDir, healthy.Thread.Evener.ArtifactsDir)
+	}
+	if degraded.Thread.Evener.ScratchDir != healthy.Thread.Evener.ScratchDir {
+		t.Fatalf("degraded read ScratchDir = %q, want the healthy read's %q", degraded.Thread.Evener.ScratchDir, healthy.Thread.Evener.ScratchDir)
+	}
+	if degraded.Thread.Evener.HumanNote != healthy.Thread.Evener.HumanNote {
+		t.Fatalf("degraded read HumanNote = %q, want the healthy read's %q", degraded.Thread.Evener.HumanNote, healthy.Thread.Evener.HumanNote)
+	}
+	if degraded.Thread.Evener.VisionModel != "" {
+		t.Fatalf("degraded read fabricated metadata-derived VisionModel %q", degraded.Thread.Evener.VisionModel)
+	}
+	if degraded.Thread.Evener.Usage != nil {
+		t.Fatalf("degraded read fabricated metadata-derived usage %+v", degraded.Thread.Evener.Usage)
+	}
+}
+
+// The transcript-target picker answers a saved session from its resident row,
+// so an unreadable metadata file must not drop the session's targets.
+func TestTranscriptTargetsServeWhenTheMetaFileIsUnreadable(t *testing.T) {
+	cfg, entry, _ := seedIndexedPastSession(t,
+		schema.NewTurn(schema.TurnUserInput, llm.User("fixture-question")),
+	)
+	sessionID := entry.Row().ID
+	metaPath := filepath.Join(entry.StateDir, "sessions", sessionID+".meta.json")
+	if err := os.WriteFile(metaPath, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hub, _ := newHubRPCTestServerWithWeb(t, cfg)
+	t.Cleanup(hub.Close)
+	client := dialHubRPCInitialized(t, hub)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	resp, err := appwiretest.ThreadTranscriptList(ctx, client, appwire.ThreadTranscriptListParams{Ref: "local:" + sessionID})
+	if err != nil {
+		t.Fatalf("transcript targets with an unreadable metadata file: %v", err)
+	}
+	wantRef := "local:" + sessionID
+	if len(resp.Data) == 0 || resp.Data[0].Ref != wantRef {
+		t.Fatalf("transcript targets = %+v, want the saved session's root target %q", resp.Data, wantRef)
+	}
+}
+
+// The artifacts root resolves from the indexed session and its state
+// directory, not from the metadata file, so a returned list row keeps the
+// directory its documents are served from when the metadata cannot be read.
+func TestThreadListKeepsTheArtifactsDirWhenTheMetaFileIsUnreadable(t *testing.T) {
+	cfg, entry, _ := seedIndexedPastSession(t,
+		schema.NewTurn(schema.TurnUserInput, llm.User("fixture-question")),
+	)
+	const savedNote = "Saved: keep this."
+	writeReflectedHumanNoteSnapshot(t, entry.StateDir, entry.Row().ID, "degraded-note", savedNote)
+	hub, _ := newHubRPCTestServerWithWeb(t, cfg)
+	t.Cleanup(hub.Close)
+	client := dialHubRPCInitialized(t, hub)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	listRow := func(label string) appwire.Thread {
+		t.Helper()
+		var resp appwire.ThreadListResponse
+		if err := client.Request(ctx, appwire.MethodThreadList, appwire.ThreadListParams{Limit: 10}, &resp); err != nil {
+			t.Fatalf("%s thread/list: %v", label, err)
+		}
+		for _, thread := range resp.Data {
+			if thread.ID == entry.Row().ID {
+				return thread
+			}
+		}
+		t.Fatalf("%s thread/list did not return the saved session %q", label, entry.Row().ID)
+		return appwire.Thread{}
+	}
+	healthy := listRow("healthy")
+	if healthy.Evener.ArtifactsDir == "" {
+		t.Fatal("healthy row lost the artifacts dir")
+	}
+	if healthy.Evener.HumanNote != savedNote {
+		t.Fatalf("healthy row HumanNote = %q, want the saved note", healthy.Evener.HumanNote)
+	}
+	metaPath := filepath.Join(entry.StateDir, "sessions", entry.Row().ID+".meta.json")
+	if err := os.WriteFile(metaPath, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	degraded := listRow("degraded")
+	if degraded.Evener.ArtifactsDir != healthy.Evener.ArtifactsDir {
+		t.Fatalf("degraded row ArtifactsDir = %q, want the healthy row's %q", degraded.Evener.ArtifactsDir, healthy.Evener.ArtifactsDir)
+	}
+	if degraded.Evener.HumanNote != healthy.Evener.HumanNote {
+		t.Fatalf("degraded row HumanNote = %q, want the healthy row's %q", degraded.Evener.HumanNote, healthy.Evener.HumanNote)
+	}
+}
+
+// hubDecodedTurn writes a turn as the daemon persists it and reads it back the
+// way the hub's reload path does, so a test asserting on the result is
+// asserting on what a returning reader actually gets.
+func hubDecodedTurn(t *testing.T, persisted schema.Turn) schema.Turn {
+	t.Helper()
+	raw, err := json.Marshal(transcript.Entry{Kind: "entry", Seq: 1, Turn: persisted})
+	if err != nil {
+		t.Fatalf("marshal entry: %v", err)
+	}
+	turn, ok := decodeTranscriptTurn(raw)
+	if !ok {
+		t.Fatalf("hub decode rejected the entry:\n%s", raw)
+	}
+	return turn
+}
+
+func replayedTurnItem(t *testing.T, persisted schema.Turn) appwire.ThreadItem {
+	t.Helper()
+	items := appItemsFromReplayTurn("turn_1", 1, hubDecodedTurn(t, persisted), apptranscript.NewToolCallRegistry())
+	if len(items) != 1 {
+		t.Fatalf("items = %+v, want exactly one", items)
+	}
+	return items[0]
+}
+
+// Reload must retain a failure's structured diagnostic alongside its text.
+func TestReplayTurnCarriesFailureDiagnostic(t *testing.T) {
+	persisted := schema.NewTurn(schema.TurnFailure, llm.System("provider error: access denied"))
+	persisted.Error = &schema.TurnFailureInfo{
+		Message: "provider error: access denied",
+		Source:  "provider",
+		Title:   "Access denied",
+		Hint:    "check the API key",
+		Cause:   &schema.TurnFailureCause{Kind: "provider", Provider: "openai", Model: "gpt-5.2", Status: 403},
+	}
+	got := hubDecodedTurn(t, persisted)
+
+	if got.Kind != schema.TurnFailure {
+		t.Fatalf("Kind = %q, want %q", got.Kind, schema.TurnFailure)
+	}
+	if got.Error == nil {
+		t.Fatal("Error is nil: the failure diagnostic did not survive the transcript round trip")
+	}
+	if got.Error.Message != persisted.Error.Message {
+		t.Errorf("Error.Message = %q, want %q", got.Error.Message, persisted.Error.Message)
+	}
+	if got.Error.Source != persisted.Error.Source || got.Error.Title != persisted.Error.Title || got.Error.Hint != persisted.Error.Hint {
+		t.Errorf("Error source/title/hint = %q/%q/%q, want the persisted diagnostic", got.Error.Source, got.Error.Title, got.Error.Hint)
+	}
+	if got.Error.Cause == nil {
+		t.Fatal("Error.Cause is nil: the structured cause did not survive the transcript round trip")
+	}
+	if got.Error.Cause.Kind != "provider" || got.Error.Cause.Provider != "openai" || got.Error.Cause.Model != "gpt-5.2" || got.Error.Cause.Status != 403 {
+		t.Errorf("Error.Cause = %+v", got.Error.Cause)
+	}
+}
+
+func TestReplayedFailureProjectsFailedItem(t *testing.T) {
+	const message = "provider error: access denied"
+	persisted := schema.NewTurn(schema.TurnFailure, llm.System(message))
+	persisted.Error = &schema.TurnFailureInfo{Message: message}
+
+	item := replayedTurnItem(t, persisted)
+	if item.Status != appwire.TurnStatusFailed {
+		t.Errorf("Status = %q, want %q", item.Status, appwire.TurnStatusFailed)
+	}
+	if item.EventKind != appwire.ThreadItemEventKindError {
+		t.Errorf("EventKind = %q, want %q", item.EventKind, appwire.ThreadItemEventKindError)
+	}
+	if item.Error != persisted.Error.Message {
+		t.Errorf("Error = %q, want %q", item.Error, persisted.Error.Message)
+	}
+}
+
+// Hook visibility on reload depends on the typed exit code.
+func TestReplayTurnCarriesHookExitCode(t *testing.T) {
+	persisted := schema.NewTurn(schema.TurnHookCompleted, llm.System("Stop hook my-plugin exit 3"))
+	persisted.Hook = &schema.HookInfo{
+		Event:      "Stop",
+		HookType:   "command",
+		Matcher:    "*",
+		PluginName: "my-plugin",
+		ExitCode:   3,
+		DurationMS: 12,
+	}
+	got := hubDecodedTurn(t, persisted)
+
+	if got.Kind != schema.TurnHookCompleted {
+		t.Fatalf("Kind = %q, want %q", got.Kind, schema.TurnHookCompleted)
+	}
+	if got.Hook == nil {
+		t.Fatal("Hook is nil: the hook detail did not survive the transcript round trip")
+	}
+	if got.Hook.ExitCode != 3 {
+		t.Errorf("Hook.ExitCode = %d, want 3", got.Hook.ExitCode)
+	}
+	if got.Hook.Event != "Stop" || got.Hook.PluginName != "my-plugin" {
+		t.Errorf("Hook = %+v, want the persisted detail", got.Hook)
+	}
+}
+
+// A hook that exited 0 must arrive as a present zero. Serialised away, the
+// reloaded item would carry no code and "Hook exits (normal only)" would hide
+// the clean hook it exists to show.
+func TestReplayedCleanHookKeepsItsZeroExit(t *testing.T) {
+	persisted := schema.NewTurn(schema.TurnHookCompleted, llm.System("SessionStart hook exit 0"))
+	persisted.Hook = &schema.HookInfo{Event: "SessionStart", ExitCode: 0}
+
+	item := replayedTurnItem(t, persisted)
+	if item.EventKind != appwire.ThreadItemEventKindHookCompleted {
+		t.Errorf("EventKind = %q, want %q", item.EventKind, appwire.ThreadItemEventKindHookCompleted)
+	}
+	if item.ExitCode == nil {
+		t.Fatal("ExitCode is nil after reload; the normal-only toggle would hide this clean hook")
+	}
+	if *item.ExitCode != 0 {
+		t.Errorf("ExitCode = %d, want 0", *item.ExitCode)
 	}
 }
