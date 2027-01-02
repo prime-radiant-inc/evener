@@ -159,15 +159,15 @@ func TestEnterWorktree_NonLocalEnvNoOps(t *testing.T) {
 	s := newSession(t)
 	s.mu.Lock()
 	s.env = &timeoutEnv{wd: "/tmp"}
-	before := s.worktreeCurrentPath
+	before := s.worktree.CurrentPath()
 	s.mu.Unlock()
 
 	s.enterWorktree("/tmp/somewhere", true)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.worktreeCurrentPath != before {
-		t.Errorf("enterWorktree with a non-local env mutated worktreeCurrentPath: got %q, want unchanged %q", s.worktreeCurrentPath, before)
+	if s.worktree.CurrentPath() != before {
+		t.Errorf("enterWorktree with a non-local env mutated worktreeCurrentPath: got %q, want unchanged %q", s.worktree.CurrentPath(), before)
 	}
 }
 

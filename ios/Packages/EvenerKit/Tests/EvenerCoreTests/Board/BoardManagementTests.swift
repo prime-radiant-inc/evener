@@ -460,6 +460,7 @@ struct BoardManagementTests {
         #expect(seeded.contains("local:removedChild"))
         #expect(seeded.contains("local:cleanupChild"))
         #expect(seeded.contains("local:parent"))
+        let revision = hub.downloadedHistoryRevision
 
         try await harness.connect()
         let pending = Task { try await hub.deleteSession("local:parent", includeChildren: true) }
@@ -477,6 +478,7 @@ struct BoardManagementTests {
         #expect(result.skipped.map(\.reason) == ["simulated cleanup failure", "a child target was not removed"])
 
         let remaining = await hub.savedConversations().map(\.ref)
+        #expect(hub.downloadedHistoryRevision != revision)
         #expect(!remaining.contains("local:removedChild"))
         #expect(remaining.contains("local:cleanupChild"))
         #expect(remaining.contains("local:parent"))

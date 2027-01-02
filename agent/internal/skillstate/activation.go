@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"iter"
 	"path/filepath"
 	"strings"
 
@@ -13,7 +12,6 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
-	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
 )
 
@@ -227,14 +225,17 @@ func DeliverExternal(lifecycle *schema.SkillLifecycleSnapshot, activation schema
 	lifecycle.Revision++
 }
 
-// PrepareSelectedInput prepares the skill activations a durable client input
-// selected, as ONE atomic group tied to the input's durable identity.
-// Catalog.ResolveExact pins the canonical identity the client named -- a bare
-// suffix or unknown name is a consumption-time failure, never a silent
-// retarget to a different collision winner. Route is supplied by the trusted
-// session caller. Preparation publishes no inventory, so a failure needs no
-// rollback.
-func (r *Runtime) PrepareSelectedInput(ctx context.Context, host Host, skillNames []string, inputID, clientMutationID, route string) (*Batch, error) {
+// ActivationAdmission holds one prepared batch entry staged into the runtime
+// lifecycle before metadata persistence and carrier publication.
+type ActivationAdmission struct {
+	Obligation schema.SkillDeliveryObligation
+	Carrier    schema.Turn
+	Duplicate  bool
+}
+
+// SelectedInvocations builds the deduplicated atomic invocation group for a
+// durable client selection. Caller holds the session lock.
+func (r *Runtime) SelectedInvocations(skillNames []string, inputID, clientMutationID, route string) ([]Invocation, error) {
 	if len(skillNames) == 0 {
 		return nil, nil
 	}
@@ -265,142 +266,109 @@ func (r *Runtime) PrepareSelectedInput(ctx context.Context, host Host, skillName
 			AtomicGroupID:    inputID,
 		})
 	}
-	return r.PrepareActivations(ctx, host, invocations)
+	return invocations, nil
 }
 
-// AdmitPreparedSelection admits one prepared selection whose input turn is
-// already durably recorded. A failure that left no durable obligation keeps
-// the batch in pendingAdmissions, where the next model request retries it
-// before building anything (AdmitPendingSelections). A failure whose
-// obligations DID reach disk is already recoverable at the next dispatch seam,
-// so it is not retained.
-func (r *Runtime) AdmitPreparedSelection(host Host, batch *Batch) {
-	if batch == nil {
-		return
-	}
-	if err := r.AdmitActivationBatch(host, batch); err != nil {
-		host.Lock()
-		if !batch.HasObligations(&r.lifecycle) {
-			r.pendingAdmissions = append(r.pendingAdmissions, batch)
-		}
-		host.Unlock()
-		host.EmitWarning("admitting a prepared skill selection failed", err)
+// QueuePendingIfUnobligated retains batch in the in-process retry queue when
+// none of its invocations reached durable obligations. Caller holds the session lock.
+func (r *Runtime) QueuePendingIfUnobligated(batch *Batch) {
+	if batch != nil && !batch.HasObligations(&r.lifecycle) {
+		r.pendingAdmissions = append(r.pendingAdmissions, batch)
 	}
 }
 
-// AdmitPendingSelections retries every prepared selection whose admission
-// never reached durable obligations, before the caller builds its request. A
-// persistent failure is returned so the whole request fails visibly instead of
-// being dispatched without the instructions the selection asked for, and the
-// batch stays pending for the next attempt.
-func (r *Runtime) AdmitPendingSelections(host Host) error {
-	host.Lock()
+// TakePendingAdmissions drains and returns the in-process retry queue.
+// Caller holds the session lock.
+func (r *Runtime) TakePendingAdmissions() []*Batch {
 	pending := r.pendingAdmissions
 	r.pendingAdmissions = nil
-	host.Unlock()
-	if len(pending) == 0 {
-		return nil
-	}
-	var failed []*Batch
-	var firstErr error
-	for _, batch := range pending {
-		if err := r.AdmitActivationBatch(host, batch); err != nil {
-			failed = append(failed, batch)
-			if firstErr == nil {
-				firstErr = err
-			}
-		}
-	}
+	return pending
+}
+
+// RequeuePendingAdmissions appends failed retry batches back onto the
+// in-process retry queue. Caller holds the session lock.
+func (r *Runtime) RequeuePendingAdmissions(failed []*Batch) {
 	if len(failed) > 0 {
-		host.Lock()
 		r.pendingAdmissions = append(r.pendingAdmissions, failed...)
-		host.Unlock()
 	}
-	return firstErr
 }
 
-// ReconcilePendingSelections re-drives user selections whose durable typed
-// input record survived but whose admission did not. It runs once at restore,
-// before any dispatch, over ALL decoded transcript entries. It reports whether
-// any carrier turn joined the history.
-func (r *Runtime) ReconcilePendingSelections(ctx context.Context, host Host, entries iter.Seq2[int, transcript.Entry]) bool {
-	host.Lock()
-	covered := CoveredSelections(&r.lifecycle)
-	host.Unlock()
-	covered.IncludeTranscript(entries)
-	appended := false
-	for _, entry := range entries {
-		invocations := covered.Missing(&entry.Turn)
-		if len(invocations) == 0 {
-			continue
-		}
-		historyBefore := len(host.HistoryCopy())
-		batch, err := r.PrepareActivations(ctx, host, invocations)
-		if err != nil {
-			host.EmitWarning("reconciling lost skill selection failed", err)
-			continue
-		}
-		r.AdmitPreparedSelection(host, batch)
-		appended = len(host.HistoryCopy()) > historyBefore || appended
-	}
-	return appended
-}
-
-// PrepareActivations reads complete sources and checks current controls.
-// It neither changes inventory/obligations nor persists or publishes success.
-func (r *Runtime) PrepareActivations(ctx context.Context, host Host, invocations []Invocation) (*Batch, error) {
-	batch := &Batch{Items: make([]Prepared, 0, len(invocations))}
-	for _, invocation := range invocations {
-		loaded, err := r.PrepareInvocation(ctx, host, invocation)
-		if err != nil {
-			return nil, err
-		}
-		rendered := skill.Render(loaded)
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		batch.Items = append(batch.Items, Prepared{Invocation: invocation, Loaded: loaded, Rendered: rendered})
-	}
-	return batch, nil
-}
-
-// PrepareInvocation resolves one invocation's exact source, reports the
-// catalog collision, refuses a skill this session cannot follow, and applies
-// the current invocation controls. It neither changes inventory nor persists.
-func (r *Runtime) PrepareInvocation(ctx context.Context, host Host, invocation Invocation) (skill.LoadedSkill, error) {
-	if err := ctx.Err(); err != nil {
-		return skill.LoadedSkill{}, err
-	}
+// ResolveInvocation resolves one invocation's descriptor and claims the
+// first-activation collision notice if one has not yet been emitted.
+// Caller holds the session lock.
+func (r *Runtime) ResolveInvocation(invocation Invocation) (Invocation, skill.Descriptor, *CollisionNotice, error) {
 	var descriptor skill.Descriptor
 	if source := invocation.Source; source != nil {
 		// A legacy name/body has no reliable declared identity or source. Never
 		// infer these from the current catalog or silently retarget a collision.
 		if source.Name == "" || source.DeclaredName == "" || source.Source == "" {
-			return skill.LoadedSkill{}, &ActivationError{Invocation: invocation, Code: "invalid_metadata", Err: errors.New("continuation requires recorded name, declared name and source")}
+			return invocation, skill.Descriptor{}, nil, &ActivationError{
+				Invocation: invocation,
+				Code:       "invalid_metadata",
+				Err:        errors.New("continuation requires recorded name, declared name and source"),
+			}
 		}
 		copiedSource := *source
 		invocation.Source = &copiedSource
-		descriptor = skill.Descriptor{CatalogName: source.Name, Meta: skill.SkillMeta{Name: source.DeclaredName, SkillFile: source.Source, Dir: filepath.Dir(source.Source)}}
-	} else {
-		host.Lock()
-		resolved, err := r.catalog.Resolve(invocation.Name)
-		host.Unlock()
-		if err != nil {
-			code := "source_missing"
-			var resolution *skill.ResolutionError
-			if errors.As(err, &resolution) && resolution.Kind == "ambiguous" {
-				code = "invalid_metadata"
-			}
-			return skill.LoadedSkill{}, &ActivationError{Invocation: invocation, Code: code, Err: err}
+		descriptor = skill.Descriptor{
+			CatalogName: source.Name,
+			Meta:        skill.SkillMeta{Name: source.DeclaredName, SkillFile: source.Source, Dir: filepath.Dir(source.Source)},
 		}
-		descriptor = resolved
+		return invocation, descriptor, nil, nil
 	}
-	// A genuine activation that resolves the name reports the catalog choice
-	// before any source read or control check can refuse it.
-	r.warnFirstCollision(host, invocation, descriptor)
-	// A skill this session cannot follow is refused before its source is
-	// read, on every route, whatever the source controls say.
-	if !host.SkillAvailable(descriptor.CatalogName) {
+	resolved, err := r.catalog.Resolve(invocation.Name)
+	if err != nil {
+		code := "source_missing"
+		var resolution *skill.ResolutionError
+		if errors.As(err, &resolution) && resolution.Kind == "ambiguous" {
+			code = "invalid_metadata"
+		}
+		return invocation, skill.Descriptor{}, nil, &ActivationError{Invocation: invocation, Code: code, Err: err}
+	}
+	return invocation, resolved, r.claimCollisionWarning(invocation, resolved), nil
+}
+
+func (r *Runtime) claimCollisionWarning(invocation Invocation, descriptor skill.Descriptor) *CollisionNotice {
+	if invocation.Source != nil {
+		return nil
+	}
+	switch invocation.Route {
+	case "model_tool", "user_slash", "user_selection":
+	default:
+		return nil
+	}
+	name := descriptor.CatalogName
+	collisions := r.collisions[name]
+	if len(collisions) == 0 {
+		return nil
+	}
+	winner := descriptor.Meta.SkillFile
+	var shadowed []string
+	seen := make(map[string]bool, len(collisions))
+	for _, diagnostic := range collisions {
+		if diagnostic.OtherSource == "" || diagnostic.OtherSource == winner || seen[diagnostic.OtherSource] {
+			continue
+		}
+		seen[diagnostic.OtherSource] = true
+		shadowed = append(shadowed, diagnostic.OtherSource)
+	}
+	if len(shadowed) == 0 || r.collisionWarned[name] {
+		return nil
+	}
+	if r.collisionWarned == nil {
+		r.collisionWarned = make(map[string]bool)
+	}
+	r.collisionWarned[name] = true
+	return &CollisionNotice{Name: name, Winner: winner, Shadowed: shadowed}
+}
+
+// LoadInvocation reads the invocation's complete source from disk after
+// verifying session availability. Must be called without holding the session lock.
+func LoadInvocation(ctx context.Context, invocation Invocation, descriptor skill.Descriptor, available bool) (skill.LoadedSkill, error) {
+	if err := ctx.Err(); err != nil {
+		return skill.LoadedSkill{}, err
+	}
+	if !available {
 		return skill.LoadedSkill{}, UnavailableActivationError(invocation, descriptor.CatalogName)
 	}
 	loaded, diagnostics, err := LoadInvocationSource(invocation, descriptor)
@@ -416,148 +384,73 @@ func (r *Runtime) PrepareInvocation(ctx context.Context, host Host, invocation I
 		}
 		return skill.LoadedSkill{}, &ActivationError{Invocation: invocation, Code: code, Err: err}
 	}
-	host.Lock()
-	authorized := Authorized(&r.lifecycle, loaded.Descriptor)
-	host.Unlock()
-	if !InvocationAllowed(invocation.Route, loaded.Descriptor.Controls, authorized) {
-		return skill.LoadedSkill{}, &ActivationError{Invocation: invocation, Code: "policy_denied", Err: errors.New("current invocation controls deny this route")}
-	}
 	return loaded, nil
 }
 
-// warnFirstCollision reports one warning for a catalog name the first time a
-// genuine model or user activation resolves it.
-func (r *Runtime) warnFirstCollision(host Host, invocation Invocation, descriptor skill.Descriptor) {
-	if invocation.Source != nil {
-		return
+// CheckInvocationPolicy verifies current invocation controls against the
+// runtime's source-bound user authorization. Caller holds the session lock.
+func (r *Runtime) CheckInvocationPolicy(invocation Invocation, loaded skill.LoadedSkill) error {
+	if !InvocationAllowed(invocation.Route, loaded.Descriptor.Controls, Authorized(&r.lifecycle, loaded.Descriptor)) {
+		return &ActivationError{Invocation: invocation, Code: "policy_denied", Err: errors.New("current invocation controls deny this route")}
 	}
-	switch invocation.Route {
-	case "model_tool", "user_slash", "user_selection":
-	default:
-		return
-	}
-	name := descriptor.CatalogName
-	collisions := r.collisions[name]
-	if len(collisions) == 0 {
-		return
-	}
-	winner := descriptor.Meta.SkillFile
-	var shadowed []string
-	seen := make(map[string]bool, len(collisions))
-	for _, diagnostic := range collisions {
-		if diagnostic.OtherSource == "" || diagnostic.OtherSource == winner || seen[diagnostic.OtherSource] {
-			continue
-		}
-		seen[diagnostic.OtherSource] = true
-		shadowed = append(shadowed, diagnostic.OtherSource)
-	}
-	if len(shadowed) == 0 {
-		return
-	}
-	host.Lock()
-	if r.collisionWarned[name] {
-		host.Unlock()
-		return
-	}
-	if r.collisionWarned == nil {
-		r.collisionWarned = make(map[string]bool)
-	}
-	r.collisionWarned[name] = true
-	host.Unlock()
-	host.EmitCollisionWarning(name, winner, shadowed)
+	return nil
 }
 
-// MintOperationID assigns the session's next lifecycle operation identity and
-// persists the counter BEFORE the identity can reach any durable carrier.
-func (r *Runtime) MintOperationID(host Host) (string, error) {
-	host.Lock()
-	id := MintOperationID(&r.lifecycle)
-	host.Unlock()
-	if err := host.SaveMeta(); err != nil {
-		host.EmitWarning("persisting skill operation identity failed", err)
-		return "", err
-	}
-	return id, nil
+// MintNextOperationID assigns the next lifecycle operation identity.
+// Caller holds the session lock and persists meta before exposing the ID.
+func (r *Runtime) MintNextOperationID() string {
+	return MintOperationID(&r.lifecycle)
 }
 
-// AdmitActivationBatch admits a prepared activation batch: each activation's
-// complete rendered instructions are recorded as a separately identifiable
-// typed context turn, and the pending delivery obligations are persisted
-// before any dispatch or restart can lose them.
-func (r *Runtime) AdmitActivationBatch(host Host, batch *Batch) error {
+// StageActivationBatch adds obligations for batch to the runtime lifecycle and
+// prepares carrier turns for non-duplicate bodies. Caller holds the session lock.
+func (r *Runtime) StageActivationBatch(sessionID string, batch *Batch) []ActivationAdmission {
 	if batch == nil {
 		return nil
 	}
-	type admission struct {
-		obligation schema.SkillDeliveryObligation
-		carrier    schema.Turn
-		duplicate  bool
-	}
-	admissions := make([]admission, 0, len(batch.Items))
-	sessionID := host.SessionID()
+	admissions := make([]ActivationAdmission, 0, len(batch.Items))
 	for _, item := range batch.Items {
-		host.Lock()
 		obligation, duplicate := AdmitActivation(&r.lifecycle, item)
-		host.Unlock()
-		adm := admission{obligation: obligation, duplicate: duplicate}
-		if duplicate {
-			admissions = append(admissions, adm)
-			continue
+		adm := ActivationAdmission{Obligation: obligation, Duplicate: duplicate}
+		if !duplicate {
+			outcome := schema.SkillActivationOutcome{
+				SessionID:        sessionID,
+				InvocationID:     item.Invocation.InvocationID,
+				ToolCallID:       item.Invocation.ToolCallID,
+				ClientMutationID: item.Invocation.ClientMutationID,
+				Identity:         obligation.Identity,
+				Status:           "pending",
+			}
+			carrier := schema.NewTurn(schema.TurnSystem, llm.UserMachinery(item.Rendered.Content))
+			carrier.SkillState = &schema.SkillTurnState{
+				Outcomes:    []schema.SkillActivationOutcome{outcome},
+				Obligations: []schema.SkillDeliveryObligation{obligation},
+			}
+			adm.Carrier = carrier
 		}
-		outcome := schema.SkillActivationOutcome{
-			SessionID:        sessionID,
-			InvocationID:     item.Invocation.InvocationID,
-			ToolCallID:       item.Invocation.ToolCallID,
-			ClientMutationID: item.Invocation.ClientMutationID,
-			Identity:         obligation.Identity,
-			Status:           "pending",
-		}
-		carrier := schema.NewTurn(schema.TurnSystem, llm.UserMachinery(item.Rendered.Content))
-		carrier.SkillState = &schema.SkillTurnState{
-			Outcomes:    []schema.SkillActivationOutcome{outcome},
-			Obligations: []schema.SkillDeliveryObligation{obligation},
-		}
-		adm.carrier = carrier
 		admissions = append(admissions, adm)
 	}
-	// Obligations must be durable BEFORE any carrier is published.
-	if err := host.SaveMeta(); err != nil {
-		added := make([]schema.SkillDeliveryObligation, 0, len(admissions))
-		for _, adm := range admissions {
-			added = append(added, adm.obligation)
-		}
-		host.Lock()
-		RollbackObligations(&r.lifecycle, added)
-		host.Unlock()
-		host.EmitWarning("saving skill delivery obligations failed", err)
-		return err
-	}
+	return admissions
+}
+
+// RecordActivationCarriers durably appends each non-duplicate carrier turn
+// after the batch's obligations have been persisted.
+func (r *Runtime) RecordActivationCarriers(host Host, admissions []ActivationAdmission) error {
 	for _, adm := range admissions {
-		if adm.duplicate {
+		if adm.Duplicate {
 			continue
 		}
-		if err := r.RecordCarrierDurably(host, adm.carrier, adm.carrier); err != nil {
+		if err := r.RecordCarrierDurably(host, adm.Carrier, adm.Carrier); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// SeedFrozenPreloads enters this session's role preloads into the lifecycle
-// inventory. It runs only after the permanent prompt carrying them was admitted.
-func (r *Runtime) SeedFrozenPreloads(host Host, preloads []schema.FrozenSkillPreload) {
-	if len(preloads) == 0 {
-		return
-	}
-	host.Lock()
-	defer host.Unlock()
-	SeedPreloads(&r.lifecycle, preloads)
-}
-
 // DropUnavailablePreloads removes role preloads this session cannot follow
 // from the supplied parallel name/body slices, frozen preload metadata, and
-// restored lifecycle inventory.
-func (r *Runtime) DropUnavailablePreloads(host Host, names, bodies []string, frozen []schema.FrozenSkillPreload) ([]string, []string, []schema.FrozenSkillPreload, bool) {
+// restored lifecycle inventory. Caller holds the session lock.
+func (r *Runtime) DropUnavailablePreloads(avail skill.SessionAvailability, names, bodies []string, frozen []schema.FrozenSkillPreload) ([]string, []string, []schema.FrozenSkillPreload, bool) {
 	pairsAligned := len(names) > 0 && len(names) == len(bodies)
 	candidates := make([]string, 0, len(names)+len(frozen))
 	if pairsAligned {
@@ -566,13 +459,11 @@ func (r *Runtime) DropUnavailablePreloads(host Host, names, bodies []string, fro
 	for _, metadata := range frozen {
 		candidates = append(candidates, metadata.Name)
 	}
-	host.Lock()
 	for name, entry := range r.lifecycle.Inventory {
 		if entry.Preload != nil {
 			candidates = append(candidates, name)
 		}
 	}
-	host.Unlock()
 	if len(candidates) == 0 {
 		return names, bodies, frozen, false
 	}
@@ -584,7 +475,7 @@ func (r *Runtime) DropUnavailablePreloads(host Host, names, bodies []string, fro
 	}
 	dropped := make(map[string]bool)
 	for _, name := range candidates {
-		if !r.PreloadAvailable(host, name, frozenSource[name]) {
+		if !r.PreloadAvailable(avail, name, frozenSource[name]) {
 			dropped[name] = true
 		}
 	}
@@ -613,50 +504,23 @@ func (r *Runtime) DropUnavailablePreloads(host Host, names, bodies []string, fro
 		}
 		frozen = kept
 	}
-	host.Lock()
 	DropPreloads(&r.lifecycle, dropped)
-	host.Unlock()
 	return names, bodies, frozen, true
 }
 
-// ToolActivate is the use_skill handler body.
-func (r *Runtime) ToolActivate(ctx context.Context, host Host, skillName, toolCallID string) (any, error) {
-	descriptor, err := r.catalog.Resolve(skillName)
-	if err != nil {
-		return nil, err
-	}
-	invocationID, err := r.MintOperationID(host)
-	if err != nil {
-		return nil, err
-	}
-	invocation := Invocation{
-		Name:          descriptor.CatalogName,
-		Route:         "model_tool",
-		InvocationID:  invocationID,
-		ToolCallID:    toolCallID,
-		AtomicGroupID: invocationID,
-	}
-	batch, err := r.PrepareActivations(ctx, host, []Invocation{invocation})
-	if err != nil {
-		return nil, err
-	}
-	item := batch.Items[0]
+// BuildToolResult constructs the use_skill tool result and, in tools-only
+// mode, records external delivery into the runtime inventory. Caller holds the
+// session lock.
+func (r *Runtime) BuildToolResult(sessionID, toolCallID, invocationID string, item Prepared, toolsOnly bool) (tool.StateResult, string) {
 	identity := Identity(item)
-	toolsOnly := host.ToolsOnly()
-	host.Lock()
 	prior := r.lifecycle.Inventory[identity.Name].Ordinary
 	provisional := !toolsOnly && prior != nil && prior.Identity == identity
-	host.Unlock()
 	activation := OrdinaryActivation(item, prior)
 	if toolsOnly {
-		host.Lock()
 		DeliverExternal(&r.lifecycle, activation)
-		host.Unlock()
-		_ = host.SaveMeta()
-		host.EmitSkillActivated(identity.Name)
 	}
 	outcome := schema.SkillActivationOutcome{
-		SessionID:    host.SessionID(),
+		SessionID:    sessionID,
 		InvocationID: invocationID,
 		ToolCallID:   toolCallID,
 		Identity:     identity,
@@ -676,31 +540,23 @@ func (r *Runtime) ToolActivate(ctx context.Context, host Host, skillName, toolCa
 		return tool.StateResult{
 			Output: out,
 			State:  ToolState{Outcome: outcome, Obligation: obligation},
-		}, nil
+		}, identity.Name
 	}
 	return tool.StateResult{
 		Output:                item.Rendered.Content,
 		RequireCompleteOutput: true,
 		State:                 ToolState{Outcome: outcome, Obligation: obligation},
-	}, nil
+	}, identity.Name
 }
 
 // DocReadFunc executes a read_file call for a filesystem companion doc,
 // applying pre/post hooks, containment checks, and sandbox escalation.
 type DocReadFunc func(ctx context.Context, callID, skillRoot, readPath, skillName, doc string, confined bool, cenv execenv.FileStater) (tool.ExecResult, string, error)
 
-// LoadDoc reads one companion document. Bundled skills read the embedded tree
-// directly; filesystem skills delegate to readDoc so read_file's
-// authorization, hooks, sandbox confinement, and escalation all apply.
-func (r *Runtime) LoadDoc(ctx context.Context, host Host, env execenv.ExecutionEnvironment, canReadFile bool, skillName, rawDoc, toolCallID string, readDoc DocReadFunc) (any, error) {
-	doc, err := NormalizeDocPath(rawDoc)
-	if err != nil {
-		return docFailure(err)
-	}
-	loaded, err := r.PrepareInvocation(ctx, host, Invocation{Name: skillName, Route: "model_tool", ToolCallID: toolCallID})
-	if err != nil {
-		return docFailure(err)
-	}
+// LoadDoc reads one companion document from an already-prepared skill. Bundled
+// skills read the embedded tree directly; filesystem skills delegate to readDoc
+// so read_file's authorization, hooks, sandbox confinement, and escalation apply.
+func LoadDoc(ctx context.Context, env execenv.ExecutionEnvironment, canReadFile bool, loaded skill.LoadedSkill, doc, toolCallID string, readDoc DocReadFunc) (any, error) {
 	name := loaded.Descriptor.CatalogName
 	if loaded.Descriptor.Bundled {
 		content, source, err := skill.ReadBundledDoc(loaded.Descriptor, doc)

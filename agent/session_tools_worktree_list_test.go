@@ -135,8 +135,8 @@ func TestWorktreeList_BoundsAndValidation(t *testing.T) {
 func TestWorktreeList_NotInGitRepo(t *testing.T) {
 	t.Parallel()
 	s := newSession(t, withDir(t.TempDir()))
-	if st := s.worktreeStateSnapshot(); st.err != nil || st.env == nil || st.mainRepoRoot != "" {
-		t.Fatalf("expected a local directory outside a repository: root=%q err=%v", st.mainRepoRoot, st.err)
+	if st := s.worktreeStateSnapshot(); st.Err != nil || st.Env == nil || st.MainRepoRoot != "" {
+		t.Fatalf("expected a local directory outside a repository: root=%q err=%v", st.MainRepoRoot, st.Err)
 	}
 	scriptedGitRunner(s, func(args []string) (string, error, bool) {
 		t.Fatalf("list ran git outside a repository: %v", args)

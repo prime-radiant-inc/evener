@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/skillstate"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/provider"
@@ -38,46 +39,7 @@ type sessionSkillHost struct{ s *Session }
 
 func (s *Session) skillHost() sessionSkillHost { return sessionSkillHost{s: s} }
 
-func (h sessionSkillHost) SessionID() string { return h.s.id }
-func (h sessionSkillHost) ToolsOnly() bool   { return h.s.cfg.ToolsOnly }
-func (h sessionSkillHost) Lock()             { h.s.mu.Lock() }
-func (h sessionSkillHost) Unlock()           { h.s.mu.Unlock() }
-func (h sessionSkillHost) SaveMeta() error   { return h.s.saveMeta() }
-
-func (h sessionSkillHost) SaveMetaAtomically(mutate func() bool, rollback func()) error {
-	s := h.s
-	s.metaSaveMu.Lock()
-	defer s.metaSaveMu.Unlock()
-	s.mu.Lock()
-	changed := mutate()
-	s.mu.Unlock()
-	if !changed {
-		return nil
-	}
-	err := s.autoSaveMetaLocked()
-	if err != nil {
-		s.mu.Lock()
-		rollback()
-		s.mu.Unlock()
-	}
-	return err
-}
-
-func (h sessionSkillHost) EmitWarning(prefix string, err error) {
-	h.s.emit(delivery.WarningDataFromError(prefix, err))
-}
-
-func (h sessionSkillHost) EmitWarningMessage(msg string) {
-	h.s.emit(events.WarningData{Message: msg})
-}
-
-func (h sessionSkillHost) EmitCollisionWarning(name, winner string, shadowed []string) {
-	h.s.emitDiagnosticWarning(skillCollisionWarning(name, winner, shadowed))
-}
-
-func (h sessionSkillHost) EmitSkillActivated(name string) {
-	h.s.emit(events.SkillActivatedData{Name: name})
-}
+func (h sessionSkillHost) SaveMeta() error { return h.s.saveMeta() }
 
 func (h sessionSkillHost) AppendTurnDurably(live, persisted schema.Turn, onCommit func()) error {
 	s := h.s
@@ -93,44 +55,24 @@ func (h sessionSkillHost) AppendTurnDurably(live, persisted schema.Turn, onCommi
 	)
 }
 
-func (h sessionSkillHost) HistoryCopy() []schema.Turn {
-	h.s.mu.Lock()
-	defer h.s.mu.Unlock()
-	return append([]schema.Turn{}, h.s.history...)
-}
-
 func (h sessionSkillHost) HydrateHistory(turns []schema.Turn) []schema.Turn {
 	return h.s.hydration.HydrateTurnsBestEffort(h.s.TranscriptPath(), h.s.stateDir, turns)
 }
-
-func (h sessionSkillHost) HydrateResidentHistory() []schema.Turn {
-	return h.s.hydrateResidentTurns(func(schema.Turn) bool { return true })
-}
-
-func (h sessionSkillHost) SkillAvailable(name string) bool {
-	return h.s.skillAvailableToSession(name)
-}
-
-func (h sessionSkillHost) DescriptorAvailable(d skill.Descriptor) bool {
-	return h.s.skillAvailability().DescriptorAvailable(d)
-}
-
-func (h sessionSkillHost) CanUseSkillTool() bool { return h.s.canInstructTool("use_skill") }
 
 func (h sessionSkillHost) ReminderFits(content string) bool {
 	return h.s.skillReloadReminderFits(content)
 }
 
-func (h sessionSkillHost) PinnedNoteGenLocked() uint64 { return h.s.pinnedNoteGen }
+func (h sessionSkillHost) Emit(data events.EventData) { h.s.emit(data) }
 
-func (h sessionSkillHost) SetPinnedNoteLocked(note string, gen uint64) {
-	h.s.pinnedNoteText = note
-	h.s.pinnedNoteGen = gen
+func (h sessionSkillHost) EmitWarning(prefix string, err error) {
+	h.s.emit(delivery.WarningDataFromError(prefix, err))
 }
 
-func (h sessionSkillHost) SetForceCompactLocked(requested bool, instructions string) {
-	h.s.forceRequested = requested
-	h.s.pendingInstructions = instructions
+func (s *Session) historyCopy() []schema.Turn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]schema.Turn{}, s.history...)
 }
 
 // durableSkillSelection carries a claimed durable input's prepared skill
@@ -173,7 +115,13 @@ func skillInputRecordFromQueued(input queuedInput) *schema.SkillInputRecord {
 }
 
 func (s *Session) prepareSelectedInput(ctx context.Context, input queuedInput, route string) (*skillstate.Batch, error) {
-	return s.skills.PrepareSelectedInput(ctx, s.skillHost(), input.SkillNames, durableSkillGroupID(input), input.ClientMutationID, route)
+	s.mu.Lock()
+	invocations, err := s.skills.SelectedInvocations(input.SkillNames, durableSkillGroupID(input), input.ClientMutationID, route)
+	s.mu.Unlock()
+	if err != nil || len(invocations) == 0 {
+		return nil, err
+	}
+	return s.prepareSkillActivations(ctx, invocations)
 }
 
 func (s *Session) contextWithSelectedSkills(ctx context.Context, queued queuedInput) context.Context {
@@ -202,40 +150,158 @@ func (s *Session) contextWithSelectedSkills(ctx context.Context, queued queuedIn
 }
 
 func (s *Session) admitPreparedSkillSelection(batch *skillstate.Batch) {
-	s.skills.AdmitPreparedSelection(s.skillHost(), batch)
+	if batch == nil {
+		return
+	}
+	if err := s.admitSkillActivationBatch(batch); err != nil {
+		s.mu.Lock()
+		s.skills.QueuePendingIfUnobligated(batch)
+		s.mu.Unlock()
+		s.emit(delivery.WarningDataFromError("admitting a prepared skill selection failed", err))
+	}
 }
 
 func (s *Session) admitPendingSkillSelections() error {
-	return s.skills.AdmitPendingSelections(s.skillHost())
+	s.mu.Lock()
+	pending := s.skills.TakePendingAdmissions()
+	s.mu.Unlock()
+	if len(pending) == 0 {
+		return nil
+	}
+	var failed []*skillstate.Batch
+	var firstErr error
+	for _, batch := range pending {
+		if err := s.admitSkillActivationBatch(batch); err != nil {
+			failed = append(failed, batch)
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	if len(failed) > 0 {
+		s.mu.Lock()
+		s.skills.RequeuePendingAdmissions(failed)
+		s.mu.Unlock()
+	}
+	return firstErr
 }
 
 func (s *Session) reconcilePendingSkillSelections(ctx context.Context, entries iter.Seq2[int, transcript.Entry]) bool {
-	return s.skills.ReconcilePendingSelections(ctx, s.skillHost(), entries)
+	s.mu.Lock()
+	covered := skillstate.CoveredSelections(s.skills.Lifecycle())
+	s.mu.Unlock()
+	covered.IncludeTranscript(entries)
+	appended := false
+	for _, entry := range entries {
+		invocations := covered.Missing(&entry.Turn)
+		if len(invocations) == 0 {
+			continue
+		}
+		historyBefore := len(s.historyCopy())
+		batch, err := s.prepareSkillActivations(ctx, invocations)
+		if err != nil {
+			s.emit(delivery.WarningDataFromError("reconciling lost skill selection failed", err))
+			continue
+		}
+		s.admitPreparedSkillSelection(batch)
+		appended = len(s.historyCopy()) > historyBefore || appended
+	}
+	return appended
 }
 
 func (s *Session) prepareSkillActivations(ctx context.Context, invocations []skillstate.Invocation) (*skillstate.Batch, error) {
-	return s.skills.PrepareActivations(ctx, s.skillHost(), invocations)
+	batch := &skillstate.Batch{Items: make([]skillstate.Prepared, 0, len(invocations))}
+	for _, invocation := range invocations {
+		loaded, err := s.prepareSkillInvocation(ctx, invocation)
+		if err != nil {
+			return nil, err
+		}
+		rendered := skill.Render(loaded)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		batch.Items = append(batch.Items, skillstate.Prepared{Invocation: invocation, Loaded: loaded, Rendered: rendered})
+	}
+	return batch, nil
+}
+
+func (s *Session) prepareSkillInvocation(ctx context.Context, invocation skillstate.Invocation) (skill.LoadedSkill, error) {
+	if err := ctx.Err(); err != nil {
+		return skill.LoadedSkill{}, err
+	}
+	s.mu.Lock()
+	resolvedInv, descriptor, collision, err := s.skills.ResolveInvocation(invocation)
+	s.mu.Unlock()
+	if err != nil {
+		return skill.LoadedSkill{}, err
+	}
+	if collision != nil {
+		s.emitDiagnosticWarning(skillCollisionWarning(collision.Name, collision.Winner, collision.Shadowed))
+	}
+	loaded, err := skillstate.LoadInvocation(ctx, resolvedInv, descriptor, s.skillAvailableToSession(descriptor.CatalogName))
+	if err != nil {
+		return skill.LoadedSkill{}, err
+	}
+	s.mu.Lock()
+	err = s.skills.CheckInvocationPolicy(resolvedInv, loaded)
+	s.mu.Unlock()
+	if err != nil {
+		return skill.LoadedSkill{}, err
+	}
+	return loaded, nil
 }
 
 func (s *Session) mintSkillOperationID() (string, error) {
-	return s.skills.MintOperationID(s.skillHost())
+	s.mu.Lock()
+	id := s.skills.MintNextOperationID()
+	s.mu.Unlock()
+	if err := s.saveMeta(); err != nil {
+		s.emit(delivery.WarningDataFromError("persisting skill operation identity failed", err))
+		return "", err
+	}
+	return id, nil
 }
 
 func (s *Session) admitSkillActivationBatch(batch *skillstate.Batch) error {
-	return s.skills.AdmitActivationBatch(s.skillHost(), batch)
+	if batch == nil {
+		return nil
+	}
+	s.mu.Lock()
+	admissions := s.skills.StageActivationBatch(s.id, batch)
+	s.mu.Unlock()
+	if err := s.saveMeta(); err != nil {
+		added := make([]schema.SkillDeliveryObligation, 0, len(admissions))
+		for _, adm := range admissions {
+			added = append(added, adm.Obligation)
+		}
+		s.mu.Lock()
+		skillstate.RollbackObligations(s.skills.Lifecycle(), added)
+		s.mu.Unlock()
+		s.emit(delivery.WarningDataFromError("saving skill delivery obligations failed", err))
+		return err
+	}
+	return s.skills.RecordActivationCarriers(s.skillHost(), admissions)
 }
 
 func (s *Session) seedFrozenSkillPreloads() {
-	s.skills.SeedFrozenPreloads(s.skillHost(), s.cfg.spawn.frozenSkillMetadata)
+	if len(s.cfg.spawn.frozenSkillMetadata) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	skillstate.SeedPreloads(s.skills.Lifecycle(), s.cfg.spawn.frozenSkillMetadata)
 }
 
 func (s *Session) dropUnavailableSkillPreloads() {
+	avail := s.skillAvailability()
+	s.mu.Lock()
 	names, bodies, frozen, changed := s.skills.DropUnavailablePreloads(
-		s.skillHost(),
+		avail,
 		s.cfg.spawn.activatedSkillNames,
 		s.cfg.spawn.activatedSkillBodies,
 		s.cfg.spawn.frozenSkillMetadata,
 	)
+	s.mu.Unlock()
 	if changed {
 		s.cfg.spawn.activatedSkillNames = names
 		s.cfg.spawn.activatedSkillBodies = bodies
@@ -244,12 +310,48 @@ func (s *Session) dropUnavailableSkillPreloads() {
 }
 
 func (s *Session) skillToolActivate(ctx context.Context, skillName, toolCallID string) (any, error) {
-	return s.skills.ToolActivate(ctx, s.skillHost(), skillName, toolCallID)
+	s.mu.Lock()
+	descriptor, err := s.skills.Catalog().Resolve(skillName)
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	invocationID, err := s.mintSkillOperationID()
+	if err != nil {
+		return nil, err
+	}
+	invocation := skillstate.Invocation{
+		Name:          descriptor.CatalogName,
+		Route:         "model_tool",
+		InvocationID:  invocationID,
+		ToolCallID:    toolCallID,
+		AtomicGroupID: invocationID,
+	}
+	batch, err := s.prepareSkillActivations(ctx, []skillstate.Invocation{invocation})
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	res, name := s.skills.BuildToolResult(s.id, toolCallID, invocationID, batch.Items[0], s.cfg.ToolsOnly)
+	s.mu.Unlock()
+	if s.cfg.ToolsOnly {
+		_ = s.saveMeta()
+		s.emit(events.SkillActivatedData{Name: name})
+	}
+	return res, nil
 }
 
 func (s *Session) skillToolLoadDoc(ctx context.Context, skillName, rawDoc, toolCallID string) (any, error) {
+	doc, err := skillstate.NormalizeDocPath(rawDoc)
+	if err != nil {
+		return nil, &skillstate.DocError{Err: err}
+	}
+	loaded, err := s.prepareSkillInvocation(ctx, skillstate.Invocation{Name: skillName, Route: "model_tool", ToolCallID: toolCallID})
+	if err != nil {
+		return nil, &skillstate.DocError{Err: err}
+	}
 	canReadFile := s.reg != nil && s.reg.Get("read_file") != nil
-	return s.skills.LoadDoc(ctx, s.skillHost(), s.currentEnv(), canReadFile, skillName, rawDoc, toolCallID,
+	return skillstate.LoadDoc(ctx, s.currentEnv(), canReadFile, loaded, doc, toolCallID,
 		func(ctx context.Context, callID, skillRoot, readPath, name, doc string, confined bool, cenv execenv.FileStater) (tool.ExecResult, string, error) {
 			rawArgs, err := json.Marshal(map[string]any{
 				"file_path": readPath,
@@ -287,38 +389,125 @@ func (s *Session) skillToolLoadDoc(ctx context.Context, skillName, rawDoc, toolC
 }
 
 func (s *Session) pendingSkillCompactionSnapshot() *schema.SkillCompactionOperation {
-	return s.skills.PendingCompactionSnapshot(s.skillHost())
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.skills.PendingCompactionSnapshot()
 }
 
 func (s *Session) cancelSkillCompaction(ctx context.Context, generation uint64, reason string) error {
 	_ = ctx
-	return s.skills.CancelCompaction(s.skillHost(), generation, reason)
+	s.mu.Lock()
+	cancelled := skillstate.CancelCompaction(s.skills.Lifecycle(), s.id, generation, reason)
+	s.mu.Unlock()
+	if cancelled == nil {
+		return nil
+	}
+	skillstate.EmitCompactionCancelNotice(s.skillHost(), *cancelled, reason)
+	if err := s.saveMeta(); err != nil {
+		s.emit(delivery.WarningDataFromError("persisting compaction cancellation failed", err))
+		return err
+	}
+	return nil
 }
 
 func (s *Session) requestSkillCompaction(ctx context.Context, note, instructions string, selection schema.SkillReloadSelection) (uint64, error) {
-	_ = ctx
-	return s.skills.RequestCompaction(s.skillHost(), note, instructions, selection)
+	clearOnly := note == "" && instructions == "" && selection.State == "absent"
+	s.mu.Lock()
+	gen, cancelled, err := skillstate.RequestCompaction(s.skills.Lifecycle(), s.id, s.pinnedNoteGen, clearOnly, instructions, selection)
+	if err != nil {
+		s.mu.Unlock()
+		return 0, err
+	}
+	s.pinnedNoteText = note
+	if clearOnly {
+		s.pinnedNoteGen++
+	} else {
+		s.pinnedNoteGen = s.skills.Lifecycle().PendingCompaction.NoteGeneration
+		s.forceRequested = true
+		s.pendingInstructions = instructions
+	}
+	s.mu.Unlock()
+	if cancelled != nil {
+		skillstate.EmitCompactionCancelNotice(s.skillHost(), *cancelled, skillstate.CancelSupersededNote)
+	}
+	if clearOnly {
+		if err := s.saveMeta(); err != nil {
+			if cancelled != nil {
+				return 0, &skillCompactionSaveError{Generation: cancelled.Generation, Reason: skillstate.CancelSaveFailed, Err: err}
+			}
+			s.emit(delivery.WarningDataFromError("persisting compaction note clear failed", err))
+			return 0, fmt.Errorf("persisting compaction note clear failed: %w", err)
+		}
+		return 0, nil
+	}
+	if err := s.saveMeta(); err != nil {
+		s.mu.Lock()
+		s.forceRequested = false
+		s.pendingInstructions = ""
+		s.mu.Unlock()
+		_ = s.cancelSkillCompaction(ctx, gen, skillstate.CancelSaveFailed)
+		return gen, &skillCompactionSaveError{Generation: gen, Reason: skillstate.CancelSaveFailed, Err: err}
+	}
+	return gen, nil
 }
 
 func (s *Session) acceptAutomaticSkillCompaction(ctx context.Context, capturedNoteGen uint64, note string, selection schema.SkillReloadSelection) (bool, error) {
-	_ = ctx
-	return s.skills.AcceptAutomatic(s.skillHost(), capturedNoteGen, note, selection)
+	s.mu.Lock()
+	gen, accepted := skillstate.AcceptAutomatic(s.skills.Lifecycle(), s.pinnedNoteGen, capturedNoteGen, selection)
+	if !accepted {
+		s.mu.Unlock()
+		return false, nil
+	}
+	s.pinnedNoteText = note
+	s.pinnedNoteGen = s.skills.Lifecycle().PendingCompaction.NoteGeneration
+	s.mu.Unlock()
+	if err := s.saveMeta(); err != nil {
+		_ = s.cancelSkillCompaction(ctx, gen, skillstate.CancelSaveFailed)
+		return false, &skillCompactionSaveError{Generation: gen, Reason: skillstate.CancelSaveFailed, Err: err}
+	}
+	return true, nil
+}
+
+func (s *Session) retireSkillCompactionCancellations() {
+	s.mu.Lock()
+	removed := skillstate.RetireCancellations(s.skills.Lifecycle())
+	s.mu.Unlock()
+	if !removed {
+		return
+	}
+	if err := s.saveMeta(); err != nil {
+		s.emit(delivery.WarningDataFromError("retiring compaction cancellation receipts failed", err))
+	}
 }
 
 func (s *Session) capturableAutomaticCompaction() *schema.SkillCompactionOperation {
-	return s.skills.CapturableAutomaticCompaction(s.skillHost())
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.skills.CapturableAutomaticCompaction()
 }
 
 func (s *Session) commitSkillCompactionPublication(commit *foldCommit) {
-	if commit == nil {
+	if commit == nil || commit.receipt == nil {
 		return
 	}
-	s.skills.CompletePublication(s.skillHost(), commit.receipt)
+	s.mu.Lock()
+	skillstate.CompletePublication(s.skills.Lifecycle(), *commit.receipt)
+	s.mu.Unlock()
+	if err := s.saveMeta(); err != nil {
+		s.emit(delivery.WarningDataFromError("persisting the published compaction handoff failed", err))
+	}
 }
 
 func (s *Session) resumeSkillCompaction(ctx context.Context) error {
 	_ = ctx
-	s.skills.ResumeCompaction(s.skillHost())
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	op := s.skills.Lifecycle().PendingCompaction
+	if op == nil || op.Phase != skillstate.PhasePending || op.Origin != skillstate.OriginForced {
+		return nil
+	}
+	s.forceRequested = true
+	s.pendingInstructions = op.Instructions
 	return nil
 }
 
@@ -327,7 +516,33 @@ func (s *Session) skillTurnStateForToolRound(calls []llm.ToolCallData, results [
 }
 
 func (s *Session) persistSkillToolObligations(state *schema.SkillTurnState) error {
-	return s.skills.PersistToolObligations(s.skillHost(), state)
+	if state == nil || len(state.Obligations) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	skillstate.AddObligations(s.skills.Lifecycle(), state.Obligations)
+	s.mu.Unlock()
+	if err := s.saveMeta(); err != nil {
+		s.mu.Lock()
+		skillstate.RollbackObligations(s.skills.Lifecycle(), state.Obligations)
+		s.mu.Unlock()
+		s.emit(delivery.WarningDataFromError("saving skill delivery obligations failed", err))
+		return err
+	}
+	return nil
+}
+
+func (s *Session) recordSkillDeliveryNotification(message llm.Message, outcome schema.SkillActivationOutcome, obligation schema.SkillDeliveryObligation) error {
+	turn := skillstate.DeliveryNotificationTurn(message, outcome, obligation)
+	if err := s.skills.RecordCarrierDurably(s.skillHost(), turn, turn); err != nil {
+		return err
+	}
+	if outcome.Status == "failed" {
+		s.mu.Lock()
+		skillstate.FinalizeFailure(s.skills.Lifecycle(), obligation.InvocationID)
+		s.mu.Unlock()
+	}
+	return nil
 }
 
 func skillDeliveryMessage(note, body string) llm.Message {
@@ -336,23 +551,134 @@ func skillDeliveryMessage(note, body string) llm.Message {
 
 func (s *Session) prepareSkillDelivery(ctx context.Context, profile *provider.Profile, turns []schema.Turn, req llm.Request) (llm.Request, skillstate.DeliveryCommit, error) {
 	_, _ = profile, turns
-	return s.skills.PrepareDelivery(ctx, s.skillHost(), req)
+	s.mu.Lock()
+	if len(s.skills.Lifecycle().Obligations) == 0 {
+		commit := skillstate.DeliveryCommit{Revision: s.skills.Lifecycle().Revision}
+		s.mu.Unlock()
+		return req, commit, nil
+	}
+	obligations := append([]schema.SkillDeliveryObligation(nil), s.skills.Lifecycle().Obligations...)
+	s.mu.Unlock()
+
+	commit := skillstate.DeliveryCommit{}
+	for _, obligation := range obligations {
+		if err := ctx.Err(); err != nil {
+			return req, commit, err
+		}
+		available := s.skillAvailableToSession(obligation.Identity.Name)
+		if available && skillstate.ContentPresent(req, obligation.Identity) {
+			continue
+		}
+		invocation := skillstate.ContinuationInvocation(obligation)
+		if !available {
+			cause := skillstate.UnavailableActivationError(invocation, obligation.Identity.Name)
+			if err := s.recordSkillDeliveryNotification(
+				llm.UserMachinery(sysmsg.Notification(fmt.Sprintf("%v", cause))),
+				skillstate.DeliveryFailureOutcome(s.id, obligation, cause), obligation); err != nil {
+				return req, commit, err
+			}
+			commit.AppendedNotifications = true
+			continue
+		}
+		batch, err := s.prepareSkillActivations(ctx, []skillstate.Invocation{invocation})
+		if err != nil {
+			if err := s.recordSkillDeliveryNotification(
+				llm.UserMachinery(sysmsg.Notification(fmt.Sprintf("Skill %q is no longer available from %s: %v", obligation.Identity.Name, obligation.Identity.Source, err))),
+				skillstate.DeliveryFailureOutcome(s.id, obligation, err), obligation); err != nil {
+				return req, commit, err
+			}
+			commit.AppendedNotifications = true
+			continue
+		}
+		s.mu.Lock()
+		msg, outcome, corrected := s.skills.BuildReloadedDelivery(s.id, obligation, batch.Items[0])
+		s.mu.Unlock()
+		if err := s.recordSkillDeliveryNotification(msg, outcome, corrected); err != nil {
+			return req, commit, err
+		}
+		s.mu.Lock()
+		skillstate.CorrectIdentity(s.skills.Lifecycle(), corrected)
+		s.mu.Unlock()
+		commit.AppendedNotifications = true
+	}
+	if commit.AppendedNotifications {
+		if err := s.saveMeta(); err != nil {
+			s.emit(delivery.WarningDataFromError("saving skill delivery state failed", err))
+			return req, commit, err
+		}
+	}
+	s.mu.Lock()
+	commit.Revision = s.skills.Lifecycle().Revision
+	s.mu.Unlock()
+	return req, commit, nil
 }
 
 func (s *Session) planSkillDeliveryCommit(req llm.Request) (skillstate.DeliveryCommit, error) {
-	return s.skills.PlanDeliveryCommit(s.skillHost(), req)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.skills.PlanDeliveryCommit(s.id, req)
 }
 
 func (s *Session) commitSkillDelivery(ctx context.Context, commit skillstate.DeliveryCommit) (bool, error) {
-	return s.skills.CommitDelivery(ctx, s.skillHost(), commit)
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if len(commit.Outcomes) == 0 {
+		return true, nil
+	}
+	s.mu.Lock()
+	admission := commit.Apply(s.skills.Lifecycle())
+	s.mu.Unlock()
+	if admission == nil {
+		return false, nil
+	}
+	if err := s.saveMeta(); err != nil {
+		s.mu.Lock()
+		admission.Rollback(s.skills.Lifecycle())
+		s.mu.Unlock()
+		s.emit(delivery.WarningDataFromError("saving skill delivery admission failed", err))
+		return true, err
+	}
+	skillstate.EmitNewBodies(s.skillHost(), admission.NewBodies)
+	return true, nil
 }
 
 func (s *Session) finalizeSkillDelivery(ctx context.Context, req llm.Request) error {
-	return s.skills.FinalizeDelivery(ctx, s.skillHost(), req)
+	s.mu.Lock()
+	pending := len(s.skills.Lifecycle().Obligations) > 0
+	s.mu.Unlock()
+	if !pending {
+		return nil
+	}
+	for revalidation := 0; ; revalidation++ {
+		commit, err := s.planSkillDeliveryCommit(req)
+		if err != nil {
+			return err
+		}
+		ok, err := s.commitSkillDelivery(ctx, commit)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
+		}
+		if revalidation >= 1 {
+			return errors.New("skill delivery admission conflicted with a concurrent lifecycle change")
+		}
+	}
 }
 
 func (s *Session) skillInventorySummary(ctx context.Context) ([]schema.SkillInventorySummary, []skill.Diagnostic) {
-	return s.skills.InventorySummary(ctx, s.skillHost())
+	_ = ctx
+	s.mu.Lock()
+	inventory := s.skills.InventorySnapshot()
+	history := append([]schema.Turn{}, s.history...)
+	s.mu.Unlock()
+	available := make(map[string]bool, len(inventory))
+	for name := range inventory {
+		available[name] = s.skillAvailableToSession(name)
+	}
+	return skillstate.ClassifyInventory(s.skillHost(), inventory, available, history)
 }
 
 func skillInventoryDiagnostics(diagnostics []skill.Diagnostic) []schema.SkillInventoryDiagnostic {
@@ -360,19 +686,179 @@ func skillInventoryDiagnostics(diagnostics []skill.Diagnostic) []schema.SkillInv
 }
 
 func (s *Session) prepareCompactedSkillReloads(ctx context.Context) (*skillstate.Batch, []schema.SkillActivationOutcome, int, error) {
-	return s.skills.PrepareCompactedReloads(ctx, s.skillHost())
+	s.retireSkillCompactionCancellations()
+	s.mu.Lock()
+	handoffs := skillstate.Handoffs(s.skills.Lifecycle())
+	s.mu.Unlock()
+	if len(handoffs) == 0 {
+		return nil, nil, 0, nil
+	}
+	batch := &skillstate.Batch{}
+	var outcomes []schema.SkillActivationOutcome
+	stagedTokens := 0
+	consumedReminders := 0
+	for _, receipt := range handoffs {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, 0, err
+		}
+		if receipt.Phase == skillstate.ReceiptCancelled {
+			continue
+		}
+		publicationID := receipt.Operation.PublicationID
+		switch receipt.Operation.Selection.State {
+		case "valid":
+			for _, name := range receipt.Operation.Selection.Names {
+				if err := ctx.Err(); err != nil {
+					return nil, nil, 0, err
+				}
+				s.mu.Lock()
+				invocation, prior := skillstate.ReloadInvocation(s.skills.Lifecycle(), publicationID, name)
+				s.mu.Unlock()
+				if prior == nil {
+					continue
+				}
+				prepared, err := s.prepareSkillActivations(ctx, []skillstate.Invocation{invocation})
+				if err != nil {
+					outcome := schema.SkillActivationOutcome{
+						SessionID:    s.id,
+						InvocationID: invocation.InvocationID,
+						Identity:     prior.Identity,
+						Status:       "failed",
+						ErrorCode:    skillstate.ActivationErrorCode(err),
+					}
+					notice := sysmsg.Notification(fmt.Sprintf("Skill %q could not be reloaded after compaction: %v", name, err))
+					if !skillstate.OutcomeRecorded(s.historyCopy(), invocation.InvocationID) {
+						if err := s.recordSkillReloadNotification(notice, outcome, nil); err != nil {
+							return nil, nil, 0, err
+						}
+						stagedTokens += skillstate.ReloadTurnTokens(notice)
+					}
+					outcomes = append(outcomes, outcome)
+					continue
+				}
+				item := prepared.Items[0]
+				identity := skillstate.Identity(item)
+				activation := skillstate.OrdinaryActivation(item, prior)
+				outcome := schema.SkillActivationOutcome{
+					SessionID:    s.id,
+					InvocationID: invocation.InvocationID,
+					Identity:     identity,
+					Activation:   &activation,
+					Status:       "pending",
+				}
+				previousIdentity := prior.Identity
+				previousControls := prior.Controls
+				outcome.PreviousIdentity = &previousIdentity
+				outcome.PreviousControls = &previousControls
+				batch.Items = append(batch.Items, item)
+				outcomes = append(outcomes, outcome)
+			}
+		default:
+			summary, diagnostics := s.skillInventorySummary(ctx)
+			if len(summary) == 0 {
+				s.mu.Lock()
+				skillstate.ConsumeReminder(s.skills.Lifecycle(), publicationID)
+				s.mu.Unlock()
+				consumedReminders++
+				continue
+			}
+			s.mu.Lock()
+			revision := s.skills.Lifecycle().Revision
+			s.mu.Unlock()
+			turn, content, err := skillstate.BuildReloadReminder(s.skillHost(), revision, receipt, summary, diagnostics, s.canInstructTool("use_skill"))
+			if err != nil {
+				return nil, nil, 0, err
+			}
+			live, persisted := turn, turn
+			live.SkillState = live.SkillState.Clone()
+			persisted.SkillState = persisted.SkillState.Clone()
+			if err := s.skillHost().AppendTurnDurably(live, persisted, func() {
+				skillstate.ConsumeReminder(s.skills.Lifecycle(), publicationID)
+			}); err != nil {
+				s.emit(delivery.WarningDataFromError("recording the post-compaction skill reminder failed", err))
+				return nil, nil, 0, fmt.Errorf("recording the post-compaction skill reminder: %w", err)
+			}
+			stagedTokens += skillstate.ReloadTurnTokens(content)
+			consumedReminders++
+		}
+	}
+	if consumedReminders > 0 {
+		if err := s.saveMeta(); err != nil {
+			s.emit(delivery.WarningDataFromError("persisting the compaction skill reminder consumption failed", err))
+			return nil, nil, 0, err
+		}
+	}
+	return batch, outcomes, stagedTokens, nil
 }
 
 func (s *Session) admitCompactedSkillReloads(ctx context.Context, profile *provider.Profile, budget *llm.TokenBudget, stagedInputTokens int, batch *skillstate.Batch, outcomes []schema.SkillActivationOutcome) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if batch == nil {
+		return nil
+	}
 	window := 0
 	if profile != nil {
 		window = profile.ContextWindowSize()
 	}
-	return s.skills.AdmitCompactedReloads(ctx, s.skillHost(), window, budget, stagedInputTokens, batch, outcomes)
+	budget.InputTokens += stagedInputTokens
+	pendingNotifications := 0
+	for _, item := range batch.Items {
+		pendingNotifications += skillstate.NotificationReserve(skillstate.Identity(item).Name)
+	}
+	plan := skillstate.PlanReloads(outcomes)
+	for _, item := range batch.Items {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		identity := skillstate.Identity(item)
+		pendingNotifications -= skillstate.NotificationReserve(identity.Name)
+		outcome := plan.Stage(item, s.skillContentInLiveHistory(identity), budget, window, pendingNotifications)
+		if outcome == nil || skillstate.OutcomeRecorded(s.historyCopy(), outcome.InvocationID) {
+			continue
+		}
+		var notice string
+		if outcome.Status == "already_present" {
+			notice = skillstate.ReuseNotification(identity.Name)
+		} else {
+			notice = skillstate.ContextBudgetNotification(identity.Name)
+		}
+		if err := s.recordSkillReloadNotification(notice, *outcome, nil); err != nil {
+			return err
+		}
+		budget.InputTokens += skillstate.ReloadTurnTokens(notice)
+	}
+	if err := func() error {
+		s.metaSaveMu.Lock()
+		defer s.metaSaveMu.Unlock()
+		s.mu.Lock()
+		admission := skillstate.AdmitReloads(s.skills.Lifecycle(), outcomes, plan.Obligations)
+		s.mu.Unlock()
+		if admission == nil {
+			return nil
+		}
+		err := s.autoSaveMetaLocked()
+		if err != nil {
+			s.mu.Lock()
+			admission.Rollback(s.skills.Lifecycle())
+			s.mu.Unlock()
+		}
+		return err
+	}(); err != nil {
+		s.emit(delivery.WarningDataFromError("persisting the compacted skill reload admission failed", err))
+		return err
+	}
+	for _, carrier := range plan.Carriers {
+		if err := s.skills.RecordCarrierDurably(s.skillHost(), carrier, carrier); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Session) skillContentInLiveHistory(identity schema.SkillContentIdentity) bool {
-	return s.skills.ContentInLiveHistory(s.skillHost(), identity)
+	return skillstate.ContentInTurns(s.skillHost().HydrateHistory(s.historyCopy()), identity)
 }
 
 func (s *Session) recordSkillReloadNotification(message string, outcome schema.SkillActivationOutcome, obligation *schema.SkillDeliveryObligation) error {
@@ -412,9 +898,14 @@ func loadSkillInvocationSource(invocation skillstate.Invocation, descriptor skil
 }
 
 func (s *Session) skillInventorySnapshot() map[string]schema.SkillInventoryEntry {
-	return s.skills.InventorySnapshot(s.skillHost())
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.skills.InventorySnapshot()
 }
 
 func (s *Session) advertisedSkillInventory() map[string]schema.SkillInventoryEntry {
-	return s.skills.AdvertisedInventory(s.skillHost())
+	avail := s.skillAvailability()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.skills.AdvertisedInventory(avail)
 }

@@ -424,7 +424,7 @@ func TestResumeWorktreeReentry_RefusedParkedRerootOmitsTheRestoreEnv(t *testing.
 	// create above entered the lane, which parks its own restore env. A resume
 	// builds the Session fresh, so clear it to isolate THIS function's parked
 	// re-root decision from that earlier enter's.
-	sr.s.worktreeRestoreEnv = nil
+	sr.s.worktree.Reset(sr.s.worktree.CurrentPath(), sr.s.worktree.CurrentManaged(), nil)
 
 	// A .git FILE that is not a "gitdir:" pointer is the unrecognized shape
 	// ClassifyWorkspace fails closed on, so Resolve refuses at this root.
@@ -444,7 +444,7 @@ func TestResumeWorktreeReentry_RefusedParkedRerootOmitsTheRestoreEnv(t *testing.
 	}
 
 	sr.s.mu.Lock()
-	parked := sr.s.worktreeRestoreEnv
+	parked := sr.s.worktree.RestoreEnv()
 	sr.s.mu.Unlock()
 	if parked != nil {
 		if err := parked.SandboxReRootError(); err != nil {

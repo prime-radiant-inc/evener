@@ -159,8 +159,8 @@ func TestEnterWorktreeRefusesUnsatisfiableReRoot(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	gotPath := s.worktreeCurrentPath
-	gotRestore := s.worktreeRestoreEnv
+	gotPath := s.worktree.CurrentPath()
+	gotRestore := s.worktree.RestoreEnv()
 	s.mu.Unlock()
 	if gotPath == laneB {
 		t.Error("worktreeCurrentPath must not advance to the refused target")

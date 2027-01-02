@@ -309,10 +309,10 @@ for inheritance), plus `ResolvedProfileID` and `ResolvedModel`.
 target. Editing a role file does not rerun preference selection or
 replace the frozen prompt, preloads, tool ceiling, or task templates.
 
-Run the [selection tests](../../agent/subagent_model_selection_test.go)
+Run the [selection tests](../../agent/subagent_model_wire_test.go)
 for precedence, cross-instance resolution, upstream namespaces,
 listing failures, and exact membership. Keep the Kimi regression
-in [`TestSpawnAgent_PluginModelAvailability`](../../agent/plugin_agents_integration_test.go)
+in [`TestSpawnAgent_PluginModelAvailability`](../../agent/plugin_integration_test.go)
 when changing how the child receives the selected model.
 
 ## Lifecycle hooks (Claude-compatible subset)

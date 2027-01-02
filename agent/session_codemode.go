@@ -8,12 +8,9 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/artifactstore"
-	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/codemode"
-	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolexec"
-	"primeradiant.com/evener/agent/internal/transcripttool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/sandbox"
@@ -54,10 +51,66 @@ type sessionCodeModeHost struct {
 	session *Session
 }
 
+type sessionArtifactStore struct {
+	session *Session
+}
+
+func (a sessionArtifactStore) Put(data []byte) (string, error) {
+	if a.session == nil || a.session.artifactStore == nil {
+		return "", artifactstore.ErrExpired
+	}
+	return a.session.artifactStore.Put(data)
+}
+
+func (a sessionArtifactStore) RetainToolArtifact(res *tool.ExecResult) string {
+	return a.session.retainToolArtifact(res)
+}
+
+type sessionReadTracker struct {
+	session *Session
+}
+
+func (r sessionReadTracker) WasRead(env execenv.ExecutionEnvironment, path string) bool {
+	return r.session.wasFileReadIn(env, path)
+}
+
+func (r sessionReadTracker) RecordRead(path string) {
+	r.session.trackReadFile(path)
+}
+
+func (r sessionReadTracker) RecordChange(path string, deleted bool) {
+	r.session.trackFileChange(path, deleted)
+}
+
+func (r sessionReadTracker) ClearSubtree(env execenv.ExecutionEnvironment, path string) {
+	r.session.clearSubtreeReadStateIn(env, path)
+}
+
 func newCodeModeRuntime(s *Session, pool *codemode.WorkerPool, ownsPool bool) *codemode.Runtime {
-	rt := codemode.NewRuntime(sessionCodeModeHost{session: s}, pool, ownsPool)
+	deps := codemode.Deps{
+		SessionID:                 s.id,
+		CodeModeEnabled:           s.cfg.CodeMode,
+		DirectMode:                s.effectiveToolMode() == ToolModeDirect,
+		ResultToolName:            s.resultToolName(),
+		ReadBeforeWriteWarningMsg: readBeforeWriteWarningMsg,
+		Artifacts:                 sessionArtifactStore{session: s},
+		Reads:                     sessionReadTracker{session: s},
+		TranscriptSources:         s.transcriptSources,
+		EmitActivity:              s.emitCodeCallActivity,
+		NotifyToolWatch:           s.notifyNestedToolWatch,
+		CompleteSingleShot:        s.completeSingleShot,
+	}
+	rt := codemode.NewRuntime(deps, sessionCodeModeHost{session: s}, pool, ownsPool)
 	rt.SetAgentHost(newSessionCodeAgentHost(s))
 	return rt
+}
+
+func (s *Session) execRunCode(ctx context.Context, args map[string]any) (any, error) {
+	var outerCallID string
+	if ctx != nil {
+		outerCallID, _ = ctx.Value(ctxToolCallID).(string)
+	}
+	return s.codeMode.ExecRunCode(ctx, outerCallID, args)
 }
 
 func (s *Session) isToolHookStopped() bool {
@@ -121,109 +174,97 @@ func (s *Session) mcpToolNamespaces() map[string]string {
 	return out
 }
 
-func (h sessionCodeModeHost) SessionID() string { return h.session.id }
-
-func (h sessionCodeModeHost) SessionWorkDir() string {
+func (h sessionCodeModeHost) State() codemode.HostState {
 	s := h.session
 	if s == nil {
-		return ""
+		return codemode.HostState{}
 	}
 	s.mu.Lock()
 	stateDir, id := s.stateDir, s.id
+	closing := s.closingOrClosedLocked()
+	hookStopped := s.toolHookStop
+	env := s.env
+	prof := s.profile
 	s.mu.Unlock()
-	if strings.TrimSpace(stateDir) == "" || strings.TrimSpace(id) == "" {
-		return ""
+
+	workDir := ""
+	if strings.TrimSpace(stateDir) != "" && strings.TrimSpace(id) != "" {
+		workDir = schema.SessionWorkDir(stateDir, id)
 	}
-	return schema.SessionWorkDir(stateDir, id)
+	var nameMap map[string]string
+	if prof != nil {
+		nameMap = prof.ToolNameMap()
+	}
+	var runCodeLimit schema.ToolOutputLimit
+	if s.reg != nil {
+		if rt := s.reg.Get("run_code"); rt != nil {
+			runCodeLimit = rt.Limit
+		}
+	}
+	hasPre := s.hookRunner != nil && s.hookRunner.Has(plugin.HookPreToolUse)
+	hasPost := s.hookRunner != nil && (s.hookRunner.Has(plugin.HookPostToolUse) || s.hookRunner.Has(plugin.HookPostToolUseFailure))
+
+	return codemode.HostState{
+		SessionWorkDir:   workDir,
+		Clock:            s.sclock(),
+		ClosingOrClosed:  closing,
+		ToolHookStopped:  hookStopped,
+		Env:              env,
+		HasPreToolHooks:  hasPre,
+		HasPostToolHooks: hasPost,
+		ToolNameMap:      nameMap,
+		RunCodeLimit:     runCodeLimit,
+	}
 }
 
-func (h sessionCodeModeHost) Clock() clock.Clock { return h.session.sclock() }
-
-func (h sessionCodeModeHost) CodeModeEnabled() bool {
-	return h.session != nil && h.session.cfg.CodeMode
-}
-
-func (h sessionCodeModeHost) IsDirectMode() bool {
-	return h.session != nil && h.session.effectiveToolMode() == ToolModeDirect
-}
-
-func (h sessionCodeModeHost) IsClosingOrClosed() bool {
-	return h.session.isClosingOrClosed()
-}
-
-func (h sessionCodeModeHost) IsToolHookStopped() bool {
-	return h.session.isToolHookStopped()
-}
-
-func (h sessionCodeModeHost) AbortIfClosing(outerTurnCtx context.Context) error {
-	return h.session.abortIfClosing(outerTurnCtx)
-}
-
-func (h sessionCodeModeHost) AdmitToolExecution(outerTurnCtx context.Context) error {
-	return h.session.admitToolExecution(outerTurnCtx)
-}
-
-func (h sessionCodeModeHost) CanonicalToolName(name string) string {
-	return h.session.canonicalToolName(name)
-}
-
-func (h sessionCodeModeHost) ResultToolName() string {
-	return h.session.resultToolName()
-}
-
-func (h sessionCodeModeHost) ToolNameMap() map[string]string {
-	return h.session.currentToolNameMap()
-}
-
-func (h sessionCodeModeHost) LookupTool(canonical string) (codemode.ToolDescriptor, bool) {
-	if h.session == nil || h.session.reg == nil {
-		return codemode.ToolDescriptor{}, false
+func (h sessionCodeModeHost) LookupTool(name string) (string, codemode.ToolDescriptor, bool) {
+	if h.session == nil {
+		return "", codemode.ToolDescriptor{}, false
+	}
+	canonical := h.session.canonicalToolName(name)
+	if h.session.reg == nil {
+		return canonical, codemode.ToolDescriptor{}, false
 	}
 	rt := h.session.reg.Get(canonical)
 	if rt == nil {
-		return codemode.ToolDescriptor{}, false
+		return canonical, codemode.ToolDescriptor{}, false
 	}
-	return codemode.ToolDescriptor{
+	return canonical, codemode.ToolDescriptor{
 		CanonicalName: canonical,
 		ReadOnly:      rt.ReadOnly,
 		Definition:    rt.Definition,
 	}, true
 }
 
-func (h sessionCodeModeHost) ListTools() []codemode.ToolDescriptor {
-	if h.session == nil || h.session.reg == nil {
-		return nil
+func (h sessionCodeModeHost) Catalog() codemode.CatalogSnapshot {
+	s := h.session
+	if s == nil || s.reg == nil {
+		return codemode.CatalogSnapshot{}
 	}
-	names := h.session.reg.Names()
-	out := make([]codemode.ToolDescriptor, 0, len(names))
+	names := s.reg.Names()
+	tools := make([]codemode.ToolDescriptor, 0, len(names))
 	for _, canonical := range names {
-		if rt := h.session.reg.Get(canonical); rt != nil {
-			out = append(out, codemode.ToolDescriptor{
+		if rt := s.reg.Get(canonical); rt != nil {
+			tools = append(tools, codemode.ToolDescriptor{
 				CanonicalName: canonical,
 				ReadOnly:      rt.ReadOnly,
 				Definition:    rt.Definition,
 			})
 		}
 	}
-	return out
-}
-
-func (h sessionCodeModeHost) MCPToolNamespaces() map[string]string {
-	return h.session.mcpToolNamespaces()
-}
-
-func (h sessionCodeModeHost) ShellNestedDescription() string {
-	return tool.DefShellNestedReader(detachSupportedBy(h.session.env), h.session.canInstructTool("read_transcript")).Description
-}
-
-func (h sessionCodeModeHost) RunCodeLimit() schema.ToolOutputLimit {
-	if h.session == nil || h.session.reg == nil {
-		return schema.ToolOutputLimit{}
+	return codemode.CatalogSnapshot{
+		Tools:                  tools,
+		NameMap:                s.currentToolNameMap(),
+		MCPNamespaces:          s.mcpToolNamespaces(),
+		ShellNestedDescription: tool.DefShellNestedReader(detachSupportedBy(s.currentEnv()), s.canInstructTool("read_transcript")).Description,
 	}
-	if rt := h.session.reg.Get("run_code"); rt != nil {
-		return rt.Limit
+}
+
+func (h sessionCodeModeHost) AdmitExecution(outerTurnCtx context.Context, checkLease bool) error {
+	if checkLease {
+		return h.session.admitToolExecution(outerTurnCtx)
 	}
-	return schema.ToolOutputLimit{}
+	return h.session.abortIfClosing(outerTurnCtx)
 }
 
 func nestedDispatchContext(cellCtx, outerTurnCtx context.Context, outerCallID, innerCallID string) context.Context {
@@ -239,52 +280,33 @@ func nestedDispatchContext(cellCtx, outerTurnCtx context.Context, outerCallID, i
 	return ctx
 }
 
-func (h sessionCodeModeHost) NestedDispatchContext(cellCtx context.Context, meta codemode.NestedCallContext) context.Context {
-	return nestedDispatchContext(cellCtx, meta.OuterTurnCtx, meta.OuterCallID, meta.InnerCallID)
+func (h sessionCodeModeHost) RunPreToolHooks(ctx context.Context, meta codemode.NestedCallContext, call *llm.ToolCallData, prep toolexec.PrepareResult) (*tool.ExecResult, map[string]any) {
+	dispatchCtx := nestedDispatchContext(ctx, meta.OuterTurnCtx, meta.OuterCallID, meta.InnerCallID)
+	return h.session.runPreToolHooksWithUpdated(dispatchCtx, call, prep)
 }
 
-func (h sessionCodeModeHost) OuterCallIDFromContext(ctx context.Context) string {
-	if ctx == nil {
-		return ""
+func (h sessionCodeModeHost) RunPostToolHooks(ctx context.Context, meta codemode.NestedCallContext, call llm.ToolCallData, res tool.ExecResult) (*tool.ExecResult, bool, string) {
+	dispatchCtx := nestedDispatchContext(ctx, meta.OuterTurnCtx, meta.OuterCallID, meta.InnerCallID)
+	return h.session.runPostToolHooksWithStatus(dispatchCtx, call, res)
+}
+
+func (h sessionCodeModeHost) DispatchNestedTool(cellCtx context.Context, req codemode.NestedToolDispatch) tool.ExecResult {
+	dispatchCtx := nestedDispatchContext(cellCtx, req.Meta.OuterTurnCtx, req.Meta.OuterCallID, req.Meta.InnerCallID)
+	res := h.session.dispatchToolCall(dispatchCtx, req.Call, false)
+	if denied, ok := sandbox.AsDenied(res.Err); ok && h.session.escalationAllowed(req.Call.Name, denied) {
+		if req.BeforeEscalate != nil {
+			proceed, release := req.BeforeEscalate()
+			if !proceed {
+				return res
+			}
+			defer release()
+		}
+		res = h.session.escalateOnSandboxDenialWithIDs(dispatchCtx, req.Call.Name, req.Meta.OuterCallID, req.Call.ID, res, toolCallRerunner{session: h.session, call: req.Call}.run)
 	}
-	id, _ := ctx.Value(ctxToolCallID).(string)
-	return id
+	return res
 }
 
-func (h sessionCodeModeHost) DispatchToolCall(ctx context.Context, call llm.ToolCallData, emitStream bool) tool.ExecResult {
-	return h.session.dispatchToolCall(ctx, call, emitStream)
-}
-
-func (h sessionCodeModeHost) EscalationAllowed(toolName string, denied *sandbox.DeniedError) bool {
-	return h.session.escalationAllowed(toolName, denied)
-}
-
-func (h sessionCodeModeHost) EscalateSandboxDenial(dispatchCtx context.Context, outerCallID string, call llm.ToolCallData, res tool.ExecResult) tool.ExecResult {
-	return h.session.escalateOnSandboxDenialWithIDs(dispatchCtx, call.Name, outerCallID, call.ID, res, toolCallRerunner{session: h.session, call: call}.run)
-}
-
-func (h sessionCodeModeHost) HasPreToolHooks() bool {
-	return h.session != nil && h.session.hookRunner != nil && h.session.hookRunner.Has(plugin.HookPreToolUse)
-}
-
-func (h sessionCodeModeHost) HasPostToolHooks() bool {
-	return h.session != nil && h.session.hookRunner != nil && (h.session.hookRunner.Has(plugin.HookPostToolUse) || h.session.hookRunner.Has(plugin.HookPostToolUseFailure))
-}
-
-func (h sessionCodeModeHost) RunPreToolHooks(ctx context.Context, call *llm.ToolCallData, prep toolexec.PrepareResult) (*tool.ExecResult, bool) {
-	return h.session.runPreToolHooks(ctx, call, prep)
-}
-
-func (h sessionCodeModeHost) RunPreToolHooksWithUpdated(ctx context.Context, call *llm.ToolCallData, prep toolexec.PrepareResult) (*tool.ExecResult, map[string]any) {
-	return h.session.runPreToolHooksWithUpdated(ctx, call, prep)
-}
-
-func (h sessionCodeModeHost) RunPostToolHooksWithStatus(ctx context.Context, call llm.ToolCallData, res tool.ExecResult) (*tool.ExecResult, bool, string) {
-	return h.session.runPostToolHooksWithStatus(ctx, call, res)
-}
-
-func (h sessionCodeModeHost) EmitCodeCallActivity(ev events.CodeCallActivityData) {
-	s := h.session
+func (s *Session) emitCodeCallActivity(ev events.CodeCallActivityData) {
 	if s == nil {
 		return
 	}
@@ -296,8 +318,7 @@ func (h sessionCodeModeHost) EmitCodeCallActivity(ev events.CodeCallActivityData
 	}
 }
 
-func (h sessionCodeModeHost) NotifyNestedToolWatch(toolName, callID string, args json.RawMessage, output, errText string, toolState json.RawMessage) {
-	s := h.session
+func (s *Session) notifyNestedToolWatch(toolName, callID string, args json.RawMessage, output, errText string, toolState json.RawMessage) {
 	if s == nil || s.jobManager == nil || toolName == "" {
 		return
 	}
@@ -320,55 +341,4 @@ func (h sessionCodeModeHost) NotifyNestedToolWatch(toolName, callID string, args
 		Provenance: provenance.Clone(s.activeCausalProvenance()),
 	}
 	s.jobManager.onSessionEvent(ev)
-}
-
-func (h sessionCodeModeHost) PutArtifact(data string) (string, error) {
-	return h.session.putArtifact(data)
-}
-
-func (h sessionCodeModeHost) PutArtifactBytes(data []byte) (string, error) {
-	if h.session == nil || h.session.artifactStore == nil {
-		return "", artifactstore.ErrExpired
-	}
-	return h.session.artifactStore.Put(data)
-}
-
-func (h sessionCodeModeHost) RetainToolArtifact(res *tool.ExecResult) string {
-	return h.session.retainToolArtifact(res)
-}
-
-func (h sessionCodeModeHost) TranscriptSources() *transcripttool.Sources {
-	return h.session.transcriptSources()
-}
-
-func (h sessionCodeModeHost) CompleteSingleShot(ctx context.Context, req singlecall.Request) singlecall.Result {
-	return h.session.completeSingleShot(ctx, req)
-}
-
-func (h sessionCodeModeHost) CurrentEnv() execenv.ExecutionEnvironment {
-	return h.session.currentEnv()
-}
-
-func (h sessionCodeModeHost) ReadBeforeWriteWarning(env execenv.ExecutionEnvironment, path string) string {
-	return h.session.readBeforeWriteWarningIn(env, path)
-}
-
-func (h sessionCodeModeHost) ReadBeforeWriteWarningMsg() string {
-	return readBeforeWriteWarningMsg
-}
-
-func (h sessionCodeModeHost) WasFileRead(env execenv.ExecutionEnvironment, path string) bool {
-	return h.session.wasFileReadIn(env, path)
-}
-
-func (h sessionCodeModeHost) TrackReadFile(path string) {
-	h.session.trackReadFile(path)
-}
-
-func (h sessionCodeModeHost) TrackFileChange(path string, deleted bool) {
-	h.session.trackFileChange(path, deleted)
-}
-
-func (h sessionCodeModeHost) ClearSubtreeReadState(env execenv.ExecutionEnvironment, path string) {
-	h.session.clearSubtreeReadStateIn(env, path)
 }

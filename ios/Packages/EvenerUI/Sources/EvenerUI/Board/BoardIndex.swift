@@ -27,15 +27,16 @@ extension BoardBand {
 struct BoardIndex: View {
     let needsYou: Int
     let bands: BoardBands
+    let recent: Int
     let hasMoreLiveSessions: Bool
     let hasMoreNeedsYou: Bool
     @Binding var selection: BoardBand?
 
     var body: some View {
         WrappingRows(spacing: Space.s, fillsWidth: true) {
-            filter(nil, total: needsYou + bands.working.count + bands.waiting.count + bands.idle.count)
+            filter(nil)
             ForEach(BoardBand.allCases, id: \.self) { band in
-                filter(band, total: band == .needsYou ? needsYou : bands[band].count)
+                filter(band)
             }
         }
         .padding(.vertical, 4)
@@ -44,8 +45,14 @@ struct BoardIndex: View {
         .accessibilityLabel("Filter sessions")
     }
 
-    private func filter(_ band: BoardBand?, total: Int) -> some View {
+    func total(in band: BoardBand?) -> Int {
+        if let band { return band == .needsYou ? needsYou : bands[band].count }
+        return needsYou + bands.working.count + bands.waiting.count + bands.idle.count + recent
+    }
+
+    private func filter(_ band: BoardBand?) -> some View {
         let selected = selection == band
+        let total = total(in: band)
         let title = band?.title ?? "All"
         return Button {
             selection = band

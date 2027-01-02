@@ -6,25 +6,27 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent/internal/model/replay"
-
 	"github.com/spf13/afero"
-
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/agent/transcript"
@@ -881,5 +883,684 @@ func TestToolRoundStopsWhenWatchMessagesCannotBeDrained(t *testing.T) {
 	}
 	if got := len(adapter.Requests()); got != 1 {
 		t.Fatalf("model requests = %d, want 1", got)
+	}
+}
+
+// failurePartitionSession builds a real session whose plugin carries one
+// PostToolUse hook and one PostToolUseFailure hook. The success hook appends
+// "success" to the sentinel file; the failure hook appends "failure" and then
+// copies its stdin (the hook input JSON) to the capture file so a test can
+// decode exactly what the event delivered. Both hooks are ordinary `bash -c`
+// commands, so the test proves the partition through the same process boundary
+// production uses.
+//
+// A PreToolUse hook denies any grep call, so the tests can prove a post-hoc
+// deny fires neither tool-outcome event.
+func failurePartitionSession(t *testing.T) (sess *Session, sentinel, capture string) {
+	t.Helper()
+	control := t.TempDir()
+	sentinel = filepath.Join(control, "sentinel.txt")
+	capture = filepath.Join(control, "failure-input.json")
+
+	quote := func(p string) string { return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'" }
+	successCmd := "printf 'success\\n' >> " + quote(sentinel)
+	failureCmd := fmt.Sprintf("printf 'failure\\n' >> %s; cat >> %s; echo >> %s",
+		quote(sentinel), quote(capture), quote(capture))
+	preDenyCmd := `echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"denied by partition test"}}'`
+
+	hooksJSON, err := json.Marshal(map[string]any{
+		"hooks": map[string]any{
+			"PreToolUse": []any{
+				map[string]any{"matcher": "Grep", "hooks": []any{
+					map[string]any{"type": "command", "timeout": 10, "command": preDenyCmd},
+				}},
+			},
+			"PostToolUse": []any{
+				map[string]any{"matcher": "*", "hooks": []any{
+					map[string]any{"type": "command", "timeout": 10, "command": successCmd},
+				}},
+			},
+			"PostToolUseFailure": []any{
+				map[string]any{"matcher": "*", "hooks": []any{
+					map[string]any{"type": "command", "timeout": 10, "command": failureCmd},
+				}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal hooks.json: %v", err)
+	}
+
+	dir := writePluginHooks(t, "failure-partition-plugin", string(hooksJSON))
+	client := llm.NewClient()
+	sess, err = NewSession(client, NewOpenAIProfile("gpt-5.2"),
+		execenv.NewLocalExecutionEnvironment(t.TempDir()),
+		SessionConfig{PluginDirs: []string{dir}, testOnly: testConfig{skipGitSnapshot: true}})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(sess.Close)
+	return sess, sentinel, capture
+}
+
+// TestPostToolUseFailure_FiresForExecutedFailureOnly proves Claude's partition
+// from a real session: an executed tool failure fires PostToolUseFailure only,
+// an executed success fires PostToolUse only, and a call refused before
+// execution fires neither.
+//
+// Three refusals are covered because a real session refuses at three layers: a
+// PreToolUse deny returns before the outcome events entirely, the session's
+// repair step (PrevalOnly) catches an unknown name, and the registry's breaker
+// park (Rejected) catches a repeated identical failure. Each is a live guard:
+// blanking any of them, or routing a deny through the outcome switch, adds a
+// sentinel line.
+//
+// Coverage boundary: the registry's own unknown-tool gate is unreachable from
+// execTool (toolexec.PrepareToolCall refuses first), so its Rejected assignment is
+// covered only by TestRegistry_MarksPreExecutionRejections in
+// agent/internal/tool. This test's Rejected case is the breaker park.
+//
+// The failing call is a registered probe whose error text exceeds the default
+// 20 000-char limit, so its model-facing Output is SHORTER than FullOutput.
+// That is what makes the `error` assertion able to tell `res.Output` from
+// `res.FullOutput`. It is not `bash -c 'exit 3'` because a nonzero shell exit is
+// deliberately NOT an error in evener (agent/transcript/failures.go).
+func TestPostToolUseFailure_FiresForExecutedFailureOnly(t *testing.T) {
+	sess, sentinel, capture := failurePartitionSession(t)
+	// 25 000 chars of error text, over the default 20 000-char tool limit, so
+	// the registry truncates the model-facing Output but keeps FullOutput whole.
+	longError := strings.Repeat("e", 25_000)
+	// The probe shadows edit_file, whose default limit is 10 000 chars, so the
+	// 25 000-char error truncates. The name also maps to Claude's "Edit", which
+	// is what the tool_name assertion checks.
+	sess.registerTool("edit_file", "fails with a long error",
+		map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"payload": map[string]any{"type": "string"}},
+		},
+		func(context.Context, any) (any, error) { return nil, errors.New(longError) })
+	failingProbe := llm.ToolCallData{
+		ID:        "call_failure",
+		Name:      "edit_file",
+		Arguments: json.RawMessage(`{"payload":"x"}`),
+	}
+
+	failRes := sess.execTool(context.Background(), failingProbe, "")
+	if !failRes.IsError {
+		t.Fatalf("failure probe = %+v, want IsError", failRes)
+	}
+	if failRes.PrevalOnly || failRes.Rejected {
+		t.Fatalf("failure probe = %+v, want an executed failure (PrevalOnly=false, Rejected=false)", failRes)
+	}
+	if len(failRes.Output) >= len(failRes.FullOutput) {
+		t.Fatalf("output %d chars, full %d: the failure must be truncated for the Output-vs-FullOutput assertion to mean anything",
+			len(failRes.Output), len(failRes.FullOutput))
+	}
+
+	// A second identical failure builds the breaker's failure streak. It is
+	// still an executed failure, so it fires PostToolUseFailure like the first.
+	secondRes := sess.execTool(context.Background(), failingProbe, "")
+	if !secondRes.IsError || secondRes.Rejected {
+		t.Fatalf("second identical failure = %+v, want an executed failure", secondRes)
+	}
+
+	okRes := sess.execTool(context.Background(), llm.ToolCallData{
+		ID:        "call_success",
+		Name:      "shell",
+		Arguments: json.RawMessage(`{"command":"echo ok"}`),
+	}, "")
+	if okRes.IsError {
+		t.Fatalf("successful shell = %+v, want no error", okRes)
+	}
+
+	unknownRes := sess.execTool(context.Background(), llm.ToolCallData{
+		ID:        "call_unknown",
+		Name:      "no_such_tool_xyz",
+		Arguments: json.RawMessage(`{}`),
+	}, "")
+	// The session's repair step refuses an unknown tool before dispatch, so it
+	// arrives as PrevalOnly; the registry's own unknown-tool gate (Rejected) is
+	// what covers a direct ExecuteCall. Both must keep the tool events quiet.
+	if !unknownRes.IsError || (!unknownRes.PrevalOnly && !unknownRes.Rejected) {
+		t.Fatalf("unknown tool = %+v, want IsError and a pre-execution refusal (PrevalOnly or Rejected)", unknownRes)
+	}
+
+	// A PreToolUse hook denies this grep. The deny returns inside the PreToolUse
+	// block, before the outcome switch, so it must fire neither event even
+	// though its result is IsError with PrevalOnly=false and Rejected=false.
+	deniedRes := sess.execTool(context.Background(), llm.ToolCallData{
+		ID:        "call_denied",
+		Name:      "grep",
+		Arguments: json.RawMessage(`{"pattern":"x"}`),
+	}, "")
+	if !deniedRes.IsError {
+		t.Fatalf("denied grep = %+v, want IsError", deniedRes)
+	}
+	if deniedRes.PrevalOnly || deniedRes.Rejected {
+		t.Fatalf("denied grep = %+v, want a plain deny result; only the early return keeps it quiet", deniedRes)
+	}
+	if deniedRes.Output != "denied by partition test" {
+		t.Fatalf("denied grep output = %q, want the PreToolUse hook's deny reason", deniedRes.Output)
+	}
+
+	// The third identical failure is refused by the breaker before dispatch.
+	parkedRes := sess.execTool(context.Background(), failingProbe, "")
+	if !parkedRes.IsError || !parkedRes.Rejected {
+		t.Fatalf("parked repeat = %+v, want IsError and Rejected", parkedRes)
+	}
+
+	raw, err := os.ReadFile(sentinel)
+	if err != nil {
+		t.Fatalf("read sentinel: %v", err)
+	}
+	got := strings.Fields(string(raw))
+	want := []string{"failure", "failure", "success"}
+	if len(got) != len(want) {
+		t.Fatalf("hook sentinels = %v, want exactly %v: the failure event fires only for an executed failure, the success event only for a success, and a PreToolUse deny, a PrevalOnly refusal, or a breaker park fires neither", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("hook sentinels = %v, want exactly %v", got, want)
+		}
+	}
+
+	captured, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatalf("read captured hook input: %v", err)
+	}
+	var input struct {
+		HookEventName string         `json:"hook_event_name"`
+		ToolName      string         `json:"tool_name"`
+		ToolUseID     string         `json:"tool_use_id"`
+		ToolInput     map[string]any `json:"tool_input"`
+		Error         string         `json:"error"`
+		DurationMS    *int64         `json:"duration_ms"`
+		IsInterrupt   *bool          `json:"is_interrupt"`
+	}
+	// The hook ran twice (two executed failures), so the capture holds one
+	// input JSON per line; the first is the one this assertion set describes.
+	firstLine, _, _ := strings.Cut(strings.TrimSpace(string(captured)), "\n")
+	if err := json.Unmarshal([]byte(firstLine), &input); err != nil {
+		t.Fatalf("decode captured hook input: %v (raw: %s)", err, firstLine)
+	}
+	if input.HookEventName != "PostToolUseFailure" {
+		t.Errorf("hook_event_name = %q, want PostToolUseFailure", input.HookEventName)
+	}
+	if input.ToolName != "Edit" {
+		t.Errorf("tool_name = %q, want the Claude name Edit", input.ToolName)
+	}
+	if input.ToolUseID != "call_failure" {
+		t.Errorf("tool_use_id = %q, want call_failure", input.ToolUseID)
+	}
+	// The error is the model-facing text (ExecResult.Output), which is what
+	// Claude means by "the text Claude receives as the failed tool's result" —
+	// NOT the untruncated FullOutput. The call's error is longer than the limit,
+	// so these two differ and the assertion can tell them apart.
+	if input.Error != failRes.Output {
+		t.Errorf("error = %q, want the model-facing output %q", input.Error, failRes.Output)
+	}
+	if input.Error == failRes.FullOutput {
+		t.Error("error equals FullOutput; the hook must receive the truncated model-facing Output")
+	}
+	if len(input.Error) >= len(failRes.FullOutput) {
+		t.Errorf("len(error) = %d, want shorter than FullOutput's %d", len(input.Error), len(failRes.FullOutput))
+	}
+	if input.Error == "" {
+		t.Error("error must not be empty for a failed tool")
+	}
+	if input.DurationMS == nil {
+		t.Error("duration_ms must be present")
+	} else if *input.DurationMS != failRes.DurationMS {
+		t.Errorf("duration_ms = %d, want %d", *input.DurationMS, failRes.DurationMS)
+	}
+	if input.IsInterrupt == nil || *input.IsInterrupt {
+		t.Errorf("is_interrupt = %v, want false (a real cancel never reaches this point)", input.IsInterrupt)
+	}
+	if got := input.ToolInput["payload"]; got != "x" {
+		t.Errorf("tool_input.payload = %v, want %q", got, "x")
+	}
+}
+
+// TestPostToolUseFailure_ShellNonzeroExitFiresPostToolUseNotFailure pins a
+// deliberate divergence from Claude, not an accident.
+//
+// Claude fires PostToolUseFailure when a Bash command exits nonzero. Evener
+// fires PostToolUse, because a shell call that ran and exited nonzero is a
+// SUCCESS here: "A SHELL call that ran and exited nonzero is NOT one of them
+// (Jesse, 2026-10-16). A nonzero exit is common and expected" — the rule in
+// agent/transcript/failures.go. The same rule as FailedToolResult drives the
+// transcript glyphs and the failure counts, and the IsError flag it reads is
+// what loop detection consults (agent/session_tool_round.go). Making a nonzero
+// exit an error just to fire PostToolUseFailure would change all of them.
+//
+// Both halves are asserted for the SAME nonzero-exit call: the PostToolUse
+// hook fires and the PostToolUseFailure hook does not. If evener's shell
+// semantics ever change, this test names it.
+func TestPostToolUseFailure_ShellNonzeroExitFiresPostToolUseNotFailure(t *testing.T) {
+	sess, sentinel, capture := failurePartitionSession(t)
+
+	res := sess.execTool(context.Background(), llm.ToolCallData{
+		ID:        "call_exit3",
+		Name:      "shell",
+		Arguments: json.RawMessage(`{"command":"exit 3"}`),
+	}, "")
+	if res.IsError {
+		t.Fatalf("nonzero shell exit = %+v, want a success result", res)
+	}
+
+	raw, err := os.ReadFile(sentinel)
+	if err != nil {
+		t.Fatalf("read sentinel: %v", err)
+	}
+	got := strings.Fields(string(raw))
+	if len(got) != 1 || got[0] != "success" {
+		t.Fatalf("hook sentinels = %v, want exactly [success] — the PostToolUse sentinel fired and no PostToolUseFailure sentinel did: a nonzero shell exit must fire PostToolUse and not PostToolUseFailure (Claude does the opposite — see the test comment)", got)
+	}
+	if _, err := os.Stat(capture); !os.IsNotExist(err) {
+		t.Fatalf("failure hook ran for a nonzero shell exit (capture exists): %v", err)
+	}
+}
+
+func TestSession_LoopDetection_CatchesIntentAndDescriptionJitter(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	jittered := []string{
+		`{"command":"pwd","intent":"check dir 1","description":"run 1"}`,
+		`{"description":"run 2","command":"pwd","intent":"check dir 2"}`,
+		`{"intent":"check dir 3","command":"pwd"}`,
+		`{ "description" : "run 4", "command" : "pwd" }`,
+	}
+	steps := make([]func(llm.Request) llm.Response, 0, len(jittered)+1)
+	for i, raw := range jittered {
+		call := llm.ToolCallData{
+			ID:        "c" + string(rune('1'+i)),
+			Name:      "shell",
+			Arguments: json.RawMessage(raw),
+			Type:      "function",
+		}
+		steps = append(steps, func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(call)
+		})
+	}
+	steps = append(steps, replyStep("done"))
+
+	enable := true
+	sess := newSession(t, withDir(dir), withSteps(steps...), withConfig(SessionConfig{
+		EnableLoopDetection:   &enable,
+		LoopDetectionWindow:   4,
+		MaxToolRoundsPerInput: 10,
+	}))
+	if _, err := sess.ProcessInput(tripwireCtx(t), "loop", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	sess.mu.Lock()
+	detections := sess.loopDetectionCount
+	sess.mu.Unlock()
+	if detections != 1 {
+		t.Fatalf("loopDetectionCount = %d, want 1", detections)
+	}
+	for _, tr := range sessionHistory(sess) {
+		if tr.Kind == schema.TurnSteering && tr.SteeringKind == events.SteeringKindLoopDetected {
+			return
+		}
+	}
+	t.Fatal("missing loop-detected steering turn")
+}
+
+// Each input reads one file per round. Only the files in present exist. When
+// afterInput is set, it observes the configured effort and detection count
+// after each input.
+func loopDetectionSession(t *testing.T, cfg SessionConfig, present []string, afterInput func(input int, effort string, detections int), inputs ...[]string) (messages []string, lastReadError string) {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range present {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("hello\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var steps []func(llm.Request) llm.Response
+	for _, reads := range inputs {
+		for _, name := range reads {
+			response := readFileToolCall(fmt.Sprintf("call%d", len(steps)), filepath.Join(dir, name))
+			steps = append(steps, fixedStep(response))
+		}
+		steps = append(steps, replyStep("done"))
+	}
+	cfg.MaxToolRoundsPerInput = 30
+	sess := newSession(t, withDir(dir), withSteps(steps...), withConfig(cfg), withStateDir(t.TempDir()))
+	collect := drainEventsLossless(sess)
+	for i := range inputs {
+		if _, err := sess.ProcessInput(tripwireCtx(t), "read", nil); err != nil {
+			t.Fatalf("ProcessInput %d: %v", i, err)
+		}
+		if afterInput != nil {
+			sess.mu.Lock()
+			effort, detections := sess.cfg.ReasoningEffort, sess.loopDetectionCount
+			sess.mu.Unlock()
+			afterInput(i, effort, detections)
+		}
+	}
+	sess.mu.Lock()
+	effort, detections := sess.cfg.ReasoningEffort, sess.loopDetectionCount
+	sess.mu.Unlock()
+	var steering []string
+	for _, tr := range sess.hydrateResidentTurns(func(tr schema.Turn) bool {
+		return tr.Kind == schema.TurnSteering && tr.SteeringKind == events.SteeringKindLoopDetected
+	}) {
+		steering = append(steering, tr.Message.Text())
+	}
+	sess.Close()
+	for _, ev := range collect() {
+		switch ev.Kind {
+		case events.EventToolCallEnd:
+			if end := ev.Data.(events.ToolCallEndData); end.ToolName == "read_file" {
+				lastReadError = end.Error
+			}
+		case events.EventLoopDetection:
+			messages = append(messages, ev.Data.(events.LoopDetectionData).Message)
+		}
+	}
+	if detections != len(messages) || !slices.Equal(steering, messages) {
+		t.Fatalf("detections = %d, history = %q, events = %q", detections, steering, messages)
+	}
+	if effort != cfg.ReasoningEffort {
+		t.Fatalf("reasoning effort = %q, want %q", effort, cfg.ReasoningEffort)
+	}
+	return messages, lastReadError
+}
+
+func TestLoopDetection_MixedWindowKeepsStuckEscalation(t *testing.T) {
+	t.Parallel()
+	reads := []string{"absent.txt", "present.txt", "absent.txt", "present.txt", "absent.txt", "present.txt"}
+	messages, _ := loopDetectionSession(t, SessionConfig{ReasoningEffort: "low", LoopDetectionWindow: 6}, []string{"present.txt"}, nil, reads, reads)
+	want := []string{turn.StuckEscalation(1), turn.StuckEscalation(2)}
+	if !slices.Equal(messages, want) || messages[0] == messages[1] {
+		t.Fatalf("expected escalation tiers one and two in order, got %q", messages)
+	}
+}
+
+// TestStuckEscalation_DoesNotChangeReasoningEffort: loop detection steers the
+// model, but it must not silently raise the session's reasoning effort. The
+// configured effort survives every detection tier.
+func TestStuckEscalation_DoesNotChangeReasoningEffort(t *testing.T) {
+	t.Parallel()
+	for _, effort := range []string{"", "low", "medium", "high", "xhigh", "max"} {
+		t.Run("effort="+effort, func(t *testing.T) {
+			t.Parallel()
+			reads := slices.Repeat([]string{"present.txt"}, 4)
+			messages, _ := loopDetectionSession(t, SessionConfig{
+				ReasoningEffort:     effort,
+				LoopDetectionWindow: 4,
+			}, []string{"present.txt"}, func(input int, gotEffort string, detections int) {
+				if detections != input+1 {
+					t.Fatalf("after detection tier %d: loopDetectionCount = %d, want %d", input+1, detections, input+1)
+				}
+				if gotEffort != effort {
+					t.Fatalf("after detection tier %d: ReasoningEffort = %q, want %q (no hidden escalation)", input+1, gotEffort, effort)
+				}
+			}, reads, reads, reads)
+			want := []string{turn.StuckEscalation(1), turn.StuckEscalation(2), turn.StuckEscalation(3)}
+			if !slices.Equal(messages, want) {
+				t.Fatalf("loop warnings = %q, want three escalation tiers in order", messages)
+			}
+			for i, message := range messages {
+				if strings.TrimSpace(message) == "" {
+					t.Fatalf("detection tier %d returned no steering", i+1)
+				}
+			}
+		})
+	}
+}
+
+func TestLoopDetection_AllFailingWindowGetsStructuralIntervention(t *testing.T) {
+	t.Parallel()
+	checkIntervention := func(t *testing.T, cfg SessionConfig, inputs ...[]string) {
+		t.Helper()
+		messages, lastReadError := loopDetectionSession(t, cfg, nil, nil, inputs...)
+		window := inputs[len(inputs)-1]
+		if !strings.Contains(lastReadError, window[len(window)-1]) {
+			t.Fatalf("final read error = %q, want failure for %q", lastReadError, window[len(window)-1])
+		}
+		want := turn.FailureLoopIntervention(turn.FailureLoop{
+			Window:  len(window),
+			Tools:   []string{"read_file"},
+			Excerpt: lastReadError,
+		})
+		if len(messages) != 1 || messages[0] != want {
+			t.Fatalf("loop warnings = %q, want one intervention for the last %d reads with error %q", messages, len(window), lastReadError)
+		}
+	}
+	checkIntervention(t, SessionConfig{ReasoningEffort: "low", LoopDetectionWindow: 6}, slices.Repeat([]string{"first.txt", "last.txt"}, 3))
+	reads := slices.Repeat([]string{"absent.txt"}, 10)
+	t.Run("default window starts fresh on each input", func(t *testing.T) {
+		checkIntervention(t, SessionConfig{ReasoningEffort: "low"}, reads[:9], reads)
+	})
+	t.Run("disabled", func(t *testing.T) {
+		enabled := false
+		if got, _ := loopDetectionSession(t, SessionConfig{ReasoningEffort: "low", EnableLoopDetection: &enabled}, nil, nil, reads); len(got) != 0 {
+			t.Fatalf("disabled loop warnings = %q", got)
+		}
+	})
+}
+
+// A human approving a sandbox denial has just authorized this exact call, so
+// the repeated-call breaker must not refuse the re-dispatch even though the
+// signature has already failed twice.
+func TestRerunToolWithGrant_HumanApprovedRetryIsNotParked(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, withDir(t.TempDir()))
+	calls := 0
+	s.registerTool("denied_probe", "always fails identically", map[string]any{"type": "object"},
+		func(context.Context, any) (any, error) {
+			calls++
+			return nil, errors.New("sandbox denied: /etc/hosts")
+		})
+
+	call := llm.ToolCallData{ID: "grant", Name: "denied_probe", Arguments: json.RawMessage(`{}`)}
+	ctx := context.Background()
+	for range 3 {
+		s.reg.ExecuteCall(ctx, s.currentEnv(), call)
+	}
+	if calls != 2 {
+		t.Fatalf("setup invocations = %d, want 2 (the third call parked)", calls)
+	}
+
+	res := s.rerunToolWithGrant(ctx, call)
+	if calls != 3 {
+		t.Errorf("an approved rerun must dispatch: invocations = %d, want 3", calls)
+	}
+	if strings.Contains(res.Output, "evener did not execute this call:") {
+		t.Errorf("approved rerun was parked: %q", res.Output)
+	}
+}
+
+// approveNextEscalation answers the next escalation this session raises the way
+// the daemon's resolve handler does when a human clicks Allow, and gives up when
+// the test ends so a never-raised card cannot log after completion.
+func approveNextEscalation(t *testing.T, s *Session) {
+	t.Helper()
+	ctx := t.Context()
+	go func() {
+		for ctx.Err() == nil {
+			pending := s.PendingEscalations()
+			if len(pending) == 0 {
+				time.Sleep(time.Millisecond)
+				continue
+			}
+			if err := s.ResolveSandboxEscalation(pending[0].EscalationID, true); err != nil {
+				t.Errorf("ResolveSandboxEscalation: %v", err)
+			}
+			return
+		}
+	}()
+}
+
+// The sandbox grant is per-invocation, so an approved call comes back around and
+// is denied again. Every denial the human answered must be retired as evidence:
+// otherwise the third identical call parks before dispatch, its typed denial is
+// gone, and escalateOnSandboxDenial can never raise the card that would let the
+// human approve it a third time.
+func TestRerunToolWithGrant_RepeatedApprovalsKeepTheCallDispatchable(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, withDir(t.TempDir()))
+	s.SetSubscriberCountFunc(func() int { return 1 })
+
+	const secret = "TOP-SECRET-PAYLOAD"
+	denied := &sandbox.DeniedError{
+		Mode:        sandbox.ModeRestricted,
+		Tool:        "read_file",
+		Path:        "/outside/secret.txt",
+		Reason:      "outside the readable roots",
+		ReasonKind:  sandbox.DenialOutsideReadRoots,
+		GrantTarget: "/outside/secret.txt",
+	}
+	dispatches := 0
+	s.registerTool("read_file", "denied unless this one invocation was granted", map[string]any{"type": "object"},
+		func(ctx context.Context, _ any) (any, error) {
+			dispatches++
+			if _, granted := invocationGrant(ctx); granted {
+				return secret, nil
+			}
+			return nil, denied
+		})
+
+	call := llm.ToolCallData{ID: "esc", Name: "read_file", Arguments: json.RawMessage(`{"file_path":"/outside/secret.txt"}`)}
+	ctx := t.Context()
+
+	// Two full denial → human approval → granted re-run cycles, exactly as
+	// execTool runs them.
+	for round := 1; round <= 2; round++ {
+		res := s.reg.ExecuteCall(ctx, s.currentEnv(), call)
+		if _, ok := sandbox.AsDenied(res.Err); !ok {
+			t.Fatalf("round %d: the dispatch must carry the typed denial, got %#v", round, res)
+		}
+		approveNextEscalation(t, s)
+		res = s.escalateOnSandboxDenial(ctx, call.Name, res, toolCallRerunner{session: s, call: call}.run)
+		if !strings.Contains(res.Output, secret) {
+			t.Fatalf("round %d: the approved re-run must succeed, got %q", round, res.Output)
+		}
+	}
+	if dispatches != 4 {
+		t.Fatalf("two approved cycles = %d dispatches, want 4", dispatches)
+	}
+
+	third := s.reg.ExecuteCall(ctx, s.currentEnv(), call)
+	if dispatches != 5 {
+		t.Fatalf("the call after two approvals was parked: dispatches = %d, want 5", dispatches)
+	}
+	if _, ok := sandbox.AsDenied(third.Err); !ok {
+		t.Fatalf("the call after two approvals must still carry a typed denial so a card can be raised, got %#v", third)
+	}
+}
+
+// probeSession is a session with a "probe" tool that counts its runs.
+func probeSession(t *testing.T) (*Session, *int) {
+	t.Helper()
+	s := newSession(t)
+	runs := 0
+	s.registerTool("probe", "probe", map[string]any{"type": "object"}, func(context.Context, any) (any, error) {
+		runs++
+		return "ok", nil
+	})
+	return s, &runs
+}
+
+func probeCall(id string) llm.ToolCallData {
+	return llm.ToolCallData{ID: id, Name: "probe", Arguments: json.RawMessage(`{}`), Type: "function"}
+}
+
+// toolCallEndErrors returns, by call id, the error text of every ToolCallEnd
+// the closed session emitted.
+func toolCallEndErrors(collect func() []events.SessionEvent) map[string]string {
+	out := map[string]string{}
+	for _, ev := range collect() {
+		if end, ok := ev.Data.(events.ToolCallEndData); ok {
+			out[end.CallID] = end.Error
+		}
+	}
+	return out
+}
+
+func TestExecToolSkipsTheCallWhenTheSessionStartsClosing(t *testing.T) {
+	for _, tc := range []struct {
+		phase    string
+		wantRuns int
+		wantEnd  bool
+	}{
+		{"after_pre_hook", 0, false},
+		{"before_side_effects", 0, false},
+		{"after_start", 0, true},
+		{"after_execute", 1, true},
+		{"after_side_effect_lock", 1, true},
+	} {
+		t.Run(tc.phase, func(t *testing.T) {
+			s, runs := probeSession(t)
+			collect := drainEventsLossless(s)
+			s.cfg.testOnly.execToolCheckpoint = func(got string) {
+				if got == tc.phase {
+					s.mu.Lock()
+					s.closing = true
+					s.mu.Unlock()
+				}
+			}
+			call := probeCall("call-" + tc.phase)
+			res := s.execTool(context.Background(), call, "")
+			if !res.IsError || res.ToolName != call.Name || res.CallID != call.ID {
+				t.Fatalf("result = %#v, want a skipped error result for %s/%s", res, call.Name, call.ID)
+			}
+			if *runs != tc.wantRuns {
+				t.Fatalf("tool ran %d times, want %d", *runs, tc.wantRuns)
+			}
+			s.Close()
+			errText, ended := toolCallEndErrors(collect)[call.ID]
+			if ended != tc.wantEnd || (ended && errText == "") {
+				t.Fatalf("tool-call end event = present %v error %q, want present %v with an error", ended, errText, tc.wantEnd)
+			}
+		})
+	}
+}
+
+func sessionWithToolHook(t *testing.T, event plugin.HookEvent, response string) (*Session, *int) {
+	t.Helper()
+	s, runs := probeSession(t)
+	client := llm.NewClient()
+	client.Register(&agenttest.ScriptedAdapter{Provider: "openai", Responder: func(llm.Request) llm.Response {
+		return llm.Response{Message: llm.Assistant(response)}
+	}})
+	runner := hooks.NewRunner(client, "gpt-5.2")
+	runner.Add(event, plugin.RegisteredHook{Matcher: "*", Type: "prompt", Prompt: "hook"})
+	s.hookRunner = runner
+	return s, runs
+}
+
+func TestPreToolUseHookDenialStopsTheCall(t *testing.T) {
+	s, runs := sessionWithToolHook(t, plugin.HookPreToolUse,
+		`{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"denied"}}`)
+	call := probeCall("denied")
+	res := s.execTool(context.Background(), call, "")
+	if !res.IsError || res.CallID != call.ID || *runs != 0 {
+		t.Fatalf("denied call = %#v after %d runs, want an error result and no run", res, *runs)
+	}
+}
+
+func TestPostToolUseHookDeliversItsUserMessageAfterTheToolRan(t *testing.T) {
+	s, runs := sessionWithToolHook(t, plugin.HookPostToolUse,
+		`{"systemMessage":"post-hook user message","hookSpecificOutput":{"additionalContext":"post-hook model context"}}`)
+	collect := drainEventsLossless(s)
+	call := probeCall("post")
+	res := s.execTool(context.Background(), call, "")
+	if res.IsError || *runs != 1 {
+		t.Fatalf("call with a post hook = %#v after %d runs, want one successful run", res, *runs)
+	}
+	s.Close()
+	delivered := 0
+	for _, ev := range collect() {
+		if w, ok := ev.Data.(events.WarningData); ok && w.Message == "post-hook user message" {
+			delivered++
+		}
+	}
+	if delivered != 1 {
+		t.Fatalf("post hook user message delivered %d times, want 1", delivered)
 	}
 }

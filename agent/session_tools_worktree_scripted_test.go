@@ -280,7 +280,7 @@ func (h *scriptedWorktreeSession) requireCurrent(t *testing.T, path string, mana
 		t.Fatalf("current working directory = %q, want %q", got, path)
 	}
 	h.s.mu.Lock()
-	current, gotManaged := h.s.worktreeCurrentPath, h.s.worktreeCurrentManaged
+	current, gotManaged := h.s.worktree.CurrentPath(), h.s.worktree.CurrentManaged()
 	h.s.mu.Unlock()
 	if current != path || gotManaged != managed {
 		t.Fatalf("session worktree state = (%q, %v), want (%q, %v)", current, gotManaged, path, managed)
@@ -293,7 +293,7 @@ func (h *scriptedWorktreeSession) requireAtRoot(t *testing.T) {
 		t.Fatalf("current working directory = %q, want root %q", got, h.root)
 	}
 	h.s.mu.Lock()
-	current, restore := h.s.worktreeCurrentPath, h.s.worktreeRestoreEnv
+	current, restore := h.s.worktree.CurrentPath(), h.s.worktree.RestoreEnv()
 	h.s.mu.Unlock()
 	if current != "" || restore != nil {
 		t.Fatalf("session did not clear worktree restore state: current=%q restore=%v", current, restore)
@@ -727,7 +727,7 @@ func (h *scriptedWorktreeSession) addExternal(name string) string {
 func (h *scriptedWorktreeSession) hasRestoreEnv() bool {
 	h.s.mu.Lock()
 	defer h.s.mu.Unlock()
-	return h.s.worktreeRestoreEnv != nil
+	return h.s.worktree.RestoreEnv() != nil
 }
 
 func (h *scriptedWorktreeSession) exitToRoot(t *testing.T) {

@@ -385,7 +385,7 @@ func newWorktreeRepoWithConfig(t *testing.T, cfg SessionConfig, opts ...sessionO
 	s.mu.Lock()
 	// Most worktree fixture tests cover lifecycle behavior, not the git-version
 	// preflight. The old-git tests reset this flag to exercise that path.
-	s.worktreeGitVersionOK = true
+	s.worktree.SetGitVersionOK(true)
 	s.mu.Unlock()
 
 	return &wtRepo{s: s, mainRoot: root, stateDir: stateDir, head: head}
@@ -393,7 +393,7 @@ func newWorktreeRepoWithConfig(t *testing.T, cfg SessionConfig, opts ...sessionO
 
 func (r *wtRepo) requireGitVersionPreflight() {
 	r.s.mu.Lock()
-	r.s.worktreeGitVersionOK = false
+	r.s.worktree.SetGitVersionOK(false)
 	r.s.mu.Unlock()
 }
 

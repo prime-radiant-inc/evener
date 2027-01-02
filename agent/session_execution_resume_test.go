@@ -1,19 +1,30 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/agenttest/sessiontest"
+	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/goal"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -956,5 +967,1059 @@ func requireToolOutcomes(t *testing.T, turns []schema.Turn, delivered map[string
 		if got := results[id]; len(got) != 1 || !got[0].IsError {
 			t.Errorf("results of %s = %+v, want one error", id, got)
 		}
+	}
+}
+
+// executionSessionConfig is the shared base configuration for a scripted live
+// execution session; callers add the state directory or plugin directories
+// their journey needs.
+func executionSessionConfig() SessionConfig {
+	return SessionConfig{
+		MaxSubagentDepth: 1,
+		LLMRetryPolicy:   &llm.RetryPolicy{MaxRetries: 2},
+		LLMSleep:         func(context.Context, time.Duration) error { return nil },
+		testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+	}
+}
+
+func newExecutionSession(t *testing.T, pluginDirs ...string) (*Session, *agenttest.ExecutionAdapter) {
+	t.Helper()
+	adapter := &agenttest.ExecutionAdapter{}
+	client := llm.NewClient()
+	client.Register(adapter)
+	cfg := executionSessionConfig()
+	cfg.StateDir = t.TempDir()
+	cfg.PluginDirs = pluginDirs
+	s := newSession(t, withClient(client), withConfig(cfg))
+	return s, adapter
+}
+
+func transcriptTurnsOf(t *testing.T, s *Session) []schema.Turn {
+	t.Helper()
+	var turns []schema.Turn
+	for _, entry := range transcriptEntries(t, s) {
+		turns = append(turns, entry.Turn)
+	}
+	return turns
+}
+
+func projectTranscriptFile(t *testing.T, path string) []appwire.Turn {
+	t.Helper()
+	reg := apptranscript.NewToolCallRegistry()
+	proj, err := apptranscript.ItemTurnProjectionFromFile(path, transcript.DefaultMaxLineBytes, func(turn schema.Turn, turnID string, entryIndex int) []appwire.ThreadItem {
+		items, _ := apptranscript.ProjectTurnParts(turnID, entryIndex, turn, reg, nil, nil)
+		return items
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return proj.Turns
+}
+
+func TestUserInputRunsAsOneExecutionTurn(t *testing.T) {
+	s, _ := newExecutionSession(t)
+	if _, err := s.ProcessInput(context.Background(), "hello", nil); err != nil {
+		t.Fatal(err)
+	}
+	order, byTurn := sessiontest.EntriesByTurn(transcriptTurnsOf(t, s))
+	var execution string
+	for _, id := range order {
+		if byTurn[id][0].TurnKind == schema.TurnSpanExecution {
+			execution = id
+		}
+	}
+	if !strings.HasPrefix(execution, "t_") {
+		t.Fatalf("turns %v hold no t_ execution", order)
+	}
+	span := byTurn[execution]
+	sessiontest.RequireExecution(t, span, schema.TurnCompleted)
+	sawInput := false
+	for _, entry := range span {
+		sawInput = sawInput || entry.Kind == schema.TurnUserInput
+	}
+	if !sawInput {
+		t.Fatal("the user input is not in the execution turn")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, turn := range s.history {
+		if turn.Kind.TranscriptOnly() {
+			t.Fatalf("a %s entry entered history", turn.Kind)
+		}
+	}
+}
+
+func TestIdleAnnouncementsShareOneGapTurn(t *testing.T) {
+	s, _ := newExecutionSession(t)
+	if _, err := s.ProcessInput(context.Background(), "first", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetModel("", "gpt-5.4"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetModel("", "gpt-5.2"); err != nil {
+		t.Fatal(err)
+	}
+	turns := transcriptTurnsOf(t, s)
+	first, second := turns[len(turns)-2], turns[len(turns)-1]
+	if first.Kind != schema.TurnModelSwitch || second.Kind != schema.TurnModelSwitch {
+		t.Fatalf("last entries = %s, %s", first.Kind, second.Kind)
+	}
+	if first.TurnKind != schema.TurnSpanGap || second.TurnID != first.TurnID || second.TurnKind != "" {
+		t.Fatalf("model switches = (%q %q), (%q %q); want one gap turn", first.TurnID, first.TurnKind, second.TurnID, second.TurnKind)
+	}
+}
+
+func TestExecutionTurnIDKeepsOnlyReservedSpellings(t *testing.T) {
+	if got := executionTurnID("turn_m7"); got != "turn_m7" {
+		t.Fatalf("turn_m7 -> %q", got)
+	}
+	for _, name := range []string{"", "turn_11", "q_1_x"} {
+		if got := executionTurnID(name); !strings.HasPrefix(got, "t_") {
+			t.Fatalf("%q -> %q, want a fresh t_ id", name, got)
+		}
+	}
+}
+
+// A session with no state directory has no transcript writer at all
+// (attachTranscript installs a nil *transcript.Writer for it, same as a
+// writer that failed to open). beginExecution and completeExecution must
+// treat that exactly like any other nil-safe transcript call: processing
+// input still runs the model and delivers its answer.
+func TestProcessInputWithNoTranscriptDoesNotPanic(t *testing.T) {
+	adapter := &agenttest.ExecutionAdapter{}
+	client := llm.NewClient()
+	client.Register(adapter)
+	s := newSession(t, withClient(client), withConfig(executionSessionConfig()))
+	if s.TranscriptPath() != "" {
+		t.Fatalf("TranscriptPath() = %q, want empty for a no-state-dir session", s.TranscriptPath())
+	}
+	if _, err := s.ProcessInput(context.Background(), "hello", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+}
+
+// recordNotice refuses to record a notice whose payload does not match
+// schema.NoticeInfo.Validate()'s own contract: the read side drops a
+// mismatch silently, so the write side must never persist one in the first
+// place. A valid notice still records as a NOTICE entry.
+func TestRecordNoticeRefusesAMismatchedPayload(t *testing.T) {
+	s, _ := newExecutionSession(t)
+	evs := drainEvents(s)
+	s.recordNotice(schema.NoticeInfo{Kind: schema.NoticeGoalEnded}) // no payload
+	// NOTICE entries are transcript-only (never enter s.history), so read the
+	// file directly to confirm the invalid one was never written.
+	for _, entry := range decodeTranscriptEntries(t, afero.NewOsFs(), s.TranscriptPath()) {
+		if entry.Turn.Kind == schema.TurnNotice {
+			t.Fatal("an invalid notice was recorded")
+		}
+	}
+	s.recordNotice(schema.NoticeInfo{Kind: schema.NoticeGoalEnded, GoalEnded: &schema.GoalEndedNotice{Status: "complete"}})
+	found := false
+	for _, entry := range decodeTranscriptEntries(t, afero.NewOsFs(), s.TranscriptPath()) {
+		if entry.Turn.Kind == schema.TurnNotice {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("a valid notice was not recorded")
+	}
+	s.Close()
+	warned := false
+	for _, ev := range evs() {
+		if ev.Kind == events.EventWarning {
+			if data, ok := ev.Data.(events.WarningData); ok && strings.Contains(data.Message, "invalid notice") {
+				warned = true
+			}
+		}
+	}
+	if !warned {
+		t.Fatal("no warning was emitted for the invalid notice")
+	}
+}
+
+// Attention reaches a session from delivery goroutines at any time. While an
+// execution runs it joins that turn; once the turn's completion is recorded it
+// takes a delivery turn of its own, even when it was sent while the
+// completion was being recorded. The choice is made inside the append lock.
+func TestAsyncAttentionJoinsTheRunningTurnAndNeverACompletedOne(t *testing.T) {
+	s, adapter := newExecutionSession(t)
+	inCall := make(chan struct{})
+	release := make(chan struct{})
+	adapter.Script(func(context.Context) (llm.Response, error) {
+		close(inCall)
+		<-release
+		return agenttest.CommunicateResponse(true, "done"), nil
+	})
+
+	var lateDone sync.WaitGroup
+	completing := make(chan struct{})
+	s.attachedTranscript().OnRecorded(func(rec transcript.Record) {
+		if rec.Turn.Kind == schema.TurnCompletion {
+			close(completing)
+		}
+	})
+
+	processed := make(chan error, 1)
+	go func() {
+		_, err := s.ProcessInput(context.Background(), "work", nil)
+		processed <- err
+	}()
+	<-inCall
+	if _, err := s.appendDelegateNotificationDurably("delegate:during", "arrived mid-turn"); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	<-completing
+	// Sent while the completion was being recorded: the append lock orders it
+	// after the completion.
+	lateDone.Go(func() {
+		if _, err := s.appendDelegateNotificationDurably("delegate:late", "arrived at the turn's end"); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := <-processed; err != nil {
+		t.Fatal(err)
+	}
+	lateDone.Wait()
+
+	var execution string
+	byAttention := map[string]schema.Turn{}
+	for _, turn := range transcriptTurnsOf(t, s) {
+		if turn.Kind == schema.TurnUserInput {
+			execution = turn.TurnID
+		}
+		if turn.AttentionID != "" {
+			byAttention[turn.AttentionID] = turn
+		}
+	}
+	if during := byAttention["delegate:during"]; during.TurnID != execution || during.TurnKind != "" {
+		t.Fatalf("mid-turn attention = %q (%q), want the running turn %q", during.TurnID, during.TurnKind, execution)
+	}
+	if late := byAttention["delegate:late"]; late.TurnID == execution || late.TurnKind != schema.TurnSpanDelivery {
+		t.Fatalf("late attention = %q (%q), want a delivery turn of its own", late.TurnID, late.TurnKind)
+	}
+}
+
+// A transcript written before persisted identity, resumed by this build: its
+// lines are never rewritten, today's projection of them is unchanged, and
+// every entry the resumed session appends carries identity.
+func TestALegacyTranscriptResumesUnchanged(t *testing.T) {
+	s, _ := newExecutionSession(t)
+	stateDir, id, path := s.stateDir, s.ID(), s.TranscriptPath()
+	// Record the original turns verbatim, without assigning execution identity.
+	w := s.attachedTranscript()
+	for _, turn := range []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("a legacy question")),
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("a legacy answer")),
+		schema.NewTurn(schema.TurnHookCompleted, llm.User("a legacy hook")),
+	} {
+		if _, err := w.Record(turn, transcript.RecordOptions{Place: transcript.PlaceVerbatim}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+	legacy, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyTurns := projectTranscriptFile(t, path)
+
+	restored := restoreExecutionSession(t, stateDir, id)
+	if _, err := restored.ProcessInput(context.Background(), "a new question", nil); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(after, legacy) {
+		t.Fatal("resuming rewrote the legacy lines")
+	}
+	if got := projectTranscriptFile(t, path)[:len(legacyTurns)]; !reflect.DeepEqual(got, legacyTurns) {
+		t.Fatal("the projection of the legacy turns changed")
+	}
+	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) <= 3 {
+		t.Fatalf("resumed transcript has %d entries, want new entries after the three legacy turns", len(entries))
+	}
+	for _, entry := range entries[:3] {
+		if entry.Turn.Format == schema.TurnFormatIdentity || entry.Turn.TurnID != "" {
+			t.Fatalf("legacy entry has execution identity: %s %+v", entry.Turn.Kind, entry.Turn)
+		}
+	}
+	for _, entry := range entries[3:] {
+		if entry.Turn.Format != schema.TurnFormatIdentity || entry.Turn.TurnID == "" {
+			t.Fatalf("a resumed entry lacks identity: %s %+v", entry.Turn.Kind, entry.Turn)
+		}
+	}
+}
+
+// A client turn the process died running is reclaimed on restore: it is left
+// open, runs again under its reserved id, reopens, and ends with one
+// completion — never an interrupted one.
+func TestAReclaimedTurnReopensAndCompletesOnce(t *testing.T) {
+	s, _ := newExecutionSession(t)
+	s.SetClientMutationStartWakeFunc(func() {})
+	started, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
+		ClientMutationID: "reclaimed-start", ExpectedInstanceID: s.ID(),
+		Input: []appwire.InputItem{{Type: "text", Text: "interrupted by a crash"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, ok, err := s.claimClientMutationStart()
+	if err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	// The turn starts and records its input; then the process dies.
+	s.beginExecution(claimed.StableTurnID)
+	if err := s.acceptUserInput(withQueuedClientMutation(context.Background(), claimed), claimed.Text, claimed.Images, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	stateDir, id := s.stateDir, s.ID()
+	s.Close()
+
+	restored := restoreExecutionSession(t, stateDir, id)
+	turnID := started.Turn.ID
+	if got := completionsOf(transcriptTurnsOf(t, restored), turnID); len(got) != 0 {
+		t.Fatalf("restore closed the turn it reclaims: %v", got)
+	}
+	restored.SetClientMutationStartWakeFunc(func() {})
+	if _, _, err := restored.ProcessClientMutationStart(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	turns := transcriptTurnsOf(t, restored)
+	if got := completionsOf(turns, turnID); len(got) != 1 || got[0] != schema.TurnCompleted {
+		t.Fatalf("completions of the reclaimed turn = %v, want one completed", got)
+	}
+	reopens, kinds := 0, 0
+	for _, turn := range turns {
+		if turn.TurnID != turnID {
+			continue
+		}
+		if turn.Kind == schema.TurnReopen {
+			reopens++
+		}
+		if turn.TurnKind != "" {
+			kinds++
+		}
+	}
+	if reopens != 1 || kinds != 1 {
+		t.Fatalf("reclaimed turn has %d reopen markers and %d TurnKind stamps, want 1 and 1", reopens, kinds)
+	}
+}
+
+// diskRun is a served session whose transcript stands on a disk that can fill
+// up, and whose model answers whatever round no test scripted.
+type diskRun struct {
+	*Session
+	adapter *agenttest.ExecutionAdapter
+	clk     *agenttest.FakeClock
+	served  *servedEvents
+	wakes   *wakeCounter
+	full    atomic.Bool
+	// asked counts the model calls no test scripted.
+	asked int
+}
+
+func newDiskRun(t *testing.T) *diskRun {
+	t.Helper()
+	clk := agenttest.NewFakeClock()
+	return newDiskRunWithClock(t, clk, clk)
+}
+
+func newDiskRunWithClock(t *testing.T, clk *agenttest.FakeClock, sessionClock clock.Clock) *diskRun {
+	t.Helper()
+	s, adapter := newFailClosedSessionWithClock(t, nil, sessionClock)
+	r := &diskRun{Session: s, adapter: adapter, clk: clk, served: serveFailClosedSession(s), wakes: countWakes(s)}
+	useTranscriptDisk(t, s, fullDiskFs{Fs: afero.NewOsFs(), full: &r.full})
+	return r
+}
+
+// A durability retry sleeps independently of the disk retry's AfterFunc.
+// Observe that specific sleep after it is armed; unrelated session timers
+// cannot satisfy this handshake.
+type diskSleepClock struct {
+	*agenttest.FakeClock
+	armed chan struct{}
+}
+
+func (c *diskSleepClock) Sleep(d time.Duration) {
+	wake := c.After(d)
+	c.armed <- struct{}{}
+	<-wake
+}
+
+// answers scripts n rounds that each answer and end the turn.
+func (r *diskRun) answers(n int) {
+	for range n {
+		r.adapter.Script(func(context.Context) (llm.Response, error) {
+			r.asked++
+			return agenttest.CommunicateResponse(true, "the answer"), nil
+		})
+	}
+}
+
+// fillBehind fills the disk once an entry matching last is recorded.
+func (r *diskRun) fillBehind(last func(schema.Turn) bool) {
+	r.SetTranscriptRecordedFunc(func(rec transcript.Record) {
+		if last(rec.Turn) {
+			r.full.Store(true)
+		}
+	})
+}
+
+// retry lets the session's next retry of its disk run.
+func (r *diskRun) retry() {
+	r.clk.Advance(backoff.MaxDelay)
+	r.clk.Drain()
+}
+
+// heal gives the disk back, for good.
+func (r *diskRun) heal() {
+	r.SetTranscriptRecordedFunc(nil)
+	r.wakes.sent.Store(0)
+	r.asked = 0
+	r.full.Store(false)
+	r.retry()
+}
+
+// requireStopped checks that the disk stopped the session.
+func (r *diskRun) requireStopped(t *testing.T) {
+	t.Helper()
+	if r.failedClosedRefusal() == nil {
+		t.Fatal("setup: the full disk did not stop the session")
+	}
+}
+
+// requireWentOn checks the turn that ran the message id: the message was
+// recorded once, the turn reopened once and completed once, the client was shown
+// exactly the messages history holds, and the model reads one result for every
+// call.
+func (r *diskRun) requireWentOn(t *testing.T, id string) []schema.Turn {
+	t.Helper()
+	r.mu.Lock()
+	var messages []llm.Message
+	for _, turn := range r.history {
+		messages = append(messages, turn.Message)
+	}
+	r.mu.Unlock()
+	requireOneAnswerPerCall(t, messages)
+	requireNothingOwed(t, r.Session)
+
+	var shown, recorded []string
+	for _, ev := range r.served.settle(t, r.Session) {
+		if data, ok := ev.Data.(events.CommunicateData); ok {
+			shown = append(shown, data.Message)
+		}
+	}
+	turns := transcriptTurnsOf(t, r.Session)
+	if ran := messageTurns(t, r.Session, id); !slices.Equal(ran, []string{id}) {
+		t.Errorf("the message is recorded as %v, want it once", ran)
+	}
+	reopened := 0
+	for _, turn := range turns {
+		switch turn.Kind {
+		case schema.TurnReopen:
+			reopened++
+		case schema.TurnCommunicate:
+			recorded = append(recorded, turn.Communicate.Message)
+		}
+	}
+	if reopened != 1 {
+		t.Errorf("the turn was reopened %d times, want once", reopened)
+	}
+	if !slices.Equal(shown, recorded) {
+		t.Errorf("the client was shown %q, history holds %q", shown, recorded)
+	}
+	return turns
+}
+
+// A turn the disk cut short goes on by itself once the disk takes entries
+// again, however long that takes: no client says another word, the message and
+// every output of the turn are there once, and the model is asked only for what
+// it had not said yet.
+func TestATurnTheDiskCutShortGoesOnByItself(t *testing.T) {
+	progress := toolRound(sayCall("c1", "working", schema.CommunicateNextSendAndContinue))
+	for name, tc := range map[string]struct {
+		last      func(schema.Turn) bool
+		delivered map[string]bool
+		unknown   []string
+		// asks counts the model calls left for the turn once the disk is back.
+		asks int
+	}{
+		"behind its message":                 {last: recordedKind(schema.TurnUserInput), delivered: map[string]bool{"c1": true}, asks: 1},
+		"behind the model's reply":           {last: recordedKind(schema.TurnAssistant), unknown: []string{"c1"}, asks: 1},
+		"behind a message to the person":     {last: recordedMessage("c1"), delivered: map[string]bool{"c1": true}},
+		"behind the results of a tool round": {last: recordedKind(schema.TurnToolResults), delivered: map[string]bool{"c1": true}},
+	} {
+		for origin, accept := range map[string]func(*testing.T, *Session, string){"started": acceptStart, "queued": acceptQueued} {
+			for outage, retries := range map[string]int{"a short outage": 0, "a long outage": 5} {
+				t.Run(name+"/"+origin+"/"+outage, func(t *testing.T) {
+					r := newDiskRun(t)
+					r.fillBehind(tc.last)
+					r.adapter.Script(progress)
+					r.answers(3)
+					accept(t, r.Session, "work")
+					_ = runAcceptedInput(r.Session)
+					r.requireStopped(t)
+					r.asked = 0
+					for range retries {
+						r.retry()
+						if err := runAcceptedInput(r.Session); !errors.Is(err, ErrTranscriptFailedClosed) {
+							t.Fatalf("input on a full disk = %v, want the fail-closed refusal", err)
+						}
+					}
+					if r.asked != 0 {
+						t.Fatalf("%d model calls on a full disk", r.asked)
+					}
+
+					r.heal()
+					if r.wakes.sent.Load() == 0 {
+						t.Fatal("the disk takes entries again, but nothing woke the turn")
+					}
+					if err := runAcceptedInput(r.Session); err != nil {
+						t.Fatalf("the turn did not go on: %v", err)
+					}
+					if r.asked != tc.asks {
+						t.Errorf("%d model calls once the disk was back, want %d", r.asked, tc.asks)
+					}
+					requireToolOutcomes(t, r.requireWentOn(t, "work"), tc.delivered, tc.unknown)
+				})
+			}
+		}
+	}
+}
+
+// A writer the disk broke in the middle of an entry, or whose entry it took but
+// could not sync, cuts the turn short the same way, and what the file holds is
+// not written again.
+func TestATurnABrokenEntryCutShortGoesOnByItself(t *testing.T) {
+	for name, tc := range map[string]struct {
+		asks      int
+		breakDisk func(*testing.T, *diskRun) (syncs func())
+	}{
+		"torn": {asks: 1, breakDisk: func(t *testing.T, r *diskRun) func() {
+			tearToolResults(t, r.Session)
+			return nil
+		}},
+		"unsynced": {breakDisk: func(t *testing.T, r *diskRun) func() {
+			var broken atomic.Bool
+			useTranscriptDisk(t, r.Session, fullDiskFs{Fs: unsyncableFs{Fs: afero.NewOsFs(), broken: &broken}, full: &r.full})
+			r.fillBehind(func(turn schema.Turn) bool {
+				if turn.Kind == schema.TurnAssistant {
+					broken.Store(true)
+				}
+				return recordedMessage("c1")(turn)
+			})
+			return func() { broken.Store(false) }
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clk := &diskSleepClock{FakeClock: agenttest.NewFakeClock(), armed: make(chan struct{}, 1)}
+			r := newDiskRunWithClock(t, clk.FakeClock, clk)
+			syncs := tc.breakDisk(t, r)
+			r.adapter.Script(toolRound(sayCall("c1", "working", schema.CommunicateNextSendAndContinue)))
+			r.answers(3)
+			acceptStart(t, r.Session, "work")
+			_ = runAcceptedInput(r.Session)
+			r.requireStopped(t)
+			if syncs != nil {
+				<-clk.armed
+			}
+			r.heal()
+			if syncs != nil {
+				r.requireStopped(t)
+				// The first durability retry still found the broken sync. Wait
+				// for its next sleep before healing and advancing again.
+				<-clk.armed
+				syncs()
+				r.retry()
+				r.sendersWG.Wait()
+			}
+			if err := runAcceptedInput(r.Session); err != nil {
+				t.Fatalf("the turn did not go on: %v", err)
+			}
+			if r.asked != tc.asks {
+				t.Errorf("%d model calls once the disk was back, want %d", r.asked, tc.asks)
+			}
+			requireToolOutcomes(t, r.requireWentOn(t, "work"), map[string]bool{"c1": true}, nil)
+		})
+	}
+}
+
+// recordedCall matches the model's reply that holds the call id.
+func recordedCall(id string) func(schema.Turn) bool {
+	return func(turn schema.Turn) bool {
+		return turn.Kind == schema.TurnAssistant && slices.ContainsFunc(conversation.AssistantToolCalls(turn.Message), func(call llm.ToolCallData) bool { return call.ID == id })
+	}
+}
+
+// effectTool registers a tool that counts its runs, and returns the call of it
+// under id.
+func (r *diskRun) effectTool(run func(context.Context) (any, error)) (runs map[string]int, call func(id string) llm.ToolCallData) {
+	runs = map[string]int{}
+	r.registerTool("effect", "Count executions by call ID.", map[string]any{"type": "object"}, func(ctx context.Context, args any) (any, error) {
+		id, _ := args.(map[string]any)["id"].(string)
+		runs[id]++
+		return run(ctx)
+	})
+	return runs, func(id string) llm.ToolCallData {
+		return llm.ToolCallData{ID: id, Name: "effect", Arguments: []byte(`{"id":"` + id + `"}`), Type: "function"}
+	}
+}
+
+func effectDone(context.Context) (any, error) { return "done", nil }
+
+// No tool of a turn the disk cut short runs twice, however long the disk refuses
+// entries: a result the disk refused is recorded when the disk is back, a tool
+// whose call it refused runs only then, and where nothing kept the result, the
+// model reads that the outcome is unknown.
+func TestAToolIsNotRunAgainBecauseTheDiskCutItsTurnShort(t *testing.T) {
+	for name, tc := range map[string]struct {
+		last             func(schema.Turn) bool
+		outage           int
+		ran              int // how many of the two rounds' tools ran before the disk was back
+		stopped, restart bool
+	}{
+		"the results of the last one were refused":                          {last: recordedCall("c2"), ran: 2},
+		"the results of the last one were refused for long":                 {last: recordedCall("c2"), ran: 2, outage: 20},
+		"the results of the last one were refused, and the daemon restarts": {last: recordedCall("c2"), ran: 2, restart: true},
+		"the call of the last one was refused for long":                     {last: recordedKind(schema.TurnToolResults), ran: 1, outage: 20},
+		"the stop cut the last one short":                                   {last: recordedCall("c2"), ran: 2, stopped: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newDiskRun(t)
+			r.fillBehind(tc.last)
+			ran := 0
+			runs, call := r.effectTool(func(ctx context.Context) (any, error) {
+				ran++
+				if tc.stopped && ran == 2 {
+					_ = r.failClosed(errors.New("injected stop"))
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				return "done", nil
+			})
+			r.adapter.Script(toolRound(call("c1")), toolRound(call("c2")))
+			r.answers(3)
+			acceptStart(t, r.Session, "work")
+			_ = runAcceptedInput(r.Session)
+			r.requireStopped(t)
+			for range tc.outage {
+				r.retry()
+				if err := runAcceptedInput(r.Session); !errors.Is(err, ErrTranscriptFailedClosed) {
+					t.Fatalf("input on a full disk = %v, want the fail-closed refusal", err)
+				}
+			}
+			if ran != tc.ran {
+				t.Fatalf("%d tools ran before the disk was back, want %d", ran, tc.ran)
+			}
+
+			var turns []schema.Turn
+			if tc.restart {
+				r.served.settle(t, r.Session)
+				restored := restoreExecutionSessionWith(t, r.stateDir, r.ID(), &agenttest.ExecutionAdapter{})
+				if err := runAcceptedInput(restored); err != nil {
+					t.Fatal(err)
+				}
+				messageTurns(t, restored, "work")
+				turns = transcriptTurnsOf(t, restored)
+			} else {
+				r.heal()
+				if err := runAcceptedInput(r.Session); err != nil {
+					t.Fatalf("the turn did not go on: %v", err)
+				}
+				turns = r.requireWentOn(t, "work")
+			}
+			if runs["c1"] != 1 || runs["c2"] != 1 {
+				t.Errorf("the tools ran %v times, want once each", runs)
+			}
+			for _, id := range []string{"c1", "c2"} {
+				if at := resultsOf(turns, id); len(at) != 1 {
+					t.Fatalf("%d results of %s, want 1", len(at), id)
+				}
+			}
+			if tc.restart || tc.stopped {
+				requireToolOutcomes(t, turns, nil, []string{"c2"})
+			}
+		})
+	}
+}
+
+// A reply the disk refused is kept for its own turn alone, and only until
+// something else decides how that turn goes on: what the person says meanwhile
+// reaches the model before any more of its work, a Stop ends the turn, and a
+// daemon that restarts asks the model again.
+func TestAReplyTheDiskRefusedIsGivenUp(t *testing.T) {
+	for name, tc := range map[string]struct {
+		meanwhile func(*testing.T, *diskRun)
+		restart   bool
+		asks      int
+	}{
+		"for a newer instruction": {asks: 1, meanwhile: func(t *testing.T, r *diskRun) {
+			if _, err := r.AcceptClientMutationSteer(appwire.TurnSteerParams{ClientMutationID: "steer", Input: clientMutationInput("steer", nil, nil)}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"at a Stop": {meanwhile: func(t *testing.T, r *diskRun) {
+			if _, err := r.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{ClientMutationID: "stop"}, func() {}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"when the daemon restarts": {asks: 1, restart: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newDiskRun(t)
+			r.fillBehind(recordedKind(schema.TurnUserInput))
+			runs, call := r.effectTool(effectDone)
+			r.adapter.Script(toolRound(call("c1")))
+			r.answers(3)
+			acceptStart(t, r.Session, "work")
+			_ = runAcceptedInput(r.Session)
+			r.requireStopped(t)
+			if cut := r.failedClosed.cutTurn.Load(); cut == nil || cut.reply.Load() == nil {
+				t.Fatal("setup: the turn kept no reply")
+			}
+			if tc.meanwhile != nil {
+				tc.meanwhile(t, r)
+			}
+			asked := &r.asked
+			s := r.Session
+			if tc.restart {
+				r.served.settle(t, r.Session)
+				asked = new(int)
+				s = restoreExecutionSessionWith(t, r.stateDir, r.ID(), countingAdapter(asked))
+			} else {
+				r.heal()
+			}
+			if err := runAcceptedInput(s); err != nil {
+				t.Fatal(err)
+			}
+			if *asked != tc.asks {
+				t.Errorf("%d model calls once the disk was back, want %d", *asked, tc.asks)
+			}
+			if len(runs) != 0 {
+				t.Errorf("the tools of the reply ran: %v", runs)
+			}
+			if cut := s.failedClosed.cutTurn.Load(); cut != nil && cut.reply.Load() != nil {
+				t.Error("the reply is still kept")
+			}
+		})
+	}
+}
+
+// A Stop ends a turn that waits to go on, whether the disk is back by then or
+// not: the turn closes interrupted, once, and the model is not asked for it.
+func TestAStopEndsATurnTheDiskCutShort(t *testing.T) {
+	for name, healFirst := range map[string]bool{"while the disk refuses entries": false, "when the disk is back": true} {
+		for origin, accept := range map[string]func(*testing.T, *Session, string){"started": acceptStart, "queued": acceptQueued} {
+			t.Run(name+"/"+origin, func(t *testing.T) {
+				r := newDiskRun(t)
+				r.fillBehind(recordedKind(schema.TurnUserInput))
+				r.answers(3)
+				accept(t, r.Session, "work")
+				_ = runAcceptedInput(r.Session)
+				r.requireStopped(t)
+				r.asked = 0
+				if healFirst {
+					r.heal()
+				}
+				if _, err := r.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{ClientMutationID: "stop"}, func() {}); err != nil {
+					t.Fatalf("the Stop was refused: %v", err)
+				}
+				if !healFirst {
+					r.heal()
+				}
+				if err := runAcceptedInput(r.Session); err != nil {
+					t.Fatal(err)
+				}
+				if r.asked != 0 {
+					t.Errorf("%d model calls for a stopped turn", r.asked)
+				}
+				turns := transcriptTurnsOf(t, r.Session)
+				if got := completionsOf(turns, firstInputTurn(t, turns)); !slices.Equal(got, []schema.TurnCompletionStatus{schema.TurnInterrupted}) {
+					t.Errorf("completions of the stopped turn = %v, want one interrupted", got)
+				}
+				acceptStart(t, r.Session, "next")
+				if err := runAcceptedInput(r.Session); err != nil {
+					t.Fatalf("the next message did not run: %v", err)
+				}
+				requireNothingOwed(t, r.Session)
+				r.served.settle(t, r.Session)
+				if ran := messageTurns(t, r.Session, "next"); len(ran) != 1 {
+					t.Errorf("the next message ran as %v, want once", ran)
+				}
+			})
+		}
+	}
+}
+
+// What the person says while a turn waits for the disk is not lost behind it: a
+// steer joins the turn before the model is asked again, and messages run after
+// it in the order they were accepted.
+func TestInputSentWhileATurnWaitsForTheDiskFollowsIt(t *testing.T) {
+	for origin, accept := range map[string]func(*testing.T, *Session, string){"started": acceptStart, "queued": acceptQueued} {
+		t.Run(origin, func(t *testing.T) {
+			r := newDiskRun(t)
+			r.fillBehind(recordedKind(schema.TurnUserInput))
+			r.answers(5)
+			accept(t, r.Session, "work")
+			_ = runAcceptedInput(r.Session)
+			r.requireStopped(t)
+			acceptQueued(t, r.Session, "second")
+			acceptStart(t, r.Session, "third")
+			if _, err := r.AcceptClientMutationSteer(appwire.TurnSteerParams{ClientMutationID: "steer", Input: clientMutationInput("steer", nil, nil)}); err != nil {
+				t.Fatal(err)
+			}
+			r.heal()
+			if err := runAcceptedInput(r.Session); err != nil {
+				t.Fatal(err)
+			}
+			requireNothingOwed(t, r.Session)
+			r.served.settle(t, r.Session)
+			if ran := messageTurns(t, r.Session, "work", "second", "third"); !slices.Equal(ran, []string{"work", "second", "third"}) {
+				t.Errorf("the messages ran in the order %v", ran)
+			}
+			turns := transcriptTurnsOf(t, r.Session)
+			work := firstInputTurn(t, turns)
+			steer := slices.IndexFunc(turns, func(turn schema.Turn) bool { return turn.ClientMutationID == "steer" })
+			if steer < 0 || turns[steer].TurnID != work {
+				t.Fatalf("the steer is entry %d, want it in the turn that waited", steer)
+			}
+			if !slices.ContainsFunc(turns[steer:], func(turn schema.Turn) bool { return turn.TurnID == work && turn.Kind == schema.TurnAssistant }) {
+				t.Error("the model was not asked again once the turn had the steer")
+			}
+		})
+	}
+}
+
+// The rounds a turn ran before the disk cut it short count against its budget:
+// it gets no more of them than a turn the disk left alone, and ends the same way.
+func TestATurnTheDiskCutShortKeepsItsRoundBudget(t *testing.T) {
+	const budget = 3
+	run := func(t *testing.T, roundsBeforeCut int) (rounds int, ends []schema.TurnCompletionStatus) {
+		r := newDiskRun(t)
+		r.cfg.MaxToolRoundsPerInput = budget
+		results := 0
+		r.fillBehind(func(turn schema.Turn) bool {
+			if turn.Kind == schema.TurnToolResults {
+				results++
+			}
+			return roundsBeforeCut > 0 && results == roundsBeforeCut
+		})
+		for i := range 2 * budget {
+			r.adapter.Script(toolRound(sayCall("c"+string(rune('a'+i)), "working", schema.CommunicateNextSendAndContinue)))
+		}
+		acceptStart(t, r.Session, "work")
+		_ = runAcceptedInput(r.Session)
+		if roundsBeforeCut > 0 {
+			r.requireStopped(t)
+			r.heal()
+			_ = runAcceptedInput(r.Session)
+		}
+		requireNothingOwed(t, r.Session)
+		r.served.settle(t, r.Session)
+		turns := transcriptTurnsOf(t, r.Session)
+		for _, turn := range turns {
+			if turn.Kind == schema.TurnAssistant && len(conversation.AssistantToolCalls(turn.Message)) > 0 {
+				rounds++
+			}
+		}
+		return rounds, completionsOf(turns, firstInputTurn(t, turns))
+	}
+	wantRounds, wantEnds := run(t, 0)
+	if wantRounds != budget {
+		t.Fatalf("setup: an undisturbed turn ran %d rounds on a budget of %d", wantRounds, budget)
+	}
+	for _, cut := range []int{1, 2} {
+		if rounds, ends := run(t, cut); rounds != wantRounds || !slices.Equal(ends, wantEnds) {
+			t.Errorf("cut after %d rounds: %d rounds and completions %v, want %d and %v", cut, rounds, ends, wantRounds, wantEnds)
+		}
+	}
+}
+
+// A goal goes on after the disk cut one of its turns short: the disk is not the
+// person, so nothing says they interrupted it and nothing blocks the goal.
+func TestAGoalGoesOnAfterTheDiskCutItsTurnShort(t *testing.T) {
+	r := newDiskRun(t)
+	var kicks atomic.Int32
+	r.SetKickFunc(func(string) { kicks.Add(1) })
+	r.adapter.Script(
+		func(ctx context.Context) (llm.Response, error) {
+			if _, err := r.SetGoal(ctx, "finish the task"); err != nil {
+				t.Error(err)
+			}
+			return agenttest.CommunicateResponse(true, "started"), nil
+		},
+		func(context.Context) (llm.Response, error) {
+			r.full.Store(true)
+			return agenttest.CommunicateResponse(true, "never recorded"), nil
+		},
+	)
+	_, _ = r.ProcessInput(context.Background(), "work", nil)
+	r.requireStopped(t)
+	kicks.Store(0)
+	r.heal()
+	if status, _, _ := r.GoalStatus(); status != string(goal.StatusActive) {
+		t.Errorf("the goal is %q once the disk is back, want it active", status)
+	}
+	if got := kicks.Load(); got != 1 {
+		t.Errorf("%d goal continuations once the disk is back, want 1", got)
+	}
+	r.served.settle(t, r.Session)
+	for _, turn := range transcriptTurnsOf(t, r.Session) {
+		if turn.SteeringKind == events.SteeringKindInterrupted {
+			t.Error("history says the person interrupted the turn")
+		}
+	}
+}
+
+// resultsOf is the place in turns of every entry that holds a result of callID.
+func resultsOf(turns []schema.Turn, callID string) (at []int) {
+	for i, turn := range turns {
+		for _, part := range turn.Message.Content {
+			if part.ToolResult != nil && part.ToolResult.ToolCallID == callID {
+				at = append(at, i)
+			}
+		}
+	}
+	return at
+}
+
+// The results of a tool round the disk refused are in history once, in the turn
+// that ran the round and ahead of whatever followed it, whenever the disk takes
+// entries again.
+func TestRefusedResultsAreRecordedOnceBehindTheirCalls(t *testing.T) {
+	for name, tc := range map[string]struct{ served, backForNextRound bool }{
+		"the disk is back for the next round": {served: true, backForNextRound: true},
+		"the disk stopped the session":        {served: true},
+		"the disk is back for the next input": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clk := agenttest.NewFakeClock()
+			s, adapter := newFailClosedSessionWithClock(t, nil, clk)
+			if tc.served {
+				serveFailClosedSession(s)
+			}
+			var full atomic.Bool
+			useTranscriptDisk(t, s, fullDiskFs{Fs: afero.NewOsFs(), full: &full})
+			s.SetTranscriptRecordedFunc(func(rec transcript.Record) {
+				if recordedMessage("c1")(rec.Turn) {
+					full.Store(true)
+				}
+			})
+			adapter.Script(toolRound(sayCall("c1", "working", schema.CommunicateNextSendAndContinue)))
+			adapter.Script(func(context.Context) (llm.Response, error) {
+				if tc.backForNextRound {
+					full.Store(false)
+				}
+				return agenttest.CommunicateResponse(true, "the answer"), nil
+			})
+			_, _ = s.ProcessInput(context.Background(), "work", nil)
+			if at := resultsOf(transcriptTurnsOf(t, s), "c1"); !tc.backForNextRound && len(at) != 0 {
+				t.Fatal("setup: the full disk took the results")
+			}
+			full.Store(false)
+			clk.Advance(backoff.MaxDelay)
+			clk.Drain()
+			if _, err := s.ProcessInput(context.Background(), "next", nil); err != nil {
+				t.Fatalf("the next input did not run: %v", err)
+			}
+
+			turns := transcriptTurnsOf(t, s)
+			at := resultsOf(turns, "c1")
+			if len(at) != 1 {
+				t.Fatalf("%d entries hold the results, want 1", len(at))
+			}
+			requireToolOutcomes(t, turns, map[string]bool{"c1": true}, nil)
+			for i := at[0] - 1; ; i-- {
+				if turns[at[0]].TurnID != turns[i].TurnID {
+					t.Fatal("the results are recorded in another turn than their call")
+				}
+				if turns[i].Kind == schema.TurnAssistant {
+					break
+				}
+				if turns[i].Kind != schema.TurnCommunicate {
+					t.Fatalf("a %s entry precedes the results it followed", turns[i].Kind)
+				}
+			}
+		})
+	}
+}
+
+// A compaction carries the results the disk refused past its markers like any
+// recorded ones, whether they were refused before it began or while it ran.
+func TestACompactionCarriesRefusedResults(t *testing.T) {
+	for name, whileFolding := range map[string]bool{"refused before": false, "refused meanwhile": true} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			var refuse func()
+			c := llm.NewClient()
+			c.Register(&fakeAdapter{name: "openai"})
+			c.Register(&agenttest.ScriptedAdapter{Provider: "summarizer", Responder: func(llm.Request) llm.Response {
+				if refuse != nil {
+					refuse()
+				}
+				return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nsummary\n[END SUMMARY]")}
+			}})
+			s, err := NewSession(c, WithCheapModel(NewOpenAIProfile("gpt-5.2"), "summarizer/model"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{StateDir: dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			var full atomic.Bool
+			useTranscriptDisk(t, s, fullDiskFs{Fs: afero.NewOsFs(), full: &full})
+			seedNumberedSessionHistory(t, s, 12) // more than a compaction preserves
+
+			refuse = func() {
+				refuse = nil
+				input := schema.NewTurn(schema.TurnUserInput, llm.User("run it"))
+				s.recordTurn(input, input)
+				call := schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
+					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "c1", Name: "shell", Arguments: []byte(`{}`)}},
+				}})
+				s.recordTurn(call, call)
+				results := schema.NewTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{
+					{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "c1", Name: "shell", Content: "the output"}},
+				}})
+				full.Store(true)
+				if s.recordToolResults(transcript.DoorBuffered, results, results) == nil {
+					t.Error("setup: the full disk took the results")
+				}
+				full.Store(false)
+			}
+			if !whileFolding {
+				refuse()
+			}
+			if err := s.Compact(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+
+			data, err := transcriptview.ReadTranscriptFull(context.Background(), s.TranscriptPath(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			originals := 0
+			for _, entry := range data.Entries {
+				if entry.Turn.OriginalOrdinal == nil {
+					originals += len(resultsOf([]schema.Turn{entry.Turn}, "c1"))
+				}
+			}
+			if originals != 1 {
+				t.Errorf("%d original entries hold the results, want 1", originals)
+			}
+			resumed := ResumeHistory(data.Entries)
+			if at := resultsOf(resumed, "c1"); len(at) != 1 || resumed[at[0]].Message.Content[0].ToolResult.IsError {
+				t.Errorf("the history a restart reads holds the results at %v, want them once", at)
+			}
+			if at := resultsOf(currentHistory(t, s), "c1"); len(at) != 1 {
+				t.Errorf("the live history holds the results %d times, want once", len(at))
+			}
+		})
 	}
 }

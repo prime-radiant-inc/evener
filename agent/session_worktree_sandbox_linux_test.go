@@ -243,7 +243,7 @@ func TestSandboxedSessionRollsBackAFailedCreate(t *testing.T) {
 			var name, lane string
 			if delegate {
 				name, lane, _ = r.seedStableIsolationLane(t)
-				r.s.rollbackFreshDelegateWorktree(name, name, lane, r.s.worktreeStateSnapshot().project)
+				r.s.rollbackFreshDelegateWorktree(name, name, lane, r.s.worktreeStateSnapshot().Project)
 			} else {
 				name, lane = "nested/boxed", filepath.Join(filepath.Dir(sibling), "nested", "boxed")
 				boom := errors.New("injected enter failure")

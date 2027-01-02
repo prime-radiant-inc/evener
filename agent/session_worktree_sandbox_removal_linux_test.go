@@ -131,7 +131,7 @@ func TestSandboxedSessionRemovesLanesInsideTheCheckout(t *testing.T) {
 			return nil
 		}, false},
 		{"rollback", delegate, func(_ *testing.T, r *wtRepo, name, path string) error {
-			r.s.rollbackFreshDelegateWorktree(name, name, path, r.s.worktreeStateSnapshot().project)
+			r.s.rollbackFreshDelegateWorktree(name, name, path, r.s.worktreeStateSnapshot().Project)
 			return nil
 		}, false},
 	} {
@@ -365,7 +365,7 @@ func TestRemovalFollowsNoLink(t *testing.T) {
 						intact("dispose")
 						r.s.disposeDelegateLanesAtClose(ctx)
 						intact("close")
-						r.s.rollbackFreshDelegateWorktree(name, name, lane, r.s.worktreeStateSnapshot().project)
+						r.s.rollbackFreshDelegateWorktree(name, name, lane, r.s.worktreeStateSnapshot().Project)
 						intact("rollback")
 						return
 					}

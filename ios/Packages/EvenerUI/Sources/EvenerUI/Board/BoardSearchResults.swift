@@ -12,6 +12,7 @@ struct BoardSearchResults: View {
 
     var body: some View {
         let search = hub.board.search
+        let offline = hub.reach == .unreachable
         let sessions = search.sessionResults(knownRoots: hub.board.knownSearchRoots)
         let projects = search.projectResults(in: hub.board.projects.rows)
         let projectsFirst = projects.first.map(search.isExactMatch) == true
@@ -21,6 +22,9 @@ struct BoardSearchResults: View {
             (bands.needsYou + bands.working + bands.waiting + bands.idle).map { ($0.ref, $0) },
             uniquingKeysWith: { first, _ in first })
         LazyVStack(alignment: .leading, spacing: 0) {
+            if offline {
+                BoardUpdateLine(hub: hub)
+            }
             Toggle("Include subagents", isOn: Binding(get: { search.includesSubagents }, set: search.setIncludesSubagents))
                 .toggleStyle(.switch)
                 .frame(minHeight: Metrics.minimumTarget)
@@ -47,8 +51,10 @@ struct BoardSearchResults: View {
             if !projectsFirst && !projects.isEmpty {
                 projectSection(projects, groups: groups, followsSessions: !sessions.isEmpty)
             }
-            BoardSearchNote(search: search, connected: hub.session.isConnectionReady, catalog: hub.board.servesNavigation == false ? nil : hub.board.projects,
-                            foundSomething: !(sessions.isEmpty && projects.isEmpty))
+            if !offline {
+                BoardSearchNote(search: search, connected: hub.session.isConnectionReady, catalog: hub.board.servesNavigation == false ? nil : hub.board.projects,
+                                foundSomething: !(sessions.isEmpty && projects.isEmpty))
+            }
             if !search.includesSubagents, search.hasUnconfirmedRootScope(knownRoots: hub.board.knownSearchRoots) {
                 Text("Some older hub results lack session ancestry.")
                     .textStyle(.caption)
