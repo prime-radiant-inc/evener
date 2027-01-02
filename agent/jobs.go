@@ -28,6 +28,8 @@ import (
 	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
+	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/provider"
@@ -2487,4 +2489,346 @@ func reapBackgroundJournal(stateDir, sessionID string) int {
 		}
 	}
 	return reaped
+}
+
+const (
+	defaultJobListLimit         = jobview.DefaultListLimit
+	minJobBlockTimeoutMS        = jobview.MinBlockTimeoutMS
+	maxJobBlockTimeoutMS        = jobview.MaxBlockTimeoutMS
+	jobToolResultDefaultMaxChar = delegatetree.ToolResultDefaultMaxChars
+	jobToolResultMinJSONChars   = delegatetree.ToolResultMinJSONChars
+	jobPhaseAwaitingModel       = "awaiting_model"
+	jobPhaseModelStreaming      = "model_streaming"
+	jobPhaseModelRetrying       = "model_retrying"
+	jobPhaseToolRunning         = "tool_running"
+)
+
+// TurnSlotOccupancy is the live occupancy snapshot surfaced in job_list and
+// DetailedStatus while any delegate-turn slot is held.
+type TurnSlotOccupancy = delegatetree.TurnSlotOccupancy
+
+type (
+	turnSlotOccupancy    = delegatetree.TurnSlotOccupancy
+	jobListResult        = delegatetree.JobListResult
+	jobListEntry         = delegatetree.JobListEntry
+	jobStopResult        = delegatetree.JobStopResult
+	delegateStatusResult = delegatetree.DelegateStatusResult
+	delegateSendResult   = delegatetree.DelegateSendResult
+)
+
+var (
+	clampJobBlockTimeout   = jobview.ClampBlockTimeout
+	jobStatusArrayArg      = jobview.StatusArrayArg
+	jobTypeArrayArg        = jobview.TypeArrayArg
+	classifyStopOutcome    = jobview.ClassifyStopOutcome
+	formatJobList          = delegatetree.FormatJobList
+	formatJobStop          = delegatetree.FormatJobStop
+	formatDelegateSend     = delegatetree.FormatDelegateSend
+	validateDelegateLabel  = delegatetree.ValidateLabel
+	decodeDelegateArgs     = delegatetree.DecodeArgs
+	normalizeDelegateArgs  = delegatetree.NormalizeArgs
+	errHubWatchUnavailable = watch.ErrHubUnavailable
+)
+
+func sessionJobManager(s *Session) (*jobManager, error) {
+	if s == nil || s.jobManager == nil {
+		return nil, errors.New("job manager is not available")
+	}
+	return s.jobManager, nil
+}
+
+func sessionRunningJobIDs(s *Session) []string {
+	jm, err := sessionJobManager(s)
+	if err != nil {
+		return nil
+	}
+	recs := jm.listing().List(jobview.Filter{Status: jobstore.StatusRunning})
+	if len(recs) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(recs))
+	for _, rec := range recs {
+		ids = append(ids, rec.JobID)
+	}
+	return ids
+}
+
+func sessionRunningWorkIDs(s *Session) []string {
+	ids := sessionRunningJobIDs(s)
+	ids = append(ids, s.runningDetachedProcessIDs()...)
+	for _, row := range delegateRowsForSession(s, false) {
+		if row.snapshot.lifecycle == delegateLifecycleRunning {
+			ids = append(ids, "delegate "+row.snapshot.id)
+		}
+	}
+	return ids
+}
+
+func (s *Session) recordDetachedProcess(process execenv.DetachedProcess) {
+	if s == nil || process.PID <= 0 || process.Done == nil {
+		return
+	}
+	s.mu.Lock()
+	s.detachedProcesses = append(s.detachedProcesses, sessionDetachedProcess{pid: process.PID, done: process.Done})
+	s.mu.Unlock()
+}
+
+func (s *Session) runningDetachedProcessIDs() []string {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	alive := s.detachedProcesses[:0]
+	ids := make([]string, 0, len(s.detachedProcesses))
+	for _, process := range s.detachedProcesses {
+		select {
+		case <-process.done:
+			continue
+		default:
+			alive = append(alive, process)
+			ids = append(ids, fmt.Sprintf("detached process (pid %d)", process.pid))
+		}
+	}
+	s.detachedProcesses = alive
+	return ids
+}
+
+func (jm *jobManager) consumeTerminalJobNotification(readerID string, rec *jobstore.JobRecord) (markErr, forwardErr error) {
+	if jm == nil || rec == nil || rec.TerminalGen == "" {
+		return nil, nil
+	}
+	if !rec.Status.IsTerminal() || (rec.NotifyState != jobstore.NotifyPending && rec.NotifyState != jobstore.NotifyNotArmed) {
+		return nil, nil
+	}
+	ownerSessionID := rec.OwnerSessionID
+	if ownerSessionID == "" {
+		ownerSessionID = jm.sessionID
+	}
+	if ownerSessionID != readerID {
+		return nil, nil
+	}
+	consumed := jobstore.Event{
+		Kind:        jobstore.EventJobNotificationConsumed,
+		TS:          jm.now(),
+		JobID:       rec.JobID,
+		TerminalGen: rec.TerminalGen,
+	}
+	if err := jm.appendEvent(consumed); err != nil {
+		return err, nil
+	}
+	rec.NotifyState = jobstore.NotifyConsumed
+	if jm.consume != nil {
+		jm.consume(rec.JobID)
+	}
+	if err := jm.forwardSnapshot(consumed); err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
+
+func turnSlotOccupancyOf(s *Session) *turnSlotOccupancy {
+	if s == nil {
+		return nil
+	}
+	var total, jobs, limit int64
+	if s.delegateController != nil {
+		total, limit = s.delegateController.admittedTurns()
+		jobs = total
+	} else {
+		limit = int64(s.cfg.MaxConcurrentDelegateTurns)
+		if limit <= 0 {
+			limit = defaultMaxConcurrentDelegateTurns
+		}
+	}
+	var drives int64
+	if s.delegateController != nil {
+		drives = s.delegateController.admittedDrives()
+	}
+	if s.driveCounter != nil {
+		legacyDrives, _ := s.driveCounter.Occupancy()
+		drives += legacyDrives
+	}
+	if total == 0 && drives == 0 {
+		return nil
+	}
+	return &turnSlotOccupancy{InUse: total, Cap: limit, Jobs: jobs, Drives: drives}
+}
+
+type delegateVisibleRow struct {
+	snapshot delegateSnapshot
+	depth    int
+}
+
+func delegateTreeRowFromSnapshot(snapshot delegateSnapshot, depth int) delegatetree.DelegateRow {
+	return delegatetree.DelegateRow{
+		ID:                 snapshot.id,
+		ParentID:           snapshot.parentID,
+		Depth:              depth,
+		Descriptor:         snapshot.descriptor,
+		Lifecycle:          snapshot.lifecycle,
+		Phase:              snapshot.phase,
+		CurrentRunOpen:     snapshot.currentRunOpen,
+		RunStartedAt:       snapshot.runStartedAt,
+		LatestActivityAt:   snapshot.latestActivityAt,
+		Resumable:          snapshot.resumable,
+		NeedsAttention:     snapshot.needsAttention,
+		NotResumableReason: snapshot.notResumableReason,
+		TranscriptRef:      snapshot.transcriptRef,
+		ActivityReports:    snapshot.activityReports,
+		LastOutcome:        snapshot.lastOutcome,
+		LatestPacket:       snapshot.latestPacket,
+	}
+}
+
+func delegateRowsForSession(s *Session, includeDescendants bool) []delegateVisibleRow {
+	if s == nil || s.delegateController == nil {
+		return nil
+	}
+	snapshots := s.delegateController.Snapshot().rows
+	byID := make(map[string]delegateSnapshot, len(snapshots))
+	for _, snapshot := range snapshots {
+		byID[snapshot.id] = snapshot
+	}
+	depths := make(map[string]int)
+	for _, snapshot := range snapshots {
+		if !delegateRowVisibleTo(s, snapshot.parentID, snapshot.descriptor.OwnerSessionID, snapshot.descriptor.VisibleSessionID) {
+			continue
+		}
+		depths[snapshot.id] = 0
+	}
+	if includeDescendants {
+		for changed := true; changed; {
+			changed = false
+			for _, snapshot := range snapshots {
+				if _, known := depths[snapshot.id]; known {
+					continue
+				}
+				parentDepth, parentVisible := depths[snapshot.parentID]
+				if !parentVisible {
+					continue
+				}
+				depths[snapshot.id] = parentDepth + 1
+				changed = true
+			}
+		}
+	}
+	rows := make([]delegateVisibleRow, 0, len(depths))
+	for id, depth := range depths {
+		rows = append(rows, delegateVisibleRow{snapshot: byID[id], depth: depth})
+	}
+	slices.SortFunc(rows, func(a, b delegateVisibleRow) int { return cmp.Compare(a.snapshot.id, b.snapshot.id) })
+	return rows
+}
+
+func projectJobRecordForViewer(viewer, assessor *Session, rec *jobstore.JobRecord) jobListEntry {
+	now := time.Now()
+	if viewer != nil && viewer.clock != nil {
+		now = viewer.clock.Now()
+	}
+	if assessor != nil && assessor.jobManager != nil {
+		now = assessor.jobManager.now()
+	}
+	return delegatetree.ProjectJobRecordAt(rec, now)
+}
+
+func jobListOutputMaxChars(reg *tool.Registry) int {
+	return delegatetree.JobListOutputMaxChars(reg)
+}
+
+func jobToolResultMaxChars(reg *tool.Registry, name string) int {
+	return delegatetree.JobToolResultMaxChars(reg, name)
+}
+
+func enforceJobToolJSONLimits(reg *tool.Registry) {
+	delegatetree.EnforceJobToolJSONLimits(reg)
+}
+
+func projectDelegateListItem(now time.Time, visible delegateVisibleRow, nameMap ...map[string]string) jobListEntry {
+	return delegatetree.ProjectDelegateListItem(now, delegateTreeRowFromSnapshot(visible.snapshot, visible.depth), nameMap...)
+}
+
+func projectDelegateStatus(now time.Time, snapshot delegateSnapshot, nameMap ...map[string]string) delegateStatusResult {
+	return delegatetree.ProjectDelegateStatus(now, delegateTreeRowFromSnapshot(snapshot, 0), nameMap...)
+}
+
+func populateDelegateStopEvidence(stop *jobStopResult, s *Session, delegateID string) {
+	for _, row := range delegateRowsForSession(s, true) {
+		if row.snapshot.id != delegateID {
+			continue
+		}
+		dr := delegateTreeRowFromSnapshot(row.snapshot, row.depth)
+		delegatetree.PopulateDelegateStopEvidence(stop, &dr)
+		return
+	}
+}
+
+func marshalDelegateSendResult(res sendMessageResult, maxChars int, nameMap ...map[string]string) (any, error) {
+	_ = maxChars
+	out := delegateSendResultFrom(res, nameMap...)
+	return tool.StateResult{
+		Output:  formatDelegateSend(out),
+		State:   out,
+		IsError: res.Status == jobstore.StatusFailed,
+	}, nil
+}
+
+func delegateSendResultFrom(res sendMessageResult, nameMap ...map[string]string) delegateSendResult {
+	tools := append([]string(nil), res.Tools...)
+	if len(nameMap) > 0 && nameMap[0] != nil {
+		tools = toolcatalog.ProviderVisibleNames(tools, nameMap[0])
+	}
+	out := delegateSendResult{
+		DelegateID:          res.DelegateID,
+		Type:                res.Type,
+		Status:              string(res.Status),
+		Reason:              jobview.OptionalString(res.Reason),
+		ExhaustionBudget:    res.ExhaustionBudget,
+		ExhaustionLimit:     res.ExhaustionLimit,
+		Resumable:           res.Resumable,
+		RunningInBackground: res.RunningInBackground,
+		TimedOut:            res.TimedOut,
+		Action:              res.Action,
+		TranscriptRef:       res.TranscriptRef,
+		Warnings:            append([]string(nil), res.Warnings...),
+		Task:                res.Task,
+		Description:         res.Description,
+		AgentType:           res.AgentType,
+		Tools:               tools,
+		RequestedModel:      res.RequestedModel,
+		ResolvedProfileID:   res.ResolvedProfileID,
+		ResolvedModel:       res.ResolvedModel,
+		Name:                res.Name,
+		ReasoningEffort:     res.ReasoningEffort,
+		RunStartedAt:        res.RunStartedAt,
+		RunEndedAt:          res.RunEndedAt,
+		LatestActivityAt:    res.LatestActivityAt,
+		CumulativeUsage:     res.CumulativeUsage,
+		Worktree:            res.Worktree,
+	}
+	if !res.RunningInBackground || res.TimedOut {
+		out.Output = &res.Output
+		out.Truncated = &res.Truncated
+	}
+	if res.StructuredResult != nil || res.StructuredResultValidSet {
+		valid := res.StructuredResultValid
+		out.StructuredResult = res.StructuredResult
+		out.StructuredResultValid = &valid
+		out.StructuredResultReason = res.StructuredResultReason
+	}
+	for _, packet := range res.Earlier {
+		earlier := sendMessageResult{DelegateID: res.DelegateID, Type: res.Type, TranscriptRef: res.TranscriptRef}
+		if packet.Kind == delegatestore.PacketUpdate {
+			earlier.Action = "update"
+			message, err := delegateUpdateMessage(packet)
+			if err != nil {
+				message = err.Error()
+			}
+			earlier.Output = message
+		} else {
+			completeDelegateSendResult(&earlier, packet, nameMap...)
+		}
+		out.EarlierResults = append(out.EarlierResults, delegateSendResultFrom(earlier, nameMap...))
+	}
+	return out
 }

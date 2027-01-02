@@ -2216,3 +2216,185 @@ func (jm *jobManager) discardStoppedWatchReceivers(sourceID string, receivers ma
 	}
 	return nil
 }
+
+func (s *Session) configureStableWatchOnSource(sourcePublic string, binding delegateWatchSourceBinding, a watch.Request) (watch.Result, error) {
+	if s == nil || binding.runtime == nil || binding.runtime.jobManager == nil || s.delegateController == nil {
+		return watch.Result{}, errors.New("source_not_watchable: stable watch source is unavailable")
+	}
+	a.Source = sourcePublic
+	a.Target = watch.Caller
+	a.ReceiverSessionID = s.ID()
+	a.ReceiverDelegateID = s.owningDelegateID
+	a.StableReceiver = true
+	a.ReceiverSendInternal = true
+	if binding.lease != nil {
+		a.SourceDelegateID = binding.lease.delegateID
+		a.SourceGeneration = binding.lease.generation
+	}
+	return binding.runtime.jobManager.configureWatch(a)
+}
+
+func (s *Session) configureDescendantReceiverWatch(a watch.Request) (watch.Result, bool, error) {
+	if s == nil || !strings.HasPrefix(a.Target, "job_") {
+		return watch.Result{}, false, nil
+	}
+	ownerJM, ownerSess, _, _, ok := s.resolveDescendantJobOwner(a.Target)
+	if !ok || ownerJM == nil || ownerSess == nil {
+		return watch.Result{}, false, nil
+	}
+	childArgs := a
+	childArgs.ReceiverSessionID = s.ID()
+	childArgs.ReceiverDelegateID = ""
+	childArgs.ReceiverNotify = s.enqueueJobNotificationAndNotify
+	childArgs.ReceiverHoldWake = s.holdJobNotificationWake
+	res, err := ownerJM.configureWatch(childArgs)
+	return res, true, err
+}
+
+func (s *Session) watchListToolResultWithDescendantReceivers(local watch.ListResult) watch.ListResult {
+	for _, child := range s.watchHolderSessions() {
+		descendant := child.jobManager.watchListToolResultForReceiverShapes(s.ID(), s.owningDelegateID)
+		local.Watches = append(local.Watches, descendant.Watches...)
+		local.RecentWatches = append(local.RecentWatches, descendant.RecentWatches...)
+	}
+	return watch.MergeRows(local, watchHistoryCap)
+}
+
+func (s *Session) inspectDescendantReceiverWatchByID(watchID string) (watch.InspectResult, bool) {
+	for _, child := range s.watchHolderSessions() {
+		if inspect, ok := child.jobManager.inspectReceiverWatchByIDShapes(watchID, s.ID(), s.owningDelegateID); ok {
+			return inspect, true
+		}
+	}
+	return watch.InspectResult{}, false
+}
+
+func (s *Session) clearStableReceiverWatchByID(watchID string) (watch.Result, bool, error) {
+	for _, child := range s.watchHolderSessions() {
+		if _, ok := child.jobManager.inspectReceiverWatchByID(watchID, s.ID(), s.owningDelegateID); !ok {
+			continue
+		}
+		res, err := child.jobManager.clearReceiverWatchByID(watchID, s.ID(), s.owningDelegateID)
+		return res, true, err
+	}
+	return watch.Result{}, false, nil
+}
+
+func (s *Session) receiverWatchAnywhereByID(watchID string) (receiverSessionID, receiverDelegateID string, found bool) {
+	if s == nil || watchID == "" {
+		return "", "", false
+	}
+	if s.jobManager != nil {
+		if receiverSession, receiverDelegate, ok := s.jobManager.watchReceiverIdentity(watchID); ok {
+			return receiverSession, receiverDelegate, true
+		}
+	}
+	for _, holder := range s.watchHolderSessions() {
+		if holder.jobManager == s.jobManager {
+			continue
+		}
+		if receiverSession, receiverDelegate, ok := holder.jobManager.watchReceiverIdentity(watchID); ok {
+			return receiverSession, receiverDelegate, true
+		}
+	}
+	return "", "", false
+}
+
+func (s *Session) jobManagerHoldingWatch(watchID string) *jobManager {
+	if s == nil || watchID == "" {
+		return nil
+	}
+	holders := make([]*jobManager, 0, 2)
+	if s.jobManager != nil {
+		holders = append(holders, s.jobManager)
+	}
+	for _, holder := range s.watchHolderSessions() {
+		if holder.jobManager != s.jobManager {
+			holders = append(holders, holder.jobManager)
+		}
+	}
+	for _, holder := range holders {
+		if _, _, found := holder.watchReceiverIdentity(watchID); found {
+			return holder
+		}
+	}
+	return nil
+}
+
+func (s *Session) stableWatchSourceSessions() []*Session {
+	if s == nil || s.delegateController == nil {
+		return s.liveDescendantSessions()
+	}
+	return s.delegateController.watchSourceSessions()
+}
+
+func (s *Session) watchHolderSessions() []*Session {
+	if s == nil {
+		return nil
+	}
+	sessionSeen := make(map[*Session]struct{})
+	var sessions []*Session
+	add := func(session *Session) {
+		if session == nil {
+			return
+		}
+		if _, ok := sessionSeen[session]; ok {
+			return
+		}
+		sessionSeen[session] = struct{}{}
+		sessions = append(sessions, session)
+	}
+	addTree := func(root *Session) {
+		add(root)
+		for _, descendant := range root.liveDescendantSessions() {
+			add(descendant)
+		}
+	}
+	for _, source := range s.stableWatchSourceSessions() {
+		addTree(source)
+	}
+	addTree(s)
+	managerSeen := make(map[*jobManager]struct{})
+	out := make([]*Session, 0, len(sessions))
+	for _, session := range sessions {
+		if session.jobManager == nil {
+			continue
+		}
+		if _, ok := managerSeen[session.jobManager]; ok {
+			continue
+		}
+		managerSeen[session.jobManager] = struct{}{}
+		out = append(out, session)
+	}
+	return out
+}
+
+func (s *Session) liveWatchesDeliveringToDelegate(delegateID string) []watch.Summary {
+	if s == nil || delegateID == "" || s.delegateController == nil {
+		return nil
+	}
+	receiverKeys := s.delegateController.subtreeReceiverKeysForDelegate(delegateID)
+	if len(receiverKeys) == 0 {
+		return nil
+	}
+	var entries []watch.Summary
+	for _, holder := range s.watchHolderSessions() {
+		for _, key := range receiverKeys {
+			entries = append(entries, holder.jobManager.liveWatchSummariesForReceiver(key.sessionID, key.delegateID)...)
+		}
+	}
+	slices.SortStableFunc(entries, watch.CompareSummaries)
+	return entries
+}
+
+func (s *Session) liveDescendantSessions() []*Session {
+	if s == nil {
+		return nil
+	}
+	var out []*Session
+	for _, child := range s.liveSubagentSessions() {
+		out = append(out, child)
+		out = append(out, child.liveDescendantSessions()...)
+	}
+	return out
+}

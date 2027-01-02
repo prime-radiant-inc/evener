@@ -74,7 +74,7 @@ executed by plan Phase 5.2 (`docs/superpowers/plans/2026-06-11-watch-mailbox.md`
   (`agent/session_tools_jobs_test.go#TestJobWatchRejectsRemovedPublicShapes`).
   <!-- The deleted handler-level messages ("job_watch uses source, not
        target"; "job_watch delivers to the watcher automatically; send
-       is not a public argument", agent/session_tools_jobs.go:1984,1987)
+       is not a public argument", agent/internal/supervision/watch/parse.go)
        are unreachable through the public tool — the schema wins first.
        If a run ever sees THOSE strings, the schema stopped enforcing
        additionalProperties. -->
@@ -116,7 +116,7 @@ executed by plan Phase 5.2 (`docs/superpowers/plans/2026-06-11-watch-mailbox.md`
   for BOTH the step-3 self-watch and the step-4 observer watch. The
   parent can clear the observer's watch by id: a parent-source watch is
   installed into the parent's own job manager
-  (`agent/session_tools_jobs.go#Session.configureStableWatchOnSource`).
+  (`agent/watch_runtime.go#Session.configureStableWatchOnSource`).
 - `job_stop` any observer follow-up still running; shut the session down
   (`POST /api/sessions/local:$SID/shutdown`); `rm -rf "$tmpdir"`.
 

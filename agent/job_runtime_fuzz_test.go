@@ -337,7 +337,7 @@ func assertJobEventBatchAndWatchFiltering(t *testing.T, jm *jobManager) {
 // state. Its oracles assert terminal durability, output identity, virtual-wait
 // progress, restart recovery, and stable externally visible runtime results.
 //
-// Registry: native:agent:.:FuzzJobRuntimeRecoveryProgram::job_shell.go;jobs.go;session_tools_jobs.go
+// Registry: native:agent:.:FuzzJobRuntimeRecoveryProgram::job_shell.go;jobs.go;session_tool_registry.go;watch_runtime.go
 func FuzzJobRuntimeRecoveryProgram(f *testing.F) {
 	for _, seed := range [][]byte{
 		nil,

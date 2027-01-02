@@ -17,13 +17,17 @@ import (
 	"primeradiant.com/evener/agent/internal/doctortool"
 	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/goal"
+	"primeradiant.com/evener/agent/internal/hubtool"
+	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/modelavailability"
 	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/supervision"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/supervision/job"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tasktool"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
@@ -516,6 +520,383 @@ func (s *Session) jobOwnerSession(jobID string) *Session {
 		}
 	}
 	return nil
+}
+
+var rootOnlyJobControlTools = []string{"delegate"}
+
+func registerJobTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
+	return registerJobToolsWith(reg, func(registered tool.RegisteredTool) error {
+		return deps.register(reg, registered)
+	}, s)
+}
+
+func registerJobToolsWith(reg *tool.Registry, register func(tool.RegisteredTool) error, s *Session) error {
+	if err := register(tool.RegisteredTool{
+		Definition: tool.DefJobStatusNamed(s.resultToolName()), ReadOnly: true,
+		Limit: schema.ToolOutputLimit{MaxChars: jobToolResultDefaultMaxChar, Strategy: schema.TruncTail},
+		Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+			if _, hub := args["hub"]; hub {
+				return s.hub.InvokeRead(ctx, sessionHubHost{s: s}, "job_status", args)
+			}
+			value, err := jobStatusTool(s, args, jobToolResultMaxChars(reg, "job_status"))
+			return s.refuseRepeatedJobStatus(strings.TrimSpace(tool.StringArg(args, "job_id")), value, err)
+		},
+	}); err != nil {
+		return err
+	}
+	jobList := tool.DefJobListNamed(s.resultToolName())
+	if s.peerMessagingEnabled() {
+		jobList = tool.WithPeerListing(jobList)
+	}
+	if err := register(tool.RegisteredTool{
+		Definition: jobList, ReadOnly: true,
+		PreValidate: func(args map[string]any) error {
+			return hubtool.RejectUnavailablePeersArg(s.peerMessagingEnabled(), args)
+		},
+		Limit: schema.ToolOutputLimit{MaxChars: jobToolResultDefaultMaxChar, Strategy: schema.TruncTail},
+		Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+			if _, hub := args["hub"]; hub {
+				return s.hub.InvokeRead(ctx, sessionHubHost{s: s}, "job_list", args)
+			}
+			if _, peers := args["peers"]; peers {
+				return s.hub.ListPeers(ctx, sessionHubHost{s: s}, args, jobToolResultMaxChars(s.reg, "job_list"))
+			}
+			return jobListTool(s, args, jobListOutputMaxChars(reg))
+		},
+	}); err != nil {
+		return err
+	}
+	if err := register(tool.RegisteredTool{
+		Definition: tool.DefJobStop(),
+		Limit:      schema.ToolOutputLimit{MaxChars: jobToolResultDefaultMaxChar, Strategy: schema.TruncTail},
+		Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+			return jobStopTool(ctx, s, args, jobToolResultMaxChars(reg, "job_stop"))
+		},
+	}); err != nil {
+		return err
+	}
+	return register(tool.RegisteredTool{
+		Definition:  tool.DefJobWatchNamed(availableEventKindNames(), s.resultToolName()),
+		Limit:       schema.ToolOutputLimit{MaxChars: jobToolResultDefaultMaxChar, Strategy: schema.TruncTail},
+		PreValidate: watch.RejectHubArgs,
+		Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+			return jobWatchToolWithContext(ctx, s, args, jobToolResultMaxChars(reg, "job_watch"))
+		},
+	})
+}
+
+type jobToolHost struct {
+	session *Session
+}
+
+func (h jobToolHost) ListJobs(filter jobview.Filter) (delegatetree.JobListSnapshot, error) {
+	s := h.session
+	jm, err := sessionJobManager(s)
+	if err != nil {
+		return delegatetree.JobListSnapshot{}, err
+	}
+	shellFilter := filter
+	if shellFilter.Type == "" {
+		shellFilter.Type = jobstore.JobShell
+	} else if shellFilter.Type != jobstore.JobShell {
+		shellFilter.Types = []jobstore.JobType{jobstore.JobShell}
+	}
+	shellFilter.Offset = 0
+	shellFilter.Limit = 0
+
+	snap := delegatetree.JobListSnapshot{
+		Now:           s.sclock().Now(),
+		ToolNameMap:   s.currentToolNameMap(),
+		TurnSlots:     turnSlotOccupancyOf(s),
+		Watches:       jm.liveWatchSummaries(),
+		RecentWatches: jm.recentWatchSummaries(),
+	}
+	if filter.IncludeDescendants {
+		shellFilter.Status = ""
+		shellFilter.Statuses = nil
+		rows, _, err := s.walkDescendantJobs(shellFilter)
+		if err != nil {
+			return delegatetree.JobListSnapshot{}, err
+		}
+		snap.ShellItems = rows
+	} else {
+		records, _, err := jm.listing().ListPage(shellFilter)
+		if err != nil {
+			return delegatetree.JobListSnapshot{}, err
+		}
+		snap.ShellRecords = records
+	}
+	visible := delegateRowsForSession(s, filter.IncludeNested || filter.IncludeDescendants)
+	if len(visible) > 0 {
+		snap.Delegates = make([]delegatetree.DelegateRow, len(visible))
+		for i, row := range visible {
+			snap.Delegates[i] = delegateTreeRowFromSnapshot(row.snapshot, row.depth)
+		}
+	}
+	s.mu.Lock()
+	allowance := s.delegationAllowance
+	s.mu.Unlock()
+	if canGrantDelegation(allowance) {
+		snap.DelegationAllowance = allowance
+	}
+	return snap, nil
+}
+
+func (h jobToolHost) JobStatus(jobID string) (time.Time, *jobstore.JobRecord, error) {
+	jm, rec, err := h.session.nestedOrLocalJobManager(jobID)
+	if err != nil {
+		return time.Time{}, nil, err
+	}
+	if string(rec.Type) == jobstore.DelegateResourceType {
+		return time.Time{}, rec, nil
+	}
+	if live, liveErr := jm.findJobRecord(jobID); liveErr == nil {
+		rec = live
+	}
+	return jm.now(), rec, nil
+}
+
+func (h jobToolHost) DelegateStatus(delegateID string) (delegatetree.DelegateStatusSnapshot, error) {
+	s := h.session
+	if s == nil || s.delegateController == nil {
+		return delegatetree.DelegateStatusSnapshot{}, errors.New("delegate controller is unavailable")
+	}
+	for _, row := range delegateRowsForSession(s, true) {
+		if row.snapshot.id == delegateID {
+			return delegatetree.DelegateStatusSnapshot{
+				Now:         s.sclock().Now(),
+				Row:         delegateTreeRowFromSnapshot(row.snapshot, row.depth),
+				ToolNameMap: s.currentToolNameMap(),
+			}, nil
+		}
+	}
+	return delegatetree.DelegateStatusSnapshot{}, fmt.Errorf("not_controllable: stable delegate %s is not visible to this session", delegateID)
+}
+
+func (h jobToolHost) StopJob(ctx context.Context, jobID string, includeChildren bool, maxWaitMS int) (jobstore.Status, *jobstore.JobRecord, error) {
+	s := h.session
+	jm, err := sessionJobManager(s)
+	if err != nil {
+		return "", nil, err
+	}
+	targetJM := jm
+	if routed, rec, err := s.nestedOrLocalJobManager(jobID); err == nil {
+		if string(rec.Type) == jobstore.DelegateResourceType {
+			return "", nil, fmt.Errorf("legacy_delegate_activation: %s is a retired delegate activation alias; use its stable delegate_id", jobID)
+		}
+		targetJM = routed
+	}
+	var childStopErr error
+	if includeChildren {
+		_, childStopErr = s.stopChildren(jobID)
+	}
+	var previousStatus jobstore.Status
+	if _, pre, lookupErr := s.nestedOrLocalJobManager(jobID); lookupErr == nil && pre != nil {
+		previousStatus = pre.Status
+	}
+	rec, err := s.stopNestedOrLocal(jobID)
+	if err != nil {
+		return "", nil, errors.Join(childStopErr, err)
+	}
+	if maxWaitMS > 0 {
+		done := targetJM.waitForJobDone(ctx, jobID, clampJobBlockTimeout(maxWaitMS))
+		if _, latest, err := s.nestedOrLocalJobManager(jobID); err == nil {
+			rec = latest
+		}
+		if !done && rec != nil && !rec.Status.IsTerminal() {
+			pending := rec.Clone()
+			pending.Reason = "stop_pending"
+			rec = pending
+		}
+	}
+	if childStopErr != nil {
+		return "", nil, childStopErr
+	}
+	return previousStatus, rec, nil
+}
+
+func (h jobToolHost) StopDelegate(ctx context.Context, delegateID string, maxWaitMS int) (delegatetree.DelegateStopSnapshot, error) {
+	s := h.session
+	if s == nil || s.delegateController == nil {
+		return delegatetree.DelegateStopSnapshot{}, errors.New("delegate controller is unavailable")
+	}
+	actor, err := s.delegateActor(ctx)
+	if err != nil {
+		return delegatetree.DelegateStopSnapshot{}, err
+	}
+	result, cancelPlan, plans, err := s.delegateController.StopSubtreeAndDrive(ctx, actor, delegateID)
+	if err != nil {
+		return delegatetree.DelegateStopSnapshot{}, err
+	}
+	executeDelegateCancelPlan(cancelPlan)
+	s.stopSubtreeDrives(delegateID)
+	s.endSubtreeOwnTimers(delegateID)
+	if err := s.executeDelegateMutationPlans(plans); err != nil {
+		return delegatetree.DelegateStopSnapshot{}, err
+	}
+	completed := false
+	if maxWaitMS > 0 {
+		completed = waitForDelegateStopDone(ctx, s, result.done, clampJobBlockTimeout(maxWaitMS))
+	}
+	snap := delegatetree.DelegateStopSnapshot{
+		Result: delegatetree.DelegateStopInput{
+			ID:                result.id,
+			PreviousLifecycle: result.previousLifecycle,
+			Lifecycle:         result.lifecycle,
+			Outcome:           result.outcome,
+		},
+		Completed:   completed,
+		RequestedBy: actor.describe(),
+		LiveWatches: s.liveWatchesDeliveringToDelegate(delegateID),
+	}
+	if completed {
+		for _, row := range delegateRowsForSession(s, true) {
+			if row.snapshot.id == delegateID {
+				dr := delegateTreeRowFromSnapshot(row.snapshot, row.depth)
+				snap.Row = &dr
+				break
+			}
+		}
+	}
+	return snap, nil
+}
+
+func waitForDelegateStopDone(ctx context.Context, s *Session, done <-chan struct{}, timeout time.Duration) bool {
+	select {
+	case <-done:
+		return true
+	default:
+	}
+	timer := s.sclock().NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C():
+		return false
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func jobListTool(s *Session, args map[string]any, maxChars int) (any, error) {
+	if _, hub := args["hub"]; hub {
+		return nil, errors.New("hub discovery requires authenticated dispatch")
+	}
+	if _, err := sessionJobManager(s); err != nil {
+		return "", err
+	}
+	return delegatetree.ExecJobList(jobToolHost{session: s}, args, maxChars)
+}
+
+func jobStatusTool(s *Session, args map[string]any, maxChars int) (any, error) {
+	return delegatetree.ExecJobStatus(jobToolHost{session: s}, args, maxChars)
+}
+
+func delegateStatusTool(s *Session, delegateID string, maxChars int) (any, error) {
+	return delegatetree.ExecJobStatus(jobToolHost{session: s}, map[string]any{"job_id": delegateID}, maxChars)
+}
+
+func jobStopTool(ctx context.Context, s *Session, args map[string]any, maxChars int) (any, error) {
+	return delegatetree.ExecJobStop(ctx, jobToolHost{session: s}, args, maxChars)
+}
+
+func stopDelegate(ctx context.Context, s *Session, delegateID string, maxWaitMS int) (any, error) {
+	return delegatetree.ExecJobStop(ctx, jobToolHost{session: s}, map[string]any{"job_id": delegateID, "max_wait_ms": maxWaitMS}, 0)
+}
+
+type watchToolHost struct {
+	session *Session
+	jm      *jobManager
+}
+
+func (h watchToolHost) CreateLocal(req watch.Request) (watch.Result, error) {
+	if req.Target != "" && strings.HasPrefix(req.Target, "job_") {
+		if ownerRes, forwarded, ownerErr := h.session.configureDescendantReceiverWatch(req); forwarded || ownerErr != nil {
+			return ownerRes, ownerErr
+		}
+	}
+	return h.jm.configureWatch(req)
+}
+
+func (h watchToolHost) CreateStable(ctx context.Context, source watch.Source, req watch.Request) (watch.Result, error) {
+	if h.session.delegateController == nil {
+		if source.Kind == watch.ParentSession {
+			return watch.Result{}, errors.New("source_not_watchable: stable delegate controller is unavailable")
+		}
+		return watch.Result{}, errors.New("delegate controller is unavailable")
+	}
+	actor, err := h.session.delegateActor(ctx)
+	if err != nil {
+		return watch.Result{}, err
+	}
+	if source.Kind == watch.ParentSession {
+		binding, bindErr := h.session.delegateController.ResolveParentWatchSource(actor)
+		if bindErr != nil {
+			return watch.Result{}, bindErr
+		}
+		return h.session.configureStableWatchOnSource("parent", binding, req)
+	}
+	binding, bindErr := h.session.delegateController.ResolveStableWatchSource(actor, source.Public)
+	if bindErr != nil {
+		return watch.Result{}, bindErr
+	}
+	return h.session.configureStableWatchOnSource(source.Public, binding, req)
+}
+
+func (h watchToolHost) Clear(watchID string) (watch.Result, error) {
+	local, err := h.jm.hasWatchID(watchID)
+	if err != nil {
+		return watch.Result{}, err
+	}
+	if local {
+		res, clearErr := h.jm.clearWatchByID(watchID)
+		if clearErr == nil {
+			h.session.cancelHubWatch(watchID)
+		}
+		return res, clearErr
+	}
+	if ownerRes, found, ownerErr := h.session.clearStableReceiverWatchByID(watchID); found || ownerErr != nil {
+		return ownerRes, ownerErr
+	}
+	if receiverSession, receiverDelegate, ok := h.session.receiverWatchAnywhereByID(watchID); ok {
+		if h.session.delegateController == nil || !h.session.delegateController.watchClearAuthority(h.session.ID(), h.session.owningDelegateID, receiverSession, receiverDelegate) {
+			receiver := receiverDelegate
+			if receiver == "" {
+				receiver = "session " + receiverSession
+			}
+			return watch.Result{}, fmt.Errorf("invalid_request: watch %s delivers to %s, which this session may not clear", watchID, receiver)
+		}
+		holder := h.session.jobManagerHoldingWatch(watchID)
+		if holder == nil {
+			holder = h.jm
+		}
+		return holder.clearReceiverWatchByID(watchID, receiverSession, receiverDelegate)
+	}
+	return h.jm.clearWatchByID(watchID)
+}
+
+func (h watchToolHost) List() watch.ListResult {
+	return h.session.watchListToolResultWithDescendantReceivers(h.jm.watchListToolResult())
+}
+
+func (h watchToolHost) Inspect(watchID string) watch.InspectResult {
+	inspect := h.jm.inspectWatchByID(watchID)
+	if watch.InspectFound(inspect) {
+		return inspect
+	}
+	if ownerInspect, found := h.session.inspectDescendantReceiverWatchByID(watchID); found {
+		return ownerInspect
+	}
+	return inspect
+}
+
+func jobWatchToolWithContext(ctx context.Context, s *Session, args map[string]any, maxChars int) (any, error) {
+	jm, err := sessionJobManager(s)
+	if err != nil {
+		return "", err
+	}
+	return watch.ExecTool(ctx, watchToolHost{session: s, jm: jm}, args, s.resultToolName(), s.cfg.TurnEndsProcess, maxChars)
 }
 
 type askToolHost struct {
