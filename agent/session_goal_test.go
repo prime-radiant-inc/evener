@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -94,6 +95,76 @@ func TestGoalUpdatedEmissionDoesNotHoldSessionMutex(t *testing.T) {
 	}
 	if unlocked := <-checked; !unlocked {
 		t.Fatal("GOAL_UPDATED was emitted while Session.mu was held")
+	}
+}
+
+func TestConcurrentSetGoalEmitsInOrder(t *testing.T) {
+	t.Parallel()
+	sess := newGoalMethodSession(t)
+	defer sess.Close()
+
+	type obs struct {
+		obj      string
+		hostFree bool
+		goalHeld bool
+	}
+	seen := make(chan obs, 2)
+	releaseFirst := make(chan struct{})
+	var first sync.Once
+	sess.descendantEvent = func(ev events.SessionEvent) {
+		if ev.Kind != events.EventGoalUpdated {
+			return
+		}
+		data, ok := ev.Data.(events.GoalUpdatedData)
+		if !ok || data.Goal == nil {
+			return
+		}
+		hostFree := sess.mu.TryLock()
+		if hostFree {
+			sess.mu.Unlock()
+		}
+		goalHeld := !sess.goal.TryLock()
+		if !goalHeld {
+			sess.goal.Unlock()
+		}
+		block := false
+		first.Do(func() { block = true })
+		seen <- obs{obj: data.Goal.Objective, hostFree: hostFree, goalHeld: goalHeld}
+		if block {
+			<-releaseFirst
+		}
+	}
+
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := sess.SetGoal(context.Background(), "first")
+		firstDone <- err
+	}()
+	firstObs := <-seen
+	firstSnap, _ := sess.getOrCreateGoalStore().Snapshot()
+
+	secondDone := make(chan error, 1)
+	go func() {
+		_, err := sess.SetGoal(context.Background(), "second")
+		secondDone <- err
+	}()
+	close(releaseFirst)
+	if err := <-firstDone; err != nil {
+		t.Fatalf("first SetGoal: %v", err)
+	}
+	if err := <-secondDone; err != nil {
+		t.Fatalf("second SetGoal: %v", err)
+	}
+	secondObs := <-seen
+	secondSnap, _ := sess.getOrCreateGoalStore().Snapshot()
+
+	if got, want := []string{firstObs.obj, secondObs.obj}, []string{firstSnap.Objective, secondSnap.Objective}; !slices.Equal(got, want) {
+		t.Fatalf("emit order = %v, want %v", got, want)
+	}
+	for i, o := range []obs{firstObs, secondObs} {
+		if !o.hostFree || !o.goalHeld {
+			t.Fatalf("emit %d lock state = %+v, want hostFree=true goalHeld=true", i, o)
+		}
 	}
 }
 
