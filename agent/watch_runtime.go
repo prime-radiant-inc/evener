@@ -1045,7 +1045,7 @@ func (jm *jobManager) noticeUnrestoredWatchEnds() error {
 		}
 		var trigger string
 		if hubWatchLostAtRestart(w) {
-			trigger = "w ended: Manager runtime restarted; observation of " + w.HubRef + " stopped, re-register if still needed"
+			trigger = "watch ended: Manager runtime restarted; observation of " + w.HubRef + " stopped, re-register if still needed"
 		} else if w.SourceDelegateID != "" {
 			trigger = watchLostAtRestartDelegateMessage(w.SourceDelegateID)
 		} else if watch.IsSessionTarget(w.Target) {
