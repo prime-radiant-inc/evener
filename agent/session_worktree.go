@@ -24,20 +24,38 @@ import (
 // session inherits from its predecessor.
 type WorktreeLane = worktree.Lane
 
-// Exported manage_worktree result types aliased from agent/internal/worktree.
-type (
-	WorktreeResult        = worktree.CreateResult
-	WorktreeSwitchResult  = worktree.SwitchResult
-	WorktreeExitResult    = worktree.ExitResult
-	WorktreeRemoveResult  = worktree.RemoveResult
-	WorktreeAdoptResult   = worktree.AdoptResult
-	WorktreeListEntry     = worktree.ListEntry
-	WorktreeListResult    = worktree.ListResult
-	WorktreeSweepEntry    = worktree.SweepEntry
-	WorktreeSweepResult   = worktree.SweepResult
-	WorktreeDisposeResult = worktree.DisposeResult
-	WorktreeUnlockResult  = worktree.UnlockResult
-)
+// WorktreeResult is what a successful manage_worktree create returns.
+type WorktreeResult = worktree.CreateResult
+
+// WorktreeSwitchResult is what a successful manage_worktree switch returns.
+type WorktreeSwitchResult = worktree.SwitchResult
+
+// WorktreeExitResult is what a successful manage_worktree exit returns.
+type WorktreeExitResult = worktree.ExitResult
+
+// WorktreeRemoveResult is what a successful manage_worktree remove returns.
+type WorktreeRemoveResult = worktree.RemoveResult
+
+// WorktreeAdoptResult is what a successful manage_worktree adopt returns.
+type WorktreeAdoptResult = worktree.AdoptResult
+
+// WorktreeListEntry is one worktree entry in a manage_worktree list result.
+type WorktreeListEntry = worktree.ListEntry
+
+// WorktreeListResult holds the paged results of a manage_worktree list operation.
+type WorktreeListResult = worktree.ListResult
+
+// WorktreeSweepEntry is one worktree or sidecar reported by manage_worktree sweep.
+type WorktreeSweepEntry = worktree.SweepEntry
+
+// WorktreeSweepResult is the outcome of a manage_worktree sweep operation.
+type WorktreeSweepResult = worktree.SweepResult
+
+// WorktreeDisposeResult is the structured outcome of a successful dispose operation.
+type WorktreeDisposeResult = worktree.DisposeResult
+
+// WorktreeUnlockResult is the structured outcome of a successful unlock operation.
+type WorktreeUnlockResult = worktree.UnlockResult
 
 type (
 	worktreeState           = worktree.State
@@ -252,10 +270,6 @@ func (s *Session) currentStateDir() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.stateDir
-}
-
-func (s *Session) worktreeCleanupRun(mainRepoRoot string) (worktree.GitRunner, *execenv.LocalExecutionEnvironment, func(), error) {
-	return s.worktreeRuntime().CleanupRun(mainRepoRoot)
 }
 
 func (s *Session) newWorktreeGitRunner(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
