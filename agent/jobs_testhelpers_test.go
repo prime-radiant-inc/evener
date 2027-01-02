@@ -142,19 +142,6 @@ func s1cov_corruptJobLog(t *testing.T, path string) {
 	}
 }
 
-// activityJobListFromEvents folds a journal of events through the cached fold
-// a page reads, so a projection test hands projection the list shape
-// production builds instead of a hand-made one.
-func activityJobListFromEvents(t *testing.T, events ...jobstore.Event) *jobstore.List {
-	t.Helper()
-	jobsPath := s1cov_writeJobLog(t, t.TempDir(), "list-fixture", events...)
-	list, _, _, err := historicalJobFoldCache.Load(context.Background(), jobsPath, scanJobJournal)
-	if err != nil {
-		t.Fatalf("fold fixture journal: %v", err)
-	}
-	return list
-}
-
 // activityJobListLen returns how many records a list projects across every
 // session, shell and unsupported alike.
 func activityJobListLen(list *jobstore.List) int {
