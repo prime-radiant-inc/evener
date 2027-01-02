@@ -257,15 +257,18 @@ question even if the reply never mentioned it.
 ## Answer a question on the iPhone
 
 The question is a card in the conversation, and it ends in the same
-composer the conversation uses: the "+" menu, a field, the model and
-effort, and the paper plane that sends. The field is always there for
-an answer in your own words. Typing in it replaces a chosen option, and
-choosing an option brings the typed answer back when you tap the
-field again. A note added before choosing stays with the options
-above. With several questions, **Next question** sits in the composer
-until each one has an answer; then the paper plane sends the group.
-The card keeps its height while you type, so the options stay in
-reach above the keyboard.
+composer the conversation uses: the "+" menu, a field, and the paper
+plane that sends. At rest these share one row. While you write, the
+field opens upward and the model and effort appear in the row beneath
+it, and the paper plane stays in reach above the keyboard.
+
+The field is always there for an answer in your own words. Typing in it
+replaces a chosen option, and tapping the field again brings a typed
+answer back after an option was chosen over it. A note added before
+choosing stays with the options above. With several questions, **Next
+question** sits in the composer until each one has an answer; then the
+paper plane sends the group. When another session waits, **Skip for now**
+under the composer leaves this question open and moves to it.
 
 ### Which questions appear
 
