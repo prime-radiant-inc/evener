@@ -265,8 +265,11 @@ clone must match every attribute before truncation and again before publication.
 Replacement copies and verifies permissions,
 nanosecond mtime and `user.*` extended attributes (64 KiB each for the name list
 and aggregate values). Special modes, ACLs, other attributes and file flags
-except Linux `FS_EXTENT_FL` prevent replacement. Unsupported source policy
-defers only that history. Storage errors still slow the worker, including
+except Linux `FS_EXTENT_FL` prevent replacement. Before scanning records or
+creating a stage, the compressor checks the open source for unsupported
+metadata, including inherited ACLs. It rechecks the source during staging
+and before publication. Unsupported source policy defers only that history.
+Storage errors still slow the worker, including
 cleanup errors reported alongside a refusal. Inode and ctime can change.
 
 Before rename, failure leaves the original authoritative. After rename, a

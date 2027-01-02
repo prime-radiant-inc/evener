@@ -93,8 +93,10 @@ Each persisted history has one authoritative file at
 At rest the same path can hold a [seekable archive](../internals/transcript-archive.md)
 of those exact bytes. The installed hub automatically compresses eligible
 histories after at least an hour without writes. It revisits older sessions
-and skips families that may still have a writer. Skips leave the batch's
-compression slots available for other histories. A busy session can keep
+and skips families that may still have a writer. If a file has an access
+control list or other metadata the hub cannot preserve, the hub skips just
+that file before scanning its records. Skips leave the batch's compression
+slots available for other histories. A busy session can keep
 adding delegates while unrelated idle histories compress. A missing API log
 does not block compression. Archiving a session in navigation does not convert
 the file.

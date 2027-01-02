@@ -758,6 +758,7 @@ func TestIdlePublicationHandsOffBothGenerations(t *testing.T) {
 func TestIdleForegroundWins(t *testing.T) {
 	for op, wantErr := range map[string]error{
 		"held": nil, "append": errArchiveSourceChanged, "replace": errArchiveSourceChanged,
+		"chmod":  errArchiveSourceChanged,
 		"delete": os.ErrNotExist, "damage-stage": ErrArchiveRead, "cancel": context.Canceled,
 	} {
 		t.Run(op, func(t *testing.T) {
@@ -782,6 +783,10 @@ func TestIdleForegroundWins(t *testing.T) {
 							t.Fatal(err)
 						}
 						want = idleBytes(t, path)
+					}
+				case "chmod":
+					if err := os.Chmod(path, before.Mode()|os.ModeSticky); err != nil {
+						t.Fatal(err)
 					}
 				case "replace", "damage-stage":
 					target := path

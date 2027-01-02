@@ -1077,12 +1077,14 @@ func TestIdleMetadataRefusesUnsupportedPolicy(t *testing.T) {
 		flags = []string{"chflags", "hidden"}
 	}
 	for _, tc := range []struct {
-		name string
-		args []string
+		name      string
+		args      []string
+		inherited bool
 	}{
-		{"source ACL", acl},
-		{"source flags", flags},
-		{"stage inherits ACL", inherit},
+		{name: "source ACL", args: acl},
+		{name: "source flags", args: flags},
+		{name: "source mode", args: []string{"chmod", "+t"}},
+		{name: "stage inherits ACL", args: inherit, inherited: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1092,15 +1094,42 @@ func TestIdleMetadataRefusesUnsupportedPolicy(t *testing.T) {
 			dir := t.TempDir()
 			src := metadataFile(t, dir)
 			target := src.Name()
-			if tc.name == "stage inherits ACL" {
+			if tc.inherited {
 				target = dir
 			}
 			if out, err := exec.CommandContext(t.Context(), tc.args[0], append(tc.args[1:], target)...).CombinedOutput(); err != nil {
 				t.Fatalf("%v: %v: %s", tc.args, err, out)
 			}
 			dst := metadataFile(t, dir)
-			if err := prepareIdleMetadata(src, dst, metadataStat(t, src)); !errors.Is(err, errors.ErrUnsupported) || errors.Is(err, ErrIdleSourceMetadata) != (target == src.Name()) {
+			wantSourceRefusal := !tc.inherited
+			err := prepareIdleMetadata(src, dst, metadataStat(t, src))
+			if !errors.Is(err, errors.ErrUnsupported) || errors.Is(err, ErrIdleSourceMetadata) != wantSourceRefusal {
 				t.Fatalf("unsupported policy: %v", err)
+			}
+
+			protected := src
+			if tc.inherited {
+				protected = dst // The new file inherited the directory's ACL.
+			}
+			neighbor, plain := idleProcessFixture(t)
+			// A scan would reach the malformed final record and return a LineError.
+			original := append(bytes.Clone(plain), '!', '\n')
+			if _, err := protected.Write(original); err != nil {
+				t.Fatal(err)
+			}
+			path := protected.Name()
+			ageIdleFile(t, path)
+			var batch IdleBatch
+			published, err := batch.ArchiveIdle(t.Context(), path, sharedFileHeader.SessionID, time.Now(), publishIdle)
+			if published || !errors.Is(err, ErrIdleSourceMetadata) {
+				t.Fatalf("protected history: published=%t err=%v", published, err)
+			}
+			if !os.SameFile(metadataStat(t, protected), idleStat(t, path)) || !bytes.Equal(idleBytes(t, path), original) {
+				t.Fatal("modified protected history")
+			}
+			published, err = batch.ArchiveIdle(t.Context(), neighbor, sharedFileHeader.SessionID, time.Now(), publishIdle)
+			if !published || err != nil || !bytes.Equal(idleLogicalBytes(t, neighbor), plain) {
+				t.Fatalf("eligible neighbor: published=%t err=%v", published, err)
 			}
 		})
 	}

@@ -44,6 +44,14 @@ func (scratch *IdleBatch) ArchiveIdle(ctx context.Context, path, session string,
 	if ok, err := idleCandidate(f, info, before); err != nil || !ok {
 		return false, err
 	}
+	// Reject unsupported policy before scanning the body. Staging and
+	// publication must each recheck the source because it can still change.
+	if err := checkIdleSourceAccess(f, info); err != nil {
+		return false, err
+	}
+	if _, err := idleAttributes(f, ErrIdleSourceMetadata); err != nil {
+		return false, err
+	}
 	src := io.NewSectionReader(f, 0, info.Size())
 	digest := sha256.New()
 	scan := &idleScanReader{ctx: ctx, src: io.TeeReader(src, digest)}
