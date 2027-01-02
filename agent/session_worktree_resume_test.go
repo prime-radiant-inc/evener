@@ -1274,7 +1274,7 @@ func TestALaneOutOfReachIsNotDeleted(t *testing.T) {
 		}
 	}
 	prune := func(t *testing.T, o outOfReach) {
-		res, err := o.r.s.worktreeSweep(ctx, 0)
+		res, err := o.r.s.worktreeRuntime().Sweep(ctx, 0, o.r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 		if err != nil {
 			t.Fatalf("prune: %v", err)
 		}
@@ -1306,14 +1306,14 @@ func TestALaneOutOfReachIsNotDeleted(t *testing.T) {
 		"dispose, unmounted":             {unmountedLane(seedDelegateLane), dispose(false)},
 		"dispose keep_branch, unmounted": {unmountedLane(seedDelegateLane), dispose(true)},
 		"sweep, unmounted": {unmountedLane(seedAgedForeignLane), func(_ *testing.T, o outOfReach) {
-			o.r.s.runLaneResidueSweep(ctx)
+			o.r.s.worktreeRuntime().RunLaneResidueSweep(ctx, o.r.s.residueSweepPolicy(), o.r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 		}},
 		// Someone ran git's own prune while the disk was away.
 		"sweep, unregistered": {unmountedLane(seedAgedForeignLane), func(t *testing.T, o outOfReach) {
 			entry := filepath.Join(o.r.mainRoot, ".git", "worktrees", o.name)
 			aside := filepath.Join(o.r.mainRoot, "aside")
 			mustRename(t, entry, aside)
-			o.r.s.runLaneResidueSweep(ctx)
+			o.r.s.worktreeRuntime().RunLaneResidueSweep(ctx, o.r.s.residueSweepPolicy(), o.r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 			mustRename(t, aside, entry)
 		}},
 	} {
@@ -1388,7 +1388,7 @@ func TestCreateDoesNotReplaceAWorktreeDirThatIsOutOfReach(t *testing.T) {
 	unmount, mount := r.useWorktreeDirOnAnotherDisk(t)
 	r.createAndLeave(t, "work")
 	unmount()
-	if _, err := r.s.worktreeCreate(ctx, "next", ""); err == nil {
+	if _, err := r.s.worktreeRuntime().Create(ctx, "next", ""); err == nil {
 		t.Fatal("create went ahead without the directory of the recorded worktrees")
 	}
 	if r.branchExists(t, "next") {
@@ -1422,7 +1422,7 @@ func TestLanesDeletedWithTheirDirectoryInTheCheckoutCanGo(t *testing.T) {
 	}
 	// The first run drops git's entry, the next what is left without one.
 	for range 2 {
-		if res, err := r.s.worktreeSweep(ctx, 0); err != nil || !res.RegistryPruned {
+		if res, err := r.s.worktreeRuntime().Sweep(ctx, 0, r.s.worktree.Seams.BeforeStrandedMarkerRelease); err != nil || !res.RegistryPruned {
 			t.Errorf("prune = %+v, %v, want its registry step done", res, err)
 		}
 	}
@@ -1470,7 +1470,7 @@ func TestALaneThatMovedWithItsDirectoryIsStillManaged(t *testing.T) {
 	ctx := context.Background()
 	for name, op := range map[string]func(t *testing.T, r *wtRepo, name, lane string){
 		"list": func(t *testing.T, r *wtRepo, name, lane string) {
-			res, err := r.s.worktreeList(ctx)
+			res, err := r.s.worktreeRuntime().List(ctx)
 			if err != nil || len(res.Entries) != 1 || res.Entries[0].Name != name || res.Entries[0].Path != lane {
 				t.Errorf("list = %+v, %v, want %s at %s", res, err, name, lane)
 			}
@@ -1490,7 +1490,7 @@ func TestALaneThatMovedWithItsDirectoryIsStillManaged(t *testing.T) {
 			if err := os.Remove(filepath.Join(lane, "untracked")); err != nil {
 				t.Fatalf("remove: %v", err)
 			}
-			if _, err := r.s.worktreeSweep(ctx, 0); err != nil {
+			if _, err := r.s.worktreeRuntime().Sweep(ctx, 0, r.s.worktree.Seams.BeforeStrandedMarkerRelease); err != nil {
 				t.Fatalf("sweep: %v", err)
 			}
 			if _, err := os.Lstat(lane); !os.IsNotExist(err) {
@@ -1501,7 +1501,7 @@ func TestALaneThatMovedWithItsDirectoryIsStillManaged(t *testing.T) {
 			}
 		},
 		"switch, then close": func(t *testing.T, r *wtRepo, name, lane string) {
-			if _, err := r.s.worktreeSwitchByName(ctx, name); err != nil {
+			if _, err := r.s.worktreeRuntime().SwitchByName(ctx, name); err != nil {
 				t.Fatalf("switch: %v", err)
 			}
 			if _, locked, _ := r.laneLocked(t, lane); !locked {
@@ -1543,7 +1543,7 @@ func TestALaneMovedElsewhereIsKept(t *testing.T) {
 			return err
 		}},
 		"switch": {namedRecoveryLane, func(r *wtRepo, name string) error {
-			_, err := r.s.worktreeSwitchByName(ctx, name)
+			_, err := r.s.worktreeRuntime().SwitchByName(ctx, name)
 			return err
 		}},
 		"dispose": {seedUnlockedDelegateLane, func(r *wtRepo, id string) error {
@@ -1551,7 +1551,7 @@ func TestALaneMovedElsewhereIsKept(t *testing.T) {
 			return err
 		}},
 		"sweep": {namedRecoveryLane, func(r *wtRepo, _ string) error {
-			res, err := r.s.worktreeSweep(ctx, 0)
+			res, err := r.s.worktreeRuntime().Sweep(ctx, 0, r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 			if err == nil && len(res.Skipped) == 1 {
 				err = errors.New(res.Skipped[0].Reason)
 			}
@@ -1632,7 +1632,7 @@ func TestADelegateLaneIsLockedAfterTheMainCheckoutMoved(t *testing.T) {
 		t.Fatalf("swap env: %v", err)
 	}
 
-	if err := r.s.reviveRevalidateDelegateLane(local, isolationLane{delegateID: id, path: lane, markerSessionID: r.s.id}); err != nil {
+	if err := r.s.worktreeRuntime().ReviveRevalidateDelegateLane(local, worktree.IsolationLane{DelegateID: id, Path: lane, MarkerSessionID: r.s.id}); err != nil {
 		t.Fatalf("revive: %v", err)
 	}
 	if entry := r.porcelainEntry(t, lane); entry.LockReason != worktree.FormatDelegateMarker(id, r.s.id) {
@@ -1824,7 +1824,7 @@ func TestLaneResidueSweep_LeavesOwnMarkerAlone(t *testing.T) {
 	strandedPath, current := r.strandOwnMarker(t)
 	currentPath := current["path"].(string)
 
-	r.s.runLaneResidueSweep(context.Background())
+	r.s.worktreeRuntime().RunLaneResidueSweep(context.Background(), r.s.residueSweepPolicy(), r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 
 	if _, locked, reason := r.laneLocked(t, strandedPath); !locked {
 		t.Errorf("the residue sweep released a plain session lane's own marker (%q); it must stay delegate-only", reason)
@@ -1960,7 +1960,7 @@ func TestLaneResidueSweep_LeavesAnAgedDelegateLaneCarryingOwnMarkerAlone(t *test
 	own := worktree.FormatSessionMarker(r.s.id)
 	wtGit(t, r.mainRoot, "worktree", "lock", "--reason", own, path)
 
-	r.s.runLaneResidueSweep(context.Background())
+	r.s.worktreeRuntime().RunLaneResidueSweep(context.Background(), r.s.residueSweepPolicy(), r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 
 	if !r.lanePresent(path) {
 		t.Fatal("the residue sweep collected a delegate lane the session had locked with its own marker")
@@ -2065,7 +2065,7 @@ func requireLockUntouched(t *testing.T, lockFile, marker string) {
 func TestWorktreeLockEditStaysInTheRegistryEntryItOpened(t *testing.T) {
 	t.Parallel()
 	r, lane, entry := strandedLaneFixture(t)
-	_, control, done, err := r.s.worktreeControlRun(context.Background(), r.mainRoot)
+	_, control, done, err := r.s.worktreeRuntime().ControlRun(context.Background(), r.mainRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2073,7 +2073,7 @@ func TestWorktreeLockEditStaysInTheRegistryEntryItOpened(t *testing.T) {
 	var elsewhere string
 	r.s.worktree.Seams.BeforeStrandedMarkerRelease = func(string) { elsewhere = replaceRegistryWithLink(t, r.mainRoot) }
 
-	if _, err := r.s.releaseStrandedOwnMarker(control, lane); err != nil {
+	if _, err := r.s.worktreeRuntime().ReleaseStrandedOwnMarker(control, lane, r.s.worktree.Seams.BeforeStrandedMarkerRelease); err != nil {
 		t.Logf("release refused: %v", err)
 	}
 	requireLockUntouched(t, filepath.Join(elsewhere, entry, "locked"), worktree.FormatSessionMarker(r.s.id))

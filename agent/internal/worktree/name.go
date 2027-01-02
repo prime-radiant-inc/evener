@@ -4,7 +4,7 @@
 // Nothing in this package touches git or a git worktree's working tree; the
 // sidecar codec (sidecar.go) does plain os file I/O against the metadata
 // directory, but the manage_worktree tool
-// (agent/session_tools_worktree.go) owns every other side effect (git
+// (agent/session_worktree.go and agent/internal/worktree) owns every other side effect (git
 // invocations, env swaps) and calls these helpers to make its decisions.
 package worktree
 

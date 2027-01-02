@@ -660,7 +660,7 @@ func TestLeaveCurrentWorktree_LockStateErrorPropagates(t *testing.T) {
 		t.Skip("git still resolvable after PATH override; cannot prove the no-git path")
 	}
 
-	err := r.s.leaveCurrentWorktree(run)
+	err := r.s.worktreeRuntime().LeaveCurrent(run)
 	if err == nil || !strings.Contains(err.Error(), "inspecting the current worktree lock") {
 		t.Fatalf("leaveCurrentWorktree with git hidden: err = %v, want the lock-inspection error", err)
 	}
@@ -677,7 +677,7 @@ func TestWorktreeControlRun_NonLocalEnvErrors(t *testing.T) {
 	r.s.env = &timeoutEnv{wd: r.mainRoot}
 	r.s.mu.Unlock()
 
-	_, _, _, err := r.s.worktreeControlRun(context.Background(), r.mainRoot)
+	_, _, _, err := r.s.worktreeRuntime().ControlRun(context.Background(), r.mainRoot)
 	if err == nil || !strings.Contains(err.Error(), "local execution environment") {
 		t.Fatalf("worktreeControlRun with a non-local env: err = %v, want the local-execution-environment error", err)
 	}
@@ -702,12 +702,15 @@ func TestWorktreeOps_NonLocalEnvRefused(t *testing.T) {
 		name string
 		run  func() error
 	}{
-		{"create x", func() error { _, err := r.s.worktreeCreate(ctx, "x", ""); return err }},
-		{"switch by name x", func() error { _, err := r.s.worktreeSwitchByName(ctx, "x"); return err }},
-		{"switch by path /tmp/x", func() error { _, err := r.s.worktreeSwitchByPath(ctx, "/tmp/x"); return err }},
+		{"create x", func() error { _, err := r.s.worktreeRuntime().Create(ctx, "x", ""); return err }},
+		{"switch by name x", func() error { _, err := r.s.worktreeRuntime().SwitchByName(ctx, "x"); return err }},
+		{"switch by path /tmp/x", func() error { _, err := r.s.worktreeRuntime().SwitchByPath(ctx, "/tmp/x"); return err }},
 		{"remove x", func() error { _, err := r.s.worktreeRemove(ctx, "x", false, false, false); return err }},
-		{"list", func() error { _, err := r.s.worktreeList(ctx); return err }},
-		{"sweep", func() error { _, err := r.s.worktreeSweep(ctx, 0); return err }},
+		{"list", func() error { _, err := r.s.worktreeRuntime().List(ctx); return err }},
+		{"sweep", func() error {
+			_, err := r.s.worktreeRuntime().Sweep(ctx, 0, r.s.worktree.Seams.BeforeStrandedMarkerRelease)
+			return err
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := tc.run()
@@ -730,7 +733,7 @@ func TestWorktreeSwitchByPath_NotInGitRepo(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir() // not a git repo at all
 	s := newSession(t, withDir(dir))
-	_, err := s.worktreeSwitchByPath(context.Background(), dir)
+	_, err := s.worktreeRuntime().SwitchByPath(context.Background(), dir)
 	if err == nil || !strings.Contains(err.Error(), "not in a git repository") {
 		t.Fatalf("switch by path outside a git repo: err = %v, want the not-in-a-git-repository error", err)
 	}
@@ -745,7 +748,7 @@ func TestWorktreeSwitch_OutsideRepositoryIsRefusedBeforeGit(t *testing.T) {
 		t.Fatalf("remove .git: %v", err)
 	}
 
-	if _, err := h.s.worktreeSwitchByName(context.Background(), "lane"); err == nil {
+	if _, err := h.s.worktreeRuntime().SwitchByName(context.Background(), "lane"); err == nil {
 		t.Fatal("switch by name outside a repository succeeded")
 	}
 	if len(h.git.calls) != 0 {
@@ -889,7 +892,7 @@ func TestWorktreeSwitch_FailedEnterOfExternalPathKeepsPriorState(t *testing.T) {
 		return errors.New("scripted enter failure")
 	}})
 
-	if _, err := h.s.worktreeSwitchByPath(context.Background(), external); err == nil {
+	if _, err := h.s.worktreeRuntime().SwitchByPath(context.Background(), external); err == nil {
 		t.Fatal("switch accepted a failed enter")
 	}
 	h.requireAtRoot(t)
@@ -1872,7 +1875,7 @@ func TestStraySharingARecordNameStaysUnmanaged(t *testing.T) {
 	r.s.cfg.WorktreeDir = custom
 	stray := r.addUnmanagedWorktreeAt(t, filepath.Join(custom, projectID, "twin"), "twin-stray")
 
-	res, err := r.s.worktreeList(context.Background())
+	res, err := r.s.worktreeRuntime().List(context.Background())
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -1903,7 +1906,7 @@ func TestUnrecordedWorktreesInTheCreationDirectoryAreNotManaged(t *testing.T) {
 		t.Fatalf("move away: %v", err)
 	}
 
-	res, err := r.s.worktreeSweep(ctx, 0)
+	res, err := r.s.worktreeRuntime().Sweep(ctx, 0, r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
@@ -1920,8 +1923,8 @@ func TestUnrecordedWorktreesInTheCreationDirectoryAreNotManaged(t *testing.T) {
 	}
 
 	for _, enter := range []func() (WorktreeSwitchResult, error){
-		func() (WorktreeSwitchResult, error) { return r.s.worktreeSwitchByName(ctx, "mine") },
-		func() (WorktreeSwitchResult, error) { return r.s.worktreeSwitchByPath(ctx, mine) },
+		func() (WorktreeSwitchResult, error) { return r.s.worktreeRuntime().SwitchByName(ctx, "mine") },
+		func() (WorktreeSwitchResult, error) { return r.s.worktreeRuntime().SwitchByPath(ctx, mine) },
 	} {
 		if got, err := enter(); err != nil || got.Path != mine {
 			t.Fatalf("switch = %+v, %v, want path %s", got, err, mine)
@@ -1929,7 +1932,7 @@ func TestUnrecordedWorktreesInTheCreationDirectoryAreNotManaged(t *testing.T) {
 		if r.porcelainEntry(t, mine).Locked {
 			t.Fatal("switch locked a worktree no record names")
 		}
-		if _, err := r.s.worktreeExit(ctx); err != nil {
+		if _, err := r.s.worktreeRuntime().ExitOp(ctx, r.s.recordLandedWorktree); err != nil {
 			t.Fatalf("exit: %v", err)
 		}
 	}
@@ -1962,13 +1965,13 @@ func TestRemovedLanesRecordDoesNotClaimItsName(t *testing.T) {
 	lane := r.createAndLeave(t, "x")
 	dead := r.removeAndAddByHand(t, "x", lane)
 
-	if res, err := r.s.worktreeSwitchByName(ctx, "x"); err != nil || res.Path != lane {
+	if res, err := r.s.worktreeRuntime().SwitchByName(ctx, "x"); err != nil || res.Path != lane {
 		t.Fatalf("switch by name = %+v, %v, want path %s", res, err, lane)
 	}
 	if r.porcelainEntry(t, lane).Locked || r.s.Meta().WorktreeManaged {
 		t.Error("switch by name took the worktree for evener's")
 	}
-	if _, err := r.s.worktreeExit(ctx); err != nil {
+	if _, err := r.s.worktreeRuntime().ExitOp(ctx, r.s.recordLandedWorktree); err != nil {
 		t.Fatalf("exit: %v", err)
 	}
 	if _, err := r.s.worktreeRemove(ctx, "x", true, true, true); err == nil {
@@ -1978,7 +1981,7 @@ func TestRemovedLanesRecordDoesNotClaimItsName(t *testing.T) {
 		t.Errorf("record = %+v (err %v), want it left for the branch", sc, err)
 	}
 
-	if _, err := r.s.worktreeAdopt(ctx, lane); err != nil {
+	if _, err := r.s.worktreeRuntime().Adopt(ctx, lane); err != nil {
 		t.Fatalf("adopt: %v", err)
 	}
 	r.assertLaneManageable(t, "x", lane)
@@ -1996,7 +1999,7 @@ func TestAdoptKeepsARecordOfAnotherBranch(t *testing.T) {
 	if err := worktree.UpdateSidecar(metaDir, "x", func(sc *worktree.Sidecar) { sc.Branch = "kept" }); err != nil {
 		t.Fatalf("UpdateSidecar: %v", err)
 	}
-	if res, err := r.s.worktreeAdopt(context.Background(), lane); err == nil {
+	if res, err := r.s.worktreeRuntime().Adopt(context.Background(), lane); err == nil {
 		t.Errorf("adopt = %+v, want a refusal", res)
 	}
 	if sc, err := worktree.ReadSidecar(metaDir, "x"); err != nil || sc.Branch != "kept" || !sc.WorktreeRemoved {
@@ -2023,7 +2026,7 @@ func TestWorktreeSwitch_RefusedMidSwapUnlocksTheTargetOnACancelledRequestContext
 	defer cancel()
 	closeDone := armCloseDuringSwap(r, cancel)
 
-	_, err = r.s.worktreeSwitchByName(ctx, "a")
+	_, err = r.s.worktreeRuntime().SwitchByName(ctx, "a")
 	<-closeDone
 
 	if err == nil {

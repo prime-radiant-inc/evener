@@ -1,7 +1,9 @@
 package worktree
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -722,5 +724,435 @@ func TestCheckGitVersion_RealGit(t *testing.T) {
 	}
 	if err := CheckGitVersion(run); err != nil {
 		t.Fatalf("CheckGitVersion against the real git binary = %v, want nil (test host git must be >= 2.33)", err)
+	}
+}
+
+func TestManagedWorktreeExists(t *testing.T) {
+	t.Parallel()
+	t.Run("exists", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: /somewhere"), 0644); err != nil {
+			t.Fatalf("write .git: %v", err)
+		}
+		if !ManagedWorktreeExists(dir) {
+			t.Fatalf("expected true for directory with .git")
+		}
+	})
+	t.Run("not exists", func(t *testing.T) {
+		dir := t.TempDir()
+		if ManagedWorktreeExists(dir) {
+			t.Fatalf("expected false for directory without .git")
+		}
+	})
+	t.Run("nonexistent path", func(t *testing.T) {
+		if ManagedWorktreeExists("/nonexistent/path") {
+			t.Fatalf("expected false for nonexistent path")
+		}
+	})
+}
+
+func TestCtxCancelled(t *testing.T) {
+	t.Parallel()
+	t.Run("not cancelled", func(t *testing.T) {
+		if ctxCancelled(context.Background()) {
+			t.Fatalf("expected false for background context")
+		}
+	})
+	t.Run("cancelled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if !ctxCancelled(ctx) {
+			t.Fatalf("expected true for cancelled context")
+		}
+	})
+}
+
+func TestPartitionWorktreeListEntries(t *testing.T) {
+	t.Parallel()
+	entries := []ListEntry{
+		{Name: "managed1", HasMetadata: true},
+		{Name: "unmanaged1", HasMetadata: false},
+		{Name: "managed2", HasMetadata: true},
+		{Name: "unmanaged2", HasMetadata: false},
+	}
+	managed, unmanaged := PartitionListEntries(entries)
+	if len(managed) != 2 || managed[0].Name != "managed1" || managed[1].Name != "managed2" {
+		t.Fatalf("managed = %v", managed)
+	}
+	if len(unmanaged) != 2 || unmanaged[0].Name != "unmanaged1" || unmanaged[1].Name != "unmanaged2" {
+		t.Fatalf("unmanaged = %v", unmanaged)
+	}
+}
+
+func TestPartitionWorktreeListEntriesEmpty(t *testing.T) {
+	t.Parallel()
+	managed, unmanaged := PartitionListEntries(nil)
+	if len(managed) != 0 || len(unmanaged) != 0 {
+		t.Fatalf("expected empty results")
+	}
+}
+
+func TestPartitionWorktreeListEntriesAllManaged(t *testing.T) {
+	t.Parallel()
+	entries := []ListEntry{{Name: "a", HasMetadata: true}}
+	managed, unmanaged := PartitionListEntries(entries)
+	if len(managed) != 1 || len(unmanaged) != 0 {
+		t.Fatalf("managed=%v unmanaged=%v", managed, unmanaged)
+	}
+}
+
+func TestPartitionWorktreeListEntriesAllUnmanaged(t *testing.T) {
+	t.Parallel()
+	entries := []ListEntry{{Name: "a", HasMetadata: false}}
+	managed, unmanaged := PartitionListEntries(entries)
+	if len(managed) != 0 || len(unmanaged) != 1 {
+		t.Fatalf("managed=%v unmanaged=%v", managed, unmanaged)
+	}
+}
+
+func TestWorktreeUnmanagedEntryToMap(t *testing.T) {
+	t.Parallel()
+	e := ListEntry{
+		Path:           "/path/to/wt",
+		Branch:         "mybranch",
+		Current:        true,
+		Locked:         true,
+		LockReason:     "session_a",
+		Prunable:       true,
+		PrunableReason: "stale",
+	}
+	m := UnmanagedEntryToMap(e)
+	if m["path"] != "/path/to/wt" {
+		t.Fatalf("path = %v", m["path"])
+	}
+	if m["branch"] != "mybranch" {
+		t.Fatalf("branch = %v", m["branch"])
+	}
+	if m["current"] != true {
+		t.Fatalf("current = %v", m["current"])
+	}
+	if m["locked"] != true {
+		t.Fatalf("locked = %v", m["locked"])
+	}
+	if m["lock_reason"] != "session_a" {
+		t.Fatalf("lock_reason = %v", m["lock_reason"])
+	}
+	if _, hasName := m["name"]; hasName {
+		t.Fatalf("unmanaged entry should not have 'name' key")
+	}
+}
+
+func TestWorktreeUnmanagedSummaryEmpty(t *testing.T) {
+	t.Parallel()
+	if UnmanagedSummary(nil) != "" {
+		t.Fatalf("expected empty for nil")
+	}
+	if UnmanagedSummary([]ListEntry{}) != "" {
+		t.Fatalf("expected empty for empty slice")
+	}
+}
+
+func TestWorktreeUnmanagedSummaryWithBranch(t *testing.T) {
+	t.Parallel()
+	entries := []ListEntry{
+		{Path: "/path/a", Branch: "feature"},
+	}
+	result := UnmanagedSummary(entries)
+	if !strings.Contains(result, "/path/a") {
+		t.Fatalf("expected path in summary: %q", result)
+	}
+	if !strings.Contains(result, "feature") {
+		t.Fatalf("expected branch in summary: %q", result)
+	}
+	if !strings.Contains(result, "1 unmanaged") {
+		t.Fatalf("expected count in summary: %q", result)
+	}
+}
+
+func TestWorktreeUnmanagedSummaryWithDetachedHead(t *testing.T) {
+	t.Parallel()
+	entries := []ListEntry{
+		{Path: "/path/a", Branch: ""},
+	}
+	result := UnmanagedSummary(entries)
+	if !strings.Contains(result, "detached HEAD") {
+		t.Fatalf("expected 'detached HEAD' for empty branch: %q", result)
+	}
+}
+
+func TestWorktreeListSummaryEmpty(t *testing.T) {
+	t.Parallel()
+	result := ListSummary(nil, nil)
+	if !strings.Contains(result, "0 managed worktree(s)") {
+		t.Fatalf("expected '0 managed' in summary: %q", result)
+	}
+}
+
+func TestWorktreeListSummaryWithEntries(t *testing.T) {
+	t.Parallel()
+	entries := []ListEntry{
+		{Name: "wt1", AheadCommits: 5, Dirty: false, Merged: true},
+	}
+	result := ListSummary(entries, nil)
+	if !strings.Contains(result, "1 managed worktree(s)") {
+		t.Fatalf("expected count: %q", result)
+	}
+	if !strings.Contains(result, "wt1") {
+		t.Fatalf("expected name: %q", result)
+	}
+	if !strings.Contains(result, "5 ahead") {
+		t.Fatalf("expected ahead count: %q", result)
+	}
+	if !strings.Contains(result, "clean") {
+		t.Fatalf("expected clean: %q", result)
+	}
+	if !strings.Contains(result, "merged") {
+		t.Fatalf("expected merged: %q", result)
+	}
+}
+
+func TestWorktreeListSummaryDirtyUnknown(t *testing.T) {
+	t.Parallel()
+	entries := []ListEntry{
+		{Name: "wt1", AheadUnknown: true, DirtyUnknown: true, Merged: false},
+	}
+	result := ListSummary(entries, nil)
+	if !strings.Contains(result, "ahead unknown") {
+		t.Fatalf("expected 'ahead unknown': %q", result)
+	}
+	if !strings.Contains(result, "dirty unknown") {
+		t.Fatalf("expected 'dirty unknown': %q", result)
+	}
+	if !strings.Contains(result, "unmerged") {
+		t.Fatalf("expected unmerged: %q", result)
+	}
+}
+
+func TestWorktreeListSummaryWithUnmanaged(t *testing.T) {
+	t.Parallel()
+	entries := []ListEntry{
+		{Name: "wt1", AheadCommits: 0, Merged: true},
+	}
+	unmanaged := []ListEntry{
+		{Path: "/unmanaged", Branch: "other"},
+	}
+	result := ListSummary(entries, unmanaged)
+	if !strings.Contains(result, "1 unmanaged") {
+		t.Fatalf("expected unmanaged in summary: %q", result)
+	}
+}
+
+func TestWorktreeListSummaryZeroAheadNotMerged(t *testing.T) {
+	t.Parallel()
+	entries := []ListEntry{
+		{Name: "fresh-lane", AheadCommits: 0, Dirty: false, Merged: false},
+	}
+	result := ListSummary(entries, nil)
+	if !strings.Contains(result, "0 ahead") {
+		t.Fatalf("expected '0 ahead' in summary: %q", result)
+	}
+	if !strings.Contains(result, "unmerged") {
+		t.Fatalf("0-commit lane should show as unmerged: %q", result)
+	}
+	for line := range strings.SplitSeq(result, "\n") {
+		if strings.Contains(line, " fresh-lane ") {
+			if strings.Contains(line, " merged") && !strings.Contains(line, "unmerged") {
+				t.Fatalf("0-commit lane should not show as merged: %q", result)
+			}
+		}
+	}
+}
+
+func TestWorktreeListEntryToMap(t *testing.T) {
+	t.Parallel()
+	e := ListEntry{
+		Name:           "wt1",
+		Path:           "/path",
+		Branch:         "main",
+		Current:        true,
+		Locked:         false,
+		HasMetadata:    true,
+		CreatorSession: "sess_1",
+		DelegateID:     "dlg_1",
+		AheadCommits:   3,
+		Merged:         true,
+	}
+	m := ListEntryToMap(e)
+	if m["name"] != "wt1" {
+		t.Fatalf("name = %v", m["name"])
+	}
+	if m["path"] != "/path" {
+		t.Fatalf("path = %v", m["path"])
+	}
+	if m["has_metadata"] != true {
+		t.Fatalf("has_metadata = %v", m["has_metadata"])
+	}
+	if m["creator_session"] != "sess_1" {
+		t.Fatalf("creator_session = %v", m["creator_session"])
+	}
+	if m["delegate_id"] != "dlg_1" {
+		t.Fatalf("delegate_id = %v", m["delegate_id"])
+	}
+	if m["ahead_commits"] != 3 {
+		t.Fatalf("ahead_commits = %v", m["ahead_commits"])
+	}
+	if m["merged"] != true {
+		t.Fatalf("merged = %v", m["merged"])
+	}
+}
+
+func TestWorktreeSweepEntryToMap(t *testing.T) {
+	t.Parallel()
+	e := SweepEntry{
+		Name:            "wt1",
+		Path:            "/path",
+		WorktreeRemoved: true,
+		BranchRemoved:   false,
+		SidecarRemoved:  true,
+		Reason:          "collected",
+	}
+	m := SweepEntryToMap(e)
+	if m["name"] != "wt1" {
+		t.Fatalf("name = %v", m["name"])
+	}
+	if m["path"] != "/path" {
+		t.Fatalf("path = %v", m["path"])
+	}
+	if m["worktree_removed"] != true {
+		t.Fatalf("worktree_removed = %v", m["worktree_removed"])
+	}
+	if m["branch_removed"] != false {
+		t.Fatalf("branch_removed = %v", m["branch_removed"])
+	}
+	if m["sidecar_removed"] != true {
+		t.Fatalf("sidecar_removed = %v", m["sidecar_removed"])
+	}
+	if m["reason"] != "collected" {
+		t.Fatalf("reason = %v", m["reason"])
+	}
+}
+
+func assertDigestSelects(t *testing.T, result string, keep, elide []string) {
+	t.Helper()
+	for _, name := range keep {
+		if !strings.Contains(result, name) {
+			t.Errorf("digest omits %q: %q", name, result)
+		}
+	}
+	for _, name := range elide {
+		if strings.Contains(result, name) {
+			t.Errorf("digest should have elided %q past the cap: %q", name, result)
+		}
+	}
+}
+
+func TestWorktreeListSummaryCappedOverTen(t *testing.T) {
+	t.Parallel()
+	entries := make([]ListEntry, 12)
+	for i := range entries {
+		entries[i] = ListEntry{Name: fmt.Sprintf("wt-%02d", i+1), AheadCommits: 0, Dirty: false, Merged: true}
+	}
+	result := ListSummary(entries, nil)
+	assertDigestSelects(t, result,
+		[]string{"wt-01", "wt-10"},
+		[]string{"wt-11", "wt-12"})
+}
+
+func TestWorktreeUnmanagedSummaryCappedOverTen(t *testing.T) {
+	t.Parallel()
+	unmanaged := make([]ListEntry, 13)
+	for i := range unmanaged {
+		unmanaged[i] = ListEntry{Path: fmt.Sprintf("/wt-%02d", i+1), Branch: "main"}
+	}
+	result := UnmanagedSummary(unmanaged)
+	assertDigestSelects(t, result,
+		[]string{"/wt-01", "/wt-10"},
+		[]string{"/wt-11", "/wt-13"})
+}
+
+func TestWorktreeUnmanagedSummaryPagedCappedAtFive(t *testing.T) {
+	t.Parallel()
+	unmanaged := make([]ListEntry, 7)
+	for i := range unmanaged {
+		unmanaged[i] = ListEntry{Path: fmt.Sprintf("/pg-%02d", i+1), Branch: "main"}
+	}
+	result := UnmanagedSummaryPaged(unmanaged, 7)
+	assertDigestSelects(t, result,
+		[]string{"/pg-01", "/pg-05"},
+		[]string{"/pg-06", "/pg-07"})
+}
+
+func TestIsDelegateID(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		id   string
+		want bool
+	}{
+		{"dlg_abc123", true},
+		{"dlg_", true},
+		{"dlg_034BxDnVFQ8wWCICfOqgk5", true},
+		{"job_abc", false},
+		{"abc123", false},
+		{"", false},
+		{"DLG_abc", false},
+		{" dlg_abc", false},
+	}
+	for _, tc := range tests {
+		if got := IsDelegateID(tc.id); got != tc.want {
+			t.Errorf("IsDelegateID(%q) = %v, want %v", tc.id, got, tc.want)
+		}
+	}
+}
+
+func TestDisposeAlreadyDisposedGone(t *testing.T) {
+	t.Parallel()
+	t.Run("not-exist error", func(t *testing.T) {
+		result := DisposeAlreadyDisposedGone("dlg_1", "/lane/path", os.ErrNotExist)
+		if result.DelegateID != "dlg_1" {
+			t.Fatalf("delegateID = %q", result.DelegateID)
+		}
+		if result.LanePath != "/lane/path" {
+			t.Fatalf("lanePath = %q", result.LanePath)
+		}
+		if result.Branch != "dlg_1" {
+			t.Fatalf("branch = %q", result.Branch)
+		}
+		if !result.AlreadyDisposed {
+			t.Fatalf("expected alreadyDisposed=true")
+		}
+		if !strings.Contains(result.Message, "already gone") {
+			t.Fatalf("message = %q", result.Message)
+		}
+	})
+	t.Run("other error", func(t *testing.T) {
+		result := DisposeAlreadyDisposedGone("dlg_2", "/path", errors.New("permission denied"))
+		if !result.AlreadyDisposed {
+			t.Fatalf("expected alreadyDisposed=true")
+		}
+		if !strings.Contains(result.Message, "permission denied") {
+			t.Fatalf("expected error message in: %q", result.Message)
+		}
+		if !strings.Contains(result.Message, "could not be read") {
+			t.Fatalf("expected 'could not be read' in: %q", result.Message)
+		}
+	})
+}
+
+func TestDisposeAlreadyDisposedGoneBranch(t *testing.T) {
+	t.Parallel()
+	result := DisposeAlreadyDisposedGone("dlg_branch_test", "/path", os.ErrNotExist)
+	if result.Branch != "dlg_branch_test" {
+		t.Fatalf("branch = %q, want 'dlg_branch_test'", result.Branch)
+	}
+}
+
+func TestSweepPolicy(t *testing.T) {
+	t.Parallel()
+	policy := DefaultSweepPolicy()
+	if !policy.AbortOnError {
+		t.Fatalf("expected abortOnError=true for sweep")
+	}
+	if policy.Collection != Explicit {
+		t.Fatalf("sweep uses collection mode %v", policy.Collection)
 	}
 }

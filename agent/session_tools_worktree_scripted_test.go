@@ -51,7 +51,7 @@ func TestWorktreeControlRunUsesConfiguredGitRunner(t *testing.T) {
 		},
 	}))
 
-	run, _, done, err := s.worktreeControlRun(context.Background(), t.TempDir())
+	run, _, done, err := s.worktreeRuntime().ControlRun(context.Background(), t.TempDir())
 	if err != nil {
 		t.Fatalf("worktreeControlRun: %v", err)
 	}
@@ -1683,20 +1683,29 @@ func TestWorktreeControlEnv_UnconfinableControlRefusesEveryOperation(t *testing.
 		name string
 		run  func(h *scriptedWorktreeSession) error
 	}{
-		{"control environment", func(h *scriptedWorktreeSession) error { _, err := h.s.worktreeControlEnv(h.root); return err }},
+		{"control environment", func(h *scriptedWorktreeSession) error { _, err := h.s.worktreeRuntime().ControlEnv(h.root); return err }},
 		{"create", func(h *scriptedWorktreeSession) error {
 			active := h.s.currentEnv().(*execenv.LocalExecutionEnvironment)
-			_, err := h.s.worktreeCreateCore(ctx, active, "refused-create", "refused-create", "", worktree.EvCreate, "marker", "create", nil)
+			_, err := h.s.worktreeRuntime().CreateCore(ctx, active, "refused-create", "refused-create", "", worktree.EvCreate, "marker", "create", nil)
 			return err
 		}},
-		{"switch by name", func(h *scriptedWorktreeSession) error { _, err := h.s.worktreeSwitchByName(ctx, "lane"); return err }},
-		{"switch by path", func(h *scriptedWorktreeSession) error { _, err := h.s.worktreeSwitchByPath(ctx, h.root); return err }},
+		{"switch by name", func(h *scriptedWorktreeSession) error {
+			_, err := h.s.worktreeRuntime().SwitchByName(ctx, "lane")
+			return err
+		}},
+		{"switch by path", func(h *scriptedWorktreeSession) error {
+			_, err := h.s.worktreeRuntime().SwitchByPath(ctx, h.root)
+			return err
+		}},
 		{"remove", func(h *scriptedWorktreeSession) error {
 			_, err := h.s.worktreeRemove(ctx, "lane", false, false, false)
 			return err
 		}},
-		{"list", func(h *scriptedWorktreeSession) error { _, err := h.s.worktreeList(ctx); return err }},
-		{"sweep", func(h *scriptedWorktreeSession) error { _, err := h.s.worktreeSweep(ctx, 0); return err }},
+		{"list", func(h *scriptedWorktreeSession) error { _, err := h.s.worktreeRuntime().List(ctx); return err }},
+		{"sweep", func(h *scriptedWorktreeSession) error {
+			_, err := h.s.worktreeRuntime().Sweep(ctx, 0, h.s.worktree.Seams.BeforeStrandedMarkerRelease)
+			return err
+		}},
 		{"exit", func(h *scriptedWorktreeSession) error {
 			active := h.s.currentEnv().(*execenv.LocalExecutionEnvironment)
 			lane := h.managedPath("lane")
@@ -1704,7 +1713,7 @@ func TestWorktreeControlEnv_UnconfinableControlRefusesEveryOperation(t *testing.
 			h.s.worktree.Reset(h.s.worktree.CurrentPath(), h.s.worktree.CurrentManaged(), active)
 			h.s.worktree.SetCurrent(lane, h.s.worktree.CurrentManaged())
 			h.s.mu.Unlock()
-			_, err := h.s.worktreeExit(ctx)
+			_, err := h.s.worktreeRuntime().ExitOp(ctx, h.s.recordLandedWorktree)
 			return err
 		}},
 	}
@@ -1756,11 +1765,11 @@ func TestWorktreeSwitch_UnrootableSandboxRefusesEnter(t *testing.T) {
 	const name = "sandbox-switch"
 	path := scriptedCreate(t, h, name)
 	h.exitToRoot(t)
-	st := h.s.worktreeStateSnapshot()
+	st := h.s.worktreeRuntime().ResolveState(false)
 	porcelain := worktree.ParsePorcelain(h.git.porcelain())
 	unrootableSandbox(h)
 
-	if _, err := h.s.worktreeEnterManagedWithPorcelain(st, faults.run, path, porcelain); err == nil {
+	if _, err := h.s.worktreeRuntime().EnterManagedWithPorcelain(st, faults.run, path, porcelain); err == nil {
 		t.Fatal("managed switch accepted an unrootable sandbox")
 	}
 	h.requireAtRoot(t)

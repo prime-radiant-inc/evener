@@ -675,7 +675,7 @@ func TestDisposeUnchangedLaneMechanics_RelockPolicy(t *testing.T) {
 		_ = os.WriteFile(filepath.Join(p, "raced.txt"), []byte("late\n"), 0o644)
 	}
 
-	outcome, note := r.s.disposeUnchangedLaneMechanics(run, control, st, lane, metaDir, downgradeRelockKeep, false)
+	outcome, note := r.s.worktreeRuntime().DisposeUnchangedLaneMechanics(run, control, st, lane.toWorktree(), metaDir, downgradeRelockKeep, false, r.s.worktree.Seams.DisposeBeforeRemove)
 
 	if outcome != laneKept {
 		t.Fatal("relock policy: lane not kept after refused remove")
@@ -712,7 +712,7 @@ func TestDisposeUnchangedLaneMechanics_UnlockPolicy(t *testing.T) {
 		_ = os.WriteFile(filepath.Join(p, "raced.txt"), []byte("late\n"), 0o644)
 	}
 
-	outcome, note := r.s.disposeUnchangedLaneMechanics(run, control, st, lane, metaDir, downgradeUnlockKeep, false)
+	outcome, note := r.s.worktreeRuntime().DisposeUnchangedLaneMechanics(run, control, st, lane.toWorktree(), metaDir, downgradeUnlockKeep, false, r.s.worktree.Seams.DisposeBeforeRemove)
 
 	if outcome != laneKept {
 		t.Fatal("unlock policy: lane not kept after refused remove")
@@ -1560,7 +1560,7 @@ func TestResumeReLock_UnlockedOwnLaneReLocked(t *testing.T) {
 
 	// A P3 residue sweep now skips the re-locked lane (locked → skipped).
 	r.ageBeyondGrace(t, id, path)
-	r.s.runLaneResidueSweep(context.Background())
+	r.s.worktreeRuntime().RunLaneResidueSweep(context.Background(), r.s.residueSweepPolicy(), r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 	if !r.lanePresent(path) {
 		t.Error("P3 sweep collected a resume-re-locked (locked) own lane")
 	}
@@ -1573,7 +1573,7 @@ func TestResumeReLock_NonResumableLaneNotReLocked(t *testing.T) {
 	r := newScriptedLaneRepo(t)
 	id, path := r.seedIsolationLane(t)
 	r.unlockLane(t, path)
-	if err := r.s.prepareStableLaneDisposal(id); err != nil {
+	if err := func() error { _, err := r.s.prepareStableLaneDisposalSnapshot(id); return err }(); err != nil {
 		t.Fatalf("close stable resumability: %v", err)
 	}
 
@@ -1843,7 +1843,7 @@ func TestDelegateLaneWithoutARecordIsNotLocked(t *testing.T) {
 		"session resume": func(_ *testing.T, r *wtRepo, _, _ string) { r.s.resumeReLockOwnLanes() },
 		"delegate revival": func(t *testing.T, r *wtRepo, id, lane string) {
 			local := r.s.currentEnv().(*execenv.LocalExecutionEnvironment)
-			if err := r.s.reviveRevalidateDelegateLane(local, isolationLane{delegateID: id, path: lane, markerSessionID: r.s.id}); err != nil {
+			if err := r.s.worktreeRuntime().ReviveRevalidateDelegateLane(local, worktree.IsolationLane{DelegateID: id, Path: lane, MarkerSessionID: r.s.id}); err != nil {
 				t.Errorf("revival refused: %v", err)
 			}
 		},

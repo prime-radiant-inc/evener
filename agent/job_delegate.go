@@ -338,7 +338,7 @@ func (s *Session) delegateWorktreeReport(isolation, workingDir string) *delegate
 const saveIgnoredFilesClause = " First copy out any ignored file the delegate asked you to keep."
 
 func (s *Session) delegateDisposalHint(desc delegatestore.Descriptor, delegateID string, dirty, unchanged bool) string {
-	if s == nil || !isDelegateID(delegateID) {
+	if s == nil || !worktree.IsDelegateID(delegateID) {
 		return ""
 	}
 	if desc.ParentDelegateID != "" {

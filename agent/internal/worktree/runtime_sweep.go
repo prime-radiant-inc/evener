@@ -369,7 +369,7 @@ func (r Runtime) CollectLane(run GitRunner, control *execenv.LocalExecutionEnvir
 			return "", fmt.Errorf("deleting branch %q: %w", branch, err)
 		}
 	}
-	if err := r.deleteSidecar(metaDir, name); err != nil && !os.IsNotExist(err) {
+	if err := r.DeleteSidecar(metaDir, name); err != nil && !os.IsNotExist(err) {
 		return "", fmt.Errorf("deleting sidecar for %q: %w", name, err)
 	}
 	return warning, nil
@@ -444,7 +444,7 @@ func (r Runtime) ReconcileOrphanSidecars(ctx context.Context, run GitRunner, man
 		}
 		branch := sc.BranchOrName()
 		if !BranchExists(run, branch) {
-			if err := r.deleteSidecar(metaDir, sc.Name); err != nil && !os.IsNotExist(err) {
+			if err := r.DeleteSidecar(metaDir, sc.Name); err != nil && !os.IsNotExist(err) {
 				if policy.AbortOnError {
 					return nil, nil, fmt.Errorf("manage_worktree sweep: deleting stale sidecar %q: %w", sc.Name, err)
 				}
@@ -461,7 +461,7 @@ func (r Runtime) ReconcileOrphanSidecars(ctx context.Context, run GitRunner, man
 		}
 		tip := strings.TrimSpace(tipOut)
 		if sc.WorktreeRemoved && Adopted(tip, sc.BaseSHA, sc.TipSHAAtRemoval) {
-			if err := r.deleteSidecar(metaDir, sc.Name); err != nil && !os.IsNotExist(err) {
+			if err := r.DeleteSidecar(metaDir, sc.Name); err != nil && !os.IsNotExist(err) {
 				if policy.AbortOnError {
 					return nil, nil, fmt.Errorf("manage_worktree sweep: deleting adopted sidecar %q: %w", sc.Name, err)
 				}
@@ -493,7 +493,7 @@ func (r Runtime) ReconcileOrphanSidecars(ctx context.Context, run GitRunner, man
 		if policy.AfterDispose != nil {
 			policy.AfterDispose(sc.Name)
 		}
-		if err := r.deleteSidecar(metaDir, sc.Name); err != nil && !os.IsNotExist(err) {
+		if err := r.DeleteSidecar(metaDir, sc.Name); err != nil && !os.IsNotExist(err) {
 			if policy.AbortOnError {
 				return nil, nil, fmt.Errorf("manage_worktree sweep: deleting sidecar %q: %w", sc.Name, err)
 			}
@@ -793,4 +793,113 @@ func RemoveFreshLane(run GitRunner, control *execenv.LocalExecutionEnvironment, 
 		return "", err
 	}
 	return RemoveLane(run, granted, lanePath, true)
+}
+
+// DisposeUnchangedLaneMechanics executes the lock-release, worktree removal,
+// branch disposition, and sidecar cleanup steps for a delegate lane whose
+// resumability is already closed.
+func (r Runtime) DisposeUnchangedLaneMechanics(
+	run GitRunner,
+	control *execenv.LocalExecutionEnvironment,
+	st LockState,
+	lane IsolationLane,
+	metaDir string,
+	downgrade DowngradePolicy,
+	forceRemove bool,
+	beforeRemove func(string),
+) (outcome LaneDisposalOutcome, note string) {
+	if lane.Branch == "" {
+		r.host.EmitWarning(fmt.Sprintf("delegate lane %s reached disposal without a resolved branch; left untouched", lane.DelegateID))
+		return LaneDeclined, "its branch was never resolved"
+	}
+	lanePath := filepath.Clean(lane.Path)
+	switch Decide(EvDisposeUnchanged, st) {
+	case ActUnlock:
+		TouchSidecar(metaDir, lane.DelegateID)
+		if _, err := run("worktree", "unlock", lanePath); err != nil {
+			return LaneDeclined, ""
+		}
+	case ActNone:
+	default:
+		return LaneDeclined, ""
+	}
+	if beforeRemove != nil {
+		beforeRemove(lanePath)
+	}
+	warning, err := RemoveLane(run, control, lanePath, forceRemove)
+	if err != nil {
+		switch downgrade {
+		case DowngradeRelockKeep:
+			marker := FormatDelegateMarker(lane.DelegateID, r.deps.SessionID)
+			if _, lockErr := run("worktree", "lock", "--reason", marker, lanePath); lockErr != nil {
+				r.host.EmitWarning(fmt.Sprintf("delegate lane %s kept after eviction but its lock could not be re-acquired at %s: %v", lane.DelegateID, lanePath, lockErr))
+			}
+			return LaneKept, fmt.Sprintf("%s at %s (not removed: %v; re-locked)", lane.DelegateID, lanePath, err)
+		default:
+			return LaneKept, fmt.Sprintf("%s at %s (not removed: %v; kept unlocked)", lane.DelegateID, lanePath, err)
+		}
+	}
+	if lane.KeepBranch {
+		r.RecordKeptLaneBranch(run, lane, metaDir)
+		return LaneDisposed, warning
+	}
+	if _, err := run("branch", "-D", lane.Branch); err != nil {
+		r.host.EmitWarning(fmt.Sprintf("delegate lane branch delete failed for %s: %v", lane.DelegateID, err))
+	}
+	_ = DeleteSidecar(metaDir, lane.DelegateID)
+	return LaneDisposed, warning
+}
+
+// UnlockLaneIfOwn touches the sidecar and unlocks lanePath when the state
+// machine allows releasing the caller's marker.
+func UnlockLaneIfOwn(run GitRunner, ev LockEvent, st LockState, lanePath, metaDir, delegateID string) bool {
+	switch Decide(ev, st) {
+	case ActUnlock:
+		TouchSidecar(metaDir, delegateID)
+		if _, err := run("worktree", "unlock", lanePath); err != nil {
+			return false
+		}
+		return true
+	case ActNone:
+		TouchSidecar(metaDir, delegateID)
+		return true
+	default:
+		return false
+	}
+}
+
+// EvaluateCloseLane evaluates whether a delegate isolation lane can be
+// collected automatically at session close and returns a diagnostic note when kept.
+func EvaluateCloseLane(laneRun GitRunner, lanePath string, lane IsolationLane, sc Sidecar) (collectible bool, note string) {
+	ok, _, evalErr := Automatic.CheckLane(laneRun, laneRun, lanePath, sc)
+	if evalErr != nil {
+		return false, lane.DelegateID + " at " + lanePath + " (state unverifiable)"
+	}
+	if ok {
+		return true, ""
+	}
+	dirty := "dirty unknown"
+	if clean, _, cleanErr := CleanTree(laneRun, lanePath); cleanErr == nil {
+		dirty = fmt.Sprintf("dirty=%t", !clean)
+	}
+	ahead := "ahead unknown"
+	if count, _, countOK := AheadCount(laneRun, lanePath, sc.BaseSHA, lane.Branch); countOK {
+		ahead = fmt.Sprintf("%d ahead", count)
+	}
+	return false, fmt.Sprintf("%s at %s (branch %s, %s, %s)", lane.DelegateID, lanePath, lane.Branch, ahead, dirty)
+}
+
+// ReLockLanes attempts to re-lock each undisposed lane and returns the ones
+// whose re-lock failed and should be retried later.
+func (r Runtime) ReLockLanes(local *execenv.LocalExecutionEnvironment, lanes []IsolationLane, failureMsg func(IsolationLane) string) []IsolationLane {
+	var pending []IsolationLane
+	for _, lane := range lanes {
+		if r.ReLockOwnLane(local, lane) == ReLockFailed {
+			if failureMsg != nil {
+				r.host.EmitWarning(failureMsg(lane))
+			}
+			pending = append(pending, lane)
+		}
+	}
+	return pending
 }

@@ -153,10 +153,11 @@ type Host interface {
 	LiveWorkUnder(path, ignoredDelegateID string) []string
 	EmitWarning(message string)
 	CleanupContext() context.Context
+	RunEnvWork(label string, fn func(relabel func(string)))
 }
 
 // Runtime coordinates occupancy and manage_worktree operations using immutable
-// Deps and the 6-method zero-lock Host interface.
+// Deps and the 7-method zero-lock Host interface.
 type Runtime struct {
 	deps Deps
 	host Host
@@ -299,21 +300,24 @@ func (r Runtime) useControlPolicy(env *execenv.LocalExecutionEnvironment, root s
 	return env.UseControlPolicy(root)
 }
 
-func (r Runtime) writeSidecar(dir, name string, sc Sidecar) error {
+// WriteSidecar writes a new sidecar exclusively, routing through the configured test seam when set.
+func (r Runtime) WriteSidecar(dir, name string, sc Sidecar) error {
 	if r.deps.Seams.WriteSidecar != nil {
 		return r.deps.Seams.WriteSidecar(dir, name, sc)
 	}
 	return WriteSidecarExcl(dir, name, sc)
 }
 
-func (r Runtime) deleteSidecar(dir, name string) error {
+// DeleteSidecar deletes a sidecar, routing through the configured test seam when set.
+func (r Runtime) DeleteSidecar(dir, name string) error {
 	if r.deps.Seams.DeleteSidecar != nil {
 		return r.deps.Seams.DeleteSidecar(dir, name)
 	}
 	return DeleteSidecar(dir, name)
 }
 
-func (r Runtime) updateSidecar(dir, name string, mutate func(*Sidecar)) error {
+// UpdateSidecar updates a sidecar in place, routing through the configured test seam when set.
+func (r Runtime) UpdateSidecar(dir, name string, mutate func(*Sidecar)) error {
 	if r.deps.Seams.UpdateSidecar != nil {
 		return r.deps.Seams.UpdateSidecar(dir, name, mutate)
 	}

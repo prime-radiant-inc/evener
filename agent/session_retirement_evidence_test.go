@@ -1865,7 +1865,7 @@ func TestRetirementSafetyColdJobWatchContent(t *testing.T) {
 }
 
 // The manage_worktree dispatch holds one environment admission for the whole
-// call (session_tools_worktree.go: beginOp around every operation), so a held
+// call (session_worktree.go: beginOp around every operation), so a held
 // claim refuses a create before any git runs, an in-flight create blocks the
 // claim, and the rollback a failed enter owes keeps its own admission — named
 // for the rollback — until the lane is gone. Drives the registered tool

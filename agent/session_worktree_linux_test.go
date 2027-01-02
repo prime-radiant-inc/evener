@@ -114,13 +114,13 @@ func TestSandboxedWorktreeLifecycle(t *testing.T) {
 				// The session switches to the lane, commits there and leaves.
 				commit := func(name string) {
 					t.Helper()
-					if _, err := r.s.worktreeSwitchByName(ctx, name); err != nil {
+					if _, err := r.s.worktreeRuntime().SwitchByName(ctx, name); err != nil {
 						t.Fatalf("switch to %s: %v", name, err)
 					}
 					if !shellIn(t, r.s.currentEnv(), commitInLane) {
 						t.Errorf("a command could not commit in %s", name)
 					}
-					if _, err := r.s.worktreeExit(ctx); err != nil {
+					if _, err := r.s.worktreeRuntime().ExitOp(ctx, r.s.recordLandedWorktree); err != nil {
 						t.Fatalf("exit %s: %v", name, err)
 					}
 				}
@@ -616,7 +616,7 @@ func TestSandboxedDefaultDirRetiresManagedLanes(t *testing.T) {
 					name: "sweep",
 					seed: func(t *testing.T, r *wtRepo) (string, string) { return named(t, r, "boxed") },
 					op: func(_ *testing.T, r *wtRepo, _, _ string) error {
-						res, err := r.s.worktreeSweep(ctx, 0)
+						res, err := r.s.worktreeRuntime().Sweep(ctx, 0, r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 						if err == nil && len(res.Removed) == 0 {
 							return fmt.Errorf("sweep removed nothing; skipped=%+v", res.Skipped)
 						}
@@ -742,7 +742,7 @@ func TestSandboxedDefaultDirSweepClearsPrunableRegistryEntry(t *testing.T) {
 		if err := os.RemoveAll(path); err != nil {
 			t.Fatalf("RemoveAll: %v", err)
 		}
-		res, err := r.s.worktreeSweep(context.Background(), 0)
+		res, err := r.s.worktreeRuntime().Sweep(context.Background(), 0, r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 		if err != nil {
 			t.Fatalf("worktreeSweep: %v", err)
 		}
@@ -758,14 +758,14 @@ func TestSandboxedDefaultDirSweepClearsPrunableRegistryEntry(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(bystander, "kept"), nil, 0o644); err != nil {
 			t.Fatalf("write kept: %v", err)
 		}
-		st := r.s.worktreeStateSnapshot()
+		st := r.s.worktreeRuntime().ResolveState(false)
 		legacyDir := filepath.Join(st.RecordsRoot, st.Project.ID)
 		legacyPath := filepath.Join(legacyDir, "legacy-gone")
 		r.addUnmanagedWorktreeAt(t, legacyPath, "legacy-branch")
 		if err := os.RemoveAll(legacyDir); err != nil {
 			t.Fatalf("RemoveAll legacy dir: %v", err)
 		}
-		res, err := r.s.worktreeSweep(context.Background(), 0)
+		res, err := r.s.worktreeRuntime().Sweep(context.Background(), 0, r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 		if err != nil {
 			t.Fatalf("worktreeSweep: %v", err)
 		}
@@ -809,7 +809,7 @@ func TestSandboxedDefaultDirRefusesReadOnlyExternalAndSymlinkedLanes(t *testing.
 			t.Fatalf("mkdir: %v", err)
 		}
 		r.addUnmanagedWorktreeAt(t, external, "ext-branch")
-		st := r.s.worktreeStateSnapshot()
+		st := r.s.worktreeRuntime().ResolveState(false)
 		metaDir := worktree.MetaDir(filepath.Join(st.RecordsRoot, st.Project.ID))
 		if err := os.MkdirAll(metaDir, 0o755); err != nil {
 			t.Fatalf("mkdir meta: %v", err)
@@ -824,17 +824,17 @@ func TestSandboxedDefaultDirRefusesReadOnlyExternalAndSymlinkedLanes(t *testing.
 		if err := worktree.WriteSidecarExcl(metaDir, "ext", sc); err != nil {
 			t.Fatalf("WriteSidecarExcl: %v", err)
 		}
-		run, control, done, err := r.s.worktreeControlRun(ctx, r.mainRoot)
+		run, control, done, err := r.s.worktreeRuntime().ControlRun(ctx, r.mainRoot)
 		if err != nil {
 			t.Fatalf("worktreeControlRun: %v", err)
 		}
 		defer done()
-		removalControl, doneRemoval := r.s.worktreeRemovalControl(control, metaDir, external, sc)
+		removalControl, doneRemoval := r.s.worktreeRuntime().RemovalControl(control, metaDir, external, sc)
 		defer doneRemoval()
 		if removalControl != control {
 			t.Fatal("external worktree outside trusted holder received a control grant")
 		}
-		if err := requireRemovableLane(run, removalControl, external); err == nil {
+		if err := worktree.RequireRemovableLane(run, removalControl, external); err == nil {
 			t.Fatal("requireRemovableLane allowed an external worktree outside trusted holder")
 		}
 		r.porcelainEntry(t, external)
@@ -883,13 +883,13 @@ func TestSandboxedDefaultDirRefusesReadOnlyExternalAndSymlinkedLanes(t *testing.
 		r, _ := newSandboxedDefaultDirRepo(t, sandbox.ModeWorkspaceWrite)
 		r.s.cfg.WorktreeDir = filepath.Join(".evener", "worktrees")
 		lane := r.createAndLeave(t, "inside")
-		st := r.s.worktreeStateSnapshot()
+		st := r.s.worktreeRuntime().ResolveState(false)
 		metaDir := worktree.MetaDir(filepath.Join(st.RecordsRoot, st.Project.ID))
 		sc, err := worktree.ReadSidecar(metaDir, "inside")
 		if err != nil {
 			t.Fatalf("ReadSidecar: %v", err)
 		}
-		_, control, done, err := r.s.worktreeControlRun(ctx, r.mainRoot)
+		_, control, done, err := r.s.worktreeRuntime().ControlRun(ctx, r.mainRoot)
 		if err != nil {
 			t.Fatalf("worktreeControlRun: %v", err)
 		}
@@ -897,7 +897,7 @@ func TestSandboxedDefaultDirRefusesReadOnlyExternalAndSymlinkedLanes(t *testing.
 		if !identifier.PathUnder(lane, r.mainRoot) {
 			t.Fatalf("expected %s under %s", lane, r.mainRoot)
 		}
-		removalControl, doneRemoval := r.s.worktreeRemovalControl(control, metaDir, lane, sc)
+		removalControl, doneRemoval := r.s.worktreeRuntime().RemovalControl(control, metaDir, lane, sc)
 		defer doneRemoval()
 		if removalControl != control {
 			t.Fatal("in-checkout lane must not receive an extra control grant")
@@ -1073,7 +1073,7 @@ func TestSandboxedSessionCreatesWorktreesOutsideTheCheckout(t *testing.T) {
 	if err := os.Symlink(elsewhere, filepath.Join(filepath.Dir(sibling), "linked")); err != nil {
 		t.Fatalf("symlink: %v", err)
 	}
-	if res, err := r.s.worktreeCreate(context.Background(), "linked", ""); err == nil {
+	if res, err := r.s.worktreeRuntime().Create(context.Background(), "linked", ""); err == nil {
 		t.Fatalf("created %s through a symlink", res.Path)
 	}
 	if held, err := os.ReadDir(elsewhere); err != nil || len(held) != 0 {
@@ -1089,7 +1089,7 @@ func TestSandboxedSessionCreatesWorktreesOutsideTheCheckout(t *testing.T) {
 		t.Fatalf("symlink: %v", err)
 	}
 	r.s.cfg.WorktreeDir = redirected
-	if res, err := r.s.worktreeCreate(context.Background(), "redirected", ""); err == nil {
+	if res, err := r.s.worktreeRuntime().Create(context.Background(), "redirected", ""); err == nil {
 		t.Fatalf("created %s through a symlink", res.Path)
 	}
 	if held, err := os.ReadDir(elsewhere); err != nil || len(held) != 0 {
@@ -1108,7 +1108,7 @@ func TestSandboxedSessionCreatesWorktreesOutsideTheCheckout(t *testing.T) {
 	// A failed add leaves no empty lane behind.
 	wtGit(t, r.mainRoot, "config", "filter.probe.smudge", "false")
 	wtGit(t, r.mainRoot, "config", "filter.probe.required", "true")
-	if res, err := r.s.worktreeCreate(context.Background(), "doomed", ""); err == nil {
+	if res, err := r.s.worktreeRuntime().Create(context.Background(), "doomed", ""); err == nil {
 		t.Fatalf("created %s despite a failing checkout filter", res.Path)
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(sibling), "doomed")); !os.IsNotExist(err) {
@@ -1116,7 +1116,7 @@ func TestSandboxedSessionCreatesWorktreesOutsideTheCheckout(t *testing.T) {
 	}
 	wtGit(t, r.mainRoot, "config", "--remove-section", "filter.probe")
 
-	if _, err := r.s.worktreeSwitchByName(context.Background(), "boxed"); err != nil {
+	if _, err := r.s.worktreeRuntime().SwitchByName(context.Background(), "boxed"); err != nil {
 		t.Fatalf("switch: %v", err)
 	}
 	res, err := r.s.currentEnv().ExecCommand(context.Background(), "git commit --allow-empty -m in-lane", 30000, "", nil)
@@ -1164,7 +1164,7 @@ func TestSandboxedSessionKeepsLanesItCannotWrite(t *testing.T) {
 	}
 	resumable("dispose")
 
-	if _, err := r.s.worktreeSweep(ctx, 0); err != nil {
+	if _, err := r.s.worktreeRuntime().Sweep(ctx, 0, r.s.worktree.Seams.BeforeStrandedMarkerRelease); err != nil {
 		t.Fatalf("prune: %v", err)
 	}
 	intact("sweep", path)
@@ -1189,12 +1189,12 @@ func TestSandboxedSessionRollsBackAFailedCreate(t *testing.T) {
 			var name, lane string
 			if delegate {
 				name, lane, _ = r.seedStableIsolationLane(t)
-				r.s.rollbackFreshDelegateWorktree(name, name, lane, r.s.worktreeStateSnapshot().Project)
+				r.s.rollbackFreshDelegateWorktree(name, name, lane, r.s.worktreeRuntime().ResolveState(false).Project)
 			} else {
 				name, lane = "nested/boxed", filepath.Join(filepath.Dir(sibling), "nested", "boxed")
 				boom := errors.New("injected enter failure")
 				installWorktreeSeams(t, r.s, worktreeTestSeams{enterWorktree: func(string, bool) error { return boom }})
-				if _, err := r.s.worktreeCreate(context.Background(), name, ""); !errors.Is(err, boom) {
+				if _, err := r.s.worktreeRuntime().Create(context.Background(), name, ""); !errors.Is(err, boom) {
 					t.Fatalf("create error = %v, want the injected one", err)
 				}
 			}
@@ -1232,7 +1232,7 @@ func TestSandboxedSessionTakesBackACancelledCreate(t *testing.T) {
 			defer cancel()
 			created := make(chan error, 1)
 			go func() {
-				_, err := r.s.worktreeCreate(ctx, "boxed", "")
+				_, err := r.s.worktreeRuntime().Create(ctx, "boxed", "")
 				created <- err
 			}()
 			testwait.Until(t, "the checkout to reach the slow filter", func() bool {
@@ -1363,7 +1363,7 @@ func TestSandboxedSessionRemovesLanesInsideTheCheckout(t *testing.T) {
 			return err
 		}, true},
 		{"sweep", named, func(_ *testing.T, r *wtRepo, _, _ string) error {
-			_, err := r.s.worktreeSweep(ctx, 0)
+			_, err := r.s.worktreeRuntime().Sweep(ctx, 0, r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 			return err
 		}, false},
 		{"close", delegate, func(_ *testing.T, r *wtRepo, _, _ string) error {
@@ -1371,7 +1371,7 @@ func TestSandboxedSessionRemovesLanesInsideTheCheckout(t *testing.T) {
 			return nil
 		}, false},
 		{"rollback", delegate, func(_ *testing.T, r *wtRepo, name, path string) error {
-			r.s.rollbackFreshDelegateWorktree(name, name, path, r.s.worktreeStateSnapshot().Project)
+			r.s.rollbackFreshDelegateWorktree(name, name, path, r.s.worktreeRuntime().ResolveState(false).Project)
 			return nil
 		}, false},
 	} {
@@ -1419,7 +1419,7 @@ func TestInterruptedSandboxedRemovalIsFinishedByRetrying(t *testing.T) {
 		return err
 	}
 	sweep := func(r *wtRepo, _ string) error {
-		_, err := r.s.worktreeSweep(ctx, 0)
+		_, err := r.s.worktreeRuntime().Sweep(ctx, 0, r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 		return err
 	}
 	for _, tc := range []struct {
@@ -1448,7 +1448,7 @@ func TestInterruptedSandboxedRemovalIsFinishedByRetrying(t *testing.T) {
 				name, path = "boxed", r.createAndLeave(t, "boxed")
 			}
 			if tc.closed {
-				if err := r.s.prepareStableLaneDisposal(name); err != nil {
+				if err := func() error { _, err := r.s.prepareStableLaneDisposalSnapshot(name); return err }(); err != nil {
 					t.Fatalf("prepareStableLaneDisposal: %v", err)
 				}
 				r.unlockLane(t, path)
@@ -1535,7 +1535,7 @@ func TestLossCheckReadsNoIgnoredDirectory(t *testing.T) {
 		t.Fatalf("mkdir: %v", err)
 	}
 
-	run, _, done, err := r.s.worktreeControlRun(context.Background(), r.mainRoot)
+	run, _, done, err := r.s.worktreeRuntime().ControlRun(context.Background(), r.mainRoot)
 	if err != nil {
 		t.Fatalf("worktreeControlRun: %v", err)
 	}
@@ -1605,11 +1605,11 @@ func TestRemovalFollowsNoLink(t *testing.T) {
 						intact("dispose")
 						r.s.disposeDelegateLanesAtClose(ctx)
 						intact("close")
-						r.s.rollbackFreshDelegateWorktree(name, name, lane, r.s.worktreeStateSnapshot().Project)
+						r.s.rollbackFreshDelegateWorktree(name, name, lane, r.s.worktreeRuntime().ResolveState(false).Project)
 						intact("rollback")
 						return
 					}
-					if _, err := r.s.worktreeSweep(ctx, 0); err != nil {
+					if _, err := r.s.worktreeRuntime().Sweep(ctx, 0, r.s.worktree.Seams.BeforeStrandedMarkerRelease); err != nil {
 						t.Fatalf("sweep: %v", err)
 					}
 					intact("sweep")
@@ -1673,7 +1673,7 @@ func TestALaneGitCannotDeleteIsRemovedButItsFolder(t *testing.T) {
 			}
 		}},
 		"sweep": {named, func(t *testing.T, r *wtRepo, _ string) {
-			if _, err := r.s.worktreeSweep(ctx, 0); err != nil {
+			if _, err := r.s.worktreeRuntime().Sweep(ctx, 0, r.s.worktree.Seams.BeforeStrandedMarkerRelease); err != nil {
 				t.Errorf("prune: %v", err)
 			}
 		}},
@@ -1751,7 +1751,7 @@ func TestSweepGoesPastALaneItCannotRemove(t *testing.T) {
 				stuck := r.createAndLeave(t, "mmm")
 				unblock := obstruct(t, stuck)
 
-				res, err := r.s.worktreeSweep(ctx, 0)
+				res, err := r.s.worktreeRuntime().Sweep(ctx, 0, r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 				if err != nil {
 					t.Fatalf("prune: %v", err)
 				}
