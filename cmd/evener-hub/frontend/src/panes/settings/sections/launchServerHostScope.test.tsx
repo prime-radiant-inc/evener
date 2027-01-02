@@ -1,15 +1,20 @@
 import type { LaunchOptionSchemaResponse } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
+import { connectionStore } from "../../../stores/connection";
 import { hostsStore } from "../../../stores/hosts";
 import { hostRow } from "../../../stores/hostsTestUtils";
 import { resetLaunchConfigHostStoresForTests, resetLaunchConfigStoreForTests } from "../../../stores/launchConfig";
-import { resetSettingsHostForTests, setSettingsHost } from "../../../stores/settingsHost";
+import { setSettingsHost } from "../../../stores/settingsHost";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
-import { resetToastStoreForTests } from "../../../widgets/toast/store";
+import {
+  cleanupHostScopeForTests,
+  controllerLayerCalls,
+  expectForwardedHost,
+  resetHostScopeForTests,
+} from "./hostScopeTestUtils";
 import { LaunchServerHostScope } from "./launchServer";
 import { shownReasons, statusReasons } from "./reasonTestUtils";
 import { LAUNCH_CONFIG_REFRESH_DEBOUNCE_MS } from "./useConnectedEffect";
@@ -37,10 +42,6 @@ function schema(description: string): LaunchOptionSchemaResponse {
   };
 }
 
-function controllerLaunchCalls(fake: FakeClient): string[] {
-  return fake.calls.map((call) => call.method).filter((method) => method.startsWith("evener/launch/"));
-}
-
 /** The launch-layer writes the pane issued against the SELECTED host through
  * the proxy. */
 function hostSetLayerCalls(fake: FakeClient) {
@@ -50,22 +51,17 @@ function hostSetLayerCalls(fake: FakeClient) {
   );
 }
 
-beforeEach(() => {
-  resetConnectionStoreForTests();
+const resetLaunchStores = () => {
   resetLaunchConfigStoreForTests();
   resetLaunchConfigHostStoresForTests();
-  resetToastStoreForTests();
-  hostsStore.getState().resetForTests();
-  resetSettingsHostForTests();
-  window.history.pushState({}, "", "/settings/launch-evener");
-  setSettingsHost("local");
+};
+
+beforeEach(() => {
+  resetHostScopeForTests("/settings/launch-evener", resetLaunchStores);
 });
 
 afterEach(() => {
-  cleanup();
-  resetLaunchConfigHostStoresForTests();
-  resetConnectionStoreForTests();
-  window.history.pushState({}, "", "/");
+  cleanupHostScopeForTests(resetLaunchConfigHostStoresForTests);
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -85,7 +81,7 @@ test("with this hub selected the section issues the plain launch calls and never
   await screen.findByLabelText("Agent");
   expect((screen.getByLabelText("Agent") as HTMLInputElement).value).toBe("controller-agent");
   expect(fake.calls.some((call) => call.method === "evener/host/request")).toBe(false);
-  expect(controllerLaunchCalls(fake)).toContain("evener/launch/schema");
+  expect(controllerLayerCalls(fake)).toContain("evener/launch/schema");
 });
 
 test("selecting a remote host shows THAT host's own launch defaults, never the controller's", async () => {
@@ -104,7 +100,6 @@ test("selecting a remote host shows THAT host's own launch defaults, never the c
   });
   fake.on("evener/host/request", (params) => {
     const forwarded = params as { host: string; method: string };
-    expect(forwarded.host).toBe("beta");
     if (forwarded.method === "evener/launch/schema") return schema("beta schema") as never;
     if (forwarded.method === "evener/launch/getLayer") return { agent: "beta-agent" } as never;
     if (forwarded.method === "evener/launch/resolve")
@@ -124,7 +119,8 @@ test("selecting a remote host shows THAT host's own launch defaults, never the c
   await user.selectOptions(select, "beta");
 
   await waitFor(() => expect((screen.getByLabelText("Agent") as HTMLInputElement).value).toBe("beta-agent"));
-  expect(controllerLaunchCalls(fake)).toEqual([]);
+  expectForwardedHost(fake, "beta");
+  expect(controllerLayerCalls(fake)).toEqual([]);
 });
 
 test("a remote save writes that host's layer through the proxy, never this hub's setLayer", async () => {
@@ -398,13 +394,13 @@ test("with the local hub selected, a change to its launch config re-reads the pa
   // The pane's own read, counted by resolve: the extensions store (a singleton
   // subscribed to the same broadcast) also refetches getLayer on this
   // notification, and its read is not this pane's.
-  const reads = controllerLaunchCalls(fake).filter((method) => method === "evener/launch/resolve").length;
+  const reads = controllerLayerCalls(fake).filter((method) => method === "evener/launch/resolve").length;
 
   agent = "controller-agent-2";
   emitLaunchUpdated(fake);
 
   await waitFor(() => expect((screen.getByLabelText("Agent") as HTMLInputElement).value).toBe("controller-agent-2"));
-  expect(controllerLaunchCalls(fake).filter((method) => method === "evener/launch/resolve").length).toBe(reads + 1);
+  expect(controllerLayerCalls(fake).filter((method) => method === "evener/launch/resolve").length).toBe(reads + 1);
 });
 
 test("with the local hub selected, a REPLACED controller connection re-reads the pane", async () => {
@@ -450,7 +446,7 @@ test("with the local hub selected, a RECOVERED controller connection re-reads th
 
   render(<LaunchServerHostScope sectionId="launch-evener" />);
   expect(((await screen.findByLabelText("Agent")) as HTMLInputElement).value).toBe("controller-agent");
-  const reads = controllerLaunchCalls(fake).filter((method) => method === "evener/launch/resolve").length;
+  const reads = controllerLayerCalls(fake).filter((method) => method === "evener/launch/resolve").length;
 
   // The connection drops and comes back on the SAME client. A change made while
   // this browser was away was broadcast to every CONNECTED client, so this one
@@ -460,7 +456,7 @@ test("with the local hub selected, a RECOVERED controller connection re-reads th
   act(() => connectionStore.setState({ state: "ready" }));
 
   await waitFor(() => expect((screen.getByLabelText("Agent") as HTMLInputElement).value).toBe("controller-agent-2"));
-  expect(controllerLaunchCalls(fake).filter((method) => method === "evener/launch/resolve").length).toBe(reads + 1);
+  expect(controllerLayerCalls(fake).filter((method) => method === "evener/launch/resolve").length).toBe(reads + 1);
 });
 
 // A remote host that is merely AWAY (unattached) refuses evener/host/request, so

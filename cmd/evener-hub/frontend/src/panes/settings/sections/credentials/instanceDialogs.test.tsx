@@ -62,10 +62,13 @@ describe("ApiKeyDialog", () => {
 
   test("a non-empty key calls authApiKeySet, refreshes, toasts, and calls onSuccess", async () => {
     const fake = connectReadyFakeClient();
-    fake.on("evener/auth/apiKey/set", (params) => {
-      expect(params).toEqual({ provider: "work", value: "sk-secret", originClientId: "test-tab" });
-      return { provider: "work", supported: true, signedIn: true, activeSource: "store", hasStoredOAuth: false };
-    });
+    fake.on("evener/auth/apiKey/set", () => ({
+      provider: "work",
+      supported: true,
+      signedIn: true,
+      activeSource: "store",
+      hasStoredOAuth: false,
+    }));
     fake.on("evener/instance/list", () => ({ instances: [], availableProviders: [] }));
     const onSuccess = vi.fn();
     const user = userEvent.setup();
@@ -83,6 +86,9 @@ describe("ApiKeyDialog", () => {
     await enterText(user, screen.getByLabelText(/api key/i, { selector: "input" }), "sk-secret");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(onSuccess).toHaveBeenCalled());
+    expect(fake.calls.filter((c) => c.method === "evener/auth/apiKey/set").map((c) => c.params)).toEqual([
+      { provider: "work", value: "sk-secret", originClientId: "test-tab" },
+    ]);
     expect(toastKinds()).toEqual(["success"]);
   });
 
@@ -126,15 +132,13 @@ describe("ApiKeyDialog", () => {
   // not a live value read at submit time.
   test("an unchanged destination submits the captured fingerprint", async () => {
     const fake = connectReadyFakeClient();
-    fake.on("evener/auth/apiKey/set", (params) => {
-      expect(params).toEqual({
-        provider: "work",
-        value: "sk-secret",
-        expectedEndpointFingerprint: "fp-original",
-        originClientId: "test-tab",
-      });
-      return { provider: "work", supported: true, signedIn: true, activeSource: "store", hasStoredOAuth: false };
-    });
+    fake.on("evener/auth/apiKey/set", () => ({
+      provider: "work",
+      supported: true,
+      signedIn: true,
+      activeSource: "store",
+      hasStoredOAuth: false,
+    }));
     fake.on("evener/instance/list", () => ({ instances: [], availableProviders: [] }));
     const onSuccess = vi.fn();
     const user = userEvent.setup();
@@ -152,6 +156,14 @@ describe("ApiKeyDialog", () => {
     await enterText(user, screen.getByLabelText(/api key/i, { selector: "input" }), "sk-secret");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(onSuccess).toHaveBeenCalled());
+    expect(fake.calls.filter((c) => c.method === "evener/auth/apiKey/set").map((c) => c.params)).toEqual([
+      {
+        provider: "work",
+        value: "sk-secret",
+        expectedEndpointFingerprint: "fp-original",
+        originClientId: "test-tab",
+      },
+    ]);
   });
 
   // An undefined capture used to exempt the guard, so a row that gained a
@@ -276,10 +288,13 @@ describe("ApiKeyDialog", () => {
   // with no assertion there - so the dialog must still submit it.
   test("a row with no destination still submits with no assertion", async () => {
     const fake = connectReadyFakeClient();
-    fake.on("evener/auth/apiKey/set", (params) => {
-      expect(params).toEqual({ provider: "work", value: "sk-secret", originClientId: "test-tab" });
-      return { provider: "work", supported: true, signedIn: true, activeSource: "store", hasStoredOAuth: false };
-    });
+    fake.on("evener/auth/apiKey/set", () => ({
+      provider: "work",
+      supported: true,
+      signedIn: true,
+      activeSource: "store",
+      hasStoredOAuth: false,
+    }));
     fake.on("evener/instance/list", () => ({ instances: [], availableProviders: [] }));
     const onSuccess = vi.fn();
     const user = userEvent.setup();
@@ -297,6 +312,9 @@ describe("ApiKeyDialog", () => {
     await enterText(user, screen.getByLabelText(/api key/i, { selector: "input" }), "sk-secret");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(onSuccess).toHaveBeenCalled());
+    expect(fake.calls.filter((c) => c.method === "evener/auth/apiKey/set").map((c) => c.params)).toEqual([
+      { provider: "work", value: "sk-secret", originClientId: "test-tab" },
+    ]);
   });
 
   // The other direction of the same guard: a capture that was defined when the
@@ -730,10 +748,13 @@ describe("CredentialJsonDialog", () => {
   test("a pasted JSON calls credentialJson/set with the instance name, refreshes, toasts, and calls onSuccess", async () => {
     const fake = connectReadyFakeClient();
     const json = '{"type":"authorized_user","client_id":"a","client_secret":"b","refresh_token":"c"}';
-    fake.on("evener/auth/credentialJson/set", (params) => {
-      expect(params).toEqual({ provider: "vertex", value: json, originClientId: "test-tab" });
-      return { provider: "vertex", supported: true, signedIn: true, activeSource: "store", hasStoredOAuth: false };
-    });
+    fake.on("evener/auth/credentialJson/set", () => ({
+      provider: "vertex",
+      supported: true,
+      signedIn: true,
+      activeSource: "store",
+      hasStoredOAuth: false,
+    }));
     fake.on("evener/instance/list", () => ({ instances: [], availableProviders: [] }));
     const onSuccess = vi.fn();
     const user = userEvent.setup();
@@ -752,6 +773,9 @@ describe("CredentialJsonDialog", () => {
     await user.paste(json);
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(onSuccess).toHaveBeenCalled());
+    expect(fake.calls.filter((c) => c.method === "evener/auth/credentialJson/set").map((c) => c.params)).toEqual([
+      { provider: "vertex", value: json, originClientId: "test-tab" },
+    ]);
     expect(toastKinds()).toEqual(["success"]);
   });
 

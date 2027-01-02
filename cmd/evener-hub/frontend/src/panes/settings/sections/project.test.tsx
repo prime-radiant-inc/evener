@@ -196,11 +196,7 @@ describe("save", () => {
     const fake = connectReadyFakeClient();
     fake.on("evener/launch/schema", () => SCHEMA);
     fake.on("evener/launch/getLayer", (params) => (params.layer === "project" ? PROJECT_LAYER : GLOBAL_LAYER));
-    fake.on("evener/launch/setLayer", (params) => {
-      expect(params.cwd).toBe("/repo");
-      expect(params.layer).toBe("project");
-      return { effective: {}, layers: {}, provenance: {} };
-    });
+    fake.on("evener/launch/setLayer", () => ({ effective: {}, layers: {}, provenance: {} }));
     render(
       <>
         <ProjectSection sectionId="project" />
@@ -212,6 +208,9 @@ describe("save", () => {
     await user.click(screen.getByTestId("save-defaults"));
     await waitFor(() => expect(screen.getByTestId("launch-config-status").getAttribute("data-state")).toBe("saved"));
     expect(getToasts().at(-1)?.kind).toBe("success");
+    const savedCalls = fake.calls.filter((call) => call.method === "evener/launch/setLayer");
+    expect(savedCalls).toHaveLength(1);
+    expect(savedCalls[0]?.params).toMatchObject({ cwd: "/repo", layer: "project" });
   });
 });
 
@@ -243,14 +242,14 @@ describe("resolved-default labels", () => {
     const fake = connectReadyFakeClient();
     fake.on("evener/launch/schema", () => BOOL_SCHEMA);
     fake.on("evener/launch/getLayer", () => ({}));
-    fake.on("evener/launch/resolve", (params) => {
-      expect(params.cwd).toBe("/repo");
-      return { effective: { sandboxNet: true }, layers: {}, provenance: {} };
-    });
+    fake.on("evener/launch/resolve", () => ({ effective: { sandboxNet: true }, layers: {}, provenance: {} }));
     render(<ProjectSection sectionId="project" />);
 
     await screen.findByLabelText("Sandbox network egress");
     await waitFor(() => expect(boolOptionLabels()).toEqual(["On (use global default)", "On", "Off"]));
+    const resolveCalls = fake.calls.filter((call) => call.method === "evener/launch/resolve");
+    expect(resolveCalls.length).toBeGreaterThan(0);
+    expect(resolveCalls.every((call) => (call.params as { cwd: string }).cwd === "/repo")).toBe(true);
   });
 
   test("a failed resolve leaves the plain (use global default) marker", async () => {

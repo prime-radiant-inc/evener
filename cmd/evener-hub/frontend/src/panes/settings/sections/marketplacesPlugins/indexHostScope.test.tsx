@@ -1,15 +1,19 @@
 import type { MarketplaceEntry, PluginEntry } from "@evener/appwire-client";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { resetConnectionStoreForTests } from "../../../../stores/connection";
 import { resetExtensionsStoreForTests } from "../../../../stores/extensions";
 import { hostsStore } from "../../../../stores/hosts";
 import { hostRow } from "../../../../stores/hostsTestUtils";
-import { resetSettingsHostForTests, setSettingsHost } from "../../../../stores/settingsHost";
+import { setSettingsHost } from "../../../../stores/settingsHost";
 import { connectReadyFakeClient } from "../../../../testing/connectionTestUtils";
-import { resetToastStoreForTests } from "../../../../widgets/toast/store";
+import {
+  cleanupHostScopeForTests,
+  expectForwardedHost,
+  hasForwardedMethod,
+  resetHostScopeForTests,
+} from "../hostScopeTestUtils";
 import { MarketplacesPluginsHostScope } from "./index";
 
 // The Marketplaces & Plugins settings surface's host scope (component 07b): a
@@ -57,20 +61,11 @@ function controllerScopedCalls(fake: FakeClient): string[] {
 }
 
 beforeEach(() => {
-  resetConnectionStoreForTests();
-  resetExtensionsStoreForTests();
-  resetToastStoreForTests();
-  hostsStore.getState().resetForTests();
-  resetSettingsHostForTests();
-  window.history.pushState({}, "", "/settings/plugins-manager");
-  setSettingsHost("local");
+  resetHostScopeForTests("/settings/plugins-manager");
 });
 
 afterEach(() => {
-  cleanup();
-  resetExtensionsStoreForTests();
-  resetConnectionStoreForTests();
-  window.history.pushState({}, "", "/");
+  cleanupHostScopeForTests(resetExtensionsStoreForTests);
 });
 
 test("with this hub selected the section reads this hub's own lists and never the proxy", async () => {
@@ -148,7 +143,6 @@ test("a remote selection shows THAT host's own marketplaces and plugins, never t
   fake.on("evener/host/request", (params) => {
     const forwarded = params as { host: string; method: string };
     if (forwarded.method === "evener/launch/getLayer") return { pluginDirs: [] } as never;
-    expect(forwarded.host).toBe("beta");
     if (forwarded.method === "evener/marketplace/list") return { marketplaces: [MARKETPLACE] } as never;
     if (forwarded.method === "evener/plugin/list") return { plugins: [plugin("beta-linter")] } as never;
     throw new Error(`unexpected forwarded method ${forwarded.method}`);
@@ -160,6 +154,7 @@ test("a remote selection shows THAT host's own marketplaces and plugins, never t
   // The host's own plugin is shown...
   expect(await screen.findByRole("button", { name: /beta-linter/ })).toBeTruthy();
   expect(screen.getByRole("radio", { name: "Plugins (1)" })).toBeTruthy();
+  expectForwardedHost(fake, "beta");
   // ...and no controller-scoped marketplace/plugin call was made.
   expect(controllerScopedCalls(fake)).toEqual([]);
 });
@@ -176,7 +171,6 @@ test("a remote plugin mutation goes through the proxy, never this hub's plugin m
   fake.on("evener/host/request", (params) => {
     const forwarded = params as { host: string; method: string };
     if (forwarded.method === "evener/launch/getLayer") return { pluginDirs: [] } as never;
-    expect(forwarded.host).toBe("beta");
     if (forwarded.method === "evener/marketplace/list") return { marketplaces: [MARKETPLACE] } as never;
     if (forwarded.method === "evener/plugin/list") return { plugins: [plugin("beta-linter")] } as never;
     if (forwarded.method === "evener/marketplace/browse") return { name: "acme-plugins", plugins: [] } as never;
@@ -192,15 +186,8 @@ test("a remote plugin mutation goes through the proxy, never this hub's plugin m
   await waitFor(() => expect(document.querySelector('[data-kind="plugin-detail"]')).not.toBeNull());
   await user.click(screen.getByRole("switch", { name: "Enabled by default" }));
 
-  await waitFor(() =>
-    expect(
-      fake.calls.some(
-        (call) =>
-          call.method === "evener/host/request" &&
-          (call.params as { method: string }).method === "evener/plugin/disable",
-      ),
-    ).toBe(true),
-  );
+  await waitFor(() => expect(hasForwardedMethod(fake, "evener/plugin/disable")).toBe(true));
+  expectForwardedHost(fake, "beta");
   expect(fake.calls.some((call) => call.method === "evener/plugin/disable")).toBe(false);
 });
 

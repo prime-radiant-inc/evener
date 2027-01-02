@@ -39,10 +39,35 @@ export function controllerLayerCalls(fake: FakeClient): string[] {
     .filter((method) => method.startsWith("evener/launch/") || method.startsWith("evener/path"));
 }
 
+export interface ForwardedHostRequest {
+  host: string;
+  method: string;
+  params: unknown;
+}
+
+export function forwardedRequests(fake: FakeClient): ForwardedHostRequest[] {
+  return fake.calls
+    .filter((call) => call.method === "evener/host/request")
+    .map((call) => call.params as ForwardedHostRequest);
+}
+
+export function hasForwardedMethod(fake: FakeClient, method: string): boolean {
+  return forwardedRequests(fake).some((call) => call.method === method);
+}
+
+/** Asserts at least one request was proxied and every proxied request targeted `host`. */
+export function expectForwardedHost(fake: FakeClient, host: string): ForwardedHostRequest[] {
+  const calls = forwardedRequests(fake);
+  expect(calls.length).toBeGreaterThan(0);
+  expect(calls.map((call) => call.host)).toEqual(calls.map(() => host));
+  return calls;
+}
+
 /** A ready client with an attached beta host. Local handlers answer the
  * controller directly; forwarded requests carry the beta host and route only to
- * the listed beta methods. Any other forwarded method throws so a section that
- * reaches for the wrong host or an unlisted controller call fails loudly. */
+ * the listed beta methods. Any other forwarded host or method throws; tests
+ * should also assert `expectForwardedHost(fake, "beta")` in the test body so a
+ * swallowed RPC rejection cannot hide a wrong host. */
 export function connectWithBeta({
   local = {},
   beta = {},
@@ -56,8 +81,8 @@ export function connectWithBeta({
     (fake.on as (method: string, handler: HostScopeHandler) => void)(method, handler);
   }
   fake.on("evener/host/request", (params) => {
-    const forwarded = params as { host: string; method: string; params: unknown };
-    expect(forwarded.host).toBe("beta");
+    const forwarded = params as ForwardedHostRequest;
+    if (forwarded.host !== "beta") throw new Error(`unexpected forwarded host ${forwarded.host}`);
     const handler = beta[forwarded.method];
     if (handler === undefined) throw new Error(`unexpected forwarded method ${forwarded.method}`);
     return handler(forwarded.params) as never;

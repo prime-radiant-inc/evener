@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { createRoot } from "react-dom/client";
 import { expect, test, vi } from "vitest";
+import { RecordingResizeObserver } from "../../resizeObserverTestUtils";
 import { Dialog } from "../dialog";
 import { appendPopout } from "../internal/popoutTestUtils";
 import { Popover } from "./index";
@@ -90,19 +91,8 @@ test("closeOnScroll={false} keeps the panel open through a window scroll and a r
 // off the small size hangs off the viewport edge - observed live at 390px: a
 // 98px skeleton right-aligned to its trigger, grown to 368px, 6px off-screen.
 test("re-measures placement when the panel's own size changes after opening", async () => {
-  // jsdom ships no ResizeObserver; a manual stub lets the test drive the
-  // observation callback the same way a real size change would.
-  const callbacks: ResizeObserverCallback[] = [];
-  class StubResizeObserver {
-    constructor(cb: ResizeObserverCallback) {
-      callbacks.push(cb);
-    }
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  }
-  const original = globalThis.ResizeObserver;
-  globalThis.ResizeObserver = StubResizeObserver as unknown as typeof ResizeObserver;
+  RecordingResizeObserver.reset();
+  vi.stubGlobal("ResizeObserver", RecordingResizeObserver);
   // Every element reports the same rect in jsdom (all zeros), so assert on the
   // re-measure happening at all: a second computePopoverPosition pass runs and
   // the panel keeps a concrete inline placement.
@@ -113,18 +103,18 @@ test("re-measures placement when the panel's own size changes after opening", as
       </Popover>,
     );
     const panel = screen.getByTestId("panel");
-    expect(callbacks).toHaveLength(1);
+    expect(RecordingResizeObserver.instances).toHaveLength(1);
 
-    const grow = callbacks[0];
-    if (!grow) throw new Error("expected Popover to observe its panel for size changes");
+    const observer = RecordingResizeObserver.instances[0];
+    if (!observer) throw new Error("expected Popover to observe its panel for size changes");
     await act(async () => {
-      grow([], {} as ResizeObserver);
+      observer.resize();
     });
 
     expect(panel.style.top).not.toBe("");
     expect(panel.style.left).not.toBe("");
   } finally {
-    globalThis.ResizeObserver = original;
+    vi.unstubAllGlobals();
   }
 });
 

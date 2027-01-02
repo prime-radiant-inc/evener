@@ -716,8 +716,8 @@ describe("anchorToEnd", () => {
     expect(current().range?.startIndex).toBe(0);
   });
 
-  function installMeasuredGeometry(rowHeights: number[], scrollbarWidth = 0) {
-    const geometry = { width: 500, scrollbarWidth, viewportHeight: CONTAINER_HEIGHT, rowHeights };
+  function installMeasuredGeometry(rowHeights: number[], scrollbarWidth = 0, entryBoxes: EntryBoxes = {}) {
+    const geometry = { width: 500, scrollbarWidth, viewportHeight: CONTAINER_HEIGHT, rowHeights, entryBoxes };
     const external = installTranscriptGeometry(
       () => geometry,
       (element) => element.closest<HTMLElement>(`.${styles.root}`) ?? undefined,
@@ -1315,17 +1315,8 @@ describe("anchorToEnd", () => {
   // estimate (delta 0) is measured, so readiness must not depend on the
   // delta-gated itemSizeCache. Heights are compared with the observed DOM
   // height and the virtualizer's current item size within a subpixel.
-  function installListGeometry(rowHeights: number[]) {
-    const geometry = { width: 500, viewportHeight: CONTAINER_HEIGHT, rowHeights };
-    const external = installTranscriptGeometry(
-      () => geometry,
-      (element) => element.closest<HTMLElement>(`.${styles.root}`) ?? undefined,
-    );
-    return { geometry, ...external };
-  }
-
   async function renderReadinessList(options: { rowHeights: number[]; estimate: number; onLayout?: boolean }) {
-    const external = installListGeometry(options.rowHeights);
+    const external = installMeasuredGeometry(options.rowHeights);
     const ref = createRef<VirtualListHandle>();
     let instance: Virtualizer<HTMLDivElement, HTMLDivElement> | undefined;
     const tree = (onChange: (value: Virtualizer<HTMLDivElement, HTMLDivElement>) => void) => (
@@ -1679,20 +1670,6 @@ describe("anchorToEnd", () => {
     );
   }
 
-  function installCrossingGeometry(rowHeights: number[], entryBoxes: EntryBoxes = { p: { top: 100, height: 40 } }) {
-    const geometry = {
-      width: 500,
-      viewportHeight: CONTAINER_HEIGHT,
-      rowHeights,
-      entryBoxes,
-    };
-    const external = installTranscriptGeometry(
-      () => geometry,
-      (element) => element.closest<HTMLElement>(`.${styles.root}`) ?? undefined,
-    );
-    return { geometry, ...external };
-  }
-
   async function renderCrossingRow(
     rowHeights: number[],
     options?: {
@@ -1707,7 +1684,11 @@ describe("anchorToEnd", () => {
     const fakeTimers = options?.ios === true || options?.timers === true;
     if (fakeTimers) vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const restoreUserAgent = options?.ios ? installIosUserAgent() : undefined;
-    const { geometry, ...external } = installCrossingGeometry(rowHeights, options?.entryBoxes);
+    const { geometry, ...external } = installMeasuredGeometry(
+      rowHeights,
+      0,
+      options?.entryBoxes ?? { p: { top: 100, height: 40 } },
+    );
     const frames = holdReaderFrames();
     const ref = createRef<VirtualListHandle>();
     let instance: Virtualizer<HTMLDivElement, HTMLDivElement> | undefined;

@@ -117,15 +117,15 @@ test("the Enabled switch applies immediately through the store", async () => {
     marketplaces: [ACME],
     browseCatalogs: seededCatalog([{ name: "linter" }]),
   });
-  fake.on("evener/plugin/disable", (params) => {
-    expect(params).toEqual(PAIR);
-    return { plugins: [{ ...LINTER, enabled: false }] };
-  });
+  fake.on("evener/plugin/disable", () => ({ plugins: [{ ...LINTER, enabled: false }] }));
   render(<PluginDetailSheet target={TARGET} open onClose={() => {}} />);
   await user.click(screen.getByRole("switch", { name: "Enabled by default" }));
   await waitFor(() =>
     expect(screen.getByRole("switch", { name: "Enabled by default" }).getAttribute("aria-checked")).toBe("false"),
   );
+  expect(fake.calls.filter((call) => call.method === "evener/plugin/disable").map((call) => call.params)).toEqual([
+    PAIR,
+  ]);
   expect(getToasts()).toEqual([]);
 });
 
@@ -137,15 +137,15 @@ test("the Auto-upgrade switch applies immediately through the store", async () =
     marketplaces: [ACME],
     browseCatalogs: seededCatalog([{ name: "linter" }]),
   });
-  fake.on("evener/plugin/setAutoUpgrade", (params) => {
-    expect(params).toEqual({ ...PAIR, autoUpgrade: true });
-    return { plugins: [{ ...LINTER, autoUpgrade: true }] };
-  });
+  fake.on("evener/plugin/setAutoUpgrade", () => ({ plugins: [{ ...LINTER, autoUpgrade: true }] }));
   render(<PluginDetailSheet target={TARGET} open onClose={() => {}} />);
   await user.click(screen.getByRole("switch", { name: "Auto-upgrade" }));
   await waitFor(() =>
     expect(screen.getByRole("switch", { name: "Auto-upgrade" }).getAttribute("aria-checked")).toBe("true"),
   );
+  expect(
+    fake.calls.filter((call) => call.method === "evener/plugin/setAutoUpgrade").map((call) => call.params),
+  ).toEqual([{ ...PAIR, autoUpgrade: true }]);
 });
 
 test("a failed toggle toasts the failure's detail", async () => {
@@ -189,13 +189,13 @@ test("Upgrade applies the upgrade, toasts success, and keeps the keyboard in the
     marketplaces: [ACME],
     browseCatalogs: seededCatalog([{ name: "linter" }]),
   });
-  fake.on("evener/plugin/upgrade", (params) => {
-    expect(params).toEqual(PAIR);
-    return { plugins: [LINTER] };
-  });
+  fake.on("evener/plugin/upgrade", () => ({ plugins: [LINTER] }));
   render(<PluginDetailSheet target={TARGET} open onClose={() => {}} />);
   await user.click(screen.getByRole("button", { name: "Upgrade" }));
   await waitFor(() => expect(getToasts().some((t) => t.kind === "success" && t.text.includes("linter"))).toBe(true));
+  expect(fake.calls.filter((call) => call.method === "evener/plugin/upgrade").map((call) => call.params)).toEqual([
+    PAIR,
+  ]);
   // The upgrade answered with the plugin current, so Upgrade is gone; the
   // rehome keeps the keyboard inside the sheet's dialog (its own first
   // control) rather than falling to <body>.
@@ -249,10 +249,7 @@ test("Remove is confirm-gated: confirming removes, toasts, and closes the sheet"
     marketplaces: [ACME],
     browseCatalogs: seededCatalog([{ name: "linter" }]),
   });
-  fake.on("evener/plugin/remove", (params) => {
-    expect(params).toEqual(PAIR);
-    return { plugins: [] };
-  });
+  fake.on("evener/plugin/remove", () => ({ plugins: [] }));
   const onClose = vi.fn();
   render(<PluginDetailSheet target={TARGET} open onClose={onClose} />);
   await user.click(screen.getByRole("button", { name: "Remove" }));
@@ -261,6 +258,9 @@ test("Remove is confirm-gated: confirming removes, toasts, and closes the sheet"
   await user.click(within(dialog).getByRole("button", { name: "Remove" }));
   await waitFor(() => expect(getToasts().some((t) => t.kind === "success" && t.text.includes("linter"))).toBe(true));
   await waitFor(() => expect(onClose).toHaveBeenCalled());
+  expect(fake.calls.filter((call) => call.method === "evener/plugin/remove").map((call) => call.params)).toEqual([
+    PAIR,
+  ]);
 });
 
 test("cancelling the remove confirm keeps the sheet open and never calls remove", async () => {
@@ -469,15 +469,14 @@ test("lazily browses an uncached marketplace and shows the catalog description",
     plugins: [LINTER],
     marketplaces: [ACME],
   });
-  fake.on("evener/marketplace/browse", (params) => {
-    expect(params).toEqual({ name: "acme-plugins" });
-    return {
-      name: "acme-plugins",
-      plugins: [{ name: "linter", description: "Checks code style on every save." }],
-    };
-  });
+  fake.on("evener/marketplace/browse", () => ({
+    name: "acme-plugins",
+    plugins: [{ name: "linter", description: "Checks code style on every save." }],
+  }));
   render(<PluginDetailSheet target={TARGET} open onClose={() => {}} />);
-  expect(fake.calls.some((c) => c.method === "evener/marketplace/browse")).toBe(true);
+  expect(fake.calls.filter((c) => c.method === "evener/marketplace/browse").map((c) => c.params)).toEqual([
+    { name: "acme-plugins" },
+  ]);
   expect(await screen.findByText("Checks code style on every save.")).toBeTruthy();
 });
 

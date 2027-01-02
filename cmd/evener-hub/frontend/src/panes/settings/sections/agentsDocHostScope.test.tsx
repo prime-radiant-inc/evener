@@ -1,5 +1,5 @@
 import type { AgentsDocResponse } from "@evener/appwire-client";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import {
@@ -7,14 +7,16 @@ import {
   resetAgentsDocHostInstancesForTests,
   resetAgentsDocStoreForTests,
 } from "../../../stores/agentsDoc";
-import { resetConnectionStoreForTests } from "../../../stores/connection";
-import { hostsStore } from "../../../stores/hosts";
-import { hostRow } from "../../../stores/hostsTestUtils";
-import { resetSettingsHostForTests, setSettingsHost } from "../../../stores/settingsHost";
-import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
+import { setSettingsHost } from "../../../stores/settingsHost";
 import { Toast } from "../../../widgets";
-import { resetToastStoreForTests } from "../../../widgets/toast/store";
 import { AgentsDocHostScope } from "./agentsDoc";
+import {
+  cleanupHostScopeForTests,
+  connectWithBeta,
+  expectForwardedHost,
+  hasForwardedMethod,
+  resetHostScopeForTests,
+} from "./hostScopeTestUtils";
 
 // The AGENTS.md settings surface's host scope (component 07b): a remote
 // selection shows AND changes that host's own file through evener/host/request,
@@ -31,28 +33,26 @@ function editor(): HTMLTextAreaElement {
   return screen.getByRole("textbox", { name: "AGENTS.md contents" }) as HTMLTextAreaElement;
 }
 
-beforeEach(() => {
-  resetConnectionStoreForTests();
+const resetAgentsDocStores = () => {
   resetAgentsDocStoreForTests();
   resetAgentsDocHostInstancesForTests();
-  resetToastStoreForTests();
-  hostsStore.getState().resetForTests();
-  resetSettingsHostForTests();
-  window.history.pushState({}, "", "/settings/agents-md");
-  setSettingsHost("local");
+};
+
+beforeEach(() => {
+  resetHostScopeForTests("/settings/agents-md", resetAgentsDocStores);
 });
 
 afterEach(() => {
-  cleanup();
-  resetAgentsDocHostInstancesForTests();
-  resetConnectionStoreForTests();
-  window.history.pushState({}, "", "/");
+  cleanupHostScopeForTests(resetAgentsDocHostInstancesForTests);
 });
 
 test("with this hub selected the section issues the plain agentsDoc calls and never the proxy", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [hostRow({ name: "beta", attached: true })] }));
-  fake.on("evener/settings/agentsDoc/get", () => CONTROLLER_DOC);
+  const fake = connectWithBeta({
+    local: {
+      "evener/settings/agentsDoc/get": () => CONTROLLER_DOC,
+    },
+    beta: {},
+  });
   fake.on("evener/host/request", () => {
     throw new Error("the local hub must never route through the proxy");
   });
@@ -69,21 +69,22 @@ test("with this hub selected the section issues the plain agentsDoc calls and ne
 });
 
 test("a remote selection shows AND changes that host's own file, never this hub's", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [hostRow({ name: "beta", attached: true })] }));
-  fake.on("evener/settings/agentsDoc/get", () => {
-    throw new Error("a remote selection must not read this hub's AGENTS.md");
-  });
-  fake.on("evener/settings/agentsDoc/set", () => {
-    throw new Error("a remote selection must not write this hub's AGENTS.md");
-  });
-  fake.on("evener/host/request", (params) => {
-    const forwarded = params as { host: string; method: string; params: { content?: string } };
-    expect(forwarded.host).toBe("beta");
-    if (forwarded.method === "evener/settings/agentsDoc/get") return BETA_DOC as never;
-    if (forwarded.method === "evener/settings/agentsDoc/set")
-      return { ...BETA_DOC, content: forwarded.params.content } as never;
-    throw new Error(`unexpected forwarded method ${forwarded.method}`);
+  const fake = connectWithBeta({
+    local: {
+      "evener/settings/agentsDoc/get": () => {
+        throw new Error("a remote selection must not read this hub's AGENTS.md");
+      },
+      "evener/settings/agentsDoc/set": () => {
+        throw new Error("a remote selection must not write this hub's AGENTS.md");
+      },
+    },
+    beta: {
+      "evener/settings/agentsDoc/get": () => BETA_DOC,
+      "evener/settings/agentsDoc/set": (params) => ({
+        ...BETA_DOC,
+        content: (params as { content?: string }).content,
+      }),
+    },
   });
 
   setSettingsHost("beta");
@@ -101,15 +102,8 @@ test("a remote selection shows AND changes that host's own file, never this hub'
   await user.type(editor(), "# beta edited\n");
   await user.click(screen.getByRole("button", { name: "Save" }));
 
-  await waitFor(() =>
-    expect(
-      fake.calls.some(
-        (call) =>
-          call.method === "evener/host/request" &&
-          (call.params as { method: string }).method === "evener/settings/agentsDoc/set",
-      ),
-    ).toBe(true),
-  );
+  await waitFor(() => expect(hasForwardedMethod(fake, "evener/settings/agentsDoc/set")).toBe(true));
+  expectForwardedHost(fake, "beta");
   // Every call reached the proxy; none named the controller's own methods.
   const methods = fake.calls.map((call) => call.method);
   expect(methods.filter((method) => method.startsWith("evener/settings/agentsDoc/"))).toEqual([]);
@@ -121,14 +115,13 @@ test("a remote selection shows AND changes that host's own file, never this hub'
 // sync that reads the draft and baseline still belonging to the host the user
 // left reads the new document as "changed on disk" and blanks the editor.
 test("switching to a host whose document is already cached shows that host's document", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [hostRow({ name: "beta", attached: true })] }));
-  fake.on("evener/settings/agentsDoc/get", () => CONTROLLER_DOC);
-  fake.on("evener/host/request", (params) => {
-    const forwarded = params as { host: string; method: string };
-    expect(forwarded.host).toBe("beta");
-    if (forwarded.method === "evener/settings/agentsDoc/get") return BETA_DOC as never;
-    throw new Error(`unexpected forwarded method ${forwarded.method}`);
+  const fake = connectWithBeta({
+    local: {
+      "evener/settings/agentsDoc/get": () => CONTROLLER_DOC,
+    },
+    beta: {
+      "evener/settings/agentsDoc/get": () => BETA_DOC,
+    },
   });
 
   // Beta's file is already cached: an earlier visit to that host read it.
@@ -149,5 +142,6 @@ test("switching to a host whose document is already cached shows that host's doc
   act(() => setSettingsHost("beta"));
 
   await waitFor(() => expect(editor().value).toBe("# beta\n"));
+  expectForwardedHost(fake, "beta");
   expect(screen.queryByRole("status")).toBeNull();
 });

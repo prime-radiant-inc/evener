@@ -273,12 +273,12 @@ describe("DirListSetting", () => {
 
   test("renders the wireField's entries from the fetched launch layer", async () => {
     const fake = connectFakeClient();
-    fake.on("evener/launch/getLayer", (params) => {
-      expect(params).toEqual({ cwd: "/", layer: "global" });
-      return { pluginDirs: ["/opt/plugins"], skillsDirs: ["/opt/skills"] };
-    });
+    fake.on("evener/launch/getLayer", () => ({ pluginDirs: ["/opt/plugins"], skillsDirs: ["/opt/skills"] }));
     render(<DirListSetting wireField="pluginDirs" label="Plugin directories" copy="c" />);
     expect(await screen.findByText("/opt/plugins")).toBeTruthy();
+    expect(fake.calls.filter((call) => call.method === "evener/launch/getLayer").map((call) => call.params)).toEqual([
+      { cwd: "/", layer: "global" },
+    ]);
     expect(screen.queryByText("/opt/skills")).toBeNull();
   });
 
@@ -346,33 +346,39 @@ describe("DirListSetting", () => {
     fake.on("evener/launch/getLayer", () => ({ pluginDirs: ["/opt/plugins"] }));
     fake.on("evener/path/validate", (params) => {
       if (params.path === "~") return { valid: true, path: "/opt" };
-      expect(params).toEqual({ path: "/opt/new", kind: "dir" });
-      return { path: "/opt/new", valid: true };
+      return { path: params.path, valid: true };
     });
-    fake.on("evener/launch/setLayer", (params) => {
-      expect(params).toEqual({ cwd: "/", layer: "global", config: { pluginDirs: ["/opt/plugins", "/opt/new"] } });
-      return { effective: {}, layers: {}, provenance: {} };
-    });
+    fake.on("evener/launch/setLayer", () => ({ effective: {}, layers: {}, provenance: {} }));
     fake.on("evener/paths/complete", () => ({ data: [] }));
     render(<DirListSetting wireField="pluginDirs" label="Plugin directories" copy="c" />);
     await screen.findByText("/opt/plugins");
     await typePath(user, "/opt/new");
     await user.click(screen.getByRole("button", { name: "Add" }));
     expect(await screen.findByText("/opt/new")).toBeTruthy();
+    const validateCalls = fake.calls
+      .filter((call) => call.method === "evener/path/validate" && (call.params as { path: string }).path !== "~")
+      .map((call) => call.params);
+    expect(validateCalls.length).toBeGreaterThan(0);
+    expect(
+      validateCalls.every((params) => JSON.stringify(params) === JSON.stringify({ path: "/opt/new", kind: "dir" })),
+    ).toBe(true);
+    expect(fake.calls.filter((call) => call.method === "evener/launch/setLayer").map((call) => call.params)).toEqual([
+      { cwd: "/", layer: "global", config: { pluginDirs: ["/opt/plugins", "/opt/new"] } },
+    ]);
   });
 
   test("the add row's picker browses via evener/paths/complete, directories only", async () => {
     const user = userEvent.setup();
     const fake = connectFakeClient();
     fake.on("evener/launch/getLayer", () => ({ pluginDirs: [] }));
-    fake.on("evener/paths/complete", (params) => {
-      expect(params).toEqual({ prefix: "/opt/", includeFiles: false });
-      return { data: ["/opt/plugins"] };
-    });
+    fake.on("evener/paths/complete", () => ({ data: ["/opt/plugins"] }));
     render(<DirListSetting wireField="pluginDirs" label="Plugin directories" copy="c" />);
     await waitFor(() => expect(entryCount()).toBe("0"));
     await user.click(picker());
     expect(await screen.findByRole("button", { name: "Open /opt/plugins" })).toBeTruthy();
+    expect(fake.calls.filter((call) => call.method === "evener/paths/complete").map((call) => call.params)).toEqual([
+      { prefix: "/opt/", includeFiles: false },
+    ]);
   });
 
   test("adding an invalid path shows the server's error inline and never calls setLayer", async () => {
@@ -395,15 +401,15 @@ describe("DirListSetting", () => {
     const user = userEvent.setup();
     const fake = connectFakeClient();
     fake.on("evener/launch/getLayer", () => ({ pluginDirs: ["/opt/plugins", "/opt/keep"] }));
-    fake.on("evener/launch/setLayer", (params) => {
-      expect(params).toEqual({ cwd: "/", layer: "global", config: { pluginDirs: ["/opt/keep"] } });
-      return { effective: {}, layers: {}, provenance: {} };
-    });
+    fake.on("evener/launch/setLayer", () => ({ effective: {}, layers: {}, provenance: {} }));
     render(<DirListSetting wireField="pluginDirs" label="Plugin directories" copy="c" />);
     await screen.findByText("/opt/plugins");
     await user.click(screen.getByRole("button", { name: "Remove /opt/plugins" }));
     await user.click(screen.getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(screen.queryByText("/opt/plugins")).toBeNull());
+    expect(fake.calls.filter((call) => call.method === "evener/launch/setLayer").map((call) => call.params)).toEqual([
+      { cwd: "/", layer: "global", config: { pluginDirs: ["/opt/keep"] } },
+    ]);
     expect(screen.getByText("/opt/keep")).toBeTruthy();
   });
 

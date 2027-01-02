@@ -152,14 +152,8 @@ test("adding a config file validates as kind:file and saves mcpConfigs", async (
   const user = userEvent.setup();
   const fake = connectMcpClient();
   fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
-  fake.on("evener/path/validate", (params) => {
-    expect(params).toEqual({ path: "/etc/mcp.json", kind: "file" });
-    return { path: "/etc/mcp.json", valid: true };
-  });
-  fake.on("evener/launch/setLayer", (params) => {
-    expect(params).toEqual({ cwd: "/", layer: "global", config: { mcpConfigs: ["/etc/mcp.json"], mcps: [] } });
-    return { effective: {}, layers: {}, provenance: {} };
-  });
+  fake.on("evener/path/validate", () => ({ path: "/etc/mcp.json", valid: true }));
+  fake.on("evener/launch/setLayer", () => ({ effective: {}, layers: {}, provenance: {} }));
   fake.on("evener/paths/complete", () => ({ data: [] }));
   render(<McpSection />);
   await launchLayerLoaded();
@@ -172,6 +166,12 @@ test("adding a config file validates as kind:file and saves mcpConfigs", async (
   await user.click(addButtons[0]!);
   expect(await screen.findByText("/etc/mcp.json")).toBeTruthy();
   await waitFor(() => expect(mcpOverviewCalls(fake)).toBe(2));
+  expect(fake.calls.filter((call) => call.method === "evener/path/validate").map((call) => call.params)).toEqual([
+    { path: "/etc/mcp.json", kind: "file" },
+  ]);
+  expect(fake.calls.filter((call) => call.method === "evener/launch/setLayer").map((call) => call.params)).toEqual([
+    { cwd: "/", layer: "global", config: { mcpConfigs: ["/etc/mcp.json"], mcps: [] } },
+  ]);
 });
 
 // Config files name FILES, so their picker lists them - clicking one fills the
@@ -180,10 +180,7 @@ test("the config-file add row browses files, and picking one fills the add field
   const user = userEvent.setup();
   const fake = connectMcpClient();
   fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
-  fake.on("evener/paths/complete", (params) => {
-    expect(params).toEqual({ prefix: "", includeFiles: true });
-    return { data: ["/etc/mcp/", "/etc/mcp.json"] };
-  });
+  fake.on("evener/paths/complete", () => ({ data: ["/etc/mcp/", "/etc/mcp.json"] }));
   render(<McpSection />);
   await launchLayerLoaded();
   await user.click(screen.getByRole("button", { name: /^New config file:/ }));
@@ -191,16 +188,16 @@ test("the config-file add row browses files, and picking one fills the add field
   await waitFor(() =>
     expect(screen.getByRole("button", { name: /^New config file:/ }).textContent).toMatch(/\/etc\/mcp\.json/),
   );
+  expect(fake.calls.filter((call) => call.method === "evener/paths/complete").map((call) => call.params)).toEqual([
+    { prefix: "", includeFiles: true },
+  ]);
 });
 
 test("removing a config file confirms first, then saves with it filtered out", async () => {
   const user = userEvent.setup();
   const fake = connectMcpClient();
   fake.on("evener/launch/getLayer", () => ({ mcpConfigs: ["/etc/mcp.json"], mcps: [] }));
-  fake.on("evener/launch/setLayer", (params) => {
-    expect(params).toEqual({ cwd: "/", layer: "global", config: { mcpConfigs: [], mcps: [] } });
-    return { effective: {}, layers: {}, provenance: {} };
-  });
+  fake.on("evener/launch/setLayer", () => ({ effective: {}, layers: {}, provenance: {} }));
   render(<McpSection />);
   await screen.findByText("/etc/mcp.json");
   await waitFor(() => expect(mcpOverviewCalls(fake)).toBe(1));
@@ -209,6 +206,9 @@ test("removing a config file confirms first, then saves with it filtered out", a
   await user.click(screen.getByRole("button", { name: "Remove" }));
   await waitFor(() => expect(screen.queryByText("/etc/mcp.json")).toBeNull());
   await waitFor(() => expect(mcpOverviewCalls(fake)).toBe(2));
+  expect(fake.calls.filter((call) => call.method === "evener/launch/setLayer").map((call) => call.params)).toEqual([
+    { cwd: "/", layer: "global", config: { mcpConfigs: [], mcps: [] } },
+  ]);
 });
 
 // The inline-server add field takes "name command [args...]" and submits
@@ -248,24 +248,24 @@ test("adding an inline server validates the command as kind:command and saves mc
   const user = userEvent.setup();
   const fake = connectMcpClient();
   fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
-  fake.on("evener/path/validate", (params) => {
-    expect(params).toEqual({ path: "/usr/bin/search-mcp", kind: "command" });
-    return { path: "/usr/bin/search-mcp", valid: true };
-  });
-  fake.on("evener/launch/setLayer", (params) => {
-    expect(params).toEqual({
-      cwd: "/",
-      layer: "global",
-      config: { mcpConfigs: [], mcps: [{ name: "search", command: "/usr/bin/search-mcp", args: ["--port", "9000"] }] },
-    });
-    return { effective: {}, layers: {}, provenance: {} };
-  });
+  fake.on("evener/path/validate", () => ({ path: "/usr/bin/search-mcp", valid: true }));
+  fake.on("evener/launch/setLayer", () => ({ effective: {}, layers: {}, provenance: {} }));
   render(<McpSection />);
   await launchLayerLoaded();
   await waitFor(() => expect(mcpOverviewCalls(fake)).toBe(1));
   await addInlineServer(user, "search /usr/bin/search-mcp --port 9000");
   expect(await screen.findByText("search → /usr/bin/search-mcp --port 9000")).toBeTruthy();
   await waitFor(() => expect(mcpOverviewCalls(fake)).toBe(2));
+  expect(fake.calls.filter((call) => call.method === "evener/path/validate").map((call) => call.params)).toEqual([
+    { path: "/usr/bin/search-mcp", kind: "command" },
+  ]);
+  expect(fake.calls.filter((call) => call.method === "evener/launch/setLayer").map((call) => call.params)).toEqual([
+    {
+      cwd: "/",
+      layer: "global",
+      config: { mcpConfigs: [], mcps: [{ name: "search", command: "/usr/bin/search-mcp", args: ["--port", "9000"] }] },
+    },
+  ]);
 });
 
 test.each([
@@ -309,10 +309,7 @@ test("removing an inline server confirms first, then saves with it filtered out"
     mcpConfigs: [],
     mcps: [{ name: "search", command: "/usr/bin/search-mcp", args: [] }],
   }));
-  fake.on("evener/launch/setLayer", (params) => {
-    expect(params).toEqual({ cwd: "/", layer: "global", config: { mcpConfigs: [], mcps: [] } });
-    return { effective: {}, layers: {}, provenance: {} };
-  });
+  fake.on("evener/launch/setLayer", () => ({ effective: {}, layers: {}, provenance: {} }));
   render(<McpSection />);
   await screen.findByText("search → /usr/bin/search-mcp");
   await waitFor(() => expect(mcpOverviewCalls(fake)).toBe(1));
@@ -321,6 +318,9 @@ test("removing an inline server confirms first, then saves with it filtered out"
   await user.click(screen.getByRole("button", { name: "Remove" }));
   await waitFor(() => expect(screen.queryByText("search → /usr/bin/search-mcp")).toBeNull());
   await waitFor(() => expect(mcpOverviewCalls(fake)).toBe(2));
+  expect(fake.calls.filter((call) => call.method === "evener/launch/setLayer").map((call) => call.params)).toEqual([
+    { cwd: "/", layer: "global", config: { mcpConfigs: [], mcps: [] } },
+  ]);
 });
 
 test("the remove-server confirm's buttons disable while the save is in flight", async () => {

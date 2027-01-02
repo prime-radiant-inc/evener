@@ -14,6 +14,7 @@ import { connectionStore, resetConnectionStoreForTests } from "../../../stores/c
 import { Toast } from "../../../widgets";
 import { getToasts, resetToastStoreForTests } from "../../../widgets/toast/store";
 import { AgentsDocSection } from "./agentsDoc";
+import { expectForwardedHost } from "./hostScopeTestUtils";
 
 const DOC: AgentsDocResponse = { path: "/home/u/.config/evener/AGENTS.md", exists: true, content: "# hi\n" };
 const BETA_DOC: AgentsDocResponse = { path: "/home/b/.config/evener/AGENTS.md", exists: true, content: "# beta\n" };
@@ -477,7 +478,6 @@ test("a host switch shows the new host's cached document, never the previous hos
   const fake = connectFakeClient();
   fake.on("evener/host/request", (params) => {
     const forwarded = params as { host: string; method: string };
-    expect(forwarded.host).toBe("beta");
     if (forwarded.method === "evener/settings/agentsDoc/get") return BETA_DOC as never;
     throw new Error(`unexpected forwarded method ${forwarded.method}`);
   });
@@ -502,6 +502,7 @@ test("a host switch shows the new host's cached document, never the previous hos
   );
 
   await waitFor(() => expect(editor().value).toBe("# beta\n"));
+  expectForwardedHost(fake, "beta");
   expect(screen.queryByRole("status")).toBeNull();
   // The new host's document IS the baseline, so there is nothing to save.
   expect(saveButton().disabled).toBe(true);
@@ -518,7 +519,6 @@ test("a host switch whose document equals the old draft never arms Save over an 
   const fake = connectFakeClient();
   fake.on("evener/host/request", (params) => {
     const forwarded = params as { host: string; method: string };
-    expect(forwarded.host).toBe("beta");
     if (forwarded.method === "evener/settings/agentsDoc/get") return BETA_DOC as never;
     throw new Error(`unexpected forwarded method ${forwarded.method}`);
   });
@@ -543,6 +543,7 @@ test("a host switch whose document equals the old draft never arms Save over an 
   );
 
   await waitFor(() => expect(saveButton().disabled).toBe(true));
+  expectForwardedHost(fake, "beta");
   expect(editor().value).toBe("# beta\n");
   expect(screen.queryByRole("status")).toBeNull();
 });

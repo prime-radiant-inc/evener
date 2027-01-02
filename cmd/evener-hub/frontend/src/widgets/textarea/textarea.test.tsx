@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { createRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { RecordingResizeObserver } from "../../resizeObserverTestUtils";
 import { appendPopout } from "../internal/popoutTestUtils";
 import { MAX_HEIGHT_VIEWPORT_FRACTION, MIN_ROWS, Textarea } from "./index";
 import rawStyles from "./textarea.module.css";
@@ -280,39 +281,6 @@ function stubLayoutAwareScrollHeight(): () => void {
   };
 }
 
-/** A hand-driven stand-in for the browser's ResizeObserver (absent from
- * jsdom): records what the widget observes and lets a test deliver the
- * notification a real browser would deliver when a revealed element gains a
- * box. */
-function stubResizeObserver(): { notify: () => void; observed: () => Element[]; restore: () => void } {
-  const callbacks = new Map<Element, () => void>();
-  const original = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
-  class FakeResizeObserver {
-    constructor(private readonly callback: () => void) {}
-    observe(target: Element): void {
-      callbacks.set(target, this.callback);
-    }
-    unobserve(target: Element): void {
-      callbacks.delete(target);
-    }
-    disconnect(): void {
-      for (const target of [...callbacks.keys()]) {
-        if (callbacks.get(target) === this.callback) callbacks.delete(target);
-      }
-    }
-  }
-  (globalThis as { ResizeObserver?: unknown }).ResizeObserver = FakeResizeObserver;
-  return {
-    notify: () => {
-      for (const callback of callbacks.values()) callback();
-    },
-    observed: () => [...callbacks.keys()],
-    restore: () => {
-      (globalThis as { ResizeObserver?: unknown }).ResizeObserver = original;
-    },
-  };
-}
-
 test("with autoGrow, a field measured with no layout box is never pinned to a bogus 0 height", () => {
   const restoreScrollHeight = stubLayoutAwareScrollHeight();
   try {
@@ -334,7 +302,8 @@ test("with autoGrow, a field measured with no layout box is never pinned to a bo
 
 test("with autoGrow, a field revealed after mount re-measures on the resize notification", () => {
   const restoreScrollHeight = stubLayoutAwareScrollHeight();
-  const observer = stubResizeObserver();
+  RecordingResizeObserver.reset();
+  vi.stubGlobal("ResizeObserver", RecordingResizeObserver);
   try {
     const host = document.createElement("div");
     host.style.display = "none";
@@ -342,15 +311,15 @@ test("with autoGrow, a field revealed after mount re-measures on the resize noti
     render(<Textarea value="hi" onChange={() => {}} autoGrow />, { container: host });
 
     const textarea = host.querySelector("textarea") as HTMLTextAreaElement;
-    expect(observer.observed()).toContain(textarea);
+    expect(RecordingResizeObserver.instances.flatMap((observer) => observer.observed)).toContain(textarea);
 
     host.style.display = "block";
-    observer.notify();
+    for (const observer of RecordingResizeObserver.instances) observer.resize();
     expect(textarea.style.height).toBe(`${simulatedScrollHeight("hi")}px`);
 
     host.remove();
   } finally {
-    observer.restore();
+    vi.unstubAllGlobals();
     restoreScrollHeight();
   }
 });
