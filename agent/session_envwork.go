@@ -148,7 +148,7 @@ func (s *Session) outstandingEnvWork() []string {
 //     finishes a git command it has already committed to.
 //   - A SWAP's refresh runs under the session's own context, which this close
 //     cancelled in its step 2, well before reaching here. It stops on its own.
-//   - A ROLLBACK (worktreeCleanupRun) is DETACHED on purpose: it runs on
+//   - A ROLLBACK (worktree.Runtime.CleanupRun) is DETACHED on purpose: it runs on
 //     context.Background() with a close-cascade budget of its own, because the
 //     close that refused the swap — or the spawn whose lane it is taking back —
 //     has already cancelled the request context the op's runner was bound to,

@@ -27,7 +27,7 @@ func TestWorktreeNestedInALaneIsNotManaged(t *testing.T) {
 	ctx := context.Background()
 	for name, occupy := range map[string]func(t *testing.T, r *wtRepo, nested string) *wtRepo{
 		"switch by path": func(t *testing.T, r *wtRepo, nested string) *wtRepo {
-			if _, err := r.s.worktreeSwitchByPath(ctx, nested); err != nil {
+			if _, err := r.s.worktreeRuntime().SwitchByPath(ctx, nested); err != nil {
 				t.Fatalf("switch: %v", err)
 			}
 			return r
@@ -100,7 +100,7 @@ func TestALaneHoldingAnotherWorktreeIsKept(t *testing.T) {
 		{"dispose", seedDelegateLane, dispose(false), true},
 		{"dispose by force", seedDelegateLane, dispose(true), true},
 		{"sweep", named, func(r *wtRepo, _ string) error {
-			_, err := r.s.worktreeSweep(ctx, 0)
+			_, err := r.s.worktreeRuntime().Sweep(ctx, 0, r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 			return err
 		}, false},
 		{"close", seedDelegateLane, func(r *wtRepo, _ string) error {
@@ -108,12 +108,12 @@ func TestALaneHoldingAnotherWorktreeIsKept(t *testing.T) {
 			return nil
 		}, false},
 		{"sweep", seedAgedForeignLane, func(r *wtRepo, _ string) error {
-			r.s.runLaneResidueSweep(ctx)
+			r.s.worktreeRuntime().RunLaneResidueSweep(ctx, r.s.residueSweepPolicy(), r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 			return nil
 		}, false},
 		// A delegate whose start failed can be taken back long after its lane was cut.
 		{"rollback", seedDelegateLane, func(r *wtRepo, id string) error {
-			project := r.s.worktreeStateSnapshot().Project
+			project := r.s.worktreeRuntime().ResolveState(false).Project
 			root, err := r.s.worktreeRecordsRootForProject(r.s.currentStateDir(), project)
 			r.s.rollbackFreshDelegateWorktree(id, id, filepath.Join(root, project.ID, id), project)
 			return err
@@ -476,7 +476,7 @@ func TestLaneStateComesFromTheRegistry(t *testing.T) {
 				}
 				rewrite(t, path)
 
-				res, err := r.s.worktreeList(ctx, 0, 0)
+				res, err := r.s.worktreeRuntime().List(ctx, 0, 0)
 				if err != nil {
 					t.Fatalf("list: %v", err)
 				}
@@ -546,7 +546,7 @@ func TestSweepKeepsTheRegistrationOfALaneWithoutItsGitFile(t *testing.T) {
 	wtGit(t, path, "add", "staged.txt")
 	removeLaneGitFile(t, path)
 
-	res, err := r.s.worktreeSweep(context.Background(), 0)
+	res, err := r.s.worktreeRuntime().Sweep(context.Background(), 0, r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
@@ -585,14 +585,14 @@ func TestALaneWhoseStateDirectoryMovedBehindALinkWorks(t *testing.T) {
 			return err
 		},
 		"create from inside": func(t *testing.T, r *wtRepo) error {
-			if _, err := r.s.worktreeSwitchByName(ctx, "work"); err != nil {
+			if _, err := r.s.worktreeRuntime().SwitchByName(ctx, "work"); err != nil {
 				t.Fatalf("switch: %v", err)
 			}
-			_, err := r.s.worktreeCreate(ctx, "next", "")
+			_, err := r.s.worktreeRuntime().Create(ctx, "next", "")
 			return err
 		},
 		"isolated delegate after a resume": func(t *testing.T, r *wtRepo) error {
-			if _, err := r.s.worktreeSwitchByName(ctx, "work"); err != nil {
+			if _, err := r.s.worktreeRuntime().SwitchByName(ctx, "work"); err != nil {
 				t.Fatalf("switch: %v", err)
 			}
 			meta := r.s.Meta()
@@ -645,7 +645,7 @@ func TestALaneAnotherWorktreeLinksToHasItsOwnState(t *testing.T) {
 			}
 
 			inside := r.launchIn(t, worktree.CanonicalOrClean(lane))
-			res, err := inside.s.worktreeCreate(context.Background(), "next", "")
+			res, err := inside.s.worktreeRuntime().Create(context.Background(), "next", "")
 			if err != nil && !moved {
 				t.Fatalf("create: %v", err)
 			}
@@ -668,11 +668,11 @@ func TestCreateFromAWorktreeGitDoesNotKnowSaysSo(t *testing.T) {
 	mustRename(t, sibling, moved)
 	inside := r.launchIn(t, moved)
 
-	if _, err := inside.s.worktreeCreate(ctx, "next", ""); !errors.Is(err, worktree.ErrNotInWorktree) {
+	if _, err := inside.s.worktreeRuntime().Create(ctx, "next", ""); !errors.Is(err, worktree.ErrNotInWorktree) {
 		t.Errorf("create: %v, want %v", err, worktree.ErrNotInWorktree)
 	}
 	wtGit(t, moved, "worktree", "repair")
-	if _, err := inside.s.worktreeCreate(ctx, "next", ""); err != nil {
+	if _, err := inside.s.worktreeRuntime().Create(ctx, "next", ""); err != nil {
 		t.Errorf("create after the repair: %v", err)
 	}
 }
@@ -694,7 +694,7 @@ func TestSweepMatchesAVanishedWorktreeThroughASymlinkedStateDir(t *testing.T) {
 	// Another setting leaves the record as the only thing that claims the lane.
 	r.s.cfg.WorktreeDir = packageFixtureTempDir(t, "worktree-dir-*")
 	// git's stale entry is dropped only when every prunable entry is evener's.
-	if _, err := r.s.worktreeSweep(context.Background(), 0); err != nil {
+	if _, err := r.s.worktreeRuntime().Sweep(context.Background(), 0, r.s.worktree.Seams.BeforeStrandedMarkerRelease); err != nil {
 		t.Fatalf("prune: %v", err)
 	}
 	if out := wtGit(t, r.mainRoot, "worktree", "list", "--porcelain"); strings.Contains(out, "vanished") {
@@ -725,7 +725,7 @@ func TestSweepAfterTheRecordsDirectoryWasDeleted(t *testing.T) {
 				t.Fatalf("remove worktree dir: %v", err)
 			}
 
-			if _, err := r.s.worktreeSweep(context.Background(), 0); err != nil {
+			if _, err := r.s.worktreeRuntime().Sweep(context.Background(), 0, r.s.worktree.Seams.BeforeStrandedMarkerRelease); err != nil {
 				t.Fatalf("prune: %v", err)
 			}
 			listed := wtGit(t, r.mainRoot, "worktree", "list", "--porcelain")
@@ -742,7 +742,7 @@ func TestSweepAfterTheRecordsDirectoryWasDeleted(t *testing.T) {
 func TestCreateRecordsTheWorktreePath(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
-	res, err := r.s.worktreeCreate(context.Background(), "recorded", "")
+	res, err := r.s.worktreeRuntime().Create(context.Background(), "recorded", "")
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -757,7 +757,7 @@ func TestCreateRecordsTheWorktreePath(t *testing.T) {
 
 func (r *wtRepo) assertSweeps(t *testing.T, name, path string) {
 	t.Helper()
-	res, err := r.s.worktreeSweep(context.Background(), 0)
+	res, err := r.s.worktreeRuntime().Sweep(context.Background(), 0, r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
@@ -936,7 +936,7 @@ func TestWorktreeDirRelativeRefusesASymlinkedComponent(t *testing.T) {
 			t.Fatalf("symlink: %v", err)
 		}
 		r.s.cfg.WorktreeDir = setting
-		if res, err := r.s.worktreeCreate(context.Background(), "through", ""); err == nil {
+		if res, err := r.s.worktreeRuntime().Create(context.Background(), "through", ""); err == nil {
 			t.Errorf("worktree_dir %q: created %s through a symlink", setting, res.Path)
 		}
 		if held, err := os.ReadDir(elsewhere); err != nil || len(held) != 0 {
@@ -990,7 +990,7 @@ func TestWorktreeDirAbsoluteInsideTheCheckout(t *testing.T) {
 				t.Fatalf("symlink: %v", err)
 			}
 			r.s.cfg.WorktreeDir = filepath.Join(dir, "linked", "worktrees")
-			if res, err := r.s.worktreeCreate(context.Background(), "through", ""); err == nil {
+			if res, err := r.s.worktreeRuntime().Create(context.Background(), "through", ""); err == nil {
 				t.Errorf("created %s through a symlink", res.Path)
 			}
 			if held, err := os.ReadDir(elsewhere); err != nil || len(held) != 0 {
@@ -1005,7 +1005,7 @@ func TestWorktreeDirRefusesPathsOutsideItsRules(t *testing.T) {
 	for _, setting := range []string{".", "..", "../beside", "~/worktrees", "a/../.."} {
 		r := newWorktreeRepo(t)
 		r.s.cfg.WorktreeDir = setting
-		if res, err := r.s.worktreeCreate(context.Background(), "refused", ""); err == nil {
+		if res, err := r.s.worktreeRuntime().Create(context.Background(), "refused", ""); err == nil {
 			t.Errorf("worktree_dir %q: created %s, want a refusal", setting, res.Path)
 		}
 		if _, err := os.Stat(filepath.Join(r.mainRoot, ".gitignore")); !os.IsNotExist(err) {
@@ -1255,7 +1255,7 @@ func TestChildCreatedLaneCreatePauseRestorePreservesWork(t *testing.T) {
 // listedLane returns list's managed entry for name.
 func (r *wtRepo) listedLane(t *testing.T, name string) (WorktreeListEntry, bool) {
 	t.Helper()
-	res, err := r.s.worktreeList(context.Background())
+	res, err := r.s.worktreeRuntime().List(context.Background())
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -1275,22 +1275,22 @@ func (r *wtRepo) assertLaneManageable(t *testing.T, name, path string) {
 	if entry, ok := r.listedLane(t, name); !ok || entry.Path != path {
 		t.Fatalf("list entry for %s = %+v (found %v), want path %s", name, entry, ok, path)
 	}
-	if res, err := r.s.worktreeSwitchByName(ctx, name); err != nil || res.Path != path {
+	if res, err := r.s.worktreeRuntime().SwitchByName(ctx, name); err != nil || res.Path != path {
 		t.Fatalf("switch by name = %+v, %v, want path %s", res, err, path)
 	}
 	if !r.porcelainEntry(t, path).Locked {
 		t.Fatalf("switch by name left %s unlocked", path)
 	}
-	if _, err := r.s.worktreeExit(ctx); err != nil {
+	if _, err := r.s.worktreeRuntime().ExitOp(ctx, r.s.recordLandedWorktree); err != nil {
 		t.Fatalf("exit: %v", err)
 	}
-	if _, err := r.s.worktreeSwitchByPath(ctx, path); err != nil {
+	if _, err := r.s.worktreeRuntime().SwitchByPath(ctx, path); err != nil {
 		t.Fatalf("switch by path: %v", err)
 	}
 	if !r.porcelainEntry(t, path).Locked {
 		t.Fatalf("switch by path left %s unlocked", path)
 	}
-	if _, err := r.s.worktreeExit(ctx); err != nil {
+	if _, err := r.s.worktreeRuntime().ExitOp(ctx, r.s.recordLandedWorktree); err != nil {
 		t.Fatalf("exit: %v", err)
 	}
 	restored := r.restoreWorktreeSession(t, schema.SessionMeta{
@@ -1299,7 +1299,7 @@ func (r *wtRepo) assertLaneManageable(t *testing.T, name, path string) {
 	if got := restored.currentEnv().WorkingDirectory(); got != path {
 		t.Fatalf("resumed in %s, want %s", got, path)
 	}
-	if _, err := restored.worktreeExit(ctx); err != nil {
+	if _, err := restored.worktreeRuntime().ExitOp(ctx, restored.recordLandedWorktree); err != nil {
 		t.Fatalf("exit resumed session: %v", err)
 	}
 	if _, err := r.s.worktreeRemove(ctx, name, false, false, true); err != nil {
@@ -1313,11 +1313,11 @@ func (r *wtRepo) assertLaneManageable(t *testing.T, name, path string) {
 // createAndLeave creates a lane and returns to the main checkout.
 func (r *wtRepo) createAndLeave(t *testing.T, name string) string {
 	t.Helper()
-	res, err := r.s.worktreeCreate(context.Background(), name, "")
+	res, err := r.s.worktreeRuntime().Create(context.Background(), name, "")
 	if err != nil {
 		t.Fatalf("create %s: %v", name, err)
 	}
-	if _, err := r.s.worktreeExit(context.Background()); err != nil {
+	if _, err := r.s.worktreeRuntime().ExitOp(context.Background(), r.s.recordLandedWorktree); err != nil {
 		t.Fatalf("exit %s: %v", name, err)
 	}
 	return res.Path

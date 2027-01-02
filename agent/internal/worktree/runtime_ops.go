@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -206,7 +207,7 @@ func (r Runtime) CreateCore(ctx context.Context, active *execenv.LocalExecutionE
 	if sidecarMutate != nil {
 		sidecarMutate(&sc)
 	}
-	if werr := r.writeSidecar(metaDir, name, sc); werr != nil {
+	if werr := r.WriteSidecar(metaDir, name, sc); werr != nil {
 		if os.IsExist(werr) {
 			if corrErr := CorruptStaleReservation(metaDir, name, ReconcileGrace); corrErr != nil {
 				return CreateCoreResult{}, fmt.Errorf("%s: worktree %q is reserved by a corrupt sidecar (%w); remove that file to repair", errPrefix, name, corrErr)
@@ -218,7 +219,7 @@ func (r Runtime) CreateCore(ctx context.Context, active *execenv.LocalExecutionE
 
 	discardLane, err := owned.PrepareCreation(controlEnv, name, ev)
 	if err != nil {
-		_ = r.deleteSidecar(metaDir, name)
+		_ = r.DeleteSidecar(metaDir, name)
 		return CreateCoreResult{}, fmt.Errorf("%s: %w", errPrefix, err)
 	}
 	if _, addErr := run("worktree", "add", "--lock", "--reason", lockReason, "-b", branch, "--", worktreePath, baseSHA); addErr != nil {
@@ -257,7 +258,7 @@ func (r Runtime) TakeBackFailedAdd(mainRoot, lanePath, lockReason, branch, metaD
 	if entry, registered := EntryAt(porcelain, lanePath); registered && entry.LockReason == lockReason {
 		return r.RollbackFresh(run, control, lanePath, branch, metaDir, name)
 	}
-	return r.deleteSidecar(metaDir, name)
+	return r.DeleteSidecar(metaDir, name)
 }
 
 // RollbackFresh takes back a just-created, still-empty managed worktree.
@@ -276,7 +277,7 @@ func (r Runtime) RollbackFresh(run GitRunner, control *execenv.LocalExecutionEnv
 	if _, err := run("branch", "-D", branch); err != nil {
 		errs = append(errs, fmt.Errorf("deleting branch %s: %w", branch, err))
 	}
-	if err := r.deleteSidecar(metaDir, sidecarName); err != nil {
+	if err := r.DeleteSidecar(metaDir, sidecarName); err != nil {
 		errs = append(errs, fmt.Errorf("deleting the sidecar: %w", err))
 	}
 	return errors.Join(errs...)
@@ -396,10 +397,10 @@ func (r Runtime) Adopt(ctx context.Context, rawPath string) (AdoptResult, error)
 	}
 	werr := scErr
 	if replacing {
-		werr = r.updateSidecar(metaDir, name, func(rec *Sidecar) { *rec = sc })
+		werr = r.UpdateSidecar(metaDir, name, func(rec *Sidecar) { *rec = sc })
 	}
 	if os.IsNotExist(werr) {
-		werr = r.writeSidecar(metaDir, name, sc)
+		werr = r.WriteSidecar(metaDir, name, sc)
 	}
 	if werr != nil {
 		if os.IsExist(werr) {
@@ -589,7 +590,7 @@ func DeleteRemovedBranch(run GitRunner, result *RemoveResult, branch string, sc 
 // RecordRemovedLane executes step 10 of remove (sidecar deletion or removal mark).
 func (r Runtime) RecordRemovedLane(run GitRunner, metaDir, name, branch string, branchDeleted bool) error {
 	if branchDeleted {
-		if err := r.deleteSidecar(metaDir, name); err != nil && !os.IsNotExist(err) {
+		if err := r.DeleteSidecar(metaDir, name); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("manage_worktree remove: deleting sidecar: %w", err)
 		}
 		return nil
@@ -597,7 +598,7 @@ func (r Runtime) RecordRemovedLane(run GitRunner, metaDir, name, branch string, 
 	tipOut, tipErr := run("rev-parse", "--verify", "refs/heads/"+branch)
 	if tipErr == nil {
 		tipSHA := strings.TrimSpace(tipOut)
-		if err := r.updateSidecar(metaDir, name, func(sc *Sidecar) {
+		if err := r.UpdateSidecar(metaDir, name, func(sc *Sidecar) {
 			sc.WorktreeRemoved = true
 			sc.TipSHAAtRemoval = tipSHA
 		}); err != nil && !os.IsNotExist(err) {
@@ -910,6 +911,340 @@ func (r Runtime) List(ctx context.Context, pagination ...int) (ListResult, error
 		Truncated:      truncated,
 		NextOffset:     nextOffset,
 	}, nil
+}
+
+// Create creates a new managed worktree, leaves any currently occupied one,
+// and enters the new worktree.
+func (r Runtime) Create(ctx context.Context, name, baseRef string) (CreateResult, error) {
+	if err := r.AnchorGone(); err != nil {
+		return CreateResult{}, err
+	}
+	active := r.host.Snapshot().ActiveEnv
+	if active == nil {
+		return CreateResult{}, ErrLocalEnvRequired
+	}
+	marker := FormatSessionMarker(r.deps.SessionID)
+	res, err := r.CreateCore(ctx, active, name, name, baseRef, EvCreate, marker, "manage_worktree create", nil)
+	if err != nil {
+		return CreateResult{}, err
+	}
+	defer res.Done()
+	entered := false
+	var createErr error
+	r.host.RunEnvWork("create "+res.Path, func(relabel func(string)) {
+		defer func() {
+			if entered {
+				return
+			}
+			relabel("create rollback for " + res.Path)
+			run, control, done, rbSetupErr := r.CleanupRun(res.MainRoot)
+			if rbSetupErr != nil {
+				r.host.EmitWarning(fmt.Sprintf("rolling back worktree %s after a failed create failed: %v", res.Path, rbSetupErr))
+				return
+			}
+			defer done()
+			if rbErr := r.RollbackFresh(run, control, res.Path, res.Branch, res.MetaDir, name); rbErr != nil {
+				r.host.EmitWarning(fmt.Sprintf("rolling back worktree %s after a failed create failed: %v", res.Path, rbErr))
+			}
+		}()
+		if err := r.LeaveCurrent(res.Run); err != nil {
+			createErr = err
+			return
+		}
+		if err := r.Enter(res.Path, true); err != nil {
+			createErr = err
+			return
+		}
+		entered = true
+	})
+	if createErr != nil {
+		return CreateResult{}, createErr
+	}
+	return CreateResult{Path: res.Path, Branch: res.Branch, BaseSHA: res.BaseSHA, MainRoot: res.MainRoot}, nil
+}
+
+// EnterManaged switches into the managed worktree at path after reading porcelain.
+func (r Runtime) EnterManaged(st State, run GitRunner, path string) (SwitchResult, error) {
+	target := filepath.Clean(path)
+	errContext := "target"
+	if st.CurrentWorktree != "" && filepath.Clean(st.CurrentWorktree) == target {
+		errContext = "current worktree"
+	}
+	porcelain, err := ReadPorcelain(run)
+	if err != nil {
+		return SwitchResult{}, fmt.Errorf("manage_worktree switch: inspecting the %s lock: %w", errContext, err)
+	}
+	return r.EnterManagedWithPorcelain(st, run, target, porcelain)
+}
+
+// EnterManagedWithPorcelain switches into the managed worktree at path using
+// an already-loaded porcelain snapshot.
+func (r Runtime) EnterManagedWithPorcelain(st State, run GitRunner, path string, porcelain []PorcelainEntry) (SwitchResult, error) {
+	target := filepath.Clean(path)
+	entry, _ := EntryAt(porcelain, target)
+	lock := entry.Occupancy(target, r.deps.SessionID)
+	if st.CurrentWorktree != "" && filepath.Clean(st.CurrentWorktree) == target {
+		if err := lock.CheckCurrent(); err != nil {
+			return SwitchResult{}, err
+		}
+		return SwitchResult{Path: target, Branch: BranchAtRoot(run, target), NoOp: true}, nil
+	}
+	if _, err := os.Stat(filepath.Join(target, ".git")); err != nil {
+		return SwitchResult{}, fmt.Errorf("manage_worktree switch: no worktree at %s", target)
+	}
+	acquired, err := lock.Enter(run)
+	if err != nil {
+		return SwitchResult{}, err
+	}
+	entered := false
+	switchBody := func(relabel func(string)) {
+		defer func() {
+			if !acquired || entered {
+				return
+			}
+			relabel("switch target unlock for " + target)
+			unlock, _, done, unlockSetupErr := r.CleanupRun(st.MainRepoRoot)
+			if unlockSetupErr != nil {
+				r.host.EmitWarning(fmt.Sprintf("unlocking switch target %s after a failed switch failed: %v", target, unlockSetupErr))
+				return
+			}
+			defer done()
+			if _, unlockErr := unlock("worktree", "unlock", target); unlockErr != nil {
+				r.host.EmitWarning(fmt.Sprintf("unlocking switch target %s after a failed switch failed: %v", target, unlockErr))
+			}
+		}()
+		if err = r.LeaveCurrentFromPorcelain(run, porcelain); err != nil {
+			return
+		}
+		if err = r.Enter(target, true); err != nil {
+			return
+		}
+		entered = true
+	}
+	if acquired {
+		r.host.RunEnvWork("switch to "+target, switchBody)
+	} else {
+		switchBody(func(string) {})
+	}
+	if err != nil {
+		return SwitchResult{}, err
+	}
+	return SwitchResult{Path: target, Branch: BranchAtRoot(run, target)}, nil
+}
+
+// SwitchByName switches into the managed worktree named name.
+func (r Runtime) SwitchByName(ctx context.Context, name string) (SwitchResult, error) {
+	if err := ValidateName(name); err != nil {
+		return SwitchResult{}, fmt.Errorf("manage_worktree switch: %w", err)
+	}
+	st, err := r.LifecyclePrelude("switch", false)
+	if err != nil {
+		return SwitchResult{}, err
+	}
+	run, _, done, err := r.ControlRun(ctx, st.MainRepoRoot)
+	if err != nil {
+		return SwitchResult{}, err
+	}
+	defer done()
+	owned := ReadIndex(run, st.RecordsRoot, st.Project, r.deps.WorktreeDir)
+	target, record := owned.ByName(name)
+	if record == nil {
+		if _, err := os.Stat(target); err == nil {
+			return r.SwitchByPath(ctx, target)
+		}
+	} else if err := RequireLaneNotMoved(run, *record, target); err != nil {
+		return SwitchResult{}, fmt.Errorf("manage_worktree switch: %w", err)
+	}
+	return r.EnterManaged(st, run, target)
+}
+
+// SwitchByPath switches into the registered worktree at rawPath.
+func (r Runtime) SwitchByPath(ctx context.Context, rawPath string) (SwitchResult, error) {
+	st, err := r.LifecyclePrelude("switch", false)
+	if err != nil {
+		return SwitchResult{}, err
+	}
+	canonicalArg, err := filepath.EvalSymlinks(rawPath)
+	if err != nil {
+		return SwitchResult{}, fmt.Errorf("manage_worktree switch: path %q does not exist", rawPath)
+	}
+	canonicalArg = filepath.Clean(canonicalArg)
+	run, _, done, err := r.ControlRun(ctx, st.MainRepoRoot)
+	if err != nil {
+		return SwitchResult{}, err
+	}
+	defer done()
+	porcelain, err := ReadPorcelain(run)
+	if err != nil {
+		return SwitchResult{}, fmt.Errorf("manage_worktree switch: listing worktrees: %w", err)
+	}
+	var matchedPath, matchedBranch string
+	found := false
+	for _, e := range porcelain {
+		cp, evErr := filepath.EvalSymlinks(e.Path)
+		if evErr != nil {
+			continue
+		}
+		if filepath.Clean(cp) == canonicalArg {
+			matchedPath, matchedBranch, found = e.Path, strings.TrimPrefix(e.Branch, "refs/heads/"), true
+			break
+		}
+	}
+	if !found {
+		return SwitchResult{}, fmt.Errorf("manage_worktree switch: %q is not a worktree registered to this repository", rawPath)
+	}
+	owned := ReadIndex(run, st.RecordsRoot, st.Project, r.deps.WorktreeDir)
+	if owned.Records(canonicalArg) {
+		return r.EnterManagedWithPorcelain(st, run, matchedPath, porcelain)
+	}
+	if st.CurrentWorktree != "" && filepath.Clean(st.CurrentWorktree) == filepath.Clean(matchedPath) {
+		return SwitchResult{Path: matchedPath, Branch: matchedBranch, NoOp: true}, nil
+	}
+	if err := r.LeaveCurrentFromPorcelain(run, porcelain); err != nil {
+		return SwitchResult{}, err
+	}
+	if err := r.Enter(matchedPath, false); err != nil {
+		return SwitchResult{}, err
+	}
+	return SwitchResult{Path: matchedPath, Branch: matchedBranch}, nil
+}
+
+// RestoreFromRemoved exits the currently occupied worktree before removal and
+// applies the restore-land relock to whichever lane it returns to.
+func (r Runtime) RestoreFromRemoved(run GitRunner, rt RemoveTarget, porcelain []PorcelainEntry, currentlyInside, unlockAtRestore bool, recordLanded func(lane string)) (string, error) {
+	st, target := rt.State, rt.Path
+	if !currentlyInside {
+		return "", nil
+	}
+	if st.RestoreEnv == nil {
+		return "", errors.New("manage_worktree remove: no safe restore env for the currently-occupied worktree (it was never entered via manage_worktree); refusing to remove the active root")
+	}
+	if unlockAtRestore {
+		if _, err := run("worktree", "unlock", target); err != nil {
+			return "", fmt.Errorf("manage_worktree remove: unlocking before restore: %w", err)
+		}
+	}
+	restoredRoot, _, err := r.Exit()
+	if err != nil {
+		return "", err
+	}
+	lane, warning, err := r.ApplyRestoreLandRelockFromPorcelain(run, restoredRoot, rt.Owned, porcelain)
+	if err != nil {
+		return "", err
+	}
+	if lane != "" && recordLanded != nil {
+		recordLanded(lane)
+	}
+	return warning, nil
+}
+
+// Remove executes manage_worktree remove. guardLive and runCascade optionally
+// implement the caller's retained-idle delegate/subagent cascade.
+func (r Runtime) Remove(
+	ctx context.Context,
+	name string,
+	force, forceDirty, deleteBranch bool,
+	recordLanded func(lane string),
+	guardLive func(target string, force bool) (hasCascade bool, cascadeWarning string, err error),
+	runCascade func(ctx context.Context, run GitRunner, rt RemoveTarget, branch, cascadeWarning string) (res RemoveResult, cleanupScratch func() []string, extraWarning string, finished bool, err error),
+) (RemoveResult, error) {
+	if err := ValidateName(name); err != nil {
+		return RemoveResult{}, fmt.Errorf("manage_worktree remove: %w", err)
+	}
+	st, err := r.LifecyclePrelude("remove", false)
+	if err != nil {
+		return RemoveResult{}, err
+	}
+	run, control, done, err := r.ControlRun(ctx, st.MainRepoRoot)
+	if err != nil {
+		return RemoveResult{}, err
+	}
+	defer done()
+	rt, err := r.ResolveRemoveTarget(st, run, name)
+	if err != nil {
+		return RemoveResult{}, err
+	}
+	target := rt.Path
+	removalControl, doneRemoval := r.RemovalControl(control, rt.Owned.MetaDir, target, rt.Record)
+	defer doneRemoval()
+	laneRun, doneRead := r.LaneReadRunner(ctx, run, control, rt.Owned.MetaDir, target, rt.Record)
+	defer doneRead()
+	if err := RequireRemovableLane(run, removalControl, target); err != nil {
+		return RemoveResult{}, fmt.Errorf("manage_worktree remove: %w", err)
+	}
+	activeLane, _ := rt.Owned.LaneHolding(st.Env.WorkingDirectory())
+	currentlyInside := activeLane == CanonicalOrClean(target)
+	porcelain, err := ReadPorcelain(run)
+	if err != nil {
+		return RemoveResult{}, fmt.Errorf("manage_worktree remove: inspecting the target lock: %w", err)
+	}
+	entry, _ := EntryAt(porcelain, target)
+	unlockAtRestore, err := entry.Occupancy(target, r.deps.SessionID).BeforeRemoval(run, currentlyInside)
+	if err != nil {
+		return RemoveResult{}, err
+	}
+	var (
+		hasCascade     bool
+		cascadeWarning string
+	)
+	if guardLive != nil {
+		hasCascade, cascadeWarning, err = guardLive(target, force)
+		if err != nil {
+			return RemoveResult{}, err
+		}
+	} else if live := r.host.LiveWorkUnder(target, ""); len(live) > 0 {
+		return RemoveResult{}, fmt.Errorf("manage_worktree remove: live work under %s: %s", target, strings.Join(live, ", "))
+	}
+	branch := rt.Record.BranchOrName()
+	if err := GuardRemoveDirty(laneRun, rt.Record, target, forceDirty); err != nil {
+		return RemoveResult{}, err
+	}
+	discardWarning, err := CheckRecordOnlyCommits(run, "remove", porcelain, target, force)
+	if err != nil {
+		return RemoveResult{}, err
+	}
+	removeWarning, err := r.RestoreFromRemoved(run, rt, porcelain, currentlyInside, unlockAtRestore, recordLanded)
+	if err != nil {
+		return RemoveResult{}, err
+	}
+	var cleanupScratch func() []string
+	if hasCascade && runCascade != nil {
+		var (
+			cascaded  RemoveResult
+			extraWarn string
+			finished  bool
+		)
+		cascaded, cleanupScratch, extraWarn, finished, err = runCascade(ctx, run, rt, branch, cascadeWarning)
+		if err != nil {
+			return RemoveResult{}, err
+		}
+		cascadeWarning = strings.TrimSpace(cascadeWarning + " " + extraWarn)
+		if finished {
+			if cleanupScratch != nil {
+				if scratchWarns := cleanupScratch(); len(scratchWarns) > 0 {
+					cascaded.Warning = strings.TrimSpace(cascaded.Warning + " " + strings.Join(scratchWarns, "; "))
+				}
+			}
+			return cascaded, nil
+		}
+	}
+	leftoverWarning, err := RemoveLane(laneRun, removalControl, target, forceDirty)
+	if err != nil {
+		return RemoveResult{}, fmt.Errorf("manage_worktree remove: git worktree remove failed: %w", err)
+	}
+	var scratchWarns []string
+	if cleanupScratch != nil {
+		scratchWarns = cleanupScratch()
+	}
+	warnings := slices.DeleteFunc(append([]string{removeWarning, cascadeWarning, discardWarning, leftoverWarning}, scratchWarns...), func(w string) bool { return w == "" })
+	result := RemoveResult{Path: target, Branch: branch, Warning: strings.Join(warnings, " ")}
+	if err := DeleteRemovedBranch(run, &result, branch, rt.Record, force, deleteBranch); err != nil {
+		return RemoveResult{}, err
+	}
+	if err := r.RecordRemovedLane(run, rt.Owned.MetaDir, name, branch, result.BranchDeleted); err != nil {
+		return RemoveResult{}, err
+	}
+	return result, nil
 }
 
 func laneMerged(run GitRunner, lanePath, branch, baseSHA, mergeTarget string) (MergedResult, error) {

@@ -183,7 +183,7 @@ func TestWorktreeSweep_NotInGitRepo(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir() // not a git repo at all
 	s := newSession(t, withDir(dir))
-	_, err := s.worktreeSweep(context.Background(), 0)
+	_, err := s.worktreeRuntime().Sweep(context.Background(), 0, s.worktree.Seams.BeforeStrandedMarkerRelease)
 	if err == nil || !strings.Contains(err.Error(), "not in a git repository") {
 		t.Fatalf("prune outside a git repo: err = %v, want the not-in-a-git-repository error", err)
 	}
@@ -336,17 +336,6 @@ func TestWorktreeSweep_RetiredPruneNameIsRefused(t *testing.T) {
 	}
 	for name, path := range lanes {
 		h.requireLaneIntact(t, path, name)
-	}
-}
-
-func TestSweepPolicy(t *testing.T) {
-	t.Parallel()
-	policy := sweepPolicy()
-	if !policy.AbortOnError {
-		t.Fatalf("expected abortOnError=true for sweep")
-	}
-	if policy.Collection != worktree.Explicit {
-		t.Fatalf("sweep uses collection mode %v", policy.Collection)
 	}
 }
 
@@ -698,12 +687,12 @@ func TestP3CollectLane_GoneBranchStillDeletesSidecar(t *testing.T) {
 	metaDir := laneMetaDir(t, r.s, id, path)
 	delete(r.git.branches, id) // the lane's branch is already gone
 
-	run, control, done, err := r.s.worktreeControlRun(context.Background(), r.mainRoot)
+	run, control, done, err := r.s.worktreeRuntime().ControlRun(context.Background(), r.mainRoot)
 	if err != nil {
 		t.Fatalf("worktreeControlRun: %v", err)
 	}
 	defer done()
-	if _, err := r.s.collectLane(run, control, metaDir, id, id, path, true, r.s.residueSweepPolicy()); err != nil {
+	if _, err := r.s.worktreeRuntime().CollectLane(run, control, metaDir, id, id, path, true, r.s.residueSweepPolicy()); err != nil {
 		t.Fatalf("collectLane on an already-gone branch: %v", err)
 	}
 	if r.lanePresent(path) {
@@ -737,12 +726,12 @@ func TestP3CollectLane_BranchProbeFailureIsNotAbsence(t *testing.T) {
 		return next(args...)
 	})
 
-	run, control, done, err := r.s.worktreeControlRun(context.Background(), r.mainRoot)
+	run, control, done, err := r.s.worktreeRuntime().ControlRun(context.Background(), r.mainRoot)
 	if err != nil {
 		t.Fatalf("worktreeControlRun: %v", err)
 	}
 	defer done()
-	if _, err := r.s.collectLane(run, control, metaDir, id, id, path, true, r.s.residueSweepPolicy()); err == nil {
+	if _, err := r.s.worktreeRuntime().CollectLane(run, control, metaDir, id, id, path, true, r.s.residueSweepPolicy()); err == nil {
 		t.Fatal("collectLane returned nil after a failed branch probe; want the deleting-branch error")
 	}
 	if _, scErr := worktree.ReadSidecar(metaDir, id); scErr != nil {
@@ -1132,11 +1121,11 @@ func TestLaneResidueSweepSkipsOwnerLivenessProbes(t *testing.T) {
 
 	// The residue sweep's own call: the same snapshot, runner, listing, metaDir
 	// and policy runLaneResidueSweep passes collectRegisteredLanes.
-	st := r.s.worktreeStateSnapshot()
+	st := r.s.worktreeRuntime().ResolveState(false)
 	if st.Env == nil || st.MainRepoRoot == "" || st.RecordsRoot == "" {
 		t.Fatalf("worktree state snapshot unusable: %+v", st)
 	}
-	run, control, done, err := r.s.worktreeControlRun(t.Context(), st.MainRepoRoot)
+	run, control, done, err := r.s.worktreeRuntime().ControlRun(t.Context(), st.MainRepoRoot)
 	if err != nil {
 		t.Fatalf("control run: %v", err)
 	}
@@ -1147,7 +1136,7 @@ func TestLaneResidueSweepSkipsOwnerLivenessProbes(t *testing.T) {
 		t.Fatalf("list worktrees: %v", err)
 	}
 	managed := owned.Entries(worktree.ParsePorcelain(out))
-	removed, skipped, _ := r.s.collectRegisteredLanes(t.Context(), run, control, managed, owned.MetaDir, r.s.residueSweepPolicy())
+	removed, skipped, _ := r.s.worktreeRuntime().CollectRegisteredLanes(t.Context(), run, control, managed, owned.MetaDir, r.s.residueSweepPolicy(), r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 
 	var entry *WorktreeSweepEntry
 	for i := range skipped {
@@ -1323,7 +1312,7 @@ func TestWorktreeSweep_SidecarDeleteFailureIsAnError(t *testing.T) {
 				return errors.New("scripted sidecar delete failure")
 			}})
 
-			if _, err := h.s.worktreeSweep(context.Background(), 0); err == nil {
+			if _, err := h.s.worktreeRuntime().Sweep(context.Background(), 0, h.s.worktree.Seams.BeforeStrandedMarkerRelease); err == nil {
 				t.Fatal("sweep accepted a failed sidecar delete")
 			}
 		})
@@ -1746,7 +1735,7 @@ func TestWorktreeSweep_CancelReachesSweeps(t *testing.T) {
 		}
 	}
 
-	if _, err := r.s.worktreeSweep(ctx, 0); err != nil {
+	if _, err := r.s.worktreeRuntime().Sweep(ctx, 0, r.s.worktree.Seams.BeforeStrandedMarkerRelease); err != nil {
 		t.Fatalf("prune: %v", err)
 	}
 	if _, statErr := os.Stat(path); statErr != nil {
@@ -1840,7 +1829,7 @@ func TestP3Sweep_CollectsUnlockedMergedForeignLanePastGrace(t *testing.T) {
 	r.commitAndFastForwardMerge(t, id, path)
 	r.ageBeyondGrace(t, id)
 
-	r.s.runLaneResidueSweep(context.Background())
+	r.s.worktreeRuntime().RunLaneResidueSweep(context.Background(), r.s.residueSweepPolicy(), r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 
 	if r.lanePresent(path) {
 		t.Error("merged unlocked foreign lane past grace was not collected")
@@ -1861,7 +1850,7 @@ func TestP3Sweep_UnchangedForeignLaneCollected(t *testing.T) {
 	id, path := r.seedForeignUnlockedLane(t)
 	r.ageBeyondGrace(t, id, path)
 
-	r.s.runLaneResidueSweep(context.Background())
+	r.s.worktreeRuntime().RunLaneResidueSweep(context.Background(), r.s.residueSweepPolicy(), r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 
 	if r.lanePresent(path) {
 		t.Error("unchanged unlocked foreign lane past grace was not collected")
@@ -1877,7 +1866,7 @@ func TestP3Sweep_WithinGraceSkipped(t *testing.T) {
 	// Unlocked and unchanged, so collectible on every rung BUT grace. No
 	// ageBeyondGrace: the sidecar mtime is fresh (< laneGrace).
 
-	r.s.runLaneResidueSweep(context.Background())
+	r.s.worktreeRuntime().RunLaneResidueSweep(context.Background(), r.s.residueSweepPolicy(), r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 
 	if !r.lanePresent(path) {
 		t.Error("within-grace lane was collected; grace must protect the hand-off window")
@@ -1897,7 +1886,7 @@ func TestP3Sweep_LockedLaneSkipped(t *testing.T) {
 	// Re-lock it (foreign occupancy) — P3 collects UNLOCKED lanes only.
 	r.setLaneLock(t, path, "evener:sess:other")
 
-	r.s.runLaneResidueSweep(context.Background())
+	r.s.worktreeRuntime().RunLaneResidueSweep(context.Background(), r.s.residueSweepPolicy(), r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 
 	if !r.lanePresent(path) {
 		t.Error("locked lane was collected; P3 must skip any locked lane")
@@ -1928,7 +1917,7 @@ func TestP3Sweep_CherryOnlyMergedNeverCollected(t *testing.T) {
 	wtGit(t, r.mainRoot, "cherry-pick", laneTip)
 	r.ageBeyondGrace(t, id)
 
-	r.s.runLaneResidueSweep(context.Background())
+	r.s.worktreeRuntime().RunLaneResidueSweep(context.Background(), r.s.residueSweepPolicy(), r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 
 	if !r.lanePresent(path) {
 		t.Error("cherry-only-merged lane wrongly collected by P3")
@@ -1946,7 +1935,7 @@ func TestP3Sweep_ManagedNonDelegateUntouched(t *testing.T) {
 	path := r.addManagedLane(t, "managed-lane") // unchanged, unlocked, no DelegateID
 	r.ageBeyondGrace(t, "managed-lane", path)
 
-	r.s.runLaneResidueSweep(context.Background())
+	r.s.worktreeRuntime().RunLaneResidueSweep(context.Background(), r.s.residueSweepPolicy(), r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 
 	if !r.lanePresent(path) {
 		t.Error("managed non-delegate worktree collected by P3; delegate lanes only")
@@ -1967,7 +1956,7 @@ func TestP3Sweep_OwnStableClosureForeignStateAbsent(t *testing.T) {
 	foreignID, foreignPath := r.seedForeignUnlockedLane(t)
 	r.ageBeyondGrace(t, foreignID, foreignPath)
 
-	r.s.runLaneResidueSweep(context.Background())
+	r.s.worktreeRuntime().RunLaneResidueSweep(context.Background(), r.s.residueSweepPolicy(), r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 
 	if r.lanePresent(ownPath) {
 		t.Error("own unlocked unchanged lane past grace not collected")
@@ -1999,7 +1988,7 @@ func TestP3Sweep_OrphanBranchAndSidecarReclaimed(t *testing.T) {
 	r.ageBeyondGrace(t, id, path)
 	r.removeLane(t, path)
 
-	r.s.runLaneResidueSweep(context.Background())
+	r.s.worktreeRuntime().RunLaneResidueSweep(context.Background(), r.s.residueSweepPolicy(), r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 
 	if r.branchExists(t, id) {
 		t.Error("orphan branch not reclaimed by the sweep-2 arm")
@@ -2020,7 +2009,7 @@ func TestP3Sweep_OverBudgetSkipsAndReports(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // budget already spent
 
-	budgetHit := r.s.runLaneResidueSweep(ctx)
+	budgetHit := r.s.worktreeRuntime().RunLaneResidueSweep(ctx, r.s.residueSweepPolicy(), r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 
 	if !budgetHit {
 		t.Error("expired-budget sweep did not report a budget hit")
@@ -2092,7 +2081,7 @@ func TestP3Sweep_TwoConcurrentPassesCollectOnce(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 2 {
 		wg.Go(func() {
-			r.s.runLaneResidueSweep(context.Background())
+			r.s.worktreeRuntime().RunLaneResidueSweep(context.Background(), r.s.residueSweepPolicy(), r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 		})
 	}
 	wg.Wait()
@@ -2127,13 +2116,13 @@ func TestP3CollectLane_ConcurrentWinnerCompletesRemoval(t *testing.T) {
 		return next(args...)
 	})
 
-	run, control, done, err := r.s.worktreeControlRun(context.Background(), r.mainRoot)
+	run, control, done, err := r.s.worktreeRuntime().ControlRun(context.Background(), r.mainRoot)
 	if err != nil {
 		t.Fatalf("worktreeControlRun: %v", err)
 	}
 	defer done()
 	metaDir := laneMetaDir(t, r.s, id, path)
-	if _, err := r.s.collectLane(run, control, metaDir, id, id, path, true, r.s.residueSweepPolicy()); err != nil {
+	if _, err := r.s.worktreeRuntime().CollectLane(run, control, metaDir, id, id, path, true, r.s.residueSweepPolicy()); err != nil {
 		t.Fatalf("collectLane after concurrent removal: %v", err)
 	}
 
@@ -2170,7 +2159,7 @@ func TestP3Sweep_Sweep2CollectsSweep1BranchFailure(t *testing.T) {
 		return next(args...)
 	})
 
-	r.s.runLaneResidueSweep(context.Background())
+	r.s.worktreeRuntime().RunLaneResidueSweep(context.Background(), r.s.residueSweepPolicy(), r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 
 	if r.lanePresent(path) {
 		t.Error("lane survived one-shot branch-delete failure")

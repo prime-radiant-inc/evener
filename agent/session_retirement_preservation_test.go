@@ -668,7 +668,7 @@ func (f *retirementPreservationFixture) foreignSweep() {
 	f.repo.ageBeyondGrace(f.t, seedDelegateID)
 
 	foreign := newRetirementForeignSession(f.t, f.repo)
-	foreign.runLaneResidueSweep(context.Background())
+	foreign.worktreeRuntime().RunLaneResidueSweep(context.Background(), foreign.residueSweepPolicy(), foreign.worktree.Seams.BeforeStrandedMarkerRelease)
 
 	if f.repo.lanePresent(seedPath) {
 		f.t.Error("the intervening foreign sweep did not collect a collectible foreign lane")

@@ -389,7 +389,7 @@ func TestWirePrefixSurvivesEnvSwapModelSwitchBackAndRootFork(t *testing.T) {
 	})
 	sess, client, profile, dir := pxDial(t, "openai", "openai/gpt-5.4", pxOpenAI(w), withEnvironmentSnapshot(), withDir(repoA))
 	pxTurn(t, sess, "first ask")
-	swRes, err := sess.worktreeSwitchByPath(tripwireCtx(t), repoB)
+	swRes, err := sess.worktreeRuntime().SwitchByPath(tripwireCtx(t), repoB)
 	pxMust(t, err)
 	pxTurn(t, sess, "second ask")
 	pxMust(t, sess.SetModel("", "openai/gpt-5.5"))

@@ -1307,7 +1307,7 @@ func DefManageWorktree() llm.ToolDefinition {
 // rootOnlyWorktreeTools), so the schema exposes only the dispose operation —
 // retiring its OWN sub-delegates' lanes. The registry can add or remove only
 // whole tools, not individual operations, so the handler enforces the same
-// restriction in-line (session_tools_worktree.go).
+// restriction in-line (session_worktree.go / delegate_dispatch.go).
 func DefManageWorktreeDisposeOnly() llm.ToolDefinition {
 	desc := "Dispose one of your own delegates' isolation worktree lanes by `id`: unlocks, removes worktree, deletes branch (kept with `keep_branch`), and permanently ends the delegate."
 	return llm.ToolDefinition{

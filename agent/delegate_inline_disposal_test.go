@@ -951,7 +951,7 @@ func TestDisposeKeepBranch_HalfRemovedBranchCheckFailureDeletesNothing(t *testin
 		t.Fatal(err)
 	}
 
-	_, err := s.keepHalfRemovedBranch(run, execenv.NewLocalExecutionEnvironment(t.TempDir()), lane, metaDir)
+	_, err := s.worktreeRuntime().KeepHalfRemovedBranch(run, execenv.NewLocalExecutionEnvironment(t.TempDir()), lane.toWorktree(), metaDir)
 	if !errors.Is(err, failure) {
 		t.Errorf("err = %v, want the git failure", err)
 	}
@@ -1078,7 +1078,7 @@ func TestDelegateLaneBranchCanary_UnresolvedBranchLeavesLaneForSweep(t *testing.
 	}
 	st := entry.LockState(r.s.id, id)
 
-	outcome, _ := r.s.disposeUnchangedLaneMechanics(run, controlEnv, st, isolationLane{delegateID: id, path: lanePath}, metaDir, downgradeUnlockKeep, false)
+	outcome, _ := r.s.worktreeRuntime().DisposeUnchangedLaneMechanics(run, controlEnv, st, worktree.IsolationLane{DelegateID: id, Path: lanePath}, metaDir, downgradeUnlockKeep, false, r.s.worktree.Seams.DisposeBeforeRemove)
 
 	if outcome != laneDeclined {
 		t.Fatalf("outcome = %v, want laneDeclined (nothing touched)", outcome)
@@ -1129,7 +1129,7 @@ func TestDelegateLaneBranchCanary_LegacySidecarFallsBackToName(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
 	id, lanePath, _ := r.seedStableIsolationLaneOpts(t, "")
-	if err := r.s.updateWorktreeSidecar(r.metaDir(t, r.canonicalMain(t)), id, func(sc *worktree.Sidecar) { sc.Branch = "" }); err != nil {
+	if err := r.s.worktreeRuntime().UpdateSidecar(r.metaDir(t, r.canonicalMain(t)), id, func(sc *worktree.Sidecar) { sc.Branch = "" }); err != nil {
 		t.Fatalf("strip the sidecar's branch: %v", err)
 	}
 
@@ -1225,7 +1225,7 @@ func TestDelegateLaneBranchCanary_P3ResidueSweepCollectsNamedBranch(t *testing.T
 	id, lanePath, _ := r.seedForeignUnlockedLaneOnBranch(t, canaryLaneBranch)
 	r.ageBeyondGrace(t, id)
 
-	r.s.runLaneResidueSweep(context.Background())
+	r.s.worktreeRuntime().RunLaneResidueSweep(context.Background(), r.s.residueSweepPolicy(), r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 
 	assertCanaryLaneGone(t, r, id, lanePath)
 }
@@ -1335,7 +1335,7 @@ func TestDelegateLaneBranchCanary_HalfRemovedUnresolvedBranchRefuses(t *testing.
 
 	// lanePresent=false selects the half-removed arm; that arm never touches
 	// the worktree, so the lane's physical presence does not matter to it.
-	_, err := r.s.disposeStableExecute(context.Background(), run, controlEnv, delegateWorktreeSnapshot{delegateID: id}, lanePath, metaDir, "", nil, false, worktree.Unlocked, worktree.DisposeOptions{}, false)
+	_, err := r.s.disposeStableExecute(context.Background(), r.s.worktreeRuntime(), run, controlEnv, delegateWorktreeSnapshot{delegateID: id}, lanePath, metaDir, "", nil, false, worktree.Unlocked, worktree.DisposeOptions{}, false)
 	if err == nil || !strings.Contains(err.Error(), "branch was never resolved") {
 		t.Fatalf("half-removed disposal with an unresolved branch: err = %v, want the unresolved-branch refusal", err)
 	}
@@ -2035,7 +2035,7 @@ func TestLaneAheadCountIncludesBranchCommitsNotCheckedOut(t *testing.T) {
 	t.Run("list", func(t *testing.T) {
 		r := newWorktreeRepo(t)
 		delegateID, _ := r.seedOffHeadLane(t, false)
-		res, err := r.s.worktreeList(context.Background())
+		res, err := r.s.worktreeRuntime().List(context.Background())
 		if err != nil {
 			t.Fatalf("list: %v", err)
 		}
@@ -2079,7 +2079,7 @@ func TestLaneBranchCommitsSurviveCollectorsWhenHeadIsAtBase(t *testing.T) {
 		}},
 		{name: "residue sweep", foreign: true, collect: func(t *testing.T, r *wtRepo, delegateID, _ string) {
 			r.ageBeyondGrace(t, delegateID)
-			r.s.runLaneResidueSweep(context.Background())
+			r.s.worktreeRuntime().RunLaneResidueSweep(context.Background(), r.s.residueSweepPolicy(), r.s.worktree.Seams.BeforeStrandedMarkerRelease)
 		}},
 		{name: "sweep", foreign: true, collect: func(t *testing.T, r *wtRepo, _, _ string) {
 			if _, err := r.sweepOp(t); err != nil {
