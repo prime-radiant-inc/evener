@@ -74,5 +74,5 @@ keep the key and drop retention. Check the resolved capabilities on
 each attempt before inferring what reached the provider. A stable key
 alone cannot guarantee a cache hit.
 
-See the [session request tests](../../agent/session_openai_prompt_cache_test.go)
+See the [session request tests](../../agent/session_provider_errors_test.go)
 and [doctor command reference](../../cmd/evener-doctor/README.md).
