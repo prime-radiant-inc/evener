@@ -24,6 +24,7 @@ import { editorCursor, replaceEditorText } from "../testing/editor";
 import { installMobileViewport } from "../testing/mobileViewport";
 import { requestComposerFocus } from "./composerFocus";
 import {
+  acceptTurnStart,
   Composer,
   currentWorkEvener,
   foldStatusFrame,
@@ -37,7 +38,7 @@ import {
   submitButton,
   textarea,
 } from "./composerTestUtils";
-import { submitTooltipLabel } from "./controlTooltips";
+import { STEER_RECOVERY_FENCED_REASON, steerTooltipLabel, submitTooltipLabel } from "./controlTooltips";
 import { draftStorageKey, readComposerDraft, writeComposerDraft } from "./draft";
 import { flushPendingTurnsProjectionForTests } from "./queue/testing/flushPendingTurnsProjection";
 import { consumeQuoteInsert, requestQuoteInsert, useQuoteInsertRequest } from "./quoteInsert";
@@ -1252,7 +1253,7 @@ test("each control's spoken name is its bare verb - no chord glyphs in the name 
 
 // The boxed <kbd> runs are gone from inside the buttons - three nested boxes
 // dominated the button they annotated. The chord still has to be DISCOVERABLE,
-// which is what each button's Tooltip is for: controlTooltips.test.ts pins
+// which is what each button's Tooltip is for: the tooltip label tables below pin
 // every label, and the hover tests below prove a label reaches its bubble.
 test("no button renders a chord hint inside itself", async () => {
   await mountComposer("ref_a", {
@@ -1335,7 +1336,7 @@ test("with nothing running, Send is the primary, sends now, and there is no Stee
 // The label is stable across states even though the ROUTE isn't: a mid-turn
 // Send queues (turn/queue, proven by the routing tests below) but still reads
 // "Send", because the change is one of timing, not of verb. The tooltip is
-// where the timing is spelled out (controlTooltips.test.ts).
+// where the timing is spelled out (see the tooltip label tables below).
 test("Send keeps its label while a turn runs", async () => {
   const idle = await mountComposerWithHandle("ref_idle", { status: { type: "idle" } });
   const idleLabel = submitButton().getAttribute("aria-label");
@@ -1355,10 +1356,7 @@ test("Send keeps its label while a turn runs", async () => {
 test("idle session: submit posts turn/start with the composer text", async () => {
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a", { status: { type: "idle" } });
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
 
   await user.type(textarea(), "ha");
   expect(submitButton().disabled).toBe(false);
@@ -1368,3 +1366,30 @@ test("idle session: submit posts turn/start with the composer text", async () =>
   const call = fake.calls.find((c) => c.method === "turn/start");
   expect(call?.params).toMatchObject({ ref: "ref_a", input: [{ type: "text", text: "ha" }] });
 });
+
+// --- control tooltip labels ------------------------------------------------
+
+const tooltipModWord = /Mac|iPhone|iPad|iPod/.test(window.navigator.platform) ? "⌘" : "Ctrl";
+
+test.each([
+  { canQueue: false, enterToSend: false, label: `Send now · ${tooltipModWord}+Enter` },
+  { canQueue: true, enterToSend: false, label: `Queue until the agent stops · ${tooltipModWord}+Enter` },
+  { canQueue: false, enterToSend: true, label: "Send now · Enter" },
+  { canQueue: true, enterToSend: true, label: "Queue until the agent stops · Enter" },
+])("the Send tooltip for canQueue=$canQueue enterToSend=$enterToSend", ({ canQueue, enterToSend, label }) => {
+  expect(submitTooltipLabel({ canQueue, enterToSend })).toBe(label);
+});
+
+test.each([
+  { recoveryFenced: false, enterToSend: false, label: "Interrupt and redirect now · Shift+Enter" },
+  { recoveryFenced: false, enterToSend: true, label: "Interrupt and redirect now" },
+  { recoveryFenced: false, enterToSend: false, foreignHarness: true, label: "Sends when this turn ends · Shift+Enter" },
+  { recoveryFenced: false, enterToSend: true, foreignHarness: true, label: "Sends when this turn ends" },
+  { recoveryFenced: true, enterToSend: false, label: STEER_RECOVERY_FENCED_REASON },
+  { recoveryFenced: true, enterToSend: true, label: STEER_RECOVERY_FENCED_REASON },
+])(
+  "the Steer tooltip for recoveryFenced=$recoveryFenced enterToSend=$enterToSend foreignHarness=$foreignHarness",
+  ({ recoveryFenced, enterToSend, foreignHarness, label }) => {
+    expect(steerTooltipLabel({ recoveryFenced, enterToSend, foreignHarness })).toBe(label);
+  },
+);

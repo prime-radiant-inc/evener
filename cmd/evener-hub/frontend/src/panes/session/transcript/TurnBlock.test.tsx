@@ -15,6 +15,7 @@ import { documentPaneState, resetWorkspaceStoreForTests, workspaceStore } from "
 import { transcriptDisplayStore } from "../../../stores/transcriptDisplay";
 import { createTranscriptRenderContext, TranscriptRenderProvider } from "../../../transcriptDisplay/renderContext";
 import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
+import { exchangeOpenersFor } from "./exchangeOpeners";
 import { isItemLive, ProjectedIntentGroup } from "./TurnBlock";
 import { TurnBlock } from "./TurnBlockTestUtils";
 import { type ItemRenderProps, ignoringTurn, itemRendererFor, registerItemRenderer } from "./types";
@@ -1600,4 +1601,74 @@ test("a served root arriving after the write row mounted adds Open beside withou
 
   rerender(view(initial));
   expect(screen.queryByRole("button", { name: /open beside/i })).toBeNull();
+});
+
+// --- exchangeOpenersFor ----------------------------------------------------
+
+test.each([
+  {
+    name: "first agent message after a user message opens the agent's exchange half",
+    turns: [
+      [
+        "t1",
+        [
+          ["u1", "userMessage"],
+          ["a1", "agentMessage"],
+          ["a2", "agentMessage"],
+        ],
+      ],
+    ],
+    expected: ["a1"],
+  },
+  {
+    name: "queued user messages: the opener is still the first agent reply",
+    turns: [
+      ["t1", [["u1", "userMessage"]]],
+      [
+        "t2",
+        [
+          ["u2", "userMessage"],
+          ["a1", "agentMessage"],
+        ],
+      ],
+    ],
+    expected: ["a1"],
+  },
+  {
+    name: "agent messages before any user message open nothing",
+    turns: [["t1", [["a1", "agentMessage"]]]],
+    expected: [],
+  },
+  {
+    name: "each new exchange gets its own opener, across turns",
+    turns: [
+      [
+        "t1",
+        [
+          ["u1", "userMessage"],
+          ["a1", "agentMessage"],
+        ],
+      ],
+      ["t2", [["a2", "agentMessage"]]],
+      ["t3", [["u2", "userMessage"]]],
+      [
+        "t4",
+        [
+          ["a3", "agentMessage"],
+          ["a4", "agentMessage"],
+        ],
+      ],
+    ],
+    expected: ["a1", "a3"],
+  },
+] as const)("exchangeOpenersFor: $name", ({ turns, expected }) => {
+  const models = turns.map(
+    ([id, items]) =>
+      ({
+        id,
+        status: "completed",
+        items: items.map(([itemId, type]) => ({ id: itemId, type, text: itemId, status: "completed" })),
+      }) as unknown as TurnModel,
+  );
+  expect([...exchangeOpenersFor(models)]).toEqual([...expected]);
 });

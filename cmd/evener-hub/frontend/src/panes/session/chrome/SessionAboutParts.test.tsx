@@ -1,8 +1,9 @@
 import type { ThreadModel } from "@evener/appwire-client";
 import { render, screen, within } from "@testing-library/react";
 import { expect, test } from "vitest";
-import { ALL_CAPABILITIES } from "../../../threadTestUtils";
+import { testThreadModel } from "../../../threadTestUtils";
 import { PropertyList } from "../../../widgets";
+import { formatTimestamp } from "./detailsAccounting";
 import {
   SESSION_ABOUT_GROUP_CLASS,
   SessionAboutGroup,
@@ -25,42 +26,17 @@ const ROW_VALUE = "sentinel-row-value";
 
 // A live session carrying every accounting figure SessionUsageGroup reads.
 function usageModel(overrides: Partial<ThreadModel> = {}): ThreadModel {
-  const { jobsTreeRevision = null, ...rest } = overrides;
-  return {
+  return testThreadModel({
     ref: "local:033uaztQj6XPP6eF7pS0OW",
     threadId: "033uaztQj6XPP6eF7pS0OW",
-    name: "",
-    status: { type: "idle" },
-    modelProvider: "anthropic",
-    model: "claude",
-    visionModel: "",
-    askPending: false,
-    awaitingAnswer: false,
-    pendingEscalations: [],
-    turns: [],
-    queue: null,
-    tasks: null,
-    jobsUpdatedAt: null,
-    lastFrameAt: 0,
-    capabilities: ALL_CAPABILITIES,
-    goal: null,
-    humanNote: "",
-    agentNote: "",
-    sessionUrls: [],
     contextUsed: 42_000,
     contextWindow: 100_000,
     contextPressure: 0.42,
-    contextAssumed: false,
-    compactionThreshold: 0,
     usage: { inputTokens: 100_000, outputTokens: 20_000 },
     cost: "~$1.00",
     workMillis: 4200,
-    reasoningEffortLevels: [],
-    supportsReasoning: false,
-    cwd: "/tmp/project",
-    ...rest,
-    jobsTreeRevision,
-  };
+    ...overrides,
+  });
 }
 
 function classesOf(element: Element): string[] {
@@ -372,4 +348,14 @@ test("SessionUsageGroup summaryOnly keeps the context ring and drops the account
   rerender(<SessionUsageGroup model={usageModel({ status: { type: "ended" } })} summaryOnly />);
   expect(container.childElementCount).toBe(0);
   expect(screen.queryByRole("region", { name: "Usage" })).toBeNull();
+});
+
+test("formatTimestamp renders an ISO instant in the reader's own locale", () => {
+  const iso = "2026-07-23T18:02:46.000Z";
+  expect(formatTimestamp(iso)).toBe(new Date(iso).toLocaleString());
+});
+
+test("formatTimestamp reports an unparseable instant as absent rather than 'Invalid Date'", () => {
+  expect(formatTimestamp("not-a-date")).toBeUndefined();
+  expect(formatTimestamp(undefined)).toBeUndefined();
 });

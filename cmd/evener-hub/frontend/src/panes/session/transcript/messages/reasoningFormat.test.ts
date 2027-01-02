@@ -11,56 +11,26 @@ import {
 } from "./reasoningFormat";
 
 // --- joinedReasoningParagraphs ---------------------------------------------
-// reasoningSummaries is string[][] - per summaryIndex chunk lists
-// (protocol/model.ts). Each index joins to one paragraph; empty (or
-// all-whitespace) paragraphs are dropped, matching the wave-4 scope's
-// "empty thoughts removed".
 
-test("undefined summaries yields no paragraphs", () => {
-  expect(joinedReasoningParagraphs(undefined)).toEqual([]);
-});
-
-test("an empty summaries array yields no paragraphs", () => {
-  expect(joinedReasoningParagraphs([])).toEqual([]);
-});
-
-test("joins each summaryIndex's chunks into one paragraph", () => {
-  expect(
-    joinedReasoningParagraphs([
+test.each([
+  { name: "undefined summaries", input: undefined, expected: [] },
+  { name: "empty summaries", input: [], expected: [] },
+  {
+    name: "joins each summaryIndex chunks",
+    input: [
       ["Hel", "lo "],
       ["wor", "ld"],
-    ]),
-  ).toEqual(["Hello ", "world"]);
+    ],
+    expected: ["Hello ", "world"],
+  },
+  { name: "drops empty paragraph", input: [["real content"], [], ["more"]], expected: ["real content", "more"] },
+  { name: "drops whitespace-only paragraph", input: [["real"], ["  ", "\n"]], expected: ["real"] },
+  { name: "all empty yields empty array", input: [[], ["   "]], expected: [] },
+])("joinedReasoningParagraphs: $name", ({ input, expected }) => {
+  expect(joinedReasoningParagraphs(input)).toEqual(expected);
 });
 
-test("drops a paragraph whose chunks join to an empty string", () => {
-  expect(joinedReasoningParagraphs([["real content"], [], ["more"]])).toEqual(["real content", "more"]);
-});
-
-test("drops a paragraph whose chunks join to all-whitespace", () => {
-  expect(joinedReasoningParagraphs([["real"], ["  ", "\n"]])).toEqual(["real"]);
-});
-
-test("all paragraphs empty yields an empty array (the whole thought is empty)", () => {
-  expect(joinedReasoningParagraphs([[], ["   "]])).toEqual([]);
-});
-
-// --- joinedReasoningParagraphs over LIVE chunk views -------------------------
-// item/reasoning/summaryTextDelta (per-summaryIndex reasoning chunks folded by
-// the reducer's now-deleted appendReasoningDelta) has no read-model
-// replacement: overlay/delta's single text/output field carries no
-// summaryIndex, and reasoningSummaries is now seeded once, from a settled
-// item's own wire text, never accumulated live (see wireItemToModel /
-// model.ts's doc comment). These tests build chunk views directly with
-// chunkview.ts's own appendChunk instead of folding through applyNotification
-// - the contract under test (joining live views must return text IDENTICAL
-// to joining the same chunks as plain arrays) is the view's own, not the
-// reducer's, so it still holds calling appendChunk straight.
-
-// Builds one chunk-view array per summary slot, each fed its own list of
-// deltas via chunkview.ts's appendChunk (the same O(1) view the reducer used
-// to produce). Returns them for joinedReasoningParagraphs to join.
-function foldLiveReasoning(deltas: string[][]): { summaries: string[][] | undefined } {
+function foldLiveReasoning(deltas: string[][]): { summaries: string[][] } {
   const summaries = deltas.map((chunks) => {
     let view: string[] | undefined;
     for (const delta of chunks) view = appendChunk(view, delta);
@@ -70,194 +40,158 @@ function foldLiveReasoning(deltas: string[][]): { summaries: string[][] | undefi
 }
 
 test("joinedReasoningParagraphs over live chunk views returns the same paragraphs as plain-array joins", () => {
-  // Fixture: deterministic chunk lists in the live wire's observed size range
-  // (2..40 chars, the token-flood harness's own bounds).
   const deltas = [buildFloodChunks(12, 7), buildFloodChunks(9, 11), buildFloodChunks(1, 13)];
   const { summaries } = foldLiveReasoning(deltas);
-  expect(summaries).toBeDefined();
-  // The fold really produced views, not plain arrays (otherwise this test
-  // would silently stop exercising the cache path it exists to pin).
-  for (const chunks of summaries ?? []) {
-    expect(chunkViewBackingForTests(chunks ?? [])).toBeDefined();
+  for (const chunks of summaries) {
+    expect(chunkViewBackingForTests(chunks)).toBeDefined();
   }
-  // The paragraphs joined from views are IDENTICAL to plain-array joins of
-  // the same chunk contents, summary slot by summary slot.
-  const expected = (summaries ?? []).map((chunks) => (chunks ?? []).join(""));
+  const expected = summaries.map((chunks) => chunks.join(""));
   expect(joinedReasoningParagraphs(summaries)).toEqual(expected);
 });
 
 test("joinedReasoningParagraphs drops empty live-view paragraphs exactly like plain ones", () => {
-  // Second summary joins to whitespace-only, so only the first survives -
-  // the same empty-thoughts rule the plain-array tests above pin, held to the
-  // view path. Plain counterpart: the same chunk CONTENTS as plain arrays.
   const deltas = [buildFloodChunks(5, 3), ["  ", "\n", "\t"]];
   const { summaries } = foldLiveReasoning(deltas);
-  expect(summaries).toBeDefined();
-  const plain = (summaries ?? []).map((chunks) => [...(chunks ?? [])]);
+  const plain = summaries.map((chunks) => [...chunks]);
   expect(joinedReasoningParagraphs(plain)).toEqual(joinedReasoningParagraphs(summaries));
   expect(joinedReasoningParagraphs(summaries)).toHaveLength(1);
 });
 
 // --- thoughtDurationMs -------------------------------------------------------
-// Computes from REAL timestamps only - never a client wall clock. The wire
-// pair (ItemModel.startedAt/completedAt) wins when present; otherwise falls
-// back to the client-observed arrival pair (ItemModel.observedStartedAt/
-// observedCompletedAt, stamped by the reducer - see model.ts's own comment).
-// Both absent (hydrated/historical items) yields no duration.
 
-test("undefined startedAt/completedAt yields no duration", () => {
-  expect(thoughtDurationMs(undefined, undefined)).toBeUndefined();
-  expect(thoughtDurationMs("2026-01-01T00:00:00.000Z", undefined)).toBeUndefined();
-  expect(thoughtDurationMs(undefined, "2026-01-01T00:00:00.000Z")).toBeUndefined();
-});
-
-test("an unparseable timestamp yields no duration rather than a garbage number", () => {
-  expect(thoughtDurationMs("not a date", "2026-01-01T00:00:00.000Z")).toBeUndefined();
-});
-
-test("preserves actual elapsed milliseconds from two real ISO timestamps", () => {
-  expect(thoughtDurationMs("2026-01-01T00:00:00.000Z", "2026-01-01T00:00:04.400Z")).toBe(4_400);
-  expect(thoughtDurationMs("2026-01-01T00:00:00.000Z", "2026-01-01T00:00:04.600Z")).toBe(4_600);
-});
-
-test("rejects impossible calendar timestamps while accepting leap days and offsets", () => {
-  expect(thoughtDurationMs("2026-02-30T00:00:00.000Z", "2026-03-03T00:00:00.000Z")).toBeUndefined();
-  expect(thoughtDurationMs("2026-13-01T00:00:00.000Z", "2026-01-02T00:00:00.000Z")).toBeUndefined();
-  expect(thoughtDurationMs("2024-02-29T00:00:00.000Z", "2024-03-01T00:00:00.000Z")).toBe(86_400_000);
-  expect(thoughtDurationMs("2026-01-01T00:00:00.000-05:00", "2026-01-01T01:00:00.000-05:00")).toBe(3_600_000);
-  expect(thoughtDurationMs("2026-01-01T00:00:00.12Z", "2026-01-01T00:00:01.123456Z")).toBe(1_003);
-});
-
-test("a sub-second elapsed span stays sub-second", () => {
-  expect(thoughtDurationMs("2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.200Z")).toBe(200);
-});
-
-test("neither wire nor observed pair present yields no duration", () => {
-  expect(thoughtDurationMs(undefined, undefined, undefined, undefined)).toBeUndefined();
-});
-
-test("falls back to the observed pair when the wire pair is absent", () => {
-  expect(thoughtDurationMs(undefined, undefined, "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:04.400Z")).toBe(4_400);
-});
-
-test("the wire pair wins when both the wire and observed pairs are present", () => {
-  expect(
-    thoughtDurationMs(
+test.each([
+  { name: "both undefined", args: [undefined, undefined], expected: undefined },
+  { name: "missing end", args: ["2026-01-01T00:00:00.000Z", undefined], expected: undefined },
+  { name: "missing start", args: [undefined, "2026-01-01T00:00:00.000Z"], expected: undefined },
+  { name: "unparseable start", args: ["not a date", "2026-01-01T00:00:00.000Z"], expected: undefined },
+  { name: "elapsed 4.4s", args: ["2026-01-01T00:00:00.000Z", "2026-01-01T00:00:04.400Z"], expected: 4_400 },
+  { name: "elapsed 4.6s", args: ["2026-01-01T00:00:00.000Z", "2026-01-01T00:00:04.600Z"], expected: 4_600 },
+  { name: "impossible Feb 30", args: ["2026-02-30T00:00:00.000Z", "2026-03-03T00:00:00.000Z"], expected: undefined },
+  { name: "impossible month 13", args: ["2026-13-01T00:00:00.000Z", "2026-01-02T00:00:00.000Z"], expected: undefined },
+  { name: "valid leap day", args: ["2024-02-29T00:00:00.000Z", "2024-03-01T00:00:00.000Z"], expected: 86_400_000 },
+  {
+    name: "timezone offset",
+    args: ["2026-01-01T00:00:00.000-05:00", "2026-01-01T01:00:00.000-05:00"],
+    expected: 3_600_000,
+  },
+  { name: "fractional seconds", args: ["2026-01-01T00:00:00.12Z", "2026-01-01T00:00:01.123456Z"], expected: 1_003 },
+  { name: "sub-second span", args: ["2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.200Z"], expected: 200 },
+  { name: "neither wire nor observed pair", args: [undefined, undefined, undefined, undefined], expected: undefined },
+  {
+    name: "falls back to observed pair",
+    args: [undefined, undefined, "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:04.400Z"],
+    expected: 4_400,
+  },
+  {
+    name: "wire pair wins over observed pair",
+    args: [
       "2026-01-01T00:00:00.000Z",
       "2026-01-01T00:00:10.000Z",
       "2026-01-01T00:00:00.000Z",
       "2026-01-01T00:00:02.000Z",
-    ),
-  ).toBe(10_000);
-});
+    ],
+    expected: 10_000,
+  },
+  { name: "backwards pair", args: ["2026-01-01T00:00:02.000Z", "2026-01-01T00:00:01.000Z"], expected: undefined },
+  { name: "exact zero boundary", args: ["2026-01-01T00:00:01.000Z", "2026-01-01T00:00:01.000Z"], expected: 0 },
+] as ReadonlyArray<{ name: string; args: Parameters<typeof thoughtDurationMs>; expected: number | undefined }>)(
+  "thoughtDurationMs: $name",
+  ({ args, expected }) => {
+    expect(thoughtDurationMs(...args)).toBe(expected);
+  },
+);
 
-test("a backwards timestamp pair is unavailable rather than a fabricated positive duration", () => {
-  expect(thoughtDurationMs("2026-01-01T00:00:02.000Z", "2026-01-01T00:00:01.000Z")).toBeUndefined();
-});
+// --- lastMeaningfulThoughtLine ---------------------------------------------
 
-test("the exact timestamp boundary remains an honest zero", () => {
-  expect(thoughtDurationMs("2026-01-01T00:00:01.000Z", "2026-01-01T00:00:01.000Z")).toBe(0);
-});
-
-test("lastMeaningfulThoughtLine returns empty when no paragraph has visible text", () => {
-  expect(lastMeaningfulThoughtLine(["", "  ", "\n\n"], 80)).toBe("");
-  expect(lastMeaningfulThoughtLine([], 80)).toBe("");
-});
-
-test("lastMeaningfulThoughtLine chooses the final nonblank line and trims it", () => {
-  expect(lastMeaningfulThoughtLine(["first line\nsecond line\n  ", "\nthird line"], 80)).toBe("third line");
-});
-
-test("lastMeaningfulThoughtLine clips only when the final line exceeds the bound", () => {
-  expect(lastMeaningfulThoughtLine(["first", "a very long final line"], 11)).toBe("a very long…");
-  expect(lastMeaningfulThoughtLine(["first", "short"], 11)).toBe("short");
-});
-
-test("lastMeaningfulThoughtLine clips without splitting Unicode code points", () => {
-  expect(lastMeaningfulThoughtLine([`a${"🙂".repeat(10)}`], 5)).toBe("a🙂🙂🙂🙂…");
-});
-
-test("lastMeaningfulThoughtLine removes only common Markdown decoration from the plain preview", () => {
-  expect(lastMeaningfulThoughtLine(["## plan", "- **ship** `it`"], 80)).toBe("ship it");
-});
-
-test("lastMeaningfulThoughtLine extracts readable Markdown without damaging identifiers", () => {
-  expect(lastMeaningfulThoughtLine(["__bold__ _em_"], 80)).toBe("bold em");
-  expect(lastMeaningfulThoughtLine(["![diagram](https://x/image_(1).png)"], 80)).toBe("diagram");
-  expect(lastMeaningfulThoughtLine(["[docs](https://x/path_(1)/docs)"], 80)).toBe("docs");
-  expect(lastMeaningfulThoughtLine(["> > - [ ] **task**"], 80)).toBe("task");
-  expect(lastMeaningfulThoughtLine(["> ## heading"], 80)).toBe("heading");
-  expect(lastMeaningfulThoughtLine(["## heading `code` ordinary_path_name"], 80)).toBe(
-    "heading code ordinary_path_name",
-  );
-});
-
-test("lastMeaningfulThoughtLine flattens Markdown inside image alt text", () => {
-  expect(lastMeaningfulThoughtLine(["![**diagram**](https://x)"], 80)).toBe("diagram");
+test.each([
+  { name: "blank paragraphs", paragraphs: ["", "  ", "\n\n"], limit: 80, expected: "" },
+  { name: "empty array", paragraphs: [], limit: 80, expected: "" },
+  {
+    name: "final nonblank trimmed",
+    paragraphs: ["first line\nsecond line\n  ", "\nthird line"],
+    limit: 80,
+    expected: "third line",
+  },
+  { name: "clips over bound", paragraphs: ["first", "a very long final line"], limit: 11, expected: "a very long…" },
+  { name: "keeps short line", paragraphs: ["first", "short"], limit: 11, expected: "short" },
+  {
+    name: "clips without splitting Unicode code points",
+    paragraphs: [`a${"🙂".repeat(10)}`],
+    limit: 5,
+    expected: "a🙂🙂🙂🙂…",
+  },
+  {
+    name: "strips common Markdown decoration",
+    paragraphs: ["## plan", "- **ship** `it`"],
+    limit: 80,
+    expected: "ship it",
+  },
+  { name: "underscore bold and em", paragraphs: ["__bold__ _em_"], limit: 80, expected: "bold em" },
+  { name: "image alt text", paragraphs: ["![diagram](https://x/image_(1).png)"], limit: 80, expected: "diagram" },
+  { name: "link label", paragraphs: ["[docs](https://x/path_(1)/docs)"], limit: 80, expected: "docs" },
+  { name: "blockquote task list", paragraphs: ["> > - [ ] **task**"], limit: 80, expected: "task" },
+  { name: "blockquote heading", paragraphs: ["> ## heading"], limit: 80, expected: "heading" },
+  {
+    name: "preserves snake_case identifiers",
+    paragraphs: ["## heading `code` ordinary_path_name"],
+    limit: 80,
+    expected: "heading code ordinary_path_name",
+  },
+  {
+    name: "flattens Markdown inside image alt text",
+    paragraphs: ["![**diagram**](https://x)"],
+    limit: 80,
+    expected: "diagram",
+  },
+])("lastMeaningfulThoughtLine: $name", ({ paragraphs, limit, expected }) => {
+  expect(lastMeaningfulThoughtLine(paragraphs, limit)).toBe(expected);
 });
 
 // --- segmentReasoningTrace ---------------------------------------------------
-// The expanded trace's step sections, built ONLY from structure the text
-// already carries - markdown headings, or (absent any heading) the paragraph
-// breaks joinedReasoningParagraphs already produced. No structure at all
-// stays one section, same as today's undivided render.
 
-test("no paragraphs yields no sections", () => {
-  expect(segmentReasoningTrace([])).toEqual([]);
-});
-
-test("segmentReasoningTrace drops a whitespace-only source", () => {
-  expect(segmentReasoningTrace(["   ", "\n\n", "  "])).toEqual([]);
-});
-
-test("a single paragraph with no heading has no internal boundary - stays one section", () => {
-  expect(segmentReasoningTrace(["just one plain thought, no structure"])).toEqual([
-    "just one plain thought, no structure",
-  ]);
-});
-
-test("multiple paragraphs with no heading anywhere: gated on heading structure only, so they stay one joined section (falls through to the single-document render)", () => {
-  expect(segmentReasoningTrace(["first thought", "second thought", "third thought"])).toEqual([
-    "first thought\n\nsecond thought\n\nthird thought",
-  ]);
-});
-
-test("a heading starting the very first paragraph: everything up to the next heading is one section, no empty preamble", () => {
-  expect(segmentReasoningTrace(["## Plan\n\nfigure it out"])).toEqual(["## Plan\n\nfigure it out"]);
-});
-
-test("text before the first heading becomes its own leading section", () => {
-  expect(segmentReasoningTrace(["intro text", "## Plan\n\nfigure it out"])).toEqual([
-    "intro text",
-    "## Plan\n\nfigure it out",
-  ]);
-});
-
-test("multiple headings each start a new section, running up to the next heading", () => {
-  expect(
-    segmentReasoningTrace(["## Survey\n\n- check a\n- check b", "## Decide\n\nship it", "## Verify\n\nrun the tests"]),
-  ).toEqual(["## Survey\n\n- check a\n- check b", "## Decide\n\nship it", "## Verify\n\nrun the tests"]);
-});
-
-test("heading structure wins over paragraph structure when both are present", () => {
-  // Two summaryIndex paragraphs, but only ONE heading inside the second: the
-  // heading boundary governs, not the paragraph break, so the first
-  // paragraph merges into the leading (headingless) section.
-  expect(segmentReasoningTrace(["intro", "middle", "## Plan\n\nfinish it"])).toEqual([
-    "intro\n\nmiddle",
-    "## Plan\n\nfinish it",
-  ]);
-});
-
-test("a section starting with an indented code block keeps its indentation (joinTokenRaw strips only leading newlines, never leading whitespace)", () => {
-  const paragraphs = ["    indented\n    code block", "## Heading\n\ntext"];
-  expect(segmentReasoningTrace(paragraphs)).toEqual(["    indented\n    code block", "## Heading\n\ntext"]);
-});
-
-test("a section reconstructed from heading structure reproduces the exact source markdown, not a rewritten form", () => {
-  const paragraphs = ["setup notes", "## Steps\n\n1. one\n2. two\n\nsome **bold** trailing prose"];
-  expect(segmentReasoningTrace(paragraphs)).toEqual([
-    "setup notes",
-    "## Steps\n\n1. one\n2. two\n\nsome **bold** trailing prose",
-  ]);
+test.each([
+  { name: "no paragraphs", input: [], expected: [] },
+  { name: "whitespace-only source", input: ["   ", "\n\n", "  "], expected: [] },
+  {
+    name: "single plain paragraph",
+    input: ["just one plain thought, no structure"],
+    expected: ["just one plain thought, no structure"],
+  },
+  {
+    name: "multiple plain paragraphs stay joined",
+    input: ["first thought", "second thought", "third thought"],
+    expected: ["first thought\n\nsecond thought\n\nthird thought"],
+  },
+  {
+    name: "heading at start creates no empty preamble",
+    input: ["## Plan\n\nfigure it out"],
+    expected: ["## Plan\n\nfigure it out"],
+  },
+  {
+    name: "text before first heading leads its own section",
+    input: ["intro text", "## Plan\n\nfigure it out"],
+    expected: ["intro text", "## Plan\n\nfigure it out"],
+  },
+  {
+    name: "multiple headings split sections",
+    input: ["## Survey\n\n- check a\n- check b", "## Decide\n\nship it", "## Verify\n\nrun the tests"],
+    expected: ["## Survey\n\n- check a\n- check b", "## Decide\n\nship it", "## Verify\n\nrun the tests"],
+  },
+  {
+    name: "heading wins over paragraph breaks",
+    input: ["intro", "middle", "## Plan\n\nfinish it"],
+    expected: ["intro\n\nmiddle", "## Plan\n\nfinish it"],
+  },
+  {
+    name: "indented code block keeps leading whitespace",
+    input: ["    indented\n    code block", "## Heading\n\ntext"],
+    expected: ["    indented\n    code block", "## Heading\n\ntext"],
+  },
+  {
+    name: "reconstructed section preserves source markdown",
+    input: ["setup notes", "## Steps\n\n1. one\n2. two\n\nsome **bold** trailing prose"],
+    expected: ["setup notes", "## Steps\n\n1. one\n2. two\n\nsome **bold** trailing prose"],
+  },
+])("segmentReasoningTrace: $name", ({ input, expected }) => {
+  expect(segmentReasoningTrace(input)).toEqual(expected);
 });

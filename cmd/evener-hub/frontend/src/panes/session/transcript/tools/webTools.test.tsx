@@ -1,12 +1,8 @@
 import { render, screen } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { toolRendererFor } from "../toolRenderers";
+import { toolItem as item } from "./toolTestUtils";
 import "./webTools";
-import type { ItemModel } from "@evener/appwire-client";
-
-function item(overrides: Partial<ItemModel> = {}): ItemModel {
-  return { id: "item_1", turnId: "turn_1", type: "commandExecution", text: "", ...overrides };
-}
 
 // --- web_fetch ----------------------------------------------------------
 // Ground truth (verified against agent/tool_web_fetch.go:172-183 and

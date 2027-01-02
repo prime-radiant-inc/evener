@@ -6,55 +6,19 @@ import { documentPaneState, resetWorkspaceStoreForTests, workspaceStore } from "
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
 import "../../../doc";
 import "../../index";
+import { testThreadModel } from "../../../../threadTestUtils";
+import { NO_CAPABILITIES } from "../transcriptTestUtils";
 import { AgentMessageItem } from "./AgentMessageItem";
 
-const thread: ThreadModel = {
+const thread: ThreadModel = testThreadModel({
   ref: "local:034MXwo6BpPH0QQCgdICSf",
   threadId: "034MXwo6BpPH0QQCgdICSf",
   name: "File links",
-  status: { type: "idle" },
   modelProvider: "",
   model: "",
-  visionModel: "",
-  askPending: false,
-  awaitingAnswer: false,
-  pendingEscalations: [],
-  turns: [],
-  queue: null,
-  tasks: null,
-  jobsUpdatedAt: null,
-  jobsTreeRevision: null,
-  lastFrameAt: 0,
-  capabilities: {
-    send: false,
-    steer: false,
-    interrupt: false,
-    compact: false,
-    clear: false,
-    forkFromTurn: false,
-    shutdown: false,
-    changeModel: false,
-    changeVisionModel: false,
-    queue: false,
-    goal: false,
-    sharedNotes: false,
-    rename: false,
-  },
-  goal: null,
-  humanNote: "",
-  agentNote: "",
-  sessionUrls: [],
-  contextUsed: 0,
-  contextWindow: 0,
-  contextPressure: 0,
-  contextAssumed: false,
-  compactionThreshold: 0,
-  usage: null,
-  workMillis: 0,
-  reasoningEffortLevels: [],
-  supportsReasoning: false,
+  capabilities: NO_CAPABILITIES,
   cwd: "/workspace/project",
-};
+});
 const path = "docs/superpowers/specs/2026-09-10-daemon-idle-retirement-design.md";
 const source = `[written **design**](${path})`;
 

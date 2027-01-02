@@ -1,8 +1,10 @@
-import type { ItemModel, ThreadCapabilities, ThreadModel, TurnModel } from "@evener/appwire-client";
+import type { ItemModel, ThreadModel, TurnModel } from "@evener/appwire-client";
 import { renderHook } from "@testing-library/react";
 import { createRef } from "react";
 import { onTestFinished, vi } from "vitest";
+import { testThreadModel } from "../../../../threadTestUtils";
 import type { VirtualListHandle } from "../../../../widgets/virtuallist";
+import { NO_CAPABILITIES } from "../transcriptTestUtils";
 import type { ScrollMetrics } from "./scrollMetrics";
 import { type UseTranscriptScrollOptions, useTranscriptScroll } from "./useTranscriptScroll";
 
@@ -18,58 +20,15 @@ export function turn(id: string, itemIds: string[], overrides: Partial<TurnModel
 
 // This suite exercises scroll behavior, not capability gating - every field
 // here is false/empty, a plausible-but-inert snapshot.
-const NO_CAPABILITIES: ThreadCapabilities = {
-  send: false,
-  steer: false,
-  interrupt: false,
-  compact: false,
-  clear: false,
-  forkFromTurn: false,
-  shutdown: false,
-  changeModel: false,
-  changeVisionModel: false,
-  queue: false,
-  goal: false,
-  sharedNotes: false,
-  rename: false,
-};
-
 export function model(turns: TurnModel[], overrides: Partial<ThreadModel> = {}): ThreadModel {
-  const { jobsTreeRevision = null, ...rest } = overrides;
-  return {
-    ref: "ref_a",
-    threadId: "thr_a",
+  return testThreadModel({
     name: "test",
-    status: { type: "idle" },
     modelProvider: "anthropic/claude",
     model: "anthropic/claude",
-    visionModel: "",
-    askPending: false,
-    awaitingAnswer: false,
-    turns,
-    queue: null,
-    tasks: null,
-    jobsUpdatedAt: null,
-    pendingEscalations: [],
-    lastFrameAt: 0,
     capabilities: NO_CAPABILITIES,
-    goal: null,
-    humanNote: "",
-    agentNote: "",
-    sessionUrls: [],
-    contextUsed: 0,
-    contextWindow: 0,
-    contextPressure: 0,
-    contextAssumed: false,
-    compactionThreshold: 0,
-    usage: null,
-    workMillis: 0,
-    reasoningEffortLevels: [],
-    supportsReasoning: false,
-    cwd: "/tmp/project",
-    ...rest,
-    jobsTreeRevision,
-  };
+    turns,
+    ...overrides,
+  });
 }
 
 // A fake VirtualListHandle: getScrollElement returns a real (bare) <div> so

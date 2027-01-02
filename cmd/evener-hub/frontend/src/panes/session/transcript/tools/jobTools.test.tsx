@@ -1,4 +1,4 @@
-import type { ActivityTree, EvenerDelegateInfo, ItemModel, TurnModel } from "@evener/appwire-client";
+import type { ActivityTree, EvenerDelegateInfo, TurnModel } from "@evener/appwire-client";
 import { buildEntityView } from "@evener/appwire-client";
 import { subagentWireStep } from "@evener/appwire-client/testing/subagentWireFixtures";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
@@ -8,6 +8,7 @@ import { resetThreadsStoreForTests } from "../../../../stores/threads";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
 import { ToolCallItem } from "../ToolCallItem";
 import { toolRendererFor } from "../toolRenderers";
+import { toolItem as item } from "./toolTestUtils";
 import "./jobTools";
 import "./jobWatch";
 import "./subagentModule";
@@ -25,10 +26,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
-
-function item(overrides: Partial<ItemModel> = {}): ItemModel {
-  return { id: "item_1", turnId: "turn_1", type: "commandExecution", text: "", ...overrides };
-}
 
 function jobEntityViews(ids: string[]) {
   const tree: ActivityTree = {

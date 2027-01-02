@@ -10,6 +10,7 @@ import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclo
 import { SUMMARY_ENTITY_JOB, summaryEntityView } from "./entityView.testFixture";
 import { ToolCallItem } from "./ToolCallItem";
 import { statedIntentOf, ToolRow, type ToolRowProps } from "./ToolRow";
+import { splitTrailingWord } from "./tailWord";
 import { registerToolRenderer, toolRendererFor } from "./toolRenderers";
 import { textAround } from "./transcriptTestUtils";
 // Exercise the real shell descriptor for the exit-code cases below.
@@ -1614,4 +1615,19 @@ test("a summaryLink URL embedding an entity id renders whole as one link, never 
   expect(summaryEl.querySelector('[data-testid="entity-trigger"]')).toBeNull();
   // ...and every character of the summary still renders exactly once.
   expect(summaryEl.textContent).toBe(summary);
+});
+
+// --- splitTrailingWord -----------------------------------------------------
+
+test.each([
+  ["List the directory", ["List the ", "directory"]],
+  ["Ran go test ./...", ["Ran go test ", "./..."]],
+  ["word", ["", "word"]],
+  ["", ["", ""]],
+  ["word ", ["", "word "]],
+  ["a  b", ["a  ", "b"]],
+  ["line one\nline two end", ["line one\nline two ", "end"]],
+  ["\nword", ["\n", "word"]],
+] as const)("splitTrailingWord(%j) => %j", (input, expected) => {
+  expect(splitTrailingWord(input)).toEqual(expected);
 });

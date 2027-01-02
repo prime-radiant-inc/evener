@@ -1,55 +1,24 @@
 import { type FilesSearchParams, type FilesSearchResponse, WireError } from "@evener/appwire-client";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { IDBFactory } from "fake-indexeddb";
-import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { appliedReceipt } from "../../../mutationReceiptTestUtils";
-import { resetWorkspaceStoreForTests } from "../../../shell/workspace";
-import { resetConnectionStoreForTests } from "../../../stores/connection";
-import { prefsStore, resetPrefsStoreForTests } from "../../../stores/prefs";
-import { resetThreadsStoreForTests } from "../../../stores/threads";
+import { prefsStore } from "../../../stores/prefs";
 import { ALL_CAPABILITIES as FULL_CAPABILITIES } from "../../../threadTestUtils";
-import { getToasts, resetToastStoreForTests } from "../../../widgets/toast/store";
+import { getToasts } from "../../../widgets/toast/store";
 import { pastePngInto, selectEditorText } from "../testing/editor";
 import { installMobileViewport } from "../testing/mobileViewport";
-import { resetAskDockStoreForTests } from "./askDock/askDockStore";
-import { resetComposerFocusStoreForTests } from "./composerFocus";
 import {
   installCanvasStubs,
+  installComposerSuite,
   mountComposerWithHandle,
   openedComposition,
   testThread,
   textarea,
 } from "./composerTestUtils";
 import { readComposerDraft, readComposerDraftSnapshot, writeComposerDraft } from "./draft";
-import { resetPendingTurnsStoreForTests } from "./queue/pendingTurnsStore";
-import { resetQuoteInsertStoreForTests } from "./quoteInsert";
 
-beforeAll(async () => {
-  await import("../index");
-});
-
-beforeEach(() => {
-  globalThis.indexedDB = new IDBFactory();
-  localStorage.clear();
-  resetPrefsStoreForTests();
-  resetConnectionStoreForTests();
-  resetThreadsStoreForTests();
-  resetWorkspaceStoreForTests();
-  resetPendingTurnsStoreForTests();
-  resetAskDockStoreForTests();
-  resetQuoteInsertStoreForTests();
-  resetComposerFocusStoreForTests();
-  resetToastStoreForTests();
-});
-
-afterEach(() => {
-  cleanup();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  vi.useRealTimers();
-  resetWorkspaceStoreForTests();
-});
+installComposerSuite();
 
 function fileMenu() {
   return screen.getByTestId("composer-file-menu");

@@ -20,41 +20,35 @@ import { deferred } from "@evener/appwire-client/testing/deferred";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
-import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
+import { IDBObjectStore } from "fake-indexeddb";
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { appliedReceipt } from "../../../mutationReceiptTestUtils";
 import { ClientProvider } from "../../../shell/clientContext";
 import { connectIPhoneHost } from "../../../shell/iPhoneHost";
 import { conversationPaneLifetime } from "../../../shell/paneLifetime";
 import { MOBILE_QUERY, resetMobileViewportForTests } from "../../../shell/useIsMobile";
 import { type OpenPaneRecord, resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
-import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
-import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
+import { connectionStore } from "../../../stores/connection";
 import { MutationOutboxIndexedDB } from "../../../stores/mutationOutboxIndexedDB";
 import { holdIndexedDBEvent, holdNextWriteTransaction } from "../../../stores/testing/stalledIndexedDB";
-import {
-  resetThreadsStoreForTests,
-  setMutationStorageForTests,
-  subscribeMutationPersistence,
-  threadsStore,
-} from "../../../stores/threads";
+import { setMutationStorageForTests, subscribeMutationPersistence, threadsStore } from "../../../stores/threads";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as FULL_CAPABILITIES } from "../../../threadTestUtils";
 import { Toast } from "../../../widgets";
-import { getToasts, resetToastStoreForTests } from "../../../widgets/toast/store";
+import { getToasts } from "../../../widgets/toast/store";
 import { toastKinds } from "../../../widgets/toast/toastTestUtils";
 import { settleActivityDiscovery } from "../testing/activityDiscovery";
 import { createTestComposerSource } from "../testing/composerSource";
 import { insertEditorTextAt, pastePngInto, replaceEditorText, selectEditorText } from "../testing/editor";
 import { installControlledImageEncoding } from "../testing/imageEncoding";
 import { PendingRowStack } from "../transcript/messages/PendingRowStack";
-import { askDockStore, resetAskDockStoreForTests } from "./askDock/askDockStore";
+import { askDockStore } from "./askDock/askDockStore";
 import { ackAskUserCall } from "./askDock/askDockTestUtils";
 import { Composer as ComposerView } from "./Composer";
-import { openedComposition, stampRecoveryOwner } from "./composerTestUtils";
+import { installComposerSuite, openedComposition, stampRecoveryOwner } from "./composerTestUtils";
 import { readComposerDraft, readDraft, writeComposerDraft } from "./draft";
 import { usePendingTurnEntries } from "./queue";
-import { resetPendingTurnsStoreForTests, subscribeComposerSubmissionCommitted } from "./queue/pendingTurnsStore";
+import { subscribeComposerSubmissionCommitted } from "./queue/pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "./queue/testing/flushPendingTurnsProjection";
 import {
   activeRecoveryIdsForTest,
@@ -122,9 +116,7 @@ class CommitObservedStorage extends MutationOutboxIndexedDB {
   }
 }
 
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
-});
+installComposerSuite();
 
 function testThread(ref: string, overrides: Partial<Thread> = {}): Thread {
   return {
@@ -211,24 +203,12 @@ function queuedThread(texts: string[], options: QueuedThreadOptions = {}): Parti
 }
 
 beforeEach(() => {
-  resetToastStoreForTests();
-  globalThis.indexedDB = new IDBFactory();
-  localStorage.clear();
-  resetConnectionStoreForTests();
-  resetThreadsStoreForTests();
-  resetPendingTurnsStoreForTests();
-  resetAskDockStoreForTests();
   resetMobileViewportForTests();
   resetQueueRowRestoreStoreForTests();
 });
 
 afterEach(() => {
-  cleanup();
-  resetWorkspaceStoreForTests();
   resetMobileViewportForTests();
-  vi.unstubAllGlobals();
-  vi.restoreAllMocks();
-  vi.useRealTimers();
 });
 
 function installMobileViewport(): void {

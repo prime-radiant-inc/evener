@@ -2,7 +2,7 @@
 
 import type { ThreadModel } from "@evener/appwire-client";
 import { expect, test } from "vitest";
-import { ALL_CAPABILITIES } from "../../../threadTestUtils";
+import { testThreadModel } from "../../../threadTestUtils";
 import { lastUserMessageText } from "./sessionActions";
 
 // lastUserMessageText backs the chrome-level "Fork" action: unlike the
@@ -18,39 +18,7 @@ import { lastUserMessageText } from "./sessionActions";
 // trip just to recover text the client already has.
 
 function model(turns: ThreadModel["turns"]): ThreadModel {
-  return {
-    ref: "ref_a",
-    threadId: "thr_a",
-    name: "",
-    status: { type: "idle" },
-    modelProvider: "anthropic",
-    model: "claude",
-    visionModel: "",
-    askPending: false,
-    awaitingAnswer: false,
-    pendingEscalations: [],
-    turns,
-    queue: null,
-    tasks: null,
-    jobsUpdatedAt: null,
-    jobsTreeRevision: null,
-    lastFrameAt: 0,
-    capabilities: ALL_CAPABILITIES,
-    goal: null,
-    humanNote: "",
-    agentNote: "",
-    sessionUrls: [],
-    contextUsed: 0,
-    contextWindow: 0,
-    contextPressure: 0,
-    contextAssumed: false,
-    compactionThreshold: 0,
-    usage: null,
-    workMillis: 0,
-    reasoningEffortLevels: [],
-    supportsReasoning: false,
-    cwd: "/tmp/project",
-  };
+  return testThreadModel({ turns });
 }
 
 test("undefined when the transcript has no turns at all", () => {

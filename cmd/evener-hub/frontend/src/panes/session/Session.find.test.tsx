@@ -4,74 +4,36 @@
 
 import type { Thread, ThreadHistoryItemsFetchResponse } from "@evener/appwire-client";
 import { callsTo } from "@evener/appwire-client/testing/fakeClient";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { resetActivitySidebarStoreForTests } from "../../shell/activitybar/activitySidebarStore";
 import { ClientProvider } from "../../shell/clientContext";
-import { resetMobileViewportForTests } from "../../shell/useIsMobile";
-import { resetWorkspaceStoreForTests, workspaceStore } from "../../shell/workspace";
+import { workspaceStore } from "../../shell/workspace";
 import { BODY_HYDRATOR_BATCH_MS } from "../../stores/bodyHydrator";
-import { resetConnectionStoreForTests } from "../../stores/connection";
-import { MutationOutboxIndexedDB } from "../../stores/mutationOutboxIndexedDB";
-import { resetNavigationStoreForTests } from "../../stores/navigation/store";
 import {
   outlineHydratorFor,
   resetOutlineTranscriptSyncForTests,
   setTranscriptCachePortForTests,
 } from "../../stores/outlineTranscriptSync";
-import { resetThreadsStoreForTests, setMutationStorageForTests, threadsStore } from "../../stores/threads";
+import { threadsStore } from "../../stores/threads";
 import { MemoryTranscriptCachePort } from "../../stores/transcriptCachePort";
 import { connectReadyFakeClient } from "../../testing/connectionTestUtils";
 import { resetDisclosureStoreForTests } from "../../widgets/disclosure/disclosureStore";
-import { resetAskDockStoreForTests } from "./composer/askDock/askDockStore";
-import { resetPendingTurnsStoreForTests } from "./composer/queue/pendingTurnsStore";
 import { FIND_CURRENT_ATTRIBUTE } from "./find/findMarks";
 import { requestFindInSession, resetFindRequestsForTests } from "./find/findRequest";
 import "./index";
-import { stubSessionSlots, testThread } from "./sessionTestUtils";
+import { installSessionSuite, testThread } from "./sessionTestUtils";
 import { CommittedSession as Session } from "./testing/CommittedSession";
-import { resetTranscriptPagingForTests } from "./transcript/useTranscript";
 import "./testing/editorGeometry";
 
-stubSessionSlots();
-
-// jsdom lays nothing out; a stubbed height is what makes the virtual list
-// render rows at all (see Session.test.tsx).
-const CONTAINER_HEIGHT = 500;
-let offsetHeightDescriptor: PropertyDescriptor | undefined;
+installSessionSuite();
 
 beforeEach(() => {
-  stubSessionSlots();
-  globalThis.indexedDB = new IDBFactory();
-  globalThis.IDBKeyRange = IDBKeyRange;
-  resetConnectionStoreForTests();
-  resetThreadsStoreForTests();
-  resetTranscriptPagingForTests();
-  resetAskDockStoreForTests();
-  resetNavigationStoreForTests();
-  resetActivitySidebarStoreForTests();
-  resetMobileViewportForTests();
   resetFindRequestsForTests();
   resetDisclosureStoreForTests();
-  setMutationStorageForTests(new MutationOutboxIndexedDB());
-  resetPendingTurnsStoreForTests();
-  localStorage.clear();
-  offsetHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
-  Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, value: CONTAINER_HEIGHT });
 });
 
 afterEach(() => {
-  cleanup();
-  resetPendingTurnsStoreForTests();
-  resetAskDockStoreForTests();
-  resetActivitySidebarStoreForTests();
-  resetMobileViewportForTests();
-  resetWorkspaceStoreForTests();
   vi.restoreAllMocks();
-  if (offsetHeightDescriptor) {
-    Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeightDescriptor);
-  }
 });
 
 function message(turnId: string, type: "userMessage" | "agentMessage", text: string) {

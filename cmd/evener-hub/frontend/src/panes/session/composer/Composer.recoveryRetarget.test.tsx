@@ -12,34 +12,25 @@ import { canceledEntries } from "@evener/appwire-client/state/mutation";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
-import { IDBFactory } from "fake-indexeddb";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { expect, test, vi } from "vitest";
 import { ClientProvider } from "../../../shell/clientContext";
-import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
-import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
+import { connectionStore } from "../../../stores/connection";
 import { MutationOutboxIndexedDB } from "../../../stores/mutationOutboxIndexedDB";
-import { resetThreadsStoreForTests, setMutationStorageForTests, threadsStore } from "../../../stores/threads";
+import { setMutationStorageForTests, threadsStore } from "../../../stores/threads";
 import { getToasts } from "../../../widgets/toast/store";
 import { createTestComposerSource } from "../testing/composerSource";
 import { replaceEditorText } from "../testing/editor";
 import { Composer } from "./Composer";
-import { notAcceptedError, seedRejectedRecovery, submitButton, textarea } from "./composerTestUtils";
-import { resetPendingTurnsStoreForTests } from "./queue/pendingTurnsStore";
+import {
+  installComposerSuite,
+  notAcceptedError,
+  seedRejectedRecovery,
+  submitButton,
+  textarea,
+} from "./composerTestUtils";
 import { flushPendingTurnsProjectionForTests } from "./queue/testing/flushPendingTurnsProjection";
 
-beforeEach(() => {
-  installLocalStorage(new MemoryStorage());
-  globalThis.indexedDB = new IDBFactory();
-  resetConnectionStoreForTests();
-  resetThreadsStoreForTests();
-  resetPendingTurnsStoreForTests();
-});
-
-afterEach(() => {
-  cleanup();
-  resetThreadsStoreForTests();
-  vi.restoreAllMocks();
-});
+installComposerSuite();
 
 const thread: Thread = {
   id: "thread-a",

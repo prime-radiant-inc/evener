@@ -1,13 +1,9 @@
 import { render, screen } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { toolRendererFor } from "../toolRenderers";
+import { toolItem as item } from "./toolTestUtils";
 import "./fsTools";
-import type { ItemModel } from "@evener/appwire-client";
 import { toolWireStep } from "@evener/appwire-client/testing/toolWireFixtures";
-
-function item(overrides: Partial<ItemModel> = {}): ItemModel {
-  return { id: "item_1", turnId: "turn_1", type: "commandExecution", text: "", ...overrides };
-}
 
 // --- read_file --------------------------------------------------------
 

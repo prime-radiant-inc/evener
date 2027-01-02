@@ -661,7 +661,7 @@ test("with enterToSend on, Shift+Enter is a literal newline and does not steer",
 // enterToSend on makes Shift+Enter a literal newline rather than a steer (see
 // handleKeyDown), so Steer's tooltip drops that chord and Send's names the bare
 // Enter that submits.
-// controlTooltips.test.ts pins every Send and Steer label; these hovers prove
+// Composer.controls.test.tsx pins every Send and Steer label; these hovers prove
 // the preference (and, mid-turn, Send's queue timing) reach each bubble.
 test("with enterToSend on, Steer's tooltip drops its chord and Send's names bare Enter", async () => {
   prefsStore.getState().setEnterToSend(true);

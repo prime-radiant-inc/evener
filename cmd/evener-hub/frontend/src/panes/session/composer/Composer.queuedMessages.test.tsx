@@ -5,12 +5,11 @@ import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { nextMacrotask } from "@evener/appwire-client/testing/macrotask";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { IDBObjectStore } from "fake-indexeddb";
+import { expect, test, vi } from "vitest";
 import { appliedReceipt } from "../../../mutationReceiptTestUtils";
 import { ClientProvider } from "../../../shell/clientContext";
-import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
-import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
+import { connectionStore } from "../../../stores/connection";
 import { MutationOutboxIndexedDB } from "../../../stores/mutationOutboxIndexedDB";
 import { holdNextTransaction, holdNextWriteTransaction } from "../../../stores/testing/stalledIndexedDB";
 import {
@@ -28,26 +27,14 @@ import { PendingRowStack } from "../transcript/messages/PendingRowStack";
 import { arrayBufferToBase64 } from "./attachments/encodeImage";
 import { createAttachmentOperations } from "./attachments/useAttachments";
 import { Composer } from "./Composer";
+import { installComposerSuite } from "./composerTestUtils";
 import { readComposerDraftRevisionId, readDraft, writeComposerDraft } from "./draft";
-import { resetPendingTurnsStoreForTests } from "./queue/pendingTurnsStore";
 import {
   flushPendingTurnsProjectionForTests,
   outlastEmptyFlushRoundForTests,
 } from "./queue/testing/flushPendingTurnsProjection";
 
-beforeEach(() => {
-  installLocalStorage(new MemoryStorage());
-  globalThis.indexedDB = new IDBFactory();
-  resetConnectionStoreForTests();
-  resetThreadsStoreForTests();
-  resetPendingTurnsStoreForTests();
-});
-afterEach(() => {
-  cleanup();
-  resetThreadsStoreForTests();
-  vi.unstubAllGlobals();
-  vi.restoreAllMocks();
-});
+installComposerSuite();
 
 const thread: Thread = {
   id: "thread-a",

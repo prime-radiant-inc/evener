@@ -3,33 +3,29 @@ import type { InputItem } from "@evener/appwire-client";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { IDBFactory } from "fake-indexeddb";
 import { useLayoutEffect } from "react";
-import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { expect, test, vi } from "vitest";
 import { appliedReceipt } from "../../../mutationReceiptTestUtils";
-import { resetActivitySidebarStoreForTests } from "../../../shell/activitybar/activitySidebarStore";
 import { paletteStore } from "../../../shell/palette/paletteController";
-import { resetWorkspaceStoreForTests } from "../../../shell/workspace";
 import { useCommandCatalog } from "../../../stores/commandCatalog";
-import { resetConnectionStoreForTests } from "../../../stores/connection";
 import { MutationOutboxIndexedDB } from "../../../stores/mutationOutboxIndexedDB";
-import { prefsStore, resetPrefsStoreForTests } from "../../../stores/prefs";
-import { resetThreadsStoreForTests, setMutationStorageForTests, threadsStore } from "../../../stores/threads";
+import { prefsStore } from "../../../stores/prefs";
+import { setMutationStorageForTests, threadsStore } from "../../../stores/threads";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as FULL_CAPABILITIES } from "../../../threadTestUtils";
-import { getToasts, resetToastStoreForTests } from "../../../widgets/toast/store";
+import { getToasts } from "../../../widgets/toast/store";
 import { toastKinds } from "../../../widgets/toast/toastTestUtils";
 import { consumeFindRequest, useFindRequest } from "../find/findRequest";
 import { settleActivityDiscovery } from "../testing/activityDiscovery";
 import { createTestComposerSource } from "../testing/composerSource";
 import { editorCursor, pastePngInto, replaceEditorText, selectEditorText } from "../testing/editor";
 import { installControlledImageEncoding } from "../testing/imageEncoding";
-import { resetAskDockStoreForTests } from "./askDock/askDockStore";
-import { resetComposerFocusStoreForTests } from "./composerFocus";
 import {
+  acceptTurnStart,
   acpThread,
   Composer,
   installCanvasStubs,
+  installComposerSuite,
   mountComposer,
   mountComposerWithHandle,
   openedComposition,
@@ -44,51 +40,9 @@ import {
   textarea,
 } from "./composerTestUtils";
 import { readComposerDraft, writeComposerDraft } from "./draft";
-import { resetPendingTurnsStoreForTests } from "./queue/pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "./queue/testing/flushPendingTurnsProjection";
-import { resetQuoteInsertStoreForTests } from "./quoteInsert";
 
-beforeAll(async () => {
-  await import("../index");
-});
-
-beforeEach(() => {
-  globalThis.indexedDB = new IDBFactory();
-  localStorage.clear();
-  resetPrefsStoreForTests();
-  resetConnectionStoreForTests();
-  resetThreadsStoreForTests();
-  resetWorkspaceStoreForTests();
-  resetPendingTurnsStoreForTests();
-  // askDockStore reconciles reactively off threadsStore (registered once at
-  // module load - askDockStore.ts's own header comment), so its byRef map
-  // outlives resetThreadsStoreForTests() the same way the toast store
-  // outlives RTL's cleanup below: without this, a pending-ask batch minted
-  // for "ref_a" in one test would still be sitting there for the next
-  // test's own "ref_a" mount.
-  resetAskDockStoreForTests();
-  resetQuoteInsertStoreForTests();
-  resetComposerFocusStoreForTests();
-  // useCommandCatalog is module state the same way, and is entirely unused
-  // by every OTHER test in this file - only the slash-completion tests
-  // below ever populate it - so resetting it here is purely additive
-  // isolation, never a behavior change for the rest of the suite.
-  useCommandCatalog.setState(useCommandCatalog.getInitialState());
-  // The toast store is module state that outlives RTL's own cleanup, so a
-  // toast pushed by one test would otherwise still be in the next test's
-  // tree and make a getByText for the same message ambiguous.
-  resetToastStoreForTests();
-  paletteStore.setState({ open: false, query: "" });
-});
-
-afterEach(() => {
-  cleanup();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  vi.useRealTimers();
-  resetActivitySidebarStoreForTests();
-  resetWorkspaceStoreForTests();
-});
+installComposerSuite();
 
 // --- leading-"/" on an empty composer (product decision, SHOULD-FIX) -------
 //
@@ -397,10 +351,7 @@ test("skill completions keep indivisible chips in the sentence and submit both r
       },
     },
   });
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
 
   const editor = textarea();
   await user.type(editor, "Run /skill-1");
@@ -513,10 +464,7 @@ test.each([true, false])("explicit commands persist through remount and respect 
   cleanup();
   const fake = await mountComposer(ref, options);
   expect(textarea().querySelectorAll("[data-command-name]")).toHaveLength(1);
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
   await user.click(submitButton());
   await flushPendingTurnsProjectionForTests();
   if (supported) {
@@ -810,10 +758,7 @@ test("a leading skill that shares a builtin name remains message input", async (
   const fake = await mountComposer(ref, {
     evener: { ref, capabilities: { ...FULL_CAPABILITIES, skillInput: true }, queue: { revision: 0 } },
   });
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
   await user.click(submitButton());
   await flushPendingTurnsProjectionForTests();
   expect(fake.calls.find((call) => call.method === "turn/start")?.params).toMatchObject({
@@ -972,10 +917,7 @@ test("committing a plugin-sourced catalog entry inserts the QUALIFIED /plugin:na
 test("Enter commits the highlighted option and does NOT fall through to the composer's send routing", async () => {
   const user = userEvent.setup();
   const fake = await mountCatalogComposer("ref_slash9", { status: { type: "idle" } });
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
   const editor = textarea();
   await user.type(editor, "hi /rev"); // single match (review) - avoids the /reasoning-effort built-in collision on "re"
 
@@ -1241,10 +1183,7 @@ test("an unavailable /steer over an active recovery is refused without consuming
 test("an unknown /foo sends as a plain message - the escape hatch", async () => {
   const user = userEvent.setup();
   const fake = await mountComposer("ref_builtin_unknown", { status: { type: "idle" } });
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
 
   const editor = textarea();
   await user.type(editor, "/foo bar");
@@ -1261,10 +1200,7 @@ test("a plugin catalog command still sends as text - only BUILT-INS are intercep
   });
   const user = userEvent.setup();
   const fake = await mountComposer("ref_builtin_plugin", { status: { type: "idle" } });
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
 
   const editor = textarea();
   await user.type(editor, "/review please");
@@ -1281,10 +1217,7 @@ test("a message carrying an attachment is never read as a command invocation, ev
   const encoding = installControlledImageEncoding();
   const user = userEvent.setup();
   const fake = await mountComposer("ref_builtin_attachment", { status: { type: "idle" } });
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
 
   const editor = textarea();
   await user.type(editor, "/goal fix it ");

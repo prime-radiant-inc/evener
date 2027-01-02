@@ -1,12 +1,8 @@
-import {
-  type ItemModel,
-  SYSTEM_PRELUDE_TURN_ID,
-  type ThreadCapabilities,
-  type ThreadModel,
-  type TurnModel,
-} from "@evener/appwire-client";
+import { type ItemModel, SYSTEM_PRELUDE_TURN_ID, type ThreadModel, type TurnModel } from "@evener/appwire-client";
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { testThreadModel } from "../../../../threadTestUtils";
+import { NO_CAPABILITIES } from "../transcriptTestUtils";
 import { readSeenWatermark, writeSeenWatermark } from "./seenWatermark";
 import { type SeenBoundary, unseenOpeningTurnId, useSeenDivider } from "./useSeenDivider";
 
@@ -31,57 +27,16 @@ function running(id: string): TurnModel {
   return turn(id, "inProgress");
 }
 
-const NO_CAPABILITIES: ThreadCapabilities = {
-  send: false,
-  steer: false,
-  interrupt: false,
-  compact: false,
-  clear: false,
-  forkFromTurn: false,
-  shutdown: false,
-  changeModel: false,
-  changeVisionModel: false,
-  queue: false,
-  goal: false,
-  sharedNotes: false,
-  rename: false,
-};
-
 function model(turns: TurnModel[], runningTurnId?: string): ThreadModel {
-  return {
+  return testThreadModel({
     runningTurnId,
     ref: "local:01AAA",
-    threadId: "thr_a",
     name: "test",
-    status: { type: "idle" },
     modelProvider: "anthropic/claude",
     model: "anthropic/claude",
-    visionModel: "",
-    askPending: false,
-    awaitingAnswer: false,
-    turns,
-    queue: null,
-    tasks: null,
-    jobsUpdatedAt: null,
-    jobsTreeRevision: null,
-    pendingEscalations: [],
-    lastFrameAt: 0,
     capabilities: NO_CAPABILITIES,
-    goal: null,
-    humanNote: "",
-    agentNote: "",
-    sessionUrls: [],
-    contextUsed: 0,
-    contextWindow: 0,
-    contextPressure: 0,
-    contextAssumed: false,
-    compactionThreshold: 0,
-    usage: null,
-    workMillis: 0,
-    reasoningEffortLevels: [],
-    supportsReasoning: false,
-    cwd: "/tmp/project",
-  };
+    turns,
+  });
 }
 
 test("no watermark stored (never visited before): no divider", () => {
@@ -242,51 +197,73 @@ const SETTLED: SeenBoundary = { dividerTurnId: "t2", settled: true };
 const QUIET = { askPending: false, pendingEscalations: [] };
 const NOTHING_WAITS = { thread: QUIET, askDockPending: false, retained: undefined };
 
-test("unseenOpeningTurnId opens at the divider turn when it is settled and nothing waits", () => {
-  expect(unseenOpeningTurnId(SETTLED, NOTHING_WAITS, true)).toBe("t2");
-});
-
-test("unseenOpeningTurnId does not open at an unsettled boundary", () => {
-  expect(unseenOpeningTurnId({ dividerTurnId: "t2", settled: false }, NOTHING_WAITS, true)).toBeNull();
-});
-
-test("unseenOpeningTurnId yields to a question the dock is showing", () => {
-  expect(unseenOpeningTurnId(SETTLED, { ...NOTHING_WAITS, askDockPending: true }, true)).toBeNull();
-});
-
-// A transcript restored without its bodies knows a question is pending before
-// the dock has the question to show.
-test("unseenOpeningTurnId yields to a pending question the dock has not reconstructed yet", () => {
-  expect(unseenOpeningTurnId(SETTLED, { ...NOTHING_WAITS, thread: { ...QUIET, askPending: true } }, true)).toBeNull();
-});
-
-test("unseenOpeningTurnId yields to a pending approval", () => {
-  expect(
-    unseenOpeningTurnId(SETTLED, { ...NOTHING_WAITS, thread: { ...QUIET, pendingEscalations: [{}] } }, true),
-  ).toBeNull();
-});
-
-test("unseenOpeningTurnId yields to a retained place away from the bottom", () => {
-  expect(unseenOpeningTurnId(SETTLED, { ...NOTHING_WAITS, retained: { followingBottom: false } }, true)).toBeNull();
-});
-
-test("unseenOpeningTurnId opens at the divider turn when the retained view was following the bottom", () => {
-  expect(unseenOpeningTurnId(SETTLED, { ...NOTHING_WAITS, retained: { followingBottom: true } }, true)).toBe("t2");
-});
-
-test("unseenOpeningTurnId is null when there is no boundary turn", () => {
-  expect(unseenOpeningTurnId({ dividerTurnId: null, settled: true }, NOTHING_WAITS, true)).toBeNull();
-});
-
-// The web's landing is opt-in (#4845): the same settled unseen reply that
-// opens when it is on leaves the live end in place when it is off, which is
-// where every session opened before this preference existed.
-test("unseenOpeningTurnId is null when the open-at-unread preference is off", () => {
-  expect(unseenOpeningTurnId(SETTLED, NOTHING_WAITS, false)).toBeNull();
-});
-
-test("unseenOpeningTurnId stays null with the preference off even when the retained view followed the bottom", () => {
-  expect(unseenOpeningTurnId(SETTLED, { ...NOTHING_WAITS, retained: { followingBottom: true } }, false)).toBeNull();
+test.each([
+  {
+    name: "settled boundary and nothing waits",
+    boundary: SETTLED,
+    state: NOTHING_WAITS,
+    openAtUnread: true,
+    expected: "t2",
+  },
+  {
+    name: "unsettled boundary",
+    boundary: { dividerTurnId: "t2", settled: false },
+    state: NOTHING_WAITS,
+    openAtUnread: true,
+    expected: null,
+  },
+  {
+    name: "dock is showing a question",
+    boundary: SETTLED,
+    state: { ...NOTHING_WAITS, askDockPending: true },
+    openAtUnread: true,
+    expected: null,
+  },
+  {
+    name: "pending question not yet reconstructed in dock",
+    boundary: SETTLED,
+    state: { ...NOTHING_WAITS, thread: { ...QUIET, askPending: true } },
+    openAtUnread: true,
+    expected: null,
+  },
+  {
+    name: "pending approval",
+    boundary: SETTLED,
+    state: { ...NOTHING_WAITS, thread: { ...QUIET, pendingEscalations: [{}] } },
+    openAtUnread: true,
+    expected: null,
+  },
+  {
+    name: "retained place away from bottom",
+    boundary: SETTLED,
+    state: { ...NOTHING_WAITS, retained: { followingBottom: false } },
+    openAtUnread: true,
+    expected: null,
+  },
+  {
+    name: "retained view following bottom",
+    boundary: SETTLED,
+    state: { ...NOTHING_WAITS, retained: { followingBottom: true } },
+    openAtUnread: true,
+    expected: "t2",
+  },
+  {
+    name: "no boundary turn",
+    boundary: { dividerTurnId: null, settled: true },
+    state: NOTHING_WAITS,
+    openAtUnread: true,
+    expected: null,
+  },
+  { name: "preference off", boundary: SETTLED, state: NOTHING_WAITS, openAtUnread: false, expected: null },
+  {
+    name: "preference off even when retained view followed bottom",
+    boundary: SETTLED,
+    state: { ...NOTHING_WAITS, retained: { followingBottom: true } },
+    openAtUnread: false,
+    expected: null,
+  },
+])("unseenOpeningTurnId: $name", ({ boundary, state, openAtUnread, expected }) => {
+  expect(unseenOpeningTurnId(boundary, state, openAtUnread)).toBe(expected);
 });
 
 // A turn that errored or was interrupted still ends where it ends; the reader

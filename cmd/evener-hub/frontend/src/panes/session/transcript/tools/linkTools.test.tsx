@@ -1,4 +1,3 @@
-import type { ItemModel } from "@evener/appwire-client";
 import { makeTranscriptDisplayConfig, toolStepSummary } from "@evener/appwire-client";
 import { toolWireCwd, toolWireStep } from "@evener/appwire-client/testing/toolWireFixtures";
 import { fireEvent, render, screen } from "@testing-library/react";
@@ -7,11 +6,8 @@ import { documentPaneState, resetWorkspaceStoreForTests, workspaceStore } from "
 import { createTranscriptRenderContext, TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
 import { ToolRow } from "../ToolRow";
 import { toolRendererFor } from "../toolRenderers";
+import { toolItem as item } from "./toolTestUtils";
 import "./index";
-
-function item(overrides: Partial<ItemModel> = {}): ItemModel {
-  return { id: "item_1", turnId: "turn_1", type: "commandExecution", text: "", ...overrides };
-}
 
 test("urls_add and urls_remove register through the production barrel with the shared words, a link glyph and consequential folding", () => {
   const add = toolRendererFor("urls_add");

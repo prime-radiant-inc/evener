@@ -11,6 +11,7 @@ import { resetDisclosureStoreForTests } from "../../../../widgets/disclosure/dis
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import visuallyHiddenStyles from "../../../../widgets/visuallyhidden/visuallyhidden.module.css";
 import { ToolCallItem } from "../ToolCallItem";
+import { TaskCheck, type TaskTouch, TOUCHES } from "./taskCheck";
 import "./taskCard"; // registers the real "task_list" descriptor
 
 afterEach(() => {
@@ -1441,4 +1442,39 @@ test("a status word in the batch keeps the note out of a note row even when it e
     ),
   );
   expect(screen.queryByTestId("tool-call-item")).toBe(null);
+});
+
+// --- TaskCheck glyph -------------------------------------------------------
+
+const TASK_CHECK_DRAWING: Record<TaskTouch, string> = {
+  added: "lucide-square-plus",
+  done: "lucide-square-check",
+  cancelled: "lucide-square-x",
+  started: "lucide-square-arrow-up",
+  pending: "lucide-square",
+};
+
+test.each(TOUCHES)("TaskCheck %s renders a square aria-hidden glyph with its mark and stroke weight", (touch) => {
+  render(<TaskCheck touch={touch} />);
+  const svg = screen.getByTestId("task-check");
+  expect(svg.getAttribute("data-touch")).toBe(touch);
+  expect(svg.getAttribute("aria-hidden")).toBe("true");
+  expect(svg.getAttribute("width")).toBe(svg.getAttribute("height"));
+  // getAttribute("class"), not .className: under jsdom an SVG element's
+  // className is an SVGAnimatedString, not a string.
+  const classAttr = svg.getAttribute("class") ?? "";
+  expect(classAttr).toContain(touch);
+  expect(classAttr.split(/\s+/), touch).toContain(TASK_CHECK_DRAWING[touch]);
+  expect(svg.getAttribute("stroke-width"), touch).toBe("1.5");
+  for (const node of svg.querySelectorAll("path, circle, rect, line, polyline, polygon")) {
+    expect(node.getAttribute("vector-effect"), `${touch} ${node.tagName}`).toBe("non-scaling-stroke");
+  }
+});
+
+test("TaskCheck defaults to 16px and honors size override", () => {
+  const { unmount } = render(<TaskCheck touch="done" />);
+  expect(screen.getByTestId("task-check").getAttribute("width")).toBe("16");
+  unmount();
+  render(<TaskCheck touch="done" size={20} />);
+  expect(screen.getByTestId("task-check").getAttribute("width")).toBe("20");
 });

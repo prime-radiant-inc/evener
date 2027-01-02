@@ -42,7 +42,9 @@ test("importing the barrel registers every tool's own body", () => {
     "memory_search",
     "memory_delete",
     "notes_agent_set",
+    "notes_read",
     "compact_context",
+    "tool_search",
   ];
   for (const name of registered) {
     expect(toolRendererFor(name).body, name).not.toBe(defaultToolBody);

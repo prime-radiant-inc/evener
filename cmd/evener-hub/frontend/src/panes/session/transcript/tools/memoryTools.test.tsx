@@ -1,4 +1,4 @@
-import type { ItemModel, TurnModel } from "@evener/appwire-client";
+import type { TurnModel } from "@evener/appwire-client";
 import {
   memoryDeleteSummary,
   memoryEditSummary,
@@ -13,6 +13,7 @@ import { requireClass } from "../../../../widgets/internal/requireClass";
 import { ToolCallItem } from "../ToolCallItem";
 import { toolRendererFor } from "../toolRenderers";
 import { HeadClippedOutputBody, TailFoldedOutputBody } from "./bodies";
+import { toolItem as item } from "./toolTestUtils";
 import "./index";
 
 const diffStyles = {
@@ -25,10 +26,6 @@ const diffStyles = {
 
 function diffLines(container: HTMLElement): Element[] {
   return Array.from(container.querySelectorAll(`.${diffStyles.line}`));
-}
-
-function item(overrides: Partial<ItemModel> = {}): ItemModel {
-  return { id: "item_1", turnId: "turn_1", type: "commandExecution", text: "", ...overrides };
 }
 
 const turn: TurnModel = { id: "turn_1", status: "inProgress", items: [] };
