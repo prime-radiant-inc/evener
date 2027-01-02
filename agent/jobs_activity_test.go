@@ -383,11 +383,7 @@ func seedLiveShellStarts(t *testing.T, s *Session, n int) {
 // call. The row count proves the fold is still COMPLETE: an incremental read is
 // not a truncated one.
 func TestLiveActivityBase_ReadsOnlyTheAppendedDelta(t *testing.T) {
-	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
-		t.Fatal("test session has no job store")
-	}
+	s := newActivityStoreSession(t)
 	const total = 3 * activityquery.MaxWorkUnits
 	seedLiveShellStarts(t, s, total)
 	calls := spyLiveActivityScans(t)
@@ -453,11 +449,7 @@ func TestLiveActivityBase_ReadsOnlyTheAppendedDelta(t *testing.T) {
 // boundary must be absent, and must appear exactly once when the boundary
 // advances past it.
 func TestLiveActivityBase_FoldsOnlyCommittedBytes(t *testing.T) {
-	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
-		t.Fatal("test session has no job store")
-	}
+	s := newActivityStoreSession(t)
 	seedLiveShellStarts(t, s, 3)
 
 	calls := spyLiveActivityScans(t)
@@ -589,11 +581,7 @@ func TestLiveActivityBase_FoldsOnlyCommittedBytes(t *testing.T) {
 // only way it can report that it stopped; a foldcache-style detached flight
 // would read the journal to the end instead.
 func TestLiveActivityBase_LastWaiterLeavingStopsTheScan(t *testing.T) {
-	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
-		t.Fatal("test session has no job store")
-	}
+	s := newActivityStoreSession(t)
 	seedLiveShellStarts(t, s, 3)
 
 	// Only the first scan blocks; every later one reads normally, so the
@@ -652,11 +640,7 @@ func TestLiveActivityBase_LastWaiterLeavingStopsTheScan(t *testing.T) {
 // without growing. Without that, a fold keeps serving rows the rewrite removed
 // and the page reports jobs that are no longer in the journal.
 func TestLiveActivityBase_RewritesInPlaceInvalidateTheFold(t *testing.T) {
-	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
-		t.Fatal("test session has no job store")
-	}
+	s := newActivityStoreSession(t)
 	seedLiveShellStarts(t, s, 3)
 	if _, err := loadLiveActivityBase(context.Background(), s); err != nil {
 		t.Fatalf("first load: %v", err)
@@ -787,11 +771,7 @@ func TestLiveActivityBase_RewritesInPlaceInvalidateTheFold(t *testing.T) {
 // against the SAME revision. Only the epoch differs between them, so the epoch
 // is what decides.
 func TestLiveActivityBase_TruncationRenumbersAPagePinsTheEpoch(t *testing.T) {
-	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
-		t.Fatal("test session has no job store")
-	}
+	s := newActivityStoreSession(t)
 	seedLiveShellStarts(t, s, 3)
 	before, err := loadLiveActivityBase(context.Background(), s)
 	if err != nil {
@@ -869,11 +849,7 @@ func TestLiveActivityBase_TruncationRenumbersAPagePinsTheEpoch(t *testing.T) {
 // job as gone. The stranded live record is appended after the durable rows and
 // counted, so it appears and pages like any other running job.
 func TestLiveActivityBase_KeepsARunningJobWhoseStartWasTruncatedAway(t *testing.T) {
-	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
-		t.Fatal("test session has no job store")
-	}
+	s := newActivityStoreSession(t)
 	seedLiveShellStarts(t, s, 2)
 	if _, err := loadLiveActivityBase(context.Background(), s); err != nil {
 		t.Fatalf("first load: %v", err)
@@ -994,11 +970,7 @@ func TestLiveActivityBase_KeepsARunningJobWhoseStartWasTruncatedAway(t *testing.
 // wrong twice: the stranded fallback skips a job the fold DOES name, and the
 // page then classifies the durable completion as an unsupported record.
 func TestLiveActivityBase_CompletionAfterATruncatedStartStillPagesAsShell(t *testing.T) {
-	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
-		t.Fatal("test session has no job store")
-	}
+	s := newActivityStoreSession(t)
 	if _, err := loadLiveActivityBase(context.Background(), s); err != nil {
 		t.Fatalf("first load: %v", err)
 	}
@@ -1082,11 +1054,7 @@ func TestLiveActivityBase_CompletionAfterATruncatedStartStillPagesAsShell(t *tes
 // job regains a durable row the next read places it in the durable order
 // exactly once. The zero-walk cost of the warm refresh is jobstore's own claim.
 func TestLiveActivityBase_WarmRefreshAfterARebuildKeepsTheStrandedJob(t *testing.T) {
-	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
-		t.Fatal("test session has no job store")
-	}
+	s := newActivityStoreSession(t)
 	// Long enough that a per-refresh walk would be visible in the count.
 	seedLiveShellStarts(t, s, 600)
 	if _, err := loadLiveActivityBase(context.Background(), s); err != nil {
@@ -1208,11 +1176,7 @@ func occurrenceCount(ids []string, want string) int {
 // whose start was truncated away is still reported. The zero-walk cost of the
 // refresh is jobstore's own claim.
 func TestLiveActivityBase_RefreshAfterAnOrdinaryAppendPlacesTheAppendedJobOnce(t *testing.T) {
-	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
-		t.Fatal("test session has no job store")
-	}
+	s := newActivityStoreSession(t)
 	seedLiveShellStarts(t, s, 600)
 	if _, err := loadLiveActivityBase(context.Background(), s); err != nil {
 		t.Fatalf("first load: %v", err)
@@ -1288,11 +1252,7 @@ func TestLiveActivityBase_RefreshAfterAnOrdinaryAppendPlacesTheAppendedJobOnce(t
 // reported as stranded. Keyed per job ID, each request gets answers about its
 // own set.
 func TestLiveActivityBase_EachLiveSnapshotKeepsItsOwnStrandedJobs(t *testing.T) {
-	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
-		t.Fatal("test session has no job store")
-	}
+	s := newActivityStoreSession(t)
 	seedLiveShellStarts(t, s, 4)
 	if _, err := loadLiveActivityBase(context.Background(), s); err != nil {
 		t.Fatalf("first load: %v", err)
@@ -1394,11 +1354,7 @@ func containsJob(list *jobstore.List, sessionID, jobID string) bool {
 // that restart flag, so neither the epoch nor the revision moved and a
 // continuation counted over the old order could repeat or skip a row.
 func TestLiveActivityBase_OutOfOrderAppendAdvancesTheEpoch(t *testing.T) {
-	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
-		t.Fatal("test session has no job store")
-	}
+	s := newActivityStoreSession(t)
 	seedLiveShellStarts(t, s, 2)
 	before, err := loadLiveActivityBase(context.Background(), s)
 	if err != nil {
@@ -1463,11 +1419,7 @@ func TestLiveActivityBase_OutOfOrderAppendAdvancesTheEpoch(t *testing.T) {
 // a file that has been truncated and reports a generation that is not the
 // file's.
 func TestLiveActivityBase_ObsoleteSnapshotIsResampledBeforeScanning(t *testing.T) {
-	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
-		t.Fatal("test session has no job store")
-	}
+	s := newActivityStoreSession(t)
 	seedLiveShellStarts(t, s, 3)
 	if _, err := loadLiveActivityBase(context.Background(), s); err != nil {
 		t.Fatalf("first load: %v", err)
@@ -1544,11 +1496,7 @@ func TestLiveActivityBase_ObsoleteSnapshotIsResampledBeforeScanning(t *testing.T
 // too, because a fix that invalidated on every smaller sample would rescan the
 // whole journal per racing request.
 func TestLiveActivityBase_RebuildsAfterAConfirmedTruncation(t *testing.T) {
-	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
-		t.Fatal("test session has no job store")
-	}
+	s := newActivityStoreSession(t)
 	seedLiveShellStarts(t, s, 3)
 	if _, err := loadLiveActivityBase(context.Background(), s); err != nil {
 		t.Fatalf("first load: %v", err)
@@ -1621,10 +1569,7 @@ func mustReadCurrentJournal(t *testing.T, path string) []byte {
 // instead, so reading many other journals leaves it intact.
 func TestLiveActivityBase_RetainsItsFoldAcrossManyJournals(t *testing.T) {
 	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
-		t.Fatal("test session has no job store")
-	}
+	s := newActivityStoreSessionAt(t, stateDir)
 	const total = 2 * activityquery.MaxWorkUnits
 	seedLiveShellStarts(t, s, total)
 
@@ -3455,4 +3400,18 @@ func TestNormalDrainStillWaitsOnWatchSendResidue(t *testing.T) {
 	if got.out != "" {
 		t.Fatalf("drain result after cancellation = %q, want empty", got.out)
 	}
+}
+
+func newActivityStoreSession(t *testing.T) *Session {
+	t.Helper()
+	return newActivityStoreSessionAt(t, t.TempDir())
+}
+
+func newActivityStoreSessionAt(t *testing.T, stateDir string) *Session {
+	t.Helper()
+	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
+	if s.jobManager == nil || s.jobManager.store == nil {
+		t.Fatal("test session has no job store")
+	}
+	return s
 }

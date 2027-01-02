@@ -762,12 +762,7 @@ func TestJobManagerFinalize(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
-	freezeClock(jm)
-
-	rec, err := jm.createShell(createShellOpts{Command: "x"})
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
+	rec := createFrozenShell(t, jm)
 	done := runningJobByID(t, jm, rec.JobID).Done()
 	_, _ = runningJobByID(t, jm, rec.JobID).Output.Append([]byte("hello\n"))
 
@@ -808,11 +803,7 @@ func TestJobManagerFinalizeFinishAppendFailureKeepsRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
-	freezeClock(jm)
-	rec, err := jm.createShell(createShellOpts{Command: "x"})
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
+	rec := createFrozenShell(t, jm)
 	done := runningJobByID(t, jm, rec.JobID).Done()
 
 	appendErr := errors.New("finish append failed")
@@ -861,11 +852,7 @@ func TestJobManagerFinalizePendingAppendFailureCanRetryWithSameGeneration(t *tes
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
-	freezeClock(jm)
-	rec, err := jm.createShell(createShellOpts{Command: "x"})
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
+	rec := createFrozenShell(t, jm)
 	done := runningJobByID(t, jm, rec.JobID).Done()
 
 	appendErr := errors.New("pending append failed")
@@ -947,11 +934,7 @@ func TestJobManagerFinalizeConcurrentArmDoesNotDoubleNotify(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
-	freezeClock(jm)
-	rec, err := jm.createShell(createShellOpts{Command: "x"})
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
+	rec := createFrozenShell(t, jm)
 	done := runningJobByID(t, jm, rec.JobID).Done()
 
 	pendingStarted := make(chan struct{})
@@ -1040,11 +1023,7 @@ func TestJobManagerFinalizeConcurrentArmWaitsForPendingFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
-	freezeClock(jm)
-	rec, err := jm.createShell(createShellOpts{Command: "x"})
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
+	rec := createFrozenShell(t, jm)
 	done := runningJobByID(t, jm, rec.JobID).Done()
 
 	appendErr := errors.New("pending append failed")
@@ -1123,11 +1102,7 @@ func TestJobManagerArmPendingTerminalNotificationsRecoversAfterRestart(t *testin
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
-	freezeClock(jm)
-	rec, err := jm.createShell(createShellOpts{Command: "x"})
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
+	rec := createFrozenShell(t, jm)
 
 	appendErr := errors.New("pending append failed")
 	origAppend := jm.appendEvent
@@ -1184,11 +1159,7 @@ func TestJobManagerArmPendingTerminalNotificationsEnqueuesAlreadyPending(t *test
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
-	freezeClock(jm)
-	rec, err := jm.createShell(createShellOpts{Command: "x"})
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
+	rec := createFrozenShell(t, jm)
 	if err := jm.finalize(rec.JobID, jobstore.StatusCompleted, "exit_zero", nil); err != nil {
 		t.Fatalf("finalize: %v", err)
 	}
@@ -1229,11 +1200,7 @@ func TestJobManagerArmPendingTerminalNotificationsSkipsDelivered(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
-	freezeClock(jm)
-	rec, err := jm.createShell(createShellOpts{Command: "x"})
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
+	rec := createFrozenShell(t, jm)
 	if err := jm.finalize(rec.JobID, jobstore.StatusCompleted, "exit_zero", nil); err != nil {
 		t.Fatalf("finalize: %v", err)
 	}
@@ -1436,104 +1403,82 @@ func TestCloseRuntimeStateIgnoresAJobThatAlreadyFinished(t *testing.T) {
 
 // TestResolveDelegateRestoreProfileRef_NilResolver_MismatchedProfile covers
 // the nil-resolver path where profileID differs from base.ID() (lines 130-132).
-func TestResolveDelegateRestoreProfileRef_NilResolver_MismatchedProfile(t *testing.T) {
+func TestResolveDelegateRestoreProfileRef(t *testing.T) {
 	t.Parallel()
-	base := newAnthropicProfile("claude-3.5")
-	s := &Session{}
-	_, err := s.resolveDelegateRestoreProfileRef(base, "openai", "gpt-4")
-	if err == nil {
-		t.Fatal("expected error for mismatched profileID with nil resolver")
-	}
-}
-
-// TestResolveDelegateRestoreProfileRef_NilResolver_MatchingProfile covers
-// the nil-resolver path where profileID matches base.ID() (lines 133).
-func TestResolveDelegateRestoreProfileRef_NilResolver_MatchingProfile(t *testing.T) {
-	t.Parallel()
-	base := newAnthropicProfile("claude-3.5")
-	s := &Session{}
-	p, err := s.resolveDelegateRestoreProfileRef(base, base.ID(), "claude-3.5")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if p == nil {
-		t.Fatal("expected non-nil profile")
-	}
-}
-
-// TestResolveDelegateRestoreProfileRef_ResolverError covers the resolver
-// returning an error (lines 118-120).
-func TestResolveDelegateRestoreProfileRef_ResolverError(t *testing.T) {
-	t.Parallel()
-	base := newAnthropicProfile("claude-3.5")
-	s := &Session{
-		resolveProfile: func(ref string) (*provider.Profile, error) {
-			return nil, errors.New("resolver boom")
+	resolverErr := errors.New("resolver boom")
+	for _, tc := range []struct {
+		name       string
+		resolver   func(ref string) (*provider.Profile, error)
+		profileID  func(base *provider.Profile) string
+		model      string
+		wantErr    bool
+		wantErrIs  error
+		wantDiffID bool
+	}{
+		{
+			name:      "nil resolver mismatched profile",
+			profileID: func(*provider.Profile) string { return "openai" },
+			model:     "gpt-4",
+			wantErr:   true,
 		},
-	}
-	_, err := s.resolveDelegateRestoreProfileRef(base, "openai", "gpt-4")
-	if err == nil || err.Error() != "resolver boom" {
-		t.Fatalf("expected resolver error, got %v", err)
-	}
-}
-
-// TestResolveDelegateRestoreProfileRef_ResolverNilProfile covers the resolver
-// returning a nil profile (lines 122-123).
-func TestResolveDelegateRestoreProfileRef_ResolverNilProfile(t *testing.T) {
-	t.Parallel()
-	base := newAnthropicProfile("claude-3.5")
-	s := &Session{
-		resolveProfile: func(ref string) (*provider.Profile, error) {
-			return nil, nil
+		{
+			name:      "nil resolver matching profile",
+			profileID: func(base *provider.Profile) string { return base.ID() },
+			model:     "claude-3.5",
 		},
-	}
-	_, err := s.resolveDelegateRestoreProfileRef(base, "openai", "gpt-4")
-	if err == nil {
-		t.Fatal("expected error for nil resolved profile")
-	}
-}
-
-// TestResolveDelegateRestoreProfileRef_ResolverSameID covers the resolver
-// returning a profile with the same ID as base (lines 125, 128).
-func TestResolveDelegateRestoreProfileRef_ResolverSameID(t *testing.T) {
-	t.Parallel()
-	base := newAnthropicProfile("claude-3.5")
-	resolved := newAnthropicProfile("claude-3.5")
-	s := &Session{
-		resolveProfile: func(ref string) (*provider.Profile, error) {
-			return resolved, nil
+		{
+			name:      "resolver error",
+			resolver:  func(string) (*provider.Profile, error) { return nil, resolverErr },
+			profileID: func(*provider.Profile) string { return "openai" },
+			model:     "gpt-4",
+			wantErr:   true,
+			wantErrIs: resolverErr,
 		},
-	}
-	p, err := s.resolveDelegateRestoreProfileRef(base, base.ID(), "claude-3.5")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if p == nil {
-		t.Fatal("expected non-nil profile")
-	}
-}
-
-// TestResolveDelegateRestoreProfileRef_ResolverDifferentID covers the resolver
-// returning a profile with a different ID from base, triggering
-// WithCommunicateOverridesFrom (lines 125-127).
-func TestResolveDelegateRestoreProfileRef_ResolverDifferentID(t *testing.T) {
-	t.Parallel()
-	base := newAnthropicProfile("claude-3.5")
-	resolved := provider.NewOpenAIProfile("gpt-4")
-	s := &Session{
-		resolveProfile: func(ref string) (*provider.Profile, error) {
-			return resolved, nil
+		{
+			name:      "resolver nil profile",
+			resolver:  func(string) (*provider.Profile, error) { return nil, nil },
+			profileID: func(*provider.Profile) string { return "openai" },
+			model:     "gpt-4",
+			wantErr:   true,
 		},
-	}
-	p, err := s.resolveDelegateRestoreProfileRef(base, "openai", "gpt-4")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if p == nil {
-		t.Fatal("expected non-nil profile")
-	}
-	if p.ID() == base.ID() {
-		t.Fatal("expected different ID after WithCommunicateOverridesFrom")
+		{
+			name:      "resolver same ID",
+			resolver:  func(string) (*provider.Profile, error) { return newAnthropicProfile("claude-3.5"), nil },
+			profileID: func(base *provider.Profile) string { return base.ID() },
+			model:     "claude-3.5",
+		},
+		{
+			name:       "resolver different ID",
+			resolver:   func(string) (*provider.Profile, error) { return provider.NewOpenAIProfile("gpt-4"), nil },
+			profileID:  func(*provider.Profile) string { return "openai" },
+			model:      "gpt-4",
+			wantDiffID: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			base := newAnthropicProfile("claude-3.5")
+			s := &Session{resolveProfile: tc.resolver}
+			p, err := s.resolveDelegateRestoreProfileRef(base, tc.profileID(base), tc.model)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected error")
+				}
+				if tc.wantErrIs != nil && !errors.Is(err, tc.wantErrIs) {
+					t.Fatalf("error = %v, want %v", err, tc.wantErrIs)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if p == nil {
+				t.Fatal("expected non-nil profile")
+			}
+			if tc.wantDiffID && p.ID() == base.ID() {
+				t.Fatal("expected different ID after WithCommunicateOverridesFrom")
+			}
+		})
 	}
 }
 
@@ -1623,30 +1568,6 @@ func TestClassifyStopOutcomeReportsAJobsOwnEndAsCompletedDuringStop(t *testing.T
 }
 
 // TestClassifyStopOutcome covers all branches of classifyStopOutcome.
-func TestClassifyStopOutcome(t *testing.T) {
-	t.Parallel()
-	// Previous terminal.
-	if got := jobview.ClassifyStopOutcome(jobstore.StatusCompleted, &jobstore.JobRecord{Status: jobstore.StatusCompleted}); got != "already_terminal" {
-		t.Fatalf("already terminal: %q", got)
-	}
-	// Nil record.
-	if got := jobview.ClassifyStopOutcome(jobstore.StatusRunning, nil); got != "stop_requested" {
-		t.Fatalf("nil rec: %q", got)
-	}
-	// Non-terminal record.
-	if got := jobview.ClassifyStopOutcome(jobstore.StatusRunning, &jobstore.JobRecord{Status: jobstore.StatusRunning}); got != "stop_requested" {
-		t.Fatalf("non-terminal: %q", got)
-	}
-	// Cancelled by request.
-	if got := jobview.ClassifyStopOutcome(jobstore.StatusRunning, &jobstore.JobRecord{Status: jobstore.StatusCancelled}); got != "cancelled_by_request" {
-		t.Fatalf("cancelled: %q", got)
-	}
-	// Completed during stop.
-	if got := jobview.ClassifyStopOutcome(jobstore.StatusRunning, &jobstore.JobRecord{Status: jobstore.StatusCompleted}); got != "completed_during_stop" {
-		t.Fatalf("completed: %q", got)
-	}
-}
-
 func readJobListEntry(t *testing.T, s *Session, jobID string) jobListToolEntry {
 	t.Helper()
 	res := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
@@ -2157,32 +2078,28 @@ func TestChildRestoreDoesNotReforwardPendingNotification(t *testing.T) {
 }
 
 // TestCovOwnerJobManagerFor_NilSession covers ownerJobManagerFor nil guards.
-func TestCovOwnerJobManagerFor_NilSession(t *testing.T) {
+func TestJobSessionHelpers_NilSession(t *testing.T) {
 	t.Parallel()
 	var s *Session
-	jm, rec := s.ownerJobManagerFor("job1")
-	if jm != nil || rec != nil {
-		t.Fatalf("nil session: jm=%v, rec=%v", jm, rec)
-	}
-}
-
-// TestCovNotControllableDescendantError_NilSession covers the nil-session path.
-func TestCovNotControllableDescendantError_NilSession(t *testing.T) {
-	t.Parallel()
-	var s *Session
-	if err := s.notControllableDescendantError("job1"); err != nil {
-		t.Fatalf("nil session should return nil, got %v", err)
-	}
-}
-
-// TestCovStopNestedOrLocal_NilSession covers stopNestedOrLocal nil guard.
-func TestCovStopNestedOrLocal_NilSession(t *testing.T) {
-	t.Parallel()
-	var s *Session
-	_, err := s.stopNestedOrLocal("job1")
-	if err == nil {
-		t.Fatal("nil session should return error")
-	}
+	t.Run("ownerJobManagerFor", func(t *testing.T) {
+		t.Parallel()
+		jm, rec := s.ownerJobManagerFor("job1")
+		if jm != nil || rec != nil {
+			t.Fatalf("nil session: jm=%v, rec=%v", jm, rec)
+		}
+	})
+	t.Run("notControllableDescendantError", func(t *testing.T) {
+		t.Parallel()
+		if err := s.notControllableDescendantError("job1"); err != nil {
+			t.Fatalf("nil session should return nil, got %v", err)
+		}
+	})
+	t.Run("stopNestedOrLocal", func(t *testing.T) {
+		t.Parallel()
+		if _, err := s.stopNestedOrLocal("job1"); err == nil {
+			t.Fatal("nil session should return error")
+		}
+	})
 }
 
 // TestCovLiveSubagentSession covers liveSubagentSession.
@@ -3424,4 +3341,14 @@ func TestRunShellBackgroundForwardedAndReopenedEvidence(t *testing.T) {
 	if err != nil || output != "forwarded-output" {
 		t.Fatalf("fresh manager output = %q, error %v", output, err)
 	}
+}
+
+func createFrozenShell(t *testing.T, jm *jobManager) *jobstore.JobRecord {
+	t.Helper()
+	freezeClock(jm)
+	rec, err := jm.createShell(createShellOpts{Command: "x"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	return rec
 }

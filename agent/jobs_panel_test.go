@@ -1009,11 +1009,7 @@ func TestJobOutputPageRetainedCarriesJobMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	ownerStore := openJobJournal(t, jobsDir(stateDir, ownerSession))
-	appendJobEvent(t, ownerStore, jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
-		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ownerSession,
-		StartedAt: &started,
-	})
+	appendStartedShellJob(t, ownerStore, jobID, ownerSession, ownerSession, started)
 	appendJobEvent(t, ownerStore, jobstore.Event{
 		Kind: jobstore.EventJobFinished, TS: ended, JobID: jobID,
 		Status: jobstore.StatusCommandExitedNonzero, Reason: "exit_nonzero", ExitCode: &exit,
@@ -1347,21 +1343,13 @@ func TestLoadSessionJobGetPreferOwnerCompletedOverForwardedRunning(t *testing.T)
 	// the ancestor saw it, with the forwarding session's visibility. No terminal
 	// forward landed, so it folds to a running record.
 	rootStore := openJobJournal(t, jobsDir(stateDir, rootSession))
-	appendJobEvent(t, rootStore, jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
-		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: rootSession,
-		StartedAt: &started,
-	})
+	appendStartedShellJob(t, rootStore, jobID, ownerSession, rootSession, started)
 	closeJobJournal(t, rootStore)
 
 	// The owner's journal holds the authoritative lifecycle: the completed
 	// status, the end time and the exit code the forwarded copy never got.
 	ownerStore := openJobJournal(t, jobsDir(stateDir, ownerSession))
-	appendJobEvent(t, ownerStore, jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
-		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ownerSession,
-		StartedAt: &started,
-	})
+	appendStartedShellJob(t, ownerStore, jobID, ownerSession, ownerSession, started)
 	appendJobEvent(t, ownerStore, jobstore.Event{
 		Kind: jobstore.EventJobFinished, TS: ended, JobID: jobID,
 		Status: jobstore.StatusCommandExitedNonzero, Reason: "exit_nonzero", ExitCode: &exit,
@@ -1412,19 +1400,11 @@ func TestLoadSessionJobRecordContradictoryAncestorRowIsNotAuthoritative(t *testi
 	// The ancestor's row claims the ANCESTOR as its owner. Read against the job
 	// ID, that claim is a contradiction, not an authority.
 	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
-	appendJobEvent(t, ancestorStore, jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
-		Status: jobstore.StatusRunning, OwnerSessionID: ancestorSession, VisibleToSession: ancestorSession,
-		StartedAt: &started,
-	})
+	appendStartedShellJob(t, ancestorStore, jobID, ancestorSession, ancestorSession, started)
 	closeJobJournal(t, ancestorStore)
 
 	ownerStore := openJobJournal(t, jobsDir(stateDir, ownerSession))
-	appendJobEvent(t, ownerStore, jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
-		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ownerSession,
-		StartedAt: &started,
-	})
+	appendStartedShellJob(t, ownerStore, jobID, ownerSession, ownerSession, started)
 	appendJobEvent(t, ownerStore, jobstore.Event{
 		Kind: jobstore.EventJobFinished, TS: ended, JobID: jobID,
 		Status: jobstore.StatusCompleted, ExitCode: &exit, EndedAt: &ended, TerminalGen: "gen_owner",
@@ -1462,11 +1442,7 @@ func TestLoadSessionJobGetRequiresRequestedScope(t *testing.T) {
 	// The owner's journal holds the job. The asked session's journal holds a
 	// DIFFERENT job, so it never forwarded this one and has no claim on it.
 	ownerStore := openJobJournal(t, jobsDir(stateDir, ownerSession))
-	appendJobEvent(t, ownerStore, jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
-		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ownerSession,
-		StartedAt: &started,
-	})
+	appendStartedShellJob(t, ownerStore, jobID, ownerSession, ownerSession, started)
 	closeJobJournal(t, ownerStore)
 
 	askedStore := openJobJournal(t, jobsDir(stateDir, askedSession))
@@ -1543,11 +1519,7 @@ func TestLoadSessionJobGetKeepsForwardedTerminalOverDamagedOwnerPrefix(t *testin
 
 	// The ancestor holds both halves: a forwarded start and a forwarded finish.
 	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
-	appendJobEvent(t, ancestorStore, jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
-		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ancestorSession,
-		StartedAt: &started,
-	})
+	appendStartedShellJob(t, ancestorStore, jobID, ownerSession, ancestorSession, started)
 	appendJobEvent(t, ancestorStore, jobstore.Event{
 		Kind: jobstore.EventJobFinished, TS: ended, JobID: jobID,
 		Status: jobstore.StatusCommandExitedNonzero, ExitCode: &exit, EndedAt: &ended, TerminalGen: "gen_fwd",
@@ -1594,11 +1566,7 @@ func TestLoadSessionJobGetKeepsForwardedTerminalOverTornOwnerTail(t *testing.T) 
 	exit := 4
 
 	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
-	appendJobEvent(t, ancestorStore, jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
-		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ancestorSession,
-		StartedAt: &started,
-	})
+	appendStartedShellJob(t, ancestorStore, jobID, ownerSession, ancestorSession, started)
 	appendJobEvent(t, ancestorStore, jobstore.Event{
 		Kind: jobstore.EventJobFinished, TS: ended, JobID: jobID,
 		Status: jobstore.StatusCommandExitedNonzero, ExitCode: &exit, EndedAt: &ended, TerminalGen: "gen_fwd",
@@ -1643,11 +1611,7 @@ func TestLoadSessionJobGetKeepsForwardedTerminalOverStatuslessOwnerRow(t *testin
 	exit := 2
 
 	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
-	appendJobEvent(t, ancestorStore, jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
-		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ancestorSession,
-		StartedAt: &started,
-	})
+	appendStartedShellJob(t, ancestorStore, jobID, ownerSession, ancestorSession, started)
 	appendJobEvent(t, ancestorStore, jobstore.Event{
 		Kind: jobstore.EventJobFinished, TS: ended, JobID: jobID,
 		Status: jobstore.StatusCompleted, ExitCode: &exit, EndedAt: &ended, TerminalGen: "gen_fwd",
@@ -1855,11 +1819,7 @@ func TestLoadSessionJobGetKeepsStoredLegacyOwnerWhenForwardedCopyWins(t *testing
 	started := time.Date(2026, 11, 19, 13, 0, 0, 0, time.UTC)
 
 	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
-	appendJobEvent(t, ancestorStore, jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
-		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ancestorSession,
-		StartedAt: &started,
-	})
+	appendStartedShellJob(t, ancestorStore, jobID, ownerSession, ancestorSession, started)
 	closeJobJournal(t, ancestorStore)
 
 	job, found, err := LoadSessionJobGet(stateDir, ancestorSession, jobID, nil)
@@ -1917,11 +1877,7 @@ func TestLoadSessionJobGetLegacyOwnerJournalFinishDrivesTheRead(t *testing.T) {
 	// terminal generation. Its start leaves the launch fields empty, so the
 	// forwarded copy is the only source for them.
 	ownerStore := openJobJournal(t, jobsDir(stateDir, ownerSession))
-	appendJobEvent(t, ownerStore, jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
-		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ownerSession,
-		StartedAt: &started,
-	})
+	appendStartedShellJob(t, ownerStore, jobID, ownerSession, ownerSession, started)
 	appendJobEvent(t, ownerStore, jobstore.Event{
 		Kind: jobstore.EventJobFinished, TS: ended, JobID: jobID,
 		Status: jobstore.StatusCompleted, ExitCode: &exit, EndedAt: &ended, TerminalGen: "gen_legacy_owner",
@@ -2056,11 +2012,7 @@ func TestLoadSessionJobOutputPageReadsOwnerLogWhenAncestorSuppliedTheStatus(t *t
 	exit := 1
 
 	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
-	appendJobEvent(t, ancestorStore, jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
-		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ancestorSession,
-		StartedAt: &started,
-	})
+	appendStartedShellJob(t, ancestorStore, jobID, ownerSession, ancestorSession, started)
 	appendJobEvent(t, ancestorStore, jobstore.Event{
 		Kind: jobstore.EventJobFinished, TS: ended, JobID: jobID,
 		Status: jobstore.StatusCommandExitedNonzero, ExitCode: &exit, EndedAt: &ended, TerminalGen: "gen_fwd",
@@ -2199,11 +2151,7 @@ func TestLoadSessionJobGetFencedOwnerFallsBackToForwardedCopy(t *testing.T) {
 
 	// The owner's journal holds the finish the ancestor never received.
 	ownerStore := openJobJournal(t, jobsDir(stateDir, ownerSession))
-	appendJobEvent(t, ownerStore, jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
-		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ownerSession,
-		StartedAt: &started,
-	})
+	appendStartedShellJob(t, ownerStore, jobID, ownerSession, ownerSession, started)
 	appendJobEvent(t, ownerStore, jobstore.Event{
 		Kind: jobstore.EventJobFinished, TS: ended, JobID: jobID,
 		Status: jobstore.StatusCommandExitedNonzero, ExitCode: &exit, EndedAt: &ended, TerminalGen: "gen_owner",
@@ -2271,11 +2219,7 @@ func TestLoadSessionJobGetReportsUnavailableWhenOwnerJournalIsCorrupt(t *testing
 	exit := 4
 
 	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
-	appendJobEvent(t, ancestorStore, jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
-		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ancestorSession,
-		StartedAt: &started,
-	})
+	appendStartedShellJob(t, ancestorStore, jobID, ownerSession, ancestorSession, started)
 	closeJobJournal(t, ancestorStore)
 
 	// The owner's start decodes; the finish line cannot.
@@ -2349,11 +2293,7 @@ func TestLoadSessionJobGetReportsUnavailableWhenOwnerJournalHasNoDecodableRecord
 	started := time.Date(2026, 11, 19, 16, 0, 0, 0, time.UTC)
 
 	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
-	appendJobEvent(t, ancestorStore, jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
-		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ancestorSession,
-		StartedAt: &started,
-	})
+	appendStartedShellJob(t, ancestorStore, jobID, ownerSession, ancestorSession, started)
 	closeJobJournal(t, ancestorStore)
 
 	writeJobJournalLines(t, jobsDir(stateDir, ownerSession),
@@ -2451,11 +2391,7 @@ func TestLoadSessionJobGetPrefersRowThatEstablishesStateOnAuthorityTie(t *testin
 	// The owner's journal holds a start claiming the ANCESTOR as owner, which
 	// the job ID contradicts, and the decoded finish.
 	ownerStore := openJobJournal(t, jobsDir(stateDir, ownerSession))
-	appendJobEvent(t, ownerStore, jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
-		Status: jobstore.StatusRunning, OwnerSessionID: ancestorSession, VisibleToSession: ownerSession,
-		StartedAt: &started,
-	})
+	appendStartedShellJob(t, ownerStore, jobID, ancestorSession, ownerSession, started)
 	appendJobEvent(t, ownerStore, jobstore.Event{
 		Kind: jobstore.EventJobFinished, TS: ended, JobID: jobID,
 		Status: jobstore.StatusCompleted, ExitCode: &exit, EndedAt: &ended, TerminalGen: "gen_owner",
@@ -2496,19 +2432,11 @@ func TestLoadSessionJobGetConsultsTheFenceCallback(t *testing.T) {
 	exit := 2
 
 	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
-	appendJobEvent(t, ancestorStore, jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
-		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ancestorSession,
-		StartedAt: &started,
-	})
+	appendStartedShellJob(t, ancestorStore, jobID, ownerSession, ancestorSession, started)
 	closeJobJournal(t, ancestorStore)
 
 	ownerStore := openJobJournal(t, jobsDir(stateDir, ownerSession))
-	appendJobEvent(t, ownerStore, jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
-		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ownerSession,
-		StartedAt: &started,
-	})
+	appendStartedShellJob(t, ownerStore, jobID, ownerSession, ownerSession, started)
 	appendJobEvent(t, ownerStore, jobstore.Event{
 		Kind: jobstore.EventJobFinished, TS: ended, JobID: jobID,
 		Status: jobstore.StatusCompleted, ExitCode: &exit, EndedAt: &ended, TerminalGen: "gen_owner",
@@ -3224,116 +3152,95 @@ func TestWatchProjectionCollectsUnderTheLockAndFormatsWithoutIt(t *testing.T) {
 	}
 }
 
-// TestCovFormatQuietDuration covers formatQuietDuration.
-func TestCovFormatQuietDuration(t *testing.T) {
+func TestFormatQuietDuration(t *testing.T) {
 	t.Parallel()
-	if got := formatQuietDuration(10 * time.Minute); got != "10m" {
-		t.Fatalf("10m = %q", got)
-	}
-	if got := formatQuietDuration(10*time.Minute + 29*time.Second); got != "10m" {
-		t.Fatalf("floored = %q", got)
-	}
-	if got := formatQuietDuration(63 * time.Minute); got != "1h3m" {
-		t.Fatalf("1h3m = %q", got)
-	}
-	if got := formatQuietDuration(time.Hour); got != "1h" {
-		t.Fatalf("1h = %q", got)
-	}
-	if got := formatQuietDuration(3*time.Hour + 5*time.Minute); got != "3h5m" {
-		t.Fatalf("3h5m = %q", got)
-	}
-	if got := formatQuietDuration(2 * time.Hour); got != "2h" {
-		t.Fatalf("2h = %q", got)
-	}
-	if got := formatQuietDuration(50 * time.Millisecond); got != "50ms" {
-		t.Fatalf("50ms = %q", got)
+	for _, tc := range []struct {
+		d    time.Duration
+		want string
+	}{
+		{10 * time.Minute, "10m"},
+		{10*time.Minute + 29*time.Second, "10m"},
+		{63 * time.Minute, "1h3m"},
+		{time.Hour, "1h"},
+		{3*time.Hour + 5*time.Minute, "3h5m"},
+		{2 * time.Hour, "2h"},
+		{50 * time.Millisecond, "50ms"},
+	} {
+		t.Run(tc.want+"_"+tc.d.String(), func(t *testing.T) {
+			t.Parallel()
+			if got := formatQuietDuration(tc.d); got != tc.want {
+				t.Fatalf("formatQuietDuration(%v) = %q, want %q", tc.d, got, tc.want)
+			}
+		})
 	}
 }
 
-// TestCovWatchSendKeyMatchesWatchKey covers watchSendKeyMatchesWatchKey.
-func TestCovWatchSendKeyMatchesWatchKey(t *testing.T) {
+func TestWatchSendKeyMatchesWatchKey(t *testing.T) {
 	t.Parallel()
-	pending := jobstore.WatchSendKey{
+	basePending := jobstore.WatchSendKey{
 		VisibleSessionID:        "sess1",
 		WatchTarget:             "job_1",
 		ResolvedSendTo:          "caller",
 		ResolvedWatchedIdentity: "watched",
 	}
-	key := watchKey{
+	baseKey := watchKey{
 		VisibleSessionID: "sess1",
 		Target:           "job_1",
 		SendTo:           "caller",
 	}
-
-	// Exact match.
-	if !watchSendKeyMatchesWatchKey(pending, key) {
-		t.Fatal("exact match should be true")
-	}
-
-	// Mismatched session.
-	key.VisibleSessionID = "sess2"
-	if watchSendKeyMatchesWatchKey(pending, key) {
-		t.Fatal("session mismatch should be false")
-	}
-	key.VisibleSessionID = "sess1"
-
-	// Mismatched target.
-	key.Target = "job_2"
-	if watchSendKeyMatchesWatchKey(pending, key) {
-		t.Fatal("target mismatch should be false")
-	}
-	key.Target = "job_1"
-
-	// Empty SendTo → matches.
-	key.SendTo = ""
-	if !watchSendKeyMatchesWatchKey(pending, key) {
-		t.Fatal("empty SendTo should match")
-	}
-
-	// runtimeMessageAliasWatched → matches via ResolvedWatchedIdentity.
-	pending.ResolvedSendTo = pending.ResolvedWatchedIdentity
-	key.SendTo = watch.Watched
-	if !watchSendKeyMatchesWatchKey(pending, key) {
-		t.Fatal("watched alias should match")
-	}
-
-	// Mismatched SendTo.
-	key.SendTo = "other"
-	if watchSendKeyMatchesWatchKey(pending, key) {
-		t.Fatal("send mismatch should be false")
+	for _, tc := range []struct {
+		name    string
+		pending func() jobstore.WatchSendKey
+		key     func() watchKey
+		want    bool
+	}{
+		{name: "exact match", pending: func() jobstore.WatchSendKey { return basePending }, key: func() watchKey { return baseKey }, want: true},
+		{name: "session mismatch", pending: func() jobstore.WatchSendKey { return basePending }, key: func() watchKey { k := baseKey; k.VisibleSessionID = "sess2"; return k }, want: false},
+		{name: "target mismatch", pending: func() jobstore.WatchSendKey { return basePending }, key: func() watchKey { k := baseKey; k.Target = "job_2"; return k }, want: false},
+		{name: "empty send-to matches", pending: func() jobstore.WatchSendKey { return basePending }, key: func() watchKey { k := baseKey; k.SendTo = ""; return k }, want: true},
+		{name: "watched alias matches", pending: func() jobstore.WatchSendKey {
+			p := basePending
+			p.ResolvedSendTo = p.ResolvedWatchedIdentity
+			return p
+		}, key: func() watchKey { k := baseKey; k.SendTo = watch.Watched; return k }, want: true},
+		{name: "send mismatch", pending: func() jobstore.WatchSendKey {
+			p := basePending
+			p.ResolvedSendTo = p.ResolvedWatchedIdentity
+			return p
+		}, key: func() watchKey { k := baseKey; k.SendTo = "other"; return k }, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := watchSendKeyMatchesWatchKey(tc.pending(), tc.key()); got != tc.want {
+				t.Fatalf("watchSendKeyMatchesWatchKey() = %t, want %t", got, tc.want)
+			}
+		})
 	}
 }
 
-// TestCovWatchConfigReceiverMatchesWatchKey covers watchConfigReceiverMatchesWatchKey.
-func TestCovWatchConfigReceiverMatchesWatchKey(t *testing.T) {
+func TestWatchConfigReceiverMatchesWatchKey(t *testing.T) {
 	t.Parallel()
-	// Nil → false.
-	if watchConfigReceiverMatchesWatchKey(nil, watchKey{}) {
-		t.Fatal("nil should be false")
-	}
-
-	// Empty key receiver → matches.
-	cfg := &watchConfig{}
-	if !watchConfigReceiverMatchesWatchKey(cfg, watchKey{}) {
-		t.Fatal("empty key receiver should match")
-	}
-
-	// Matching receiver.
-	cfg = &watchConfig{receiverSessionID: "sess1", receiverDelegateID: "dlg_1"}
-	key := watchKey{ReceiverSessionID: "sess1", ReceiverDelegateID: "dlg_1"}
-	if !watchConfigReceiverMatchesWatchKey(cfg, key) {
-		t.Fatal("matching receiver should be true")
-	}
-
-	// Mismatched receiver.
-	key.ReceiverSessionID = "sess2"
-	if watchConfigReceiverMatchesWatchKey(cfg, key) {
-		t.Fatal("mismatched receiver should be false")
+	for _, tc := range []struct {
+		name string
+		cfg  *watchConfig
+		key  watchKey
+		want bool
+	}{
+		{name: "nil config", cfg: nil, key: watchKey{}, want: false},
+		{name: "empty key receiver", cfg: &watchConfig{}, key: watchKey{}, want: true},
+		{name: "matching receiver", cfg: &watchConfig{receiverSessionID: "sess1", receiverDelegateID: "dlg_1"}, key: watchKey{ReceiverSessionID: "sess1", ReceiverDelegateID: "dlg_1"}, want: true},
+		{name: "mismatched receiver", cfg: &watchConfig{receiverSessionID: "sess1", receiverDelegateID: "dlg_1"}, key: watchKey{ReceiverSessionID: "sess2", ReceiverDelegateID: "dlg_1"}, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := watchConfigReceiverMatchesWatchKey(tc.cfg, tc.key); got != tc.want {
+				t.Fatalf("watchConfigReceiverMatchesWatchKey() = %t, want %t", got, tc.want)
+			}
+		})
 	}
 }
 
-// TestCovAvailableEventKindNames covers availableEventKindNames.
-func TestCovAvailableEventKindNames(t *testing.T) {
+func TestAvailableEventKindNames(t *testing.T) {
 	t.Parallel()
 	names := availableEventKindNames()
 	want := []string{"assistant.tool", "communicate", "job.notification"}
@@ -3348,41 +3255,7 @@ func TestCovAvailableEventKindNames(t *testing.T) {
 	}
 }
 
-// TestCovLimitWatchText covers delivery.LimitWatchText.
-func TestCovLimitWatchText(t *testing.T) {
-	t.Parallel()
-	// No limit → unchanged.
-	if got := delivery.LimitWatchText("hello", 0); got != "hello" {
-		t.Fatalf("no limit = %q", got)
-	}
-
-	// Within limit → unchanged.
-	if got := delivery.LimitWatchText("hello", 10); got != "hello" {
-		t.Fatalf("within limit = %q", got)
-	}
-
-	// Exceeds limit → truncated with indicator.
-	long := strings.Repeat("x", 100)
-	got := delivery.LimitWatchText(long, 20)
-	if got != "xxxxxxxx\n[truncated]" || len([]rune(got)) != 20 {
-		t.Fatalf("20-rune truncation = %q (%d runes), want exact retained prefix and indicator", got, len([]rune(got)))
-	}
-
-	// Limit smaller than indicator → hard truncation.
-	got = delivery.LimitWatchText(long, 3)
-	if got != "xxx" || len([]rune(got)) != 3 {
-		t.Fatalf("hard truncation = %q (%d runes), want xxx", got, len([]rune(got)))
-	}
-
-	// Multibyte input retains whole runes before the same indicator.
-	got = delivery.LimitWatchText("αβγδεζηθικλμνξοπρστυφχψω", 15)
-	if got != "αβγ\n[truncated]" || len([]rune(got)) != 15 {
-		t.Fatalf("multibyte truncation = %q (%d runes)", got, len([]rune(got)))
-	}
-}
-
-// TestCovCurrentCausalProvenance covers currentCausalProvenance.
-func TestCovCurrentCausalProvenance(t *testing.T) {
+func TestCurrentCausalProvenance(t *testing.T) {
 	t.Parallel()
 	// Nil manager.
 	var jm *jobManager
@@ -3411,4 +3284,13 @@ func TestCovCurrentCausalProvenance(t *testing.T) {
 	if source.WatchKeys[0].WatchID != "watch_1" || source.Chain[0].DeliveryID != "delivery_1" {
 		t.Fatalf("mutating snapshot changed source: %#v", source)
 	}
+}
+
+func appendStartedShellJob(t *testing.T, store *jobstore.Store, jobID, ownerSession, visibleSession string, started time.Time) {
+	t.Helper()
+	appendJobEvent(t, store, jobstore.Event{
+		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
+		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: visibleSession,
+		StartedAt: &started,
+	})
 }

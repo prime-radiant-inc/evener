@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/envvars/userdirs"
@@ -937,5 +938,37 @@ func TestMetaMatchesEveryIdentifyingField(t *testing.T) {
 	}
 	if metaMatches(m, "absent") {
 		t.Error("metaMatches matched a needle no field holds")
+	}
+}
+
+func TestTranscriptRef_RoundTrip(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		ref        string
+		wantBucket string
+		wantID     string
+	}{
+		{name: "local", ref: bucketref.RefFor("", "01JABC"), wantBucket: "", wantID: "01JABC"},
+		{name: "cross-bucket", ref: bucketref.RefFor("myproj-a1b2c3d4e5", "01JABC"), wantBucket: "myproj-a1b2c3d4e5", wantID: "01JABC"},
+		{name: "legacy cross-bucket", ref: "proj:a1b2c3d4e5f60718:01JABC", wantBucket: "a1b2c3d4e5f60718", wantID: "01JABC"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			switch tc.name {
+			case "local":
+				if tc.ref != "local:01JABC" {
+					t.Fatalf("got %q", tc.ref)
+				}
+			case "cross-bucket":
+				if tc.ref != "proj:myproj-a1b2c3d4e5:01JABC" {
+					t.Fatalf("got %q", tc.ref)
+				}
+			}
+			bucket, id, err := DecodeRef(tc.ref)
+			if err != nil || bucket != tc.wantBucket || id != tc.wantID {
+				t.Fatalf("DecodeRef(%q) = (%q, %q, %v), want (%q, %q, nil)", tc.ref, bucket, id, err, tc.wantBucket, tc.wantID)
+			}
+		})
 	}
 }
