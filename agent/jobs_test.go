@@ -3,15 +3,22 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -19,6 +26,8 @@ import (
 	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
+	"primeradiant.com/evener/agent/provider"
+	"primeradiant.com/evener/llm"
 )
 
 // Shrink the graceful-shutdown grace so tests whose jobs never naturally
@@ -1269,5 +1278,1025 @@ func TestJobManagerCloseClosesStoreAfterRuntimeWaitTimeout(t *testing.T) {
 	}
 	if _, loadErr := jm.store.Load(); !errors.Is(loadErr, jobstore.ErrStoreClosed) {
 		t.Fatalf("store.Load after timed-out close err = %v, want ErrStoreClosed", loadErr)
+	}
+}
+
+// TestCloseRuntimeStateSettlesOnInheritedCloseBudget pins LIFE-04: the
+// running-job wait must honor the shared close-cascade context passed in from
+// the session close, rather than minting a fresh closeGrace window that a serial
+// child teardown could renew once per child. Virtual time never advances, so
+// only the inherited budget (a real context, cancelled here) can settle the
+// wait; a regression that ignored ctx would hang on closeGrace instead.
+func TestCloseRuntimeStateSettlesOnInheritedCloseBudget(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	clk := agenttest.NewFakeClock()
+	jm.clock = clk
+	// A long local grace: only the inherited deadline may settle the wait, so a
+	// regression cannot pass by merely waiting out a short closeGrace.
+	jm.closeGrace = time.Hour
+
+	held := newDelayedSuccessStreamingExecutor()
+	releaseHeld := sync.OnceFunc(func() { close(held.release) })
+	t.Cleanup(releaseHeld)
+	res := runShell(context.Background(), jm, held, shelltool.Request{Command: "held", Background: true})
+	if res.JobID == "" || !res.RunningInBackground {
+		t.Fatalf("res = %+v, want a held background job", res)
+	}
+	if _, live := shellDoneChannel(jm, res.JobID); !live {
+		t.Fatalf("job %s is not in the running map before close", res.JobID)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	blockedBefore := clk.BlockedCount()
+	resultCh := make(chan error, 1)
+	go func() { resultCh <- jm.closeRuntimeState(ctx) }()
+	// Wait until closeRuntimeState has parked on its closeGrace timer. Virtual
+	// time never advances, so without the inherited context the wait can never
+	// settle and the select below is the only escape.
+	clk.BlockUntil(blockedBefore + 1)
+	select {
+	case err := <-resultCh:
+		t.Fatalf("closeRuntimeState settled before the inherited budget expired: %v", err)
+	default:
+	}
+
+	cancel()
+	select {
+	case err := <-resultCh:
+		if err == nil || !strings.Contains(err.Error(), "timed out waiting for running jobs") {
+			t.Fatalf("closeRuntimeState = %v, want inherited-budget abandon", err)
+		}
+	case <-time.After(10 * time.Second):
+		releaseHeld()
+		t.Fatal("closeRuntimeState did not settle on the inherited close budget")
+	}
+
+	if _, stillRunning := jm.jobDone(res.JobID); stillRunning {
+		t.Fatalf("job %s was not abandoned when the inherited budget expired", res.JobID)
+	}
+}
+
+// holdFinishingJob finalizes a job and holds it where it has left the running
+// map but has not signaled done: inside the enqueue of its owner notice. The
+// returned func lets it finish.
+func holdFinishingJob(t *testing.T) (*jobManager, func()) {
+	t.Helper()
+	jm := newTestJM(t)
+	held := make(chan struct{})
+	jm.enqueue = func(delivery.JobNotification) { <-held }
+	rec, err := jm.createShell(createShellOpts{Command: "x"})
+	if err != nil {
+		t.Fatalf("createShell: %v", err)
+	}
+	go func() {
+		exitCode := 0
+		if err := jm.finalize(rec.JobID, jobstore.StatusCompleted, "exit_zero", &exitCode); err != nil {
+			t.Errorf("finalize: %v", err)
+		}
+	}()
+	synctest.Wait()
+
+	if _, running := jm.jobDone(rec.JobID); running {
+		t.Fatal("the held job is still in the running map")
+	}
+	return jm, func() { close(held) }
+}
+
+// A finishing job closes its output and tells its owner after it has left the
+// running map. Close returns to a caller that may delete the session's
+// directory, so it waits for that work too.
+func TestCloseRuntimeStateWaitsForAFinishingJob(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		jm, release := holdFinishingJob(t)
+
+		closed := make(chan error, 1)
+		go func() { closed <- jm.closeRuntimeState(context.Background()) }()
+		synctest.Wait()
+		select {
+		case err := <-closed:
+			release()
+			t.Fatalf("closeRuntimeState returned (%v) while a job was still finishing", err)
+		default:
+		}
+
+		release()
+		if err := <-closed; err != nil {
+			t.Fatalf("closeRuntimeState = %v after the job finished, want nil", err)
+		}
+	})
+}
+
+// A job that never finishes holds close no longer than a running one does.
+func TestCloseRuntimeStateStopsWaitingForAStuckFinishingJob(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		jm, release := holdFinishingJob(t)
+		defer release()
+
+		started := time.Now()
+		if err := jm.closeRuntimeState(context.Background()); err == nil {
+			t.Fatal("closeRuntimeState reported a clean close with a job still finishing")
+		}
+		if waited := time.Since(started); waited != jm.closeGrace {
+			t.Fatalf("closeRuntimeState waited %v, want the close grace of %v", waited, jm.closeGrace)
+		}
+	})
+}
+
+// A job that finished before close began is not one close can time out on, even
+// when earlier teardown steps have spent the whole budget.
+func TestCloseRuntimeStateIgnoresAJobThatAlreadyFinished(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	rec, err := jm.createShell(createShellOpts{Command: "x"})
+	if err != nil {
+		t.Fatalf("createShell: %v", err)
+	}
+	finishRunningTestJob(t, jm, rec.JobID)
+	spent, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	// The finished job and the spent budget are both ready, and select picks
+	// between ready cases at random, so one clean close proves nothing.
+	for range 64 {
+		if err := jm.closeRuntimeState(spent); err != nil {
+			t.Fatalf("closeRuntimeState = %v with no unfinished job", err)
+		}
+	}
+}
+
+// TestResolveDelegateRestoreProfileRef_NilResolver_MismatchedProfile covers
+// the nil-resolver path where profileID differs from base.ID() (lines 130-132).
+func TestResolveDelegateRestoreProfileRef_NilResolver_MismatchedProfile(t *testing.T) {
+	t.Parallel()
+	base := newAnthropicProfile("claude-3.5")
+	s := &Session{}
+	_, err := s.resolveDelegateRestoreProfileRef(base, "openai", "gpt-4")
+	if err == nil {
+		t.Fatal("expected error for mismatched profileID with nil resolver")
+	}
+}
+
+// TestResolveDelegateRestoreProfileRef_NilResolver_MatchingProfile covers
+// the nil-resolver path where profileID matches base.ID() (lines 133).
+func TestResolveDelegateRestoreProfileRef_NilResolver_MatchingProfile(t *testing.T) {
+	t.Parallel()
+	base := newAnthropicProfile("claude-3.5")
+	s := &Session{}
+	p, err := s.resolveDelegateRestoreProfileRef(base, base.ID(), "claude-3.5")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if p == nil {
+		t.Fatal("expected non-nil profile")
+	}
+}
+
+// TestResolveDelegateRestoreProfileRef_ResolverError covers the resolver
+// returning an error (lines 118-120).
+func TestResolveDelegateRestoreProfileRef_ResolverError(t *testing.T) {
+	t.Parallel()
+	base := newAnthropicProfile("claude-3.5")
+	s := &Session{
+		resolveProfile: func(ref string) (*provider.Profile, error) {
+			return nil, errors.New("resolver boom")
+		},
+	}
+	_, err := s.resolveDelegateRestoreProfileRef(base, "openai", "gpt-4")
+	if err == nil || err.Error() != "resolver boom" {
+		t.Fatalf("expected resolver error, got %v", err)
+	}
+}
+
+// TestResolveDelegateRestoreProfileRef_ResolverNilProfile covers the resolver
+// returning a nil profile (lines 122-123).
+func TestResolveDelegateRestoreProfileRef_ResolverNilProfile(t *testing.T) {
+	t.Parallel()
+	base := newAnthropicProfile("claude-3.5")
+	s := &Session{
+		resolveProfile: func(ref string) (*provider.Profile, error) {
+			return nil, nil
+		},
+	}
+	_, err := s.resolveDelegateRestoreProfileRef(base, "openai", "gpt-4")
+	if err == nil {
+		t.Fatal("expected error for nil resolved profile")
+	}
+}
+
+// TestResolveDelegateRestoreProfileRef_ResolverSameID covers the resolver
+// returning a profile with the same ID as base (lines 125, 128).
+func TestResolveDelegateRestoreProfileRef_ResolverSameID(t *testing.T) {
+	t.Parallel()
+	base := newAnthropicProfile("claude-3.5")
+	resolved := newAnthropicProfile("claude-3.5")
+	s := &Session{
+		resolveProfile: func(ref string) (*provider.Profile, error) {
+			return resolved, nil
+		},
+	}
+	p, err := s.resolveDelegateRestoreProfileRef(base, base.ID(), "claude-3.5")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if p == nil {
+		t.Fatal("expected non-nil profile")
+	}
+}
+
+// TestResolveDelegateRestoreProfileRef_ResolverDifferentID covers the resolver
+// returning a profile with a different ID from base, triggering
+// WithCommunicateOverridesFrom (lines 125-127).
+func TestResolveDelegateRestoreProfileRef_ResolverDifferentID(t *testing.T) {
+	t.Parallel()
+	base := newAnthropicProfile("claude-3.5")
+	resolved := provider.NewOpenAIProfile("gpt-4")
+	s := &Session{
+		resolveProfile: func(ref string) (*provider.Profile, error) {
+			return resolved, nil
+		},
+	}
+	p, err := s.resolveDelegateRestoreProfileRef(base, "openai", "gpt-4")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if p == nil {
+		t.Fatal("expected non-nil profile")
+	}
+	if p.ID() == base.ID() {
+		t.Fatal("expected different ID after WithCommunicateOverridesFrom")
+	}
+}
+
+// TestDelegateWorktreeReport_EmptyWorkDir covers the empty working-directory
+// path (line 189-191).
+func TestDelegateWorktreeReport_EmptyWorkDir(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	if got := s.delegateWorktreeReport("worktree", ""); got != nil {
+		t.Fatalf("expected nil for empty workdir, got %+v", got)
+	}
+	if got := s.delegateWorktreeReport("worktree", "  "); got != nil {
+		t.Fatalf("expected nil for whitespace workdir, got %+v", got)
+	}
+}
+
+// TestUseDelegateWorktreeControlPolicy_CustomPolicy covers the custom policy
+// path (lines 248-249).
+func TestUseDelegateWorktreeControlPolicy_CustomPolicy(t *testing.T) {
+	orig := delegateWorktreeControlPolicy
+	called := false
+	delegateWorktreeControlPolicy = func(env *execenv.LocalExecutionEnvironment, mainRoot string) error {
+		called = true
+		return errors.New("custom policy error")
+	}
+	defer func() { delegateWorktreeControlPolicy = orig }()
+
+	s := &Session{}
+	err := s.useDelegateWorktreeControlPolicy(nil, "/some/root")
+	if !called {
+		t.Fatal("expected custom policy to be called")
+	}
+	if err == nil || !strings.Contains(err.Error(), "custom policy error") {
+		t.Fatalf("error = %v, want custom policy error", err)
+	}
+}
+
+// TestValidGrantRange covers the validGrantRange function (lines 150-154).
+func TestValidGrantRange(t *testing.T) {
+	t.Parallel()
+	if got := validGrantRange(0); got != "0" {
+		t.Fatalf("validGrantRange(0) = %q, want '0'", got)
+	}
+	if got := validGrantRange(1); got != "0" {
+		t.Fatalf("validGrantRange(1) = %q, want '0'", got)
+	}
+	if got := validGrantRange(5); got != "0..4" {
+		t.Fatalf("validGrantRange(5) = %q, want '0..4'", got)
+	}
+}
+
+// TestValidateDelegateGrant covers the validateDelegateGrant function
+// (lines 157-158).
+func TestValidateDelegateGrant(t *testing.T) {
+	t.Parallel()
+	// requested < own: valid.
+	ok, rangeStr := validateDelegateGrant(2, 5)
+	if !ok || rangeStr != "0..4" {
+		t.Fatalf("validateDelegateGrant(2, 5) = (%v, %q), want (true, '0..4')", ok, rangeStr)
+	}
+	// requested >= own: invalid.
+	ok, rangeStr = validateDelegateGrant(5, 5)
+	if ok || rangeStr != "0..4" {
+		t.Fatalf("validateDelegateGrant(5, 5) = (%v, %q), want (false, '0..4')", ok, rangeStr)
+	}
+}
+
+// A stop that finds the job already ended by something other than the stop
+// reports that end as completed_during_stop, whichever terminal status the
+// job's own finish recorded.
+func TestClassifyStopOutcomeReportsAJobsOwnEndAsCompletedDuringStop(t *testing.T) {
+	t.Parallel()
+	for _, status := range []jobstore.Status{
+		jobstore.StatusFailed,
+		jobstore.StatusStopped,
+		jobstore.StatusCommandExitedNonzero,
+		jobstore.StatusCommandKilled,
+	} {
+		t.Run(string(status), func(t *testing.T) {
+			t.Parallel()
+			got := classifyStopOutcome(jobstore.StatusRunning, &jobstore.JobRecord{Status: status})
+			if got != "completed_during_stop" {
+				t.Fatalf("classifyStopOutcome(running, %s) = %q, want completed_during_stop", status, got)
+			}
+		})
+	}
+}
+
+// TestClassifyStopOutcome covers all branches of classifyStopOutcome.
+func TestClassifyStopOutcome(t *testing.T) {
+	t.Parallel()
+	// Previous terminal.
+	if got := classifyStopOutcome(jobstore.StatusCompleted, &jobstore.JobRecord{Status: jobstore.StatusCompleted}); got != "already_terminal" {
+		t.Fatalf("already terminal: %q", got)
+	}
+	// Nil record.
+	if got := classifyStopOutcome(jobstore.StatusRunning, nil); got != "stop_requested" {
+		t.Fatalf("nil rec: %q", got)
+	}
+	// Non-terminal record.
+	if got := classifyStopOutcome(jobstore.StatusRunning, &jobstore.JobRecord{Status: jobstore.StatusRunning}); got != "stop_requested" {
+		t.Fatalf("non-terminal: %q", got)
+	}
+	// Cancelled by request.
+	if got := classifyStopOutcome(jobstore.StatusRunning, &jobstore.JobRecord{Status: jobstore.StatusCancelled}); got != "cancelled_by_request" {
+		t.Fatalf("cancelled: %q", got)
+	}
+	// Completed during stop.
+	if got := classifyStopOutcome(jobstore.StatusRunning, &jobstore.JobRecord{Status: jobstore.StatusCompleted}); got != "completed_during_stop" {
+		t.Fatalf("completed: %q", got)
+	}
+}
+
+func readJobListEntry(t *testing.T, s *Session, jobID string) jobListToolEntry {
+	t.Helper()
+	res := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
+		ID:        "list",
+		Name:      "job_list",
+		Arguments: json.RawMessage(`{"include_nested":true,"status":["running","completed","failed","cancelled","stopped"]}`),
+	})
+	if res.IsError {
+		t.Fatalf("job_list returned error: %s", res.Output)
+	}
+	var out jobListToolOutput
+	if err := json.Unmarshal(toolResultJSON(res), &out); err != nil {
+		t.Fatalf("unmarshal job_list output: %v (output: %s)", err, res.Output)
+	}
+	entry := findJobListToolOutput(out.Jobs, jobID)
+	if entry == nil {
+		t.Fatalf("job_list missing job %q; jobs = %+v", jobID, out.Jobs)
+	}
+	return *entry
+}
+
+func readJobStatus(t *testing.T, s *Session, jobID string) jobStatusToolOutput {
+	t.Helper()
+	res := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
+		ID:        "status",
+		Name:      "job_status",
+		Arguments: json.RawMessage(fmt.Sprintf(`{"job_id":%q}`, jobID)),
+	})
+	if res.IsError {
+		t.Fatalf("job_status returned error: %s", res.Output)
+	}
+	var out jobStatusToolOutput
+	if err := json.Unmarshal(toolResultJSON(res), &out); err != nil {
+		t.Fatalf("unmarshal job_status: %v (output: %s)", err, res.Output)
+	}
+	return out
+}
+
+type jobStatusToolOutput struct {
+	JobID              string `json:"job_id"`
+	Kind               string `json:"kind"`
+	Status             string `json:"status"`
+	Phase              string `json:"phase"`
+	Reason             string `json:"reason"`
+	RunningForMS       int64  `json:"running_for_ms"`
+	DurationMS         int64  `json:"duration_ms"`
+	QuietForMS         int64  `json:"quiet_for_ms"`
+	StartedAt          string `json:"started_at"`
+	EndedAt            string `json:"ended_at"`
+	LastEventAt        string `json:"last_event_at"`
+	TranscriptRef      string `json:"transcript_ref"`
+	NotificationStatus string `json:"notification_status"`
+}
+
+func TestJobStatusRunningShellProjectsSupervisionFields(t *testing.T) {
+	t.Parallel()
+	clk := agenttest.NewFakeClockAt(time.Unix(5000, 0).UTC())
+	s := newSession(t, withConfig(SessionConfig{clock: clk}))
+	jm := s.jobManager
+
+	rec, err := jm.createShell(createShellOpts{Command: "sleep 30"})
+	if err != nil {
+		t.Fatalf("createShell: %v", err)
+	}
+	t.Cleanup(func() { finishRunningTestJob(t, jm, rec.JobID) })
+
+	clk.Advance(90 * time.Second)
+	out := readJobStatus(t, s, rec.JobID)
+	if out.JobID != rec.JobID {
+		t.Fatalf("job_id = %q, want %q", out.JobID, rec.JobID)
+	}
+	if out.Kind != "shell" {
+		t.Fatalf("kind = %q, want shell", out.Kind)
+	}
+	if out.Status != "running" {
+		t.Fatalf("status = %q, want running", out.Status)
+	}
+	if out.Phase != "process_running" {
+		t.Fatalf("phase = %q, want process_running", out.Phase)
+	}
+	if out.RunningForMS != 90000 {
+		t.Fatalf("running_for_ms = %d, want 90000", out.RunningForMS)
+	}
+	if out.QuietForMS != 90000 {
+		t.Fatalf("quiet_for_ms = %d, want 90000", out.QuietForMS)
+	}
+	if out.TranscriptRef != "job:"+rec.JobID {
+		t.Fatalf("transcript_ref = %q, want job:%s", out.TranscriptRef, rec.JobID)
+	}
+	if out.StartedAt == "" || out.LastEventAt == "" {
+		t.Fatalf("missing timestamps: %+v", out)
+	}
+	if out.NotificationStatus != "" {
+		t.Fatalf("notification_status leaked into normal status: %+v", out)
+	}
+
+	run := runningJobByID(t, jm, rec.JobID)
+	jm.mu.Lock()
+	run.Rec.Phase = "live_phase"
+	jm.mu.Unlock()
+	if live := readJobStatus(t, s, rec.JobID); live.Phase != "live_phase" {
+		t.Fatalf("explicit live phase = %q, want live_phase", live.Phase)
+	}
+
+	jm.mu.Lock()
+	run.Rec.Phase = ""
+	jm.mu.Unlock()
+	if fallback := readJobStatus(t, s, rec.JobID); fallback.Phase != "process_running" {
+		t.Fatalf("default shell phase = %q, want process_running", fallback.Phase)
+	}
+}
+
+func TestJobListRowsIncludeStatusSupervisionFields(t *testing.T) {
+	t.Parallel()
+	clk := agenttest.NewFakeClockAt(time.Unix(6000, 0).UTC())
+	s := newSession(t, withConfig(SessionConfig{clock: clk}))
+	jm := s.jobManager
+
+	rec, err := jm.createShell(createShellOpts{Command: "sleep 30"})
+	if err != nil {
+		t.Fatalf("createShell: %v", err)
+	}
+	t.Cleanup(func() { finishRunningTestJob(t, jm, rec.JobID) })
+
+	clk.Advance(3 * time.Second)
+	entry := readJobListEntry(t, s, rec.JobID)
+	if entry.Kind != "shell" {
+		t.Fatalf("kind = %q, want shell", entry.Kind)
+	}
+	if entry.Phase != "process_running" {
+		t.Fatalf("phase = %q, want process_running", entry.Phase)
+	}
+	if entry.RunningForMS != 3000 {
+		t.Fatalf("running_for_ms = %d, want 3000", entry.RunningForMS)
+	}
+	if entry.QuietForMS != 3000 {
+		t.Fatalf("quiet_for_ms = %d, want 3000", entry.QuietForMS)
+	}
+	if entry.TranscriptRef == nil || *entry.TranscriptRef != "job:"+rec.JobID {
+		t.Fatalf("transcript_ref = %v, want job:%s", entry.TranscriptRef, rec.JobID)
+	}
+}
+
+func TestJobListLastActivityAdvancesWithShellOutput(t *testing.T) {
+	t.Parallel()
+	clk := agenttest.NewFakeClockAt(time.Unix(1000, 0).UTC())
+	s := newSession(t, withConfig(SessionConfig{clock: clk}))
+	jm := s.jobManager
+
+	rec, err := jm.createShell(createShellOpts{Command: "sleep 30"})
+	if err != nil {
+		t.Fatalf("createShell: %v", err)
+	}
+	t.Cleanup(func() { finishRunningTestJob(t, jm, rec.JobID) })
+
+	start := readJobListEntry(t, s, rec.JobID)
+	if start.LastActivity == nil || *start.LastActivity != start.StartedAt {
+		t.Fatalf("initial last_activity = %v, want StartedAt %q", start.LastActivity, start.StartedAt)
+	}
+
+	clk.Advance(5 * time.Minute)
+	run := runningJobByID(t, jm, rec.JobID)
+	if _, err := jm.appendJobOutput(rec.JobID, run.Output, []byte("progress\n")); err != nil {
+		t.Fatalf("appendJobOutput: %v", err)
+	}
+
+	after := readJobListEntry(t, s, rec.JobID)
+	if after.LastActivity == nil {
+		t.Fatal("after output, last_activity is nil")
+	}
+	want := clk.Now().Format(time.RFC3339Nano)
+	if *after.LastActivity != want {
+		t.Fatalf("last_activity after output = %q, want %q", *after.LastActivity, want)
+	}
+	if *after.LastActivity == *start.LastActivity {
+		t.Fatalf("last_activity did not advance after output: %q", *after.LastActivity)
+	}
+}
+
+func TestJobListTerminalLastActivityFallsBackToEndedAt(t *testing.T) {
+	t.Parallel()
+	clk := agenttest.NewFakeClockAt(time.Unix(4000, 0).UTC())
+	s := newSession(t, withConfig(SessionConfig{clock: clk}))
+	jm := s.jobManager
+
+	rec, err := jm.createShell(createShellOpts{Command: "true"})
+	if err != nil {
+		t.Fatalf("createShell: %v", err)
+	}
+	clk.Advance(2 * time.Minute)
+	finishRunningTestJob(t, jm, rec.JobID)
+
+	entry := readJobListEntry(t, s, rec.JobID)
+	if entry.EndedAt == nil || entry.LastActivity == nil {
+		t.Fatalf("terminal job row missing ended_at or last_activity: %+v", entry)
+	}
+	if *entry.LastActivity != *entry.EndedAt {
+		t.Fatalf("terminal last_activity = %q, want EndedAt fallback %q", *entry.LastActivity, *entry.EndedAt)
+	}
+	if *entry.LastActivity == entry.StartedAt {
+		t.Fatalf("terminal last_activity fell back to StartedAt %q, want EndedAt %q", entry.StartedAt, *entry.EndedAt)
+	}
+}
+
+func TestQuietWatchdogMessageNamesProductionWindow(t *testing.T) {
+	t.Parallel()
+	last := time.Unix(1000, 0).UTC()
+	msg := quietWatchdogMessage(10*time.Minute, last)
+	if !strings.HasPrefix(msg, "quiet for 10m;") {
+		t.Fatalf("production quiet message = %q, want it to start with %q", msg, "quiet for 10m;")
+	}
+	if !strings.Contains(msg, last.Format(time.RFC3339Nano)) {
+		t.Fatalf("quiet message = %q, want it to carry last activity %q", msg, last.Format(time.RFC3339Nano))
+	}
+}
+
+func TestJobTreeRevisionSharedAcrossSpawnAndRestore(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	client := llm.NewClient()
+	client.Register(&fakeAdapter{name: "openai"})
+	root := newSession(t,
+		withClient(client),
+		withDir(stateDir),
+		withConfig(SessionConfig{
+			StateDir:         stateDir,
+			MaxSubagentDepth: 3,
+			testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+		}),
+	)
+
+	childPrepared := prepareStableChild(t, root, delegateArgs{Task: "child task"})
+	defer childPrepared.runCancel()
+	child := childPrepared.sub.sess
+	defer child.Close()
+	if child.jobActivityClock != root.jobActivityClock {
+		t.Fatal("child did not inherit root tree clock")
+	}
+
+	grandPrepared := prepareStableChild(t, child, delegateArgs{Task: "grandchild task"})
+	defer grandPrepared.runCancel()
+	grandchild := grandPrepared.sub.sess
+	defer grandchild.Close()
+	if grandchild.jobActivityClock != root.jobActivityClock {
+		t.Fatal("grandchild did not inherit root tree clock")
+	}
+
+	rootStarted := createShellAndReadJobStarted(t, root, "printf root")
+	// Creating the delegates advanced the tree's revision already; every job
+	// after this one must advance the same counter by exactly one.
+	baseRevision := rootStarted.TreeRevision
+	if rootStarted.RootSessionID != root.ID() || baseRevision < 1 {
+		t.Fatalf("root started=%+v, want root_session_id=%q and a positive revision", rootStarted, root.ID())
+	}
+
+	childStarted := createShellAndReadJobStarted(t, child, "printf child")
+	if childStarted.RootSessionID != root.ID() || childStarted.TreeRevision != baseRevision+1 {
+		t.Fatalf("child started=%+v, want root_session_id=%q revision=%d", childStarted, root.ID(), baseRevision+1)
+	}
+
+	grandStarted := createShellAndReadJobStarted(t, grandchild, "printf grandchild")
+	if grandStarted.RootSessionID != root.ID() || grandStarted.TreeRevision != baseRevision+2 {
+		t.Fatalf("grandchild started=%+v, want root_session_id=%q revision=%d", grandStarted, root.ID(), baseRevision+2)
+	}
+
+	childMeta := child.Meta()
+	child.Close()
+	restored, err := RestoreSessionFromMetaWithConfig(
+		client,
+		NewOpenAIProfile("gpt-5.2"),
+		execenv.NewLocalExecutionEnvironment(stateDir),
+		childMeta,
+		RestoreSessionConfig{StateDir: stateDir, spawn: child.cfg.spawn},
+	)
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	defer restored.Close()
+	if restored.jobActivityClock != root.jobActivityClock {
+		t.Fatal("restored child did not inherit root tree clock")
+	}
+
+	restoredStarted := createShellAndReadJobStarted(t, restored, "printf restored")
+	if restoredStarted.RootSessionID != root.ID() || restoredStarted.TreeRevision != baseRevision+3 {
+		t.Fatalf("restored child started=%+v, want root_session_id=%q revision=%d", restoredStarted, root.ID(), baseRevision+3)
+	}
+}
+
+func TestJobTreeRevisionBareChildRestoreStartsIndependentRootTree(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	client := llm.NewClient()
+	client.Register(&fakeAdapter{name: "openai"})
+	root := newSession(t,
+		withClient(client),
+		withDir(stateDir),
+		withConfig(SessionConfig{
+			StateDir:         stateDir,
+			MaxSubagentDepth: 2,
+			testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+		}),
+	)
+
+	prepared := prepareStableChild(t, root, delegateArgs{Task: "child task"})
+	defer prepared.runCancel()
+	child := prepared.sub.sess
+	childMeta := child.Meta()
+	child.Close()
+
+	restored, err := RestoreSessionFromMetaWithConfig(
+		client,
+		NewOpenAIProfile("gpt-5.2"),
+		execenv.NewLocalExecutionEnvironment(stateDir),
+		childMeta,
+		RestoreSessionConfig{StateDir: stateDir},
+	)
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	defer restored.Close()
+
+	started := createShellAndReadJobStarted(t, restored, "printf standalone")
+	if started.RootSessionID != child.ID() {
+		t.Fatalf("bare restored child root_session_id=%q, want independent root %q", started.RootSessionID, child.ID())
+	}
+}
+
+func createShellAndReadJobStarted(t *testing.T, sess *Session, command string) events.JobStartedData {
+	t.Helper()
+	rec, err := sess.jobManager.createShell(createShellOpts{Command: command, Description: command})
+	if err != nil {
+		t.Fatalf("createShell(%q): %v", command, err)
+	}
+	t.Cleanup(func() { finishRunningTestJob(t, sess.jobManager, rec.JobID) })
+
+	deadline := time.After(30 * time.Second)
+	for {
+		select {
+		case ev := <-sess.Events():
+			if ev.Kind != events.EventJobStarted {
+				continue
+			}
+			data, ok := ev.Data.(events.JobStartedData)
+			if !ok {
+				t.Fatalf("job started payload=%T", ev.Data)
+			}
+			return data
+		case <-deadline:
+			t.Fatalf("timed out waiting for job start event from %s", sess.ID())
+		}
+	}
+}
+
+// forwardingChild returns a child job manager whose forwarded events land in
+// the returned parent job manager's journal.
+func forwardingChild(t *testing.T) (parent, child *jobManager) {
+	t.Helper()
+	parent = newTestJM(t)
+	child = newTestJM(t)
+	child.parentJobID = "parent-job"
+	child.forward = parent.forwardEvent
+	return parent, child
+}
+
+// finishChildJob appends a started+finished pair for a background shell job to
+// the child's own journal.
+func finishChildJob(t *testing.T, child *jobManager, jobID, gen string) {
+	t.Helper()
+	started := child.now()
+	ended := child.now()
+	code := 0
+	for _, e := range []jobstore.Event{
+		{Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell, Command: "true", Background: true,
+			OwnerSessionID: child.sessionID, VisibleToSession: child.sessionID, ParentJobID: "parent-job", StartedAt: &started},
+		{Kind: jobstore.EventJobFinished, TS: ended, JobID: jobID, Status: jobstore.StatusCompleted, ExitCode: &code, EndedAt: &ended, TerminalGen: gen},
+	} {
+		if err := child.store.Append(e); err != nil {
+			t.Fatalf("append %s for %s: %v", e.Kind, jobID, err)
+		}
+	}
+}
+
+func countParentEvents(t *testing.T, parent *jobManager, kind jobstore.EventKind, jobID, gen string) int {
+	t.Helper()
+	events, err := parent.store.LoadEvents()
+	if err != nil {
+		t.Fatalf("load parent events: %v", err)
+	}
+	n := 0
+	for _, e := range events {
+		if e.Kind == kind && e.JobID == jobID && (gen == "" || e.TerminalGen == gen) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestChildRestoreDoesNotReforwardDeliveredTerminalJobs(t *testing.T) {
+	parent, child := forwardingChild(t)
+	finishChildJob(t, child, "job-a", "gen-a")
+	finishChildJob(t, child, "job-b", "gen-b")
+
+	for range 3 {
+		if err := child.recoverForwardedTerminalEvents(); err != nil {
+			t.Fatalf("recover forwarded terminal events: %v", err)
+		}
+	}
+
+	for jobID, gen := range map[string]string{"job-a": "gen-a", "job-b": "gen-b"} {
+		if got := countParentEvents(t, parent, jobstore.EventJobStarted, jobID, ""); got != 1 {
+			t.Errorf("%s: parent job_started count = %d, want 1", jobID, got)
+		}
+		if got := countParentEvents(t, parent, jobstore.EventJobFinished, jobID, gen); got != 1 {
+			t.Errorf("%s: parent job_finished count = %d, want 1", jobID, got)
+		}
+	}
+	recs, err := parent.store.Load()
+	if err != nil {
+		t.Fatalf("load parent records: %v", err)
+	}
+	if rec := recs["job-a"]; rec == nil || !rec.Background || rec.TerminalGen != "gen-a" {
+		t.Fatalf("parent record for job-a = %+v, want background with terminal generation", rec)
+	}
+}
+
+func TestChildRestoreForwardsSecondGenerationFromAnotherJournalOnce(t *testing.T) {
+	parent, child := forwardingChild(t)
+	finishChildJob(t, child, "job-a", "gen-1")
+	if err := child.recoverForwardedTerminalEvents(); err != nil {
+		t.Fatalf("first recovery: %v", err)
+	}
+
+	// The child later settles the same job under a new generation.
+	child2 := newTestJM(t)
+	child2.parentJobID = "parent-job"
+	child2.forward = parent.forwardEvent
+	finishChildJob(t, child2, "job-a", "gen-2")
+	for range 2 {
+		if err := child2.recoverForwardedTerminalEvents(); err != nil {
+			t.Fatalf("second recovery: %v", err)
+		}
+	}
+
+	for _, gen := range []string{"gen-1", "gen-2"} {
+		if got := countParentEvents(t, parent, jobstore.EventJobFinished, "job-a", gen); got != 1 {
+			t.Errorf("parent job_finished count for %s = %d, want 1", gen, got)
+		}
+	}
+}
+
+func TestChildRestoreRecoversTerminalJobParentLacks(t *testing.T) {
+	parent, child := forwardingChild(t)
+	finishChildJob(t, child, "job-a", "gen-a")
+	finishChildJob(t, child, "job-b", "gen-b")
+
+	// The parent saw job-a start but crashed before it recorded the finish.
+	started := child.now()
+	if err := parent.store.Append(jobstore.Event{Kind: jobstore.EventJobStarted, TS: started, JobID: "job-a", Type: jobstore.JobShell,
+		OwnerSessionID: child.sessionID, ParentJobID: "parent-job", StartedAt: &started}); err != nil {
+		t.Fatalf("seed parent: %v", err)
+	}
+
+	if err := child.recoverForwardedTerminalEvents(); err != nil {
+		t.Fatalf("recover forwarded terminal events: %v", err)
+	}
+
+	for jobID, gen := range map[string]string{"job-a": "gen-a", "job-b": "gen-b"} {
+		if got := countParentEvents(t, parent, jobstore.EventJobStarted, jobID, ""); got != 1 {
+			t.Errorf("%s: parent job_started count = %d, want 1", jobID, got)
+		}
+		if got := countParentEvents(t, parent, jobstore.EventJobFinished, jobID, gen); got != 1 {
+			t.Errorf("%s: parent job_finished count = %d, want 1", jobID, got)
+		}
+	}
+}
+
+func TestChildRestoreDoesNotReforwardPendingNotification(t *testing.T) {
+	parent, child := forwardingChild(t)
+	finishChildJob(t, child, "job-a", "gen-a")
+	finishChildJob(t, child, "job-unarmed", "gen-unarmed")
+	journalJobRecord(t, child, "job-running", child.sessionID, child.parentJobID, jobstore.StatusRunning, "", "")
+	if err := child.store.Append(jobstore.Event{Kind: jobstore.EventJobNotificationPending, TS: child.now(), JobID: "job-a", TerminalGen: "gen-a"}); err != nil {
+		t.Fatalf("append pending: %v", err)
+	}
+
+	for range 3 {
+		if err := child.recoverForwardedTerminalEvents(); err != nil {
+			t.Fatalf("recover terminal events: %v", err)
+		}
+		if err := child.recoverForwardedPendingNotifications(); err != nil {
+			t.Fatalf("recover pending notifications: %v", err)
+		}
+	}
+
+	events, err := parent.store.LoadEvents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pending []jobstore.Event
+	for _, e := range events {
+		if e.Kind == jobstore.EventJobNotificationPending {
+			pending = append(pending, e)
+		}
+	}
+	if len(pending) != 1 || pending[0].JobID != "job-a" || pending[0].TerminalGen != "gen-a" {
+		t.Fatalf("forwarded %+v, want only the pending notice for job-a once", pending)
+	}
+}
+
+// TestCovOwnerJobManagerFor_NilSession covers ownerJobManagerFor nil guards.
+func TestCovOwnerJobManagerFor_NilSession(t *testing.T) {
+	t.Parallel()
+	var s *Session
+	jm, rec := s.ownerJobManagerFor("job1")
+	if jm != nil || rec != nil {
+		t.Fatalf("nil session: jm=%v, rec=%v", jm, rec)
+	}
+}
+
+// TestCovNotControllableDescendantError_NilSession covers the nil-session path.
+func TestCovNotControllableDescendantError_NilSession(t *testing.T) {
+	t.Parallel()
+	var s *Session
+	if err := s.notControllableDescendantError("job1"); err != nil {
+		t.Fatalf("nil session should return nil, got %v", err)
+	}
+}
+
+// TestCovStopNestedOrLocal_NilSession covers stopNestedOrLocal nil guard.
+func TestCovStopNestedOrLocal_NilSession(t *testing.T) {
+	t.Parallel()
+	var s *Session
+	_, err := s.stopNestedOrLocal("job1")
+	if err == nil {
+		t.Fatal("nil session should return error")
+	}
+}
+
+// TestCovLiveSubagentSession covers liveSubagentSession.
+func TestCovLiveSubagentSession(t *testing.T) {
+	t.Parallel()
+	// nil manager — nil.
+	if liveSubagentSession(nil, "child_1") != nil {
+		t.Fatal("nil manager should return nil")
+	}
+
+	// Non-existent child — nil.
+	mgr := newSubagentManager(nil)
+	if liveSubagentSession(mgr, "nonexistent") != nil {
+		t.Fatal("non-existent child should return nil")
+	}
+}
+
+// TestCovForwardEvent covers forwardEvent.
+func TestCovForwardEvent(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+
+	// Simple event append — should succeed.
+	e := jobstore.Event{
+		Kind:           jobstore.EventJobStarted,
+		TS:             jm.now(),
+		JobID:          "job_test",
+		Type:           jobstore.JobShell,
+		OwnerSessionID: "child_session",
+		Description:    "forwarded shell",
+	}
+	if err := jm.forwardEvent(e); err != nil {
+		t.Fatalf("forwardEvent: %v", err)
+	}
+	forwarded, err := jm.loadStoredJob("job_test")
+	if err != nil {
+		t.Fatalf("load forwarded start: %v", err)
+	}
+	if forwarded == nil || forwarded.VisibleToSession != jm.sessionID || forwarded.OwnerSessionID != "child_session" || forwarded.Type != jobstore.JobShell || forwarded.Description != "forwarded shell" {
+		t.Fatalf("forwarded start record = %+v", forwarded)
+	}
+
+	// NotificationPending event with nil enqueue — should append and not enqueue.
+	jm.enqueue = nil
+	if err := jm.forwardEvent(jobstore.Event{
+		Kind:           jobstore.EventJobStarted,
+		TS:             jm.now(),
+		JobID:          "job_pending",
+		Type:           jobstore.JobShell,
+		OwnerSessionID: "child_session_2",
+		Description:    "pending shell",
+	}); err != nil {
+		t.Fatalf("forward pending start: %v", err)
+	}
+	if err := jm.appendEvent(jobstore.Event{
+		Kind:        jobstore.EventJobFinished,
+		TS:          jm.now(),
+		JobID:       "job_pending",
+		Status:      jobstore.StatusCompleted,
+		TerminalGen: "gen_1",
+	}); err != nil {
+		t.Fatalf("finish pending job: %v", err)
+	}
+	e2 := jobstore.Event{
+		Kind:        jobstore.EventJobNotificationPending,
+		TS:          jm.now(),
+		JobID:       "job_pending",
+		TerminalGen: "gen_1",
+	}
+	if err := jm.forwardEvent(e2); err != nil {
+		t.Fatalf("forwardEvent pending: %v", err)
+	}
+	pendingRec, err := jm.loadStoredJob("job_pending")
+	if err != nil {
+		t.Fatalf("load forwarded pending event: %v", err)
+	}
+	if rec := pendingRec; rec == nil || rec.VisibleToSession != jm.sessionID || rec.TerminalGen != "gen_1" || rec.NotifyState != jobstore.NotifyPending {
+		t.Fatalf("forwarded pending record = %+v", rec)
+	}
+
+	// A forwarded descendant-owned notification is persisted for parent
+	// visibility but must never be enqueued on the parent's interruption rail.
+	var queued []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { queued = append(queued, n) }
+	e3 := jobstore.Event{
+		Kind:        jobstore.EventJobNotificationPending,
+		TS:          jm.now(),
+		JobID:       "job_descendant",
+		TerminalGen: "gen_2",
+	}
+	if err := jm.forwardEvent(jobstore.Event{
+		Kind:           jobstore.EventJobStarted,
+		TS:             jm.now(),
+		JobID:          "job_descendant",
+		Type:           jobstore.JobType(jobstore.DelegateResourceType),
+		OwnerSessionID: "child_session_3",
+		Description:    "descendant delegate",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := jm.appendEvent(jobstore.Event{
+		Kind:        jobstore.EventJobFinished,
+		TS:          jm.now(),
+		JobID:       "job_descendant",
+		Status:      jobstore.StatusCompleted,
+		TerminalGen: "gen_2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := jm.forwardEvent(e3); err != nil {
+		t.Fatalf("forward descendant notification: %v", err)
+	}
+	if len(queued) != 0 {
+		t.Fatalf("parent enqueued descendant-owned forwarded notifications: %+v", queued)
+	}
+	descendantRec, err := jm.loadStoredJob("job_descendant")
+	if err != nil {
+		t.Fatalf("load descendant forwarding: %v", err)
+	}
+	if rec := descendantRec; rec == nil || rec.OwnerSessionID != "child_session_3" || rec.VisibleToSession != jm.sessionID || rec.Status != jobstore.StatusCompleted || rec.NotifyState != jobstore.NotifyPending || rec.TerminalGen != "gen_2" {
+		t.Fatalf("persisted descendant terminal record = %+v", rec)
 	}
 }

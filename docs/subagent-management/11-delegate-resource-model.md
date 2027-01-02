@@ -1027,7 +1027,7 @@ intermediate state: if it needs a packet while still running, FinishGeneration
 appends terminal_prepared and run_finished in one crash-atomic store batch.
 
 An attention run can finish without sending its parent another report.
-For example, a [timer watch](../../agent/delegate_own_timer_test.go)
+For example, a [timer watch](../../agent/delegate_intent_timer_test.go)
 can wake an idle delegate after it reports. The delegate can handle
 the notice quietly. Comparing text would discard legitimate, identical
 reports from different runs. Use the lease and the model's decision.
@@ -1074,7 +1074,7 @@ For other finishes, `FinishGeneration` follows these steps.
 2. Resolve stop precedence from current controller state.
 3. In `settling`, use the prepared packet. In `running`, keep the
    supplied packet. For example, a [`SubagentStart`
-   hook](../../agent/subagent_start_hook_test.go) returning `continue: false`
+   hook](../../agent/subagent_hooks_surface_test.go) returning `continue: false`
    can finish the run as `completed` with its stop reason in a `reported`
    packet. If a required packet is missing, synthesize a `terminal_error`.
    A completion missing its required packet fails with `missing_terminal`.
@@ -1183,8 +1183,7 @@ Check `stoppedGenerationFinishEvent` and `settledGenerationFinish`
 before changing the outcome on any path.
 
 The differential lifecycle harness
-(`agent/delegate_lifecycle_differential_test.go` with its model in
-`agent/delegate_lifecycle_model_test.go`) gates this path: it drives
+(`agent/delegate_lifecycle_test.go`) gates this path: it drives
 randomized, deterministic operation sequences through the real controller
 and asserts cross-layer agreement between the controller, the durable
 journal, and an independent model after every operation, including across

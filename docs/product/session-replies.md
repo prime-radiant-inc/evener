@@ -148,7 +148,7 @@ Supervision can prompt for a missing report after the drain.
 Separate a shell's exit from delivery of its notice. A continuation
 can consume the notice before finalization. If attention remains due
 at settlement, the current generation announces its result before an
-[attention successor](../../agent/subagent_owned_job_drain_test.go)
+[attention successor](../../agent/subagent_owned_job_drain_quiet_test.go)
 can run. A quiet acknowledgement creates no second report.
 
 ## Recognize tool-free endings
