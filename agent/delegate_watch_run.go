@@ -76,11 +76,17 @@ func (c *delegateTreeController) withWatchSourceWriter(id string, mutation bool,
 	}
 	c.mu.Unlock()
 	path := filepath.Join(jobsDir(c.stateDir, sessionID), "jobs.jsonl")
-	if _, err := os.Stat(path); err != nil {
+	journal, err := os.Stat(path)
+	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		return err
+	}
+	if resident == nil && mutation {
+		if evidence, ok := c.shellEvidence.Cached(path, journal); ok && evidence.WatchFree {
+			return nil
+		}
 	}
 	if resident != nil && mutation {
 		defer resident.publishWatchActivity()

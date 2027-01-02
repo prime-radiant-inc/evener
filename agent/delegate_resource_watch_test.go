@@ -1869,7 +1869,9 @@ func newStableWatchRuntimeBase(t *testing.T, rootFS afero.Fs) *stableWatchRuntim
 func bindStableWatchRuntime(t *testing.T, rootFS afero.Fs, controller *delegateTreeController, controllerStorePath string) *stableWatchRuntimeFixture {
 	t.Helper()
 	rootID := "root-session"
-	sourceID := "child-dlg_source"
+	controller.mu.Lock()
+	sourceID := controller.durable["dlg_source"].Descriptor.ChildSessionID
+	controller.mu.Unlock()
 	rootJM, err := newJobManager(controller.stateDir, rootID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("new root job manager: %v", err)
