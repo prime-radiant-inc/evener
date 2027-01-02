@@ -1645,22 +1645,20 @@ func navigationManagerPageFixture(t *testing.T, now time.Time) (hubcore.Tree, ma
 	const workerCount = 50
 	metas := make([]schema.SessionMeta, 0, workerCount+1)
 	live := make([]hubcore.LiveEntry, 0, workerCount+1)
-	liveIDs := make(map[string]bool, workerCount+1)
 	workerIDs := make([]string, 0, workerCount)
 	managerAt := now.Add(-52 * time.Minute)
 	metas = append(metas, schema.SessionMeta{ID: "project-manager", Name: "Project Manager", CreatedAt: managerAt, UpdatedAt: managerAt, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
 	live = append(live, hubcore.LiveEntry{SessionID: "project-manager", Status: "idle", Manager: true, ProjectManager: true, Entry: rendezvous.Entry{SessionID: "project-manager", StartedAt: managerAt}})
-	liveIDs["project-manager"] = true
 	for index := range workerCount {
 		id := fmt.Sprintf("worker-%02d", index+1)
 		workerIDs = append(workerIDs, id)
 		at := now.Add(-time.Duration(index+1) * time.Minute)
 		metas = append(metas, schema.SessionMeta{ID: id, Name: id, CreatedAt: at, UpdatedAt: at, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
 		live = append(live, hubcore.LiveEntry{SessionID: id, Status: "active", Entry: rendezvous.Entry{SessionID: id, StartedAt: at}})
-		liveIDs[id] = true
 	}
 	tree := hubcore.BuildTreeAt(metas, live, nil, now, map[string]identifier.Project{"/w": {ID: "project", CanonicalPath: "/w"}})
-	return tree, liveIDs, append([]string{"project-manager"}, workerIDs...)
+	inputs := navigationBuildInputsFromTreeSnapshot("generation", 1, tree, nil, hubapi.AttentionSummary{}, live, nil, nil, nil, nil, nil)
+	return tree, inputs.Live, append([]string{"project-manager"}, workerIDs...)
 }
 
 // The real tree's 50 active workers page ahead of one idle live Project
@@ -1745,10 +1743,8 @@ func TestNavigationLiveProjectManagerLeadsNeedsYou(t *testing.T) {
 	if len(rows) != 4 || rows[0].State != "errored" || rows[1].State != "awaiting" || !rows[1].AskPending || rows[2].State != "warning" || rows[3].State != "warning" || !rows[3].Manager || !rows[3].ProjectManager || !slices.Equal(before, []string{"failure", "blocked", "warning", "project-manager"}) {
 		t.Fatalf("NeedsYou precondition = %+v, want failure, blocked, warning and live warning Project Manager", rows)
 	}
-	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
-		GenerationID: "generation", Revision: 1, Tree: tree,
-		Live: map[string]bool{"project-manager": true, "failure": true, "blocked": true, "warning": true},
-	})
+	inputs := navigationBuildInputsFromTreeSnapshot("generation", 1, tree, nil, hubapi.AttentionSummary{}, live, nil, nil, nil, nil, nil)
+	projection, err := buildNavigationProjection(t.Context(), inputs)
 	if err != nil {
 		t.Fatal(err)
 	}

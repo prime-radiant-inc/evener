@@ -2156,17 +2156,11 @@ func (p navigationProjection) liveProjectManager(node hubcore.TreeNode) bool {
 // priority order are returned unchanged; otherwise a reordered copy leaves the
 // shared source slice intact.
 func (p navigationProjection) prioritizeLiveProjectManagers(rows []hubcore.TreeNode) []hubcore.TreeNode {
-	leading, outOfOrder := 0, false
+	leading := 0
 	for leading < len(rows) && p.liveProjectManager(rows[leading]) {
 		leading++
 	}
-	for _, row := range rows[leading:] {
-		if p.liveProjectManager(row) {
-			outOfOrder = true
-			break
-		}
-	}
-	if !outOfOrder {
+	if !slices.ContainsFunc(rows[leading:], p.liveProjectManager) {
 		return rows
 	}
 	out := make([]hubcore.TreeNode, 0, len(rows))
