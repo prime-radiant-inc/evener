@@ -201,21 +201,6 @@ private struct QuestionComposer: View {
                 .accessibilityIdentifier("dock.question.send")
             } footer: {
                 HStack(alignment: .center, spacing: Space.s) {
-                    // Before the batch can go, the way on is to the next
-                    // question that needs an answer.
-                    if let next, !canSend {
-                        Button {
-                            store.setActive(next, in: batch.id)
-                        } label: {
-                            Label {
-                                Text("Next question", comment: "Button that moves to the next question that still needs an answer.")
-                            } icon: {
-                                Image(systemName: "arrow.right")
-                            }
-                        }
-                        .buttonStyle(.quiet)
-                        .accessibilityIdentifier("dock.question.continue")
-                    }
                     Spacer(minLength: 0)
                     // The model and effort take the footer's room only while the
                     // person is answering; at rest the row holds the field alone.
@@ -225,11 +210,29 @@ private struct QuestionComposer: View {
                 }
             }
         }
-        // The next waiting session, which this question can be left open for.
-        // It sits under the composer, where it has its own room in either pose.
-        SkipDecision { $0 === scope }
-            .padding(.leading, Space.m)
-            .padding(.top, Space.s)
+        // The ways on from this question: to the next question that needs an
+        // answer, and to the next session that waits, leaving this one open.
+        // They sit under the composer, where they have their own room in either
+        // pose.
+        HStack(alignment: .center, spacing: Space.m) {
+            if let next, !canSend {
+                Button {
+                    store.setActive(next, in: batch.id)
+                } label: {
+                    Label {
+                        Text("Next question", comment: "Button that moves to the next question that still needs an answer.")
+                    } icon: {
+                        Image(systemName: "arrow.right")
+                    }
+                }
+                .buttonStyle(.quiet)
+                .accessibilityIdentifier("dock.question.continue")
+            }
+            SkipDecision { $0 === scope }
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, Space.m)
+        .padding(.top, Space.s)
         .onChange(of: focused) { _, gained in
             // An option chosen over a typed answer sets that text aside; the
             // field gives it back as soon as the person comes to write again.

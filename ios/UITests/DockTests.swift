@@ -722,7 +722,8 @@ final class DockTests: EvenerUITestCase {
         // field and Send, and nothing sits under the field. While the person
         // writes, the field stacks above the footer's model and effort, and
         // Send stays in reach above the keyboard.
-        let restingUnderField = ["dock.model", "dock.effort", "dock.question.send"].compactMap { id in
+        let restingUnderField = ["dock.model", "dock.effort", "dock.question.send", "dock.question.continue",
+                                  "conversation.deferDecision"].compactMap { id in
             element(id).exists ? element(id) : nil
         }
         for control in restingUnderField {

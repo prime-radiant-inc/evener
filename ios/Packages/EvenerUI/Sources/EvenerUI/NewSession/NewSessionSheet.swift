@@ -181,7 +181,9 @@ private struct PromptSection: View {
         }
         Section {
             VStack(alignment: .leading, spacing: 8) {
-                ComposerCapsule(stacksField: focused || !launch.prompt.isEmpty) {
+                // The prompt is a field of several lines, so the capsule stays
+                // open: the prompt above, the model and Start on the row under it.
+                ComposerCapsule(stacksField: true) {
                     LaunchAddMenu(launch: launch, selection: $selection.target, problem: $attachmentProblem) { symbol in
                         insert(symbol)
                         focused = true
