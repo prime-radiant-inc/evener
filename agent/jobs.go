@@ -2136,10 +2136,7 @@ type delegateArgs = delegatetree.Args
 // results (create, send, stop) carry it on the wire.
 type delegateWorktreeReport = delegatetree.WorktreeReport
 
-type delegateSandboxReport struct {
-	Mode    string `json:"mode"`
-	Network bool   `json:"network"`
-}
+type delegateSandboxReport = delegatetree.SandboxReport
 
 type delegateResult struct {
 	DelegateID               string

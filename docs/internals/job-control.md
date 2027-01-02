@@ -1259,7 +1259,7 @@ Practical observer guidance for agents:
 - In the observer, call `job_watch(operation="create", source="parent")`
   for the default stream. Use `events` to select event kinds or
   `event_filter` with `events=["assistant.tool"]` to narrow tool events.
-- The [delegate handle](../../agent/session_tools_delegate.go) says
+- The [delegate handle](../../agent/internal/supervision/delegatetree/delegate_tool.go) says
   nothing about watch readiness. Have the observer report `watch_id`
   after `job_watch` succeeds. Wait for that report before acting.
 - Send an update with `communicate` (`next="send_and_continue"`) only when the parent needs to know something or act: it reaches the parent and may wake it.

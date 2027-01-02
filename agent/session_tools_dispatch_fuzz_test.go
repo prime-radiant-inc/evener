@@ -48,7 +48,7 @@ import (
 //     (session_tool_round.go) against a real Session with fuzzed tool-call names
 //     and argument bytes: unknown tools, malformed JSON, wrong-typed args, and
 //     multi-call batches that exercise the parallel read-only grouping path. It
-//     also reaches registerTaskTools' task_list handler (session_tools_task.go)
+//     also reaches registerTaskTools' task_list handler (session_tool_registry.go)
 //     by including task_list among the driven names with fuzzed view/append/update
 //     batches. Oracles: never-panic; dispatch preserves each call's identity
 //     positionally (result ToolName/CallID track the call); an unknown tool yields
@@ -1121,7 +1121,7 @@ func stmRunRoundContracts(t *testing.T, program []byte) {
 	// Updated hook input must merge valid JSON without losing prior fields, and
 	// must reject malformed source arguments without mutating them.
 	updated := llm.ToolCallData{Arguments: json.RawMessage(`{"before":"kept"}`)}
-	if err := applyUpdatedToolInput(&updated, tool.RegisteredTool{}, map[string]any{"after": value}); err != nil {
+	if err := toolexec.ApplyUpdatedToolInput(&updated, tool.RegisteredTool{}, map[string]any{"after": value}); err != nil {
 		t.Fatalf("apply valid updated input: %v", err)
 	}
 	var merged map[string]any
@@ -1130,7 +1130,7 @@ func stmRunRoundContracts(t *testing.T, program []byte) {
 	}
 	broken := llm.ToolCallData{Arguments: json.RawMessage(`{`)}
 	original := string(broken.Arguments)
-	if err := applyUpdatedToolInput(&broken, tool.RegisteredTool{}, map[string]any{"after": value}); err == nil || string(broken.Arguments) != original {
+	if err := toolexec.ApplyUpdatedToolInput(&broken, tool.RegisteredTool{}, map[string]any{"after": value}); err == nil || string(broken.Arguments) != original {
 		t.Fatalf("invalid updated input err=%v args=%q want original=%q", err, broken.Arguments, original)
 	}
 

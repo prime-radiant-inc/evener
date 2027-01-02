@@ -1,8 +1,15 @@
 package toolexec
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
+
+	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/llm"
 )
 
 // TestMarshalBoundedJSON covers MarshalBoundedJSON including the error and bounds-exceeded paths.
@@ -102,5 +109,99 @@ func TestCovMarshalBoundedJSONWithFit2(t *testing.T) {
 	_, _, err = MarshalBoundedJSONWithFit(make(chan int), 1000)
 	if err == nil {
 		t.Fatal("channel should cause marshal error")
+	}
+}
+
+func TestErrorAndSkippedToolResults(t *testing.T) {
+	t.Parallel()
+	call := llm.ToolCallData{ID: "c1", Name: "probe"}
+	e := ErrorResult(call, "boom")
+	if !e.IsError || e.CallID != "c1" || e.ToolName != "probe" || e.Output != "boom" || e.FullOutput != "boom" {
+		t.Fatalf("ErrorResult = %+v", e)
+	}
+	canceled := SkippedToolResult(call, context.Canceled)
+	if !canceled.IsError || canceled.Output != "tool skipped: session is closing" {
+		t.Fatalf("SkippedToolResult(Canceled) = %+v", canceled)
+	}
+	other := SkippedToolResult(call, errors.New("paused"))
+	if !other.IsError || !strings.Contains(other.Output, "paused") {
+		t.Fatalf("SkippedToolResult(paused) = %+v", other)
+	}
+}
+
+func TestToolResultContentPart(t *testing.T) {
+	t.Parallel()
+	empty := ToolResultContentPart(tool.ExecResult{CallID: "c1", ToolName: "probe", Output: "ok"})
+	if empty.Kind != llm.ContentToolResult || empty.SchemaDisclosureKeys != nil || empty.ToolResult == nil || empty.ToolResult.ToolCallID != "c1" {
+		t.Fatalf("empty SchemaDisclosureKeys part = %+v", empty)
+	}
+	withKeys := ToolResultContentPart(tool.ExecResult{
+		CallID:               "c2",
+		ToolName:             "probe",
+		Output:               "ok",
+		IsError:              true,
+		PrevalOnly:           true,
+		DurationMS:           42,
+		SchemaDisclosureKeys: []string{"k1"},
+		ImageData:            []byte{1, 2},
+		ImageMediaType:       "image/png",
+	})
+	if withKeys.SchemaDisclosureKeys == nil || len(*withKeys.SchemaDisclosureKeys) != 1 || (*withKeys.SchemaDisclosureKeys)[0] != "k1" {
+		t.Fatalf("SchemaDisclosureKeys = %v", withKeys.SchemaDisclosureKeys)
+	}
+	if !withKeys.ToolResult.IsError || !withKeys.ToolResult.PrevalOnly || withKeys.ToolResult.DurationMS != 42 || withKeys.ToolResult.ImageMediaType != "image/png" {
+		t.Fatalf("ToolResult fields mismatch: %+v", withKeys.ToolResult)
+	}
+}
+
+func TestCodeCallsAndUsageFromResults(t *testing.T) {
+	t.Parallel()
+	results := []tool.ExecResult{
+		{CallID: "plain", ToolName: "shell"},
+		{
+			CallID:   "outer-1",
+			ToolName: "run_code",
+			CodeCallEvidence: &schema.CodeCallEvidence{
+				WorkspaceGenID: "gen-7",
+				LLMCalls: []schema.CodeLLMCallRecord{
+					{InputTokens: 10, OutputTokens: 5, CacheReadTokens: 3, ReasoningTokens: 2},
+					{InputTokens: 20, OutputTokens: 8, TotalTokens: 30, CacheWriteTokens: 4},
+				},
+			},
+		},
+	}
+	calls, usage, genID := CodeCallsAndUsageFromResults(results)
+	if len(calls) != 1 || calls[0].OuterCallID != "outer-1" || calls[0].ResultOrdinal != 1 || genID != "gen-7" {
+		t.Fatalf("calls=%+v genID=%q", calls, genID)
+	}
+	if usage.InputTokens != 30 || usage.OutputTokens != 13 || usage.TotalTokens != 45 {
+		t.Fatalf("usage = %+v", usage)
+	}
+	if usage.CacheReadTokens == nil || *usage.CacheReadTokens != 3 ||
+		usage.CacheWriteTokens == nil || *usage.CacheWriteTokens != 4 ||
+		usage.ReasoningTokens == nil || *usage.ReasoningTokens != 2 {
+		t.Fatalf("optional usage pointers = %+v", usage)
+	}
+}
+
+func TestApplyUpdatedToolInput(t *testing.T) {
+	t.Parallel()
+	if err := ApplyUpdatedToolInput(nil, tool.RegisteredTool{}, map[string]any{"a": 1}); err != nil {
+		t.Fatalf("nil call: %v", err)
+	}
+	call := llm.ToolCallData{Arguments: json.RawMessage(`{"keep":true,"override":"old"}`)}
+	if err := ApplyUpdatedToolInput(&call, tool.RegisteredTool{}, map[string]any{"override": "new", "add": 2}); err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(call.Arguments, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["keep"] != true || got["override"] != "new" || got["add"] != float64(2) {
+		t.Fatalf("merged = %#v", got)
+	}
+	broken := llm.ToolCallData{Arguments: json.RawMessage(`{`)}
+	if err := ApplyUpdatedToolInput(&broken, tool.RegisteredTool{}, map[string]any{"add": 1}); err == nil || string(broken.Arguments) != "{" {
+		t.Fatalf("broken call err=%v args=%s", err, broken.Arguments)
 	}
 }
