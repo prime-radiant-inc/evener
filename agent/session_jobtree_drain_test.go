@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -21,7 +22,6 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision/job"
-	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -48,12 +48,12 @@ const (
 func outstandingWorkReasons(s *Session) []string {
 	var reasons []string
 	if s.jobManager != nil {
-		if n, err := s.jobManager.outstandingDrainJobCount(); err != nil {
+		if n, err := s.jobManager.OutstandingDrainJobCount(); err != nil {
 			reasons = append(reasons, "outstandingDrainJobCount error: "+err.Error())
 		} else if n > 0 {
 			reasons = append(reasons, fmt.Sprintf("outstandingDrainJobCount=%d", n))
 		}
-		if s.jobManager.hasPendingWatchSends() {
+		if s.jobManager.HasPendingWatchSends() {
 			reasons = append(reasons, "hasPendingWatchSends")
 		}
 	}
@@ -93,7 +93,7 @@ func outstandingWorkReasons(s *Session) []string {
 
 // seedOwnedDurablePending writes an owned terminal job whose notification
 // survives only in the durable ledger, with nothing queued in memory.
-func seedOwnedDurablePending(t *testing.T, jm *jobManager, jobID string, jobType jobstore.JobType) {
+func seedOwnedDurablePending(t *testing.T, jm *jobmgr.Manager, jobID string, jobType jobstore.JobType) {
 	t.Helper()
 	started := agenttest.ClockStart().Add(-time.Second)
 	ended := agenttest.ClockStart()
@@ -102,11 +102,11 @@ func seedOwnedDurablePending(t *testing.T, jm *jobManager, jobID string, jobType
 		reason = "exit_zero"
 	}
 	for _, ev := range []jobstore.Event{
-		{Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobType, OwnerSessionID: jm.sessionID, VisibleToSession: jm.sessionID, StartedAt: &started},
+		{Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobType, OwnerSessionID: jm.SessionID(), VisibleToSession: jm.SessionID(), StartedAt: &started},
 		{Kind: jobstore.EventJobFinished, TS: ended, JobID: jobID, Status: jobstore.StatusCompleted, Reason: reason, EndedAt: &ended, TerminalGen: "gen-" + jobID},
 		{Kind: jobstore.EventJobNotificationPending, TS: ended, JobID: jobID, TerminalGen: "gen-" + jobID},
 	} {
-		if err := jm.appendEvent(ev); err != nil {
+		if err := jm.Store().Append(ev); err != nil {
 			t.Fatalf("append %s: %v", ev.Kind, err)
 		}
 	}
@@ -391,16 +391,12 @@ func TestDrainJobTreeReturnsOnContextCancel(t *testing.T) {
 			sess := newSession(t)
 			jm := sess.jobManager
 			rec := &jobstore.JobRecord{JobID: "stuck-" + tt.name, Type: tt.typ, Status: jobstore.StatusRunning, OwnerSessionID: sess.ID()}
-			jm.mu.Lock()
-			jm.runs.Put(&job.Run{Rec: rec})
-			jm.mu.Unlock()
+			jm.TestStageRun(&job.Run{Rec: rec})
 			defer func() {
-				jm.mu.Lock()
-				jm.runs.Remove(rec.JobID)
-				jm.mu.Unlock()
+				jm.TestRemoveRun(rec.JobID)
 			}()
 
-			if n, err := jm.outstandingDrainJobCount(); err != nil || n != 1 {
+			if n, err := jm.OutstandingDrainJobCount(); err != nil || n != 1 {
 				t.Fatalf("precondition: owned running managed job count = %d (err %v), want 1", n, err)
 			}
 			ctx, cancel := context.WithCancel(context.Background())
@@ -434,7 +430,7 @@ func TestCancelledManagedShellDrainStopsOnSessionClose(t *testing.T) {
 	if result.JobID == "" || !result.RunningInBackground {
 		t.Fatalf("background shell result = %+v, want a managed running job", result)
 	}
-	if n, err := sess.jobManager.outstandingDrainJobCount(); err != nil || n != 1 {
+	if n, err := sess.jobManager.OutstandingDrainJobCount(); err != nil || n != 1 {
 		t.Fatalf("outstanding managed jobs = %d (err %v), want 1", n, err)
 	}
 
@@ -541,12 +537,12 @@ func TestRematerializeOwnedDrainJobPendings(t *testing.T) {
 		{Kind: jobstore.EventJobFinished, TS: ended, JobID: "shell-forwarded", Status: jobstore.StatusCompleted, Reason: "exit_zero", EndedAt: &ended, TerminalGen: "gen-shell-forwarded"},
 		{Kind: jobstore.EventJobNotificationPending, TS: ended, JobID: "shell-forwarded", TerminalGen: "gen-shell-forwarded"},
 	} {
-		if err := jm.appendEvent(ev); err != nil {
+		if err := jm.Store().Append(ev); err != nil {
 			t.Fatalf("append %s: %v", ev.Kind, err)
 		}
 	}
 
-	if n, err := jm.outstandingDrainJobCount(); err != nil || n != 1 {
+	if n, err := jm.OutstandingDrainJobCount(); err != nil || n != 1 {
 		t.Fatalf("drain count with an owned and a forwarded shell = %d (err %v), want 1", n, err)
 	}
 	if err := sess.rematerializeDurablePendings(); err != nil {
@@ -596,7 +592,7 @@ func TestDrainSettlesRootDurableOnlyPending(t *testing.T) {
 			if p := sess.peekNotifications(); p != 0 {
 				t.Fatalf("precondition: expected empty in-memory queue, got %d", p)
 			}
-			if n, err := jm.outstandingDrainJobCount(); err != nil || n != 1 {
+			if n, err := jm.OutstandingDrainJobCount(); err != nil || n != 1 {
 				t.Fatalf("drain count before enqueue = %d (err %v), want 1", n, err)
 			}
 
@@ -659,9 +655,9 @@ func TestDrainSettlesAlreadyInjectedDurablePending(t *testing.T) {
 	}
 }
 
-func requireNotificationState(t *testing.T, jm *jobManager, jobID string, want jobstore.NotifyState) {
+func requireNotificationState(t *testing.T, jm *jobmgr.Manager, jobID string, want jobstore.NotifyState) {
 	t.Helper()
-	record, err := jm.loadStoredJob(jobID)
+	record, err := jm.LoadStoredJob(jobID)
 	if err != nil {
 		t.Fatalf("load records: %v", err)
 	}
@@ -894,14 +890,14 @@ func TestDrainJobTreeWaitsForForegroundPromotedShell(t *testing.T) {
 	if shell.JobID == "" || shell.Status != string(jobstore.StatusRunning) || shell.Reason != "foreground_timeout" {
 		t.Fatalf("runShell result = %+v, want durable running foreground_timeout job", shell)
 	}
-	live, ok := sess.jobManager.observeRunningJob(shell.JobID, "")
+	live, ok := sess.jobManager.ObserveRunningJob(shell.JobID, "")
 	if !ok {
 		t.Fatalf("promoted shell %s missing from live jobs", shell.JobID)
 	}
 	if !live.Background {
 		t.Fatal("foreground-promoted shell live record has Background=false; promotion must record that the command now runs in the background")
 	}
-	if n, err := sess.jobManager.outstandingDrainJobCount(); err != nil || n != 1 {
+	if n, err := sess.jobManager.OutstandingDrainJobCount(); err != nil || n != 1 {
 		t.Fatalf("outstanding drain jobs = %d (err %v), want 1", n, err)
 	}
 
@@ -918,7 +914,7 @@ func TestDrainJobTreeWaitsForForegroundPromotedShell(t *testing.T) {
 	if len(requests) != 1 || !requestsContain(requests, "<job-notification", `job_id="`+shell.JobID+`"`, `status="completed"`) {
 		t.Fatalf("notification-turn requests = %+v, want one completed notification for %s", requests, shell.JobID)
 	}
-	if n, err := sess.jobManager.outstandingDrainJobCount(); err != nil || n != 0 {
+	if n, err := sess.jobManager.OutstandingDrainJobCount(); err != nil || n != 0 {
 		t.Fatalf("outstanding drain jobs after drain = %d (err %v), want 0", n, err)
 	}
 	if pending := sess.peekNotifications(); pending != 0 {
@@ -946,11 +942,11 @@ func TestDrainDoesNotExcuseFiredReadinessWatch(t *testing.T) {
 		t.Fatalf("shell result: %v %s", err, shell.Output)
 	}
 	t.Cleanup(func() {
-		_, _ = sess.jobManager.stop(started.JobID)
+		_, _ = sess.jobManager.Stop(started.JobID)
 		waitForShellDone(t, sess.jobManager, started.JobID)
 	})
 	testwait.Until(t, "READY output", func() bool {
-		data, _, _, err := sess.jobManager.readOutput(started.JobID, job.MaxOutputRetentionBytes)
+		data, _, _, err := sess.jobManager.ReadOutput(started.JobID, job.MaxOutputRetentionBytes)
 		return err == nil && strings.Contains(data, "READY")
 	})
 	watch := sess.reg.ExecuteCall(context.Background(), sess.env, llm.ToolCallData{
@@ -960,10 +956,10 @@ func TestDrainDoesNotExcuseFiredReadinessWatch(t *testing.T) {
 		t.Fatalf("watch: %s", watch.Output)
 	}
 	var fired, live bool
-	for _, watch := range sess.jobManager.watchStatusSnapshots() {
-		if watch.cfg.Target == started.JobID {
+	for _, watch := range sess.jobManager.WatchStatusSnapshots() {
+		if watch.Cfg.Target == started.JobID {
 			live = true
-			fired = watch.cfg.Accounting.Deliveries() > 0 && watch.cfg.Accounting.Matches() > 0
+			fired = watch.Cfg.Accounting.Deliveries() > 0 && watch.Cfg.Accounting.Matches() > 0
 		}
 	}
 	if !fired || !live {
@@ -1141,7 +1137,7 @@ func TestDrainTreeHasOutstandingWorkReturnsChildStoreFault(t *testing.T) {
 	t.Parallel()
 	root := newSession(t)
 	child := addDrainChild(t, root)
-	if err := child.jobManager.closeStoreOnly(); err != nil {
+	if err := child.jobManager.CloseStoreOnly(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1169,7 +1165,7 @@ func TestDrainJobTreeReturnsStoreFault(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := newSession(t)
-			if err := s.jobManager.closeStoreOnly(); err != nil {
+			if err := s.jobManager.CloseStoreOnly(); err != nil {
 				t.Fatal(err)
 			}
 			result, err := tc.drain(t, s)
@@ -1512,8 +1508,8 @@ func testDrainBackoffFinalKickDeliversUnreachableChildPending(t *testing.T) {
 			if n.TerminalGen == "" {
 				continue
 			}
-			if err := jm.appendEvent(jobstore.Event{
-				Kind: jobstore.EventJobNotificationDelivered, TS: jm.now(),
+			if err := jm.Store().Append(jobstore.Event{
+				Kind: jobstore.EventJobNotificationDelivered, TS: jm.Now(),
 				JobID: n.JobID, TerminalGen: n.TerminalGen,
 			}); err != nil {
 				t.Errorf("settle rendered pending: %v", err)
@@ -1555,24 +1551,22 @@ func testDrainBackoffFinalKickDeliversUnreachableChildPending(t *testing.T) {
 	// store.Append: no enqueue, no wake), so the wake edge stays clear and
 	// pass 18 still skips its kick deterministically.
 	const childID = "child-gone"
-	now := jm.now()
+	now := jm.Now()
 	gen := "gen-job_unreachable_tail"
 	for _, event := range []jobstore.Event{
 		{
 			Kind: jobstore.EventJobStarted, TS: now, JobID: "job_unreachable_tail",
-			Type: jobstore.JobShell, OwnerSessionID: childID, VisibleToSession: jm.sessionID,
+			Type: jobstore.JobShell, OwnerSessionID: childID, VisibleToSession: jm.SessionID(),
 			StartedAt: &now, Command: "true", Description: "unreachable child shell",
 		},
 		{Kind: jobstore.EventJobFinished, TS: now, JobID: "job_unreachable_tail", Status: jobstore.StatusCompleted, Reason: "completed", EndedAt: &now, TerminalGen: gen},
 		{Kind: jobstore.EventJobNotificationPending, TS: now, JobID: "job_unreachable_tail", TerminalGen: gen},
 	} {
-		if err := jm.appendEvent(event); err != nil {
+		if err := jm.Store().Append(event); err != nil {
 			t.Fatalf("seed unreachable-child pending: %v", err)
 		}
 	}
-	jm.mu.Lock()
-	jm.watchSends.FinishRetry()
-	jm.mu.Unlock()
+	jm.TestFinishWatchRetry()
 	// The parked drain cannot change the fixture. Clearing the residue is
 	// synchronous, and the scan excludes the forwarded copy by design.
 	if outstanding, err := sess.treeHasOutstandingWork(); err != nil || outstanding {
@@ -1629,7 +1623,7 @@ func testDrainBackoffFinalKickDeliversUnreachableChildPending(t *testing.T) {
 // round leaves behind when the model ends the turn anyway.
 func enqueueLeftoverNotification(t *testing.T, sess *Session, jobID string) {
 	t.Helper()
-	rec, err := sess.jobManager.loadStoredJob(jobID)
+	rec, err := sess.jobManager.LoadStoredJob(jobID)
 	if err != nil {
 		t.Fatalf("load job store: %v", err)
 	}
@@ -1651,15 +1645,11 @@ func seedWatchSendResidue(t *testing.T, sess *Session) {
 	jm := sess.jobManager
 	// A claimed batch whose retry was settled in memory leaves the claim
 	// alone: the drain's retry pass then stands down without settling it.
-	residue := watch.Settlement[*watchConfig]{Config: &watchConfig{}, State: jobstore.WatchSendState{DeliveryID: "wd_drain_residue"}}
-	jm.mu.Lock()
-	jm.watchSends.RememberRetry(residue)
-	if _, owned := jm.watchSends.ClaimRetries(); !owned {
-		jm.mu.Unlock()
+	forget, owned := jm.TestSeedWatchRetryResidue("wd_drain_residue")
+	if !owned {
 		t.Fatal("setup: the residue settlement claim must be taken")
 	}
-	jm.mu.Unlock()
-	jm.forgetStableWatchSettlementRetry(residue.State)
+	forget()
 
 	outstanding, err := sess.treeHasOutstandingWork()
 	if err != nil || !outstanding {
@@ -1858,7 +1848,7 @@ func TestNormalDrainStillWaitsOnWatchSendResidue(t *testing.T) {
 // finalization that outruns the lookup cannot pass for one that has not
 // started. It may run on the goroutine a scripted provider step is called
 // from, so a miss is reported with t.Error and false, never t.Fatal.
-func finalizeShell(t *testing.T, jm *jobManager, jobID string, release func()) bool {
+func finalizeShell(t *testing.T, jm *jobmgr.Manager, jobID string, release func()) bool {
 	t.Helper()
 	done, live := shellDoneChannel(jm, jobID)
 	if !live {
@@ -1879,9 +1869,9 @@ func finalizeShell(t *testing.T, jm *jobManager, jobID string, release func()) b
 // disposition for jobID. The folded record cannot show this on its own: a
 // delivered mark wins over consumed in the fold, so only the raw events prove
 // the completion was never written off.
-func requireNeverConsumed(t *testing.T, jm *jobManager, jobID string) {
+func requireNeverConsumed(t *testing.T, jm *jobmgr.Manager, jobID string) {
 	t.Helper()
-	evs, err := jm.store.LoadEvents()
+	evs, err := jm.Store().LoadEvents()
 	if err != nil {
 		t.Fatalf("load job events: %v", err)
 	}
@@ -1985,7 +1975,7 @@ func TestOneShotDrainKeepsDrainingWhenTheDeliveredCompletionStartsMoreWork(t *te
 		// The request carrying the tool result is built; finish the
 		// follow-up job before the reply so its completion lands inside
 		// this reply's generation window.
-		running := sess.jobManager.runningJobIDs()
+		running := sess.jobManager.RunningJobIDs()
 		if len(running) != 1 {
 			t.Errorf("running jobs at the tool-result request = %v, want only the follow-up job", running)
 			env.releaseJob()

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"strconv"
 	"strings"
 	"syscall"
@@ -30,7 +31,7 @@ func TestLoadSessionJobGetRejectsFIFOJournal(t *testing.T) {
 
 	dir := t.TempDir()
 	sessionID := identifier.MustNewSessionID()
-	journalDir := jobsDir(dir, sessionID)
+	journalDir := jobmgr.JobsDir(dir, sessionID)
 	if err := os.MkdirAll(journalDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +80,7 @@ func TestLoadSessionJobGetRejectsFIFOJournal(t *testing.T) {
 func TestBackgroundShellJobPersistsProcessIdentity(t *testing.T) {
 	t.Parallel()
 	jm, env := newShellTestRig(t)
-	t.Cleanup(func() { _ = jm.close() })
+	t.Cleanup(func() { _ = jm.Close() })
 	result := runShell(t.Context(), jm, env, shelltool.Request{Command: "sleep 30", Background: true})
 	if result.JobID == "" || !result.RunningInBackground {
 		t.Fatalf("background launch: %+v", result)
@@ -102,7 +103,7 @@ func TestBackgroundShellJobPersistsProcessIdentity(t *testing.T) {
 	if err := syscall.Kill(-rec.ProcessGroupID, 0); err != nil {
 		t.Fatalf("recorded group %d is not live while the job runs: %v", rec.ProcessGroupID, err)
 	}
-	if _, err := jm.stop(result.JobID); err != nil {
+	if _, err := jm.Stop(result.JobID); err != nil {
 		t.Fatal(err)
 	}
 	waitForShellDone(t, jm, result.JobID)
@@ -230,12 +231,12 @@ func TestReconcileLostJobsReapsTheSurvivingGroup(t *testing.T) {
 	sleeper := startProcessGroup(t)
 	writeRunningBackgroundRecord(t, stateDir, sessionID, "job_restore_reap", sleeper.pid, sleeper.started)
 
-	jm, err := newJobManager(stateDir, sessionID, func(delivery.JobNotification) {})
+	jm, err := jobmgr.New(stateDir, sessionID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = jm.close() })
-	if err := jm.reconcileLostJobs(); err != nil {
+	t.Cleanup(func() { _ = jm.Close() })
+	if err := jm.ReconcileLostJobs(); err != nil {
 		t.Fatalf("reconcile lost jobs: %v", err)
 	}
 
@@ -244,7 +245,7 @@ func TestReconcileLostJobsReapsTheSurvivingGroup(t *testing.T) {
 	} else if !signalledExit(exitErr) {
 		t.Fatalf("reaped process ended without a signal: %v", exitErr)
 	}
-	rec, err := jm.loadStoredJob("job_restore_reap")
+	rec, err := jm.LoadStoredJob("job_restore_reap")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -233,7 +233,7 @@ func TestLeafDelegateWatchesItsOwnJobsOnly(t *testing.T) {
 		t.Fatalf("unmarshal shell output: %v (output: %s)", err, shellRes.Output)
 	}
 	t.Cleanup(func() {
-		_, _ = child.jobManager.stop(shellOut.JobID)
+		_, _ = child.jobManager.Stop(shellOut.JobID)
 		waitForShellDone(t, child.jobManager, shellOut.JobID)
 	})
 

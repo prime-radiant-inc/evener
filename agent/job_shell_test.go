@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"runtime"
 	"strings"
 	"sync"
@@ -26,7 +27,7 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func newShellTestRig(t *testing.T) (*jobManager, execenv.StreamingExecutor) {
+func newShellTestRig(t *testing.T) (*jobmgr.Manager, execenv.StreamingExecutor) {
 	t.Helper()
 	jm := newTestJM(t)
 	env := &execenv.LocalExecutionEnvironment{RootDir: t.TempDir()}
@@ -36,11 +37,11 @@ func newShellTestRig(t *testing.T) (*jobManager, execenv.StreamingExecutor) {
 	return jm, env
 }
 
-func newFakeClockShellTestRig(t *testing.T) (*jobManager, execenv.StreamingExecutor, *agenttest.FakeClock) {
+func newFakeClockShellTestRig(t *testing.T) (*jobmgr.Manager, execenv.StreamingExecutor, *agenttest.FakeClock) {
 	t.Helper()
 	jm, env := newShellTestRig(t)
 	clk := agenttest.NewFakeClock()
-	jm.clock = clk
+	jm.SetTestHooks(jobmgr.TestHooks{Clock: clk})
 	return jm, env, clk
 }
 
@@ -50,13 +51,13 @@ func newFakeClockShellTestRig(t *testing.T) (*jobManager, execenv.StreamingExecu
 // not a finish signal: a job that has already left it settles on its shell
 // receipt and on the end of its notice emission instead. The emission spans
 // the output's close, which can still write into the job's directory.
-func waitForShellDone(t *testing.T, jm *jobManager, jobID string) {
+func waitForShellDone(t *testing.T, jm *jobmgr.Manager, jobID string) {
 	t.Helper()
 	done, live := shellDoneChannel(jm, jobID)
 	if !live {
 		waitForShellReceiptResolved(t, jm, jobID)
 		testwait.Until(t, "job "+jobID+" to finish emitting its notices", func() bool {
-			return !jm.hasNoticeEmissionInFlight()
+			return !jm.HasNoticeEmissionInFlight()
 		})
 		return
 	}
@@ -71,41 +72,39 @@ func waitForShellDone(t *testing.T, jm *jobManager, jobID string) {
 // waitForAllJobsSettled blocks until every running or finishing job on jm has
 // closed its done channel and finished emitting notices, so a session can close
 // without racing its testCloseGrace deadline against already-released test jobs.
-func waitForAllJobsSettled(t *testing.T, jm *jobManager) {
+func waitForAllJobsSettled(t *testing.T, jm *jobmgr.Manager) {
 	t.Helper()
 	if jm == nil {
 		return
 	}
-	jm.mu.Lock()
-	dones := make([]<-chan struct{}, 0, jm.runs.Len())
-	for _, run := range jm.runs.All() {
+	snap := jm.TestSnapshot()
+	dones := make([]<-chan struct{}, 0, snap.RunCount)
+	for _, run := range snap.Runs {
 		if run != nil && run.Done() != nil {
 			dones = append(dones, run.Done())
 		}
 	}
-	for done := range jm.runs.Finishing() {
+	for _, done := range snap.FinishingChans {
 		if done != nil && !supervision.ChannelClosed(done) {
 			dones = append(dones, done)
 		}
 	}
-	jm.mu.Unlock()
 
 	for _, done := range dones {
 		testwait.Receive(t, "released background job to finish", done)
 	}
 	testwait.Until(t, "all background jobs and notice emissions to settle", func() bool {
-		jm.mu.Lock()
-		busy := jm.runs.Len() > 0
+		snap := jm.TestSnapshot()
+		busy := snap.RunCount > 0
 		if !busy {
-			for done := range jm.runs.Finishing() {
+			for _, done := range snap.FinishingChans {
 				if !supervision.ChannelClosed(done) {
 					busy = true
 					break
 				}
 			}
 		}
-		jm.mu.Unlock()
-		return !busy && !jm.hasNoticeEmissionInFlight()
+		return !busy && !jm.HasNoticeEmissionInFlight()
 	})
 }
 
@@ -113,7 +112,7 @@ func waitForAllJobsSettled(t *testing.T, jm *jobManager) {
 // no shell receipt for jobID. The receipt is the one piece of a finishing
 // shell's state that outlives its running-map entry: finalization drops it
 // after the removal and before it closes done.
-func waitForShellReceiptResolved(t *testing.T, jm *jobManager, jobID string) {
+func waitForShellReceiptResolved(t *testing.T, jm *jobmgr.Manager, jobID string) {
 	t.Helper()
 	testwait.Until(t, "job "+jobID+" to release its delegate shell receipt", func() bool {
 		return !shellReceiptHeld(jm, jobID)
@@ -144,16 +143,14 @@ func setShellReceiptPollHook(t *testing.T, fire func(jobID string)) {
 // shellReceiptHeld reports whether the stable-delegate controller still holds a
 // committed process receipt for jobID. Only a job manager bound to a stable
 // delegate parent reserves shell work, so root-owned shells never hold one.
-func shellReceiptHeld(jm *jobManager, jobID string) bool {
+func shellReceiptHeld(jm *jobmgr.Manager, jobID string) bool {
 	shellReceiptPollHook.mu.Lock()
 	fire := shellReceiptPollHook.fire
 	shellReceiptPollHook.mu.Unlock()
 	if fire != nil {
 		fire(jobID)
 	}
-	jm.mu.Lock()
-	controller, _ := jm.watchTree.(*delegateTreeController)
-	jm.mu.Unlock()
+	controller, _ := jm.TestWatchTree().(*delegateTreeController)
 	if controller == nil {
 		return false
 	}
@@ -167,9 +164,9 @@ func shellReceiptHeld(jm *jobManager, jobID string) bool {
 	return false
 }
 
-func loadShellRecord(t *testing.T, jm *jobManager, jobID string) *jobstore.JobRecord {
+func loadShellRecord(t *testing.T, jm *jobmgr.Manager, jobID string) *jobstore.JobRecord {
 	t.Helper()
-	recs, err := jm.store.Load()
+	recs, err := jm.Store().Load()
 	if err != nil {
 		t.Fatalf("load jobs: %v", err)
 	}
@@ -180,9 +177,9 @@ func loadShellRecord(t *testing.T, jm *jobManager, jobID string) *jobstore.JobRe
 	return rec
 }
 
-func assertNoShellJobArtifacts(t *testing.T, jm *jobManager) {
+func assertNoShellJobArtifacts(t *testing.T, jm *jobmgr.Manager) {
 	t.Helper()
-	entries, err := os.ReadDir(filepath.Join(jm.dir, "jobs"))
+	entries, err := os.ReadDir(filepath.Join(jm.Dir(), "jobs"))
 	if err != nil {
 		t.Fatalf("read shell job artifacts: %v", err)
 	}
@@ -206,7 +203,7 @@ func TestRunShellForegroundEphemeral(t *testing.T) {
 	if res.Status != string(jobstore.StatusCompleted) || res.RunningInBackground {
 		t.Errorf("res = %+v, want completed/foreground", res)
 	}
-	if len(jm.listing().List(jobview.Filter{})) != 0 {
+	if len(jm.Listing().List(jobview.Filter{})) != 0 {
 		t.Errorf("ephemeral job must not appear in job_list")
 	}
 	assertNoShellJobArtifacts(t, jm)
@@ -228,7 +225,7 @@ func TestRunShellForegroundEphemeralReturnsFullOutput(t *testing.T) {
 	if res.Truncated {
 		t.Fatalf("truncated = true, want false for full foreground output")
 	}
-	if len(jm.listing().List(jobview.Filter{})) != 0 {
+	if len(jm.Listing().List(jobview.Filter{})) != 0 {
 		t.Errorf("ephemeral job must not appear in job_list")
 	}
 }
@@ -378,14 +375,12 @@ func (e *signalCompletesStreamingExecutor) StreamCommand(_ context.Context, _ st
 	}, nil
 }
 
-func waitForJobManagerClosing(t *testing.T, jm *jobManager) {
+func waitForJobManagerClosing(t *testing.T, jm *jobmgr.Manager) {
 	t.Helper()
-	// jm.closing has no dedicated completion signal -- it is a mutex-guarded
+	// jm.TestSnapshot().Closing has no dedicated completion signal -- it is a mutex-guarded
 	// bool flipped mid-close -- so this polls the flag directly.
 	testwait.Until(t, "job manager to set closing", func() bool {
-		jm.mu.Lock()
-		defer jm.mu.Unlock()
-		return jm.closing
+		return jm.TestSnapshot().Closing
 	})
 }
 
@@ -411,10 +406,10 @@ func TestRunShellPromotesOnTimeout(t *testing.T) {
 	if res.Reason != "foreground_timeout" || !res.RunningInBackground || !res.TimedOut {
 		t.Errorf("res = %+v, want foreground_timeout/background/timed_out", res)
 	}
-	if len(jm.listing().List(jobview.Filter{})) != 1 {
+	if len(jm.Listing().List(jobview.Filter{})) != 1 {
 		t.Errorf("promoted job must appear in job_list")
 	}
-	_, _ = jm.stop(res.JobID)
+	_, _ = jm.Stop(res.JobID)
 	waitForShellDone(t, jm, res.JobID)
 	rec := loadShellRecord(t, jm, res.JobID)
 	if rec.Status != jobstore.StatusCancelled || rec.Reason != "stopped_by_parent" {
@@ -426,7 +421,7 @@ func TestRunShellForegroundMaxRuntimeCreatesDurableStoppedJob(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	clk := agenttest.NewFakeClock()
-	jm.clock = clk
+	jm.SetTestHooks(jobmgr.TestHooks{Clock: clk})
 	se := newSignalCompletesStreamingExecutor()
 	resCh := make(chan shelltool.Result, 1)
 	go func() {
@@ -452,14 +447,14 @@ func TestRunShellForegroundMaxRuntimeCreatesDurableStoppedJob(t *testing.T) {
 		t.Errorf("res = %+v, want stopped/run_timeout/not_timed_out/foreground", res)
 	}
 
-	jobs := jm.listing().List(jobview.Filter{})
+	jobs := jm.Listing().List(jobview.Filter{})
 	if len(jobs) != 1 {
 		t.Fatalf("max runtime job must appear in job_list, got %+v", jobs)
 	}
 	if jobs[0].JobID != res.JobID || jobs[0].Status != jobstore.StatusStopped || jobs[0].Reason != "run_timeout" {
 		t.Fatalf("job_list = %+v, want durable stopped/run_timeout job", jobs)
 	}
-	output, _, _, err := jm.readOutput(res.JobID, 1024)
+	output, _, _, err := jm.ReadOutput(res.JobID, 1024)
 	if err != nil {
 		t.Fatalf("readOutput: %v", err)
 	}
@@ -479,7 +474,7 @@ func TestRunShellBackgroundReturnsImmediately(t *testing.T) {
 	if res.JobID == "" || !res.RunningInBackground {
 		t.Errorf("res = %+v", res)
 	}
-	_, _ = jm.stop(res.JobID)
+	_, _ = jm.Stop(res.JobID)
 	waitForShellDone(t, jm, res.JobID)
 	rec := loadShellRecord(t, jm, res.JobID)
 	if rec.Status != jobstore.StatusCancelled || rec.Reason != "stopped_by_parent" {
@@ -502,18 +497,18 @@ func TestRunShellBackgroundRecordsLaunchWorkingDirForLiveWorkGuard(t *testing.T)
 		t.Fatalf("res = %+v, want background job", res)
 	}
 
-	handles := jm.liveShellHandles()
-	var found *liveWorkHandle
+	handles := jm.LiveShellHandles()
+	var found *jobmgr.LiveWorkHandle
 	for i := range handles {
-		if handles[i].dir == wd {
+		if handles[i].Dir == wd {
 			found = &handles[i]
 		}
 	}
-	if found == nil || !strings.Contains(found.handle, res.JobID) {
+	if found == nil || !strings.Contains(found.Handle, res.JobID) {
 		t.Fatalf("liveShellHandles() = %+v, want an entry for job %s at %s", handles, res.JobID, wd)
 	}
 
-	_, _ = jm.stop(res.JobID)
+	_, _ = jm.Stop(res.JobID)
 	waitForShellDone(t, jm, res.JobID)
 
 	rec := loadShellRecord(t, jm, res.JobID)
@@ -526,7 +521,7 @@ func TestRunShellBackgroundStopWinsOverLaterRuntimeTimeout(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	clk := agenttest.NewFakeClock()
-	jm.clock = clk
+	jm.SetTestHooks(jobmgr.TestHooks{Clock: clk})
 	se := newDelayedExitStreamingExecutor()
 	res := runShell(context.Background(), jm, se, shelltool.Request{
 		Command:      "sleep 30",
@@ -538,7 +533,7 @@ func TestRunShellBackgroundStopWinsOverLaterRuntimeTimeout(t *testing.T) {
 	}
 	clk.BlockUntil(1)
 
-	if _, err := jm.stop(res.JobID); err != nil {
+	if _, err := jm.Stop(res.JobID); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
 	clk.Advance(50 * time.Millisecond)
@@ -581,7 +576,7 @@ func TestRunShellBackgroundSurvivesToolContextCancellation(t *testing.T) {
 	if rec.Status != jobstore.StatusCompleted || rec.Reason != "exit_zero" {
 		t.Fatalf("record = %+v, want completed/exit_zero", rec)
 	}
-	output, _, _, err := jm.readOutput(res.JobID, 1024)
+	output, _, _, err := jm.ReadOutput(res.JobID, 1024)
 	if err != nil {
 		t.Fatalf("readOutput: %v", err)
 	}
@@ -620,7 +615,7 @@ func TestRunShellForegroundCancelsBeforePromotion(t *testing.T) {
 	if se.signals.Load() == 0 {
 		t.Fatal("foreground cancellation did not signal the shell")
 	}
-	if jobs := jm.listing().List(jobview.Filter{}); len(jobs) != 0 {
+	if jobs := jm.Listing().List(jobview.Filter{}); len(jobs) != 0 {
 		t.Fatalf("cancelled foreground job must not be durable, got %+v", jobs)
 	}
 	assertNoShellJobArtifacts(t, jm)
@@ -687,9 +682,9 @@ func TestRunShellReachesTheArgvFastPath(t *testing.T) {
 	}
 }
 
-func backgroundFromJournal(t *testing.T, jm *jobManager, id string) bool {
+func backgroundFromJournal(t *testing.T, jm *jobmgr.Manager, id string) bool {
 	t.Helper()
-	events, err := jobstore.ReadEvents(filepath.Join(jm.dir, "jobs.jsonl"))
+	events, err := jobstore.ReadEvents(filepath.Join(jm.Dir(), "jobs.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -703,7 +698,7 @@ func backgroundFromJournal(t *testing.T, jm *jobManager, id string) bool {
 func TestRunShellImmediateBackgroundRetainsEligibility(t *testing.T) {
 	t.Parallel()
 	jm, env := newShellTestRig(t)
-	t.Cleanup(func() { _ = jm.close() })
+	t.Cleanup(func() { _ = jm.Close() })
 	result := runShell(t.Context(), jm, env, shelltool.Request{
 		Command: "printf 'background evidence\\n'", Background: true,
 	})
@@ -722,7 +717,7 @@ func TestRunShellImmediateBackgroundRetainsEligibility(t *testing.T) {
 func TestRunShellForegroundRetentionIsNotBackground(t *testing.T) {
 	t.Parallel()
 	jm, env := newShellTestRig(t)
-	t.Cleanup(func() { _ = jm.close() })
+	t.Cleanup(func() { _ = jm.Close() })
 	result := runShell(t.Context(), jm, env, shelltool.Request{Command: "printf retained-output", BlockTimeoutMS: 5000})
 	if result.RunningInBackground || result.Status != string(jobstore.StatusCompleted) || result.Settle == nil {
 		t.Fatalf("foreground result: %+v", result)
@@ -731,7 +726,7 @@ func TestRunShellForegroundRetentionIsNotBackground(t *testing.T) {
 	if id == "" || backgroundFromJournal(t, jm, id) {
 		t.Fatalf("retained foreground output is missing or claimed background evidence: %q", id)
 	}
-	output, _, _, err := jm.readOutput(id, 1024)
+	output, _, _, err := jm.ReadOutput(id, 1024)
 	if err != nil || output != "retained-output" {
 		t.Fatalf("retained output = %q, error = %v", output, err)
 	}
@@ -762,7 +757,7 @@ func receiveShellResult(t *testing.T, results <-chan shelltool.Result) shelltool
 func TestRunShellForegroundRuntimeLimitIsNotBackground(t *testing.T) {
 	t.Parallel()
 	jm, env, clk := newFakeClockShellTestRig(t)
-	t.Cleanup(func() { _ = jm.close() })
+	t.Cleanup(func() { _ = jm.Close() })
 	results := make(chan shelltool.Result, 1)
 	go func() {
 		results <- runShell(t.Context(), jm, env, shelltool.Request{
@@ -788,7 +783,7 @@ func TestRunShellForegroundRuntimeLimitIsNotBackground(t *testing.T) {
 func TestRunShellForegroundCancellationIsNotBackground(t *testing.T) {
 	t.Parallel()
 	jm, env, clk := newFakeClockShellTestRig(t)
-	t.Cleanup(func() { _ = jm.close() })
+	t.Cleanup(func() { _ = jm.Close() })
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	results := make(chan shelltool.Result, 1)
@@ -802,7 +797,7 @@ func TestRunShellForegroundCancellationIsNotBackground(t *testing.T) {
 	if result.Status != string(jobstore.StatusStopped) || result.Reason != "cancelled" || result.RunningInBackground || result.JobID != "" || result.Output != "cancelled-output" {
 		t.Fatalf("cancelled foreground result: %+v", result)
 	}
-	if records, err := jm.store.Load(); err != nil || len(records) != 0 {
+	if records, err := jm.Store().Load(); err != nil || len(records) != 0 {
 		t.Fatalf("cancelled foreground has durable records: %+v, error %v", records, err)
 	}
 	assertNoShellJobArtifacts(t, jm)
@@ -823,7 +818,7 @@ func TestRunShellBackgroundOutcomesRetainEligibility(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			jm, env, clk := newFakeClockShellTestRig(t)
-			t.Cleanup(func() { _ = jm.close() })
+			t.Cleanup(func() { _ = jm.Close() })
 			args := shelltool.Request{Command: test.command, Background: true}
 			if test.reason == "run_timeout" {
 				args.MaxRuntimeMS = 500
@@ -837,7 +832,7 @@ func TestRunShellBackgroundOutcomesRetainEligibility(t *testing.T) {
 				if test.reason == "run_timeout" {
 					clk.BlockUntil(1)
 					clk.Advance(500 * time.Millisecond)
-				} else if _, err := jm.stop(result.JobID); err != nil {
+				} else if _, err := jm.Stop(result.JobID); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -856,13 +851,13 @@ func TestRunShellBackgroundOutcomesRetainEligibility(t *testing.T) {
 func TestRunShellBackgroundStartFailureDoesNotAcknowledge(t *testing.T) {
 	t.Parallel()
 	jm, env := newShellTestRig(t)
-	t.Cleanup(func() { _ = jm.close() })
+	t.Cleanup(func() { _ = jm.Close() })
 	attempts := failAppendN(jm, jobstore.EventJobStarted, 1)
 	result := runShell(t.Context(), jm, env, shelltool.Request{Command: "sleep 30", Background: true})
 	if result.Status != string(jobstore.StatusFailed) || result.Reason != "start_failed" || result.JobID != "" || result.RunningInBackground || attempts.Load() != 1 {
 		t.Fatalf("start failure result: %+v, attempts %d", result, attempts.Load())
 	}
-	if records, err := jm.store.Load(); err != nil || len(records) != 0 {
+	if records, err := jm.Store().Load(); err != nil || len(records) != 0 {
 		t.Fatalf("failed start retained a record: %+v, error %v", records, err)
 	}
 	assertNoShellJobArtifacts(t, jm)
@@ -871,14 +866,16 @@ func TestRunShellBackgroundStartFailureDoesNotAcknowledge(t *testing.T) {
 func TestRunShellBackgroundForwardFailureDoesNotAcknowledge(t *testing.T) {
 	t.Parallel()
 	jm, env := newShellTestRig(t)
-	t.Cleanup(func() { _ = jm.close() })
-	jm.parentJobID = "parent"
-	jm.forward = func(jobstore.Event) error { return errors.New("transport unavailable") }
+	t.Cleanup(func() { _ = jm.Close() })
+	jm.TestSetParentJobID("parent")
+	jm.SetTestHooks(jobmgr.TestHooks{WrapForward: func(func(jobstore.Event) error) func(jobstore.Event) error {
+		return func(jobstore.Event) error { return errors.New("transport unavailable") }
+	}})
 	result := runShell(t.Context(), jm, env, shelltool.Request{Command: "sleep 30", Background: true})
 	if result.Status != string(jobstore.StatusFailed) || result.Reason != "start_failed" || result.JobID != "" || result.RunningInBackground {
 		t.Fatalf("forward failure acknowledged background handoff: %+v", result)
 	}
-	records, err := jm.store.Load()
+	records, err := jm.Store().Load()
 	if err != nil || len(records) != 1 {
 		t.Fatalf("failed forward records: %+v, error %v", records, err)
 	}
@@ -890,7 +887,7 @@ func TestRunShellBackgroundForwardFailureDoesNotAcknowledge(t *testing.T) {
 			t.Fatal("local failed forward lost durable start evidence")
 		}
 	}
-	if jm.hasLiveRuns() {
+	if jm.HasLiveRuns() {
 		t.Fatal("failed forward left live jobs")
 	}
 }
@@ -898,15 +895,14 @@ func TestRunShellBackgroundForwardFailureDoesNotAcknowledge(t *testing.T) {
 func TestRunShellBackgroundForwardedAndReopenedEvidence(t *testing.T) {
 	t.Parallel()
 	jm, env := newShellTestRig(t)
-	t.Cleanup(func() { _ = jm.close() })
+	t.Cleanup(func() { _ = jm.Close() })
 	parentPath := filepath.Join(t.TempDir(), "jobs.jsonl")
 	parent, err := jobstore.OpenNoSync(parentPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = parent.Close() })
-	jm.parentDelegateID = "parent-delegate"
-	jm.forward = parent.Append
+	jm.BindDelegateParent(nil, "parent-delegate", nil, parent.Append, nil)
 	result := runShell(t.Context(), jm, env, shelltool.Request{Command: "printf forwarded-output", Background: true})
 	if result.JobID == "" || !result.RunningInBackground {
 		t.Fatalf("forwarded launch: %+v", result)
@@ -921,16 +917,16 @@ func TestRunShellBackgroundForwardedAndReopenedEvidence(t *testing.T) {
 	if forwarded == nil || !forwarded.Background || !backgroundFromJournal(t, jm, result.JobID) {
 		t.Fatalf("forwarded journal lost background evidence: %+v", forwarded)
 	}
-	if forwarded.OwnerSessionID != jm.sessionID || forwarded.ParentDelegateID != "parent-delegate" ||
+	if forwarded.OwnerSessionID != jm.SessionID() || forwarded.ParentDelegateID != "parent-delegate" ||
 		forwarded.ParentJobID != owner.ParentJobID || forwarded.VisibleToSession != owner.VisibleToSession ||
 		forwarded.OriginTurnID != owner.OriginTurnID || forwarded.OriginToolCallID != owner.OriginToolCallID ||
 		forwarded.OriginItemID != owner.OriginItemID || forwarded.Status != owner.Status || forwarded.TerminalGen != owner.TerminalGen {
 		t.Fatalf("forwarded identity or terminal generation differs: owner %+v, parent %+v", owner, forwarded)
 	}
-	if err := jm.close(); err != nil {
+	if err := jm.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reopened, err := jobstore.OpenNoSync(filepath.Join(jm.dir, "jobs.jsonl"))
+	reopened, err := jobstore.OpenNoSync(filepath.Join(jm.Dir(), "jobs.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -939,16 +935,16 @@ func TestRunShellBackgroundForwardedAndReopenedEvidence(t *testing.T) {
 	if err != nil || records[result.JobID] == nil || !records[result.JobID].Background {
 		t.Fatalf("reopened store lost evidence: %+v, error %v", records, err)
 	}
-	fresh, err := newJobManagerNoSync(filepath.Dir(filepath.Dir(jm.dir)), jm.sessionID, nil)
+	fresh, err := jobmgr.NewNoSync(filepath.Dir(filepath.Dir(jm.Dir())), jm.SessionID(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = fresh.close() })
+	t.Cleanup(func() { _ = fresh.Close() })
 	record := loadShellRecord(t, fresh, result.JobID)
 	if !record.Background || record.Status != jobstore.StatusCompleted || record.Reason != "exit_zero" || record.TerminalGen != owner.TerminalGen {
 		t.Fatalf("fresh manager lost eligibility or terminal evidence: %+v", record)
 	}
-	output, _, _, err := fresh.readOutput(result.JobID, 1024)
+	output, _, _, err := fresh.ReadOutput(result.JobID, 1024)
 	if err != nil || output != "forwarded-output" {
 		t.Fatalf("fresh manager output = %q, error %v", output, err)
 	}
@@ -957,7 +953,7 @@ func TestRunShellBackgroundForwardedAndReopenedEvidence(t *testing.T) {
 func TestRunShellBackgroundTerminalRetryPreservesEligibility(t *testing.T) {
 	t.Parallel()
 	jm, env, clk := newFakeClockShellTestRig(t)
-	t.Cleanup(func() { _ = jm.close() })
+	t.Cleanup(func() { _ = jm.Close() })
 	attempts := failAppendN(jm, jobstore.EventJobFinished, 1)
 	result := runShell(t.Context(), jm, env, shelltool.Request{Command: "printf retry-output", Background: true})
 	if result.JobID == "" || !result.RunningInBackground {
@@ -966,7 +962,7 @@ func TestRunShellBackgroundTerminalRetryPreservesEligibility(t *testing.T) {
 	clk.BlockUntil(1)
 	clk.Advance(time.Second)
 	waitForShellDone(t, jm, result.JobID)
-	events, err := jobstore.ReadEvents(filepath.Join(jm.dir, "jobs.jsonl"))
+	events, err := jobstore.ReadEvents(filepath.Join(jm.Dir(), "jobs.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1011,16 +1007,16 @@ func TestShellDetachedLeavesNoDurableBackgroundJob(t *testing.T) {
 	done := s.detachedProcesses[0].done
 	s.mu.Unlock()
 	<-done
-	if events, err := s.jobManager.store.LoadEvents(); err != nil || len(events) != 0 {
+	if events, err := s.jobManager.Store().LoadEvents(); err != nil || len(events) != 0 {
 		t.Fatalf("detached command introduced managed journal events: %+v, error %v", events, err)
 	}
 }
 
 // liveShellBackground reads handoff evidence from the running-map record.
 // Journal assertions independently check its durable counterpart.
-func liveShellBackground(t *testing.T, jm *jobManager, jobID string) bool {
+func liveShellBackground(t *testing.T, jm *jobmgr.Manager, jobID string) bool {
 	t.Helper()
-	row, live := jm.observeRunningJob(jobID, "")
+	row, live := jm.ObserveRunningJob(jobID, "")
 	if !live {
 		t.Fatalf("job %s is not in the running map", jobID)
 	}
@@ -1051,7 +1047,7 @@ func TestRunShellPromotionMarksRecordBackground(t *testing.T) {
 		t.Fatalf("res = %+v, want a promoted job", res)
 	}
 	t.Cleanup(func() {
-		_, _ = jm.stop(res.JobID)
+		_, _ = jm.Stop(res.JobID)
 		waitForShellDone(t, jm, res.JobID)
 	})
 	if !liveShellBackground(t, jm, res.JobID) {
@@ -1060,7 +1056,7 @@ func TestRunShellPromotionMarksRecordBackground(t *testing.T) {
 	if !backgroundFromJournal(t, jm, res.JobID) {
 		t.Fatal("promotion acknowledged without durable background evidence")
 	}
-	_, _ = jm.stop(res.JobID)
+	_, _ = jm.Stop(res.JobID)
 	waitForShellDone(t, jm, res.JobID)
 	if !backgroundFromJournal(t, jm, res.JobID) {
 		t.Fatal("promotion lost background evidence after stop")
@@ -1077,7 +1073,7 @@ func TestRunShellBackgroundModeStillMarksRecord(t *testing.T) {
 		t.Fatalf("res = %+v, want a running background job", res)
 	}
 	t.Cleanup(func() {
-		_, _ = jm.stop(res.JobID)
+		_, _ = jm.Stop(res.JobID)
 		waitForShellDone(t, jm, res.JobID)
 	})
 	if !liveShellBackground(t, jm, res.JobID) {
@@ -1086,7 +1082,7 @@ func TestRunShellBackgroundModeStillMarksRecord(t *testing.T) {
 	if !backgroundFromJournal(t, jm, res.JobID) {
 		t.Fatal("background launch acknowledged without durable background evidence")
 	}
-	_, _ = jm.stop(res.JobID)
+	_, _ = jm.Stop(res.JobID)
 	waitForShellDone(t, jm, res.JobID)
 	if !backgroundFromJournal(t, jm, res.JobID) {
 		t.Fatal("background launch lost evidence after stop")
@@ -1101,22 +1097,22 @@ func TestRunShellRuntimeLimitDecidesAnExitThatRacesIt(t *testing.T) {
 	t.Run("process exit", func(t *testing.T) {
 		t.Parallel()
 		jm := newTestJM(t)
-		t.Cleanup(func() { _ = jm.close() })
-		jm.shellBeforeWaitTimeoutDecision = func(timedOut *atomic.Bool) { timedOut.Store(true) }
+		t.Cleanup(func() { _ = jm.Close() })
+		jm.SetTestHooks(jobmgr.TestHooks{ShellBeforeWaitTimeoutDecision: func(timedOut *atomic.Bool) { timedOut.Store(true) }})
 		res := runShell(context.Background(), jm, &scriptedShellExecutor{exitCode: 143}, shelltool.Request{Command: "wait-race"})
 		assertStoppedByRuntimeLimit(t, jm, res)
 	})
 	t.Run("block timeout", func(t *testing.T) {
 		t.Parallel()
 		jm := newTestJM(t)
-		t.Cleanup(func() { _ = jm.close() })
+		t.Cleanup(func() { _ = jm.Close() })
 		clk := agenttest.NewFakeClock()
-		jm.clock = clk
+		jm.SetTestHooks(jobmgr.TestHooks{Clock: clk})
 		exec := newSignalCompletesStreamingExecutor()
-		jm.shellBeforeBlockTimeoutDecision = func(timedOut *atomic.Bool) {
+		jm.SetTestHooks(jobmgr.TestHooks{ShellBeforeBlockTimeoutDecision: func(timedOut *atomic.Bool) {
 			timedOut.Store(true)
 			exec.once.Do(func() { close(exec.done) })
-		}
+		}})
 		result := make(chan shelltool.Result, 1)
 		go func() {
 			result <- runShell(context.Background(), jm, exec, shelltool.Request{Command: "block-race", BlockTimeoutMS: 1})
@@ -1127,7 +1123,7 @@ func TestRunShellRuntimeLimitDecidesAnExitThatRacesIt(t *testing.T) {
 	})
 }
 
-func assertStoppedByRuntimeLimit(t *testing.T, jm *jobManager, res shelltool.Result) {
+func assertStoppedByRuntimeLimit(t *testing.T, jm *jobmgr.Manager, res shelltool.Result) {
 	t.Helper()
 	if res.JobID == "" || res.Status != string(jobstore.StatusStopped) || res.Reason != "run_timeout" {
 		t.Fatalf("result = %+v, want a durable stopped/run_timeout job", res)
@@ -1145,14 +1141,14 @@ func TestFinalizeKeptSyncUntilDurableRetriesAndStopsOnClosedStore(t *testing.T) 
 		t.Parallel()
 		jm := newTestJM(t)
 		clk := agenttest.NewFakeClock()
-		jm.clock = clk
-		jm.closeGrace = 0
-		t.Cleanup(func() { _ = jm.close() })
-		run, err := jm.newDelayedShell(shelltool.Request{Command: "retry-success"})
+		jm.SetTestHooks(jobmgr.TestHooks{Clock: clk})
+		jm.SetCloseGrace(0)
+		t.Cleanup(func() { _ = jm.Close() })
+		run, err := jm.NewDelayedShell(jobmgr.ShellSpec{Command: "retry-success"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := jm.commitDelayedShell(run); err != nil {
+		if err := jm.CommitDelayedShell(run); err != nil {
 			t.Fatal(err)
 		}
 		failAppendN(jm, jobstore.EventJobFinished, 1)
@@ -1160,7 +1156,7 @@ func TestFinalizeKeptSyncUntilDurableRetriesAndStopsOnClosedStore(t *testing.T) 
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			jm.keptSyncFinalization(run, jobstore.StatusFailed, "retry", nil).UntilDurable(jm.clock)
+			jm.KeptSyncFinalization(run, jobstore.StatusFailed, "retry", nil).UntilDurable(jm.Clock())
 		}()
 		// The first failed write must leave the retry waiting on the backoff;
 		// finishing first means it gave up.
@@ -1183,20 +1179,20 @@ func TestFinalizeKeptSyncUntilDurableRetriesAndStopsOnClosedStore(t *testing.T) 
 	t.Run("gives up on a closed store", func(t *testing.T) {
 		t.Parallel()
 		jm := newTestJM(t)
-		run, err := jm.newDelayedShell(shelltool.Request{Command: "closed-retry"})
+		run, err := jm.NewDelayedShell(jobmgr.ShellSpec{Command: "closed-retry"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := jm.closeStoreOnly(); err != nil {
+		if err := jm.CloseStoreOnly(); err != nil {
 			t.Fatal(err)
 		}
 		returned := make(chan struct{})
 		go func() {
 			defer close(returned)
-			jm.keptSyncFinalization(run, jobstore.StatusFailed, "closed", nil).UntilDurable(jm.clock)
+			jm.KeptSyncFinalization(run, jobstore.StatusFailed, "closed", nil).UntilDurable(jm.Clock())
 		}()
 		waitForTestSignal(t, returned, "the retry to stop on a closed store")
-		jm.discardDelayedShell(run)
+		jm.DiscardDelayedShell(run)
 	})
 }
 
@@ -1246,27 +1242,28 @@ func TestRunShellForegroundMaxRuntimeFinalizerFailureConvergesDetached(t *testin
 	t.Parallel()
 	jm, se, clk := newFakeClockShellTestRig(t)
 	// Nothing advances the clock after a failure, so closing must not wait on it.
-	jm.closeGrace = 0
-	t.Cleanup(func() { _ = jm.close() })
-	jm.clock = immediateSleepClock{clk}
+	jm.SetCloseGrace(0)
+	t.Cleanup(func() { _ = jm.Close() })
+	jm.SetTestHooks(jobmgr.TestHooks{Clock: immediateSleepClock{clk}})
 	appendErr := errors.New("temporary append failure")
 	var finishAttempts atomic.Int32
 	var pendingAttempts atomic.Int32
 	failuresBeforeSuccess := int32(job.FinalizeAttempts + 2)
-	origAppend := jm.appendEvent
-	jm.appendEvent = func(e jobstore.Event) error {
-		switch e.Kind {
-		case jobstore.EventJobFinished:
-			if finishAttempts.Add(1) <= failuresBeforeSuccess {
-				return appendErr
+	jm.SetTestHooks(jobmgr.TestHooks{WrapAppendEvent: func(origAppend func(jobstore.Event) error) func(jobstore.Event) error {
+		return func(e jobstore.Event) error {
+			switch e.Kind {
+			case jobstore.EventJobFinished:
+				if finishAttempts.Add(1) <= failuresBeforeSuccess {
+					return appendErr
+				}
+			case jobstore.EventJobNotificationPending:
+				if pendingAttempts.Add(1) <= failuresBeforeSuccess {
+					return appendErr
+				}
 			}
-		case jobstore.EventJobNotificationPending:
-			if pendingAttempts.Add(1) <= failuresBeforeSuccess {
-				return appendErr
-			}
+			return origAppend(e)
 		}
-		return origAppend(e)
-	}
+	}})
 
 	results := make(chan shelltool.Result, 1)
 	go func() {
@@ -1300,7 +1297,7 @@ func TestRunShellForegroundMaxRuntimeFinalizerFailureConvergesDetached(t *testin
 	if pendingAttempts.Load() <= failuresBeforeSuccess {
 		t.Fatalf("pending attempts = %d, want detached notification retries past %d", pendingAttempts.Load(), failuresBeforeSuccess)
 	}
-	output, _, _, err := jm.readOutput(res.JobID, 1024)
+	output, _, _, err := jm.ReadOutput(res.JobID, 1024)
 	if err != nil {
 		t.Fatalf("readOutput: %v", err)
 	}
@@ -1316,20 +1313,21 @@ func TestRunShellDetachedFinalizerRetriesUntilDurable(t *testing.T) {
 	var finishAttempts atomic.Int32
 	var pendingAttempts atomic.Int32
 	failuresBeforeSuccess := int32(job.FinalizeAttempts + 2)
-	origAppend := jm.appendEvent
-	jm.appendEvent = func(e jobstore.Event) error {
-		switch e.Kind {
-		case jobstore.EventJobFinished:
-			if finishAttempts.Add(1) <= failuresBeforeSuccess {
-				return appendErr
+	jm.SetTestHooks(jobmgr.TestHooks{WrapAppendEvent: func(origAppend func(jobstore.Event) error) func(jobstore.Event) error {
+		return func(e jobstore.Event) error {
+			switch e.Kind {
+			case jobstore.EventJobFinished:
+				if finishAttempts.Add(1) <= failuresBeforeSuccess {
+					return appendErr
+				}
+			case jobstore.EventJobNotificationPending:
+				if pendingAttempts.Add(1) <= failuresBeforeSuccess {
+					return appendErr
+				}
 			}
-		case jobstore.EventJobNotificationPending:
-			if pendingAttempts.Add(1) <= failuresBeforeSuccess {
-				return appendErr
-			}
+			return origAppend(e)
 		}
-		return origAppend(e)
-	}
+	}})
 
 	res := runShell(context.Background(), jm, se, shelltool.Request{Command: "printf retry", Background: true})
 	if res.JobID == "" {
@@ -1350,16 +1348,18 @@ func TestRunShellDetachedFinalizerRetriesUntilDurable(t *testing.T) {
 func TestJobCommitDelayedShellForwardFaultRecordsFailedStart(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	jm.parentJobID = "parent"
+	jm.TestSetParentJobID("parent")
 	want := errors.New("forward fault")
-	jm.forward = func(jobstore.Event) error { return want }
-	run, err := jm.newDelayedShell(shelltool.Request{Command: "true", Background: true})
+	jm.SetTestHooks(jobmgr.TestHooks{WrapForward: func(func(jobstore.Event) error) func(jobstore.Event) error {
+		return func(jobstore.Event) error { return want }
+	}})
+	run, err := jm.NewDelayedShell(jobmgr.ShellSpec{Command: "true", Background: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	err = jm.commitDelayedShell(run)
-	if !errors.Is(err, errDelayedShellStartForwardFailed) || !errors.Is(err, want) || errors.Is(err, errDelayedShellStartForwardTerminalFailed) {
+	err = jm.CommitDelayedShell(run)
+	if !errors.Is(err, jobmgr.ErrDelayedShellStartForwardFailed) || !errors.Is(err, want) || errors.Is(err, jobmgr.ErrDelayedShellStartForwardTerminalFailed) {
 		t.Fatalf("commitDelayedShell = %v, want the delayed start forward failure wrapping the fault", err)
 	}
 	recs, err := loadStoredJobs(jm)
@@ -1370,7 +1370,7 @@ func TestJobCommitDelayedShellForwardFaultRecordsFailedStart(t *testing.T) {
 	if got == nil || got.Status != jobstore.StatusFailed || got.Reason != "forward_failed" {
 		t.Fatalf("journaled job = %+v, want failed/forward_failed", got)
 	}
-	if jm.hasLiveRuns() {
+	if jm.HasLiveRuns() {
 		t.Fatal("job stayed in the running set after its failed start was recorded")
 	}
 }
@@ -1381,29 +1381,32 @@ func TestJobCommitDelayedShellForwardFaultRecordsFailedStart(t *testing.T) {
 func TestJobCommitDelayedShellDoubleStartFaultLeavesJobForDurableRetry(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	jm.parentJobID = "parent"
+	jm.TestSetParentJobID("parent")
 	forwardFault := errors.New("forward fault")
 	appendFault := errors.New("terminal append fault")
 	forwards := 0
-	jm.forward = func(jobstore.Event) error { forwards++; return forwardFault }
-	realAppend := jm.appendEvent
+	jm.SetTestHooks(jobmgr.TestHooks{WrapForward: func(func(jobstore.Event) error) func(jobstore.Event) error {
+		return func(jobstore.Event) error { forwards++; return forwardFault }
+	}})
 	failingTerminal := true
-	jm.appendEvent = func(e jobstore.Event) error {
-		if failingTerminal && e.Kind == jobstore.EventJobFinished {
-			return appendFault
+	jm.SetTestHooks(jobmgr.TestHooks{WrapAppendEvent: func(realAppend func(jobstore.Event) error) func(jobstore.Event) error {
+		return func(e jobstore.Event) error {
+			if failingTerminal && e.Kind == jobstore.EventJobFinished {
+				return appendFault
+			}
+			return realAppend(e)
 		}
-		return realAppend(e)
-	}
-	run, err := jm.newDelayedShell(shelltool.Request{Command: "true", Background: true})
+	}})
+	run, err := jm.NewDelayedShell(jobmgr.ShellSpec{Command: "true", Background: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	err = jm.commitDelayedShell(run)
-	if !errors.Is(err, errDelayedShellStartForwardTerminalFailed) || !errors.Is(err, forwardFault) || !errors.Is(err, appendFault) {
+	err = jm.CommitDelayedShell(run)
+	if !errors.Is(err, jobmgr.ErrDelayedShellStartForwardTerminalFailed) || !errors.Is(err, forwardFault) || !errors.Is(err, appendFault) {
 		t.Fatalf("commitDelayedShell = %v, want the terminal failure wrapping both faults", err)
 	}
-	if _, live := jm.jobDone(run.Rec.JobID); !live {
+	if _, live := jm.JobDone(run.Rec.JobID); !live {
 		t.Fatal("job left the running set although its failure was never recorded")
 	}
 	recs, err := loadStoredJobs(jm)
@@ -1416,7 +1419,7 @@ func TestJobCommitDelayedShellDoubleStartFaultLeavesJobForDurableRetry(t *testin
 	}
 
 	failingTerminal = false
-	if err := jm.finalize(run.Rec.JobID, jobstore.StatusFailed, "forward_failed", nil); err != nil {
+	if err := jm.Finalize(run.Rec.JobID, jobstore.StatusFailed, "forward_failed", nil); err != nil {
 		t.Fatalf("durable retry: %v", err)
 	}
 	recs, err = loadStoredJobs(jm)
@@ -1427,7 +1430,7 @@ func TestJobCommitDelayedShellDoubleStartFaultLeavesJobForDurableRetry(t *testin
 	if got.Status != jobstore.StatusFailed || got.Reason != "forward_failed" {
 		t.Fatalf("job after retry = %+v, want failed/forward_failed", got)
 	}
-	if jm.hasLiveRuns() {
+	if jm.HasLiveRuns() {
 		t.Fatal("job stayed running after the durable retry")
 	}
 	if forwards != 1 {
@@ -1441,22 +1444,26 @@ func TestJobCommitDelayedShellDoubleStartFaultLeavesJobForDurableRetry(t *testin
 func TestJobCommitDelayedShellStartSaveFaultReportsFailureAndStartsNothing(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	jm.parentJobID = "parent"
+	jm.TestSetParentJobID("parent")
 	fault := errors.New("start save fault")
 	forwards := 0
-	jm.forward = func(jobstore.Event) error { forwards++; return nil }
-	jm.appendEvent = func(e jobstore.Event) error {
-		if e.Kind == jobstore.EventJobStarted {
-			return fault
+	jm.SetTestHooks(jobmgr.TestHooks{WrapForward: func(func(jobstore.Event) error) func(jobstore.Event) error {
+		return func(jobstore.Event) error { forwards++; return nil }
+	}})
+	jm.SetTestHooks(jobmgr.TestHooks{WrapAppendEvent: func(func(jobstore.Event) error) func(jobstore.Event) error {
+		return func(e jobstore.Event) error {
+			if e.Kind == jobstore.EventJobStarted {
+				return fault
+			}
+			return nil
 		}
-		return nil
-	}
-	run, err := jm.newDelayedShell(shelltool.Request{Command: "true", Background: true})
+	}})
+	run, err := jm.NewDelayedShell(jobmgr.ShellSpec{Command: "true", Background: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := jm.commitDelayedShell(run); !errors.Is(err, fault) {
+	if err := jm.CommitDelayedShell(run); !errors.Is(err, fault) {
 		t.Fatalf("commitDelayedShell = %v, want the start save fault", err)
 	}
 	if forwards != 0 {
@@ -1504,11 +1511,11 @@ func TestRunShellRefusedBeforeLaunchLeavesNoJob(t *testing.T) {
 	cases := []struct {
 		name    string
 		ctx     context.Context
-		prepare func(*jobManager)
+		prepare func(*jobmgr.Manager)
 	}{
 		{name: "canceled context", ctx: canceled},
-		{name: "output store cannot be created", ctx: context.Background(), prepare: func(jm *jobManager) {
-			jm.createOutput = func(string, int64) (*jobstore.OutputStore, error) { return nil, errors.New("open output") }
+		{name: "output store cannot be created", ctx: context.Background(), prepare: func(jm *jobmgr.Manager) {
+			jm.SetTestHooks(jobmgr.TestHooks{CreateOutput: func(string, int64) (*jobstore.OutputStore, error) { return nil, errors.New("open output") }})
 		}},
 	}
 	for _, tc := range cases {
@@ -1556,14 +1563,18 @@ func TestRunShellBackgroundCarriesTheJournalsRefusal(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
-		refuse func(*jobManager, error)
+		refuse func(*jobmgr.Manager, error)
 		ran    int32
 	}{
-		{"before the command", func(jm *jobManager, refusal error) {
-			jm.appendEvents = func([]jobstore.Event) error { return refusal }
+		{"before the command", func(jm *jobmgr.Manager, refusal error) {
+			jm.SetTestHooks(jobmgr.TestHooks{WrapAppendEvents: func(func([]jobstore.Event) error) func([]jobstore.Event) error {
+				return func([]jobstore.Event) error { return refusal }
+			}})
 		}, 0},
-		{"after the command started", func(jm *jobManager, refusal error) {
-			jm.appendEvent = func(jobstore.Event) error { return refusal }
+		{"after the command started", func(jm *jobmgr.Manager, refusal error) {
+			jm.SetTestHooks(jobmgr.TestHooks{WrapAppendEvent: func(func(jobstore.Event) error) func(jobstore.Event) error {
+				return func(jobstore.Event) error { return refusal }
+			}})
 		}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1585,7 +1596,7 @@ func TestRunShellBackgroundCarriesTheJournalsRefusal(t *testing.T) {
 			if !formatted.IsError || !strings.Contains(formatted.Output, refusal.Error()) || !ok || state.Output == nil || !strings.Contains(*state.Output, refusal.Error()) {
 				t.Fatalf("tool result = %+v, want an error that carries the journal's refusal to the model and the person", formatted)
 			}
-			if records, err := jm.store.Load(); err != nil || len(records) != 0 {
+			if records, err := jm.Store().Load(); err != nil || len(records) != 0 {
 				t.Fatalf("recorded jobs = %+v, %v, want none", records, err)
 			}
 		})
@@ -1630,7 +1641,7 @@ func TestRunShellBackgroundCloseDuringStartDoesNotCommitJob(t *testing.T) {
 	// Virtual time never advances, so closeRuntimeState's grace timer never
 	// expires on its own: close waits on the released start's real
 	// completion instead of racing a wall-clock window.
-	jm.clock = agenttest.NewFakeClock()
+	jm.SetTestHooks(jobmgr.TestHooks{Clock: agenttest.NewFakeClock()})
 	se := newBlockingStartStreamingExecutor()
 
 	resultCh := make(chan shelltool.Result, 1)
@@ -1646,7 +1657,7 @@ func TestRunShellBackgroundCloseDuringStartDoesNotCommitJob(t *testing.T) {
 
 	closeCh := make(chan error, 1)
 	go func() {
-		closeCh <- jm.close()
+		closeCh <- jm.Close()
 	}()
 	waitForJobManagerClosing(t, jm)
 	close(se.release)
@@ -1673,7 +1684,7 @@ func TestRunShellBackgroundCloseDuringStartDoesNotCommitJob(t *testing.T) {
 		t.Fatal("job manager close did not finish")
 	}
 
-	store, err := jobstore.OpenNoSync(filepath.Join(jm.dir, "jobs.jsonl"))
+	store, err := jobstore.OpenNoSync(filepath.Join(jm.Dir(), "jobs.jsonl"))
 	if err != nil {
 		t.Fatalf("reopen job store: %v", err)
 	}
@@ -1692,63 +1703,68 @@ func TestRunShellBackgroundCloseDuringStartDoesNotCommitJob(t *testing.T) {
 func TestCommitDelayedShellJournalsTheStartOnce(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	run, err := jm.newDelayedShell(shelltool.Request{Command: "idempotent-commit"})
+	run, err := jm.NewDelayedShell(jobmgr.ShellSpec{Command: "idempotent-commit"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if err := jm.commitDelayedShell(run); err != nil {
+		if err := jm.CommitDelayedShell(run); err != nil {
 			t.Fatal(err)
 		}
 	}
-	jm.discardDelayedShell(run)
-	if err := jm.commitDelayedShell(run); err != nil {
+	jm.DiscardDelayedShell(run)
+	if err := jm.CommitDelayedShell(run); err != nil {
 		t.Fatalf("commit of a discarded run: %v", err)
 	}
-	if n := countEventKind(storeEventKinds(t, jm), jobstore.EventJobStarted); n != 1 {
-		t.Fatalf("journaled %d starts, want one", n)
+	stored := loadJobStoreEvents(t, jm)
+	starts := 0
+	for _, ev := range stored {
+		if ev.Kind == jobstore.EventJobStarted {
+			starts++
+		}
+	}
+	if starts != 1 {
+		t.Fatalf("journaled %d starts, want one", starts)
 	}
 }
 
 func TestCommitDelayedShellAfterCloseAbandonmentFails(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	run, err := jm.newDelayedShell(shelltool.Request{Command: "sleep 30", Background: true})
+	run, err := jm.NewDelayedShell(jobmgr.ShellSpec{Command: "sleep 30", Background: true})
 	if err != nil {
 		t.Fatalf("newDelayedShell: %v", err)
 	}
-	jm.mu.Lock()
-	jm.closing = true
-	jm.runs.Remove(run.Rec.JobID)
-	jm.mu.Unlock()
+	jm.TestSetClosing(true)
+	jm.TestRemoveRun(run.Rec.JobID)
 	defer func() {
 		_ = run.Output.Close()
 		_ = jobstore.RemoveOutputArtifacts(run.Rec.OutputPath)
 		run.CloseDone()
 	}()
 
-	if err := jm.commitDelayedShell(run); !errors.Is(err, errJobManagerClosing) {
-		t.Fatalf("commitDelayedShell error = %v, want %v", err, errJobManagerClosing)
+	if err := jm.CommitDelayedShell(run); !errors.Is(err, jobmgr.ErrClosing) {
+		t.Fatalf("commitDelayedShell error = %v, want %v", err, jobmgr.ErrClosing)
 	}
 }
 
 func TestDiscardDelayedShellAfterAbandonDoesNotPanic(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	run, err := jm.newDelayedShell(shelltool.Request{Command: "sleep 30"})
+	run, err := jm.NewDelayedShell(jobmgr.ShellSpec{Command: "sleep 30"})
 	if err != nil {
 		t.Fatalf("newDelayedShell: %v", err)
 	}
 	done := run.Done()
 
-	jm.abandonRunningJobs()
+	jm.AbandonRunningJobs()
 
 	select {
 	case <-done:
 	case <-time.After(30 * time.Second):
 		t.Fatal("abandonRunningJobs did not close delayed shell done channel")
 	}
-	jm.discardDelayedShell(run)
+	jm.DiscardDelayedShell(run)
 }
 
 // A foreground shell that has to become a durable job (it hit its runtime limit
@@ -1772,15 +1788,17 @@ func TestRunShellForegroundStartRecordFaultsReportStartFailed(t *testing.T) {
 				t.Parallel()
 				jm := newTestJM(t)
 				clk := agenttest.NewFakeClock()
-				jm.clock = clk
-				jm.closeGrace = 0
-				t.Cleanup(func() { _ = jm.close() })
+				jm.SetTestHooks(jobmgr.TestHooks{Clock: clk})
+				jm.SetCloseGrace(0)
+				t.Cleanup(func() { _ = jm.Close() })
 				switch mode {
 				case "start append":
 					failAppendN(jm, jobstore.EventJobStarted, 1)
 				default:
-					jm.parentJobID = "parent"
-					jm.forward = func(jobstore.Event) error { return errors.New("forward fault") }
+					jm.TestSetParentJobID("parent")
+					jm.SetTestHooks(jobmgr.TestHooks{WrapForward: func(func(jobstore.Event) error) func(jobstore.Event) error {
+						return func(jobstore.Event) error { return errors.New("forward fault") }
+					}})
 					if mode == "failure record" {
 						failAppendN(jm, jobstore.EventJobFinished, 1)
 					}
@@ -1816,9 +1834,11 @@ func TestRunShellForegroundStartRecordFaultsReportStartFailed(t *testing.T) {
 func TestRunShellBackgroundTerminalForwardFaultReportsStartFailed(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	t.Cleanup(func() { _ = jm.close() })
-	jm.parentJobID = "parent"
-	jm.forward = func(jobstore.Event) error { return errors.New("forward fault") }
+	t.Cleanup(func() { _ = jm.Close() })
+	jm.TestSetParentJobID("parent")
+	jm.SetTestHooks(jobmgr.TestHooks{WrapForward: func(func(jobstore.Event) error) func(jobstore.Event) error {
+		return func(jobstore.Event) error { return errors.New("forward fault") }
+	}})
 	failAppendN(jm, jobstore.EventJobFinished, 1)
 
 	res := runShell(context.Background(), jm, &scriptedShellExecutor{}, shelltool.Request{Command: "x", Background: true})
@@ -1830,7 +1850,7 @@ func TestRunShellBackgroundTerminalForwardFaultReportsStartFailed(t *testing.T) 
 
 // assertSoleJobEndsForwardFailed waits for the one journaled job to finish and
 // checks that it was recorded as failed to forward and is no longer running.
-func assertSoleJobEndsForwardFailed(t *testing.T, jm *jobManager) {
+func assertSoleJobEndsForwardFailed(t *testing.T, jm *jobmgr.Manager) {
 	t.Helper()
 	recs, err := loadStoredJobs(jm)
 	if err != nil || len(recs) != 1 {
@@ -1842,7 +1862,7 @@ func assertSoleJobEndsForwardFailed(t *testing.T, jm *jobManager) {
 			t.Fatalf("record = %+v, want failed/forward_failed", rec)
 		}
 	}
-	if jm.hasLiveRuns() {
+	if jm.HasLiveRuns() {
 		t.Fatal("running jobs remain, want none")
 	}
 }

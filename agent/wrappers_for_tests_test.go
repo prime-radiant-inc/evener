@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -12,12 +13,6 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
-
-func (jm *jobManager) setParentJobID(jobID string) {
-	jm.mu.Lock()
-	jm.parentJobID = jobID
-	jm.mu.Unlock()
-}
 
 func projectStableLiveActivityTree(clock *supervision.JobActivityClock, rootID string, load func() (*activitySessionSnapshot, int, int, error)) (appwire.JobActivityTree, error) {
 	return projectStableLiveActivityTreeAt(clock, rootID, time.Now().UTC(), load)
@@ -91,12 +86,8 @@ func (s *Session) completeClientMutationInterruptedTurn(clientMutationID string)
 	return err
 }
 
-func (jm *jobManager) shellTerminal(run *job.Run, exitCode int, timedOut bool, waitErr error) (jobstore.Status, string, *int) {
-	return jm.shellTerminalWithSignal(run, exitCode, "", timedOut, waitErr)
-}
-
-func (jm *jobManager) watchCount() int {
-	return len(jm.watchStatusSnapshots())
+func shellTerminalForTest(jm *jobmgr.Manager, run *job.Run, exitCode int, timedOut bool, waitErr error) (jobstore.Status, string, *int) {
+	return jm.ShellTerminalWithSignal(run, exitCode, "", timedOut, waitErr)
 }
 
 // resolveLiveModelProfile fills profile's live model metadata (context window,

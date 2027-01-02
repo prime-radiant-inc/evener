@@ -1,4 +1,4 @@
-package agent
+package jobmgr
 
 import (
 	"fmt"
@@ -46,7 +46,7 @@ import (
 //	   watch-send update sequence never decrease.
 //
 // Determinism: the job manager runs on a frozen clock (jm.now) and an injected
-// fake clock (jm.clock) that never advances, so background progress-timer
+// fake clock (jm.Clock()) that never advances, so background progress-timer
 // goroutines park on the fake ticker and never fire on wall time; progress ticks
 // are driven synchronously via fireProgressTick, exactly as the cov_w2conc
 // progress-tick unit tests do. No wall-clock, no rand: a replay of the same drawn
@@ -207,7 +207,7 @@ const (
 
 type ws_harness struct {
 	t      *testing.T
-	jm     *jobManager
+	jm     *Manager
 	clk    *agenttest.FakeClock
 	dir    string
 	jobIDs []string
@@ -235,7 +235,7 @@ func ws_newHarness(t *testing.T, rt *rapid.T) *ws_harness {
 		rt.Fatalf("mkdir temp: %v", err)
 	}
 	h := &ws_harness{t: t, dir: dir, feedOffsets: map[string]int64{}}
-	jm, err := newJobManager(dir, ws_sessionID, func(n delivery.JobNotification) {
+	jm, err := New(dir, ws_sessionID, func(n delivery.JobNotification) {
 		h.capMu.Lock()
 		h.captured = append(h.captured, n)
 		h.capMu.Unlock()
@@ -252,7 +252,7 @@ func ws_newHarness(t *testing.T, rt *rapid.T) *ws_harness {
 	jm.clock = h.clk
 
 	for i := range ws_numJobs {
-		rec, err := jm.createShell(createShellOpts{Command: fmt.Sprintf("job %d", i), Description: "seqfuzz"})
+		rec, err := createTestShell(jm, createShellOpts{Command: fmt.Sprintf("job %d", i), Description: "seqfuzz"})
 		if err != nil {
 			rt.Fatalf("createShell: %v", err)
 		}
@@ -266,9 +266,9 @@ func (h *ws_harness) teardown() {
 	// advanced fake clock, then close (tears down every remaining watch, which
 	// unblocks its parked progress-timer goroutine).
 	for _, id := range h.jobIDs {
-		_ = h.jm.finalize(id, jobstore.StatusCompleted, "seqfuzz_teardown", nil)
+		_ = h.jm.Finalize(id, jobstore.StatusCompleted, "seqfuzz_teardown", nil)
 	}
-	_ = h.jm.close()
+	_ = h.jm.Close()
 	_ = os.RemoveAll(h.dir)
 }
 
@@ -359,7 +359,7 @@ func (h *ws_harness) applyConfigure(op ws_op) ws_opOutcome {
 	if op.sendSel == 1 {
 		a.Send = &watch.Send{To: watch.Caller}
 	}
-	res, err := h.jm.configureWatch(a)
+	res, err := h.jm.ConfigureWatch(a)
 	if err != nil || !res.Watching {
 		return ws_opOutcome{}
 	}
@@ -391,7 +391,7 @@ func (h *ws_harness) applyEmit(op ws_op) ws_opOutcome {
 	}
 	h.jm.mu.Unlock()
 
-	h.jm.onSessionEvent(ev)
+	h.jm.OnSessionEvent(ev)
 
 	ended := 0
 	h.jm.mu.Lock()
@@ -423,7 +423,7 @@ func (h *ws_harness) applyEmit(op ws_op) ws_opOutcome {
 }
 
 func (h *ws_harness) buildEvent(op ws_op) events.SessionEvent {
-	ev := events.SessionEvent{SessionID: h.jm.sessionID}
+	ev := events.SessionEvent{SessionID: h.jm.SessionID()}
 	jobID := h.target(op.dataJobSel)
 	switch op.kindSel {
 	case 0:
@@ -460,7 +460,7 @@ func (h *ws_harness) applyFeed(op ws_op) {
 		return
 	}
 	h.feedOffsets[jobID] += int64(len(chunk))
-	h.jm.feedJobOutputWithProvenance(jobID, chunk, h.feedOffsets[jobID], nil)
+	h.jm.FeedJobOutputWithProvenance(jobID, chunk, h.feedOffsets[jobID], nil)
 }
 
 func (h *ws_harness) applyProgressTick(op ws_op) {
@@ -492,13 +492,13 @@ func (h *ws_harness) applyClear(op ws_op) ws_opOutcome {
 	if op.clearSel < len(h.installedSnapshot) {
 		id = h.installedSnapshot[op.clearSel]
 	}
-	_, _ = h.jm.clearWatchByID(id)
+	_, _ = h.jm.ClearWatchByID(id)
 	return ws_opOutcome{clearedID: id}
 }
 
 func (h *ws_harness) applyFinalize(op ws_op) ws_opOutcome {
 	jobID := h.jobIDs[op.finJobSel]
-	_ = h.jm.finalize(jobID, jobstore.StatusCompleted, "seqfuzz_finalize", nil)
+	_ = h.jm.Finalize(jobID, jobstore.StatusCompleted, "seqfuzz_finalize", nil)
 	return ws_opOutcome{finalizedJob: jobID}
 }
 

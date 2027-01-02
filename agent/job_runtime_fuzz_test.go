@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"reflect"
 	"strings"
 	"sync"
@@ -118,28 +119,28 @@ func assertJobManagerConstructionFailures(t *testing.T) {
 		if err := os.WriteFile(stateFile, []byte("not a directory"), 0o600); err != nil {
 			t.Fatalf("write state file: %v", err)
 		}
-		if jm, err := newJobManagerNoSync(stateFile, "mkdir-error", nil); jm != nil || err == nil {
+		if jm, err := jobmgr.NewNoSync(stateFile, "mkdir-error", nil); jm != nil || err == nil {
 			t.Fatalf("constructor session-dir failure = (%p, %v)", jm, err)
 		}
 	})
 
 	t.Run("jobs_dir", func(t *testing.T) {
 		stateDir := t.TempDir()
-		dir := jobsDir(stateDir, "jobs-dir-error")
+		dir := jobmgr.JobsDir(stateDir, "jobs-dir-error")
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatalf("mkdir session dir: %v", err)
 		}
 		if err := os.WriteFile(filepath.Join(dir, "jobs"), []byte("not a directory"), 0o600); err != nil {
 			t.Fatalf("write jobs file: %v", err)
 		}
-		if jm, err := newJobManagerNoSync(stateDir, "jobs-dir-error", nil); jm != nil || err == nil {
+		if jm, err := jobmgr.NewNoSync(stateDir, "jobs-dir-error", nil); jm != nil || err == nil {
 			t.Fatalf("constructor jobs-dir failure = (%p, %v)", jm, err)
 		}
 	})
 
 	want := errors.New("scripted store open failure")
 	outputOpened := false
-	jm, err := newJobManagerWithStoreOpen(t.TempDir(), "constructor-error", nil,
+	jm, err := jobmgr.NewWithStoreOpen(t.TempDir(), "constructor-error", nil,
 		func(string) (*jobstore.Store, error) { return nil, want },
 		func(string, int64) (*jobstore.OutputStore, error) {
 			outputOpened = true
@@ -149,10 +150,10 @@ func assertJobManagerConstructionFailures(t *testing.T) {
 		t.Fatalf("constructor store failure = (%p, %v, output=%v)", jm, err, outputOpened)
 	}
 
-	if got := jobsDir("", "fallback-session"); got != schema.SessionWorkDir("", "fallback-session") {
+	if got := jobmgr.JobsDir("", "fallback-session"); got != schema.SessionWorkDir("", "fallback-session") {
 		t.Fatalf("fallback jobs dir = %q", got)
 	}
-	if err := (*jobManager)(nil).closeStoreOnly(); err != nil {
+	if err := (*jobmgr.Manager)(nil).CloseStoreOnly(); err != nil {
 		t.Fatalf("nil manager close = %v", err)
 	}
 }
@@ -162,25 +163,25 @@ func assertJobManagerCreateFailures(t *testing.T, p jobManagerErrorProgram) {
 
 	t.Run("output_open", func(t *testing.T) {
 		jm := newTestJM(t)
-		defer jm.closeStoreOnly()
+		defer jm.CloseStoreOnly()
 		want := errors.New("scripted output open failure")
-		jm.createOutput = func(string, int64) (*jobstore.OutputStore, error) { return nil, want }
-		if rec, err := jm.createShell(createShellOpts{Command: p.command}); rec != nil || !errors.Is(err, want) {
+		jm.SetTestHooks(jobmgr.TestHooks{CreateOutput: func(string, int64) (*jobstore.OutputStore, error) { return nil, want }})
+		if rec, err := createTestShell(jm, createShellOpts{Command: p.command}); rec != nil || !errors.Is(err, want) {
 			t.Fatalf("create with output failure = (%+v, %v)", rec, err)
 		}
-		if jm.hasLiveRuns() || len(jm.listing().List(jobview.Filter{})) != 0 {
+		if jm.HasLiveRuns() || len(jm.Listing().List(jobview.Filter{})) != 0 {
 			t.Fatal("output-open failure left a job behind")
 		}
 	})
 
 	t.Run("closing", func(t *testing.T) {
 		jm := newTestJM(t)
-		defer jm.closeStoreOnly()
-		jm.closing = true
-		if rec, err := jm.createShell(createShellOpts{Command: p.command}); rec != nil || !errors.Is(err, errJobManagerClosing) {
+		defer jm.CloseStoreOnly()
+		jm.TestSetClosing(true)
+		if rec, err := createTestShell(jm, createShellOpts{Command: p.command}); rec != nil || !errors.Is(err, jobmgr.ErrClosing) {
 			t.Fatalf("create while closing = (%+v, %v)", rec, err)
 		}
-		entries, err := os.ReadDir(filepath.Join(jm.dir, "jobs"))
+		entries, err := os.ReadDir(filepath.Join(jm.Dir(), "jobs"))
 		if err != nil {
 			t.Fatalf("read output dir: %v", err)
 		}
@@ -193,13 +194,15 @@ func assertJobManagerCreateFailures(t *testing.T, p jobManagerErrorProgram) {
 
 	t.Run("start_append", func(t *testing.T) {
 		jm := newTestJM(t)
-		defer jm.closeStoreOnly()
+		defer jm.CloseStoreOnly()
 		want := errors.New("scripted job_started append failure")
-		jm.appendEvent = func(jobstore.Event) error { return want }
-		if rec, err := jm.createShell(createShellOpts{Command: p.command}); rec != nil || !errors.Is(err, want) {
+		jm.SetTestHooks(jobmgr.TestHooks{WrapAppendEvent: func(func(jobstore.Event) error) func(jobstore.Event) error {
+			return func(jobstore.Event) error { return want }
+		}})
+		if rec, err := createTestShell(jm, createShellOpts{Command: p.command}); rec != nil || !errors.Is(err, want) {
 			t.Fatalf("create with append failure = (%+v, %v)", rec, err)
 		}
-		if jm.hasLiveRuns() || len(jm.listing().List(jobview.Filter{})) != 0 {
+		if jm.HasLiveRuns() || len(jm.Listing().List(jobview.Filter{})) != 0 {
 			t.Fatal("start-append failure left a durable or running job")
 		}
 	})
@@ -208,12 +211,14 @@ func assertJobManagerCreateFailures(t *testing.T, p jobManagerErrorProgram) {
 func assertJobManagerStartForwardFailure(t *testing.T, p jobManagerErrorProgram) (jobstore.Status, string) {
 	t.Helper()
 	jm := newTestJM(t)
-	defer jm.closeStoreOnly()
-	jm.parentJobID = "parent-job"
+	defer jm.CloseStoreOnly()
+	jm.TestSetParentJobID("parent-job")
 	want := errors.New("scripted parent forward failure")
-	jm.forward = func(jobstore.Event) error { return want }
-	rec, err := jm.createShell(createShellOpts{Command: p.command, Description: p.description})
-	if rec != nil || !errors.Is(err, want) || !errors.Is(err, errDelayedShellStartForwardFailed) {
+	jm.SetTestHooks(jobmgr.TestHooks{WrapForward: func(func(jobstore.Event) error) func(jobstore.Event) error {
+		return func(jobstore.Event) error { return want }
+	}})
+	rec, err := createTestShell(jm, createShellOpts{Command: p.command, Description: p.description})
+	if rec != nil || !errors.Is(err, want) || !errors.Is(err, jobmgr.ErrDelayedShellStartForwardFailed) {
 		t.Fatalf("forwarded create = (%+v, %v)", rec, err)
 	}
 	recs, loadErr := loadStoredJobs(jm)
@@ -236,39 +241,39 @@ func assertJobManagerStartForwardFailure(t *testing.T, p jobManagerErrorProgram)
 func assertJobManagerLostRuntimeRecovery(t *testing.T, p jobManagerErrorProgram) (jobstore.Status, string, int64, int) {
 	t.Helper()
 	stateDir := t.TempDir()
-	jm, err := newJobManagerNoSync(stateDir, jobtest.OwnerSessionID, nil)
+	jm, err := jobmgr.NewNoSync(stateDir, jobtest.OwnerSessionID, nil)
 	if err != nil {
 		t.Fatalf("new recovery source: %v", err)
 	}
-	rec, err := jm.createShell(createShellOpts{Command: p.command})
+	rec, err := createTestShell(jm, createShellOpts{Command: p.command})
 	if err != nil {
 		t.Fatalf("create recovery source: %v", err)
 	}
-	run := jm.runs.Get(rec.JobID)
+	run := jm.TestSnapshot().Runs[rec.JobID]
 	if _, err := run.Output.Append([]byte(p.output)); err != nil {
 		t.Fatalf("append recovery output: %v", err)
 	}
 	if err := run.Output.Close(); err != nil {
 		t.Fatalf("close recovery output: %v", err)
 	}
-	jm.runs.Remove(rec.JobID)
-	if err := jm.closeStoreOnly(); err != nil {
+	jm.TestRemoveRun(rec.JobID)
+	if err := jm.CloseStoreOnly(); err != nil {
 		t.Fatalf("close recovery source store: %v", err)
 	}
 
 	var notifications []delivery.JobNotification
-	restarted, err := newJobManagerNoSync(stateDir, jobtest.OwnerSessionID, func(n delivery.JobNotification) {
+	restarted, err := jobmgr.NewNoSync(stateDir, jobtest.OwnerSessionID, func(n delivery.JobNotification) {
 		notifications = append(notifications, n)
 	})
 	if err != nil {
 		t.Fatalf("new recovery target: %v", err)
 	}
-	defer restarted.closeStoreOnly()
-	restarted.now = func() time.Time { return time.Unix(123, 0).UTC() }
-	if err := restarted.reconcileLostJobs(); err != nil {
+	defer restarted.CloseStoreOnly()
+	restarted.SetTestHooks(jobmgr.TestHooks{Now: func() time.Time { return time.Unix(123, 0).UTC() }})
+	if err := restarted.ReconcileLostJobs(); err != nil {
 		t.Fatalf("reconcile lost job: %v", err)
 	}
-	_, got, err := restarted.recordForRead(rec.JobID)
+	_, got, err := restarted.RecordForRead(rec.JobID)
 	if err != nil {
 		t.Fatalf("load reconciled job: %v", err)
 	}
@@ -282,20 +287,24 @@ func assertJobManagerLostRuntimeRecovery(t *testing.T, p jobManagerErrorProgram)
 	return got.Status, got.Reason, got.OutputBytes, len(notifications)
 }
 
-func assertJobEventBatchAndWatchFiltering(t *testing.T, jm *jobManager) {
+func assertJobEventBatchAndWatchFiltering(t *testing.T, jm *jobmgr.Manager) {
 	t.Helper()
-	if err := jm.appendJobEvents(nil); err != nil {
+	if err := jm.TestAppendJobEvents(nil); err != nil {
 		t.Fatalf("append empty event batch: %v", err)
 	}
 
 	var single, batch int
-	jm.appendEvent = func(jobstore.Event) error { single++; return nil }
-	jm.appendEvents = func(events []jobstore.Event) error { batch += len(events); return nil }
+	jm.SetTestHooks(jobmgr.TestHooks{WrapAppendEvent: func(func(jobstore.Event) error) func(jobstore.Event) error {
+		return func(jobstore.Event) error { single++; return nil }
+	}})
+	jm.SetTestHooks(jobmgr.TestHooks{WrapAppendEvents: func(func([]jobstore.Event) error) func([]jobstore.Event) error {
+		return func(events []jobstore.Event) error { batch += len(events); return nil }
+	}})
 	events := []jobstore.Event{{Kind: jobstore.EventWatchCleared}, {Kind: jobstore.EventWatchCleared}}
-	if err := jm.appendJobEvents(events[:1]); err != nil {
+	if err := jm.TestAppendJobEvents(events[:1]); err != nil {
 		t.Fatalf("append single event: %v", err)
 	}
-	if err := jm.appendJobEvents(events); err != nil {
+	if err := jm.TestAppendJobEvents(events); err != nil {
 		t.Fatalf("append event batch: %v", err)
 	}
 	if single != 1 || batch != 2 {
@@ -310,7 +319,9 @@ func assertJobEventBatchAndWatchFiltering(t *testing.T, jm *jobManager) {
 		"z-active": {Active: true, Generation: "z", Target: "job"},
 		"a-active": {Active: true, Generation: "a", Target: "job"},
 	}
-	clears := recoveredTerminalWatchClearEvents(watches, "job", time.Unix(9, 0).UTC())
+	clears := jobmgr.WatchClearEventsForRecords(watches, time.Unix(9, 0).UTC(), "watched_job_terminal", func(w *jobstore.WatchRecord) bool {
+		return w.Target == "job"
+	})
 	if len(clears) != 2 || clears[0].WatchID != "a-active" || clears[1].WatchID != "z-active" {
 		t.Fatalf("filtered watch clears = %+v", clears)
 	}
@@ -528,16 +539,18 @@ func jrrpRunRuntimeTimeout(t *testing.T, p jrrpProgram) jrrpRuntimeSummary {
 	t.Helper()
 	jm := newTestJM(t)
 	clk := agenttest.NewFakeClock()
-	jm.clock = clk
-	jm.now = clk.Now
+	jm.SetTestHooks(jobmgr.TestHooks{Clock: clk})
+	jm.SetTestHooks(jobmgr.TestHooks{Now: clk.Now})
 	defer func() {
-		if err := jm.close(); err != nil {
+		if err := jm.Close(); err != nil {
 			t.Fatalf("close runtime job manager: %v", err)
 		}
 	}()
 
 	var notifications []delivery.JobNotification
-	jm.enqueue = func(n delivery.JobNotification) { notifications = append(notifications, n) }
+	jm.SetTestHooks(jobmgr.TestHooks{WrapEnqueue: func(func(delivery.JobNotification)) func(delivery.JobNotification) {
+		return func(n delivery.JobNotification) { notifications = append(notifications, n) }
+	}})
 	exec := &jrrpRuntimeExecutor{
 		output:   []byte(p.runtimeOutput),
 		exitCode: p.exitCode,
@@ -578,7 +591,7 @@ func jrrpRunRuntimeTimeout(t *testing.T, p jrrpProgram) jrrpRuntimeSummary {
 		t.Fatalf("runtime exit code = %v, want %d", res.ExitCode, p.exitCode)
 	}
 
-	_, rec, err := jm.recordForRead(res.JobID)
+	_, rec, err := jm.RecordForRead(res.JobID)
 	if err != nil {
 		t.Fatalf("load runtime record: %v", err)
 	}
@@ -588,7 +601,7 @@ func jrrpRunRuntimeTimeout(t *testing.T, p jrrpProgram) jrrpRuntimeSummary {
 	if len(notifications) != 1 || notifications[0].JobID != res.JobID || notifications[0].Status != string(jobstore.StatusStopped) {
 		t.Fatalf("runtime notifications = %+v, want one terminal notification", notifications)
 	}
-	output, total, truncated, err := jm.readOutput(res.JobID, shellInlineOutputBytes)
+	output, total, truncated, err := jm.ReadOutput(res.JobID, shellInlineOutputBytes)
 	if err != nil || output != p.runtimeOutput || total != int64(len(p.runtimeOutput)) || truncated {
 		t.Fatalf("durable runtime output = %q, %d, %v, %v", output, total, truncated, err)
 	}
@@ -612,10 +625,10 @@ func jrrpAssertForegroundPromotion(t *testing.T, p jrrpProgram) {
 	t.Helper()
 	jm := newTestJM(t)
 	clk := agenttest.NewFakeClock()
-	jm.clock = clk
-	jm.now = clk.Now
+	jm.SetTestHooks(jobmgr.TestHooks{Clock: clk})
+	jm.SetTestHooks(jobmgr.TestHooks{Now: clk.Now})
 	defer func() {
-		if err := jm.close(); err != nil {
+		if err := jm.Close(); err != nil {
 			t.Fatalf("close promoted job manager: %v", err)
 		}
 	}()
@@ -643,26 +656,26 @@ func jrrpAssertForegroundPromotion(t *testing.T, p jrrpProgram) {
 		t.Fatalf("foreground promotion output = %+v", res)
 	}
 	foundLiveWork := false
-	for _, handle := range jm.liveShellHandles() {
-		if handle.dir == "/virtual/promoted" && strings.Contains(handle.handle, res.JobID) {
+	for _, handle := range jm.LiveShellHandles() {
+		if handle.Dir == "/virtual/promoted" && strings.Contains(handle.Handle, res.JobID) {
 			foundLiveWork = true
 		}
 	}
 	if !foundLiveWork {
-		t.Fatalf("live work handles = %+v, want promoted shell %q", jm.liveShellHandles(), res.JobID)
+		t.Fatalf("live work handles = %+v, want promoted shell %q", jm.LiveShellHandles(), res.JobID)
 	}
-	done, ok := jm.jobDone(res.JobID)
+	done, ok := jm.JobDone(res.JobID)
 	if !ok {
 		t.Fatalf("promoted job %q has no done channel", res.JobID)
 	}
-	if _, err := jm.stop(res.JobID); err != nil {
+	if _, err := jm.Stop(res.JobID); err != nil {
 		t.Fatalf("stop promoted job: %v", err)
 	}
 	<-done
 	if got := exec.signals.Load(); got != 1 {
 		t.Fatalf("promoted job signal count = %d, want 1", got)
 	}
-	_, rec, err := jm.recordForRead(res.JobID)
+	_, rec, err := jm.RecordForRead(res.JobID)
 	if err != nil {
 		t.Fatalf("load promoted job: %v", err)
 	}
@@ -672,17 +685,17 @@ func jrrpAssertForegroundPromotion(t *testing.T, p jrrpProgram) {
 
 	// A delayed shell that never reaches durable start still has to release its
 	// output store and done waiters when the manager abandons that one runtime.
-	delayed, err := jm.newDelayedShell(shelltool.Request{Command: "abandon-only"})
+	delayed, err := jm.NewDelayedShell(jobmgr.ShellSpec{Command: "abandon-only"})
 	if err != nil {
 		t.Fatalf("new delayed shell: %v", err)
 	}
-	jm.abandonRunningJobs()
+	jm.AbandonRunningJobs()
 	select {
 	case <-delayed.Done():
 	default:
 		t.Fatal("abandoned delayed shell left its done channel open")
 	}
-	if _, ok := jm.jobDone(delayed.Rec.JobID); ok {
+	if _, ok := jm.JobDone(delayed.Rec.JobID); ok {
 		t.Fatalf("abandoned delayed shell %q is still running", delayed.Rec.JobID)
 	}
 }
@@ -695,27 +708,31 @@ func jrrpAssertFinalizationRetries(t *testing.T, p jrrpProgram) {
 	t.Helper()
 	jm := newTestJM(t)
 	clk := agenttest.NewFakeClock()
-	jm.clock = clk
-	jm.now = clk.Now
+	jm.SetTestHooks(jobmgr.TestHooks{Clock: clk})
+	jm.SetTestHooks(jobmgr.TestHooks{Now: clk.Now})
 	defer func() {
-		if err := jm.close(); err != nil {
+		if err := jm.Close(); err != nil {
 			t.Fatalf("close retry job manager: %v", err)
 		}
 	}()
 
 	var notifications []delivery.JobNotification
-	jm.enqueue = func(n delivery.JobNotification) { notifications = append(notifications, n) }
-	origAppend := jm.appendEvent
+	jm.SetTestHooks(jobmgr.TestHooks{WrapEnqueue: func(func(delivery.JobNotification)) func(delivery.JobNotification) {
+		return func(n delivery.JobNotification) { notifications = append(notifications, n) }
+	}})
 	const retryFailures = job.FinalizeAttempts - 1
+	failFinished := true
 	installFinishedFailures := func(n int) *int {
 		attempts := 0
-		jm.appendEvent = func(e jobstore.Event) error {
-			if e.Kind == jobstore.EventJobFinished && attempts < n {
-				attempts++
-				return errors.New("scripted job_finished persistence failure")
+		jm.SetTestHooks(jobmgr.TestHooks{WrapAppendEvent: func(origAppend func(jobstore.Event) error) func(jobstore.Event) error {
+			return func(e jobstore.Event) error {
+				if failFinished && e.Kind == jobstore.EventJobFinished && attempts < n {
+					attempts++
+					return errors.New("scripted job_finished persistence failure")
+				}
+				return origAppend(e)
 			}
-			return origAppend(e)
-		}
+		}})
 		return &attempts
 	}
 	advanceRetries := func(n int) {
@@ -725,7 +742,7 @@ func jrrpAssertFinalizationRetries(t *testing.T, p jrrpProgram) {
 		}
 	}
 
-	first, err := jm.createShell(createShellOpts{Command: "retry-bounded"})
+	first, err := createTestShell(jm, createShellOpts{Command: "retry-bounded"})
 	if err != nil {
 		t.Fatalf("create retry job: %v", err)
 	}
@@ -733,7 +750,7 @@ func jrrpAssertFinalizationRetries(t *testing.T, p jrrpProgram) {
 	code := p.exitCode
 	firstDone := make(chan error, 1)
 	go func() {
-		firstDone <- jm.shellFinalization(first.JobID, jobstore.StatusCompleted, "exit_zero", &code).WithRetry(jm.clock)
+		firstDone <- jm.ShellFinalization(first.JobID, jobstore.StatusCompleted, "exit_zero", &code).WithRetry(jm.Clock())
 	}()
 	advanceRetries(retryFailures)
 	if err := <-firstDone; err != nil {
@@ -743,14 +760,14 @@ func jrrpAssertFinalizationRetries(t *testing.T, p jrrpProgram) {
 		t.Fatalf("bounded finalizer failures = %d, want %d", *firstAttempts, retryFailures)
 	}
 
-	second, err := jm.createShell(createShellOpts{Command: "retry-until-durable"})
+	second, err := createTestShell(jm, createShellOpts{Command: "retry-until-durable"})
 	if err != nil {
 		t.Fatalf("create detached retry job: %v", err)
 	}
 	secondAttempts := installFinishedFailures(2)
 	secondDone := make(chan struct{})
 	go func() {
-		jm.shellFinalization(second.JobID, jobstore.StatusCompleted, "exit_zero", &code).UntilDurable(jm.clock)
+		jm.ShellFinalization(second.JobID, jobstore.StatusCompleted, "exit_zero", &code).UntilDurable(jm.Clock())
 		close(secondDone)
 	}()
 	advanceRetries(2)
@@ -762,19 +779,19 @@ func jrrpAssertFinalizationRetries(t *testing.T, p jrrpProgram) {
 	// This shell is intentionally delayed until its result is kept. Its retry
 	// path must converge without arming an owner notification because the result
 	// is already delivered inline to the caller.
-	jm.appendEvent = origAppend
-	kept, err := jm.newDelayedShell(shelltool.Request{Command: "retry-kept"})
+	failFinished = false
+	kept, err := jm.NewDelayedShell(jobmgr.ShellSpec{Command: "retry-kept"})
 	if err != nil {
 		t.Fatalf("new kept delayed shell: %v", err)
 	}
-	if err := jm.commitDelayedShell(kept); err != nil {
+	if err := jm.CommitDelayedShell(kept); err != nil {
 		t.Fatalf("commit kept delayed shell: %v", err)
 	}
 	beforeKeptNotifications := len(notifications)
 	keptAttempts := installFinishedFailures(2)
 	keptDone := make(chan struct{})
 	go func() {
-		jm.keptSyncFinalization(kept, jobstore.StatusCompleted, "exit_zero", &code).UntilDurable(jm.clock)
+		jm.KeptSyncFinalization(kept, jobstore.StatusCompleted, "exit_zero", &code).UntilDurable(jm.Clock())
 		close(keptDone)
 	}()
 	advanceRetries(2)
@@ -808,7 +825,7 @@ func jrrpAssertShellFailureEdges(t *testing.T, p jrrpProgram) {
 	t.Run("start_error", func(t *testing.T) {
 		jm := newTestJM(t)
 		defer func() {
-			if err := jm.close(); err != nil {
+			if err := jm.Close(); err != nil {
 				t.Fatalf("close start-error manager: %v", err)
 			}
 		}()
@@ -820,7 +837,7 @@ func jrrpAssertShellFailureEdges(t *testing.T, p jrrpProgram) {
 		if res.Status != string(jobstore.StatusFailed) || res.Reason != "start_failed" || res.JobID != "" || res.RunningInBackground {
 			t.Fatalf("start error result = %+v", res)
 		}
-		if jobs := jm.listing().List(jobview.Filter{}); len(jobs) != 0 {
+		if jobs := jm.Listing().List(jobview.Filter{}); len(jobs) != 0 {
 			t.Fatalf("start error left durable jobs: %+v", jobs)
 		}
 	})
@@ -828,10 +845,10 @@ func jrrpAssertShellFailureEdges(t *testing.T, p jrrpProgram) {
 	t.Run("foreground_cancel", func(t *testing.T) {
 		jm := newTestJM(t)
 		clk := agenttest.NewFakeClock()
-		jm.clock = clk
-		jm.now = clk.Now
+		jm.SetTestHooks(jobmgr.TestHooks{Clock: clk})
+		jm.SetTestHooks(jobmgr.TestHooks{Now: clk.Now})
 		defer func() {
-			if err := jm.close(); err != nil {
+			if err := jm.Close(); err != nil {
 				t.Fatalf("close cancellation manager: %v", err)
 			}
 		}()
@@ -857,7 +874,7 @@ func jrrpAssertShellFailureEdges(t *testing.T, p jrrpProgram) {
 		if got := exec.signals.Load(); got != 1 {
 			t.Fatalf("foreground cancellation signal count = %d, want 1", got)
 		}
-		if jobs := jm.listing().List(jobview.Filter{}); len(jobs) != 0 {
+		if jobs := jm.Listing().List(jobview.Filter{}); len(jobs) != 0 {
 			t.Fatalf("foreground cancellation left durable jobs: %+v", jobs)
 		}
 	})
@@ -865,17 +882,18 @@ func jrrpAssertShellFailureEdges(t *testing.T, p jrrpProgram) {
 	t.Run("background_start_persist_error", func(t *testing.T) {
 		jm := newTestJM(t)
 		defer func() {
-			if err := jm.close(); err != nil {
+			if err := jm.Close(); err != nil {
 				t.Fatalf("close start-persist manager: %v", err)
 			}
 		}()
-		origAppend := jm.appendEvent
-		jm.appendEvent = func(e jobstore.Event) error {
-			if e.Kind == jobstore.EventJobStarted {
-				return errors.New("scripted job_started persistence error")
+		jm.SetTestHooks(jobmgr.TestHooks{WrapAppendEvent: func(origAppend func(jobstore.Event) error) func(jobstore.Event) error {
+			return func(e jobstore.Event) error {
+				if e.Kind == jobstore.EventJobStarted {
+					return errors.New("scripted job_started persistence error")
+				}
+				return origAppend(e)
 			}
-			return origAppend(e)
-		}
+		}})
 		exec := &jrrpRuntimeExecutor{output: []byte(p.runtimeOutput), done: make(chan struct{})}
 		res := runShell(context.Background(), jm, exec, shelltool.Request{Command: "persist-error", Background: true})
 		if res.Status != string(jobstore.StatusFailed) || res.Reason != "start_failed" || res.JobID != "" || res.RunningInBackground {
@@ -884,7 +902,7 @@ func jrrpAssertShellFailureEdges(t *testing.T, p jrrpProgram) {
 		if got := exec.signals.Load(); got != 1 {
 			t.Fatalf("background start persistence signal count = %d, want 1", got)
 		}
-		if jobs := jm.listing().List(jobview.Filter{}); len(jobs) != 0 {
+		if jobs := jm.Listing().List(jobview.Filter{}); len(jobs) != 0 {
 			t.Fatalf("background start persistence left durable jobs: %+v", jobs)
 		}
 	})
@@ -892,22 +910,23 @@ func jrrpAssertShellFailureEdges(t *testing.T, p jrrpProgram) {
 	t.Run("runtime_finalizer_exhaustion", func(t *testing.T) {
 		jm := newTestJM(t)
 		clk := agenttest.NewFakeClock()
-		jm.clock = clk
-		jm.now = clk.Now
+		jm.SetTestHooks(jobmgr.TestHooks{Clock: clk})
+		jm.SetTestHooks(jobmgr.TestHooks{Now: clk.Now})
 		defer func() {
-			if err := jm.close(); err != nil {
+			if err := jm.Close(); err != nil {
 				t.Fatalf("close runtime-finalizer manager: %v", err)
 			}
 		}()
-		origAppend := jm.appendEvent
 		finishFailures := 0
-		jm.appendEvent = func(e jobstore.Event) error {
-			if e.Kind == jobstore.EventJobFinished && finishFailures < job.FinalizeAttempts {
-				finishFailures++
-				return errors.New("scripted terminal persistence error")
+		jm.SetTestHooks(jobmgr.TestHooks{WrapAppendEvent: func(origAppend func(jobstore.Event) error) func(jobstore.Event) error {
+			return func(e jobstore.Event) error {
+				if e.Kind == jobstore.EventJobFinished && finishFailures < job.FinalizeAttempts {
+					finishFailures++
+					return errors.New("scripted terminal persistence error")
+				}
+				return origAppend(e)
 			}
-			return origAppend(e)
-		}
+		}})
 		exec := &jrrpRuntimeExecutor{
 			output:   []byte(p.runtimeOutput),
 			exitCode: p.exitCode,
@@ -936,10 +955,10 @@ func jrrpAssertShellFailureEdges(t *testing.T, p jrrpProgram) {
 		if finishFailures != job.FinalizeAttempts {
 			t.Fatalf("runtime finalizer failures = %d, want %d", finishFailures, job.FinalizeAttempts)
 		}
-		if done, ok := jm.jobDone(res.JobID); ok {
+		if done, ok := jm.JobDone(res.JobID); ok {
 			<-done
 		}
-		_, rec, err := jm.recordForRead(res.JobID)
+		_, rec, err := jm.RecordForRead(res.JobID)
 		if err != nil {
 			t.Fatalf("load detached runtime record: %v", err)
 		}
@@ -971,18 +990,18 @@ func jrrpAssertSessionOutputAndStop(t *testing.T, p jrrpProgram) {
 	s := newTestSession(t)
 	jm := s.jobManager
 	clk := agenttest.NewFakeClock()
-	jm.clock = clk
-	jm.now = clk.Now
+	jm.SetTestHooks(jobmgr.TestHooks{Clock: clk})
+	jm.SetTestHooks(jobmgr.TestHooks{Now: clk.Now})
 
-	rec, err := jm.createShell(createShellOpts{Command: "scripted-session", Description: "fuzz runtime output"})
+	rec, err := createTestShell(jm, createShellOpts{Command: "scripted-session", Description: "fuzz runtime output"})
 	if err != nil {
 		t.Fatalf("create session job: %v", err)
 	}
-	run, _, _ := jm.recordForRead(rec.JobID)
+	run, _, _ := jm.RecordForRead(rec.JobID)
 	if run == nil || run.Output == nil {
 		t.Fatalf("session job %q has no runtime output store", rec.JobID)
 	}
-	if n, err := jm.appendJobOutput(rec.JobID, run.Output, []byte(p.liveOutput)); err != nil || n != len(p.liveOutput) {
+	if n, err := jm.AppendJobOutput(rec.JobID, run.Output, []byte(p.liveOutput)); err != nil || n != len(p.liveOutput) {
 		t.Fatalf("append session job output = %d, %v", n, err)
 	}
 
@@ -1012,8 +1031,8 @@ func jrrpAssertSessionOutputAndStop(t *testing.T, p jrrpProgram) {
 	run.Signal = func() {
 		finalizeOnce.Do(func() {
 			go func() {
-				terminalStatus, terminalReason, exitCode := jm.shellTerminal(run, p.exitCode, false, nil)
-				if err := jm.finalize(rec.JobID, terminalStatus, terminalReason, exitCode); err != nil {
+				terminalStatus, terminalReason, exitCode := shellTerminalForTest(jm, run, p.exitCode, false, nil)
+				if err := jm.Finalize(rec.JobID, terminalStatus, terminalReason, exitCode); err != nil {
 					t.Errorf("finalize stopped session job: %v", err)
 				}
 			}()
@@ -1031,11 +1050,11 @@ func jrrpAssertSessionOutputAndStop(t *testing.T, p jrrpProgram) {
 		t.Fatalf("job_stop result = %+v", stop)
 	}
 
-	output, total, truncated, err := jm.readOutput(rec.JobID, shellInlineOutputBytes)
+	output, total, truncated, err := jm.ReadOutput(rec.JobID, shellInlineOutputBytes)
 	if err != nil || output != p.liveOutput || total != int64(len(p.liveOutput)) || truncated {
 		t.Fatalf("terminal session output = %q, %d, %v, %v", output, total, truncated, err)
 	}
-	head, headTotal, headTruncated, err := jm.readOutputFromHead(rec.JobID, shellInlineOutputBytes)
+	head, headTotal, headTruncated, err := jm.ReadOutputFromHead(rec.JobID, shellInlineOutputBytes)
 	if err != nil || head != p.liveOutput || headTotal != int64(len(p.liveOutput)) || headTruncated {
 		t.Fatalf("terminal session output head = %q, %d, %v, %v", head, headTotal, headTruncated, err)
 	}
@@ -1048,21 +1067,19 @@ func jrrpAssertPrunedOutputLifecycle(t *testing.T, p jrrpProgram) {
 	t.Helper()
 	jm := newTestJM(t)
 	defer func() {
-		if err := jm.close(); err != nil {
+		if err := jm.Close(); err != nil {
 			t.Fatalf("close pruned-output job manager: %v", err)
 		}
 	}()
-	origCreateOutput := jm.createOutput
-	jm.createOutput = func(path string, _ int64) (*jobstore.OutputStore, error) {
+	jm.SetTestHooks(jobmgr.TestHooks{CreateOutput: func(path string, _ int64) (*jobstore.OutputStore, error) {
 		return jobstore.CreateOutputNoSync(path, 64)
-	}
-	defer func() { jm.createOutput = origCreateOutput }()
+	}})
 
-	rec, err := jm.createShell(createShellOpts{Command: "retained-tail"})
+	rec, err := createTestShell(jm, createShellOpts{Command: "retained-tail"})
 	if err != nil {
 		t.Fatalf("create pruned-output job: %v", err)
 	}
-	run, _, _ := jm.recordForRead(rec.JobID)
+	run, _, _ := jm.RecordForRead(rec.JobID)
 	if run == nil {
 		t.Fatalf("pruned-output job %q is not running", rec.JobID)
 	}
@@ -1070,23 +1087,23 @@ func jrrpAssertPrunedOutputLifecycle(t *testing.T, p jrrpProgram) {
 	if len(payload) <= 64 {
 		t.Fatalf("pruned-output payload is too small: %d", len(payload))
 	}
-	if n, err := jm.appendJobOutput(rec.JobID, run.Output, []byte(payload)); err != nil || n != len(payload) {
+	if n, err := jm.AppendJobOutput(rec.JobID, run.Output, []byte(payload)); err != nil || n != len(payload) {
 		t.Fatalf("append pruned-output payload = %d, %v", n, err)
 	}
 	code := 0
-	if err := jm.finalize(rec.JobID, jobstore.StatusCompleted, "exit_zero", &code); err != nil {
+	if err := jm.Finalize(rec.JobID, jobstore.StatusCompleted, "exit_zero", &code); err != nil {
 		t.Fatalf("finalize pruned-output job: %v", err)
 	}
 
-	output, total, truncated, err := jm.readOutput(rec.JobID, shellInlineOutputBytes)
+	output, total, truncated, err := jm.ReadOutput(rec.JobID, shellInlineOutputBytes)
 	if err != nil || total != int64(len(payload)) || !truncated || !strings.Contains(output, p.marker) {
 		t.Fatalf("pruned terminal tail = %q, %d, %v, %v", output, total, truncated, err)
 	}
-	head, headTotal, headTruncated, err := jm.readOutputFromHead(rec.JobID, shellInlineOutputBytes)
+	head, headTotal, headTruncated, err := jm.ReadOutputFromHead(rec.JobID, shellInlineOutputBytes)
 	if err != nil || headTotal != int64(len(payload)) || !headTruncated || !strings.Contains(head, p.marker) {
 		t.Fatalf("pruned terminal head = %q, %d, %v, %v", head, headTotal, headTruncated, err)
 	}
-	parts, err := jm.readOutputHeadTail(rec.JobID, shellInlineOutputBytes, shellInlineOutputBytes, shellInlineOutputBytes)
+	parts, err := jm.ReadOutputHeadTail(rec.JobID, shellInlineOutputBytes, shellInlineOutputBytes, shellInlineOutputBytes)
 	if err != nil || parts.RetainedStart <= 0 {
 		t.Fatalf("pruned output dropped bytes = %d, %v", parts.RetainedStart, err)
 	}
@@ -1123,31 +1140,35 @@ func jrrpAssertStructuredValidation(t *testing.T, p jrrpProgram) {
 func jrrpAssertRestartReconciliation(t *testing.T, p jrrpProgram) {
 	t.Helper()
 	stateDir := t.TempDir()
-	original, err := newJobManagerNoSync(stateDir, jobtest.OwnerSessionID, nil)
+	original, err := jobmgr.NewNoSync(stateDir, jobtest.OwnerSessionID, nil)
 	if err != nil {
 		t.Fatalf("new original job manager: %v", err)
 	}
 	freezeClock(original)
-	rec, err := original.createShell(createShellOpts{Command: "scripted-restart"})
+	run, err := original.NewDelayedShell(jobmgr.ShellSpec{Command: "scripted-restart"})
 	if err != nil {
 		t.Fatalf("create restart job: %v", err)
 	}
-	run, _, _ := original.recordForRead(rec.JobID)
+	if err := original.CommitDelayedShell(run); err != nil {
+		t.Fatalf("commit restart job: %v", err)
+	}
+	rec := run.Rec
+	run, _, _ = original.RecordForRead(rec.JobID)
 	if run == nil {
 		t.Fatalf("restart job %q is not running", rec.JobID)
 	}
-	if _, err := original.appendJobOutput(rec.JobID, run.Output, []byte(p.liveOutput)); err != nil {
+	if _, err := original.AppendJobOutput(rec.JobID, run.Output, []byte(p.liveOutput)); err != nil {
 		t.Fatalf("append restart output: %v", err)
 	}
 	// Simulate a process restart: runtime state disappears without a terminal
 	// event, while the durable started event and output remain on disk.
-	original.abandonRunningJobs()
-	if err := original.closeStoreOnly(); err != nil {
+	original.AbandonRunningJobs()
+	if err := original.CloseStoreOnly(); err != nil {
 		t.Fatalf("close original job store: %v", err)
 	}
 
 	var notifications []delivery.JobNotification
-	restarted, err := newJobManagerNoSync(stateDir, jobtest.OwnerSessionID, func(n delivery.JobNotification) {
+	restarted, err := jobmgr.NewNoSync(stateDir, jobtest.OwnerSessionID, func(n delivery.JobNotification) {
 		notifications = append(notifications, n)
 	})
 	if err != nil {
@@ -1155,15 +1176,15 @@ func jrrpAssertRestartReconciliation(t *testing.T, p jrrpProgram) {
 	}
 	freezeClock(restarted)
 	defer func() {
-		if err := restarted.close(); err != nil {
+		if err := restarted.Close(); err != nil {
 			t.Fatalf("close restarted job manager: %v", err)
 		}
 	}()
-	if err := restarted.reconcileLostJobs(); err != nil {
+	if err := restarted.ReconcileLostJobs(); err != nil {
 		t.Fatalf("reconcile lost job: %v", err)
 	}
 
-	_, recovered, err := restarted.recordForRead(rec.JobID)
+	_, recovered, err := restarted.RecordForRead(rec.JobID)
 	if err != nil {
 		t.Fatalf("load reconciled job: %v", err)
 	}
@@ -1173,11 +1194,11 @@ func jrrpAssertRestartReconciliation(t *testing.T, p jrrpProgram) {
 	if len(notifications) != 1 || notifications[0].JobID != rec.JobID || notifications[0].Status != string(jobstore.StatusStopped) || notifications[0].OutputBytes != int64(len(p.liveOutput)) {
 		t.Fatalf("reconcile notifications = %+v", notifications)
 	}
-	output, total, truncated, err := restarted.readOutput(rec.JobID, shellInlineOutputBytes)
+	output, total, truncated, err := restarted.ReadOutput(rec.JobID, shellInlineOutputBytes)
 	if err != nil || output != p.liveOutput || total != int64(len(p.liveOutput)) || truncated {
 		t.Fatalf("reconciled output = %q, %d, %v, %v", output, total, truncated, err)
 	}
-	if err := restarted.reconcileLostJobs(); err != nil {
+	if err := restarted.ReconcileLostJobs(); err != nil {
 		t.Fatalf("idempotent reconciliation: %v", err)
 	}
 	if len(notifications) != 1 {
@@ -1256,7 +1277,7 @@ func shfz_summarize(res shelltool.Result) shfz_summary {
 func shfz_runForeground(t *testing.T, in shfz_foregroundInputs) shfz_summary {
 	t.Helper()
 	jm := newTestJM(t)
-	defer func() { _ = jm.close() }()
+	defer func() { _ = jm.Close() }()
 
 	se := &scriptedShellExecutor{chunks: in.chunks, exitCode: in.exitCode}
 	if in.waitErr {
@@ -1423,7 +1444,7 @@ func FuzzShfz_RunShellModes(f *testing.F) {
 		m := shfz_decodeModes(data)
 
 		jm := newTestJM(t)
-		defer func() { _ = jm.close() }()
+		defer func() { _ = jm.Close() }()
 		if m.faultStart {
 			failAppendN(jm, jobstore.EventJobStarted, 1)
 		}
@@ -1504,9 +1525,9 @@ var errFuzzShellStart = shfzShellError("start failed")
 
 // shfz_drainBackground waits for a promoted background job to reach its terminal
 // done signal so the manager can be closed without abandoning a live job.
-func shfz_drainBackground(t *testing.T, jm *jobManager, jobID string) {
+func shfz_drainBackground(t *testing.T, jm *jobmgr.Manager, jobID string) {
 	t.Helper()
-	done, live := jm.jobDone(jobID)
+	done, live := jm.JobDone(jobID)
 	if !live || done == nil {
 		return // already finalized and reaped
 	}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"reflect"
 	"slices"
 	"strings"
@@ -731,10 +732,7 @@ func TestDelegateIdleRelease_RetriesPreserveRetirementDeadline(t *testing.T) {
 	tree.releaseAttentionRestoreHold(res.DelegateID)
 	// A detached watch's terminal flush reserves the local runtime even
 	// when it has no pending sends. Leave it in place through TryClaim.
-	jm := child.jobManager
-	jm.mu.Lock()
-	jm.rememberDetachedPendingLocked(&watchConfig{})
-	jm.mu.Unlock()
+	child.jobManager.TestMarkDetachedPendingWatch()
 	advanceGrace(true) // The local pre-gate aborts the provisional claim.
 	claim, snapshot, err := ctrl.TryClaim(false)
 	if err != nil || claim == nil {
@@ -1734,7 +1732,7 @@ func TestDelegateControllerRestartRepairsDescendantShellBeforeStopCompletion(t *
 	seedDelegateControllerIdle(t, c, "dlg_parent", "")
 	seedDelegateControllerIdle(t, c, "dlg_child", "dlg_parent")
 	appendDelegateControllerStopRequest(t, c, "dlg_parent")
-	shellPath := filepath.Join(jobsDir(c.stateDir, "child-dlg_child"), "jobs.jsonl")
+	shellPath := filepath.Join(jobmgr.JobsDir(c.stateDir, "child-dlg_child"), "jobs.jsonl")
 	seedDelegateShellStoreAt(t, shellPath)
 	restarted := reopenDelegateController(t, c, path)
 	evidence, err := collectDelegateReconcileEvidence(restarted.stateDir, restarted.ReconcileRequirements())

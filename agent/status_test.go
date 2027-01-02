@@ -634,7 +634,7 @@ func TestSession_DetailedStatus_Jobs(t *testing.T) {
 	endedAt := startedAt.Add(time.Second)
 	const jobID = "job_status_projection"
 	const intent = "Running the test suite to find the failure"
-	if err := sess.jobManager.store.Append(jobstore.Event{
+	if err := sess.jobManager.Store().Append(jobstore.Event{
 		Kind:             jobstore.EventJobStarted,
 		TS:               startedAt,
 		JobID:            jobID,
@@ -647,7 +647,7 @@ func TestSession_DetailedStatus_Jobs(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("append started event: %v", err)
 	}
-	if err := sess.jobManager.store.Append(jobstore.Event{
+	if err := sess.jobManager.Store().Append(jobstore.Event{
 		Kind:        jobstore.EventJobFinished,
 		TS:          endedAt,
 		JobID:       jobID,
@@ -731,7 +731,7 @@ func TestSession_DetailedStatus_JobsKeepsActiveAndBoundsTerminal(t *testing.T) {
 		})
 	}
 
-	if err := sess.jobManager.store.AppendBatch(events); err != nil {
+	if err := sess.jobManager.Store().AppendBatch(events); err != nil {
 		t.Fatalf("append job events: %v", err)
 	}
 
@@ -770,7 +770,7 @@ func TestSession_DetailedStatus_JobsServesFoldWithoutReDecodingAndPreservesLiveO
 	startedAt := time.Now().UTC().Add(-time.Minute)
 	endedAt := startedAt.Add(time.Second)
 	const finishedJobID = "job_finished_cached"
-	if err := sess.jobManager.store.AppendBatch([]jobstore.Event{
+	if err := sess.jobManager.Store().AppendBatch([]jobstore.Event{
 		{
 			Kind:             jobstore.EventJobStarted,
 			TS:               startedAt,
@@ -795,7 +795,7 @@ func TestSession_DetailedStatus_JobsServesFoldWithoutReDecodingAndPreservesLiveO
 		t.Fatalf("append finished job: %v", err)
 	}
 
-	liveRec, err := sess.jobManager.createShell(createShellOpts{
+	liveRec, err := createTestShell(sess.jobManager, createShellOpts{
 		Command:     "sleep 30",
 		Description: "desc_live_running",
 		Intent:      "intent_live_running",
@@ -803,7 +803,7 @@ func TestSession_DetailedStatus_JobsServesFoldWithoutReDecodingAndPreservesLiveO
 	if err != nil {
 		t.Fatalf("createShell: %v", err)
 	}
-	committed, err := sess.jobManager.store.CommittedJournal(context.Background())
+	committed, err := sess.jobManager.Store().CommittedJournal(context.Background())
 	if err != nil {
 		t.Fatalf("CommittedJournal: %v", err)
 	}

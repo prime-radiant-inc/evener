@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"slices"
 	"strings"
 	"sync"
@@ -35,7 +36,7 @@ func enqueueCompletedJobNotification(t *testing.T, sess *Session, jobID string) 
 	started := time.Now().Add(-time.Second).UTC()
 	ended := time.Now().UTC()
 	code := 0
-	if err := sess.jobManager.appendEvent(jobstore.Event{
+	if err := sess.jobManager.Store().Append(jobstore.Event{
 		Kind:             jobstore.EventJobStarted,
 		TS:               started,
 		JobID:            jobID,
@@ -46,7 +47,7 @@ func enqueueCompletedJobNotification(t *testing.T, sess *Session, jobID string) 
 	}); err != nil {
 		t.Fatalf("append shell job start: %v", err)
 	}
-	if err := sess.jobManager.appendEvent(jobstore.Event{
+	if err := sess.jobManager.Store().Append(jobstore.Event{
 		Kind:        jobstore.EventJobFinished,
 		TS:          ended,
 		JobID:       jobID,
@@ -59,7 +60,7 @@ func enqueueCompletedJobNotification(t *testing.T, sess *Session, jobID string) 
 	}); err != nil {
 		t.Fatalf("append shell job finish: %v", err)
 	}
-	if err := sess.jobManager.appendEvent(jobstore.Event{
+	if err := sess.jobManager.Store().Append(jobstore.Event{
 		Kind:        jobstore.EventJobNotificationPending,
 		TS:          ended,
 		JobID:       jobID,
@@ -487,9 +488,9 @@ func registerNotificationTestTools(t *testing.T, sess *Session, lateJobID string
 }
 
 // notificationDeliveredCount counts the jobs.jsonl delivered events for jobID.
-func notificationDeliveredCount(t *testing.T, jm *jobManager, jobID string) int {
+func notificationDeliveredCount(t *testing.T, jm *jobmgr.Manager, jobID string) int {
 	t.Helper()
-	events, err := jm.store.LoadEvents()
+	events, err := jm.Store().LoadEvents()
 	if err != nil {
 		t.Fatalf("load events: %v", err)
 	}
@@ -1125,7 +1126,7 @@ func TestNotificationNoOpDroppedDeferredGoalContinuationDoesNotSuppressSessionEn
 	collect := drainEvents(sess)
 	sess.getOrCreateGoalStore().Set("inline objective", time.Now())
 
-	jm, err := newJobManager(dir, sess.ID(), sess.enqueueJobNotification)
+	jm, err := jobmgr.New(dir, sess.ID(), sess.enqueueJobNotification)
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
@@ -1133,15 +1134,16 @@ func TestNotificationNoOpDroppedDeferredGoalContinuationDoesNotSuppressSessionEn
 	appendPendingJobNotificationRecord(t, jm, sess.ID())
 	sess.appendTurn(schema.TurnSteering, llm.User(delivery.FormatJobNotificationBlock(delivery.JobNotification{JobID: "job_X"}, delivery.NotificationExcerpt{}, delivery.TranscriptReaderDirect)))
 
-	origAppend := jm.appendEvent
-	jm.appendEvent = func(e jobstore.Event) error {
-		if e.Kind == jobstore.EventJobNotificationDelivered {
-			if err := sess.ClearGoal(); err != nil {
-				t.Error(err)
+	jm.SetTestHooks(jobmgr.TestHooks{WrapAppendEvent: func(origAppend func(jobstore.Event) error) func(jobstore.Event) error {
+		return func(e jobstore.Event) error {
+			if e.Kind == jobstore.EventJobNotificationDelivered {
+				if err := sess.ClearGoal(); err != nil {
+					t.Error(err)
+				}
 			}
+			return origAppend(e)
 		}
-		return origAppend(e)
-	}
+	}})
 	base1 := adapter.stepAt(1)
 	adapter.setStepAt(1, func(req llm.Request) llm.Response {
 		sess.enqueueJobNotification(delivery.JobNotification{JobID: "job_X"})
@@ -1674,7 +1676,7 @@ func TestNotificationTurnSettlesCallerWatchSendBeforeItsModelCall(t *testing.T) 
 		settled    bool
 	)
 	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
-		settled = sess.jobManager.watchSendDelivered(deliveryID)
+		settled = sess.jobManager.TestWatchSendDelivered(deliveryID)
 		return agenttest.FinalResponse("saw the frame")
 	})
 	sess = newSession(t, withAdapter(adapter), withConfig(SessionConfig{}))
@@ -1686,11 +1688,11 @@ func TestNotificationTurnSettlesCallerWatchSendBeforeItsModelCall(t *testing.T) 
 		Send:   &watch.Send{To: watch.Caller},
 	})
 	onSessionEventKD(jm, events.EventCommunicate, nil)
-	pending := jm.pendingWatchSendDeliveries()
+	pending := jm.PendingWatchSendDeliveries()
 	if len(pending) != 1 {
 		t.Fatalf("pending watch sends = %d, want the one frame", len(pending))
 	}
-	deliveryID = pending[0].state.DeliveryID
+	deliveryID = pending[0].State.DeliveryID
 
 	ctx := tripwireCtx(t)
 	if err := sess.drainPendingWatchSends(ctx); err != nil {

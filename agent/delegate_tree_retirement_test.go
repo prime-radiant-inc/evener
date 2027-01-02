@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"reflect"
 	"slices"
 	"sync"
@@ -850,7 +851,7 @@ func TestRetirementDelegateQuietSourceAndBoundRuntime(t *testing.T) {
 	tree.mu.Lock()
 	live := tree.live[d.DelegateID]
 	lease, original := live.binding.Lease(), live.runtime
-	now := live.activityAt.Add(delegateQuietWindow)
+	now := live.activityAt.Add(jobmgr.DelegateQuietWindow)
 	tree.mu.Unlock()
 	// This source reports through the real activity API using a controlled
 	// timestamp. Earlier asynchronous wall-clock activity cannot invalidate the
@@ -858,7 +859,7 @@ func TestRetirementDelegateQuietSourceAndBoundRuntime(t *testing.T) {
 	if err := tree.ReportActivity(lease, now); err != nil {
 		t.Fatal(err)
 	}
-	now = now.Add(delegateQuietWindow)
+	now = now.Add(jobmgr.DelegateQuietWindow)
 	quiet, err := tree.BeginQuietAttention(root, lease, now)
 	if err != nil || quiet == nil {
 		t.Fatalf("original quiet owner: %v", err)

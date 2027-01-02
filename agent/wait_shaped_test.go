@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
 )
@@ -37,7 +38,7 @@ func TestRepeatedJobStatusOnUnchangedRunningJobIsRefused(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
 	jobID := startBackgroundShellJob(t, s, "ls; sleep 30")
-	t.Cleanup(func() { _, _ = s.jobManager.stop(jobID) })
+	t.Cleanup(func() { _, _ = s.jobManager.Stop(jobID) })
 
 	first := callTool(s, "job_status", map[string]any{"job_id": jobID})
 	if first.IsError {
@@ -51,10 +52,9 @@ func TestRepeatedJobStatusOnUnchangedRunningJobIsRefused(t *testing.T) {
 		t.Fatalf("refusal carried a status projection: %s", second.ToolState)
 	}
 
-	s.jobManager.mu.Lock()
-	run := s.jobManager.runs.Get(jobID)
-	run.Rec.Phase = "stalled"
-	s.jobManager.mu.Unlock()
+	s.jobManager.TestMutateRun(jobID, func(run *job.Run) {
+		run.Rec.Phase = "stalled"
+	})
 	third := callTool(s, "job_status", map[string]any{"job_id": jobID})
 	if third.IsError {
 		t.Fatalf("job_status after the phase changed was refused: %s", third.Output)
@@ -135,7 +135,7 @@ func TestJobStatusAfterNotificationIsAllowed(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
 	jobID := startBackgroundShellJob(t, s, "ls; sleep 30")
-	t.Cleanup(func() { _, _ = s.jobManager.stop(jobID) })
+	t.Cleanup(func() { _, _ = s.jobManager.Stop(jobID) })
 
 	callTool(s, "job_status", map[string]any{"job_id": jobID})
 	if res := callTool(s, "job_status", map[string]any{"job_id": jobID}); !isWaitRefused(res) {
@@ -185,7 +185,7 @@ func TestSleepOnlyShellCommandIsRefused(t *testing.T) {
 			if !isWaitRefused(res) {
 				t.Fatalf("%q was not refused: %+v", cmd, res)
 			}
-			jobs, _, err := s.jobManager.listing().ListPage(jobview.Filter{IncludeNested: true})
+			jobs, _, err := s.jobManager.Listing().ListPage(jobview.Filter{IncludeNested: true})
 			if err != nil || len(jobs) != 0 {
 				t.Fatalf("refused command started a job: jobs=%d err=%v", len(jobs), err)
 			}
@@ -291,7 +291,7 @@ func TestWaitRefusalAllowsQuietYieldWithBackgroundWork(t *testing.T) {
 				t.Fatalf("sleep not refused: %+v", r)
 			}
 			jobID := startBackgroundShellJob(t, s, idleShellCommand)
-			t.Cleanup(func() { _, _ = s.jobManager.stop(jobID) })
+			t.Cleanup(func() { _, _ = s.jobManager.Stop(jobID) })
 			res := callTool(s, "communicate", map[string]any{"content": "Waiting on background shell job.", "next": tool.CommunicateNextLogQuietlyAndEndTurn})
 			var state struct {
 				Accepted bool `json:"communicate_accepted"`
@@ -309,7 +309,7 @@ func TestOneShotBackgroundShellProgressWatchAllowsQuietYield(t *testing.T) {
 	t.Parallel()
 	s := newSession(t, withConfig(SessionConfig{TurnEndsProcess: true}))
 	jobID := startBackgroundShellJob(t, s, idleShellCommand)
-	t.Cleanup(func() { _, _ = s.jobManager.stop(jobID) })
+	t.Cleanup(func() { _, _ = s.jobManager.Stop(jobID) })
 
 	if ids, sole, err := s.undisposedBackgroundDrainJobs(); err != nil || !sole || len(ids) != 1 || ids[0] != jobID {
 		t.Fatalf("unwatched one-shot background job drain state = (%v, %v, %v), want sole job %s", ids, sole, err, jobID)
@@ -345,7 +345,7 @@ func TestJobStatusAfterSelfTimerWakeIsAllowed(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
 	jobID := startBackgroundShellJob(t, s, idleShellCommand)
-	t.Cleanup(func() { _, _ = s.jobManager.stop(jobID) })
+	t.Cleanup(func() { _, _ = s.jobManager.Stop(jobID) })
 
 	callTool(s, "job_status", map[string]any{"job_id": jobID})
 	if res := callTool(s, "job_status", map[string]any{"job_id": jobID}); !isWaitRefused(res) {

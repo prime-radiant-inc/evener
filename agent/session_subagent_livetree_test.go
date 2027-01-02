@@ -17,18 +17,14 @@ import (
 func injectRunningShell(t *testing.T, s *Session, jobID, dir string) string {
 	t.Helper()
 	jm := s.jobManager
-	jm.mu.Lock()
-	jm.runs.Put(&job.Run{Rec: &jobstore.JobRecord{
+	jm.TestStageRun(&job.Run{Rec: &jobstore.JobRecord{
 		JobID:      jobID,
 		Type:       jobstore.JobShell,
 		Status:     jobstore.StatusRunning,
 		WorkingDir: dir,
 	}})
-	jm.mu.Unlock()
 	t.Cleanup(func() {
-		jm.mu.Lock()
-		jm.runs.Remove(jobID)
-		jm.mu.Unlock()
+		jm.TestRemoveRun(jobID)
 	})
 	return jobID
 }
@@ -56,9 +52,9 @@ func TestLiveShellsUnderTree_FindsGrandchildShell_ParentScanMisses(t *testing.T)
 	shellID := injectRunningShell(t, grandchild, "job_gc_shell", gcDir)
 
 	// Parent-only scan cannot see the grandchild's shell.
-	for _, h := range parent.jobManager.liveShellHandles() {
-		if strings.Contains(h.handle, shellID) {
-			t.Fatalf("parent-only scan unexpectedly saw the grandchild shell: %q", h.handle)
+	for _, h := range parent.jobManager.LiveShellHandles() {
+		if strings.Contains(h.Handle, shellID) {
+			t.Fatalf("parent-only scan unexpectedly saw the grandchild shell: %q", h.Handle)
 		}
 	}
 

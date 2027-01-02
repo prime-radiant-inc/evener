@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"strings"
 	"time"
 
@@ -107,7 +108,7 @@ func registerJobToolsWith(reg *tool.Registry, register func(tool.RegisteredTool)
 		return err
 	}
 	if err := register(tool.RegisteredTool{
-		Definition:  tool.DefJobWatchNamed(availableEventKindNames(), s.resultToolName()),
+		Definition:  tool.DefJobWatchNamed(jobmgr.AvailableEventKindNames(), s.resultToolName()),
 		Limit:       schema.ToolOutputLimit{MaxChars: jobToolResultDefaultMaxChar, Strategy: schema.TruncTail},
 		PreValidate: rejectHubWatchArgs,
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
@@ -395,7 +396,7 @@ func delegateTaskListArg(args map[string]any) ([]taskpkg.TaskTemplate, error) {
 	return out, nil
 }
 
-func sessionJobManager(s *Session) (*jobManager, error) {
+func sessionJobManager(s *Session) (*jobmgr.Manager, error) {
 	if s == nil || s.jobManager == nil {
 		return nil, errors.New(jobManagerUnavailableReason)
 	}
@@ -412,7 +413,7 @@ func sessionRunningJobIDs(s *Session) []string {
 	if err != nil {
 		return nil
 	}
-	recs := jm.listing().List(jobview.Filter{Status: jobstore.StatusRunning})
+	recs := jm.Listing().List(jobview.Filter{Status: jobstore.StatusRunning})
 	if len(recs) == 0 {
 		return nil
 	}
@@ -494,7 +495,7 @@ func projectJobRecordForViewer(viewer *Session, assessor *Session, rec *jobstore
 		now = viewer.clock.Now()
 	}
 	if assessor != nil && assessor.jobManager != nil {
-		now = assessor.jobManager.now()
+		now = assessor.jobManager.Now()
 	}
 	return projectJobRecordAt(viewer, assessor, rec, now)
 }

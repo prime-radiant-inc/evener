@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -73,7 +74,7 @@ func TestDelegateResourceBootstrap_LegacyDelegateStateIsIgnoredAndStartupProceed
 		t.Run(name, func(t *testing.T) {
 			meta, client, profile, stateDir, workspace, _ := closedDelegateResourceBootstrapFixture(t)
 			removeDelegateStoreIfPresent(t, stateDir, meta.ID)
-			jobPath := filepath.Join(jobsDir(stateDir, meta.ID), "jobs.jsonl")
+			jobPath := filepath.Join(jobmgr.JobsDir(stateDir, meta.ID), "jobs.jsonl")
 			rows := []jobstore.Event{{
 				Kind:           jobstore.EventJobStarted,
 				JobID:          "job_legacy_delegate",
@@ -149,7 +150,7 @@ func TestDelegateResourceBootstrap_LegacyDelegateStateIsIgnoredAndStartupProceed
 func TestDelegateResourceBootstrap_RetiredDelegateOutputIsNotRead(t *testing.T) {
 	meta, client, profile, stateDir, workspace, _ := closedDelegateResourceBootstrapFixture(t)
 	removeDelegateStoreIfPresent(t, stateDir, meta.ID)
-	jobPath := filepath.Join(jobsDir(stateDir, meta.ID), "jobs.jsonl")
+	jobPath := filepath.Join(jobmgr.JobsDir(stateDir, meta.ID), "jobs.jsonl")
 	outputPath := filepath.Join(t.TempDir(), "retired.log")
 	if err := os.WriteFile(outputPath, []byte("old output"), 0o600); err != nil {
 		t.Fatal(err)
@@ -178,7 +179,7 @@ func TestDelegateResourceBootstrap_RetiredDelegateOutputIsNotRead(t *testing.T) 
 func TestDelegateResourceBootstrap_LegacyWatchFramesAreNotRestored(t *testing.T) {
 	meta, client, profile, stateDir, workspace, _ := closedDelegateResourceBootstrapFixture(t)
 	removeDelegateStoreIfPresent(t, stateDir, meta.ID)
-	jobPath := filepath.Join(jobsDir(stateDir, meta.ID), "jobs.jsonl")
+	jobPath := filepath.Join(jobmgr.JobsDir(stateDir, meta.ID), "jobs.jsonl")
 	frame := func(deliveryID, target string) jobstore.Event {
 		return jobstore.Event{
 			Kind: jobstore.EventWatchSendPending,
@@ -213,8 +214,8 @@ func TestDelegateResourceBootstrap_LegacyWatchFramesAreNotRestored(t *testing.T)
 	}
 	defer restored.Close()
 	var restoredFrames []string
-	for _, delivery := range restored.jobManager.pendingWatchSendDeliveries() {
-		restoredFrames = append(restoredFrames, delivery.state.DeliveryID)
+	for _, delivery := range restored.jobManager.PendingWatchSendDeliveries() {
+		restoredFrames = append(restoredFrames, delivery.State.DeliveryID)
 	}
 	if !reflect.DeepEqual(restoredFrames, []string{"delivery_shell"}) {
 		t.Fatalf("restored watch frames = %v, want only the healthy job's", restoredFrames)
@@ -225,7 +226,7 @@ func TestDelegateResourceBootstrap_ShellOnlyAndStableWatchStateOpen(t *testing.T
 	t.Parallel()
 	meta, client, profile, stateDir, workspace, _ := closedDelegateResourceBootstrapFixture(t)
 	removeDelegateStoreIfPresent(t, stateDir, meta.ID)
-	jobPath := filepath.Join(jobsDir(stateDir, meta.ID), "jobs.jsonl")
+	jobPath := filepath.Join(jobmgr.JobsDir(stateDir, meta.ID), "jobs.jsonl")
 	appendLegacyBootstrapEvents(t, jobPath,
 		jobstore.Event{
 			Kind:           jobstore.EventJobStarted,
@@ -1007,24 +1008,7 @@ func TestDelegateWorktree_DisposeGateCatchesReceiverRoutedWatch(t *testing.T) {
 	id, _, _ := r.seedStableIsolationLane(t)
 
 	childSessionID := "child-" + id
-	key := watchKey{
-		VisibleSessionID:   r.s.id,
-		Target:             "job_source",
-		SendTo:             watch.StableReceiverTarget,
-		ReceiverSessionID:  childSessionID,
-		ReceiverDelegateID: id,
-	}
-	cfg := &watchConfig{
-		watchID:            "w1",
-		target:             "job_source",
-		send:               &watch.Send{To: watch.StableReceiverTarget},
-		receiverSessionID:  childSessionID,
-		receiverDelegateID: id,
-		stableReceiver:     true,
-	}
-	r.s.jobManager.mu.Lock()
-	r.s.jobManager.watches.Put(key, cfg)
-	r.s.jobManager.mu.Unlock()
+	r.s.jobManager.TestSeedWatchForDelegate("w1", r.s.id, "", "job_source", childSessionID, id, time.Time{})
 
 	_, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{})
 	if err == nil {
@@ -1032,7 +1016,7 @@ func TestDelegateWorktree_DisposeGateCatchesReceiverRoutedWatch(t *testing.T) {
 	}
 	// The watch is still registered: a refusal must not clear another
 	// component's watch registration as a side effect.
-	snapshot, _ := r.s.jobManager.observeWatchByID(cfg.watchID)
+	snapshot, _ := r.s.jobManager.ObserveWatchByID("w1")
 	stillArmed := snapshot != nil
 	if !stillArmed {
 		t.Fatal("watch-gate refusal dropped the watch registration it refused on")
@@ -1040,9 +1024,7 @@ func TestDelegateWorktree_DisposeGateCatchesReceiverRoutedWatch(t *testing.T) {
 	// The watch is the only blocker: with it cleared, the same dispose
 	// succeeds. That is what makes this the watch gate's refusal and not some
 	// other refusal that also leaves the lane in place.
-	r.s.jobManager.mu.Lock()
-	r.s.jobManager.watches.Remove(key)
-	r.s.jobManager.mu.Unlock()
+	r.s.jobManager.TestRemoveWatch("w1")
 	if _, err := r.s.worktreeDispose(context.Background(), id, worktree.DisposeOptions{}); err != nil {
 		t.Fatalf("dispose after clearing the watch = %v, want success", err)
 	}

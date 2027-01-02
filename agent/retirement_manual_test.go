@@ -68,7 +68,7 @@ func assertManualRetireWaitsThenClaims(t *testing.T, c *RetirementController, cl
 // settles it at cleanup without an owner notification.
 func startRunningRetirementShell(t *testing.T, root *Session) *jobstore.JobRecord {
 	t.Helper()
-	rec, err := root.jobManager.createShell(createShellOpts{Command: "sleep 300", Description: "original running job"})
+	rec, err := createTestShell(root.jobManager, createShellOpts{Command: "sleep 300", Description: "original running job"})
 	if err != nil {
 		t.Fatalf("start running shell: %v", err)
 	}
@@ -85,17 +85,17 @@ func startRunningRetirementShell(t *testing.T, root *Session) *jobstore.JobRecor
 // itself be evidence the transition assertions must not see.
 func finalizeRetirementShell(root *Session, jobID string) error {
 	jm := root.jobManager
-	run, _, _ := jm.recordForRead(jobID)
+	run, _, _ := jm.RecordForRead(jobID)
 	if run == nil {
 		return nil
 	}
-	return jm.finalizeKeptSync(run, jobstore.StatusCompleted, "fixture_cleanup", nil)
+	return jm.FinalizeKeptSync(run, jobstore.StatusCompleted, "fixture_cleanup", nil)
 }
 
 func appendRetirementJournalEvents(t *testing.T, root *Session, events ...jobstore.Event) {
 	t.Helper()
 	for _, event := range events {
-		if err := root.jobManager.store.Append(event); err != nil {
+		if err := root.jobManager.Store().Append(event); err != nil {
 			t.Fatalf("append job journal event %s: %v", event.Kind, err)
 		}
 	}
@@ -137,17 +137,17 @@ func TestManualRetireDoesNotWaitForARunningJobBesideTheNamer(t *testing.T) {
 func TestManualRetireDoesNotWaitForAnActiveWatchBesideTheNamer(t *testing.T) {
 	t.Parallel()
 	root, c, clk, release := blockedNamerSession(t)
-	registered, err := root.jobManager.configureWatch(watch.Request{Target: "caller", Source: "self", AfterSeconds: 60})
+	registered, err := root.jobManager.ConfigureWatch(watch.Request{Target: "caller", Source: "self", AfterSeconds: 60})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_, _ = root.jobManager.clearWatchByID(registered.WatchID)
+		_, _ = root.jobManager.ClearWatchByID(registered.WatchID)
 	})
 
 	assertManualRetireRefusedAtOnce(t, c, clk, "watch", root.ID())
 
-	if _, err := root.jobManager.clearWatchByID(registered.WatchID); err != nil {
+	if _, err := root.jobManager.ClearWatchByID(registered.WatchID); err != nil {
 		t.Fatal(err)
 	}
 	assertManualRetireWaitsThenClaims(t, c, clk, release)
@@ -219,8 +219,7 @@ func TestManualRetireKeepsWaitingWhenAttentionIsBusy(t *testing.T) {
 func TestManualRetireKeepsWaitingWhenJobStateIsBusy(t *testing.T) {
 	t.Parallel()
 	root, c, clk, release := blockedNamerSession(t)
-	root.jobManager.mu.Lock()
-	unlock := sync.OnceFunc(root.jobManager.mu.Unlock)
+	unlock := root.jobManager.TestHoldState()
 	defer unlock()
 	assertManualRetireWaitsThenClaims(t, c, clk, func() {
 		unlock()
@@ -258,8 +257,7 @@ func TestManualRetireSnapshotCautionsWhenAttentionCannotBeRead(t *testing.T) {
 func TestManualRetireSnapshotCautionsWhenJobStateIsBusy(t *testing.T) {
 	t.Parallel()
 	root, c, _, _ := blockedNamerSession(t)
-	root.jobManager.mu.Lock()
-	unlock := sync.OnceFunc(root.jobManager.mu.Unlock)
+	unlock := root.jobManager.TestHoldState()
 	defer unlock()
 	claim, snapshot, err := c.TryClaim(true)
 	unlock()

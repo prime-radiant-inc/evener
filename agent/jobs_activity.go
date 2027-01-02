@@ -693,7 +693,7 @@ func loadLiveActivityBase(ctx context.Context, s *Session) (activityLoadedBase, 
 	}
 	snapshot.Usage = appwire.EvenerUsageFromLLM(s.CumulativeUsageSnapshot())
 	if jm, err := sessionJobManager(s); err == nil {
-		snapshot.Jobs, snapshot.JobsEpoch, err = jm.liveActivityJobs(ctx, scanJobJournal)
+		snapshot.Jobs, snapshot.JobsEpoch, err = jm.LiveActivityJobs(ctx, scanJobJournal)
 		if err != nil {
 			return activityLoadedBase{}, err
 		}
@@ -708,66 +708,6 @@ func loadLiveActivityBase(ctx context.Context, s *Session) (activityLoadedBase, 
 		}
 	}
 	return activityLoadedBase{snapshot: snapshot, directChildren: children}, nil
-}
-
-// liveActivityJobs reads the manager's own job list from its journal.
-//
-// The list is folded incrementally through this manager's jobstore.LiveFold, so
-// serving a page costs the events appended since the previous read rather than
-// the whole journal: a live session folds its complete history once and extends
-// that fold by each later append, at any history length. It never calls
-// jobstore.Store's Load, which allocates a private copy of every record per
-// call — an O(history) cost on a path every activity request takes.
-//
-// The fold reads no further than the store's committed length, so an append
-// still in flight, and one whose fsync then rolls it back, cannot enter the page
-// or the positions that page counted. ctx is the request's: a canceled request
-// stops waiting, and the scan itself stops once its last waiter is gone, so
-// abandoning a cold read does not still pay for it.
-func (jm *jobManager) liveActivityJobs(ctx context.Context, scan jobstore.Scan) (*jobstore.List, uint64, error) {
-	if jm == nil || jm.store == nil {
-		return nil, 0, nil
-	}
-	// The live records are sampled FIRST and the committed boundary
-	// second. A job enters the map only once its start event committed, so
-	// reading the map first puts every job it holds at or before a
-	// boundary read afterwards — and the fold below covers it. Sampled the
-	// other way, a job committing between the two calls is live but absent
-	// from the fold, and the overlay drops the row instead of overlaying
-	// one.
-	live := jm.listing().Live()
-	committed, err := jm.store.CommittedJournal(ctx)
-	if err != nil {
-		return nil, 0, err
-	}
-	// The boundary read takes the context it is called with, not this
-	// request's captured one: records calls it with this caller's ctx for
-	// this caller's own retries, and run calls it with the shared scan's ctx
-	// for prepublication validation, which outlives a caller that leaves
-	// while another still waits.
-	folded, err := jm.liveActivityFold.Records(ctx, committed.Path, committed, func(readCtx context.Context) (jobstore.CommittedJournalState, error) {
-		return jm.store.CommittedJournal(readCtx)
-	}, scan)
-	if err != nil {
-		return nil, 0, err
-	}
-	// A rebuild may have removed the start record of a job that is still
-	// running. Live records for those jobs have no durable row to overlay, so
-	// the list would drop them and the page would report a running job as
-	// gone. Only a fold descended from a rebuild needs that second chance; an
-	// ordinary append removes nothing, and a stray live row there would have
-	// no place in the order. The which-are-stranded answer is memoized on the
-	// fold per publication, so an unchanged refresh costs the live set rather
-	// than the history.
-	jobs := jm.liveActivityFold.OverlayLive(folded, live)
-	// A rebuild of this fold is the one thing that renumbers the list a page
-	// counts positions in: truncating the journal drops rows and shifts the
-	// rest toward the front. Carrying the fold's epoch into the snapshot puts
-	// that fact in every continuation minted over it, so a resume minted
-	// before the truncation fails the same epoch check a historical session
-	// uses instead of applying its index to a list that moved. An ordinary
-	// append leaves the epoch alone and so leaves paging alone.
-	return jobs, folded.Epoch, nil
 }
 
 func liveActivitySessionLabel(s *Session) string {

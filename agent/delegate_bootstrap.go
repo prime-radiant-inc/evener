@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"slices"
 	"strings"
 	"syscall"
@@ -32,7 +33,7 @@ func (s *Session) bootstrapDelegateResources() error {
 		s.owningDelegateID = s.cfg.spawn.owningDelegateID
 		return nil
 	}
-	if warning, ok := job.LegacyDelegateStateWarning(filepath.Join(jobsDir(s.stateDir, s.id), "jobs.jsonl")); ok {
+	if warning, ok := job.LegacyDelegateStateWarning(filepath.Join(jobmgr.JobsDir(s.stateDir, s.id), "jobs.jsonl")); ok {
 		s.pendingHookWarnings = append(s.pendingHookWarnings, warning)
 	}
 	path := schema.SessionDelegateJournalPath(s.stateDir, s.id)
@@ -46,7 +47,7 @@ func (s *Session) bootstrapDelegateResources() error {
 		rootRuntime:         s,
 		rootSessionID:       s.id,
 		stateDir:            s.stateDir,
-		worktreeRoot:        filepath.Join(jobsDir(s.stateDir, s.id), "worktrees"),
+		worktreeRoot:        filepath.Join(jobmgr.JobsDir(s.stateDir, s.id), "worktrees"),
 		turnLimit:           s.cfg.MaxConcurrentDelegateTurns,
 		driveLimit:          defaultMaxConcurrentDriveTurns,
 		maxRetainedTerminal: s.cfg.MaxRetainedTerminal,

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"reflect"
 	"slices"
 	"strings"
@@ -1217,7 +1218,7 @@ func TestRetirementPreparationFailureEmitsNoTerminalEventOrClose(t *testing.T) {
 	if err := c.Abort(claim, "prepare_failed"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := root.jobManager.listing().ListPage(jobview.Filter{IncludeNested: true}); err != nil {
+	if _, _, err := root.jobManager.Listing().ListPage(jobview.Filter{IncludeNested: true}); err != nil {
 		t.Fatalf("preparation failure closed the job store: %v", err)
 	}
 	if _, err := root.delegateController.store.Load(); err != nil {
@@ -1322,7 +1323,7 @@ func TestRetirementPreparationMalformedDescriptorStaysResident(t *testing.T) {
 	if err != nil || claim == nil {
 		t.Fatalf("idle delegate not claimable: %+v %v", state, err)
 	}
-	journal := filepath.Join(jobsDir(root.stateDir, root.id), "delegates.jsonl")
+	journal := filepath.Join(jobmgr.JobsDir(root.stateDir, root.id), "delegates.jsonl")
 	original, err := os.ReadFile(journal)
 	if err != nil {
 		t.Fatal(err)
@@ -1355,7 +1356,7 @@ func TestRetirementPreparationUnreadableColdEvidenceStaysResident(t *testing.T) 
 		live.runtime = nil
 	}
 	tree.mu.Unlock()
-	jobs := filepath.Join(jobsDir(root.stateDir, d.ChildSessionID), "jobs.jsonl")
+	jobs := filepath.Join(jobmgr.JobsDir(root.stateDir, d.ChildSessionID), "jobs.jsonl")
 	if err := os.Remove(jobs); err != nil {
 		t.Fatal(err)
 	}

@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"slices"
 	"strings"
 	"sync"
@@ -2113,7 +2114,13 @@ func TestSteeringNotificationWireFixtures(t *testing.T) {
 	// A job-targeted watch delivers the finished job's own identity: the
 	// notification starts as the thin generic watch shape and the watch-fire
 	// path stamps the completed job onto it. The watched job here exited 1.
-	watchOnFailedJob := newTestJM(t).watchNotificationFromWatch(&watchConfig{watchID: "watch_1"}, shellFailed.JobID, "output_match: FAIL", nil)
+	watchNotif := func(watchID, note, jobID, reason string) delivery.JobNotification {
+		n := delivery.WatchNotification(jobID, reason)
+		n.Note = note
+		n.OriginWatchID = watchID
+		return n
+	}
+	watchOnFailedJob := watchNotif("watch_1", "", shellFailed.JobID, "output_match: FAIL")
 	watchOnFailedJob = delivery.WithJobFinishedIdentity(watchOnFailedJob, events.JobFinishedData{
 		JobID:         shellFailed.JobID,
 		JobType:       shellFailed.JobType,
@@ -2128,15 +2135,15 @@ func TestSteeringNotificationWireFixtures(t *testing.T) {
 	// The send-rail diagnostic wordings: a failed send, a dropped feed, a
 	// skipped attach scan, and the runtime fallback drop. Each names a failed
 	// delivery, never a trigger.
-	watchSendFailed := watchSendDiagnosticNotification("watch_2", "job_7", "watch send failed: delivery_id=wd_2: child unreachable: output_match: PASS")
+	watchSendFailed := jobmgr.WatchSendDiagnosticNotification("watch_2", "job_7", "watch send failed: delivery_id=wd_2: child unreachable: output_match: PASS")
 	watchOutputDropped := delivery.WatchNotification("job_7", "output dropped: feed offset regressed from 10 to 5")
-	watchAttachScanSkipped := newTestJM(t).watchNotificationFromWatch(&watchConfig{watchID: "watch_5"}, "job_7", "output_match attach scan skipped: offset outside the readable window", nil)
-	watchChildUnreachable := watchSendDiagnosticNotification("watch_6", "job_7", "child unreachable: output_match: PASS")
+	watchAttachScanSkipped := watchNotif("watch_5", "", "job_7", "output_match attach scan skipped: offset outside the readable window")
+	watchChildUnreachable := jobmgr.WatchSendDiagnosticNotification("watch_6", "job_7", "child unreachable: output_match: PASS")
 	// The runaway guard's diagnostic drops a condition fire's notification, and
 	// the restart drain's failure fallback renders a pending failed job record
 	// itself, prefixed "child unreachable:"; that one is a job frame, not a
 	// watch.
-	watchRunawayDropped := watchSendDiagnosticNotification("watch_7", "job_7", "watch notification dropped: runaway")
+	watchRunawayDropped := jobmgr.WatchSendDiagnosticNotification("watch_7", "job_7", "watch notification dropped: runaway")
 	unreachableFailedChild := delivery.FromRecord(&jobstore.JobRecord{
 		JobID:    "job_12",
 		Type:     jobstore.JobShell,
@@ -2159,7 +2166,7 @@ func TestSteeringNotificationWireFixtures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entityWatch := newTestJM(t).watchNotificationFromWatch(&watchConfig{note: entityText}, "", "entity note", nil)
+	entityWatch := watchNotif("", entityText, "", "entity note")
 
 	cases := []struct {
 		name string
@@ -2243,7 +2250,7 @@ func TestSteeringNotificationWireFixtures(t *testing.T) {
 			note: "The quiet watchdog: a plain-text body with no packet and no name attribute.",
 			turn: notificationWireAttention(
 				delegateQuietAttentionID(delegateLease{delegateID: "dlg_1", generation: 1}),
-				delegateQuietAttentionContent(delegateLease{delegateID: "dlg_1", generation: 1}, delegateQuietWindow, wireFixtureStart.Add(time.Minute)),
+				delegateQuietAttentionContent(delegateLease{delegateID: "dlg_1", generation: 1}, jobmgr.DelegateQuietWindow, wireFixtureStart.Add(time.Minute)),
 			),
 		},
 		{

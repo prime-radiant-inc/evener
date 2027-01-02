@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"slices"
 	"strings"
 	"sync"
@@ -490,7 +491,7 @@ func TestDelegateResourceSupervision_LateWatchNoticeNeverReachesAnUnleasedReques
 	sub := warmStableSupervisionDelegate(t, root, fixture)
 	waitForStableSupervisionRun(t, root, fixture.childID)
 
-	late := watchSendDiagnosticNotification("watch:late", "job:late", "watch send failed: delivery_id=late")
+	late := jobmgr.WatchSendDiagnosticNotification("watch:late", "job:late", "watch send failed: delivery_id=late")
 	if !sub.sess.stableChildTurnNeedsLease(context.Background()) {
 		t.Fatal("the child is not the unleased stable-turn case this test needs")
 	}
@@ -573,7 +574,7 @@ func TestDelegateResourceSupervision_MixedBatchCarriesTheCompletionAndDefersTheW
 		JobType: "shell",
 		Status:  "completed",
 	})
-	sub.sess.enqueueJobNotification(watchSendDiagnosticNotification("watch:mixed", "job:mixed", "watch send failed: delivery_id=mixed"))
+	sub.sess.enqueueJobNotification(jobmgr.WatchSendDiagnosticNotification("watch:mixed", "job:mixed", "watch send failed: delivery_id=mixed"))
 	if queuedWatchNotices(t, sub.sess) != 1 || queuedOrdinaryNotices(t, sub.sess) != 1 {
 		t.Fatal("the mixed batch did not land as one watch notice plus one ordinary completion")
 	}
@@ -649,7 +650,7 @@ func TestDelegateResourceSupervision_NotificationDriveIsAnUnleasedInputTurn(t *t
 	// One deliverable completion beside one watch notice, both owed by the child.
 	enqueueCompletedJobNotification(t, sub.sess, "job_drive_completion")
 	const watchSentinel = "drivewatch-sentinel"
-	sub.sess.enqueueJobNotification(watchSendDiagnosticNotification(
+	sub.sess.enqueueJobNotification(jobmgr.WatchSendDiagnosticNotification(
 		"watch:drive", "job:drive", "watch send failed: delivery_id="+watchSentinel,
 	))
 	if queuedWatchNotices(t, sub.sess) != 1 || queuedOrdinaryNotices(t, sub.sess) != 1 {
@@ -1494,20 +1495,21 @@ func TestDelegateResourceSupervision_CompletionGateRecoversEveryCleanExit(t *tes
 				sub := root.subagents.get(fixture.childID)
 				jm := sub.sess.jobManager
 				receiver := root.ID()
-				installWatchBelowValidation(t, jm, watch.Request{
+				watchID, err := jm.TestInstallWatchBelowValidation(watch.Request{
 					Target: watch.Caller,
 					Events: []string{"error"},
 					Send:   &watch.Send{To: receiver},
 				})
-				key := watchKey{VisibleSessionID: jm.sessionID, Target: watch.Caller, SendTo: receiver}
-				cfg := jm.watches.Get(key)
+				if err != nil {
+					t.Fatalf("install watch: %v", err)
+				}
 				state := jobstore.WatchSendState{
 					Key: jobstore.WatchSendKey{
-						VisibleSessionID:        jm.sessionID,
+						VisibleSessionID:        jm.SessionID(),
+						WatchID:                 watchID,
 						WatchTarget:             watch.Caller,
 						ResolvedWatchedIdentity: watch.Caller,
 						ResolvedSendTo:          receiver,
-						WatchGeneration:         cfg.generation,
 					},
 					DeliveryID:               "delivery_observer_handoff",
 					UpdateSeq:                1,
@@ -1517,7 +1519,7 @@ func TestDelegateResourceSupervision_CompletionGateRecoversEveryCleanExit(t *tes
 					SourceDelegateID:         fixture.delegateID,
 					SourceDelegateGeneration: 1,
 				}
-				jm.recordWatchSendPending(state, watchSendDelivery{cfg: cfg, key: key, generation: cfg.generation, send: cfg.send})
+				jm.TestRecordWatchSendPending(watchID, state)
 				return agenttest.CommunicateResponse(false, "handoff")
 			},
 			func(llm.Request) llm.Response { return agenttest.FinalResponse("recovered") },
@@ -2126,13 +2128,9 @@ func TestDelegateResourceSupervision_LateOrdinarySteerPreservesOwnedWorkForConti
 		ownedShell.CloseDone()
 	}
 	ownedShell.DurableStarted = true
-	child.sess.jobManager.mu.Lock()
-	child.sess.jobManager.runs.Put(ownedShell)
-	child.sess.jobManager.mu.Unlock()
+	child.sess.jobManager.TestStageRun(ownedShell)
 	t.Cleanup(func() {
-		child.sess.jobManager.mu.Lock()
-		child.sess.jobManager.runs.Remove(ownedShell.Rec.JobID)
-		child.sess.jobManager.mu.Unlock()
+		child.sess.jobManager.TestRemoveRun(ownedShell.Rec.JobID)
 		ownedShell.CloseDone()
 	})
 	var steerOnce sync.Once
@@ -2153,9 +2151,7 @@ func TestDelegateResourceSupervision_LateOrdinarySteerPreservesOwnedWorkForConti
 	var stopped bool
 	select {
 	case stopped = <-stoppedBeforeContinuation:
-		child.sess.jobManager.mu.Lock()
-		child.sess.jobManager.runs.Remove(ownedShell.Rec.JobID)
-		child.sess.jobManager.mu.Unlock()
+		child.sess.jobManager.TestRemoveRun(ownedShell.Rec.JobID)
 		ownedShell.CloseDone()
 		close(releaseContinuation)
 		<-done

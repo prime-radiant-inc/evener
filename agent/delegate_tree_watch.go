@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -346,7 +347,7 @@ func (c *delegateTreeController) stableWatchBootstrapSnapshot() watch.BootstrapS
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	paths := map[string]struct{}{
-		filepath.Join(jobsDir(c.stateDir, c.rootSessionID), "jobs.jsonl"): {},
+		filepath.Join(jobmgr.JobsDir(c.stateDir, c.rootSessionID), "jobs.jsonl"): {},
 	}
 	receivers := map[string]watch.ReceiverSnapshot{
 		"": {SessionID: c.rootSessionID, TranscriptRef: "local:" + c.rootSessionID},
@@ -356,7 +357,7 @@ func (c *delegateTreeController) stableWatchBootstrapSnapshot() watch.BootstrapS
 			continue
 		}
 		descriptor := aggregate.Descriptor
-		paths[filepath.Join(jobsDir(c.stateDir, descriptor.ChildSessionID), "jobs.jsonl")] = struct{}{}
+		paths[filepath.Join(jobmgr.JobsDir(c.stateDir, descriptor.ChildSessionID), "jobs.jsonl")] = struct{}{}
 		receivers[id] = watch.ReceiverSnapshot{
 			SessionID:     descriptor.ChildSessionID,
 			TranscriptRef: descriptor.TranscriptRef,

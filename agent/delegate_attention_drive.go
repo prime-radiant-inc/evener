@@ -58,7 +58,7 @@ func bindDelegateActivityToOwner(child *Session, controller *delegateTreeControl
 	}
 	var forward func(jobstore.Event) error
 	if owner != nil && owner.jobManager != nil {
-		forward = owner.jobManager.forwardEvent
+		forward = owner.jobManager.ForwardEvent
 	}
 	// Both closures bind to this child's own lease, the fence that keeps a
 	// descendant's reports off every other row: each child reports to its own
@@ -75,7 +75,7 @@ func bindDelegateActivityToOwner(child *Session, controller *delegateTreeControl
 	jm := child.jobManager
 	child.mu.Unlock()
 	if jm != nil {
-		jm.bindDelegateParent(controller, lease.delegateID, controller.shellAdmission(lease), forward, child.stableJobBinding())
+		jm.BindDelegateParent(controller, lease.delegateID, controller.shellAdmission(lease), forward, child.stableJobBinding())
 	}
 }
 

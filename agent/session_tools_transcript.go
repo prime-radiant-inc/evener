@@ -14,7 +14,7 @@ func (s *Session) flushLiveJobOutput(jobID string) error {
 	if holder == nil || holder.jobManager == nil {
 		return nil
 	}
-	return holder.jobManager.flushLiveJobOutput(jobID)
+	return holder.jobManager.FlushLiveJobOutput(jobID)
 }
 
 // jobOwnerSession finds the live session a job ID's encoded owner names, when

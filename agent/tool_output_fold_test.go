@@ -2248,7 +2248,7 @@ func TestRecoverableGrepReceiptReplayEndToEnd(t *testing.T) {
 
 func task7RunningOutput(t *testing.T, s *Session, jobID string) *jobstore.OutputStore {
 	t.Helper()
-	run, _, _ := s.jobManager.recordForRead(jobID)
+	run, _, _ := s.jobManager.RecordForRead(jobID)
 	if run == nil || run.Output == nil {
 		t.Fatalf("running job %q has no live output store", jobID)
 	}
@@ -2331,7 +2331,7 @@ func TestRecoverableRunningJobEndToEnd(t *testing.T) {
 		t.Fatalf("decode started job: job=%q err=%v output=%s", started.JobID, err, startedRes.Output)
 	}
 	t.Cleanup(func() {
-		_, _ = s.jobManager.stop(started.JobID)
+		_, _ = s.jobManager.Stop(started.JobID)
 		waitForShellDone(t, s.jobManager, started.JobID)
 	})
 	output := task7RunningOutput(t, s, started.JobID)

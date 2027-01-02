@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"slices"
 	"strings"
 	"time"
@@ -231,7 +232,7 @@ func (c *delegateTreeController) reconcileRequirementsLocked(stop *delegateStopS
 		if aggregate == nil {
 			continue
 		}
-		requirements.shellStores[id] = filepath.Join(jobsDir(c.stateDir, aggregate.Descriptor.ChildSessionID), "jobs.jsonl")
+		requirements.shellStores[id] = filepath.Join(jobmgr.JobsDir(c.stateDir, aggregate.Descriptor.ChildSessionID), "jobs.jsonl")
 		if stop != nil {
 			if _, member := stop.members[id]; !member {
 				continue
@@ -335,7 +336,7 @@ func (c *delegateTreeController) Reconcile(evidence delegateReconcileEvidence) (
 		}
 		plans.shellRepairs = append(plans.shellRepairs, delegateShellRepairPlan{
 			delegateID:          id,
-			storePath:           filepath.Join(jobsDir(c.stateDir, c.durable[id].Descriptor.ChildSessionID), "jobs.jsonl"),
+			storePath:           filepath.Join(jobmgr.JobsDir(c.stateDir, c.durable[id].Descriptor.ChildSessionID), "jobs.jsonl"),
 			runningJobIDs:       append([]string(nil), shell.runningJobIDs...),
 			pendingNotification: append([]shellNotificationIdentity(nil), shell.pendingNotification...),
 			terminalWatchJobIDs: append([]string(nil), shell.terminalWatchJobIDs...),

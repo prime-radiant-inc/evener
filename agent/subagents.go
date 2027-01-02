@@ -1224,9 +1224,9 @@ func (s *Session) liveShellsUnderTree(path string) []string {
 
 func (s *Session) collectLiveShellsUnderTree(target string, out *[]string) {
 	if s.jobManager != nil {
-		for _, h := range s.jobManager.liveShellHandles() {
-			if identifier.PathUnder(worktree.CanonicalOrClean(h.dir), target) {
-				*out = append(*out, h.handle)
+		for _, h := range s.jobManager.LiveShellHandles() {
+			if identifier.PathUnder(worktree.CanonicalOrClean(h.Dir), target) {
+				*out = append(*out, h.Handle)
 			}
 		}
 	}
@@ -1723,7 +1723,7 @@ func (s *Session) applyCallerContext(ctx context.Context, subCfg *SessionConfig)
 		subCfg.spawn.parentDelegateID = delegateID
 		subCfg.spawn.owningDelegateID = delegateID
 		if s.jobManager != nil {
-			subCfg.spawn.forwardJobEvent = s.jobManager.forwardEvent
+			subCfg.spawn.forwardJobEvent = s.jobManager.ForwardEvent
 		}
 	}
 	if childSessionID, ok := ctx.Value(delegateChildSessionIDContextKey{}).(string); ok {
@@ -2288,7 +2288,7 @@ func (s *Session) redriveChildIfAttentionRemains(driveCtx context.Context, sub *
 	if s.childStopGated(childSess.id) {
 		return
 	}
-	if childSess.peekNotifications() > 0 || (childSess.jobManager != nil && childSess.jobManager.hasPendingWatchSends()) {
+	if childSess.peekNotifications() > 0 || (childSess.jobManager != nil && childSess.jobManager.HasPendingWatchSends()) {
 		select {
 		case <-s.sclock().After(driveRedriveMinInterval):
 		case <-driveCtx.Done():

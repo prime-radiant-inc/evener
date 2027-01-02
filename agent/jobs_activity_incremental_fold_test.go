@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"slices"
 	"strings"
 	"sync"
@@ -52,7 +53,7 @@ func writeActivityJobLogFast(t *testing.T, stateDir, sessID string, n int) strin
 
 func writeShellJobLogFast(t *testing.T, stateDir, sessID string, n int, background bool) string {
 	t.Helper()
-	dir := jobsDir(stateDir, sessID)
+	dir := jobmgr.JobsDir(stateDir, sessID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +226,7 @@ func secondPageAllocations(t *testing.T, rootID string, totalJobs int) float64 {
 func TestLoadSessionJobActivityTree_PathologicalLineErrorsLoudlyNotSilently(t *testing.T) {
 	stateDir := t.TempDir()
 	rootID := "pathologicalroot"
-	dir := jobsDir(stateDir, rootID)
+	dir := jobmgr.JobsDir(stateDir, rootID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +315,7 @@ func seedLiveShellStarts(t *testing.T, s *Session, n int) {
 	// caller's append. Without the re-book the seed append can itself land in the
 	// creation tick with the length moved, which books the metadata-unreliable
 	// flag permanently before any pin can help.
-	located, err := s.jobManager.store.CommittedJournal(context.Background())
+	located, err := s.jobManager.Store().CommittedJournal(context.Background())
 	if err != nil {
 		t.Fatalf("locate the journal before seeding: %v", err)
 	}
@@ -323,11 +324,11 @@ func seedLiveShellStarts(t *testing.T, s *Session, n int) {
 		if err := os.Chtimes(located.Path, pinned, pinned); err != nil {
 			t.Fatalf("pin journal mtime before seeding: %v", err)
 		}
-		if _, err := s.jobManager.store.CommittedJournal(context.Background()); err != nil {
+		if _, err := s.jobManager.Store().CommittedJournal(context.Background()); err != nil {
 			t.Fatalf("re-book the pinned journal baseline before seeding: %v", err)
 		}
 	}
-	if err := s.jobManager.store.AppendBatch(seed); err != nil {
+	if err := s.jobManager.Store().AppendBatch(seed); err != nil {
 		t.Fatalf("seed journal: %v", err)
 	}
 	// Pin AGAIN after the seed, and re-book the store's baseline against the
@@ -354,7 +355,7 @@ func seedLiveShellStarts(t *testing.T, s *Session, n int) {
 			if err := os.Chtimes(located.Path, pinned, pinned); err != nil {
 				t.Fatalf("pin journal mtime after seeding: %v", err)
 			}
-			if _, err := s.jobManager.store.CommittedJournal(context.Background()); err != nil {
+			if _, err := s.jobManager.Store().CommittedJournal(context.Background()); err != nil {
 				t.Fatalf("re-book the pinned journal baseline: %v", err)
 			}
 		}
@@ -370,7 +371,7 @@ func seedLiveShellStarts(t *testing.T, s *Session, n int) {
 func TestLiveActivityBase_ReadsOnlyTheAppendedDelta(t *testing.T) {
 	stateDir := t.TempDir()
 	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
+	if s.jobManager == nil || s.jobManager.Store() == nil {
 		t.Fatal("test session has no job store")
 	}
 	const total = 3 * activityMaxWorkUnits
@@ -401,7 +402,7 @@ func TestLiveActivityBase_ReadsOnlyTheAppendedDelta(t *testing.T) {
 		t.Fatalf("an unchanged journal was scanned %d times, want 0: %+v", len(*calls), *calls)
 	}
 
-	if err := s.jobManager.store.Append(jobstore.Event{
+	if err := s.jobManager.Store().Append(jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: time.Unix(1_600_000_001, 0).UTC(),
 		JobID: "job_live_appended", Type: jobstore.JobShell,
 		OwnerSessionID: s.ID(), VisibleToSession: s.ID(),
@@ -440,7 +441,7 @@ func TestLiveActivityBase_ReadsOnlyTheAppendedDelta(t *testing.T) {
 func TestLiveActivityBase_FoldsOnlyCommittedBytes(t *testing.T) {
 	stateDir := t.TempDir()
 	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
+	if s.jobManager == nil || s.jobManager.Store() == nil {
 		t.Fatal("test session has no job store")
 	}
 	seedLiveShellStarts(t, s, 3)
@@ -453,7 +454,7 @@ func TestLiveActivityBase_FoldsOnlyCommittedBytes(t *testing.T) {
 	if got := activityJobListLen(base.snapshot.Jobs); got != 3 {
 		t.Fatalf("load = %d records, want 3", got)
 	}
-	snapshot, err := s.jobManager.store.CommittedJournal(context.Background())
+	snapshot, err := s.jobManager.Store().CommittedJournal(context.Background())
 	if err != nil {
 		t.Fatalf("CommittedJournal: %v", err)
 	}
@@ -480,14 +481,14 @@ func TestLiveActivityBase_FoldsOnlyCommittedBytes(t *testing.T) {
 	}
 
 	// A committed append moves the boundary, and only the delta is read.
-	if err := s.jobManager.store.Append(jobstore.Event{
+	if err := s.jobManager.Store().Append(jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: time.Unix(1_600_000_002, 0).UTC(),
 		JobID: "job_committed", Type: jobstore.JobShell,
 		OwnerSessionID: s.ID(), VisibleToSession: s.ID(),
 	}); err != nil {
 		t.Fatalf("append: %v", err)
 	}
-	movedSnapshot, err := s.jobManager.store.CommittedJournal(context.Background())
+	movedSnapshot, err := s.jobManager.Store().CommittedJournal(context.Background())
 	if err != nil {
 		t.Fatalf("CommittedJournal after append: %v", err)
 	}
@@ -513,7 +514,7 @@ func TestLiveActivityBase_FoldsOnlyCommittedBytes(t *testing.T) {
 	// about decoding withholds the rest — only respecting the boundary does. That
 	// is the append-in-flight case exactly: the bytes are durable and readable,
 	// and the store has not acknowledged them.
-	final, err := s.jobManager.store.CommittedJournal(context.Background())
+	final, err := s.jobManager.Store().CommittedJournal(context.Background())
 	if err != nil {
 		t.Fatalf("CommittedJournal before the boundary check: %v", err)
 	}
@@ -576,7 +577,7 @@ func TestLiveActivityBase_FoldsOnlyCommittedBytes(t *testing.T) {
 func TestLiveActivityBase_LastWaiterLeavingStopsTheScan(t *testing.T) {
 	stateDir := t.TempDir()
 	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
+	if s.jobManager == nil || s.jobManager.Store() == nil {
 		t.Fatal("test session has no job store")
 	}
 	seedLiveShellStarts(t, s, 3)
@@ -639,7 +640,7 @@ func TestLiveActivityBase_LastWaiterLeavingStopsTheScan(t *testing.T) {
 func TestLiveActivityBase_RewritesInPlaceInvalidateTheFold(t *testing.T) {
 	stateDir := t.TempDir()
 	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
+	if s.jobManager == nil || s.jobManager.Store() == nil {
 		t.Fatal("test session has no job store")
 	}
 	seedLiveShellStarts(t, s, 3)
@@ -647,7 +648,7 @@ func TestLiveActivityBase_RewritesInPlaceInvalidateTheFold(t *testing.T) {
 		t.Fatalf("first load: %v", err)
 	}
 
-	snapshot, err := s.jobManager.store.CommittedJournal(context.Background())
+	snapshot, err := s.jobManager.Store().CommittedJournal(context.Background())
 	if err != nil {
 		t.Fatalf("CommittedJournal: %v", err)
 	}
@@ -710,7 +711,7 @@ func TestLiveActivityBase_RewritesInPlaceInvalidateTheFold(t *testing.T) {
 	// at the committed boundary there is nothing to read, and no scan window to
 	// race.
 	delta := time.Unix(1_600_000_400, 0).UTC()
-	if err := s.jobManager.store.Append(jobstore.Event{
+	if err := s.jobManager.Store().Append(jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: delta, JobID: "job_before_rewrite", Type: jobstore.JobShell,
 		OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: &delta,
 	}); err != nil {
@@ -774,7 +775,7 @@ func TestLiveActivityBase_RewritesInPlaceInvalidateTheFold(t *testing.T) {
 func TestLiveActivityBase_TruncationRenumbersAPagePinsTheEpoch(t *testing.T) {
 	stateDir := t.TempDir()
 	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
+	if s.jobManager == nil || s.jobManager.Store() == nil {
 		t.Fatal("test session has no job store")
 	}
 	seedLiveShellStarts(t, s, 3)
@@ -786,7 +787,7 @@ func TestLiveActivityBase_TruncationRenumbersAPagePinsTheEpoch(t *testing.T) {
 		t.Fatalf("first fold reports epoch %d, want 0: nothing was rebuilt yet", got)
 	}
 
-	snapshot, err := s.jobManager.store.CommittedJournal(context.Background())
+	snapshot, err := s.jobManager.Store().CommittedJournal(context.Background())
 	if err != nil {
 		t.Fatalf("CommittedJournal: %v", err)
 	}
@@ -852,7 +853,7 @@ func TestLiveActivityBase_TruncationRenumbersAPagePinsTheEpoch(t *testing.T) {
 func TestLiveActivityBase_KeepsARunningJobWhoseStartWasTruncatedAway(t *testing.T) {
 	stateDir := t.TempDir()
 	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
+	if s.jobManager == nil || s.jobManager.Store() == nil {
 		t.Fatal("test session has no job store")
 	}
 	seedLiveShellStarts(t, s, 2)
@@ -864,7 +865,7 @@ func TestLiveActivityBase_KeepsARunningJobWhoseStartWasTruncatedAway(t *testing.
 	// and the manager holds it as a live job.
 	const runningID = "job_still_running"
 	started := time.Unix(1_600_000_500, 0).UTC()
-	if err := s.jobManager.store.Append(jobstore.Event{
+	if err := s.jobManager.Store().Append(jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: runningID, Type: jobstore.JobShell,
 		OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: &started,
 	}); err != nil {
@@ -875,13 +876,9 @@ func TestLiveActivityBase_KeepsARunningJobWhoseStartWasTruncatedAway(t *testing.
 		OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: started,
 	}, nil, func() {})
 	run.DurableStarted = true
-	s.jobManager.mu.Lock()
-	s.jobManager.runs.Put(run)
-	s.jobManager.mu.Unlock()
+	s.jobManager.TestStageRun(run)
 	t.Cleanup(func() {
-		s.jobManager.mu.Lock()
-		s.jobManager.runs.Remove(runningID)
-		s.jobManager.mu.Unlock()
+		s.jobManager.TestRemoveRun(runningID)
 	})
 	if _, err := loadLiveActivityBase(context.Background(), s); err != nil {
 		t.Fatalf("load with the running job staged: %v", err)
@@ -889,7 +886,7 @@ func TestLiveActivityBase_KeepsARunningJobWhoseStartWasTruncatedAway(t *testing.
 
 	// Truncate the journal past everything, which removes the running job's own
 	// durable start record as well as the two earlier jobs.
-	snapshot, err := s.jobManager.store.CommittedJournal(context.Background())
+	snapshot, err := s.jobManager.Store().CommittedJournal(context.Background())
 	if err != nil {
 		t.Fatalf("CommittedJournal: %v", err)
 	}
@@ -927,7 +924,7 @@ func TestLiveActivityBase_KeepsARunningJobWhoseStartWasTruncatedAway(t *testing.
 	// page keeps the running job and every page after the append loses it, while
 	// its process is still alive.
 	later := time.Unix(1_600_000_900, 0).UTC()
-	if err := s.jobManager.store.Append(jobstore.Event{
+	if err := s.jobManager.Store().Append(jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: later, JobID: "job_unrelated", Type: jobstore.JobShell,
 		OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: &later,
 	}); err != nil {
@@ -949,9 +946,7 @@ func TestLiveActivityBase_KeepsARunningJobWhoseStartWasTruncatedAway(t *testing.
 	}
 	// Retirement: once the job is no longer running, the fallback stops keeping
 	// it. The durable row is still gone, so nothing should report it.
-	s.jobManager.mu.Lock()
-	s.jobManager.runs.Remove(runningID)
-	s.jobManager.mu.Unlock()
+	s.jobManager.TestRemoveRun(runningID)
 	retired, err := loadLiveActivityBase(context.Background(), s)
 	if err != nil {
 		t.Fatalf("load after the job stopped: %v", err)
@@ -977,7 +972,7 @@ func TestLiveActivityBase_KeepsARunningJobWhoseStartWasTruncatedAway(t *testing.
 func TestLiveActivityBase_CompletionAfterATruncatedStartStillPagesAsShell(t *testing.T) {
 	stateDir := t.TempDir()
 	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
+	if s.jobManager == nil || s.jobManager.Store() == nil {
 		t.Fatal("test session has no job store")
 	}
 	if _, err := loadLiveActivityBase(context.Background(), s); err != nil {
@@ -986,7 +981,7 @@ func TestLiveActivityBase_CompletionAfterATruncatedStartStillPagesAsShell(t *tes
 
 	const runningID = "job_truncated_then_finished"
 	started := time.Unix(1_600_000_500, 0).UTC()
-	if err := s.jobManager.store.Append(jobstore.Event{
+	if err := s.jobManager.Store().Append(jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: runningID, Type: jobstore.JobShell,
 		OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: &started,
 	}); err != nil {
@@ -997,18 +992,14 @@ func TestLiveActivityBase_CompletionAfterATruncatedStartStillPagesAsShell(t *tes
 		OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: started,
 	}, nil, func() {})
 	run.DurableStarted = true
-	s.jobManager.mu.Lock()
-	s.jobManager.runs.Put(run)
-	s.jobManager.mu.Unlock()
+	s.jobManager.TestStageRun(run)
 	t.Cleanup(func() {
-		s.jobManager.mu.Lock()
-		s.jobManager.runs.Remove(runningID)
-		s.jobManager.mu.Unlock()
+		s.jobManager.TestRemoveRun(runningID)
 	})
 
 	// Truncate past the start, then commit the completion. The durable fold now
 	// names the job through a row that carries no type and no owner.
-	snapshot, err := s.jobManager.store.CommittedJournal(context.Background())
+	snapshot, err := s.jobManager.Store().CommittedJournal(context.Background())
 	if err != nil {
 		t.Fatalf("CommittedJournal: %v", err)
 	}
@@ -1016,7 +1007,7 @@ func TestLiveActivityBase_CompletionAfterATruncatedStartStillPagesAsShell(t *tes
 		t.Fatalf("truncate: %v", err)
 	}
 	finished := started.Add(time.Minute)
-	if err := s.jobManager.store.Append(jobstore.Event{
+	if err := s.jobManager.Store().Append(jobstore.Event{
 		Kind: jobstore.EventJobFinished, TS: finished, JobID: runningID,
 		Status: jobstore.StatusCompleted, EndedAt: &finished,
 	}); err != nil {
@@ -1065,7 +1056,7 @@ func TestLiveActivityBase_CompletionAfterATruncatedStartStillPagesAsShell(t *tes
 func TestLiveActivityBase_WarmRefreshAfterARebuildKeepsTheStrandedJob(t *testing.T) {
 	stateDir := t.TempDir()
 	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
+	if s.jobManager == nil || s.jobManager.Store() == nil {
 		t.Fatal("test session has no job store")
 	}
 	// Long enough that a per-refresh walk would be visible in the count.
@@ -1077,37 +1068,33 @@ func TestLiveActivityBase_WarmRefreshAfterARebuildKeepsTheStrandedJob(t *testing
 	// appended after it and truncated away below, so the rebuilt fold keeps the
 	// whole history and still cannot place the running job — which is the case
 	// where a per-refresh membership walk costs the history.
-	seeded, err := s.jobManager.store.CommittedJournal(context.Background())
+	seeded, err := s.jobManager.Store().CommittedJournal(context.Background())
 	if err != nil {
 		t.Fatalf("CommittedJournal: %v", err)
 	}
 
 	const runningID = "job_warm_running"
 	started := time.Unix(1_600_000_500, 0).UTC()
-	if err := s.jobManager.store.Append(jobstore.Event{
+	if err := s.jobManager.Store().Append(jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: runningID, Type: jobstore.JobShell,
 		OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: &started,
 	}); err != nil {
 		t.Fatalf("append running job: %v", err)
 	}
-	s.jobManager.mu.Lock()
 	run := job.NewRun(&jobstore.JobRecord{
 		JobID: runningID, Type: jobstore.JobShell, Status: jobstore.StatusRunning,
 		OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: started,
 	}, nil, func() {})
 	run.DurableStarted = true
-	s.jobManager.runs.Put(run)
-	s.jobManager.mu.Unlock()
+	s.jobManager.TestStageRun(run)
 	t.Cleanup(func() {
-		s.jobManager.mu.Lock()
-		s.jobManager.runs.Remove(runningID)
-		s.jobManager.mu.Unlock()
+		s.jobManager.TestRemoveRun(runningID)
 	})
 
 	// Cut the running job's own start record. The rebuild that follows strands it
 	// while keeping every seeded row, and the first read after it is the one that
 	// has to establish that.
-	snapshot, err := s.jobManager.store.CommittedJournal(context.Background())
+	snapshot, err := s.jobManager.Store().CommittedJournal(context.Background())
 	if err != nil {
 		t.Fatalf("CommittedJournal: %v", err)
 	}
@@ -1146,7 +1133,7 @@ func TestLiveActivityBase_WarmRefreshAfterARebuildKeepsTheStrandedJob(t *testing
 	// treating it as missing and render it twice — once from the fold, once from
 	// the stranded chunk.
 	againStarted := time.Unix(1_600_000_700, 0).UTC()
-	if err := s.jobManager.store.Append(jobstore.Event{
+	if err := s.jobManager.Store().Append(jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: againStarted, JobID: runningID, Type: jobstore.JobShell,
 		OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: &againStarted,
 	}); err != nil {
@@ -1191,14 +1178,14 @@ func occurrenceCount(ids []string, want string) int {
 func TestLiveActivityBase_RefreshAfterAnOrdinaryAppendPlacesTheAppendedJobOnce(t *testing.T) {
 	stateDir := t.TempDir()
 	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
+	if s.jobManager == nil || s.jobManager.Store() == nil {
 		t.Fatal("test session has no job store")
 	}
 	seedLiveShellStarts(t, s, 600)
 	if _, err := loadLiveActivityBase(context.Background(), s); err != nil {
 		t.Fatalf("first load: %v", err)
 	}
-	seeded, err := s.jobManager.store.CommittedJournal(context.Background())
+	seeded, err := s.jobManager.Store().CommittedJournal(context.Background())
 	if err != nil {
 		t.Fatalf("CommittedJournal: %v", err)
 	}
@@ -1206,7 +1193,7 @@ func TestLiveActivityBase_RefreshAfterAnOrdinaryAppendPlacesTheAppendedJobOnce(t
 	// consulted at all.
 	const strandedID = "job_stranded_before_append"
 	strandedAt := time.Unix(1_600_000_500, 0).UTC()
-	if err := s.jobManager.store.Append(jobstore.Event{
+	if err := s.jobManager.Store().Append(jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: strandedAt, JobID: strandedID, Type: jobstore.JobShell,
 		OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: &strandedAt,
 	}); err != nil {
@@ -1229,7 +1216,7 @@ func TestLiveActivityBase_RefreshAfterAnOrdinaryAppendPlacesTheAppendedJobOnce(t
 	// live snapshot holds an ID the memo has never been asked about.
 	const appendedID = "job_running_after_append"
 	appendedAt := time.Unix(1_600_000_800, 0).UTC()
-	if err := s.jobManager.store.Append(jobstore.Event{
+	if err := s.jobManager.Store().Append(jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: appendedAt, JobID: appendedID, Type: jobstore.JobShell,
 		OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: &appendedAt,
 	}); err != nil {
@@ -1271,14 +1258,14 @@ func TestLiveActivityBase_RefreshAfterAnOrdinaryAppendPlacesTheAppendedJobOnce(t
 func TestLiveActivityBase_EachLiveSnapshotKeepsItsOwnStrandedJobs(t *testing.T) {
 	stateDir := t.TempDir()
 	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
+	if s.jobManager == nil || s.jobManager.Store() == nil {
 		t.Fatal("test session has no job store")
 	}
 	seedLiveShellStarts(t, s, 4)
 	if _, err := loadLiveActivityBase(context.Background(), s); err != nil {
 		t.Fatalf("first load: %v", err)
 	}
-	seeded, err := s.jobManager.store.CommittedJournal(context.Background())
+	seeded, err := s.jobManager.Store().CommittedJournal(context.Background())
 	if err != nil {
 		t.Fatalf("CommittedJournal: %v", err)
 	}
@@ -1292,7 +1279,7 @@ func TestLiveActivityBase_EachLiveSnapshotKeepsItsOwnStrandedJobs(t *testing.T) 
 		id string
 		at time.Time
 	}{{firstID, firstAt}, {secondID, secondAt}} {
-		if err := s.jobManager.store.Append(jobstore.Event{
+		if err := s.jobManager.Store().Append(jobstore.Event{
 			Kind: jobstore.EventJobStarted, TS: want.at, JobID: want.id, Type: jobstore.JobShell,
 			OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: &want.at,
 		}); err != nil {
@@ -1340,21 +1327,17 @@ func TestLiveActivityBase_EachLiveSnapshotKeepsItsOwnStrandedJobs(t *testing.T) 
 // write; this only makes the job live.
 func markRunningShell(t *testing.T, s *Session, jobID string, started time.Time) {
 	t.Helper()
-	s.jobManager.mu.Lock()
 	run := job.NewRun(&jobstore.JobRecord{
 		JobID: jobID, Type: jobstore.JobShell, Status: jobstore.StatusRunning,
 		OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: started,
 	}, nil, func() {})
 	run.DurableStarted = true
-	s.jobManager.runs.Put(run)
-	s.jobManager.mu.Unlock()
+	s.jobManager.TestStageRun(run)
 }
 
 // dropRunningShell retires jobID from the manager's live set.
 func dropRunningShell(s *Session, jobID string) {
-	s.jobManager.mu.Lock()
-	s.jobManager.runs.Remove(jobID)
-	s.jobManager.mu.Unlock()
+	s.jobManager.TestRemoveRun(jobID)
 }
 
 // containsJob reports whether the page lists jobID as a shell record.
@@ -1377,7 +1360,7 @@ func containsJob(list *jobstore.List, sessionID, jobID string) bool {
 func TestLiveActivityBase_OutOfOrderAppendAdvancesTheEpoch(t *testing.T) {
 	stateDir := t.TempDir()
 	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
+	if s.jobManager == nil || s.jobManager.Store() == nil {
 		t.Fatal("test session has no job store")
 	}
 	seedLiveShellStarts(t, s, 2)
@@ -1389,7 +1372,7 @@ func TestLiveActivityBase_OutOfOrderAppendAdvancesTheEpoch(t *testing.T) {
 	// Append a start carrying an OLDER seq than the folded ones, which is what a
 	// second writer to this journal looks like on disk. It goes through the raw
 	// writer because the store assigns the next seq itself.
-	snapshot, err := s.jobManager.store.CommittedJournal(context.Background())
+	snapshot, err := s.jobManager.Store().CommittedJournal(context.Background())
 	if err != nil {
 		t.Fatalf("CommittedJournal: %v", err)
 	}
@@ -1446,14 +1429,14 @@ func TestLiveActivityBase_OutOfOrderAppendAdvancesTheEpoch(t *testing.T) {
 func TestLiveActivityBase_ObsoleteSnapshotIsResampledBeforeScanning(t *testing.T) {
 	stateDir := t.TempDir()
 	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
+	if s.jobManager == nil || s.jobManager.Store() == nil {
 		t.Fatal("test session has no job store")
 	}
 	seedLiveShellStarts(t, s, 3)
 	if _, err := loadLiveActivityBase(context.Background(), s); err != nil {
 		t.Fatalf("first load: %v", err)
 	}
-	stale, err := s.jobManager.store.CommittedJournal(context.Background())
+	stale, err := s.jobManager.Store().CommittedJournal(context.Background())
 	if err != nil {
 		t.Fatalf("CommittedJournal: %v", err)
 	}
@@ -1476,7 +1459,7 @@ func TestLiveActivityBase_ObsoleteSnapshotIsResampledBeforeScanning(t *testing.T
 	if got := activityJobListLen(repaired.snapshot.Jobs); got != 1 {
 		t.Fatalf("repaired load = %d records, want the 1 the file still has", got)
 	}
-	committed, err := s.jobManager.store.CommittedJournal(context.Background())
+	committed, err := s.jobManager.Store().CommittedJournal(context.Background())
 	if err != nil {
 		t.Fatalf("CommittedJournal after repair: %v", err)
 	}
@@ -1487,8 +1470,8 @@ func TestLiveActivityBase_ObsoleteSnapshotIsResampledBeforeScanning(t *testing.T
 	// The stalled request resumes with its obsolete snapshot. Its scan must run
 	// to the store's current boundary, not the length it remembered.
 	calls := spyLiveActivityScans(t)
-	folded, err := s.jobManager.liveActivityFold.Records(context.Background(), stale.Path, stale, func(ctx context.Context) (jobstore.CommittedJournalState, error) {
-		return s.jobManager.store.CommittedJournal(ctx)
+	folded, err := s.jobManager.TestLiveActivityFoldRecords(context.Background(), stale.Path, stale, func(ctx context.Context) (jobstore.CommittedJournalState, error) {
+		return s.jobManager.Store().CommittedJournal(ctx)
 	}, scanJobJournal)
 	if err != nil {
 		t.Fatalf("stalled read: %v", err)
@@ -1527,7 +1510,7 @@ func TestLiveActivityBase_ObsoleteSnapshotIsResampledBeforeScanning(t *testing.T
 func TestLiveActivityBase_RebuildsAfterAConfirmedTruncation(t *testing.T) {
 	stateDir := t.TempDir()
 	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
+	if s.jobManager == nil || s.jobManager.Store() == nil {
 		t.Fatal("test session has no job store")
 	}
 	seedLiveShellStarts(t, s, 3)
@@ -1537,15 +1520,15 @@ func TestLiveActivityBase_RebuildsAfterAConfirmedTruncation(t *testing.T) {
 
 	// A caller that samples an older boundary than the fold already consumed
 	// during a normal append is served the fold, not a rescan.
-	snapshot, err := s.jobManager.store.CommittedJournal(context.Background())
+	snapshot, err := s.jobManager.Store().CommittedJournal(context.Background())
 	if err != nil {
 		t.Fatalf("CommittedJournal: %v", err)
 	}
 	stale := snapshot
 	stale.Size = snapshot.Size - 1
 	calls := spyLiveActivityScans(t)
-	if _, err := s.jobManager.liveActivityFold.Records(context.Background(), stale.Path, stale, func(ctx context.Context) (jobstore.CommittedJournalState, error) {
-		return s.jobManager.store.CommittedJournal(ctx)
+	if _, err := s.jobManager.TestLiveActivityFoldRecords(context.Background(), stale.Path, stale, func(ctx context.Context) (jobstore.CommittedJournalState, error) {
+		return s.jobManager.Store().CommittedJournal(ctx)
 	}, scanJobJournal); err != nil {
 		t.Fatalf("records at an older boundary: %v", err)
 	}
@@ -1603,7 +1586,7 @@ func mustReadCurrentJournal(t *testing.T, path string) []byte {
 func TestLiveActivityBase_RetainsItsFoldAcrossManyJournals(t *testing.T) {
 	stateDir := t.TempDir()
 	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
-	if s.jobManager == nil || s.jobManager.store == nil {
+	if s.jobManager == nil || s.jobManager.Store() == nil {
 		t.Fatal("test session has no job store")
 	}
 	const total = 2 * activityMaxWorkUnits
@@ -1750,12 +1733,12 @@ func benchRefresh(b *testing.B, total int, shape string, fold bool) {
 			b.Fatalf("prime fold: %v", err)
 		}
 	} else {
-		if _, err := s.jobManager.store.Load(); err != nil {
+		if _, err := s.jobManager.Store().Load(); err != nil {
 			b.Fatalf("prime store.Load: %v", err)
 		}
 	}
 	if shape == "after-one-append" {
-		if err := s.jobManager.store.Append(jobstore.Event{
+		if err := s.jobManager.Store().Append(jobstore.Event{
 			Kind: jobstore.EventJobStarted, TS: time.Unix(1_600_000_001, 0).UTC(),
 			JobID: "job_bench_append", Type: jobstore.JobShell,
 			OwnerSessionID: s.ID(), VisibleToSession: s.ID(),
@@ -1786,7 +1769,7 @@ func benchRefresh(b *testing.B, total int, shape string, fold bool) {
 			recordsReturned += int64(activityJobListLen(loaded.snapshot.Jobs))
 			return
 		}
-		records, err := s.jobManager.store.Load()
+		records, err := s.jobManager.Store().Load()
 		if err != nil {
 			b.Fatalf("store.Load: %v", err)
 		}
@@ -1851,7 +1834,7 @@ func seedBenchShellStarts(b *testing.B, s *Session, n int) {
 			OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: &started,
 		})
 	}
-	if err := s.jobManager.store.AppendBatch(seed); err != nil {
+	if err := s.jobManager.Store().AppendBatch(seed); err != nil {
 		b.Fatalf("seed journal: %v", err)
 	}
 }

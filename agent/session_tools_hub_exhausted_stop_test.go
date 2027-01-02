@@ -132,7 +132,7 @@ func TestManagerStopExhaustedDelegateWithRunningShell(t *testing.T) {
 		}
 		jobID = record.JobID
 	}
-	done, found := jm.jobDone(jobID)
+	done, found := jm.JobDone(jobID)
 	if !found {
 		t.Fatal("SETUP: no live shell completion handle")
 	}
@@ -190,7 +190,7 @@ func TestManagerStopExhaustedDelegateWithRunningShell(t *testing.T) {
 		t.Fatalf("SETUP: human control stop failed: %v", err)
 	}
 	waitForTestSignal(t, done, "the exact owned shell completion")
-	after, err := jm.findJobRecord(jobID)
+	after, err := jm.FindJobRecord(jobID)
 	if err != nil || after == nil || after.Status != jobstore.StatusCommandKilled {
 		t.Fatalf("SETUP: human control did not prove shell cancellation: record=%+v err=%v", after, err)
 	}

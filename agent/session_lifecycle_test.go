@@ -1564,20 +1564,16 @@ func TestSession_TerminalBoundaryReachesNoJobWatch(t *testing.T) {
 	if jm == nil {
 		t.Fatal("session has no job manager; this test would prove nothing")
 	}
-	if _, err := jm.configureWatch(watch.Request{Target: "*", Events: []string{"*"}}); err != nil {
+	if _, err := jm.ConfigureWatch(watch.Request{Target: "*", Events: []string{"*"}}); err != nil {
 		t.Fatalf("configureWatch: %v", err)
 	}
-	jm.mu.Lock()
-	var watched *watchConfig
-	for cfg := range jm.watches.Values() {
-		watched = cfg
-	}
+	var watchID string
 	firesBefore := 0
-	if watched != nil {
-		firesBefore = watched.accounting.Matches()
+	for id, snap := range jm.TestSnapshot().Watches {
+		watchID = id
+		firesBefore = snap.Accounting.Matches()
 	}
-	jm.mu.Unlock()
-	if watched == nil {
+	if watchID == "" {
 		t.Fatal("wildcard session watch was not registered")
 	}
 
@@ -1604,15 +1600,14 @@ func TestSession_TerminalBoundaryReachesNoJobWatch(t *testing.T) {
 		t.Fatalf("terminal boundary was delivered %d times; the full-buffer drop this test is about did not happen", terminal)
 	}
 
-	if !jm.isClosing() {
+	if !jm.IsClosing() {
 		t.Fatal("job manager is not closing after the session closed")
 	}
-	if watches := jm.watchStatusSnapshots(); len(watches) != 0 {
+	if watches := jm.WatchStatusSnapshots(); len(watches) != 0 {
 		t.Fatalf("job manager still holds %d watch(es) after close; the terminal boundary's fan-out would have had a registry to reach", len(watches))
 	}
-	jm.mu.Lock()
-	fires := watched.accounting.Matches()
-	jm.mu.Unlock()
+	snap := jm.TestSnapshot().Watches[watchID]
+	fires := snap.Accounting.Matches()
 	if fires != firesBefore {
 		t.Fatalf("watch fires = %d, want %d unchanged: the terminal boundary reached job-tree projection after all", fires, firesBefore)
 	}

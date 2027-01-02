@@ -2,7 +2,6 @@ package agent
 
 import (
 	"primeradiant.com/evener/agent/internal/goal"
-	"primeradiant.com/evener/agent/internal/retirement"
 )
 
 // retirementEvidence reads only this Session's owners. The shared delegate
@@ -28,7 +27,7 @@ func (s *Session) retirementEvidence() ([]RetirementBlocker, error) {
 		blockers = append(blockers, RetirementBlocker{Category: "autonomous", SessionID: s.id})
 	}
 	if s.jobManager != nil {
-		jobs := s.jobManager.retirementObservation(false)
+		jobs := s.jobManager.RetirementObservation(false)
 		local, err := jobs.Evidence(s.id)
 		for _, blocker := range local {
 			blockers = append(blockers, RetirementBlocker(blocker))
@@ -72,7 +71,7 @@ func (s *Session) retirementNonBlockingEvidenceWithNaming(includeNaming bool) []
 		blockers = append(blockers, RetirementBlocker{Category: "autonomous", SessionID: s.id})
 	}
 	if s.jobManager != nil {
-		jobs := s.jobManager.retirementObservation(true)
+		jobs := s.jobManager.RetirementObservation(true)
 		for _, blocker := range jobs.NonBlockingEvidence(s.id, includeNaming) {
 			blockers = append(blockers, RetirementBlocker(blocker))
 		}
@@ -160,36 +159,4 @@ func (s *Session) retirementLocalBlockersWithNaming(includeNaming bool) []Retire
 	}
 	s.pendingJobNotifsMu.Unlock()
 	return blockers
-}
-
-// rematerializeDurablePendings can hold jm.mu across a store load, so a
-// non-blocking read must try the lock. The journal directory is immutable;
-// retirement can check it independently after the live observation returns.
-func (jm *jobManager) retirementObservation(nonBlocking bool) retirement.JobObservation {
-	if nonBlocking {
-		if !jm.mu.TryLock() {
-			return retirement.JobObservation{Dir: jm.dir, Busy: true}
-		}
-	} else {
-		jm.mu.Lock()
-	}
-	defer jm.mu.Unlock()
-	return retirement.JobObservation{
-		Dir:          jm.dir,
-		Running:      jm.runs.Len() != 0,
-		WatchPending: jm.watchRetirementPendingLocked(),
-	}
-}
-
-// watchRetirementPendingLocked reports whether this manager holds watch work
-// retirement must refuse over. Caller holds jm.mu.
-func (jm *jobManager) watchRetirementPendingLocked() bool {
-	watchPending := jm.watches.Len() != 0
-	for cfg := range jm.watches.Detached() {
-		watchPending = watchPending || len(cfg.pending) != 0
-	}
-	// Claimed stable deliveries (receipts awaiting commit) and retained
-	// settlement retries are process-only owner state; the session pending-work
-	// inventory already treats them as outstanding, so evidence must too.
-	return watchPending || jm.watchSends.HasReceipts() || jm.watchSends.HasPendingRetries()
 }

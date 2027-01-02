@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"strconv"
 	"strings"
 	"syscall"
@@ -112,11 +113,11 @@ func TestDelegateShellRepairLeavesALiveSiblingsForwardedJobAlone(t *testing.T) {
 	// The nested delegate under branch A reports its background job to its parent,
 	// branch A's session, through the live forwarding path.
 	const branchASession = "child-dlg_branch_a"
-	parentJM, err := newJobManagerNoSync(c.stateDir, branchASession, nil)
+	parentJM, err := jobmgr.NewNoSync(c.stateDir, branchASession, nil)
 	if err != nil {
 		t.Fatalf("open branch A job manager: %v", err)
 	}
-	if err := parentJM.forwardEvent(jobstore.Event{
+	if err := parentJM.ForwardEvent(jobstore.Event{
 		Kind:             jobstore.EventJobStarted,
 		TS:               started,
 		JobID:            "job_nested_bg",
@@ -131,7 +132,7 @@ func TestDelegateShellRepairLeavesALiveSiblingsForwardedJobAlone(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("forward the nested job start: %v", err)
 	}
-	if err := parentJM.closeStoreOnly(); err != nil {
+	if err := parentJM.CloseStoreOnly(); err != nil {
 		t.Fatalf("close branch A job store: %v", err)
 	}
 
@@ -165,11 +166,11 @@ func TestDelegateShellRepairLeavesALiveSiblingsForwardedJobAlone(t *testing.T) {
 	// The owner's own journal still names the group, so crash recovery of that
 	// journal reaps it once its runtime is gone.
 	const nestedSession = "child-dlg_branch_a1"
-	ownerJM, err := newJobManagerNoSync(c.stateDir, nestedSession, nil)
+	ownerJM, err := jobmgr.NewNoSync(c.stateDir, nestedSession, nil)
 	if err != nil {
 		t.Fatalf("open nested job manager: %v", err)
 	}
-	if err := ownerJM.store.Append(jobstore.Event{
+	if err := ownerJM.Store().Append(jobstore.Event{
 		Kind:             jobstore.EventJobStarted,
 		TS:               started,
 		JobID:            "job_nested_bg",
@@ -183,7 +184,7 @@ func TestDelegateShellRepairLeavesALiveSiblingsForwardedJobAlone(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("append the owner's job start: %v", err)
 	}
-	if err := ownerJM.closeStoreOnly(); err != nil {
+	if err := ownerJM.CloseStoreOnly(); err != nil {
 		t.Fatalf("close nested job store: %v", err)
 	}
 	if reaped := reapBackgroundJournal(c.stateDir, nestedSession); reaped != 1 {
@@ -367,7 +368,7 @@ func TestRepairStableShellAttentionForBootstrap_DirectoryStoreFile(t *testing.T)
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerIdle(t, c, "dlg_target", "")
 	// Create a directory where jobs.jsonl should be — os.Stat succeeds but it's not a regular file.
-	storePath := filepath.Join(jobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
+	storePath := filepath.Join(jobmgr.JobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
 	if err := os.MkdirAll(storePath, 0o755); err != nil {
 		t.Fatalf("mkdir store path: %v", err)
 	}
@@ -407,7 +408,7 @@ func TestExecuteDelegateShellRepair_NonexistentStorePath(t *testing.T) {
 func TestCollectDelegateReconcileEvidence_ShellStoreOnly(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerIdle(t, c, "dlg_target", "")
-	path := filepath.Join(jobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
+	path := filepath.Join(jobmgr.JobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
 	seedDelegateShellStoreAt(t, path)
 	req := c.ReconcileRequirements()
 	got, err := collectDelegateReconcileEvidence(c.stateDir, req)

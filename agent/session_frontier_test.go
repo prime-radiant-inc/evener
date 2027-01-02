@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"reflect"
 	"slices"
 	"sync"
@@ -1058,20 +1059,20 @@ func TestExecutionFrontierStartupDescendantPublication(t *testing.T) {
 func TestExecutionFrontierStartupReleasePrecedesFanout(t *testing.T) {
 	t.Parallel()
 	s := newStartupFrontierPhase(t, true)
-	jm, err := newJobManagerNoSync(s.stateDir, s.id, nil)
+	jm, err := jobmgr.NewNoSync(s.stateDir, s.id, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.jobManager = jm
-	t.Cleanup(func() { _ = jm.closeStoreOnly() })
-	jm.mu.Lock()
+	t.Cleanup(func() { _ = jm.CloseStoreOnly() })
+	release := jm.TestHoldState()
 	started := make(chan struct{})
 	go func() {
 		s.emitSessionStartEnvelope(events.SessionStartData{CurrentWork: &events.CurrentWorkSeedData{}}, nil)
 		close(started)
 	}()
 	defer func() {
-		jm.mu.Unlock()
+		release()
 		select {
 		case <-started:
 		case <-tripwireCtx(t).Done():

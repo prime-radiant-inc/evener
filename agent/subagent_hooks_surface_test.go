@@ -869,7 +869,7 @@ func startBackgroundJob(t *testing.T, s *Session) string {
 	if err := json.Unmarshal(toolResultJSON(res), &out); err != nil || out.JobID == "" {
 		t.Fatalf("background shell output has no job_id: %v (%s)", err, res.Output)
 	}
-	t.Cleanup(func() { _, _ = s.jobManager.stop(out.JobID) })
+	t.Cleanup(func() { _, _ = s.jobManager.Stop(out.JobID) })
 	return out.JobID
 }
 

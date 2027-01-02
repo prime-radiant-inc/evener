@@ -40,7 +40,7 @@ func (s *Session) JobOutputPage(jobID string, beforeBytes *int64, maxBytes int64
 	if s == nil || s.jobManager == nil {
 		return JobOutputPage{}, false, nil
 	}
-	page, rec, found, err := s.jobManager.readOutputPage(jobID, beforeBytes, jobview.ClampPageBytes(maxBytes))
+	page, rec, found, err := s.jobManager.ReadOutputPage(jobID, beforeBytes, jobview.ClampPageBytes(maxBytes))
 	wirePage, found, err := jobview.OutputPageResult(page, found, err)
 	if err == nil && found {
 		// The same projection rule jobs/get applies: a record whose owner claim the
@@ -176,7 +176,7 @@ func (s *Session) JobGet(jobID string) (JobActivityJob, bool, error) {
 	if s == nil || s.jobManager == nil {
 		return JobActivityJob{}, false, nil
 	}
-	_, rec, err := s.jobManager.recordForRead(jobID)
+	_, rec, err := s.jobManager.RecordForRead(jobID)
 	if err != nil {
 		return JobActivityJob{}, false, err
 	}

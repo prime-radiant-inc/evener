@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"strconv"
 	"strings"
 	"sync"
@@ -948,7 +949,7 @@ type Session struct {
 	// hooks, so that mutex is the outer lock and this one is never held when
 	// jm.mu is taken.
 	pendingJobNotifsMu locktrace.Mutex
-	jobNotifs          delivery.Inbox[watchSendSettlement]
+	jobNotifs          delivery.Inbox[jobmgr.WatchSendSettlement]
 	// jobStatusPolls backs the refusal of repeated job_status calls that carry no news.
 	jobStatusPolls supervision.JobStatusPolls
 	// notifyWakeHolds counts in-flight holdJobNotificationWake holds, and
@@ -965,7 +966,7 @@ type Session struct {
 	// attachment. Guarded by pendingJobNotifsMu.
 	jobNotifyCallbacks int
 
-	jobManager *jobManager
+	jobManager *jobmgr.Manager
 
 	// detachedProcesses contains processes this session explicitly launched with
 	// mode:"detached". They are not managed jobs (and must not hold the one-shot
@@ -1630,7 +1631,7 @@ func (s *Session) SetNotifyFunc(f func()) {
 	// the user, not work in progress, and waking for it at attach would restart
 	// the session and deliver the steer the user just stopped -- the open
 	// steering rail issue #174 closes (issue #146, Option C — park in place).
-	if s.hasRunnableUserSteering() || s.queueDepth() > 0 || s.hasPendingDelegateDeliveries() || s.notificationWakeOwed() || (s.jobManager != nil && s.jobManager.hasPendingStableWatchSettlementRetry()) {
+	if s.hasRunnableUserSteering() || s.queueDepth() > 0 || s.hasPendingDelegateDeliveries() || s.notificationWakeOwed() || (s.jobManager != nil && s.jobManager.HasPendingStableWatchSettlementRetry()) {
 		f()
 	}
 }

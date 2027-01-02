@@ -1124,7 +1124,7 @@ func (s *Session) idleReleasePregatesClear() bool {
 	if s.peekNotifications() != 0 {
 		return false
 	}
-	if s.jobManager != nil && (s.jobManager.hasPendingWatchSends() || s.jobManager.hasRuntimeObligations()) {
+	if s.jobManager != nil && (s.jobManager.HasPendingWatchSends() || s.jobManager.HasRuntimeObligations()) {
 		return false
 	}
 	if s.subagents != nil && s.subagents.hasRunningChildren() {

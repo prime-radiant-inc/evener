@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"reflect"
 	"testing"
 	"time"
@@ -19,11 +20,11 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func createManagerStopJob(t *testing.T, jm *jobManager, command, parentID string) *jobstore.JobRecord {
+func createManagerStopJob(t *testing.T, jm *jobmgr.Manager, command, parentID string) *jobstore.JobRecord {
 	t.Helper()
-	jm.setParentJobID(parentID)
-	defer jm.setParentJobID("")
-	rec, err := jm.createShell(createShellOpts{Command: command})
+	jm.TestSetParentJobID(parentID)
+	defer jm.TestSetParentJobID("")
+	rec, err := createTestShell(jm, createShellOpts{Command: command})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +35,7 @@ func TestManagerStopJobOwner(t *testing.T) {
 	for _, includeChildren := range []bool{false, true} {
 		t.Run(map[bool]string{false: "job_only", true: "immediate_children"}[includeChildren], func(t *testing.T) {
 			jm := newTestJM(t)
-			s := &Session{jobManager: jm, id: jm.sessionID}
+			s := &Session{jobManager: jm, id: jm.SessionID()}
 			parent := createManagerStopJob(t, jm, "parent", "")
 			child := createManagerStopJob(t, jm, "child", parent.JobID)
 			grandchild := createManagerStopJob(t, jm, "grandchild", child.JobID)
@@ -62,7 +63,7 @@ func TestManagerStopJobOwner(t *testing.T) {
 			if !includeChildren && !reflect.DeepEqual(before[child.JobID], after[child.JobID]) {
 				t.Fatal("unflagged stop changed child")
 			}
-			if err := jm.finalize(parent.JobID, jobstore.StatusCancelled, "stopped_by_parent", nil); err != nil {
+			if err := jm.Finalize(parent.JobID, jobstore.StatusCancelled, "stopped_by_parent", nil); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := s.StopJobForManager(context.Background(), appwire.SessionJobStopParams{JobID: parent.JobID}); err == nil {
@@ -120,9 +121,8 @@ func TestManagerStopJobOwnedDelegateSession(t *testing.T) {
 		root := newSession(t)
 		child := newSession(t)
 		child.owningDelegateID = "dlg_owned_child"
-		child.jobManager.parentDelegateID = child.owningDelegateID
+		child.jobManager.BindDelegateParent(nil, child.owningDelegateID, nil, root.jobManager.Store().Append, nil)
 		root.subagents.children.Track(child.ID(), &subagent{id: child.ID(), sess: child, running: true})
-		child.jobManager.forward = root.jobManager.store.Append
 		parent := createManagerStopJob(t, child.jobManager, "owned parent", "")
 		junior := createManagerStopJob(t, child.jobManager, "owned junior", parent.JobID)
 		grandchild := createManagerStopJob(t, child.jobManager, "owned grandchild", junior.JobID)
@@ -171,11 +171,11 @@ func TestManagerStopJobTerminalRace(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				jm := newTestJM(t)
-				t.Cleanup(func() { _ = jm.closeStoreOnly() })
-				s := &Session{jobManager: jm, id: jm.sessionID}
+				t.Cleanup(func() { _ = jm.CloseStoreOnly() })
+				s := &Session{jobManager: jm, id: jm.SessionID()}
 				parent := createManagerStopJob(t, jm, "parent", "")
 				child := createManagerStopJob(t, jm, "child", parent.JobID)
-				t.Cleanup(func() { _ = jm.finalize(child.JobID, jobstore.StatusCompleted, "finished", nil) })
+				t.Cleanup(func() { _ = jm.Finalize(child.JobID, jobstore.StatusCompleted, "finished", nil) })
 
 				// The hub's earlier JobGet admits this live owned shell. The
 				// daemon's own preflight runs only after the real job finishes.
@@ -183,10 +183,10 @@ func TestManagerStopJobTerminalRace(t *testing.T) {
 				if err != nil || owner != jm || precheck == nil || precheck.Status != jobstore.StatusRunning || precheck.Type != jobstore.JobShell || precheck.OwnerSessionID != s.id {
 					t.Fatalf("live owned precheck: owner=%p record=%+v err=%v", owner, precheck, err)
 				}
-				if err := jm.finalize(parent.JobID, status, "finished", nil); err != nil {
+				if err := jm.Finalize(parent.JobID, status, "finished", nil); err != nil {
 					t.Fatal(err)
 				}
-				journal := filepath.Join(jm.dir, "jobs.jsonl")
+				journal := filepath.Join(jm.Dir(), "jobs.jsonl")
 				before, err := os.ReadFile(journal)
 				if err != nil {
 					t.Fatal(err)
@@ -215,8 +215,8 @@ func TestManagerStopJobTerminalRace(t *testing.T) {
 	}
 	t.Run("unrelated_errors", func(t *testing.T) {
 		jm := newTestJM(t)
-		t.Cleanup(func() { _ = jm.closeStoreOnly() })
-		s := &Session{jobManager: jm, id: jm.sessionID}
+		t.Cleanup(func() { _ = jm.CloseStoreOnly() })
+		s := &Session{jobManager: jm, id: jm.SessionID()}
 		for _, params := range []appwire.SessionJobStopParams{
 			{JobID: "dlg_not_a_job"},
 			{JobID: "job_unknown", MaxWaitMS: -1},
@@ -230,7 +230,7 @@ func TestManagerStopJobTerminalRace(t *testing.T) {
 		if !errors.Is(err, jobview.ErrNotFound) || appserver.WireError(err).Code != appwire.CodeInternalError {
 			t.Fatalf("unknown job should retain not-found error and InternalError wire code: %v", err)
 		}
-		if err := jm.closeStoreOnly(); err != nil {
+		if err := jm.CloseStoreOnly(); err != nil {
 			t.Fatal(err)
 		}
 		_, err = s.StopJobForManager(t.Context(), appwire.SessionJobStopParams{JobID: "job_unknown"})
@@ -290,7 +290,7 @@ func TestManagerSettledDelegateAfterRealTreeDrain(t *testing.T) {
 			t.Fatalf("unsettled delegate: %s generation=%d", row.id, row.generation)
 		}
 	}
-	store, err := jobstore.Open(filepath.Join(jobsDir(root.stateDir, workerSession), "jobs.jsonl"))
+	store, err := jobstore.Open(filepath.Join(jobmgr.JobsDir(root.stateDir, workerSession), "jobs.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}

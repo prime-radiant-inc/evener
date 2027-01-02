@@ -25,15 +25,6 @@ func watchSendKeyLess(a, b jobstore.WatchSendKey) bool {
 	return watch.CompareKey(a, b) < 0
 }
 
-// recordWatchSendPending retains the pure runtime-state transition used by the
-// state-machine harnesses. Production persistence uses planWatchSendPending,
-// fsyncs its event, and calls commitWatchSendPendingRecord only afterward.
-func (jm *jobManager) recordWatchSendPending(state jobstore.WatchSendState, d watchSendDelivery) watchSendPendingRecord {
-	record := jm.planWatchSendPending(state, d)
-	jm.commitWatchSendPendingRecord(record, d.allowAfterTerminalExpiry)
-	return record
-}
-
 // LiveWatchesForDescendant returns the live watch rows visible to the descendant
 // session sessionID, so its own thread row can carry them. Today a session's
 // watches are projected only onto its own row by the daemon's status sampler;

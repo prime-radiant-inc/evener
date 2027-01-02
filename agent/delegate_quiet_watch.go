@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -144,7 +145,7 @@ func (s *Session) delegateQuietWatchNext(ctx context.Context, lease delegateLeas
 	hub := host.hub
 	if hub == nil {
 		hub = &delegateQuietWatchHub{
-			ticker:  s.sclock().NewTicker(delegateQuietCheckInterval),
+			ticker:  s.sclock().NewTicker(jobmgr.DelegateQuietCheckInterval),
 			done:    make(chan struct{}),
 			entries: make(map[delegateQuietWatchEntry]struct{}),
 		}
@@ -252,7 +253,7 @@ func delegateQuietAttentionContent(lease delegateLease, quietFor time.Duration, 
 	return fmt.Sprintf(
 		"<delegate-notification delegate_id=%q>%s</delegate-notification>",
 		html.EscapeString(lease.delegateID),
-		html.EscapeString(quietWatchdogMessage(quietFor, activityAt)),
+		html.EscapeString(jobmgr.QuietWatchdogMessage(quietFor, activityAt)),
 	)
 }
 
@@ -314,7 +315,7 @@ func (c *delegateTreeController) BeginQuietAttention(receiver *Session, lease de
 	// owner can tell a continuing silence from a fresh quiet event. The
 	// boundary is committed quiet state, so a deferred or re-admitted claim
 	// re-mints the same content under the same stretch identity.
-	due := quietSince.Add(delegateQuietWindow)
+	due := quietSince.Add(jobmgr.DelegateQuietWindow)
 	if now.Before(due) {
 		return nil, nil
 	}

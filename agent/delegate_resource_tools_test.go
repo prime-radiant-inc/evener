@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"reflect"
 	"slices"
 	"strings"
@@ -19,8 +20,8 @@ import (
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
@@ -348,7 +349,7 @@ func TestDelegateTools_StatusRejectsActivationAlias(t *testing.T) {
 	t.Parallel()
 	s := newSession(t)
 	started := time.Unix(10, 0).UTC()
-	if err := s.jobManager.appendEvent(jobstore.Event{
+	if err := s.jobManager.Store().Append(jobstore.Event{
 		Kind: jobstore.EventJobStarted, JobID: "job_legacy_activation", Type: jobstore.JobType(jobstore.DelegateResourceType),
 		OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: &started,
 	}); err != nil {
@@ -952,17 +953,17 @@ func stableToolDescriptor(s *Session, id, parentID string) delegatestore.Descrip
 	}
 }
 
-func seedStableToolShell(t *testing.T, jm *jobManager, id string, startedAt time.Time, status jobstore.Status) {
+func seedStableToolShell(t *testing.T, jm *jobmgr.Manager, id string, startedAt time.Time, status jobstore.Status) {
 	t.Helper()
-	if err := jm.appendEvent(jobstore.Event{
+	if err := jm.Store().Append(jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: startedAt, JobID: id, Type: jobstore.JobShell,
-		OwnerSessionID: jm.sessionID, VisibleToSession: jm.sessionID, Command: "echo stable", Description: "stable shell", StartedAt: &startedAt,
+		OwnerSessionID: jm.SessionID(), VisibleToSession: jm.SessionID(), Command: "echo stable", Description: "stable shell", StartedAt: &startedAt,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if status != jobstore.StatusRunning {
 		endedAt := startedAt.Add(time.Second)
-		if err := jm.appendEvent(jobstore.Event{
+		if err := jm.Store().Append(jobstore.Event{
 			Kind: jobstore.EventJobFinished, TS: endedAt, JobID: id, Status: status, EndedAt: &endedAt,
 		}); err != nil {
 			t.Fatal(err)
@@ -1279,7 +1280,7 @@ func TestDelegateReadOnly_MissingFilesRemainMissing(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	sessionID := identifier.MustNewSessionID()
-	sessionDir := jobsDir(stateDir, sessionID)
+	sessionDir := jobmgr.JobsDir(stateDir, sessionID)
 	if _, err := LoadSessionJobActivityTree(context.Background(), stateDir, sessionID, appwire.JobsListParams{}); err != nil {
 		t.Fatalf("LoadSessionJobActivityTree missing state: %v", err)
 	}
@@ -1386,7 +1387,7 @@ func stableReadonlyRootDiagnostics(t *testing.T, tree appwire.JobActivityTree) [
 
 func seedStableReadonlyTornJournal(t *testing.T, stateDir, sessionID string) string {
 	t.Helper()
-	path := filepath.Join(jobsDir(stateDir, sessionID), "delegates.jsonl")
+	path := filepath.Join(jobmgr.JobsDir(stateDir, sessionID), "delegates.jsonl")
 	store, err := delegatestore.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -1485,9 +1486,9 @@ type delegateShellTree struct {
 	root       *Session
 	child      *Session
 	grandchild *Session
-	rootJM     *jobManager
-	childJM    *jobManager
-	grandJM    *jobManager
+	rootJM     *jobmgr.Manager
+	childJM    *jobmgr.Manager
+	grandJM    *jobmgr.Manager
 }
 
 func TestDelegateShell_ParentDelegateIDReplacesSyntheticParentJob(t *testing.T) {
@@ -1542,11 +1543,11 @@ func TestDelegateShell_CompletionAttentionReachesDirectOwner(t *testing.T) {
 
 	retryTree := newDelegateShellTree(t)
 	retryTree.child.sessionCtx = t.Context()
-	run, err := retryTree.childJM.newDelayedShell(shelltool.Request{Command: "true", Description: "retry direct owner arm"})
+	run, err := retryTree.childJM.NewDelayedShell(jobmgr.ShellSpec{Command: "true", Description: "retry direct owner arm"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := retryTree.childJM.commitDelayedShell(run); err != nil {
+	if err := retryTree.childJM.CommitDelayedShell(run); err != nil {
 		t.Fatal(err)
 	}
 	jobID := run.Rec.JobID
@@ -1560,14 +1561,14 @@ func TestDelegateShell_CompletionAttentionReachesDirectOwner(t *testing.T) {
 		return injected
 	}
 	code := 0
-	if err := retryTree.childJM.finalize(jobID, jobstore.StatusCompleted, "exit_zero", &code); !errors.Is(err, injected) {
+	if err := retryTree.childJM.Finalize(jobID, jobstore.StatusCompleted, "exit_zero", &code); !errors.Is(err, injected) {
 		t.Fatalf("first shell finalization error = %v, want %v", err, injected)
 	}
 	pendingRecord := loadStableShellRecord(t, retryTree.childJM, jobID)
 	if pendingRecord.NotifyState != jobstore.NotifyPending || pendingRecord.TerminalGen == "" {
 		t.Fatalf("failed shell arm = %+v, want pending with a terminal generation", pendingRecord)
 	}
-	pendingRun, _, _ := retryTree.childJM.recordForRead(jobID)
+	pendingRun, _, _ := retryTree.childJM.RecordForRead(jobID)
 	running := pendingRun != nil
 	retryTree.child.laneEvidenceMu.Lock()
 	jobs := retryTree.child.laneEvidenceJobs
@@ -1577,10 +1578,10 @@ func TestDelegateShell_CompletionAttentionReachesDirectOwner(t *testing.T) {
 	}
 	// The ancestor goes away after the owner arms the wake, before the
 	// manager forwards the acknowledgement. The direct owner stays live.
-	retryTree.childJM.testOnlyAfterStableAttentionArm = func(string) {
+	retryTree.childJM.SetTestHooks(jobmgr.TestHooks{AfterStableAttentionArm: func(string) {
 		lease := delegateLease{delegateID: "dlg_child", generation: 1}
-		retryTree.childJM.bindDelegateParent(retryTree.controller, lease.delegateID, retryTree.controller.shellAdmission(lease), nil, retryTree.child.stableJobBinding())
-	}
+		retryTree.childJM.BindDelegateParent(retryTree.controller, lease.delegateID, retryTree.controller.shellAdmission(lease), nil, retryTree.child.stableJobBinding())
+	}})
 	finishDelegateShell(t, retryTree.childJM, jobID)
 	retryStored := loadStableShellRecord(t, retryTree.childJM, jobID)
 	retryAttentionID := job.ShellAttentionID(jobID, pendingRecord.TerminalGen)
@@ -1663,8 +1664,8 @@ func TestDelegateShell_AncestorCannotControlWithoutDirectDelegateHandle(t *testi
 	tree := newDelegateShellTree(t)
 	rec := createDelegateShell(t, tree.grandJM, "direct edge only")
 	var signals atomic.Int32
-	run, _, _ := tree.grandJM.recordForRead(rec.JobID)
-	tree.grandJM.setShellSignal(run, func() { signals.Add(1) })
+	run, _, _ := tree.grandJM.RecordForRead(rec.JobID)
+	tree.grandJM.SetShellSignal(run, func() { signals.Add(1) })
 
 	if _, err := tree.root.stopNestedOrLocal(rec.JobID); err == nil || !strings.Contains(err.Error(), `direct delegate "dlg_child"`) {
 		t.Fatalf("ancestor stop error = %v, want direct delegate dlg_child guidance", err)
@@ -1684,10 +1685,10 @@ func TestDelegateShell_OutputStatusWatchAndStopRemainJobAddressed(t *testing.T) 
 	tree := newDelegateShellTree(t)
 	rec := createDelegateShell(t, tree.childJM, "job controls")
 	var signals atomic.Int32
-	run, _, _ := tree.childJM.recordForRead(rec.JobID)
-	tree.childJM.setShellSignal(run, func() { signals.Add(1) })
+	run, _, _ := tree.childJM.RecordForRead(rec.JobID)
+	tree.childJM.SetShellSignal(run, func() { signals.Add(1) })
 	output := run.Output
-	if _, err := tree.childJM.appendJobOutput(rec.JobID, output, []byte("stable shell output\n")); err != nil {
+	if _, err := tree.childJM.AppendJobOutput(rec.JobID, output, []byte("stable shell output\n")); err != nil {
 		t.Fatalf("append shell output: %v", err)
 	}
 
@@ -1707,7 +1708,7 @@ func TestDelegateShell_OutputStatusWatchAndStopRemainJobAddressed(t *testing.T) 
 	if err != nil || ownerJM != tree.childJM || ownerRec == nil {
 		t.Fatalf("job output route = manager %p record %+v err %v, want direct child manager", ownerJM, ownerRec, err)
 	}
-	text, _, _, err := ownerJM.readOutput(rec.JobID, 1024)
+	text, _, _, err := ownerJM.ReadOutput(rec.JobID, 1024)
 	if err != nil || text != "stable shell output\n" {
 		t.Fatalf("job output = %q, %v", text, err)
 	}
@@ -1736,17 +1737,17 @@ func TestDelegateShell_OutputStatusWatchAndStopRemainJobAddressed(t *testing.T) 
 func TestDelegateShell_RestartRepairsCompletionAttentionOnce(t *testing.T) {
 	tree := newDelegateShellTree(t)
 	rec := createDelegateShell(t, tree.childJM, "repair after restart")
-	run, _, _ := tree.childJM.recordForRead(rec.JobID)
+	run, _, _ := tree.childJM.RecordForRead(rec.JobID)
 	if err := run.Output.Close(); err != nil {
 		t.Fatalf("close crashed shell output: %v", err)
 	}
-	if err := tree.childJM.closeStoreOnly(); err != nil {
+	if err := tree.childJM.CloseStoreOnly(); err != nil {
 		t.Fatalf("close crashed shell store: %v", err)
 	}
 
 	plan := delegateShellRepairPlan{
 		delegateID:    "dlg_child",
-		storePath:     filepath.Join(jobsDir(tree.controller.stateDir, tree.child.ID()), "jobs.jsonl"),
+		storePath:     filepath.Join(jobmgr.JobsDir(tree.controller.stateDir, tree.child.ID()), "jobs.jsonl"),
 		runningJobIDs: []string{rec.JobID},
 	}
 	for i := range 2 {
@@ -1755,25 +1756,25 @@ func TestDelegateShell_RestartRepairsCompletionAttentionOnce(t *testing.T) {
 		}
 	}
 
-	restoredJM, err := newJobManagerNoSync(tree.controller.stateDir, tree.child.ID(), tree.child.enqueueJobNotificationAndNotify)
+	restoredJM, err := jobmgr.NewNoSync(tree.controller.stateDir, tree.child.ID(), tree.child.enqueueJobNotificationAndNotify)
 	if err != nil {
 		t.Fatalf("reopen child job manager: %v", err)
 	}
-	t.Cleanup(func() { _ = restoredJM.closeStoreOnly() })
-	restoredJM.watchTree = tree.controller
+	t.Cleanup(func() { _ = restoredJM.CloseStoreOnly() })
+	restoredJM.TestSetWatchTree(tree.controller)
 	tree.child.jobManager = restoredJM
 	bindDelegateActivity(tree.child, tree.controller, delegateLease{delegateID: "dlg_child", generation: 1})
-	if err := restoredJM.recoverForwardedTerminalEvents(); err != nil {
+	if err := restoredJM.RecoverForwardedTerminalEvents(); err != nil {
 		t.Fatalf("recover forwarded terminal shell: %v", err)
 	}
-	if err := restoredJM.armPendingTerminalNotifications(); err != nil {
+	if err := restoredJM.ArmPendingTerminalNotifications(); err != nil {
 		t.Fatalf("arm repaired shell completion: %v", err)
 	}
-	if err := restoredJM.recoverForwardedPendingNotifications(); err != nil {
+	if err := restoredJM.RecoverForwardedPendingNotifications(); err != nil {
 		t.Fatalf("recover forwarded shell attention: %v", err)
 	}
 
-	events, err := restoredJM.store.LoadEvents()
+	events, err := restoredJM.Store().LoadEvents()
 	if err != nil {
 		t.Fatalf("load repaired shell events: %v", err)
 	}
@@ -1812,23 +1813,30 @@ func TestDelegateShell_RestartRepairsCompletionAttentionOnce(t *testing.T) {
 
 func TestDelegateShell_ColdRestartRearmsExactCompletionAttention(t *testing.T) {
 	fixture := newColdDelegateFixture(t, "")
-	childJM, err := newJobManagerNoSync(fixture.stateDir, fixture.childID, nil)
+	childJM, err := jobmgr.NewNoSync(fixture.stateDir, fixture.childID, nil)
 	if err != nil {
 		t.Fatalf("open cold child job manager: %v", err)
 	}
-	childJM.parentDelegateID = fixture.delegateID
-	childJM.now = func() time.Time { return time.Unix(300, 0).UTC() }
-	rec, err := childJM.createShell(createShellOpts{Command: "true", Description: "cold shell attention"})
+	childJM.BindDelegateParent(nil, fixture.delegateID, nil, nil, nil)
+	childJM.SetTestHooks(jobmgr.TestHooks{Now: func() time.Time { return time.Unix(300, 0).UTC() }})
+	run, err := childJM.NewDelayedShell(jobmgr.ShellSpec{Command: "true", Description: "cold shell attention"})
+	if err == nil {
+		err = childJM.CommitDelayedShell(run)
+	}
+	var rec *jobstore.JobRecord
+	if run != nil {
+		rec = run.Rec
+	}
 	if err != nil {
-		_ = childJM.closeStoreOnly()
+		_ = childJM.CloseStoreOnly()
 		t.Fatalf("create cold stable shell: %v", err)
 	}
 	code := 0
-	if err := childJM.finalize(rec.JobID, jobstore.StatusCompleted, "exit_zero", &code); err != nil {
-		_ = childJM.closeStoreOnly()
+	if err := childJM.Finalize(rec.JobID, jobstore.StatusCompleted, "exit_zero", &code); err != nil {
+		_ = childJM.CloseStoreOnly()
 		t.Fatalf("finish cold stable shell: %v", err)
 	}
-	if err := childJM.closeStoreOnly(); err != nil {
+	if err := childJM.CloseStoreOnly(); err != nil {
 		t.Fatalf("close cold child job manager: %v", err)
 	}
 
@@ -1859,11 +1867,11 @@ func TestDelegateShell_ColdRestartRearmsExactCompletionAttention(t *testing.T) {
 	if _, err := root.DrainJobTree(context.Background()); err != nil {
 		t.Fatalf("drain cold shell attention: %v", err)
 	}
-	restoredJM, err := newJobManagerNoSync(fixture.stateDir, fixture.childID, nil)
+	restoredJM, err := jobmgr.NewNoSync(fixture.stateDir, fixture.childID, nil)
 	if err != nil {
 		t.Fatalf("reopen cold child job manager: %v", err)
 	}
-	t.Cleanup(func() { _ = restoredJM.closeStoreOnly() })
+	t.Cleanup(func() { _ = restoredJM.CloseStoreOnly() })
 	stored := loadStableShellRecord(t, restoredJM, rec.JobID)
 	attentionID := job.ShellAttentionID(rec.JobID, stored.TerminalGen)
 	sub := root.subagents.get(fixture.childID)
@@ -1896,16 +1904,18 @@ func newDelegateShellTree(t *testing.T) *delegateShellTree {
 	seedDelegateControllerRunning(t, controller, "dlg_child", "")
 	seedDelegateControllerRunning(t, controller, "dlg_grandchild", "dlg_child")
 
-	newManager := func(sessionID string) *jobManager {
-		jm, err := newJobManagerNoSync(controller.stateDir, sessionID, nil)
+	newManager := func(sessionID string) *jobmgr.Manager {
+		jm, err := jobmgr.NewNoSync(controller.stateDir, sessionID, nil)
 		if err != nil {
 			t.Fatalf("new job manager %s: %v", sessionID, err)
 		}
-		jm.now = func() time.Time { return time.Unix(100, 0).UTC() }
-		jm.newJobID = func(string) (string, error) {
-			return "job_" + strings.ReplaceAll(sessionID, "-", "_"), nil
-		}
-		jm.watchTree = controller
+		jm.SetTestHooks(jobmgr.TestHooks{
+			Now: func() time.Time { return time.Unix(100, 0).UTC() },
+			NewJobID: func(string) (string, error) {
+				return "job_" + strings.ReplaceAll(sessionID, "-", "_"), nil
+			},
+		})
+		jm.TestSetWatchTree(controller)
 		return jm
 	}
 	rootJM := newManager("root-session")
@@ -1913,16 +1923,19 @@ func newDelegateShellTree(t *testing.T) *delegateShellTree {
 	grandJM := newManager("child-dlg_grandchild")
 	root := &Session{
 		id: "root-session", stateDir: controller.stateDir, jobManager: rootJM,
+		sessionCtx:         t.Context(),
 		delegateController: controller, delegateRootSessionID: "root-session",
 		subagents: newSubagentManager(nil), state: SessionIdle,
 	}
 	child := &Session{
 		id: "child-dlg_child", stateDir: controller.stateDir, jobManager: childJM,
+		sessionCtx:         t.Context(),
 		delegateController: controller, delegateRootSessionID: "root-session", owningDelegateID: "dlg_child",
 		subagents: newSubagentManager(nil), state: SessionIdle,
 	}
 	grandchild := &Session{
 		id: "child-dlg_grandchild", stateDir: controller.stateDir, jobManager: grandJM,
+		sessionCtx:         t.Context(),
 		delegateController: controller, delegateRootSessionID: "root-session", owningDelegateID: "dlg_grandchild",
 		subagents: newSubagentManager(nil), state: SessionIdle,
 	}
@@ -1934,9 +1947,15 @@ func newDelegateShellTree(t *testing.T) *delegateShellTree {
 		session.attachTranscript(writer, nil)
 		t.Cleanup(func() { _ = session.closeAttachedTranscript() })
 	}
-	rootJM.enqueue = root.enqueueJobNotificationAndNotify
-	childJM.enqueue = child.enqueueJobNotificationAndNotify
-	grandJM.enqueue = grandchild.enqueueJobNotificationAndNotify
+	rootJM.SetTestHooks(jobmgr.TestHooks{WrapEnqueue: func(func(delivery.JobNotification)) func(delivery.JobNotification) {
+		return root.enqueueJobNotificationAndNotify
+	}})
+	childJM.SetTestHooks(jobmgr.TestHooks{WrapEnqueue: func(func(delivery.JobNotification)) func(delivery.JobNotification) {
+		return child.enqueueJobNotificationAndNotify
+	}})
+	grandJM.SetTestHooks(jobmgr.TestHooks{WrapEnqueue: func(func(delivery.JobNotification)) func(delivery.JobNotification) {
+		return grandchild.enqueueJobNotificationAndNotify
+	}})
 	root.subagents.track(&subagent{id: child.id, sess: child, status: SubagentRunning})
 	child.subagents.track(&subagent{id: grandchild.id, sess: grandchild, status: SubagentRunning})
 	controller.mu.Lock()
@@ -1952,38 +1971,37 @@ func newDelegateShellTree(t *testing.T) *delegateShellTree {
 		rootJM: rootJM, childJM: childJM, grandJM: grandJM,
 	}
 	t.Cleanup(func() {
-		for _, jm := range []*jobManager{grandJM, childJM, rootJM} {
-			jm.mu.Lock()
-			ids := make([]string, 0, jm.runs.Len())
-			for id := range jm.runs.All() {
+		for _, jm := range []*jobmgr.Manager{grandJM, childJM, rootJM} {
+			runs := jm.TestSnapshot().Runs
+			ids := make([]string, 0, len(runs))
+			for id := range runs {
 				ids = append(ids, id)
 			}
-			jm.mu.Unlock()
 			for _, id := range ids {
 				code := 0
-				_ = jm.finalize(id, jobstore.StatusCompleted, "test_cleanup", &code)
+				_ = jm.Finalize(id, jobstore.StatusCompleted, "test_cleanup", &code)
 			}
 		}
-		_ = grandJM.closeStoreOnly()
-		_ = childJM.closeStoreOnly()
-		_ = rootJM.closeStoreOnly()
+		_ = grandJM.CloseStoreOnly()
+		_ = childJM.CloseStoreOnly()
+		_ = rootJM.CloseStoreOnly()
 	})
 	return tree
 }
 
-func createDelegateShell(t *testing.T, jm *jobManager, description string) *jobstore.JobRecord {
+func createDelegateShell(t *testing.T, jm *jobmgr.Manager, description string) *jobstore.JobRecord {
 	t.Helper()
-	rec, err := jm.createShell(createShellOpts{Command: "sleep 30", Description: description})
+	rec, err := createTestShell(jm, createShellOpts{Command: "sleep 30", Description: description})
 	if err != nil {
 		t.Fatalf("create stable delegate shell: %v", err)
 	}
 	return rec
 }
 
-func finishDelegateShell(t *testing.T, jm *jobManager, jobID string) {
+func finishDelegateShell(t *testing.T, jm *jobmgr.Manager, jobID string) {
 	t.Helper()
 	code := 0
-	if err := jm.finalize(jobID, jobstore.StatusCompleted, "exit_zero", &code); err != nil {
+	if err := jm.Finalize(jobID, jobstore.StatusCompleted, "exit_zero", &code); err != nil {
 		t.Fatalf("finalize stable delegate shell: %v", err)
 	}
 }
@@ -2010,9 +2028,9 @@ func stableShellJobRow(rows []map[string]any, jobID string) map[string]any {
 	return nil
 }
 
-func loadStableShellRecord(t *testing.T, jm *jobManager, jobID string) *jobstore.JobRecord {
+func loadStableShellRecord(t *testing.T, jm *jobmgr.Manager, jobID string) *jobstore.JobRecord {
 	t.Helper()
-	rec, err := jm.loadStoredJob(jobID)
+	rec, err := jm.LoadStoredJob(jobID)
 	if err != nil {
 		t.Fatalf("load shell records: %v", err)
 	}

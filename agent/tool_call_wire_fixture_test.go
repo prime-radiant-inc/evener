@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"reflect"
 	"regexp"
 	"slices"
@@ -164,18 +165,16 @@ func toolWireWorkspace(t *testing.T) (string, *Session) {
 	// A command can outlast its foreground wait before it has printed anything
 	// on a loaded machine, so the wait ends only once there is output to record.
 	jm := s.jobManager
-	jm.shellBeforeBlockTimeoutDecision = func(*atomic.Bool) {
+	jm.SetTestHooks(jobmgr.TestHooks{ShellBeforeBlockTimeoutDecision: func(*atomic.Bool) {
 		testwait.Until(t, "output from the command whose foreground wait ended", func() bool {
-			jm.mu.Lock()
-			defer jm.mu.Unlock()
-			for _, run := range jm.runs.All() {
+			for _, run := range jm.TestSnapshot().Runs {
 				if run.Output.Len() > 0 {
 					return true
 				}
 			}
 			return false
 		})
-	}
+	}})
 	skillDir := filepath.Join(dir, "skills", "systematic-debugging")
 	s.skills.Catalog().Entries["systematic-debugging"] = skill.Descriptor{
 		CatalogName: "systematic-debugging",

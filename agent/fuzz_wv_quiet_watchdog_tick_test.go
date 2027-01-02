@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"testing"
 	"time"
 )
@@ -35,7 +36,7 @@ func FuzzWvQuietWatchdogTick(f *testing.F) {
 			// quietSequence to 2, so the fuzzed elapsed time below measures the
 			// repeat window from the first wake rather than from the activity.
 			if alreadyNotified {
-				seedAt := clock.Now().Add(delegateQuietWindow)
+				seedAt := clock.Now().Add(jobmgr.DelegateQuietWindow)
 				seed, err := controller.BeginQuietAttention(root, lease, seedAt)
 				if err != nil {
 					t.Fatalf("seed notified claim: %v", err)
@@ -46,7 +47,7 @@ func FuzzWvQuietWatchdogTick(f *testing.F) {
 				if err := controller.CompleteQuietAttention(seed, true); err != nil {
 					t.Fatalf("commit seed notified claim: %v", err)
 				}
-				clock.Advance(delegateQuietWindow)
+				clock.Advance(jobmgr.DelegateQuietWindow)
 			}
 			clock.Advance(elapsed)
 			claim, err := controller.BeginQuietAttention(root, lease, clock.Now())
@@ -72,7 +73,7 @@ func FuzzWvQuietWatchdogTick(f *testing.F) {
 		// Notification state no longer suppresses forever: a notified delegate
 		// re-fires after one further full window, so admission depends only on
 		// the elapsed quiet time from the active baseline.
-		wantClaim := elapsed >= delegateQuietWindow
+		wantClaim := elapsed >= jobmgr.DelegateQuietWindow
 		if (first != nil) != wantClaim {
 			t.Fatalf("quiet admission at %v with notified=%v: claim=%#v want=%v", elapsed, alreadyNotified, first, wantClaim)
 		}

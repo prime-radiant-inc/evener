@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,10 +44,10 @@ func TestSessionActivityPageBudgetEscapedRowsRemainReachable(t *testing.T) {
 				}
 				writePastDelegates(t, stateDir, root, descriptors...)
 			} else {
-				if err := os.MkdirAll(jobsDir(stateDir, root), 0o700); err != nil {
+				if err := os.MkdirAll(jobmgr.JobsDir(stateDir, root), 0o700); err != nil {
 					t.Fatal(err)
 				}
-				store, err := jobstore.Open(filepath.Join(jobsDir(stateDir, root), "jobs.jsonl"))
+				store, err := jobstore.Open(filepath.Join(jobmgr.JobsDir(stateDir, root), "jobs.jsonl"))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -191,7 +192,7 @@ func TestSessionActivityIntentDenseDelegateJournalPagesUnderTheColdBudget(t *tes
 	// must serve the folded line of the interrupted open generation. The id
 	// follows writePastDelegates's own rule for descriptor ids.
 	denseID := "dlg_" + strings.TrimPrefix(descriptors[total-1].ChildSessionID, "child")
-	path := filepath.Join(jobsDir(stateDir, root), "delegates.jsonl")
+	path := filepath.Join(jobmgr.JobsDir(stateDir, root), "delegates.jsonl")
 	existing, err := delegatestore.ReadEvents(path)
 	if err != nil {
 		t.Fatal(err)
@@ -477,7 +478,7 @@ func TestSessionActivityLargeProseKeepsEveryJobReachable(t *testing.T) {
 	stateDir := t.TempDir()
 	id := "largeprose"
 	savePastActivityMeta(t, stateDir, id, "Root")
-	dir := jobsDir(stateDir, id)
+	dir := jobmgr.JobsDir(stateDir, id)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -541,7 +542,7 @@ func TestSessionActivityMultiJournalRawInputBudget(t *testing.T) {
 		descriptor := stableToolDescriptor(s, id, "")
 		created = append(created, delegatestore.Event{Kind: delegatestore.EventDelegateCreated, DelegateID: id, TS: at, Created: &delegatestore.DelegateCreated{Descriptor: descriptor}})
 		savePastActivityMetaWithTreeRevision(t, s.stateDir, descriptor.ChildSessionID, "Child", s.ID(), 0)
-		dir := jobsDir(s.stateDir, descriptor.ChildSessionID)
+		dir := jobmgr.JobsDir(s.stateDir, descriptor.ChildSessionID)
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -708,7 +709,7 @@ func TestSessionActivityRetainedAncestryMakesBoundedProgress(t *testing.T) {
 	stateDir := t.TempDir()
 	rootID := "ancestryroot"
 	savePastActivityMeta(t, stateDir, rootID, "Root")
-	dir := jobsDir(stateDir, rootID)
+	dir := jobmgr.JobsDir(stateDir, rootID)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -983,7 +984,7 @@ func TestSessionActivityUnavailableBranchPreservesHealthyResources(t *testing.T)
 					}
 				}
 				if delegateID == "dlg_unavailable" {
-					badPath = filepath.Join(jobsDir(s.stateDir, ownerID), "jobs.jsonl")
+					badPath = filepath.Join(jobmgr.JobsDir(s.stateDir, ownerID), "jobs.jsonl")
 					var err error
 					intact, err = os.ReadFile(badPath)
 					if err != nil {
@@ -1077,7 +1078,7 @@ func TestSessionActivityFailedScansShareInputBudget(t *testing.T) {
 		} else {
 			// Two terminated malformed records exceed the shared four MiB
 			// allowance even though neither scan can accept a cursor.
-			if err := os.WriteFile(filepath.Join(jobsDir(s.stateDir, owner), "jobs.jsonl"), []byte(strings.Repeat(" ", 3<<20)+"{invalid}\n"), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(jobmgr.JobsDir(s.stateDir, owner), "jobs.jsonl"), []byte(strings.Repeat(" ", 3<<20)+"{invalid}\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -1115,7 +1116,7 @@ func TestSessionActivityUnavailableBranchInvalidatesWarmCounts(t *testing.T) {
 					t.Fatal(err)
 				}
 				if id == "dlg_unavailable" {
-					badPath = filepath.Join(jobsDir(s.stateDir, owner), "jobs.jsonl")
+					badPath = filepath.Join(jobmgr.JobsDir(s.stateDir, owner), "jobs.jsonl")
 				}
 			}
 			params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID()), Scope: appwire.SessionActivityScopeSubtree}
@@ -1159,7 +1160,7 @@ func TestSessionActivityCorruptRetainedSourceIsUnavailable(t *testing.T) {
 	stateDir := t.TempDir()
 	rootID := "corruptroot"
 	savePastActivityMeta(t, stateDir, rootID, "Root")
-	path := filepath.Join(jobsDir(stateDir, rootID), "delegates.jsonl")
+	path := filepath.Join(jobmgr.JobsDir(stateDir, rootID), "delegates.jsonl")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -1195,7 +1196,7 @@ func TestSessionActivityRecoverableSourceAccess(t *testing.T) {
 				switch resource {
 				case "delegates":
 					writePastDelegates(t, stateDir, id, pastStableDescriptor(id, "accesschild1", "one"), pastStableDescriptor(id, "accesschild2", "two"))
-					path = filepath.Join(jobsDir(stateDir, id), "delegates.jsonl")
+					path = filepath.Join(jobmgr.JobsDir(stateDir, id), "delegates.jsonl")
 					query = func() (int, error) {
 						page, err := LoadSessionActivityDelegates(t.Context(), stateDir, id, params)
 						if err == nil && params.Cursor == "" {
@@ -1205,7 +1206,7 @@ func TestSessionActivityRecoverableSourceAccess(t *testing.T) {
 					}
 				case "jobs":
 					writeActivityJobLogFast(t, stateDir, id, 2)
-					path = filepath.Join(jobsDir(stateDir, id), "jobs.jsonl")
+					path = filepath.Join(jobmgr.JobsDir(stateDir, id), "jobs.jsonl")
 					query = func() (int, error) {
 						page, err := LoadSessionActivityJobs(t.Context(), stateDir, id, params)
 						if err == nil && params.Cursor == "" {
@@ -1262,13 +1263,13 @@ func TestSessionActivityPermanentSourceFailuresStayDistinct(t *testing.T) {
 			}
 			switch resource {
 			case "delegates":
-				path = filepath.Join(jobsDir(dir, id), "delegates.jsonl")
+				path = filepath.Join(jobmgr.JobsDir(dir, id), "delegates.jsonl")
 				query = func() error {
 					_, err := LoadSessionActivityDelegates(t.Context(), dir, id, appwire.SessionActivityListParams{Ref: bucketref.RefFor("", id)})
 					return err
 				}
 			case "jobs":
-				path = filepath.Join(jobsDir(dir, id), "jobs.jsonl")
+				path = filepath.Join(jobmgr.JobsDir(dir, id), "jobs.jsonl")
 				query = func() error {
 					_, err := LoadSessionActivityJobs(t.Context(), dir, id, appwire.SessionActivityListParams{Ref: bucketref.RefFor("", id)})
 					return err
@@ -1307,7 +1308,7 @@ func TestSessionActivityRejectedTailCapturePublicRecovery(t *testing.T) {
 			id := "tailstaging"
 			savePastActivityMeta(t, dir, id, "Root")
 			params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", id)}
-			path := filepath.Join(jobsDir(dir, id), kind+".jsonl")
+			path := filepath.Join(jobmgr.JobsDir(dir, id), kind+".jsonl")
 			query := func() (int, error) {
 				page, err := LoadSessionActivityJobs(t.Context(), dir, id, params)
 				return len(page.Jobs), err
@@ -1448,7 +1449,7 @@ func TestSessionActivityPausedAppendRemainsRecoverable(t *testing.T) {
 			id := "pausedappend"
 			savePastActivityMeta(t, dir, id, "Root")
 			params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", id)}
-			path := filepath.Join(jobsDir(dir, id), kind+".jsonl")
+			path := filepath.Join(jobmgr.JobsDir(dir, id), kind+".jsonl")
 			var raw []byte
 			at := time.Unix(1_600_000_000, 0).UTC()
 			query := func() (int, string, appwire.SessionActivityPage, error) {
@@ -1528,22 +1529,22 @@ func adoptDescendant(parent, child *Session) {
 
 // journalJob appends a start record for jobID to jm's store, owned by owner and
 // parented to parentJobID.
-func journalJob(t *testing.T, jm *jobManager, jobID, ownerSessionID, parentJobID string, at time.Time) {
+func journalJob(t *testing.T, jm *jobmgr.Manager, jobID, ownerSessionID, parentJobID string, at time.Time) {
 	t.Helper()
-	if err := jm.store.Append(jobstore.Event{
+	if err := jm.Store().Append(jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: at, JobID: jobID, Type: jobstore.JobShell,
-		OwnerSessionID: ownerSessionID, VisibleToSession: jm.sessionID, ParentJobID: parentJobID, StartedAt: &at,
+		OwnerSessionID: ownerSessionID, VisibleToSession: jm.SessionID(), ParentJobID: parentJobID, StartedAt: &at,
 	}); err != nil {
 		t.Fatal(err)
 	}
 }
 
 // runLiveJob puts jobID in jm's running set with a signal counter.
-func runLiveJob(jm *jobManager, jobID, parentJobID string) *int {
+func runLiveJob(jm *jobmgr.Manager, jobID, parentJobID string) *int {
 	signals := new(int)
 	run := job.NewRun(&jobstore.JobRecord{JobID: jobID, Type: jobstore.JobShell, Status: jobstore.StatusRunning, ParentJobID: parentJobID}, nil, func() { *signals++ })
 	run.DurableStarted = true
-	jm.runs.Put(run)
+	jm.TestStageRun(run)
 	return signals
 }
 
@@ -1616,7 +1617,7 @@ func TestWalkDescendantJobsKeepsOneRowForAJobForwardedThroughSeveralLevels(t *te
 	grandchild := newSession(t)
 	adoptDescendant(root, child)
 	adoptDescendant(child, grandchild)
-	for _, jm := range []*jobManager{root.jobManager, child.jobManager, grandchild.jobManager} {
+	for _, jm := range []*jobmgr.Manager{root.jobManager, child.jobManager, grandchild.jobManager} {
 		journalJob(t, jm, "deep", grandchild.ID(), "delegate_job", agenttest.ClockStart())
 	}
 
@@ -1646,7 +1647,7 @@ func TestWalkDescendantJobsSurfacesOwnStoreFaultAndSkipsUnreadableDescendants(t 
 	unreadable := newSession(t)
 	adoptDescendant(root, unreadable)
 	journalJob(t, unreadable.jobManager, "unreadable_job", unreadable.ID(), "", agenttest.ClockStart())
-	if err := unreadable.jobManager.closeStoreOnly(); err != nil {
+	if err := unreadable.jobManager.CloseStoreOnly(); err != nil {
 		t.Fatal(err)
 	}
 	closed := newSession(t)
@@ -1666,7 +1667,7 @@ func TestWalkDescendantJobsSurfacesOwnStoreFaultAndSkipsUnreadableDescendants(t 
 		t.Fatalf("walk = %v of %d, %v; want the caller's job and the dead descendant's forwarded copy", listedJobIDs(jobs), total, err)
 	}
 
-	if err := root.jobManager.closeStoreOnly(); err != nil {
+	if err := root.jobManager.CloseStoreOnly(); err != nil {
 		t.Fatal(err)
 	}
 	if jobs, _, err := root.walkDescendantJobs(jobview.Filter{}); !errors.Is(err, jobstore.ErrStoreClosed) || jobs != nil {
@@ -1743,7 +1744,7 @@ func TestStopNestedOrLocalWithOwnerRuntimeGone(t *testing.T) {
 	s := newSession(t)
 	journalJob(t, s.jobManager, "finished_elsewhere", "gone_session", "parent_job", agenttest.ClockStart())
 	ended := agenttest.ClockStart()
-	if err := s.jobManager.store.Append(jobstore.Event{Kind: jobstore.EventJobFinished, TS: ended, JobID: "finished_elsewhere", Status: jobstore.StatusCompleted, EndedAt: &ended, TerminalGen: "tg"}); err != nil {
+	if err := s.jobManager.Store().Append(jobstore.Event{Kind: jobstore.EventJobFinished, TS: ended, JobID: "finished_elsewhere", Status: jobstore.StatusCompleted, EndedAt: &ended, TerminalGen: "tg"}); err != nil {
 		t.Fatal(err)
 	}
 	journalJob(t, s.jobManager, "running_elsewhere", "gone_session", "parent_job", agenttest.ClockStart())
@@ -1775,7 +1776,7 @@ func TestStopChildrenStopsReachableChildrenAndReportsTheRest(t *testing.T) {
 	journalJob(t, root.jobManager, "other_parent", root.ID(), "other_shell", at)
 	otherSignals := runLiveJob(root.jobManager, "other_parent", "other_shell")
 	journalJob(t, root.jobManager, "already_done", root.ID(), parent, at)
-	if err := root.jobManager.store.Append(jobstore.Event{Kind: jobstore.EventJobFinished, TS: at, JobID: "already_done", Status: jobstore.StatusCompleted, EndedAt: &at, TerminalGen: "tg"}); err != nil {
+	if err := root.jobManager.Store().Append(jobstore.Event{Kind: jobstore.EventJobFinished, TS: at, JobID: "already_done", Status: jobstore.StatusCompleted, EndedAt: &at, TerminalGen: "tg"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1789,11 +1790,11 @@ func TestStopChildrenStopsReachableChildrenAndReportsTheRest(t *testing.T) {
 	if *reachableSignals != 1 || *otherSignals != 0 {
 		t.Fatalf("signals reachable=%d other_parent=%d, want 1 and 0", *reachableSignals, *otherSignals)
 	}
-	if rec, err := root.jobManager.loadStoredJob("already_done"); err != nil || rec == nil || rec.Status != jobstore.StatusCompleted {
+	if rec, err := root.jobManager.LoadStoredJob("already_done"); err != nil || rec == nil || rec.Status != jobstore.StatusCompleted {
 		t.Fatalf("finished child = %+v, %v, want it left completed", rec, err)
 	}
 
-	if err := root.jobManager.closeStoreOnly(); err != nil {
+	if err := root.jobManager.CloseStoreOnly(); err != nil {
 		t.Fatal(err)
 	}
 	if stopped, err := root.stopChildren(parent); !errors.Is(err, jobstore.ErrStoreClosed) || stopped != nil {
@@ -1876,7 +1877,7 @@ func TestOwnerJobManagerForRoutesOnlyToTheLiveOwningChild(t *testing.T) {
 	at := agenttest.ClockStart()
 	journal := func(jobID, owner, parentJob, parentDelegate string) {
 		t.Helper()
-		if err := root.jobManager.store.Append(jobstore.Event{
+		if err := root.jobManager.Store().Append(jobstore.Event{
 			Kind: jobstore.EventJobStarted, TS: at, JobID: jobID, Type: jobstore.JobShell,
 			OwnerSessionID: owner, VisibleToSession: root.ID(), ParentJobID: parentJob, ParentDelegateID: parentDelegate, StartedAt: &at,
 		}); err != nil {
@@ -1887,7 +1888,7 @@ func TestOwnerJobManagerForRoutesOnlyToTheLiveOwningChild(t *testing.T) {
 		journalJob(t, child.jobManager, "job_"+child.ID(), child.ID(), "parent_job", at)
 		journal("job_"+child.ID(), child.ID(), "parent_job", "")
 	}
-	if err := storeClosed.jobManager.closeStoreOnly(); err != nil {
+	if err := storeClosed.jobManager.CloseStoreOnly(); err != nil {
 		t.Fatal(err)
 	}
 	journal("job_own", root.ID(), "parent_job", "")
@@ -1901,7 +1902,7 @@ func TestOwnerJobManagerForRoutesOnlyToTheLiveOwningChild(t *testing.T) {
 
 	for _, tc := range []struct {
 		jobID     string
-		wantOwner *jobManager
+		wantOwner *jobmgr.Manager
 		wantRec   bool
 	}{
 		{jobID: "job_" + live.ID(), wantOwner: live.jobManager, wantRec: true},
@@ -1921,7 +1922,7 @@ func TestOwnerJobManagerForRoutesOnlyToTheLiveOwningChild(t *testing.T) {
 		}
 	}
 
-	if err := root.jobManager.closeStoreOnly(); err != nil {
+	if err := root.jobManager.CloseStoreOnly(); err != nil {
 		t.Fatal(err)
 	}
 	if owner, rec := root.ownerJobManagerFor("job_" + live.ID()); owner != nil || rec != nil {
@@ -1943,7 +1944,7 @@ func TestStopDelegateSubtreeReachesThroughIdleChild(t *testing.T) {
 		t.Fatalf("stopped = %+v receipts = %d, want the grandchild job %s", stopped, len(receipts), jobID)
 	}
 	release()
-	if err := receipts[0].wait(); err != nil {
+	if err := receipts[0].Wait(); err != nil {
 		t.Fatalf("waiting for the grandchild stop: %v", err)
 	}
 }
@@ -1996,7 +1997,7 @@ func TestStopNestedOrLocalRefusesForwardedCopyOfDeeperJob(t *testing.T) {
 			adoptDescendant(root, child)
 			adoptDescendant(child, grandchild)
 			child.owningDelegateID = delegateID
-			for _, jm := range []*jobManager{root.jobManager, child.jobManager, grandchild.jobManager} {
+			for _, jm := range []*jobmgr.Manager{root.jobManager, child.jobManager, grandchild.jobManager} {
 				journalJob(t, jm, "deep", grandchild.ID(), "delegate_job", agenttest.ClockStart())
 			}
 			signals := runLiveJob(grandchild.jobManager, "deep", "delegate_job")

@@ -2,17 +2,20 @@ package agent
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/supervision/job"
-	"primeradiant.com/evener/agent/provenance"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 type createShellOpts struct {
@@ -21,94 +24,113 @@ type createShellOpts struct {
 	Description string
 }
 
-func (jm *jobManager) createShell(opts createShellOpts) (*jobstore.JobRecord, error) {
-	release, err := jm.beginRetirementMutation("job")
+func createTestShell(jm *jobmgr.Manager, opts createShellOpts) (*jobstore.JobRecord, error) {
+	run, err := jm.NewDelayedShell(jobmgr.ShellSpec{
+		Command:     opts.Command,
+		Intent:      opts.Intent,
+		Description: opts.Description,
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer release()
-	startedAt := jm.now()
-	jobID, outputPath, output, err := job.CreateOutput(jm.store, jm.dir, jm.sessionID, job.MaxOutputRetentionBytes, jm.newJobID, jm.createOutput)
-	if err != nil {
+	if err := jm.CommitDelayedShell(run); err != nil {
 		return nil, err
 	}
-	parentJobID, parentDelegateID, _ := jm.currentJobParent()
-	jobProvenance := jm.currentCausalProvenance()
-	rec := &jobstore.JobRecord{
-		JobID:            jobID,
-		Type:             jobstore.JobShell,
-		Status:           jobstore.StatusRunning,
-		Command:          opts.Command,
-		Intent:           opts.Intent,
-		Description:      opts.Description,
-		OwnerSessionID:   jm.sessionID,
-		VisibleToSession: jm.sessionID,
-		ParentJobID:      parentJobID,
-		ParentDelegateID: parentDelegateID,
-		StartedAt:        startedAt,
-		Phase:            jobview.PhaseProcessRunning,
-		LastActivity:     &startedAt,
-		OutputPath:       outputPath,
-		Provenance:       provenance.Clone(jobProvenance),
-	}
-	run := job.NewRun(rec, output, func() {})
-	run.DurableStarted = true
-
-	jm.mu.Lock()
-	if jm.closing {
-		jm.mu.Unlock()
-		_ = output.Close()
-		_ = jobstore.RemoveOutputArtifacts(outputPath)
-		return nil, errJobManagerClosing
-	}
-	started := job.StartedEvent(rec)
-	if err := jm.appendEvent(started); err != nil {
-		jm.mu.Unlock()
-		_ = output.Close()
-		_ = jobstore.RemoveOutputArtifacts(outputPath)
-		return nil, err
-	}
-	if err := jm.forwardLocked(started); err != nil {
-		_ = output.Close()
-		if terminalErr := job.AppendStartForwardFailure(rec, output, jm.now, jm.appendEvent); terminalErr != nil {
-			run.ForwardDisabled = true
-			jm.runs.Put(run)
-			jm.mu.Unlock()
-			go jm.shellFinalization(jobID, jobstore.StatusFailed, "forward_failed", nil).UntilDurable(jm.clock)
-			return nil, errors.Join(err, terminalErr)
-		}
-		jm.mu.Unlock()
-		return nil, errors.Join(errDelayedShellStartForwardFailed, err)
-	}
-	jm.runs.Put(run)
-	jm.mu.Unlock()
-	jm.emitJobStarted(started, run)
-	return rec, nil
+	return run.Rec.Clone(), nil
 }
 
-func runningJobByID(t *testing.T, jm *jobManager, jobID string) *job.Run {
+func runningJobByID(t *testing.T, jm *jobmgr.Manager, jobID string) *job.Run {
 	t.Helper()
-	run, _, err := jm.recordForRead(jobID)
+	run, _, err := jm.RecordForRead(jobID)
 	if err != nil || run == nil {
 		t.Fatalf("job %q is not running", jobID)
 	}
 	return run
 }
 
-func loadStoredJobs(jm *jobManager) (map[string]*jobstore.JobRecord, error) {
-	return jm.store.Load()
+func loadStoredJobs(jm *jobmgr.Manager) (map[string]*jobstore.JobRecord, error) {
+	return jm.Store().Load()
+}
+
+func loadJobStoreEvents(t *testing.T, jm *jobmgr.Manager) []jobstore.Event {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(jm.Dir(), "jobs.jsonl"))
+	if err != nil {
+		t.Fatalf("read jobs.jsonl: %v", err)
+	}
+	var evs []jobstore.Event
+	for line := range strings.SplitSeq(strings.TrimSpace(string(b)), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var e jobstore.Event
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			t.Fatalf("parse event %q: %v", line, err)
+		}
+		evs = append(evs, e)
+	}
+	return evs
+}
+
+func loadWatchSendRecord(t *testing.T, jm *jobmgr.Manager) jobstore.WatchSendRecord {
+	t.Helper()
+	rec, err := jm.Store().LoadWatchSends()
+	if err != nil {
+		t.Fatalf("LoadWatchSends: %v", err)
+	}
+	return rec
+}
+
+func waitForTestSignal(t *testing.T, ch <-chan struct{}, label string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", label)
+	}
+}
+
+func fireCommunicate(jm *jobmgr.Manager, message string) {
+	jm.OnSessionEvent(events.SessionEvent{
+		Kind:      events.EventCommunicate,
+		SessionID: jm.SessionID(),
+		Data:      events.CommunicateData{Message: message},
+	})
+}
+
+func restoredWatchSendPendingEvents(sessionID, watchedJobID, sendTo string, now time.Time) []jobstore.Event {
+	return []jobstore.Event{{
+		Kind: jobstore.EventWatchSendPending,
+		TS:   now,
+		WatchSend: &jobstore.WatchSendState{
+			Key: jobstore.WatchSendKey{
+				VisibleSessionID:        sessionID,
+				WatchTarget:             watchedJobID,
+				ResolvedWatchedIdentity: watchedJobID,
+				ResolvedSendTo:          sendTo,
+				WatchGeneration:         "watch_restore_generation",
+			},
+			DeliveryID:      "delivery_restore_pending",
+			UpdateSeq:       1,
+			Frame:           "restored observe\n\ndelivery_id: delivery_restore_pending",
+			TriggerIdentity: watchedJobID,
+			TriggerReason:   "output_match: ready",
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		},
+	}}
 }
 
 // shellDoneChannel returns the running job's done channel, which
 // armFinalizedJob closes only after the owner notification is enqueued, and
 // false when the job is no longer in the run registry.
-func shellDoneChannel(jm *jobManager, jobID string) (<-chan struct{}, bool) {
-	return jm.jobDone(jobID)
+func shellDoneChannel(jm *jobmgr.Manager, jobID string) (<-chan struct{}, bool) {
+	return jm.JobDone(jobID)
 }
 
 func s1cov_writeJobLog(t *testing.T, stateDir, sessID string, events ...jobstore.Event) string {
 	t.Helper()
-	dir := jobsDir(stateDir, sessID)
+	dir := jobmgr.JobsDir(stateDir, sessID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -164,10 +186,10 @@ func activityJobListLen(list *jobstore.List) int {
 
 // finishRunningTestJob completes a test shell through the real job-manager
 // finalization path and waits for its durable completion boundary.
-func finishRunningTestJob(t *testing.T, jm *jobManager, jobID string) {
+func finishRunningTestJob(t *testing.T, jm *jobmgr.Manager, jobID string) {
 	t.Helper()
 	code := 0
-	if err := jm.finalize(jobID, jobstore.StatusCompleted, "exit_zero", &code); err != nil {
+	if err := jm.Finalize(jobID, jobstore.StatusCompleted, "exit_zero", &code); err != nil {
 		t.Fatalf("finalize job %q: %v", jobID, err)
 	}
 }
@@ -217,4 +239,25 @@ func (e *scriptedShellExecutor) StreamCommand(_ context.Context, _ string, _ str
 			}
 		},
 	}, nil
+}
+
+func installWatchBelowValidation(t *testing.T, jm *jobmgr.Manager, a watch.Request) string {
+	t.Helper()
+	id, err := jm.TestInstallWatchBelowValidation(a)
+	if err != nil {
+		t.Fatalf("TestInstallWatchBelowValidation: %v", err)
+	}
+	return id
+}
+
+func onSessionEventKD(jm *jobmgr.Manager, kind events.EventKind, data events.EventData) {
+	jm.OnSessionEvent(events.SessionEvent{Kind: kind, SessionID: jm.SessionID(), Data: data})
+}
+
+func drainAndAccept(t *testing.T, s *Session) {
+	t.Helper()
+	if err := s.drainPendingWatchSends(context.Background()); err != nil {
+		t.Fatalf("drain: %v", err)
+	}
+	_ = s.acceptNotificationInput(context.Background(), "")
 }

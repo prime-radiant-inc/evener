@@ -1,22 +1,12 @@
 //go:build evenerfuzz
 
-package agent
+package jobmgr
 
 import (
 	"strings"
 	"testing"
 )
 
-// FuzzWvSelfInfluenceNotice drives selfInfluenceNotice — the breaker's pure
-// worker-facing wording seam that replaced the deleted validateWatchDeliveryLoop
-// create-time forbid (the runtime breaker now bounds self-delivery loops).
-//
-// Oracles (beyond never-panic):
-//   - determinism: the same inputs yield the same line;
-//   - empty exactly when not self-influenced;
-//   - every non-empty line is a single <system-reminder>-wrapped line;
-//   - truncated always wins the depth-less wording (no "~N" leaks);
-//   - a depth >= 2 line names the depth, shallower lines never do.
 func FuzzWvSelfInfluenceNotice(f *testing.F) {
 	f.Add(false, 0, false)
 	f.Add(true, 0, false)

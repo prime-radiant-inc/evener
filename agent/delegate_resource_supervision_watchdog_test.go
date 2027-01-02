@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"slices"
 	"strconv"
 	"strings"
@@ -228,11 +229,11 @@ func TestDelegateResourceSupervision_FatalNudgeRunStopsOwnedShell(t *testing.T) 
 	}
 	joinStarted := make(chan struct{})
 	var joinOnce sync.Once
-	sub.sess.jobManager.stopReceiptBeforeWait = func(jobID string) {
+	sub.sess.jobManager.SetTestHooks(jobmgr.TestHooks{StopReceiptBeforeWait: func(jobID string) {
 		if jobID == ownedShell.JobID {
 			joinOnce.Do(func() { close(joinStarted) })
 		}
-	}
+	}})
 	close(releaseFatalNudge)
 	select {
 	case <-joinStarted:
@@ -303,13 +304,9 @@ func TestDelegateResourceSupervision_FatalCleanupFailureIsObservable(t *testing.
 	ownedShell.Signal = func() { ownedShell.CloseDoneAbandoned() }
 	cleanupErr := "owned job " + ownedShell.Rec.JobID + " ended without durable completion"
 	jm := sub.sess.jobManager
-	jm.mu.Lock()
-	jm.runs.Put(ownedShell)
-	jm.mu.Unlock()
+	jm.TestStageRun(ownedShell)
 	t.Cleanup(func() {
-		jm.mu.Lock()
-		jm.runs.Remove(ownedShell.Rec.JobID)
-		jm.mu.Unlock()
+		jm.TestRemoveRun(ownedShell.Rec.JobID)
 	})
 	close(release)
 	waitForStableSupervisionRun(t, root, fixture.childID)
@@ -378,21 +375,21 @@ func TestDelegateResourceSupervision_RootCloseBeforeReceiptCaptureIsCleanupFailu
 		t.Fatalf("start close-abandon owned shell = %#v", ownedShell)
 	}
 	jm := sub.sess.jobManager
-	jm.closeGrace = closeGrace
+	jm.SetCloseGrace(closeGrace)
 	// Observe the child manager's own deadline arm on the same virtual time the
 	// fixture's sessions already use.
-	jm.clock = clk
+	jm.SetTestHooks(jobmgr.TestHooks{Clock: clk})
 	var closeErr error
 	var closeOnce sync.Once
-	jm.stopReceiptsAfterCapture = func() {
+	jm.SetTestHooks(jobmgr.TestHooks{StopReceiptsAfterCapture: func() {
 		closeOnce.Do(func() {
 			closeResult := make(chan error, 1)
 			go func() {
-				closeResult <- jm.closeRuntimeState(context.Background())
+				closeResult <- jm.CloseRuntimeState(context.Background())
 			}()
 			closeErr = clk.awaitCloseSettled(closeResult)
 		})
-	}
+	}})
 	close(release)
 	<-finalStatePublished
 	if closeErr == nil || !strings.Contains(closeErr.Error(), "timed out waiting for running jobs") {
@@ -469,13 +466,9 @@ func TestDelegateResourceSupervision_OrdinaryCleanupFailureIsObservable(t *testi
 	ownedShell.Signal = func() { ownedShell.CloseDoneAbandoned() }
 	cleanupErr := "owned job " + ownedShell.Rec.JobID + " ended without durable completion"
 	jm := sub.sess.jobManager
-	jm.mu.Lock()
-	jm.runs.Put(ownedShell)
-	jm.mu.Unlock()
+	jm.TestStageRun(ownedShell)
 	t.Cleanup(func() {
-		jm.mu.Lock()
-		jm.runs.Remove(ownedShell.Rec.JobID)
-		jm.mu.Unlock()
+		jm.TestRemoveRun(ownedShell.Rec.JobID)
 	})
 	close(release)
 	waitForStableSupervisionRun(t, root, fixture.childID)
@@ -571,11 +564,11 @@ func TestDelegateResourceSupervision_OrdinaryMissingTerminalCleanupPrecedesPacke
 	}
 	joinStarted := make(chan struct{})
 	var joinOnce sync.Once
-	sub.sess.jobManager.stopReceiptBeforeWait = func(jobID string) {
+	sub.sess.jobManager.SetTestHooks(jobmgr.TestHooks{StopReceiptBeforeWait: func(jobID string) {
 		if jobID == ownedShell.JobID {
 			joinOnce.Do(func() { close(joinStarted) })
 		}
-	}
+	}})
 	close(releaseInitialRequest)
 	<-executor.signalReturned
 	lateSteer := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "steer after ordinary settlement claim", 0)
@@ -828,12 +821,12 @@ func TestDelegateResourceSupervision_QuietWatchdogRepeatsEachWindowWhileSilent(t
 	// window, each under a fresh attention id so the durable fold keeps every
 	// repeat instead of replaying the first.
 	for i := uint64(1); i <= 3; i++ {
-		clock.Advance(delegateQuietWindow)
+		clock.Advance(jobmgr.DelegateQuietWindow)
 		if err := root.runDelegateQuietWatchdogTick(lease, clock.Now()); err != nil {
 			t.Fatalf("window %d tick: %v", i, err)
 		}
 		// A tick inside the same window must not add a second wake.
-		if err := root.runDelegateQuietWatchdogTick(lease, clock.Now().Add(delegateQuietWindow/2)); err != nil {
+		if err := root.runDelegateQuietWatchdogTick(lease, clock.Now().Add(jobmgr.DelegateQuietWindow/2)); err != nil {
 			t.Fatalf("window %d mid-window tick: %v", i, err)
 		}
 		got := pendingQuietAttention(t, root)
@@ -850,13 +843,13 @@ func TestDelegateResourceSupervision_QuietWatchdogRepeatsEachWindowWhileSilent(t
 	if err := controller.ReportActivity(lease, clock.Now()); err != nil {
 		t.Fatalf("ReportActivity: %v", err)
 	}
-	if err := root.runDelegateQuietWatchdogTick(lease, clock.Now().Add(delegateQuietWindow-time.Second)); err != nil {
+	if err := root.runDelegateQuietWatchdogTick(lease, clock.Now().Add(jobmgr.DelegateQuietWindow-time.Second)); err != nil {
 		t.Fatalf("post-activity pre-window tick: %v", err)
 	}
 	if got := pendingQuietAttention(t, root); len(got) != 3 {
 		t.Fatalf("post-activity pre-window attention = %#v, want 3", got)
 	}
-	clock.Advance(delegateQuietWindow)
+	clock.Advance(jobmgr.DelegateQuietWindow)
 	if err := root.runDelegateQuietWatchdogTick(lease, clock.Now()); err != nil {
 		t.Fatalf("post-activity window tick: %v", err)
 	}
@@ -895,9 +888,9 @@ func TestDelegateResourceSupervision_QuietWatchdogRepeatFramesNameTheMeasuredSil
 		// admitted tick ("32m"), which is what keeps a deferred or re-admitted
 		// claim re-minting identical content under one stretch identity.
 		if i == 3 {
-			clock.Advance(delegateQuietWindow + 2*time.Minute)
+			clock.Advance(jobmgr.DelegateQuietWindow + 2*time.Minute)
 		} else {
-			clock.Advance(delegateQuietWindow)
+			clock.Advance(jobmgr.DelegateQuietWindow)
 		}
 		if err := root.runDelegateQuietWatchdogTick(lease, clock.Now()); err != nil {
 			t.Fatalf("window %d tick: %v", i, err)
@@ -911,7 +904,7 @@ func TestDelegateResourceSupervision_QuietWatchdogRepeatFramesNameTheMeasuredSil
 			t.Fatalf("window %d attention id = %q, want %q", i, attentionID, want)
 		}
 		frame := fold.Content[attentionID].Text()
-		want := fmt.Sprintf("%dm", i*int(delegateQuietWindow/time.Minute))
+		want := fmt.Sprintf("%dm", i*int(jobmgr.DelegateQuietWindow/time.Minute))
 		if got := quietFrameSilence(t, frame); got != want {
 			t.Fatalf("window %d frame silence = %q, want the measured silence %q (frame %q)", i, got, want, frame)
 		}
@@ -928,7 +921,7 @@ func TestDelegateResourceSupervision_QuietWatchdogRepeatFramesNameTheMeasuredSil
 // that id forever.
 func TestDelegateResourceSupervision_QuietWatchdogDeferredClaimReadmitsIdenticalContent(t *testing.T) {
 	root, _, lease, clock := newStableQuietSupervisionHarness(t)
-	clock.Advance(delegateQuietWindow + 2*time.Minute)
+	clock.Advance(jobmgr.DelegateQuietWindow + 2*time.Minute)
 
 	// The receiver is mid-turn: the tick mints the stretch's first claim and
 	// drops it uncommitted, so nothing appends yet.
@@ -961,7 +954,7 @@ func TestDelegateResourceSupervision_QuietWatchdogDeferredClaimReadmitsIdentical
 	if want := delegateQuietAttentionIDForStretch(lease, 1); attentionID != want {
 		t.Fatalf("re-admitted attention id = %q, want %q", attentionID, want)
 	}
-	want := fmt.Sprintf("%dm", int(delegateQuietWindow/time.Minute))
+	want := fmt.Sprintf("%dm", int(jobmgr.DelegateQuietWindow/time.Minute))
 	if got := quietFrameSilence(t, fold.Content[attentionID].Text()); got != want {
 		t.Fatalf("re-admitted frame silence = %q, want the due-boundary silence %q", got, want)
 	}
@@ -1007,7 +1000,7 @@ func TestDelegateResourceSupervision_QuietWatchdogRearmsOnSteerActivity(t *testi
 	root, controller, lease, clock := quietSteerHarness(t)
 
 	// First wake at the window boundary.
-	clock.Advance(delegateQuietWindow)
+	clock.Advance(jobmgr.DelegateQuietWindow)
 	if err := root.runDelegateQuietWatchdogTick(lease, clock.Now()); err != nil {
 		t.Fatalf("first quiet tick: %v", err)
 	}
@@ -1018,7 +1011,7 @@ func TestDelegateResourceSupervision_QuietWatchdogRearmsOnSteerActivity(t *testi
 	// A steer persisted just before the next boundary is fresh parent-visible
 	// activity and must reset the cadence (the steer path advances activityAt
 	// directly rather than through ReportActivityPhase).
-	clock.Advance(delegateQuietWindow - time.Minute)
+	clock.Advance(jobmgr.DelegateQuietWindow - time.Minute)
 	persistQuietSteer(t, controller, lease, "late steer")
 	controller.mu.Lock()
 	activityAt := controller.live[lease.delegateID].activityAt
@@ -1040,7 +1033,7 @@ func TestDelegateResourceSupervision_QuietWatchdogRearmsOnSteerActivity(t *testi
 	if got := pendingQuietAttention(t, root); len(got) != 1 {
 		t.Fatalf("post-steer attention = %#v, want still 1", got)
 	}
-	clock.Advance(delegateQuietWindow - time.Minute)
+	clock.Advance(jobmgr.DelegateQuietWindow - time.Minute)
 	if err := root.runDelegateQuietWatchdogTick(lease, clock.Now()); err != nil {
 		t.Fatalf("post-steer window tick: %v", err)
 	}
@@ -1051,7 +1044,7 @@ func TestDelegateResourceSupervision_QuietWatchdogRearmsOnSteerActivity(t *testi
 
 func TestDelegateResourceSupervision_QuietWatchdogRetiresInFlightClaimOnSteer(t *testing.T) {
 	root, controller, lease, clock := quietSteerHarness(t)
-	clock.Advance(delegateQuietWindow)
+	clock.Advance(jobmgr.DelegateQuietWindow)
 	// The watchdog admits and durably appends its claim, but has not completed
 	// it yet — the append-then-complete window a racing steer can land in.
 	claim, err := controller.BeginQuietAttention(root, lease, clock.Now())
@@ -1080,7 +1073,7 @@ func TestDelegateResourceSupervision_QuietWatchdogRetiresInFlightClaimOnSteer(t 
 
 	// The next wake must append under a fresh id. Reusing the consumed id with
 	// the newer activity timestamp folds as permanent conflicting content.
-	clock.Advance(delegateQuietWindow)
+	clock.Advance(jobmgr.DelegateQuietWindow)
 	if err := root.runDelegateQuietWatchdogTick(lease, clock.Now()); err != nil {
 		t.Fatalf("post-steer wake: %v", err)
 	}
@@ -1095,7 +1088,7 @@ func TestDelegateResourceSupervision_QuietWatchdogArmsStaleDurableAttention(t *t
 	wake := make(chan struct{}, 4)
 	root.SetNotifyFunc(func() { wake <- struct{}{} })
 
-	clock.Advance(delegateQuietWindow)
+	clock.Advance(jobmgr.DelegateQuietWindow)
 	claim, err := controller.BeginQuietAttention(root, lease, clock.Now())
 	if err != nil {
 		t.Fatalf("BeginQuietAttention: %v", err)
@@ -1126,7 +1119,7 @@ func TestDelegateResourceSupervision_QuietWatchdogArmsStaleDurableAttention(t *t
 
 func TestDelegateResourceSupervision_QuietWatchdogRearmsOnEqualTimestampSteer(t *testing.T) {
 	root, controller, lease, clock := quietSteerHarness(t)
-	clock.Advance(delegateQuietWindow)
+	clock.Advance(jobmgr.DelegateQuietWindow)
 	if err := root.runDelegateQuietWatchdogTick(lease, clock.Now()); err != nil {
 		t.Fatalf("first quiet tick: %v", err)
 	}
@@ -1144,7 +1137,7 @@ func TestDelegateResourceSupervision_QuietWatchdogRearmsOnEqualTimestampSteer(t 
 	}
 
 	// The next window must deliver a distinct repeat rather than a replay.
-	clock.Advance(delegateQuietWindow)
+	clock.Advance(jobmgr.DelegateQuietWindow)
 	if err := root.runDelegateQuietWatchdogTick(lease, clock.Now()); err != nil {
 		t.Fatalf("post-steer window tick: %v", err)
 	}
@@ -1242,7 +1235,7 @@ func TestDelegateResourceSupervision_QuietAttentionAppendFailureRetriesSameIdent
 	controller.mu.Unlock()
 	injected := errors.New("injected nested quiet arm failure")
 	owner.cfg.testOnly.delegateAttentionArmFault = func() error { return injected }
-	nestedClock.Advance(delegateQuietWindow)
+	nestedClock.Advance(jobmgr.DelegateQuietWindow)
 	nestedLease := delegateLease{delegateID: "dlg_nested", generation: 1}
 	if err := owner.runDelegateQuietWatchdogTick(nestedLease, nestedClock.Now()); !errors.Is(err, injected) {
 		t.Fatalf("nested quiet arm error = %v, want %v", err, injected)
@@ -1310,7 +1303,7 @@ func TestDelegateControllerFinalizationDrainsAdmittedQuietAttention(t *testing.T
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			root, controller, lease, clock := newStableQuietSupervisionHarness(t)
-			clock.Advance(delegateQuietWindow)
+			clock.Advance(jobmgr.DelegateQuietWindow)
 			quiet, err := controller.BeginQuietAttention(root, lease, clock.Now())
 			if err != nil || quiet == nil {
 				t.Fatalf("BeginQuietAttention = %#v, %v", quiet, err)
@@ -1347,7 +1340,7 @@ func TestDelegateResourceSupervision_QuietAttentionFsyncPrecedesFinalization(t *
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			root, controller, lease, clock := newStableQuietSupervisionHarness(t)
-			clock.Advance(delegateQuietWindow)
+			clock.Advance(jobmgr.DelegateQuietWindow)
 			quiet, err := controller.BeginQuietAttention(root, lease, clock.Now())
 			if err != nil || quiet == nil {
 				t.Fatalf("BeginQuietAttention = %#v, %v", quiet, err)
@@ -1405,7 +1398,7 @@ func TestDelegateResourceSupervision_FinalizationRejectsLaterQuietAttention(t *t
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			root, controller, lease, clock := newStableQuietSupervisionHarness(t)
-			clock.Advance(delegateQuietWindow)
+			clock.Advance(jobmgr.DelegateQuietWindow)
 			finalization, continueRun, err := controller.BeginRunFinalization(lease, test.mode, nil)
 			if err != nil || continueRun || finalization == nil {
 				t.Fatalf("BeginRunFinalization = claim:%#v continue:%t err:%v", finalization, continueRun, err)
@@ -1420,7 +1413,7 @@ func TestDelegateResourceSupervision_FinalizationRejectsLaterQuietAttention(t *t
 
 func TestDelegateResourceSupervision_QuietAttentionClaimDrainsBeforeStopCompletion(t *testing.T) {
 	root, controller, lease, clock := newStableQuietSupervisionHarness(t)
-	clock.Advance(delegateQuietWindow)
+	clock.Advance(jobmgr.DelegateQuietWindow)
 	quiet, err := controller.BeginQuietAttention(root, lease, clock.Now())
 	if err != nil || quiet == nil {
 		t.Fatalf("BeginQuietAttention = %#v, %v", quiet, err)
@@ -1484,7 +1477,7 @@ func TestDelegateResourceSupervision_QuietAttentionClaimDrainsBeforeStopCompleti
 
 func TestDelegateControllerOrdinaryFinalizationAdoptsExactCoveringStop(t *testing.T) {
 	root, controller, lease, clock := newStableQuietSupervisionHarness(t)
-	clock.Advance(delegateQuietWindow)
+	clock.Advance(jobmgr.DelegateQuietWindow)
 	quiet, err := controller.BeginQuietAttention(root, lease, clock.Now())
 	if err != nil || quiet == nil {
 		t.Fatalf("BeginQuietAttention = %#v, %v", quiet, err)
@@ -1540,7 +1533,7 @@ func TestDelegateControllerOrdinaryFinalizationAdoptsExactCoveringStop(t *testin
 
 func TestDelegateControllerOrdinaryFinalizationRetainsModeWhenItPrecedesStop(t *testing.T) {
 	root, controller, lease, clock := newStableQuietSupervisionHarness(t)
-	clock.Advance(delegateQuietWindow)
+	clock.Advance(jobmgr.DelegateQuietWindow)
 	quiet, err := controller.BeginQuietAttention(root, lease, clock.Now())
 	if err != nil || quiet == nil {
 		t.Fatalf("BeginQuietAttention = %#v, %v", quiet, err)
@@ -1609,7 +1602,7 @@ func TestDelegateResourceSupervision_StopBeforeOrdinaryFinalizationDrainsQuietAt
 				live := root.delegateController.live[lease.delegateID]
 				activityAt := live.activityAt
 				root.delegateController.mu.Unlock()
-				quiet, err := root.delegateController.BeginQuietAttention(root, lease, activityAt.Add(delegateQuietWindow))
+				quiet, err := root.delegateController.BeginQuietAttention(root, lease, activityAt.Add(jobmgr.DelegateQuietWindow))
 				if err != nil || quiet == nil {
 					boundary <- boundaryResult{err: fmt.Errorf("BeginQuietAttention = %#v, %w", quiet, err)}
 					return

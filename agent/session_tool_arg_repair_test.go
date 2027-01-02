@@ -1337,7 +1337,7 @@ func TestRepairOrphanedToolResultsRetriesPendingCallerWatchSend(t *testing.T) {
 	jm := s.jobManager
 	const watchedJobID = "job_caller_watch"
 	appendForwardedChildCallerWatchSend(t, jm, s.ID(), watchedJobID)
-	if err := jm.restoreWatchSendPending(); err != nil {
+	if err := jm.TestRestoreWatchSendPending(); err != nil {
 		t.Fatalf("restore pending watch send: %v", err)
 	}
 	seedOrphanedToolCallHistory(t, s)

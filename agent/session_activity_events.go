@@ -8,7 +8,6 @@ import (
 	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delivery"
-	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -123,59 +122,6 @@ func (s *Session) emitWatchActivity(ctx context.Context, receiver string) bool {
 	return s.emitSessionActivityChangedBounded(ctx, receiver, appwire.SessionActivityResourceWatches)
 }
 
-func (jm *jobManager) noteWatchActivity(receiver string) {
-	if receiver == "" {
-		receiver = jm.sessionID
-	}
-	jm.watchActivityMu.Lock()
-	if jm.watchActivityReceivers == nil {
-		jm.watchActivityReceivers = make(map[string]struct{})
-	}
-	jm.watchActivityReceivers[receiver] = struct{}{}
-	jm.watchActivityMu.Unlock()
-}
-func (jm *jobManager) publishWatchActivity() {
-	jm.publishWatchActivityContext(delivery.NoBound{})
-}
-
-// publishWatchActivityContext flushes the receivers whose watch activity moved,
-// on the bound of the caller that caused the move. delivery.NoBound is the
-// ordinary path and keeps today's behavior exactly: the session's published
-// close budget when there is one, and no caller deadline otherwise.
-//
-// It exists because the flush is SYNCHRONOUS with the send that triggered it.
-// A close drain publishing a lost-result warning can take the last slot in a
-// full authoritative stream; the flush that follows then runs on the drain's
-// goroutine, and on the ordinary path it waits out the whole close cascade --
-// spending the budget the worktree removals need, after the warning itself was
-// already correctly bounded. Undelivered invalidations are simply not published;
-// the receiver's next ordinary event publishes them, exactly as before.
-func (jm *jobManager) publishWatchActivityContext(ctx context.Context) {
-	if jm == nil || jm.emitWatchActivity == nil {
-		return
-	}
-	for receiver := range jm.takeWatchActivity() {
-		if !jm.emitWatchActivity(ctx, receiver) {
-			// The bounded send expired with the receiver's invalidation still
-			// in it. Dropping it here is permanent: the set was cleared before
-			// the sends, so the next ordinary flush would see nothing pending
-			// and an open Watches view would stay stale until a manual
-			// refresh. Requeue instead; noteWatchActivity merges with any
-			// change recorded while this flush was running.
-			jm.noteWatchActivity(receiver)
-		}
-	}
-}
-
-// takeWatchActivity claims the receivers whose watch activity awaits a flush.
-func (jm *jobManager) takeWatchActivity() map[string]struct{} {
-	jm.watchActivityMu.Lock()
-	defer jm.watchActivityMu.Unlock()
-	receivers := jm.watchActivityReceivers
-	jm.watchActivityReceivers = nil
-	return receivers
-}
-
 // publishReleasedWatchActivity invalidates the receivers of the watches the
 // released runtimes held: only a live runtime proves a watch armed, so its
 // release changes what a read says. Call it once the controller no longer names
@@ -187,21 +133,9 @@ func (s *Session) publishReleasedWatchActivity(released ...*Session) {
 		if runtime == nil || runtime.jobManager == nil {
 			continue
 		}
-		maps.Copy(receivers, runtime.jobManager.claimReleasedWatchReceivers())
+		maps.Copy(receivers, runtime.jobManager.ClaimReleasedWatchReceivers())
 	}
 	for receiver := range receivers {
 		s.emitSessionActivityChanged(receiver, appwire.SessionActivityResourceWatches)
-	}
-}
-
-func (jm *jobManager) noteAcceptedWatchEvents(batch []jobstore.Event) {
-	for _, event := range batch {
-		if event.Kind == jobstore.EventWatchRegistered && event.Watch != nil {
-			receiver := ""
-			if config := event.Watch.Config; config != nil {
-				receiver = config.ReceiverSessionID
-			}
-			jm.noteWatchActivity(receiver)
-		}
 	}
 }

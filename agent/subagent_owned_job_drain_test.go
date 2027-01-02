@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"strings"
 	"sync"
 	"testing"
@@ -241,12 +242,10 @@ func newOwnedJobDrainFixtureWithParkedHook(t *testing.T, parked func(*Session, <
 	}
 }
 
-func liveOwnedShellJobID(t *testing.T, manager *jobManager) string {
+func liveOwnedShellJobID(t *testing.T, manager *jobmgr.Manager) string {
 	t.Helper()
-	manager.mu.Lock()
-	defer manager.mu.Unlock()
 	var shellJobID string
-	for jobID, run := range manager.runs.All() {
+	for jobID, run := range manager.TestSnapshot().Runs {
 		if run == nil || run.Rec == nil || run.Rec.Type != jobstore.JobShell {
 			continue
 		}
@@ -417,21 +416,19 @@ func TestSubagentDrainReturnHandoffNoPhantomTurnInFinalizationWindow(t *testing.
 		var releaseOnce sync.Once
 		t.Cleanup(func() { releaseOnce.Do(func() { close(releaseWindow) }) })
 		var pendingOnce, recheckOnce sync.Once
-		fixture.child.sess.jobManager.testOnlyAfterNotifyPendingAppend = func(string) {
+		fixture.child.sess.jobManager.SetTestHooks(jobmgr.TestHooks{AfterNotifyPendingAppend: func(string) {
 			pendingOnce.Do(func() {
 				close(windowHeld)
 				<-releaseWindow
 			})
-		}
-		fixture.child.sess.jobManager.mu.Lock()
-		fixture.child.sess.jobManager.testOnlyAfterRematerializeDurableLoad = func() {
+		}})
+		fixture.child.sess.jobManager.SetTestHooks(jobmgr.TestHooks{AfterRematerializeDurableLoad: func() {
 			select {
 			case <-windowHeld:
 				recheckOnce.Do(func() { close(recheckSawWindow) })
 			default:
 			}
-		}
-		fixture.child.sess.jobManager.mu.Unlock()
+		}})
 		go func() {
 			select {
 			case <-recheckSawWindow:
@@ -934,13 +931,13 @@ func TestIdleFatalGatedWatchSendDropsAndDoesNotPinDrain(t *testing.T) {
 		t.Fatalf("handle failed delegate notification: %v", err)
 	}
 
-	now := parent.jobManager.now()
+	now := parent.jobManager.Now()
 	for _, event := range restoredWatchSendPendingEvents(parent.ID(), "job_observed", result.DelegateID, now) {
-		if err := parent.jobManager.appendEvent(event); err != nil {
+		if err := parent.jobManager.Store().Append(event); err != nil {
 			t.Fatalf("append %s: %v", event.Kind, err)
 		}
 	}
-	if err := parent.jobManager.restoreWatchSendPending(); err != nil {
+	if err := parent.jobManager.TestRestoreWatchSendPending(); err != nil {
 		t.Fatalf("restore persisted watch send: %v", err)
 	}
 	if pending := loadWatchSendRecord(t, parent.jobManager).Pending; len(pending) != 1 {
@@ -988,7 +985,7 @@ func TestIdleFatalGatedWatchSendDropsAndDoesNotPinDrain(t *testing.T) {
 		<-drainDone
 		t.Fatal("DrainJobTree waited with an idle fatal-gated watch send still pending")
 	}
-	if parent.jobManager.hasPendingWatchSends() {
+	if parent.jobManager.HasPendingWatchSends() {
 		t.Fatal("fatal-gated watch send remained pending after drain")
 	}
 	if pending := loadWatchSendRecord(t, parent.jobManager).Pending; len(pending) != 0 {
@@ -1106,7 +1103,7 @@ func TestSubagentFatalDriveTurnStopsOwnedShellAndSuppressesRedrive(t *testing.T)
 	}
 	<-enteredFatalDrive
 	shellJobID := liveOwnedShellJobID(t, child.sess.jobManager)
-	shellDone, _ := child.sess.jobManager.jobDone(shellJobID)
+	shellDone, _ := child.sess.jobManager.JobDone(shellJobID)
 	releaseFatalDriveOnce.Do(func() { close(releaseFatalDrive) })
 	select {
 	case <-env.signaled:
@@ -1212,12 +1209,12 @@ func parkStableAttentionFinalization(ctx context.Context, t *testing.T, child *s
 	releaseParked := make(chan struct{})
 	postWakeTool := make(chan struct{})
 	var attentionArmedOnce, releaseOnce, postWakeOnce sync.Once
-	child.sess.jobManager.testOnlyAfterStableAttentionArm = func(string) {
+	child.sess.jobManager.SetTestHooks(jobmgr.TestHooks{AfterStableAttentionArm: func(string) {
 		attentionArmedOnce.Do(func() {
 			close(attentionArmed)
 			<-releaseParked
 		})
-	}
+	}})
 	updateSessionTestConfig(child.sess, func(testCfg *testConfig) {
 		testCfg.execToolCheckpoint = func(name string) {
 			if name == "after_execute" {
@@ -1302,7 +1299,7 @@ func (f *ownedJobDrainFixture) requireHandledResult(t *testing.T, wantRequests i
 		t.Fatalf("child terminal state = %s, result %q; want completed with result %q", status, result, wantResult)
 	}
 
-	stored, _, _, err := f.child.sess.jobManager.readOutput(f.shellJobID, shellInlineOutputBytes)
+	stored, _, _, err := f.child.sess.jobManager.ReadOutput(f.shellJobID, shellInlineOutputBytes)
 	if err != nil {
 		t.Fatalf("read child-owned shell output: %v", err)
 	}
@@ -1346,7 +1343,7 @@ func TestSubagentRunDrainsOwnedShellBeforeFinalizingDelegate(t *testing.T) {
 	if !running || status != SubagentRunning {
 		t.Fatalf("child state while owned shell runs = running %v, status %s; want true/running", running, status)
 	}
-	ownedShell, _, _ := fixture.child.sess.jobManager.recordForRead(fixture.shellJobID)
+	ownedShell, _, _ := fixture.child.sess.jobManager.RecordForRead(fixture.shellJobID)
 	if ownedShell == nil {
 		t.Fatalf("child-owned shell %s was finalized before the stable delegate drain", fixture.shellJobID)
 	}
@@ -1480,7 +1477,7 @@ func TestSubagentFinalizationDrainReenqueueRaceDeterministic(t *testing.T) {
 	windowResult := make(chan windowSnapshot, 1)
 
 	var hookOnce sync.Once
-	fixture.child.sess.jobManager.testOnlyAfterNotifyPendingAppend = func(jobID string) {
+	fixture.child.sess.jobManager.SetTestHooks(jobmgr.TestHooks{AfterNotifyPendingAppend: func(jobID string) {
 		hookOnce.Do(func() {
 			// We are now inside armFinalizedJob, AFTER the NotifyPending event was
 			// appended and the terminal marked notification-pending, but BEFORE
@@ -1508,7 +1505,7 @@ func TestSubagentFinalizationDrainReenqueueRaceDeterministic(t *testing.T) {
 			// NotifyDelivered transition cannot race back in and mask the leak.
 			<-hookRelease
 		})
-	}
+	}})
 
 	// Release the owned shell so it completes and armFinalizedJob enters the window.
 	fixture.env.releaseJob()
@@ -1564,12 +1561,12 @@ func TestSubagentFinalizationRematerializeLoadSnapshotStraddle(t *testing.T) {
 	var windowReleaseOnce sync.Once
 	t.Cleanup(func() { windowReleaseOnce.Do(func() { close(windowRelease) }) })
 	var windowOnce sync.Once
-	jm.testOnlyAfterNotifyPendingAppend = func(string) {
+	jm.SetTestHooks(jobmgr.TestHooks{AfterNotifyPendingAppend: func(string) {
 		windowOnce.Do(func() {
 			close(windowOpen)
 			<-windowRelease
 		})
-	}
+	}})
 
 	loaded := make(chan struct{})
 	loadRelease := make(chan struct{})
@@ -1586,14 +1583,12 @@ func TestSubagentFinalizationRematerializeLoadSnapshotStraddle(t *testing.T) {
 		t.Fatal("after-notify-pending hook did not fire during owned shell finalization")
 	}
 
-	jm.mu.Lock()
-	jm.testOnlyAfterRematerializeDurableLoad = func() {
+	jm.SetTestHooks(jobmgr.TestHooks{AfterRematerializeDurableLoad: func() {
 		loadOnce.Do(func() {
 			close(loaded)
 			<-loadRelease
 		})
-	}
-	jm.mu.Unlock()
+	}})
 
 	// Start a rematerialize pass and park it on its already-loaded durable
 	// snapshot, which still shows the shell record NotifyPending.
@@ -1638,11 +1633,11 @@ func TestSubagentFinalizationRematerializeLoadSnapshotStraddle(t *testing.T) {
 // shell's finalization: the run has left the run registry (which happens strictly
 // after the stable path appends NotifyDelivered) and the durable record reads
 // NotifyDelivered.
-func waitForOwnedShellFinalized(t *testing.T, jm *jobManager, jobID string) {
+func waitForOwnedShellFinalized(t *testing.T, jm *jobmgr.Manager, jobID string) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		run, _, _ := jm.recordForRead(jobID)
+		run, _, _ := jm.RecordForRead(jobID)
 		live := run != nil
 		if !live {
 			break
@@ -1652,7 +1647,7 @@ func waitForOwnedShellFinalized(t *testing.T, jm *jobManager, jobID string) {
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
-	rec, err := jm.loadStoredJob(jobID)
+	rec, err := jm.LoadStoredJob(jobID)
 	if err != nil {
 		t.Fatalf("load job store after finalization: %v", err)
 	}

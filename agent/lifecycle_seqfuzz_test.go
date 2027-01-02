@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"runtime"
 	"strconv"
 	"strings"
@@ -82,7 +83,7 @@ import (
 //     closing done) and then DRAINING the notification rail: with a nil notifyFunc
 //     nothing else consumes the owner notification, so drainJobNotificationTurns
 //     runs an EntryNotification turn to surface it exactly once. The quiet-watchdog
-//     ticker runs on the SAME injected clock (jm.clock.NewTicker), so it cannot fire
+//     ticker runs on the SAME injected clock (jm.Clock().NewTicker), so it cannot fire
 //     on wall time and is stopped at finalize; its firing is covered deterministically
 //     by the dedicated TestLifecycleBackgroundDelegateWatchdogFires (a gated child +
 //     BlockUntil handshake + advance past the quiet window).
@@ -769,7 +770,7 @@ func checkLifecycleOracles(sess *Session, m *lifecycleModel, op opRecord, art li
 	// jobs are checked, so eviction is not a violation; a reappearing-changed
 	// record is.
 	if jm := sess.jobManager; jm != nil {
-		for _, rec := range jm.listing().List(jobview.Filter{}) {
+		for _, rec := range jm.Listing().List(jobview.Filter{}) {
 			if prev, seen := m.terminalJobs[rec.JobID]; seen {
 				if !rec.Status.IsTerminal() {
 					return lifecycleFailure(promoter.Invariant, art, step,
@@ -817,10 +818,10 @@ func checkJobsQuiesced(sess *Session, art lifecycleArtifact, step int) *promoter
 	if jm == nil {
 		return nil
 	}
-	if running := jm.runningJobIDs(); len(running) != 0 {
+	if running := jm.RunningJobIDs(); len(running) != 0 {
 		return lifecycleFailure(promoter.Invariant, art, step, fmt.Sprintf("background-job-not-quiesced:%d-running", len(running)))
 	}
-	for _, rec := range jm.listing().List(jobview.Filter{}) {
+	for _, rec := range jm.Listing().List(jobview.Filter{}) {
 		if !rec.Status.IsTerminal() {
 			return lifecycleFailure(promoter.Invariant, art, step, "job-nonterminal-after-quiesce:"+string(rec.Status))
 		}
@@ -899,11 +900,10 @@ func drainJobNotificationTurns(sess *Session) {
 }
 
 // runningJobDones snapshots the done channel of every currently-running job.
-func runningJobDones(jm *jobManager) []<-chan struct{} {
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	out := make([]<-chan struct{}, 0, jm.runs.Len())
-	for _, run := range jm.runs.All() {
+func runningJobDones(jm *jobmgr.Manager) []<-chan struct{} {
+	runs := jm.TestSnapshot().Runs
+	out := make([]<-chan struct{}, 0, len(runs))
+	for _, run := range runs {
 		out = append(out, run.Done())
 	}
 	return out

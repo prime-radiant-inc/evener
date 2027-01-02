@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/activitybound"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
@@ -53,8 +54,8 @@ func jobListTool(s *Session, args map[string]any, maxChars int) (any, error) {
 		Offset:        filter.Offset,
 		Total:         total,
 		TurnSlots:     turnSlotOccupancyOf(s),
-		Watches:       jm.liveWatchSummaries(),
-		RecentWatches: jm.recentWatchSummaries(),
+		Watches:       jm.LiveWatchSummaries(),
+		RecentWatches: jm.RecentWatchSummaries(),
 	}
 	// Surface the allowance only when some legal grant lets a child delegate;
 	// otherwise it is a no-op knob (mirrors eliding the delegate schema param).
@@ -64,7 +65,7 @@ func jobListTool(s *Session, args map[string]any, maxChars int) (any, error) {
 	return tool.StateResult{Output: formatJobList(result, maxChars), State: result}, nil
 }
 
-func stableJobListCandidates(s *Session, jm *jobManager, filter jobview.Filter, now time.Time) ([]jobListEntry, error) {
+func stableJobListCandidates(s *Session, jm *jobmgr.Manager, filter jobview.Filter, now time.Time) ([]jobListEntry, error) {
 	shellFilter := filter
 	if shellFilter.Type == "" {
 		shellFilter.Type = jobstore.JobShell
@@ -92,7 +93,7 @@ func stableJobListCandidates(s *Session, jm *jobManager, filter jobview.Filter, 
 			shellItems = append(shellItems, row)
 		}
 	} else {
-		records, _, err := jm.listing().ListPage(shellFilter)
+		records, _, err := jm.Listing().ListPage(shellFilter)
 		if err != nil {
 			return nil, err
 		}

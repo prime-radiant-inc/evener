@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"slices"
 
 	"primeradiant.com/evener/agent/activitybound"
@@ -106,7 +107,7 @@ func (read *sessionActivityRead) prepareSources(ctx context.Context, walk *activ
 // only when this call opens the fold.
 func (read *sessionActivityRead) advanceJobs(ctx context.Context, owner string, admission uint64) (bool, error) {
 	index := read.index.JobSource(owner, admission)
-	path := filepath.Join(jobsDir(read.stateDir, owner), "jobs.jsonl")
+	path := filepath.Join(jobmgr.JobsDir(read.stateDir, owner), "jobs.jsonl")
 	version := read.index.revision.Load()
 	if read.bytes <= 128 {
 		return false, nil
@@ -161,7 +162,7 @@ func (read *sessionActivityRead) advanceJobs(ctx context.Context, owner string, 
 		}
 		reserved = true
 	}
-	return index.Fold(ctx, owner, version, &read.budget, reserved, watchHistoryCap)
+	return index.Fold(ctx, owner, version, &read.budget, reserved, jobmgr.WatchHistoryCap)
 }
 
 // latestAdmission is the newest delegate admission this read can see. The caller
@@ -288,7 +289,7 @@ func (read *sessionActivityRead) jobsPage(ctx context.Context, params appwire.Se
 		var row appwire.JobActivityJob
 		var live bool
 		if runtime := read.runtime(owner); runtime != nil && runtime.jobManager != nil {
-			row, live = runtime.jobManager.observeRunningJob(key.ID, ownerRef)
+			row, live = runtime.jobManager.ObserveRunningJob(key.ID, ownerRef)
 		}
 		if !live {
 			row = jobview.ActivityJob(record, ownerRef)

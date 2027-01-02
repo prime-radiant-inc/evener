@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	watchpkg "primeradiant.com/evener/agent/internal/supervision/watch"
 
 	agentevent "primeradiant.com/evener/agent/events"
@@ -49,7 +50,7 @@ func repairStableShellAttentionForBootstrap(c *delegateTreeController) error {
 		targets = append(targets, stableShellAttentionBootstrapTarget{
 			delegateID: delegateID,
 			descriptor: descriptor,
-			storePath:  filepath.Join(jobsDir(stateDir, descriptor.ChildSessionID), "jobs.jsonl"),
+			storePath:  filepath.Join(jobmgr.JobsDir(stateDir, descriptor.ChildSessionID), "jobs.jsonl"),
 		})
 	}
 	c.mu.Unlock()
@@ -330,10 +331,10 @@ func repairDelegateShells(store *jobstore.Store, plan delegateShellRepairPlan, n
 	// Any frame this generation ever persisted means the watch already spoke,
 	// including a first output-match frame still pending after the crash. The
 	// terminal loop below must not synthesize an end notice for such a
-	// generation: the notice shares the frame's key and first UpdateSeq, so
+	// Generation: the notice shares the frame's key and first UpdateSeq, so
 	// FoldWatchSends would replace the matched output with a claim that the
 	// condition never matched.
-	spoke := watchGenerationsThatSpoke(sends)
+	spoke := jobmgr.WatchGenerationsThatSpoke(sends)
 
 	runningIDs := append([]string(nil), plan.runningJobIDs...)
 	slices.Sort(runningIDs)
@@ -476,7 +477,7 @@ func repairDelegateShells(store *jobstore.Store, plan delegateShellRepairPlan, n
 // receiver's cancellation notice; clearing it here would drop that notice
 // permanently (#5834 review).
 func recoveredTerminalSendWatchClearEvents(watches map[string]*jobstore.WatchRecord, jobID string, ts time.Time) []jobstore.Event {
-	return watchClearEventsForRecords(watches, ts, "auto_removed_terminal", func(watch *jobstore.WatchRecord) bool {
+	return jobmgr.WatchClearEventsForRecords(watches, ts, "auto_removed_terminal", func(watch *jobstore.WatchRecord) bool {
 		return watch.Target == jobID && watch.SendTo != ""
 	})
 }
@@ -488,7 +489,7 @@ func recoveredTerminalSendWatchClearEvents(watches map[string]*jobstore.WatchRec
 // frame, and a generation that never did gets one frame saying the condition
 // can no longer match. Every routable watch is cleared either way. A watch that
 // cannot be routed is left active for the child's restore path.
-func watchEndNoticeEvents(watches map[string]*jobstore.WatchRecord, record *jobstore.JobRecord, spoke map[watchFrameOrigin]bool, now time.Time) []jobstore.Event {
+func watchEndNoticeEvents(watches map[string]*jobstore.WatchRecord, record *jobstore.JobRecord, spoke map[jobmgr.WatchFrameOrigin]bool, now time.Time) []jobstore.Event {
 	var watchIDs []string
 	for watchID, watch := range watches {
 		if watch == nil || !watch.Active || watch.SendTo == "" || watch.Generation == "" ||
@@ -501,12 +502,12 @@ func watchEndNoticeEvents(watches map[string]*jobstore.WatchRecord, record *jobs
 	var events []jobstore.Event
 	for _, watchID := range watchIDs {
 		watch := watches[watchID]
-		resolved, err := resolveWatchSendTarget(watch.SendTo, record.JobID)
+		resolved, err := jobmgr.ResolveWatchSendTarget(watch.SendTo, record.JobID)
 		if err != nil {
 			continue
 		}
-		if !spoke[watchFrameOrigin{watchID: watch.WatchID, generation: watch.Generation}] {
-			trigger := watchEndedUnfiredMessage(watch.Target, record.Status, record.Reason, record.OutputBytes)
+		if !spoke[jobmgr.WatchFrameOrigin{WatchID: watch.WatchID, Generation: watch.Generation}] {
+			trigger := jobmgr.WatchEndedUnfiredMessage(watch.Target, record.Status, record.Reason, record.OutputBytes)
 			deliveryID := jobstore.NewWatchSendDeliveryID()
 			ev := agentevent.SessionEvent{SessionID: watch.VisibleSessionID}
 			state := jobstore.WatchSendState{
@@ -533,7 +534,7 @@ func watchEndNoticeEvents(watches map[string]*jobstore.WatchRecord, record *jobs
 			}
 			events = append(events, jobstore.Event{Kind: jobstore.EventWatchSendPending, TS: now, WatchSend: &state})
 		}
-		events = append(events, watchClearEventsForRecords(watches, now, "auto_removed_terminal", func(candidate *jobstore.WatchRecord) bool {
+		events = append(events, jobmgr.WatchClearEventsForRecords(watches, now, "auto_removed_terminal", func(candidate *jobstore.WatchRecord) bool {
 			return candidate == watch
 		})...)
 	}

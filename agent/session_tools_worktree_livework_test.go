@@ -6,12 +6,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/shelltool"
-	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 // Task 20: real liveWorkUnder plumbing (spec §5 remove step 4, §7
@@ -81,7 +81,7 @@ func TestWorktreeRemove_LiveWorkGuardRefusesRealBackgroundShellJob(t *testing.T)
 	}
 
 	// Stop the job; once it has left jm.running, remove proceeds.
-	if _, err := r.s.jobManager.stop(shellRes.JobID); err != nil {
+	if _, err := r.s.jobManager.Stop(shellRes.JobID); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
 	waitForShellDone(t, r.s.jobManager, shellRes.JobID)
@@ -173,7 +173,7 @@ func TestWorktreeRemove_LiveWorkGuardIgnoresUnrelatedWork(t *testing.T) {
 		t.Fatalf("shell result = %+v, want a running background job", shellRes)
 	}
 	t.Cleanup(func() {
-		_, _ = r.s.jobManager.stop(shellRes.JobID)
+		_, _ = r.s.jobManager.Stop(shellRes.JobID)
 	})
 	if siblingPath != env.WorkingDirectory() {
 		t.Fatalf("sibling lane path mismatch: %q vs %q", siblingPath, env.WorkingDirectory())
@@ -399,7 +399,7 @@ func TestWorktreeRemove_RunningBlocker_NoDisposeHint(t *testing.T) {
 	if shellRes.JobID == "" || !shellRes.RunningInBackground {
 		t.Fatalf("shell result = %+v, want a running background job", shellRes)
 	}
-	t.Cleanup(func() { _, _ = r.s.jobManager.stop(shellRes.JobID) })
+	t.Cleanup(func() { _, _ = r.s.jobManager.Stop(shellRes.JobID) })
 	if _, err := r.exitOp(t); err != nil {
 		t.Fatalf("exit: %v", err)
 	}
@@ -508,24 +508,7 @@ func newSharedRetainedLane(t *testing.T) (*wtRepo, string, *Session, string) {
 func TestWorktreeRemove_RetainedIdleSharedDelegate_ArmedWatchRefusesRetirement(t *testing.T) {
 	t.Parallel()
 	r, path, child, delegateID := newSharedRetainedLane(t)
-	key := watchKey{
-		VisibleSessionID:   r.s.id,
-		Target:             "job_source",
-		SendTo:             watch.StableReceiverTarget,
-		ReceiverSessionID:  child.id,
-		ReceiverDelegateID: delegateID,
-	}
-	cfg := &watchConfig{
-		watchID:            "w1",
-		target:             "job_source",
-		send:               &watch.Send{To: watch.StableReceiverTarget},
-		receiverSessionID:  child.id,
-		receiverDelegateID: delegateID,
-		stableReceiver:     true,
-	}
-	r.s.jobManager.mu.Lock()
-	r.s.jobManager.watches.Put(key, cfg)
-	r.s.jobManager.mu.Unlock()
+	r.s.jobManager.TestSeedWatchForDelegate("w1", r.s.id, "", "job_source", child.id, delegateID, time.Time{})
 
 	if _, err := r.removeOp(t, map[string]any{"name": "lane", "force": true}); err == nil {
 		t.Fatal("remove retired a shared-workspace child that was the target of an armed watch")
@@ -541,9 +524,7 @@ func TestWorktreeRemove_RetainedIdleSharedDelegate_ArmedWatchRefusesRetirement(t
 		t.Fatal("watched shared-workspace child had its resumability closed")
 	}
 
-	r.s.jobManager.mu.Lock()
-	r.s.jobManager.watches.Remove(key)
-	r.s.jobManager.mu.Unlock()
+	r.s.jobManager.TestRemoveWatch("w1")
 	if _, err := r.removeOp(t, map[string]any{"name": "lane", "force": true}); err != nil {
 		t.Fatalf("remove after clearing the watch: %v", err)
 	}
@@ -685,7 +666,7 @@ func TestWorktreeSweep_Sweep1_SkipsLiveRealBackgroundShellJob(t *testing.T) {
 		t.Errorf("live-work worktree removed by sweep: %v", statErr)
 	}
 
-	if _, err := r.s.jobManager.stop(shellRes.JobID); err != nil {
+	if _, err := r.s.jobManager.Stop(shellRes.JobID); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
 	waitForShellDone(t, r.s.jobManager, shellRes.JobID)

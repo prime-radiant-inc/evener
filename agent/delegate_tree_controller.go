@@ -918,7 +918,7 @@ func (c *delegateTreeController) sampleDrainHoldLocked(delegateID string) delega
 	}
 	var sample delegateHoldSample
 	if runtime.jobManager != nil {
-		if count, oldest := runtime.jobManager.runningOwnedShellJobs(); count > 0 {
+		if count, oldest := runtime.jobManager.RunningOwnedShellJobs(); count > 0 {
 			sample.heldJobs, sample.jobCount, sample.oldestJob = true, count, oldest
 		}
 	}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"slices"
 	"strings"
 
@@ -245,7 +246,7 @@ func (s *Session) DrainExternalNotificationsBatch(deliver func([]ExternalNotific
 	}
 	if err := deliver(batch); err != nil {
 		if len(deliverable) > 0 {
-			s.requeueJobNotifications(delivery.Notifications[watchSendSettlement](deliverable))
+			s.requeueJobNotifications(delivery.Notifications[jobmgr.WatchSendSettlement](deliverable))
 		}
 		if len(steering) > 0 {
 			s.prependSteering(steering)
@@ -311,18 +312,18 @@ func ReconcileLostJobs(stateDir, sessionID string) error {
 	if strings.TrimSpace(stateDir) == "" || strings.TrimSpace(sessionID) == "" {
 		return nil
 	}
-	if _, err := os.Stat(filepath.Join(jobsDir(stateDir, sessionID), "jobs.jsonl")); err != nil {
+	if _, err := os.Stat(filepath.Join(jobmgr.JobsDir(stateDir, sessionID), "jobs.jsonl")); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		return err
 	}
-	jm, err := newJobManager(stateDir, sessionID, nil)
+	jm, err := jobmgr.New(stateDir, sessionID, nil)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = jm.closeStoreOnly() }()
-	return jm.reconcileLostJobs()
+	defer func() { _ = jm.CloseStoreOnly() }()
+	return jm.ReconcileLostJobs()
 }
 
 // resumeToolsOnly reloads a resumed ToolsOnly session's durable queues and
@@ -336,19 +337,19 @@ func (s *Session) resumeToolsOnly() error {
 	} else {
 		s.inbox.ReplaceSteering(admission.DaemonSourced[ImageAttachment](steering))
 	}
-	if err := s.jobManager.reconcileLostJobs(); err != nil {
+	if err := s.jobManager.ReconcileLostJobs(); err != nil {
 		return fmt.Errorf("job reconcile: %w", err)
 	}
-	if err := s.jobManager.recoverForwardedTerminalEvents(); err != nil {
+	if err := s.jobManager.RecoverForwardedTerminalEvents(); err != nil {
 		return fmt.Errorf("nested job recovery: %w", err)
 	}
-	if err := s.jobManager.noticeUnrestoredWatchEnds(); err != nil {
+	if err := s.jobManager.NoticeUnrestoredWatchEnds(); err != nil {
 		return fmt.Errorf("watch end notices: %w", err)
 	}
-	if err := s.jobManager.retryRestoredPendingWatchSends(); err != nil {
+	if err := s.jobManager.RetryRestoredPendingWatchSends(); err != nil {
 		return fmt.Errorf("watch send retry: %w", err)
 	}
-	if err := s.jobManager.armPendingTerminalNotifications(); err != nil {
+	if err := s.jobManager.ArmPendingTerminalNotifications(); err != nil {
 		return fmt.Errorf("job notifications: %w", err)
 	}
 	return nil

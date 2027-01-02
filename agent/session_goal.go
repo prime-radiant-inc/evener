@@ -68,7 +68,7 @@ func (h sessionGoalHost) PrepareProgressEval() (goal.ProgressEvalInput, error) {
 
 	var rt goal.ProgressRuntime
 	if h.s.jobManager != nil {
-		shells := h.s.jobManager.runningBackgroundShells()
+		shells := h.s.jobManager.RunningBackgroundShells()
 		if len(shells) > goalProgressMaxShellSummaries {
 			shells = shells[:goalProgressMaxShellSummaries]
 		}
@@ -176,7 +176,7 @@ func (s *Session) refreshGoalPromptCachesLocked() string {
 
 func (s *Session) syncGoalHoldTimer(hold goal.HoldTimerUpdate) {
 	if hold.Epoch != 0 {
-		s.jobManager.syncGoalHold(hold.Active, hold.Epoch)
+		s.jobManager.SyncGoalHold(hold.Active, hold.Epoch)
 	}
 }
 
@@ -214,7 +214,7 @@ func (s *Session) hasWakePendingDependents() bool {
 	if s == nil {
 		return false
 	}
-	if s.jobManager.hasSupervisedRunningJobs() {
+	if s.jobManager.HasSupervisedRunningJobs() {
 		return true
 	}
 	return s.delegateController.hasWakePendingDelegateFor(s)

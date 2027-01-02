@@ -261,28 +261,27 @@ func TestAcceptNotificationInputAdoptsCallerWatchSendStateProvenance(t *testing.
 	t.Parallel()
 	s := newTestSession(t)
 	s.stream.queue = make(chan events.SessionEvent, 8)
-	cfg, _, _ := installCallerSendWatchWithCurrentFrame(t, s.jobManager, "frame-v2")
-	beforeSeq := cfg.nextUpdateSeq
+	watchID, gen, _, _, beforeSeq := installCallerSendWatchWithCurrentFrame(t, s.jobManager, "frame-v2")
 
 	if proceed := s.acceptNotificationInput(context.Background(), ""); !proceed {
 		t.Fatal("notification input should proceed")
 	}
-	if !provenance.ContainsWatch(s.activeCausalProvenance(), cfg.watchID, cfg.generation) {
+	if !provenance.ContainsWatch(s.activeCausalProvenance(), watchID, gen) {
 		t.Fatalf("active provenance = %+v, want caller watch-send state provenance", s.activeCausalProvenance())
 	}
 	boundary := <-s.Events()
 	if boundary.Kind != events.EventTurnStarted {
 		t.Fatalf("first event = %s, want TURN_STARTED", boundary.Kind)
 	}
-	if !provenance.ContainsWatch(boundary.Provenance, cfg.watchID, cfg.generation) {
-		t.Fatalf("boundary event provenance = %+v, want %s/%s", boundary.Provenance, cfg.watchID, cfg.generation)
+	if !provenance.ContainsWatch(boundary.Provenance, watchID, gen) {
+		t.Fatalf("boundary event provenance = %+v, want %s/%s", boundary.Provenance, watchID, gen)
 	}
 	ev := <-s.Events()
 	if ev.Kind != events.EventSteeringInjected {
 		t.Fatalf("second event = %s, want STEERING_INJECTED", ev.Kind)
 	}
-	if !provenance.ContainsWatch(ev.Provenance, cfg.watchID, cfg.generation) {
-		t.Fatalf("steering event provenance = %+v, want %s/%s", ev.Provenance, cfg.watchID, cfg.generation)
+	if !provenance.ContainsWatch(ev.Provenance, watchID, gen) {
+		t.Fatalf("steering event provenance = %+v, want %s/%s", ev.Provenance, watchID, gen)
 	}
 
 	// The helper's watch listens for communicate events; the acknowledgement
@@ -290,8 +289,8 @@ func TestAcceptNotificationInputAdoptsCallerWatchSendStateProvenance(t *testing.
 	// is delivered (not suppressed) and classified self-influenced — it re-fires
 	// exactly once.
 	s.emit(events.CommunicateData{Message: "watch-send acknowledgement", EndTurn: false})
-	if cfg.nextUpdateSeq != beforeSeq+1 {
-		t.Fatalf("nextUpdateSeq = %d after acknowledgement, want %d (self-echo delivered + classified self-influenced, re-fires once)", cfg.nextUpdateSeq, beforeSeq+1)
+	if got := s.jobManager.TestWatchNextUpdateSeq(watchID); got != beforeSeq+1 {
+		t.Fatalf("nextUpdateSeq = %d after acknowledgement, want %d (self-echo delivered + classified self-influenced, re-fires once)", got, beforeSeq+1)
 	}
 }
 
@@ -308,24 +307,14 @@ func TestAcceptNotificationInputAdoptsRestoredCallerWatchSendProvenance(t *testi
 		ResolvedSendTo:          watch.Caller,
 		WatchGeneration:         "wg_restore",
 	}
-	cfg := &watchConfig{
-		watchID:    "watch_restore",
-		target:     "job_restore",
-		send:       &watch.Send{To: watch.Caller},
-		generation: "wg_restore",
-		pending: map[jobstore.WatchSendKey]*jobstore.WatchSendState{
-			key: {
-				Key:           key,
-				DeliveryID:    "delivery_restore",
-				UpdateSeq:     1,
-				Frame:         "restored frame",
-				TriggerReason: "output_match: ready",
-				Provenance:    p,
-			},
-		},
-		pendingOrder: []jobstore.WatchSendKey{key},
-	}
-	s.jobManager.watches.MarkDetached(cfg)
+	s.jobManager.TestSeedDetachedWatchPending("watch_restore", jobstore.WatchSendState{
+		Key:           key,
+		DeliveryID:    "delivery_restore",
+		UpdateSeq:     1,
+		Frame:         "restored frame",
+		TriggerReason: "output_match: ready",
+		Provenance:    p,
+	})
 
 	if proceed := s.acceptNotificationInput(context.Background(), ""); !proceed {
 		t.Fatal("notification input should proceed for restored caller watch send")

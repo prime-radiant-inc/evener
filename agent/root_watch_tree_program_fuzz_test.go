@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"reflect"
 	"testing"
 	"time"
@@ -100,29 +101,31 @@ func FuzzRootWatchTreeProgram(f *testing.F) {
 func rwlpRunManagerProgram(t *testing.T, r *rwlpReader) {
 	t.Helper()
 	jm := newTestJM(t)
-	jm.clock = agenttest.NewFakeClock()
+	jm.SetTestHooks(jobmgr.TestHooks{Clock: agenttest.NewFakeClock()})
 	t.Cleanup(func() {
-		jm.abandonRunningJobs()
-		_ = jm.close()
+		jm.AbandonRunningJobs()
+		_ = jm.Close()
 	})
 
 	var notifications []delivery.JobNotification
-	jm.enqueue = func(n delivery.JobNotification) { notifications = append(notifications, n) }
+	jm.SetTestHooks(jobmgr.TestHooks{WrapEnqueue: func(func(delivery.JobNotification)) func(delivery.JobNotification) {
+		return func(n delivery.JobNotification) { notifications = append(notifications, n) }
+	}})
 
-	live, err := jm.createShell(createShellOpts{Command: "rwlp live"})
+	live, err := createTestShell(jm, createShellOpts{Command: "rwlp live"})
 	if err != nil {
 		t.Fatalf("create live shell: %v", err)
 	}
-	terminal, err := jm.createShell(createShellOpts{Command: "rwlp terminal"})
+	terminal, err := createTestShell(jm, createShellOpts{Command: "rwlp terminal"})
 	if err != nil {
 		t.Fatalf("create terminal shell: %v", err)
 	}
 	liveRun := rwlpRunningJob(t, jm, live.JobID)
-	if _, err := jm.appendJobOutput(live.JobID, liveRun.Output, []byte("booting\nready before install\n")); err != nil {
+	if _, err := jm.AppendJobOutput(live.JobID, liveRun.Output, []byte("booting\nready before install\n")); err != nil {
 		t.Fatalf("seed live output: %v", err)
 	}
 
-	receiver, err := jm.configureWatch(watch.Request{
+	receiver, err := jm.ConfigureWatch(watch.Request{
 		Source:      "self",
 		Target:      watch.Caller,
 		Events:      []string{"assistant.tool"},
@@ -133,7 +136,7 @@ func rwlpRunManagerProgram(t *testing.T, r *rwlpReader) {
 	}
 	// A distinct generic key retains the broad event framing surface while the
 	// filtered journal above remains an assistant.tool-only config.
-	if broad, err := jm.configureWatch(watch.Request{
+	if broad, err := jm.ConfigureWatch(watch.Request{
 		Source: "self",
 		Target: "*",
 		Events: []string{"*"},
@@ -141,7 +144,7 @@ func rwlpRunManagerProgram(t *testing.T, r *rwlpReader) {
 		t.Fatalf("configure broad journal watch = (%+v, %v), want live watch", broad, err)
 	}
 
-	sidecar, err := jm.configureWatch(watch.Request{
+	sidecar, err := jm.ConfigureWatch(watch.Request{
 		Target:             live.JobID,
 		OutputMatch:        "(?i)ready",
 		ProgressIntervalMS: watch.MinProgressIntervalMS,
@@ -157,18 +160,18 @@ func rwlpRunManagerProgram(t *testing.T, r *rwlpReader) {
 	// model-visible event shape. The tool event is deliberately first wrong and
 	// then correct to cover receiver filtering without making the expected
 	// pending ledger input-dependent.
-	jm.onSessionEvent(events.SessionEvent{
+	jm.OnSessionEvent(events.SessionEvent{
 		Kind:      events.EventToolCallEnd,
-		SessionID: jm.sessionID,
+		SessionID: jm.SessionID(),
 		Data: events.ToolCallEndData{
 			ToolName: "shell",
 			CallID:   "rwlp-miss",
 			Error:    "not watched",
 		},
 	})
-	jm.onSessionEvent(events.SessionEvent{
+	jm.OnSessionEvent(events.SessionEvent{
 		Kind:      events.EventToolCallEnd,
-		SessionID: jm.sessionID,
+		SessionID: jm.SessionID(),
 		Data: events.ToolCallEndData{
 			ToolName:      "read_file",
 			CallID:        "rwlp-read",
@@ -176,14 +179,14 @@ func rwlpRunManagerProgram(t *testing.T, r *rwlpReader) {
 			Output:        rwlpTexts[r.intn(len(rwlpTexts))],
 		},
 	})
-	jm.onSessionEvent(events.SessionEvent{
+	jm.OnSessionEvent(events.SessionEvent{
 		Kind:      events.EventCommunicate,
-		SessionID: jm.sessionID,
+		SessionID: jm.SessionID(),
 		Data:      events.CommunicateData{Message: rwlpTexts[r.intn(len(rwlpTexts))]},
 	})
-	jm.onSessionEvent(events.SessionEvent{
+	jm.OnSessionEvent(events.SessionEvent{
 		Kind:      events.EventJobFinished,
-		SessionID: jm.sessionID,
+		SessionID: jm.SessionID(),
 		Data: events.JobFinishedData{
 			JobID:   live.JobID,
 			JobType: string(jobstore.JobShell),
@@ -192,28 +195,24 @@ func rwlpRunManagerProgram(t *testing.T, r *rwlpReader) {
 		},
 	})
 
-	if _, err := jm.appendJobOutput(live.JobID, liveRun.Output, []byte("ready after install\n")); err != nil {
+	if _, err := jm.AppendJobOutput(live.JobID, liveRun.Output, []byte("ready after install\n")); err != nil {
 		t.Fatalf("append watched output: %v", err)
 	}
 
 	// Drive the progress decisions synchronously. The fake clock leaves their
 	// background timers inert, while these calls cover the exact work the timer
 	// goroutines would do.
-	progressCfg := rwlpWatchConfig(t, jm, sidecar.WatchID)
-	progressKey := rwlpWatchKey(t, jm, progressCfg)
-	if !jm.fireProgressTick(progressKey, progressCfg) {
+	if keep, ok := jm.TestFireProgressTick(sidecar.WatchID); !ok || !keep {
 		t.Fatal("live sidecar progress tick returned false")
 	}
-	budget, err := jm.configureWatch(watch.Request{
+	budget, err := jm.ConfigureWatch(watch.Request{
 		Target:             live.JobID,
 		ProgressIntervalMS: watch.MinProgressIntervalMS,
 	})
 	if err != nil || !budget.Watching {
 		t.Fatalf("configure budget watch = (%+v, %v), want live watch", budget, err)
 	}
-	budgetCfg := rwlpWatchConfig(t, jm, budget.WatchID)
-	budgetKey := rwlpWatchKey(t, jm, budgetCfg)
-	if !jm.fireProgressTick(budgetKey, budgetCfg) {
+	if keep, ok := jm.TestFireProgressTick(budget.WatchID); !ok || !keep {
 		t.Fatal("progress tick returned false")
 	}
 	// A periodic tick counts its delivery but is not a condition fire, so it
@@ -222,15 +221,15 @@ func rwlpRunManagerProgram(t *testing.T, r *rwlpReader) {
 		t.Fatalf("watch %q was cleared by a periodic tick", budget.WatchID)
 	}
 	// Generic manager views must have stable ordering across repeated reads.
-	firstView := jm.watchListToolResult()
-	secondView := jm.watchListToolResult()
+	firstView := jm.WatchListToolResult()
+	secondView := jm.WatchListToolResult()
 	if !reflect.DeepEqual(firstView, secondView) {
 		t.Fatalf("manager list is non-deterministic: %+v vs %+v", firstView, secondView)
 	}
 	if !rwlpHasWatch(firstView, receiver.WatchID) {
 		t.Fatalf("manager list omitted installed watch %q: %+v", receiver.WatchID, firstView)
 	}
-	if inspected := jm.inspectWatchByID(receiver.WatchID); inspected.WatchID != receiver.WatchID {
+	if inspected := jm.InspectWatchByID(receiver.WatchID); inspected.WatchID != receiver.WatchID {
 		t.Fatalf("manager inspect = %+v, want %q", inspected, receiver.WatchID)
 	}
 
@@ -240,26 +239,26 @@ func rwlpRunManagerProgram(t *testing.T, r *rwlpReader) {
 	rwlpDeliverPending(t, jm, r)
 
 	if r.bool() {
-		if _, err := jm.clearWatchByID(receiver.WatchID); err != nil {
+		if _, err := jm.ClearWatchByID(receiver.WatchID); err != nil {
 			t.Fatalf("manager clear %q: %v", receiver.WatchID, err)
 		}
-		if inspected := jm.inspectWatchByID(receiver.WatchID); inspected.WatchID != receiver.WatchID || inspected.Watching {
+		if inspected := jm.InspectWatchByID(receiver.WatchID); inspected.WatchID != receiver.WatchID || inspected.Watching {
 			t.Fatalf("manager clear inspection = %+v, want terminal history for %q", inspected, receiver.WatchID)
 		}
 	}
 
 	terminalRun := rwlpRunningJob(t, jm, terminal.JobID)
-	if _, err := jm.appendJobOutput(terminal.JobID, terminalRun.Output, []byte("terminal ready tail")); err != nil {
+	if _, err := jm.AppendJobOutput(terminal.JobID, terminalRun.Output, []byte("terminal ready tail")); err != nil {
 		t.Fatalf("append terminal output: %v", err)
 	}
-	if err := jm.finalize(terminal.JobID, jobstore.StatusCompleted, "rwlp terminal", nil); err != nil {
+	if err := jm.Finalize(terminal.JobID, jobstore.StatusCompleted, "rwlp terminal", nil); err != nil {
 		t.Fatalf("finalize terminal job: %v", err)
 	}
-	catchup, err := jm.configureWatch(watch.Request{Target: terminal.JobID, OutputMatch: "ready"})
+	catchup, err := jm.ConfigureWatch(watch.Request{Target: terminal.JobID, OutputMatch: "ready"})
 	if err != nil || !catchup.TerminalCatchup || catchup.Watching || !catchup.Fired {
 		t.Fatalf("terminal catch-up = (%+v, %v), want fired one-shot", catchup, err)
 	}
-	catchupSend, err := jm.configureWatch(watch.Request{
+	catchupSend, err := jm.ConfigureWatch(watch.Request{
 		Target:      terminal.JobID,
 		OutputMatch: "ready",
 		Send:        &watch.Send{To: watch.Caller},
@@ -267,7 +266,7 @@ func rwlpRunManagerProgram(t *testing.T, r *rwlpReader) {
 	if err != nil || !catchupSend.TerminalCatchup || catchupSend.Watching || !catchupSend.Fired || catchupSend.WatchID == "" {
 		t.Fatalf("terminal send catch-up = (%+v, %v), want detached pending send", catchupSend, err)
 	}
-	if detached := jm.inspectWatchByID(catchupSend.WatchID); detached.WatchID != catchupSend.WatchID || detached.Watching {
+	if detached := jm.InspectWatchByID(catchupSend.WatchID); detached.WatchID != catchupSend.WatchID || detached.Watching {
 		t.Fatalf("terminal send inspect = %+v, want detached watch %q", detached, catchupSend.WatchID)
 	}
 	rwlpDeliverPending(t, jm, r)
@@ -275,7 +274,7 @@ func rwlpRunManagerProgram(t *testing.T, r *rwlpReader) {
 	// The terminal result is not a live config. Its watch id is intentionally
 	// empty, which keeps this assertion tied to the public catch-up contract
 	// rather than private map layout.
-	if count := jm.watchCount(); count < 0 {
+	if count := jm.WatchCount(); count < 0 {
 		t.Fatalf("invalid negative watch count %d", count)
 	}
 	rwlpAssertWatchLedger(t, jm, notifications)
@@ -288,16 +287,16 @@ func rwlpRunStableDeliveryProgram(t *testing.T, r *rwlpReader) {
 		Message: fmt.Sprintf("rwlp stable delivery %d", r.intn(8)),
 	})
 	pending := fixture.requireOnePending(t)
-	if !pending.state.StableReceiver || pending.state.SourceDelegateID != "dlg_source" {
-		t.Fatalf("stable watch route = %+v", pending.state)
+	if !pending.State.StableReceiver || pending.State.SourceDelegateID != "dlg_source" {
+		t.Fatalf("stable watch route = %+v", pending.State)
 	}
-	if _, err := fixture.sourceJM.drainWatchSends(""); err != nil {
+	if _, err := fixture.sourceJM.DrainWatchSends(""); err != nil {
 		t.Fatalf("drain stable watch delivery: %v", err)
 	}
-	if got := fixture.sourceJM.pendingWatchSendDeliveries(); len(got) != 0 {
+	if got := fixture.sourceJM.PendingWatchSendDeliveries(); len(got) != 0 {
 		t.Fatalf("drained stable watch remained pending: %+v", got)
 	}
-	if got := countAttentionEntries(t, fixture.rootTranscriptPath, watch.StableAttentionID(pending.state)); got != 1 {
+	if got := countAttentionEntries(t, fixture.rootTranscriptPath, watch.StableAttentionID(pending.State)); got != 1 {
 		t.Fatalf("stable watch receiver attention count = %d, want 1", got)
 	}
 }
@@ -347,12 +346,12 @@ func rwlpRunRestoreRetryProgram(t *testing.T, r *rwlpReader) {
 		}
 	}()
 	jm := sess.jobManager
-	rec, err := jm.createShell(createShellOpts{Command: "rwlp restore source"})
+	rec, err := createTestShell(jm, createShellOpts{Command: "rwlp restore source"})
 	if err != nil {
 		t.Fatalf("create restore source: %v", err)
 	}
 	run := rwlpRunningJob(t, jm, rec.JobID)
-	result, err := jm.configureWatch(watch.Request{
+	result, err := jm.ConfigureWatch(watch.Request{
 		Target:      rec.JobID,
 		OutputMatch: "ready",
 		Send: &watch.Send{
@@ -362,10 +361,10 @@ func rwlpRunRestoreRetryProgram(t *testing.T, r *rwlpReader) {
 	if err != nil || !result.Watching {
 		t.Fatalf("configure restore caller watch = (%+v, %v)", result, err)
 	}
-	if _, err := jm.appendJobOutput(rec.JobID, run.Output, []byte("rwlp ready before restore\n")); err != nil {
+	if _, err := jm.AppendJobOutput(rec.JobID, run.Output, []byte("rwlp ready before restore\n")); err != nil {
 		t.Fatalf("append restore source output: %v", err)
 	}
-	pending, err := jm.store.LoadWatchSends()
+	pending, err := jm.Store().LoadWatchSends()
 	if err != nil || len(pending.Pending) != 1 {
 		t.Fatalf("caller pending before terminal = (%+v, %v), want one", pending, err)
 	}
@@ -389,7 +388,7 @@ func rwlpRunRestoreRetryProgram(t *testing.T, r *rwlpReader) {
 	droppedState.DeliveryID += "_missing"
 	droppedState.UpdateSeq++
 	droppedState.Frame += "\ndelivery_id: " + droppedState.DeliveryID
-	if err := jm.appendWatchSendEvents([]jobstore.Event{{
+	if err := jm.AppendWatchSendEvents([]jobstore.Event{{
 		Kind:      jobstore.EventWatchSendPending,
 		TS:        clk.Now(),
 		WatchSend: &droppedState,
@@ -397,7 +396,7 @@ func rwlpRunRestoreRetryProgram(t *testing.T, r *rwlpReader) {
 		t.Fatalf("append restore hard-failure pending: %v", err)
 	}
 
-	if err := jm.finalize(rec.JobID, jobstore.StatusCompleted, "rwlp restore terminal", nil); err != nil {
+	if err := jm.Finalize(rec.JobID, jobstore.StatusCompleted, "rwlp restore terminal", nil); err != nil {
 		t.Fatalf("finalize restore source: %v", err)
 	}
 	if rwlpLiveWatchExists(jm, result.WatchID) {
@@ -408,7 +407,7 @@ func rwlpRunRestoreRetryProgram(t *testing.T, r *rwlpReader) {
 	// Session.Close. Graceful close drops terminal-flush sends by contract; a
 	// crash closes its durable handles without inventing those terminal events,
 	// leaving the next Session to reconstruct and retry the persisted ledger.
-	if err := jm.closeStoreOnly(); err != nil {
+	if err := jm.CloseStoreOnly(); err != nil {
 		t.Fatalf("close crashed restore source store: %v", err)
 	}
 	if sess.transcript != nil {
@@ -456,9 +455,9 @@ func rwlpRunRestoreRetryProgram(t *testing.T, r *rwlpReader) {
 // restore outcomes: each delivery id reaches at most one terminal event, the
 // caller state is the sole retryable record before its notification accept, and
 // settling everything releases every detached terminal-flush configuration.
-func rwlpAssertRestoreRetryLedger(t *testing.T, jm *jobManager, callerID, droppedID string, settled bool) {
+func rwlpAssertRestoreRetryLedger(t *testing.T, jm *jobmgr.Manager, callerID, droppedID string, settled bool) {
 	t.Helper()
-	pending, err := jm.store.LoadWatchSends()
+	pending, err := jm.Store().LoadWatchSends()
 	if err != nil {
 		t.Fatalf("load restored watch sends: %v", err)
 	}
@@ -470,7 +469,7 @@ func rwlpAssertRestoreRetryLedger(t *testing.T, jm *jobManager, callerID, droppe
 		t.Fatalf("restored retryable pendings = %+v, want caller only", pending.Pending)
 	}
 
-	events, err := jm.store.LoadEvents()
+	events, err := jm.Store().LoadEvents()
 	if err != nil {
 		t.Fatalf("load restored watch events: %v", err)
 	}
@@ -479,7 +478,7 @@ func rwlpAssertRestoreRetryLedger(t *testing.T, jm *jobManager, callerID, droppe
 		if event.WatchSend == nil || event.WatchSend.DeliveryID == "" {
 			continue
 		}
-		if !isWatchSendTerminalEvent(event.Kind) {
+		if event.Kind != jobstore.EventWatchSendDelivered && event.Kind != jobstore.EventWatchSendDropped {
 			continue
 		}
 		id := event.WatchSend.DeliveryID
@@ -499,52 +498,25 @@ func rwlpAssertRestoreRetryLedger(t *testing.T, jm *jobManager, callerID, droppe
 		t.Fatalf("caller delivery %q settled before notification accept as %q", callerID, terminal[callerID])
 	}
 
-	jm.mu.Lock()
-	flushCount := jm.watches.LenDetached()
-	liveCount := jm.watches.Len()
-	jm.mu.Unlock()
+	snap := jm.TestSnapshot()
+	flushCount := snap.DetachedWatchCount
+	liveCount := snap.WatchCount
 	if settled && (flushCount != 0 || liveCount != 0) {
 		t.Fatalf("terminal watch cleanup left live=%d flush=%d", liveCount, flushCount)
 	}
 }
 
-func rwlpRunningJob(t *testing.T, jm *jobManager, jobID string) *job.Run {
+func rwlpRunningJob(t *testing.T, jm *jobmgr.Manager, jobID string) *job.Run {
 	t.Helper()
-	run, _, _ := jm.recordForRead(jobID)
+	run, _, _ := jm.RecordForRead(jobID)
 	if run == nil || run.Output == nil {
 		t.Fatalf("running job %q is unavailable", jobID)
 	}
 	return run
 }
 
-func rwlpWatchConfig(t *testing.T, jm *jobManager, watchID string) *watchConfig {
-	t.Helper()
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	for cfg := range jm.watches.Values() {
-		if cfg != nil && cfg.watchID == watchID {
-			return cfg
-		}
-	}
-	t.Fatalf("live watch %q not found", watchID)
-	return nil
-}
-
-func rwlpWatchKey(t *testing.T, jm *jobManager, want *watchConfig) watchKey {
-	t.Helper()
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	for key, cfg := range jm.watches.All() {
-		if cfg == want {
-			return key
-		}
-	}
-	t.Fatalf("watch config %q has no live key", want.watchID)
-	return watchKey{}
-}
-
-func rwlpLiveWatchExists(jm *jobManager, watchID string) bool {
-	snapshot, _ := jm.observeWatchByID(watchID)
+func rwlpLiveWatchExists(jm *jobmgr.Manager, watchID string) bool {
+	snapshot, _ := jm.ObserveWatchByID(watchID)
 	return snapshot != nil
 }
 
@@ -557,25 +529,25 @@ func rwlpHasWatch(view watch.ListResult, watchID string) bool {
 	return false
 }
 
-func rwlpDeliverPending(t *testing.T, jm *jobManager, r *rwlpReader) {
+func rwlpDeliverPending(t *testing.T, jm *jobmgr.Manager, r *rwlpReader) {
 	t.Helper()
-	for _, delivery := range jm.pendingWatchSendDeliveries() {
+	for _, delivery := range jm.PendingWatchSendDeliveries() {
 		switch r.intn(4) {
 		case 0:
-			if err := jm.settleWatchSendDelivered(delivery.cfg, delivery.state); err != nil {
-				t.Fatalf("settle pending %q: %v", delivery.state.DeliveryID, err)
+			if err := jm.TestSettleWatchSendDelivered(delivery.State.Key.WatchID, delivery.State); err != nil {
+				t.Fatalf("settle pending %q: %v", delivery.State.DeliveryID, err)
 			}
 		case 2:
-			if err := jm.dropWatchSend(delivery.state, delivery.cfg, "rwlp rejected"); err != nil {
-				t.Fatalf("drop pending %q: %v", delivery.state.DeliveryID, err)
+			if err := jm.TestDropWatchSend(delivery.State, "rwlp rejected"); err != nil {
+				t.Fatalf("drop pending %q: %v", delivery.State.DeliveryID, err)
 			}
 		}
 	}
 }
 
-func rwlpAssertWatchLedger(t *testing.T, jm *jobManager, notifications []delivery.JobNotification) {
+func rwlpAssertWatchLedger(t *testing.T, jm *jobmgr.Manager, notifications []delivery.JobNotification) {
 	t.Helper()
-	record, err := jm.store.LoadWatchSends()
+	record, err := jm.Store().LoadWatchSends()
 	if err != nil {
 		t.Fatalf("load watch sends: %v", err)
 	}
@@ -584,7 +556,7 @@ func rwlpAssertWatchLedger(t *testing.T, jm *jobManager, notifications []deliver
 			t.Fatalf("unrenderable pending state for %+v: %+v", key, state)
 		}
 	}
-	events, err := jm.store.LoadEvents()
+	events, err := jm.Store().LoadEvents()
 	if err != nil {
 		t.Fatalf("load watch events: %v", err)
 	}
@@ -623,14 +595,14 @@ func FuzzRootParentObserverLifecycleProgram(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		r := &rwlpReader{data: data}
 		controller, _ := newDelegateControllerTestHarness(t, 2, 1)
-		parentJM, err := newJobManager(controller.stateDir, "root-session", func(delivery.JobNotification) {})
+		parentJM, err := jobmgr.New(controller.stateDir, "root-session", func(delivery.JobNotification) {})
 		if err != nil {
 			t.Fatalf("new parent observer manager: %v", err)
 		}
 		childID := "child-dlg_observer"
-		childJM, err := newJobManager(controller.stateDir, childID, func(delivery.JobNotification) {})
+		childJM, err := jobmgr.New(controller.stateDir, childID, func(delivery.JobNotification) {})
 		if err != nil {
-			_ = parentJM.closeStoreOnly()
+			_ = parentJM.CloseStoreOnly()
 			t.Fatalf("new child observer manager: %v", err)
 		}
 		parent := &Session{
@@ -643,8 +615,8 @@ func FuzzRootParentObserverLifecycleProgram(f *testing.F) {
 			delegateController: controller, delegateRootSessionID: "root-session",
 			jobManager: childJM, state: SessionIdle,
 		}
-		parentJM.watchTree = controller
-		childJM.watchTree = controller
+		parentJM.TestSetWatchTree(controller)
+		childJM.TestSetWatchTree(controller)
 		descriptor := stableToolDescriptor(parent, "dlg_observer", "")
 		descriptor.ParentWatchGranted = true
 		lease := delegateLease{delegateID: "dlg_observer", generation: 1}
@@ -662,22 +634,22 @@ func FuzzRootParentObserverLifecycleProgram(f *testing.F) {
 		}
 		controller.mu.Unlock()
 		if err != nil {
-			_ = childJM.closeStoreOnly()
-			_ = parentJM.closeStoreOnly()
+			_ = childJM.CloseStoreOnly()
+			_ = parentJM.CloseStoreOnly()
 			t.Fatalf("seed stable parent observer: %v", err)
 		}
 		childTranscriptPath := transcriptPath(controller.stateDir, childID)
 		writer, err := transcript.NewWriter(childTranscriptPath, transcript.Header{SessionID: childID})
 		if err != nil {
-			_ = childJM.closeStoreOnly()
-			_ = parentJM.closeStoreOnly()
+			_ = childJM.CloseStoreOnly()
+			_ = parentJM.CloseStoreOnly()
 			t.Fatalf("new child observer transcript: %v", err)
 		}
 		child.attachTranscript(writer, nil)
 		t.Cleanup(func() {
 			_ = child.closeAttachedTranscript()
-			_ = childJM.closeStoreOnly()
-			_ = parentJM.closeStoreOnly()
+			_ = childJM.CloseStoreOnly()
+			_ = parentJM.CloseStoreOnly()
 		})
 		leaseContext := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, lease)
 
@@ -714,22 +686,22 @@ func FuzzRootParentObserverLifecycleProgram(f *testing.F) {
 			ArgumentsJSON: `{"file_path":"observer.txt"}`,
 			Output:        rwlpTexts[r.intn(len(rwlpTexts))],
 		})
-		pending := parentJM.pendingWatchSendDeliveries()
+		pending := parentJM.PendingWatchSendDeliveries()
 		if len(pending) != 1 {
 			t.Fatalf("parent observer pending sends = %d, want one matching delivery", len(pending))
 		}
-		pendingState := pending[0].state
+		pendingState := pending[0].State
 		if !pendingState.StableReceiver || pendingState.ReceiverSessionID != childID || pendingState.ReceiverDelegateID != lease.delegateID || pendingState.Key.WatchID != state.WatchID {
 			t.Fatalf("parent observer pending route = %+v, want stable child %q/%q watch %q", pendingState, childID, lease.delegateID, state.WatchID)
 		}
 
 		// The parent owns the receiver projection. It must show only this child's
 		// route, while the child deliberately owns no local copy of the watch.
-		listed := parentJM.watchListToolResultForReceiverShapes(child.ID(), lease.delegateID)
+		listed := parentJM.WatchListToolResultForReceiverShapes(child.ID(), lease.delegateID)
 		if !rwlpHasWatch(listed, state.WatchID) {
 			t.Fatalf("parent receiver list omitted %q: %+v", state.WatchID, listed)
 		}
-		inspected, ok := parentJM.inspectReceiverWatchByID(state.WatchID, child.ID(), lease.delegateID)
+		inspected, ok := parentJM.InspectReceiverWatchByID(state.WatchID, child.ID(), lease.delegateID)
 		if !inspected.Watching || inspected.WatchID != state.WatchID || inspected.Source != "parent" {
 			t.Fatalf("parent receiver inspect = (%+v, %v)", inspected, ok)
 		}
@@ -737,7 +709,7 @@ func FuzzRootParentObserverLifecycleProgram(f *testing.F) {
 		if err := parent.drainPendingWatchSends(context.Background()); err != nil {
 			t.Fatalf("parent observer drain: %v", err)
 		}
-		if got := parentJM.pendingWatchSendDeliveries(); len(got) != 0 {
+		if got := parentJM.PendingWatchSendDeliveries(); len(got) != 0 {
 			t.Fatalf("parent observer drain left pending sends: %+v", got)
 		}
 		attentionID := watch.StableAttentionID(pendingState)
@@ -753,7 +725,7 @@ func FuzzRootParentObserverLifecycleProgram(f *testing.F) {
 		if cleared.Watching || cleared.WatchID != state.WatchID {
 			t.Fatalf("child parent-watch clear = %+v", cleared)
 		}
-		if check, ok := parentJM.inspectReceiverWatchByID(state.WatchID, child.ID(), lease.delegateID); !ok || check.Watching {
+		if check, ok := parentJM.InspectReceiverWatchByID(state.WatchID, child.ID(), lease.delegateID); !ok || check.Watching {
 			t.Fatalf("parent receiver inspect after child clear = (%+v, %v)", check, ok)
 		}
 	})

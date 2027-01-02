@@ -340,5 +340,5 @@ func (s *Session) notifyNestedToolWatch(toolName, callID string, args json.RawMe
 		Data:       data,
 		Provenance: provenance.Clone(s.activeCausalProvenance()),
 	}
-	s.jobManager.onSessionEvent(ev)
+	s.jobManager.OnSessionEvent(ev)
 }

@@ -91,7 +91,7 @@ func TestEnqueueJobNotification_NonTimerAppendsWithoutFolding(t *testing.T) {
 func TestFilterDeliverableJobNotifications_DropsOrphanedTickKeepsTerminal(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	live, err := s.jobManager.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", RepeatSeconds: 300})
+	live, err := s.jobManager.ConfigureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", RepeatSeconds: 300})
 	if err != nil {
 		t.Fatal(err)
 	}

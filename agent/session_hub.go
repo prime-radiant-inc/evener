@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"time"
 
 	"primeradiant.com/evener/agent/internal/hubtool"
@@ -75,7 +76,7 @@ func (h sessionHubHost) ProfileToolDefinitions() []llm.ToolDefinition {
 	return h.s.profile.ToolDefinitions()
 }
 func (h sessionHubHost) ResultToolName() string            { return h.s.resultToolName() }
-func (h sessionHubHost) AvailableEventKindNames() []string { return availableEventKindNames() }
+func (h sessionHubHost) AvailableEventKindNames() []string { return jobmgr.AvailableEventKindNames() }
 func (h sessionHubHost) ToolPolicy() hubtool.ToolPolicy    { return h.s.hubToolPolicy() }
 func (h sessionHubHost) DelegationAllowance() int          { return h.s.delegationAllowance }
 func (h sessionHubHost) ApplyDelegateCapabilityRoster(def *llm.ToolDefinition) {

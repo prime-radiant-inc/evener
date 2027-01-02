@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"reflect"
 	"slices"
 	"strings"
@@ -778,7 +779,7 @@ func TestReactiveDisclosuresOnDelegateAndTimedOutShell(t *testing.T) {
 		}
 		defer sess.Close()
 		clk := agenttest.NewFakeClock()
-		sess.jobManager.clock = clk
+		sess.jobManager.SetTestHooks(jobmgr.TestHooks{Clock: clk})
 
 		ctx := tripwireCtx(t)
 		autoBGCall := llm.ToolCallData{
@@ -824,7 +825,7 @@ func TestReactiveDisclosuresOnDelegateAndTimedOutShell(t *testing.T) {
 			t.Fatalf("auto-backgrounded ToolState = %s (err=%v), want job_id and timed_out=true", string(res.ToolState), err)
 		}
 		defer func() {
-			_, _ = sess.jobManager.stop(st.JobID)
+			_, _ = sess.jobManager.Stop(st.JobID)
 			waitForShellDone(t, sess.jobManager, st.JobID)
 		}()
 		if err := sess.maybeDiscloseGuidesForToolRound(ctx, []llm.ToolCallData{autoBGCall}, []tool.ExecResult{res}); err != nil {
@@ -950,7 +951,7 @@ func TestDeferredToolSchemasRediscloseAfterCompaction(t *testing.T) {
 		if err := json.Unmarshal(res.ToolState, &st); err != nil || st.JobID == "" {
 			t.Fatalf("background shell %s ToolState = %s (err=%v)", id, string(res.ToolState), err)
 		}
-		_, _ = sess.jobManager.stop(st.JobID)
+		_, _ = sess.jobManager.Stop(st.JobID)
 		waitForShellDone(t, sess.jobManager, st.JobID)
 	}
 

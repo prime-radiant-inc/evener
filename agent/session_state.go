@@ -198,7 +198,7 @@ func (s *Session) sessionWorkPending() bool {
 }
 
 func (s *Session) nonMutationWorkPending() bool {
-	return s.pendingQueueDepth() > 0 || s.hasPendingDelegateDeliveries() || s.hasPendingDelegateAttentionArmRetry() || (s.jobManager != nil && s.jobManager.hasPendingStableWatchSettlementRetry()) || s.notificationWakeOwed()
+	return s.pendingQueueDepth() > 0 || s.hasPendingDelegateDeliveries() || s.hasPendingDelegateAttentionArmRetry() || (s.jobManager != nil && s.jobManager.HasPendingStableWatchSettlementRetry()) || s.notificationWakeOwed()
 }
 
 // notificationWakeOwed reports whether a notification wake has something to pass
@@ -340,7 +340,7 @@ func (s *Session) hasWakeableWork() bool {
 	if len(sessionRunningJobIDs(s)) > 0 {
 		return true
 	}
-	if s.jobManager != nil && s.jobManager.hasLiveRuns() {
+	if s.jobManager != nil && s.jobManager.HasLiveRuns() {
 		return true
 	}
 	if s.hasWorkingSubagent() {
@@ -351,7 +351,7 @@ func (s *Session) hasWakeableWork() bool {
 	}
 	for _, holder := range s.watchHolderSessions() {
 		jm := holder.jobManager
-		if jm.hasArmedWatch() || jm.hasNoticeEmissionInFlight() {
+		if jm.HasArmedWatch() || jm.HasNoticeEmissionInFlight() {
 			return true
 		}
 	}
@@ -368,11 +368,11 @@ func (s *Session) hasOneShotWakeableWork() (bool, error) {
 	if err != nil || work {
 		return work, err
 	}
-	if s.jobManager != nil && s.jobManager.hasLiveRuns() {
+	if s.jobManager != nil && s.jobManager.HasLiveRuns() {
 		return true, nil
 	}
 	for _, holder := range s.watchHolderSessions() {
-		if holder.jobManager.hasNoticeEmissionInFlight() {
+		if holder.jobManager.HasNoticeEmissionInFlight() {
 			return true, nil
 		}
 	}

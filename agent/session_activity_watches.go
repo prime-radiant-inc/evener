@@ -69,7 +69,7 @@ func (read *sessionActivityRead) watchesPage(ctx context.Context, params appwire
 		}
 		row := projectRetainedSessionWatch(sourceOwner, receiver, record, source)
 		if runtime := read.runtime(sourceOwner); runtime != nil && runtime.jobManager != nil {
-			live, history := runtime.jobManager.observeWatchByID(key.ID)
+			live, history := runtime.jobManager.ObserveWatchByID(key.ID)
 			if live != nil {
 				row.Watch = watchInfoFromStatus(watchStatusInfo(live))
 				row.State = appwire.WatchState(row.Watch.Active)

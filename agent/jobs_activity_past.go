@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"slices"
 	"strings"
 	"time"
@@ -313,7 +314,7 @@ func loadHistoricalActivityBase(stateDir, sessionID string, required bool, cache
 	} else if cache.rootID == "" {
 		cache.rootID = rootID
 	}
-	jobsPath := filepath.Join(jobsDir(stateDir, sessionID), "jobs.jsonl")
+	jobsPath := filepath.Join(jobmgr.JobsDir(stateDir, sessionID), "jobs.jsonl")
 	// This session's COMPLETE job history loads unconditionally here —
 	// historicalJobFoldCache makes that O(events appended since the
 	// last read of this path in this process), not O(file size), so

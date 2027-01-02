@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"reflect"
 	"runtime"
 	"slices"
@@ -161,10 +162,10 @@ func TestShellDetachedBypassesJobManager(t *testing.T) {
 	if env.calls != 1 || env.command != "serve" || env.workingDir != workDir {
 		t.Fatalf("DetachCommand calls = %d command = %q cwd = %q, want 1, serve, %q", env.calls, env.command, env.workingDir, workDir)
 	}
-	if jobs := s.jobManager.listing().List(jobview.Filter{}); len(jobs) != 0 {
+	if jobs := s.jobManager.Listing().List(jobview.Filter{}); len(jobs) != 0 {
 		t.Fatalf("detached shell created jobs: %+v", jobs)
 	}
-	events, err := s.jobManager.store.LoadEvents()
+	events, err := s.jobManager.Store().LoadEvents()
 	if err != nil {
 		t.Fatalf("load job-store events: %v", err)
 	}
@@ -249,11 +250,11 @@ func TestShellToolIntentLandsOnJobRecord(t *testing.T) {
 		t.Fatalf("unmarshal shell output: %v (output: %s)", err, res.Output)
 	}
 	t.Cleanup(func() {
-		_, _ = s.jobManager.stop(out.JobID)
+		_, _ = s.jobManager.Stop(out.JobID)
 		waitForShellDone(t, s.jobManager, out.JobID)
 	})
 
-	jobs := s.jobManager.listing().List(jobview.Filter{})
+	jobs := s.jobManager.Listing().List(jobview.Filter{})
 	if len(jobs) != 1 {
 		t.Fatalf("jobs = %d, want 1", len(jobs))
 	}
@@ -299,11 +300,11 @@ func TestShellToolBackgroundReturnsJobID(t *testing.T) {
 		t.Fatalf("shell output = %+v, want running background shell job", out)
 	}
 	t.Cleanup(func() {
-		_, _ = s.jobManager.stop(out.JobID)
+		_, _ = s.jobManager.Stop(out.JobID)
 		waitForShellDone(t, s.jobManager, out.JobID)
 	})
 
-	jobs := s.jobManager.listing().List(jobview.Filter{})
+	jobs := s.jobManager.Listing().List(jobview.Filter{})
 	if len(jobs) != 1 || jobs[0].JobID != out.JobID || jobs[0].Status != jobstore.StatusRunning {
 		t.Fatalf("jobs = %+v, want one running shell job %q", jobs, out.JobID)
 	}
@@ -336,7 +337,7 @@ func TestShellToolBackgroundModelOutputRetainsJobIDUnderRegistryLimits(t *testin
 		t.Fatal("background shell returned no job_id")
 	}
 	t.Cleanup(func() {
-		_, _ = s.jobManager.stop(out.JobID)
+		_, _ = s.jobManager.Stop(out.JobID)
 		waitForShellDone(t, s.jobManager, out.JobID)
 	})
 	if !strings.Contains(res.Output, out.JobID) {
@@ -351,7 +352,9 @@ func TestShellBackgroundCompletionRetainsUnterminatedOutput(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
 	notifications := make(chan delivery.JobNotification, 1)
-	s.jobManager.enqueue = func(n delivery.JobNotification) { notifications <- n }
+	s.jobManager.SetTestHooks(jobmgr.TestHooks{WrapEnqueue: func(func(delivery.JobNotification)) func(delivery.JobNotification) {
+		return func(n delivery.JobNotification) { notifications <- n }
+	}})
 
 	res := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
 		ID:        "c1",
@@ -495,12 +498,12 @@ func TestShellToolStreamingPathHonorsSessionTimeouts(t *testing.T) {
 				},
 			})
 			clk := agenttest.NewFakeClock()
-			s.jobManager.clock = clk
+			s.jobManager.SetTestHooks(jobmgr.TestHooks{Clock: clk})
 			if tc.outputCapBytes > 0 {
 				capBytes := tc.outputCapBytes
-				s.jobManager.createOutput = func(path string, _ int64) (*jobstore.OutputStore, error) {
+				s.jobManager.SetTestHooks(jobmgr.TestHooks{CreateOutput: func(path string, _ int64) (*jobstore.OutputStore, error) {
 					return jobstore.CreateOutputNoSync(path, capBytes)
-				}
+				}})
 			}
 
 			resCh := make(chan tool.ExecResult, 1)
@@ -514,9 +517,7 @@ func TestShellToolStreamingPathHonorsSessionTimeouts(t *testing.T) {
 			clk.BlockUntil(1)
 			if tc.wantPreviewBytes > 0 {
 				testwait.Until(t, "shell preview output before promotion", func() bool {
-					s.jobManager.mu.Lock()
-					defer s.jobManager.mu.Unlock()
-					for _, run := range s.jobManager.runs.All() {
+					for _, run := range s.jobManager.TestSnapshot().Runs {
 						if run.Output.Len() >= tc.wantPreviewBytes {
 							if tc.outputCapBytes > 0 && run.Output.RetainedStart() <= 0 {
 								continue
@@ -556,7 +557,7 @@ func TestShellToolStreamingPathHonorsSessionTimeouts(t *testing.T) {
 				t.Fatalf("shell output = %+v, want foreground timeout promoted to background", out)
 			}
 			t.Cleanup(func() {
-				_, _ = s.jobManager.stop(out.JobID)
+				_, _ = s.jobManager.Stop(out.JobID)
 				waitForShellDone(t, s.jobManager, out.JobID)
 			})
 			if tc.wantPreviewBytes > 0 && res.Truncated {
@@ -688,7 +689,7 @@ func TestSessionCloseMarksBackgroundShellCancelledBeforeEnvCleanup(t *testing.T)
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	s.jobManager.clock = agenttest.NewFakeClock()
+	s.jobManager.SetTestHooks(jobmgr.TestHooks{Clock: agenttest.NewFakeClock()})
 	t.Cleanup(func() { s.Close() })
 	sessionID := s.ID()
 
@@ -713,7 +714,7 @@ func TestSessionCloseMarksBackgroundShellCancelledBeforeEnvCleanup(t *testing.T)
 	s.Close()
 	env.assertCleanedAfterJobsSettled(t, 1)
 
-	st, err := jobstore.OpenNoSync(filepath.Join(jobsDir(stateDir, sessionID), "jobs.jsonl"))
+	st, err := jobstore.OpenNoSync(filepath.Join(jobmgr.JobsDir(stateDir, sessionID), "jobs.jsonl"))
 	if err != nil {
 		t.Fatalf("reopen job store: %v", err)
 	}
@@ -755,7 +756,7 @@ func TestParentCloseMarksSubagentBackgroundShellCancelledBeforeSharedEnvCleanup(
 	if err != nil {
 		t.Fatalf("NewSession child: %v", err)
 	}
-	child.jobManager.clock = agenttest.NewFakeClock()
+	child.jobManager.SetTestHooks(jobmgr.TestHooks{Clock: agenttest.NewFakeClock()})
 	childID := child.ID()
 	parent.subagents.track(&subagent{id: childID, sess: child})
 
@@ -780,7 +781,7 @@ func TestParentCloseMarksSubagentBackgroundShellCancelledBeforeSharedEnvCleanup(
 	parent.Close()
 	env.assertCleanedAfterJobsSettled(t, 1)
 
-	st, err := jobstore.OpenNoSync(filepath.Join(jobsDir(stateDir, childID), "jobs.jsonl"))
+	st, err := jobstore.OpenNoSync(filepath.Join(jobmgr.JobsDir(stateDir, childID), "jobs.jsonl"))
 	if err != nil {
 		t.Fatalf("reopen child job store: %v", err)
 	}
@@ -897,7 +898,7 @@ func TestParentCloseRejectsSubagentShellStartedDuringClose(t *testing.T) {
 		t.Fatal("child turn did not finish")
 	}
 
-	st, err := jobstore.OpenNoSync(filepath.Join(jobsDir(stateDir, childID), "jobs.jsonl"))
+	st, err := jobstore.OpenNoSync(filepath.Join(jobmgr.JobsDir(stateDir, childID), "jobs.jsonl"))
 	if err != nil {
 		t.Fatalf("reopen child job store: %v", err)
 	}
@@ -1449,9 +1450,7 @@ func (s1cov_instantExitExecutor) StreamCommand(_ context.Context, _ string, _ st
 func TestS1Cov_runShell_ClosingFailsToStart(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	jm.mu.Lock()
-	jm.closing = true
-	jm.mu.Unlock()
+	jm.TestSetClosing(true)
 	res := runShell(context.Background(), jm, s1cov_instantExitExecutor{}, shelltool.Request{Command: "x", BlockTimeoutMS: 5000})
 	if res.Status != string(jobstore.StatusFailed) || res.Reason != "start_failed" {
 		t.Fatalf("res = %+v, want failed/start_failed", res)
@@ -1500,13 +1499,13 @@ func TestS1Cov_runShell_SettleFinalizeFailureRetries(t *testing.T) {
 // background fails: the block timer fires while the process is still running
 // (no runtime timeout), commitDelayedShell's durable EventJobStarted append is
 // injected to fail, and runShell must signal the process and return
-// failed/start_failed. Virtual time (jm.clock FakeClock) fires the block timer
+// failed/start_failed. Virtual time (jm.Clock() FakeClock) fires the block timer
 // deterministically while the real subprocess stays alive.
 func TestW2Conc_RunShellForegroundBlockTimeoutCommitFails(t *testing.T) {
 	t.Parallel()
 	jm, se := newShellTestRig(t)
 	clk := agenttest.NewFakeClock()
-	jm.clock = clk
+	jm.SetTestHooks(jobmgr.TestHooks{Clock: clk})
 
 	// Fail the first durable EventJobStarted append; for a foreground delayed
 	// shell that first append happens inside commitDelayedShell.

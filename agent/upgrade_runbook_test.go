@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"reflect"
 	"testing"
 	"time"
@@ -154,7 +155,7 @@ func TestUpgradeRunbookPreservesHistoryAndContinuesInFreshRoot(t *testing.T) {
 			if watch {
 				events = append(events, jobstore.Event{Kind: jobstore.EventWatchRegistered, WatchID: "watch_legacy", Watch: &jobstore.WatchEvent{Generation: "wg_legacy", OwnerSessionID: meta.ID, VisibleSessionID: meta.ID, Target: "job_legacy_delegate", SendTo: meta.ID, ConfigHash: "legacy"}})
 			}
-			appendLegacyBootstrapEvents(t, filepath.Join(jobsDir(root, meta.ID), "jobs.jsonl"), events...)
+			appendLegacyBootstrapEvents(t, filepath.Join(jobmgr.JobsDir(root, meta.ID), "jobs.jsonl"), events...)
 			restored, err := restoreDelegateResourceBootstrapSession(client, profile, workspace, meta, root)
 			if err != nil {
 				t.Fatalf("legacy delegate state must not stop the session restoring: %v", err)

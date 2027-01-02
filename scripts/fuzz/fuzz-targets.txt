@@ -77,7 +77,7 @@ native:agent:./internal/supervision/children:FuzzStructuredResultMinimum
 native:agent:./internal/supervision/watch:FuzzWvProgressTick
 native:agent:./internal/supervision/watch:FuzzWxEvaluateWatchEvent
 native:agent:.:FuzzRootWatchTreeProgram
-native:agent:.:FuzzWatchRestoreClearHistoryProgram
+native:agent:./internal/supervision/jobmgr:FuzzWatchRestoreClearHistoryProgram
 native:agent:.:FuzzRootParentObserverLifecycleProgram
 native:agent:.:FuzzJobRuntimeRecoveryProgram
 native:agent:.:FuzzResumeTurnQueueProgram
@@ -218,7 +218,7 @@ native:agent:.:FuzzSubagentPolicyProgram
 native:agent:.:FuzzJobtoolsContractProgram
 native:agent:.:FuzzJobManagerErrorRecoveryProgram
 native:agent:.:FuzzCommunicateDispatchDeterminism
-native:agent:.:FuzzWatchPendingFrameProgram
+native:agent:./internal/supervision/jobmgr:FuzzWatchPendingFrameProgram
 native:agent:./internal/model:FuzzResponsesContinuationEligibility
 native:agent:.:FuzzSessionMetadataHelpers
 native:agent:.:FuzzSessionGoalCompactState
@@ -332,7 +332,7 @@ test:llm:./providers/anthropic:TestStructuredAnthropicReachesDeeper
 test:llm:./providers/google:TestStructuredGeminiReachesDeeper
 rapid:agent:.:TestToolArgsSchemaFuzz
 rapid:agent:.:TestLifecycleSeqFuzz
-rapid:agent:.:TestWatchSeqFuzz
+rapid:agent:./internal/supervision/jobmgr:TestWatchSeqFuzz
 native:agent:.:FuzzLifecycleSeq
 rapid:agent:./internal/jobstore:TestJobstoreSeqFuzz
 rapid:agent:./internal/contextmgr:TestCompactionSeqFuzz
@@ -374,7 +374,7 @@ native:agent:./execenv:FuzzIgnoreSetMatches
 native:agent:./internal/jobstore:FuzzFc2Reconcile
 native:agent:./internal/turn:FuzzMcDecideNoToolCalls
 native:agent:.:FuzzWvQuietWatchdogTick
-native:agent:.:FuzzWvSelfInfluenceNotice
+native:agent:./internal/supervision/jobmgr:FuzzWvSelfInfluenceNotice
 native:agent:./internal/turn:FuzzLfClassifyRoundContent
 native:agent:./internal/admission:FuzzLfSelectDrainNextAction
 native:agent:./internal/shelltool:FuzzCtShellResultDisposition

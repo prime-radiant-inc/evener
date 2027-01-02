@@ -282,7 +282,7 @@ func TestRestingStateLiveMatchesRestore(t *testing.T) {
 					// something can wake the session; arm a timer so every scripted
 					// ending is admitted. The watch does not affect the settle state
 					// this test compares.
-					if _, err := sess.jobManager.configureWatch(watch.Request{Target: watch.Caller, Source: "self", AfterSeconds: 3600}); err != nil {
+					if _, err := sess.jobManager.ConfigureWatch(watch.Request{Target: watch.Caller, Source: "self", AfterSeconds: 3600}); err != nil {
 						t.Fatal(err)
 					}
 					inputs := []string{"final input"}

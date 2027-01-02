@@ -14,6 +14,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"reflect"
 	"slices"
 	"strconv"
@@ -640,7 +641,7 @@ func TestJobActivityTree_LiveRootChildContinuationSurvivesHistoricalEpochs(t *te
 	s, _ := seedWarmLiveChildActivity(t, stateDir, delegateID, childID, time.Unix(10, 0).UTC(), time.Unix(20, 0).UTC())
 	// Restamp the delegate journal so the child's next historical read
 	// reports a nonzero generation.
-	bumpFoldGeneration(t, filepath.Join(jobsDir(stateDir, s.ID()), "delegates.jsonl"), func() {
+	bumpFoldGeneration(t, filepath.Join(jobmgr.JobsDir(stateDir, s.ID()), "delegates.jsonl"), func() {
 		if _, err := s.JobActivityTree(t.Context(), appwire.JobsListParams{}); err != nil {
 			t.Fatalf("observe the delegate journal gone: %v", err)
 		}
@@ -1255,7 +1256,7 @@ func TestLoadHistoricalActivityBase_StatError(t *testing.T) {
 	savePastActivityMeta(t, stateDir, sessionID, "StatErr")
 	// Create a file at the jobs.jsonl path's parent directory location,
 	// then replace the directory with a file so Stat fails.
-	jobsPath := filepath.Join(jobsDir(stateDir, sessionID), "jobs.jsonl")
+	jobsPath := filepath.Join(jobmgr.JobsDir(stateDir, sessionID), "jobs.jsonl")
 	// Create the directory structure first.
 	if err := os.MkdirAll(filepath.Dir(jobsPath), 0o755); err != nil {
 		t.Fatal(err)
@@ -1282,7 +1283,7 @@ func TestLoadHistoricalActivityBase_ReadEventsError(t *testing.T) {
 	stateDir := t.TempDir()
 	sessionID := "readerrchild"
 	savePastActivityMeta(t, stateDir, sessionID, "ReadErr")
-	jobsPath := filepath.Join(jobsDir(stateDir, sessionID), "jobs.jsonl")
+	jobsPath := filepath.Join(jobmgr.JobsDir(stateDir, sessionID), "jobs.jsonl")
 	if err := os.MkdirAll(filepath.Dir(jobsPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1306,7 +1307,7 @@ func TestLoadHistoricalActivityBase_StableActivityReadError(t *testing.T) {
 	savePastActivityMeta(t, stateDir, sessionID, "StableReadErr")
 	writeOneHistoricalJob(t, stateDir, sessionID)
 	// Write a malformed delegates.jsonl at the root session's jobs dir.
-	dlgPath := filepath.Join(jobsDir(stateDir, sessionID), "delegates.jsonl")
+	dlgPath := filepath.Join(jobmgr.JobsDir(stateDir, sessionID), "delegates.jsonl")
 	if err := os.MkdirAll(filepath.Dir(dlgPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1330,7 +1331,7 @@ func TestLoadHistoricalActivityBase_StableActivityFoldError(t *testing.T) {
 	writeOneHistoricalJob(t, stateDir, sessionID)
 	// Write a delegates.jsonl with a valid version header but an orphan
 	// finished event that will fail Fold.
-	dlgPath := filepath.Join(jobsDir(stateDir, sessionID), "delegates.jsonl")
+	dlgPath := filepath.Join(jobmgr.JobsDir(stateDir, sessionID), "delegates.jsonl")
 	if err := os.MkdirAll(filepath.Dir(dlgPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1352,7 +1353,7 @@ func TestLoadHistoricalStableActivityWithAttention_ReadError(t *testing.T) {
 	stateDir := t.TempDir()
 	rootID := "attnreaderr"
 	// Write malformed delegates.jsonl.
-	dlgPath := filepath.Join(jobsDir(stateDir, rootID), "delegates.jsonl")
+	dlgPath := filepath.Join(jobmgr.JobsDir(stateDir, rootID), "delegates.jsonl")
 	if err := os.MkdirAll(filepath.Dir(dlgPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1371,7 +1372,7 @@ func TestLoadHistoricalStableActivityWithAttention_FoldError(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	rootID := "attnfolderr"
-	dlgPath := filepath.Join(jobsDir(stateDir, rootID), "delegates.jsonl")
+	dlgPath := filepath.Join(jobmgr.JobsDir(stateDir, rootID), "delegates.jsonl")
 	if err := os.MkdirAll(filepath.Dir(dlgPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1495,7 +1496,7 @@ func TestLoadHistoricalStableActivityWithAttention_TornTailDiagnostic(t *testing
 	childID := "childtorntail"
 	writePastDelegates(t, stateDir, rootID, pastStableDescriptor(rootID, childID, "torn"))
 	// Append an unterminated batch to the delegates.jsonl to trigger torn tail.
-	dlgPath := filepath.Join(jobsDir(stateDir, rootID), "delegates.jsonl")
+	dlgPath := filepath.Join(jobmgr.JobsDir(stateDir, rootID), "delegates.jsonl")
 	f, err := os.OpenFile(dlgPath, os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		t.Fatal(err)
@@ -1557,7 +1558,7 @@ func TestLoadHistoricalStableActivity_TornTailDiagnostic(t *testing.T) {
 	childID := "childbasetorn"
 	writePastDelegates(t, stateDir, rootID, pastStableDescriptor(rootID, childID, "torn"))
 	// Append an unterminated batch to trigger torn tail.
-	dlgPath := filepath.Join(jobsDir(stateDir, rootID), "delegates.jsonl")
+	dlgPath := filepath.Join(jobmgr.JobsDir(stateDir, rootID), "delegates.jsonl")
 	f, err := os.OpenFile(dlgPath, os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		t.Fatal(err)
@@ -1599,7 +1600,7 @@ func TestLoadHistoricalStableActivityWithAttention_AttentionTranscriptError(t *t
 	childID := "childattnref"
 	// Create a delegate with a bad transcript ref so
 	// delivery.DelegateTranscriptPathFromRef fails.
-	dlgPath := filepath.Join(jobsDir(stateDir, rootID), "delegates.jsonl")
+	dlgPath := filepath.Join(jobmgr.JobsDir(stateDir, rootID), "delegates.jsonl")
 	if err := os.MkdirAll(filepath.Dir(dlgPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1772,7 +1773,7 @@ func TestLoadSessionJobActivityTree_RefusesWhenJournalPresenceChanges(t *testing
 		seedAbsentJournalActivityRoot(t, stateDir, rootID, 12)
 		token := firstActivityContinuation(t, stateDir, rootID)
 
-		if err := os.Remove(filepath.Join(jobsDir(stateDir, rootID), "delegates.jsonl")); err != nil {
+		if err := os.Remove(filepath.Join(jobmgr.JobsDir(stateDir, rootID), "delegates.jsonl")); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: token}); err == nil {
@@ -1821,7 +1822,7 @@ func TestLoadSessionJobActivityTree_RefusesAResumeAfterTheDelegateJournalBecomes
 	// bytes are what make the fold look again; the scan override is what
 	// makes that look fail, standing in for a line past the reader's cap
 	// without writing one.
-	delegatesPath := filepath.Join(jobsDir(stateDir, rootID), "delegates.jsonl")
+	delegatesPath := filepath.Join(jobmgr.JobsDir(stateDir, rootID), "delegates.jsonl")
 	f, err := os.OpenFile(delegatesPath, os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		t.Fatal(err)

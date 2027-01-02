@@ -726,7 +726,7 @@ func startRunningBackgroundShellJob(t *testing.T, s *Session) string {
 		t.Fatalf("shell output = %+v, want a running job", shellOut)
 	}
 	t.Cleanup(func() {
-		_, _ = s.jobManager.stop(shellOut.JobID)
+		_, _ = s.jobManager.Stop(shellOut.JobID)
 		waitForShellDone(t, s.jobManager, shellOut.JobID)
 	})
 	return shellOut.JobID
@@ -783,7 +783,7 @@ func TestCommunicate_EndTurnWarnsAboutRunningJobs(t *testing.T) {
 		}
 	})
 
-	if _, err := s.jobManager.stop(jobID); err != nil {
+	if _, err := s.jobManager.Stop(jobID); err != nil {
 		t.Fatalf("stop job: %v", err)
 	}
 	waitForShellDone(t, s.jobManager, jobID)

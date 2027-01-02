@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"strings"
 	"testing"
 
@@ -189,17 +190,17 @@ func TestRunDeferredRestoreSideEffects_NothingToSettleIsNoError(t *testing.T) {
 func TestRunDeferredRestoreSideEffects_PublishesRestoredWatchesBeforeReconcileError(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	original, err := newJobManagerNoSync(stateDir, jobtest.OwnerSessionID, nil)
+	original, err := jobmgr.NewNoSync(stateDir, jobtest.OwnerSessionID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	freezeClock(original)
 	for range 3 {
-		rec, err := original.createShell(createShellOpts{Command: "go test ./..."})
+		rec, err := createTestShell(original, createShellOpts{Command: "go test ./..."})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := original.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "FAIL"}); err != nil {
+		if _, err := original.ConfigureWatch(watch.Request{Target: rec.JobID, OutputMatch: "FAIL"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -230,7 +231,7 @@ func TestRunDeferredRestoreSideEffects_PublishesRestoredWatchesBeforeReconcileEr
 	if remaining := drainSessionWatchInvalidations(sess); len(remaining) != 0 {
 		t.Fatalf("watch invalidations after the reconcile fault = %+v, want none beyond the publication at reconcile", remaining)
 	}
-	if got := len(sess.jobManager.watchesLostAtRestore); got != 3 {
+	if got := sess.jobManager.TestSnapshot().WatchesLostAtRestore; got != 3 {
 		t.Fatalf("lost watch records after publication = %d, want 3 kept for later notices", got)
 	}
 }

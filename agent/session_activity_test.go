@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"strings"
 	"testing"
 	"time"
@@ -192,7 +193,7 @@ func TestSessionActivitySummaryFailedShellAndUnknownRetainedWatch(t *testing.T) 
 	stateDir := t.TempDir()
 	id := "summaryfacts"
 	savePastActivityMeta(t, stateDir, id, "Root")
-	dir := jobsDir(stateDir, id)
+	dir := jobmgr.JobsDir(stateDir, id)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -412,7 +413,7 @@ func TestSessionActivityContextDelegateNamesIncompleteThenRecovered(t *testing.T
 	t.Parallel()
 	stateDir, rootID := t.TempDir(), "nameprogressroot"
 	savePastActivityMeta(t, stateDir, rootID, "Root thread title")
-	dir := jobsDir(stateDir, rootID)
+	dir := jobmgr.JobsDir(stateDir, rootID)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -1241,10 +1242,10 @@ func summaryRefreshPending(t *testing.T, summary appwire.SessionActivitySummary)
 func TestSessionActivityWarmCountsRecoverDeliveredDescendantWatch(t *testing.T) {
 	f := newWatchNoticeFixture(t)
 	at := time.Unix(100, 0).UTC()
-	if err := f.rootJM.store.Append(jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "root-shell", Type: jobstore.JobShell, Background: true, OwnerSessionID: f.root.ID(), TS: at, StartedAt: &at}); err != nil {
+	if err := f.rootJM.Store().Append(jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "root-shell", Type: jobstore.JobShell, Background: true, OwnerSessionID: f.root.ID(), TS: at, StartedAt: &at}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.rootJM.store.Append(jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "root-shell-history", Type: jobstore.JobShell, OwnerSessionID: f.root.ID(), TS: at, StartedAt: &at}); err != nil {
+	if err := f.rootJM.Store().Append(jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "root-shell-history", Type: jobstore.JobShell, OwnerSessionID: f.root.ID(), TS: at, StartedAt: &at}); err != nil {
 		t.Fatal(err)
 	}
 	params := appwire.SessionActivityReadParams{Ref: bucketref.RefFor("", f.root.ID())}
@@ -1268,9 +1269,9 @@ func TestSessionActivityWarmCountsRecoverDeliveredDescendantWatch(t *testing.T) 
 	bytes, scans := index.RawBytes, index.scanCalls
 	index.release()
 	onSessionEventKD(f.sourceJM, events.EventCommunicate, events.CommunicateData{Message: "count recovery"})
-	cfg := f.onlyWatchConfig(t)
-	state := f.requireOnePending(t).state
-	if err := f.sourceJM.settleWatchSendDelivered(cfg, state); err != nil {
+	cfg := f.onlyWatchID(t)
+	state := f.requireOnePending(t).State
+	if err := f.sourceJM.TestSettleWatchSendDelivered(state.Key.WatchID, state); err != nil {
 		t.Fatal(err)
 	}
 	requireSessionActivityInvalidation(t, f.source.Events(), f.root.ID(), f.root.ID(), appwire.SessionActivityResourceWatches)
@@ -1286,7 +1287,7 @@ func TestSessionActivityWarmCountsRecoverDeliveredDescendantWatch(t *testing.T) 
 	}
 	index = acquire()
 	defer index.release()
-	if source := index.Jobs[f.source.ID()]; source == nil || source.DeliveryCounts[cfg.watchID] != 1 {
+	if source := index.Jobs[f.source.ID()]; source == nil || source.DeliveryCounts[cfg] != 1 {
 		t.Fatal("summary did not fold accepted descendant delivery")
 	}
 }
@@ -1621,7 +1622,7 @@ func TestSessionActivityWarmCountsUnavailableDescendantPreservesRootJobs(t *test
 			if _, err := s.ListActivityWatches(t.Context(), appwire.SessionActivityListParams{Ref: params.Ref}); err != nil {
 				t.Fatal(err)
 			}
-			path := filepath.Join(jobsDir(s.stateDir, child), "jobs.jsonl")
+			path := filepath.Join(jobmgr.JobsDir(s.stateDir, child), "jobs.jsonl")
 			intact, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)
@@ -1724,7 +1725,7 @@ func establishedUnavailableSummarySources(t *testing.T, count int, padding strin
 		t.Fatalf("establish sources: complete=%v error=%v", page.Page.Complete, err)
 	}
 	for _, owner := range owners {
-		if err := os.MkdirAll(filepath.Join(jobsDir(s.stateDir, owner), "jobs.jsonl"), 0o700); err != nil {
+		if err := os.MkdirAll(filepath.Join(jobmgr.JobsDir(s.stateDir, owner), "jobs.jsonl"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1830,7 +1831,7 @@ func TestSessionActivityWarmCountsOfSavedSessionFollowItsJournal(t *testing.T) {
 			at := time.Unix(100, 0).UTC()
 			run := func(n int) {
 				t.Helper()
-				dir := jobsDir(stateDir, sessionID)
+				dir := jobmgr.JobsDir(stateDir, sessionID)
 				if err := os.MkdirAll(dir, 0o700); err != nil {
 					t.Fatal(err)
 				}

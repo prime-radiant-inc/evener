@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -23,7 +24,7 @@ import (
 func TestSteeringMessageToLLMFlagsNotificationText(t *testing.T) {
 	t.Parallel()
 	notice := steeringMessage{
-		Text: callbackWatchesCancelledAtRestartMessage,
+		Text: jobmgr.CallbackWatchesCancelledAtRestartMessage,
 		Kind: events.SteeringKindNotification,
 	}
 	msg := (&Session{}).steeringMessageToLLM(notice)

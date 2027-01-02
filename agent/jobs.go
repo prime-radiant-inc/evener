@@ -1,1705 +1,384 @@
 package agent
 
 import (
-	"cmp"
 	"context"
-	"errors"
 	"fmt"
-	"maps"
-	"os"
-	"path/filepath"
 	"slices"
-	"sync"
-	"sync/atomic"
 	"time"
 
-	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/backoff"
-	"primeradiant.com/evener/agent/internal/bucketref"
-	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/jobview"
-	"primeradiant.com/evener/agent/internal/locktrace"
-	"primeradiant.com/evener/agent/internal/supervision"
+	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision/job"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
-	"primeradiant.com/evener/agent/provenance"
-	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/envvars"
-	"primeradiant.com/evener/execsupport/fsatomic"
-	"primeradiant.com/evener/identifier"
 )
 
-var errJobManagerClosing = errors.New("job manager is closing")
+// WatchEventKindNames lists the public event kinds accepted by watch requests.
+var WatchEventKindNames = jobmgr.WatchEventKindNames
 
-type jobManager struct {
-	// Bound once before publication. Each call consults the current retirement
-	// controller or receiver ancestry, independent of stable-parent routing.
-	admitMutation     func(category string) (func(), error)
-	emitWatchActivity func(ctx context.Context, receiver string) bool
-	mu                locktrace.Mutex
-	// liveActivityFold folds this manager's own journal for the live activity
-	// path. It lives here, not in the process-wide fold cache, so the activity
-	// read has a committed boundary (this manager's store), a lifetime tied to
-	// its waiters, and retention a descendant-heavy tree cannot evict. See
-	// jobstore.LiveFold.
-	liveActivityFold       jobstore.LiveFold
-	watchActivityMu        sync.Mutex
-	watchActivityReceivers map[string]struct{}
-	watchNotifyMu          locktrace.Mutex
-	watchPersistMu         sync.Mutex
-	// watchPersistDone is non-nil while one watch-journal transition owns the
-	// process-local serialization token. Waiters observe it under watchPersistMu
-	// and wait only after releasing that mutex.
-	watchPersistDone chan struct{}
-	dir              string
-	sessionID        string
-	transcriptRef    string
-	store            *jobstore.Store
-	// mu guards runs and watches together so readers see one lifecycle state.
-	runs job.Registry
-	// noticesInFlight spans job finalization start or watch retirement through
-	// notification enqueue.
-	// Guarded by jm.mu, like runs, which includes runs still finalizing.
-	noticesInFlight int
-	// timerHolds counts this session's own armed timers, plus every tick between
-	// its fire and the enqueue of its notice. A fired one-shot is therefore
-	// either held here or visible as a queued notification, never neither.
-	// Written under jm.mu; read without it, because the delegate controller
-	// reads it under its own mutex and jm.mu can be held across a journal write.
-	timerHolds atomic.Int32
-	// owedTimerEnds holds timers endOwnTimers ended whose end records the journal
-	// has not accepted. They are out of watches and can never fire. Guarded by
-	// jm.mu, like the retry that records them.
-	owedTimerEnds     []watchConfigTerminalSnapshot
-	owedTimerEndRetry backoff.Timer
-	// watches holds this manager's active watch configurations and the
-	// configurations that have left the active set but still owe a terminal
-	// flush. It has no lock of its own: callers hold jm.mu throughout each
-	// registry operation, including iteration, and every mutable watchConfig
-	// field is guarded by jm.mu.
-	watches watch.Registry[watchKey, *watchConfig]
-	// hubRosterReplacement serializes roster setup through failure cleanup.
-	// Initialized under jm.mu, acquired without holding jm.mu or Session.mu.
-	hubRosterReplacement chan struct{}
-	// watchHistory is a bounded, latest-trimmed ring of watches that have left
-	// the active set, surfaced by job_list so a fired-then-removed watch stays
-	// legible. Guarded by jm.mu.
-	watchHistory []watchHistoryEntry
-	// watchSends is the ledger of watch-send delivery claims, supersession,
-	// transcription, delivered markers, delegate receipts and settlement
-	// retries. Its state is private to it; every transition runs under jm.mu,
-	// and the receipt, wake and count effects it hands back run outside that
-	// lock.
-	watchSends watch.Ledger[*watchConfig, watch.Receipt]
-	// watchesLostAtRestore holds the durable records of the watches this restore
-	// ended (clearUnrestoredActiveWatches), owed a callback-cancellation or send
-	// end notice by noticeUnrestoredWatchEnds. Written once at construction, read
-	// once in the restore sequence, both before the manager is shared.
-	watchesLostAtRestore   []*jobstore.WatchRecord
-	closing                bool
-	appendEvent            func(jobstore.Event) error
-	appendEvents           func([]jobstore.Event) error
-	createOutput           outputStoreOpener
-	newJobID               func(string) (string, error)
-	appendAbandonSnapshots func([]watchSendTerminalSnapshot) ([]watchSendTerminalSnapshot, error)
-	appendTeardown         func([]watchSendTerminalSnapshot, []watchConfigTerminalSnapshot) error
-	appendRegistry         func([]jobstore.Event) error
-	emit                   func(events.EventKind, events.EventData, *provenance.Causal)
+const (
+	// shellDefaultTailBytes is the small peek tail shown inline when output
+	// exceeds the ride-whole budget, and for running-job snapshots. The full
+	// output stays in the OutputStore, reachable via the job transcript_ref.
+	shellDefaultTailBytes = 1024
+	// shellInlineOutputBytes is the read budget for delegate report output
+	// (a bounded final result, not raw logs); shell peeks use shellDefaultTailBytes.
+	shellInlineOutputBytes = 64 * 1024
+)
 
-	forward          func(jobstore.Event) error
-	parentJobID      string
-	parentDelegateID string
-	enqueue          func(delivery.JobNotification)
-	// consume removes the owner's in-memory wake after the corresponding
-	// terminal status result is durable in the session transcript.
-	consume func(jobID string)
-	// holdWake defers the owner's notification wake until the returned release
-	// runs, so a group of notices produced by ONE event reaches the model in one
-	// notification turn instead of interrupting it once per notice. Only a real
-	// session wires it; nil means every enqueue wakes on its own, as before.
-	holdWake func() func()
-	// notifySystem routes a restart-owned system notification to the session
-	// that held a callback watch. It uses the durable steering queue rather than
-	// the lost callback closure, so the notice survives the restore boundary.
-	notifySystem func(receiverSessionID, message string) bool
-	// watchAttention routes a restart-owned notice to a STABLE delegate receiver
-	// as durable typed watch attention instead of steering: it appends the notice
-	// under attentionID and arms its wake, reporting whether the receiver was a
-	// stable delegate and took the row. A stable delegate presents a watch notice
-	// only on a leased generation, and its steering queue cannot carry one.
-	// nil for managers with no live session tree, which keep notifySystem.
-	watchAttention func(receiverSessionID, attentionID, content string) bool
-	// currentProvenance reports the owning session's active causal provenance at
-	// call time. A job records this at creation so its detached lifecycle events
-	// and terminal notification carry the origin of whatever input launched it.
-	currentProvenance func() *provenance.Causal
-	// wake kicks the owning session's drain loop (wired to Session.notify).
-	// nil for test/restore-only managers. Observation paths call kick() after
-	// persisting watch-send intent; they never deliver (spec §3).
-	wake func()
-	now  func() time.Time
-	// clock is the manager's source of timers/tickers/sleeps for the finalize,
-	// delegate, shell, and quiet-watchdog paths. Defaulted to clock.Real() at
-	// construction and overridden (alongside now) by the owning session so the
-	// whole job lifecycle runs on one injectable clock.
-	// The shell decision hooks are nil in production. Deterministic tests use
-	// them to resolve the otherwise scheduler-dependent instant between a select
-	// receive and its timeout-flag check.
-	shellBeforeWaitTimeoutDecision  func(*atomic.Bool)
-	shellBeforeBlockTimeoutDecision func(*atomic.Bool)
-	// testOnlyAfterNotifyPendingAppend fires after armFinalizedJob has appended
-	// the NotifyPending event and marked the terminal notification-pending, but
-	// BEFORE persistStableShellAttention transitions NotifyPending→NotifyDelivered.
-	// It is nil in production; deterministic tests use it to force open the race
-	// window where rematerializeDurablePendings observes a NotifyPending record
-	// (still durable, not yet Delivered) and re-enqueues it during the drain's
-	// 250ms recheck, reproducing the issue-#140 finalization provider-request leak.
-	testOnlyAfterNotifyPendingAppend func(jobID string)
-	// testOnlyAfterStableAttentionArm fires inside persistStableShellAttention
-	// after it has armed the receiver's attention, but BEFORE it acknowledges
-	// the notification as delivered and before the job leaves the run registry.
-	// It is nil in production; deterministic tests hold the finalization here to
-	// prove a receiver woken by the arm never treats the already-told completion
-	// as drainable work.
-	testOnlyAfterStableAttentionArm func(jobID string)
-	// testOnlyAfterRematerializeDurableLoad fires after selecting stranded shell
-	// notifications, before re-enqueueing them.
-	// It is nil in production; deterministic tests use it to hold a rematerialize
-	// pass on its already-loaded durable snapshot while a finalization completes,
-	// proving the pass cannot re-enqueue a record whose NotifyPending state is
-	// stale. Read and written under jm.mu.
-	testOnlyAfterRematerializeDurableLoad func()
-	// stopReceiptBeforeWait observes the fatal-finalization-only join boundary.
-	// It is nil in production and exists so concurrency tests can release an
-	// asynchronously terminating shell only after the exact receipt is awaited.
-	stopReceiptBeforeWait func(string)
-	// stopReceiptsAfterCapture observes the subtree-stop boundary after exact
-	// live receipts are captured and before they are consumed. Nil in production.
-	stopReceiptsAfterCapture func()
-	// testOnlyAfterHubWatchDetach pauses after endHubWatch detaches its config
-	// and before the final terminal send is recorded. Nil in production.
-	testOnlyAfterHubWatchDetach func()
-	// testOnlyBeforeTerminalWatchSend runs inside endHubWatch's window between
-	// releasing the config lock and persisting the terminal send, where a
-	// concurrent prior-notice settlement must not strip the terminal
-	// delivery's eligibility. Nil in production.
-	testOnlyBeforeTerminalWatchSend func()
-	// testOnlyTerminalSendRetryDelay overrides the completion send's retry
-	// cadence in tests. Zero in production keeps the production delay.
-	testOnlyTerminalSendRetryDelay time.Duration
-	// watchReceiptBoundary observes entry into the delegate controller for a
-	// stable-watch receipt. Nil in production; lock-order tests use it to prove
-	// the job manager released its local persistence lock first.
-	watchReceiptBoundary func()
-	// stableWatchArmFailure, when set, fails arming a stable watch frame's
-	// attention after the receiver took it, as a cold receiver's arm can.
-	// Nil in production.
-	stableWatchArmFailure func(attentionID string) error
-	clock                 clock.Clock
-	// longRunningTimer is the armed reminder timer for background shell jobs
-	// (output-silence reminders plus bounded check-ins while a goal is parked),
-	// nil while no shell job has an upcoming reminder, and longRunningTimerAt is
-	// the instant it is scheduled to fire. goalHold mirrors the session's
-	// parked goal so ongoing output cannot postpone its wake indefinitely.
-	// All guarded by mu.
-	longRunningTimer   clock.Timer
-	longRunningTimerAt time.Time
-	goalHold           job.GoalHold
-	// reminderClock times that cadence. It is deliberately not clock: the
-	// job-lifecycle timers (foreground wait, finalize retry) must stay the only
-	// waiters on the job clock, or a test counting them with BlockUntil would
-	// see the silence reminder instead.
-	reminderClock clock.Clock
-	// closeGrace bounds how long closeRuntimeState waits for each still-running
-	// job to finalize before abandoning it. Seeded from defaultCloseGrace at
-	// construction so tests can shrink the graceful-shutdown window.
-	closeGrace   time.Duration
-	watchTree    watch.Tree
-	beginShell   job.ShellAdmission
-	stableParent *job.StableParent
-}
-
-// defaultCloseGrace is the graceful-shutdown window closeRuntimeState gives a
-// still-running job to finalize before abandoning it. Tests override it to keep
-// teardown of jobs that never naturally terminate from costing real seconds.
-var defaultCloseGrace = 5 * time.Second
-
-// jobManagerBinding carries a session's effects, clock and initial routing for
-// one prepublication attachment to a job manager. It is a value rather than
-// stored state: bindOwner copies each field once into the manager.
-type jobManagerBinding struct {
-	enqueue           func(delivery.JobNotification)
-	forward           func(jobstore.Event) error
-	parentDelegateID  string
-	consume           func(string)
-	holdWake          func() func()
-	notifySystem      func(receiverSessionID, message string) bool
-	watchAttention    func(receiverSessionID, attentionID, content string) bool
-	wake              func()
-	emit              func(events.EventKind, events.EventData, *provenance.Causal)
-	currentProvenance func() *provenance.Causal
-	clock             clock.Clock
-	watchTree         watch.Tree
-	admitMutation     func(category string) (func(), error)
-	emitWatchActivity func(ctx context.Context, receiver string) bool
-}
-
-func (jm *jobManager) bindOwner(binding jobManagerBinding) {
-	jm.enqueue = binding.enqueue
-	jm.forward = binding.forward
-	jm.parentDelegateID = binding.parentDelegateID
-	jm.consume = binding.consume
-	jm.holdWake = binding.holdWake
-	jm.notifySystem = binding.notifySystem
-	jm.watchAttention = binding.watchAttention
-	jm.wake = binding.wake
-	jm.emit = binding.emit
-	jm.currentProvenance = binding.currentProvenance
-	jm.clock = binding.clock
-	jm.now = binding.clock.Now
-	if binding.watchTree != nil {
-		jm.watchTree = binding.watchTree
-	}
-	jm.admitMutation = binding.admitMutation
-	jm.emitWatchActivity = binding.emitWatchActivity
-}
-
-func (jm *jobManager) bindDelegateParent(tree watch.Tree, delegateID string, begin job.ShellAdmission, forward func(jobstore.Event) error, parent *job.StableParent) {
-	jm.mu.Lock()
-	jm.parentJobID = ""
-	jm.parentDelegateID = delegateID
-	jm.forward = forward
-	jm.watchTree = tree
-	jm.beginShell = begin
-	jm.stableParent = parent
-	jm.mu.Unlock()
-}
-
-func (jm *jobManager) currentJobParent() (jobID, delegateID string, begin job.ShellAdmission) {
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	return jm.parentJobID, jm.parentDelegateID, jm.beginShell
-}
-
-func (jm *jobManager) appendJobEvents(events []jobstore.Event) error {
-	if len(events) == 0 {
-		return nil
-	}
-	if len(events) == 1 {
-		return jm.appendEvent(events[0])
-	}
-	return jm.appendEvents(events)
-}
-
-// currentCausalProvenance snapshots the owning session's active provenance for
-// recording on a newly created job. nil when no provenance source is wired
-// (test/restore-only managers) or the active set is empty.
-func (jm *jobManager) currentCausalProvenance() *provenance.Causal {
-	if jm == nil || jm.currentProvenance == nil {
-		return nil
-	}
-	return provenance.Clone(jm.currentProvenance())
-}
-
-// hasSupervisedRunningJobs reports whether a live job is guaranteed to deliver
-// the session another wake. An owned background shell can hold the goal
-// until either reminder budget runs out, or while transitioning to terminal.
-// Detached processes stay out of jm.runs, and kept-sync foreground shells
-// owe no owner completion.
-//
-// A progress watch can sustain the hold independently, but it coalesces ticks
-// with no new output (watch.Clock.DecideTick). A watch that already delivered
-// over a quiet target needs fresh output or a transition to qualify again.
-//
-// Scope caveat: the watch scan does not filter by the watch's receiver. A watch
-// configured on behalf of a descendant (configureDescendantReceiverWatch)
-// routes its ticks to that descendant's session, not to this one, so counting
-// it would hold the goal on ticks that wake someone else. That shape is not
-// reachable today — descendant-receiver watches live in the descendant's job
-// manager, not this one — but a future change that mirrors them here must add
-// a receiver filter or this predicate overcounts.
-func (jm *jobManager) hasSupervisedRunningJobs() bool {
-	if jm == nil {
-		return false
-	}
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	for _, run := range jm.runs.All() {
-		if jm.reminderRunLocked(run).GuaranteesWake() {
-			return true
-		}
-	}
-	for cfg := range jm.watches.Values() {
-		run := jm.runs.Get(cfg.target)
-		if cfg.progressIntervalMS > 0 && run != nil && watchGuaranteesFutureWakeLocked(cfg, run) {
-			return true
-		}
-	}
-	return false
-}
-
-type backgroundShellInfo struct {
-	ID      string
-	Command string
-}
-
-// runningBackgroundShells returns live owned background shells sorted by JobID.
-func (jm *jobManager) runningBackgroundShells() []backgroundShellInfo {
-	if jm == nil {
-		return nil
-	}
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	var out []backgroundShellInfo
-	for id, run := range jm.runs.All() {
-		if job.OwnedShell(run.Rec, jm.sessionID) && run.Rec.Background && run.Terminal == nil {
-			out = append(out, backgroundShellInfo{ID: id, Command: run.Rec.Command})
-		}
-	}
-	slices.SortFunc(out, func(a, b backgroundShellInfo) int { return cmp.Compare(a.ID, b.ID) })
-	return out
-}
-
-// watchGuaranteesFutureWakeLocked reports whether one progress watch over a
-// running target is certain to deliver another model-bearing tick, i.e. whether
-// holding a goal on it is waiting on a wake rather than on the passage of time.
-// It uses the same output gates as watch.Clock.DecideTick.
-//
-// A target in transition answers first: its next tick is never coalesced. Then
-// the two shapes that make the next tick certain to carry something — an
-// undelivered first tick, and output that outruns the last delivered baseline.
-// The second is certain because the store's length only ever grows and only a
-// delivered tick moves the baseline, so the next tick compares a larger length
-// against the same baseline. The caller must hold jm.mu.
-func watchGuaranteesFutureWakeLocked(cfg *watchConfig, run *job.Run) bool {
-	return !cfg.clock.NeedsOutput(run.IsTransitioningLocked()) ||
-		cfg.clock.HasNewOutput(runOutputBytesLocked(run))
-}
-
-// stampLastActivityLocked records now() as the running job's most recent
-// parent-observable activity. Callers must hold jm.mu. A stamp replaces the
-// LastActivity pointer wholesale, so a record clone that shares the pointer is
-// never mutated in place. No-op when the job is not running.
-func (jm *jobManager) stampLastActivityLocked(jobID string) {
-	run := jm.runs.Get(jobID)
-	if run == nil {
-		return
-	}
-	now := jm.now()
-	run.Rec.LastActivity = &now
-	if run.Reminders.ResetOnOutput() {
-		jm.reconcileLongRunningTimerLocked(now)
+func shellResultFromJobmgr(r jobmgr.ShellResult) shelltool.Result {
+	return shelltool.Result{
+		JobID:               r.JobID,
+		Type:                r.Type,
+		Status:              r.Status,
+		Reason:              r.Reason,
+		RunningInBackground: r.RunningInBackground,
+		TimedOut:            r.TimedOut,
+		ExitCode:            r.ExitCode,
+		Output:              r.Output,
+		Truncated:           r.Truncated,
+		TotalBytes:          r.TotalBytes,
+		DroppedBytes:        r.DroppedBytes,
 	}
 }
 
-// liveWorkHandle pairs a live job's launch-time working directory with a
-// human-readable handle identifying it, for the manage_worktree remove/sweep
-// live-work guard (spec §5 remove step 4, §7 liveWorkUnder).
-type liveWorkHandle struct {
-	dir    string
-	handle string
+type shellOutputWriter struct {
+	jm     *jobmgr.Manager
+	jobID  string
+	output *jobstore.OutputStore
 }
 
-// liveShellHandles returns the launch-time working directory of every
-// background SHELL job still in jm.runs, paired with a handle describing it.
-// The tree-wide disposal walk (liveShellsUnderTree) uses it: delegate job
-// records are excluded because a retained delegate child is enumerated (and
-// honestly labeled) through the subagent-tree scan instead. A shell job with no
-// recorded working dir is omitted (the guard is best-effort, not a source of
-// false refusals).
-func (jm *jobManager) liveShellHandles() []liveWorkHandle {
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	var out []liveWorkHandle
-	for _, run := range jm.runs.All() {
-		if run.Rec.Type == jobstore.JobShell && run.Rec.WorkingDir != "" {
-			out = append(out, liveWorkHandle{dir: run.Rec.WorkingDir, handle: run.Rec.JobID + " (shell, running)"})
-		}
-	}
-	return out
+// shellNotStarted is the result of a command Evener could not start. Its text is
+// all that tells the model and the person why.
+func shellNotStarted(err error) shelltool.Result {
+	return shellStartFailure(fmt.Sprintf("shell start failed: %v", err))
 }
 
-type jobRuntimeHandle struct {
-	jobID     string
-	signal    func()
-	done      <-chan struct{}
-	closeDone func()
-	output    *jobstore.OutputStore
-	shell     *job.ShellReceipt
+func shellStartFailure(text string) shelltool.Result {
+	return shelltool.Result{
+		Type:   string(jobstore.JobShell),
+		Status: string(jobstore.StatusFailed),
+		Reason: "start_failed",
+		Output: text,
+	}
 }
 
-// jobsDir is the session work dir the job stores, delegate journal, and
-// worktrees live under; it exists so the agent package's many call sites keep
-// one short name for schema.SessionWorkDir.
-func jobsDir(stateDir, sessionID string) string {
-	return schema.SessionWorkDir(stateDir, sessionID)
+func (w shellOutputWriter) Write(b []byte) (int, error) {
+	return w.jm.AppendJobOutput(w.jobID, w.output, b)
 }
 
-type jobStoreOpener func(string) (*jobstore.Store, error)
-type outputStoreOpener func(string, int64) (*jobstore.OutputStore, error)
-
-func (jm *jobManager) nameLocks(tracer *locktrace.Tracer) {
-	jm.mu.Name("jobManager.mu", tracer)
-	jm.watchNotifyMu.Name("jobManager.watchNotifyMu", tracer)
-}
-
-func newJobManager(stateDir, sessionID string, enqueue func(delivery.JobNotification)) (*jobManager, error) {
-	return newJobManagerWithStoreOpen(stateDir, sessionID, enqueue, jobstore.Open, jobstore.CreateOutput)
-}
-
-func newJobManagerNoSync(stateDir, sessionID string, enqueue func(delivery.JobNotification)) (*jobManager, error) {
-	return newJobManagerWithStoreOpen(stateDir, sessionID, enqueue, jobstore.OpenNoSync, jobstore.CreateOutputNoSync)
-}
-
-func newJobManagerWithStoreOpen(stateDir, sessionID string, enqueue func(delivery.JobNotification), openStore jobStoreOpener, createOutput outputStoreOpener) (*jobManager, error) {
-	return newJobManagerWithRestore(stateDir, sessionID, enqueue, openStore, createOutput,
-		(*jobManager).restoreWatchSendPending, (*jobManager).clearUnrestoredActiveWatches)
-}
-
-func newJobManagerWithRestore(stateDir, sessionID string, enqueue func(delivery.JobNotification), openStore jobStoreOpener, createOutput outputStoreOpener, restorePending, clearWatches func(*jobManager) error) (*jobManager, error) {
-	dir := schema.SessionWorkDir(stateDir, sessionID)
-	if err := fsatomic.MkdirAll(filepath.Join(dir, "jobs"), 0o755); err != nil {
-		return nil, err
-	}
-	store, err := openStore(filepath.Join(dir, "jobs.jsonl"))
-	if err != nil {
-		return nil, err
-	}
-	jm := &jobManager{
-		dir:           dir,
-		sessionID:     sessionID,
-		transcriptRef: bucketref.RefFor("", sessionID),
-		store:         store,
-		appendEvent:   store.Append,
-		appendEvents:  store.AppendBatch,
-		createOutput:  createOutput,
-		newJobID:      identifier.NewJobID,
-		enqueue:       enqueue,
-		now:           time.Now,
-		clock:         clock.Real(),
-		reminderClock: clock.Real(),
-		closeGrace:    defaultCloseGrace,
-	}
-	jm.appendAbandonSnapshots = jm.appendWatchSendTerminalSnapshots
-	jm.appendTeardown = jm.appendWatchTeardownBatch
-	jm.appendRegistry = jm.appendWatchRegistryEvents
-	if err := restorePending(jm); err != nil {
-		_ = store.Close()
-		return nil, err
-	}
-	if err := clearWatches(jm); err != nil {
-		_ = store.Close()
-		return nil, err
-	}
-	if err := jm.rehydrateHistoricalWatchesFromLog(); err != nil {
-		_ = store.Close()
-		return nil, err
-	}
-	return jm, nil
-}
-
-func (jm *jobManager) rehydrateHistoricalWatchesFromLog() error {
-	if jm.store == nil {
-		return nil
-	}
-	watches, err := jm.store.LoadWatches()
-	if err != nil {
-		return err
-	}
-	var ended []*jobstore.WatchRecord
-	for _, rec := range watches {
-		if rec == nil || rec.Active || rec.EndReason == "runtime_lost" {
-			continue
-		}
-		ended = append(ended, rec)
-	}
-	slices.SortStableFunc(ended, func(a, b *jobstore.WatchRecord) int { return cmp.Compare(a.EndedSeq, b.EndedSeq) })
-	if len(ended) > watchHistoryCap {
-		ended = ended[len(ended)-watchHistoryCap:]
-	}
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	for _, rec := range ended {
-		target := rec.Target
-		if target == watch.Caller || target == "caller" {
-			target = "self"
-		}
-		source := rec.Source
-		if source == "" {
-			source = watch.PublicSource(source, target)
-		}
-		if source == watch.Caller || source == "caller" {
-			source = "self"
-		}
-		endedAt := rec.EndedAt
-		if endedAt.IsZero() {
-			endedAt = jm.now()
-		}
-		jm.watchHistory = append(jm.watchHistory, watchHistoryEntry{
-			id:                 rec.WatchID,
-			source:             source,
-			target:             target,
-			condition:          rec.Condition,
-			note:               rec.Note,
-			sendTo:             rec.SendTo,
-			receiverSessionID:  rec.ReceiverSessionID,
-			receiverDelegateID: rec.ReceiverDelegateID,
-			deliveries:         rec.Deliveries,
-			endReason:          rec.EndReason,
-			endedAt:            endedAt,
-		})
-	}
-	if len(jm.watchHistory) > watchHistoryCap {
-		jm.watchHistory = jm.watchHistory[len(jm.watchHistory)-watchHistoryCap:]
-	}
-	return nil
-}
-
-func (jm *jobManager) close() error {
-	runtimeErr := jm.closeRuntimeState(context.Background())
-	storeErr := jm.closeStoreOnly()
-	return errors.Join(runtimeErr, storeErr)
-}
-
-// closeRuntimeState tears down the manager's process-local runtime. ctx is the
-// shared close-cascade context (see ensureCloseBudget): its Done bounds the
-// running-job wait so serial child teardown cannot renew a fresh closeGrace
-// window per child after the inherited deadline has expired. A nil ctx carries
-// no deadline, preserving the previous behavior for callers with no cascade to
-// inherit from.
-func (jm *jobManager) closeRuntimeState(ctx context.Context) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	jm.watchNotifyMu.Lock()
-	jm.mu.Lock()
-	jm.closing = true
-	jm.stopLongRunningReminderLocked()
-	targets := make([]watchConfigTerminalSnapshot, 0, jm.watches.Len())
-	for key, cfg := range jm.watches.All() {
-		targets = append(targets, watchConfigTerminalSnapshot{
-			key:        key,
-			cfg:        cfg,
-			terminal:   watchSendTerminalSnapshotsLocked(cfg, jobstore.EventWatchSendDropped, "job manager closed", jm.now()),
-			endReason:  "job_manager_closed",
-			deliveries: cfg.accounting.Deliveries(),
-		})
-	}
-	markWatchConfigSnapshotsRejectingLocked(targets)
-	dropped := terminalSnapshots(targets)
-	for cfg := range jm.watches.Detached() {
-		dropped = append(dropped, watchSendTerminalSnapshotsLocked(cfg, jobstore.EventWatchSendDropped, "job manager closed", jm.now()))
-	}
-	running := make([]jobRuntimeHandle, 0, jm.runs.Len())
-	for id, run := range jm.runs.All() {
-		running = append(running, jobRuntimeHandle{
-			jobID:  id,
-			signal: run.Signal,
-			done:   run.Done(),
-			output: run.Output,
-		})
-	}
-	for done := range jm.runs.Finishing() {
-		// The wait below may be handed a spent budget, and must not blame it
-		// on a job that is already done.
-		if !supervision.ChannelClosed(done) {
-			running = append(running, jobRuntimeHandle{done: done})
-		}
-	}
-	jm.mu.Unlock()
-	jm.watchNotifyMu.Unlock()
-
-	err := jm.appendTeardown(dropped, targets)
-	if err != nil {
-		jm.rollbackWatchConfigSnapshotsRejecting(targets)
-		jm.closeWatchConfigSnapshots(targets)
-	} else {
-		jm.detachWatchConfigSnapshots(targets)
-		jm.removeWatchSendTerminalSnapshots(dropped)
-	}
-	watchCleanupErr := errors.Join(err, jm.recordOwedTimerEnds())
-	jm.mu.Lock()
-	for _, handle := range running {
-		if run := jm.runs.Get(handle.jobID); run != nil && run.StopStatus == "" {
-			run.StopStatus = jobstore.StatusCancelled
-			run.StopReason = "stopped_by_parent"
-		}
-	}
-	jm.mu.Unlock()
-	for _, run := range running {
-		if run.signal != nil {
-			run.signal()
-		}
-	}
-	deadline := jm.clock.NewTimer(jm.closeGrace)
-	defer deadline.Stop()
-	var waitErr error
-waitLoop:
-	for _, run := range running {
+func runShell(ctx context.Context, jm *jobmgr.Manager, se execenv.StreamingExecutor, args shelltool.Request) shelltool.Result {
+	blockTimeout := time.Duration(job.ClampBlockTimeoutMS(args.BlockTimeoutMS)) * time.Millisecond
+	if ctx != nil {
 		select {
-		case <-run.done:
 		case <-ctx.Done():
-			waitErr = errors.New("job manager close timed out waiting for running jobs")
-			jm.abandonRunningJobs()
-			break waitLoop
-		case <-deadline.C():
-			waitErr = errors.New("job manager close timed out waiting for running jobs")
-			jm.abandonRunningJobs()
-			break waitLoop
+			return shellNotStarted(ctx.Err())
+		default:
 		}
 	}
 
-	return errors.Join(watchCleanupErr, waitErr)
+	run, err := jm.NewDelayedShell(jobmgr.ShellSpec{Command: args.Command, Intent: args.Intent, WorkingDir: args.WorkingDir, Background: args.Background, Description: args.Description})
+	if err != nil {
+		return shellNotStarted(err)
+	}
+
+	writer := shellOutputWriter{jm: jm, jobID: run.Rec.JobID, output: run.Output}
+	process, err := job.Start(ctx, jm.Clock(), se, args.Command, args.WorkingDir, args.MaxRuntimeMS, writer, func(signal func(), pid int) {
+		jm.SetShellSignal(run, signal)
+		jm.SetShellProcessIdentity(run, pid)
+	})
+	if err != nil {
+		if process.TimedOut.Load() {
+			return shellResultFromJobmgr(jm.FinishForegroundRuntimeTimeout(run, job.WaitResult{ExitCode: 124, Err: err}))
+		}
+		jm.DiscardDelayedShell(run)
+		return shellNotStarted(err)
+	}
+
+	if args.Background {
+		if err := jm.CommitDelayedShell(run); err != nil {
+			process.Signal()
+			return shellResultFromJobmgr(jm.ShellNotRecorded(run, err))
+		}
+		jm.ArmLongRunningReminder()
+		go jm.FinalizeShellWhenDone(run, process)
+		return shelltool.Result{
+			JobID:               run.Rec.JobID,
+			Type:                string(run.Rec.Type),
+			Status:              string(jobstore.StatusRunning),
+			RunningInBackground: true,
+		}
+	}
+
+	wake := process.WaitForeground(ctx, blockTimeout, args.WaitForRuntimeDeadline)
+	defer wake.Stop()
+	wait := wake.Result
+	switch wake.Reason {
+	case job.Exited:
+		jm.BeforeWaitTimeoutDecision(&process.TimedOut)
+		if process.TimedOut.Load() {
+			return shellResultFromJobmgr(jm.FinishForegroundRuntimeTimeout(run, wait))
+		}
+		status, reason, exitCode := jm.ShellTerminalWithSignal(run, wait.ExitCode, wait.SignalName, process.TimedOut.Load(), wait.Err)
+		output, total, truncated, _ := job.FullOutput(run.Output)
+		// complete-or-handle (spec §0.6): defer keep/discard so shelltool.Render
+		// can apply both layers (embed budget + tool-result char bound) before deciding.
+		settle := func(keep bool) string {
+			if !keep {
+				jm.DiscardDelayedShell(run)
+				return ""
+			}
+			if err := jm.CommitDelayedShell(run); err != nil {
+				jm.DiscardDelayedShell(run)
+				return ""
+			}
+			if args.NotifyOnKeptSync {
+				// Nested run_code shell calls can discard or summarize the job
+				// handle in the outer reply, so arm the durable terminal
+				// notification and let outer-round settlement consume it only
+				// when surfaced.
+				finalize := jm.ShellFinalization(run.Rec.JobID, status, reason, exitCode)
+				if err := finalize.WithRetry(jm.Clock()); err != nil {
+					go finalize.UntilDurable(jm.Clock())
+				}
+			} else if err := jm.FinalizeKeptSync(run, status, reason, exitCode); err != nil {
+				// finalizeKeptSync writes the terminal event without arming owner
+				// notification (spec §6.4d: synchronous completion needs no duplicate
+				// terminal notification). Retry that same no-notification path on error.
+				go jm.KeptSyncFinalization(run, status, reason, exitCode).UntilDurable(jm.Clock())
+			}
+			return run.Rec.JobID
+		}
+		return shelltool.Result{
+			Type:                string(run.Rec.Type),
+			Status:              string(status),
+			Reason:              reason,
+			RunningInBackground: false,
+			TimedOut:            process.TimedOut.Load(),
+			ExitCode:            exitCode,
+			Output:              output,
+			Truncated:           truncated,
+			TotalBytes:          total,
+			DroppedBytes:        run.Output.RetainedStart(),
+			Settle:              settle,
+		}
+	case job.RuntimeDeadline:
+		return shellResultFromJobmgr(jm.FinishForegroundRuntimeTimeout(run, wait))
+	case job.BlockDeadline:
+		jm.BeforeBlockTimeoutDecision(&process.TimedOut)
+		if process.TimedOut.Load() {
+			return shellResultFromJobmgr(jm.FinishForegroundRuntimeTimeout(run, process.Wait()))
+		}
+		jm.MarkRunBackground(run)
+		if err := jm.CommitDelayedShell(run); err != nil {
+			process.Signal()
+			return shellResultFromJobmgr(jm.ShellNotRecorded(run, err))
+		}
+		output, total, truncated, _ := job.TailOutput(run.Output, shellDefaultTailBytes)
+		jm.ArmLongRunningReminder()
+		go jm.FinalizeShellWhenDone(run, process)
+		return shelltool.Result{
+			JobID:               run.Rec.JobID,
+			Type:                string(run.Rec.Type),
+			Status:              string(jobstore.StatusRunning),
+			Reason:              "foreground_timeout",
+			RunningInBackground: true,
+			TimedOut:            true,
+			WaitElapsedMS:       jm.Clock().Now().Sub(wake.Started).Milliseconds(),
+			Output:              output,
+			Truncated:           truncated,
+			TotalBytes:          total,
+			DroppedBytes:        run.Output.RetainedStart(),
+		}
+	case job.Cancelled:
+		output, total, truncated, _ := job.FullOutput(run.Output)
+		jm.DiscardDelayedShell(run)
+		return shelltool.Result{
+			Type:                string(run.Rec.Type),
+			Status:              string(jobstore.StatusStopped),
+			Reason:              "cancelled",
+			RunningInBackground: false,
+			TimedOut:            false,
+			ExitCode:            &wait.ExitCode,
+			Output:              output,
+			Truncated:           truncated,
+			TotalBytes:          total,
+			DroppedBytes:        run.Output.RetainedStart(),
+		}
+	}
+	panic("unknown foreground wake reason")
 }
 
-func (jm *jobManager) closeStoreOnly() error {
-	if jm == nil || jm.store == nil {
+// holdsRuntimeForOwnTimer reports whether releasing this runtime would lose a
+// timer the session armed for itself. A resting session's timer fires only
+// while its runtime is resident.
+func (s *Session) holdsRuntimeForOwnTimer() bool {
+	return s.jobManager != nil && s.jobManager.HoldsRuntimeForTimer()
+}
+
+// endOwnTimers ends every timer this session armed for itself. A Stop of a
+// delegate calls it: a timer keeps the runtime resident and would otherwise
+// wake the stopped delegate again. So does a fatal run error, after which no
+// timer can wake the delegate. The timers end in memory at once, whatever
+// the journal says; a record it refuses is owed and retried.
+func (s *Session) endOwnTimers() {
+	if s == nil || s.jobManager == nil {
+		return
+	}
+	jm := s.jobManager
+	if !jm.EndOwnTimerWatches() {
+		return
+	}
+	jm.PublishWatchActivity()
+	if err := jm.RecordOwedTimerEnds(); err != nil {
+		s.emit(delivery.WarningDataFromError("record the end of a stopped delegate's timer", err))
+	}
+}
+
+// jobManagerForToken resolves which jobManager owns a token's pending state.
+func (s *Session) jobManagerForToken(tok *delivery.WatchSendToken) *jobmgr.Manager {
+	if tok == nil {
 		return nil
 	}
-	if err := jm.store.Close(); err != nil {
-		return fmt.Errorf("close store: %w", err)
+	if tok.ChildSessionID == "" {
+		return s.jobManager
+	}
+	if s.subagents == nil {
+		return nil
+	}
+	if sub := s.subagents.get(tok.ChildSessionID); sub != nil && sub.sess != nil {
+		return sub.sess.jobManager
 	}
 	return nil
 }
 
-// releaseQuiescentRuntime is the non-terminal counterpart of closeRuntimeState:
-// it asserts the manager holds no runtime obligations, stops its process-local
-// idle infrastructure, and closes the store WITHOUT cancelling running jobs or
-// dropping/terminating watches. A manager still holding a running job or a
-// pending terminal flush refuses rather than silently abandoning work.
-func (jm *jobManager) releaseQuiescentRuntime() error {
-	if jm == nil {
-		return nil
-	}
-	jm.watchNotifyMu.Lock()
-	jm.mu.Lock()
-	if jm.hasRuntimeObligationsLocked() {
-		jm.mu.Unlock()
-		jm.watchNotifyMu.Unlock()
-		return errors.New("job manager still has runtime obligations")
-	}
-	// Refuse new process-local work and let idle progress tickers observe
-	// closing rather than being cancelled.
-	jm.closing = true
-	jm.stopLongRunningReminderLocked()
-	jm.mu.Unlock()
-	jm.watchNotifyMu.Unlock()
-
-	return jm.closeStoreOnly()
-}
-
-// hasRuntimeObligationsLocked is the single definition of the work
-// releaseQuiescentRuntime refuses to abandon: a running job or a pending
-// terminal flush. releaseQuiescentRuntime consults it under watchNotifyMu plus
-// jm.mu, hasRuntimeObligations under jm.mu alone, and the idle-release
-// pre-gate through the latter — so a new obligation kind reaches every
-// refusal at once and the pre-gate can never stop being a superset that lets
-// a mid-release refusal strand an already-spent teardown pass.
-func (jm *jobManager) hasRuntimeObligationsLocked() bool {
-	return jm.runs.Len() != 0 || jm.watches.LenDetached() != 0
-}
-
-// hasRuntimeObligations reports whether the manager still holds work that
-// releaseQuiescentRuntime refuses to abandon. Callers gate a non-terminal
-// runtime release on this so the refusal cannot fire mid-release, after the
-// single teardown pass was spent.
-func (jm *jobManager) hasRuntimeObligations() bool {
-	if jm == nil {
-		return false
-	}
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	return jm.hasRuntimeObligationsLocked()
-}
-
-func (jm *jobManager) abandonRunningJobs() {
-	jm.mu.Lock()
-	running := make([]jobRuntimeHandle, 0, jm.runs.Len())
-	var targets []watchConfigTerminalSnapshot
-	for id, run := range jm.runs.All() {
-		running = append(running, jobRuntimeHandle{
-			jobID:     id,
-			done:      run.Done(),
-			closeDone: run.CloseDoneAbandoned,
-			output:    run.Output,
-			shell:     run.DelegateShell,
-		})
-		jm.runs.Remove(id)
-		targets = append(targets, jm.pruneWatchedTargetWatchesLocked(id, "watched target pruned", jm.now())...)
-	}
-	jm.mu.Unlock()
-	dropped := terminalSnapshots(targets)
-	applied, err := jm.appendAbandonSnapshots(dropped)
-	if err != nil {
-		jm.removeWatchSendTerminalSnapshots(applied)
-		jm.rollbackWatchConfigSnapshotsRejecting(targets)
-		jm.enqueueWatchNotifications([]delivery.JobNotification{
-			delivery.WatchNotification("", "watch send prune cleanup failed: "+delivery.LimitWatchText(err.Error(), watchReadErrorMaxChars)),
-		})
-	} else {
-		jm.detachWatchConfigSnapshots(targets)
-		jm.removeWatchSendTerminalSnapshots(applied)
-	}
-	for _, run := range running {
-		if run.output != nil {
-			_ = run.output.Close()
-		}
-		if run.shell != nil {
-			run.shell.Finish()
-		}
-		if run.closeDone != nil {
-			run.closeDone()
-		}
-	}
-}
-
-func (jm *jobManager) beginRetirementMutation(category string) (func(), error) {
-	if jm.admitMutation != nil {
-		return jm.admitMutation(category)
-	}
-	return func() {}, nil
-}
-
-func (jm *jobManager) listing() *job.Listing {
-	return job.NewListing(jm.store, jm.sessionID, &jm.runs, &jm.mu)
-}
-
-func (jm *jobManager) emitJobStarted(e jobstore.Event, run *job.Run) {
-	if jm == nil || jm.emit == nil {
-		return
-	}
-	jobType := string(e.Type)
-	task := e.Task
-	originTurnID := e.OriginTurnID
-	originToolCallID := e.OriginToolCallID
-	originItemID := e.OriginItemID
-	background := false
-	command := ""
-	parentDelegateID := e.ParentDelegateID
-	intent := ""
-	if run != nil {
-		if run.Rec != nil {
-			if run.Rec.Type != "" {
-				jobType = string(run.Rec.Type)
-			}
-			background = run.Rec.Background
-			command = run.Rec.Command
-			parentDelegateID = envvars.FirstNonEmpty(run.Rec.ParentDelegateID, parentDelegateID)
-			task = envvars.FirstNonEmpty(run.Rec.Task, task)
-			intent = run.Rec.Intent
-			originTurnID = envvars.FirstNonEmpty(run.Rec.OriginTurnID, originTurnID)
-			originToolCallID = envvars.FirstNonEmpty(run.Rec.OriginToolCallID, originToolCallID)
-			originItemID = envvars.FirstNonEmpty(run.Rec.OriginItemID, originItemID)
-		}
-	}
-	if jobType != string(jobstore.JobShell) {
-		return
-	}
-	jm.emit(events.EventJobStarted, events.JobStartedData{
-		JobID:            e.JobID,
-		JobType:          jobType,
-		Status:           string(jobstore.StatusRunning),
-		Background:       background,
-		Command:          command,
-		ParentDelegateID: parentDelegateID,
-		Task:             task,
-		Intent:           intent,
-		TranscriptRef:    jobstore.ShellTranscriptRef(e.JobID),
-		OriginTurnID:     originTurnID,
-		OriginToolCallID: originToolCallID,
-		OriginItemID:     originItemID,
-	}, provenance.Clone(e.Provenance))
-}
-
-func (jm *jobManager) emitJobFinished(e jobstore.Event, run *job.Run) {
-	if jm == nil || jm.emit == nil {
-		return
-	}
-	jobType := string(e.Type)
-	task := e.Task
-	originTurnID := e.OriginTurnID
-	originToolCallID := e.OriginToolCallID
-	originItemID := e.OriginItemID
-	background := false
-	command := ""
-	description := ""
-	intent := ""
-	parentDelegateID := e.ParentDelegateID
-	if run != nil && run.Rec != nil {
-		if run.Rec.Type != "" {
-			jobType = string(run.Rec.Type)
-		}
-		background = run.Rec.Background
-		command = run.Rec.Command
-		description = run.Rec.Description
-		intent = run.Rec.Intent
-		parentDelegateID = envvars.FirstNonEmpty(run.Rec.ParentDelegateID, parentDelegateID)
-		task = envvars.FirstNonEmpty(run.Rec.Task, task)
-		originTurnID = envvars.FirstNonEmpty(run.Rec.OriginTurnID, originTurnID)
-		originToolCallID = envvars.FirstNonEmpty(run.Rec.OriginToolCallID, originToolCallID)
-		originItemID = envvars.FirstNonEmpty(run.Rec.OriginItemID, originItemID)
-	}
-	if jobType != string(jobstore.JobShell) {
-		return
-	}
-	jm.emit(events.EventJobFinished, events.JobFinishedData{
-		JobID:            e.JobID,
-		JobType:          jobType,
-		Status:           string(e.Status),
-		Reason:           e.Reason,
-		ExhaustionBudget: e.ExhaustionBudget,
-		ExhaustionLimit:  e.ExhaustionLimit,
-		ExitCode:         e.ExitCode,
-		OutputBytes:      e.OutputBytes,
-		TranscriptRef:    jobstore.ShellTranscriptRef(e.JobID),
-		Background:       background,
-		Command:          command,
-		ParentDelegateID: parentDelegateID,
-		Task:             task,
-		Description:      envvars.FirstNonEmpty(description, task),
-		Intent:           intent,
-		OriginTurnID:     originTurnID,
-		OriginToolCallID: originToolCallID,
-		OriginItemID:     originItemID,
-	}, provenance.Clone(e.Provenance))
-}
-
-func (jm *jobManager) readOutput(jobID string, tailBytes int) (content string, total int64, truncated bool, err error) {
-	return jm.readOutputEdge(jobID, tailBytes, false)
-}
-
-func (jm *jobManager) readOutputFromHead(jobID string, headBytes int) (content string, total int64, truncated bool, err error) {
-	return jm.readOutputEdge(jobID, headBytes, true)
-}
-
-func (jm *jobManager) readOutputEdge(jobID string, maxBytes int, fromHead bool) (string, int64, bool, error) {
-	run, rec, err := jm.recordForRead(jobID)
-	if err != nil {
-		return "", 0, false, err
-	}
-	if run != nil {
-		if fromHead {
-			b, total, truncated, err := run.Output.Head(maxBytes)
-			return job.StringOutputResult(b, total, truncated, err)
-		}
-		return job.TailOutput(run.Output, maxBytes)
-	}
-	if rec == nil {
-		return "", 0, false, jobview.NotFound(jobID)
-	}
-	snapshot, err := jobview.ReadClosedOutput(jm.outputPathForJob(rec, jobID), rec, maxBytes, fromHead)
-	return string(snapshot.Content), snapshot.TotalBytes, snapshot.Truncated, err
-}
-
-func (jm *jobManager) readOutputHeadTail(jobID string, inlineMaxBytes, headBytes, tailBytes int) (jobview.OutputExcerpt, error) {
-	run, rec, err := jm.recordForRead(jobID)
-	if err != nil {
-		return jobview.OutputExcerpt{}, err
-	}
-	if run != nil {
-		return jobview.ReadLiveExcerpt(run.Output, inlineMaxBytes, headBytes, tailBytes)
-	}
-	if rec == nil {
-		return jobview.OutputExcerpt{}, jobview.NotFound(jobID)
-	}
-	return jobview.ReadClosedExcerpt(jm.outputPathForJob(rec, jobID), rec, inlineMaxBytes, headBytes, tailBytes)
-}
-
-// readOutputPage resolves the live owner first and reads one coherent raw
-// page. The record it resolved is the projection's one source, so the rider
-// never pairs this page's bytes with a record a second lookup re-resolved
-// (settlement can land between the two).
-func (jm *jobManager) readOutputPage(jobID string, beforeBytes *int64, maxBytes int) (jobstore.OutputWindowSnapshot, *jobstore.JobRecord, bool, error) {
-	run, rec, err := jm.recordForRead(jobID)
-	if err != nil {
-		return jobstore.OutputWindowSnapshot{}, nil, false, err
-	}
-	if run != nil {
-		page, err := run.Output.ReadPage(beforeBytes, maxBytes)
-		return page, rec, true, err
-	}
-	if rec == nil {
-		return jobstore.OutputWindowSnapshot{}, nil, false, nil
-	}
-	page, err := jobview.ReadOutputPage(jm.outputPathForJob(rec, jobID), rec, beforeBytes, maxBytes)
-	return page, rec, true, err
-}
-
-// recordForRead resolves jobID's record with the live-first order both
-// readOutputPage and Session.JobGet depend on: the running record when the
-// job is live, else the store's folded record. run is non-nil only when a live
-// job owns jobID (readOutputPage reads the live output buffer through it);
-// rec is a SNAPSHOT of the live record when the job is running, else the
-// store's already-folded record, and nil when neither holds the job.
+// formatWatchStatuses projects the supplied configs into structured status rows,
+// ordered by (source, id).
 //
-// The live record is cloned under jm.mu: the job path mutates it in place
-// there (finalizeJob, stampLastActivityLocked), and a caller
-// reads the returned record after the lock is released - the same reason every
-// other live-record reader in this file clones under the lock.
-func (jm *jobManager) recordForRead(jobID string) (run *job.Run, rec *jobstore.JobRecord, err error) {
-	if jm == nil {
-		return nil, nil, nil
+// The rows are ordered before returning. The walk above reads a registry
+// snapshot, so without this the order varies between two snapshots of unchanged
+// state -- unstable wire output, and row churn for a consumer that rebuilds its
+// rows from it. The order lives here, next to the projection, rather than at
+// each call site: four callers sorted the result afterward, and the fifth
+// published an unordered projection that no test could distinguish from a
+// changed one.
+//
+// It reads only config fields, so it takes no lock: the per-instant RFC3339Nano
+// formatting and the sort run entirely outside the walk's lock.
+func formatWatchStatuses(cfgs []watch.Snapshot) []WatchStatusInfo {
+	statuses := make([]WatchStatusInfo, len(cfgs))
+	for i := range cfgs {
+		statuses[i] = watchStatusInfo(&cfgs[i])
 	}
-	jm.mu.Lock()
-	run = jm.runs.Get(jobID)
-	var snapshot *jobstore.JobRecord
-	if run != nil {
-		snapshot = run.Rec.Clone()
-	}
-	jm.mu.Unlock()
-	if run != nil {
-		return run, snapshot, nil
-	}
-	rec, err = jm.store.LoadJob(jobID)
-	return nil, rec, err
+	sortWatchStatuses(statuses)
+	return statuses
 }
 
-// findJobRecord resolves one job's current record: the live snapshot while the
-// job is still running, else the store's folded record.
-func (jm *jobManager) findJobRecord(jobID string) (*jobstore.JobRecord, error) {
-	rec, err := jm.store.LoadJob(jobID)
-	if err != nil {
-		return nil, err
-	}
-	// Read after the store: a live job's start is already durable, so a job the
-	// store knows cannot be missed for having started in between.
-	if live := jm.listing().Live()[jobID]; live != nil {
-		return live, nil
-	}
-	if rec == nil {
-		return nil, jobview.NotFound(jobID)
-	}
-	return rec, nil
-}
-
-// flushLiveJobOutput flushes the output store of one job this manager is still
-// running, if it has one.
-func (jm *jobManager) flushLiveJobOutput(jobID string) error {
-	jm.mu.Lock()
-	run := jm.runs.Get(jobID)
-	jm.mu.Unlock()
-	if run == nil || run.Output == nil {
-		return nil
-	}
-	return run.Output.Flush()
-}
-
-func (jm *jobManager) appendJobOutput(jobID string, output *jobstore.OutputStore, b []byte) (int, error) {
-	return jm.appendJobOutputWithProvenance(jobID, output, b, nil)
-}
-
-func (jm *jobManager) appendJobOutputWithProvenance(jobID string, output *jobstore.OutputStore, b []byte, p *provenance.Causal) (int, error) {
-	if output == nil {
-		return 0, nil
-	}
-	n, err := output.Append(b)
-	if err == nil && n > 0 {
-		// Len is the post-append lifetime byte count, the offset space the output
-		// matcher scans in; pass it as the chunk's end offset.
-		jm.feedJobOutputWithProvenance(jobID, b[:n], output.Len(), p)
-	}
-	return n, err
-}
-
-func (jm *jobManager) reconcileLostJobs() error {
-	loadRunning := func() (map[string]*jobstore.JobRecord, error) {
-		return jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool { return rec.Status == jobstore.StatusRunning })
-	}
-	return jm.reconcileLostJobsWithLoad(loadRunning, jm.store.LoadWatches)
-}
-
-func (jm *jobManager) reconcileLostJobsWithLoad(loadJobs func() (map[string]*jobstore.JobRecord, error), loadWatches func() (map[string]*jobstore.WatchRecord, error)) error {
-	recs, err := loadJobs()
-	if err != nil {
-		return err
-	}
-	watches, err := loadWatches()
-	if err != nil {
-		return err
-	}
-
-	jm.mu.Lock()
-	live := make(map[string]bool, jm.runs.Len())
-	for jobID := range jm.runs.All() {
-		live[jobID] = true
-	}
-	jm.mu.Unlock()
-
-	localRecs := make(map[string]*jobstore.JobRecord, len(recs))
-	copies := make(map[string]*jobstore.JobRecord)
-	for jobID, rec := range recs {
-		if rec.OwnerSessionID != "" && rec.OwnerSessionID != jm.sessionID {
-			copies[jobID] = rec
-			continue
-		}
-		localRecs[jobID] = rec
-	}
-	// The owner forwards an end once, when it has one. A copy that missed it
-	// takes it from the owner's journal, whether or not the owner opens again.
-	// The delegate tree has read the journals of its own delegates by now. One
-	// that cannot be read belongs to a delegate the tree no longer knows: its
-	// copies stay as they are for the next restore.
-	ends, err := job.EndsRecordedByOwners(jm.dir, copies, jm.now())
-	if err != nil && jm.emit != nil {
-		jm.emit(events.EventWarning, delivery.WarningDataFromError("the state of a delegate's commands may be out of date, because its record of them could not be read", err), nil)
-	}
-	for _, jobID := range slices.Sorted(maps.Keys(ends)) {
-		if err := jm.forwardEvent(ends[jobID]); err != nil {
-			return err
-		}
-	}
-
-	for _, finished := range jobstore.Reconcile(localRecs, live, jm.now()) {
-		rec := localRecs[finished.JobID]
-		// The runtime that owned this job is gone. A background shell job's
-		// process group survived it, adopted by init: reap it before recording
-		// the loss, so the job does not outlive its session (#4843). The reap
-		// re-verifies the group's start time, so a recycled pgid stays safe.
-		job.ReapBackgroundProcessGroup(rec)
-		// A retired delegate's output belongs to the runtime that wrote it and is
-		// never read, so its unreadable artifacts cannot stop the restore.
-		if string(rec.Type) != jobstore.DelegateResourceType {
-			// Commit recovered output before recording its count: bytes batched in
-			// the page cache survive a process-only crash, and a durable count
-			// naming them would be rejected once a later power loss dropped them.
-			if total, err := jobstore.CommitOutput(jm.outputPathForJob(rec, finished.JobID)); err == nil {
-				finished.OutputBytes = total
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-		}
-		finished.Provenance = provenance.Clone(rec.Provenance)
-		pending := jobstore.Event{
-			Kind:        jobstore.EventJobNotificationPending,
-			TS:          finished.TS,
-			JobID:       finished.JobID,
-			TerminalGen: finished.TerminalGen,
-			Provenance:  provenance.Clone(rec.Provenance),
-		}
-		events := []jobstore.Event{finished, pending}
-		events = append(events, recoveredTerminalWatchClearEvents(watches, finished.JobID, finished.TS)...)
-		if err := jm.appendJobEvents(events); err != nil {
-			return err
-		}
-		if jm.enqueue != nil {
-			// The reconcile event's terminal facts are fresher than the
-			// loaded record's; every other field projects from the record
-			// through the shared constructor.
-			notification := delivery.FromRecord(rec)
-			notification.TerminalGen = finished.TerminalGen
-			notification.Status = string(finished.Status)
-			notification.Reason = finished.Reason
-			notification.ExhaustionBudget = finished.ExhaustionBudget
-			notification.ExhaustionLimit = finished.ExhaustionLimit
-			notification.OutputBytes = finished.OutputBytes
-			notification.ExitCode = finished.ExitCode
-			jm.enqueue(notification)
-		}
-	}
-	return nil
-}
-
-func recoveredTerminalWatchClearEvents(watches map[string]*jobstore.WatchRecord, jobID string, ts time.Time) []jobstore.Event {
-	return watchClearEventsForRecords(watches, ts, "auto_removed_terminal", func(watch *jobstore.WatchRecord) bool {
-		return watch.Target == jobID
+func sortWatchStatuses(statuses []WatchStatusInfo) {
+	slices.SortStableFunc(statuses, func(a, b WatchStatusInfo) int {
+		return watch.Compare(a.Source, a.ID, b.Source, b.ID)
 	})
 }
 
-func (jm *jobManager) clearUnrestoredActiveWatches() error {
-	watches, err := jm.store.LoadWatches()
-	if err != nil {
-		return err
-	}
-	cleared := watchClearEventsForRecords(watches, jm.now(), "runtime_lost", includeAllWatchRecords)
-	if err := jm.appendJobEvents(cleared); err != nil {
-		return err
-	}
-	// Nothing has told these watchers their watch is gone. This runs inside the
-	// constructor, before the session wires the notification and send rails and
-	// before reconcileLostJobs makes the targets' terminal outcomes durable, so
-	// the callback-cancellation or send notice is left to
-	// noticeUnrestoredWatchEnds later in the restore sequence; the records are
-	// what it has to speak from.
-	for _, event := range cleared {
-		if watch := watches[event.WatchID]; watch != nil {
-			jm.watchesLostAtRestore = append(jm.watchesLostAtRestore, watch)
-		}
-	}
-	return nil
-}
-
-func includeAllWatchRecords(*jobstore.WatchRecord) bool { return true }
-
-func watchClearEventsForRecords(watches map[string]*jobstore.WatchRecord, ts time.Time, endReason string, include func(*jobstore.WatchRecord) bool) []jobstore.Event {
-	if len(watches) == 0 {
+// LiveWatchRowsForSessions resolves the supplied thread IDs to the live watch
+// rows that belong on each of their rows, in one pass over this session's live
+// tree.
+//
+// The thread LIST path is why it exists: that path knows every row ID before it
+// samples any of them, and resolving them one at a time would search the
+// descendant tree once per row and ask every manager for its rows once per row
+// -- a lock and a fresh slice per manager per row -- so a page of N sessions
+// against N managers would pay up to N x N of both. A page takes one lock per
+// manager: each manager appends its watches once, keyed by the row each one
+// belongs on, and every requested ID reads its rows back out of that.
+//
+// An entry exists only for an ID this session can answer for: the root, or a
+// live descendant. A present entry with an empty non-nil slice is a real answer
+// -- that row has no watches now, so a watch cleared since the last refresh
+// leaves the row; an absent ID (empty or unknown) means "no fresh sample, leave
+// the cached projection alone". No IDs means no answers: nil.
+func (s *Session) LiveWatchRowsForSessions(sessionIDs []string) map[string][]WatchStatusInfo {
+	if s == nil || len(sessionIDs) == 0 {
 		return nil
 	}
-	var watchIDs []string
-	for watchID, watch := range watches {
-		if watch == nil || !watch.Active || watch.Generation == "" || !include(watch) {
+	answerable := make(map[string]*Session, len(sessionIDs))
+	answerable[s.ID()] = s
+	for _, descendant := range s.liveDescendantSessions() {
+		if descendant == nil {
 			continue
 		}
-		watchIDs = append(watchIDs, watchID)
+		answerable[descendant.ID()] = descendant
 	}
-	slices.Sort(watchIDs)
-	events := make([]jobstore.Event, 0, len(watchIDs))
-	for _, watchID := range watchIDs {
-		watch := watches[watchID]
-		events = append(events, jobstore.Event{
-			Kind:    jobstore.EventWatchCleared,
-			TS:      ts,
-			WatchID: watchID,
-			Watch: &jobstore.WatchEvent{
-				Generation: watch.Generation,
-				EndReason:  endReason,
-			},
-		})
-	}
-	return events
-}
-
-func (jm *jobManager) outputPathForJob(rec *jobstore.JobRecord, jobID string) string {
-	if rec != nil && rec.OutputPath != "" {
-		return rec.OutputPath
-	}
-	return filepath.Join(jm.dir, "jobs", jobID+".log")
-}
-
-// runningJobIDs returns a snapshot of the durably-started running job IDs.
-func (jm *jobManager) runningJobIDs() []string {
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	ids := make([]string, 0, jm.runs.Len())
-	for id, run := range jm.runs.All() {
-		if run.DurableStarted {
-			ids = append(ids, id)
+	// The managers a row's watches can live in: every answerable session's own
+	// manager, plus the sessions a delegate controller lets hold a receiver watch
+	// for one of them -- a delegate session is not a subagent descendant, so its
+	// manager would otherwise be missed. One controller serves its whole tree, so
+	// its source list is asked for once, not once per row.
+	rows := make(map[string][]WatchStatusInfo, len(answerable))
+	seenManagers := make(map[*jobmgr.Manager]struct{}, len(answerable))
+	seenControllers := make(map[*delegateTreeController]struct{}, 1)
+	appendManager := func(session *Session) {
+		if session == nil || session.jobManager == nil {
+			return
+		}
+		if _, ok := seenManagers[session.jobManager]; ok {
+			return
+		}
+		seenManagers[session.jobManager] = struct{}{}
+		pending := session.jobManager.WatchStatusSnapshots()
+		for i := range pending {
+			rows[pending[i].Row] = append(rows[pending[i].Row], watchStatusInfo(&pending[i].Cfg))
 		}
 	}
-	return ids
-}
-
-// jobDone returns the completion channel of jobID's running job. The channel
-// is captured from the registry so a later finish or abandonment cannot
-// replace the handle before the caller waits on it.
-func (jm *jobManager) jobDone(jobID string) (<-chan struct{}, bool) {
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	run := jm.runs.Get(jobID)
-	if run == nil {
-		return nil, false
-	}
-	return run.Done(), true
-}
-
-// waitForJobDone waits up to timeout for jobID's captured completion channel.
-// A job with no running run has already completed.
-func (jm *jobManager) waitForJobDone(ctx context.Context, jobID string, timeout time.Duration) bool {
-	done, ok := jm.jobDone(jobID)
-	if !ok {
-		return true
-	}
-	timer := jm.clock.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case <-done:
-		return true
-	case <-timer.C():
-		return false
-	case <-ctx.Done():
-		return false
-	}
-}
-
-// jobStopReceipt is the exact process-local completion boundary for the run
-// observed by stopWithReceipt. It is captured while jm.mu still protects that
-// run, before its signal callback can begin asynchronous termination.
-type jobStopReceipt struct {
-	manager *jobManager
-	jobID   string
-	run     *job.Run
-}
-
-func (r jobStopReceipt) wait() error {
-	if r.manager != nil && r.manager.stopReceiptBeforeWait != nil {
-		r.manager.stopReceiptBeforeWait(r.jobID)
-	}
-	if r.run == nil || r.run.Done() == nil {
-		return fmt.Errorf("owned job %s has no completion receipt", r.jobID)
-	}
-	<-r.run.Done()
-	if job.RunCompletion(r.run.Completion.Load()) != job.RunCompletionDurable {
-		return fmt.Errorf("owned job %s ended without durable completion", r.jobID)
-	}
-	return nil
-}
-
-func (jm *jobManager) stop(jobID string) (*jobstore.JobRecord, error) {
-	rec, _, err := jm.stopWithReceipt(jobID)
-	return rec, err
-}
-
-func (jm *jobManager) stopRunningJobLocked(jobID string, run *job.Run) (*jobstore.JobRecord, *jobStopReceipt, func(), error) {
-	rec := run.Rec.Clone()
-	receipt := &jobStopReceipt{manager: jm, jobID: jobID, run: run}
-	if run.Finalize != nil || run.Terminal != nil || run.Rec.Status.IsTerminal() {
-		return rec, receipt, nil, nil
-	}
-	run.StopStatus = jobstore.StatusCancelled
-	run.StopReason = "stopped_by_parent"
-	rec.Status = run.StopStatus
-	rec.Reason = run.StopReason
-	return rec, receipt, run.Signal, nil
-}
-
-// stopRunningWithReceipts captures every durably-started run and accepts its
-// stop while one jm.mu critical section excludes finalization and abandonment.
-// Signal callbacks and the after-capture hook run only after the lock is
-// released, signals first and the hook even when stopping a run reported an
-// error.
-func (jm *jobManager) stopRunningWithReceipts() ([]*jobstore.JobRecord, []jobStopReceipt, error) {
-	if jm == nil || jm.store == nil {
-		return nil, nil, nil
-	}
-	jm.mu.Lock()
-	var stopped []*jobstore.JobRecord
-	var receipts []jobStopReceipt
-	var signals []func()
-	var stopErr error
-	for jobID, run := range jm.runs.All() {
-		if !run.DurableStarted {
+	for _, session := range answerable {
+		appendManager(session)
+		controller := session.delegateController
+		if controller == nil {
 			continue
 		}
-		rec, receipt, signal, err := jm.stopRunningJobLocked(jobID, run)
-		if err != nil {
-			stopErr = errors.Join(stopErr, err)
+		if _, ok := seenControllers[controller]; ok {
 			continue
 		}
-		if rec != nil {
-			stopped = append(stopped, rec)
-		}
-		if receipt != nil {
-			receipts = append(receipts, *receipt)
-		}
-		if signal != nil {
-			signals = append(signals, signal)
+		seenControllers[controller] = struct{}{}
+		for _, source := range session.stableWatchSourceSessions() {
+			appendManager(source)
 		}
 	}
-	jm.mu.Unlock()
-	for _, signal := range signals {
-		signal()
-	}
-	if jm.stopReceiptsAfterCapture != nil {
-		jm.stopReceiptsAfterCapture()
-	}
-	return stopped, receipts, stopErr
-}
-
-// stopWithReceipt preserves stop's nonblocking contract while giving the
-// delegate fatal-finalization path an exact run receipt to join. Callers must
-// wait only after all subtree jobs have been signalled and no manager or
-// session lock is held.
-func (jm *jobManager) stopWithReceipt(jobID string) (*jobstore.JobRecord, *jobStopReceipt, error) {
-	jm.mu.Lock()
-	run := jm.runs.Get(jobID)
-	if run != nil {
-		rec, receipt, signal, err := jm.stopRunningJobLocked(jobID, run)
-		jm.mu.Unlock()
-		if err != nil {
-			return nil, nil, err
-		}
-		if signal != nil {
-			signal()
-		}
-		return rec, receipt, nil
-	}
-	jm.mu.Unlock()
-
-	rec, err := jm.store.LoadJob(jobID)
-	if err != nil {
-		return nil, nil, err
-	}
-	if rec == nil {
-		return nil, nil, jobview.NotFound(jobID)
-	}
-	return rec, nil, nil
-}
-
-// leaveRunningLocked removes a run whose caller still has to close its output,
-// tell its owner and signal done, and records that work for closeRuntimeState.
-// The run leaves first because the owner's activity report counts the
-// registry's runs and whoever wakes on done expects the run to be out of it.
-// Callers hold jm.mu and invoke the returned accounting callback only after
-// unlocking.
-func (jm *jobManager) leaveRunningLocked(run *job.Run) func() {
-	jm.runs.Finish(run)
-	if jm.stableParent != nil {
-		return jm.stableParent.Finished
-	}
-	return nil
-}
-
-func (jm *jobManager) finalize(jobID string, status jobstore.Status, reason string, exitCode *int) error {
-	return jm.finalizeWithRun(jobID, func(run *job.Run) (jobstore.Status, string, *int, error) {
-		return status, reason, exitCode, nil
-	})
-}
-
-// finalizeKeptSync finalizes a within-bound shell job that is being kept
-// (complete-or-handle, spec §0.6). It fires watches but does NOT append
-// EventJobNotificationPending or enqueue an owner notification — the model
-// already received the complete result inline (spec §6.4d).
-func (jm *jobManager) finalizeKeptSync(run *job.Run, status jobstore.Status, reason string, exitCode *int) error {
-	defer jm.publishWatchActivity()
-	jm.mu.Lock()
-	terminal := run.Terminal
-	jm.mu.Unlock()
-	terminal, err := jm.finishJob(run, terminal, func(*job.Run) (jobstore.Status, string, *int, error) {
-		return status, reason, exitCode, nil
-	})
-	if err != nil {
-		return err
-	}
-
-	jm.mu.Lock()
-	if jm.runs.Get(run.Rec.JobID) != run || run.Terminal != terminal {
-		jm.mu.Unlock()
-		return nil
-	}
-	watchRegistryEvents, expiredWatches, watchRootProvenance := jm.expireJobWatchesLocked(run.Rec.JobID)
-	if err := jm.appendRegistry(watchRegistryEvents); err != nil {
-		jm.mu.Unlock()
-		return err
-	}
-	watchNotifications, watchDeliveries := jm.completeExpiredJobWatchesLocked(run.Rec.JobID, expiredWatches, watchRootProvenance)
-	jm.mu.Unlock()
-	jm.enqueueWatchNotifications(watchNotifications)
-	jm.recordWatchSendsAndKick(watchDeliveries)
-	// No EventJobNotificationPending, no jm.enqueue call: kept within-bound
-	// jobs completed before the tool returned (spec §6.4d).
-
-	jm.mu.Lock()
-	var finished func()
-	if jm.runs.Get(run.Rec.JobID) == run && run.Terminal == terminal {
-		finished = jm.leaveRunningLocked(run)
-	}
-	jm.mu.Unlock()
-	if finished != nil {
-		finished()
-	}
-	_ = run.Output.Close()
-	if run.DelegateShell != nil {
-		run.DelegateShell.Finish()
-	}
-	run.CloseDoneDurable()
-	return nil
-}
-
-func (jm *jobManager) finalizeWithRun(jobID string, prepare job.PrepareFinish) error {
-	return jm.runs.Finalize(&jm.mu, jobID, func(run *job.Run, terminal *job.TerminalJob) error {
-		terminal, err := jm.finishJob(run, terminal, prepare)
-		if err != nil {
-			return err
-		}
-		return jm.armFinalizedJob(run, terminal)
-	})
-}
-
-// Both kept and notified jobs forward and emit the durable finish before
-// settling watches. Only notified jobs then arm an owner notification.
-func (jm *jobManager) finishJob(run *job.Run, terminal *job.TerminalJob, prepare job.PrepareFinish) (*job.TerminalJob, error) {
-	terminal, err := jm.runs.FinishOrReplay(&jm.mu, run, terminal, prepare, jm.now, jm.appendEvent)
-	if err != nil {
-		return nil, err
-	}
-	if err := jm.forwardFinishedJob(run, terminal); err != nil {
-		return nil, err
-	}
-	jm.emitFinishedJob(run, terminal)
-	return terminal, nil
-}
-
-func (jm *jobManager) forwardFinishedJob(run *job.Run, terminal *job.TerminalJob) error {
-	if terminal == nil || terminal.FinishedForwarded {
-		return nil
-	}
-	if jm.forwardDisabled(run) {
-		return nil
-	}
-	if err := jm.forwardSnapshot(terminal.Finished); err != nil {
-		return err
-	}
-	jm.mu.Lock()
-	if jm.runs.Get(run.Rec.JobID) == run && run.Terminal == terminal {
-		terminal.FinishedForwarded = true
-	}
-	jm.mu.Unlock()
-	return nil
-}
-
-func (jm *jobManager) emitFinishedJob(run *job.Run, terminal *job.TerminalJob) {
-	if terminal == nil || terminal.FinishedEmitted {
-		return
-	}
-	jm.emitJobFinished(terminal.Finished, run)
-	jm.mu.Lock()
-	if jm.runs.Get(run.Rec.JobID) == run && run.Terminal == terminal {
-		terminal.FinishedEmitted = true
-	}
-	jm.mu.Unlock()
-}
-
-func (jm *jobManager) hasLiveRuns() bool {
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	return jm.runs.Len() > 0
-}
-
-func (jm *jobManager) hasNoticeEmissionInFlight() bool {
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	return jm.noticesInFlight > 0
-}
-
-func (jm *jobManager) noteNoticeEmission(delta int) {
-	jm.mu.Lock()
-	jm.noticesInFlight += delta
-	jm.mu.Unlock()
-}
-
-// enqueueNotifications queues a group of notifications onto the owner's rail
-// and wakes it ONCE, reporting whether anything was queued (a manager with no
-// rail wired queues nothing, and its owner still owes a kick). Every notice
-// still travels the same single enqueue rail; only the wake is held, so one
-// event that has several things to say costs the model one turn, not one turn
-// per thing. Without a session-wired hold it degrades to a wake per notice,
-// which is the old behavior and still correct — just noisier.
-func (jm *jobManager) enqueueNotifications(notifs []delivery.JobNotification) bool {
-	if len(notifs) == 0 || jm.enqueue == nil {
-		return false
-	}
-	release := func() {}
-	if jm.holdWake != nil {
-		release = jm.holdWake()
-	}
-	defer release()
-	for _, n := range notifs {
-		jm.enqueue(n)
-	}
-	return true
-}
-
-func (jm *jobManager) armFinalizedJob(run *job.Run, terminal *job.TerminalJob) error {
-	defer jm.publishWatchActivity()
-	jm.noteNoticeEmission(1)
-	defer jm.noteNoticeEmission(-1)
-	jm.mu.Lock()
-	if jm.runs.Get(run.Rec.JobID) != run || run.Terminal != terminal {
-		jm.mu.Unlock()
-		return nil
-	}
-	pendingAppended := terminal.NotificationPendingAppended
-	var watchNotifications []delivery.JobNotification
-	var watchDeliveries []watchSendDelivery
-	var watchRegistryEvents []jobstore.Event
-	var expiredWatches []expiredJobWatch
-	var watchRootProvenance *provenance.Causal
-	if !pendingAppended {
-		watchRegistryEvents, expiredWatches, watchRootProvenance = jm.expireJobWatchesLocked(run.Rec.JobID)
-	}
-
-	// A completion is ONE event with two things to say: the watches it settled
-	// and the job's own terminal status. They are collected here and queued
-	// together at the end, so an idle owner is woken once and reads both in the
-	// same notification turn instead of being interrupted twice about the same
-	// completion. Only the wake is coalesced — every durable record below is
-	// written exactly where and when it was before.
-	var ownNotices []delivery.JobNotification
-	var watchSendRecorded bool
-	flushNotices := func() {
-		if queued := jm.enqueueNotifications(ownNotices); watchSendRecorded && !queued {
-			jm.kick()
-		}
-		ownNotices = nil
-		watchSendRecorded = false
-	}
-
-	if !pendingAppended {
-		if err := jm.appendRegistry(watchRegistryEvents); err != nil {
-			jm.mu.Unlock()
-			return err
-		}
-		watchNotifications, watchDeliveries = jm.completeExpiredJobWatchesLocked(run.Rec.JobID, expiredWatches, watchRootProvenance)
-		jm.mu.Unlock()
-		ownNotices = jm.routeWatchNotifications(watchNotifications)
-		var tokens []delivery.JobNotification
-		tokens, watchSendRecorded, _ = jm.recordWatchSends(watchDeliveries)
-		ownNotices = append(ownNotices, tokens...)
-	} else {
-		jm.mu.Unlock()
-	}
-
-	if !pendingAppended {
-		pending := jobstore.Event{
-			Kind:        jobstore.EventJobNotificationPending,
-			TS:          terminal.Finished.TS,
-			JobID:       run.Rec.JobID,
-			TerminalGen: terminal.Generation,
-			Provenance:  provenance.Clone(run.Rec.Provenance),
-		}
-		if err := jm.appendEvent(pending); err != nil {
-			flushNotices()
-			return err
-		}
-		jm.mu.Lock()
-		if jm.runs.Get(run.Rec.JobID) == run && run.Terminal == terminal {
-			terminal.NotificationPending = pending
-			terminal.NotificationPendingAppended = true
-		}
-		jm.mu.Unlock()
-	}
-
-	if hook := jm.testOnlyAfterNotifyPendingAppend; hook != nil && terminal.NotificationPendingAppended {
-		hook(run.Rec.JobID)
-	}
-
-	if err := jm.forwardPendingJobNotification(run, terminal); err != nil {
-		flushNotices()
-		return err
-	}
-	stable, err := jm.persistStableShellAttention(run.Rec.JobID)
-	if err != nil {
-		flushNotices()
-		return err
-	}
-
-	jm.mu.Lock()
-	if jm.runs.Get(run.Rec.JobID) != run {
-		jm.mu.Unlock()
-		flushNotices()
-		return nil
-	}
-	finished := jm.leaveRunningLocked(run)
-	jm.mu.Unlock()
-	if finished != nil {
-		finished()
-	}
-
-	_ = run.Output.Close()
-
-	if !stable {
-		// Enqueue the terminal owner notification BEFORE closing done: anything that
-		// wakes on done (blocked reads, boundary checks) must find the notification
-		// already queued, or a notification turn driven right after the wake drains
-		// an empty queue and the delivery slips a boundary. The watch settlements
-		// collected above ride the same enqueue, in the documented order — watch
-		// notices first, then the terminal.
-		ownNotices = append(ownNotices, delivery.FromRecord(run.Rec))
-	}
-	flushNotices()
-	if run.DelegateShell != nil {
-		run.DelegateShell.Finish()
-	}
-	run.CloseDoneDurable()
-	return nil
-}
-
-// persistStableShellAttention reports whether the sampled parent owns the
-// notification. Later changes to event forwarding cannot reroute that wake.
-func (jm *jobManager) persistStableShellAttention(jobID string) (bool, error) {
-	jm.mu.Lock()
-	parent := jm.stableParent
-	parentDelegateID := jm.parentDelegateID
-	jm.mu.Unlock()
-	record, err := parent.ArmCompletion(jm.store, parentDelegateID, jobID)
-	if err != nil {
-		return true, err
-	}
-	if record == nil {
-		return false, nil
-	}
-	if hook := jm.testOnlyAfterStableAttentionArm; hook != nil {
-		hook(record.JobID)
-	}
-	if record.NotifyState != jobstore.NotifyDelivered {
-		delivered := jobstore.Event{
-			Kind:        jobstore.EventJobNotificationDelivered,
-			TS:          jm.now(),
-			JobID:       record.JobID,
-			TerminalGen: record.TerminalGen,
-		}
-		if err := jm.appendEvent(delivered); err != nil {
-			return true, err
-		}
-		if err := jm.forwardSnapshot(delivered); err != nil {
-			parent.WarnForwardFailure(err)
-		}
-	}
-	return true, nil
-}
-
-func (jm *jobManager) forwardPendingJobNotification(run *job.Run, terminal *job.TerminalJob) error {
-	if terminal == nil || terminal.NotificationPendingForwarded || !terminal.NotificationPendingAppended {
-		return nil
-	}
-	if jm.forwardDisabled(run) {
-		return nil
-	}
-	if err := jm.forwardSnapshot(terminal.NotificationPending); err != nil {
-		return err
-	}
-	jm.mu.Lock()
-	if jm.runs.Get(run.Rec.JobID) == run && run.Terminal == terminal {
-		terminal.NotificationPendingForwarded = true
-	}
-	jm.mu.Unlock()
-	return nil
-}
-
-func (jm *jobManager) forwardDisabled(run *job.Run) bool {
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	return run != nil && run.ForwardDisabled
-}
-
-func (jm *jobManager) armPendingTerminalNotifications() error {
-	recs, err := jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool {
-		// Restore re-arm filters to OWNED records (spec §3 settle). A forwarded
-		// copy of a direct child's own job (OwnerSessionID is the child, not this
-		// session) is a DRIVE SIGNAL, not the parent's render: re-arming it onto
-		// the parent's rail would wake-storm the parent about jobs it does not own
-		// at every restart. The child's own ledger re-arms in the child's own
-		// restore and renders in the child's own turn; the parent drives it.
-		rearm, _ := job.RearmTerminalNotification(rec, jm.sessionID)
-		return rearm
-	})
-	if err != nil {
-		return err
-	}
-	for _, rec := range slices.SortedFunc(maps.Values(recs), jobview.CompareNewestFirst) {
-		pending := jobstore.Event{
-			Kind:        jobstore.EventJobNotificationPending,
-			TS:          jm.now(),
-			JobID:       rec.JobID,
-			TerminalGen: rec.TerminalGen,
-			Provenance:  provenance.Clone(rec.Provenance),
-		}
-		if _, appendEvent := job.RearmTerminalNotification(rec, jm.sessionID); appendEvent {
-			if err := jm.appendEvent(pending); err != nil {
-				return err
-			}
-		}
-		stable, err := jm.persistStableShellAttention(rec.JobID)
-		if err != nil {
-			return err
-		}
-		if stable {
+	out := make(map[string][]WatchStatusInfo, len(sessionIDs))
+	for _, sessionID := range sessionIDs {
+		if _, ok := answerable[sessionID]; !ok {
 			continue
 		}
-		if jm.enqueue != nil {
-			jm.enqueue(delivery.FromRecord(rec))
+		sessionRows := rows[sessionID]
+		if sessionRows == nil {
+			sessionRows = []WatchStatusInfo{}
 		}
+		sortWatchStatuses(sessionRows)
+		out[sessionID] = sessionRows
 	}
-	return nil
+	return out
+}
+
+func watchStatusInfo(s *watch.Snapshot) WatchStatusInfo {
+	var cadences []WatchCadenceInfo
+	for cadence := range s.Cadences {
+		cadences = append(cadences, WatchCadenceInfo(cadence))
+	}
+	return WatchStatusInfo{
+		ID:             s.ID,
+		Source:         watch.PublicSource(s.Source, s.Target),
+		Target:         s.Target,
+		SendTo:         s.SendTo,
+		Note:           s.Note,
+		Cadence:        cadences,
+		OutputMatch:    s.OutputMatch,
+		Events:         append([]string(nil), s.Events...),
+		WildcardEvents: s.WildcardEvents,
+		Deliveries:     s.Accounting.Deliveries(),
+		DeliveryTimes:  s.Accounting.DeliveryTimes(),
+		CreatedAt:      s.CreatedAt.Format(time.RFC3339Nano),
+		Active:         s.Active(),
+	}
 }

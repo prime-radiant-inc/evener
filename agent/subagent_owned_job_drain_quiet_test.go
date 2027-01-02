@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"strconv"
 	"strings"
 	"sync"
@@ -132,7 +133,7 @@ func armQuietTicks(t *testing.T, root *Session, want map[delegateLease]int) func
 // eligibility timing is orthogonal here (covered by the supervision tests);
 // these tests cover hub fan-out, detach, coalescing, and shutdown.
 func ageHubLeasesPastQuietWindow(clk *agenttest.FakeClock) {
-	clk.Advance(delegateQuietWindow)
+	clk.Advance(jobmgr.DelegateQuietWindow)
 }
 
 func TestDelegateQuietHub_SharedTicksReachAllLeases(t *testing.T) {
@@ -153,7 +154,7 @@ func TestDelegateQuietHub_SharedTicksReachAllLeases(t *testing.T) {
 
 	want := map[delegateLease]int{leaseA: 1, leaseB: 1}
 	wait := armQuietTicks(t, root, want)
-	clk.Advance(delegateQuietCheckInterval)
+	clk.Advance(jobmgr.DelegateQuietCheckInterval)
 	if got := wait(); len(got) != 2 {
 		t.Fatalf("shared-tick completions = %+v, want one per lease", got)
 	}
@@ -181,7 +182,7 @@ func TestDelegateQuietHub_DetachedLeaseStopsReceiving(t *testing.T) {
 	}
 
 	wait := armQuietTicks(t, root, map[delegateLease]int{leaseB: 1})
-	clk.Advance(delegateQuietCheckInterval)
+	clk.Advance(jobmgr.DelegateQuietCheckInterval)
 	if got := wait(); len(got) != 1 || got[0] != leaseB {
 		t.Fatalf("remaining lease ticks = %+v, want [%+v]", got, leaseB)
 	}
@@ -261,7 +262,7 @@ func TestDelegateQuietHub_RearmAfterLastDetachFiresNewTicker(t *testing.T) {
 	}
 
 	wait := armQuietTicks(t, root, map[delegateLease]int{leaseSecond: 1})
-	clk.Advance(delegateQuietCheckInterval)
+	clk.Advance(jobmgr.DelegateQuietCheckInterval)
 	if got := wait(); len(got) != 1 || got[0] != leaseSecond {
 		t.Fatalf("re-armed lease ticks = %+v, want [%+v]", got, leaseSecond)
 	}
@@ -287,7 +288,7 @@ func TestDelegateQuietHub_BlockedLeaseDelaysNeitherOthersNorShutdown(t *testing.
 	defer wedgeQuietLease(t, root, leaseSlow)()
 
 	wait := armQuietTicks(t, root, map[delegateLease]int{leaseFast: 1})
-	clk.Advance(delegateQuietCheckInterval)
+	clk.Advance(jobmgr.DelegateQuietCheckInterval)
 	if got := wait(); len(got) != 1 || got[0] != leaseFast {
 		t.Fatalf("ticks with blocked lease = %+v, want only [%+v]", got, leaseFast)
 	}
@@ -349,7 +350,7 @@ func TestDelegateQuietHub_ConcurrentAttachDetachNeverStrandsALease(t *testing.T)
 		want[lease] = 1
 	}
 	wait := armQuietTicks(t, root, want)
-	clk.Advance(delegateQuietCheckInterval)
+	clk.Advance(jobmgr.DelegateQuietCheckInterval)
 	if got := wait(); len(got) != workers {
 		t.Fatalf("ticks after churn = %+v, want one per attached lease", got)
 	}
@@ -391,7 +392,7 @@ func TestDelegateQuietHub_ChurnLeavesAttachedLeaseTicking(t *testing.T) {
 		t.Fatalf("quiet hub tickers with one lease attached = %d, want 1", got)
 	}
 	wait := armQuietTicks(t, root, map[delegateLease]int{anchor: 1})
-	clk.Advance(delegateQuietCheckInterval)
+	clk.Advance(jobmgr.DelegateQuietCheckInterval)
 	if got := wait(); len(got) != 1 || got[0] != anchor {
 		t.Fatalf("ticks after churn = %+v, want [%+v]", got, anchor)
 	}
@@ -431,7 +432,7 @@ func TestDelegateQuietAttentionContent(t *testing.T) {
 	t.Parallel()
 	lease := delegateLease{delegateID: "dlg_x<y>", generation: 1}
 	at := time.Date(2026, 8, 23, 10, 0, 0, 0, time.UTC)
-	got := delegateQuietAttentionContent(lease, delegateQuietWindow, at)
+	got := delegateQuietAttentionContent(lease, jobmgr.DelegateQuietWindow, at)
 	if !strings.HasPrefix(got, "<delegate-notification") {
 		t.Fatalf("expected delegate-notification wrapper, got %q", got)
 	}
@@ -452,7 +453,7 @@ func TestDelegateQuietAttentionIDAndContent(t *testing.T) {
 	if stretched != "quiet:dlg_1:3:5" {
 		t.Fatalf("stretched ID = %q, want quiet:dlg_1:3:5", stretched)
 	}
-	content := delegateQuietAttentionContent(lease, delegateQuietWindow, time.Unix(1000, 0).UTC())
+	content := delegateQuietAttentionContent(lease, jobmgr.DelegateQuietWindow, time.Unix(1000, 0).UTC())
 	if !strings.Contains(content, "dlg_1") {
 		t.Fatalf("content = %q, missing delegate id", content)
 	}
@@ -1835,7 +1836,7 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 				// returns, wake callback included, so the drive below waits for
 				// this rather than racing the automatic launch.
 				shellJobID := liveOwnedShellJobID(t, child.sess.jobManager)
-				shellDone, _ = child.sess.jobManager.jobDone(shellJobID)
+				shellDone, _ = child.sess.jobManager.JobDone(shellJobID)
 			}
 			env.releaseJob()
 			if tc.parkFinalization {

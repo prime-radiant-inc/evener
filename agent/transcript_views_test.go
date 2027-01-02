@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"reflect"
 	"runtime"
 	"slices"
@@ -1199,9 +1200,9 @@ func TestRenderOutline_BatchedDelegateToolCallsAppear(t *testing.T) {
 }
 
 // startTestShellJob creates a running shell job and finalizes it at cleanup.
-func startTestShellJob(t *testing.T, jm *jobManager, command string) *jobstore.JobRecord {
+func startTestShellJob(t *testing.T, jm *jobmgr.Manager, command string) *jobstore.JobRecord {
 	t.Helper()
-	rec, err := jm.createShell(createShellOpts{Command: command})
+	rec, err := createTestShell(jm, createShellOpts{Command: command})
 	if err != nil {
 		t.Fatalf("createShell: %v", err)
 	}
@@ -1214,7 +1215,7 @@ func startTestShellJob(t *testing.T, jm *jobManager, command string) *jobstore.J
 func readShellJobTranscript(t *testing.T, s *Session, rec *jobstore.JobRecord, output []byte) transcriptview.MarkdownEnvelope {
 	t.Helper()
 	run := runningJobByID(t, s.jobManager, rec.JobID)
-	if _, err := s.jobManager.appendJobOutput(rec.JobID, run.Output, output); err != nil {
+	if _, err := s.jobManager.AppendJobOutput(rec.JobID, run.Output, output); err != nil {
 		t.Fatalf("appendJobOutput: %v", err)
 	}
 	res := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{

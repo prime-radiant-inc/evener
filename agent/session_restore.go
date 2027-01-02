@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"iter"
 	"os"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"strings"
 	"time"
 
@@ -382,7 +383,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	}
 	defer func() {
 		if !restoreComplete {
-			_ = jm.closeStoreOnly()
+			_ = jm.CloseStoreOnly()
 		}
 	}()
 	s.attachRestoredJobManager(jm)
@@ -905,22 +906,22 @@ func (s *Session) resolveRestoredModel(client *llm.Client, profile *provider.Pro
 	return profile, modelChanged, selectedModels, nil
 }
 
-func (s *Session) createRestoredJobManager() (*jobManager, error) {
+func (s *Session) createRestoredJobManager() (*jobmgr.Manager, error) {
 	s.subagents = newSubagentManager(s.lockTracer)
 	s.nameLocks()
-	newJM := newJobManager
+	newJM := jobmgr.New
 	if s.cfg.testOnly.noSyncJobStore || testSpeedIO(s.cfg) {
-		newJM = newJobManagerNoSync
+		newJM = jobmgr.NewNoSync
 	}
 	jm, err := newJM(s.stateDir, s.id, nil)
 	if err != nil {
 		return nil, fmt.Errorf("job manager: %w", err)
 	}
-	jm.nameLocks(s.lockTracer)
+	jm.NameLocks(s.lockTracer)
 	return jm, nil
 }
 
-func (s *Session) attachRestoredJobManager(jm *jobManager) {
+func (s *Session) attachRestoredJobManager(jm *jobmgr.Manager) {
 	s.wireJobManager(jm)
 	// Restore daemon steering before restore side effects can enqueue a
 	// restart-owned notification. Loading it later would overwrite that new
@@ -932,17 +933,17 @@ func (s *Session) attachRestoredJobManager(jm *jobManager) {
 	}
 }
 
-func (s *Session) reconcileRestoredJobsBeforeInit(jm *jobManager, restoreCfg *RestoreSessionConfig) error {
+func (s *Session) reconcileRestoredJobsBeforeInit(jm *jobmgr.Manager, restoreCfg *RestoreSessionConfig) error {
 	if !restoreCfg.deferRestoreSideEffects {
-		if err := s.restoreSideEffect("reconcile_lost_jobs", jm.reconcileLostJobs); err != nil {
+		if err := s.restoreSideEffect("reconcile_lost_jobs", jm.ReconcileLostJobs); err != nil {
 			return fmt.Errorf("job reconcile: %w", err)
 		}
-		if err := s.restoreSideEffect("recover_terminal", jm.recoverForwardedTerminalEvents); err != nil {
+		if err := s.restoreSideEffect("recover_terminal", jm.RecoverForwardedTerminalEvents); err != nil {
 			return fmt.Errorf("nested job recovery: %w", err)
 		}
 		// After the reconcile, so a target lost with the runtime is already
 		// terminal when its watch's end notice names the outcome.
-		if err := s.restoreSideEffect("watch_end_notices", jm.noticeUnrestoredWatchEnds); err != nil {
+		if err := s.restoreSideEffect("watch_end_notices", jm.NoticeUnrestoredWatchEnds); err != nil {
 			return fmt.Errorf("watch end notices: %w", err)
 		}
 	}
@@ -1219,15 +1220,15 @@ func (s *Session) replayRestoredTranscript(tw *transcript.Writer, transcriptEntr
 	return transcriptEntries, nil
 }
 
-func (s *Session) runPostInitRestoreSideEffects(jm *jobManager, restoreCfg *RestoreSessionConfig) error {
+func (s *Session) runPostInitRestoreSideEffects(jm *jobmgr.Manager, restoreCfg *RestoreSessionConfig) error {
 	if !restoreCfg.deferRestoreSideEffects {
-		if err := s.restoreSideEffect("retry_watch_sends", jm.retryRestoredPendingWatchSends); err != nil {
+		if err := s.restoreSideEffect("retry_watch_sends", jm.RetryRestoredPendingWatchSends); err != nil {
 			return fmt.Errorf("watch send retry: %w", err)
 		}
-		if err := s.restoreSideEffect("arm_notifications", jm.armPendingTerminalNotifications); err != nil {
+		if err := s.restoreSideEffect("arm_notifications", jm.ArmPendingTerminalNotifications); err != nil {
 			return fmt.Errorf("job notifications: %w", err)
 		}
-		if err := s.restoreSideEffect("recover_notifications", jm.recoverForwardedPendingNotifications); err != nil {
+		if err := s.restoreSideEffect("recover_notifications", jm.RecoverForwardedPendingNotifications); err != nil {
 			return fmt.Errorf("nested job notifications: %w", err)
 		}
 	}
@@ -1355,25 +1356,25 @@ func (s *Session) runDeferredRestoreSideEffects() error {
 	// Restoring the job manager ended the watches the released runtime left
 	// registered. Every caller has installed this runtime by now, so a read made
 	// on the invalidation shows them ended. Publish before reconcile can fail.
-	s.jobManager.publishRestoredWatchActivity()
-	if err := s.restoreSideEffect("reconcile_lost_jobs", s.jobManager.reconcileLostJobs); err != nil {
+	s.jobManager.PublishRestoredWatchActivity()
+	if err := s.restoreSideEffect("reconcile_lost_jobs", s.jobManager.ReconcileLostJobs); err != nil {
 		return fmt.Errorf("job reconcile: %w", err)
 	}
-	if err := s.restoreSideEffect("recover_terminal", s.jobManager.recoverForwardedTerminalEvents); err != nil {
+	if err := s.restoreSideEffect("recover_terminal", s.jobManager.RecoverForwardedTerminalEvents); err != nil {
 		return fmt.Errorf("nested job recovery: %w", err)
 	}
 	// After the reconcile, so a target lost with the runtime is already terminal
 	// when its watch's end notice names the outcome.
-	if err := s.restoreSideEffect("watch_end_notices", s.jobManager.noticeUnrestoredWatchEnds); err != nil {
+	if err := s.restoreSideEffect("watch_end_notices", s.jobManager.NoticeUnrestoredWatchEnds); err != nil {
 		return fmt.Errorf("watch end notices: %w", err)
 	}
-	if err := s.restoreSideEffect("retry_watch_sends", s.jobManager.retryRestoredPendingWatchSends); err != nil {
+	if err := s.restoreSideEffect("retry_watch_sends", s.jobManager.RetryRestoredPendingWatchSends); err != nil {
 		return fmt.Errorf("watch send retry: %w", err)
 	}
-	if err := s.restoreSideEffect("arm_notifications", s.jobManager.armPendingTerminalNotifications); err != nil {
+	if err := s.restoreSideEffect("arm_notifications", s.jobManager.ArmPendingTerminalNotifications); err != nil {
 		return fmt.Errorf("job notifications: %w", err)
 	}
-	if err := s.restoreSideEffect("recover_notifications", s.jobManager.recoverForwardedPendingNotifications); err != nil {
+	if err := s.restoreSideEffect("recover_notifications", s.jobManager.RecoverForwardedPendingNotifications); err != nil {
 		return fmt.Errorf("nested job notifications: %w", err)
 	}
 	s.runPendingSessionStartHooksForRestoreSideEffects(context.Background())

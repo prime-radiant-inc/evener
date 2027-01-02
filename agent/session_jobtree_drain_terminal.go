@@ -100,7 +100,7 @@ func (s *Session) hasAcceptedTerminalCommunicate() bool {
 // only once that finalize tail has released it.
 func (s *Session) subtreeHasLiveTerminalDrainWork() (bool, error) {
 	if s.jobManager != nil {
-		n, err := s.jobManager.outstandingDrainJobCount()
+		n, err := s.jobManager.OutstandingDrainJobCount()
 		if err != nil {
 			return false, err
 		}

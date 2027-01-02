@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,12 +33,12 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func appendPendingJobNotificationRecord(t *testing.T, jm *jobManager, sessionID string) {
+func appendPendingJobNotificationRecord(t *testing.T, jm *jobmgr.Manager, sessionID string) {
 	t.Helper()
 	started := time.Unix(1000, 0).UTC()
 	ended := time.Unix(1001, 0).UTC()
 	code := 0
-	if err := jm.appendEvent(jobstore.Event{
+	if err := jm.Store().Append(jobstore.Event{
 		Kind:             jobstore.EventJobStarted,
 		TS:               started,
 		JobID:            "job_X",
@@ -48,7 +49,7 @@ func appendPendingJobNotificationRecord(t *testing.T, jm *jobManager, sessionID 
 	}); err != nil {
 		t.Fatalf("append started: %v", err)
 	}
-	if err := jm.appendEvent(jobstore.Event{
+	if err := jm.Store().Append(jobstore.Event{
 		Kind:        jobstore.EventJobFinished,
 		TS:          ended,
 		JobID:       "job_X",
@@ -61,7 +62,7 @@ func appendPendingJobNotificationRecord(t *testing.T, jm *jobManager, sessionID 
 	}); err != nil {
 		t.Fatalf("append finished: %v", err)
 	}
-	if err := jm.appendEvent(jobstore.Event{
+	if err := jm.Store().Append(jobstore.Event{
 		Kind:        jobstore.EventJobNotificationPending,
 		TS:          ended,
 		JobID:       "job_X",
@@ -75,12 +76,12 @@ func appendPendingJobNotificationRecord(t *testing.T, jm *jobManager, sessionID 
 // record (started → finished → notification-pending) for jobID whose pending
 // event carries prov. Folded, prov lands on the record's NotificationProvenance,
 // so a delivery rebuilt via delivery.FromRecord carries it.
-func appendPendingJobNotificationRecordWithProvenance(t *testing.T, jm *jobManager, sessionID, jobID string, prov *provenance.Causal) {
+func appendPendingJobNotificationRecordWithProvenance(t *testing.T, jm *jobmgr.Manager, sessionID, jobID string, prov *provenance.Causal) {
 	t.Helper()
 	started := time.Unix(1000, 0).UTC()
 	ended := time.Unix(1001, 0).UTC()
 	gen := "GEN_" + jobID
-	if err := jm.appendEvent(jobstore.Event{
+	if err := jm.Store().Append(jobstore.Event{
 		Kind:             jobstore.EventJobStarted,
 		TS:               started,
 		JobID:            jobID,
@@ -91,7 +92,7 @@ func appendPendingJobNotificationRecordWithProvenance(t *testing.T, jm *jobManag
 	}); err != nil {
 		t.Fatalf("append started: %v", err)
 	}
-	if err := jm.appendEvent(jobstore.Event{
+	if err := jm.Store().Append(jobstore.Event{
 		Kind:        jobstore.EventJobFinished,
 		TS:          ended,
 		JobID:       jobID,
@@ -102,7 +103,7 @@ func appendPendingJobNotificationRecordWithProvenance(t *testing.T, jm *jobManag
 	}); err != nil {
 		t.Fatalf("append finished: %v", err)
 	}
-	if err := jm.appendEvent(jobstore.Event{
+	if err := jm.Store().Append(jobstore.Event{
 		Kind:        jobstore.EventJobNotificationPending,
 		TS:          ended,
 		JobID:       jobID,
@@ -127,9 +128,9 @@ func TestNotificationTurnAcknowledgesDurableCompletionQuietly(t *testing.T) {
 	}
 	defer sess.Close()
 
-	jm, err := newJobManager(dir, sess.ID(), sess.enqueueJobNotification)
+	jm, err := jobmgr.New(dir, sess.ID(), sess.enqueueJobNotification)
 	if err != nil {
-		t.Fatalf("newJobManager: %v", err)
+		t.Fatalf("jobmgr.New: %v", err)
 	}
 	sess.jobManager = jm
 	appendPendingJobNotificationRecord(t, jm, sess.ID())
@@ -160,9 +161,9 @@ func TestJobNotificationTurnDeliversPendingDurableRecord(t *testing.T) {
 	}
 	defer sess.Close()
 
-	jm, err := newJobManager(dir, sess.ID(), sess.enqueueJobNotification)
+	jm, err := jobmgr.New(dir, sess.ID(), sess.enqueueJobNotification)
 	if err != nil {
-		t.Fatalf("newJobManager: %v", err)
+		t.Fatalf("jobmgr.New: %v", err)
 	}
 	sess.jobManager = jm
 	appendPendingJobNotificationRecord(t, jm, sess.ID())
@@ -184,7 +185,7 @@ func TestJobNotificationTurnDeliversPendingDurableRecord(t *testing.T) {
 		t.Fatalf("model request used stale queued job notification payload")
 	}
 
-	_, rec, err := jm.recordForRead("job_X")
+	_, rec, err := jm.RecordForRead("job_X")
 	if err != nil {
 		t.Fatalf("load jobs: %v", err)
 	}
@@ -234,9 +235,9 @@ func TestWatchNotificationHistoryDoesNotSuppressDurableTerminalNotification(t *t
 	}
 	defer sess.Close()
 
-	jm, err := newJobManager(dir, sess.ID(), sess.enqueueJobNotification)
+	jm, err := jobmgr.New(dir, sess.ID(), sess.enqueueJobNotification)
 	if err != nil {
-		t.Fatalf("newJobManager: %v", err)
+		t.Fatalf("jobmgr.New: %v", err)
 	}
 	sess.jobManager = jm
 	appendPendingJobNotificationRecord(t, jm, sess.ID())
@@ -273,22 +274,24 @@ func TestJobNotificationTurnRequeuesWhenDeliveredMarkFails(t *testing.T) {
 	}
 	defer sess.Close()
 
-	jm, err := newJobManager(dir, sess.ID(), sess.enqueueJobNotification)
+	jm, err := jobmgr.New(dir, sess.ID(), sess.enqueueJobNotification)
 	if err != nil {
-		t.Fatalf("newJobManager: %v", err)
+		t.Fatalf("jobmgr.New: %v", err)
 	}
 	sess.jobManager = jm
 	appendPendingJobNotificationRecord(t, jm, sess.ID())
 	sess.enqueueJobNotification(delivery.JobNotification{JobID: "job_X"})
 
 	appendErr := errors.New("append delivered failed")
-	origAppend := jm.appendEvent
-	jm.appendEvent = func(e jobstore.Event) error {
-		if e.Kind == jobstore.EventJobNotificationDelivered {
-			return appendErr
+	failDelivered := true
+	jm.SetTestHooks(jobmgr.TestHooks{WrapAppendEvent: func(origAppend func(jobstore.Event) error) func(jobstore.Event) error {
+		return func(e jobstore.Event) error {
+			if failDelivered && e.Kind == jobstore.EventJobNotificationDelivered {
+				return appendErr
+			}
+			return origAppend(e)
 		}
-		return origAppend(e)
-	}
+	}})
 
 	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
@@ -299,7 +302,7 @@ func TestJobNotificationTurnRequeuesWhenDeliveredMarkFails(t *testing.T) {
 	if !requestsContain(adapter.Requests(), "<job-notification", `job_id="job_X"`, `status="completed"`) {
 		t.Fatalf("model request did not contain durable job notification")
 	}
-	_, rec, err := jm.recordForRead("job_X")
+	_, rec, err := jm.RecordForRead("job_X")
 	if err != nil {
 		t.Fatalf("load jobs: %v", err)
 	}
@@ -307,7 +310,7 @@ func TestJobNotificationTurnRequeuesWhenDeliveredMarkFails(t *testing.T) {
 		t.Fatalf("notify state = %q, want pending after delivered mark failure", got)
 	}
 
-	jm.appendEvent = origAppend
+	failDelivered = false
 	requestsAfterFailure := len(adapter.Requests())
 	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification) retry: %v", err)
@@ -321,7 +324,7 @@ func TestJobNotificationTurnRequeuesWhenDeliveredMarkFails(t *testing.T) {
 	if got := sess.State(); got != SessionIdle {
 		t.Fatalf("state after delivered mark retry = %q, want %q", got, SessionIdle)
 	}
-	_, rec, err = jm.recordForRead("job_X")
+	_, rec, err = jm.RecordForRead("job_X")
 	if err != nil {
 		t.Fatalf("reload jobs: %v", err)
 	}
@@ -368,9 +371,9 @@ func TestJobNotificationTurnRequeuesWhenStoreLoadFailsThenDelivers(t *testing.T)
 	}
 	defer sess.Close()
 
-	jm, err := newJobManager(dir, sess.ID(), sess.enqueueJobNotification)
+	jm, err := jobmgr.New(dir, sess.ID(), sess.enqueueJobNotification)
 	if err != nil {
-		t.Fatalf("newJobManager: %v", err)
+		t.Fatalf("jobmgr.New: %v", err)
 	}
 	appendPendingJobNotificationRecord(t, jm, sess.ID())
 	sess.jobManager = jm
@@ -382,7 +385,7 @@ func TestJobNotificationTurnRequeuesWhenStoreLoadFailsThenDelivers(t *testing.T)
 		}
 	})
 	sess.enqueueJobNotification(delivery.JobNotification{JobID: "job_X"})
-	if err := jm.closeStoreOnly(); err != nil {
+	if err := jm.CloseStoreOnly(); err != nil {
 		t.Fatalf("close store: %v", err)
 	}
 
@@ -400,7 +403,7 @@ func TestJobNotificationTurnRequeuesWhenStoreLoadFailsThenDelivers(t *testing.T)
 	}
 	testwait.Receive(t, "the requeued job notification's retry wake", wake)
 
-	reopened, err := newJobManager(dir, sess.ID(), sess.enqueueJobNotification)
+	reopened, err := jobmgr.New(dir, sess.ID(), sess.enqueueJobNotification)
 	if err != nil {
 		t.Fatalf("reopen job manager: %v", err)
 	}
@@ -416,7 +419,7 @@ func TestJobNotificationTurnRequeuesWhenStoreLoadFailsThenDelivers(t *testing.T)
 		t.Fatalf("model request did not contain durable job notification after retry")
 	}
 
-	_, rec, err := reopened.recordForRead("job_X")
+	_, rec, err := reopened.RecordForRead("job_X")
 	if err != nil {
 		t.Fatalf("load jobs: %v", err)
 	}
@@ -491,7 +494,7 @@ func TestJobNotificationRetryResetDoesNotCancelPendingRetry(t *testing.T) {
 // holds content, then enqueues a bare terminal notification for it. The finished
 // event's OutputBytes matches the file so the render path's validated re-read
 // succeeds. Returns the output path.
-func writeFinishedJobWithOutput(t *testing.T, jm *jobManager, jobID string, jobType jobstore.JobType, content string) string {
+func writeFinishedJobWithOutput(t *testing.T, jm *jobmgr.Manager, jobID string, jobType jobstore.JobType, content string) string {
 	t.Helper()
 	return writeFinishedJobWithResult(t, jm, jobID, jobType, content, job.MaxOutputRetentionBytes, jobstore.StatusCompleted, "exit_zero", nil)
 }
@@ -501,9 +504,9 @@ func writeFinishedJobWithOutput(t *testing.T, jm *jobManager, jobID string, jobT
 // a gate run that exited nonzero is StatusCommandExitedNonzero with its exit
 // code, matching job_shell.go's terminal status mapping. Returns the output
 // path.
-func writeFinishedJobWithResult(t *testing.T, jm *jobManager, jobID string, jobType jobstore.JobType, content string, retentionBytes int64, status jobstore.Status, reason string, exitCode *int) string {
+func writeFinishedJobWithResult(t *testing.T, jm *jobmgr.Manager, jobID string, jobType jobstore.JobType, content string, retentionBytes int64, status jobstore.Status, reason string, exitCode *int) string {
 	t.Helper()
-	outputPath := filepath.Join(jm.dir, "jobs", jobID+".log")
+	outputPath := filepath.Join(jm.Dir(), "jobs", jobID+".log")
 	out, err := jobstore.OpenOutput(outputPath, retentionBytes)
 	if err != nil {
 		t.Fatalf("open output: %v", err)
@@ -518,19 +521,19 @@ func writeFinishedJobWithResult(t *testing.T, jm *jobManager, jobID string, jobT
 	started := time.Unix(1000, 0).UTC()
 	ended := time.Unix(1001, 0).UTC()
 	gen := "GEN_" + jobID
-	if err := jm.appendEvent(jobstore.Event{
+	if err := jm.Store().Append(jobstore.Event{
 		Kind:             jobstore.EventJobStarted,
 		TS:               started,
 		JobID:            jobID,
 		Type:             jobType,
-		OwnerSessionID:   jm.sessionID,
-		VisibleToSession: jm.sessionID,
+		OwnerSessionID:   jm.SessionID(),
+		VisibleToSession: jm.SessionID(),
 		StartedAt:        &started,
 		OutputPath:       outputPath,
 	}); err != nil {
 		t.Fatalf("append started: %v", err)
 	}
-	if err := jm.appendEvent(jobstore.Event{
+	if err := jm.Store().Append(jobstore.Event{
 		Kind:        jobstore.EventJobFinished,
 		TS:          ended,
 		JobID:       jobID,
@@ -543,7 +546,7 @@ func writeFinishedJobWithResult(t *testing.T, jm *jobManager, jobID string, jobT
 	}); err != nil {
 		t.Fatalf("append finished: %v", err)
 	}
-	if err := jm.appendEvent(jobstore.Event{
+	if err := jm.Store().Append(jobstore.Event{
 		Kind:        jobstore.EventJobNotificationPending,
 		TS:          ended,
 		JobID:       jobID,
@@ -553,9 +556,7 @@ func writeFinishedJobWithResult(t *testing.T, jm *jobManager, jobID string, jobT
 	}
 	// Seed the delivery queue with a bare entry; the render path re-reads the
 	// authoritative payload and excerpt from the durable record.
-	if jm.enqueue != nil {
-		jm.enqueue(delivery.JobNotification{JobID: jobID})
-	}
+	jm.TestEnqueue(delivery.JobNotification{JobID: jobID})
 	return outputPath
 }
 
@@ -571,9 +572,9 @@ func newNotificationExcerptSession(t *testing.T) (*Session, *fakeAdapter) {
 	}
 	t.Cleanup(func() { sess.Close() })
 
-	jm, err := newJobManager(dir, sess.ID(), sess.enqueueJobNotification)
+	jm, err := jobmgr.New(dir, sess.ID(), sess.enqueueJobNotification)
 	if err != nil {
-		t.Fatalf("newJobManager: %v", err)
+		t.Fatalf("jobmgr.New: %v", err)
 	}
 	sess.jobManager = jm
 	return sess, adapter
@@ -608,9 +609,9 @@ func newCodeModeNotificationExcerptSession(t *testing.T) (*Session, *fakeAdapter
 	}
 	t.Cleanup(func() { sess.Close() })
 
-	jm, err := newJobManager(dir, sess.ID(), sess.enqueueJobNotification)
+	jm, err := jobmgr.New(dir, sess.ID(), sess.enqueueJobNotification)
 	if err != nil {
-		t.Fatalf("newJobManager: %v", err)
+		t.Fatalf("jobmgr.New: %v", err)
 	}
 	sess.jobManager = jm
 	return sess, adapter
@@ -1006,43 +1007,6 @@ func TestTerminalNotificationWatchBranchesUnaffectedByExcerpt(t *testing.T) {
 	}
 }
 
-func TestEmitJobStartedStampsIntent(t *testing.T) {
-	t.Parallel()
-	var got events.EventData
-	jm := &jobManager{emit: func(_ events.EventKind, data events.EventData, _ *provenance.Causal) {
-		got = data
-	}}
-	jm.emitJobStarted(
-		jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "job_A", Type: jobstore.JobShell},
-		&job.Run{Rec: &jobstore.JobRecord{JobID: "job_A", Type: jobstore.JobShell, Intent: "caller's rationale"}},
-	)
-	started, ok := got.(events.JobStartedData)
-	if !ok {
-		t.Fatalf("emitted data = %T, want events.JobStartedData", got)
-	}
-	if started.Intent != "caller's rationale" {
-		t.Fatalf("job-started payload intent = %q, want the record's intent", started.Intent)
-	}
-}
-
-// watchNotificationFromWatch stamps the producing config's id on the
-// display-only origin field — and never on the timer-identity WatchID, which
-// would subject the notice to the orphan-tick drop once its watch detaches.
-func TestWatchNotificationFromWatchStampsOriginWatchID(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	n := jm.watchNotificationFromWatch(&watchConfig{watchID: "watch_origin1"}, "job_x", "output_match: ready", nil)
-	if n.OriginWatchID != "watch_origin1" {
-		t.Errorf("OriginWatchID = %q, want watch_origin1", n.OriginWatchID)
-	}
-	if n.WatchID != "" {
-		t.Errorf("WatchID = %q, want empty (timer-identity field must stay unset)", n.WatchID)
-	}
-	if n.JobID != "job_x" || n.Reason != "output_match: ready" {
-		t.Errorf("notification identity/reason = %q/%q, want job_x/output_match: ready", n.JobID, n.Reason)
-	}
-}
-
 // A requeued job notification wakes the session after the initial delay, and
 // each firing that stays current doubles the next delay up to the maximum.
 func TestJobNotificationRetryDoublesItsDelayUpToTheMaximum(t *testing.T) {
@@ -1085,7 +1049,7 @@ func TestJobNotificationRetryDoublesItsDelayUpToTheMaximum(t *testing.T) {
 // pendingJobNotifications snapshots the queued notices without draining the
 // live inbox: the caller holds pendingJobNotifsMu as it did for the raw
 // queue, the copy is what drains, and only the detached slice is cloned.
-func pendingJobNotifications(inbox *delivery.Inbox[watchSendSettlement]) []delivery.JobNotification {
+func pendingJobNotifications(inbox *delivery.Inbox[jobmgr.WatchSendSettlement]) []delivery.JobNotification {
 	snapshot := *inbox
 	return slices.Clone(snapshot.Drain())
 }
@@ -1431,7 +1395,7 @@ func seedObserverDelegate(t *testing.T, f *stableWatchRuntimeFixture) *Session {
 // the child session and delegate, StableReceiver with internal send.
 func installParentWatchOnObserver(t *testing.T, f *stableWatchRuntimeFixture) string {
 	t.Helper()
-	result, err := f.rootJM.configureWatch(watch.Request{
+	result, err := f.rootJM.ConfigureWatch(watch.Request{
 		Source:               "parent",
 		Target:               watch.Caller,
 		Events:               []string{"communicate"},
@@ -1546,7 +1510,7 @@ func TestJobStopNoLiveWatches(t *testing.T) {
 	f := newStableWatchRuntimeBase(t, nil)
 	seedObserverDelegate(t, f)
 	// A watch delivering to another delegate must not leak into the inventory.
-	if _, err := f.rootJM.configureWatch(watch.Request{
+	if _, err := f.rootJM.ConfigureWatch(watch.Request{
 		Source:               "parent",
 		Target:               watch.Caller,
 		Events:               []string{"communicate"},
@@ -1584,7 +1548,7 @@ func TestJobStopLiveWatchesSettleRefresh(t *testing.T) {
 	stop := awaitDelegateStopAdmission(t, f.controller)
 	// Clear the watch between admission and settle: the settled result must
 	// not report it.
-	if _, err := f.rootJM.clearReceiverWatchByID(onlyWatchIDIn(t, f.rootJM), "child-dlg_observer", "dlg_observer"); err != nil {
+	if _, err := f.rootJM.ClearReceiverWatchByID(onlyWatchIDIn(t, f.rootJM), "child-dlg_observer", "dlg_observer"); err != nil {
 		t.Fatalf("clear observer watch mid-stop: %v", err)
 	}
 	if _, err := f.controller.FinishGeneration(delegateLease{delegateID: "dlg_observer", generation: 1}, delegateFinish{}); err != nil {
@@ -1642,7 +1606,7 @@ func TestJobWatchClearSiblingRefused(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "may not clear") {
 		t.Fatalf("sibling clear err = %v, want explicit refusal", err)
 	}
-	if rows := f.rootJM.liveWatchSummariesForReceiver("child-dlg_observer", "dlg_observer"); len(rows) != 1 {
+	if rows := f.rootJM.LiveWatchSummariesForReceiver("child-dlg_observer", "dlg_observer"); len(rows) != 1 {
 		t.Fatalf("watch was cleared by a sibling: %d rows", len(rows))
 	}
 }
@@ -1670,19 +1634,19 @@ func TestJobWatchClearNestedParent(t *testing.T) {
 	}, 4096); err != nil {
 		t.Fatalf("receiver-parent clear: %v", err)
 	}
-	if rows := f.rootJM.liveWatchSummariesForReceiver("child-dlg_observer", "dlg_observer"); len(rows) != 0 {
+	if rows := f.rootJM.LiveWatchSummariesForReceiver("child-dlg_observer", "dlg_observer"); len(rows) != 0 {
 		t.Fatalf("watch survived authorized clear: %d rows", len(rows))
 	}
 }
 
 // onlyWatchIDIn returns the single watch ID installed in a job manager.
-func onlyWatchIDIn(t *testing.T, jm *jobManager) string {
+func onlyWatchIDIn(t *testing.T, jm *jobmgr.Manager) string {
 	t.Helper()
-	rows := jm.watchStatusSnapshots()
+	rows := jm.WatchStatusSnapshots()
 	if len(rows) != 1 {
 		t.Fatalf("expected exactly one watch, have %d", len(rows))
 	}
-	return rows[0].cfg.ID
+	return rows[0].Cfg.ID
 }
 
 // TestFormatJobStopLiveWatchesCap pins the render cap: at most 5 rows, then a
@@ -1719,7 +1683,7 @@ func TestJobWatchClearParentSideReceiverWatch(t *testing.T) {
 		t.Fatalf("parent-side clear: %v", err)
 	}
 	_ = value
-	if rows := f.rootJM.liveWatchSummariesForReceiver("child-dlg_observer", "dlg_observer"); len(rows) != 0 {
+	if rows := f.rootJM.LiveWatchSummariesForReceiver("child-dlg_observer", "dlg_observer"); len(rows) != 0 {
 		t.Fatalf("watch survived parent-side clear: %d rows", len(rows))
 	}
 }
@@ -1727,9 +1691,9 @@ func TestJobWatchClearParentSideReceiverWatch(t *testing.T) {
 // installSessionKeyedWatch installs a session-keyed receiver watch (an empty
 // receiverDelegateID — the exact shape configureDescendantReceiverWatch stamps)
 // into the supplied manager, keyed to receiverSessionID.
-func installSessionKeyedWatch(t *testing.T, jm *jobManager, receiverSessionID string) string {
+func installSessionKeyedWatch(t *testing.T, jm *jobmgr.Manager, receiverSessionID string) string {
 	t.Helper()
-	result, err := jm.configureWatch(watch.Request{
+	result, err := jm.ConfigureWatch(watch.Request{
 		Source:               "parent",
 		Target:               watch.Caller,
 		Events:               []string{"communicate"},
@@ -1804,7 +1768,7 @@ func TestJobWatchClearSessionKeyedReceiverSession(t *testing.T) {
 	}, 4096); err != nil {
 		t.Fatalf("receiver-session clear: %v", err)
 	}
-	if _, _, found := f.rootJM.watchReceiverIdentity(watchID); found {
+	if _, _, found := f.rootJM.WatchReceiverIdentity(watchID); found {
 		t.Fatal("session-keyed watch survived the receiver session's clear")
 	}
 }
@@ -1822,7 +1786,7 @@ func TestJobWatchClearSessionKeyedRoot(t *testing.T) {
 	}, 4096); err != nil {
 		t.Fatalf("root clear: %v", err)
 	}
-	if _, _, found := f.rootJM.watchReceiverIdentity(watchID); found {
+	if _, _, found := f.rootJM.WatchReceiverIdentity(watchID); found {
 		t.Fatal("session-keyed watch survived the root's clear")
 	}
 }
@@ -1843,7 +1807,7 @@ func TestJobWatchClearSessionKeyedSiblingRefused(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "may not clear") {
 		t.Fatalf("sibling clear err = %v, want explicit refusal", err)
 	}
-	if _, _, found := f.rootJM.watchReceiverIdentity(watchID); !found {
+	if _, _, found := f.rootJM.WatchReceiverIdentity(watchID); !found {
 		t.Fatal("session-keyed watch was cleared by a sibling")
 	}
 }
@@ -1921,7 +1885,7 @@ func TestSubtreeReceiverKeysForDelegateIncludesSessionKey(t *testing.T) {
 // manager or assert on it.
 func attachNestedWatchHolder(t *testing.T, f *stableWatchRuntimeFixture, parent *Session, sessionID string) *Session {
 	t.Helper()
-	jm, err := newJobManager(f.controller.stateDir, sessionID, func(delivery.JobNotification) {})
+	jm, err := jobmgr.New(f.controller.stateDir, sessionID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("nested job manager: %v", err)
 	}
@@ -1943,7 +1907,7 @@ func attachNestedWatchHolder(t *testing.T, f *stableWatchRuntimeFixture, parent 
 		parent.subagents.mu.Lock()
 		parent.subagents.children.Remove(sessionID)
 		parent.subagents.mu.Unlock()
-		_ = jm.closeStoreOnly()
+		_ = jm.CloseStoreOnly()
 	})
 	return nested
 }
@@ -1980,7 +1944,7 @@ func TestJobWatchClearSessionKeyedNestedHolder(t *testing.T) {
 	}, 4096); err != nil {
 		t.Fatalf("nested-holder clear: %v", err)
 	}
-	if _, _, found := nested.jobManager.watchReceiverIdentity(watchID); found {
+	if _, _, found := nested.jobManager.WatchReceiverIdentity(watchID); found {
 		t.Fatal("nested-holder session-keyed watch survived the receiver session's clear")
 	}
 }
@@ -1994,7 +1958,7 @@ func TestJobWatchListInspectSessionKeyedReceiverShape(t *testing.T) {
 	watchID := installSessionKeyedWatch(t, f.rootJM, "child-dlg_observer")
 
 	receiver := runtimeSessionFor(f, "child-dlg_observer", "dlg_observer")
-	list := receiver.watchListToolResultWithDescendantReceivers(receiver.jobManager.watchListToolResult())
+	list := receiver.watchListToolResultWithDescendantReceivers(receiver.jobManager.WatchListToolResult())
 	found := false
 	for _, row := range list.Watches {
 		if row.WatchID == watchID {
@@ -2008,37 +1972,6 @@ func TestJobWatchListInspectSessionKeyedReceiverShape(t *testing.T) {
 	inspect, ok := receiver.inspectDescendantReceiverWatchByID(watchID)
 	if !ok || !inspect.Watching || inspect.WatchID != watchID {
 		t.Fatalf("inspect = %#v, ok=%v, want watching %s", inspect, ok, watchID)
-	}
-}
-
-// TestWatchListToolResultForReceiverShapesKeepsHistoryLatestFirst pins the
-// roborev note that formatting the two receiver-key shapes in separate passes
-// and concatenating them can place an older history entry ahead of a newer one.
-func TestWatchListToolResultForReceiverShapesKeepsHistoryLatestFirst(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	jm.mu.Lock()
-	jm.watchHistory = append(jm.watchHistory,
-		watchHistoryEntry{
-			id: "older-delegate", source: "parent", target: "job_a",
-			receiverSessionID: "S", receiverDelegateID: "dlg_x",
-			endReason: "cleared", endedAt: time.Unix(100, 0).UTC(),
-		},
-		watchHistoryEntry{
-			id: "newer-session", source: "parent", target: "job_b",
-			receiverSessionID: "S",
-			endReason:         "cleared", endedAt: time.Unix(200, 0).UTC(),
-		},
-	)
-	jm.mu.Unlock()
-
-	got := jm.watchListToolResultForReceiverShapes("S", "dlg_x")
-	if len(got.RecentWatches) != 2 {
-		t.Fatalf("recent watches = %#v, want both receiver-key shapes", got.RecentWatches)
-	}
-	if got.RecentWatches[0].WatchID != "newer-session" || got.RecentWatches[1].WatchID != "older-delegate" {
-		t.Fatalf("recent watch order = [%s, %s], want [newer-session, older-delegate] (latest first)",
-			got.RecentWatches[0].WatchID, got.RecentWatches[1].WatchID)
 	}
 }
 
@@ -2074,7 +2007,7 @@ func TestJobWatchClearSessionKeyedNestedReceiver(t *testing.T) {
 	}, 4096); err != nil {
 		t.Fatalf("nested-receiver clear: %v", err)
 	}
-	if _, _, found := f.rootJM.watchReceiverIdentity(watchID); found {
+	if _, _, found := f.rootJM.WatchReceiverIdentity(watchID); found {
 		t.Fatal("nested-receiver watch survived the anchoring delegate's clear")
 	}
 }
@@ -2088,29 +2021,24 @@ func TestWatchListToolResultWithDescendantReceiversOrdersAndCapsHistory(t *testi
 	nested := attachNestedWatchHolder(t, f, observer, "nested-observer")
 	receiver := runtimeSessionFor(f, "child-dlg_observer", "dlg_observer")
 
-	seedHistory := func(jm *jobManager, entries ...watchHistoryEntry) {
-		jm.mu.Lock()
-		jm.watchHistory = append(jm.watchHistory, entries...)
-		jm.mu.Unlock()
-	}
-	seedHistory(f.rootJM, watchHistoryEntry{
-		id: "older", source: "parent", target: "job_a",
-		receiverSessionID: "child-dlg_observer", receiverDelegateID: "dlg_observer",
-		endReason: "cleared", endedAt: time.Unix(100, 0).UTC(),
+	f.rootJM.TestSeedWatchHistory(jobmgr.TestWatchHistoryEntry{
+		ID: "older", Source: "parent", Target: "job_a",
+		ReceiverSessionID: "child-dlg_observer", ReceiverDelegateID: "dlg_observer",
+		EndReason: "cleared", EndedAt: time.Unix(100, 0).UTC(),
 	})
-	extra := make([]watchHistoryEntry, 0, watchHistoryCap)
-	for i := range watchHistoryCap {
-		extra = append(extra, watchHistoryEntry{
-			id: fmt.Sprintf("extra-%02d", i), source: "parent", target: "job_x",
-			receiverSessionID: "child-dlg_observer",
-			endReason:         "cleared", endedAt: time.Unix(int64(200+i), 0).UTC(),
+	extra := make([]jobmgr.TestWatchHistoryEntry, 0, jobmgr.WatchHistoryCap)
+	for i := range jobmgr.WatchHistoryCap {
+		extra = append(extra, jobmgr.TestWatchHistoryEntry{
+			ID: fmt.Sprintf("extra-%02d", i), Source: "parent", Target: "job_x",
+			ReceiverSessionID: "child-dlg_observer",
+			EndReason:         "cleared", EndedAt: time.Unix(int64(200+i), 0).UTC(),
 		})
 	}
-	seedHistory(nested.jobManager, extra...)
+	nested.jobManager.TestSeedWatchHistory(extra...)
 
-	rows := receiver.watchListToolResultWithDescendantReceivers(receiver.jobManager.watchListToolResult())
-	if len(rows.RecentWatches) != watchHistoryCap {
-		t.Fatalf("recent watches = %d, want the %d-row cap", len(rows.RecentWatches), watchHistoryCap)
+	rows := receiver.watchListToolResultWithDescendantReceivers(receiver.jobManager.WatchListToolResult())
+	if len(rows.RecentWatches) != jobmgr.WatchHistoryCap {
+		t.Fatalf("recent watches = %d, want the %d-row cap", len(rows.RecentWatches), jobmgr.WatchHistoryCap)
 	}
 	if rows.RecentWatches[0].WatchID != "extra-15" {
 		t.Fatalf("latest recent row = %s, want extra-15", rows.RecentWatches[0].WatchID)
@@ -2170,7 +2098,7 @@ func TestJobWatchClearSessionKeyedNearestDelegate(t *testing.T) {
 	}, 4096); err != nil {
 		t.Fatalf("nearest-delegate clear: %v", err)
 	}
-	if _, _, found := f.rootJM.watchReceiverIdentity(watchID); found {
+	if _, _, found := f.rootJM.WatchReceiverIdentity(watchID); found {
 		t.Fatal("watch survived the nearest delegate's clear")
 	}
 }
@@ -2196,7 +2124,7 @@ func TestJobWatchClearSessionKeyedDescendantCannotClearAncestor(t *testing.T) {
 	}, 4096); err == nil {
 		t.Fatal("descendant cleared its ancestor's session-keyed watch")
 	}
-	if _, _, found := f.rootJM.watchReceiverIdentity(watchID); !found {
+	if _, _, found := f.rootJM.WatchReceiverIdentity(watchID); !found {
 		t.Fatal("ancestor's session-keyed watch did not survive the descendant's refused clear")
 	}
 
@@ -2207,7 +2135,7 @@ func TestJobWatchClearSessionKeyedDescendantCannotClearAncestor(t *testing.T) {
 	}, 4096); err != nil {
 		t.Fatalf("ancestor clear: %v", err)
 	}
-	if _, _, found := f.rootJM.watchReceiverIdentity(watchID); found {
+	if _, _, found := f.rootJM.WatchReceiverIdentity(watchID); found {
 		t.Fatal("watch survived the receiver session's own clear")
 	}
 }
@@ -2221,13 +2149,13 @@ func TestWatchListToolResultWithDescendantReceiversDoesNotDuplicateLocal(t *test
 	observer := runtimeSessionFor(f, "child-dlg_observer", "dlg_observer")
 	// Give the observer its OWN manager, so a receiver row is both visible in
 	// `local` and reachable again through the holder scan.
-	observerJM, err := newJobManager(f.controller.stateDir, observer.ID(), func(delivery.JobNotification) {})
+	observerJM, err := jobmgr.New(f.controller.stateDir, observer.ID(), func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("observer job manager: %v", err)
 	}
-	t.Cleanup(func() { _ = observerJM.closeStoreOnly() })
+	t.Cleanup(func() { _ = observerJM.CloseStoreOnly() })
 	observer.jobManager = observerJM
-	if _, err := observerJM.configureWatch(watch.Request{
+	if _, err := observerJM.ConfigureWatch(watch.Request{
 		Source:               "parent",
 		Target:               watch.Caller,
 		Events:               []string{"communicate"},
@@ -2239,7 +2167,7 @@ func TestWatchListToolResultWithDescendantReceiversDoesNotDuplicateLocal(t *test
 		t.Fatalf("install local receiver watch: %v", err)
 	}
 
-	rows := observer.watchListToolResultWithDescendantReceivers(observerJM.watchListToolResult())
+	rows := observer.watchListToolResultWithDescendantReceivers(observerJM.WatchListToolResult())
 	if len(rows.Watches) != 1 {
 		t.Fatalf("list rows = %d (%#v), want 1 (no local/descendant duplicate)", len(rows.Watches), rows.Watches)
 	}

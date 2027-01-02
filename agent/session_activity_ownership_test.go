@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"slices"
 	"strings"
 	"sync"
@@ -40,10 +41,10 @@ func TestSessionActivityBackgroundEligibilityMatchesPagesAndCounts(t *testing.T)
 	t.Parallel()
 	stateDir, id := t.TempDir(), "eligiblejobs"
 	savePastActivityMeta(t, stateDir, id, "Root")
-	if err := os.MkdirAll(jobsDir(stateDir, id), 0o700); err != nil {
+	if err := os.MkdirAll(jobmgr.JobsDir(stateDir, id), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	store, err := jobstore.Open(filepath.Join(jobsDir(stateDir, id), "jobs.jsonl"))
+	store, err := jobstore.Open(filepath.Join(jobmgr.JobsDir(stateDir, id), "jobs.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,10 +139,10 @@ func TestSessionActivityBackgroundExcludedGapHasBoundedContinuation(t *testing.T
 	t.Parallel()
 	stateDir, id := t.TempDir(), "excludedgap"
 	savePastActivityMeta(t, stateDir, id, "Root")
-	if err := os.MkdirAll(jobsDir(stateDir, id), 0o700); err != nil {
+	if err := os.MkdirAll(jobmgr.JobsDir(stateDir, id), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	store, err := jobstore.Open(filepath.Join(jobsDir(stateDir, id), "jobs.jsonl"))
+	store, err := jobstore.Open(filepath.Join(jobmgr.JobsDir(stateDir, id), "jobs.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,10 +195,10 @@ func TestSessionActivityLegacyForegroundDataRemainReadable(t *testing.T) {
 	stateDir, id := t.TempDir(), identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(id)
 	savePastActivityMeta(t, stateDir, id, "Root")
-	outputPath := filepath.Join(jobsDir(stateDir, id), "jobs", jobID+".log")
+	outputPath := filepath.Join(jobmgr.JobsDir(stateDir, id), "jobs", jobID+".log")
 	const output = "retained foreground evidence\nline two\n"
 	jobtest.Seed(t, stateDir, id, jobID, outputPath, output, true)
-	journalPath := filepath.Join(jobsDir(stateDir, id), "jobs.jsonl")
+	journalPath := filepath.Join(jobmgr.JobsDir(stateDir, id), "jobs.jsonl")
 	before := make(map[string][]byte)
 	for _, path := range []string{journalPath, outputPath} {
 		data, err := os.ReadFile(path)
@@ -250,7 +251,7 @@ func TestSessionActivityRealForegroundProducersStayDiagnosticOnly(t *testing.T) 
 			var result shelltool.Result
 			if runtimeLimit {
 				clk := agenttest.NewFakeClock()
-				jm.clock = clk
+				jm.SetTestHooks(jobmgr.TestHooks{Clock: clk})
 				args.Command = "printf actual-foreground-output; touch ready; sleep 30"
 				args.MaxRuntimeMS = 500
 				results := make(chan shelltool.Result, 1)
@@ -281,7 +282,7 @@ func TestSessionActivityRealForegroundProducersStayDiagnosticOnly(t *testing.T) 
 			if err != nil || !summary.Jobs.Known || summary.Jobs.Total != 0 {
 				t.Errorf("actual foreground leaked into counts: %+v, error %v", summary.Jobs, err)
 			}
-			if records := jm.listing().List(jobview.Filter{}); len(records) != 1 || records[0].JobID != result.JobID {
+			if records := jm.Listing().List(jobview.Filter{}); len(records) != 1 || records[0].JobID != result.JobID {
 				t.Fatalf("diagnostics lost foreground handle: %+v", records)
 			}
 			tail, found, err := s.JobOutputPage(result.JobID, nil, 1024)
@@ -410,16 +411,16 @@ func TestSessionActivityForwardedJobsBelongToTheirOwner(t *testing.T) {
 			start := func(id, owner string) jobstore.Event {
 				return jobstore.Event{Kind: jobstore.EventJobStarted, JobID: id, Type: jobstore.JobShell, Background: true, OwnerSessionID: owner, TS: at, StartedAt: &at}
 			}
-			if err := s.jobManager.store.AppendBatch([]jobstore.Event{start("job_parent", s.ID()), start("job_ownerless", "")}); err != nil {
+			if err := s.jobManager.Store().AppendBatch([]jobstore.Event{start("job_parent", s.ID()), start("job_ownerless", "")}); err != nil {
 				t.Fatal(err)
 			}
 			if err := store.Append(start("job_child", child)); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.jobManager.forwardEvent(start("job_child", child)); err != nil {
+			if err := s.jobManager.ForwardEvent(start("job_child", child)); err != nil {
 				t.Fatal(err)
 			}
-			if err := tc.damage(filepath.Join(jobsDir(s.stateDir, child), "jobs.jsonl")); err != nil {
+			if err := tc.damage(filepath.Join(jobmgr.JobsDir(s.stateDir, child), "jobs.jsonl")); err != nil {
 				t.Fatal(err)
 			}
 
@@ -654,7 +655,7 @@ func TestSessionActivityWatchReceiverOwnership(t *testing.T) {
 	fixture := newStableWatchRuntimeBase(t, nil)
 	fixture.bindWatchActivity(64)
 	args := watch.Request{Source: "dlg_source", Target: watch.Caller, Events: []string{"communicate"}, ReceiverSessionID: fixture.root.ID(), ReceiverNotify: func(delivery.JobNotification) {}}
-	result, err := fixture.sourceJM.configureWatch(args)
+	result, err := fixture.sourceJM.ConfigureWatch(args)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -683,7 +684,7 @@ func TestSessionActivityWatchReceiverOwnership(t *testing.T) {
 	if page.Watches[0].Watch.Deliveries != 1 {
 		t.Fatalf("delivery count=%+v", page)
 	}
-	if _, err = fixture.sourceJM.clearReceiverWatchByID(result.WatchID, fixture.root.ID(), ""); err != nil {
+	if _, err = fixture.sourceJM.ClearReceiverWatchByID(result.WatchID, fixture.root.ID(), ""); err != nil {
 		t.Fatal(err)
 	}
 	requireSessionActivityInvalidation(t, fixture.source.Events(), fixture.root.ID(), fixture.root.ID(), appwire.SessionActivityResourceWatches)
@@ -714,25 +715,18 @@ func TestSessionActivityDurableWatchClearInvalidatesReceiver(t *testing.T) {
 				args.ReceiverSessionID = ""
 				args.ReceiverNotify = nil
 			}
-			result, err := fixture.sourceJM.configureWatch(args)
+			result, err := fixture.sourceJM.ConfigureWatch(args)
 			if err != nil {
 				t.Fatal(err)
 			}
 			requireSessionActivityInvalidation(t, fixture.source.Events(), target, target, appwire.SessionActivityResourceWatches)
-			fixture.sourceJM.mu.Lock()
-			for key, cfg := range fixture.sourceJM.watches.All() {
-				if cfg.watchID == result.WatchID {
-					closeWatchConfig(cfg)
-					fixture.sourceJM.watches.Remove(key)
-				}
-			}
-			fixture.sourceJM.mu.Unlock()
+			fixture.sourceJM.TestRemoveWatch(result.WatchID)
 			if scenario.rejected {
-				appendEvents := fixture.sourceJM.appendEvents
-				t.Cleanup(func() { fixture.sourceJM.appendEvents = appendEvents })
-				fixture.sourceJM.appendEvents = func([]jobstore.Event) error { return os.ErrPermission }
+				fixture.sourceJM.SetTestHooks(jobmgr.TestHooks{WrapAppendEvents: func(func([]jobstore.Event) error) func([]jobstore.Event) error {
+					return func([]jobstore.Event) error { return os.ErrPermission }
+				}})
 			}
-			_, err = fixture.sourceJM.clearWatchByID(result.WatchID)
+			_, err = fixture.sourceJM.ClearWatchByID(result.WatchID)
 			if !scenario.rejected {
 				if err != nil {
 					t.Fatal(err)
@@ -748,7 +742,7 @@ func TestSessionActivityDurableWatchClearInvalidatesReceiver(t *testing.T) {
 				t.Fatalf("rejected clear emitted mutation: %+v", event)
 			default:
 			}
-			watches, err := fixture.sourceJM.store.LoadWatches()
+			watches, err := fixture.sourceJM.Store().LoadWatches()
 			if err != nil || watches[result.WatchID] == nil || !watches[result.WatchID].Active {
 				t.Fatalf("rejected clear changed authority: watches=%+v err=%v", watches, err)
 			}

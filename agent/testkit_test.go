@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,7 +31,7 @@ import (
 //
 // Hundreds of tests need a *Session, a deterministic clock, or an injected
 // persistence failure. Before this file each test hand-rolled those: the full
-// llm.NewClient()/Register/NewSession/err-check/Close dance, a `jm.now = func()`
+// llm.NewClient()/Register/NewSession/err-check/Close dance, a `jm.SetTestHooks(jobmgr.TestHooks{Now: func()`})
 // reassignment, or a save-restore appendEvent closure. That coupled the suite to
 // the exact constructor signature and seam shapes at every call site. These
 // helpers centralize the vocabulary so a signature change touches one place.
@@ -480,14 +481,14 @@ func liveDelegateToolResult(req llm.Request, id string) (llm.ToolResultData, boo
 
 // freezeClock pins the manager to the same instant as a new fake clock.
 // Set it before manager goroutines start reading jm.now.
-func freezeClock(jm *jobManager) time.Time {
-	jm.now = agenttest.ClockStart
-	return jm.now()
+func freezeClock(jm *jobmgr.Manager) time.Time {
+	jm.SetTestHooks(jobmgr.TestHooks{Now: agenttest.ClockStart})
+	return jm.Now()
 }
 
 // freezeClockAt pins a job manager's clock to a specific instant.
-func freezeClockAt(jm *jobManager, at time.Time) {
-	jm.now = func() time.Time { return at }
+func freezeClockAt(jm *jobmgr.Manager, at time.Time) {
+	jm.SetTestHooks(jobmgr.TestHooks{Now: func() time.Time { return at }})
 }
 
 // --- persistence fault injection ---
@@ -497,16 +498,19 @@ func freezeClockAt(jm *jobManager, at time.Time) {
 // paths. It returns the attempt counter (incremented once per matching-kind
 // append) so callers can assert the retry actually happened. Sites that assert
 // on the injected error's identity keep their own closure instead.
-func failAppendN(jm *jobManager, kind jobstore.EventKind, n int) *atomic.Int32 {
+func failAppendN(jm *jobmgr.Manager, kind jobstore.EventKind, n int) *atomic.Int32 {
 	var attempts atomic.Int32
-	orig := jm.appendEvent
 	err := fmt.Errorf("injected %s append failure", kind)
-	jm.appendEvent = func(e jobstore.Event) error {
-		if e.Kind == kind && attempts.Add(1) <= int32(n) {
-			return err
-		}
-		return orig(e)
-	}
+	jm.SetTestHooks(jobmgr.TestHooks{
+		WrapAppendEvent: func(orig func(jobstore.Event) error) func(jobstore.Event) error {
+			return func(e jobstore.Event) error {
+				if e.Kind == kind && attempts.Add(1) <= int32(n) {
+					return err
+				}
+				return orig(e)
+			}
+		},
+	})
 	return &attempts
 }
 

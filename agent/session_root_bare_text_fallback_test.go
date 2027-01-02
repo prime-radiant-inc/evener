@@ -136,18 +136,14 @@ func TestRootBareTextFallback(t *testing.T) {
 			}
 			if tc.liveJob {
 				jobID := "job_live_owned"
-				s.jobManager.mu.Lock()
-				s.jobManager.runs.Put(job.NewRun(&jobstore.JobRecord{
+				s.jobManager.TestStageRun(job.NewRun(&jobstore.JobRecord{
 					JobID:          jobID,
 					Type:           jobstore.JobShell,
 					Status:         jobstore.StatusRunning,
 					OwnerSessionID: s.ID(),
 				}, nil, nil))
-				s.jobManager.mu.Unlock()
 				t.Cleanup(func() {
-					s.jobManager.mu.Lock()
-					s.jobManager.runs.Remove(jobID)
-					s.jobManager.mu.Unlock()
+					s.jobManager.TestRemoveRun(jobID)
 				})
 			}
 			input := "Question"
@@ -385,7 +381,7 @@ func TestRootBareTextFallbackNotifiesCommunicateWatches(t *testing.T) {
 		}
 		close(allowObserverArm)
 		testwait.Until(t, "observer watch armed and initial generation idle", func() bool {
-			if root.jobManager.watchCount() != 1 || len(rootPendingAttention(root)) != 1 {
+			if root.jobManager.WatchCount() != 1 || len(rootPendingAttention(root)) != 1 {
 				return false
 			}
 			root.delegateController.mu.Lock()
@@ -538,13 +534,22 @@ func TestRootBareTextFallbackNotifiesCommunicateWatches(t *testing.T) {
 			Events: []string{"communicate"},
 			Send:   &watch.Send{To: watch.Caller},
 		})
-		cfg := onlyWatchConfigForTest(t, s.jobManager)
+		var watchID string
+		for id := range s.jobManager.TestSnapshot().Watches {
+			watchID = id
+		}
+		if watchID == "" {
+			t.Fatal("expected one live watch")
+		}
+		storedWatches, err := s.jobManager.Store().LoadWatches()
+		if err != nil {
+			t.Fatal(err)
+		}
+		gen := storedWatches[watchID].Generation
 		const priorDeliveryID = "wd_prior_1"
-		s.jobManager.mu.Lock()
-		s.jobManager.watchSends.MarkDelivered(priorDeliveryID)
-		s.jobManager.mu.Unlock()
+		s.jobManager.TestMarkWatchSendDelivered(priorDeliveryID)
 
-		inputProv := provenance.WithWatch(nil, cfg.watchID, cfg.generation, priorDeliveryID, s.ID(), watch.Caller)
+		inputProv := provenance.WithWatch(nil, watchID, gen, priorDeliveryID, s.ID(), watch.Caller)
 		evs, evMu, evDone := collectEvents(s)
 		got, err := s.processInputKindWithProvenance(tripwireCtx(t), "Watch follow-up", nil, EntryUserInput, inputProv)
 		if err != nil || got != "Root bare answer" {
@@ -569,11 +574,9 @@ func TestRootBareTextFallbackNotifiesCommunicateWatches(t *testing.T) {
 		if !reflect.DeepEqual(commEv.Provenance, inputProv) {
 			t.Fatalf("EventCommunicate provenance = %#v, want exact input provenance %#v", commEv.Provenance, inputProv)
 		}
-		s.jobManager.mu.Lock()
-		influence := s.jobManager.classifySelfInfluenceLocked(cfg, commEv.Provenance)
-		s.jobManager.mu.Unlock()
-		if !influence.self || influence.gradientDepth != 1 || influence.fuseDepth != 1 {
-			t.Fatalf("classifySelfInfluenceLocked = %+v, want self=true gradientDepth=1 fuseDepth=1", influence)
+		self, gradientDepth, fuseDepth := s.jobManager.TestClassifySelfInfluence(watchID, commEv.Provenance)
+		if !self || gradientDepth != 1 || fuseDepth != 1 {
+			t.Fatalf("classifySelfInfluence = (self:%v, gradient:%d, fuse:%d), want (true, 1, 1)", self, gradientDepth, fuseDepth)
 		}
 		var pendingDepths []int
 		for _, jEv := range loadJobStoreEvents(t, s.jobManager) {
@@ -914,7 +917,7 @@ func TestRootBareTextFallbackArmedWatchSteers(t *testing.T) {
 			return agenttest.FinalResponse("Done")
 		},
 	))
-	if _, err := s.jobManager.configureWatch(watch.Request{Target: watch.Caller, Source: "self", AfterSeconds: 3600}); err != nil {
+	if _, err := s.jobManager.ConfigureWatch(watch.Request{Target: watch.Caller, Source: "self", AfterSeconds: 3600}); err != nil {
 		t.Fatal(err)
 	}
 	enqueueCompletedJobNotification(t, s, "watch-wake-job")
@@ -1384,7 +1387,7 @@ func TestQuietYieldRenamedResultToolHasNoProjectedToolCard(t *testing.T) {
 		call.Name = name
 		return agenttest.ToolCallResponse(call)
 	}), withStateDir(t.TempDir()))
-	if _, err := s.jobManager.configureWatch(watch.Request{Target: watch.Caller, Source: "self", AfterSeconds: 3600}); err != nil {
+	if _, err := s.jobManager.ConfigureWatch(watch.Request{Target: watch.Caller, Source: "self", AfterSeconds: 3600}); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := s.ProcessInput(tripwireCtx(t), "Wait for work", nil); err != nil || out != "" || !s.quietlyYielded() {

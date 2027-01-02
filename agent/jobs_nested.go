@@ -3,50 +3,18 @@ package agent
 import (
 	"errors"
 	"fmt"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"slices"
 
-	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
-	"primeradiant.com/evener/agent/internal/supervision/job"
-	"primeradiant.com/evener/agent/provenance"
 )
 
-// errNoJobStore marks a durable read through a manager without a bound job
-// store. Ownership routing treats it as a fallback to the forwarded record.
-var errNoJobStore = errors.New("job manager has no job store")
-
-// loadStoredJob reads one persisted job record without overlaying a newer live
-// snapshot. Callers resolving an owner use this stored evidence; findJobRecord
-// is the current-record read.
-func (jm *jobManager) loadStoredJob(jobID string) (*jobstore.JobRecord, error) {
-	if jm == nil || jm.store == nil {
-		return nil, errNoJobStore
-	}
-	return jm.store.LoadJob(jobID)
-}
-
-// ownsSession reports whether sessionID is this manager's own session.
-func (jm *jobManager) ownsSession(sessionID string) bool {
-	return jm != nil && sessionID == jm.sessionID
-}
-
-// activeChildJobs returns this manager's persisted non-terminal child jobs for
-// parentJobID.
-func (jm *jobManager) activeChildJobs(parentJobID string) (map[string]*jobstore.JobRecord, error) {
-	if jm == nil || jm.store == nil {
-		return nil, errNoJobStore
-	}
-	return jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool {
-		return rec.ParentJobID == parentJobID && !rec.Status.IsTerminal()
-	})
-}
-
-func (s *Session) ownerJobManagerFor(jobID string) (*jobManager, *jobstore.JobRecord) {
+func (s *Session) ownerJobManagerFor(jobID string) (*jobmgr.Manager, *jobstore.JobRecord) {
 	if s == nil || s.jobManager == nil {
 		return nil, nil
 	}
-	rec, err := s.jobManager.loadStoredJob(jobID)
+	rec, err := s.jobManager.LoadStoredJob(jobID)
 	if err != nil {
 		return nil, nil
 	}
@@ -70,7 +38,7 @@ func (s *Session) ownerJobManagerFor(jobID string) (*jobManager, *jobstore.JobRe
 		return nil, rec
 	}
 	owner := sub.sess.jobManager
-	if _, err := owner.loadStoredJob(jobID); errors.Is(err, errNoJobStore) || errors.Is(err, jobstore.ErrStoreClosed) {
+	if _, err := owner.LoadStoredJob(jobID); errors.Is(err, jobmgr.ErrNoJobStore) || errors.Is(err, jobstore.ErrStoreClosed) {
 		return nil, rec
 	}
 	return owner, rec
@@ -158,7 +126,7 @@ func (s *Session) collectDescendantJobs(node *Session, depth int, filter jobview
 	storeFilter.IncludeDescendants = false
 	storeFilter.Limit = 0
 	storeFilter.Offset = 0
-	recs, _, err := jm.listing().ListPage(storeFilter)
+	recs, _, err := jm.Listing().ListPage(storeFilter)
 	if err != nil {
 		if depth == 0 {
 			return err
@@ -166,7 +134,7 @@ func (s *Session) collectDescendantJobs(node *Session, depth int, filter jobview
 		return nil
 	}
 	for _, rec := range recs {
-		isOwner := jm.ownsSession(rec.OwnerSessionID)
+		isOwner := jm.OwnsSession(rec.OwnerSessionID)
 		existing, seen := merged[rec.JobID]
 		// Owner record wins over a forwarded copy. Between two records of the
 		// same authority the shallower (already-recorded) one is kept.
@@ -305,7 +273,7 @@ func liveSubagentSession(mgr *subagentManager, id string) *Session {
 	return sub.sess
 }
 
-func (s *Session) nestedOrLocalJobManager(jobID string) (*jobManager, *jobstore.JobRecord, error) {
+func (s *Session) nestedOrLocalJobManager(jobID string) (*jobmgr.Manager, *jobstore.JobRecord, error) {
 	local, err := sessionJobManager(s)
 	if err != nil {
 		return nil, nil, err
@@ -315,10 +283,10 @@ func (s *Session) nestedOrLocalJobManager(jobID string) (*jobManager, *jobstore.
 		if forwarded != nil {
 			return local, forwarded, nil
 		}
-		rec, err := local.findJobRecord(jobID)
+		rec, err := local.FindJobRecord(jobID)
 		return local, rec, err
 	}
-	rec, err := owner.findJobRecord(jobID)
+	rec, err := owner.FindJobRecord(jobID)
 	if err != nil {
 		if errors.Is(err, jobstore.ErrStoreClosed) && forwarded != nil {
 			return local, forwarded, nil
@@ -345,7 +313,7 @@ func (s *Session) nestedOrLocalJobManager(jobID string) (*jobManager, *jobstore.
 // (ownerJobManagerFor loads the node's store; liveSubagentSessions takes each
 // sub.mu only to read the closed flag), and NO jobManager or session lock is
 // held across the recursion.
-func (s *Session) resolveDescendantJobOwner(jobID string) (*jobManager, *Session, *Session, *jobstore.JobRecord, bool) {
+func (s *Session) resolveDescendantJobOwner(jobID string) (*jobmgr.Manager, *Session, *Session, *jobstore.JobRecord, bool) {
 	if s == nil {
 		return nil, nil, nil, nil, false
 	}
@@ -355,13 +323,13 @@ func (s *Session) resolveDescendantJobOwner(jobID string) (*jobManager, *Session
 		// parent is therefore child.
 		if owner, rec := child.ownerJobManagerFor(jobID); owner != nil {
 			ownerSess := liveSubagentSession(child.subagents, rec.OwnerSessionID)
-			if found, err := owner.findJobRecord(jobID); err == nil && ownerSess != nil {
+			if found, err := owner.FindJobRecord(jobID); err == nil && ownerSess != nil {
 				return owner, ownerSess, child, found, true
 			}
 		}
 		// The child itself may own the job (a depth >= 2 owner with no further
 		// descendants below it). Its direct parent is s.
-		if rec, err := child.jobManager.loadStoredJob(jobID); err == nil && rec != nil && rec.OwnerSessionID == child.id {
+		if rec, err := child.jobManager.LoadStoredJob(jobID); err == nil && rec != nil && rec.OwnerSessionID == child.id {
 			return child.jobManager, child, s, rec, true
 		}
 		// Recurse deeper into the live subtree.
@@ -381,7 +349,7 @@ func (s *Session) stopNestedOrLocal(jobID string) (*jobstore.JobRecord, error) {
 	if owner != nil {
 		// Spec 5.8's not_controllable path is reserved for future cross-process
 		// owners; a live in-process owner routes directly to its job manager.
-		rec, err := owner.stop(jobID)
+		rec, err := owner.Stop(jobID)
 		if err != nil {
 			return rec, err
 		}
@@ -403,7 +371,7 @@ func (s *Session) stopNestedOrLocal(jobID string) (*jobstore.JobRecord, error) {
 	if guidance := s.notControllableDescendantError(jobID); guidance != nil {
 		return nil, guidance
 	}
-	rec, err := local.stop(jobID)
+	rec, err := local.Stop(jobID)
 	if err != nil {
 		return rec, err
 	}
@@ -437,7 +405,7 @@ func (s *Session) stopChildren(parentJobID string) ([]*jobstore.JobRecord, error
 	if err != nil {
 		return nil, err
 	}
-	recs, err := local.activeChildJobs(parentJobID)
+	recs, err := local.ActiveChildJobs(parentJobID)
 	if err != nil {
 		return nil, err
 	}
@@ -463,17 +431,17 @@ func (s *Session) stopChildren(parentJobID string) ([]*jobstore.JobRecord, error
 func (s *Session) stopDelegateSubtreeAndWait(childSession *Session) ([]*jobstore.JobRecord, error) {
 	stopped, receipts, stopErr := s.stopDelegateSubtreeWithReceipts(childSession)
 	for _, receipt := range receipts {
-		stopErr = errors.Join(stopErr, receipt.wait())
+		stopErr = errors.Join(stopErr, receipt.Wait())
 	}
 	return stopped, stopErr
 }
 
-func (s *Session) stopDelegateSubtreeWithReceipts(childSession *Session) ([]*jobstore.JobRecord, []jobStopReceipt, error) {
+func (s *Session) stopDelegateSubtreeWithReceipts(childSession *Session) ([]*jobstore.JobRecord, []jobmgr.StopReceipt, error) {
 	if childSession == nil {
 		return nil, nil, nil
 	}
 	var stopped []*jobstore.JobRecord
-	var receipts []jobStopReceipt
+	var receipts []jobmgr.StopReceipt
 	var stopErr error
 	for _, grandchild := range childSession.liveSubagentSessions() {
 		recs, childReceipts, err := s.stopDelegateSubtreeWithReceipts(grandchild)
@@ -481,7 +449,7 @@ func (s *Session) stopDelegateSubtreeWithReceipts(childSession *Session) ([]*job
 		receipts = append(receipts, childReceipts...)
 		stopErr = errors.Join(stopErr, err)
 	}
-	managerStopped, managerReceipts, err := childSession.jobManager.stopRunningWithReceipts()
+	managerStopped, managerReceipts, err := childSession.jobManager.StopRunningWithReceipts()
 	stopped = append(stopped, managerStopped...)
 	receipts = append(receipts, managerReceipts...)
 	stopErr = errors.Join(stopErr, err)
@@ -501,7 +469,7 @@ func (s *Session) directChildOwningDescendant(jobID string) *Session {
 	}
 	for _, child := range s.liveSubagentSessions() {
 		// The direct child itself owns the job (a one-hop descendant).
-		if rec, err := child.jobManager.loadStoredJob(jobID); err == nil && rec != nil && rec.OwnerSessionID == child.id {
+		if rec, err := child.jobManager.LoadStoredJob(jobID); err == nil && rec != nil && rec.OwnerSessionID == child.id {
 			return child
 		}
 		// A session deeper in this child's live subtree owns the job (two+ hops).
@@ -509,127 +477,5 @@ func (s *Session) directChildOwningDescendant(jobID string) *Session {
 			return child
 		}
 	}
-	return nil
-}
-
-func (jm *jobManager) forwardLocked(e jobstore.Event) error {
-	if jm.forward == nil || (jm.parentJobID == "" && jm.parentDelegateID == "") {
-		return nil
-	}
-	return jm.forward(e)
-}
-
-func (jm *jobManager) forwardSnapshot(e jobstore.Event) error {
-	jm.mu.Lock()
-	forward := jm.forward
-	parentJobID := jm.parentJobID
-	parentDelegateID := jm.parentDelegateID
-	jm.mu.Unlock()
-	if forward == nil || (parentJobID == "" && parentDelegateID == "") {
-		return nil
-	}
-	return forward(e)
-}
-
-func (jm *jobManager) recoverForwardedTerminalEvents() error {
-	jm.mu.Lock()
-	forward := jm.forward
-	parentJobID := jm.parentJobID
-	parentDelegateID := jm.parentDelegateID
-	jm.mu.Unlock()
-	if forward == nil || (parentJobID == "" && parentDelegateID == "") {
-		return nil
-	}
-
-	child := job.ChildJournal{
-		Store: jm.store, OwnerSessionID: jm.sessionID,
-		ParentJobID: parentJobID, ParentDelegateID: parentDelegateID,
-	}
-	replay, err := child.TerminalEvents(jm.now)
-	if err != nil {
-		return err
-	}
-	for event := range replay {
-		if err := forward(event); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (jm *jobManager) recoverForwardedPendingNotifications() error {
-	jm.mu.Lock()
-	forward := jm.forward
-	parentJobID := jm.parentJobID
-	parentDelegateID := jm.parentDelegateID
-	jm.mu.Unlock()
-	if forward == nil || (parentJobID == "" && parentDelegateID == "") {
-		return nil
-	}
-
-	child := job.ChildJournal{
-		Store: jm.store, OwnerSessionID: jm.sessionID,
-		ParentJobID: parentJobID, ParentDelegateID: parentDelegateID,
-	}
-	recs, err := child.PendingNotifications()
-	if err != nil {
-		return err
-	}
-	for _, rec := range recs {
-		if err := forward(jobstore.Event{
-			Kind:        jobstore.EventJobNotificationPending,
-			TS:          job.RecoveredEventTime(rec, jm.now),
-			JobID:       rec.JobID,
-			TerminalGen: rec.TerminalGen,
-			Provenance:  provenance.Clone(delivery.RecordNotificationProvenance(rec)),
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-var forwardEventAfterAppend func(*jobManager)
-
-func (jm *jobManager) forwardEvent(e jobstore.Event) error {
-	e.VisibleToSession = jm.sessionID
-	// The copy lands in an ancestor's journal, which a crash reap or a sibling
-	// branch's repair scans; the live group identity stays in the owner's own
-	// journal, where only the owner's loss may reap it (#4843 review).
-	e.ProcessGroupID, e.ProcessStartTime = 0, nil
-	if held, err := job.AlreadyForwarded(jm.store, e); err != nil {
-		return err
-	} else if held {
-		return nil
-	}
-	if err := jm.store.Append(e); err != nil {
-		return err
-	}
-	if forwardEventAfterAppend != nil {
-		forwardEventAfterAppend(jm)
-	}
-	if e.Kind != jobstore.EventJobNotificationPending || jm.enqueue == nil {
-		return nil
-	}
-	rec, err := jm.store.LoadJob(e.JobID)
-	if err != nil {
-		return err
-	}
-	if rec == nil || !jobstore.ShouldDeliver(rec) {
-		return nil
-	}
-	// Owner-scoped notifications (spec §3/§10 drive-down): a forwarded event only
-	// ever arrives from a CHILD, so the record is owned by a descendant, never by
-	// this session. Appending it above preserves visibility (the parent can still
-	// job_list down the tree) and the drive signal, but pushing it onto this
-	// session's rail would interrupt the parent about a job it did not create. The
-	// owner (the subagent) renders it on its own rail and is driven; this session
-	// is notified only about its own jobs (incl. its direct delegates, which
-	// finalize through the parent's own jm.enqueue, not forwardEvent). This is the
-	// live counterpart of the restore-path filter in armPendingTerminalNotifications.
-	if rec.OwnerSessionID != "" && rec.OwnerSessionID != jm.sessionID {
-		return nil
-	}
-	jm.enqueue(delivery.FromRecord(rec))
 	return nil
 }

@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/job"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -128,15 +129,13 @@ func countGoalContinuations(evs []events.SessionEvent) int {
 func seedRunningBackgroundJob(t *testing.T, sess *Session, jobID string) {
 	t.Helper()
 	jm := sess.jobManager
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	jm.runs.Put(job.NewRun(&jobstore.JobRecord{
+	jm.TestStageRun(job.NewRun(&jobstore.JobRecord{
 		JobID:          jobID,
 		Type:           jobstore.JobShell,
 		Status:         jobstore.StatusRunning,
 		Background:     true,
 		OwnerSessionID: sess.ID(),
-		StartedAt:      jm.now(),
+		StartedAt:      jm.Now(),
 	}, nil, nil))
 }
 
@@ -146,12 +145,14 @@ func seedRunningBackgroundJob(t *testing.T, sess *Session, jobID string) {
 func seedProgressWatch(t *testing.T, sess *Session, jobID string) {
 	t.Helper()
 	jm := sess.jobManager
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	jm.watches.Put(watchKey{VisibleSessionID: sess.ID(), Target: jobID}, &watchConfig{
-		target:             jobID,
-		progressIntervalMS: 120000,
-	})
+	if _, err := jm.TestInstallWatchBelowValidation(watch.Request{
+		Operation:          "create",
+		Source:             "self",
+		Target:             jobID,
+		ProgressIntervalMS: 120000,
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // wireKickAndNotify mirrors serve.go's bridgeSession pairing: the idle kick and

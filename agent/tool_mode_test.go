@@ -1071,7 +1071,7 @@ func TestToolsOnlySessionLifecycleAndToolDispatch(t *testing.T) {
 		t.Fatalf("expected %q carrying BG_DONE_MARKER, got %+v", events.SteeringKindNotification, notifs)
 	}
 	// Draining must settle durable job notification delivery on disk.
-	if rec, err := sess.jobManager.loadStoredJob(notifs[0].JobID); err != nil {
+	if rec, err := sess.jobManager.LoadStoredJob(notifs[0].JobID); err != nil {
 		t.Fatalf("load job store: %v", err)
 	} else if rec == nil || jobstore.ShouldDeliver(rec) {
 		t.Fatalf("expected delivered job notification to settle delivery state, rec=%+v", rec)
@@ -1757,14 +1757,14 @@ func TestToolsOnlyResumeRecoversDurableRecoveryState(t *testing.T) {
 
 		sess := f.newSession(t, true)
 
-		_, lost, err := sess.jobManager.recordForRead("job_lost_resume")
+		_, lost, err := sess.jobManager.RecordForRead("job_lost_resume")
 		if err != nil {
 			t.Fatalf("read lost job: %v", err)
 		}
 		if lost.Status != jobstore.StatusStopped || lost.Reason != "runtime_lost" {
 			t.Fatalf("lost job = %+v, want stopped/runtime_lost", lost)
 		}
-		_, terminal, err := sess.jobManager.recordForRead("job_terminal_resume")
+		_, terminal, err := sess.jobManager.RecordForRead("job_terminal_resume")
 		if err != nil {
 			t.Fatalf("read terminal job: %v", err)
 		}
@@ -1772,7 +1772,7 @@ func TestToolsOnlyResumeRecoversDurableRecoveryState(t *testing.T) {
 			t.Fatalf("terminal job notify state = %q, want pending", terminal.NotifyState)
 		}
 
-		dropped := droppedWatchSendsForTarget(t, sess.jobManager.store, "job_loose_resume")
+		dropped := droppedWatchSendsForTarget(t, sess.jobManager.Store(), "job_loose_resume")
 		if len(dropped) != 1 {
 			t.Fatalf("dropped watch sends = %d, want 1", len(dropped))
 		}
@@ -1825,7 +1825,7 @@ func TestToolsOnlyResumeRecoversDurableRecoveryState(t *testing.T) {
 		if warnings := drainSessionWarnings(sess); len(warnings) == 0 {
 			t.Fatal("corrupt queue reload emitted no warning")
 		}
-		_, lost, err := sess.jobManager.recordForRead("job_lost_resume")
+		_, lost, err := sess.jobManager.RecordForRead("job_lost_resume")
 		if err != nil {
 			t.Fatalf("read lost job: %v", err)
 		}
@@ -1847,21 +1847,21 @@ func TestToolsOnlyResumeRecoversDurableRecoveryState(t *testing.T) {
 		if got := sess.SteeringQueueSnapshot(); len(got) != 0 {
 			t.Fatalf("steering queue = %+v, want empty without ToolsOnlyResume", got)
 		}
-		_, running, err := sess.jobManager.recordForRead("job_lost_resume")
+		_, running, err := sess.jobManager.RecordForRead("job_lost_resume")
 		if err != nil {
 			t.Fatalf("read running job: %v", err)
 		}
 		if running.Status != jobstore.StatusRunning {
 			t.Fatalf("non-resumed job = %+v, want running", running)
 		}
-		_, terminal, err := sess.jobManager.recordForRead("job_terminal_resume")
+		_, terminal, err := sess.jobManager.RecordForRead("job_terminal_resume")
 		if err != nil {
 			t.Fatalf("read terminal job: %v", err)
 		}
 		if terminal.NotifyState == jobstore.NotifyPending {
 			t.Fatalf("non-resumed terminal job notify state = %q, want unarmed", terminal.NotifyState)
 		}
-		dropped := droppedWatchSendsForTarget(t, sess.jobManager.store, "job_loose_resume")
+		dropped := droppedWatchSendsForTarget(t, sess.jobManager.Store(), "job_loose_resume")
 		if len(dropped) != 0 {
 			t.Fatalf("non-resumed dropped watch sends = %d, want 0", len(dropped))
 		}

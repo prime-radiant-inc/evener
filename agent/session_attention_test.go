@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"reflect"
 	"slices"
 	"strings"
@@ -965,7 +966,7 @@ func TestDelegateAttention_RestartReplaysCallerDeliveryCommitWithoutDuplicateToo
 		ownerDelegateID = "dlg_parent"
 		ownerSessionID  = "child-dlg_parent"
 	)
-	storePath := filepath.Join(jobsDir(stateDir, rootSessionID), "delegates.jsonl")
+	storePath := filepath.Join(jobmgr.JobsDir(stateDir, rootSessionID), "delegates.jsonl")
 	store, err := delegatestore.Open(storePath)
 	if err != nil {
 		t.Fatalf("open delegate store: %v", err)
@@ -1131,7 +1132,7 @@ func TestDelegateAttention_BootstrapDrainsRestoredStopAttention(t *testing.T) {
 		childSessionID = "child-dlg_target"
 		attentionID    = "attention-before-restart-stop"
 	)
-	storePath := filepath.Join(jobsDir(stateDir, rootSessionID), "delegates.jsonl")
+	storePath := filepath.Join(jobmgr.JobsDir(stateDir, rootSessionID), "delegates.jsonl")
 	store, err := delegatestore.Open(storePath)
 	if err != nil {
 		t.Fatalf("open delegate store: %v", err)
@@ -1199,7 +1200,7 @@ func TestDelegateAttention_BootstrapDrainsRestoredStopAttention(t *testing.T) {
 func TestDelegateAttention_RestoreReconcilesColdCommitBeforeProviderMetadata(t *testing.T) {
 	stateDir := t.TempDir()
 	rootSessionID := identifier.MustNewSessionID()
-	storePath := filepath.Join(jobsDir(stateDir, rootSessionID), "delegates.jsonl")
+	storePath := filepath.Join(jobmgr.JobsDir(stateDir, rootSessionID), "delegates.jsonl")
 	store, err := delegatestore.Open(storePath)
 	if err != nil {
 		t.Fatalf("open delegate store: %v", err)
@@ -1679,7 +1680,7 @@ func TestDelegateAttention_SettledResidentChildStartsExactAttentionGeneration(t 
 func TestDelegateAttention_RestoreSessionStartCountsColdReplayAppend(t *testing.T) {
 	stateDir := t.TempDir()
 	const sessionID = "01ATTENTIONREPLAYCOUNT01"
-	store, err := delegatestore.Open(filepath.Join(jobsDir(stateDir, sessionID), "delegates.jsonl"))
+	store, err := delegatestore.Open(filepath.Join(jobmgr.JobsDir(stateDir, sessionID), "delegates.jsonl"))
 	if err != nil {
 		t.Fatalf("open delegate store: %v", err)
 	}

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"strings"
 	"testing"
 
@@ -16,19 +17,19 @@ import (
 func TestConditionWatchNote_AcceptedAndSummarised(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	res, err := jm.configureWatch(watch.Request{Operation: "create", Target: rec.JobID, OutputMatch: "ready", Note: "why I care"})
+	rec, _ := createTestShell(jm, createShellOpts{Command: "x"})
+	res, err := jm.ConfigureWatch(watch.Request{Operation: "create", Target: rec.JobID, OutputMatch: "ready", Note: "why I care"})
 	if err != nil {
 		t.Fatalf("configure: %v", err)
 	}
 	if res.Note != "why I care" {
 		t.Fatalf("create result note = %q, want %q", res.Note, "why I care")
 	}
-	live := jm.liveWatchSummaries()
+	live := jm.LiveWatchSummaries()
 	if len(live) != 1 || !strings.Contains(live[0].Condition, "note: why I care") {
 		t.Fatalf("list condition = %+v, want it to carry the note", live)
 	}
-	inspect := jm.inspectWatchByID(res.WatchID)
+	inspect := jm.InspectWatchByID(res.WatchID)
 	if !strings.Contains(inspect.Condition, "note: why I care") {
 		t.Fatalf("inspect condition = %q, want it to carry the note", inspect.Condition)
 	}
@@ -41,13 +42,15 @@ func TestConditionWatchNote_RidesTheFiredNotification(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	var notified []delivery.JobNotification
-	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
+	jm.SetTestHooks(jobmgr.TestHooks{WrapEnqueue: func(func(delivery.JobNotification)) func(delivery.JobNotification) {
+		return func(n delivery.JobNotification) { notified = append(notified, n) }
+	}})
 
-	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	if _, err := jm.configureWatch(watch.Request{Operation: "create", Target: rec.JobID, OutputMatch: "ready", Note: "deploy gate"}); err != nil {
+	rec, _ := createTestShell(jm, createShellOpts{Command: "x"})
+	if _, err := jm.ConfigureWatch(watch.Request{Operation: "create", Target: rec.JobID, OutputMatch: "ready", Note: "deploy gate"}); err != nil {
 		t.Fatalf("configure: %v", err)
 	}
-	jm.feedJobOutputWithProvenance(rec.JobID, []byte("server ready\n"), 13, nil)
+	jm.FeedJobOutputWithProvenance(rec.JobID, []byte("server ready\n"), 13, nil)
 	if len(notified) != 1 {
 		t.Fatalf("match must fire once; got %d: %+v", len(notified), notified)
 	}
@@ -70,14 +73,16 @@ func TestConditionWatchNote_LiteralEntityTextSurvivesTheBodyCodec(t *testing.T) 
 	t.Parallel()
 	jm := newTestJM(t)
 	var notified []delivery.JobNotification
-	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
+	jm.SetTestHooks(jobmgr.TestHooks{WrapEnqueue: func(func(delivery.JobNotification)) func(delivery.JobNotification) {
+		return func(n delivery.JobNotification) { notified = append(notified, n) }
+	}})
 
-	rec, _ := jm.createShell(createShellOpts{Command: "x"})
+	rec, _ := createTestShell(jm, createShellOpts{Command: "x"})
 	const note = `watch for &lt;tag&gt; &amp; &quot;q&quot;`
-	if _, err := jm.configureWatch(watch.Request{Operation: "create", Target: rec.JobID, OutputMatch: "ready", Note: note}); err != nil {
+	if _, err := jm.ConfigureWatch(watch.Request{Operation: "create", Target: rec.JobID, OutputMatch: "ready", Note: note}); err != nil {
 		t.Fatalf("configure: %v", err)
 	}
-	jm.feedJobOutputWithProvenance(rec.JobID, []byte("server ready\n"), 13, nil)
+	jm.FeedJobOutputWithProvenance(rec.JobID, []byte("server ready\n"), 13, nil)
 	if len(notified) != 1 {
 		t.Fatalf("match must fire once; got %d: %+v", len(notified), notified)
 	}
@@ -98,7 +103,9 @@ func TestSessionConditionWatchNote_RidesTheFiredNotification(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	var notified []delivery.JobNotification
-	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
+	jm.SetTestHooks(jobmgr.TestHooks{WrapEnqueue: func(func(delivery.JobNotification)) func(delivery.JobNotification) {
+		return func(n delivery.JobNotification) { notified = append(notified, n) }
+	}})
 
 	installWatchBelowValidation(t, jm, watch.Request{Target: "caller", Events: []string{"communicate"}, Note: "tool audit"})
 	onSessionEventKD(jm, events.EventCommunicate, nil)
@@ -132,7 +139,7 @@ func TestStableReceiverWatchNote_RidesTheDurableFrame(t *testing.T) {
 
 	onSessionEventKD(fixture.sourceJM, events.EventCommunicate, events.CommunicateData{Message: "handoff"})
 
-	frame := fixture.requireOnePending(t).state.Frame
+	frame := fixture.requireOnePending(t).State.Frame
 	if !strings.Contains(frame, "note: watching for the handoff") {
 		t.Fatalf("stable-receiver frame lacks the note:\n%s", frame)
 	}

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
@@ -18,11 +19,11 @@ func TestStateSubdirectoryNamesAreSyncedByTheirCreator(t *testing.T) {
 			return saveQueues(dir, sessionID, []steeringMessage{{Text: "steer"}})
 		},
 		"job journal": func(dir string) error {
-			jm, err := newJobManager(dir, sessionID, func(delivery.JobNotification) {})
+			jm, err := jobmgr.New(dir, sessionID, func(delivery.JobNotification) {})
 			if err != nil {
 				return err
 			}
-			return jm.closeStoreOnly()
+			return jm.CloseStoreOnly()
 		},
 		"delegate artifacts": func(dir string) error {
 			_, err := delegatestore.EnsureArtifactsDir(dir, sessionID)

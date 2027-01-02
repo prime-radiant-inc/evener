@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
 
@@ -252,7 +253,7 @@ func (read *sessionActivityRead) expireRetainedJobs(owners map[string]bool) {
 	}
 	for owner := range owners {
 		source := read.index.Jobs[owner]
-		if source != nil && source.Complete && !sessionActivitySourceCurrent(filepath.Join(jobsDir(read.stateDir, owner), "jobs.jsonl"), &source.Source) {
+		if source != nil && source.Complete && !sessionActivitySourceCurrent(filepath.Join(jobmgr.JobsDir(read.stateDir, owner), "jobs.jsonl"), &source.Source) {
 			source.Complete = false
 		}
 	}
@@ -424,7 +425,7 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 			proven := false
 			if runtime := read.runtime(owner); runtime != nil && runtime.jobManager != nil {
 				var liveCompleted bool
-				proven, liveCompleted = runtime.jobManager.observeWatchCount(id)
+				proven, liveCompleted = runtime.jobManager.ObserveWatchCount(id)
 				if proven {
 					if liveCompleted {
 						result.Watches.Completed++

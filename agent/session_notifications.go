@@ -9,14 +9,14 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/supervision/watch"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 )
 
 // deliverableJobNotification binds the delivery owner's deliverable to the
 // live watch settlement bundle.
-type deliverableJobNotification = delivery.Deliverable[watchSendSettlement]
+type deliverableJobNotification = delivery.Deliverable[jobmgr.WatchSendSettlement]
 
 // acceptNotificationInput records a job-completion notification turn at the
 // start of an input turn. It mirrors acceptContinuationInput's framing — the
@@ -42,7 +42,7 @@ func (s *Session) acceptNotificationInput(ctx context.Context, turnID string) (p
 	// hasPendingWatchSends signal, not a token enqueue). Enqueue the OWN session's
 	// pending caller tokens onto its rail before draining so the frame renders in
 	// this same drive turn. Caller-only — sidecar delivery stays at the boundary.
-	s.jobManager.enqueueOwnCallerWatchSendTokens()
+	s.jobManager.EnqueueOwnCallerWatchSendTokens()
 	jobNotifs, retryJobNotifs, injectedJobNotifs := s.filterDeliverableJobNotifications(s.drainJobNotifications())
 	jobNotifs, injectedJobNotifs = s.withoutAwaitingRequest(jobNotifs), s.withoutAwaitingRequest(injectedJobNotifs)
 	// THE RULE (LIFE-01, #2340) at the OPENING write. A watch notice this turn
@@ -113,7 +113,7 @@ func (s *Session) acceptNotificationInput(ctx context.Context, turnID string) (p
 		}
 		reminder = s.formatJobNotificationReminder(jobNotifs)
 		if err := errors.Join(s.appendSteeringTurnDurablyForOwner(reminder, events.SteeringKindNotification, turnID), sessionLifecycleFault(ctx, "append_notification")); err != nil {
-			s.requeueJobNotifications(delivery.Notifications[watchSendSettlement](jobNotifs))
+			s.requeueJobNotifications(delivery.Notifications[jobmgr.WatchSendSettlement](jobNotifs))
 			s.finishNotificationNoop()
 			return false
 		}
@@ -145,7 +145,7 @@ func (s *Session) acceptNotificationInput(ctx context.Context, turnID string) (p
 // them.
 func (s *Session) settleDeliveredJobNotifications(ctx context.Context, jobNotifs []deliverableJobNotification) {
 	for _, d := range jobNotifs {
-		d.Watch.noteTranscribed()
+		d.Watch.NoteTranscribed()
 	}
 	deliveredFailures := s.markJobNotificationsDelivered(jobNotifs)
 	s.requeueJobNotifications(deliveredFailures)
@@ -182,7 +182,7 @@ func (s *Session) injectLaterJobNotifications(ctx context.Context) {
 	}
 	reminder := s.formatJobNotificationReminder(jobNotifs)
 	if err := s.appendSteeringTurnDurablyForOwner(reminder, events.SteeringKindNotification, s.activeTurnOwner()); err != nil {
-		s.requeueJobNotifications(delivery.Notifications[watchSendSettlement](jobNotifs))
+		s.requeueJobNotifications(delivery.Notifications[jobmgr.WatchSendSettlement](jobNotifs))
 		return
 	}
 	for _, n := range jobNotifs {
@@ -263,7 +263,7 @@ func (s *Session) endTurnForJobNotificationsAwaitingRequest(admitted bool) {
 }
 
 func (s *Session) settleDeliveredWatchNotification(ctx context.Context, d deliverableJobNotification) {
-	if err := d.Watch.settle(); err != nil {
+	if err := d.Watch.Settle(); err != nil {
 		s.emit(events.WarningData{Message: "watch send settle failed: " + err.Error()})
 	}
 }
@@ -289,7 +289,7 @@ func (s *Session) filterDeliverableJobNotifications(raw []delivery.JobNotificati
 	seenTok := make(map[jobstore.WatchSendKey]bool)
 	for _, n := range raw {
 		if n.WatchSend != nil {
-			send, ok := s.jobManagerForToken(n.WatchSend).resolveWatchSendToken(n.WatchSend)
+			send, ok := s.jobManagerForToken(n.WatchSend).ResolveWatchSendToken(n.WatchSend)
 			if !ok {
 				continue // stale token: replaced, cleared, dropped, or settled
 			}
@@ -297,7 +297,7 @@ func (s *Session) filterDeliverableJobNotifications(raw []delivery.JobNotificati
 				continue
 			}
 			seenTok[n.WatchSend.Key] = true
-			render, err := send.prepare(&n)
+			render, err := send.Prepare(&n)
 			if err != nil {
 				s.emit(events.WarningData{Message: "watch send settle failed: " + err.Error()})
 			}
@@ -307,12 +307,12 @@ func (s *Session) filterDeliverableJobNotifications(raw []delivery.JobNotificati
 			continue
 		}
 		if n.IsWatch() {
-			if n.WatchID != "" && !n.Terminal && !s.jobManager.timerWatchIsLive(n.WatchID) {
+			if n.WatchID != "" && !n.Terminal && !s.jobManager.TimerWatchIsLive(n.WatchID) {
 				continue // the timer was cleared after this tick was built
 			}
 			if n.IsLongRunningJobsReminder() {
 				var keep bool
-				n, keep = s.jobManager.refreshLongRunningReminder(n)
+				n, keep = s.jobManager.RefreshLongRunningReminder(n)
 				if !keep {
 					continue
 				}
@@ -328,7 +328,7 @@ func (s *Session) filterDeliverableJobNotifications(raw []delivery.JobNotificati
 	if s.jobManager == nil {
 		return survivors, durableRaw, nil
 	}
-	recs, err := s.jobManager.loadNotificationJobRecords(durableRaw)
+	recs, err := s.jobManager.LoadNotificationJobRecords(durableRaw)
 	if err != nil {
 		return survivors, durableRaw, nil
 	}
@@ -342,35 +342,9 @@ func (s *Session) filterDeliverableJobNotifications(raw []delivery.JobNotificati
 			alreadyInjected[rec.JobID] = s.jobNotificationAlreadyInjected(rec.JobID)
 		}
 	}
-	durableSurvivors, injected := delivery.ClassifyDurable[watchSendSettlement](durableRaw, recs, alreadyInjected)
+	durableSurvivors, injected := delivery.ClassifyDurable[jobmgr.WatchSendSettlement](durableRaw, recs, alreadyInjected)
 	survivors = append(survivors, durableSurvivors...)
 	return survivors, nil, injected
-}
-
-// loadNotificationJobRecords reads the durable job records named by the
-// drained completion notifications. Delivery policy remains with the caller.
-func (jm *jobManager) loadNotificationJobRecords(notifs []delivery.JobNotification) (map[string]*jobstore.JobRecord, error) {
-	named := make(map[string]bool, len(notifs))
-	for _, n := range notifs {
-		named[n.JobID] = true
-	}
-	return jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool { return named[rec.JobID] })
-}
-
-// timerWatchIsLive reports whether the timer with this id is still installed.
-// A timer's key is reconstructible from its id because its slot is the id, so
-// this is one map lookup under jm.mu, taken with pendingJobNotifsMu released.
-// With a nil manager it fails OPEN: this answer only ever decides a drop, and
-// delivering a tick whose timer cannot be checked beats losing it.
-func (jm *jobManager) timerWatchIsLive(watchID string) bool {
-	if jm == nil {
-		return true
-	}
-	keySelf := watchKey{VisibleSessionID: jm.sessionID, Target: "self", Slot: watchID}
-	keyCaller := watchKey{VisibleSessionID: jm.sessionID, Target: watch.Caller, Slot: watchID}
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	return jm.watches.Get(keySelf) != nil || jm.watches.Get(keyCaller) != nil
 }
 
 func (s *Session) jobNotificationAlreadyInjected(jobID string) bool {
@@ -430,7 +404,7 @@ func (s *Session) markJobNotificationsDelivered(notifs []deliverableJobNotificat
 		if n.TerminalGen == "" {
 			continue
 		}
-		markErr, forwardErr := s.jobManager.markJobNotificationDelivered(n.Notification.JobID, n.TerminalGen)
+		markErr, forwardErr := s.jobManager.MarkJobNotificationDelivered(n.Notification.JobID, n.TerminalGen)
 		if markErr != nil {
 			s.emit(events.WarningData{Message: fmt.Sprintf("job notification delivery mark failed: %v", markErr)})
 			failed = append(failed, n.Notification)
@@ -441,39 +415,6 @@ func (s *Session) markJobNotificationsDelivered(notifs []deliverableJobNotificat
 		}
 	}
 	return failed
-}
-
-// markJobNotificationDelivered journals a terminal notification's delivery and
-// forwards the settle up so the parent's forwarded copy of a child-owned job
-// settles too: the child forwards only the Pending up, so without this the
-// parent's copy stays NotifyPending after the child self-delivers and
-// is later falsely escalated as "child unreachable:". The forward is best-effort
-// and no-op for root sessions and non-forwarded terminals (forwardSnapshot
-// guards on the configured parent resource); the parent intake (forwardEvent)
-// settles the copy without enqueueing, so no spurious render. The local mark and
-// forward take independent timestamps; a failed mark returns before forwarding,
-// and a failed forward does not undo the mark.
-func (jm *jobManager) markJobNotificationDelivered(jobID, terminalGen string) (markErr, forwardErr error) {
-	if err := jm.appendJobNotificationDelivered(jobID, terminalGen); err != nil {
-		return err, nil
-	}
-	return nil, jm.forwardSnapshot(jobstore.Event{
-		Kind:        jobstore.EventJobNotificationDelivered,
-		TS:          jm.now(),
-		JobID:       jobID,
-		TerminalGen: terminalGen,
-	})
-}
-
-// appendJobNotificationDelivered journals one delivered record for a terminal
-// notification without forwarding it.
-func (jm *jobManager) appendJobNotificationDelivered(jobID, terminalGen string) error {
-	return jm.appendEvent(jobstore.Event{
-		Kind:        jobstore.EventJobNotificationDelivered,
-		TS:          jm.now(),
-		JobID:       jobID,
-		TerminalGen: terminalGen,
-	})
 }
 
 // formatJobNotificationReminder renders notification blocks for a notification

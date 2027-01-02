@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"runtime"
 	"slices"
 	"strings"
@@ -903,7 +904,8 @@ func observeSessionClose(t *testing.T, rec *lockRecorder) {
 	rec.observe(t, root.lockTracer)
 	root.Close()
 	snap := rec.requireAcquired(t, "jobManager.mu", "jobManager.watchNotifyMu", "delegateTreeController.mu", "Session.responseSideEffectsMu", "Session.delegateDeliveryMu", "Session.mu")
-	snap.requireOrdered(t, &root.jobManager.watchNotifyMu, &root.jobManager.mu)
+	rootMu, rootWatchNotifyMu := root.jobManager.TestLockMutexes()
+	snap.requireOrdered(t, rootWatchNotifyMu, rootMu)
 }
 
 func observeRootJobWatch(t *testing.T, rec *lockRecorder) {
@@ -940,8 +942,9 @@ func observeChildJobWatch(t *testing.T, rec *lockRecorder) {
 	fixture.awaitRest(t, d)
 	requireWatchDelivered(t, root)
 	snap := rec.requireAcquired(t, "jobManager.mu", "jobManager.watchNotifyMu", "Session.pendingJobNotifsMu", "delegateTreeController.mu")
-	snap.requireOrdered(t, &root.delegateController.mu, &child.jobManager.mu)
-	snap.requireOrdered(t, &child.jobManager.watchNotifyMu, &root.pendingJobNotifsMu)
+	childMu, childWatchNotifyMu := child.jobManager.TestLockMutexes()
+	snap.requireOrdered(t, &root.delegateController.mu, childMu)
+	snap.requireOrdered(t, childWatchNotifyMu, &root.pendingJobNotifsMu)
 }
 
 // startWatchedShell keeps the job live until the root holds its watch. The
@@ -1043,9 +1046,10 @@ func observeRestoredChild(t *testing.T, rec *lockRecorder) {
 		t.Error("the cold-restored child does not share the root's lock tracer")
 	}
 	requireSessionLockNames(t, sub.sess)
+	childJMMu, childJMWatchNotifyMu := sub.sess.jobManager.TestLockMutexes()
 	for name, lock := range map[string]*locktrace.Mutex{
-		"jobManager.mu":            &sub.sess.jobManager.mu,
-		"jobManager.watchNotifyMu": &sub.sess.jobManager.watchNotifyMu,
+		"jobManager.mu":            childJMMu,
+		"jobManager.watchNotifyMu": childJMWatchNotifyMu,
 	} {
 		if lock.Tracer != root.lockTracer || lock.Rule != name {
 			t.Errorf("cold-restored %s: got %q on tracer %p, want root tracer %p", name, lock.Rule, lock.Tracer, root.lockTracer)
@@ -1170,15 +1174,15 @@ func TestLockOrderRecorderObservesNestingAcrossParentAndChild(t *testing.T) {
 	t.Parallel()
 	rec := newLockRecorder()
 	parent := newObservedSession(t, rec, "parent")
-	var childJobs jobManager
-	childJobs.nameLocks(parent.lockTracer)
+	var childJobs jobmgr.Manager
+	childJobs.NameLocks(parent.lockTracer)
 	sample := func() {
 		parent.subagents.mu.Lock()
 		defer parent.subagents.mu.Unlock()
-		childJobs.runningOwnedShellJobs()
+		childJobs.RunningOwnedShellJobs()
 	}
 	sample()
-	childJobs.runningOwnedShellJobs()
+	childJobs.RunningOwnedShellJobs()
 
 	snap := rec.snapshot()
 	snap.requireClean(t)
@@ -1192,7 +1196,7 @@ func TestLockOrderRecorderObservesNestingAcrossParentAndChild(t *testing.T) {
 		if n != 1 || edge.outer.Rule != "subagentManager.mu" || edge.inner.Rule != "jobManager.mu" {
 			t.Errorf("observed %v %d times, want the child job manager under the parent manager once", edge, n)
 		}
-		if !strings.HasPrefix(edge.frames[0], "(*jobManager).runningOwnedShellJobs") || !strings.HasPrefix(edge.frames[2], t.Name()) {
+		if !strings.HasPrefix(edge.frames[0], "supervision/jobmgr.(*Manager).RunningOwnedShellJobs") || !strings.HasPrefix(edge.frames[2], t.Name()) {
 			t.Errorf("callers = %v, want the job sample through the test", edge.frames)
 		}
 	}

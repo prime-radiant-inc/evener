@@ -81,8 +81,8 @@ func TestRestoreSessionConfigUsesInjectedClock(t *testing.T) {
 	if sess.clock != clk {
 		t.Fatalf("restored session clock = %T, want injected fake clock", sess.clock)
 	}
-	if sess.jobManager.clock != clk {
-		t.Fatalf("restored job manager clock = %T, want injected fake clock", sess.jobManager.clock)
+	if sess.jobManager.Clock() != clk {
+		t.Fatalf("restored job manager clock = %T, want injected fake clock", sess.jobManager.Clock())
 	}
 }
 
@@ -169,10 +169,10 @@ func TestLifecycleBackgroundShellQuiesces(t *testing.T) {
 	}
 	quiesceJobs(sess, clk)
 
-	if running := sess.jobManager.runningJobIDs(); len(running) != 0 {
+	if running := sess.jobManager.RunningJobIDs(); len(running) != 0 {
 		t.Fatalf("after quiesce, %d jobs still running, want 0", len(running))
 	}
-	jobs := sess.jobManager.listing().List(jobview.Filter{})
+	jobs := sess.jobManager.Listing().List(jobview.Filter{})
 	var shellJobs int
 	for _, rec := range jobs {
 		if rec.Type == jobstore.JobShell {

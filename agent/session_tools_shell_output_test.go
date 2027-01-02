@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/shelltool"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/testwait"
@@ -551,7 +552,7 @@ func TestShellStructuredValue_UnwindowedAndCapped(t *testing.T) {
 			MaxCommandTimeoutMS:     100,
 		})
 		promoClk := agenttest.NewFakeClock()
-		sPromo.jobManager.clock = promoClk
+		sPromo.jobManager.SetTestHooks(jobmgr.TestHooks{Clock: promoClk})
 
 		promoArgs, err := json.Marshal(map[string]any{
 			"command": "printf '%02048d\\n' 1; " + idleShellCommand,
@@ -569,9 +570,7 @@ func TestShellStructuredValue_UnwindowedAndCapped(t *testing.T) {
 		}()
 		promoClk.BlockUntil(1)
 		testwait.Until(t, "streaming shell output before foreground promotion", func() bool {
-			sPromo.jobManager.mu.Lock()
-			defer sPromo.jobManager.mu.Unlock()
-			for _, run := range sPromo.jobManager.runs.All() {
+			for _, run := range sPromo.jobManager.TestSnapshot().Runs {
 				if run.Output.Len() >= 2048 {
 					return true
 				}
@@ -598,7 +597,7 @@ func TestShellStructuredValue_UnwindowedAndCapped(t *testing.T) {
 			t.Fatalf("streaming foreground timeout StructuredValue[job_id] = %#v, want non-empty job_id", promoSV["job_id"])
 		}
 		t.Cleanup(func() {
-			_, _ = sPromo.jobManager.stop(promoJobID)
+			_, _ = sPromo.jobManager.Stop(promoJobID)
 			waitForShellDone(t, sPromo.jobManager, promoJobID)
 		})
 		if promoSV["status"] != string(jobstore.StatusRunning) || promoSV["timed_out"] != true || promoSV["truncated"] != true {
@@ -614,7 +613,7 @@ func TestShellStructuredValue_UnwindowedAndCapped(t *testing.T) {
 			MaxCommandTimeoutMS:     5000,
 		})
 		clk := agenttest.NewFakeClock()
-		sStream.jobManager.clock = clk
+		sStream.jobManager.SetTestHooks(jobmgr.TestHooks{Clock: clk})
 		shellTool := sStream.reg.Get("shell")
 		if shellTool == nil {
 			t.Fatal("shell tool not registered")
@@ -633,9 +632,7 @@ func TestShellStructuredValue_UnwindowedAndCapped(t *testing.T) {
 		}()
 		clk.BlockUntil(2)
 		testwait.Until(t, "streaming shell output before max_runtime_ms timeout", func() bool {
-			sStream.jobManager.mu.Lock()
-			defer sStream.jobManager.mu.Unlock()
-			for _, run := range sStream.jobManager.runs.All() {
+			for _, run := range sStream.jobManager.TestSnapshot().Runs {
 				if run.Output.Len() >= 2048 {
 					return true
 				}

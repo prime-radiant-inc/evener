@@ -113,7 +113,7 @@ func TestCommunicateQuietYieldRoot(t *testing.T) {
 			var stops atomic.Int32
 			installCommunicateStopHook(s, func() string { stops.Add(1); return `{}` })
 			if tc.watch {
-				if _, err := s.jobManager.configureWatch(watch.Request{Target: watch.Caller, Source: "self", AfterSeconds: 3600}); err != nil {
+				if _, err := s.jobManager.ConfigureWatch(watch.Request{Target: watch.Caller, Source: "self", AfterSeconds: 3600}); err != nil {
 					t.Fatal(err)
 				}
 			}

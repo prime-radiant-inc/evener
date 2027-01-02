@@ -16,7 +16,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
-	"primeradiant.com/evener/agent/internal/shelltool"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/internal/testwait"
@@ -1357,12 +1357,12 @@ func TestColdDelegateRestoreLeavesTheChildToTheGenerationAWakeStarted(t *testing
 	fixture, root = newAttentionDriveFixture(t, func(llm.Request) llm.Response {
 		<-restoreDone
 		jm := root.subagents.get(fixture.childID).sess.jobManager
-		run, err := jm.newDelayedShell(shelltool.Request{Command: "true"})
+		run, err := jm.NewDelayedShell(jobmgr.ShellSpec{Command: "true"})
 		if err == nil {
 			if run.DelegateShell == nil {
 				t.Error("cold shell started without a reservation")
 			}
-			jm.discardDelayedShell(run)
+			jm.DiscardDelayedShell(run)
 		}
 		shellErr <- err
 		return agenttest.FinalResponse("attention handled")
@@ -1404,11 +1404,11 @@ func TestDelegateRestoreLeavesAResidentChildsBinding(t *testing.T) {
 	lease := startHarnessDelegateGeneration(t, root.delegateController, rootDelegateActor(root.ID()), fixture.delegateID, sub.sess)
 	defer finishDelegateDeliveryGeneration(t, root.delegateController, lease, "complete")
 	jm := sub.sess.jobManager
-	run, err := jm.newDelayedShell(shelltool.Request{Command: "true"})
+	run, err := jm.NewDelayedShell(jobmgr.ShellSpec{Command: "true"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer jm.discardDelayedShell(run)
+	defer jm.DiscardDelayedShell(run)
 	if run.DelegateShell == nil || run.Rec.ParentDelegateID != lease.delegateID {
 		t.Fatal("resident shell started without a reservation for its parent")
 	}

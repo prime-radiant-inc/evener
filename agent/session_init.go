@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"slices"
 	"strings"
 	"testing"
@@ -217,26 +218,26 @@ func (cfg *SessionConfig) bindJobActivityClock(sessionID string) *supervision.Jo
 // binding its effects, clock and initial routing. NewSession also hands the
 // enqueue hook to the constructor; restore binds it here at attachment, before
 // the session's queues are reloaded.
-func (s *Session) wireJobManager(jm *jobManager) {
-	binding := jobManagerBinding{
-		enqueue:           s.enqueueJobNotificationAndNotify,
-		forward:           s.cfg.spawn.forwardJobEvent,
-		parentDelegateID:  s.cfg.spawn.parentDelegateID,
-		consume:           s.consumeJobNotification,
-		holdWake:          s.holdJobNotificationWake,
-		notifySystem:      s.routeSystemNotification,
-		watchAttention:    s.routeStableWatchAttention,
-		wake:              s.notify,
-		emit:              s.emitWithJobTreeRevision,
-		currentProvenance: s.activeCausalProvenance,
-		clock:             s.clock,
-		admitMutation:     s.beginRetirementMutation,
-		emitWatchActivity: s.emitWatchActivity,
+func (s *Session) wireJobManager(jm *jobmgr.Manager) {
+	binding := jobmgr.OwnerBinding{
+		Enqueue:           s.enqueueJobNotificationAndNotify,
+		Forward:           s.cfg.spawn.forwardJobEvent,
+		ParentDelegateID:  s.cfg.spawn.parentDelegateID,
+		Consume:           s.consumeJobNotification,
+		HoldWake:          s.holdJobNotificationWake,
+		NotifySystem:      s.routeSystemNotification,
+		WatchAttention:    s.routeStableWatchAttention,
+		Wake:              s.notify,
+		Emit:              s.emitWithJobTreeRevision,
+		CurrentProvenance: s.activeCausalProvenance,
+		Clock:             s.clock,
+		AdmitMutation:     s.beginRetirementMutation,
+		EmitWatchActivity: s.emitWatchActivity,
 	}
 	if s.delegateController != nil {
-		binding.watchTree = s.delegateController
+		binding.WatchTree = s.delegateController
 	}
-	jm.bindOwner(binding)
+	jm.BindOwner(binding)
 	s.jobManager = jm
 }
 
@@ -540,11 +541,11 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	}
 	s.subagents = newSubagentManager(s.lockTracer)
 	s.nameLocks()
-	newJM := newJobManager
+	newJM := jobmgr.New
 	if cfg.testOnly.noSyncJobStore || testSpeedIO(cfg) {
-		newJM = newJobManagerNoSync
+		newJM = jobmgr.NewNoSync
 	}
-	var jm *jobManager
+	var jm *jobmgr.Manager
 	if fault := s.sessionInitFault("new_job_manager"); fault != nil {
 		err = fault
 	} else {
@@ -553,10 +554,10 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	if err != nil {
 		return nil, fmt.Errorf("job manager: %w", err)
 	}
-	jm.nameLocks(s.lockTracer)
+	jm.NameLocks(s.lockTracer)
 	defer func() {
 		if !initComplete {
-			_ = jm.closeStoreOnly()
+			_ = jm.CloseStoreOnly()
 		}
 	}()
 	s.wireJobManager(jm)

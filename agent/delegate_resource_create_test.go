@@ -1708,7 +1708,7 @@ func TestDelegateResourceCreate_RegisteredToolUsesRootController(t *testing.T) {
 	if aggregate.Descriptor.OwnerSessionID != root.ID() {
 		t.Fatalf("registered owner session = %q, want root %q", aggregate.Descriptor.OwnerSessionID, root.ID())
 	}
-	for _, record := range root.jobManager.listing().List(jobview.Filter{IncludeNested: true}) {
+	for _, record := range root.jobManager.Listing().List(jobview.Filter{IncludeNested: true}) {
 		if string(record.Type) == jobstore.DelegateResourceType {
 			t.Fatalf("registered stable create wrote delegate JobRecord %#v", record)
 		}

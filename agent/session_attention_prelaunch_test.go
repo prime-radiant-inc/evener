@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"reflect"
 	"slices"
 	"strings"
@@ -1321,7 +1322,7 @@ func copyDelegateJournalForBootstrap(t *testing.T, c *delegateTreeController, so
 	if err := c.store.Close(); err != nil {
 		t.Fatalf("close delegate journal: %v", err)
 	}
-	destination := filepath.Join(jobsDir(c.stateDir, "root-session"), "delegates.jsonl")
+	destination := filepath.Join(jobmgr.JobsDir(c.stateDir, "root-session"), "delegates.jsonl")
 	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
 		t.Fatalf("create bootstrap delegate directory: %v", err)
 	}

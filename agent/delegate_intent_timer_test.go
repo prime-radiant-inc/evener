@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"slices"
 	"strings"
 	"sync"
@@ -931,15 +932,16 @@ func TestDelegateOwnTimer_HoldsUntilTheLastNoticeIsQueued(t *testing.T) {
 		err       error
 	}
 	decided := make(chan decision, 1)
-	enqueue := jm.enqueue
-	jm.enqueue = func(n delivery.JobNotification) {
-		claim, retryable, err := tree.ClaimIdleRuntimeRelease(d.DelegateID)
-		if claim != nil {
-			_ = tree.AbortRuntimeReclamation(claim)
+	jm.SetTestHooks(jobmgr.TestHooks{WrapEnqueue: func(enqueue func(delivery.JobNotification)) func(delivery.JobNotification) {
+		return func(n delivery.JobNotification) {
+			claim, retryable, err := tree.ClaimIdleRuntimeRelease(d.DelegateID)
+			if claim != nil {
+				_ = tree.AbortRuntimeReclamation(claim)
+			}
+			decided <- decision{claimed: claim != nil, retryable: retryable, err: err}
+			enqueue(n)
 		}
-		decided <- decision{claimed: claim != nil, retryable: retryable, err: err}
-		enqueue(n)
-	}
+	}})
 
 	f.clock.Advance(time.Minute)
 
@@ -977,7 +979,7 @@ func TestDelegateOwnTimer_FullOfTimersRefusesAStartUntilOneEnds(t *testing.T) {
 		}},
 		{name: "cleared", end: func(t *testing.T, f *ownTimerFixture, d delegateResult) {
 			runtime := f.root.delegateController.residentDelegateRuntime(d.DelegateID)
-			for _, watch := range runtime.jobManager.watchListToolResult().Watches {
+			for _, watch := range runtime.jobManager.WatchListToolResult().Watches {
 				if _, err := jobWatchToolWithContext(t.Context(), runtime, map[string]any{"operation": "clear", "watch_id": watch.WatchID}, 4096); err != nil {
 					t.Fatal(err)
 				}
@@ -1018,7 +1020,7 @@ func TestDelegateOwnTimer_OtherWatchesDoNotHoldTheRuntime(t *testing.T) {
 		t.Parallel()
 		f := newOwnTimerFixture(t)
 		d := f.rest(t, `{"operation":"create","source":"self","events":["job.notification"]}`)
-		if watches := f.root.delegateController.residentDelegateRuntime(d.DelegateID).jobManager.watchListToolResult().Watches; len(watches) != 1 {
+		if watches := f.root.delegateController.residentDelegateRuntime(d.DelegateID).jobManager.WatchListToolResult().Watches; len(watches) != 1 {
 			t.Fatalf("the delegate armed %d watches, want 1", len(watches))
 		}
 		f.passGrace()
@@ -1050,7 +1052,7 @@ func TestDelegateOwnTimer_HoldsTheSubtreeAboveIt(t *testing.T) {
 	seedDelegateReclaimRuntime(t, c, "dlg_parent", "", at(1), true, false)
 	seedDelegateReclaimRuntimeSession(t, c, "dlg_timed", "dlg_parent", at(2), true, false, timed)
 	seedDelegateReclaimRuntime(t, c, "dlg_free", "", at(3), true, false)
-	if _, err := timed.jobManager.configureWatch(watch.Request{Operation: "create", Source: "self", Target: watch.Caller, RepeatSeconds: 60}); err != nil {
+	if _, err := timed.jobManager.ConfigureWatch(watch.Request{Operation: "create", Source: "self", Target: watch.Caller, RepeatSeconds: 60}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1066,9 +1068,9 @@ func TestDelegateOwnTimer_HoldsTheSubtreeAboveIt(t *testing.T) {
 func TestDelegateOwnTimer_StopEndsIt(t *testing.T) {
 	t.Parallel()
 	const repeat = `{"operation":"create","repeat_seconds":60}`
-	arm := func(t *testing.T, jm *jobManager) {
+	arm := func(t *testing.T, jm *jobmgr.Manager) {
 		t.Helper()
-		if _, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: watch.Caller, RepeatSeconds: 60}); err != nil {
+		if _, err := jm.ConfigureWatch(watch.Request{Operation: "create", Source: "self", Target: watch.Caller, RepeatSeconds: 60}); err != nil {
 			t.Error(err)
 		}
 	}
@@ -1089,7 +1091,7 @@ func TestDelegateOwnTimer_StopEndsIt(t *testing.T) {
 		f.awaitRest(t, d)
 		settled := f.adapter.requestCount()
 		if runtime := f.root.delegateController.residentDelegateRuntime(d.DelegateID); runtime != nil {
-			if watches := runtime.jobManager.watchListToolResult().Watches; len(watches) != 0 {
+			if watches := runtime.jobManager.WatchListToolResult().Watches; len(watches) != 0 {
 				t.Fatalf("the stopped delegate still has %d armed watches", len(watches))
 			}
 		}
@@ -1189,16 +1191,17 @@ func TestDelegateOwnTimer_StopEndsIt(t *testing.T) {
 		open := f.adapter.holdTurns(t)
 		sub := startNotificationTurn(t, f, d)
 		jm := sub.sess.jobManager
-		appendEvents := jm.appendEvents
 		overtaken := new(atomic.Bool)
-		jm.appendEvents = func(batch []jobstore.Event) error {
-			if overtaken.CompareAndSwap(false, true) {
-				arm(t, jm)
-				open()
-				testwait.Until(t, "the notification turn to end", func() bool { return !driving(sub) })
+		jm.SetTestHooks(jobmgr.TestHooks{WrapAppendEvents: func(appendEvents func([]jobstore.Event) error) func([]jobstore.Event) error {
+			return func(batch []jobstore.Event) error {
+				if overtaken.CompareAndSwap(false, true) {
+					arm(t, jm)
+					open()
+					testwait.Until(t, "the notification turn to end", func() bool { return !driving(sub) })
+				}
+				return appendEvents(batch)
 			}
-			return appendEvents(batch)
-		}
+		}})
 		if _, err := f.root.StopDelegateRun(d.DelegateID); err != nil {
 			t.Fatal(err)
 		}
@@ -1243,7 +1246,7 @@ func TestDelegateOwnTimer_FatalRunEndsIt(t *testing.T) {
 			if !f.root.subagents.get(d.ChildSessionID).fatalRunGatedSnapshot() {
 				t.Fatal("the failure did not gate the delegate")
 			}
-			if watches := runtime.jobManager.watchListToolResult().Watches; len(watches) != 0 || runtime.holdsRuntimeForOwnTimer() {
+			if watches := runtime.jobManager.WatchListToolResult().Watches; len(watches) != 0 || runtime.holdsRuntimeForOwnTimer() {
 				t.Fatalf("the failed delegate has %d armed watches", len(watches))
 			}
 
@@ -1337,23 +1340,26 @@ func refuseWatchEnds(runtime *Session) (refusing *atomic.Bool, notices *atomic.I
 	refusing, notices = new(atomic.Bool), new(atomic.Int32)
 	refusing.Store(true)
 	jm := runtime.jobManager
-	appendEvents, enqueue := jm.appendEvents, jm.enqueue
-	jm.appendEvents = func(batch []jobstore.Event) error {
-		if refusing.Load() && slices.ContainsFunc(batch, func(e jobstore.Event) bool { return e.Kind == jobstore.EventWatchCleared }) {
-			return errors.New("disk refuses the record")
+	jm.SetTestHooks(jobmgr.TestHooks{WrapAppendEvents: func(appendEvents func([]jobstore.Event) error) func([]jobstore.Event) error {
+		return func(batch []jobstore.Event) error {
+			if refusing.Load() && slices.ContainsFunc(batch, func(e jobstore.Event) bool { return e.Kind == jobstore.EventWatchCleared }) {
+				return errors.New("disk refuses the record")
+			}
+			return appendEvents(batch)
 		}
-		return appendEvents(batch)
-	}
-	jm.enqueue = func(n delivery.JobNotification) {
-		notices.Add(1)
-		enqueue(n)
-	}
+	}})
+	jm.SetTestHooks(jobmgr.TestHooks{WrapEnqueue: func(enqueue func(delivery.JobNotification)) func(delivery.JobNotification) {
+		return func(n delivery.JobNotification) {
+			notices.Add(1)
+			enqueue(n)
+		}
+	}})
 	return refusing, notices
 }
 
 func recordedWatchEnds(t *testing.T, runtime *Session) int {
 	t.Helper()
-	ends, err := runtime.jobManager.store.LoadEventsWhere(func(e *jobstore.Event) bool { return e.Kind == jobstore.EventWatchCleared })
+	ends, err := runtime.jobManager.Store().LoadEventsWhere(func(e *jobstore.Event) bool { return e.Kind == jobstore.EventWatchCleared })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1457,7 +1463,7 @@ func TestDelegateOwnTimer_StopHoldsWhileTheDiskRefuses(t *testing.T) {
 				}
 				f.awaitRest(t, d)
 				runtime := f.root.delegateController.residentDelegateRuntime(d.DelegateID)
-				if watches := runtime.jobManager.watchListToolResult().Watches; len(watches) != 0 || runtime.holdsRuntimeForOwnTimer() {
+				if watches := runtime.jobManager.WatchListToolResult().Watches; len(watches) != 0 || runtime.holdsRuntimeForOwnTimer() {
 					t.Fatalf("the restored delegate has %d armed watches", len(watches))
 				}
 				if got := recordedWatchEnds(t, runtime); got != 1 {
@@ -1480,7 +1486,7 @@ func TestDelegateOwnTimer_CloseRecordsAnOwedEnd(t *testing.T) {
 	f := newOwnTimerFixture(t)
 	d := f.rest(t, `{"operation":"create","repeat_seconds":60}`)
 	runtime := f.root.delegateController.residentDelegateRuntime(d.DelegateID)
-	journal := filepath.Join(jobsDir(f.root.stateDir, d.ChildSessionID), "jobs.jsonl")
+	journal := filepath.Join(jobmgr.JobsDir(f.root.stateDir, d.ChildSessionID), "jobs.jsonl")
 	refusing, _ := refuseWatchEnds(runtime)
 	if _, err := f.root.StopDelegateRun(d.DelegateID); err != nil {
 		t.Fatal(err)
@@ -1531,11 +1537,12 @@ func TestDelegateOwnTimer_OwedEndLeavesTheIdleIntervalRunning(t *testing.T) {
 	jm := runtime.jobManager
 	refuseWatchEnds(runtime)
 	attempts := new(atomic.Int32)
-	refuse := jm.appendEvents
-	jm.appendEvents = func(batch []jobstore.Event) error {
-		attempts.Add(1)
-		return refuse(batch)
-	}
+	jm.SetTestHooks(jobmgr.TestHooks{WrapAppendEvents: func(refuse func([]jobstore.Event) error) func([]jobstore.Event) error {
+		return func(batch []jobstore.Event) error {
+			attempts.Add(1)
+			return refuse(batch)
+		}
+	}})
 	if _, err := f.root.StopDelegateRun(d.DelegateID); err != nil {
 		t.Fatal(err)
 	}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"reflect"
 	"runtime"
 	"strconv"
@@ -1384,13 +1385,13 @@ func TestHistoricalActivityTreeKeepsNestedDelegatesWhenCreatorSessionUnavailable
 			name: "unreadable jobs journal",
 			makeUnavailable: func(t *testing.T, stateDir, sessionID string) {
 				t.Helper()
-				if err := os.MkdirAll(filepath.Join(jobsDir(stateDir, sessionID), "jobs.jsonl"), 0o755); err != nil {
+				if err := os.MkdirAll(filepath.Join(jobmgr.JobsDir(stateDir, sessionID), "jobs.jsonl"), 0o755); err != nil {
 					t.Fatal(err)
 				}
 			},
 			recover: func(t *testing.T, stateDir, sessionID string) {
 				t.Helper()
-				if err := os.Remove(filepath.Join(jobsDir(stateDir, sessionID), "jobs.jsonl")); err != nil {
+				if err := os.Remove(filepath.Join(jobmgr.JobsDir(stateDir, sessionID), "jobs.jsonl")); err != nil {
 					t.Fatal(err)
 				}
 				started := time.Unix(9_002, 0).UTC()
@@ -1564,7 +1565,7 @@ func TestHistoricalActivityContinuationRejectsPositionAfterJobsJournalRecovers(t
 	started := time.Unix(9_001, 0).UTC()
 	seedNestedCreatorJournals(t, stateDir, rootID, middleID, leafID, started)
 
-	journalPath := filepath.Join(jobsDir(stateDir, middleID), "jobs.jsonl")
+	journalPath := filepath.Join(jobmgr.JobsDir(stateDir, middleID), "jobs.jsonl")
 	if err := os.MkdirAll(journalPath, 0o755); err != nil {
 		t.Fatal(err)
 	}

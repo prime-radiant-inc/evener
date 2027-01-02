@@ -10,10 +10,8 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
-	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/supervision/children"
-	"primeradiant.com/evener/agent/internal/supervision/job"
 )
 
 // DrainStallTimeout bounds how long the one-shot drain will keep blocking on a
@@ -41,135 +39,6 @@ var DrainStallTimeout = 2 * time.Minute
 // under jm.mu more often than necessary.
 const drainRecheckInterval = 250 * time.Millisecond
 
-// outstandingDrainJobCount reports how many managed jobs still owe this session
-// a completion notification turn. A managed job counts while it is either still
-// in the run registry (not yet finalized) or recorded terminal with an owner
-// notification that is pending but not yet delivered. A finalizing job has
-// handed its completion to the owner once its record reads NotifyDelivered or
-// NotifyConsumed, or, for a stable delegate owner, once its exact completion
-// attention is committed or resolved in the delegate store or already presented
-// in the owner's active turn. Any of those states means the wake published or
-// the receiver already presented it, so the job only waits for
-// its running-map delete and no longer counts.
-//
-// Both halves are needed to be race-free against the finalization sequence
-// (jobs.go armFinalizedJob): the running-map membership covers the window from
-// EventJobFinished until the durable EventJobNotificationPending is written; the
-// NotifyPending record covers the later window after the job is deleted from the
-// run registry but before its in-memory notification is enqueued. A suppressed
-// (watch-origin) notification never reaches NotifyPending, so it correctly stops
-// counting once the job leaves the run registry — the drain must not wait on a
-// notification that will never arrive.
-//
-// The durable snapshot and the running-map read are taken under the SAME jm.mu
-// hold. armFinalizedJob deletes from the run registry under jm.mu and appends
-// EventJobNotificationPending before that delete, so while this holds jm.mu a
-// finalizing managed job is either still in the run registry (delete blocked) or its
-// NotifyPending record is already durable (delete done, its earlier append
-// visible to Load). Loading the store outside the lock would reopen the
-// stale-snapshot window. Store never acquires jm.mu, so jm.mu -> store.mu is a
-// consistent order with no inverse. The committed-attention probe needs the
-// delegate controller's lock, which never nests inside jm.mu: candidates are
-// snapshotted under jm.mu and probed only after it is released. The probe state
-// is monotonic (uncommitted -> committed -> resolved), so answering it late can
-// only stop counting a job whose completion has already published. A store read
-// error is returned, never folded into a zero count: an unreadable store is not
-// quiescence.
-func (jm *jobManager) outstandingDrainJobCount() (int, error) {
-	ids, err := jm.outstandingDrainJobIDs()
-	return len(ids), err
-}
-
-// outstandingDrainJobIDs lists the job ids outstandingDrainJobCount counts: this
-// session's own managed jobs still in the run registry, plus its own managed jobs
-// recorded terminal with a NotifyPending owner notification. The stall watchdog
-// uses the ids to name the stuck managed job(s) in its warning; the count is just
-// len() of this list, so the two can never disagree.
-func (jm *jobManager) outstandingDrainJobIDs() ([]string, error) {
-	ids, _, err := jm.outstandingDrainJobIDsByBackground()
-	return ids, err
-}
-
-// outstandingDrainJobIDsByBackground returns outstandingDrainJobIDs together
-// with the subset of them that are LIVE background shells, read from one
-// running-map snapshot so the two lists can never disagree.
-func (jm *jobManager) outstandingDrainJobIDsByBackground() (all, background []string, err error) {
-	jm.mu.Lock()
-	parent := jm.stableParent
-	var parentDelegateID string
-	if parent != nil {
-		parentDelegateID = jm.parentDelegateID
-	}
-	drain, err := job.LoadDrain(jm.store, jm.sessionID, parentDelegateID, func(id string) bool {
-		return jm.runs.Get(id) != nil
-	})
-	if err != nil {
-		jm.mu.Unlock()
-		return nil, nil, err
-	}
-	for id, run := range jm.runs.All() {
-		var terminalGen *string
-		if run.Terminal != nil {
-			terminalGen = &run.Terminal.Generation
-		}
-		drain.AddRunning(id, run.Rec, run.StopStatus, terminalGen)
-	}
-	ids, background, finalizing := drain.Outstanding()
-	jm.mu.Unlock()
-	// Probe the delegate store only after releasing jm.mu: the controller lock
-	// must never nest inside the job manager's, and a committed attention row
-	// already means the wake published (the arm commits before it notifies). A
-	// drain recheck can also present an uncommitted row queued by
-	// appendDelegateNotificationDurably before the arm commits, so active-turn
-	// coverage of that attention ID already hands the completion off too.
-	return parent.Uncovered(parentDelegateID, ids, finalizing), background, nil
-}
-
-// hasRunningDrainJob reports whether any managed job is still in the running
-// map — a managed job that has not finalized is LIVE work (a long build, a slow
-// tool), never a stall. The drain stall watchdog treats a running managed job
-// anywhere in the subtree as a reason to keep waiting.
-func (jm *jobManager) hasRunningDrainJob() bool {
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	for _, run := range jm.runs.All() {
-		if job.OwnedShell(run.Rec, jm.sessionID) {
-			return true
-		}
-	}
-	return false
-}
-
-// runningOwnedShellJobs reports how many of this session's own managed shell
-// jobs are still in the run registry, and when the oldest of them started. It is
-// the same set hasRunningDrainJob tests, counted instead of tested, so a row
-// that says a delegate waits names exactly the jobs holding it open.
-//
-// One jm.mu hold covers both answers: a finalizing job leaves the map under the
-// same lock, so a caller can never pair a count taken before that delete with a
-// start taken after it. An unstated start is skipped rather than reported as
-// the zero time — a job with no start cannot claim to be the oldest wait.
-func (jm *jobManager) runningOwnedShellJobs() (int, time.Time) {
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	count := 0
-	var oldest time.Time
-	for _, run := range jm.runs.All() {
-		if !job.OwnedShell(run.Rec, jm.sessionID) {
-			continue
-		}
-		count++
-		started := run.Rec.StartedAt
-		if started.IsZero() {
-			continue
-		}
-		if oldest.IsZero() || started.Before(oldest) {
-			oldest = started
-		}
-	}
-	return count, oldest
-}
-
 // ManagedJobsFinalizedForTest reports whether none of this session's own
 // managed jobs is still inside finalization: the run registry is clear of them,
 // which — because armFinalizedJob (jobs.go) appends the durable
@@ -193,7 +62,7 @@ func (s *Session) ManagedJobsFinalizedForTest() bool {
 	if s == nil || s.jobManager == nil {
 		return false
 	}
-	return !s.jobManager.hasRunningDrainJob()
+	return !s.jobManager.HasRunningDrainJob()
 }
 
 // treeHasOutstandingWork reports whether this session or any live descendant in
@@ -222,7 +91,7 @@ func (s *Session) ManagedJobsFinalizedForTest() bool {
 // surfaces the failure instead.
 func (s *Session) treeHasOutstandingWork() (bool, error) {
 	if s.jobManager != nil {
-		n, err := s.jobManager.outstandingDrainJobCount()
+		n, err := s.jobManager.OutstandingDrainJobCount()
 		if err != nil {
 			return false, err
 		}
@@ -286,7 +155,7 @@ func (s *Session) subagentHasDrainableWork() (bool, error) {
 // background shell, so without this split the announcement would name a false
 // reason to the model.
 func (s *Session) treeHasOutstandingWorkBesidesOwnJobs() (bool, error) {
-	if s.jobManager != nil && s.jobManager.hasPendingWatchSends() {
+	if s.jobManager != nil && s.jobManager.HasPendingWatchSends() {
 		return true, nil
 	}
 	if s.peekNotifications() > 0 {
@@ -404,7 +273,7 @@ func (s *Session) backgroundDrainState() (undisposed, background []string, sole,
 		return nil, nil, false, false, nil
 	}
 	var all []string
-	all, background, err = s.jobManager.outstandingDrainJobIDsByBackground()
+	all, background, err = s.jobManager.OutstandingDrainJobIDsByBackground()
 	if err != nil {
 		return nil, nil, false, false, err
 	}
@@ -415,7 +284,7 @@ func (s *Session) backgroundDrainState() (undisposed, background []string, sole,
 	undisposed = make([]string, 0, len(background))
 	allWatched = true
 	for _, id := range background {
-		if !s.jobManager.hasLiveUnfiredWatchOnTarget(id) {
+		if !s.jobManager.HasLiveUnfiredWatchOnTarget(id) {
 			allWatched = false
 			undisposed = append(undisposed, id)
 		}
@@ -432,36 +301,6 @@ func (s *Session) backgroundDrainState() (undisposed, background []string, sole,
 	}
 	slices.Sort(undisposed)
 	return undisposed, background, true, allWatched, nil
-}
-
-func (jm *jobManager) watchHistoryIDs() map[string]struct{} {
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	seen := make(map[string]struct{}, len(jm.watchHistory))
-	for _, entry := range jm.watchHistory {
-		seen[entry.id] = struct{}{}
-	}
-	return seen
-}
-
-func (jm *jobManager) hasNewWatchEndOnTargets(targets []string, seen map[string]struct{}) bool {
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	targetSet := make(map[string]struct{}, len(targets))
-	for _, target := range targets {
-		targetSet[target] = struct{}{}
-	}
-	newEnd := false
-	for _, entry := range jm.watchHistory {
-		if _, known := seen[entry.id]; known {
-			continue
-		}
-		seen[entry.id] = struct{}{}
-		if _, matches := targetSet[entry.target]; matches {
-			newEnd = true
-		}
-	}
-	return newEnd
 }
 
 // undisposedBackgroundJobsAnnouncement is the first escalation turn: the run
@@ -502,31 +341,6 @@ func undisposedBackgroundJobsFinalWarning(jobIDs []string, canDetach bool) strin
 // ErrDetachUnsupported is worse than not offering it.
 func (s *Session) detachedShellAvailable() bool {
 	return detachSupportedBy(s.currentEnv())
-}
-
-// describeUndisposedJobs renders the killed-jobs report: id, command text,
-// runtime, and quiet time per job, off the live record. A bare job id is not
-// diagnosable after the process has exited; the command is what tells an
-// operator what actually died.
-func (jm *jobManager) describeUndisposedJobs(ids []string) string {
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	now := jm.clock.Now()
-	parts := make([]string, 0, len(ids))
-	for _, id := range ids {
-		run := jm.runs.Get(id)
-		if run == nil || run.Rec == nil {
-			parts = append(parts, id)
-			continue
-		}
-		quiet := now.Sub(run.Rec.StartedAt)
-		if run.Rec.LastActivity != nil {
-			quiet = now.Sub(*run.Rec.LastActivity)
-		}
-		parts = append(parts, fmt.Sprintf("%s (%q, ran %s, quiet %s)",
-			id, run.Rec.Command, now.Sub(run.Rec.StartedAt).Round(time.Second), quiet.Round(time.Second)))
-	}
-	return strings.Join(parts, ", ")
 }
 
 // drainSubtreeIsStalled reports whether the subtree is GENUINELY WEDGED: it
@@ -591,7 +405,7 @@ func (s *Session) subagentActive(sub *subagent) (bool, *Session) {
 // non-gated descendant.
 func (s *Session) subtreeHasLiveComponent() (bool, error) {
 	if s.jobManager != nil {
-		if s.jobManager.hasRunningDrainJob() || s.jobManager.hasPendingWatchSends() {
+		if s.jobManager.HasRunningDrainJob() || s.jobManager.HasPendingWatchSends() {
 			return true, nil
 		}
 	}
@@ -897,7 +711,7 @@ func (s *Session) subtreeUndisposableStoppedDelegates() []string {
 func (s *Session) subtreeOutstandingDrainJobIDs() []string {
 	var ids []string
 	if s.jobManager != nil {
-		if got, err := s.jobManager.outstandingDrainJobIDs(); err == nil {
+		if got, err := s.jobManager.OutstandingDrainJobIDs(); err == nil {
 			ids = append(ids, got...)
 		}
 	}
@@ -1067,7 +881,7 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 	// backgroundEscalation owns the per-set announcement state and watch
 	// suppression for undisposed background jobs.
 	var backgroundEscalation supervision.BackgroundEscalation
-	watchHistorySeen := s.jobManager.watchHistoryIDs()
+	watchHistorySeen := s.jobManager.WatchHistoryIDs()
 	var progress supervision.DrainProgress
 	// rekick runs the one unthrottled kick owed by a pass that skipped its own
 	// kick and is about to trust a verdict assembled without it. Such a verdict
@@ -1320,7 +1134,7 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 			if err != nil {
 				return lastResult, err
 			}
-			watchCleared := len(background) > 0 && s.jobManager.hasNewWatchEndOnTargets(background, watchHistorySeen)
+			watchCleared := len(background) > 0 && s.jobManager.HasNewWatchEndOnTargets(background, watchHistorySeen)
 			action, setKey := backgroundEscalation.Observe(undisposed, background, sole, allWatched, watchCleared)
 			switch action {
 			case supervision.BackgroundWait:
@@ -1384,7 +1198,7 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 				}
 				s.emit(events.WarningData{Message: fmt.Sprintf(
 					"exiting with %d undisposed background job(s) after two declined announcements; they die with the process: %s",
-					len(undisposed), s.jobManager.describeUndisposedJobs(undisposed))})
+					len(undisposed), s.jobManager.DescribeUndisposedJobs(undisposed))})
 				return lastResult, nil
 			}
 		}
@@ -1482,35 +1296,7 @@ func (s *Session) rematerializeDurablePendings() error {
 	if s.peekNotifications() > 0 {
 		return nil
 	}
-	return s.jobManager.enqueueStrandedShellNotifications()
-}
-
-// armFinalizedJob owns the notification until it removes the run under jm.mu.
-// Exclude those runs during the durable load under the same lock: testing live
-// membership later could re-enqueue a pending already delivered by the arm.
-func (jm *jobManager) enqueueStrandedShellNotifications() error {
-	jm.mu.Lock()
-	recs, err := jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool {
-		if rec.TerminalGen == "" || !job.PendingShell(rec, jm.sessionID) {
-			return false
-		}
-		return jm.runs.Get(rec.JobID) == nil
-	})
-	if err != nil {
-		jm.mu.Unlock()
-		return err
-	}
-	hook := jm.testOnlyAfterRematerializeDurableLoad
-	jm.mu.Unlock()
-	if hook != nil {
-		hook()
-	}
-	for _, rec := range recs {
-		if jm.enqueue != nil {
-			jm.enqueue(delivery.FromRecord(rec))
-		}
-	}
-	return nil
+	return s.jobManager.EnqueueStrandedShellNotifications()
 }
 
 func newDrainWake() (chan struct{}, func()) {

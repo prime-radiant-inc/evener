@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,12 +45,12 @@ func TestManagerWatchAnswerContinuationReplay(t *testing.T) {
 	t.Parallel()
 	jm := newHubWatchManager(t)
 	const ref, instance, generation = "local:worker", "instance", "7@worker"
-	watch, err := jm.configureHubWatch(ref, instance, generation, "local:manager", nil, true)
+	watch, err := configureHubWatch(jm, ref, instance, generation, "local:manager", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	scope := appwire.SessionObservationMetadata{Ref: ref, InstanceID: instance, GenerationID: generation}
-	if err := jm.onHubObservation(watch.WatchID, appwire.SessionWatchUpdate{Metadata: scope, Snapshot: &appwire.ThreadReadResponse{BootGeneration: generation, Thread: appwire.Thread{Evener: appwire.EvenerThread{Ref: ref, InstanceID: instance, ActiveTurnID: "A"}}}}); err != nil {
+	if err := onHubObservation(jm, watch.WatchID, appwire.SessionWatchUpdate{Metadata: scope, Snapshot: &appwire.ThreadReadResponse{BootGeneration: generation, Thread: appwire.Thread{Evener: appwire.EvenerThread{Ref: ref, InstanceID: instance, ActiveTurnID: "A"}}}}); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "worker.jsonl")
@@ -83,8 +84,8 @@ func TestManagerWatchAnswerContinuationReplay(t *testing.T) {
 	}
 	index, window := openWatchReplay(t, path, 40)
 	assertManagerLockAvailable := func() {
-		jm.mu.Lock()
-		defer jm.mu.Unlock()
+		release := jm.TestHoldState()
+		release()
 	}
 	lookup := func(_, _, _, ancestor, candidate string) (bool, error) {
 		// A real index call also proves no lookup holds jm.mu.
@@ -105,7 +106,7 @@ func TestManagerWatchAnswerContinuationReplay(t *testing.T) {
 				winner = update
 				continue
 			}
-			if err := jm.onHubObservationLookup(watch.WatchID, update, false, lookup); err != nil {
+			if err := jm.OnHubObservationLookup(watch.WatchID, update, false, lookup); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -117,13 +118,11 @@ func TestManagerWatchAnswerContinuationReplay(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	jm.mu.Lock()
-	_, cfg, present := jm.watchConfigByIDLocked(watch.WatchID)
+	hs, present := jm.TestSnapshot().HubStates[watch.WatchID]
 	retained := 0
 	if present {
-		retained = len(cfg.hubSeen)
+		retained = hs.SeenCount
 	}
-	jm.mu.Unlock()
 	if !present || retained != 0 {
 		t.Fatalf("unrelated completion retained state: present=%v retained=%d", present, retained)
 	}
@@ -139,7 +138,7 @@ func TestManagerWatchAnswerContinuationReplay(t *testing.T) {
 		} else {
 			ctx, cancel = context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 		}
-		err := jm.onHubObservationLookup(watch.WatchID, winner, true, func(_, _, _, ancestor, candidate string) (bool, error) {
+		err := jm.OnHubObservationLookup(watch.WatchID, winner, true, func(_, _, _, ancestor, candidate string) (bool, error) {
 			matches, _, err := index.AnswerContinuation(ctx, ancestor, candidate, nil)
 			return matches, err
 		})
@@ -150,13 +149,13 @@ func TestManagerWatchAnswerContinuationReplay(t *testing.T) {
 	}
 	// The answer inputs were never delivered to this watch. The saved lookup
 	// establishes both edges even when the terminal arrives before older pages.
-	if err := jm.onHubObservationLookup(watch.WatchID, winner, true, lookup); err != nil {
+	if err := jm.OnHubObservationLookup(watch.WatchID, winner, true, lookup); err != nil {
 		t.Fatal(err)
 	}
 	if managerWatchActive(jm, watch.WatchID) {
 		t.Fatal("recorded descendant did not complete watch")
 	}
-	if err := jm.onHubObservationLookup(watch.WatchID, winner, false, lookup); err != nil {
+	if err := jm.OnHubObservationLookup(watch.WatchID, winner, false, lookup); err != nil {
 		t.Fatal(err)
 	}
 	completed, sends := 0, 0
@@ -172,20 +171,20 @@ func TestManagerWatchAnswerContinuationReplay(t *testing.T) {
 		t.Fatalf("completed=%d sends=%d", completed, sends)
 	}
 	t.Run("replacement_during_lookup", func(t *testing.T) {
-		old, err := jm.configureHubWatch(ref, instance, generation, "local:manager", nil, true)
+		old, err := configureHubWatch(jm, ref, instance, generation, "local:manager", nil, true)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := jm.onHubObservation(old.WatchID, appwire.SessionWatchUpdate{Metadata: scope, Snapshot: &appwire.ThreadReadResponse{BootGeneration: generation, Thread: appwire.Thread{Evener: appwire.EvenerThread{Ref: ref, InstanceID: instance, ActiveTurnID: "A"}}}}); err != nil {
+		if err := onHubObservation(jm, old.WatchID, appwire.SessionWatchUpdate{Metadata: scope, Snapshot: &appwire.ThreadReadResponse{BootGeneration: generation, Thread: appwire.Thread{Evener: appwire.EvenerThread{Ref: ref, InstanceID: instance, ActiveTurnID: "A"}}}}); err != nil {
 			t.Fatal(err)
 		}
 		var replacement string
-		err = jm.onHubObservationLookup(old.WatchID, winner, true, func(_, _, _, ancestor, candidate string) (bool, error) {
+		err = jm.OnHubObservationLookup(old.WatchID, winner, true, func(_, _, _, ancestor, candidate string) (bool, error) {
 			matches, _, err := index.AnswerContinuation(t.Context(), ancestor, candidate, nil)
 			if err != nil {
 				return false, err
 			}
-			next, err := jm.configureHubWatch(ref, instance, generation, "local:manager", []string{"question"}, true)
+			next, err := configureHubWatch(jm, ref, instance, generation, "local:manager", []string{"question"}, true)
 			if err != nil {
 				return false, err
 			}
@@ -246,7 +245,7 @@ func TestManagerWatchModelSwitchExecutionAnchor(t *testing.T) {
 
 	const ref, instance, generation = "local:worker", "worker-instance", "1@worker"
 	jm := sess.jobManager
-	watch, err := jm.configureHubWatch(ref, instance, generation, "local:manager", []string{"question"}, true)
+	watch, err := configureHubWatch(jm, ref, instance, generation, "local:manager", []string{"question"}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +258,7 @@ func TestManagerWatchModelSwitchExecutionAnchor(t *testing.T) {
 			Thread:                appwire.Thread{Evener: appwire.EvenerThread{Ref: ref, InstanceID: instance}, Turns: turns},
 		},
 	}
-	if err := jm.onHubObservation(watch.WatchID, update); err != nil {
+	if err := onHubObservation(jm, watch.WatchID, update); err != nil {
 		t.Fatalf("initial indexed snapshot: %v", err)
 	}
 	if managerWatchActive(jm, watch.WatchID) {
@@ -299,7 +298,7 @@ func TestManagerWatchModelSwitchExecutionAnchor(t *testing.T) {
 		t.Fatalf("unfinished latest execution=%q, want execution-B", unfinishedWindow.LatestExecutionTurnID)
 	}
 	unfinishedTurns := projectAnchorWindow(unfinishedWindow.Candidates)
-	unfinishedWatch, err := jm.configureHubWatch(ref+"-unfinished", instance, generation, "local:manager", []string{"question"}, true)
+	unfinishedWatch, err := configureHubWatch(jm, ref+"-unfinished", instance, generation, "local:manager", []string{"question"}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,14 +310,14 @@ func TestManagerWatchModelSwitchExecutionAnchor(t *testing.T) {
 		Snapshot:              &appwire.SnapshotIdentity{Incarnation: unfinishedWindow.Incarnation, Length: unfinishedWindow.Length},
 		Thread:                appwire.Thread{Evener: appwire.EvenerThread{Ref: ref + "-unfinished", InstanceID: instance}, Turns: unfinishedTurns},
 	}
-	if err := jm.onHubObservation(unfinishedWatch.WatchID, unfinishedSnapshot); err != nil {
+	if err := onHubObservation(jm, unfinishedWatch.WatchID, unfinishedSnapshot); err != nil {
 		t.Fatalf("unfinished indexed snapshot: %v", err)
 	}
 	if !managerWatchActive(jm, unfinishedWatch.WatchID) {
 		t.Fatal("accepted completion for old execution A completed later unfinished execution B")
 	}
 
-	activeWatch, err := jm.configureHubWatch(ref+"-active", instance, generation, "local:manager", []string{"question"}, true)
+	activeWatch, err := configureHubWatch(jm, ref+"-active", instance, generation, "local:manager", []string{"question"}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,14 +329,12 @@ func TestManagerWatchModelSwitchExecutionAnchor(t *testing.T) {
 		Snapshot:              &appwire.SnapshotIdentity{Incarnation: window.Incarnation, Length: window.Length},
 		Thread:                appwire.Thread{Evener: appwire.EvenerThread{Ref: ref + "-active", InstanceID: instance, ActiveTurnID: "active"}, Turns: turns},
 	}
-	if err := jm.onHubObservation(activeWatch.WatchID, activeUpdate); err != nil {
+	if err := onHubObservation(jm, activeWatch.WatchID, activeUpdate); err != nil {
 		t.Fatalf("active indexed snapshot: %v", err)
 	}
-	jm.mu.Lock()
-	_, activeCfg, ok := jm.watchConfigByIDLocked(activeWatch.WatchID)
-	jm.mu.Unlock()
-	if !ok || activeCfg.hubTurnID != "active" {
-		t.Fatalf("active watch anchor=%q, want active turn", activeCfg.hubTurnID)
+	activeHS, ok := jm.TestSnapshot().HubStates[activeWatch.WatchID]
+	if !ok || activeHS.TurnID != "active" {
+		t.Fatalf("active watch anchor=%q, want active turn", activeHS.TurnID)
 	}
 	if !managerWatchActive(jm, activeWatch.WatchID) {
 		t.Fatal("historical terminal observation completed an active turn")
@@ -361,7 +358,7 @@ func TestManagerWatchAnswerIsNotCommunicate(t *testing.T) {
 	t.Parallel()
 	jm := newHubWatchManager(t)
 	const ref, instance, generation = "local:worker", "instance", "7@worker"
-	watch, err := jm.configureHubWatch(ref, instance, generation, "local:manager", []string{"communicate"}, true)
+	watch, err := configureHubWatch(jm, ref, instance, generation, "local:manager", []string{"communicate"}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -369,7 +366,7 @@ func TestManagerWatchAnswerIsNotCommunicate(t *testing.T) {
 	if len(items) != 1 || items[0].Observation == nil {
 		t.Fatal("missing actual input observation")
 	}
-	if err := jm.onHubObservation(watch.WatchID, appwire.SessionWatchUpdate{Snapshot: &appwire.ThreadReadResponse{BootGeneration: generation, Thread: appwire.Thread{Evener: appwire.EvenerThread{Ref: ref, InstanceID: instance, ActiveTurnID: "question"}, Turns: []appwire.Turn{{ID: "answer", Items: items}}}}}); err != nil {
+	if err := onHubObservation(jm, watch.WatchID, appwire.SessionWatchUpdate{Snapshot: &appwire.ThreadReadResponse{BootGeneration: generation, Thread: appwire.Thread{Evener: appwire.EvenerThread{Ref: ref, InstanceID: instance, ActiveTurnID: "question"}, Turns: []appwire.Turn{{ID: "answer", Items: items}}}}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, event := range loadJobStoreEvents(t, jm) {
@@ -389,13 +386,13 @@ func TestManagerWatchResyncProjectedCompletion(t *testing.T) {
 			jm := newHubWatchManager(t)
 			const ref, instance, generation = "local:worker", "instance", "7@worker"
 			scope := appwire.SessionObservationMetadata{Ref: ref, InstanceID: instance, GenerationID: generation}
-			watch, err := jm.configureHubWatch(ref, instance, generation, "local:manager", nil, true)
+			watch, err := configureHubWatch(jm, ref, instance, generation, "local:manager", nil, true)
 			if err != nil {
 				t.Fatal(err)
 			}
 			deliver := func(u appwire.SessionWatchUpdate) {
 				t.Helper()
-				if err := jm.onHubObservation(watch.WatchID, u); err != nil {
+				if err := onHubObservation(jm, watch.WatchID, u); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -494,13 +491,13 @@ func TestManagerWatchPagedCompletionReplay(t *testing.T) {
 	jm := newHubWatchManager(t)
 	const ref, instance, generation = "local:worker", "instance", "7@worker"
 	scope := appwire.SessionObservationMetadata{Ref: ref, InstanceID: instance, GenerationID: generation}
-	watch, err := jm.configureHubWatch(ref, instance, generation, "local:manager", nil, true)
+	watch, err := configureHubWatch(jm, ref, instance, generation, "local:manager", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	deliver := func(u appwire.SessionWatchUpdate) {
 		t.Helper()
-		if err := jm.onHubObservation(watch.WatchID, u); err != nil {
+		if err := onHubObservation(jm, watch.WatchID, u); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -548,7 +545,7 @@ func TestManagerWatchCompletionExecutionBoundary(t *testing.T) {
 			root := newMessagingRoot(t, newMessagingAdapter(), func(c *SessionConfig) { c.Manager = true })
 			jm := root.jobManager
 			const ref, instance, generation = "local:worker", "worker-instance", "2@worker"
-			w, err := jm.configureHubWatch(ref, instance, generation, "local:manager", nil, true)
+			w, err := configureHubWatch(jm, ref, instance, generation, "local:manager", nil, true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -559,7 +556,7 @@ func TestManagerWatchCompletionExecutionBoundary(t *testing.T) {
 			old := done("A", "old")
 			snapshot := func(active string, turns []appwire.Turn) {
 				t.Helper()
-				if err := jm.onHubObservation(w.WatchID, appwire.SessionWatchUpdate{Metadata: appwire.SessionObservationMetadata{Ref: ref, InstanceID: instance, GenerationID: generation}, Snapshot: &appwire.ThreadReadResponse{BootGeneration: generation, Thread: appwire.Thread{Evener: appwire.EvenerThread{Ref: ref, InstanceID: instance, ActiveTurnID: active, AskPending: pending}, Turns: turns}}}); err != nil {
+				if err := onHubObservation(jm, w.WatchID, appwire.SessionWatchUpdate{Metadata: appwire.SessionObservationMetadata{Ref: ref, InstanceID: instance, GenerationID: generation}, Snapshot: &appwire.ThreadReadResponse{BootGeneration: generation, Thread: appwire.Thread{Evener: appwire.EvenerThread{Ref: ref, InstanceID: instance, ActiveTurnID: active, AskPending: pending}, Turns: turns}}}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -570,7 +567,7 @@ func TestManagerWatchCompletionExecutionBoundary(t *testing.T) {
 			live := func(m appwire.SessionObservationMetadata) {
 				t.Helper()
 				m.Ref, m.InstanceID, m.GenerationID = ref, instance, generation
-				if err := jm.onHubObservation(w.WatchID, appwire.SessionWatchUpdate{Event: "communicate", Metadata: m}); err != nil {
+				if err := onHubObservation(jm, w.WatchID, appwire.SessionWatchUpdate{Event: "communicate", Metadata: m}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -578,7 +575,7 @@ func TestManagerWatchCompletionExecutionBoundary(t *testing.T) {
 			if !managerWatchActive(jm, w.WatchID) {
 				t.Fatal("live historical A completed watch for B")
 			}
-			jm.suspendHubWatch(w.WatchID)
+			jm.SuspendHubWatch(w.WatchID)
 			newer := done("C", "newer")
 			snapshot("C", []appwire.Turn{{ID: "C", Items: []appwire.ThreadItem{{Observation: &newer}}}})
 			live(newer)
@@ -613,7 +610,7 @@ func TestManagerWatchIdleLatestWork(t *testing.T) {
 		t.Run(map[bool]string{false: "prior_boot_done", true: "later_unfinished"}[unfinished], func(t *testing.T) {
 			root := newMessagingRoot(t, newMessagingAdapter(), func(c *SessionConfig) { c.Manager = true })
 			jm := root.jobManager
-			w, err := jm.configureHubWatch("local:worker", "instance", "2@worker", "local:manager", nil, true)
+			w, err := configureHubWatch(jm, "local:worker", "instance", "2@worker", "local:manager", nil, true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -625,7 +622,7 @@ func TestManagerWatchIdleLatestWork(t *testing.T) {
 				turns = append(turns, appwire.Turn{ID: "B"})
 				latestExecution = "B"
 			}
-			if err := jm.onHubObservation(w.WatchID, appwire.SessionWatchUpdate{Metadata: appwire.SessionObservationMetadata{Ref: "local:worker", InstanceID: "instance", GenerationID: "2@worker"}, Snapshot: &appwire.ThreadReadResponse{BootGeneration: "2@worker", LatestExecutionTurnID: latestExecution, Thread: appwire.Thread{Evener: appwire.EvenerThread{Ref: "local:worker", InstanceID: "instance"}, Turns: turns}}}); err != nil {
+			if err := onHubObservation(jm, w.WatchID, appwire.SessionWatchUpdate{Metadata: appwire.SessionObservationMetadata{Ref: "local:worker", InstanceID: "instance", GenerationID: "2@worker"}, Snapshot: &appwire.ThreadReadResponse{BootGeneration: "2@worker", LatestExecutionTurnID: latestExecution, Thread: appwire.Thread{Evener: appwire.EvenerThread{Ref: "local:worker", InstanceID: "instance"}, Turns: turns}}}); err != nil {
 				t.Fatal(err)
 			}
 			if managerWatchActive(jm, w.WatchID) != unfinished {
@@ -765,7 +762,7 @@ func TestManagerWatchTruncatedHistoryEndsObservation(t *testing.T) {
 
 	stream <- truncated
 	awaitWithin(t, hubWatchTestHangGuard, "durable end on truncated history", func() { <-base.ended })
-	if jm.hubWatchPresent(watchID) {
+	if jm.HubWatchPresent(watchID) {
 		t.Fatal("truncated history left the watch armed")
 	}
 	if got := countWatchSends(t, jm, watchID, ref+"#ended"); got != 1 {
@@ -843,7 +840,7 @@ func newContinuationRecoveryFixture(t *testing.T, replay bool) *continuationReco
 	} else {
 		f.updates <- f.terminal
 	}
-	watch, err := root.jobManager.configureHubWatch(scope.Ref, scope.InstanceID, scope.GenerationID, "local:manager", []string{"question"}, true)
+	watch, err := configureHubWatch(root.jobManager, scope.Ref, scope.InstanceID, scope.GenerationID, "local:manager", []string{"question"}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -899,7 +896,7 @@ func (f *continuationRecoveryFixture) counts(t *testing.T) (completed, ends, int
 			completed++
 		}
 		if event.Kind == jobstore.EventWatchSendPending && event.WatchSend != nil && event.WatchSend.Key.WatchID == f.id {
-			if event.WatchSend.TriggerIdentity == hubObservationIdentity(f.terminal.Metadata)+":communicate:completed" {
+			if event.WatchSend.TriggerIdentity == jobmgr.HubObservationIdentity(f.terminal.Metadata)+":communicate:completed" {
 				completionSends++
 			}
 			if event.WatchSend.EndNotice {
@@ -1338,7 +1335,7 @@ func TestManagerWatchContinuationRecoveryCancellation(t *testing.T) {
 						t.Fatalf("clear failed: %+v", result)
 					}
 				case "replace":
-					watch, err := f.root.jobManager.configureHubWatch("local:worker", "instance", "7@worker", "local:manager", []string{"approval"}, true)
+					watch, err := configureHubWatch(f.root.jobManager, "local:worker", "instance", "7@worker", "local:manager", []string{"approval"}, true)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -1364,15 +1361,13 @@ func TestManagerWatchContinuationRecoveryCancellation(t *testing.T) {
 				if completed != 0 || ends != 0 || interruptions != 1 || f.peer.calls.Load() != 2 {
 					t.Fatalf("completion=%d end_notices=%d interruptions=%d lookups=%d", completed, ends, interruptions, f.peer.calls.Load())
 				}
-				if action != "cancel" && f.root.jobManager.hubWatchPresent(f.id) {
+				if action != "cancel" && f.root.jobManager.HubWatchPresent(f.id) {
 					t.Fatal("retired old watch remains active")
 				}
 				if replacement != "" {
 					jm := f.root.jobManager
-					jm.mu.Lock()
-					_, cfg, present := jm.watchConfigByIDLocked(replacement)
-					untouched := present && !cfg.hubTurnBound && cfg.hubTurnID == "" && !cfg.hubSuspended && len(cfg.hubSeen) == 0 && !cfg.rejectingDelivery
-					jm.mu.Unlock()
+					hs, present := jm.TestSnapshot().HubStates[replacement]
+					untouched := present && !hs.TurnBound && hs.TurnID == "" && !hs.Suspended && hs.SeenCount == 0
 					if !untouched || next.Err() != nil {
 						t.Fatal("old consumer mutated or canceled replacement")
 					}
@@ -1392,7 +1387,7 @@ func TestManagerWatchContinuationRecoveryPendingDedup(t *testing.T) {
 			f := newContinuationRecoveryFixture(t, replay)
 			question := f.initial.Metadata
 			question.EntryID, question.CausalKnown = "question:A", true
-			if err := f.root.jobManager.onHubObservation(f.id, appwire.SessionWatchUpdate{Event: "question", Metadata: question}); err != nil {
+			if err := onHubObservation(f.root.jobManager, f.id, appwire.SessionWatchUpdate{Event: "question", Metadata: question}); err != nil {
 				t.Fatal(err)
 			}
 			before := loadWatchSendRecord(t, f.root.jobManager)
@@ -1408,7 +1403,7 @@ func TestManagerWatchContinuationRecoveryPendingDedup(t *testing.T) {
 			}
 			f.start(t)
 			f.wait(t)
-			if err := f.root.jobManager.onHubObservation(f.id, f.terminal); err != nil {
+			if err := onHubObservation(f.root.jobManager, f.id, f.terminal); err != nil {
 				t.Fatal(err)
 			}
 			after := loadWatchSendRecord(t, f.root.jobManager)
@@ -1428,10 +1423,10 @@ func TestManagerWatchContinuationRecoveryPendingDedup(t *testing.T) {
 // hubPayloadWatch configures a hub watch for selected events and returns its
 // id. It leaves the initial snapshot to the caller so each test seeds the
 // status baseline it wants previous_status to start from.
-func hubPayloadWatch(t *testing.T, selected []string) (*jobManager, string) {
+func hubPayloadWatch(t *testing.T, selected []string) (*jobmgr.Manager, string) {
 	t.Helper()
 	jm := newTestJM(t)
-	watch, err := jm.configureHubWatch("local:worker", "worker-instance", "7@worker", "local:manager", selected, false)
+	watch, err := configureHubWatch(jm, "local:worker", "worker-instance", "7@worker", "local:manager", selected, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1525,7 +1520,7 @@ func watchFrameList(t *testing.T, fields map[string]string, name string) []strin
 	return entries
 }
 
-func lastHubFrame(t *testing.T, jm *jobManager, id string) string {
+func lastHubFrame(t *testing.T, jm *jobmgr.Manager, id string) string {
 	t.Helper()
 	frames := hubWatchPendingSends(t, jm, id)
 	if len(frames) == 0 {
@@ -1540,11 +1535,11 @@ func lastHubFrame(t *testing.T, jm *jobManager, id string) string {
 func TestHubWatchStatusFrameCarriesTransition(t *testing.T) {
 	t.Parallel()
 	jm, id := hubPayloadWatch(t, []string{"status"})
-	if err := jm.onHubObservation(id, hubSnapshot(appwire.EvenerThread{}, appwire.ThreadStatus{Type: "idle"})); err != nil {
+	if err := onHubObservation(jm, id, hubSnapshot(appwire.EvenerThread{}, appwire.ThreadStatus{Type: "idle"})); err != nil {
 		t.Fatal(err)
 	}
 	failed, askPending, askClear := 2, true, false
-	if err := jm.onHubObservation(id, hubNotification("status-1", appwire.NotifyThreadStatusChanged, appwire.ThreadStatusChangedParams{
+	if err := onHubObservation(jm, id, hubNotification("status-1", appwire.NotifyThreadStatusChanged, appwire.ThreadStatusChangedParams{
 		ThreadID: "worker", Ref: "local:worker",
 		Status:          appwire.ThreadStatus{Type: "active", ActiveFlags: []string{"model", "tool"}},
 		FailedToolCalls: &failed, AskPending: &askPending, ActiveTurnID: "turn-1",
@@ -1565,7 +1560,7 @@ func TestHubWatchStatusFrameCarriesTransition(t *testing.T) {
 	// The tracked status advances, so the next transition names this one and
 	// the ended turn it reports.
 	zero := 0
-	if err := jm.onHubObservation(id, hubNotification("status-2", appwire.NotifyThreadStatusChanged, appwire.ThreadStatusChangedParams{
+	if err := onHubObservation(jm, id, hubNotification("status-2", appwire.NotifyThreadStatusChanged, appwire.ThreadStatusChangedParams{
 		ThreadID: "worker", Ref: "local:worker",
 		Status:          appwire.ThreadStatus{Type: "idle"},
 		FailedToolCalls: &zero, AskPending: &askClear, EndedTurnID: "turn-1",
@@ -1588,10 +1583,10 @@ func TestHubWatchClosedFrameCarriesStatusAndMethod(t *testing.T) {
 	t.Run("close names the status it ended", func(t *testing.T) {
 		t.Parallel()
 		jm, id := hubPayloadWatch(t, []string{"status"})
-		if err := jm.onHubObservation(id, hubSnapshot(appwire.EvenerThread{}, appwire.ThreadStatus{Type: "active"})); err != nil {
+		if err := onHubObservation(jm, id, hubSnapshot(appwire.EvenerThread{}, appwire.ThreadStatus{Type: "active"})); err != nil {
 			t.Fatal(err)
 		}
-		if err := jm.onHubObservation(id, hubNotification("closed-1", appwire.NotifyThreadClosed, appwire.ThreadClosedParams{ThreadID: "worker", Ref: "local:worker"})); err != nil {
+		if err := onHubObservation(jm, id, hubNotification("closed-1", appwire.NotifyThreadClosed, appwire.ThreadClosedParams{ThreadID: "worker", Ref: "local:worker"})); err != nil {
 			t.Fatal(err)
 		}
 		fields := watchFrameEventFields(t, lastHubFrame(t, jm, id))
@@ -1609,20 +1604,20 @@ func TestHubWatchClosedFrameCarriesStatusAndMethod(t *testing.T) {
 	t.Run("every-Nth shutdown sequence keeps the pre-close status", func(t *testing.T) {
 		t.Parallel()
 		jm := newTestJM(t)
-		watch, err := jm.configureHubWatchContext(context.Background(), "local:worker", "worker-instance", "7@worker", "local:manager", []string{"status"}, false, "", 2)
+		watch, err := jm.ConfigureHubWatchContext(context.Background(), "local:worker", "worker-instance", "7@worker", "local:manager", []string{"status"}, false, "", 2)
 		if err != nil {
 			t.Fatal(err)
 		}
 		id := watch.WatchID
-		if err := jm.onHubObservation(id, hubSnapshot(appwire.EvenerThread{}, appwire.ThreadStatus{Type: appwire.ThreadStatusIdle})); err != nil {
+		if err := onHubObservation(jm, id, hubSnapshot(appwire.EvenerThread{}, appwire.ThreadStatus{Type: appwire.ThreadStatusIdle})); err != nil {
 			t.Fatal(err)
 		}
-		if err := jm.onHubObservation(id, hubNotification("status-closed", appwire.NotifyThreadStatusChanged, appwire.ThreadStatusChangedParams{
+		if err := onHubObservation(jm, id, hubNotification("status-closed", appwire.NotifyThreadStatusChanged, appwire.ThreadStatusChangedParams{
 			ThreadID: "worker", Ref: "local:worker", Status: appwire.ThreadStatus{Type: appwire.ThreadStatusClosed},
 		})); err != nil {
 			t.Fatal(err)
 		}
-		if err := jm.onHubObservation(id, hubNotification("closed-1", appwire.NotifyThreadClosed, appwire.ThreadClosedParams{ThreadID: "worker", Ref: "local:worker"})); err != nil {
+		if err := onHubObservation(jm, id, hubNotification("closed-1", appwire.NotifyThreadClosed, appwire.ThreadClosedParams{ThreadID: "worker", Ref: "local:worker"})); err != nil {
 			t.Fatal(err)
 		}
 		sends := hubWatchPendingSends(t, jm, id)
@@ -1648,7 +1643,7 @@ func TestHubWatchQuestionFrameCarriesSnapshotQuestion(t *testing.T) {
 	t.Run("running ask names its active turn", func(t *testing.T) {
 		t.Parallel()
 		jm, id := hubPayloadWatch(t, []string{"question"})
-		if err := jm.onHubObservation(id, hubSnapshot(appwire.EvenerThread{
+		if err := onHubObservation(jm, id, hubSnapshot(appwire.EvenerThread{
 			ActiveTurnID: "turn-q", AskPending: true,
 			PendingQuestion: &appwire.PendingQuestion{
 				Question: "Ship it?\nReally?",
@@ -1683,7 +1678,7 @@ func TestHubWatchQuestionFrameCarriesSnapshotQuestion(t *testing.T) {
 	t.Run("settled ask names the question's turn", func(t *testing.T) {
 		t.Parallel()
 		jm, id := hubPayloadWatch(t, []string{"question"})
-		if err := jm.onHubObservation(id, hubSnapshot(appwire.EvenerThread{
+		if err := onHubObservation(jm, id, hubSnapshot(appwire.EvenerThread{
 			AskPending: true,
 			PendingQuestion: &appwire.PendingQuestion{
 				Question: "Ship it?",
@@ -1711,7 +1706,7 @@ func TestHubWatchQuestionFrameCarriesSnapshotQuestion(t *testing.T) {
 func TestHubWatchQuestionFrameBoundsQuestionText(t *testing.T) {
 	t.Parallel()
 	jm, id := hubPayloadWatch(t, []string{"question"})
-	if err := jm.onHubObservation(id, hubSnapshot(appwire.EvenerThread{
+	if err := onHubObservation(jm, id, hubSnapshot(appwire.EvenerThread{
 		ActiveTurnID: "turn-q", AskPending: true,
 		PendingQuestion: &appwire.PendingQuestion{Question: strings.Repeat("q", 5000), Count: 1},
 	}, appwire.ThreadStatus{Type: "awaiting"})); err != nil {
@@ -1749,7 +1744,7 @@ func TestHubWatchLiveQuestionFrameCarriesTurnContext(t *testing.T) {
 		// The hub sends one status-changed notification and labels the derived
 		// question observation itself.
 		update.Event = "question"
-		if err := jm.onHubObservation(id, update); err != nil {
+		if err := onHubObservation(jm, id, update); err != nil {
 			t.Fatal(err)
 		}
 		fields := watchFrameEventFields(t, lastHubFrame(t, jm, id))
@@ -1775,7 +1770,7 @@ func TestHubWatchLiveQuestionFrameCarriesTurnContext(t *testing.T) {
 			EndedTurnID: "turn-ask",
 		})
 		update.Event = "question"
-		if err := jm.onHubObservation(id, update); err != nil {
+		if err := onHubObservation(jm, id, update); err != nil {
 			t.Fatal(err)
 		}
 		fields := watchFrameEventFields(t, lastHubFrame(t, jm, id))
@@ -1798,7 +1793,7 @@ func TestHubWatchLiveQuestionFrameCarriesTurnContext(t *testing.T) {
 func TestHubWatchApprovalFrameCarriesEscalation(t *testing.T) {
 	t.Parallel()
 	jm, id := hubPayloadWatch(t, []string{"approval"})
-	if err := jm.onHubObservation(id, hubSnapshot(appwire.EvenerThread{
+	if err := onHubObservation(jm, id, hubSnapshot(appwire.EvenerThread{
 		PendingEscalations: []appwire.SandboxEscalationRequested{{
 			ThreadID: "worker", Ref: "local:worker", EscalationID: "esc-snapshot",
 			Mode: "workspace-write", Tool: "write_file", Kind: "write",
@@ -1818,7 +1813,7 @@ func TestHubWatchApprovalFrameCarriesEscalation(t *testing.T) {
 		}
 	}
 
-	if err := jm.onHubObservation(id, hubNotification("approval-1", appwire.NotifyEvenerSandboxEscalationRequested, appwire.SandboxEscalationRequested{
+	if err := onHubObservation(jm, id, hubNotification("approval-1", appwire.NotifyEvenerSandboxEscalationRequested, appwire.SandboxEscalationRequested{
 		ThreadID: "worker", Ref: "local:worker", EscalationID: "esc-live",
 		Mode: "workspace-write", Tool: "edit_file", Kind: "write", DeniedPath: "/outside/other",
 	})); err != nil {
@@ -1857,7 +1852,7 @@ func TestHubWatchObservationDegradesWithoutNotification(t *testing.T) {
 			if tc.raw != "" {
 				update.Notification = &appwire.Notification{Method: appwire.NotifyThreadStatusChanged, Params: json.RawMessage(tc.raw)}
 			}
-			if err := jm.onHubObservation(id, update); err != nil {
+			if err := onHubObservation(jm, id, update); err != nil {
 				t.Fatal(err)
 			}
 			frame := lastHubFrame(t, jm, id)

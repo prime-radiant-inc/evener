@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"testing"
 	"time"
 
@@ -62,7 +63,7 @@ func TestSessionHasWakeableWork(t *testing.T) {
 			want: true,
 			seed: func(t *testing.T, s *Session) {
 				now := time.Now().UTC()
-				if err := s.jobManager.appendEvent(jobstore.Event{
+				if err := s.jobManager.Store().Append(jobstore.Event{
 					Kind: jobstore.EventJobStarted, TS: now, JobID: "job_x",
 					Type: jobstore.JobShell, OwnerSessionID: s.ID(), StartedAt: &now,
 				}); err != nil {
@@ -120,9 +121,7 @@ func TestSessionHasWakeableWork(t *testing.T) {
 			want: true,
 			seed: func(_ *testing.T, s *Session) {
 				jm := s.jobManager
-				jm.mu.Lock()
-				jm.runs.Put(&job.Run{Rec: &jobstore.JobRecord{JobID: "job_finalizing"}})
-				jm.mu.Unlock()
+				jm.TestStageRun(&job.Run{Rec: &jobstore.JobRecord{JobID: "job_finalizing"}})
 			},
 		},
 		{
@@ -139,7 +138,7 @@ func TestSessionHasWakeableWork(t *testing.T) {
 			want: true,
 			seed: func(t *testing.T, s *Session) {
 				t.Cleanup(s.Close)
-				if _, err := s.jobManager.configureWatch(watch.Request{
+				if _, err := s.jobManager.ConfigureWatch(watch.Request{
 					Target:       watch.Caller,
 					Source:       "self",
 					AfterSeconds: 3600,
@@ -155,7 +154,7 @@ func TestSessionHasWakeableWork(t *testing.T) {
 				child := newTestSessionForState(t)
 				t.Cleanup(child.Close)
 				s.subagents.track(&subagent{id: child.ID(), sess: child})
-				if _, err := child.jobManager.configureWatch(watch.Request{
+				if _, err := child.jobManager.ConfigureWatch(watch.Request{
 					Target: watch.Caller, Source: "self", AfterSeconds: 3600,
 					ReceiverSessionID: s.ID(), ReceiverNotify: s.enqueueJobNotificationAndNotify,
 				}); err != nil {
@@ -164,7 +163,7 @@ func TestSessionHasWakeableWork(t *testing.T) {
 				if s.hasWorkingSubagent() || child.autonomyInFlight() {
 					t.Fatal("child must be idle")
 				}
-				if s.jobManager.hasArmedWatch() || !child.jobManager.hasArmedWatch() {
+				if s.jobManager.HasArmedWatch() || !child.jobManager.HasArmedWatch() {
 					t.Fatal("only the child's manager must hold an armed watch")
 				}
 			},
@@ -187,40 +186,33 @@ func TestSessionHasWakeableWorkTimerHandoff(t *testing.T) {
 	s := newTestSessionForState(t)
 	t.Cleanup(s.Close)
 	jm := s.jobManager
-	res, err := jm.configureWatch(watch.Request{
+	res, err := jm.ConfigureWatch(watch.Request{
 		Target: watch.Caller, Source: "self", AfterSeconds: 3600,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	jm.mu.Lock()
-	key, cfg, ok := jm.watchConfigByIDLocked(res.WatchID)
-	jm.mu.Unlock()
-	if !ok {
-		t.Fatal("timer was not registered")
-	}
-	enqueue := jm.enqueue
 	observed := false
-	jm.enqueue = func(n delivery.JobNotification) {
-		observed = true
-		if !jm.hasNoticeEmissionInFlight() {
-			t.Error("timer emission must remain in flight during enqueue")
+	jm.SetTestHooks(jobmgr.TestHooks{WrapEnqueue: func(enqueue func(delivery.JobNotification)) func(delivery.JobNotification) {
+		return func(n delivery.JobNotification) {
+			observed = true
+			if !jm.HasNoticeEmissionInFlight() {
+				t.Error("timer emission must remain in flight during enqueue")
+			}
+			if jm.HasArmedWatch() || s.peekNotifications() != 0 {
+				t.Error("timer must be spent before its notification reaches the queue")
+			}
+			if !s.hasWakeableWork() {
+				t.Error("firing timer must remain wakeable until enqueue")
+			}
+			enqueue(n)
 		}
-		if jm.hasArmedWatch() || s.peekNotifications() != 0 {
-			t.Error("timer must be spent before its notification reaches the queue")
-		}
-		if !s.hasWakeableWork() {
-			t.Error("firing timer must remain wakeable until enqueue")
-		}
-		enqueue(n)
-	}
-	if jm.fireProgressTick(key, cfg) {
+	}})
+	if keep, ok := jm.TestFireProgressTick(res.WatchID); !ok || keep {
 		t.Fatal("one-shot timer must retire")
 	}
-	jm.mu.Lock()
-	inFlight := jm.noticesInFlight
-	jm.mu.Unlock()
-	if inFlight != 0 || jm.hasArmedWatch() {
+	inFlight := jm.TestSnapshot().NoticesInFlight
+	if inFlight != 0 || jm.HasArmedWatch() {
 		t.Fatal("spent timer must have no remaining producer signal")
 	}
 	if !observed || s.peekNotifications() != 1 || !s.hasWakeableWork() {
@@ -239,11 +231,11 @@ func TestSessionHasWakeableWorkEventWatchHandoff(t *testing.T) {
 	root.subagents.track(&subagent{id: child.ID(), sess: child})
 	jm := child.jobManager
 	observed := 0
-	_, err := jm.configureWatch(watch.Request{
+	_, err := jm.ConfigureWatch(watch.Request{
 		Target: "*", Events: []string{"job.notification"}, ReceiverSessionID: root.ID(),
 		ReceiverNotify: func(n delivery.JobNotification) {
 			observed++
-			if !jm.hasNoticeEmissionInFlight() {
+			if !jm.HasNoticeEmissionInFlight() {
 				t.Error("event watch emission must be in flight until its notification is queued")
 			}
 			if !root.hasWakeableWork() {
@@ -256,16 +248,13 @@ func TestSessionHasWakeableWorkEventWatchHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	fire := func() {
-		jm.onSessionEvent(events.SessionEvent{
+		jm.OnSessionEvent(events.SessionEvent{
 			Kind: events.EventJobFinished, SessionID: child.ID(), Data: events.JobFinishedData{},
 		})
 	}
 	settled := func(wantQueued int) {
 		t.Helper()
-		jm.mu.Lock()
-		inFlight := jm.noticesInFlight
-		jm.mu.Unlock()
-		if inFlight != 0 {
+		if inFlight := jm.TestSnapshot().NoticesInFlight; inFlight != 0 {
 			t.Fatal("handed-off event watch must leave no notice emission in flight")
 		}
 		if observed != wantQueued || root.peekNotifications() != wantQueued || !root.hasWakeableWork() {
@@ -286,17 +275,17 @@ func TestSessionHasWakeableWorkJobFinalizationHandoff(t *testing.T) {
 	s := newTestSessionForState(t)
 	t.Cleanup(s.Close)
 	jm := s.jobManager
-	rec, err := jm.createShell(createShellOpts{Command: "true"})
+	rec, err := createTestShell(jm, createShellOpts{Command: "true"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	pendingObserved := false
-	jm.testOnlyAfterNotifyPendingAppend = func(jobID string) {
+	jm.SetTestHooks(jobmgr.TestHooks{AfterNotifyPendingAppend: func(jobID string) {
 		pendingObserved = true
-		if !jm.hasLiveRuns() {
+		if !jm.HasLiveRuns() {
 			t.Error("finalizing run must stay live at the notification-pending seam")
 		}
-		if !jm.hasNoticeEmissionInFlight() {
+		if !jm.HasNoticeEmissionInFlight() {
 			t.Error("job emission must already be in flight at the notification-pending seam")
 		}
 		if jobID != rec.JobID || len(sessionRunningJobIDs(s)) != 0 || s.peekNotifications() != 0 {
@@ -305,31 +294,30 @@ func TestSessionHasWakeableWorkJobFinalizationHandoff(t *testing.T) {
 		if !s.hasWakeableWork() {
 			t.Error("finalizing live run must remain wakeable")
 		}
-	}
-	enqueue := jm.enqueue
+	}})
 	enqueueObserved := false
-	jm.enqueue = func(n delivery.JobNotification) {
-		enqueueObserved = true
-		if !jm.hasNoticeEmissionInFlight() {
-			t.Error("job emission must remain in flight during enqueue")
+	jm.SetTestHooks(jobmgr.TestHooks{WrapEnqueue: func(enqueue func(delivery.JobNotification)) func(delivery.JobNotification) {
+		return func(n delivery.JobNotification) {
+			enqueueObserved = true
+			if !jm.HasNoticeEmissionInFlight() {
+				t.Error("job emission must remain in flight during enqueue")
+			}
+			if jm.HasLiveRuns() || s.peekNotifications() != 0 {
+				t.Error("run must be removed before its notification reaches the queue")
+			}
+			if !s.hasWakeableWork() {
+				t.Error("removed run must remain wakeable until enqueue")
+			}
+			enqueue(n)
 		}
-		if jm.hasLiveRuns() || s.peekNotifications() != 0 {
-			t.Error("run must be removed before its notification reaches the queue")
-		}
-		if !s.hasWakeableWork() {
-			t.Error("removed run must remain wakeable until enqueue")
-		}
-		enqueue(n)
-	}
-	if err := jm.finalizeWithRun(rec.JobID, func(*job.Run) (jobstore.Status, string, *int, error) {
+	}})
+	if err := jm.TestFinalizeWithRun(rec.JobID, func(*job.Run) (jobstore.Status, string, *int, error) {
 		return jobstore.StatusCompleted, "", nil, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	jm.mu.Lock()
-	inFlight := jm.noticesInFlight
-	jm.mu.Unlock()
-	if inFlight != 0 || jm.hasLiveRuns() {
+	inFlight := jm.TestSnapshot().NoticesInFlight
+	if inFlight != 0 || jm.HasLiveRuns() {
 		t.Fatal("finalized job must have no remaining producer signal")
 	}
 	if !pendingObserved || !enqueueObserved || s.peekNotifications() != 1 || !s.hasWakeableWork() {

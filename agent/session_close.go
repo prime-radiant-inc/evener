@@ -471,7 +471,7 @@ func (s *Session) closeTerminal(ctx context.Context, options closeOptions) {
 	// need to forward their terminal events to the parent.
 	var jobManagerCloseErr error
 	if s.jobManager != nil {
-		jobManagerCloseErr = s.jobManager.closeRuntimeState(budgetCtx)
+		jobManagerCloseErr = s.jobManager.CloseRuntimeState(budgetCtx)
 	}
 
 	// Close subagents before shared environment cleanup; child sessions can own
@@ -519,7 +519,7 @@ func (s *Session) closeTerminal(ctx context.Context, options closeOptions) {
 	s.announceFailClosedOn(budgetCtx)
 
 	if s.jobManager != nil {
-		jobManagerCloseErr = errors.Join(jobManagerCloseErr, s.jobManager.closeStoreOnly())
+		jobManagerCloseErr = errors.Join(jobManagerCloseErr, s.jobManager.CloseStoreOnly())
 	}
 	s.warnIncompleteClose("job manager", jobManagerCloseErr)
 	s.warnIncompleteClose("delegate store", s.closeOwnedDelegateStoreWithContext(budgetCtx))
@@ -597,7 +597,7 @@ func (s *Session) releaseForRetirement(ctx context.Context, options closeOptions
 	// no subagent map is drained here.
 	var jobManagerCloseErr error
 	if s.jobManager != nil {
-		jobManagerCloseErr = s.jobManager.releaseQuiescentRuntime()
+		jobManagerCloseErr = s.jobManager.ReleaseQuiescentRuntime()
 	}
 	collect := func(what string, err error) {
 		s.warnIncompleteClose(what, err)
@@ -920,7 +920,7 @@ func (s *Session) announceSessionEnd(budgetCtx context.Context, emitEnd bool, tu
 	}
 	_, ev, delivered := s.sendEventContext(budgetCtx, data, s.activeCausalProvenance())
 	if delivered && s.jobManager != nil {
-		s.jobManager.onSessionEvent(ev)
+		s.jobManager.OnSessionEvent(ev)
 	}
 }
 

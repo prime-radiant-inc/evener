@@ -434,7 +434,7 @@ func TestIntg_ExecTool_PreToolUseRewriteJobWatchRejectsHub(t *testing.T) {
 	if !observedHub || !errors.Is(observedErr, errHubWatchUnavailable) {
 		t.Fatalf("dispatch prevalidation observed hub=%v error=%v, want errHubWatchUnavailable", observedHub, observedErr)
 	}
-	if got := sess.jobManager.watchCount(); got != 0 {
+	if got := sess.jobManager.WatchCount(); got != 0 {
 		t.Fatalf("hook-rewritten hub watch installed %d watch(es)", got)
 	}
 }

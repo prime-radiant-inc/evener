@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -1029,7 +1030,7 @@ func writePastDelegates(t *testing.T, stateDir, rootSessionID string, descriptor
 			t.Fatal(err)
 		}
 	}
-	store, err := delegatestore.Open(filepath.Join(jobsDir(stateDir, rootSessionID), "delegates.jsonl"))
+	store, err := delegatestore.Open(filepath.Join(jobmgr.JobsDir(stateDir, rootSessionID), "delegates.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1058,7 +1059,7 @@ func writePastDelegates(t *testing.T, stateDir, rootSessionID string, descriptor
 // appendPastDelegateEvents adds events to a root's delegate journal.
 func appendPastDelegateEvents(t *testing.T, stateDir, rootSessionID string, events ...delegatestore.Event) {
 	t.Helper()
-	store, err := delegatestore.Open(filepath.Join(jobsDir(stateDir, rootSessionID), "delegates.jsonl"))
+	store, err := delegatestore.Open(filepath.Join(jobmgr.JobsDir(stateDir, rootSessionID), "delegates.jsonl"))
 	if err != nil {
 		t.Fatalf("open delegate journal: %v", err)
 	}
@@ -1655,7 +1656,7 @@ func TestLoadSessionJobActivityTree_NestedContinuationSurvivesNonzeroFoldEpochs(
 		}
 	}
 	warm()
-	bumpFoldGeneration(t, filepath.Join(jobsDir(stateDir, rootID), "delegates.jsonl"), warm)
+	bumpFoldGeneration(t, filepath.Join(jobmgr.JobsDir(stateDir, rootID), "delegates.jsonl"), warm)
 	// A session load stats a missing jobs.jsonl and skips it without asking
 	// the fold cache, so that cache has to observe the absence itself.
 	bumpFoldGeneration(t, childJobsPath, func() {
@@ -2114,7 +2115,7 @@ func seedAbsentJournalActivityRoot(t *testing.T, stateDir, rootID string, delega
 	}
 	savePastActivityMeta(t, stateDir, rootID, "Root")
 	writePastDelegates(t, stateDir, rootID, descriptors...)
-	rootJobsPath := filepath.Join(jobsDir(stateDir, rootID), "jobs.jsonl")
+	rootJobsPath := filepath.Join(jobmgr.JobsDir(stateDir, rootID), "jobs.jsonl")
 	if _, err := os.Stat(rootJobsPath); !os.IsNotExist(err) {
 		t.Fatalf("stat %s: %v, want the journal absent", rootJobsPath, err)
 	}

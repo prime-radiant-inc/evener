@@ -1235,7 +1235,7 @@ func stmRunJobTranscriptContracts(t *testing.T, program []byte) {
 	jobID := identifier.MustNewJobID(s.ID())
 	now := s.sclock().Now()
 	started := now
-	if err := jm.appendEvent(jobstore.Event{
+	if err := jm.Store().Append(jobstore.Event{
 		Kind:             jobstore.EventJobStarted,
 		TS:               now,
 		JobID:            jobID,
@@ -1250,13 +1250,13 @@ func stmRunJobTranscriptContracts(t *testing.T, program []byte) {
 	}
 	matchWord := r.word()
 	output := "line one prefix\nline two " + matchWord
-	logPath := filepath.Join(jm.dir, "jobs", jobID+".log")
+	logPath := filepath.Join(jm.Dir(), "jobs", jobID+".log")
 	if err := os.WriteFile(logPath, []byte(output), 0o644); err != nil {
 		t.Fatalf("write job output fixture: %v", err)
 	}
 	ended := now
 	exit := int(r.next() % 3)
-	if err := jm.appendEvent(jobstore.Event{
+	if err := jm.Store().Append(jobstore.Event{
 		Kind:        jobstore.EventJobFinished,
 		TS:          now,
 		JobID:       jobID,
@@ -1600,7 +1600,7 @@ func FuzzToolArgsValidate(f *testing.F) {
 		`{"operation":123}`,     // wrong type for operation
 		`{"operation":"create","name":123,"base_ref":true,"force":"nope","delete_branch":[1,2,3]}`,
 		`{"operation":"create","name":null}`,
-		`{}`, // missing required "operation"
+		`{}`,                                            // missing required "operation"
 		`{"operation":"create","unexpected_field":"x"}`, // additionalProperties:false
 	}
 	for _, s := range mwSeeds {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"slices"
 	"strings"
 	"sync"
@@ -20,7 +21,6 @@ import (
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/schema"
@@ -3143,15 +3143,15 @@ func TestFailedShellStartForwardReleasesEvidenceHold(t *testing.T) {
 	// Take the job manager out of the delegate shell-work accounting (its
 	// settled lease cannot admit new shell work) and rig the start event's
 	// forward to fail while its local durable write still succeeds.
-	jm.mu.Lock()
-	jm.beginShell = nil
-	jm.forward = func(jobstore.Event) error { return errors.New("forward unavailable") }
-	jm.mu.Unlock()
-	run, err := jm.newDelayedShell(shelltool.Request{Command: "true", Background: true})
+	jm.TestSetBeginShell(nil)
+	jm.SetTestHooks(jobmgr.TestHooks{WrapForward: func(func(jobstore.Event) error) func(jobstore.Event) error {
+		return func(jobstore.Event) error { return errors.New("forward unavailable") }
+	}})
+	run, err := jm.NewDelayedShell(jobmgr.ShellSpec{Command: "true", Background: true})
 	if err != nil {
 		t.Fatalf("start the delayed shell: %v", err)
 	}
-	if err := jm.commitDelayedShell(run); !errors.Is(err, errDelayedShellStartForwardFailed) {
+	if err := jm.CommitDelayedShell(run); !errors.Is(err, jobmgr.ErrDelayedShellStartForwardFailed) {
 		t.Fatalf("the rigged forward did not fail the commit: %v", err)
 	}
 	child.laneEvidenceMu.Lock()

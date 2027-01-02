@@ -6,7 +6,6 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delegatestore"
-	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -154,41 +153,6 @@ func TestDelegateUpdateWithALiveOwnerCopiesTheDescriptorProvenance(t *testing.T)
 	fixture := newDelegateProvenanceEmitFixture()
 	ev := takeOnlyEvent(t, fixture.root, events.EventDelegateUpdated)
 	requireIndependentStamp(t, ev.Provenance, fixture.stored)
-}
-
-// emitJobStarted announces a job with the jobstore event's provenance. That
-// event outlives the announcement, so the envelope must carry its own copy.
-func TestEmitJobStartedCopiesTheJobstoreProvenance(t *testing.T) {
-	t.Parallel()
-	session := &Session{id: "session_job_started_emit", stream: newEventStream(4)}
-	jm := &jobManager{emit: session.emitWithJobTreeRevision}
-	stored := storedProvenance()
-	jm.emitJobStarted(jobstore.Event{
-		Kind:       jobstore.EventJobStarted,
-		JobID:      "job_emit_started",
-		Type:       jobstore.JobShell,
-		Provenance: stored,
-	}, nil)
-	ev := takeEventOfKind(t, session, events.EventJobStarted)
-	requireIndependentStamp(t, ev.Provenance, stored)
-}
-
-// emitJobFinished is the same contract at the job's other boundary, over the
-// finished event's own provenance.
-func TestEmitJobFinishedCopiesTheJobstoreProvenance(t *testing.T) {
-	t.Parallel()
-	session := &Session{id: "session_job_finished_emit", stream: newEventStream(4)}
-	jm := &jobManager{emit: session.emitWithJobTreeRevision}
-	stored := storedProvenance()
-	jm.emitJobFinished(jobstore.Event{
-		Kind:       jobstore.EventJobFinished,
-		JobID:      "job_emit_finished",
-		Type:       jobstore.JobShell,
-		Status:     jobstore.StatusCompleted,
-		Provenance: stored,
-	}, nil)
-	ev := takeEventOfKind(t, session, events.EventJobFinished)
-	requireIndependentStamp(t, ev.Provenance, stored)
 }
 
 // deliverCommunicate records its COMMUNICATE turn with the session's active

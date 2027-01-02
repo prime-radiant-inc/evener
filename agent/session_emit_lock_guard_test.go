@@ -281,15 +281,16 @@ func TestEmitWithProvenanceReacquiresJobManagerMu(t *testing.T) {
 	files := agentSourceFiles(t)
 
 	emitWith := methodDecl(t, files, "Session", "emitWithProvenance")
-	if !callsOnTheSameGoroutine(emitWith, "onSessionEvent") {
-		t.Error("Session.emitWithProvenance no longer calls jobManager.onSessionEvent on the emitting goroutine: " +
+	if !callsOnTheSameGoroutine(emitWith, "OnSessionEvent") {
+		t.Error("Session.emitWithProvenance no longer calls jobManager.OnSessionEvent on the emitting goroutine: " +
 			"an emit under jobManager.mu now wedges the daemon silently instead of self-deadlocking on the spot")
 	}
 
-	onEvent := methodDecl(t, files, "jobManager", "onSessionEvent")
+	jmFiles := jobmgrSourceFiles(t)
+	onEvent := methodDecl(t, jmFiles, "Manager", "OnSessionEvent")
 	if !acquiresBeforeAnyReturn(onEvent, "mu") {
-		t.Error("jobManager.onSessionEvent no longer takes jm.mu unconditionally: " +
-			"emitWithProvenance stops being self-guarding, and an emit under jobManager.mu becomes a silent daemon wedge")
+		t.Error("jobmgr.Manager.OnSessionEvent no longer takes jm.mu unconditionally: " +
+			"emitWithProvenance stops being self-guarding, and an emit under jobmgr.Manager.mu becomes a silent daemon wedge")
 	}
 }
 
@@ -315,8 +316,8 @@ func TestJobManagerEmitIsWiredToTheGuardedPath(t *testing.T) {
 		ast.Inspect(file, func(n ast.Node) bool {
 			switch node := n.(type) {
 			case *ast.CompositeLit:
-				ident, ok := node.Type.(*ast.Ident)
-				if !ok || ident.Name != "jobManagerBinding" {
+				sel, ok := node.Type.(*ast.SelectorExpr)
+				if !ok || sel.Sel.Name != "OwnerBinding" {
 					return true
 				}
 				for _, elt := range node.Elts {
@@ -325,40 +326,53 @@ func TestJobManagerEmitIsWiredToTheGuardedPath(t *testing.T) {
 						continue
 					}
 					key, ok := kv.Key.(*ast.Ident)
-					if !ok || key.Name != "emit" {
+					if !ok || key.Name != "Emit" {
 						continue
 					}
 					ownerWirings++
 					if got := exprText(kv.Value); got != "s.emitWithProvenance" && got != "s.emitWithJobTreeRevision" {
-						t.Errorf("jobManagerBinding.emit is wired to %s, want s.emitWithProvenance or its guarded s.emitWithJobTreeRevision wrapper: "+
-							"a job emit that skips onSessionEvent skips the jobManager.mu self-deadlock guard", got)
-					}
-				}
-			case *ast.AssignStmt:
-				for i, lhs := range node.Lhs {
-					sel, ok := lhs.(*ast.SelectorExpr)
-					if !ok || sel.Sel.Name != "emit" {
-						continue
-					}
-					if recv, ok := sel.X.(*ast.Ident); !ok || recv.Name != "jm" {
-						continue
-					}
-					assignWirings++
-					if got := exprText(node.Rhs[i]); got != "binding.emit" {
-						t.Errorf("jm.emit is wired to %s, want binding.emit from the guarded jobManagerBinding: "+
-							"a job emit that skips onSessionEvent skips the jobManager.mu self-deadlock guard", got)
+						t.Errorf("jobmgr.OwnerBinding.Emit is wired to %s, want s.emitWithProvenance or its guarded s.emitWithJobTreeRevision wrapper: "+
+							"a job emit that skips OnSessionEvent skips the jobmgr.Manager.mu self-deadlock guard", got)
 					}
 				}
 			}
 			return true
 		})
 	}
+	for _, file := range jobmgrSourceFiles(t) {
+		ast.Inspect(file, func(n ast.Node) bool {
+			node, ok := n.(*ast.AssignStmt)
+			if !ok {
+				return true
+			}
+			for i, lhs := range node.Lhs {
+				sel, ok := lhs.(*ast.SelectorExpr)
+				if !ok || sel.Sel.Name != "emit" {
+					continue
+				}
+				if recv, ok := sel.X.(*ast.Ident); !ok || recv.Name != "jm" {
+					continue
+				}
+				assignWirings++
+				if got := exprText(node.Rhs[i]); got != "binding.Emit" {
+					t.Errorf("jm.emit is wired to %s, want binding.Emit from the guarded jobmgr.OwnerBinding: "+
+						"a job emit that skips OnSessionEvent skips the jobmgr.Manager.mu self-deadlock guard", got)
+				}
+			}
+			return true
+		})
+	}
 	if ownerWirings == 0 {
-		t.Fatal("found no jobManagerBinding.emit wiring in agent/*.go; this test has stopped checking anything")
+		t.Fatal("found no jobmgr.OwnerBinding.Emit wiring in agent/*.go; this test has stopped checking anything")
 	}
 	if assignWirings == 0 {
-		t.Fatal("found no jm.emit assignment in agent/*.go; this test has stopped checking anything")
+		t.Fatal("found no jm.emit assignment in internal/supervision/jobmgr/*.go; this test has stopped checking anything")
 	}
+}
+
+func jobmgrSourceFiles(t *testing.T) []*ast.File {
+	t.Helper()
+	return sourceFilesInDir(t, filepath.Join("internal", "supervision", "jobmgr"))
 }
 
 // agentSourceFiles parses the package's non-test sources. The guards live in
@@ -366,7 +380,12 @@ func TestJobManagerEmitIsWiredToTheGuardedPath(t *testing.T) {
 // these tests.
 func agentSourceFiles(t *testing.T) []*ast.File {
 	t.Helper()
-	entries, err := os.ReadDir(".")
+	return sourceFilesInDir(t, ".")
+}
+
+func sourceFilesInDir(t *testing.T, dir string) []*ast.File {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -377,7 +396,7 @@ func agentSourceFiles(t *testing.T) []*ast.File {
 		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		path := filepath.Join(".", name)
+		path := filepath.Join(dir, name)
 		b, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)

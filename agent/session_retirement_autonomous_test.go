@@ -424,10 +424,7 @@ func TestRetirementAutonomousAttentionRetryRefusedRearms(t *testing.T) {
 
 	// Park the real evidence pass inside its preparing window on the job
 	// manager's own lock; the root attention source keeps the grant refused.
-	root.jobManager.mu.Lock()
-	// A tripwire failure below must not leave the lock held: the session's
-	// cleanup takes it, and would hang the package instead of failing the test.
-	unlockJobs := sync.OnceFunc(root.jobManager.mu.Unlock)
+	unlockJobs := root.jobManager.TestHoldState()
 	defer unlockJobs()
 	type claimResult struct {
 		claim *RetirementClaim
@@ -898,10 +895,7 @@ func TestRetirementAutonomousReLockRetryRefusedRearms(t *testing.T) {
 
 	// Park the real evidence pass inside its preparing window on the job
 	// manager's own lock; the retained re-lock source keeps the grant refused.
-	root.jobManager.mu.Lock()
-	// A tripwire failure below must not leave the lock held: the session's
-	// cleanup takes it, and would hang the package instead of failing the test.
-	unlockJobs := sync.OnceFunc(root.jobManager.mu.Unlock)
+	unlockJobs := root.jobManager.TestHoldState()
 	defer unlockJobs()
 	type claimResult struct {
 		claim *RetirementClaim
@@ -1265,14 +1259,14 @@ func retirementNotificationRetryWake(t *testing.T, attachBefore bool) {
 			<-resume
 		}
 	})
-	rec, err := root.jobManager.createShell(createShellOpts{Command: "original-retry-shell"})
+	rec, err := createTestShell(root.jobManager, createShellOpts{Command: "original-retry-shell"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := root.jobManager.finalize(rec.JobID, jobstore.StatusCompleted, "fixture-settled", nil); err != nil {
+	if err := root.jobManager.Finalize(rec.JobID, jobstore.StatusCompleted, "fixture-settled", nil); err != nil {
 		t.Fatal(err)
 	}
-	before, err := root.jobManager.loadStoredJob(rec.JobID)
+	before, err := root.jobManager.LoadStoredJob(rec.JobID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1318,7 +1312,7 @@ func retirementNotificationRetryWake(t *testing.T, attachBefore bool) {
 		clk.Drain()
 		t.Fatal(err)
 	}
-	settled, err := root.jobManager.loadStoredJob(rec.JobID)
+	settled, err := root.jobManager.LoadStoredJob(rec.JobID)
 	if err != nil {
 		close(resume)
 		clk.Drain()
@@ -1357,11 +1351,11 @@ func TestRetirementAutonomousNotificationRetryEmptySource(t *testing.T) {
 			root.SetNotifyFunc(func() { wakes.Add(1) })
 			armSource := func() string {
 				t.Helper()
-				rec, err := root.jobManager.createShell(createShellOpts{Command: "retry-rearm-shell"})
+				rec, err := createTestShell(root.jobManager, createShellOpts{Command: "retry-rearm-shell"})
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := root.jobManager.finalize(rec.JobID, jobstore.StatusCompleted, "fixture-settled", nil); err != nil {
+				if err := root.jobManager.Finalize(rec.JobID, jobstore.StatusCompleted, "fixture-settled", nil); err != nil {
 					t.Fatal(err)
 				}
 				queued := root.drainJobNotifications()
@@ -1372,7 +1366,7 @@ func TestRetirementAutonomousNotificationRetryEmptySource(t *testing.T) {
 				return rec.JobID
 			}
 			jobID := armSource()
-			before, err := root.jobManager.loadStoredJob(jobID)
+			before, err := root.jobManager.LoadStoredJob(jobID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1390,7 +1384,7 @@ func TestRetirementAutonomousNotificationRetryEmptySource(t *testing.T) {
 			} else if _, err := root.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 				t.Fatal(err)
 			}
-			after, err := root.jobManager.loadStoredJob(jobID)
+			after, err := root.jobManager.LoadStoredJob(jobID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1471,14 +1465,14 @@ func TestRetirementAutonomousNotificationRetryOverlap(t *testing.T) {
 	})
 	armSource := func() (string, string) {
 		t.Helper()
-		rec, err := root.jobManager.createShell(createShellOpts{Command: "original-overlapping-retry-shell"})
+		rec, err := createTestShell(root.jobManager, createShellOpts{Command: "original-overlapping-retry-shell"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := root.jobManager.finalize(rec.JobID, jobstore.StatusCompleted, "fixture-settled", nil); err != nil {
+		if err := root.jobManager.Finalize(rec.JobID, jobstore.StatusCompleted, "fixture-settled", nil); err != nil {
 			t.Fatal(err)
 		}
-		stored, err := root.jobManager.loadStoredJob(rec.JobID)
+		stored, err := root.jobManager.LoadStoredJob(rec.JobID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1509,7 +1503,7 @@ func TestRetirementAutonomousNotificationRetryOverlap(t *testing.T) {
 		if _, err := root.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 			t.Fatal(err)
 		}
-		settled, err := root.jobManager.loadStoredJob(jobID)
+		settled, err := root.jobManager.LoadStoredJob(jobID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1556,14 +1550,14 @@ func TestRetirementAutonomousNotificationRetryRefusedRearms(t *testing.T) {
 	var wakes atomic.Int32
 	root.SetNotifyFunc(func() { wakes.Add(1) })
 
-	rec, err := root.jobManager.createShell(createShellOpts{Command: "refused-retry-shell"})
+	rec, err := createTestShell(root.jobManager, createShellOpts{Command: "refused-retry-shell"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := root.jobManager.finalize(rec.JobID, jobstore.StatusCompleted, "fixture-settled", nil); err != nil {
+	if err := root.jobManager.Finalize(rec.JobID, jobstore.StatusCompleted, "fixture-settled", nil); err != nil {
 		t.Fatal(err)
 	}
-	before, err := root.jobManager.loadStoredJob(rec.JobID)
+	before, err := root.jobManager.LoadStoredJob(rec.JobID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1579,10 +1573,7 @@ func TestRetirementAutonomousNotificationRetryRefusedRearms(t *testing.T) {
 
 	// Park the real evidence pass inside its preparing window on the job
 	// manager's own lock; the live pending source keeps the grant refused.
-	root.jobManager.mu.Lock()
-	// A tripwire failure below must not leave the lock held: the session's
-	// cleanup takes it, and would hang the package instead of failing the test.
-	unlockJobs := sync.OnceFunc(root.jobManager.mu.Unlock)
+	unlockJobs := root.jobManager.TestHoldState()
 	defer unlockJobs()
 	type claimResult struct {
 		claim *RetirementClaim
@@ -1619,7 +1610,7 @@ func TestRetirementAutonomousNotificationRetryRefusedRearms(t *testing.T) {
 	if _, err := root.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatal(err)
 	}
-	settled, err := root.jobManager.loadStoredJob(rec.JobID)
+	settled, err := root.jobManager.LoadStoredJob(rec.JobID)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"slices"
 	"testing"
 	"time"
@@ -14,18 +15,18 @@ import (
 
 // appendForwardedChildCallerWatchSend journals a caller-targeted watch send
 // pending that a child session left visible to the parent.
-func appendForwardedChildCallerWatchSend(t *testing.T, jm *jobManager, childSessionID, watchedJobID string) {
+func appendForwardedChildCallerWatchSend(t *testing.T, jm *jobmgr.Manager, childSessionID, watchedJobID string) {
 	t.Helper()
-	for _, event := range restoredWatchSendPendingEvents(childSessionID, watchedJobID, watch.Caller, jm.now()) {
-		if err := jm.appendEvent(event); err != nil {
+	for _, event := range restoredWatchSendPendingEvents(childSessionID, watchedJobID, watch.Caller, jm.Now()) {
+		if err := jm.Store().Append(event); err != nil {
 			t.Fatalf("append forwarded watch send for %q: %v", watchedJobID, err)
 		}
 	}
 }
 
-func pendingWatchSendTargets(t *testing.T, jm *jobManager) []string {
+func pendingWatchSendTargets(t *testing.T, jm *jobmgr.Manager) []string {
 	t.Helper()
-	rec, err := jm.store.LoadWatchSends()
+	rec, err := jm.Store().LoadWatchSends()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +55,7 @@ func TestRenderUnreachableChildPendingsEscalatesOnlyWhatNobodyCanDrive(t *testin
 	t.Parallel()
 	s := newSession(t)
 	jm := s.jobManager
-	now := jm.now()
+	now := jm.Now()
 	seedStableToolDelegate(t, s, "dlg_resumable_tail", "", now.Add(-2*time.Second), now.Add(-time.Second))
 	const resumableChild = "child-dlg_resumable_tail"
 
@@ -167,20 +168,22 @@ func TestEnqueueOwnCallerWatchSendTokensQueuesOnlyCallerSends(t *testing.T) {
 	t.Parallel()
 	jm := newSession(t).jobManager
 	var tokens []delivery.JobNotification
-	jm.enqueue = func(n delivery.JobNotification) { tokens = append(tokens, n) }
-	appendForwardedChildCallerWatchSend(t, jm, jm.sessionID, "job_caller_watch")
-	for _, event := range restoredWatchSendPendingEvents(jm.sessionID, "job_delegate_watch", "dlg_observer", jm.now()) {
+	jm.SetTestHooks(jobmgr.TestHooks{WrapEnqueue: func(func(delivery.JobNotification)) func(delivery.JobNotification) {
+		return func(n delivery.JobNotification) { tokens = append(tokens, n) }
+	}})
+	appendForwardedChildCallerWatchSend(t, jm, jm.SessionID(), "job_caller_watch")
+	for _, event := range restoredWatchSendPendingEvents(jm.SessionID(), "job_delegate_watch", "dlg_observer", jm.Now()) {
 		event.WatchSend.DeliveryID = "delivery_to_delegate"
 		event.WatchSend.Key.WatchGeneration = "watch_delegate_generation"
-		if err := jm.appendEvent(event); err != nil {
+		if err := jm.Store().Append(event); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := jm.restoreWatchSendPending(); err != nil {
+	if err := jm.TestRestoreWatchSendPending(); err != nil {
 		t.Fatal(err)
 	}
 
-	jm.enqueueOwnCallerWatchSendTokens()
+	jm.EnqueueOwnCallerWatchSendTokens()
 	if len(tokens) != 1 || tokens[0].JobID != "job_caller_watch" || tokens[0].WatchSend == nil {
 		t.Fatalf("tokens = %+v, want the one caller-targeted watch send", tokens)
 	}
@@ -192,32 +195,33 @@ func TestEnqueueOwnCallerWatchSendTokensQueuesOnlyCallerSends(t *testing.T) {
 func TestRetryRestoredPendingWatchSendsKeepsASendWhoseDropFailed(t *testing.T) {
 	t.Parallel()
 	jm := newSession(t).jobManager
-	for _, event := range restoredWatchSendPendingEvents(jm.sessionID, "job_loose", "job_loose_receiver", jm.now()) {
-		if err := jm.appendEvent(event); err != nil {
+	for _, event := range restoredWatchSendPendingEvents(jm.SessionID(), "job_loose", "job_loose_receiver", jm.Now()) {
+		if err := jm.Store().Append(event); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := jm.restoreWatchSendPending(); err != nil {
+	if err := jm.TestRestoreWatchSendPending(); err != nil {
 		t.Fatal(err)
 	}
 	dropFault := errors.New("drop fault")
-	realAppend := jm.appendEvent
 	failing := true
-	jm.appendEvent = func(e jobstore.Event) error {
-		if failing && e.Kind == jobstore.EventWatchSendDropped {
-			return dropFault
+	jm.SetTestHooks(jobmgr.TestHooks{WrapAppendEvent: func(realAppend func(jobstore.Event) error) func(jobstore.Event) error {
+		return func(e jobstore.Event) error {
+			if failing && e.Kind == jobstore.EventWatchSendDropped {
+				return dropFault
+			}
+			return realAppend(e)
 		}
-		return realAppend(e)
-	}
+	}})
 
-	if err := jm.retryRestoredPendingWatchSends(); !errors.Is(err, dropFault) {
+	if err := jm.RetryRestoredPendingWatchSends(); !errors.Is(err, dropFault) {
 		t.Fatalf("retry error = %v, want the drop fault", err)
 	}
 	if got := pendingWatchSendTargets(t, jm); len(got) != 1 {
 		t.Fatalf("pending watch sends = %v after a failed drop, want the send kept", got)
 	}
 	failing = false
-	if err := jm.retryRestoredPendingWatchSends(); err != nil {
+	if err := jm.RetryRestoredPendingWatchSends(); err != nil {
 		t.Fatalf("retry after the fault cleared: %v", err)
 	}
 	if got := pendingWatchSendTargets(t, jm); len(got) != 0 {

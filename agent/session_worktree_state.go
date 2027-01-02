@@ -532,9 +532,9 @@ func (s *Session) liveWorkUnderExceptIdleDelegate(path, ignoredDelegateID string
 	var live []string
 
 	if s.jobManager != nil {
-		for _, h := range s.jobManager.liveShellHandles() {
-			if identifier.PathUnder(worktree.CanonicalOrClean(h.dir), target) {
-				live = append(live, h.handle)
+		for _, h := range s.jobManager.LiveShellHandles() {
+			if identifier.PathUnder(worktree.CanonicalOrClean(h.Dir), target) {
+				live = append(live, h.Handle)
 			}
 		}
 	}

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"testing"
 	"time"
 
@@ -82,13 +83,15 @@ func TestDrainJobManagerWatchSendsRetokensOnlyTheOwnersCallerSends(t *testing.T)
 			t.Parallel()
 			jm := newSession(t).jobManager
 			var tokens []delivery.JobNotification
-			jm.enqueue = func(n delivery.JobNotification) { tokens = append(tokens, n) }
-			appendForwardedChildCallerWatchSend(t, jm, jm.sessionID, "job_caller_watch")
-			if err := jm.restoreWatchSendPending(); err != nil {
+			jm.SetTestHooks(jobmgr.TestHooks{WrapEnqueue: func(func(delivery.JobNotification)) func(delivery.JobNotification) {
+				return func(n delivery.JobNotification) { tokens = append(tokens, n) }
+			}})
+			appendForwardedChildCallerWatchSend(t, jm, jm.SessionID(), "job_caller_watch")
+			if err := jm.TestRestoreWatchSendPending(); err != nil {
 				t.Fatal(err)
 			}
 
-			if _, err := jm.drainWatchSends(tc.childSessionID); err != nil {
+			if _, err := jm.DrainWatchSends(tc.childSessionID); err != nil {
 				t.Fatalf("drain: %v", err)
 			}
 			if len(tokens) != tc.wantTokens {

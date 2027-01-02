@@ -42,22 +42,6 @@ type RetirementPreparation struct {
 	released atomic.Bool
 }
 
-// checkRetirementReady validates this job manager's primary jobs.jsonl through
-// the store's own serialization boundary, rereading from the file rather than a
-// cached fold. A manager without an open store has no durable obligation.
-func (jm *jobManager) checkRetirementReady() error {
-	if jm == nil {
-		return nil
-	}
-	jm.mu.Lock()
-	store := jm.store
-	jm.mu.Unlock()
-	if store == nil {
-		return nil
-	}
-	return store.CheckRetirementReady()
-}
-
 // Prepare validates that the exact preparing claim's whole runtime tree is
 // durably reconstructible before any release is attempted. It never closes a
 // session, cancels work, releases a lease, runs a hook, sweeps scratch or
@@ -123,7 +107,7 @@ func (c *RetirementController) Prepare(ctx context.Context, claim *RetirementCla
 		}
 	}
 	if root.jobManager != nil {
-		if err := root.jobManager.checkRetirementReady(); err != nil {
+		if err := root.jobManager.CheckRetirementReady(); err != nil {
 			return nil, fmt.Errorf("retirement preparation: job store: %w", err)
 		}
 	}

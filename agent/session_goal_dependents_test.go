@@ -13,7 +13,6 @@ import (
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/job"
-	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -143,19 +142,15 @@ func newQuietYieldSession(t *testing.T, stateDir string, steps ...func(llm.Reque
 func exhaustSilenceReminders(t *testing.T, sess *Session, jobID string) {
 	t.Helper()
 	jm := sess.jobManager
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	run := jm.runs.Get(jobID)
-	if run == nil {
-		t.Fatalf("precondition: job %s is not running", jobID)
-	}
-	reminders := jm.reminderRunLocked(run)
-	at := run.Rec.StartedAt
-	for range delivery.LongRunningJobMaxRemindersPerStretch {
-		at = at.Add(delivery.LongRunningJobSilenceInterval)
-		if !reminders.Fire(at).Fired {
-			t.Fatalf("no reminder for %s at %v", jobID, at)
+	if !jm.TestWithReminderRun(jobID, func(reminders job.ReminderRun, at time.Time) {
+		for range delivery.LongRunningJobMaxRemindersPerStretch {
+			at = at.Add(delivery.LongRunningJobSilenceInterval)
+			if !reminders.Fire(at).Fired {
+				t.Fatalf("no reminder for %s at %v", jobID, at)
+			}
 		}
+	}) {
+		t.Fatalf("precondition: job %s is not running", jobID)
 	}
 }
 
@@ -254,9 +249,9 @@ func TestGoalHoldGateMatrix(t *testing.T) {
 				s, _ := newBackgroundHoldSession(t, "job_stopping")
 				exhaustSilenceReminders(t, s, "job_stopping")
 				seedProgressWatchState(t, s, "job_stopping", true, 0)
-				s.jobManager.mu.Lock()
-				s.jobManager.runs.Get("job_stopping").StopStatus = jobstore.StatusCancelled
-				s.jobManager.mu.Unlock()
+				s.jobManager.TestMutateRun("job_stopping", func(run *job.Run) {
+					run.StopStatus = jobstore.StatusCancelled
+				})
 				return s
 			},
 			wantSupervised: func() *bool { b := true; return &b }(),
@@ -314,7 +309,7 @@ func TestGoalHoldGateMatrix(t *testing.T) {
 			sess := tc.setup(t)
 			defer sess.Close()
 			if tc.wantSupervised != nil {
-				if got := sess.jobManager.hasSupervisedRunningJobs(); got != *tc.wantSupervised {
+				if got := sess.jobManager.HasSupervisedRunningJobs(); got != *tc.wantSupervised {
 					t.Fatalf("hasSupervisedRunningJobs() = %v, want %v", got, *tc.wantSupervised)
 				}
 			}
@@ -352,13 +347,7 @@ func TestGoalHoldGateMatrix(t *testing.T) {
 func seedProgressWatchState(t *testing.T, sess *Session, jobID string, tickFired bool, lastTickOutputBytes int64) {
 	t.Helper()
 	jm := sess.jobManager
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	cfg := &watchConfig{target: jobID, progressIntervalMS: 120000}
-	if tickFired {
-		cfg.clock.RecordTick(watch.TickDecision{Fire: true}, time.Time{}, lastTickOutputBytes)
-	}
-	jm.watches.Put(watchKey{VisibleSessionID: sess.ID(), Target: jobID}, cfg)
+	jm.TestSeedProgressWatch(jobID, 120000, tickFired, lastTickOutputBytes)
 }
 
 func seedJobOutputBytes(t *testing.T, sess *Session, jobID string, n int) {
@@ -371,14 +360,11 @@ func seedJobOutputBytes(t *testing.T, sess *Session, jobID string, n int) {
 	if _, err := output.Append(bytes.Repeat([]byte("x"), n)); err != nil {
 		t.Fatalf("append %d bytes to %s: %v", n, jobID, err)
 	}
-	jm.mu.Lock()
-	run := jm.runs.Get(jobID)
-	if run == nil {
-		jm.mu.Unlock()
+	if !jm.TestMutateRun(jobID, func(run *job.Run) {
+		run.Output = output
+	}) {
 		t.Fatalf("precondition: job %s is not running", jobID)
 	}
-	run.Output = output
-	jm.mu.Unlock()
 }
 
 // --- Idle settle consumes or releases the hold ---
@@ -718,9 +704,7 @@ func TestGoalHoldInterleavedNotificationQuietYieldDropsDeferredContinuation(t *t
 			t.Fatalf("kicks = %d, want 0 while job_verify runs", *kicks)
 		}
 
-		sess.jobManager.mu.Lock()
-		sess.jobManager.runs.Remove("job_verify")
-		sess.jobManager.mu.Unlock()
+		sess.jobManager.TestRemoveRun("job_verify")
 
 		if _, err := sess.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
 			t.Fatalf("empty notification wake after drain: %v", err)

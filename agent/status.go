@@ -17,7 +17,6 @@ import (
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
@@ -395,7 +394,7 @@ func (s *Session) DetailedStatus() DetailedStatus {
 
 	// Jobs.
 	if s.jobManager != nil {
-		ds.Jobs = projectJobStatusInfos(s.jobManager.listing().StatusJobs())
+		ds.Jobs = projectJobStatusInfos(s.jobManager.Listing().StatusJobs())
 		// This manager's own rows only. Aggregating descendants here would reach
 		// into other sessions' job-manager locks from inside the envelope-sampling
 		// surface, which the sampling contract forbids (session_envelope_sampling.go:
@@ -406,7 +405,7 @@ func (s *Session) DetailedStatus() DetailedStatus {
 		// path instead (Session.LiveWatchRowsForSessions), which runs off the bridge
 		// and merges onto each row; this envelope facet carries what the session
 		// itself owns.
-		ds.Watches = formatWatchStatuses(s.jobManager.visibleWatchConfigSnapshots(s.ID()))
+		ds.Watches = formatWatchStatuses(s.jobManager.VisibleWatchConfigSnapshots(s.ID()))
 	}
 	if s.delegateController != nil {
 		ds.Delegates = s.delegateController.sessionSubtreeStatuses(now, s.ID())
@@ -683,23 +682,6 @@ func delegateUpdatedDataFromStatus(info DelegateStatusInfo) events.DelegateUpdat
 		}
 	}
 	return out
-}
-
-// observeRunningJob reads the activity fields and output length together.
-// A run before its durable start is not observable.
-func (jm *jobManager) observeRunningJob(jobID, ownerRef string) (appwire.JobActivityJob, bool) {
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	run := jm.runs.Get(jobID)
-	if run == nil || !run.DurableStarted {
-		return appwire.JobActivityJob{}, false
-	}
-	row := jobview.ActivityJob(run.Rec, ownerRef)
-	if run.Output != nil {
-		row.OutputBytes = run.Output.Len()
-		row.HasOutput = row.OutputBytes > 0 || row.HasOutput
-	}
-	return row, true
 }
 
 func projectJobStatusInfos(records []*jobstore.JobRecord) []JobStatusInfo {

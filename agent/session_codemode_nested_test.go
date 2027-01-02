@@ -11,6 +11,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"slices"
 	"strings"
 	"sync"
@@ -363,7 +364,7 @@ func TestNestedJobWatchRejectsHubOnOrdinarySession(t *testing.T) {
 	if !observedHub || !errors.Is(observedErr, errHubWatchUnavailable) {
 		t.Fatalf("dispatch prevalidation observed hub=%v error=%v, want errHubWatchUnavailable", observedHub, observedErr)
 	}
-	if got := sess.jobManager.watchCount(); got != 0 {
+	if got := sess.jobManager.WatchCount(); got != 0 {
 		t.Fatalf("nested hub watch installed %d watch(es)", got)
 	}
 }
@@ -832,7 +833,7 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 
 		// 3. A 500-byte write_file call must preserve complete, valid JSON in the watch
 		// frame's arguments_json (using the 1,024-char watch bound, not the 256-byte evidence preview).
-		if _, err := sess.jobManager.configureWatch(watch.Request{
+		if _, err := sess.jobManager.ConfigureWatch(watch.Request{
 			Operation:   "create",
 			Source:      "self",
 			Target:      "self",
@@ -860,11 +861,12 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 		if len(writeOut.Record.ArgsPreview) > schema.MaxCodeCallArgsPreviewBytes {
 			t.Fatalf("CodeToolCallRecord.ArgsPreview len=%d, want <= %d", len(writeOut.Record.ArgsPreview), schema.MaxCodeCallArgsPreviewBytes)
 		}
-		pendingSends := sess.jobManager.pendingWatchSendDeliveries()
+		pendingSends := sess.jobManager.PendingWatchSendDeliveries()
+		watches := sess.jobManager.TestSnapshot().Watches
 		var renderedFrame string
 		for _, p := range pendingSends {
-			if p.cfg.eventFilter != nil && p.cfg.eventFilter.ToolName == "write_file" {
-				renderedFrame = sess.jobManager.renderWatchSendFrame(p.cfg, p.state)
+			if snap := watches[p.State.Key.WatchID]; snap.EventFilter != nil && snap.EventFilter.ToolName == "write_file" {
+				renderedFrame = p.State.Frame
 				break
 			}
 		}
@@ -2420,7 +2422,7 @@ func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
 	t.Run("nested foreground tools.shell with timeout_ms > 10m waits for runtime deadline instead of auto-backgrounding", func(t *testing.T) {
 		jm := newTestJM(t)
 		clk := agenttest.NewFakeClock()
-		jm.clock = clk
+		jm.SetTestHooks(jobmgr.TestHooks{Clock: clk})
 		se := newSignalCompletesStreamingExecutor()
 		t.Cleanup(func() { se.once.Do(func() { close(se.done) }) })
 

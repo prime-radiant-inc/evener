@@ -562,7 +562,7 @@ func (s *Session) announceFailClosedOn(bound context.Context) {
 		return
 	}
 	if s.jobManager != nil {
-		s.jobManager.onSessionEventContext(bound, ev)
+		s.jobManager.OnSessionEventContext(bound, ev)
 	}
 }
 

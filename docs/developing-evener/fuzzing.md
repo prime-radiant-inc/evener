@@ -319,7 +319,7 @@ The family, by file and function:
 
 | File | Function |
 | --- | --- |
-| `agent/watch_seqfuzz_test.go` | `TestWatchSeqFuzz` |
+| `agent/internal/supervision/jobmgr/watch_seqfuzz_test.go` | `TestWatchSeqFuzz` |
 | `agent/lifecycle_seqfuzz_test.go` | `TestLifecycleSeqFuzz` |
 | `agent/registry_schemafuzz_test.go` | `TestToolArgsSchemaFuzz` |
 | `agent/internal/contextmgr/fuzz_test.go` | `TestCompactionSeqFuzz` |

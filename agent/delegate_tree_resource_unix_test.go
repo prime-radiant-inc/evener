@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"reflect"
 	"strings"
 	"syscall"
@@ -64,7 +65,7 @@ func TestDelegateReadOnly_FileBytesAndMetadataRemainUnchanged(t *testing.T) {
 func TestDelegateReadOnly_NoSessionProviderOrWritableOpen(t *testing.T) {
 	stateDir := t.TempDir()
 	sessionID := identifier.MustNewSessionID()
-	path := filepath.Join(jobsDir(stateDir, sessionID), "jobs.jsonl")
+	path := filepath.Join(jobmgr.JobsDir(stateDir, sessionID), "jobs.jsonl")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +85,7 @@ func TestDelegateReadOnly_NoSessionProviderOrWritableOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	outputPath := filepath.Join(jobsDir(stateDir, sessionID), "jobs", "job_readonly.log")
+	outputPath := filepath.Join(jobmgr.JobsDir(stateDir, sessionID), "jobs", "job_readonly.log")
 	if err := os.MkdirAll(filepath.Dir(outputPath), 0o700); err != nil {
 		t.Fatal(err)
 	}

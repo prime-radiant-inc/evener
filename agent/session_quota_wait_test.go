@@ -637,13 +637,9 @@ func TestStoppingAQuotaWaitingDelegateIsAnOrdinaryStop(t *testing.T) {
 	})
 	jm := sub.sess.jobManager
 	running := &jobstore.JobRecord{JobID: "job_descendant", Type: jobstore.JobShell, Status: jobstore.StatusRunning, Background: true, OwnerSessionID: sub.sess.ID()}
-	jm.mu.Lock()
-	jm.runs.Put(&job.Run{Rec: running})
-	jm.mu.Unlock()
+	jm.TestStageRun(&job.Run{Rec: running})
 	t.Cleanup(func() {
-		jm.mu.Lock()
-		jm.runs.Remove(running.JobID)
-		jm.mu.Unlock()
+		jm.TestRemoveRun(running.JobID)
 	})
 
 	if _, err := jobStopTool(context.Background(), root, map[string]any{"job_id": delegateID}, jobToolResultDefaultMaxChar); err != nil {
@@ -656,7 +652,7 @@ func TestStoppingAQuotaWaitingDelegateIsAnOrdinaryStop(t *testing.T) {
 	if !errors.Is(runErr, context.Canceled) || fatal || delegateFatalRun(runErr) {
 		t.Fatalf("stopped quota-waiting delegate: fatal-gated=%t err=%v, want a nonfatal cancellation", fatal, runErr)
 	}
-	survivedRun, _, _ := jm.recordForRead(running.JobID)
+	survivedRun, _, _ := jm.RecordForRead(running.JobID)
 	survived := survivedRun != nil
 	if !survived {
 		t.Fatal("stopping the waiting delegate stopped a job it owned, as a fatal run would")
@@ -677,13 +673,9 @@ func TestDelegateFinalizationTurnWaitsForQuota(t *testing.T) {
 	// A job the delegate owns runs past its turn, holding the drain open.
 	jm := s.jobManager
 	running := &jobstore.JobRecord{JobID: "job_owned", Type: jobstore.JobShell, Status: jobstore.StatusRunning, Background: true, OwnerSessionID: s.ID()}
-	jm.mu.Lock()
-	jm.runs.Put(&job.Run{Rec: running})
-	jm.mu.Unlock()
+	jm.TestStageRun(&job.Run{Rec: running})
 	t.Cleanup(func() {
-		jm.mu.Lock()
-		jm.runs.Remove(running.JobID)
-		jm.mu.Unlock()
+		jm.TestRemoveRun(running.JobID)
 	})
 
 	// The sub drives sub.run directly on its own session, as the cancel tests
@@ -706,9 +698,7 @@ func TestDelegateFinalizationTurnWaitsForQuota(t *testing.T) {
 	// armFinalizedJob uses: a drain pass that lands between the two must see
 	// the pending notification, never neither signal.
 	enqueueCompletedJobNotification(t, s, "job_owned_done")
-	jm.mu.Lock()
-	jm.runs.Remove(running.JobID)
-	jm.mu.Unlock()
+	jm.TestRemoveRun(running.JobID)
 	s.notify()
 	testwait.Until(t, "the finalization turn waits for quota", func() bool {
 		select {
@@ -1018,13 +1008,9 @@ func waitingDrive(t *testing.T, adapter *streamingAdapter) (*Session, *agenttest
 	testwait.Until(t, "the delegate's first run finishes", func() bool { return subagentDone(sub) })
 	jm := sub.sess.jobManager
 	owned := &jobstore.JobRecord{JobID: "job_owned_by_driven", Type: jobstore.JobShell, Status: jobstore.StatusRunning, Background: true, OwnerSessionID: sub.sess.ID()}
-	jm.mu.Lock()
-	jm.runs.Put(&job.Run{Rec: owned})
-	jm.mu.Unlock()
+	jm.TestStageRun(&job.Run{Rec: owned})
 	t.Cleanup(func() {
-		jm.mu.Lock()
-		jm.runs.Remove(owned.JobID)
-		jm.mu.Unlock()
+		jm.TestRemoveRun(owned.JobID)
 	})
 	enqueueCompletedJobNotification(t, sub.sess, "job_for_drive")
 	if !root.driveSubagentNotificationTurn(sub) {
@@ -1077,7 +1063,7 @@ func TestStoppingADelegateWhoseDriveWaitsForQuota(t *testing.T) {
 				t.Fatal("stopping the waiting drive gated the delegate as fatally failed")
 			}
 			jm := sub.sess.jobManager
-			survivedRun, _, _ := jm.recordForRead(owned.JobID)
+			survivedRun, _, _ := jm.RecordForRead(owned.JobID)
 			survived := survivedRun != nil
 			if !survived {
 				t.Fatal("stopping the waiting drive stopped the work the delegate owns")

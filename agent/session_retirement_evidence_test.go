@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"reflect"
 	"slices"
 	"sync"
@@ -735,17 +736,17 @@ func TestRetirementSafetyShellRecordLifecycle(t *testing.T) {
 	root := newQueuePersistTestSession(t, t.TempDir())
 	defer root.Close()
 	c := retirementEvidenceController(t, root)
-	rec, err := root.jobManager.createShell(createShellOpts{Command: "fixture-owned"})
+	rec, err := createTestShell(root.jobManager, createShellOpts{Command: "fixture-owned"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertRetirementEvidenceBlocked(t, c, "job")
 	// This is the owner's terminal-read settlement path: a result consumed
 	// synchronously owes no asynchronous completion notification.
-	if err := root.jobManager.finalizeKeptSync(runningJobByID(t, root.jobManager, rec.JobID), jobstore.StatusCompleted, "", nil); err != nil {
+	if err := root.jobManager.FinalizeKeptSync(runningJobByID(t, root.jobManager, rec.JobID), jobstore.StatusCompleted, "", nil); err != nil {
 		t.Fatal(err)
 	}
-	stored, err := root.jobManager.loadStoredJob(rec.JobID)
+	stored, err := root.jobManager.LoadStoredJob(rec.JobID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -784,7 +785,7 @@ func TestRetirementWatchActiveRegistration(t *testing.T) {
 						}
 					}()
 				}
-				registered, err := root.jobManager.configureWatch(a)
+				registered, err := root.jobManager.ConfigureWatch(a)
 				if claimFirst {
 					if !errors.Is(err, ErrRetirementUnavailable) {
 						t.Fatalf("watch admitted behind claim: %+v %v", registered, err)
@@ -795,7 +796,7 @@ func TestRetirementWatchActiveRegistration(t *testing.T) {
 					t.Fatal(err)
 				}
 				assertRetirementEvidenceBlocked(t, c, "watch")
-				if _, err := root.jobManager.clearWatchByID(registered.WatchID); err != nil {
+				if _, err := root.jobManager.ClearWatchByID(registered.WatchID); err != nil {
 					t.Fatal(err)
 				}
 				assertRetirementEvidenceEligible(t, c)
@@ -941,18 +942,15 @@ func TestRetirementWatchFiredOneShot(t *testing.T) {
 			adapter := newFakeAdapter("openai", func(llm.Request) llm.Response { return agenttest.FinalResponse("timer acknowledged") })
 			root := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), clock: clk}), withAdapter(adapter))
 			c := retirementEvidenceController(t, root)
-			registered, err := root.jobManager.configureWatch(watch.Request{Target: "caller", Source: "self", AfterSeconds: 60, Note: "original-timer-note"})
+			registered, err := root.jobManager.ConfigureWatch(watch.Request{Target: "caller", Source: "self", AfterSeconds: 60, Note: "original-timer-note"})
 			if err != nil {
 				t.Fatal(err)
 			}
 			jm := root.jobManager
-			jm.mu.Lock()
-			key, cfg, ok := jm.watchConfigByIDLocked(registered.WatchID)
-			jm.mu.Unlock()
-			if !ok {
+			if _, ok := jm.TestSnapshot().Watches[registered.WatchID]; !ok {
 				t.Fatal("timer not registered")
 			}
-			before, err := jm.store.LoadWatches()
+			before, err := jm.Store().LoadWatches()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -963,10 +961,13 @@ func TestRetirementWatchFiredOneShot(t *testing.T) {
 				root.SetNotifyFunc(func() { close(entered); <-resume })
 			}
 			done := make(chan bool, 1)
-			go func() { done <- jm.fireProgressTick(key, cfg) }()
+			go func() {
+				keep, _ := jm.TestFireProgressTick(registered.WatchID)
+				done <- keep
+			}()
 			if paused {
 				<-entered
-				snapshot, _ := jm.observeWatchByID(registered.WatchID)
+				snapshot, _ := jm.ObserveWatchByID(registered.WatchID)
 				live := snapshot != nil
 				claim, state, err := c.TryClaim(true)
 				close(resume)
@@ -1000,7 +1001,7 @@ func TestRetirementWatchFiredOneShot(t *testing.T) {
 			if !unchanged {
 				t.Fatal("claim changed original pending timer source")
 			}
-			after, err := jm.store.LoadWatches()
+			after, err := jm.Store().LoadWatches()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1027,18 +1028,18 @@ func TestRetirementWatchTerminalPendingSend(t *testing.T) {
 	root := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir()}), withAdapter(adapter))
 	c := retirementEvidenceController(t, root)
 	jm := root.jobManager
-	rec, err := jm.createShell(createShellOpts{Command: "original-watched-shell"})
+	rec, err := createTestShell(jm, createShellOpts{Command: "original-watched-shell"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	registered, err := jm.configureWatch(watch.Request{Target: rec.JobID, Source: rec.JobID, OutputMatch: "never-seen", Note: "original-send-message", Send: &watch.Send{To: "caller"}})
+	registered, err := jm.ConfigureWatch(watch.Request{Target: rec.JobID, Source: rec.JobID, OutputMatch: "never-seen", Note: "original-send-message", Send: &watch.Send{To: "caller"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := jm.finalize(rec.JobID, jobstore.StatusCompleted, "fixture-settled", nil); err != nil {
+	if err := jm.Finalize(rec.JobID, jobstore.StatusCompleted, "fixture-settled", nil); err != nil {
 		t.Fatal(err)
 	}
-	original, err := jm.store.LoadWatchSends()
+	original, err := jm.Store().LoadWatchSends()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1052,13 +1053,13 @@ func TestRetirementWatchTerminalPendingSend(t *testing.T) {
 	if source.Key.WatchID != registered.WatchID || source.DeliveryID == "" || source.Key.WatchGeneration == "" {
 		t.Fatalf("missing source identity: %+v", source)
 	}
-	snapshot, _ := jm.observeWatchByID(registered.WatchID)
+	snapshot, _ := jm.ObserveWatchByID(registered.WatchID)
 	live := snapshot != nil
 	if live {
 		t.Fatal("terminal watch still live")
 	}
 	assertRetirementEvidenceBlocked(t, c, "watch")
-	after, err := jm.store.LoadWatchSends()
+	after, err := jm.Store().LoadWatchSends()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1071,7 +1072,7 @@ func TestRetirementWatchTerminalPendingSend(t *testing.T) {
 	if !requestsContain(adapter.Requests(), source.DeliveryID, "original-send-message") {
 		t.Fatal("original pending send never reached provider")
 	}
-	after, err = jm.store.LoadWatchSends()
+	after, err = jm.Store().LoadWatchSends()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1088,14 +1089,14 @@ func TestRetirementSafetyUnreadableJobEvidence(t *testing.T) {
 			root := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir()}))
 			c := retirementEvidenceController(t, root)
 			jm := root.jobManager
-			rec, err := jm.createShell(createShellOpts{Command: "original-terminal-source"})
+			rec, err := createTestShell(jm, createShellOpts{Command: "original-terminal-source"})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := jm.finalizeKeptSync(runningJobByID(t, jm, rec.JobID), jobstore.StatusCompleted, "", nil); err != nil {
+			if err := jm.FinalizeKeptSync(runningJobByID(t, jm, rec.JobID), jobstore.StatusCompleted, "", nil); err != nil {
 				t.Fatal(err)
 			}
-			path := filepath.Join(jm.dir, "jobs.jsonl")
+			path := filepath.Join(jm.Dir(), "jobs.jsonl")
 			original, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)
@@ -1176,14 +1177,14 @@ func TestRetirementSafetyDurableShellNotification(t *testing.T) {
 	root := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), clock: clk}), withAdapter(adapter))
 	c := retirementEvidenceController(t, root)
 	jm := root.jobManager
-	rec, err := jm.createShell(createShellOpts{Command: "original-durable-shell"})
+	rec, err := createTestShell(jm, createShellOpts{Command: "original-durable-shell"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := jm.finalize(rec.JobID, jobstore.StatusCompleted, "fixture-settled", nil); err != nil {
+	if err := jm.Finalize(rec.JobID, jobstore.StatusCompleted, "fixture-settled", nil); err != nil {
 		t.Fatal(err)
 	}
-	before, err := jm.loadStoredJob(rec.JobID)
+	before, err := jm.LoadStoredJob(rec.JobID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1197,7 +1198,7 @@ func TestRetirementSafetyDurableShellNotification(t *testing.T) {
 		t.Fatalf("source batch missing: %+v", batch)
 	}
 	claim, state, claimErr := c.TryClaim(true)
-	after, err := jm.loadStoredJob(rec.JobID)
+	after, err := jm.LoadStoredJob(rec.JobID)
 	if claim != nil {
 		if err := c.Abort(claim, ""); err != nil {
 			t.Fatal(err)
@@ -1213,7 +1214,7 @@ func TestRetirementSafetyDurableShellNotification(t *testing.T) {
 	if _, err := root.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatal(err)
 	}
-	settled, err := jm.loadStoredJob(rec.JobID)
+	settled, err := jm.LoadStoredJob(rec.JobID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1391,7 +1392,7 @@ func TestRetirementSafetyColdJobEvidence(t *testing.T) {
 		t.Fatal("real reclamation did not make delegate cold")
 	}
 	assertRetirementEvidenceEligible(t, c)
-	path := filepath.Join(jobsDir(root.stateDir, d.ChildSessionID), "jobs.jsonl")
+	path := filepath.Join(jobmgr.JobsDir(root.stateDir, d.ChildSessionID), "jobs.jsonl")
 	original, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -1432,22 +1433,18 @@ func TestRetirementEvidenceStableWatchSettlementPending(t *testing.T) {
 	fixture := newStableWatchRuntimeFixture(t, fs)
 	old, _, originalAppend := seedSupersededStableWatchAckFailure(t, fixture, fs)
 	jm := fixture.sourceJM
-	receiptHeld := jm.stableWatchReceipt(old.DeliveryID) != nil
-	jm.mu.Lock()
-	retryHeld := jm.watchSends.HasRetry(old.DeliveryID)
-	jm.mu.Unlock()
+	receiptHeld := jm.TestHasStableWatchReceipt(old.DeliveryID)
+	retryHeld, _, _ := jm.TestWatchSendStatus(old.DeliveryID)
 	if !receiptHeld || !retryHeld {
 		t.Fatalf("superseded acknowledgement failure did not retain receipt and retry: receipt=%v retry=%v", receiptHeld, retryHeld)
 	}
-	cfg := fixture.onlyWatchConfig(t)
-	if _, err := jm.clearWatchByIDMatching(cfg.watchID, func(*watchConfig) bool { return true }, true); err != nil {
+	cfg := fixture.onlyWatchID(t)
+	if _, err := jm.TestClearWatchByIDKeepSettlement(cfg, true); err != nil {
 		t.Fatalf("clear watch: %v", err)
 	}
-	residual := len(jm.watchStatusSnapshots()) != 0 || jm.hasRuntimeObligations()
-	jm.mu.Lock()
-	stillRetrying := jm.watchSends.HasRetry(old.DeliveryID)
-	stillReceipt := jm.watchSends.HasReceipts()
-	jm.mu.Unlock()
+	residual := len(jm.WatchStatusSnapshots()) != 0 || jm.HasRuntimeObligations()
+	stillRetrying, _, _ := jm.TestWatchSendStatus(old.DeliveryID)
+	stillReceipt := jm.TestSnapshot().HasReceipts
 	if residual {
 		t.Fatal("cleared watch left live, terminal, or running projections that mask settlement evidence")
 	}
@@ -1463,17 +1460,15 @@ func TestRetirementEvidenceStableWatchSettlementPending(t *testing.T) {
 	}
 	// Real settlement: the original acknowledgement append succeeds now, the
 	// exact retry and receipt are consumed, and evidence goes quiet.
-	jm.appendEvent = originalAppend
-	settled, err := jm.retryStableWatchSettlements()
+	jm.SetTestHooks(jobmgr.TestHooks{WrapAppendEvent: func(func(jobstore.Event) error) func(jobstore.Event) error { return originalAppend }})
+	settled, err := jm.TestRetryStableWatchSettlements()
 	if err != nil || !settled {
 		t.Fatalf("settle original retry: settled=%v err=%v", settled, err)
 	}
-	if jm.hasPendingStableWatchSettlementRetry() {
+	if jm.HasPendingStableWatchSettlementRetry() {
 		t.Fatal("settled retry still pending")
 	}
-	jm.mu.Lock()
-	receiptsLeft := jm.watchSends.HasReceipts()
-	jm.mu.Unlock()
+	receiptsLeft := jm.TestSnapshot().HasReceipts
 	if receiptsLeft {
 		t.Fatal("settlement left receipts behind")
 	}
@@ -1484,7 +1479,7 @@ func TestRetirementEvidenceStableWatchSettlementPending(t *testing.T) {
 	if len(blockers) != 0 {
 		t.Fatalf("settled watch delivery still blocks: %+v", blockers)
 	}
-	journal, err := jm.store.LoadEvents()
+	journal, err := jm.Store().LoadEvents()
 	if err != nil {
 		t.Fatalf("load source journal: %v", err)
 	}
@@ -1555,14 +1550,14 @@ func TestRetirementSafetyNotificationPinsDelegateResident(t *testing.T) {
 			close(held.release)
 		}
 	}()
-	rec, err := child.jobManager.createShell(createShellOpts{Command: "original-pinned-shell"})
+	rec, err := createTestShell(child.jobManager, createShellOpts{Command: "original-pinned-shell"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := child.jobManager.finalize(rec.JobID, jobstore.StatusCompleted, "pin-fixture-settled", nil); err != nil {
+	if err := child.jobManager.Finalize(rec.JobID, jobstore.StatusCompleted, "pin-fixture-settled", nil); err != nil {
 		t.Fatal(err)
 	}
-	recs, err := child.jobManager.loadStoredJob(rec.JobID)
+	recs, err := child.jobManager.LoadStoredJob(rec.JobID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1644,11 +1639,11 @@ func TestRetirementSafetyDescendantShellResidentRunning(t *testing.T) {
 	if child == nil || child.jobManager == nil {
 		t.Fatal("original idle runtime or its job manager missing")
 	}
-	rec, err := child.jobManager.createShell(createShellOpts{Command: "original-resident-running-shell"})
+	rec, err := createTestShell(child.jobManager, createShellOpts{Command: "original-resident-running-shell"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	runningRun, _, _ := child.jobManager.recordForRead(rec.JobID)
+	runningRun, _, _ := child.jobManager.RecordForRead(rec.JobID)
 	running := runningRun != nil
 	if !running {
 		t.Fatal("original shell not resident-running")
@@ -1691,15 +1686,15 @@ func TestRetirementSafetyColdJobWatchContent(t *testing.T) {
 	if child == nil || child.jobManager == nil {
 		t.Fatal("original idle runtime or its job manager missing")
 	}
-	registered, err := child.jobManager.configureWatch(watch.Request{Target: "caller", Source: "self", RepeatSeconds: 3600, Note: "original-cold-watch"})
+	registered, err := child.jobManager.ConfigureWatch(watch.Request{Target: "caller", Source: "self", RepeatSeconds: 3600, Note: "original-cold-watch"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec, err := child.jobManager.createShell(createShellOpts{Command: "sleep 60", Description: "original-cold-shell"})
+	rec, err := createTestShell(child.jobManager, createShellOpts{Command: "sleep 60", Description: "original-cold-shell"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	watches, err := child.jobManager.store.LoadWatches()
+	watches, err := child.jobManager.Store().LoadWatches()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1707,16 +1702,16 @@ func TestRetirementSafetyColdJobWatchContent(t *testing.T) {
 		t.Fatalf("original watch not durably active: %+v", watches[registered.WatchID])
 	}
 	meta := root1.Meta()
-	journalPath := filepath.Join(jobsDir(dir, d.ChildSessionID), "jobs.jsonl")
+	journalPath := filepath.Join(jobmgr.JobsDir(dir, d.ChildSessionID), "jobs.jsonl")
 
 	// Crash: abandon runtime handles and close stores with no teardown
 	// appends. root1 is intentionally never Close()d — its child teardown
 	// would durably clear the watch and erase the state under test.
-	child.jobManager.abandonRunningJobs()
-	if err := child.jobManager.closeStoreOnly(); err != nil {
+	child.jobManager.AbandonRunningJobs()
+	if err := child.jobManager.CloseStoreOnly(); err != nil {
 		t.Fatal(err)
 	}
-	if err := root1.jobManager.closeStoreOnly(); err != nil {
+	if err := root1.jobManager.CloseStoreOnly(); err != nil {
 		t.Fatal(err)
 	}
 	if err := child.closeAttachedTranscript(); err != nil {
@@ -1829,17 +1824,17 @@ func TestRetirementSafetyColdJobWatchContent(t *testing.T) {
 	if restored == nil || restored.jobManager == nil {
 		t.Fatal("real restoration did not occur")
 	}
-	recs, err := restored.jobManager.loadStoredJob(rec.JobID)
+	recs, err := restored.jobManager.LoadStoredJob(rec.JobID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := recs; got == nil || got.Status != repaired.Status || got.TerminalGen != repaired.TerminalGen {
 		t.Fatalf("restored original shell lost its reconciled identity: got %+v want %+v", got, repaired)
 	}
-	if _, err := restored.jobManager.clearWatchByID(registered.WatchID); err != nil {
+	if _, err := restored.jobManager.ClearWatchByID(registered.WatchID); err != nil {
 		t.Fatal(err)
 	}
-	settled, err := restored.jobManager.store.LoadWatches()
+	settled, err := restored.jobManager.Store().LoadWatches()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2009,21 +2004,14 @@ func TestRetirementWatchFiredRepeating(t *testing.T) {
 	)
 	root := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), clock: clk}), withAdapter(adapter))
 	c := retirementEvidenceController(t, root)
-	registered, err := root.jobManager.configureWatch(watch.Request{Target: "caller", Source: "self", RepeatSeconds: 60, Note: "repeating-timer-note"})
+	registered, err := root.jobManager.ConfigureWatch(watch.Request{Target: "caller", Source: "self", RepeatSeconds: 60, Note: "repeating-timer-note"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	jm := root.jobManager
-	jm.mu.Lock()
-	key, cfg, ok := jm.watchConfigByIDLocked(registered.WatchID)
-	jm.mu.Unlock()
-	if !ok {
-		t.Fatal("timer not registered")
-	}
-
 	// First tick: the fire delivers a non-terminal notification and keeps the
 	// timer armed; both the live registration and the pending frame block.
-	if keep := jm.fireProgressTick(key, cfg); !keep {
+	if keep, ok := jm.TestFireProgressTick(registered.WatchID); !ok || !keep {
 		t.Fatal("repeating tick stopped the timer")
 	}
 	root.pendingJobNotifsMu.Lock()
@@ -2051,7 +2039,7 @@ func TestRetirementWatchFiredRepeating(t *testing.T) {
 
 	// A second tick after settlement proves the timer survived retirement
 	// pressure: it delivers again and stays armed.
-	if keep := jm.fireProgressTick(key, cfg); !keep {
+	if keep, ok := jm.TestFireProgressTick(registered.WatchID); !ok || !keep {
 		t.Fatal("second repeating tick stopped the timer")
 	}
 	root.pendingJobNotifsMu.Lock()
@@ -2067,7 +2055,7 @@ func TestRetirementWatchFiredRepeating(t *testing.T) {
 		t.Fatal("second frame did not settle")
 	}
 	// Clearing through admission removes the last blocker.
-	if _, err := jm.clearWatchByID(registered.WatchID); err != nil {
+	if _, err := jm.ClearWatchByID(registered.WatchID); err != nil {
 		t.Fatal(err)
 	}
 	assertRetirementEvidenceEligible(t, c)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"reflect"
 	"slices"
 	"strings"
@@ -1790,7 +1791,7 @@ func TestDelegateParentPingPongIsMarkedAndStoppedByTheRunawayGuard(t *testing.T)
 	parent := newTestJM(t)
 	const delegateSession = "child-session"
 	var toDelegate []delivery.JobNotification
-	res, err := parent.configureWatch(watch.Request{
+	res, err := parent.ConfigureWatch(watch.Request{
 		Target: "*", Events: []string{"communicate"}, ReceiverSessionID: delegateSession,
 		ReceiverNotify: func(n delivery.JobNotification) { toDelegate = append(toDelegate, n) },
 	})
@@ -1798,17 +1799,15 @@ func TestDelegateParentPingPongIsMarkedAndStoppedByTheRunawayGuard(t *testing.T)
 		t.Fatal(err)
 	}
 	deliveries := func() int {
-		parent.mu.Lock()
-		defer parent.mu.Unlock()
-		_, cfg, _ := parent.watchConfigByIDLocked(res.WatchID)
-		return cfg.accounting.Deliveries()
+		snap := parent.TestSnapshot().Watches[res.WatchID]
+		return snap.Accounting.Deliveries()
 	}
 	var causes delivery.DelegateAttentionCauses
 	var parentTurn *provenance.Causal
 	var marks []int
-	for exchange := range 4 * runawaySelfInfluenceDepth {
+	for exchange := range 4 * jobmgr.RunawaySelfInfluenceDepth {
 		before := deliveries()
-		parent.onSessionEvent(events.SessionEvent{Kind: events.EventCommunicate, SessionID: parent.sessionID, Data: events.CommunicateData{Message: "parent reply"}, Provenance: parentTurn})
+		parent.OnSessionEvent(events.SessionEvent{Kind: events.EventCommunicate, SessionID: parent.SessionID(), Data: events.CommunicateData{Message: "parent reply"}, Provenance: parentTurn})
 		if deliveries() == before {
 			break
 		}
@@ -1822,7 +1821,7 @@ func TestDelegateParentPingPongIsMarkedAndStoppedByTheRunawayGuard(t *testing.T)
 		parentTurn = causes.Union([]string{attentionID})
 		causes.Forget(attentionID)
 	}
-	want := make([]int, runawaySelfInfluenceDepth)
+	want := make([]int, jobmgr.RunawaySelfInfluenceDepth)
 	for i := range want {
 		want[i] = i
 	}
@@ -1838,17 +1837,17 @@ func TestCrossSessionWatchIgnoresItsReceiversOwnEvents(t *testing.T) {
 	jm := newTestJM(t)
 	const receiver = "receiver-session"
 	var woke []delivery.JobNotification
-	if _, err := jm.configureWatch(watch.Request{
+	if _, err := jm.ConfigureWatch(watch.Request{
 		Target: "*", Events: []string{"communicate"}, ReceiverSessionID: receiver,
 		ReceiverNotify: func(n delivery.JobNotification) { woke = append(woke, n) },
 	}); err != nil {
 		t.Fatal(err)
 	}
-	jm.onSessionEvent(events.SessionEvent{Kind: events.EventCommunicate, SessionID: receiver, Data: events.CommunicateData{Message: "own"}})
+	jm.OnSessionEvent(events.SessionEvent{Kind: events.EventCommunicate, SessionID: receiver, Data: events.CommunicateData{Message: "own"}})
 	if len(woke) != 0 {
 		t.Fatalf("the receiver's own event woke it %d times, want never", len(woke))
 	}
-	jm.onSessionEvent(events.SessionEvent{Kind: events.EventCommunicate, SessionID: jm.sessionID, Data: events.CommunicateData{Message: "source"}})
+	jm.OnSessionEvent(events.SessionEvent{Kind: events.EventCommunicate, SessionID: jm.SessionID(), Data: events.CommunicateData{Message: "source"}})
 	if len(woke) != 1 {
 		t.Fatalf("the source's event woke the receiver %d times, want once", len(woke))
 	}
@@ -1864,10 +1863,10 @@ func TestSendWatchFrameMarksAnEventCausedByTheWatchersOwnMessage(t *testing.T) {
 		Events: []string{"communicate"},
 		Send:   &watch.Send{To: watch.Caller},
 	})
-	cause := provenance.WithMessage(nil, jm.sessionID, "delegate:dlg_x/update/1")
-	jm.onSessionEvent(events.SessionEvent{Kind: events.EventCommunicate, SessionID: jm.sessionID, Data: events.CommunicateData{Message: "reply"}, Provenance: cause})
-	pending := jm.pendingWatchSendDeliveries()
-	if len(pending) != 1 || !strings.Contains(pending[0].state.Frame, llm.SystemNotificationOpenTag) {
+	cause := provenance.WithMessage(nil, jm.SessionID(), "delegate:dlg_x/update/1")
+	jm.OnSessionEvent(events.SessionEvent{Kind: events.EventCommunicate, SessionID: jm.SessionID(), Data: events.CommunicateData{Message: "reply"}, Provenance: cause})
+	pending := jm.PendingWatchSendDeliveries()
+	if len(pending) != 1 || !strings.Contains(pending[0].State.Frame, llm.SystemNotificationOpenTag) {
 		t.Fatalf("pending frames = %d, want one marked as caused by the watcher's own message", len(pending))
 	}
 }
@@ -1961,12 +1960,12 @@ func TestParentDelegateExchangesWithTwoUpdatesKeepTheRunawayFuseVisible(t *testi
 		return root.activeCausalProvenance()
 	}
 	var turn *provenance.Causal
-	for i := range runawaySelfInfluenceDepth {
+	for i := range jobmgr.RunawaySelfInfluenceDepth {
 		turn = exchange(turn, i)
 	}
 	depth := provenance.SelfInfluenceDepth(turn, watchID, "", func(string) bool { return true })
-	if depth < runawaySelfInfluenceDepth {
-		t.Fatalf("the parent turn's lineage exposes %d fires of the watch, want %d so the runaway guard trips", depth, runawaySelfInfluenceDepth)
+	if depth < jobmgr.RunawaySelfInfluenceDepth {
+		t.Fatalf("the parent turn's lineage exposes %d fires of the watch, want %d so the runaway guard trips", depth, jobmgr.RunawaySelfInfluenceDepth)
 	}
 }
 
@@ -1978,7 +1977,7 @@ func TestParentDelegateExchangesWithTwoUpdatesKeepTheRunawayFuseVisible(t *testi
 func TestTerminalReportsCarryTheParentLoopToTheRunawayGuard(t *testing.T) {
 	fixture := newColdDelegateFixture(t, "")
 	var causes *delivery.DelegateAttentionCauses
-	const exchanges = 4 * runawaySelfInfluenceDepth
+	const exchanges = 4 * jobmgr.RunawaySelfInfluenceDepth
 	steps := make([]func(llm.Request) llm.Response, 0, 2*exchanges+1)
 	steps = append(steps, func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") })
 	for k := range exchanges {
@@ -2001,7 +2000,7 @@ func TestTerminalReportsCarryTheParentLoopToTheRunawayGuard(t *testing.T) {
 	}
 	var fires []frameFire
 	var res watch.Result
-	res, err := root.jobManager.configureWatch(watch.Request{
+	res, err := root.jobManager.ConfigureWatch(watch.Request{
 		Target:            "*",
 		Events:            []string{"communicate"},
 		ReceiverSessionID: fixture.childID,
@@ -2043,12 +2042,12 @@ func TestTerminalReportsCarryTheParentLoopToTheRunawayGuard(t *testing.T) {
 		root.drivePendingDelegateAttention()
 		waitForStableSupervisionRun(t, root, fixture.childID)
 	}
-	if got := len(fires); got != runawaySelfInfluenceDepth {
-		t.Fatalf("the loop delivered %d fires, want it stopped at the runaway depth %d", got, runawaySelfInfluenceDepth)
+	if got := len(fires); got != jobmgr.RunawaySelfInfluenceDepth {
+		t.Fatalf("the loop delivered %d fires, want it stopped at the runaway depth %d", got, jobmgr.RunawaySelfInfluenceDepth)
 	}
 	// Each notification's lineage carries its own delivery, so a fire
 	// counts itself: exchange k's fire reads depth k+1.
-	want := make([]int, runawaySelfInfluenceDepth)
+	want := make([]int, jobmgr.RunawaySelfInfluenceDepth)
 	for i := range want {
 		want[i] = i + 1
 	}
@@ -2136,12 +2135,12 @@ func TestParentDelegateExchangesWithRepeatedSettledRequestsKeepTheFuseVisible(t 
 		return root.activeCausalProvenance()
 	}
 	var turn *provenance.Causal
-	for i := range runawaySelfInfluenceDepth {
+	for i := range jobmgr.RunawaySelfInfluenceDepth {
 		turn = exchange(turn, i)
 	}
 	depth := provenance.SelfInfluenceDepth(turn, watchID, "", func(string) bool { return true })
-	if depth < runawaySelfInfluenceDepth {
-		t.Fatalf("the parent turn's lineage exposes %d fires of the watch, want %d so the runaway guard trips", depth, runawaySelfInfluenceDepth)
+	if depth < jobmgr.RunawaySelfInfluenceDepth {
+		t.Fatalf("the parent turn's lineage exposes %d fires of the watch, want %d so the runaway guard trips", depth, jobmgr.RunawaySelfInfluenceDepth)
 	}
 }
 

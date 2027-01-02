@@ -2129,13 +2129,13 @@ func TestAskUser_LiveStateAfterObserverYieldMatchesRestore(t *testing.T) {
 	sess.delegateController = fixture.controller
 	sess.delegateRootSessionID = fixture.root.ID()
 	sess.owningDelegateID = "dlg_source"
-	sess.jobManager.watchTree = fixture.controller
+	sess.jobManager.TestSetWatchTree(fixture.controller)
 	fixture.controller.mu.Lock()
 	fixture.controller.live["dlg_source"].bindFixtureRuntime(sess)
 	fixture.controller.mu.Unlock()
 	// Only the replacement controller knows the source's ancestor.
-	sess.jobManager.noteWatchActivity(fixture.source.ID())
-	sess.jobManager.publishWatchActivity()
+	sess.jobManager.TestNoteWatchActivity(fixture.source.ID())
+	sess.jobManager.PublishWatchActivity()
 	requireSessionActivityInvalidation(t, sess.Events(), fixture.root.ID(), fixture.source.ID(), appwire.SessionActivityResourceWatches)
 	if _, err := jobWatchToolWithContext(context.Background(), fixture.root, map[string]any{
 		"operation": "create",
@@ -2168,7 +2168,7 @@ func TestAskUser_LiveStateAfterObserverYieldMatchesRestore(t *testing.T) {
 	if got := sess.State(); got != SessionAwaiting {
 		t.Fatalf("live state after observer yield = %q, want %q", got, SessionAwaiting)
 	}
-	if pending := sess.jobManager.pendingWatchSendDeliveries(); len(pending) != 0 {
+	if pending := sess.jobManager.PendingWatchSendDeliveries(); len(pending) != 0 {
 		t.Fatalf("observer watch remained pending after lifecycle yield: %#v", pending)
 	}
 	attentionIDs, err := fixture.root.pendingDelegateAttentionIDs()

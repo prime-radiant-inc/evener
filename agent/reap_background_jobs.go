@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/job"
@@ -58,7 +59,7 @@ func reapBackgroundJournal(stateDir, sessionID string) int {
 	// damaged journal still states true things in its valid prefix, and a running
 	// background record there names a group to reap. Only a journal with nothing
 	// decodable names none.
-	events, _ := jobstore.ReadEvents(filepath.Join(jobsDir(stateDir, sessionID), "jobs.jsonl"))
+	events, _ := jobstore.ReadEvents(filepath.Join(jobmgr.JobsDir(stateDir, sessionID), "jobs.jsonl"))
 	reaped := 0
 	for _, rec := range jobstore.Fold(events) {
 		if job.ReapBackgroundProcessGroup(rec) {

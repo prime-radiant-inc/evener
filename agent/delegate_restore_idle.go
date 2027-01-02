@@ -138,7 +138,7 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 			parentToolCallID:              descriptor.OriginToolCallID,
 			parentItemID:                  descriptor.OriginItemID,
 			parentDelegateID:              started.lease.delegateID,
-			forwardJobEvent:               s.jobManager.forwardEvent,
+			forwardJobEvent:               s.jobManager.ForwardEvent,
 			descendantEvent:               inherited.descendantEvent,
 			descendantRecorded:            inherited.descendantRecorded,
 			descendantPublication:         inherited.descendantPublication,

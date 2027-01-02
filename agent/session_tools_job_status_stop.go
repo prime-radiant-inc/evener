@@ -36,10 +36,10 @@ func jobStatusTool(s *Session, args map[string]any, maxChars int) (any, error) {
 	if string(rec.Type) == jobstore.DelegateResourceType {
 		return "", fmt.Errorf("legacy_delegate_activation: %s is a retired delegate activation alias; use its stable delegate_id", target)
 	}
-	if live, liveErr := jm.findJobRecord(target); liveErr == nil {
+	if live, liveErr := jm.FindJobRecord(target); liveErr == nil {
 		rec = live
 	}
-	out := jobview.ProjectJobStatus(jm.now(), rec)
+	out := jobview.ProjectJobStatus(jm.Now(), rec)
 	rendered, err := toolexec.MarshalBoundedJSON(out, maxChars)
 	if err != nil {
 		return "", err
@@ -69,61 +69,6 @@ func delegateStatusTool(s *Session, delegateID string, maxChars int) (any, error
 		return "", err
 	}
 	return tool.StateResult{Output: rendered, State: out}, nil
-}
-
-// consumeTerminalJobNotification settles the terminal notification after its
-// job_status result is durable in the session transcript. At that point the
-// caller has learned the job ended, so waking it later to say the same thing is
-// an interruption that carries no news.
-//
-// It is recorded durably as its own state (consumed, not delivered) so the
-// told-the-caller invariant stays true without claiming a notification turn
-// that never happened — evener-doctor can still tell the two apart.
-//
-// Only the OWNER's own reads consume. A parent's forwarded copy of a
-// child-owned pending is a drive signal, not the parent's news to hear:
-// settling it there would silence the child's own undelivered notification.
-//
-// The mark append and the parent forward report distinct errors: a failed mark
-// leaves the record pending and skips wake removal and forwarding; a failed
-// forward leaves the local consumption in place.
-func (jm *jobManager) consumeTerminalJobNotification(readerID string, rec *jobstore.JobRecord) (markErr, forwardErr error) {
-	if jm == nil || rec == nil || rec.TerminalGen == "" {
-		return nil, nil
-	}
-	// not_armed is a terminal job whose notification was never armed: a kept
-	// foreground shell, or one a crash stopped before arming. The caller has
-	// learned it ended either way, so it settles just as a pending one does.
-	if !rec.Status.IsTerminal() || (rec.NotifyState != jobstore.NotifyPending && rec.NotifyState != jobstore.NotifyNotArmed) {
-		return nil, nil
-	}
-	ownerSessionID := rec.OwnerSessionID
-	if ownerSessionID == "" {
-		ownerSessionID = jm.sessionID
-	}
-	if ownerSessionID != readerID {
-		return nil, nil
-	}
-	consumed := jobstore.Event{
-		Kind:        jobstore.EventJobNotificationConsumed,
-		TS:          jm.now(),
-		JobID:       rec.JobID,
-		TerminalGen: rec.TerminalGen,
-	}
-	if err := jm.appendEvent(consumed); err != nil {
-		return err, nil
-	}
-	rec.NotifyState = jobstore.NotifyConsumed
-	if jm.consume != nil {
-		jm.consume(rec.JobID)
-	}
-	// Settle the parent's forwarded COPY too, for the same reason a delivery
-	// does: the copy is only a drive signal, and a signal nobody clears
-	// re-drives forever.
-	if err := jm.forwardSnapshot(consumed); err != nil {
-		return nil, err
-	}
-	return nil, nil
 }
 
 func jobStopTool(ctx context.Context, s *Session, args map[string]any, maxChars int) (any, error) {
@@ -168,7 +113,7 @@ func jobStopTool(ctx context.Context, s *Session, args map[string]any, maxChars 
 		return "", errors.Join(childStopErr, err)
 	}
 	if maxWaitMS > 0 {
-		done := targetJM.waitForJobDone(ctx, target, clampJobBlockTimeout(maxWaitMS))
+		done := targetJM.WaitForJobDone(ctx, target, clampJobBlockTimeout(maxWaitMS))
 		if _, latest, err := s.nestedOrLocalJobManager(target); err == nil {
 			rec = latest
 		}

@@ -50,20 +50,8 @@ func factsOf(s *Session) constructionFacts {
 		cfgMirrorsDrive:     s.cfg.spawn.driveCounter == s.driveCounter,
 		hasActivityClock:    s.jobActivityClock != nil,
 		cfgMirrorsClock:     s.cfg.spawn.jobActivityClock == s.jobActivityClock,
-		parentDelegateID:    jm.parentDelegateID,
-		jobHooks: map[string]bool{
-			"forward":            jm.forward != nil,
-			"enqueue":            jm.enqueue != nil,
-			"consume":            jm.consume != nil,
-			"holdWake":           jm.holdWake != nil,
-			"notifySystem":       jm.notifySystem != nil,
-			"wake":               jm.wake != nil,
-			"emit":               jm.emit != nil,
-			"currentProvenance":  jm.currentProvenance != nil,
-			"clock":              jm.clock != nil,
-			"now":                jm.now != nil,
-			"delegateController": jm.watchTree == tree,
-		},
+		parentDelegateID:    jm.ParentDelegateID(),
+		jobHooks:            jm.TestWiringPresence(tree),
 	}
 }
 
@@ -103,18 +91,18 @@ func TestNewSessionAndRestoreAgreeOnSharedConstruction(t *testing.T) {
 				t.Fatalf("claim %s: %+v, %v", s.ID(), state, err)
 			}
 			request := watch.Request{Target: watch.Caller, Source: "self", Events: []string{"communicate"}}
-			if _, err := s.jobManager.configureWatch(request); !errors.Is(err, ErrRetirementUnavailable) {
+			if _, err := s.jobManager.ConfigureWatch(request); !errors.Is(err, ErrRetirementUnavailable) {
 				t.Fatalf("watch behind claim on %s: %v", s.ID(), err)
 			}
 			if err := c.Abort(claim, ""); err != nil {
 				t.Fatal(err)
 			}
-			registered, err := s.jobManager.configureWatch(request)
+			registered, err := s.jobManager.ConfigureWatch(request)
 			if err != nil {
 				t.Fatal(err)
 			}
 			requireSessionActivityInvalidation(t, s.Events(), s.ID(), s.ID(), appwire.SessionActivityResourceWatches)
-			if _, err := s.jobManager.clearWatchByID(registered.WatchID); err != nil {
+			if _, err := s.jobManager.ClearWatchByID(registered.WatchID); err != nil {
 				t.Fatal(err)
 			}
 			assertRetirementEvidenceEligible(t, c)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"sync"
 
 	"primeradiant.com/evener/agent/events"
@@ -408,7 +409,7 @@ func (s *Session) consumePersistedTerminalJobNotifications(calls []llm.ToolCallD
 			if err != nil {
 				continue
 			}
-			markErr, forwardErr := jm.consumeTerminalJobNotification(s.id, rec)
+			markErr, forwardErr := jm.ConsumeTerminalJobNotification(s.id, rec)
 			if markErr != nil {
 				s.emit(events.WarningData{Message: fmt.Sprintf("job notification consume mark failed: %v", markErr)})
 				continue
@@ -509,7 +510,7 @@ func (s *Session) injectPostToolSteering(ctx context.Context, calls []llm.ToolCa
 		s.removeAllTurnOwnedSteering()
 		return false, err
 	}
-	yieldToObserverCallback := drained.observerHandoff
+	yieldToObserverCallback := drained.ObserverHandoff
 	if hooks, ok := ctx.Value(sessionToolRoundHooksKey{}).(sessionToolRoundHooks); ok && hooks.beforeSteering != nil {
 		hooks.beforeSteering()
 	}
@@ -568,9 +569,9 @@ type sessionToolRoundHooks struct {
 	beforeTaskReminder func()
 }
 
-func (s *Session) drainPostToolWatchSends(ctx context.Context) (watchSendDrainResult, error) {
+func (s *Session) drainPostToolWatchSends(ctx context.Context) (jobmgr.WatchSendDrainResult, error) {
 	if hooks, ok := ctx.Value(sessionToolRoundHooksKey{}).(sessionToolRoundHooks); ok && hooks.drainErr != nil {
-		return watchSendDrainResult{}, hooks.drainErr
+		return jobmgr.WatchSendDrainResult{}, hooks.drainErr
 	}
 	return s.drainPendingWatchSendsReport(ctx)
 }

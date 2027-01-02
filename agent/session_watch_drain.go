@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -19,21 +20,17 @@ import (
 // all-token batch renders and settles in the notification turn; an EMPTY accept
 // hits finishNotificationNoop → finishProcessingAtBoundary → here, so
 // delegate-only wakes deliver with zero model turns.
-type watchSendDrainResult struct {
-	observerHandoff bool
-}
-
 func (s *Session) drainPendingWatchSends(ctx context.Context) error {
 	_, err := s.drainPendingWatchSendsReport(ctx)
 	return err
 }
 
-func (s *Session) drainPendingWatchSendsReport(context.Context) (watchSendDrainResult, error) {
-	var result watchSendDrainResult
+func (s *Session) drainPendingWatchSendsReport(context.Context) (jobmgr.WatchSendDrainResult, error) {
+	var result jobmgr.WatchSendDrainResult
 	var errs []error
 	if s.jobManager != nil {
-		drained, err := s.jobManager.drainWatchSends("")
-		result.observerHandoff = result.observerHandoff || drained.observerHandoff
+		drained, err := s.jobManager.DrainWatchSends("")
+		result.ObserverHandoff = result.ObserverHandoff || drained.ObserverHandoff
 		errs = append(errs, err)
 	}
 	if s.subagents != nil {
@@ -42,8 +39,8 @@ func (s *Session) drainPendingWatchSendsReport(context.Context) (watchSendDrainR
 			if child.jobManager == nil {
 				continue
 			}
-			drained, err := child.jobManager.drainWatchSends(child.id)
-			result.observerHandoff = result.observerHandoff || drained.observerHandoff
+			drained, err := child.jobManager.DrainWatchSends(child.id)
+			result.ObserverHandoff = result.ObserverHandoff || drained.ObserverHandoff
 			errs = append(errs, err)
 		}
 	}
@@ -83,7 +80,7 @@ func (s *Session) driveChildrenWithUndeliveredAttention() {
 		if s.childDriveGated(child.id) {
 			continue
 		}
-		if child.peekNotifications() > 0 || child.jobManager.hasPendingWatchSends() {
+		if child.peekNotifications() > 0 || child.jobManager.HasPendingWatchSends() {
 			if s.driveSubagentNotificationTurn(sub) {
 				// Settle the parent's forwarded drive signal on a successful
 				// handoff so the same stale pending does not re-drive forever; the
@@ -177,62 +174,13 @@ func (s *Session) renderUnreachableChildPendings(live map[string]bool) {
 		return
 	}
 	jm := s.jobManager
-	s.renderUnreachableChildPendingsWithLoaders(live, jm.loadDescendantPendingJobRecords, jm.loadPendingWatchSends)
-}
-
-// owesDescendantNotification reports whether rec is a descendant's finished job
-// whose notification this session can see and nobody has delivered.
-func (jm *jobManager) owesDescendantNotification(rec *jobstore.JobRecord) bool {
-	return rec.OwnerSessionID != "" &&
-		rec.OwnerSessionID != jm.sessionID &&
-		rec.VisibleToSession == jm.sessionID &&
-		rec.TerminalGen != "" &&
-		rec.NotifyState == jobstore.NotifyPending
-}
-
-// loadDescendantPendingJobRecords reads the durable finished jobs whose pending
-// notification this session shows on behalf of a descendant. The caller decides
-// which child sessions are live, resumable, or driven.
-func (jm *jobManager) loadDescendantPendingJobRecords() (map[string]*jobstore.JobRecord, error) {
-	return jm.store.LoadJobsWhere(jm.owesDescendantNotification)
-}
-
-// loadDrivenChildForwardedPendingJobRecords reads the parent's forwarded pending
-// job copies owned by the child just handed a drive turn.
-func (jm *jobManager) loadDrivenChildForwardedPendingJobRecords(childSessionID string) (map[string]*jobstore.JobRecord, error) {
-	return jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool {
-		return rec.OwnerSessionID == childSessionID && jm.owesDescendantNotification(rec)
-	})
-}
-
-// loadPendingWatchSends reads the durable pending watch sends the parent store
-// holds, including forwarded child sends the runtime does not track.
-func (jm *jobManager) loadPendingWatchSends() (jobstore.WatchSendRecord, error) {
-	return jm.store.LoadWatchSends()
-}
-
-// dropUnreachableChildWatchSend journals a forwarded child watch send as
-// dropped with its diagnostic reason and clears its runtime pending copy. It
-// does not enqueue a diagnostic of its own: the caller owns the parent's
-// fallback notice.
-func (jm *jobManager) dropUnreachableChildWatchSend(state jobstore.WatchSendState, diagnosticReason string) error {
-	dropped := state
-	dropped.DiagnosticReason = diagnosticReason
-	if err := jm.appendWatchSendEvents([]jobstore.Event{{
-		Kind:      jobstore.EventWatchSendDropped,
-		TS:        jm.now(),
-		WatchSend: &dropped,
-	}}); err != nil {
-		return err
-	}
-	jm.removeRuntimePendingWatchSend(dropped)
-	return nil
+	s.renderUnreachableChildPendingsWithLoaders(live, jm.LoadDescendantPendingJobRecords, jm.LoadPendingWatchSends)
 }
 
 func (s *Session) renderUnreachableChildPendingsWithLoaders(
 	live map[string]bool,
 	loadJobs func() (map[string]*jobstore.JobRecord, error),
-	loadWatchSends watchSendLoader,
+	loadWatchSends jobmgr.WatchSendLoader,
 ) {
 	jm := s.jobManager
 	recs, err := loadJobs()
@@ -258,7 +206,7 @@ func (s *Session) renderUnreachableChildPendingsWithLoaders(
 		if state == nil ||
 			state.Key.ResolvedSendTo != watch.Caller ||
 			state.Key.VisibleSessionID == "" ||
-			jm.ownsSession(state.Key.VisibleSessionID) {
+			jm.OwnsSession(state.Key.VisibleSessionID) {
 			continue
 		}
 		childSessionID := state.Key.VisibleSessionID
@@ -268,12 +216,12 @@ func (s *Session) renderUnreachableChildPendingsWithLoaders(
 		if s.childResumable(childSessionID) {
 			continue // resumable but idle: left for its own future drive/resume turn
 		}
-		diagnosticReason := delivery.LimitWatchText("child unreachable: "+state.TriggerReason, watchReadErrorMaxChars)
-		if err := jm.dropUnreachableChildWatchSend(*state, diagnosticReason); err != nil {
+		diagnosticReason := delivery.LimitWatchText("child unreachable: "+state.TriggerReason, jobmgr.WatchReadErrorMaxChars)
+		if err := jm.DropUnreachableChildWatchSend(*state, diagnosticReason); err != nil {
 			s.emit(events.WarningData{Message: fmt.Sprintf("watch-send fallback drop failed: %v", err)})
 			continue
 		}
-		n := watchSendDiagnosticNotification(state.Key.WatchID, state.Key.ResolvedWatchedIdentity, diagnosticReason)
+		n := jobmgr.WatchSendDiagnosticNotification(state.Key.WatchID, state.Key.ResolvedWatchedIdentity, diagnosticReason)
 		n.Provenance = provenance.Clone(state.Provenance)
 		s.enqueueJobNotification(n)
 	}
@@ -386,54 +334,13 @@ func (s *Session) settleDrivenChildForwardedPendings(childSessionID string) {
 		return
 	}
 	jm := s.jobManager
-	recs, err := jm.loadDrivenChildForwardedPendingJobRecords(childSessionID)
+	recs, err := jm.LoadDrivenChildForwardedPendingJobRecords(childSessionID)
 	if err != nil {
 		return
 	}
 	for _, rec := range recs {
-		if err := jm.appendJobNotificationDelivered(rec.JobID, rec.TerminalGen); err != nil {
+		if err := jm.AppendJobNotificationDelivered(rec.JobID, rec.TerminalGen); err != nil {
 			s.emit(events.WarningData{Message: fmt.Sprintf("drive settle mark failed: %v", err)})
 		}
 	}
-}
-
-// enqueueOwnCallerWatchSendTokens enqueues this manager's pending caller-targeted
-// watch-send tokens onto its owner's OWN rail. A drive turn launched on the
-// hasPendingWatchSends signal (drive signal b) may have no token queued yet; this
-// puts the caller frames on the rail so they render in the same drive turn. It is
-// caller-only — it does not deliver delegate-targeted observer frames, which the loop
-// boundary handles — so it never duplicates a sidecar delivery.
-func (jm *jobManager) enqueueOwnCallerWatchSendTokens() {
-	if jm == nil || jm.enqueue == nil {
-		return
-	}
-	for _, pending := range jm.pendingWatchSendDeliveries() {
-		if pending.state.Key.ResolvedSendTo != watch.Caller {
-			continue
-		}
-		jm.enqueue(delivery.WatchSendTokenNotification("", pending.state))
-	}
-}
-
-func (jm *jobManager) retryRestoredPendingWatchSends() error {
-	if jm == nil {
-		return nil
-	}
-	deliveries := jm.pendingWatchSendDeliveries()
-	for _, pending := range deliveries {
-		if pending.state.Key.ResolvedSendTo == watch.Caller {
-			if jm.enqueue != nil {
-				jm.enqueue(delivery.WatchSendTokenNotification("", pending.state))
-			}
-			continue
-		}
-		if pending.state.StableReceiver {
-			jm.kick()
-			continue
-		}
-		if err := jm.dropWatchSend(pending.state, pending.cfg, "retired loose watch receiver"); err != nil {
-			return err
-		}
-	}
-	return nil
 }

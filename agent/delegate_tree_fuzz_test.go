@@ -5,6 +5,7 @@ package agent
 import (
 	"fmt"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"reflect"
 	"slices"
 	"sort"
@@ -223,8 +224,8 @@ func FuzzDelegateRestartEquivalence(f *testing.F) {
 		restarting, path := newDelegateControllerTestHarness(t, 4, 2)
 		seedRestartFuzzHistory(t, uninterrupted, program)
 		seedRestartFuzzHistory(t, restarting, program)
-		seedDelegateShellStoreAt(t, filepath.Join(jobsDir(uninterrupted.stateDir, "child-dlg_child"), "jobs.jsonl"))
-		seedDelegateShellStoreAt(t, filepath.Join(jobsDir(restarting.stateDir, "child-dlg_child"), "jobs.jsonl"))
+		seedDelegateShellStoreAt(t, filepath.Join(jobmgr.JobsDir(uninterrupted.stateDir, "child-dlg_child"), "jobs.jsonl"))
+		seedDelegateShellStoreAt(t, filepath.Join(jobmgr.JobsDir(restarting.stateDir, "child-dlg_child"), "jobs.jsonl"))
 
 		// Process-local delivery claims and receipts do not survive a process
 		// boundary. The uninterrupted comparison drops the same evidence while
@@ -245,7 +246,7 @@ func FuzzDelegateRestartEquivalence(f *testing.F) {
 			t.Fatalf("restart constructed runtime/provider state: %#v", restarted.live)
 		}
 		for name, controller := range map[string]*delegateTreeController{"uninterrupted": uninterrupted, "restarted": restarted} {
-			shell, err := collectShellRuntimeLossEvidence(filepath.Join(jobsDir(controller.stateDir, "child-dlg_child"), "jobs.jsonl"))
+			shell, err := collectShellRuntimeLossEvidence(filepath.Join(jobmgr.JobsDir(controller.stateDir, "child-dlg_child"), "jobs.jsonl"))
 			if err != nil {
 				t.Fatalf("%s collect repaired shell: %v", name, err)
 			}

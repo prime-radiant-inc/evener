@@ -86,7 +86,7 @@ jq --arg job "$JOB" '
 
 `parent_delegate_id` should match the delegate. The shell has no shell
 parent, so `parent_job_id` should be empty or absent (`jq` prints
-`null` for a missing field). See `agent/jobs.go#jobManager.bindDelegateParent`.
+`null` for a missing field). See `agent/internal/supervision/jobmgr/manager.go#Manager.BindDelegateParent`.
 
 The parent can discover a forwarded record even if a separate
 [output read](../../docs/internals/job-control.md#reading-job-output)

@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
@@ -198,7 +199,7 @@ func FuzzJobtoolsExec(f *testing.F) {
 				Command:          r.str(),
 				Description:      r.str(),
 			}
-			if err := jm.appendEvent(startEv); err != nil {
+			if err := jm.Store().Append(startEv); err != nil {
 				continue // a marshal/write hiccup on seeding is not the target
 			}
 			seededIDs = append(seededIDs, jobID)
@@ -210,7 +211,7 @@ func FuzzJobtoolsExec(f *testing.F) {
 			// mismatch error.
 			var outBytes int64
 			if out := r.bytesN(96); len(out) > 0 {
-				logPath := filepath.Join(jm.dir, "jobs", jobID+".log")
+				logPath := filepath.Join(jm.Dir(), "jobs", jobID+".log")
 				if os.WriteFile(logPath, out, 0o644) == nil {
 					outBytes = int64(len(out))
 				}
@@ -230,7 +231,7 @@ func FuzzJobtoolsExec(f *testing.F) {
 					OutputBytes: outBytes,
 					TerminalGen: jobstore.NewTerminalGeneration(),
 				}
-				_ = jm.appendEvent(finEv)
+				_ = jm.Store().Append(finEv)
 			}
 		}
 
@@ -254,20 +255,24 @@ func FuzzJobtoolsExec(f *testing.F) {
 
 		// Arm the persist-fault plan on the append seams.
 		plan := &jobtools_faultPlan{plan: r.bytesN(16)}
-		origAppend := jm.appendEvent
-		jm.appendEvent = func(e jobstore.Event) error {
-			if err := plan.trip(); err != nil {
-				return err
-			}
-			return origAppend(e)
-		}
-		origAppends := jm.appendEvents
-		jm.appendEvents = func(es []jobstore.Event) error {
-			if err := plan.trip(); err != nil {
-				return err
-			}
-			return origAppends(es)
-		}
+		jm.SetTestHooks(jobmgr.TestHooks{
+			WrapAppendEvent: func(origAppend func(jobstore.Event) error) func(jobstore.Event) error {
+				return func(e jobstore.Event) error {
+					if err := plan.trip(); err != nil {
+						return err
+					}
+					return origAppend(e)
+				}
+			},
+			WrapAppendEvents: func(origAppends func([]jobstore.Event) error) func([]jobstore.Event) error {
+				return func(es []jobstore.Event) error {
+					if err := plan.trip(); err != nil {
+						return err
+					}
+					return origAppends(es)
+				}
+			},
+		})
 
 		// Never-panic + clean-error + well-formed across the whole family, now
 		// with faults live. A rejected call must return ("", non-nil err).
@@ -562,7 +567,7 @@ func FuzzJobtoolsContractProgram(f *testing.F) {
 		started := agenttest.ClockStart().Add(-2 * time.Second)
 		ended := agenttest.ClockStart().Add(-time.Second)
 		exitCode := r.intn(4)
-		if err := s.jobManager.appendEvents([]jobstore.Event{
+		if err := s.jobManager.Store().AppendBatch([]jobstore.Event{
 			{
 				Kind:             jobstore.EventJobStarted,
 				TS:               started,
@@ -789,7 +794,7 @@ func FuzzJobtoolsLifecycleProgram(f *testing.F) {
 		if result.Watching {
 			t.Fatalf("job_watch clear left watch active: %+v", result)
 		}
-		if got := root.jobManager.watchCount(); got != 0 {
+		if got := root.jobManager.WatchCount(); got != 0 {
 			t.Fatalf("job_watch clear left %d live watches", got)
 		}
 		listedAfterClear := jtlpExecute(t, root, "job_watch", map[string]any{"operation": "list"})
@@ -900,19 +905,19 @@ func jtlpDecodeValue(t *testing.T, value any, out any) {
 
 func jtlpSeedTerminalShell(t *testing.T, s *Session, r *jtlpReader) *jobstore.JobRecord {
 	t.Helper()
-	rec, err := s.jobManager.createShell(createShellOpts{Command: "jtlp shell " + jtlpMessage(r)})
+	rec, err := createTestShell(s.jobManager, createShellOpts{Command: "jtlp shell " + jtlpMessage(r)})
 	if err != nil {
 		t.Fatalf("create shell: %v", err)
 	}
-	run, _, _ := s.jobManager.recordForRead(rec.JobID)
+	run, _, _ := s.jobManager.RecordForRead(rec.JobID)
 	if run == nil || run.Output == nil {
 		t.Fatalf("missing shell runtime for %q", rec.JobID)
 	}
 	output := []byte("first line\nneedle " + jtlpMessage(r) + "\nlast line\n")
-	if _, err := s.jobManager.appendJobOutput(rec.JobID, run.Output, output); err != nil {
+	if _, err := s.jobManager.AppendJobOutput(rec.JobID, run.Output, output); err != nil {
 		t.Fatalf("append shell output: %v", err)
 	}
-	if err := s.jobManager.finalize(rec.JobID, jobstore.StatusCompleted, "jtlp_done", nil); err != nil {
+	if err := s.jobManager.Finalize(rec.JobID, jobstore.StatusCompleted, "jtlp_done", nil); err != nil {
 		t.Fatalf("finalize shell: %v", err)
 	}
 	return rec

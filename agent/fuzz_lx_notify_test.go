@@ -4,6 +4,7 @@ package agent
 
 import (
 	"fmt"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/delivery"
@@ -82,10 +83,10 @@ func FuzzLxClassifyDurableNotifications(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		durableRaw, recs, alreadyInjected := lx_buildDurableInputs(data)
 
-		survivors, injected := delivery.ClassifyDurable[watchSendSettlement](durableRaw, recs, alreadyInjected)
+		survivors, injected := delivery.ClassifyDurable[jobmgr.WatchSendSettlement](durableRaw, recs, alreadyInjected)
 
 		// Determinism: identical snapshots yield identical partitions.
-		s2, i2 := delivery.ClassifyDurable[watchSendSettlement](durableRaw, recs, alreadyInjected)
+		s2, i2 := delivery.ClassifyDurable[jobmgr.WatchSendSettlement](durableRaw, recs, alreadyInjected)
 		if !lx_sameDeliverables(survivors, s2) || !lx_sameDeliverables(injected, i2) {
 			t.Fatalf("delivery.ClassifyDurable nondeterministic")
 		}

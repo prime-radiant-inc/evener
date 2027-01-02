@@ -1061,12 +1061,12 @@ func FuzzShellNotificationRenderProgram(f *testing.F) {
 			content = content[:delivery.TerminalExcerptBytes*2]
 		}
 		jm := newTestJM(t)
-		defer func() { _ = jm.close() }()
-		s := &Session{id: jm.sessionID, jobManager: jm}
+		defer func() { _ = jm.Close() }()
+		s := &Session{id: jm.SessionID(), jobManager: jm}
 
 		code := int(mode%7) - 2
-		jobProv := provenance.WithWatch(nil, "watch-job", "gen", "delivery-job", jm.sessionID, "caller")
-		noteProv := provenance.WithWatch(nil, "watch-note", "gen", "delivery-note", jm.sessionID, "caller")
+		jobProv := provenance.WithWatch(nil, "watch-job", "gen", "delivery-job", jm.SessionID(), "caller")
+		noteProv := provenance.WithWatch(nil, "watch-note", "gen", "delivery-note", jm.SessionID(), "caller")
 		rec := &jobstore.JobRecord{
 			JobID: "job_render", Type: jobstore.JobShell, Status: jobstore.StatusCompleted,
 			Reason: reason, OutputBytes: int64(len(content)),
@@ -1101,7 +1101,7 @@ func FuzzShellNotificationRenderProgram(f *testing.F) {
 		case 4:
 			excerpt = s.terminalNotificationExcerpt(n) // no durable record
 		case 5:
-			running, err := jm.createShell(createShellOpts{Command: "scripted"})
+			running, err := createTestShell(jm, createShellOpts{Command: "scripted"})
 			if err != nil {
 				t.Fatalf("create running shell: %v", err)
 			}

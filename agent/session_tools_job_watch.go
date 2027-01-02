@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
@@ -82,14 +83,14 @@ func jobWatchToolWithContext(ctx context.Context, s *Session, args map[string]an
 				break
 			}
 		}
-		res, err = jm.configureWatch(a)
+		res, err = jm.ConfigureWatch(a)
 	case "clear":
-		local, localErr := jm.hasWatchID(a.WatchID)
+		local, localErr := jm.HasWatchID(a.WatchID)
 		if localErr != nil {
 			return "", localErr
 		}
 		if local {
-			res, err = jm.clearWatchByID(a.WatchID)
+			res, err = jm.ClearWatchByID(a.WatchID)
 			if err == nil {
 				s.cancelHubWatch(a.WatchID)
 			}
@@ -119,14 +120,14 @@ func jobWatchToolWithContext(ctx context.Context, s *Session, args map[string]an
 			if holder == nil {
 				holder = jm
 			}
-			res, err = holder.clearReceiverWatchByID(a.WatchID, receiverSession, receiverDelegate)
+			res, err = holder.ClearReceiverWatchByID(a.WatchID, receiverSession, receiverDelegate)
 			break
 		}
-		res, err = jm.clearWatchByID(a.WatchID)
+		res, err = jm.ClearWatchByID(a.WatchID)
 	case "list":
-		return watch.MarshalListResult(s.watchListToolResultWithDescendantReceivers(jm.watchListToolResult()), maxChars)
+		return watch.MarshalListResult(s.watchListToolResultWithDescendantReceivers(jm.WatchListToolResult()), maxChars)
 	case "inspect":
-		inspect := jm.inspectWatchByID(a.WatchID)
+		inspect := jm.InspectWatchByID(a.WatchID)
 		if watch.InspectFound(inspect) {
 			return watch.MarshalInspectResult(inspect, maxChars)
 		}
@@ -155,7 +156,7 @@ func (s *Session) configureStableWatchOnSource(sourcePublic string, binding dele
 		a.SourceDelegateID = binding.lease.delegateID
 		a.SourceGeneration = binding.lease.generation
 	}
-	return binding.runtime.jobManager.configureWatch(a)
+	return binding.runtime.jobManager.ConfigureWatch(a)
 }
 
 func (s *Session) configureDescendantReceiverWatch(a watch.Request) (watch.Result, bool, error) {
@@ -173,22 +174,22 @@ func (s *Session) configureDescendantReceiverWatch(a watch.Request) (watch.Resul
 	childArgs.ReceiverDelegateID = ""
 	childArgs.ReceiverNotify = s.enqueueJobNotificationAndNotify
 	childArgs.ReceiverHoldWake = s.holdJobNotificationWake
-	res, err := ownerJM.configureWatch(childArgs)
+	res, err := ownerJM.ConfigureWatch(childArgs)
 	return res, true, err
 }
 
 func (s *Session) watchListToolResultWithDescendantReceivers(local watch.ListResult) watch.ListResult {
 	for _, child := range s.watchHolderSessions() {
-		descendant := child.jobManager.watchListToolResultForReceiverShapes(s.ID(), s.owningDelegateID)
+		descendant := child.jobManager.WatchListToolResultForReceiverShapes(s.ID(), s.owningDelegateID)
 		local.Watches = append(local.Watches, descendant.Watches...)
 		local.RecentWatches = append(local.RecentWatches, descendant.RecentWatches...)
 	}
-	return watch.MergeRows(local, watchHistoryCap)
+	return watch.MergeRows(local, jobmgr.WatchHistoryCap)
 }
 
 func (s *Session) inspectDescendantReceiverWatchByID(watchID string) (watch.InspectResult, bool) {
 	for _, child := range s.watchHolderSessions() {
-		if inspect, ok := child.jobManager.inspectReceiverWatchByIDShapes(watchID, s.ID(), s.owningDelegateID); ok {
+		if inspect, ok := child.jobManager.InspectReceiverWatchByIDShapes(watchID, s.ID(), s.owningDelegateID); ok {
 			return inspect, true
 		}
 	}
@@ -198,10 +199,10 @@ func (s *Session) inspectDescendantReceiverWatchByID(watchID string) (watch.Insp
 func (s *Session) clearStableReceiverWatchByID(watchID string) (watch.Result, bool, error) {
 	receiverDelegateID := s.owningDelegateID
 	for _, child := range s.watchHolderSessions() {
-		if _, ok := child.jobManager.inspectReceiverWatchByID(watchID, s.ID(), receiverDelegateID); !ok {
+		if _, ok := child.jobManager.InspectReceiverWatchByID(watchID, s.ID(), receiverDelegateID); !ok {
 			continue
 		}
-		res, err := child.jobManager.clearReceiverWatchByID(watchID, s.ID(), receiverDelegateID)
+		res, err := child.jobManager.ClearReceiverWatchByID(watchID, s.ID(), receiverDelegateID)
 		return res, true, err
 	}
 	return watch.Result{}, false, nil
@@ -215,7 +216,7 @@ func (s *Session) receiverWatchAnywhereByID(watchID string) (receiverSessionID, 
 		return "", "", false
 	}
 	if s.jobManager != nil {
-		if receiverSession, receiverDelegate, ok := s.jobManager.watchReceiverIdentity(watchID); ok {
+		if receiverSession, receiverDelegate, ok := s.jobManager.WatchReceiverIdentity(watchID); ok {
 			return receiverSession, receiverDelegate, true
 		}
 	}
@@ -223,7 +224,7 @@ func (s *Session) receiverWatchAnywhereByID(watchID string) (receiverSessionID, 
 		if holder.jobManager == s.jobManager {
 			continue
 		}
-		if receiverSession, receiverDelegate, ok := holder.jobManager.watchReceiverIdentity(watchID); ok {
+		if receiverSession, receiverDelegate, ok := holder.jobManager.WatchReceiverIdentity(watchID); ok {
 			return receiverSession, receiverDelegate, true
 		}
 	}
@@ -232,11 +233,11 @@ func (s *Session) receiverWatchAnywhereByID(watchID string) (receiverSessionID, 
 
 // jobManagerHoldingWatch returns the manager (of this session or the watch
 // source sessions) that currently holds the watch, or nil when none does.
-func (s *Session) jobManagerHoldingWatch(watchID string) *jobManager {
+func (s *Session) jobManagerHoldingWatch(watchID string) *jobmgr.Manager {
 	if s == nil || watchID == "" {
 		return nil
 	}
-	holders := make([]*jobManager, 0, 2)
+	holders := make([]*jobmgr.Manager, 0, 2)
 	if s.jobManager != nil {
 		holders = append(holders, s.jobManager)
 	}
@@ -246,7 +247,7 @@ func (s *Session) jobManagerHoldingWatch(watchID string) *jobManager {
 		}
 	}
 	for _, holder := range holders {
-		if _, _, found := holder.watchReceiverIdentity(watchID); found {
+		if _, _, found := holder.WatchReceiverIdentity(watchID); found {
 			return holder
 		}
 	}
@@ -298,7 +299,7 @@ func (s *Session) watchHolderSessions() []*Session {
 	addTree(s)
 	// Dedup by manager for the scan: two live sessions can share one manager, and
 	// a per-session scan would double every row.
-	managerSeen := make(map[*jobManager]struct{})
+	managerSeen := make(map[*jobmgr.Manager]struct{})
 	out := make([]*Session, 0, len(sessions))
 	for _, session := range sessions {
 		if session.jobManager == nil {
@@ -345,7 +346,7 @@ func (s *Session) liveWatchesDeliveringToDelegate(delegateID string) []watch.Sum
 	var entries []watch.Summary
 	for _, holder := range s.watchHolderSessions() {
 		for _, key := range receiverKeys {
-			entries = append(entries, holder.jobManager.liveWatchSummariesForReceiver(key.sessionID, key.delegateID)...)
+			entries = append(entries, holder.jobManager.LiveWatchSummariesForReceiver(key.sessionID, key.delegateID)...)
 		}
 	}
 	slices.SortStableFunc(entries, watch.CompareSummaries)

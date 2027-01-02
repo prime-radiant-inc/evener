@@ -24,13 +24,13 @@ func (s *Session) terminalNotificationExcerpt(n delivery.JobNotification) delive
 		return delivery.NotificationExcerpt{}
 	}
 	if rec.Type == jobstore.JobShell {
-		parts, err := jm.readOutputHeadTail(n.JobID, delivery.TerminalShellInlineMaxBytes, delivery.TerminalShellHeadBytes, delivery.TerminalShellTailBytes)
+		parts, err := jm.ReadOutputHeadTail(n.JobID, delivery.TerminalShellInlineMaxBytes, delivery.TerminalShellHeadBytes, delivery.TerminalShellTailBytes)
 		if err != nil {
 			return delivery.NotificationExcerpt{}
 		}
 		return delivery.FormatShellNotificationExcerpt(parts, delivery.NotificationTranscriptRef(n), s.transcriptReader())
 	}
-	excerpt, _, truncated, err := jm.readOutputFromHead(n.JobID, delivery.TerminalExcerptBytes)
+	excerpt, _, truncated, err := jm.ReadOutputFromHead(n.JobID, delivery.TerminalExcerptBytes)
 	if err != nil || excerpt == "" {
 		return delivery.NotificationExcerpt{}
 	}

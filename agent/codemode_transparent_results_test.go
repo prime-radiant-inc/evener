@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"strings"
 	"testing"
 	"time"
@@ -81,7 +82,7 @@ func transparentResultsSeedJob(t *testing.T, sess *Session, owner string, output
 	t.Helper()
 	jobID = identifier.MustNewJobID(owner)
 	stateDir := sess.stateDir
-	store := openJobJournal(t, jobsDir(stateDir, owner))
+	store := openJobJournal(t, jobmgr.JobsDir(stateDir, owner))
 	started := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	appendJobEvent(t, store, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
@@ -92,7 +93,7 @@ func transparentResultsSeedJob(t *testing.T, sess *Session, owner string, output
 		t.Fatalf("close started journal: %v", err)
 	}
 
-	jobsSub := filepath.Join(jobsDir(stateDir, owner), "jobs")
+	jobsSub := filepath.Join(jobmgr.JobsDir(stateDir, owner), "jobs")
 	if err := os.MkdirAll(jobsSub, 0o755); err != nil {
 		t.Fatalf("create jobs dir: %v", err)
 	}
@@ -109,7 +110,7 @@ func transparentResultsSeedJob(t *testing.T, sess *Session, owner string, output
 	}
 
 	finished := started.Add(10 * time.Second)
-	endStore := openJobJournal(t, jobsDir(stateDir, owner))
+	endStore := openJobJournal(t, jobmgr.JobsDir(stateDir, owner))
 	appendJobEvent(t, endStore, jobstore.Event{
 		Kind: jobstore.EventJobFinished, TS: finished, JobID: jobID,
 		Status: jobstore.StatusCompleted, Reason: "exit_zero",
@@ -1045,7 +1046,7 @@ func TestArtifactsLastShellExposesRawOutput(t *testing.T) {
 			t.Fatalf("background shell ToolState missing job_id: err=%v state=%s", err, string(bgRes.ToolState))
 		}
 		testwait.Until(t, "background shell job to complete", func() bool {
-			rec, err := sess.jobManager.findJobRecord(bgState.JobID)
+			rec, err := sess.jobManager.FindJobRecord(bgState.JobID)
 			return err == nil && rec != nil && rec.Status.IsTerminal()
 		})
 
@@ -1125,7 +1126,7 @@ func TestArtifactsLastShellExposesRawOutput(t *testing.T) {
 			t.Fatalf("background shell ToolState missing job_id: err=%v state=%s", err, string(bgRes.ToolState))
 		}
 		testwait.Until(t, "background shell job to complete", func() bool {
-			rec, err := sess.jobManager.findJobRecord(bgState.JobID)
+			rec, err := sess.jobManager.FindJobRecord(bgState.JobID)
 			return err == nil && rec != nil && rec.Status.IsTerminal()
 		})
 

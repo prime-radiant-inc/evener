@@ -615,8 +615,8 @@ func TestSessionEnd_PromptInputExitNeedsAnIdleShutdown(t *testing.T) {
 		promptExit, other, captured := sessionEndReasonProbe(t, func(s *Session) {
 			// A zero grace keeps the close's own wait from spending its window;
 			// the assertion is about the reason sampled before teardown.
-			s.jobManager.closeGrace = 0
-			if _, err := s.jobManager.createShell(createShellOpts{Command: "sleep 30"}); err != nil {
+			s.jobManager.SetCloseGrace(0)
+			if _, err := createTestShell(s.jobManager, createShellOpts{Command: "sleep 30"}); err != nil {
 				t.Fatalf("create running job: %v", err)
 			}
 		})

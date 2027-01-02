@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"strings"
 	"testing"
 
@@ -42,7 +43,7 @@ func TestJobWatchToolConfiguresWatch(t *testing.T) {
 		t.Fatal("background shell returned no job_id")
 	}
 	t.Cleanup(func() {
-		_, _ = s.jobManager.stop(shellOut.JobID)
+		_, _ = s.jobManager.Stop(shellOut.JobID)
 		waitForShellDone(t, s.jobManager, shellOut.JobID)
 	})
 
@@ -63,8 +64,8 @@ func TestJobWatchToolConfiguresWatch(t *testing.T) {
 	if !strings.Contains(watchJSON, `"replaced_existing":false`) {
 		t.Fatalf("job_watch state = %s, want explicit replaced_existing:false", watchJSON)
 	}
-	if s.jobManager.watchCount() != 1 {
-		t.Fatalf("watch count = %d, want 1", s.jobManager.watchCount())
+	if s.jobManager.WatchCount() != 1 {
+		t.Fatalf("watch count = %d, want 1", s.jobManager.WatchCount())
 	}
 }
 
@@ -72,7 +73,7 @@ func TestJobWatchToolTreatsNullOptionalIntegersAsOmitted(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
 
-	rec, err := s.jobManager.createShell(createShellOpts{Command: "sleep 30"})
+	rec, err := createTestShell(s.jobManager, createShellOpts{Command: "sleep 30"})
 	if err != nil {
 		t.Fatalf("create shell: %v", err)
 	}
@@ -121,7 +122,7 @@ func TestJobWatchCreateReturnsIDAndClearUsesIDOnly(t *testing.T) {
 		t.Fatal("background shell returned no job_id")
 	}
 	t.Cleanup(func() {
-		_, _ = s.jobManager.stop(shellOut.JobID)
+		_, _ = s.jobManager.Stop(shellOut.JobID)
 		waitForShellDone(t, s.jobManager, shellOut.JobID)
 	})
 
@@ -168,7 +169,7 @@ func TestJobWatchCreateReturnsIDAndClearUsesIDOnly(t *testing.T) {
 	if cleared.Watching {
 		t.Fatalf("clear result = %+v, want watching=false", cleared)
 	}
-	watches, err := s.jobManager.store.LoadWatches()
+	watches, err := s.jobManager.Store().LoadWatches()
 	if err != nil {
 		t.Fatalf("LoadWatches: %v", err)
 	}
@@ -270,8 +271,8 @@ func TestJobWatchValidationNamesRuleAndFixForBareEventModifiers(t *testing.T) {
 					t.Fatalf("job_watch error = %q, want it to contain %q", res.Output, want)
 				}
 			}
-			if s.jobManager.watchCount() != 0 {
-				t.Fatalf("watch count = %d, want 0", s.jobManager.watchCount())
+			if s.jobManager.WatchCount() != 0 {
+				t.Fatalf("watch count = %d, want 0", s.jobManager.WatchCount())
 			}
 		})
 	}
@@ -309,8 +310,8 @@ func TestJobWatchRejectsRemovedPublicShapes(t *testing.T) {
 			if !strings.Contains(res.Output, tc.want) {
 				t.Fatalf("job_watch error = %q, want %q", res.Output, tc.want)
 			}
-			if s.jobManager.watchCount() != 0 {
-				t.Fatalf("watch count = %d, want 0", s.jobManager.watchCount())
+			if s.jobManager.WatchCount() != 0 {
+				t.Fatalf("watch count = %d, want 0", s.jobManager.WatchCount())
 			}
 		})
 	}
@@ -355,8 +356,8 @@ func TestJobWatchValidationGuidesObserversToParentSource(t *testing.T) {
 			if strings.Contains(res.Output, "send.to") {
 				t.Fatalf("job_watch error leaks removed send.to observer guidance: %q", res.Output)
 			}
-			if s.jobManager.watchCount() != 0 {
-				t.Fatalf("watch count = %d, want 0", s.jobManager.watchCount())
+			if s.jobManager.WatchCount() != 0 {
+				t.Fatalf("watch count = %d, want 0", s.jobManager.WatchCount())
 			}
 		})
 	}
@@ -384,7 +385,7 @@ func TestJobWatchDuplicateCreateReturnsSameIDAndChangedConfigReturnsNewID(t *tes
 		t.Fatal("background shell returned no job_id")
 	}
 	t.Cleanup(func() {
-		_, _ = s.jobManager.stop(shellOut.JobID)
+		_, _ = s.jobManager.Stop(shellOut.JobID)
 		waitForShellDone(t, s.jobManager, shellOut.JobID)
 	})
 
@@ -441,7 +442,7 @@ func TestJobWatchListAndInspectReturnWatchIDs(t *testing.T) {
 		t.Fatalf("unmarshal shell output: %v (output: %s)", err, shellRes.Output)
 	}
 	t.Cleanup(func() {
-		_, _ = s.jobManager.stop(shellOut.JobID)
+		_, _ = s.jobManager.Stop(shellOut.JobID)
 		waitForShellDone(t, s.jobManager, shellOut.JobID)
 	})
 
@@ -533,7 +534,7 @@ func TestJobWatchCanImmediatelyWatchReturnedBackgroundShellJob(t *testing.T) {
 		t.Fatal("background shell returned no job_id")
 	}
 	t.Cleanup(func() {
-		_, _ = s.jobManager.stop(shellOut.JobID)
+		_, _ = s.jobManager.Stop(shellOut.JobID)
 		waitForShellDone(t, s.jobManager, shellOut.JobID)
 	})
 
@@ -556,11 +557,11 @@ func TestJobWatchCanImmediatelyWatchReturnedBackgroundShellJob(t *testing.T) {
 
 	// Inject the token through the full output pipeline so watch matchers fire
 	// deterministically, without relying on the real shell process timing.
-	run, _, _ := s.jobManager.recordForRead(shellOut.JobID)
+	run, _, _ := s.jobManager.RecordForRead(shellOut.JobID)
 	if run == nil {
 		t.Fatalf("job %s is not running after watch install", shellOut.JobID)
 	}
-	if _, err := s.jobManager.appendJobOutput(shellOut.JobID, run.Output, []byte(token+"\n")); err != nil {
+	if _, err := s.jobManager.AppendJobOutput(shellOut.JobID, run.Output, []byte(token+"\n")); err != nil {
 		t.Fatalf("inject token into job output: %v", err)
 	}
 
@@ -609,7 +610,7 @@ func TestJobWatchTerminalOutputMatchCatchupThroughTool(t *testing.T) {
 	// that path and keeps the test focused on §7.1 terminal catch-up.
 	rec := newManualRunningJob(t, s)
 	appendManualJobOutput(s.jobManager, rec.JobID, "already-done\n")
-	if err := s.jobManager.finalize(rec.JobID, jobstore.StatusCompleted, "", nil); err != nil {
+	if err := s.jobManager.Finalize(rec.JobID, jobstore.StatusCompleted, "", nil); err != nil {
 		t.Fatalf("finalize manual job: %v", err)
 	}
 	waitForShellDone(t, s.jobManager, rec.JobID)
@@ -659,7 +660,7 @@ func TestJobWatchTerminalOutputMatchCatchupThroughTool(t *testing.T) {
 	failRec := newManualRunningJob(t, s)
 	appendManualJobOutput(s.jobManager, failRec.JobID, "exit 3\n")
 	failExit := 3
-	if err := s.jobManager.finalize(failRec.JobID, jobstore.StatusCommandExitedNonzero, "exit_nonzero", &failExit); err != nil {
+	if err := s.jobManager.Finalize(failRec.JobID, jobstore.StatusCommandExitedNonzero, "exit_nonzero", &failExit); err != nil {
 		t.Fatalf("finalize manual failed job: %v", err)
 	}
 	waitForShellDone(t, s.jobManager, failRec.JobID)
@@ -689,7 +690,7 @@ func TestJobWatchTerminalOutputMatchCatchupThroughTool(t *testing.T) {
 	// terminal reason must survive the rebuild. Send watches are created at
 	// the manager level — the job_watch tool schema has no send property —
 	// so this arm goes through configureWatch directly.
-	sendRes, sendErr := s.jobManager.configureWatch(watch.Request{
+	sendRes, sendErr := s.jobManager.ConfigureWatch(watch.Request{
 		Target:      failRec.JobID,
 		OutputMatch: "exit 3",
 		Send:        &watch.Send{To: watch.Caller},
@@ -733,7 +734,7 @@ func TestJobWatchTerminalProgressCatchupThroughTool(t *testing.T) {
 			rec := newManualRunningJob(t, s)
 			appendManualJobOutput(s.jobManager, rec.JobID, tc.output)
 			code := tc.exitCode
-			if err := s.jobManager.finalize(rec.JobID, tc.status, tc.reason, &code); err != nil {
+			if err := s.jobManager.Finalize(rec.JobID, tc.status, tc.reason, &code); err != nil {
 				t.Fatalf("finalize manual job: %v", err)
 			}
 			waitForShellDone(t, s.jobManager, rec.JobID)
@@ -775,8 +776,8 @@ func TestJobWatchTerminalProgressCatchupThroughTool(t *testing.T) {
 					t.Fatalf("model output missing %q: %s", token, watchRes.Output)
 				}
 			}
-			if s.jobManager.watchCount() != 0 {
-				t.Fatalf("watch count after catch-up = %d, want 0", s.jobManager.watchCount())
+			if s.jobManager.WatchCount() != 0 {
+				t.Fatalf("watch count after catch-up = %d, want 0", s.jobManager.WatchCount())
 			}
 
 			inspectRes := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
@@ -816,7 +817,7 @@ func TestJobWatchTerminalProgressCatchupThroughTool(t *testing.T) {
 	t.Run("invalid progress_interval_ms rejected on terminal target", func(t *testing.T) {
 		rec := newManualRunningJob(t, s)
 		code := 0
-		if err := s.jobManager.finalize(rec.JobID, jobstore.StatusCompleted, "exit_zero", &code); err != nil {
+		if err := s.jobManager.Finalize(rec.JobID, jobstore.StatusCompleted, "exit_zero", &code); err != nil {
 			t.Fatalf("finalize manual job: %v", err)
 		}
 		waitForShellDone(t, s.jobManager, rec.JobID)
@@ -833,8 +834,8 @@ func TestJobWatchTerminalProgressCatchupThroughTool(t *testing.T) {
 			if !res.IsError {
 				t.Fatalf("args %s succeeded, want error: %s", rawArgs, res.Output)
 			}
-			if s.jobManager.watchCount() != 0 {
-				t.Fatalf("watch count after invalid args = %d, want 0", s.jobManager.watchCount())
+			if s.jobManager.WatchCount() != 0 {
+				t.Fatalf("watch count after invalid args = %d, want 0", s.jobManager.WatchCount())
 			}
 		}
 	})
@@ -843,7 +844,7 @@ func TestJobWatchTerminalProgressCatchupThroughTool(t *testing.T) {
 func TestJobWatchNoConditionErrors(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	rec, err := s.jobManager.createShell(createShellOpts{Command: "sleep 30"})
+	rec, err := createTestShell(s.jobManager, createShellOpts{Command: "sleep 30"})
 	if err != nil {
 		t.Fatalf("create shell: %v", err)
 	}
@@ -878,8 +879,8 @@ func TestJobWatchToolMainAliasTargetFailsTargetNotFound(t *testing.T) {
 	if !strings.Contains(res.Output, "additionalProperties 'target' not allowed") {
 		t.Fatalf("job_watch error = %q, want public target rejection", res.Output)
 	}
-	if s.jobManager.watchCount() != 0 {
-		t.Fatalf("watch count = %d, want 0", s.jobManager.watchCount())
+	if s.jobManager.WatchCount() != 0 {
+		t.Fatalf("watch count = %d, want 0", s.jobManager.WatchCount())
 	}
 }
 
@@ -899,8 +900,8 @@ func TestJobWatchToolWatchedTargetWithoutContextFailsTargetNotFound(t *testing.T
 	if !strings.Contains(res.Output, "additionalProperties 'target' not allowed") {
 		t.Fatalf("job_watch error = %q, want public target rejection", res.Output)
 	}
-	if s.jobManager.watchCount() != 0 {
-		t.Fatalf("watch count = %d, want 0", s.jobManager.watchCount())
+	if s.jobManager.WatchCount() != 0 {
+		t.Fatalf("watch count = %d, want 0", s.jobManager.WatchCount())
 	}
 }
 
@@ -922,8 +923,8 @@ func TestJobWatchToolSendToMainAliasFailsTargetNotFound(t *testing.T) {
 		!strings.Contains(res.Output, "'send'") {
 		t.Fatalf("job_watch error = %q, want public target/send rejection", res.Output)
 	}
-	if s.jobManager.watchCount() != 0 {
-		t.Fatalf("watch count = %d, want 0", s.jobManager.watchCount())
+	if s.jobManager.WatchCount() != 0 {
+		t.Fatalf("watch count = %d, want 0", s.jobManager.WatchCount())
 	}
 }
 
@@ -950,8 +951,8 @@ func TestJobWatchSendToRequired(t *testing.T) {
 			if !strings.Contains(res.Output, "additionalProperties 'send' not allowed") {
 				t.Fatalf("job_watch error = %q, want public send rejection", res.Output)
 			}
-			if s.jobManager.watchCount() != 0 {
-				t.Fatalf("watch count = %d, want 0", s.jobManager.watchCount())
+			if s.jobManager.WatchCount() != 0 {
+				t.Fatalf("watch count = %d, want 0", s.jobManager.WatchCount())
 			}
 		})
 	}
@@ -999,7 +1000,7 @@ func TestTerminalCatchupWatchIDAndInspectHistory(t *testing.T) {
 	s := newSession(t, withConfig(cfg))
 	rec := newManualRunningJob(t, s)
 	appendManualJobOutput(s.jobManager, rec.JobID, "server ready\n")
-	if err := s.jobManager.finalize(rec.JobID, jobstore.StatusCompleted, "", nil); err != nil {
+	if err := s.jobManager.Finalize(rec.JobID, jobstore.StatusCompleted, "", nil); err != nil {
 		t.Fatalf("finalize manual job: %v", err)
 	}
 	waitForShellDone(t, s.jobManager, rec.JobID)
@@ -1071,13 +1072,13 @@ func TestTerminalCatchupWatchIDAndInspectHistory(t *testing.T) {
 		t.Fatalf("doctor watch view deliveries = %d/%d, want 1/1", docView.DistinctDeliveries, docView.Delivered)
 	}
 
-	reopenedJM, err := newJobManager(stateDir, s.ID(), func(delivery.JobNotification) {})
+	reopenedJM, err := jobmgr.New(stateDir, s.ID(), func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("reopen jobManager: %v", err)
 	}
-	defer reopenedJM.closeRuntimeState(context.Background())
+	defer reopenedJM.CloseRuntimeState(context.Background())
 
-	inspectedAfterRestore := reopenedJM.inspectWatchByID(matched.WatchID)
+	inspectedAfterRestore := reopenedJM.InspectWatchByID(matched.WatchID)
 	if inspectedAfterRestore.WatchID != matched.WatchID || inspectedAfterRestore.Deliveries != 1 || inspectedAfterRestore.EndReason != "completed" {
 		t.Fatalf("inspect after restore = %+v, want WatchID=%s Deliveries=1 EndReason=completed", inspectedAfterRestore, matched.WatchID)
 	}
@@ -1143,7 +1144,7 @@ func TestSourceSelfPersistsAsSelfAndRendersSelf(t *testing.T) {
 		t.Fatalf("job_watch create source=self: %s", watchRes.Output)
 	}
 
-	watches, err := s.jobManager.store.LoadWatches()
+	watches, err := s.jobManager.Store().LoadWatches()
 	if err != nil {
 		t.Fatalf("LoadWatches: %v", err)
 	}
@@ -1189,7 +1190,7 @@ func TestSession_TimerWatchIsLive_PublicSourceSelf(t *testing.T) {
 		t.Fatal("timer create returned empty watch_id")
 	}
 
-	if !s.jobManager.timerWatchIsLive(created.WatchID) {
+	if !s.jobManager.TimerWatchIsLive(created.WatchID) {
 		t.Fatalf("timerWatchIsLive(%q) = false, want true for timer created via public job_watch source=self", created.WatchID)
 	}
 
@@ -1217,7 +1218,7 @@ func TestSession_TimerWatchIsLive_PublicSourceSelf(t *testing.T) {
 	if clearRes.IsError {
 		t.Fatalf("job_watch clear timer: %s", clearRes.Output)
 	}
-	if s.jobManager.timerWatchIsLive(created.WatchID) {
+	if s.jobManager.TimerWatchIsLive(created.WatchID) {
 		t.Fatalf("timerWatchIsLive(%q) = true after public clear, want false", created.WatchID)
 	}
 	survivors, err, _ = s.filterDeliverableJobNotifications([]delivery.JobNotification{tick})
@@ -1241,11 +1242,11 @@ func TestJobWatch_ProgressIntervalOnSourceSelfRejected(t *testing.T) {
 	if !res.IsError {
 		t.Fatalf("job_watch create progress on self succeeded, want error: %s", res.Output)
 	}
-	if s.jobManager.watchCount() != 0 {
-		t.Fatalf("watchCount = %d, want 0", s.jobManager.watchCount())
+	if s.jobManager.WatchCount() != 0 {
+		t.Fatalf("watchCount = %d, want 0", s.jobManager.WatchCount())
 	}
-	if len(s.jobManager.recentWatchSummaries()) != 0 {
-		t.Fatalf("recentWatchSummaries = %+v, want empty", s.jobManager.recentWatchSummaries())
+	if len(s.jobManager.RecentWatchSummaries()) != 0 {
+		t.Fatalf("recentWatchSummaries = %+v, want empty", s.jobManager.RecentWatchSummaries())
 	}
 }
 
@@ -1330,7 +1331,7 @@ func TestPrepareToolCall_OrdinaryRosterWatch(t *testing.T) {
 			if !res.IsError || !res.PrevalOnly {
 				t.Fatalf("hub rejection = %+v, want pre-dispatch error", res)
 			}
-			if got := ordinary.jobManager.watchCount(); got != 0 {
+			if got := ordinary.jobManager.WatchCount(); got != 0 {
 				t.Fatalf("rejected hub watch installed %d watch(es)", got)
 			}
 		})
@@ -1342,7 +1343,7 @@ func TestPrepareToolCall_OrdinaryRosterWatch(t *testing.T) {
 	if !missing.IsError {
 		t.Fatalf("ordinary missing source = %+v, want error", missing)
 	}
-	if got := ordinary.jobManager.watchCount(); got != 0 {
+	if got := ordinary.jobManager.WatchCount(); got != 0 {
 		t.Fatalf("ordinary missing source installed %d watch(es)", got)
 	}
 

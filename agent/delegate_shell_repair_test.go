@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"reflect"
 	"slices"
 	"strings"
@@ -67,7 +68,7 @@ func TestDelegateShellRepairPreservesNotificationOutsideStop(t *testing.T) {
 func TestDelegateControllerReconcileRepairsShellOutsideStop(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerIdle(t, c, "dlg_target", "")
-	path := filepath.Join(jobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
+	path := filepath.Join(jobmgr.JobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
 	seedDelegateShellStoreAt(t, path)
 	evidence, err := collectDelegateReconcileEvidence(c.stateDir, c.ReconcileRequirements())
 	if err != nil {
@@ -144,7 +145,7 @@ func TestDelegateControllerReconcileExcludesLiveShellEvidence(t *testing.T) {
 					t.Fatalf("CommitShellWork = cancel:%t err:%v", cancelNow, err)
 				}
 			}
-			path := filepath.Join(jobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
+			path := filepath.Join(jobmgr.JobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
 			appendDelegateShellEventsAt(t, path, test.events...)
 			evidence, err := collectDelegateReconcileEvidence(c.stateDir, c.ReconcileRequirements())
 			if err != nil {
@@ -180,7 +181,7 @@ func TestDelegateControllerCloseDoesNotRepairLiveShellBeforeFinalizer(t *testing
 		t.Fatalf("CommitShellWork = cancel:%t err:%v", cancelNow, err)
 	}
 	c.live["dlg_target"].binding.cancel = func() {}
-	path := filepath.Join(jobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
+	path := filepath.Join(jobmgr.JobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
 	now := time.Unix(10, 0).UTC()
 	appendDelegateShellEventsAt(t, path, jobstore.Event{
 		Kind:           jobstore.EventJobStarted,
@@ -373,7 +374,7 @@ func TestDelegateShellRepairClearsTerminalWatchFromDurableBatchPrefix(t *testing
 	t.Parallel()
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerIdle(t, c, "dlg_target", "")
-	path := filepath.Join(jobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
+	path := filepath.Join(jobmgr.JobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
 
 	started := time.Unix(10, 0).UTC()
 	ended := time.Unix(20, 0).UTC()
@@ -484,7 +485,7 @@ func TestDelegateShellRepairLeavesCallbackWatchForRestoreFromRunningJob(t *testi
 	t.Parallel()
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerIdle(t, c, "dlg_target", "")
-	path := filepath.Join(jobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
+	path := filepath.Join(jobmgr.JobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
 	started := time.Unix(10, 0).UTC()
 	appendDelegateShellEventsAt(t, path,
 		jobstore.Event{
@@ -538,7 +539,7 @@ func TestDelegateShellRepairLeavesCallbackWatchForRestoreFromRunningJob(t *testi
 		notified = append(notified, n)
 	})
 	notices := watchChannelNotices(notified)
-	if len(notices) != 1 || notices[0].Reason != callbackWatchesCancelledAtRestartMessage {
+	if len(notices) != 1 || notices[0].Reason != jobmgr.CallbackWatchesCancelledAtRestartMessage {
 		t.Fatalf("child-restore notices = %#v, want one callback-cancellation notice", notices)
 	}
 }
@@ -596,7 +597,7 @@ func TestDelegateShellRepairProducesWatchEndNoticeForFinishOnlyPrefix(t *testing
 	t.Parallel()
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerIdle(t, c, "dlg_target", "")
-	path := filepath.Join(jobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
+	path := filepath.Join(jobmgr.JobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
 
 	started := time.Unix(10, 0).UTC()
 	ended := time.Unix(20, 0).UTC()
@@ -728,7 +729,7 @@ func TestDelegateShellRepairLeavesCallbackWatchForRestoreFromFinishOnlyPrefix(t 
 	t.Parallel()
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerIdle(t, c, "dlg_target", "")
-	path := filepath.Join(jobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
+	path := filepath.Join(jobmgr.JobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
 	started := time.Unix(10, 0).UTC()
 	ended := time.Unix(20, 0).UTC()
 	appendDelegateShellEventsAt(t, path,
@@ -800,7 +801,7 @@ func TestDelegateShellRepairPreservesPendingOutputMatchFrameFromFinishOnlyPrefix
 	t.Parallel()
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerIdle(t, c, "dlg_target", "")
-	path := filepath.Join(jobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
+	path := filepath.Join(jobmgr.JobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
 
 	started := time.Unix(10, 0).UTC()
 	matched := time.Unix(15, 0).UTC()
@@ -905,7 +906,7 @@ func TestDelegateReconcileSkipsShellRepairPlanWithNoWork(t *testing.T) {
 	t.Parallel()
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerIdle(t, c, "dlg_target", "")
-	path := filepath.Join(jobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
+	path := filepath.Join(jobmgr.JobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
 
 	started := time.Unix(10, 0).UTC()
 	ended := time.Unix(20, 0).UTC()
@@ -1006,7 +1007,7 @@ func TestDelegateStopCompletesWithUnrelatedPendingNotification(t *testing.T) {
 	seedDelegateControllerIdle(t, c, "dlg_other", "")
 	started := time.Unix(10, 0).UTC()
 	ended := time.Unix(20, 0).UTC()
-	appendDelegateShellEventsAt(t, filepath.Join(jobsDir(c.stateDir, "child-dlg_other"), "jobs.jsonl"),
+	appendDelegateShellEventsAt(t, filepath.Join(jobmgr.JobsDir(c.stateDir, "child-dlg_other"), "jobs.jsonl"),
 		jobstore.Event{
 			Kind:           jobstore.EventJobStarted,
 			TS:             started,
@@ -1076,7 +1077,7 @@ func TestDelegateShellRepairRestoresBackgroundNotificationFromFinishOnlyPrefix(t
 	t.Parallel()
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerIdle(t, c, "dlg_target", "")
-	path := filepath.Join(jobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
+	path := filepath.Join(jobmgr.JobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
 	started := time.Unix(10, 0).UTC()
 	ended := time.Unix(20, 0).UTC()
 	appendDelegateShellEventsAt(t, path,
@@ -1184,7 +1185,7 @@ func TestDelegateShellRepairRestoresForegroundRuntimeTimeoutNotificationFromFini
 	t.Parallel()
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerIdle(t, c, "dlg_target", "")
-	path := filepath.Join(jobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
+	path := filepath.Join(jobmgr.JobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
 	started := time.Unix(10, 0).UTC()
 	ended := time.Unix(20, 0).UTC()
 	appendDelegateShellEventsAt(t, path,
@@ -1248,7 +1249,7 @@ func TestDelegateShellRepairRestoresForegroundKeptCompletionNotification(t *test
 	t.Parallel()
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerIdle(t, c, "dlg_target", "")
-	path := filepath.Join(jobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
+	path := filepath.Join(jobmgr.JobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
 	started := time.Unix(10, 0).UTC()
 	ended := time.Unix(20, 0).UTC()
 	appendDelegateShellEventsAt(t, path,
@@ -1325,7 +1326,7 @@ func TestDelegateShellRepairStopPrefixLeavesCallbackWatchForRestore(t *testing.T
 	t.Parallel()
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerIdle(t, c, "dlg_target", "")
-	path := filepath.Join(jobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
+	path := filepath.Join(jobmgr.JobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
 	started := time.Unix(10, 0).UTC()
 	ended := time.Unix(20, 0).UTC()
 	appendDelegateShellEventsAt(t, path,
@@ -1418,7 +1419,7 @@ func countJournalDecodes(t *testing.T) *atomic.Int64 {
 
 func seedSettledShellJournal(t *testing.T, c *delegateTreeController, delegateID string) string {
 	t.Helper()
-	path := filepath.Join(jobsDir(c.stateDir, "child-"+delegateID), "jobs.jsonl")
+	path := filepath.Join(jobmgr.JobsDir(c.stateDir, "child-"+delegateID), "jobs.jsonl")
 	started, ended := time.Unix(10, 0).UTC(), time.Unix(20, 0).UTC()
 	jobID, terminal := "job-"+delegateID, "terminal-"+delegateID
 	appendDelegateShellEventsAt(t, path,

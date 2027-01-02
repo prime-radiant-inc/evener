@@ -273,7 +273,7 @@ func (s *Session) emitWithProvenance(data events.EventData, p *provenance.Causal
 	}
 	data, ev := s.sendEvent(data, p)
 	if s.jobManager != nil {
-		s.jobManager.onSessionEvent(ev)
+		s.jobManager.OnSessionEvent(ev)
 	}
 	if events.KindOf(data) == events.EventWarning {
 		s.fireNotificationHook(warningHookMessage(data), warningHookTitle(data))
@@ -310,7 +310,7 @@ func (s *Session) emitWithProvenanceContext(ctx context.Context, data events.Eve
 	}
 	data, ev := s.sendEventOnContext(ctx, data, p)
 	if s.jobManager != nil {
-		s.jobManager.onSessionEventContext(ctx, ev)
+		s.jobManager.OnSessionEventContext(ctx, ev)
 	}
 	if events.KindOf(data) == events.EventWarning {
 		s.fireNotificationHookBounded(ctx, ctx, warningHookMessage(data), warningHookTitle(data))
@@ -778,7 +778,7 @@ func (s *Session) emitCloseDrainWarningsReleasing(ctx context.Context, hookCtx c
 			// The bound, not the ordinary path: this flush runs on the drain's
 			// goroutine, synchronous with the warning that just filled the last
 			// slot, so on the ordinary path it would wait out the whole cascade.
-			s.jobManager.onSessionEventContext(ctx, ev)
+			s.jobManager.OnSessionEventContext(ctx, ev)
 		}
 		message, title := warningHookMessage(data), warningHookTitle(data)
 		dispatchCtx := ctx
@@ -915,7 +915,7 @@ func (s *Session) retryCloseDrainWarnings(ctx context.Context) {
 			continue
 		}
 		if s.jobManager != nil {
-			s.jobManager.onSessionEventContext(ctx, ev)
+			s.jobManager.OnSessionEventContext(ctx, ev)
 		}
 	}
 }

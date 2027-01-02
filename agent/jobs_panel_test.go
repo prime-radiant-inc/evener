@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"reflect"
 	"slices"
 	"strconv"
@@ -32,7 +33,7 @@ func TestSessionJobGetReturnsUntruncatedCommand(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	now := time.Now()
-	if err := jm.store.Append(jobstore.Event{
+	if err := jm.Store().Append(jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: now, JobID: "job_x",
 		Type: jobstore.JobShell, Status: jobstore.StatusRunning,
 		OwnerSessionID: "sess_1", VisibleToSession: "sess_1",
@@ -83,7 +84,7 @@ func TestSessionJobGetNilManager(t *testing.T) {
 func TestLoadSessionJobGetReturnsUntruncatedCommand(t *testing.T) {
 	t.Parallel()
 	dir, sessionID := t.TempDir(), identifier.MustNewSessionID()
-	st := openJobJournal(t, jobsDir(dir, sessionID))
+	st := openJobJournal(t, jobmgr.JobsDir(dir, sessionID))
 	now := time.Now()
 	if err := st.Append(jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: now, JobID: "job_x",
@@ -113,7 +114,7 @@ func TestLoadSessionJobGetReturnsUntruncatedCommand(t *testing.T) {
 func TestLoadSessionJobGetNotFound(t *testing.T) {
 	t.Parallel()
 	dir, sessionID := t.TempDir(), identifier.MustNewSessionID()
-	st := openJobJournal(t, jobsDir(dir, sessionID))
+	st := openJobJournal(t, jobmgr.JobsDir(dir, sessionID))
 	now := time.Now()
 	if err := st.Append(jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: now, JobID: "job_other",
@@ -137,7 +138,7 @@ func TestLoadSessionJobGetRejectsUnsafeJournal(t *testing.T) {
 	t.Run("symlink returns not found", func(t *testing.T) {
 		dir := t.TempDir()
 		sessionID := identifier.MustNewSessionID()
-		journalDir := jobsDir(dir, sessionID)
+		journalDir := jobmgr.JobsDir(dir, sessionID)
 		if err := os.MkdirAll(journalDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -198,9 +199,9 @@ func TestRecordForReadSnapshotsTheLiveRecord(t *testing.T) {
 		JobID: "job_live", Type: jobstore.JobShell, Status: jobstore.StatusRunning,
 		OwnerSessionID: "sess_1", StartedAt: time.Now(),
 	}
-	jm.runs.Put(&job.Run{Rec: rec})
+	jm.TestStageRun(&job.Run{Rec: rec})
 
-	_, got, err := jm.recordForRead(rec.JobID)
+	_, got, err := jm.RecordForRead(rec.JobID)
 	if err != nil || got == nil {
 		t.Fatalf("recordForRead: rec=%v err=%v", got, err)
 	}
@@ -296,7 +297,7 @@ func TestJobOutputPageSavedPruningAndLimits(t *testing.T) {
 func TestJobOutputPageRealShellLiveAndSettled(t *testing.T) {
 	t.Parallel()
 	jm, executor := newShellTestRig(t)
-	t.Cleanup(func() { _ = jm.close() })
+	t.Cleanup(func() { _ = jm.Close() })
 	dir := t.TempDir()
 	gate, ready := filepath.Join(dir, "gate"), filepath.Join(dir, "ready")
 	command := fmt.Sprintf("mkfifo %q; printf 'ab\\303\\251cd'; : > %q; cat %q >/dev/null; printf FINAL", gate, ready, gate)
@@ -375,7 +376,7 @@ func TestLoadSessionJobOutputPage_ReadError(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	sessionID := "sessreaderr"
-	jobsPath := filepath.Join(jobsDir(dir, sessionID), "jobs.jsonl")
+	jobsPath := filepath.Join(jobmgr.JobsDir(dir, sessionID), "jobs.jsonl")
 	os.MkdirAll(filepath.Dir(jobsPath), 0o755)
 	os.WriteFile(jobsPath, []byte("not valid jsonl\n"), 0o644)
 	_, _, err := LoadSessionJobOutputPage(dir, sessionID, "job1", nil, 0, nil)
@@ -521,10 +522,10 @@ func TestSessionJobOutputPage_JobNotFound(t *testing.T) {
 func TestSessionJobOutputPage_EmptyThenMissingFile(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	rec, _ := jm.createShell(createShellOpts{Command: "x"})
+	rec, _ := createTestShell(jm, createShellOpts{Command: "x"})
 	// Finalization leaves the already-created empty output file readable.
 	code := 0
-	if err := jm.finalize(rec.JobID, jobstore.StatusCompleted, "exit_zero", &code); err != nil {
+	if err := jm.Finalize(rec.JobID, jobstore.StatusCompleted, "exit_zero", &code); err != nil {
 		t.Fatalf("finalize: %v", err)
 	}
 	s := &Session{jobManager: jm}
@@ -538,7 +539,7 @@ func TestSessionJobOutputPage_EmptyThenMissingFile(t *testing.T) {
 	if tail.Data != "" || tail.BytesReturned != 0 || tail.OffsetBytes != 0 || tail.TotalBytes != 0 || tail.RetainedStartBytes != 0 || tail.Encoding != "utf8" {
 		t.Fatalf("expected an explicit empty page, got %+v", tail)
 	}
-	if err := os.Remove(jm.outputPathForJob(rec, rec.JobID)); err != nil {
+	if err := os.Remove(jm.OutputPathForJob(rec, rec.JobID)); err != nil {
 		t.Fatal(err)
 	}
 	tail, found, err = s.JobOutputPage(rec.JobID, nil, 0)
@@ -552,9 +553,9 @@ func TestSessionJobOutputPage_EmptyThenMissingFile(t *testing.T) {
 func TestSessionJobOutputPage_Success(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	rec, _ := jm.createShell(createShellOpts{Command: "x"})
+	rec, _ := createTestShell(jm, createShellOpts{Command: "x"})
 	output := []byte("hello world output\n")
-	if _, err := jm.appendJobOutput(rec.JobID, runningJobByID(t, jm, rec.JobID).Output, output); err != nil {
+	if _, err := jm.AppendJobOutput(rec.JobID, runningJobByID(t, jm, rec.JobID).Output, output); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 	s := &Session{jobManager: jm}
@@ -591,7 +592,7 @@ func TestLoadSessionJobOutputPagePagesBackwards(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	sessionID := identifier.MustNewSessionID()
-	logDir := filepath.Join(jobsDir(dir, sessionID), "jobs")
+	logDir := filepath.Join(jobmgr.JobsDir(dir, sessionID), "jobs")
 	if err := os.MkdirAll(logDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -599,7 +600,7 @@ func TestLoadSessionJobOutputPagePagesBackwards(t *testing.T) {
 	if err := os.WriteFile(outPath, []byte("0123456789"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	st, err := jobstore.Open(filepath.Join(jobsDir(dir, sessionID), "jobs.jsonl"))
+	st, err := jobstore.Open(filepath.Join(jobmgr.JobsDir(dir, sessionID), "jobs.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -708,7 +709,7 @@ func TestSessionJobOutputPageNilManager(t *testing.T) {
 func TestJobOutputPageLiveCarriesJobMetadata(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	t.Cleanup(func() { _ = jm.close() })
+	t.Cleanup(func() { _ = jm.Close() })
 	// The delayed executor writes its output and then blocks on an explicit
 	// release, so the running read lands deterministically — no race with a
 	// real process finishing first.
@@ -766,7 +767,7 @@ func TestJobOutputPageRetainedCarriesJobMetadata(t *testing.T) {
 
 	// The ancestor's forwarded copy carries the launch metadata; the owner's
 	// journal holds the terminal facts only the forwarded copy never got.
-	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
+	ancestorStore := openJobJournal(t, jobmgr.JobsDir(stateDir, ancestorSession))
 	appendJobEvent(t, ancestorStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ancestorSession,
@@ -774,7 +775,7 @@ func TestJobOutputPageRetainedCarriesJobMetadata(t *testing.T) {
 	})
 	closeJobJournal(t, ancestorStore)
 
-	ownerLogDir := filepath.Join(jobsDir(stateDir, ownerSession), "jobs")
+	ownerLogDir := filepath.Join(jobmgr.JobsDir(stateDir, ownerSession), "jobs")
 	if err := os.MkdirAll(ownerLogDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -794,7 +795,7 @@ func TestJobOutputPageRetainedCarriesJobMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ownerStore := openJobJournal(t, jobsDir(stateDir, ownerSession))
+	ownerStore := openJobJournal(t, jobmgr.JobsDir(stateDir, ownerSession))
 	appendJobEvent(t, ownerStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ownerSession,
@@ -858,7 +859,7 @@ func TestJobOutputPageWithholdsLaunchFieldsFromContradictoryStart(t *testing.T) 
 
 	// The ancestor's start names the ANCESTOR as owner, which the job ID
 	// contradicts, and it carries a command and a description of its own.
-	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
+	ancestorStore := openJobJournal(t, jobmgr.JobsDir(stateDir, ancestorSession))
 	appendJobEvent(t, ancestorStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ancestorSession, VisibleToSession: ancestorSession,
@@ -868,7 +869,7 @@ func TestJobOutputPageWithholdsLaunchFieldsFromContradictoryStart(t *testing.T) 
 
 	// The owner's journal holds ONLY the finish: no start, so no command and
 	// no description survive there.
-	ownerLogDir := filepath.Join(jobsDir(stateDir, ownerSession), "jobs")
+	ownerLogDir := filepath.Join(jobmgr.JobsDir(stateDir, ownerSession), "jobs")
 	if err := os.MkdirAll(ownerLogDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -888,7 +889,7 @@ func TestJobOutputPageWithholdsLaunchFieldsFromContradictoryStart(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeJobJournalLines(t, jobsDir(stateDir, ownerSession),
+	writeJobJournalLines(t, jobmgr.JobsDir(stateDir, ownerSession),
 		`{"kind":"job_finished","seq":1,"ts":"`+ended.Format(time.RFC3339)+
 			`","job_id":"`+jobID+`","status":"completed","exit_code":0,"ended_at":"`+ended.Format(time.RFC3339)+`","terminal_generation":"gen_owner","output_bytes":`+strconv.FormatInt(ownerLogInfo.Size(), 10)+`}`+"\n",
 	)
@@ -933,7 +934,7 @@ func TestJobOutputPageRiderWithholdsLaunchFieldsFromWinningContradiction(t *test
 
 	// The ancestor's forwarded copy names the ANCESTOR as owner, which the job
 	// ID contradicts, and it carries another job's launch facts and count.
-	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
+	ancestorStore := openJobJournal(t, jobmgr.JobsDir(stateDir, ancestorSession))
 	appendJobEvent(t, ancestorStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ancestorSession, VisibleToSession: ancestorSession,
@@ -944,7 +945,7 @@ func TestJobOutputPageRiderWithholdsLaunchFieldsFromWinningContradiction(t *test
 
 	// The owner's journal holds ONLY the output log this read serves: no job
 	// record, so the contradictory forwarded copy wins selection.
-	ownerLogDir := filepath.Join(jobsDir(stateDir, ownerSession), "jobs")
+	ownerLogDir := filepath.Join(jobmgr.JobsDir(stateDir, ownerSession), "jobs")
 	if err := os.MkdirAll(ownerLogDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -993,11 +994,11 @@ func TestJobOutputPageRiderWithholdsLaunchFieldsFromWinningContradiction(t *test
 func newPageJobSession(t *testing.T) (dir, sessionID, logDir string, store *jobstore.Store) {
 	t.Helper()
 	dir, sessionID = t.TempDir(), identifier.MustNewSessionID()
-	logDir = filepath.Join(jobsDir(dir, sessionID), "jobs")
+	logDir = filepath.Join(jobmgr.JobsDir(dir, sessionID), "jobs")
 	if err := os.MkdirAll(logDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	store, err := jobstore.OpenNoSync(filepath.Join(jobsDir(dir, sessionID), "jobs.jsonl"))
+	store, err := jobstore.OpenNoSync(filepath.Join(jobmgr.JobsDir(dir, sessionID), "jobs.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1132,7 +1133,7 @@ func TestLoadSessionJobGetPreferOwnerCompletedOverForwardedRunning(t *testing.T)
 	// The ancestor's journal holds the FORWARDED copy: the owner's start event as
 	// the ancestor saw it, with the forwarding session's visibility. No terminal
 	// forward landed, so it folds to a running record.
-	rootStore := openJobJournal(t, jobsDir(stateDir, rootSession))
+	rootStore := openJobJournal(t, jobmgr.JobsDir(stateDir, rootSession))
 	appendJobEvent(t, rootStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: rootSession,
@@ -1142,7 +1143,7 @@ func TestLoadSessionJobGetPreferOwnerCompletedOverForwardedRunning(t *testing.T)
 
 	// The owner's journal holds the authoritative lifecycle: the completed
 	// status, the end time and the exit code the forwarded copy never got.
-	ownerStore := openJobJournal(t, jobsDir(stateDir, ownerSession))
+	ownerStore := openJobJournal(t, jobmgr.JobsDir(stateDir, ownerSession))
 	appendJobEvent(t, ownerStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ownerSession,
@@ -1197,7 +1198,7 @@ func TestLoadSessionJobRecordContradictoryAncestorRowIsNotAuthoritative(t *testi
 
 	// The ancestor's row claims the ANCESTOR as its owner. Read against the job
 	// ID, that claim is a contradiction, not an authority.
-	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
+	ancestorStore := openJobJournal(t, jobmgr.JobsDir(stateDir, ancestorSession))
 	appendJobEvent(t, ancestorStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ancestorSession, VisibleToSession: ancestorSession,
@@ -1205,7 +1206,7 @@ func TestLoadSessionJobRecordContradictoryAncestorRowIsNotAuthoritative(t *testi
 	})
 	closeJobJournal(t, ancestorStore)
 
-	ownerStore := openJobJournal(t, jobsDir(stateDir, ownerSession))
+	ownerStore := openJobJournal(t, jobmgr.JobsDir(stateDir, ownerSession))
 	appendJobEvent(t, ownerStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ownerSession,
@@ -1247,7 +1248,7 @@ func TestLoadSessionJobGetRequiresRequestedScope(t *testing.T) {
 
 	// The owner's journal holds the job. The asked session's journal holds a
 	// DIFFERENT job, so it never forwarded this one and has no claim on it.
-	ownerStore := openJobJournal(t, jobsDir(stateDir, ownerSession))
+	ownerStore := openJobJournal(t, jobmgr.JobsDir(stateDir, ownerSession))
 	appendJobEvent(t, ownerStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ownerSession,
@@ -1255,7 +1256,7 @@ func TestLoadSessionJobGetRequiresRequestedScope(t *testing.T) {
 	})
 	closeJobJournal(t, ownerStore)
 
-	askedStore := openJobJournal(t, jobsDir(stateDir, askedSession))
+	askedStore := openJobJournal(t, jobmgr.JobsDir(stateDir, askedSession))
 	appendJobEvent(t, askedStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: identifier.MustNewJobID(askedSession),
 		Type: jobstore.JobShell, Status: jobstore.StatusRunning, OwnerSessionID: askedSession,
@@ -1288,7 +1289,7 @@ func TestLoadSessionJobGetReportsUnresolvedScopeOnTornTail(t *testing.T) {
 	started := time.Date(2026, 11, 19, 9, 0, 0, 0, time.UTC)
 
 	// A complete record for a DIFFERENT job, then an append that never ended.
-	writeJobJournalLines(t, jobsDir(stateDir, sessionID),
+	writeJobJournalLines(t, jobmgr.JobsDir(stateDir, sessionID),
 		jobStartedLine(otherJob, sessionID, started)+"\n",
 		`{"kind":"job_started","seq":2,"job_id":"`+jobID+`","type":"shell"`,
 	)
@@ -1328,7 +1329,7 @@ func TestLoadSessionJobGetKeepsForwardedTerminalOverDamagedOwnerPrefix(t *testin
 	exit := 9
 
 	// The ancestor holds both halves: a forwarded start and a forwarded finish.
-	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
+	ancestorStore := openJobJournal(t, jobmgr.JobsDir(stateDir, ancestorSession))
 	appendJobEvent(t, ancestorStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ancestorSession,
@@ -1342,7 +1343,7 @@ func TestLoadSessionJobGetKeepsForwardedTerminalOverDamagedOwnerPrefix(t *testin
 
 	// The owner's journal has its start, then a line that cannot decode. The
 	// finish is unreachable, so the prefix folds to a running row.
-	writeJobJournalLines(t, jobsDir(stateDir, ownerSession),
+	writeJobJournalLines(t, jobmgr.JobsDir(stateDir, ownerSession),
 		jobStartedLine(jobID, ownerSession, started)+"\n",
 		`{"kind":"job_finished","seq":2,"job_id":"`+jobID+`","status":"completed"`+"\n",
 	)
@@ -1379,7 +1380,7 @@ func TestLoadSessionJobGetKeepsForwardedTerminalOverTornOwnerTail(t *testing.T) 
 	ended := started.Add(20 * time.Second)
 	exit := 4
 
-	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
+	ancestorStore := openJobJournal(t, jobmgr.JobsDir(stateDir, ancestorSession))
 	appendJobEvent(t, ancestorStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ancestorSession,
@@ -1392,7 +1393,7 @@ func TestLoadSessionJobGetKeepsForwardedTerminalOverTornOwnerTail(t *testing.T) 
 	closeJobJournal(t, ancestorStore)
 
 	// The owner's start, terminated, then a finish whose JSON never closes.
-	writeJobJournalLines(t, jobsDir(stateDir, ownerSession),
+	writeJobJournalLines(t, jobmgr.JobsDir(stateDir, ownerSession),
 		jobStartedLine(jobID, ownerSession, started)+"\n",
 		`{"kind":"job_finished","seq":2,"job_id":"`+jobID+`","status":"completed"`,
 	)
@@ -1428,7 +1429,7 @@ func TestLoadSessionJobGetKeepsForwardedTerminalOverStatuslessOwnerRow(t *testin
 	ended := started.Add(10 * time.Second)
 	exit := 2
 
-	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
+	ancestorStore := openJobJournal(t, jobmgr.JobsDir(stateDir, ancestorSession))
 	appendJobEvent(t, ancestorStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ancestorSession,
@@ -1442,7 +1443,7 @@ func TestLoadSessionJobGetKeepsForwardedTerminalOverStatuslessOwnerRow(t *testin
 
 	// The owner's journal names the job only through a notification, which folds
 	// a row for it with no status.
-	writeJobJournalLines(t, jobsDir(stateDir, ownerSession),
+	writeJobJournalLines(t, jobmgr.JobsDir(stateDir, ownerSession),
 		`{"kind":"job_notification_pending","seq":1,"ts":"`+started.Format(time.RFC3339)+
 			`","job_id":"`+jobID+`","owner_session_id":"`+ownerSession+`"}`+"\n",
 	)
@@ -1477,7 +1478,7 @@ func TestLoadSessionJobGetPreservesLaunchFieldsFromScopedStart(t *testing.T) {
 	ended := started.Add(5 * time.Second)
 	exit := 0
 
-	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
+	ancestorStore := openJobJournal(t, jobmgr.JobsDir(stateDir, ancestorSession))
 	appendJobEvent(t, ancestorStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ancestorSession,
@@ -1501,7 +1502,7 @@ func TestLoadSessionJobGetPreservesLaunchFieldsFromScopedStart(t *testing.T) {
 	// command.
 	ownerEnded := ended.Add(7 * time.Second)
 	ownerExit := 42
-	writeJobJournalLines(t, jobsDir(stateDir, ownerSession),
+	writeJobJournalLines(t, jobmgr.JobsDir(stateDir, ownerSession),
 		`{"kind":"job_finished","seq":1,"ts":"`+ownerEnded.Format(time.RFC3339)+
 			`","job_id":"`+jobID+`","status":"command_exited_nonzero","exit_code":`+strconv.Itoa(ownerExit)+
 			`,"ended_at":"`+ownerEnded.Format(time.RFC3339)+`","terminal_generation":"gen_owner"}`+"\n",
@@ -1551,7 +1552,7 @@ func TestLoadSessionJobGetIgnoresLaunchFieldsFromContradictoryStart(t *testing.T
 
 	// The scoped start names the ANCESTOR as owner, which the job ID contradicts,
 	// and it carries a command and an explicit path of its own.
-	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
+	ancestorStore := openJobJournal(t, jobmgr.JobsDir(stateDir, ancestorSession))
 	appendJobEvent(t, ancestorStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ancestorSession, VisibleToSession: ancestorSession,
@@ -1559,7 +1560,7 @@ func TestLoadSessionJobGetIgnoresLaunchFieldsFromContradictoryStart(t *testing.T
 	})
 	closeJobJournal(t, ancestorStore)
 
-	writeJobJournalLines(t, jobsDir(stateDir, ownerSession),
+	writeJobJournalLines(t, jobmgr.JobsDir(stateDir, ownerSession),
 		`{"kind":"job_finished","seq":1,"ts":"`+ended.Format(time.RFC3339)+
 			`","job_id":"`+jobID+`","status":"completed","terminal_generation":"gen_owner"}`+"\n",
 	)
@@ -1595,7 +1596,7 @@ func TestLoadSessionJobGetWithholdsLaunchFieldsWhenTheContradictedRowIsSelected(
 	jobID := identifier.MustNewJobID(ownerSession)
 	started := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
 
-	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
+	ancestorStore := openJobJournal(t, jobmgr.JobsDir(stateDir, ancestorSession))
 	appendJobEvent(t, ancestorStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ancestorSession, VisibleToSession: ancestorSession,
@@ -1640,7 +1641,7 @@ func TestLoadSessionJobGetKeepsStoredLegacyOwnerWhenForwardedCopyWins(t *testing
 	jobID := "job_legacy"
 	started := time.Date(2026, 11, 19, 13, 0, 0, 0, time.UTC)
 
-	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
+	ancestorStore := openJobJournal(t, jobmgr.JobsDir(stateDir, ancestorSession))
 	appendJobEvent(t, ancestorStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ancestorSession,
@@ -1690,7 +1691,7 @@ func TestLoadSessionJobGetLegacyOwnerJournalFinishDrivesTheRead(t *testing.T) {
 		command     = "make legacy-panel"
 		description = "forwarded legacy launch"
 	)
-	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
+	ancestorStore := openJobJournal(t, jobmgr.JobsDir(stateDir, ancestorSession))
 	appendJobEvent(t, ancestorStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ancestorSession,
@@ -1702,7 +1703,7 @@ func TestLoadSessionJobGetLegacyOwnerJournalFinishDrivesTheRead(t *testing.T) {
 	// forwarded copy never got: a completed status, an exit code and the
 	// terminal generation. Its start leaves the launch fields empty, so the
 	// forwarded copy is the only source for them.
-	ownerStore := openJobJournal(t, jobsDir(stateDir, ownerSession))
+	ownerStore := openJobJournal(t, jobmgr.JobsDir(stateDir, ownerSession))
 	appendJobEvent(t, ownerStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ownerSession,
@@ -1758,7 +1759,7 @@ func TestLoadSessionJobOutputPageIgnoresContradictoryRecordsOutputPath(t *testin
 		t.Fatalf("write stale log: %v", err)
 	}
 
-	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
+	ancestorStore := openJobJournal(t, jobmgr.JobsDir(stateDir, ancestorSession))
 	appendJobEvent(t, ancestorStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ancestorSession, VisibleToSession: ancestorSession,
@@ -1767,7 +1768,7 @@ func TestLoadSessionJobOutputPageIgnoresContradictoryRecordsOutputPath(t *testin
 	closeJobJournal(t, ancestorStore)
 
 	// The owner's own default log, which is where this job's bytes actually are.
-	ownerLogDir := filepath.Join(jobsDir(stateDir, ownerSession), "jobs")
+	ownerLogDir := filepath.Join(jobmgr.JobsDir(stateDir, ownerSession), "jobs")
 	if err := os.MkdirAll(ownerLogDir, 0o755); err != nil {
 		t.Fatalf("create owner log dir: %v", err)
 	}
@@ -1806,7 +1807,7 @@ func TestLoadSessionJobOutputPageHonorsAgreeingRecordsOutputPath(t *testing.T) {
 		t.Fatalf("write explicit log: %v", err)
 	}
 
-	ownerStore := openJobJournal(t, jobsDir(stateDir, ownerSession))
+	ownerStore := openJobJournal(t, jobmgr.JobsDir(stateDir, ownerSession))
 	appendJobEvent(t, ownerStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ownerSession,
@@ -1841,7 +1842,7 @@ func TestLoadSessionJobOutputPageReadsOwnerLogWhenAncestorSuppliedTheStatus(t *t
 	ended := started.Add(8 * time.Second)
 	exit := 1
 
-	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
+	ancestorStore := openJobJournal(t, jobmgr.JobsDir(stateDir, ancestorSession))
 	appendJobEvent(t, ancestorStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ancestorSession,
@@ -1860,11 +1861,11 @@ func TestLoadSessionJobOutputPageReadsOwnerLogWhenAncestorSuppliedTheStatus(t *t
 
 	// The owner's journal has its start and a torn finish, so it cannot establish
 	// the status — but the log was still written beside it.
-	writeJobJournalLines(t, jobsDir(stateDir, ownerSession),
+	writeJobJournalLines(t, jobmgr.JobsDir(stateDir, ownerSession),
 		jobStartedLine(jobID, ownerSession, started)+"\n",
 		`{"kind":"job_finished","seq":2,"job_id":"`+jobID+`","status":"completed"`,
 	)
-	ownerLogDir := filepath.Join(jobsDir(stateDir, ownerSession), "jobs")
+	ownerLogDir := filepath.Join(jobmgr.JobsDir(stateDir, ownerSession), "jobs")
 	if err := os.MkdirAll(ownerLogDir, 0o755); err != nil {
 		t.Fatalf("create owner log dir: %v", err)
 	}
@@ -1906,7 +1907,7 @@ func TestLoadSessionJobGetReportsCorruptStatusAsUnavailable(t *testing.T) {
 	// this job, so nothing else can state how it ended.
 	corrupt := jobStartedLine(jobID, sessionID, started) + "\n" +
 		`{"kind":"job_finished","seq":2,"job_id":"` + jobID + `","status":"completed"` + "\n"
-	writeJobJournalLines(t, jobsDir(stateDir, sessionID), corrupt)
+	writeJobJournalLines(t, jobmgr.JobsDir(stateDir, sessionID), corrupt)
 
 	_, found, err := LoadSessionJobGet(stateDir, sessionID, jobID, nil)
 	if found {
@@ -1923,7 +1924,7 @@ func TestLoadSessionJobGetReportsCorruptStatusAsUnavailable(t *testing.T) {
 
 	// The output reader is independent of that verdict, and the bytes that did
 	// land stay readable — recovering what happened is how a person settles it.
-	ownerLogDir := filepath.Join(jobsDir(stateDir, sessionID), "jobs")
+	ownerLogDir := filepath.Join(jobmgr.JobsDir(stateDir, sessionID), "jobs")
 	if err := os.MkdirAll(ownerLogDir, 0o755); err != nil {
 		t.Fatalf("create log dir: %v", err)
 	}
@@ -1939,7 +1940,7 @@ func TestLoadSessionJobGetReportsCorruptStatusAsUnavailable(t *testing.T) {
 	}
 
 	// Same state directory, readable finish: an ordinary settled read.
-	writeJobJournalLines(t, jobsDir(stateDir, sessionID),
+	writeJobJournalLines(t, jobmgr.JobsDir(stateDir, sessionID),
 		jobStartedLine(jobID, sessionID, started)+"\n",
 		`{"kind":"job_finished","seq":2,"ts":"`+ended.Format(time.RFC3339)+
 			`","job_id":"`+jobID+`","status":"command_exited_nonzero","exit_code":6,`+
@@ -1975,7 +1976,7 @@ func TestLoadSessionJobGetFencedOwnerFallsBackToForwardedCopy(t *testing.T) {
 	exit := 5
 
 	// The ancestor holds only the forwarded start, so its copy reads running.
-	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
+	ancestorStore := openJobJournal(t, jobmgr.JobsDir(stateDir, ancestorSession))
 	appendJobEvent(t, ancestorStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ancestorSession,
@@ -1984,7 +1985,7 @@ func TestLoadSessionJobGetFencedOwnerFallsBackToForwardedCopy(t *testing.T) {
 	closeJobJournal(t, ancestorStore)
 
 	// The owner's journal holds the finish the ancestor never received.
-	ownerStore := openJobJournal(t, jobsDir(stateDir, ownerSession))
+	ownerStore := openJobJournal(t, jobmgr.JobsDir(stateDir, ownerSession))
 	appendJobEvent(t, ownerStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ownerSession,
@@ -1997,7 +1998,7 @@ func TestLoadSessionJobGetFencedOwnerFallsBackToForwardedCopy(t *testing.T) {
 	closeJobJournal(t, ownerStore)
 
 	// The owner's log survives its journal, so an unfenced read would serve it.
-	ownerLogDir := filepath.Join(jobsDir(stateDir, ownerSession), "jobs")
+	ownerLogDir := filepath.Join(jobmgr.JobsDir(stateDir, ownerSession), "jobs")
 	if err := os.MkdirAll(ownerLogDir, 0o755); err != nil {
 		t.Fatalf("create owner log dir: %v", err)
 	}
@@ -2056,7 +2057,7 @@ func TestLoadSessionJobGetReportsUnavailableWhenOwnerJournalIsCorrupt(t *testing
 	ended := started.Add(15 * time.Second)
 	exit := 4
 
-	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
+	ancestorStore := openJobJournal(t, jobmgr.JobsDir(stateDir, ancestorSession))
 	appendJobEvent(t, ancestorStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ancestorSession,
@@ -2065,12 +2066,12 @@ func TestLoadSessionJobGetReportsUnavailableWhenOwnerJournalIsCorrupt(t *testing
 	closeJobJournal(t, ancestorStore)
 
 	// The owner's start decodes; the finish line cannot.
-	writeJobJournalLines(t, jobsDir(stateDir, ownerSession),
+	writeJobJournalLines(t, jobmgr.JobsDir(stateDir, ownerSession),
 		jobStartedLine(jobID, ownerSession, started)+"\n",
 		`{"kind":"job_finished","seq":2,"job_id":"`+jobID+`","status":"completed"`+"\n",
 	)
 
-	ownerLogDir := filepath.Join(jobsDir(stateDir, ownerSession), "jobs")
+	ownerLogDir := filepath.Join(jobmgr.JobsDir(stateDir, ownerSession), "jobs")
 	if err := os.MkdirAll(ownerLogDir, 0o755); err != nil {
 		t.Fatalf("create owner log dir: %v", err)
 	}
@@ -2101,7 +2102,7 @@ func TestLoadSessionJobGetReportsUnavailableWhenOwnerJournalIsCorrupt(t *testing
 
 	// The ancestor's own terminal observation settles the job on its own: the
 	// owner's damage may not hide a finish that was already forwarded.
-	ancestorStore = openJobJournal(t, jobsDir(stateDir, ancestorSession))
+	ancestorStore = openJobJournal(t, jobmgr.JobsDir(stateDir, ancestorSession))
 	appendJobEvent(t, ancestorStore, jobstore.Event{
 		Kind: jobstore.EventJobFinished, TS: ended, JobID: jobID,
 		Status: jobstore.StatusCommandExitedNonzero, ExitCode: &exit, EndedAt: &ended, TerminalGen: "gen_fwd",
@@ -2134,7 +2135,7 @@ func TestLoadSessionJobGetReportsUnavailableWhenOwnerJournalHasNoDecodableRecord
 	jobID := identifier.MustNewJobID(ownerSession)
 	started := time.Date(2026, 11, 19, 16, 0, 0, 0, time.UTC)
 
-	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
+	ancestorStore := openJobJournal(t, jobmgr.JobsDir(stateDir, ancestorSession))
 	appendJobEvent(t, ancestorStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ancestorSession,
@@ -2142,7 +2143,7 @@ func TestLoadSessionJobGetReportsUnavailableWhenOwnerJournalHasNoDecodableRecord
 	})
 	closeJobJournal(t, ancestorStore)
 
-	writeJobJournalLines(t, jobsDir(stateDir, ownerSession),
+	writeJobJournalLines(t, jobmgr.JobsDir(stateDir, ownerSession),
 		`{"kind":"job_started","seq":1,"job_id":"`+jobID+`","type":"shell"`+"\n",
 	)
 
@@ -2175,7 +2176,7 @@ func TestLoadSessionJobOutputPageServesOwnerLogDespiteContradictoryTerminalTotal
 	// The ancestor's row names itself as owner, which the job ID contradicts,
 	// carries the foreign log's explicit path, and finishes with that log's
 	// byte count.
-	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
+	ancestorStore := openJobJournal(t, jobmgr.JobsDir(stateDir, ancestorSession))
 	appendJobEvent(t, ancestorStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ancestorSession, VisibleToSession: ancestorSession,
@@ -2189,7 +2190,7 @@ func TestLoadSessionJobOutputPageServesOwnerLogDespiteContradictoryTerminalTotal
 
 	// The owner's default log, which is this job's own output.
 	const ownerOutput = "owner output"
-	ownerLogDir := filepath.Join(jobsDir(stateDir, ownerSession), "jobs")
+	ownerLogDir := filepath.Join(jobmgr.JobsDir(stateDir, ownerSession), "jobs")
 	if err := os.MkdirAll(ownerLogDir, 0o755); err != nil {
 		t.Fatalf("create owner log dir: %v", err)
 	}
@@ -2229,14 +2230,14 @@ func TestLoadSessionJobGetPrefersRowThatEstablishesStateOnAuthorityTie(t *testin
 	exit := 8
 
 	// The ancestor's journal names the job only through a notification.
-	writeJobJournalLines(t, jobsDir(stateDir, ancestorSession),
+	writeJobJournalLines(t, jobmgr.JobsDir(stateDir, ancestorSession),
 		`{"kind":"job_notification_pending","seq":1,"ts":"`+started.Format(time.RFC3339)+
 			`","job_id":"`+jobID+`","owner_session_id":"`+ownerSession+`"}`+"\n",
 	)
 
 	// The owner's journal holds a start claiming the ANCESTOR as owner, which
 	// the job ID contradicts, and the decoded finish.
-	ownerStore := openJobJournal(t, jobsDir(stateDir, ownerSession))
+	ownerStore := openJobJournal(t, jobmgr.JobsDir(stateDir, ownerSession))
 	appendJobEvent(t, ownerStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ancestorSession, VisibleToSession: ownerSession,
@@ -2281,7 +2282,7 @@ func TestLoadSessionJobGetConsultsTheFenceCallback(t *testing.T) {
 	ended := started.Add(11 * time.Second)
 	exit := 2
 
-	ancestorStore := openJobJournal(t, jobsDir(stateDir, ancestorSession))
+	ancestorStore := openJobJournal(t, jobmgr.JobsDir(stateDir, ancestorSession))
 	appendJobEvent(t, ancestorStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ancestorSession,
@@ -2289,7 +2290,7 @@ func TestLoadSessionJobGetConsultsTheFenceCallback(t *testing.T) {
 	})
 	closeJobJournal(t, ancestorStore)
 
-	ownerStore := openJobJournal(t, jobsDir(stateDir, ownerSession))
+	ownerStore := openJobJournal(t, jobmgr.JobsDir(stateDir, ownerSession))
 	appendJobEvent(t, ownerStore, jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Status: jobstore.StatusRunning, OwnerSessionID: ownerSession, VisibleToSession: ownerSession,
@@ -2301,7 +2302,7 @@ func TestLoadSessionJobGetConsultsTheFenceCallback(t *testing.T) {
 	})
 	closeJobJournal(t, ownerStore)
 
-	ownerLogDir := filepath.Join(jobsDir(stateDir, ownerSession), "jobs")
+	ownerLogDir := filepath.Join(jobmgr.JobsDir(stateDir, ownerSession), "jobs")
 	if err := os.MkdirAll(ownerLogDir, 0o755); err != nil {
 		t.Fatalf("create owner log dir: %v", err)
 	}

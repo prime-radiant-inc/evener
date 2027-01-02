@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"slices"
 	"strings"
 	"testing"
@@ -616,7 +617,7 @@ func TestGuideDisclosures_BackgroundShellFiresOnceAndPreservesSystemPrefix(t *te
 		}
 		requireSkillInventoryOrdinary(t, oneShot, skill.RunningJobsSkillName, "auto_disclosure")
 
-		jobs := oneShot.jobManager.listing().List(jobview.Filter{})
+		jobs := oneShot.jobManager.Listing().List(jobview.Filter{})
 		if len(jobs) == 0 {
 			t.Fatal("expected running background shell job in one-shot session")
 		}
@@ -826,12 +827,12 @@ func TestGuideDisclosures_PromotedShellTriggersBothOnce(t *testing.T) {
 	defer sess.Close()
 
 	clk := agenttest.NewFakeClock()
-	sess.jobManager.clock = clk
+	sess.jobManager.SetTestHooks(jobmgr.TestHooks{Clock: clk})
 	seen := map[string]bool{}
 	var promotedIDs []string
 	defer func() {
 		for _, id := range promotedIDs {
-			_, _ = sess.jobManager.stop(id)
+			_, _ = sess.jobManager.Stop(id)
 			waitForShellDone(t, sess.jobManager, id)
 		}
 	}()
@@ -846,9 +847,7 @@ func TestGuideDisclosures_PromotedShellTriggersBothOnce(t *testing.T) {
 		clk.BlockUntil(1)
 		var jobID string
 		testwait.Until(t, label, func() bool {
-			sess.jobManager.mu.Lock()
-			defer sess.jobManager.mu.Unlock()
-			for id, run := range sess.jobManager.runs.All() {
+			for id, run := range sess.jobManager.TestSnapshot().Runs {
 				if seen[id] || run == nil || run.Rec == nil || run.Rec.Background {
 					continue
 				}

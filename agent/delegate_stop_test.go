@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"reflect"
 	"runtime/debug"
 	"slices"
@@ -491,7 +492,7 @@ func TestDelegateStopDriverGoesOnOnceItsFailurePasses(t *testing.T) {
 		},
 		"a lost shell command's repair": func(t *testing.T, u *unsettledDelegate) func() {
 			started := u.clock.Now()
-			if err := u.child.jobManager.store.Append(jobstore.Event{
+			if err := u.child.jobManager.Store().Append(jobstore.Event{
 				Kind: jobstore.EventJobStarted, TS: started, StartedAt: &started, JobID: "job_lost", Type: jobstore.JobShell, OwnerSessionID: u.child.ID(),
 			}); err != nil {
 				t.Fatalf("append the lost command: %v", err)
@@ -507,7 +508,7 @@ func TestDelegateStopDriverGoesOnOnceItsFailurePasses(t *testing.T) {
 			c.now = func() time.Time {
 				if !replaced && len(u.finishes(t)) != 0 {
 					replaced = true
-					restore = replaceWithDirectory(t, filepath.Join(jobsDir(u.s.stateDir, u.child.ID()), "jobs.jsonl"))
+					restore = replaceWithDirectory(t, filepath.Join(jobmgr.JobsDir(u.s.stateDir, u.child.ID()), "jobs.jsonl"))
 				}
 				return now()
 			}
@@ -729,7 +730,7 @@ func TestDelegateStopDrainStillCollectsAllShellEvidence(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 2, 1)
 	seedDelegateControllerIdle(t, c, "dlg_target", "")
 	seedDelegateControllerIdle(t, c, "dlg_unrelated", "")
-	storePath := filepath.Join(jobsDir(c.stateDir, "child-dlg_unrelated"), "jobs.jsonl")
+	storePath := filepath.Join(jobmgr.JobsDir(c.stateDir, "child-dlg_unrelated"), "jobs.jsonl")
 	if err := os.MkdirAll(filepath.Dir(storePath), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -823,11 +824,11 @@ func TestDelegateStopReconcileRejectsScopedEvidence(t *testing.T) {
 
 // startDelegateCommand starts a command the way a running helper does, with a
 // receipt for its process in the tree's controller.
-func startDelegateCommand(t *testing.T, jm *jobManager, jobID string) *job.Run {
+func startDelegateCommand(t *testing.T, jm *jobmgr.Manager, jobID string) *job.Run {
 	t.Helper()
-	jm.newJobID = func(string) (string, error) { return jobID, nil }
+	jm.SetTestHooks(jobmgr.TestHooks{NewJobID: func(string) (string, error) { return jobID, nil }})
 	createDelegateShell(t, jm, jobID)
-	_, _, begin := jm.currentJobParent()
+	_, _, begin := jm.TestCurrentJobParent()
 	receipt, err := begin(jobID)
 	if err != nil {
 		t.Fatalf("begin the receipt of %s: %v", jobID, err)
@@ -835,31 +836,32 @@ func startDelegateCommand(t *testing.T, jm *jobManager, jobID string) *job.Run {
 	if err := receipt.Commit(func() {}); err != nil {
 		t.Fatalf("commit the receipt of %s: %v", jobID, err)
 	}
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	run := jm.runs.Get(jobID)
-	run.DelegateShell = receipt
+	var run *job.Run
+	jm.TestMutateRun(jobID, func(r *job.Run) {
+		r.DelegateShell = receipt
+		run = r
+	})
 	return run
 }
 
-func delegateJournalEvents(t *testing.T, jm *jobManager) []jobstore.Event {
+func delegateJournalEvents(t *testing.T, jm *jobmgr.Manager) []jobstore.Event {
 	t.Helper()
-	events, err := jobstore.ReadEvents(filepath.Join(jm.dir, "jobs.jsonl"))
+	events, err := jobstore.ReadEvents(filepath.Join(jm.Dir(), "jobs.jsonl"))
 	if err != nil {
-		t.Fatalf("read the journal of %s: %v", jm.sessionID, err)
+		t.Fatalf("read the journal of %s: %v", jm.SessionID(), err)
 	}
 	return events
 }
 
 // requireOneWriter fails when the numbers of a journal do not rise from record
 // to record, which only a second writer can cause.
-func requireOneWriter(t *testing.T, jms ...*jobManager) {
+func requireOneWriter(t *testing.T, jms ...*jobmgr.Manager) {
 	t.Helper()
 	for _, jm := range jms {
 		last := int64(0)
 		for _, event := range delegateJournalEvents(t, jm) {
 			if event.Seq <= last {
-				t.Fatalf("journal of %s: %s of %s has number %d after %d", jm.sessionID, event.Kind, event.JobID, event.Seq, last)
+				t.Fatalf("journal of %s: %s of %s has number %d after %d", jm.SessionID(), event.Kind, event.JobID, event.Seq, last)
 			}
 			last = event.Seq
 		}
@@ -867,7 +869,7 @@ func requireOneWriter(t *testing.T, jms ...*jobManager) {
 }
 
 // recordedEnds lists every end the journal holds for the job.
-func recordedEnds(t *testing.T, jm *jobManager, jobID string) []jobstore.Status {
+func recordedEnds(t *testing.T, jm *jobmgr.Manager, jobID string) []jobstore.Status {
 	t.Helper()
 	var ends []jobstore.Status
 	for _, event := range delegateJournalEvents(t, jm) {
@@ -922,12 +924,12 @@ func TestStoppingAHelperLeavesTheCommandsOfOthersRunning(t *testing.T) {
 	answered := startDelegateCommand(t, tree.childJM, "job_answered")
 	code := 0
 	// The helper has this command's whole result already, so no notice is due.
-	if err := tree.childJM.finalizeKeptSync(answered, jobstore.StatusCompleted, "exit_zero", &code); err != nil {
+	if err := tree.childJM.FinalizeKeptSync(answered, jobstore.StatusCompleted, "exit_zero", &code); err != nil {
 		t.Fatalf("finish the answered command: %v", err)
 	}
 	startDelegateCommand(t, tree.childJM, "job_of_child")
 	startDelegateCommand(t, tree.grandJM, "job_of_grandchild")
-	journals := []*jobManager{tree.childJM, tree.grandJM}
+	journals := []*jobmgr.Manager{tree.childJM, tree.grandJM}
 	before := [][]jobstore.Event{delegateJournalEvents(t, tree.childJM), delegateJournalEvents(t, tree.grandJM)}
 
 	stop := beginDelegateStop(t, tree, "dlg_other")
@@ -937,18 +939,18 @@ func TestStoppingAHelperLeavesTheCommandsOfOthersRunning(t *testing.T) {
 
 	for i, jm := range journals {
 		if after := delegateJournalEvents(t, jm); !reflect.DeepEqual(after, before[i]) {
-			t.Errorf("the stop of another helper wrote to the journal of %s: %+v", jm.sessionID, after[len(before[i]):])
+			t.Errorf("the stop of another helper wrote to the journal of %s: %+v", jm.SessionID(), after[len(before[i]):])
 		}
 	}
 	finishDelegateShell(t, tree.grandJM, "job_of_grandchild")
 	finishDelegateShell(t, tree.childJM, "job_of_child")
 	requireOneWriter(t, tree.childJM, tree.grandJM)
 	for _, end := range []struct {
-		jm    *jobManager
+		jm    *jobmgr.Manager
 		jobID string
 	}{{tree.childJM, "job_of_child"}, {tree.childJM, "job_of_grandchild"}, {tree.grandJM, "job_of_grandchild"}} {
 		if ends := recordedEnds(t, end.jm, end.jobID); !reflect.DeepEqual(ends, []jobstore.Status{jobstore.StatusCompleted}) {
-			t.Errorf("journal of %s: ends of %s = %v, want the one it had", end.jm.sessionID, end.jobID, ends)
+			t.Errorf("journal of %s: ends of %s = %v, want the one it had", end.jm.SessionID(), end.jobID, ends)
 		}
 	}
 }
@@ -964,7 +966,7 @@ func TestStoppingAHelperSettlesEachCommandBelowItOnce(t *testing.T) {
 
 	finishDelegateShell(t, tree.grandJM, "job_completed")
 	reconcileStopOnce(t, c, stop)
-	if err := tree.childJM.finalize("job_stopped", jobstore.StatusStopped, "cancelled", nil); err != nil {
+	if err := tree.childJM.Finalize("job_stopped", jobstore.StatusStopped, "cancelled", nil); err != nil {
 		t.Fatalf("finish the stopped command: %v", err)
 	}
 	for _, id := range []string{"dlg_grandchild", "dlg_child"} {
@@ -978,7 +980,7 @@ func TestStoppingAHelperSettlesEachCommandBelowItOnce(t *testing.T) {
 
 	requireOneWriter(t, tree.childJM, tree.grandJM)
 	for _, end := range []struct {
-		jm     *jobManager
+		jm     *jobmgr.Manager
 		jobID  string
 		status jobstore.Status
 		reason string
@@ -988,10 +990,10 @@ func TestStoppingAHelperSettlesEachCommandBelowItOnce(t *testing.T) {
 		{tree.grandJM, "job_completed", jobstore.StatusCompleted, "exit_zero"},
 	} {
 		if ends := recordedEnds(t, end.jm, end.jobID); !reflect.DeepEqual(ends, []jobstore.Status{end.status}) {
-			t.Errorf("journal of %s: ends of %s = %v, want one", end.jm.sessionID, end.jobID, ends)
+			t.Errorf("journal of %s: ends of %s = %v, want one", end.jm.SessionID(), end.jobID, ends)
 		}
 		if rec := loadStableShellRecord(t, end.jm, end.jobID); rec.Status != end.status || rec.Reason != end.reason {
-			t.Errorf("journal of %s: %s ended %s/%s, want %s/%s", end.jm.sessionID, end.jobID, rec.Status, rec.Reason, end.status, end.reason)
+			t.Errorf("journal of %s: %s ended %s/%s, want %s/%s", end.jm.SessionID(), end.jobID, rec.Status, rec.Reason, end.status, end.reason)
 		}
 	}
 }
@@ -1001,12 +1003,12 @@ func TestStoppingAHelperSettlesEachCommandBelowItOnce(t *testing.T) {
 func TestStoppingAHelperWaitsForACommandThatIsStarting(t *testing.T) {
 	tree := newDelegateShellTree(t)
 	c := tree.controller
-	_, _, begin := tree.grandJM.currentJobParent()
+	_, _, begin := tree.grandJM.TestCurrentJobParent()
 	receipt, err := begin("job_starting")
 	if err != nil {
 		t.Fatalf("begin the receipt: %v", err)
 	}
-	tree.grandJM.newJobID = func(string) (string, error) { return "job_starting", nil }
+	tree.grandJM.SetTestHooks(jobmgr.TestHooks{NewJobID: func(string) (string, error) { return "job_starting", nil }})
 	createDelegateShell(t, tree.grandJM, "starting")
 	before := delegateJournalEvents(t, tree.childJM)
 
@@ -1024,7 +1026,7 @@ func TestStoppingAHelperKeepsTheOneWriterOfALiveJournal(t *testing.T) {
 	startDelegateCommand(t, tree.childJM, "job_running")
 	// The helper that ran this one is gone, and nothing will report its end.
 	started := c.now()
-	if err := tree.childJM.forwardEvent(jobstore.Event{
+	if err := tree.childJM.ForwardEvent(jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: "job_lost", Type: jobstore.JobShell,
 		OwnerSessionID: "child-dlg_gone", ParentDelegateID: "dlg_gone", StartedAt: &started,
 	}); err != nil {
@@ -1427,12 +1429,12 @@ func newHeldReleaseTree(t *testing.T, markers ...string) *heldReleaseTree {
 			}
 		}
 		cfg.testOnly.jobTreeDrainBeforeOutstanding = func(s *Session) {
-			if s.jobManager.hasRunningDrainJob() {
+			if s.jobManager.HasRunningDrainJob() {
 				tree.beforeScan()
 			}
 		}
 		cfg.testOnly.jobTreeDrainParked = func(s *Session) {
-			if s.jobManager.hasRunningDrainJob() {
+			if s.jobManager.HasRunningDrainJob() {
 				tree.parked.Add(1)
 			}
 		}
@@ -1843,25 +1845,25 @@ func newLostCrew(t *testing.T) *lostCrew {
 func (crew *lostCrew) startCommands(t *testing.T, delegates ...*lostDelegate) {
 	t.Helper()
 	at := time.Unix(1_700_000_300, 0).UTC()
-	journals := make(map[string]*jobManager)
-	open := func(sessionID, delegateID string) *jobManager {
-		jm, err := newJobManagerNoSync(crew.stateDir, sessionID, nil)
+	journals := make(map[string]*jobmgr.Manager)
+	open := func(sessionID, delegateID string) *jobmgr.Manager {
+		jm, err := jobmgr.NewNoSync(crew.stateDir, sessionID, nil)
 		if err != nil {
 			t.Fatalf("open the journal of %s: %v", sessionID, err)
 		}
-		jm.now = func() time.Time { return at }
-		jm.parentDelegateID = delegateID
+		jm.SetTestHooks(jobmgr.TestHooks{Now: func() time.Time { return at }})
+		jm.BindDelegateParent(nil, delegateID, nil, nil, nil)
 		journals[sessionID] = jm
 		return jm
 	}
 	open(crew.meta.ID, "")
 	for _, delegate := range delegates {
 		jm := open(delegate.sessionID, delegate.delegateID)
-		jm.forward = journals[delegate.parentSessionID].forwardEvent
+		jm.BindDelegateParent(nil, delegate.delegateID, nil, journals[delegate.parentSessionID].ForwardEvent, nil)
 		delegate.startCommands(t, jm)
 	}
 	for _, jm := range journals {
-		if err := jm.closeStoreOnly(); err != nil {
+		if err := jm.CloseStoreOnly(); err != nil {
 			t.Fatalf("close a journal: %v", err)
 		}
 	}
@@ -1871,32 +1873,32 @@ func (crew *lostCrew) startCommands(t *testing.T, delegates ...*lostDelegate) {
 // no record.
 func (crew *lostCrew) damageJournal(t *testing.T, sessionID string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(jobsDir(crew.stateDir, sessionID), "jobs.jsonl"), []byte("damaged\n{}\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(jobmgr.JobsDir(crew.stateDir, sessionID), "jobs.jsonl"), []byte("damaged\n{}\n"), 0o600); err != nil {
 		t.Fatalf("damage the journal of %s: %v", sessionID, err)
 	}
 }
 
-func (d *lostDelegate) startCommands(t *testing.T, jm *jobManager) {
+func (d *lostDelegate) startCommands(t *testing.T, jm *jobmgr.Manager) {
 	t.Helper()
 	for _, id := range []*string{&d.running, &d.ended} {
-		rec, err := jm.createShell(createShellOpts{Command: "sleep 600"})
+		rec, err := createTestShell(jm, createShellOpts{Command: "sleep 600"})
 		if err != nil {
 			t.Fatalf("start a command: %v", err)
 		}
 		*id = rec.JobID
-		run, _, _ := jm.recordForRead(rec.JobID)
+		run, _, _ := jm.RecordForRead(rec.JobID)
 		if err := run.Output.Close(); err != nil {
 			t.Fatalf("close a command's output: %v", err)
 		}
 	}
-	at := jm.now()
+	at := jm.Now()
 	const generation = "seen-end"
 	for _, event := range []jobstore.Event{
 		{Kind: jobstore.EventJobFinished, TS: at, JobID: d.ended, Status: jobstore.StatusCompleted, EndedAt: &at, TerminalGen: generation},
 		{Kind: jobstore.EventJobNotificationPending, TS: at, JobID: d.ended, TerminalGen: generation},
 		{Kind: jobstore.EventJobNotificationDelivered, TS: at, JobID: d.ended, TerminalGen: generation},
 	} {
-		if err := jm.store.Append(event); err != nil {
+		if err := jm.Store().Append(event); err != nil {
 			t.Fatalf("record a command's end: %v", err)
 		}
 	}
@@ -1906,7 +1908,7 @@ func (d *lostDelegate) startCommands(t *testing.T, jm *jobManager) {
 // it says that the job ended.
 func (crew *lostCrew) recorded(t *testing.T, sessionID, jobID string) (*jobstore.JobRecord, int) {
 	t.Helper()
-	events, err := jobstore.ReadEvents(filepath.Join(jobsDir(crew.stateDir, sessionID), "jobs.jsonl"))
+	events, err := jobstore.ReadEvents(filepath.Join(jobmgr.JobsDir(crew.stateDir, sessionID), "jobs.jsonl"))
 	if err != nil {
 		t.Fatalf("read the journal of %s: %v", sessionID, err)
 	}

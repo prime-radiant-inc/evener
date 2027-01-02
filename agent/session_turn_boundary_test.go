@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"strings"
 	"sync"
 	"testing"
@@ -95,7 +96,7 @@ func jobNotificationWakeSession(t *testing.T) (*Session, *boundaryRecorder) {
 	s := newTestSessionForEnvctx(t, withDir(dir))
 	rec := serveAndRecord(t, s)
 
-	jm, err := newJobManager(dir, s.ID(), s.enqueueJobNotification)
+	jm, err := jobmgr.New(dir, s.ID(), s.enqueueJobNotification)
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}

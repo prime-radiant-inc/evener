@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/children"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
@@ -1028,7 +1029,7 @@ func TestDelegateResourceSupervision_FailedWatchDeferralStaysOwedForTheLeasedRun
 		JobType: "shell",
 		Status:  "completed",
 	})
-	sub.sess.enqueueJobNotification(watchSendDiagnosticNotification("watch:failed-deferral", "job:failed-deferral", "watch send failed: delivery_id=failed"))
+	sub.sess.enqueueJobNotification(jobmgr.WatchSendDiagnosticNotification("watch:failed-deferral", "job:failed-deferral", "watch send failed: delivery_id=failed"))
 	if queuedWatchNotices(t, sub.sess) != 1 || queuedOrdinaryNotices(t, sub.sess) != 1 {
 		t.Fatal("the mixed batch did not land as one watch notice plus one ordinary completion")
 	}
@@ -1119,7 +1120,7 @@ func TestDelegateResourceSupervision_ForcedFoldWithholdsAPendingWatchRow(t *test
 	// The row is a real deferral: the split below writes it under the identity
 	// the filter reads back, so this test cannot pass on a row the production
 	// deferral path would never have produced.
-	deferred := watchSendDiagnosticNotification("watch:forced-fold-withhold", "job:forced-fold-withhold", "watch send failed: delivery_id=forced-fold")
+	deferred := jobmgr.WatchSendDiagnosticNotification("watch:forced-fold-withhold", "job:forced-fold-withhold", "watch send failed: delivery_id=forced-fold")
 	// Hold the wake the deferral arms. Its leased generation presents the row,
 	// so running it here would settle the very row this fold must withhold.
 	sub.sess.mu.Lock()
@@ -1285,7 +1286,7 @@ func TestDelegateResourceSupervision_RestartCancellationNoticeKeysOnTheBatch(t *
 	waitForStableSupervisionRun(t, root, fixture.childID)
 
 	jm := sub.sess.jobManager
-	if jm == nil || jm.watchAttention == nil {
+	if jm == nil || !jm.TestHasWatchAttention() {
 		t.Fatal("the stable child's job manager has no watch-attention route wired")
 	}
 	sub.sess.mu.Lock()
@@ -1301,11 +1302,11 @@ func TestDelegateResourceSupervision_RestartCancellationNoticeKeysOnTheBatch(t *
 		Target:            "job_gone",
 		ReceiverSessionID: sub.sess.id,
 	}}
-	jm.watchesLostAtRestore = first
-	if err := jm.notifyRestartCancelledCallbackWatches(); err != nil {
+	jm.TestSetWatchesLostAtRestore(first)
+	if err := jm.NotifyRestartCancelledCallbackWatches(); err != nil {
 		t.Fatalf("notify the first restart cancellation: %v", err)
 	}
-	firstID := restartCancelledCallbackWatchAttentionID(sub.sess.id, first)
+	firstID := jobmgr.RestartCancelledCallbackWatchAttentionID(sub.sess.id, first)
 	if wakes.Load() == 0 {
 		t.Fatal("the first cancellation armed no wake")
 	}
@@ -1319,8 +1320,8 @@ func TestDelegateResourceSupervision_RestartCancellationNoticeKeysOnTheBatch(t *
 
 	// A retry of the SAME batch deduplicates: the row is already there and
 	// consumed, so nothing new is appended and no wake is published.
-	jm.watchesLostAtRestore = first
-	if err := jm.notifyRestartCancelledCallbackWatches(); err != nil {
+	jm.TestSetWatchesLostAtRestore(first)
+	if err := jm.NotifyRestartCancelledCallbackWatches(); err != nil {
 		t.Fatalf("retry the first restart cancellation: %v", err)
 	}
 	if got := wakes.Load(); got != wakesAfterConsume {
@@ -1335,11 +1336,11 @@ func TestDelegateResourceSupervision_RestartCancellationNoticeKeysOnTheBatch(t *
 		Target:            "job_gone",
 		ReceiverSessionID: sub.sess.id,
 	}}
-	jm.watchesLostAtRestore = second
-	if err := jm.notifyRestartCancelledCallbackWatches(); err != nil {
+	jm.TestSetWatchesLostAtRestore(second)
+	if err := jm.NotifyRestartCancelledCallbackWatches(); err != nil {
 		t.Fatalf("notify the second restart cancellation: %v", err)
 	}
-	secondID := restartCancelledCallbackWatchAttentionID(sub.sess.id, second)
+	secondID := jobmgr.RestartCancelledCallbackWatchAttentionID(sub.sess.id, second)
 	if secondID == firstID {
 		t.Fatalf("both batches derived attention identity %q: a later batch would deduplicate against the consumed row", secondID)
 	}
@@ -1432,7 +1433,7 @@ func TestDelegateResourceSupervision_RestartCancelledCallbackWatchBecomesLeasedA
 	waitForStableSupervisionRun(t, root, fixture.childID)
 
 	jm := sub.sess.jobManager
-	if jm == nil || jm.watchAttention == nil {
+	if jm == nil || !jm.TestHasWatchAttention() {
 		t.Fatal("the stable child's job manager has no watch-attention route wired")
 	}
 	// Hold the wake instead of letting it drive: the arm publishes the wake and
@@ -1446,20 +1447,21 @@ func TestDelegateResourceSupervision_RestartCancelledCallbackWatchBecomesLeasedA
 	t.Cleanup(func() { sub.sess.SetNotifyFunc(previousNotify) })
 	// The shape restore leaves: a no-send callback watch whose receiver is the
 	// child itself. A send watch is a different rail and is skipped here.
-	jm.watchesLostAtRestore = []*jobstore.WatchRecord{{
+	lost := []*jobstore.WatchRecord{{
 		WatchID:           "watch_cancelled",
 		Generation:        "1",
 		Target:            "job_gone",
 		ReceiverSessionID: sub.sess.id,
 	}}
-	if err := jm.notifyRestartCancelledCallbackWatches(); err != nil {
+	jm.TestSetWatchesLostAtRestore(lost)
+	if err := jm.NotifyRestartCancelledCallbackWatches(); err != nil {
 		t.Fatalf("notify restart-cancelled callback watches: %v", err)
 	}
 	if wakes.Load() == 0 {
 		t.Fatal("the cancellation armed no wake: a leased generation would never be driven for the row")
 	}
 
-	attentionID := restartCancelledCallbackWatchAttentionID(sub.sess.id, jm.watchesLostAtRestore)
+	attentionID := jobmgr.RestartCancelledCallbackWatchAttentionID(sub.sess.id, lost)
 	fold, err := attentionfold.Read(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
 	if err != nil {
 		t.Fatalf("read the child's attention fold: %v", err)
@@ -1510,17 +1512,17 @@ func TestDelegateResourceSupervision_StableAncestorReceiverTakesRestartCancellat
 	// A receiver that is no live stable delegate keeps the steering fallback the
 	// caller installs; this is the control that proves the positive case below
 	// is routing on the receiver's kind rather than on any session id at all.
-	if child.routeStableWatchAttention("sess_plain_subagent", "watch:plain:1", callbackWatchesCancelledAtRestartMessage) {
+	if child.routeStableWatchAttention("sess_plain_subagent", "watch:plain:1", jobmgr.CallbackWatchesCancelledAtRestartMessage) {
 		t.Fatal("a receiver that is not a stable delegate was routed to durable attention, want the steering fallback")
 	}
 
-	attentionID := restartCancelledCallbackWatchAttentionID(parentSessionID, []*jobstore.WatchRecord{{
+	attentionID := jobmgr.RestartCancelledCallbackWatchAttentionID(parentSessionID, []*jobstore.WatchRecord{{
 		WatchID:           "watch_descendant_shell",
 		Generation:        "1",
 		Target:            "job_descendant_shell",
 		ReceiverSessionID: parentSessionID,
 	}})
-	if !child.routeStableWatchAttention(parentSessionID, attentionID, callbackWatchesCancelledAtRestartMessage) {
+	if !child.routeStableWatchAttention(parentSessionID, attentionID, jobmgr.CallbackWatchesCancelledAtRestartMessage) {
 		t.Fatal("a stable ancestor receiver was not resolved from the descendant's watch sources: the notice falls back to steering an unleased turn presents")
 	}
 
@@ -1666,7 +1668,7 @@ func TestDelegateResourceSupervision_IdleStableDelegateTimerRoutesThroughLeasedA
 	// own manager, so its fire is the cadence's own work.
 	jm := sub.sess.jobManager
 	const timerNote = "timer-note-sentinel"
-	if _, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: watch.Caller, RepeatSeconds: 60, Note: timerNote}); err != nil {
+	if _, err := jm.ConfigureWatch(watch.Request{Operation: "create", Source: "self", Target: watch.Caller, RepeatSeconds: 60, Note: timerNote}); err != nil {
 		t.Fatalf("create the child's timer watch: %v", err)
 	}
 
@@ -1707,19 +1709,44 @@ func TestDelegateResourceSupervision_IdleStableDelegateTimerRoutesThroughLeasedA
 // job, same reason -- and the second is dropped as a replay of the first.
 func TestProgressTicksCarryDistinctDeliveryOrdinals(t *testing.T) {
 	t.Parallel()
-	h := newCoalesceHarness(t)
-
-	if !h.tick(t, 1) {
+	jm := newTestJM(t)
+	start := time.Unix(1_700_000_000, 0).UTC()
+	var notified []delivery.JobNotification
+	nowAt := start
+	jm.SetTestHooks(jobmgr.TestHooks{
+		Clock: agenttest.NewFakeClockAt(start),
+		Now:   func() time.Time { return nowAt },
+		WrapEnqueue: func(func(delivery.JobNotification)) func(delivery.JobNotification) {
+			return func(n delivery.JobNotification) { notified = append(notified, n) }
+		},
+	})
+	run, err := jm.NewDelayedShell(jobmgr.ShellSpec{Command: "x"})
+	if err != nil {
+		t.Fatalf("NewDelayedShell: %v", err)
+	}
+	if err := jm.CommitDelayedShell(run); err != nil {
+		t.Fatalf("CommitDelayedShell: %v", err)
+	}
+	rec := run.Rec
+	res, err := jm.ConfigureWatch(watch.Request{Target: rec.JobID, ProgressIntervalMS: watch.MinProgressIntervalMS})
+	if err != nil {
+		t.Fatalf("ConfigureWatch: %v", err)
+	}
+	nowAt = start.Add(time.Duration(watch.MinProgressIntervalMS) * time.Millisecond)
+	if keep, ok := jm.TestFireProgressTick(res.WatchID); !ok || !keep {
 		t.Fatal("the first progress tick retired the watch")
 	}
-	h.produce(t, "second delivery\n")
-	if !h.tick(t, 2) {
+	if _, err := run.Output.Append([]byte("second delivery\n")); err != nil {
+		t.Fatal(err)
+	}
+	nowAt = start.Add(2 * time.Duration(watch.MinProgressIntervalMS) * time.Millisecond)
+	if keep, ok := jm.TestFireProgressTick(res.WatchID); !ok || !keep {
 		t.Fatal("the tick after new output retired the watch")
 	}
-	if len(h.notified) != 2 {
-		t.Fatalf("delivered ticks = %d, want 2", len(h.notified))
+	if len(notified) != 2 {
+		t.Fatalf("delivered ticks = %d, want 2", len(notified))
 	}
-	first, second := h.notified[0], h.notified[1]
+	first, second := notified[0], notified[1]
 	if first.DeliveryOrdinal != 1 || second.DeliveryOrdinal != 2 {
 		t.Fatalf("tick ordinals = %d, %d, want 1, 2", first.DeliveryOrdinal, second.DeliveryOrdinal)
 	}
@@ -1785,21 +1812,25 @@ func TestLongRunningReminderAfterRestoreAppendsBesideThePreRestoreRow(t *testing
 	fireReminder := func(t *testing.T) delivery.JobNotification {
 		t.Helper()
 		var fired []delivery.JobNotification
-		jm, err := newJobManagerNoSync(sub.sess.stateDir, reminderManager, func(n delivery.JobNotification) {
+		jm, err := jobmgr.NewNoSync(sub.sess.stateDir, reminderManager, func(n delivery.JobNotification) {
 			fired = append(fired, n)
 		})
 		if err != nil {
 			t.Fatalf("open reminder job manager: %v", err)
 		}
 		clock := agenttest.NewFakeClock()
-		jm.reminderClock = clock
+		jm.SetReminderClock(clock)
 		startAt := clock.Now().Add(-2 * delivery.LongRunningJobSilenceInterval)
 		freezeClockAt(jm, startAt)
-		if _, err := jm.createShell(createShellOpts{Command: command}); err != nil {
+		run, err := jm.NewDelayedShell(jobmgr.ShellSpec{Command: command})
+		if err != nil {
 			t.Fatalf("create the long-running shell job: %v", err)
 		}
+		if err := jm.CommitDelayedShell(run); err != nil {
+			t.Fatalf("commit the long-running shell job: %v", err)
+		}
 		freezeClockAt(jm, clock.Now())
-		jm.armLongRunningReminder()
+		jm.ArmLongRunningReminder()
 		clock.Advance(delivery.LongRunningJobSilenceInterval)
 		clock.Drain()
 		// Crash rather than close: the runtime goes away, the store keeps what
@@ -1905,7 +1936,7 @@ func TestDelegateResourceSupervision_LiveWatchedCommandNoticeReachesTheFinalizin
 			// The command the delegate owns is still alive and prints the
 			// readiness line now, which is the fire.
 			line := []byte("server ready\n")
-			s.jobManager.feedJobOutputWithProvenance(fixture.shellJobID, line, int64(len(line)), nil)
+			s.jobManager.FeedJobOutputWithProvenance(fixture.shellJobID, line, int64(len(line)), nil)
 			// The parent's sweep, with the notice queued and the child
 			// finalizing.
 			fixture.parent.driveChildrenWithUndeliveredAttention()
@@ -1915,7 +1946,7 @@ func TestDelegateResourceSupervision_LiveWatchedCommandNoticeReachesTheFinalizin
 
 	// A watch on the delegate's OWN live background command, waiting for the
 	// readiness line the command prints from inside the park below.
-	if _, err := fixture.child.sess.jobManager.configureWatch(watch.Request{
+	if _, err := fixture.child.sess.jobManager.ConfigureWatch(watch.Request{
 		Operation:   "create",
 		Target:      fixture.shellJobID,
 		OutputMatch: "server ready",
@@ -1939,7 +1970,7 @@ func TestDelegateResourceSupervision_LiveWatchedCommandNoticeReachesTheFinalizin
 
 	// And it arrived while the watched command was still running: that is the
 	// live-command window the finding is about.
-	aliveRun, _, _ := fixture.child.sess.jobManager.recordForRead(fixture.shellJobID)
+	aliveRun, _, _ := fixture.child.sess.jobManager.RecordForRead(fixture.shellJobID)
 	alive := aliveRun != nil
 	if !alive {
 		t.Fatal("the watched command had already exited: this proof needs the notice delivered while it was still running")

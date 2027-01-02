@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"primeradiant.com/evener/agent/internal/supervision/jobmgr"
 	"reflect"
 	"regexp"
 	"slices"
@@ -58,9 +59,9 @@ func handlerJSON(t *testing.T, value any) []byte {
 	}
 }
 
-func newWalkJobManager(t *testing.T, sessionID string) *jobManager {
+func newWalkJobManager(t *testing.T, sessionID string) *jobmgr.Manager {
 	t.Helper()
-	manager, err := newJobManager(t.TempDir(), sessionID, func(delivery.JobNotification) {})
+	manager, err := jobmgr.New(t.TempDir(), sessionID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("new jobManager %q: %v", sessionID, err)
 	}
@@ -69,21 +70,19 @@ func newWalkJobManager(t *testing.T, sessionID string) *jobManager {
 
 func newManualRunningJob(t *testing.T, s *Session) *jobstore.JobRecord {
 	t.Helper()
-	record, err := s.jobManager.createShell(createShellOpts{Command: "manual running job"})
+	record, err := createTestShell(s.jobManager, createShellOpts{Command: "manual running job"})
 	if err != nil {
 		t.Fatalf("create shell job: %v", err)
 	}
 	t.Cleanup(func() {
-		_ = s.jobManager.finalize(record.JobID, jobstore.StatusCancelled, "test_cleanup", nil)
+		_ = s.jobManager.Finalize(record.JobID, jobstore.StatusCancelled, "test_cleanup", nil)
 		waitForShellDone(t, s.jobManager, record.JobID)
 	})
 	return record
 }
 
-func appendManualJobOutput(manager *jobManager, jobID, output string) {
-	manager.mu.Lock()
-	run := manager.runs.Get(jobID)
-	manager.mu.Unlock()
+func appendManualJobOutput(manager *jobmgr.Manager, jobID, output string) {
+	run := manager.TestSnapshot().Runs[jobID]
 	if run != nil {
 		_, _ = run.Output.Append([]byte(output))
 	}
@@ -129,7 +128,7 @@ func TestJobListDescriptionFallbackToTask(t *testing.T) {
 	s := newTestSession(t)
 	const jobID = "job_task_only"
 	started := time.Unix(2000, 0).UTC()
-	if err := s.jobManager.appendEvent(jobstore.Event{
+	if err := s.jobManager.Store().Append(jobstore.Event{
 		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
 		Task: "my_task", OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: &started,
 	}); err != nil {
@@ -155,7 +154,7 @@ func TestJobStatusDescriptionFallbackToTask(t *testing.T) {
 	const jobID = "job_status_task_only"
 	started := time.Unix(3000, 0).UTC()
 	ended := time.Unix(3001, 0).UTC()
-	if err := s.jobManager.appendJobEvents([]jobstore.Event{
+	if err := s.jobManager.TestAppendJobEvents([]jobstore.Event{
 		{Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell, Task: "status_task", OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: &started},
 		{Kind: jobstore.EventJobFinished, TS: ended, JobID: jobID, Status: jobstore.StatusCompleted, EndedAt: &ended, TerminalGen: "GEN_DONE"},
 	}); err != nil {
@@ -269,7 +268,7 @@ func jobStatusState(t *testing.T, s *Session, jobID string) map[string]any {
 func TestJobStatusConsistentKeysShell(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	rec, err := s.jobManager.createShell(createShellOpts{Command: "sleep 30", Description: "test shell"})
+	rec, err := createTestShell(s.jobManager, createShellOpts{Command: "sleep 30", Description: "test shell"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -637,7 +636,7 @@ func TestJobToolsReportAClosedJobStore(t *testing.T) {
 		t.Run(toolName, func(t *testing.T) {
 			t.Parallel()
 			s := newSession(t)
-			if err := s.jobManager.closeStoreOnly(); err != nil {
+			if err := s.jobManager.CloseStoreOnly(); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := jobToolCalls(s)[toolName](); !errors.Is(err, jobstore.ErrStoreClosed) {
@@ -775,7 +774,7 @@ func TestJobWatchRefusesInvalidRequestsWithoutArmingAnything(t *testing.T) {
 	}
 	armed := func(s *Session) int {
 		t.Helper()
-		watches, err := s.jobManager.store.LoadWatches()
+		watches, err := s.jobManager.Store().LoadWatches()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -918,7 +917,7 @@ func TestJobListLabelsPreserveDurableBriefs(t *testing.T) {
 	d.Task = strings.Repeat("🙂\n\t", 1<<19)
 	d.Description = d.Task
 	seedJobListLabelDelegate(t, s, id, d, 1)
-	path := filepath.Join(jobsDir(s.stateDir, s.ID()), "delegates.jsonl")
+	path := filepath.Join(jobmgr.JobsDir(s.stateDir, s.ID()), "delegates.jsonl")
 	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -1264,7 +1263,7 @@ func TestJobListIncludesDelegateWithoutActivationAlias(t *testing.T) {
 func TestJobListRowIsLean(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	record, err := s.jobManager.createShell(createShellOpts{Command: "sleep 30", Description: "lean shell"})
+	record, err := createTestShell(s.jobManager, createShellOpts{Command: "sleep 30", Description: "lean shell"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1295,7 +1294,7 @@ func TestJobListRowIsLean(t *testing.T) {
 func TestJobListDefaultListingOmitsDepth(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	record, err := s.jobManager.createShell(createShellOpts{Command: "sleep 1", Description: "job"})
+	record, err := createTestShell(s.jobManager, createShellOpts{Command: "sleep 1", Description: "job"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1321,12 +1320,12 @@ func TestJobListWatchesOmittedWhenNoneConfigured(t *testing.T) {
 func TestJobListEnumeratesActiveWatch(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	record, err := s.jobManager.createShell(createShellOpts{Command: "sleep 30", Description: "watched shell"})
+	record, err := createTestShell(s.jobManager, createShellOpts{Command: "sleep 30", Description: "watched shell"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { finishRunningTestJob(t, s.jobManager, record.JobID) })
-	if _, err := s.jobManager.configureWatch(watch.Request{Target: record.JobID, OutputMatch: "ready"}); err != nil {
+	if _, err := s.jobManager.ConfigureWatch(watch.Request{Target: record.JobID, OutputMatch: "ready"}); err != nil {
 		t.Fatal(err)
 	}
 	result := jobListState(t, s, nil)
@@ -1341,7 +1340,9 @@ func TestJobListEnumeratesActiveWatch(t *testing.T) {
 func TestJobListWatchReflectsDeliveries(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	s.jobManager.enqueue = func(delivery.JobNotification) {}
+	s.jobManager.SetTestHooks(jobmgr.TestHooks{WrapEnqueue: func(func(delivery.JobNotification)) func(delivery.JobNotification) {
+		return func(delivery.JobNotification) {}
+	}})
 	installWatchBelowValidation(t, s.jobManager, watch.Request{Target: watch.Caller, Events: []string{"communicate"}})
 	for range 3 {
 		onSessionEventKD(s.jobManager, events.EventCommunicate, nil)
@@ -1368,16 +1369,16 @@ func TestJobListReportsDelegationAllowance(t *testing.T) {
 func TestJobListSurfacesRecentWatches(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	record, err := s.jobManager.createShell(createShellOpts{Command: "sleep 30"})
+	record, err := createTestShell(s.jobManager, createShellOpts{Command: "sleep 30"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { finishRunningTestJob(t, s.jobManager, record.JobID) })
-	res, err := s.jobManager.configureWatch(watch.Request{Target: record.JobID, OutputMatch: "ready"})
+	res, err := s.jobManager.ConfigureWatch(watch.Request{Target: record.JobID, OutputMatch: "ready"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.jobManager.clearWatchByID(res.WatchID); err != nil {
+	if _, err := s.jobManager.ClearWatchByID(res.WatchID); err != nil {
 		t.Fatal(err)
 	}
 	result := jobListState(t, s, nil)
@@ -1392,7 +1393,7 @@ func seedShellJobRecords(t *testing.T, s *Session, count int) {
 	for i := range count {
 		started := base.Add(time.Duration(i) * time.Second)
 		jobID := fmt.Sprintf("job_seed_%03d", i)
-		if err := s.jobManager.appendJobEvents([]jobstore.Event{
+		if err := s.jobManager.TestAppendJobEvents([]jobstore.Event{
 			{Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell, OwnerSessionID: s.ID(), VisibleToSession: s.ID(), StartedAt: &started},
 			{Kind: jobstore.EventJobFinished, TS: started, JobID: jobID, Status: jobstore.StatusCompleted},
 		}); err != nil {
@@ -1522,7 +1523,7 @@ func TestJobListDelegateByteCountsAndPhase(t *testing.T) {
 func TestJobListRowRendersOrientationFieldsShell(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	record, err := s.jobManager.createShell(createShellOpts{Command: "sleep 30", Description: "running shell"})
+	record, err := createTestShell(s.jobManager, createShellOpts{Command: "sleep 30", Description: "running shell"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1575,7 +1576,7 @@ func TestJobListFiltersWithoutReDecodingUnchangedHistoricalJobs(t *testing.T) {
 				},
 			)
 		}
-		if err := s.jobManager.appendJobEvents(events); err != nil {
+		if err := s.jobManager.TestAppendJobEvents(events); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1590,7 +1591,7 @@ func TestJobListFiltersWithoutReDecodingUnchangedHistoricalJobs(t *testing.T) {
 	liveStarted := base.Add(time.Hour)
 	journalJob(t, s.jobManager, liveJobID, s.ID(), "", liveStarted)
 	_ = runLiveJob(s.jobManager, liveJobID, "")
-	liveRun, _, _ := s.jobManager.recordForRead(liveJobID)
+	liveRun, _, _ := s.jobManager.RecordForRead(liveJobID)
 	liveRec := liveRun.Rec
 	liveRec.OwnerSessionID = s.ID()
 	liveRec.VisibleToSession = s.ID()
@@ -1602,7 +1603,7 @@ func TestJobListFiltersWithoutReDecodingUnchangedHistoricalJobs(t *testing.T) {
 	seedStableToolRunningDelegate(t, s, "dlg_running", "", dlgStarted)
 	seedStableToolDelegate(t, s, "dlg_completed", "", dlgStarted, dlgStarted.Add(time.Second))
 
-	if _, _, err := s.jobManager.listing().ListPage(jobview.Filter{}); err != nil {
+	if _, _, err := s.jobManager.Listing().ListPage(jobview.Filter{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1653,7 +1654,7 @@ func TestJobListFiltersWithoutReDecodingUnchangedHistoricalJobs(t *testing.T) {
 	// allocations with nonmatching historical rows.
 	jobstore.DecodeJournalEvent = oldDecode
 	appendCompletedShellBatch(smallHistory, largeHistory)
-	if _, _, err := s.jobManager.listing().ListPage(jobview.Filter{}); err != nil {
+	if _, _, err := s.jobManager.Listing().ListPage(jobview.Filter{}); err != nil {
 		t.Fatal(err)
 	}
 	decoded.Store(0)
@@ -1851,90 +1852,6 @@ func TestCovProjectDelegateListItem(t *testing.T) {
 	}
 }
 
-func watchToolResult(t *testing.T, cfg *watchConfig) watch.ToolResult {
-	t.Helper()
-	value, err := watch.MarshalResult(watchResultFromConfig(cfg, false), 0)
-	if err != nil {
-		t.Fatalf("watch.MarshalResult: %v", err)
-	}
-	state, ok := value.(tooldefs.StateResult)
-	if !ok {
-		t.Fatalf("value = %T, want tooldefs.StateResult", value)
-	}
-	out, ok := state.State.(watch.ToolResult)
-	if !ok {
-		t.Fatalf("state = %T, want watch.ToolResult", state.State)
-	}
-	return out
-}
-
-// TestMarshalWatchResult_TimerFieldsSurviveConfigToToolResult crosses both hops a
-// timer takes on its way to the model: watchResultFromConfig reads the config's
-// seconds and drops the derived progressIntervalMS, and marshalWatchResult routes
-// those seconds into after_seconds or repeat_seconds by oneShot.
-func TestMarshalWatchResult_TimerFieldsSurviveConfigToToolResult(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name               string
-		cfg                *watchConfig
-		afterSeconds       int
-		repeatSeconds      int
-		note               string
-		progressIntervalMS int
-	}{
-		{
-			name:          "repeat timer",
-			cfg:           &watchConfig{timer: true, timerSeconds: 300, progressIntervalMS: 300000, note: "n"},
-			repeatSeconds: 300,
-			note:          "n",
-		},
-		{
-			name:         "one-shot timer",
-			cfg:          &watchConfig{timer: true, oneShot: true, timerSeconds: 600, progressIntervalMS: 600000},
-			afterSeconds: 600,
-		},
-		{
-			name:               "job progress watch",
-			cfg:                &watchConfig{progressIntervalMS: 1000},
-			progressIntervalMS: 1000,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			out := watchToolResult(t, tc.cfg)
-			if out.AfterSeconds != tc.afterSeconds {
-				t.Errorf("after_seconds = %d, want %d", out.AfterSeconds, tc.afterSeconds)
-			}
-			if out.RepeatSeconds != tc.repeatSeconds {
-				t.Errorf("repeat_seconds = %d, want %d", out.RepeatSeconds, tc.repeatSeconds)
-			}
-			if out.Note != tc.note {
-				t.Errorf("note = %q, want %q", out.Note, tc.note)
-			}
-			if out.ProgressIntervalMS != tc.progressIntervalMS {
-				t.Errorf("progress_interval_ms = %d, want %d", out.ProgressIntervalMS, tc.progressIntervalMS)
-			}
-		})
-	}
-}
-
-func TestMarshalWatchResult_EventEverySurvivesConfigToToolResult(t *testing.T) {
-	t.Parallel()
-	cfg := &watchConfig{
-		watchID:      "watch_every",
-		sourcePublic: "self",
-		events:       []string{"communicate"},
-		triggerEvery: 2,
-	}
-	out := watchToolResult(t, cfg)
-	if out.Every != 2 {
-		t.Fatalf("every = %d, want 2", out.Every)
-	}
-	if got := watch.FormatResult(out); !strings.Contains(got, "events: communicate every 2") {
-		t.Fatalf("create text = %q, want the every echo", got)
-	}
-}
-
 func TestJobWatchTool_TimerRefusedWhenTurnEndsProcess(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
@@ -1951,7 +1868,7 @@ func TestJobWatchTool_TimerRefusedWhenTurnEndsProcess(t *testing.T) {
 			t.Fatalf("%s run-mode timer create succeeded: %+v", tc.name, res)
 		}
 	}
-	if got := s.jobManager.watchCount(); got != 0 {
+	if got := s.jobManager.WatchCount(); got != 0 {
 		t.Fatalf("refused timer installed %d watch(es)", got)
 	}
 	s.cfg.TurnEndsProcess = false
@@ -1989,7 +1906,7 @@ func TestJobWatchTool_OneShotDelegateTimerRefused(t *testing.T) {
 	if !res.IsError {
 		t.Fatalf("one-shot delegate timer create succeeded: %+v", res)
 	}
-	if got := s.jobManager.watchCount(); got != 0 {
+	if got := s.jobManager.WatchCount(); got != 0 {
 		t.Fatalf("refused delegate timer installed %d watch(es)", got)
 	}
 }
@@ -2024,7 +1941,7 @@ func TestJobWatchTool_OneShotDelegateTimerRefusalAllowsBoundSchemaHandoff(t *tes
 	if !timer.IsError {
 		t.Fatalf("one-shot delegate timer create succeeded: %+v", timer)
 	}
-	if got := s.jobManager.watchCount(); got != 0 {
+	if got := s.jobManager.WatchCount(); got != 0 {
 		t.Fatalf("refused timer installed %d watch(es)", got)
 	}
 	missing := communicateToolResult(t, s, "missing-output")
