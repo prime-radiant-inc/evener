@@ -33,6 +33,41 @@ function watchItem(args: WatchArgs, raw: unknown, output = ""): ItemModel {
   });
 }
 
+function renderWatchBody(args: WatchArgs, raw: unknown, output = "") {
+  const d = toolRendererFor("job_watch");
+  const Body = d.body;
+  if (!Body) throw new Error("job_watch descriptor has no body renderer");
+  return { descriptor: d, ...render(<Body item={watchItem(args, raw, output)} live={false} />) };
+}
+
+function renderListedWithEntities(raw: unknown) {
+  const listed = watchItem({ operation: "list" }, raw);
+  listed.position = { entry: 1, item: 1 };
+  const entities = buildEntityView({
+    sessionRef: "local:s",
+    turns: [{ id: "turn_1", status: "completed", items: [listed] }],
+    stale: false,
+    ended: false,
+  });
+  const Body = toolRendererFor("job_watch").body;
+  if (!Body) throw new Error("job_watch descriptor has no body renderer");
+  render(
+    <TranscriptRenderProvider sessionRef="local:s" entities={entities}>
+      <Body item={listed} live={false} />
+    </TranscriptRenderProvider>,
+  );
+}
+
+function createEventRaw(overrides: Record<string, unknown> = {}) {
+  return {
+    source: "dlg_7Hk2",
+    watching: true,
+    replaced_existing: false,
+    fired: false,
+    ...overrides,
+  };
+}
+
 function rowControl(row: HTMLElement): HTMLElement {
   const summary = row.querySelector("summary");
   if (!(summary instanceof HTMLElement)) throw new Error("job-watch row has no disclosure summary");
@@ -108,6 +143,7 @@ interface TextCase {
   contains?: string[];
   missing?: string[];
   notMatch?: RegExp[];
+  noteContains?: string;
 }
 
 interface HasBodyCase {
@@ -309,15 +345,7 @@ const summaryTextCases: TextCase[] = [
   {
     name: "event-filter create summary names the watched source",
     args: { operation: "create" },
-    raw: {
-      watch_id: "watch_ev1",
-      source: "dlg_7Hk2",
-      watching: true,
-      events: ["assistant.tool"],
-      event_filter: { status: "error" },
-      replaced_existing: false,
-      fired: false,
-    },
+    raw: createEventRaw({ watch_id: "watch_ev1", events: ["assistant.tool"], event_filter: { status: "error" } }),
     contains: ["dlg_7Hk2"],
   },
   {
@@ -359,28 +387,17 @@ const summaryTextCases: TextCase[] = [
   {
     name: "create filter with every throttle summarizes the throttle",
     args: { operation: "create", source: "dlg_7Hk2", events: ["communicate"], every: 3 },
-    raw: {
-      watch_id: "watch_ev3",
-      source: "dlg_7Hk2",
-      watching: true,
-      events: ["communicate"],
-      replaced_existing: false,
-      fired: false,
-    },
+    raw: createEventRaw({ watch_id: "watch_ev3", events: ["communicate"] }),
     contains: ["(every 3)"],
   },
   {
     name: "create filter with successful outcome names successful tool calls",
     args: { operation: "create", source: "dlg_7Hk2" },
-    raw: {
+    raw: createEventRaw({
       watch_id: "watch_ok",
-      source: "dlg_7Hk2",
-      watching: true,
       events: ["assistant.tool"],
       event_filter: { tool_name: "read_file", status: "ok" },
-      replaced_existing: false,
-      fired: false,
-    },
+    }),
     contains: ["successful tool calls"],
   },
   {
@@ -389,28 +406,18 @@ const summaryTextCases: TextCase[] = [
     // names both the pattern and the heartbeat.
     name: "combined pattern and heartbeat create summary names both",
     args: { operation: "create" },
-    raw: {
+    raw: createEventRaw({
       watch_id: "watch_combo",
       source: "job_a1b2",
-      watching: true,
       output_match: "ready|done",
       progress_interval_ms: 120000,
-      replaced_existing: false,
-      fired: false,
-    },
+    }),
     contains: ["ready|done", "every 2m"],
   },
   {
     name: "wildcard events create summary reads as any event",
     args: { operation: "create", source: "dlg_7Hk2", events: ["*"] },
-    raw: {
-      watch_id: "watch_wc",
-      source: "dlg_7Hk2",
-      watching: true,
-      events: ["*"],
-      replaced_existing: false,
-      fired: false,
-    },
+    raw: createEventRaw({ watch_id: "watch_wc", events: ["*"] }),
     contains: ["any event"],
     missing: ["for *"],
     notMatch: [/wakes on \*/],
@@ -438,14 +445,7 @@ const summaryTextCases: TextCase[] = [
     // everywhere else.
     name: "every:1 create args summarize as unthrottled",
     args: { operation: "create", source: "dlg_7Hk2", events: ["communicate"], every: 1 },
-    raw: {
-      watch_id: "watch_ev1",
-      source: "dlg_7Hk2",
-      watching: true,
-      events: ["communicate"],
-      replaced_existing: false,
-      fired: false,
-    },
+    raw: createEventRaw({ watch_id: "watch_ev1", events: ["communicate"] }),
     missing: ["(every 1)"],
   },
   {
@@ -502,56 +502,33 @@ const createBodyCases: TextCase[] = [
   {
     name: "event-filter create body names the source and outcome",
     args: { operation: "create" },
-    raw: {
-      watch_id: "watch_ev1",
-      source: "dlg_7Hk2",
-      watching: true,
-      events: ["assistant.tool"],
-      event_filter: { status: "error" },
-      replaced_existing: false,
-      fired: false,
-    },
+    raw: createEventRaw({ watch_id: "watch_ev1", events: ["assistant.tool"], event_filter: { status: "error" } }),
     contains: ["dlg_7Hk2", "error"],
   },
   {
     name: "every throttle appears in the create sentence",
     args: { operation: "create", source: "dlg_7Hk2", events: ["communicate"], every: 3 },
-    raw: {
-      watch_id: "watch_ev3",
-      source: "dlg_7Hk2",
-      watching: true,
-      events: ["communicate"],
-      replaced_existing: false,
-      fired: false,
-    },
+    raw: createEventRaw({ watch_id: "watch_ev3", events: ["communicate"] }),
     contains: ["(every 3)"],
   },
   {
     name: "successful-calls filter body names the outcome and tool",
     args: { operation: "create", source: "dlg_7Hk2" },
-    raw: {
+    raw: createEventRaw({
       watch_id: "watch_ok",
-      source: "dlg_7Hk2",
-      watching: true,
       events: ["assistant.tool"],
       event_filter: { tool_name: "read_file", status: "ok" },
-      replaced_existing: false,
-      fired: false,
-    },
+    }),
     contains: ["ok", "read_file"],
   },
   {
     name: "filter condition every throttle renders in the create sentence",
     args: { operation: "create", source: "dlg_7Hk2", events: ["assistant.tool"], every: 3 },
-    raw: {
+    raw: createEventRaw({
       watch_id: "watch_f",
-      source: "dlg_7Hk2",
-      watching: true,
       events: ["assistant.tool"],
       event_filter: { tool_name: "read_file", status: "error" },
-      replaced_existing: false,
-      fired: false,
-    },
+    }),
     contains: ["(every 3)"],
   },
   {
@@ -560,15 +537,11 @@ const createBodyCases: TextCase[] = [
     // matching path covers it.
     name: "tool-only filter create body reads matching with the tool named",
     args: { operation: "create", source: "dlg_7Hk2" },
-    raw: {
+    raw: createEventRaw({
       watch_id: "watch_toolonly",
-      source: "dlg_7Hk2",
-      watching: true,
       events: ["assistant.tool"],
       event_filter: { tool_name: "read_file" },
-      replaced_existing: false,
-      fired: false,
-    },
+    }),
     contains: ["matching", "read_file"],
   },
   {
@@ -577,15 +550,12 @@ const createBodyCases: TextCase[] = [
     // body names both the pattern and the heartbeat.
     name: "combined pattern and heartbeat create body names both",
     args: { operation: "create" },
-    raw: {
+    raw: createEventRaw({
       watch_id: "watch_combo",
       source: "job_a1b2",
-      watching: true,
       output_match: "ready|done",
       progress_interval_ms: 120000,
-      replaced_existing: false,
-      fired: false,
-    },
+    }),
     contains: ["ready|done", "every 2m"],
   },
   {
@@ -593,30 +563,23 @@ const createBodyCases: TextCase[] = [
     // a combined pattern and heartbeat sentence has no doubled comma.
     name: "combined pattern and heartbeat create sentence has no doubled comma",
     args: { operation: "create", source: "job_a1b2" },
-    raw: {
+    raw: createEventRaw({
       watch_id: "watch_combo",
       source: "job_a1b2",
-      watching: true,
       output_match: "ready",
       progress_interval_ms: 120000,
-      replaced_existing: false,
-      fired: false,
-    },
+    }),
     contains: ["heartbeat every 2m"],
     missing: [", ,"],
   },
   {
     name: "filter sentence joins its clauses with spaces, not commas",
     args: { operation: "create", source: "dlg_7Hk2", events: ["assistant.tool"], every: 3 },
-    raw: {
+    raw: createEventRaw({
       watch_id: "watch_f",
-      source: "dlg_7Hk2",
-      watching: true,
       events: ["assistant.tool"],
       event_filter: { tool_name: "read_file", status: "error" },
-      replaced_existing: false,
-      fired: false,
-    },
+    }),
     contains: ["makes a tool call on read_file ending in error (assistant.tool) (every 3)"],
   },
   {
@@ -624,15 +587,12 @@ const createBodyCases: TextCase[] = [
     // it beside the condition sentence, not dropping it.
     name: "condition create body renders the note beside the sentence",
     args: { operation: "create", source: "job_a1b2" },
-    raw: {
+    raw: createEventRaw({
       watch_id: "watch_n",
       source: "job_a1b2",
-      watching: true,
       output_match: "ready",
       note: "check the build",
-      replaced_existing: false,
-      fired: false,
-    },
+    }),
     contains: ["ready", "check the build"],
   },
   {
@@ -641,27 +601,13 @@ const createBodyCases: TextCase[] = [
     // everywhere else.
     name: "every:1 create body renders unthrottled",
     args: { operation: "create", source: "dlg_7Hk2", events: ["communicate"], every: 1 },
-    raw: {
-      watch_id: "watch_ev1",
-      source: "dlg_7Hk2",
-      watching: true,
-      events: ["communicate"],
-      replaced_existing: false,
-      fired: false,
-    },
+    raw: createEventRaw({ watch_id: "watch_ev1", events: ["communicate"] }),
     missing: ["(every 1)"],
   },
   {
     name: "wildcard events create body reads as any event",
     args: { operation: "create", source: "dlg_7Hk2", events: ["*"] },
-    raw: {
-      watch_id: "watch_wc",
-      source: "dlg_7Hk2",
-      watching: true,
-      events: ["*"],
-      replaced_existing: false,
-      fired: false,
-    },
+    raw: createEventRaw({ watch_id: "watch_wc", events: ["*"] }),
     contains: ["any event"],
     missing: ["wakes on *"],
   },
@@ -926,13 +872,39 @@ const inspectBodyCases: TextCase[] = [
     contains: ["pending"],
     missing: ["Cleared"],
   },
+  {
+    // An ended inspect body renders the end sentence first, then the trigger
+    // clauses and the note section, mirroring the pending and active branches.
+    name: "an ended inspect body renders the condition and note beside the end reason",
+    args: { operation: "inspect", watch_id: "watch_e" },
+    raw: {
+      watch_id: "watch_e",
+      source: "job_a1b2",
+      watching: false,
+      condition: "output_match: ready|done",
+      note: "check the build",
+      deliveries: 3,
+      end_reason: "cleared",
+    },
+    contains: ["ended", "cleared", "ready|done", "check the build"],
+    noteContains: "check the build",
+  },
 ];
 
-test.each(inspectBodyCases)("$name", ({ args, raw, contains = [], missing = [], notMatch = [] }) => {
-  const body = watchBody(args, raw);
+test.each(inspectBodyCases)("$name", ({ args, raw, contains = [], missing = [], notMatch = [], noteContains }) => {
+  let body: string;
+  if (noteContains !== undefined) {
+    renderWatchBody(args, raw);
+    body = screen.getByTestId("job-watch-body").textContent ?? "";
+  } else {
+    body = watchBody(args, raw);
+  }
   for (const text of contains) expect(body).toContain(text);
   for (const text of missing) expect(body).not.toContain(text);
   for (const pattern of notMatch) expect(body).not.toMatch(pattern);
+  if (noteContains !== undefined) {
+    expect(screen.getByTestId("job-watch-note").textContent).toContain(noteContains);
+  }
 });
 
 const listBodyCases: TextCase[] = [
@@ -1236,8 +1208,7 @@ const emptyBodyCases: EmptyBodyCase[] = [
 ];
 
 test.each(emptyBodyCases)("$name", ({ args, raw }) => {
-  const Body = toolRendererFor("job_watch").body!;
-  const { container } = render(<Body item={watchItem(args, raw)} live={false} />);
+  const { container } = renderWatchBody(args, raw);
   expect(container.textContent?.trim() ?? "").toBe("");
 });
 
@@ -1261,12 +1232,10 @@ const fallbackCases: FallbackCase[] = [
 ];
 
 test.each(fallbackCases)("$name", ({ args, raw, output }) => {
-  const d = toolRendererFor("job_watch");
-  const Body = d.body!;
-  render(<Body item={watchItem(args, raw, output)} live={false} />);
+  const { descriptor } = renderWatchBody(args, raw, output);
   expect(screen.getByText(output)).toBeTruthy();
   expect(screen.queryByTestId("job-watch-body")).toBeNull();
-  expect(d.summary(watchItem(args, raw))).toBe("job_watch: create");
+  expect(descriptor.summary(watchItem(args, raw))).toBe("job_watch: create");
 });
 
 // Each recorded job_watch call (agent/testdata/toolwire), as its row's line.
@@ -1280,26 +1249,38 @@ test.each<[ToolWireCall, string]>([
   expect(toolRendererFor("job_watch").summary(toolWireStep(call))).toBe(summary);
 });
 
-test("create timer body renders the full note as prose with no disclosure at this length", () => {
-  const d = toolRendererFor("job_watch");
-  const Body = d.body!;
-  render(<Body item={watchItem({ operation: "create" }, TIMER_RAW)} live={false} />);
-  expect(screen.getByTestId("job-watch-note").textContent).toContain("Task41 only CI/review monitoring");
-  expect(screen.queryByText("Show full note")).toBeNull();
-});
-
 // renderCreateNoteBody mounts the create-timer body with the given note - the
 // one render setup the clamp tests share instead of a copy per test.
-function renderCreateNoteBody(note: string) {
-  const d = toolRendererFor("job_watch");
-  const Body = d.body!;
-  render(<Body item={watchItem({ operation: "create" }, { ...TIMER_RAW, note, after_seconds: 60 })} live={false} />);
+function renderCreateNoteBody(note: string, afterSeconds = 60) {
+  return renderWatchBody({ operation: "create" }, { ...TIMER_RAW, note, after_seconds: afterSeconds });
 }
 
-test("a note over 100 lines clamps behind an honest disclosure", () => {
-  renderCreateNoteBody(Array.from({ length: 101 }, (_, i) => `note line ${i + 1}`).join("\n"));
-  expect(screen.getByText("Show full note")).toBeTruthy();
-  expect(screen.getByTestId("job-watch-note").textContent).toContain("note line 101");
+test.each([
+  {
+    name: "create timer body renders the full note as prose with no disclosure at this length",
+    note: TIMER_NOTE,
+    afterSeconds: 300,
+    contains: "Task41 only CI/review monitoring",
+    clamped: false,
+  },
+  {
+    name: "a note over 100 lines clamps behind an honest disclosure",
+    note: Array.from({ length: 101 }, (_, i) => `note line ${i + 1}`).join("\n"),
+    afterSeconds: 60,
+    contains: "note line 101",
+    clamped: true,
+  },
+  {
+    name: "a note at exactly 100 lines renders in full with no disclosure",
+    note: Array.from({ length: 100 }, (_, i) => `note line ${i + 1}`).join("\n"),
+    afterSeconds: 60,
+    contains: "note line 100",
+    clamped: false,
+  },
+])("$name", ({ note, afterSeconds, contains, clamped }) => {
+  renderCreateNoteBody(note, afterSeconds);
+  expect(screen.getByTestId("job-watch-note").textContent).toContain(contains);
+  expect(screen.queryByText("Show full note") !== null).toBe(clamped);
 });
 
 test("the clamped note's toggle is a button that reports whether the full note is showing", async () => {
@@ -1314,16 +1295,8 @@ test("the clamped note's toggle is a button that reports whether the full note i
   expect(screen.getByRole("button", { name: "Show full note" }).getAttribute("aria-expanded")).toBe("false");
 });
 
-test("a note at exactly 100 lines renders in full with no disclosure", () => {
-  renderCreateNoteBody(Array.from({ length: 100 }, (_, i) => `note line ${i + 1}`).join("\n"));
-  expect(screen.queryByText("Show full note")).toBeNull();
-  expect(screen.getByTestId("job-watch-note").textContent).toContain("note line 100");
-});
-
 test("list body renders one row per watch with a status chip and the watch id", () => {
-  const d = toolRendererFor("job_watch");
-  const Body = d.body!;
-  render(<Body item={watchItem({ operation: "list" }, LIST_RAW)} live={false} />);
+  renderWatchBody({ operation: "list" }, LIST_RAW);
   const rows = screen.getAllByTestId("job-watch-row");
   expect(rows).toHaveLength(3);
   const text = screen.getByTestId("job-watch-body").textContent ?? "";
@@ -1340,33 +1313,14 @@ test("list body renders one row per watch with a status chip and the watch id", 
 });
 
 test("an empty list renders the shared empty state", () => {
-  const d = toolRendererFor("job_watch");
-  const Body = d.body!;
-  render(<Body item={watchItem({ operation: "list" }, { watches: [], recent_watches: [], count: 0 })} live={false} />);
+  renderWatchBody({ operation: "list" }, { watches: [], recent_watches: [], count: 0 });
   const empty = screen.getByTestId("job-watch-empty");
   expect(within(empty).getByTestId("empty-state").dataset.reason).toBe("empty");
 });
 
 test("list watch IDs are full-id entity triggers with no open control or navigation", () => {
-  const d = toolRendererFor("job_watch");
-  const Body = d.body!;
   const id = "watch_034KEfjYFbfoUaPeHJcLXY";
-  const listed = watchItem(
-    { operation: "list" },
-    { recent_watches: [{ watch_id: id, watching: false, end_reason: "cleared" }], count: 0 },
-  );
-  listed.position = { entry: 1, item: 1 };
-  const entities = buildEntityView({
-    sessionRef: "local:s",
-    turns: [{ id: "turn_1", status: "completed", items: [listed] }],
-    stale: false,
-    ended: false,
-  });
-  render(
-    <TranscriptRenderProvider sessionRef="local:s" entities={entities}>
-      <Body item={listed} live={false} />
-    </TranscriptRenderProvider>,
-  );
+  renderListedWithEntities({ recent_watches: [{ watch_id: id, watching: false, end_reason: "cleared" }], count: 0 });
 
   const row = screen.getByTestId("job-watch-row");
   const trigger = within(row).getByTestId("entity-trigger");
@@ -1378,28 +1332,11 @@ test("list watch IDs are full-id entity triggers with no open control or navigat
 });
 
 test("detail-bearing watch IDs are embedded triggers and the row remains the disclosure control", () => {
-  const d = toolRendererFor("job_watch");
-  const Body = d.body!;
   const id = "watch_034KEfjYFbfoUaPeHJcLXY";
-  const listed = watchItem(
-    { operation: "list" },
-    {
-      watches: [{ watch_id: id, source: "job_a1b2", watching: true, condition: "output_match: ready" }],
-      count: 1,
-    },
-  );
-  listed.position = { entry: 1, item: 1 };
-  const entities = buildEntityView({
-    sessionRef: "local:s",
-    turns: [{ id: "turn_1", status: "completed", items: [listed] }],
-    stale: false,
-    ended: false,
+  renderListedWithEntities({
+    watches: [{ watch_id: id, source: "job_a1b2", watching: true, condition: "output_match: ready" }],
+    count: 1,
   });
-  render(
-    <TranscriptRenderProvider sessionRef="local:s" entities={entities}>
-      <Body item={listed} live={false} />
-    </TranscriptRenderProvider>,
-  );
 
   const row = screen.getByTestId("job-watch-row");
   const trigger = within(row).getByTestId("entity-trigger");
@@ -1421,9 +1358,7 @@ test("detail-bearing watch IDs are embedded triggers and the row remains the dis
 // onClick: ended rows have no detail sentence.
 test("list rows are disclosures only when they have a detail sentence", async () => {
   const user = userEvent.setup();
-  const d = toolRendererFor("job_watch");
-  const Body = d.body!;
-  render(<Body item={watchItem({ operation: "list" }, LIST_RAW)} live={false} />);
+  renderWatchBody({ operation: "list" }, LIST_RAW);
   const rows = screen.getAllByTestId("job-watch-row");
   expect(rows).toHaveLength(3);
   // Only rows that can expand are disclosures: the ended row is plain text,
@@ -1447,28 +1382,21 @@ test("list rows are disclosures only when they have a detail sentence", async ()
 
 test("every list row form expands a detail sentence and no expandable row is a no-op", async () => {
   const user = userEvent.setup();
-  const d = toolRendererFor("job_watch");
-  const Body = d.body!;
-  render(
-    <Body
-      item={watchItem(
-        { operation: "list" },
+  renderWatchBody(
+    { operation: "list" },
+    {
+      watches: [
+        { watch_id: "watch_evonly", source: "self", watching: true, condition: "events: [communicate]" },
         {
-          watches: [
-            { watch_id: "watch_evonly", source: "self", watching: true, condition: "events: [communicate]" },
-            {
-              watch_id: "watch_okf",
-              source: "dlg_7Hk2",
-              watching: true,
-              condition: "events: [assistant.tool] where tool_name=read_file, status=ok",
-            },
-            { watch_id: "watch_hb", source: "job_a1b2", watching: true, condition: "progress_interval_ms: 120000" },
-          ],
-          count: 3,
+          watch_id: "watch_okf",
+          source: "dlg_7Hk2",
+          watching: true,
+          condition: "events: [assistant.tool] where tool_name=read_file, status=ok",
         },
-      )}
-      live={false}
-    />,
+        { watch_id: "watch_hb", source: "job_a1b2", watching: true, condition: "progress_interval_ms: 120000" },
+      ],
+      count: 3,
+    },
   );
   const rows = screen.getAllByTestId("job-watch-row");
   expect(rows).toHaveLength(3);
@@ -1493,94 +1421,53 @@ test("every list row form expands a detail sentence and no expandable row is a n
 // A row that cannot expand must not be a focusable <button> with a no-op
 // onClick: watching rows whose condition parses to nothing have no detail
 // sentence.
-
-test("a note-only watching row renders the note prose, not the raw Condition grammar", () => {
-  const d = toolRendererFor("job_watch");
-  const Body = d.body!;
-  render(
-    <Body
-      item={watchItem(
-        { operation: "list" },
-        {
-          watches: [{ watch_id: "watch_x", source: "self", watching: true, condition: "note: just a note" }],
-          count: 1,
-        },
-      )}
-      live={false}
-    />,
-  );
+test.each([
+  {
+    name: "a note-only watching row renders the note prose, not the raw Condition grammar",
+    watch: { watch_id: "watch_x", source: "self", watching: true, condition: "note: just a note" },
+    contains: "just a note",
+    missing: "note: just a note",
+    checkNoSummary: true,
+  },
+  {
+    name: "a note-only watching row prefers the structured note field verbatim",
+    watch: {
+      watch_id: "watch_x",
+      source: "self",
+      watching: true,
+      condition: "note: just a note",
+      note: "the full note; events: [x] is prose, not a trigger",
+    },
+    contains: "the full note; events: [x] is prose, not a trigger",
+    missing: "note: just a note",
+    checkNoSummary: false,
+  },
+  {
+    name: "a watching row with no triggers and no note names only the source",
+    watch: { watch_id: "watch_x", source: "self", watching: true, condition: "bogus grammar here" },
+    contains: "this session",
+    missing: "bogus grammar here",
+    checkNoSummary: false,
+  },
+])("$name", ({ watch, contains, missing, checkNoSummary }) => {
+  renderWatchBody({ operation: "list" }, { watches: [watch], count: 1 });
   const rowEl = screen.getByTestId("job-watch-row");
   const row = rowEl.textContent ?? "";
-  expect(row).toContain("just a note");
-  expect(row).not.toContain("note: just a note");
-  expect(rowEl.querySelector("summary")).toBeNull();
-});
-
-test("a note-only watching row prefers the structured note field verbatim", () => {
-  const d = toolRendererFor("job_watch");
-  const Body = d.body!;
-  render(
-    <Body
-      item={watchItem(
-        { operation: "list" },
-        {
-          watches: [
-            {
-              watch_id: "watch_x",
-              source: "self",
-              watching: true,
-              condition: "note: just a note",
-              note: "the full note; events: [x] is prose, not a trigger",
-            },
-          ],
-          count: 1,
-        },
-      )}
-      live={false}
-    />,
-  );
-  const row = screen.getByTestId("job-watch-row").textContent ?? "";
-  expect(row).toContain("the full note; events: [x] is prose, not a trigger");
-  expect(row).not.toContain("note: just a note");
-});
-
-test("a watching row with no triggers and no note names only the source", () => {
-  const d = toolRendererFor("job_watch");
-  const Body = d.body!;
-  render(
-    <Body
-      item={watchItem(
-        { operation: "list" },
-        {
-          watches: [{ watch_id: "watch_x", source: "self", watching: true, condition: "bogus grammar here" }],
-          count: 1,
-        },
-      )}
-      live={false}
-    />,
-  );
-  const row = screen.getByTestId("job-watch-row").textContent ?? "";
-  expect(row).toContain("this session");
-  expect(row).not.toContain("bogus grammar here");
+  expect(row).toContain(contains);
+  expect(row).not.toContain(missing);
+  if (checkNoSummary) expect(rowEl.querySelector("summary")).toBeNull();
 });
 
 test("list rows are direct children of the list container", () => {
-  const d = toolRendererFor("job_watch");
-  const Body = d.body!;
-  render(
-    <Body
-      item={watchItem(
-        { operation: "list" },
-        {
-          watches: [
-            { watch_id: "watch_a", source: "self", watching: true, condition: "after_seconds: 300" },
-            { watch_id: "watch_b", source: "self", watching: true, condition: "after_seconds: 300" },
-          ],
-          count: 2,
-        },
-      )}
-      live={false}
-    />,
+  renderWatchBody(
+    { operation: "list" },
+    {
+      watches: [
+        { watch_id: "watch_a", source: "self", watching: true, condition: "after_seconds: 300" },
+        { watch_id: "watch_b", source: "self", watching: true, condition: "after_seconds: 300" },
+      ],
+      count: 2,
+    },
   );
   const rows = screen.getAllByTestId("job-watch-row");
   expect(rows).toHaveLength(2);
@@ -1595,23 +1482,16 @@ test("list rows are direct children of the list container", () => {
 // created …." with exactly one period, never "matches. — 3 deliveries.".
 
 test("an inspect body with deliveries owns one terminal period", () => {
-  const d = toolRendererFor("job_watch");
-  const Body = d.body!;
-  render(
-    <Body
-      item={watchItem(
-        { operation: "inspect", watch_id: "watch_09QmWzRtNvxK" },
-        {
-          watch_id: "watch_09QmWzRtNvxK",
-          source: "job_a1b2",
-          watching: true,
-          condition: "output_match: ready|done",
-          deliveries: 3,
-          created_at: "2026-09-06T09:41:00-07:00",
-        },
-      )}
-      live={false}
-    />,
+  renderWatchBody(
+    { operation: "inspect", watch_id: "watch_09QmWzRtNvxK" },
+    {
+      watch_id: "watch_09QmWzRtNvxK",
+      source: "job_a1b2",
+      watching: true,
+      condition: "output_match: ready|done",
+      deliveries: 3,
+      created_at: "2026-09-06T09:41:00-07:00",
+    },
   );
   const body = screen.getByTestId("job-watch-body").textContent ?? "";
   expect(body).toContain("3 deliveries");
@@ -1624,23 +1504,16 @@ test("an inspect body with deliveries owns one terminal period", () => {
 // agent/jobs.go); unknown ids fall back to the raw id.
 
 test("ended rows and inspect bodies name end reasons in words", () => {
-  const d = toolRendererFor("job_watch");
-  const Body = d.body!;
-  render(
-    <Body
-      item={watchItem(
-        { operation: "list" },
-        {
-          watches: [
-            { watch_id: "watch_b", source: "job_a1b2", watching: false, end_reason: "budget_exhausted" },
-            { watch_id: "watch_t", source: "job_a1b2", watching: false, end_reason: "auto_removed_terminal" },
-            { watch_id: "watch_r", source: "job_a1b2", watching: false, end_reason: "replaced" },
-            { watch_id: "watch_x", source: "job_a1b2", watching: false, end_reason: "mystery_future_id" },
-          ],
-        },
-      )}
-      live={false}
-    />,
+  renderWatchBody(
+    { operation: "list" },
+    {
+      watches: [
+        { watch_id: "watch_b", source: "job_a1b2", watching: false, end_reason: "budget_exhausted" },
+        { watch_id: "watch_t", source: "job_a1b2", watching: false, end_reason: "auto_removed_terminal" },
+        { watch_id: "watch_r", source: "job_a1b2", watching: false, end_reason: "replaced" },
+        { watch_id: "watch_x", source: "job_a1b2", watching: false, end_reason: "mystery_future_id" },
+      ],
+    },
   );
   const rows = screen.getByTestId("job-watch-body").textContent ?? "";
   expect(rows).toContain("matched 50 times (budget exhausted)");
@@ -1650,49 +1523,13 @@ test("ended rows and inspect bodies name end reasons in words", () => {
   expect(rows).not.toContain("budget_exhausted");
   expect(rows).not.toContain("auto_removed_terminal");
   cleanup();
-  render(
-    <Body
-      item={watchItem(
-        { operation: "inspect", watch_id: "watch_b" },
-        { watch_id: "watch_b", source: "job_a1b2", watching: false, end_reason: "budget_exhausted" },
-      )}
-      live={false}
-    />,
+  renderWatchBody(
+    { operation: "inspect", watch_id: "watch_b" },
+    { watch_id: "watch_b", source: "job_a1b2", watching: false, end_reason: "budget_exhausted" },
   );
   const inspect = screen.getByTestId("job-watch-body").textContent ?? "";
   expect(inspect).toContain("matched 50 times (budget exhausted)");
   expect(inspect).not.toContain("budget_exhausted");
-});
-
-// An ended inspect body renders the end sentence first, then the trigger
-// clauses and the note section, mirroring the pending and active branches.
-
-test("an ended inspect body renders the condition and note beside the end reason", () => {
-  const d = toolRendererFor("job_watch");
-  const Body = d.body!;
-  render(
-    <Body
-      item={watchItem(
-        { operation: "inspect", watch_id: "watch_e" },
-        {
-          watch_id: "watch_e",
-          source: "job_a1b2",
-          watching: false,
-          condition: "output_match: ready|done",
-          note: "check the build",
-          deliveries: 3,
-          end_reason: "cleared",
-        },
-      )}
-      live={false}
-    />,
-  );
-  const body = screen.getByTestId("job-watch-body").textContent ?? "";
-  expect(body).toContain("ended");
-  expect(body).toContain("cleared");
-  expect(body).toContain("ready|done");
-  expect(body).toContain("check the build");
-  expect(screen.getByTestId("job-watch-note").textContent).toContain("check the build");
 });
 
 // A valid watch with only a note and no trigger surfaces the note in its
@@ -1700,7 +1537,6 @@ test("an ended inspect body renders the condition and note beside the end reason
 // conditionless watch without a note stays summary-only.
 
 test("a note-only create body renders the full note section", () => {
-  const d = toolRendererFor("job_watch");
   const raw = {
     watch_id: "watch_noteonly",
     source: "job_a1b2",
@@ -1709,8 +1545,7 @@ test("a note-only create body renders the full note section", () => {
     replaced_existing: false,
     fired: false,
   };
-  const Body = d.body!;
-  render(<Body item={watchItem({ operation: "create" }, raw)} live={false} />);
+  const { descriptor } = renderWatchBody({ operation: "create" }, raw);
   expect(screen.getByTestId("job-watch-note").textContent).toContain("keep an eye on the flaky shard");
-  expect(d.hasBody?.(watchItem({ operation: "create" }, raw))).toBe(true);
+  expect(descriptor.hasBody?.(watchItem({ operation: "create" }, raw))).toBe(true);
 });
