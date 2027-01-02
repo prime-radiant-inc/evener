@@ -26,7 +26,7 @@ resolve these refs. A ref reveals neither a path nor tool arguments.
    recover. A difference between the two strings alone does not
    trigger capture.
 2. In [tool dispatch](../../session_tools.go),
-   [`retainToolArtifact`](../../tool_output_fold.go) checks
+   [`retainToolArtifact`](../../session_tools.go) checks
    `Truncated`. On success it appends the ref and a read instruction
    to `Output`. The end event can carry `output_ref` even when the
    event's text is an excerpt. A failed write appends `retention_failed`
@@ -36,7 +36,7 @@ resolve these refs. A ref reveals neither a path nor tool arguments.
    A `StateResult` that requires complete delivery fails if the registry
    would truncate it. A tool's own page boundary or match limit can
    omit data before the registry sees it.
-4. Check [live history](../../tool_output_fold.go) separately. Without
+4. Check [live history](../toolexec/output_fold.go) separately. Without
    an explicit output limit, a successful text `grep` result over
    6 KiB can acquire a ref even if it fit the registry limit. Evener
    can show a larger preview for one turn and keep a shorter digest

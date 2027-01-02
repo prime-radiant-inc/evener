@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -13,6 +14,8 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/artifactstore"
+	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/filetool"
@@ -492,7 +495,7 @@ func (s *Session) execToolWithAdmitted(ctx context.Context, call llm.ToolCallDat
 		return toolexec.SkippedToolResult(call, err)
 	}
 	outputRef := s.retainToolArtifact(&res)
-	outputRef = s.stageToolOutputFold(call, &res, outputRef)
+	outputRef = toolexec.StageToolOutputFold(call, &res, outputRef, s.cfg.ToolOutputLimits, contextmgr.OneTurnGrepFoldMinBytes, s.putArtifact)
 	// Emit output deltas (best-effort). Even for non-streaming tools, this gives consumers a uniform
 	// incremental event pattern that mirrors provider LLM streaming.
 	full := res.FullOutput
@@ -789,7 +792,7 @@ func (s *Session) appendCanceledToolResults(calls []llm.ToolCallData, results []
 		parts = append(parts, toolexec.ToolResultContentPart(res))
 	}
 	persistedParts := conversation.ProjectToolResultsForTranscript(calls, results, parts)
-	liveParts := s.stageLiveToolResultParts(results, parts)
+	liveParts := stageLiveToolResultParts(s, results, parts)
 	liveTurn := s.newToolResultsTurn(llm.Message{Role: llm.RoleTool, Content: liveParts})
 	persistedTurn := liveTurn
 	persistedTurn.Message = llm.Message{Role: llm.RoleTool, Content: persistedParts}
@@ -859,7 +862,7 @@ func (s *Session) appendToolResults(ctx context.Context, calls []llm.ToolCallDat
 			return
 		}
 		persistedParts := conversation.ProjectToolResultsForTranscript(calls, results, parts)
-		liveParts := s.stageLiveToolResultParts(results, parts)
+		liveParts := stageLiveToolResultParts(s, results, parts)
 		live := llm.Message{Role: llm.RoleTool, Content: liveParts}
 		persisted := llm.Message{Role: llm.RoleTool, Content: persistedParts}
 		liveTurn := s.newToolResultsTurn(live)
@@ -1522,4 +1525,52 @@ func notDeliveredUpdate(err error) *toolexec.DelegateUpdateDelivery {
 		reason = "you are stopping or finishing, or this run can no longer report to your parent"
 	}
 	return &toolexec.DelegateUpdateDelivery{Status: delegateUpdateNotDelivered, Reason: reason}
+}
+
+func stageLiveToolResultParts(s *Session, results []tool.ExecResult, parts []llm.ContentPart) []llm.ContentPart {
+	if s == nil {
+		return parts
+	}
+	liveParts, staged := toolexec.StageLiveToolResultParts(results, parts)
+	if len(staged) > 0 {
+		s.mu.Lock()
+		if s.pendingToolPreviews == nil {
+			s.pendingToolPreviews = staged
+		} else {
+			maps.Copy(s.pendingToolPreviews, staged)
+		}
+		s.mu.Unlock()
+	}
+	return liveParts
+}
+
+func (s *Session) retainToolArtifact(res *tool.ExecResult) string {
+	if res == nil || !res.Truncated {
+		return ""
+	}
+	if res.ArtifactRetentionHandled {
+		return res.PreRetainedArtifactRef
+	}
+	// A nil store is the degraded session: its retention is unavailable for the
+	// same reason a failed Put is, so both take the same tail.
+	ref, err := s.putArtifact(res.RecoverableOutput)
+	if err != nil {
+		res.Output += "\n[retention_failed: full output could not be retained]"
+		return ""
+	}
+	hint := ""
+	if s.reg != nil && s.reg.Get("run_code") != nil {
+		hint = "\nOr analyze in run_code: await artifacts.search(\"" + ref + "\", \"<pattern>\", { limit, contextLines })"
+	}
+	res.Output += "\n" + toolexec.ArtifactTranscriptFooter(ref) + hint
+	return ref
+}
+
+// putArtifact stores recoverable output, reporting a degraded session (no
+// store) as the same failure a missing store produces on write.
+func (s *Session) putArtifact(data string) (string, error) {
+	if s.artifactStore == nil {
+		return "", artifactstore.ErrExpired
+	}
+	return s.artifactStore.Put([]byte(data))
 }

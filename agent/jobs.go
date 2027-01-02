@@ -2811,3 +2811,108 @@ func delegateSendResultFrom(res sendMessageResult, nameMap ...map[string]string)
 	}
 	return out
 }
+
+// jobStatusPollState is the state a running target's job_status result reports
+// apart from its ever-advancing clocks, or "" when the target is not running
+// (a finished target is always worth reading).
+func jobStatusPollState(state any) string {
+	switch st := state.(type) {
+	case jobview.JobStatus:
+		return supervision.JobStatusPollState(st.Status, st.Phase, st.RunningForMS)
+	case delegateStatusResult:
+		return supervision.DelegateStatusPollState(st.Status, st.Phase, st.NeedsAttention, st.ActivityReports, st.RunningForMS)
+	}
+	return ""
+}
+
+// StopJobForManager delegates to the ordinary human job_stop owner. The
+// preflight prevents a refused terminal or unknown target from stopping its
+// children before the owner can report the refusal.
+func (s *Session) StopJobForManager(ctx context.Context, params appwire.SessionJobStopParams) (appwire.SessionJobStopResponse, error) {
+	if !strings.HasPrefix(params.JobID, "job_") || params.MaxWaitMS < 0 {
+		return appwire.SessionJobStopResponse{}, appwire.InvalidParams("job stop requires a job_ target and non-negative maxWaitMs")
+	}
+	_, record, err := s.nestedOrLocalJobManager(params.JobID)
+	if err != nil {
+		return appwire.SessionJobStopResponse{}, err
+	}
+	if record == nil || record.Status.IsTerminal() {
+		return appwire.SessionJobStopResponse{}, appwire.InvalidParams("job is already terminal")
+	}
+	args := map[string]any{"job_id": params.JobID, "include_children": params.IncludeChildren, "max_wait_ms": params.MaxWaitMS}
+	result, err := jobStopTool(ctx, s, args, 0)
+	if err != nil {
+		return appwire.SessionJobStopResponse{}, err
+	}
+	state := result.(tool.StateResult).State.(jobStopResult)
+	return appwire.SessionJobStopResponse{JobID: state.JobID, Status: state.Status, Outcome: state.Outcome}, nil
+}
+
+// StopOwnedDelegateForManager uses the human job_stop dlg_ route, not the
+// distinct single-run DelegateStopParams RPC.
+func (s *Session) StopOwnedDelegateForManager(ctx context.Context, params appwire.SessionOwnedDelegateStopParams) (appwire.SessionJobStopResponse, error) {
+	if !strings.HasPrefix(params.DelegateID, "dlg_") || params.MaxWaitMS < 0 {
+		return appwire.SessionJobStopResponse{}, appwire.InvalidParams("owned delegate stop requires a dlg_ target and non-negative maxWaitMs")
+	}
+	if controller := s.delegateController; controller != nil {
+		controller.mu.Lock()
+		members := controller.subtreeMembersLocked(params.DelegateID)
+		settled := !controller.runtimeReclamationIntersectsProcessWorkLocked(members)
+		for id := range members {
+			aggregate := controller.durable[id]
+			if aggregate == nil || aggregate.CurrentRunOpen || aggregate.PendingStopSeq != 0 {
+				settled = false
+				break
+			}
+		}
+		var status string
+		if settled {
+			// A closed generation can still own shell receipts after exhaustion.
+			// Only a work-free subtree may bypass the shared human stop owner.
+			status = string(controller.captureDelegateSnapshotLocked(params.DelegateID).lifecycle)
+		}
+		controller.mu.Unlock()
+		if settled {
+			return appwire.SessionJobStopResponse{JobID: params.DelegateID, Status: status, Outcome: "already_stopped"}, nil
+		}
+	}
+	result, err := jobStopTool(ctx, s, map[string]any{"job_id": params.DelegateID, "max_wait_ms": params.MaxWaitMS}, 0)
+	if err != nil {
+		return appwire.SessionJobStopResponse{}, err
+	}
+	state := result.(tool.StateResult).State.(jobStopResult)
+	return appwire.SessionJobStopResponse{JobID: state.JobID, Status: state.Status, Outcome: state.Outcome}, nil
+}
+
+// flushLiveJobOutput publishes the output metadata of a job this process is
+// still running. Path readers clamp to the published window, so the publish is
+// what makes bytes appended since the last barrier visible to them. The job ID
+// encodes its owner, and watchHolderSessions names every live session in this
+// process (the root, delegates, and their descendants), so one lookup covers a
+// reader in this session, a delegate, or an ancestor. A saved or out-of-process
+// job has no live holder and keeps the sidecar it has.
+func (s *Session) flushLiveJobOutput(jobID string) error {
+	holder := s.jobOwnerSession(jobID)
+	if holder == nil || holder.jobManager == nil {
+		return nil
+	}
+	return holder.jobManager.flushLiveJobOutput(jobID)
+}
+
+// jobOwnerSession finds the live session a job ID's encoded owner names, when
+// that session is in this process's session tree. It covers reads in either
+// direction: a delegate reading its root's job, or a session reading another
+// live delegate's job. An unencoded ID or an owner outside the live tree names
+// no running store.
+func (s *Session) jobOwnerSession(jobID string) *Session {
+	encoded := jobview.EncodedJobOwner(jobID)
+	if encoded == "" {
+		return nil
+	}
+	for _, holder := range s.watchHolderSessions() {
+		if holder.id == encoded {
+			return holder
+		}
+	}
+	return nil
+}

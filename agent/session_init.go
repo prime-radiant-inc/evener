@@ -19,11 +19,13 @@ import (
 	"primeradiant.com/evener/agent/envctx"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/artifactstore"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/conversation/branch"
 	"primeradiant.com/evener/agent/internal/hubtool"
 	"primeradiant.com/evener/agent/internal/installid"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/modelavailability"
@@ -33,6 +35,7 @@ import (
 	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/internal/workspace"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
@@ -111,6 +114,112 @@ func escapeInheritedHistoryWithLimits(inherited []transcript.Entry, limits map[s
 	recovered := conversation.Resume(entries, verifiedAttention(entries))
 	recovered.Turns = replay.EscapeNotesHistoryTurns(recovered.Turns, nil)
 	return foldTranscriptGrepResults(recovered, true, limits, store)
+}
+
+type artifactStore interface {
+	Put([]byte) (string, error)
+	Open(string) (*os.File, error)
+	Close() error
+}
+
+var _ artifactStore = (*artifactstore.Store)(nil)
+
+// sessionArtifactStoreFactory is the seam a test replaces to make store
+// creation fail or return a recording store. Production delegates to
+// artifactstore.NewWithFallback(os.UserCacheDir).
+var sessionArtifactStoreFactory = func() (artifactStore, error) {
+	return artifactstore.NewWithFallback(os.UserCacheDir)
+}
+
+// resolveArtifactStore resolves the store a session retains full tool output
+// in, reporting whether the session owns what it returns. A non-nil supplied
+// store is adopted as-is; an inherited nil means the tree's retention is
+// degraded, so no new store is created.
+func resolveArtifactStore(supplied artifactStore, inherited bool) (store artifactStore, owns bool, err error) {
+	if supplied != nil {
+		return supplied, false, nil
+	}
+	if inherited {
+		return nil, false, nil
+	}
+	created, err := sessionArtifactStoreFactory()
+	if err != nil {
+		return nil, false, err
+	}
+	return created, true, nil
+}
+
+// bufferArtifactStoreWarning queues the session-start notice for a store that
+// could not be created. Like every other construction-time diagnostic it waits
+// for SESSION_START, the stream's promised first event.
+func (s *Session) bufferArtifactStoreWarning(err error) {
+	if err == nil {
+		return
+	}
+	s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{
+		Message: fmt.Sprintf("full tool output will not be retained: %v", err),
+		Code:    "artifact_store_unavailable",
+	})
+}
+
+func extractLiveArtifactRef(raw string, store artifactStore) (body, ref string, total int64, ok bool) {
+	if store == nil {
+		return "", "", 0, false
+	}
+	idx := strings.LastIndex(raw, "\nFull output: artifact:")
+	if idx < 0 {
+		return "", "", 0, false
+	}
+	tail := raw[idx+len("\nFull output: "):]
+	if lineEnd := strings.IndexByte(tail, '\n'); lineEnd >= 0 {
+		tail = tail[:lineEnd]
+	}
+	candidate := strings.TrimSpace(tail)
+	if !strings.HasPrefix(candidate, "artifact:") {
+		return "", "", 0, false
+	}
+	f, err := store.Open(candidate)
+	if err != nil {
+		return "", "", 0, false
+	}
+	size := int64(idx)
+	if fi, stErr := f.Stat(); stErr == nil && fi.Size() > size {
+		size = fi.Size()
+	}
+	_ = f.Close()
+	return raw[:idx], candidate, size, true
+}
+
+// foldTranscriptGrepResults resolves retained artifacts and renders digests
+// for the contextmgr transcript grep fold of restored or inherited history.
+func foldTranscriptGrepResults(
+	recovered conversation.Recovery,
+	foldAll bool,
+	limits map[string]schema.ToolOutputLimit,
+	store artifactStore,
+) []schema.Turn {
+	turns := recovered.Turns
+	if len(turns) == 0 || toolexec.HasExplicitToolOutputLimit(limits, "grep") {
+		return turns
+	}
+	lastConsuming := len(turns)
+	if !foldAll {
+		lastConsuming = contextmgr.LastConsumingTurnIndex(turns)
+		if lastConsuming <= 0 {
+			return turns
+		}
+	}
+	return contextmgr.FoldTranscriptGrepResults(
+		turns,
+		recovered.PublicOrdinals(),
+		lastConsuming,
+		func(raw string, publicOrdinal int) (string, bool) {
+			if cleanBody, artRef, artSize, live := extractLiveArtifactRef(raw, store); live {
+				return jobview.InlineDigest(cleanBody, artSize, 0, 0, shelltool.DefaultMaxChars, artRef) + "\n" + toolexec.ArtifactTranscriptFooter(artRef), false
+			}
+			return jobview.TranscriptTurnDigest(raw, publicOrdinal, shelltool.DefaultMaxChars), true
+		},
+	)
 }
 
 // initEnvContext constructs the session's environment-context collector and
@@ -931,7 +1040,7 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 	reg.OverrideLimits(s.cfg.ToolOutputLimits)
 	shelltool.EnforceJSONLimit(reg)
 	enforceJobToolJSONLimits(reg)
-	enforceModelListJSONLimits(reg)
+	toolexec.EnforceModelListJSONLimits(reg)
 	s.reg = reg
 
 	s.coreToolNames = reg.RegisteredNames()
