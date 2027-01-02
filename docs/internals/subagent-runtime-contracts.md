@@ -437,7 +437,7 @@ sites:
 - `web_fetch` cheap-model summarization (`agent/internal/webfetch/fetch.go` `fetch`),
 - session auto-naming ([`naming.Infer`](../../agent/internal/naming/inference.go),
   an advisory call whose failure leaves the session usable),
-- image description (`describeImage`, `agent/session_tools_vision.go` — side-channel call, no
+- image description (`describeImage`, `agent/internal/model/vision/sidechannel.go` — side-channel call, no
   `Tools` set),
 - prompt hooks (`agent/internal/hooks/hooks.go` `clientAdapter`/`executePromptHook`),
 - context-manager strategies (fork-summarize, recursive distill, checkpoint prediction,

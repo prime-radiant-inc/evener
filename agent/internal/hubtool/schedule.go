@@ -1,6 +1,7 @@
 package hubtool
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 
@@ -150,5 +151,35 @@ func ScheduleResult(response appwire.SessionOperationResponse, err error) (any, 
 	if response.Schedule == nil {
 		return nil, appwire.InternalError("schedule response missing payload")
 	}
-	return response.Schedule, nil
+	if response.Schedule.Job == nil && response.Schedule.List == nil {
+		return response.Schedule, nil
+	}
+
+	// Job definitions are copied into update. Match its field names without
+	// changing the AppWire view or any of its read-only metadata.
+	raw, err := json.Marshal(response.Schedule)
+	if err != nil {
+		return nil, err
+	}
+	var result map[string]any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&result); err != nil {
+		return nil, err
+	}
+	useToolFields := func(value any) {
+		if job, ok := value.(map[string]any); ok {
+			job["max_run"], job["keep_runs"] = job["maxRun"], job["keepRuns"]
+			delete(job, "maxRun")
+			delete(job, "keepRuns")
+		}
+	}
+	useToolFields(result["job"])
+	if list, ok := result["list"].(map[string]any); ok {
+		jobs, _ := list["jobs"].([]any)
+		for _, job := range jobs {
+			useToolFields(job)
+		}
+	}
+	return result, nil
 }

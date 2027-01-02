@@ -748,7 +748,7 @@ mode if the environment has no capability reporter.
   exports [registry definitions](../../agent/tools_only.go) for
   the tools it serves. Either route can list a mode the sandbox
   wrapper will refuse.
-- [Call diagnostics](../../agent/session_tools_shell.go) narrow the
+- [Call diagnostics](../../agent/internal/shelltool/handler.go) narrow the
   mode choices for repair. The registry still validates the full
   enum. A valid request that reaches a wrapped local environment
   fails with `ErrDetachUnsupported` before process creation.

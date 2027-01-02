@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/hubtool"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/tasktool"
@@ -81,14 +82,16 @@ func registerJobToolsWith(reg *tool.Registry, register func(tool.RegisteredTool)
 	}
 	if err := register(tool.RegisteredTool{
 		Definition: jobList, ReadOnly: true,
-		PreValidate: s.rejectUnavailablePeersArg,
-		Limit:       schema.ToolOutputLimit{MaxChars: jobToolResultDefaultMaxChar, Strategy: schema.TruncTail},
+		PreValidate: func(args map[string]any) error {
+			return hubtool.RejectUnavailablePeersArg(s.peerMessagingEnabled(), args)
+		},
+		Limit: schema.ToolOutputLimit{MaxChars: jobToolResultDefaultMaxChar, Strategy: schema.TruncTail},
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			if _, hub := args["hub"]; hub {
 				return s.hub.InvokeRead(ctx, sessionHubHost{s: s}, "job_list", args)
 			}
 			if _, peers := args["peers"]; peers {
-				return s.listPeers(ctx, args)
+				return s.hub.ListPeers(ctx, sessionHubHost{s: s}, args, jobToolResultMaxChars(s.reg, "job_list"))
 			}
 			_ = env
 			return jobListTool(s, args, jobListOutputMaxChars(reg))
