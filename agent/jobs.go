@@ -2506,7 +2506,6 @@ type TurnSlotOccupancy = delegatetree.TurnSlotOccupancy
 
 type (
 	turnSlotOccupancy    = delegatetree.TurnSlotOccupancy
-	jobListResult        = delegatetree.JobListResult
 	jobListEntry         = delegatetree.JobListEntry
 	jobStopResult        = delegatetree.JobStopResult
 	delegateStatusResult = delegatetree.DelegateStatusResult

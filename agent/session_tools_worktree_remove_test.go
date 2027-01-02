@@ -3073,7 +3073,7 @@ func newWorktreeFaultSession(t *testing.T) (*scriptedWorktreeSession, *worktreeF
 
 		symbolicRefErr: make(map[string]error),
 	}
-	h.s.cfg.testOnly.worktreeGitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
+	h.s.cfg.testOnly.worktree.gitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
 		return faults.run
 	}
 	return h, faults

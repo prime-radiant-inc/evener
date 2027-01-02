@@ -383,7 +383,7 @@ var agentStructureRules = []agentStructureRule{
 	{
 		name:    "sessionStructFields",
 		what:    "fields on Session struct in agent/session.go",
-		ceiling: 270,
+		ceiling: 269,
 		advice:  "Avoid growing the Session god struct; group cohesive state or extract a collaborator, or raise the ceiling in internal/devtool/repoaudit/agentstructure.go with the reason in the commit.",
 		count:   func(c agentStructureCounts) int { return c.sessionStructFields },
 	},
@@ -397,7 +397,7 @@ var agentStructureRules = []agentStructureRule{
 	{
 		name:    "testConfigHooks",
 		what:    "fields on testConfig struct in agent/session_testhooks.go",
-		ceiling: 101,
+		ceiling: 94,
 		advice:  "Avoid adding new testConfig injection hooks; test through real boundaries instead, or raise the ceiling in internal/devtool/repoaudit/agentstructure.go with the reason in the commit.",
 		count:   func(c agentStructureCounts) int { return c.testConfigHooks },
 	},

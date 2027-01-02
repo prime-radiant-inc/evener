@@ -398,15 +398,38 @@ func TestDelegateResourceBootstrap_RestartIsProviderFreeAndLazy(t *testing.T) {
 	}
 }
 
+type restoreInputFaultFS struct {
+	afero.Fs
+	stat func(string) (os.FileInfo, error)
+	open func(string) (afero.File, error)
+}
+
+func (f restoreInputFaultFS) Stat(name string) (os.FileInfo, error) {
+	if f.stat != nil {
+		return f.stat(name)
+	}
+	return f.Fs.Stat(name)
+}
+
+func (f restoreInputFaultFS) Open(name string) (afero.File, error) {
+	if f.open != nil {
+		return f.open(name)
+	}
+	return f.Fs.Open(name)
+}
+
 func TestDelegateResourceBootstrap_WorkingDirEACCESPreservesResumability(t *testing.T) {
 	t.Parallel()
 	fixture := newIdleDelegateRestoreInputFixture(t)
 	testOnly := testConfig{
-		delegateRestoreStat: func(path string) (os.FileInfo, error) {
-			if filepath.Clean(path) == filepath.Clean(fixture.workingDir) {
-				return nil, &os.PathError{Op: "stat", Path: path, Err: syscall.EACCES}
-			}
-			return os.Stat(path)
+		delegateRestoreFS: restoreInputFaultFS{
+			Fs: afero.NewOsFs(),
+			stat: func(path string) (os.FileInfo, error) {
+				if filepath.Clean(path) == filepath.Clean(fixture.workingDir) {
+					return nil, &os.PathError{Op: "stat", Path: path, Err: syscall.EACCES}
+				}
+				return os.Stat(path)
+			},
 		},
 	}
 
@@ -417,11 +440,14 @@ func TestDelegateResourceBootstrap_MetadataEACCESPreservesResumability(t *testin
 	t.Parallel()
 	fixture := newIdleDelegateRestoreInputFixture(t)
 	testOnly := testConfig{
-		delegateRestoreReadFile: func(path string) ([]byte, error) {
-			if filepath.Clean(path) == filepath.Clean(fixture.metaPath) {
-				return nil, &os.PathError{Op: "read", Path: path, Err: syscall.EACCES}
-			}
-			return os.ReadFile(path)
+		delegateRestoreFS: restoreInputFaultFS{
+			Fs: afero.NewOsFs(),
+			open: func(path string) (afero.File, error) {
+				if filepath.Clean(path) == filepath.Clean(fixture.metaPath) {
+					return nil, &os.PathError{Op: "read", Path: path, Err: syscall.EACCES}
+				}
+				return afero.NewOsFs().Open(path)
+			},
 		},
 	}
 
@@ -742,11 +768,10 @@ func TestDelegateRestoreOperationalIOError(t *testing.T) {
 
 func TestMissingDelegateRestoreInputReason(t *testing.T) {
 	t.Parallel()
-	stat := os.Stat
-	readFile := os.ReadFile
+	fs := afero.NewOsFs()
 
 	// Missing resume metadata (empty child session ID).
-	reason, err := missingDelegateRestoreInputReason("/tmp", delegatestore.Descriptor{}, stat, readFile)
+	reason, err := missingDelegateRestoreInputReason("/tmp", delegatestore.Descriptor{}, fs)
 	if err != nil || reason != notResumableMissingDelegateResumeMetadata {
 		t.Fatalf("empty descriptor: reason=%q err=%v", reason, err)
 	}
@@ -760,14 +785,14 @@ func TestMissingDelegateRestoreInputReason(t *testing.T) {
 		ResolvedModel:     "gpt-5.2",
 		TranscriptRef:     "local:other",
 	}
-	reason, err = missingDelegateRestoreInputReason("/tmp", desc, stat, readFile)
+	reason, err = missingDelegateRestoreInputReason("/tmp", desc, fs)
 	if err != nil || reason != notResumableParentLinkageUnavailable {
 		t.Fatalf("mismatched ref: reason=%q err=%v", reason, err)
 	}
 
 	// Empty stateDir -> missing child session meta.
 	desc.TranscriptRef = "local:child"
-	reason, err = missingDelegateRestoreInputReason("", desc, stat, readFile)
+	reason, err = missingDelegateRestoreInputReason("", desc, fs)
 	if err != nil || reason != notResumableMissingChildSessionMeta {
 		t.Fatalf("empty stateDir: reason=%q err=%v", reason, err)
 	}
@@ -776,22 +801,25 @@ func TestMissingDelegateRestoreInputReason(t *testing.T) {
 	tmpDir := t.TempDir()
 	missingDir := filepath.Join(tmpDir, "nonexistent")
 	desc.WorkingDir = missingDir
-	reason, err = missingDelegateRestoreInputReason(tmpDir, desc, stat, readFile)
+	reason, err = missingDelegateRestoreInputReason(tmpDir, desc, fs)
 	if err != nil || reason != notResumableWorkingDirMissing {
 		t.Fatalf("missing working dir: reason=%q err=%v", reason, err)
 	}
 
 	// WorkingDir stat error (non-ErrNotExist) -> operational error.
 	desc.WorkingDir = missingDir
-	errStat := func(string) (os.FileInfo, error) { return nil, syscall.EIO }
-	reason, err = missingDelegateRestoreInputReason(tmpDir, desc, errStat, readFile)
+	errFS := restoreInputFaultFS{
+		Fs:   fs,
+		stat: func(string) (os.FileInfo, error) { return nil, syscall.EIO },
+	}
+	reason, err = missingDelegateRestoreInputReason(tmpDir, desc, errFS)
 	if err == nil {
 		t.Fatalf("stat error should propagate: reason=%q", reason)
 	}
 
 	// Missing child session meta file.
 	desc.WorkingDir = ""
-	reason, err = missingDelegateRestoreInputReason(tmpDir, desc, stat, readFile)
+	reason, err = missingDelegateRestoreInputReason(tmpDir, desc, fs)
 	if err != nil || reason != notResumableMissingChildSessionMeta {
 		t.Fatalf("missing meta file: reason=%q err=%v", reason, err)
 	}
@@ -807,7 +835,7 @@ func TestMissingDelegateRestoreInputReason(t *testing.T) {
 	}
 	desc.ChildSessionID = childID
 	desc.TranscriptRef = bucketref.RefFor("", childID)
-	reason, err = missingDelegateRestoreInputReason(tmpDir, desc, stat, readFile)
+	reason, err = missingDelegateRestoreInputReason(tmpDir, desc, fs)
 	if err != nil || reason != notResumableCorruptChildSessionMeta {
 		t.Fatalf("corrupt meta: reason=%q err=%v", reason, err)
 	}
@@ -817,7 +845,7 @@ func TestMissingDelegateRestoreInputReason(t *testing.T) {
 	if err := os.WriteFile(metaPath, validMeta, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	reason, err = missingDelegateRestoreInputReason(tmpDir, desc, stat, readFile)
+	reason, err = missingDelegateRestoreInputReason(tmpDir, desc, fs)
 	if err != nil || reason != notResumableCorruptChildSessionMeta {
 		t.Fatalf("wrong ID meta: reason=%q err=%v", reason, err)
 	}
@@ -827,29 +855,22 @@ func TestMissingDelegateRestoreInputReason(t *testing.T) {
 	if err := os.WriteFile(metaPath, correctMeta, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	reason, err = missingDelegateRestoreInputReason(tmpDir, desc, stat, readFile)
+	reason, err = missingDelegateRestoreInputReason(tmpDir, desc, fs)
 	if err != nil || reason != notResumableMissingChildTranscript {
 		t.Fatalf("missing transcript: reason=%q err=%v", reason, err)
 	}
 }
 
-func TestCovDelegateRestoreStat(t *testing.T) {
+func TestDelegateRestoreFSDefaultsToOS(t *testing.T) {
 	t.Parallel()
 	s := &Session{}
-	// Non-existent file — error.
-	_, err := s.delegateRestoreStat(t.TempDir() + "/nonexistent")
-	if err == nil {
-		t.Fatal("non-existent file should return error")
+	fs := s.delegateRestoreFS()
+	missing := t.TempDir() + "/nonexistent"
+	if _, err := fs.Stat(missing); err == nil {
+		t.Fatal("non-existent file stat should return error")
 	}
-}
-
-func TestCovDelegateRestoreReadFile(t *testing.T) {
-	t.Parallel()
-	s := &Session{}
-	// Non-existent file — error.
-	_, err := s.delegateRestoreReadFile(t.TempDir() + "/nonexistent")
-	if err == nil {
-		t.Fatal("non-existent file should return error")
+	if _, err := afero.ReadFile(fs, missing); err == nil {
+		t.Fatal("non-existent file read should return error")
 	}
 }
 

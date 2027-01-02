@@ -2047,13 +2047,12 @@ func lifecycleOracleRunInjected(art lifecycleArtifact, inj lifecycleInject) *pro
 		return cc
 	}
 	// W4: exercise the background session-namer goroutine alongside the other ops.
-	// forceSessionNamer launches it without StateDir (so it never autosaves a meta
-	// file per op — disk churn the search can't afford); namerClient gives it its
+	// namerClient launches it without StateDir (so it never autosaves a meta
+	// file per op — disk churn the search can't afford) and gives it its
 	// OWN scripted adapter so its detached draw never races the shared Responder
 	// (the same race childClientFactory avoids for children). The goroutine runs
 	// concurrently with delegation/compaction/close and is joined by Close
 	// (sendersWG); -race validates its concurrent access to session state.
-	cfg.testOnly.forceSessionNamer = true
 	namerClient := llm.NewClient()
 	namerClient.Register(&agenttest.ScriptedAdapter{Provider: "openai", Responder: func(llm.Request) llm.Response {
 		return llm.Response{Message: llm.Assistant(`{"name":"fuzz session"}`), Usage: llm.Usage{TotalTokens: 7}}

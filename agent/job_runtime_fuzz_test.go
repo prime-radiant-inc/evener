@@ -1922,7 +1922,9 @@ func FuzzJobtoolsFormat(f *testing.F) {
 		r := &jobtools_reader{data: data}
 
 		list := jobtools_buildListResult(r)
-		oracle.Deterministic(t, func(out jobListResult) string { return delegatetree.FormatJobList(out, jobToolResultDefaultMaxChar) }, list, func(a, b string) bool { return a == b })
+		oracle.Deterministic(t, func(out delegatetree.JobListResult) string {
+			return delegatetree.FormatJobList(out, jobToolResultDefaultMaxChar)
+		}, list, func(a, b string) bool { return a == b })
 		if s := delegatetree.FormatJobList(list, jobToolResultDefaultMaxChar); !utf8.ValidString(s) {
 			t.Fatalf("formatJobList produced invalid UTF-8")
 		}
@@ -1963,7 +1965,7 @@ func jobtools_optInt(r *jobtools_reader) *int {
 	return &n
 }
 
-func jobtools_buildListResult(r *jobtools_reader) jobListResult {
+func jobtools_buildListResult(r *jobtools_reader) delegatetree.JobListResult {
 	nJobs := r.intn(4)
 	jobs := make([]jobListEntry, 0, nJobs)
 	for i := 0; i < nJobs; i++ {
@@ -1990,7 +1992,7 @@ func jobtools_buildListResult(r *jobtools_reader) jobListResult {
 		}
 		jobs = append(jobs, e)
 	}
-	res := jobListResult{Jobs: jobs, Count: len(jobs), DelegationAllowance: r.intn(6)}
+	res := delegatetree.JobListResult{Jobs: jobs, Count: len(jobs), DelegationAllowance: r.intn(6)}
 	nW := r.intn(3)
 	for i := 0; i < nW; i++ {
 		res.Watches = append(res.Watches, watch.Summary{
@@ -2235,7 +2237,7 @@ func FuzzJobtoolsLifecycleProgram(f *testing.F) {
 		if len(first.ToolState) == 0 || len(second.ToolState) == 0 {
 			t.Fatalf("job_list public wrapper omitted structured state: (%q, %q)", first.ToolState, second.ToolState)
 		}
-		var list, secondList jobListResult
+		var list, secondList delegatetree.JobListResult
 		jtlpDecode(t, first, &list)
 		jtlpDecode(t, second, &secondList)
 		if list.Count != len(list.Items) || !jtlpContainsJob(list.Items, shell.JobID) {

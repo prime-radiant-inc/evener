@@ -1234,7 +1234,7 @@ var sessionFieldOwners = map[string]string{
 	"savedModelFallbacks": "models", "delegateModelDescription": "models", "modelSnapshot": "models", "lastDroppedModelFallbacks": "models", "mediaReplay": "tools",
 	"httpClient": "tools", "env": "environment", "ownsEnv": "environment", "parentSharedEnv": "environment",
 	"clock": "identity", "stateDir": "identity", "installID": "identity", "origin": "identity",
-	"workspaceRef": "identity", "strictTranscriptMaxLineBytes": "transcript", "stream": "events", "shutdown": "events",
+	"workspaceRef": "identity", "stream": "events", "shutdown": "events",
 	"descendantEvent": "events", "envInfo": "environment",
 	"capabilities": "prompts", "envCollector": "environment", "envTracker": "environment", "envContextState": "environment",
 	"launchEnvBaseline": "environment", "notes": "notes", "pendingToolPreviews": "tools",

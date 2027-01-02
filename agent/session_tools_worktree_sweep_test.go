@@ -1730,7 +1730,7 @@ func TestWorktreeSweep_CancelReachesSweeps(t *testing.T) {
 	t.Cleanup(cancel)
 	// The runner itself ignores cancellation, so only the sweeps' own check of
 	// the context can stop the collection.
-	r.s.cfg.testOnly.worktreeGitRunner = func(_ context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
+	r.s.cfg.testOnly.worktree.gitRunner = func(_ context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
 		inner := worktree.NewGitRunner(context.WithoutCancel(ctx), env)
 		return func(args ...string) (string, error) {
 			out, err := inner(args...)

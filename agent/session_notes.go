@@ -89,14 +89,6 @@ func (h sessionNotesHost) SaveMetaAtomically(mutate func() bool, rollback func()
 	if !save {
 		return nil
 	}
-	if fault := h.s.cfg.testOnly.notesAutoSaveFault; fault != nil {
-		if err := fault(); err != nil {
-			h.s.mu.Lock()
-			rollback()
-			h.s.mu.Unlock()
-			return err
-		}
-	}
 	if err := h.s.autoSaveMetaLocked(); err != nil {
 		h.s.mu.Lock()
 		rollback()

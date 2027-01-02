@@ -207,13 +207,8 @@ type Session struct {
 	// thread/clear installed it in place of another; empty when it answers for
 	// its own ref. Persisted with the meta; guarded by mu.
 	workspaceRef string
-	// strictTranscriptMaxLineBytes caps a child transcript line during resumability
-	// checks. Zero means the production default (transcript.DefaultMaxLineBytes); tests
-	// set a small value on their own session to exercise the oversized-line path
-	// without mutating a shared global.
-	strictTranscriptMaxLineBytes int
-	stream                       eventStream
-	shutdown                     closeDeadline
+	stream       eventStream
+	shutdown     closeDeadline
 	// descendantEvent is inherited from the spawning root and remains immutable
 	// for this Session's lifetime. Children use it to expose their live event
 	// stream without acquiring an authoritative consumer for their own channel.
