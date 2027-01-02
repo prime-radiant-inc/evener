@@ -855,7 +855,7 @@ timer and ends lost jobs as `runtime_lost`. It can still recover
 that pending attention. A live job blocks [idle retirement](../../agent/session_retirement_evidence.go)
 even after the last reminder.
 
-Use [fake-clock tests](../../agent/job_long_running_reminder_test.go)
+Use [fake-clock tests](../../agent/job_notify_consume_test.go)
 to check reset, cap, replacement, and goal wakes. Check the
 [client parser](../../appwire-client/typescript/steeringNotifications.ts)
 before changing the frame.

@@ -274,7 +274,7 @@ func TestProcessInput_ToolCallCap_DispatchesNothingAndDoesNotFallBack(t *testing
 
 // This file drives the attempt boundary directly: consumeModelStream's
 // phase/stats classification via the newSessionStreamAccumulator seam and a
-// llm.NewChanStream-fed fake stream — the same seam job_supervision_test.go
+// llm.NewChanStream-fed fake stream — the same seam jobs_test.go
 // uses — and emitModelRetry's retry-chip attempt accounting. Every
 // classification scenario here pre-loads its events and closes the stream
 // before calling consumeModelStream, so no goroutine/synchronization is
