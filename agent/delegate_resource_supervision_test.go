@@ -8,27 +8,855 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision/job"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/worktree"
+	"primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/execsupport/shellquote"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
+
+// TestDelegateResourceSupervision_RestartCancellationNoticeKeysOnTheBatch pins
+// the identity of the coalesced restart-cancellation notice.
+//
+// The notice is coalesced once per receiver, and its row is consumed by the
+// generation that presents it. An identity that names only the receiver then
+// deduplicates a LATER restart's cancellations against that consumed row: no
+// new row, no arm, and the delegate never learns that the watches it registered
+// since then are gone. Keying on the cancelled generations tells the two
+// batches apart while a retry of the same batch still deduplicates.
+func TestDelegateResourceSupervision_RestartCancellationNoticeKeysOnTheBatch(t *testing.T) {
+	fixture := newColdDelegateFixture(t, "")
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
+	})
+	root := restoreSupervisionRoot(t, fixture, nil)
+	sub := warmDelegateUnservedRoot(t, root, fixture)
+	waitForStableSupervisionRun(t, root, fixture.childID)
+
+	jm := sub.sess.jobManager
+	if jm == nil || jm.watchAttention == nil {
+		t.Fatal("the stable child's job manager has no watch-attention route wired")
+	}
+	sub.sess.mu.Lock()
+	previousNotify := sub.sess.notifyFunc
+	sub.sess.mu.Unlock()
+	var wakes atomic.Int64
+	sub.sess.SetNotifyFunc(func() { wakes.Add(1) })
+	t.Cleanup(func() { sub.sess.SetNotifyFunc(previousNotify) })
+
+	first := []*jobstore.WatchRecord{{
+		WatchID:           "watch_first_batch",
+		Generation:        "1",
+		Target:            "job_gone",
+		ReceiverSessionID: sub.sess.id,
+	}}
+	jm.watchesLostAtRestore = first
+	if err := jm.notifyRestartCancelledCallbackWatches(); err != nil {
+		t.Fatalf("notify the first restart cancellation: %v", err)
+	}
+	firstID := restartCancelledCallbackWatchAttentionID(sub.sess.id, first)
+	if wakes.Load() == 0 {
+		t.Fatal("the first cancellation armed no wake")
+	}
+
+	// The generation that presents the row consumes it, which is the state a
+	// retry and a later batch both have to answer for.
+	if err := root.delegateController.forgetDelegateAttention(sub.sess.owningDelegateID, firstID); err != nil {
+		t.Fatalf("consume the first cancellation row: %v", err)
+	}
+	wakesAfterConsume := wakes.Load()
+
+	// A retry of the SAME batch deduplicates: the row is already there and
+	// consumed, so nothing new is appended and no wake is published.
+	jm.watchesLostAtRestore = first
+	if err := jm.notifyRestartCancelledCallbackWatches(); err != nil {
+		t.Fatalf("retry the first restart cancellation: %v", err)
+	}
+	if got := wakes.Load(); got != wakesAfterConsume {
+		t.Fatalf("wakes after retrying the same batch = %d, want %d: a duplicate notice was published", got, wakesAfterConsume)
+	}
+
+	// A LATER restart cancelling a new generation is a new notice: its own row
+	// and its own wake.
+	second := []*jobstore.WatchRecord{{
+		WatchID:           "watch_second_batch",
+		Generation:        "2",
+		Target:            "job_gone",
+		ReceiverSessionID: sub.sess.id,
+	}}
+	jm.watchesLostAtRestore = second
+	if err := jm.notifyRestartCancelledCallbackWatches(); err != nil {
+		t.Fatalf("notify the second restart cancellation: %v", err)
+	}
+	secondID := restartCancelledCallbackWatchAttentionID(sub.sess.id, second)
+	if secondID == firstID {
+		t.Fatalf("both batches derived attention identity %q: a later batch would deduplicate against the consumed row", secondID)
+	}
+	if got := wakes.Load(); got <= wakesAfterConsume {
+		t.Fatalf("wakes after the second batch = %d, want more than %d: the new cancellation armed nothing", got, wakesAfterConsume)
+	}
+	fold, err := attentionfold.Read(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
+	if err != nil {
+		t.Fatalf("read the child's attention fold: %v", err)
+	}
+	if _, exists := fold.Content[secondID]; !exists {
+		t.Fatalf("child attention rows = %v, want the second batch's cancellation under %q", fold.Order, secondID)
+	}
+	if !slices.Contains(fold.PendingIDs(), secondID) {
+		t.Fatalf("pending attention rows = %v, want the second batch's cancellation pending under %q", fold.PendingIDs(), secondID)
+	}
+}
+
+// queuedJobNotifications snapshots the session's own notification queue without
+// draining it, so a test can assert what a turn would actually be offered
+// rather than what it did with a batch it already took.
+func queuedJobNotifications(t *testing.T, sess *Session) []delivery.JobNotification {
+	t.Helper()
+	sess.pendingJobNotifsMu.Lock()
+	defer sess.pendingJobNotifsMu.Unlock()
+	return pendingJobNotifications(&sess.jobNotifs)
+}
+
+// queuedWatchNotices counts the watch-typed notices still queued on the
+// session's own rail.
+func queuedWatchNotices(t *testing.T, sess *Session) int {
+	t.Helper()
+	var queued int
+	for _, n := range queuedJobNotifications(t, sess) {
+		if n.IsWatch() {
+			queued++
+		}
+	}
+	return queued
+}
+
+// queuedOrdinaryNotices counts the non-watch notices still queued on the
+// session's own rail.
+func queuedOrdinaryNotices(t *testing.T, sess *Session) int {
+	t.Helper()
+	return len(queuedJobNotifications(t, sess)) - queuedWatchNotices(t, sess)
+}
+
+// applyUnleasedWatchSplit runs THE RULE's split over the session's current
+// queue exactly as a notification turn does at its opening write, and returns
+// the notices the turn would carry. It mirrors acceptNotificationInput's
+// filter → awaiting-request → split sequence, so a test drives the same code
+// the turn drives.
+func applyUnleasedWatchSplit(t *testing.T, sess *Session) []deliverableJobNotification {
+	t.Helper()
+	jobNotifs, retryJobNotifs, injectedJobNotifs := sess.filterDeliverableJobNotifications(sess.drainJobNotifications())
+	jobNotifs, injectedJobNotifs = sess.withoutAwaitingRequest(jobNotifs), sess.withoutAwaitingRequest(injectedJobNotifs)
+	sess.requeueJobNotifications(retryJobNotifs)
+	sess.requeueJobNotifications(sess.markJobNotificationsDelivered(injectedJobNotifs))
+	return sess.deferUnleasedWatchNotices(context.Background(), jobNotifs)
+}
+
+// carriedNotificationJobIDs reports which notices in kept the turn would write
+// into its reminder.
+func carriedNotificationJobIDs(kept []deliverableJobNotification) []string {
+	out := make([]string, 0, len(kept))
+	for _, d := range kept {
+		out = append(out, d.Notification.JobID)
+	}
+	return out
+}
+
+// TestDelegateResourceSupervision_RestartCancelledCallbackWatchBecomesLeasedAttention
+// pins the route a restart-CANCELLED callback watch takes to a stable delegate
+// receiver. The notice names a watch, and only a leased generation presents a
+// watch notice, so an unleased turn must not carry it: the receiver's steering
+// queue would present it beside a claim that no watch is behind it and leave no
+// durable row for the generation that may present it.
+//
+// The row under the receiver's identity is the durable half, and the
+// controller's committed wake for that identity is the leased half: an arm that
+// published a wake is what a generation may drive from.
+func TestDelegateResourceSupervision_RestartCancelledCallbackWatchBecomesLeasedAttention(t *testing.T) {
+	fixture := newColdDelegateFixture(t, "")
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
+	})
+	root := restoreSupervisionRoot(t, fixture, nil)
+	sub := warmDelegateUnservedRoot(t, root, fixture)
+	waitForStableSupervisionRun(t, root, fixture.childID)
+
+	jm := sub.sess.jobManager
+	if jm == nil || jm.watchAttention == nil {
+		t.Fatal("the stable child's job manager has no watch-attention route wired")
+	}
+	// Hold the wake instead of letting it drive: the arm publishes the wake and
+	// then wakes the receiver, and a driving receiver presents the row and
+	// resolves it before the assertions below can read the armed state.
+	sub.sess.mu.Lock()
+	previousNotify := sub.sess.notifyFunc
+	sub.sess.mu.Unlock()
+	var wakes atomic.Int64
+	sub.sess.SetNotifyFunc(func() { wakes.Add(1) })
+	t.Cleanup(func() { sub.sess.SetNotifyFunc(previousNotify) })
+	// The shape restore leaves: a no-send callback watch whose receiver is the
+	// child itself. A send watch is a different rail and is skipped here.
+	jm.watchesLostAtRestore = []*jobstore.WatchRecord{{
+		WatchID:           "watch_cancelled",
+		Generation:        "1",
+		Target:            "job_gone",
+		ReceiverSessionID: sub.sess.id,
+	}}
+	if err := jm.notifyRestartCancelledCallbackWatches(); err != nil {
+		t.Fatalf("notify restart-cancelled callback watches: %v", err)
+	}
+	if wakes.Load() == 0 {
+		t.Fatal("the cancellation armed no wake: a leased generation would never be driven for the row")
+	}
+
+	attentionID := restartCancelledCallbackWatchAttentionID(sub.sess.id, jm.watchesLostAtRestore)
+	fold, err := attentionfold.Read(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
+	if err != nil {
+		t.Fatalf("read the child's attention fold: %v", err)
+	}
+	_, ok := fold.Content[attentionID]
+	if !ok {
+		t.Fatalf("child attention rows = %v, want the cancellation under %q", fold.Order, attentionID)
+	}
+	if !isWatchNoticeAttentionID(attentionID) {
+		t.Fatalf("attention identity %q does not read as a watch notice: an unleased projection would present it", attentionID)
+	}
+	// The leased half: the controller holds a published wake for the row, which
+	// is what a generation drives from.
+	controller := sub.sess.delegateController
+	_, committed := controller.attentionCommittedWakeIDsForTest(fixture.delegateID)[attentionID]
+	if !committed {
+		t.Fatalf("controller committed no wake for %q: the row would wait for a drive that never comes", attentionID)
+	}
+	// And it did not ride the steering queue, which is the presentation a leased
+	// generation alone may make.
+	if got := sub.sess.peekNotifications(); got != 0 {
+		t.Fatalf("queued notifications after the cancellation = %d, want 0: the notice is durable attention, not steering", got)
+	}
+	if sub.sess.hasPendingSteering() {
+		t.Fatal("the cancellation landed in the child's steering queue, where an unleased turn would present it")
+	}
+}
+
+// TestDelegateResourceSupervision_StableAncestorReceiverTakesRestartCancellationAsLeasedAttention
+// pins the receiver set a restart's callback-watch cancellation resolves
+// against. A callback watch on a DESCENDANT's shell job lives in the
+// descendant's job manager and names the ANCESTOR as its receiver, so the
+// notice reaches the descendant's route while the receiver sits above it. A
+// walk down the descendant's own subtree cannot find that receiver, and the
+// fallback it leaves is steering — which an unleased turn presents, beside a
+// claim no watch is behind, and with no durable row for the generation that may
+// present it.
+func TestDelegateResourceSupervision_StableAncestorReceiverTakesRestartCancellationAsLeasedAttention(t *testing.T) {
+	c, _ := newDelegateControllerTestHarness(t, 1, 1)
+	seedDelegateControllerIdle(t, c, "dlg_parent", "")
+	seedDelegateControllerIdle(t, c, "dlg_child", "dlg_parent")
+	const (
+		parentSessionID = "child-dlg_parent"
+		childSessionID  = "child-dlg_child"
+	)
+	parent := newBareStableRuntimeSession(t, c, "dlg_parent", parentSessionID)
+	child := newBareStableRuntimeSession(t, c, "dlg_child", childSessionID)
+	// A receiver that is no live stable delegate keeps the steering fallback the
+	// caller installs; this is the control that proves the positive case below
+	// is routing on the receiver's kind rather than on any session id at all.
+	if child.routeStableWatchAttention("sess_plain_subagent", "watch:plain:1", callbackWatchesCancelledAtRestartMessage) {
+		t.Fatal("a receiver that is not a stable delegate was routed to durable attention, want the steering fallback")
+	}
+
+	attentionID := restartCancelledCallbackWatchAttentionID(parentSessionID, []*jobstore.WatchRecord{{
+		WatchID:           "watch_descendant_shell",
+		Generation:        "1",
+		Target:            "job_descendant_shell",
+		ReceiverSessionID: parentSessionID,
+	}})
+	if !child.routeStableWatchAttention(parentSessionID, attentionID, callbackWatchesCancelledAtRestartMessage) {
+		t.Fatal("a stable ancestor receiver was not resolved from the descendant's watch sources: the notice falls back to steering an unleased turn presents")
+	}
+
+	fold, err := attentionfold.Read(transcriptPath(c.stateDir, parentSessionID), parentSessionID)
+	if err != nil {
+		t.Fatalf("read the receiver's attention fold: %v", err)
+	}
+	if !slices.Contains(fold.PendingIDs(), attentionID) {
+		t.Fatalf("receiver attention rows = %v, want the cancellation pending under %q", fold.PendingIDs(), attentionID)
+	}
+	if !isWatchNoticeAttentionID(attentionID) {
+		t.Fatalf("attention identity %q does not read as a watch notice: an unleased projection would present it", attentionID)
+	}
+	// The leased half: the receiver's controller holds a published wake for the
+	// row, which is what a generation drives from.
+	_, committed := c.attentionCommittedWakeIDsForTest("dlg_parent")[attentionID]
+	if !committed {
+		t.Fatalf("controller committed no wake for %q: the row would wait for a drive that never comes", attentionID)
+	}
+	for _, receiver := range []*Session{parent, child} {
+		if receiver.hasPendingSteering() {
+			t.Fatalf("session %q holds the cancellation in its steering queue, where an unleased turn would present it", receiver.id)
+		}
+		if got := receiver.peekNotifications(); got != 0 {
+			t.Fatalf("session %q queued %d notifications, want the cancellation carried as durable attention alone", receiver.id, got)
+		}
+	}
+}
+
+// newBareStableRuntimeSession is a live stable delegate runtime carrying only
+// what this file's routes and the attention fold read: its identity, its
+// controller, its owning delegate and a transcript in the controller's state
+// directory. It is registered in the controller's live set, which is the set
+// the watch-source lookup answers from.
+func newBareStableRuntimeSession(t *testing.T, c *delegateTreeController, delegateID, sessionID string) *Session {
+	t.Helper()
+	writer, err := transcript.NewWriter(transcriptPath(c.stateDir, sessionID), transcript.Header{SessionID: sessionID})
+	if err != nil {
+		t.Fatalf("create runtime transcript %q: %v", sessionID, err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+	runtime := &Session{
+		id:                    sessionID,
+		stateDir:              c.stateDir,
+		delegateController:    c,
+		delegateRootSessionID: c.rootSessionID,
+		owningDelegateID:      delegateID,
+		state:                 SessionIdle,
+	}
+	runtime.attachTranscript(writer, nil)
+	c.mu.Lock()
+	c.live[delegateID] = &delegateLiveState{runtime: runtime}
+	c.mu.Unlock()
+	return runtime
+}
+
+// TestDelegateResourceSupervision_UnleasedProjectionSkipsTheFoldWithoutWatchRows
+// pins the cost side of the unleased watch filter: a projection holding no
+// watch row at all is answered from the turns in hand, with no attention fold
+// read. The fold read is the expensive half (it resumes from a resident cursor
+// under attentionMu), and an unleased turn's ordinary history pays it on every
+// request otherwise.
+//
+// The second phase is the guard against a vacuous proof: the SAME session and
+// seam must read the fold once a watch row is present, so a zero count above
+// can only be the prescan's answer.
+func TestDelegateResourceSupervision_UnleasedProjectionSkipsTheFoldWithoutWatchRows(t *testing.T) {
+	fixture := newColdDelegateFixture(t, "")
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
+	})
+	root := restoreSupervisionRoot(t, fixture, nil)
+	sub := warmStableSupervisionDelegate(t, root, fixture)
+	waitForStableSupervisionRun(t, root, fixture.childID)
+	if !sub.sess.stableChildTurnNeedsLease(context.Background()) {
+		t.Fatal("the child is not the unleased stable-turn case this test needs")
+	}
+
+	var reads atomic.Int64
+	updateSessionTestConfig(sub.sess, func(cfg *testConfig) {
+		cfg.delegateAttentionReadFold = func(path, sessionID string) (attentionfold.Fold, error) {
+			reads.Add(1)
+			return attentionfold.Read(path, sessionID)
+		}
+	})
+	defer updateSessionTestConfig(sub.sess, func(cfg *testConfig) { cfg.delegateAttentionReadFold = nil })
+
+	// An unleased snapshot with ordinary history and a settled delegate row, and
+	// no watch row of either producer.
+	kept, droppedAt := sub.sess.dropUnleasedWatchAttentionTurns(context.Background(), []schema.Turn{
+		{Kind: schema.TurnUserInput, Message: llm.User("ordinary resident turn")},
+		{Kind: schema.TurnSteering, AttentionID: "delegate:settled-report", Message: llm.User("delegate report")},
+	})
+	if reads.Load() != 0 {
+		t.Fatalf("fold reads for a projection with no watch row = %d, want 0: the filter opened the fold it did not need", reads.Load())
+	}
+	if len(droppedAt) != 0 || len(kept) != 2 {
+		t.Fatalf("filtered projection = kept %d turn(s), dropped %v, want the snapshot untouched", len(kept), droppedAt)
+	}
+
+	// The same projection with a pending watch row does read the fold, and holds
+	// that row back.
+	const watchRowID = "watch:prescan-proof-row:1"
+	if appended, err := sub.sess.appendDelegateNotificationDurably(watchRowID, "row "+watchRowID); err != nil || !appended {
+		t.Fatalf("append attention row %q = appended:%t err:%v", watchRowID, appended, err)
+	}
+	kept, droppedAt = sub.sess.dropUnleasedWatchAttentionTurns(context.Background(), []schema.Turn{
+		{Kind: schema.TurnSteering, AttentionID: watchRowID, Message: llm.User("row " + watchRowID)},
+		{Kind: schema.TurnSteering, AttentionID: "delegate:settled-report", Message: llm.User("delegate report")},
+	})
+	if reads.Load() == 0 {
+		t.Fatal("the filter never read the fold for a projection holding a pending watch row: the zero count above proves nothing")
+	}
+	if !slices.Equal(droppedAt, []int{0}) || len(kept) != 1 || kept[0].AttentionID != "delegate:settled-report" {
+		t.Fatalf("filtered projection = kept %#v, dropped %v, want the pending watch row withheld and the settled row kept", kept, droppedAt)
+	}
+}
+
+// TestDelegateResourceSupervision_IdleStableDelegateTimerRoutesThroughLeasedAttention
+// pins the end-to-end timer path on an idle stable delegate with no other
+// pending work: a real repeat_seconds timer fires through the parent's real
+// wake callback, unleased acceptance defers it to durable attention, and the
+// parent re-drives the child under a lease to present the timer note in one
+// provider request and settle the row. Mixed-batch ordinary completions are
+// covered separately by
+// TestDelegateResourceSupervision_MixedBatchCarriesTheCompletionAndDefersTheWatch.
+func TestDelegateResourceSupervision_IdleStableDelegateTimerRoutesThroughLeasedAttention(t *testing.T) {
+	fixture := newColdDelegateFixture(t, "")
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("leased timer handled") },
+	})
+	clockAt := time.Date(2026, 3, 4, 9, 0, 0, 0, time.UTC)
+	clk := agenttest.NewFakeClockAt(clockAt)
+	root := restoreSupervisionRoot(t, fixture, clk)
+	sub := warmStableSupervisionDelegate(t, root, fixture)
+	waitForStableSupervisionRun(t, root, fixture.childID)
+	if !sub.sess.stableChildTurnNeedsLease(context.Background()) {
+		t.Fatal("the child is not the unleased stable-turn case this test needs")
+	}
+
+	// The timer is installed through the production create path on the child's
+	// own manager, so its fire is the cadence's own work.
+	jm := sub.sess.jobManager
+	const timerNote = "timer-note-sentinel"
+	if _, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: watch.Caller, RepeatSeconds: 60, Note: timerNote}); err != nil {
+		t.Fatalf("create the child's timer watch: %v", err)
+	}
+
+	// Fire the timer through the real parent wake callback with no shell
+	// completion queued. The idle child's unleased acceptance must defer the
+	// tick to durable attention, and the parent must re-drive it under a lease
+	// to present the timer note in a single provider request and settle the row.
+	preFireRequests := supervisionRequestCount(fixture.adapter)
+	clk.Advance(60 * time.Second)
+	testwait.Until(t, "the leased generation to present the timer notice", func() bool {
+		if supervisionRequestCount(fixture.adapter) <= preFireRequests {
+			return false
+		}
+		return requestsContain(fixture.adapter.Requests()[preFireRequests:], timerNote)
+	})
+	waitForStableSupervisionRun(t, root, fixture.childID)
+	if got := supervisionRequestCount(fixture.adapter) - preFireRequests; got != 1 {
+		t.Fatalf("provider requests for timer-only wake = %d, want 1", got)
+	}
+	// The store row is the authority: a presented deferred-watch row is
+	// consumed out of the child's queue, with no transcript resolution marker.
+	pendingTimer, err := sub.sess.pendingDelegateAttentionIDs()
+	if err != nil {
+		t.Fatalf("read child attention: %v", err)
+	}
+	settledTimerRow := slices.ContainsFunc(pendingTimer, func(id string) bool {
+		return strings.HasPrefix(id, deferredWatchAttentionPrefix)
+	})
+	if settledTimerRow {
+		t.Fatalf("pending child attention = %v, want no %q row", pendingTimer, deferredWatchAttentionPrefix)
+	}
+}
+
+// TestProgressTicksCarryDistinctDeliveryOrdinals pins the identity half of the
+// progress cadence (LIFE-01, #2340). A progress_interval_ms watch is not a
+// timer, but every tick is still its own delivery: without an ordinal, two
+// ticks of one watch derive one durable attention identity -- same watch, same
+// job, same reason -- and the second is dropped as a replay of the first.
+func TestProgressTicksCarryDistinctDeliveryOrdinals(t *testing.T) {
+	t.Parallel()
+	h := newCoalesceHarness(t)
+
+	if !h.tick(t, 1) {
+		t.Fatal("the first progress tick retired the watch")
+	}
+	h.produce(t, "second delivery\n")
+	if !h.tick(t, 2) {
+		t.Fatal("the tick after new output retired the watch")
+	}
+	if len(h.notified) != 2 {
+		t.Fatalf("delivered ticks = %d, want 2", len(h.notified))
+	}
+	first, second := h.notified[0], h.notified[1]
+	if first.DeliveryOrdinal != 1 || second.DeliveryOrdinal != 2 {
+		t.Fatalf("tick ordinals = %d, %d, want 1, 2", first.DeliveryOrdinal, second.DeliveryOrdinal)
+	}
+	if first.OriginWatchID == "" || first.OriginWatchID != second.OriginWatchID {
+		t.Fatalf("tick origin watch ids = %q, %q, want one non-empty watch id", first.OriginWatchID, second.OriginWatchID)
+	}
+	if deferredWatchAttentionID(first) == deferredWatchAttentionID(second) {
+		t.Fatalf("both ticks derive attention identity %q: the second would be dropped as a replay", deferredWatchAttentionID(first))
+	}
+}
+
+// TestLongRunningRemindersCarryDistinctDeliveryIDs pins the identity rule on
+// the long-running shell reminder (LIFE-01, #2340). Every fire says the same
+// thing about the same jobs, so each fire carries its own delivery ID and two
+// fires derive two durable attention identities.
+func TestLongRunningRemindersCarryDistinctDeliveryIDs(t *testing.T) {
+	t.Parallel()
+	r := newReminderRig(t)
+	r.startShell(t)
+
+	r.advance(delivery.LongRunningJobSilenceInterval)
+	first := r.reminders()
+	if len(first) != 1 {
+		t.Fatalf("first reminder count = %d, want 1", len(first))
+	}
+	r.advance(delivery.LongRunningJobSilenceInterval)
+	second := r.reminders()
+	if len(second) != 1 {
+		t.Fatalf("second reminder count = %d, want 1", len(second))
+	}
+	if deferredWatchAttentionID(first[0]) == deferredWatchAttentionID(second[0]) {
+		t.Fatalf("both reminders derive attention identity %q: the second would be dropped as a replay", deferredWatchAttentionID(first[0]))
+	}
+}
+
+// TestLongRunningReminderAfterRestoreAppendsBesideThePreRestoreRow pins that
+// identity across a restore. A fresh job manager on the same transcript and
+// delegate restarts every in-process counter it owns, while the pre-restore
+// reminder's durable attention row survives in the transcript. An identity
+// derived from such a counter would hand the new reminder the old row's
+// identity, and the append would reject it as conflicting content instead of
+// presenting the new reminder.
+//
+// The retry half is pinned with it: the same notice appended twice keeps one
+// row, so a retry of a reminder that already landed deduplicates.
+func TestLongRunningReminderAfterRestoreAppendsBesideThePreRestoreRow(t *testing.T) {
+	fixture := newColdDelegateFixture(t, "")
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
+	})
+	root := restoreSupervisionRoot(t, fixture, nil)
+	sub := warmStableSupervisionDelegate(t, root, fixture)
+	waitForStableSupervisionRun(t, root, fixture.childID)
+
+	// Two managers over ONE job store, each with its own running shell job and
+	// each firing the real reminder cadence: that is the restore shape, where
+	// the second manager's in-process counters start from zero while the first
+	// manager's durable attention row is still in the transcript. The managers
+	// live under their own session id so they cannot disturb the child's own
+	// job manager; only the attention target is the child.
+	reminderManager := identifier.MustNewSessionID()
+	const command = "go test ./..."
+	fireReminder := func(t *testing.T) delivery.JobNotification {
+		t.Helper()
+		var fired []delivery.JobNotification
+		jm, err := newJobManagerNoSync(sub.sess.stateDir, reminderManager, func(n delivery.JobNotification) {
+			fired = append(fired, n)
+		})
+		if err != nil {
+			t.Fatalf("open reminder job manager: %v", err)
+		}
+		clock := agenttest.NewFakeClock()
+		jm.reminderClock = clock
+		startAt := clock.Now().Add(-2 * delivery.LongRunningJobSilenceInterval)
+		freezeClockAt(jm, startAt)
+		if _, err := jm.createShell(createShellOpts{Command: command}); err != nil {
+			t.Fatalf("create the long-running shell job: %v", err)
+		}
+		freezeClockAt(jm, clock.Now())
+		jm.armLongRunningReminder()
+		clock.Advance(delivery.LongRunningJobSilenceInterval)
+		clock.Drain()
+		// Crash rather than close: the runtime goes away, the store keeps what
+		// it appended, which is what a restart leaves behind.
+		crashJobManager(t, jm)
+		var reminders []delivery.JobNotification
+		for _, n := range fired {
+			if n.IsLongRunningJobsReminder() {
+				reminders = append(reminders, n)
+			}
+		}
+		if len(reminders) != 1 {
+			t.Fatalf("reminders fired = %d, want 1", len(reminders))
+		}
+		return reminders[0]
+	}
+
+	before := fireReminder(t)
+	if _, err := sub.sess.persistDeferredWatchNotice(before); err != nil {
+		t.Fatalf("persist the pre-restore reminder: %v", err)
+	}
+	beforeID := deferredWatchAttentionID(before)
+
+	after := fireReminder(t)
+	afterID := deferredWatchAttentionID(after)
+	if afterID == beforeID {
+		t.Fatalf("the post-restore reminder reused attention identity %q: the append would reject it as conflicting content", beforeID)
+	}
+	if _, err := sub.sess.persistDeferredWatchNotice(after); err != nil {
+		t.Fatalf("append the post-restore reminder beside the pre-restore row: %v", err)
+	}
+	fold, err := attentionfold.Read(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
+	if err != nil {
+		t.Fatalf("read the child's attention fold: %v", err)
+	}
+	for _, wantID := range []string{beforeID, afterID} {
+		if _, ok := fold.Content[wantID]; !ok {
+			t.Fatalf("child attention rows = %v, want %q", fold.Order, wantID)
+		}
+	}
+
+	// Retrying the SAME notice re-derives the same identity and content, so the
+	// append is a no-op: the fold keeps exactly one row for it. A retry that
+	// re-derived a fresh identity would add a second row for the same notice.
+	if _, err := sub.sess.persistDeferredWatchNotice(after); err != nil {
+		t.Fatalf("retry the same reminder: %v", err)
+	}
+	retried, err := attentionfold.Read(transcriptPath(sub.sess.stateDir, sub.sess.id), sub.sess.id)
+	if err != nil {
+		t.Fatalf("read the child's attention fold after the retry: %v", err)
+	}
+	rows := 0
+	for _, id := range retried.Order {
+		if id == afterID {
+			rows++
+		}
+	}
+	if rows != 1 {
+		t.Fatalf("rows for the retried reminder = %d, want 1: the retry must deduplicate against its own row", rows)
+	}
+}
+
+// TestDelegateResourceSupervision_LiveWatchedCommandNoticeReachesTheFinalizingDrain pins the notice
+// a finalizing stable delegate must still receive: an output_match match on a
+// background command the delegate itself owns, fired while that command is
+// still running.
+//
+// The delegate has ended its own turn and is parked in its owned-job drain
+// waiting for that command. The parent's loop-boundary sweep reads the child's
+// queue and tries to drive it; the child is finalizing, so the drive is
+// refused. Refusing the DRIVE must not consume the NOTICE: the drain the child
+// is already parked in runs under the run's lease, and that turn is the reader
+// that presents the notice. A sweep that moved the notice off the queue on its
+// way past would hand it to the one reader that cannot present it -- no new
+// generation can start while this one is finalizing -- and the run would wait
+// for a readiness line the model never sees.
+//
+// The fire and the sweep are placed inside the child's own park, so no drain
+// pass can run between them and the ordering under test is exact.
+//
+// The assertion is the provider request the drain makes: it carries the watch's
+// own note while the watched command is still alive. That is the notice arriving
+// at the leased generation, not merely still being queued somewhere.
+func TestDelegateResourceSupervision_LiveWatchedCommandNoticeReachesTheFinalizingDrain(t *testing.T) {
+	t.Parallel()
+
+	const note = "watch delivery under test"
+	var fired sync.Once
+	var fixture *ownedJobDrainFixture
+	parked := func(s *Session, ready, cancelled <-chan struct{}) {
+		if s == nil || s.owningDelegateID == "" {
+			return
+		}
+		// The drain parks as soon as the child is finalizing, which is before
+		// the fixture exists and before the watch below is installed. Firing
+		// then would spend the only fire on a watch that does not exist yet.
+		select {
+		case <-ready:
+		case <-cancelled:
+			return
+		}
+		fired.Do(func() {
+			// The command the delegate owns is still alive and prints the
+			// readiness line now, which is the fire.
+			line := []byte("server ready\n")
+			s.jobManager.feedJobOutputWithProvenance(fixture.shellJobID, line, int64(len(line)), nil)
+			// The parent's sweep, with the notice queued and the child
+			// finalizing.
+			fixture.parent.driveChildrenWithUndeliveredAttention()
+		})
+	}
+	fixture = newOwnedJobDrainFixtureWithParkedHook(t, parked)
+
+	// A watch on the delegate's OWN live background command, waiting for the
+	// readiness line the command prints from inside the park below.
+	if _, err := fixture.child.sess.jobManager.configureWatch(watch.Request{
+		Operation:   "create",
+		Target:      fixture.shellJobID,
+		OutputMatch: "server ready",
+		Note:        note,
+	}); err != nil {
+		t.Fatalf("configure the output_match watch: %v", err)
+	}
+	// The fixture and the watch are both in place, so the parked hook may fire.
+	fixture.releaseParked()
+
+	// The drain's next turn reaches the model with the notice: no other
+	// notification in this fixture carries the note, and the leased drain is the
+	// only turn that can present it.
+	testwait.UntilSeen(t, "the drain's provider request carrying the watch notice", func() (bool, string) {
+		requests := fixture.adapter.Requests()
+		if requestsContain(requests, note) {
+			return true, ""
+		}
+		return false, fmt.Sprintf("%d provider request(s), %d watch notice(s) queued", len(requests), queuedWatchNotices(t, fixture.child.sess))
+	})
+
+	// And it arrived while the watched command was still running: that is the
+	// live-command window the finding is about.
+	aliveRun, _, _ := fixture.child.sess.jobManager.recordForRead(fixture.shellJobID)
+	alive := aliveRun != nil
+	if !alive {
+		t.Fatal("the watched command had already exited: this proof needs the notice delivered while it was still running")
+	}
+}
+
+func TestDelegateResourceRuntime_ColdIdleUsesCommittedConfigTemplatesAndToolCeiling(t *testing.T) {
+	fixture := newColdDelegateFixture(t, "")
+	root, err := restoreDelegateResourceBootstrapSession(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir)
+	if err != nil {
+		t.Fatalf("restore root: %v", err)
+	}
+	defer root.Close()
+	reservation, err := root.delegateController.ReserveStart(rootDelegateActor(root.id), fixture.delegateID)
+	if err != nil {
+		t.Fatalf("ReserveStart: %v", err)
+	}
+	started, err := root.delegateController.CommitStart(reservation)
+	if err != nil {
+		t.Fatalf("CommitStart: %v", err)
+	}
+	defer func() {
+		_, _ = root.delegateController.FailCommittedRestart(started.lease, delegatePermanentStartFailure(errors.New("test complete"), "construction_failed"))
+	}()
+	sub, restored, err := (delegateRuntime{owner: root}).restoreIdle(started)
+	if err != nil {
+		t.Fatalf("restoreIdle: %v", err)
+	}
+	if !restored {
+		t.Fatal("cold idle delegate was reported retained")
+	}
+	defer sub.sess.discardRestoredCandidate()
+	if sub.sess.cfg.MaxToolRoundsPerInput != 17 || sub.sess.cfg.ReasoningEffort != "high" {
+		t.Fatalf("restored config = rounds:%d effort:%q", sub.sess.cfg.MaxToolRoundsPerInput, sub.sess.cfg.ReasoningEffort)
+	}
+	if got := sub.sess.reg.RegisteredNames(); len(got) != 1 || !got["communicate"] {
+		t.Fatalf("restored tools = %#v, want committed ceiling", got)
+	}
+	tasks := sub.sess.getOrCreateTaskStore().View()
+	if len(tasks) != 1 || tasks[0].Description != "Frozen workflow" || tasks[0].Prompt != "Use committed workflow" {
+		t.Fatalf("restored tasks = %#v", tasks)
+	}
+	if got := len(fixture.adapter.Requests()); got != 0 {
+		t.Fatalf("provider requests during cold construction = %d", got)
+	}
+}
+
+func TestDelegateResourceRuntime_ColdIdleInheritsLiveLifetimeContext(t *testing.T) {
+	fixture := newColdDelegateFixture(t, "")
+	root, err := restoreDelegateResourceBootstrapSession(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir)
+	if err != nil {
+		t.Fatalf("restore root: %v", err)
+	}
+	defer root.Close()
+	owner, cancelOwner := context.WithCancel(context.Background())
+	root.cfg.LifetimeContext = owner
+	reservation, err := root.delegateController.ReserveStart(rootDelegateActor(root.id), fixture.delegateID)
+	if err != nil {
+		t.Fatalf("ReserveStart: %v", err)
+	}
+	started, err := root.delegateController.CommitStart(reservation)
+	if err != nil {
+		t.Fatalf("CommitStart: %v", err)
+	}
+	defer func() {
+		_, _ = root.delegateController.FailCommittedRestart(started.lease, delegatePermanentStartFailure(errors.New("test complete"), "construction_failed"))
+	}()
+	sub, restored, err := (delegateRuntime{owner: root}).restoreIdle(started)
+	if err != nil {
+		t.Fatalf("restoreIdle: %v", err)
+	}
+	if !restored {
+		t.Fatal("cold idle delegate was reported retained")
+	}
+	defer sub.sess.discardRestoredCandidate()
+
+	cancelOwner()
+	select {
+	case <-sub.sess.sessionCtx.Done():
+	default:
+		t.Fatal("restored stable delegate outlived the live parent lifetime context")
+	}
+}
+
+func TestDelegateResourceRuntime_ColdIdleReusesExactSharedRootTaskStore(t *testing.T) {
+	fixture := newColdDelegateFixture(t, "root")
+	root, err := restoreDelegateResourceBootstrapSession(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir)
+	if err != nil {
+		t.Fatalf("restore root: %v", err)
+	}
+	defer root.Close()
+	want := root.getOrCreateTaskStore()
+	reservation, err := root.delegateController.ReserveStart(rootDelegateActor(root.id), fixture.delegateID)
+	if err != nil {
+		t.Fatalf("ReserveStart: %v", err)
+	}
+	started, err := root.delegateController.CommitStart(reservation)
+	if err != nil {
+		t.Fatalf("CommitStart: %v", err)
+	}
+	defer func() {
+		_, _ = root.delegateController.FailCommittedRestart(started.lease, delegatePermanentStartFailure(errors.New("test complete"), "construction_failed"))
+	}()
+	sub, _, err := (delegateRuntime{owner: root}).restoreIdle(started)
+	if err != nil {
+		t.Fatalf("restoreIdle: %v", err)
+	}
+	defer sub.sess.discardRestoredCandidate()
+	if got := sub.sess.getOrCreateTaskStore(); got != want {
+		t.Fatalf("shared TaskStore pointer = %p, want exact root pointer %p", got, want)
+	}
+	if !reflect.DeepEqual(sub.sess.getOrCreateTaskStore().View(), want.View()) {
+		t.Fatal("shared TaskStore history forked")
+	}
+}
+
+func TestDelegateResourceRuntime_ColdIdleUnavailableAncestorStoreFailsClosedProviderFree(t *testing.T) {
+	fixture := newColdDelegateFixture(t, "missing-owner")
+	root, err := restoreDelegateResourceBootstrapSession(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir)
+	if err != nil {
+		t.Fatalf("restore root: %v", err)
+	}
+	defer root.Close()
+	reservation, err := root.delegateController.ReserveStart(rootDelegateActor(root.id), fixture.delegateID)
+	if err != nil {
+		t.Fatalf("ReserveStart: %v", err)
+	}
+	started, err := root.delegateController.CommitStart(reservation)
+	if err != nil {
+		t.Fatalf("CommitStart: %v", err)
+	}
+	defer func() {
+		_, _ = root.delegateController.FailCommittedRestart(started.lease, delegatePermanentStartFailure(errors.New("test complete"), "construction_failed"))
+	}()
+	if _, _, err := (delegateRuntime{owner: root}).restoreIdle(started); err == nil {
+		t.Fatal("missing shared task-store owner was accepted")
+	}
+	if got := len(fixture.adapter.Requests()); got != 0 {
+		t.Fatalf("provider requests after failed owner resolution = %d", got)
+	}
+	if _, err := os.Stat(filepath.Join(fixture.stateDir, "tasks", "missing-owner.json")); !os.IsNotExist(err) {
+		t.Fatalf("missing owner task history was forked: %v", err)
+	}
+}
 
 // closeGraceArmClock signals the instant a job manager arms its closeGrace
 // deadline. BlockUntil(n) accepts ANY parked waiter, and this fixture's clock
@@ -2209,4 +3037,284 @@ func stableSupervisionDirectRowLocked(c *delegateTreeController, root *Session, 
 		}
 	}
 	return delegateSnapshot{}, false
+}
+
+func TestDelegateResourceCreate_IsolationFailurePublishesNothing(t *testing.T) {
+	t.Parallel()
+	root, _, _ := newDelegateResourceBootstrapSession(t)
+	wantErr := errors.New("injected sandbox isolation failure")
+	root.cfg.testOnly.subagentPrepareFault = func(point string) error {
+		if point == "sandbox_resolve" {
+			return wantErr
+		}
+		return nil
+	}
+
+	result := root.createDelegate(context.Background(), delegateArgs{
+		Task:                "remain unpublished",
+		Sandbox:             "workspace-write",
+		DelegationAllowance: new(0),
+	})
+	if !errors.Is(result.Err, wantErr) {
+		t.Fatalf("createDelegate error = %v, want isolation failure", result.Err)
+	}
+	root.delegateController.mu.Lock()
+	defer root.delegateController.mu.Unlock()
+	if len(root.delegateController.durable) != 0 || len(root.delegateController.live) != 0 || len(root.delegateController.reservations) != 0 {
+		t.Fatalf("isolation failure published controller state: durable=%#v live=%#v reservations=%#v", root.delegateController.durable, root.delegateController.live, root.delegateController.reservations)
+	}
+	if root.delegateController.turnsInUse != 0 {
+		t.Fatalf("isolation failure retained turn capacity = %d", root.delegateController.turnsInUse)
+	}
+}
+
+func TestDelegateResourceCreate_StableIdentityCommitsBeforeRuntimeLaunch(t *testing.T) {
+	t.Parallel()
+	root, _, _ := newDelegateResourceBootstrapSession(t)
+	wantErr := errors.New("injected child construction failure")
+	var committedID string
+	root.cfg.testOnly.subagentPrepareFault = func(point string) error {
+		if point != "new_session" {
+			return nil
+		}
+		root.delegateController.mu.Lock()
+		defer root.delegateController.mu.Unlock()
+		for id, aggregate := range root.delegateController.durable {
+			if aggregate != nil && aggregate.CurrentRunOpen && aggregate.Generation == 1 {
+				committedID = id
+			}
+		}
+		return wantErr
+	}
+
+	result := root.createDelegate(context.Background(), delegateArgs{
+		Task:                "commit before construction",
+		DelegationAllowance: new(0),
+	})
+	if !errors.Is(result.Err, wantErr) {
+		t.Fatalf("createDelegate error = %v, want construction failure", result.Err)
+	}
+	if committedID == "" {
+		t.Fatal("child construction began before a stable delegate generation was durable")
+	}
+	if result.DelegateID != committedID {
+		t.Fatalf("returned delegate ID = %q, want committed stable ID %q", result.DelegateID, committedID)
+	}
+}
+
+func TestDelegateResourceCreate_CommittedUpdatePrecedesConstruction(t *testing.T) {
+	t.Parallel()
+	root, _, _ := newDelegateResourceBootstrapSession(t)
+	constructorEntered := make(chan struct{})
+	releaseConstructor := make(chan struct{})
+	createDone := make(chan delegateResult, 1)
+	wantErr := errors.New("injected constructor barrier failure")
+	var updatesMu sync.Mutex
+	var updates []delegateUpdatePlan
+	root.delegateController.mu.Lock()
+	root.delegateController.emitUpdate = func(plan delegateUpdatePlan) {
+		updatesMu.Lock()
+		updates = append(updates, plan)
+		updatesMu.Unlock()
+	}
+	root.delegateController.mu.Unlock()
+	root.cfg.testOnly.subagentPrepareFault = func(point string) error {
+		if point != "new_session" {
+			return nil
+		}
+		close(constructorEntered)
+		<-releaseConstructor
+		return wantErr
+	}
+
+	go func() {
+		createDone <- root.createDelegate(context.Background(), delegateArgs{
+			Task:                "publish before construction",
+			DelegationAllowance: new(0),
+		})
+	}()
+	<-constructorEntered
+	updatesMu.Lock()
+	var committed delegateUpdatePlan
+	if len(updates) != 0 {
+		committed = updates[0]
+	}
+	updatesMu.Unlock()
+	close(releaseConstructor)
+	result := <-createDone
+	if !errors.Is(result.Err, wantErr) {
+		t.Fatalf("createDelegate error = %v, want constructor failure", result.Err)
+	}
+	if len(committed.rows) != 1 {
+		t.Fatalf("stable updates before construction = %#v, want one committed row", committed.rows)
+	}
+	row := committed.rows[0]
+	if row.id != result.DelegateID || row.phase != delegatestore.PhaseRunning || row.lifecycle != delegateLifecycleRunning || !row.resumable {
+		t.Fatalf("committed update = %#v, want running resumable delegate %q", row, result.DelegateID)
+	}
+	aggregate := delegateAggregateSnapshot(t, root.delegateController, result.DelegateID)
+	if aggregate.Phase != delegatestore.PhaseClosed || aggregate.Resumable {
+		t.Fatalf("post-construction-failure aggregate = %#v, want closed and not resumable", aggregate)
+	}
+	if committed.rows[0].phase != delegatestore.PhaseRunning || !committed.rows[0].resumable {
+		t.Fatalf("captured committed update changed after later failure: %#v", committed.rows[0])
+	}
+}
+
+func TestDelegateResourceCreate_PostCommitConstructionFailureClosesResumability(t *testing.T) {
+	t.Parallel()
+	root, _, _ := newDelegateResourceBootstrapSession(t)
+	wantErr := errors.New("injected permanent child construction failure")
+	root.cfg.testOnly.subagentPrepareFault = func(point string) error {
+		if point == "new_session" {
+			return wantErr
+		}
+		return nil
+	}
+
+	result := root.createDelegate(context.Background(), delegateArgs{
+		Task:                "fail after commit",
+		DelegationAllowance: new(0),
+	})
+	if !errors.Is(result.Err, wantErr) {
+		t.Fatalf("createDelegate error = %v, want construction failure", result.Err)
+	}
+	aggregate := delegateAggregateSnapshot(t, root.delegateController, result.DelegateID)
+	if aggregate.Phase != delegatestore.PhaseClosed || aggregate.CurrentRunOpen || aggregate.Resumable {
+		t.Fatalf("post-commit failure aggregate = %#v, want closed and not resumable", aggregate)
+	}
+	if aggregate.LatestOutcome == nil || aggregate.LatestOutcome.Status != delegatestore.OutcomeFailed || aggregate.LatestOutcome.Reason != "construction_failed" {
+		t.Fatalf("post-commit failure outcome = %#v, want failed/construction_failed", aggregate.LatestOutcome)
+	}
+	if aggregate.NotResumableReason != "construction_failed" {
+		t.Fatalf("not-resumable reason = %q, want construction_failed", aggregate.NotResumableReason)
+	}
+	journal, err := ReadDelegateFamilyJournal(t.Context(), root.cfg.StateDir, root.ID())
+	if err != nil || journal.Torn || len(journal.Edges) != 1 || journal.Edges[0].DelegateID != result.DelegateID || !journal.Edges[0].InitialConstructionFailed {
+		t.Fatalf("failed construction on disk: %+v, %v", journal, err)
+	}
+}
+
+func TestDelegateResourceCreate_RegisteredPostCommitFailureRetainsStableIdentityWithinMinimumLimit(t *testing.T) {
+	t.Parallel()
+	root, _, _ := newDelegateResourceBootstrapSession(t)
+	root.reg.OverrideLimits(map[string]schema.ToolOutputLimit{
+		"delegate": {MaxChars: 1, Strategy: schema.TruncTail},
+	})
+	enforceJobToolJSONLimits(root.reg)
+	registered := root.reg.Get("delegate")
+	if registered == nil || registered.Limit.MaxChars != jobToolResultMinJSONChars {
+		t.Fatalf("registered delegate output limit = %#v, want enforced minimum %d", registered, jobToolResultMinJSONChars)
+	}
+
+	wantErr := errors.New(strings.Repeat("oversized post-commit construction diagnostic ", 200))
+	root.cfg.testOnly.subagentPrepareFault = func(point string) error {
+		if point == "new_session" {
+			return wantErr
+		}
+		return nil
+	}
+	raw, err := json.Marshal(map[string]any{"prompt": "retain stable identity after oversized construction failure"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := root.reg.ExecuteCall(context.Background(), root.currentEnv(), llm.ToolCallData{
+		ID:        "task6-bounded-postcommit-failure",
+		Name:      "delegate",
+		Arguments: raw,
+	})
+	if call.IsError {
+		t.Fatalf("registered post-commit failure returned transport error: %s", call.Output)
+	}
+	resultJSON := toolResultJSON(call)
+	if got := utf8.RuneCount(resultJSON); got > jobToolResultMinJSONChars {
+		t.Fatalf("registered post-commit result length = %d, want <= %d", got, jobToolResultMinJSONChars)
+	}
+	var result delegateCreateResult
+	if err := json.Unmarshal(resultJSON, &result); err != nil {
+		t.Fatalf("decode registered post-commit result %q: %v", resultJSON, err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(resultJSON, &fields); err != nil {
+		t.Fatalf("decode registered post-commit result fields: %v", err)
+	}
+	if _, exists := fields["error"]; exists {
+		t.Fatalf("bounded post-commit result retained oversized error diagnostic: %#v", fields)
+	}
+
+	aggregate := delegateAggregateSnapshot(t, root.delegateController, result.DelegateID)
+	if aggregate.Phase != delegatestore.PhaseClosed || aggregate.LatestOutcome == nil || aggregate.LatestOutcome.Status != delegatestore.OutcomeFailed || aggregate.LatestOutcome.Reason != "construction_failed" || aggregate.Resumable {
+		t.Fatalf("durable post-commit failure = %#v, want closed failed/construction_failed/not resumable", aggregate)
+	}
+	if result.DelegateID == "" || result.DelegateID != aggregate.DelegateID {
+		t.Fatalf("registered delegate_id = %q, durable aggregate = %q", result.DelegateID, aggregate.DelegateID)
+	}
+	if result.ChildSessionID != aggregate.Descriptor.ChildSessionID {
+		t.Fatalf("registered child_session_id = %q, durable descriptor = %q", result.ChildSessionID, aggregate.Descriptor.ChildSessionID)
+	}
+	if result.Type != jobstore.DelegateResourceType {
+		t.Fatalf("registered type = %q, want delegate", result.Type)
+	}
+	if result.Status != string(delegateLifecycleIdle) || result.Reason != aggregate.LatestOutcome.Reason {
+		t.Fatalf("registered lifecycle/reason = %q/%q, want idle with durable reason from %#v", result.Status, result.Reason, aggregate.LatestOutcome)
+	}
+	if result.Resumable == nil || *result.Resumable != aggregate.Resumable {
+		t.Fatalf("registered resumability = %#v, durable resumability = %t", result.Resumable, aggregate.Resumable)
+	}
+	if result.TranscriptRef == "" || result.TranscriptRef != aggregate.Descriptor.TranscriptRef {
+		t.Fatalf("registered transcript_ref = %q, durable descriptor = %q", result.TranscriptRef, aggregate.Descriptor.TranscriptRef)
+	}
+	wantModel := aggregate.Descriptor.ResolvedProfileID + "/" + aggregate.Descriptor.ResolvedModel
+	if result.Model != wantModel {
+		t.Fatalf("registered bounded model = %q, want retained diagnostic %q", result.Model, wantModel)
+	}
+}
+
+func TestDelegateResourceCreate_RegisteredResultPreservesWorktreeAndModelFallbackWarning(t *testing.T) {
+	cfg := worktreeTestSessionConfig()
+	cfg.testOnly.minimalWorktreeToolRegistry = false
+	r := newWorktreeRepoWithConfig(t, cfg)
+	r.s.plugins.agents = map[string]plugin.Agent{
+		"reviewer": {
+			Name:       "reviewer",
+			Model:      "gpt-4.1-nano",
+			PluginName: "test-plugin",
+		},
+	}
+	selection, err := r.s.selectSubagentModel(context.Background(), "", "reviewer")
+	if err != nil {
+		t.Fatalf("select fallback model: %v", err)
+	}
+	if selection.warning == nil {
+		t.Fatal("fixture did not produce a model fallback warning")
+	}
+
+	call := r.s.reg.ExecuteCall(context.Background(), r.s.currentEnv(), llm.ToolCallData{
+		ID:   "registered-create-metadata",
+		Name: "delegate",
+		Arguments: json.RawMessage(`{
+			"prompt":"preserve creation metadata",
+			"agent_type":"reviewer",
+			"isolation":"worktree"
+		}`),
+	})
+	if call.IsError {
+		t.Fatalf("registered worktree delegate create: %s", call.Output)
+	}
+	var state map[string]any
+	if err := json.Unmarshal(toolResultJSON(call), &state); err != nil {
+		t.Fatalf("decode registered create metadata: %v", err)
+	}
+	delegateID, _ := state["delegate_id"].(string)
+	if delegateID == "" {
+		t.Fatalf("registered create omitted delegate_id: %#v", state)
+	}
+	aggregate := delegateAggregateSnapshot(t, r.s.delegateController, delegateID)
+	worktree, ok := state["worktree"].(map[string]any)
+	if !ok || worktree["path"] != aggregate.Descriptor.WorkingDir || worktree["branch"] != delegateID || worktree["head_sha"] != r.head || worktree["ahead_commits"] != float64(0) || worktree["dirty"] != false {
+		t.Fatalf("registered create worktree = %#v, descriptor=%#v base=%q", state["worktree"], aggregate.Descriptor, r.head)
+	}
+	if got := state["warnings"]; !reflect.DeepEqual(got, []any{selection.warning.Message}) {
+		t.Fatalf("registered create warnings = %#v, want [%q]", got, selection.warning.Message)
+	}
 }

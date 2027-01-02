@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,6 +28,7 @@ import (
 	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/retainedoutput"
 	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
@@ -37,6 +40,484 @@ import (
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
+
+// An update whose text looks like a terminal packet or like the quiet
+// watchdog's sentence is written as itself; the kind attribute is
+// what says it is an update. appwire-client's steeringNotifications test
+// parses these exact frames.
+func TestDelegateUpdateFrameKeepsLookalikeMessagesWhole(t *testing.T) {
+	t.Parallel()
+	for _, message := range []string{
+		`{"kind":"reported","message":"done"}`,
+		"quiet for 10m; last activity: 2026-09-28T20:01:00Z",
+	} {
+		raw, err := json.Marshal(message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame, err := delegateNotificationContent(delegateDeliveryPlan{delegateID: "dlg_9", packet: delegatestore.TerminalPacket{Kind: delegatestore.PacketUpdate, Message: raw}})
+		if err != nil {
+			t.Fatalf("update frame: %v", err)
+		}
+		attrs, body := splitDelegateFrame(t, frame)
+		if attrs["delegate_id"] != "dlg_9" || attrs["kind"] != "update" {
+			t.Fatalf("update frame attributes = %v, want the delegate identity and kind", attrs)
+		}
+		if body != message {
+			t.Fatalf("update body = %s, want the delegate's message whole", body)
+		}
+	}
+}
+
+// A malformed update message is an error, never an empty frame.
+func TestDelegateUpdateFrameRejectsUndecodableMessage(t *testing.T) {
+	t.Parallel()
+	_, err := delegateNotificationContent(delegateDeliveryPlan{delegateID: "dlg_9", packet: delegatestore.TerminalPacket{Kind: delegatestore.PacketUpdate, Message: json.RawMessage(`{"not":"a string"}`)}})
+	if err == nil || !strings.Contains(err.Error(), "decode delegate update message") {
+		t.Fatalf("err = %v, want a decode error", err)
+	}
+}
+
+// heldDeliveryFixture finishes a delegate's first generation, has its
+// receiver hold that result for its next round, then finishes a second
+// generation that has an inline waiter: the second's plan carries the held
+// first (#3906).
+func heldDeliveryFixture(t *testing.T) (*delegateTreeController, string, delegateDeliveryPlan, delegateDeliveryPlan, *delegateInlineWaiter) {
+	t.Helper()
+	c, path := newDelegateControllerTestHarness(t, 2, 1)
+	seedDelegateControllerIdle(t, c, "dlg_target", "")
+	firstLease, _ := startDelegateDeliveryGeneration(t, c, "dlg_target", false)
+	held := finishDelegateDeliveryGeneration(t, c, firstLease, "first").deliveries[0]
+	c.holdDeliveryClaim(held)
+	secondLease, waiter := startDelegateDeliveryGeneration(t, c, "dlg_target", true)
+	plans := finishDelegateDeliveryGeneration(t, c, secondLease, "second")
+	if len(plans.deliveries) != 1 || len(plans.deliveries[0].carried) != 1 || plans.deliveries[0].carried[0].DeliveryID != held.deliveryID {
+		t.Fatalf("second generation's plans = %#v, want one carrying the held first", plans.deliveries)
+	}
+	return c, path, held, plans.deliveries[0], waiter
+}
+
+func waitedResolution(t *testing.T, waiter *delegateInlineWaiter) delegateInlineResolution {
+	t.Helper()
+	select {
+	case resolution := <-waiter.resolution:
+		return resolution
+	default:
+		t.Fatal("the inline waiter was not resolved")
+		return delegateInlineResolution{}
+	}
+}
+
+func pendingDeliveryIDs(c *delegateTreeController, delegateID string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var ids []string
+	for _, pending := range c.durable[delegateID].PendingDeliveries {
+		ids = append(ids, pending.DeliveryID)
+	}
+	return ids
+}
+
+// A carrying plan that isn't admitted gives the held result back to the plan
+// its receiver holds, which then delivers it as before.
+func TestHeldDeliveryReturnsToItsPlanWhenTheCarrierIsRefused(t *testing.T) {
+	c, _, held, carrying, waiter := heldDeliveryFixture(t)
+	forged := carrying
+	forged.packet = delegatetree.CloneTerminalPacket(carrying.packet)
+	forged.packet.Message = []byte(`"forged"`)
+	if _, err := deliverDelegatePacket(forged, nil); err != nil {
+		t.Fatalf("refused carrier: %v", err)
+	}
+	if resolution := waitedResolution(t, waiter); !resolution.fallback {
+		t.Fatalf("refused carrier resolved its waiter with %#v, want the fallback", resolution)
+	}
+	token, admitted, err := c.BeginDelivery(held)
+	if err != nil || !admitted {
+		t.Fatalf("the held plan after a refused carrier: admitted=%t err=%v", admitted, err)
+	}
+	// Once the held result is acknowledged, the second is planned: the refused
+	// carrier left no claim on it behind.
+	plans, err := c.CompleteDelivery(token, true)
+	if err != nil {
+		t.Fatalf("acknowledge the held result: %v", err)
+	}
+	if len(plans.deliveries) != 1 || plans.deliveries[0].deliveryID != carrying.deliveryID {
+		t.Fatalf("plans after the held result's ack = %#v, want the second delivery planned", plans.deliveries)
+	}
+}
+
+// A carrying plan refused because the delegate's results are being stopped
+// drops the held result's claim instead of handing it back, as a stop does.
+func TestHeldDeliveryClaimDropsWhenTheCarrierIsRefusedByAStop(t *testing.T) {
+	c, _, _, carrying, _ := heldDeliveryFixture(t)
+	c.mu.Lock()
+	c.durable["dlg_target"].PendingStopSeq = 1
+	c.mu.Unlock()
+	if _, err := deliverDelegatePacket(carrying, nil); err != nil {
+		t.Fatalf("refused carrier: %v", err)
+	}
+	c.mu.Lock()
+	claims := len(c.deliveryClaims)
+	c.mu.Unlock()
+	if claims != 0 {
+		t.Fatalf("%d claims left after a refusal by a pending stop, want none", claims)
+	}
+}
+
+// A reply that carried a held result but whose tool round was abandoned gives
+// the held result back to the plan its receiver holds.
+func TestHeldDeliveryReturnsToItsPlanWhenTheReplyIsAbandoned(t *testing.T) {
+	c, _, held, carrying, waiter := heldDeliveryFixture(t)
+	if _, err := deliverDelegatePacket(carrying, nil); err != nil {
+		t.Fatalf("carrier: %v", err)
+	}
+	resolution := waitedResolution(t, waiter)
+	if len(resolution.earlier) != 1 || resolution.commit == nil {
+		t.Fatalf("resolution = %#v, want the held result and the reply's own", resolution)
+	}
+	if _, admitted, _ := c.BeginDelivery(held); admitted {
+		t.Fatal("the held plan was admitted while the reply carried its result")
+	}
+	for _, commit := range []*delegateToolResultCommit{resolution.earlier[0].commit, resolution.commit} {
+		if _, err := commit.Complete(false); err != nil {
+			t.Fatalf("abandon: %v", err)
+		}
+	}
+	if _, admitted, err := c.BeginDelivery(held); err != nil || !admitted {
+		t.Fatalf("the held plan after the reply was abandoned: admitted=%t err=%v", admitted, err)
+	}
+}
+
+// When acknowledging the held result fails, the reply's own result is retried
+// inline behind it, never re-delivered as a notification: both are already in
+// the reply.
+func TestHeldDeliveryAckFailureRetriesBothInline(t *testing.T) {
+	c, path, _, carrying, waiter := heldDeliveryFixture(t)
+	if _, err := deliverDelegatePacket(carrying, nil); err != nil {
+		t.Fatalf("carrier: %v", err)
+	}
+	resolution := waitedResolution(t, waiter)
+	if err := c.store.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	plans, err := completeDelegateDeliveryCommits([]*delegateToolResultCommit{resolution.earlier[0].commit, resolution.commit})
+	if err == nil || len(plans) != 0 {
+		t.Fatalf("acknowledging after store close: plans=%#v err=%v, want a failure and no plans", plans, err)
+	}
+	reopened, err := delegatestore.Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	c.mu.Lock()
+	c.store = reopened
+	c.mu.Unlock()
+	retryEveryDeliveryInline(t, c)
+}
+
+// retryEveryDeliveryInline replays c's deliveries after a failed
+// acknowledgement and requires every one to be an inline retry that is
+// acknowledged, leaving nothing to deliver as a notification.
+func retryEveryDeliveryInline(t *testing.T, c *delegateTreeController) {
+	t.Helper()
+	queue := c.ReplayDeliveries()
+	for len(queue) != 0 {
+		plan := queue[0]
+		queue = queue[1:]
+		c.mu.Lock()
+		receipt := c.deliveryReceiptLocked(plan.deliveryID)
+		c.mu.Unlock()
+		if plan.waiter != nil || receipt == nil || !receipt.inline {
+			t.Fatalf("replayed plan %q is not an inline retry: %#v", plan.deliveryID, plan)
+		}
+		next, err := deliverDelegatePacket(plan, nil)
+		if err != nil {
+			t.Fatalf("retry %q: %v", plan.deliveryID, err)
+		}
+		queue = append(queue, next.deliveries...)
+	}
+	if ids := pendingDeliveryIDs(c, "dlg_target"); len(ids) != 0 {
+		t.Fatalf("pending deliveries after the retries = %v, want all acknowledged", ids)
+	}
+	c.mu.Lock()
+	claims := len(c.deliveryClaims)
+	c.mu.Unlock()
+	if claims != 0 {
+		t.Fatalf("%d claims left after the retries, want none: nothing is re-delivered as a notification", claims)
+	}
+}
+
+// A stop covering the owner takes the held result with the rest of the
+// owner's deliveries. When the owner's tool round is then cancelled and its
+// reply abandoned, the held result's claim must not come back: nothing could
+// ever admit it, and it would block the owner's next start, its reclamation
+// and retirement for good.
+func TestHeldDeliveryStaysWithAStopThatCoversItsOwner(t *testing.T) {
+	c, _ := newDelegateControllerTestHarness(t, 3, 2)
+	seedDelegateControllerRunning(t, c, "dlg_owner", "")
+	seedDelegateControllerIdle(t, c, "dlg_target", "dlg_owner")
+	c.mu.Lock()
+	c.live["dlg_owner"].runtime = &Session{}
+	c.mu.Unlock()
+	ownerLease := delegateLease{delegateID: "dlg_owner", generation: 1}
+	actor := delegateActor{rootSessionID: "root-session", lease: &ownerLease}
+	start := func(withWaiter bool) (delegateLease, *delegateInlineWaiter) {
+		t.Helper()
+		reservation, err := c.ReserveStart(actor, "dlg_target")
+		if err != nil {
+			t.Fatalf("ReserveStart: %v", err)
+		}
+		var waiter *delegateInlineWaiter
+		if withWaiter {
+			if waiter, err = c.RegisterInlineWaiter(reservation); err != nil {
+				t.Fatalf("RegisterInlineWaiter: %v", err)
+			}
+		}
+		started, err := c.CommitStart(reservation)
+		if err != nil {
+			t.Fatalf("CommitStart: %v", err)
+		}
+		return started.lease, waiter
+	}
+	firstLease, _ := start(false)
+	held := finishDelegateDeliveryGeneration(t, c, firstLease, "first").deliveries[0]
+	c.holdDeliveryClaim(held)
+	secondLease, waiter := start(true)
+	plans := finishDelegateDeliveryGeneration(t, c, secondLease, "second")
+	if len(plans.deliveries) != 1 || len(plans.deliveries[0].carried) != 1 {
+		t.Fatalf("second generation's plans = %#v, want one carrying the held first", plans.deliveries)
+	}
+	if _, err := deliverDelegatePacket(plans.deliveries[0], nil); err != nil {
+		t.Fatalf("carrier: %v", err)
+	}
+	resolution := waitedResolution(t, waiter)
+	stop, _, _, err := c.StopSubtree(rootDelegateActor("root-session"), "dlg_owner")
+	if err != nil {
+		t.Fatalf("StopSubtree: %v", err)
+	}
+	for _, commit := range []*delegateToolResultCommit{resolution.earlier[0].commit, resolution.commit} {
+		if _, err := commit.Complete(false); err != nil {
+			t.Fatalf("abandon: %v", err)
+		}
+	}
+	if _, err := c.FinishGeneration(ownerLease, delegateFinish{outcome: delegatestore.OutcomeCancelled, reason: "cancelled"}); err != nil {
+		t.Fatalf("FinishGeneration owner: %v", err)
+	}
+	for range 4 {
+		if _, err := c.Reconcile(emptyDelegateReconcileEvidence(c)); err != nil {
+			t.Fatalf("Reconcile: %v", err)
+		}
+	}
+	select {
+	case <-stop.done:
+	default:
+		t.Fatal("the stop did not complete")
+	}
+	if _, admitted, _ := c.BeginDelivery(held); admitted {
+		t.Fatal("the held plan was admitted after the stop took its delivery")
+	}
+	// The owner's own result to the root is planned as usual; only the
+	// target's held delivery must leave no claim behind.
+	c.mu.Lock()
+	targetClaims := 0
+	for _, claim := range c.deliveryClaims {
+		if claim.delegateID == "dlg_target" {
+			targetClaims++
+		}
+	}
+	work := c.hasDeliveryWorkForOwnerLocked("dlg_owner")
+	c.mu.Unlock()
+	if targetClaims != 0 || work {
+		t.Fatalf("after the stop: %d target claims left, owner delivery work=%t, want none", targetClaims, work)
+	}
+}
+
+// A delivery whose flush fails is requeued on the session that will deliver
+// it. When that session is the plan's own receiver and still mid-turn, the
+// requeue must hold the claim exactly as acceptDelegateDeliveryPlan's deferred
+// branch does: the owner's next inline wait to the same child carries only a
+// held head, and without the hold the reply strands the wait until its ceiling
+// (#3906).
+func TestDelegateRequeueWhileReceiverProcessingHoldsTheHead(t *testing.T) {
+	c, _ := newDelegateControllerTestHarness(t, 3, 1)
+	seedDelegateControllerIdle(t, c, "dlg_target", "")
+	// A processing receiver with no transcript writer: the first delivery
+	// fails its durable append, so the flush requeues it while the receiver is
+	// still mid-turn.
+	root := &Session{id: "root-session", stateDir: c.stateDir, delegateController: c, state: SessionProcessing}
+	c.rootRuntime = root
+
+	firstLease, _ := startDelegateDeliveryGeneration(t, c, "dlg_target", false)
+	first := finishDelegateDeliveryGeneration(t, c, firstLease, "first").deliveries
+	if len(first) != 1 {
+		t.Fatalf("first generation's plans = %#v, want one report", first)
+	}
+	root.enqueueDelegateDelivery(first[0])
+	if err := root.flushPendingDelegateDeliveries(); err == nil {
+		t.Fatal("the flush delivered a report with no transcript writer")
+	}
+	if !root.hasPendingDelegateDeliveries() {
+		t.Fatal("the failed delivery was not requeued on its mid-turn receiver")
+	}
+
+	// The owner now sends to the same child with an inline wait in that turn:
+	// the reply must carry the requeued report instead of leaving the wait to
+	// run to its ceiling.
+	secondLease, waiter := startDelegateDeliveryGeneration(t, c, "dlg_target", true)
+	plans := finishDelegateDeliveryGeneration(t, c, secondLease, "second")
+	if len(plans.deliveries) != 1 || len(plans.deliveries[0].carried) != 1 {
+		t.Fatalf("second generation's plans = %#v, want one carrying the requeued head", plans.deliveries)
+	}
+	if _, err := deliverDelegatePacket(plans.deliveries[0], nil); err != nil {
+		t.Fatalf("deliver the reply: %v", err)
+	}
+	resolution := waitedResolution(t, waiter)
+	if resolution.fallback || resolution.commit == nil || len(resolution.earlier) != 1 {
+		t.Fatalf("resolution = %#v, want the requeued report carried ahead of the reply", resolution)
+	}
+}
+
+// twoHeldDeliveriesFixture finishes a delegate's first generation and has its
+// receiver hold that result, then finishes a second generation, which queues
+// unplanned behind the held head, then a third with an inline waiter: the
+// third's plan carries both earlier results, oldest first (#3951).
+func twoHeldDeliveriesFixture(t *testing.T) (*delegateTreeController, string, delegateDeliveryPlan, delegateDeliveryPlan, *delegateInlineWaiter) {
+	t.Helper()
+	c, path := newDelegateControllerTestHarness(t, 4, 1)
+	seedDelegateControllerIdle(t, c, "dlg_target", "")
+	firstLease, _ := startDelegateDeliveryGeneration(t, c, "dlg_target", false)
+	held := finishDelegateDeliveryGeneration(t, c, firstLease, "first").deliveries[0]
+	c.holdDeliveryClaim(held)
+	secondLease, _ := startDelegateDeliveryGeneration(t, c, "dlg_target", false)
+	if plans := finishDelegateDeliveryGeneration(t, c, secondLease, "second"); len(plans.deliveries) != 0 {
+		t.Fatalf("second generation's plans = %#v, want none behind the held head", plans.deliveries)
+	}
+	thirdLease, waiter := startDelegateDeliveryGeneration(t, c, "dlg_target", true)
+	plans := finishDelegateDeliveryGeneration(t, c, thirdLease, "third")
+	if len(plans.deliveries) != 1 {
+		t.Fatalf("third generation's plans = %#v, want one carrying both earlier results", plans.deliveries)
+	}
+	carrying := plans.deliveries[0]
+	pending := pendingDeliveryIDs(c, "dlg_target")
+	if len(carrying.carried) != 2 || carrying.carried[0].DeliveryID != pending[0] || carrying.carried[1].DeliveryID != pending[1] || carrying.deliveryID != pending[2] {
+		t.Fatalf("carrying plan carries %#v for %q, want %v in order", carrying.carried, carrying.deliveryID, pending)
+	}
+	return c, path, held, carrying, waiter
+}
+
+// A wait whose result queues behind a held result and another earlier one
+// answers with all three, oldest first, and acknowledging them in order
+// leaves nothing to deliver as a notification.
+func TestDelegateSendWaitCarriesEveryEarlierResultQueuedAheadOfIt(t *testing.T) {
+	c, _, _, carrying, waiter := twoHeldDeliveriesFixture(t)
+	if _, err := deliverDelegatePacket(carrying, nil); err != nil {
+		t.Fatalf("carrier: %v", err)
+	}
+	resolution := waitedResolution(t, waiter)
+	if resolution.fallback || resolution.commit == nil || len(resolution.earlier) != 2 {
+		t.Fatalf("resolution = %#v, want two earlier results and the reply's own", resolution)
+	}
+	for i, want := range []string{"first", "second"} {
+		if got := string(resolution.earlier[i].packet.Message); !strings.Contains(got, want) {
+			t.Fatalf("earlier result %d = %s, want %q", i, got, want)
+		}
+	}
+	commits := []*delegateToolResultCommit{resolution.earlier[0].commit, resolution.earlier[1].commit, resolution.commit}
+	if _, err := completeDelegateDeliveryCommits(commits); err != nil {
+		t.Fatalf("acknowledge: %v", err)
+	}
+	if ids := pendingDeliveryIDs(c, "dlg_target"); len(ids) != 0 {
+		t.Fatalf("pending deliveries = %v, want all three acknowledged", ids)
+	}
+	c.mu.Lock()
+	claims, receipts := len(c.deliveryClaims), len(c.deliveries)
+	c.mu.Unlock()
+	if claims != 0 || receipts != 0 {
+		t.Fatalf("%d claims and %d receipts left, want none", claims, receipts)
+	}
+}
+
+// An abandoned reply that carried two earlier results gives the held head
+// back to its plan; once that is acknowledged, the others are planned in
+// order as notifications.
+func TestAbandonedReplyWithTwoEarlierResultsDeliversThemInOrder(t *testing.T) {
+	c, _, held, carrying, waiter := twoHeldDeliveriesFixture(t)
+	if _, err := deliverDelegatePacket(carrying, nil); err != nil {
+		t.Fatalf("carrier: %v", err)
+	}
+	resolution := waitedResolution(t, waiter)
+	for _, commit := range []*delegateToolResultCommit{resolution.earlier[0].commit, resolution.earlier[1].commit, resolution.commit} {
+		if _, err := commit.Complete(false); err != nil {
+			t.Fatalf("abandon: %v", err)
+		}
+	}
+	token, admitted, err := c.BeginDelivery(held)
+	if err != nil || !admitted {
+		t.Fatalf("the held plan after the reply was abandoned: admitted=%t err=%v", admitted, err)
+	}
+	plans, err := c.CompleteDelivery(token, true)
+	if err != nil {
+		t.Fatalf("acknowledge the held result: %v", err)
+	}
+	for _, want := range []string{carrying.carried[1].DeliveryID, carrying.deliveryID} {
+		if len(plans.deliveries) != 1 || plans.deliveries[0].deliveryID != want {
+			t.Fatalf("plans = %#v, want %q planned next", plans.deliveries, want)
+		}
+		if plans, err = deliverDelegatePacket(plans.deliveries[0], committedCallerDeliveryReceiver{}); err != nil {
+			t.Fatalf("deliver %q: %v", want, err)
+		}
+	}
+	if ids := pendingDeliveryIDs(c, "dlg_target"); len(ids) != 0 {
+		t.Fatalf("pending deliveries = %v, want all delivered", ids)
+	}
+}
+
+// A result behind the head that a reply has already taken is never carried
+// again: while an abandoned reply has handed the head back but still holds
+// the others, a new waiter's result is not planned over them.
+func TestNewWaiterDoesNotCarryResultsAnotherReplyStillHolds(t *testing.T) {
+	c, _, _, carrying, waiter := twoHeldDeliveriesFixture(t)
+	if _, err := deliverDelegatePacket(carrying, nil); err != nil {
+		t.Fatalf("carrier: %v", err)
+	}
+	resolution := waitedResolution(t, waiter)
+	if _, err := resolution.earlier[0].commit.Complete(false); err != nil {
+		t.Fatalf("abandon the head: %v", err)
+	}
+	lease, _ := startDelegateDeliveryGeneration(t, c, "dlg_target", true)
+	if plans := finishDelegateDeliveryGeneration(t, c, lease, "fourth"); len(plans.deliveries) != 0 {
+		t.Fatalf("fourth generation's plans = %#v, want none while the second is still in a reply", plans.deliveries)
+	}
+}
+
+// When acknowledging a reply's second earlier result fails after the first
+// succeeded, it and the reply's own result are retried inline in order.
+func TestSecondEarlierResultAckFailureRetriesTheRestInline(t *testing.T) {
+	c, path, _, carrying, waiter := twoHeldDeliveriesFixture(t)
+	if _, err := deliverDelegatePacket(carrying, nil); err != nil {
+		t.Fatalf("carrier: %v", err)
+	}
+	resolution := waitedResolution(t, waiter)
+	plans, err := completeDelegateDeliveryCommits([]*delegateToolResultCommit{resolution.earlier[0].commit})
+	if err != nil || len(plans) != 1 || len(plans[0].deliveries) != 0 {
+		t.Fatalf("acknowledging the first: plans=%#v err=%v, want nothing planned while the rest are in the reply", plans, err)
+	}
+	if err := c.store.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := completeDelegateDeliveryCommits([]*delegateToolResultCommit{resolution.earlier[1].commit, resolution.commit}); err == nil {
+		t.Fatal("acknowledging after store close succeeded, want a failure")
+	}
+	reopened, err := delegatestore.Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	c.mu.Lock()
+	c.store = reopened
+	c.mu.Unlock()
+	retryEveryDeliveryInline(t, c)
+}
 
 func assertDelegateReportMessage(t *testing.T, finish delegateFinish, want string, output any) {
 	t.Helper()
@@ -2191,4 +2672,722 @@ func TestDelegateRebuildEstimatesWithoutWithheldSteer(t *testing.T) {
 	if req.FullHistoryInputTokensEstimate >= len(marker)/4 {
 		t.Fatalf("the withheld steer priced the rebuilt request's full-history estimate at %d tokens, want below %d: the estimate priced a turn the request does not present", req.FullHistoryInputTokensEstimate, len(marker)/4)
 	}
+}
+
+func TestProcessInputRetryDiscardsFailedPreviewAndCommitsFinalOnce(t *testing.T) {
+	t.Parallel()
+	var attempts atomic.Int32
+	client := llm.NewClient()
+	client.Register(&streamingAdapter{name: "openai", streamScript: func(st *llm.ChanStream) {
+		if attempts.Add(1) == 1 {
+			call := communicateCall("failed-call", "failed preview")
+			sendCommunicatePreview(st, call)
+			st.Send(llm.StreamEvent{Type: llm.StreamEventError, Err: llm.NewStreamError("openai", "retry", nil)})
+			return
+		}
+		call := communicateCall("final-call", "final answer")
+		sendCommunicatePreview(st, call)
+		st.Send(llm.StreamEvent{Type: llm.StreamEventToolCallEnd, ToolCall: &call})
+		finish := llm.FinishReason{Reason: llm.FinishReasonToolCalls}
+		st.Send(llm.StreamEvent{Type: llm.StreamEventFinish, FinishReason: &finish})
+	}})
+	policy := llm.RetryPolicy{MaxRetries: 1}
+	sess, err := NewSession(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-test")), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{
+		LLMRetryPolicy: &policy,
+		LLMSleep:       func(context.Context, time.Duration) error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := startPreviewEventRecorder(sess)
+	out, callErr := sess.ProcessInput(context.Background(), "run", nil)
+	evs := recorder.stop(sess)
+	if callErr != nil {
+		t.Fatalf("ProcessInput: %v", callErr)
+	}
+	if out != "final answer" {
+		t.Fatalf("ProcessInput output=%q want=%q", out, "final answer")
+	}
+
+	lifecycle := inspectPreviewLifecycle(evs)
+	if lifecycle.maxActive != 1 {
+		t.Fatalf("maximum active previews=%d want=1; events=%v", lifecycle.maxActive, evs)
+	}
+	if !maps.Equal(lifecycle.resets, map[string]int{"failed-call": 1, "final-call": 1}) {
+		t.Fatalf("preview reset counts=%v; events=%v", lifecycle.resets, evs)
+	}
+	for _, ev := range evs {
+		if ev.Kind == events.EventCommunicatePreviewReset && ev.Data.(events.CommunicatePreviewResetData).Quiet {
+			t.Fatalf("stream-error/retry reset had Quiet=true: %+v", ev.Data)
+		}
+	}
+	if len(lifecycle.active) != 0 {
+		t.Fatalf("active previews after completion=%v; events=%v", lifecycle.active, evs)
+	}
+	var completed []events.CommunicateData
+	for _, ev := range evs {
+		if ev.Kind == events.EventCommunicate {
+			completed = append(completed, ev.Data.(events.CommunicateData))
+		}
+	}
+	if len(completed) != 1 || completed[0].CallID != "final-call" || completed[0].Message != "final answer" {
+		t.Fatalf("final communicate events=%v want one matching final-call; events=%v", completed, evs)
+	}
+}
+
+func TestCallModelRetryResetsReusedPreviewCallIDGeneration(t *testing.T) {
+	t.Parallel()
+	var attempts atomic.Int32
+	client := llm.NewClient()
+	client.Register(&streamingAdapter{name: "openai", streamScript: func(st *llm.ChanStream) {
+		attempt := attempts.Add(1)
+		call := communicateCall("reused-call", "first generation")
+		if attempt == 2 {
+			call = communicateCall("reused-call", "second generation")
+		}
+		sendCommunicatePreview(st, call)
+		if attempt == 1 {
+			st.Send(llm.StreamEvent{Type: llm.StreamEventError, Err: llm.NewStreamError("openai", "retry", nil)})
+			return
+		}
+		st.Send(llm.StreamEvent{Type: llm.StreamEventToolCallEnd, ToolCall: &call})
+		finish := llm.FinishReason{Reason: llm.FinishReasonToolCalls}
+		st.Send(llm.StreamEvent{Type: llm.StreamEventFinish, FinishReason: &finish})
+	}})
+	sess := newSession(t, withClient(client), withProfile(NewOpenAIProfile("gpt-test")), withDir(t.TempDir()), withConfig(SessionConfig{}))
+	recorder := startPreviewEventRecorder(sess)
+	req := llm.Request{
+		Provider: "openai",
+		Model:    "gpt-test",
+		Messages: []llm.Message{llm.User("run")},
+	}
+	resp, callErr := sess.callModel(context.Background(), llm.RetryPolicy{MaxRetries: 1}, sess.priceRoundRoute(NewOpenAIProfile("gpt-test"), req), req, &model.Group{})
+	evs := recorder.stop(sess)
+	if callErr != nil {
+		t.Fatalf("callModel: %v", callErr)
+	}
+	if !slices.Equal(resp.CommunicatePreviewCallIDs, []string{"reused-call"}) {
+		t.Fatalf("active preview IDs=%v want=[reused-call]", resp.CommunicatePreviewCallIDs)
+	}
+	lifecycle := inspectPreviewLifecycle(evs)
+	if len(lifecycle.startsWhileActive) != 0 || !maps.Equal(lifecycle.active, map[string]struct{}{"reused-call": {}}) {
+		t.Fatalf("overlapping starts=%v active=%v; events=%v", lifecycle.startsWhileActive, lifecycle.active, evs)
+	}
+	if !maps.Equal(lifecycle.resets, map[string]int{"reused-call": 1}) {
+		t.Fatalf("preview reset counts=%v; events=%v", lifecycle.resets, evs)
+	}
+	for _, ev := range evs {
+		if ev.Kind == events.EventCommunicatePreviewReset && ev.Data.(events.CommunicatePreviewResetData).Quiet {
+			t.Fatalf("retry reset had Quiet=true: %+v", ev.Data)
+		}
+	}
+}
+
+func TestContentFilterRecoveryResetsReusedPreviewCallIDGeneration(t *testing.T) {
+	t.Parallel()
+	contentFilterErr := llm.ErrorFromHTTPStatus(
+		"openai", 400, "content filter triggered",
+		map[string]any{"error": map[string]any{"code": "invalid_prompt"}},
+		nil,
+	)
+	if llm.Kind(contentFilterErr) != llm.KindContentFilter {
+		t.Fatalf("fixture kind=%v want=%v", llm.Kind(contentFilterErr), llm.KindContentFilter)
+	}
+
+	var attempts atomic.Int32
+	client := llm.NewClient()
+	client.Register(&streamingAdapter{name: "openai", streamScript: func(st *llm.ChanStream) {
+		attempt := attempts.Add(1)
+		call := communicateCall("reused-call", "blocked generation")
+		if attempt == 2 {
+			call = communicateCall("reused-call", "recovered generation")
+		}
+		sendCommunicatePreview(st, call)
+		if attempt == 1 {
+			st.Send(llm.StreamEvent{Type: llm.StreamEventError, Err: contentFilterErr})
+			return
+		}
+		st.Send(llm.StreamEvent{Type: llm.StreamEventToolCallEnd, ToolCall: &call})
+		finish := llm.FinishReason{Reason: llm.FinishReasonToolCalls}
+		st.Send(llm.StreamEvent{Type: llm.StreamEventFinish, FinishReason: &finish})
+	}})
+	policy := llm.RetryPolicy{MaxRetries: 0}
+	sess, err := NewSession(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-test")), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{
+		LLMRetryPolicy: &policy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := startPreviewEventRecorder(sess)
+	ctx := tripwireCtx(t)
+	out, callErr := sess.ProcessInput(ctx, "run", nil)
+	evs := recorder.stop(sess)
+	if callErr != nil {
+		t.Fatalf("ProcessInput: %v", callErr)
+	}
+	if out != "recovered generation" {
+		t.Fatalf("ProcessInput output=%q want=%q", out, "recovered generation")
+	}
+	if attempts.Load() != 2 {
+		t.Fatalf("stream attempts=%d want=2", attempts.Load())
+	}
+
+	lifecycle := inspectPreviewLifecycle(evs)
+	if lifecycle.maxActive != 1 || len(lifecycle.startsWhileActive) != 0 || len(lifecycle.active) != 0 {
+		t.Fatalf("preview lifecycle max=%d overlapping=%v active=%v; events=%v", lifecycle.maxActive, lifecycle.startsWhileActive, lifecycle.active, evs)
+	}
+	if !maps.Equal(lifecycle.resets, map[string]int{"reused-call": 2}) {
+		t.Fatalf("preview reset counts=%v; events=%v", lifecycle.resets, evs)
+	}
+}
+
+func TestContinuationRecoveryDiscardsFailedCommunicatePreview(t *testing.T) {
+	t.Parallel()
+	var attempts atomic.Int32
+	continuationErr := llm.ErrorFromHTTPStatus("openai", 404, "Previous response not found", map[string]any{
+		"error": map[string]any{"code": "previous_response_not_found", "message": "Previous response not found"},
+	}, nil)
+	client := llm.NewClient()
+	client.Register(&streamingAdapter{name: "openai", streamScript: func(st *llm.ChanStream) {
+		callID := "recovery-call"
+		message := "recovered"
+		if attempts.Add(1) == 1 {
+			callID = "expired-call"
+			message = "expired preview"
+		}
+		call := communicateCall(callID, message)
+		sendCommunicatePreview(st, call)
+		if call.ID == "expired-call" {
+			st.Send(llm.StreamEvent{Type: llm.StreamEventError, Err: continuationErr})
+			return
+		}
+		st.Send(llm.StreamEvent{Type: llm.StreamEventToolCallEnd, ToolCall: &call})
+		finish := llm.FinishReason{Reason: llm.FinishReasonToolCalls}
+		st.Send(llm.StreamEvent{Type: llm.StreamEventFinish, FinishReason: &finish})
+	}})
+	policy := llm.RetryPolicy{MaxRetries: 0}
+	sess, err := NewSession(client, NewOpenAIProfile("primary"), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{LLMRetryPolicy: &policy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := startPreviewEventRecorder(sess)
+	resp, _, _, _, callErr := sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, NewOpenAIProfile("primary"), phase8DeltaRequest(), phase8FullHistory(), ""))
+	evs := recorder.stop(sess)
+	if callErr != nil {
+		t.Fatalf("callModelWithFallback: %v", callErr)
+	}
+	if !slices.Equal(resp.CommunicatePreviewCallIDs, []string{"recovery-call"}) {
+		t.Fatalf("active preview IDs=%v want=[recovery-call]", resp.CommunicatePreviewCallIDs)
+	}
+	lifecycle := inspectPreviewLifecycle(evs)
+	if lifecycle.maxActive != 1 || !maps.Equal(lifecycle.active, map[string]struct{}{"recovery-call": {}}) {
+		t.Fatalf("preview lifecycle max=%d active=%v; events=%v", lifecycle.maxActive, lifecycle.active, evs)
+	}
+	if !maps.Equal(lifecycle.resets, map[string]int{"expired-call": 1}) {
+		t.Fatalf("preview reset counts=%v; events=%v", lifecycle.resets, evs)
+	}
+}
+
+func TestCallModelPanicAfterConsumeResetsTransferredPreview(t *testing.T) {
+	old := sessionCallModelAfterConsumeHook
+	sessionCallModelAfterConsumeHook = func() { panic("after consume") }
+	t.Cleanup(func() { sessionCallModelAfterConsumeHook = old })
+	client := llm.NewClient()
+	client.Register(&streamingAdapter{name: "openai", streamScript: func(st *llm.ChanStream) {
+		call := communicateCall("panic-call", "preview")
+		sendCommunicatePreview(st, call)
+		finish := llm.FinishReason{Reason: llm.FinishReasonToolCalls}
+		st.Send(llm.StreamEvent{Type: llm.StreamEventFinish, FinishReason: &finish})
+	}})
+	sess := newSession(t, withClient(client), withProfile(NewOpenAIProfile("gpt-test")), withDir(t.TempDir()), withConfig(SessionConfig{}))
+	var got []events.EventKind
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for ev := range sess.Events() {
+			got = append(got, ev.Kind)
+		}
+	}()
+	panicked := false
+	func() {
+		defer func() { panicked = recover() != nil }()
+		req := llm.Request{Provider: "openai", Model: "gpt-test", Messages: []llm.Message{llm.User("run")}}
+		_, _ = sess.callModel(context.Background(), llm.RetryPolicy{}, sess.priceRoundRoute(NewOpenAIProfile("gpt-test"), req), req, &model.Group{})
+	}()
+	sess.Close()
+	<-done
+	if !panicked {
+		t.Fatal("callModel did not panic")
+	}
+	reset := 0
+	for _, kind := range got {
+		if kind == events.EventCommunicatePreviewReset {
+			reset++
+		}
+	}
+	if reset != 1 {
+		t.Fatalf("panic cleanup reset count=%d events=%v", reset, got)
+	}
+}
+
+func TestCallModelWithFallbackRetainsOnlyActivePreviewIDs(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		fallbackID string
+		want       []string
+	}{
+		{name: "fallback without preview"},
+		{name: "distinct fallback preview", fallbackID: "fallback-call", want: []string{"fallback-call"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var streams atomic.Int32
+			client := llm.NewClient()
+			client.Register(&streamingAdapter{name: "openai", streamScript: func(st *llm.ChanStream) {
+				if streams.Add(1) == 1 {
+					call := communicateCall("primary-call", "primary")
+					sendCommunicatePreview(st, call)
+					st.Send(llm.StreamEvent{Type: llm.StreamEventError, Err: llm.ErrorFromHTTPStatus("openai", 403, "fallback", nil, nil)})
+					return
+				}
+				if tc.fallbackID != "" {
+					call := communicateCall(tc.fallbackID, "fallback")
+					sendCommunicatePreview(st, call)
+				}
+				finish := llm.FinishReason{Reason: llm.FinishReasonToolCalls}
+				st.Send(llm.StreamEvent{Type: llm.StreamEventFinish, FinishReason: &finish})
+			}})
+			sess, err := NewSession(client, NewOpenAIProfile("gpt-primary"), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{ModelFallbacks: []string{"gpt-fallback"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			recorder := startPreviewEventRecorder(sess)
+			resp, _, _, _, callErr := sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, NewOpenAIProfile("gpt-primary"), llm.Request{Provider: "openai", Model: "gpt-primary", Messages: []llm.Message{llm.User("run")}}, nil, ""))
+			evs := recorder.stop(sess)
+			if callErr != nil {
+				t.Fatalf("fallback call: %v", callErr)
+			}
+			if !slices.Equal(resp.CommunicatePreviewCallIDs, tc.want) {
+				t.Fatalf("preview IDs=%v want=%v", resp.CommunicatePreviewCallIDs, tc.want)
+			}
+			lifecycle := inspectPreviewLifecycle(evs)
+			if lifecycle.maxActive != 1 {
+				t.Fatalf("maximum active previews=%d want=1; events=%v", lifecycle.maxActive, evs)
+			}
+			if !slices.Equal(sortedPreviewCallIDs(lifecycle.active), tc.want) || !maps.Equal(lifecycle.resets, map[string]int{"primary-call": 1}) {
+				t.Fatalf("preview lifecycle active=%v resets=%v; events=%v", lifecycle.active, lifecycle.resets, evs)
+			}
+		})
+	}
+}
+
+func TestCommunicatePreviewSuppressesAndResetsQuietYield(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name             string
+		kind             EntryKind
+		chunks           []string
+		wantStarts       int
+		wantResets       int
+		wantComms        int
+		wantResetPreEnd  bool
+		wantResetPreComm bool
+		wantResetQuiet   bool
+	}{
+		{
+			name:       "next_before_message_quiet_yield_emits_no_preview",
+			kind:       EntryNotification,
+			chunks:     []string{`{"next":"log_quietly_and_end_turn",`, `"content":"waiting on job"}`},
+			wantStarts: 0,
+			wantResets: 0,
+			wantComms:  0,
+		},
+		{
+			name:       "next_and_message_opening_in_same_delta_emits_no_preview",
+			kind:       EntryNotification,
+			chunks:     []string{`{"next":"log_quietly_and_end_turn","content":"waiting `, `on job"}`},
+			wantStarts: 0,
+			wantResets: 0,
+			wantComms:  0,
+		},
+		{
+			name:            "message_before_next_quiet_yield_resets_preview_once",
+			kind:            EntryNotification,
+			chunks:          []string{`{"content":"waiting `, `on job",`, `"next":"log_quietly_and_end_turn"}`},
+			wantStarts:      1,
+			wantResets:      1,
+			wantComms:       0,
+			wantResetPreEnd: true,
+			wantResetQuiet:  true,
+		},
+		{
+			name:            "trailing_next_split_past_closed_message_resets_at_end",
+			kind:            EntryNotification,
+			chunks:          []string{`{"content":"waiting on job"`, `,"next":"log_`, `quietly_and_end_turn"}`},
+			wantStarts:      1,
+			wantResets:      1,
+			wantComms:       0,
+			wantResetPreEnd: true,
+			wantResetQuiet:  true,
+		},
+		{
+			name:       "loud_message_mentioning_log_quietly_is_not_suppressed",
+			kind:       EntryUserInput,
+			chunks:     []string{`{"content":"Use \"next\":\"log_quietly_and_end_turn\" when waiting",`, `"next":"send_and_end_turn"}`},
+			wantStarts: 1,
+			wantResets: 1,
+			wantComms:  1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fullArgs := strings.Join(tc.chunks, "")
+			client := llm.NewClient()
+			client.Register(&streamingAdapter{name: "openai", streamScript: func(st *llm.ChanStream) {
+				st.Send(llm.StreamEvent{Type: llm.StreamEventToolCallStart, ToolCall: &llm.ToolCallData{ID: "preview-quiet", Name: "communicate"}})
+				for _, chunk := range tc.chunks {
+					st.Send(llm.StreamEvent{Type: llm.StreamEventToolCallDelta, ToolCall: &llm.ToolCallData{ID: "preview-quiet", Arguments: json.RawMessage(chunk)}})
+				}
+				endArgs := json.RawMessage(fullArgs)
+				if tc.name == "trailing_next_split_past_closed_message_resets_at_end" {
+					endArgs = nil
+				}
+				call := llm.ToolCallData{ID: "preview-quiet", Name: "communicate", Arguments: endArgs}
+				st.Send(llm.StreamEvent{Type: llm.StreamEventToolCallEnd, ToolCall: &call})
+				finish := llm.FinishReason{Reason: llm.FinishReasonToolCalls}
+				st.Send(llm.StreamEvent{Type: llm.StreamEventFinish, FinishReason: &finish})
+			}})
+			sess := newSession(t, withClient(client), withDir(t.TempDir()), withStateDir(t.TempDir()))
+			if tc.kind == EntryNotification {
+				enqueueCompletedJobNotification(t, sess, "quiet-preview-job")
+			}
+			recorder := startPreviewEventRecorder(sess)
+			input := "run"
+			if tc.kind == EntryNotification {
+				input = ""
+			}
+			if _, err := sess.ProcessInputKind(tripwireCtx(t), input, nil, tc.kind); err != nil {
+				t.Fatalf("ProcessInputKind: %v", err)
+			}
+			evs := recorder.stop(sess)
+
+			var starts, resets, comms int
+			var sawResetBeforeToolEnd, sawResetBeforeComm bool
+			var resetEvents []events.CommunicatePreviewResetData
+			sawToolEnd, sawComm := false, false
+			for _, ev := range evs {
+				switch ev.Kind {
+				case events.EventCommunicatePreviewStart:
+					starts++
+				case events.EventCommunicatePreviewReset:
+					resets++
+					resetEvents = append(resetEvents, ev.Data.(events.CommunicatePreviewResetData))
+					if !sawToolEnd {
+						sawResetBeforeToolEnd = true
+					}
+					if !sawComm {
+						sawResetBeforeComm = true
+					}
+				case events.EventToolCallEnd:
+					sawToolEnd = true
+				case events.EventCommunicate:
+					sawComm = true
+					comms++
+				}
+			}
+			if starts != tc.wantStarts || resets != tc.wantResets || comms != tc.wantComms {
+				t.Fatalf("starts=%d resets=%d comms=%d, want starts=%d resets=%d comms=%d",
+					starts, resets, comms, tc.wantStarts, tc.wantResets, tc.wantComms)
+			}
+			if sawResetBeforeToolEnd != tc.wantResetPreEnd {
+				t.Fatalf("sawResetBeforeToolEnd=%v, want %v", sawResetBeforeToolEnd, tc.wantResetPreEnd)
+			}
+			if tc.wantComms > 0 && sawResetBeforeComm != tc.wantResetPreComm {
+				t.Fatalf("sawResetBeforeComm=%v, want %v", sawResetBeforeComm, tc.wantResetPreComm)
+			}
+			for _, rd := range resetEvents {
+				if rd.Quiet != tc.wantResetQuiet {
+					t.Fatalf("reset event Quiet=%v, want %v (event=%+v)", rd.Quiet, tc.wantResetQuiet, rd)
+				}
+			}
+			lifecycle := inspectPreviewLifecycle(evs)
+			if len(lifecycle.active) != 0 {
+				t.Fatalf("dangling active previews: %v", lifecycle.active)
+			}
+		})
+	}
+}
+
+func TestCallModelWithFallbackPanicResetsTransferredPrimaryExactlyOnce(t *testing.T) {
+	var streams, hooks atomic.Int32
+	client := llm.NewClient()
+	client.Register(&streamingAdapter{name: "openai", streamScript: func(st *llm.ChanStream) {
+		if streams.Add(1) == 1 {
+			call := communicateCall("primary-call", "primary")
+			sendCommunicatePreview(st, call)
+			st.Send(llm.StreamEvent{Type: llm.StreamEventError, Err: llm.ErrorFromHTTPStatus("openai", 403, "fallback", nil, nil)})
+			return
+		}
+		call := communicateCall("fallback-call", "fallback")
+		sendCommunicatePreview(st, call)
+		finish := llm.FinishReason{Reason: llm.FinishReasonToolCalls}
+		st.Send(llm.StreamEvent{Type: llm.StreamEventFinish, FinishReason: &finish})
+	}})
+	sess, err := NewSession(client, NewOpenAIProfile("gpt-primary"), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{ModelFallbacks: []string{"gpt-fallback"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := sessionCallModelAfterConsumeHook
+	sessionCallModelAfterConsumeHook = func() {
+		if hooks.Add(1) == 2 {
+			panic("fallback transfer")
+		}
+	}
+	t.Cleanup(func() { sessionCallModelAfterConsumeHook = old })
+	collect := drainEvents(sess)
+	panicked := false
+	func() {
+		defer func() { panicked = recover() != nil }()
+		_, _, _, _, _ = sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, NewOpenAIProfile("gpt-primary"), llm.Request{Provider: "openai", Model: "gpt-primary", Messages: []llm.Message{llm.User("run")}}, nil, ""))
+	}()
+	sess.Close()
+	got := collect()
+	if !panicked {
+		t.Fatal("fallback call did not panic")
+	}
+	resets := map[string]int{}
+	for _, ev := range got {
+		if ev.Kind == events.EventCommunicatePreviewReset {
+			resets[ev.Data.(events.CommunicatePreviewResetData).CallID]++
+		}
+	}
+	if !maps.Equal(resets, map[string]int{"primary-call": 1, "fallback-call": 1}) {
+		t.Fatalf("exact reset counts=%v events=%v", resets, got)
+	}
+}
+
+func TestCommunicatePreviewResetsWhenCallerAbortsAfterStream(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	call := communicateCall("call-1", "preview")
+	client := llm.NewClient()
+	client.Register(&streamingAdapter{
+		name: "openai",
+		streamScript: func(st *llm.ChanStream) {
+			sendCommunicatePreview(st, call)
+			st.Send(llm.StreamEvent{Type: llm.StreamEventToolCallEnd, ToolCall: &call})
+			finish := llm.FinishReason{Reason: llm.FinishReasonToolCalls}
+			st.Send(llm.StreamEvent{Type: llm.StreamEventFinish, FinishReason: &finish})
+		},
+	})
+	sess := newSession(t, withClient(client), withDir(dir), withConfig(SessionConfig{}))
+	var got []events.EventKind
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for ev := range sess.Events() {
+			got = append(got, ev.Kind)
+		}
+	}()
+	ctx := context.WithValue(context.Background(), sessionLifecycleFaultsKey{}, map[string]error{
+		"abort_after_model": errors.New("abort after model"),
+	})
+	if _, err := sess.ProcessInput(ctx, "run", nil); err == nil {
+		t.Fatal("ProcessInput succeeded after injected abort_after_model")
+	}
+	sess.Close()
+	<-done
+
+	start, delta, reset, completed := 0, 0, 0, 0
+	for _, kind := range got {
+		switch kind {
+		case events.EventCommunicatePreviewStart:
+			start++
+		case events.EventCommunicatePreviewDelta:
+			delta++
+		case events.EventCommunicatePreviewReset:
+			reset++
+		case events.EventCommunicate:
+			completed++
+		}
+	}
+	if start != 1 || delta != 1 || reset != 1 || completed != 0 {
+		t.Fatalf("preview lifecycle start=%d delta=%d reset=%d communicate=%d events=%v", start, delta, reset, completed, got)
+	}
+}
+
+type previewEventRecorder struct {
+	collect func() []events.SessionEvent
+}
+
+func startPreviewEventRecorder(sess *Session) *previewEventRecorder {
+	return &previewEventRecorder{collect: drainEvents(sess)}
+}
+
+func (r *previewEventRecorder) stop(sess *Session) []events.SessionEvent {
+	sess.Close()
+	return r.collect()
+}
+
+func sendCommunicatePreview(st *llm.ChanStream, call llm.ToolCallData) {
+	st.Send(llm.StreamEvent{Type: llm.StreamEventToolCallStart, ToolCall: &llm.ToolCallData{ID: call.ID, Name: call.Name}})
+	st.Send(llm.StreamEvent{Type: llm.StreamEventToolCallDelta, ToolCall: &llm.ToolCallData{ID: call.ID, Arguments: call.Arguments}})
+}
+
+type previewLifecycle struct {
+	active            map[string]struct{}
+	resets            map[string]int
+	startsWhileActive map[string]int
+	maxActive         int
+}
+
+func inspectPreviewLifecycle(evs []events.SessionEvent) previewLifecycle {
+	result := previewLifecycle{
+		active:            map[string]struct{}{},
+		resets:            map[string]int{},
+		startsWhileActive: map[string]int{},
+	}
+	for _, ev := range evs {
+		switch ev.Kind {
+		case events.EventCommunicatePreviewStart:
+			callID := ev.Data.(events.CommunicatePreviewStartData).CallID
+			if _, active := result.active[callID]; active {
+				result.startsWhileActive[callID]++
+			}
+			result.active[callID] = struct{}{}
+			result.maxActive = max(result.maxActive, len(result.active))
+		case events.EventCommunicatePreviewReset:
+			callID := ev.Data.(events.CommunicatePreviewResetData).CallID
+			result.resets[callID]++
+			delete(result.active, callID)
+		case events.EventCommunicate:
+			delete(result.active, ev.Data.(events.CommunicateData).CallID)
+		}
+	}
+	return result
+}
+
+func TestCommunicatePreviewWaitsForNonWhitespaceMessage(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		kind       EntryKind
+		chunks     []string
+		wantStarts int
+		wantText   string
+	}{
+		{
+			name:       "whitespace_only_message_emits_no_preview",
+			kind:       EntryNotification,
+			chunks:     []string{`{"content":"   "}`},
+			wantStarts: 0,
+			wantText:   "",
+		},
+		{
+			name:       "leading_whitespace_streams_full_message_once_nonwhitespace_arrives",
+			kind:       EntryUserInput,
+			chunks:     []string{`{"content":"  `, `hello"}`},
+			wantStarts: 1,
+			wantText:   "  hello",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fullArgs := strings.Join(tc.chunks, "")
+			client := llm.NewClient()
+			var streamAttempt atomic.Int32
+			client.Register(&streamingAdapter{name: "openai", streamScript: func(st *llm.ChanStream) {
+				if streamAttempt.Add(1) > 1 {
+					finishCall := llm.ToolCallData{ID: "preview-ws-finish", Name: "communicate", Arguments: json.RawMessage(`{"next":"log_quietly_and_end_turn","content":"no action needed"}`)}
+					sendCommunicatePreview(st, finishCall)
+					st.Send(llm.StreamEvent{Type: llm.StreamEventToolCallEnd, ToolCall: &finishCall})
+					finish := llm.FinishReason{Reason: llm.FinishReasonToolCalls}
+					st.Send(llm.StreamEvent{Type: llm.StreamEventFinish, FinishReason: &finish})
+					return
+				}
+				st.Send(llm.StreamEvent{Type: llm.StreamEventToolCallStart, ToolCall: &llm.ToolCallData{ID: "preview-ws", Name: "communicate"}})
+				for _, chunk := range tc.chunks {
+					st.Send(llm.StreamEvent{Type: llm.StreamEventToolCallDelta, ToolCall: &llm.ToolCallData{ID: "preview-ws", Arguments: json.RawMessage(chunk)}})
+				}
+				call := llm.ToolCallData{ID: "preview-ws", Name: "communicate", Arguments: json.RawMessage(fullArgs)}
+				st.Send(llm.StreamEvent{Type: llm.StreamEventToolCallEnd, ToolCall: &call})
+				finish := llm.FinishReason{Reason: llm.FinishReasonToolCalls}
+				st.Send(llm.StreamEvent{Type: llm.StreamEventFinish, FinishReason: &finish})
+			}})
+			sess := newSession(t, withClient(client), withDir(t.TempDir()), withStateDir(t.TempDir()))
+			if tc.kind == EntryNotification {
+				enqueueCompletedJobNotification(t, sess, "ws-job")
+			}
+			recorder := startPreviewEventRecorder(sess)
+			input := "run"
+			if tc.kind == EntryNotification {
+				input = ""
+			}
+			if _, err := sess.ProcessInputKind(tripwireCtx(t), input, nil, tc.kind); err != nil {
+				t.Fatalf("ProcessInputKind: %v", err)
+			}
+			evs := recorder.stop(sess)
+			var starts int
+			var streamed strings.Builder
+			for _, ev := range evs {
+				switch ev.Kind {
+				case events.EventCommunicatePreviewStart:
+					starts++
+				case events.EventCommunicatePreviewDelta:
+					streamed.WriteString(ev.Data.(events.CommunicatePreviewDeltaData).Delta)
+				}
+			}
+			if starts != tc.wantStarts || streamed.String() != tc.wantText {
+				t.Fatalf("starts=%d streamed=%q, want starts=%d streamed=%q", starts, streamed.String(), tc.wantStarts, tc.wantText)
+			}
+		})
+	}
+}
+
+func communicateWithStructured(message string, output map[string]any) llm.Response {
+	args, _ := json.Marshal(map[string]any{
+		"content": message,
+		"next":    tool.CommunicateNextSendAndEndTurn,
+		"output":  output,
+	})
+	return llm.Response{Message: llm.Message{
+		Role: llm.RoleAssistant,
+		Content: []llm.ContentPart{{
+			Kind: llm.ContentToolCall,
+			ToolCall: &llm.ToolCallData{
+				ID:        "communicate_test_call",
+				Name:      "communicate",
+				Arguments: args,
+				Type:      "function",
+			},
+		}},
+	}}
+}
+
+func communicateWithDefaultOutput(message string) llm.Response {
+	return communicateWithStructured(message, map[string]any{
+		"message":   message,
+		"data":      map[string]any{},
+		"artifacts": []string{},
+	})
+}
+
+func wrapCommunicateResponse(resp llm.Response) llm.Response {
+	text := strings.TrimSpace(resp.Text())
+	if text == "" || len(resp.ToolCalls()) > 0 {
+		return resp
+	}
+
+	wrapped := resp
+	wrapped.Message = resp.Message
+	wrapped.Message.Content = append(append([]llm.ContentPart{}, resp.Message.Content...), llm.ContentPart{
+		Kind: llm.ContentToolCall,
+		ToolCall: &llm.ToolCallData{
+			ID:        "communicate_test_call",
+			Name:      "communicate",
+			Arguments: agenttest.CommunicateResponse(true, text).ToolCalls()[0].Arguments,
+			Type:      "function",
+		},
+	})
+	return wrapped
 }

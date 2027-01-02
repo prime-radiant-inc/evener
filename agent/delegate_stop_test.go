@@ -33,6 +33,9 @@ import (
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/worktree"
+	"primeradiant.com/evener/agent/mcpconfig"
+	"primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
@@ -41,6 +44,688 @@ import (
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
+
+// TestProbeSkipsWorkItCouldNotUse pins the short-circuits that keep the request
+// path from paying for an answer nothing reads. With no classified CLI names the
+// exclusion could not remove anything, and with an unverifiable plugin source
+// the CLI half is never applied. In both cases a probe on every model round
+// would be pure cost, and on a stalled mount it would be the full budget of it.
+//
+// The environment's git never answers, so a probe that runs is seen to start.
+func TestProbeSkipsWorkItCouldNotUse(t *testing.T) {
+	// Not parallel: hermeticInfraEnv calls t.Setenv.
+	hermeticInfraEnv(t)
+	named := map[string]bool{"svc__echo": true}
+	for _, tc := range []struct {
+		name  string
+		sess  *Session
+		names map[string]bool
+		probe bool
+	}{
+		{name: "classified names and nothing unverifiable", sess: &Session{}, names: named, probe: true},
+		{name: "no classified names", sess: &Session{}},
+		{
+			// The child reloads the directory from disk, so the CLI half cannot be
+			// applied and the probe's answer would be discarded.
+			name: "configured plugin directory", names: named,
+			sess: &Session{cfg: SessionConfig{PluginDirs: []string{t.TempDir()}}},
+		},
+		{
+			name: "plugin MCP config", names: named,
+			sess: &Session{plugins: pluginState{mcpConfigs: []mcpconfig.ServerConfig{{Name: "plugin_svc"}}}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			local := newFreshnessWorkspace(t, "")
+			env := newStalledGitEnv(local)
+			tc.sess.mcp.SetCLIMCPToolNames(tc.names)
+			tc.sess.mcp.RecordCLIMCPServers([]string{"svc"}, evidenceFor(t, local))
+			ctx, cancel := context.WithCancel(context.Background())
+			answered := make(chan bool, 1)
+			go func() { answered <- tc.sess.probeCLIEvidenceFresh(ctx, env) }()
+			started := false
+			select {
+			case <-env.started:
+				started = true
+				cancel()
+				<-answered
+			case current := <-answered:
+				cancel()
+				if current {
+					t.Error("skipped probe reported current evidence")
+				}
+			}
+			if started != tc.probe {
+				t.Errorf("probe started = %t, want %t", started, tc.probe)
+			}
+		})
+	}
+}
+
+// TestProbeAgainstAChangedWorkspaceAnswersFalse is the workspace-scoping half,
+// stated directly on the helper the two callers share.
+//
+// A session that switches branches in place, or has a repository initialized
+// around it, keeps its environment, so nothing else would notice that a layer now
+// declares a server the startup snapshot never saw. The probe must answer for the
+// WORKSPACE it is given, not for the evidence's own workspace.
+func TestProbeAgainstAChangedWorkspaceAnswersFalse(t *testing.T) {
+	// Not parallel: hermeticInfraEnv calls t.Setenv.
+	hermeticInfraEnv(t)
+	env := newFreshnessWorkspace(t, `{"mcpServers":{"svc":{"command":"/bin/a"}}}`)
+	layer := filepath.Join(env.RootDir, ".evener", "mcp.json")
+	evidence := evidenceFor(t, env)
+
+	s := &Session{env: env}
+	s.mcp.SetCLIMCPToolNames(map[string]bool{"svc__echo": true})
+	s.mcp.RecordCLIMCPServers([]string{"svc"}, evidence)
+	if !s.probeCLIEvidenceFresh(context.Background(), env) {
+		t.Fatal("fixture is wrong: the probe did not verify unchanged evidence, so the negative below proves nothing")
+	}
+
+	// The layer gains a server the child could discover.
+	writeInfraFile(t, layer, `{"mcpServers":{"svc":{"command":"/bin/a"},"other":{"command":"/bin/c"}}}`, 0o644)
+	if s.probeCLIEvidenceFresh(context.Background(), env) {
+		t.Error("the probe reported current evidence after the project layer changed, so the roster would keep excluding a name that layer makes reachable")
+	}
+
+	// A different workspace entirely: the evidence describes the first one.
+	other := execenv.NewLocalExecutionEnvironment(realTempDirForTest(t))
+	if s.probeCLIEvidenceFresh(context.Background(), other) {
+		t.Error("the probe reported current evidence for a workspace the evidence does not describe")
+	}
+}
+
+// evidenceForOtherWorkspace returns real evidence captured from a workspace this
+// test's session does not hold, so any probe against the session's own
+// environment answers "not current".
+func evidenceForOtherWorkspace(t *testing.T) mcpconfig.ConfigEvidence {
+	t.Helper()
+	return evidenceFor(t, execenv.NewLocalExecutionEnvironment(realTempDirForTest(t)))
+}
+
+// evidenceFor returns the real MCP config evidence env's workspace yields now.
+func evidenceFor(t *testing.T, env execenv.ExecutionEnvironment) mcpconfig.ConfigEvidence {
+	t.Helper()
+	_, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false, approveAll)
+	if err != nil {
+		t.Fatalf("discover: %v", err)
+	}
+	return evidence
+}
+
+// newFreshnessWorkspace creates a git-initialized temporary workspace with an
+// optional project .evener/mcp.json layer and returns its local environment.
+// Callers run hermeticInfraEnv first.
+func newFreshnessWorkspace(t *testing.T, layer string) *execenv.LocalExecutionEnvironment {
+	t.Helper()
+	root := realTempDirForTest(t)
+	runInfraGit(t, root, "init", "-q")
+	if layer != "" {
+		writeInfraFile(t, filepath.Join(root, ".evener", "mcp.json"), layer, 0o644)
+	}
+	return execenv.NewLocalExecutionEnvironment(root)
+}
+
+// newStalledGitEnv wraps env with a git call that never answers until its
+// context ends, with started ready to observe the call arriving.
+func newStalledGitEnv(env execenv.ExecutionEnvironment) stalledGitEnv {
+	return stalledGitEnv{ExecutionEnvironment: env, started: make(chan struct{})}
+}
+
+// singleFlightTripwire bounds how long a request may take when the answer is
+// meant to be immediate. A passing run answers in microseconds; this fires only
+// on a request that spawned or joined another check.
+const singleFlightTripwire = 10 * time.Second
+
+// mountStallEnv is an environment whose git invocation ignores cancellation,
+// which is what a stalled mount does: the process or the filesystem simply
+// never answers, and nothing in the call observes the caller giving up. It
+// embeds a real local environment, so every other call behaves.
+//
+// This is deliberately NOT stalledGitEnv: that fixture returns when its context
+// ends, which is a check that CAN stop. The defect under test needs one that
+// cannot, because a check that stops on its own leaves nothing outstanding.
+type mountStallEnv struct {
+	execenv.ExecutionEnvironment
+	// started is closed once git has been asked, so the test can assert the
+	// check reached the I/O rather than returning at an earlier comparison.
+	started chan struct{}
+	// firstReturned is closed when the first blocked call finally answers, which
+	// is how the test knows the mount came back.
+	firstReturned chan struct{}
+	// release is closed by the test to make the mount answer; ExecCommand never
+	// consults its context.
+	release chan struct{}
+	// calls counts how many checks actually reached the I/O, which is the
+	// "outstanding probes" number the single flight bounds.
+	calls atomic.Int32
+}
+
+func (e *mountStallEnv) ExecCommand(context.Context, string, int, string, map[string]string) (execenv.ExecResult, error) {
+	e.calls.Add(1)
+	select {
+	case <-e.started:
+	default:
+		close(e.started)
+	}
+	<-e.release
+	select {
+	case <-e.firstReturned:
+	default:
+		close(e.firstReturned)
+	}
+	return execenv.ExecResult{}, errors.New("stalled mount finally answered")
+}
+
+// TestProbeKeepsOneOutstandingCheckPerWorkspace pins that a workspace whose
+// mount stops answering gets ONE stuck check, not one per model request.
+//
+// The request path probes the CLI-MCP layers before every request. The check
+// reads config layers and forks git, none of which observes cancellation, so a
+// stalled mount leaves the abandoned goroutine parked in the read. Without a
+// per-workspace guard every later request starts another goroutine into the
+// same stall and waits its own full budget for an answer that is not coming —
+// so one dead mount accumulates a parked check and a 12s wait per round.
+//
+// The guard is a key per workspace: at most one outstanding check for a given
+// workspace, a later request for it answering "unknown reachability" (false)
+// immediately, and a different workspace checking on its own.
+func TestProbeKeepsOneOutstandingCheckPerWorkspace(t *testing.T) {
+	// Not parallel: hermeticInfraEnv calls t.Setenv.
+	hermeticInfraEnv(t)
+	root := realTempDirForTest(t)
+	runInfraGit(t, root, "init", "-q")
+	writeInfraFile(t, filepath.Join(root, ".evener", "mcp.json"), `{"mcpServers":{"svc":{"command":"/bin/a"}}}`, 0o644)
+	local := execenv.NewLocalExecutionEnvironment(root)
+	// REAL evidence, captured from this environment: a hand-built value leaves
+	// the global layer's recorded path empty while hermeticInfraEnv resolves a
+	// nonempty one, so the check would answer at the global comparison and never
+	// reach the git call the stall lives in.
+	_, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(local, nil, nil, nil, false, false, approveAll)
+	if err != nil {
+		t.Fatalf("discover: %v", err)
+	}
+
+	stalled := &mountStallEnv{ExecutionEnvironment: local, started: make(chan struct{}), firstReturned: make(chan struct{}), release: make(chan struct{})}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(stalled.release) }) }
+	// A failing run must still unblock the parked goroutine: it holds no session
+	// state, but leaving it blocked past the test makes the failure harder to
+	// read than the assertion that produced it.
+	t.Cleanup(release)
+
+	s := &Session{env: stalled}
+	s.mcp.SetCLIMCPToolNames(map[string]bool{"svc__echo": true})
+	s.mcp.RecordCLIMCPServers([]string{"svc"}, evidence)
+
+	// One request gives up while the check is still stuck. The check itself
+	// stays parked, exactly as a read on a stalled mount does.
+	bounded, cancel := context.WithTimeout(context.Background(), freshnessRequestBound)
+	if s.probeCLIEvidenceFresh(bounded, stalled) {
+		t.Fatal("a check that could not finish reported current evidence")
+	}
+	cancel()
+	select {
+	case <-stalled.started:
+	case <-time.After(singleFlightTripwire):
+		t.Fatal("the check never reached the git call, so this fixture did not exercise a stall")
+	}
+	if got := stalled.calls.Load(); got != 1 {
+		t.Fatalf("checks reaching the I/O = %d, want 1 before any repeated request", got)
+	}
+
+	// Repeated requests for the SAME workspace answer immediately, from the
+	// unknown-reachability branch, without starting a second check. The contexts
+	// carry no bound at all: a request that starts or joins another check blocks
+	// here instead, which is the defect.
+	for i := range 3 {
+		answered := make(chan bool, 1)
+		go func() { answered <- s.probeCLIEvidenceFresh(context.Background(), stalled) }()
+		select {
+		case got := <-answered:
+			if got {
+				t.Errorf("request %d reported current evidence for a workspace whose check never answered", i+1)
+			}
+		case <-time.After(singleFlightTripwire):
+			t.Fatalf("request %d waited on a check already outstanding for this workspace", i+1)
+		}
+	}
+	if got := stalled.calls.Load(); got != 1 {
+		t.Errorf("outstanding checks for one workspace = %d, want at most 1", got)
+	}
+
+	// A DIFFERENT workspace is a different question, so the stall there cannot
+	// suppress the check here.
+	otherRoot := realTempDirForTest(t)
+	runInfraGit(t, otherRoot, "init", "-q")
+	writeInfraFile(t, filepath.Join(otherRoot, ".evener", "mcp.json"), `{"mcpServers":{"svc":{"command":"/bin/a"}}}`, 0o644)
+	healthy := execenv.NewLocalExecutionEnvironment(otherRoot)
+	_, _, healthyEvidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(healthy, nil, nil, nil, false, false, approveAll)
+	if err != nil {
+		t.Fatalf("discover healthy: %v", err)
+	}
+	if !s.mcp.BoundedEvidenceCurrent(context.Background(), healthyEvidence, healthy, s.cfg.testOnly.evidenceProbeChecked) {
+		t.Error("a stalled check in one workspace suppressed a healthy workspace's check")
+	}
+
+	// Once the stuck check answers it stops being outstanding, so the workspace
+	// can be probed again rather than staying permanently unknown.
+	release()
+	select {
+	case <-stalled.firstReturned:
+	case <-time.After(singleFlightTripwire):
+		t.Fatal("the released mount never answered, so the removal below could not be observed")
+	}
+	testwait.Until(t, "the finished check to leave the in-flight set", func() bool {
+		s.probeCLIEvidenceFresh(context.Background(), stalled)
+		return stalled.calls.Load() >= 2
+	})
+}
+
+// newDrainHoldController returns an empty delegate tree controller for a case
+// that seeds durable rows directly.
+func newDrainHoldController(delegateChildren map[string]map[string]struct{}) *delegateTreeController {
+	return &delegateTreeController{
+		durable:          delegatestore.State{},
+		delegateChildren: delegateChildren,
+		live:             map[string]*delegateLiveState{},
+	}
+}
+
+// seedRunningHoldDelegate adds a delegate running generation one under parentID.
+func seedRunningHoldDelegate(c *delegateTreeController, id, parentID, childSessionID string) {
+	aggregate := tallyAggregate(id, "", true)
+	aggregate.Generation = 1
+	aggregate.Descriptor.ParentDelegateID = parentID
+	aggregate.Descriptor.ChildSessionID = childSessionID
+	c.durable[id] = aggregate
+}
+
+// A delegate with no drain hold outstanding must not
+// publish a hold-only update when it enters or leaves its drain with nothing to
+// hold on: the row cannot move, so the emit only makes an open activity view
+// reread it. Once the controller has observed a hold, leaving the drain must
+// still publish the clear so a loaded row retracts the wait.
+func TestDelegateHoldPublicationSkipsClearSampleWithNoOutstandingHold(t *testing.T) {
+	t.Parallel()
+	tree := newRealDelegateTree(t, nil)
+	tree.s.sendersWG.Wait()
+	c := tree.c
+	parentID := tree.parent.DelegateID
+	runtimeID := tree.parentRuntime.ID()
+
+	// Nothing holds this delegate, and nothing ever did: the publication the
+	// drain entry and exit make must be a no-op.
+	c.mu.Lock()
+	delete(c.holdSamples, parentID)
+	delete(c.publishedHoldSamples, parentID)
+	c.mu.Unlock()
+	drainPendingEvents(tree.s)
+	c.publishDelegateHold(runtimeID, parentID)
+	if got := drainRootDelegateUpdates(tree.s, parentID); len(got) != 0 {
+		t.Fatalf("a clear hold with no outstanding hold published %d update(s): %+v", len(got), got)
+	}
+
+	// A hold a read handed out is outstanding. The read must not be the reason
+	// a later drain exit stays silent: a row loaded during the read carries the
+	// wait, and only the clear publication retracts it.
+	c.mu.Lock()
+	if _, err := c.appendLocked(delegateControllerRunStartedEvent(tree.grandchildID, 2, delegatestore.TriggerOwnerInput, time.Now().UTC())); err != nil {
+		c.mu.Unlock()
+		t.Fatalf("reopen grandchild: %v", err)
+	}
+	tree.parentRuntime.drainHeld.Store(true)
+	sample, _ := c.drainHoldForDelegateLocked(parentID)
+	c.mu.Unlock()
+	if !sample.heldSubagents || sample.subagentCount != 1 {
+		t.Fatalf("sampled hold = %+v, want the reopened grandchild", sample)
+	}
+	drainPendingEvents(tree.s)
+	tree.parentRuntime.drainHeld.Store(false)
+	c.publishDelegateHold(runtimeID, parentID)
+	cleared := drainRootDelegateUpdates(tree.s, parentID)
+	if len(cleared) != 1 {
+		t.Fatalf("leaving a drain whose hold the controller sampled published %d update(s), want the clear: %+v",
+			len(cleared), cleared)
+	}
+	if cleared[0].DrainHeldBySubagents || cleared[0].RunningSubagentCount != 0 {
+		t.Fatalf("clear update still reports the hold: %+v", cleared[0])
+	}
+}
+
+// The drain's hold sample must agree with the drain's own liveness walk about
+// an abandoned branch: treeHasOutstandingWorkBesidesOwnJobs skips a child the
+// drain gave up on, so the "waiting on N subagents" count must not keep
+// including it. The mark is generation-scoped, and a later revive clears it.
+func TestDrainHoldSampleSkipsDrainAbandonedDescendant(t *testing.T) {
+	t.Parallel()
+	c := newDrainHoldController(map[string]map[string]struct{}{
+		"hold-parent": {"hold-one": {}, "hold-two": {}},
+	})
+	for _, id := range []string{"hold-one", "hold-two"} {
+		seedRunningHoldDelegate(c, id, "hold-parent", "child-"+id[len("hold-"):])
+	}
+	c.durable["hold-parent"] = tallyAggregate("hold-parent", "", true)
+	s := &Session{delegateController: c}
+	s.drainHeld.Store(true)
+	c.live["hold-parent"] = &delegateLiveState{runtime: s}
+
+	if got := c.sampleDrainHoldLocked("hold-parent"); !got.heldSubagents || got.subagentCount != 2 {
+		t.Fatalf("hold sample before any abandonment = %+v, want both descendants", got)
+	}
+
+	// One descendant is abandoned at its running generation: the wait is now
+	// the sibling alone.
+	s.recordDrainAbandonedChild("child-one", "hold-one", 1, "test")
+	if got := c.sampleDrainHoldLocked("hold-parent"); !got.heldSubagents || got.subagentCount != 1 {
+		t.Fatalf("hold sample after abandoning one descendant = %+v, want only the sibling", got)
+	}
+	// The stamp is generation-scoped: once the delegate starts a newer run, the
+	// old stamp no longer speaks for it and its branch counts again.
+	s.recordDrainAbandonedChild("child-two", "hold-two", 1, "test")
+	if got := c.sampleDrainHoldLocked("hold-parent"); got.subagentCount != 0 || got.heldSubagents {
+		t.Fatalf("hold sample after abandoning both descendants = %+v, want no subagent wait", got)
+	}
+	c.durable["hold-one"].Generation = 2
+	if got := c.sampleDrainHoldLocked("hold-parent"); !got.heldSubagents || got.subagentCount != 1 {
+		t.Fatalf("hold sample after a newer run under the abandoned delegate = %+v, want that branch back", got)
+	}
+
+	// A revive clears the stamp and both branches count again.
+	s.clearDrainAbandonedDelegate("hold-one")
+	s.clearDrainAbandonedDelegate("hold-two")
+	if got := c.sampleDrainHoldLocked("hold-parent"); !got.heldSubagents || got.subagentCount != 2 {
+		t.Fatalf("hold sample after the revive cleared the stamps = %+v, want both descendants", got)
+	}
+}
+
+// The abandonment's publication must seed the ancestor join from the abandoned
+// row itself: its immediate parent may be mid-turn with no hold of its own, and
+// the parked grandparent's count would otherwise keep the stale branch until
+// some unrelated frame corrected it.
+func TestDrainAbandonmentPublishesTheAbandonedRowForTheAncestorJoin(t *testing.T) {
+	t.Parallel()
+	c := newDrainHoldController(map[string]map[string]struct{}{
+		"hold-grandparent": {"hold-parent": {}},
+		"hold-parent":      {"hold-child": {}},
+	})
+	seedRunningHoldDelegate(c, "hold-parent", "hold-grandparent", "parent-session")
+	seedRunningHoldDelegate(c, "hold-child", "hold-parent", "child-session")
+	c.durable["hold-grandparent"] = tallyAggregate("hold-grandparent", "", true)
+
+	grandparent := &Session{id: "grandparent-session"}
+	grandparent.drainHeld.Store(true)
+	c.live["hold-grandparent"] = &delegateLiveState{runtime: grandparent}
+	// The immediate parent is mid-turn: no hold of its own to publish.
+	parent := &Session{id: "parent-session", owningDelegateID: "hold-parent", delegateController: c}
+	c.live["hold-parent"] = &delegateLiveState{runtime: parent}
+	var published []delegateUpdatePlan
+	c.emitUpdate = func(plan delegateUpdatePlan) {
+		published = append(published, plan)
+	}
+
+	if got := c.sampleDrainHoldLocked("hold-grandparent"); !got.heldSubagents || got.subagentCount != 2 {
+		t.Fatalf("hold sample before the abandonment = %+v, want both descendants", got)
+	}
+	parent.recordDrainAbandonedChild("child-session", "hold-child", 1, "test")
+	if got := c.sampleDrainHoldLocked("hold-grandparent"); !got.heldSubagents || got.subagentCount != 1 {
+		t.Fatalf("hold sample after the abandonment = %+v, want only the parent branch", got)
+	}
+	if len(published) != 1 || len(published[0].rows) != 1 || published[0].rows[0].id != "hold-child" {
+		t.Fatalf("abandonment published %+v, want one plan seeded from the abandoned row", published)
+	}
+}
+
+// TestDelegateSendParkedDelegateSteerIsConsumed pins #2796. A delegate whose
+// turn has ended while its run is parked in the owned-job drain reports
+// Action "steered"; before the fix that admission sat unread until the owned
+// job ended, so the caller's success was a silent no-op. The drain now stops
+// parking when a steer is owed, letting the run take its steering continuation
+// and bind the admission into a model request. The owned shell is deliberately
+// NOT released until the assertion, so the message must be acted on while the
+// delegate is still parked — the exact case the field reported.
+func TestDelegateSendParkedDelegateSteerIsConsumed(t *testing.T) {
+	t.Parallel()
+	fixture := newOwnedJobDrainFixture(t)
+	// The fixture's construction already consumed its first two scripted steps
+	// (the owned shell call and the interim result). Answer by request content so
+	// the assertion does not depend on the exact turn count: every turn here
+	// reports a result; the shell-completion turn reports its own.
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		respond2796, respond2796, respond2796, respond2796, respond2796, respond2796,
+	})
+
+	fixture.child.mu.Lock()
+	finalizing := fixture.child.finalizing
+	running := fixture.child.running
+	fixture.child.mu.Unlock()
+	if !running || !finalizing {
+		t.Fatalf("fixture child state = running %v finalizing %v, want a parked finalization drain", running, finalizing)
+	}
+
+	outcome := (delegateRuntime{owner: fixture.parent}).send(context.Background(), fixture.result.DelegateID, "follow-up while parked", 0)
+	if outcome.result.Err != nil {
+		t.Fatalf("send to parked delegate: %v", outcome.result.Err)
+	}
+	if outcome.result.Action != "steered" {
+		t.Fatalf("send action = %q, want steered (the generation is live)", outcome.result.Action)
+	}
+
+	// The owned shell is still held: only the steering itself can drive the run.
+	// The parked run consumes the steer on its next drain re-check.
+	testwait.Until(t, "parked delegate consumes the steered message", func() bool {
+		return requestsContain(fixture.adapter.Requests(), "follow-up while parked")
+	})
+
+	// Release the owned shell so the run settles and the fixture tears down
+	// cleanly; the steer was already consumed above.
+	fixture.env.releaseJob()
+	select {
+	case <-fixture.runDone:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("delegate did not settle after its owned shell exited (requests=%d)", len(fixture.adapter.Requests()))
+	}
+}
+
+// respond2796 answers any finalization turn with a reported result; it lets the
+// parked-delegate test key assertions on the request contents rather than on the
+// exact number of turns.
+func respond2796(req llm.Request) llm.Response {
+	if requestContainsText(req, "child shell complete") {
+		return agenttest.FinalResponse("owned shell handled")
+	}
+	return agenttest.FinalResponse("turn handled")
+}
+
+// TestDelegateSendRunningDelegateSteerStaysSteered pins the other half of
+// #2796: steering a delegate with a live consuming turn must keep working and
+// must still report "steered" rather than starting a successor generation. The
+// run is blocked inside its first model call when the steer lands, so the
+// admission is consumed by the turn's next model request.
+func TestDelegateSendRunningDelegateSteerStaysSteered(t *testing.T) {
+	t.Parallel()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	fixture := newColdDelegateFixture(t, "")
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response {
+			close(entered)
+			<-release
+			return agenttest.FinalResponse("first result")
+		},
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("continued after steer") },
+	})
+	root := restoreSupervisionRoot(t, fixture, nil)
+
+	started := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "start", 0)
+	if started.result.Err != nil {
+		t.Fatalf("start delegate: %v", started.result.Err)
+	}
+	if started.result.Action != "started" {
+		t.Fatalf("start action = %q, want started", started.result.Action)
+	}
+	<-entered
+
+	steered := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "new steering", 0)
+	if steered.result.Err != nil || steered.result.Action != "steered" {
+		t.Fatalf("steer running delegate = %+v, want steered", steered.result)
+	}
+	if generation := delegateAggregateSnapshot(t, root.delegateController, fixture.delegateID).Generation; generation != 1 {
+		t.Fatalf("steer started a successor generation: got %d, want 1", generation)
+	}
+	close(release)
+	waitForStableSupervisionRun(t, root, fixture.childID)
+
+	requests := fixture.adapter.Requests()
+	if !requestsContain(requests, "new steering") {
+		t.Fatalf("running delegate never consumed the steered message; requests = %d", len(requests))
+	}
+}
+
+// A delegate created by a delegate belongs to its creator's own roster and to
+// its ancestors' descendant trees. Creation records OwnerSessionID as the
+// physical tree root and ParentDelegateID as the creating delegate, so row
+// visibility must key on the descriptor's VisibleSessionID (the session that
+// ran the create), never on the root that admitted the runtime.
+func TestDelegateVisibility_NestedCreatorAndAncestorSeeCreatedDelegate(t *testing.T) {
+	t.Parallel()
+	tree := newRealDelegateTree(t, nil)
+
+	// The creator's own roster lists the delegate it made, with no descendant
+	// flag: it is a direct child of that delegate.
+	creatorRows := jobListState(t, tree.parentRuntime, map[string]any{"type": []any{"delegate"}})
+	if got := delegateVisibilityRowIDs(creatorRows); !slices.Equal(got, []string{tree.grandchildID}) {
+		t.Errorf("creator job_list(delegate) rows = %v, want its own delegate %s", got, tree.grandchildID)
+	}
+	if _, err := delegateStatusTool(tree.parentRuntime, tree.grandchildID, 1<<20); err != nil {
+		t.Errorf("creator job_status for its own delegate: %v", err)
+	}
+
+	// The ancestor's descendant tree reaches the delegate through its parent.
+	ancestorRows := jobListState(t, tree.s, map[string]any{"type": []any{"delegate"}, "include_nested": true})
+	wantAncestor := delegateVisibilitySortedIDs(tree.parent.DelegateID, tree.grandchildID)
+	if got := delegateVisibilityRowIDs(ancestorRows); !slices.Equal(got, wantAncestor) {
+		t.Errorf("ancestor job_list(include_nested, delegate) rows = %v, want %v", got, wantAncestor)
+	}
+	for _, row := range ancestorRows.Items {
+		wantDepth := 0
+		if row.ID == tree.grandchildID {
+			wantDepth = 1
+		}
+		if row.Depth != wantDepth {
+			t.Errorf("ancestor row %s depth = %d, want %d", row.ID, row.Depth, wantDepth)
+		}
+	}
+	if _, err := delegateStatusTool(tree.s, tree.grandchildID, 1<<20); err != nil {
+		t.Errorf("ancestor job_status for a descendant delegate: %v", err)
+	}
+
+	// The ancestor's plain roster stays its direct delegates only.
+	baseRows := jobListState(t, tree.s, map[string]any{"type": []any{"delegate"}})
+	wantBase := delegateVisibilitySortedIDs(tree.parent.DelegateID)
+	if got := delegateVisibilityRowIDs(baseRows); !slices.Equal(got, wantBase) {
+		t.Errorf("ancestor job_list(delegate) base rows = %v, want %v", got, wantBase)
+	}
+
+	// The same visibility rule is what lets a watch wait on a nested child:
+	// the creator must resolve its own child session as a resumable delegate.
+	if !tree.parentRuntime.childResumable(tree.grandchildSessionID) {
+		t.Errorf("creator does not resolve its own delegate child session %s as resumable", tree.grandchildSessionID)
+	}
+}
+
+// Cold restore rebuilds the controller from the durable journal. The creator
+// rows stay visible to the root's descendant tree without any live runtime.
+func TestDelegateVisibility_NestedRowsSurviveRootColdRestore(t *testing.T) {
+	t.Parallel()
+	tree := newRealDelegateTree(t, nil)
+	if err := schema.SaveSessionMeta(tree.s.stateDir, tree.s.Meta()); err != nil {
+		t.Fatalf("save root session meta: %v", err)
+	}
+	rootID := tree.s.ID()
+	tree.s.Close()
+
+	restored := restoreQueuePersistTestSession(t, tree.s.stateDir, rootID)
+	t.Cleanup(restored.Close)
+
+	rows := jobListState(t, restored, map[string]any{"type": []any{"delegate"}, "include_nested": true})
+	want := delegateVisibilitySortedIDs(tree.parent.DelegateID, tree.grandchildID)
+	if got := delegateVisibilityRowIDs(rows); !slices.Equal(got, want) {
+		t.Errorf("restored root job_list(include_nested, delegate) rows = %v, want %v", got, want)
+	}
+	if _, err := delegateStatusTool(restored, tree.grandchildID, 1<<20); err != nil {
+		t.Errorf("restored root job_status for a descendant delegate: %v", err)
+	}
+}
+
+// Ownership edges: a row under a delegate's own slot belongs to that delegate
+// even when a non-delegate subagent of it ran the create (ParentDelegateID is
+// the logical owner), and the physical root keeps root-slot rows a subagent of
+// it created (OwnerSessionID names the root).
+func TestDelegateVisibility_CreatorSlotOwnershipIsTheLogicalOwner(t *testing.T) {
+	t.Parallel()
+	tree := newRealDelegateTree(t, nil)
+	rootID := tree.s.ID()
+
+	subagentChild := "dlg_visibility_subagent_child"
+	seedVisibilityDelegate(t, tree.c, subagentChild, tree.parent.DelegateID, rootID, "subagent-session")
+	creatorRows := jobListState(t, tree.parentRuntime, map[string]any{"type": []any{"delegate"}})
+	if !slices.Contains(delegateVisibilityRowIDs(creatorRows), subagentChild) {
+		t.Errorf("creator job_list(delegate) rows = %v, want the row created under its slot (%s)", delegateVisibilityRowIDs(creatorRows), subagentChild)
+	}
+
+	rootChild := "dlg_visibility_root_subagent_child"
+	seedVisibilityDelegate(t, tree.c, rootChild, "", rootID, "subagent-session")
+	rootRows := jobListState(t, tree.s, map[string]any{"type": []any{"delegate"}})
+	if !slices.Contains(delegateVisibilityRowIDs(rootRows), rootChild) {
+		t.Errorf("root job_list(delegate) rows = %v, want the root-slot row its subagent created (%s)", delegateVisibilityRowIDs(rootRows), rootChild)
+	}
+	if _, err := delegateStatusTool(tree.s, rootChild, 1<<20); err != nil {
+		t.Errorf("root job_status for a root-slot row its subagent created: %v", err)
+	}
+}
+
+func seedVisibilityDelegate(t *testing.T, c *delegateTreeController, id, parentID, ownerID, visibleSessionID string) {
+	t.Helper()
+	descriptor := delegatestore.Descriptor{
+		ChildSessionID:   "child-" + id,
+		TranscriptRef:    "local:child-" + id,
+		ParentDelegateID: parentID,
+		OwnerSessionID:   ownerID,
+		VisibleSessionID: visibleSessionID,
+		Task:             "visibility ownership edge",
+		AgentType:        "general",
+		ToolNameCeiling:  []string{"communicate"},
+		ResolvedModel:    "gpt-5.2",
+		Resumable:        true,
+	}
+	c.mu.Lock()
+	_, err := c.appendLocked(delegatestore.Event{
+		Kind:       delegatestore.EventDelegateCreated,
+		DelegateID: id,
+		Created:    &delegatestore.DelegateCreated{Descriptor: descriptor},
+	})
+	c.mu.Unlock()
+	if err != nil {
+		t.Fatalf("seed visibility delegate %s: %v", id, err)
+	}
+}
+
+func delegateVisibilityRowIDs(rows jobListResult) []string {
+	ids := make([]string, 0, len(rows.Items))
+	for _, row := range rows.Items {
+		ids = append(ids, row.ID)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func delegateVisibilitySortedIDs(ids ...string) []string {
+	sorted := slices.Clone(ids)
+	slices.Sort(sorted)
+	return sorted
+}
 
 func stopOwnershipHeld(stateDir, sessionID string) (apiHeld, livelockHeld bool, err error) {
 	contender, err := llm.NewSessionOwnershipAPILogger(stateDir)
@@ -2054,5 +2739,682 @@ func TestMessageToALostDelegateTellsItOfItsCommandsOnce(t *testing.T) {
 		if _, ends := crew.recorded(t, sessionID, crew.outer.running); ends != 1 {
 			t.Errorf("the journal of %s says %d times that the command ended, want once", sessionID, ends)
 		}
+	}
+}
+
+// TestDelegateAllowanceParamElidedWhenNoOp pins that delegation_allowance is
+// hidden from the delegate schema when this session can only grant 0 (own
+// allowance 1) — a single legal value is a no-op knob. With allowance >= 2 the
+// param is offered.
+func TestDelegateAllowanceParamElidedWhenNoOp(t *testing.T) {
+	t.Parallel()
+	delegateProps := func(t *testing.T, depth int) map[string]any {
+		t.Helper()
+		c := llm.NewClient()
+		sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"),
+			execenv.NewLocalExecutionEnvironment(t.TempDir()),
+			SessionConfig{MaxSubagentDepth: depth})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		t.Cleanup(sess.Close)
+		for _, td := range sess.ToolDefinitions() {
+			props, ok := td.Parameters["properties"].(map[string]any)
+			if !ok {
+				continue
+			}
+			// Identify delegate by its signature params.
+			if _, hasPrompt := props["prompt"]; hasPrompt {
+				if _, hasAgentType := props["agent_type"]; hasAgentType {
+					return props
+				}
+			}
+		}
+		t.Fatal("delegate tool def not found in session")
+		return nil
+	}
+
+	// Allowance 1 (depth 1): only legal grant is 0 → param elided.
+	if _, ok := delegateProps(t, 1)["delegation_allowance"]; ok {
+		t.Error("depth 1 (allowance 1): delegation_allowance should be elided (no-op)")
+	}
+	// Allowance 2 (depth 2): grants 0 or 1 are meaningful → param present.
+	if _, ok := delegateProps(t, 2)["delegation_allowance"]; !ok {
+		t.Error("depth 2 (allowance 2): delegation_allowance should be present")
+	}
+}
+
+func TestDelegateSandboxSchemaOmitsRedundantModeProse(t *testing.T) {
+	t.Parallel()
+	modes := []string{sandbox.ModeWorkspaceWrite.String(), sandbox.ModeReadOnly.String(), sandbox.ModeRestricted.String()}
+	enumVals := tool.DelegateSandboxEnumFromModes(modes, true, false)
+	def := tool.DefDelegateWithSandbox([]string{"default", "explorer", "subagent"}, tool.DelegateSandboxSchema{
+		Available:   true,
+		Modes:       modes,
+		SandboxEnum: enumVals,
+	})
+	props := def.Parameters["properties"].(map[string]any)
+	sbx := props["sandbox"].(map[string]any)
+	gotEnum := sbx["enum"].([]string)
+	if !slices.Equal(gotEnum, enumVals) {
+		t.Fatalf("sandbox enum = %v, want %v", gotEnum, enumVals)
+	}
+	desc := sbx["description"].(string)
+	if strings.Contains(desc, "parent floor permits") {
+		t.Errorf("sandbox description still appends redundant parent-floor list: %s", desc)
+	}
+}
+
+func TestDelegateCapabilityRosterDistinguishingSummary(t *testing.T) {
+	t.Parallel()
+	sess := newSession(t, withConfig(SessionConfig{
+		MaxSubagentDepth: 2,
+		NonInteractive:   true,
+		TurnEndsProcess:  true,
+	}))
+
+	// Add a plugin MCP tool and two plugin roles: one adding a specialist tool
+	// and one read-only core role.
+	sess.registerTool("plugin_auditor_sec__security_scan_db", "Scan a SQLite DB.", map[string]any{
+		"type":       "object",
+		"properties": map[string]any{},
+	}, func(context.Context, any) (any, error) { return "ok", nil })
+	sess.mu.Lock()
+	sess.plugins.agents["auditor:sec"] = plugin.Agent{
+		Name:       "sec",
+		PluginName: "auditor",
+		Tools:      []string{"read_file", "grep", "glob", "task_list", "use_skill", "communicate", "compact_context", "job_list", "job_status", "job_stop", "job_watch", "read_transcript", "plugin_auditor_sec__security_scan_db"},
+	}
+	sess.plugins.agents["minimal:core"] = plugin.Agent{
+		Name:       "core",
+		PluginName: "minimal",
+		Tools:      []string{"read_file", "grep", "glob", "task_list", "use_skill", "communicate", "compact_context", "job_list", "job_status", "job_stop", "job_watch", "read_transcript"},
+	}
+	roster := sess.delegateCapabilityRoster()
+
+	// Dropping parent delegation_allowance to 1 makes children leaves so
+	// "delegate" must disappear from every role's live capability summary.
+	sess.delegationAllowance = 1
+	leafRoster := sess.delegateCapabilityRoster()
+	sess.mu.Unlock()
+
+	if strings.Contains(roster, "`") {
+		t.Errorf("roster still wraps tool names in backticks: %s", roster)
+	}
+	// Shared boilerplate tools must not drown out role-distinguishing signals.
+	for _, noise := range []string{"communicate", "compact_context", "job_list", "job_watch", "task_list", "use_skill"} {
+		if strings.Contains(roster, noise) {
+			t.Errorf("distinguishing roster still includes universal boilerplate tool %q: %s", noise, roster)
+		}
+	}
+	// Every role must be classified accurately from live registry capabilities.
+	for _, want := range []string{
+		"auditor:sec (read-only, plugin_auditor_sec__security_scan_db)",
+		"explorer (read-only)",
+		"minimal:core (read-only)",
+		"doctor (read/write, doctor_evener)",
+		"subagent (read/write, delegate, web_fetch)",
+	} {
+		if !strings.Contains(roster, want) {
+			t.Errorf("roster missing %q:\n%s", want, roster)
+		}
+	}
+	if !strings.Contains(roster, "default (read/write, delegate, doctor_evener") {
+		t.Errorf("default role summary missing live capabilities:\n%s", roster)
+	}
+	if strings.Contains(leafRoster, "delegate") {
+		t.Errorf("leaf-allowance roster still advertises delegate capability:\n%s", leafRoster)
+	}
+}
+
+func TestDelegateCapabilityRosterHonorsReadOnlyParentSandbox(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	env := execenv.NewLocalExecutionEnvironment(dir)
+	env.Sandbox = &sandbox.ResolvedPolicy{
+		Mode:         sandbox.ModeReadOnly,
+		WriteBlocked: true,
+	}
+	c := llm.NewClient()
+	c.Register(&fakeAdapter{name: "openai"})
+	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), env, SessionConfig{
+		StateDir:         t.TempDir(),
+		MaxSubagentDepth: 2,
+		NonInteractive:   true,
+		TurnEndsProcess:  true,
+		AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	defer sess.Close()
+
+	sess.mu.Lock()
+	roster := sess.delegateCapabilityRoster()
+	sess.mu.Unlock()
+	if strings.Contains(roster, "read/write") {
+		t.Fatalf("read-only sandboxed parent advertised read/write roles: %s", roster)
+	}
+	for _, want := range []string{"default (read-only", "subagent (read-only", "doctor (read-only", "explorer (read-only)"} {
+		if !strings.Contains(roster, want) {
+			t.Errorf("read-only parent roster missing %q:\n%s", want, roster)
+		}
+	}
+}
+
+func TestDelegateSendDeferredUntilDelegateStarts(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	childClient := func() *llm.Client {
+		c := llm.NewClient()
+		c.Register(&blockingAdapter{name: "openai", blocked: make(chan struct{})})
+		registerTestSessionNamer(c)
+		return c
+	}
+
+	delArgs := json.RawMessage(`{"prompt":"return ok","delegation_allowance":0}`)
+	bgShellArgs := idleShellJSON(`,"mode":"background","intent":"Testing background shell disclosure"`)
+	c := llm.NewClient()
+	adapter := newFakeAdapter("openai",
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "sh1", Name: "exec_command", Arguments: bgShellArgs, Type: "function"})
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "d1", Name: "delegate", Arguments: delArgs, Type: "function"})
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("c1", "done"))
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "d2", Name: "delegate", Arguments: delArgs, Type: "function"})
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("c2", "done"))
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "d3", Name: "delegate", Arguments: delArgs, Type: "function"})
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(communicateCall("c3", "done"))
+		},
+	)
+	c.Register(adapter)
+
+	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		StateDir:         t.TempDir(),
+		MaxSubagentDepth: 2,
+		AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+		testOnly:         testConfig{childClientFactory: childClient},
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	defer sess.Close()
+
+	ctx := tripwireCtx(t)
+	sess.contextMgr.PreserveRecentTurns = 24
+	seedNumberedSessionHistory(t, sess, 48)
+	if _, err := sess.ProcessInput(ctx, "run shell then delegate", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	if err := sess.Compact(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(sess.delegateModelHistorySnapshot(), func(turn schema.Turn) bool {
+		return turn.Kind == schema.TurnSummary || turn.Kind == schema.TurnCheckpoint
+	}) {
+		t.Fatal("fixture did not fold")
+	}
+	if _, err := sess.ProcessInput(ctx, "launch another delegate", nil); err != nil {
+		t.Fatal(err)
+	}
+	seedNumberedSessionHistory(t, sess, 48)
+	if err := sess.Compact(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sess.ProcessInput(ctx, "launch a third delegate", nil); err != nil {
+		t.Fatal(err)
+	}
+	reqs := adapter.Requests()
+	if len(reqs) != 7 {
+		t.Fatalf("requests = %d, want 7", len(reqs))
+	}
+
+	// delegate_send stays an empty deferred stub across all captured provider requests.
+	initialTools, err := json.Marshal(reqs[0].Tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for roundIdx, req := range reqs {
+		wireTools, err := json.Marshal(req.Tools)
+		if err != nil || !bytes.Equal(wireTools, initialTools) {
+			t.Fatalf("req[%d].Tools changed after delivery: %v", roundIdx, err)
+		}
+		var foundDS *llm.ToolDefinition
+		for i := range req.Tools {
+			if req.Tools[i].Name == "delegate_send" {
+				foundDS = &req.Tools[i]
+				break
+			}
+		}
+		if foundDS == nil {
+			t.Fatalf("req[%d].Tools missing delegate_send stub", roundIdx)
+		}
+		assertDeferredStubDef(t, *foundDS, "")
+	}
+
+	if got := len(requestNoticeSchemas(reqs[1], "job_watch")); got != 1 {
+		t.Errorf("after background shell: job_watch disclosures = %d, want 1", got)
+	}
+	if got := len(requestNoticeSchemas(reqs[1], "delegate_send")); got != 0 {
+		t.Errorf("after background shell: delegate_send disclosures = %d, want 0", got)
+	}
+	before := requestNoticeSchemas(reqs[2], "delegate_send")
+	if len(before) != 1 || !bytes.Contains(before[0], []byte(`"max_wait_ms"`)) {
+		t.Fatalf("after first launch: expected one complete delegate_send definition, got %v", before)
+	}
+	retained := requestNoticeSchemas(reqs[3], "delegate_send")
+	if len(retained) != 1 || !bytes.Equal(retained[0], before[0]) {
+		t.Fatalf("fold failed to retain the first definition: %v", retained)
+	}
+	after := requestNoticeSchemas(reqs[4], "delegate_send")
+	if len(after) != 1 || !bytes.Equal(after[0], before[0]) {
+		t.Errorf("second launch with the first definition still visible: got %d copies, want 1", len(after))
+	}
+	if got := requestNoticeSchemas(reqs[5], "delegate_send"); len(got) != 1 || !bytes.Equal(got[0], before[0]) {
+		t.Fatalf("second fold lost the recorded delegate_send definition: got %d copies, want 1", len(got))
+	}
+	restored := requestNoticeSchemas(reqs[6], "delegate_send")
+	if len(restored) != 1 || !bytes.Equal(restored[0], before[0]) {
+		t.Errorf("third launch duplicated the retained definition: got %d copies, want 1", len(restored))
+	}
+}
+
+func requestNoticeSchemas(req llm.Request, name string) []json.RawMessage {
+	var found []json.RawMessage
+	for _, m := range req.Messages {
+		if m.Role != llm.RoleUser || !strings.Contains(m.Text(), llm.SystemNotificationOpenTag) {
+			continue
+		}
+		found = append(found, schemaItemsInText(m.Text(), name)...)
+	}
+	return found
+}
+
+func schemaItemsInText(text, name string) []json.RawMessage {
+	var found []json.RawMessage
+	for line := range strings.SplitSeq(text, "\n") {
+		var items []json.RawMessage
+		if json.Unmarshal([]byte(strings.TrimSuffix(line, llm.SystemNotificationCloseTag)), &items) != nil {
+			continue
+		}
+		for _, item := range items {
+			var def liveToolSchema
+			if json.Unmarshal(item, &def) == nil && def.Name == name {
+				found = append(found, item)
+			}
+		}
+	}
+	return found
+}
+
+// issue6298Schema is the result_schema quoted in evener issue #6298: a valid
+// draft 2020-12 schema whose rows property is an array of objects, including
+// required, enum and integer properties inside items.
+var issue6298Schema = map[string]any{
+	"type": "object",
+	"properties": map[string]any{
+		"counts":    map[string]any{"type": "object"},
+		"notes":     map[string]any{"type": "string"},
+		"rows":      map[string]any{"type": "array", "items": map[string]any{"type": "object", "required": []any{"number", "verdict", "evidence"}, "properties": map[string]any{"canonical": map[string]any{"type": "integer"}, "evidence": map[string]any{"type": "string"}, "number": map[string]any{"type": "integer"}, "verdict": map[string]any{"enum": []any{"FIXED-ON-MAIN", "DUPLICATE", "OBSOLETE", "HELD-TOOL", "DESIGN", "FEATURE-DEFERRED", "ACTIONABLE", "AMBIGUOUS"}, "type": "string"}}}},
+		"surprises": map[string]any{"type": "string"},
+	},
+}
+
+// launchSchemaDelegate drives root through a real delegate tool call whose
+// result_schema is schema, and returns the requests the root and its child
+// each made at the LLM boundary. expectChild selects the synchronization: a
+// valid schema launches a child whose first model request races the root's
+// final request, so it is waited for before the snapshot; an invalid schema
+// must launch no child, and waiting on one would hang the tripwire.
+func launchSchemaDelegate(t *testing.T, schema map[string]any, expectChild bool) (rootRequests, childRequests []llm.Request) {
+	t.Helper()
+	adapter := newMessagingAdapter("SCHEMA-CHILD")
+	adapter.script("root",
+		func(llm.Request) llm.Response {
+			return delegateToolResponseWithResultSchema("create-schema", "SCHEMA-CHILD: say whether the build passes.", schema)
+		},
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("root done") },
+	)
+	adapter.script("SCHEMA-CHILD", func(llm.Request) llm.Response { return agenttest.FinalResponse("pass") })
+	root := newMessagingRoot(t, adapter, nil)
+	if _, err := root.ProcessInput(tripwireCtx(t), "start", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	if expectChild {
+		adapter.waitForRequests(t, "SCHEMA-CHILD", 1)
+	}
+	return adapter.waitForRequests(t, "root", 2), adapter.requestsFor("SCHEMA-CHILD")
+}
+
+// delegateCallResult returns whether the root's follow-up request carries an
+// error tool result for the delegate tool call.
+func delegateCallResult(t *testing.T, reqs []llm.Request) (isError bool, found bool) {
+	t.Helper()
+	for _, req := range reqs[1:] {
+		for _, msg := range req.Messages {
+			for _, part := range msg.Content {
+				if part.Kind == llm.ContentToolResult && part.ToolResult != nil && part.ToolResult.ToolCallID == "create-schema" {
+					return part.ToolResult.IsError, true
+				}
+			}
+		}
+	}
+	return false, false
+}
+
+// TestDelegateLaunchRejectsInvalidResultSchema is red-first for issue #6298.
+// A delegate launched with a result_schema that is not a valid JSON Schema
+// has that schema spliced verbatim into its communicate tool's output
+// parameter; every provider that validates tool parameters (lunaroute's
+// draft-2020-12 check among them) then rejects the child's first model call
+// and the delegate dies before doing any work. The delegate tool call must
+// reject the invalid schema instead, so no child session is ever created.
+func TestDelegateLaunchRejectsInvalidResultSchema(t *testing.T) {
+	t.Parallel()
+	secret := filepath.Join(t.TempDir(), "secret.json")
+	if err := os.WriteFile(secret, []byte(`{"type":"string"}`), 0o600); err != nil {
+		t.Fatalf("write temp schema: %v", err)
+	}
+	deepSchema := map[string]any{"type": "string"}
+	for range llm.MaxUntrustedSchemaDepth + 2 {
+		deepSchema = map[string]any{"not": deepSchema}
+	}
+	for name, schema := range map[string]map[string]any{
+		// The exact rejected shape from the lunaroute 400: a properties value
+		// that is a bare type string where a schema belongs.
+		"property value is a bare type string": {
+			"type":       "object",
+			"properties": map[string]any{"rows": "array"},
+		},
+		// Draft-07 tuple items: an array where a single schema belongs.
+		"items is a tuple array": {
+			"type": "object",
+			"properties": map[string]any{
+				"rows": map[string]any{"type": "array", "items": []any{map[string]any{"type": "integer"}}},
+			},
+		},
+		// required must be an array of strings, never a bare string.
+		"required is a bare string": {
+			"type":       "object",
+			"required":   "rows",
+			"properties": map[string]any{"rows": map[string]any{"type": "array"}},
+		},
+		// Admission must reject schemas over the untrusted byte limit before creating a child.
+		"schema exceeds untrusted byte cap": {
+			"type":        "object",
+			"description": strings.Repeat("x", llm.MaxUntrustedSchemaBytes),
+		},
+		// Admission must reject schemas deeper than the untrusted depth cap before creating a child.
+		"schema exceeds untrusted depth cap": deepSchema,
+		// Admission must reject external file:// refs before creating a child.
+		"schema contains external file ref": {
+			"type": "object",
+			"properties": map[string]any{
+				"secret": map[string]any{"$ref": "file://" + secret},
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rootRequests, childRequests := launchSchemaDelegate(t, schema, false)
+			isError, found := delegateCallResult(t, rootRequests)
+			if !found {
+				t.Fatal("the root's follow-up request carries no tool result for the delegate call")
+			}
+			if !isError {
+				t.Fatal("delegate launch with an invalid result_schema succeeded; the child would carry the invalid tool schema into its first model call")
+			}
+			if len(childRequests) != 0 {
+				t.Fatalf("a child session ran %d model call(s) with the invalid spliced tool schema", len(childRequests))
+			}
+		})
+	}
+}
+
+// TestDelegateResultSchemaSplicePreservesSchemaOnValidTool pins the
+// result_schema contract for valid schemas (issue #6298): the schema a caller
+// binds is spliced into the child's communicate tool as the output parameter
+// verbatim, output is required, and the resulting tool parameters stay valid
+// under the draft 2020-12 meta-schema — the check a provider that validates
+// tool parameters applies to every tool schema it receives.
+func TestDelegateResultSchemaSplicePreservesSchemaOnValidTool(t *testing.T) {
+	t.Parallel()
+	_, childRequests := launchSchemaDelegate(t, issue6298Schema, true)
+	if len(childRequests) == 0 {
+		t.Fatal("the schema delegate made no model call")
+	}
+	var communicate *llm.ToolDefinition
+	for i := range childRequests[0].Tools {
+		if childRequests[0].Tools[i].Name == "communicate" {
+			communicate = &childRequests[0].Tools[i]
+		}
+	}
+	if communicate == nil {
+		t.Fatal("the child's first request offers no communicate tool")
+	}
+	if err := llm.ValidateSchemaDocument(communicate.Parameters); err != nil {
+		t.Fatalf("the spliced communicate tool fails a draft 2020-12 meta-schema check (a provider that validates tool parameters would reject the request): %v", err)
+	}
+	props, _ := communicate.Parameters["properties"].(map[string]any)
+	output, _ := props["output"].(map[string]any)
+	want, err := json.Marshal(issue6298Schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.Marshal(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("the spliced output parameter drifted from the caller's result_schema:\n got %s\nwant %s", got, want)
+	}
+	if req := toStringSlice(communicate.Parameters["required"]); slices.Contains(req, "output") {
+		t.Fatalf("communicate parameters required = %v, want output optional", req)
+	}
+}
+
+// TestDescribeRejectsInvalidResultSchemaBeforeProfileResolution pins that
+// describe validates result_schema before reading profile, environment, or
+// provenance state from the parent.
+func TestDescribeRejectsInvalidResultSchemaBeforeProfileResolution(t *testing.T) {
+	t.Parallel()
+	root := newSession(t)
+	_, _, err := (delegateRuntime{owner: root}).describe(
+		tripwireCtx(t),
+		delegateArgs{Task: "invalid schema", ResultSchema: map[string]any{"$ref": "file:///etc/passwd"}},
+		"invalid schema",
+		"",
+		nil,
+		subagentModelSelection{},
+		nil,
+	)
+	if !errors.Is(err, llm.ErrExternalSchemaRef) {
+		t.Fatalf("describe error = %v, want errors.Is(_, llm.ErrExternalSchemaRef)", err)
+	}
+}
+
+// The delegate tool's optional `name` argument is accepted for every delegate.
+// With isolation:"worktree" it names the git branch of the lane, so `git
+// branch` and merges read mnemonically; without isolation it is a display-only
+// label. Either way the lane directory, sidecar, and every addressing surface
+// stay keyed to the delegate id. The decode test is pure over the args map; the
+// spawn tests run on the real-git harness because a lane cut on a branch that
+// differs from its directory is a `worktree add -b` registry effect, and the
+// rollback must really delete it.
+
+func TestDecodeDelegateArgs_Name(t *testing.T) {
+	t.Parallel()
+	// Absent name stays empty: the lane branch defaults to the delegate id.
+	absent, err := decodeDelegateArgs(map[string]any{"prompt": "p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if absent.Name != "" {
+		t.Fatalf("absent name decoded as %q, want empty", absent.Name)
+	}
+
+	named, err := decodeDelegateArgs(map[string]any{"prompt": "p", "isolation": "worktree", "name": "parser-rename"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if named.Name != "parser-rename" {
+		t.Fatalf("name decoded as %q, want parser-rename", named.Name)
+	}
+
+	// A slash is legal in a branch name and must survive decode untouched;
+	// consumers resolve it from the sidecar record, never by reconstruction.
+	slashed, err := decodeDelegateArgs(map[string]any{"prompt": "p", "isolation": "worktree", "name": "feat/parser"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slashed.Name != "feat/parser" {
+		t.Fatalf("slashed name decoded as %q, want feat/parser", slashed.Name)
+	}
+
+	// A name without worktree isolation is accepted as a display-only label.
+	labeled, err := decodeDelegateArgs(map[string]any{"prompt": "p", "name": "parser-rename"})
+	if err != nil {
+		t.Fatalf("name without isolation: %v", err)
+	}
+	if labeled.Name != "parser-rename" {
+		t.Fatalf("label decoded as %q, want parser-rename", labeled.Name)
+	}
+
+	// The same alphabet manage_worktree names use, checked before any capacity
+	// is reserved — for every name, worktree or not.
+	if _, err := decodeDelegateArgs(map[string]any{"prompt": "p", "isolation": "worktree", "name": "bad name!"}); err == nil || !strings.Contains(err.Error(), "invalid_request") {
+		t.Fatalf("invalid name: err = %v, want invalid_request", err)
+	}
+	if _, err := decodeDelegateArgs(map[string]any{"prompt": "p", "name": "bad name!"}); err == nil || !strings.Contains(err.Error(), "invalid_request") {
+		t.Fatalf("invalid label: err = %v, want invalid_request", err)
+	}
+
+	// The isolation value is normalized at decode, so a padded value flows
+	// to every downstream consumer in the same shape as a clean one (create
+	// and describe trim it; decode must not be the one place that doesn't).
+	padded, err := decodeDelegateArgs(map[string]any{"prompt": "p", "isolation": "worktree ", "name": "parser-rename"})
+	if err != nil {
+		t.Fatalf("padded isolation with a name: %v", err)
+	}
+	if padded.Isolation != "worktree" || padded.Name != "parser-rename" {
+		t.Fatalf("padded isolation decoded as %q/%q, want worktree/parser-rename", padded.Isolation, padded.Name)
+	}
+}
+
+// describeForTest runs the select→describe sequence the spawn path uses and
+// returns the descriptor describe built for args.
+func describeForTest(t *testing.T, r *wtRepo, args delegateArgs) delegatestore.Descriptor {
+	t.Helper()
+	selection, err := r.s.selectSubagentModel(context.Background(), args.Model, args.AgentType)
+	if err != nil {
+		t.Fatalf("selectSubagentModel: %v", err)
+	}
+	descriptor, _, err := (delegateRuntime{owner: r.s}).describe(context.Background(), args, args.Task, args.Isolation, nil, selection, nil)
+	if err != nil {
+		t.Fatalf("describe: %v", err)
+	}
+	return descriptor
+}
+
+// describe carries a non-worktree name as a display-only label: the
+// descriptor records it as Name, and nothing is cut, so WorktreeBranch stays
+// empty.
+func TestDescribeDelegate_NameLabelsNonWorktreeDelegate(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	args := delegateArgs{Task: "labeled unit", Name: "research-label", DelegationAllowance: new(0)}
+	descriptor := describeForTest(t, r, args)
+	if descriptor.Name != "research-label" {
+		t.Fatalf("descriptor name = %q, want research-label", descriptor.Name)
+	}
+	if descriptor.WorktreeBranch != "" {
+		t.Fatalf("non-worktree descriptor branch = %q, want empty (a label cuts no branch)", descriptor.WorktreeBranch)
+	}
+}
+
+// With worktree isolation the name still names the lane's branch while also
+// labeling the delegate: both descriptor fields carry it.
+func TestDescribeDelegate_WorktreeNameStillNamesBranch(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	args := delegateArgs{Task: "named lane unit", Name: "parser-rename", Isolation: "worktree", DelegationAllowance: new(0)}
+	descriptor := describeForTest(t, r, args)
+	if descriptor.Name != "parser-rename" || descriptor.WorktreeBranch != "parser-rename" {
+		t.Fatalf("descriptor name/branch = %q/%q, want parser-rename on both", descriptor.Name, descriptor.WorktreeBranch)
+	}
+}
+
+// spawnIsolationLaneForTest drives the fresh-create plumbing up to and including
+// prepareIsolation, reusing reserveWorktreeIsolatedDelegateArgs for the
+// select→ceiling→describe→ReserveCreate sequence exactly as production runs it.
+// The caller owns the returned isolation and must run its cleanup.
+func spawnIsolationLaneForTest(t *testing.T, r *wtRepo, args delegateArgs) (*delegateStartReservation, delegateIsolation) {
+	t.Helper()
+	runtime, reservation, project := reserveWorktreeIsolatedDelegateArgs(t, r.s, args)
+	if reservation.descriptor.Isolation != "worktree" || reservation.descriptor.WorktreeBranch != args.Name {
+		t.Fatalf("descriptor isolation/branch = %q/%q, want worktree/%q", reservation.descriptor.Isolation, reservation.descriptor.WorktreeBranch, args.Name)
+	}
+	isolation, err := runtime.prepareIsolation(context.Background(), reservation, project, nil)
+	if err != nil {
+		t.Fatalf("prepareIsolation: %v", err)
+	}
+	return reservation, isolation
+}
+
+// REAL git: the lane is really cut on the named branch (`worktree add -b`),
+// really checks it out, and the rollback at the end must really delete that
+// branch and never reach for the delegate id.
+func TestDelegateIsolation_NamedLaneBranch(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	args := delegateArgs{Task: "named lane unit", DelegationAllowance: new(0), Isolation: "worktree", Name: "parser-rename"}
+	reservation, isolation := spawnIsolationLaneForTest(t, r, args)
+
+	lanePath := isolation.worktreePath
+	if filepath.Base(lanePath) != reservation.delegateID {
+		t.Fatalf("lane directory = %q, want it keyed to the delegate id %q", filepath.Base(lanePath), reservation.delegateID)
+	}
+	if !branchExistsInRepo(t, r.mainRoot, "parser-rename") {
+		t.Fatal("lane was not cut on the named branch parser-rename")
+	}
+	e := r.porcelainEntry(t, lanePath)
+	if e.Branch != "refs/heads/parser-rename" {
+		t.Fatalf("lane's checked-out branch = %q, want refs/heads/parser-rename", e.Branch)
+	}
+	sc, err := worktree.ReadSidecar(r.metaDir(t, r.mainRoot), reservation.delegateID)
+	if err != nil {
+		t.Fatalf("read sidecar: %v", err)
+	}
+	if sc.Name != reservation.delegateID || sc.Branch != "parser-rename" {
+		t.Fatalf("sidecar name/branch = %q/%q, want %s/parser-rename", sc.Name, sc.Branch, reservation.delegateID)
+	}
+	if isolation.laneBranch != "parser-rename" {
+		t.Fatalf("isolation laneBranch = %q, want parser-rename", isolation.laneBranch)
+	}
+
+	// The rollback the spawn path owes must delete the mnemonic branch.
+	isolation.cleanup(r.s, reservation.delegateID)
+	if branchExistsInRepo(t, r.mainRoot, "parser-rename") {
+		t.Fatal("rollback left the named branch behind")
+	}
+	if branchExistsInRepo(t, r.mainRoot, reservation.delegateID) {
+		t.Fatal("rollback left a branch named after the delegate id")
+	}
+	if _, err := worktree.ReadSidecar(r.metaDir(t, r.mainRoot), reservation.delegateID); !os.IsNotExist(err) {
+		t.Fatalf("rollback left the sidecar behind: %v", err)
+	}
+	if worktree.CheckoutPresent(lanePath) {
+		t.Fatal("rollback left the lane directory behind")
 	}
 }
