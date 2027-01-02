@@ -85,7 +85,7 @@ func (s *Session) expandSlashCommand(ctx context.Context, input string) slashInp
 		return slashInputResult{Text: expanded, Handled: true}
 	}
 
-	descriptor, resolveErr := s.skills.Resolve(name)
+	descriptor, resolveErr := s.skills.Catalog().Resolve(name)
 	if resolveErr != nil {
 		var resolution *skill.ResolutionError
 		if errors.As(resolveErr, &resolution) && resolution.Kind == "ambiguous" {

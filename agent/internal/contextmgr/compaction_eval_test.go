@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent/internal/liveeval"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/envvars"
@@ -93,14 +92,14 @@ func newOAuthManager(t *testing.T) *Manager {
 
 func liveEvalOAuthPaths(t *testing.T) (string, string) {
 	t.Helper()
-	if !liveeval.Enabled(os.Getenv(liveeval.OptInEnv)) {
-		t.Skipf("live eval disabled: set %s=1 to run provider-backed evals", liveeval.OptInEnv)
+	if !LiveEvalEnabled(os.Getenv(LiveEvalOptInEnv)) {
+		t.Skipf("live eval disabled: set %s=1 to run provider-backed evals", LiveEvalOptInEnv)
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Skipf("live eval requires a resolvable user home: %v", err)
 	}
-	stateHome, providersConfig, noUserLayer := liveeval.Paths(envvars.XDGStateHome.Trimmed(), home)
+	stateHome, providersConfig, noUserLayer := LiveEvalPaths(envvars.XDGStateHome.Trimmed(), home)
 	if noUserLayer {
 		t.Skipf("%s is empty: no user provider layer to run a live eval against", envvars.EVENERProvidersConfig.Name)
 	}
@@ -1402,8 +1401,8 @@ func TestSummarizeObedience(t *testing.T) {
 // It skips the test if no provider API keys are present in the environment.
 func newRealSummarizerManager(t *testing.T) *Manager {
 	t.Helper()
-	if !liveeval.Enabled(os.Getenv(liveeval.OptInEnv)) {
-		t.Skipf("live eval disabled: set %s=1 to run live summarizer obedience eval", liveeval.OptInEnv)
+	if !LiveEvalEnabled(os.Getenv(LiveEvalOptInEnv)) {
+		t.Skipf("live eval disabled: set %s=1 to run live summarizer obedience eval", LiveEvalOptInEnv)
 	}
 
 	// Gate on any known provider key. The providers are registered via the

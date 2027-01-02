@@ -385,7 +385,7 @@ func TestCleanHybridPartitionsMCPToolsIntoRunCodeOnly(t *testing.T) {
 		t.Fatalf("maybeDiscloseGuidesForToolRound: %v", err)
 	}
 	hybridSess.mu.Lock()
-	hasCodeModeObl := slices.ContainsFunc(hybridSess.skillLifecycle.Obligations, func(o schema.SkillDeliveryObligation) bool {
+	hasCodeModeObl := slices.ContainsFunc(hybridSess.skills.Lifecycle().Obligations, func(o schema.SkillDeliveryObligation) bool {
 		return o.Identity.Name == "using-code-mode"
 	})
 	hybridSess.mu.Unlock()
@@ -455,7 +455,7 @@ func TestRunCodeNestedCallsTriggerDynamicGuideDisclosures(t *testing.T) {
 	hasObligation := func(name string) bool {
 		sess.mu.Lock()
 		defer sess.mu.Unlock()
-		return slices.ContainsFunc(sess.skillLifecycle.Obligations, func(o schema.SkillDeliveryObligation) bool {
+		return slices.ContainsFunc(sess.skills.Lifecycle().Obligations, func(o schema.SkillDeliveryObligation) bool {
 			return o.Identity.Name == name && o.Route == "auto_disclosure"
 		})
 	}
@@ -595,7 +595,7 @@ func TestNestedForegroundShellDoesNotTriggerRunningJobsDisclosure(t *testing.T) 
 		t.Fatalf("maybeDiscloseGuidesForToolRound: %v", err)
 	}
 	sess.mu.Lock()
-	hasRunningJobs := slices.ContainsFunc(sess.skillLifecycle.Obligations, func(o schema.SkillDeliveryObligation) bool {
+	hasRunningJobs := slices.ContainsFunc(sess.skills.Lifecycle().Obligations, func(o schema.SkillDeliveryObligation) bool {
 		return o.Identity.Name == skill.RunningJobsSkillName
 	})
 	sess.mu.Unlock()

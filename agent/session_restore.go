@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"iter"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -280,7 +279,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	s := &Session{
 		id:                       meta.ID,
 		lockTracer:               &locktrace.Tracer{},
-		skillLifecycle:           schema.SkillLifecycleSnapshot{Inventory: make(map[string]schema.SkillInventoryEntry)},
+		skills:                   skillstate.NewRuntime(),
 		cfg:                      cfg,
 		descendantEvent:          cfg.spawn.descendantEvent,
 		transcriptRecorded:       descendantRecordedHook(cfg.spawn.descendantRecorded, meta.ID),
@@ -1010,14 +1009,15 @@ func (s *Session) restoreSessionNotes(meta *schema.SessionMeta, restoredNotesBlo
 
 func (s *Session) restoreSessionSkills(meta *schema.SessionMeta, env execenv.ExecutionEnvironment) error {
 	if meta.Skills != nil {
-		s.skillLifecycle = meta.Skills.Clone()
-		s.pinnedNoteGen = meta.Skills.PinnedNoteGen
+		var drop func(schema.SkillDeliveryObligation) bool
 		if le, ok := env.(*execenv.LocalExecutionEnvironment); !ok || le.AppsDir() == "" {
 			// Retrying a pending delivery would announce the unavailable guide.
-			s.skillLifecycle.Obligations = slices.DeleteFunc(s.skillLifecycle.Obligations, func(obligation schema.SkillDeliveryObligation) bool {
+			drop = func(obligation schema.SkillDeliveryObligation) bool {
 				return obligation.Identity.Name == conversation.AppsSkillName
-			})
+			}
 		}
+		s.skills.RestoreLifecycle(meta.Skills, drop)
+		s.pinnedNoteGen = meta.Skills.PinnedNoteGen
 	}
 	// Resume a persisted compaction operation: an unpublished forced operation
 	// re-arms its round-tail trigger; automatic state restores its elicitation

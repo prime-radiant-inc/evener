@@ -1,10 +1,17 @@
 package skillstate
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
 
+	"primeradiant.com/evener/agent/internal/sysmsg"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
+	"primeradiant.com/evener/llm"
 )
 
 // DeliveryCommit is one final-admission transaction: the lifecycle
@@ -213,5 +220,342 @@ func (a *DeliveryAdmission) Rollback(lifecycle *schema.SkillLifecycleSnapshot) {
 		lifecycle.Obligations = a.obligations
 		lifecycle.Inventory = a.inventory
 		lifecycle.Revision = a.revision
+	}
+}
+
+// TurnStateForToolRound builds the round's typed skill state from the calls'
+// effective use_skill arguments and the results' tool-state side channels and
+// typed errors.
+func TurnStateForToolRound(sessionID string, calls []llm.ToolCallData, results []tool.ExecResult, effectiveArgs func(llm.ToolCallData) []byte) *schema.SkillTurnState {
+	var state *schema.SkillTurnState
+	for i, res := range results {
+		if res.ToolName != "use_skill" {
+			continue
+		}
+		call := matchToolCallByID(calls, i, res.CallID)
+		if useSkillCallHasDoc(effectiveArgs(call)) {
+			continue
+		}
+		var recorded ToolState
+		if len(res.ToolState) > 0 {
+			if err := json.Unmarshal(res.ToolState, &recorded); err != nil {
+				continue
+			}
+		}
+		if !res.IsError {
+			if recorded.Outcome.InvocationID == "" {
+				continue
+			}
+			if state == nil {
+				state = &schema.SkillTurnState{}
+			}
+			state.Outcomes = append(state.Outcomes, recorded.Outcome)
+			if recorded.Obligation != nil {
+				state.Obligations = append(state.Obligations, *recorded.Obligation)
+			}
+			continue
+		}
+		if _, isDoc := errors.AsType[*DocError](res.Err); isDoc {
+			continue
+		}
+		outcome := recorded.Outcome
+		if outcome.InvocationID == "" {
+			if activationErr, ok := errors.AsType[*ActivationError](res.Err); ok {
+				outcome.InvocationID = activationErr.Invocation.InvocationID
+				outcome.ToolCallID = activationErr.Invocation.ToolCallID
+				outcome.ClientMutationID = activationErr.Invocation.ClientMutationID
+				outcome.Identity = schema.SkillContentIdentity{Name: activationErr.Invocation.Name}
+			} else {
+				outcome.ToolCallID = res.CallID
+			}
+		}
+		outcome.SessionID = sessionID
+		outcome.Status = "failed"
+		outcome.ErrorCode = toolErrorCode(res.Err)
+		if state == nil {
+			state = &schema.SkillTurnState{}
+		}
+		state.Outcomes = append(state.Outcomes, outcome)
+	}
+	return state
+}
+
+func matchToolCallByID(calls []llm.ToolCallData, idx int, callID string) llm.ToolCallData {
+	if idx < len(calls) && (callID == "" || calls[idx].ID == callID) {
+		return calls[idx]
+	}
+	if callID != "" {
+		for _, c := range calls {
+			if c.ID == callID {
+				return c
+			}
+		}
+	}
+	return llm.ToolCallData{}
+}
+
+func useSkillCallHasDoc(raw []byte) bool {
+	var args struct {
+		Doc string `json:"doc"`
+	}
+	return len(raw) > 0 && json.Unmarshal(raw, &args) == nil && args.Doc != ""
+}
+
+func toolErrorCode(err error) string {
+	if errors.Is(err, tool.ErrCompleteOutputExceedsLimit) {
+		return "output_limit"
+	}
+	return ActivationErrorCode(err)
+}
+
+// PersistToolObligations records the round's new delivery obligations in the
+// lifecycle snapshot and saves it, rolling back on a save failure.
+func (r *Runtime) PersistToolObligations(host Host, state *schema.SkillTurnState) error {
+	if state == nil || len(state.Obligations) == 0 {
+		return nil
+	}
+	host.Lock()
+	AddObligations(&r.lifecycle, state.Obligations)
+	host.Unlock()
+	if err := host.SaveMeta(); err != nil {
+		host.Lock()
+		RollbackObligations(&r.lifecycle, state.Obligations)
+		host.Unlock()
+		host.EmitWarning("saving skill delivery obligations failed", err)
+		return err
+	}
+	return nil
+}
+
+// RecordCarrierDurably records one skill carrier turn through the host's
+// durable transcript door, cloning SkillState before persistence.
+func (r *Runtime) RecordCarrierDurably(host Host, live, persisted schema.Turn) error {
+	live.SkillState = live.SkillState.Clone()
+	persisted.SkillState = persisted.SkillState.Clone()
+	err := host.AppendTurnDurably(live, persisted, nil)
+	if err != nil {
+		host.EmitWarning("recording a skill carrier turn failed", err)
+	}
+	return err
+}
+
+// RecordDeliveryNotification appends one typed activation notification to the
+// real history and finalizes failed obligations.
+func (r *Runtime) RecordDeliveryNotification(host Host, message llm.Message, outcome schema.SkillActivationOutcome, obligation schema.SkillDeliveryObligation) error {
+	turn := schema.NewTurn(schema.TurnSystem, message)
+	turn.SkillState = &schema.SkillTurnState{
+		Outcomes:    []schema.SkillActivationOutcome{outcome},
+		Obligations: []schema.SkillDeliveryObligation{obligation},
+	}
+	if err := r.RecordCarrierDurably(host, turn, turn); err != nil {
+		return err
+	}
+	if outcome.Status == "failed" {
+		host.Lock()
+		FinalizeFailure(&r.lifecycle, obligation.InvocationID)
+		host.Unlock()
+	}
+	return nil
+}
+
+func deliveryFailureOutcome(sessionID string, obligation schema.SkillDeliveryObligation, cause error) schema.SkillActivationOutcome {
+	return schema.SkillActivationOutcome{
+		SessionID:        sessionID,
+		InvocationID:     obligation.InvocationID,
+		ToolCallID:       obligation.ToolCallID,
+		ClientMutationID: obligation.ClientMutationID,
+		Identity:         obligation.Identity,
+		Status:           "failed",
+		ErrorCode:        ActivationErrorCode(cause),
+	}
+}
+
+// DeliveryMessage builds the model-facing carrier for a skill's complete
+// content. A non-empty note prefixes the body inside one machinery-flagged part.
+func DeliveryMessage(note, body string) llm.Message {
+	if note == "" {
+		return llm.User(body)
+	}
+	return llm.UserMachinery(note + "\n\n" + body)
+}
+
+// PrepareDelivery revalidates every pending delivery obligation against the
+// actual outgoing request.
+func (r *Runtime) PrepareDelivery(ctx context.Context, host Host, req llm.Request) (llm.Request, DeliveryCommit, error) {
+	host.Lock()
+	if len(r.lifecycle.Obligations) == 0 {
+		commit := DeliveryCommit{Revision: r.lifecycle.Revision}
+		host.Unlock()
+		return req, commit, nil
+	}
+	obligations := append([]schema.SkillDeliveryObligation(nil), r.lifecycle.Obligations...)
+	host.Unlock()
+
+	sessionID := host.SessionID()
+	commit := DeliveryCommit{}
+	for _, obligation := range obligations {
+		if err := ctx.Err(); err != nil {
+			return req, commit, err
+		}
+		available := host.SkillAvailable(obligation.Identity.Name)
+		if available && ContentPresent(req, obligation.Identity) {
+			continue
+		}
+		source := obligation.Identity
+		invocation := Invocation{
+			Name:             obligation.Identity.Name,
+			Route:            obligation.Route,
+			InvocationID:     obligation.InvocationID,
+			ToolCallID:       obligation.ToolCallID,
+			ClientMutationID: obligation.ClientMutationID,
+			AtomicGroupID:    obligation.AtomicGroupID,
+			Source:           &source,
+		}
+		if !available {
+			cause := UnavailableActivationError(invocation, obligation.Identity.Name)
+			if err := r.RecordDeliveryNotification(host,
+				llm.UserMachinery(sysmsg.Notification(fmt.Sprintf("%v", cause))),
+				deliveryFailureOutcome(sessionID, obligation, cause), obligation); err != nil {
+				return req, commit, err
+			}
+			commit.AppendedNotifications = true
+			continue
+		}
+		batch, err := r.PrepareActivations(ctx, host, []Invocation{invocation})
+		if err != nil {
+			if err := r.RecordDeliveryNotification(host,
+				llm.UserMachinery(sysmsg.Notification(fmt.Sprintf("Skill %q is no longer available from %s: %v", obligation.Identity.Name, obligation.Identity.Source, err))),
+				deliveryFailureOutcome(sessionID, obligation, err), obligation); err != nil {
+				return req, commit, err
+			}
+			commit.AppendedNotifications = true
+			continue
+		}
+		item := batch.Items[0]
+		newIdentity := Identity(item)
+		host.Lock()
+		prior := r.lifecycle.Inventory[obligation.Identity.Name].Ordinary
+		host.Unlock()
+		activation := OrdinaryActivation(item, prior)
+		outcome := schema.SkillActivationOutcome{
+			SessionID:        sessionID,
+			InvocationID:     obligation.InvocationID,
+			ToolCallID:       obligation.ToolCallID,
+			ClientMutationID: obligation.ClientMutationID,
+			Identity:         newIdentity,
+			Activation:       &activation,
+			Status:           "delivered",
+		}
+		content := item.Rendered.Content
+		var note string
+		if newIdentity != obligation.Identity {
+			previousIdentity := obligation.Identity
+			outcome.PreviousIdentity = &previousIdentity
+			if prior != nil {
+				previousControls := prior.Controls
+				outcome.PreviousControls = &previousControls
+			}
+			note = sysmsg.Notification(fmt.Sprintf("Skill %q changed on disk since its earlier activation; the complete current instructions follow.", obligation.Identity.Name))
+		}
+		corrected := obligation
+		corrected.Identity = newIdentity
+		if err := r.RecordDeliveryNotification(host, DeliveryMessage(note, content), outcome, corrected); err != nil {
+			return req, commit, err
+		}
+		host.Lock()
+		CorrectIdentity(&r.lifecycle, corrected)
+		host.Unlock()
+		commit.AppendedNotifications = true
+	}
+	if commit.AppendedNotifications {
+		if err := host.SaveMeta(); err != nil {
+			host.EmitWarning("saving skill delivery state failed", err)
+			return req, commit, err
+		}
+	}
+	host.Lock()
+	commit.Revision = r.lifecycle.Revision
+	host.Unlock()
+	return req, commit, nil
+}
+
+// PlanDeliveryCommit builds the final-admission transaction for the actual
+// dispatch shape.
+func (r *Runtime) PlanDeliveryCommit(host Host, req llm.Request) (DeliveryCommit, error) {
+	host.Lock()
+	obligations := append([]schema.SkillDeliveryObligation(nil), r.lifecycle.Obligations...)
+	revision := r.lifecycle.Revision
+	host.Unlock()
+	sessionID := host.SessionID()
+	commit := DeliveryCommit{Revision: revision}
+	for _, obligation := range obligations {
+		if !ContentPresent(req, obligation.Identity) {
+			return commit, fmt.Errorf("skill %q complete instructions are not present in the dispatching request", obligation.Identity.Name)
+		}
+		host.Lock()
+		prior := r.lifecycle.Inventory[obligation.Identity.Name].Ordinary
+		host.Unlock()
+		if activation := commit.PlanDelivery(sessionID, obligation, prior); activation != nil {
+			host.Lock()
+			RefreshMetadata(activation, r.catalog)
+			host.Unlock()
+		}
+	}
+	return commit, nil
+}
+
+// CommitDelivery admits the whole explicit group atomically against the
+// lifecycle revision.
+func (r *Runtime) CommitDelivery(ctx context.Context, host Host, commit DeliveryCommit) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if len(commit.Outcomes) == 0 {
+		return true, nil
+	}
+	host.Lock()
+	admission := commit.Apply(&r.lifecycle)
+	host.Unlock()
+	if admission == nil {
+		return false, nil
+	}
+	if err := host.SaveMeta(); err != nil {
+		host.Lock()
+		admission.Rollback(&r.lifecycle)
+		host.Unlock()
+		host.EmitWarning("saving skill delivery admission failed", err)
+		return true, err
+	}
+	for _, name := range admission.NewBodies {
+		host.EmitSkillActivated(name)
+	}
+	return true, nil
+}
+
+// FinalizeDelivery is the final dispatch seam: immediately before the client
+// dispatch it revalidates the resulting request shape against every pending
+// obligation and commits the admission.
+func (r *Runtime) FinalizeDelivery(ctx context.Context, host Host, req llm.Request) error {
+	host.Lock()
+	pending := len(r.lifecycle.Obligations) > 0
+	host.Unlock()
+	if !pending {
+		return nil
+	}
+	for revalidation := 0; ; revalidation++ {
+		commit, err := r.PlanDeliveryCommit(host, req)
+		if err != nil {
+			return err
+		}
+		ok, err := r.CommitDelivery(ctx, host, commit)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
+		}
+		if revalidation >= 1 {
+			return errors.New("skill delivery admission conflicted with a concurrent lifecycle change")
+		}
 	}
 }

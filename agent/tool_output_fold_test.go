@@ -768,12 +768,12 @@ func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.
 				skillEst := llm.EstimateMessagesInputTokens([]llm.Message{llm.User(skillBody)}).Tokens
 				skSess.mu.Lock()
 				skSess.profile = withContextWindow(skSess.profile, windowForHeadroom(previewEst, skillEst+llm.MinimumThinkingBudgetTokens/2))
-				skSess.skillLifecycle.Obligations = append(skSess.skillLifecycle.Obligations, schema.SkillDeliveryObligation{
+				skSess.skills.Lifecycle().Obligations = append(skSess.skills.Lifecycle().Obligations, schema.SkillDeliveryObligation{
 					InvocationID: "inv-skill-overflow",
 					Identity:     schema.SkillContentIdentity{Name: "heavy-skill", DeclaredName: "heavy-skill", Source: skillFile},
 					Route:        "model_tool",
 				})
-				skSess.skillLifecycle.Revision++
+				skSess.skills.Lifecycle().Revision++
 				skSess.mu.Unlock()
 				return resp
 			},

@@ -54,8 +54,8 @@ func TestInitPlugins_MergesEveryPlugin(t *testing.T) {
 		commands = append(commands, hook.Command)
 	}
 	for _, name := range []string{"plugin-a", "plugin-b"} {
-		if _, ok := sess.skills.Entries[name+":helper"]; !ok {
-			t.Errorf("session skills lack %s:helper: %v", name, keys(sess.skills.Entries))
+		if _, ok := sess.skills.Catalog().Entries[name+":helper"]; !ok {
+			t.Errorf("session skills lack %s:helper: %v", name, keys(sess.skills.Catalog().Entries))
 		}
 		if _, ok := sess.pluginAgents[name+":helper"]; !ok {
 			t.Errorf("session agents lack %s:helper: %v", name, keys(sess.pluginAgents))

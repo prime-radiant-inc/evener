@@ -74,17 +74,17 @@ func TestSkillDescriptionSessionJourney(t *testing.T) {
 	seen, stop := captureEvents(sess)
 	t.Cleanup(stop)
 	for _, name := range []string{"recovered", "healthy"} {
-		d, err := sess.skills.ResolveExact("recovery-plugin:" + name)
+		d, err := sess.skills.Catalog().ResolveExact("recovery-plugin:" + name)
 		if err != nil || d.Unavailable || d.Meta.SkillFile != filepath.Join(pluginDir, "skills", name, "SKILL.md") {
 			t.Fatalf("%s unavailable or wrong source: %+v err=%v", name, d, err)
 		}
 	}
 	for _, name := range []string{"broken", "invalid"} {
-		if d, err := sess.skills.ResolveExact("recovery-plugin:" + name); err == nil && !d.Unavailable {
+		if d, err := sess.skills.Catalog().ResolveExact("recovery-plugin:" + name); err == nil && !d.Unavailable {
 			t.Fatalf("%s available: %+v", name, d)
 		}
 	}
-	for _, d := range sess.skills.UserEntries() {
+	for _, d := range sess.skills.Catalog().UserEntries() {
 		if d.CatalogName == "recovery-plugin:recovered" {
 			t.Fatal("user-invocable false advertised")
 		}
@@ -321,7 +321,7 @@ func TestSkillCatalogPluginStartupMetadataOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sess.Close()
-	d, err := sess.skills.ResolveExact("selected:probe")
+	d, err := sess.skills.Catalog().ResolveExact("selected:probe")
 	if err != nil || d.Meta.SkillFile != filepath.Join(first, "skills", "probe", "SKILL.md") {
 		t.Fatalf("startup source=%+v err=%v", d, err)
 	}
@@ -605,7 +605,7 @@ func TestSkillDirectoryLinksTargetRecoveryPreservesSiblings(t *testing.T) {
 	skillDirectoryLinksRequireDiagnostic(t, initial, "unreadable_source", "", pendingLink)
 	skillDirectoryLinksRequireDiagnostic(t, initial, "unreadable_source", "", loop)
 	for _, phantom := range []string{"pending-link", "loop-link"} {
-		if _, err := sess.skills.ResolveExact(phantom); err == nil {
+		if _, err := sess.skills.Catalog().ResolveExact(phantom); err == nil {
 			t.Fatalf("unreadable link invented catalog identity %q", phantom)
 		}
 	}
@@ -622,7 +622,7 @@ func TestSkillDirectoryLinksTargetRecoveryPreservesSiblings(t *testing.T) {
 	requireSiblings(sess)
 	missing := skillDirectoryLinksSession(t, project)
 	skillDirectoryLinksRequireDiagnostic(t, missing.DetailedStatus(), "unreadable_source", "", link)
-	if _, err := missing.skills.ResolveExact(name); err == nil {
+	if _, err := missing.skills.Catalog().ResolveExact(name); err == nil {
 		t.Fatal("fresh session retained an unreadable linked skill")
 	}
 	requireSiblings(missing)
@@ -738,7 +738,7 @@ func skillDirectoryLinksSymlink(t *testing.T, target, link string) {
 
 func skillDirectoryLinksRequireSource(t *testing.T, sess *Session, name, dir string) {
 	t.Helper()
-	descriptor, err := sess.skills.ResolveExact(name)
+	descriptor, err := sess.skills.Catalog().ResolveExact(name)
 	if err != nil {
 		t.Fatalf("session startup skipped %q at %s: %v", name, dir, err)
 	}

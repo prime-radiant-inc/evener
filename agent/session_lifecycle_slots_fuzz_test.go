@@ -570,8 +570,8 @@ func lcycRunInit(t *testing.T, dirs []string, kind plugin.SessionStartKind) stri
 	// Resume kind additionally exercises the defer branch.
 	err := sess.initPlugins(kind, false)
 
-	skillNames := make([]string, 0, len(sess.skills.Entries))
-	for name := range sess.skills.Entries {
+	skillNames := make([]string, 0, len(sess.skills.Catalog().Entries))
+	for name := range sess.skills.Catalog().Entries {
 		skillNames = append(skillNames, name)
 	}
 	slices.Sort(skillNames)

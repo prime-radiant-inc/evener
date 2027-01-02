@@ -241,7 +241,7 @@ func testPluginRevisionPreservation(t *testing.T, migrate bool) {
 	}
 	assertRevisionUse := func(s *Session, wantDir, wantSkill, wantCompanion string) {
 		t.Helper()
-		descriptor, err := s.skills.ResolveExact("widget:probe")
+		descriptor, err := s.skills.Catalog().ResolveExact("widget:probe")
 		if err != nil {
 			t.Fatalf("resolve skill: %v", err)
 		}
@@ -301,7 +301,7 @@ func testPluginRevisionPreservation(t *testing.T, migrate bool) {
 	if !slices.Equal(child.sess.cfg.PluginDirs, []string{oldPath}) {
 		t.Fatalf("restored cold delegate paths = %v, want A", child.sess.cfg.PluginDirs)
 	}
-	childSkill, err := child.sess.skills.ResolveExact("widget:probe")
+	childSkill, err := child.sess.skills.Catalog().ResolveExact("widget:probe")
 	if err != nil {
 		t.Fatalf("cold delegate lost plugin skill: %v", err)
 	}

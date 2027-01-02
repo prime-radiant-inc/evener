@@ -409,7 +409,7 @@ func TestSessionAppsRestore(t *testing.T) {
 		}
 	}
 	e := s.currentEnv().(*execenv.LocalExecutionEnvironment)
-	guide, err := s.skills.Resolve("building-html-apps")
+	guide, err := s.skills.Catalog().Resolve("building-html-apps")
 	if err != nil || !guide.Bundled {
 		t.Fatalf("bundled guide discovery: %v", err)
 	}

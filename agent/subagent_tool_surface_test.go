@@ -271,7 +271,7 @@ func TestRootSystemPromptRetainsProjectDocsAndAvailableAgentsWithoutSkills(t *te
 	)
 	s.delegationAllowance = 1
 	// Zero skills: clear skill entries so data.Skills is empty.
-	s.skills = skill.Catalog{}
+	s.skills.SetDiscovery(skill.Catalog{}, nil)
 
 	data, _ := s.buildPromptData(s.env)
 	if data.IsSubagent {
