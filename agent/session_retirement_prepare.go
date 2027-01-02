@@ -63,13 +63,16 @@ func (jm *jobManager) checkRetirementReady() error {
 // session, cancels work, releases a lease, runs a hook, sweeps scratch or
 // allocates a lane. On any failure the claim is left intact for Abort.
 func (c *RetirementController) Prepare(ctx context.Context, claim *RetirementClaim) (*RetirementPreparation, error) {
-	c.mu.Lock()
-	if !c.validClaimLocked(claim) {
-		c.mu.Unlock()
+	rawRoot, generation, ok := c.ClaimIdentity(claim)
+	if !ok {
 		return nil, ErrRetirementUnavailable
 	}
-	root, generation, tree := claim.root, claim.generation, claim.tree
-	c.mu.Unlock()
+	adapter, ok := rawRoot.(retirementRootAdapter)
+	if !ok || adapter.s == nil {
+		return nil, ErrRetirementUnavailable
+	}
+	root := adapter.s
+	tree := root.delegateController
 
 	var (
 		blockers []RetirementBlocker
@@ -130,12 +133,9 @@ func (c *RetirementController) Prepare(ctx context.Context, claim *RetirementCla
 	// Recheck the controller claim and current root generation, then the exact
 	// tree version/pointers, so a transition that landed during validation is
 	// never laundered into a successful preparation.
-	c.mu.Lock()
-	if !c.validClaimLocked(claim) || c.root != root || c.generation != generation {
-		c.mu.Unlock()
+	if curRoot, curGen, ok := c.ClaimIdentity(claim); !ok || curRoot != rawRoot || curGen != generation {
 		return nil, ErrRetirementUnavailable
 	}
-	c.mu.Unlock()
 	if tree != nil {
 		var reblockers []RetirementBlocker
 		reblockers, _, err = tree.retirementEvidence()

@@ -101,7 +101,7 @@ func TestRetirementDelegateCreatedChildInheritsController(t *testing.T) {
 	if len(children) != 1 {
 		t.Fatalf("children = %d", len(children))
 	}
-	if got := children[0].retirementController.Load(); got != c {
+	if got := children[0].retirementController.Load(); got != c.retirementController {
 		t.Fatalf("child inherited %p, want exact process controller %p", got, c)
 	}
 }
@@ -1600,7 +1600,7 @@ func TestRetirementDelegateDescendantSendAdmittedFirst(t *testing.T) {
 	if err != nil || !bytes.Equal(originalInput, preservedInput) {
 		t.Fatalf("retirement attempt changed original populated send transcript: %v", err)
 	}
-	if tree.residentDelegateRuntime(d.DelegateID) != original || original.retirementController.Load() != c {
+	if tree.residentDelegateRuntime(d.DelegateID) != original || original.retirementController.Load() != c.retirementController {
 		t.Fatal("send replaced runtime or lost inherited controller")
 	}
 	tree.mu.Lock()
@@ -1704,7 +1704,7 @@ func TestRetirementDelegateColdReconstructionAdmittedFirst(t *testing.T) {
 			t.Fatal("cold reconstruction did not finish")
 		}
 	}
-	if exact == old || exact.ID() != d.ChildSessionID || exact.retirementController.Load() != c || tree.residentDelegateRuntime(d.DelegateID) != exact {
+	if exact == old || exact.ID() != d.ChildSessionID || exact.retirementController.Load() != c.retirementController || tree.residentDelegateRuntime(d.DelegateID) != exact {
 		t.Fatal("cold reconstruction lost exact saved identity or inherited controller")
 	}
 	after, err := tree.store.Load()
@@ -1916,28 +1916,20 @@ func TestRetirementDelegateIdleInstallationOwnerBoundary(t *testing.T) {
 	}
 	defer installation.release()
 	install := func(selected *subagent) error { return installation.attach(selected.sess) }
-	for len(c.changed) != 0 {
-		<-c.changed
+	for c.DrainPendingChange() {
 	}
-	c.mu.Lock()
-	before := c.nextLease
-	c.mu.Unlock()
+	before := c.LeaseSequence()
 	tracked, inserted, err := root.subagents.admitReconstructed(candidate, func(selected *subagent) error {
 		if root.subagents.mu.TryLock() {
 			root.subagents.mu.Unlock()
 			t.Error("bind lost atomic manager ownership")
 		}
 		err := install(selected)
-		c.mu.Lock()
-		after := c.nextLease
-		c.mu.Unlock()
-		if before != after {
+		if before != c.LeaseSequence() {
 			t.Error("idle installation acquired retirement admission under manager lock")
 		}
-		select {
-		case <-c.changed:
+		if c.DrainPendingChange() {
 			t.Error("idle installation notified retirement under manager lock")
-		default:
 		}
 		return err
 	})

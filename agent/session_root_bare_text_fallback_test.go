@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
@@ -753,14 +752,10 @@ func TestRootBareTextFallbackHookContextFailureIsNotTerminal(t *testing.T) {
 	s := newSession(t, withSteps(func(llm.Request) llm.Response {
 		return bareTextResponse("Unaccepted draft", llm.FinishReasonStop)
 	}), withStateDir(t.TempDir()))
-	controller, err := NewRetirementController(time.Second, RealRetirementClock())
-	if err != nil {
-		t.Fatal(err)
-	}
-	controller.phase = "retired"
+	controller := newRetiringRetirementController(t)
 	installCommunicateStopHook(s, func() string {
 		// Deny subsequent hook-context admission, not the inbound user turn.
-		s.retirementController.Store(controller)
+		s.retirementController.Store(controller.retirementController)
 		return `{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"Required context"}}`
 	})
 	got, err := s.ProcessInput(tripwireCtx(t), "Question", nil)

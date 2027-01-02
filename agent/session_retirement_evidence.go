@@ -1,9 +1,169 @@
 package agent
 
 import (
+	"errors"
+	"time"
+
+	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/goal"
+	"primeradiant.com/evener/agent/internal/naming"
 	"primeradiant.com/evener/agent/internal/retirement"
 )
+
+// RetirementClock exposes the existing injectable clock boundary to daemon callers.
+type RetirementClock = clock.Clock
+
+// RetirementTimer exposes the existing injectable timer boundary to daemon callers.
+type RetirementTimer = clock.Timer
+
+// RetirementTicker exposes the existing injectable ticker boundary to daemon callers.
+type RetirementTicker = clock.Ticker
+
+// ErrRetirementUnavailable means the process admission fence is closed.
+var ErrRetirementUnavailable = retirement.ErrUnavailable
+
+// RetirementBlocker identifies an obligation that prevents retirement.
+type RetirementBlocker = retirement.Blocker
+
+// RetirementSnapshot describes process retirement, not conversation state.
+type RetirementSnapshot = retirement.Snapshot
+
+// RetirementAttempt records why an automatic retirement attempt did not retire
+// the process.
+type RetirementAttempt = retirement.Attempt
+
+// RetirementClaim is an identity-bound preparing fence owned by its controller.
+type RetirementClaim = retirement.Claim
+
+type retirementController = retirement.Controller
+
+// RetirementController owns the process admission fence and idle timer.
+type RetirementController struct {
+	*retirementController
+}
+
+// NewRetirementController constructs a dormant process admission controller.
+func NewRetirementController(timeout time.Duration, clk RetirementClock) (*RetirementController, error) {
+	c, err := retirement.NewController(timeout, naming.Timeout, clk)
+	if err != nil {
+		return nil, err
+	}
+	return &RetirementController{retirementController: c}, nil
+}
+
+// AttachRoot publishes the current serve root and resets the idle deadline to
+// the configured baseline.
+func (c *RetirementController) AttachRoot(root *Session) error {
+	if root == nil {
+		return errors.New("retirement root is required")
+	}
+	return c.retirementController.AttachRoot(retirementRootAdapter{s: root})
+}
+
+// RealRetirementClock returns the production wall clock for daemon callers
+// (cmd/evener serve) that cannot import the agent-internal clock package.
+func RealRetirementClock() RetirementClock { return clock.Real() }
+
+// retirementRootAdapter implements retirement.Root without adding exported
+// methods referencing internal types to Session. It is a comparable single-pointer
+// value, so equal *Session pointers compare equal as retirement.Root values.
+type retirementRootAdapter struct {
+	s *Session
+}
+
+func (a retirementRootAdapter) AttachRetirementController(c *retirement.Controller) bool {
+	return a.s.retirementController.CompareAndSwap(nil, c) || a.s.retirementController.Load() == c
+}
+
+func (a retirementRootAdapter) NonBlockingRetirementEvidence(includeNaming bool) []RetirementBlocker {
+	if tree := a.s.delegateController; tree != nil {
+		return tree.retirementNonBlockingEvidenceRead(includeNaming)
+	}
+	return a.s.retirementNonBlockingEvidenceWithNaming(includeNaming)
+}
+
+func (a retirementRootAdapter) FenceAndReadRetirementEvidence(claim *RetirementClaim) ([]RetirementBlocker, error) {
+	if tree := a.s.delegateController; tree != nil {
+		if err := tree.setRetirementFence(claim); err != nil {
+			return nil, err
+		}
+		blockers, _, err := tree.retirementEvidence()
+		return blockers, err
+	}
+	return a.s.retirementEvidence()
+}
+
+func (a retirementRootAdapter) ClearRetirementFence(claim *RetirementClaim) {
+	if tree := a.s.delegateController; tree != nil {
+		tree.clearRetirementFence(claim)
+	}
+}
+
+func (a retirementRootAdapter) WakeRunnableInputAfterResidency() {
+	a.s.wakeRunnableInputAfterResidency()
+}
+
+// beginRetirementMutation must be called before any owner lock or first effect.
+// Ordinary sessions have no process controller and preserve their existing path.
+func (s *Session) beginRetirementMutation(category string) (func(), error) {
+	if c := s.retirementController.Load(); c != nil {
+		return c.BeginMutation(s.id, category)
+	}
+	return func() {}, nil
+}
+
+// beginNamingRetirementMutation is beginRetirementMutation for a session namer
+// naming this session, which a manual retire waits for rather than being
+// refused over (RetirementController.TryManualClaim).
+func (s *Session) beginNamingRetirementMutation() (func(), error) {
+	if c := s.retirementController.Load(); c != nil {
+		return c.BeginNamingMutation(s.id)
+	}
+	return func() {}, nil
+}
+
+// retirementInputBlockers is the root-only predicate.
+// The caller has closed admission, but holds no controller or session lock.
+func (s *Session) retirementInputBlockers() []RetirementBlocker {
+	var blockers []RetirementBlocker
+	s.mu.Lock()
+	if s.state == SessionProcessing || s.goal.InTurnLocked() || !s.turnStartedAt.IsZero() {
+		blockers = append(blockers, RetirementBlocker{Category: "turn", SessionID: s.id})
+	}
+	// Tools-only workers consume their own external startup state.
+	if s.inbox.HasQueued() || (!s.cfg.ToolsOnly && s.sessionStartHookStop != "") {
+		blockers = append(blockers, RetirementBlocker{Category: "input", SessionID: s.id})
+	}
+	s.mu.Unlock()
+	s.clientMutationsInitMu.Lock()
+	store := s.clientMutations
+	s.clientMutationsInitMu.Unlock()
+	if store != nil && store.RetirementInputPending() {
+		blockers = append(blockers, RetirementBlocker{Category: "input", SessionID: s.id})
+	}
+	return blockers
+}
+
+// retirementDelegateBlockers checks only this runtime's local obligations.
+// No other lock is taken under the manager mutex: each child guards its own state.
+func (s *Session) retirementDelegateBlockers() []RetirementBlocker {
+	blocked := s.delegateDeliveryResiduePending()
+	if m := s.subagents; m != nil {
+		m.mu.Lock()
+		blocked = blocked || m.children.PendingCount() != 0 || m.children.Closing()
+		subs := m.children.Snapshot()
+		m.mu.Unlock()
+		for _, sub := range subs {
+			sub.mu.Lock()
+			blocked = blocked || sub.running || sub.driving || sub.finalizing
+			sub.mu.Unlock()
+		}
+	}
+	if blocked {
+		return []RetirementBlocker{{Category: "delegate", SessionID: s.id, DelegateID: s.owningDelegateID}}
+	}
+	return nil
+}
 
 // retirementEvidence reads only this Session's owners. The shared delegate
 // controller invokes it once per exact resident, outside its mutex and before
@@ -30,9 +190,7 @@ func (s *Session) retirementEvidence() ([]RetirementBlocker, error) {
 	if s.jobManager != nil {
 		jobs := s.jobManager.retirementObservation(false)
 		local, err := jobs.Evidence(s.id)
-		for _, blocker := range local {
-			blockers = append(blockers, RetirementBlocker(blocker))
-		}
+		blockers = append(blockers, local...)
 		if err != nil {
 			return blockers, err
 		}
@@ -73,9 +231,7 @@ func (s *Session) retirementNonBlockingEvidenceWithNaming(includeNaming bool) []
 	}
 	if s.jobManager != nil {
 		jobs := s.jobManager.retirementObservation(true)
-		for _, blocker := range jobs.NonBlockingEvidence(s.id, includeNaming) {
-			blockers = append(blockers, RetirementBlocker(blocker))
-		}
+		blockers = append(blockers, jobs.NonBlockingEvidence(s.id, includeNaming)...)
 	}
 	return blockers
 }
