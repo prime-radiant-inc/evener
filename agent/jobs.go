@@ -2517,9 +2517,6 @@ var (
 	clampJobBlockTimeout   = jobview.ClampBlockTimeout
 	jobStatusArrayArg      = jobview.StatusArrayArg
 	jobTypeArrayArg        = jobview.TypeArrayArg
-	classifyStopOutcome    = jobview.ClassifyStopOutcome
-	formatJobList          = delegatetree.FormatJobList
-	formatJobStop          = delegatetree.FormatJobStop
 	formatDelegateSend     = delegatetree.FormatDelegateSend
 	validateDelegateLabel  = delegatetree.ValidateLabel
 	decodeDelegateArgs     = delegatetree.DecodeArgs
@@ -2741,23 +2738,8 @@ func enforceJobToolJSONLimits(reg *tool.Registry) {
 	delegatetree.EnforceJobToolJSONLimits(reg)
 }
 
-func projectDelegateListItem(now time.Time, visible delegateVisibleRow, nameMap ...map[string]string) jobListEntry {
-	return delegatetree.ProjectDelegateListItem(now, delegateTreeRowFromSnapshot(visible.snapshot, visible.depth), nameMap...)
-}
-
 func projectDelegateStatus(now time.Time, snapshot delegateSnapshot, nameMap ...map[string]string) delegateStatusResult {
 	return delegatetree.ProjectDelegateStatus(now, delegateTreeRowFromSnapshot(snapshot, 0), nameMap...)
-}
-
-func populateDelegateStopEvidence(stop *jobStopResult, s *Session, delegateID string) {
-	for _, row := range delegateRowsForSession(s, true) {
-		if row.snapshot.id != delegateID {
-			continue
-		}
-		dr := delegateTreeRowFromSnapshot(row.snapshot, row.depth)
-		delegatetree.PopulateDelegateStopEvidence(stop, &dr)
-		return
-	}
 }
 
 func marshalDelegateSendResult(res sendMessageResult, maxChars int, nameMap ...map[string]string) (any, error) {

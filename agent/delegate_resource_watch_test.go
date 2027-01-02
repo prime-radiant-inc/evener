@@ -2928,7 +2928,14 @@ func TestDelegateResourceStop_JobStopProjectsPreservedEvidence(t *testing.T) {
 	cancelDelegateWithRunEvidence(t, c, "dlg_target")
 
 	stop := completedDelegateStopResult("dlg_target", rootDelegateActor("root-session"))
-	populateDelegateStopEvidence(&stop, root, "dlg_target")
+	var targetRow delegatetree.DelegateRow
+	for _, row := range delegateRowsForSession(root, true) {
+		if row.snapshot.id == "dlg_target" {
+			targetRow = delegateTreeRowFromSnapshot(row.snapshot, row.depth)
+			break
+		}
+	}
+	delegatetree.PopulateDelegateStopEvidence(&stop, &targetRow)
 	if stop.ScratchPath != "/abs/scratch/dlg_target" {
 		t.Fatalf("job_stop scratch_path = %q, want the cancelled run's scratch dir", stop.ScratchPath)
 	}
@@ -2940,7 +2947,7 @@ func TestDelegateResourceStop_JobStopProjectsPreservedEvidence(t *testing.T) {
 		t.Fatalf("job_stop resumable = %#v, want true for a still-resumable delegate", stop.Resumable)
 	}
 
-	output := formatJobStop(stop)
+	output := delegatetree.FormatJobStop(stop)
 	for _, want := range []string{
 		"was running",
 		"requested by: root session root-session",
@@ -2976,14 +2983,21 @@ func TestDelegateResourceStop_JobStopReportsClosedResumability(t *testing.T) {
 	}
 
 	stop := completedDelegateStopResult("dlg_target", rootDelegateActor("root-session"))
-	populateDelegateStopEvidence(&stop, root, "dlg_target")
+	var targetRow delegatetree.DelegateRow
+	for _, row := range delegateRowsForSession(root, true) {
+		if row.snapshot.id == "dlg_target" {
+			targetRow = delegateTreeRowFromSnapshot(row.snapshot, row.depth)
+			break
+		}
+	}
+	delegatetree.PopulateDelegateStopEvidence(&stop, &targetRow)
 	if stop.Resumable == nil || *stop.Resumable {
 		t.Fatalf("job_stop resumable = %#v, want false for a closed delegate", stop.Resumable)
 	}
 	if stop.NotResumableReason != "turn_budget_exhausted" {
 		t.Fatalf("job_stop not_resumable_reason = %q, want the recorded close reason", stop.NotResumableReason)
 	}
-	if output := formatJobStop(stop); !strings.Contains(output, "resumable: no (turn_budget_exhausted)") {
+	if output := delegatetree.FormatJobStop(stop); !strings.Contains(output, "resumable: no (turn_budget_exhausted)") {
 		t.Fatalf("job_stop footer %q omits the closed-resumability reason", output)
 	}
 }
@@ -3004,7 +3018,7 @@ func TestDelegateResourceStop_ShellStopFooterCarriesNoDelegateProvenance(t *test
 		Outcome:        "cancelled_by_request",
 	}
 	want := "[shell job_1 · cancelled · cancelled_by_request · stopped_by_parent]"
-	if got := formatJobStop(shell); got != want {
+	if got := delegatetree.FormatJobStop(shell); got != want {
 		t.Fatalf("shell job_stop footer = %q, want %q", got, want)
 	}
 }

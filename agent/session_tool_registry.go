@@ -794,16 +794,8 @@ func jobStatusTool(s *Session, args map[string]any, maxChars int) (any, error) {
 	return delegatetree.ExecJobStatus(jobToolHost{session: s}, args, maxChars)
 }
 
-func delegateStatusTool(s *Session, delegateID string, maxChars int) (any, error) {
-	return delegatetree.ExecJobStatus(jobToolHost{session: s}, map[string]any{"job_id": delegateID}, maxChars)
-}
-
 func jobStopTool(ctx context.Context, s *Session, args map[string]any, maxChars int) (any, error) {
 	return delegatetree.ExecJobStop(ctx, jobToolHost{session: s}, args, maxChars)
-}
-
-func stopDelegate(ctx context.Context, s *Session, delegateID string, maxWaitMS int) (any, error) {
-	return delegatetree.ExecJobStop(ctx, jobToolHost{session: s}, map[string]any{"job_id": delegateID, "max_wait_ms": maxWaitMS}, 0)
 }
 
 type watchToolHost struct {
