@@ -369,14 +369,14 @@ var agentStructureRules = []agentStructureRule{
 	{
 		name:    "totalAgentGoFiles",
 		what:    "Go files under agent/ (excluding testdata)",
-		ceiling: 1878,
+		ceiling: 1579,
 		advice:  "Avoid adding new Go files under agent/ without consolidating existing ones, or raise the ceiling in internal/devtool/repoaudit/agentstructure.go with the reason in the commit.",
 		count:   func(c agentStructureCounts) int { return c.totalAgentGoFiles },
 	},
 	{
 		name:    "rootAgentGoFiles",
 		what:    "Go files directly in agent/",
-		ceiling: 551,
+		ceiling: 240,
 		advice:  "Avoid adding new Go files directly in agent/; consolidate into an existing file or subpackage, or raise the ceiling in internal/devtool/repoaudit/agentstructure.go with the reason in the commit.",
 		count:   func(c agentStructureCounts) int { return c.rootAgentGoFiles },
 	},
@@ -390,7 +390,7 @@ var agentStructureRules = []agentStructureRule{
 	{
 		name:    "sessionMethodCount",
 		what:    "methods on Session or *Session across non-test agent/*.go",
-		ceiling: 1527,
+		ceiling: 1487,
 		advice:  "Avoid growing Session's method surface; move cohesive behavior to a helper or collaborator, or raise the ceiling in internal/devtool/repoaudit/agentstructure.go with the reason in the commit.",
 		count:   func(c agentStructureCounts) int { return c.sessionMethodCount },
 	},
