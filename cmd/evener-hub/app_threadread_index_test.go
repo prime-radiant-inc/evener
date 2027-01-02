@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -12,16 +13,24 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
+	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/appitempaging"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/internal/transcriptindex"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/server"
 )
 
 // seedIndexedPastSession saves a daemonless session whose transcript holds
@@ -1035,5 +1044,1121 @@ func TestEnrichOutputImageNotificationRoutesAUserImage(t *testing.T) {
 	}
 	if want := "/s/" + sessionID + "/images/" + sha; len(updated.Items) != 1 || len(updated.Items[0].Images) != 1 || updated.Items[0].Images[0].URL != want {
 		t.Fatalf("items = %+v, want the user image routed at %s", updated.Items, want)
+	}
+}
+
+// TestColdReadDerivesTotalsWithoutScan pins that the first daemonless read of a
+// session with a current sidecar answers its token total and failed-tool-call
+// count from the index, paying no transcript scan (#4667).
+func TestColdReadDerivesTotalsWithoutScan(t *testing.T) {
+	cfg, params, _ := seedLargePastThread(t, 200)
+
+	original := pastDerivedTotalsScan
+	scanCalls := 0
+	pastDerivedTotalsScan = func(path string, fromEntryOrdinal int) (*appwire.EvenerUsage, int, error) {
+		scanCalls++
+		return original(path, fromEntryOrdinal)
+	}
+	defer func() { pastDerivedTotalsScan = original }()
+
+	pastTranscriptCache = apptranscript.NewTurnCache()
+	response, found, err := pastThreadReadResponse(context.Background(), cfg, params)
+	if err != nil || !found {
+		t.Fatalf("pastThreadReadResponse = %v, %v", err, found)
+	}
+	if scanCalls != 0 {
+		t.Fatalf("cold read scanned the transcript %d time(s); the current sidecar should answer", scanCalls)
+	}
+	if response.Thread.Evener.Usage == nil || response.Thread.Evener.FailedToolCalls == nil {
+		t.Fatalf("cold read did not stamp derived totals: usage=%v failures=%v",
+			response.Thread.Evener.Usage, response.Thread.Evener.FailedToolCalls)
+	}
+}
+
+// TestPastThreadTurnsListDoesNotDeriveIndexedTotals pins that a history page
+// does not read the session's own-span totals from the index: thread/turns/list
+// never returns them, so computing them per page is discarded work that grows
+// with the session's history. The page's fragments must still be the indexed
+// window's.
+func TestPastThreadTurnsListDoesNotDeriveIndexedTotals(t *testing.T) {
+	cfg, entry := seedPastItemPagingThread(t)
+	ctx := context.Background()
+	ref := localAppRef(entry.Row().ID)
+
+	// Obtain the cursor from the public page before asserting on the private
+	// page the turns-list path builds from it.
+	latestList, found, err := pastThreadTurnsList(ctx, cfg, appwire.ThreadTurnsListParams{Ref: ref, ItemLimit: 40})
+	if err != nil || !found {
+		t.Fatalf("latest turns/list = (%+v, %v, %v)", latestList, found, err)
+	}
+	if latestList.NextCursor == "" {
+		t.Fatal("latest turns/list has no older cursor")
+	}
+
+	latest, err := pastEntryPageItems(ctx, entry, appwire.ThreadTurnsListParams{Ref: ref, ItemLimit: 40}, 40)
+	if err != nil {
+		t.Fatalf("latest page: %v", err)
+	}
+	requirePageFragments(t, "latest", latest, 34, 6)
+	if !latest.Candidates[0].HasEarlierItems {
+		t.Fatal("latest page's first fragment does not report earlier items")
+	}
+
+	older, err := pastEntryPageItems(ctx, entry, appwire.ThreadTurnsListParams{Ref: ref, ItemLimit: 40, Cursor: latestList.NextCursor}, 40)
+	if err != nil {
+		t.Fatalf("older cursor page: %v", err)
+	}
+	requirePageFragments(t, "older cursor", older, 7)
+
+	before, err := pastEntryPageItems(ctx, entry, appwire.ThreadTurnsListParams{Ref: ref, ItemLimit: 40, Before: &latest.Candidates[0].Position}, 40)
+	if err != nil {
+		t.Fatalf("before page: %v", err)
+	}
+	requirePageFragments(t, "before", before, 7)
+
+	for name, page := range map[string]pastItemPage{"latest": latest, "older cursor": older, "before": before} {
+		if page.Derived != nil {
+			t.Fatalf("%s page computed discarded session totals", name)
+		}
+	}
+}
+
+// requirePageFragments fails unless page breaks into fragments with exactly the
+// given item counts, in order.
+func requirePageFragments(t *testing.T, name string, page pastItemPage, want ...int) {
+	t.Helper()
+	var got []int
+	for i := 0; i < len(page.Candidates); {
+		turnID := page.Candidates[i].TurnID
+		count := 0
+		for i < len(page.Candidates) && page.Candidates[i].TurnID == turnID {
+			count++
+			i++
+		}
+		got = append(got, count)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("%s page fragments = %v, want %v", name, got, want)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("%s page fragments = %v, want %v", name, got, want)
+	}
+}
+
+// seedMidTurnDivergencePastSession saves a fork-child-shaped session whose
+// DivergenceTurn cuts inside a multi-entry turn, so the index refuses to derive
+// its totals and a totals reader must fall back to the transcript scan. Each
+// turn's entries share a TurnID, as a new-format transcript records them.
+func seedMidTurnDivergencePastSession(t *testing.T) (hubcore.WebConfig, hubcore.PastEntry) {
+	t.Helper()
+	parentUsage := llm.Usage{InputTokens: 9000, OutputTokens: 900, TotalTokens: 9900}
+	childUsage := llm.Usage{InputTokens: 4000, OutputTokens: 400, TotalTokens: 4400}
+	entries := []schema.Turn{
+		execution("turn_fork_0", schema.NewTurn(schema.TurnUserInput, llm.User("inherited question"))),
+		execution("turn_fork_0", schema.Turn{
+			Kind: schema.TurnAssistant, Message: llm.Assistant("inherited answer"), Usage: parentUsage,
+		}),
+		completedExecution("turn_fork_0"),
+		execution("turn_fork_1", schema.NewTurn(schema.TurnUserInput, llm.User("own question"))),
+		execution("turn_fork_1", schema.Turn{
+			Kind: schema.TurnAssistant,
+			Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
+				{Kind: llm.ContentText, Text: "own answer"},
+				{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
+					ID: "call_fork_1", Name: "shell", Arguments: json.RawMessage(`{"argv":["false"]}`),
+				}},
+			}},
+			Usage: childUsage,
+		}),
+		execution("turn_fork_1", schema.Turn{
+			Kind: schema.TurnToolResults,
+			Message: llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{{
+				Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{
+					ToolCallID: "call_fork_1", Name: "shell", Content: "failed", IsError: true,
+				},
+			}}},
+		}),
+		completedExecution("turn_fork_1"),
+	}
+	for i := range 20 {
+		turnID := fmt.Sprintf("turn_fill_%02d", i)
+		entries = append(entries,
+			execution(turnID, schema.NewTurn(schema.TurnUserInput, llm.User("filler"))),
+			execution(turnID, schema.NewTurn(schema.TurnAssistant, llm.Assistant("filler"))),
+		)
+	}
+	// Extra completed turns keep the page over one 40-item window so the guard
+	// has a real older cursor to request. They carry no usage or failures.
+	cfg, entry, _ := seedIndexedPastSession(t, entries...)
+	// A cut at 3 lands inside the inherited turn, whose record spans entries
+	// 1-3, so the index cannot express the suffix.
+	meta, err := entry.MetaFor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.DivergenceTurn = 3
+	meta.ParentSessionID = "02wMz5Txv5aIxgf9yVdd0P"
+	if err := schema.SaveSessionMeta(entry.StateDir, meta); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.Past.Rebuild(); err != nil {
+		t.Fatal(err)
+	}
+	entry, ok := cfg.Past.Find(entry.Row().ID)
+	if !ok {
+		t.Fatal("rebuilt past index did not find the fork fixture")
+	}
+	return cfg, entry
+}
+
+// TestPastThreadTurnsListDoesNotScanFallbackTotals pins that a history page
+// whose index cannot derive session totals does not fall back to the transcript
+// scan either: the page discards the figures. thread/read on the same fixture
+// must still run the fallback and report the fixture's own-span totals.
+//
+// pastDerivedTotalsScan and pastTranscriptCache are package globals, so this
+// test is serial like TestColdReadDerivesTotalsWithoutScan.
+func TestPastThreadTurnsListDoesNotScanFallbackTotals(t *testing.T) {
+	cfg, entry := seedMidTurnDivergencePastSession(t)
+	ctx := context.Background()
+	ref := localAppRef(entry.Row().ID)
+
+	// Prove the fixture actually forces the fallback: the sidecar refuses the
+	// mid-turn cut rather than answering it.
+	path := pastTranscriptPath(entry)
+	index, err := transcriptindex.Open(path, transcriptindex.DirFor(path))
+	if err != nil {
+		t.Fatalf("open fixture index: %v", err)
+	}
+	meta, err := entry.MetaFor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, derivedErr := index.DerivedTotals(meta.DivergenceTurn)
+	if closeErr := index.Close(); closeErr != nil {
+		t.Fatalf("close fixture index: %v", closeErr)
+	}
+	if !errors.Is(derivedErr, transcriptindex.ErrDerivedTotalsUnavailable) {
+		t.Fatalf("fixture index derived totals error = %v, want ErrDerivedTotalsUnavailable", derivedErr)
+	}
+
+	original := pastDerivedTotalsScan
+	scanCalls := 0
+	pastDerivedTotalsScan = func(path string, fromEntryOrdinal int) (*appwire.EvenerUsage, int, error) {
+		scanCalls++
+		return original(path, fromEntryOrdinal)
+	}
+	t.Cleanup(func() { pastDerivedTotalsScan = original })
+	pastTranscriptCache = apptranscript.NewTurnCache()
+
+	latest, found, err := pastThreadTurnsList(ctx, cfg, appwire.ThreadTurnsListParams{Ref: ref, ItemLimit: 40})
+	if err != nil || !found {
+		t.Fatalf("latest turns/list = (%+v, %v, %v)", latest, found, err)
+	}
+	if len(latest.Data) == 0 {
+		t.Fatal("latest turns/list returned no data")
+	}
+	if latest.NextCursor == "" {
+		t.Fatal("latest turns/list has no older cursor")
+	}
+	older, found, err := pastThreadTurnsList(ctx, cfg, appwire.ThreadTurnsListParams{Ref: ref, ItemLimit: 40, Cursor: latest.NextCursor})
+	if err != nil || !found {
+		t.Fatalf("older turns/list = (%+v, %v, %v)", older, found, err)
+	}
+	if len(older.Data) == 0 {
+		t.Fatal("older turns/list returned no data")
+	}
+	if scanCalls != 0 {
+		t.Fatalf("history pages scanned the transcript %d time(s) for totals they discard", scanCalls)
+	}
+
+	// The same fixture's thread/read still owes the totals, so it must scan and
+	// report the child's own span.
+	pastTranscriptCache = apptranscript.NewTurnCache()
+	scanCalls = 0
+	read, found, err := pastThreadReadResponse(ctx, cfg, appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, ItemLimit: 40})
+	if err != nil || !found {
+		t.Fatalf("thread/read = (%+v, %v, %v)", read, found, err)
+	}
+	if scanCalls == 0 {
+		t.Fatal("thread/read did not run the fallback totals scan")
+	}
+	wantUsage := appwire.EvenerUsage{InputTokens: 4000, OutputTokens: 400, TotalTokens: 4400}
+	if read.Thread.Evener.Usage == nil || *read.Thread.Evener.Usage != wantUsage {
+		t.Fatalf("thread/read usage = %+v, want the child's own span %+v", read.Thread.Evener.Usage, wantUsage)
+	}
+	if read.Thread.Evener.FailedToolCalls == nil || *read.Thread.Evener.FailedToolCalls != 1 {
+		t.Fatalf("thread/read failed tool calls = %v, want 1", read.Thread.Evener.FailedToolCalls)
+	}
+}
+
+// seedPastSessionWithUsage writes a real transcript whose assistant entries
+// carry the given per-turn usage, plus a meta without CumulativeUsage, as
+// writeChildWithConfig in agent/internal/conversation/branch/fork.go does.
+// A positive divergenceTurn marks a fork child. Earlier entries belong to the
+// inherited parent prefix. The past index sees only this session.
+//
+// The id is minted rather than passed in: PastIndex.Rebuild drops any session
+// whose id fails identifier.ValidateSessionID (a 22-char base62 UUIDv7 payload)
+// and says nothing about it, so a readable placeholder makes the seeded session
+// invisible to every reader.
+func seedPastSessionWithUsage(t testing.TB, divergenceTurn int, usages []llm.Usage) (hubcore.WebConfig, hubcore.PastEntry) {
+	t.Helper()
+	now := time.Unix(1700000000, 0).UTC()
+	meta := schema.SessionMeta{
+		ProfileID: "anthropic", Model: "claude-opus-4-5",
+		CreatedAt: now, UpdatedAt: now, TurnCount: len(usages),
+		EnvInfo:        schema.EnvironmentInfo{WorkingDir: "/tmp/project"},
+		DivergenceTurn: divergenceTurn,
+	}
+	if divergenceTurn > 0 {
+		meta.ParentSessionID = identifier.MustNewSessionID()
+	}
+	idx, sessionID, _ := seedPastProjectState(t, "project-usage", "", meta, func(stateDir, sessionID string) {
+		w, err := transcript.NewWriter(filepath.Join(stateDir, "sessions", sessionID+".transcript.jsonl"), transcript.Header{
+			SessionID: sessionID, CreatedAt: now, ProfileID: "anthropic", Model: "claude-opus-4-5",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Fixture, not a durability test: batch the writes so seeding does not pay
+		// one fsync per Append (same reason seedBoundedPastThread does).
+		w.SyncInterval = time.Hour
+		for _, u := range usages {
+			// One logical turn per usage: a user input opens the turn and the
+			// assistant reply (carrying the usage) continues it.
+			if _, err := w.Record(schema.Turn{Kind: schema.TurnUserInput, Message: llm.User("in")}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.Record(schema.Turn{Kind: schema.TurnAssistant, Message: llm.Assistant("saved turn"), Usage: u}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		indexPastTranscriptForTest(t, stateDir, sessionID)
+	})
+	entry, ok := idx.Find(sessionID)
+	if !ok {
+		t.Fatalf("past index did not find seeded session %s", sessionID)
+	}
+	return hubcore.WebConfig{Past: idx, Registry: pricingRegistry(t)}, entry
+}
+
+func readSeededThread(t testing.TB, cfg hubcore.WebConfig, entry hubcore.PastEntry) appwire.Thread {
+	t.Helper()
+	thread, ok := requirePastThreadForRead(t, cfg, appwire.ThreadReadParams{Ref: "local:" + entry.Row().ID})
+	if !ok {
+		t.Fatalf("past thread %s not found", entry.Row().ID)
+	}
+	return thread
+}
+
+// A fork child's meta carries no CumulativeUsage. The read path sums the
+// session's own span of the full transcript, independent of the client window.
+func TestPastThreadRead_DerivesSessionUsageFromFullTranscriptWhenMetaHasNone(t *testing.T) {
+	cfg, entry := seedPastSessionWithUsage(t, 0, []llm.Usage{
+		{InputTokens: 1000, OutputTokens: 100, TotalTokens: 1100},
+		{InputTokens: 2000, OutputTokens: 200, TotalTokens: 2200},
+		{InputTokens: 3000, OutputTokens: 300, TotalTokens: 3300},
+	})
+
+	thread := readSeededThread(t, cfg, entry)
+
+	if thread.Evener.Usage == nil {
+		t.Fatalf("thread.Evener.Usage = nil; want the full-transcript sum, not an empty total")
+	}
+	want := appwire.EvenerUsage{InputTokens: 6000, OutputTokens: 600, TotalTokens: 6600}
+	if got := *thread.Evener.Usage; got != want {
+		t.Fatalf("thread.Evener.Usage = %+v, want %+v", got, want)
+	}
+	if !strings.HasPrefix(thread.Evener.Cost, "~$") {
+		t.Fatalf("thread.Evener.Cost = %q, want a ~$ estimate derived from the recovered total", thread.Evener.Cost)
+	}
+}
+
+// A fork's tokens are not the parent's. The child transcript OPENS with a
+// verbatim copy of the parent's prefix, so summing the whole file would charge
+// the child for spend it never made. Only the post-divergence span counts.
+func TestPastThreadRead_ForkUsageExcludesTheInheritedParentPrefix(t *testing.T) {
+	// Each usage is one logical turn of two entries (user + assistant), so
+	// the parent's two usages occupy entries 1-4 and the child's own history
+	// starts at entry 5.
+	cfg, entry := seedPastSessionWithUsage(t, 5, []llm.Usage{
+		{InputTokens: 1000, OutputTokens: 100, TotalTokens: 1100}, // parent's
+		{InputTokens: 2000, OutputTokens: 200, TotalTokens: 2200}, // parent's
+		{InputTokens: 4000, OutputTokens: 400, TotalTokens: 4400}, // the child's own
+		{InputTokens: 5000, OutputTokens: 500, TotalTokens: 5500}, // the child's own
+	})
+
+	thread := readSeededThread(t, cfg, entry)
+
+	if thread.Evener.Usage == nil {
+		t.Fatalf("thread.Evener.Usage = nil, want the child's own post-divergence total")
+	}
+	want := appwire.EvenerUsage{InputTokens: 9000, OutputTokens: 900, TotalTokens: 9900}
+	if got := *thread.Evener.Usage; got != want {
+		t.Fatalf("thread.Evener.Usage = %+v, want %+v (the parent's 3000/300 prefix must not be counted)", got, want)
+	}
+}
+
+// A meta that DOES carry CumulativeUsage is authoritative: it is the daemon's
+// own running total, and re-deriving would risk a second, disagreeing figure.
+// Proven with a transcript whose per-turn sum deliberately differs.
+func TestPastThreadRead_PersistedCumulativeUsageWinsOverTheDerivedSum(t *testing.T) {
+	cfg, entry := seedPastSessionWithUsage(t, 0, []llm.Usage{
+		{InputTokens: 1000, OutputTokens: 100, TotalTokens: 1100},
+	})
+	meta, err := entry.MetaFor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.CumulativeUsage = schema.CumulativeUsage{InputTokens: 7777, OutputTokens: 777, TotalTokens: 8554}
+	if err := schema.SaveSessionMeta(entry.StateDir, meta); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.Past.Rebuild(); err != nil {
+		t.Fatal(err)
+	}
+
+	thread := readSeededThread(t, cfg, entry)
+
+	if thread.Evener.Usage == nil || thread.Evener.Usage.InputTokens != 7777 {
+		t.Fatalf("thread.Evener.Usage = %+v, want the persisted 7777 total, not the derived 1000", thread.Evener.Usage)
+	}
+}
+
+// An aside fork holds only the inherited prefix until someone opens and runs it.
+// It has spent nothing, and the honest report for "nothing measured" is an
+// ABSENT total — never a zero that renders as a real "↑0 ↓0" or a "~$0.00".
+func TestPastThreadRead_UnopenedForkReportsAbsentUsageNotZero(t *testing.T) {
+	cfg, entry := seedPastSessionWithUsage(t, 5, []llm.Usage{
+		{InputTokens: 1000, OutputTokens: 100, TotalTokens: 1100},
+		{InputTokens: 2000, OutputTokens: 200, TotalTokens: 2200},
+	})
+
+	thread := readSeededThread(t, cfg, entry)
+
+	if thread.Evener.Usage != nil {
+		t.Fatalf("thread.Evener.Usage = %+v, want nil (an unopened fork has spent nothing)", thread.Evener.Usage)
+	}
+	if thread.Evener.Cost != "" {
+		t.Fatalf("thread.Evener.Cost = %q, want \"\" (no total means no cost, never ~$0.00)", thread.Evener.Cost)
+	}
+}
+
+// A legacy format_version 1 transcript must leave the total ABSENT and still
+// project the rest of the thread. Reporting "unknown" is honest; guessing is
+// not, and a missing token total is no reason to fail the whole read. This is
+// the bulk of a real state dir: 1580 of 1592 transcripts on the author's
+// machine are still v1.
+func TestPastThreadRead_LegacyTranscriptLeavesUsageAbsentWithoutFailing(t *testing.T) {
+	cfg, entry := seedPastSessionWithUsage(t, 0, []llm.Usage{
+		{InputTokens: 1000, OutputTokens: 100, TotalTokens: 1100},
+	})
+	path := filepath.Join(entry.StateDir, "sessions", entry.Row().ID+".transcript.jsonl")
+	if err := os.WriteFile(path, []byte(`{"kind":"header","format_version":1}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	thread := readSeededThread(t, cfg, entry)
+
+	if thread.Evener.Usage != nil || thread.Evener.Cost != "" {
+		t.Fatalf("legacy-transcript thread usage=%+v cost=%q, want both absent", thread.Evener.Usage, thread.Evener.Cost)
+	}
+	if thread.ID != entry.Row().ID {
+		t.Fatalf("thread.ID = %q, want the rest of the projection intact", thread.ID)
+	}
+}
+
+// A session whose transcript is gone (the meta survives, the file does not)
+// reports absent rather than erroring the read.
+func TestPastThreadRead_MissingTranscriptLeavesUsageAbsentWithoutFailing(t *testing.T) {
+	cfg, entry := seedPastSessionWithUsage(t, 0, []llm.Usage{
+		{InputTokens: 1000, OutputTokens: 100, TotalTokens: 1100},
+	})
+	if err := os.Remove(filepath.Join(entry.StateDir, "sessions", entry.Row().ID+".transcript.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+
+	thread := readSeededThread(t, cfg, entry)
+
+	if thread.Evener.Usage != nil || thread.Evener.Cost != "" {
+		t.Fatalf("no-transcript thread usage=%+v cost=%q, want both absent", thread.Evener.Usage, thread.Evener.Cost)
+	}
+}
+
+// THE POINT of doing this server-side. The derived total covers the WHOLE
+// transcript, so it must not change with the window thread/read returns. This is
+// exactly the difference between the server's honest full-session figure and the
+// client's "tokens (loaded turns)" fallback.
+func TestPastThreadRead_DerivedUsageIsIndependentOfTheTurnWindow(t *testing.T) {
+	usages := make([]llm.Usage, 60)
+	for i := range usages {
+		usages[i] = llm.Usage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110}
+	}
+	cfg, entry := seedPastSessionWithUsage(t, 0, usages)
+
+	windowed, ok := requirePastThreadReadResponse(t, cfg, appwire.ThreadReadParams{
+		Ref: "local:" + entry.Row().ID, IncludeTurns: true, ItemLimit: 10,
+	})
+	if !ok {
+		t.Fatal("past thread not found")
+	}
+	if windowed.OlderCursor == "" {
+		t.Fatalf("expected a truncated window (OlderCursor set) over 60 turns; got %d turns uncut", len(windowed.Thread.Turns))
+	}
+	if windowed.Thread.Evener.Usage == nil {
+		t.Fatalf("windowed read thread.Evener.Usage = nil, want the full-transcript total")
+	}
+	want := appwire.EvenerUsage{InputTokens: 6000, OutputTokens: 600, TotalTokens: 6600}
+	if got := *windowed.Thread.Evener.Usage; got != want {
+		t.Fatalf("windowed read usage = %+v, want the full %+v (a window must not shrink the session total)", got, want)
+	}
+}
+
+// The per-entry list sweep must NOT pay a transcript scan per session: on a real
+// state dir that is a read of every transcript there (~1s measured over 1592).
+// pastEntryThread is the sweep's projector, so it stays on the persisted field
+// alone, and an absent total there is the honest cost of that bound.
+func TestPastEntryThread_DoesNotDeriveUsageOnTheListSweepPath(t *testing.T) {
+	cfg, entry := seedPastSessionWithUsage(t, 0, []llm.Usage{
+		{InputTokens: 1000, OutputTokens: 100, TotalTokens: 1100},
+	})
+
+	thread := requirePastEntryThread(t, cfg, entry, false)
+
+	if thread.Evener.Usage != nil {
+		t.Fatalf("pastEntryThread usage = %+v, want nil; the sweep projector must not scan transcripts", thread.Evener.Usage)
+	}
+}
+
+func TestSavedThreadReadExactWindowPreservesEmptyCheckpointTurn(t *testing.T) {
+	const id = "02wMz5Txv5aIxgf9yVdd0P"
+	root := t.TempDir()
+	state := filepath.Join(root, "projects", "project-empty-checkpoint-0000000000")
+	checkpoint := schema.Turn{
+		Format: schema.TurnFormatIdentity, TurnID: "turn_empty", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnCheckpoint,
+	}
+	seedPastJournal(t, state, id, "", schema.SessionMeta{}, checkpoint)
+	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+
+	response, ok, err := pastThreadReadResponse(t.Context(), hubcore.WebConfig{Past: past}, appwire.ThreadReadParams{
+		Ref: "local:" + id, IncludeTurns: true, TurnWindow: &appwire.ThreadTurnWindow{Turn: "turn_empty"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		t.Fatal("saved session was not found")
+	}
+	if len(response.Thread.Turns) != 1 {
+		t.Fatalf("turns = %+v, want one selected turn shell", response.Thread.Turns)
+	}
+	if turn := response.Thread.Turns[0]; turn.ID != "turn_empty" || len(turn.Items) != 0 {
+		t.Fatalf("selected turn = %+v, want empty turn_empty shell", turn)
+	}
+}
+
+func TestFlagDaySavedReadDefaultsToBoundedItems(t *testing.T) {
+	cfg, seeded := seedBoundedPastThread(t)
+	params := appwire.ThreadReadParams{
+		Ref: seeded.Ref, IncludeTurns: true,
+	}
+	response, found := requirePastThreadReadResponse(t, cfg, params)
+	if !found {
+		t.Fatal("default saved item read did not find seeded thread")
+	}
+
+	itemCount := 0
+	for _, turn := range response.Thread.Turns {
+		itemCount += len(turn.Items)
+	}
+	if itemCount > appwire.TranscriptItemPageLimit {
+		t.Fatalf("default saved read returned %d items, want at most %d", itemCount, appwire.TranscriptItemPageLimit)
+	}
+	if response.OlderCursor == "" {
+		t.Fatal("default saved item read omitted opaque older cursor for truncated history")
+	}
+	for turnIndex, turn := range response.Thread.Turns {
+		for itemIndex, item := range turn.Items {
+			if item.Position == nil {
+				t.Fatalf("default saved item turn %d item %d has no position", turnIndex, itemIndex)
+			}
+			if item.TranscriptKey == "" {
+				t.Fatalf("default saved item turn %d item %d has no transcript key", turnIndex, itemIndex)
+			}
+		}
+	}
+}
+
+// TestPastThreadReadsNameAReservedTurnAcrossItemPages pins the turn identity
+// a saved session answers with across the bounded read and continuation.
+//
+// The turn at stake carries a persisted reserved id (appwire.ClientMutationTurnID,
+// kata rk09), which lives outside the entry-index namespace by design.
+func TestPastThreadReadsNameAReservedTurnAcrossItemPages(t *testing.T) {
+	cfg, ref, reserved := seedPastThreadWithReservedTurnID(t)
+
+	full, ok := requirePastThreadForRead(t, cfg, appwire.ThreadReadParams{Ref: ref, IncludeTurns: true})
+	if !ok {
+		t.Fatal("past thread not found")
+	}
+	// Four user+assistant exchanges are four logical turns; the last one
+	// carries the reserved id its client-authored user input persisted.
+	fullIDs := threadTurnIDs(full.Turns)
+	if len(fullIDs) != 4 || fullIDs[3] != reserved {
+		t.Fatalf("full read turn IDs = %v, want the persisted %q at the last logical turn", fullIDs, reserved)
+	}
+
+	windowed, ok := requirePastThreadReadResponse(t, cfg, appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, ItemLimit: 3})
+	if !ok {
+		t.Fatal("past thread not found")
+	}
+	if len(flattenTestItems(windowed.Thread.Turns)) != 3 || windowed.OlderCursor == "" {
+		t.Fatalf("item thread/read = %d items (cursor %q), want 3 items and continuation", len(flattenTestItems(windowed.Thread.Turns)), windowed.OlderCursor)
+	}
+
+	page, ok := requirePastThreadTurnsList(t, cfg, appwire.ThreadTurnsListParams{Ref: ref, Cursor: windowed.OlderCursor, ItemLimit: 3})
+	if !ok {
+		t.Fatal("past thread not found")
+	}
+	if len(flattenTestItems(page.Data)) != 3 {
+		t.Fatalf("thread/turns/list = %d items, want 3", len(flattenTestItems(page.Data)))
+	}
+}
+
+func threadTurnIDs(turns []appwire.Turn) []string {
+	ids := make([]string, len(turns))
+	for i := range turns {
+		ids[i] = turns[i].ID
+	}
+	return ids
+}
+
+// seedPastThreadWithReservedTurnID writes a dormant local session whose fourth
+// user input was a client-authored reply, so its turn carries the reserved id
+// the daemon persisted for it.
+func seedPastThreadWithReservedTurnID(t *testing.T) (hubcore.WebConfig, string, string) {
+	t.Helper()
+	now := time.Unix(1700000000, 0).UTC()
+	reserved := appwire.ClientMutationTurnID(2)
+	meta := schema.SessionMeta{
+		ProfileID: "openai", Model: "gpt-5", TurnCount: 8,
+		EnvInfo: schema.EnvironmentInfo{WorkingDir: "/tmp/project"}, CreatedAt: now, UpdatedAt: now,
+	}
+	entries := make([]schema.Turn, 0, 8)
+	for i := range 4 {
+		user := schema.NewTurn(schema.TurnUserInput, llm.User("in"))
+		if i == 3 {
+			user.ClientMutationID = "reply-1"
+			user.StableTurnID = reserved
+		}
+		entries = append(entries, user, schema.NewTurn(schema.TurnAssistant, llm.Assistant("out")))
+	}
+	idx, sessionID, _ := seedPastProjectState(t, "project-reserved", "02wMz5Txv47YP64RR3B9YJ", meta, func(stateDir, sessionID string) {
+		seedPastJournal(t, stateDir, sessionID, "", meta, entries...)
+	})
+	return hubcore.WebConfig{Past: idx}, "local:" + sessionID, reserved
+}
+
+// TestPastThreadReadQuarantinesOneUnknownTurnField pins what a daemonless
+// read does with a record this binary does not fully understand — the shape
+// an older evener-hub sees once a newer evener CLI has added a schema.Turn
+// field. transcript.DecodeEntry still rejects the record
+// (DisallowUnknownFields), but the transcript index quarantines it: it
+// projects as one visible "unreadable entry" item naming why, and the rest of
+// the session's history stays readable. A single entry that deterministically
+// fails to project is quarantined; the failed-history state is only for
+// rebuild and infrastructure failures (the transcript read model's final
+// contract decision 6).
+func TestPastThreadReadQuarantinesOneUnknownTurnField(t *testing.T) {
+	cfg, params := seedBoundedPastThread(t)
+	entry, ok := pastEntryForRead(cfg, params)
+	if !ok {
+		t.Fatal("past thread not found")
+	}
+	path := filepath.Join(entry.StateDir, "sessions", entry.Row().ID+".transcript.jsonl")
+	appendUnknownTurnField(t, path)
+
+	resp, found := requirePastThreadReadResponse(t, cfg, params)
+	if !found {
+		t.Fatal("past thread/read did not find the session")
+	}
+	items := flattenTestItems(resp.Thread.Turns)
+	if len(items) < 2 {
+		t.Fatalf("past thread/read items = %d, want the saved history before the unreadable entry", len(items))
+	}
+	last := items[len(items)-1]
+	if !strings.Contains(last.Text, "future_field_an_old_binary_lacks") {
+		t.Fatalf("last item = %+v, want the unreadable entry naming the unknown field", last)
+	}
+	if items[len(items)-2].CallID != "call_img" {
+		t.Fatalf("item before the unreadable entry = %+v, want the saved screenshot call", items[len(items)-2])
+	}
+
+	page, found := requirePastThreadTurnsList(t, cfg, appwire.ThreadTurnsListParams{Ref: params.Ref, ItemLimit: 1})
+	if !found {
+		t.Fatal("past thread/turns/list did not find the session")
+	}
+	if pageItems := flattenTestItems(page.Data); len(pageItems) != 1 || !strings.Contains(pageItems[0].Text, "future_field_an_old_binary_lacks") {
+		t.Fatalf("past thread/turns/list items = %+v, want the unreadable entry", pageItems)
+	}
+}
+
+// appendUnknownTurnField appends one more, otherwise well-formed, transcript
+// entry whose nested turn object carries a field no schema.Turn in this
+// build declares — the exact shape a transcript written by a newer evener
+// binary presents to an older one.
+func appendUnknownTurnField(t *testing.T, path string) {
+	t.Helper()
+	line := `{"kind":"entry","seq":200,"turn":{"kind":"ASSISTANT","message":{"role":"assistant","content":[{"kind":"text","text":"hi"}]},"future_field_an_old_binary_lacks":"x"}}` + "\n"
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close() //nolint:errcheck // test cleanup; write error already caught below
+	if _, err := f.WriteString(line); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type taskAggregateScriptedAdapter struct{}
+
+func (taskAggregateScriptedAdapter) Name() string { return "openai" }
+
+func (taskAggregateScriptedAdapter) Complete(context.Context, llm.Request) (llm.Response, error) {
+	return llm.Response{Message: llm.Assistant("done")}, nil
+}
+
+func (taskAggregateScriptedAdapter) Stream(context.Context, llm.Request) (llm.Stream, error) {
+	return nil, llm.ErrStreamUnsupported
+}
+
+func TestPastThreadReadProjectsPersistedTaskAggregate(t *testing.T) {
+	cfg, sessionID, stateDir := seedPastSessionWithTasks(t, []task.TaskInput{
+		{Type: task.TaskTypeImplement, Description: "one", Prompt: "one"},
+		{Type: task.TaskTypeVerify, Description: "two", Prompt: "two"},
+	})
+	store := task.NewTaskStore(stateDir, sessionID)
+	if err := store.Load(); err != nil {
+		t.Fatalf("load persisted tasks: %v", err)
+	}
+	if _, err := store.Update([]task.TaskUpdate{{ID: 1, Status: task.TaskDone}}); err != nil {
+		t.Fatalf("complete persisted task: %v", err)
+	}
+
+	thread, ok, err := pastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + sessionID})
+	if err != nil || !ok {
+		t.Fatalf("pastThreadForRead: thread=%+v found=%v err=%v", thread, ok, err)
+	}
+	want := &appwire.TaskAggregate{Total: 2, Done: 1, Remaining: 1}
+	if thread.Evener.Tasks == nil || *thread.Evener.Tasks != *want {
+		t.Fatalf("persisted task aggregate=%+v, want %+v", thread.Evener.Tasks, want)
+	}
+}
+
+func TestPastThreadReadProjectsFirstInProgressTask(t *testing.T) {
+	cfg, sessionID, stateDir := seedPastSessionWithTasks(t, []task.TaskInput{
+		{Type: task.TaskTypeImplement, Description: "first current", Prompt: "one"},
+		{Type: task.TaskTypeVerify, Description: "second current", Prompt: "two"},
+	})
+	store := task.NewTaskStore(stateDir, sessionID)
+	if err := store.Load(); err != nil {
+		t.Fatalf("load persisted tasks: %v", err)
+	}
+	items := store.View()
+	for i := range items {
+		items[i].Status = task.TaskInProgress
+	}
+	data, err := json.Marshal(items)
+	if err != nil {
+		t.Fatalf("marshal persisted tasks: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "tasks", sessionID+".json"), data, 0o644); err != nil {
+		t.Fatalf("write persisted tasks: %v", err)
+	}
+
+	thread, ok, err := pastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + sessionID})
+	if err != nil || !ok {
+		t.Fatalf("pastThreadForRead: found=%v err=%v", ok, err)
+	}
+	if thread.Evener.Tasks == nil || thread.Evener.Tasks.Current == nil || thread.Evener.Tasks.Current.ID != 1 || thread.Evener.Tasks.Current.Description != "first current" {
+		t.Fatalf("persisted current task = %+v, want first in-progress task", thread.Evener.Tasks)
+	}
+}
+
+func TestPastThreadReadProjectsPersistedGoal(t *testing.T) {
+	cfg, sessionID, _ := seedPastSessionWithTasks(t, nil)
+	entry, ok := cfg.Past.Find(sessionID)
+	if !ok {
+		t.Fatal("past entry not found")
+	}
+	updatePastDetail(t, entry, func(meta *schema.SessionMeta) {
+		meta.Goal = &schema.GoalSnapshot{Objective: "past goal objective", Status: "active", Iterations: 2}
+	})
+
+	thread, err := pastEntryThread(context.Background(), cfg, entry, pastThreadMeta(t, entry), false)
+	if err != nil {
+		t.Fatalf("pastEntryThread: %v", err)
+	}
+	if thread.Evener.Goal == nil || thread.Evener.Goal.Objective != "past goal objective" || thread.Evener.Goal.Status != "active" || thread.Evener.Goal.Iterations != 2 {
+		t.Fatalf("persisted goal = %+v, want objective/status/iterations", thread.Evener.Goal)
+	}
+}
+
+func TestPastThreadReadTaskAggregatePreservesAbsentAndZero(t *testing.T) {
+	t.Run("missing task file is unknown", func(t *testing.T) {
+		cfg, sessionID, _ := seedPastSessionWithTasks(t, nil)
+		thread, ok, err := pastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + sessionID})
+		if err != nil || !ok {
+			t.Fatalf("pastThreadForRead: found=%v err=%v", ok, err)
+		}
+		if thread.Evener.Tasks != nil {
+			t.Fatalf("missing task aggregate=%+v, want nil", thread.Evener.Tasks)
+		}
+	})
+
+	t.Run("present empty task file is zero", func(t *testing.T) {
+		cfg, sessionID, _ := seedPastSessionWithTasks(t, []task.TaskInput{})
+		thread, ok, err := pastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + sessionID})
+		if err != nil || !ok {
+			t.Fatalf("pastThreadForRead: found=%v err=%v", ok, err)
+		}
+		if thread.Evener.Tasks == nil || thread.Evener.Tasks.Total != 0 || thread.Evener.Tasks.Done != 0 {
+			t.Fatalf("empty-file task aggregate=%+v, want present zero", thread.Evener.Tasks)
+		}
+	})
+}
+
+func TestTaskAggregateMalformedPersistedStoreMatchesLiveAndColdUnknown(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "projects", "project-live-0000000000")
+	workDir := t.TempDir()
+	client := llm.NewClient()
+	client.Register(taskAggregateScriptedAdapter{})
+	profile := provider.NewOpenAIProfile("gpt-5.2")
+	environment := execenv.NewLocalExecutionEnvironment(workDir)
+	sess, err := agent.NewSession(client, profile, environment, agent.SessionConfig{
+		StateDir: stateDir,
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(func() { sess.Close() })
+
+	tasksPath := filepath.Join(stateDir, "tasks", sess.ID()+".json")
+	meta := sess.Meta()
+	sess.Close()
+	if err := os.MkdirAll(filepath.Dir(tasksPath), 0o755); err != nil {
+		t.Fatalf("mkdir task store: %v", err)
+	}
+	if err := os.WriteFile(tasksPath, []byte("{malformed task JSON"), 0o644); err != nil {
+		t.Fatalf("write malformed task store: %v", err)
+	}
+	sess, err = agent.RestoreSessionFromMetaWithConfig(client, profile, environment, meta, agent.RestoreSessionConfig{StateDir: stateDir})
+	if err != nil {
+		t.Fatalf("restore session with malformed task store: %v", err)
+	}
+	if _, err := sess.TasksWithError(); err == nil {
+		t.Fatal("malformed task store load unexpectedly succeeded")
+	}
+
+	// This is the same live producer shape wired by cmd/evener/serve.go. A load
+	// failure is unavailable aggregate data, while a valid empty View remains a
+	// present zero aggregate.
+	live := server.NewServer(server.ServerConfig{})
+	setAppIdentity(t, live, "local", sess.ID())
+	seedDaemonStatus(live, server.StatusInfo{SessionID: sess.ID(), State: "idle", Model: sess.Profile().Model(), Profile: sess.Profile().ID(), WorkingDir: workDir})
+	live.SetThreadEnvelopeSource(sessionTaskEnvelopeSource{sess: sess})
+	live.RefreshThreadEnvelope()
+	conn := live.AppServer().NewConnection("test")
+	conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
+	response := conn.HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(2), appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: "local:" + sess.ID()}))
+	liveRead, ok := response.Response.Result.(appwire.ThreadReadResponse)
+	if !ok {
+		t.Fatalf("live thread/read result=%T", response.Response.Result)
+	}
+
+	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+	coldRead, found, err := pastThreadForRead(context.Background(), hubcore.WebConfig{Past: past}, appwire.ThreadReadParams{Ref: "local:" + sess.ID()})
+	if err != nil || !found {
+		t.Fatalf("cold thread/read: found=%v err=%v", found, err)
+	}
+	if liveRead.Thread.Evener.Tasks != nil {
+		t.Fatalf("live malformed task aggregate=%+v, want unknown", liveRead.Thread.Evener.Tasks)
+	}
+	if coldRead.Evener.Tasks != nil {
+		t.Fatalf("cold malformed task aggregate=%+v, want unknown", coldRead.Evener.Tasks)
+	}
+}
+
+// sessionTaskEnvelopeSource mirrors cmd/evener/serve.go's live envelope source for
+// the one facet this test asserts on. Everything else reports the zero value a
+// daemon with nothing to say reports.
+type sessionTaskEnvelopeSource struct{ sess *agent.Session }
+
+func (s sessionTaskEnvelopeSource) LatestExecutionTurnID() string {
+	return s.sess.LatestExecutionTurnID()
+}
+
+func (s sessionTaskEnvelopeSource) ContextStatus() (server.ContextMetrics, float64) {
+	return server.ContextMetrics{}, 0
+}
+func (s sessionTaskEnvelopeSource) DetailedStatus() server.DetailedStatus {
+	return server.DetailedStatus{}
+}
+func (s sessionTaskEnvelopeSource) SessionMeta() schema.SessionMeta { return schema.SessionMeta{} }
+func (s sessionTaskEnvelopeSource) FailedToolCalls() (int, bool)    { return 0, false }
+func (s sessionTaskEnvelopeSource) ReasoningInfo() (string, []string, bool, string) {
+	return "", nil, false, ""
+}
+func (s sessionTaskEnvelopeSource) VisionModel() string { return "" }
+func (s sessionTaskEnvelopeSource) WorkMetrics() (int64, *appwire.EvenerUsage, int64) {
+	return 0, nil, 0
+}
+func (s sessionTaskEnvelopeSource) PendingEscalations() []appwire.SandboxEscalationRequested {
+	return nil
+}
+func (s sessionTaskEnvelopeSource) PendingAskSnapshot() (*appwire.PendingQuestion, *appwire.PendingAskState) {
+	return nil, nil
+}
+
+func (s sessionTaskEnvelopeSource) AwaitingAnswerState() (bool, string) {
+	return s.sess.AwaitingAnswerState()
+}
+func (s sessionTaskEnvelopeSource) RestingFailure() *appwire.ThreadFailure {
+	return nil
+}
+func (s sessionTaskEnvelopeSource) ClientMutationProjectionSnapshot() (appwire.QueueState, []appwire.PendingMutation, uint64) {
+	return appwire.QueueState{}, nil, 0
+}
+
+// TaskAggregate is the shape wired by cmd/evener/serve.go: a load failure is
+// unavailable task state (nil), never an authoritative empty list.
+func (s sessionTaskEnvelopeSource) TaskAggregate() *appwire.TaskAggregate {
+	tasks, err := s.sess.TasksWithError()
+	if err != nil {
+		return nil
+	}
+	summary := task.Summarize(tasks)
+	aggregate := &appwire.TaskAggregate{Total: summary.Total, Done: summary.Done}
+	if summary.Current != nil {
+		aggregate.Current = &appwire.TaskSummary{ID: summary.Current.ID, Description: summary.Current.Description}
+	}
+	return aggregate
+}
+
+// TestPastThreadReadProjectsPersistedAgentNotesAndURLs mirrors
+// TestPastThreadReadProjectsPersistedGoal (app_threadread_tasks_test.go):
+// stored human/agent notes and the URL list project into the past thread
+// snapshot; an empty stored state reads as absent, never invented.
+func TestPastThreadReadProjectsPersistedAgentNotesAndURLs(t *testing.T) {
+	cfg, sessionID, _ := seedPastSessionWithTasks(t, nil)
+	entry, ok := cfg.Past.Find(sessionID)
+	if !ok {
+		t.Fatal("past entry not found")
+	}
+	updatePastDetail(t, entry, func(meta *schema.SessionMeta) {
+		meta.HumanNote = "human hello"
+		meta.AgentNote = "agent hello"
+		meta.SessionURLs = []schema.SessionURL{
+			{ID: "u1", URL: "https://x.test/y", Label: "x", AddedBy: "agent", AddedAt: 7},
+		}
+	})
+
+	thread, err := pastEntryThread(context.Background(), cfg, entry, pastThreadMeta(t, entry), false)
+	if err != nil {
+		t.Fatalf("pastEntryThread: %v", err)
+	}
+	// Metadata is only a human-note projection, never a cutover import source.
+	if thread.Evener.HumanNote != "" || thread.Evener.AgentNote != "agent hello" {
+		t.Fatalf("persisted notes = %q/%q, want empty/agent hello", thread.Evener.HumanNote, thread.Evener.AgentNote)
+	}
+	if len(thread.Evener.SessionURLs) != 1 {
+		t.Fatalf("persisted urls = %+v, want one entry", thread.Evener.SessionURLs)
+	}
+	got := thread.Evener.SessionURLs[0]
+	if got.ID != "u1" || got.URL != "https://x.test/y" || got.Label != "x" || got.AddedBy != "agent" || got.AddedAt != 7 {
+		t.Fatalf("persisted url = %+v, want u1/https://x.test/y/x/agent/7", got)
+	}
+	if !thread.Evener.Capabilities.SharedNotes {
+		t.Fatal("past thread capabilities miss SharedNotes")
+	}
+	// The projection must not alias the stored meta: mutating the served
+	// snapshot must leave the past index's SessionMeta unchanged.
+	thread.Evener.SessionURLs[0].URL = "mutated"
+	stored, err := entry.MetaFor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.SessionURLs[0].URL != "https://x.test/y" {
+		t.Fatal("past notes projection aliases stored meta")
+	}
+}
+
+// TestPastThreadForListToleratesCorruptMutationJournal guards the roster path:
+// pastEntryThreadForList runs once per past entry and every sibling per-entry
+// read in it degrades instead of aborting, but the canonical human-note read
+// used to hard-fail on any error. One session with an undecodable
+// mutations/<id>.json must therefore read as "no canonical note" (and keep its
+// other metadata) rather than failing the entire session list.
+func TestPastThreadForListToleratesCorruptMutationJournal(t *testing.T) {
+	cfg, sessionID, stateDir := seedPastSessionWithTasks(t, nil)
+	entry, ok := cfg.Past.Find(sessionID)
+	if !ok {
+		t.Fatal("past entry not found")
+	}
+	updatePastDetail(t, entry, func(meta *schema.SessionMeta) { meta.AgentNote = "agent hello" })
+	journal := filepath.Join(stateDir, "mutations", sessionID+".json")
+	if err := os.MkdirAll(filepath.Dir(journal), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(journal, []byte("{ this is not a decodable snapshot"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	thread, err := pastEntryThreadForList(context.Background(), cfg, entry)
+	if err != nil {
+		t.Fatalf("pastEntryThreadForList with a corrupt journal: %v", err)
+	}
+	if thread.Evener.HumanNote != "" {
+		t.Fatalf("corrupt journal invented human note %q", thread.Evener.HumanNote)
+	}
+	if thread.Evener.AgentNote != "agent hello" {
+		t.Fatalf("entry metadata dropped: agent note = %q", thread.Evener.AgentNote)
+	}
+}
+
+// TestPastThreadForListReadsNoteFromStrictRejectedSnapshot pins the roster's
+// use of the lightweight projection read: a well-formed document the strict
+// authority decode refuses (an unknown top-level field) still contributes its
+// top-level human note to the read-only list. That is what proves the
+// per-entry roster read no longer strict-decodes the mutations journal; under
+// the strict reader the roster would degrade to "no canonical note" and this
+// would fail.
+func TestPastThreadForListReadsNoteFromStrictRejectedSnapshot(t *testing.T) {
+	cfg, sessionID, stateDir := seedPastSessionWithTasks(t, nil)
+	entry, ok := cfg.Past.Find(sessionID)
+	if !ok {
+		t.Fatal("past entry not found")
+	}
+	dir := filepath.Join(stateDir, "mutations")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data := fmt.Sprintf(
+		`{"unknown_notes_state":true,"version":1,"session_id":%q,"human_note":"roster light","accepted_turns":0,"journal":{},"input_queue":[],"queue_revision":0,"next_turn_sequence":0,"next_queue_entry_sequence":0,"budget_reservations":{},"pending_executions":{}}`,
+		sessionID)
+	if err := os.WriteFile(filepath.Join(dir, sessionID+".json"), []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := agent.ReadCanonicalHumanNote(stateDir, sessionID); err == nil {
+		t.Fatal("strict reader accepted the fixture; the roster contrast needs a document it rejects")
+	}
+
+	thread, err := pastEntryThreadForList(context.Background(), cfg, entry)
+	if err != nil {
+		t.Fatalf("pastEntryThreadForList: %v", err)
+	}
+	if thread.Evener.HumanNote != "roster light" {
+		t.Fatalf("roster human note = %q, want %q", thread.Evener.HumanNote, "roster light")
+	}
+}
+
+func TestPastThreadReadNotesAbsentWhenUnset(t *testing.T) {
+	cfg, sessionID, _ := seedPastSessionWithTasks(t, nil)
+	entry, ok := cfg.Past.Find(sessionID)
+	if !ok {
+		t.Fatal("past entry not found")
+	}
+	thread, err := pastEntryThread(context.Background(), cfg, entry, pastThreadMeta(t, entry), false)
+	if err != nil {
+		t.Fatalf("pastEntryThread: %v", err)
+	}
+	if thread.Evener.HumanNote != "" || thread.Evener.AgentNote != "" {
+		t.Fatalf("unset notes = %q/%q, want empty", thread.Evener.HumanNote, thread.Evener.AgentNote)
+	}
+	if thread.Evener.SessionURLs != nil {
+		t.Fatalf("unset urls = %+v, want nil", thread.Evener.SessionURLs)
+	}
+}
+
+func TestPastThreadReadCanonicalHumanNote(t *testing.T) {
+	for _, note := range []string{"saved", ""} {
+		t.Run(note, func(t *testing.T) {
+			cfg, sessionID, _ := seedPastSessionWithTasks(t, nil)
+			entry, ok := cfg.Past.Find(sessionID)
+			if !ok {
+				t.Fatal("past entry not found")
+			}
+			updatePastDetail(t, entry, func(meta *schema.SessionMeta) { meta.HumanNote = "stale metadata" })
+			dir := filepath.Join(entry.StateDir, "mutations")
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			data := []byte(fmt.Sprintf(`{"version":1,"session_id":%q,"human_note":%q,"accepted_turns":0,"journal":{},"input_queue":[],"queue_revision":0,"next_turn_sequence":0,"next_queue_entry_sequence":0,"budget_reservations":{},"pending_executions":{}}`, sessionID, note))
+			path := filepath.Join(dir, sessionID+".json")
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			thread, err := pastEntryThread(context.Background(), cfg, entry, pastThreadMeta(t, entry), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if thread.Evener.HumanNote != note {
+				t.Fatalf("past note = %q, want committed %q", thread.Evener.HumanNote, note)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(after, data) {
+				t.Fatal("past read rewrote journal")
+			}
+		})
+	}
+}
+
+// A legacy session's hub-side metadata predates the write-path strip: the agent
+// note and the URL fields are projected straight onto the wire for the roster,
+// which the TUI prints directly, so the projection sanitizes them rather than
+// trusting what was persisted (roborev's fifth round).
+func TestPastThreadListSanitizesLegacyAgentNoteAndURLs(t *testing.T) {
+	cfg, sessionID, _ := seedPastSessionWithTasks(t, nil)
+	entry, ok := cfg.Past.Find(sessionID)
+	if !ok {
+		t.Fatal("past entry not found")
+	}
+	const payload = "\x1b]0;owned\x07note\u009b31m\u0085"
+	updatePastDetail(t, entry, func(meta *schema.SessionMeta) {
+		meta.AgentNote = payload
+		meta.SessionURLs = []schema.SessionURL{{
+			ID: "u\x1b1", URL: "https://x.test/a\u0085b", Label: payload, AddedBy: "agent", AddedAt: 7,
+		}}
+	})
+
+	thread, err := pastEntryThreadForList(context.Background(), cfg, entry)
+	if err != nil {
+		t.Fatalf("pastEntryThreadForList: %v", err)
+	}
+	assertPlain := func(surface, text string) {
+		t.Helper()
+		for _, r := range text {
+			if unicode.IsControl(r) && r != '\n' {
+				t.Fatalf("%s = %q carries control rune %U", surface, text, r)
+			}
+		}
+	}
+	assertPlain("projected agent note", thread.Evener.AgentNote)
+	if len(thread.Evener.SessionURLs) != 1 {
+		t.Fatalf("projected urls = %+v, want one entry", thread.Evener.SessionURLs)
+	}
+	assertPlain("projected URL", thread.Evener.SessionURLs[0].URL)
+	assertPlain("projected URL id", thread.Evener.SessionURLs[0].ID)
+	assertPlain("projected URL label", thread.Evener.SessionURLs[0].Label)
+	if !strings.Contains(thread.Evener.AgentNote, "note") {
+		t.Fatalf("projected agent note %q lost its text", thread.Evener.AgentNote)
 	}
 }
