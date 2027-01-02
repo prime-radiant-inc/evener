@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/memoryview"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -94,19 +93,10 @@ func memoryPageSizeNote(size int, withSkill bool) string {
 // internals to memoryview.
 type sessionMemoryHost struct{ s *Session }
 
-func (h sessionMemoryHost) Disabled() bool                   { return memoryNamespaceUnavailable(&h.s.cfg) }
-func (h sessionMemoryHost) StateRoot() string                { return h.s.cfg.MemoryStateRoot }
-func (h sessionMemoryHost) ProjectID() string                { return h.s.cfg.MemoryProjectID }
-func (h sessionMemoryHost) SessionID() string                { return h.s.ID() }
 func (h sessionMemoryHost) ContextEnabled() bool             { return h.s.memoryContextEnabled() }
 func (h sessionMemoryHost) SaveInstructionsEnabled() bool    { return h.s.memorySaveInstructionsEnabled() }
 func (h sessionMemoryHost) GardeningSkillAvailable() bool    { return h.s.memoryGardeningSkillAvailable() }
 func (h sessionMemoryHost) ProviderToolName(n string) string { return h.s.providerVisibleToolName(n) }
-func (h sessionMemoryHost) Now() time.Time                   { return h.s.sclock().Now() }
-func (h sessionMemoryHost) NewTimer(d time.Duration) clock.Timer {
-	return h.s.sclock().NewTimer(d)
-}
-func (h sessionMemoryHost) RealBudget() bool { return h.s.cfg.testOnly.memoryRealBudget }
 func (h sessionMemoryHost) FileToolTracker(env *execenv.LocalExecutionEnvironment) filetool.Tracker {
 	return h.s.fileToolTracker(env)
 }
@@ -116,23 +106,28 @@ func (h sessionMemoryHost) IsClosing() bool {
 	h.s.mu.Unlock()
 	return closing
 }
-func (h sessionMemoryHost) SessionDone() <-chan struct{} {
-	if h.s.sessionCtx == nil {
-		return nil
-	}
-	return h.s.sessionCtx.Done()
-}
 func (h sessionMemoryHost) AppendMemoryContext(msg llm.Message) {
 	h.s.appendTurnWithTranscriptMessage(schema.TurnMemoryContext, msg, msg)
 }
-func (h sessionMemoryHost) BeforeIO(scope, operation string) error {
-	if fn := h.s.cfg.testOnly.memoryBeforeIO; fn != nil {
-		return fn(scope, operation)
-	}
-	return nil
-}
 
 func (s *Session) memoryHost() memoryview.Host { return sessionMemoryHost{s} }
+
+func (s *Session) memoryDeps() memoryview.Deps {
+	var done <-chan struct{}
+	if s.sessionCtx != nil {
+		done = s.sessionCtx.Done()
+	}
+	return memoryview.Deps{
+		Disabled:    memoryNamespaceUnavailable(&s.cfg),
+		StateRoot:   s.cfg.MemoryStateRoot,
+		ProjectID:   s.cfg.MemoryProjectID,
+		SessionID:   s.ID(),
+		SessionDone: done,
+		Clock:       s.sclock(),
+		RealBudget:  s.cfg.testOnly.memoryRealBudget,
+		BeforeIO:    s.cfg.testOnly.memoryBeforeIO,
+	}
+}
 
 // homeMemoryProjectID binds a session saved before project memory the way
 // launch binds a new one, resolving its own home directory rather than
@@ -245,11 +240,11 @@ func memoryNamespaceUnavailable(cfg *SessionConfig) bool {
 }
 
 func registerMemoryTools(reg *tool.Registry, s *Session) error {
-	return memoryview.RegisterTools(reg, &s.memory, s.memoryHost())
+	return memoryview.RegisterTools(reg, &s.memory, s.memoryHost(), s.memoryDeps())
 }
 
 func (s *Session) openMemoryEnvironment(scope string) (*execenv.LocalExecutionEnvironment, error) {
-	return s.memory.OpenEnvironment(s.memoryHost(), scope)
+	return s.memory.OpenEnvironment(s.memoryHost(), s.memoryDeps(), scope)
 }
 
 func (s *Session) closeMemoryEnvironments() {
@@ -285,9 +280,9 @@ func (s *Session) restoreMemoryProjection(history []schema.Turn) {
 			}
 		}
 	}
-	s.memory.RestoreProjection(s.memoryHost(), observed)
+	s.memory.RestoreProjection(s.memoryDeps(), observed)
 }
 
 func (s *Session) maybeAppendMemoryContext(ctx context.Context, turnStart bool) {
-	s.memory.MaybeAppendContext(ctx, s.memoryHost(), turnStart)
+	s.memory.MaybeAppendContext(ctx, s.memoryHost(), s.memoryDeps(), turnStart)
 }

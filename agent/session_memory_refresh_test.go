@@ -1170,7 +1170,7 @@ func TestMemoryScopeRootRecovery(t *testing.T) {
 			}
 			wantState, wantBody = "current", memoryExpectedIndex(t, root, dirs[scope])
 			run()
-			result, err := s.memory.ExecRead(context.Background(), s.memoryHost(), map[string]any{"scope": scope, "file_path": "fact.md"})
+			result, err := s.memory.ExecRead(context.Background(), s.memoryHost(), s.memoryDeps(), map[string]any{"scope": scope, "file_path": "fact.md"})
 			if err != nil || !strings.Contains(fmt.Sprint(result), wantRead) {
 				t.Fatalf("native recovered read=%v err=%v", result, err)
 			}
@@ -1280,7 +1280,7 @@ func TestMemoryScopeRootRecoveryRetirement(t *testing.T) {
 					done <- observation{body: p.Content}
 					return
 				}
-				result, err := s.memory.ExecRead(context.Background(), s.memoryHost(), map[string]any{"scope": "personal", "file_path": "fact.md"})
+				result, err := s.memory.ExecRead(context.Background(), s.memoryHost(), s.memoryDeps(), map[string]any{"scope": "personal", "file_path": "fact.md"})
 				done <- observation{body: fmt.Sprint(result), err: err}
 			}()
 			<-started
@@ -1293,7 +1293,7 @@ func TestMemoryScopeRootRecoveryRetirement(t *testing.T) {
 			if err := os.WriteFile(path, []byte("opaque-replacement-712"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			result, err := s.memory.ExecRead(context.Background(), s.memoryHost(), map[string]any{"scope": "personal", "file_path": "fact.md"})
+			result, err := s.memory.ExecRead(context.Background(), s.memoryHost(), s.memoryDeps(), map[string]any{"scope": "personal", "file_path": "fact.md"})
 			if err != nil || !strings.Contains(fmt.Sprint(result), "opaque-replacement-712") {
 				t.Fatalf("replacement read=%v err=%v", result, err)
 			}

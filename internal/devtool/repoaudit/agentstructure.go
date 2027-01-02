@@ -25,6 +25,7 @@ const (
 	evenerModulePrefix       = "primeradiant.com/evener/"
 	agentInternalImportPfx   = evenerModulePrefix + "agent/internal/"
 	tinyInternalPkgLineLimit = 200
+	maxAgentHostMethods      = 10
 )
 
 var coverageLabeledTestRe = regexp.MustCompile(`(^|_)(cov|covtest\d*|covfuzz)(_|\.)`)
@@ -278,34 +279,118 @@ func agentStructureRatchets(a *audit) {
 	for _, rule := range agentStructureRules {
 		rule.report(a, rule.count(counts))
 	}
+	checkAgentHostInterfaces(a, ".")
+}
+
+type hostInterfaceInfo struct {
+	file             string
+	name             string
+	methodCount      int
+	forbiddenMethods []string
+}
+
+func isForbiddenHostMethod(name string) bool {
+	switch name {
+	case "Lock", "Unlock", "LockMetaSave", "UnlockMetaSave":
+		return true
+	}
+	return strings.HasSuffix(name, "Locked")
+}
+
+func scanAgentHostInterfaces(root string) ([]hostInterfaceInfo, error) {
+	rels, err := knobtable.RepoFiles(root, "*.go")
+	if err != nil {
+		return nil, err
+	}
+	fset := token.NewFileSet()
+	var found []hostInterfaceInfo
+	for _, rel := range rels {
+		if knobtable.UnderTestdata(rel) || !strings.HasPrefix(rel, "agent/internal/") || strings.HasSuffix(path.Base(rel), "_test.go") {
+			continue
+		}
+		abs := filepath.Join(root, filepath.FromSlash(rel))
+		file, err := parser.ParseFile(fset, abs, nil, 0)
+		if err != nil {
+			return nil, fmt.Errorf("parse %s: %w", rel, err)
+		}
+		for _, decl := range file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.TYPE {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				ts, ok := spec.(*ast.TypeSpec)
+				if !ok || !strings.HasSuffix(ts.Name.Name, "Host") {
+					continue
+				}
+				iface, ok := ts.Type.(*ast.InterfaceType)
+				if !ok {
+					continue
+				}
+				info := hostInterfaceInfo{
+					file: rel,
+					name: ts.Name.Name,
+				}
+				if iface.Methods != nil {
+					for _, field := range iface.Methods.List {
+						for _, ident := range field.Names {
+							info.methodCount++
+							if isForbiddenHostMethod(ident.Name) {
+								info.forbiddenMethods = append(info.forbiddenMethods, ident.Name)
+							}
+						}
+					}
+				}
+				found = append(found, info)
+			}
+		}
+	}
+	return found, nil
+}
+
+func checkAgentHostInterfaces(a *audit, root string) {
+	interfaces, err := scanAgentHostInterfaces(root)
+	if err != nil {
+		a.Fatalf("scan agent/internal Host interfaces: %v", err)
+	}
+	for _, info := range interfaces {
+		if len(info.forbiddenMethods) > 0 {
+			a.Errorf("%s: interface %s exposes forbidden lock method(s) %s. Host interfaces must be lock-free; implementations own their own locking.",
+				info.file, info.name, strings.Join(info.forbiddenMethods, ", "))
+		}
+		if (info.name == "Host" || info.name == "SessionHost") && info.methodCount > maxAgentHostMethods {
+			a.Errorf("%s: interface %s has %d methods, max %d. Pass immutable config/seams via a Deps struct and keep Host focused on narrow dynamic callbacks.",
+				info.file, info.name, info.methodCount, maxAgentHostMethods)
+		}
+	}
 }
 
 var agentStructureRules = []agentStructureRule{
 	{
 		name:    "totalAgentGoFiles",
 		what:    "Go files under agent/ (excluding testdata)",
-		ceiling: 2974,
+		ceiling: 1933,
 		advice:  "Avoid adding new Go files under agent/ without consolidating existing ones, or raise the ceiling in internal/devtool/repoaudit/agentstructure.go with the reason in the commit.",
 		count:   func(c agentStructureCounts) int { return c.totalAgentGoFiles },
 	},
 	{
 		name:    "rootAgentGoFiles",
 		what:    "Go files directly in agent/",
-		ceiling: 1102,
+		ceiling: 622,
 		advice:  "Avoid adding new Go files directly in agent/; consolidate into an existing file or subpackage, or raise the ceiling in internal/devtool/repoaudit/agentstructure.go with the reason in the commit.",
 		count:   func(c agentStructureCounts) int { return c.rootAgentGoFiles },
 	},
 	{
 		name:    "sessionStructFields",
 		what:    "fields on Session struct in agent/session.go",
-		ceiling: 339,
+		ceiling: 279,
 		advice:  "Avoid growing the Session god struct; group cohesive state or extract a collaborator, or raise the ceiling in internal/devtool/repoaudit/agentstructure.go with the reason in the commit.",
 		count:   func(c agentStructureCounts) int { return c.sessionStructFields },
 	},
 	{
 		name:    "sessionMethodCount",
 		what:    "methods on Session or *Session across non-test agent/*.go",
-		ceiling: 1634,
+		ceiling: 1532,
 		advice:  "Avoid growing Session's method surface; move cohesive behavior to a helper or collaborator, or raise the ceiling in internal/devtool/repoaudit/agentstructure.go with the reason in the commit.",
 		count:   func(c agentStructureCounts) int { return c.sessionMethodCount },
 	},
@@ -319,7 +404,7 @@ var agentStructureRules = []agentStructureRule{
 	{
 		name:    "coverageLabeledAgentTests",
 		what:    "coverage-labeled *_test.go files under agent/ (excluding testdata)",
-		ceiling: 52,
+		ceiling: 0,
 		advice:  "Fold tests into the suite that owns the behavior rather than adding cov/covtest/covfuzz-named test files.",
 		count:   func(c agentStructureCounts) int { return c.coverageLabeledAgentTests },
 	},

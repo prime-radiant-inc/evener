@@ -390,28 +390,30 @@ func newFakeHost(t *testing.T, projectID string) *fakeHost {
 	}
 }
 
-func (h *fakeHost) Disabled() bool                   { return h.disabled || h.root == "" }
-func (h *fakeHost) StateRoot() string                { return h.root }
-func (h *fakeHost) ProjectID() string                { return h.projectID }
-func (h *fakeHost) SessionID() string                { return h.sessionID }
-func (h *fakeHost) ContextEnabled() bool             { return !h.Disabled() }
-func (h *fakeHost) SaveInstructionsEnabled() bool    { return h.saveEnabled }
-func (h *fakeHost) GardeningSkillAvailable() bool    { return h.withSkill }
-func (h *fakeHost) ProviderToolName(n string) string { return n }
-func (h *fakeHost) IsClosing() bool                  { return h.closing }
-func (h *fakeHost) SessionDone() <-chan struct{}     { return nil }
-func (h *fakeHost) Now() time.Time                   { return h.now }
-func (h *fakeHost) NewTimer(d time.Duration) clock.Timer {
-	return clock.Real().NewTimer(d)
+type fixedNowClock struct {
+	clock.Clock
+	now time.Time
 }
-func (h *fakeHost) AppendMemoryContext(msg llm.Message) { h.appended = append(h.appended, msg) }
-func (h *fakeHost) BeforeIO(scope, op string) error {
-	if h.beforeIO != nil {
-		return h.beforeIO(scope, op)
+
+func (c fixedNowClock) Now() time.Time { return c.now }
+
+func (h *fakeHost) deps() Deps {
+	return Deps{
+		Disabled:   h.disabled || h.root == "",
+		StateRoot:  h.root,
+		ProjectID:  h.projectID,
+		SessionID:  h.sessionID,
+		Clock:      fixedNowClock{Clock: clock.Real(), now: h.now},
+		RealBudget: h.realBudget,
+		BeforeIO:   h.beforeIO,
 	}
-	return nil
 }
-func (h *fakeHost) RealBudget() bool { return h.realBudget }
+func (h *fakeHost) ContextEnabled() bool                { return !(h.disabled || h.root == "") }
+func (h *fakeHost) SaveInstructionsEnabled() bool       { return h.saveEnabled }
+func (h *fakeHost) GardeningSkillAvailable() bool       { return h.withSkill }
+func (h *fakeHost) ProviderToolName(n string) string    { return n }
+func (h *fakeHost) IsClosing() bool                     { return h.closing }
+func (h *fakeHost) AppendMemoryContext(msg llm.Message) { h.appended = append(h.appended, msg) }
 func (h *fakeHost) ownStamps() string {
 	return "updated: " + h.now.UTC().Format(time.DateOnly) + "\n" + frontmatter.YAMLField("by", h.sessionID)
 }
@@ -452,7 +454,7 @@ func testSeedFile(t *testing.T, dir, rel, content string) string {
 func newToolRegistry(t *testing.T, r *Runtime, h *fakeHost) *tool.Registry {
 	t.Helper()
 	reg := tool.NewRegistry()
-	if err := RegisterTools(reg, r, h); err != nil {
+	if err := RegisterTools(reg, r, h, h.deps()); err != nil {
 		t.Fatal(err)
 	}
 	return reg
@@ -501,7 +503,7 @@ func TestScopeRelativeTextAndErrors(t *testing.T) {
 	h := newFakeHost(t, "fixture-project")
 	projRoot := filepath.Join(h.root, "projects", "fixture-project", "memory")
 	cause := errors.New("opaque cause")
-	exec := ScopeRelativeErrors(h, func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+	exec := ScopeRelativeErrors(h.deps(), func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
 		return "rg: " + filepath.Join(projRoot, "missing") + ": No such file", fmt.Errorf("searching %q: %w", projRoot, cause)
 	})
 	out, err := exec(context.Background(), nil, map[string]any{"scope": "project"})
@@ -531,7 +533,7 @@ func TestWriteAndStampPages(t *testing.T) {
 	var r Runtime
 	t.Cleanup(r.Close)
 	reg := newToolRegistry(t, &r, h)
-	scope := r.ScopeRoot(h, "personal")
+	scope := r.ScopeRoot(h.deps(), "personal")
 
 	// Write from fields, stamp, index line, replace.
 	out, err := execRegistered(t, reg, "memory_write", map[string]any{"scope": "personal", "file_path": "cents.md", "when": "When code handles money", "content": "# Money is integer cents\n\nMoney is integer cents.\n"})
@@ -597,7 +599,7 @@ func TestIndexAndControlCharPathsRefused(t *testing.T) {
 	var r Runtime
 	t.Cleanup(r.Close)
 	reg := newToolRegistry(t, &r, h)
-	scope := r.ScopeRoot(h, "personal")
+	scope := r.ScopeRoot(h.deps(), "personal")
 
 	for _, name := range []string{"MEMORY.md", "./MEMORY.md", "memory.md"} {
 		for toolName, args := range map[string]map[string]any{
@@ -655,7 +657,7 @@ func TestEditFrontmatterNotesAndRepair(t *testing.T) {
 	var r Runtime
 	t.Cleanup(r.Close)
 	reg := newToolRegistry(t, &r, h)
-	scope := r.ScopeRoot(h, "personal")
+	scope := r.ScopeRoot(h.deps(), "personal")
 
 	t.Run("missing-when-notes", func(t *testing.T) {
 		testSeedFile(t, scope, "described.md", "---\ndescription: has one\n---\n# Described\nold\n")
@@ -749,7 +751,7 @@ func TestReadRendersIndexAndLongPageNote(t *testing.T) {
 	var r Runtime
 	t.Cleanup(r.Close)
 	reg := newToolRegistry(t, &r, h)
-	scope := r.ScopeRoot(h, "personal")
+	scope := r.ScopeRoot(h.deps(), "personal")
 
 	if out, err := execRegistered(t, reg, "memory_read", map[string]any{"scope": "personal", "file_path": "MEMORY.md"}); err != nil || out != "This scope has no pages yet." {
 		t.Fatalf("empty index: out=%q err=%v", out, err)
@@ -807,7 +809,7 @@ func TestDeleteSemantics(t *testing.T) {
 			var r Runtime
 			t.Cleanup(r.Close)
 			reg := newToolRegistry(t, &r, h)
-			dir := r.ScopeRoot(h, scope)
+			dir := r.ScopeRoot(h.deps(), scope)
 
 			// Idempotent on missing leaf and missing parent.
 			for _, rel := range []string{"page", "absent-parent/page"} {
@@ -865,7 +867,7 @@ func TestSearchSkipsLegacyIndexAndFormatsPaths(t *testing.T) {
 	var r Runtime
 	t.Cleanup(r.Close)
 	reg := newToolRegistry(t, &r, h)
-	scope := r.ScopeRoot(h, "personal")
+	scope := r.ScopeRoot(h.deps(), "personal")
 
 	for name, body := range map[string]string{
 		"MEMORY.md":            "- [p](p.md) — opaque-needle\n",
@@ -893,7 +895,7 @@ func TestSearchSkipsLegacyIndexAndFormatsPaths(t *testing.T) {
 	if got := search(map[string]any{"output_mode": "count"}); got != strings.Join(files, ":1\n")+":1" {
 		t.Fatalf("count: %q", got)
 	}
-	if got := search(map[string]any{"output_mode": "content", "context_lines": 1}); strings.Contains(got, "[p](p.md)") {
+	if got := search(map[string]any{"output_mode": "content", "context_lines": float64(1)}); strings.Contains(got, "[p](p.md)") {
 		t.Fatalf("content leaked root index: %q", got)
 	}
 	capped := files[0] + "\n\n[results truncated at 1; narrow the path or glob_filter, or raise max_results]"
@@ -950,10 +952,10 @@ func TestRuntimeOpenCloseAndAppendGuards(t *testing.T) {
 	t.Parallel()
 	h := newFakeHost(t, "fixture-project")
 	var r Runtime
-	if _, err := r.OpenEnvironment(h, "unknown"); err == nil {
+	if _, err := r.OpenEnvironment(h, h.deps(), "unknown"); err == nil {
 		t.Fatal("unknown scope opened")
 	}
-	env, err := r.OpenEnvironment(h, "personal")
+	env, err := r.OpenEnvironment(h, h.deps(), "personal")
 	if err != nil || env == nil {
 		t.Fatalf("open personal: env=%v err=%v", env, err)
 	}
@@ -961,7 +963,7 @@ func TestRuntimeOpenCloseAndAppendGuards(t *testing.T) {
 	if stats := r.Stats(); stats.Envs != 0 || stats.Roots != 0 {
 		t.Fatalf("stats after Close: %+v", stats)
 	}
-	if _, err := r.OpenEnvironment(h, "personal"); err == nil {
+	if _, err := r.OpenEnvironment(h, h.deps(), "personal"); err == nil {
 		t.Fatal("closed runtime reopened scope")
 	}
 	r.AppendContext(h, []ContextSection{func() string { t.Fatal("closed runtime ran section"); return "x" }})
