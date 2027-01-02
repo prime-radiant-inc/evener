@@ -111,6 +111,15 @@ test("production VitePress config publishes exports and links from a space and U
       expected,
     );
   }
+  // Package paths have no page of their own, so Go reads the tag from the 404.
+  for (const file of ["index.html", "404.html"]) {
+    const page = load(await readFile(path.join(dist, file), "utf8"));
+    assert.deepEqual(
+      page('head meta[name="go-import"]').toArray().map((tag) => page(tag).attr("content")),
+      ["primeradiant.com/evener git https://github.com/prime-radiant-inc/evener"],
+      file,
+    );
+  }
   const $ = load(await readFile(path.join(dist, "index.html"), "utf8"));
   assert.equal($(".vp-doc img").attr("src"), `/assets/${imagePath}`);
   const urls = [];
