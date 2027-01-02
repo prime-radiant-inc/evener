@@ -408,7 +408,7 @@ func (h *fakeHost) deps() Deps {
 		BeforeIO:   h.beforeIO,
 	}
 }
-func (h *fakeHost) ContextEnabled() bool                { return !(h.disabled || h.root == "") }
+func (h *fakeHost) ContextEnabled() bool                { return !h.disabled && h.root != "" }
 func (h *fakeHost) SaveInstructionsEnabled() bool       { return h.saveEnabled }
 func (h *fakeHost) GardeningSkillAvailable() bool       { return h.withSkill }
 func (h *fakeHost) ProviderToolName(n string) string    { return n }
