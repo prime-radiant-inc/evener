@@ -6,11 +6,60 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 )
+
+func TestDelegateWatch_SendDuringHandoffRetry(t *testing.T) {
+	t.Parallel()
+	f := newStableWatchRuntimeFixture(t, nil)
+	clk := agenttest.NewFakeClock()
+	f.root.clock = clk
+	failAppendN(f.sourceJM, jobstore.EventWatchSendPending, 1)
+	lease := leaseForRun("dlg_source", 1)
+	plans, err := f.controller.FinishGeneration(lease, delegateFinish{})
+	if err != nil || len(plans.deliveries) != 1 {
+		t.Fatalf("finish: %d deliveries, err = %v", len(plans.deliveries), err)
+	}
+	reportFinalizeTailDone(t, f.controller, lease, f.source)
+	// The root can't drain its own notifications until this send returns.
+	updateSessionTestConfig(f.root, func(cfg *testConfig) {
+		cfg.delegateSendAwaitingFinalization = func() {
+			clk.Advance(backoff.InitialDelay)
+			clk.Drain()
+			clk.Advance(delegateFinalizationWaitCeiling)
+			clk.Drain()
+		}
+	})
+	reservation, err := f.root.reserveStartAfterFinalization(t.Context(), rootDelegateActor(f.root.ID()), lease.delegateID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.controller.AbortStart(reservation); err != nil {
+		t.Fatal(err)
+	}
+	log := loadJobStoreEvents(t, f.sourceJM)
+	if len(log) != 3 || log[1].Kind != jobstore.EventWatchSendPending || !log[1].WatchSend.EndNotice || log[2].Kind != jobstore.EventWatchCleared {
+		t.Fatalf("journal at admission = %+v", log)
+	}
+	if entries := readAttentionTranscriptEntries(t, f.rootTranscriptPath); len(entries) != 0 {
+		t.Fatalf("premature attention = %+v", entries)
+	}
+	plan := plans.deliveries[0]
+	if _, deferred, err := f.root.acceptDelegateDeliveryPlan(plan); err != nil || deferred {
+		t.Fatalf("accept: deferred = %t, err = %v", deferred, err)
+	}
+	if err := f.root.drainPendingWatchSends(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	entries := readAttentionTranscriptEntries(t, f.rootTranscriptPath)
+	if len(entries) != 2 || entries[0].Turn.AttentionID != delegateAttentionID(plan.deliveryID) || entries[1].Turn.AttentionID != watch.StableAttentionID(*log[1].WatchSend) {
+		t.Fatalf("attention after drain = %+v", entries)
+	}
+}
 
 func TestDelegateWatch_RunEndMissingReceiverTranscript(t *testing.T) {
 	t.Parallel()

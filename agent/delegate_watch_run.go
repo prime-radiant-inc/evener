@@ -306,14 +306,26 @@ func (c *delegateTreeController) retryWatchRunEnd(end *delegateWatchRunEnd) {
 	end.attempt++
 	root.sclock().AfterFunc(delay, func() {
 		c.mu.Lock()
-		wake := !c.closing && c.watchRunEnds[end.lease.delegateID] == end
-		if wake {
+		if c.closing || c.watchRunEnds[end.lease.delegateID] != end {
+			c.mu.Unlock()
+			return
+		}
+		if end.released == nil {
 			end.ready = true
+			c.mu.Unlock()
+			root.notify()
+			return
 		}
 		c.mu.Unlock()
-		if wake {
-			root.notify()
+		// The root may be waiting in delegate_send for this handoff. Retry
+		// only the source write here, so stop can join it like any producer.
+		receipt, err := c.BeginWatchEnqueue(end.lease.delegateID, end.lease.generation, "", "", 0, true)
+		if err != nil {
+			c.retryWatchRunEnd(end)
+			return
 		}
+		defer receipt.Abort()
+		c.finishWatchRun(end)
 	})
 }
 
@@ -344,10 +356,6 @@ func (c *delegateTreeController) drainWatchRunEnds() bool {
 	c.mu.Unlock()
 	var delivered bool
 	for _, end := range work {
-		if end.released != nil {
-			c.finishWatchRun(end)
-			continue
-		}
 		id := end.lease.delegateID
 		var pending, retry bool
 		err := c.withWatchSourceWriter(id, false, func(jm *jobManager) error {
