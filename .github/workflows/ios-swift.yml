@@ -147,7 +147,7 @@ jobs:
       - &toolchain
         name: Select the distribution toolchain
         run: sudo xcode-select --switch /Applications/Xcode_27.2.app
-      - uses: ruby/setup-ruby@c04864c8440636611d91260c6d4f607989d5d39e # v1
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1
         with:
           ruby-version: "3.3.6"
           bundler: "2.7.2"
