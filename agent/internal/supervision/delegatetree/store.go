@@ -38,9 +38,6 @@ type Lease struct {
 	Generation uint64
 }
 
-// DelegateRun satisfies children.Generation's lease constraint.
-func (l Lease) DelegateRun() (string, uint64) { return l.DelegateID, l.Generation }
-
 // ValidateShellWorkCommit checks a pending shell-work reservation commit under
 // the caller's lock and reports whether closing or a covering stop requires
 // immediate cancellation.

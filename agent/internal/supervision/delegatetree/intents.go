@@ -130,20 +130,6 @@ type Finish struct {
 	HoldAttentionID     string
 }
 
-// Clone returns a deep copy of f.
-func (f Finish) Clone() Finish {
-	cloned := f
-	if f.ExhaustionResumable != nil {
-		resumable := *f.ExhaustionResumable
-		cloned.ExhaustionResumable = &resumable
-	}
-	if f.Packet != nil {
-		packet := CloneTerminalPacket(*f.Packet)
-		cloned.Packet = &packet
-	}
-	return cloned
-}
-
 // SettledFinishDecision is the normalized outcome of a prepared terminal.
 type SettledFinishDecision struct {
 	Meta        Finish

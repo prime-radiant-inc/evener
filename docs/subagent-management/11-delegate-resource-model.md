@@ -1052,7 +1052,7 @@ receives that report.
    prompt if enabled and still permitted. Quietly waiting on owned work
    can defer that prompt and the stop hook until after the drain.
 4. After joining admitted quiet work and handling bound attention, the
-   [controller](../../agent/internal/supervision/delegatetree/intents.go) checks the ready
+   [controller](../../agent/delegate_tree_finish.go) checks the ready
    ordinary claim, lease, trigger, explicit outcome, and unchanged
    requirement. A run error, a prepared terminal, a terminal already
    seen, or unresolved IDs on the live binding preclude this finish.
@@ -1164,17 +1164,14 @@ authentication, settlement-claim creation and fencing, finalization phase
 admission with stop-promotion arbitration, stop precedence and fallback
 selection, suppression, no-action eligibility, prepared-terminal outcome
 normalization, append-failure recovery latching, and the per-entry-point
-stale-lease policies (suppress, propagate, swallow) — live in one locked
-decision function, `BuildGenerationFinishBatch` in `agent/internal/supervision/delegatetree/intents.go` (called from `reduceGenerationFinishIntent` in `agent/delegate_tree_finish.go`).
-The caller holds the controller mutex; the reducer acquires no locks,
-performs no journal I/O, and calls no Session methods (runtime
-pointer-identity comparison is the single permitted exception). Each
-finish-path wrapper method constructs a typed intent, reduces it, appends the
-returned journal batch, builds concrete mutation plans against post-append
-durable state from the returned effect descriptors, and applies the effects.
-Wrappers branch only on the reducer's decision; they never re-evaluate
-aggregate, live, or controller state and never assign outcomes or
-dispositions.
+stale-lease policies (suppress, propagate, swallow) — live in
+`agent/delegate_tree_finish.go` under the controller mutex, while the pure
+journal-batch construction (`BuildGenerationFinishBatch`, `StoppedFinishEvents`,
+`SettlementPreparedEvent`, `SupervisionDecision`) lives in
+`agent/internal/supervision/delegatetree/intents.go`. Entry points such as
+`BeginRunFinalization` and `FinishNoAction` evaluate controller state inline
+under the mutex before building and applying the journal batch and mutation
+plans.
 
 Start failures, live finishes, and recovery share the decisions for a
 stopped generation and for an outcome reconstructed from a prepared

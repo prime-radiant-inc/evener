@@ -264,9 +264,10 @@ func (c *delegateTreeController) reduceGenerationFinishIntent(intent finishInten
 	if batch.Err != nil {
 		return finishDecision{err: batch.Err}
 	}
-	latch := intent.latch
+	latch, cause := intent.latch, intent.cause
 	if batch.Stopped {
-		latch = finishLatchTriple
+		// Match origin/main's PhaseStopping path, which omits intent.cause.
+		latch, cause = finishLatchTriple, delegateCause{}
 	}
 	return finishDecision{
 		events:            batch.Events,
@@ -276,7 +277,7 @@ func (c *delegateTreeController) reduceGenerationFinishIntent(intent finishInten
 		releaseGeneration: true,
 		lease:             lease,
 		deliveryID:        batch.DeliveryID,
-		cause:             intent.cause,
+		cause:             cause,
 	}
 }
 
@@ -873,14 +874,14 @@ func (c *delegateTreeController) FinishNoAction(claim *delegateSettlementClaim, 
 	return plans, err
 }
 
-func (finish delegateFinish) Clone() delegateFinish {
-	cloned := finish
-	if finish.exhaustionResumable != nil {
-		resumable := *finish.exhaustionResumable
+func (f delegateFinish) Clone() delegateFinish {
+	cloned := f
+	if f.exhaustionResumable != nil {
+		resumable := *f.exhaustionResumable
 		cloned.exhaustionResumable = &resumable
 	}
-	if finish.packet != nil {
-		packet := cloneDelegateTerminalPacket(*finish.packet)
+	if f.packet != nil {
+		packet := cloneDelegateTerminalPacket(*f.packet)
 		cloned.packet = &packet
 	}
 	return cloned
