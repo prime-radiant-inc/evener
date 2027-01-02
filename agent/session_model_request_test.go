@@ -1858,7 +1858,7 @@ func TestSession_ContentFilterRecovery_FailsOnSecondFilterHit(t *testing.T) {
 // actually landed can.
 //
 // withGoalSteering activates a goal before the fold, so goalCompactionSteering
-// (agent/session_goal.go) unconditionally injects one TurnSteering turn
+// (agent/session_notes.go) unconditionally injects one TurnSteering turn
 // mid-fold — the same mechanism a pinned note or a PreCompact plugin hook uses
 // (session_compaction.go's runPreCompactHook), all three of which
 // compactionEmitFunc's emitFn fires synchronously through the same *history

@@ -375,7 +375,7 @@ itself is not recorded, so the refusal's own body cannot release the next identi
 call.
 
 One consequence worth knowing before you meet it: a parked result carries **no typed
-error**, only text. Sandbox denial escalation (`agent/session_escalation.go`) keys off
+error**, only text. Sandbox denial escalation (`agent/session_notifications.go`) keys off
 `sandbox.AsDenied(res.Err)`, so a third identical file-tool call that the breaker parks
 never raises the human approval card a live denial would have raised. Changing the
 arguments or the approach is what clears it.
@@ -425,7 +425,7 @@ appenders and exactly one drainer:
 - **Watch outbox** — the durable pending watch sends (jobstore `watch_send_pending`
   records). Appended by the `jobManager`'s observation paths (`onSessionEvent`,
   `feedJobOutputWithProvenance`, `fireProgressTick`, `armFinalizedJob`) taking only leaf locks;
-  drained by `drainPendingWatchSends` (`agent/session_watch_drain.go`), the **sole** executor
+  drained by `drainPendingWatchSends` (`agent/watch_send.go`), the **sole** executor
   of watch-send delivery.
 
 Each queue decides when to retry and schedules its own wake. The shared
@@ -501,7 +501,7 @@ its server drives it.
 > eventually-driven, level by level. The mailbox invariant holds at every depth.**
 
 A parent drains its own watch outbox in `drainPendingWatchSends`, and at the tail of that
-same boundary it calls `driveChildrenWithUndeliveredAttention` (`agent/session_watch_drain.go`).
+same boundary it calls `driveChildrenWithUndeliveredAttention` (`agent/watch_send.go`).
 That scan reads each direct child's mailboxes as **signal only** — a queued owner
 notification (`peekNotifications`) or pending watch sends (`hasPendingWatchSends`) — and, for
 any child with undelivered attention, calls `driveSubagentNotificationTurn`
@@ -535,7 +535,7 @@ into the whole subtree through `job_list(include_descendants=true)`, which walks
 at read time rather than pushing notifications upward. This realizes the durable principle that
 an agent is never interrupted about a *subagent's* children: attention escalates only one honest
 level (the `child unreachable:` fallback when a child cannot be driven,
-`renderUnreachableChildPendings`, `agent/session_watch_drain.go`).
+`renderUnreachableChildPendings`, `agent/watch_send.go`).
 
 **Shell events travel one hop.** A child's `jm.forward` calls its direct
 parent's `forwardEvent` in [job_shell.go](../../agent/job_shell.go).

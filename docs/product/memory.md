@@ -8,7 +8,7 @@ precedence.
 
 ## Ownership and storage
 
-The [session](../../agent/session_memory.go) delegates to the
+The [session](../../agent/session_notes.go) delegates to the
 [memory runtime](../../agent/internal/memoryview/runtime.go), which binds
 scopes, schedules reads and records the results in history.
 [Native tools](../../agent/internal/memoryview/runtime.go) read and edit pages.

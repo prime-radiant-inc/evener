@@ -1,5 +1,5 @@
 // The automatic memory refresh renderer: a systemMessage with the typed
-// eventKind "memory-context" (from agent/session_memory.go's MEMORY_CONTEXT
+// eventKind "memory-context" (from agent/session_notes.go's MEMORY_CONTEXT
 // turn) shown as a compact, steering-style "Refreshed my memory" notification.
 // Collapsed even at Full and independent of any general expansion baseline -
 // only an explicit reader choice opens it. The shared projector decides which

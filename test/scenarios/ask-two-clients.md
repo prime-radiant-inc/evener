@@ -59,7 +59,7 @@ the first answer runs.
 For a collision, one reply starts work. The other reports
 `error.data.mutationOutcome` of `notAccepted`. Only the accepted
 answer appears as a delivered user message. A refused mutation
-that starts a turn fails this check. The [daemon](../../agent/session_client_mutation_queue.go)
+that starts a turn fails this check. The [daemon](../../agent/session_client_mutation.go)
 records the rejection and drops the payload.
 
 In the browser check, neither profile offers the resolved question

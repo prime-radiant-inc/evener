@@ -3156,7 +3156,7 @@ func TestSystemEventWireFixtures(t *testing.T) {
 		},
 		{
 			Case: "approval-allowed",
-			Note: "A NOTICE entry for a human's Allow on a sandbox escalation (session_escalation.go recordNotice): raw.approvalDecision carries the decision, startedAt when it was made.",
+			Note: "A NOTICE entry for a human's Allow on a sandbox escalation (session_notifications.go recordNotice): raw.approvalDecision carries the decision, startedAt when it was made.",
 			Item: noticed(t, "approval-allowed", 1, schema.Turn{Kind: schema.TurnNotice, Timestamp: wireFixtureStart, Notice: &schema.NoticeInfo{
 				Kind:             schema.NoticeApprovalDecision,
 				ApprovalDecision: &schema.ApprovalDecisionNotice{EscalationID: "esc_1_a", Approved: true, Tool: "write_file", Kind: "file_tool", DeniedPath: "/Users/j/sites/docs/index.md"},

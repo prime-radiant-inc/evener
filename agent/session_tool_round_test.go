@@ -3121,7 +3121,7 @@ func TestPendingAskArguments_ClearedByAnsweringSteeringCarrierNotStale(t *testin
 	// steeringCarrierClaimAnswersAsk resolves it as answering, not failing
 	// closed on an unknown id) through ProcessInputKind, the same context
 	// shape ProcessPendingUserInput/acceptUserInputWithSkillSelection build
-	// for a claimed carrier (session_client_mutation_queue.go's
+	// for a claimed carrier (session_client_mutation.go's
 	// withQueuedClientMutation), without those callers' own additional
 	// clearing paths in between.
 	carrierCtx := withQueuedClientMutation(ctx, queuedInput{ClientMutationID: "steer-1", SteeringCarrier: true})

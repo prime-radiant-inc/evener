@@ -98,7 +98,7 @@ steering held by Stop, and compaction reminders supply no wake.
 
 Check any new wake source against all three paths. Keep the checks
 separate from [Live grouping](attention-navigation.md#live-bands-on-the-rail)
-and [goal scheduling](../../agent/session_goal.go). A goal alone cannot
+and [goal scheduling](../../agent/session_notes.go). A goal alone cannot
 justify a quiet wait. A served goal can hold for a dependent that will
 wake it, such as a running delegate or a supervised shell.
 
