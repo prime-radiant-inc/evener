@@ -44,7 +44,7 @@ import (
 
 // This file fuzzes four session-lifecycle + subagent-slot cores:
 //
-//   - Session.AcceptClientMutationDrainAsSteer (session_client_mutation_queue.go):
+//   - Session.AcceptClientMutationDrainAsSteer (session_client_mutation.go):
 //     the atomic force-steer path that appends an optional composer payload,
 //     drains the whole input queue, and injects it as ONE steering message.
 //     Fuzzed with a program of enqueue/state-flip/drain/pop/close ops.
@@ -54,7 +54,7 @@ import (
 //     parent that may own spawned children.
 //   - delegateTreeController.ClaimRuntimeReclamation (delegate_tree_reclaim.go):
 //     admission under retention pressure with busy and quiescent siblings.
-//   - Session.initPlugins (session_plugins.go): the plugin-load + merge step. Fuzzed
+//   - Session.initPlugins (session_skills.go): the plugin-load + merge step. Fuzzed
 //     against real plugin dirs materialized under t.TempDir with fuzz-selected
 //     manifests, skills, agents, hooks, and mcp configs.
 //

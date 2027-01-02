@@ -2080,76 +2080,81 @@ func newTaskListSession(t *testing.T, storeName string) *Session {
 // wrong-shape failure modes — old action-shaped calls and update entries in
 // the add array — fail with errors the repair layer can explain against the
 // new schema, through the real prevalidation seam.
-func TestPrepareToolCall_OldTaskListActionShapeRejected(t *testing.T) {
+func TestPrepareToolCall_TaskListShapeRejections(t *testing.T) {
 	t.Parallel()
-	call := llm.ToolCallData{
-		ID:   "old-shape",
-		Name: "task_list",
-		// The retired action key, exactly as an old session (or a model that
-		// learned the pre-rework contract) would send it.
-		Arguments: json.RawMessage(`{"action":"update","updates":[{"id":1,"status":"done"}]}`),
+	cases := []struct {
+		name     string
+		id       string
+		args     string
+		contains []string
+	}{
+		{
+			"old_action_shape",
+			"old-shape",
+			`{"action":"update","updates":[{"id":1,"status":"done"}]}`,
+			[]string{"action"},
+		},
+		{
+			"update_entry_in_add_array",
+			"misfiled",
+			`{"add":[{"id":1,"status":"in_progress"}]}`,
+			[]string{"add", "description"},
+		},
 	}
-	res := prepareTaskListCall(t, call)
-	if res.PrevalErr == "" {
-		t.Fatalf("expected prevalidation failure for action-shaped call, got none (changes: %v)", res.Changes)
-	}
-	if !strings.Contains(res.PrevalErr, "action") {
-		t.Fatalf("error must name the retired action argument: %q", res.PrevalErr)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			res := prepareTaskListCall(t, llm.ToolCallData{ID: tc.id, Name: "task_list", Arguments: json.RawMessage(tc.args)})
+			if res.PrevalErr == "" {
+				t.Fatalf("expected prevalidation failure, got none (changes: %v)", res.Changes)
+			}
+			for _, want := range tc.contains {
+				if !strings.Contains(res.PrevalErr, want) {
+					t.Fatalf("error %q missing %q", res.PrevalErr, want)
+				}
+			}
+		})
 	}
 }
 
-// An update entry misfiled into the add array must fail validation with an
-// error that names the add item's requirements — the same explainability the
-// #626 fix established, carried to the new schema.
-func TestPrepareToolCall_UpdateEntryInAddArrayExplains(t *testing.T) {
+func TestExecTool_TaskListTargetedPrevalidation(t *testing.T) {
 	t.Parallel()
-	call := llm.ToolCallData{
-		ID:   "misfiled",
-		Name: "task_list",
-		// An update-shaped entry (id + status) inside add, where the schema
-		// demands type/description/prompt.
-		Arguments: json.RawMessage(`{"add":[{"id":1,"status":"in_progress"}]}`),
+	cases := []struct {
+		name     string
+		session  string
+		id       string
+		args     string
+		contains []string
+	}{
+		{
+			"misfiled_entry",
+			"misfiled",
+			"misfiled-exec",
+			`{"add":[{"id":1,"status":"in_progress"}]}`,
+			[]string{"add entry 0", "id", "status"},
+		},
+		{
+			"brief_field",
+			"brief-prevalidation",
+			"brief-exec",
+			`{"add":[{"type":"implement","description":"write test","prompt":"write test","brief":"wrong field"}]}`,
+			[]string{"brief", "required field named", "description"},
+		},
 	}
-	res := prepareTaskListCall(t, call)
-	if res.PrevalErr == "" {
-		t.Fatalf("expected prevalidation failure for update entry in add, got none (changes: %v)", res.Changes)
-	}
-	if !strings.Contains(res.PrevalErr, "add") || !strings.Contains(res.PrevalErr, "description") {
-		t.Fatalf("error must name the add item requirements: %q", res.PrevalErr)
-	}
-}
-
-// The same misfiled-entry call through execTool must surface the targeted
-// task-list diagnostic before generic schema repair can discard its fields.
-func TestExecTool_TaskListMisfiledEntrySurfacesTargetedPrevalidation(t *testing.T) {
-	t.Parallel()
-	s := newTaskListSession(t, "misfiled")
-	res := s.execTool(context.Background(), llm.ToolCallData{
-		ID:        "misfiled-exec",
-		Name:      "task_list",
-		Arguments: json.RawMessage(`{"add":[{"id":1,"status":"in_progress"}]}`),
-	}, "")
-	if !res.IsError {
-		t.Fatalf("expected error for update-shaped entry in add, got: %s", res.FullOutput)
-	}
-	if !strings.Contains(res.FullOutput, "add entry 0") || !strings.Contains(res.FullOutput, "id") || !strings.Contains(res.FullOutput, "status") {
-		t.Fatalf("model-visible error must name the misfiled add fields: %s", res.FullOutput)
-	}
-}
-
-func TestExecTool_TaskListBriefSurfacesTargetedPrevalidation(t *testing.T) {
-	t.Parallel()
-	s := newTaskListSession(t, "brief-prevalidation")
-	res := s.execTool(context.Background(), llm.ToolCallData{
-		ID:        "brief-exec",
-		Name:      "task_list",
-		Arguments: json.RawMessage(`{"add":[{"type":"implement","description":"write test","prompt":"write test","brief":"wrong field"}]}`),
-	}, "")
-	if !res.IsError {
-		t.Fatalf("expected targeted brief validation error, got: %s", res.FullOutput)
-	}
-	if !strings.Contains(res.FullOutput, "brief") || !strings.Contains(res.FullOutput, "required field named") || !strings.Contains(res.FullOutput, "description") {
-		t.Fatalf("model-visible error = %q, want targeted brief guidance", res.FullOutput)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newTaskListSession(t, tc.session)
+			res := s.execTool(context.Background(), llm.ToolCallData{ID: tc.id, Name: "task_list", Arguments: json.RawMessage(tc.args)}, "")
+			if !res.IsError {
+				t.Fatalf("expected targeted prevalidation error, got: %s", res.FullOutput)
+			}
+			for _, want := range tc.contains {
+				if !strings.Contains(res.FullOutput, want) {
+					t.Fatalf("model-visible error %q missing %q", res.FullOutput, want)
+				}
+			}
+		})
 	}
 }
 
@@ -3121,7 +3126,7 @@ func TestPendingAskArguments_ClearedByAnsweringSteeringCarrierNotStale(t *testin
 	// steeringCarrierClaimAnswersAsk resolves it as answering, not failing
 	// closed on an unknown id) through ProcessInputKind, the same context
 	// shape ProcessPendingUserInput/acceptUserInputWithSkillSelection build
-	// for a claimed carrier (session_client_mutation_queue.go's
+	// for a claimed carrier (session_client_mutation.go's
 	// withQueuedClientMutation), without those callers' own additional
 	// clearing paths in between.
 	carrierCtx := withQueuedClientMutation(ctx, queuedInput{ClientMutationID: "steer-1", SteeringCarrier: true})

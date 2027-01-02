@@ -88,7 +88,7 @@ export function decideSteerRoute(opts: {
 //          resting to active on any other pending queued work). A Stop parked
 //          the queue (agent/session_client_mutation.go QueueHeld): a drain or
 //          promote is one of the runs that releases it
-//          (agent/session_client_mutation_queue.go, no status precondition).
+//          (agent/session_client_mutation.go, no status precondition).
 //          Or the session cannot record its transcript
 //          (agent/session_fail_closed.go): the queue runs by itself once it
 //          can. The wire does not say which. Resting only: awaiting with a

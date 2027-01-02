@@ -2357,36 +2357,37 @@ func checkBundledDoc(t *testing.T, s *Session, name, path string) {
 	}
 }
 
-// TestUseSkillDoc_BundledUsingCodeModeUnderOneShotRestricted proves a bundled
-// skill's companion doc loads from the embedded tree with no read_file, hooks,
-// or filesystem carve-out — the non-interactive restricted shape.
-func TestUseSkillDoc_BundledUsingCodeModeUnderOneShotRestricted(t *testing.T) {
+// TestUseSkillDoc_BundledUnderOneShotRestricted proves bundled skills'
+// companion docs load from the embedded tree with no read_file, hooks, or
+// filesystem carve-out — the non-interactive restricted shape.
+func TestUseSkillDoc_BundledUnderOneShotRestricted(t *testing.T) {
 	t.Parallel()
-	root := skillFixtureRoot(t)
-	cfg := codeModeDocConfig(t)
-	cfg.NonInteractive = true
-	s := newSkillDocSession(t, cfg, withEnv(restrictedSkillDocEnv(t, root)))
-	if d, ok := s.skills.Catalog().Entries[skill.UsingCodeModeSkillName]; !ok || !d.Bundled {
-		t.Fatalf("using-code-mode descriptor = %+v present=%v, want bundled", d, ok)
-	}
-
-	checkBundledDoc(t, s, skill.UsingCodeModeSkillName, "references/api-reference.md")
-}
-
-// TestUseSkillDoc_BundledDoctoringEvenerUnderOneShotRestricted covers the second
-// bundled skill and both companion directories.
-func TestUseSkillDoc_BundledDoctoringEvenerUnderOneShotRestricted(t *testing.T) {
-	t.Parallel()
-	root := skillFixtureRoot(t)
-	cfg := SessionConfig{NonInteractive: true}
-	s := newSkillDocSession(t, cfg, withEnv(restrictedSkillDocEnv(t, root)))
-	if d, ok := s.skills.Catalog().Entries["doctoring-evener"]; !ok || !d.Bundled {
-		t.Fatalf("doctoring-evener descriptor = %+v present=%v, want bundled", d, ok)
-	}
-
-	for _, path := range []string{"references/data-model.md", "runbooks/error-loop.md"} {
-		t.Run(path, func(t *testing.T) {
-			checkBundledDoc(t, s, "doctoring-evener", path)
+	for _, tc := range []struct {
+		name     string
+		skill    string
+		codeMode bool
+		docs     []string
+	}{
+		{"using-code-mode", skill.UsingCodeModeSkillName, true, []string{"references/api-reference.md"}},
+		{"doctoring-evener", "doctoring-evener", false, []string{"references/data-model.md", "runbooks/error-loop.md"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := skillFixtureRoot(t)
+			var cfg SessionConfig
+			if tc.codeMode {
+				cfg = codeModeDocConfig(t)
+			}
+			cfg.NonInteractive = true
+			s := newSkillDocSession(t, cfg, withEnv(restrictedSkillDocEnv(t, root)))
+			if d, ok := s.skills.Catalog().Entries[tc.skill]; !ok || !d.Bundled {
+				t.Fatalf("%s descriptor = %+v present=%v, want bundled", tc.skill, d, ok)
+			}
+			for _, path := range tc.docs {
+				t.Run(path, func(t *testing.T) {
+					checkBundledDoc(t, s, tc.skill, path)
+				})
+			}
 		})
 	}
 }
@@ -2537,19 +2538,30 @@ func installReadHook(t *testing.T, event plugin.HookEvent, command string) *Sess
 
 func TestUseSkillDoc_PreToolUseHooksMatchReadFile(t *testing.T) {
 	t.Parallel()
-	s := installReadHook(t, plugin.HookPreToolUse, `echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"DENY_MARKER_7b1e"}}'`)
-	res := callUseSkillDoc(s, "alpha", "references/doc.md")
-	if !res.IsError || !strings.Contains(res.FullOutput, "DENY_MARKER_7b1e") {
-		t.Fatalf("hook deny did not reach the companion read: %+v", res)
-	}
-}
-
-func TestUseSkillDoc_PreToolUseStopMatchesReadFile(t *testing.T) {
-	t.Parallel()
-	s := installReadHook(t, plugin.HookPreToolUse, `echo '{"continue":false,"stopReason":"STOP_MARKER_2d7a"}'`)
-	res := callUseSkillDoc(s, "alpha", "references/doc.md")
-	if !res.IsError || !strings.Contains(res.FullOutput, "STOP_MARKER_2d7a") {
-		t.Fatalf("hook stop did not reach the companion read: %+v", res)
+	for _, tc := range []struct {
+		name    string
+		command string
+		marker  string
+	}{
+		{
+			"deny",
+			`echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"DENY_MARKER_7b1e"}}'`,
+			"DENY_MARKER_7b1e",
+		},
+		{
+			"stop",
+			`echo '{"continue":false,"stopReason":"STOP_MARKER_2d7a"}'`,
+			"STOP_MARKER_2d7a",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := installReadHook(t, plugin.HookPreToolUse, tc.command)
+			res := callUseSkillDoc(s, "alpha", "references/doc.md")
+			if !res.IsError || !strings.Contains(res.FullOutput, tc.marker) {
+				t.Fatalf("hook %s did not reach the companion read: %+v", tc.name, res)
+			}
+		})
 	}
 }
 

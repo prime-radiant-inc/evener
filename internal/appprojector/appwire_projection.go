@@ -292,7 +292,7 @@ func (p *AppEventProjector) Project(event events.SessionEvent) []AppNotification
 	case events.EventSandboxEscalationResolved:
 		// The pair to EventSandboxEscalationRequested above: a previously-raised
 		// escalation left the pending set (resolved, turn-interrupted, or cleared by
-		// session close — agent/session_escalation.go's escalateOnSandboxDenial emits
+		// session close — agent/session_notifications.go's escalateOnSandboxDenial emits
 		// this exactly once per escalation from its convergence-point exit). Every
 		// OTHER subscribed client uses it to clear its own stale copy of the card. It
 		// carries no reason/approved (a review decision, additive later): the sole

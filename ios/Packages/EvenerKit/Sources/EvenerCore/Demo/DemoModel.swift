@@ -102,7 +102,7 @@ struct DemoQueueEntry {
 }
 
 /// A mutation the session accepted, kept so a resend of the same id is
-/// answered with the same result (agent/session_client_mutation_queue.go:1492-1499).
+/// answered with the same result (agent/session_client_mutation.go).
 struct DemoStoredMutation {
     let method: String
     let fingerprint: Data

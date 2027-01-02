@@ -151,6 +151,24 @@ func recordDrainedSteering(t *testing.T, s *Session, msgs []steeringMessage) {
 	}
 }
 
+// newDeferredTestSession starts a gpt-5.2 local session with isolated StateDir
+// and AgentsDocPath defaults and registers Close on t.Cleanup.
+func newDeferredTestSession(t *testing.T, c *llm.Client, dir string, cfg SessionConfig) *Session {
+	t.Helper()
+	if cfg.StateDir == "" {
+		cfg.StateDir = t.TempDir()
+	}
+	if cfg.AgentsDocPath == "" {
+		cfg.AgentsDocPath = filepath.Join(t.TempDir(), "no-personal-AGENTS.md")
+	}
+	s, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), cfg)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(s.Close)
+	return s
+}
+
 func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -162,16 +180,10 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 		return agenttest.FinalResponse("ok")
 	}))
 
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		StateDir:         t.TempDir(),
+	sess := newDeferredTestSession(t, c, dir, SessionConfig{
 		MaxSubagentDepth: 2,
 		TurnEndsProcess:  true,
-		AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
 
 	if _, err := sess.ProcessInput(tripwireCtx(t), "hello", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -263,17 +275,11 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 		headlessReq = req
 		return agenttest.FinalResponse("ok")
 	}))
-	headless, err := NewSession(hc, withTestSessionNamer(hc, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		StateDir:         t.TempDir(),
+	headless := newDeferredTestSession(t, hc, dir, SessionConfig{
 		MaxSubagentDepth: 2,
 		NonInteractive:   true,
 		TurnEndsProcess:  true,
-		AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 	})
-	if err != nil {
-		t.Fatalf("NewSession(headless): %v", err)
-	}
-	defer headless.Close()
 	if _, err := headless.ProcessInput(tripwireCtx(t), "hello", nil); err != nil {
 		t.Fatalf("headless ProcessInput: %v", err)
 	}
@@ -506,17 +512,11 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 	)
 	c.Register(adapter)
 
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		StateDir:         t.TempDir(),
+	sess := newDeferredTestSession(t, c, dir, SessionConfig{
 		MaxSubagentDepth: 2,
 		NonInteractive:   true,
 		TurnEndsProcess:  true,
-		AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
 
 	if _, err := sess.ProcessInput(tripwireCtx(t), "inspect worktrees", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -688,11 +688,7 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 	noDefCfg.spawn.deniedToolNames = []string{"read_transcript"}
 	noDefClient := llm.NewClient()
 	noDefClient.Register(&fakeAdapter{name: "openai"})
-	noDefSess, err := NewSession(noDefClient, withTestSessionNamer(noDefClient, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), noDefCfg)
-	if err != nil {
-		t.Fatalf("NewSession(no deferred): %v", err)
-	}
-	defer noDefSess.Close()
+	noDefSess := newDeferredTestSession(t, noDefClient, dir, noDefCfg)
 	if noDefSess.reg.Get("tool_search") != nil {
 		t.Fatalf("tool_search registered when session has zero deferred tools: %v", noDefSess.reg.Names())
 	}
@@ -719,11 +715,7 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 		AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 	}
 	deniedTSCfg.spawn.deniedToolNames = []string{"tool_search"}
-	deniedTSSess, err := NewSession(noDefClient, withTestSessionNamer(noDefClient, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), deniedTSCfg)
-	if err != nil {
-		t.Fatalf("NewSession(denied tool_search): %v", err)
-	}
-	defer deniedTSSess.Close()
+	deniedTSSess := newDeferredTestSession(t, noDefClient, dir, deniedTSCfg)
 	if deniedTSSess.reg.Get("tool_search") != nil || hasToolDef(deniedTSSess.ToolDefinitions(), "tool_search") {
 		t.Fatal("denied tool_search must not be registered or advertised")
 	}
@@ -1007,20 +999,14 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 			},
 		)
 		lc.Register(la)
-		lsess, err := NewSession(lc, withTestSessionNamer(lc, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-			StateDir:        t.TempDir(),
+		lsess := newDeferredTestSession(t, lc, dir, SessionConfig{
 			NonInteractive:  true,
 			TurnEndsProcess: true,
-			AgentsDocPath:   filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 			ToolOutputLimits: map[string]schema.ToolOutputLimit{
 				"tool_search": {MaxChars: capChars, Strategy: schema.TruncHeadTail},
 			},
 			testOnly: testConfig{skipGitSnapshot: true, noSyncJobStore: true},
 		})
-		if err != nil {
-			t.Fatalf("NewSession(capped tool_search): %v", err)
-		}
-		defer lsess.Close()
 
 		if _, err := lsess.ProcessInput(tripwireCtx(t), "look up job tools then start background shell", nil); err != nil {
 			t.Fatalf("ProcessInput: %v", err)
@@ -1082,20 +1068,14 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 		// Follow-up smaller lookup for the omitted names returns them cleanly under the same cap.
 		fc := llm.NewClient()
 		fc.Register(&fakeAdapter{name: "openai"})
-		fsess, err := NewSession(fc, withTestSessionNamer(fc, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-			StateDir:        t.TempDir(),
+		fsess := newDeferredTestSession(t, fc, dir, SessionConfig{
 			NonInteractive:  true,
 			TurnEndsProcess: true,
-			AgentsDocPath:   filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 			ToolOutputLimits: map[string]schema.ToolOutputLimit{
 				"tool_search": {MaxChars: capChars, Strategy: schema.TruncHeadTail},
 			},
 			testOnly: testConfig{skipGitSnapshot: true, noSyncJobStore: true},
 		})
-		if err != nil {
-			t.Fatalf("NewSession(follow-up): %v", err)
-		}
-		defer fsess.Close()
 		followArgs, _ := json.Marshal(map[string]any{"names": omitted, "intent": "Follow-up lookup of omitted job tools"})
 		followRes := fsess.execTool(tripwireCtx(t), llm.ToolCallData{
 			ID: "ts-follow", Name: "tool_search", Type: "function", Arguments: followArgs,
@@ -1107,20 +1087,14 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 		// Single-oversize cap: leaves tool undisclosed and does not slice JSON.
 		tinyClient := llm.NewClient()
 		tinyClient.Register(&fakeAdapter{name: "openai"})
-		tinySess, err := NewSession(tinyClient, withTestSessionNamer(tinyClient, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-			StateDir:        t.TempDir(),
+		tinySess := newDeferredTestSession(t, tinyClient, dir, SessionConfig{
 			NonInteractive:  true,
 			TurnEndsProcess: true,
-			AgentsDocPath:   filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 			ToolOutputLimits: map[string]schema.ToolOutputLimit{
 				"tool_search": {MaxChars: 120, Strategy: schema.TruncHeadTail},
 			},
 			testOnly: testConfig{skipGitSnapshot: true, noSyncJobStore: true},
 		})
-		if err != nil {
-			t.Fatalf("NewSession(tiny tool_search): %v", err)
-		}
-		defer tinySess.Close()
 		tinyRes := tinySess.execTool(tripwireCtx(t), llm.ToolCallData{
 			ID:        "ts-tiny",
 			Name:      "tool_search",
@@ -1144,20 +1118,14 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 		// drop the ancillary 2nd line instead of letting the registry drop line 1.
 		c1 := llm.NewClient()
 		c1.Register(&fakeAdapter{name: "openai"})
-		s1, err := NewSession(c1, withTestSessionNamer(c1, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-			StateDir:        t.TempDir(),
+		s1 := newDeferredTestSession(t, c1, dir, SessionConfig{
 			NonInteractive:  true,
 			TurnEndsProcess: true,
-			AgentsDocPath:   filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 			ToolOutputLimits: map[string]schema.ToolOutputLimit{
 				"tool_search": {MaxLines: 1},
 			},
 			testOnly: testConfig{skipGitSnapshot: true, noSyncJobStore: true},
 		})
-		if err != nil {
-			t.Fatalf("NewSession(MaxLines=1): %v", err)
-		}
-		defer s1.Close()
 		res1 := s1.execTool(tripwireCtx(t), llm.ToolCallData{
 			ID:        "ts-maxlines-1",
 			Name:      "tool_search",
@@ -1210,20 +1178,14 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 			},
 		)
 		c2.Register(a2)
-		s2, err := NewSession(c2, withTestSessionNamer(c2, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-			StateDir:        t.TempDir(),
+		s2 := newDeferredTestSession(t, c2, dir, SessionConfig{
 			NonInteractive:  true,
 			TurnEndsProcess: true,
-			AgentsDocPath:   filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 			ToolOutputLimits: map[string]schema.ToolOutputLimit{
 				"tool_search": {MaxChars: capChars, MaxLines: 1, Strategy: schema.TruncHeadTail},
 			},
 			testOnly: testConfig{skipGitSnapshot: true, noSyncJobStore: true},
 		})
-		if err != nil {
-			t.Fatalf("NewSession(MaxLines=1 + MaxChars=4096): %v", err)
-		}
-		defer s2.Close()
 		if _, err := s2.ProcessInput(tripwireCtx(t), "look up job schemas under line and char limits then run background shell", nil); err != nil {
 			t.Fatalf("ProcessInput: %v", err)
 		}
@@ -1293,11 +1255,7 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 			}
 			return reg.Register(rt)
 		}
-		delSess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), delCfg)
-		if err != nil {
-			t.Fatalf("NewSession(delegate ceiling): %v", err)
-		}
-		defer delSess.Close()
+		delSess := newDeferredTestSession(t, c, dir, delCfg)
 		if delegateRegCount != 1 {
 			t.Fatalf("tool_search registration count for delegate with deferred tool = %d, want 1", delegateRegCount)
 		}
@@ -1343,11 +1301,7 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 			}
 			return reg.Register(rt)
 		}
-		zeroSess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), zeroCfg)
-		if err != nil {
-			t.Fatalf("NewSession(zero deferred): %v", err)
-		}
-		defer zeroSess.Close()
+		newDeferredTestSession(t, c, dir, zeroCfg)
 		if zeroRegCount != 0 {
 			t.Fatalf("tool_search registration count with zero deferred tools = %d, want 0", zeroRegCount)
 		}
@@ -1367,11 +1321,7 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 			}
 			return reg.Register(rt)
 		}
-		denSess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), denCfg)
-		if err != nil {
-			t.Fatalf("NewSession(denied tool_search): %v", err)
-		}
-		defer denSess.Close()
+		newDeferredTestSession(t, c, dir, denCfg)
 		if deniedRegCount != 0 {
 			t.Fatalf("tool_search registration count when denied = %d, want 0", deniedRegCount)
 		}
@@ -1385,17 +1335,11 @@ func TestDelegationCueAbsentWhenDelegateUnregistered(t *testing.T) {
 	c.Register(&fakeAdapter{name: "openai"})
 
 	// DisableSubagents=true (allowance 0) removes delegate completely: no stub, no delegate cue, no <available_agents>.
-	noDel, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		StateDir:         t.TempDir(),
+	noDel := newDeferredTestSession(t, c, dir, SessionConfig{
 		DisableSubagents: true,
 		NonInteractive:   true,
 		TurnEndsProcess:  true,
-		AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 	})
-	if err != nil {
-		t.Fatalf("NewSession(DisableSubagents): %v", err)
-	}
-	defer noDel.Close()
 	if noDel.reg.Get("delegate") != nil || hasToolDef(noDel.ToolDefinitions(), "delegate") {
 		t.Fatal("delegate must not be registered or advertised when DisableSubagents=true")
 	}
@@ -1417,11 +1361,7 @@ func TestDelegationCueAbsentWhenDelegateUnregistered(t *testing.T) {
 	leafCfg.spawn.depth = 1
 	leafCfg.spawn.parentSessionID = "parent"
 	leafCfg.spawn.delegationAllowance = 0
-	leaf, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), leafCfg)
-	if err != nil {
-		t.Fatalf("NewSession(leaf): %v", err)
-	}
-	defer leaf.Close()
+	leaf := newDeferredTestSession(t, c, dir, leafCfg)
 	if leaf.reg.Get("delegate") != nil || hasToolDef(leaf.ToolDefinitions(), "delegate") {
 		t.Fatal("leaf subagent must not have delegate registered or advertised")
 	}
@@ -1450,11 +1390,7 @@ func TestPreloadToolsConfigRespectsCeilings(t *testing.T) {
 		AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 	}
 	cfg.spawn.deniedToolNames = []string{"delegate"}
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), cfg)
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
+	sess := newDeferredTestSession(t, c, dir, cfg)
 
 	byName := make(map[string]llm.ToolDefinition)
 	for _, td := range sess.ToolDefinitions() {
@@ -1493,18 +1429,12 @@ func TestPreloadToolsConfigRespectsCeilings(t *testing.T) {
 		"notes_agent_set", "notes_read", "urls_add", "urls_remove",
 		"memory_read", "memory_write", "memory_edit", "memory_delete", "memory_search",
 	}
-	fullSess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		StateDir:         t.TempDir(),
+	fullSess := newDeferredTestSession(t, c, dir, SessionConfig{
 		MaxSubagentDepth: 2,
 		NonInteractive:   true,
 		TurnEndsProcess:  true,
 		PreloadTools:     allSecondaryBuiltins,
-		AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 	})
-	if err != nil {
-		t.Fatalf("NewSession(all preloaded): %v", err)
-	}
-	defer fullSess.Close()
 	if fullSess.reg.Get("tool_search") != nil || hasToolDef(fullSess.ToolDefinitions(), "tool_search") {
 		t.Fatal("tool_search must be omitted when PreloadTools preloads every registered deferred tool")
 	}
@@ -1617,15 +1547,9 @@ func TestDeferredStubDirectDispatchHooksAndSchemaDisclosure(t *testing.T) {
 	c := llm.NewClient()
 	c.Register(&fakeAdapter{name: "openai"})
 
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		StateDir:         t.TempDir(),
+	sess := newDeferredTestSession(t, c, dir, SessionConfig{
 		MaxSubagentDepth: 2,
-		AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
 
 	var hookMu sync.Mutex
 	var hookEvents []string
@@ -1772,15 +1696,9 @@ func TestUseSkillDisclosesDeferredSchemasOnce(t *testing.T) {
 	c := llm.NewClient()
 	c.Register(&fakeAdapter{name: "openai"})
 
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		StateDir:         t.TempDir(),
+	sess := newDeferredTestSession(t, c, dir, SessionConfig{
 		MaxSubagentDepth: 2,
-		AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
 
 	for skillName, toolNames := range skillDeferredToolGroups {
 		for _, name := range toolNames {
@@ -1855,18 +1773,12 @@ func TestUseSkillDisclosesDeferredSchemasOnce(t *testing.T) {
 			func(llm.Request) llm.Response { return agenttest.FinalResponse("ok") },
 		)
 		lc.Register(f)
-		lsess, err := NewSession(lc, withTestSessionNamer(lc, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(ldir), SessionConfig{
-			StateDir:         t.TempDir(),
+		lsess := newDeferredTestSession(t, lc, ldir, SessionConfig{
 			MaxSubagentDepth: 2,
-			AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 			ToolOutputLimits: map[string]schema.ToolOutputLimit{
 				"use_skill": {MaxChars: 4096, Strategy: schema.TruncHeadTail},
 			},
 		})
-		if err != nil {
-			t.Fatalf("NewSession: %v", err)
-		}
-		defer lsess.Close()
 		if _, err := lsess.ProcessInput(tripwireCtx(t), "load running-jobs", nil); err != nil {
 			t.Fatalf("ProcessInput: %v", err)
 		}
@@ -1911,18 +1823,12 @@ func TestUseSkillDisclosesDeferredSchemasOnce(t *testing.T) {
 		initGitRepo(t, ldir)
 		lc := llm.NewClient()
 		lc.Register(&fakeAdapter{name: "openai"})
-		lsess, err := NewSession(lc, withTestSessionNamer(lc, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(ldir), SessionConfig{
-			StateDir:         t.TempDir(),
+		lsess := newDeferredTestSession(t, lc, ldir, SessionConfig{
 			MaxSubagentDepth: 2,
-			AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 			ToolOutputLimits: map[string]schema.ToolOutputLimit{
 				"use_skill": {MaxChars: 64, Strategy: schema.TruncHeadTail},
 			},
 		})
-		if err != nil {
-			t.Fatalf("NewSession: %v", err)
-		}
-		defer lsess.Close()
 		res := execToolRoundForTest(t, lsess, useSkillCall("u-fail", "running-jobs"))
 		if !res.IsError || !errors.Is(res.Err, tool.ErrCompleteOutputExceedsLimit) {
 			t.Fatalf("expected ErrCompleteOutputExceedsLimit, got IsError=%v Err=%v Output=%q", res.IsError, res.Err, res.Output)
@@ -1943,15 +1849,9 @@ func TestReactiveDisclosuresOnBackgroundShellTruncationAndCompactNudge(t *testin
 	c := llm.NewClient()
 	c.Register(&fakeAdapter{name: "openai"})
 
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		StateDir:                t.TempDir(),
+	sess := newDeferredTestSession(t, c, dir, SessionConfig{
 		DefaultCommandTimeoutMS: 200,
-		AgentsDocPath:           filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
 
 	// Background shell command queues job_watch/job_status/job_stop/job_list via steering once without mutating tool_result.
 	bg1 := execToolRoundForTest(t, sess, llm.ToolCallData{
@@ -2009,14 +1909,7 @@ func TestReactiveDisclosuresOnBackgroundShellTruncationAndCompactNudge(t *testin
 	}
 
 	// Artifact truncation on a fresh session queues read_transcript via steering once without mutating tool_result.
-	sessArt, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		StateDir:      t.TempDir(),
-		AgentsDocPath: filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
-	})
-	if err != nil {
-		t.Fatalf("NewSession(artifact): %v", err)
-	}
-	defer sessArt.Close()
+	sessArt := newDeferredTestSession(t, c, dir, SessionConfig{})
 	sessArt.registerTool("huge_probe", "test-only huge output", map[string]any{"type": "object", "properties": map[string]any{}}, func(context.Context, any) (any, error) {
 		return strings.Repeat("x", 25_000), nil
 	})
@@ -2064,17 +1957,11 @@ func TestReactiveDisclosureArrivesInNextRequestSteeringWhileToolResultStaysBound
 	)
 	c.Register(f)
 
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		StateDir:      t.TempDir(),
-		AgentsDocPath: filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+	sess := newDeferredTestSession(t, c, dir, SessionConfig{
 		ToolOutputLimits: map[string]schema.ToolOutputLimit{
 			"shell": {MaxChars: 100_000, MaxLines: 4, Strategy: schema.TruncHeadTail},
 		},
 	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
 
 	if _, err := sess.ProcessInput(tripwireCtx(t), "run bounded shell", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -2112,15 +1999,9 @@ func TestManagerAndWatchParentKeepJobsUpfront(t *testing.T) {
 	c := llm.NewClient()
 	c.Register(&fakeAdapter{name: "openai"})
 
-	mgr, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		Manager:       true,
-		StateDir:      t.TempDir(),
-		AgentsDocPath: filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+	mgr := newDeferredTestSession(t, c, dir, SessionConfig{
+		Manager: true,
 	})
-	if err != nil {
-		t.Fatalf("NewSession(Manager): %v", err)
-	}
-	defer mgr.Close()
 	mgrTools := toolNameSetFromDefinitions(mgr.ToolDefinitions())
 	mgrByName := make(map[string]llm.ToolDefinition, len(mgr.ToolDefinitions()))
 	for _, td := range mgr.ToolDefinitions() {
@@ -2149,11 +2030,7 @@ func TestManagerAndWatchParentKeepJobsUpfront(t *testing.T) {
 		obsFirstReq = req
 		return agenttest.FinalResponse("ready")
 	}))
-	obs, err := NewSession(obsClient, withTestSessionNamer(obsClient, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), obsCfg)
-	if err != nil {
-		t.Fatalf("NewSession(observer): %v", err)
-	}
-	defer obs.Close()
+	obs := newDeferredTestSession(t, obsClient, dir, obsCfg)
 	if _, err := obs.ProcessInput(tripwireCtx(t), "watch parent", nil); err != nil {
 		t.Fatalf("observer ProcessInput: %v", err)
 	}
@@ -2191,11 +2068,7 @@ func TestManagerAndWatchParentKeepJobsUpfront(t *testing.T) {
 	deniedObsCfg.spawn.depth = 1
 	deniedObsCfg.spawn.parentWatchGranted = true
 	deniedObsCfg.spawn.deniedToolNames = []string{"read_transcript"}
-	deniedObs, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), deniedObsCfg)
-	if err != nil {
-		t.Fatalf("NewSession(denied observer): %v", err)
-	}
-	defer deniedObs.Close()
+	deniedObs := newDeferredTestSession(t, c, dir, deniedObsCfg)
 	if hasToolDef(deniedObs.ToolDefinitions(), "read_transcript") {
 		t.Fatal("observer with denied read_transcript must not advertise it")
 	}
@@ -2234,18 +2107,12 @@ func TestReactiveDisclosuresOnDelegateAndTimedOutShell(t *testing.T) {
 		)
 		c.Register(adapter)
 
-		sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-			StateDir:         t.TempDir(),
+		sess := newDeferredTestSession(t, c, dir, SessionConfig{
 			MaxSubagentDepth: 2,
 			NonInteractive:   true,
 			TurnEndsProcess:  true,
-			AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 			testOnly:         testConfig{childClientFactory: func() *llm.Client { return childClient }},
 		})
-		if err != nil {
-			t.Fatalf("NewSession: %v", err)
-		}
-		defer sess.Close()
 
 		if _, err := sess.ProcessInput(tripwireCtx(t), "run two delegates", nil); err != nil {
 			t.Fatalf("ProcessInput: %v", err)
@@ -2304,18 +2171,12 @@ func TestReactiveDisclosuresOnDelegateAndTimedOutShell(t *testing.T) {
 
 		c := llm.NewClient()
 		c.Register(&fakeAdapter{name: "openai"})
-		sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-			StateDir:         t.TempDir(),
+		sess := newDeferredTestSession(t, c, dir, SessionConfig{
 			MaxSubagentDepth: 2,
 			NonInteractive:   true,
 			TurnEndsProcess:  true,
-			AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 			testOnly:         testConfig{childClientFactory: func() *llm.Client { return childClient }},
 		})
-		if err != nil {
-			t.Fatalf("NewSession: %v", err)
-		}
-		defer sess.Close()
 
 		badRes := execToolRoundForTest(t, sess, llm.ToolCallData{
 			ID:        "d-bad",
@@ -2355,16 +2216,10 @@ func TestReactiveDisclosuresOnDelegateAndTimedOutShell(t *testing.T) {
 		dir := t.TempDir()
 		c := llm.NewClient()
 		c.Register(&fakeAdapter{name: "openai"})
-		sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-			StateDir:                t.TempDir(),
+		sess := newDeferredTestSession(t, c, dir, SessionConfig{
 			DefaultCommandTimeoutMS: 100,
 			MaxCommandTimeoutMS:     100,
-			AgentsDocPath:           filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 		})
-		if err != nil {
-			t.Fatalf("NewSession: %v", err)
-		}
-		defer sess.Close()
 		clk := agenttest.NewFakeClock()
 		sess.jobManager.clock = clk
 
@@ -2430,14 +2285,7 @@ func TestReactiveDisclosuresOnDelegateAndTimedOutShell(t *testing.T) {
 		}
 
 		// TimedOut=true with JobID!="" must also disclose job control schemas even when mode is foreground.
-		sessFG, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-			StateDir:      t.TempDir(),
-			AgentsDocPath: filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
-		})
-		if err != nil {
-			t.Fatalf("NewSession(timed out fg): %v", err)
-		}
-		defer sessFG.Close()
+		sessFG := newDeferredTestSession(t, c, dir, SessionConfig{})
 		fgCall := llm.ToolCallData{ID: "sh-fg-to", Name: "shell", Type: "function"}
 		fgRes := tool.ExecResult{
 			CallID:    "sh-fg-to",
@@ -2473,14 +2321,7 @@ func TestDeferredToolSchemasRediscloseAfterCompaction(t *testing.T) {
 		},
 	))
 
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		StateDir:      t.TempDir(),
-		AgentsDocPath: filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
-	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
+	sess := newDeferredTestSession(t, c, dir, SessionConfig{})
 
 	ctx := tripwireCtx(t)
 	seedNumberedSessionHistory(t, sess, 12)
@@ -2617,14 +2458,7 @@ func TestToolRoundDisclosuresShareClassificationAcrossGuidesAndSchemas(t *testin
 		dir := t.TempDir()
 		c := llm.NewClient()
 		c.Register(&fakeAdapter{name: "openai"})
-		sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-			StateDir:      t.TempDir(),
-			AgentsDocPath: filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
-		})
-		if err != nil {
-			t.Fatalf("NewSession: %v", err)
-		}
-		defer sess.Close()
+		sess := newDeferredTestSession(t, c, dir, SessionConfig{})
 
 		call := llm.ToolCallData{ID: "sh-to", Name: "shell", Type: "function", Arguments: json.RawMessage(`{"command":"sleep 10"}`)}
 		res := tool.ExecResult{
@@ -2660,15 +2494,9 @@ func TestToolRoundDisclosuresShareClassificationAcrossGuidesAndSchemas(t *testin
 		dir := t.TempDir()
 		c := llm.NewClient()
 		c.Register(&fakeAdapter{name: "openai"})
-		sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-			StateDir:         t.TempDir(),
+		sess := newDeferredTestSession(t, c, dir, SessionConfig{
 			MaxSubagentDepth: 2,
-			AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 		})
-		if err != nil {
-			t.Fatalf("NewSession: %v", err)
-		}
-		defer sess.Close()
 
 		calls := []llm.ToolCallData{
 			{ID: "sh-err", Name: "shell", Type: "function", Arguments: json.RawMessage(`{"command":"bad","mode":"background"}`)},
@@ -2720,18 +2548,12 @@ func TestToolRoundDisclosuresShareClassificationAcrossGuidesAndSchemas(t *testin
 		)
 		c.Register(adapter)
 
-		sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-			StateDir:         t.TempDir(),
+		sess := newDeferredTestSession(t, c, dir, SessionConfig{
 			MaxSubagentDepth: 2,
 			NonInteractive:   true,
 			TurnEndsProcess:  true,
-			AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 			testOnly:         testConfig{childClientFactory: func() *llm.Client { return childClient }},
 		})
-		if err != nil {
-			t.Fatalf("NewSession: %v", err)
-		}
-		defer sess.Close()
 		// Disable all bundled guides while leaving deferred tool schemas active.
 		sess.mu.Lock()
 		for name, entry := range sess.skills.Catalog().Entries {
@@ -2803,18 +2625,12 @@ func TestToolRoundDisclosuresShareClassificationAcrossGuidesAndSchemas(t *testin
 		)
 		c.Register(adapter)
 
-		sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-			StateDir:         t.TempDir(),
+		sess := newDeferredTestSession(t, c, dir, SessionConfig{
 			MaxSubagentDepth: 2,
 			NonInteractive:   true,
 			TurnEndsProcess:  true,
-			AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
 			testOnly:         testConfig{childClientFactory: func() *llm.Client { return childClient }},
 		})
-		if err != nil {
-			t.Fatalf("NewSession: %v", err)
-		}
-		defer sess.Close()
 		sess.registerTool("huge_probe", "test huge output", map[string]any{"type": "object", "properties": map[string]any{}}, func(context.Context, any) (any, error) {
 			return strings.Repeat("z", 25_000), nil
 		})

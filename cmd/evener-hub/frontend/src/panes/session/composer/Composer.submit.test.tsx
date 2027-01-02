@@ -198,7 +198,7 @@ test("active session with queue capability: Send routes to turn/queue", async ()
 
 // Two messages sent quickly: the first turn/start is ACCEPTED (the daemon
 // answers every turn/start with projectionState "pending" -
-// agent/session_client_mutation_queue.go's acceptedClientMutationProjection)
+// agent/session_client_mutation.go's acceptedClientMutationProjection)
 // but no thread/status/changed has arrived yet, so the thread still reads idle
 // and still carries the IDLE capability set. The second message routes to
 // turn/queue rather than another turn/start; a turn/start would be refused
@@ -1144,7 +1144,7 @@ test("a canceled own send no longer routes the next message to queue", async () 
 // session with no open turn row (a hydrate cut inside the window, or the gap
 // between turn/completed and turn/started of an inline turn boundary) is
 // working, and the daemon's v3 turn/steer names no turn and has no active-turn
-// precondition (agent/session_client_mutation_queue.go AcceptClientMutationSteer),
+// precondition (agent/session_client_mutation.go AcceptClientMutationSteer),
 // so the keybinding sends it.
 test("Shift+Enter while active with no active turn id sends the steer", async () => {
   const user = userEvent.setup();
@@ -1165,7 +1165,7 @@ test("Shift+Enter while active with no active turn id sends the steer", async ()
 });
 
 // The drain route follows the same rule. The daemon's v3 drain
-// (agent/session_client_mutation_queue.go's AcceptClientMutationDrainAsSteer,
+// (agent/session_client_mutation.go's AcceptClientMutationDrainAsSteer,
 // reached through the hub's retrySafeTurns.Drain) refuses only an interrupt
 // fence, a stale queue revision, or a queue with nothing to drain (empty, or
 // entirely reserved by another mutation, and no composer input). So a drain on

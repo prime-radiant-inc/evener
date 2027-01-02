@@ -1978,40 +1978,52 @@ func TestExitWorktree_NoSavedRestoreEnvReturnsFalse(t *testing.T) {
 // dirty · merged), not just a bare count — a live scenario showed a strong
 // model ignore the rich entries array and shell out to git log because the
 // message alone read as uninformative.
-func TestWorktreeListSummaryLine(t *testing.T) {
+func TestWorktreeListSummary(t *testing.T) {
 	t.Parallel()
-	entries := []WorktreeListEntry{
-		{Name: "untouched-lane", AheadCommits: 0, Dirty: false, Merged: true},
-		{Name: "work-lane", AheadCommits: 1, Dirty: false, Merged: false},
+	cases := []struct {
+		name     string
+		entries  []WorktreeListEntry
+		exact    string
+		contains []string
+		forbid   []string
+	}{
+		{"empty", nil, "0 managed worktree(s).", nil, nil},
+		{
+			"known_lanes",
+			[]WorktreeListEntry{
+				{Name: "untouched-lane", AheadCommits: 0, Dirty: false, Merged: true},
+				{Name: "work-lane", AheadCommits: 1, Dirty: false, Merged: false},
+			},
+			"",
+			[]string{"2 managed worktree", "untouched-lane", "work-lane", "0 ahead", "1 ahead"},
+			nil,
+		},
+		{
+			"unknown_state",
+			[]WorktreeListEntry{{Name: "unreadable", DirtyUnknown: true, AheadUnknown: true}},
+			"",
+			[]string{"ahead unknown", "dirty unknown"},
+			[]string{"0 ahead", "clean"},
+		},
 	}
-	got := worktree.ListSummary(entries, nil)
-	for _, want := range []string{"2 managed worktree", "untouched-lane", "work-lane", "0 ahead", "1 ahead"} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("list summary missing %q\ngot: %s", want, got)
-		}
-	}
-	if worktree.ListSummary(nil, nil) != "0 managed worktree(s)." {
-		t.Fatalf("empty summary = %q", worktree.ListSummary(nil, nil))
-	}
-}
-
-// TestWorktreeListSummaryUnknownState: the summary is the one line a model may
-// read instead of the entries array, so an unreadable lane must not be rendered
-// with the zero values that read as "empty and clean".
-func TestWorktreeListSummaryUnknownState(t *testing.T) {
-	t.Parallel()
-	got := worktree.ListSummary([]WorktreeListEntry{
-		{Name: "unreadable", DirtyUnknown: true, AheadUnknown: true},
-	}, nil)
-	for _, want := range []string{"ahead unknown", "dirty unknown"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("summary missing %q\ngot: %s", want, got)
-		}
-	}
-	for _, unwanted := range []string{"0 ahead", "clean"} {
-		if strings.Contains(got, unwanted) {
-			t.Errorf("summary asserted %q for a lane it could not read\ngot: %s", unwanted, got)
-		}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := worktree.ListSummary(tc.entries, nil)
+			if tc.exact != "" && got != tc.exact {
+				t.Fatalf("summary = %q, want %q", got, tc.exact)
+			}
+			for _, want := range tc.contains {
+				if !strings.Contains(got, want) {
+					t.Errorf("summary missing %q\ngot: %s", want, got)
+				}
+			}
+			for _, unwanted := range tc.forbid {
+				if strings.Contains(got, unwanted) {
+					t.Errorf("summary asserted %q for a lane it could not read\ngot: %s", unwanted, got)
+				}
+			}
+		})
 	}
 }
 
@@ -2851,26 +2863,19 @@ func TestWorktreeList_MergedJudgesBranchAndHead(t *testing.T) {
 // worktreeState.resolutionError
 // ---------------------------------------------------------------------------
 
-func TestWorktreeStateResolutionErrorNil(t *testing.T) {
+func TestWorktreeStateResolutionError(t *testing.T) {
 	t.Parallel()
-	st := worktreeState{}
-	if err := st.ResolutionError("test"); err != nil {
+	if err := (worktreeState{}).ResolutionError("test"); err != nil {
 		t.Fatalf("expected nil for no error, got %v", err)
 	}
-}
-
-func TestWorktreeStateResolutionErrorWithErr(t *testing.T) {
-	t.Parallel()
-	st := worktreeState{Err: errors.New("resolve failed")}
-	err := st.ResolutionError("list")
+	err := (worktreeState{Err: errors.New("resolve failed")}).ResolutionError("list")
 	if err == nil {
-		t.Fatalf("expected error")
+		t.Fatal("expected error")
 	}
-	if !strings.Contains(err.Error(), "manage_worktree list") {
-		t.Fatalf("expected operation in error: %q", err.Error())
-	}
-	if !strings.Contains(err.Error(), "resolve failed") {
-		t.Fatalf("expected wrapped error: %q", err.Error())
+	for _, want := range []string{"manage_worktree list", "resolve failed"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q missing %q", err.Error(), want)
+		}
 	}
 }
 

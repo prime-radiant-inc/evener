@@ -295,7 +295,7 @@ func restoredAwaitingTurnIDFromEntries(entries *transcript.Entries, i int, turnI
 // deriveRestoredAskPending rebuilds the pending-ask SET from a restored
 // history's tail (ask-attention-tiering spec §2). Every hold keyed on
 // the pending-question set — the entry gate (session_lifecycle.go:453), the goal
-// engine's arm-don't-kick paths (session_goal.go:61,:246), and Compact's
+// engine's arm-don't-kick paths (session_notes.go), and Compact's
 // guard (session_compaction.go:30) — reads its length, which stays
 // empty unless this also runs.
 //

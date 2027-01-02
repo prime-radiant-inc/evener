@@ -535,7 +535,7 @@ func (s *Server) appCapabilitiesLocked(state string, processing bool) appwire.Th
 		// requires active for turn/steer), and the daemon accepts
 		// turn/drainAsSteer and turn/promoteQueuedAsSteer with no turn in
 		// flight -- they are two of the runs that release a queue a Stop parked
-		// (agent/session_client_mutation_queue.go). Folding `active` in here
+		// (agent/session_client_mutation.go). Folding `active` in here
 		// left an idle client unable to tell a harness that cannot steer from
 		// one that can, so a parked queue had no affordance to run it (#1363).
 		Steer: steerAvailable && !closed,

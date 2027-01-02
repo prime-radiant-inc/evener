@@ -1118,7 +1118,7 @@ func TestAskUser_RestoreRederivesIdleAfterInterruptedAsk(t *testing.T) {
 // after a restart with an unanswered ask_user question. That alone is not
 // enough: every hold keyed on the pending SET rather than raw state — the
 // entry gate, the goal engine's arm-don't-kick
-// paths (session_goal.go:61,:246), and Compact's guard — checks the set, which stayed empty
+// paths (session_notes.go), and Compact's guard — checks the set, which stayed empty
 // across every restore before this fix (askPending was written only by the
 // live ask_user Exec path and cleared at turn entry, session_lifecycle.go:783).
 // A restored session with a genuinely pending question therefore had every

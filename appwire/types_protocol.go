@@ -414,7 +414,7 @@ const (
 	// explicitly, cleared by turn-interrupt, or cleared by session close. Every
 	// OTHER subscribed client uses it to clear its own now-stale copy of the
 	// card. Emitted exactly once per escalation, from the convergence point in
-	// agent/session_escalation.go's escalateOnSandboxDenial.
+	// agent/session_notifications.go's escalateOnSandboxDenial.
 	NotifyEvenerSandboxEscalationResolved = "evener/sandbox/escalation/resolved"
 	NotifyEvenerACPPermissionsChanged     = "evener/acp/permissions/changed"
 	// NotifyEvenerHostNotification re-emits one host-owned config notification

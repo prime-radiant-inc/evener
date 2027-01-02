@@ -20,8 +20,8 @@ extension ThreadClearResponse: DemoReceipted {}
 // required (server/appwire_thread_settings.go:170-185), a resent id replays
 // its stored answer as `replayed` and a reused id with another payload is
 // refused (agent/session_client_mutation.go:25-71,
-// session_client_mutation_queue.go:1492-1499), and a refusal the session
-// journals carries `cause` (session_client_mutation_queue.go:581-606).
+// session_client_mutation.go), and a refusal the session
+// journals carries `cause` (session_client_mutation.go).
 extension DemoWorld {
     private func admit<R: DemoReceipted>(
         _ method: String, _ params: some Encodable, clientMutationId: String, expectedInstanceId: String,
@@ -258,7 +258,7 @@ extension DemoWorld {
             session.queueRevision += 1
             sendQueue(session)
             // The receipt names the entry that left
-            // (agent/session_client_mutation_queue.go AcceptClientMutationCancelQueued).
+            // (agent/session_client_mutation.go AcceptClientMutationCancelQueued).
             return TurnCancelQueuedResponse(
                 removedText: entry.text,
                 receipt: receipt(session, params.clientMutationId, queueEntryIDs: [entry.id], state: .removed))

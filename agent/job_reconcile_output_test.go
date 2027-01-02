@@ -2063,54 +2063,65 @@ func TestCovFinalizeKeptSync(t *testing.T) {
 	}
 }
 
-// TestCovJobStopReceiptWait covers jobStopReceipt.wait:
-// nil run and non-durable completion.
-func TestCovJobStopReceiptWait_NilRun(t *testing.T) {
+func TestJobStopReceiptWait(t *testing.T) {
 	t.Parallel()
-	r := jobStopReceipt{manager: newTestJM(t), jobID: "job_nil"}
-	err := r.wait()
-	if err == nil {
-		t.Fatal("nil run should return error from wait")
-	}
-	if !strings.Contains(err.Error(), "no completion receipt") {
-		t.Fatalf("error = %v, want completion receipt error", err)
-	}
-}
-
-// TestCovJobStopReceiptWait_Durable covers a successful durable wait.
-func TestCovJobStopReceiptWait_Durable(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	rec, err := jm.createShell(createShellOpts{Command: "x"})
-	if err != nil {
-		t.Fatalf("createShell: %v", err)
-	}
-	run := runningJobByID(t, jm, rec.JobID)
-	r := jobStopReceipt{manager: jm, jobID: rec.JobID, run: run}
-	// Close done as durable immediately (deterministic, no sleep).
-	run.CloseDoneDurable()
-	if err := r.wait(); err != nil {
-		t.Fatalf("durable wait: %v", err)
-	}
-}
-
-// TestCovJobStopReceiptWait_Abandoned covers a non-durable (abandoned) completion.
-func TestCovJobStopReceiptWait_Abandoned(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	rec, err := jm.createShell(createShellOpts{Command: "x"})
-	if err != nil {
-		t.Fatalf("createShell: %v", err)
-	}
-	run := runningJobByID(t, jm, rec.JobID)
-	r := jobStopReceipt{manager: jm, jobID: rec.JobID, run: run}
-	run.CloseDoneAbandoned()
-	err = r.wait()
-	if err == nil {
-		t.Fatal("abandoned completion should return error")
-	}
-	if !strings.Contains(err.Error(), "without durable completion") {
-		t.Fatalf("error = %v, want durable completion error", err)
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T) jobStopReceipt
+		check func(t *testing.T, err error)
+	}{
+		{
+			name: "nil run",
+			setup: func(t *testing.T) jobStopReceipt {
+				return jobStopReceipt{manager: newTestJM(t), jobID: "job_nil"}
+			},
+			check: func(t *testing.T, err error) {
+				if err == nil || !strings.Contains(err.Error(), "no completion receipt") {
+					t.Fatalf("error = %v, want completion receipt error", err)
+				}
+			},
+		},
+		{
+			name: "durable",
+			setup: func(t *testing.T) jobStopReceipt {
+				jm := newTestJM(t)
+				rec, err := jm.createShell(createShellOpts{Command: "x"})
+				if err != nil {
+					t.Fatalf("createShell: %v", err)
+				}
+				run := runningJobByID(t, jm, rec.JobID)
+				run.CloseDoneDurable()
+				return jobStopReceipt{manager: jm, jobID: rec.JobID, run: run}
+			},
+			check: func(t *testing.T, err error) {
+				if err != nil {
+					t.Fatalf("durable wait: %v", err)
+				}
+			},
+		},
+		{
+			name: "abandoned",
+			setup: func(t *testing.T) jobStopReceipt {
+				jm := newTestJM(t)
+				rec, err := jm.createShell(createShellOpts{Command: "x"})
+				if err != nil {
+					t.Fatalf("createShell: %v", err)
+				}
+				run := runningJobByID(t, jm, rec.JobID)
+				run.CloseDoneAbandoned()
+				return jobStopReceipt{manager: jm, jobID: rec.JobID, run: run}
+			},
+			check: func(t *testing.T, err error) {
+				if err == nil || !strings.Contains(err.Error(), "without durable completion") {
+					t.Fatalf("error = %v, want durable completion error", err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.check(t, tc.setup(t).wait())
+		})
 	}
 }
 

@@ -2018,152 +2018,118 @@ func toolProp(td llm.ToolDefinition, prop string) (map[string]any, bool) {
 	return p, ok
 }
 
-// Regime 1: Anthropic Claude sees both image/png and application/pdf natively inline.
-// vision_prompt is omitted from advertised properties.
-func TestSessionReadFileSchema_Regime1_AnthropicClaude(t *testing.T) {
+// TestSessionReadFileSchema_Regimes checks whether read_file (and memory_read
+// where relevant) advertises vision_prompt across all three vision regimes.
+func TestSessionReadFileSchema_Regimes(t *testing.T) {
 	t.Parallel()
-	client := llm.NewClient()
-	client.Register(newFakeErrAdapter("anthropic", nil))
-	prof, err := provider.Resolve(provider.EmbeddedRegistry(), "anthropic/claude-opus-4-5")
-	if err != nil {
-		t.Fatalf("resolve claude: %v", err)
+	cases := []struct {
+		name            string
+		providers       []string
+		profile         func(*testing.T) *provider.Profile
+		cfg             func(*testing.T) SessionConfig
+		wantVision      bool
+		checkMemoryRead bool
+	}{
+		{
+			name:      "regime1_anthropic_claude",
+			providers: []string{"anthropic"},
+			profile: func(t *testing.T) *provider.Profile {
+				t.Helper()
+				prof, err := provider.Resolve(provider.EmbeddedRegistry(), "anthropic/claude-opus-4-5")
+				if err != nil {
+					t.Fatalf("resolve claude: %v", err)
+				}
+				return prof
+			},
+			cfg:             func(t *testing.T) SessionConfig { return SessionConfig{MemoryStateRoot: t.TempDir()} },
+			wantVision:      false,
+			checkMemoryRead: true,
+		},
+		{
+			name:       "regime1_explorer",
+			providers:  []string{"openai"},
+			profile:    func(*testing.T) *provider.Profile { return NewOpenAIProfile("gpt-5.2") },
+			cfg:        func(*testing.T) SessionConfig { return SessionConfig{AgentName: "explorer"} },
+			wantVision: false,
+		},
+		{
+			name:       "regime1_vision_off",
+			providers:  []string{"openai"},
+			profile:    func(*testing.T) *provider.Profile { return NewOpenAIProfile("gpt-5.2") },
+			cfg:        func(*testing.T) SessionConfig { return SessionConfig{VisionModel: "off"} },
+			wantVision: false,
+		},
+		{
+			name:       "regime1_vision_none",
+			providers:  []string{"openai"},
+			profile:    func(*testing.T) *provider.Profile { return NewOpenAIProfile("gpt-5.2") },
+			cfg:        func(*testing.T) SessionConfig { return SessionConfig{VisionModel: "none"} },
+			wantVision: false,
+		},
+		{
+			name:       "regime1_vision_disabled",
+			providers:  []string{"openai"},
+			profile:    func(*testing.T) *provider.Profile { return NewOpenAIProfile("gpt-5.2") },
+			cfg:        func(*testing.T) SessionConfig { return SessionConfig{VisionModel: "disabled"} },
+			wantVision: false,
+		},
+		{
+			name:            "regime2_openai_gpt52",
+			providers:       []string{"openai"},
+			profile:         func(*testing.T) *provider.Profile { return NewOpenAIProfile("gpt-5.2") },
+			cfg:             func(t *testing.T) SessionConfig { return SessionConfig{MemoryStateRoot: t.TempDir()} },
+			wantVision:      true,
+			checkMemoryRead: true,
+		},
+		{
+			name:       "regime3_text_only_primary",
+			providers:  []string{"openai"},
+			profile:    func(*testing.T) *provider.Profile { return NewOpenAIProfile("gpt-5.2-codex") },
+			cfg:        func(t *testing.T) SessionConfig { return SessionConfig{MemoryStateRoot: t.TempDir()} },
+			wantVision: true,
+		},
+		{
+			name:       "regime3_explicit_vision_model",
+			providers:  []string{"openai", "anthropic"},
+			profile:    func(*testing.T) *provider.Profile { return NewOpenAIProfile("gpt-5.2") },
+			cfg:        func(*testing.T) SessionConfig { return SessionConfig{VisionModel: "anthropic/claude-x"} },
+			wantVision: true,
+		},
 	}
-	sess := newSession(t, withClient(client), withProfile(prof),
-		withConfig(SessionConfig{MemoryStateRoot: t.TempDir()}))
-
-	defs := sess.ToolDefinitions()
-	rf, ok := findToolDef(defs, "read_file")
-	if !ok {
-		t.Fatal("read_file not advertised")
-	}
-	if _, hasVisionPrompt := toolProp(rf, "vision_prompt"); hasVisionPrompt {
-		t.Fatalf("read_file advertised vision_prompt in Regime 1; def: %+v", rf)
-	}
-
-	var mr llm.ToolDefinition
-	if sess.isDeferredTool("memory_read") {
-		sess.mu.Lock()
-		mr, ok = sess.deferredToolDefinitionLocked("memory_read")
-		sess.mu.Unlock()
-	} else {
-		mr, ok = findToolDef(defs, "memory_read")
-	}
-	if !ok {
-		t.Fatal("memory_read missing from both advertised and deferred definitions")
-	}
-	if _, hasVisionPrompt := toolProp(mr, "vision_prompt"); hasVisionPrompt {
-		t.Fatalf("memory_read advertised vision_prompt in Regime 1; def: %+v", mr)
-	}
-}
-
-// Regime 1: Explorer agents do not run vision side-channel calls.
-func TestSessionReadFileSchema_Regime1_Explorer(t *testing.T) {
-	t.Parallel()
-	client := llm.NewClient()
-	client.Register(newFakeErrAdapter("openai", nil))
-	sess := newSession(t, withClient(client), withProfile(NewOpenAIProfile("gpt-5.2")),
-		withConfig(SessionConfig{AgentName: "explorer"}))
-
-	defs := sess.ToolDefinitions()
-	rf, ok := findToolDef(defs, "read_file")
-	if !ok {
-		t.Fatal("read_file not advertised")
-	}
-	if _, hasVisionPrompt := toolProp(rf, "vision_prompt"); hasVisionPrompt {
-		t.Fatalf("explorer read_file advertised vision_prompt; def: %+v", rf)
-	}
-}
-
-// Regime 1: VisionModel set to off, none, or disabled disables the side-channel.
-func TestSessionReadFileSchema_Regime1_VisionOff(t *testing.T) {
-	t.Parallel()
-	for _, setting := range []string{"off", "none", "disabled"} {
-		t.Run(setting, func(t *testing.T) {
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			client := llm.NewClient()
-			client.Register(newFakeErrAdapter("openai", nil))
-			sess := newSession(t, withClient(client), withProfile(NewOpenAIProfile("gpt-5.2")),
-				withConfig(SessionConfig{VisionModel: setting}))
-
+			for _, p := range tc.providers {
+				client.Register(newFakeErrAdapter(p, nil))
+			}
+			sess := newSession(t, withClient(client), withProfile(tc.profile(t)), withConfig(tc.cfg(t)))
 			defs := sess.ToolDefinitions()
 			rf, ok := findToolDef(defs, "read_file")
 			if !ok {
 				t.Fatal("read_file not advertised")
 			}
-			if _, hasVisionPrompt := toolProp(rf, "vision_prompt"); hasVisionPrompt {
-				t.Fatalf("read_file advertised vision_prompt when VisionModel=%q", setting)
+			if _, hasVP := toolProp(rf, "vision_prompt"); hasVP != tc.wantVision {
+				t.Fatalf("read_file vision_prompt = %v, want %v; def: %+v", hasVP, tc.wantVision, rf)
+			}
+			if !tc.checkMemoryRead {
+				return
+			}
+			var mr llm.ToolDefinition
+			if sess.isDeferredTool("memory_read") {
+				sess.mu.Lock()
+				mr, ok = sess.deferredToolDefinitionLocked("memory_read")
+				sess.mu.Unlock()
+			} else {
+				mr, ok = findToolDef(defs, "memory_read")
+			}
+			if !ok {
+				t.Fatal("memory_read missing from both advertised and deferred definitions")
+			}
+			if _, hasVP := toolProp(mr, "vision_prompt"); hasVP != tc.wantVision {
+				t.Fatalf("memory_read vision_prompt = %v, want %v; def: %+v", hasVP, tc.wantVision, mr)
 			}
 		})
-	}
-}
-
-// Regime 2: OpenAI gpt-5.2 sees images natively inline, but PDFs use the side-channel.
-// vision_prompt is kept in advertised properties.
-func TestSessionReadFileSchema_Regime2_OpenAIGpt52(t *testing.T) {
-	t.Parallel()
-	client := llm.NewClient()
-	client.Register(newFakeErrAdapter("openai", nil))
-	sess := newSession(t, withClient(client), withProfile(NewOpenAIProfile("gpt-5.2")),
-		withConfig(SessionConfig{MemoryStateRoot: t.TempDir()}))
-
-	defs := sess.ToolDefinitions()
-	rf, ok := findToolDef(defs, "read_file")
-	if !ok {
-		t.Fatal("read_file not advertised")
-	}
-	if _, hasVisionPrompt := toolProp(rf, "vision_prompt"); !hasVisionPrompt {
-		t.Fatalf("read_file omitted vision_prompt in Regime 2; def: %+v", rf)
-	}
-
-	var mr llm.ToolDefinition
-	if sess.isDeferredTool("memory_read") {
-		sess.mu.Lock()
-		mr, ok = sess.deferredToolDefinitionLocked("memory_read")
-		sess.mu.Unlock()
-	} else {
-		mr, ok = findToolDef(defs, "memory_read")
-	}
-	if !ok {
-		t.Fatal("memory_read missing from both advertised and deferred definitions")
-	}
-	if _, hasVPMR := toolProp(mr, "vision_prompt"); !hasVPMR {
-		t.Fatalf("memory_read omitted vision_prompt in Regime 2; def: %+v", mr)
-	}
-}
-
-// Regime 3: Text-only model keeps vision_prompt in advertised properties.
-func TestSessionReadFileSchema_Regime3_TextOnlyPrimary(t *testing.T) {
-	t.Parallel()
-	client := llm.NewClient()
-	client.Register(newFakeErrAdapter("openai", nil))
-	sess := newSession(t, withClient(client), withProfile(NewOpenAIProfile("gpt-5.2-codex")),
-		withConfig(SessionConfig{MemoryStateRoot: t.TempDir()}))
-
-	defs := sess.ToolDefinitions()
-	rf, ok := findToolDef(defs, "read_file")
-	if !ok {
-		t.Fatal("read_file not advertised")
-	}
-	if _, hasVisionPrompt := toolProp(rf, "vision_prompt"); !hasVisionPrompt {
-		t.Fatalf("read_file omitted vision_prompt in Regime 3; def: %+v", rf)
-	}
-}
-
-// Regime 3: Explicitly configured VisionModel keeps vision_prompt in advertised properties.
-func TestSessionReadFileSchema_Regime3_ExplicitVisionModel(t *testing.T) {
-	t.Parallel()
-	client := llm.NewClient()
-	client.Register(newFakeErrAdapter("openai", nil))
-	client.Register(newFakeErrAdapter("anthropic", nil))
-	sess := newSession(t, withClient(client), withProfile(NewOpenAIProfile("gpt-5.2")),
-		withConfig(SessionConfig{VisionModel: "anthropic/claude-x"}))
-
-	defs := sess.ToolDefinitions()
-	rf, ok := findToolDef(defs, "read_file")
-	if !ok {
-		t.Fatal("read_file not advertised")
-	}
-	if _, hasVisionPrompt := toolProp(rf, "vision_prompt"); !hasVisionPrompt {
-		t.Fatalf("read_file omitted vision_prompt in Regime 3 explicit; def: %+v", rf)
 	}
 }
 
@@ -2284,68 +2250,43 @@ func TestSessionReadFileSchema_RegistryValidationAcceptsVisionPromptInAllRegimes
 func TestDefEditFile_ProviderSchemaEmission(t *testing.T) {
 	t.Parallel()
 	defs := []llm.ToolDefinition{tool.DefEditFile()}
-
-	t.Run("anthropic", func(t *testing.T) {
-		emitted := defs
-		if sent, changed := (&anthropic.Protocol{}).EmitToolSchemas(defs, registry.Resolved{Protocol: registry.ProtocolAnthropic}); changed {
-			emitted = sent
-		}
-		if len(emitted) != 1 || emitted[0].Name != "edit_file" {
-			t.Fatalf("anthropic emitted = %+v", emitted)
-		}
-		props := emitted[0].Parameters["properties"].(map[string]any)
-		if _, ok := props["edits"]; !ok {
-			t.Fatalf("anthropic emitted missing edits: %+v", props)
-		}
-	})
-
-	t.Run("google", func(t *testing.T) {
-		emitted := defs
-		if sent, changed := (&google.Protocol{}).EmitToolSchemas(defs, registry.Resolved{Protocol: registry.ProtocolGoogle}); changed {
-			emitted = sent
-		}
-		if len(emitted) != 1 || emitted[0].Name != "edit_file" {
-			t.Fatalf("google emitted = %+v", emitted)
-		}
-		props := emitted[0].Parameters["properties"].(map[string]any)
-		if _, ok := props["edits"]; !ok {
-			t.Fatalf("google emitted missing edits: %+v", props)
-		}
-	})
-
-	t.Run("openai chatcompletions", func(t *testing.T) {
-		for _, strict := range []bool{false, true} {
-			row := registry.Resolved{Protocol: registry.ProtocolOpenAIChat}
-			row.Caps.StrictTools = new(strict)
-			emitted := defs
-			if sent, changed := (&chatcompletions.Protocol{}).EmitToolSchemas(defs, row); changed {
-				emitted = sent
+	type emitter interface {
+		EmitToolSchemas([]llm.ToolDefinition, registry.Resolved) ([]llm.ToolDefinition, bool)
+	}
+	cases := []struct {
+		name   string
+		proto  emitter
+		row    registry.Resolved
+		strict []bool
+	}{
+		{"anthropic", &anthropic.Protocol{}, registry.Resolved{Protocol: registry.ProtocolAnthropic}, nil},
+		{"google", &google.Protocol{}, registry.Resolved{Protocol: registry.ProtocolGoogle}, nil},
+		{"openai chatcompletions", &chatcompletions.Protocol{}, registry.Resolved{Protocol: registry.ProtocolOpenAIChat}, []bool{false, true}},
+		{"openai responses", &responses.Protocol{}, registry.Resolved{Protocol: registry.ProtocolOpenAIResponses}, []bool{false, true}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			modes := tc.strict
+			if len(modes) == 0 {
+				modes = []bool{false}
 			}
-			if len(emitted) != 1 || emitted[0].Name != "edit_file" {
-				t.Fatalf("chatcompletions strict=%v emitted = %+v", strict, emitted)
+			for _, strict := range modes {
+				row := tc.row
+				if len(tc.strict) > 0 {
+					row.Caps.StrictTools = new(strict)
+				}
+				emitted := defs
+				if sent, changed := tc.proto.EmitToolSchemas(defs, row); changed {
+					emitted = sent
+				}
+				if len(emitted) != 1 || emitted[0].Name != "edit_file" {
+					t.Fatalf("%s strict=%v emitted = %+v", tc.name, strict, emitted)
+				}
+				props := emitted[0].Parameters["properties"].(map[string]any)
+				if _, ok := props["edits"]; !ok {
+					t.Fatalf("%s strict=%v missing edits: %+v", tc.name, strict, props)
+				}
 			}
-			props := emitted[0].Parameters["properties"].(map[string]any)
-			if _, ok := props["edits"]; !ok {
-				t.Fatalf("chatcompletions strict=%v missing edits: %+v", strict, props)
-			}
-		}
-	})
-
-	t.Run("openai responses", func(t *testing.T) {
-		for _, strict := range []bool{false, true} {
-			row := registry.Resolved{Protocol: registry.ProtocolOpenAIResponses}
-			row.Caps.StrictTools = new(strict)
-			emitted := defs
-			if sent, changed := (&responses.Protocol{}).EmitToolSchemas(defs, row); changed {
-				emitted = sent
-			}
-			if len(emitted) != 1 || emitted[0].Name != "edit_file" {
-				t.Fatalf("responses strict=%v emitted = %+v", strict, emitted)
-			}
-			props := emitted[0].Parameters["properties"].(map[string]any)
-			if _, ok := props["edits"]; !ok {
-				t.Fatalf("responses strict=%v missing edits: %+v", strict, props)
-			}
-		}
-	})
+		})
+	}
 }

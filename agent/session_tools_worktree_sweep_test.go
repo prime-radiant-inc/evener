@@ -2452,44 +2452,38 @@ func TestWorktreeDispose_CleansResidentPointerWhenCleanupKeepsLane(t *testing.T)
 // isDelegateID + worktreeDispose validation (empty id)
 // ---------------------------------------------------------------------------
 
-func TestWorktreeDisposeEmptyID(t *testing.T) {
+func TestWorktreeDisposeValidation(t *testing.T) {
 	t.Parallel()
-	s := &Session{}
-	// This will fail at beginDispose or earlier, depending on session state.
-	// We can't easily call worktreeDispose without a valid Session, but
-	// the validation for empty id happens before beginDispose.
-	_, err := s.worktreeDispose(context.TODO(), "", worktree.DisposeOptions{})
-	if err == nil {
-		t.Fatalf("expected error for empty id")
+	cases := []struct {
+		name      string
+		closing   bool
+		id        string
+		wantErr   string
+		forbidErr []string
+	}{
+		{"empty_id", false, "", "id is required", nil},
+		{"whitespace_id", false, "   ", "id is required", nil},
+		{"non_delegate_id", false, "not_a_delegate_id", "not a delegate id", nil},
+		{"closing_session", true, "dlg_valid", "session is closing", nil},
+		{"valid_delegate_id_nil_controller", false, "dlg_abc123", "delegate controller is unavailable", []string{"id is required", "not a delegate id"}},
 	}
-	if !strings.Contains(err.Error(), "id is required") {
-		t.Fatalf("expected 'id is required' error, got %v", err)
-	}
-}
-
-func TestWorktreeDisposeNonDelegateID(t *testing.T) {
-	t.Parallel()
-	s := &Session{}
-	_, err := s.worktreeDispose(context.TODO(), "not_a_delegate_id", worktree.DisposeOptions{})
-	if err == nil {
-		t.Fatalf("expected error for non-delegate id")
-	}
-	if !strings.Contains(err.Error(), "not a delegate id") {
-		t.Fatalf("expected 'not a delegate id' error, got %v", err)
-	}
-}
-
-// The closing gate refuses the whole op before the controller is consulted.
-func TestWorktreeDisposeRefusesOnClosingSession(t *testing.T) {
-	t.Parallel()
-	s := &Session{}
-	s.closing = true
-	_, err := s.worktreeDispose(context.TODO(), "dlg_valid", worktree.DisposeOptions{})
-	if err == nil {
-		t.Fatal("expected a refusal on a closing session")
-	}
-	if !strings.Contains(err.Error(), "session is closing") {
-		t.Fatalf("expected closing refusal, got %v", err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := &Session{closing: tc.closing}
+			_, err := s.worktreeDispose(context.TODO(), tc.id, worktree.DisposeOptions{})
+			if err == nil {
+				t.Fatalf("expected error containing %q", tc.wantErr)
+			}
+			for _, bad := range tc.forbidErr {
+				if strings.Contains(err.Error(), bad) {
+					t.Fatalf("unexpected validation error %q in %v", bad, err)
+				}
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want substring %q", err, tc.wantErr)
+			}
+		})
 	}
 }
 
@@ -2514,125 +2508,39 @@ func TestWorktreeDisposeRefusedAdmissionReleasesCloseGate(t *testing.T) {
 	}
 }
 
-func TestWorktreeDisposeWhitespaceID(t *testing.T) {
-	t.Parallel()
-	s := &Session{}
-	// Whitespace-only id should be trimmed to empty
-	_, err := s.worktreeDispose(context.TODO(), "   ", worktree.DisposeOptions{})
-	if err == nil {
-		t.Fatalf("expected error for whitespace id")
-	}
-	if !strings.Contains(err.Error(), "id is required") {
-		t.Fatalf("expected 'id is required' after trim, got %v", err)
-	}
-}
-
-func TestWorktreeDisposeValidDelegateID(t *testing.T) {
-	t.Parallel()
-	s := &Session{}
-	// A valid delegate id passes the id check but fails at disposeDelegateLane
-	// since delegateController is nil
-	_, err := s.worktreeDispose(context.TODO(), "dlg_abc123", worktree.DisposeOptions{})
-	if err == nil {
-		t.Fatalf("expected error (session not initialized)")
-	}
-	// Should fail at delegateController nil check, not at id validation
-	if strings.Contains(err.Error(), "id is required") || strings.Contains(err.Error(), "not a delegate id") {
-		t.Fatalf("should not fail on id validation for valid delegate id: %v", err)
-	}
-	if !strings.Contains(err.Error(), "delegate controller is unavailable") {
-		t.Fatalf("expected controller unavailable error, got %v", err)
-	}
-}
-
 var _ = fmt.Sprintf
 
-// TestWatchesTargeting_SendMatch covers the cfg.send.To == id branch (lines 422-424).
-func TestWatchesTargeting_SendMatch(t *testing.T) {
+// TestWatchesTargeting covers send.To, pending, terminalFlush, and
+// receiver-identity matching (#695).
+func TestWatchesTargeting(t *testing.T) {
 	t.Parallel()
-	jm := &jobManager{}
-	jm.watches.Put(watchKey{Target: "job_1"}, &watchConfig{
-		send: &watch.Send{To: "dlg_target"},
-	})
-	if !jm.watchesTargeting("dlg_target", "") {
-		t.Fatal("expected true for send.To match")
+	cases := []struct {
+		name     string
+		cfg      *watchConfig
+		detached bool
+		session  string
+		want     bool
+	}{
+		{"send_match", &watchConfig{send: &watch.Send{To: "dlg_target"}}, false, "", true},
+		{"pending_match", &watchConfig{pending: map[jobstore.WatchSendKey]*jobstore.WatchSendState{{ResolvedSendTo: "dlg_target"}: {}}}, false, "", true},
+		{"terminal_flush_match", &watchConfig{pending: map[jobstore.WatchSendKey]*jobstore.WatchSendState{{ResolvedSendTo: "dlg_target"}: {}}}, true, "", true},
+		{"receiver_match", &watchConfig{send: &watch.Send{To: watch.StableReceiverTarget}, receiverSessionID: "child-session", receiverDelegateID: "dlg_target"}, false, "child-session", true},
+		{"receiver_session_mismatch", &watchConfig{send: &watch.Send{To: watch.StableReceiverTarget}, receiverSessionID: "other-session", receiverDelegateID: "dlg_target"}, false, "child-session", false},
+		{"terminal_flush_receiver_match", &watchConfig{receiverSessionID: "child-session", receiverDelegateID: "dlg_target"}, true, "child-session", true},
 	}
-}
-
-// TestWatchesTargeting_PendingMatch covers the cfg.pending match branch (lines 425-428).
-func TestWatchesTargeting_PendingMatch(t *testing.T) {
-	t.Parallel()
-	jm := &jobManager{}
-	jm.watches.Put(watchKey{Target: "job_1"}, &watchConfig{
-		pending: map[jobstore.WatchSendKey]*jobstore.WatchSendState{
-			{ResolvedSendTo: "dlg_target"}: {},
-		},
-	})
-	if !jm.watchesTargeting("dlg_target", "") {
-		t.Fatal("expected true for pending match")
-	}
-}
-
-// TestWatchesTargeting_TerminalFlushMatch covers the terminalFlush match branch (lines 431-435).
-func TestWatchesTargeting_TerminalFlushMatch(t *testing.T) {
-	t.Parallel()
-	cfg := &watchConfig{
-		pending: map[jobstore.WatchSendKey]*jobstore.WatchSendState{
-			{ResolvedSendTo: "dlg_target"}: {},
-		},
-	}
-	jm := &jobManager{}
-	jm.watches.MarkDetached(cfg)
-	if !jm.watchesTargeting("dlg_target", "") {
-		t.Fatal("expected true for terminalFlush match")
-	}
-}
-
-// TestWatchesTargeting_ReceiverMatch covers the watchConfigMatchesReceiver
-// branch (#695): a stable-receiver watch's send.To is the
-// stableWatchReceiverTarget sentinel, never the delegate id, so only
-// receiver-identity matching catches it.
-func TestWatchesTargeting_ReceiverMatch(t *testing.T) {
-	t.Parallel()
-	jm := &jobManager{}
-	jm.watches.Put(watchKey{Target: "job_1"}, &watchConfig{
-		send:               &watch.Send{To: watch.StableReceiverTarget},
-		receiverSessionID:  "child-session",
-		receiverDelegateID: "dlg_target",
-	})
-	if !jm.watchesTargeting("dlg_target", "child-session") {
-		t.Fatal("expected true for receiver-identity match despite sentinel send.To")
-	}
-}
-
-// TestWatchesTargeting_ReceiverSessionMismatch covers watchConfigMatchesReceiver
-// requiring BOTH receiverSessionID and receiverDelegateID: a delegate-id match
-// alone, with the wrong session, must not count as targeting.
-func TestWatchesTargeting_ReceiverSessionMismatch(t *testing.T) {
-	t.Parallel()
-	jm := &jobManager{}
-	jm.watches.Put(watchKey{Target: "job_1"}, &watchConfig{
-		send:               &watch.Send{To: watch.StableReceiverTarget},
-		receiverSessionID:  "other-session",
-		receiverDelegateID: "dlg_target",
-	})
-	if jm.watchesTargeting("dlg_target", "child-session") {
-		t.Fatal("expected false: receiverDelegateID matches but receiverSessionID does not")
-	}
-}
-
-// TestWatchesTargeting_TerminalFlushReceiverMatch covers the receiver-identity
-// check in the terminalFlush loop.
-func TestWatchesTargeting_TerminalFlushReceiverMatch(t *testing.T) {
-	t.Parallel()
-	cfg := &watchConfig{
-		receiverSessionID:  "child-session",
-		receiverDelegateID: "dlg_target",
-	}
-	jm := &jobManager{}
-	jm.watches.MarkDetached(cfg)
-	if !jm.watchesTargeting("dlg_target", "child-session") {
-		t.Fatal("expected true for terminalFlush receiver-identity match")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			jm := &jobManager{}
+			if tc.detached {
+				jm.watches.MarkDetached(tc.cfg)
+			} else {
+				jm.watches.Put(watchKey{Target: "job_1"}, tc.cfg)
+			}
+			if got := jm.watchesTargeting("dlg_target", tc.session); got != tc.want {
+				t.Fatalf("watchesTargeting = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -2736,83 +2644,51 @@ func manageWorktreeOpEnum(t *testing.T, def llm.ToolDefinition) []string {
 	return rawEnum
 }
 
-func TestWorktreeAvailability_LeafDelegateHasNoTool(t *testing.T) {
+func TestWorktreeAvailability_SurfaceByRole(t *testing.T) {
 	t.Parallel()
-	s := newSubagentSessionForAvailability(t, "", 0)
-	if s.reg.Get("manage_worktree") != nil {
-		t.Error("leaf delegate (allowance 0) must not have manage_worktree at all")
-	}
-}
-
-func TestWorktreeAvailability_LeafIsolatedDelegateHasNoTool(t *testing.T) {
-	t.Parallel()
-	s := newSubagentSessionForAvailability(t, "worktree", 0)
-	if s.reg.Get("manage_worktree") != nil {
-		t.Error("isolated leaf delegate (allowance 0) must not have manage_worktree at all")
-	}
-}
-
-func TestWorktreeAvailability_NonIsolatedCoordinatorHasFullTool(t *testing.T) {
-	t.Parallel()
-	s := newSubagentSessionForAvailability(t, "", 1)
-	rt := s.reg.Get("manage_worktree")
-	if rt == nil {
-		t.Fatal("non-isolated coordinator (allowance>0) must have the full manage_worktree tool")
-	}
-	enum := manageWorktreeOpEnum(t, rt.Definition)
-	for _, want := range []string{"create", "list", "switch", "exit", "remove", "sweep", "unlock", "dispose"} {
-		if !slices.Contains(enum, want) {
-			t.Errorf("full tool op enum %v missing %q", enum, want)
+	t.Run("leaf_no_tool", func(t *testing.T) {
+		t.Parallel()
+		for _, isolation := range []string{"", "worktree"} {
+			if newSubagentSessionForAvailability(t, isolation, 0).reg.Get("manage_worktree") != nil {
+				t.Errorf("leaf delegate (isolation=%q, allowance 0) must not have manage_worktree", isolation)
+			}
 		}
-	}
-}
-
-func TestWorktreeAvailability_IsolatedCoordinatorHasDisposeOnlyVariant(t *testing.T) {
-	t.Parallel()
-	s := newSubagentSessionForAvailability(t, "worktree", 1)
-	rt := s.reg.Get("manage_worktree")
-	if rt == nil {
-		t.Fatal("isolated coordinator (allowance>0) must have the dispose-only manage_worktree surface")
-	}
-	enum := manageWorktreeOpEnum(t, rt.Definition)
-	if len(enum) != 1 || enum[0] != "dispose" {
-		t.Fatalf("dispose-only variant op enum = %v, want exactly [\"dispose\"]", enum)
-	}
-}
-
-func TestWorktreeAvailability_IsolatedCoordinatorRefusesNonDisposeOps(t *testing.T) {
-	t.Parallel()
-	s := newSubagentSessionForAvailability(t, "worktree", 1)
-	rt := s.reg.Get("manage_worktree")
-	if rt == nil {
-		t.Fatal("isolated coordinator must have the dispose-only surface")
-	}
-	env := s.currentEnv()
-	for _, op := range []string{"create", "list", "switch", "exit", "remove", "sweep", "unlock"} {
-		_, err := rt.Exec(context.Background(), env, map[string]any{"operation": op, "name": "x"})
-		if err == nil {
-			t.Errorf("op %q on the dispose-only surface must be refused in-handler", op)
-			continue
+	})
+	t.Run("non_isolated_coordinator_full_tool", func(t *testing.T) {
+		t.Parallel()
+		rt := newSubagentSessionForAvailability(t, "", 1).reg.Get("manage_worktree")
+		if rt == nil {
+			t.Fatal("non-isolated coordinator (allowance>0) must have the full manage_worktree tool")
 		}
-		if !strings.Contains(err.Error(), "isolation worktree lane") {
-			t.Errorf("op %q refusal = %q, want the isolation rationale", op, err.Error())
+		enum := manageWorktreeOpEnum(t, rt.Definition)
+		for _, want := range []string{"create", "list", "switch", "exit", "remove", "sweep", "unlock", "dispose"} {
+			if !slices.Contains(enum, want) {
+				t.Errorf("full tool op enum %v missing %q", enum, want)
+			}
 		}
-	}
-}
-
-func TestWorktreeAvailability_IsolatedCoordinatorDisposePassesGate(t *testing.T) {
-	t.Parallel()
-	s := newSubagentSessionForAvailability(t, "worktree", 1)
-	rt := s.reg.Get("manage_worktree")
-	if rt == nil {
-		t.Fatal("isolated coordinator must have the dispose-only surface")
-	}
-	// dispose with an unknown id must reach the dispose ladder (not the surface
-	// gate). Assert the error is NOT the surface refusal.
-	_, err := rt.Exec(context.Background(), s.currentEnv(), map[string]any{"operation": "dispose", "id": "dlg_nonexistent"})
-	if err != nil && strings.Contains(err.Error(), "isolation worktree lane") {
-		t.Errorf("dispose must pass the surface gate; got surface refusal: %v", err)
-	}
+	})
+	t.Run("isolated_coordinator_dispose_only_and_gate", func(t *testing.T) {
+		t.Parallel()
+		s := newSubagentSessionForAvailability(t, "worktree", 1)
+		rt := s.reg.Get("manage_worktree")
+		if rt == nil {
+			t.Fatal("isolated coordinator (allowance>0) must have the dispose-only manage_worktree surface")
+		}
+		if enum := manageWorktreeOpEnum(t, rt.Definition); len(enum) != 1 || enum[0] != "dispose" {
+			t.Fatalf("dispose-only variant op enum = %v, want exactly [\"dispose\"]", enum)
+		}
+		env := s.currentEnv()
+		for _, op := range []string{"create", "list", "switch", "exit", "remove", "sweep", "unlock"} {
+			if _, err := rt.Exec(context.Background(), env, map[string]any{"operation": op, "name": "x"}); err == nil {
+				t.Errorf("op %q on the dispose-only surface must be refused in-handler", op)
+			} else if !strings.Contains(err.Error(), "isolation worktree lane") {
+				t.Errorf("op %q refusal = %q, want the isolation rationale", op, err.Error())
+			}
+		}
+		if _, err := rt.Exec(context.Background(), env, map[string]any{"operation": "dispose", "id": "dlg_nonexistent"}); err != nil && strings.Contains(err.Error(), "isolation worktree lane") {
+			t.Errorf("dispose must pass the surface gate; got surface refusal: %v", err)
+		}
+	})
 }
 
 // initSessionState is the shared chokepoint for spawn AND restore, so a
@@ -3024,36 +2900,30 @@ func TestManageWorktreeUnlock_RefusesWhenCallerIsNotTheParent(t *testing.T) {
 	assertUnlockLaneStillLocked(t, r, lanePath, delegateID)
 }
 
-func TestManageWorktreeUnlock_RefusesADelegateMarkerOwnedByAnotherParent(t *testing.T) {
-	r := newWorktreeRepo(t)
-	delegateID, lanePath, _ := r.seedIsolationLane(t)
-	wtGit(t, r.mainRoot, "worktree", "unlock", lanePath)
-	foreign := worktree.FormatDelegateMarker(delegateID, "some-other-parent")
-	wtGit(t, r.mainRoot, "worktree", "lock", "--reason", foreign, lanePath)
+func TestManageWorktreeUnlock_RefusesForeignLocks(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		marker func(delegateID string) string
+	}{
+		{"delegate_marker_owned_by_another_parent", func(id string) string { return worktree.FormatDelegateMarker(id, "some-other-parent") }},
+		{"session_marker", func(string) string { return "evener:some-other-session" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newWorktreeRepo(t)
+			delegateID, lanePath, _ := r.seedIsolationLane(t)
+			want := tc.marker(delegateID)
+			wtGit(t, r.mainRoot, "worktree", "unlock", lanePath)
+			wtGit(t, r.mainRoot, "worktree", "lock", "--reason", want, lanePath)
 
-	_, err := r.unlockThroughTool(t, delegateID)
-	if !errors.Is(err, errWorktreeLaneLockNotOwned) {
-		t.Fatalf("unlock on a foreign lock error = %v, want the parent-marker refusal", err)
-	}
-	_, locked, reason := r.laneLocked(t, lanePath)
-	if !locked || reason != foreign {
-		t.Fatalf("foreign lock = locked=%t reason=%q, want it untouched", locked, reason)
-	}
-}
-
-func TestManageWorktreeUnlock_RefusesASessionMarker(t *testing.T) {
-	r := newWorktreeRepo(t)
-	delegateID, lanePath, _ := r.seedIsolationLane(t)
-	wtGit(t, r.mainRoot, "worktree", "unlock", lanePath)
-	wtGit(t, r.mainRoot, "worktree", "lock", "--reason", "evener:some-other-session", lanePath)
-
-	_, err := r.unlockThroughTool(t, delegateID)
-	if !errors.Is(err, errWorktreeLaneLockNotOwned) {
-		t.Fatalf("unlock on a session marker error = %v, want the state-machine refusal", err)
-	}
-	_, locked, reason := r.laneLocked(t, lanePath)
-	if !locked || reason != "evener:some-other-session" {
-		t.Fatalf("session lock = locked=%t reason=%q, want it untouched", locked, reason)
+			_, err := r.unlockThroughTool(t, delegateID)
+			if !errors.Is(err, errWorktreeLaneLockNotOwned) {
+				t.Fatalf("unlock on %s error = %v, want errWorktreeLaneLockNotOwned", tc.name, err)
+			}
+			_, locked, reason := r.laneLocked(t, lanePath)
+			if !locked || reason != want {
+				t.Fatalf("lock = locked=%t reason=%q, want %q untouched", locked, reason, want)
+			}
+		})
 	}
 }
 
