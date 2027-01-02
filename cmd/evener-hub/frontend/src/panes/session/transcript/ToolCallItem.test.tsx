@@ -199,7 +199,7 @@ test.each(registeredItemRendererRows)("%s", (_name, type, Renderer) => {
 
 test("renders the resolved descriptor's summary", () => {
   registerToolRenderer({ match: "tci_tool_a", summary: () => "did a thing" });
-  render(<ToolCallItem item={item({ toolName: "tci_tool_a" })} turn={turn} live={false} />);
+  renderItem({ toolName: "tci_tool_a" });
   expect(screen.getByText("did a thing")).toBeTruthy();
 });
 
@@ -243,6 +243,20 @@ test("settled intent-bearing commandExecution rows stack intent over the demoted
   expect(screen.getByTestId("tool-row-summary").textContent).toBe("Ran npm test -- src/foo");
   expect(screen.getByTestId("tool-row-intent").textContent).not.toContain(" — ");
 });
+
+function renderItem(
+  overrides: Partial<ItemModel> = {},
+  options: { live?: boolean; sessionRef?: string; turn?: TurnModel } = {},
+) {
+  return render(
+    <ToolCallItem
+      item={item(overrides)}
+      turn={options.turn ?? turn}
+      live={options.live ?? false}
+      sessionRef={options.sessionRef}
+    />,
+  );
+}
 
 // The expanded content mounts only while the row is open (the same shape
 // widgets/disclosure uses), so a body assertion has to open the row first.
@@ -606,57 +620,56 @@ function rowIsOpen(root: HTMLElement = screen.getByTestId("tool-call-item")): bo
 function toggleRow(root: HTMLElement = screen.getByTestId("tool-call-item")): void {
   fireEvent.click(root.querySelector('[data-testid="tool-row-trigger"]')!);
 }
-test("falls back to the default descriptor (raw output body) for an unregistered tool name", () => {
-  const args = JSON.stringify({ kind: "mcp", id: 7 });
-  render(
-    <ToolCallItem
-      item={item({ toolName: "tci_unregistered", argumentsJSON: args, output: "raw bytes here" })}
-      turn={turn}
-      live={false}
-    />,
-  );
-  expect(screen.getByText("Used tci unregistered")).toBeTruthy(); // the tool in words, never its raw name
+test.each([
+  {
+    name: "falls back to the default descriptor (raw output body) for an unregistered tool name",
+    overrides: {
+      toolName: "tci_unregistered",
+      argumentsJSON: JSON.stringify({ kind: "mcp", id: 7 }),
+      output: "raw bytes here",
+    },
+    summary: "Used tci unregistered",
+    formattedArgs: JSON.stringify({ kind: "mcp", id: 7 }, null, 2),
+    output: "raw bytes here",
+    checkCodeBlocks: 2,
+  },
+  {
+    name: "the default descriptor keeps both arguments and output visible for a settled unregistered tool",
+    overrides: {
+      toolName: "tci_default_coexist",
+      argumentsJSON: '{"width":375,"options":{"mobile":true}}',
+      output: "downloaded 128 bytes",
+    },
+    formattedArgs: `{\n  "width": 375,\n  "options": {\n    "mobile": true\n  }\n}`,
+    output: "downloaded 128 bytes",
+  },
+  {
+    name: "the default descriptor keeps both arguments and error text visible for a settled unregistered tool",
+    overrides: {
+      toolName: "tci_default_error",
+      argumentsJSON: '{"width":375,"options":{"mobile":true}}',
+      error: "permission denied by sandbox",
+    },
+    expectOpen: true,
+    output: "permission denied by sandbox",
+  },
+])("$name", ({ overrides, summary, formattedArgs, output, checkCodeBlocks, expectOpen }) => {
+  render(<ToolCallItem item={item(overrides)} turn={turn} live={false} />);
+  if (summary) expect(screen.getByText(summary)).toBeTruthy();
+  if (expectOpen) expect(rowIsOpen(screen.getByTestId("tool-call-item"))).toBe(true);
   // At activity level the body auto-expands (expandByDefault=true).
   const body = screen.getByTestId("tool-call-body");
-  const blocks = body.querySelectorAll("pre > code");
-  expect(blocks).toHaveLength(2);
-  expect(blocks[0]?.textContent).toBe(JSON.stringify(JSON.parse(args), null, 2));
-  expect(blocks[1]?.textContent).toBe("raw bytes here");
-});
-
-test("the default descriptor keeps both arguments and output visible for a settled unregistered tool", () => {
-  const args = '{"width":375,"options":{"mobile":true}}';
-  render(
-    <ToolCallItem
-      item={item({ toolName: "tci_default_coexist", argumentsJSON: args, output: "downloaded 128 bytes" })}
-      turn={turn}
-      live={false}
-    />,
-  );
-  // At activity level the body auto-expands (expandByDefault=true).
-
-  const body = screen.getByTestId("tool-call-body");
-  const argsBlock = within(body).getByRole("region", { name: "Tool call arguments" });
-  expect(argsBlock).toBeTruthy();
-  expect(argsBlock.textContent).toBe(`{\n  "width": 375,\n  "options": {\n    "mobile": true\n  }\n}`);
-  expect(within(body).getByText("downloaded 128 bytes")).toBeTruthy();
-});
-
-test("the default descriptor keeps both arguments and error text visible for a settled unregistered tool", () => {
-  const args = '{"width":375,"options":{"mobile":true}}';
-  render(
-    <ToolCallItem
-      item={item({ toolName: "tci_default_error", argumentsJSON: args, error: "permission denied by sandbox" })}
-      turn={turn}
-      live={false}
-    />,
-  );
-
-  const details = screen.getByTestId("tool-call-item");
-  expect(rowIsOpen(details)).toBe(true);
-  const body = screen.getByTestId("tool-call-body");
-  expect(within(body).getByRole("region", { name: "Tool call arguments" })).toBeTruthy();
-  expect(within(body).getByText("permission denied by sandbox")).toBeTruthy();
+  if (checkCodeBlocks !== undefined) {
+    const blocks = body.querySelectorAll("pre > code");
+    expect(blocks).toHaveLength(checkCodeBlocks);
+    expect(blocks[0]?.textContent).toBe(formattedArgs);
+    expect(blocks[1]?.textContent).toBe(output);
+  } else {
+    const argsBlock = within(body).getByRole("region", { name: "Tool call arguments" });
+    expect(argsBlock).toBeTruthy();
+    if (formattedArgs) expect(argsBlock.textContent).toBe(formattedArgs);
+    expect(within(body).getByText(output)).toBeTruthy();
+  }
 });
 
 test("renders no body element when the resolved descriptor has none", () => {
@@ -673,7 +686,7 @@ test("passes live through to the descriptor's body component", () => {
     return <span data-testid="live-echo">{String(live)}</span>;
   }
   registerToolRenderer({ match: "tci_live_echo", summary: () => "s", body: LiveEcho });
-  render(<ToolCallItem item={item({ toolName: "tci_live_echo" })} turn={turn} live={true} />);
+  renderItem({ toolName: "tci_live_echo" }, { live: true });
   // At activity level the body auto-expands (expandByDefault=true).
   expect(screen.getByTestId("live-echo").textContent).toBe("true");
 });
@@ -684,49 +697,37 @@ test("dedicated renderers do not get MCP argument blocks", () => {
     summary: () => "s",
     body: ({ item }) => <div data-testid="dedicated-body">{item.output}</div>,
   });
-  render(
-    <ToolCallItem
-      item={item({ toolName: "tci_no_mcp_args", argumentsJSON: '{"width":375}', output: "body output" })}
-      turn={turn}
-      live={false}
-    />,
-  );
+  renderItem({ toolName: "tci_no_mcp_args", argumentsJSON: '{"width":375}', output: "body output" });
   // At activity level the body auto-expands (expandByDefault=true).
   const body = screen.getByTestId("tool-call-body");
   expect(within(body).queryByRole("region", { name: "Tool call arguments" })).toBeNull();
   expect(screen.getByTestId("dedicated-body").textContent).toBe("body output");
 });
 
-// kata 0pzz: a descriptor's body needs the enclosing session's ref to build
-// a durable "return to parent" link (the subagent-transcript body is the
-// first consumer - see subagentModule.tsx's openTranscript). Mirrors the
-// live-echo test above: ToolCallItem must forward its own sessionRef prop
-// straight through to Body, exactly like it already does for `item`/`live`.
-test("passes sessionRef through to the descriptor's body component", () => {
-  function SessionRefEcho({ sessionRef }: ToolRenderProps) {
-    return <span data-testid="session-ref-echo">{sessionRef ?? "(none)"}</span>;
+// A descriptor's body needs the enclosing session's ref to build a durable
+// "return to parent" link; ToolCallItem must forward its own sessionRef prop
+// straight through to Body, and leave it undefined when absent.
+test.each([
+  {
+    name: "passes sessionRef through to the descriptor's body component",
+    toolName: "tci_session_ref_echo",
+    sessionRef: "ref_parent_1",
+    expected: "ref_parent_1",
+  },
+  {
+    name: "sessionRef is undefined at the descriptor's body when ToolCallItem itself has none",
+    toolName: "tci_session_ref_echo_2",
+    sessionRef: undefined,
+    expected: "(none)",
+  },
+])("$name", ({ toolName, sessionRef, expected }) => {
+  function SessionRefEcho({ sessionRef: echoed }: ToolRenderProps) {
+    return <span data-testid="session-ref-echo">{echoed ?? "(none)"}</span>;
   }
-  registerToolRenderer({ match: "tci_session_ref_echo", summary: () => "s", body: SessionRefEcho });
-  render(
-    <ToolCallItem
-      item={item({ toolName: "tci_session_ref_echo" })}
-      turn={turn}
-      live={false}
-      sessionRef="ref_parent_1"
-    />,
-  );
+  registerToolRenderer({ match: toolName, summary: () => "s", body: SessionRefEcho });
+  render(<ToolCallItem item={item({ toolName })} turn={turn} live={false} sessionRef={sessionRef} />);
   // At activity level the body auto-expands (expandByDefault=true).
-  expect(screen.getByTestId("session-ref-echo").textContent).toBe("ref_parent_1");
-});
-
-test("sessionRef is undefined at the descriptor's body when ToolCallItem itself has none", () => {
-  function SessionRefEcho({ sessionRef }: ToolRenderProps) {
-    return <span data-testid="session-ref-echo-2">{sessionRef ?? "(none)"}</span>;
-  }
-  registerToolRenderer({ match: "tci_session_ref_echo_2", summary: () => "s", body: SessionRefEcho });
-  render(<ToolCallItem item={item({ toolName: "tci_session_ref_echo_2" })} turn={turn} live={false} />);
-  // At activity level the body auto-expands (expandByDefault=true).
-  expect(screen.getByTestId("session-ref-echo-2").textContent).toBe("(none)");
+  expect(screen.getByTestId("session-ref-echo").textContent).toBe(expected);
 });
 
 test("tags the root with the tool name for styling/testing hooks", () => {
@@ -741,22 +742,28 @@ test("handles a missing toolName gracefully (falls back to the default descripto
 // --- suppress: a descriptor can remove its whole row (task_list view /
 // malformed non-mutation) - ToolCallItem renders null ---------------------
 
-test("a descriptor whose suppress returns true renders nothing at all", () => {
-  registerToolRenderer({ match: "tci_suppress", summary: () => "s", body: () => <div>b</div>, suppress: () => true });
-  render(<ToolCallItem item={item({ toolName: "tci_suppress" })} turn={turn} live={false} />);
-  expect(screen.queryByTestId("tool-call-item")).toBe(null);
-});
-
-test("suppress returning false renders the row normally", () => {
-  registerToolRenderer({
-    match: "tci_unsuppress",
-    summary: () => "kept",
-    body: () => <div>b</div>,
-    suppress: () => false,
-  });
-  render(<ToolCallItem item={item({ toolName: "tci_unsuppress" })} turn={turn} live={false} />);
-  expect(screen.getByTestId("tool-call-item")).toBeTruthy();
-  expect(screen.getByText("kept")).toBeTruthy();
+test.each([
+  {
+    name: "a descriptor whose suppress returns true renders nothing at all",
+    toolName: "tci_suppress",
+    summary: "s",
+    suppress: true,
+  },
+  {
+    name: "suppress returning false renders the row normally",
+    toolName: "tci_unsuppress",
+    summary: "kept",
+    suppress: false,
+  },
+])("$name", ({ toolName, summary, suppress }) => {
+  registerToolRenderer({ match: toolName, summary: () => summary, body: () => <div>b</div>, suppress: () => suppress });
+  render(<ToolCallItem item={item({ toolName })} turn={turn} live={false} />);
+  if (suppress) {
+    expect(screen.queryByTestId("tool-call-item")).toBe(null);
+  } else {
+    expect(screen.getByTestId("tool-call-item")).toBeTruthy();
+    expect(screen.getByText(summary)).toBeTruthy();
+  }
 });
 
 // --- expand/collapse: collapsed by default, descriptor.autoExpand can pop
@@ -892,45 +899,21 @@ const toolCallDisclosureTarget: DisclosureTarget = {
   toggle: (row) => toggleRow(row),
 };
 
+const thinkItem = (id: string) => item({ id, type: "reasoning", reasoningSummaries: [["deep thoughts here"]] });
+
 const thinkBlockDisclosureTarget: DisclosureTarget = {
   prepare: () => {},
   renderSingle: () =>
     renderAtLevel(
       toolsConfig,
       "tb:tools",
-      <ThinkBlock
-        item={item({
-          id: "item_think_remount",
-          type: "reasoning",
-          reasoningSummaries: [["deep thoughts here"]],
-        })}
-        turn={turn}
-        live={false}
-      />,
+      <ThinkBlock item={thinkItem("item_think_remount")} turn={turn} live={false} />,
     ),
   renderSessions: () =>
     render(
       <TranscriptRenderProvider config={toolsConfig} surface="readOnly">
-        <ThinkBlock
-          item={item({
-            id: "same_item",
-            type: "reasoning",
-            reasoningSummaries: [["deep thoughts here"]],
-          })}
-          turn={turn}
-          live={false}
-          sessionRef="session_a"
-        />
-        <ThinkBlock
-          item={item({
-            id: "same_item",
-            type: "reasoning",
-            reasoningSummaries: [["deep thoughts here"]],
-          })}
-          turn={turn}
-          live={false}
-          sessionRef="session_b"
-        />
+        <ThinkBlock item={thinkItem("same_item")} turn={turn} live={false} sessionRef="session_a" />
+        <ThinkBlock item={thinkItem("same_item")} turn={turn} live={false} sessionRef="session_b" />
       </TranscriptRenderProvider>,
     ),
   rows: () => screen.getAllByRole("group"),
@@ -983,37 +966,41 @@ test.each(disclosureSessionRows)("%s", (_name, target) => {
   expect(target.isOpen(rows[1]!)).toBe(false);
 });
 
-test("shell: a nonzero exit alone stays collapsed without an inline mark", () => {
-  const output = "stdout\n[exit 1]";
+test.each([
+  {
+    name: "shell: a nonzero exit alone stays collapsed without an inline mark",
+    command: "false",
+    output: "stdout\n[exit 1]",
+    checkNoFailureMark: true,
+    toggleShows: "[exit 1]",
+  },
+  {
+    // At activity level the body auto-expands; use tools level (expandByDefault=false)
+    // to verify a clean exit does not auto-expand.
+    name: "shell: a clean exit does not auto-expand",
+    command: "true",
+    output: "stdout\n[exit 0]",
+    checkNoFailureMark: false,
+  },
+])("$name", ({ command, output, checkNoFailureMark, toggleShows }) => {
   renderTools(
     <ToolCallItem
-      item={item({ toolName: "shell", argumentsJSON: JSON.stringify({ command: "false" }), output })}
+      item={item({ toolName: "shell", argumentsJSON: JSON.stringify({ command }), output })}
       turn={turn}
       live={false}
     />,
   );
   const details = screen.getByTestId("tool-call-item");
-  expect(details.getAttribute("data-failed")).toBe(null);
-  expect(screen.queryByTestId("failure-glyph")).toBe(null);
+  if (checkNoFailureMark) {
+    expect(details.getAttribute("data-failed")).toBe(null);
+    expect(screen.queryByTestId("failure-glyph")).toBe(null);
+    expect(screen.queryByRole("img", { name: "exit 1" })).toBeNull();
+  }
   expect(rowIsOpen(details)).toBe(false);
-  expect(screen.queryByRole("img", { name: "exit 1" })).toBeNull();
-  toggleRow(details);
-  expect(details.textContent).toContain("[exit 1]");
-});
-
-test("shell: a clean exit does not auto-expand", () => {
-  const output = "stdout\n[exit 0]";
-  // At activity level the body auto-expands; use tools level (expandByDefault=false)
-  // to verify a clean exit does not auto-expand.
-  renderTools(
-    <ToolCallItem
-      item={item({ toolName: "shell", argumentsJSON: JSON.stringify({ command: "true" }), output })}
-      turn={turn}
-      live={false}
-    />,
-  );
-  const details = screen.getByTestId("tool-call-item");
-  expect(rowIsOpen(details)).toBe(false);
+  if (toggleShows) {
+    toggleRow(details);
+    expect(details.textContent).toContain(toggleShows);
+  }
 });
 
 test("manual collapse of a row opened by the level default sticks", () => {
@@ -1029,70 +1016,55 @@ test("manual collapse of a row opened by the level default sticks", () => {
 
 // --- outputImages: rendered through ImageGallery -----------------------
 
-test("a tool call's outputImages render as gallery thumbnails", () => {
-  registerToolRenderer({ match: "tci_images", summary: () => "s", body: () => <div>body</div> });
-  render(
-    <ToolCallItem
-      item={item({ toolName: "tci_images", outputImages: [{ src: "a" }, { src: "b" }] })}
-      turn={turn}
-      live={false}
-    />,
-  );
+test.each([
+  {
+    name: "a tool call's outputImages render as gallery thumbnails",
+    descriptor: { match: "tci_images", summary: () => "s", body: () => <div>body</div> },
+    overrides: { toolName: "tci_images", outputImages: [{ src: "a" }, { src: "b" }] },
+    count: 2,
+  },
+  {
+    // An image read auto-expands (the picture is the call's whole output), so
+    // the large variant reserves no fixed 96px box (ImageGallery.test.tsx).
+    name: "a read_file image read renders its output image at the large (up-to-600px) size, not a 96px thumbnail",
+    overrides: {
+      toolName: "read_file",
+      argumentsJSON: JSON.stringify({ file_path: "shot.png" }),
+      output: "[image: png, 3 bytes, base64 data follows]",
+      outputImages: [{ src: "/doc/image?session=s&path=shot.png", name: "shot.png" }],
+    },
+    count: 1,
+    width: null,
+  },
+  {
+    name: "other tools' outputImages keep the default 96px thumbnail size",
+    descriptor: { match: "tci_images_default_size", summary: () => "s", body: () => <div>body</div> },
+    overrides: { toolName: "tci_images_default_size", outputImages: [{ src: "a" }] },
+    count: 1,
+    width: "96",
+  },
+  {
+    name: "an empty outputImages array renders no gallery thumbnails",
+    descriptor: { match: "tci_no_images", summary: () => "s", body: () => <div>body</div> },
+    overrides: { toolName: "tci_no_images", outputImages: [] },
+    count: 0,
+  },
+  {
+    name: "outputImages render even for a body-less descriptor (the row still becomes expandable)",
+    descriptor: { match: "tci_images_no_body", summary: () => "s" },
+    overrides: { toolName: "tci_images_no_body", outputImages: [{ src: "a" }] },
+    count: 1,
+  },
+])("$name", ({ descriptor, overrides, count, width }) => {
+  if (descriptor) registerToolRenderer(descriptor);
   // At activity level the body auto-expands (expandByDefault=true).
-  expect(screen.getAllByTestId("image-gallery-thumb")).toHaveLength(2);
-});
-
-test("a read_file image read renders its output image at the large (up-to-600px) size, not a 96px thumbnail", () => {
-  render(
-    <ToolCallItem
-      item={item({
-        toolName: "read_file",
-        argumentsJSON: JSON.stringify({ file_path: "shot.png" }),
-        output: "[image: png, 3 bytes, base64 data follows]",
-        outputImages: [{ src: "/doc/image?session=s&path=shot.png", name: "shot.png" }],
-      })}
-      turn={turn}
-      live={false}
-    />,
-  );
-  // An image read auto-expands (the picture is the call's whole output), so
-  // the gallery is already mounted - no expandRow() toggle needed.
-  // The large variant reserves no fixed 96px box (ImageGallery.test.tsx).
-  const img = screen.getByTestId("image-gallery-thumb").querySelector("img")!;
-  expect(img.hasAttribute("width")).toBe(false);
-});
-
-test("other tools' outputImages keep the default 96px thumbnail size", () => {
-  registerToolRenderer({ match: "tci_images_default_size", summary: () => "s", body: () => <div>body</div> });
-  render(
-    <ToolCallItem
-      item={item({ toolName: "tci_images_default_size", outputImages: [{ src: "a" }] })}
-      turn={turn}
-      live={false}
-    />,
-  );
-  // At activity level the body auto-expands (expandByDefault=true).
-  const img = screen.getByTestId("image-gallery-thumb").querySelector("img")!;
-  expect(img.getAttribute("width")).toBe("96");
-});
-
-test("an empty outputImages array renders no gallery thumbnails", () => {
-  registerToolRenderer({ match: "tci_no_images", summary: () => "s", body: () => <div>body</div> });
-  render(<ToolCallItem item={item({ toolName: "tci_no_images", outputImages: [] })} turn={turn} live={false} />);
-  expect(screen.queryAllByTestId("image-gallery-thumb")).toHaveLength(0);
-});
-
-test("outputImages render even for a body-less descriptor (the row still becomes expandable)", () => {
-  registerToolRenderer({ match: "tci_images_no_body", summary: () => "s" });
-  render(
-    <ToolCallItem
-      item={item({ toolName: "tci_images_no_body", outputImages: [{ src: "a" }] })}
-      turn={turn}
-      live={false}
-    />,
-  );
-  // At activity level the body auto-expands (expandByDefault=true).
-  expect(screen.getAllByTestId("image-gallery-thumb")).toHaveLength(1);
+  render(<ToolCallItem item={item(overrides)} turn={turn} live={false} />);
+  const thumbs = screen.queryAllByTestId("image-gallery-thumb");
+  expect(thumbs).toHaveLength(count);
+  if (width !== undefined) {
+    const img = thumbs[0]!.querySelector("img")!;
+    expect(img.getAttribute("width")).toBe(width);
+  }
 });
 
 // --- ItemModel.error rendering: a failed/denied tool call surfaces its
@@ -1102,45 +1074,68 @@ test("outputImages render even for a body-less descriptor (the row still becomes
 // reloads whose status is still "completed"), with the honest status:"failed"
 // as corroboration (appwire_projection.go:438 SettledToolStatus). ----------
 
-test("a settled tool call carrying item.error surfaces the error text", () => {
-  registerToolRenderer({ match: "tci_err_text", summary: () => "s" });
-  render(
-    <ToolCallItem
-      item={item({ toolName: "tci_err_text", error: "permission denied by sandbox" })}
-      turn={turn}
-      live={false}
-    />,
-  );
-  expect(screen.getByText("permission denied by sandbox")).toBeTruthy();
-});
-
-test("an errored tool row at tools level stays collapsed, then opens on the reader's click (no failure auto-open)", () => {
-  registerToolRenderer({ match: "tci_err_expand", summary: () => "s", body: () => <div>body text</div> });
-  renderTools(<ToolCallItem item={item({ toolName: "tci_err_expand", error: "boom" })} turn={turn} live={false} />);
-  const details = screen.getByTestId("tool-call-item");
-  expect(details.getAttribute("data-failed")).toBe("true");
-  expect(screen.getByTestId("failure-glyph")).toBeTruthy();
-  expect(rowIsOpen(details)).toBe(false);
-  expandRow();
-  expect(rowIsOpen(details)).toBe(true);
-});
+test.each([
+  {
+    name: "a settled tool call carrying item.error surfaces the error text",
+    descriptor: { match: "tci_err_text", summary: () => "s" },
+    overrides: { toolName: "tci_err_text", error: "permission denied by sandbox" },
+    useTools: false,
+    expectedError: "permission denied by sandbox",
+  },
+  {
+    name: "an errored tool row at tools level stays collapsed, then opens on the reader's click (no failure auto-open)",
+    descriptor: { match: "tci_err_expand", summary: () => "s", body: () => <div>body text</div> },
+    overrides: { toolName: "tci_err_expand", error: "boom" },
+    useTools: true,
+    checkFailed: true,
+    checkGlyph: true,
+    toggleOpen: true,
+  },
+  {
+    name: "a body-less errored row is still an expandable disclosure, collapsed until the reader opens it to read the error",
+    descriptor: { match: "tci_err_no_body", summary: () => "s" },
+    overrides: { toolName: "tci_err_no_body", error: "denied" },
+    useTools: true,
+    toggleOpen: true,
+    errorHiddenUntilOpen: "denied",
+  },
+  {
+    name: 'old-daemon reload: error present but status still "completed" is treated as failed (error presence is primary)',
+    descriptor: { match: "tci_old_daemon", summary: () => "s" },
+    overrides: { toolName: "tci_old_daemon", error: "old daemon denial", status: "completed" as const },
+    useTools: false,
+    checkFailed: true,
+    expectedError: "old daemon denial",
+  },
+])(
+  "$name",
+  ({ descriptor, overrides, useTools, checkFailed, checkGlyph, toggleOpen, expectedError, errorHiddenUntilOpen }) => {
+    registerToolRenderer(descriptor);
+    const node = <ToolCallItem item={item(overrides)} turn={turn} live={false} />;
+    if (useTools) renderTools(node);
+    else render(node);
+    const details = screen.getByTestId("tool-call-item");
+    if (checkFailed) expect(details.getAttribute("data-failed")).toBe("true");
+    if (checkGlyph) expect(screen.getByTestId("failure-glyph")).toBeTruthy();
+    if (errorHiddenUntilOpen) {
+      expect(rowIsOpen(details)).toBe(false);
+      expect(screen.queryByText(errorHiddenUntilOpen)).toBeNull();
+    }
+    if (toggleOpen) {
+      expect(rowIsOpen(details)).toBe(false);
+      expandRow();
+      expect(rowIsOpen(details)).toBe(true);
+    }
+    const text = expectedError ?? errorHiddenUntilOpen;
+    if (text) expect(screen.getByText(text)).toBeTruthy();
+  },
+);
 
 test("a descriptor's summary stays the row's only hover-visible text - no row-level native title", () => {
   registerToolRenderer({ match: "tci_detail", summary: () => "Ran false" });
-  render(<ToolCallItem item={item({ toolName: "tci_detail" })} turn={turn} live={false} />);
+  renderItem({ toolName: "tci_detail" });
   expect(screen.getByTestId("tool-row").getAttribute("title")).toBe(null);
   expect(screen.getByTestId("tool-row-summary").textContent).toBe("Ran false");
-});
-
-test("a body-less errored row is still an expandable disclosure, collapsed until the reader opens it to read the error", () => {
-  registerToolRenderer({ match: "tci_err_no_body", summary: () => "s" });
-  renderTools(<ToolCallItem item={item({ toolName: "tci_err_no_body", error: "denied" })} turn={turn} live={false} />);
-  const details = screen.getByTestId("tool-call-item");
-  expect(rowIsOpen(details)).toBe(false);
-  expect(screen.queryByText("denied")).toBeNull();
-  expandRow();
-  expect(rowIsOpen(details)).toBe(true);
-  expect(screen.getByText("denied")).toBeTruthy();
 });
 
 // An open shell row's summary is a placeholder: still there, but no longer
@@ -1199,91 +1194,82 @@ test("a collapsed shell row keeps the one-line command summary; opening the row 
   expect(screen.getByTestId("tool-row-summary").textContent).toBe("Ran echo hi");
 });
 
-test("an expanded row of a descriptor WITHOUT summaryWhenExpanded keeps its summary", () => {
+test.each([
+  {
+    name: "an expanded row of a descriptor WITHOUT summaryWhenExpanded keeps its summary",
+    toolName: "tci_keep_summary",
+    expectedSummary: "did a thing",
+  },
+  {
+    // The static string form serves fixed placeholders (shell's "Ran a shell
+    // command"); the function form lets a card derive its swap text per item.
+    name: "a function-form summaryWhenExpanded derives its swap text from the item",
+    toolName: "tci_summary_fn",
+    summaryWhenExpanded: (it: ItemModel) => `did a thing to ${it.id}`,
+    expectedSummary: "did a thing to item_1",
+  },
+])("$name", ({ toolName, summaryWhenExpanded, expectedSummary }) => {
   registerToolRenderer({
-    match: "tci_keep_summary",
+    match: toolName,
     summary: () => "did a thing",
+    summaryWhenExpanded,
     body: () => <div>body text</div>,
     autoExpand: () => true,
   });
-  render(<ToolCallItem item={item({ toolName: "tci_keep_summary" })} turn={turn} live={false} />);
+  renderItem({ toolName });
   expect(rowIsOpen(screen.getByTestId("tool-call-item"))).toBe(true);
-  expect(screen.getByTestId("tool-row-summary").textContent).toBe("did a thing");
+  expect(screen.getByTestId("tool-row-summary").textContent).toBe(expectedSummary);
 });
 
-test("a function-form summaryWhenExpanded derives its swap text from the item", () => {
-  // The task card's expanded line recaps THIS call's change, so the swap
-  // text must be derivable per item, the way summary() itself is - the
-  // static string form still serves a descriptor whose placeholder is fixed
-  // (shell's "Ran a shell command").
+// foldByDefault is the descriptor's posture claim ("the collapsed line
+// carries the news"): it wins over activity auto-expand, autoExpand, errors,
+// and the full preset's open baseline, while the reader's toggle still wins.
+test.each([
+  {
+    name: "a foldByDefault descriptor settles folded even at activity level, and opens on click",
+    toolName: "tci_fold_by_default",
+    expectBodyAfterOpen: "body text",
+  },
+  {
+    name: "foldByDefault still settles closed when the descriptor also sets autoExpand",
+    toolName: "tci_fold_auto",
+    autoExpand: true,
+  },
+  {
+    name: "an errored tool row stays folded under a foldByDefault descriptor (the reader opens it to read the error)",
+    toolName: "tci_fold_fail",
+    error: "task 9 not found",
+    expectBodyAfterOpen: "task 9 not found",
+  },
+  {
+    name: "a foldByDefault descriptor stays folded under the full preset's open baseline, and still opens on click",
+    toolName: "tci_fold_full",
+    full: true,
+    expectBodyAfterOpen: "body text",
+  },
+])("$name", ({ toolName, autoExpand, error, full, expectBodyAfterOpen }) => {
   registerToolRenderer({
-    match: "tci_summary_fn",
-    summary: () => "did a thing",
-    summaryWhenExpanded: (item) => `did a thing to ${item.id}`,
-    body: () => <div>body text</div>,
-    autoExpand: () => true,
-  });
-  render(<ToolCallItem item={item({ toolName: "tci_summary_fn" })} turn={turn} live={false} />);
-  expect(rowIsOpen(screen.getByTestId("tool-call-item"))).toBe(true);
-  expect(screen.getByTestId("tool-row-summary").textContent).toBe("did a thing to item_1");
-});
-
-test("a foldByDefault descriptor settles folded even at activity level, and opens on click", () => {
-  // Activity (the app's default level) force-expands every body through the
-  // config default, so a card whose collapsed line already carries the news -
-  // the task card - needs a per-descriptor opt-out to land as one quiet
-  // line. The reader's own toggle still opens it, and it still wins afterward
-  // (the shared disclosure store), exactly like any other row.
-  registerToolRenderer({
-    match: "tci_fold_by_default",
+    match: toolName,
     summary: () => "the news",
     foldByDefault: true,
+    ...(autoExpand ? { autoExpand: () => true } : {}),
     body: () => <div>body text</div>,
   });
-  render(<ToolCallItem item={item({ toolName: "tci_fold_by_default" })} turn={turn} live={false} />);
-  expect(rowIsOpen(screen.getByTestId("tool-call-item"))).toBe(false);
-  expect(screen.queryByTestId("tool-call-body")).toBeNull();
-  expandRow();
-  expect(screen.getByTestId("tool-call-body").textContent).toBe("body text");
-  expect(rowIsOpen(screen.getByTestId("tool-call-item"))).toBe(true);
-});
-
-test("foldByDefault still settles closed when the descriptor also sets autoExpand", () => {
-  // The two flags answer different questions: foldByDefault is the posture
-  // claim ("the collapsed line carries the news"), autoExpand the
-  // settle-moment nudge. The posture claim wins - a descriptor setting
-  // both must land folded, or "the fallback stays closed at every level"
-  // has an exception and the quiet-line contract is half-true.
-  registerToolRenderer({
-    match: "tci_fold_auto",
-    summary: () => "the news",
-    foldByDefault: true,
-    autoExpand: () => true,
-    body: () => <div>body text</div>,
-  });
-  render(<ToolCallItem item={item({ toolName: "tci_fold_auto" })} turn={turn} live={false} />);
-  expect(rowIsOpen(screen.getByTestId("tool-call-item"))).toBe(false);
-  expect(screen.queryByTestId("tool-call-body")).toBeNull();
-});
-
-test("an errored tool row stays folded under a foldByDefault descriptor (the reader opens it to read the error)", () => {
-  // foldByDefault's quiet-line posture holds for a failure too: the glyph and
-  // data-attention carry the news, and the body opens only on the reader's own
-  // toggle - a failure is attribution, not an auto-open.
-  registerToolRenderer({
-    match: "tci_fold_fail",
-    summary: () => "the news",
-    foldByDefault: true,
-    body: () => <div>body text</div>,
-  });
-  render(
-    <ToolCallItem item={item({ toolName: "tci_fold_fail", error: "task 9 not found" })} turn={turn} live={false} />,
-  );
+  const node = <ToolCallItem item={item({ toolName, error })} turn={turn} live={false} />;
+  if (full) {
+    renderAtLevel(makeTranscriptDisplayConfig({ kind: "preset", level: "full" }), "tci_fold_full_scope", node);
+  } else {
+    render(node);
+  }
   const row = screen.getByTestId("tool-call-item");
   expect(rowIsOpen(row)).toBe(false);
-  expect(row.getAttribute("data-failed")).toBe("true");
-  expandRow();
-  expect(screen.getByText("task 9 not found")).toBeTruthy();
+  expect(screen.queryByTestId("tool-call-body")).toBeNull();
+  if (error) expect(row.getAttribute("data-failed")).toBe("true");
+  if (expectBodyAfterOpen) {
+    expandRow();
+    expect(rowIsOpen(row)).toBe(true);
+    expect(screen.getByTestId("tool-call-body").textContent).toContain(expectBodyAfterOpen);
+  }
 });
 
 test("a row whose failure is corroborated after it settled stays closed (a failure is not an auto-open)", () => {
@@ -1307,44 +1293,6 @@ test("a row whose failure is corroborated after it settled stays closed (a failu
   expect(row.getAttribute("data-failed")).toBe("true");
   expandRow();
   expect(screen.getByText("late boom")).toBeTruthy();
-});
-
-test("a foldByDefault descriptor stays folded under the full preset's open baseline, and still opens on click", () => {
-  // Full is the strongest force-open the app has: entering the level
-  // establishes an open disclosure baseline for the whole scope, and only an
-  // explicit store entry outranks a baseline. foldByDefault is the
-  // descriptor's claim that its collapsed line already carries the news, so
-  // its posture must hold there too - settled folded, with the reader's own
-  // click still winning (the explicit entry beats everything).
-  registerToolRenderer({
-    match: "tci_fold_full",
-    summary: () => "the news",
-    foldByDefault: true,
-    body: () => <div>body text</div>,
-  });
-  renderAtLevel(
-    makeTranscriptDisplayConfig({ kind: "preset", level: "full" }),
-    "tci_fold_full_scope",
-    <ToolCallItem item={item({ toolName: "tci_fold_full" })} turn={turn} live={false} />,
-  );
-  expect(rowIsOpen(screen.getByTestId("tool-call-item"))).toBe(false);
-  expect(screen.queryByTestId("tool-call-body")).toBeNull();
-  expandRow();
-  expect(screen.getByTestId("tool-call-body").textContent).toBe("body text");
-  expect(rowIsOpen(screen.getByTestId("tool-call-item"))).toBe(true);
-});
-
-test('old-daemon reload: error present but status still "completed" is treated as failed (error presence is primary)', () => {
-  registerToolRenderer({ match: "tci_old_daemon", summary: () => "s" });
-  render(
-    <ToolCallItem
-      item={item({ toolName: "tci_old_daemon", error: "old daemon denial", status: "completed" })}
-      turn={turn}
-      live={false}
-    />,
-  );
-  expect(screen.getByTestId("tool-call-item").getAttribute("data-failed")).toBe("true");
-  expect(screen.getByText("old daemon denial")).toBeTruthy();
 });
 
 test("a whitespace-only error renders no error block at all", () => {
@@ -1768,118 +1716,96 @@ function mountOpenBesideRefusal(
   );
 }
 
-type OpenBesideRefusalRow = [name: string, mount: () => void, trailingWrapper: boolean];
+interface OpenBesideRefusalRow {
+  name: string;
+  scope: string;
+  rowItem: ItemModel;
+  served?: { artifactsDir?: string; scratchDir?: string };
+  omitSessionRef?: boolean;
+  omitSourcePane?: boolean;
+  trailingWrapper?: boolean;
+}
 
 const openBesideRefusalRows: OpenBesideRefusalRow[] = [
-  [
-    "a read_file card outside the session cwd renders no Open beside control or trailing-anchor wrapper",
-    () =>
-      mountOpenBesideRefusal(
-        "test:open-beside-outside",
-        item({ toolName: "read_file", argumentsJSON: JSON.stringify({ file_path: "/etc/passwd" }) }),
-      ),
-    false,
-  ],
-  [
-    "an outlined write_file truncated arguments row whose arguments name no file shows no Open beside control",
-    () =>
-      mountOpenBesideRefusal(
-        "test:open-beside-outlined-no-path:write_file truncated arguments",
-        outlinedItem("write_file truncated arguments"),
-      ),
-    false,
-  ],
-  [
-    "an outlined write_file stripped truncated arguments row whose arguments name no file shows no Open beside control",
-    () =>
-      mountOpenBesideRefusal(
-        "test:open-beside-outlined-no-path:write_file stripped truncated arguments",
-        outlinedItem("write_file stripped truncated arguments"),
-      ),
-    false,
-  ],
-  [
-    "a write_file card outside every served root shows no Open beside control",
-    () =>
-      mountOpenBesideRefusal(
-        "test:open-beside-write-unserved",
-        item({
-          toolName: "write_file",
-          argumentsJSON: JSON.stringify({ file_path: "/etc/passwd", content: "no" }),
-          output: "wrote 2 bytes to /etc/passwd",
-          status: "completed",
-        }),
-        {
-          artifactsDir: openBesideArtifactsDir,
-          scratchDir: "/tmp/evener-1000/scratch/s1/s1",
-        },
-      ),
-    false,
-  ],
-  [
-    "a read_file card with no session ref shows no Open beside control",
-    () => {
-      const source = seedSourceThread("ref_a", "/home/proj");
-      const context = createTranscriptRenderContext({
-        config: makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
-        surface: "readOnly",
-        thread: source.thread,
-        sourcePaneId: source.sourcePaneId,
-      });
-      render(
-        <TranscriptRenderProvider value={context}>
-          <ToolCallItem
-            item={item({ toolName: "read_file", argumentsJSON: JSON.stringify({ file_path: "/home/proj/a.ts" }) })}
-            turn={turn}
-            live={false}
-            thread={source.thread}
-            renderContext={context}
-          />
-        </TranscriptRenderProvider>,
-      );
+  {
+    name: "a read_file card outside the session cwd renders no Open beside control or trailing-anchor wrapper",
+    scope: "test:open-beside-outside",
+    rowItem: item({ toolName: "read_file", argumentsJSON: JSON.stringify({ file_path: "/etc/passwd" }) }),
+  },
+  {
+    name: "an outlined write_file truncated arguments row whose arguments name no file shows no Open beside control",
+    scope: "test:open-beside-outlined-no-path:write_file truncated arguments",
+    rowItem: outlinedItem("write_file truncated arguments"),
+  },
+  {
+    name: "an outlined write_file stripped truncated arguments row whose arguments name no file shows no Open beside control",
+    scope: "test:open-beside-outlined-no-path:write_file stripped truncated arguments",
+    rowItem: outlinedItem("write_file stripped truncated arguments"),
+  },
+  {
+    name: "a write_file card outside every served root shows no Open beside control",
+    scope: "test:open-beside-write-unserved",
+    rowItem: item({
+      toolName: "write_file",
+      argumentsJSON: JSON.stringify({ file_path: "/etc/passwd", content: "no" }),
+      output: "wrote 2 bytes to /etc/passwd",
+      status: "completed",
+    }),
+    served: {
+      artifactsDir: openBesideArtifactsDir,
+      scratchDir: "/tmp/evener-1000/scratch/s1/s1",
     },
-    false,
-  ],
-  [
-    "a read_file card with no owning source pane shows no Open beside control",
-    () => {
-      const thread = seedThreadCwd("ref_a", "/home/proj");
+  },
+  {
+    name: "a read_file card with no session ref shows no Open beside control",
+    scope: "test:open-beside-no-ref",
+    rowItem: item({ toolName: "read_file", argumentsJSON: JSON.stringify({ file_path: "/home/proj/a.ts" }) }),
+    omitSessionRef: true,
+  },
+  {
+    name: "a read_file card with no owning source pane shows no Open beside control",
+    scope: "test:open-beside-no-source-pane",
+    rowItem: item({ toolName: "read_file", argumentsJSON: JSON.stringify({ file_path: "/home/proj/a.ts" }) }),
+    omitSourcePane: true,
+  },
+  {
+    name: "a grep card (a directory/pattern tool, not a single file) shows no Open beside control",
+    scope: "test:open-beside-grep",
+    rowItem: item({ toolName: "grep", argumentsJSON: JSON.stringify({ pattern: "foo", path: "/home/proj/src" }) }),
+  },
+];
+
+test.each(openBesideRefusalRows)(
+  "$name",
+  ({ scope, rowItem, served, omitSessionRef, omitSourcePane, trailingWrapper = false }) => {
+    if (omitSessionRef || omitSourcePane) {
+      const source = omitSourcePane ? undefined : seedSourceThread("ref_a", "/home/proj", served);
+      const thread = source?.thread ?? seedThreadCwd("ref_a", "/home/proj", served);
       const context = createTranscriptRenderContext({
         config: makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
         surface: "readOnly",
         thread,
+        sourcePaneId: source?.sourcePaneId,
       });
       render(
         <TranscriptRenderProvider value={context}>
           <ToolCallItem
-            item={item({ toolName: "read_file", argumentsJSON: JSON.stringify({ file_path: "/home/proj/a.ts" }) })}
+            item={rowItem}
             turn={turn}
             live={false}
-            sessionRef="ref_a"
+            sessionRef={omitSessionRef ? undefined : "ref_a"}
             thread={thread}
             renderContext={context}
           />
         </TranscriptRenderProvider>,
       );
-    },
-    false,
-  ],
-  [
-    "a grep card (a directory/pattern tool, not a single file) shows no Open beside control",
-    () =>
-      mountOpenBesideRefusal(
-        "test:open-beside-grep",
-        item({ toolName: "grep", argumentsJSON: JSON.stringify({ pattern: "foo", path: "/home/proj/src" }) }),
-      ),
-    false,
-  ],
-];
-
-test.each(openBesideRefusalRows)("%s", (_name, mount, trailingWrapper) => {
-  mount();
-  expect(screen.queryByRole("button", { name: /open beside/i })).toBe(null);
-  expect(screen.queryByTestId("tool-row-trailing") !== null).toBe(trailingWrapper);
-});
+    } else {
+      mountOpenBesideRefusal(scope, rowItem, served);
+    }
+    expect(screen.queryByRole("button", { name: /open beside/i })).toBe(null);
+    expect(screen.queryByTestId("tool-row-trailing") !== null).toBe(trailingWrapper);
+  },
+);
 
 test("clicking Open beside does not toggle the row open (the summary's own toggle is not fired)", () => {
   const source = seedSourceThread("ref_a", "/home/proj");
@@ -2080,60 +2006,41 @@ test("a delegate_send card's Open conversation control rides inline between the 
   expect(openAfter).toBe(after);
 });
 
-test("delegate_send suppresses Open control for self and unreachable peer sessions while keeping reachable peers and delegates", () => {
-  const cases: {
-    name: string;
-    to: string;
-    raw?: Record<string, unknown>;
-    sessionRef: string;
-    sources?: string[];
-    expectOpen: boolean;
-  }[] = [
-    { name: "same-hub peer via local", to: "local:peer", sessionRef: "hub_a:me", expectOpen: true },
-    { name: "same-hub peer explicit", to: "hub_a:peer", sessionRef: "hub_a:me", expectOpen: true },
-    { name: "self peer local", to: "local:me", sessionRef: "local:me", expectOpen: false },
-    { name: "self peer qualified", to: "local:me", sessionRef: "hub_a:me", expectOpen: false },
-    { name: "self peer explicit", to: "hub_a:me", sessionRef: "hub_a:me", expectOpen: false },
-    { name: "foreign hub peer", to: "hub_b:peer", sessionRef: "hub_a:me", expectOpen: false },
-    {
-      name: "local session peer on an unlisted hub",
-      to: "hub_b:peer",
-      sessionRef: "local:me",
-      expectOpen: false,
-    },
-    {
-      name: "local session peer on a listed host",
-      to: "hub_b:peer",
-      sessionRef: "local:me",
-      sources: ["hub_b"],
-      expectOpen: true,
-    },
-    {
-      name: "delegate child target stays navigable",
-      to: "dlg_abc123",
-      raw: { action: "steered", running_in_background: true, transcript_ref: "local:child1" },
-      sessionRef: "hub_a:me",
-      expectOpen: true,
-    },
-  ];
-  for (const tc of cases) {
-    seedSources(tc.sources ?? []);
-    renderTools(
-      <ToolCallItem
-        item={item({
-          toolName: "delegate_send",
-          argumentsJSON: JSON.stringify({ to: tc.to, message: "ping" }),
-          raw: tc.raw,
-        })}
-        turn={turn}
-        live={false}
-        sessionRef={tc.sessionRef}
-      />,
-    );
-    const trailing = screen.queryByTestId("tool-row-trailing");
-    expect(trailing !== null, tc.name).toBe(tc.expectOpen);
-    cleanup();
-  }
+// delegate_send suppresses Open control for self and unreachable peer sessions
+// while keeping reachable peers and delegates navigable.
+test.each([
+  { name: "same-hub peer via local", to: "local:peer", sessionRef: "hub_a:me", expectOpen: true },
+  { name: "same-hub peer explicit", to: "hub_a:peer", sessionRef: "hub_a:me", expectOpen: true },
+  { name: "self peer local", to: "local:me", sessionRef: "local:me", expectOpen: false },
+  { name: "self peer qualified", to: "local:me", sessionRef: "hub_a:me", expectOpen: false },
+  { name: "self peer explicit", to: "hub_a:me", sessionRef: "hub_a:me", expectOpen: false },
+  { name: "foreign hub peer", to: "hub_b:peer", sessionRef: "hub_a:me", expectOpen: false },
+  { name: "local session peer on an unlisted hub", to: "hub_b:peer", sessionRef: "local:me", expectOpen: false },
+  {
+    name: "local session peer on a listed host",
+    to: "hub_b:peer",
+    sessionRef: "local:me",
+    sources: ["hub_b"],
+    expectOpen: true,
+  },
+  {
+    name: "delegate child target stays navigable",
+    to: "dlg_abc123",
+    raw: { action: "steered", running_in_background: true, transcript_ref: "local:child1" },
+    sessionRef: "hub_a:me",
+    expectOpen: true,
+  },
+])("delegate_send Open control: $name", ({ to, raw, sessionRef, sources = [], expectOpen }) => {
+  seedSources(sources);
+  renderTools(
+    <ToolCallItem
+      item={item({ toolName: "delegate_send", argumentsJSON: JSON.stringify({ to, message: "ping" }), raw })}
+      turn={turn}
+      live={false}
+      sessionRef={sessionRef}
+    />,
+  );
+  expect(screen.queryByTestId("tool-row-trailing") !== null).toBe(expectOpen);
 });
 
 // A host session's reply to a controller is recorded under the controller's
@@ -2306,14 +2213,31 @@ test("delegate controls require stable delegate_id and reject activation-only jo
   expect(screen.getAllByRole("button", { name: "Open conversation" })).toHaveLength(1);
 });
 
-test("malformed delegate arguments keep status without inventing an intent", () => {
+test.each([
+  {
+    name: "malformed delegate arguments keep status without inventing an intent",
+    id: "malformed_delegate",
+    argumentsJSON: "{not-json",
+    checkNoDelegateText: true,
+  },
+  {
+    name: "blank delegate task keeps status without inventing an intent",
+    id: "blank_delegate",
+    argumentsJSON: JSON.stringify({ prompt: " \n\t " }),
+  },
+  {
+    name: "non-string delegate task keeps status without inventing an intent",
+    id: "non_string_delegate",
+    argumentsJSON: JSON.stringify({ prompt: ["not", "text"] }),
+  },
+])("$name", ({ id, argumentsJSON, checkNoDelegateText }) => {
   seedCurrentDelegate("ref_current", "dlg_current", "completed");
   render(
     <ToolCallItem
       item={item({
-        id: "malformed_delegate",
+        id,
         toolName: "delegate",
-        argumentsJSON: "{not-json",
+        argumentsJSON,
         output: JSON.stringify({ delegate_id: "dlg_current", status: "completed" }),
       })}
       turn={turn}
@@ -2321,37 +2245,10 @@ test("malformed delegate arguments keep status without inventing an intent", () 
       live={false}
     />,
   );
-
   expect(screen.queryByTestId("tool-row-intent")).toBeNull();
   expect(screen.queryByTestId("tool-row-summary")).toBeNull();
   expect(screen.getByTestId("tool-row-status")).toBeTruthy();
-  expect(screen.queryByText("delegate")).toBeNull();
-});
-
-test("blank and non-string delegate tasks keep status without inventing an intent", () => {
-  seedCurrentDelegate("ref_current", "dlg_current", "completed");
-  const blank = item({
-    id: "blank_delegate",
-    toolName: "delegate",
-    argumentsJSON: JSON.stringify({ prompt: " \n\t " }),
-    output: JSON.stringify({ delegate_id: "dlg_current", status: "completed" }),
-  });
-  const nonString = item({
-    id: "non_string_delegate",
-    toolName: "delegate",
-    argumentsJSON: JSON.stringify({ prompt: ["not", "text"] }),
-    output: JSON.stringify({ delegate_id: "dlg_current", status: "completed" }),
-  });
-  render(
-    <>
-      <ToolCallItem item={blank} sessionRef="ref_current" turn={turn} live={false} />
-      <ToolCallItem item={nonString} sessionRef="ref_current" turn={turn} live={false} />
-    </>,
-  );
-
-  expect(screen.queryAllByTestId("tool-row-intent")).toHaveLength(0);
-  expect(screen.queryAllByTestId("tool-row-summary")).toHaveLength(0);
-  expect(screen.getAllByTestId("tool-row-status")).toHaveLength(2);
+  if (checkNoDelegateText) expect(screen.queryByText("delegate")).toBeNull();
 });
 
 test("delegate tool rows use a single top-level disclosure trigger owned by ToolCallItem", () => {
@@ -2408,51 +2305,98 @@ function renderWithConfig(config: ReturnType<typeof makeTranscriptDisplayConfig>
   );
 }
 
-test("at the tools level an intent-bearing row defaults to L1 (summary visible)", () => {
-  registerToolRenderer({ match: "tci_summary_tools", summary: () => "Ran tests", body: () => <div>body</div> });
-  const toolsConfig = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" });
-  renderWithConfig(
-    toolsConfig,
-    item({ id: "summary_tools", toolName: "tci_summary_tools", description: "Running the test suite" }),
-  );
-  // At tools level, summaryOpen defaults true (L1): intent + summary visible.
-  expect(screen.getByTestId("tool-row-intent").textContent).toBe("Running the test suite");
-  expect(screen.getByTestId("tool-row-summary").textContent).toBe("Ran tests");
-  // The intent trigger controls the summary: aria-expanded=true (open).
-  const trigger = screen.getByTestId("tool-row-trigger");
-  expect(trigger.getAttribute("aria-expanded")).toBe("true");
-  // A separate body trigger controls the body (expanded), collapsed by default.
-  const bodyTrigger = screen.getByTestId("tool-row-body-trigger");
-  expect(bodyTrigger.getAttribute("aria-expanded")).toBe("false");
-  // Clicking the body trigger opens the body (L2).
-  fireEvent.click(bodyTrigger);
-  expect(bodyTrigger.getAttribute("aria-expanded")).toBe("true");
-  expect(screen.getByTestId("tool-call-body")).toBeTruthy();
-});
-
-test("at the chat level an intent-bearing row defaults summaryOpen=false (only intent visible)", () => {
-  registerToolRenderer({ match: "tci_summary_chat", summary: () => "Ran tests", body: () => <div>body</div> });
-  const chatConfig = makeTranscriptDisplayConfig({ kind: "preset", level: "chat" });
-  renderWithConfig(
-    chatConfig,
-    item({ id: "summary_chat", toolName: "tci_summary_chat", description: "Running the test suite" }),
-  );
-  // summaryOpen=false → only the intent line is visible, summary hidden.
-  expect(screen.getByTestId("tool-row-intent").textContent).toBe("Running the test suite");
-  expect(screen.queryByTestId("tool-row-summary")).toBeNull();
-  const trigger = screen.getByTestId("tool-row-trigger");
-  expect(trigger.getAttribute("aria-expanded")).toBe("false");
-});
-
-test("an intent-less row at the chat level forces summaryOpen=true (summary visible)", () => {
-  registerToolRenderer({ match: "tci_summary_no_intent", summary: () => "Ran tests", body: () => <div>body</div> });
-  const chatConfig = makeTranscriptDisplayConfig({ kind: "preset", level: "chat" });
-  renderWithConfig(chatConfig, item({ id: "summary_no_intent", toolName: "tci_summary_no_intent" }));
-  // No description → no intent line; the summary is the row's only line and
-  // must be visible regardless of the verbosity level.
-  expect(screen.queryByTestId("tool-row-intent")).toBeNull();
-  expect(screen.getByTestId("tool-row-summary").textContent).toBe("Ran tests");
-});
+test.each([
+  {
+    name: "at the tools level an intent-bearing row defaults to L1 (summary visible)",
+    id: "summary_tools",
+    toolName: "tci_summary_tools",
+    config: makeTranscriptDisplayConfig({ kind: "preset", level: "tools" }),
+    description: "Running the test suite",
+    intentVisible: true,
+    summaryVisible: true,
+    triggerExpanded: "true",
+    expandBody: true,
+  },
+  {
+    name: "at the chat level an intent-bearing row defaults summaryOpen=false (only intent visible)",
+    id: "summary_chat",
+    toolName: "tci_summary_chat",
+    config: makeTranscriptDisplayConfig({ kind: "preset", level: "chat" }),
+    description: "Running the test suite",
+    intentVisible: true,
+    summaryVisible: false,
+    triggerExpanded: "false",
+    expandBody: false,
+  },
+  {
+    name: "an intent-less row at the chat level forces summaryOpen=true (summary visible)",
+    id: "summary_no_intent",
+    toolName: "tci_summary_no_intent",
+    config: makeTranscriptDisplayConfig({ kind: "preset", level: "chat" }),
+    description: undefined,
+    intentVisible: false,
+    summaryVisible: true,
+    expandBody: false,
+  },
+  {
+    name: "Custom with only calls shows a usable summary without its intent",
+    id: "calls_only",
+    toolName: "calls_only",
+    config: makeTranscriptDisplayConfig({
+      kind: "custom",
+      toolIntent: false,
+      toolCalls: true,
+      reasoning: false,
+      expandByDefault: false,
+      thinkingOpenByDefault: false,
+    }),
+    description: "Checking the change",
+    intentVisible: false,
+    summaryVisible: true,
+    openSummaryForBody: "body",
+  },
+])(
+  "$name",
+  ({
+    id,
+    toolName,
+    config,
+    description,
+    intentVisible,
+    summaryVisible,
+    triggerExpanded,
+    expandBody,
+    openSummaryForBody,
+  }) => {
+    registerToolRenderer({ match: toolName, summary: () => "Ran tests", body: () => <div>body</div> });
+    renderWithConfig(config, item({ id, toolName, description }));
+    if (intentVisible) {
+      expect(screen.getByTestId("tool-row-intent").textContent).toBe(description);
+    } else {
+      expect(screen.queryByTestId("tool-row-intent")).toBeNull();
+      if (description) expect(screen.queryByText(description)).toBeNull();
+    }
+    if (summaryVisible) {
+      expect(screen.getByTestId("tool-row-summary").textContent).toBe("Ran tests");
+    } else {
+      expect(screen.queryByTestId("tool-row-summary")).toBeNull();
+    }
+    if (triggerExpanded !== undefined) {
+      expect(screen.getByTestId("tool-row-trigger").getAttribute("aria-expanded")).toBe(triggerExpanded);
+    }
+    if (expandBody) {
+      const bodyTrigger = screen.getByTestId("tool-row-body-trigger");
+      expect(bodyTrigger.getAttribute("aria-expanded")).toBe("false");
+      fireEvent.click(bodyTrigger);
+      expect(bodyTrigger.getAttribute("aria-expanded")).toBe("true");
+      expect(screen.getByTestId("tool-call-body")).toBeTruthy();
+    }
+    if (openSummaryForBody) {
+      fireEvent.click(screen.getByTestId("tool-row-trigger"));
+      expect(screen.getByText(openSummaryForBody)).toBeTruthy();
+    }
+  },
+);
 
 test("a shell row swaps the summary for the placeholder when the body opens (tools level)", () => {
   const toolsConfig = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" });
@@ -2640,83 +2584,62 @@ test("a summary-only job_watch clear renders a non-expandable row (hasBody predi
   expect(screen.queryByTestId("tool-row-body-trigger")).toBeNull();
 });
 
-// --- #1173: a summary-less intent-bearing row stays single-level on failure ---
-// A delegate row deliberately renders no summary text (subagentModule owns its
-// presentation), so the disclosure must never carry an empty summary line open.
-// The body disclosure chevron stays on the intent line
-// (data-body-trigger-intent), exactly as it does for a clean delegate row.
-test.each(["chat", "intent"] as const)(
-  "a failed delegate row at the %s level renders no empty summary line (body trigger on the intent line)",
-  (level) => {
-    const config = makeTranscriptDisplayConfig({ kind: "preset", level });
-    const { container } = renderWithConfig(
-      config,
-      item({
-        id: `delegate_fail_${level}`,
-        toolName: "delegate",
-        description: "Delegating the flaky suite",
-        argumentsJSON: JSON.stringify({ prompt: "Run the flaky suite" }),
-        error: "delegate activation failed",
-      }),
-    );
-    // The body opens through the delegate descriptor's own autoExpand.
+// A summary-less delegate row stays single-level at every verbosity level
+// (whether failed, with stated intent, or with prompt fallback): no empty
+// summary line renders, and the body trigger rides the intent line.
+const delegateSummarylessRows = [
+  ...(["chat", "intent"] as const).map((level) => ({
+    name: `a failed delegate row at the ${level} level renders no empty summary line (body trigger on the intent line)`,
+    level,
+    id: `delegate_fail_${level}`,
+    description: "Delegating the flaky suite",
+    error: "delegate activation failed",
+    expectedIntent: "Delegating the flaky suite",
+    checkBodyExpanded: true,
+  })),
+  ...(["tools", "activity", "full"] as const).map((level) => ({
+    name: `a delegate row at the ${level} level renders no empty summary line (body trigger on the intent line)`,
+    level,
+    id: `delegate_summaryless_${level}`,
+    description: "Delegating the flaky suite",
+    error: undefined,
+    expectedIntent: undefined,
+    checkBodyExpanded: false,
+  })),
+  ...(["tools", "activity", "full"] as const).map((level) => ({
+    name: `a prompt-fallback delegate row at the ${level} level renders no empty summary line`,
+    level,
+    id: `delegate_promptonly_${level}`,
+    description: undefined,
+    error: undefined,
+    expectedIntent: "Run the flaky suite",
+    checkBodyExpanded: false,
+  })),
+];
+
+test.each(delegateSummarylessRows)("$name", ({ level, id, description, error, expectedIntent, checkBodyExpanded }) => {
+  const config = makeTranscriptDisplayConfig({ kind: "preset", level });
+  const { container } = renderWithConfig(
+    config,
+    item({
+      id,
+      toolName: "delegate",
+      description,
+      argumentsJSON: JSON.stringify({ prompt: "Run the flaky suite" }),
+      error,
+    }),
+  );
+  if (checkBodyExpanded) {
     expect(screen.getByTestId("tool-row-body-trigger").getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByTestId("tool-call-body")).toBeTruthy();
-    // No summary text exists for a delegate row, so no summary line (empty or
-    // otherwise) renders and no summary-open region is forced.
-    expect(screen.queryByTestId("tool-row-summary")).toBeNull();
-    expect(container.querySelector('[data-body-trigger="true"]')).toBeNull();
-    // The body trigger rides the intent line instead.
-    expect(screen.getByTestId("tool-row").getAttribute("data-body-trigger-intent")).toBe("true");
-    expect(screen.getByTestId("tool-row-intent").textContent).toBe("Delegating the flaky suite");
-  },
-);
-
-// --- #1253: the same summary-less delegate row stays single-level at every
-//     level whose content vector defaults the summary line open (tools and up),
-//     whether its intent is stated or derived from the prompt/task fallback.
-test.each(["tools", "activity", "full"] as const)(
-  "a delegate row at the %s level renders no empty summary line (body trigger on the intent line)",
-  (level) => {
-    const config = makeTranscriptDisplayConfig({ kind: "preset", level });
-    const { container } = renderWithConfig(
-      config,
-      item({
-        id: `delegate_summaryless_${level}`,
-        toolName: "delegate",
-        description: "Delegating the flaky suite",
-        argumentsJSON: JSON.stringify({ prompt: "Run the flaky suite" }),
-      }),
-    );
-    // A delegate row renders no summary text, so no summary-open region (empty
-    // or otherwise) may be mounted at any verbosity level.
-    expect(screen.queryByTestId("tool-row-summary")).toBeNull();
-    expect(container.querySelector('[data-body-trigger="true"]')).toBeNull();
-    // The body trigger rides the intent line instead.
-    expect(screen.getByTestId("tool-row").getAttribute("data-body-trigger-intent")).toBe("true");
-  },
-);
-
-test.each(["tools", "activity", "full"] as const)(
-  "a prompt-fallback delegate row at the %s level renders no empty summary line",
-  (level) => {
-    const config = makeTranscriptDisplayConfig({ kind: "preset", level });
-    const { container } = renderWithConfig(
-      config,
-      item({
-        id: `delegate_promptonly_${level}`,
-        toolName: "delegate",
-        // No description: the intent is derived from the prompt fallback, so
-        // the raw statedIntent is absent while the row still has an intent.
-        argumentsJSON: JSON.stringify({ prompt: "Run the flaky suite" }),
-      }),
-    );
-    expect(screen.getByTestId("tool-row-intent").textContent).toBe("Run the flaky suite");
-    expect(screen.queryByTestId("tool-row-summary")).toBeNull();
-    expect(container.querySelector('[data-body-trigger="true"]')).toBeNull();
-    expect(screen.getByTestId("tool-row").getAttribute("data-body-trigger-intent")).toBe("true");
-  },
-);
+  }
+  expect(screen.queryByTestId("tool-row-summary")).toBeNull();
+  expect(container.querySelector('[data-body-trigger="true"]')).toBeNull();
+  expect(screen.getByTestId("tool-row").getAttribute("data-body-trigger-intent")).toBe("true");
+  if (expectedIntent !== undefined) {
+    expect(screen.getByTestId("tool-row-intent").textContent).toBe(expectedIntent);
+  }
+});
 
 // The delegate row's ONE control is its body trigger: clicking it mounts and
 // unmounts the card (there is no second intent trigger to divide the role).
@@ -2858,30 +2781,34 @@ function renderSummaryWithEntities(toolItem: ItemModel) {
   );
 }
 
-test("the job_status row renders its target id whole and as an entity card", () => {
-  const output = JSON.stringify({ id: SUMMARY_ENTITY_JOB, type: "shell", status: "running" });
-  renderSummaryWithEntities(
-    item({ toolName: "job_status", argumentsJSON: JSON.stringify({ target: SUMMARY_ENTITY_JOB }), output }),
-  );
-  const summary = screen.getByTestId("tool-row-summary");
-  expect(summary.textContent).toBe(`Checked ${SUMMARY_ENTITY_JOB} · running`);
-  expect(summary.textContent).not.toContain("…");
-  expect(within(summary).getByTestId("entity-trigger").textContent).toBe(SUMMARY_ENTITY_JOB);
-});
-
-test("the job_watch clear row renders its cleared watch id whole and as an entity card", () => {
-  renderSummaryWithEntities(
-    item({
+test.each([
+  {
+    name: "the job_status row renders its target id whole and as an entity card",
+    overrides: {
+      toolName: "job_status",
+      argumentsJSON: JSON.stringify({ target: SUMMARY_ENTITY_JOB }),
+      output: JSON.stringify({ id: SUMMARY_ENTITY_JOB, type: "shell", status: "running" }),
+    },
+    expectedSummary: `Checked ${SUMMARY_ENTITY_JOB} · running`,
+    expectedId: SUMMARY_ENTITY_JOB,
+  },
+  {
+    name: "the job_watch clear row renders its cleared watch id whole and as an entity card",
+    overrides: {
       toolName: "job_watch",
       argumentsJSON: JSON.stringify({ operation: "clear", watch_id: SUMMARY_WATCH }),
       raw: { watch_id: SUMMARY_WATCH, watching: false },
       output: "",
-    }),
-  );
+    },
+    expectedSummary: `Cleared ${SUMMARY_WATCH}`,
+    expectedId: SUMMARY_WATCH,
+  },
+])("$name", ({ overrides, expectedSummary, expectedId }) => {
+  renderSummaryWithEntities(item(overrides));
   const summary = screen.getByTestId("tool-row-summary");
-  expect(summary.textContent).toBe(`Cleared ${SUMMARY_WATCH}`);
+  expect(summary.textContent).toBe(expectedSummary);
   expect(summary.textContent).not.toContain("…");
-  expect(within(summary).getByTestId("entity-trigger").textContent).toBe(SUMMARY_WATCH);
+  expect(within(summary).getByTestId("entity-trigger").textContent).toBe(expectedId);
 });
 
 const foldedEvidenceCases = [
@@ -3057,25 +2984,6 @@ test("a structured denial is neutral and distinct from an ordinary failure and a
   expect(screen.getByTestId("tool-call-item").getAttribute("data-failed")).toBe("true");
   expect(screen.getByTestId("tool-row-summary").textContent).toBe("Edit attempt · review.md");
   expect(screen.getByRole("button", { name: /open beside/i })).toBeTruthy();
-});
-
-test("Custom with only calls shows a usable summary without its intent", () => {
-  registerToolRenderer({ match: "calls_only", summary: () => "Ran tests", body: () => <div>output</div> });
-  renderWithConfig(
-    makeTranscriptDisplayConfig({
-      kind: "custom",
-      toolIntent: false,
-      toolCalls: true,
-      reasoning: false,
-      expandByDefault: false,
-      thinkingOpenByDefault: false,
-    }),
-    item({ id: "calls_only", toolName: "calls_only", description: "Checking the change" }),
-  );
-  expect(screen.queryByText("Checking the change")).toBeNull();
-  expect(screen.getByTestId("tool-row-summary").textContent).toBe("Ran tests");
-  fireEvent.click(screen.getByTestId("tool-row-trigger"));
-  expect(screen.getByText("output")).toBeTruthy();
 });
 
 test.each([
