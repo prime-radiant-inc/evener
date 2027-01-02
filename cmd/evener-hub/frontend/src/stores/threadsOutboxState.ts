@@ -107,10 +107,6 @@ export function deleteDispatchableRef(ref: string): void {
   dispatchableMutationRefs.delete(ref);
 }
 
-export function dispatchableMutationRefList(): string[] {
-  return [...dispatchableMutationRefs];
-}
-
 export function clearDispatchableMutationRefs(): void {
   daemonlessResends.clear();
   dispatchableMutationRefs.clear();
@@ -138,18 +134,6 @@ export function setFailedAcceptedCopyReplay(ref: string, entry: FailedAcceptedCo
 
 export function deleteFailedAcceptedCopyReplay(ref: string): void {
   failedAcceptedCopyReplays.delete(ref);
-}
-
-export function hasFailedAcceptedCopyReplay(ref: string): boolean {
-  return failedAcceptedCopyReplays.has(ref);
-}
-
-export function failedAcceptedCopyReplayEntries(): [string, FailedAcceptedCopyReplay][] {
-  return [...failedAcceptedCopyReplays.entries()];
-}
-
-export function clearFailedAcceptedCopyReplays(): void {
-  failedAcceptedCopyReplays.clear();
 }
 
 export function hasUndeliveredMutation(ref: string): boolean {
@@ -184,10 +168,6 @@ export function noteMutationStateChange(ref: string): void {
   mutationStateGenerations.set(ref, (mutationStateGenerations.get(ref) ?? 0) + 1);
 }
 
-export function getDiscoveryReadGeneration(ref: string): number | undefined {
-  return discoveryReadGenerations.get(ref);
-}
-
 export function setDiscoveryReadGeneration(ref: string, generation: number): void {
   discoveryReadGenerations.set(ref, generation);
 }
@@ -214,14 +194,6 @@ export function deletePendingMutationReconciliation(ref: string): void {
 
 export function hasPendingMutationReconciliation(ref: string): boolean {
   return pendingMutationReconciliations.has(ref);
-}
-
-export function pendingMutationReconciliationCount(): number {
-  return pendingMutationReconciliations.size;
-}
-
-export function pendingMutationReconciliationEntries(): [string, Promise<void>][] {
-  return [...pendingMutationReconciliations.entries()];
 }
 
 export function getInflightDurableEnqueueCount(ref: string): number {

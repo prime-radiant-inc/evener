@@ -51,10 +51,6 @@ export function recordNotesIntentSequence(ref: string, sequence: number): void {
   notesLatestIntentSequences.set(ref, Math.max(notesLatestIntentSequences.get(ref) ?? 0, sequence));
 }
 
-export function getLatestNotesIntentSequence(ref: string): number | undefined {
-  return notesLatestIntentSequences.get(ref);
-}
-
 export function isLatestNotesIntentSequence(ref: string, sequence: number): boolean {
   return notesLatestIntentSequences.get(ref) === sequence;
 }

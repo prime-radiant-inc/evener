@@ -26,6 +26,7 @@ import {
   publishThreadRepairing,
   readThreadForgettingConfirmed,
   retirePendingHydration,
+  setThreadRepairing,
   withoutResolvedEscalations,
 } from "./threadsHydration";
 import { newThreadModelIndex, type ThreadModelIndex } from "./threadsPublication";
@@ -168,7 +169,7 @@ export function retireAllOwnedHydrations(): void {
   for (const ref of [...ownedWatchedHydrations.keys()]) retireOwnedHydration("watched", ref);
 }
 
-export function retireCanonicalHydrationOwnership(ref: string): void {
+function retireCanonicalHydrationOwnership(ref: string): void {
   retireOwnedHydration("thread", ref);
   const pending = pendingThreadHydrations.get(ref);
   if (pending) pending.repairingRetired = true;
@@ -201,14 +202,6 @@ export function hydrationIntentFor(ref: string): HydrationIntent {
 export function dispatchReplayGateOpen(ref: string): boolean {
   const pending = pendingThreadHydrations.get(ref);
   return pending?.client !== getWiredClient() || pending.epoch !== getReadyEpoch();
-}
-
-export function isCacheLifetimeHeld(ref: string): boolean {
-  return cacheLifetimeHeld.get(ref) === true;
-}
-
-export function setCacheLifetimeHeld(ref: string, held: boolean): void {
-  cacheLifetimeHeld.set(ref, held);
 }
 
 export function deleteCacheLifetimeHeld(ref: string): void {
@@ -274,16 +267,8 @@ export function refsForThreadId(threadId: string): string[] {
   return [...(currentRefsByThreadId.get(threadId) ?? [])];
 }
 
-export function getCurrentAdmission(ref: string): CurrentTranscriptAdmission | undefined {
-  return currentAdmissions.get(ref);
-}
-
 export function setCurrentAdmission(ref: string, admission: CurrentTranscriptAdmission): void {
   currentAdmissions.set(ref, admission);
-}
-
-export function getCurrentAppliedSequence(ref: string): number {
-  return currentAppliedSequences.get(ref) ?? 0;
 }
 
 export function advanceCurrentAppliedSequence(ref: string): number {
@@ -294,14 +279,6 @@ export function advanceCurrentAppliedSequence(ref: string): number {
 
 export function getTrackedHydrationCompletion(ref: string): Promise<void> | undefined {
   return trackedHydrationCompletions.get(ref);
-}
-
-export function setTrackedHydrationCompletion(ref: string, completion: Promise<void>): void {
-  trackedHydrationCompletions.set(ref, completion);
-}
-
-export function deleteTrackedHydrationCompletion(ref: string): void {
-  trackedHydrationCompletions.delete(ref);
 }
 
 function settleHydrationRegistration(ref: string, completion: Promise<void>): void {
@@ -336,20 +313,12 @@ export function advanceTrackedHydrationAttempt(ref: string): number {
   return next;
 }
 
-export function getPendingHydration(kind: HydrationOwnerKind, ref: string): PendingThreadHydration | undefined {
-  return (kind === "thread" ? pendingThreadHydrations : pendingWatchedHydrations).get(ref);
-}
-
 export function setPendingHydration(kind: HydrationOwnerKind, ref: string, pending: PendingThreadHydration): void {
   (kind === "thread" ? pendingThreadHydrations : pendingWatchedHydrations).set(ref, pending);
 }
 
 export function deletePendingHydration(kind: HydrationOwnerKind, ref: string): void {
   (kind === "thread" ? pendingThreadHydrations : pendingWatchedHydrations).delete(ref);
-}
-
-export function hasPendingHydrations(kind: HydrationOwnerKind): boolean {
-  return (kind === "thread" ? pendingThreadHydrations : pendingWatchedHydrations).size > 0;
 }
 
 export function pendingHydrationEntries(kind: HydrationOwnerKind): [string, PendingThreadHydration][] {
@@ -360,20 +329,8 @@ export function getOwnedHydration(kind: HydrationOwnerKind, ref: string): OwnedH
   return (kind === "thread" ? ownedThreadHydrations : ownedWatchedHydrations).get(ref);
 }
 
-export function setOwnedHydration(kind: HydrationOwnerKind, ref: string, owned: OwnedHydration): void {
-  (kind === "thread" ? ownedThreadHydrations : ownedWatchedHydrations).set(ref, owned);
-}
-
-export function deleteOwnedHydration(kind: HydrationOwnerKind, ref: string): void {
-  (kind === "thread" ? ownedThreadHydrations : ownedWatchedHydrations).delete(ref);
-}
-
 export function hasOwnedHydration(kind: HydrationOwnerKind, ref: string): boolean {
   return (kind === "thread" ? ownedThreadHydrations : ownedWatchedHydrations).has(ref);
-}
-
-export function ownedHydrationEntries(kind: HydrationOwnerKind): [string, OwnedHydration][] {
-  return [...(kind === "thread" ? ownedThreadHydrations : ownedWatchedHydrations).entries()];
 }
 
 export function getThreadReadSequence(ref: string): number {
@@ -399,18 +356,6 @@ export function setClearHydrationDemand(kind: HydrationOwnerKind, ref: string, g
   demands.set(ref, generation);
 }
 
-export function deleteClearHydrationDemand(kind: HydrationOwnerKind, ref: string): void {
-  const demands = clearHydrationDemands.get(kind);
-  if (!demands) return;
-  demands.delete(ref);
-  if (demands.size === 0) clearHydrationDemands.delete(kind);
-}
-
-export function clearHydrationDemandEntries(kind: HydrationOwnerKind): [string, number][] {
-  const demands = clearHydrationDemands.get(kind);
-  return demands ? [...demands.entries()] : [];
-}
-
 export function clearAllHydrationDemands(): [HydrationOwnerKind, [string, number][]][] {
   const snapshot: [HydrationOwnerKind, [string, number][]][] = [];
   for (const [kind, demands] of clearHydrationDemands) snapshot.push([kind, [...demands.entries()]]);
@@ -418,7 +363,7 @@ export function clearAllHydrationDemands(): [HydrationOwnerKind, [string, number
   return snapshot;
 }
 
-export function pendingHydrationMap(kind: HydrationOwnerKind): Map<string, PendingThreadHydration> {
+function pendingHydrationMap(kind: HydrationOwnerKind): Map<string, PendingThreadHydration> {
   return kind === "thread" ? pendingThreadHydrations : pendingWatchedHydrations;
 }
 
@@ -526,19 +471,6 @@ export function resolvedEscalationsFor(ref: string): Set<string> {
   return resolved;
 }
 
-export function getThreadReads(ref: string): { inFlight: number; confirmed: Set<string> } | undefined {
-  return threadReadsByRef.get(ref);
-}
-
-export function ensureThreadReads(ref: string): { inFlight: number; confirmed: Set<string> } {
-  let entry = threadReadsByRef.get(ref);
-  if (!entry) {
-    entry = { inFlight: 0, confirmed: new Set() };
-    threadReadsByRef.set(ref, entry);
-  }
-  return entry;
-}
-
 export function getWatchRefCount(ref: string): number {
   return watchRefCounts.get(ref) ?? 0;
 }
@@ -631,8 +563,10 @@ export function hasOwnedLiveThreadOwner(ref: string): boolean {
   return hasLiveThreadOwner(ref, watchRefCounts);
 }
 
-export function syncOwnedCacheLifetimeForeground(store: StoreApi<ThreadsStoreState>, ref: string): void {
-  syncCacheLifetimeForeground(store, ref, cacheLifetimeHeld);
+export function clearThreadRepairingIfUnowned(store: StoreApi<ThreadsStoreState>, ref: string): void {
+  if (canonicalThreadOwnerActive(ref)) return;
+  if ((watchRefCounts.get(ref) ?? 0) > 0) return;
+  setThreadRepairing(store, ref, false);
 }
 
 export function syncTranscriptResidencyOwners(store: StoreApi<ThreadsStoreState>, ref: string): void {
@@ -662,10 +596,6 @@ export function getPendingThreadHydration(ref: string): PendingThreadHydration |
 
 export function getPendingWatchedHydration(ref: string): PendingThreadHydration | undefined {
   return pendingWatchedHydrations.get(ref);
-}
-
-export function hasTrackedHydrationCompletion(ref: string): boolean {
-  return trackedHydrationCompletions.has(ref);
 }
 
 export function resetHydrationStateForTests(): void {

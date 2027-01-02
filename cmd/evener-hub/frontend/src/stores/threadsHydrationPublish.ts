@@ -38,10 +38,8 @@ import { outlineWritesSuppressed as outlineWritesSuppressedForStore } from "./th
 import {
   advanceThreadReadSequence,
   advanceTrackedHydrationAttempt,
-  getCurrentAppliedSequence,
   getPendingThreadHydration,
   getPendingWatchedHydration,
-  getResidencyIfCreated,
   getThreadReadSequence,
   hydrationIntentFor,
   ownedHydrationAttemptOwnsRef,
@@ -78,12 +76,10 @@ import {
 } from "./threadsPublication";
 import { type MutationRuntime, noteCommittedOutboxRows } from "./threadsSend";
 import type { HydrationIntent, RecordedElsewhereChange, ThreadsStoreState } from "./threadsTypes";
-import type { TranscriptResidency } from "./transcriptResidency";
 import { getReadyEpoch, getWiredClient } from "./wiredClient";
 
 export interface ThreadsHydrationPublishDeps {
   store: StoreApi<ThreadsStoreState>;
-  transcriptResidency(): TranscriptResidency;
   putThreadModel(ref: string, model: ThreadModel): void;
   putWatchedThreadModel(ref: string, model: ThreadModel): void;
   storeWatchedModel(ref: string, model: ThreadModel, includeTurns: boolean, generation: number): void;
@@ -126,14 +122,6 @@ export function createThreadsHydrationPublish(deps: ThreadsHydrationPublishDeps)
     runtime?.active === true && getMutationRuntime() === runtime;
   const outlineWritesSuppressed = (ref: string, access: "display" | "storage" = "storage") =>
     outlineWritesSuppressedForStore(store, ref, access);
-
-  function releaseResidencyPending(ref: string, bytes: number): void {
-    getResidencyIfCreated()?.releasePending(ref, bytes);
-  }
-
-  function reserveResidencyPending(ref: string, bytes: number): boolean {
-    return deps.transcriptResidency().reservePending(ref, bytes);
-  }
 
   function retirePendingHydration(kind: HydrationOwnerKind, ref: string, pending: PendingThreadHydration): void {
     retirePendingHydrationByRef(kind, ref, pending);
@@ -295,7 +283,6 @@ export function createThreadsHydrationPublish(deps: ThreadsHydrationPublishDeps)
       resumeRequired: hydrated.resumeRequired,
       resumeOnlyFoldable: hydrated.resumeOnlyFoldable,
     });
-    void getCurrentAppliedSequence(ref);
     deps.putThreadModel(ref, outlineModel);
     setCurrentThreadId(ref, outlineModel.threadId);
     hydrateOmittedAskUser(ref, outlineModel);
@@ -840,8 +827,6 @@ export function createThreadsHydrationPublish(deps: ThreadsHydrationPublishDeps)
   }
 
   return {
-    releaseResidencyPending,
-    reserveResidencyPending,
     retirePendingHydration,
     beginThreadHydration,
     beginWatchedHydration,

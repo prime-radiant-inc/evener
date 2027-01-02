@@ -40,8 +40,8 @@ import {
   isLatestNotesIntentSequence,
   recordNotesIntentSequence,
 } from "./threadsControlState";
-import { setThreadRepairing } from "./threadsHydration";
 import {
+  clearThreadRepairingIfUnowned,
   deleteCacheLifetimeHeld,
   deletePendingHydration,
   dispatchReplayGateOpen,
@@ -52,7 +52,6 @@ import {
   getThreadReadSequence,
   getThreadsIndex,
   getWatchedThreadsIndex,
-  getWatchRefCount,
   pinThreadMutationRef,
   retireOwnedHydration,
   retirePendingHydrationByRef,
@@ -321,11 +320,7 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
   }
 
   const syncOwners = (ref: string) => syncTranscriptResidencyOwners(deps.threadsStore, ref);
-  const clearRepairingIfUnowned = (ref: string) => {
-    if (canonicalThreadOwnerActive(ref)) return;
-    if (getWatchRefCount(ref) > 0) return;
-    setThreadRepairing(deps.threadsStore, ref, false);
-  };
+  const clearRepairingIfUnowned = (ref: string) => clearThreadRepairingIfUnowned(deps.threadsStore, ref);
   const discardSupersededInstanceCanceled = (targetRef: string, supersededThreadId: string): void => {
     const runtime = getStoredMutationRuntime();
     if (!runtime) return;
@@ -1086,7 +1081,6 @@ export function createThreadsOutboxRuntime(deps: ThreadsOutboxRuntimeDeps) {
     isCurrentMutationRuntime,
     discardSupersededInstanceCanceled,
     putThreadModels,
-    clearRepairingIfUnowned,
     notifyMutationPersistence,
     currentDispatchClient,
     dropUnpinnedModel,

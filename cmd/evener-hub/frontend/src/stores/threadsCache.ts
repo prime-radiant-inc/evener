@@ -59,7 +59,6 @@ import {
   setClearHydrationDemand,
   setPreviewEntry,
   setResidencyIfCreated,
-  syncOwnedCacheLifetimeForeground,
 } from "./threadsHydrationState";
 import {
   hasDisplayableItems,
@@ -315,11 +314,6 @@ export function createThreadsCache(deps: ThreadsCacheDeps) {
     return created;
   }
 
-  function syncTranscriptResidencyOwners(ref: string): void {
-    getResidencyIfCreated()?.connection(getReadyEpoch(), getWiredClient()?.state === "ready");
-    syncOwnedCacheLifetimeForeground(store, ref);
-  }
-
   function installOutlineCacheHooks(): void {
     setOutlineWriteSuppressionReader(outlineWritesSuppressed);
     setOutlineCommitListener((session, coveredCursor) => {
@@ -406,7 +400,6 @@ export function createThreadsCache(deps: ThreadsCacheDeps) {
     countCachedSessions,
     subscribeCacheWrites,
     transcriptResidency,
-    syncTranscriptResidencyOwners,
     installOutlineCacheHooks,
   };
 }

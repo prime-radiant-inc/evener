@@ -69,12 +69,12 @@ import {
   type PendingHydrationRetirementForTests,
   type PendingThreadHydration,
   setPendingHydrationRetirementObserver,
-  setThreadRepairing,
   shownWithHeldBackRows,
 } from "./threadsHydration";
 import { createThreadsHydrationPublish } from "./threadsHydrationPublish";
 import { createThreadsHydrationRead } from "./threadsHydrationRead";
 import {
+  clearThreadRepairingIfUnowned as clearOwnedThreadRepairingIfUnowned,
   deleteCacheLifetimeHeld,
   getInflightHydrates,
   getInflightWatchHydrates,
@@ -157,7 +157,7 @@ export type {
 
 import { createThreadControlActions } from "./threadsControlActions";
 import { createThreadsEnqueue } from "./threadsEnqueue";
-import { createThreadLifecycleActions } from "./threadsLifecycleActions";
+import { createThreadLifecycleActions, REQUIRE_READY_TIMEOUT_MS } from "./threadsLifecycleActions";
 import { createThreadsOutboxRuntime } from "./threadsOutboxRuntime";
 import { createThreadsRecovery } from "./threadsRecovery";
 import { createThreadsResumeStop } from "./threadsResumeStop";
@@ -276,9 +276,7 @@ export function setMutationStorageForTests(storage: MutationOutboxIndexedDB): vo
 }
 
 function clearThreadRepairingIfUnowned(ref: string): void {
-  if (canonicalThreadOwnerActive(ref)) return;
-  if (getWatchRefCount(ref) > 0) return;
-  setThreadRepairing(threadsStore, ref, false);
+  clearOwnedThreadRepairingIfUnowned(threadsStore, ref);
 }
 
 // The pending-turns projection's synchronous view of a ref's durable outbox,
@@ -902,8 +900,6 @@ function waitForReadyOrRewire(client: AppwireClientLike, timeoutMs: number): Pro
 // errorKind (protocol/errors.ts) still classify it as hub-unreachable for a
 // caller that wants the same friendly message either way (see
 // stores/activitySummary.ts's refreshRoot).
-const REQUIRE_READY_TIMEOUT_MS = 15_000;
-
 async function requireReadyClient(timeoutMs = REQUIRE_READY_TIMEOUT_MS): Promise<AppwireClientLike> {
   const deadline = Date.now() + timeoutMs;
   let client = requireClient();
@@ -916,16 +912,6 @@ async function requireReadyClient(timeoutMs = REQUIRE_READY_TIMEOUT_MS): Promise
     client = requireClient();
   }
   return client;
-}
-
-function _replaceThread(
-  models: ReadonlyMap<string, ThreadModel>,
-  ref: string,
-  update: (model: ThreadModel) => ThreadModel,
-): ReadonlyMap<string, ThreadModel> {
-  const current = models.get(ref);
-  if (!current) return models;
-  return shardedMap(models).with(ref, update(current));
 }
 
 const lifecycleActions = createThreadLifecycleActions({
@@ -1209,7 +1195,6 @@ const hydrationRead = createThreadsHydrationRead({
 
 const hydrationPublish = createThreadsHydrationPublish({
   store: threadsStore,
-  transcriptResidency: threadsCache.transcriptResidency,
   putThreadModel,
   putWatchedThreadModel,
   storeWatchedModel,
