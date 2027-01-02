@@ -75,7 +75,7 @@ in old metadata cannot establish delivery.
   uses the frame alone. A `job.notification` frame names a shell job and
   its output size. It grants no additional access.
 - A separate `job_watch` with `output_match` on the parent's shell job
-  must not install. `agent/jobs_nested.go#resolveDescendantJobOwner`
+  must not install. `agent/job_shell.go#resolveDescendantJobOwner`
   walks down the live tree. A parent session watch leaves that boundary
   intact.
 

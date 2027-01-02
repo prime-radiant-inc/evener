@@ -1142,13 +1142,13 @@ Sources:
 | `job_...` | A shell job's output or progress | Allowed when the job is owned by this session or a live descendant session |
 
 A background shell normally notifies its owner when it finishes.
-The [live job manager](../../agent/jobs_nested.go) can forward events to
+The [live job manager](../../agent/job_shell.go) can forward events to
 make a job visible to an ancestor without waking it. Reading a transcript
 creates no watch.
 
 Ask the owner to relay results. For an ACP child, use its report
 or [read retained output](#reading-job-output) by job ID. Only
-[native delegate relationships](../../agent/delegate_tree_watch.go)
+[native delegate relationships](../../agent/watch_runtime.go)
 support `parent` and `dlg_...` watches.
 
 To observe shell completions on either session source, include
@@ -2490,7 +2490,7 @@ Rules:
 - Shell jobs created by subagents are visible to the parent through forwarded durable job events.
 - On restore, [`job.ChildJournal`](../../agent/internal/supervision/job/recovery.go)
   selects terminal generations the child owns for that parent, excluding
-  `forward_failed` starts. The [job manager](../../agent/jobs_nested.go) forwards
+  `forward_failed` starts. The [job manager](../../agent/job_shell.go) forwards
   each start before its end outside the store lock and repairs pending notices
   separately. `job.AlreadyForwarded` checks the parent journal for `job_started`
   by job ID and for `job_finished` and `job_notification_pending` by job ID and

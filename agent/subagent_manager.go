@@ -1,10 +1,32 @@
 package agent
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
 
+	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/locktrace"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/supervision/children"
+	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
+	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
+	"primeradiant.com/evener/agent/internal/worktree"
+	"primeradiant.com/evener/agent/mcpconfig"
+	"primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/agent/provider"
+	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/llm"
 )
 
 // subagentManager coordinates the child registry with the parent's lock tracer.
@@ -195,4 +217,1064 @@ func (m *subagentManager) hasRunningChildren() bool {
 		}
 	}
 	return false
+}
+
+type subagentModelSelection struct {
+	agent          *plugin.Agent
+	profile        *provider.Profile
+	requestedModel string
+	warning        *events.WarningData
+}
+
+type pluginAgentModelResolution struct {
+	profile *provider.Profile
+	reason  string
+}
+
+func (s *Session) selectSubagentModel(
+	ctx context.Context,
+	explicitModel string,
+	agentType string,
+) (subagentModelSelection, error) {
+	s.mu.Lock()
+	allowance := s.delegationAllowance
+	s.mu.Unlock()
+	if allowance <= 0 {
+		return subagentModelSelection{}, errors.New("delegation not permitted: your delegation_allowance is 0")
+	}
+
+	agentType = strings.TrimSpace(agentType)
+	var agent *plugin.Agent
+	if agentType != "" {
+		a, ok := s.plugins.agents[agentType]
+		if !ok {
+			return subagentModelSelection{}, fmt.Errorf("unknown plugin agent type: %s", agentType)
+		}
+		agent = &a
+	}
+
+	base := s.currentProfile()
+	explicitModel = strings.TrimSpace(explicitModel)
+	pluginModel := ""
+	if agent != nil {
+		pluginModel = strings.TrimSpace(agent.Model)
+	}
+	if pluginModel != "" && pluginModel != "inherit" {
+		resolution := s.resolvePluginAgentModel(ctx, base, pluginModel)
+		if resolution.reason == "" {
+			return subagentModelSelection{
+				agent:          agent,
+				profile:        resolution.profile,
+				requestedModel: pluginModel,
+			}, nil
+		}
+
+		fallbackProfile := base
+		if explicitModel != "" {
+			resolved, crossProvider, err := s.resolveProfileForRef(base, explicitModel)
+			if err != nil {
+				return subagentModelSelection{}, fmt.Errorf("model override %q: %w", explicitModel, err)
+			}
+			if crossProvider {
+				resolved = resolved.WithCommunicateOverridesFrom(base)
+			}
+			resolved, _, _, err = resolveModelSwitchTarget(s.client, resolved, s.id, *s.providerAdapterTimeout(), "", nil)
+			if err != nil {
+				return subagentModelSelection{}, fmt.Errorf("model override %q: %w", explicitModel, err)
+			}
+			fallbackProfile = resolved
+		}
+		selected := subagentModelSelection{
+			agent:          agent,
+			profile:        fallbackProfile,
+			requestedModel: explicitModel,
+		}
+		warning := events.WarningData{
+			Source:     "plugin",
+			Title:      "plugin agent model unavailable",
+			PluginName: agent.PluginName,
+			Message: fmt.Sprintf(
+				"plugin %q agent %q requested model %q, but it is %s on active provider %q; using %q",
+				agent.PluginName,
+				agentType,
+				pluginModel,
+				resolution.reason,
+				base.ID(),
+				fallbackProfile.ID()+"/"+fallbackProfile.Model(),
+			),
+		}
+		selected.warning = &warning
+		return selected, nil
+	}
+
+	selected := subagentModelSelection{
+		agent:   agent,
+		profile: base,
+	}
+	if explicitModel == "" {
+		return selected, nil
+	}
+	resolved, crossProvider, err := s.resolveProfileForRef(base, explicitModel)
+	if err != nil {
+		return subagentModelSelection{}, fmt.Errorf("model override %q: %w", explicitModel, err)
+	}
+	if crossProvider {
+		resolved = resolved.WithCommunicateOverridesFrom(base)
+	}
+	resolved, _, _, err = resolveModelSwitchTarget(s.client, resolved, s.id, *s.providerAdapterTimeout(), "", nil)
+	if err != nil {
+		return subagentModelSelection{}, fmt.Errorf("model override %q: %w", explicitModel, err)
+	}
+	selected.profile = resolved
+	selected.requestedModel = explicitModel
+	return selected, nil
+}
+
+func (s *Session) resolvePluginAgentModel(
+	ctx context.Context,
+	base *provider.Profile,
+	requested string,
+) pluginAgentModelResolution {
+	ref, reason := model.ResolvePluginAgentRef(s.client.Registry(), base, requested)
+	if reason != "" {
+		return pluginAgentModelResolution{reason: reason}
+	}
+	candidate, crossInstance, err := s.resolveProfileForRef(base, ref)
+	if err != nil {
+		return pluginAgentModelResolution{reason: "unresolvable"}
+	}
+	if crossInstance {
+		candidate = candidate.WithCommunicateOverridesFrom(base)
+	}
+	if candidate.ID() == base.ID() && candidate.Model() == base.Model() {
+		return pluginAgentModelResolution{profile: base}
+	}
+
+	listCtx, cancel := context.WithTimeout(ctx, liveModelMetadataTimeout)
+	defer cancel()
+	listCtx = llm.WithModelListingTimeout(listCtx, *s.providerAdapterTimeout())
+	listing, err := s.client.Models(listCtx, candidate.ID())
+	if err != nil {
+		return pluginAgentModelResolution{reason: "unverified"}
+	}
+	if listing.Usable {
+		if _, ok := liveModelFor(listing.Models, candidate.Model()); !ok {
+			return pluginAgentModelResolution{reason: "unavailable"}
+		}
+	}
+	if res, err := s.client.Resolve(candidate.ID() + "/" + candidate.Model()); err == nil {
+		candidate = candidate.WithResolved(res)
+	}
+	return pluginAgentModelResolution{profile: candidate}
+}
+
+// endEnvironmentScratch settles the scratch an environment owns when the
+// session or setup that owned it ends (EndSessionScratch): a session's named
+// scratch is kept for its root's archive, a disposable one is removed, and
+// every lease is released. A no-op for an environment that is not local. It
+// must run only on an environment built for the ending thing, never on a
+// shared parent's, whose scratch the parent is still working in.
+func endEnvironmentScratch(env execenv.ExecutionEnvironment) {
+	if local, ok := env.(*execenv.LocalExecutionEnvironment); ok {
+		_ = local.EndSessionScratch()
+	}
+}
+
+// teardownChildSession closes a child session and settles what it owned. It is
+// the one teardown every child takes — the parent's own close, the eviction of
+// a retained terminal child, the stable controller's reclamation of a retained
+// runtime, the disposal of a child that never became a tracked delegate, and
+// the disposal of an isolation lane — so every path makes the same two
+// decisions.
+//
+// Invariant: a session runs Cleanup only on an environment whose process table
+// it constructed, at its own close, and never on a child's. A child's
+// environment is the parent's own (a delegate with neither a working dir nor a
+// box of its own), a WithWorkingDirectory clone built for it at spawn, or — a
+// delegate on the parent's own environment can still build one mid-life by
+// entering a worktree — a clone the child built for itself later. Every clone
+// shares the process table it was cloned from by pointer, so Cleanup on one
+// signals that table's live owner. A child's own processes end without it: its
+// job manager stops its shells and cancellation ends its tool commands at
+// close, and whatever survives is reaped when the table's owner closes. What a
+// child owns outright is its clone's scratch — the sandbox-provisioned dir, the
+// one an unsandboxed clone minted on its first command, and the one a
+// shared-environment child minted after entering a worktree — and that is
+// removed here, both kinds together. The parent's own environment is left
+// untouched in every respect: the parent is still working in it. Which
+// environment (if any) a teardown settles is two Session decisions:
+// Session.environmentOwnedAtTeardown's for the object the child still holds
+// and Session.ownedParkedWorktreeEnvironment's for the one an enter parked,
+// so a teardown reaching a child no parent bookkeeping names still settles
+// both correctly.
+func teardownChildSession(ctx context.Context, sess *Session) {
+	_ = teardownChildSessionWithPolicy(ctx, sess, releaseTerminal)
+}
+
+// teardownChildSessionWithPolicy is teardownChildSession under an explicit
+// release policy. Retirement uses it so a resident child runtime is released
+// non-terminally: its durable identity, descriptor, outcome and lanes stay
+// intact while its process-local resources and scratch are settled.
+func teardownChildSessionWithPolicy(ctx context.Context, sess *Session, policy runtimeReleasePolicy) error {
+	if sess == nil {
+		return nil
+	}
+	sess.releaseTranscriptFrontier()
+	releaseErr := sess.releaseRuntime(ctx, closeOptions{}, policy)
+	// Every entry is a clone the child built for itself by entering or switching
+	// worktrees and then swapped away from: no child close runs the cleanupEnv
+	// block that drains sess.abandonedEnvs, so this is the only teardown that
+	// reaches them. Their scratch is removed like the environment the child
+	// still holds, and neither removal touches a process table. The parent's
+	// own object can never be in this list (recordAbandonedEnvironmentLocked
+	// excludes it by construction).
+	sess.disposeAbandonedEnvironmentScratch()
+	releaseOwnedChildEnvironment(sess.environmentOwnedAtTeardown())
+	// The environment an enter parked (worktreeRestoreEnv) is a THIRD object a
+	// teardown can settle and the close above does not: a child that owned its
+	// spawn-built environment and entered a worktree parked that object while
+	// working in the clone it now holds. A grandchild sharing the parked object
+	// can mint a scratch there after the enter, and nothing else will ever reach
+	// it. ownedParkedWorktreeEnvironment excludes the one parked object this
+	// teardown must never touch: a child that started on its live parent's own
+	// environment parks THAT, and its scratch is the parent's to close.
+	releaseOwnedChildEnvironment(sess.ownedParkedWorktreeEnvironment())
+	return releaseErr
+}
+
+// sameEnvironment reports whether a and b are the same execution environment.
+// Identity is what every ownership decision here asks, and each environment a
+// session runs on is a pointer, so `==` answers it — with one trap: `==` on two
+// interfaces holding the same NON-comparable dynamic type panics at runtime
+// instead of answering, and an environment is an interface a struct value may
+// satisfy. A value nothing else can alias is not the same environment as
+// anything, which is the answer this returns where `==` would end the process.
+func sameEnvironment(a, b execenv.ExecutionEnvironment) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	ta := reflect.TypeOf(a)
+	if ta != reflect.TypeOf(b) || !ta.Comparable() {
+		return false
+	}
+	return a == b
+}
+
+// environmentOwnedAtTeardown returns the environment this session's own
+// teardown settles, or nil when the session is still holding the one its live
+// parent works in. Ownership is not frozen at spawn: a child handed its
+// parent's own environment builds one of its own the moment it enters a
+// worktree, and that clone's scratch is the child's — nothing else will ever
+// reach it. The parent's object is the one thing this never names.
+func (s *Session) environmentOwnedAtTeardown() execenv.ExecutionEnvironment {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ownsEnv {
+		return s.env
+	}
+	if s.parentSharedEnv == nil || sameEnvironment(s.env, s.parentSharedEnv) {
+		return nil
+	}
+	return s.env
+}
+
+// ownedParkedWorktreeEnvironment returns the environment this session parked
+// the first time it entered a worktree, or nil when there is no such
+// environment or it is the live parent's own object. A child spawned with its
+// own environment parks that environment, and its teardown is the only thing
+// that will ever settle the scratch a grandchild sharing the parked object
+// minted there. A child that started on its parent's own environment parks the
+// parent's object instead; the parent is still working in it, so this returns
+// nil and leaves its scratch to the parent's close, exactly as
+// environmentOwnedAtTeardown excludes it.
+func (s *Session) ownedParkedWorktreeEnvironment() execenv.ExecutionEnvironment {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	parked := s.worktree.RestoreEnv()
+	if parked == nil || sameEnvironment(parked, s.parentSharedEnv) {
+		return nil
+	}
+	return parked
+}
+
+// releaseOwnedChildEnvironment is teardownChildSession's environment step on
+// its own, for the one child close that is not a close(): a restore candidate
+// nothing adopted is discarded by discardRestoredCandidate, which settles the
+// candidate's own resources and then makes exactly this decision for its env.
+// env is nil when the child is still holding its parent's own environment —
+// there is nothing for this teardown to settle.
+func releaseOwnedChildEnvironment(env execenv.ExecutionEnvironment) {
+	if env == nil {
+		return
+	}
+	endEnvironmentScratch(env)
+}
+
+// recordEnvironmentOwnership records whether env was built FOR this child
+// (ownsFresh) or is the live parent's own object it was handed instead. A
+// child that does not own env keeps a reference to it in parentSharedEnv so a
+// later teardown — including one that finds env swapped for a clone the child
+// built for itself mid-life — knows which environment, if either, is its own
+// to settle. Both call sites write this before the session is published
+// anywhere else reachable, so no lock is needed.
+func (s *Session) recordEnvironmentOwnership(env execenv.ExecutionEnvironment, ownsFresh bool) {
+	s.ownsEnv = ownsFresh
+	if !ownsFresh {
+		s.parentSharedEnv = env
+	}
+}
+
+// disposeUnadoptedSubagentSession tears down a child that never became a
+// tracked/adopted delegate: the create-path twin of discardRestoredCandidate.
+// No owner is left to hand anything to, so its owned scratch goes with it.
+func disposeUnadoptedSubagentSession(sess *Session) {
+	// The delegation's durable artifacts directory is created at creation, so a
+	// child disposed before it was ever adopted must take its artifacts with it;
+	// the transcript and metadata are left for the resumability evidence the
+	// teardown below preserves. This runs before the teardown closes the event
+	// stream, so a cleanup failure can still be surfaced as a warning.
+	if sess != nil {
+		sess.releaseTranscriptFrontier()
+		if err := delegatestore.RemoveArtifactsDir(sess.stateDir, sess.id); err != nil {
+			sess.emit(events.WarningData{Message: "delegate artifacts directory cleanup failed: " + err.Error()})
+		}
+		// The child never became a delegate, so the scratch it was given — named
+		// or not — holds nothing anyone will come back for: remove it rather than
+		// keep it for its root's archive, as a session end would.
+		for _, env := range []execenv.ExecutionEnvironment{sess.environmentOwnedAtTeardown(), sess.ownedParkedWorktreeEnvironment()} {
+			if local, ok := env.(*execenv.LocalExecutionEnvironment); ok {
+				_ = local.DisposeSessionScratch()
+			}
+		}
+	}
+	teardownChildSession(context.Background(), sess)
+}
+
+func (p *preparedSubagentRun) disposeUnadopted() {
+	if p == nil || p.sub == nil {
+		return
+	}
+	disposeUnadoptedSubagentSession(p.sub.sess)
+}
+
+func hasString(items []string, want string) bool {
+	return slices.Contains(items, want)
+}
+
+func appendUniqueStrings(items []string, extras ...string) []string {
+	for _, extra := range extras {
+		if extra == "" || hasString(items, extra) {
+			continue
+		}
+		items = append(items, extra)
+	}
+	return items
+}
+
+func ensureRecoveryReader(names []string, reg *tool.Registry) []string {
+	if reg != nil && reg.RequiresOutputRecovery(names) {
+		return appendUniqueStrings(append([]string(nil), names...), "read_transcript")
+	}
+	return names
+}
+
+func removeStrings(items, removals []string) []string {
+	if len(removals) == 0 {
+		return append([]string(nil), items...)
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if hasString(removals, item) {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func rootOnlySubagentTools() []string {
+	all := appendUniqueStrings(append([]string(nil), rootOnlyJobPresenceTools...), rootOnlyJobControlTools...)
+	return appendUniqueStrings(all, rootOnlyWorktreeTools...)
+}
+
+func isRootOnlySubagentTool(name string) bool {
+	return hasString(rootOnlySubagentTools(), name)
+}
+
+// A coordinator may keep delegation tools. No child may inherit the
+// parent's ability to ask the user, edit the session URL list, or start
+// sessions, even through an explicit grant.
+func protectedGrantTools() []string {
+	return []string{"ask_user", "urls_add", "urls_remove", startSessionToolName}
+}
+
+func isProtectedGrantTool(name string) bool {
+	return hasString(protectedGrantTools(), name)
+}
+
+func removeRootOnlySubagentTools(items []string) []string {
+	return removeStrings(items, rootOnlySubagentTools())
+}
+
+// intrinsicSubagentTools ride along on every typed role's tools: allow-list.
+// None is a capability a role opts into, so no role's list may take one away
+// (the untyped surface keeps them all on the deny-list path):
+//   - task_list is the child's own work list;
+//   - compact_context is context hygiene, not a capability, so a child that
+//     cannot compact can only wait for the automatic compaction unsteered;
+//   - use_skill is the skill-activation capability, without which a brief that
+//     directs a delegate to run a skill cannot be followed literally;
+//   - job_list, job_status, job_stop, and job_watch supervise the session's OWN
+//     jobs. Each authorizes its target itself — a watch's `parent` source needs
+//     delegate(watch_parent=true), and a concrete job id must be owned by the
+//     reading or stopping session (see rootOnlyJobControlTools) — so a leaf
+//     gains no reach over its parent's jobs. Without them a long foreground
+//     command promoted to a background job is unawaitable, and the one-shot
+//     drain kills it after its two escalation turns (#2645).
+var intrinsicSubagentTools = []string{"task_list", "compact_context", "use_skill", "job_list", "job_status", "job_stop", "job_watch"}
+
+func baseSubagentToolPolicy(agent *plugin.Agent, canDelegate bool) (allTools bool, allowed []string, denied []string) {
+	switch {
+	case agent != nil && agent.AllTools:
+		return true, nil, nil
+	case agent != nil && len(agent.Tools) > 0:
+		allowed = append([]string(nil), agent.Tools...)
+		if agent.PluginName == "builtin" {
+			allowed = appendUniqueStrings(allowed, memoryReadToolNames...)
+		}
+		allowed = appendUniqueStrings(allowed, intrinsicSubagentTools...)
+		allowed = removeStrings(allowed, protectedGrantTools())
+		// Delegation tools in a typed role's list are allowance-gated: a role
+		// granted delegation keeps delegate; a leaf loses it on every spawn
+		// path, exactly as the untyped surface does.
+		if !canDelegate {
+			allowed = removeRootOnlySubagentTools(allowed)
+		}
+		return false, allowed, nil
+	default:
+		if canDelegate {
+			// An untyped child with an allowance keeps delegate and job_watch,
+			// but the unconditionally forbidden tools are still denied.
+			return false, nil, protectedGrantTools()
+		}
+		return false, nil, appendUniqueStrings(rootOnlySubagentTools(), protectedGrantTools()...)
+	}
+}
+
+func frozenSubagentToolNames(allTools bool, allowed, denied []string) []string {
+	switch {
+	case allTools:
+		return []string{"*"}
+	case len(allowed) > 0:
+		return append([]string(nil), allowed...)
+	case len(denied) > 0:
+		return nil
+	default:
+		return nil
+	}
+}
+
+// subagentToolGrant resolves one role against the parent's registered names.
+// Both roster and spawn use the grant before Session removes names that are
+// unreachable in the child's workspace.
+type subagentToolGrant struct {
+	allowed        map[string]bool
+	reg            *tool.Registry
+	resultToolName string
+}
+
+// ceiling intersects requested wire or canonical names with the role grant.
+// The result tool and any necessary recovery reader must themselves be granted.
+func (g subagentToolGrant) ceiling(requested []string, nameMap map[string]string) []string {
+	if g.allowed == nil {
+		return nil
+	}
+	if len(requested) == 0 || len(g.allowed) == 0 {
+		names := make([]string, 0, len(g.allowed))
+		for name := range g.allowed {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		return names
+	}
+	selected := make(map[string]bool, len(requested)+2)
+	for _, raw := range requested {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		canonical := toolcatalog.CanonicalName(trimmed, nameMap)
+		if g.allowed[canonical] {
+			selected[canonical] = true
+		} else if g.allowed[trimmed] {
+			selected[trimmed] = true
+		}
+	}
+	if g.allowed[g.resultToolName] {
+		selected[g.resultToolName] = true
+	}
+	narrowed := slices.Collect(maps.Keys(selected))
+	if g.allowed["read_transcript"] {
+		narrowed = ensureRecoveryReader(narrowed, g.reg)
+	}
+	slices.Sort(narrowed)
+	return narrowed
+}
+
+// probeExclusionForSpawn resolves the CLI-MCP half of the exclusion a spawn
+// applies to its own ceiling, for the workspace that child will spawn in.
+//
+// A fresh worktree lane does not need it: its ceiling ignores the MCP half
+// whatever the probe says (removeChildUnreachableTools). Probing anyway made
+// every spawn wait on a check whose answer it would discard, so a config that
+// had once been readable and then stalled held the spawn open until the mount
+// answered or the user pressed Stop.
+//
+// A shared-workspace spawn does need it, and the wait is bounded. The turn's
+// context may carry no deadline at all, which is the ordinary case for an
+// interactive session, so the budget is derived from it here: twelve seconds of
+// a stalled mount, and the spawn proceeds with reachability unknown rather than
+// blocked indefinitely.
+//
+// The answer is returned, not published. Two spawns racing, or a spawn whose
+// workspace the session leaves while it waits, therefore cannot affect each
+// other's ceiling or the roster the session will render next.
+func (s *Session) probeExclusionForSpawn(ctx context.Context, isolationName string) bool {
+	if isolationName == "worktree" {
+		return false
+	}
+	bounded, cancel := context.WithTimeout(ctx, exclusionFreshnessRequestBudget)
+	defer cancel()
+	return s.probeCLIEvidenceFresh(bounded, s.currentEnv())
+}
+
+// diffToolNames returns the names in before that are absent from after, in
+// before's order.
+func diffToolNames(before, after []string) []string {
+	if len(before) == 0 {
+		return nil
+	}
+	kept := make(map[string]bool, len(after))
+	for _, name := range after {
+		kept[name] = true
+	}
+	var removed []string
+	for _, name := range before {
+		if !kept[name] {
+			removed = append(removed, name)
+		}
+	}
+	return removed
+}
+
+// The invariant this file's ceiling work answers to: the ceiling bounds what a
+// delegate may use, and recovery reads it; availability is what the child
+// registered, and only the child itself knows that. The two must not answer each
+// other's question. A frozen ceiling is correct even when the child registered
+// fewer names than it lists.
+func newSubagentToolGrant(agent *plugin.Agent, canDelegate bool, isolation string, registered map[string]bool, reg *tool.Registry, resultToolName string) subagentToolGrant {
+	if reg == nil {
+		return subagentToolGrant{}
+	}
+	allTools, allowed, denied := baseSubagentToolPolicy(agent, canDelegate)
+	selected := make(map[string]bool, len(registered))
+	switch {
+	case allTools:
+		maps.Copy(selected, registered)
+	case len(allowed) > 0:
+		allowed = ensureRecoveryReader(allowed, reg)
+		for _, name := range allowed {
+			if registered[name] {
+				selected[name] = true
+			}
+		}
+	default:
+		maps.Copy(selected, registered)
+		for _, name := range denied {
+			delete(selected, name)
+		}
+	}
+	if registered[resultToolName] {
+		selected[resultToolName] = true
+	}
+	for _, name := range protectedGrantTools() {
+		delete(selected, name)
+	}
+	// No delegate saves memory (filterUnavailableMemoryTools).
+	for _, name := range memorySaveToolNames {
+		delete(selected, name)
+	}
+	if !canDelegate {
+		for _, name := range rootOnlySubagentTools() {
+			delete(selected, name)
+		}
+		// model_list browses the model catalog for delegate(model=...): session
+		// init registers it only for a session with a delegation budget
+		// (hasConfiguredDelegateCapability), so a non-delegating ceiling that
+		// names it advertises a tool its spawn withholds.
+		delete(selected, "model_list")
+	}
+	if isolation == "worktree" && !canDelegate {
+		delete(selected, "manage_worktree")
+	}
+	if resultToolName != "tool_search" {
+		delete(selected, "tool_search")
+	}
+	return subagentToolGrant{allowed: selected, reg: reg, resultToolName: resultToolName}
+}
+
+// removeChildUnreachableTools drops every tool a spawned child can never
+// register. The ceiling BOUNDS what a delegate may use, and recovery reads it;
+// availability is what the child registered, and only the child itself knows
+// that. This function is the ceiling's half only.
+//
+// The two sources are recorded by the mechanisms that supply them, not by a
+// list kept beside them:
+//
+//   - managerOnlyTools: Manager composition registered the tool with no
+//     ordinary registration behind it (composeHubRegistry). Every spawn path
+//     sets Manager=false, so a child never composes one. session_control is
+//     today's member; a tool added to that composition is excluded with no
+//     edit here.
+//   - cliMCPToolNames: a server only the CLI layers declare supplied the tool
+//     (initMCP). Every spawn path clears MCPConfigFiles and MCPInline, so a
+//     child never discovers that server — but ONLY in the workspace that
+//     observation was made in. The exhaustive rule is: exclude a name only when
+//     the startup snapshot positively establishes that a CLI entry shadows the
+//     server that would serve it, in the delegate's OWN target workspace.
+//     Anything the snapshot cannot establish keeps the name eligible, because
+//     unknown reachability means the child gets to try — excluding on
+//     ignorance hides a callable tool.
+//
+// Both surfaces — the <available_agents> roster and descriptor.ToolNameCeiling
+// — reach the registry through the caller, so one exclusion keeps them
+// agreeing.
+//
+// isolationName is the delegate's target workspace selector. A worktree spawn
+// cuts a fresh lane and the child spawns inside it, where a
+// <lane>/.evener/mcp.json the parent never read may declare any server. The
+// snapshot therefore does not describe that workspace, and the MCP half of the
+// exclusion does not apply. The Manager half still does: no spawn path composes
+// the hub, whatever the workspace.
+//
+// excludeCLIMCP is the CALLER's answer for its target workspace, never a shared
+// verdict read back off the session: the prompt path passes the roster decision
+// the request refresh stored, and a spawn passes the outcome of its own bounded
+// probe. Keeping it a parameter is what makes the two paths' disagreement
+// impossible to express.
+func (s *Session) removeChildUnreachableTools(names []string, isolationName string, excludeCLIMCP bool) []string {
+	managerOnly, cliMCP := s.childExclusionSets()
+	if len(managerOnly) == 0 && len(cliMCP) == 0 {
+		return names
+	}
+	// The plugin gate belongs HERE, at the point the CLI half is subtracted, not
+	// only inside the probe. A plugin source the evidence cannot fingerprint makes
+	// a CLI-only name reachable no matter what any probe answered, so the half is
+	// inapplicable whatever the caller concluded for its workspace.
+	excludeCLIMCP = excludeCLIMCP && isolationName != "worktree" && !s.pluginMCPSourcesUnverified()
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		if managerOnly[name] || (excludeCLIMCP && cliMCP[name]) {
+			continue
+		}
+		out = append(out, name)
+	}
+	return out
+}
+
+// childExclusionSets reads the two recorded name sets the ceiling subtracts.
+//
+// It deliberately answers only the SETS, not whether the CLI half applies: that
+// half is a per-workspace, per-caller answer (see removeChildUnreachableTools),
+// and this function has no caller that knows a workspace to apply it to.
+func (s *Session) childExclusionSets() (managerOnly, cliMCP map[string]bool) {
+	return s.mcp.ChildExclusionSets()
+}
+
+// rosterExclusion returns the roster decision both cached surfaces render from.
+func (s *Session) rosterExclusion() bool {
+	return s.mcp.RosterExcludesCLIMCP()
+}
+
+// setRosterExclusion writes the roster decision. Callers hold s.mu when they
+// follow it with a cache rebuild, so a render cannot observe the new decision
+// beside a cache built from the old one.
+func (s *Session) setRosterExclusion(exclude bool) {
+	s.mcp.SetRosterExcludesCLIMCP(exclude)
+}
+
+// pluginMCPSourcesUnverified reports whether this session loads MCP servers from
+// plugin directories whose contents the freshness evidence cannot verify.
+//
+// A spawned child clears the CLI layers and reloads every plugin directory from
+// disk, so a plugin source can supply a name this session believes only a CLI
+// server provides. ConfigEvidence fingerprints the global and project layers,
+// and that is all it can do: plugin MCP configs arrive here already merged, with
+// no file path or digest to compare. A plugin directory that gains a matching
+// server after startup therefore makes a CLI-only name reachable with nothing
+// able to notice.
+//
+// A plugin directory that declared NO MCP servers at startup is unverified too,
+// and it is the case a check on the merged configs alone misses: the directory
+// can gain its first .mcp.json mid-session, so the child reloads a source whose
+// contents this session has never seen. The test is therefore on the configured
+// directories, not on whether any server came from them.
+//
+// Reachability that cannot be established is not an exclusion, so with any such
+// source present the CLI half is not applied and its names stay eligible. The
+// MANAGER half is unaffected: no spawn path composes the hub whatever the
+// plugins declare.
+//
+// pluginMCPConfigs is read without s.mu, which is this file's rule for anything
+// reached from the ceiling build: the prompt-render path calls it holding s.mu,
+// so taking that lock here would deadlock. The field is written only while
+// plugins load during session initialization, before any request renders, so the
+// read cannot race a write.
+func (s *Session) pluginMCPSourcesUnverified() bool {
+	if s == nil {
+		return true
+	}
+	if len(s.plugins.mcpConfigs) > 0 {
+		return true
+	}
+	// A configured plugin directory that supplied NO MCP entries at startup is
+	// unverified for the same reason, and this is the case that is easy to miss.
+	// The child reloads every plugin directory from disk, so a directory that
+	// gains its first .mcp.json after this session starts supplies a server the
+	// startup snapshot never saw — and an empty pluginMCPConfigs says nothing
+	// about it either way. "This plugin declared no servers" and "this plugin's
+	// servers cannot be fingerprinted" are both unknown reachability, so both
+	// leave the CLI names eligible.
+	//
+	// cfg.PluginDirs is read rather than s.plugins: a directory whose manifest
+	// failed to load is still one the child will scan, and it is exactly the kind
+	// of source whose contents this session cannot vouch for. cfg is never
+	// reassigned after construction, so this read needs no lock for the same
+	// reason pluginMCPConfigs does not.
+	return len(s.cfg.PluginDirs) > 0
+}
+
+// exclusionFreshnessRequestBudget bounds how long one model request waits for the
+// CLI-MCP freshness check.
+const exclusionFreshnessRequestBudget = 12 * time.Second
+
+func (s *Session) probeCLIEvidenceFresh(ctx context.Context, env execenv.ExecutionEnvironment) bool {
+	return s.mcp.ProbeCLIEvidenceFresh(ctx, env, s.pluginMCPSourcesUnverified(), s.cfg.testOnly.evidenceProbeChecked)
+}
+
+func (s *Session) setOneShotOmittedTools(names map[string]bool) {
+	s.mcp.SetOneShotOmittedTools(names)
+}
+
+func (s *Session) registeredWithOneShotOmitted(registered map[string]bool) map[string]bool {
+	if !s.cfg.TurnEndsProcess || registered == nil {
+		return registered
+	}
+	return s.mcp.MergeOneShotOmitted(registered)
+}
+
+// startupMCPProjectLayer is the project MCP layer this session read at its own
+// startup, as a value a child config can carry.
+func (s *Session) startupMCPProjectLayer() *mcpconfig.LayerEvidence {
+	if s == nil {
+		return nil
+	}
+	return s.mcp.StartupProjectLayer()
+}
+
+// refreshCachesForExclusionChangeContext is the request path's ONE update of
+// the delegate roster decision. It probes reachability for the installed
+// workspace, and rebuilds the delegate schema from that answer only when the
+// answer differs from the decision the schema was built from.
+//
+// It rebuilds the TOOL DEFINITIONS and nothing else. The launch prompt is Turn 0
+// and immutable (#6959), and <available_agents> no longer carries a per-role tool
+// list — that list moved to the agent_type schema, which is rebuilt here — so a
+// roster flip cannot change a byte of the prompt. Re-rendering it anyway would
+// arm an environment-context diff that then rendered nothing: the runtime
+// <environment_context> tracks the parent's CALLABLE tool names, and a role's
+// ceiling is not one of them, so the model would be told a change was pending and
+// handed no statement of it.
+//
+// It takes s.mu itself and must be called without it. The caller's context
+// bounds the probe, so Stop can interrupt preparation instead of leaving it on a
+// stalled workspace mount.
+//
+// The probe answer is workspace-scoped and used locally: it is computed for the
+// env this session holds now, and applied only after re-checking under s.mu
+// that the env is still that one. A probe that finishes after a worktree switch
+// discards its own answer.
+func (s *Session) refreshCachesForExclusionChangeContext(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	// A session that will never offer a delegate has no ceiling, no roster and no
+	// delegate schema, so the decision cannot change one byte it sends — and the
+	// probe is not free: it reads and hashes up to two config layers and forks git
+	// for the root.
+	//
+	// An APPLIED decision is still re-derived here, because this is also the path
+	// that CLEARS one: a session that lost its delegation grant after the
+	// exclusion was applied must not stay stranded on it.
+	delegationAvailable := s.hasConfiguredDelegateCapability()
+	if !delegationAvailable && !s.rosterExclusion() {
+		return
+	}
+	probedEnv := s.currentEnv()
+	// The turn's context often carries no deadline at all, and the probe reads
+	// files and forks git, so it gets a bound of its own.
+	bounded, cancel := context.WithTimeout(ctx, exclusionFreshnessRequestBudget)
+	wantExclude := delegationAvailable && s.probeCLIEvidenceFresh(bounded, probedEnv)
+	cancel()
+	s.mu.Lock()
+	// The workspace moved while this probe ran: its answer describes an
+	// environment the session has left, so it is discarded rather than applied.
+	// The decision the installed workspace established — or the safe default the
+	// swap reset it to — stands, and the next request probes afresh. This is the
+	// guard the shared-verdict design kept getting wrong, and it is a discard
+	// here, not a write, because there is no shared verdict to clear.
+	if !sameEnvironment(s.env, probedEnv) {
+		s.mu.Unlock()
+		return
+	}
+	if wantExclude == s.rosterExclusion() {
+		s.mu.Unlock()
+		return
+	}
+	s.setRosterExclusion(wantExclude)
+	s.rebuildToolDefsCache()
+	s.mu.Unlock()
+}
+
+// resetRosterExclusionForWorkspaceChange runs when the session's workspace
+// changes, because the roster decision was derived from one workspace's project
+// layer (<git root>/.evener/mcp.json) and says nothing about the next one: a
+// lane entered, or a project config added while the session is open, can declare
+// a server the startup snapshot never saw, and the child — which spawns in the
+// new workspace and discovers that layer — registers its tools.
+//
+// Under the rule the rest of this file follows, that is not a case to re-derive
+// by discovery here. Reachability is unknown, and unknown means the child gets
+// to try: an exclusion kept across the change would hide a tool the child can
+// call, which is the defect this classification exists to prevent. The tools a
+// Manager-composition-only registration supplies are unaffected — no spawn path
+// composes one, whatever the workspace.
+//
+// So the roster decision goes back to the safe default: CLI-only names stay
+// ELIGIBLE until a probe of the newly installed workspace says otherwise.
+//
+// It does NOT clear the classification. Server names, shadow flags, tool names
+// and their evidence are all preserved, because they describe what the CLI
+// layers supply — which a workspace change does not alter — and the evidence
+// records the layers it was derived from. Dropping both meant that entering a
+// worktree erased the classification and returning to the unchanged original
+// workspace could not get it back: later probes had no names and no evidence to
+// re-check, so for the rest of the session the roster and new descriptors could
+// advertise CLI-only tools that same-workspace children cannot register.
+//
+// Nothing here reads the environment, and that is load-bearing: this runs from
+// swapEnvAndRefresh, which holds s.mu and has already installed the next
+// environment, so reading it back (currentEnv, or an evidence capture) would
+// re-enter s.mu and deadlock every worktree switch. It is also why the reset is
+// unconditional rather than a probe: the probe would run while the session lock
+// is held.
+//
+// Resetting is the right half to drop. The decision is an answer about one
+// environment, so it must not survive a swap; the next request probes the
+// INSTALLED environment, which is what makes the exclusion recover on return to
+// the workspace its evidence describes and stay inactive in a different one —
+// the locations are resolved fresh, so the same evidence that matched the
+// original workspace matches it again.
+func (s *Session) resetRosterExclusionForWorkspaceChange() {
+	s.mcp.ResetRosterExclusion()
+}
+
+func frozenDelegateSandboxMatches(env execenv.ExecutionEnvironment, want *delegatestore.SandboxSnapshot) bool {
+	got := delegatebox.SnapshotFromEnv(env)
+	if got == nil || want == nil {
+		return got == nil && want == nil
+	}
+	if got.Mode != want.Mode || got.WriteBlocked != want.WriteBlocked || !slices.Equal(got.DenylistAdd, want.DenylistAdd) || !slices.Equal(got.DenylistRemove, want.DenylistRemove) || !slices.Equal(got.ExtraWritableRoots, want.ExtraWritableRoots) || !slices.Equal(got.ExtraReadRoots, want.ExtraReadRoots) {
+		return false
+	}
+	if got.Network == nil || want.Network == nil {
+		return got.Network == nil && want.Network == nil
+	}
+	return *got.Network == *want.Network
+}
+
+func localEnvPolicyName(env execenv.ExecutionEnvironment) string {
+	le, ok := env.(*execenv.LocalExecutionEnvironment)
+	if !ok {
+		return ""
+	}
+	switch le.EnvPolicy {
+	case execenv.EnvPolicyAll:
+		return "all"
+	case execenv.EnvPolicyNone:
+		return "none"
+	case execenv.EnvPolicyCoreOnly:
+		return "core_only"
+	default:
+		return "default"
+	}
+}
+
+func cloneMap(in map[string]any) map[string]any {
+	if len(in) == 0 {
+		return nil
+	}
+	b, err := json.Marshal(in)
+	if err != nil {
+		return cloneShallowMap(in)
+	}
+	var out map[string]any
+	// json.Marshal only returns syntactically valid JSON. Unmarshal into the
+	// matching generic shape therefore cannot fail here.
+	_ = json.Unmarshal(b, &out)
+	return out
+}
+
+func cloneShallowMap(in map[string]any) map[string]any {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]any, len(in))
+	maps.Copy(out, in)
+	return out
+}
+
+func subagentNeedsCommunicateNudge(agent *plugin.Agent) bool {
+	if agent == nil {
+		return true
+	}
+	return agent.PluginName == "builtin" && agent.Name == "subagent"
+}
+
+// liveShellsUnderTree collects the handles of every live background-shell job
+// rooted at or under path, across THIS session and every retained descendant
+// session in its subagent tree (spec §P1 step 3). It exists because each
+// session's jobManager.liveShellHandles() only sees its own running map: a shell
+// launched inside a grandchild lives in the grandchild's manager and is
+// invisible to a parent-only scan. The disposal op consumes this to distinguish
+// a lane with genuine running work from one held open only by retained, idle
+// delegate children (which liveWorkUnder labels honestly).
+//
+// The walk follows treeHasOutstandingWork's leaf-lock discipline: it enumerates
+// direct children via liveDirectSubagents (which releases each sub.mu before
+// returning), then descends into each child's Session, so no sub.mu (or
+// jobManager mutex) is ever held across the recursion.
+func (s *Session) liveShellsUnderTree(path string) []string {
+	target := worktree.CanonicalOrClean(path)
+	var out []string
+	s.collectLiveShellsUnderTree(target, &out)
+	return out
+}
+
+func (s *Session) collectLiveShellsUnderTree(target string, out *[]string) {
+	if s.jobManager != nil {
+		for _, h := range s.jobManager.liveShellHandles() {
+			if identifier.PathUnder(worktree.CanonicalOrClean(h.dir), target) {
+				*out = append(*out, h.handle)
+			}
+		}
+	}
+	for _, sub := range s.liveDirectSubagents() {
+		sub.sess.collectLiveShellsUnderTree(target, out)
+	}
+}
+
+// sharedWorkspaceDelegateWarning returns a non-blocking advisory when a new
+// non-isolated delegate would join a running non-isolated sibling already
+// working in this session's directory. The caller's isolation choice stays
+// authoritative: this inspects no files, takes no locks beyond the
+// manager-then-leaf discipline liveDirectSubagents already follows, creates no
+// worktree, and never blocks the spawn.
+//
+// A delegate's working directory is not a caller-supplied parameter: a delegate
+// either shares its parent's current directory or gets its own worktree lane, so
+// the only comparison is the parent's live working directory against each live
+// child's — which is also what catches a child that re-rooted itself.
+func delegateDescriptorIsReadOnly(desc *delegatestore.Descriptor) bool {
+	if desc == nil {
+		return false
+	}
+	if desc.Sandbox != nil {
+		modeStr := strings.TrimSpace(desc.Sandbox.Mode)
+		if modeStr == "read-only" || strings.HasPrefix(modeStr, "read-only") {
+			return true
+		}
+		if mode, err := sandbox.ParseMode(modeStr); err == nil && mode == sandbox.ModeReadOnly {
+			return true
+		}
+	}
+	if len(desc.ToolNameCeiling) > 0 && delegatebox.ReadOnlyScope(false, desc.ToolNameCeiling) {
+		return true
+	}
+	return false
+}
+
+func runningSubagentIsReadOnly(sub *subagent) bool {
+	if sub == nil {
+		return false
+	}
+	if sub.stableDescriptor != nil && delegateDescriptorIsReadOnly(sub.stableDescriptor) {
+		return true
+	}
+	if sub.sess != nil {
+		if local, ok := sub.sess.currentEnv().(*execenv.LocalExecutionEnvironment); ok && local.Sandbox != nil {
+			if local.Sandbox.Inputs().Mode == sandbox.ModeReadOnly {
+				return true
+			}
+		}
+		if !sub.sess.canInstructTool("write_file") && !sub.sess.canInstructTool("edit_file") && !sub.sess.canInstructTool("apply_patch") && !sub.sess.canInstructTool("manage_worktree") {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Session) sharedWorkspaceDelegateWarning(requestedIsolation string, newDelegateDesc ...*delegatestore.Descriptor) string {
+	if s == nil || s.subagents == nil || strings.TrimSpace(requestedIsolation) != "" {
+		return ""
+	}
+	if len(newDelegateDesc) > 0 && newDelegateDesc[0] != nil && delegateDescriptorIsReadOnly(newDelegateDesc[0]) {
+		return ""
+	}
+	parentEnv := s.currentEnv()
+	if parentEnv == nil {
+		return ""
+	}
+	parentDir := parentEnv.WorkingDirectory()
+	target := worktree.CanonicalOrClean(parentDir)
+
+	hasRunningMatchingSibling := false
+	allRunningSiblingsReadOnly := true
+	for _, sub := range s.liveDirectSubagents() {
+		sub.mu.Lock()
+		active := sub.running || sub.driving
+		isolation := ""
+		if sub.stableDescriptor != nil {
+			isolation = sub.stableDescriptor.Isolation
+		}
+		sub.mu.Unlock()
+		if !active || strings.TrimSpace(isolation) != "" {
+			continue
+		}
+		env := sub.sess.currentEnv()
+		if env != nil && worktree.CanonicalOrClean(env.WorkingDirectory()) == target {
+			hasRunningMatchingSibling = true
+			if !runningSubagentIsReadOnly(sub) {
+				allRunningSiblingsReadOnly = false
+			}
+		}
+	}
+	if !hasRunningMatchingSibling || allRunningSiblingsReadOnly {
+		return ""
+	}
+	return fmt.Sprintf(
+		"shared workspace %q already has a running delegate; this delegate will still launch, "+
+			"but consider isolation=\"worktree\" to avoid file, report, branch, and Git-state collisions",
+		parentDir,
+	)
 }

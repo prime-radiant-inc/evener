@@ -538,7 +538,7 @@ level (the `child unreachable:` fallback when a child cannot be driven,
 `renderUnreachableChildPendings`, `agent/session_watch_drain.go`).
 
 **Shell events travel one hop.** A child's `jm.forward` calls its direct
-parent's `forwardEvent` in [jobs_nested.go](../../agent/jobs_nested.go).
+parent's `forwardEvent` in [job_shell.go](../../agent/job_shell.go).
 The parent keeps a journal copy. It does not forward that event to the
 grandparent. For deeper discovery `job_list(include_descendants=true)`
 walks live sessions. Stable delegate identities and state come from

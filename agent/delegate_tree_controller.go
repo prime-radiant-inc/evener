@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -1941,4 +1942,521 @@ func (c *delegateTreeController) ReportShellFinished(token delegateWorkToken, sh
 	}
 	c.deleteShellWorkLocked(token)
 	return delegateMutationPlans{}, nil
+}
+
+// delegateActivityPublishInterval bounds how often activity alone publishes a
+// delegate's snapshot. A streaming child reports activity for every delta, and
+// each publication is a DELEGATE_UPDATED that the owning session re-samples its
+// diagnostics for (every job and delegate it has) and forwards to every
+// client, so publishing per delta made a parent's cost scale with its
+// children's token rate.
+const delegateActivityPublishInterval = time.Second
+
+// delegateIntentPublishFloor bounds how often an intent change alone may
+// publish a delegate's snapshot. The floor is the intent channel's own clock:
+// an intent change publishes immediately only once at least this long has
+// passed since an intent change last published a frame — a quiescent gap,
+// which is exactly the multi-minute-tool-call case immediacy exists for, so
+// the line lands the moment the call starts even though the batch-start
+// activity report published the same instant. A change inside the window is
+// journaled and held pending, and rides the next publication of any kind; it
+// is never dropped, and only an intent-caused frame moves the clock the floor
+// measures, so two of them are always at least the floor apart.
+const delegateIntentPublishFloor = 5 * time.Second
+
+func (c *delegateTreeController) ReportActivity(lease delegateLease, at time.Time) error {
+	return c.ReportActivityPhase(lease, at, "")
+}
+
+// ReportIntent states the open generation's newest tool-call intent. An
+// unchanged folded intent is a no-op — no append, no publication — mirroring
+// ReportActivityPhase's own short-circuit. A changed one does three things
+// and only those, in order, stopping at the first failure: it appends the
+// delegate_intent_stated journal event (a failed append touches nothing else),
+// sets the live intent, and publishes a snapshot under the five-second floor
+// of its own channel. It is display-only state: it advances no activity clock
+// — not the quiet baseline, not the drain-grace clock, not the activity
+// channel's publication coalescer — and rearms nothing, and it admits only a
+// running lease, so a settling-window report is rejected and the row keeps its
+// pre-report intent.
+func (c *delegateTreeController) ReportIntent(lease delegateLease, at time.Time, intent string) error {
+	if c == nil {
+		return errDelegateStaleLease
+	}
+	if at.IsZero() {
+		at = c.now()
+	}
+	bounded := appwire.Excerpt(intent, appwire.MaxIntentRunes)
+	c.mu.Lock()
+	aggregate, live, err := c.admitLeaseLocked(lease, delegatestore.PhaseRunning)
+	if err != nil {
+		c.mu.Unlock()
+		return err
+	}
+	if bounded == aggregate.LatestIntent {
+		c.mu.Unlock()
+		return nil
+	}
+	if _, err := c.appendLocked(delegatestore.Event{
+		Kind:         delegatestore.EventDelegateIntentStated,
+		TS:           c.now(),
+		DelegateID:   lease.delegateID,
+		IntentStated: &delegatestore.IntentStated{Generation: lease.generation, Intent: bounded},
+	}); err != nil {
+		c.mu.Unlock()
+		return err
+	}
+	c.evidenceVersion++
+	live.intent = bounded
+	// An intent change inside the floor journals and stands pending: it rides
+	// the next publication of any kind, which re-captures this snapshot, so it
+	// is never dropped. The floor reads the intent channel's own clock, so the
+	// batch-start activity report beside the call's stated intent cannot arm
+	// the window the line would wait out; during a single long call nothing
+	// else publishes, so a shared clock would shelve the line until the next
+	// event.
+	if at.Sub(live.intentPublishedAt) < delegateIntentPublishFloor {
+		c.mu.Unlock()
+		return nil
+	}
+	live.intentPublishedAt = at
+	plan := c.capturedPlanLocked(aggregate.DelegateID)
+	c.mu.Unlock()
+	c.emitDelegateUpdate(plan)
+	return nil
+}
+
+// ReportActivityPhase records parent-visible activity and separately advances
+// the one-shot drain's productive-liveness clock. Provider retry/backoff is
+// ordinary activity for supervision and reporting, but it is not productive
+// progress that should extend terminal drain grace.
+func (c *delegateTreeController) ReportActivityPhase(lease delegateLease, at time.Time, phase string) error {
+	if c == nil {
+		return errDelegateStaleLease
+	}
+	if at.IsZero() {
+		at = c.now()
+	}
+	c.mu.Lock()
+	aggregate, live, err := c.admitLeaseLocked(lease, delegatestore.PhaseRunning)
+	if err != nil {
+		c.mu.Unlock()
+		// A retained child's notification turns run without opening a
+		// generation, so their reports arrive on the finished generation's
+		// lease and stay rejected: no clock moves, nothing publishes. The
+		// rejection is not the whole story — the report is the turn's own
+		// activity, so the marker parent's evidence refreshes through it
+		// anyway, or a foreign sweep can judge the tree inactive past the
+		// operator's threshold and release the lane under the running
+		// notification turn.
+		if errors.Is(err, errDelegateStaleLease) {
+			c.refreshLaneParentActivityEvidence(lease.delegateID)
+		}
+		return err
+	}
+	rearm := live.quietRearmPendingLocked()
+	activityChanged := at.After(live.activityAt) || at.Equal(live.activityAt) && rearm
+	productiveChanged := phase != jobPhaseModelRetrying && at.After(live.productiveActivityAt)
+	if !activityChanged && !productiveChanged {
+		c.mu.Unlock()
+		return nil
+	}
+	if activityChanged && rearm {
+		live.rearmQuietCadenceLocked()
+	}
+	if activityChanged {
+		live.activityAt = at
+		live.activityReports++
+	}
+	if productiveChanged {
+		live.productiveActivityAt = at
+	}
+	c.evidenceVersion++
+	// A rearm changes quiet state, so it publishes; plain activity waits out
+	// the interval and rides along with the next snapshot published.
+	if !rearm && at.Sub(live.activityPublishedAt) < delegateActivityPublishInterval {
+		c.mu.Unlock()
+		return nil
+	}
+	live.activityPublishedAt = at
+	plan := c.capturedPlanLocked(aggregate.DelegateID)
+	c.mu.Unlock()
+	// The published report doubles as the marker parent's activity evidence
+	// while the turn runs; the refresh rides this publication, so the floor
+	// that bounds it bounds the refresh too.
+	c.refreshLaneParentActivityEvidence(aggregate.DelegateID)
+	c.emitDelegateUpdate(plan)
+	return nil
+}
+
+// refreshLaneParentActivityEvidence records a running delegate's ongoing
+// activity in the last-activity evidence the orphan reclaim and the session
+// listings read: the transcript mtime of the session each isolated lane in
+// the delegate's ancestry names. A turn that outlasts the operator's
+// inactivity threshold leaves its lane's marker parent idle — the parent runs
+// no turn of its own while it waits — and a descendant that wakes after its
+// parent generation settled leaves every settled isolated ancestor idle the
+// same way, with neither a turn ticker nor a finalization drain of its own.
+// Without the walk a foreign sweep, whose live-work view cannot see the turn's
+// work under the lanes, could judge a settled ancestor long-inactive and
+// release its lane under the running turn. Best-effort, like the launch
+// refresh: a delegate with no isolation lane, and a tree with no root runtime
+// or state directory, has no evidence to refresh.
+func (c *delegateTreeController) refreshLaneParentActivityEvidence(delegateID string) {
+	if c == nil {
+		return
+	}
+	var markers []string
+	c.mu.Lock()
+	seen := make(map[string]struct{})
+	for id := delegateID; id != ""; {
+		aggregate := c.durable[id]
+		if aggregate == nil {
+			break
+		}
+		if aggregate.Descriptor.Isolation == "worktree" && aggregate.Descriptor.WorkingDir != "" {
+			if marker := c.markerSessionIDLocked(aggregate); marker != "" {
+				if _, ok := seen[marker]; !ok {
+					seen[marker] = struct{}{}
+					markers = append(markers, marker)
+				}
+			}
+		}
+		id = aggregate.Descriptor.ParentDelegateID
+	}
+	c.mu.Unlock()
+	for _, marker := range markers {
+		c.rootRuntime.refreshActivityEvidence(marker)
+	}
+}
+
+// A worktree-lane handoff unlocks and removes a delegate's isolation lane.
+// Everything that can put a runtime into that lane must be excluded for the
+// whole critical section, not only at the point-in-time quiescence read:
+//
+//   - the target's descendants share the lane when they are non-isolated, and
+//   - a cold attention restore commits without writing a durable event, so a
+//     durable subtree check cannot see its commit-to-install window.
+//
+// The fence below is process-local controller state under mu. A handoff is a
+// map entry held logically across the teardown; no mutex is held across git,
+// filesystem, session or job-manager work.
+
+// laneHandoffAdmission is the outcome of beginSubtreeLaneHandoff.
+type laneHandoffAdmission uint8
+
+const (
+	// laneHandoffAcquired: the caller owns the fence and must release it.
+	laneHandoffAcquired laneHandoffAdmission = iota
+	// laneHandoffAlreadyCovered: the controller is closing or a strict ancestor's
+	// handoff already excludes admissions into this subtree. Nothing was recorded;
+	// a close-time disposal may proceed under that existing coverage.
+	laneHandoffAlreadyCovered
+	// laneHandoffBusy: work is in flight in this lane's own subtree. The caller
+	// must not proceed.
+	laneHandoffBusy
+)
+
+// beginSubtreeLaneHandoff fences delegateID and every delegate beneath it for
+// the duration of a lane handoff. It returns laneHandoffBusy when the subtree
+// already has a start reservation, an active durable generation, a cold-restore
+// window or attention-restore hold, or a handoff rooted inside it.
+// laneHandoffAlreadyCovered means closing or an ancestor handoff already fences
+// the subtree, so the caller needs no fence of its own. A laneHandoffAcquired
+// return MUST be paired with endSubtreeLaneHandoff.
+func (c *delegateTreeController) beginSubtreeLaneHandoff(delegateID string) laneHandoffAdmission {
+	if c == nil || delegateID == "" {
+		return laneHandoffBusy
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closing {
+		return laneHandoffAlreadyCovered
+	}
+	members := c.subtreeMembersLocked(delegateID)
+	for id := range members {
+		if c.releasing[id] != nil {
+			// A non-terminal release has unhooked its runtime and cleared the
+			// pointers, but its teardown is still winding down in the lane.
+			// Handing the lane over now would put a new occupant beside it.
+			// A reclamation claim (c.reclaiming) is deliberately not refused
+			// here: a session close racing the claim must still run its own
+			// lane cleanup and be able to unlock/remove its child lanes.
+			// Independent handoffs still see the reclamation as active in the
+			// quiescence snapshot and refuse there.
+			return laneHandoffBusy
+		}
+	}
+	if _, self := c.laneHandoffs[delegateID]; self {
+		return laneHandoffBusy
+	}
+	if c.laneHandoffCoveredByAncestorLocked(delegateID) {
+		return laneHandoffAlreadyCovered
+	}
+	// A handoff rooted inside this subtree would be torn down by this one.
+	for root := range c.laneHandoffs {
+		if _, covered := members[root]; covered {
+			return laneHandoffBusy
+		}
+	}
+	// A committed start is durable before its runtime attaches, so an active
+	// generation closes the commit-to-attach half of the send path. The
+	// reservation scan below covers the pre-commit half.
+	if c.stableWorktreeSubtreeActiveLocked(members) {
+		return laneHandoffBusy
+	}
+	// A reservation for an existing member can install after its commit. A
+	// create reservation's new delegate is not durable yet, so it is not a
+	// subtree member; the descriptor names the parent that makes it one.
+	for _, record := range c.reservations {
+		if record == nil {
+			continue
+		}
+		if delegateIDInSet(record.delegateID, members) {
+			return laneHandoffBusy
+		}
+		if !record.create || record.descriptor.ParentDelegateID == "" {
+			continue
+		}
+		if delegateIDInSet(record.descriptor.ParentDelegateID, members) {
+			return laneHandoffBusy
+		}
+	}
+	// A cold restore window covers the commit-to-install gap, which leaves no
+	// durable trace the checks above could see. A wake pass that restored a
+	// runtime and has not yet decided its reservation owns it until it does;
+	// reclamation already honors the same hold for the same reason.
+	for id := range members {
+		if c.laneRestores[id] > 0 || c.attentionRestoreHeldLocked(id) {
+			return laneHandoffBusy
+		}
+	}
+	if c.laneHandoffs == nil {
+		c.laneHandoffs = make(map[string]struct{})
+	}
+	c.laneHandoffs[delegateID] = struct{}{}
+	return laneHandoffAcquired
+}
+
+// endSubtreeLaneHandoff reverses beginSubtreeLaneHandoff. Releasing an
+// unheld id is a no-op, so a refusal path cannot clear another handoff.
+func (c *delegateTreeController) endSubtreeLaneHandoff(delegateID string) {
+	if c == nil || delegateID == "" {
+		return
+	}
+	c.mu.Lock()
+	delete(c.laneHandoffs, delegateID)
+	c.mu.Unlock()
+}
+
+// beginRuntimeReleaseInFlight records the entries of a non-terminal runtime
+// release whose teardown is about to run outside the reclamation claim. The
+// release path unhooks the subagent record and clears the resident pointer
+// before teardown, so without this window a lane handoff cannot tell a
+// discontinued member from a settled one. It MUST be paired with
+// endRuntimeReleaseInFlight.
+func (c *delegateTreeController) beginRuntimeReleaseInFlight(entries []delegateRuntimeReclamationEntry) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.releasing == nil {
+		c.releasing = make(map[string]*Session)
+	}
+	for _, entry := range entries {
+		if entry.delegateID != "" && entry.runtime != nil {
+			c.releasing[entry.delegateID] = entry.runtime
+		}
+	}
+	c.evidenceVersion++
+}
+
+// endRuntimeReleaseInFlight clears the exact release entries
+// beginRuntimeReleaseInFlight recorded. A newer release of a replacement
+// runtime survives an older release's completion.
+func (c *delegateTreeController) endRuntimeReleaseInFlight(entries []delegateRuntimeReclamationEntry) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, entry := range entries {
+		if c.releasing[entry.delegateID] == entry.runtime {
+			delete(c.releasing, entry.delegateID)
+		}
+	}
+	c.evidenceVersion++
+}
+
+// laneHandoffCoveredByAncestorLocked reports whether an in-flight handoff
+// rooted at a strict ancestor already fences delegateID. Callers must hold c.mu.
+func (c *delegateTreeController) laneHandoffCoveredByAncestorLocked(delegateID string) bool {
+	if c == nil || delegateID == "" || len(c.laneHandoffs) == 0 {
+		return false
+	}
+	aggregate := c.durable[delegateID]
+	if aggregate == nil {
+		return false
+	}
+	return c.laneHandoffCoversLocked(aggregate.Descriptor.ParentDelegateID)
+}
+
+// laneHandoffCoversLocked reports whether delegateID or any of its ancestors
+// is the root of an in-flight lane handoff. Callers must hold c.mu.
+func (c *delegateTreeController) laneHandoffCoversLocked(delegateID string) bool {
+	if c == nil || delegateID == "" {
+		return false
+	}
+	if len(c.laneHandoffs) == 0 {
+		return false
+	}
+	if _, covered := c.laneHandoffs[delegateID]; covered {
+		return true
+	}
+	return c.laneHandoffCoveredByAncestorLocked(delegateID)
+}
+
+// beginLaneRestore opens a counted cold-restore window for delegateID before
+// its commit. The window spans runtime installation so a lane handoff either
+// sees it and refuses, or cannot start until it closes. It MUST be paired with
+// endLaneRestore.
+func (c *delegateTreeController) beginLaneRestore(delegateID string) error {
+	if c == nil || delegateID == "" {
+		return errDelegateTargetBusy
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closing || c.laneHandoffCoversLocked(delegateID) {
+		return errDelegateTargetBusy
+	}
+	if c.laneRestores == nil {
+		c.laneRestores = make(map[string]int)
+	}
+	c.laneRestores[delegateID]++
+	return nil
+}
+
+// endLaneRestore closes one cold-restore window opened by beginLaneRestore.
+func (c *delegateTreeController) endLaneRestore(delegateID string) {
+	if c == nil || delegateID == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	releaseCountedLocked(c.laneRestores, delegateID)
+}
+
+// releaseCountedLocked drops one reference from a counted map and deletes the
+// entry when the last reference leaves. Callers must hold c.mu.
+func releaseCountedLocked(counts map[string]int, delegateID string) {
+	if counts[delegateID] <= 1 {
+		delete(counts, delegateID)
+		return
+	}
+	counts[delegateID]--
+}
+
+// delegateHasResidentDescendants reports whether any strict descendant of
+// delegateID still has a resident runtime. Unlock evicts only the delegate's
+// own runtime: a descendant would stay in the released runtime's registry and
+// an AttachRuntime for it would later be rejected, so the operation refuses
+// until the whole subtree is quiet.
+func (c *delegateTreeController) delegateHasResidentDescendants(delegateID string) bool {
+	if c == nil || delegateID == "" {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for id := range c.subtreeMembersLocked(delegateID) {
+		if id == delegateID || c.residentDelegateRuntimeLocked(id) == nil {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// detachReleasedLaneRuntime clears the controller's pointers to runtime after
+// its non-terminal release, but only where they still name that exact runtime.
+// A replacement installed after the release is left alone. The delegate stays
+// durable and resumable; a later send cold-restores a fresh runtime, so a
+// stale pointer here would collide with that restore in AttachRuntime.
+func (c *delegateTreeController) detachReleasedLaneRuntime(delegateID string, runtime *Session) {
+	if c == nil || delegateID == "" || runtime == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.clearResidentRuntimeIfExactLocked(delegateID, runtime) {
+		c.evidenceVersion++
+	}
+}
+
+// delegateRunTerminal reports whether a delegate's latest run has ended with
+// no run open after it. It is the one statement of that rule: every reader
+// that needs the answer calls this instead of restating the check, so they
+// cannot disagree.
+func delegateRunTerminal(outcome *delegatestore.Outcome, currentRunOpen bool) bool {
+	return appwire.DelegateRunTerminal(outcome != nil, currentRunOpen)
+}
+
+// delegateOutcomeStopGated is the sticky deliberate-stop gate over one settled
+// run: the finish a stop asked for outlives the stop plan that requested it,
+// so the stopped-by-parent outcome keeps gating the delegate until a newer
+// generation runs. The drain's row verdict (delegateRowStopGated) and the
+// attention reopen guard read this one statement so they cannot disagree.
+func delegateOutcomeStopGated(outcome *delegatestore.Outcome, currentRunOpen bool) bool {
+	return delegateRunTerminal(outcome, currentRunOpen) &&
+		outcome.Status == delegatestore.OutcomeStopped &&
+		outcome.Reason == delegatestore.ReasonStoppedByParent
+}
+
+// tally counts every delegate the controller has folded, at every depth and
+// over the tree's whole history, by how its latest run stands (S3).
+func (c *delegateTreeController) tally() appwire.SubagentTally {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var tally appwire.SubagentTally
+	for _, aggregate := range c.durable {
+		switch {
+		case !delegateRunTerminal(aggregate.LatestOutcome, aggregate.CurrentRunOpen):
+			tally.Running++
+		case activityDelegateOutcome(string(aggregate.LatestOutcome.Status)) == "failure":
+			tally.Failed++
+		default:
+			tally.Done++
+		}
+	}
+	return tally
+}
+
+// SubagentTally is this session's whole delegate tree counted by state, for its
+// thread list row (S3). Only the tree's root owns the controller: a child
+// session shares its root's, and it and a session with no delegate tree report
+// false. It takes the controller's lock, as DetailedStatus does, and never
+// the session's. subagentTallyForTest, when set, answers instead - see
+// SubagentTallyForTest.
+func (s *Session) SubagentTally() (appwire.SubagentTally, bool) {
+	if s == nil {
+		return appwire.SubagentTally{}, false
+	}
+	if s.subagentTallyForTest != nil {
+		return *s.subagentTallyForTest, true
+	}
+	if !s.ownsDelegateController || s.delegateController == nil {
+		return appwire.SubagentTally{}, false
+	}
+	return s.delegateController.tally(), true
+}
+
+// SubagentTallyForTest makes SubagentTally report one completed delegate,
+// exposing enough of the unexported delegate controller for the daemon's
+// server-side tests (which live outside package agent) to give a session a
+// tally distinct from a fresh session's empty one - for example to prove
+// which of two sessions' tally seams a caller is actually reading, which a
+// real delegate tree would take a whole scripted run to arrange.
+func (s *Session) SubagentTallyForTest() {
+	tally := appwire.SubagentTally{Done: 1}
+	s.subagentTallyForTest = &tally
 }

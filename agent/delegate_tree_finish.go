@@ -2,14 +2,24 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"slices"
+	"strings"
 	"time"
 
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/retirement"
 	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
+	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provenance"
+	"primeradiant.com/evener/agent/schema"
 )
 
 const delegateFinishReasonLimit = delegatetree.FinishReasonLimit
@@ -921,4 +931,844 @@ func (c *delegateTreeController) generationFinishedPlansLocked(lease delegateLea
 	}
 	plans.deliveries = append(plans.deliveries, c.replayDeliveriesForOwnerLocked(lease.delegateID)...)
 	return plans, cancel
+}
+
+// The root runtime is immutable for the lifetime of a delegate controller.
+// Its atomic process pointer may be published later by AttachRoot.
+func (c *delegateTreeController) beginRetirementMutation() (func(), error) {
+	if c != nil && c.rootRuntime != nil {
+		return c.rootRuntime.beginRetirementMutation("delegate")
+	}
+	return func() {}, nil
+}
+
+func (c *delegateTreeController) retirementChanged() {
+	if c != nil && c.rootRuntime != nil {
+		if outer := c.rootRuntime.retirementController.Load(); outer != nil {
+			outer.Changed()
+		}
+	}
+}
+
+// setRetirementFence is called only after the outer controller has closed
+// admission. The exact claim, not a durable phase, owns this process fence.
+func (c *delegateTreeController) setRetirementFence(claim *RetirementClaim) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.retirementClaim != nil && c.retirementClaim != claim {
+		return ErrRetirementUnavailable
+	}
+	c.retirementClaim = claim
+	return nil
+}
+
+func (c *delegateTreeController) clearRetirementFence(claim *RetirementClaim) {
+	c.mu.Lock()
+	if c.retirementClaim == claim {
+		c.retirementClaim = nil
+	}
+	c.mu.Unlock()
+}
+
+// retirementEvidence scans the shared owner once, including durable-only
+// members. Session and filesystem evidence is deliberately read after mu drops.
+func (c *delegateTreeController) retirementEvidence() ([]RetirementBlocker, []*Session, error) {
+	if c == nil {
+		return nil, nil, errors.New("delegate controller is unavailable")
+	}
+	c.mu.Lock()
+	version, fence := c.evidenceVersion, c.retirementClaim
+	members := make(map[string]struct{}, len(c.durable))
+	for id := range c.durable {
+		members[id] = struct{}{}
+	}
+	blockers, sessions, exact, descriptors, ids := c.retirementOwnerScanLocked(members)
+	// The store queue is durable state FinishGeneration mutates under c.mu:
+	// snapshot which members still owe unheld attention before the lock drops.
+	unheldAttention := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		unheldAttention[id] = c.delegateOwesUnheldAttentionLocked(id)
+	}
+	c.mu.Unlock()
+	for _, id := range ids {
+		d, ok := descriptors[id]
+		if !ok {
+			continue
+		}
+		if d.ChildSessionID == "" || d.TranscriptRef == "" || d.OwnerSessionID != c.rootSessionID {
+			blockers = append(blockers, RetirementBlocker{Category: "delegate", SessionID: c.rootSessionID, DelegateID: id})
+			continue
+		}
+		path, sessionID, refErr := delivery.DelegateTranscriptPathFromRef(c.stateDir, d.TranscriptRef)
+		if refErr != nil || sessionID != d.ChildSessionID {
+			blockers = append(blockers, RetirementBlocker{Category: "delegate", SessionID: c.rootSessionID, DelegateID: id})
+			continue
+		}
+		// Resident or cold, the delegate's store queue decides whether
+		// attention is still owed: only an unheld row can be presented, and a
+		// stop-held row must never block retirement.
+		if unheldAttention[id] {
+			blockers = append(blockers, RetirementBlocker{Category: "delegate", SessionID: c.rootSessionID, DelegateID: id})
+		}
+		if exact[id] == nil {
+			meta, err := schema.LoadSessionMeta(c.stateDir, d.ChildSessionID)
+			info, statErr := os.Stat(path)
+			if err != nil || meta.ID != d.ChildSessionID || statErr != nil || !info.Mode().IsRegular() {
+				blockers = append(blockers, RetirementBlocker{Category: "delegate", SessionID: c.rootSessionID, DelegateID: id})
+				continue
+			}
+			// The store queue no longer proves the transcript readable, and a
+			// present-but-corrupt transcript cannot be restored: block here
+			// rather than fail the next restore.
+			if _, foldErr := attentionReader.Existing(path, d.ChildSessionID); foldErr != nil {
+				blockers = append(blockers, RetirementBlocker{Category: "delegate", SessionID: c.rootSessionID, DelegateID: id})
+				continue
+			}
+			if meta.Goal != nil && meta.Goal.Status == "active" {
+				blockers = append(blockers, RetirementBlocker{Category: "autonomous", SessionID: d.ChildSessionID, DelegateID: id})
+			}
+			local, err := retirement.ColdEvidence(c.stateDir, d.ChildSessionID, id)
+			blockers = append(blockers, local...)
+			if err != nil {
+				return blockers, nil, err
+			}
+		}
+	}
+	for _, s := range sessions {
+		local, err := s.retirementEvidence()
+		blockers = append(blockers, local...)
+		if err != nil {
+			return blockers, nil, err
+		}
+	}
+	if c.rootRuntime != nil {
+		local, err := c.rootRuntime.retirementEvidence()
+		blockers = append(blockers, local...)
+		if err != nil {
+			return blockers, nil, err
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.evidenceVersion != version || c.retirementClaim != fence {
+		return blockers, nil, errDelegateTargetBusy
+	}
+	for id, s := range exact {
+		if live := c.live[id]; live == nil || live.runtime != s {
+			return blockers, nil, errDelegateTargetBusy
+		}
+	}
+	return blockers, sessions, nil
+}
+
+// retirementOwnerScanLocked performs the in-memory owner scan shared by the full
+// and non-blocking reads. The caller must hold c.mu; it does no filesystem or
+// per-Session work. It returns the owner blockers, the live sessions for members
+// with a resident runtime, the exact runtime pointer per member (the full read
+// revalidates these after dropping mu), the durable descriptors, and the sorted
+// member ids. The full check also snapshots unheld queue rows for every
+// member. The nonblocking check uses retirementWakeBlockersLocked instead.
+func (c *delegateTreeController) retirementOwnerScanLocked(members map[string]struct{}) (
+	blockers []RetirementBlocker,
+	sessions []*Session,
+	exact map[string]*Session,
+	descriptors map[string]delegatestore.Descriptor,
+	ids []string,
+) {
+	block := func(id string) {
+		blockers = append(blockers, RetirementBlocker{Category: "delegate", SessionID: c.rootSessionID, DelegateID: id})
+	}
+	for id := range c.watchRunEnds {
+		block(id)
+	}
+	// Root-owned and not-yet-durable registrations must also block an empty tree.
+	if c.closing || c.stop != nil || len(c.reclamations) != 0 || len(c.reclaiming) != 0 || len(c.reservations) != 0 || c.inputClaims.Len() != 0 || len(c.steeringClaims) != 0 || len(c.modelClaims) != 0 || len(c.settlementClaims) != 0 || len(c.work) != 0 || len(c.deliveries) != 0 || len(c.deliveryClaims) != 0 || len(c.quietClaims) != 0 || len(c.watchEnqueues) != 0 || len(c.watchDeliveries) != 0 || len(c.reconcileOrder) != 0 || c.owedAdmission || c.turnsInUse != 0 || c.drivesInUse != 0 || c.runtimeReclamationIntersectsProcessWorkLocked(members) {
+		block("")
+	}
+	if c.stopDriver != nil {
+		select {
+		case <-c.stopDriver.done:
+		default:
+			block("")
+		}
+	}
+	ids = make([]string, 0, len(members))
+	for id := range members {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	// Validate ancestry before using postorder; corrupt cycles must not loop.
+	ordered := make([]string, 0, len(ids))
+	visited := make(map[string]bool)
+	visiting := make(map[string]bool)
+	var visit func(string)
+	visit = func(id string) {
+		if visiting[id] {
+			block(id)
+			return
+		}
+		if visited[id] {
+			return
+		}
+		visiting[id] = true
+		if a := c.durable[id]; a != nil && a.Descriptor.ParentDelegateID != "" {
+			if _, ok := members[a.Descriptor.ParentDelegateID]; !ok {
+				block(id)
+			} else {
+				visit(a.Descriptor.ParentDelegateID)
+			}
+		}
+		visiting[id] = false
+		visited[id] = true
+		ordered = append(ordered, id)
+	}
+	for _, id := range ids {
+		visit(id)
+	}
+	exact = make(map[string]*Session)
+	descriptors = make(map[string]delegatestore.Descriptor)
+	for _, id := range slices.Backward(ordered) {
+		a := c.durable[id]
+		if a == nil {
+			block(id)
+			continue
+		}
+		descriptors[id] = a.Descriptor
+		if a.CurrentRunOpen || a.Phase != delegatestore.PhaseIdle && a.Phase != delegatestore.PhaseClosed || len(a.PendingDeliveries) != 0 || a.PendingStopSeq != 0 || a.PreparedTerminal != nil {
+			block(id)
+		}
+		if live := c.live[id]; live != nil {
+			if live.binding != nil || live.recoveryRequired || live.finalizationRecoveryRequired || live.recoveryRunnerPending || liveGenerationOwesSteering(live) || len(live.waiters) != 0 || live.quietClaim != nil || len(live.attentionIDs) != 0 {
+				block(id)
+			}
+			if live.runtime != nil {
+				exact[id] = live.runtime
+				sessions = append(sessions, live.runtime)
+			}
+		}
+	}
+	for id := range c.live {
+		if _, ok := members[id]; !ok {
+			block(id)
+		}
+	}
+	return blockers, sessions, exact, descriptors, ids
+}
+
+// delegateOwesUnheldAttentionLocked reports whether the delegate's durable
+// queue still holds a row a generation could present. A stop-held row is
+// deliberately quiet: it must neither re-drive the delegate nor block its
+// tree's retirement until a fresh wake or an explicit send releases it.
+// Callers must hold c.mu.
+func (c *delegateTreeController) delegateOwesUnheldAttentionLocked(delegateID string) bool {
+	return len(c.delegateAttentionUnheldIDsLocked(delegateID)) != 0
+}
+
+// retirementWakeBlockersLocked reports unheld queue rows on resumable
+// delegates for the nonblocking diagnostic. The full retirement check also
+// checks closed delegates for rows and verifies cold transcripts are readable.
+// Resumable alone excludes a closed delegate: every fold transition into
+// PhaseClosed requires !Resumable. Callers must hold c.mu.
+func (c *delegateTreeController) retirementWakeBlockersLocked() []RetirementBlocker {
+	var blockers []RetirementBlocker
+	for id, aggregate := range c.durable {
+		if aggregate == nil || !aggregate.Resumable {
+			continue
+		}
+		if c.delegateOwesUnheldAttentionLocked(id) {
+			blockers = append(blockers, RetirementBlocker{Category: "delegate", SessionID: c.rootSessionID, DelegateID: id})
+		}
+	}
+	return blockers
+}
+
+// retirementNonBlockingEvidenceRead reads the shared tree's in-memory owner state and
+// every live member's non-blocking Session obligations. It deliberately skips the
+// durable-only member validation the full read performs after dropping mu:
+// schema.LoadSessionMeta, os.Stat, attentionReader.Existing and
+// retirement.ColdEvidence (including its background-context jobs.jsonl scan) all do
+// unbounded filesystem I/O, which an attempt may not wait on while work is
+// admitted. The in-memory owner state is kept because it carries obligations that
+// are not lease-backed (reconciliation, stop, owed admission, in-use turns and
+// drives, claimed deliveries); the full read re-checks the cold members once
+// nothing is admitted, which is the only time the complete set is required.
+//
+// The owner scan is taken with TryLock, not Lock: c.mu is itself held across a
+// durable delegate-store append (appendResumabilityClosureLocked ->
+// appendLocked -> store.AppendBatch, delegate_tree_controller.go:830,303,309),
+// so blocking on it would wait on admitted work. When the owner is mid-append the
+// in-memory owner state cannot be read, and it carries obligations that are not
+// lease-backed, so returning nothing would silently under-report a possible
+// blocker. This fails closed with a placeholder rather than asserting the tree is
+// clear.
+//
+// includeNaming keeps every member's own naming.pending contribution (#4055):
+// true for the claim snapshot; false for the manual retire's wait pre-check.
+// When c.mu is busy the owner scan and the members cannot be read, but the root
+// runtime is read without c.mu and still counts; the unread part must not
+// fabricate a reason to skip a wait, so the pre-check keeps today's wait on it
+// and the snapshot keeps the fail-closed placeholder.
+func (c *delegateTreeController) retirementNonBlockingEvidenceRead(includeNaming bool) []RetirementBlocker {
+	if c == nil {
+		return nil
+	}
+	if !c.mu.TryLock() {
+		// The owner scan needs c.mu, so the tree's own owner state and every
+		// member are unreadable now. The root runtime is read without c.mu, so its
+		// obligations stay readable and still count. The wait pre-check must not
+		// skip a wait on the unread part, so it returns only the root's evidence
+		// and otherwise keeps today's wait; the decision snapshot also adds the
+		// fail-closed placeholder below.
+		var root []RetirementBlocker
+		if c.rootRuntime != nil {
+			root = c.rootRuntime.retirementNonBlockingEvidenceWithNaming(includeNaming)
+		}
+		if !includeNaming {
+			return root
+		}
+		// The placeholder is deliberately shape-honest: an empty DelegateID names
+		// no specific delegate, because none was read. It states that root-owned
+		// tree state exists and could not be inspected, not that a particular
+		// delegate is blocked. It never gates the retire/refuse decision, which
+		// uses retirementEvidence (blocks for c.mu); it can only add a caution to
+		// an already-refusing diagnostic snapshot.
+		return append(root, RetirementBlocker{Category: "delegate", SessionID: c.rootSessionID})
+	}
+	members := make(map[string]struct{}, len(c.durable))
+	for id := range c.durable {
+		members[id] = struct{}{}
+	}
+	blockers, sessions, _, _, _ := c.retirementOwnerScanLocked(members)
+	blockers = append(blockers, c.retirementWakeBlockersLocked()...)
+	c.mu.Unlock()
+	for _, s := range sessions {
+		blockers = append(blockers, s.retirementNonBlockingEvidenceWithNaming(includeNaming)...)
+	}
+	if c.rootRuntime != nil {
+		blockers = append(blockers, c.rootRuntime.retirementNonBlockingEvidenceWithNaming(includeNaming)...)
+	}
+	return blockers
+}
+
+// releaseRetiredRuntimes changes only exact process pointers after their owner
+// reports release. It never closes resumability or appends durable events.
+func (c *delegateTreeController) releaseRetiredRuntimes(exact map[string]*Session) error {
+	defer c.retirementChanged()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.retirementClaim == nil {
+		return ErrRetirementUnavailable
+	}
+	for id, s := range exact {
+		c.clearResidentRuntimeIfExactLocked(id, s)
+	}
+	c.evidenceVersion++
+	return nil
+}
+
+// runEndClass is the shared classification of a delegate run's terminal error.
+type runEndClass struct {
+	mode   delegateSettlementMode
+	fatal  bool
+	status SubagentStatus
+	// exhaustion is non-nil exactly when status == SubagentExhausted; its
+	// presence is the caller's decision to replace the run error, so a
+	// cancelled run whose error also carries a budget component never sees it.
+	exhaustion *budgetExhaustionError
+}
+
+// classifyRunEnd maps a run error plus the local cancel request onto the
+// settlement-mode, fatality, and status projections in one pattern-match over
+// the run-end taxonomy. It is pure: no locking, I/O, Session, or controller
+// access. Load-bearing pins:
+//
+//   - Settlement mode is terminal when cancelRequested regardless of err,
+//     while SubagentCancelled additionally requires errors.Is(err,
+//     context.Canceled): "this runtime can no longer settle ordinarily" vs
+//     "the user stopped this run".
+//   - Budget exhaustion is tested BEFORE the bare-text/empty-response
+//     sentinels (so Join(bareText, exhaustion) settles terminally), and a
+//     joined exhaustion+Canceled under cancel still publishes Cancelled with
+//     no exhaustion payload — the error is kept verbatim there.
+//   - context.Canceled is never fatal even when cancelRequested is false —
+//     a host interrupt, not a user stop.
+//   - errors.Is/errors.As semantics are preserved for wrapped and joined
+//     (errors.Join) error values.
+func classifyRunEnd(err error, cancelRequested bool) runEndClass {
+	exhaustion, budgetExhausted := budgetExhaustionFromError(err)
+	ordinary := !budgetExhausted && (err == nil ||
+		errors.Is(err, errBareTextWithoutResultTool) || errors.Is(err, errEmptyResponseExhausted))
+	nonFatal := ordinary || budgetExhausted || errors.Is(err, context.Canceled)
+	var cls runEndClass
+	if !cancelRequested && ordinary {
+		cls.mode = delegateSettlementOrdinary
+	} else {
+		cls.mode = delegateSettlementTerminal
+	}
+	cls.fatal = !nonFatal
+	switch {
+	case cancelRequested && errors.Is(err, context.Canceled):
+		cls.status = SubagentCancelled
+	case budgetExhausted:
+		cls.status = SubagentExhausted
+		cls.exhaustion = exhaustion
+	case err != nil:
+		cls.status = SubagentFailed
+	default:
+		cls.status = SubagentCompleted
+	}
+	return cls
+}
+
+func delegateSettlementModeForRun(err error, cancelRequested bool) delegateSettlementMode {
+	return classifyRunEnd(err, cancelRequested).mode
+}
+
+func delegateFatalRun(err error) bool {
+	return classifyRunEnd(err, false).fatal
+}
+
+func buildDelegateFinish(sess *Session, result string, runErr error) delegateFinish {
+	inputs := delegateTerminalRunInputs{session: sess, result: result, runErr: runErr}
+	inputs.captureCommunicateReport(sess)
+	finish := delegateFinishFromRun(inputs)
+	return finish
+}
+
+// buildDelegateFinish constructs the run's terminal finish. runDiagnostics is
+// the run's per-run evidence: a silent finish reports its final attempt and
+// reminder facts, while a reported, exhausted or errored finish keeps the
+// existing packet.
+func (a *subagent) buildDelegateFinish(result string, runErr error, runDiagnostics *children.RunDiagnostics) delegateFinish {
+	if a == nil || a.sess == nil {
+		return buildDelegateFinish(nil, result, runErr)
+	}
+	a.mu.Lock()
+	hookStopped := a.hookStopped
+	a.mu.Unlock()
+	a.sess.mu.Lock()
+	stopReplacedReply := a.sess.stopHookReplacedReply
+	stoppedInput := a.sess.hookStoppedInput
+	a.sess.mu.Unlock()
+	// A prompt stop on the child's own input is the third way a hook ends this
+	// run, after SubagentStop and Stop. Without it the packet reads
+	// failed/ended_without_report with an empty message while finalizeRun marks
+	// the run completed.
+	if stopReplacedReply || stoppedInput {
+		// A Stop hook vetoed the reply this turn would have delivered, so the
+		// run's result (the hook's text) is the packet's message. Capturing the
+		// communicate report here would hand the parent the vetoed reply.
+		if strings.TrimSpace(result) == "" {
+			a.sess.mu.Lock()
+			if reason := a.sess.hookStopReason; reason != "" {
+				result = reason
+			}
+			a.sess.mu.Unlock()
+		}
+		return a.hookStoppedFinish(result, runErr)
+	}
+	if hookStopped {
+		// The hook ended this run, so its reason IS the result. captureCommunicateReport
+		// would replace it with a report the child made on an earlier turn.
+		return a.hookStoppedFinish(result, runErr)
+	}
+	inputs := a.delegateTerminalRunInputs(result, runErr)
+	inputs.captureCommunicateReport(a.sess)
+	inputs.silentFailure = runDiagnostics
+	finish := delegateFinishFromRun(inputs)
+	if finish.outcome == delegatestore.OutcomeFailed && a.sess.hasSalvageFromFinalRound() && finish.packet != nil {
+		finish.packet.Warnings = appendUniqueStrings(finish.packet.Warnings, delegateSalvagedDraftNote)
+	}
+	return finish
+}
+
+// delegateTerminalRunInputs snapshots everything a terminal packet reports about
+// this run except its result text: the descriptor, the run's times, usage,
+// worktree and scratch path. It reads no communicate state, so a caller that
+// must not report a previous run's reply (a hook-stopped launch on a child that
+// already reported) can build its own packet from it.
+func (a *subagent) delegateTerminalRunInputs(result string, runErr error) delegateTerminalRunInputs {
+	endedAt := a.sess.sclock().Now()
+	a.mu.Lock()
+	startedAt := a.startedAt
+	stoppedByUser := a.userStopRequested
+	var descriptor delegatestore.Descriptor
+	if a.stableDescriptor != nil {
+		descriptor = cloneDelegateStartDescriptor(*a.stableDescriptor)
+	}
+	a.mu.Unlock()
+	inputs := delegateTerminalRunInputs{
+		session:          a.sess,
+		result:           result,
+		runErr:           runErr,
+		descriptor:       descriptor,
+		startedAt:        startedAt,
+		endedAt:          endedAt,
+		latestActivityAt: endedAt,
+		usage:            cumulativeUsageSnapshot(a.sess.CumulativeUsageSnapshot()),
+		stoppedByUser:    stoppedByUser,
+	}
+	reporter := a.sess
+	if controller := a.sess.delegateController; controller != nil {
+		controller.mu.Lock()
+		for _, live := range controller.live {
+			if live != nil && live.runtime == a.sess && !live.activityAt.IsZero() {
+				inputs.latestActivityAt = live.activityAt
+				break
+			}
+		}
+		if controller.rootRuntime != nil {
+			reporter = controller.rootRuntime
+		}
+		controller.mu.Unlock()
+	}
+	inputs.worktree = reporter.descriptorWorktreeReport(descriptor, false)
+	// SessionScratchDir is a reporting-only accessor (never provisions), so this
+	// is safe to read even on an externally cancelled run — it costs nothing and
+	// carries no side effect, matching the worktree report above.
+	if le, ok := a.sess.currentEnv().(*execenv.LocalExecutionEnvironment); ok {
+		inputs.scratchPath = le.SessionScratchDir()
+	}
+	return inputs
+}
+
+// stopHookReplacedReplyNow reports whether a Stop hook vetoed this turn's reply.
+func (s *Session) stopHookReplacedReplyNow() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stopHookReplacedReply
+}
+
+// hookStoppedRun reports whether a SubagentStop continue:false ended this run.
+func (a *subagent) hookStoppedRun() bool {
+	if a == nil {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.hookStopped
+}
+
+// hookStoppedFinish is the terminal result of a child run a hook's
+// continue:false ended: a SubagentStart stop that kept the launch from
+// starting, a SubagentStop stop, or a Stop that vetoed the reply. The hook's
+// reason IS the run's result.
+//
+// runErr is the run's own error, so a stop that followed a provider failure
+// still settles failed, cancelled or exhausted. Only a hook that ended a
+// healthy run yields a completed outcome.
+//
+// It deliberately does not read the child's communicate state: a resumed child
+// that reported on an earlier run still carries that report, and
+// captureCommunicateReport would replace the stop reason with it. For the same
+// reason it never reports the earlier run's structured result.
+func (a *subagent) hookStoppedFinish(stopReason string, runErr error) delegateFinish {
+	inputs := a.delegateTerminalRunInputs(stopReason, runErr)
+	inputs.completedWithoutReport = true
+	finish := delegateFinishFromRun(inputs)
+	if finish.outcome == delegatestore.OutcomeFailed && a.sess.hasSalvageFromFinalRound() && finish.packet != nil {
+		finish.packet.Warnings = appendUniqueStrings(finish.packet.Warnings, delegateSalvagedDraftNote)
+	}
+	return finish
+}
+
+// delegateTerminalRunInputs is the immutable run evidence used to construct a
+// stable delegate's terminal result. The packet builder consumes this snapshot
+// after the run has finished all provider, transcript, and worktree activity.
+type delegateTerminalRunInputs struct {
+	session      *Session
+	result       string
+	runErr       error
+	communicated bool
+	// completedWithoutReport marks a run that completed with the result it
+	// carries and no communicate report: a SubagentStart hook's continue:false
+	// ends the run before it launches, and the hook's stop reason is its result.
+	// Without this, a nil-error run with no report reads as ended_without_report.
+	completedWithoutReport  bool
+	structuredResult        any
+	structuredResultPresent bool
+	descriptor              delegatestore.Descriptor
+	startedAt               time.Time
+	endedAt                 time.Time
+	latestActivityAt        time.Time
+	usage                   schema.CumulativeUsage
+	worktree                *delegateWorktreeReport
+	scratchPath             string
+	// stoppedByUser: the run was cancelled on request (requestRunCancel), so a
+	// cancelled run with nothing to report tells its coordinator so.
+	stoppedByUser bool
+	// silentFailure is the run's evidence for an ended_without_report
+	// terminal record; delegateFinishFromRun attaches it only to that outcome.
+	silentFailure *children.RunDiagnostics
+}
+
+// captureCommunicateReport keeps the accepted human report and structured value
+// paired without changing the generic reply or a failed run's diagnostic text.
+func (inputs *delegateTerminalRunInputs) captureCommunicateReport(sess *Session) {
+	if sess == nil {
+		return
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	settled := sess.communicatedSettledLocked()
+	inputs.communicated = settled
+	if settled {
+		inputs.structuredResult = sess.comm.structured
+		inputs.structuredResultPresent = sess.comm.structured != nil
+		if inputs.runErr == nil {
+			inputs.result = sess.comm.text
+		}
+	}
+}
+
+type delegateTerminalPacketMetadata = delegatetree.TerminalPacketMetadata
+
+type delegateTerminalWorktreeReport = delegatetree.TerminalWorktreeReport
+
+// delegateFinishFromRun constructs the one immutable packet used by
+// settlement, crash replay, and owner delivery.
+func delegateFinishFromRun(inputs delegateTerminalRunInputs) delegateFinish {
+	message := strings.TrimSpace(inputs.result)
+	if message == "" && inputs.runErr != nil {
+		message = inputs.runErr.Error()
+	}
+	rawMessage, _ := json.Marshal(message)
+	packet := delegatestore.TerminalPacket{
+		Kind:    delegatestore.PacketTerminalError,
+		Message: rawMessage,
+	}
+	// A failure's reason says which failure it was; the branches below
+	// replace it for a run that reported, exhausted, or was cancelled.
+	reason := "ended_without_report"
+	if inputs.runErr != nil {
+		reason = "run_error"
+	}
+	finish := delegateFinish{
+		outcome:     delegatestore.OutcomeFailed,
+		disposition: delegatestore.DispositionTerminalError,
+		reason:      reason,
+		packet:      &packet,
+		endedAt:     inputs.endedAt,
+	}
+	metadata := delegateTerminalMetadataFromRun(inputs)
+	if inputs.runErr == nil && (inputs.communicated || inputs.completedWithoutReport) {
+		packet.Kind = delegatestore.PacketReported
+		finish.outcome = delegatestore.OutcomeCompleted
+		finish.disposition = delegatestore.DispositionReported
+		finish.reason = ""
+		if inputs.communicated {
+			children.CaptureStructuredResult(&packet, inputs.descriptor.ResultSchema, inputs.structuredResult, inputs.structuredResultPresent)
+		}
+	} else if exhaustion, exhausted := budgetExhaustionFromError(inputs.runErr); exhausted {
+		finish.outcome = delegatestore.OutcomeExhausted
+		finish.reason = exhaustion.reason()
+		finish.exhaustionBudget = delegatestore.ExhaustionBudget(exhaustion.Budget)
+		finish.exhaustionLimit = exhaustion.Limit
+		resumable := exhaustion.Resumable
+		finish.exhaustionResumable = &resumable
+		metadata.ExhaustionBudget = finish.exhaustionBudget
+		metadata.ExhaustionLimit = exhaustion.Limit
+		metadata.ExhaustionResumable = &resumable
+	} else if errors.Is(inputs.runErr, context.Canceled) {
+		finish.outcome = delegatestore.OutcomeCancelled
+		finish.reason = "cancelled"
+		if inputs.stoppedByUser && strings.TrimSpace(inputs.result) == "" {
+			packet.Message, _ = json.Marshal(delegateUserStopMessage)
+		}
+	}
+	if finish.outcome == delegatestore.OutcomeFailed && inputs.runErr != nil {
+		firstLine, _, _ := strings.Cut(strings.TrimSpace(inputs.runErr.Error()), "\n")
+		finish.errorText = boundedFinishText(firstLine)
+	}
+	if finish.reason == "ended_without_report" {
+		metadata.SilentFailure = inputs.silentFailure
+	}
+	metadata.Outcome = finish.outcome
+	metadata.Reason = finish.reason
+	metadata.Error = finish.errorText
+	if raw, err := json.Marshal(metadata); err == nil && string(raw) != "{}" {
+		packet.Metadata = raw
+	}
+	return finish
+}
+
+func delegateTerminalMetadataFromRun(inputs delegateTerminalRunInputs) delegateTerminalPacketMetadata {
+	metadata := delegateTerminalPacketMetadata{
+		Name:              inputs.descriptor.Name,
+		Task:              inputs.descriptor.Task,
+		Description:       inputs.descriptor.Description,
+		AgentType:         inputs.descriptor.AgentType,
+		Tools:             append([]string(nil), inputs.descriptor.ToolNameCeiling...),
+		RequestedModel:    inputs.descriptor.RequestedModel,
+		ResolvedProfileID: inputs.descriptor.ResolvedProfileID,
+		ResolvedModel:     inputs.descriptor.ResolvedModel,
+		ReasoningEffort:   inputs.descriptor.Config.ReasoningEffort,
+	}
+	if !inputs.startedAt.IsZero() {
+		metadata.RunStartedAt = inputs.startedAt.UTC().Format(time.RFC3339Nano)
+	}
+	if !inputs.endedAt.IsZero() {
+		metadata.RunEndedAt = inputs.endedAt.UTC().Format(time.RFC3339Nano)
+	}
+	if !inputs.latestActivityAt.IsZero() {
+		metadata.LatestActivityAt = inputs.latestActivityAt.UTC().Format(time.RFC3339Nano)
+	}
+	if inputs.usage != (schema.CumulativeUsage{}) {
+		usage := inputs.usage
+		metadata.CumulativeUsage = &usage
+	}
+	if inputs.worktree != nil {
+		metadata.Worktree = &delegateTerminalWorktreeReport{
+			Path:         inputs.worktree.Path,
+			Branch:       inputs.worktree.Branch,
+			HeadSHA:      inputs.worktree.HeadSHA,
+			Ahead:        inputs.worktree.Ahead,
+			Dirty:        inputs.worktree.Dirty,
+			Unchanged:    inputs.worktree.Unchanged,
+			DisposalHint: inputs.worktree.DisposalHint,
+		}
+	}
+	metadata.ScratchPath = inputs.scratchPath
+	return metadata
+}
+
+// stopHookOwed reports whether this generation reached a stop the SubagentStop
+// hook has not already reviewed. A generation the delegate's own job completion
+// woke presents that completion and continues a delegate whose report stands:
+// presenting it is not a new stop, so the hook runs again only when the
+// generation has something new to review — an assistant turn of its own, a
+// report of its own, or a failure. Without that, the completion wakes the
+// delegate a second time and a stop-blocking hook decides the same stop twice,
+// with nothing in the payload to review.
+func (a *subagent) stopHookOwed(ctx context.Context, attentionRow string, reportBefore bool, err error) bool {
+	if !strings.HasPrefix(attentionRow, "shell:") || !reportBefore || err != nil {
+		return true
+	}
+	// A draft the reply Stop hook blocked never survives in the transcript, so
+	// text the assistant turn still carries is what this generation said. A
+	// generation that only acknowledged the completion ends on a tool-only
+	// turn, whose text is empty.
+	if a.sess.spokeInRun() {
+		return true
+	}
+	// A report of this generation is the lease's own terminal evidence.
+	if lease, ok := ctx.Value(delegateRunLeaseContextKey{}).(delegateLease); ok && a.sess.delegateController != nil {
+		if decision, decisionErr := a.sess.delegateController.completionDecision(lease); decisionErr == nil && decision == children.UseExistingTerminal {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *subagent) runSubagentStopHook(ctx context.Context, res string, err error, inputProvenance *provenance.Causal) (string, error) {
+	if a.sess == nil || a.sess.hookRunner == nil {
+		return res, err
+	}
+	input := a.sess.hookInput(plugin.HookSubagentStop)
+	if err != nil {
+		input.Reason = err.Error()
+	} else {
+		input.Reason = "complete"
+	}
+	// The matcher target and the input's agent_type are the same value: the type
+	// SubagentStart reported for this child, normalized once by
+	// subagentHookAgentType so neither can be empty.
+	agentType := subagentHookAgentType(a.agentTypeName(), "")
+	input.AgentType = agentType
+	// stop_hook_active is always false here. Claude sets it when a Stop-type hook
+	// is dispatched again after its own block; a SubagentStop block is surfaced
+	// as the run's next input from inside this same dispatch (the caller never
+	// dispatches the hook twice), so no continuation dispatch exists to report.
+	// The field is still present, as false, so a hook reading it sees Claude's
+	// type rather than an absence.
+	stopHookActive := false
+	input.StopHookActive = &stopHookActive
+	// last_assistant_message is the child's last ASSISTANT turn, which is what
+	// the child said. The delivered report is not the same thing: a run that
+	// ends on a nudge or an empty result can deliver text that no assistant turn
+	// carries.
+	input.LastAssistantMessage = a.lastAssistantText()
+	stopResult := a.sess.hookRunner.RunSubagentStopFor(a.sess.apiLogContext(ctx), input, agentType)
+	for _, m := range stopResult.ModelContext {
+		if steerErr := a.sess.deliverHookContext(m); steerErr != nil {
+			return res, errors.Join(err, steerErr)
+		}
+	}
+	for _, m := range stopResult.UserMessages {
+		a.sess.deliverHookUserMessage(m)
+	}
+	// continue:false ends the child run instead of starting a continuation. A
+	// block asks the child to keep working; a stop says the action itself is
+	// over, so it wins over a block and its reason becomes the run's result —
+	// the same value a completed run reports, so no model turn follows for the
+	// hook's own reason. The run's error is returned unchanged: a stop ends the
+	// run, it does not launder a failed one into a completed one.
+	if stopResult.Stopped {
+		reason := a.sess.hookStopText(stopResult.StopReason, "SubagentStop hook stopped this run")
+		a.sess.deliverHookUserMessage(reason)
+		a.mu.Lock()
+		a.hookStopped = true
+		a.mu.Unlock()
+		return reason, err
+	}
+	if stopResult.Blocked || len(stopResult.ModelContext) != 0 || len(stopResult.UserMessages) != 0 {
+		if lease, stableRun := ctx.Value(delegateRunLeaseContextKey{}).(delegateLease); stableRun && a.sess.delegateController != nil {
+			if escalationErr := a.sess.delegateController.escalateCompletionRequirement(lease); escalationErr != nil {
+				return res, errors.Join(err, escalationErr)
+			}
+		}
+	}
+	if !stopResult.Blocked {
+		return res, err
+	}
+	if a.sess.hookStoppedTheInput() {
+		// The continuation below starts a user-input turn, whose per-turn reset
+		// clears the stopped marker, so a SessionStart stop would stop applying
+		// and the original assignment would reach the model.
+		return res, err
+	}
+	reason := strings.TrimSpace(stopResult.BlockReason)
+	if reason == "" {
+		reason = "SubagentStop hook blocked completion. Continue and address the hook feedback before stopping."
+	}
+	return a.sess.processInputWithProvenance(ctx, reason, nil, inputProvenance)
+}
+
+// lastAssistantText is the child's most recent ASSISTANT turn text, or "" when
+// it has none. It is SubagentStop's last_assistant_message.
+func (a *subagent) lastAssistantText() string {
+	if a == nil || a.sess == nil {
+		return ""
+	}
+	turn, ok := a.sess.hydrateResidentTurn(true, func(t schema.Turn) bool { return t.Kind == schema.TurnAssistant })
+	if !ok {
+		return ""
+	}
+	return turn.Message.Text()
+}
+
+func (a *subagent) followUpProvenance(inputProvenance *provenance.Causal) *provenance.Causal {
+	if a == nil || a.sess == nil {
+		return provenance.Clone(inputProvenance)
+	}
+	return provenance.Union(inputProvenance, a.sess.activeCausalProvenance(), a.sess.completedCausalProvenance())
+}
+
+func (a *subagent) resultSnapshotLocked() subagentResult {
+	output := a.result
+	if strings.TrimSpace(output) == "" && a.err != nil {
+		output = a.err.Error()
+	}
+	return subagentResult{
+		AgentID:       a.id,
+		Status:        a.status,
+		Closed:        a.closed,
+		Output:        output,
+		Success:       a.status == SubagentCompleted,
+		TurnsUsed:     a.turnsUsed,
+		TranscriptRef: bucketref.RefFor("", a.sess.ID()),
+	}
 }

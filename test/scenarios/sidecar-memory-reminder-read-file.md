@@ -92,8 +92,8 @@ go run ./cmd/evener doctor transcript "$OBSERVER_REF" --count delegate_send  # e
   `memory.md` before that result comes back, the frame can be missed —
   re-run rather than reinterpreting.
 - An explicit `agent_type:"subagent"` tool set includes `job_watch`
-  (`agent/subagents.go#baseSubagentToolPolicy`). `watch_parent:true` grants
-  access to the parent (`agent/delegate_tree_watch.go#ResolveParentWatchSource`).
+  (`agent/subagent_manager.go#baseSubagentToolPolicy`). `watch_parent:true` grants
+  access to the parent (`agent/watch_runtime.go#ResolveParentWatchSource`).
   Without it the observer's first call fails `source_not_watchable:
   source parent requires delegate(watch_parent=true)`. `delegate_send`
   is not needed at all — the callback is the observer's own terminal
