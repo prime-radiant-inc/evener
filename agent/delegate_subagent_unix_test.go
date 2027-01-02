@@ -231,11 +231,6 @@ func TestCollectDelegateReconcileEvidence_ShellStoreOnly(t *testing.T) {
 	}
 }
 
-// testNow returns a fixed time for deterministic tests.
-func testNow() time.Time {
-	return time.Unix(100, 0).UTC()
-}
-
 // scratchLeaseHeld reports whether a live owner still holds dir's scratch lease
 // by trying the real OS-level lock: there is no exported way to introspect
 // lease state. ".evener-session.lock" mirrors sandbox.SessionScratch's lease

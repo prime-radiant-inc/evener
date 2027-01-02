@@ -294,13 +294,6 @@ const (
 )
 
 const (
-	delegateFinalizationRetryAfter = delegatetree.FinalizationRetryAfter
-	delegateBusyRetryAfter         = delegatetree.BusyRetryAfter
-)
-
-type delegateBusyGuidance = delegatetree.BusyGuidance
-
-const (
 	delegateBusyRetryShortly = delegatetree.BusyRetryShortly
 	delegateBusyDoNotRetry   = delegatetree.BusyDoNotRetry
 )
