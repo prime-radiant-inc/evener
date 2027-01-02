@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1413,173 +1414,126 @@ func TestCovProtectedGrantTools(t *testing.T) {
 // baseSubagentToolPolicy
 // ---------------------------------------------------------------------------
 
-func TestBaseSubagentToolPolicyAllTools(t *testing.T) {
+func TestBaseSubagentToolPolicy(t *testing.T) {
 	t.Parallel()
-	agent := &plugin.Agent{AllTools: true}
-	allTools, allowed, denied := baseSubagentToolPolicy(agent, false)
-	if !allTools {
-		t.Fatalf("expected allTools=true")
-	}
-	if allowed != nil || denied != nil {
-		t.Fatalf("expected nil allowed and denied")
-	}
-}
-
-func TestBaseSubagentToolPolicyWithTools(t *testing.T) {
-	t.Parallel()
-	agent := &plugin.Agent{Tools: []string{"read_file", "exec_command"}}
-	allTools, allowed, denied := baseSubagentToolPolicy(agent, false)
-	if allTools {
-		t.Fatalf("expected allTools=false")
-	}
-	if denied != nil {
-		t.Fatalf("expected nil denied")
-	}
-	if !hasString(allowed, "read_file") || !hasString(allowed, "exec_command") {
-		t.Fatalf("expected tools to be in allowed: %v", allowed)
-	}
-	// task_list and compact_context should be added
-	if !hasString(allowed, "task_list") {
-		t.Fatalf("expected task_list to be added")
-	}
-	if !hasString(allowed, "compact_context") {
-		t.Fatalf("expected compact_context to be added")
-	}
-}
-
-func TestBaseSubagentToolPolicyCanDelegate(t *testing.T) {
-	t.Parallel()
-	allTools, allowed, denied := baseSubagentToolPolicy(nil, true)
-	if allTools {
-		t.Fatalf("expected allTools=false")
-	}
-	if allowed != nil {
-		t.Fatalf("expected nil allowed for can-delegate untyped")
-	}
-	for _, kept := range []string{"delegate", "job_watch"} {
-		if hasString(denied, kept) {
-			t.Fatalf("%s must not be denied for can-delegate untyped (got %v)", kept, denied)
+	t.Run("all_tools", func(t *testing.T) {
+		t.Parallel()
+		allTools, allowed, denied := baseSubagentToolPolicy(&plugin.Agent{AllTools: true}, false)
+		if !allTools {
+			t.Fatalf("expected allTools=true")
 		}
-	}
-	for _, forbidden := range []string{"ask_user", "urls_add", "urls_remove"} {
-		if !hasString(denied, forbidden) {
-			t.Fatalf("%s must be denied for every subagent (got %v)", forbidden, denied)
+		if allowed != nil || denied != nil {
+			t.Fatalf("expected nil allowed and denied")
 		}
-	}
-}
-
-func TestBaseSubagentToolPolicyNoDelegate(t *testing.T) {
-	t.Parallel()
-	allTools, _, denied := baseSubagentToolPolicy(nil, false)
-	if allTools {
-		t.Fatalf("expected allTools=false")
-	}
-	if denied == nil {
-		t.Fatalf("expected non-nil denied for no-delegate untyped")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// frozenSubagentToolNames
-// ---------------------------------------------------------------------------
-
-func TestFrozenSubagentToolNamesAllTools(t *testing.T) {
-	t.Parallel()
-	result := frozenSubagentToolNames(true, nil, nil)
-	if len(result) != 1 || result[0] != "*" {
-		t.Fatalf("expected ['*'], got %v", result)
-	}
-}
-
-func TestFrozenSubagentToolNamesAllowed(t *testing.T) {
-	t.Parallel()
-	result := frozenSubagentToolNames(false, []string{"read_file"}, nil)
-	if len(result) != 1 || result[0] != "read_file" {
-		t.Fatalf("expected ['read_file'], got %v", result)
-	}
-}
-
-func TestFrozenSubagentToolNamesDeniedOnly(t *testing.T) {
-	t.Parallel()
-	result := frozenSubagentToolNames(false, nil, []string{"delegate"})
-	if result != nil {
-		t.Fatalf("expected nil for denied-only, got %v", result)
-	}
-}
-
-func TestFrozenSubagentToolNamesEmpty(t *testing.T) {
-	t.Parallel()
-	result := frozenSubagentToolNames(false, nil, nil)
-	if result != nil {
-		t.Fatalf("expected nil for all-empty, got %v", result)
-	}
-}
-
-// TestCovFrozenSubagentToolNames covers frozenSubagentToolNames.
-func TestCovFrozenSubagentToolNames(t *testing.T) {
-	t.Parallel()
-	// allTools=true.
-	got := frozenSubagentToolNames(true, nil, nil)
-	if len(got) != 1 || got[0] != "*" {
-		t.Fatalf("allTools: %+v", got)
-	}
-	// Has allowed list.
-	allowed := []string{"read_file", "exec_command"}
-	got = frozenSubagentToolNames(false, allowed, nil)
-	if !slices.Equal(got, []string{"read_file", "exec_command"}) {
-		t.Fatalf("allowed frozen names = %v, want [read_file exec_command]", got)
-	}
-	got[0] = "mutated"
-	if allowed[0] != "read_file" {
-		t.Fatalf("frozen tool names share storage with allowed input: %v", allowed)
-	}
-	// Only denied (non-empty).
-	got = frozenSubagentToolNames(false, nil, []string{"delegate"})
-	if got != nil {
-		t.Fatalf("denied only: should be nil, got %+v", got)
-	}
-	// All empty.
-	got = frozenSubagentToolNames(false, nil, nil)
-	if got != nil {
-		t.Fatalf("empty: should be nil, got %+v", got)
-	}
+	})
+	t.Run("with_tools", func(t *testing.T) {
+		t.Parallel()
+		allTools, allowed, denied := baseSubagentToolPolicy(&plugin.Agent{Tools: []string{"read_file", "exec_command"}}, false)
+		if allTools {
+			t.Fatalf("expected allTools=false")
+		}
+		if denied != nil {
+			t.Fatalf("expected nil denied")
+		}
+		for _, want := range []string{"read_file", "exec_command", "task_list", "compact_context"} {
+			if !hasString(allowed, want) {
+				t.Fatalf("expected %s to be in allowed: %v", want, allowed)
+			}
+		}
+	})
+	t.Run("can_delegate", func(t *testing.T) {
+		t.Parallel()
+		allTools, allowed, denied := baseSubagentToolPolicy(nil, true)
+		if allTools {
+			t.Fatalf("expected allTools=false")
+		}
+		if allowed != nil {
+			t.Fatalf("expected nil allowed for can-delegate untyped")
+		}
+		for _, kept := range []string{"delegate", "job_watch"} {
+			if hasString(denied, kept) {
+				t.Fatalf("%s must not be denied for can-delegate untyped (got %v)", kept, denied)
+			}
+		}
+		for _, forbidden := range []string{"ask_user", "urls_add", "urls_remove"} {
+			if !hasString(denied, forbidden) {
+				t.Fatalf("%s must be denied for every subagent (got %v)", forbidden, denied)
+			}
+		}
+	})
+	t.Run("no_delegate", func(t *testing.T) {
+		t.Parallel()
+		allTools, _, denied := baseSubagentToolPolicy(nil, false)
+		if allTools {
+			t.Fatalf("expected allTools=false")
+		}
+		if denied == nil {
+			t.Fatalf("expected non-nil denied for no-delegate untyped")
+		}
+	})
 }
 
 // ---------------------------------------------------------------------------
-// frozenDelegateSandboxMatches
+// frozenSubagentToolNames / frozenDelegateSandboxMatches / localEnvPolicyName
 // ---------------------------------------------------------------------------
 
-func TestFrozenDelegateSandboxMatchesNilNil(t *testing.T) {
+func TestFrozenSubagentToolNames(t *testing.T) {
 	t.Parallel()
-	if !frozenDelegateSandboxMatches(nil, nil) {
-		t.Fatalf("expected true for nil nil")
+	cases := []struct {
+		name     string
+		allTools bool
+		allowed  []string
+		denied   []string
+		want     []string
+		checkMut bool
+	}{
+		{name: "all_tools", allTools: true, want: []string{"*"}},
+		{name: "allowed_copied", allowed: []string{"read_file", "exec_command"}, want: []string{"read_file", "exec_command"}, checkMut: true},
+		{name: "denied_only", denied: []string{"delegate"}, want: nil},
+		{name: "empty", want: nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := frozenSubagentToolNames(tc.allTools, tc.allowed, tc.denied)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("frozenSubagentToolNames() = %v, want %v", got, tc.want)
+			}
+			if tc.checkMut {
+				got[0] = "mutated"
+				if tc.allowed[0] != "read_file" {
+					t.Fatalf("frozen tool names share storage with allowed input: %v", tc.allowed)
+				}
+			}
+		})
 	}
 }
 
-func TestFrozenDelegateSandboxMatchesNilWant(t *testing.T) {
+func TestFrozenDelegateSandboxMatches(t *testing.T) {
 	t.Parallel()
-	if frozenDelegateSandboxMatches(nil, &delegatestore.SandboxSnapshot{}) {
-		t.Fatalf("expected false for nil got, non-nil want")
+	cases := []struct {
+		name string
+		got  execenv.ExecutionEnvironment
+		want *delegatestore.SandboxSnapshot
+		ok   bool
+	}{
+		{name: "nil_nil", ok: true},
+		{name: "nil_want", want: &delegatestore.SandboxSnapshot{}, ok: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := frozenDelegateSandboxMatches(tc.got, tc.want); got != tc.ok {
+				t.Fatalf("frozenDelegateSandboxMatches() = %v, want %v", got, tc.ok)
+			}
+		})
 	}
 }
-
-// ---------------------------------------------------------------------------
-// localEnvPolicyName
-// ---------------------------------------------------------------------------
 
 func TestLocalEnvPolicyNameNonLocal(t *testing.T) {
 	t.Parallel()
-	if localEnvPolicyName(nil) != "" {
-		t.Fatalf("expected empty for non-local env")
-	}
-}
-
-// TestCovLocalEnvPolicyName2 covers localEnvPolicyName.
-func TestCovLocalEnvPolicyName2(t *testing.T) {
-	t.Parallel()
-	// nil env (not a LocalExecutionEnvironment) — empty string.
 	if got := localEnvPolicyName(nil); got != "" {
-		t.Fatalf("nil env: got %q", got)
+		t.Fatalf("expected empty for non-local env, got %q", got)
 	}
 }
 
@@ -1648,99 +1602,62 @@ func TestCovCloneShallowMap(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// sharedWorkspaceDelegateWarning
+// sharedWorkspaceDelegateWarning / subagentNeedsCommunicateNudge / defaults
 // ---------------------------------------------------------------------------
 
-// TestCovSharedWorkspaceDelegateWarning_NilSession covers
-// sharedWorkspaceDelegateWarning.
-func TestCovSharedWorkspaceDelegateWarning_NilSession(t *testing.T) {
+func TestSharedWorkspaceDelegateWarning_NilAndIsolation(t *testing.T) {
 	t.Parallel()
-	var s *Session
-	if s.sharedWorkspaceDelegateWarning("") != "" {
-		t.Fatal("nil session should return empty")
+	cases := []struct {
+		name      string
+		s         *Session
+		isolation string
+	}{
+		{name: "nil_session", s: nil, isolation: ""},
+		{name: "nil_subagents", s: &Session{}, isolation: ""},
+		{name: "with_isolation", s: &Session{}, isolation: "worktree"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.s.sharedWorkspaceDelegateWarning(tc.isolation); got != "" {
+				t.Fatalf("sharedWorkspaceDelegateWarning(%q) = %q, want empty", tc.isolation, got)
+			}
+		})
 	}
 }
 
-// TestCovSharedWorkspaceDelegateWarning_NilSubagents covers with nil subagents.
-func TestCovSharedWorkspaceDelegateWarning_NilSubagents(t *testing.T) {
+func TestSubagentNeedsCommunicateNudge(t *testing.T) {
 	t.Parallel()
-	s := &Session{}
-	if s.sharedWorkspaceDelegateWarning("") != "" {
-		t.Fatal("nil subagents should return empty")
+	cases := []struct {
+		name  string
+		agent *plugin.Agent
+		want  bool
+	}{
+		{name: "nil_agent", agent: nil, want: true},
+		{name: "builtin_subagent", agent: &plugin.Agent{PluginName: "builtin", Name: "subagent"}, want: true},
+		{name: "other_agent", agent: &plugin.Agent{PluginName: "builtin", Name: "other"}, want: false},
 	}
-	// With isolation set — should return empty (non-empty isolation skips).
-	if s.sharedWorkspaceDelegateWarning("worktree") != "" {
-		t.Fatal("non-empty isolation should return empty")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := subagentNeedsCommunicateNudge(tc.agent); got != tc.want {
+				t.Fatalf("subagentNeedsCommunicateNudge() = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
-// ---------------------------------------------------------------------------
-// subagentNeedsCommunicateNudge
-// ---------------------------------------------------------------------------
-
-func TestSubagentNeedsCommunicateNudgeNilAgent(t *testing.T) {
-	t.Parallel()
-	if !subagentNeedsCommunicateNudge(nil) {
-		t.Fatalf("expected true for nil agent")
-	}
-}
-
-func TestSubagentNeedsCommunicateNudgeBuiltinSubagent(t *testing.T) {
-	t.Parallel()
-	agent := &plugin.Agent{PluginName: "builtin", Name: "subagent"}
-	if !subagentNeedsCommunicateNudge(agent) {
-		t.Fatalf("expected true for builtin/subagent")
-	}
-}
-
-func TestSubagentNeedsCommunicateNudgeOtherAgent(t *testing.T) {
-	t.Parallel()
-	agent := &plugin.Agent{PluginName: "builtin", Name: "other"}
-	if subagentNeedsCommunicateNudge(agent) {
-		t.Fatalf("expected false for non-subagent agent")
-	}
-}
-
-// TestCovSubagentNeedsCommunicateNudge covers subagentNeedsCommunicateNudge.
-func TestCovSubagentNeedsCommunicateNudge(t *testing.T) {
-	t.Parallel()
-	// nil agent — true (default subagent).
-	if !subagentNeedsCommunicateNudge(nil) {
-		t.Fatal("nil agent should need nudge")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// defaultSubagentInstructions constant
-// ---------------------------------------------------------------------------
-
-func TestDefaultSubagentInstructions(t *testing.T) {
+func TestSubagentDefaultsAndRootOnlyLists(t *testing.T) {
 	t.Parallel()
 	if defaultSubagentInstructions == "" {
-		t.Fatalf("expected non-empty constant")
+		t.Fatalf("expected non-empty defaultSubagentInstructions")
 	}
-}
-
-func TestDefaultDelegatingSubagentInstructions(t *testing.T) {
-	t.Parallel()
 	if defaultDelegatingSubagentInstructions == "" {
-		t.Fatalf("expected non-empty constant")
+		t.Fatalf("expected non-empty defaultDelegatingSubagentInstructions")
 	}
-}
-
-// ---------------------------------------------------------------------------
-// rootOnlyJobPresenceTools / rootOnlyWorktreeTools
-// ---------------------------------------------------------------------------
-
-func TestRootOnlyJobPresenceTools(t *testing.T) {
-	t.Parallel()
 	if !hasString(rootOnlyJobPresenceTools, "delegate") {
 		t.Fatalf("expected delegate in rootOnlyJobPresenceTools: %v", rootOnlyJobPresenceTools)
 	}
-}
-
-func TestRootOnlyWorktreeTools(t *testing.T) {
-	t.Parallel()
 	if !hasString(rootOnlyWorktreeTools, "manage_worktree") {
 		t.Fatalf("expected manage_worktree in rootOnlyWorktreeTools: %v", rootOnlyWorktreeTools)
 	}
@@ -3233,5 +3150,293 @@ func TestManagerSurvivesConfigRoundTrip(t *testing.T) {
 	}
 	if configFromSnapshot(ordinary.toSnapshot()).Manager {
 		t.Fatal("a session without the flag restored as a Manager")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// delegateCommittedStartFailureError
+// ---------------------------------------------------------------------------
+
+func TestDelegateCommittedStartFailureError(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name        string
+		disposition delegateCommittedStartFailureDisposition
+		msg         string
+	}{
+		{name: "stop_won", disposition: delegateCommittedStartFailureStopWon, msg: "underlying error"},
+		{name: "append_failed", disposition: delegateCommittedStartFailureAppendFailed, msg: "append failed"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cause := errors.New(tc.msg)
+			err := &delegateCommittedStartFailureError{disposition: tc.disposition, cause: cause}
+			if err.Error() != tc.msg {
+				t.Fatalf("error = %q, want %q", err.Error(), tc.msg)
+			}
+			if !errors.Is(err, cause) {
+				t.Fatalf("expected Unwrap to return cause")
+			}
+		})
+	}
+}
+
+// ---------------------------------------------------------------------------
+// committedStartFailureDisposition
+// ---------------------------------------------------------------------------
+
+func TestCommittedStartFailureDisposition(t *testing.T) {
+	t.Parallel()
+	t.Run("with failure error", func(t *testing.T) {
+		err := &delegateCommittedStartFailureError{
+			disposition: delegateCommittedStartFailureStopWon,
+			cause:       errors.New("stop won"),
+		}
+		if d := committedStartFailureDisposition(err); d != delegateCommittedStartFailureStopWon {
+			t.Fatalf("disposition = %d, want %d", d, delegateCommittedStartFailureStopWon)
+		}
+	})
+	t.Run("without failure error", func(t *testing.T) {
+		err := errors.New("plain error")
+		if d := committedStartFailureDisposition(err); d != 0 {
+			t.Fatalf("disposition = %d, want 0", d)
+		}
+	})
+	t.Run("nil error", func(t *testing.T) {
+		if d := committedStartFailureDisposition(nil); d != 0 {
+			t.Fatalf("disposition = %d, want 0", d)
+		}
+	})
+}
+
+// ---------------------------------------------------------------------------
+// normalizeDelegateStartFailure
+// ---------------------------------------------------------------------------
+
+func TestNormalizeDelegateStartFailure(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC)
+
+	t.Run("all fields empty", func(t *testing.T) {
+		f := normalizeDelegateStartFailure(delegateFinish{}, "fallback_reason", "fallback message", now)
+		if f.outcome != delegatestore.OutcomeFailed {
+			t.Fatalf("outcome = %v, want failed", f.outcome)
+		}
+		if f.reason != "fallback_reason" {
+			t.Fatalf("reason = %q", f.reason)
+		}
+		if !f.endedAt.Equal(now) {
+			t.Fatalf("endedAt = %v, want %v", f.endedAt, now)
+		}
+		if f.packet == nil {
+			t.Fatalf("expected packet to be set")
+		}
+		if f.packet.Kind != delegatestore.PacketTerminalError {
+			t.Fatalf("packet kind = %v", f.packet.Kind)
+		}
+		var msg string
+		if err := json.Unmarshal(f.packet.Message, &msg); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if msg != "fallback message" {
+			t.Fatalf("message = %q", msg)
+		}
+	})
+	t.Run("all fields provided", func(t *testing.T) {
+		packet := &delegatestore.TerminalPacket{Kind: delegatestore.PacketTerminalError, Message: json.RawMessage(`"custom"`)}
+		f := normalizeDelegateStartFailure(delegateFinish{
+			outcome: delegatestore.OutcomeCompleted,
+			reason:  "custom_reason",
+			endedAt: now.Add(-time.Hour),
+			packet:  packet,
+		}, "fallback", "fallback msg", now)
+		if f.outcome != delegatestore.OutcomeCompleted {
+			t.Fatalf("outcome = %v", f.outcome)
+		}
+		if f.reason != "custom_reason" {
+			t.Fatalf("reason = %q", f.reason)
+		}
+		if !f.endedAt.Equal(now.Add(-time.Hour)) {
+			t.Fatalf("endedAt = %v", f.endedAt)
+		}
+		if f.packet != packet {
+			t.Fatalf("packet should be preserved")
+		}
+	})
+	t.Run("whitespace reason", func(t *testing.T) {
+		f := normalizeDelegateStartFailure(delegateFinish{reason: "   "}, "fallback", "msg", now)
+		if f.reason != "fallback" {
+			t.Fatalf("reason = %q, want 'fallback'", f.reason)
+		}
+	})
+}
+
+// ---------------------------------------------------------------------------
+// delegateCommittedStartFailureDisposition constants
+// ---------------------------------------------------------------------------
+
+func TestDelegateCommittedStartFailureDispositionConstants(t *testing.T) {
+	t.Parallel()
+	if delegateCommittedStartFailureStopWon != 1 {
+		t.Fatalf("delegateCommittedStartFailureStopWon = %d, want 1", delegateCommittedStartFailureStopWon)
+	}
+	if delegateCommittedStartFailureAppendFailed != 2 {
+		t.Fatalf("delegateCommittedStartFailureAppendFailed = %d, want 2", delegateCommittedStartFailureAppendFailed)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// normalizeDelegateStartFailure: long message truncation
+// ---------------------------------------------------------------------------
+
+func TestNormalizeDelegateStartFailureLongMessage(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	longMessage := strings.Repeat("x", 600)
+	f := normalizeDelegateStartFailure(delegateFinish{reason: longMessage}, "fallback", longMessage, now)
+	// normalizeDelegateStartFailure does not truncate the reason; a long
+	// reason must be preserved intact.
+	if len(f.reason) != len(longMessage) {
+		t.Fatalf("reason truncated: got len %d, want %d", len(f.reason), len(longMessage))
+	}
+	// The packet message should be the full message (json.Marshal doesn't truncate).
+	if f.packet == nil {
+		t.Fatalf("expected packet")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// startInputFailureBatch
+// ---------------------------------------------------------------------------
+
+func TestStartInputFailureBatch(t *testing.T) {
+	t.Parallel()
+	c := &delegateTreeController{now: time.Now}
+	lease := delegateLease{delegateID: "dlg_1", generation: 1}
+	terminal, finish := c.startInputFailureBatch(lease, delegateFinish{})
+	if terminal.Kind != delegatestore.EventDelegateTerminalPrepared {
+		t.Fatalf("terminal kind = %v", terminal.Kind)
+	}
+	if finish.RunFinished.Outcome.Status != delegatestore.OutcomeFailed {
+		t.Fatalf("outcome = %v, want failed (default)", finish.RunFinished.Outcome.Status)
+	}
+	if finish.RunFinished.Outcome.Reason != "input_persist_failed" {
+		t.Fatalf("reason = %q", finish.RunFinished.Outcome.Reason)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// committedStartFailureBatch
+// ---------------------------------------------------------------------------
+
+func TestCommittedStartFailureBatch(t *testing.T) {
+	t.Parallel()
+	c := &delegateTreeController{now: time.Now}
+	lease := delegateLease{delegateID: "dlg_1", generation: 1}
+	terminal, finish := c.committedStartFailureBatch(lease, delegateFinish{})
+	if terminal.Kind != delegatestore.EventDelegateTerminalPrepared {
+		t.Fatalf("terminal kind = %v", terminal.Kind)
+	}
+	if finish.RunFinished.Outcome.Status != delegatestore.OutcomeFailed {
+		t.Fatalf("outcome = %v, want failed (default)", finish.RunFinished.Outcome.Status)
+	}
+	if finish.RunFinished.Outcome.Reason != "construction_failed" {
+		t.Fatalf("reason = %q", finish.RunFinished.Outcome.Reason)
+	}
+}
+
+func TestDelegateControllerInputAndCompensatingFinishFailureKeepsExactBinding(t *testing.T) {
+	c, path := newControllerWithIdleDelegate(t, "dlg_target")
+	started, runtime := commitAttachedDelegateControllerStart(t, c, "dlg_target")
+	beforeBytes := readDelegateControllerFile(t, path)
+	inputErr := errors.New("injected input persistence failure")
+	if err := c.store.Close(); err != nil {
+		t.Fatalf("Close store: %v", err)
+	}
+	plan, err := c.AdmitStartInput(started.lease, func() error { return inputErr })
+	if !errors.Is(err, inputErr) || !errors.Is(err, delegatestore.ErrStoreClosed) {
+		t.Fatalf("AdmitStartInput error = %v, want input and compensating append failures", err)
+	}
+	if row := plan.updates[0].rows[0]; row.lifecycle != delegateLifecycleRunning || row.lastOutcome != nil {
+		t.Fatalf("double-failure plan = %#v, want captured running state", row)
+	}
+	live := c.live["dlg_target"]
+	if live == nil || live.binding == nil || live.binding.Lease() != started.lease || live.binding.Runtime() != runtime || !live.recoveryRequired {
+		t.Fatalf("double-failure live state = %#v, want exact latched binding", live)
+	}
+	if turns, _ := c.capacityInUse(); turns != 1 {
+		t.Fatalf("double-failure capacity = %d, want 1", turns)
+	}
+	if aggregate := c.durable["dlg_target"]; aggregate.Phase != delegatestore.PhaseRunning || !aggregate.CurrentRunOpen {
+		t.Fatalf("double-failure aggregate = %#v, want durable running", aggregate)
+	}
+	if got := readDelegateControllerFile(t, path); !bytes.Equal(got, beforeBytes) {
+		t.Fatalf("double-failure bytes changed:\n got %q\nwant %q", got, beforeBytes)
+	}
+	if _, err := c.BeginModelRequest(started.lease); !errors.Is(err, errDelegateTargetBusy) {
+		t.Fatalf("recovery-required model admission error = %v, want busy", err)
+	}
+}
+
+func TestDelegateControllerStopCanSettleRecoveryRequiredStart(t *testing.T) {
+	c, path := newControllerWithIdleDelegate(t, "dlg_target")
+	started, _ := commitAttachedDelegateControllerStart(t, c, "dlg_target")
+	inputErr := errors.New("injected input persistence failure")
+	if err := c.store.Close(); err != nil {
+		t.Fatalf("Close store: %v", err)
+	}
+	if _, err := c.AdmitStartInput(started.lease, func() error { return inputErr }); err == nil {
+		t.Fatal("AdmitStartInput double failure returned nil")
+	}
+	reopened, err := delegatestore.Open(path)
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	c.mu.Lock()
+	c.store = reopened
+	c.mu.Unlock()
+
+	plan, err := c.FinishGeneration(started.lease, delegateFinish{outcome: delegatestore.OutcomeStopped, reason: "stopped_for_recovery"})
+	if err != nil {
+		t.Fatalf("FinishGeneration recovery-required lease: %v", err)
+	}
+	if row := plan.updates[0].rows[0]; row.lifecycle != delegateLifecycleIdle || row.lastOutcome == nil || row.lastOutcome.Status != delegatestore.OutcomeStopped {
+		t.Fatalf("recovery stop plan = %#v, want idle stopped", row)
+	}
+	if live := c.live["dlg_target"]; live == nil || live.binding != nil || live.recoveryRequired {
+		t.Fatalf("live state after recovery stop = %#v, want resident without binding or latch", live)
+	}
+	if turns, _ := c.capacityInUse(); turns != 0 {
+		t.Fatalf("capacity after recovery stop = %d, want zero", turns)
+	}
+}
+
+func TestDelegateControllerInputPersistFailureUsesCanonicalAtomicFinish(t *testing.T) {
+	c, path := newControllerWithIdleDelegate(t, "dlg_target")
+	started, _ := commitAttachedDelegateControllerStart(t, c, "dlg_target")
+	inputErr := errors.New("injected input persistence failure")
+	plan, err := c.AdmitStartInput(started.lease, func() error { return inputErr })
+	if !errors.Is(err, inputErr) {
+		t.Fatalf("AdmitStartInput error = %v, want input failure", err)
+	}
+	row := plan.updates[0].rows[0]
+	if row.lifecycle != delegateLifecycleIdle || row.lastOutcome == nil || row.lastOutcome.Status != delegatestore.OutcomeFailed || row.lastOutcome.Reason != "input_persist_failed" {
+		t.Fatalf("input-failure plan = %#v", row)
+	}
+	if turns, _ := c.capacityInUse(); turns != 0 {
+		t.Fatalf("capacity after input failure = %d, want zero", turns)
+	}
+	if live := c.live["dlg_target"]; live == nil || live.binding != nil {
+		t.Fatalf("binding after settled input failure = %#v, want released resident", live)
+	}
+	raw := readDelegateControllerFile(t, path)
+	lines := bytes.Split(bytes.TrimSuffix(raw, []byte{'\n'}), []byte{'\n'})
+	if len(lines) != 4 {
+		t.Fatalf("store lines = %d, want version/create/start/input-failure batches\n%s", len(lines), raw)
+	}
+	if !bytes.Contains(lines[3], []byte(`"delegate_terminal_prepared"`)) || !bytes.Contains(lines[3], []byte(`"delegate_run_finished"`)) {
+		t.Fatalf("input-failure batch is not canonical terminal+finish: %s", lines[3])
 	}
 }

@@ -255,94 +255,61 @@ func marshalDelegateSendResultWire(t *testing.T, result sendMessageResult) strin
 	return string(wire)
 }
 
-func TestDelegateName_TerminalMetadataCarriesLabel(t *testing.T) {
+func TestDelegateName_LabelPropagation(t *testing.T) {
 	t.Parallel()
-	// A named delegate's terminal metadata includes the label from the descriptor.
-	named := delegateTerminalMetadataFromRun(delegateTerminalRunInputs{
-		descriptor: delegatestore.Descriptor{Name: "send-label", Task: "task"},
+	t.Run("terminal_metadata", func(t *testing.T) {
+		t.Parallel()
+		named := delegateTerminalMetadataFromRun(delegateTerminalRunInputs{descriptor: delegatestore.Descriptor{Name: "send-label", Task: "task"}})
+		if named.Name != "send-label" {
+			t.Fatalf("named metadata name = %q, want send-label", named.Name)
+		}
+		unnamed := delegateTerminalMetadataFromRun(delegateTerminalRunInputs{descriptor: delegatestore.Descriptor{Task: "task"}})
+		if unnamed.Name != "" {
+			t.Fatalf("unnamed metadata name = %q, want empty", unnamed.Name)
+		}
 	})
-	if named.Name != "send-label" {
-		t.Fatalf("named metadata name = %q, want send-label", named.Name)
-	}
-	// An unnamed delegate's terminal metadata omits the label (zero value).
-	unnamed := delegateTerminalMetadataFromRun(delegateTerminalRunInputs{
-		descriptor: delegatestore.Descriptor{Task: "task"},
+	t.Run("finish_packet_metadata", func(t *testing.T) {
+		t.Parallel()
+		finish := delegateFinishFromRun(delegateTerminalRunInputs{
+			result:       "completed result",
+			communicated: true,
+			descriptor:   delegatestore.Descriptor{Name: "finish-label", Task: "task"},
+		})
+		if finish.packet == nil {
+			t.Fatal("finish produced no packet")
+		}
+		if got := decodeDelegatePacketMetadata(t, *finish.packet)["name"]; got != "finish-label" {
+			t.Fatalf("packet metadata name = %v, want finish-label", got)
+		}
 	})
-	if unnamed.Name != "" {
-		t.Fatalf("unnamed metadata name = %q, want empty", unnamed.Name)
-	}
-}
-
-func TestDelegateName_FinishPacketMetadataCarriesLabel(t *testing.T) {
-	t.Parallel()
-	finish := delegateFinishFromRun(delegateTerminalRunInputs{
-		result:       "completed result",
-		communicated: true,
-		descriptor:   delegatestore.Descriptor{Name: "finish-label", Task: "task"},
+	t.Run("populate_send_result", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct{ name, label, want string }{
+			{name: "carries_label", label: "populate-label", want: "populate-label"},
+			{name: "omits_absent_label"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				metadata, _ := json.Marshal(delegateTerminalPacketMetadata{Name: tc.label, Task: "task"})
+				var result sendMessageResult
+				populateDelegateSendResult(&result, delegatestore.TerminalPacket{Kind: delegatestore.PacketReported, Metadata: metadata})
+				if result.Name != tc.want {
+					t.Fatalf("send result name = %q, want %q", result.Name, tc.want)
+				}
+			})
+		}
 	})
-	if finish.packet == nil {
-		t.Fatal("finish produced no packet")
-	}
-	metadata := decodeDelegatePacketMetadata(t, *finish.packet)
-	if got := metadata["name"]; got != "finish-label" {
-		t.Fatalf("packet metadata name = %v, want finish-label", got)
-	}
-}
-
-func TestDelegateName_PopulateSendResultCarriesLabel(t *testing.T) {
-	t.Parallel()
-	metadata, _ := json.Marshal(delegateTerminalPacketMetadata{
-		Name: "populate-label",
-		Task: "task",
+	t.Run("marshal_send_result", func(t *testing.T) {
+		t.Parallel()
+		namedWire := marshalDelegateSendResultWire(t, sendMessageResult{DelegateID: "dlg_named", Name: "marshal-label", Action: "completed"})
+		if !strings.Contains(namedWire, `"name":"marshal-label"`) {
+			t.Fatalf("send result JSON omits the label:\n%s", namedWire)
+		}
+		unnamedWire := marshalDelegateSendResultWire(t, sendMessageResult{DelegateID: "dlg_unnamed", Action: "completed"})
+		if strings.Contains(unnamedWire, `"name"`) {
+			t.Fatalf("unnamed send result JSON carries a name field:\n%s", unnamedWire)
+		}
 	})
-	packet := delegatestore.TerminalPacket{
-		Kind:     delegatestore.PacketReported,
-		Metadata: metadata,
-	}
-	var result sendMessageResult
-	populateDelegateSendResult(&result, packet)
-	if result.Name != "populate-label" {
-		t.Fatalf("send result name = %q, want populate-label", result.Name)
-	}
-}
-
-func TestDelegateName_PopulateSendResultOmitsAbsentLabel(t *testing.T) {
-	t.Parallel()
-	metadata, _ := json.Marshal(delegateTerminalPacketMetadata{
-		Task: "task",
-	})
-	packet := delegatestore.TerminalPacket{
-		Kind:     delegatestore.PacketReported,
-		Metadata: metadata,
-	}
-	var result sendMessageResult
-	populateDelegateSendResult(&result, packet)
-	if result.Name != "" {
-		t.Fatalf("unnamed send result name = %q, want empty", result.Name)
-	}
-}
-
-func TestDelegateName_MarshalSendResultCarriesLabel(t *testing.T) {
-	t.Parallel()
-	wire := marshalDelegateSendResultWire(t, sendMessageResult{
-		DelegateID: "dlg_named",
-		Name:       "marshal-label",
-		Action:     "completed",
-	})
-	if !strings.Contains(wire, `"name":"marshal-label"`) {
-		t.Fatalf("send result JSON omits the label:\n%s", wire)
-	}
-}
-
-func TestDelegateName_MarshalSendResultOmitsAbsentLabel(t *testing.T) {
-	t.Parallel()
-	wire := marshalDelegateSendResultWire(t, sendMessageResult{
-		DelegateID: "dlg_unnamed",
-		Action:     "completed",
-	})
-	if strings.Contains(wire, `"name"`) {
-		t.Fatalf("unnamed send result JSON carries a name field:\n%s", wire)
-	}
 }
 
 // TestDelegateName_FullChainSendReplyCarriesLabel drives the full chain:

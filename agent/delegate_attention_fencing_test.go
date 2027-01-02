@@ -41,55 +41,46 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func TestTakeOwedAttentionAdmissionFalse(t *testing.T) {
+func TestDelegateAttentionFencingNilGuards(t *testing.T) {
 	t.Parallel()
-	c := &delegateTreeController{owedAdmission: false}
-	if c.takeOwedAttentionAdmission() {
-		t.Fatalf("expected false when owedAdmission is false")
-	}
-}
-
-func TestTakeOwedAttentionAdmissionTrue(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{owedAdmission: true}
-	if !c.takeOwedAttentionAdmission() {
-		t.Fatalf("expected true when owedAdmission is true")
-	}
-	// Should be consumed
-	if c.owedAdmission {
-		t.Fatalf("expected owedAdmission to be consumed (set to false)")
-	}
-}
-
-func TestOwedAttentionStartsFromTranscriptsNil(t *testing.T) {
-	t.Parallel()
-	var c *delegateTreeController
-	_, err := c.owedAttentionStartsFromTranscripts()
-	if err == nil || err.Error() != "delegate controller is nil" {
-		t.Fatalf("expected nil controller error, got %v", err)
-	}
-}
-
-func TestRepairPermanentlyUnreachableDelegateAttentionNil(t *testing.T) {
-	t.Parallel()
-	var c *delegateTreeController
-	err := repairPermanentlyUnreachableDelegateAttention(c)
-	if err == nil || err.Error() != "delegate controller is nil" {
-		t.Fatalf("expected nil controller error, got %v", err)
-	}
-}
-
-func TestExecuteDelegateAttentionCleanupStabilizeNilRuntime(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{}
-	plan := delegateAttentionCleanupPlan{
-		stabilize: true,
-		runtime:   nil,
-	}
-	err := c.executeDelegateAttentionCleanup(plan)
-	if err == nil || !errors.Is(err, errDelegateDeliveryReceiverUnavailable) {
-		t.Fatalf("expected errDelegateDeliveryReceiverUnavailable, got %v", err)
-	}
+	t.Run("take_owed_admission_false", func(t *testing.T) {
+		t.Parallel()
+		c := &delegateTreeController{owedAdmission: false}
+		if c.takeOwedAttentionAdmission() {
+			t.Fatalf("expected false when owedAdmission is false")
+		}
+	})
+	t.Run("take_owed_admission_true_consumes", func(t *testing.T) {
+		t.Parallel()
+		c := &delegateTreeController{owedAdmission: true}
+		if !c.takeOwedAttentionAdmission() {
+			t.Fatalf("expected true when owedAdmission is true")
+		}
+		if c.owedAdmission {
+			t.Fatalf("expected owedAdmission to be consumed (set to false)")
+		}
+	})
+	t.Run("owed_starts_from_transcripts_nil", func(t *testing.T) {
+		t.Parallel()
+		var c *delegateTreeController
+		if _, err := c.owedAttentionStartsFromTranscripts(); err == nil || err.Error() != "delegate controller is nil" {
+			t.Fatalf("expected nil controller error, got %v", err)
+		}
+	})
+	t.Run("repair_permanently_unreachable_nil", func(t *testing.T) {
+		t.Parallel()
+		var c *delegateTreeController
+		if err := repairPermanentlyUnreachableDelegateAttention(c); err == nil || err.Error() != "delegate controller is nil" {
+			t.Fatalf("expected nil controller error, got %v", err)
+		}
+	})
+	t.Run("execute_cleanup_stabilize_nil_runtime", func(t *testing.T) {
+		t.Parallel()
+		c := &delegateTreeController{}
+		if err := c.executeDelegateAttentionCleanup(delegateAttentionCleanupPlan{stabilize: true}); !errors.Is(err, errDelegateDeliveryReceiverUnavailable) {
+			t.Fatalf("expected errDelegateDeliveryReceiverUnavailable, got %v", err)
+		}
+	})
 }
 
 // A daemon killed between creating a delegate's transcript and writing its
@@ -290,27 +281,25 @@ func TestCovAbortOwedDelegateBootstrap(t *testing.T) {
 	}
 }
 
-func TestCovAdmitOwedDelegateAttentionStarts_NilSession(t *testing.T) {
+func TestAdmitOwedDelegateAttentionStarts_Guards(t *testing.T) {
 	t.Parallel()
-	var s *Session
-	if err := s.admitOwedDelegateAttentionStarts(); err == nil {
-		t.Fatal("nil session should return error")
+	cases := []struct {
+		name    string
+		s       *Session
+		wantErr bool
+	}{
+		{name: "nil_session", s: nil, wantErr: true},
+		{name: "nil_controller", s: &Session{}, wantErr: true},
+		{name: "empty_state_dir", s: &Session{delegateController: &delegateTreeController{}}, wantErr: false},
 	}
-}
-
-func TestCovAdmitOwedDelegateAttentionStarts_NilController(t *testing.T) {
-	t.Parallel()
-	s := &Session{}
-	if err := s.admitOwedDelegateAttentionStarts(); err == nil {
-		t.Fatal("nil controller should return error")
-	}
-}
-
-func TestCovAdmitOwedDelegateAttentionStarts_EmptyStateDir(t *testing.T) {
-	t.Parallel()
-	s := &Session{delegateController: &delegateTreeController{}}
-	if err := s.admitOwedDelegateAttentionStarts(); err != nil {
-		t.Fatalf("empty StateDir should return nil: %v", err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := tc.s.admitOwedDelegateAttentionStarts()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("admitOwedDelegateAttentionStarts() err = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
 	}
 }
 
@@ -3256,23 +3245,15 @@ func TestReconcileEvidenceDecodesAnUnchangedChildTranscriptOnce(t *testing.T) {
 	}
 }
 
-// TestCovArmDelegateAttention_NilSession covers armDelegateAttention nil guard.
-func TestCovArmDelegateAttention_NilSession(t *testing.T) {
+func TestArmDelegateAttention_IncompleteIdentity(t *testing.T) {
 	t.Parallel()
-	var s *Session
-	err := s.armDelegateAttention("")
-	if err == nil || err.Error() != "delegate attention wake identity is incomplete" {
-		t.Fatalf("nil session empty id: %v", err)
-	}
-}
-
-// TestCovArmDelegateAttention_EmptyID covers armDelegateAttention empty ID.
-func TestCovArmDelegateAttention_EmptyID(t *testing.T) {
-	t.Parallel()
-	s := &Session{}
-	err := s.armDelegateAttention("")
-	if err == nil || err.Error() != "delegate attention wake identity is incomplete" {
-		t.Fatalf("empty id: %v", err)
+	for name, s := range map[string]*Session{"nil_session": nil, "empty_id": {}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if err := s.armDelegateAttention(""); err == nil || err.Error() != "delegate attention wake identity is incomplete" {
+				t.Fatalf("%s: %v", name, err)
+			}
+		})
 	}
 }
 
@@ -3283,5 +3264,204 @@ func TestCovIsRootDelegateAttentionReceiver_RootRuntime(t *testing.T) {
 	s.delegateController = &delegateTreeController{rootRuntime: s}
 	if !s.isRootDelegateAttentionReceiver() {
 		t.Fatal("root runtime should return true")
+	}
+}
+
+func TestDelegateControllerSteerPersistsBeforeAcknowledgement(t *testing.T) {
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+	fs := &delegateSteerBarrierFS{Fs: afero.NewMemMapFs()}
+	runtime := attachDelegateSteerRuntime(t, c, "dlg_target", fs)
+	fs.controller = c
+	fs.syncEntered = make(chan struct{})
+	fs.allowSync = make(chan struct{})
+	fs.blockSync = true
+
+	result := make(chan error, 1)
+	go func() {
+		_, err := c.Steer(context.Background(), rootDelegateActor("root-session"), "dlg_target", "persist me")
+		result <- err
+	}()
+	select {
+	case <-fs.syncEntered:
+	case err := <-result:
+		t.Fatalf("Steer returned without reaching transcript fsync: %v", err)
+	}
+	select {
+	case err := <-result:
+		t.Fatalf("Steer returned before transcript fsync: %v", err)
+	default:
+	}
+	close(fs.allowSync)
+	if err := <-result; err != nil {
+		t.Fatalf("Steer: %v", err)
+	}
+	if !fs.controllerWasUnlocked {
+		t.Fatal("controller mutex was held at the transcript durability boundary")
+	}
+	runtime.mu.Lock()
+	defer runtime.mu.Unlock()
+	if len(runtime.history) != 1 || runtime.history[0].Message.Text() != parentMessageAttribution+"persist me" || runtime.history[0].StableTurnID == "" {
+		t.Fatalf("durable steering history = %#v", runtime.history)
+	}
+}
+
+func TestDelegateControllerSteerAppendFailureIsNotAccepted(t *testing.T) {
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+	fs := &transcriptWriteFailFS{Fs: afero.NewMemMapFs()}
+	runtime := attachDelegateSteerRuntime(t, c, "dlg_target", fs)
+	fs.fail = true
+
+	plans, err := c.Steer(context.Background(), rootDelegateActor("root-session"), "dlg_target", "must fail")
+	if !errors.Is(err, errInjectedTranscriptWrite) {
+		t.Fatalf("Steer error = %v, want injected transcript failure", err)
+	}
+	if len(plans.updates) != 0 || len(plans.deliveries) != 0 {
+		t.Fatalf("failed Steer published plans: %#v", plans)
+	}
+	c.mu.Lock()
+	if got := c.live["dlg_target"].pendingSteers; len(got) != 0 {
+		c.mu.Unlock()
+		t.Fatalf("failed Steer was accepted: %#v", got)
+	}
+	c.mu.Unlock()
+	runtime.mu.Lock()
+	defer runtime.mu.Unlock()
+	if len(runtime.history) != 0 {
+		t.Fatalf("failed Steer entered history: %#v", runtime.history)
+	}
+}
+
+func TestDelegateControllerSteerUpdatesActivityWithoutStateRevision(t *testing.T) {
+	c, runtime := newControllerWithSteerRuntime(t)
+	before := c.Snapshot().rows[0]
+
+	plans, err := c.Steer(context.Background(), rootDelegateActor("root-session"), "dlg_target", "activity")
+	if err != nil {
+		t.Fatalf("Steer: %v", err)
+	}
+	if len(plans.updates) != 1 {
+		t.Fatalf("Steer update count = %d, want 1", len(plans.updates))
+	}
+	after := plans.updates[0].rows[0]
+	runtime.mu.Lock()
+	entryAt := runtime.history[0].Timestamp
+	runtime.mu.Unlock()
+	if after.revision != before.revision {
+		t.Fatalf("Steer revision = %d, want unchanged %d", after.revision, before.revision)
+	}
+	if !after.latestActivityAt.Equal(entryAt) || !after.latestActivityAt.After(before.latestActivityAt) {
+		t.Fatalf("Steer activity = %s, entry=%s before=%s", after.latestActivityAt, entryAt, before.latestActivityAt)
+	}
+}
+
+// TestLiveGenerationOwesSteering covers liveGenerationOwesSteering: returns true when any pending steer
+// does not carry across generation.
+func TestLiveGenerationOwesSteering(t *testing.T) {
+	t.Parallel()
+	// No pending steers -> false.
+	live := &delegateLiveState{}
+	if liveGenerationOwesSteering(live) {
+		t.Fatal("no pending steers should return false")
+	}
+	// All steers carry across generation -> false.
+	live.pendingSteers = []delegateSteeringAdmission{
+		{entryID: "e1", carriesAcrossGeneration: true},
+		{entryID: "e2", carriesAcrossGeneration: true},
+	}
+	if liveGenerationOwesSteering(live) {
+		t.Fatal("all carriesAcrossGeneration should return false")
+	}
+	// At least one steer does NOT carry across generation -> true.
+	live.pendingSteers = []delegateSteeringAdmission{
+		{entryID: "e1", carriesAcrossGeneration: true},
+		{entryID: "e2", carriesAcrossGeneration: false},
+	}
+	if !liveGenerationOwesSteering(live) {
+		t.Fatal("one non-carrying steer should return true")
+	}
+	// Single non-carrying steer -> true.
+	live.pendingSteers = []delegateSteeringAdmission{
+		{entryID: "e1", carriesAcrossGeneration: false},
+	}
+	if !liveGenerationOwesSteering(live) {
+		t.Fatal("single non-carrying steer should return true")
+	}
+}
+
+// TestProjectDelegatePendingSteers covers projectDelegatePendingSteers for the main cases: pending steers found
+// in history, pending steers not found, excluded steers skipped.
+func TestProjectDelegatePendingSteers(t *testing.T) {
+	t.Parallel()
+	// Empty history and no pending -> empty projected, empty bound.
+	projected, bound, _ := projectDelegatePendingSteers(nil, nil, nil)
+	if len(projected) != 0 || len(bound) != 0 {
+		t.Fatalf("empty: projected=%d bound=%d", len(projected), len(bound))
+	}
+
+	// History with turns, no pending steers -> all turns projected.
+	history := []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("hello")),
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("hi")),
+	}
+	projected, _, _ = projectDelegatePendingSteers(history, nil, nil)
+	if len(projected) != 2 {
+		t.Fatalf("no pending: projected=%d, want 2", len(projected))
+	}
+
+	// Pending steer found in history -> appended after other turns, bound.
+	steerTurn := schema.NewTurn(schema.TurnSteering, llm.User("steer"))
+	steerTurn.StableTurnID = "turn_steer_1"
+	history = []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("hello")),
+		steerTurn,
+	}
+	pending := []delegateSteeringAdmission{{entryID: "turn_steer_1"}}
+	projected, bound, removedAt := projectDelegatePendingSteers(history, pending, nil)
+	// The steer should be removed from its position and appended at the end.
+	if len(projected) != 2 {
+		t.Fatalf("found: projected=%d, want 2", len(projected))
+	}
+	if projected[0].Kind != schema.TurnUserInput {
+		t.Fatal("first should be user input")
+	}
+	if projected[1].Kind != schema.TurnSteering {
+		t.Fatal("second should be the steering turn")
+	}
+	if _, ok := bound["turn_steer_1"]; !ok {
+		t.Fatal("bound should contain turn_steer_1")
+	}
+	if len(removedAt) != 1 || removedAt[0] != 1 {
+		t.Fatalf("found: removedAt=%v, want [1]: lifting the steer shifts the turns after it", removedAt)
+	}
+
+	// Pending steer NOT found in history -> not projected, not bound.
+	history = []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("hello")),
+	}
+	pending = []delegateSteeringAdmission{{entryID: "turn_missing"}}
+	projected, bound, _ = projectDelegatePendingSteers(history, pending, nil)
+	if len(projected) != 1 {
+		t.Fatalf("not found: projected=%d, want 1", len(projected))
+	}
+	if len(bound) != 0 {
+		t.Fatalf("not found: bound=%d, want 0", len(bound))
+	}
+
+	// Excluded steering turn -> skipped from history.
+	excludedSteer := schema.NewTurn(schema.TurnSteering, llm.User("excluded"))
+	excludedSteer.StableTurnID = "turn_excluded"
+	history = []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("hello")),
+		excludedSteer,
+	}
+	projected, _, droppedAt := projectDelegatePendingSteers(history, nil, map[string]struct{}{"turn_excluded": {}})
+	if len(projected) != 1 {
+		t.Fatalf("excluded: projected=%d, want 1", len(projected))
+	}
+	if projected[0].Kind != schema.TurnUserInput {
+		t.Fatal("excluded steer should be removed from projection")
+	}
+	if len(droppedAt) != 1 || droppedAt[0] != 1 {
+		t.Fatalf("excluded: droppedAt=%v, want [1]", droppedAt)
 	}
 }

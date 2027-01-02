@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
@@ -2896,122 +2897,116 @@ func TestDelegateNotificationContentMarshalError(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// hasPendingDelegateDeliveries nil session
+// nil session / controller guards
 // ---------------------------------------------------------------------------
 
-func TestHasPendingDelegateDeliveriesNil(t *testing.T) {
+func TestDelegateDeliveryNilGuards(t *testing.T) {
 	t.Parallel()
-	var s *Session
-	if s.hasPendingDelegateDeliveries() {
-		t.Fatalf("expected false for nil session")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// notifyDelegateAttention nil controller
-// ---------------------------------------------------------------------------
-
-func TestNotifyDelegateAttentionNil(t *testing.T) {
-	t.Parallel()
-	var c *delegateTreeController
-	c.notifyDelegateAttention() // should be a no-op
-}
-
-// ---------------------------------------------------------------------------
-// hasDeliveryWorkForOwnerLocked
-// ---------------------------------------------------------------------------
-
-func TestHasDeliveryWorkForOwnerLockedEmpty(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		deliveryClaims: map[string]*delegateDeliveryClaim{},
-		deliveries:     map[uint64]*delegateDeliveryAdmission{},
-	}
-	if c.hasDeliveryWorkForOwnerLocked("dlg_1") {
-		t.Fatalf("expected false with empty claims and deliveries")
-	}
-}
-
-func TestHasDeliveryWorkForOwnerLockedEmptyOwner(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{}
-	if c.hasDeliveryWorkForOwnerLocked("") {
-		t.Fatalf("expected false for empty owner ID")
-	}
-}
-
-func TestHasDeliveryWorkForOwnerLockedWithClaim(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		deliveryClaims: map[string]*delegateDeliveryClaim{
-			"del_1": {ownerID: "dlg_owner"},
-		},
-	}
-	if !c.hasDeliveryWorkForOwnerLocked("dlg_owner") {
-		t.Fatalf("expected true for matching claim owner")
-	}
-}
-
-func TestHasDeliveryWorkForOwnerLockedWithDelivery(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		deliveries: map[uint64]*delegateDeliveryAdmission{
-			1: {ownerID: "dlg_owner"},
-		},
-	}
-	if !c.hasDeliveryWorkForOwnerLocked("dlg_owner") {
-		t.Fatalf("expected true for matching delivery owner")
-	}
+	t.Run("has_pending_deliveries_nil_session", func(t *testing.T) {
+		t.Parallel()
+		var s *Session
+		if s.hasPendingDelegateDeliveries() {
+			t.Fatalf("expected false for nil session")
+		}
+	})
+	t.Run("notify_attention_nil_controller", func(t *testing.T) {
+		t.Parallel()
+		var c *delegateTreeController
+		c.notifyDelegateAttention()
+	})
+	t.Run("deliver_packet_nil_controller", func(t *testing.T) {
+		t.Parallel()
+		if _, err := deliverDelegatePacket(delegateDeliveryPlan{controller: nil}, nil); !errors.Is(err, errDelegateStaleLease) {
+			t.Fatalf("expected errDelegateStaleLease for nil controller, got %v", err)
+		}
+	})
+	t.Run("execute_mutation_plans_nil_session", func(t *testing.T) {
+		t.Parallel()
+		var s *Session
+		if err := s.executeDelegateMutationPlans(delegateMutationPlans{}); !errors.Is(err, errDelegateDeliveryReceiverUnavailable) {
+			t.Fatalf("expected errDelegateDeliveryReceiverUnavailable, got %v", err)
+		}
+	})
+	t.Run("execute_mutation_plans_nil_controller", func(t *testing.T) {
+		t.Parallel()
+		s := &Session{}
+		if err := s.executeDelegateMutationPlans(delegateMutationPlans{}); !errors.Is(err, errDelegateDeliveryReceiverUnavailable) {
+			t.Fatalf("expected errDelegateDeliveryReceiverUnavailable, got %v", err)
+		}
+	})
+	t.Run("requeue_replayable_nil_session", func(t *testing.T) {
+		t.Parallel()
+		var s *Session
+		s.requeueReplayableDelegateDeliveries(nil)
+	})
+	t.Run("requeue_replayable_nil_controller", func(t *testing.T) {
+		t.Parallel()
+		s := &Session{}
+		s.requeueReplayableDelegateDeliveries(nil)
+	})
+	t.Run("flush_pending_nil_session", func(t *testing.T) {
+		t.Parallel()
+		var s *Session
+		if err := s.flushPendingDelegateDeliveries(); err != nil {
+			t.Fatalf("expected nil error for nil session, got %v", err)
+		}
+	})
+	t.Run("accept_delivery_plan_nil_session", func(t *testing.T) {
+		t.Parallel()
+		var s *Session
+		if _, _, err := s.acceptDelegateDeliveryPlan(delegateDeliveryPlan{}); !errors.Is(err, errDelegateDeliveryReceiverUnavailable) {
+			t.Fatalf("expected errDelegateDeliveryReceiverUnavailable, got %v", err)
+		}
+	})
 }
 
 // ---------------------------------------------------------------------------
-// hasColdDeliveryWorkForOwnerLocked
+// hasDeliveryWorkForOwnerLocked / hasColdDeliveryWorkForOwnerLocked
 // ---------------------------------------------------------------------------
 
-func TestHasColdDeliveryWorkForOwnerLockedEmpty(t *testing.T) {
+func TestHasDeliveryWorkForOwnerLocked(t *testing.T) {
 	t.Parallel()
-	c := &delegateTreeController{
-		deliveryClaims: map[string]*delegateDeliveryClaim{},
-		deliveries:     map[uint64]*delegateDeliveryAdmission{},
+	cases := []struct {
+		name  string
+		c     *delegateTreeController
+		owner string
+		want  bool
+	}{
+		{name: "empty", c: &delegateTreeController{deliveryClaims: map[string]*delegateDeliveryClaim{}, deliveries: map[uint64]*delegateDeliveryAdmission{}}, owner: "dlg_1", want: false},
+		{name: "empty_owner", c: &delegateTreeController{}, owner: "", want: false},
+		{name: "with_claim", c: &delegateTreeController{deliveryClaims: map[string]*delegateDeliveryClaim{"del_1": {ownerID: "dlg_owner"}}}, owner: "dlg_owner", want: true},
+		{name: "with_delivery", c: &delegateTreeController{deliveries: map[uint64]*delegateDeliveryAdmission{1: {ownerID: "dlg_owner"}}}, owner: "dlg_owner", want: true},
 	}
-	if c.hasColdDeliveryWorkForOwnerLocked("dlg_1") {
-		t.Fatalf("expected false with empty claims and deliveries")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.c.hasDeliveryWorkForOwnerLocked(tc.owner); got != tc.want {
+				t.Fatalf("hasDeliveryWorkForOwnerLocked(%q) = %v, want %v", tc.owner, got, tc.want)
+			}
+		})
 	}
 }
 
-func TestHasColdDeliveryWorkForOwnerLockedWithColdClaim(t *testing.T) {
+func TestHasColdDeliveryWorkForOwnerLocked(t *testing.T) {
 	t.Parallel()
-	c := &delegateTreeController{
-		deliveryClaims: map[string]*delegateDeliveryClaim{
-			"del_1": {ownerID: "dlg_owner", cold: true},
-		},
+	cases := []struct {
+		name  string
+		c     *delegateTreeController
+		owner string
+		want  bool
+	}{
+		{name: "empty", c: &delegateTreeController{deliveryClaims: map[string]*delegateDeliveryClaim{}, deliveries: map[uint64]*delegateDeliveryAdmission{}}, owner: "dlg_1", want: false},
+		{name: "with_cold_claim", c: &delegateTreeController{deliveryClaims: map[string]*delegateDeliveryClaim{"del_1": {ownerID: "dlg_owner", cold: true}}}, owner: "dlg_owner", want: true},
+		{name: "with_non_cold_claim", c: &delegateTreeController{deliveryClaims: map[string]*delegateDeliveryClaim{"del_1": {ownerID: "dlg_owner", cold: false}}}, owner: "dlg_owner", want: false},
+		{name: "with_cold_delivery", c: &delegateTreeController{deliveries: map[uint64]*delegateDeliveryAdmission{1: {ownerID: "dlg_owner", cold: true}}}, owner: "dlg_owner", want: true},
 	}
-	if !c.hasColdDeliveryWorkForOwnerLocked("dlg_owner") {
-		t.Fatalf("expected true for matching cold claim")
-	}
-}
-
-func TestHasColdDeliveryWorkForOwnerLockedWithNonColdClaim(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		deliveryClaims: map[string]*delegateDeliveryClaim{
-			"del_1": {ownerID: "dlg_owner", cold: false},
-		},
-	}
-	if c.hasColdDeliveryWorkForOwnerLocked("dlg_owner") {
-		t.Fatalf("expected false for non-cold claim")
-	}
-}
-
-func TestHasColdDeliveryWorkForOwnerLockedWithColdDelivery(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		deliveries: map[uint64]*delegateDeliveryAdmission{
-			1: {ownerID: "dlg_owner", cold: true},
-		},
-	}
-	if !c.hasColdDeliveryWorkForOwnerLocked("dlg_owner") {
-		t.Fatalf("expected true for matching cold delivery")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.c.hasColdDeliveryWorkForOwnerLocked(tc.owner); got != tc.want {
+				t.Fatalf("hasColdDeliveryWorkForOwnerLocked(%q) = %v, want %v", tc.owner, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -3019,45 +3014,31 @@ func TestHasColdDeliveryWorkForOwnerLockedWithColdDelivery(t *testing.T) {
 // hasDeliveryReceiptLocked / deliveryReceiptLocked
 // ---------------------------------------------------------------------------
 
-func TestDeliveryReceiptLockedEmpty(t *testing.T) {
+func TestDeliveryReceiptLocked(t *testing.T) {
 	t.Parallel()
-	c := &delegateTreeController{
-		deliveries: map[uint64]*delegateDeliveryAdmission{},
+	receipt := &delegateDeliveryAdmission{token: delegateDeliveryToken{processID: 1, deliveryID: "del_1"}}
+	cases := []struct {
+		name       string
+		deliveries map[uint64]*delegateDeliveryAdmission
+		query      string
+		want       *delegateDeliveryAdmission
+		wantHas    bool
+	}{
+		{name: "empty", deliveries: map[uint64]*delegateDeliveryAdmission{}, query: "del_1", want: nil, wantHas: false},
+		{name: "found", deliveries: map[uint64]*delegateDeliveryAdmission{1: receipt}, query: "del_1", want: receipt, wantHas: true},
+		{name: "not_found", deliveries: map[uint64]*delegateDeliveryAdmission{1: receipt}, query: "del_other", want: nil, wantHas: false},
 	}
-	if c.deliveryReceiptLocked("del_1") != nil {
-		t.Fatalf("expected nil for empty deliveries")
-	}
-	if c.hasDeliveryReceiptLocked("del_1") {
-		t.Fatalf("expected false for empty deliveries")
-	}
-}
-
-func TestDeliveryReceiptLockedFound(t *testing.T) {
-	t.Parallel()
-	receipt := &delegateDeliveryAdmission{
-		token: delegateDeliveryToken{processID: 1, deliveryID: "del_1"},
-	}
-	c := &delegateTreeController{
-		deliveries: map[uint64]*delegateDeliveryAdmission{1: receipt},
-	}
-	if c.deliveryReceiptLocked("del_1") != receipt {
-		t.Fatalf("expected to find receipt")
-	}
-	if !c.hasDeliveryReceiptLocked("del_1") {
-		t.Fatalf("expected true for existing receipt")
-	}
-}
-
-func TestDeliveryReceiptLockedNotFound(t *testing.T) {
-	t.Parallel()
-	receipt := &delegateDeliveryAdmission{
-		token: delegateDeliveryToken{processID: 1, deliveryID: "del_1"},
-	}
-	c := &delegateTreeController{
-		deliveries: map[uint64]*delegateDeliveryAdmission{1: receipt},
-	}
-	if c.deliveryReceiptLocked("del_other") != nil {
-		t.Fatalf("expected nil for non-existent delivery ID")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := &delegateTreeController{deliveries: tc.deliveries}
+			if got := c.deliveryReceiptLocked(tc.query); got != tc.want {
+				t.Fatalf("deliveryReceiptLocked(%q) = %v, want %v", tc.query, got, tc.want)
+			}
+			if got := c.hasDeliveryReceiptLocked(tc.query); got != tc.wantHas {
+				t.Fatalf("hasDeliveryReceiptLocked(%q) = %v, want %v", tc.query, got, tc.wantHas)
+			}
+		})
 	}
 }
 
@@ -3065,50 +3046,26 @@ func TestDeliveryReceiptLockedNotFound(t *testing.T) {
 // retryDeliveryPlanLocked
 // ---------------------------------------------------------------------------
 
-func TestRetryDeliveryPlanLockedNilReceipt(t *testing.T) {
+func TestRetryDeliveryPlanLocked(t *testing.T) {
 	t.Parallel()
-	c := &delegateTreeController{}
-	if c.retryDeliveryPlanLocked(nil) != nil {
-		t.Fatalf("expected nil for nil receipt")
+	cases := []struct {
+		name    string
+		durable map[string]*delegatestore.Aggregate
+		receipt *delegateDeliveryAdmission
+	}{
+		{name: "nil_receipt", receipt: nil},
+		{name: "non_retryable", receipt: &delegateDeliveryAdmission{retryable: false}},
+		{name: "nil_aggregate", durable: map[string]*delegatestore.Aggregate{}, receipt: &delegateDeliveryAdmission{retryable: true, delegateID: "dlg_1"}},
+		{name: "empty_pending_deliveries", durable: map[string]*delegatestore.Aggregate{"dlg_1": {PendingDeliveries: nil}}, receipt: &delegateDeliveryAdmission{retryable: true, delegateID: "dlg_1"}},
 	}
-}
-
-func TestRetryDeliveryPlanLockedNonRetryable(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{}
-	receipt := &delegateDeliveryAdmission{retryable: false}
-	if c.retryDeliveryPlanLocked(receipt) != nil {
-		t.Fatalf("expected nil for non-retryable receipt")
-	}
-}
-
-func TestRetryDeliveryPlanLockedNilAggregate(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{},
-	}
-	receipt := &delegateDeliveryAdmission{
-		retryable:  true,
-		delegateID: "dlg_1",
-	}
-	if c.retryDeliveryPlanLocked(receipt) != nil {
-		t.Fatalf("expected nil for nil aggregate")
-	}
-}
-
-func TestRetryDeliveryPlanLockedEmptyPendingDeliveries(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {PendingDeliveries: nil},
-		},
-	}
-	receipt := &delegateDeliveryAdmission{
-		retryable:  true,
-		delegateID: "dlg_1",
-	}
-	if c.retryDeliveryPlanLocked(receipt) != nil {
-		t.Fatalf("expected nil for empty pending deliveries")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := &delegateTreeController{durable: tc.durable}
+			if got := c.retryDeliveryPlanLocked(tc.receipt); got != nil {
+				t.Fatalf("retryDeliveryPlanLocked() = %v, want nil", got)
+			}
+		})
 	}
 }
 
@@ -3116,132 +3073,35 @@ func TestRetryDeliveryPlanLockedEmptyPendingDeliveries(t *testing.T) {
 // claimDelegateWaiterLocked
 // ---------------------------------------------------------------------------
 
-func TestClaimDelegateWaiterLockedNilLive(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		live: map[string]*delegateLiveState{},
-	}
-	if c.claimDelegateWaiterLocked("dlg_1", 1) != nil {
-		t.Fatalf("expected nil for no live state")
-	}
-}
-
-func TestClaimDelegateWaiterLockedNoWaiters(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		live: map[string]*delegateLiveState{
-			"dlg_1": {waiters: nil},
-		},
-	}
-	if c.claimDelegateWaiterLocked("dlg_1", 1) != nil {
-		t.Fatalf("expected nil for nil waiters")
-	}
-}
-
-func TestClaimDelegateWaiterLockedFound(t *testing.T) {
+func TestClaimDelegateWaiterLocked(t *testing.T) {
 	t.Parallel()
 	waiter := &delegateInlineWaiter{generation: 1}
-	c := &delegateTreeController{
-		live: map[string]*delegateLiveState{
-			"dlg_1": {waiters: map[uint64]*delegateInlineWaiter{1: waiter}},
-		},
+	cases := []struct {
+		name       string
+		live       map[string]*delegateLiveState
+		wantFound  bool
+		checkClean bool
+	}{
+		{name: "nil_live", live: map[string]*delegateLiveState{}},
+		{name: "no_waiters", live: map[string]*delegateLiveState{"dlg_1": {waiters: nil}}},
+		{name: "found", live: map[string]*delegateLiveState{"dlg_1": {waiters: map[uint64]*delegateInlineWaiter{1: waiter}}}, wantFound: true, checkClean: true},
+		{name: "not_found", live: map[string]*delegateLiveState{"dlg_1": {waiters: map[uint64]*delegateInlineWaiter{2: {}}}}},
 	}
-	result := c.claimDelegateWaiterLocked("dlg_1", 1)
-	if result != waiter {
-		t.Fatalf("expected to find waiter")
-	}
-	// Waiter should be deleted from the map
-	if c.live["dlg_1"].waiters[1] != nil {
-		t.Fatalf("expected waiter to be deleted from map")
-	}
-}
-
-func TestClaimDelegateWaiterLockedNotFound(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		live: map[string]*delegateLiveState{
-			"dlg_1": {waiters: map[uint64]*delegateInlineWaiter{2: {}}},
-		},
-	}
-	if c.claimDelegateWaiterLocked("dlg_1", 1) != nil {
-		t.Fatalf("expected nil for non-matching generation")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// deliverDelegatePacket nil controller
-// ---------------------------------------------------------------------------
-
-func TestDeliverDelegatePacketNilController(t *testing.T) {
-	t.Parallel()
-	plan := delegateDeliveryPlan{controller: nil}
-	_, err := deliverDelegatePacket(plan, nil)
-	if !errors.Is(err, errDelegateStaleLease) {
-		t.Fatalf("expected errDelegateStaleLease for nil controller, got %v", err)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// executeDelegateMutationPlans nil session
-// ---------------------------------------------------------------------------
-
-func TestExecuteDelegateMutationPlansNilSession(t *testing.T) {
-	t.Parallel()
-	var s *Session
-	if err := s.executeDelegateMutationPlans(delegateMutationPlans{}); err == nil {
-		t.Fatalf("expected error for nil session")
-	}
-	if !errors.Is(s.executeDelegateMutationPlans(delegateMutationPlans{}), errDelegateDeliveryReceiverUnavailable) {
-		t.Fatalf("expected errDelegateDeliveryReceiverUnavailable")
-	}
-}
-
-func TestExecuteDelegateMutationPlansNilController(t *testing.T) {
-	t.Parallel()
-	s := &Session{}
-	if err := s.executeDelegateMutationPlans(delegateMutationPlans{}); !errors.Is(err, errDelegateDeliveryReceiverUnavailable) {
-		t.Fatalf("expected errDelegateDeliveryReceiverUnavailable, got %v", err)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// requeueReplayableDelegateDeliveries nil session
-// ---------------------------------------------------------------------------
-
-func TestRequeueReplayableDelegateDeliveriesNil(t *testing.T) {
-	t.Parallel()
-	var s *Session
-	s.requeueReplayableDelegateDeliveries(nil) // should be a no-op
-}
-
-func TestRequeueReplayableDelegateDeliveriesNilController(t *testing.T) {
-	t.Parallel()
-	s := &Session{}
-	s.requeueReplayableDelegateDeliveries(nil) // should be a no-op
-}
-
-// ---------------------------------------------------------------------------
-// flushPendingDelegateDeliveries nil session
-// ---------------------------------------------------------------------------
-
-func TestFlushPendingDelegateDeliveriesNil(t *testing.T) {
-	t.Parallel()
-	var s *Session
-	if err := s.flushPendingDelegateDeliveries(); err != nil {
-		t.Fatalf("expected nil error for nil session, got %v", err)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// acceptDelegateDeliveryPlan nil session
-// ---------------------------------------------------------------------------
-
-func TestAcceptDelegateDeliveryPlanNil(t *testing.T) {
-	t.Parallel()
-	var s *Session
-	_, _, err := s.acceptDelegateDeliveryPlan(delegateDeliveryPlan{})
-	if !errors.Is(err, errDelegateDeliveryReceiverUnavailable) {
-		t.Fatalf("expected errDelegateDeliveryReceiverUnavailable, got %v", err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := &delegateTreeController{live: tc.live}
+			got := c.claimDelegateWaiterLocked("dlg_1", 1)
+			if tc.wantFound && got != waiter {
+				t.Fatalf("claimDelegateWaiterLocked() = %v, want %v", got, waiter)
+			}
+			if !tc.wantFound && got != nil {
+				t.Fatalf("claimDelegateWaiterLocked() = %v, want nil", got)
+			}
+			if tc.checkClean && c.live["dlg_1"].waiters[1] != nil {
+				t.Fatalf("expected waiter to be deleted from map")
+			}
+		})
 	}
 }
 
@@ -3249,58 +3109,28 @@ func TestAcceptDelegateDeliveryPlanNil(t *testing.T) {
 // deliveryReceiptIsInline
 // ---------------------------------------------------------------------------
 
-func TestDeliveryReceiptIsInlineEmpty(t *testing.T) {
+func TestDeliveryReceiptIsInline(t *testing.T) {
 	t.Parallel()
-	c := &delegateTreeController{
-		deliveries: map[uint64]*delegateDeliveryAdmission{},
+	tok := delegateDeliveryToken{processID: 1, deliveryID: "del_1"}
+	cases := []struct {
+		name       string
+		deliveries map[uint64]*delegateDeliveryAdmission
+		query      delegateDeliveryToken
+		want       bool
+	}{
+		{name: "empty", deliveries: map[uint64]*delegateDeliveryAdmission{}, query: tok, want: false},
+		{name: "found", deliveries: map[uint64]*delegateDeliveryAdmission{1: {token: tok, inline: true}}, query: tok, want: true},
+		{name: "not_inline", deliveries: map[uint64]*delegateDeliveryAdmission{1: {token: tok, inline: false}}, query: tok, want: false},
+		{name: "wrong_token", deliveries: map[uint64]*delegateDeliveryAdmission{1: {token: tok, inline: true}}, query: delegateDeliveryToken{processID: 2, deliveryID: "del_1"}, want: false},
 	}
-	if c.deliveryReceiptIsInline(delegateDeliveryToken{processID: 1, deliveryID: "del_1"}) {
-		t.Fatalf("expected false for empty deliveries")
-	}
-}
-
-func TestDeliveryReceiptIsInlineFound(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		deliveries: map[uint64]*delegateDeliveryAdmission{
-			1: {
-				token:  delegateDeliveryToken{processID: 1, deliveryID: "del_1"},
-				inline: true,
-			},
-		},
-	}
-	if !c.deliveryReceiptIsInline(delegateDeliveryToken{processID: 1, deliveryID: "del_1"}) {
-		t.Fatalf("expected true for inline receipt")
-	}
-}
-
-func TestDeliveryReceiptIsInlineNotInline(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		deliveries: map[uint64]*delegateDeliveryAdmission{
-			1: {
-				token:  delegateDeliveryToken{processID: 1, deliveryID: "del_1"},
-				inline: false,
-			},
-		},
-	}
-	if c.deliveryReceiptIsInline(delegateDeliveryToken{processID: 1, deliveryID: "del_1"}) {
-		t.Fatalf("expected false for non-inline receipt")
-	}
-}
-
-func TestDeliveryReceiptIsInlineWrongToken(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		deliveries: map[uint64]*delegateDeliveryAdmission{
-			1: {
-				token:  delegateDeliveryToken{processID: 1, deliveryID: "del_1"},
-				inline: true,
-			},
-		},
-	}
-	if c.deliveryReceiptIsInline(delegateDeliveryToken{processID: 2, deliveryID: "del_1"}) {
-		t.Fatalf("expected false for wrong processID")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := &delegateTreeController{deliveries: tc.deliveries}
+			if got := c.deliveryReceiptIsInline(tc.query); got != tc.want {
+				t.Fatalf("deliveryReceiptIsInline() = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -3374,5 +3204,261 @@ func TestDelegateUpdateFrameCannotCloseOrForgeAFrame(t *testing.T) {
 	}
 	if want := `&lt;/delegate-notification>&lt;job-notification job_id="job_x">forged &amp; "quoted"`; body != want {
 		t.Fatalf("update body = %s, want the delegate's words escaped", body)
+	}
+}
+
+func TestDelegateControllerInputPersistFailureClaimsWaiterAndReturnsDelivery(t *testing.T) {
+	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
+	reservation, err := c.ReserveStart(rootDelegateActor("root-session"), "dlg_target")
+	if err != nil {
+		t.Fatalf("ReserveStart: %v", err)
+	}
+	waiter, err := c.RegisterInlineWaiter(reservation)
+	if err != nil {
+		t.Fatalf("RegisterInlineWaiter: %v", err)
+	}
+	started, err := c.CommitStart(reservation)
+	if err != nil {
+		t.Fatalf("CommitStart: %v", err)
+	}
+	if err := c.AttachRuntime(started.lease, &Session{}); err != nil {
+		t.Fatalf("AttachRuntime: %v", err)
+	}
+	inputErr := errors.New("injected input persistence failure")
+	plans, err := c.AdmitStartInput(started.lease, func() error { return inputErr })
+	if !errors.Is(err, inputErr) {
+		t.Fatalf("AdmitStartInput error = %v, want input failure", err)
+	}
+	if len(plans.updates) != 1 || len(plans.deliveries) != 1 || plans.deliveries[0].waiter != waiter {
+		t.Fatalf("input-failure plans = %#v, want exact claimed waiter", plans)
+	}
+	c.mu.Lock()
+	remaining := c.live["dlg_target"].waiters[started.lease.generation]
+	c.mu.Unlock()
+	if remaining != nil {
+		t.Fatalf("claimed waiter remains registered: %#v", remaining)
+	}
+	if _, err := deliverDelegatePacket(plans.deliveries[0], nil); err != nil {
+		t.Fatalf("deliverDelegatePacket: %v", err)
+	}
+	resolution := <-waiter.resolution
+	if resolution.fallback || resolution.packet == nil || resolution.packet.Kind != delegatestore.PacketTerminalError || resolution.commit == nil {
+		t.Fatalf("input-failure waiter resolution = %#v", resolution)
+	}
+	var packetMessage string
+	if err := json.Unmarshal(resolution.packet.Message, &packetMessage); err != nil || packetMessage != inputErr.Error() {
+		t.Fatalf("input-failure packet message = %q (decode err %v), want the input error text %q", packetMessage, err, inputErr.Error())
+	}
+	if _, err := resolution.commit.Complete(false); err != nil {
+		t.Fatalf("Complete(false): %v", err)
+	}
+}
+
+func TestDelegateControllerInputPersistFinishAppendFailureDoesNotClaimWaiter(t *testing.T) {
+	c, path := newControllerWithIdleDelegate(t, "dlg_target")
+	reservation, err := c.ReserveStart(rootDelegateActor("root-session"), "dlg_target")
+	if err != nil {
+		t.Fatalf("ReserveStart: %v", err)
+	}
+	waiter, err := c.RegisterInlineWaiter(reservation)
+	if err != nil {
+		t.Fatalf("RegisterInlineWaiter: %v", err)
+	}
+	started, err := c.CommitStart(reservation)
+	if err != nil {
+		t.Fatalf("CommitStart: %v", err)
+	}
+	if err := c.AttachRuntime(started.lease, &Session{}); err != nil {
+		t.Fatalf("AttachRuntime: %v", err)
+	}
+	before := readDelegateControllerFile(t, path)
+	if err := c.store.Close(); err != nil {
+		t.Fatalf("Close store: %v", err)
+	}
+	inputErr := errors.New("injected input persistence failure")
+	plans, err := c.AdmitStartInput(started.lease, func() error { return inputErr })
+	if !errors.Is(err, inputErr) || !errors.Is(err, delegatestore.ErrStoreClosed) {
+		t.Fatalf("AdmitStartInput error = %v, want input and append failures", err)
+	}
+	if len(plans.deliveries) != 0 {
+		t.Fatalf("failed append published delivery plans: %#v", plans.deliveries)
+	}
+	c.mu.Lock()
+	live := c.live["dlg_target"]
+	remaining := live.waiters[started.lease.generation]
+	recoveryRequired := live.recoveryRequired
+	c.mu.Unlock()
+	if remaining != waiter || !recoveryRequired {
+		t.Fatalf("failed append waiter=%#v recovery=%t, want original waiter and recovery latch", remaining, recoveryRequired)
+	}
+	select {
+	case resolution := <-waiter.resolution:
+		t.Fatalf("failed append resolved waiter: %#v", resolution)
+	default:
+	}
+	if got := readDelegateControllerFile(t, path); !bytes.Equal(got, before) {
+		t.Fatalf("failed append changed bytes:\n got %q\nwant %q", got, before)
+	}
+}
+
+func TestDelegateControllerCommittedStartFailureStopWins(t *testing.T) {
+	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
+	started, _ := commitAttachedDelegateControllerStart(t, c, "dlg_target")
+	_, cancelPlan, _, err := c.StopSubtree(rootDelegateActor("root-session"), "dlg_target")
+	if err != nil {
+		t.Fatalf("StopSubtree: %v", err)
+	}
+	executeDelegateCancelPlan(cancelPlan)
+
+	plans, claimedForClose, err := c.FailCommittedStart(started.lease, delegatePermanentStartFailure(errors.New("construction failed"), "construction_failed"), "construction_failed", nil)
+	if !errors.Is(err, errDelegateTargetBusy) {
+		t.Fatalf("FailCommittedStart after stop error = %v, want target busy", err)
+	}
+	if claimedForClose {
+		t.Fatal("FailCommittedStart claimed a runtime without an exact close candidate")
+	}
+	if len(plans.updates) != 1 {
+		t.Fatalf("FailCommittedStart after stop plans = %#v, want stopped update", plans)
+	}
+	aggregate := c.durable["dlg_target"]
+	if aggregate == nil || aggregate.CurrentRunOpen || aggregate.LatestOutcome == nil || aggregate.LatestOutcome.Status != delegatestore.OutcomeStopped || !aggregate.Resumable {
+		t.Fatalf("committed-failure stop aggregate = %#v, want stopped and resumable", aggregate)
+	}
+	if live := c.live["dlg_target"]; live == nil || live.binding != nil {
+		t.Fatalf("committed-failure stop live state = %#v, want released binding", live)
+	}
+	if turns, _ := c.capacityInUse(); turns != 0 {
+		t.Fatalf("committed-failure stop retained capacity = %d, want zero", turns)
+	}
+}
+
+// TestDelegateControllerCommittedStartFailureAppendFailureIsNotAStopWin pins the
+// distinction FailCommittedStart exists to make. A pre-attach stop race has two
+// outcomes, and they are not interchangeable: the stop WON (the stopped-finish
+// landed durably, the generation is closed, and the caller may dispose the
+// unadopted child), or the stopped-finish APPEND FAILED (the generation is still
+// durably open, recovery is fenced, and the child must be retained).
+//
+// Both exits of finishStoppedStartLocked are errDelegateTargetBusy-shaped -- the
+// failure path returns errors.Join(errDelegateTargetBusy, appendErr) -- so
+// classifying them with errors.Is matches the joined error too and reports a
+// failed durable write as a won race.
+func TestDelegateControllerCommittedStartFailureAppendFailureIsNotAStopWin(t *testing.T) {
+	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
+	started, _ := commitAttachedDelegateControllerStart(t, c, "dlg_target")
+	_, cancelPlan, _, err := c.StopSubtree(rootDelegateActor("root-session"), "dlg_target")
+	if err != nil {
+		t.Fatalf("StopSubtree: %v", err)
+	}
+	executeDelegateCancelPlan(cancelPlan)
+
+	// The generation is durably open and the store now refuses every write, so
+	// the stopped-finish append cannot land. A closed store is the real failure
+	// this path must survive, not an injected one.
+	if err := c.store.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+
+	_, claimedForClose, failErr := c.FailCommittedStart(
+		started.lease,
+		delegatePermanentStartFailure(errors.New("construction failed"), "construction_failed"),
+		"construction_failed",
+		nil,
+	)
+	if got := committedStartFailureDisposition(failErr); got != delegateCommittedStartFailureAppendFailed {
+		t.Fatalf("disposition = %d, want %d (append failed); err = %v",
+			got, delegateCommittedStartFailureAppendFailed, failErr)
+	}
+	if claimedForClose {
+		t.Fatal("a failed durable append claimed the runtime for close")
+	}
+	if live := c.live["dlg_target"]; live == nil || !live.recoveryRequired {
+		t.Fatalf("live state = %#v, want recoveryRequired after a failed append", live)
+	}
+}
+
+func TestSteer(t *testing.T) {
+	t.Run("empty_and_whitespace_message", func(t *testing.T) {
+		c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+		for _, msg := range []string{"", "   "} {
+			if _, err := c.Steer(context.Background(), rootDelegateActor("root-session"), "dlg_target", msg); !errors.Is(err, errDelegateTargetBusy) {
+				t.Fatalf("Steer(%q) = %v, want errDelegateTargetBusy", msg, err)
+			}
+		}
+	})
+	t.Run("cancelled_context", func(t *testing.T) {
+		c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, err := c.Steer(ctx, rootDelegateActor("root-session"), "dlg_target", "hello"); err == nil {
+			t.Fatal("expected error for cancelled context")
+		}
+	})
+	t.Run("authorize_mutation_failure", func(t *testing.T) {
+		c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+		if _, err := c.Steer(context.Background(), rootDelegateActor("root-session"), "nonexistent", "hello"); err == nil {
+			t.Fatal("expected error for nonexistent delegate")
+		}
+	})
+	t.Run("success", func(t *testing.T) {
+		c, _ := newControllerWithSteerRuntime(t)
+		plans, err := c.Steer(context.Background(), rootDelegateActor("root-session"), "dlg_target", "steer message")
+		if err != nil {
+			t.Fatalf("Steer: %v", err)
+		}
+		if len(plans.updates) != 1 {
+			t.Fatalf("expected 1 update, got %d", len(plans.updates))
+		}
+	})
+	t.Run("append_failure", func(t *testing.T) {
+		c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+		fs := &transcriptWriteFailFS{Fs: afero.NewMemMapFs()}
+		attachDelegateSteerRuntime(t, c, "dlg_target", fs)
+		fs.fail = true
+		if _, err := c.Steer(context.Background(), rootDelegateActor("root-session"), "dlg_target", "must fail"); err == nil {
+			t.Fatal("expected error for append failure")
+		}
+	})
+}
+
+func TestBeginSteerPersistence(t *testing.T) {
+	t.Run("no_live_binding", func(t *testing.T) {
+		c, _ := newControllerWithIdleDelegate(t, "dlg_idle")
+		if _, err := c.BeginSteerPersistence(rootDelegateActor("root-session"), "dlg_idle"); !errors.Is(err, errDelegateTargetBusy) {
+			t.Fatalf("expected errDelegateTargetBusy, got %v", err)
+		}
+	})
+	t.Run("authorize_failure", func(t *testing.T) {
+		c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+		if _, err := c.BeginSteerPersistence(rootDelegateActor("root-session"), "nonexistent"); err == nil {
+			t.Fatal("expected error for nonexistent delegate")
+		}
+	})
+}
+
+// A parent's delegate_send into its running delegate is steering from the
+// parent: source parent, no daemon kind, and the delegate's model reads the
+// attribution line before the parent's words.
+func TestDelegateSteerArrivesFromTheParent(t *testing.T) {
+	t.Parallel()
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+	fs := afero.NewMemMapFs()
+	runtime := attachDelegateSteerRuntime(t, c, "dlg_target", fs)
+	if _, err := c.Steer(context.Background(), rootDelegateActor("root-session"), "dlg_target", "use drain_log"); err != nil {
+		t.Fatalf("Steer: %v", err)
+	}
+	entries := decodeTranscriptEntries(t, fs, "/dlg_target.jsonl")
+	if len(entries) != 1 {
+		t.Fatalf("delegate transcript = %#v, want one steer", entries)
+	}
+	turn := entries[0].Turn
+	if turn.Kind != schema.TurnSteering || turn.SteeringSource != events.SteeringSourceParent || turn.SteeringKind != "" ||
+		turn.Message.Text() != parentMessageAttribution+"use drain_log" {
+		t.Fatalf("parent steer = %#v, want source parent with the attribution line first", turn)
+	}
+	runtime.mu.Lock()
+	defer runtime.mu.Unlock()
+	if len(runtime.history) != 1 || runtime.history[0].StableTurnID != turn.StableTurnID {
+		t.Fatalf("resident history = %#v, want the same steer", runtime.history)
 	}
 }

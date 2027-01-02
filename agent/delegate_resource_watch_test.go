@@ -3313,3 +3313,71 @@ func TestDelegateResourceStop_RootCloseAbortsUnpersistedInlineDeliveryCommit(t *
 		t.Fatalf("close with unpersisted inline result = stop:%#v aggregate:%#v deliveries:%d", stop, aggregate, deliveries)
 	}
 }
+
+func TestDelegateControllerSteerDuringContextManagementEntersNextRequestOnce(t *testing.T) {
+	strategy := &delegateBlockingContextStrategy{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	cfg := SessionConfig{MaxSubagentDepth: 1, StateDir: t.TempDir()}
+	cfg.testOnly.contextStrategyOverride = strategy
+	runtime := newSession(t, withConfig(cfg))
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+	lease := delegateLease{delegateID: "dlg_target", generation: 1}
+	runtime.delegateController = c
+	c.mu.Lock()
+	c.live[lease.delegateID].bindFixtureRuntime(runtime)
+	c.mu.Unlock()
+
+	type prepareResult struct {
+		history []llm.Message
+		err     error
+	}
+	result := make(chan prepareResult, 1)
+	ctx := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, lease)
+	go func() {
+		var timings events.RoundTimings
+		prepared, err := runtime.prepareModelRequestWithError(ctx, 1, &timings)
+		history := prepared.history
+		result <- prepareResult{history: history, err: err}
+	}()
+
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(strategy.release) }) }
+	defer release()
+	waitForTestSignal(t, strategy.entered, "delegate context management")
+	if _, err := c.Steer(context.Background(), rootDelegateActor("root-session"), lease.delegateID, "accepted during context management"); err != nil {
+		t.Fatalf("Steer: %v", err)
+	}
+	release()
+	prepared := <-result
+	if prepared.err != nil {
+		t.Fatalf("prepare model request: %v", prepared.err)
+	}
+	if got := countMessageText(prepared.history, parentMessageAttribution+"accepted during context management"); got != 1 {
+		t.Fatalf("next request contains context-management steer %d times, want once: %#v", got, prepared.history)
+	}
+}
+
+func TestDelegateControllerBeginToolRejectsStoppingOrStaleLease(t *testing.T) {
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+	lease := delegateLease{delegateID: "dlg_target", generation: 1}
+	if err := c.BeginTool(delegateLease{delegateID: "dlg_target", generation: 2}); !errors.Is(err, errDelegateStaleLease) {
+		t.Fatalf("BeginTool stale error = %v, want stale lease", err)
+	}
+	c.mu.Lock()
+	_, err := c.appendLocked(delegatestore.Event{
+		Kind:       delegatestore.EventDelegateSubtreeStopRequested,
+		DelegateID: "dlg_target",
+		SubtreeStopRequested: &delegatestore.SubtreeStopRequested{
+			TargetDelegateID: "dlg_target",
+		},
+	})
+	c.mu.Unlock()
+	if err != nil {
+		t.Fatalf("append stop request: %v", err)
+	}
+	if err := c.BeginTool(lease); !errors.Is(err, errDelegateTargetBusy) {
+		t.Fatalf("BeginTool stopping error = %v, want target busy", err)
+	}
+}

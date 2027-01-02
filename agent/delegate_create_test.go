@@ -18,6 +18,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
@@ -26,6 +27,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
 	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
@@ -2104,51 +2106,50 @@ func requirePrepareFault(t *testing.T, point, dir string, policy *sandbox.Sandbo
 	}
 }
 
-func TestPrepareSubagentEnvironment_WorkingDirEnvFault(t *testing.T) {
+func TestPrepareSubagentEnvironment(t *testing.T) {
 	t.Parallel()
-	requirePrepareFault(t, "working_dir_env", "/some/dir", nil)
-}
-
-func TestPrepareSubagentEnvironment_SandboxRerootFault(t *testing.T) {
-	t.Parallel()
-	requirePrepareFault(t, "sandbox_reroot", t.TempDir(), nil)
-}
-
-func TestPrepareSubagentEnvironment_SandboxEnvFault(t *testing.T) {
-	t.Parallel()
-	requirePrepareFault(t, "sandbox_env", "", &sandbox.SandboxPolicy{Mode: sandbox.ModeReadOnly})
-}
-
-func TestPrepareSubagentEnvironment_SandboxResolveFault(t *testing.T) {
-	t.Parallel()
-	requirePrepareFault(t, "sandbox_resolve", "", &sandbox.SandboxPolicy{Mode: sandbox.ModeReadOnly})
-}
-
-func TestPrepareSubagentEnvironment_SandboxEnableFault(t *testing.T) {
-	t.Parallel()
-	requirePrepareFault(t, "sandbox_enable", "", &sandbox.SandboxPolicy{Mode: sandbox.ModeReadOnly})
-}
-
-func TestPrepareSubagentEnvironment_NoWorkingDirNoSandbox(t *testing.T) {
-	t.Parallel()
-	s := unsandboxedDelegateParent(t)
-	env, ownsFresh, err := s.prepareSubagentEnvironment("", nil)
-	if err != nil || env == nil || env != s.currentEnv() || ownsFresh {
-		t.Fatalf("inherit: env=%T ownsFresh=%v err=%v", env, ownsFresh, err)
+	faultCases := []struct {
+		name  string
+		point string
+		dir   func(t *testing.T) string
+		box   *sandbox.SandboxPolicy
+	}{
+		{name: "working_dir_env_fault", point: "working_dir_env", dir: func(t *testing.T) string { return "/some/dir" }},
+		{name: "sandbox_reroot_fault", point: "sandbox_reroot", dir: func(t *testing.T) string { return t.TempDir() }},
+		{name: "sandbox_env_fault", point: "sandbox_env", box: &sandbox.SandboxPolicy{Mode: sandbox.ModeReadOnly}},
+		{name: "sandbox_resolve_fault", point: "sandbox_resolve", box: &sandbox.SandboxPolicy{Mode: sandbox.ModeReadOnly}},
+		{name: "sandbox_enable_fault", point: "sandbox_enable", box: &sandbox.SandboxPolicy{Mode: sandbox.ModeReadOnly}},
 	}
-}
-
-func TestPrepareSubagentEnvironment_WorkingDirSuccess(t *testing.T) {
-	t.Parallel()
-	s := unsandboxedDelegateParent(t)
-	dir := realTempDirForTest(t)
-	env, ownsFresh, err := s.prepareSubagentEnvironment(dir, nil)
-	if err != nil || env == nil || env == s.currentEnv() || !ownsFresh {
-		t.Fatalf("re-root: env=%T ownsFresh=%v err=%v", env, ownsFresh, err)
+	for _, tc := range faultCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := ""
+			if tc.dir != nil {
+				dir = tc.dir(t)
+			}
+			requirePrepareFault(t, tc.point, dir, tc.box)
+		})
 	}
-	if got := env.WorkingDirectory(); got != dir {
-		t.Fatalf("delegate working directory = %q, want %q", got, dir)
-	}
+	t.Run("no_working_dir_no_sandbox", func(t *testing.T) {
+		t.Parallel()
+		s := unsandboxedDelegateParent(t)
+		env, ownsFresh, err := s.prepareSubagentEnvironment("", nil)
+		if err != nil || env == nil || env != s.currentEnv() || ownsFresh {
+			t.Fatalf("inherit: env=%T ownsFresh=%v err=%v", env, ownsFresh, err)
+		}
+	})
+	t.Run("working_dir_success", func(t *testing.T) {
+		t.Parallel()
+		s := unsandboxedDelegateParent(t)
+		dir := realTempDirForTest(t)
+		env, ownsFresh, err := s.prepareSubagentEnvironment(dir, nil)
+		if err != nil || env == nil || env == s.currentEnv() || !ownsFresh {
+			t.Fatalf("re-root: env=%T ownsFresh=%v err=%v", env, ownsFresh, err)
+		}
+		if got := env.WorkingDirectory(); got != dir {
+			t.Fatalf("delegate working directory = %q, want %q", got, dir)
+		}
+	})
 }
 
 // A delegate, with or without its own box, whose working directory leads into
@@ -3292,4 +3293,172 @@ func requireDrainReturnHandoffMergesSteering(t *testing.T, fixture *ownedJobDrai
 	// requests carried, so no attention generation follows to show the
 	// model that completion again (#3725).
 	requireChildAttentionSettled(t, fixture.child, fixture.adapter.Requests, 3)
+}
+
+func TestDelegateControllerBeginModelRequestBindsPendingEntriesOnce(t *testing.T) {
+	c, _ := newControllerWithSteerRuntime(t)
+	lease := delegateLease{delegateID: "dlg_target", generation: 1}
+	for _, message := range []string{"first", "second"} {
+		if _, err := c.Steer(context.Background(), rootDelegateActor("root-session"), "dlg_target", message); err != nil {
+			t.Fatalf("Steer(%q): %v", message, err)
+		}
+	}
+
+	history, err := completeDelegateModelRequest(c, lease)
+	if err != nil {
+		t.Fatalf("BeginModelRequest: %v", err)
+	}
+	if got := []string{history[0].Text(), history[1].Text()}; !reflect.DeepEqual(got, []string{parentMessageAttribution + "first", parentMessageAttribution + "second"}) {
+		t.Fatalf("bound history = %#v", got)
+	}
+	c.mu.Lock()
+	if got := c.live["dlg_target"].pendingSteers; len(got) != 0 {
+		c.mu.Unlock()
+		t.Fatalf("pending steers after bind = %#v", got)
+	}
+	c.mu.Unlock()
+	if _, err := completeDelegateModelRequest(c, lease); err != nil {
+		t.Fatalf("second BeginModelRequest: %v", err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if got := c.live["dlg_target"].pendingSteers; len(got) != 0 {
+		t.Fatalf("already-bound steers re-entered pending state: %#v", got)
+	}
+}
+
+func TestDelegateControllerBoundSteeringRequiresReport(t *testing.T) {
+	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
+	lease := startDelegateAttentionEvidenceGeneration(t, c, "dlg_target")
+	attachDelegateSteerRuntime(t, c, lease.delegateID, afero.NewMemMapFs())
+	c.mu.Lock()
+	evidence := c.live[lease.delegateID].binding.evidence
+	c.mu.Unlock()
+	if evidence == nil {
+		t.Fatal("CommitStart retained no generation evidence")
+	}
+	if _, err := c.Steer(context.Background(), rootDelegateActor("root-session"), lease.delegateID, "inspect this"); err != nil {
+		t.Fatalf("Steer: %v", err)
+	}
+
+	if _, err := completeDelegateModelRequest(c, lease); err != nil {
+		t.Fatalf("complete model request: %v", err)
+	}
+	snapshot, err := c.completionSnapshot(lease)
+	if err != nil {
+		t.Fatalf("completionSnapshot: %v", err)
+	}
+	if snapshot.requirement != children.ReportRequired {
+		t.Fatalf("bound steering requirement = %v, want report-required", snapshot.requirement)
+	}
+	c.mu.Lock()
+	retained := c.live[lease.delegateID].binding.evidence
+	c.mu.Unlock()
+	if retained != evidence {
+		t.Fatalf("bound steering replaced generation evidence: before=%p after=%p", evidence, retained)
+	}
+}
+
+func TestDelegateControllerBoundSteeringLegacyBindingWithoutEvidenceDoesNotPanic(t *testing.T) {
+	c, _ := newDelegateControllerTestHarness(t, 1, 1)
+	seedDelegateControllerRunningWithoutEvidence(t, c, "dlg_target", "")
+	attachDelegateSteerRuntime(t, c, "dlg_target", afero.NewMemMapFs())
+	lease := delegateLease{delegateID: "dlg_target", generation: 1}
+	if _, err := c.Steer(context.Background(), rootDelegateActor("root-session"), lease.delegateID, "legacy steering"); err != nil {
+		t.Fatalf("Steer: %v", err)
+	}
+
+	history, err := completeDelegateModelRequest(c, lease)
+	if err != nil {
+		t.Fatalf("complete legacy model request: %v", err)
+	}
+	if len(history) != 1 || history[0].Text() != parentMessageAttribution+"legacy steering" {
+		t.Fatalf("legacy bound history = %#v, want projected steering", history)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.live[lease.delegateID].binding.evidence != nil {
+		t.Fatal("legacy model binding synthesized production completion evidence")
+	}
+	if len(c.live[lease.delegateID].pendingSteers) != 0 {
+		t.Fatalf("legacy bound steering remained pending: %#v", c.live[lease.delegateID].pendingSteers)
+	}
+}
+
+func TestDelegateControllerBeginModelRequestProjectsInFlightSteersAfterResponseOnce(t *testing.T) {
+	c, runtime := newControllerWithSteerRuntime(t)
+	lease := delegateLease{delegateID: "dlg_target", generation: 1}
+	initial := schema.NewTurn(schema.TurnUserInput, llm.User("initial"))
+	initial.StableTurnID = "turn_initial"
+	runtime.recordTurn(initial, initial)
+	if _, err := completeDelegateModelRequest(c, lease); err != nil {
+		t.Fatalf("initial BeginModelRequest: %v", err)
+	}
+
+	requestInFlight := make(chan struct{})
+	releaseResponse := make(chan struct{})
+	responseRecorded := make(chan struct{})
+	go func() {
+		close(requestInFlight)
+		<-releaseResponse
+		response := schema.NewTurn(schema.TurnAssistant, llm.Assistant("in-flight response"))
+		response.StableTurnID = "turn_response"
+		runtime.recordTurn(response, response)
+		close(responseRecorded)
+	}()
+	<-requestInFlight
+
+	for _, message := range []string{"first steer", "second steer"} {
+		if _, err := c.Steer(context.Background(), rootDelegateActor("root-session"), "dlg_target", message); err != nil {
+			t.Fatalf("Steer(%q): %v", message, err)
+		}
+	}
+	close(releaseResponse)
+	<-responseRecorded
+
+	raw := runtime.delegateModelHistorySnapshot()
+	if len(raw) != 4 {
+		t.Fatalf("durable chronological history length = %d, want 4: %#v", len(raw), raw)
+	}
+	if got := []schema.TurnKind{raw[0].Kind, raw[1].Kind, raw[2].Kind, raw[3].Kind}; !reflect.DeepEqual(got, []schema.TurnKind{
+		schema.TurnUserInput,
+		schema.TurnSteering,
+		schema.TurnSteering,
+		schema.TurnAssistant,
+	}) {
+		t.Fatalf("durable chronological history kinds = %#v", got)
+	}
+	steerIDs := []string{raw[1].StableTurnID, raw[2].StableTurnID}
+	if steerIDs[0] == "" || steerIDs[1] == "" || steerIDs[0] == steerIDs[1] {
+		t.Fatalf("durable steer IDs = %#v, want distinct stable IDs", steerIDs)
+	}
+
+	request, err := completeDelegateModelRequest(c, lease)
+	if err != nil {
+		t.Fatalf("next BeginModelRequest: %v", err)
+	}
+	got := make([]string, len(request))
+	for i := range request {
+		got[i] = request[i].Text()
+	}
+	want := []string{"initial", "in-flight response", parentMessageAttribution + "first steer", parentMessageAttribution + "second steer"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("next request history = %#v, want %#v", got, want)
+	}
+	for _, steer := range want[2:] {
+		count := 0
+		for _, message := range got {
+			if message == steer {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatalf("next request contains %q %d times, want exactly once", steer, count)
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if pending := c.live["dlg_target"].pendingSteers; len(pending) != 0 {
+		t.Fatalf("bound in-flight steers remain pending: %#v", pending)
+	}
 }

@@ -18,11 +18,14 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/model/replay"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/internal/transcriptview"
@@ -249,7 +252,7 @@ func TestSubagentStart_StoppedLaunchStillRearmsPendingAttention(t *testing.T) {
 		t.Fatalf("stopped delegate_send: %v", outcome.result.Err)
 	}
 	if outcome.commit != nil {
-		abortUnpersistedStableDelegateOutcome(t, outcome)
+		abortUnpersistedDelegateOutcome(t, outcome)
 	}
 
 	// finalizeRun re-arms the remaining attention and THEN closes done, so
@@ -411,7 +414,7 @@ func TestSubagentStart_ContinueFalseOnAResumedChildReportsTheStopReason(t *testi
 		t.Fatalf("stopped delegate_send: %v", outcome.result.Err)
 	}
 	if outcome.commit != nil {
-		abortUnpersistedStableDelegateOutcome(t, outcome)
+		abortUnpersistedDelegateOutcome(t, outcome)
 	}
 
 	if got := string(outcome.result.Status); got != "completed" {
@@ -446,20 +449,7 @@ func relaunchDelegateThroughSend(t *testing.T, root *Session, delegateID, input 
 		t.Fatalf("delegate_send relaunch: %v", outcome.result.Err)
 	}
 	if outcome.commit != nil {
-		abortUnpersistedStableDelegateOutcome(t, outcome)
-	}
-}
-
-// abortUnpersistedStableDelegateOutcome releases the delivery commit of a
-// terminal inline delegate outcome the test only inspected, so the send path's
-// durable state does not leak into the next test.
-func abortUnpersistedStableDelegateOutcome(t *testing.T, outcome delegateSendOutcome) {
-	t.Helper()
-	if outcome.commit == nil {
-		t.Fatal("terminal inline delegate outcome has no delivery commit")
-	}
-	if _, err := outcome.commit.Complete(false); err != nil {
-		t.Fatalf("abort unpersisted inline delegate outcome: %v", err)
+		abortUnpersistedDelegateOutcome(t, outcome)
 	}
 }
 
@@ -3283,5 +3273,179 @@ func TestSubagentUnquotedKeyToolCallRecoversAndExecutes(t *testing.T) {
 	}
 	if got := childCall.RawArguments; got != unquotedArgs {
 		t.Fatalf("child call_unq raw arguments = %q, want the unquoted bytes verbatim %q", got, unquotedArgs)
+	}
+}
+
+func TestDelegateControllerSteerAfterRequestBindWaitsForNextRequest(t *testing.T) {
+	c, _ := newControllerWithSteerRuntime(t)
+	lease := delegateLease{delegateID: "dlg_target", generation: 1}
+	if _, err := c.Steer(context.Background(), rootDelegateActor("root-session"), "dlg_target", "first"); err != nil {
+		t.Fatalf("first Steer: %v", err)
+	}
+	if _, err := completeDelegateModelRequest(c, lease); err != nil {
+		t.Fatalf("first BeginModelRequest: %v", err)
+	}
+	if _, err := c.Steer(context.Background(), rootDelegateActor("root-session"), "dlg_target", "next"); err != nil {
+		t.Fatalf("second Steer: %v", err)
+	}
+	c.mu.Lock()
+	pending := append([]delegateSteeringAdmission(nil), c.live["dlg_target"].pendingSteers...)
+	c.mu.Unlock()
+	if len(pending) != 1 || pending[0].entryID == "" {
+		t.Fatalf("pending steers before next request = %#v", pending)
+	}
+	if _, err := completeDelegateModelRequest(c, lease); err != nil {
+		t.Fatalf("second BeginModelRequest: %v", err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.live["dlg_target"].pendingSteers) != 0 {
+		t.Fatalf("next request did not bind later steer: %#v", c.live["dlg_target"].pendingSteers)
+	}
+}
+
+func TestDelegateControllerLateSteeringEscalatesOnNextRequest(t *testing.T) {
+	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
+	lease := startDelegateAttentionEvidenceGeneration(t, c, "dlg_target")
+	attachDelegateSteerRuntime(t, c, lease.delegateID, afero.NewMemMapFs())
+
+	first, err := c.BeginModelRequest(lease)
+	if err != nil {
+		t.Fatalf("BeginModelRequest first: %v", err)
+	}
+	if _, err := c.Steer(context.Background(), rootDelegateActor("root-session"), lease.delegateID, "late steering"); err != nil {
+		t.Fatalf("Steer: %v", err)
+	}
+	if _, _, err := c.CompleteModelRequest(first, first.runtime.delegateModelHistorySnapshot(), replay.Scope{}); err != nil {
+		t.Fatalf("CompleteModelRequest first: %v", err)
+	}
+	before, err := c.completionSnapshot(lease)
+	if err != nil {
+		t.Fatalf("completionSnapshot before next request: %v", err)
+	}
+	if before.requirement != children.AttentionOnly {
+		t.Fatalf("late steering escalated first request to %v, want attention-only", before.requirement)
+	}
+
+	if _, err := completeDelegateModelRequest(c, lease); err != nil {
+		t.Fatalf("complete next model request: %v", err)
+	}
+	after, err := c.completionSnapshot(lease)
+	if err != nil {
+		t.Fatalf("completionSnapshot after next request: %v", err)
+	}
+	if after.requirement != children.ReportRequired {
+		t.Fatalf("next request requirement = %v, want report-required", after.requirement)
+	}
+}
+
+func TestDelegateControllerModelSnapshotDefersUncompletedSteerUntilNextRequest(t *testing.T) {
+	c, _ := newControllerWithSteerRuntime(t)
+	lease := delegateLease{delegateID: "dlg_target", generation: 1}
+	steerClaim, err := c.BeginSteerPersistence(rootDelegateActor("root-session"), lease.delegateID)
+	if err != nil {
+		t.Fatalf("BeginSteerPersistence: %v", err)
+	}
+	entry, err := steerClaim.runtime.appendDelegateSteeringDurably("in-flight steer", steerClaim.entryID)
+	if err != nil {
+		t.Fatalf("append steering: %v", err)
+	}
+
+	current, err := completeDelegateModelRequest(c, lease)
+	if err != nil {
+		t.Fatalf("current model request: %v", err)
+	}
+	if countMessageText(current, parentMessageAttribution+"in-flight steer") != 0 {
+		t.Fatalf("uncompleted steer entered current request: %#v", current)
+	}
+	if _, err := c.CompleteSteerPersistence(steerClaim, entry); err != nil {
+		t.Fatalf("CompleteSteerPersistence: %v", err)
+	}
+	next, err := completeDelegateModelRequest(c, lease)
+	if err != nil {
+		t.Fatalf("next model request: %v", err)
+	}
+	if got := countMessageText(next, parentMessageAttribution+"in-flight steer"); got != 1 {
+		t.Fatalf("next request contains in-flight steer %d times, want once: %#v", got, next)
+	}
+}
+
+func TestDelegateControllerModelSnapshotDefersSteerAcceptedAfterRequestBind(t *testing.T) {
+	c, runtime := newControllerWithSteerRuntime(t)
+	lease := delegateLease{delegateID: "dlg_target", generation: 1}
+	modelClaim, err := c.BeginModelRequest(lease)
+	if err != nil {
+		t.Fatalf("BeginModelRequest: %v", err)
+	}
+	if _, err := c.Steer(context.Background(), rootDelegateActor("root-session"), lease.delegateID, "late accepted steer"); err != nil {
+		t.Fatalf("Steer: %v", err)
+	}
+	filtered, scope, err := c.CompleteModelRequest(modelClaim, runtime.delegateModelHistorySnapshot(), replay.Scope{})
+	if err != nil {
+		t.Fatalf("CompleteModelRequest: %v", err)
+	}
+	current := replay.Expand(filtered, scope)
+	for _, turn := range filtered {
+		if turn.Kind == schema.TurnSteering && turn.Message.Text() == parentMessageAttribution+"late accepted steer" {
+			t.Fatalf("the controller's filtered turns retained the late accepted steer: %#v", filtered)
+		}
+	}
+	if countMessageText(current, parentMessageAttribution+"late accepted steer") != 0 {
+		t.Fatalf("late accepted steer entered already-bound request: %#v", current)
+	}
+	next, err := completeDelegateModelRequest(c, lease)
+	if err != nil {
+		t.Fatalf("next model request: %v", err)
+	}
+	if got := countMessageText(next, parentMessageAttribution+"late accepted steer"); got != 1 {
+		t.Fatalf("next request contains late accepted steer %d times, want once: %#v", got, next)
+	}
+}
+
+// The bound round records its unprojected fallback source from the controller's
+// filtered turns, so a steer the controller defers cannot ride a failover:
+// callModelWithFallback re-expands those same turns.
+func TestDelegateFallbackSourceUsesControllerFilteredTurns(t *testing.T) {
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+	runtime := newSession(t, withStateDir(t.TempDir()), withConfig(SessionConfig{
+		MaxSubagentDepth: 1,
+		AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+		spawn:            spawnConfig{delegateController: c, delegateRootSessionID: "root-session"},
+	}))
+	lease := delegateLease{delegateID: "dlg_target", generation: 1}
+	c.mu.Lock()
+	c.live[lease.delegateID].bindFixtureRuntime(runtime)
+	c.mu.Unlock()
+
+	const input = "input before steering"
+	runtime.appendTurn(schema.TurnUserInput, llm.User(input))
+	// The steer's durable append lands while its persistence is in flight:
+	// the turn a request bound before the append filters out.
+	steerClaim, err := c.BeginSteerPersistence(rootDelegateActor("root-session"), lease.delegateID)
+	if err != nil {
+		t.Fatalf("BeginSteerPersistence: %v", err)
+	}
+	const deferred = "deferred steer must wait for the next request"
+	if _, err := steerClaim.runtime.appendDelegateSteeringDurably(deferred, steerClaim.entryID); err != nil {
+		t.Fatalf("append steering: %v", err)
+	}
+
+	ctx := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, lease)
+	var timings events.RoundTimings
+	prepared, err := runtime.prepareModelRequestWithError(ctx, 1, &timings)
+	history := prepared.history
+	if err != nil {
+		t.Fatalf("prepare delegate model request: %v", err)
+	}
+	if got := countMessageText(history, parentMessageAttribution+deferred); got != 0 {
+		t.Fatalf("the bound request presented the deferred steer %d times, want 0", got)
+	}
+	source := prepared.fallbackSource
+	fallbackHistory := runtime.requestMessages(prepared.systemPrompt, replay.Expand(source.turns, source.scope))
+	if got := countMessageText(fallbackHistory, input); got != 1 {
+		t.Fatalf("the fallback source presented the initial input %d times, want 1", got)
+	}
+	if got := countMessageText(fallbackHistory, parentMessageAttribution+deferred); got != 0 {
+		t.Fatalf("the fallback source presented the deferred steer %d times, want 0", got)
 	}
 }
