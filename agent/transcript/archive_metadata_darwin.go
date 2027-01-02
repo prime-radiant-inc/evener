@@ -24,10 +24,7 @@ func cloneIdleStage(src, dir *os.File, name string, source os.FileInfo) (bool, e
 	} else if err != nil {
 		return false, err
 	}
-	if source.Mode() != source.Mode().Perm() {
-		return false, ErrIdleSourceMetadata
-	}
-	if err := checkIdleFlags(fd, source.Sys().(*syscall.Stat_t), ErrIdleSourceMetadata); err != nil {
+	if err := checkIdleSourceAccess(src, source); err != nil {
 		return false, err
 	}
 	if err := unix.Fclonefileat(fd, int(dir.Fd()), name, 0); err != nil {

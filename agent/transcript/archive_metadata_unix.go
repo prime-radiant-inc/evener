@@ -15,6 +15,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func checkIdleSourceAccess(src *os.File, info os.FileInfo) error {
+	st := info.Sys().(*syscall.Stat_t)
+	if st.Nlink != 1 || info.Mode() != info.Mode().Perm() {
+		return ErrIdleSourceMetadata
+	}
+	defer runtime.KeepAlive(src)
+	return checkIdleFlags(int(src.Fd()), st, ErrIdleSourceMetadata)
+}
+
 func checkIdleFiles(src, dst *os.File, source os.FileInfo) (os.FileInfo, error) {
 	current, err := src.Stat()
 	if err != nil {
@@ -31,18 +40,14 @@ func checkIdleFiles(src, dst *os.File, source os.FileInfo) (os.FileInfo, error) 
 		return nil, err
 	}
 	b := stage.Sys().(*syscall.Stat_t)
-	if a.Nlink != 1 || source.Mode() != source.Mode().Perm() {
-		return nil, ErrIdleSourceMetadata
+	if err := checkIdleSourceAccess(src, current); err != nil {
+		return nil, err
 	}
 	if b.Nlink != 1 || os.SameFile(current, stage) ||
 		a.Uid != b.Uid || a.Gid != b.Gid || stage.Mode() != stage.Mode().Perm() {
 		return nil, fmt.Errorf("idle archive links, ownership or special mode: %w", errors.ErrUnsupported)
 	}
-	defer runtime.KeepAlive(src)
 	defer runtime.KeepAlive(dst)
-	if err := checkIdleFlags(int(src.Fd()), a, ErrIdleSourceMetadata); err != nil {
-		return nil, err
-	}
 	if err := checkIdleFlags(int(dst.Fd()), b, errors.ErrUnsupported); err != nil {
 		return nil, err
 	}
