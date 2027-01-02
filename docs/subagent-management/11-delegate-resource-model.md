@@ -1052,7 +1052,7 @@ receives that report.
    prompt if enabled and still permitted. Quietly waiting on owned work
    can defer that prompt and the stop hook until after the drain.
 4. After joining admitted quiet work and handling bound attention, the
-   [controller](../../agent/delegate_tree_intents.go) checks the ready
+   [controller](../../agent/internal/supervision/delegatetree/intents.go) checks the ready
    ordinary claim, lease, trigger, explicit outcome, and unchanged
    requirement. A run error, a prepared terminal, a terminal already
    seen, or unresolved IDs on the live binding preclude this finish.
@@ -1165,7 +1165,7 @@ admission with stop-promotion arbitration, stop precedence and fallback
 selection, suppression, no-action eligibility, prepared-terminal outcome
 normalization, append-failure recovery latching, and the per-entry-point
 stale-lease policies (suppress, propagate, swallow) — live in one locked
-decision function, `reduceFinishIntent` in `agent/delegate_tree_intents.go`.
+decision function, `BuildGenerationFinishBatch` in `agent/internal/supervision/delegatetree/intents.go` (called from `reduceGenerationFinishIntent` in `agent/delegate_tree_finish.go`).
 The caller holds the controller mutex; the reducer acquires no locks,
 performs no journal I/O, and calls no Session methods (runtime
 pointer-identity comparison is the single permitted exception). Each

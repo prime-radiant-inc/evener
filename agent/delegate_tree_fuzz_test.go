@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 )
 
 func FuzzDelegateControllerTransitions(f *testing.F) {
@@ -245,7 +246,8 @@ func FuzzDelegateRestartEquivalence(f *testing.F) {
 			t.Fatalf("restart constructed runtime/provider state: %#v", restarted.live)
 		}
 		for name, controller := range map[string]*delegateTreeController{"uninterrupted": uninterrupted, "restarted": restarted} {
-			shell, err := collectShellRuntimeLossEvidence(filepath.Join(jobsDir(controller.stateDir, "child-dlg_child"), "jobs.jsonl"))
+			rawShell, err := delegatetree.CollectShellRuntimeLossEvidence(filepath.Join(jobsDir(controller.stateDir, "child-dlg_child"), "jobs.jsonl"))
+			shell := shellRuntimeLossEvidence{runningJobIDs: rawShell.RunningJobIDs, pendingNotification: fromCoreShellIDs(rawShell.PendingNotification), terminalWatchJobIDs: rawShell.TerminalWatchJobIDs, unnotifiedTerminal: fromCoreShellIDs(rawShell.UnnotifiedTerminal)}
 			if err != nil {
 				t.Fatalf("%s collect repaired shell: %v", name, err)
 			}

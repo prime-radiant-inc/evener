@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
@@ -3468,47 +3469,9 @@ func (inputs *delegateTerminalRunInputs) captureCommunicateReport(sess *Session)
 	}
 }
 
-type delegateTerminalPacketMetadata struct {
-	Outcome           delegatestore.OutcomeStatus     `json:"outcome,omitempty"`
-	Reason            string                          `json:"reason,omitempty"`
-	Error             string                          `json:"error,omitempty"`
-	Name              string                          `json:"name,omitempty"`
-	Task              string                          `json:"task,omitempty"`
-	Description       string                          `json:"description,omitempty"`
-	AgentType         string                          `json:"agent_type,omitempty"`
-	Tools             []string                        `json:"tools,omitempty"`
-	RequestedModel    string                          `json:"requested_model,omitempty"`
-	ResolvedProfileID string                          `json:"resolved_profile_id,omitempty"`
-	ResolvedModel     string                          `json:"resolved_model,omitempty"`
-	ReasoningEffort   string                          `json:"reasoning_effort,omitempty"`
-	RunStartedAt      string                          `json:"run_started_at,omitempty"`
-	RunEndedAt        string                          `json:"run_ended_at,omitempty"`
-	LatestActivityAt  string                          `json:"latest_activity_at,omitempty"`
-	CumulativeUsage   *schema.CumulativeUsage         `json:"cumulative_usage,omitempty"`
-	Worktree          *delegateTerminalWorktreeReport `json:"worktree,omitempty"`
-	// ScratchPath is the delegate's absolute per-session scratch directory
-	// (SessionScratchDir), reported for the same reason Worktree is: it is
-	// partial evidence a parent needs to recover after an externally cancelled
-	// run (kata tpb0). It survives idle release and turn end until the
-	// delegate lane is permanently disposed or the root session is archived or
-	// deleted. Empty when the delegate never provisioned one (unsandboxed and
-	// no tool spawned yet).
-	ScratchPath         string                         `json:"scratch_path,omitempty"`
-	ExhaustionBudget    delegatestore.ExhaustionBudget `json:"exhaustion_budget,omitempty"`
-	ExhaustionLimit     int                            `json:"exhaustion_limit,omitempty"`
-	ExhaustionResumable *bool                          `json:"resumable,omitempty"`
-	SilentFailure       *children.RunDiagnostics       `json:"silent_failure,omitempty"`
-}
+type delegateTerminalPacketMetadata = delegatetree.TerminalPacketMetadata
 
-type delegateTerminalWorktreeReport struct {
-	Path         string `json:"path"`
-	Branch       string `json:"branch"`
-	HeadSHA      string `json:"head_sha"`
-	Ahead        int    `json:"ahead"`
-	Dirty        bool   `json:"dirty"`
-	Unchanged    bool   `json:"unchanged,omitempty"`
-	DisposalHint string `json:"disposal_hint,omitempty"`
-}
+type delegateTerminalWorktreeReport = delegatetree.TerminalWorktreeReport
 
 // delegateFinishFromRun constructs the one immutable packet used by
 // settlement, crash replay, and owner delivery.
