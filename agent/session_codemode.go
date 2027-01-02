@@ -293,11 +293,7 @@ func (h sessionCodeModeHost) RunPostToolHooks(ctx context.Context, meta codemode
 func (h sessionCodeModeHost) DispatchNestedTool(cellCtx context.Context, req codemode.NestedToolDispatch) tool.ExecResult {
 	dispatchCtx := nestedDispatchContext(cellCtx, req.Meta.OuterTurnCtx, req.Meta.OuterCallID, req.Meta.InnerCallID)
 	res := h.session.dispatchToolCall(dispatchCtx, req.Call, false)
-	escCall := req.EscalationCall
-	if escCall.Name == "" {
-		escCall = req.Call
-	}
-	if denied, ok := sandbox.AsDenied(res.Err); ok && h.session.escalationAllowed(escCall.Name, denied) {
+	if denied, ok := sandbox.AsDenied(res.Err); ok && h.session.escalationAllowed(req.Call.Name, denied) {
 		if req.BeforeEscalate != nil {
 			proceed, release := req.BeforeEscalate()
 			if !proceed {
@@ -305,7 +301,7 @@ func (h sessionCodeModeHost) DispatchNestedTool(cellCtx context.Context, req cod
 			}
 			defer release()
 		}
-		res = h.session.escalateOnSandboxDenialWithIDs(dispatchCtx, escCall.Name, req.Meta.OuterCallID, escCall.ID, res, toolCallRerunner{session: h.session, call: escCall}.run)
+		res = h.session.escalateOnSandboxDenialWithIDs(dispatchCtx, req.Call.Name, req.Meta.OuterCallID, req.Call.ID, res, toolCallRerunner{session: h.session, call: req.Call}.run)
 	}
 	return res
 }

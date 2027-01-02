@@ -396,9 +396,8 @@ func (r *Runtime) ExecNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 		escMu = &r.escMu
 	}
 	res := r.host.DispatchNestedTool(dispatchCellCtx, NestedToolDispatch{
-		Meta:           meta,
-		Call:           dispatchCall,
-		EscalationCall: call,
+		Meta: meta,
+		Call: dispatchCall,
 		BeforeEscalate: func() (bool, func()) {
 			escMu.Lock()
 			if dispatchCellCtx.Err() != nil || r.host.State().ClosingOrClosed {
@@ -419,9 +418,9 @@ func (r *Runtime) ExecNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 
 	var artifactRef string
 	if !hasJobTranscriptRef(res.StructuredValue) {
-		artifactRef = r.retainToolArtifact(&res)
+		artifactRef = r.deps.Artifacts.RetainToolArtifact(&res)
 		if artifactRef == "" && structuredValueTruncated(res.StructuredValue) && len(res.RecoverableOutput) > 0 {
-			if ref, err := r.putArtifactBytes([]byte(res.RecoverableOutput)); err == nil {
+			if ref, err := r.deps.Artifacts.Put([]byte(res.RecoverableOutput)); err == nil {
 				artifactRef = ref
 			}
 		}
@@ -469,7 +468,7 @@ func (r *Runtime) ExecNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 		watchErr = watchOut
 		watchOut = ""
 	}
-	r.notifyToolWatch(canonical, innerCallID, call.Arguments, watchOut, watchErr, res.ToolState)
+	r.deps.NotifyToolWatch(canonical, innerCallID, call.Arguments, watchOut, watchErr, res.ToolState)
 
 	return NestedToolOutcome{
 		Result:         res,

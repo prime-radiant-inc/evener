@@ -302,7 +302,7 @@ func (h *bridgeHost) ArtifactOp(ctx context.Context, req BridgeArtifactRequest) 
 		DurationMS:  durMS,
 		Error:       endErr,
 	})
-	r.notifyToolWatch("read_transcript", innerCallID, call.Arguments, encodedOut, endErr, nil)
+	r.deps.NotifyToolWatch("read_transcript", innerCallID, call.Arguments, encodedOut, endErr, nil)
 
 	if opErr != nil {
 		return nil, opErr
@@ -601,7 +601,7 @@ func (r *Runtime) execArtifactReadOp(ctx context.Context, ref string, req Bridge
 	if err := ctx.Err(); err != nil {
 		return nil, &ArtifactHostError{Code: CodeErrCanceled, Message: err.Error()}
 	}
-	deps := r.transcriptSources()
+	deps := r.deps.TranscriptSources()
 	effectiveRef := ""
 	switch {
 	case preResolved != nil && backingRef != "":
@@ -737,7 +737,7 @@ func (h *bridgeHost) LLMQuery(ctx context.Context, req BridgeLLMRequest) BridgeL
 		maxRepairs = 0
 	}
 
-	res := r.completeSingleShot(ctx, singlecall.Request{
+	res := r.deps.CompleteSingleShot(ctx, singlecall.Request{
 		Prompt:           req.Prompt,
 		System:           req.System,
 		Model:            req.Model,
@@ -855,10 +855,7 @@ func (h *bridgeHost) OnLog(message, phase string) {
 }
 
 func (h *bridgeHost) RetainArtifact(data []byte) (string, error) {
-	if h.rt == nil || h.rt.deps.Artifacts == nil {
-		return "", errors.New("artifact store unavailable")
-	}
-	return h.rt.putArtifactBytes(data)
+	return h.rt.deps.Artifacts.Put(data)
 }
 
 // PrepareOuterToolResult builds and retains the bounded-ring entry for one
@@ -882,7 +879,7 @@ func (r *Runtime) PrepareOuterToolResult(call llm.ToolCallData, originalArgs jso
 		return ResultEntry{}, false
 	}
 	if retainOutput != "" {
-		ref, err := r.putArtifactBytes([]byte(retainOutput))
+		ref, err := r.deps.Artifacts.Put([]byte(retainOutput))
 		if err != nil || ref == "" {
 			return ResultEntry{}, false
 		}
@@ -1414,21 +1411,21 @@ func (r *Runtime) execFSWriteOp(env execenv.ExecutionEnvironment, req codemodewi
 	switch req.Op {
 	case "writeFile", "appendFile":
 		if wp.appendMode {
-			existed, wasRead := env.FileExists(path), r.wasFileRead(env, path)
+			existed, wasRead := env.FileExists(path), r.deps.Reads.WasRead(env, path)
 			if existed && !wasRead {
 				warn = r.deps.ReadBeforeWriteWarningMsg
 			}
 			if err = nm.AppendNodeFile(path, wp.bytes, wp.perm, wp.explicitPerm, wp.exclusive); err == nil {
 				if !existed || wasRead {
-					r.trackFileChange(path, false)
+					r.deps.Reads.RecordChange(path, false)
 				} else {
-					r.clearSubtreeReadState(env, path)
+					r.deps.Reads.ClearSubtree(env, path)
 				}
 			}
 		} else {
 			warn = r.readBeforeWriteWarning(env, path)
 			if err = nm.WriteNodeFile(path, wp.bytes, wp.perm, wp.explicitPerm, wp.exclusive); err == nil {
-				r.trackFileChange(path, false)
+				r.deps.Reads.RecordChange(path, false)
 			}
 		}
 	case "mkdir":
@@ -1440,16 +1437,16 @@ func (r *Runtime) execFSWriteOp(env execenv.ExecutionEnvironment, req codemodewi
 			err = nm.RmNode(path, req.Recursive, req.Force)
 		}
 		if err == nil {
-			r.clearSubtreeReadState(env, path)
+			r.deps.Reads.ClearSubtree(env, path)
 		}
 	case "rename":
 		warn = r.readBeforeWriteWarning(env, req.NewPath)
-		wasSrcRead := r.wasFileRead(env, path)
+		wasSrcRead := r.deps.Reads.WasRead(env, path)
 		if err = nm.RenameNode(path, req.NewPath); err == nil {
-			r.clearSubtreeReadState(env, path)
-			r.clearSubtreeReadState(env, req.NewPath)
+			r.deps.Reads.ClearSubtree(env, path)
+			r.deps.Reads.ClearSubtree(env, req.NewPath)
 			if wasSrcRead {
-				r.trackFileChange(req.NewPath, false)
+				r.deps.Reads.RecordChange(req.NewPath, false)
 			}
 		}
 	}
@@ -1478,7 +1475,7 @@ func (r *Runtime) execFSOp(ctx context.Context, env execenv.ExecutionEnvironment
 		return nil, err
 	}
 	if req.Op == "readFile" {
-		r.trackReadFile(path)
+		r.deps.Reads.RecordRead(path)
 	}
 	return encoded, nil
 }

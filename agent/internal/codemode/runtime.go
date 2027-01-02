@@ -128,7 +128,6 @@ type CatalogSnapshot struct {
 type NestedToolDispatch struct {
 	Meta           NestedCallContext
 	Call           llm.ToolCallData
-	EscalationCall llm.ToolCallData
 	BeforeEscalate func() (proceed bool, release func())
 }
 
@@ -502,71 +501,11 @@ func (r *Runtime) EmitActivity(ev events.CodeCallActivityData) {
 	r.deps.EmitActivity(ev)
 }
 
-func (r *Runtime) notifyToolWatch(toolName, callID string, args json.RawMessage, output, errText string, toolState json.RawMessage) {
-	if r == nil || r.deps.NotifyToolWatch == nil {
-		return
-	}
-	r.deps.NotifyToolWatch(toolName, callID, args, output, errText, toolState)
-}
-
-func (r *Runtime) putArtifactBytes(data []byte) (string, error) {
-	if r == nil || r.deps.Artifacts == nil {
-		return "", errors.New("artifact store unavailable")
-	}
-	return r.deps.Artifacts.Put(data)
-}
-
-func (r *Runtime) retainToolArtifact(res *tool.ExecResult) string {
-	if r == nil || r.deps.Artifacts == nil {
-		return ""
-	}
-	return r.deps.Artifacts.RetainToolArtifact(res)
-}
-
-func (r *Runtime) transcriptSources() *transcripttool.Sources {
-	if r == nil || r.deps.TranscriptSources == nil {
-		return nil
-	}
-	return r.deps.TranscriptSources()
-}
-
-func (r *Runtime) completeSingleShot(ctx context.Context, req singlecall.Request) singlecall.Result {
-	if r == nil || r.deps.CompleteSingleShot == nil {
-		return singlecall.Result{Err: errors.New("single-shot completion unavailable")}
-	}
-	return r.deps.CompleteSingleShot(ctx, req)
-}
-
 func (r *Runtime) readBeforeWriteWarning(env execenv.ExecutionEnvironment, path string) string {
-	if r.wasFileRead(env, path) || !env.FileExists(path) {
+	if r.deps.Reads.WasRead(env, path) || !env.FileExists(path) {
 		return ""
 	}
 	return r.deps.ReadBeforeWriteWarningMsg
-}
-
-func (r *Runtime) wasFileRead(env execenv.ExecutionEnvironment, path string) bool {
-	if r == nil || r.deps.Reads == nil {
-		return false
-	}
-	return r.deps.Reads.WasRead(env, path)
-}
-
-func (r *Runtime) trackReadFile(path string) {
-	if r != nil && r.deps.Reads != nil {
-		r.deps.Reads.RecordRead(path)
-	}
-}
-
-func (r *Runtime) trackFileChange(path string, deleted bool) {
-	if r != nil && r.deps.Reads != nil {
-		r.deps.Reads.RecordChange(path, deleted)
-	}
-}
-
-func (r *Runtime) clearSubtreeReadState(env execenv.ExecutionEnvironment, path string) {
-	if r != nil && r.deps.Reads != nil {
-		r.deps.Reads.ClearSubtree(env, path)
-	}
 }
 
 const codeModeOnlyWorkflowGuidance = `Multi-shard work: recon actual code/tests first and record the starting base SHA (git rev-parse HEAD); commit a boundary-only contract (verified existing public signatures, cross-shard data shapes, owned paths, invariants, test commands) before spawning worktree agents. Do not rewrite the user's task into root-authored pseudocode: include the relevant verbatim task requirements in every shard prompt and have shards verify their work against both the contract and the original prompt. Inline delegates are cell-scoped and never notify a later turn: run_code's cell timer pauses while agents.run, h.wait(), and agents.send await a delegate, so pass timeout_ms on the delegate operation itself (for h.wait(), in the agents.spawn(opts) call; agents.send takes it in opts) and integrate every shard before finishing. After merging and passing tests, run one fresh read-only analytical audit with agents.run({agent_type: "subagent", delegation_allowance: 0, tools: ["read_file", "grep", "glob", "run_code"], prompt: "<verbatim task requirements and the merged git diff <base>..HEAD audit request>"}) to check every requirement, edge case, exact literal, event ordering, and signature mismatch against the actual merged diff. Include shell in that tools list only when a confirmed enforcing read-only OS sandbox is active; otherwise omit it and pass the merged git diff in the prompt. The explorer role is a low-effort scout and must not be used for this requirement audit. Fix gaps and rerun the full suite. Never edit test expectations to match code.`
