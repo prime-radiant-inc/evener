@@ -46,8 +46,8 @@ packages and test files do not count.
 | `EVENER_OPENAI_RESPONSES_CONTINUATION` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener`, `internal/launchconfig` |
 | `EVENER_PPROF_ADDR` | tooling | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener`, `cmd/evener-hub`, `cmdutil` |
 | `EVENER_PROVIDER` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/llmcall` |
-| `EVENER_PROVIDERS_CONFIG` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/internal/contextmgr`, `cmd/evener`, `cmd/evener-hub` and 3 more |
-| `EVENER_CREDENTIALS_CONFIG` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener-hub`, `envvars/userdirs` |
+| `EVENER_PROVIDERS_CONFIG` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/internal/contextmgr`, `cmd/evener`, `cmd/evener-hub` and 4 more |
+| `EVENER_CREDENTIALS_CONFIG` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener-hub/internal/hubcore`, `envvars/userdirs` |
 | `EVENER_REASONING_EFFORT` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener`, `internal/launchconfig`, `tools/tool-fluency/cmd/evener-fluency` |
 | `EVENER_RECORD_APPWIRE` | tooling | [developing-evener/environment.md](../developing-evener/environment.md) | `appwire` |
 | `EVENER_RECORD_HTTP` | tooling | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener-hub` |
