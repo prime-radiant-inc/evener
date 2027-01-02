@@ -40,25 +40,28 @@ import {
   validatedWindow,
 } from "./outlineModel";
 import {
-  capturedOutlines,
   clearPendingLive,
   currentTranscriptCachePort,
   ensureSession,
+  getOutlineSession,
+  isCapturedOutline,
   isOutlineWriteSuppressed,
+  markCapturedOutline,
+  matchesOverlayHeader,
   notifyOutlineRepairNeeded,
   type OutlineCommit,
   type OutlineCommitInput,
   type OutlineSession,
-  olderPrefetchFor,
   outlineReadsDisabled,
-  overlayHeaders,
+  pauseSessionsBeforeClearEpoch,
   publishCommitted,
   putOutlineSafely,
   readOutlineArchived,
   readOutlineFenceNow,
+  recordOverlayHeader,
   serializeRefWrite,
-  sessions,
   stopOutlineRepair,
+  takeOutlineSession,
   trackClear,
   tryCurrentTranscriptCachePort,
   waitForInFlightClears,
@@ -70,10 +73,8 @@ import {
  * the committed durable outline while resident bodies are released.
  */
 export function closeOutlineSession(ref: string): void {
-  const session = sessions.get(ref);
+  const session = takeOutlineSession(ref);
   if (session === undefined) return;
-  sessions.delete(ref);
-  olderPrefetchFor.delete(ref);
   session.prefetchedOlder.clear();
   stopOutlineRepair(session);
   void flushLiveWrite(session).catch(() => {
@@ -88,7 +89,7 @@ export function closeOutlineSession(ref: string): void {
  * settle cleanly while the shared hydrator stays open.
  */
 export function reclaimOutlineBodiesForBackground(ref: string): void {
-  const session = sessions.get(ref);
+  const session = getOutlineSession(ref);
   if (session === undefined) return;
   if (session.pending.timer !== undefined) {
     void flushLiveWrite(session).catch(() => {
@@ -131,7 +132,7 @@ function requestOutlineRepair(session: OutlineSession, client: AppwireClientLike
   if (
     !session.paused ||
     client === undefined ||
-    sessions.get(session.ref) !== session ||
+    getOutlineSession(session.ref) !== session ||
     isOutlineWriteSuppressed(session.ref)
   )
     return;
@@ -215,7 +216,7 @@ function sessionForCommit(
   authority: CacheSourceAuthority,
   fence: CacheFence | undefined,
 ): OutlineSession {
-  const existing = sessions.get(input.ref);
+  const existing = getOutlineSession(input.ref);
   const sameIncarnation = existing !== undefined && existing.incarnation === authority.incarnation;
   const header =
     input.response.deltaOnly === true && sameIncarnation
@@ -406,7 +407,7 @@ export function captureOutlineHistory(
   previous?: ThreadModel,
   queueLiveWrites = false,
 ): ThreadModel {
-  const session = sessions.get(ref);
+  const session = getOutlineSession(ref);
   if (session === undefined || model.history === undefined) return model;
   const previousTurns = new Map<string, TurnModel>();
   for (const turn of previous?.history?.turns ?? []) {
@@ -436,7 +437,7 @@ export function captureOutlineHistory(
         // would pin an empty item as the authoritative body and suppress the
         // fetch that should fill it. Omitted text alone is not a skeleton: a
         // tool item routinely carries its output and arguments without text.
-        const outline = capturedOutlines.has(item) ? item : normalizeItemToOutline(item);
+        const outline = isCapturedOutline(item) ? item : normalizeItemToOutline(item);
         if (
           hasCompleteBody(item) &&
           item.transcriptKey !== undefined &&
@@ -446,7 +447,7 @@ export function captureOutlineHistory(
           bodies.push(item);
         }
         if (outline !== item) {
-          capturedOutlines.add(outline);
+          markCapturedOutline(outline);
           turnChanged = true;
         }
         if (queueLiveWrites) {
@@ -495,18 +496,18 @@ export function captureOutlineOverlay(
   previous?: ThreadModel["overlay"],
   deltaKey?: string,
 ): void {
-  const session = sessions.get(ref);
+  const session = getOutlineSession(ref);
   if (session === undefined || !session.cacheWritten) return;
   const kind = deltaKey === undefined ? undefined : model.overlay?.[deltaKey]?.kind;
   const sameNotices =
     (kind === "stream" || kind === "preview" || kind === "tool") &&
     previous !== undefined &&
     session.header !== undefined &&
-    overlayHeaders.get(previous) === session.header;
+    matchesOverlayHeader(previous, session.header);
   const header = headerForSession(session, model, Date.now(), sameNotices ? session.header : undefined);
   const changed = !overlaysEqual(session.header?.overlay, header.overlay);
   session.header = header;
-  if (model.overlay !== undefined) overlayHeaders.set(model.overlay, header);
+  if (model.overlay !== undefined) recordOverlayHeader(model.overlay, header);
   if (!changed) return;
   session.pending.headerDirty = true;
   scheduleLiveWrite(session);
@@ -521,12 +522,7 @@ async function commitOutlineClear(): Promise<{ committed: boolean; epoch: number
   try {
     const result = await currentTranscriptCachePort().clear(transcriptCacheHubScope());
     if (result.committed) {
-      for (const session of sessions.values()) {
-        if (session.fence.clearEpoch >= result.epoch) continue;
-        session.paused = true;
-        session.cacheWritten = false;
-        clearPendingLive(session);
-      }
+      pauseSessionsBeforeClearEpoch(result.epoch);
     }
     return result;
   } catch {
@@ -559,7 +555,7 @@ export function subscribeOutlineCacheWrites(listener: () => void): () => void {
 /** Deletes every stored incarnation of the given refs. */
 export async function deleteOutlineCacheRefs(refs: readonly string[]): Promise<void> {
   for (const ref of refs) {
-    const session = sessions.get(ref);
+    const session = getOutlineSession(ref);
     if (session !== undefined) {
       session.paused = true;
       session.cacheWritten = false;
