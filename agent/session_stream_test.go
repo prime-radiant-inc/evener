@@ -284,149 +284,79 @@ func TestProcessInput_ToolCallCap_DispatchesNothingAndDoesNotFallBack(t *testing
 // before calling consumeModelStream, so no goroutine/synchronization is
 // needed.
 
-func TestConsumeModelStream_Observation_ReasoningThenError(t *testing.T) {
+func TestConsumeModelStream_Observation(t *testing.T) {
 	t.Parallel()
-	sess := newSession(t)
-	req := llm.Request{Provider: "openai", Model: "gpt-5.2"}
-	st := llm.NewChanStream(nil)
-	st.Send(llm.StreamEvent{Type: llm.StreamEventReasoningDelta, ReasoningDelta: "thinking hard"})
-	wantErr := errors.New("boom")
-	st.Send(llm.StreamEvent{Type: llm.StreamEventError, Err: wantErr})
-	st.CloseSend()
-
-	_, obs, err := sess.consumeModelStream(context.Background(), req, st)
-
-	if !errors.Is(err, wantErr) {
-		t.Fatalf("err = %v, want %v", err, wantErr)
-	}
-	if obs.Phase != llm.PhaseConsume {
-		t.Fatalf("Phase = %v, want PhaseConsume", obs.Phase)
-	}
-	if obs.SalvagedBytes != 0 {
-		t.Fatalf("SalvagedBytes = %d, want 0 (reasoning is never salvaged)", obs.SalvagedBytes)
-	}
-	if obs.Partial == nil {
-		t.Fatalf("Partial = nil, want a snapshot (reasoning is a content event)")
-	}
-	if got := obs.Partial.Text(); got != "" {
-		t.Fatalf("Partial.Text() = %q, want empty", got)
-	}
-}
-
-func TestConsumeModelStream_Observation_TextThenError(t *testing.T) {
-	t.Parallel()
-	sess := newSession(t)
-	req := llm.Request{Provider: "openai", Model: "gpt-5.2"}
-	st := llm.NewChanStream(nil)
 	const text = "hello world"
-	st.Send(llm.StreamEvent{Type: llm.StreamEventTextStart, TextID: "t0"})
-	st.Send(llm.StreamEvent{Type: llm.StreamEventTextDelta, TextID: "t0", Delta: text})
-	wantErr := errors.New("boom")
-	st.Send(llm.StreamEvent{Type: llm.StreamEventError, Err: wantErr})
-	st.CloseSend()
-
-	_, obs, err := sess.consumeModelStream(context.Background(), req, st)
-
-	if !errors.Is(err, wantErr) {
-		t.Fatalf("err = %v, want %v", err, wantErr)
-	}
-	if obs.Phase != llm.PhaseConsume {
-		t.Fatalf("Phase = %v, want PhaseConsume", obs.Phase)
-	}
-	if obs.SalvagedBytes != len(text) {
-		t.Fatalf("SalvagedBytes = %d, want %d", obs.SalvagedBytes, len(text))
-	}
-	if obs.Partial == nil || obs.Partial.Text() != text {
-		t.Fatalf("Partial = %+v, want text %q", obs.Partial, text)
-	}
-}
-
-// TestConsumeModelStream_Observation_ToolArgsThenError pins the other half of
-// "text + tool-arg bytes" salvage (spec: reasoning is never salvaged, but
-// tool-call argument deltas are, exactly like text).
-func TestConsumeModelStream_Observation_ToolArgsThenError(t *testing.T) {
-	t.Parallel()
-	sess := newSession(t)
-	req := llm.Request{Provider: "openai", Model: "gpt-5.2"}
-	st := llm.NewChanStream(nil)
 	const args = `{"path":"/tmp/x"}`
-	st.Send(llm.StreamEvent{Type: llm.StreamEventToolCallStart, ToolCall: &llm.ToolCallData{ID: "call_1", Name: "read_file"}})
-	st.Send(llm.StreamEvent{Type: llm.StreamEventToolCallDelta, ToolCall: &llm.ToolCallData{ID: "call_1", Arguments: []byte(args)}})
-	wantErr := errors.New("boom")
-	st.Send(llm.StreamEvent{Type: llm.StreamEventError, Err: wantErr})
-	st.CloseSend()
-
-	_, obs, err := sess.consumeModelStream(context.Background(), req, st)
-
-	if !errors.Is(err, wantErr) {
-		t.Fatalf("err = %v, want %v", err, wantErr)
-	}
-	if obs.Phase != llm.PhaseConsume {
-		t.Fatalf("Phase = %v, want PhaseConsume", obs.Phase)
-	}
-	if obs.SalvagedBytes != len(args) {
-		t.Fatalf("SalvagedBytes = %d, want %d", obs.SalvagedBytes, len(args))
-	}
-	if obs.Partial == nil {
-		t.Fatalf("Partial = nil, want a snapshot")
-	}
-	calls := obs.Partial.ToolCalls()
-	if len(calls) != 1 || string(calls[0].Arguments) != args {
-		t.Fatalf("ToolCalls = %+v, want args %q", calls, args)
-	}
-}
-
-// TestConsumeModelStream_Observation_ToolCallEndOnlyThenError pins the
-// google adapter's emission shape:
-// a complete functionCall arrives on ToolCallEnd with no preceding
-// ToolCallDelta at all. Those bytes must count as a content event, not just
-// as salvage — otherwise a dropped connection right after a full tool call
-// classifies as PhaseFastReject/PhaseSilentStall (zero content seen) while
-// still reporting nonzero SalvagedBytes, which is self-contradictory and
-// makes the early-stop streak transparent to exactly the failure shape this
-// component exists to catch.
-func TestConsumeModelStream_Observation_ToolCallEndOnlyThenError(t *testing.T) {
-	t.Parallel()
-	sess := newSession(t)
-	req := llm.Request{Provider: "google", Model: "gemini-3-pro"}
-	st := llm.NewChanStream(nil)
-	const args = `{"path":"/tmp/x"}`
-	st.Send(llm.StreamEvent{Type: llm.StreamEventToolCallStart, ToolCall: &llm.ToolCallData{ID: "call_1", Name: "read_file"}})
-	st.Send(llm.StreamEvent{Type: llm.StreamEventToolCallEnd, ToolCall: &llm.ToolCallData{ID: "call_1", Arguments: []byte(args)}})
-	wantErr := errors.New("boom")
-	st.Send(llm.StreamEvent{Type: llm.StreamEventError, Err: wantErr})
-	st.CloseSend()
-
-	_, obs, err := sess.consumeModelStream(context.Background(), req, st)
-
-	if !errors.Is(err, wantErr) {
-		t.Fatalf("err = %v, want %v", err, wantErr)
-	}
-	if obs.SalvagedBytes != len(args) {
-		t.Fatalf("SalvagedBytes = %d, want %d", obs.SalvagedBytes, len(args))
-	}
-	if obs.Phase != llm.PhaseConsume {
-		t.Fatalf("Phase = %v, want PhaseConsume (SalvagedBytes=%d implies a content event was seen)", obs.Phase, obs.SalvagedBytes)
-	}
-}
-
-// TestConsumeModelStream_Observation_ZeroContentPhases covers the two
-// zero-content arms of the three-way error classification: a stall signal
-// (ErrSSEReadTimeout) resolves as PhaseSilentStall, and any other zero-content
-// failure resolves fast as PhaseFastReject. Table-driven so every case gets
-// the full Phase/SalvagedBytes/Partial assertion set — a scenario can't be
-// added here without also covering all three.
-func TestConsumeModelStream_Observation_ZeroContentPhases(t *testing.T) {
-	t.Parallel()
+	boom := errors.New("boom")
 	cases := []struct {
 		name           string
+		provider       string
+		model          string
+		events         []llm.StreamEvent
 		err            error
 		wantPhase      llm.AttemptPhase
 		wantBytes      int
 		wantPartialNil bool
+		wantText       string
+		wantToolArgs   string
 	}{
 		{
+			name:     "ReasoningThenError",
+			provider: "openai",
+			model:    "gpt-5.2",
+			events: []llm.StreamEvent{
+				{Type: llm.StreamEventReasoningDelta, ReasoningDelta: "thinking hard"},
+			},
+			err:       boom,
+			wantPhase: llm.PhaseConsume,
+			wantBytes: 0, // reasoning is never salvaged
+			wantText:  "",
+		},
+		{
+			name:     "TextThenError",
+			provider: "openai",
+			model:    "gpt-5.2",
+			events: []llm.StreamEvent{
+				{Type: llm.StreamEventTextStart, TextID: "t0"},
+				{Type: llm.StreamEventTextDelta, TextID: "t0", Delta: text},
+			},
+			err:       boom,
+			wantPhase: llm.PhaseConsume,
+			wantBytes: len(text),
+			wantText:  text,
+		},
+		{
+			name:     "ToolArgsThenError",
+			provider: "openai",
+			model:    "gpt-5.2",
+			events: []llm.StreamEvent{
+				{Type: llm.StreamEventToolCallStart, ToolCall: &llm.ToolCallData{ID: "call_1", Name: "read_file"}},
+				{Type: llm.StreamEventToolCallDelta, ToolCall: &llm.ToolCallData{ID: "call_1", Arguments: []byte(args)}},
+			},
+			err:          boom,
+			wantPhase:    llm.PhaseConsume,
+			wantBytes:    len(args),
+			wantToolArgs: args,
+		},
+		{
+			// Complete functionCall on ToolCallEnd with no preceding ToolCallDelta
+			// (Google adapter emission shape) must still classify as PhaseConsume.
+			name:     "ToolCallEndOnlyThenError",
+			provider: "google",
+			model:    "gemini-3-pro",
+			events: []llm.StreamEvent{
+				{Type: llm.StreamEventToolCallStart, ToolCall: &llm.ToolCallData{ID: "call_1", Name: "read_file"}},
+				{Type: llm.StreamEventToolCallEnd, ToolCall: &llm.ToolCallData{ID: "call_1", Arguments: []byte(args)}},
+			},
+			err:       boom,
+			wantPhase: llm.PhaseConsume,
+			wantBytes: len(args),
+		},
+		{
 			name:           "SilentStall",
+			provider:       "openai",
+			model:          "gpt-5.2",
 			err:            fmt.Errorf("read: %w", llm.ErrSSEReadTimeout),
 			wantPhase:      llm.PhaseSilentStall,
 			wantBytes:      0,
@@ -434,6 +364,8 @@ func TestConsumeModelStream_Observation_ZeroContentPhases(t *testing.T) {
 		},
 		{
 			name:           "ResponseIdleSilentStall",
+			provider:       "openai",
+			model:          "gpt-5.2",
 			err:            fmt.Errorf("read: %w", llm.ErrResponseIdleTimeout),
 			wantPhase:      llm.PhaseSilentStall,
 			wantBytes:      0,
@@ -441,6 +373,8 @@ func TestConsumeModelStream_Observation_ZeroContentPhases(t *testing.T) {
 		},
 		{
 			name:           "FastReject",
+			provider:       "openai",
+			model:          "gpt-5.2",
 			err:            errors.New("400 bad request"),
 			wantPhase:      llm.PhaseFastReject,
 			wantBytes:      0,
@@ -449,9 +383,13 @@ func TestConsumeModelStream_Observation_ZeroContentPhases(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			sess := newSession(t)
-			req := llm.Request{Provider: "openai", Model: "gpt-5.2"}
+			req := llm.Request{Provider: tc.provider, Model: tc.model}
 			st := llm.NewChanStream(nil)
+			for _, ev := range tc.events {
+				st.Send(ev)
+			}
 			st.Send(llm.StreamEvent{Type: llm.StreamEventError, Err: tc.err})
 			st.CloseSend()
 
@@ -468,6 +406,17 @@ func TestConsumeModelStream_Observation_ZeroContentPhases(t *testing.T) {
 			}
 			if (obs.Partial == nil) != tc.wantPartialNil {
 				t.Fatalf("Partial = %+v, want nil=%v", obs.Partial, tc.wantPartialNil)
+			}
+			if !tc.wantPartialNil && tc.wantToolArgs == "" && tc.name != "ToolCallEndOnlyThenError" {
+				if got := obs.Partial.Text(); got != tc.wantText {
+					t.Fatalf("Partial.Text() = %q, want %q", got, tc.wantText)
+				}
+			}
+			if tc.wantToolArgs != "" {
+				calls := obs.Partial.ToolCalls()
+				if len(calls) != 1 || string(calls[0].Arguments) != tc.wantToolArgs {
+					t.Fatalf("ToolCalls = %+v, want args %q", calls, tc.wantToolArgs)
+				}
 			}
 		})
 	}
@@ -631,104 +580,103 @@ func nextModelRetryEvent(t *testing.T, sess *Session) events.ModelRetryData {
 	}
 }
 
-// kata (task 10): the chip's denominator must reflect the early-stop rule that
-// will actually govern this group. A group that has only failed at stream
-// open (no consume-phase failure yet) can still ride the whole policy budget.
-func TestEmitModelRetry_AttemptCapIsPolicyBudgetBeforeConsumePhaseFailure(t *testing.T) {
+// TestEmitModelRetry_AttemptCap verifies the retry chip's denominator matches
+// the early-stop rule governing the group across open, consume, silent-stall,
+// and wall-budgeted rate-limit failures.
+func TestEmitModelRetry_AttemptCap(t *testing.T) {
 	t.Parallel()
-	sess := newRetryEmitTestSession(t)
-	policy := llm.RetryPolicy{MaxRetries: 10}
-	req := llm.Request{Model: "gpt-5.2"}
-	group := &model.Group{}
-	group.Observe(model.Attempt{Phase: llm.PhaseOpen, Err: errors.New("429")}, nil)
-	group.Observe(model.Attempt{Phase: llm.PhaseOpen, Err: errors.New("429")}, nil)
-
-	onRetry := sess.emitModelRetry(policy, req, group)
-	onRetry(errors.New("429"), 2, time.Second)
-
-	got := nextModelRetryEvent(t, sess)
-	if want := policy.MaxRetries + 1; got.AttemptCap != want {
-		t.Errorf("AttemptCap = %d, want %d (policy.MaxRetries+1, no consume-phase failure yet)", got.AttemptCap, want)
-	}
-}
-
-// A single consume-phase failure (the stream opened, then died mid-flight)
-// puts the group under the streak rule's early-stop bound: the chip must stop
-// promising a budget the streak rule will cut short.
-func TestEmitModelRetry_AttemptCapDropsToFailFastAfterOnConsumePhaseFailure(t *testing.T) {
-	t.Parallel()
-	sess := newRetryEmitTestSession(t)
-	policy := llm.RetryPolicy{MaxRetries: 10}
-	req := llm.Request{Model: "gpt-5.2"}
-	group := &model.Group{}
-	group.Observe(model.Attempt{Phase: llm.PhaseConsume, Err: errors.New("truncated")}, nil)
-
-	onRetry := sess.emitModelRetry(policy, req, group)
-	onRetry(errors.New("truncated"), 1, time.Second)
-
-	got := nextModelRetryEvent(t, sess)
-	if got.AttemptCap != modelRetryFailFastAfter {
-		t.Errorf("AttemptCap = %d, want %d (FailFastAfter) once a consume-phase failure is recorded", got.AttemptCap, modelRetryFailFastAfter)
-	}
-}
-
-// PhaseSilentStall counts toward the streak rule exactly like PhaseConsume —
-// the spec's streak rule counts both phases toward the 4-streak, so a group
-// that has only stalled silently is capped at 4 in reality and the chip must
-// not promise more just because no byte was ever delivered.
-func TestEmitModelRetry_AttemptCapDropsToFailFastAfterOnSilentStall(t *testing.T) {
-	t.Parallel()
-	sess := newRetryEmitTestSession(t)
-	policy := llm.RetryPolicy{MaxRetries: 10}
-	req := llm.Request{Model: "gpt-5.2"}
-	group := &model.Group{}
-	group.Observe(model.Attempt{Phase: llm.PhaseSilentStall, Err: errors.New("stalled")}, nil)
-
-	onRetry := sess.emitModelRetry(policy, req, group)
-	onRetry(errors.New("stalled"), 1, time.Second)
-
-	got := nextModelRetryEvent(t, sess)
-	if got.AttemptCap != modelRetryFailFastAfter {
-		t.Errorf("AttemptCap = %d, want %d (FailFastAfter) once a silent-stall consume-phase failure is recorded", got.AttemptCap, modelRetryFailFastAfter)
-	}
-}
-
-func TestEmitModelRetry_WallBudgetedRateLimitReportsNoAttemptDenominator(t *testing.T) {
-	t.Parallel()
-	sess := newRetryEmitTestSession(t)
-	policy := llm.RetryPolicy{MaxRetries: 10, RateLimitWallBudget: 30 * time.Minute}
-	req := llm.Request{Model: "gpt-5.2"}
+	const maxRetries = 10
 	err429 := llm.ErrorFromHTTPStatus("bedrock", 429, "Too many tokens", nil, nil)
-	group := &model.Group{}
-	group.Observe(model.Attempt{Phase: llm.PhaseOpen, Err: err429}, nil)
-
-	onRetry := sess.emitModelRetry(policy, req, group)
-	onRetry(err429, 14, time.Minute)
-
-	got := nextModelRetryEvent(t, sess)
-	if got.AttemptCap != 0 || got.MaxAttempts != 0 {
-		t.Fatalf("wall-budgeted retry denominators = (%d, %d), want (0, 0)", got.AttemptCap, got.MaxAttempts)
-	}
-	if got.Attempt != 14 {
-		t.Fatalf("Attempt = %d, want 14", got.Attempt)
-	}
-}
-
-func TestEmitModelRetry_NonRateLimitKeepsAttemptDenominatorUnderWallBudget(t *testing.T) {
-	t.Parallel()
-	sess := newRetryEmitTestSession(t)
-	policy := llm.RetryPolicy{MaxRetries: 10, RateLimitWallBudget: 30 * time.Minute}
-	req := llm.Request{Model: "gpt-5.2"}
 	err503 := llm.ErrorFromHTTPStatus("bedrock", 503, "unavailable", nil, nil)
-	group := &model.Group{}
-	group.Observe(model.Attempt{Phase: llm.PhaseOpen, Err: err503}, nil)
+	cases := []struct {
+		name            string
+		policy          llm.RetryPolicy
+		observed        []model.Attempt
+		retryErr        error
+		attempt         int
+		wait            time.Duration
+		wantAttemptCap  int
+		wantMaxAttempts int
+		wantCheckMax    bool
+		wantAttempt     int
+	}{
+		{
+			name:   "PolicyBudgetBeforeConsumePhaseFailure",
+			policy: llm.RetryPolicy{MaxRetries: maxRetries},
+			observed: []model.Attempt{
+				{Phase: llm.PhaseOpen, Err: errors.New("429")},
+				{Phase: llm.PhaseOpen, Err: errors.New("429")},
+			},
+			retryErr:       errors.New("429"),
+			attempt:        2,
+			wait:           time.Second,
+			wantAttemptCap: maxRetries + 1,
+		},
+		{
+			name:           "DropsToFailFastAfterOnConsumePhaseFailure",
+			policy:         llm.RetryPolicy{MaxRetries: maxRetries},
+			observed:       []model.Attempt{{Phase: llm.PhaseConsume, Err: errors.New("truncated")}},
+			retryErr:       errors.New("truncated"),
+			attempt:        1,
+			wait:           time.Second,
+			wantAttemptCap: modelRetryFailFastAfter,
+		},
+		{
+			// PhaseSilentStall counts toward the same early-stop streak as PhaseConsume.
+			name:           "DropsToFailFastAfterOnSilentStall",
+			policy:         llm.RetryPolicy{MaxRetries: maxRetries},
+			observed:       []model.Attempt{{Phase: llm.PhaseSilentStall, Err: errors.New("stalled")}},
+			retryErr:       errors.New("stalled"),
+			attempt:        1,
+			wait:           time.Second,
+			wantAttemptCap: modelRetryFailFastAfter,
+		},
+		{
+			name:            "WallBudgetedRateLimitReportsNoAttemptDenominator",
+			policy:          llm.RetryPolicy{MaxRetries: maxRetries, RateLimitWallBudget: 30 * time.Minute},
+			observed:        []model.Attempt{{Phase: llm.PhaseOpen, Err: err429}},
+			retryErr:        err429,
+			attempt:         14,
+			wait:            time.Minute,
+			wantAttemptCap:  0,
+			wantMaxAttempts: 0,
+			wantCheckMax:    true,
+			wantAttempt:     14,
+		},
+		{
+			name:            "NonRateLimitKeepsAttemptDenominatorUnderWallBudget",
+			policy:          llm.RetryPolicy{MaxRetries: maxRetries, RateLimitWallBudget: 30 * time.Minute},
+			observed:        []model.Attempt{{Phase: llm.PhaseOpen, Err: err503}},
+			retryErr:        err503,
+			attempt:         2,
+			wait:            time.Second,
+			wantAttemptCap:  maxRetries + 1,
+			wantMaxAttempts: maxRetries + 1,
+			wantCheckMax:    true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sess := newRetryEmitTestSession(t)
+			group := &model.Group{}
+			for _, a := range tc.observed {
+				group.Observe(a, nil)
+			}
+			onRetry := sess.emitModelRetry(tc.policy, llm.Request{Model: "gpt-5.2"}, group)
+			onRetry(tc.retryErr, tc.attempt, tc.wait)
 
-	onRetry := sess.emitModelRetry(policy, req, group)
-	onRetry(err503, 2, time.Second)
-
-	got := nextModelRetryEvent(t, sess)
-	if want := policy.MaxRetries + 1; got.AttemptCap != want || got.MaxAttempts != want {
-		t.Fatalf("non-rate-limit retry denominators = (%d, %d), want (%d, %d)", got.AttemptCap, got.MaxAttempts, want, want)
+			got := nextModelRetryEvent(t, sess)
+			if got.AttemptCap != tc.wantAttemptCap {
+				t.Fatalf("AttemptCap = %d, want %d", got.AttemptCap, tc.wantAttemptCap)
+			}
+			if tc.wantCheckMax && got.MaxAttempts != tc.wantMaxAttempts {
+				t.Fatalf("MaxAttempts = %d, want %d", got.MaxAttempts, tc.wantMaxAttempts)
+			}
+			if tc.wantAttempt != 0 && got.Attempt != tc.wantAttempt {
+				t.Fatalf("Attempt = %d, want %d", got.Attempt, tc.wantAttempt)
+			}
+		})
 	}
 }
 
@@ -952,77 +900,112 @@ func TestSession_RetriesAfterPartialOutputAndResets(t *testing.T) {
 // call alongside the SessionIdle flip in the error exit path.
 //
 // This test exercises the gap directly: a pause_turn response bumps
-// modelResponses without triggering the happy-path autosave (which fires
-// only after a completed tool round), then the next LLM call streams empty
-// and surfaces a retryable StreamError. Without the fix, meta.json still
-// shows the initial-save turn_count of 0 even though modelResponses is 1.
-func TestSession_StreamErrorFlushesMetaJSON_AfterPauseTurnGap(t *testing.T) {
+// TestSession_StreamErrorFlushesMetaJSON verifies meta.json reflects the exact
+// persisted turn_count after a stream error on the first turn, after a prior
+// completed turn, and after a pause_turn gap that bumped modelResponses without
+// firing the happy-path autosave.
+func TestSession_StreamErrorFlushesMetaJSON(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-
-	var streamCallCount int
-	var streamMu sync.Mutex
-	f := &streamingAdapter{
-		name: "openai",
-		streamScript: func(st *llm.ChanStream) {
-			streamMu.Lock()
-			n := streamCallCount
-			streamCallCount++
-			streamMu.Unlock()
-			if n == 0 {
-				// Call 1: pause_turn. Bumps modelResponses to 1 in-memory
-				// but does NOT trigger happy-path autosave (autosave fires
-				// only after the tool round at line ~2074).
+	commCall := communicateCall("c1", "first reply")
+	cases := []struct {
+		name           string
+		firstCall      func(st *llm.ChanStream)
+		checkMidTurn   bool
+		secondInput    string
+		wantFinalTurns int
+	}{
+		{
+			name:           "FirstTurn",
+			wantFinalTurns: 0,
+		},
+		{
+			name: "AfterPauseTurnGap",
+			firstCall: func(st *llm.ChanStream) {
 				st.Send(llm.StreamEvent{Type: llm.StreamEventStreamStart})
-				st.Send(llm.StreamEvent{
-					Type:   llm.StreamEventTextStart,
-					TextID: "t1",
-				})
-				st.Send(llm.StreamEvent{
-					Type:   llm.StreamEventTextDelta,
-					TextID: "t1",
-					Delta:  "thinking...",
-				})
-				st.Send(llm.StreamEvent{
-					Type:   llm.StreamEventTextEnd,
-					TextID: "t1",
-				})
+				st.Send(llm.StreamEvent{Type: llm.StreamEventTextStart, TextID: "t1"})
+				st.Send(llm.StreamEvent{Type: llm.StreamEventTextDelta, TextID: "t1", Delta: "thinking..."})
+				st.Send(llm.StreamEvent{Type: llm.StreamEventTextEnd, TextID: "t1"})
 				finish := llm.FinishReason{Reason: llm.FinishReasonPauseTurn, Raw: "pause_turn"}
 				st.Send(llm.StreamEvent{Type: llm.StreamEventFinish, FinishReason: &finish})
-				return
-			}
-			// Call 2: send nothing → stream-ended error.
+			},
+			wantFinalTurns: 1,
+		},
+		{
+			name: "AfterHappyTurn",
+			firstCall: func(st *llm.ChanStream) {
+				st.Send(llm.StreamEvent{Type: llm.StreamEventStreamStart})
+				st.Send(llm.StreamEvent{
+					Type:     llm.StreamEventToolCallStart,
+					ToolCall: &llm.ToolCallData{ID: commCall.ID, Name: commCall.Name, Type: "function"},
+				})
+				st.Send(llm.StreamEvent{
+					Type:     llm.StreamEventToolCallDelta,
+					ToolCall: &llm.ToolCallData{ID: commCall.ID, Arguments: commCall.Arguments},
+				})
+				st.Send(llm.StreamEvent{Type: llm.StreamEventToolCallEnd, ToolCall: &commCall})
+				finish := llm.FinishReason{Reason: llm.FinishReasonToolCalls}
+				st.Send(llm.StreamEvent{Type: llm.StreamEventFinish, FinishReason: &finish})
+			},
+			checkMidTurn:   true,
+			secondInput:    "and again",
+			wantFinalTurns: 1,
 		},
 	}
-	c.Register(f)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			var streamCallCount int
+			var streamMu sync.Mutex
+			f := &streamingAdapter{
+				name: "openai",
+				streamScript: func(st *llm.ChanStream) {
+					streamMu.Lock()
+					n := streamCallCount
+					streamCallCount++
+					streamMu.Unlock()
+					if n == 0 && tc.firstCall != nil {
+						tc.firstCall(st)
+					}
+					// Empty close surfaces a retryable StreamError.
+				},
+			}
+			policy := llm.RetryPolicy{MaxRetries: 0}
+			sess := newSession(t,
+				withAdapter(f),
+				withConfig(SessionConfig{StateDir: dir, LLMRetryPolicy: &policy}),
+			)
+			drainEvents(sess)
+			ctx := tripwireCtx(t)
+			sessID := sess.ID()
 
-	policy := llm.RetryPolicy{MaxRetries: 0}
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		StateDir:       dir,
-		LLMRetryPolicy: &policy,
-	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	drainEvents(sess)
+			if tc.checkMidTurn {
+				if _, err := sess.ProcessInput(ctx, "hi", nil); err != nil {
+					t.Fatalf("turn 1 ProcessInput: %v", err)
+				}
+				meta, err := schema.LoadSessionMeta(dir, sessID)
+				if err != nil {
+					t.Fatalf("LoadSessionMeta after turn 1: %v", err)
+				}
+				if meta.TurnCount != 1 {
+					t.Fatalf("turn_count after happy turn 1: got %d want 1", meta.TurnCount)
+				}
+				if _, err := sess.ProcessInput(ctx, tc.secondInput, nil); err == nil {
+					t.Fatal("turn 2: expected stream-ended error")
+				}
+			} else if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
+				t.Fatal("expected stream-ended error")
+			}
+			sess.Close()
 
-	ctx := tripwireCtx(t)
-	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
-		t.Fatal("expected stream-ended error after pause_turn")
-	}
-	sessID := sess.ID()
-	sess.Close()
-
-	meta, err := schema.LoadSessionMeta(dir, sessID)
-	if err != nil {
-		t.Fatalf("LoadSessionMeta: %v", err)
-	}
-	// Pre-fix: meta.json on disk still shows turn_count=0 (initial save
-	// value), even though in-memory modelResponses is 1 (the pause_turn
-	// bump).  Post-fix: error path flushes, so meta.json reflects 1.
-	if meta.TurnCount != 1 {
-		t.Fatalf("turn_count after pause_turn + stream error: got %d want 1 (the pause_turn round must be persisted)", meta.TurnCount)
+			meta, err := schema.LoadSessionMeta(dir, sessID)
+			if err != nil {
+				t.Fatalf("LoadSessionMeta: %v", err)
+			}
+			if meta.TurnCount != tc.wantFinalTurns {
+				t.Fatalf("turn_count: got %d want %d", meta.TurnCount, tc.wantFinalTurns)
+			}
+		})
 	}
 }
 
@@ -1085,140 +1068,6 @@ func TestSession_EmitsReasoningSummaryDelta(t *testing.T) {
 	}
 	if reasoning[0] != "let me think" {
 		t.Fatalf("reasoning delta = %q, want %q", reasoning[0], "let me think")
-	}
-}
-
-// kata 3tgv: a session that errors out on the very first LLM call (before
-// any assistant turn lands) must still leave a meta.json on disk with the
-// correct (zero) turn_count — file must be current, not missing or stale.
-// This is the simpler shape from the kata report: USER_INPUT in transcript,
-// no completed assistant exchanges, turn_count=0 on disk.
-func TestSession_StreamErrorFlushesMetaJSON_FirstTurn(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	f := &streamingAdapter{
-		name: "openai",
-		streamScript: func(st *llm.ChanStream) {
-			// Send nothing and close: surfaces a retryable StreamError.
-		},
-	}
-	c.Register(f)
-
-	policy := llm.RetryPolicy{MaxRetries: 0}
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		StateDir:       dir,
-		LLMRetryPolicy: &policy,
-	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	drainEvents(sess)
-
-	ctx := tripwireCtx(t)
-	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
-		t.Fatal("expected stream-ended error")
-	}
-	sessID := sess.ID()
-	sess.Close()
-
-	meta, err := schema.LoadSessionMeta(dir, sessID)
-	if err != nil {
-		t.Fatalf("LoadSessionMeta: %v", err)
-	}
-	if meta.TurnCount != 0 {
-		t.Fatalf("turn_count after first-turn stream error: got %d want 0", meta.TurnCount)
-	}
-}
-
-// kata 3tgv: after one successful turn (turn_count=1) followed by a turn that
-// errors out, meta.json must reflect turn_count=1, not 0 and not a stale
-// missing-file. This covers the case where modelResponses has already been
-// bumped by happy-path autosaves and the error path must preserve that.
-func TestSession_StreamErrorFlushesMetaJSON_AfterHappyTurn(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-
-	var streamCallCount int
-	var streamMu sync.Mutex
-	commCall := communicateCall("c1", "first reply")
-	f := &streamingAdapter{
-		name: "openai",
-		streamScript: func(st *llm.ChanStream) {
-			streamMu.Lock()
-			n := streamCallCount
-			streamCallCount++
-			streamMu.Unlock()
-			if n == 0 {
-				// Turn 1: model calls communicate (end_turn=true) and finishes.
-				st.Send(llm.StreamEvent{Type: llm.StreamEventStreamStart})
-				st.Send(llm.StreamEvent{
-					Type: llm.StreamEventToolCallStart,
-					ToolCall: &llm.ToolCallData{
-						ID:   commCall.ID,
-						Name: commCall.Name,
-						Type: "function",
-					},
-				})
-				st.Send(llm.StreamEvent{
-					Type: llm.StreamEventToolCallDelta,
-					ToolCall: &llm.ToolCallData{
-						ID:        commCall.ID,
-						Arguments: commCall.Arguments,
-					},
-				})
-				st.Send(llm.StreamEvent{
-					Type:     llm.StreamEventToolCallEnd,
-					ToolCall: &commCall,
-				})
-				finish := llm.FinishReason{Reason: llm.FinishReasonToolCalls}
-				st.Send(llm.StreamEvent{Type: llm.StreamEventFinish, FinishReason: &finish})
-				return
-			}
-			// Turn 2: send nothing → stream-ended error.
-		},
-	}
-	c.Register(f)
-
-	policy := llm.RetryPolicy{MaxRetries: 0}
-	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		StateDir:       dir,
-		LLMRetryPolicy: &policy,
-	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	drainEvents(sess)
-
-	ctx := tripwireCtx(t)
-
-	// Turn 1: happy path → completed assistant turn, turn_count → 1.
-	if _, err := sess.ProcessInput(ctx, "hi", nil); err != nil {
-		t.Fatalf("turn 1 ProcessInput: %v", err)
-	}
-	sessID := sess.ID()
-	meta, err := schema.LoadSessionMeta(dir, sessID)
-	if err != nil {
-		t.Fatalf("LoadSessionMeta after turn 1: %v", err)
-	}
-	if meta.TurnCount != 1 {
-		t.Fatalf("turn_count after happy turn 1: got %d want 1", meta.TurnCount)
-	}
-
-	// Turn 2: stream-ended error. meta.json must remain at 1 (the prior
-	// completed exchange), not stale-zero, not missing.
-	if _, err := sess.ProcessInput(ctx, "and again", nil); err == nil {
-		t.Fatal("turn 2: expected stream-ended error")
-	}
-	sess.Close()
-
-	meta, err = schema.LoadSessionMeta(dir, sessID)
-	if err != nil {
-		t.Fatalf("LoadSessionMeta after error turn: %v", err)
-	}
-	if meta.TurnCount != 1 {
-		t.Fatalf("turn_count after error turn: got %d want 1 (prior happy turn must be preserved)", meta.TurnCount)
 	}
 }
 
@@ -2094,32 +1943,73 @@ func TestSession_EmitsRetryEventWhenRateLimitedAtStreamOpen(t *testing.T) {
 	}
 }
 
-// TestProjectThinkingForTarget_OpenAIChat_StripsPriorAndInFlight covers both
-// halves of the replay: a completed prior turn and the in-flight turn's own
-// earlier round. The in-flight exemption belongs to the N4 provenance rules;
-// the chat drop is a target policy and applies to every replayed message.
-func TestProjectThinkingForTarget_OpenAIChat_StripsPriorAndInFlight(t *testing.T) {
+// TestProjectThinkingForTarget_OpenAIChat covers chat target projection rules:
+// plain thinking is stripped across prior and in-flight turns, encrypted
+// reasoning_details round-trip with display text cleared, and signed
+// reasoning.text items retain their text.
+func TestProjectThinkingForTarget_OpenAIChat(t *testing.T) {
 	t.Parallel()
-	turns := []schema.Turn{
-		assistantThinkingTurn("work", "kimi-k2", "kimi-k2"),
-		assistantThinkingTurn("work", "kimi-k2", "kimi-k2"),
-	}
-	expanded := replay.Expand(turns, replay.Scope{
-		Instance: "work", Model: "kimi-k2", Protocol: registry.ProtocolOpenAIChat,
-		Boundaries: replay.Boundaries{InFlight: 1}, ProtocolOf: replayProtocolOf,
+	const encryptedCompat = `[{"type":"reasoning.encrypted","data":"abc"}]`
+	const signedCompat = `[{"type":"reasoning.text","text":"","signature":"sig"}]`
+
+	t.Run("StripsPriorAndInFlight", func(t *testing.T) {
+		t.Parallel()
+		turns := []schema.Turn{
+			assistantThinkingTurn("work", "kimi-k2", "kimi-k2"),
+			assistantThinkingTurn("work", "kimi-k2", "kimi-k2"),
+		}
+		expanded := replay.Expand(turns, replay.Scope{
+			Instance: "work", Model: "kimi-k2", Protocol: registry.ProtocolOpenAIChat,
+			Boundaries: replay.Boundaries{InFlight: 1}, ProtocolOf: replayProtocolOf,
+		})
+		if !hasContentKind(expanded, llm.ContentThinking) {
+			t.Fatal("test premise: replay.Expand must preserve thinking before target projection")
+		}
+		out := replay.ProjectThinkingForTarget(nonReasoningProfile(t, "tiny-chat"), expanded)
+		if hasContentKind(out, llm.ContentThinking) {
+			t.Fatal("chat target replayed assistant thinking; the wire carries no continuation state in it")
+		}
+		if !hasContentKind(out, llm.ContentText) {
+			t.Fatal("answer text must survive the thinking drop")
+		}
+		if got := len(out); got != len(turns) {
+			t.Fatalf("projected messages = %d, want %d: the drop must not remove whole turns", got, len(turns))
+		}
 	})
-	if !hasContentKind(expanded, llm.ContentThinking) {
-		t.Fatal("test premise: replay.Expand must preserve thinking before target projection")
-	}
-	out := replay.ProjectThinkingForTarget(nonReasoningProfile(t, "tiny-chat"), expanded)
-	if hasContentKind(out, llm.ContentThinking) {
-		t.Fatal("chat target replayed assistant thinking; the wire carries no continuation state in it")
-	}
-	if !hasContentKind(out, llm.ContentText) {
-		t.Fatal("answer text must survive the thinking drop")
-	}
-	if got := len(out); got != len(turns) {
-		t.Fatalf("projected messages = %d, want %d: the drop must not remove whole turns", got, len(turns))
+
+	for _, tc := range []struct {
+		name     string
+		inText   string
+		compat   string
+		wantText string
+	}{
+		{name: "KeepsEncryptedDetails", inText: "display reasoning", compat: encryptedCompat, wantText: ""},
+		{name: "SignatureItemKeepsItsText", inText: "signed reasoning", compat: signedCompat, wantText: "signed reasoning"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			turns := []schema.Turn{{Kind: schema.TurnAssistant, Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
+				{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Text: tc.inText, EncryptedContent: tc.compat}},
+				{Kind: llm.ContentText, Text: "answer"},
+			}}}}
+			expanded := replay.Expand(turns, replay.Scope{
+				Instance: "work", Model: "kimi-k2", Protocol: registry.ProtocolOpenAIChat,
+				Boundaries: replay.Boundaries{InFlight: len(turns)}, ProtocolOf: replayProtocolOf,
+			})
+			out := replay.ProjectThinkingForTarget(nonReasoningProfile(t, "tiny-chat"), expanded)
+			for _, m := range out {
+				for _, p := range m.Content {
+					if p.Kind != llm.ContentThinking {
+						continue
+					}
+					if p.Thinking == nil || p.Thinking.EncryptedContent != tc.compat || p.Thinking.Text != tc.wantText {
+						t.Fatalf("projected thinking = %+v, want text=%q compat=%q", p.Thinking, tc.wantText, tc.compat)
+					}
+					return
+				}
+			}
+			t.Fatalf("the %s part was dropped", tc.name)
+		})
 	}
 }
 
@@ -2173,70 +2063,6 @@ func TestSession_ChatTargetRequestCarriesNoReplayedThinking(t *testing.T) {
 	if !hasContentKind(req.Messages, llm.ContentText) {
 		t.Fatal("chat provider request lost the answer text")
 	}
-}
-
-// TestProjectThinkingForTarget_OpenAIChat_KeepsEncryptedDetails pins the
-// continuation-state exception: an OpenRouter-style reasoning_details array is
-// not display text. The chat adapter must round-trip it, so the part survives
-// replay.ProjectThinkingForTarget with only its text cleared. (A signature-bearing
-// item that needs the text is the next test's case.)
-func TestProjectThinkingForTarget_OpenAIChat_KeepsEncryptedDetails(t *testing.T) {
-	t.Parallel()
-	const compat = `[{"type":"reasoning.encrypted","data":"abc"}]`
-	turns := []schema.Turn{{Kind: schema.TurnAssistant, Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
-		{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Text: "display reasoning", EncryptedContent: compat}},
-		{Kind: llm.ContentText, Text: "answer"},
-	}}}}
-	expanded := replay.Expand(turns, replay.Scope{
-		Instance: "work", Model: "kimi-k2", Protocol: registry.ProtocolOpenAIChat,
-		Boundaries: replay.Boundaries{InFlight: len(turns)}, ProtocolOf: replayProtocolOf,
-	})
-	out := replay.ProjectThinkingForTarget(nonReasoningProfile(t, "tiny-chat"), expanded)
-	for _, m := range out {
-		for _, p := range m.Content {
-			if p.Kind != llm.ContentThinking {
-				continue
-			}
-			if p.Thinking == nil || p.Thinking.EncryptedContent != compat {
-				t.Fatalf("encrypted reasoning_details did not round-trip: %+v", p.Thinking)
-			}
-			if p.Thinking.Text != "" {
-				t.Fatalf("display reasoning rode with the encrypted detail: %q", p.Thinking.Text)
-			}
-			return
-		}
-	}
-	t.Fatal("the encrypted reasoning_details part was dropped; the chat adapter needs it for continuation")
-}
-
-// TestProjectThinkingForTarget_OpenAIChat_SignatureItemKeepsItsText covers the signed
-// variant: when the reasoning_details array carries a reasoning.text item with
-// an empty text field, ThinkingData.Text is the text the builder merges into
-// that signed item, so replay.ProjectThinkingForTarget must keep it.
-func TestProjectThinkingForTarget_OpenAIChat_SignatureItemKeepsItsText(t *testing.T) {
-	t.Parallel()
-	const compat = `[{"type":"reasoning.text","text":"","signature":"sig"}]`
-	turns := []schema.Turn{{Kind: schema.TurnAssistant, Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
-		{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Text: "signed reasoning", EncryptedContent: compat}},
-		{Kind: llm.ContentText, Text: "answer"},
-	}}}}
-	expanded := replay.Expand(turns, replay.Scope{
-		Instance: "work", Model: "kimi-k2", Protocol: registry.ProtocolOpenAIChat,
-		Boundaries: replay.Boundaries{InFlight: len(turns)}, ProtocolOf: replayProtocolOf,
-	})
-	out := replay.ProjectThinkingForTarget(nonReasoningProfile(t, "tiny-chat"), expanded)
-	for _, m := range out {
-		for _, p := range m.Content {
-			if p.Kind != llm.ContentThinking {
-				continue
-			}
-			if p.Thinking == nil || p.Thinking.Text != "signed reasoning" || p.Thinking.EncryptedContent != compat {
-				t.Fatalf("signature item lost the text it needs: %+v", p.Thinking)
-			}
-			return
-		}
-	}
-	t.Fatal("the signature-bearing part was dropped")
 }
 
 // TestFallbackContinuationKeepsThinkingForTheFallbackPolicy pins the projection:

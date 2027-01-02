@@ -2186,54 +2186,81 @@ func TestRetirementPreparationCorruptTranscriptStaysResident(t *testing.T) {
 	release()
 }
 
-// TestRetirementPreparationMetadataWriteFailureStaysResident forces the
-// metadata write through SessionConfig.testOnly.metaFS to fail; preparation
-// must surface the persistence error instead of succeeding.
-func TestRetirementPreparationMetadataWriteFailureStaysResident(t *testing.T) {
+// TestRetirementPreparationFaultStaysResident verifies preparation refuses
+// metadata write failures, corrupt mutation snapshots, and corrupt task stores
+// without leaving the resident phase.
+func TestRetirementPreparationFaultStaysResident(t *testing.T) {
 	t.Parallel()
-	root, c, claim := retirementPrepareFixture(t)
-	root.cfg.testOnly.metaFS = afero.NewReadOnlyFs(afero.NewMemMapFs())
-	if _, err := c.Prepare(context.Background(), claim); err == nil {
-		t.Fatal("preparation accepted a failed metadata write")
+	cases := []struct {
+		name     string
+		fault    func(t *testing.T, root *Session)
+		wantFail string
+	}{
+		{
+			name: "MetadataWriteFailure",
+			fault: func(t *testing.T, root *Session) {
+				t.Helper()
+				root.cfg.testOnly.metaFS = afero.NewReadOnlyFs(afero.NewMemMapFs())
+			},
+			wantFail: "preparation accepted a failed metadata write",
+		},
+		{
+			name: "CorruptMutation",
+			fault: func(t *testing.T, root *Session) {
+				t.Helper()
+				path := mutationstore.FilePath(root.stateDir, root.id)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				original, err := os.ReadFile(path)
+				if err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("{not-json\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if original == nil {
+						_ = os.Remove(path)
+						return
+					}
+					if err := os.WriteFile(path, original, 0o600); err != nil {
+						t.Error(err)
+					}
+				})
+			},
+			wantFail: "preparation accepted a corrupt client mutation snapshot",
+		},
+		{
+			name: "CorruptTaskStore",
+			fault: func(t *testing.T, root *Session) {
+				t.Helper()
+				path := filepath.Join(root.stateDir, "tasks", root.id+".json")
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("{not-json"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Remove(path) })
+			},
+			wantFail: "preparation accepted a corrupt task store",
+		},
 	}
-	if err := c.Abort(claim, "prepare_failed"); err != nil {
-		t.Fatal(err)
-	}
-	if got := c.Snapshot().Phase; got != "resident" {
-		t.Fatalf("phase = %s", got)
-	}
-}
-
-// TestRetirementPreparationCorruptMutationStaysResident replaces the committed
-// client-mutation snapshot with malformed JSON; readiness reads the primary
-// file, so preparation must refuse it.
-func TestRetirementPreparationCorruptMutationStaysResident(t *testing.T) {
-	root, c, claim := retirementPrepareFixture(t)
-	path := mutationstore.FilePath(root.stateDir, root.id)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	original, err := os.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte("{not-json\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if original == nil {
-			_ = os.Remove(path)
-			return
-		}
-		if err := os.WriteFile(path, original, 0o600); err != nil {
-			t.Error(err)
-		}
-	})
-	if _, err := c.Prepare(context.Background(), claim); err == nil {
-		t.Fatal("preparation accepted a corrupt client mutation snapshot")
-	}
-	if err := c.Abort(claim, "prepare_failed"); err != nil {
-		t.Fatal(err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root, c, claim := retirementPrepareFixture(t)
+			tc.fault(t, root)
+			if _, err := c.Prepare(context.Background(), claim); err == nil {
+				t.Fatal(tc.wantFail)
+			}
+			if err := c.Abort(claim, "prepare_failed"); err != nil {
+				t.Fatal(err)
+			}
+			if got := c.Snapshot().Phase; got != "resident" {
+				t.Fatalf("phase = %s", got)
+			}
+		})
 	}
 }
 
@@ -2281,30 +2308,6 @@ func TestRetirementPreparationStaleClaimRefused(t *testing.T) {
 	}
 	if _, err := c.Prepare(context.Background(), nil); err == nil {
 		t.Fatal("preparation accepted a nil claim")
-	}
-}
-
-// TestRetirementPreparationCorruptTaskStoreStaysResident proves preparation
-// finishes/flushes the session's durable task store and surfaces a corrupt
-// primary task file as a persistence failure rather than a warning.
-func TestRetirementPreparationCorruptTaskStoreStaysResident(t *testing.T) {
-	root, c, claim := retirementPrepareFixture(t)
-	path := filepath.Join(root.stateDir, "tasks", root.id+".json")
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte("{not-json"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Remove(path) })
-	if _, err := c.Prepare(context.Background(), claim); err == nil {
-		t.Fatal("preparation accepted a corrupt task store")
-	}
-	if err := c.Abort(claim, "prepare_failed"); err != nil {
-		t.Fatal(err)
-	}
-	if got := c.Snapshot().Phase; got != "resident" {
-		t.Fatalf("phase = %s", got)
 	}
 }
 
@@ -2437,85 +2440,81 @@ func TestRetirementPreparationWrongOwnerLaneStaysResident(t *testing.T) {
 	}
 }
 
-// TestRetirementPreparationMissingChildTranscriptStaysResident exercises a
-// missing child transcript through Prepare, not only the TryClaim predicate.
-func TestRetirementPreparationMissingChildTranscriptStaysResident(t *testing.T) {
+// TestRetirementPreparationDelegateEvidenceFaultStaysResident exercises missing
+// child transcript, malformed descriptor journal, and unreadable cold evidence
+// through Prepare.
+func TestRetirementPreparationDelegateEvidenceFaultStaysResident(t *testing.T) {
 	t.Parallel()
-	root, _, c := newRetirementDelegateController(t)
-	defer root.Close()
-	d := retirementIdleDelegate(t, root)
-	claim, state, err := c.TryClaim(true)
-	if err != nil || claim == nil {
-		t.Fatalf("idle delegate not claimable: %+v %v", state, err)
+	cases := []struct {
+		name     string
+		fault    func(t *testing.T, root *Session, tree *delegateTreeController, d delegateResult)
+		wantFail string
+	}{
+		{
+			name: "MissingChildTranscript",
+			fault: func(t *testing.T, root *Session, _ *delegateTreeController, d delegateResult) {
+				t.Helper()
+				child := root.delegateController.residentDelegateRuntime(d.DelegateID)
+				if child == nil {
+					t.Fatal("resident delegate missing")
+				}
+				if err := os.Remove(child.TranscriptPath()); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantFail: "preparation accepted a missing child transcript",
+		},
+		{
+			name: "MalformedDescriptor",
+			fault: func(t *testing.T, root *Session, _ *delegateTreeController, _ delegateResult) {
+				t.Helper()
+				journal := filepath.Join(jobsDir(root.stateDir, root.id), "delegates.jsonl")
+				original, err := os.ReadFile(journal)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(journal, []byte("{not-json\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.WriteFile(journal, original, 0o600) })
+			},
+			wantFail: "preparation accepted a malformed delegate descriptor log",
+		},
+		{
+			name: "UnreadableColdEvidence",
+			fault: func(t *testing.T, root *Session, tree *delegateTreeController, d delegateResult) {
+				t.Helper()
+				tree.mu.Lock()
+				if live := tree.live[d.DelegateID]; live != nil {
+					live.runtime = nil
+				}
+				tree.mu.Unlock()
+				jobs := filepath.Join(jobsDir(root.stateDir, d.ChildSessionID), "jobs.jsonl")
+				if err := os.Remove(jobs); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantFail: "preparation accepted unreadable cold reconstruction evidence",
+		},
 	}
-	child := root.delegateController.residentDelegateRuntime(d.DelegateID)
-	if child == nil {
-		t.Fatal("resident delegate missing")
-	}
-	if err := os.Remove(child.TranscriptPath()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.Prepare(context.Background(), claim); err == nil {
-		t.Fatal("preparation accepted a missing child transcript")
-	}
-	if err := c.Abort(claim, "prepare_failed"); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// TestRetirementPreparationMalformedDescriptorStaysResident exercises a
-// corrupt durable delegate descriptor through Prepare's strict store readiness.
-func TestRetirementPreparationMalformedDescriptorStaysResident(t *testing.T) {
-	t.Parallel()
-	root, _, c := newRetirementDelegateController(t)
-	defer root.Close()
-	_ = retirementIdleDelegate(t, root)
-	claim, state, err := c.TryClaim(true)
-	if err != nil || claim == nil {
-		t.Fatalf("idle delegate not claimable: %+v %v", state, err)
-	}
-	journal := filepath.Join(jobsDir(root.stateDir, root.id), "delegates.jsonl")
-	original, err := os.ReadFile(journal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(journal, []byte("{not-json\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.WriteFile(journal, original, 0o600) })
-	if _, err := c.Prepare(context.Background(), claim); err == nil {
-		t.Fatal("preparation accepted a malformed delegate descriptor log")
-	}
-	if err := c.Abort(claim, "prepare_failed"); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// TestRetirementPreparationUnreadableColdEvidenceStaysResident exercises a cold
-// delegate whose reconstruction evidence cannot be read, through Prepare.
-func TestRetirementPreparationUnreadableColdEvidenceStaysResident(t *testing.T) {
-	t.Parallel()
-	root, tree, c := newRetirementDelegateController(t)
-	defer root.Close()
-	d := retirementIdleDelegate(t, root)
-	claim, state, err := c.TryClaim(true)
-	if err != nil || claim == nil {
-		t.Fatalf("idle delegate not claimable: %+v %v", state, err)
-	}
-	tree.mu.Lock()
-	if live := tree.live[d.DelegateID]; live != nil {
-		live.runtime = nil
-	}
-	tree.mu.Unlock()
-	jobs := filepath.Join(jobsDir(root.stateDir, d.ChildSessionID), "jobs.jsonl")
-	if err := os.Remove(jobs); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.Prepare(context.Background(), claim); err == nil {
-		t.Fatal("preparation accepted unreadable cold reconstruction evidence")
-	}
-	if err := c.Abort(claim, "prepare_failed"); err != nil {
-		t.Fatal(err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, tree, c := newRetirementDelegateController(t)
+			defer root.Close()
+			d := retirementIdleDelegate(t, root)
+			claim, state, err := c.TryClaim(true)
+			if err != nil || claim == nil {
+				t.Fatalf("idle delegate not claimable: %+v %v", state, err)
+			}
+			tc.fault(t, root, tree, d)
+			if _, err := c.Prepare(context.Background(), claim); err == nil {
+				t.Fatal(tc.wantFail)
+			}
+			if err := c.Abort(claim, "prepare_failed"); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
