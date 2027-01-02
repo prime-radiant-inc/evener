@@ -2446,7 +2446,7 @@ func TestMintRunningTurnIDRefusesWhenATurnIsAlreadyNamed(t *testing.T) {
 
 // TestMintRunningTurnIDRefusesUnderAnInterruptFence matches every other
 // durable entry point (session_client_mutation.go:198,407;
-// session_client_mutation_queue.go:119,322,389,494), which all refuse while
+// session_client_mutation.go), which all refuse while
 // an interrupt is pending.
 func TestMintRunningTurnIDRefusesUnderAnInterruptFence(t *testing.T) {
 	t.Parallel()

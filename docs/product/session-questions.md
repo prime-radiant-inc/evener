@@ -54,7 +54,7 @@ enable `ask_user` without enabling this option. Delegates report to
 their parent. An external ACP harness owns its own replies.
 
 Keep the eligibility check at [registration](../../agent/session_tool_registry.go),
-[advertisement](../../agent/session_tool_definitions.go), and execution.
+[advertisement](../../agent/session_tool_registry.go), and execution.
 The gate depends on fixed session settings. It needn't change the tool
 list between turns. Keep prompt guidance and repair hints in step with
 the advertised choices.
@@ -90,7 +90,7 @@ clear it. A failed wake can leave the request pending while the
 
 A human answer, resolving steer, or accepted interrupt can clear both
 kinds of wait. A note that supplies context leaves them alone. Setting
-an explicit [goal](../../agent/session_goal.go) can clear a free-form
+an explicit [goal](../../agent/session_notes.go) can clear a free-form
 pause when no form question is pending. An existing goal waits.
 
 A free-form pause alone leaves manual compaction available. It also

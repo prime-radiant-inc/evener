@@ -13,7 +13,7 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// memoryContextRecord wraps sections the way agent/session_memory.go records
+// memoryContextRecord wraps sections the way agent/session_notes.go records
 // a memory-context message: one system-notification block around the
 // preamble and the sections. The agent-side producer fixture test
 // (agent/memory_notes_projection_test.go) pins that the two agree against

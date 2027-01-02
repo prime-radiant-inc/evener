@@ -17,7 +17,7 @@
     },
     {
       "case": "approval-allowed",
-      "note": "A NOTICE entry for a human's Allow on a sandbox escalation (session_escalation.go recordNotice): raw.approvalDecision carries the decision, startedAt when it was made.",
+      "note": "A NOTICE entry for a human's Allow on a sandbox escalation (session_notifications.go recordNotice): raw.approvalDecision carries the decision, startedAt when it was made.",
       "item": {
         "type": "systemMessage",
         "id": "item_approval_decision_1",

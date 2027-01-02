@@ -209,7 +209,7 @@ Startup and skill invocation take different paths.
 [Cold delegate restore](../../agent/delegate_create.go) copies
 the descriptor's configuration into metadata and arranges the environment
 before restoring the session. A shared child can reuse the parent's
-environment. When [building a per-delegate sandbox](../../agent/sandbox_delegate.go),
+environment. When [building a per-delegate sandbox](../../agent/subagent_manager.go),
 the parent supplies its own configuration snapshot to `SessionInfraRoots`.
 Do not infer access to an arbitrary child path from a successful skill
 lookup. If you change recovery, test the child's own companion script

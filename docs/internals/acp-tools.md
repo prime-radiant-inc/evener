@@ -97,7 +97,7 @@ delivering steering leaves the committed update intact.
 
 ### Memory
 
-[Scope resolution](../../agent/session_memory.go) uses the host's
+[Scope resolution](../../agent/session_notes.go) uses the host's
 default state root and the saved `Config.MemoryProjectID`. Personal
 pages live in `memory/`. Project pages need a bound project and
 live in `projects/<id>/memory/`. Changing the session directory

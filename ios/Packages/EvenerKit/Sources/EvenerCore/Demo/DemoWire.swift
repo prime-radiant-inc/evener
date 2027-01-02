@@ -91,7 +91,7 @@ struct DemoWireError: Error, Encodable {
 
     /// A retry-safe mutation refused before it was accepted: Conflict with the
     /// mutation stamps (appwire/errors.go:1022-1050). A journaled rejection
-    /// also carries `cause` (agent/session_client_mutation_queue.go:581-606).
+    /// also carries `cause` (agent/session_client_mutation.go).
     static func mutationRefused(_ message: String, clientMutationId: String, journaled: Bool) -> Self {
         Self(code: conflictCode, message: message,
              data: ErrorData(evenerErrorInfo: .conflict, clientMutationId: clientMutationId,
@@ -125,7 +125,7 @@ struct DemoWireError: Error, Encodable {
         data: ErrorData(evenerErrorInfo: .sessionActivityCursorStale, retryDisposition: .automatic))
 
     /// `cause` of a rejection the session journaled
-    /// (agent/session_client_mutation_queue.go:581-606).
+    /// (agent/session_client_mutation.go).
     static let journaledRejectionCause = ErrorCause.journaledRejection
 }
 

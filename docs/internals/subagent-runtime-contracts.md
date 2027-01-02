@@ -98,7 +98,7 @@ delegation level than the parent, no isolation and no inline tool selection.
 Creation uses the child's resolved allowance, isolation and inline selection.
 Check three sources for what a child can call.
 
-1. The [`agent_type` description](../../agent/session_tool_definitions.go)
+1. The [`agent_type` description](../../agent/session_tool_registry.go)
    summarizes the role for a default grant in the current session.
    The frozen `<available_agents>` prompt lists roles and tasks.
    The [`delegate` schema](../../agent/internal/tool/definitions.go)
@@ -138,7 +138,7 @@ The [delegate sandbox policy](../../agent/internal/supervision/delegatebox/role.
 checks each request against the parent's limits and the child's tool ceiling.
 [Restore](../../agent/internal/supervision/delegatebox/restore.go) checks the
 saved policy and derives any missing [read-only boundary](../sandboxing.md#delegates)
-on the current host. The [session](../../agent/sandbox_delegate.go) owns the
+on the current host. The [session](../../agent/subagent_manager.go) owns the
 execution environment, sandbox wrapper and scratch directory.
 
 Once a session or subtree starts closing or stopping,
@@ -188,7 +188,7 @@ Check the following boundaries when changing the loader.
 3. The last successfully parsed definition of `plugin:role` wins
    within a plugin. `exposedAgentCatalogKey` gives `coordinator-workflow`
    roles bare names based on the manifest name. Inspect
-   [the session tool definitions](../../agent/session_tool_definitions.go)
+   [the session tool definitions](../../agent/session_tool_registry.go)
    for the `agent_type` choices. `selectSubagentModel` requires
    positive delegation allowance and looks up a nonempty, trimmed
    `agent_type` exactly. An unknown role stops the launch.
@@ -401,7 +401,7 @@ are parsed-but-inert. See `hooks.md` for the full caveat list and
 - **Warnings are first-class and surfaced, never silent.** `WarningData`
   (`agent/events/payloads.go`), carried on the `EventWarning` event, flows on the session
   event stream that clients consume; emitting paths include plugin hook-config
-  warnings (built in `agent/session_plugins.go`, emitted via `emitDiagnosticWarning`) and
+  warnings (built in `agent/session_skills.go`, emitted via `emitDiagnosticWarning`) and
   delegate task-seed failures (`agent/subagents.go`). A warning with no display surface
   is treated as a bug.
 - **Policy denials.** Check the requested allowance and the caller's

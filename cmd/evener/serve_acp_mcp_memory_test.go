@@ -23,7 +23,7 @@ import (
 )
 
 // The memory surface keeps the native contract from agent/session_tools_memory.go
-// and agent/session_memory.go over the memory state root, for both scopes
+// and agent/session_notes.go over the memory state root, for both scopes
 // ("personal" is <root>/memory, "project" is <root>/projects/<projectID>/memory):
 //
 //   - memory_read answers a page's text; memory_search answers grep output over
@@ -181,7 +181,7 @@ func memoryProjectID(t *testing.T, f *acpMCPFixture, sessionID string) string {
 
 // memoryScopeDir is a scope's host directory under the memory state root: the
 // root's memory directory for personal, the project's own state directory for
-// project (agent/session_memory.go memoryScopeBinding).
+// project (agent/session_notes.go memoryScopeBinding).
 func memoryScopeDir(t *testing.T, root, projectID, scope string) string {
 	t.Helper()
 	switch scope {

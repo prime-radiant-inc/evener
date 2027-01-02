@@ -157,7 +157,7 @@ session but disappear from these hub lists. Only `using-code-mode`
 and `writing-code-workflows` limit their capability checks to
 bundled winners. Replacing a guide disables automatic disclosure.
 
-For `gardening-memory`, [the session](../../agent/session_memory.go)
+For `gardening-memory`, [the session](../../agent/session_notes.go)
 needs memory enabled, a bound state root, `memory_read`, and the
 write, edit, and delete tools. Registry membership can include a
 tool reachable only through Code Mode. Each [metadata save](../../agent/session_state.go)

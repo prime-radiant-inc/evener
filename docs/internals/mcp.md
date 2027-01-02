@@ -306,7 +306,7 @@ requests, and in-flight flows or continuations on it expire on their normal TTL.
 ### Discovery and porting
 
 Trace [session startup](../../agent/session_init.go) through
-[`initMCP`](../../agent/session_plugins.go). The [loader](../../agent/mcpconfig/config.go) returns
+[`initMCP`](../../agent/session_skills.go). The [loader](../../agent/mcpconfig/config.go) returns
 the resolved servers, evidence for delegates, and warnings from one
 read. A second read could authorize different content. The
 [operator reference](../../internal/bundled/skills/operating-evener/references/mcp.md)
@@ -352,7 +352,7 @@ lists the file and flag order.
   against the original launch evidence. Unmatched entries lose
   access to process variables during expansion. A default can
   still work. Nested delegates carry the original evidence forward.
-  [Sandbox roots](../../agent/sandbox_delegate.go) exclude automatic
+  [Sandbox roots](../../agent/subagent_manager.go) exclude automatic
   project declarations. They can't widen file access. Launch-authorized
   local servers keep network access. An unmatched project entry in
   a sandboxed delegate loses this exception. With networking off,
