@@ -88,7 +88,7 @@ func hubThreadListWithSourceTimeout(ctx context.Context, cfg hubcore.WebConfig, 
 }
 
 func hubThreadListWithSourceTimeoutAndStates(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadListParams, sourceTimeout time.Duration, states map[string]appwire.SessionSourceState) (appwire.ThreadListResponse, error) {
-	response, _, _, err := hubThreadListCore(ctx, cfg, sources, params, sourceTimeout, states, true)
+	response, _, _, err := hubThreadListCore(ctx, cfg, sources, params, sourceTimeout, states, !params.StatusOnly)
 	return response, err
 }
 

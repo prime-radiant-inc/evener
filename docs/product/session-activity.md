@@ -337,6 +337,13 @@ information come from the same read. An overlapping or retained remote list
 cannot undo a newer status for the same instance. Periodic discovery still
 covers missed events and unsubscribed sessions.
 
+Navigation requests a status-only `thread/list` from each attached host. It
+includes saved sessions beyond the default preview because an older session's
+recorded repository can change how the hub groups a checkout. The remote hub
+answers from indexed titles, roles, project and status facts without opening
+each saved session's metadata or notes. Ordinary lists still load detail for
+the requested page.
+
 An active turn can start before the daemon consumes the answer. When the
 pending question or awaited reply clears, the daemon publishes the updated
 status on that turn. Navigation uses the refreshed facts: starting a turn

@@ -1026,8 +1026,11 @@ func (s *WebServer) listRemoteSourceWithFallbackState(ctx context.Context, sourc
 	seenCursors := make(map[string]struct{})
 	for {
 		// A saved session outside the default preview can change the whole
-		// checkout's repository grouping, even for the most recent row.
-		resp, err := source.ListThreads(ctx, appwire.ThreadListParams{IncludeSubagents: true, Cursor: cursor, Limit: discoveryRosterLimit})
+		// checkout's repository grouping. Navigation needs every row's
+		// identity and status, but no saved session's detail.
+		resp, err := source.ListThreads(ctx, appwire.ThreadListParams{
+			IncludeSubagents: true, StatusOnly: true, Cursor: cursor, Limit: discoveryRosterLimit,
+		})
 		if err != nil {
 			return remoteSourceFetch{threads: s.lastGoodThreadsForSource(source.ID())}, false
 		}
