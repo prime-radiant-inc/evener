@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/provider"
@@ -362,8 +363,8 @@ func TestInlineDelegate_ParallelSpawnAbortAvoidsStopSlotBusyAndDeliveriesSelfDea
 	if len(commits) != 1 {
 		t.Fatalf("remaining queued commits on outerCallID = %d, want 1 (child A only)", len(commits))
 	}
-	if commits[0].commit.deliveryID != delegateDeliveryID(spawnA.ID, 1) {
-		t.Fatalf("kept commit deliveryID = %q, want %q", commits[0].commit.deliveryID, delegateDeliveryID(spawnA.ID, 1))
+	if commits[0].commit.deliveryID != delegatetree.DeliveryID(spawnA.ID, 1) {
+		t.Fatalf("kept commit deliveryID = %q, want %q", commits[0].commit.deliveryID, delegatetree.DeliveryID(spawnA.ID, 1))
 	}
 	if _, err := commits[0].commit.Complete(true); err != nil {
 		t.Fatalf("complete A commit: %v", err)

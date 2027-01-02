@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/llm"
 )
@@ -272,7 +273,7 @@ func loadDelegateTerminalPacket(t *testing.T, owner *Session, delegateID string)
 		if events[i].DelegateID != delegateID || events[i].TerminalPrepared == nil {
 			continue
 		}
-		value := cloneDelegateTerminalPacket(events[i].TerminalPrepared.Packet)
+		value := delegatetree.CloneTerminalPacket(events[i].TerminalPrepared.Packet)
 		packet = &value
 	}
 	if packet == nil {

@@ -143,7 +143,7 @@ execution environment, sandbox wrapper and scratch directory.
 
 Once a session or subtree starts closing or stopping,
 [`delegateTreeController`](../../agent/delegate_tree_controller.go)
-and [`delegateRuntime`](../../agent/delegate_runtime.go) block new
+and [`delegateRuntime`](../../agent/delegate_tree_controller.go) block new
 child, model, and shell work beneath it.
 
 Not yet centralized (these hold today via code ordering / per-feature resolution, not a

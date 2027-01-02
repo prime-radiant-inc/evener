@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
@@ -134,7 +135,7 @@ func TestDelegateControllerStalePlanDeliversPendingHead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("owner attention: %v", err)
 	}
-	want := delegateAttentionID(delegateDeliveryID("dlg_child", 1))
+	want := delegateAttentionID(delegatetree.DeliveryID("dlg_child", 1))
 	if len(attention) != 1 || attention[0] != want {
 		t.Fatalf("owner pending attention = %v, want %q", attention, want)
 	}
@@ -184,7 +185,7 @@ func TestDelegateControllerStaleReplanReleasesClaimOnTransientRefusal(t *testing
 	if err != nil {
 		t.Fatalf("owner attention: %v", err)
 	}
-	want := delegateAttentionID(delegateDeliveryID("dlg_child", 1))
+	want := delegateAttentionID(delegatetree.DeliveryID("dlg_child", 1))
 	if len(attention) != 1 || attention[0] != want {
 		t.Fatalf("owner pending attention = %v, want %q", attention, want)
 	}
@@ -247,7 +248,7 @@ func TestDelegateControllerTransientRefusalQueuesOnLiveOwner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("owner attention: %v", err)
 	}
-	want := delegateAttentionID(delegateDeliveryID("dlg_child", 1))
+	want := delegateAttentionID(delegatetree.DeliveryID("dlg_child", 1))
 	if len(pending) != 1 || pending[0] != want {
 		t.Fatalf("owner pending attention = %v, want %q", pending, want)
 	}
@@ -355,7 +356,7 @@ func TestDelegateControllerFlushKeepsDrainingAfterTransientRefusal(t *testing.T)
 	if err != nil {
 		t.Fatalf("root attention: %v", err)
 	}
-	want := delegateAttentionID(delegateDeliveryID("dlg_root_child", 1))
+	want := delegateAttentionID(delegatetree.DeliveryID("dlg_root_child", 1))
 	if len(pending) != 1 || pending[0] != want {
 		t.Fatalf("root pending attention = %v, want %q", pending, want)
 	}
@@ -435,7 +436,7 @@ func TestDelegateControllerTransientRefusalDoesNotBlockAttentionStart(t *testing
 	}
 	// The committed attention row stays durably queued until a settled
 	// request presents it, and the refusal's own delivery row joins it.
-	want := []string{"attention:start-window", delegateAttentionID(delegateDeliveryID("dlg_child", 1))}
+	want := []string{"attention:start-window", delegateAttentionID(delegatetree.DeliveryID("dlg_child", 1))}
 	if !slices.Equal(pending, want) {
 		t.Fatalf("owner pending attention = %v, want %v", pending, want)
 	}
@@ -830,7 +831,7 @@ func TestDelegateControllerCommittedDeliveryCompletionAcknowledgesExactHead(t *t
 
 func TestDelegateControllerDeliveryAckRemovesOnlyExactID(t *testing.T) {
 	c, _, firstPlan := controllerWithNestedDelegateDeliveries(t)
-	beforeSecond := cloneDelegateTerminalPacket(c.durable["dlg_target"].PendingDeliveries[1].Packet)
+	beforeSecond := delegatetree.CloneTerminalPacket(c.durable["dlg_target"].PendingDeliveries[1].Packet)
 	token, _, _ := c.BeginDelivery(firstPlan)
 	plans, err := c.CompleteDelivery(token, true)
 	if err != nil {

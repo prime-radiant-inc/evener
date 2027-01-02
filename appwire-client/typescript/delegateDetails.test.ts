@@ -4,8 +4,8 @@ import { expect, test } from "vitest";
 import delegateAttentionDriveGo from "../../agent/delegate_attention_drive.go?raw";
 import delegateCreateGo from "../../agent/delegate_create.go?raw";
 import delegateOwedBootstrapGo from "../../agent/delegate_owed_bootstrap.go?raw";
-import delegateRuntimeGo from "../../agent/delegate_runtime.go?raw";
 import delegateSendGo from "../../agent/delegate_send.go?raw";
+import delegateTreeControllerGo from "../../agent/delegate_tree_controller.go?raw";
 import delegateTreeFinishGo from "../../agent/delegate_tree_finish.go?raw";
 import delegateTreeRestoreGo from "../../agent/delegate_tree_restore.go?raw";
 import delegateTreeStartGo from "../../agent/delegate_tree_start.go?raw";
@@ -354,7 +354,7 @@ test("says why a delegate isn't resumable in words", () => {
 // can write to not_resumable_reason has words here, so a new closure code
 // without a mapping fails this test instead of degrading to the generic phrase.
 test("has words for every not-resumable closure code the daemon writes", () => {
-  const sources = [delegateRuntimeGo, worktreeOccupantGo];
+  const sources = [delegateTreeControllerGo, worktreeOccupantGo];
   const codes = new Set(
     sources.flatMap((source) =>
       [...source.matchAll(/(?:notResumable\w*|[sS]tableWorktreeDisposalReason)\s*=\s*"([a-z_]+)"/g)].map(
@@ -389,7 +389,7 @@ test("has words for every delegate reason code the daemon writes", () => {
     delegateAttentionDriveGo,
     delegateCreateGo,
     delegateOwedBootstrapGo,
-    delegateRuntimeGo,
+    delegateTreeControllerGo,
     delegateSendGo,
     delegateTreeFinishGo,
     delegateTreeIntentsGo,

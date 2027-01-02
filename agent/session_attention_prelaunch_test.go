@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/supervision"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
@@ -745,8 +746,8 @@ func TestDelegateAttention_PrelaunchStopRetriesAfterTransientAckFailure(t *testi
 			t.Fatalf("delivery %q has no durable acknowledgment after the retry", token.deliveryID)
 		}
 	}
-	if !acknowledged[delegateDeliveryID("dlg_other", 1)] {
-		t.Fatalf("replayed delivery %q has no durable acknowledgment", delegateDeliveryID("dlg_other", 1))
+	if !acknowledged[delegatetree.DeliveryID("dlg_other", 1)] {
+		t.Fatalf("replayed delivery %q has no durable acknowledgment", delegatetree.DeliveryID("dlg_other", 1))
 	}
 }
 
@@ -830,8 +831,8 @@ func TestDelegateAttention_PrelaunchStopSurvivesDeliveryWakeFailure(t *testing.T
 	if !acknowledged[f.deliveries[0].deliveryID] {
 		t.Fatalf("delivery %q has no durable acknowledgment", f.deliveries[0].deliveryID)
 	}
-	if !acknowledged[delegateDeliveryID("dlg_other", 1)] {
-		t.Fatalf("replayed delivery %q has no durable acknowledgment", delegateDeliveryID("dlg_other", 1))
+	if !acknowledged[delegatetree.DeliveryID("dlg_other", 1)] {
+		t.Fatalf("replayed delivery %q has no durable acknowledgment", delegatetree.DeliveryID("dlg_other", 1))
 	}
 	if len(drainSessionWarnings(f.root)) == 0 {
 		t.Fatal("wake failure produced no warning on the root")
@@ -854,8 +855,8 @@ func TestDelegateAttention_PrelaunchStopExecutesRetryPlans(t *testing.T) {
 	if !acknowledged[f.deliveries[0].deliveryID] {
 		t.Fatalf("delivery %q has no durable acknowledgment", f.deliveries[0].deliveryID)
 	}
-	if !acknowledged[delegateDeliveryID("dlg_other", 1)] {
-		t.Fatalf("replayed delivery %q has no durable acknowledgment", delegateDeliveryID("dlg_other", 1))
+	if !acknowledged[delegatetree.DeliveryID("dlg_other", 1)] {
+		t.Fatalf("replayed delivery %q has no durable acknowledgment", delegatetree.DeliveryID("dlg_other", 1))
 	}
 	f.controller.mu.Lock()
 	pending := len(f.controller.durable["dlg_other"].PendingDeliveries)
@@ -1079,7 +1080,7 @@ func TestDelegateAttention_StartDeliveryReplayFailureDoesNotFailCommittedStart(t
 	if err != nil {
 		t.Fatalf("read delegate events: %v", err)
 	}
-	wantDelivery := delegateDeliveryID("dlg_nested_source", 1)
+	wantDelivery := delegatetree.DeliveryID("dlg_nested_source", 1)
 	acknowledged := false
 	for _, event := range stored {
 		if event.Kind == delegatestore.EventDelegateDeliveryAcknowledged && event.DeliveryAcknowledged != nil && event.DeliveryAcknowledged.DeliveryID == wantDelivery {

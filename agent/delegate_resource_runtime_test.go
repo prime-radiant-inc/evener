@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/model/replay"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
@@ -466,7 +467,7 @@ func TestDelegateResourceRuntime_PostCommitFailureWaitsForPriorDelivery(t *testi
 		t.Fatalf("commit generation one delivery: %v", err)
 	}
 	outcome := <-outcomes
-	if outcome.result.DelegateID != fixture.delegateID || outcome.result.Status != jobstore.StatusFailed || outcome.commit == nil || outcome.commit.deliveryID != delegateDeliveryID(fixture.delegateID, 2) {
+	if outcome.result.DelegateID != fixture.delegateID || outcome.result.Status != jobstore.StatusFailed || outcome.commit == nil || outcome.commit.deliveryID != delegatetree.DeliveryID(fixture.delegateID, 2) {
 		t.Fatalf("generation two failure handoff = %#v", outcome)
 	}
 	ackPlans, err := outcome.commit.Complete(true)
@@ -1080,7 +1081,7 @@ func TestDelegateResourceRuntime_CanonicalPacketReusedAcrossFinishReplayAndDeliv
 	inputs := delegateTerminalRunInputs{session: sess, result: reply, endedAt: endedAt}
 	inputs.captureCommunicateReport(sess)
 	finish := delegateFinishFromRun(inputs)
-	want := cloneDelegateTerminalPacket(*finish.packet)
+	want := delegatetree.CloneTerminalPacket(*finish.packet)
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	if continued, _, err := c.prepareSettlementForTest(lease, finish.packet); err != nil || continued {
 		t.Fatalf("BeginRunFinalization = continued:%t err:%v", continued, err)
@@ -2243,7 +2244,7 @@ func TestDelegateResourceRuntime_StoppedSendSurvivesPacketClobber(t *testing.T) 
 	plans := delegateMutationPlans{
 		deliveries: []delegateDeliveryPlan{{
 			delegateID: delegateID,
-			deliveryID: delegateDeliveryID(delegateID, started.lease.generation),
+			deliveryID: delegatetree.DeliveryID(delegateID, started.lease.generation),
 			packet:     selfReportedCancelledPacket(t),
 		}},
 	}
