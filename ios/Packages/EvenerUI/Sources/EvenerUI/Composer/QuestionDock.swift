@@ -14,13 +14,10 @@ import SwiftUI
 /// fold, a rotation or a trip to the Board and back changes nothing.
 struct QuestionDock: View {
     let scope: SessionScope
-    /// The height the transcript shows, clear of its bars and the keyboard.
-    let room: CGFloat?
     let answered: () -> Void
 
     /// The last send was not written.
     @State private var sendFailed = false
-    @Environment(\.readingBodyFont) private var bodyFont
 
     var body: some View {
         let store = scope.questions
@@ -214,6 +211,11 @@ private struct QuestionComposer: View {
                     ComposerModelEffort(scope: scope, open: { _ in })
                 }
             }
+        }
+        .onChange(of: focused) { _, gained in
+            // An option chosen over a typed answer sets that text aside; the
+            // field gives it back as soon as the person comes to write again.
+            if gained, case .option = answer?.resolution { store.writeOwnAnswer(for: active.key) }
         }
     }
 

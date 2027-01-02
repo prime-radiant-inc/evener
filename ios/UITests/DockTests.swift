@@ -578,7 +578,7 @@ final class DockTests: EvenerUITestCase {
         dismissTranscriptKeyboard()
         waitUntilStill(waitFor("dock.question.option.2"), "the question's option came to rest")
         tap("dock.question.option.2")
-        waitUntilGone(element("dock.question.note"))
+        waitFor("dock.question.note")
         XCTAssertTrue(element("dock.question.option.2").isSelected)
         let note = "Keep saved stations"
         type(note, into: "dock.question.note")
@@ -597,7 +597,8 @@ final class DockTests: EvenerUITestCase {
         XCTAssertEqual(waitFor("dock.question.note").value as? String, note)
         XCTAssertTrue(element("dock.question.send").isEnabled)
         shot("harbor-question-returned")
-        // The own-words draft the option set aside is still the field's.
+        // The own-words draft the option set aside comes back to the field.
+        tap("dock.question.otherField")
         XCTAssertEqual(waitFor("dock.question.otherField").value as? String, custom)
         shot("harbor-custom-returned")
     }
@@ -754,12 +755,13 @@ final class DockTests: EvenerUITestCase {
         XCTAssertTrue(element("dock.question.send").isEnabled)
         shot("dock-question-own-words")
 
-        // An option taken instead puts the own-words draft away.
+        // An option taken instead puts the own-words draft away, and
+        // tapping the field brings it back.
         waitForKeyboard()
         dismissTranscriptKeyboard()
         waitUntilStill(waitFor("dock.question.option.2"), "the question's option came to rest")
         tap("dock.question.option.2")
-        waitUntilGone(element("dock.question.note").exists ? element("dock.question.note") : element("dock.question.otherField"))
+        XCTAssertEqual(waitFor("dock.question.note").value as? String, "")
         tap("dock.question.otherField")
         XCTAssertEqual(waitFor("dock.question.otherField").value as? String, answer)
         tap("dock.question.send")

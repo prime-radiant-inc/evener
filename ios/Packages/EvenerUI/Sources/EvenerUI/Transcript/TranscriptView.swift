@@ -872,7 +872,7 @@ private struct TranscriptList: View {
             // Keep the card in the same stack as the rows above it: a lazy
             // stack can revise its height estimate while the card scrolls.
             if let questionAnswered {
-                QuestionDock(scope: scope, room: viewportHeight, answered: questionAnswered)
+                QuestionDock(scope: scope, answered: questionAnswered)
                     .onGeometryChange(for: Bool.self) { proxy in
                         proxy.bounds(of: .scrollView).map {
                             CardSight(card: CGRect(origin: .zero, size: proxy.size), in: $0).showing
