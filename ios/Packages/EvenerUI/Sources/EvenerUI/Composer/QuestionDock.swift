@@ -225,6 +225,11 @@ private struct QuestionComposer: View {
                 }
             }
         }
+        // The next waiting session, which this question can be left open for.
+        // It sits under the composer, where it has its own room in either pose.
+        SkipDecision { $0 === scope }
+            .padding(.leading, Space.m)
+            .padding(.top, Space.s)
         .onChange(of: focused) { _, gained in
             // An option chosen over a typed answer sets that text aside; the
             // field gives it back as soon as the person comes to write again.

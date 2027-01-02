@@ -587,6 +587,7 @@ final class DockTests: EvenerUITestCase {
         waitForKeyboard()
         dismissTranscriptKeyboard()
         shot("harbor-question-defer")
+        // The way on to the next waiting session sits under the composer.
         tap("conversation.deferDecision")
         waitFor("transcript.retry")
 
