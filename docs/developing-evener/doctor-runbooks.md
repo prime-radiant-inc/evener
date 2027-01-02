@@ -76,7 +76,7 @@ For those names, isolate a private copy of the project directory outside
 Use `runaway_drops` to identify sends stopped by the depth limit.
 A prior hop in a diagnostic chain can reflect normal feedback. The
 chain can also lose entries. The
-[watch runtime](../../agent/watch_fire.go) distinguishes feedback in
+[watch runtime](../../agent/watch_runtime.go) distinguishes feedback in
 the current generation from prior deliveries across generations that
 count toward the limit. A watch without a send target can stop a
 chain without producing a dropped-send record.

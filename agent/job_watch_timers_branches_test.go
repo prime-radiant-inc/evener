@@ -1322,31 +1322,31 @@ func TestCovSettleWatchSendLocked(t *testing.T) {
 	}
 }
 
-// TestCovResolveWatchSendTarget covers resolveWatchSendTarget.
+// TestCovResolveWatchSendTarget covers watch.ResolveSendTarget.
 func TestCovResolveWatchSendTarget(t *testing.T) {
 	t.Parallel()
 	// Non-watched alias — returned as-is.
-	got, err := resolveWatchSendTarget("caller", "job_1")
+	got, err := watch.ResolveSendTarget("caller", "job_1")
 	if err != nil || got != "caller" {
-		t.Fatalf("resolveWatchSendTarget(caller) = (%q, %v), want (caller, nil)", got, err)
+		t.Fatalf("watch.ResolveSendTarget(caller) = (%q, %v), want (caller, nil)", got, err)
 	}
 
 	// Watched alias with concrete job — resolves to watched job.
-	got, err = resolveWatchSendTarget(watch.Watched, "job_42")
+	got, err = watch.ResolveSendTarget(watch.Watched, "job_42")
 	if err != nil || got != "job_42" {
-		t.Fatalf("resolveWatchSendTarget(watched, job_42) = (%q, %v), want (job_42, nil)", got, err)
+		t.Fatalf("watch.ResolveSendTarget(watched, job_42) = (%q, %v), want (job_42, nil)", got, err)
 	}
 
 	// Watched alias with empty jobID — error.
-	got, err = resolveWatchSendTarget(watch.Watched, "")
+	got, err = watch.ResolveSendTarget(watch.Watched, "")
 	if err == nil || !strings.Contains(err.Error(), "watched_unresolved") {
-		t.Fatalf("resolveWatchSendTarget(watched, empty) = (%q, %v), want error", got, err)
+		t.Fatalf("watch.ResolveSendTarget(watched, empty) = (%q, %v), want error", got, err)
 	}
 
 	// Watched alias with session target (caller) — error.
-	got, err = resolveWatchSendTarget(watch.Watched, watch.Caller)
+	got, err = watch.ResolveSendTarget(watch.Watched, watch.Caller)
 	if err == nil || !strings.Contains(err.Error(), "watched_unresolved") {
-		t.Fatalf("resolveWatchSendTarget(watched, caller) = (%q, %v), want error", got, err)
+		t.Fatalf("watch.ResolveSendTarget(watched, caller) = (%q, %v), want error", got, err)
 	}
 }
 
