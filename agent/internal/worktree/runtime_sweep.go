@@ -375,6 +375,10 @@ func (r Runtime) CollectLane(run GitRunner, control *execenv.LocalExecutionEnvir
 	return warning, nil
 }
 
+func ctxCancelled(ctx context.Context) bool {
+	return ctx.Err() != nil
+}
+
 // ReconcileOrphanSidecars reconciles sidecars without a registered worktree.
 func (r Runtime) ReconcileOrphanSidecars(ctx context.Context, run GitRunner, managed []ManagedEntry, metaDir string, policy SweepPolicy) (removed, skipped []SweepEntry, err error) {
 	registered, unrecorded := make(map[string]bool), make(map[string]bool)
@@ -397,7 +401,7 @@ func (r Runtime) ReconcileOrphanSidecars(ctx context.Context, run GitRunner, man
 		grace = ReconcileGrace
 	}
 	for _, ce := range corrupt {
-		if ctx.Err() != nil {
+		if ctxCancelled(ctx) {
 			break
 		}
 		if registered[ce.Name] || unrecorded[ce.Name] {
@@ -412,7 +416,7 @@ func (r Runtime) ReconcileOrphanSidecars(ctx context.Context, run GitRunner, man
 		}
 	}
 	for _, sc := range sidecars {
-		if ctx.Err() != nil {
+		if ctxCancelled(ctx) {
 			break
 		}
 		if registered[sc.Name] {
