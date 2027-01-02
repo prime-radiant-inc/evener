@@ -167,18 +167,12 @@ describe("fetch", () => {
 
   test("sets loading true for the duration of the request", async () => {
     const fake = connectReadyFakeClient();
-    let resolveRequest: (() => void) | undefined;
-    fake.on(
-      "evener/instance/list",
-      () =>
-        new Promise<InstanceListResponse>((resolve) => {
-          resolveRequest = () => resolve(LIST_RESPONSE);
-        }),
-    );
+    const pending = deferred<InstanceListResponse>();
+    fake.on("evener/instance/list", () => pending.promise);
     const promise = credentialsStore.getState().fetch();
     await Promise.resolve();
     expect(credentialsStore.getState().loading).toBe(true);
-    resolveRequest?.();
+    pending.resolve(LIST_RESPONSE);
     await promise;
     expect(credentialsStore.getState().loading).toBe(false);
   });
@@ -243,19 +237,13 @@ describe("mutations returning the updated instance list", () => {
   // store already threw away.
   test("edit() reports whether the store applied its response", async () => {
     const fake = connectReadyFakeClient();
-    let finishEdit!: (value: InstanceListResponse) => void;
-    fake.on(
-      "evener/instance/edit",
-      () =>
-        new Promise<InstanceListResponse>((resolve) => {
-          finishEdit = resolve;
-        }),
-    );
+    const edit = deferred<InstanceListResponse>();
+    fake.on("evener/instance/edit", () => edit.promise);
     const superseded = credentialsStore.getState().edit({ name: "work", baseUrl: "https://x" });
     await Promise.resolve();
     fake.on("evener/instance/list", () => LIST_RESPONSE);
     await credentialsStore.getState().fetch();
-    finishEdit({ instances: [], availableProviders: [] });
+    edit.resolve({ instances: [], availableProviders: [] });
     expect(await superseded).toBe(false);
     expect(credentialsStore.getState().instances).toEqual([ONE_INSTANCE]);
 
@@ -273,38 +261,26 @@ describe("mutations returning the updated instance list", () => {
     fake.on("evener/instance/list", () => LIST_RESPONSE);
     await credentialsStore.getState().fetch();
 
-    let finishCreate!: (value: InstanceListResponse) => void;
-    fake.on(
-      "evener/instance/create",
-      () =>
-        new Promise<InstanceListResponse>((resolve) => {
-          finishCreate = resolve;
-        }),
-    );
+    const create = deferred<InstanceListResponse>();
+    fake.on("evener/instance/create", () => create.promise);
     const created = credentialsStore.getState().create({ name: "work2", base: "openai-codex", baseUrl: "" });
     await Promise.resolve();
     // A listing read issued after the create wins the store race, so the
     // create's own response is superseded before it lands.
     await credentialsStore.getState().fetch();
-    finishCreate({
+    create.resolve({
       instances: [ONE_INSTANCE, { ...ONE_INSTANCE, name: "work2", isDefault: false }],
       availableProviders: [],
     });
     expect(await created).toBe(false);
     expect(credentialsStore.getState().instances).toEqual([ONE_INSTANCE]);
 
-    let finishRemove!: (value: InstanceListResponse) => void;
-    fake.on(
-      "evener/instance/remove",
-      () =>
-        new Promise<InstanceListResponse>((resolve) => {
-          finishRemove = resolve;
-        }),
-    );
+    const remove = deferred<InstanceListResponse>();
+    fake.on("evener/instance/remove", () => remove.promise);
     const removed = credentialsStore.getState().remove("work");
     await Promise.resolve();
     await credentialsStore.getState().fetch();
-    finishRemove({ instances: [], availableProviders: [] });
+    remove.resolve({ instances: [], availableProviders: [] });
     expect(await removed).toBe(false);
     expect(credentialsStore.getState().instances).toEqual([ONE_INSTANCE]);
 
@@ -584,14 +560,8 @@ describe("host-partitioned instance lists", () => {
   // partition claiming a load is in flight.
   test("a released host read cannot outlive the transition that replaced it", async () => {
     const fake = connectReadyFakeClient();
-    let finishReleased!: (value: HostForwardedResult) => void;
-    fake.on(
-      "evener/host/request",
-      () =>
-        new Promise<HostForwardedResult>((resolve) => {
-          finishReleased = resolve;
-        }),
-    );
+    const releasedRead = deferred<HostForwardedResult>();
+    fake.on("evener/host/request", () => releasedRead.promise);
     const released = fetchHost("buildbox");
     await Promise.resolve();
     expect(hostPartition(hostInstancesStore.getState(), "buildbox").loading).toBe(true);
@@ -610,7 +580,7 @@ describe("host-partitioned instance lists", () => {
     await fetchHost("buildbox");
     expect(hostPartition(hostInstancesStore.getState(), "buildbox").instances).toEqual(afterReconnect.instances);
 
-    finishReleased(REMOTE_LIST as unknown as HostForwardedResult);
+    releasedRead.resolve(REMOTE_LIST as unknown as HostForwardedResult);
     await released;
 
     expect(hostPartition(hostInstancesStore.getState(), "buildbox").instances).toEqual(afterReconnect.instances);
@@ -917,19 +887,13 @@ describe("auth RPCs: thin proxies, no local state mutation", () => {
 
     // A refresh is out when the user's device poll answers "pending": that
     // answer writes nothing, so the listing it fetched is still good.
-    let finishRefresh!: (value: InstanceListResponse) => void;
-    fake.on(
-      "evener/instance/refreshModels",
-      () =>
-        new Promise<InstanceListResponse>((resolve) => {
-          finishRefresh = resolve;
-        }),
-    );
+    const refreshModels = deferred<InstanceListResponse>();
+    fake.on("evener/instance/refreshModels", () => refreshModels.promise);
     const refresh = credentialsStore.getState().refreshModels("work");
     await Promise.resolve();
     fake.on("evener/auth/device/poll", () => ({ state: "pending" }));
     await credentialsStore.getState().devicePoll("work", "flow-2");
-    finishRefresh({ instances: [{ ...ONE_INSTANCE, models: [{ id: "live-new" }] }], availableProviders: [] });
+    refreshModels.resolve({ instances: [{ ...ONE_INSTANCE, models: [{ id: "live-new" }] }], availableProviders: [] });
     await refresh;
     expect(credentialsStore.getState().instances[0]?.models?.map((model) => model.id)).toEqual(["live-new"]);
   });

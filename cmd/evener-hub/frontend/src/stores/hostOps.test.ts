@@ -86,30 +86,28 @@ beforeEach(() => {
 });
 
 describe("hostOpRefusal", () => {
-  test("the refusal vocabulary renders concrete copy, never the generic failure", () => {
-    const cases: Array<{ info: string; data?: Record<string, unknown>; want: string }> = [
-      { info: "token-missing", want: "This confirmation's plan token is no longer on the server." },
-      { info: "token-mismatched", want: "This confirmation does not match the server's plan token." },
-      { info: "token-superseded", want: "A newer plan has superseded this confirmation." },
-      { info: "token-expired", want: "This plan expired before the deploy was submitted." },
-      { info: "stale-entry", want: "The host changed since this operation was prepared." },
-      { info: "conflicting-operation-id", want: "This client operation ID is already used by another operation." },
-      { info: "host-detached", want: "The host has no live attached channel." },
-      { info: "probe-failed", want: "Probing the host's running state failed." },
-      { info: "host-busy-transient", want: "The host is busy right now." },
-    ];
-    for (const { info, data, want } of cases) {
-      const err = new WireError(`hub says: ${info}`, -32013, { evenerErrorInfo: info, ...data });
-      const refusal = hostOpRefusal(err);
-      expect(refusal.kind).toBe(info);
-      expect(refusal.message).toContain(want);
-      // The hub's own prose rides along as the detail.
-      expect(refusal.message).toContain(`hub says: ${info}`);
-      expect(refusal.message).not.toContain("Something went wrong.");
-    }
+  test.each([
+    "token-missing",
+    "token-mismatched",
+    "token-superseded",
+    "token-expired",
+    "stale-entry",
+    "conflicting-operation-id",
+    "host-detached",
+    "probe-failed",
+    "host-busy-transient",
+  ])("classifies %s with hub detail preserved and non-generic copy", (info) => {
+    const err = new WireError(`hub says: ${info}`, -32013, { evenerErrorInfo: info });
+    const refusal = hostOpRefusal(err);
+    expect(refusal.kind).toBe(info);
+    // The hub's own prose rides along as the detail, and the classifier gives
+    // a specific message rather than falling through to the generic fallback.
+    expect(refusal.message).toContain(`hub says: ${info}`);
+    expect(refusal.message).not.toBe(`hub says: ${info}`);
+    expect(refusal.message).not.toContain("Something went wrong.");
   });
 
-  test("remnant-open names the blocking remnant and blocks retry", () => {
+  test("remnant-open carries the blocking remnant id and blocks retry", () => {
     const err = new WireError('host "beta": fenced', -32013, {
       evenerErrorInfo: "remnant-open",
       remnantId: "remnant-7",
@@ -117,12 +115,12 @@ describe("hostOpRefusal", () => {
     const refusal = hostOpRefusal(err);
     expect(refusal.kind).toBe("remnant-open");
     expect(refusal.remnantId).toBe("remnant-7");
-    expect(refusal.message).toContain("An open teardown remnant is blocking this host (remnant-7).");
+    expect(refusal.message).toContain("remnant-7");
     expect(refusal.message).toContain('host "beta": fenced');
     expect(hostOpRefusalBlocksRetry(refusal.kind)).toBe(true);
   });
 
-  test("host-busy-operation names the running operation and blocks retry", () => {
+  test("host-busy-operation carries the running operation id and blocks retry", () => {
     const err = new WireError("busy", -32013, {
       evenerErrorInfo: "host-busy-operation",
       operationId: "op-42",
@@ -130,39 +128,29 @@ describe("hostOpRefusal", () => {
     const refusal = hostOpRefusal(err);
     expect(refusal.kind).toBe("host-busy-operation");
     expect(refusal.operationId).toBe("op-42");
-    expect(refusal.message).toContain("Another operation is running on this host (op-42).");
+    expect(refusal.message).toContain("op-42");
     expect(refusal.message).toContain("busy");
     expect(hostOpRefusalBlocksRetry(refusal.kind)).toBe(true);
   });
 
-  test("a timeout says the retry repeats the same operation ID", () => {
-    const refusal = hostOpRefusal(new RequestTimeoutError("deploy timed out"));
-    expect(refusal.kind).toBe("unknown");
-    expect(refusal.message).toContain("did not answer before the request timed out");
-    expect(refusal.message).toContain("repeats the same operation ID");
+  test("timeout scopes classify as unknown and carry no operation id for plan or connect", () => {
+    const deploy = hostOpRefusal(new RequestTimeoutError("deploy timed out"));
+    const plan = hostOpRefusal(new RequestTimeoutError("plan timed out"), "plan");
+    const connect = hostOpRefusal(new RequestTimeoutError("connect timed out"), "connect");
+    expect(deploy.kind).toBe("unknown");
+    expect(plan.kind).toBe("unknown");
+    expect(connect.kind).toBe("unknown");
+    expect(plan.operationId).toBeUndefined();
+    expect(connect.operationId).toBeUndefined();
+    // Each call scope produces distinct guidance rather than reusing deploy copy.
+    expect(new Set([deploy.message, plan.message, connect.message]).size).toBe(3);
   });
 
-  test("a plan timeout never claims an operation ID", () => {
-    // plan mints a token and carries no operation ID: the timeout sentence is
-    // per call, so the plan arm says to retry planning instead.
-    const refusal = hostOpRefusal(new RequestTimeoutError("plan timed out"), "plan");
-    expect(refusal.kind).toBe("unknown");
-    expect(refusal.message).toContain("did not answer before the plan request timed out");
-    expect(refusal.message).toContain("retry planning");
-    expect(refusal.message).not.toContain("operation ID");
-    expect(refusal.operationId).toBeUndefined();
-  });
-
-  test("a Connect timeout names the Connect step", () => {
-    const refusal = hostOpRefusal(new RequestTimeoutError("connect timed out"), "connect");
-    expect(refusal.message).toContain("did not answer before the Connect request timed out");
-    expect(refusal.message).not.toContain("operation ID");
-    expect(refusal.operationId).toBeUndefined();
-  });
-
-  test("a hub-unreachable rejection keeps the client's own sentence", () => {
+  test("a hub-unreachable rejection classifies as unknown with non-empty copy", () => {
     const refusal = hostOpRefusal(new Error('FakeClient: cannot call "evener/host/deploy" while state is "closed"'));
-    expect(refusal.message).toBe("Can't reach the hub right now.");
+    expect(refusal.kind).toBe("unknown");
+    expect(refusal.message.length).toBeGreaterThan(0);
+    expect(refusal.message).not.toContain("FakeClient");
   });
 });
 

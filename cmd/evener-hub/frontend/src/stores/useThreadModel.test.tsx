@@ -1,12 +1,20 @@
 import "fake-indexeddb/auto";
-import type { CachedItemBody, InitializeResponse, OutlineCacheWrite, ThreadItem, Turn } from "@evener/appwire-client";
+import type {
+  CachedItemBody,
+  InitializeResponse,
+  OutlineCacheWrite,
+  ThreadItem,
+  ThreadReadResponse,
+  Turn,
+} from "@evener/appwire-client";
 import { itemIsIdentityOnly, pruneBackgroundHistoryBodies, WireError, wireItemToModel } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
-import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import { callsTo, FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, render, waitFor } from "@testing-library/react";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
+import { testThread } from "../threadTestUtils";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
 import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import {
@@ -32,7 +40,7 @@ import {
   useOutlineHydrator,
 } from "./threads";
 import { readResponse } from "./threadsSessionActionsTestUtils";
-import { useThreadClaim } from "./useThreadModel";
+import { acquireUnreadThreadClaim, useThreadClaim } from "./useThreadModel";
 
 function ClaimingSession({ ref }: { ref: string }) {
   useThreadClaim(ref);
@@ -58,7 +66,7 @@ const INCARNATION = "inc-offline";
 function outlineInitialize(): InitializeResponse {
   return {
     serverInfo: { name: "outline-fake", version: "0.0.0" },
-    protocolVersion: 1,
+    protocolVersion: "1",
     sourceId: "outline-test",
     features: {
       threadList: false,
@@ -912,6 +920,54 @@ test("a reader mounted during reconnect and unmounted before readiness releases 
   expect(foregroundHolds(ref)).toBe(0);
 });
 
+// The destination claim lease held during recovery Send: acquired only after
+// ensureThread succeeds, so a failed acquisition releases no claim another
+// reader holds, and always refcounted even when a tracked pane already holds
+// the destination.
+test("a failed destination claim acquisition releases no claim another reader holds", async () => {
+  const first = connectReadyFakeClient();
+  const read = deferred<ThreadReadResponse>();
+  const readStarted = deferred<void>();
+  first.on("thread/read", () => {
+    readStarted.resolve();
+    return read.promise;
+  });
+  const otherReader = threadsStore.getState().ensureThread("ref_dest");
+  await readStarted.promise;
+  // No wired client: ensureThread refuses before taking any claim of its own.
+  resetConnectionStoreForTests();
+  await expect(acquireUnreadThreadClaim("ref_dest")).rejects.toThrow();
+  const second = connectReadyFakeClient();
+  second.on("thread/read", () => ({ thread: testThread("ref_dest") }));
+  read.reject(new Error("transport died"));
+  await otherReader;
+  expect(threadsStore.getState().threads.has("ref_dest")).toBe(true);
+  threadsStore.getState().releaseThread("ref_dest");
+  await vi.waitFor(() => expect(threadsStore.getState().threads.has("ref_dest")).toBe(false));
+});
+
+test("a destination a tracked pane holds still takes a refcounted claim, pinning it past the pane's unmount", async () => {
+  const fake = connectReadyFakeClient();
+  fake.on("thread/read", () => ({ thread: testThread("ref_dest") }));
+  await threadsStore.getState().ensureThread("ref_dest");
+  expect(threadsStore.getState().threads.has("ref_dest")).toBe(true);
+  expect(foregroundHolds("ref_dest")).toBe(1);
+  const readsBefore = callsTo(fake, "thread/read");
+
+  const lease = await acquireUnreadThreadClaim("ref_dest");
+  expect(foregroundHolds("ref_dest")).toBe(2);
+  expect(callsTo(fake, "thread/read")).toBe(readsBefore);
+
+  threadsStore.getState().releaseThread("ref_dest");
+  expect(foregroundHolds("ref_dest")).toBe(1);
+  expect(threadsStore.getState().threads.has("ref_dest")).toBe(true);
+
+  lease.release();
+  lease.release();
+  expect(foregroundHolds("ref_dest")).toBe(0);
+  await vi.waitFor(() => expect(threadsStore.getState().threads.has("ref_dest")).toBe(false));
+});
+
 test("a claim that acquires still releases on unmount", async () => {
   const ref = "ref_claim_release";
   connectReadyFakeClient((fake) => {
@@ -926,4 +982,52 @@ test("a claim that acquires still releases on unmount", async () => {
     holder.unmount();
   });
   expect(foregroundHolds(ref)).toBe(0);
+});
+
+// The destination claim lease held during recovery Send: acquired only after
+// ensureThread succeeds, so a failed acquisition releases no claim another
+// reader holds, and always refcounted even when a tracked pane already holds
+// the destination.
+test("a failed destination claim acquisition releases no claim another reader holds", async () => {
+  const first = connectReadyFakeClient();
+  const read = deferred<ThreadReadResponse>();
+  const readStarted = deferred<void>();
+  first.on("thread/read", () => {
+    readStarted.resolve();
+    return read.promise;
+  });
+  const otherReader = threadsStore.getState().ensureThread("ref_dest");
+  await readStarted.promise;
+  // No wired client: ensureThread refuses before taking any claim of its own.
+  resetConnectionStoreForTests();
+  await expect(acquireUnreadThreadClaim("ref_dest")).rejects.toThrow();
+  const second = connectReadyFakeClient();
+  second.on("thread/read", () => ({ thread: testThread("ref_dest") }));
+  read.reject(new Error("transport died"));
+  await otherReader;
+  expect(threadsStore.getState().threads.has("ref_dest")).toBe(true);
+  threadsStore.getState().releaseThread("ref_dest");
+  await vi.waitFor(() => expect(threadsStore.getState().threads.has("ref_dest")).toBe(false));
+});
+
+test("a destination a tracked pane holds still takes a refcounted claim, pinning it past the pane's unmount", async () => {
+  const fake = connectReadyFakeClient();
+  fake.on("thread/read", () => ({ thread: testThread("ref_dest") }));
+  await threadsStore.getState().ensureThread("ref_dest");
+  expect(threadsStore.getState().threads.has("ref_dest")).toBe(true);
+  expect(foregroundHolds("ref_dest")).toBe(1);
+  const readsBefore = callsTo(fake, "thread/read");
+
+  const lease = await acquireUnreadThreadClaim("ref_dest");
+  expect(foregroundHolds("ref_dest")).toBe(2);
+  expect(callsTo(fake, "thread/read")).toBe(readsBefore);
+
+  threadsStore.getState().releaseThread("ref_dest");
+  expect(foregroundHolds("ref_dest")).toBe(1);
+  expect(threadsStore.getState().threads.has("ref_dest")).toBe(true);
+
+  lease.release();
+  lease.release();
+  expect(foregroundHolds("ref_dest")).toBe(0);
+  await vi.waitFor(() => expect(threadsStore.getState().threads.has("ref_dest")).toBe(false));
 });

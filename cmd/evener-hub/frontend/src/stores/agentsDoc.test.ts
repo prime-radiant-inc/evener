@@ -1,5 +1,6 @@
 import type { AgentsDocResponse, AnyNotification } from "@evener/appwire-client";
 import { friendlyErrorMessage, WireError } from "@evener/appwire-client";
+import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { beforeEach, describe, expect, test } from "vitest";
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
@@ -28,17 +29,14 @@ describe("fetch", () => {
   // is the only way to stand in that window.
   test("loading is true while the request is in flight", async () => {
     const fake = connectReadyFakeClient();
-    let land: ((doc: AgentsDocResponse) => void) | undefined;
-    const pending = new Promise<AgentsDocResponse>((resolve) => {
-      land = resolve;
-    });
-    fake.on("evener/settings/agentsDoc/get", () => pending);
+    const pending = deferred<AgentsDocResponse>();
+    fake.on("evener/settings/agentsDoc/get", () => pending.promise);
 
     const inFlight = agentsDocStore.getState().fetch();
     expect(agentsDocStore.getState().loading).toBe(true);
     expect(agentsDocStore.getState().doc).toBeNull();
 
-    land?.(DOC);
+    pending.resolve(DOC);
     await inFlight;
     expect(agentsDocStore.getState().loading).toBe(false);
     expect(agentsDocStore.getState().doc).toEqual(DOC);
@@ -62,20 +60,14 @@ describe("fetch", () => {
   // own start instead), so only the success branch itself can take it away.
   test("a successful retry clears a stale fetch error", async () => {
     const fake = connectReadyFakeClient();
-    let land!: (doc: AgentsDocResponse) => void;
-    fake.on(
-      "evener/settings/agentsDoc/get",
-      () =>
-        new Promise<AgentsDocResponse>((resolve) => {
-          land = resolve;
-        }),
-    );
+    const pending = deferred<AgentsDocResponse>();
+    fake.on("evener/settings/agentsDoc/get", () => pending.promise);
     const retry = agentsDocStore.getState().fetch();
     await Promise.resolve();
     expect(agentsDocStore.getState().loading).toBe(true);
 
     agentsDocStore.setState({ error: "hub unreachable" });
-    land(DOC);
+    pending.resolve(DOC);
     await retry;
     expect(agentsDocStore.getState().error).toBeNull();
     expect(agentsDocStore.getState().doc).toEqual(DOC);
@@ -91,35 +83,23 @@ describe("fetch", () => {
   // syncs its draft off whatever `doc` holds.
   test("an older fetch that resolves last does not overwrite the newer one", async () => {
     const fake = connectReadyFakeClient();
-    let finishOlder!: (doc: AgentsDocResponse) => void;
-    fake.on(
-      "evener/settings/agentsDoc/get",
-      () =>
-        new Promise<AgentsDocResponse>((resolve) => {
-          finishOlder = resolve;
-        }),
-    );
+    const olderRead = deferred<AgentsDocResponse>();
+    fake.on("evener/settings/agentsDoc/get", () => olderRead.promise);
     const older = agentsDocStore.getState().fetch();
     await Promise.resolve();
 
     fake.on("evener/settings/agentsDoc/get", () => DOC);
     await agentsDocStore.getState().fetch();
 
-    finishOlder({ ...DOC, content: "# older\n" });
+    olderRead.resolve({ ...DOC, content: "# older\n" });
     await older;
     expect(agentsDocStore.getState().doc).toEqual(DOC);
   });
 
   test("a late response from a replaced client is dropped", async () => {
     const first = connectReadyFakeClient();
-    let finishFirst!: (doc: AgentsDocResponse) => void;
-    first.on(
-      "evener/settings/agentsDoc/get",
-      () =>
-        new Promise<AgentsDocResponse>((resolve) => {
-          finishFirst = resolve;
-        }),
-    );
+    const firstRead = deferred<AgentsDocResponse>();
+    first.on("evener/settings/agentsDoc/get", () => firstRead.promise);
     const interrupted = agentsDocStore.getState().fetch();
     await Promise.resolve();
 
@@ -132,7 +112,7 @@ describe("fetch", () => {
     await Promise.resolve();
     expect(agentsDocStore.getState().doc).toEqual(DOC);
 
-    finishFirst({ ...DOC, content: "# from the dead socket\n" });
+    firstRead.resolve({ ...DOC, content: "# from the dead socket\n" });
     await interrupted;
     expect(agentsDocStore.getState().doc).toEqual(DOC);
   });
@@ -166,14 +146,8 @@ describe("reconnect", () => {
   // the section drawing its Skeleton over a document it will never get.
   test("a drop mid-fetch clears loading", async () => {
     const fake = connectReadyFakeClient();
-    let land!: (doc: AgentsDocResponse) => void;
-    fake.on(
-      "evener/settings/agentsDoc/get",
-      () =>
-        new Promise<AgentsDocResponse>((resolve) => {
-          land = resolve;
-        }),
-    );
+    const pending = deferred<AgentsDocResponse>();
+    fake.on("evener/settings/agentsDoc/get", () => pending.promise);
     const interrupted = agentsDocStore.getState().fetch();
     await Promise.resolve(); // the fake defers its handler by a microtask
     expect(agentsDocStore.getState().loading).toBe(true);
@@ -181,7 +155,7 @@ describe("reconnect", () => {
     fake.emitStateChange("reconnecting");
     expect(agentsDocStore.getState().loading).toBe(false);
 
-    land(DOC);
+    pending.resolve(DOC);
     await interrupted;
     expect(agentsDocStore.getState().doc).toBeNull();
     expect(agentsDocStore.getState().loading).toBe(false);
@@ -245,14 +219,8 @@ describe("save", () => {
   // other way round: it fences the save's own response out instead.
   test("a save invalidates an older in-flight fetch", async () => {
     const fake = connectReadyFakeClient();
-    let finishReading!: (doc: AgentsDocResponse) => void;
-    fake.on(
-      "evener/settings/agentsDoc/get",
-      () =>
-        new Promise<AgentsDocResponse>((resolve) => {
-          finishReading = resolve;
-        }),
-    );
+    const readingDoc = deferred<AgentsDocResponse>();
+    fake.on("evener/settings/agentsDoc/get", () => readingDoc.promise);
     const reading = agentsDocStore.getState().fetch();
     await Promise.resolve();
 
@@ -260,7 +228,7 @@ describe("save", () => {
     await agentsDocStore.getState().save("# new\n");
     expect(agentsDocStore.getState().doc?.content).toBe("# new\n");
 
-    finishReading({ ...DOC, content: "# old\n" });
+    readingDoc.resolve({ ...DOC, content: "# old\n" });
     await reading;
     expect(agentsDocStore.getState().doc?.content).toBe("# new\n");
   });
@@ -270,14 +238,8 @@ describe("save", () => {
   // load it will never see land.
   test("a save clears the loading left behind by the fetch it fenced out", async () => {
     const fake = connectReadyFakeClient();
-    let finishReading!: (doc: AgentsDocResponse) => void;
-    fake.on(
-      "evener/settings/agentsDoc/get",
-      () =>
-        new Promise<AgentsDocResponse>((resolve) => {
-          finishReading = resolve;
-        }),
-    );
+    const readingDoc = deferred<AgentsDocResponse>();
+    fake.on("evener/settings/agentsDoc/get", () => readingDoc.promise);
     const reading = agentsDocStore.getState().fetch();
     await Promise.resolve();
     expect(agentsDocStore.getState().loading).toBe(true);
@@ -286,7 +248,7 @@ describe("save", () => {
     await agentsDocStore.getState().save("x");
     expect(agentsDocStore.getState().loading).toBe(false);
 
-    finishReading({ ...DOC, content: "# old\n" });
+    readingDoc.resolve({ ...DOC, content: "# old\n" });
     await reading;
     expect(agentsDocStore.getState().doc?.content).toBe("x");
   });
@@ -299,14 +261,8 @@ describe("save", () => {
     await agentsDocStore.getState().fetch();
 
     const written: AgentsDocResponse = { ...DOC, content: "# from the dead socket\n" };
-    let finishWriting!: (doc: AgentsDocResponse) => void;
-    first.on(
-      "evener/settings/agentsDoc/set",
-      () =>
-        new Promise<AgentsDocResponse>((resolve) => {
-          finishWriting = resolve;
-        }),
-    );
+    const writingDoc = deferred<AgentsDocResponse>();
+    first.on("evener/settings/agentsDoc/set", () => writingDoc.promise);
     const writing = agentsDocStore.getState().save(written.content);
     await Promise.resolve();
 
@@ -318,7 +274,7 @@ describe("save", () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    finishWriting(written);
+    writingDoc.resolve(written);
     await expect(writing).resolves.toEqual(written);
     expect(agentsDocStore.getState().doc).toEqual(DOC);
   });
@@ -329,14 +285,8 @@ describe("save", () => {
   // and the next Save would then push it over what is actually on disk.
   test("a save response older than a broadcast is not committed and the broadcast's document is returned", async () => {
     const fake = connectReadyFakeClient();
-    let finishWriting!: (doc: AgentsDocResponse) => void;
-    fake.on(
-      "evener/settings/agentsDoc/set",
-      () =>
-        new Promise<AgentsDocResponse>((resolve) => {
-          finishWriting = resolve;
-        }),
-    );
+    const writingDoc = deferred<AgentsDocResponse>();
+    fake.on("evener/settings/agentsDoc/set", () => writingDoc.promise);
     const writing = agentsDocStore.getState().save("mine");
     await Promise.resolve();
 
@@ -345,7 +295,7 @@ describe("save", () => {
       params: { ...DOC, content: "newer" },
     } as AnyNotification);
 
-    finishWriting({ ...DOC, content: "mine" });
+    writingDoc.resolve({ ...DOC, content: "mine" });
     const resolved = await writing;
     expect(resolved.content).toBe("newer");
     expect(agentsDocStore.getState().doc?.content).toBe("newer");
@@ -366,14 +316,8 @@ describe("changed notification", () => {
   // before it can only land holding an older one.
   test("a changed broadcast invalidates an older in-flight fetch", async () => {
     const fake = connectReadyFakeClient();
-    let finishReading!: (doc: AgentsDocResponse) => void;
-    fake.on(
-      "evener/settings/agentsDoc/get",
-      () =>
-        new Promise<AgentsDocResponse>((resolve) => {
-          finishReading = resolve;
-        }),
-    );
+    const readingDoc = deferred<AgentsDocResponse>();
+    fake.on("evener/settings/agentsDoc/get", () => readingDoc.promise);
     const reading = agentsDocStore.getState().fetch();
     await Promise.resolve();
 
@@ -385,7 +329,7 @@ describe("changed notification", () => {
     // off - the handler does it, as the save and the connection subscriber do.
     expect(agentsDocStore.getState().loading).toBe(false);
 
-    finishReading({ ...DOC, content: "old" });
+    readingDoc.resolve({ ...DOC, content: "old" });
     await reading;
     expect(agentsDocStore.getState().doc?.content).toBe("pushed");
   });

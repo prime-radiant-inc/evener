@@ -2,12 +2,12 @@ import type { AnyNotification, MethodTypes, ThreadReadResponse } from "@evener/a
 import { currentRead } from "@evener/appwire-client/testing/currentTranscript";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { nextMacrotask } from "@evener/appwire-client/testing/macrotask";
 import { wireThread } from "@evener/appwire-client/testing/notifications";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
 import { observePendingHydrationRetirementsForTests, resetThreadsStoreForTests, threadsStore } from "./threads";
+import { flushUntil } from "./threadsSessionActionsTestUtils";
 
 const ref = "local:post-cut";
 const pushedGoal = { objective: "accepted after-cut goal", status: "active" as const, iterations: 3 };
@@ -65,10 +65,6 @@ function client() {
   value.on("thread/unsubscribe", () => ({}));
   connectionStore.setState({ client: value, state: "ready" });
   return value;
-}
-
-async function flushUntil(done: () => boolean, maxTurns = 50): Promise<void> {
-  for (let i = 0; i < maxTurns && !done(); i += 1) await nextMacrotask();
 }
 
 async function afterCut(frame: AnyNotification) {

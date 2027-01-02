@@ -1,5 +1,4 @@
 import { type Deferred, deferred } from "@evener/appwire-client/testing/deferred";
-import { appliedReceipt } from "../mutationReceiptTestUtils";
 import { connectFakeClient } from "../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as CAPABILITIES, testThread } from "../threadTestUtils";
 import { acquireSessionActivity } from "./sessionActivity";
@@ -7,7 +6,6 @@ import { activitySummary } from "./sessionActivityTestUtils";
 import "fake-indexeddb/auto";
 import type {
   AnyNotification,
-  MethodName,
   MethodTypes,
   ThreadReadResponse,
   ThreadTurnsListResponse,
@@ -15,9 +13,8 @@ import type {
   TurnStartResponse,
 } from "@evener/appwire-client";
 import { AppwireClient, RequestTimeoutError, WireError } from "@evener/appwire-client";
-import { FakeClient, gateSettlements, type RequestHandler } from "@evener/appwire-client/testing/fakeClient";
+import { FakeClient, gateSettlements } from "@evener/appwire-client/testing/fakeClient";
 import { JobOutputPeer } from "@evener/appwire-client/testing/jobOutputPeer";
-import { nextMacrotask } from "@evener/appwire-client/testing/macrotask";
 import { waitFor } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
@@ -39,60 +36,14 @@ import {
   threadsStore,
   updateRecoveryMutation,
 } from "./threads";
-import { flushIndexedDBUntil } from "./threadsSessionActionsTestUtils";
-
-// flushUntil drains microtask turns until `done()` reports true (or a bounded
-// number of turns elapse, so a genuine hang fails fast instead of silently).
-// Same contract/name as protocol/client.test.ts's helper; duplicated here
-// because the two test files share no test-utils module.
-async function flushUntil(done: () => boolean, maxTurns = 20): Promise<void> {
-  for (let i = 0; i < maxTurns && !done(); i += 1) await nextMacrotask();
-}
-
-function nextHandledRequest<M extends MethodName>(
-  fake: FakeClient,
-  method: M,
-  handler: RequestHandler<M>,
-): Promise<MethodTypes[M]["params"]> {
-  return new Promise((resolve) => {
-    fake.on(method, (params) => {
-      resolve(params);
-      return handler(params);
-    });
-  });
-}
-
-// settleCallerContinuations yields to the task queue exactly once, which the
-// hydration-retry tests use to park an ensureThread/watchThread caller on its
-// lifecycle before firing the retry that lifecycle scheduled.
-//
-// Why a task yield and not `flushUntil(() => false, N)`: a count is an
-// assumption about how many microtask turns separate the failed read from the
-// caller's own catch, and nothing fails when that assumption stops holding -
-// the caller instead converges through the "adopt a replacement read already in
-// flight" arm and the test silently stops covering the owner's wait. A task
-// yield holds however many turns that path grows (see nextMacrotask).
-//
-// Its one boundary: it does not cover a future change that parks the caller
-// behind a task or I/O of its own (an IndexedDB read on the rejection path,
-// say). That would need its own awaited condition, and the mutation proof in
-// this task's report - which fires each owner-wait arm and requires the
-// matching test to fail - is what would catch it.
-const settleCallerContinuations = nextMacrotask;
-
-function connectMutationClient(): FakeClient {
-  const fake = new FakeClient("ready");
-  fake.on("thread/read", (params) => {
-    if (!params.ref) throw new Error("thread/read test request requires ref");
-    return readResponse(params.ref);
-  });
-  connectionStore.getState().connect(fake);
-  return fake;
-}
-
-function mutationReceipt(clientMutationId: string, disposition = "applied") {
-  return appliedReceipt(clientMutationId, "thr_ref_a", { disposition });
-}
+import {
+  connectMutationClient,
+  flushIndexedDBUntil,
+  flushUntil,
+  mutationReceipt,
+  nextHandledRequest,
+  settleCallerContinuations,
+} from "./threadsSessionActionsTestUtils";
 
 // This suite exercises the ordinary entry route (the route production takes
 // when no fixture or adapter override is installed). Its storage boundary is a
@@ -1085,12 +1036,11 @@ describe("useThreadsStore.loadOlderTurns", () => {
 
     fake.emitNotification({ method: "evener/thread/resync", params: { threadId: "thr_ref_a", ref: "ref_a" } });
     await resyncRequested.promise;
-    const resyncPublished = new Promise<void>((resolve) => {
-      const unsubscribe = threadsStore.subscribe((state) => {
-        if (state.threads.get("ref_a")?.turns[0]?.id !== "after-resync") return;
-        unsubscribe();
-        resolve();
-      });
+    const resyncPublished = deferred<void>();
+    const unsubscribeResync = threadsStore.subscribe((state) => {
+      if (state.threads.get("ref_a")?.turns[0]?.id !== "after-resync") return;
+      unsubscribeResync();
+      resyncPublished.resolve();
     });
     stalePage.reject(new WireError("cursor stale", -32013, { evenerErrorInfo: "transcriptItemCursorStale" }));
     await loading;
@@ -1102,7 +1052,7 @@ describe("useThreadsStore.loadOlderTurns", () => {
       }),
       olderCursor: "resync-cursor",
     });
-    await resyncPublished;
+    await resyncPublished.promise;
     expect(threadsStore.getState().threads.get("ref_a")?.olderCursor).toBe("resync-cursor");
   });
 
@@ -1149,12 +1099,11 @@ describe("useThreadsStore.loadOlderTurns", () => {
         ?.turns.map((turn) => turn.id),
     ).toEqual(["before-resync"]);
 
-    const resyncPublished = new Promise<void>((resolve) => {
-      const unsubscribe = threadsStore.subscribe((state) => {
-        if (state.threads.get("ref_a")?.turns[0]?.id !== "after-resync") return;
-        unsubscribe();
-        resolve();
-      });
+    const resyncPublished = deferred<void>();
+    const unsubscribeResync = threadsStore.subscribe((state) => {
+      if (state.threads.get("ref_a")?.turns[0]?.id !== "after-resync") return;
+      unsubscribeResync();
+      resyncPublished.resolve();
     });
     resyncRead.resolve({
       thread: testThread("ref_a", {
@@ -1162,7 +1111,7 @@ describe("useThreadsStore.loadOlderTurns", () => {
       }),
       olderCursor: "resync-cursor",
     });
-    await resyncPublished;
+    await resyncPublished.promise;
     expect(reads).toBe(2);
     expect(threadsStore.getState().threads.get("ref_a")?.olderCursor).toBe("resync-cursor");
   });
@@ -2095,13 +2044,7 @@ describe("retry-safe mutation outbox integration", () => {
       }),
     );
     await threadsStore.getState().ensureThread("ref_a");
-    for (
-      let attempt = 0;
-      attempt < 50 && (await inspector.getOptimistic(record!.clientMutationId)) === undefined;
-      attempt += 1
-    ) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
+    await flushIndexedDBUntil(async () => (await inspector.getOptimistic(record!.clientMutationId)) !== undefined, 50);
 
     expect((await inspector.getOptimistic(record!.clientMutationId))?.state).toBe("accepted");
     inspector.close();

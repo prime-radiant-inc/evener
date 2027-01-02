@@ -338,11 +338,9 @@ function connectSingleTurnOutlineClient(response?: Partial<ThreadReadResponse>):
 }
 
 async function flushUntil(check: () => boolean, label: string): Promise<void> {
-  for (let attempt = 0; attempt < 200; attempt += 1) {
-    if (check()) return;
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  throw new Error(`timed out waiting for ${label}`);
+  await vi.waitFor(() => {
+    expect(check(), label).toBe(true);
+  });
 }
 
 /**
@@ -3291,10 +3289,10 @@ describe("cached outline open", () => {
         .ensureThread(REF)
         .catch(() => undefined);
       await flushUntil(() => readCalls.length === 1, "poisoned repair read");
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await nextMacrotask();
       // A settled open leaves nothing for the retry lifecycle to re-arm.
       for (const retry of retries.splice(0)) retry();
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await nextMacrotask();
 
       const current = threadsStore.getState().threads.get(REF);
       expect(readCalls).toHaveLength(1);
@@ -3378,12 +3376,11 @@ describe("cached outline open", () => {
       "overlay applied",
     );
     let storedOverlay: Record<string, OverlayItem> | undefined;
-    for (let attempt = 0; attempt < 300 && storedOverlay === undefined; attempt += 1) {
+    await waitFor(async () => {
       const stored = await port.getSessionByRef(HUB, REF);
       storedOverlay = stored.session?.meta.cachedHeader?.overlay;
-      if (storedOverlay === undefined) await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    expect(storedOverlay?.["notice:3"]?.item.id).toBe("notice:3");
+      expect(storedOverlay?.["notice:3"]?.item.id).toBe("notice:3");
+    });
     const reopened = await openCachedOutline(featureClient(), REF);
     expect(reopened?.model?.overlay?.["notice:3"]?.item.id).toBe("notice:3");
   });
@@ -5708,7 +5705,7 @@ describe("outline watches", () => {
   });
 });
 
-describe("outline regressions", () => {
+describe("cached outline reopen, repair, and persistence", () => {
   it("subscribes a background owner after painting a complete cached outline so live updates arrive", async () => {
     await seedCachedOutline(port, 40);
 
@@ -6619,12 +6616,16 @@ describe("outline regressions", () => {
 
   it("does not install an ownerless outline session when an initial read resolves after the last pane closes", async () => {
     const readGate = deferred<ThreadReadResponse>();
+    const readStarted = deferred<void>();
     connectOutlineClient((client) => {
-      client.on("thread/read", () => readGate.promise);
+      client.on("thread/read", () => {
+        readStarted.resolve();
+        return readGate.promise;
+      });
     });
 
     const opening = threadsStore.getState().ensureThread(REF);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await readStarted.promise;
     threadsStore.getState().releaseThread(REF);
 
     readGate.resolve(
@@ -7041,10 +7042,10 @@ describe("outline regressions", () => {
           .getState()
           .refreshThread(REF)
           .catch(() => undefined);
-        await new Promise((resolve) => setTimeout(resolve, 0));
+        await nextMacrotask();
         // Flush anything the failed attempt re-armed; a settled failure has none.
         for (const retry of retries.splice(0)) retry();
-        await new Promise((resolve) => setTimeout(resolve, 0));
+        await nextMacrotask();
 
         expect(readParams.length).toBe(readsBefore + 1);
         expect(readParams[readsBefore]?.heldSnapshot).toBeUndefined();
@@ -7237,7 +7238,7 @@ describe("outline regressions", () => {
           }),
         ],
       });
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await flushLiveWrite(liveSession());
       await settleOutlineWritesForTests();
       const rebuilt = await port.getSessionByRef(HUB, REF);
       expect(rebuilt.session?.items.some((row) => row.transcriptKey === "key_after_clear")).toBe(true);
