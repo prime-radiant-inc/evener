@@ -4,10 +4,10 @@ The exact requests a Manager session can make: discovering and watching other se
 
 ## Who is a Manager
 
-A session is a Manager only if it started as one. Choose **Start as Manager** in the new-session form, then choose a scope:
+A session is a Manager only if it started as one. In the new-session form, **Manager** defaults to **Off**. To start a Manager, choose:
 
-- **Global** (default): `evener serve --manager` or `manager: true` in AppWire `thread/start`. You can supervise sessions your hub can reach, including both kinds of Manager.
-- **This project**: `evener serve --project-manager` or `manager: true` with `projectManager: true`. You can supervise ordinary sessions in your current Evener project, including on connected hosts with the same recorded repository. Without one, the host and canonical project directory must match. You cannot supervise another Manager.
+- **All projects** (Global Manager): `evener serve --manager` or `manager: true` in AppWire `thread/start`. You can supervise sessions your hub can reach, including both kinds of Manager.
+- **This project only** (Project Manager): `evener serve --project-manager` or `manager: true` with `projectManager: true`. You can supervise ordinary sessions in your current Evener project, including on connected hosts with the same recorded repository. Without one, the host and canonical project directory must match. You cannot supervise another Manager.
 
 Resume, restart and Clear preserve the role and scope. Forks, delegates and new sessions do not inherit them. A one-shot run cannot be a Manager. The session's tool policy still applies. If the hub connection drops, Manager calls report unavailable and ordinary work continues.
 

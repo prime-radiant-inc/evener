@@ -290,7 +290,8 @@ draft as removable items.
 In **New session**, write the first message and add photos or files. Choose
 the project and, if needed, the host. Choosing a model returns to the draft.
 If the model offers reasoning levels, change **Effort** directly on the form.
-Use **Options** to choose a harness, enable plugins or start as Manager.
+Use **Options** to choose a harness or enable plugins. Under **Options → Agent**,
+set **Manager** to **Off** (the default), **All projects** or **This project only**.
 **Start** waits for pending picks and sends them in selection order.
 Inspect a launch plugin to see the components and diagnostics the host reports.
 Under **Options → Advanced options**, edit settings for this session

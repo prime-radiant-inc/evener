@@ -160,20 +160,21 @@ The hub can run a task on a timetable, so you don't need `cron` or a CI schedule
 
 ## Manager sessions
 
-When starting a native Evener session, select **Start as Manager** under **Advanced** on the web or **Options** → **Agent** on iOS. Choose how much of your work it can supervise:
+When starting a native Evener session, find **Manager** under **Advanced** on the web or **Options** → **Agent** on iOS.
 
-- **Global** (the default for Managers) can manage any session its hub can reach, including other Global Managers and Project Managers.
-- **This project** can manage ordinary sessions and [scheduled jobs](schedules.md#project-managers) in this Evener project. A Project Manager can't manage another Manager, even in the same checkout.
+- **Off** (the default) starts an ordinary session.
+- **All projects** starts a Global Manager. It can manage any session its hub can reach, including other Managers.
+- **This project only** starts a Project Manager. It can manage ordinary sessions and [scheduled jobs](schedules.md#project-managers) in this Evener project. It can't manage another Manager, even in the same checkout.
 
-Both scopes include connected hosts. Evener groups clones and worktrees by their shared recorded repository. Otherwise the project is specific to a directory on one host. Matching paths on two machines aren't enough. If the hub loses track of a session's project, a Project Manager's watch pauses until the hub can confirm it again.
+Both kinds of Manager can reach connected hosts. Evener groups clones and worktrees by their shared recorded repository. Otherwise the project is specific to a directory on one host. Matching paths on two machines aren't enough. If the hub loses track of a session's project, a Project Manager's watch pauses until the hub can confirm it again.
 
 For example, ask a Project Manager:
 
 > Watch the test session on the build host. Every weekday at 8am Pacific, have it summarize the overnight failures. Don't push or merge.
 
-From a shell, use `evener serve --manager` for Global or `evener serve --project-manager` for This project. For an installed full-mode ACP harness, add `--acp-harness <id>` to either command. Only the CLI supports starting an ACP Manager. One-shot runs can't be Managers.
+From a shell, use `evener serve --manager` for a Global Manager or `evener serve --project-manager` for a Project Manager. For an installed full-mode ACP harness, add `--acp-harness <id>` to either command. Only the CLI supports starting an ACP Manager. One-shot runs can't be Managers.
 
-The session list shows the role. Resume, restart and Clear keep it. Forks, delegates and new sessions don't inherit it. Project scope limits the Manager tools. Use a [sandbox](sandboxing.md) to limit what commands can do.
+The session list shows the role. Resume, restart and Clear keep it. Forks, delegates and new sessions don't inherit it. **This project only** limits the Manager tools. Use a [sandbox](sandboxing.md) to limit what commands can do.
 
 To start an independent worker in a directory you specify, ask a native Evener **Global Manager** with delegation enabled:
 

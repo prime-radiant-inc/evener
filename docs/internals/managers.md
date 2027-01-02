@@ -4,8 +4,9 @@ How Manager state, roster watches, question fences, completion watches and the h
 
 ## Manager property and projection
 
-Anyone authorized to start a native Evener session can choose **Start as
-Manager** under **Advanced** on the web or **Options** → **Agent** on iOS.
+Anyone authorized to start a native Evener session can set **Manager** under
+**Advanced** on the web or **Options** → **Agent** on iOS. The choices are
+**Off** (the default), **All projects** and **This project only**.
 The [AppWire](../appwire-protocol.md#manager-scope) start fields are optional:
 
 | Role | `thread/start` | `evener serve` | Supervision through the session's own hub |
