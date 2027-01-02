@@ -306,7 +306,7 @@ launch.
   with a fresh resolution.
 
 Resolve the selection **before sandbox setup**. `SessionInfraRoots` passes
-`PluginDirs` to the [sandbox root checks](../../agent/internal/sandboxinfra/roots.go)
+`PluginDirs` to the [sandbox root checks](../../agent/subagent_manager.go)
 to derive read and execution grants for hooks and servers. Waiting until
 `initPlugins` to filter the list could grant access for plugins the
 user excluded. Keep this ordering even when an independent sandbox
