@@ -21,6 +21,7 @@ import (
 	authopenai "primeradiant.com/evener/auth/openai"
 	"primeradiant.com/evener/auth/openai/oaitest"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/credentials"
@@ -267,7 +268,7 @@ func TestAuth_CopilotRefusesAStoredAPIKey(t *testing.T) {
 // reach GitHub, and the authorized poll saves the record and commits once.
 func TestAuth_CopilotDevicePollPendingThenAuthorized(t *testing.T) {
 	ctrl, transport, now := newCopilotDeviceTestController(t, copilotDeviceInstanceToml)
-	transport.polls = []string{
+	transport.Polls = []string{
 		`{"error":"authorization_pending"}`,
 		`{"access_token":"github-access-token","token_type":"bearer","scope":"read:user"}`,
 	}
@@ -300,7 +301,7 @@ func TestAuth_CopilotDevicePollPendingThenAuthorized(t *testing.T) {
 	if got := poll(""); got.State != "pending" {
 		t.Fatalf("poll before NextPollAt = %+v, want pending", got)
 	}
-	if calls := transport.callCount("/login/oauth/access_token"); calls != 0 {
+	if calls := transport.CallCount("/login/oauth/access_token"); calls != 0 {
 		t.Fatalf("poll before NextPollAt made %d GitHub calls, want 0", calls)
 	}
 
@@ -308,7 +309,7 @@ func TestAuth_CopilotDevicePollPendingThenAuthorized(t *testing.T) {
 	if got := poll(""); got.State != "pending" {
 		t.Fatalf("first outbound poll = %+v, want pending", got)
 	}
-	if calls := transport.callCount("/login/oauth/access_token"); calls != 1 {
+	if calls := transport.CallCount("/login/oauth/access_token"); calls != 1 {
 		t.Fatalf("first outbound poll made %d GitHub calls, want 1", calls)
 	}
 
@@ -352,8 +353,8 @@ func TestAuth_CopilotDevicePollPendingThenAuthorized(t *testing.T) {
 // request is parked.
 func TestAuth_CopilotDevicePollPreparesOutsideTheCredentialLock(t *testing.T) {
 	ctrl, transport, now := newCopilotDeviceTestController(t, copilotDeviceInstanceToml)
-	transport.polls = []string{`{"access_token":"github-access-token","token_type":"bearer","scope":"read:user"}`}
-	entered, release := transport.blockAccountPreparation()
+	transport.Polls = []string{`{"access_token":"github-access-token","token_type":"bearer","scope":"read:user"}`}
+	entered, release := transport.BlockAccountPreparation()
 	defer release()
 	flowID := startCopilotDeviceFlow(t, ctrl, "work")
 	*now = now.Add(5 * time.Second)
@@ -417,8 +418,8 @@ func TestAuth_CopilotDevicePollPreparesOutsideTheCredentialLock(t *testing.T) {
 func TestAuth_CopilotDevicePollConcurrentCompletion(t *testing.T) {
 	t.Run("one provider completion and one commit", func(t *testing.T) {
 		ctrl, transport, now := newCopilotDeviceTestController(t, copilotDeviceInstanceToml)
-		transport.polls = []string{`{"access_token":"github-access-token","token_type":"bearer","scope":"read:user"}`}
-		entered, release := transport.blockAccountPreparation()
+		transport.Polls = []string{`{"access_token":"github-access-token","token_type":"bearer","scope":"read:user"}`}
+		entered, release := transport.BlockAccountPreparation()
 		defer release()
 		var mu sync.Mutex
 		var commits []authCommitted
@@ -470,13 +471,13 @@ func TestAuth_CopilotDevicePollConcurrentCompletion(t *testing.T) {
 		if !secondAnswered {
 			t.Fatal("a concurrent poll waited for the first completion: it must answer locally without a second provider poll")
 		}
-		if calls := transport.callCount("/login/oauth/access_token"); calls != 1 {
+		if calls := transport.CallCount("/login/oauth/access_token"); calls != 1 {
 			t.Fatalf("provider polls = %d, want one shared completion", calls)
 		}
-		if calls := transport.callCount("/user"); calls != 1 {
+		if calls := transport.CallCount("/user"); calls != 1 {
 			t.Fatalf("account preparations = %d, want exactly one", calls)
 		}
-		if calls := transport.callCount("/copilot_internal/v2/token"); calls != 1 {
+		if calls := transport.CallCount("/copilot_internal/v2/token"); calls != 1 {
 			t.Fatalf("session exchanges = %d, want exactly one", calls)
 		}
 		mu.Lock()
@@ -496,7 +497,7 @@ func TestAuth_CopilotDevicePollConcurrentCompletion(t *testing.T) {
 
 	t.Run("an error releases the poll claim", func(t *testing.T) {
 		ctrl, transport, now := newCopilotDeviceTestController(t, copilotDeviceInstanceToml)
-		transport.polls = []string{`{}`, `{"error":"authorization_pending"}`}
+		transport.Polls = []string{`{}`, `{"error":"authorization_pending"}`}
 		flowID := startCopilotDeviceFlow(t, ctrl, "work")
 		*now = now.Add(5 * time.Second)
 		if _, err := ctrl.DevicePoll(context.Background(), appwire.AuthDevicePollParams{Provider: "work", FlowID: flowID}); err == nil {
@@ -509,7 +510,7 @@ func TestAuth_CopilotDevicePollConcurrentCompletion(t *testing.T) {
 		if resp.State != "pending" {
 			t.Fatalf("retry after a failed completion = %+v, want pending", resp)
 		}
-		if calls := transport.callCount("/login/oauth/access_token"); calls != 2 {
+		if calls := transport.CallCount("/login/oauth/access_token"); calls != 2 {
 			t.Fatalf("provider polls = %d, want 2: a failed attempt must release the flow", calls)
 		}
 	})
@@ -723,7 +724,7 @@ func TestHubRPCAuthStatusReportsOAuthRefreshAndLoginStates(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			ctrl := newHubAuthController(map[string]string{"OPENAI_API_KEY": ""})
+			ctrl := newHubAuthControllerWithOptions("", AuthOptions{LaunchEnv: map[string]string{"OPENAI_API_KEY": ""}})
 			ctrl.stateDir = t.TempDir()
 			attachTestRegistry(t, ctrl)
 			ctrl.now = func() time.Time { return now }
@@ -808,7 +809,7 @@ func TestOpenAIStateDirFromEnvMatchesDefaultStateRoot(t *testing.T) {
 	t.Setenv(envvars.XDGStateHome.Name, t.TempDir())
 	t.Setenv(envvars.Home.Name, t.TempDir())
 
-	got, err := openAIStateDirFromEnv(envToMap(os.Environ()))
+	got, err := openAIStateDirFromEnv(hubcore.EnvToMap(os.Environ()))
 	if want := mustStateRoot(t); err != nil || got != want {
 		t.Fatalf("stateDir=%q, %v, want userdirs.DefaultStateRoot() %q", got, err, want)
 	}
@@ -852,7 +853,7 @@ func TestHubRPCAuthLogoutRemovesUserScopedOpenAIAuth(t *testing.T) {
 
 func TestHubAuthControllerManualPastebackSavesOpenAIAuth(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
-	ctrl := newHubAuthController()
+	ctrl := newHubAuthControllerWithOptions("", AuthOptions{})
 	ctrl.stateDir = t.TempDir()
 	attachTestRegistry(t, ctrl)
 	ctrl.cfg = authopenai.Config{IssuerBaseURL: "https://auth.example.test"}
@@ -917,7 +918,7 @@ func TestAuth_LoginComplete_WritesUnderTheConfiguredStateRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadStore: %v", err)
 	}
-	c := newHubAuthControllerWithStore(configuredRoot, store)
+	c := newHubAuthControllerWithOptions(configuredRoot, AuthOptions{Store: store})
 	attachTestRegistry(t, c)
 	c.cfg = authopenai.Config{IssuerBaseURL: "https://auth.example.test"}
 	c.client = &http.Client{}
@@ -1050,7 +1051,7 @@ func TestAuth_Status_AnthropicViaStore(t *testing.T) {
 	stateDir := t.TempDir()
 	store, _ := credentials.LoadStore(filepath.Join(stateDir, "credentials.toml"))
 	_ = store.Set("anthropic", "key")
-	c := newHubAuthControllerWithStore(stateDir, store)
+	c := newHubAuthControllerWithOptions(stateDir, AuthOptions{Store: store})
 	attachTestRegistry(t, c)
 	got, err := c.Status(appwire.AuthStatusParams{Provider: "anthropic"})
 	if err != nil {
@@ -1310,7 +1311,7 @@ func TestAuth_Codex_Status_ExpiredOAuthStaysTheSource(t *testing.T) {
 func TestAuth_NewControllerWithNilStore_PersistsWritesToDefaultPath(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
 	t.Setenv("ANTHROPIC_API_KEY", "")
-	c := newHubAuthControllerWithStore("", nil)
+	c := newHubAuthControllerWithOptions("", AuthOptions{})
 	if _, err := c.ApiKeySet(appwire.AuthApiKeySetParams{Provider: "anthropic", Value: "sk-ant-PERSIST"}); err != nil {
 		t.Fatalf("ApiKeySet: %v", err)
 	}
@@ -1932,7 +1933,7 @@ func TestHubAuthControllerWithoutStateHomeRefusesRecords(t *testing.T) {
 	t.Setenv(envvars.Home.Name, "home") // relative: names no home
 	t.Chdir(t.TempDir())
 
-	ctrl := newHubAuthControllerWithStore("", nil)
+	ctrl := newHubAuthControllerWithOptions("", AuthOptions{})
 	if _, err := ctrl.loadAuth(ctrl.stateDir, "openai"); !errors.Is(err, authopenai.ErrAuthNotFound) {
 		t.Fatalf("loadAuth error = %v, want ErrAuthNotFound", err)
 	}
@@ -1951,7 +1952,7 @@ func TestHubAuthControllerWithoutStateHomeRefusesRecords(t *testing.T) {
 
 	// The launch-env constructor refuses the same way, and does not resolve a
 	// credentials store from the ambient environment instead.
-	launched := newHubAuthController(map[string]string{})
+	launched := newHubAuthControllerWithOptions("", AuthOptions{LaunchEnv: map[string]string{}})
 	if err := launched.saveAuth(launched.stateDir, "openai", authopenai.AuthRecord{}); !errors.Is(err, userdirs.ErrNoStateHome) {
 		t.Fatalf("launch-env saveAuth error = %v, want ErrNoStateHome", err)
 	}
@@ -1960,9 +1961,34 @@ func TestHubAuthControllerWithoutStateHomeRefusesRecords(t *testing.T) {
 	}
 
 	t.Setenv(envvars.Home.Name, t.TempDir())
-	recovered := newHubAuthControllerWithStore("", nil)
+	recovered := newHubAuthControllerWithOptions("", AuthOptions{})
 	if _, err := recovered.loadAuth(recovered.stateDir, "openai"); !errors.Is(err, authopenai.ErrAuthNotFound) {
 		t.Fatalf("loadAuth after the home returned error = %v, want ErrAuthNotFound", err)
+	}
+}
+
+// When stateRoot is empty and LaunchEnv overrides XDG_STATE_HOME (or HOME)
+// without an explicit Store, the fallback credentials.toml must resolve beside
+// the LaunchEnv-resolved stateDir rather than the ambient process environment.
+func TestHubAuthControllerLaunchEnvCredentialsFollowResolvedStateDir(t *testing.T) {
+	ambientXDG := t.TempDir()
+	launchXDG := t.TempDir()
+	t.Setenv(envvars.XDGStateHome.Name, ambientXDG)
+
+	ctrl := newHubAuthControllerWithOptions("", AuthOptions{
+		LaunchEnv: map[string]string{envvars.XDGStateHome.Name: launchXDG},
+	})
+	wantStateDir := filepath.Join(launchXDG, "evener")
+	if ctrl.stateDir != wantStateDir {
+		t.Fatalf("stateDir = %q, want %q", ctrl.stateDir, wantStateDir)
+	}
+	store, err := ctrl.credentialStore()
+	if err != nil {
+		t.Fatalf("credentialStore error = %v", err)
+	}
+	wantCredsPath := filepath.Join(filepath.Dir(wantStateDir), "credentials.toml")
+	if got := store.Path(); got != wantCredsPath {
+		t.Fatalf("credentialStore path = %q, want %q", got, wantCredsPath)
 	}
 }
 
@@ -1979,7 +2005,7 @@ func TestHubInstancesWithoutStateHomeSeeNoOAuthRecords(t *testing.T) {
 	if err := store.Set("gateway", "sk-test"); err != nil {
 		t.Fatal(err)
 	}
-	instances := &hubInstancesController{auth: newHubAuthControllerWithStore("", store)}
+	instances := &hubInstancesController{auth: newHubAuthControllerWithOptions("", AuthOptions{Store: store})}
 
 	if held := instances.credentialsUnder("unused"); len(held) != 0 {
 		t.Fatalf("credentialsUnder(unused) = %v, want none", held)
@@ -2163,7 +2189,7 @@ api_key = "placeholder-key"
 			if !errors.Is(err, errOAuthUnsupported) {
 				t.Errorf("requiresCodex(%q) = %v, want errOAuthUnsupported", name, err)
 			}
-			assertWireCode(t, err, appwire.CodeInvalidParams)
+			hubtest.AssertWireCode(t, err, appwire.CodeInvalidParams)
 		}
 	}
 }
@@ -2246,13 +2272,13 @@ func TestAuth_FailedSignInStoresNoRecord(t *testing.T) {
 	t.Run("completion without a flow", func(t *testing.T) {
 		ctrl := newCtrl(t)
 		_, err := ctrl.LoginComplete(ctx, appwire.AuthLoginCompleteParams{Provider: "work"})
-		assertWireCode(t, err, appwire.CodeInvalidParams)
+		hubtest.AssertWireCode(t, err, appwire.CodeInvalidParams)
 		assertNoRecord(t, ctrl)
 	})
 	t.Run("completion for an unknown flow", func(t *testing.T) {
 		ctrl := newCtrl(t)
 		_, err := ctrl.LoginComplete(ctx, appwire.AuthLoginCompleteParams{Provider: "work", FlowID: "missing"})
-		assertWireCode(t, err, appwire.CodeInvalidParams)
+		hubtest.AssertWireCode(t, err, appwire.CodeInvalidParams)
 		assertNoRecord(t, ctrl)
 	})
 	t.Run("completion for another instance's flow", func(t *testing.T) {
@@ -2262,21 +2288,21 @@ func TestAuth_FailedSignInStoresNoRecord(t *testing.T) {
 		other.Provider = "other"
 		ctrl.flows["other"] = other
 		_, err := ctrl.LoginComplete(ctx, appwire.AuthLoginCompleteParams{Provider: "work", FlowID: "other", RedirectURL: redirect(state)})
-		assertWireCode(t, err, appwire.CodeInvalidParams)
+		hubtest.AssertWireCode(t, err, appwire.CodeInvalidParams)
 		assertNoRecord(t, ctrl)
 	})
 	t.Run("completion with an unparseable redirect", func(t *testing.T) {
 		ctrl := newCtrl(t)
 		flowID, _ := startFlow(t, ctrl)
 		_, err := ctrl.LoginComplete(ctx, appwire.AuthLoginCompleteParams{Provider: "work", FlowID: flowID, RedirectURL: ":bad"})
-		assertWireCode(t, err, appwire.CodeInvalidParams)
+		hubtest.AssertWireCode(t, err, appwire.CodeInvalidParams)
 		assertNoRecord(t, ctrl)
 	})
 	t.Run("completion with another sign-in's state", func(t *testing.T) {
 		ctrl := newCtrl(t)
 		flowID, _ := startFlow(t, ctrl)
 		_, err := ctrl.LoginComplete(ctx, appwire.AuthLoginCompleteParams{Provider: "work", FlowID: flowID, RedirectURL: redirect("not-this-flows-state")})
-		assertWireCode(t, err, appwire.CodeInvalidParams)
+		hubtest.AssertWireCode(t, err, appwire.CodeInvalidParams)
 		assertNoRecord(t, ctrl)
 	})
 	t.Run("the issuer refuses the code", func(t *testing.T) {
@@ -2359,7 +2385,7 @@ func TestAuth_FailedLogoutKeepsRecordAndBlankKeyStoresNothing(t *testing.T) {
 	}
 
 	_, err := ctrl.ApiKeySet(appwire.AuthApiKeySetParams{Provider: "ant", Value: "  "})
-	assertWireCode(t, err, appwire.CodeInvalidParams)
+	hubtest.AssertWireCode(t, err, appwire.CodeInvalidParams)
 	if _, ok := ctrl.creds.Get("ant"); ok {
 		t.Fatal("a blank key was stored")
 	}

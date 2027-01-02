@@ -148,15 +148,6 @@ func (c *hubAuthController) commitAuthWrite(applied bool, status appwire.AuthSta
 	c.hook.FireOutside(true, c.commitMu.Unlock, authCommitted{Status: status, Err: err, OriginClientID: originClientID})
 }
 
-// hubAuthControllerSetup, when non-nil, is invoked on every hub auth controller
-// built by newHubAuthControllerWithStore (the constructor newHubAppServer uses),
-// just before it is returned. It exists solely so a fuzz/test sandbox can
-// redirect the controller's real-machine seams — the OAuth state directory, the
-// credentials store, and the device/login HTTP calls — into a contained
-// environment before any handler runs. Production leaves it nil, so the
-// controller is byte-for-byte identical to before this hook existed.
-var hubAuthControllerSetup func(*hubAuthController)
-
 // hubAuthFlowTTL bounds both sign-in flow maps: a login flow the user never
 // completes and a device flow they never authorize. LoginStart sweeps expired
 // entries as it records a new one, and a completion refuses a flow older than
@@ -217,6 +208,8 @@ type AuthOptions struct {
 	ProvidersConfigPath string
 	NoUserLayer         bool
 	LaunchEnv           map[string]string
+	HTTPClient          *http.Client
+	Now                 func() time.Time
 }
 
 func (c *hubAuthController) setCopilotRecordAdopted(fn func(instance string, record githubcopilot.AuthRecord)) {
@@ -233,20 +226,12 @@ func (c *hubAuthController) setCredentialRejectionChanged(fn func(name string)) 
 	c.credentialRejectionChanged = fn
 }
 
-func newHubAuthController(launchEnv ...map[string]string) *hubAuthController {
-	var env map[string]string
-	if len(launchEnv) > 0 {
-		env = launchEnv[0]
-	}
-	return newHubAuthControllerWithOptions("", AuthOptions{LaunchEnv: env})
-}
-
 // hubAuthCredentialsPath is where a hub resolves the credentials store it has
 // no explicit one for: credentials.toml beside the state root its OAuth records
-// live under, which is where newHubAuthController has always found the default
-// store. An empty stateRoot resolves the directory from the process environment
-// (XDG_STATE_HOME / HOME), matching that constructor without launch-env
-// overrides; it fails with userdirs.ErrNoStateHome when that resolves nowhere.
+// live under. An empty stateRoot resolves the directory from the process
+// environment (XDG_STATE_HOME / HOME), matching default resolution without
+// launch-env overrides; it fails with userdirs.ErrNoStateHome when that resolves
+// nowhere.
 func hubAuthCredentialsPath(stateRoot string) (string, error) {
 	stateDir := strings.TrimSpace(stateRoot)
 	if stateDir == "" {
@@ -280,7 +265,7 @@ func (c *hubAuthController) refuseAuthRecordsWithoutStateDir(stateErr error) {
 // hubCredentialStore resolves the one credentials store every credential
 // surface of a hub reads and writes: store when the caller supplied one, and
 // the on-disk default under stateRoot otherwise — the same fallback
-// newHubAuthControllerWithStore makes. Callers resolve it once and pass the
+// newHubAuthControllerWithOptions makes. Callers resolve it once and pass the
 // result to each surface (app_rpc.go), because two surfaces resolving it
 // separately can disagree: a hub whose auth controller fell back on its own
 // supported evener/auth/apiKey/set while the credential push refused it with
@@ -350,38 +335,37 @@ func (c *hubAuthController) credentialStore() (*credentials.Store, error) {
 	return c.creds, c.credsErr
 }
 
-// newHubAuthControllerWithStore creates a controller backed by an explicit credentials store,
-// storing its OpenAI OAuth records under stateRoot — the state root whose auth/<instance>.json
-// the registry resolves credentials from (the hub passes its registry's state root, see
-// hubAuthStateRoot). An empty stateRoot resolves the directory from the process environment
-// (XDG_STATE_HOME / HOME), matching the default constructor but without launch-env overrides.
-func newHubAuthControllerWithStore(stateRoot string, store *credentials.Store) *hubAuthController {
-	return newHubAuthControllerWithOptions(stateRoot, AuthOptions{Store: store})
-}
-
 // newHubAuthControllerWithOptions creates a hubAuthController using explicit
 // options. An empty stateRoot resolves the OAuth state directory from
-// effectiveHubAuthEnv(opts.LaunchEnv).
+// effectiveHubAuthEnv(opts.LaunchEnv). When opts.Store is nil, the fallback
+// credentials store resolves beside that resolved state directory.
 func newHubAuthControllerWithOptions(stateRoot string, opts AuthOptions) *hubAuthController {
 	cfg := authopenai.DefaultConfig()
-	client := &http.Client{Timeout: cfg.HTTPTimeout}
+	client := opts.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: cfg.HTTPTimeout}
+	}
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
 	stateDir := strings.TrimSpace(stateRoot)
 	var stateErr error
 	if stateDir == "" {
 		stateDir, stateErr = openAIStateDirFromEnv(effectiveHubAuthEnv(opts.LaunchEnv))
 	}
 	// A nil store should never happen in production (main.go always supplies
-	// one). Fall back to the on-disk default store — the same path
-	// newHubAuthController uses — rather than a path-less store whose writes
-	// all refuse. hubCredentialStore is that one resolution, and app_rpc.go
-	// reads its result off this controller (credentialStore) so every
-	// credential surface gets the same store. Its error is kept rather than
-	// dropped: a store that cannot be loaded leaves creds nil, and the guards
-	// below answer from that instead of dereferencing nil.
+	// one). Fall back to the on-disk default store beside stateDir rather than
+	// a path-less store whose writes all refuse. hubCredentialStore is that one
+	// resolution, and app_rpc.go reads its result off this controller
+	// (credentialStore) so every credential surface gets the same store. Its
+	// error is kept rather than dropped: a store that cannot be loaded leaves
+	// creds nil, and the guards below answer from that instead of dereferencing
+	// nil.
 	var store *credentials.Store
 	storeErr := stateErr
 	if opts.Store != nil || stateErr == nil {
-		store, storeErr = hubCredentialStore(stateRoot, opts.Store)
+		store, storeErr = hubCredentialStore(stateDir, opts.Store)
 	}
 	c := &hubAuthController{
 		stateDir:             stateDir,
@@ -389,7 +373,7 @@ func newHubAuthControllerWithOptions(stateRoot string, opts AuthOptions) *hubAut
 		credsErr:             storeErr,
 		cfg:                  cfg,
 		client:               client,
-		now:                  time.Now,
+		now:                  now,
 		generateState:        authopenai.GenerateState,
 		generatePKCE:         authopenai.GeneratePKCE,
 		exchangeCode:         authopenai.ExchangeCode,
@@ -412,9 +396,6 @@ func newHubAuthControllerWithOptions(stateRoot string, opts AuthOptions) *hubAut
 	}
 	c.refuseAuthRecordsWithoutStateDir(stateErr)
 	c.wireCredentialStore()
-	if opts.LaunchEnv == nil && hubAuthControllerSetup != nil {
-		hubAuthControllerSetup(c)
-	}
 	return c
 }
 

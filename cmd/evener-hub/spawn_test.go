@@ -2789,9 +2789,9 @@ func TestPrepareResolvedForSpawnRefusesInlinePromptsWithoutAStateDir(t *testing.
 }
 
 func TestEnvToMapKeepsTheLastValueAndSkipsEntriesWithoutEquals(t *testing.T) {
-	got := envToMap([]string{"A=1", "bad", "A=2", "B=x=y"})
+	got := hubcore.EnvToMap([]string{"A=1", "bad", "A=2", "B=x=y"})
 	if len(got) != 2 || got["A"] != "2" || got["B"] != "x=y" {
-		t.Fatalf("envToMap = %v, want A=2 and B=x=y", got)
+		t.Fatalf("EnvToMap = %v, want A=2 and B=x=y", got)
 	}
 }
 

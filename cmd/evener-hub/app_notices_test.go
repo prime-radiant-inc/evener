@@ -20,7 +20,6 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/plugins"
 	"primeradiant.com/evener/internal/testperm"
-	"primeradiant.com/evener/internal/testswap"
 	"primeradiant.com/evener/internal/testwait"
 )
 
@@ -116,7 +115,7 @@ func TestHubNoticesAreEmptyWhenNothingIsWrong(t *testing.T) {
 // install directory is gone is broken.
 func TestHubNoticesReadTheAuthAndPluginControllers(t *testing.T) {
 	now := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	auth := newHubAuthController(map[string]string{"OPENAI_API_KEY": ""})
+	auth := newHubAuthControllerWithOptions("", AuthOptions{LaunchEnv: map[string]string{"OPENAI_API_KEY": ""}})
 	auth.stateDir = t.TempDir()
 	attachTestRegistry(t, auth)
 	auth.now = func() time.Time { return now }
@@ -1168,7 +1167,7 @@ func TestHubNoticesReDeriveWhenAPluginFileIsEditedInPlace(t *testing.T) {
 // good. A later sign-in, which saves a new record, clears it.
 func TestHubNoticesNameARefusedRefresh(t *testing.T) {
 	now := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
-	auth := newHubAuthController(map[string]string{"OPENAI_API_KEY": ""})
+	auth := newHubAuthControllerWithOptions("", AuthOptions{LaunchEnv: map[string]string{"OPENAI_API_KEY": ""}})
 	auth.stateDir = t.TempDir()
 	attachTestRegistry(t, auth)
 	auth.now = func() time.Time { return now }
@@ -1202,20 +1201,13 @@ func TestHubNoticesNameARefusedRefresh(t *testing.T) {
 	}
 }
 
-// Not parallel: swaps resolveEndpointFingerprintKey.
 func TestHubNoticesSignInStatusesSkipsKeyReadAndNonOAuthProviders(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 9, 27, 12, 0, 0, 0, time.UTC)
 	stateDir := t.TempDir()
 	tomlPath := writeProvidersToml(t, stateDir, "[providers.work-codex]\nbase = \"openai-codex\"\n")
 	store := newTestCredentialsStore(t)
 	reg := newTestRegistry(t, stateDir, tomlPath, store, map[string]string{"OPENAI_API_KEY": "sk-env"})
-
-	var keyReads atomic.Int32
-	origResolveKey := resolveEndpointFingerprintKey
-	testswap.Swap(t, &resolveEndpointFingerprintKey, func(dir string) ([]byte, error) {
-		keyReads.Add(1)
-		return origResolveKey(dir)
-	})
 
 	server, _, _, notices, auth := newHubAppServerWithNavigationAndTrace(
 		hubcore.WebConfig{Registry: reg, HubStateRoot: stateDir, CredsStore: store, ProvidersConfigPath: tomlPath},
@@ -1238,8 +1230,9 @@ func TestHubNoticesSignInStatusesSkipsKeyReadAndNonOAuthProviders(t *testing.T) 
 	}
 
 	got := notices.read(context.Background())
-	if keyReads.Load() != 0 {
-		t.Fatalf("notices.read called resolveEndpointFingerprintKey %d times, want 0", keyReads.Load())
+	keyPath := filepath.Join(stateDir, endpointFingerprintKeyFile)
+	if _, err := os.Stat(keyPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("notices.read touched endpoint fingerprint key %s: stat err = %v, want ErrNotExist", keyPath, err)
 	}
 	want := []appwire.HubNotice{
 		{ID: "signInRequired:openai-codex", Kind: appwire.NoticeKindSignInRequired, Subject: "openai-codex"},
@@ -1253,6 +1246,9 @@ func TestHubNoticesSignInStatusesSkipsKeyReadAndNonOAuthProviders(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := os.Stat(keyPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("SignInStatuses touched endpoint fingerprint key %s: stat err = %v, want ErrNotExist", keyPath, err)
+	}
 	for _, row := range statuses.Providers {
 		if row.Provider == "openai" || row.Provider == "anthropic" {
 			t.Fatalf("SignInStatuses included non-OAuth provider %q", row.Provider)
@@ -1264,9 +1260,9 @@ func TestHubNoticesSignInStatusesSkipsKeyReadAndNonOAuthProviders(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := origResolveKey(auth.stateDir)
-	if err != nil {
-		t.Fatal(err)
+	key := endpointFingerprintKey(auth.stateDir)
+	if len(key) == 0 {
+		t.Fatal("List did not create an endpoint fingerprint key")
 	}
 	var sawOpenAI, sawAnthropic bool
 	for _, row := range full.Providers {

@@ -13,8 +13,12 @@ const (
 	providerReloadBackoffMax     = 5 * time.Minute
 )
 
-// providerReloadNow is a clock seam for deterministic backoff tests.
-var providerReloadNow = time.Now
+func (c *hubInstancesController) clockNow() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
 
 func (c *hubInstancesController) reloadDueLocked(now time.Time) bool {
 	return c.reloadNextRetry.IsZero() || !now.Before(c.reloadNextRetry)
@@ -83,7 +87,7 @@ func (c *hubInstancesController) refreshProviderFile() bool {
 			c.clearReloadRetryLocked()
 			return false
 		}
-		if !c.reloadDueLocked(providerReloadNow()) {
+		if !c.reloadDueLocked(c.clockNow()) {
 			return false
 		}
 	}
@@ -101,7 +105,7 @@ func (c *hubInstancesController) refreshProviderFile() bool {
 	if !c.reg.WritesRefused() || fileChanged || len(changedAccounts) > 0 {
 		c.clearReloadRetryLocked()
 	} else {
-		c.recordReloadFailureLocked(providerReloadNow())
+		c.recordReloadFailureLocked(c.clockNow())
 	}
 	return generation != c.reg.Generation() || !slices.Equal(diagnostics, c.reg.Diagnostics())
 }

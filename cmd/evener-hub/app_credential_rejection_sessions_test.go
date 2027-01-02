@@ -17,6 +17,7 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/execsupport/valueexpr"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/rendezvous"
@@ -219,7 +220,7 @@ func TestSessionCredentialWatch_ARosterRefreshProbesInTheBackground(t *testing.T
 	client := refusingGateway(401)
 	c, _ := newRejectionController(t, client)
 	runDir := t.TempDir()
-	writeRendezvous(t, runDir, residentEntryForTest(t, 6201))
+	hubtest.WriteRendezvous(t, runDir, hubtest.ResidentEntry(t, 6201))
 	prober := forceStopProberFunc(func(e rendezvous.Entry) hubcore.ProbeResult {
 		return hubcore.ProbeResult{
 			OK: true, SessionID: e.SessionID, Status: "systemError",

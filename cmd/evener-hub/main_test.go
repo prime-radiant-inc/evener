@@ -37,7 +37,6 @@ import (
 	"primeradiant.com/evener/internal/hubendpoint"
 	"primeradiant.com/evener/internal/plugins"
 	"primeradiant.com/evener/internal/testwait"
-	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -1995,11 +1994,22 @@ func runMainWithARefusedSession(t *testing.T, probeTimeout time.Duration) int {
 	t.Helper()
 	root, cfg, deps := newTraceMainTestDeps(t)
 	deps.rosterProbeTimeout = probeTimeout
+	var checks atomic.Int32
+	providerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		checks.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"type":"authentication_error","message":"refused"}}`))
+	}))
+	t.Cleanup(providerSrv.Close)
 	providers := filepath.Join(root, "config", "evener", "providers.toml")
 	if err := os.MkdirAll(filepath.Dir(providers), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	writeMinimalProvidersToml(t, providers)
+	providersContent := "default = \"base\"\n\n[providers.base]\nbase = \"anthropic\"\nbase_url = \"" + providerSrv.URL + "\"\napi_key = \"sk-inline\"\n"
+	if err := os.WriteFile(providers, []byte(providersContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
 	entry := residentEntryForTest(t, os.Getpid())
@@ -2018,15 +2028,11 @@ func runMainWithARefusedSession(t *testing.T, probeTimeout time.Duration) int {
 	entry.Endpoint = "ws" + daemonHTTP.URL[len("http"):]
 	writeRendezvous(t, cfg.RunDir, entry)
 
-	client := &credentialProbeFakeClient{listErr: llm.ErrorFromHTTPStatus("base", http.StatusUnauthorized, "refused", nil, nil)}
-	deps.afterWeb = func(web *WebServer) {
-		web.auth.credentialTestLoader = func(string, bool) (credentialProbeClient, error) { return client, nil }
-	}
 	var stderr bytes.Buffer
 	if err := runMain([]string{"-addr", cfg.Addr, "-evener", "/bin/evener"}, &stderr, deps); err != nil {
 		t.Fatalf("runMain: %v, stderr=%s", err, stderr.String())
 	}
-	return client.callCount()
+	return int(checks.Load())
 }
 
 // shutdownProbe records, at the moment the hub closes its listener and

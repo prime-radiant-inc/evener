@@ -1543,6 +1543,8 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 		Registry:            cfg.Registry,
 		ProvidersConfigPath: cfg.ProvidersConfigPath,
 		NoUserLayer:         cfg.NoUserLayer,
+		HTTPClient:          cfg.AuthHTTPClient,
+		Now:                 cfg.AuthNow,
 	})
 	var instancesController *hubInstancesController
 	if cfg.Registry != nil {
@@ -1556,9 +1558,6 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 		// the instances controller learns of that write here; otherwise the
 		// next notice sweep would announce the login RPC's own write again.
 		authController.setCopilotRecordAdopted(instancesController.adoptCopilotAuthSignature)
-		if observeInstancesController != nil {
-			observeInstancesController(instancesController)
-		}
 	}
 	// cfg.PluginManager, when the caller (newWebServer) already set it, is the
 	// one Manager every plugin surface below shares: this controller,

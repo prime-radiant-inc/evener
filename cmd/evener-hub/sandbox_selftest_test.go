@@ -145,9 +145,9 @@ func TestSandboxContainsMutatingHandlers(t *testing.T) {
 // deletion driven by a single appwire call. The auth seam contains the state dir
 // and hands back the out-of-state canary the deletion would have hit.
 func TestSandboxContainsInstanceRemove(t *testing.T) {
-	canary := installSandboxAuthSeam(t)
 	installDenyTransport(t)
 	s := newSandbox(t)
+	canary := plantSandboxCanary(t, s.Root)
 	router := s.Web.appRPC.Router()
 
 	dispatch := func(name string) {

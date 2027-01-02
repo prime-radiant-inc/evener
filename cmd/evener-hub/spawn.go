@@ -1398,11 +1398,6 @@ func launchRefusal(err error) error {
 	return hubcore.WireRefusal(appwire.HubLaunchError, err)
 }
 
-// envToMap forwards to hubcore.EnvToMap until excluded test suites migrate.
-func envToMap(env []string) map[string]string {
-	return hubcore.EnvToMap(env)
-}
-
 // launchCheckWaitError says which way a launch-check that never produced a
 // verdict was stopped. Its context is done for two unrelated reasons — the
 // evenerLaunchCheckTimeout budget elapsed, or the caller went away — and only the
