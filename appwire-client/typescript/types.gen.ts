@@ -186,7 +186,7 @@ export interface AttentionChanged {
    * question: the shape an older daemon reported for a turn that ended
    * asking for a reply. The rest is informative rather than actionable — a
    * plain reply and a finished turn both rest idle, and neither makes the
-   * session needs_you (#2629). Additive: an older hub omits it, decoding as
+   * session needs_you. Additive: an older hub omits it, decoding as
    * false.
    */
   needsResponse?: boolean;
@@ -420,8 +420,7 @@ export interface AuthStatusResponse {
   needsLogin?: boolean;
   /**
    * RefreshRejected is true when the issuer permanently refused this
-   * instance's stored refresh token (authopenai.RefreshRejected):
-   * the access token may still be valid, but the session needs a fresh
+   * instance's stored refresh token: the access token may still be valid, but the session needs a fresh
    * sign-in before its next refresh. It is why NeedsLogin can be true for a
    * record whose access token has not expired, so a client must not read
    * NeedsLogin alone as "the access token expired".
@@ -431,8 +430,7 @@ export interface AuthStatusResponse {
   /**
    * ConfigRevision is this instance's effective credential-configuration
    * revision: a stable, keyed MAC the host re-resolves from the same state a
-   * credential write lands in (cmd/evener-hub/app_auth.go +
-   * hubcore.CredentialConfigRevision). It is keyed with the hub-held secret
+   * credential write lands in. It is keyed with the hub-held secret
    * the endpoint fingerprints use, so a reader who can see it cannot recover a
    * secret the covered destination carries - a base URL can hold one in its
    * userinfo or query string, which this field must not expose. The remote
@@ -882,7 +880,7 @@ export interface EvenerDiagnostics {
   /**
    * DelegateDiagnostics carries delegate-SUBSYSTEM diagnostics that are
    * not about any one delegate -- e.g. the shared delegates.jsonl itself
-   * being unreadable (delegatestore.ErrLineTooLong), which yields zero
+   * being unreadable (a line too long), which yields zero
    * delegates to attach a per-delegate diagnostic to. Delegates[].Diagnostics
    * (EvenerDelegateInfo) is per-delegate and can only ever be populated
    * when at least one delegate exists, so a diagnostic about the shared
@@ -922,7 +920,7 @@ export interface EvenerJobInfo {
   background?: boolean;
   command?: string;
   /**
-   * Intent is the tool call's `intent` argument (see WithIntentParameter):
+   * Intent is the tool call's `intent` argument:
    * the model's own one-line statement of why the command is being run.
    * Captured on the job record at launch so job surfaces (the sidebar rail,
    * the activity panel) can show it alongside the command.
@@ -1178,7 +1176,7 @@ export interface EvenerThread {
   activeTurnStartedAt?: number;
   /**
    * Cost is the session's cumulative estimated dollar total — the "~$X.XX"
-   * string EstimateCost derives from Usage at the registry row's cost, the
+   * string derived from Usage at the registry row's cost, the
    * session-scope sibling of the per-turn Turn.Cost (same shape, same "~"
    * estimate marker). Empty (omitted) when Usage is nil or the row carries
    * no cost: an honest "unknown" that renders no chip, never a
@@ -1186,12 +1184,12 @@ export interface EvenerThread {
    * sub-cent priced session. Derived from the authoritative full-session
    * cumulative Usage (the same total the token cluster trusts), never a
    * page of client-loaded turns, so it is pagination-proof by construction.
-   * Stamped beside Usage at each EvenerThread producer (the server's live
-   * appThread and the hub's past-entry hydrate), so it stays current across
+   * Stamped beside Usage at each EvenerThread producer (the daemon's live
+   * thread and the hub's past-session entry), so it stays current across
    * snapshots exactly as WorkMillis/Usage do. The whole cumulative Usage is
    * priced at the thread's CURRENT model: after a mid-session model switch,
    * earlier turns are repriced at current rates (the flat CumulativeUsage
-   * carries no per-model breakdown; identical to the legacy computation).
+   * carries no per-model breakdown).
    */
   cost?: string;
   /**
@@ -1199,7 +1197,7 @@ export interface EvenerThread {
    * session-scale count of exactly what the transcript marks with a failure
    * glyph — a tool result carrying an error. A shell command that ran and
    * exited nonzero is NOT counted: it shows as a small inline mark, not a
-   * failure (Jesse, 2026-10-16). It answers "did anything go wrong in here" without
+   * failure. It answers "did anything go wrong in here" without
    * reading the transcript, which a client cannot answer for itself: a
    * windowed thread/read hands it a fraction of the session, and a count over
    * that fraction would report a comforting "0 failed" for a session full of
@@ -1211,7 +1209,7 @@ export interface EvenerThread {
    * re-reading the file would return a floor (it is still being appended to)
    * and counting in-memory history would shed whatever compaction summarized
    * away. A cold session's count comes from the hub scanning the finished
-   * transcript. Both apply agent/transcript.FailedToolResult over the
+   * transcript. Both apply the same failed-result rule over the
    * session's own span, so the figure does not move when a session goes cold.
    *
    * A pointer, because 0 and unknown are different claims and only one of
@@ -1253,14 +1251,14 @@ export interface EvenerThread {
   attentionAsOf?: number;
   /**
    * PendingQuestion is the first question of the session's pending ask and
-   * how many the ask holds (S1b). The daemon reads both from one sample of
+   * how many the ask holds. The daemon reads both from one sample of
    * the pending set, so it is present exactly when AskPending is true; it is
    * absent from an older daemon. Snapshot-only: thread/status/changed
    * carries AskPending, and nothing carries the question's text.
    */
   pendingQuestion?: PendingQuestion;
   /**
-   * Failure summarizes the failed turn the session rests on (S1c). It is
+   * Failure summarizes the failed turn the session rests on. It is
    * present only while the thread's status is systemError, and absent from
    * an older daemon and for a failure that recorded no diagnostic.
    * Snapshot-only: no notification carries it.
@@ -1278,7 +1276,7 @@ export interface EvenerThread {
   harnessFailure?: HarnessDiagnostic;
   harnessFailureText?: string;
   /**
-   * PendingEscalations is the M7 surface-on-entry snapshot: the redacted approval
+   * PendingEscalations is the surface-on-entry snapshot: the redacted approval
    * cards for any sandbox-exemption escalations currently blocked on this session,
    * so a client entering / reconnecting to / not-having-seen-live this session
    * surfaces the card(s). It is a HUMAN-CLIENT field only — it is never part of the
@@ -1321,8 +1319,8 @@ export interface EvenerThread {
    */
   visionModel?: string;
   /**
-   * Activity is the pulse meter of a live root session's whole tree (spec
-   * 16.4, S5): the root and every in-process descendant. It rides thread/list
+   * Activity is the pulse meter of a live root session's whole tree:
+   * the root and every in-process descendant. It rides thread/list
    * rows only, never a thread/read snapshot, because nothing announces its
    * changes to a subscriber; the hub serves it through evener/activity/read,
    * never navigation. Absent on descendant rows and from an older daemon.
@@ -1330,14 +1328,14 @@ export interface EvenerThread {
   activity?: ThreadActivity;
   /**
    * LastTurnEndedAt is when the session's last turn ended, in Unix
-   * milliseconds (S4); absent before any turn has ended and from an older
+   * milliseconds; absent before any turn has ended and from an older
    * daemon. The hub compares it with its seen-through marker to tell a
    * Finished session from an Idle one. Snapshot-only: no notification
    * carries it.
    */
   lastTurnEndedAt?: number;
   /**
-   * LastMessage is the opening of the session's last agent message (S1d):
+   * LastMessage is the opening of the session's last agent message:
    * one line of at most MaxMessageExcerptRunes, the agent's own words only,
    * never its reasoning or a tool's output. Absent until the session has
    * written a message, and from an older daemon. Snapshot-only: no
@@ -1345,14 +1343,14 @@ export interface EvenerThread {
    */
   lastMessage?: string;
   /**
-   * Subagents tallies a live root session's whole delegate tree (S3), read
+   * Subagents tallies a live root session's whole delegate tree, read
    * from the root's delegate controller when the row is listed. It rides
    * thread/list root rows only, when the tree has at least one subagent, and
    * never a thread/read snapshot: no notification announces its changes.
    */
   subagents?: SubagentTally;
   /**
-   * Access is what the session's sandbox lets it reach (S15): the sandbox
+   * Access is what the session's sandbox lets it reach: the sandbox
    * mode it started under and whether that sandbox allows the network. Every
    * current producer sets it; it is absent from an older daemon or hub, which
    * a client reads as "not known". Snapshot-only: a session's sandbox is
@@ -2166,9 +2164,9 @@ export interface HostRow {
    * Generation and IncarnationID are the live entry's current
    * (generation, incarnation id) pair — the guarded-mutation identity
    * `update`/`remove` require back as expectedGeneration /
-   * expectedIncarnationId (registry spec 08 §1, §11). The UI echoes both
+   * expectedIncarnationId. The UI echoes both
    * values from the list/status row it holds. Tombstone rows carry the
-   * removed entry's pair (S11).
+   * removed entry's pair.
    */
   generation: number;
   incarnationId: string;
@@ -2181,7 +2179,7 @@ export interface HostRow {
   lastAttachError?: string;
   /**
    * LastAttachDiagnostic is the structured classification of the row's last
-   * attach failure; LastAttachErr carries its Summary. Absent when the row
+   * attach failure; lastAttachError carries its summary. Absent when the row
    * has no attach failure or was written before the field existed.
    */
   lastAttachDiagnostic?: HostDiagnostic;
@@ -2195,7 +2193,7 @@ export interface HostRow {
   fileInput?: boolean;
   /**
    * RetainedRows and RowsTruncated are the tombstone row's retained-projection
-   * fields (registry spec 08 §11, §15): RetainedRows is present on tombstone
+   * fields: RetainedRows is present on tombstone
    * rows only — the count of rows the tombstone's bounded projection kept —
    * and RowsTruncated is present as true exactly on tombstone rows whose
    * projection was truncated at the persistence bound (absent everywhere
@@ -2208,7 +2206,7 @@ export interface HostRow {
   /**
    * OpenRemnantID is present exactly on rows — live or tombstone — whose name
    * holds an open remnant: the blocking remnant's id the remnant fence's
-   * `remnant-open` refusal also names (registry spec 08 §11).
+   * `remnant-open` refusal also names.
    */
   openRemnantId?: string;
   /**
@@ -2475,9 +2473,8 @@ export interface InstanceEntry {
    * entry) and credential header (as NAME=VALUE) from providers.toml, so
    * the sheet's form can prefill them. Never the registry's own defaults
    * for an implicit instance, and never a secret: the loader accepts a
-   * hand-written literal that both authoring surfaces would refuse
-   * (registry.CheckCredentialHeaderValue guards those, not the file). That
-   * rule takes $VARIABLE references with at most one auth scheme word
+   * hand-written literal that both authoring surfaces would refuse. The
+   * authoring rule takes $VARIABLE references with at most one auth scheme word
    * ahead of them, and the entry omits any header it refuses.
    */
   apiKeyEnv?: string;
@@ -2494,8 +2491,7 @@ export interface InstanceEntry {
    * filed a credential for it through the UI (a stored key, a signed-in
    * Codex record). It says nothing by itself about removal: an instance the
    * environment supplies comes back with it, while one holding the user's
-   * credential is taken away by deleting that credential
-   * (cmd/evener-hub/app_instances.go's environmentBacked).
+   * credential is taken away by deleting that credential.
    */
   implicit: boolean;
   /**
@@ -3631,28 +3627,28 @@ export interface NavigationSessionSummary {
    */
   wake_pending?: boolean;
   /**
-   * Question is the first question of the session's pending ask (S1b). It
+   * Question is the first question of the session's pending ask. It
    * is present only on a row that carries AskPending and whose daemon named
    * the question.
    */
   question?: NavigationQuestion;
   /**
-   * Failure says why the session failed (S1c). It is present only on a
+   * Failure says why the session failed. It is present only on a
    * Failed row whose daemon summarized the failure, or whose daemon
    * crashed.
    */
   failure?: NavigationFailure;
   /**
-   * LastMessage is the opening of the session's last agent message (S1d):
+   * LastMessage is the opening of the session's last agent message:
    * a Finished row's why line and the long-press preview's excerpt, one
-   * line of at most appwire.MaxMessageExcerptRunes. It is the agent's own
+   * line of at most MaxMessageExcerptRunes. It is the agent's own
    * words, never its reasoning or a tool's output. A live session's comes
    * from its daemon and an ended one's from its meta; subagent rows carry
    * none.
    */
   last_message?: string;
   /**
-   * ModelName is the display name of the model the session runs (S17), for
+   * ModelName is the display name of the model the session runs, for
    * the row's last line when a client shows models on rows: the name the
    * hub's model/list gives the same model, so a row and the model picker
    * agree. A live session's is its current model, which follows a switch;
@@ -3673,8 +3669,8 @@ export interface NavigationSessionSummary {
   offline?: boolean;
   /**
    * Archived says the rail files the session as archived: its own archive
-   * decision, its project's, or two weeks without activity (S14, the rule
-   * appwire.SearchResult.Archived reports for a live hit). It sits BESIDE Live
+   * decision, its project's, or two weeks without activity (the rule
+   * SearchResult.archived reports for a live hit). It sits BESIDE Live
    * rather than replacing it: a session archived while it is still running
    * stays reachable through a pin, and this flag lets a client suppress the
    * row's unread dot for it. Absent when it is not, and from an
@@ -3696,20 +3692,20 @@ export interface NavigationSessionSummary {
   more_subagents?: number;
   /**
    * Subagents is a live root's whole-tree subagent tally, counted by its
-   * daemon (S3). Present only on a live root row whose tree has a subagent;
+   * daemon. Present only on a live root row whose tree has a subagent;
    * it counts descendants without embedding their detail rows.
    */
   subagents?: NavigationSubagentTally;
   omitted_descendants?: number;
   /**
    * TurnEndedAt is when a live session's last turn ended, stamped by its
-   * daemon (S4). It is present only on a live row whose daemon reported one.
+   * daemon. It is present only on a live row whose daemon reported one.
    * A client that marks the row seen echoes it back as seenThrough.
    */
   turn_ended_at?: string;
   /**
    * Unseen marks a live row whose last turn ended after the hub's
-   * seen-through marker for it, or that was marked unread (S4): Finished on
+   * seen-through marker for it, or that was marked unread: Finished on
    * the Board, and Idle when absent. It is only ever set on a row that
    * carries TurnEndedAt.
    */
@@ -3742,7 +3738,7 @@ export interface NavigationSessionSummary {
    * Tasks is the task line's facts ("Task 4 of 7 · Fix the settle/drain
    * race"). Absent for a session with no task list or an empty one, and for
    * every session with no live daemon entry: ended sessions and in-process
-   * children. A live session on another host carries its host's (S13b).
+   * children. A live session on another host carries its host's.
    */
   tasks?: NavigationTaskProgress;
   children: NavigationSessionSummary[];
@@ -4454,7 +4450,7 @@ export interface RosterEvent {
    * question: the shape an older daemon reported for a turn that ended
    * asking for a reply. The rest is informative rather than actionable — a
    * plain reply and a finished turn both rest idle, and neither makes the
-   * session needs_you (#2629). Additive: an older hub omits it, decoding as
+   * session needs_you. Additive: an older hub omits it, decoding as
    * false.
    */
   needsResponse?: boolean;
@@ -4664,8 +4660,8 @@ export interface SearchHit {
 export interface SearchParams {
   query?: string;
   /**
-   * Scope narrows every group of the answer (S14, spec 7.4): SearchScopeAll
-   * (the default when absent), SearchScopeLive or SearchScopeArchived. An
+   * Scope narrows every group of the answer: "all" (the
+   * default when absent), "live" or "archived". An
    * older hub ignores it and answers as for all; SearchResponse.Scope says
    * whether it was applied.
    */
@@ -4680,8 +4676,8 @@ export interface SearchResponse {
   live: SearchResult[];
   past: SearchResult[];
   /**
-   * InSessions lists the sessions whose messages match, each with its hits
-   * (S14), newest session first: live sessions, then ended ones. Absent when
+   * InSessions lists the sessions whose messages match, each with its hits,
+   * newest session first: live sessions, then ended ones. Absent when
    * none match, when the message index is unavailable, or on older hubs.
    */
   inSessions?: SearchResult[];
@@ -4706,7 +4702,7 @@ export interface SearchResult {
   /**
    * AskPending and ApprovalPending carry the flags a navigation row does: a
    * live session is waiting on an answer to an ask_user question, or on a
-   * person to allow or deny a sandbox escalation (M7). State keeps its real
+   * person to allow or deny a sandbox escalation. State keeps its real
    * value ("active" while an escalation blocks mid-turn), so a pending
    * approval shows only in ApprovalPending. A past (ended) result carries
    * neither. Additive: an older hub omits both, decoding as false.
@@ -4721,7 +4717,7 @@ export interface SearchResult {
   awaitingAnswer?: boolean;
   /**
    * Archived says the rail files the session as archived: its own archive
-   * decision, its project's, or two weeks without activity (S14). Absent
+   * decision, its project's, or two weeks without activity. Absent
    * when it is not, and from an older hub.
    */
   archived?: boolean;
@@ -4732,7 +4728,7 @@ export interface SearchResult {
   /**
    * Hits are the session's newest messages that match the search, newest
    * first, and HitCount how many match in all. Only an InSessions result
-   * carries them (S14).
+   * carries them.
    */
   hits?: SearchHit[];
   hitCount?: number;
@@ -4814,7 +4810,7 @@ export interface SessionActivity {
    * QuietForMS is how long the session's whole tree has gone without
    * transcript motion, as of this read. It is present only while the session
    * is working and none of its subagents runs: an agent waiting on subagents
-   * is never quiet or stuck (Jesse's ruling for S5), and a subagent inside
+   * is never quiet or stuck, and a subagent inside
    * one long model call emits nothing for minutes.
    */
   quietForMs?: number;
@@ -5292,7 +5288,7 @@ export interface SessionObservationMetadata {
   /**
    * ResolvedAskCalls carries admission's own per-call resolution evidence:
    * the exact ask_user calls (execution turn AND call id) this accepted
-   * input's admission CAPTURED, from schema.Turn.AskResolution. It is the
+   * input's admission CAPTURED. It is the
    * captured set, not a record of which calls this reply cleared: two fenced
    * replies admitted against the same pending revision can carry the same
    * capture, and the first to settle is the one that clears those calls.
@@ -5312,7 +5308,7 @@ export interface SessionObservationMetadata {
   /**
    * ResolvedAskLegacyCount says admission's capture ALSO held this many
    * questions it could not name - the call-less population restored from
-   * records that predate call ids (schema.AskResolution.LegacyCount).
+   * records that predate call ids.
    * ResolvedAskCalls cannot see them, so a client pairing a composed answer
    * line to a named call by header must treat a nonzero count as
    * unattributable: those questions' headers never reach the wire, and one of
@@ -5673,9 +5669,7 @@ export interface SettingsAgentEntry {
   name: string;
   /**
    * EditPath is an editor:// deep link to the agent's definition file. Always
-   * empty today: built-in agents have no on-disk file to open. Kept for
-   * shape parity with web_settings.go's agentDisplay.EditPath in case a
-   * future on-disk agent source populates it.
+   * empty: built-in agents have no on-disk file to open.
    */
   editPath?: string;
 }
@@ -5684,52 +5678,44 @@ export interface SettingsHubOverview {
   speech?: SpeechSettings;
   /**
    * Version is the running hub's version string.
-   * Source: web_settings.go settingsData.HubVersion (the package Version constant).
    */
   version?: string;
   /**
    * Commit is the git commit the binary was built from; empty in dev builds.
-   * Source: web_settings.go settingsData.HubCommit (buildinfo.GitSHA).
    */
   commit?: string;
   /**
-   * BuildChannel is buildinfo.BuildChannel(): release, snapshot, or dev.
+   * BuildChannel is the binary's build channel: release, snapshot, or dev.
    */
   buildChannel?: string;
   /**
-   * BuildTime is the ISO8601 timestamp embedded at build time (buildinfo.BuildTime).
+   * BuildTime is the ISO8601 timestamp embedded at build time.
    */
   buildTime?: string;
   /**
-   * ReleaseTag is the GitHub release tag this build was published from (buildinfo.ReleaseTag).
+   * ReleaseTag is the GitHub release tag this build was published from.
    */
   releaseTag?: string;
   /**
    * ListenAddr is the hub HTTP server's bind address.
-   * Source: web_settings.go settingsData.HubAddr (cfg.HubAddr).
    */
   listenAddr?: string;
   /**
    * RunDir is the per-PID rendezvous directory the hub watches for live daemons.
-   * Source: web_settings.go settingsData.RunDir (cfg.RunDir).
    */
   runDir?: string;
   /**
    * SpawnTimeout is how long the hub waits for a daemon to report ready after
-   * spawn, rendered as a Go duration string. Source: cfg.SpawnTimeout
-   * (hub.toml spawn_timeout).
+   * spawn, rendered as a Go duration string. Set by spawn_timeout in hub.toml.
    */
   spawnTimeout?: string;
   /**
    * BearerTokenAge is a human-readable age of the hub's auth-token file (e.g.
    * "created 3d ago" / "just now"), empty if unavailable.
-   * Source: web_settings.go settingsData.BearerTokenAge (fileAgeHuman over
-   * hubedge.TokenFileName under HubStateRoot).
    */
   bearerTokenAge?: string;
   /**
-   * PastIndex is nil only when no past-session index is configured
-   * (cfg.Past == nil) — e.g. a minimal/test hub config.
+   * PastIndex is nil only when no past-session index is configured.
    */
   pastIndex?: SettingsPastIndexOverview;
   /**
@@ -5744,16 +5730,13 @@ export interface SettingsHubOverview {
    * The signal is not an error and needs no operator action: the hub serves
    * the replacement store. It is a health fact a client shows so an operator
    * can find the set-aside file and its custody beside the store.
-   * Source: hostops.Store.Quarantine, the signal cmd/evener-hub/main.go also
-   * logs at startup.
    */
   operationStoreQuarantine?: SettingsOperationStoreQuarantine;
   /**
    * DaemonIdleTimeoutMillis is the Hub's configured idle-retirement deadline
    * for spawned daemons, in integer milliseconds; zero means automatic
    * retirement is disabled. No omitempty: zero is a real configured state,
-   * not "unknown". Source: cfg.DaemonIdleTimeout (hub.toml
-   * daemon_idle_timeout, default 1h).
+   * not "unknown". Set by daemon_idle_timeout in hub.toml (default 1h).
    */
   daemonIdleTimeoutMillis: number;
 }
@@ -6165,7 +6148,7 @@ export interface ThreadCapabilities {
    * when all of those endpoints are wired; the hub's cold projections
    * (past reads, close and gave-up frames, and list rows) advertise the same
    * current-daemon floor, since each input-bearing mutation re-verifies
-   * against the live daemon. ValidateSkillInputSupport keeps skill items
+   * against the live daemon. Skill items are
    * rejected wherever this capability is false.
    */
   skillInput?: boolean;
@@ -6176,12 +6159,12 @@ export interface ThreadCapabilities {
   commandInput?: boolean;
   /**
    * FileInput advertises support for {type:"file"} input items on the
-   * input-bearing turn mutations. ValidateFileInputSupport keeps file items
+   * input-bearing turn mutations. File items are
    * rejected wherever this capability is false.
    */
   fileInput?: boolean;
   /**
-   * StopSubagent advertises evener/delegate/stop on a root session (S6):
+   * StopSubagent advertises evener/delegate/stop on a root session:
    * true while its daemon wires the stop and the session is open. Absent
    * from an older daemon, from a session with no daemon running (it runs no
    * subagents), and from a subagent's own thread: the stop targets the root
@@ -6284,13 +6267,11 @@ export interface ThreadForkParams {
    */
   aside?: boolean;
   /**
-   * SourceItemKey names the divergence position as an item key
-   * (transcriptindex.ItemKey): a 0-based entry ordinal into the parent
+   * SourceItemKey names the divergence position as an item key: a
+   * 0-based entry ordinal into the parent
    * transcript's ENTRY list — every entry, not just the ones that opened a
-   * turn — plus the content part that opened the item. The hub parses it
-   * with parseSourceItemKey, which turns the ordinal into the matching
-   * 1-based entry index and hands that straight to
-   * agent.ForkSessionAtUserTurn. Despite embedding a turn id, the key is
+   * turn — plus the content part that opened the item. The hub forks
+   * at the matching 1-based entry index. Despite embedding a turn id, the key is
    * NOT read as one for this: send ThreadItem.TranscriptKey, never Turn.ID;
    * the entry ordinal a live turn's own id implies coincides with its
    * transcript entry index only on a transcript replayed from disk,
@@ -6486,8 +6467,9 @@ export interface ThreadItem {
   inFlight?: boolean;
   fetchCursor?: string;
   /**
-   * OutputImages is omitzero; see the nil-vs-empty rule in output_images.go.
-   * Images stays omitempty: nothing removes an item's input images.
+   * OutputImages distinguishes absent from empty: absent says nothing about
+   * the item's output images, and an empty list says they are gone. Images
+   * has no such distinction: nothing removes an item's input images.
    */
   outputImages?: OutputImage[];
   status?: string;
@@ -6495,7 +6477,7 @@ export interface ThreadItem {
    * PrevalOnly is true when Error came from a pre-dispatch rejection (an
    * unknown tool name, or arguments that failed schema validation even
    * after repair) rather than the tool's own execution - the call never
-   * reached ExecuteCall. A client uses this to tell a
+   * reached the tool. A client uses this to tell a
    * self-corrected malformed-call bounce apart from a real execution
    * failure or denial: same non-empty Error, different meaning. False (the
    * default) for a real execution failure, and meaningless when Error is
@@ -6504,8 +6486,7 @@ export interface ThreadItem {
   prevalOnly?: boolean;
   /**
    * StartedAt and CompletedAt are Unix epoch MILLISECONDS (nil when unset),
-   * matching DurationMS's scale and the web reducer's epoch-ms read; stamped
-   * by the appprojector/apptranscript producers via time.Time.UnixMilli.
+   * matching DurationMS's scale.
    */
   startedAt?: number;
   completedAt?: number;
@@ -6521,12 +6502,10 @@ export interface ThreadItem {
    * item kinds that have one:
    *
    *   - a shell tool call's process, promoted onto the settled
-   *     commandExecution item from the ToolState JSON snapshot the
-   *     projector/transcript already hold (the "exit_code" field of
-   *     shelltool.State, agent/internal/shelltool/format.go; wire-honesty
-   *     spec Part A);
+   *     commandExecution item from the "exit_code" field of the tool's
+   *     state snapshot;
    *   - a hook's process, on a systemMessage item with EventKind
-   *     ThreadItemEventKindHookCompleted, from events.HookEndData.ExitCode.
+   *     ThreadItemEventKindHookCompleted.
    *     Clients split "show every hook exit" from "show clean exits only"
    *     on this number instead of re-parsing the "... exit N" announcement
    *     prose, so rewording that text cannot change what a reader sees.
@@ -6545,7 +6524,7 @@ export interface ThreadItem {
   source?: string;
   /**
    * SteeringKind names what a daemon-originated steering item was
-   * (events.SteeringKind*), set at the injection site so a client labels it
+   * (a SteeringKind value), set at the injection site so a client labels it
    * from ground truth instead of guessing from Text's prose. Empty on
    * non-steering items and on steering items the daemon didn't classify.
    */
@@ -6571,11 +6550,10 @@ export interface ThreadItem {
   roundId?: string;
   /**
    * CompletedAtEntry is, on a tool item, the entry ordinal + 1 of the
-   * TOOL_RESULTS entry that completed it (the spec's `completedAt`
-   * metadata; CompletedAt is the completion timestamp). 0 until results
-   * are recorded. Key and position stay the opener's, so the item never
-   * moves when it completes; a client drops the overlay's execution state
-   * for the item's key once it holds a non-zero value.
+   * TOOL_RESULTS entry that completed it (CompletedAt is the completion timestamp).
+   * 0 until results are recorded. Key and position stay the opener's, so the
+   * item never moves when it completes; a client drops the overlay's
+   * execution state for the item's key once it holds a non-zero value.
    */
   completedAtEntry?: number;
   /**
@@ -7000,7 +6978,7 @@ export interface ThreadStatusChangedParams {
    * is otherwise snapshot-only, so after the user answers, every OTHER
    * client keeps showing "question waiting" until its next read. The
    * pending set clears only at a turn boundary (a resolving user turn, an
-   * interrupted turn: agent/session_tools_ask.go), which is exactly when a
+   * interrupted turn), which is exactly when a
    * status change is announced, so this refreshes it when it can have moved
    * and never polls.
    *
@@ -7037,8 +7015,7 @@ export interface ThreadStatusChangedParams {
    *
    * A CLOSE frame is the one status a daemon does not fill in: what a thread
    * can still be asked to do once its daemon is gone is the hub's answer, not
-   * the departing daemon's. The hub stamps that frame as it relays it
-   * (cmd/evener-hub/app_relay_types.go's stampStatusCapabilities), so a close
+   * the departing daemon's. The hub stamps that frame as it relays it, so a close
    * still arrives carrying a set — the same one the next thread/read returns.
    * A client that read the daemon's own all-false set there would lose the
    * follow-up composer for a session the hub would happily resume.
@@ -7329,8 +7306,7 @@ export interface Turn {
   hasLaterItems?: boolean;
   /**
    * StartedAt and CompletedAt are Unix epoch MILLISECONDS (nil/0 when unset),
-   * the same scale as DurationMS and the web reducer's epoch-ms read. The
-   * appprojector/apptranscript producers stamp them via time.Time.UnixMilli.
+   * the same scale as DurationMS.
    */
   startedAt?: number;
   completedAt?: number;
@@ -7339,9 +7315,8 @@ export interface Turn {
    * Usage and Cost are the turn's own (not cumulative-session) token totals
    * and estimated dollar cost — nil/empty when not computable (no usage
    * data for this turn, or a registry row with no cost). Populated live by
-   * summing EventAssistantTextEnd's per-round usage across the turn
-   * (internal/appprojector), and for ended sessions by reading the
-   * persisted per-round schema.Turn.Usage (internal/apptranscript).
+   * summing the usage of each round in the turn, and for ended sessions
+   * from the usage the transcript records per round.
    */
   usage?: EvenerUsage;
   cost?: string;

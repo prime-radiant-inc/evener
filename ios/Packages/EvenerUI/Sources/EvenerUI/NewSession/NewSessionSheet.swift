@@ -173,7 +173,7 @@ private struct PromptSection: View {
     let start: () -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var selection: TextSelection?
+    @State private var selection = ComposerSelection()
     @State private var completionProblem: ComposerProblem?
 
     var body: some View {
@@ -185,7 +185,7 @@ private struct PromptSection: View {
         }
         Section {
             ComposerTextView(
-                text: { launch.prompt }, didEdit: { launch.setPrompt($0, replacing: $1) },
+                text: { launch.prompt }, didEdit: { launch.setPrompt($0, replacing: $1, typing: true) },
                 selection: $selection,
                 focused: $focused,
                 mentions: { mentions },
@@ -206,9 +206,9 @@ private struct PromptSection: View {
                 }
             }
             .padding(.vertical, 4)
-            CompletionStrip(target: .launch(launch), selection: $selection, focused: focused,
+            CompletionStrip(target: .launch(launch), selection: $selection.target, focused: focused,
                             problem: $completionProblem)
-            LaunchAttachmentRow(launch: launch, selection: $selection) { symbol in
+            LaunchAttachmentRow(launch: launch, selection: $selection.target) { symbol in
                 insert(symbol)
                 focused = true
             }
@@ -217,19 +217,12 @@ private struct PromptSection: View {
 
     private func insert(_ text: String) {
         let prompt = launch.prompt
-        let range = launchPromptRange(selection, in: prompt)
+        let range = composerInsertionRange(selection.current, in: prompt)
         let offset = prompt.distance(from: prompt.startIndex, to: range.lowerBound) + text.count
         let next = prompt.replacingCharacters(in: range, with: text)
         launch.setPrompt(next, replacing: NSRange(range, in: prompt))
-        selection = TextSelection(insertionPoint: next.index(next.startIndex, offsetBy: offset))
+        selection.target = TextSelection(insertionPoint: next.index(next.startIndex, offsetBy: offset))
     }
-}
-
-func launchPromptRange(_ selection: TextSelection?, in text: String) -> Range<String.Index> {
-    if let selection, case .selection(let range) = selection.indices,
-       range.lowerBound >= text.startIndex, range.upperBound <= text.endIndex,
-       Range(NSRange(range, in: text), in: text) != nil { return range }
-    return text.endIndex..<text.endIndex
 }
 
 // MARK: Status

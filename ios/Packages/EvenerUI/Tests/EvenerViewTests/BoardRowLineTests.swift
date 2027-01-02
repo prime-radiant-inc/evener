@@ -1,5 +1,6 @@
 import AppWireTypes
 import EvenerDesign
+import HubPairing
 import SwiftUI
 import Testing
 import UIKit
@@ -13,13 +14,39 @@ struct BoardRowLineTests {
     /// A phone's width, edge to edge, as a row is given it.
     private static let width: CGFloat = 402
 
+    @Test func aLongHubNameTakesOneLineBesideTheOrderMenu() throws {
+        let app = AppModel(dependencies: AppDependencies(
+            credentials: InMemoryHubCredentialStore(), keyValues: InMemoryKeyValueStore(),
+            persistence: InMemoryPersistence(), http: URLSessionHubHTTPClient(),
+            client: ClientInfo(name: "evener-ios-tests", version: "1")))
+        app.exploreDemo(.steadyBands)
+        defer { app.leaveDemo() }
+        let hub = try #require(app.hub)
+        for size in [DynamicTypeSize.large, .xxxLarge, .largestDrawn] {
+            for width: CGFloat in [296, Self.width] {
+                func height(_ name: String) -> CGFloat {
+                    let content = BoardMasthead(hub: hub, name: name)
+                        .frame(width: width).environment(app).environment(\.dynamicTypeSize, size)
+                    return UIHostingController(rootView: content)
+                        .sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height
+                }
+                let short = height("sfo")
+                #expect(short >= Metrics.minimumTarget)
+                #expect(height("sfo.workspace.california.example.org") <= short + 1)
+            }
+        }
+    }
+
     @Test func filterTotalsStayLowerBoundsUntilTheirOwnPagesArrive() throws {
         func index(live: Bool = false, needsYou: Bool = false) -> BoardIndex {
-            BoardIndex(needsYou: 50, bands: BoardBands(), hasMoreLiveSessions: live,
+            BoardIndex(needsYou: 50, bands: BoardBands(), recent: 2, hasMoreLiveSessions: live,
                        hasMoreNeedsYou: needsYou, selection: .constant(nil))
         }
         let live = index(live: true)
         let decisions = index(needsYou: true)
+        #expect(live.total(in: nil) == 52)
+        #expect(live.total(in: .needsYou) == 50)
+        #expect(live.total(in: .idle) == 0)
         for spoken in [false, true] {
             func rendered(_ index: BoardIndex, _ band: BoardBand?) throws -> Data {
                 let image = try drawnPicture(of: index.count(50, in: band, spoken: spoken))

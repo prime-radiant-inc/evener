@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"iter"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -20,12 +19,14 @@ import (
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/conversation/branch"
 	"primeradiant.com/evener/agent/internal/goal"
+	"primeradiant.com/evener/agent/internal/hubtool"
 	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/naming"
 	"primeradiant.com/evener/agent/internal/notes"
 	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/transcriptview"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
@@ -278,7 +279,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	s := &Session{
 		id:                       meta.ID,
 		lockTracer:               &locktrace.Tracer{},
-		skillLifecycle:           schema.SkillLifecycleSnapshot{Inventory: make(map[string]schema.SkillInventoryEntry)},
+		skills:                   skillstate.NewRuntime(),
 		cfg:                      cfg,
 		descendantEvent:          cfg.spawn.descendantEvent,
 		transcriptRecorded:       descendantRecordedHook(cfg.spawn.descendantRecorded, meta.ID),
@@ -289,8 +290,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		depth:                    cfg.spawn.depth,
 		delegationAllowance:      delegationAllowance,
 		jobActivityClock:         cfg.spawn.jobActivityClock,
-		hubWatchSignal:           make(chan struct{}),
-		treeCounter:              cfg.spawn.treeCounter,
+		hub:                      hubtool.NewRuntime(false),
 		driveCounter:             cfg.spawn.driveCounter,
 		env:                      env,
 		clock:                    cfg.clock,
@@ -301,7 +301,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		history:                  resumeHistory,
 		announcements:            conversation.NewExecutionAnnouncements(),
 		turns:                    meta.AcceptedInputTurns,
-		turnBudgetWarningEmitted: meta.TurnBudgetWarningEmitted || turnBudgetWarningInHistory(resumeHistory),
+		turnBudgetWarningEmitted: meta.TurnBudgetWarningEmitted || turn.TurnBudgetWarningInHistory(resumeHistory),
 		modelResponses:           meta.TurnCount,
 		createdAt:                meta.CreatedAt,
 		workMillis:               meta.WorkMillis,
@@ -313,19 +313,17 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 			divergence: meta.DivergenceTurn,
 			label:      meta.ForkLabel,
 		},
-		naming:                      naming.Restore(meta.Name, meta.NameSource, meta.NameUpdatedAt),
-		sessionCtx:                  sessCtx,
-		cancelFunc:                  sessCancel,
-		clientMutations:             clientMutations,
-		restoredClientMutationTurns: restoredClientMutationTurns,
-		restoredClientMutationItems: restoredClientMutationItems,
-		artifactStore:               store,
-		ownsArtifactStore:           ownsArtifactStore,
-		codeWorkerPool:              workerPool,
-		ownsCodeWorkerPool:          ownsCodeWorkerPool,
-		subscriberCountFn:           cfg.spawn.subscriberCount,
+		naming:            naming.Restore(meta.Name, meta.NameSource, meta.NameUpdatedAt),
+		sessionCtx:        sessCtx,
+		cancelFunc:        sessCancel,
+		clientMutations:   clientMutations,
+		artifactStore:     store,
+		ownsArtifactStore: ownsArtifactStore,
+		subscriberCountFn: cfg.spawn.subscriberCount,
 	}
-	s.codeAgents = newSessionCodeAgentHost(s)
+	s.admission.Init(s.admissionDeps())
+	s.admission.SetRestoredTranscript(restoredClientMutationTurns, restoredClientMutationItems)
+	s.codeMode = newCodeModeRuntime(s, workerPool, ownsCodeWorkerPool)
 	if probedHostFacts != nil {
 		s.seedSandboxHostFacts(*probedHostFacts)
 	}
@@ -360,9 +358,23 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// have dropped it — and the hub's launch preflight cannot run that
 	// judgment without executing a command-backed credential. An ordinary
 	// resume that supplies no model keeps the fail-open restore behavior.
-	profile, modelChanged, err := s.resolveRestoredModel(client, profile, &meta, &restoreCfg)
+	profile, modelChanged, selectedModels, err := s.resolveRestoredModel(client, profile, &meta, &restoreCfg)
 	if err != nil {
 		return nil, err
+	}
+	// The saved effort is judged against the restored model's ladder as the
+	// startup resolution settled it: a level the ladder does not vouch for
+	// (a hand-edited file, a level a future release retired) falls back to
+	// unset, while one only the live listing advertises survives. Only a
+	// ladder the provider could state may rule the level out: a failed
+	// lookup leaves the catalog row standing in, and the saved choice is kept
+	// for the next healthy start (requests run at the model's default
+	// meanwhile) instead of being cleared and persisted for good. A model
+	// whose listing is unsupported has no other ladder, so its catalog row
+	// decides.
+	lookupFailed := selectedModels.err != nil && !errors.Is(selectedModels.err, llm.ErrModelListingUnsupported)
+	if !lookupFailed && llm.ValidateReasoningEffortForLadder(s.cfg.ReasoningEffort, profile.ReasoningEffortLevels()) != nil {
+		s.cfg.ReasoningEffort = ""
 	}
 	jm, err := s.createRestoredJobManager()
 	if err != nil {
@@ -430,8 +442,8 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// live server connections; every error return below this point must close
 	// it rather than orphan those connections.
 	defer func() {
-		if !restoreComplete && s.mcpMgr != nil {
-			s.mcpMgr.Close()
+		if !restoreComplete {
+			s.mcp.Close()
 		}
 	}()
 
@@ -551,14 +563,9 @@ func buildRestoredSessionConfig(meta *schema.SessionMeta, restoreCfg *RestoreSes
 	}
 	// A pre-normalization meta.json may carry a mixed-case level or disable
 	// alias; canonicalize so the loop detector's and request builder's
-	// comparisons hold on restored sessions too. A value outside the
-	// vocabulary (a hand-edited file, a level a future release retired)
-	// falls back to unset — resuming with the default beats bricking the
-	// session or letting garbage reach a provider.
+	// comparisons hold on restored sessions too. Whether the level is one the
+	// restored model offers is decided after restore resolves that model.
 	cfg.ReasoningEffort = llm.NormalizeReasoningEffort(cfg.ReasoningEffort)
-	if llm.ValidateReasoningEffort(cfg.ReasoningEffort) != nil {
-		cfg.ReasoningEffort = ""
-	}
 	cfg.LifetimeContext = restoreCfg.LifetimeContext
 	cfg.StateDir = schema.CanonicalStateDir(restoreCfg.StateDir)
 	cfg.MCPOAuthStoreRoot = mcpauth.CleanStoreRoot(restoreCfg.MCPOAuthStoreRoot)
@@ -666,7 +673,7 @@ func openRestoredTranscript(cfg *SessionConfig, meta *schema.SessionMeta, client
 	if cfg.StateDir != "" {
 		tpath := schema.SessionTranscriptPath(cfg.StateDir, meta.ID)
 		var openErr error
-		resumeTranscript, transcriptEntries, resumeStored, openErr = transcript.OpenWriterForRestore(tpath, meta.ID, releaseSupersededEntry(cfg.ResultToolName, failures))
+		resumeTranscript, transcriptEntries, resumeStored, openErr = transcript.OpenWriterForRestore(tpath, meta.ID, conversation.ReleaseSupersededEntry(cfg.ResultToolName, failures))
 		if openErr != nil && !errors.Is(openErr, os.ErrNotExist) {
 			return nil, nil, nil, nil, fmt.Errorf("open transcript for resume: %w", openErr)
 		}
@@ -713,7 +720,7 @@ func prepareRestoredSessionState(cfg *SessionConfig, env execenv.ExecutionEnviro
 	return probedHostFacts, nil
 }
 
-func recoverRestoredHistory(transcriptEntries *transcript.Entries, meta *schema.SessionMeta, cfg *SessionConfig, clientMutations *mutationstore.Store, store artifactStore, resumeStored []schema.TurnStored) ([]schema.Turn, int, string, bool, map[string]string, map[string]clientMutationTranscriptItems) {
+func recoverRestoredHistory(transcriptEntries *transcript.Entries, meta *schema.SessionMeta, cfg *SessionConfig, clientMutations *mutationstore.Store, store artifactStore, resumeStored []schema.TurnStored) ([]schema.Turn, int, string, bool, map[string]string, map[string]admission.TranscriptItems) {
 	// Recover history from transcript JSONL. No snapshot fallback.
 	var recovered conversation.Recovery
 	if transcriptEntries.Len() > 0 {
@@ -752,16 +759,16 @@ func recoverRestoredHistory(transcriptEntries *transcript.Entries, meta *schema.
 	if transcriptEntries.Len() > 0 {
 		divergenceTurn = recovered.Divergence(divergenceTurn)
 	}
-	recovered.Turns = escapeHistoryWithSessionProvenance(recovered.Turns, divergenceTurn, clientMutationSteeringOrigins(clientMutations))
+	recovered.Turns = escapeHistoryWithSessionProvenance(recovered.Turns, divergenceTurn, conversation.ClientMutationSteeringOrigins(clientMutations))
 	if transcriptEntries.Len() > 0 {
 		recovered.Turns = foldTranscriptGrepResults(recovered, false, cfg.ToolOutputLimits, store)
 	}
 	restoredClientMutationTurns := make(map[string]string)
-	restoredClientMutationItems := make(map[string]clientMutationTranscriptItems)
+	restoredClientMutationItems := make(map[string]admission.TranscriptItems)
 	for _, entry := range transcriptEntries.All() {
 		if entry.Turn.ClientMutationID != "" {
 			restoredClientMutationTurns[entry.Turn.ClientMutationID] = entry.Turn.StableTurnID
-			noteClientMutationTranscriptItem(restoredClientMutationItems, entry.Turn)
+			admission.NoteTranscriptItem(restoredClientMutationItems, entry.Turn)
 		}
 	}
 	return recovered.Turns, divergenceTurn, restoredNotesBlock, notesEverProjected, restoredClientMutationTurns, restoredClientMutationItems
@@ -781,7 +788,7 @@ func startRestoredSessionRuntime(cfg *SessionConfig, meta *schema.SessionMeta) (
 		owner = context.Background()
 	}
 	sessCtx, sessCancel := context.WithCancel(owner)
-	delegationAllowance, _, _ := cfg.bindSpawnCounters()
+	delegationAllowance, _ := cfg.bindSpawnCounters()
 	// A restore without the parent's live tree carrier is a new root runtime.
 	// Persisted ancestor identity remains useful to durable history traversal,
 	// but must not route new lifecycle notifications to that old tree.
@@ -853,20 +860,20 @@ func (s *Session) restoreEnvironmentContext(meta *schema.SessionMeta, restoreCfg
 	return restoredPrompt, persistFallbackPrompt
 }
 
-func (s *Session) resolveRestoredModel(client *llm.Client, profile *provider.Profile, meta *schema.SessionMeta, restoreCfg *RestoreSessionConfig) (*provider.Profile, bool, error) {
+func (s *Session) resolveRestoredModel(client *llm.Client, profile *provider.Profile, meta *schema.SessionMeta, restoreCfg *RestoreSessionConfig) (*provider.Profile, bool, liveModelEnumeration, error) {
 	modelChanged := meta.ProfileID != profile.ID() || meta.Model != profile.Model()
 	var selectedModels liveModelEnumeration
 	if restoreCfg.SelectedModel || modelChanged {
 		var resolveErr error
 		profile, selectedModels, resolveErr = resolveStartupModelProfile(client, profile, s.id, *s.providerAdapterTimeout(), restoreCfg.StartupModelListing)
 		if resolveErr != nil {
-			return nil, false, resolveErr
+			return nil, false, selectedModels, resolveErr
 		}
 	} else {
 		profile, selectedModels = resolveStartupModelProfileWithReuse(client, profile, s.id, *s.providerAdapterTimeout(), restoreCfg.StartupModelListing)
 	}
 	if err := validateVertexInteractionsModel(client, profile); err != nil {
-		return nil, false, err
+		return nil, false, selectedModels, err
 	}
 	s.profile = profile
 	// Restore the cheap/fast model routing from the persisted meta, pruning any
@@ -895,7 +902,7 @@ func (s *Session) resolveRestoredModel(client *llm.Client, profile *provider.Pro
 		s.cfg.ModelFallbacks = kept
 	}
 	s.captureModelAvailability(selectedModels)
-	return profile, modelChanged, nil
+	return profile, modelChanged, selectedModels, nil
 }
 
 func (s *Session) createRestoredJobManager() (*jobManager, error) {
@@ -1002,14 +1009,15 @@ func (s *Session) restoreSessionNotes(meta *schema.SessionMeta, restoredNotesBlo
 
 func (s *Session) restoreSessionSkills(meta *schema.SessionMeta, env execenv.ExecutionEnvironment) error {
 	if meta.Skills != nil {
-		s.skillLifecycle = meta.Skills.Clone()
-		s.pinnedNoteGen = meta.Skills.PinnedNoteGen
+		var drop func(schema.SkillDeliveryObligation) bool
 		if le, ok := env.(*execenv.LocalExecutionEnvironment); !ok || le.AppsDir() == "" {
 			// Retrying a pending delivery would announce the unavailable guide.
-			s.skillLifecycle.Obligations = slices.DeleteFunc(s.skillLifecycle.Obligations, func(obligation schema.SkillDeliveryObligation) bool {
+			drop = func(obligation schema.SkillDeliveryObligation) bool {
 				return obligation.Identity.Name == conversation.AppsSkillName
-			})
+			}
 		}
+		s.skills.RestoreLifecycle(meta.Skills, drop)
+		s.pinnedNoteGen = meta.Skills.PinnedNoteGen
 	}
 	// Resume a persisted compaction operation: an unpublished forced operation
 	// re-arms its round-tail trigger; automatic state restores its elicitation
@@ -1184,9 +1192,7 @@ func (s *Session) replayRestoredTranscript(tw *transcript.Writer, transcriptEntr
 	}
 	// An execution left open for work the recovery just retired unrun is over.
 	closedAbandoned := s.closeAbandonedExecutions(warnUnclosed)
-	s.mu.Lock()
-	clientMutationRecoveryAppended := s.clientMutationAppendedTurn || closedAbandoned
-	s.mu.Unlock()
+	clientMutationRecoveryAppended := s.admission.RecoveryAppendedTurn() || closedAbandoned
 	if tw != nil && clientMutationRecoveryAppended {
 		if err := readAppended("client mutation recovery"); err != nil {
 			return nil, err
@@ -1229,13 +1235,13 @@ func (s *Session) runPostInitRestoreSideEffects(jm *jobManager, restoreCfg *Rest
 func (s *Session) restoreDerivedSessionState(meta *schema.SessionMeta, divergenceTurn int, transcriptEntries *transcript.Entries, restoreCfg *RestoreSessionConfig) {
 	// Only an unanswered ask can restore awaiting. The divergence scopes
 	// steering provenance to this session's own turns, never its inherited prefix.
-	steeringProvenance := clientMutationSteeringOrigins(s.clientMutations)
+	steeringProvenance := conversation.ClientMutationSteeringOrigins(s.clientMutations)
 	restoredState, restoredAskPending, isAskRound := admission.DeriveRestoredState(s.history, divergenceTurn, steeringProvenance)
 	// Only a turn that accepted send_and_await_answer (and no later reply)
 	// restores the answer pause; it shares SessionAwaiting with an ask round.
 	// Read from the full durable transcript so compaction can reclaim later
 	// quiet wakes without losing the paused turn identity.
-	awaitingAnswer, awaitingAnswerTurnID := admission.DeriveRestoredAwaitingAnswer(transcriptEntries, communicateToolMatcher(s.resultToolName()), meta.DivergenceTurn, steeringProvenance)
+	awaitingAnswer, awaitingAnswerTurnID := admission.DeriveRestoredAwaitingAnswer(transcriptEntries, conversation.CommunicateToolMatcher(s.resultToolName()), meta.DivergenceTurn, steeringProvenance)
 	if awaitingAnswer {
 		restoredState = SessionAwaiting
 	}
@@ -1331,17 +1337,7 @@ func (s *Session) reconcileCodeWorkspaceFromTranscript(entries iter.Seq2[int, tr
 	if lastGenID == "" {
 		return
 	}
-	s.mu.Lock()
-	s.lastCodeWorkspaceGenID = lastGenID
-	s.lastCodeWorkspaceManifest = lastManifest
-	s.mu.Unlock()
-
-	ws := s.codeWorkspaceStore()
-	curGenID, _, headErr := ws.LoadHead()
-	if headErr == nil && curGenID == lastGenID {
-		return
-	}
-	if err := ws.PromoteHead(lastGenID); err != nil {
+	if err := s.codeMode.ReconcileWorkspace(lastGenID, lastManifest); err != nil {
 		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings, events.WarningData{
 			Source:  "evener",
 			Code:    "code_workspace_restore_failed",

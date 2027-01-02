@@ -52,7 +52,7 @@ func settled(
 final class AppHarness {
     /// The demo hubs' time: agents work only as a test advances it.
     let clock = SteppedClock()
-    let persistence = InMemoryPersistence()
+    let persistence: any Persistence
     // The mark of an app that has run before, so saved hubs are kept.
     let keyValues = InMemoryKeyValueStore(["hubs.installed": "yes"])
     let credentials: InMemoryHubCredentialStore
@@ -70,6 +70,7 @@ final class AppHarness {
     init(
         saved scenarios: [DemoScenario] = [],
         appClock: any SessionClock = SystemSessionClock(),
+        persistence: any Persistence = InMemoryPersistence(),
         notifications: RecordingNotifications? = nil,
         connect: (@MainActor (SavedHub, ClientInfo) throws -> HubSession)? = nil
     ) throws {
@@ -83,6 +84,7 @@ final class AppHarness {
             demos[hub.id] = DemoHub(scenario: scenario, clock: clock)
         }
         saved = hubs
+        self.persistence = persistence
         self.demos = demos
         credentials = InMemoryHubCredentialStore(hubs: hubs)
         var dependencies = AppDependencies(

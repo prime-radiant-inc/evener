@@ -185,17 +185,9 @@ func (read *sessionActivityRead) admissionOf(delegateID string) uint64 {
 // nothing older than that authority. Source replacement retires that
 // eligibility with the index.
 func (read *sessionActivityRead) refreshWarmSources(ctx context.Context, owners map[string]bool, newSources map[string]uint64, pageBudget *activityquery.PageBudget) (bool, []appwire.SessionActivityIssue, error) {
-	settled := func(owner string) bool {
-		source := read.index.Jobs[owner]
-		if source == nil || !source.Established {
-			_, isNew := newSources[owner]
-			return !isNew
-		}
-		return source.Complete && source.Version == read.index.revision.Load()
-	}
 	var ordered []string
 	for owner := range owners {
-		if settled(owner) {
+		if !read.index.JobSourceNeedsRefresh(owner, read.index.revision.Load(), newSources) {
 			continue
 		}
 		ordered = append(ordered, owner)
@@ -217,7 +209,7 @@ func (read *sessionActivityRead) refreshWarmSources(ctx context.Context, owners 
 	}
 	pending := false
 	for _, owner := range ordered {
-		if settled(owner) {
+		if !read.index.JobSourceNeedsRefresh(owner, read.index.revision.Load(), newSources) {
 			continue
 		}
 		if read.budget == 0 || read.bytes <= 128 {

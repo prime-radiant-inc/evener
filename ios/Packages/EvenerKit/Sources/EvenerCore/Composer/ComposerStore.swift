@@ -213,12 +213,20 @@ public enum ComposerSubmitError: Error, Hashable, Sendable {
 public final class ComposerStore {
     public let ref: String
     public private(set) var draft = ComposerDraft()
+    /// An in-flight command can finish saving after the conversation closes.
+    /// Keep its recovery copy live without retaining the thread or its session.
+    @MainActor @Observable final class DraftRecovery {
+        var unsaved: ComposerDraft?
+    }
+    private(set) var draftRecovery = DraftRecovery()
+    public var draftSaveFailed: Bool { draftRecovery.unsaved != nil }
     public private(set) var readIssue: SavedWorkReadIssue? = .cannotRead
 
     @ObservationIgnored private let runtime: MutationRuntime
     @ObservationIgnored private let source: any MutationThreadSource
     @ObservationIgnored private let persistence: any Persistence
     @ObservationIgnored private let draftKey: String
+    @ObservationIgnored private let draftWrites = DraftWriter()
     /// The queue can drop a promoted entry before the session names its steer.
     /// Keep the sender for the preview only, keyed by the promotion's own id.
     @ObservationIgnored private var promotedSenders: [String: String] = [:]
@@ -273,9 +281,9 @@ public final class ComposerStore {
 
     // MARK: Editing
 
-    /// Replaces the draft's text and saves the draft.
-    public func setText(_ text: String, replacing edit: NSRange? = nil) throws {
-        try save { $0.replaceText(text, replacing: edit) }
+    /// Native typing updates the visible draft without waiting for storage.
+    public func setText(_ text: String, replacing edit: NSRange? = nil, typing: Bool = false) throws {
+        try save(background: typing) { $0.replaceText(text, replacing: edit) }
     }
 
     public func insertSelection(_ selection: CatalogSelection, replacing range: Range<String.Index>, with replacement: String) throws {
@@ -286,7 +294,7 @@ public final class ComposerStore {
     /// and the whitespace inside the selection, including indented code.
     public func appendQuote(_ passage: String) throws {
         guard !passage.isEmpty else { return }
-        try save { draft in
+        try save(background: true) { draft in
             if !draft.text.isEmpty && !draft.text.hasSuffix("\n\n") {
                 draft.text += draft.text.hasSuffix("\n") ? "\n" : "\n\n"
             }
@@ -333,7 +341,7 @@ public final class ComposerStore {
             throw ComposerSubmitError.attachments(rejection)
         }
         let attachment = ComposerAttachment(marker: draft.nextMarker, kind: kind, mediaType: mediaType, data: data, name: name)
-        try save {
+        try save(background: true) {
             $0.attachments.append(attachment)
             $0.nextMarker += 1
             if let selection { $0.insertAttachmentAnchor(attachment, at: selection) }
@@ -344,10 +352,10 @@ public final class ComposerStore {
     /// Unstages an attachment and removes its anchors from the text.
     public func removeAttachment(marker: Int) throws {
         guard let attachment = draft.attachments.first(where: { $0.marker == marker }) else { return }
-        try save { $0.removeAttachment(attachment) }
+        try save(background: true) { $0.removeAttachment(attachment) }
     }
 
-    private func save(_ change: (inout ComposerDraft) -> Void) throws {
+    private func save(background: Bool = false, _ change: (inout ComposerDraft) -> Void) throws {
         try requireLoadedDraft()
         var next = draft
         change(&next)
@@ -359,11 +367,41 @@ public final class ComposerStore {
             next.earlierCopy = nil
         }
         next.receivedShares = next.receivedShares ?? draft.receivedShares
-        try persist(next)
+        if background {
+            draftWrites.enqueue { [self, next] in
+                try writeDraft(next)
+            } completion: { [weak self] saved in
+                self?.draftRecovery.unsaved = saved ? nil : next
+            }
+        } else {
+            try persist(next)
+        }
         draft = next
     }
 
+    func flushDraft() {
+        draftWrites.flush()
+    }
+
+    func afterDraftSave(_ action: @escaping () -> Void) {
+        draftWrites.whenIdle(action)
+    }
+
+    /// A failed final edit is newer than the copy on disk.
+    func restoreUnsaved(_ draftRecovery: DraftRecovery) {
+        guard let value = draftRecovery.unsaved else { return }
+        draft = value
+        self.draftRecovery = draftRecovery
+        readIssue = nil
+    }
+
     private func persist(_ next: ComposerDraft) throws {
+        flushDraft()
+        try writeDraft(next)
+        draftRecovery.unsaved = nil
+    }
+
+    private nonisolated func writeDraft(_ next: ComposerDraft) throws {
         if next.isEmpty && next.adoptedForMutation == nil && next.receivedShares == nil {
             try persistence.remove(forKey: draftKey)
         } else {
@@ -401,6 +439,8 @@ public final class ComposerStore {
         try requireLoadedDraft()
         try destination.requireLoadedDraft()
         guard !draft.isEmpty, destination !== self else { return }
+        flushDraft()
+        destination.flushDraft()
         var incoming = draft
         let move: ComposerDraft.Move
         if let pending = incoming.pendingMove, pending.destinationKey == destination.draftKey {
@@ -410,7 +450,7 @@ public final class ComposerStore {
         }
         if incoming.pendingMove != move {
             incoming.pendingMove = move
-            try persistence.save(incoming, forKey: draftKey)
+            try persist(incoming)
             draft = incoming
         }
         if destination.draft.adoptedForMutation != move.receipt {

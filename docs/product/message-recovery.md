@@ -396,7 +396,7 @@ can repeat a command whose external effect had already happened.
   still there. A daemon that shuts down removes the file, whatever made it shut
   down: idle retirement, an update, a person, or a service manager's `SIGTERM`.
 - Only input that would run counts, by the
-  [journal](../../agent/session_client_mutation_persist.go) alone. An idle
+  [journal](../../agent/internal/admission/persist.go) alone. An idle
   session stays stopped, and so does one whose waiting messages a Stop parked,
   one whose journal makes no sense, and one with nothing but a goal to continue.
 - A session that a person force-stopped, shut down, archived, cleared or deleted
@@ -701,8 +701,27 @@ selection offsets, and unchanged versus edited replay.
 
 ### Persistence and reconnection
 
-The Swift client persists the draft for each hub and conversation on the phone.
-Its mutation outbox records the identity of submitted input. On reconnect,
+The Swift client keeps a New Session draft per hub and a draft per conversation
+on the phone. Typing, adding or removing an attachment, and quoting a passage
+update the editor immediately and queue a save off the main thread. A newer
+snapshot can replace one still waiting to write.
+The app finishes pending writes before sending, starting a session, discarding
+a draft, closing its store, or entering the background. A failed save leaves
+the text and attachments in the editor and shows a warning. On the same hub,
+unsaved edits survive an automatic reconnect or a conversation reopen.
+If the app terminates abruptly, recovery reaches only the last completed save.
+
+The conversation keeps picked files in order while it prepares them, even if
+you leave and return. Send and Steer wait for those picks. If a file finishes
+loading after you leave, the conversation stays open until the draft saves
+without blocking the Board. A deleted session or a closed hub cannot receive
+a late attachment.
+
+A typed slash command keeps its conversation editor alive until the reply.
+The reply clears the command only if the draft still matches, even when you
+switch conversations and return before the reply arrives.
+
+The mutation outbox records the identity of submitted input. On reconnect,
 the app reconciles an uncertain send against the hub before dispatching more
 work. Reopening a conversation restores its draft and reading position.
 If the phone cannot read a saved draft or queue, the app preserves the
@@ -890,7 +909,7 @@ as [described above](#a-stop-whose-session-has-no-daemon).
   `composer/queue/pendingTurnsStore.ts`. Presentation filtering does
   not change submission routing.
 - Input a stopped session holds: `ReadPersistedClientMutationProjection` in
-  [`agent/session_client_mutation_persist.go`](../../agent/session_client_mutation_persist.go),
+  [`agent/session_client_mutation_persist.go`](../../agent/internal/admission/persist.go),
   stamped on the saved read by `stampUnfinishedInput` in
   [`cmd/evener-hub/app_threadread.go`](../../cmd/evener-hub/app_threadread.go).
   Its check compares the projection with a restored session at each crash point.

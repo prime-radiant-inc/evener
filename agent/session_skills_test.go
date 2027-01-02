@@ -14,8 +14,12 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
 	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
 
@@ -199,9 +203,9 @@ func TestUseSkill_InlineMentionPreservesUserInput(t *testing.T) {
 
 func TestStandaloneSkillActivationUsesCanonicalPluginName(t *testing.T) {
 	s := newTestSession(t)
-	s.skills = skill.Catalog{Entries: map[string]skill.Descriptor{
+	s.skills.SetDiscovery(skill.Catalog{Entries: map[string]skill.Descriptor{
 		"plugin:simplify": {CatalogName: "plugin:simplify", Controls: skill.InvocationControls{UserInvocable: true}, Meta: skill.SkillMeta{Name: "simplify", SkillFile: writeSkillBodyFile(t, "plugin steps")}},
-	}}
+	}}, nil)
 	_ = drainSlashEvents(s)
 
 	got := s.expandSlashCommand(context.Background(), "/plugin:simplify")
@@ -425,20 +429,14 @@ func TestDiscover_NonGitDirectory(t *testing.T) {
 }
 
 func TestNewSessionAutomaticallyDiscoversUserSkill(t *testing.T) {
-	user := isolateSkillHomes(t)
-	project := t.TempDir()
-	markGitRoot(t, project)
+	user, project := newUserSkillProject(t)
 
 	const body = "automatic user skill sentinel"
 	writeSkillMD(t, user, "automatic-user", "---\nname: automatic-user\ndescription: automatic user skill\n---\n"+body+"\n")
 
-	sess, err := NewSession(llm.NewClient(), newAnthropicProfile("claude-test"), execenv.NewLocalExecutionEnvironment(project), SessionConfig{testOnly: testConfig{skipGitSnapshot: true}})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
+	sess := newSkillDiscoverySession(t, project, SessionConfig{})
 
-	if _, ok := sess.skills.Entries["automatic-user"]; !ok {
+	if _, ok := sess.skills.Catalog().Entries["automatic-user"]; !ok {
 		t.Fatal("automatic user skill was not discovered")
 	}
 	got := sess.expandSlashCommand(context.Background(), "/automatic-user")
@@ -453,10 +451,8 @@ func TestNewSessionAutomaticallyDiscoversUserSkill(t *testing.T) {
 // skills, while bundled and project skills remain. Without it an eval round's
 // catalog would depend on who runs it (#3227).
 func TestNoUserSkillsEnvHidesUserAndPluginSkills(t *testing.T) {
-	user := isolateSkillHomes(t)
+	user, project := newUserSkillProject(t)
 	t.Setenv(envvars.EVENERNoUserSkills.Name, "1")
-	project := t.TempDir()
-	markGitRoot(t, project)
 
 	writeSkillMD(t, filepath.Join(os.Getenv("HOME"), ".agents"), "home-skill", "---\nname: home-skill\ndescription: home\n---\nHOME_BODY\n")
 	writeSkillMD(t, user, "user-skill", "---\nname: user-skill\ndescription: user\n---\nUSER_BODY\n")
@@ -471,75 +467,53 @@ func TestNoUserSkillsEnvHidesUserAndPluginSkills(t *testing.T) {
 	}
 	writeSkillMD(t, pluginDir, "plugin-skill", "---\nname: plugin-skill\ndescription: plugin\n---\nPLUGIN_BODY\n")
 
-	sess, err := NewSession(llm.NewClient(), newAnthropicProfile("claude-test"), execenv.NewLocalExecutionEnvironment(project), SessionConfig{PluginDirs: []string{pluginDir}, testOnly: testConfig{skipGitSnapshot: true}})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
+	sess := newSkillDiscoverySession(t, project, SessionConfig{PluginDirs: []string{pluginDir}})
 
 	for _, hidden := range []string{"home-skill", "user-skill", "probe:plugin-skill"} {
-		if _, ok := sess.skills.Entries[hidden]; ok {
+		if _, ok := sess.skills.Catalog().Entries[hidden]; ok {
 			t.Errorf("skill %q was discovered despite %s=1", hidden, envvars.EVENERNoUserSkills.Name)
 		}
 	}
-	if _, ok := sess.skills.Entries["project-skill"]; !ok {
+	if _, ok := sess.skills.Catalog().Entries["project-skill"]; !ok {
 		t.Error("project skill must remain discoverable")
 	}
 }
 
 func TestConfiguredSkillDirShadowsAutomaticUserSkill(t *testing.T) {
-	user := isolateSkillHomes(t)
-	project := t.TempDir()
-	markGitRoot(t, project)
+	user, project := newUserSkillProject(t)
 
 	writeSkillMD(t, user, "same-name", "---\nname: same-name\ndescription: user\n---\nuser body\n")
 
 	extraDir := t.TempDir()
 	writeSkillDirect(t, extraDir, "same-name", "---\nname: same-name\ndescription: configured\n---\nconfigured body\n")
 
-	sess, err := NewSession(llm.NewClient(), newAnthropicProfile("claude-test"), execenv.NewLocalExecutionEnvironment(project), SessionConfig{SkillsDirs: []string{extraDir}, testOnly: testConfig{skipGitSnapshot: true}})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
+	sess := newSkillDiscoverySession(t, project, SessionConfig{SkillsDirs: []string{extraDir}})
 
-	if got := sess.skills.Entries["same-name"].Meta.Description; got != "configured" {
+	if got := sess.skills.Catalog().Entries["same-name"].Meta.Description; got != "configured" {
 		t.Fatalf("skill description = %q, want configured", got)
 	}
 }
 
 func TestProjectSkillShadowsAutomaticUserSkill(t *testing.T) {
-	user := isolateSkillHomes(t)
-	project := t.TempDir()
-	markGitRoot(t, project)
+	user, project := newUserSkillProject(t)
 	writeSkillMD(t, project, "same-name", "---\nname: same-name\ndescription: project\n---\nproject body\n")
 
 	writeSkillMD(t, user, "same-name", "---\nname: same-name\ndescription: user\n---\nuser body\n")
 
-	sess, err := NewSession(llm.NewClient(), newAnthropicProfile("claude-test"), execenv.NewLocalExecutionEnvironment(project), SessionConfig{testOnly: testConfig{skipGitSnapshot: true}})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
+	sess := newSkillDiscoverySession(t, project, SessionConfig{})
 
-	if got := sess.skills.Entries["same-name"].Meta.Description; got != "project" {
+	if got := sess.skills.Catalog().Entries["same-name"].Meta.Description; got != "project" {
 		t.Fatalf("skill description = %q, want project", got)
 	}
 }
 
 func TestSkillCatalogPortableFilteredStartup(t *testing.T) {
-	home, root := t.TempDir(), t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	isolateSkillHomes(t)
+	home, root := os.Getenv("HOME"), t.TempDir()
 	for _, f := range []struct{ name, controls string }{{"portable-both", ""}, {"portable-user", "disable-model-invocation: true\n"}, {"portable-model", "user-invocable: false\n"}, {"portable-invalid", "user-invocable: \"true\"\n"}} {
 		writeSkillMD(t, filepath.Join(home, ".agents"), f.name, "---\nname: "+f.name+"\ndescription: fixture\n"+f.controls+"---\nPORTABLE_SESSION_1\n")
 	}
-	sess, err := NewSession(llm.NewClient(), newAnthropicProfile("claude-test"), execenv.NewLocalExecutionEnvironment(root), SessionConfig{testOnly: testConfig{skipGitSnapshot: true}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sess.Close()
+	sess := newSkillDiscoverySession(t, root, SessionConfig{})
 	for _, fallback := range []bool{false, true} {
 		if fallback {
 			rebuildPromptToolCacheForTest(sess, "read_file")
@@ -571,11 +545,7 @@ func TestSkillCatalogInspectionCopiesFullMetadata(t *testing.T) {
 	for _, f := range []struct{ name, controls string }{{"hidden", "disable-model-invocation: true\nuser-invocable: false\n"}, {"invalid", "user-invocable: \"true\"\n"}} {
 		writeSkillMD(t, plug, f.name, "---\nname: "+f.name+"\ndescription: fixture\nallowed-tools: [read_file]\nmetadata:\n  nested: [ORIGINAL_1]\n"+f.controls+"---\nINSPECT_1\n")
 	}
-	sess, err := NewSession(llm.NewClient(), newAnthropicProfile("claude-test"), execenv.NewLocalExecutionEnvironment(root), SessionConfig{PluginDirs: []string{plug}, testOnly: testConfig{skipGitSnapshot: true}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sess.Close()
+	sess := newSkillDiscoverySession(t, root, SessionConfig{PluginDirs: []string{plug}})
 	status := sess.DetailedStatus()
 	seen := map[string]skill.Descriptor{}
 	previous := ""
@@ -614,11 +584,11 @@ func TestSkillCatalogInspectionCopiesFullMetadata(t *testing.T) {
 	}
 	hidden.Meta.AllowedTools[0] = "MUTATED_1"
 	hidden.Meta.Metadata["metadata"].(map[string]any)["nested"].([]any)[0] = "MUTATED_1"
-	live := sess.skills.Entries["inspect:hidden"]
+	live := sess.skills.Catalog().Entries["inspect:hidden"]
 	if live.Meta.AllowedTools[0] != "read_file" || live.Meta.Metadata["metadata"].(map[string]any)["nested"].([]any)[0] != "ORIGINAL_1" {
 		t.Fatalf("inspection aliased live metadata: %+v", live)
 	}
-	for _, d := range sess.skills.Diagnostics {
+	for _, d := range sess.skills.Catalog().Diagnostics {
 		if d.Source == "MUTATED_1" {
 			t.Fatal("inspection aliased live diagnostics")
 		}
@@ -629,12 +599,8 @@ func TestSkillCatalogStatusCopiesNonStringKeyMetadata(t *testing.T) {
 	isolateSkillHomes(t)
 	root := t.TempDir()
 	writeSkillMD(t, root, "numeric", "---\nname: numeric\ndescription: fixture\nmetadata:\n  1:\n    - ORIGINAL\n    - true: [ORIGINAL]\n---\nBODY\n")
-	sess, err := NewSession(llm.NewClient(), newAnthropicProfile("claude-test"), execenv.NewLocalExecutionEnvironment(root), SessionConfig{testOnly: testConfig{skipGitSnapshot: true}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sess.Close()
-	descriptor, err := sess.skills.ResolveExact("numeric")
+	sess := newSkillDiscoverySession(t, root, SessionConfig{})
+	descriptor, err := sess.skills.Catalog().ResolveExact("numeric")
 	if err != nil || descriptor.Unavailable {
 		t.Fatalf("parsed descriptor=%+v err=%v", descriptor, err)
 	}
@@ -655,7 +621,7 @@ func TestSkillCatalogStatusCopiesNonStringKeyMetadata(t *testing.T) {
 	nested[2] = "MUTATED"
 	nested[1].([]any)[0] = "MUTATED"
 	nested[1].([]any)[1].(map[any]any)[true].([]any)[0] = "MUTATED"
-	if got := sess.skills.Entries["numeric"].Meta.Metadata["metadata"]; !reflect.DeepEqual(got, want) {
+	if got := sess.skills.Catalog().Entries["numeric"].Meta.Metadata["metadata"]; !reflect.DeepEqual(got, want) {
 		t.Fatalf("status mutation changed live metadata=%#v want=%#v", got, want)
 	}
 }
@@ -672,13 +638,318 @@ func TestNewSessionScansNoHomeSkillsForARelativeHOME(t *testing.T) {
 	markGitRoot(t, project)
 	writeSkillMD(t, filepath.Join(cwd, "relative-home", ".agents"), "cwd-home-skill", "---\nname: cwd-home-skill\ndescription: cwd\n---\nCWD_BODY\n")
 
-	sess, err := NewSession(llm.NewClient(), newAnthropicProfile("claude-test"), execenv.NewLocalExecutionEnvironment(project), SessionConfig{testOnly: testConfig{skipGitSnapshot: true}})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
+	sess := newSkillDiscoverySession(t, project, SessionConfig{})
 
-	if _, ok := sess.skills.Entries["cwd-home-skill"]; ok {
+	if _, ok := sess.skills.Catalog().Entries["cwd-home-skill"]; ok {
 		t.Fatal("session discovered a home skill under the working directory")
+	}
+}
+
+// The following tests pin that a role preload reaches a child only when the
+// child's own skillAvailableToSession accepts it. The preload is prepared on the
+// creating parent, and a frozen descriptor replays the body frozen at creation,
+// so construction is the first point either path can ask the receiving session.
+// Fixture bodies are opaque sentinels; assertions read the typed skill-context
+// document and the structured lifecycle inventory, never prose.
+
+const (
+	followablePreloadName     = "opaque-preload"
+	secondPreloadName         = "opaque-second-preload"
+	gardeningPreloadSentinel  = "GARDENING_PRELOAD_SENTINEL_4455"
+	followablePreloadSentinel = "FOLLOWABLE_PRELOAD_SENTINEL_4455"
+	secondPreloadSentinel     = "SECOND_PRELOAD_SENTINEL_4455"
+)
+
+// renderedPreloadFixture builds the exact rendered document a role preload
+// freezes: the typed skill-context envelope wrapping an opaque body.
+func renderedPreloadFixture(name, body string) string {
+	return skill.Render(skill.LoadedSkill{
+		Descriptor: skill.Descriptor{
+			CatalogName: name,
+			Meta: skill.SkillMeta{
+				Name:        name,
+				Description: "fixture " + name,
+				SkillFile:   "/fixture/" + name + "/SKILL.md",
+				Dir:         "/fixture/" + name,
+			},
+		},
+		Body: body,
+	}).Content
+}
+
+func preloadMetadataFixture(name string) schema.FrozenSkillPreload {
+	return schema.FrozenSkillPreload{
+		Name:           name,
+		Description:    "fixture " + name,
+		Source:         "/fixture/" + name + "/SKILL.md",
+		FileDigest:     "file-" + name,
+		RenderedDigest: "rendered-" + name,
+	}
+}
+
+// preloadTestConfig binds a real memory state root so a root session in these
+// tests can save memory, which is the premise the role preload must pass on the
+// creating parent before the child's own capability is checked.
+func preloadTestConfig(t *testing.T) SessionConfig {
+	t.Helper()
+	return SessionConfig{
+		StateDir:         t.TempDir(),
+		MemoryStateRoot:  t.TempDir(),
+		MemoryProjectID:  "fixture-project",
+		MaxSubagentDepth: 1,
+		AgentsDocPath:    filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+	}
+}
+
+func writePreloadSkill(t *testing.T, root, name, sentinel string) {
+	t.Helper()
+	writeSkillMD(t, root, name, "---\nname: "+name+"\ndescription: fixture\n---\n"+sentinel+"\n")
+}
+
+// requirePreloadEnvelopes asserts the provider request carries exactly the
+// named typed skill-context documents, by canonical name.
+func requirePreloadEnvelopes(t *testing.T, req llm.Request, want ...string) {
+	t.Helper()
+	var got []string
+	for _, envelope := range requestSkillEnvelopes(t, req) {
+		got = append(got, envelope.Doc.Name)
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("delivered skill envelopes = %v, want %v", got, want)
+	}
+}
+
+// requirePreloadRecords asserts the lifecycle inventory's preload half names
+// exactly want and no other preload is present.
+func requirePreloadRecords(t *testing.T, s *Session, want ...string) {
+	t.Helper()
+	var got []string
+	for name, entry := range lifecycleInventory(s) {
+		if entry.Preload != nil {
+			got = append(got, name)
+		}
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("inventory preload records = %v, want %v", got, want)
+	}
+}
+
+// A save-capable root prepares a gardening-memory role preload on itself, so
+// the parent gate passes. The child delegate never has the save tools (#4190),
+// so the preload must not reach it; the followable preload beside it must.
+func TestRolePreloadDropsUnfollowableSkillForIncapableDelegate(t *testing.T) {
+	t.Parallel()
+	root := skillFixtureRoot(t)
+	markGitRoot(t, root)
+	writePreloadSkill(t, root, followablePreloadName, followablePreloadSentinel)
+	adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
+		return agenttest.FinalResponse("done")
+	}}
+	s := newSession(t, withAdapter(adapter), withDir(root),
+		withProfile(newAnthropicProfile("claude-test")),
+		withConfig(preloadTestConfig(t)))
+	if !s.memorySaveInstructionsEnabled() {
+		t.Fatal("fixture parent must be able to save memory, or the role preload never passes the parent gate")
+	}
+	s.plugins.agents["preload-role"] = plugin.Agent{
+		Name: "preload-role", PluginName: "test", AllTools: true,
+		SystemPrompt: "preload role",
+		Skills:       []string{gardeningMemorySkillName, followablePreloadName},
+	}
+	sub := s.getSub(spawnRuntimeAgent(t, s, delegateArgs{Task: "child task", AgentType: "preload-role"}))
+	if sub == nil {
+		t.Fatalf("spawned subagent is not tracked")
+	}
+	select {
+	case <-sub.done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("timed out waiting for the preload child")
+	}
+	requests := adapter.Requests()
+	if len(requests) != 1 {
+		t.Fatalf("provider requests = %d, want exactly the child's one request", len(requests))
+	}
+	if sub.sess.skillAvailableToSession(gardeningMemorySkillName) {
+		t.Fatal("fixture delegate unexpectedly can save memory")
+	}
+	requirePreloadEnvelopes(t, requests[0], followablePreloadName)
+	requirePreloadRecords(t, sub.sess, followablePreloadName)
+}
+
+// A delegate created before this fix can have a gardening-memory preload record
+// in its persisted SessionMeta.Skills. Restoring it through the exact
+// delegateRuntime.restoreIdle path must drop both the body and the preload
+// record, while an ordinary activation record for the same name stays as the
+// retained-but-unavailable record #4458 established.
+func TestRestoredDelegateDropsUnfollowablePreloadRecord(t *testing.T) {
+	t.Parallel()
+	gardenMetadata := preloadMetadataFixture(gardeningMemorySkillName)
+	followableMetadata := preloadMetadataFixture(followablePreloadName)
+	fixture := newColdDelegateFixtureConfigured(t, "", func(descriptor *delegatestore.Descriptor) {
+		descriptor.FrozenSkillNames = []string{gardeningMemorySkillName, followablePreloadName}
+		descriptor.FrozenSkillBodies = []string{
+			renderedPreloadFixture(gardeningMemorySkillName, gardeningPreloadSentinel),
+			renderedPreloadFixture(followablePreloadName, followablePreloadSentinel),
+		}
+		descriptor.FrozenSkillMetadata = []schema.FrozenSkillPreload{gardenMetadata, followableMetadata}
+	})
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("done-1", "ok")) },
+	})
+	ordinary := schema.OrdinarySkillActivation{
+		Identity: schema.SkillContentIdentity{
+			Name:           gardeningMemorySkillName,
+			DeclaredName:   gardeningMemorySkillName,
+			Source:         gardenMetadata.Source,
+			FileDigest:     gardenMetadata.FileDigest,
+			RenderedDigest: gardenMetadata.RenderedDigest,
+		},
+		Description:  gardenMetadata.Description,
+		Route:        "user_selection",
+		InvocationID: "skill-op-1",
+	}
+	childMeta, err := schema.LoadSessionMeta(fixture.stateDir, fixture.childID)
+	if err != nil {
+		t.Fatalf("LoadSessionMeta(child): %v", err)
+	}
+	childMeta.Skills = &schema.SkillLifecycleSnapshot{
+		Revision: 7,
+		Inventory: map[string]schema.SkillInventoryEntry{
+			gardeningMemorySkillName: {Preload: &gardenMetadata, Ordinary: &ordinary},
+			followablePreloadName:    {Preload: &followableMetadata},
+		},
+	}
+	if err := schema.SaveSessionMeta(fixture.stateDir, childMeta); err != nil {
+		t.Fatalf("SaveSessionMeta(child): %v", err)
+	}
+	root, err := restoreDelegateResourceBootstrapSession(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir)
+	if err != nil {
+		t.Fatalf("restore root: %v", err)
+	}
+	defer root.Close()
+	// The restored child's construction reads this test config from the parent.
+	root.cfg.testOnly.minimalSystemPrompt = false
+	reservation, err := root.delegateController.ReserveStart(rootDelegateActor(root.id), fixture.delegateID)
+	if err != nil {
+		t.Fatalf("ReserveStart: %v", err)
+	}
+	started, err := root.delegateController.CommitStart(reservation)
+	if err != nil {
+		t.Fatalf("CommitStart: %v", err)
+	}
+	defer func() {
+		_, _ = root.delegateController.FailCommittedRestart(started.lease, delegatePermanentStartFailure(context.Canceled, "test_cleanup"))
+	}()
+	sub, restored, err := (delegateRuntime{owner: root}).restoreIdle(started)
+	if err != nil {
+		t.Fatalf("restoreIdle: %v", err)
+	}
+	if !restored {
+		t.Fatal("cold idle delegate was reported retained")
+	}
+	defer sub.sess.discardRestoredCandidate()
+	if sub.sess.skillAvailableToSession(gardeningMemorySkillName) {
+		t.Fatal("restored delegate unexpectedly can save memory")
+	}
+	if _, err := sub.sess.ProcessInput(context.Background(), "restored task", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	requests := fixture.adapter.Requests()
+	if len(requests) != 1 {
+		t.Fatalf("provider requests = %d, want 1", len(requests))
+	}
+	requirePreloadEnvelopes(t, requests[0], followablePreloadName)
+	requirePreloadRecords(t, sub.sess, followablePreloadName)
+	inventory := lifecycleInventory(sub.sess)
+	entry, ok := inventory[gardeningMemorySkillName]
+	if !ok || entry.Ordinary == nil {
+		t.Fatalf("ordinary activation record for %s was not preserved: %+v", gardeningMemorySkillName, entry)
+	}
+	if entry.Preload != nil {
+		t.Fatalf("restored inventory kept the unfollowable preload record: %+v", entry.Preload)
+	}
+	if inventory[followablePreloadName].Preload == nil {
+		t.Fatalf("followable preload record was not preserved: %+v", inventory[followablePreloadName])
+	}
+}
+
+// A restored inventory record can outlive the spawn carrier that delivered it.
+// Construction prunes it by the same capability answer even when no carrier
+// names it, so the durable record cannot claim a permanent body this session
+// does not have.
+func TestRestoredInventoryPreloadPrunedWithoutCarrier(t *testing.T) {
+	t.Parallel()
+	client := llm.NewClient()
+	client.Register(&fakeAdapter{name: "openai"})
+	profile := NewOpenAIProfile("gpt-5.2")
+	parentID := identifier.MustNewSessionID()
+	childID := identifier.MustNewSessionID()
+	gardenMetadata := preloadMetadataFixture(gardeningMemorySkillName)
+	meta := schema.SessionMeta{
+		ID:              childID,
+		ProfileID:       "openai",
+		Model:           "gpt-5.2",
+		IsSubagent:      true,
+		ParentSessionID: parentID,
+		Config:          SessionConfig{MaxSubagentDepth: 1}.toSnapshot(),
+		Skills: &schema.SkillLifecycleSnapshot{
+			Inventory: map[string]schema.SkillInventoryEntry{
+				gardeningMemorySkillName: {Preload: &gardenMetadata},
+			},
+		},
+	}
+	restored, err := RestoreSessionFromMetaWithConfig(client, profile,
+		execenv.NewLocalExecutionEnvironment(t.TempDir()), meta, RestoreSessionConfig{
+			StateDir:        t.TempDir(),
+			MemoryStateRoot: t.TempDir(),
+			AgentsDocPath:   filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+			testOnly: testConfig{
+				skipGitSnapshot: true,
+				noSyncJobStore:  true,
+			},
+			spawn: spawnConfig{parentSessionID: parentID},
+		})
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	t.Cleanup(func() { restored.Close() })
+	if restored.skillAvailableToSession(gardeningMemorySkillName) {
+		t.Fatal("restored delegate unexpectedly can save memory")
+	}
+	if entry, ok := lifecycleInventory(restored)[gardeningMemorySkillName]; ok {
+		t.Fatalf("preload record survived without a carrier: %+v", entry)
+	}
+}
+
+// No production delegate can save memory (#4190), so the capability control
+// uses the same construction seam on the shape the product permits: a
+// save-capable root whose preload must survive.
+func TestRolePreloadKeepsFollowableSkillForSaveCapableSession(t *testing.T) {
+	t.Parallel()
+	gardenMetadata := preloadMetadataFixture(gardeningMemorySkillName)
+	followableMetadata := preloadMetadataFixture(followablePreloadName)
+	s := newSession(t, withConfig(SessionConfig{
+		StateDir:        t.TempDir(),
+		MemoryStateRoot: t.TempDir(),
+		MemoryProjectID: "fixture-project",
+		AgentsDocPath:   filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+		spawn: spawnConfig{
+			activatedSkillNames:  []string{gardeningMemorySkillName, followablePreloadName},
+			activatedSkillBodies: []string{renderedPreloadFixture(gardeningMemorySkillName, gardeningPreloadSentinel), renderedPreloadFixture(followablePreloadName, followablePreloadSentinel)},
+			frozenSkillMetadata:  []schema.FrozenSkillPreload{gardenMetadata, followableMetadata},
+		},
+	}))
+	if !s.memorySaveInstructionsEnabled() {
+		t.Fatal("fixture root must be able to save memory")
+	}
+	requirePreloadEnvelopes(t, llm.Request{Messages: []llm.Message{llm.System(s.cachedSystemPrompt)}},
+		gardeningMemorySkillName, followablePreloadName)
+	requirePreloadRecords(t, s, gardeningMemorySkillName, followablePreloadName)
+	if got := s.cfg.spawn.activatedSkillBodies; len(got) != 2 {
+		t.Fatalf("save-capable session preload bodies = %d, want 2", len(got))
 	}
 }

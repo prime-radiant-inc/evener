@@ -4,19 +4,31 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/spf13/afero"
-
+	"primeradiant.com/evener/agent/codemodewire"
+	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/envctx"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/internal/workspace"
 	"primeradiant.com/evener/agent/schema"
@@ -1201,5 +1213,960 @@ func TestNewSession_TestConfigCanSkipGitSnapshot(t *testing.T) {
 	}
 	if sess.envInfo.IsGitRepo {
 		t.Fatal("envInfo.IsGitRepo = true, want false when git snapshot is skipped")
+	}
+}
+
+type sessionFakeWorker struct {
+	exited atomic.Bool
+	killed atomic.Bool
+	exitCh chan struct{}
+	once   sync.Once
+}
+
+func newSessionCodeWorkerPoolForTest(t *testing.T) (*codemode.WorkerPool, func() []*sessionFakeWorker) {
+	t.Helper()
+	var mu sync.Mutex
+	var workers []*sessionFakeWorker
+
+	pool := codemode.NewWorkerPool(codemode.PoolConfig{
+		BuildID: "session-pool-test",
+		SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+			inR, inW := io.Pipe()
+			outR, outW := io.Pipe()
+			errR, errW := io.Pipe()
+			fw := &sessionFakeWorker{exitCh: make(chan struct{})}
+			stop := func() {
+				fw.once.Do(func() {
+					_ = inR.Close()
+					_ = inW.Close()
+					_ = outW.Close()
+					_ = errW.Close()
+				})
+			}
+			go func() {
+				defer func() {
+					stop()
+					fw.exited.Store(true)
+					close(fw.exitCh)
+				}()
+				fr := codemodewire.NewFrameReader(inR, codemodewire.MaxFrameBytes)
+				initFrame, err := fr.ReadFrame()
+				if err != nil {
+					return
+				}
+				var payload codemodewire.InitPayload
+				_ = codemodewire.DecodePayload(initFrame, &payload)
+				ready, _ := codemodewire.NewFrame(codemodewire.FrameReady, initFrame.WorkerEpoch, 0, initFrame.ReqID, codemodewire.ReadyPayload{
+					OK:              true,
+					ProtocolVersion: codemodewire.ProtocolVersion,
+					BuildID:         payload.BuildID,
+				})
+				if err := codemodewire.WriteFrame(outW, ready); err != nil {
+					return
+				}
+				for {
+					f, err := fr.ReadFrame()
+					if err != nil || f.Type == codemodewire.FrameShutdown {
+						return
+					}
+				}
+			}()
+			mu.Lock()
+			workers = append(workers, fw)
+			mu.Unlock()
+			return &execenv.PipeHandle{
+				Stdin:  inW,
+				Stdout: outR,
+				Stderr: errR,
+				Wait: func() (int, error) {
+					<-fw.exitCh
+					return 0, nil
+				},
+				Kill: func() {
+					fw.killed.Store(true)
+					stop()
+				},
+			}, nil
+		},
+	})
+	t.Cleanup(pool.Close)
+	return pool, func() []*sessionFakeWorker {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]*sessionFakeWorker(nil), workers...)
+	}
+}
+
+func TestCodeWorkerPool_InProcessLeaseIgnoresHostRSS(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		const buildID = "in-process"
+		pool := codemode.NewWorkerPool(codemode.PoolConfig{
+			BuildID: buildID,
+			SpawnFn: func(context.Context) (*execenv.PipeHandle, error) {
+				return spawnAgentTestCodeWorker(buildID, nil), nil
+			},
+			RSSProbe: func(int) (int64, error) { return codemode.DefaultRSSCeilingBytes + 1, nil },
+		})
+		defer pool.Close()
+		lease, err := pool.AcquireWithInit(t.Context(), "session", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lease.Release()
+
+		time.Sleep(codemode.DefaultWatchdogInterval)
+		synctest.Wait()
+		if lease.RSSKilled() {
+			t.Fatal("host memory usage killed an in-process worker")
+		}
+	})
+}
+
+func TestWorkerPool_ClosedOnBothCloseTerminalAndReleaseForRetirement(t *testing.T) {
+	t.Parallel()
+
+	t.Run("closeTerminal", func(t *testing.T) {
+		t.Parallel()
+		pool, getWorkers := newSessionCodeWorkerPoolForTest(t)
+		root, err := NewSession(newArtifactTestClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{
+			codeWorkerPool: pool,
+			testOnly: testConfig{
+				skipGitSnapshot:     true,
+				minimalSystemPrompt: true,
+				noSyncJobStore:      true,
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+
+		lease, err := root.codeMode.Pool().AcquireWithInit(context.Background(), root.ID(), nil)
+		if err != nil {
+			t.Fatalf("AcquireWithInit: %v", err)
+		}
+		lease.Release()
+		if len(getWorkers()) != 1 {
+			t.Fatalf("spawned workers before Close = %d, want 1", len(getWorkers()))
+		}
+
+		root.Close()
+
+		if !pool.Closed() {
+			t.Fatal("expected codeWorkerPool to be closed after Close()")
+		}
+		for i, w := range getWorkers() {
+			if !w.exited.Load() {
+				t.Fatalf("worker %d did not exit on Close()", i)
+			}
+		}
+	})
+
+	t.Run("releaseForRetirement", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		pool, getWorkers := newSessionCodeWorkerPoolForTest(t)
+		root := newQueuePersistTestSession(t, dir)
+		if root.codeMode.Pool() != nil {
+			root.codeMode.Pool().Close()
+		}
+		root.codeMode = newCodeModeRuntime(root, pool, true)
+
+		lease, err := root.codeMode.Pool().AcquireWithInit(context.Background(), root.ID(), nil)
+		if err != nil {
+			t.Fatalf("AcquireWithInit: %v", err)
+		}
+		lease.Release()
+
+		c, err := NewRetirementController(0, clock.Real())
+		if err != nil {
+			t.Fatalf("NewRetirementController: %v", err)
+		}
+		if err := c.AttachRoot(root); err != nil {
+			t.Fatalf("AttachRoot: %v", err)
+		}
+		claim, _, err := c.TryClaim(true)
+		if err != nil || claim == nil {
+			t.Fatalf("TryClaim: claim=%v err=%v", claim, err)
+		}
+		prepared, err := c.Prepare(context.Background(), claim)
+		if err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		if err := c.Commit(claim); err != nil {
+			t.Fatalf("Commit: %v", err)
+		}
+		if err := c.DrainReaders(context.Background()); err != nil {
+			t.Fatalf("DrainReaders: %v", err)
+		}
+		if err := root.ReleaseForRetirement(context.Background(), prepared); err != nil {
+			t.Fatalf("ReleaseForRetirement: %v", err)
+		}
+
+		if !pool.Closed() {
+			t.Fatal("expected codeWorkerPool to be closed after ReleaseForRetirement()")
+		}
+		for i, w := range getWorkers() {
+			if !w.exited.Load() {
+				t.Fatalf("worker %d did not exit on ReleaseForRetirement()", i)
+			}
+		}
+	})
+}
+
+func TestCodeWorkerPool_SessionInheritanceAndChildClose(t *testing.T) {
+	t.Parallel()
+
+	pool, getWorkers := newSessionCodeWorkerPoolForTest(t)
+	root, err := NewSession(newArtifactTestClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{
+		StateDir:         t.TempDir(),
+		MaxSubagentDepth: 1,
+		codeWorkerPool:   pool,
+		testOnly: testConfig{
+			skipGitSnapshot:     true,
+			minimalSystemPrompt: true,
+			noSyncJobStore:      true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(root.Close)
+
+	childID := spawnRuntimeAgent(t, root, delegateArgs{Task: "child worker pool test"})
+	child := root.getSub(childID)
+	if child == nil || child.sess == nil {
+		t.Fatal("child session not tracked")
+	}
+
+	if root.codeMode.Pool() != child.sess.codeMode.Pool() {
+		t.Fatal("child session did not inherit root codeWorkerPool")
+	}
+	if !root.codeMode.OwnsPool() {
+		t.Fatal("root session must own its codeWorkerPool")
+	}
+	if child.sess.codeMode.OwnsPool() {
+		t.Fatal("child session must not own inherited codeWorkerPool")
+	}
+
+	rootLease, err := root.codeMode.Pool().AcquireWithInit(context.Background(), root.ID(), nil)
+	if err != nil {
+		t.Fatalf("AcquireWithInit(root): %v", err)
+	}
+	rootLease.Release()
+	childLease, err := child.sess.codeMode.Pool().AcquireWithInit(context.Background(), child.sess.ID(), nil)
+	if err != nil {
+		t.Fatalf("AcquireWithInit(child): %v", err)
+	}
+	childLease.Release()
+
+	// Closing child must close only the child's worker, leaving the shared pool and root worker open.
+	child.sess.Close()
+
+	workers := getWorkers()
+	if len(workers) != 2 {
+		t.Fatalf("spawned worker count = %d, want 2", len(workers))
+	}
+	if pool.Closed() {
+		t.Fatal("child close must not close root's shared codeWorkerPool")
+	}
+	if !workers[1].exited.Load() {
+		t.Fatal("child close must close child's own warm worker")
+	}
+	if workers[0].exited.Load() {
+		t.Fatal("child close must not close root's warm worker")
+	}
+
+	// Closing root closes the entire shared pool and root's worker.
+	root.Close()
+	if !pool.Closed() || !workers[0].exited.Load() {
+		t.Fatalf("after root close: closed=%v rootExited=%v", pool.Closed(), workers[0].exited.Load())
+	}
+}
+
+func TestCodeWorkerPool_InitFailureClosesOwnedPool(t *testing.T) {
+	t.Parallel()
+
+	pool, _ := newSessionCodeWorkerPoolForTest(t)
+	want := errors.New("init fault")
+	_, err := NewSession(newArtifactTestClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{
+		codeWorkerPool: pool,
+		testOnly: testConfig{
+			skipGitSnapshot:     true,
+			minimalSystemPrompt: true,
+			noSyncJobStore:      true,
+			sessionInitFault: func(point string) error {
+				if point == "new_job_manager" {
+					return want
+				}
+				return nil
+			},
+		},
+	})
+	if !errors.Is(err, want) {
+		t.Fatalf("NewSession err = %v, want %v", err, want)
+	}
+	if !pool.Closed() {
+		t.Fatal("owned codeWorkerPool was not closed when NewSession failed")
+	}
+}
+
+// newAuxCaller builds the shared auxiliary caller a session routes side calls
+// through, so tests construct the same seam initSessionState passes in.
+func newAuxCaller(client *llm.Client) *singlecall.Caller {
+	return singlecall.New(singlecall.Config{Client: client})
+}
+
+// TestCheapModelRefusalIsLearnedOnceForTheWholeSession is the wiring proof for
+// the cheap-model fallback: web_fetch and the context manager share one caller,
+// so a refusal learned by one is respected by the other. The policy itself is
+// tested in agent/internal/singlecall.
+func TestCheapModelRefusalIsLearnedOnceForTheWholeSession(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	page := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprint(w, `<html><body><h1>Cheap Model Page</h1></body></html>`)
+	}))
+	t.Cleanup(page.Close)
+
+	// The served model answers with a session-log entry, which satisfies both
+	// consumers: web_fetch echoes the text, forkSummarize parses it.
+	entry, err := json.Marshal(map[string]any{
+		"action": "web_fetch", "summary": "Fetched a page.", "outcome": "success",
+	})
+	if err != nil {
+		t.Fatalf("marshal session log entry: %v", err)
+	}
+	// A Codex backend on a ChatGPT account: it serves its own model and refuses
+	// gpt-4.1-nano with an HTTP 400 (evener#313).
+	fa := &agenttest.ModelTrackingAdapter{Provider: "openai"}
+	fa.Respond = func(req llm.Request) (llm.Response, error) {
+		if req.Model != "test-model" {
+			return llm.Response{}, llm.ErrorFromHTTPStatus("openai", 400,
+				fmt.Sprintf("The '%s' model is not supported when using Codex with a ChatGPT account", req.Model), nil, nil)
+		}
+		return llm.Response{Message: llm.Assistant(string(entry))}, nil
+	}
+
+	c := llm.NewClient()
+	c.Register(fa)
+	profile := WithCheapModel(NewOpenAIProfile("test-model"), "gpt-4.1-nano")
+	sess := newSession(t, withClient(c), withProfile(profile), withDir(t.TempDir()), withConfig(SessionConfig{
+		ContextStrategy: "session-log",
+		StateDir:        t.TempDir(),
+	}))
+
+	// Only the fixture transport trusts the page's certificate. The registered
+	// tool must use the client installed after session construction.
+	sess.httpClient = page.Client()
+	res := sess.reg.ExecuteCall(context.Background(), sess.env, llm.ToolCallData{
+		ID:        "wf1",
+		Name:      "web_fetch",
+		Arguments: json.RawMessage(fmt.Sprintf(`{"url": %q, "question": "What is this page about?"}`, page.URL)),
+	})
+	if res.IsError {
+		t.Fatalf("web_fetch failed after the cheap model was refused: %s", res.Output)
+	}
+
+	// The context manager's summarizer is a different call site in a different
+	// package; it must inherit what web_fetch already paid to learn.
+	history := []schema.Turn{
+		{Kind: schema.TurnAssistant, Message: llm.Message{
+			Role: llm.RoleAssistant,
+			Content: []llm.ContentPart{
+				{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
+					ID: "wf1", Name: "web_fetch", Arguments: json.RawMessage(`{"url":"x"}`),
+				}},
+			},
+		}},
+		{Kind: schema.TurnToolResults, Message: llm.ToolResultNamed("wf1", "web_fetch", "fetched", false)},
+	}
+	if err := sess.strategy.AfterAction(context.Background(), history, sess.client); err != nil {
+		t.Fatalf("AfterAction: %v", err)
+	}
+
+	want := []string{"gpt-4.1-nano", "test-model", "test-model"}
+	if got := fa.Models(); !slices.Equal(got, want) {
+		t.Fatalf("models addressed = %v, want %v", got, want)
+	}
+}
+
+// TestWorkMillis_CompletedTurnCounts pins the WS2 A4 core accumulation
+// behavior: a clean, completed turn's wall-clock elapsed — from the
+// processing-begin transition (processOneInput) to the terminal boundary
+// (finishProcessingAtBoundary, reached here via deliverIfCommunicated) — is
+// added to Session.workMillis and surfaced via Meta().WorkMillis.
+func TestWorkMillis_CompletedTurnCounts(t *testing.T) {
+	t.Parallel()
+	clk := agenttest.NewFakeClock()
+	const delta = 2500 * time.Millisecond
+	sess := newSession(t, withConfig(SessionConfig{clock: clk}), withSteps(
+		func(req llm.Request) llm.Response {
+			clk.Advance(delta)
+			return agenttest.FinalResponse("ok")
+		},
+	))
+
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "hello", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+
+	if got, want := sess.Meta().WorkMillis, delta.Milliseconds(); got != want {
+		t.Fatalf("WorkMillis = %d, want %d", got, want)
+	}
+}
+
+// TestWorkMillis_InterruptedTurnCounts pins Decision 4: an interrupted turn's
+// elapsed wall-clock still counts. The turn is cut short by cancelling the
+// caller's context mid-flight (the blockingAdapter blocks until ctx.Done());
+// the interrupt path (processInputKindWithProvenance) reaches
+// finishProcessingAtBoundary the same as a clean completion.
+func TestWorkMillis_InterruptedTurnCounts(t *testing.T) {
+	t.Parallel()
+	clk := agenttest.NewFakeClock()
+	blocked := make(chan struct{})
+	sess := newSession(t, withConfig(SessionConfig{clock: clk}),
+		withAdapter(&blockingAdapter{name: "openai", blocked: blocked}))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := sess.ProcessInput(ctx, "hello", nil)
+		done <- err
+	}()
+
+	<-blocked // LLM call is in-flight.
+	const delta = 1500 * time.Millisecond
+	clk.Advance(delta)
+	cancel()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("ProcessInput err = %v, want context.Canceled", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("ProcessInput did not return after cancel")
+	}
+
+	if got, want := sess.Meta().WorkMillis, delta.Milliseconds(); got != want {
+		t.Fatalf("WorkMillis = %d, want %d", got, want)
+	}
+}
+
+// TestWorkMillis_FailedTurnCounts drives a terminal, recoverable model error
+// (not a cancellation, not a close-triggering unrecoverable error) and asserts
+// WorkMillis still advances. LLMRetryPolicy.MaxRetries=0 makes the plain
+// errors.New("boom") — which Classify treats as retryable — surface after
+// exactly one attempt (matching the documented recipe in
+// TestCancelAgent_GenuineFailureRacingCancelStaysFailed), so the adapter's
+// single clock-advancing step runs exactly once with no retry sleeps.
+func TestWorkMillis_FailedTurnCounts(t *testing.T) {
+	t.Parallel()
+	clk := agenttest.NewFakeClock()
+	const delta = 800 * time.Millisecond
+	noRetry := llm.RetryPolicy{MaxRetries: 0}
+	sess := newSession(t, withConfig(SessionConfig{clock: clk, LLMRetryPolicy: &noRetry}),
+		withAdapter(newFakeErrAdapter("openai", []func(req llm.Request) (llm.Response, error){
+			func(req llm.Request) (llm.Response, error) {
+				clk.Advance(delta)
+				return llm.Response{}, errors.New("boom")
+			},
+		})))
+
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "hello", nil); err == nil {
+		t.Fatal("ProcessInput: want error, got nil")
+	}
+	if got := sess.State(); got == SessionClosed {
+		t.Fatalf("State() = %s, want session to stay open on a recoverable model error", got)
+	}
+
+	if got, want := sess.Meta().WorkMillis, delta.Milliseconds(); got != want {
+		t.Fatalf("WorkMillis = %d, want %d", got, want)
+	}
+}
+
+// TestWorkMillis_MultiTurnDrainEachCounts drives a user input followed by a
+// queued message (two processOneInput calls in the same ProcessInput drain
+// loop) and asserts each drained turn's elapsed contributes — not just the
+// last one.
+func TestWorkMillis_MultiTurnDrainEachCounts(t *testing.T) {
+	t.Parallel()
+	clk := agenttest.NewFakeClock()
+	const delta1 = 1000 * time.Millisecond
+	const delta2 = 1500 * time.Millisecond
+	sess := newSession(t, withConfig(SessionConfig{clock: clk}), withSteps(
+		func(req llm.Request) llm.Response {
+			clk.Advance(delta1)
+			return agenttest.FinalResponse("first reply")
+		},
+		func(req llm.Request) llm.Response {
+			clk.Advance(delta2)
+			return agenttest.FinalResponse("second reply")
+		},
+	))
+	if err := sess.Enqueue(context.Background(), "do second"); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "do first", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+
+	want := (delta1 + delta2).Milliseconds()
+	if got := sess.Meta().WorkMillis; got != want {
+		t.Fatalf("WorkMillis = %d, want %d (sum of both turns)", got, want)
+	}
+}
+
+// TestWorkMillis_CloseMidTurnCounts pins the L3 regression: when a terminal
+// model error (or any other path) causes Close() to fire while the session is
+// still SessionProcessing with turnStartedAt set, Close() must accumulate the
+// dying turn's elapsed BEFORE flipping to SessionClosed — otherwise that
+// turn's work silently vanishes (finishProcessingAtBoundary never runs on this
+// path, since Close() bypasses it).
+func TestWorkMillis_CloseMidTurnCounts(t *testing.T) {
+	t.Parallel()
+	clk := agenttest.NewFakeClock()
+	sess := newSession(t, withConfig(SessionConfig{clock: clk}))
+
+	sess.mu.Lock()
+	sess.state = SessionProcessing
+	sess.turnStartedAt = clk.Now()
+	sess.mu.Unlock()
+
+	const delta = 3 * time.Second
+	clk.Advance(delta)
+
+	sess.Close()
+
+	if got := sess.State(); got != SessionClosed {
+		t.Fatalf("State() = %s, want %s", got, SessionClosed)
+	}
+	if got, want := sess.Meta().WorkMillis, delta.Milliseconds(); got != want {
+		t.Fatalf("WorkMillis = %d, want %d (dying turn's elapsed must count)", got, want)
+	}
+}
+
+// TestWorkMillis_InterruptThenCloseFlushesToDisk pins the persistence half of
+// Decision 4/L3 that TestWorkMillis_InterruptedTurnCounts does not cover: an
+// interrupted turn's accumulated work is correct in memory immediately (proven
+// by that sibling test), but the accumulation happens in the interrupt-handling
+// wrapper (processInputKindWithProvenance), AFTER processOneInput's own
+// deferred autosave has already fired with a stale, pre-accumulation value.
+// Nothing autosaves again afterward, so if the session is later closed with no
+// further turn to trigger another deferred autosave, the correct in-memory
+// total never reaches meta.json. Live-reproduced via e2e testing: work_millis
+// was present and correct via the API but absent from the on-disk file both
+// right after the interrupt and after a subsequent clean shutdown.
+func TestWorkMillis_InterruptThenCloseFlushesToDisk(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	clk := agenttest.NewFakeClock()
+	blocked := make(chan struct{})
+	sess := newSession(t, withConfig(SessionConfig{clock: clk, StateDir: dir}),
+		withAdapter(&blockingAdapter{name: "openai", blocked: blocked}))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := sess.ProcessInput(ctx, "hello", nil)
+		done <- err
+	}()
+
+	<-blocked // LLM call is in-flight.
+	const delta = 1500 * time.Millisecond
+	clk.Advance(delta)
+	cancel()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("ProcessInput err = %v, want context.Canceled", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("ProcessInput did not return after cancel")
+	}
+
+	// Sanity check matching TestWorkMillis_InterruptedTurnCounts: the interrupt
+	// is already correctly accounted for in memory before Close ever runs.
+	if got, want := sess.Meta().WorkMillis, delta.Milliseconds(); got != want {
+		t.Fatalf("in-memory WorkMillis after interrupt = %d, want %d", got, want)
+	}
+
+	sess.Close() // e.g. an explicit /shutdown with no further turn.
+
+	reloaded, err := schema.LoadSessionMeta(dir, sess.ID())
+	if err != nil {
+		t.Fatalf("LoadSessionMeta: %v", err)
+	}
+	if got, want := reloaded.WorkMillis, delta.Milliseconds(); got != want {
+		t.Fatalf("on-disk WorkMillis after Close = %d, want %d (Close must autosave the already-accumulated total)", got, want)
+	}
+}
+
+// TestClose_MidTurnFlushesWorkAndUsageToDisk extends
+// TestWorkMillis_CloseMidTurnCounts (which pins only the in-memory L3
+// accumulation) to disk: Close must also autosave, or a session that dies
+// mid-turn loses both its dying turn's work time and its last recorded token
+// usage once the daemon restarts, since restore seeds strictly from the
+// persisted meta.json. WorkMillis and CumulativeUsage are both mapped through
+// the same Meta()/autosave route, so a turn's usage (recorded mid-round, before
+// the turn's own boundary) is exposed to the identical gap.
+func TestClose_MidTurnFlushesWorkAndUsageToDisk(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	clk := agenttest.NewFakeClock()
+	sess := newSession(t, withConfig(SessionConfig{clock: clk, StateDir: dir}))
+
+	sess.mu.Lock()
+	sess.state = SessionProcessing
+	sess.turnStartedAt = clk.Now()
+	sess.mu.Unlock()
+	// Simulate a round's usage already recorded mid-turn (recordResponseUsage),
+	// before the turn ever reaches a boundary that would otherwise autosave it.
+	sess.contextMgr.AddUsage(llm.Usage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15})
+
+	const delta = 3 * time.Second
+	clk.Advance(delta)
+
+	sess.Close()
+
+	reloaded, err := schema.LoadSessionMeta(dir, sess.ID())
+	if err != nil {
+		t.Fatalf("LoadSessionMeta: %v", err)
+	}
+	if got, want := reloaded.WorkMillis, delta.Milliseconds(); got != want {
+		t.Fatalf("on-disk WorkMillis after Close = %d, want %d (dying turn's elapsed must be flushed)", got, want)
+	}
+	wantUsage := schema.CumulativeUsage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15}
+	if reloaded.CumulativeUsage != wantUsage {
+		t.Fatalf("on-disk CumulativeUsage after Close = %+v, want %+v (dying turn's usage must be flushed)", reloaded.CumulativeUsage, wantUsage)
+	}
+}
+
+// TestRestoreThenTurnAutosaveKeepsPriorTotals is the WS2 K2 integration test:
+// restoring a session from a meta carrying prior WorkMillis/CumulativeUsage,
+// then running one turn and autosaving, must persist prior-plus-turn totals —
+// not overwrite them with turn-only values. This exercises the same
+// restore-then-accumulate path as TestRestoreSeedsMetricsIntoMeta (A3) plus
+// this task's new accumulation logic together, end to end through disk.
+func TestRestoreThenTurnAutosaveKeepsPriorTotals(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	clk := agenttest.NewFakeClock()
+	const delta = 2000 * time.Millisecond
+	turnUsage := llm.Usage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15}
+
+	c := llm.NewClient()
+	c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response {
+		clk.Advance(delta)
+		resp := agenttest.FinalResponse("ok")
+		resp.Usage = turnUsage
+		return resp
+	}))
+	env := execenv.NewLocalExecutionEnvironment(t.TempDir())
+
+	meta := schema.SessionMeta{
+		ID:         "01RESTOREK2AUTOSAVE000001",
+		ProfileID:  "openai",
+		Model:      "gpt-5.2",
+		CreatedAt:  time.Now().UTC(),
+		WorkMillis: 5000,
+		CumulativeUsage: schema.CumulativeUsage{
+			InputTokens:     100,
+			OutputTokens:    200,
+			CacheReadTokens: 50,
+			TotalTokens:     300,
+		},
+	}
+
+	sess, err := RestoreSessionFromMeta(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), env, meta, dir)
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMeta: %v", err)
+	}
+	defer sess.Close()
+	// Restore has no public hook to inject a fake clock (RestoreSessionConfig
+	// carries no clock field; applyDefaults always seeds cfg.clock with
+	// clock.Real() before construction), so this test overrides the unexported
+	// field directly. Safe here: restore ran with deferRestoreSideEffects=false
+	// (the default), so every restore-time side effect already ran synchronously
+	// above, and the only production goroutine that reads sclock() (the initial
+	// prompt namer) is launched from acceptUserInput — i.e. from the
+	// ProcessInput call below, strictly after this assignment.
+	sess.clock = clk
+
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "hello", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+
+	sess.maybeAutoSave()
+
+	reloaded, err := schema.LoadSessionMeta(dir, sess.ID())
+	if err != nil {
+		t.Fatalf("LoadSessionMeta: %v", err)
+	}
+
+	wantWorkMillis := int64(5000) + delta.Milliseconds()
+	if reloaded.WorkMillis != wantWorkMillis {
+		t.Fatalf("reloaded WorkMillis = %d, want %d (prior 5000 + turn %d)", reloaded.WorkMillis, wantWorkMillis, delta.Milliseconds())
+	}
+	wantUsage := schema.CumulativeUsage{
+		InputTokens:     100 + 10,
+		OutputTokens:    200 + 5,
+		CacheReadTokens: 50, // turn carried no cache-read delta
+		TotalTokens:     300 + 15,
+	}
+	if reloaded.CumulativeUsage != wantUsage {
+		t.Fatalf("reloaded CumulativeUsage = %+v, want %+v (prior + turn, not turn-only)", reloaded.CumulativeUsage, wantUsage)
+	}
+}
+
+// An instruction doc over its budget loses its tail from the prompt. Before
+// #1048 the session set projectDocsTruncated and never told anyone, so the
+// user could not learn why the model stopped following the end of the file.
+func TestOversizedInstructionsEmitAWarningAfterSessionStart(t *testing.T) {
+	t.Parallel()
+	// 32,781 B (1,561 * 21 B) exceeds the 32,768 B budget.
+	body := strings.Repeat("standing instruction\n", 1561)
+	personalDoc := filepath.Join(t.TempDir(), "AGENTS.md")
+	writeTestFile(t, personalDoc, body)
+	projectDir := t.TempDir()
+	writeTestFile(t, filepath.Join(projectDir, "AGENTS.md"), body)
+	cases := []struct {
+		name          string
+		workDir       string
+		agentsDocPath string
+		wantPath      string
+	}{
+		{
+			name:          "personal",
+			agentsDocPath: personalDoc,
+			wantPath:      requireUserDoc(t, personalDoc).Path,
+		},
+		{
+			name:          "project",
+			workDir:       projectDir,
+			agentsDocPath: filepath.Join(t.TempDir(), "absent-AGENTS.md"),
+			wantPath:      "AGENTS.md",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			workDir := tc.workDir
+			if workDir == "" {
+				workDir = t.TempDir()
+			}
+			sess := newInstructionTruncationTestSession(t, workDir, tc.agentsDocPath)
+			warning := requireInstructionTruncationWarning(t, sess)
+			assertInstructionWarningMetadata(t, warning)
+			assertContainsAll(t, warning.Message,
+				tc.wantPath,
+				"32,781 B",
+				"32,768 B",
+			)
+		})
+	}
+}
+
+func TestInstructionTruncationWarning_MultiFileOverflowAndOmission(t *testing.T) {
+	t.Parallel()
+	t.Run("combined_project_docs_truncate_second_file", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		markGitRoot(t, root)
+		nested := filepath.Join(root, "sub")
+		writeTestFile(t, filepath.Join(root, "AGENTS.md"), strings.Repeat("a", 20_000))
+		writeTestFile(t, filepath.Join(nested, "AGENTS.md"), strings.Repeat("b", 18_000))
+		sess := newInstructionTruncationTestSession(t, nested, filepath.Join(t.TempDir(), "absent-AGENTS.md"))
+		warning := requireInstructionTruncationWarning(t, sess)
+		assertInstructionWarningMetadata(t, warning)
+		assertContainsAll(t, warning.Message,
+			"AGENTS.md",
+			filepath.Join("sub", "AGENTS.md"),
+			"38,000 B",
+			"32,768 B",
+			"20,000 B",
+			"18,000 B",
+			"12,768 B",
+		)
+	})
+
+	t.Run("later_file_omitted_when_zero_bytes_remain", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		markGitRoot(t, root)
+		nested := filepath.Join(root, "nested")
+		writeTestFile(t, filepath.Join(root, "AGENTS.md"), strings.Repeat("a", 32_768))
+		writeTestFile(t, filepath.Join(nested, "AGENTS.md"), strings.Repeat("b", 1_024))
+		sess := newInstructionTruncationTestSession(t, nested, filepath.Join(t.TempDir(), "absent-AGENTS.md"))
+		warning := requireInstructionTruncationWarning(t, sess)
+		assertInstructionWarningMetadata(t, warning)
+		assertContainsAll(t, warning.Message,
+			"AGENTS.md",
+			filepath.Join("nested", "AGENTS.md"),
+			"33,792 B",
+			"32,768 B",
+			"1,024 B",
+		)
+		if strings.Contains(warning.Message, "0 B") {
+			t.Fatalf("omitted file reported as 0-byte partial truncation instead of omission: %q", warning.Message)
+		}
+	})
+
+	t.Run("third_file_omitted_after_second_file_truncates", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		markGitRoot(t, root)
+		mid := filepath.Join(root, "mid")
+		deep := filepath.Join(mid, "deep")
+		writeTestFile(t, filepath.Join(root, "AGENTS.md"), strings.Repeat("a", 20_000))
+		writeTestFile(t, filepath.Join(mid, "AGENTS.md"), strings.Repeat("b", 18_000))
+		writeTestFile(t, filepath.Join(deep, "AGENTS.md"), strings.Repeat("c", 4_000))
+		sess := newInstructionTruncationTestSession(t, deep, filepath.Join(t.TempDir(), "absent-AGENTS.md"))
+		warning := requireInstructionTruncationWarning(t, sess)
+		assertInstructionWarningMetadata(t, warning)
+		assertContainsAll(t, warning.Message,
+			"AGENTS.md",
+			filepath.Join("mid", "AGENTS.md"),
+			filepath.Join("mid", "deep", "AGENTS.md"),
+			"42,000 B",
+			"32,768 B",
+			"12,768 B",
+			"4,000 B",
+		)
+	})
+
+	t.Run("both_personal_and_project_budgets_exceeded", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		markGitRoot(t, root)
+		personalDoc := filepath.Join(t.TempDir(), "personal-AGENTS.md")
+		writeTestFile(t, personalDoc, strings.Repeat("p", 32_768+2_000))
+		writeTestFile(t, filepath.Join(root, "AGENTS.md"), strings.Repeat("r", 32_768+3_000))
+		sess := newInstructionTruncationTestSession(t, root, personalDoc)
+		warning := requireInstructionTruncationWarning(t, sess)
+		assertInstructionWarningMetadata(t, warning)
+		assertContainsAll(t, warning.Message,
+			requireUserDoc(t, personalDoc).Path,
+			"AGENTS.md",
+			"34,768 B",
+			"35,768 B",
+			"32,768 B",
+		)
+	})
+
+	t.Run("control_characters_in_doc_path_are_sanitized", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		markGitRoot(t, root)
+		weirdDir := "dir\x1b[31m\rname"
+		weird := filepath.Join(root, weirdDir)
+		writeTestFile(t, filepath.Join(weird, "AGENTS.md"), strings.Repeat("x", 32_768+512))
+		sess := newInstructionTruncationTestSession(t, weird, filepath.Join(t.TempDir(), "absent-AGENTS.md"))
+		warning := requireInstructionTruncationWarning(t, sess)
+		assertInstructionWarningMetadata(t, warning)
+		if strings.ContainsAny(warning.Message, "\r\n\x1b") {
+			t.Fatalf("warning.Message contains unsanitized control characters: %q", warning.Message)
+		}
+		assertContainsAll(t, warning.Message, "AGENTS.md", "33,280 B", "32,768 B")
+	})
+}
+
+// Not parallel: sets HOME to verify the tilde-collapsed personal doc display path.
+func TestInstructionTruncationWarning_TildeCollapsesPersonalDocPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	personalDoc := filepath.Join(home, ".config", "evener", "AGENTS.md")
+	writeTestFile(t, personalDoc, strings.Repeat("p", 32_768+1_000))
+	sess := newInstructionTruncationTestSession(t, t.TempDir(), personalDoc)
+	warning := requireInstructionTruncationWarning(t, sess)
+	assertInstructionWarningMetadata(t, warning)
+	assertContainsAll(t, warning.Message, "~/.config/evener/AGENTS.md", "33,768 B", "32,768 B")
+}
+
+func TestUnderBudgetInstructionDocsEmitNoTruncationWarning(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	markGitRoot(t, root)
+	// Personal and project docs each have their own 32 KiB budget, so 16 KiB
+	// personal + 17 KiB project must emit zero truncation warnings.
+	personalDoc := filepath.Join(t.TempDir(), "AGENTS.md")
+	writeTestFile(t, personalDoc, strings.Repeat("p", 32_768/2))
+	writeTestFile(t, filepath.Join(root, "AGENTS.md"), strings.Repeat("r", 32_768/2+1024))
+	sess := newInstructionTruncationTestSession(t, root, personalDoc)
+	for _, ev := range transcriptWarningOrderingDrainAll(t, sess) {
+		warning, ok := ev.Data.(events.WarningData)
+		if ok && warning.Code == "instruction_docs_truncated" {
+			t.Fatalf("under-budget docs unexpectedly emitted truncation warning: %+v", warning)
+		}
+	}
+}
+
+func newInstructionTruncationTestSession(t *testing.T, workDir, personalDoc string) *Session {
+	t.Helper()
+	client := llm.NewClient()
+	client.Register(&fakeAdapter{name: "openai"})
+	sess, err := NewSession(client, NewOpenAIProfile("gpt-5.2"),
+		execenv.NewLocalExecutionEnvironment(workDir), SessionConfig{
+			AgentsDocPath: personalDoc,
+			testOnly:      testConfig{skipGitSnapshot: true, noSyncJobStore: true},
+		})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	return sess
+}
+
+func requireInstructionTruncationWarning(t *testing.T, sess *Session) events.WarningData {
+	t.Helper()
+	sawStart := false
+	for _, ev := range transcriptWarningOrderingDrainAll(t, sess) {
+		if ev.Kind == events.EventSessionStart {
+			sawStart = true
+			continue
+		}
+		warning, ok := ev.Data.(events.WarningData)
+		if !ok || warning.Code != "instruction_docs_truncated" {
+			continue
+		}
+		if !sawStart {
+			t.Fatal("the instruction truncation warning arrived before SESSION_START")
+		}
+		if warning.Source != string(diagnostic.SourceEvener) {
+			t.Fatalf("instruction truncation warning source = %q, want %q", warning.Source, diagnostic.SourceEvener)
+		}
+		return warning
+	}
+	t.Fatal("oversized instruction docs produced no warning")
+	return events.WarningData{}
+}
+
+func assertInstructionWarningMetadata(t *testing.T, warning events.WarningData) {
+	t.Helper()
+	generic := diagnostic.FromFields(string(diagnostic.SourceEvener), "", "", "")
+	if strings.TrimSpace(warning.Title) == "" || warning.Title == generic.Title {
+		t.Fatalf("warning.Title = %q, want a specific non-empty title distinct from generic fallback %q", warning.Title, generic.Title)
+	}
+	if strings.TrimSpace(warning.Hint) == "" || warning.Hint == generic.Hint {
+		t.Fatalf("warning.Hint = %q, want a specific non-empty hint distinct from generic fallback %q", warning.Hint, generic.Hint)
+	}
+}
+
+func assertContainsAll(t *testing.T, got string, wants ...string) {
+	t.Helper()
+	for _, want := range wants {
+		if !strings.Contains(got, want) {
+			t.Fatalf("warning.Message = %q, want substring %q", got, want)
+		}
 	}
 }

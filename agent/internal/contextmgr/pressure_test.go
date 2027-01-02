@@ -2,6 +2,10 @@ package contextmgr
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -898,5 +902,755 @@ func TestContextManager_ExplicitCompactAtPrecedenceAndProjectedBudget(t *testing
 				}
 			}
 		})
+	}
+}
+
+// Benchmark and equivalence pins for the context-pressure history estimator.
+//
+// The estimator is the "fallback" branch of estimateUsedTokensFor and the
+// incremental walk behind the memo: both reach estimateTokenPartsFor, which
+// walks the turns and prices each one in place. The request path takes several
+// readings per request (the fold's note elicitation, the full-history estimate
+// carried into admission, and the status sample), so the walk is on a hot path
+// and must not allocate per reading.
+//
+// TestEstimateTokenPartsForDoesNotAllocate is that invariant's guard and runs in
+// the default suite. The benchmarks beside it measure the walk at 50, 200 and
+// 800 turns; their numbers are a record, not a check.
+
+// pressureBenchmarkTurns are the history sizes the audit measured: 50, 200 and
+// 800 turns.
+var pressureBenchmarkTurns = []int{50, 200, 800}
+
+// pressureBenchmarkHistory builds a history shaped like a real session's: user
+// input, an assistant reply that calls a tool, the tool's result, and the
+// assistant's answer, repeated. Tool results are present because the estimator
+// bills their bytes separately from text, and a plain text-only fixture would
+// not exercise that branch.
+func pressureBenchmarkHistory(turns int) []schema.Turn {
+	history := make([]schema.Turn, 0, turns)
+	for i := range turns {
+		switch i % 4 {
+		case 0:
+			history = append(history, schema.NewTurn(schema.TurnUserInput, llm.User(
+				fmt.Sprintf("turn %d: read the configuration and report the section it names", i))))
+		case 1:
+			history = append(history, schema.NewTurn(schema.TurnAssistant, llm.Message{
+				Role: llm.RoleAssistant,
+				Content: []llm.ContentPart{{
+					Kind: llm.ContentToolCall,
+					ToolCall: &llm.ToolCallData{
+						ID:        fmt.Sprintf("call_%d", i),
+						Name:      "read_file",
+						Arguments: []byte(fmt.Sprintf(`{"path":"config/section-%d.yaml"}`, i)),
+					},
+				}},
+			}))
+		case 2:
+			history = append(history, schema.NewTurn(schema.TurnToolResults, llm.Message{
+				Role: llm.RoleTool,
+				Content: []llm.ContentPart{{
+					Kind: llm.ContentToolResult,
+					ToolResult: &llm.ToolResultData{
+						ToolCallID: fmt.Sprintf("call_%d", i-1),
+						Name:       "read_file",
+						Content:    strings.Repeat("section: value\n", 20),
+					},
+				}},
+			}))
+		default:
+			history = append(history, schema.NewTurn(schema.TurnAssistant, llm.Assistant(
+				fmt.Sprintf("turn %d: the section declares a threshold of %d", i, i))))
+		}
+	}
+	return history
+}
+
+// pressureBenchmarkManager is the manager the benchmark estimates through: the
+// package's standard OpenAI test profile, so the resolved target's rules match
+// the ones the compaction paths use.
+func pressureBenchmarkManager() *Manager {
+	return NewManager(testProfile("openai", "gpt-5.2", 1_000_000), nil, newAuxCaller(nil))
+}
+
+// BenchmarkEstimateTokenPartsFor measures the whole-history estimate that the
+// context-pressure fallback performs: one pass over every turn, projecting and
+// pricing it.
+func BenchmarkEstimateTokenPartsFor(b *testing.B) {
+	for _, turns := range pressureBenchmarkTurns {
+		b.Run(strconv.Itoa(turns), func(b *testing.B) {
+			cm := pressureBenchmarkManager()
+			history := pressureBenchmarkHistory(turns)
+			res := cm.currentProfile().Resolved()
+			b.ReportAllocs()
+			for b.Loop() {
+				_ = estimateTokenPartsFor(res, history)
+			}
+		})
+	}
+}
+
+// BenchmarkEstimateUsageFallback measures the reader the request path calls:
+// EstimateUsage with no recorded API measurement, which is the fallback branch
+// that walks the whole history.
+func BenchmarkEstimateUsageFallback(b *testing.B) {
+	const sysChars = 40_000
+	for _, turns := range pressureBenchmarkTurns {
+		b.Run(strconv.Itoa(turns), func(b *testing.B) {
+			cm := pressureBenchmarkManager()
+			history := pressureBenchmarkHistory(turns)
+			b.ReportAllocs()
+			for b.Loop() {
+				_ = cm.EstimateUsage(history, sysChars)
+			}
+		})
+	}
+}
+
+// TestEstimateTokenPartsForDoesNotAllocate pins the walk's cost: one reading of
+// a history allocates nothing, at every size the request path meets.
+//
+// The property is what makes the walk safe on a hot path — the request path
+// reads the estimate several times per round over the session's whole history —
+// so a regression is a failing test, not a worse benchmark line. It must stay
+// serial (no t.Parallel): AllocsPerRun reads the process-wide allocator
+// counters, so a concurrent test in this package would perturb the count.
+func TestEstimateTokenPartsForDoesNotAllocate(t *testing.T) {
+	for _, turns := range pressureBenchmarkTurns {
+		t.Run(strconv.Itoa(turns), func(t *testing.T) {
+			cm := pressureBenchmarkManager()
+			history := pressureBenchmarkHistory(turns)
+			res := cm.currentProfile().Resolved()
+			if allocs := testing.AllocsPerRun(20, func() { _ = estimateTokenPartsFor(res, history) }); allocs != 0 {
+				t.Fatalf("estimateTokenPartsFor over %d turns allocates %.0f times per reading, want 0", turns, allocs)
+			}
+		})
+	}
+}
+
+// referenceEstimateTokens is the message-list estimator written out in full: it
+// projects every turn into an llm.Message list and prices that list with the
+// public whole-list estimate, which walks the list rather than the turns. It is
+// the oracle for TestEstimateTokenPartsMatchesFrozenMessageList — do not change
+// it to match a change in production. A change that makes the production
+// estimator differ from this function is a defect in that change, not a stale
+// expectation.
+func referenceEstimateTokens(res registry.Resolved, turns []schema.Turn) int {
+	dropPlainThinking := !llm.ReplaysAssistantThinking(res)
+	messages := make([]llm.Message, 0, len(turns))
+	for _, t := range turns {
+		if t.Kind == schema.TurnAttentionResolution {
+			continue
+		}
+		messages = append(messages, llm.TrimThinkingForReplayMessage(t.Message, dropPlainThinking))
+	}
+	return llm.EstimateMessagesInputTokensForResolved(res, messages).Tokens
+}
+
+// referenceEstimateUsedTokens is the used-token accounting the request path
+// reads, expressed over referenceEstimateTokens. It freezes the verdict a
+// history produces — the token total, and so the pressure fraction and the
+// compaction layers that fire — independently of the estimator's
+// implementation.
+func referenceEstimateUsedTokens(res registry.Resolved, lastTokens, measuredLen int, history []schema.Turn, sysPromptChars int) int {
+	if lastTokens > 0 && measuredLen <= len(history) {
+		return lastTokens + referenceEstimateTokens(res, history[measuredLen:])
+	}
+	return referenceEstimateTokens(res, history) + sysPromptChars/4
+}
+
+// TestEstimateTokenPartsMatchesFrozenMessageList pins that the production
+// history estimate returns the token total the message-list implementation
+// returns, across the shapes a session's history actually holds. The estimator
+// decides when context pressure fires, so a history that prices differently here
+// moves the round at which a session compacts.
+//
+// The pin is on the total because that is the only part of the decomposition
+// production reads: llm.TokenParts is added across slices and Total is called
+// once. The split between its two fields is not observable outside package llm,
+// and TestTokenPartEstimatorMatchesMessageList in that package pins the
+// per-message walk against the whole-list estimate.
+//
+// Every case asserts the same three facts: the token total, the pressure
+// fraction it produces against a fixed window, and the manager's own reading of
+// the same history. The pressure fraction is compared as a float because it is
+// what the thresholds are compared against.
+func TestEstimateTokenPartsMatchesFrozenMessageList(t *testing.T) {
+	t.Parallel()
+	const (
+		window   = 200_000
+		sysChars = 40_000
+	)
+	cases := []struct {
+		name    string
+		history []schema.Turn
+	}{
+		{name: "empty", history: nil},
+		{name: "empty slice", history: []schema.Turn{}},
+		{
+			name: "tool results present",
+			history: []schema.Turn{
+				schema.NewTurn(schema.TurnUserInput, llm.User("read the config")),
+				schema.NewTurn(schema.TurnAssistant, llm.Message{
+					Role: llm.RoleAssistant,
+					Content: []llm.ContentPart{{
+						Kind: llm.ContentToolCall,
+						ToolCall: &llm.ToolCallData{
+							ID: "call_1", Name: "read_file",
+							Arguments: []byte(`{"path":"config.yaml"}`),
+						},
+					}},
+				}),
+				schema.NewTurn(schema.TurnToolResults, llm.Message{
+					Role: llm.RoleTool,
+					Content: []llm.ContentPart{{
+						Kind: llm.ContentToolResult,
+						ToolResult: &llm.ToolResultData{
+							ToolCallID: "call_1", Name: "read_file",
+							Content: strings.Repeat("key: value\n", 64),
+						},
+					}},
+				}),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant("the file declares three keys")),
+			},
+		},
+		{
+			name: "empty turns",
+			history: []schema.Turn{
+				{Kind: schema.TurnUserInput},
+				{Kind: schema.TurnAssistant},
+				schema.NewTurn(schema.TurnUserInput, llm.User("still here")),
+				{Kind: schema.TurnToolResults},
+			},
+		},
+		{
+			name: "huge single turn",
+			history: []schema.Turn{
+				schema.NewTurn(schema.TurnUserInput, llm.User("summarize this")),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant(strings.Repeat("x", 400_000))),
+			},
+		},
+		{
+			name: "attention resolution is not billed",
+			history: []schema.Turn{
+				schema.NewTurn(schema.TurnUserInput, llm.User("steer")),
+				schema.NewTurn(schema.TurnAttentionResolution, llm.User(strings.Repeat("r", 4_000))),
+				schema.NewTurn(schema.TurnAssistant, llm.Assistant("acknowledged")),
+			},
+		},
+		{
+			name:    "mixed",
+			history: pressureBenchmarkHistory(64),
+		},
+		{
+			name: "thinking replayed by the target",
+			history: []schema.Turn{
+				schema.NewTurn(schema.TurnAssistant, llm.Message{
+					Role: llm.RoleAssistant,
+					Content: []llm.ContentPart{
+						{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Text: strings.Repeat("t", 2_000)}},
+						{Kind: llm.ContentText, Text: "answer"},
+					},
+				}),
+			},
+		},
+	}
+	targets := []struct {
+		name    string
+		profile *provider.Profile
+	}{
+		{name: "openai responses", profile: testProfile("openai", "gpt-5.2", window)},
+		{name: "anthropic", profile: provider.FromResolved(registry.Resolved{
+			Instance: "anthropic", ModelID: "claude-test", Protocol: registry.ProtocolAnthropic,
+			Caps: registry.Caps{ContextWindow: new(window)},
+		}, nil)},
+		{name: "openai chat", profile: provider.FromResolved(registry.Resolved{
+			Instance: "gw", ModelID: "chat-test", Protocol: registry.ProtocolOpenAIChat,
+			Caps: registry.Caps{ContextWindow: new(window)},
+		}, nil)},
+	}
+	for _, target := range targets {
+		for _, tc := range cases {
+			t.Run(target.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				cm := NewManager(target.profile, nil, newAuxCaller(nil))
+				res := target.profile.Resolved()
+
+				want := referenceEstimateTokens(res, tc.history)
+				got := estimateTokenPartsFor(res, tc.history)
+				if got.Total() != want {
+					t.Fatalf("estimateTokenPartsFor.Total = %d, want %d: the estimator no longer prices this history the way the message-list implementation does", got.Total(), want)
+				}
+
+				// The verdict: the numbers the compaction thresholds are compared
+				// against, from the manager's own reading of the same history.
+				metrics := cm.EstimateUsage(tc.history, sysChars)
+				wantUsed := referenceEstimateUsedTokens(res, 0, 0, tc.history, sysChars)
+				if metrics.Used != wantUsed {
+					t.Fatalf("EstimateUsage.Used = %d, want %d", metrics.Used, wantUsed)
+				}
+				wantPressure := float64(wantUsed) / float64(window)
+				_, pressure, _ := cm.EstimateStatusFor(tc.history, sysChars)
+				if pressure != wantPressure {
+					t.Fatalf("pressure = %v, want %v", pressure, wantPressure)
+				}
+			})
+		}
+	}
+}
+
+func TestContextManager_AddUsage_Accumulates(t *testing.T) {
+	cm := NewManager(NewOpenAIProfile("gpt-5.2"), nil, newAuxCaller(nil))
+	cm.AddUsage(llm.Usage{InputTokens: 100, OutputTokens: 50, TotalTokens: 150})
+	cm.AddUsage(llm.Usage{InputTokens: 200, OutputTokens: 100, TotalTokens: 300})
+
+	got := cm.CumulativeUsage()
+	if got.InputTokens != 300 {
+		t.Fatalf("InputTokens = %d, want 300", got.InputTokens)
+	}
+	if got.OutputTokens != 150 {
+		t.Fatalf("OutputTokens = %d, want 150", got.OutputTokens)
+	}
+	if got.TotalTokens != 450 {
+		t.Fatalf("TotalTokens = %d, want 450", got.TotalTokens)
+	}
+}
+
+func TestContextManager_CumulativeUsage_ThreadSafe(t *testing.T) {
+	cm := NewManager(NewOpenAIProfile("gpt-5.2"), nil, newAuxCaller(nil))
+
+	var wg sync.WaitGroup
+	for range 100 {
+		wg.Go(func() {
+			cm.AddUsage(llm.Usage{InputTokens: 1, OutputTokens: 1, TotalTokens: 2})
+			_ = cm.CumulativeUsage()
+		})
+	}
+	wg.Wait()
+
+	got := cm.CumulativeUsage()
+	if got.InputTokens != 100 {
+		t.Fatalf("InputTokens = %d, want 100", got.InputTokens)
+	}
+}
+
+func assistantWithToolCall(id, name, argsJSON string) llm.Message {
+	return llm.Message{
+		Role: llm.RoleAssistant,
+		Content: []llm.ContentPart{
+			{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
+				ID:        id,
+				Name:      name,
+				Arguments: json.RawMessage(argsJSON),
+			}},
+		},
+	}
+}
+
+func TestLastInputTokensReportsMeasurement(t *testing.T) {
+	cm := NewManager(testOpenAIProfileWithContextWindow(1000), llm.NewClient(), newAuxCaller(llm.NewClient()))
+	if got := cm.LastInputTokens(); got != 0 {
+		t.Errorf("fresh manager LastInputTokens = %d, want 0", got)
+	}
+	cm.RecordInputTokens(1234, 3, "")
+	if got := cm.LastInputTokens(); got != 1234 {
+		t.Errorf("LastInputTokens = %d, want 1234", got)
+	}
+}
+
+// TestSetCumulativeUsage pins the invariant that SetCumulativeUsage seeds the running
+// total (used on restore to re-hydrate persisted per-session token counts),
+// and a subsequent AddUsage accumulates on top of the seed rather than
+// replacing it.
+func TestSetCumulativeUsage(t *testing.T) {
+	cm := NewManager(NewOpenAIProfile("gpt-5.2"), nil, newAuxCaller(nil))
+
+	cm.SetCumulativeUsage(llm.Usage{InputTokens: 10, OutputTokens: 20})
+	got := cm.CumulativeUsage()
+	if got.InputTokens != 10 || got.OutputTokens != 20 {
+		t.Fatalf("CumulativeUsage after seed = %+v, want InputTokens=10 OutputTokens=20", got)
+	}
+
+	cm.AddUsage(llm.Usage{InputTokens: 5})
+	got = cm.CumulativeUsage()
+	if got.InputTokens != 15 {
+		t.Fatalf("CumulativeUsage after AddUsage = %+v, want InputTokens=15 (seed 10 + added 5)", got)
+	}
+}
+
+// TestHasClient pins the HasClient predicate.
+func TestHasClient(t *testing.T) {
+	if NewManager(testProfile("openai", "gpt-5.2", 1_000), nil, newAuxCaller(nil)).HasClient() {
+		t.Error("HasClient() = true for a nil client, want false")
+	}
+	if !NewManager(testProfile("openai", "gpt-5.2", 1_000), llm.NewClient(), newAuxCaller(llm.NewClient())).HasClient() {
+		t.Error("HasClient() = false with a client, want true")
+	}
+}
+
+// TestRequestMeasurementOwnerPinsTheDispatchedPrefix pins the owner's
+// decision without a Session: an append during dispatch keeps the captured
+// prefix so the reader prices the appended turns as a delta, while a history
+// rewrite or a request-shape change invalidates the count.
+func TestRequestMeasurementOwnerPinsTheDispatchedPrefix(t *testing.T) {
+	t.Parallel()
+	history := textHistory(3, 40)
+	const (
+		revision     = 4
+		systemPrompt = "system"
+		toolDefsGen  = 9
+	)
+	anchor := PrefixAnchor(history, len(history))
+	appended := slices.Concat(history, textHistory(2, 40))
+	rewritten := slices.Clone(history)
+	rewritten[0] = schema.NewTurn(schema.TurnUserInput, llm.User(strings.Repeat("y", 40)))
+	rewrittenBoundary := slices.Clone(history)
+	rewrittenBoundary[len(history)-1] = schema.NewTurn(schema.TurnUserInput, llm.User(strings.Repeat("y", 40)))
+
+	t.Run("no capture measures resident history", func(t *testing.T) {
+		var m RequestMeasurement
+		length, gotAnchor, ok := m.Settle(appended, revision, systemPrompt, toolDefsGen)
+		if !ok {
+			t.Fatal("settle refused a session with no capture")
+		}
+		if want := PrefixAnchor(appended, len(appended)); length != len(appended) || gotAnchor != want {
+			t.Fatalf("no-capture settle returned prefix %d anchor %q, want resident %d %q", length, gotAnchor, len(appended), want)
+		}
+	})
+
+	t.Run("append keeps the captured prefix", func(t *testing.T) {
+		var m RequestMeasurement
+		m.Capture(history, revision, systemPrompt, toolDefsGen)
+		length, gotAnchor, ok := m.Settle(appended, revision, systemPrompt, toolDefsGen)
+		if !ok {
+			t.Fatal("settle dropped the count after an ordinary append")
+		}
+		if length != len(history) || gotAnchor != anchor {
+			t.Fatalf("settle returned prefix %d anchor %q, want %d %q: the count moved off the dispatched prefix", length, gotAnchor, len(history), anchor)
+		}
+		if m.ok {
+			t.Fatal("settle left the capture pending")
+		}
+	})
+
+	t.Run("advance follows an append and refuses a rewrite", func(t *testing.T) {
+		var m RequestMeasurement
+		m.Capture(history, revision, systemPrompt, toolDefsGen)
+		m.Advance(appended, revision, len(appended))
+		if m.length != len(appended) || m.anchor != PrefixAnchor(appended, len(appended)) {
+			t.Fatalf("advance left prefix %d anchor %q, want %d %q", m.length, m.anchor, len(appended), PrefixAnchor(appended, len(appended)))
+		}
+		var stale RequestMeasurement
+		stale.Capture(history, revision, systemPrompt, toolDefsGen)
+		stale.Advance(appended, revision+1, len(appended))
+		if stale.length != len(history) || stale.anchor != anchor {
+			t.Fatalf("advance moved a capture across a rewrite: prefix %d anchor %q, want %d %q", stale.length, stale.anchor, len(history), anchor)
+		}
+	})
+
+	for _, tc := range []struct {
+		name         string
+		history      []schema.Turn
+		revision     int
+		systemPrompt string
+		toolDefsGen  int
+	}{
+		{
+			name:         "rewrite invalidates",
+			history:      rewritten,
+			revision:     revision + 1,
+			systemPrompt: systemPrompt,
+			toolDefsGen:  toolDefsGen,
+		},
+		{
+			name:         "prefix rewrite with unchanged revision invalidates",
+			history:      rewrittenBoundary,
+			revision:     revision,
+			systemPrompt: systemPrompt,
+			toolDefsGen:  toolDefsGen,
+		},
+		{
+			name:         "system prompt change invalidates",
+			history:      appended,
+			revision:     revision,
+			systemPrompt: systemPrompt + " changed",
+			toolDefsGen:  toolDefsGen,
+		},
+		{
+			name:         "tool definitions change invalidates",
+			history:      appended,
+			revision:     revision,
+			systemPrompt: systemPrompt,
+			toolDefsGen:  toolDefsGen + 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var m RequestMeasurement
+			m.Capture(history, revision, systemPrompt, toolDefsGen)
+			length, gotAnchor, ok := m.Settle(tc.history, tc.revision, tc.systemPrompt, tc.toolDefsGen)
+			if ok {
+				t.Fatalf("settle accepted a count against changed dispatch facts: prefix %d anchor %q", length, gotAnchor)
+			}
+			if m.ok {
+				t.Fatal("settle left the capture pending after invalidation")
+			}
+		})
+	}
+}
+
+// The recorded input count adds cache reads and writes to the plain input,
+// never falls below the full-history estimate, and is withheld when the
+// response ran a server-side web search or the count is not positive.
+func TestEffectiveRecordedInputTokens(t *testing.T) {
+	t.Parallel()
+	read, write, zero := 7, 5, 0
+	for _, tc := range []struct {
+		name       string
+		usage      llm.Usage
+		estimate   int
+		webSearch  bool
+		wantTokens int
+		wantRecord bool
+	}{
+		{name: "plain input", usage: llm.Usage{InputTokens: 10}, wantTokens: 10, wantRecord: true},
+		{name: "cache reads and writes add to input", usage: llm.Usage{InputTokens: 10, CacheReadTokens: &read, CacheWriteTokens: &write}, wantTokens: 22, wantRecord: true},
+		{name: "estimate raises a smaller count", usage: llm.Usage{InputTokens: 1}, estimate: 100, wantTokens: 100, wantRecord: true},
+		{name: "estimate never lowers a larger count", usage: llm.Usage{InputTokens: 500}, estimate: 100, wantTokens: 500, wantRecord: true},
+		{name: "empty usage records nothing", usage: llm.Usage{}},
+		{name: "zero cache counts record nothing", usage: llm.Usage{CacheReadTokens: &zero, CacheWriteTokens: &zero}},
+		{name: "web search records nothing", usage: llm.Usage{InputTokens: 10}, estimate: 100, webSearch: true},
+	} {
+		tokens, record := EffectiveRecordedInputTokens(tc.usage, tc.estimate, tc.webSearch)
+		if tokens != tc.wantTokens || record != tc.wantRecord {
+			t.Errorf("%s: EffectiveRecordedInputTokens = (%d, %v), want (%d, %v)", tc.name, tokens, record, tc.wantTokens, tc.wantRecord)
+		}
+	}
+}
+
+// TestSavedInputUsageRejectsAShorterPrefix pins the half of the durable-prefix
+// rule main can enforce: a saved count belongs to the turns the provider
+// actually received, so a truncated history must be priced by the char/4
+// fallback. Both readers are checked: EstimateUsage takes the status_profile.go
+// path, Pressure the direct path in pressure.go.
+func TestSavedInputUsageRejectsAShorterPrefix(t *testing.T) {
+	const saved = 600
+	profile := testProfile("openai", "gpt-5.2", 1000)
+	history := textHistory(6, 40)
+	cm := NewManager(profile, nil, nil)
+	if !cm.RecordInputTokensFor(profile, saved, len(history), "") {
+		t.Fatal("the manager's own profile was refused")
+	}
+	if got := cm.EstimateUsage(history, 0).Used; got != saved {
+		t.Fatalf("EstimateUsage on the measured prefix = %d, want %d", got, saved)
+	}
+
+	truncated := history[:3]
+	est := cm.EstimateUsage(truncated, 0)
+	if est.Used != 30 {
+		t.Fatalf("EstimateUsage on a truncated prefix = %d, want 30 (three 40-char turns): the saved count belongs to turns this history does not hold", est.Used)
+	}
+	if got, want := cm.Pressure(truncated, 0), float64(est.Used)/float64(est.Window); got != want {
+		t.Fatalf("Pressure on a truncated prefix = %v, want %v", got, want)
+	}
+}
+
+// TestSavedInputUsageSurvivesReopenForTheSamePrefixAndTarget pins the calls the
+// restore path makes (agent/session_restore.go seeds meta.LastInputTokens with
+// RecordInputTokens at the restored history's length): the saved count prices
+// the durable prefix, and the turns appended after it are estimated on top. A
+// manager that was never seeded must hold no count at all and price by
+// estimate, so adding persistence carelessly cannot make a fresh manager
+// inherit a stale saved count. It does not drive the session restore itself.
+func TestSavedInputUsageSurvivesReopenForTheSamePrefixAndTarget(t *testing.T) {
+	const saved = 600
+	profile := testProfile("openai", "gpt-5.2", 1000)
+	prefix := textHistory(6, 40)
+
+	reopened := NewManager(profile, nil, nil)
+	if got := reopened.LastInputTokens(); got != 0 {
+		t.Fatalf("fresh manager LastInputTokens = %d, want 0", got)
+	}
+	if got := reopened.EstimateUsage(prefix, 0).Used; got != 60 {
+		t.Fatalf("fresh manager estimate = %d, want 60 (six 40-char turns)", got)
+	}
+
+	reopened.RecordInputTokens(saved, len(prefix), PrefixAnchor(prefix, len(prefix)))
+	if got := reopened.LastInputTokens(); got != saved {
+		t.Fatalf("seeded LastInputTokens = %d, want %d", got, saved)
+	}
+	appended := append(slices.Clone(prefix), textHistory(2, 40)...)
+	est := reopened.EstimateUsage(appended, 0)
+	if est.Used != saved+20 {
+		t.Fatalf("EstimateUsage after reopen = %d, want %d (saved count plus two appended turns)", est.Used, saved+20)
+	}
+	if got, want := reopened.Pressure(appended, 0), float64(est.Used)/float64(est.Window); got != want {
+		t.Fatalf("Pressure after reopen = %v, want %v", got, want)
+	}
+}
+
+// TestSavedInputUsageRejectedAfterTargetChange covers the target half of the
+// same rule: a count is only valid for the instance, model, protocol, and
+// estimator row that produced it. When a fallback recipient answers and the
+// manager's target changes with it, the new target must price from its own
+// estimate rather than inherit the configured recipient's count, and switching
+// back must not resurrect the discarded count. This covers SetProfile only:
+// the restore seed in agent/session_restore.go calls RecordInputTokens directly
+// and bypasses the target check.
+func TestSavedInputUsageRejectedAfterTargetChange(t *testing.T) {
+	const saved = 600
+	configured := testProfile("openai", "gpt-5.2", 1000)
+	prefix := textHistory(6, 40)
+	// The estimator reads more of a resolved row than its identity. This row
+	// keeps the configured instance, model, and protocol and differs only in a
+	// cap the estimator bills against, so the deep comparison has to reject it.
+	row := configured.Resolved()
+	highDetail := "high"
+	row.Caps.ImageDetail = &highDetail
+	for _, tc := range []struct {
+		name    string
+		profile *provider.Profile
+	}{
+		{name: "different instance", profile: testProfile("anthropic", "claude-opus-4-6", 1000)},
+		{name: "different model", profile: testProfile("openai", "gpt-5.2-mini", 1000)},
+		{name: "different protocol", profile: provider.FromResolved(registry.Resolved{
+			Instance: "openai", ModelID: "gpt-5.2", Protocol: registry.ProtocolOpenAIChat,
+		}, nil)},
+		{name: "different estimator row", profile: provider.FromResolved(row, nil)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cm := NewManager(configured, nil, nil)
+			cm.RecordInputTokens(saved, len(prefix), PrefixAnchor(prefix, len(prefix)))
+			cm.SetProfile(tc.profile)
+			if got := cm.LastInputTokens(); got != 0 {
+				t.Fatalf("LastInputTokens = %d after target change, want 0", got)
+			}
+			want := NewManager(tc.profile, nil, nil).EstimateUsage(prefix, 0)
+			if got := cm.EstimateUsage(prefix, 0).Used; got != want.Used {
+				t.Fatalf("EstimateUsage under the new target = %d, want its own estimate %d: a count from another recipient is not conservative", got, want.Used)
+			}
+			if got, wantPressure := cm.Pressure(prefix, 0), float64(want.Used)/float64(want.Window); got != wantPressure {
+				t.Fatalf("Pressure under the new target = %v, want %v", got, wantPressure)
+			}
+			cm.SetProfile(configured)
+			if got := cm.LastInputTokens(); got != 0 {
+				t.Fatalf("LastInputTokens = %d after switching back, want 0: the discarded count must not return", got)
+			}
+		})
+	}
+}
+
+// rewrittenHistory is six 40-char assistant turns with different bytes from
+// textHistory's: the same length and shape, so only the anchor can tell them
+// apart.
+func rewrittenHistory(n, chars int) []schema.Turn {
+	history := make([]schema.Turn, 0, n)
+	for range n {
+		history = append(history, schema.NewTurn(schema.TurnAssistant, llm.Assistant(strings.Repeat("y", chars))))
+	}
+	return history
+}
+
+// TestSavedInputUsageRejectsARewrittenPrefixOfTheSameLength pins the half of the
+// prefix rule the length check cannot enforce (issue #7154): a history rewritten
+// to the same length is not the history the provider received, so it must be
+// priced by char/4. Both readers are checked: EstimateUsage takes the
+// status_profile.go path, Pressure the direct path in pressure.go.
+func TestSavedInputUsageRejectsARewrittenPrefixOfTheSameLength(t *testing.T) {
+	const saved = 600
+	profile := testProfile("openai", "gpt-5.2", 1000)
+	measured := textHistory(6, 40)
+	cm := NewManager(profile, nil, nil)
+	if !cm.RecordInputTokensFor(profile, saved, len(measured), PrefixAnchor(measured, len(measured))) {
+		t.Fatal("the manager's own profile was refused")
+	}
+	if got := cm.EstimateUsage(measured, 0).Used; got != saved {
+		t.Fatalf("EstimateUsage on the measured prefix = %d, want %d", got, saved)
+	}
+
+	rewritten := rewrittenHistory(6, 40)
+	est := cm.EstimateUsage(rewritten, 0)
+	if est.Used != 60 {
+		t.Fatalf("EstimateUsage on a same-length rewrite = %d, want 60 (six 40-char turns): the saved count belongs to turns this history no longer holds", est.Used)
+	}
+	if got, want := cm.Pressure(rewritten, 0), float64(est.Used)/float64(est.Window); got != want {
+		t.Fatalf("Pressure on a same-length rewrite = %v, want %v", got, want)
+	}
+}
+
+// TestRestoreMeasurementRequiresTheSavedTargetAndPrefix pins the restore seed: a
+// saved count is reused only when the resume restored the target that produced
+// it and the history still carries the measured prefix. A different target, a
+// rewritten prefix, a shorter history, or a meta missing any part of the
+// measurement seeds nothing.
+func TestRestoreMeasurementRequiresTheSavedTargetAndPrefix(t *testing.T) {
+	const saved = 600
+	profile := testProfile("openai", "gpt-5.2", 1000)
+	history := textHistory(6, 40)
+	anchor := PrefixAnchor(history, len(history))
+	target := measurementTarget(profile)
+
+	t.Run("matching target and prefix", func(t *testing.T) {
+		cm := NewManager(profile, nil, nil)
+		if !cm.RestoreInputMeasurement(saved, len(history), anchor, target, history) {
+			t.Fatal("the saved measurement was refused")
+		}
+		if got := cm.LastInputTokens(); got != saved {
+			t.Fatalf("LastInputTokens after restore = %d, want %d", got, saved)
+		}
+		appended := append(slices.Clone(history), textHistory(2, 40)...)
+		if got := cm.EstimateUsage(appended, 0).Used; got != saved+20 {
+			t.Fatalf("EstimateUsage after restore = %d, want %d (saved count plus two appended turns)", got, saved+20)
+		}
+	})
+
+	rewritten := rewrittenHistory(6, 40)
+	for _, tc := range []struct {
+		name        string
+		profile     *provider.Profile
+		tokens      int
+		measuredLen int
+		anchor      string
+		target      string
+		history     []schema.Turn
+	}{
+		{name: "different instance", profile: testProfile("anthropic", "claude-opus-4-6", 1000), tokens: saved, measuredLen: 6, anchor: anchor, target: target, history: history},
+		{name: "different model", profile: testProfile("openai", "gpt-5.2-mini", 1000), tokens: saved, measuredLen: 6, anchor: anchor, target: target, history: history},
+		{name: "different protocol", profile: provider.FromResolved(registry.Resolved{
+			Instance: "openai", ModelID: "gpt-5.2", Protocol: registry.ProtocolOpenAIChat,
+		}, nil), tokens: saved, measuredLen: 6, anchor: anchor, target: target, history: history},
+		{name: "rewritten prefix", profile: profile, tokens: saved, measuredLen: 6, anchor: anchor, target: target, history: rewritten},
+		{name: "history shorter than the measurement", profile: profile, tokens: saved, measuredLen: 6, anchor: anchor, target: target, history: history[:3]},
+		{name: "missing anchor", profile: profile, tokens: saved, measuredLen: 6, anchor: "", target: target, history: history},
+		{name: "missing target", profile: profile, tokens: saved, measuredLen: 6, anchor: anchor, target: "", history: history},
+		{name: "measured over no turns", profile: profile, tokens: saved, measuredLen: 0, anchor: "", target: target, history: history},
+		{name: "empty measured prefix with an anchor", profile: profile, tokens: saved, measuredLen: 0, anchor: anchor, target: target, history: history},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cm := NewManager(tc.profile, nil, nil)
+			if cm.RestoreInputMeasurement(tc.tokens, tc.measuredLen, tc.anchor, tc.target, tc.history) {
+				t.Fatal("seeded a count that does not describe this target and prefix")
+			}
+			if got := cm.LastInputTokens(); got != 0 {
+				t.Fatalf("LastInputTokens = %d, want 0", got)
+			}
+		})
+	}
+}
+
+// TestPrefixAnchorHandlesAnEmptyPrefix pins the empty case: no measured turn has
+// no anchor, and a count taken over no turns stays a usable baseline, exactly as
+// it was before anchors existed.
+func TestPrefixAnchorHandlesAnEmptyPrefix(t *testing.T) {
+	if got := PrefixAnchor(nil, 0); got != "" {
+		t.Fatalf("PrefixAnchor(nil, 0) = %q, want empty", got)
+	}
+	if got := PrefixAnchor(textHistory(2, 10), 3); got != "" {
+		t.Fatalf("PrefixAnchor past the end = %q, want empty", got)
+	}
+	profile := testProfile("openai", "gpt-5.2", 1000)
+	cm := NewManager(profile, nil, nil)
+	cm.RecordInputTokens(100, 0, PrefixAnchor(nil, 0))
+	if got := cm.EstimateUsage(textHistory(2, 40), 0).Used; got != 120 {
+		t.Fatalf("EstimateUsage over a count measured on no turns = %d, want 120 (100 plus two 40-char turns)", got)
 	}
 }

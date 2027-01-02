@@ -2532,6 +2532,7 @@ func (s webNavigationSource) Capture(ctx context.Context, generation string, now
 	assignments = canonicalPinAssignments(assignments, pinView)
 	inputs := navigationBuildInputsFromTreeSnapshot(generation, 0, tree, s.web.apiTreeSources(), attention, snapshot.live, favoriteView, projectFavoritePresentation(favoriteView), sections, assignments, snapshot.acpThreadIDs)
 	inputs.SessionSeen = seen
+	inputs.SessionProjects = snapshot.recordedSessionProjects()
 	inputs.DeletesChildren = snapshot.deletesChildren
 	for _, ref := range snapshot.remoteRenameable {
 		inputs.Renameable[ref] = true

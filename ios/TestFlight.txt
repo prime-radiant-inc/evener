@@ -1,13 +1,15 @@
-While Evener is working in a long conversation, look for the activity line just below the title. Scroll back to read older messages. The line should disappear without moving the text. Return to the bottom while work continues and it should reappear. Warnings stay visible.
+In New session, type a few lines quickly. Tap in the middle of a sentence and keep typing. The cursor should follow your edits and the letters should stay in order. Tap Cancel, choose Keep draft, then open New session again. Check the last few words.
 
-Open and close Find. The title should stay small and in the same place. Open the Session details menu to find the project at the top.
+Try the same edits in a conversation while a reply streams in. Send a message and immediately start typing the next one. Switch conversations and come back. The new draft should still be there.
 
-To sign in with a one-time link, run evener hub login-url on an up-to-date hub your iPhone can reach. Paste the fresh link on the pairing screen. Keep the link private.
+Attach a large file in a conversation, quote a passage and keep typing. Reopen the conversation and check the file and quote. In New session, attach two files, remove one and keep the draft. Only the remaining file should come back.
 
-If Compact context times out, Evener now checks whether compaction started or finished before showing an error.
+On the Board, filter to Working, then search for a session outside that filter. Clear the search to return to Working. Try sorting live sessions by Recent activity and by Newest created.
 
-If Project defaults lists an unreadable configuration file, expand it. You should see an explanation and no option to trust it. If a watch has an invalid interval, you should still be able to open it in Watches.
+If another hub sends a message and you can't open the sender here, look for the hub's name beside the sender when the message includes it.
 
-Known issues: When your iPhone is connected directly to a host's hub, a message from a session on the controller still shows a link to that session. The link does not open yet. Inside a diagram, Find still shows the matching line under the diagram. At the accessibility text sizes on an iPhone, the buttons on the second line of Find do nothing; leave the conversation to close Find. A code block inside a list or a quote can still fold as you step through its matches.
+With VoiceOver, check the context ring in a session with a custom compaction threshold. If the model's full context window is unknown, VoiceOver should say so.
+
+Known issues: Find can pause when a search has many matches. Inside a diagram, Find still shows the matching line under the diagram. At the accessibility text sizes on an iPhone, the buttons on the second line of Find do nothing; leave the conversation to close Find. A code block inside a list or a quote can still fold as you step through its matches.
 
 Evener requires iOS 27.1 or later.

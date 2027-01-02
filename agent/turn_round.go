@@ -11,9 +11,10 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/model"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/llm"
 )
 
 // finishRounds turns the owner's end-of-rounds decision into the turn's error:
@@ -32,10 +33,10 @@ func (r *turnRun) finishRounds(goalLive bool) (finished turn.Outcome, err error)
 
 // stripLiveRollover cuts the response at a forged boundary and clears its
 // continuation anchor, returning what the session announces.
-func (r *turnRun) stripLiveRollover() (strip liveRolloverStrip, anchor string, stripped bool) {
-	strip, stripped = stripLiveRollover(&r.accepted.reply)
+func (r *turnRun) stripLiveRollover() (strip model.LiveRolloverStrip, anchor string, stripped bool) {
+	strip, stripped = model.StripLiveRollover(&r.accepted.reply)
 	if !stripped {
-		return liveRolloverStrip{}, "", false
+		return model.LiveRolloverStrip{}, "", false
 	}
 	if r.accepted.reply.ID != "" {
 		anchor = r.accepted.reply.ID
@@ -92,26 +93,20 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) turn.R
 
 	reply := &run.accepted.reply
 	protocol := run.accepted.usedProfile.Protocol()
-	googleTerminalSettlement := isGoogleNonAuthorizingTerminalSettlement(protocol, reply.Finish)
-	if isGoogleNonAuthorizingStatus(protocol, reply.Finish) {
-		reply.Message = stripToolCallsFromMessage(reply.Message)
+	replyClass := run.rounds.ReadReply(reply, protocol)
+	if replyClass.NonAuthorizingStatus {
 		s.resetCommunicatePreviews(run.rounds.CommunicatePreviews)
 	}
-	content, calls := run.rounds.ReadReply(reply)
+	content, calls := replyClass.Content, replyClass.Calls
 	text := run.rounds.LastText
-	if diagnostics := delegateRunDiagnosticsFromContext(ctx); diagnostics != nil {
-		diagnostics.recordAttempt(reply.Finish.Reason, content.NoContent, reply.Usage)
+	if diagnostics := children.RunDiagnosticsFromContext(ctx); diagnostics != nil {
+		diagnostics.RecordAttempt(reply.Finish.Reason, content.NoContent, cumulativeUsageSnapshot(reply.Usage))
 	}
-	pauseTurn := reply.Finish.Reason == llm.FinishReasonPauseTurn
-	// Keep partial provider state (such as a server-side web search) and
-	// terminal settlements even when they have no text or client tool calls.
-	if (pauseTurn || googleTerminalSettlement) && len(reply.Message.Content) > 0 {
-		content.SkipHistory = false
-	}
+	pauseTurn := replyClass.PauseTurn
 
 	roundCtx := context.WithValue(ctx, communicateEntryKindKey{}, run.kind)
 	var bareReply, bareQuiet bool
-	if len(calls) == 0 && reply.Finish.Reason == llm.FinishReasonStop && !content.NoContent && !s.communicated() {
+	if replyClass.ToolFreeStop && !s.communicated() {
 		if s.reportsToParent() {
 			drainable, workErr := s.subagentHasDrainableWork()
 			bareReply = run.kind == EntryUserInput && workErr == nil && !drainable && s.usesDefaultCommunicateOutputEnvelope()
@@ -159,7 +154,7 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) turn.R
 		}
 		return turn.End("", abortErr)
 	}
-	if googleTerminalSettlement {
+	if replyClass.TerminalSettlement {
 		settlementErr := &googleInteractionSettlementError{
 			InteractionID: reply.ID,
 			Status:        reply.Finish.Raw,

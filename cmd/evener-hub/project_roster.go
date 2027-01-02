@@ -13,17 +13,19 @@ import (
 )
 
 // treeProjects returns the project rows of the current tree, active and
-// archived. It waits for a current build the way a navigation read does.
-func (s *NavigationService) treeProjects(ctx context.Context) ([]hubcore.TreeProject, error) {
+// archived, and maps each session the tree files to its project. It waits for
+// a current build the way a navigation read does, and reads both from the one
+// build so rows and sessions cannot come from different trees.
+func (s *NavigationService) treeProjects(ctx context.Context) ([]hubcore.TreeProject, map[string]identifier.Project, error) {
 	if _, err := s.ensureSnapshot(ctx, false, nil); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.core == nil {
-		return nil, navigationUnavailable(errors.New("navigation core unavailable"))
+		return nil, nil, navigationUnavailable(errors.New("navigation core unavailable"))
 	}
-	return navigationProjectBuckets(s.core.projection.inputs.Tree).all(), nil
+	return navigationProjectBuckets(s.core.projection.inputs.Tree).all(), s.core.projection.inputs.SessionProjects, nil
 }
 
 // projectRoster answers another hub's request for this hub's own projects and
@@ -40,7 +42,7 @@ func (o *sessionOperations) projectRoster(ctx context.Context, params appwire.Pr
 	}
 	// A project key names one project on this hub, so its repository is
 	// looked up by key when the session rows are built.
-	projects, repositories, err := o.ownProjects(ctx)
+	projects, index, err := o.ownProjects(ctx)
 	if err != nil {
 		return response, err
 	}
@@ -72,7 +74,7 @@ func (o *sessionOperations) projectRoster(ctx context.Context, params appwire.Pr
 	resume := ""
 	for _, row := range sessions {
 		entry := entries[row.Evener.Ref]
-		peer := o.peerFromEntry(row.Evener.Ref, entry, repositories)
+		peer := o.peerFromEntry(row.Evener.Ref, entry, index)
 		peer.Whiteboard = ""
 		cursor := encodeDiscoveryCursor(row)
 		page := appwire.ProjectRosterResponse{
@@ -92,34 +94,41 @@ func (o *sessionOperations) projectRoster(ctx context.Context, params appwire.Pr
 	return response, nil
 }
 
+// treeIndex is what one read of the current tree gives a listing or a send:
+// this hub's own projects' repositories by project key, and each running
+// session's project as navigation filed it under.
+type treeIndex struct {
+	repositories map[string]string
+	recorded     map[string]identifier.Project
+}
+
 // ownProjects reads the current tree through the repository index and returns
-// this hub's own projects: the rows a roster lists, each with the repository
-// its tree row recorded, and the same by project key. A project the hub holds
-// for one of its hosts belongs to that host's own answer, so those rows are
-// not read.
-func (o *sessionOperations) ownProjects(ctx context.Context) ([]appwire.ProjectRosterProject, map[string]string, error) {
+// this hub's own projects, the rows a roster lists, and the tree index that
+// listings and sends read. A project the hub holds for one of its hosts
+// belongs to that host's own answer, so those rows are not read.
+func (o *sessionOperations) ownProjects(ctx context.Context) ([]appwire.ProjectRosterProject, treeIndex, error) {
 	if o.navigation == nil {
-		return nil, nil, appwire.Unavailable("navigation unavailable")
+		return nil, treeIndex{}, appwire.Unavailable("navigation unavailable")
 	}
-	rows, err := o.navigation.treeProjects(ctx)
+	rows, recorded, err := o.navigation.treeProjects(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, treeIndex{}, err
 	}
 	projects := []appwire.ProjectRosterProject{}
-	repositories := map[string]string{}
-	index := hubcore.BuildRepositoryIndex(rows)
-	for _, repository := range slices.Sorted(maps.Keys(index)) {
-		for _, member := range index[repository] {
+	index := treeIndex{repositories: map[string]string{}, recorded: recorded}
+	byRepository := hubcore.BuildRepositoryIndex(rows)
+	for _, repository := range slices.Sorted(maps.Keys(byRepository)) {
+		for _, member := range byRepository[repository] {
 			if member.Source != "" {
 				continue
 			}
 			projects = append(projects, appwire.ProjectRosterProject{
 				Key: member.Key, WorkingDir: member.WorkingDir, Repository: repository,
 			})
-			repositories[member.Key] = repository
+			index.repositories[member.Key] = repository
 		}
 	}
-	return projects, repositories, nil
+	return projects, index, nil
 }
 
 // projectRosterPageFits holds a roster page to the bounds the bridge holds a
@@ -130,9 +139,14 @@ func projectRosterPageFits(page appwire.ProjectRosterResponse) (bool, error) {
 	return len(page.Sessions) <= peersPageLimit && len(raw) <= peersPageMaxJSONBytes, err
 }
 
-// liveProject is the project the tree keys a running session by: the one its
-// working directory resolves to, or none.
-func (o *sessionOperations) liveProject(entry hubcore.LiveEntry) (identifier.Project, bool) {
+// liveProject is the project the tree keys a running session by: the one
+// navigation filed it under, which keeps a saved identity for a directory
+// that no longer resolves, or for a session navigation has not seen yet the
+// one its working directory resolves to now.
+func (o *sessionOperations) liveProject(entry hubcore.LiveEntry, index treeIndex) (identifier.Project, bool) {
+	if project, ok := index.recorded[entry.SessionID]; ok && project.ID != "" {
+		return project, true
+	}
 	project, err := threadProjectResolver(o.cfg)(entry.WorkingDir)
 	if err != nil || project.ID == "" {
 		return identifier.Project{}, false
@@ -143,8 +157,8 @@ func (o *sessionOperations) liveProject(entry hubcore.LiveEntry) (identifier.Pro
 // liveProjectKey is the key the tree gives a running session: its project's
 // canonical identity, or the shared no-project key when its directory
 // resolves to none.
-func (o *sessionOperations) liveProjectKey(entry hubcore.LiveEntry) string {
-	if project, ok := o.liveProject(entry); ok {
+func (o *sessionOperations) liveProjectKey(entry hubcore.LiveEntry, index treeIndex) string {
+	if project, ok := o.liveProject(entry, index); ok {
 		return project.ID
 	}
 	return "no-project"

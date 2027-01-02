@@ -63,7 +63,7 @@ func TestNestedGrepTimeoutExposesStructuredReasonAndArtifacts(t *testing.T) {
 				codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
 				artifactStore:  store,
 			}))
-			host := sess.newCodeBridgeHost(tripwireCtx(t), "outer-grep-timeout", "cell-grep-timeout", &nestedCallScheduler{})
+			host := sess.codeMode.NewBridgeHost(tripwireCtx(t), "outer-grep-timeout", "cell-grep-timeout", &codemode.NestedCallScheduler{})
 			got := host.ExecTool(tripwireCtx(t), codemode.BridgeToolRequest{
 				CallID: "grep-timeout-" + tc.name,
 				Name:   "grep",
@@ -220,61 +220,61 @@ func TestCleanHybridCachedToolDescAndZeroInstructionsBloat(t *testing.T) {
 }
 
 // The code catalog serves the nested surface: the registry's shell seed
-// carries the direct read_transcript recipe, which the code_mode_only
-// interface rejects, so the catalog's shell entry words the bridge route
-// instead — and a session with no reader keeps the bare fact.
+// carries direct read_transcript recipes, which cells cannot call, so both
+// code_mode_only and hybrid catalogs word the bridge route instead — and a
+// session with no reader keeps the bare retention fact.
 func TestCodeCatalogShellSummaryRoutesTheNestedReader(t *testing.T) {
 	t.Parallel()
-	codeMode := newSession(t, withConfig(SessionConfig{
-		CodeMode:       true,
-		ToolMode:       ToolModeCodeModeOnly,
-		codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
-	}))
-	entry, ok := codeMode.buildCodeCatalog().Resolve("shell")
-	if !ok {
-		t.Fatal("code_mode_only catalog must list shell")
-	}
-	if !strings.Contains(entry.Summary, "tools.read_transcript({") {
-		t.Errorf("the nested surface's shell summary must route the reader through run_code's bridge call: %q", entry.Summary)
-	}
-	for _, want := range []string{"transcript_ref", "output_match"} {
-		if !strings.Contains(entry.Summary, want) {
-			t.Errorf("the bridge call must name %s: %q", want, entry.Summary)
-		}
-	}
-	if strings.Contains(entry.Summary, "read_transcript(output_match=") {
-		t.Errorf("the nested surface's summary must not teach the direct call the surface rejects: %q", entry.Summary)
-	}
-
-	codeMode.reg.Remove("read_transcript")
-	entry, ok = codeMode.buildCodeCatalog().Resolve("shell")
-	if !ok {
-		t.Fatal("code_mode_only catalog must still list shell without the reader")
-	}
-	if strings.Contains(entry.Summary, "read_transcript") {
-		t.Errorf("a session with no reader must get the bare retention fact: %q", entry.Summary)
-	}
-}
-
-// A hybrid session serves run_code beside the direct tools, and the catalog
-// is what a cell's tools.describe shows. Inside a cell the reader exists
-// only as tools.read_transcript, so the shell entry must word the bridge
-// route there too, not the direct recipe the cell cannot call.
-func TestCodeCatalogHybridShellSummaryRoutesTheNestedReader(t *testing.T) {
-	t.Parallel()
-	hybrid := newSession(t, withConfig(SessionConfig{
-		CodeMode:       true,
-		codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
-	}))
-	entry, ok := hybrid.buildCodeCatalog().Resolve("shell")
-	if !ok {
-		t.Fatal("hybrid catalog must list shell")
-	}
-	if !strings.Contains(entry.Summary, "tools.read_transcript({") {
-		t.Errorf("run_code's catalog must route the reader through the bridge call: %q", entry.Summary)
-	}
-	if strings.Contains(entry.Summary, "read_transcript(transcript_ref=") {
-		t.Errorf("the catalog must not teach the direct call a cell cannot make: %q", entry.Summary)
+	for _, tc := range []struct {
+		name             string
+		toolMode         string
+		wantTokens       []string
+		forbidDirectForm string
+		checkNoReader    bool
+	}{
+		{
+			name:             "code_mode_only",
+			toolMode:         ToolModeCodeModeOnly,
+			wantTokens:       []string{"tools.read_transcript({", "transcript_ref", "output_match"},
+			forbidDirectForm: "read_transcript(output_match=",
+			checkNoReader:    true,
+		},
+		{
+			name:             "hybrid",
+			wantTokens:       []string{"tools.read_transcript({"},
+			forbidDirectForm: "read_transcript(transcript_ref=",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sess := newSession(t, withConfig(SessionConfig{
+				CodeMode:       true,
+				ToolMode:       tc.toolMode,
+				codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
+			}))
+			entry, ok := sess.codeMode.BuildCatalog().Resolve("shell")
+			if !ok {
+				t.Fatalf("%s catalog must list shell", tc.name)
+			}
+			for _, want := range tc.wantTokens {
+				if !strings.Contains(entry.Summary, want) {
+					t.Errorf("%s shell summary missing %q: %q", tc.name, want, entry.Summary)
+				}
+			}
+			if strings.Contains(entry.Summary, tc.forbidDirectForm) {
+				t.Errorf("%s shell summary must not teach direct call %q: %q", tc.name, tc.forbidDirectForm, entry.Summary)
+			}
+			if tc.checkNoReader {
+				sess.reg.Remove("read_transcript")
+				entry, ok = sess.codeMode.BuildCatalog().Resolve("shell")
+				if !ok {
+					t.Fatalf("%s catalog must still list shell without the reader", tc.name)
+				}
+				if strings.Contains(entry.Summary, "read_transcript") {
+					t.Errorf("a session with no reader must get the bare retention fact: %q", entry.Summary)
+				}
+			}
+		})
 	}
 }
 
@@ -306,7 +306,7 @@ func TestCleanHybridPartitionsMCPToolsIntoRunCodeOnly(t *testing.T) {
 				sess.mu.Unlock()
 				t.Fatalf("Register %s: %v", name, err)
 			}
-			sess.mcpTools = append(sess.mcpTools, def)
+			sess.mcp.SetToolDefinitions(append(sess.mcp.ToolDefinitions(), def))
 		}
 		sess.rebuildToolDefsCache()
 		sess.mu.Unlock()
@@ -344,13 +344,13 @@ func TestCleanHybridPartitionsMCPToolsIntoRunCodeOnly(t *testing.T) {
 		t.Fatalf("register job__submit: %v", err)
 	}
 	hybridSess.mu.Lock()
-	hybridSess.mcpTools = append(hybridSess.mcpTools, jobMCPTool)
+	hybridSess.mcp.SetToolDefinitions(append(hybridSess.mcp.ToolDefinitions(), jobMCPTool))
 	hybridSess.mu.Unlock()
-	jobNSResults := hybridSess.buildCodeCatalog().Search("", 2, "job")
+	jobNSResults := hybridSess.codeMode.BuildCatalog().Search("", 2, "job")
 	if len(jobNSResults) != 1 || jobNSResults[0].Name != "job__submit" {
 		t.Fatalf("buildCodeCatalog().Search('', 2, 'job') = %+v, want only [job__submit] (not built-in job_* tools)", jobNSResults)
 	}
-	host := hybridSess.newCodeBridgeHost(tripwireCtx(t), "outer-mcp-1", "cell-mcp-1", &nestedCallScheduler{})
+	host := hybridSess.codeMode.NewBridgeHost(tripwireCtx(t), "outer-mcp-1", "cell-mcp-1", &codemode.NestedCallScheduler{})
 	mcpRes := host.ExecTool(tripwireCtx(t), codemode.BridgeToolRequest{
 		CallID: "hc-mcp-1",
 		Name:   "mcp__demo__op_a",
@@ -385,7 +385,7 @@ func TestCleanHybridPartitionsMCPToolsIntoRunCodeOnly(t *testing.T) {
 		t.Fatalf("maybeDiscloseGuidesForToolRound: %v", err)
 	}
 	hybridSess.mu.Lock()
-	hasCodeModeObl := slices.ContainsFunc(hybridSess.skillLifecycle.Obligations, func(o schema.SkillDeliveryObligation) bool {
+	hasCodeModeObl := slices.ContainsFunc(hybridSess.skills.Lifecycle().Obligations, func(o schema.SkillDeliveryObligation) bool {
 		return o.Identity.Name == "using-code-mode"
 	})
 	hybridSess.mu.Unlock()
@@ -455,7 +455,7 @@ func TestRunCodeNestedCallsTriggerDynamicGuideDisclosures(t *testing.T) {
 	hasObligation := func(name string) bool {
 		sess.mu.Lock()
 		defer sess.mu.Unlock()
-		return slices.ContainsFunc(sess.skillLifecycle.Obligations, func(o schema.SkillDeliveryObligation) bool {
+		return slices.ContainsFunc(sess.skills.Lifecycle().Obligations, func(o schema.SkillDeliveryObligation) bool {
 			return o.Identity.Name == name && o.Route == "auto_disclosure"
 		})
 	}
@@ -532,7 +532,7 @@ func TestNestedStructuredToolResultPreservesArtifactRef(t *testing.T) {
 		t.Fatalf("Register big_structured_probe: %v", err)
 	}
 
-	host := sess.newCodeBridgeHost(tripwireCtx(t), "outer-1", "cell-1", &nestedCallScheduler{})
+	host := sess.codeMode.NewBridgeHost(tripwireCtx(t), "outer-1", "cell-1", &codemode.NestedCallScheduler{})
 	got := host.ExecTool(tripwireCtx(t), codemode.BridgeToolRequest{
 		CallID: "hc-1",
 		Name:   "big_structured_probe",
@@ -566,7 +566,7 @@ func TestNestedForegroundShellDoesNotTriggerRunningJobsDisclosure(t *testing.T) 
 	// even though it completes cleanly in-band; that settled foreground job must
 	// not set LaunchedHandle or trigger a running-jobs auto-disclosure.
 	args, _ := json.Marshal(map[string]any{"command": "seq 1 400", "intent": "Running foreground command with retained output"})
-	out := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-fg-1", "cell-fg-1", nil, NestedToolRequest{
+	out := sess.codeMode.ExecNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-fg-1", "cell-fg-1", nil, codemode.NestedToolRequest{
 		CallID: "inner-fg-1",
 		Tool:   "shell",
 		Args:   args,
@@ -595,7 +595,7 @@ func TestNestedForegroundShellDoesNotTriggerRunningJobsDisclosure(t *testing.T) 
 		t.Fatalf("maybeDiscloseGuidesForToolRound: %v", err)
 	}
 	sess.mu.Lock()
-	hasRunningJobs := slices.ContainsFunc(sess.skillLifecycle.Obligations, func(o schema.SkillDeliveryObligation) bool {
+	hasRunningJobs := slices.ContainsFunc(sess.skills.Lifecycle().Obligations, func(o schema.SkillDeliveryObligation) bool {
 		return o.Identity.Name == skill.RunningJobsSkillName
 	})
 	sess.mu.Unlock()
@@ -613,7 +613,7 @@ func TestNestedShellResultOmitsDuplicateTextMirrorAtJSBoundary(t *testing.T) {
 		codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
 	}))
 
-	host := sess.newCodeBridgeHost(tripwireCtx(t), "outer-sh-1", "cell-sh-1", &nestedCallScheduler{})
+	host := sess.codeMode.NewBridgeHost(tripwireCtx(t), "outer-sh-1", "cell-sh-1", &codemode.NestedCallScheduler{})
 	args, _ := json.Marshal(map[string]any{"command": "echo dedup-probe", "intent": "Probing shell return shape"})
 	got := host.ExecTool(tripwireCtx(t), codemode.BridgeToolRequest{
 		CallID: "hc-sh-1",

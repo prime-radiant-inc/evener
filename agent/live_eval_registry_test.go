@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"primeradiant.com/evener/agent/internal/liveeval"
+	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/llm/registry"
@@ -18,14 +18,14 @@ import (
 // is configured. Credentials come from credentials.toml as in every binary.
 func liveEvalRegistry(t *testing.T) (*registry.Registry, string) {
 	t.Helper()
-	if !liveeval.Enabled(os.Getenv(liveeval.OptInEnv)) {
-		t.Skipf("live eval disabled: set %s=1 to run provider-backed evals", liveeval.OptInEnv)
+	if !contextmgr.LiveEvalEnabled(os.Getenv(contextmgr.LiveEvalOptInEnv)) {
+		t.Skipf("live eval disabled: set %s=1 to run provider-backed evals", contextmgr.LiveEvalOptInEnv)
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Skipf("live eval requires a resolvable user home: %v", err)
 	}
-	stateHome, providersConfig, noUserLayer := liveeval.Paths(envvars.XDGStateHome.Trimmed(), home)
+	stateHome, providersConfig, noUserLayer := contextmgr.LiveEvalPaths(envvars.XDGStateHome.Trimmed(), home)
 	if noUserLayer {
 		t.Skipf("%s is empty: no user provider layer to run a live eval against", envvars.EVENERProvidersConfig.Name)
 	}

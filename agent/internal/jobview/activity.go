@@ -1,3 +1,7 @@
+// Package jobview reads stored job records and renders the job views a
+// session's activity and output tools present. It reads stored facts and
+// optional live snapshots; it never touches a session, and its callers own
+// every effect.
 package jobview
 
 import (

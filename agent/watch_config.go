@@ -6,10 +6,483 @@ import (
 	"strings"
 	"time"
 
+	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
+	"primeradiant.com/evener/agent/internal/sysmsg"
+	"primeradiant.com/evener/agent/provenance"
+	"primeradiant.com/evener/appwire"
 )
+
+// WatchEventKindNames is the canonical, stable list of model-facing event-kind
+// names job_watch accepts. DefJobWatch enumerates them in its description; the
+// JobManager gates on them via modelEventKinds. Exported so the provider-side
+// capabilityJobControl block (which cannot import agent/events) passes the same
+// literal into DefJobWatch (Task 8).
+var WatchEventKindNames = []string{"assistant.tool", "communicate", "job.notification"}
+
+func availableEventKindNames() []string { return append([]string(nil), WatchEventKindNames...) }
+
+const (
+	watchReadErrorMaxChars     = 256
+	defaultWatchSendPendingCap = 32
+	// maxLiveTimers caps timers per job manager; with the 60-second floor it
+	// bounds a session to eight timer wakes a minute.
+	maxLiveTimers = 8
+	// maxLiveWatches caps the live watches one job manager holds, the way
+	// maxLiveTimers bounds timers: it bounds what that manager stores, projects
+	// and ships for its own session, and it is what keeps a single session's
+	// registration from arming watches without end.
+	//
+	// It is deliberately not a bound on a session's projected row. That row is a
+	// rollup -- the session's own manager's rows plus the receiver watches it owns
+	// on descendants, each of those managers capped here -- so it grows with the
+	// number of source sessions holding watches for the receiver. That is the
+	// design, not the gap: a receiver watch belongs on its receiver's row (a
+	// subtree rollup counts each watch once, for its receiver), and the hub caps
+	// the rows it displays and counts what it drops.
+	//
+	// Registration refuses a key that would grow the set rather than trimming it,
+	// so no live watch goes missing without the agent hearing about it.
+	maxLiveWatches = 32
+	// runawaySelfInfluenceDepth caps how many delivered self-influenced priors a
+	// watch send, or a no-send watch's fire, may descend from before the breaker
+	// drops it as a runaway.
+	runawaySelfInfluenceDepth = 8
+	// maxStoppedRunawayFires bounds the fires a no-send watch remembers from
+	// chains its runaway guard has stopped.
+	maxStoppedRunawayFires = 64
+)
+
+// delegateQuietWindow is how long a running delegate may emit no
+// parent-observable activity before the quiet-job watchdog fires an owner
+// notification, and the cadence on which that notification repeats while the
+// delegate stays silent-and-running (one wake per further window, never a
+// burst). delegateQuietCheckInterval is how often the watchdog goroutine
+// re-evaluates quiet duration. Both are package vars ONLY so tests can scale
+// watchdog timing down; they are not config knobs. The production window is the
+// 10 minutes the model-facing message names.
+var (
+	delegateQuietWindow        = 10 * time.Minute
+	delegateQuietCheckInterval = 30 * time.Second
+)
+
+// quietWatchdogMessage is the owner-notification reason a quiet running delegate
+// triggers. quiet is the silence the wake reports: the first wake names the
+// window, and each repeat of one silent stretch names the ongoing total.
+func quietWatchdogMessage(quiet time.Duration, lastActivity time.Time) string {
+	return fmt.Sprintf("quiet for %s; last activity: %s", formatQuietDuration(quiet), lastActivity.Format(time.RFC3339Nano))
+}
+
+// formatQuietDuration renders a measured quiet silence, floored to whole
+// minutes — it only ever understates, by under a minute. A silence past an
+// hour reads as hours:minutes; below a minute the default duration string
+// keeps a test-scaled window truthful (e.g. "50ms").
+func formatQuietDuration(d time.Duration) string {
+	if d < time.Minute {
+		return d.String()
+	}
+	minutes := int(d / time.Minute)
+	if minutes < 60 {
+		return fmt.Sprintf("%dm", minutes)
+	}
+	hours := minutes / 60
+	if minutes%60 == 0 {
+		return fmt.Sprintf("%dh", hours)
+	}
+	return fmt.Sprintf("%dh%dm", hours, minutes%60)
+}
+
+// watchEndedUnfiredMessage is the single end-notice text a watch delivers on its
+// own channel when its target went terminal without the watch ever firing. It
+// names the target's terminal outcome because that outcome is the whole reason
+// the condition can never match now.
+func watchEndedUnfiredMessage(target string, status jobstore.Status, reason string, outputBytes int64) string {
+	return fmt.Sprintf(
+		"watch ended: %s is terminal (status=%s reason=%s output_bytes=%d); condition never matched",
+		target, status, reason, outputBytes,
+	)
+}
+
+// watchLostAtRestartMessage is the end-notice text for a watch that died with
+// its runtime while its target kept running — the shape reconcileLostJobs
+// leaves alone, a job another session owns and recovers on its own restore.
+// It is a DIFFERENT claim from watchEndedUnfiredMessage's, not a variant of it:
+// "condition never matched" says something about the target, and this target may
+// match the condition minutes from now with nothing left watching for it. All
+// this notice can honestly report is that the watch is gone, which only the
+// watcher can decide what to do about.
+func watchLostAtRestartMessage(target string, status jobstore.Status) string {
+	return fmt.Sprintf(
+		"watch ended: this session restarted and the watch did not survive it; %s is still %s, so its condition may still occur with nothing watching — re-arm the watch if you still care",
+		target, status,
+	)
+}
+
+var callbackWatchesCancelledAtRestartMessage = sysmsg.Notification("All your callback watches were cancelled because the agent restarted. No further deliveries will occur. If you still want a callback, re-register it with the job_watch tool.")
+
+// watchLostAtRestartSessionMessage is the restart end-notice text for a
+// session-target watch (source "self" or "parent"): its target is this
+// session's own live event stream, not a job with a terminal outcome to
+// report. The session itself keeps running past restart — only the watch's
+// condition-tracking runtime is gone — so this is watchLostAtRestartMessage's
+// claim (the target may still occur; nothing is watching for it), never
+// watchEndedUnfiredMessage's (there is no terminal outcome to name).
+func watchLostAtRestartSessionMessage() string {
+	return "watch ended: this session restarted and the watch did not survive it; the observed session is still running, so its condition may still occur with nothing watching — re-arm the watch if you still care"
+}
+
+func watchLostAtRestartDelegateMessage(source string) string {
+	return fmt.Sprintf("watch ended: this session restarted and the watch did not survive it; stable delegate %s may still emit matching events — re-arm the watch if you still care", source)
+}
+
+type watchKey struct {
+	VisibleSessionID   string
+	Target             string
+	SendTo             string
+	ReceiverSessionID  string
+	ReceiverDelegateID string
+	// Slot is the watch id for a timer and empty for every other watch, so
+	// each timer create is its own key and never replaces or no-ops against
+	// another watch on the same target. It is compared exactly everywhere.
+	Slot string
+}
+
+type watchConfig struct {
+	// watchID is a stable per-session handle for this watch, assigned at install
+	// and preserved across idempotent re-configure; a replacement gets a fresh id.
+	watchID            string
+	configHash         string
+	sourcePublic       string
+	receiverSessionID  string
+	receiverDelegateID string
+	receiverNotify     func(delivery.JobNotification)
+	receiverHoldWake   func() func()
+	sourceDelegateID   string
+	sourceGeneration   uint64
+	stableReceiver     bool
+	hubRef             string
+	hubInstance        string
+	hubGeneration      string
+	hubCaller          string
+	hubCompletion      bool
+	hubTurnBound       bool
+	hubTurnID          string
+	// hubStatus is the status type this watch most recently learned, from a
+	// snapshot or a status notification. The next transition names it as
+	// previous_status; empty means the watch has not learned one yet.
+	hubStatus          string
+	hubSeen            map[string]bool
+	hubSuspended       bool
+	rosterRevision     uint64
+	rosterBaseline     map[string]appwire.AttentionEntry
+	rosterBound        bool
+	rosterNeedsResync  bool
+	rosterConsumerDone chan struct{}
+	target             string
+	outputMatch        string
+	outputMatcher      *jobstore.OutputMatcher
+	progressIntervalMS int
+	// slot mirrors watchKey.Slot so config-side key predicates compare it.
+	slot string
+	// timer marks a watch created with after_seconds or repeat_seconds; its
+	// progressIntervalMS is timerSeconds*1000. oneShot ends the watch after
+	// its first fire. note rides every fire's block.
+	timer   bool
+	oneShot bool
+	clock   watch.Clock
+	// holdsRuntime marks a timer counted in jobManager.timerHolds: from its
+	// install until it can no longer fire. Guarded by jm.mu.
+	holdsRuntime   bool
+	timerSeconds   int
+	note           string
+	events         []string
+	eventKinds     map[events.EventKind]bool
+	wildcardEvents bool
+	eventFilter    *watch.EventFilter
+	// every-Nth throttle: set from `every` + the single events[0] when every > 0.
+	triggerKind       events.EventKind
+	triggerEvery      int
+	eventCount        int
+	send              *watch.Send
+	generation        string
+	pending           map[jobstore.WatchSendKey]*jobstore.WatchSendState
+	pendingOrder      []jobstore.WatchSendKey
+	settledUpdateSeq  map[jobstore.WatchSendKey]uint64
+	settledOrder      []jobstore.WatchSendKey
+	rejectingDelivery bool
+	// terminalDeliveryPending keeps detached eligibility alive while endHubWatch
+	// records its final send outside jm.mu.
+	terminalDeliveryPending bool
+	nextUpdateSeq           uint64
+	progressStop            chan struct{}
+	// Guarded by jm.mu; outstanding sends keep this config across replacement.
+	accounting watch.Accounting
+	// stoppedRunawayFires are the delivery ids of a no-send watch's fires in
+	// chains its runaway guard has stopped, newest last
+	// (conditionFireNotificationLocked). Guarded by jm.mu.
+	stoppedRunawayFires []string
+	// createdAt is the install time of this live watch config, stamped from
+	// jm.now() in newWatchConfig and surfaced by job_list (spec §4 F2). A
+	// replacement config is a new watch, so it gets a fresh timestamp. Configs
+	// reconstructed into the detached terminal-flush set on restore are never
+	// built via newWatchConfig and so are intentionally left zero (they are not
+	// live).
+	createdAt time.Time
+}
+type watchSendDelivery struct {
+	cfg                      *watchConfig
+	key                      watchKey
+	generation               string
+	updateSeq                uint64
+	allowAfterTerminalExpiry bool
+	send                     *watch.Send
+	deliveryID               string
+	frame                    string
+	// ownMessageHops, when set, is how many of the receiving session's own
+	// messages the event descends from, and the frame leads with
+	// delivery.OwnMessageNotice.
+	ownMessageHops    int
+	visibleSessionID  string
+	watchTarget       string
+	watchedIdentity   string
+	trigger           string
+	rosterPayload     string
+	triggerProvenance *provenance.Causal
+	// rosterRevision is the revision of the roster update this delivery renders.
+	// It travels in memory with rosterPayload so pending coalescing can format
+	// the merged trigger without parsing the rendered frame; the durable
+	// WatchSendState keeps the rendered frame only.
+	rosterRevision uint64
+	// provenance is the delivery's causal chain: the triggering event's
+	// provenance extended with this watch's own (watch_id, generation) key and a
+	// chain entry naming this delivery. Persisted onto the pending WatchSendState
+	// so a downstream event this send causes is recognized as the watch's echo.
+	provenance *provenance.Causal
+	eventKind  events.EventKind
+	eventData  events.EventData
+	// hubObservation is what a hub watch observed about the watched session,
+	// rendered into the frame in place of an event payload. It is in-memory
+	// only: the durable WatchSendState keeps the rendered frame, never this.
+	hubObservation *watch.HubObservation
+	// endNotice marks the teardown frame a watch sends when it ends without ever
+	// having fired, so the durable state says what the trigger prose only implies.
+	endNotice bool
+	// self-influence classification, stamped at the observation site; fuseDepth
+	// drives the runaway fuse, the rest the gradient inform.
+	selfInfluence bool
+	gradientDepth int
+	fuseDepth     int
+	truncated     bool
+}
+
+// withSelfInfluence stamps the breaker's classification onto a built delivery.
+func (d watchSendDelivery) withSelfInfluence(c selfInfluence) watchSendDelivery {
+	d.selfInfluence, d.gradientDepth, d.fuseDepth, d.truncated = c.self, c.gradientDepth, c.fuseDepth, c.truncated
+	return d
+}
+
+type restoredWatchConfigKey struct {
+	visibleSessionID   string
+	watchID            string
+	target             string
+	sendTo             string
+	receiverSessionID  string
+	receiverDelegateID string
+	generation         string
+	sourceDelegateID   string
+	sourceGeneration   uint64
+	stableReceiver     bool
+}
+
+func watchConfigSnapshot(cfg *watchConfig) *jobstore.WatchConfigSnapshot {
+	if cfg == nil {
+		return nil
+	}
+	target := cfg.target
+	if target == watch.Caller {
+		target = "self"
+	}
+	snapshot := &jobstore.WatchConfigSnapshot{
+		Target:                   target,
+		OutputMatch:              cfg.outputMatch,
+		ProgressIntervalMS:       cfg.progressIntervalMS,
+		Events:                   append([]string(nil), cfg.events...),
+		Every:                    cfg.triggerEvery,
+		EventFilter:              watch.EventFilterSnapshot(cfg.eventFilter),
+		ReceiverSessionID:        cfg.receiverSessionID,
+		ReceiverDelegateID:       cfg.receiverDelegateID,
+		Source:                   cfg.sourcePublic,
+		SourceDelegateID:         cfg.sourceDelegateID,
+		SourceDelegateGeneration: cfg.sourceGeneration,
+		StableReceiver:           cfg.stableReceiver,
+		Note:                     cfg.note,
+		HubRef:                   cfg.hubRef,
+		HubInstance:              cfg.hubInstance,
+		HubGeneration:            cfg.hubGeneration,
+		HubCaller:                cfg.hubCaller,
+		HubCompletion:            cfg.hubCompletion,
+	}
+	// A timer keeps only the seconds it derived and which mode derived them, so
+	// the snapshot rebuilds the field the model actually named: inspect and
+	// history have to be able to say "fires once in 10 minutes" apart from
+	// "fires every 10 minutes".
+	if cfg.timer {
+		if cfg.oneShot {
+			snapshot.AfterSeconds = cfg.timerSeconds
+		} else {
+			snapshot.RepeatSeconds = cfg.timerSeconds
+		}
+	}
+	if cfg.send != nil {
+		snapshot.SendTo = cfg.send.To
+	}
+	return snapshot
+}
+
+func (jm *jobManager) appendWatchRegisteredEvent(cfg *watchConfig) error {
+	return jm.appendWatchRegistryEvents([]jobstore.Event{watchRegisteredEvent(jm, cfg)})
+}
+
+func watchRegisteredEvent(jm *jobManager, cfg *watchConfig) jobstore.Event {
+	target := cfg.target
+	if target == watch.Caller {
+		target = "self"
+	}
+	return jobstore.Event{
+		Kind:    jobstore.EventWatchRegistered,
+		TS:      jm.now(),
+		WatchID: cfg.watchID,
+		Watch: &jobstore.WatchEvent{
+			Generation:       cfg.generation,
+			OwnerSessionID:   jm.sessionID,
+			VisibleSessionID: jm.sessionID,
+			Target:           target,
+			SendTo:           watchSendTo(cfg),
+			ConfigHash:       cfg.configHash,
+			Condition:        watchConditionSummary(cfg),
+			Config:           watchConfigSnapshot(cfg),
+			Deliveries:       cfg.accounting.Deliveries(),
+		},
+	}
+}
+
+func watchClearedEvent(jm *jobManager, cfg *watchConfig, endReason string, deliveries int) jobstore.Event {
+	return jobstore.Event{
+		Kind:    jobstore.EventWatchCleared,
+		TS:      jm.now(),
+		WatchID: cfg.watchID,
+		Watch: &jobstore.WatchEvent{
+			Generation: cfg.generation,
+			EndReason:  endReason,
+			Deliveries: deliveries,
+		},
+	}
+}
+
+func (jm *jobManager) appendWatchReplacementBatch(cfg *watchConfig, targets []watchConfigTerminalSnapshot, snapshots []watchSendTerminalSnapshot) error {
+	events := watchSendTerminalEvents(snapshots)
+	events = append(events, watchRegisteredEvent(jm, cfg))
+	for _, target := range targets {
+		if target.cfg == nil || target.endReason == "" {
+			continue
+		}
+		events = append(events, watchClearedEvent(jm, target.cfg, target.endReason, target.deliveries))
+	}
+	return jm.appendWatchRegistryEvents(events)
+}
+
+func (jm *jobManager) appendWatchTeardownBatch(snapshots []watchSendTerminalSnapshot, targets []watchConfigTerminalSnapshot) error {
+	events := watchSendTerminalEvents(snapshots)
+	for _, target := range targets {
+		if target.cfg == nil || target.endReason == "" {
+			continue
+		}
+		events = append(events, watchClearedEvent(jm, target.cfg, target.endReason, target.deliveries))
+	}
+	return jm.appendWatchRegistryEvents(events)
+}
+
+func watchSendTerminalEvents(snapshots []watchSendTerminalSnapshot) []jobstore.Event {
+	var events []jobstore.Event
+	for _, snapshot := range snapshots {
+		events = append(events, snapshot.events...)
+	}
+	return events
+}
+
+func (jm *jobManager) appendWatchRegistryEvents(events []jobstore.Event) error {
+	if len(events) == 0 {
+		return nil
+	}
+	if err := jm.appendEvents(events); err != nil {
+		return err
+	}
+	jm.noteAcceptedWatchEvents(events)
+	return nil
+}
+
+// liveWatchSummaries snapshots the session's active watch configs (active
+// registry entries only; detached terminal-flush configs are drain-only residue
+// and excluded) into model-facing rows for job_list. One row per live config,
+// ordered by source for stable output. The visibility walk runs under jm.mu;
+// the formatting and ordering it feeds run outside it, so job_list's read no
+// longer holds the lock the delivery path needs for work that reads no shared
+// state.
+// watchHistoryCap bounds the recent-watch ring surfaced by job_list. Old entries
+// are trimmed; the ring is a debugging aid, not a durable audit log.
+const watchHistoryCap = 16
+
+// watchHistoryEntry is the final state of a watch that has left the active set.
+type watchHistoryEntry struct {
+	id                 string
+	source             string
+	target             string
+	condition          string
+	note               string
+	sendTo             string
+	receiverSessionID  string
+	receiverDelegateID string
+	deliveries         int
+	endReason          string
+	endedAt            time.Time
+}
+
+// recordWatchEndedLocked appends a watch's final state to the bounded history ring
+// so a watch that fired and then left the active set stays legible in job_list. It
+// is pure in-memory bookkeeping; the caller holds jm.mu.
+func (jm *jobManager) recordWatchEndedLocked(key watchKey, cfg *watchConfig, reason string) {
+	if cfg == nil {
+		return
+	}
+	jm.noteWatchActivity(cfg.receiverSessionID)
+	sendTo := key.SendTo
+	if cfg.receiverDelegateID != "" {
+		sendTo = ""
+	}
+	target := cfg.target
+	if target == watch.Caller {
+		target = "self"
+	}
+	jm.watchHistory = append(jm.watchHistory, watchHistoryEntry{
+		id:                 cfg.watchID,
+		source:             cfg.sourcePublic,
+		target:             target,
+		condition:          watchConditionSummary(cfg),
+		note:               cfg.note,
+		sendTo:             sendTo,
+		receiverSessionID:  cfg.receiverSessionID,
+		receiverDelegateID: cfg.receiverDelegateID,
+		deliveries:         cfg.accounting.Deliveries(),
+		endReason:          reason,
+		endedAt:            jm.now(),
+	})
+	if len(jm.watchHistory) > watchHistoryCap {
+		jm.watchHistory = jm.watchHistory[len(jm.watchHistory)-watchHistoryCap:]
+	}
+}
 
 // validateWatchConfig runs the target-independent validation a watch install must
 // pass — condition presence, send target, and config build — and returns the built
@@ -455,4 +928,282 @@ func newWatchConfig(a watch.Request, createdAt time.Time, slot string) (*watchCo
 		cfg.outputMatcher = jobstore.NewOutputMatcher(re)
 	}
 	return cfg, nil
+}
+
+func (jm *jobManager) clearWatchByID(watchID string) (watch.Result, error) {
+	return jm.clearWatchByIDMatching(watchID, func(cfg *watchConfig) bool {
+		return watchConfigVisibleToSession(cfg, jm.sessionID)
+	}, true)
+}
+
+func (jm *jobManager) clearWatchByIDMatching(watchID string, allow func(*watchConfig) bool, allowDurable bool) (watch.Result, error) {
+	return jm.clearWatchByIDMatchingWithReason(watchID, allow, allowDurable, "cleared")
+}
+
+// clearWatchByIDMatchingWithReason is the teardown clearWatchByIDMatching runs,
+// with the end reason recorded in the durable clear event and the history ring
+// as a parameter: a one-shot timer retires through the same sequence but is
+// recorded as "fired" rather than "cleared".
+func (jm *jobManager) clearWatchByIDMatchingWithReason(watchID string, allow func(*watchConfig) bool, allowDurable bool, endReason string) (watch.Result, error) {
+	defer jm.publishWatchActivity()
+	jm.mu.Lock()
+	key, cfg, ok := jm.watchConfigByIDLocked(watchID)
+	if ok && !allow(cfg) {
+		jm.mu.Unlock()
+		return watch.Result{WatchID: watchID, Watching: false}, nil
+	}
+	detachedCfgs, detached, hiddenDetached := jm.detachedWatchSendTerminalSnapshotsByWatchIDLocked(watchID, jobstore.EventWatchSendDropped, "watch cleared", jm.now(), allow)
+	markWatchConfigsRejectingLocked(detachedCfgs)
+	if !ok {
+		jm.mu.Unlock()
+		if hiddenDetached || !allowDurable {
+			if len(detachedCfgs) == 0 {
+				return watch.Result{WatchID: watchID, Watching: false}, nil
+			}
+		}
+		var clearEvent *jobstore.Event
+		var clearReceiver string
+		if allowDurable {
+			var err error
+			clearEvent, clearReceiver, err = jm.durableWatchClearEvent(watchID, endReason)
+			if err != nil {
+				jm.rollbackWatchConfigsRejecting(detachedCfgs)
+				return watch.Result{}, err
+			}
+		}
+		if len(detachedCfgs) == 0 && clearEvent == nil {
+			return watch.Result{WatchID: watchID, Watching: false}, nil
+		}
+		dropped := detached
+		events := watchSendTerminalEvents(dropped)
+		if clearEvent != nil {
+			events = append(events, *clearEvent)
+		}
+		if err := jm.appendWatchRegistryEvents(events); err != nil {
+			jm.rollbackWatchConfigsRejecting(detachedCfgs)
+			return watch.Result{}, err
+		}
+		if clearEvent != nil {
+			jm.noteWatchActivity(clearReceiver)
+		}
+		jm.removeWatchSendTerminalSnapshots(dropped)
+		jm.forgetDetachedWatchSendConfigsIfEmpty(detachedCfgs)
+		return watch.Result{WatchID: watchID, Watching: false}, nil
+	}
+	targets := []watchConfigTerminalSnapshot{{
+		key:        key,
+		cfg:        cfg,
+		terminal:   watchSendTerminalSnapshotsLocked(cfg, jobstore.EventWatchSendDropped, "watch cleared", jm.now()),
+		endReason:  endReason,
+		deliveries: cfg.accounting.Deliveries(),
+	}}
+	teardown := watchTeardown{targets: targets, detachedCfgs: detachedCfgs}
+	teardown.markRejectingLocked()
+	jm.mu.Unlock()
+
+	dropped := append(terminalSnapshots(targets), detached...)
+	if err := jm.appendWatchTeardownBatch(dropped, targets); err != nil {
+		teardown.rollback(jm)
+		return watch.Result{}, err
+	}
+	jm.detachWatchConfigSnapshots(targets)
+	jm.removeWatchSendTerminalSnapshots(dropped)
+	jm.forgetDetachedWatchSendConfigsIfEmpty(detachedCfgs)
+
+	return watch.Result{
+		WatchID:  watchID,
+		Source:   cfg.sourcePublic,
+		Target:   key.Target,
+		Watching: false,
+	}, nil
+}
+
+// watchConfigByIDWithFlushLocked resolves a watch config by ID, including
+// detached terminal-flush configs. Callers must hold jm.mu.
+func (jm *jobManager) watchConfigByIDWithFlushLocked(watchID string) (*watchConfig, bool) {
+	if _, cfg, ok := jm.watchConfigByIDLocked(watchID); ok {
+		return cfg, true
+	}
+	for cfg := range jm.watches.Detached() {
+		if cfg != nil && cfg.watchID == watchID {
+			return cfg, true
+		}
+	}
+	return nil, false
+}
+
+// watchReceiverIdentity looks a watch up by ID ignoring session visibility —
+// unlike hasWatchID, which returns the visibility verdict. Returns the watch's
+// receiver identity so a session holding a receiver-keyed watch it cannot see
+// can decide, from tree topology, whether it may route that watch's clear to
+// the receiver.
+func (jm *jobManager) watchReceiverIdentity(watchID string) (receiverSessionID, receiverDelegateID string, found bool) {
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	cfg, found := jm.watchConfigByIDWithFlushLocked(watchID)
+	if !found || cfg == nil {
+		return "", "", false
+	}
+	return cfg.receiverSessionID, cfg.receiverDelegateID, true
+}
+
+func (jm *jobManager) hasWatchID(watchID string) (bool, error) {
+	jm.mu.Lock()
+	if _, cfg, ok := jm.watchConfigByIDLocked(watchID); ok {
+		jm.mu.Unlock()
+		return watchConfigVisibleToSession(cfg, jm.sessionID), nil
+	}
+	for cfg := range jm.watches.Detached() {
+		if cfg != nil && cfg.watchID == watchID {
+			jm.mu.Unlock()
+			return watchConfigVisibleToSession(cfg, jm.sessionID), nil
+		}
+	}
+	jm.mu.Unlock()
+
+	watches, err := jm.store.LoadWatches()
+	if err != nil {
+		return false, err
+	}
+	w := watches[watchID]
+	return w != nil && w.Active, nil
+}
+
+func (jm *jobManager) clearReceiverWatchByID(watchID, receiverSessionID, receiverDelegateID string) (watch.Result, error) {
+	receiverSessionID = strings.TrimSpace(receiverSessionID)
+	receiverDelegateID = strings.TrimSpace(receiverDelegateID)
+	if receiverSessionID == "" {
+		return watch.Result{}, errors.New("source_not_watchable: parent watch observer session is unknown")
+	}
+
+	jm.mu.Lock()
+	_, cfg, ok := jm.watchConfigByIDLocked(watchID)
+	if !ok {
+		for terminalCfg := range jm.watches.Detached() {
+			if terminalCfg != nil && terminalCfg.watchID == watchID {
+				cfg = terminalCfg
+				ok = true
+				break
+			}
+		}
+	}
+	if !ok {
+		jm.mu.Unlock()
+		return watch.Result{WatchID: watchID, Watching: false}, nil
+	}
+	if cfg.receiverSessionID != receiverSessionID || cfg.receiverDelegateID != receiverDelegateID {
+		jm.mu.Unlock()
+		return watch.Result{WatchID: watchID, Watching: false}, nil
+	}
+	jm.mu.Unlock()
+	return jm.clearWatchByIDMatching(watchID, func(cfg *watchConfig) bool {
+		return watchConfigMatchesReceiver(cfg, receiverSessionID, receiverDelegateID)
+	}, false)
+}
+
+func (jm *jobManager) durableWatchClearEvent(watchID, endReason string) (*jobstore.Event, string, error) {
+	watches, err := jm.store.LoadWatches()
+	if err != nil {
+		return nil, "", err
+	}
+	w := watches[watchID]
+	if w == nil || !w.Active || w.Generation == "" {
+		return nil, "", nil
+	}
+	return &jobstore.Event{
+		Kind:    jobstore.EventWatchCleared,
+		TS:      jm.now(),
+		WatchID: watchID,
+		Watch: &jobstore.WatchEvent{
+			Generation: w.Generation,
+			EndReason:  endReason,
+		},
+	}, w.ReceiverSessionID, nil
+}
+
+// countWatchDeliveryLocked increments the model-facing delivery count for cfg
+// and appends this delivery's instant to its bounded timeline ring, stamped
+// from the job manager's clock. Counting and stamping happen together here so
+// the count and the ring can never diverge. The caller must hold jm.mu.
+func (jm *jobManager) countWatchDeliveryLocked(cfg *watchConfig) {
+	if cfg == nil {
+		return
+	}
+	cfg.accounting.CountDelivery()
+	jm.noteWatchActivity(cfg.receiverSessionID)
+	cfg.accounting.StampDelivery(jm.now())
+}
+
+// liveTimerCountLocked counts installed timer watches. Caller holds jm.mu.
+func (jm *jobManager) liveTimerCountLocked() int {
+	n := 0
+	for cfg := range jm.watches.Values() {
+		if cfg.timer {
+			n++
+		}
+	}
+	return n
+}
+
+// hasArmedWatch reports whether any watch on this manager could still deliver
+// a wake. The count is receiver-agnostic on purpose: the caller asks "could
+// anything here deliver a wake to a session it holds," so overcounting is safe
+// and undercounting is the only error.
+func (jm *jobManager) hasArmedWatch() bool {
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	return jm.hasArmedWatchLocked()
+}
+
+// hasArmedWatchLocked reports whether any registered watch is still armed. A
+// spent one-shot no longer fires, so only the not-yet-fired ones count. Caller
+// holds jm.mu.
+func (jm *jobManager) hasArmedWatchLocked() bool {
+	for cfg := range jm.watches.Values() {
+		if !watchOneShotHasFired(cfg) {
+			return true
+		}
+	}
+	return false
+}
+
+func (jm *jobManager) watchConfigByIDLocked(watchID string) (watchKey, *watchConfig, bool) {
+	for key, cfg := range jm.watches.All() {
+		if cfg != nil && cfg.watchID == watchID {
+			return key, cfg, true
+		}
+	}
+	return watchKey{}, nil, false
+}
+
+func (jm *jobManager) pruneWatchedTargetWatchesLocked(jobID, reason string, now time.Time) []watchConfigTerminalSnapshot {
+	var targets []watchConfigTerminalSnapshot
+	for key, cfg := range jm.watches.All() {
+		if key.Target != jobID {
+			continue
+		}
+		targets = append(targets, watchConfigTerminalSnapshot{
+			key:        key,
+			cfg:        cfg,
+			terminal:   watchSendTerminalSnapshotsLocked(cfg, jobstore.EventWatchSendDropped, reason, now),
+			deliveries: cfg.accounting.Deliveries(),
+		})
+	}
+	markWatchConfigSnapshotsRejectingLocked(targets)
+	return targets
+}
+
+func (cfg *watchConfig) initProgressStop() chan struct{} {
+	if cfg.progressIntervalMS > 0 {
+		cfg.progressStop = make(chan struct{})
+	}
+	return cfg.progressStop
+}
+
+func closeWatchConfig(cfg *watchConfig) {
+	if cfg == nil || cfg.progressStop == nil {
+		return
+	}
+	close(cfg.progressStop)
+	cfg.progressStop = nil
 }

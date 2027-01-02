@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/appwiregen"
 )
 
 // testFiles renders the Swift the conformance and recorded-frame tests
@@ -25,7 +26,7 @@ func testFiles(model *catalogModel) map[string]string {
 	b.WriteString("    switch typeName {\n")
 	names := slices.Collect(maps.Keys(model.reg.structs))
 	names = slices.AppendSeq(names, maps.Keys(model.reg.enums))
-	for t := range handwrittenTypes {
+	for t := range appwiregen.ValueDependentJSON {
 		names = append(names, model.reg.byType[t])
 	}
 	slices.Sort(names)

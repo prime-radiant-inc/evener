@@ -425,17 +425,17 @@ public struct ThreadCapabilities: Codable, Hashable, Sendable {
     /// when all of those endpoints are wired; the hub's cold projections
     /// (past reads, close and gave-up frames, and list rows) advertise the same
     /// current-daemon floor, since each input-bearing mutation re-verifies
-    /// against the live daemon. ValidateSkillInputSupport keeps skill items
+    /// against the live daemon. Skill items are
     /// rejected wherever this capability is false.
     public var skillInput: Bool
     /// CommandInput advertises canonical {type:"command", name} consumption
     /// on input-bearing mutations, with empty args and exact catalog identity.
     public var commandInput: Bool
     /// FileInput advertises support for {type:"file"} input items on the
-    /// input-bearing turn mutations. ValidateFileInputSupport keeps file items
+    /// input-bearing turn mutations. File items are
     /// rejected wherever this capability is false.
     public var fileInput: Bool
-    /// StopSubagent advertises evener/delegate/stop on a root session (S6):
+    /// StopSubagent advertises evener/delegate/stop on a root session:
     /// true while its daemon wires the stop and the session is open. Absent
     /// from an older daemon, from a session with no daemon running (it runs no
     /// subagents), and from a subagent's own thread: the stop targets the root
@@ -871,13 +871,11 @@ public struct ThreadForkParams: Codable, Hashable, Sendable {
     /// is mutually exclusive with SourceItemKey, EditedInput, DeferInput, and
     /// Label, and is only supported for local evener threads.
     public var aside: Bool
-    /// SourceItemKey names the divergence position as an item key
-    /// (transcriptindex.ItemKey): a 0-based entry ordinal into the parent
+    /// SourceItemKey names the divergence position as an item key: a
+    /// 0-based entry ordinal into the parent
     /// transcript's ENTRY list — every entry, not just the ones that opened a
-    /// turn — plus the content part that opened the item. The hub parses it
-    /// with parseSourceItemKey, which turns the ordinal into the matching
-    /// 1-based entry index and hands that straight to
-    /// agent.ForkSessionAtUserTurn. Despite embedding a turn id, the key is
+    /// turn — plus the content part that opened the item. The hub forks
+    /// at the matching 1-based entry index. Despite embedding a turn id, the key is
     /// NOT read as one for this: send ThreadItem.TranscriptKey, never Turn.ID;
     /// the entry ordinal a live turn's own id implies coincides with its
     /// transcript entry index only on a transcript replayed from disk,
@@ -1534,22 +1532,22 @@ public struct ThreadItem: Codable, Hashable, Sendable {
     public var outlineMeta: ThreadItemOutlineMeta?
     public var inFlight: Bool
     public var fetchCursor: String
-    /// OutputImages is omitzero; see the nil-vs-empty rule in output_images.go.
-    /// Images stays omitempty: nothing removes an item's input images.
+    /// OutputImages distinguishes absent from empty: absent says nothing about
+    /// the item's output images, and an empty list says they are gone. Images
+    /// has no such distinction: nothing removes an item's input images.
     public var outputImages: [OutputImage]?
     public var status: String
     /// PrevalOnly is true when Error came from a pre-dispatch rejection (an
     /// unknown tool name, or arguments that failed schema validation even
     /// after repair) rather than the tool's own execution - the call never
-    /// reached ExecuteCall. A client uses this to tell a
+    /// reached the tool. A client uses this to tell a
     /// self-corrected malformed-call bounce apart from a real execution
     /// failure or denial: same non-empty Error, different meaning. False (the
     /// default) for a real execution failure, and meaningless when Error is
     /// empty.
     public var prevalOnly: Bool
     /// StartedAt and CompletedAt are Unix epoch MILLISECONDS (nil when unset),
-    /// matching DurationMS's scale and the web reducer's epoch-ms read; stamped
-    /// by the appprojector/apptranscript producers via time.Time.UnixMilli.
+    /// matching DurationMS's scale.
     public var startedAt: Int?
     public var completedAt: Int?
     /// DurationMS is the item's real server-measured runtime in milliseconds
@@ -1561,12 +1559,10 @@ public struct ThreadItem: Codable, Hashable, Sendable {
     /// item kinds that have one:
     ///
     ///   - a shell tool call's process, promoted onto the settled
-    ///     commandExecution item from the ToolState JSON snapshot the
-    ///     projector/transcript already hold (the "exit_code" field of
-    ///     shelltool.State, agent/internal/shelltool/format.go; wire-honesty
-    ///     spec Part A);
+    ///     commandExecution item from the "exit_code" field of the tool's
+    ///     state snapshot;
     ///   - a hook's process, on a systemMessage item with EventKind
-    ///     ThreadItemEventKindHookCompleted, from events.HookEndData.ExitCode.
+    ///     ThreadItemEventKindHookCompleted.
     ///     Clients split "show every hook exit" from "show clean exits only"
     ///     on this number instead of re-parsing the "... exit N" announcement
     ///     prose, so rewording that text cannot change what a reader sees.
@@ -1581,7 +1577,7 @@ public struct ThreadItem: Codable, Hashable, Sendable {
     /// daemon/system steering.
     public var source: String
     /// SteeringKind names what a daemon-originated steering item was
-    /// (events.SteeringKind*), set at the injection site so a client labels it
+    /// (a SteeringKind value), set at the injection site so a client labels it
     /// from ground truth instead of guessing from Text's prose. Empty on
     /// non-steering items and on steering items the daemon didn't classify.
     public var steeringKind: String
@@ -1599,11 +1595,10 @@ public struct ThreadItem: Codable, Hashable, Sendable {
     /// for items that are not projected from an ASSISTANT entry.
     public var roundId: String
     /// CompletedAtEntry is, on a tool item, the entry ordinal + 1 of the
-    /// TOOL_RESULTS entry that completed it (the spec's `completedAt`
-    /// metadata; CompletedAt is the completion timestamp). 0 until results
-    /// are recorded. Key and position stay the opener's, so the item never
-    /// moves when it completes; a client drops the overlay's execution state
-    /// for the item's key once it holds a non-zero value.
+    /// TOOL_RESULTS entry that completed it (CompletedAt is the completion timestamp).
+    /// 0 until results are recorded. Key and position stay the opener's, so the
+    /// item never moves when it completes; a client drops the overlay's
+    /// execution state for the item's key once it holds a non-zero value.
     public var completedAtEntry: UInt
     /// Files are the non-inline attachments carried by a user message. They
     /// never carry raw bytes; Path names the materialized upload on the host
@@ -2828,6 +2823,7 @@ public struct ThreadReadParams: Codable, Hashable, Sendable {
     public var expectedAskBootGeneration: String
     public var offset: Int?
     public var limit: Int?
+    /// Only a hub sends windowTransfer; clients must not.
     public var windowTransfer: ThreadWindowTransfer?
 
     public init(
@@ -3772,7 +3768,7 @@ public struct ThreadStatusChangedParams: Codable, Hashable, Sendable {
     /// is otherwise snapshot-only, so after the user answers, every OTHER
     /// client keeps showing "question waiting" until its next read. The
     /// pending set clears only at a turn boundary (a resolving user turn, an
-    /// interrupted turn: agent/session_tools_ask.go), which is exactly when a
+    /// interrupted turn), which is exactly when a
     /// status change is announced, so this refreshes it when it can have moved
     /// and never polls.
     ///
@@ -3805,8 +3801,7 @@ public struct ThreadStatusChangedParams: Codable, Hashable, Sendable {
     ///
     /// A CLOSE frame is the one status a daemon does not fill in: what a thread
     /// can still be asked to do once its daemon is gone is the hub's answer, not
-    /// the departing daemon's. The hub stamps that frame as it relays it
-    /// (cmd/evener-hub/app_relay_types.go's stampStatusCapabilities), so a close
+    /// the departing daemon's. The hub stamps that frame as it relays it, so a close
     /// still arrives carrying a set — the same one the next thread/read returns.
     /// A client that read the daemon's own all-false set there would lose the
     /// follow-up composer for a session the hub would happily resume.
@@ -5605,17 +5600,15 @@ public struct Turn: Codable, Hashable, Sendable {
     public var hasEarlierItems: Bool
     public var hasLaterItems: Bool
     /// StartedAt and CompletedAt are Unix epoch MILLISECONDS (nil/0 when unset),
-    /// the same scale as DurationMS and the web reducer's epoch-ms read. The
-    /// appprojector/apptranscript producers stamp them via time.Time.UnixMilli.
+    /// the same scale as DurationMS.
     public var startedAt: Int?
     public var completedAt: Int?
     public var durationMs: Int?
     /// Usage and Cost are the turn's own (not cumulative-session) token totals
     /// and estimated dollar cost — nil/empty when not computable (no usage
     /// data for this turn, or a registry row with no cost). Populated live by
-    /// summing EventAssistantTextEnd's per-round usage across the turn
-    /// (internal/appprojector), and for ended sessions by reading the
-    /// persisted per-round schema.Turn.Usage (internal/apptranscript).
+    /// summing the usage of each round in the turn, and for ended sessions
+    /// from the usage the transcript records per round.
     public var usage: EvenerUsage?
     public var cost: String
 

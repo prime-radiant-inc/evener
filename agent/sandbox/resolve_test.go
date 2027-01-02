@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -281,49 +282,46 @@ func mustRefuse(t *testing.T, pol SandboxPolicy, host HostFacts, cwd, wantBacken
 	return ref
 }
 
-// TestResolveNamedOffNeedsNoHost: every spelling of off resolves to no policy
-// without consulting host facts.
-func TestResolveNamedOffNeedsNoHost(t *testing.T) {
-	t.Parallel()
-	for _, name := range []string{"off", " off ", "OFF", ""} {
-		rp, err := ResolveNamed(name, nil, HostFacts{}, t.TempDir(), nil)
-		if err != nil || rp != nil {
-			t.Errorf("ResolveNamed(%q) = (%v, %v), want (nil, nil)", name, rp, err)
-		}
-	}
-}
-
-func TestResolveNamedRejectsAnUnknownMode(t *testing.T) {
-	t.Parallel()
-	if rp, err := ResolveNamed("not-a-mode", nil, bwrapHost(), t.TempDir(), nil); err == nil {
-		t.Fatalf("ResolveNamed accepted an unknown mode: %+v", rp)
-	}
-}
-
-// TestResolveNamedResolvesAPersistedMode: a stored mode name resolves through the
-// same resolver as a typed policy, picking the host's backend and carrying the
-// network choice.
-func TestResolveNamedResolvesAPersistedMode(t *testing.T) {
+// TestResolveNamed verifies off spellings, unknown-mode rejection, and stored
+// mode resolution through the same resolver as typed policies.
+func TestResolveNamed(t *testing.T) {
 	t.Parallel()
 	dir := clean(t.TempDir())
-	for _, tc := range []struct {
-		name    string
-		mode    Mode
-		host    HostFacts
-		backend Backend
-	}{
-		{"restricted", ModeRestricted, darwinSeatbeltHost(), BackendSeatbelt},
-		{"read-only", ModeReadOnly, bwrapHost(), BackendBwrap},
-		{"workspace-write", ModeWorkspaceWrite, bwrapHost(), BackendBwrap},
-	} {
-		rp, err := ResolveNamed(tc.name, new(false), tc.host, dir, nil)
-		if err != nil || rp == nil {
-			t.Fatalf("ResolveNamed(%q) = (%v, %v)", tc.name, rp, err)
+	t.Run("off needs no host", func(t *testing.T) {
+		t.Parallel()
+		for _, name := range []string{"off", " off ", "OFF", ""} {
+			if rp, err := ResolveNamed(name, nil, HostFacts{}, dir, nil); err != nil || rp != nil {
+				t.Errorf("ResolveNamed(%q) = (%v, %v), want (nil, nil)", name, rp, err)
+			}
 		}
-		if rp.Mode != tc.mode || rp.Backend != tc.backend || rp.Network {
-			t.Errorf("ResolveNamed(%q) = mode %v backend %v network %v, want %v %v false", tc.name, rp.Mode, rp.Backend, rp.Network, tc.mode, tc.backend)
+	})
+	t.Run("unknown mode rejected", func(t *testing.T) {
+		t.Parallel()
+		if rp, err := ResolveNamed("not-a-mode", nil, bwrapHost(), dir, nil); err == nil {
+			t.Fatalf("ResolveNamed accepted an unknown mode: %+v", rp)
 		}
-	}
+	})
+	t.Run("persisted modes", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name    string
+			mode    Mode
+			host    HostFacts
+			backend Backend
+		}{
+			{"restricted", ModeRestricted, darwinSeatbeltHost(), BackendSeatbelt},
+			{"read-only", ModeReadOnly, bwrapHost(), BackendBwrap},
+			{"workspace-write", ModeWorkspaceWrite, bwrapHost(), BackendBwrap},
+		} {
+			rp, err := ResolveNamed(tc.name, new(false), tc.host, dir, nil)
+			if err != nil || rp == nil {
+				t.Fatalf("ResolveNamed(%q) = (%v, %v)", tc.name, rp, err)
+			}
+			if rp.Mode != tc.mode || rp.Backend != tc.backend || rp.Network {
+				t.Errorf("ResolveNamed(%q) = mode %v backend %v network %v, want %v %v false", tc.name, rp.Mode, rp.Backend, rp.Network, tc.mode, tc.backend)
+			}
+		}
+	})
 }
 
 // TestResolveRefusesARelativeHome: a home that is not absolute cannot anchor the
@@ -491,27 +489,16 @@ func TestResolveNonBwrapLinuxRefusesAllModes(t *testing.T) {
 	}
 }
 
-// TestResolveWindowsRefusesAllSandboxed: with no backend, every sandboxed mode
-// refuses (off already covered).
-func TestResolveWindowsRefusesAllSandboxed(t *testing.T) {
-	t.Parallel()
-	dir := clean(t.TempDir())
-	host := HostFacts{OS: "windows", Home: testHome}
-	for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
-		mustRefuse(t, SandboxPolicy{Mode: mode, Network: new(true)}, host, dir, "")
-	}
-}
-
-// TestResolveRefusesSandboxedModesOnAnOSWithoutBackend: an OS that has neither
-// bwrap nor Seatbelt has no way to enforce any sandboxed mode, so the resolver
-// refuses each of them. The host's home is absolute so the refusal comes from
-// the backend choice and not from the credential-denylist anchor.
+// TestResolveRefusesSandboxedModesOnAnOSWithoutBackend: an OS with neither
+// bwrap nor Seatbelt cannot enforce any sandboxed mode.
 func TestResolveRefusesSandboxedModesOnAnOSWithoutBackend(t *testing.T) {
 	t.Parallel()
 	dir := clean(t.TempDir())
-	host := HostFacts{OS: "freebsd", Home: testHome}
-	for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
-		mustRefuse(t, SandboxPolicy{Mode: mode, Network: new(true)}, host, dir, "")
+	for _, osName := range []string{"windows", "freebsd"} {
+		host := HostFacts{OS: osName, Home: testHome}
+		for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
+			mustRefuse(t, SandboxPolicy{Mode: mode, Network: new(true)}, host, dir, "")
+		}
 	}
 }
 
@@ -1731,5 +1718,211 @@ func TestLinksThroughPrivateMountFollowsDotDotPhysically(t *testing.T) {
 	}
 	if !linksThroughPrivateMount(filepath.Join(d, "front", "cache")) {
 		t.Error("a link whose target climbs out of a link into /tmp must count as passing through /tmp")
+	}
+}
+
+// FileToolCanRead answers whether the in-process file tools may read a path.
+func TestFileToolCanRead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		rp   ResolvedPolicy
+		path string
+		want bool
+	}{
+		{"unconfined allows any", ResolvedPolicy{}, "/anything/at/all.png", true},
+		{"write-blocked off allows reads", ResolvedPolicy{WriteBlocked: true, FileTool: AccessScope{Read: ReadAnywhere}}, "/state/sessions/s1/attachments/a.png", true},
+		{"restricted in root", ResolvedPolicy{Mode: ModeRestricted, FileTool: AccessScope{Read: ReadWorktreeOnly, ReadRoots: []string{"/work"}}}, "/work/file.png", true},
+		{"restricted nested", ResolvedPolicy{Mode: ModeRestricted, FileTool: AccessScope{Read: ReadWorktreeOnly, ReadRoots: []string{"/work"}}}, "/work/sub/dir/file.png", true},
+		{"restricted root itself", ResolvedPolicy{Mode: ModeRestricted, FileTool: AccessScope{Read: ReadWorktreeOnly, ReadRoots: []string{"/work"}}}, "/work", true},
+		{"restricted outside root", ResolvedPolicy{Mode: ModeRestricted, FileTool: AccessScope{Read: ReadWorktreeOnly, ReadRoots: []string{"/work"}}}, "/state/sessions/s1/attachments/file.png", false},
+		{"restricted prefix boundary", ResolvedPolicy{Mode: ModeRestricted, FileTool: AccessScope{Read: ReadWorktreeOnly, ReadRoots: []string{"/work"}}}, "/workbook/file.png", false},
+		{"restricted relative fails closed", ResolvedPolicy{Mode: ModeRestricted, FileTool: AccessScope{Read: ReadWorktreeOnly, ReadRoots: []string{"/work"}}}, "relative.png", false},
+		{"restricted extra read root", ResolvedPolicy{Mode: ModeRestricted, FileTool: AccessScope{Read: ReadWorktreeOnly, ReadRoots: []string{"/work", "/state"}}}, "/state/sessions/s1/attachments/a.png", true},
+		{"masked denies in read-anywhere", ResolvedPolicy{Mode: ModeReadOnly, FileTool: AccessScope{Read: ReadAnywhere}, MaskedPaths: []string{"/fixture-home/me/.ssh"}}, "/fixture-home/me/.ssh/id_rsa", false},
+		{"mask prefix boundary", ResolvedPolicy{Mode: ModeReadOnly, FileTool: AccessScope{Read: ReadAnywhere}, MaskedPaths: []string{"/fixture-home/me/.ssh"}}, "/fixture-home/me/.sshx/not-under-the-mask", true},
+		{"masked denies inside read root", ResolvedPolicy{Mode: ModeRestricted, FileTool: AccessScope{Read: ReadWorktreeOnly, ReadRoots: []string{"/fixture-home/me"}}, MaskedPaths: []string{"/fixture-home/me/.ssh"}}, "/fixture-home/me/.ssh/id_rsa", false},
+		{"root slash contains all", ResolvedPolicy{Mode: ModeRestricted, FileTool: AccessScope{Read: ReadWorktreeOnly, ReadRoots: []string{"/"}}}, "/x/y.png", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.rp.FileToolCanRead(tc.path); got != tc.want {
+				t.Errorf("FileToolCanRead(%q) = %v, want %v", tc.path, got, tc.want)
+			}
+		})
+	}
+}
+
+// A sandboxed session refuses to start when a writable root contains evener's
+// state: the session's state dir, the state root, or the hub state root.
+func TestResolveRefusesAWritableRootContainingEvenerState(t *testing.T) {
+	workspace := clean(t.TempDir())
+	elsewhere := clean(t.TempDir())
+	net := true
+	probed := func(env func(string) map[string]string) func(*HostFacts, string) {
+		return func(h *HostFacts, p string) {
+			h.EvenerStateRoots = probeHost(stubProbeSystem{env: env(p)}).EvenerStateRoots
+		}
+	}
+	for name, set := range map[string]func(*HostFacts, string){
+		"session state dir": func(h *HostFacts, p string) { h.SessionStateDir = p },
+		"state root":        probed(func(p string) map[string]string { return map[string]string{"XDG_STATE_HOME": filepath.Dir(p)} }),
+		"hub state root":    probed(func(p string) map[string]string { return map[string]string{"EVENER_HUB_STATE_ROOT": p} }),
+	} {
+		t.Run(name, func(t *testing.T) {
+			host := bwrapFacts(clean(t.TempDir()))
+			set(&host, filepath.Join(workspace, "state", "evener"))
+			_, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, host, workspace)
+			requirePolicyRefusal(t, err)
+
+			extra := SandboxPolicy{Mode: ModeRestricted, Network: &net, ExtraWritableRoots: []string{workspace}}
+			_, err = Resolve(extra, host, elsewhere)
+			requirePolicyRefusal(t, err)
+
+			if _, err := Resolve(SandboxPolicy{Mode: ModeReadOnly, Network: &net}, host, workspace); err != nil {
+				t.Errorf("a read-only session over evener's state was refused: %v", err)
+			}
+			set(&host, filepath.Join(elsewhere, "state"))
+			if _, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, host, workspace); err != nil {
+				t.Errorf("a workspace that does not contain evener's state was refused: %v", err)
+			}
+		})
+	}
+	t.Run("relative session state dir", func(t *testing.T) {
+		t.Chdir(workspace)
+		host := bwrapFacts(clean(t.TempDir()))
+		host.SessionStateDir = "state"
+		_, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, host, workspace)
+		requirePolicyRefusal(t, err)
+	})
+}
+
+// A state dir reached through a link is judged by where it lands, whether or not
+// it exists yet, and by the place of each link on the way.
+func TestResolveRefusesAStateDirReachedThroughALinkIntoTheWorkspace(t *testing.T) {
+	net := true
+	for name, stateDir := range map[string]func(t *testing.T, workspace, outside string) string{
+		"missing below a link to the workspace": func(t *testing.T, workspace, outside string) string {
+			symlink(t, workspace, filepath.Join(outside, "link"))
+			return filepath.Join(outside, "link", "state", "evener")
+		},
+		"a dangling link into the workspace": func(t *testing.T, workspace, outside string) string {
+			symlink(t, filepath.Join(workspace, "state"), filepath.Join(outside, "link"))
+			return filepath.Join(outside, "link")
+		},
+		"through a link kept in the workspace": func(t *testing.T, workspace, outside string) string {
+			if err := os.Mkdir(filepath.Join(outside, "state"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			symlink(t, outside, filepath.Join(workspace, "link"))
+			return filepath.Join(workspace, "link", "state")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			workspace, outside := clean(t.TempDir()), clean(t.TempDir())
+			host := bwrapFacts(clean(t.TempDir()))
+			host.SessionStateDir = stateDir(t, workspace, outside)
+			_, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, host, workspace)
+			requirePolicyRefusal(t, err)
+		})
+	}
+}
+
+// A writable root that does not exist yet is judged where creating it would put
+// it, whatever its spelling.
+func TestResolveRefusesAMissingWritableRootThatWouldHoldTheState(t *testing.T) {
+	net := true
+	for name, link := range map[string]func(t *testing.T, outside, link string) string{
+		"below a link": func(t *testing.T, outside, link string) string {
+			symlink(t, outside, link)
+			return filepath.Join(link, "root")
+		},
+		"a dangling link": func(t *testing.T, outside, link string) string {
+			symlink(t, filepath.Join(outside, "root"), link)
+			return link
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			outside := clean(t.TempDir())
+			host := bwrapFacts(clean(t.TempDir()))
+			host.SessionStateDir = filepath.Join(outside, "root", "state")
+			root := link(t, outside, filepath.Join(clean(t.TempDir()), "link"))
+			_, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net, ExtraWritableRoots: []string{root}}, host, clean(t.TempDir()))
+			requirePolicyRefusal(t, err)
+		})
+	}
+}
+
+func symlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A temp base that does not exist yet is listed where creating it would put it,
+// so Evener's per-user directory there is protected inside a writable root.
+func TestSessionScratchTreeBasesPlaceAMissingBaseWhereItLands(t *testing.T) {
+	workspace, outside := clean(t.TempDir()), clean(t.TempDir())
+	symlink(t, workspace, filepath.Join(outside, "link"))
+	bases := SessionScratchTreeBases(filepath.Join(outside, "link", "tmp"))
+	if want := filepath.Join(workspace, "tmp"); bases[0] != want {
+		t.Errorf("base = %s, want %s", bases[0], want)
+	}
+}
+
+// TestDiskSpellingReportsTheFilesystemsOwnCase pins that a directory spelled in
+// another letter case is reported as the filesystem stores it. A
+// case-insensitive volume (ext4 casefold, vfat) resolves the path while the
+// kernel reports the stored name; without this a mask or carve-out pinned to
+// the configured spelling never matches the canonical path a backend sees.
+// The test skips on a case-sensitive volume, where no path can differ.
+func TestDiskSpellingReportsTheFilesystemsOwnCase(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("letter-case spelling is implemented only for linux and darwin")
+	}
+	parent := clean(t.TempDir())
+	stored := filepath.Join(parent, "casehome")
+	if err := os.MkdirAll(stored, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	spelled := filepath.Join(parent, "CASEHOME")
+	if _, err := os.Stat(spelled); err != nil {
+		t.Skip("this volume is case-sensitive")
+	}
+	got, ok := diskSpelling(spelled)
+	if !ok {
+		t.Fatalf("diskSpelling(%q) reported no spelling", spelled)
+	}
+	if got != stored {
+		t.Errorf("diskSpelling(%q) = %q, want the stored spelling %q", spelled, got, stored)
+	}
+}
+
+// TestDiskSpellingOnACaseSensitiveVolume pins the walk's contracts that need no
+// second casing: an existing directory reports itself, while a missing,
+// relative or symlinked path reports no spelling. It runs on every Linux and
+// macOS test volume, including case-sensitive CI.
+func TestDiskSpellingOnACaseSensitiveVolume(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("letter-case spelling is implemented only for linux and darwin")
+	}
+	dir := clean(t.TempDir())
+	if got, ok := diskSpelling(dir); !ok || got != dir {
+		t.Errorf("diskSpelling(%q) = %q, %v, want itself", dir, got, ok)
+	}
+	if _, ok := diskSpelling(filepath.Join(dir, "missing")); ok {
+		t.Errorf("a missing path must report no spelling")
+	}
+	if _, ok := diskSpelling("relative/path"); ok {
+		t.Errorf("a relative path must report no spelling")
+	}
+	if err := os.Symlink(dir, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := diskSpelling(filepath.Join(dir, "link")); ok {
+		t.Errorf("a path through a symlink must report no spelling")
 	}
 }

@@ -7,8 +7,13 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/locktrace"
+	"primeradiant.com/evener/agent/internal/mcp"
+	"primeradiant.com/evener/agent/internal/memoryview"
+	"primeradiant.com/evener/agent/internal/notes"
 	"primeradiant.com/evener/agent/internal/supervision/children"
 )
 
@@ -67,21 +72,18 @@ var envelopeSamplingForbiddenLocks = []envelopeSamplingLock{
 		s.stream.mu.RLock()
 		return s.stream.mu.RUnlock
 	}},
-	{owner: "Session", field: "goalUpdateMu", hold: func(s *Session) func() {
-		s.goalUpdateMu.Lock()
-		return s.goalUpdateMu.Unlock
+	{owner: "goalRuntime", field: "mu", hold: func(s *Session) func() {
+		return s.goal.HoldLock()
 	}},
-	{owner: "Session", field: "notesUpdateMu", hold: func(s *Session) func() {
-		s.notesUpdateMu.Lock()
-		return s.notesUpdateMu.Unlock
+	{owner: "notesRuntime", field: "mu", hold: func(s *Session) func() {
+		return s.notes.HoldLock()
 	}},
 	{owner: "Session", field: "metaSaveMu", hold: func(s *Session) func() {
 		s.metaSaveMu.Lock()
 		return s.metaSaveMu.Unlock
 	}},
-	{owner: "Session", field: "memoryMu", hold: func(s *Session) func() {
-		s.memoryMu.Lock()
-		return s.memoryMu.Unlock
+	{owner: "memoryRuntime", field: "mu", hold: func(s *Session) func() {
+		return s.memory.HoldLock()
 	}},
 	{owner: "Session", field: "modelSwitchPublishMu", hold: func(s *Session) func() {
 		s.modelSwitchPublishMu.Lock()
@@ -91,13 +93,11 @@ var envelopeSamplingForbiddenLocks = []envelopeSamplingLock{
 		s.responseSideEffectsMu.Lock()
 		return s.responseSideEffectsMu.Unlock
 	}},
-	{owner: "Session", field: "queueEventsMu", hold: func(s *Session) func() {
-		s.queueEventsMu.Lock()
-		return s.queueEventsMu.Unlock
+	{owner: "admissionRuntime", field: "queueEventsMu", hold: func(s *Session) func() {
+		return s.admission.HoldQueueEventsLock()
 	}},
-	{owner: "Session", field: "queuePersistMu", hold: func(s *Session) func() {
-		s.queuePersistMu.Lock()
-		return s.queuePersistMu.Unlock
+	{owner: "admissionRuntime", field: "queuePersistMu", hold: func(s *Session) func() {
+		return s.admission.HoldQueuePersistLock()
 	}},
 	{owner: "Session", field: "clientMutationsInitMu", hold: func(s *Session) func() {
 		s.clientMutationsInitMu.Lock()
@@ -151,10 +151,6 @@ var envelopeSamplingForbiddenLocks = []envelopeSamplingLock{
 		s.laneEvidenceMu.Lock()
 		return s.laneEvidenceMu.Unlock
 	}},
-	{owner: "Session", field: "codeEscalationMu", hold: func(s *Session) func() {
-		s.codeEscalationMu.Lock()
-		return s.codeEscalationMu.Unlock
-	}},
 	{owner: "subagent", field: "mu", hold: func(s *Session) func() {
 		sub := &subagent{id: "envelope-sampling-probe", done: make(chan struct{})}
 		s.subagents.track(sub)
@@ -177,11 +173,11 @@ var envelopeSamplingPermittedLocks = map[string]string{
 		"lock is a leaf that never emits (TestSessionReadLockIsALeaf)",
 	"executionAnnouncements.mu": "the recorded listener takes only this leaf and releases it before emitting; " +
 		"sampling takes Session.mu then this leaf, so no reverse edge can cycle",
-	"Session.delegateExclusionsMu": "it guards the two name sets the delegate tool ceiling subtracts, " +
-		"and the one roster decision rendered from them, which no envelope sample reads or derives " +
+	"mcpRuntime.exclusionsMu": "it guards the tool sets the delegate tool ceiling subtracts, " +
+		"the MCP tool cache, and the roster decision rendered from them, which no envelope sample reads or derives " +
 		"from: the exclusion is applied when a ceiling is built, never while sampling an envelope. " +
 		"Every hold is a field read or write, and no I/O or channel wait happens inside one",
-	"Session.evidenceProbesMu": "it guards only the in-flight workspace-key set for MCP freshness probes, " +
+	"mcpRuntime.probesMu": "it guards only the in-flight workspace-key set for MCP freshness probes, " +
 		"which no envelope sample reads or derives from. Every hold is a map lookup, insert, or delete, " +
 		"with no I/O, emit, or channel wait inside one",
 }
@@ -264,6 +260,11 @@ func TestEverySamplingRelevantMutexIsClassified(t *testing.T) {
 		{"children.Drain", reflect.TypeFor[children.Drain]()},
 		{"eventStream", reflect.TypeFor[eventStream]()},
 		{"executionAnnouncements", reflect.TypeFor[conversation.ExecutionAnnouncements]()},
+		{"admissionRuntime", reflect.TypeFor[admission.Runtime]()},
+		{"goalRuntime", reflect.TypeFor[goal.Runtime]()},
+		{"mcpRuntime", reflect.TypeFor[mcp.Runtime]()},
+		{"memoryRuntime", reflect.TypeFor[memoryview.Runtime]()},
+		{"notesRuntime", reflect.TypeFor[notes.Runtime]()},
 		{"subagent", reflect.TypeFor[subagent]()},
 	}
 

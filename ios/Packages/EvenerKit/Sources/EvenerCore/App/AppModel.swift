@@ -162,6 +162,9 @@ public final class AppModel {
         hubs = HubsStore(credentials: dependencies.credentials, settings: dependencies.keyValues, persistence: dependencies.persistence)
         pairing = PairingFlow(hubs: hubs, http: dependencies.http)
         settings = AppSettings(persistence: dependencies.persistence)
+        hubs.flushLaunchDraft = { [weak self] id in
+            if let hub = self?.hub, hub.hub.id == id { hub.launch.flushDraft() }
+        }
         hubs.purgeSavedHistory = { [weak self, persistence = dependencies.persistence] id in
             if self?.hub?.hub.id == id { self?.replaceHub(with: nil) }
             try? persistence.remove(forKey: BoardStore.snapshotKey(for: id))
@@ -417,6 +420,8 @@ public final class AppModel {
     }
 
     private func connect(to saved: SavedHub, transition: HubTransition = .switchHub) {
+        // The replacement reads the same launch record during initialization.
+        if hub?.hub.id == saved.id { hub?.launch.flushDraft() }
         visiting.removeValue(forKey: saved.id)?.shutDown()
         guard let session = try? dependencies.connect(saved, dependencies.client) else {
             // A notification that led here has nowhere to open.
@@ -428,6 +433,7 @@ public final class AppModel {
             hub: saved, isDemo: false, session: session, persistence: dependencies.persistence,
             settings: settings, conversationCache: conversationCache,
             retryingRefusedHandshake: transition == .reconnect && hub?.reach == .hubNeedsUpdate)
+        if let hub, hub.hub.id == saved.id { scope.recoverDrafts(from: hub) }
         scope.mutations.store.canWrite = { [hubs, id = saved.id] in hubs.acceptsOutboxWrites(for: id) }
         replaceHub(with: scope, transition: transition)
     }

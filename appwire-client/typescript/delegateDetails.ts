@@ -237,7 +237,7 @@ export function delegateEndingText(delegate: DelegateEndingFields): string | und
 // vocabulary doesn't carry: the eight restore-input codes
 // (agent/delegate_runtime.go's notResumable* constants, returned by
 // missingDelegateRestoreInputReason) and worktree disposal
-// (agent/session_tools_worktree_dispose.go). The other closure codes -
+// (agent/internal/worktree/occupant.go). The other closure codes -
 // construction_failed, launch_failed, artifacts_dir_failed,
 // input_admission_failed, turn_budget_exhausted - are run-ending reasons too,
 // so delegateEndingText already has their words.

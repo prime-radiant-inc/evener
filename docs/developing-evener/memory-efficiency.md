@@ -69,7 +69,7 @@ Do not read a file or journal to answer a small question:
 - Decode headers or metadata before deciding whether the payload matters.
 - Stream line-oriented formats with a capped reader instead of `os.ReadFile`.
 - Keep offsets and lengths, and read the exact range on demand. The
-  [history sweep](../../agent/history_stub_mint.go) keeps `TurnStored` beside
+  [history sweep](../../agent/internal/contextmgr/history_stub.go) keeps `TurnStored` beside
   a `TurnBodyStub`. [Transcript hydration](../../agent/internal/transcriptview/hydration.go)
   reuses decoded payloads across model rounds in one turn. Metadata reads and
   manual compaction can reuse those payloads without retaining new ones.
@@ -83,8 +83,8 @@ Do not read a file or journal to answer a small question:
   `SelectJobs` copy only what they return; `Load` copies every job the session
   ever ran.
 - Drop payloads during the scan, not after it. A resume decodes the whole
-  transcript, and `releaseSupersededEntry`
-  ([agent/superseded_entries.go](../../agent/superseded_entries.go)) strips
+  transcript, and
+  [`conversation.ReleaseSupersededEntry`](../../agent/internal/conversation/superseded.go) strips
   each entry as soon as the scan passes the compaction that replaced it. A new
   restore step that reads an older entry's message must extend what it keeps.
 - Keep what is left in a form its own size. `transcript.Entries`

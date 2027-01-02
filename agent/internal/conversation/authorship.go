@@ -4,6 +4,29 @@ import (
 	"primeradiant.com/evener/agent/schema"
 )
 
+// TurnActor returns a copy of actor to persist on a turn, or nil for the zero
+// actor.
+func TurnActor(actor schema.SessionActor) *schema.SessionActor {
+	if actor == (schema.SessionActor{}) {
+		return nil
+	}
+	return new(actor)
+}
+
+// SetInputAuthor stamps a turn with its actor and the authorship that actor
+// carries. An agent actor records that agent session as the author; every
+// other actor records human authorship.
+func SetInputAuthor(turn *schema.Turn, actor schema.SessionActor) {
+	turn.Actor = TurnActor(actor)
+	if actor.Kind == "agent" {
+		turn.Authorship = &schema.TranscriptAuthorship{Author: schema.TranscriptAuthor{
+			Kind: schema.TranscriptAuthorAgent, SessionID: actor.AgentSessionID,
+		}}
+		return
+	}
+	turn.Authorship = HumanTranscriptAuthorship()
+}
+
 // HumanTranscriptAuthorship marks a turn the person wrote.
 func HumanTranscriptAuthorship() *schema.TranscriptAuthorship {
 	return &schema.TranscriptAuthorship{Author: schema.TranscriptAuthor{Kind: schema.TranscriptAuthorHuman}}

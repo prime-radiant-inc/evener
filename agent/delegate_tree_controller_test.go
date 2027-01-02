@@ -2,13 +2,25 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
+	"slices"
+	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"golang.org/x/tools/go/packages"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 )
 
@@ -703,4 +715,1062 @@ func cloneDelegateControllerLive(live map[string]*delegateLiveState) map[string]
 		clone[id] = &value
 	}
 	return clone
+}
+
+func TestDelegateControllerProductionIntegrationMatchesInventory(t *testing.T) {
+	t.Parallel()
+	loaded, err := packages.Load(&packages.Config{Mode: packages.LoadSyntax, Dir: "."}, ".")
+	if err != nil {
+		t.Fatalf("load agent package: %v", err)
+	}
+	if len(loaded) != 1 {
+		t.Fatalf("loaded agent packages = %d, want 1", len(loaded))
+	}
+	pkg := loaded[0]
+	if len(pkg.Errors) != 0 {
+		t.Fatalf("load agent package: %s", pkg.Errors[0])
+	}
+	production, err := delegateControllerProductionFiles(".")
+	if err != nil {
+		t.Fatalf("enumerate production files: %v", err)
+	}
+	loadedFiles := make([]string, 0, len(pkg.Syntax))
+	for _, file := range pkg.Syntax {
+		loadedFiles = append(loadedFiles, filepath.Base(pkg.Fset.Position(file.Package).Filename))
+	}
+	if omitted := delegateControllerOmittedProductionFiles(production, loadedFiles); len(omitted) != 0 {
+		t.Fatalf("packages.Load omitted top-level production files: %v", omitted)
+	}
+
+	var violations []delegateControllerDormancyViolation
+	for _, file := range pkg.Syntax {
+		violations = append(violations, delegateControllerDormancyViolations(pkg.Fset, file, pkg.TypesInfo, pkg.Types)...)
+	}
+	for _, inventoryError := range delegateControllerDormancyInventoryErrors(violations, delegateControllerDormancyExpectedInventory) {
+		t.Error(inventoryError)
+	}
+}
+
+func TestDelegateControllerDormancyGuardRejectsConstructionAndAliases(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		source string
+		symbol string
+	}{
+		{name: "constructor call", source: `package agent; func probe() { _, _ = openDelegateTreeController(delegateTreeControllerConfig{}) }`, symbol: "openDelegateTreeController"},
+		{name: "constructor alias", source: `package agent; func probe() { constructor := openDelegateTreeController; _ = constructor }`, symbol: "openDelegateTreeController"},
+		{name: "delivery call", source: `package agent; func probe() { deliverDelegatePacket() }`, symbol: "deliverDelegatePacket"},
+		{name: "controller composite", source: `package agent; func probe() { _ = delegateTreeController{} }`, symbol: "delegateTreeController"},
+		{name: "controller pointer composite", source: `package agent; func probe() { _ = &delegateTreeController{} }`, symbol: "delegateTreeController"},
+		{name: "controller new", source: `package agent; func probe() { _ = new(delegateTreeController) }`, symbol: "delegateTreeController"},
+		{name: "controller alias composite", source: `package agent; type active = delegateTreeController; func probe() { _ = active{} }`, symbol: "delegateTreeController"},
+		{name: "controller alias new", source: `package agent; type active = delegateTreeController; func probe() { _ = new(active) }`, symbol: "delegateTreeController"},
+		{name: "lifecycle call", source: `package agent; func probe(controller *delegateTreeController, reservation *delegateStartReservation) { _, _ = controller.CommitStart(reservation) }`, symbol: "CommitStart"},
+		{name: "reconcile requirements call", source: `package agent; func probe(controller *delegateTreeController) { _ = controller.ReconcileRequirements() }`, symbol: "ReconcileRequirements"},
+		{name: "stop reconcile requirements call", source: `package agent; func probe(controller *delegateTreeController, stop *delegateStopState) { _, _ = controller.stopReconcileRequirements(stop) }`, symbol: "stopReconcileRequirements"},
+		{name: "bound lifecycle alias", source: `package agent; func probe(controller *delegateTreeController) { commit := controller.CommitStart; _ = commit }`, symbol: "CommitStart"},
+		{name: "lifecycle method expression", source: `package agent; func probe() { commit := (*delegateTreeController).CommitStart; _ = commit }`, symbol: "CommitStart"},
+		{name: "bound lifecycle reference through type alias", source: `package agent; type active = delegateTreeController; func probe(controller *active) { commit := controller.CommitStart; _ = commit }`, symbol: "CommitStart"},
+		{name: "lifecycle method expression through type alias", source: `package agent; type active = delegateTreeController; func probe() { commit := (*active).CommitStart; _ = commit }`, symbol: "CommitStart"},
+		{name: "snapshot helper call", source: `package agent; func probe(controller *delegateTreeController) { controller.captureDelegateSnapshotLocked("id") }`, symbol: "captureDelegateSnapshotLocked"},
+		{name: "bound snapshot helper alias", source: `package agent; func probe(controller *delegateTreeController) { capture := controller.captureDelegateSnapshotLocked; _ = capture }`, symbol: "captureDelegateSnapshotLocked"},
+		{name: "snapshot helper method expression through type alias", source: `package agent; type active = delegateTreeController; func probe() { capture := (*active).captureDelegateSnapshotLocked; _ = capture }`, symbol: "captureDelegateSnapshotLocked"},
+		{name: "session steering call", source: `package agent; func probe(session *Session) { session.appendDelegateSteeringDurably("steer", "turn_id") }`, symbol: "appendDelegateSteeringDurably"},
+		{name: "bound session steering alias", source: `package agent; func probe(session *Session) { appendSteer := session.appendDelegateSteeringDurably; _ = appendSteer }`, symbol: "appendDelegateSteeringDurably"},
+		{name: "session steering method expression", source: `package agent; func probe() { appendSteer := (*Session).appendDelegateSteeringDurably; _ = appendSteer }`, symbol: "appendDelegateSteeringDurably"},
+		{name: "session steering method expression through type alias", source: `package agent; type child = Session; func probe() { appendSteer := (*child).appendDelegateSteeringDurably; _ = appendSteer }`, symbol: "appendDelegateSteeringDurably"},
+		{name: "session attention call", source: `package agent; func probe(session *Session) { session.resolveAttentionDurably(nil, "") }`, symbol: "resolveAttentionDurably"},
+		{name: "bound session attention alias", source: `package agent; func probe(session *Session) { resolve := session.resolveAttentionDurably; _ = resolve }`, symbol: "resolveAttentionDurably"},
+		{name: "session attention method expression", source: `package agent; func probe() { resolve := (*Session).resolveAttentionDurably; _ = resolve }`, symbol: "resolveAttentionDurably"},
+		{name: "session attention method expression through type alias", source: `package agent; type child = Session; func probe() { resolve := (*child).resolveAttentionDurably; _ = resolve }`, symbol: "resolveAttentionDurably"},
+		{name: "delivery commit call", source: `package agent; func probe(commit *delegateToolResultCommit) { commit.Complete(true) }`, symbol: "Complete"},
+		{name: "bound delivery commit alias", source: `package agent; func probe(commit *delegateToolResultCommit) { complete := commit.Complete; _ = complete }`, symbol: "Complete"},
+		{name: "delivery commit method expression", source: `package agent; func probe() { complete := (*delegateToolResultCommit).Complete; _ = complete }`, symbol: "Complete"},
+		{name: "delivery commit method expression through type alias", source: `package agent; type deliveryCommit = delegateToolResultCommit; func probe() { complete := (*deliveryCommit).Complete; _ = complete }`, symbol: "Complete"},
+		{name: "unrelated lifecycle call", source: `package agent; type unrelated struct{}; func (*unrelated) CommitStart() {}; func probe(other *unrelated) { other.CommitStart() }`},
+		{name: "unrelated bound lifecycle reference", source: `package agent; type unrelated struct{}; func (*unrelated) CommitStart() {}; func probe(other *unrelated) { commit := other.CommitStart; _ = commit }`},
+		{name: "unrelated lifecycle method expression", source: `package agent; type unrelated struct{}; func (*unrelated) CommitStart() {}; func probe() { commit := (*unrelated).CommitStart; _ = commit }`},
+		{name: "unrelated session steering call", source: `package agent; type unrelated struct{}; func (*unrelated) appendDelegateSteeringDurably(string) {}; func probe(other *unrelated) { other.appendDelegateSteeringDurably("steer") }`},
+		{name: "unrelated session steering method expression", source: `package agent; type unrelated struct{}; func (*unrelated) appendDelegateSteeringDurably(string) {}; func probe() { appendSteer := (*unrelated).appendDelegateSteeringDurably; _ = appendSteer }`},
+		{name: "unrelated delivery commit call", source: `package agent; type unrelated struct{}; func (*unrelated) Complete(bool) {}; func probe(other *unrelated) { other.Complete(true) }`},
+		{name: "unrelated delivery commit method expression", source: `package agent; type unrelated struct{}; func (*unrelated) Complete(bool) {}; func probe() { complete := (*unrelated).Complete; _ = complete }`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			files, file, info, pkg := typeCheckDelegateControllerDormancyFixture(t, test.name+".go", test.source)
+			violations := delegateControllerDormancyViolations(files, file, info, pkg)
+			if test.symbol == "" {
+				if len(violations) != 0 {
+					t.Fatalf("violations = %#v, want unrelated lifecycle method ignored", violations)
+				}
+				return
+			}
+			if len(violations) != 1 || violations[0].symbol != test.symbol {
+				t.Fatalf("violations = %#v, want one semantic reference to %s", violations, test.symbol)
+			}
+		})
+	}
+}
+
+func TestDelegateControllerDormancyGuardRejectsOmittedProductionFile(t *testing.T) {
+	t.Parallel()
+	production := []string{"active.go", "inactive_windows.go"}
+	loaded := []string{"active.go"}
+	if got, want := delegateControllerOmittedProductionFiles(production, loaded), []string{"inactive_windows.go"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("omitted production files = %#v, want %#v", got, want)
+	}
+}
+
+func TestDelegateControllerDormancyGuardRejectsExtraSameFunctionReference(t *testing.T) {
+	t.Parallel()
+	files, file, info, pkg := typeCheckDelegateControllerDormancyFixture(t, "delegate_tree_steer.go", `package agent
+func probe(session *Session) {
+	session.appendDelegateSteeringDurably("first", "turn_first")
+	session.appendDelegateSteeringDurably("second", "turn_second")
+}`)
+	violations := delegateControllerDormancyViolations(files, file, info, pkg)
+	expected := map[delegateControllerDormancyInventoryKey]int{
+		{filename: "delegate_tree_steer.go", function: "probe", kind: "session steering method", symbol: "appendDelegateSteeringDurably"}: 1,
+	}
+	if errors := delegateControllerDormancyInventoryErrors(violations, expected); len(errors) == 0 {
+		t.Fatalf("extra same-function reference was accepted: violations=%#v", violations)
+	}
+}
+
+var delegateControllerLifecycleMethods = map[string]bool{
+	"ReserveCreate":                       true,
+	"ReserveStart":                        true,
+	"ReserveAttention":                    true,
+	"RegisterInlineWaiter":                true,
+	"waitForDelegateInline":               true,
+	"AbortStart":                          true,
+	"CommitStart":                         true,
+	"AttachRuntime":                       true,
+	"beginIdleRuntimeInstallation":        true,
+	"BeginStartInput":                     true,
+	"CompleteStartInput":                  true,
+	"FailCommittedStart":                  true,
+	"FailCommittedRestart":                true,
+	"Steer":                               true,
+	"PostUpdate":                          true,
+	"BeginSteerPersistence":               true,
+	"CompleteSteerPersistence":            true,
+	"AbortSteerPersistence":               true,
+	"BeginModelRequest":                   true,
+	"CompleteModelRequest":                true,
+	"AbortModelRequest":                   true,
+	"BeginTool":                           true,
+	"BeginRunFinalization":                true,
+	"CompleteSettlement":                  true,
+	"AttentionResolutionsForFinalization": true,
+	"RequireFinalizationRecovery":         true,
+	"ReportFinalizationQuiesced":          true,
+	"FinishGeneration":                    true,
+	"BeginDelivery":                       true,
+	"CompleteDelivery":                    true,
+	"ReplayDeliveries":                    true,
+	"BeginShellWork":                      true,
+	"CommitShellWork":                     true,
+	"AbortShellWork":                      true,
+	"ReportShellFinished":                 true,
+	"StopSubtree":                         true,
+	"CloseResumability":                   true,
+	"Close":                               true,
+	"ReconcileRequirements":               true,
+	"stopReconcileRequirements":           true,
+	"Reconcile":                           true,
+	"ReportAttentionResolved":             true,
+	"ReportAttentionConsumed":             true,
+	"ReportAttentionStabilized":           true,
+	"captureDelegateSnapshotLocked":       true,
+	"Snapshot":                            true,
+}
+
+var delegateControllerDormancyExpectedInventory = map[delegateControllerDormancyInventoryKey]int{
+	{filename: "delegate_create.go", function: "(delegateRuntime).create", kind: "lifecycle method", symbol: "ReserveCreate"}:                                                          1,
+	{filename: "delegate_create.go", function: "(delegateRuntime).create", kind: "lifecycle method", symbol: "RegisterInlineWaiter"}:                                                   1,
+	{filename: "delegate_create.go", function: "(delegateRuntime).create", kind: "lifecycle method", symbol: "AbortStart"}:                                                             2,
+	{filename: "delegate_create.go", function: "(delegateRuntime).create", kind: "lifecycle method", symbol: "CommitStart"}:                                                            1,
+	{filename: "delegate_create.go", function: "(delegateRuntime).create", kind: "lifecycle method", symbol: "AttachRuntime"}:                                                          1,
+	{filename: "delegate_create.go", function: "(delegateRuntime).create", kind: "lifecycle method", symbol: "BeginStartInput"}:                                                        1,
+	{filename: "delegate_create.go", function: "(delegateRuntime).create", kind: "lifecycle method", symbol: "CompleteStartInput"}:                                                     2,
+	{filename: "delegate_create.go", function: "(delegateRuntime).failCommittedStart", kind: "lifecycle method", symbol: "FailCommittedStart"}:                                         1,
+	{filename: "delegate_create.go", function: "(delegateRuntime).failAdoptedStart", kind: "lifecycle method", symbol: "FailCommittedStart"}:                                           1,
+	{filename: "delegate_send.go", function: "(delegateRuntime).failStableSendStartAfterDispatch", kind: "lifecycle method", symbol: "FailCommittedRestart"}:                           1,
+	{filename: "delegate_send.go", function: "(delegateRuntime).send", kind: "lifecycle method", symbol: "Steer"}:                                                                      1,
+	{filename: "delegate_send.go", function: "(*Session).reserveStartAfterFinalization", kind: "lifecycle method", symbol: "ReserveStart"}:                                             2,
+	{filename: "delegate_send.go", function: "(delegateRuntime).send", kind: "lifecycle method", symbol: "RegisterInlineWaiter"}:                                                       1,
+	{filename: "delegate_send.go", function: "(delegateRuntime).send", kind: "lifecycle method", symbol: "AbortStart"}:                                                                 1,
+	{filename: "delegate_send.go", function: "(delegateRuntime).send", kind: "lifecycle method", symbol: "CommitStart"}:                                                                1,
+	{filename: "delegate_send.go", function: "(delegateRuntime).send", kind: "lifecycle method", symbol: "AttachRuntime"}:                                                              2,
+	{filename: "delegate_send.go", function: "(delegateRuntime).send", kind: "lifecycle method", symbol: "BeginStartInput"}:                                                            1,
+	{filename: "delegate_send.go", function: "(delegateRuntime).send", kind: "lifecycle method", symbol: "CompleteStartInput"}:                                                         2,
+	{filename: "delegate_send.go", function: "(delegateRuntime).waitInline", kind: "lifecycle method", symbol: "waitForDelegateInline"}:                                                1,
+	{filename: "delegate_inline.go", function: "(*sessionCodeAgentHost).Wait", kind: "lifecycle method", symbol: "waitForDelegateInline"}:                                              1,
+	{filename: "delegate_inline.go", function: "(*sessionCodeAgentHost).Wait", kind: "delivery commit method", symbol: "Complete"}:                                                     1,
+	{filename: "delegate_inline.go", function: "abortResolutionCommits", kind: "delivery commit method", symbol: "Complete"}:                                                           2,
+	{filename: "delegate_attention_drive.go", function: "(*Session).driveDelegateAttention", kind: "lifecycle method", symbol: "ReserveAttention"}:                                     1,
+	{filename: "delegate_attention_drive.go", function: "(*Session).driveDelegateAttention", kind: "lifecycle method", symbol: "CommitStart"}:                                          1,
+	{filename: "delegate_attention_drive.go", function: "(*Session).driveDelegateAttention", kind: "lifecycle method", symbol: "AbortStart"}:                                           1,
+	{filename: "delegate_attention_drive.go", function: "(*Session).reconstructDelegateAttentionRuntime", kind: "lifecycle method", symbol: "beginIdleRuntimeInstallation"}:            1,
+	{filename: "delegate_attention_drive.go", function: "(*Session).reconstructDelegateAttentionRuntime", kind: "lifecycle method", symbol: "AttachRuntime"}:                           1,
+	{filename: "delegate_owed_bootstrap.go", function: "(*Session).admitOwedDelegateAttentionStart", kind: "lifecycle method", symbol: "CommitStart"}:                                  1,
+	{filename: "delegate_owed_bootstrap.go", function: "(*Session).failOwedDelegateAttentionStart", kind: "lifecycle method", symbol: "FailCommittedRestart"}:                          1,
+	{filename: "delegate_bootstrap.go", function: "(*Session).bootstrapDelegateResources", kind: "dormant function", symbol: "openDelegateTreeController"}:                             1,
+	{filename: "delegate_bootstrap.go", function: "reconcileDelegateResourcesForBootstrap", kind: "lifecycle method", symbol: "ReconcileRequirements"}:                                 1,
+	{filename: "delegate_bootstrap.go", function: "reconcileDelegateResourcesForBootstrap", kind: "lifecycle method", symbol: "Reconcile"}:                                             1,
+	{filename: "session_tools_communicate.go", function: "(*Session).postDelegateUpdate", kind: "lifecycle method", symbol: "PostUpdate"}:                                              1,
+	{filename: "delegate_bootstrap.go", function: "(*Session).bootstrapDelegateResources", kind: "lifecycle method", symbol: "ReplayDeliveries"}:                                       1,
+	{filename: "delegate_tree_controller.go", function: "openDelegateTreeController", kind: "composite literal", symbol: "delegateTreeController"}:                                     1,
+	{filename: "delegate_tree_steer.go", function: "(*delegateTreeController).Steer", kind: "session steering method", symbol: "appendDelegateSteeringDurably"}:                        1,
+	{filename: "delegate_tree_steer.go", function: "(*delegateTreeController).Steer", kind: "lifecycle method", symbol: "BeginSteerPersistence"}:                                       1,
+	{filename: "delegate_tree_steer.go", function: "(*delegateTreeController).Steer", kind: "lifecycle method", symbol: "CompleteSteerPersistence"}:                                    1,
+	{filename: "delegate_tree_steer.go", function: "(*delegateTreeController).Steer", kind: "lifecycle method", symbol: "AbortSteerPersistence"}:                                       1,
+	{filename: "session_model_call.go", function: "(*Session).prepareModelRequestWithError", kind: "lifecycle method", symbol: "BeginModelRequest"}:                                    1,
+	{filename: "session_model_call.go", function: "(*Session).prepareModelRequestWithError", kind: "lifecycle method", symbol: "CompleteModelRequest"}:                                 1,
+	{filename: "session_model_call.go", function: "(*Session).prepareModelRequestWithError", kind: "lifecycle method", symbol: "AbortModelRequest"}:                                    2,
+	{filename: "session_tools_delegate.go", function: "delegateSendTool", kind: "delivery commit method", symbol: "Complete"}:                                                          1,
+	{filename: "session_tools.go", function: "abortDelegateToolCallDeliveryCommits", kind: "delivery commit method", symbol: "Complete"}:                                               1,
+	{filename: "session_tools.go", function: "(*Session).abortDelegateDeliveryCommits", kind: "delivery commit method", symbol: "Complete"}:                                            1,
+	{filename: "session_tools.go", function: "(*Session).abortQueuedDelegateDeliveryCommitsFor", kind: "delivery commit method", symbol: "Complete"}:                                   1,
+	{filename: "session_tools.go", function: "(*Session).queueDelegateDeliveryCommit", kind: "delivery commit method", symbol: "Complete"}:                                             1,
+	{filename: "session_tools.go", function: "(*Session).admitToolExecution", kind: "lifecycle method", symbol: "BeginTool"}:                                                           1,
+	{filename: "subagents.go", function: "(*subagent).settleRunBeforeFinalize", kind: "lifecycle method", symbol: "BeginRunFinalization"}:                                              1,
+	{filename: "subagents.go", function: "(*subagent).settleRunBeforeFinalize", kind: "lifecycle method", symbol: "CompleteSettlement"}:                                                1,
+	{filename: "subagents.go", function: "(*subagent).settleRunBeforeFinalize", kind: "lifecycle method", symbol: "AttentionResolutionsForFinalization"}:                               1,
+	{filename: "subagents.go", function: "(*subagent).settleRun", kind: "lifecycle method", symbol: "FinishGeneration"}:                                                                1,
+	{filename: "delegate_send.go", function: "(*Session).releaseFinishedGeneration", kind: "lifecycle method", symbol: "ReportFinalizationQuiesced"}:                                   1,
+	{filename: "delegate_delivery.go", function: "prepareColdDelegateDeliveryReplay", kind: "dormant function", symbol: "deliverDelegatePacket"}:                                       1,
+	{filename: "delegate_delivery.go", function: "deliverColdDelegatePacket", kind: "dormant function", symbol: "deliverDelegatePacket"}:                                               2,
+	{filename: "delegate_delivery.go", function: "(*Session).deliverDelegatedPlan", kind: "dormant function", symbol: "deliverDelegatePacket"}:                                         1,
+	{filename: "delegate_delivery.go", function: "(*Session).executeDelegateMutationPlans", kind: "lifecycle method", symbol: "RequireFinalizationRecovery"}:                           1,
+	{filename: "delegate_delivery.go", function: "(*Session).requeueReplayableDelegateDeliveries", kind: "lifecycle method", symbol: "ReplayDeliveries"}:                               1,
+	{filename: "delegate_delivery.go", function: "(*Session).acceptDelegateDeliveryPlan", kind: "dormant function", symbol: "deliverDelegatePacket"}:                                   1,
+	{filename: "delegate_delivery.go", function: "(*Session).flushPendingDelegateDeliveries", kind: "dormant function", symbol: "deliverDelegatePacket"}:                               1,
+	{filename: "delegate_delivery.go", function: "deliverDelegatePacket", kind: "lifecycle method", symbol: "BeginDelivery"}:                                                           1,
+	{filename: "delegate_delivery.go", function: "deliverDelegatePacket", kind: "lifecycle method", symbol: "CompleteDelivery"}:                                                        6,
+	{filename: "delegate_delivery.go", function: "(*delegateToolResultCommit).Complete", kind: "lifecycle method", symbol: "CompleteDelivery"}:                                         1,
+	{filename: "delegate_delivery.go", function: "completeDelegateDeliveryCommits", kind: "delivery commit method", symbol: "Complete"}:                                                1,
+	{filename: "delegate_tree_restore.go", function: "(*delegateTreeController).executeDelegateAttentionCleanup", kind: "lifecycle method", symbol: "ReportAttentionResolved"}:         1,
+	{filename: "delegate_tree_restore.go", function: "(*delegateTreeController).executeDelegateAttentionCleanup", kind: "lifecycle method", symbol: "ReportAttentionConsumed"}:         1,
+	{filename: "delegate_tree_restore.go", function: "(*delegateTreeController).executeDelegateAttentionCleanup", kind: "lifecycle method", symbol: "ReportAttentionStabilized"}:       1,
+	{filename: "delegate_tree_controller.go", function: "(*delegateTreeController).shellAdmission", kind: "lifecycle method", symbol: "BeginShellWork"}:                                1,
+	{filename: "delegate_tree_controller.go", function: "(*delegateTreeController).shellAdmission", kind: "lifecycle method", symbol: "CommitShellWork"}:                               1,
+	{filename: "delegate_tree_controller.go", function: "(*delegateTreeController).shellAdmission", kind: "lifecycle method", symbol: "AbortShellWork"}:                                1,
+	{filename: "delegate_tree_controller.go", function: "(*delegateTreeController).shellAdmission", kind: "lifecycle method", symbol: "ReportShellFinished"}:                           1,
+	{filename: "jobs_activity.go", function: "loadLiveActivityBase", kind: "lifecycle method", symbol: "Snapshot"}:                                                                     1,
+	{filename: "session_attention.go", function: "(*Session).resolveAttentionDurably", kind: "session attention method", symbol: "resolveAttentionDurablyForGeneration"}:               1,
+	{filename: "session_attention.go", function: "(*Session).finishRootDelegateAttentionTurn", kind: "session attention method", symbol: "resolveAttentionDurably"}:                    1,
+	{filename: "session_events.go", function: "(*Session).SetDescendantEventFunc", kind: "lifecycle method", symbol: "Snapshot"}:                                                       1,
+	{filename: "session_tools_job_list.go", function: "delegateRowsForSession", kind: "lifecycle method", symbol: "Snapshot"}:                                                          1,
+	{filename: "delegate_tree_controller.go", function: "(*delegateTreeController).capturedPlanLocked", kind: "lifecycle method", symbol: "captureDelegateSnapshotLocked"}:             1,
+	{filename: "delegate_tree_controller.go", function: "(*delegateTreeController).captureDelegateSnapshotsLocked", kind: "lifecycle method", symbol: "captureDelegateSnapshotLocked"}: 1,
+	{filename: "delegate_tree_controller.go", function: "(*delegateTreeController).sessionSubtreeStatuses", kind: "lifecycle method", symbol: "captureDelegateSnapshotLocked"}:         1,
+	{filename: "session_tools_hub_job_stop.go", function: "(*Session).StopOwnedDelegateForManager", kind: "lifecycle method", symbol: "captureDelegateSnapshotLocked"}:                 1,
+	{filename: "delegate_tree_stop.go", function: "(*delegateTreeController).drainStopAbandonable", kind: "lifecycle method", symbol: "stopReconcileRequirements"}:                     1,
+	{filename: "delegate_tree_stop.go", function: "(*delegateTreeController).drainStopAbandonable", kind: "lifecycle method", symbol: "Reconcile"}:                                     1,
+}
+
+type delegateControllerDormancyViolation struct {
+	function string
+	kind     string
+	symbol   string
+	position token.Position
+}
+
+type delegateControllerDormancyInventoryKey struct {
+	filename string
+	function string
+	kind     string
+	symbol   string
+}
+
+func delegateControllerOmittedProductionFiles(production, loaded []string) []string {
+	loadedSet := make(map[string]bool, len(loaded))
+	for _, filename := range loaded {
+		loadedSet[filename] = true
+	}
+	omitted := make([]string, 0)
+	for _, filename := range production {
+		if !loadedSet[filename] {
+			omitted = append(omitted, filename)
+		}
+	}
+	slices.Sort(omitted)
+	return omitted
+}
+
+func delegateControllerDormancyInventoryErrors(violations []delegateControllerDormancyViolation, expected map[delegateControllerDormancyInventoryKey]int) []string {
+	actual := make(map[delegateControllerDormancyInventoryKey]int)
+	positions := make(map[delegateControllerDormancyInventoryKey][]token.Position)
+	for _, violation := range violations {
+		key := delegateControllerDormancyInventoryKey{
+			filename: filepath.Base(violation.position.Filename),
+			function: violation.function,
+			kind:     violation.kind,
+			symbol:   violation.symbol,
+		}
+		actual[key]++
+		positions[key] = append(positions[key], violation.position)
+	}
+	keys := make(map[delegateControllerDormancyInventoryKey]bool, len(actual)+len(expected))
+	for key := range actual {
+		keys[key] = true
+	}
+	for key := range expected {
+		keys[key] = true
+	}
+	ordered := make([]delegateControllerDormancyInventoryKey, 0, len(keys))
+	for key := range keys {
+		ordered = append(ordered, key)
+	}
+	sort.Slice(ordered, func(i, j int) bool {
+		left, right := ordered[i], ordered[j]
+		return fmt.Sprintf("%s\x00%s\x00%s\x00%s", left.filename, left.function, left.kind, left.symbol) <
+			fmt.Sprintf("%s\x00%s\x00%s\x00%s", right.filename, right.function, right.kind, right.symbol)
+	})
+	var inventoryErrors []string
+	for _, key := range ordered {
+		if actual[key] == expected[key] {
+			continue
+		}
+		inventoryErrors = append(inventoryErrors, fmt.Sprintf(
+			"dormant delegate reference inventory %s %s %s %s count=%d want=%d positions=%v",
+			key.filename, key.function, key.kind, key.symbol, actual[key], expected[key], positions[key],
+		))
+	}
+	return inventoryErrors
+}
+
+func delegateControllerProductionFiles(directory string) ([]string, error) {
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return nil, err
+	}
+	production := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		production = append(production, name)
+	}
+	slices.Sort(production)
+	return production, nil
+}
+
+func delegateControllerDormancyViolations(files *token.FileSet, file *ast.File, info *types.Info, pkg *types.Package) []delegateControllerDormancyViolation {
+	controller := types.Unalias(pkg.Scope().Lookup("delegateTreeController").Type())
+	session := types.Unalias(pkg.Scope().Lookup("Session").Type())
+	deliveryCommit := types.Unalias(pkg.Scope().Lookup("delegateToolResultCommit").Type())
+	constructor := pkg.Scope().Lookup("openDelegateTreeController")
+	delivery := pkg.Scope().Lookup("deliverDelegatePacket")
+	var violations []delegateControllerDormancyViolation
+	appendViolation := func(position token.Pos, kind, symbol string) {
+		violations = append(violations, delegateControllerDormancyViolation{
+			function: delegateControllerEnclosingFunction(file, position, info),
+			kind:     kind,
+			symbol:   symbol,
+			position: files.Position(position),
+		})
+	}
+	ast.Inspect(file, func(node ast.Node) bool {
+		switch typed := node.(type) {
+		case *ast.Ident:
+			if object := info.Uses[typed]; object == constructor || object == delivery {
+				appendViolation(typed.Pos(), "dormant function", typed.Name)
+			}
+		case *ast.SelectorExpr:
+			selection := info.Selections[typed]
+			switch {
+			case selection != nil && delegateControllerLifecycleMethods[typed.Sel.Name] && delegateControllerMethodHasReceiver(selection.Obj(), controller):
+				appendViolation(typed.Pos(), "lifecycle method", typed.Sel.Name)
+			case selection != nil && typed.Sel.Name == "appendDelegateSteeringDurably" && delegateControllerMethodHasReceiver(selection.Obj(), session):
+				appendViolation(typed.Pos(), "session steering method", typed.Sel.Name)
+			case selection != nil && (typed.Sel.Name == "resolveAttentionDurably" || typed.Sel.Name == "resolveAttentionDurablyForGeneration") && delegateControllerMethodHasReceiver(selection.Obj(), session):
+				appendViolation(typed.Pos(), "session attention method", typed.Sel.Name)
+			case selection != nil && typed.Sel.Name == "Complete" && delegateControllerMethodHasReceiver(selection.Obj(), deliveryCommit):
+				appendViolation(typed.Pos(), "delivery commit method", typed.Sel.Name)
+			}
+		case *ast.CompositeLit:
+			if isDelegateControllerType(info.TypeOf(typed), controller) {
+				appendViolation(typed.Pos(), "composite literal", "delegateTreeController")
+			}
+		case *ast.CallExpr:
+			identifier, isIdentifier := typed.Fun.(*ast.Ident)
+			builtin, isBuiltin := info.Uses[identifier].(*types.Builtin)
+			if isIdentifier && isBuiltin && builtin.Name() == "new" && len(typed.Args) == 1 && isDelegateControllerType(info.TypeOf(typed.Args[0]), controller) {
+				appendViolation(typed.Pos(), "new expression", "delegateTreeController")
+			}
+		}
+		return true
+	})
+	return violations
+}
+
+func delegateControllerEnclosingFunction(file *ast.File, position token.Pos, info *types.Info) string {
+	for _, declaration := range file.Decls {
+		function, ok := declaration.(*ast.FuncDecl)
+		if !ok || position < function.Pos() || position > function.End() {
+			continue
+		}
+		object, ok := info.Defs[function.Name].(*types.Func)
+		if !ok {
+			return function.Name.Name
+		}
+		signature, ok := object.Type().(*types.Signature)
+		if !ok || signature.Recv() == nil {
+			return object.Name()
+		}
+		receiver := types.Unalias(signature.Recv().Type())
+		pointer := false
+		if typed, ok := receiver.(*types.Pointer); ok {
+			pointer = true
+			receiver = types.Unalias(typed.Elem())
+		}
+		named, ok := receiver.(*types.Named)
+		if !ok {
+			return object.FullName()
+		}
+		if pointer {
+			return "(*" + named.Obj().Name() + ")." + object.Name()
+		}
+		return "(" + named.Obj().Name() + ")." + object.Name()
+	}
+	return "<package>"
+}
+
+func delegateControllerMethodHasReceiver(object types.Object, controller types.Type) bool {
+	method, ok := object.(*types.Func)
+	if !ok {
+		return false
+	}
+	signature, ok := method.Type().(*types.Signature)
+	return ok && signature.Recv() != nil && isDelegateControllerType(signature.Recv().Type(), controller)
+}
+
+func isDelegateControllerType(candidate, controller types.Type) bool {
+	if candidate == nil || controller == nil {
+		return false
+	}
+	candidate = types.Unalias(candidate)
+	if pointer, ok := candidate.(*types.Pointer); ok {
+		candidate = types.Unalias(pointer.Elem())
+	}
+	return types.Identical(candidate, controller)
+}
+
+func typeCheckDelegateControllerDormancyFixture(t *testing.T, filename, source string) (*token.FileSet, *ast.File, *types.Info, *types.Package) {
+	t.Helper()
+	files := token.NewFileSet()
+	prelude, err := parser.ParseFile(files, "delegate_controller_prelude.go", `package agent
+type delegateTreeController struct{}
+type delegateTreeControllerConfig struct{}
+type delegateStartReservation struct{}
+type delegateStartCommit struct{}
+type delegateStopState struct{}
+type delegateReconcileRequirements struct{}
+type Session struct{}
+type delegateToolResultCommit struct{}
+func openDelegateTreeController(delegateTreeControllerConfig) (*delegateTreeController, error) { return nil, nil }
+func deliverDelegatePacket() {}
+func (*delegateTreeController) CommitStart(*delegateStartReservation) (delegateStartCommit, error) { return delegateStartCommit{}, nil }
+func (*delegateTreeController) captureDelegateSnapshotLocked(string) {}
+func (*delegateTreeController) ReconcileRequirements() delegateReconcileRequirements { return delegateReconcileRequirements{} }
+func (*delegateTreeController) stopReconcileRequirements(*delegateStopState) (delegateReconcileRequirements, bool) { return delegateReconcileRequirements{}, true }
+func (*Session) appendDelegateSteeringDurably(string, string) {}
+func (*Session) resolveAttentionDurably([]string, string) {}
+func (*delegateToolResultCommit) Complete(bool) {}
+`, 0)
+	if err != nil {
+		t.Fatalf("parse fixture prelude: %v", err)
+	}
+	file, err := parser.ParseFile(files, filename, source, 0)
+	if err != nil {
+		t.Fatalf("parse source: %v", err)
+	}
+	info := &types.Info{
+		Types:      make(map[ast.Expr]types.TypeAndValue),
+		Defs:       make(map[*ast.Ident]types.Object),
+		Uses:       make(map[*ast.Ident]types.Object),
+		Selections: make(map[*ast.SelectorExpr]*types.Selection),
+	}
+	pkg, err := (&types.Config{}).Check("primeradiant.com/evener/agent/dormancyfixture", files, []*ast.File{prelude, file}, info)
+	if err != nil {
+		t.Fatalf("type-check source: %v", err)
+	}
+	return files, file, info, pkg
+}
+
+// assertChildrenIndexMatchesDurable fails unless the controller's maintained
+// children index equals a fresh derivation from its durable state: the index
+// is a pure function of the journal, so any divergence is a maintenance gap.
+func assertChildrenIndexMatchesDurable(t *testing.T, c *delegateTreeController) {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	want := deriveDelegateChildrenIndex(c.durable)
+	if !reflect.DeepEqual(c.delegateChildren, want) {
+		t.Fatalf("children index diverged from the durable state:\n got %v\nwant %v", c.delegateChildren, want)
+	}
+}
+
+// TestDelegateChildrenIndex_TracksDurableMutations drives the controller's
+// real mutation paths and asserts the children index never diverges from the
+// durable state: creation inserts edges, and no other event kind may
+// disturb them.
+func TestDelegateChildrenIndex_TracksDurableMutations(t *testing.T) {
+	c, _ := newDelegateControllerTestHarness(t, 8, 4)
+	assertChildrenIndexMatchesDurable(t, c)
+
+	seedDelegateControllerIdle(t, c, "dlg_root", "")
+	assertChildrenIndexMatchesDurable(t, c)
+	seedDelegateControllerRunning(t, c, "dlg_mid", "dlg_root")
+	assertChildrenIndexMatchesDurable(t, c)
+	seedDelegateReclaimRuntime(t, c, "dlg_leaf", "dlg_mid", time.Unix(10, 0).UTC(), true, true)
+	assertChildrenIndexMatchesDurable(t, c)
+	seedDelegateReclaimRuntime(t, c, "dlg_leaf2", "dlg_mid", time.Unix(20, 0).UTC(), false, false)
+	assertChildrenIndexMatchesDurable(t, c)
+	seedDelegateControllerRunning(t, c, "dlg_root2", "")
+	assertChildrenIndexMatchesDurable(t, c)
+
+	// A resumability close appends a different event kind; the index must be
+	// untouched but still consistent.
+	if _, err := c.CloseResumability(rootDelegateActor("root-session"), "dlg_root", "index-consistency"); err != nil {
+		t.Fatalf("CloseResumability: %v", err)
+	}
+	assertChildrenIndexMatchesDurable(t, c)
+}
+
+// fixedPointSubtreeMembers is the pre-index membership algorithm, kept as the
+// reference the children-index walk must agree with: one full durable scan
+// per tree level until the member set stops growing.
+func fixedPointSubtreeMembers(c *delegateTreeController, targetID string) map[string]struct{} {
+	members := map[string]struct{}{targetID: {}}
+	changed := true
+	for changed {
+		changed = false
+		for id, aggregate := range c.durable {
+			if aggregate == nil {
+				continue
+			}
+			if _, included := members[id]; included {
+				continue
+			}
+			if _, parentIncluded := members[aggregate.Descriptor.ParentDelegateID]; parentIncluded {
+				members[id] = struct{}{}
+				changed = true
+			}
+		}
+	}
+	return members
+}
+
+func assertSubtreeMembersMatchReference(t *testing.T, c *delegateTreeController, targetID string) {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	want := fixedPointSubtreeMembers(c, targetID)
+	got := c.subtreeMembersLocked(targetID)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("subtreeMembers(%s) = %v, want the fixed-point closure %v", targetID, got, want)
+	}
+}
+
+// TestDelegateChildrenIndex_SubtreeMembersAgreeWithFixedPoint pins the
+// index-driven membership walk against the scan-based reference across the
+// seeded tree shapes: fan-out, chains, and a running delegate mid-tree.
+func TestDelegateChildrenIndex_SubtreeMembersAgreeWithFixedPoint(t *testing.T) {
+	c, _ := newDelegateControllerTestHarness(t, 8, 4)
+	seedDelegateControllerRunning(t, c, "dlg_root", "")
+	endedAt := time.Unix(10, 0).UTC()
+	seedDelegateReclaimRuntime(t, c, "dlg_fan0", "dlg_root", endedAt, true, true)
+	seedDelegateReclaimRuntime(t, c, "dlg_fan1", "dlg_root", endedAt, true, true)
+	seedDelegateReclaimRuntime(t, c, "dlg_link0", "dlg_root", endedAt, true, true)
+	seedDelegateReclaimRuntime(t, c, "dlg_link1", "dlg_link0", endedAt, true, true)
+	seedDelegateReclaimRuntime(t, c, "dlg_link2", "dlg_link1", endedAt, true, true)
+	seedDelegateControllerRunning(t, c, "dlg_mid", "dlg_root")
+	seedDelegateReclaimRuntime(t, c, "dlg_leaf", "dlg_mid", endedAt, true, true)
+	for _, target := range []string{"dlg_root", "dlg_fan0", "dlg_fan1", "dlg_link0", "dlg_link1", "dlg_link2", "dlg_mid", "dlg_leaf"} {
+		assertSubtreeMembersMatchReference(t, c, target)
+	}
+}
+
+// TestDelegateChildrenIndex_HandlesCorruptJournals covers the state only a
+// cold restore of a corrupt journal can build: a parent loop and a nil
+// record. The constructor's derive is the only production path that sees
+// such a durable state, and membership must stay cycle-safe and agree with
+// the reference on it.
+func TestDelegateChildrenIndex_HandlesCorruptJournals(t *testing.T) {
+	c, _ := newDelegateControllerTestHarness(t, 8, 4)
+	c.mu.Lock()
+	c.durable = delegatestore.State{
+		"dlg_a":    {Descriptor: delegatestore.Descriptor{ParentDelegateID: "dlg_b"}},
+		"dlg_b":    {Descriptor: delegatestore.Descriptor{ParentDelegateID: "dlg_a"}},
+		"dlg_c":    {Descriptor: delegatestore.Descriptor{ParentDelegateID: "dlg_a"}},
+		"dlg_nil":  nil,
+		"dlg_root": {Descriptor: delegatestore.Descriptor{}},
+	}
+	c.delegateChildren = deriveDelegateChildrenIndex(c.durable)
+	c.mu.Unlock()
+	for _, target := range []string{"dlg_a", "dlg_b", "dlg_c", "dlg_nil", "dlg_root"} {
+		assertSubtreeMembersMatchReference(t, c, target)
+	}
+	// Root-level delegates contribute no edge even when their records exist.
+	c.mu.Lock()
+	if _, rooted := c.delegateChildren[""]; rooted {
+		c.mu.Unlock()
+		t.Fatalf("children index keyed a root edge: %v", c.delegateChildren[""])
+	}
+	c.mu.Unlock()
+}
+
+// ---------------------------------------------------------------------------
+// delegateDepthLocked
+// ---------------------------------------------------------------------------
+
+func TestDelegateDepthLockedEmpty(t *testing.T) {
+	t.Parallel()
+	c := &delegateTreeController{durable: map[string]*delegatestore.Aggregate{}}
+	if c.delegateDepthLocked("dlg_missing") != 0 {
+		t.Fatalf("expected 0 for missing delegate")
+	}
+}
+
+func TestDelegateDepthLockedRoot(t *testing.T) {
+	t.Parallel()
+	c := &delegateTreeController{
+		durable: map[string]*delegatestore.Aggregate{
+			"dlg_1": {Descriptor: delegatestore.Descriptor{ParentDelegateID: ""}},
+		},
+	}
+	if c.delegateDepthLocked("dlg_1") != 1 {
+		t.Fatalf("expected 1 for root delegate")
+	}
+}
+
+func TestDelegateDepthLockedNested(t *testing.T) {
+	t.Parallel()
+	c := &delegateTreeController{
+		durable: map[string]*delegatestore.Aggregate{
+			"dlg_1": {Descriptor: delegatestore.Descriptor{ParentDelegateID: ""}},
+			"dlg_2": {Descriptor: delegatestore.Descriptor{ParentDelegateID: "dlg_1"}},
+			"dlg_3": {Descriptor: delegatestore.Descriptor{ParentDelegateID: "dlg_2"}},
+		},
+	}
+	if c.delegateDepthLocked("dlg_3") != 3 {
+		t.Fatalf("expected 3 for depth-3 delegate")
+	}
+}
+
+func TestDelegateDepthLockedNilAggregate(t *testing.T) {
+	t.Parallel()
+	c := &delegateTreeController{
+		durable: map[string]*delegatestore.Aggregate{
+			"dlg_1": nil,
+		},
+	}
+	if c.delegateDepthLocked("dlg_1") != 0 {
+		t.Fatalf("expected 0 for nil aggregate")
+	}
+}
+
+// TestDelegateDepthLocked covers delegateDepthLocked for nested and
+// non-existent delegates.
+func TestDelegateDepthLocked(t *testing.T) {
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// Root delegate has depth 1.
+	if got := c.delegateDepthLocked("dlg_target"); got != 1 {
+		t.Fatalf("delegateDepthLocked(root) = %d, want 1", got)
+	}
+	// Non-existent delegate has depth 0.
+	if got := c.delegateDepthLocked("nonexistent"); got != 0 {
+		t.Fatalf("delegateDepthLocked(nonexistent) = %d, want 0", got)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// subtreeMembersLocked
+// ---------------------------------------------------------------------------
+
+func TestSubtreeMembersLockedSingle(t *testing.T) {
+	t.Parallel()
+	c := &delegateTreeController{
+		durable: map[string]*delegatestore.Aggregate{},
+	}
+	members := c.subtreeMembersLocked("dlg_1")
+	if len(members) != 1 || members["dlg_1"] != struct{}{} {
+		t.Fatalf("expected just target, got %v", members)
+	}
+}
+
+func TestSubtreeMembersLockedWithChildren(t *testing.T) {
+	t.Parallel()
+	c := &delegateTreeController{
+		durable: map[string]*delegatestore.Aggregate{
+			"dlg_1": {Descriptor: delegatestore.Descriptor{ParentDelegateID: ""}},
+			"dlg_2": {Descriptor: delegatestore.Descriptor{ParentDelegateID: "dlg_1"}},
+			"dlg_3": {Descriptor: delegatestore.Descriptor{ParentDelegateID: "dlg_1"}},
+			"dlg_4": {Descriptor: delegatestore.Descriptor{ParentDelegateID: "dlg_2"}},
+		},
+	}
+	// Hand-seeded durable state must derive its children index the way the
+	// constructor does for a folded journal.
+	c.delegateChildren = deriveDelegateChildrenIndex(c.durable)
+	members := c.subtreeMembersLocked("dlg_1")
+	if len(members) != 4 {
+		t.Fatalf("expected 4 members, got %d: %v", len(members), members)
+	}
+}
+
+func TestSubtreeMembersLockedNilAggregates(t *testing.T) {
+	t.Parallel()
+	c := &delegateTreeController{
+		durable: map[string]*delegatestore.Aggregate{
+			"dlg_1":   {Descriptor: delegatestore.Descriptor{ParentDelegateID: ""}},
+			"dlg_nil": nil,
+		},
+	}
+	// Hand-seeded durable state must derive its children index the way the
+	// constructor does for a folded journal.
+	c.delegateChildren = deriveDelegateChildrenIndex(c.durable)
+	members := c.subtreeMembersLocked("dlg_1")
+	if len(members) != 1 {
+		t.Fatalf("expected 1 member, got %d", len(members))
+	}
+}
+
+// ---------------------------------------------------------------------------
+// memberIDsLeafFirstLocked
+// ---------------------------------------------------------------------------
+
+func TestMemberIDsLeafFirstLockedEmpty(t *testing.T) {
+	t.Parallel()
+	c := &delegateTreeController{durable: map[string]*delegatestore.Aggregate{}}
+	ids := c.memberIDsLeafFirstLocked(map[string]struct{}{})
+	if len(ids) != 0 {
+		t.Fatalf("expected 0 ids")
+	}
+}
+
+func TestMemberIDsLeafFirstLockedSorted(t *testing.T) {
+	t.Parallel()
+	c := &delegateTreeController{
+		durable: map[string]*delegatestore.Aggregate{
+			"dlg_1": {Descriptor: delegatestore.Descriptor{ParentDelegateID: ""}},
+			"dlg_2": {Descriptor: delegatestore.Descriptor{ParentDelegateID: "dlg_1"}},
+		},
+	}
+	ids := c.memberIDsLeafFirstLocked(map[string]struct{}{"dlg_1": {}, "dlg_2": {}})
+	if len(ids) != 2 {
+		t.Fatalf("expected 2 ids, got %d", len(ids))
+	}
+	// dlg_2 (depth 2) should come before dlg_1 (depth 1)
+	if ids[0] != "dlg_2" {
+		t.Fatalf("expected dlg_2 first (deeper), got %q", ids[0])
+	}
+}
+
+// TestBeginShellWork_Closing covers the closing=true path (lines 22-23).
+func TestBeginShellWork_Closing(t *testing.T) {
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+	c.mu.Lock()
+	c.closing = true
+	c.mu.Unlock()
+	_, err := c.BeginShellWork(delegateLease{delegateID: "dlg_target", generation: 1})
+	if !errors.Is(err, errDelegateTargetBusy) {
+		t.Fatalf("expected errDelegateTargetBusy, got %v", err)
+	}
+}
+
+// TestBeginShellWork_StaleLease covers the admitLeaseLocked error path
+// (lines 25-26) when the lease doesn't match a running delegate.
+func TestBeginShellWork_StaleLease(t *testing.T) {
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+	// Use wrong generation.
+	_, err := c.BeginShellWork(delegateLease{delegateID: "dlg_target", generation: 99})
+	if err == nil {
+		t.Fatal("expected error for stale lease")
+	}
+}
+
+func newControllerWithShellWork(t *testing.T) (*delegateTreeController, delegateWorkToken) {
+	t.Helper()
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+	lease := delegateLease{delegateID: "dlg_target", generation: 1}
+	token, err := c.BeginShellWork(lease)
+	if err != nil {
+		t.Fatalf("BeginShellWork: %v", err)
+	}
+	return c, token
+}
+
+func TestDelegateControllerShellReceiptHoldsStopOpen(t *testing.T) {
+	c, token := newControllerWithShellWork(t)
+	result, _, _, err := c.StopSubtree(rootDelegateActor("root-session"), "dlg_target")
+	if err != nil {
+		t.Fatalf("StopSubtree: %v", err)
+	}
+	if _, err := c.Reconcile(emptyDelegateReconcileEvidence(c)); err != nil {
+		t.Fatalf("Reconcile with receipt: %v", err)
+	}
+	select {
+	case <-result.done:
+		t.Fatal("stop completed while a shell receipt was pending")
+	default:
+	}
+	if err := c.AbortShellWork(token); err != nil {
+		t.Fatalf("AbortShellWork: %v", err)
+	}
+}
+
+// TestCommitShellWork_StaleLease_NilWork covers the stale-lease path when
+// the work token doesn't exist (lines 38-40).
+func TestCommitShellWork_StaleLease_NilWork(t *testing.T) {
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+	// Token doesn't exist.
+	_, err := c.CommitShellWork(delegateWorkToken{processID: 999}, "job1", func() {})
+	if !errors.Is(err, errDelegateStaleLease) {
+		t.Fatalf("expected errDelegateStaleLease, got %v", err)
+	}
+}
+
+// TestCommitShellWork_StaleLease_EmptyJobID covers the stale-lease path when
+// the shellJobID is empty (lines 38-40).
+func TestCommitShellWork_StaleLease_EmptyJobID(t *testing.T) {
+	c, token := newControllerWithShellWork(t)
+	_, err := c.CommitShellWork(token, "", func() {})
+	if !errors.Is(err, errDelegateStaleLease) {
+		t.Fatalf("expected errDelegateStaleLease for empty jobID, got %v", err)
+	}
+}
+
+// TestCommitShellWork_StaleLease_NilCancel covers the stale-lease path when
+// cancel is nil (lines 38-40).
+func TestCommitShellWork_StaleLease_NilCancel(t *testing.T) {
+	c, token := newControllerWithShellWork(t)
+	_, err := c.CommitShellWork(token, "job1", nil)
+	if !errors.Is(err, errDelegateStaleLease) {
+		t.Fatalf("expected errDelegateStaleLease for nil cancel, got %v", err)
+	}
+}
+
+// TestCommitShellWork_ClosingNotStopCovered covers the closing path where
+// closing=true but the delegate is not covered by any stop (lines 42-49).
+func TestCommitShellWork_ClosingNotStopCovered(t *testing.T) {
+	c, token := newControllerWithShellWork(t)
+	c.mu.Lock()
+	c.closing = true
+	c.mu.Unlock()
+	cancelNow, err := c.CommitShellWork(token, "job1", func() {})
+	if err != nil {
+		t.Fatalf("CommitShellWork: %v", err)
+	}
+	if !cancelNow {
+		t.Fatal("expected cancelNow=true when closing")
+	}
+}
+
+// TestCommitShellWork_AlreadyCommitted covers the double-commit path
+// (lines 38-40).
+func TestCommitShellWork_AlreadyCommitted(t *testing.T) {
+	c, token := newControllerWithShellWork(t)
+	cancel := context.CancelFunc(func() {})
+	if _, err := c.CommitShellWork(token, "job1", cancel); err != nil {
+		t.Fatalf("first CommitShellWork: %v", err)
+	}
+	_, err := c.CommitShellWork(token, "job1", cancel)
+	if !errors.Is(err, errDelegateStaleLease) {
+		t.Fatalf("expected errDelegateStaleLease for double commit, got %v", err)
+	}
+}
+
+func TestDelegateControllerCommitShellWorkAfterStopCancelsImmediately(t *testing.T) {
+	c, token := newControllerWithShellWork(t)
+	result, _, _, err := c.StopSubtree(rootDelegateActor("root-session"), "dlg_target")
+	if err != nil {
+		t.Fatalf("StopSubtree: %v", err)
+	}
+	cancelled := false
+	cancelNow, err := c.CommitShellWork(token, "job-shell", func() { cancelled = true })
+	if err != nil {
+		t.Fatalf("CommitShellWork: %v", err)
+	}
+	if !cancelNow {
+		t.Fatal("CommitShellWork after stop did not request immediate cancellation")
+	}
+	if cancelled {
+		t.Fatal("CommitShellWork invoked process cancellation while holding controller ownership")
+	}
+	if _, err := c.FinishGeneration(delegateLease{delegateID: "dlg_target", generation: 1}, delegateFinish{}); err != nil {
+		t.Fatalf("FinishGeneration: %v", err)
+	}
+	if _, err := c.ReportShellFinished(token, "job-other"); !errors.Is(err, errDelegateStaleLease) {
+		t.Fatalf("wrong shell finish error = %v, want stale lease", err)
+	}
+	if _, err := c.Reconcile(emptyDelegateReconcileEvidence(c)); err != nil {
+		t.Fatalf("Reconcile before exact shell finish: %v", err)
+	}
+	select {
+	case <-result.done:
+		t.Fatal("stop completed before exact shell finish")
+	default:
+	}
+	if _, err := c.ReportShellFinished(token, "job-shell"); err != nil {
+		t.Fatalf("ReportShellFinished exact: %v", err)
+	}
+	if _, err := c.Reconcile(emptyDelegateReconcileEvidence(c)); err != nil {
+		t.Fatalf("Reconcile after exact shell finish: %v", err)
+	}
+	select {
+	case <-result.done:
+	default:
+		t.Fatal("stop remained pending after exact shell finish")
+	}
+}
+
+func TestDelegateControllerShellFinishRequiresTokenAndJobID(t *testing.T) {
+	c, token := newControllerWithShellWork(t)
+	if cancelNow, err := c.CommitShellWork(token, "job-shell", context.CancelFunc(func() {})); err != nil || cancelNow {
+		t.Fatalf("CommitShellWork = cancel:%t err:%v", cancelNow, err)
+	}
+	for name, forged := range map[string]struct {
+		token delegateWorkToken
+		jobID string
+	}{
+		"token": {token: delegateWorkToken{processID: token.processID + 1}, jobID: "job-shell"},
+		"job":   {token: token, jobID: "job-other"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := c.ReportShellFinished(forged.token, forged.jobID); !errors.Is(err, errDelegateStaleLease) {
+				t.Fatalf("ReportShellFinished error = %v, want stale lease", err)
+			}
+		})
+	}
+	if _, err := c.ReportShellFinished(token, "job-shell"); err != nil {
+		t.Fatalf("ReportShellFinished exact: %v", err)
+	}
+}
+
+func TestDelegateControllerUnrelatedShellCommitDoesNotJoinStop(t *testing.T) {
+	c, _ := newDelegateControllerTestHarness(t, 2, 1)
+	seedDelegateControllerIdle(t, c, "dlg_stopping", "")
+	seedDelegateControllerRunning(t, c, "dlg_running", "")
+	token, err := c.BeginShellWork(delegateLease{delegateID: "dlg_running", generation: 1})
+	if err != nil {
+		t.Fatalf("BeginShellWork: %v", err)
+	}
+	result, _, _, err := c.StopSubtree(rootDelegateActor("root-session"), "dlg_stopping")
+	if err != nil {
+		t.Fatalf("StopSubtree: %v", err)
+	}
+	if cancelNow, err := c.CommitShellWork(token, "job-unrelated", func() {}); err != nil || cancelNow {
+		t.Fatalf("CommitShellWork outside stop = cancel:%t err:%v", cancelNow, err)
+	}
+	if _, err := c.Reconcile(emptyDelegateReconcileEvidence(c)); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	select {
+	case <-result.done:
+	default:
+		t.Fatal("unrelated shell work blocked stop completion")
+	}
+}
+
+func TestDelegateControllerClosingShellOutsideCurrentStopJoinsLaterRoot(t *testing.T) {
+	c, _ := newDelegateControllerTestHarness(t, 2, 1)
+	seedDelegateControllerIdle(t, c, "dlg_stopping", "")
+	seedDelegateControllerRunning(t, c, "dlg_running", "")
+	token, err := c.BeginShellWork(delegateLease{delegateID: "dlg_running", generation: 1})
+	if err != nil {
+		t.Fatalf("BeginShellWork: %v", err)
+	}
+	seedDelegateControllerDelivery(t, c, "dlg_stopping")
+	deliveryPlan := c.ReplayDeliveries()[0]
+	deliveryToken, admitted, err := c.BeginDelivery(deliveryPlan)
+	if err != nil || !admitted {
+		t.Fatalf("BeginDelivery = admitted:%t err:%v", admitted, err)
+	}
+	if _, _, _, err := c.StopSubtree(rootDelegateActor("root-session"), "dlg_stopping"); err != nil {
+		t.Fatalf("StopSubtree: %v", err)
+	}
+
+	cancelCount := 0
+	var cancellationErr error
+	lease := delegateLease{delegateID: "dlg_running", generation: 1}
+	shellCancel := func() {
+		cancelCount++
+		if cancelCount != 2 {
+			return
+		}
+		_, reportErr := c.ReportShellFinished(token, "job-later-root")
+		cancellationErr = errors.Join(cancellationErr, reportErr)
+	}
+	finishRan := false
+	c.live["dlg_running"].binding.cancel = func() {
+		if finishRan {
+			return
+		}
+		finishRan = true
+		_, finishErr := c.FinishGeneration(lease, delegateFinish{})
+		cancellationErr = errors.Join(cancellationErr, finishErr)
+	}
+	ctx := newDelegateStopWaitBarrierContext()
+	closeResult := make(chan error, 1)
+	go func() { closeResult <- c.Close(ctx) }()
+	<-ctx.entered
+	cancelNow, err := c.CommitShellWork(token, "job-later-root", shellCancel)
+	if err != nil || !cancelNow {
+		t.Fatalf("CommitShellWork while closing = cancel:%t err:%v", cancelNow, err)
+	}
+	shellCancel()
+	if _, err := c.CompleteDelivery(deliveryToken, false); err != nil {
+		t.Fatalf("CompleteDelivery current stop: %v", err)
+	}
+	ctx.cancel()
+	if err := <-closeResult; err != nil {
+		t.Fatalf("Close before later root cancellation = %v", err)
+	}
+	if cancellationErr != nil {
+		t.Fatalf("later root cleanup: %v", cancellationErr)
+	}
+	if cancelCount != 2 || !finishRan || len(c.work) != 0 {
+		t.Fatalf("later root drain cancelCount=%d finish=%t work=%#v", cancelCount, finishRan, c.work)
+	}
+}
+
+// TestAbortShellWork_NotFound covers the stale-lease path in AbortShellWork
+// (lines 65-67) when the work token doesn't exist.
+func TestAbortShellWork_NotFound(t *testing.T) {
+	c, _ := newControllerWithRunningDelegate(t, "dlg_target")
+	err := c.AbortShellWork(delegateWorkToken{processID: 999})
+	if !errors.Is(err, errDelegateStaleLease) {
+		t.Fatalf("expected errDelegateStaleLease, got %v", err)
+	}
+}
+
+// TestAbortShellWork_AlreadyCommitted covers the committed path in
+// AbortShellWork (lines 65-67).
+func TestAbortShellWork_AlreadyCommitted(t *testing.T) {
+	c, token := newControllerWithShellWork(t)
+	if _, err := c.CommitShellWork(token, "job1", func() {}); err != nil {
+		t.Fatalf("CommitShellWork: %v", err)
+	}
+	err := c.AbortShellWork(token)
+	if !errors.Is(err, errDelegateStaleLease) {
+		t.Fatalf("expected errDelegateStaleLease, got %v", err)
+	}
+}
+
+func TestDelegateControllerAbortShellReceiptReleasesOnce(t *testing.T) {
+	c, token := newControllerWithShellWork(t)
+	if err := c.AbortShellWork(token); err != nil {
+		t.Fatalf("AbortShellWork: %v", err)
+	}
+	if err := c.AbortShellWork(token); !errors.Is(err, errDelegateStaleLease) {
+		t.Fatalf("second AbortShellWork error = %v, want stale lease", err)
+	}
 }

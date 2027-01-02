@@ -5,18 +5,36 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision/job"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
+)
+
+// Production drain idle-backoff schedule. The supervisor owns the real
+// cadence; these literals keep the integration journeys pinned to it so a
+// schedule change fails here instead of moving the expectations with it.
+const (
+	drainBackoffFullRatePasses = 16
+	drainBackoffSlowEvery      = 4
+	drainBackoffDeepAfter      = 48
+	drainBackoffDeepEvery      = 20
 )
 
 // outstandingWorkReasons names every signal treeHasOutstandingWork consults that
@@ -1017,5 +1035,1262 @@ func TestDrainJobTreeRechecksUndrivenAttentionBeforeReturningQuiescent(t *testin
 	}
 	if !committed {
 		t.Fatal("the drain gate interval was never exercised")
+	}
+}
+
+// addDrainChild registers a live direct child session under root.
+func addDrainChild(t *testing.T, root *Session) *Session {
+	t.Helper()
+	child := newSession(t)
+	root.subagents.mu.Lock()
+	root.subagents.children.Track(child.ID(), &subagent{id: child.ID(), sess: child})
+	root.subagents.mu.Unlock()
+	return child
+}
+
+// stopGateChild records that root's delegate for child was stopped by its
+// parent, which is what makes the drain treat child as stop-gated.
+func stopGateChild(t *testing.T, root, child *Session) {
+	t.Helper()
+	const delegateID = "dlg_drain_stop_gate"
+	started := agenttest.ClockStart().Add(-time.Second)
+	descriptor := stableToolDescriptor(root, delegateID, "")
+	descriptor.ChildSessionID = child.ID()
+	lease := delegateLease{delegateID: delegateID, generation: 1}
+	packet := delegateStoppedTerminalPacket()
+	root.delegateController.mu.Lock()
+	defer root.delegateController.mu.Unlock()
+	if _, err := root.delegateController.appendLocked(
+		delegatestore.Event{Kind: delegatestore.EventDelegateCreated, DelegateID: delegateID, Created: &delegatestore.DelegateCreated{Descriptor: descriptor}},
+		delegateControllerRunStartedEvent(delegateID, lease.generation, delegatestore.TriggerInitial, started),
+		delegatestore.Event{Kind: delegatestore.EventDelegateSubtreeStopRequested, DelegateID: delegateID, SubtreeStopRequested: &delegatestore.SubtreeStopRequested{TargetDelegateID: delegateID}},
+		delegateRunFinishedEvent(lease, delegatestore.OutcomeStopped, delegatestore.DispositionTerminalError, "stopped_by_parent", agenttest.ClockStart(), delegateDeliveryID(delegateID, lease.generation), &packet),
+	); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// neverProcess fails the test if the drain runs a notification turn.
+func neverProcess(t *testing.T) func(context.Context, string, []ImageAttachment, EntryKind) (string, error) {
+	return func(context.Context, string, []ImageAttachment, EntryKind) (string, error) {
+		t.Error("drain ran a notification turn")
+		return "", nil
+	}
+}
+
+// Notifying the drain twice before it looks leaves a single queued wake, and a
+// notify after it was consumed queues a new one.
+func TestDrainWakeCoalescesNotifications(t *testing.T) {
+	t.Parallel()
+	wake, notify := newDrainWake()
+	notify()
+	notify()
+	if !takeDrainWake(wake) {
+		t.Fatal("notify queued no wake")
+	}
+	if takeDrainWake(wake) {
+		t.Fatal("two notifies queued two wakes")
+	}
+	notify()
+	if !takeDrainWake(wake) {
+		t.Fatal("notify after the wake was consumed queued no wake")
+	}
+}
+
+// waitDrainWake says which rail released it, so the drain can carry a consumed
+// wake forward, and surfaces cancellation.
+func TestWaitDrainWakeReportsWhatReleasedTheWait(t *testing.T) {
+	t.Parallel()
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	queuedWake := func() chan struct{} {
+		wake := make(chan struct{}, 1)
+		wake <- struct{}{}
+		return wake
+	}
+	queuedRecheck := func() chan time.Time {
+		recheck := make(chan time.Time, 1)
+		recheck <- agenttest.ClockStart()
+		return recheck
+	}
+	for _, tc := range []struct {
+		name      string
+		ctx       context.Context
+		wake      chan struct{}
+		recheck   chan time.Time
+		wantWoke  bool
+		wantError error
+	}{
+		{name: "wake", ctx: context.Background(), wake: queuedWake(), recheck: make(chan time.Time), wantWoke: true},
+		{name: "recheck", ctx: context.Background(), wake: make(chan struct{}), recheck: queuedRecheck()},
+		{name: "cancelled", ctx: cancelled, wake: make(chan struct{}), recheck: make(chan time.Time), wantError: context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			woke, err := waitDrainWake(tc.ctx, tc.wake, tc.recheck)
+			if woke != tc.wantWoke || !errors.Is(err, tc.wantError) {
+				t.Fatalf("waitDrainWake = (%v, %v), want (%v, %v)", woke, err, tc.wantWoke, tc.wantError)
+			}
+		})
+	}
+}
+
+// A child whose job store cannot be read is reported as an error, not as
+// having no outstanding work.
+func TestDrainTreeHasOutstandingWorkReturnsChildStoreFault(t *testing.T) {
+	t.Parallel()
+	root := newSession(t)
+	child := addDrainChild(t, root)
+	if err := child.jobManager.closeStoreOnly(); err != nil {
+		t.Fatal(err)
+	}
+
+	outstanding, err := root.treeHasOutstandingWork()
+	if outstanding || !errors.Is(err, jobstore.ErrStoreClosed) {
+		t.Fatalf("treeHasOutstandingWork = (%v, %v), want (false, ErrStoreClosed)", outstanding, err)
+	}
+}
+
+// The drain neither returns quiescent nor spins when its own job store cannot
+// be read: it ends with the store's error, with or without the real kick.
+func TestDrainJobTreeReturnsStoreFault(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		drain func(*testing.T, *Session) (string, error)
+	}{
+		{name: "outstanding_scan", drain: func(t *testing.T, s *Session) (string, error) {
+			return s.drainJobTreeWith(context.Background(), make(chan time.Time), func(context.Context) error { return nil }, neverProcess(t))
+		}},
+		{name: "default_kick", drain: func(_ *testing.T, s *Session) (string, error) {
+			return s.drainJobTreeWith(context.Background(), make(chan time.Time), s.kickDriveTree, s.ProcessInputKind)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSession(t)
+			if err := s.jobManager.closeStoreOnly(); err != nil {
+				t.Fatal(err)
+			}
+			result, err := tc.drain(t, s)
+			if result != "" || !errors.Is(err, jobstore.ErrStoreClosed) {
+				t.Fatalf("drain = (%q, %v), want (empty, ErrStoreClosed)", result, err)
+			}
+		})
+	}
+}
+
+// A kick failure ends the drain with that failure before any notification turn.
+func TestDrainJobTreeReturnsKickFault(t *testing.T) {
+	t.Parallel()
+	want := errors.New("kick fault")
+	s := newSession(t)
+	result, err := s.drainJobTreeWith(context.Background(), make(chan time.Time), func(context.Context) error { return want }, neverProcess(t))
+	if result != "" || !errors.Is(err, want) {
+		t.Fatalf("drain = (%q, %v), want (empty, the kick fault)", result, err)
+	}
+}
+
+// A failed notification turn ends the drain with that failure.
+func TestDrainJobTreeReturnsNotificationTurnFault(t *testing.T) {
+	t.Parallel()
+	want := errors.New("turn fault")
+	s := newSession(t)
+	s.enqueueJobNotification(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, Status: delivery.JobNotificationEventWatch})
+	turns := 0
+	result, err := s.drainJobTreeWith(context.Background(), make(chan time.Time), func(context.Context) error { return nil },
+		func(context.Context, string, []ImageAttachment, EntryKind) (string, error) {
+			turns++
+			return "", want
+		})
+	if result != "" || !errors.Is(err, want) || turns != 1 {
+		t.Fatalf("drain = (%q, %v) after %d turns, want (empty, the turn fault) after 1", result, err, turns)
+	}
+}
+
+// The kick reaches this session and every live child, and a failure at either
+// level is returned.
+func TestDrainKickDriveTreeVisitsEveryLevelAndReturnsItsFaults(t *testing.T) {
+	t.Parallel()
+	want := errors.New("kick fault")
+	root := newSession(t)
+	child := addDrainChild(t, root)
+
+	var visited []*Session
+	if err := root.kickDriveTreeWith(context.Background(), func(s *Session, _ context.Context) error {
+		visited = append(visited, s)
+		return nil
+	}); err != nil {
+		t.Fatalf("kick: %v", err)
+	}
+	if len(visited) != 2 || visited[0] != root || visited[1] != child {
+		t.Fatalf("kicked sessions = %v, want root then child", visited)
+	}
+
+	for name, failing := range map[string]*Session{"root": root, "child": child} {
+		err := root.kickDriveTreeWith(context.Background(), func(s *Session, _ context.Context) error {
+			if s == failing {
+				return want
+			}
+			return nil
+		})
+		if !errors.Is(err, want) {
+			t.Fatalf("%s kick fault = %v, want the fault", name, err)
+		}
+	}
+}
+
+// A child its parent stopped is never driven and never holds the drain open,
+// even while it has attention queued.
+func TestDrainStopGatedChildIsNeitherKickedNorOutstanding(t *testing.T) {
+	t.Parallel()
+	root := newSession(t)
+	child := addDrainChild(t, root)
+	stopGateChild(t, root, child)
+	child.enqueueJobNotification(delivery.JobNotification{JobID: "gated-attention"})
+
+	if err := root.kickDriveTreeWith(context.Background(), func(s *Session, _ context.Context) error {
+		if s == child {
+			t.Error("kick drove the stop-gated child")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("kick: %v", err)
+	}
+	if outstanding, err := root.treeHasOutstandingWork(); err != nil || outstanding {
+		t.Fatalf("treeHasOutstandingWork = (%v, %v), want (false, nil)", outstanding, err)
+	}
+	if live, err := root.subtreeHasLiveComponent(); err != nil || live {
+		t.Fatalf("subtreeHasLiveComponent = (%v, %v), want (false, nil)", live, err)
+	}
+}
+
+// A session that is being retired refuses the kick's delivery flush, and that
+// refusal ends the kick before anything is driven.
+func TestDrainKickReturnsRetirementRefusalWithoutDriving(t *testing.T) {
+	t.Parallel()
+	root := newSession(t)
+	retirement, err := NewRetirementController(0, clock.Real())
+	if err != nil {
+		t.Fatal(err)
+	}
+	retirement.mu.Lock()
+	retirement.phase = "retiring"
+	retirement.mu.Unlock()
+	root.retirementController.Store(retirement)
+
+	driven := false
+	err = root.kickDriveTreeWith(context.Background(), func(*Session, context.Context) error {
+		driven = true
+		return nil
+	})
+	if !errors.Is(err, ErrRetirementUnavailable) {
+		t.Fatalf("kick = %v, want ErrRetirementUnavailable", err)
+	}
+	if driven {
+		t.Fatal("kick drove the session after its flush was refused")
+	}
+}
+
+// backoffDrain runs the drain over live watch-send residue with a stub kick
+// that counts every pass the schedule allowed to kick. The residue keeps the
+// tree outstanding and live, so the loop parks after every pass and each
+// recheck tick releases exactly one pass.
+type backoffDrain struct {
+	recheck chan time.Time
+	kicks   *atomic.Int32
+	done    chan struct{}
+	cancel  context.CancelFunc
+}
+
+func startBackoffDrain(t *testing.T, sess *Session) *backoffDrain {
+	t.Helper()
+	seedWatchSendResidue(t, sess)
+	ctx, cancel := context.WithCancel(context.Background())
+	d := &backoffDrain{
+		recheck: make(chan time.Time),
+		kicks:   new(atomic.Int32),
+		done:    make(chan struct{}),
+		cancel:  cancel,
+	}
+	kick := func(context.Context) error {
+		d.kicks.Add(1)
+		return nil
+	}
+	go func() {
+		defer close(d.done)
+		_, _ = sess.drainJobTreeWith(ctx, d.recheck, kick, stallProcess)
+	}()
+	return d
+}
+
+func awaitDrainCancel(t *testing.T, cancel context.CancelFunc, done <-chan struct{}) {
+	t.Helper()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("drain did not return after context cancel")
+	}
+}
+
+// waitDrainBackoffKicks blocks until the drain's kick stub has run want times
+// (failing if the drain returns first or the deadline passes). A recheck send
+// completing proves only that waitDrainWake consumed the tick, not that the
+// released pass ran its kick gate — so tests must synchronize on this
+// observable count before asserting or cancelling, never straight after the
+// send loop.
+func waitDrainBackoffKicks(t *testing.T, done <-chan struct{}, kicks *atomic.Int32, want int32, what string) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for kicks.Load() < want {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: kicks = %d, want at least %d after 30s: the loop never ran its kick gate", what, kicks.Load(), want)
+		}
+		select {
+		case <-done:
+			t.Fatalf("%s: drain returned early with kicks = %d, want at least %d", what, kicks.Load(), want)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+// TestDrainIdleBackoffKickCadence pins the adaptive kick schedule added for
+// perf(drain-dirty): a drain that stays quiet (outstanding work remains but
+// nothing moves) kicks every pass for the first drainBackoffFullRatePasses
+// passes, then throttles to every drainBackoffSlowEvery-th pass, then to
+// every drainBackoffDeepEvery-th pass past drainBackoffDeepAfter. The
+// watchdog must stay unreachable throughout (live residue suppresses it), so a
+// missing kick shows up as a kick-count shortfall, not a verdict change.
+func TestDrainIdleBackoffKickCadence(t *testing.T) {
+	t.Parallel()
+	sess := newSession(t)
+	d := startBackoffDrain(t, sess)
+	defer d.cancel()
+
+	// Drive exactly drainBackoffDeepAfter+2*drainBackoffDeepEvery quiet
+	// passes and count the kicks the schedule allowed.
+	const passes = drainBackoffDeepAfter + 2*drainBackoffDeepEvery
+	// Expected kicks: full-rate prefix (one per pass) + slow tier (passes
+	// 16..47 kick when quietPasses%4==0) + deep tier (passes 48..87 kick when
+	// quietPasses%20==0). quietPasses equals the pass index (0-based) at the
+	// gate, so expected = 16 + (passes 16..47 with i%4==0) + (passes 48..87
+	// with i%20==0).
+	want := int32(drainBackoffFullRatePasses)
+	for i := drainBackoffFullRatePasses; i < passes; i++ {
+		every := drainBackoffSlowEvery
+		if i >= drainBackoffDeepAfter {
+			every = drainBackoffDeepEvery
+		}
+		if i%every == 0 {
+			want++
+		}
+	}
+	for range passes {
+		select {
+		case d.recheck <- time.Now():
+		case <-d.done:
+			t.Fatal("drain returned early; want it to keep waiting on live residue")
+		}
+		// Each send releases exactly one parked pass and the next send blocks
+		// until that pass parks again, so the send count equals the completed
+		// pass count. A completed send proves only that the tick was consumed,
+		// not that the released pass ran its kick gate — the final count is
+		// awaited on kicks below instead of assumed here.
+	}
+	// Synchronize on the observable kick count before cancelling: asserting
+	// straight after the send loop can miss the last pass's kick gate.
+	waitDrainBackoffKicks(t, d.done, d.kicks, want, "kick cadence")
+	awaitDrainCancel(t, d.cancel, d.done)
+
+	if got := d.kicks.Load(); got != want {
+		t.Fatalf("kicks over %d quiet passes = %d, want %d (full-rate %d + throttled cadence)", passes, got, want, drainBackoffFullRatePasses)
+	}
+}
+
+// TestDrainIdleBackoffWakeResetsToFullRate pins the other half of the schedule:
+// a wake edge (new work arriving mid-backoff) returns the loop to full-rate
+// kicks immediately instead of letting a completion wait out the throttle.
+func TestDrainIdleBackoffWakeResetsToFullRate(t *testing.T) {
+	t.Parallel()
+	sess := newSession(t)
+	d := startBackoffDrain(t, sess)
+	defer d.cancel()
+
+	// Push past the full-rate prefix into the throttled tier. Each send
+	// releases one parked pass, so the send count equals the completed pass
+	// count — but a completed send proves only that the tick was consumed, not
+	// that the released pass ran its kick gate. Wait for the observable count
+	// before reading it.
+	wantEntering := int32(drainBackoffFullRatePasses) + 1
+	for range drainBackoffFullRatePasses + 2 {
+		select {
+		case d.recheck <- time.Now():
+		case <-d.done:
+			t.Fatal("drain returned during backoff entry")
+		}
+	}
+	waitDrainBackoffKicks(t, d.done, d.kicks, wantEntering, "backoff entry")
+	before := d.kicks.Load()
+	if before != wantEntering {
+		t.Fatalf("kicks entering backoff = %d, want %d (prefix full-rate plus first slow-tier kick)", before, wantEntering)
+	}
+
+	// New work: a wake edge. Fire it with no recheck in flight — the wake
+	// channel is buffered, so the edge waits until the loop's next park (or
+	// its next top-edge read) instead of racing a concurrent recheck send in
+	// waitDrainWake's select. The next pass must kick despite the backoff.
+	sess.notify()
+	// Release further passes until the wake-triggered full-rate kick is
+	// observable. A released pass either consumes the edge at the top (kicking
+	// at full rate) or parks into it and carries it to the next pass, so the
+	// edge cannot be lost; the deadline only guards a genuine hang.
+	wakeDeadline := time.Now().Add(30 * time.Second)
+	for d.kicks.Load() < before+1 {
+		if time.Now().After(wakeDeadline) {
+			t.Fatalf("kicks after wake = %d, want at least %d: a wake must return the loop to full-rate kicks", d.kicks.Load(), before+1)
+		}
+		select {
+		case d.recheck <- time.Now():
+		case <-d.done:
+			t.Fatal("drain returned after wake; want another pass")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	awaitDrainCancel(t, d.cancel, d.done)
+	if got := d.kicks.Load(); got < before+1 {
+		t.Fatalf("kicks after wake = %d, want at least %d: a wake must return the loop to full-rate kicks", got, before+1)
+	}
+}
+
+// TestDrainBackoffFinalKickDeliversUnreachableChildPending is the regression
+// test for the backoff's skipped-kick hole: the quiescence scan
+// (treeHasOutstandingWork) deliberately excludes forwarded terminal/watch
+// records for unreachable children, and those surface only via
+// renderUnreachableChildPendings inside the kick (kickDriveTree ->
+// drainPendingWatchSends -> driveChildrenWithUndeliveredAttention). A pass
+// that skipped its kick could therefore return quiescent while such work
+// stayed undelivered. The fix runs one final unthrottled kick on the pass
+// that would return quiescent, then re-scans.
+//
+// The fixture pairs that work with long-lived outstanding residue
+// (seedWatchSendResidue): the residue holds the drain open through enough
+// quiet passes to reach a throttled (skipped-kick) pass, then goes away —
+// and the forwarded pending for the unreachable child is already seeded by
+// then. The next pass scans quiescent (the scan excludes forwarded copies by
+// design) with its kick skipped: without the fix it returns early with the
+// work undelivered; with the fix the final kick renders it and the loop runs
+// exactly one notification turn for it.
+func TestDrainBackoffFinalKickDeliversUnreachableChildPending(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, testDrainBackoffFinalKickDeliversUnreachableChildPending)
+}
+
+func testDrainBackoffFinalKickDeliversUnreachableChildPending(t *testing.T) {
+	sess := newSession(t)
+	seedWatchSendResidue(t, sess)
+	jm := sess.jobManager
+	if outstanding, err := sess.treeHasOutstandingWork(); err != nil || !outstanding {
+		t.Fatalf("precondition: residue must hold the drain open, got outstanding=%v err=%v", outstanding, err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	recheck := make(chan time.Time)
+	var kicks atomic.Int32
+	var turns atomic.Int32
+	kick := func(ctx context.Context) error {
+		kicks.Add(1)
+		return sess.kickDriveTree(ctx)
+	}
+	// The process stub consumes the rendered pending (as a notification
+	// turn's accept path would) and settles its durable copy, so the pass
+	// after the final kick sees genuine quiescence.
+	process := func(context.Context, string, []ImageAttachment, EntryKind) (string, error) {
+		turns.Add(1)
+		for _, n := range sess.drainJobNotifications() {
+			if n.TerminalGen == "" {
+				continue
+			}
+			if err := jm.appendEvent(jobstore.Event{
+				Kind: jobstore.EventJobNotificationDelivered, TS: jm.now(),
+				JobID: n.JobID, TerminalGen: n.TerminalGen,
+			}); err != nil {
+				t.Errorf("settle rendered pending: %v", err)
+			}
+		}
+		return "", nil
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = sess.drainJobTreeWith(ctx, recheck, kick, process)
+	}()
+
+	// Phase 1: finish the full-rate prefix and one skipped-kick pass.
+	// The drain runs its first pass (pass 0) before parking, so 17 sends
+	// release passes 1..17: passes 0..16 kick at full rate (17 kicks) and
+	// pass 17 (quietPasses=17, 17%4!=0) is the first pass that SKIPS its
+	// kick. A completed send proves only that the tick was consumed, not
+	// that the released pass ran its kick gate — so the streak below is
+	// pinned on the observable kick count, not the send count.
+	for range drainBackoffFullRatePasses + 1 {
+		select {
+		case recheck <- time.Now():
+		case <-done:
+			t.Fatal("drain returned before reaching a skipped-kick pass")
+		}
+	}
+	// The last recheck send only releases the pass. Wait until that pass has
+	// parked so it cannot inspect the fixture halfway through seeding.
+	synctest.Wait()
+	if got, want := kicks.Load(), int32(drainBackoffFullRatePasses)+1; got != want {
+		t.Fatalf("full-rate prefix kicks = %d, want %d", got, want)
+	}
+	// Phase 2: while the loop is parked awaiting pass 18, seed a forwarded
+	// terminal pending owned by a child that is nowhere in the live tree —
+	// not a live direct subagent, no delegate descriptor, so childResumable
+	// is false and the next kick renders it onto this session's rail — and
+	// clear the residue. Both are pure store/flag writes (appendEvent is
+	// store.Append: no enqueue, no wake), so the wake edge stays clear and
+	// pass 18 still skips its kick deterministically.
+	const childID = "child-gone"
+	now := jm.now()
+	gen := "gen-job_unreachable_tail"
+	for _, event := range []jobstore.Event{
+		{
+			Kind: jobstore.EventJobStarted, TS: now, JobID: "job_unreachable_tail",
+			Type: jobstore.JobShell, OwnerSessionID: childID, VisibleToSession: jm.sessionID,
+			StartedAt: &now, Command: "true", Description: "unreachable child shell",
+		},
+		{Kind: jobstore.EventJobFinished, TS: now, JobID: "job_unreachable_tail", Status: jobstore.StatusCompleted, Reason: "completed", EndedAt: &now, TerminalGen: gen},
+		{Kind: jobstore.EventJobNotificationPending, TS: now, JobID: "job_unreachable_tail", TerminalGen: gen},
+	} {
+		if err := jm.appendEvent(event); err != nil {
+			t.Fatalf("seed unreachable-child pending: %v", err)
+		}
+	}
+	jm.mu.Lock()
+	jm.watchSends.FinishRetry()
+	jm.mu.Unlock()
+	// The parked drain cannot change the fixture. Clearing the residue is
+	// synchronous, and the scan excludes the forwarded copy by design.
+	if outstanding, err := sess.treeHasOutstandingWork(); err != nil || outstanding {
+		t.Fatalf("precondition: tree must read quiescent after residue clear, got outstanding=%v err=%v", outstanding, err)
+	}
+	// Phase 3: release pass 18. Without the fix it returns quiescent with
+	// the pending undelivered (turns stays 0 and done closes); with the fix
+	// the final kick renders it onto the rail and the loop runs exactly one
+	// notification turn for it.
+	//
+	// The render itself raises no wake (enqueueJobNotification queues
+	// without notifying), so after a skipped pass's re-kick the loop parks
+	// with the work queued but no edge set. A recheck tick is what releases
+	// the confirming pass that runs the turn — and a test tick sent while
+	// the loop is still inside the re-kick waits for that park instead of
+	// racing it (the recheck channel is unbuffered). Keep sending until the
+	// turn is observable; the turn count, not the send count, is the signal.
+	// If done closes first with turns==0, that IS the bug under test: the
+	// drain returned quiescent on a skipped kick without rendering.
+	deadline := time.Now().Add(30 * time.Second)
+	for turns.Load() != 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("notification turns = %d, want 1: the final kick must surface the unreachable child's pending before the drain may return", turns.Load())
+		}
+		select {
+		case recheck <- time.Now():
+		case <-done:
+			if turns.Load() != 1 {
+				t.Fatalf("drain returned quiescent with notification turns = %d, want 1: a throttled pass stranded the unreachable child's pending", turns.Load())
+			}
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	awaitDrainCancel(t, cancel, done)
+	if got := turns.Load(); got != 1 {
+		t.Fatalf("notification turns = %d, want exactly 1", got)
+	}
+	if got := sess.peekNotifications(); got != 0 {
+		t.Fatalf("queued notifications after drain = %d, want 0: the turn must have consumed the render", got)
+	}
+	// At least the full-rate prefix (17) plus the skipped pass's re-kick ran:
+	// without the fix the drain returns quiescent with turns==0 and exactly
+	// the prefix count, so a shortfall here and the turn assertion above both
+	// fail. No exact upper bound: release ticks sent while the loop parks
+	// each run one more pass, so the confirming turn pass and any further
+	// re-kicks only add kicks past this floor.
+	if got, want := kicks.Load(), int32(drainBackoffFullRatePasses)+2; got < want {
+		t.Fatalf("kicks = %d, want at least %d (full-rate prefix plus the skipped pass's re-kick)", got, want)
+	}
+}
+
+// enqueueLeftoverNotification puts an in-memory notification for jobID on the
+// session's own rail, mirroring what a job that finalized during the final
+// round leaves behind when the model ends the turn anyway.
+func enqueueLeftoverNotification(t *testing.T, sess *Session, jobID string) {
+	t.Helper()
+	rec, err := sess.jobManager.loadStoredJob(jobID)
+	if err != nil {
+		t.Fatalf("load job store: %v", err)
+	}
+	if rec == nil {
+		t.Fatalf("job %s not in store", jobID)
+	}
+	sess.enqueueJobNotification(delivery.FromRecord(rec))
+}
+
+// seedWatchSendResidue leaves the job manager in the wedged-settlement state
+// the #329 hang trials showed around delegate-lane (dlg_*) watches: a stable
+// watch settlement claim that nothing in this process will ever finish. It
+// keeps hasPendingWatchSends true, which counts as BOTH outstanding work
+// (treeHasOutstandingWork) and a live/deliverable component
+// (subtreeHasLiveComponent) — so the drain neither quiesces nor ever reaches
+// the stall watchdog's verdict.
+func seedWatchSendResidue(t *testing.T, sess *Session) {
+	t.Helper()
+	jm := sess.jobManager
+	// A claimed batch whose retry was settled in memory leaves the claim
+	// alone: the drain's retry pass then stands down without settling it.
+	residue := watch.Settlement[*watchConfig]{Config: &watchConfig{}, State: jobstore.WatchSendState{DeliveryID: "wd_drain_residue"}}
+	jm.mu.Lock()
+	jm.watchSends.RememberRetry(residue)
+	if _, owned := jm.watchSends.ClaimRetries(); !owned {
+		jm.mu.Unlock()
+		t.Fatal("setup: the residue settlement claim must be taken")
+	}
+	jm.mu.Unlock()
+	jm.forgetStableWatchSettlementRetry(residue.State)
+
+	outstanding, err := sess.treeHasOutstandingWork()
+	if err != nil || !outstanding {
+		t.Fatalf("precondition: residue must count as outstanding work, got %v err=%v", outstanding, err)
+	}
+	live, err := sess.subtreeHasLiveComponent()
+	if err != nil || !live {
+		t.Fatalf("precondition: residue must suppress the stall watchdog, got live=%v err=%v", live, err)
+	}
+	stalled, err := sess.drainSubtreeIsStalled()
+	if err != nil || stalled {
+		t.Fatalf("precondition: residue must NOT read as a genuine stall, got stalled=%v err=%v", stalled, err)
+	}
+}
+
+// TestTerminalDrainExitsDespiteWatchSendResidue is the #329 dead-hang
+// regression (train-fasttext, count-dataset-tokens, filter-js-from-html): the
+// model ended the process-ending turn, no live work remains anywhere, but
+// watch-send residue keeps the drain outstanding AND keeps the stall watchdog
+// suppressed — a livelock that previously held the process open until the
+// harness killed it. Once the terminal communicate is accepted, residue with
+// no live work behind it must be abandoned so the process can exit.
+func TestTerminalDrainExitsDespiteWatchSendResidue(t *testing.T) {
+	t.Parallel()
+	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response { return agenttest.FinalResponse("all done") })
+	sess := newSession(t, withAdapter(adapter), withConfig(SessionConfig{
+		TurnEndsProcess: true,
+	}))
+
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.Budget(t))
+	defer cancel()
+	if _, err := sess.ProcessInput(ctx, "do the task", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	seedWatchSendResidue(t, sess)
+
+	drained, err := sess.DrainJobTree(ctx)
+	if err != nil {
+		t.Fatalf("DrainJobTree must exit cleanly past terminal residue, got: %v", err)
+	}
+	if drained != "" {
+		t.Fatalf("drain result = %q, want empty (no drain turn ran)", drained)
+	}
+	if ctx.Err() != nil {
+		t.Fatal("drain only returned because the context expired: this is the #329 hang")
+	}
+	if got := len(adapter.Requests()); got != 1 {
+		t.Fatalf("provider calls = %d, want 1", got)
+	}
+}
+
+// TestTerminalDrainKeepsFinalizingDelegateLive pins the finalize window the
+// #3531 drain flakes fall through. A delegate's run clears its own
+// running/finalizing flags (subagents.go, before announceFinishedGeneration)
+// while the controller still holds the generation finalizing until its tail
+// has announced the result. In that window the child is live work — its
+// completion is about to be delivered — so the terminal-residue verdict must
+// not read it as undeliverable residue and let the drain exit before the
+// result is announced. holdDelegateTail pins exactly that window with no
+// timing; the old inline predicate (running||finalizing||driving) reported the
+// child dead and the drain abandoned the still-owed completion, printing the
+// pre-drain "waiting" turn instead of the delegate's result.
+func TestTerminalDrainKeepsFinalizingDelegateLive(t *testing.T) {
+	held := holdDelegateTail(t, holdBeforeAnnouncement)
+	held.s.acceptTerminalCommunicate()
+
+	live, err := held.s.subtreeHasLiveTerminalDrainWork()
+	if err != nil {
+		t.Fatalf("subtreeHasLiveTerminalDrainWork: %v", err)
+	}
+	if !live {
+		t.Fatal("a delegate whose run ended but whose generation is still finalizing must keep the terminal drain live: its result has not been announced yet, so reading it as residue abandons the completion and exits before it is drained (issue #3531)")
+	}
+}
+
+// A drain waits out a delegate whose finished generation hasn't announced
+// its result yet: the child has stopped finalizing locally, but its result
+// still has to reach the parent, so the tree is not quiet.
+func TestDrainCountsADelegateWhoseResultIsUnannouncedAsOutstanding(t *testing.T) {
+	t.Parallel()
+	held := holdDelegateTail(t, holdBeforeAnnouncement)
+	defer held.release()
+	outstanding, err := held.s.treeHasOutstandingWork()
+	if err != nil {
+		t.Fatalf("treeHasOutstandingWork: %v", err)
+	}
+	if !outstanding {
+		t.Fatal("the tree read quiet while a finished generation's result was still unannounced")
+	}
+}
+
+// TestPostTerminalNotificationTurnEmptyResponseFinishesIdle is the other half
+// of the #329 sanitize-git-repo regression. A notification turn that
+// legitimately runs after the terminal communicate (a live job finished during
+// the drain) can meet a model that has nothing left to say — an empty
+// response. The empty-response retry path must not inject "please continue"
+// and resurrect a run the model already declared over: the turn finishes idle
+// on the first empty response, with no retry provider call.
+func TestPostTerminalNotificationTurnEmptyResponseFinishesIdle(t *testing.T) {
+	t.Parallel()
+	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response { return agenttest.FinalResponse("the answer") }, func(llm.Request) llm.Response {
+		return llm.Response{Message: llm.Message{Role: llm.RoleAssistant}}
+	})
+	sess := newSession(t, withAdapter(adapter), withConfig(SessionConfig{
+		TurnEndsProcess: true,
+	}))
+
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "do the task", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+
+	// A fresh completion arriving AFTER the terminal communicate (live-work
+	// shape): durable pending plus its queued notification.
+	seedOwnedDurablePending(t, sess.jobManager, "job-late", jobstore.JobShell)
+	enqueueLeftoverNotification(t, sess, "job-late")
+
+	out, err := sess.ProcessInputKind(ctx, "", nil, EntryNotification)
+	if err != nil {
+		t.Fatalf("notification turn: %v", err)
+	}
+	if out != "" {
+		t.Fatalf("notification turn result = %q, want empty", out)
+	}
+	if got := len(adapter.Requests()); got != 2 {
+		t.Fatalf("provider calls = %d, want 2: an empty post-terminal response must finish idle, not retry", got)
+	}
+}
+
+// TestNormalDrainStillWaitsOnWatchSendResidue pins the #329 design boundary:
+// WITHOUT a terminal communicate (the turn ended some other way), residue is
+// treated exactly as before — the drain keeps waiting for the machinery to
+// convert it, and only the caller's context bounds the wait. The discard rule
+// is gated on the model having explicitly ended the process-ending turn.
+func TestNormalDrainStillWaitsOnWatchSendResidue(t *testing.T) {
+	t.Parallel()
+	sess := newSession(t, withConfig(SessionConfig{
+		TurnEndsProcess: true,
+	}))
+	seedWatchSendResidue(t, sess)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	recheck := make(chan time.Time)
+	firstKick := make(chan struct{})
+	secondKick := make(chan struct{})
+	releaseKick := make(chan struct{})
+	var kickCount atomic.Int32
+	kick := func(context.Context) error {
+		switch kickCount.Add(1) {
+		case 1:
+			close(firstKick)
+		case 2:
+			close(secondKick)
+			<-releaseKick
+		}
+		return nil
+	}
+	type drainResult struct {
+		out string
+		err error
+	}
+	done := make(chan drainResult, 1)
+	go func() {
+		out, err := sess.drainJobTreeWith(ctx, recheck, kick, sess.ProcessInputKind)
+		done <- drainResult{out: out, err: err}
+	}()
+
+	<-firstKick
+	// An unbuffered recheck send completes only when waitDrainWake is actually
+	// parked on the drain's production select. The second kick proves the drain
+	// woke and began another pass without returning.
+	recheck <- agenttest.ClockStart()
+	<-secondKick
+	select {
+	case got := <-done:
+		t.Fatalf("normal drain returned after a real park while residue remained: %+v", got)
+	default:
+	}
+
+	// Release every test-owned waiter, then await deterministic cleanup.
+	cancel()
+	close(releaseKick)
+	got := <-done
+	if !errors.Is(got.err, context.Canceled) {
+		t.Fatalf("drain error after cancellation = %v, want context canceled", got.err)
+	}
+	if got.out != "" {
+		t.Fatalf("drain result after cancellation = %q, want empty", got.out)
+	}
+}
+
+// finalizeShell releases a controlled shell and blocks until its finalization
+// has closed the job's done channel, which armFinalizedJob does only after the
+// owner notification is enqueued: on return the completion is queued and the
+// job has left the running map. The channel is taken before the release, so a
+// finalization that outruns the lookup cannot pass for one that has not
+// started. It may run on the goroutine a scripted provider step is called
+// from, so a miss is reported with t.Error and false, never t.Fatal.
+func finalizeShell(t *testing.T, jm *jobManager, jobID string, release func()) bool {
+	t.Helper()
+	done, live := shellDoneChannel(jm, jobID)
+	if !live {
+		t.Errorf("job %s was not running before its release", jobID)
+		return false
+	}
+	release()
+	select {
+	case <-done:
+		return true
+	case <-time.After(30 * time.Second):
+		t.Errorf("job %s never finalized", jobID)
+		return false
+	}
+}
+
+// requireNeverConsumed fails if the durable ledger holds a consumed
+// disposition for jobID. The folded record cannot show this on its own: a
+// delivered mark wins over consumed in the fold, so only the raw events prove
+// the completion was never written off.
+func requireNeverConsumed(t *testing.T, jm *jobManager, jobID string) {
+	t.Helper()
+	evs, err := jm.store.LoadEvents()
+	if err != nil {
+		t.Fatalf("load job events: %v", err)
+	}
+	for _, ev := range evs {
+		if ev.JobID == jobID && ev.Kind == jobstore.EventJobNotificationConsumed {
+			t.Fatalf("job %s notification was recorded consumed: %+v", jobID, ev)
+		}
+	}
+}
+
+var notificationJobIDPattern = regexp.MustCompile(`job_id="([^"]+)"`)
+
+// lastMessageText returns the text of the request's final message: for a
+// notification turn, the injected reminder carrying the <job-notification>
+// blocks delivered by that turn.
+func lastMessageText(req llm.Request) string {
+	return req.Messages[len(req.Messages)-1].Text()
+}
+
+// TestOneShotDrainDeliversCompletionThatLandsDuringTheFinalAnswer is the #865
+// regression. The model's final-answer request is built while a background
+// job is still running; the job finalizes before the reply arrives, so the
+// answer was written without it. That completion must reach the model on one
+// more notification turn, whose reply is the run's answer, and the ledger must
+// show it delivered, never consumed.
+func TestOneShotDrainDeliversCompletionThatLandsDuringTheFinalAnswer(t *testing.T) {
+	t.Parallel()
+	const firstAnswer = "first answer, written before the build finished"
+	const finalAnswer = "FINAL-ANSWER: the build passed"
+	var sess *Session
+	var jobID string
+	var releaseShell func()
+	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
+		// The final-answer request is built; finish the job before the reply
+		// so the completion lands inside the answer's generation window.
+		finalizeShell(t, sess.jobManager, jobID, releaseShell)
+		return agenttest.FinalResponse(firstAnswer)
+	}, func(llm.Request) llm.Response { return agenttest.FinalResponse(finalAnswer) })
+	sess = newSession(t, withAdapter(adapter), withConfig(SessionConfig{
+		TurnEndsProcess: true,
+	}))
+	jobID, releaseShell = startControlledBackgroundShell(t, sess, "controlled build")
+
+	ctx := tripwireCtx(t)
+	res, err := sess.ProcessInput(ctx, "build it and report", nil)
+	if err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	if res != firstAnswer {
+		t.Fatalf("ProcessInput result = %q, want %q", res, firstAnswer)
+	}
+	drained, err := sess.DrainJobTree(ctx)
+	if err != nil {
+		t.Fatalf("DrainJobTree: %v", err)
+	}
+	if drained != finalAnswer {
+		t.Fatalf("drain result = %q, want %q: the reply to the turn that delivered the completion is the run's answer", drained, finalAnswer)
+	}
+	reqs := adapter.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("model calls = %d, want exactly 2: the answer, then one notification turn", len(reqs))
+	}
+	if requestsContain(reqs[:1], "<job-notification") {
+		t.Fatal("the final-answer request already carried the completion; the window was not opened")
+	}
+	if last := lastMessageText(reqs[1]); !strings.Contains(last, "<job-notification") || !strings.Contains(last, jobID) {
+		t.Fatalf("the notification turn did not carry the completion: %q", last)
+	}
+	requireNotificationState(t, sess.jobManager, jobID, jobstore.NotifyDelivered)
+	requireNeverConsumed(t, sess.jobManager, jobID)
+	if warnings := collectStallWarnings(sess); len(warnings) != 0 {
+		t.Fatalf("want no warnings, got %+v", warnings)
+	}
+}
+
+// TestOneShotDrainKeepsDrainingWhenTheDeliveredCompletionStartsMoreWork: the
+// notification turn that delivers the completion the final answer missed
+// starts another background job instead of answering. The drain continues as
+// for any notification turn and finishes with that job's outcome as the run's
+// answer. The follow-up job runs under a held launcher and finishes while the
+// third request's reply is generated: a completion that lands before that
+// request is built rides it, which is a different scenario.
+func TestOneShotDrainKeepsDrainingWhenTheDeliveredCompletionStartsMoreWork(t *testing.T) {
+	t.Parallel()
+	const firstAnswer = "first answer, written before the build finished"
+	const finalAnswer = "FINAL-ANSWER: both jobs done"
+	var sess *Session
+	var firstJobID string
+	var releaseShell func()
+	env := newHeldJobEnvironment(t.TempDir())
+	t.Cleanup(env.releaseJob)
+	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
+		finalizeShell(t, sess.jobManager, firstJobID, releaseShell)
+		return agenttest.FinalResponse(firstAnswer)
+	}, func(llm.Request) llm.Response {
+		return agenttest.ToolCallResponse(llm.ToolCallData{
+			ID: "second-job", Name: "shell", Type: "function",
+			Arguments: json.RawMessage(`{"command":"held follow-up job","mode":"background"}`),
+		})
+	}, func(llm.Request) llm.Response {
+		// The request carrying the tool result is built; finish the
+		// follow-up job before the reply so its completion lands inside
+		// this reply's generation window.
+		running := sess.jobManager.runningJobIDs()
+		if len(running) != 1 {
+			t.Errorf("running jobs at the tool-result request = %v, want only the follow-up job", running)
+			env.releaseJob()
+		} else {
+			finalizeShell(t, sess.jobManager, running[0], env.releaseJob)
+		}
+		return agenttest.FinalResponse("started a follow-up job; waiting")
+	}, func(llm.Request) llm.Response { return agenttest.FinalResponse(finalAnswer) })
+	sess = newSession(t, withAdapter(adapter), withEnv(env), withConfig(SessionConfig{
+		TurnEndsProcess: true,
+	}))
+	firstJobID, releaseShell = startControlledBackgroundShell(t, sess, "controlled build")
+
+	ctx := tripwireCtx(t)
+	res, err := sess.ProcessInput(ctx, "build it and report", nil)
+	if err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	if res != firstAnswer {
+		t.Fatalf("ProcessInput result = %q, want %q", res, firstAnswer)
+	}
+	// No recheck ticks: only completion wakes drive passes, so the follow-up
+	// job can never meet the undisposed-background-job announcement while it
+	// is still finalizing; its wake delivers it.
+	recheck := make(chan time.Time)
+	drained, err := sess.drainJobTreeWith(ctx, recheck, sess.kickDriveTree, sess.ProcessInputKind)
+	if err != nil {
+		t.Fatalf("drain: %v", err)
+	}
+	if drained != finalAnswer {
+		t.Fatalf("drain result = %q, want %q: the drain must finish with the follow-up job's outcome", drained, finalAnswer)
+	}
+	reqs := adapter.Requests()
+	if len(reqs) != 4 {
+		t.Fatalf("model calls = %d, want 4: answer, first completion, tool result, second completion", len(reqs))
+	}
+	if last := lastMessageText(reqs[1]); !strings.Contains(last, "<job-notification") || !strings.Contains(last, firstJobID) {
+		t.Fatalf("request 2 did not carry the first completion: %q", last)
+	}
+	last := lastMessageText(reqs[3])
+	match := notificationJobIDPattern.FindStringSubmatch(last)
+	if !strings.Contains(last, "<job-notification") || match == nil {
+		t.Fatalf("request 4 did not carry the follow-up job's completion: %q", last)
+	}
+	secondJobID := match[1]
+	if secondJobID == firstJobID {
+		t.Fatalf("request 4 re-delivered the first job %s instead of the follow-up job", firstJobID)
+	}
+	for _, id := range []string{firstJobID, secondJobID} {
+		requireNotificationState(t, sess.jobManager, id, jobstore.NotifyDelivered)
+		requireNeverConsumed(t, sess.jobManager, id)
+	}
+	if warnings := collectStallWarnings(sess); len(warnings) != 0 {
+		t.Fatalf("want no warnings, got %+v", warnings)
+	}
+}
+
+// TestOneShotDrainReturnsAfterAFinalAnswerThatSawEveryCompletion pins the
+// loop's exit: the turn that produced the final answer already carried the
+// completion, so nothing is unseen and the drain returns with no extra
+// provider call.
+func TestOneShotDrainReturnsAfterAFinalAnswerThatSawEveryCompletion(t *testing.T) {
+	t.Parallel()
+	const answer = "FINAL-ANSWER: the build passed"
+	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response { return agenttest.FinalResponse(answer) })
+	sess := newSession(t, withAdapter(adapter), withConfig(SessionConfig{
+		TurnEndsProcess: true,
+	}))
+	jobID, releaseShell := startControlledBackgroundShell(t, sess, "controlled build")
+	if !finalizeShell(t, sess.jobManager, jobID, releaseShell) {
+		t.FailNow()
+	}
+
+	ctx := tripwireCtx(t)
+	res, err := sess.ProcessInputKind(ctx, "", nil, EntryNotification)
+	if err != nil {
+		t.Fatalf("notification turn: %v", err)
+	}
+	if res != answer {
+		t.Fatalf("notification turn result = %q, want %q", res, answer)
+	}
+	drained, err := sess.DrainJobTree(ctx)
+	if err != nil {
+		t.Fatalf("DrainJobTree: %v", err)
+	}
+	if drained != "" {
+		t.Fatalf("drain result = %q, want empty: no completion was unseen, so no drain turn may run", drained)
+	}
+	reqs := adapter.Requests()
+	if len(reqs) != 1 {
+		t.Fatalf("model calls = %d, want exactly 1: the answer's turn carried the completion", len(reqs))
+	}
+	if last := lastMessageText(reqs[0]); !strings.Contains(last, "<job-notification") || !strings.Contains(last, jobID) {
+		t.Fatalf("the answer's turn did not carry the completion: %q", last)
+	}
+	requireNotificationState(t, sess.jobManager, jobID, jobstore.NotifyDelivered)
+	requireNeverConsumed(t, sess.jobManager, jobID)
+	if warnings := collectStallWarnings(sess); len(warnings) != 0 {
+		t.Fatalf("want no warnings, got %+v", warnings)
+	}
+}
+
+// TestOneShotDrainDiscardsWatchFramesQueuedBeforeTheFinalAnswer: a watch frame
+// (an output match the model asked for) and the job's completion both land
+// during the final answer's generation. The completion is news the model never
+// heard and is delivered on one extra turn; the watch frame is work the model
+// already declined to wait for, so the drain discards it on entry and records
+// it in a warning, never delivering it.
+func TestOneShotDrainDiscardsWatchFramesQueuedBeforeTheFinalAnswer(t *testing.T) {
+	t.Parallel()
+	const firstAnswer = "first answer, written before the build finished"
+	const finalAnswer = "FINAL-ANSWER: the build passed"
+	var sess *Session
+	var jobID string
+	var releaseShell func()
+	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
+		// The final-answer request is built. Fire the watch, then finish the
+		// job, so both a watch frame and the completion are queued before
+		// the reply.
+		feedJob(sess.jobManager, jobID, []byte("READY\n"))
+		finalizeShell(t, sess.jobManager, jobID, releaseShell)
+		if n := sess.peekNotifications(); n < 2 {
+			t.Errorf("queued notifications before the reply = %d, want the watch frame and the completion", n)
+		}
+		return agenttest.FinalResponse(firstAnswer)
+	}, func(llm.Request) llm.Response { return agenttest.FinalResponse(finalAnswer) })
+	sess = newSession(t, withAdapter(adapter), withConfig(SessionConfig{
+		TurnEndsProcess: true,
+	}))
+	jobID, releaseShell = startControlledBackgroundShell(t, sess, "controlled build")
+	watchRes := sess.reg.ExecuteCall(context.Background(), sess.env, llm.ToolCallData{
+		ID: "watch-it", Name: "job_watch",
+		Arguments: json.RawMessage(`{"operation":"create","source":"` + jobID + `","output_match":"READY"}`),
+	})
+	if watchRes.IsError {
+		t.Fatalf("job_watch create: %s", watchRes.Output)
+	}
+
+	ctx := tripwireCtx(t)
+	res, err := sess.ProcessInput(ctx, "build it and report", nil)
+	if err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	if res != firstAnswer {
+		t.Fatalf("ProcessInput result = %q, want %q", res, firstAnswer)
+	}
+	if early := collectStallWarnings(sess); len(early) != 0 {
+		t.Fatalf("want no warnings before the drain, got %+v", early)
+	}
+
+	drained, err := sess.DrainJobTree(ctx)
+	if err != nil {
+		t.Fatalf("DrainJobTree: %v", err)
+	}
+	if drained != finalAnswer {
+		t.Fatalf("drain result = %q, want %q", drained, finalAnswer)
+	}
+	warnings := collectStallWarnings(sess)
+	if len(warnings) != 1 {
+		t.Fatalf("warnings after the drain = %d, want exactly one recording the discarded watch frame: %+v", len(warnings), warnings)
+	}
+	if msg := warnings[0].Data.(events.WarningData).Message; !strings.Contains(msg, jobID) || !strings.Contains(msg, "watch notification") {
+		t.Fatalf("discard warning must name the job and say what was dropped, got: %q", msg)
+	}
+	reqs := adapter.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("model calls = %d, want exactly 2: the answer, then one turn carrying only the completion", len(reqs))
+	}
+	last := lastMessageText(reqs[1])
+	if !strings.Contains(last, "<job-notification") || !strings.Contains(last, jobID) {
+		t.Fatalf("the notification turn did not carry the completion: %q", last)
+	}
+	if strings.Contains(last, `event="watch"`) {
+		t.Fatalf("the notification turn delivered a watch frame queued before the final answer: %q", last)
+	}
+	if p := sess.peekNotifications(); p != 0 {
+		t.Fatalf("queued notifications after the drain = %d, want 0", p)
+	}
+	requireNotificationState(t, sess.jobManager, jobID, jobstore.NotifyDelivered)
+	requireNeverConsumed(t, sess.jobManager, jobID)
+}
+
+// inputRunning is the comm-level effect of one input on a session: it starts
+// with a fresh communicate result, and a terminal communicate then fills it.
+func inputRunning(s *Session, reply string) {
+	s.mu.Lock()
+	s.comm = communicateResult{}
+	s.mu.Unlock()
+	if reply != "" {
+		s.acceptCommunicateTerminal(context.Background(), reply, reply, reply, nil)
+	}
+}
+
+// drainKeepingReport runs one notification input after an earlier input of the
+// same drain call accepted REPORT_A. body stands in for the later input and
+// returns its housekeeping error.
+func drainKeepingReport(t *testing.T, body func(*Session) error) (*Session, error) {
+	t.Helper()
+	s := newSession(t)
+	inputRunning(s, "REPORT_A")
+	process := s.keepingReport(func(context.Context, string, []ImageAttachment, EntryKind) (string, error) {
+		inputRunning(s, "")
+		return "", body(s)
+	})
+	_, err := process(context.Background(), "", nil, EntryNotification)
+	return s, err
+}
+
+// One drain call can run several inputs. A report accepted by an earlier input
+// of the call survives a later input that reports nothing.
+func TestDrainTurnKeepsTheLatestAcceptedReport(t *testing.T) {
+	t.Parallel()
+	output := map[string]any{"message": "SUMMARY_B", "data": map[string]any{"generation": 2}}
+	s, err := drainKeepingReport(t, func(s *Session) error {
+		if !s.acceptCommunicateTerminal(context.Background(), "REPORT_B", "REPLY_B", "OUTPUT_B", output) {
+			t.Fatal("report B was not accepted")
+		}
+		if s.acceptCommunicateTerminal(context.Background(), "LOSING_REPORT", "LOSING_REPLY", "LOSING_OUTPUT", map[string]any{"lost": true}) {
+			t.Fatal("competing report was accepted")
+		}
+		inputRunning(s, "")
+		return errBareTextWithoutResultTool
+	})
+	if err != nil {
+		t.Fatalf("the housekeeping failure of a turn without a report propagated: %v", err)
+	}
+	if reply, reported := s.communicatedReply(); !reported || reply != "REPLY_B" || s.communicateOutput() != "OUTPUT_B" {
+		t.Fatalf("reply=%q reported=%v output=%q, want report B restored", reply, reported, s.communicateOutput())
+	}
+	assertDelegateReportMessage(t, buildDelegateFinish(s, "REPLY_B", nil), "REPORT_B", output)
+	assertDelegateReportMessage(t, (&subagent{sess: s}).buildDelegateFinish("REPLY_B", nil, nil), "REPORT_B", output)
+}
+
+// Only the failure of a turn that reported nothing is swallowed: an unrelated
+// error joined with it still propagates.
+func TestDrainTurnWithoutAReportKeepsOtherErrors(t *testing.T) {
+	t.Parallel()
+	journalFailure := errors.New("mutation completion journal failed")
+	for name, turnErr := range map[string]error{
+		"joined with a bare-text failure": errors.Join(errBareTextWithoutResultTool, journalFailure),
+		"unrelated":                       journalFailure,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, err := drainKeepingReport(t, func(*Session) error { return turnErr })
+			if !errors.Is(err, journalFailure) {
+				t.Fatalf("error = %v, want the journal failure to propagate", err)
+			}
+			if s.communicateOutput() != "REPORT_A" {
+				t.Fatalf("output = %q, want report A kept", s.communicateOutput())
+			}
+		})
+	}
+}
+
+// A drain input that sent its parent an end_turn=false update and then ended
+// without a report keeps that fact across the report restore, so a later
+// missing-report reminder acknowledges the update instead of claiming the
+// delegate never called the result tool (#3734).
+func TestDrainTurnKeepsTheNonTerminalUpdateFlag(t *testing.T) {
+	t.Parallel()
+	s, err := drainKeepingReport(t, func(s *Session) error {
+		s.mu.Lock()
+		s.comm.updated = true
+		s.mu.Unlock()
+		return errBareTextWithoutResultTool
+	})
+	if err != nil {
+		t.Fatalf("the housekeeping failure of a turn without a report propagated: %v", err)
+	}
+	if !s.communicateUpdate() {
+		t.Fatal("the report restore wiped the input's non-terminal update flag")
+	}
+	if reply, reported := s.communicatedReply(); !reported || reply != "REPORT_A" {
+		t.Fatalf("reply=%q reported=%v, want report A restored", reply, reported)
+	}
+}
+
+// A queued job notification no turn has accepted yet is work the drain still
+// owes the model, so it counts as outstanding and as a live component even when
+// the session owns no running job.
+func TestDrainTreatsAQueuedJobNotificationAsOutstandingWork(t *testing.T) {
+	t.Parallel()
+	s := newSession(t)
+
+	if outstanding, err := s.treeHasOutstandingWorkBesidesOwnJobs(); err != nil || outstanding {
+		t.Fatalf("idle session: outstanding = %v, err = %v; want false", outstanding, err)
+	}
+	if live, err := s.subtreeHasLiveComponent(); err != nil || live {
+		t.Fatalf("idle session: live = %v, err = %v; want false", live, err)
+	}
+
+	s.enqueueJobNotification(delivery.FromRecord(&jobstore.JobRecord{
+		JobID:          "job-queued",
+		Type:           jobstore.JobShell,
+		OwnerSessionID: s.id,
+		Status:         jobstore.StatusCompleted,
+		Reason:         "exit_zero",
+		TerminalGen:    jobstore.NewTerminalGeneration(),
+	}))
+
+	if outstanding, err := s.treeHasOutstandingWorkBesidesOwnJobs(); err != nil || !outstanding {
+		t.Fatalf("queued notification: outstanding = %v, err = %v; want true", outstanding, err)
+	}
+	if live, err := s.subtreeHasLiveComponent(); err != nil || !live {
+		t.Fatalf("queued notification: live = %v, err = %v; want true", live, err)
 	}
 }

@@ -538,9 +538,8 @@ public struct InstanceEntry: Codable, Hashable, Sendable {
     /// entry) and credential header (as NAME=VALUE) from providers.toml, so
     /// the sheet's form can prefill them. Never the registry's own defaults
     /// for an implicit instance, and never a secret: the loader accepts a
-    /// hand-written literal that both authoring surfaces would refuse
-    /// (registry.CheckCredentialHeaderValue guards those, not the file). That
-    /// rule takes $VARIABLE references with at most one auth scheme word
+    /// hand-written literal that both authoring surfaces would refuse. The
+    /// authoring rule takes $VARIABLE references with at most one auth scheme word
     /// ahead of them, and the entry omits any header it refuses.
     public var apiKeyEnv: String
     public var credentialHeader: String
@@ -553,8 +552,7 @@ public struct InstanceEntry: Codable, Hashable, Sendable {
     /// filed a credential for it through the UI (a stored key, a signed-in
     /// Codex record). It says nothing by itself about removal: an instance the
     /// environment supplies comes back with it, while one holding the user's
-    /// credential is taken away by deleting that credential
-    /// (cmd/evener-hub/app_instances.go's environmentBacked).
+    /// credential is taken away by deleting that credential.
     public var implicit: Bool
     /// Hidden marks a provider with no resolvable base URL in this
     /// environment (its *_BASE_URL variable is unset).

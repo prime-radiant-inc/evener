@@ -434,8 +434,7 @@ func TestCodeModeAgentsE2E_DirectVsNestedReadOnlyParityAndMCPPreserved(t *testin
 	if err := mgr.RegisterTools(sess.reg); err != nil {
 		t.Fatalf("RegisterTools(mcp): %v", err)
 	}
-	sess.mcpMgr = mgr
-	sess.mcpTools = mgr.ToolDefinitions()
+	sess.mcp.SetManager(mgr)
 	sess.rebuildToolDefsCache()
 
 	ctx := tripwireCtx(t)
@@ -584,7 +583,7 @@ func TestCodeModeAgentsE2E_HubOnlyManagerRefusesAgentsRunIdentically(t *testing.
 	root.rebuildToolDefsCache()
 	root.mu.Unlock()
 
-	if root.hubOrdinaryAvailable("delegate") {
+	if root.hub.OrdinaryAvailable(root.profile.ToolDefinitions(), "delegate") {
 		t.Fatal("fixture error: expected hub-only Manager with ordinary delegate unavailable")
 	}
 

@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1116,5 +1119,443 @@ func TestStoreAppendBatchRejections(t *testing.T) {
 				t.Fatalf("caller state after rejection:\n got %s\nwant %s", got, wantState)
 			}
 		})
+	}
+}
+
+// An append reaches only the delegates its events name, so the accepted state
+// shares every other aggregate with the supplied one instead of copying a tree
+// of delegates and their terminal packets for each event. The delegates an
+// event does reach are copied: the supplied state still describes the journal
+// before the append.
+func TestStoreAppendCopiesOnlyTheDelegatesItTouches(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "delegates.jsonl"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	_, before, err := store.AppendBatch(State{}, []Event{createdEvent("dlg_touched", ""), createdEvent("dlg_untouched", "")})
+	if err != nil {
+		t.Fatalf("AppendBatch created: %v", err)
+	}
+
+	_, after, err := store.Append(before, startedEvent("dlg_touched", 1, TriggerInitial))
+	if err != nil {
+		t.Fatalf("Append started: %v", err)
+	}
+
+	if after["dlg_untouched"] != before["dlg_untouched"] {
+		t.Error("the append copied a delegate its event does not reach")
+	}
+	if after["dlg_touched"] == before["dlg_touched"] || before["dlg_touched"].CurrentRunOpen || !after["dlg_touched"].CurrentRunOpen {
+		t.Errorf("supplied run open = %v, accepted run open = %v; want the supplied state left at its own point in the journal",
+			before["dlg_touched"].CurrentRunOpen, after["dlg_touched"].CurrentRunOpen)
+	}
+	delete(after, "dlg_untouched")
+	if before["dlg_untouched"] == nil {
+		t.Error("removing a delegate from the accepted state removed it from the supplied state")
+	}
+}
+
+// Closing a session completes one stop per root delegate. Each completion must
+// reach only the delegates that stop covered and the deliveries they own, or
+// closing and every later replay cost the square of the delegate count.
+func TestStopCompletionCopiesOnlyTheDelegatesItSettles(t *testing.T) {
+	before := applyEvents(t,
+		createdEvent("dlg_bystander", ""),
+		startedEvent("dlg_bystander", 1, TriggerInitial),
+		preparedEvent("dlg_bystander", 1, reportedPacket("kept")),
+		finishedEvent("dlg_bystander", 1, OutcomeCompleted, DispositionReported, "dlg_bystander/delivery/1", nil),
+		createdEvent("dlg_stopped", ""),
+		stopRequestedEvent("dlg_stopped"),
+	)
+	// A delivery can outlive its delegate's place in the stopped subtree.
+	owned := before["dlg_bystander"].PendingDeliveries[0]
+	owned.DeliveryID, owned.OwnerDelegateID = "dlg_holder/delivery/1", "dlg_stopped"
+	holder := cloneAggregate(before["dlg_bystander"])
+	holder.PendingDeliveries = append(holder.PendingDeliveries, owned)
+	before["dlg_holder"] = holder
+
+	after, err := shareState(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	completed := Event{Kind: EventDelegateSubtreeStopCompleted, DelegateID: "dlg_stopped", SubtreeStopCompleted: &SubtreeStopCompleted{RequestSeq: before["dlg_stopped"].PendingStopSeq}}
+	if err := Apply(after, completed); err != nil {
+		t.Fatal(err)
+	}
+
+	if after["dlg_bystander"] != before["dlg_bystander"] {
+		t.Error("the completion copied a delegate the stop does not reach")
+	}
+	if got := after["dlg_bystander"].PendingDeliveries; len(got) != 1 {
+		t.Errorf("bystander deliveries = %+v, want its own kept", got)
+	}
+	if after["dlg_stopped"].PendingStopSeq != 0 || before["dlg_stopped"].PendingStopSeq == 0 {
+		t.Error("the stop was not settled in the new state alone")
+	}
+	if got := after["dlg_holder"].PendingDeliveries; len(got) != 1 || got[0].OwnerDelegateID == "dlg_stopped" || len(holder.PendingDeliveries) != 2 {
+		t.Errorf("holder deliveries = %+v, want the stopped owner's gone from the new state alone", got)
+	}
+}
+
+var errDiskRefuses = errors.New("the test disk refuses")
+
+// refusingDisk is a disk that may refuse a log's syncs, truncates, or the
+// second half of a write.
+type refusingDisk struct{ sync, truncate, tear bool }
+
+func (d *refusingDisk) heal() { *d = refusingDisk{} }
+
+func openOnDisk(t *testing.T, path string) (*Store, *refusingDisk) {
+	t.Helper()
+	store, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	disk := &refusingDisk{}
+	ops := defaultFileOps()
+	store.ops = fileOps{
+		write: func(file *os.File, data []byte) (int, error) {
+			if !disk.tear {
+				return ops.write(file, data)
+			}
+			n, err := ops.write(file, data[:len(data)/2])
+			return n, errors.Join(err, errDiskRefuses)
+		},
+		sync: func(file *os.File) error {
+			if disk.sync {
+				return errDiskRefuses
+			}
+			return ops.sync(file)
+		},
+		truncate: func(file *os.File, size int64) error {
+			if disk.truncate {
+				return errDiskRefuses
+			}
+			return ops.truncate(file, size)
+		},
+	}
+	return store, disk
+}
+
+func requireRefused(t *testing.T, what string, err error) {
+	t.Helper()
+	if !errors.Is(err, errDiskRefuses) {
+		t.Fatalf("%s = %v, want the disk's refusal", what, err)
+	}
+}
+
+func appendCreated(t *testing.T, store *Store, state State, delegateID string) State {
+	t.Helper()
+	_, next, err := store.Append(state, createdEvent(delegateID, ""))
+	if err != nil {
+		t.Fatalf("append %s: %v", delegateID, err)
+	}
+	return next
+}
+
+// requireLog opens the log afresh and fails unless it folds to exactly the
+// wanted delegates.
+func requireLog(t *testing.T, path string, want ...string) {
+	t.Helper()
+	raw := mustReadFile(t, path)
+	events, err := decodeLog(raw)
+	if err != nil {
+		t.Fatalf("decode the log: %v", err)
+	}
+	state, err := Fold(events)
+	if err != nil {
+		t.Fatalf("fold the log: %v", err)
+	}
+	if len(state) != len(want) {
+		t.Fatalf("log holds %d delegates, want %v", len(state), want)
+	}
+	for _, delegateID := range want {
+		if state[delegateID] == nil {
+			t.Fatalf("log lost delegate %s", delegateID)
+		}
+	}
+}
+
+// A store goes on by itself once a disk that refused a batch and its rollback
+// is well again, and until then neither adds to the log nor vouches for it.
+func TestStoreGoesOnAfterADiskThatRefusedARollback(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		fault refusingDisk
+	}{
+		{"unsynced batch", refusingDisk{sync: true}},
+		{"unsynced batch that stays", refusingDisk{sync: true, truncate: true}},
+		{"torn batch that stays", refusingDisk{tear: true, truncate: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "delegates.jsonl")
+			store, disk := openOnDisk(t, path)
+			state := appendCreated(t, store, make(State), "dlg_first")
+
+			*disk = tc.fault
+			_, _, err := store.Append(state, createdEvent("dlg_refused", ""))
+			requireRefused(t, "append on a failing disk", err)
+			_, _, err = store.Append(state, createdEvent("dlg_refused", ""))
+			requireRefused(t, "second append on a failing disk", err)
+			_, _, err = store.AppendBatch(state, nil)
+			requireRefused(t, "empty batch on a failing disk", err)
+			_, err = store.Load()
+			requireRefused(t, "load on a failing disk", err)
+			requireRefused(t, "retirement on a failing disk", store.CheckRetirementReady())
+
+			disk.heal()
+			if err := store.CheckRetirementReady(); err != nil {
+				t.Fatalf("retirement on the healed disk: %v", err)
+			}
+			requireLog(t, path, "dlg_first")
+			appendCreated(t, store, state, "dlg_second")
+			requireLog(t, path, "dlg_first", "dlg_second")
+		})
+	}
+}
+
+// Whoever opens the log after a store closed takes what it finds for records,
+// so Close takes a refused batch back. It closes either way.
+func TestStoreCloseTakesBackARefusedBatch(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		heal bool
+		want []string
+	}{
+		{"healed disk", true, []string{"dlg_first"}},
+		{"failing disk", false, []string{"dlg_first", "dlg_refused"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "delegates.jsonl")
+			store, disk := openOnDisk(t, path)
+			state := appendCreated(t, store, make(State), "dlg_first")
+			disk.sync, disk.truncate = true, true
+			_, _, err := store.Append(state, createdEvent("dlg_refused", ""))
+			requireRefused(t, "append on a failing disk", err)
+			if tc.heal {
+				disk.heal()
+			}
+			if err := store.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			if _, _, err := store.Append(state, createdEvent("dlg_late", "")); !errors.Is(err, ErrStoreClosed) {
+				t.Fatalf("append after close = %v, want ErrStoreClosed", err)
+			}
+			requireLog(t, path, tc.want...)
+		})
+	}
+}
+
+// Bytes in place of the refused ones belong to another writer, and a log cut
+// below its durable end is not padded back to it.
+func TestStoreTakesBackOnlyItsOwnBytes(t *testing.T) {
+	refuse := func(t *testing.T) (string, *Store, *refusingDisk, State) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "delegates.jsonl")
+		store, disk := openOnDisk(t, path)
+		state := appendCreated(t, store, make(State), "dlg_first")
+		disk.sync, disk.truncate = true, true
+		_, _, err := store.Append(state, createdEvent("dlg_refused", ""))
+		requireRefused(t, "append on a failing disk", err)
+		return path, store, disk, state
+	}
+	t.Run("another store added to the log", func(t *testing.T) {
+		path, store, disk, state := refuse(t)
+		next, err := Open(path)
+		if err != nil {
+			t.Fatalf("open a second store: %v", err)
+		}
+		t.Cleanup(func() { _ = next.Close() })
+		events, err := next.Load()
+		if err != nil {
+			t.Fatalf("load the second store: %v", err)
+		}
+		held, err := Fold(events)
+		if err != nil {
+			t.Fatalf("fold the second store: %v", err)
+		}
+		appendCreated(t, next, held, "dlg_second")
+		disk.heal()
+		if _, _, err := store.Append(state, createdEvent("dlg_late", "")); err == nil {
+			t.Fatal("appended after another store's records")
+		}
+		if err := store.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		requireLog(t, path, "dlg_first", "dlg_refused", "dlg_second")
+	})
+	t.Run("cut", func(t *testing.T) {
+		path, store, disk, _ := refuse(t)
+		header := mustReadFile(t, path)
+		header = header[:bytes.IndexByte(header, '\n')+1]
+		if err := os.WriteFile(path, header, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		disk.heal()
+		if err := store.CheckRetirementReady(); err != nil {
+			t.Fatalf("retirement of a cut log: %v", err)
+		}
+		if got := mustReadFile(t, path); !bytes.Equal(got, header) {
+			t.Fatalf("log after the cut = %q, want %q", got, header)
+		}
+	})
+}
+
+func recoveryRunID(id string, generation uint64) string {
+	return fmt.Sprintf("%s/%d", id, generation)
+}
+
+func TestDelegateRunStartIndex(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		events []Event
+		want   map[string]RunTrigger
+	}{
+		{name: "empty"},
+		{
+			name: "with RunStarted events",
+			events: sequence(
+				startedEvent("dlg_1", 1, TriggerAttention),
+				startedEvent("dlg_2", 3, TriggerOwnerInput),
+				Event{DelegateID: "dlg_1"},
+			),
+			want: map[string]RunTrigger{"dlg_1/1": TriggerAttention, "dlg_2/3": TriggerOwnerInput},
+		},
+		{
+			name:   "no RunStarted events",
+			events: sequence(createdEvent("dlg_1", ""), createdEvent("dlg_2", "")),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			index, _ := RecoverRuns(tc.events, nil, recoveryRunID)
+			if !maps.Equal(index, tc.want) {
+				t.Fatalf("start triggers = %v, want %v", index, tc.want)
+			}
+		})
+	}
+}
+
+func TestDelegateOpenRunOrder(t *testing.T) {
+	t.Parallel()
+	starts := sequence(startedEvent("dlg_1", 1, TriggerInitial), startedEvent("dlg_2", 1, TriggerInitial))
+	for _, tc := range []struct {
+		name   string
+		events []Event
+		state  State
+		want   []string
+	}{
+		{name: "empty", state: State{}},
+		{
+			name:   "with open runs",
+			events: starts,
+			state: State{
+				"dlg_1": {CurrentRunOpen: true, Generation: 1},
+				"dlg_2": {CurrentRunOpen: true, Generation: 1},
+			},
+			want: []string{"dlg_1/1", "dlg_2/1"},
+		},
+		{name: "skips closed runs", events: starts[:1], state: State{"dlg_1": {Generation: 1}}},
+		{name: "skips nil aggregate", events: starts[:1], state: State{"dlg_1": nil}},
+		{name: "skips mismatched generation", events: starts[:1], state: State{"dlg_1": {CurrentRunOpen: true, Generation: 2}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, order := RecoverRuns(tc.events, tc.state, recoveryRunID)
+			if !slices.Equal(order, tc.want) {
+				t.Fatalf("open runs = %v, want %v", order, tc.want)
+			}
+		})
+	}
+	t.Run("superseded start with pending terminal delivery", func(t *testing.T) {
+		events := sequence(
+			createdEvent("dlg_1", ""), createdEvent("dlg_2", ""),
+			startedEvent("dlg_1", 1, TriggerAttention),
+			preparedEvent("dlg_1", 1, reportedPacket("report")),
+			finishedEvent("dlg_1", 1, OutcomeCompleted, DispositionReported, "dlg_1/delivery/1", nil),
+			startedEvent("dlg_2", 1, TriggerInitial),
+			startedEvent("dlg_1", 2, TriggerOwnerInput),
+		)
+		index, order := RecoverRuns(events, applyEvents(t, events...), recoveryRunID)
+		want := map[string]RunTrigger{"dlg_1/1": TriggerAttention, "dlg_2/1": TriggerInitial, "dlg_1/2": TriggerOwnerInput}
+		if !maps.Equal(index, want) || !slices.Equal(order, []string{"dlg_2/1", "dlg_1/2"}) {
+			t.Fatalf("start triggers = %v, open runs = %v", index, order)
+		}
+	})
+}
+
+func TestStopAdmission(t *testing.T) {
+	t.Parallel()
+	events := sequence(
+		createdEvent("dlg_a", ""), createdEvent("dlg_b", ""),
+		startedEvent("dlg_b", 1, TriggerInitial),
+		stopRequestedEvent("dlg_a"), stopRequestedEvent("dlg_b"),
+		finishedEvent("dlg_b", 1, OutcomeStopped, DispositionTerminalError, "dlg_b/delivery/1", stoppedPacket()),
+	)
+	t.Run("state immediately before the matching request", func(t *testing.T) {
+		target, state, err := StopAdmission(events, 5)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prior := state["dlg_a"]; prior == nil || prior.PendingStopSeq != 4 {
+			t.Fatalf("earlier stop = %+v", prior)
+		}
+		run := state[target]
+		if target != "dlg_b" || run == nil || run.PendingStopSeq != 0 || !run.CurrentRunOpen || run.Phase != PhaseRunning {
+			t.Fatalf("target = %q, state = %+v", target, run)
+		}
+	})
+	t.Run("missing request", func(t *testing.T) {
+		if _, state, err := StopAdmission(events, 3); err == nil || state != nil {
+			t.Fatalf("state = %v, error = %v", state, err)
+		}
+	})
+	t.Run("invalid prefix", func(t *testing.T) {
+		if _, state, err := StopAdmission(events[1:], 5); err == nil || state != nil {
+			t.Fatalf("state = %v, error = %v", state, err)
+		}
+	})
+}
+
+// TestRetirementReadyReadsOriginal proves retirement readiness validates the
+// primary log bytes rather than the in-memory fold: a valid store is ready,
+// replacing the journal with malformed JSON makes readiness fail, and restoring
+// the original bytes makes it ready again without reopening the store.
+func TestRetirementReadyReadsOriginal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "delegates.jsonl")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if _, _, err := store.Append(make(State), createdEvent("dlg_alpha", "")); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	if err := store.CheckRetirementReady(); err != nil {
+		t.Fatalf("ready store reported not ready: %v", err)
+	}
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{not-json\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.WriteFile(path, original, 0o600); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := store.CheckRetirementReady(); err == nil {
+		t.Fatal("readiness accepted a corrupt original journal")
+	}
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CheckRetirementReady(); err != nil {
+		t.Fatalf("readiness did not recover after the original bytes were restored: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

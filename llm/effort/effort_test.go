@@ -57,3 +57,32 @@ func TestValidAcceptsUnsetNoneAndTiers(t *testing.T) {
 		t.Error("Valid(\" High \") = false, want true")
 	}
 }
+
+// VouchedBy reports pure membership: does the ladder list the level? It is
+// the acceptance counterpart to the request side's clamp — a level the row
+// advertises is one the provider takes by definition, whatever the fixed
+// vocabulary knows.
+func TestVouchedBy(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		level  string
+		ladder []string
+		want   bool
+	}{
+		{"a level outside the six tiers the row lists", "persistent", []string{"persistent", "low", "medium", "high"}, true},
+		{"membership is case-insensitive and trimmed", "  PERSISTENT ", []string{"persistent", "low"}, true},
+		{"a level the row does not list", "persistent", []string{"low", "high"}, false},
+		{"empty level is never vouched", "", []string{"low", "high"}, false},
+		{"empty ladder vouches for nothing", "high", nil, false},
+		{"the off level listed on the wire is membership", "none", []string{"none", "low"}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := VouchedBy(tc.level, tc.ladder); got != tc.want {
+				t.Errorf("VouchedBy(%q, %v) = %v, want %v", tc.level, tc.ladder, got, tc.want)
+			}
+		})
+	}
+}

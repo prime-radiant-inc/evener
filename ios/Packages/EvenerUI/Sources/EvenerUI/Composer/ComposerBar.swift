@@ -12,25 +12,22 @@ import UniformTypeIdentifiers
 /// is saved and the draft is there again after a fold, a rotation, another
 /// session, or a relaunch.
 ///
-/// This view reads nothing from the stores itself: the field, the chips,
-/// the menu and the buttons each read what they show, so typing
-/// re-evaluates the field and a streamed frame the buttons, and neither
-/// the rest.
+/// Picks belong to the conversation so that a returning editor waits for
+/// the same files before enabling Send or Steer.
 struct ComposerBar: View {
     let scope: SessionScope
 
-    /// Picks being read and resized, which Send waits for.
-    @State private var preparing = 0
     /// What the composer could not do, said once above it.
     @State private var problem: ComposerProblem?
     @State private var focused = false
-    @State private var selection: TextSelection?
+    @State private var selection = ComposerSelection()
     @State private var invoked: SessionCommand?
     @State private var invocationDraft: ComposerDraft?
     @State private var restoreFocusAfterPicker = false
     @State private var submissionError: String?
 
     var body: some View {
+        let preparing = scope.preparingAttachments
         VStack(alignment: .leading, spacing: 0) {
             if let issue = scope.composer.readIssue ?? scope.queueReadIssue {
                 HStack {
@@ -41,7 +38,7 @@ struct ComposerBar: View {
                 }
                 .padding(.bottom, 6)
             } else {
-                ComposerNotice(scope: scope, problem: problem)
+                ComposerNotice(scope: scope, problem: problem ?? (scope.composer.draftSaveFailed ? .draftNotSaved : nil))
             }
             ComposerCapsule(stacksField: isComposing) {
                 AddMenu(count: scope.composer.draft.attachments.count, acceptsFiles: scope.thread.model?.capabilities.fileInput == true,
@@ -128,52 +125,36 @@ struct ComposerBar: View {
     /// memory at full size.
     private func stage(_ sources: [AttachmentSource]) {
         guard !sources.isEmpty else { return }
-        let composer = scope.composer
         problem = nil
-        preparing += sources.count
+        let reads = sources.map { source in
+            (source.kindIfRefused, scope.prepareAttachment(insertingAt: { text in
+                composerInsertionRange(selection.current, in: text)
+            }, didStage: moveCaret) { try await source.prepared() })
+        }
         Task {
-            for source in sources {
-                let prepared: PreparedAttachment
-                do {
-                    prepared = try await source.prepared()
-                    preparing -= 1
+            for (kind, read) in reads {
+                do { try await read.value }
+                catch is CancellationError { continue }
+                catch ComposerSubmitError.attachments(let rejection) {
+                    problem = .attachment(rejection, kind)
                 } catch AttachmentPreparationError.tooLarge {
-                    preparing -= 1
-                    problem = .attachment(.tooLarge, source.kindIfRefused)
-                    continue
-                } catch {
-                    preparing -= 1
-                    problem = .unreadable(source.kindIfRefused)
-                    continue
-                }
-                do {
-                    // The store checks the count and the sizes, and says
-                    // which limit a pick breaks.
-                    let text = composer.draft.text
-                    let range: Range<String.Index>
-                    if let selection, case .selection(let chosen) = selection.indices,
-                       chosen.lowerBound >= text.startIndex, chosen.upperBound <= text.endIndex,
-                       Range(NSRange(chosen, in: text), in: text) != nil {
-                        range = chosen
-                    } else {
-                        range = text.endIndex..<text.endIndex
-                    }
-                    let item = try composer.addAttachment(kind: prepared.kind, mediaType: prepared.mediaType,
-                                                          data: prepared.data, name: prepared.name, insertingAt: range)
-                    let updated = composer.draft.text
-                    if let anchor = composer.draft.attachmentAnchors.first(where: { $0.marker == item.marker }),
-                       let inserted = anchor.range(in: updated, attachment: item) {
-                        let end = inserted.upperBound
-                        let caret = end != updated.endIndex && updated[end].isWhitespace ? updated.index(after: end) : end
-                        selection = TextSelection(insertionPoint: caret)
-                    }
-                } catch ComposerSubmitError.attachments(let rejection) {
-                    problem = .attachment(rejection, prepared.kind)
-                } catch {
+                    problem = .attachment(.tooLarge, kind)
+                } catch is SavedWorkReadIssue {
                     problem = .draftNotSaved
+                } catch {
+                    problem = .unreadable(kind)
                 }
             }
         }
+    }
+
+    private func moveCaret(after item: ComposerAttachment) {
+        let draft = scope.composer.draft
+        guard let anchor = draft.attachmentAnchors.first(where: { $0.marker == item.marker }),
+              let range = anchor.range(in: draft.text, attachment: item) else { return }
+        let end = range.upperBound
+        let caret = end != draft.text.endIndex && draft.text[end].isWhitespace ? draft.text.index(after: end) : end
+        selection.target = TextSelection(insertionPoint: caret)
     }
 
     private func appendPastedText(_ text: String) {
@@ -336,7 +317,7 @@ private struct ComposerField: View {
     let scope: SessionScope
     let preparing: Bool
     var focused: Binding<Bool>
-    @Binding var selection: TextSelection?
+    @Binding var selection: ComposerSelection
     @Binding var problem: ComposerProblem?
     let send: () -> Void
 
@@ -360,7 +341,7 @@ private struct DraftField: View {
     let sends: Bool
     let steers: Bool
     var focused: Binding<Bool>
-    @Binding var selection: TextSelection?
+    @Binding var selection: ComposerSelection
     @Binding var problem: ComposerProblem?
     let send: () -> Void
 
@@ -369,13 +350,13 @@ private struct DraftField: View {
     @Environment(\.quoteFocus) private var quoteFocus
 
     var body: some View {
-        CompletionStrip(target: .session(scope), selection: $selection, focused: focused.wrappedValue, problem: $problem)
+        CompletionStrip(target: .session(scope), selection: $selection.target, focused: focused.wrappedValue, problem: $problem)
         ComposerTextView(
             text: { composer.draft.text },
             didEdit: { text, range in
                     guard text != composer.draft.text else { return }
                     do {
-                        try composer.setText(text, replacing: range)
+                        try composer.setText(text, replacing: range, typing: true)
                         // A line about the draft as it was has been read
                         // once the person types on.
                         problem = nil
@@ -405,7 +386,7 @@ private struct DraftField: View {
         .focusedValue(\.evenerDraftHasText, !composer.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         .onChange(of: quoteFocus.wrappedValue, initial: true) {
             guard quoteFocus.wrappedValue else { return }
-            selection = TextSelection(insertionPoint: composer.draft.text.endIndex)
+            selection.target = TextSelection(insertionPoint: composer.draft.text.endIndex)
             focused.wrappedValue = true
             problem = nil
             quoteFocus.wrappedValue = false

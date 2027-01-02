@@ -87,15 +87,15 @@ func TestMemoryConcurrentSessionsKeepEachPageLastWrite(t *testing.T) {
 	// Each call reports whether the tool succeeded; every call here should.
 	write := func(s *Session, file, who string, round int, step string) bool {
 		when, body := memoryRaceFields(who, round, step)
-		_, err := s.execMemoryWrite(ctx, nil, map[string]any{"scope": "personal", "file_path": file, "when": when, "content": body})
+		_, err := s.memory.ExecWrite(ctx, s.memoryHost(), s.memoryDeps(), map[string]any{"scope": "personal", "file_path": file, "when": when, "content": body})
 		return err == nil
 	}
 	del := func(s *Session, file string) bool {
-		_, err := s.execMemoryDelete(ctx, nil, map[string]any{"scope": "personal", "file_path": file})
+		_, err := s.memory.ExecDelete(s.memoryHost(), s.memoryDeps(), map[string]any{"scope": "personal", "file_path": file})
 		return err == nil
 	}
 	edit := func(s *Session, file, old, replacement string) bool {
-		_, err := s.execMemoryEdit(ctx, nil, map[string]any{"scope": "personal", "file_path": file, "edits": []any{map[string]any{"old_string": old, "new_string": replacement}}})
+		_, err := s.memory.ExecEdit(ctx, s.memoryHost(), s.memoryDeps(), map[string]any{"scope": "personal", "file_path": file, "edits": []any{map[string]any{"old_string": old, "new_string": replacement}}})
 		return err == nil
 	}
 	if !edit(a, "a-own.md", "updated: 2026-10-01\n---\n", "updated: 2026-10-01\n---\nbody-v0\n") {
@@ -208,7 +208,7 @@ func memoryStampRace(t *testing.T, root, page, when, body, marker string) (finis
 	clk.armed.Store(true)
 	done := make(chan error, 1)
 	go func() {
-		_, err := a.execMemoryWrite(context.Background(), nil, map[string]any{"scope": "personal", "file_path": page, "when": when, "content": body})
+		_, err := a.memory.ExecWrite(context.Background(), a.memoryHost(), a.memoryDeps(), map[string]any{"scope": "personal", "file_path": page, "when": when, "content": body})
 		done <- err
 	}()
 	var aErr error
@@ -246,11 +246,11 @@ func TestMemoryStampDoesNotResurrectAPageDeletedAfterItWasRead(t *testing.T) {
 	path := filepath.Join(root, "memory", "fact.md")
 	finish := memoryStampRace(t, root, "fact.md", "A's fact", "A-fact\n", "A-fact")
 	b := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}))
-	read, err := b.execMemoryRead(context.Background(), nil, map[string]any{"scope": "personal", "file_path": "fact.md"})
+	read, err := b.memory.ExecRead(context.Background(), b.memoryHost(), b.memoryDeps(), map[string]any{"scope": "personal", "file_path": "fact.md"})
 	if err != nil || !strings.Contains(fmt.Sprint(read), "A-fact") {
 		t.Fatalf("B's read=%v err=%v, want A's content", read, err)
 	}
-	if _, err := b.execMemoryDelete(context.Background(), nil, map[string]any{"scope": "personal", "file_path": "fact.md"}); err != nil {
+	if _, err := b.memory.ExecDelete(b.memoryHost(), b.memoryDeps(), map[string]any{"scope": "personal", "file_path": "fact.md"}); err != nil {
 		t.Fatalf("B's delete: %v", err)
 	}
 	finish()
@@ -268,7 +268,7 @@ func TestMemoryStampDoesNotUndoAnEditOfThePageItStamps(t *testing.T) {
 	path := filepath.Join(root, "memory", "fact.md")
 	finish := memoryStampRace(t, root, "fact.md", "A's fact", "A-fact\n", "A-fact")
 	b := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}))
-	if _, err := b.execMemoryEdit(context.Background(), nil, map[string]any{"scope": "personal", "file_path": "fact.md", "edits": []any{map[string]any{"old_string": "A-fact", "new_string": "B-corrected-fact"}}}); err != nil {
+	if _, err := b.memory.ExecEdit(context.Background(), b.memoryHost(), b.memoryDeps(), map[string]any{"scope": "personal", "file_path": "fact.md", "edits": []any{map[string]any{"old_string": "A-fact", "new_string": "B-corrected-fact"}}}); err != nil {
 		t.Fatalf("B's edit: %v", err)
 	}
 	finish()

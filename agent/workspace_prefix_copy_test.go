@@ -288,11 +288,11 @@ func TestWorkspacePrefixCopy(t *testing.T) {
 		b1Payload := []byte("blob-g1-content")
 		g1, b1 := appendCodeCell(t, parent, "c1", "turn-1", `{"turn":1}`, b1Payload)
 		b2Payload := []byte("blob-g2-content")
-		b2, _, err := parent.codeWorkspaceStore().PutBlobStream(bytes.NewReader(b2Payload), codemode.MaxBlobBytes)
+		b2, _, err := parent.codeMode.WorkspaceStore().PutBlobStream(bytes.NewReader(b2Payload), codemode.MaxBlobBytes)
 		if err != nil {
 			t.Fatalf("PutBlobStream b2: %v", err)
 		}
-		g2, err := parent.codeWorkspaceStore().StageGeneration([]byte(`{"turn":2}`), []string{b2})
+		g2, err := parent.codeMode.WorkspaceStore().StageGeneration([]byte(`{"turn":2}`), []string{b2})
 		if err != nil {
 			t.Fatalf("StageGeneration g2: %v", err)
 		}
@@ -334,7 +334,7 @@ func TestWorkspacePrefixCopy(t *testing.T) {
 		root.appendTurn(schema.TurnAssistant, forkContextToolCall("pending-spawn", "delegate"))
 
 		// A later generation staged in the in-flight round must never leak.
-		g2, err := root.codeWorkspaceStore().StageGeneration([]byte(`{"inflight":true}`), nil)
+		g2, err := root.codeMode.WorkspaceStore().StageGeneration([]byte(`{"inflight":true}`), nil)
 		if err != nil {
 			t.Fatalf("StageGeneration inflight: %v", err)
 		}
@@ -379,11 +379,11 @@ func TestWorkspacePrefixCopy(t *testing.T) {
 
 		// The in-flight round promotes its generation on disk without recording
 		// it in the transcript, reclaiming the completed round's generation.
-		g2, err := root.codeWorkspaceStore().StageGeneration([]byte(`{"inflight":true}`), nil)
+		g2, err := root.codeMode.WorkspaceStore().StageGeneration([]byte(`{"inflight":true}`), nil)
 		if err != nil {
 			t.Fatalf("StageGeneration inflight: %v", err)
 		}
-		if err := root.codeWorkspaceStore().PromoteHead(g2); err != nil {
+		if err := root.codeMode.WorkspaceStore().PromoteHead(g2); err != nil {
 			t.Fatalf("PromoteHead inflight: %v", err)
 		}
 		assertGenerationFileAbsent(t, root.stateDir, root.id, g1)
@@ -537,7 +537,7 @@ func TestWorkspacePrefixCopy(t *testing.T) {
 		// A durable head that no completed transcript round names must not be
 		// treated as the delegate's inherited workspace: only completed rounds'
 		// recorded generations are eligible.
-		ws := root.codeWorkspaceStore()
+		ws := root.codeMode.WorkspaceStore()
 		g1, err := ws.StageGeneration([]byte(`{"bindings":{"dataset":"two-level-ok"}}`), nil)
 		if err != nil {
 			t.Fatalf("StageGeneration: %v", err)
@@ -566,11 +566,11 @@ func appendCodeCell(t *testing.T, sess *Session, callID, userText, snapshot stri
 	t.Helper()
 	sess.appendTurn(schema.TurnUserInput, llm.User(userText))
 	sess.appendTurn(schema.TurnAssistant, forkContextToolCall(callID, "run_code"))
-	blobHash, _, err := sess.codeWorkspaceStore().PutBlobStream(bytes.NewReader(payload), codemode.MaxBlobBytes)
+	blobHash, _, err := sess.codeMode.WorkspaceStore().PutBlobStream(bytes.NewReader(payload), codemode.MaxBlobBytes)
 	if err != nil {
 		t.Fatalf("PutBlobStream %s: %v", callID, err)
 	}
-	genID, err = sess.codeWorkspaceStore().StageGeneration([]byte(snapshot), []string{blobHash})
+	genID, err = sess.codeMode.WorkspaceStore().StageGeneration([]byte(snapshot), []string{blobHash})
 	if err != nil {
 		t.Fatalf("StageGeneration %s: %v", callID, err)
 	}
@@ -697,9 +697,9 @@ func awaitChildRequest(t *testing.T, adapter *task6FrozenDescriptorAdapter) {
 func enableRunCodeOnRoot(t *testing.T, root *Session) {
 	t.Helper()
 	root.cfg.CodeMode = true
-	root.codeWorkerPool.Close()
-	root.codeWorkerPool = newTestCodeWorkerPoolStub(t, nil)
-	if err := registerCodeModeTools(root.reg, root); err != nil {
+	root.codeMode.Pool().Close()
+	root.codeMode = newCodeModeRuntime(root, newTestCodeWorkerPoolStub(t, nil), true)
+	if err := root.codeMode.RegisterTools(root.reg, root.execRunCode); err != nil {
 		t.Fatalf("register run_code on root: %v", err)
 	}
 }

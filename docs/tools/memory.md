@@ -46,7 +46,7 @@ reason frontmatter does not parse, is quoted in the same write instead. See
 
 The underlying definitions are in
 [`agent/internal/tool/definitions.go`](../../agent/internal/tool/definitions.go).
-Dispatch in [`session_tools_memory.go`](../../agent/session_tools_memory.go)
+Dispatch in [`agent/internal/memoryview/runtime.go`](../../agent/internal/memoryview/runtime.go)
 adds scope/path authority and forwards to the existing shared executors.
 Applicable read-before-write warnings are tracked independently per scope,
 not inherited from a workspace read of a same-named file.

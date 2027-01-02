@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -11,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
@@ -53,18 +53,16 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 	if err != nil {
 		return nil, false, fmt.Errorf("resolve committed delegate profile: %w", err)
 	}
-	resultSchema := make(map[string]any)
-	if len(descriptor.ResultSchema) != 0 {
-		if err := json.Unmarshal(descriptor.ResultSchema, &resultSchema); err != nil {
-			return nil, false, fmt.Errorf("decode committed delegate result schema: %w", err)
+	resultSchema, err := descriptor.RestoreResultSchema()
+	if err != nil {
+		return nil, false, err
+	}
+	if len(resultSchema) != 0 {
+		bound, err := provider.WithCommunicateOutputSchema(profile, resultSchema)
+		if err != nil {
+			return nil, false, fmt.Errorf("bind committed delegate result schema: %w", err)
 		}
-		if len(resultSchema) != 0 {
-			bound, err := provider.WithCommunicateOutputSchema(profile, resultSchema)
-			if err != nil {
-				return nil, false, fmt.Errorf("bind committed delegate result schema: %w", err)
-			}
-			profile = bound
-		}
+		profile = bound
 	}
 	childEnv, wantDir, ownsFresh, err := s.restoreDelegateEnvironmentFor(descriptor, meta, policy)
 	if err != nil {
@@ -124,7 +122,7 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 		ForceRealIO:               s.cfg.ForceRealIO,
 		artifactStore:             s.artifactStore,
 		artifactStoreInherited:    true,
-		codeWorkerPool:            s.codeWorkerPool,
+		codeWorkerPool:            s.codeMode.Pool(),
 		codeWorkerPoolInherited:   true,
 		deferRestoreSideEffects:   true,
 		sandboxProvisioned:        true,
@@ -144,7 +142,6 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 			descendantEvent:               inherited.descendantEvent,
 			descendantRecorded:            inherited.descendantRecorded,
 			descendantPublication:         inherited.descendantPublication,
-			treeCounter:                   s.cfg.spawn.treeCounter,
 			driveCounter:                  s.cfg.spawn.driveCounter,
 			parentSteer:                   s.steerWithProvenance,
 			parentSystemNotification:      s.routeSystemNotification,
@@ -221,7 +218,7 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 		// never announced. Keep the single current-task reminder for it.
 		if descriptor.SharedTaskStoreOwnerSessionID != "" {
 			if current, ok := childStore.CurrentInProgress(); ok {
-				if err := child.steerKind(formatCurrentTaskSteering(current, child.canInstructTool("task_list")), events.SteeringKindCurrentTask); err != nil {
+				if err := child.steerKind(sysmsg.FormatCurrentTaskSteering(current, child.canInstructTool("task_list")), events.SteeringKindCurrentTask); err != nil {
 					child.discardRestoredCandidate()
 					return nil, false, err
 				}
@@ -321,7 +318,7 @@ func (s *Session) sharedRestoreEnvironment(descriptor delegatestore.Descriptor) 
 	if local, ok := s.env.(*execenv.LocalExecutionEnvironment); ok {
 		candidates = append(candidates, local)
 	}
-	candidates = append(candidates, s.worktreeRestoreEnv)
+	candidates = append(candidates, s.worktree.RestoreEnv())
 	if local, ok := s.parentSharedEnv.(*execenv.LocalExecutionEnvironment); ok {
 		candidates = append(candidates, local)
 	}

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -100,10 +101,13 @@ type navigationFingerprint [sha256.Size]byte
 // pure projector. Store reads, project resolution, clock reads, and WebServer
 // methods must happen before this value is assembled.
 type navigationBuildInputs struct {
-	GenerationID     string
-	Revision         uint64
-	Tree             hubcore.Tree
-	LiveEntries      []hubcore.LiveEntry
+	GenerationID string
+	Revision     uint64
+	Tree         hubcore.Tree
+	LiveEntries  []hubcore.LiveEntry
+	// SessionProjects maps each session to the project the tree files it under,
+	// the identity a listing or a send keys the session by.
+	SessionProjects  map[string]identifier.Project
 	Sources          []hubapi.Source
 	AttentionSummary hubapi.AttentionSummary
 
@@ -244,6 +248,7 @@ func cloneNavigationInputs(ctx context.Context, in navigationBuildInputs) (navig
 	out := in
 	out.Sources = append([]hubapi.Source(nil), in.Sources...)
 	out.LiveEntries = cloneNavigationLiveEntries(in.LiveEntries)
+	out.SessionProjects = maps.Clone(in.SessionProjects)
 	cloneBool := func(values map[string]bool) (map[string]bool, error) {
 		result := make(map[string]bool, len(values))
 		for key, value := range values {

@@ -90,6 +90,53 @@ func attachDelegateController(t *testing.T, sess *Session) {
 	sess.delegateController = c
 }
 
+// newDelegateHoldSession builds a wired goal session owning one delegate in the
+// requested run state, leaving session Close to the caller.
+func newDelegateHoldSession(t *testing.T, id string, running bool) (*Session, *int) {
+	t.Helper()
+	sess := newGoalMethodSession(t)
+	kicks := wireKickAndNotify(sess)
+	attachDelegateController(t, sess)
+	if running {
+		seedSessionRunningDelegate(t, sess, id)
+	} else {
+		seedSessionIdleDelegate(t, sess, id)
+	}
+	return sess, kicks
+}
+
+// newDrainDelegateHoldSession builds a session with scripted drain steps that
+// owns one running delegate and the serve-loop callbacks.
+func newDrainDelegateHoldSession(t *testing.T, steps ...func(llm.Request) llm.Response) (*Session, *int) {
+	t.Helper()
+	sess := newSession(t, withSteps(steps...))
+	attachDelegateController(t, sess)
+	seedSessionRunningDelegate(t, sess, "dlg_hold")
+	kicks := wireKickAndNotify(sess)
+	return sess, kicks
+}
+
+// newBackgroundHoldSession builds a wired goal session owning one running
+// background shell job, leaving session Close to the caller.
+func newBackgroundHoldSession(t *testing.T, jobID string) (*Session, *int) {
+	t.Helper()
+	sess := newGoalMethodSession(t)
+	kicks := wireKickAndNotify(sess)
+	seedRunningBackgroundJob(t, sess, jobID)
+	return sess, kicks
+}
+
+// newQuietYieldSession builds a quiet-yield session with the verification job
+// running and the serve-loop callbacks wired. A non-empty stateDir persists
+// session metadata there; empty leaves the session without durable state.
+func newQuietYieldSession(t *testing.T, stateDir string, steps ...func(llm.Request) llm.Response) (*Session, *int) {
+	t.Helper()
+	sess := newSession(t, withDir(t.TempDir()), withStateDir(stateDir), withSteps(steps...))
+	kicks := wireKickAndNotify(sess)
+	seedRunningBackgroundJob(t, sess, "job_verify")
+	return sess, kicks
+}
+
 // exhaustSilenceReminders advances a seeded running job past its automatic
 // silence-reminder cap so only a progress watch with an undelivered wake or a
 // lifecycle transition can sustain a goal hold.
@@ -112,116 +159,196 @@ func exhaustSilenceReminders(t *testing.T, sess *Session, jobID string) {
 	}
 }
 
-// TestGoalHoldRunningDelegateSkipsFoldAndRearm pins the core hold: a
-// non-progressed continuation gate with a running delegate neither folds into
-// the no-progress breaker nor re-arms — no matter how many times it is asked.
-func TestGoalHoldRunningDelegateSkipsFoldAndRearm(t *testing.T) {
+// --- Hold predicate across dependent kinds ---
+
+func TestGoalHoldGateMatrix(t *testing.T) {
 	t.Parallel()
-	sess := newGoalMethodSession(t)
-	defer sess.Close()
-	wireKickAndNotify(sess)
-	attachDelegateController(t, sess)
-	seedSessionRunningDelegate(t, sess, "dlg_hold")
-
-	sess.getOrCreateGoalStore().Set("wait for the triage fleet", time.Now())
-	// One progressed fold so the two-tier breaker is in its strict regime
-	// (NoProgressLimit, not NeverProgressedLimit).
-	if _, ok := sess.armGoalContinuation(true, true); !ok {
-		t.Fatal("progressed continuation should keep the goal active")
+	cases := []struct {
+		name           string
+		setup          func(t *testing.T) *Session
+		seedProgressed bool
+		progressed     bool
+		loops          int
+		wantHold       bool
+		wantSupervised *bool
+		wantIters      int
+		wantStreak     int
+		after          func(t *testing.T, sess *Session)
+	}{
+		{
+			name: "running delegate skips fold and rearm",
+			setup: func(t *testing.T) *Session {
+				s, _ := newDelegateHoldSession(t, "dlg_hold", true)
+				return s
+			},
+			seedProgressed: true,
+			loops:          goal.ProgressCheckNonMutatingTurns + 2,
+			wantHold:       true,
+			wantIters:      1,
+		},
+		{
+			name: "progressed turn folds normally",
+			setup: func(t *testing.T) *Session {
+				s, _ := newDelegateHoldSession(t, "dlg_hold", true)
+				return s
+			},
+			progressed: true,
+			loops:      1,
+			wantIters:  1,
+		},
+		{
+			name: "idle delegate does not hold",
+			setup: func(t *testing.T) *Session {
+				s, _ := newDelegateHoldSession(t, "dlg_idle", false)
+				return s
+			},
+			seedProgressed: true,
+			loops:          1,
+			wantIters:      2,
+			wantStreak:     1,
+		},
+		{
+			name: "watched running background job holds",
+			setup: func(t *testing.T) *Session {
+				s, _ := newBackgroundHoldSession(t, "job_hold")
+				seedProgressWatch(t, s, "job_hold")
+				return s
+			},
+			seedProgressed: true,
+			loops:          goal.ProgressCheckNonMutatingTurns + 1,
+			wantHold:       true,
+			wantIters:      1,
+		},
+		{
+			name: "quiet delivered progress watch does not hold",
+			setup: func(t *testing.T) *Session {
+				s, _ := newBackgroundHoldSession(t, "job_quiet")
+				exhaustSilenceReminders(t, s, "job_quiet")
+				seedProgressWatchState(t, s, "job_quiet", true, 0)
+				return s
+			},
+			seedProgressed: true,
+			loops:          1,
+			wantSupervised: new(bool),
+			wantIters:      2,
+			wantStreak:     1,
+		},
+		{
+			name: "undelivered output still holds",
+			setup: func(t *testing.T) *Session {
+				s, _ := newBackgroundHoldSession(t, "job_output")
+				exhaustSilenceReminders(t, s, "job_output")
+				seedJobOutputBytes(t, s, "job_output", 32)
+				seedProgressWatchState(t, s, "job_output", true, 8)
+				return s
+			},
+			seedProgressed: true,
+			loops:          goal.ProgressCheckNonMutatingTurns + 1,
+			wantHold:       true,
+			wantSupervised: func() *bool { b := true; return &b }(),
+			wantIters:      1,
+		},
+		{
+			name: "stopping target still holds",
+			setup: func(t *testing.T) *Session {
+				s, _ := newBackgroundHoldSession(t, "job_stopping")
+				exhaustSilenceReminders(t, s, "job_stopping")
+				seedProgressWatchState(t, s, "job_stopping", true, 0)
+				s.jobManager.mu.Lock()
+				s.jobManager.runs.Get("job_stopping").StopStatus = jobstore.StatusCancelled
+				s.jobManager.mu.Unlock()
+				return s
+			},
+			wantSupervised: func() *bool { b := true; return &b }(),
+		},
+		{
+			name: "unwatched background job holds until reminders exhausted",
+			setup: func(t *testing.T) *Session {
+				s, _ := newBackgroundHoldSession(t, "job_unwatched")
+				return s
+			},
+			seedProgressed: true,
+			loops:          goal.ProgressCheckNonMutatingTurns + 1,
+			wantHold:       true,
+			wantIters:      1,
+			after: func(t *testing.T, sess *Session) {
+				exhaustSilenceReminders(t, sess, "job_unwatched")
+				if _, ok := sess.armGoalContinuation(false, true); !ok {
+					t.Fatal("once automatic silence reminders are exhausted, an unwatched silent shell must fold and re-arm")
+				}
+				if snap := goalSnapshot(t, sess); snap.Iterations != 2 || snap.NoProgressStreak != 1 {
+					t.Fatalf("snapshot after exhausted silence reminders = %+v, want Iterations=2 NoProgressStreak=1", snap)
+				}
+			},
+		},
+		{
+			name: "no notify func does not hold",
+			setup: func(t *testing.T) *Session {
+				s := newGoalMethodSession(t)
+				s.SetKickFunc(func(string) {})
+				attachDelegateController(t, s)
+				seedSessionRunningDelegate(t, s, "dlg_hold")
+				return s
+			},
+			loops:      1,
+			wantIters:  1,
+			wantStreak: 1,
+		},
+		{
+			name: "no kick func does not hold",
+			setup: func(t *testing.T) *Session {
+				s := newGoalMethodSession(t)
+				attachDelegateController(t, s)
+				seedSessionRunningDelegate(t, s, "dlg_hold")
+				return s
+			},
+			loops:      1,
+			wantIters:  1,
+			wantStreak: 1,
+		},
 	}
 
-	for i := range goal.ProgressCheckNonMutatingTurns + 2 {
-		prompt, ok := sess.armGoalContinuation(false, true)
-		if ok || prompt != "" {
-			t.Fatalf("held gate %d = (%q, %v), want (\"\", false): waiting on a running delegate must not re-arm", i, prompt, ok)
-		}
-	}
-	snap := goalSnapshot(t, sess)
-	if snap.Status != goal.StatusActive {
-		t.Fatalf("goal status = %q, want active: waiting on wake-pending dependents is not stalling", snap.Status)
-	}
-	if snap.Iterations != 1 || snap.NoProgressStreak != 0 {
-		t.Fatalf("snapshot = %+v, want Iterations=1 NoProgressStreak=0 (held turns must not fold)", snap)
-	}
-}
-
-// TestGoalHoldProgressedTurnFoldsNormally pins the ordering: a continuation
-// that made a mutating call folds (and resets the streak) even while
-// dependents run — the hold only shields non-progress turns.
-func TestGoalHoldProgressedTurnFoldsNormally(t *testing.T) {
-	t.Parallel()
-	sess := newGoalMethodSession(t)
-	defer sess.Close()
-	wireKickAndNotify(sess)
-	attachDelegateController(t, sess)
-	seedSessionRunningDelegate(t, sess, "dlg_hold")
-
-	sess.getOrCreateGoalStore().Set("interleave fix waves", time.Now())
-	prompt, ok := sess.armGoalContinuation(true, true)
-	if !ok || prompt == "" {
-		t.Fatal("progressed continuation with dependents must fold and re-arm normally")
-	}
-	snap := goalSnapshot(t, sess)
-	if snap.Iterations != 1 || snap.NoProgressStreak != 0 || snap.Status != goal.StatusActive {
-		t.Fatalf("snapshot = %+v, want one progressed fold, active goal", snap)
-	}
-}
-
-// TestGoalHoldIdleDelegateDoesNotHold pins the exclusion: an idle delegate
-// (reported, awaiting delegate_send) delivers no autonomous wake, so the gate
-// must fold normally — otherwise the goal strands with no wake source.
-func TestGoalHoldIdleDelegateDoesNotHold(t *testing.T) {
-	t.Parallel()
-	sess := newGoalMethodSession(t)
-	defer sess.Close()
-	wireKickAndNotify(sess)
-	attachDelegateController(t, sess)
-	seedSessionIdleDelegate(t, sess, "dlg_idle")
-
-	sess.getOrCreateGoalStore().Set("no wake will come", time.Now())
-	if _, ok := sess.armGoalContinuation(true, true); !ok {
-		t.Fatal("progressed continuation should keep the goal active")
-	}
-	if _, ok := sess.armGoalContinuation(false, true); !ok {
-		t.Fatal("non-progressed continuation with only an idle delegate must fold and re-arm (no hold)")
-	}
-	snap := goalSnapshot(t, sess)
-	if snap.Iterations != 2 || snap.NoProgressStreak != 1 {
-		t.Fatalf("snapshot = %+v, want the no-progress turn folded (streak 1)", snap)
-	}
-}
-
-// TestGoalHoldRunningBackgroundJobHolds pins the job half of the predicate: a
-// live jm.runs entry covered by a progress-interval watch keeps waking the
-// session with periodic ticks even if the job never exits, so holding the
-// goal on it is liveness-safe.
-func TestGoalHoldRunningBackgroundJobHolds(t *testing.T) {
-	t.Parallel()
-	sess := newGoalMethodSession(t)
-	defer sess.Close()
-	wireKickAndNotify(sess)
-	seedRunningBackgroundJob(t, sess, "job_hold")
-	seedProgressWatch(t, sess, "job_hold")
-
-	sess.getOrCreateGoalStore().Set("wait for the build", time.Now())
-	if _, ok := sess.armGoalContinuation(true, true); !ok {
-		t.Fatal("progressed continuation should keep the goal active")
-	}
-	for i := range goal.ProgressCheckNonMutatingTurns + 1 {
-		if prompt, ok := sess.armGoalContinuation(false, true); ok || prompt != "" {
-			t.Fatalf("gate %d with a watched running job = (%q, %v), want held", i, prompt, ok)
-		}
-	}
-	if snap := goalSnapshot(t, sess); snap.Status != goal.StatusActive {
-		t.Fatalf("goal status = %q, want active while a watched background job runs", snap.Status)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sess := tc.setup(t)
+			defer sess.Close()
+			if tc.wantSupervised != nil {
+				if got := sess.jobManager.hasSupervisedRunningJobs(); got != *tc.wantSupervised {
+					t.Fatalf("hasSupervisedRunningJobs() = %v, want %v", got, *tc.wantSupervised)
+				}
+			}
+			if tc.loops == 0 {
+				return
+			}
+			sess.getOrCreateGoalStore().Set("gate matrix goal", time.Now())
+			if tc.seedProgressed {
+				if _, ok := sess.armGoalContinuation(true, true); !ok {
+					t.Fatal("progressed continuation should keep the goal active")
+				}
+			}
+			for i := range tc.loops {
+				prompt, ok := sess.armGoalContinuation(tc.progressed, true)
+				if tc.wantHold && (ok || prompt != "") {
+					t.Fatalf("gate %d = (%q, %v), want held", i, prompt, ok)
+				}
+				if !tc.wantHold && (!ok || prompt == "") {
+					t.Fatalf("gate %d = (%q, %v), want continue", i, prompt, ok)
+				}
+			}
+			snap := goalSnapshot(t, sess)
+			if snap.Status != goal.StatusActive || snap.Iterations != tc.wantIters || snap.NoProgressStreak != tc.wantStreak {
+				t.Fatalf("snapshot = %+v, want active Iterations=%d NoProgressStreak=%d", snap, tc.wantIters, tc.wantStreak)
+			}
+			if tc.after != nil {
+				tc.after(t, sess)
+			}
+		})
 	}
 }
 
 // seedProgressWatchState installs a progress-interval watch on a job with the
-// delivery state given, which is what decides whether its next tick can still
-// wake the session: a watch that never delivered, or one that delivered with
-// output still to report, can; one that delivered over a target that has
-// written nothing since cannot, because its next tick coalesces.
+// delivery state given.
 func seedProgressWatchState(t *testing.T, sess *Session, jobID string, tickFired bool, lastTickOutputBytes int64) {
 	t.Helper()
 	jm := sess.jobManager
@@ -234,9 +361,6 @@ func seedProgressWatchState(t *testing.T, sess *Session, jobID string, tickFired
 	jm.watches.Put(watchKey{VisibleSessionID: sess.ID(), Target: jobID}, cfg)
 }
 
-// seedJobOutputBytes gives a seeded running job an output stream holding n
-// bytes, the length runOutputBytesLocked reports and a progress tick compares
-// against its delivered baseline.
 func seedJobOutputBytes(t *testing.T, sess *Session, jobID string, n int) {
 	t.Helper()
 	jm := sess.jobManager
@@ -257,257 +381,72 @@ func seedJobOutputBytes(t *testing.T, sess *Session, jobID string, n int) {
 	jm.mu.Unlock()
 }
 
-// TestGoalHoldQuietDeliveredProgressWatchDoesNotHold pins the liveness boundary
-// after automatic silence reminders have capped out: once no automatic silence
-// reminder remains, a progress watch that already delivered over a silent job
-// has no tick left that reaches the model — every later tick coalesces — so the
-// gate must fold and re-arm rather than park the goal forever.
-func TestGoalHoldQuietDeliveredProgressWatchDoesNotHold(t *testing.T) {
+// --- Idle settle consumes or releases the hold ---
+
+func TestGoalHoldSettleAndVoid(t *testing.T) {
 	t.Parallel()
-	sess := newGoalMethodSession(t)
-	defer sess.Close()
-	wireKickAndNotify(sess)
-	seedRunningBackgroundJob(t, sess, "job_quiet")
-	exhaustSilenceReminders(t, sess, "job_quiet")
-	seedProgressWatchState(t, sess, "job_quiet", true, 0)
+	cases := []struct {
+		name      string
+		delegate  bool
+		seedHeld  bool
+		wantKick  bool
+		wantKicks int
+	}{
+		{name: "suppresses kick while held and pending", delegate: true, seedHeld: true},
+		{name: "kicks once dependents drain", seedHeld: true, wantKick: true, wantKicks: 1},
+		{name: "kicks without hold despite dependents", delegate: true, wantKick: true, wantKicks: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var sess *Session
+			var kicks *int
+			if tc.delegate {
+				sess, kicks = newDelegateHoldSession(t, "dlg_hold", true)
+			} else {
+				sess = newGoalMethodSession(t)
+				kicks = wireKickAndNotify(sess)
+			}
+			defer sess.Close()
+			sess.getOrCreateGoalStore().Set("held goal", time.Now())
+			if tc.seedHeld {
+				sess.mu.Lock()
+				sess.goal.SetDependentsHeldLocked(true)
+				sess.mu.Unlock()
+			}
+			if got := sess.settleGoalOnIdle(); got != tc.wantKick || *kicks != tc.wantKicks {
+				t.Fatalf("settleGoalOnIdle() = %v kicks=%d, want %v/%d", got, *kicks, tc.wantKick, tc.wantKicks)
+			}
+			sess.mu.Lock()
+			held := sess.goal.DependentsHeldLocked()
+			sess.mu.Unlock()
+			if held {
+				t.Fatal("settle must consume the hold flag")
+			}
+		})
+	}
 
-	if got := sess.jobManager.hasSupervisedRunningJobs(); got {
-		t.Fatal("a delivered progress watch over a silent job with exhausted silence reminders reported a guaranteed wake")
-	}
-	sess.getOrCreateGoalStore().Set("wait for the build", time.Now())
-	if _, ok := sess.armGoalContinuation(true, true); !ok {
-		t.Fatal("progressed continuation should keep the goal active")
-	}
-	if _, ok := sess.armGoalContinuation(false, true); !ok {
-		t.Fatal("non-progressed continuation with only a quiet delivered watch must fold and re-arm (no hold)")
-	}
-	snap := goalSnapshot(t, sess)
-	if snap.Iterations != 2 || snap.NoProgressStreak != 1 {
-		t.Fatalf("snapshot = %+v, want the no-progress turn folded (streak 1)", snap)
-	}
-}
-
-// The boundary in the other direction: even after automatic silence reminders
-// cap out, a watch that already delivered still holds while its target has
-// output it has not reported yet, because that tick is certain to fire.
-func TestGoalHoldUndeliveredOutputStillHolds(t *testing.T) {
-	t.Parallel()
-	sess := newGoalMethodSession(t)
-	defer sess.Close()
-	wireKickAndNotify(sess)
-	seedRunningBackgroundJob(t, sess, "job_output")
-	exhaustSilenceReminders(t, sess, "job_output")
-	seedJobOutputBytes(t, sess, "job_output", 32)
-	seedProgressWatchState(t, sess, "job_output", true, 8)
-
-	if !sess.jobManager.hasSupervisedRunningJobs() {
-		t.Fatal("a watch with output it has not delivered reported no guaranteed wake")
-	}
-	sess.getOrCreateGoalStore().Set("wait for the build", time.Now())
-	if _, ok := sess.armGoalContinuation(true, true); !ok {
-		t.Fatal("progressed continuation should keep the goal active")
-	}
-	for i := range goal.ProgressCheckNonMutatingTurns + 1 {
-		if prompt, ok := sess.armGoalContinuation(false, true); ok || prompt != "" {
-			t.Fatalf("gate %d with undelivered output = (%q, %v), want held", i, prompt, ok)
+	t.Run("SetGoal voids pending hold", func(t *testing.T) {
+		t.Parallel()
+		sess := newGoalMethodSession(t)
+		defer sess.Close()
+		wireKickAndNotify(sess)
+		sess.mu.Lock()
+		sess.goal.SetDependentsHeldLocked(true)
+		sess.mu.Unlock()
+		if _, err := sess.SetGoal(context.Background(), "new objective"); err != nil {
+			t.Fatalf("SetGoal: %v", err)
 		}
-	}
-	if snap := goalSnapshot(t, sess); snap.Status != goal.StatusActive {
-		t.Fatalf("goal status = %q, want active while a watch still has output to report", snap.Status)
-	}
-}
-
-// A target in transition owes a terminal completion notification even after
-// automatic silence reminders cap out and any progress watch is quiet.
-func TestGoalHoldStoppingTargetStillHolds(t *testing.T) {
-	t.Parallel()
-	sess := newGoalMethodSession(t)
-	defer sess.Close()
-	wireKickAndNotify(sess)
-	seedRunningBackgroundJob(t, sess, "job_stopping")
-	exhaustSilenceReminders(t, sess, "job_stopping")
-	seedProgressWatchState(t, sess, "job_stopping", true, 0)
-	jm := sess.jobManager
-	jm.mu.Lock()
-	run := jm.runs.Get("job_stopping")
-	run.StopStatus = jobstore.StatusCancelled
-	jm.mu.Unlock()
-
-	if !sess.jobManager.hasSupervisedRunningJobs() {
-		t.Fatal("a stopping target reported no guaranteed wake, want the transition wake")
-	}
-}
-
-// TestGoalHoldUnwatchedBackgroundJobHolds pins that an unwatched owned
-// background shell holds an active goal while automatic silence reminders
-// remain, and stops holding once the silent stretch exhausts its automatic
-// reminder cap without a watch guaranteeing another wake.
-func TestGoalHoldUnwatchedBackgroundJobHolds(t *testing.T) {
-	t.Parallel()
-	sess := newGoalMethodSession(t)
-	defer sess.Close()
-	wireKickAndNotify(sess)
-	seedRunningBackgroundJob(t, sess, "job_unwatched")
-
-	sess.getOrCreateGoalStore().Set("wait for the build", time.Now())
-	if _, ok := sess.armGoalContinuation(true, true); !ok {
-		t.Fatal("progressed continuation should keep the goal active")
-	}
-	for i := range goal.ProgressCheckNonMutatingTurns + 1 {
-		if prompt, ok := sess.armGoalContinuation(false, true); ok || prompt != "" {
-			t.Fatalf("gate %d with unwatched background shell = (%q, %v), want held", i, prompt, ok)
+		sess.mu.Lock()
+		held := sess.goal.DependentsHeldLocked()
+		sess.mu.Unlock()
+		if held {
+			t.Fatal("SetGoal must clear a pending dependents hold")
 		}
-	}
-	if snap := goalSnapshot(t, sess); snap.Status != goal.StatusActive || snap.Iterations != 1 || snap.NoProgressStreak != 0 {
-		t.Fatalf("snapshot while background shell is supervised = %+v, want active Iterations=1 NoProgressStreak=0", snap)
-	}
-
-	exhaustSilenceReminders(t, sess, "job_unwatched")
-	if _, ok := sess.armGoalContinuation(false, true); !ok {
-		t.Fatal("once automatic silence reminders are exhausted, an unwatched silent shell must fold and re-arm")
-	}
-	if snap := goalSnapshot(t, sess); snap.Iterations != 2 || snap.NoProgressStreak != 1 {
-		t.Fatalf("snapshot after exhausted silence reminders = %+v, want Iterations=2 NoProgressStreak=1", snap)
-	}
+	})
 }
 
-// TestGoalHoldNoNotifyFuncDoesNotHold pins the pairing precondition: the
-// hold's liveness depends on the notification wake (serve.go wires it
-// alongside the kick), so with only the kick wired the gate must fold as
-// before rather than park the goal on a wake that can never arrive.
-func TestGoalHoldNoNotifyFuncDoesNotHold(t *testing.T) {
-	t.Parallel()
-	sess := newGoalMethodSession(t)
-	defer sess.Close()
-	sess.SetKickFunc(func(string) {})
-	attachDelegateController(t, sess)
-	seedSessionRunningDelegate(t, sess, "dlg_hold")
-
-	sess.getOrCreateGoalStore().Set("kick but no notify", time.Now())
-	if _, ok := sess.armGoalContinuation(false, true); !ok {
-		t.Fatal("with notifyFunc unset the gate must not hold")
-	}
-	if snap := goalSnapshot(t, sess); snap.Iterations != 1 || snap.NoProgressStreak != 1 {
-		t.Fatalf("snapshot = %+v, want the no-progress turn folded", snap)
-	}
-}
-
-// TestGoalHoldNoKickFuncDoesNotHold pins the one-shot boundary: with no kick
-// callback (e.g. `evener run`), the goal advances only through the drain's
-// defer chain, so the gate must keep folding and re-arming exactly as before
-// — holding there would strand the goal after the first notification.
-func TestGoalHoldNoKickFuncDoesNotHold(t *testing.T) {
-	t.Parallel()
-	sess := newGoalMethodSession(t)
-	defer sess.Close()
-	attachDelegateController(t, sess)
-	seedSessionRunningDelegate(t, sess, "dlg_hold")
-
-	sess.getOrCreateGoalStore().Set("one-shot run", time.Now())
-	if _, ok := sess.armGoalContinuation(false, true); !ok {
-		t.Fatal("with kickFunc unset the gate must not hold: the defer chain is the only driver")
-	}
-	if snap := goalSnapshot(t, sess); snap.Iterations != 1 || snap.NoProgressStreak != 1 {
-		t.Fatalf("snapshot = %+v, want the no-progress turn folded", snap)
-	}
-}
-
-// TestGoalHoldSettleSuppressesKickWhileDependentsPending pins the settle half
-// of the hold: when the gate just held (flag set) and dependents still pend,
-// the idle-settle must not immediately re-kick the same goal past the wait.
-func TestGoalHoldSettleSuppressesKickWhileDependentsPending(t *testing.T) {
-	t.Parallel()
-	sess := newGoalMethodSession(t)
-	defer sess.Close()
-	kicks := wireKickAndNotify(sess)
-	attachDelegateController(t, sess)
-	seedSessionRunningDelegate(t, sess, "dlg_hold")
-	sess.getOrCreateGoalStore().Set("held goal", time.Now())
-
-	sess.mu.Lock()
-	sess.goalDependentsHeld = true
-	sess.mu.Unlock()
-
-	if sess.settleGoalOnIdle() {
-		t.Fatal("settle after a hold with dependents still pending must not kick")
-	}
-	if *kicks != 0 {
-		t.Fatalf("kicks = %d, want 0 while the hold stands", *kicks)
-	}
-	sess.mu.Lock()
-	held := sess.goalDependentsHeld
-	sess.mu.Unlock()
-	if held {
-		t.Fatal("the settle must consume the hold flag")
-	}
-}
-
-// TestGoalHoldSettleKicksOnceDependentsDrain pins the liveness re-check: a
-// stale hold (the last delegate terminated between the gate read and the
-// settle, its notification already queued) must not strand the goal — the
-// settle recomputes the predicate and kicks.
-func TestGoalHoldSettleKicksOnceDependentsDrain(t *testing.T) {
-	t.Parallel()
-	sess := newGoalMethodSession(t)
-	defer sess.Close()
-	kicks := wireKickAndNotify(sess)
-	sess.getOrCreateGoalStore().Set("held goal", time.Now())
-
-	sess.mu.Lock()
-	sess.goalDependentsHeld = true
-	sess.mu.Unlock()
-
-	if !sess.settleGoalOnIdle() {
-		t.Fatal("settle after a hold whose dependents are gone must kick the goal back in")
-	}
-	if *kicks != 1 {
-		t.Fatalf("kicks = %d, want 1 once no wake-pending dependents remain", *kicks)
-	}
-}
-
-// TestGoalHoldSettleWithoutHoldKicksDespiteDependents pins the notification
-// path: a settle that did NOT just hold (flag clear — e.g. after a
-// notification turn) kicks the goal normally even though dependents still
-// run, so adjudication follow-up work can continue between reports.
-func TestGoalHoldSettleWithoutHoldKicksDespiteDependents(t *testing.T) {
-	t.Parallel()
-	sess := newGoalMethodSession(t)
-	defer sess.Close()
-	kicks := wireKickAndNotify(sess)
-	attachDelegateController(t, sess)
-	seedSessionRunningDelegate(t, sess, "dlg_hold")
-	sess.getOrCreateGoalStore().Set("adjudicate batch", time.Now())
-
-	if !sess.settleGoalOnIdle() {
-		t.Fatal("a settle that did not just hold must kick even with dependents running")
-	}
-	if *kicks != 1 {
-		t.Fatalf("kicks = %d, want 1", *kicks)
-	}
-}
-
-// TestGoalHoldSetGoalVoidsPendingHold: a fresh objective invalidates a
-// pending hold — the retargeted goal must not inherit the old goal's wait.
-func TestGoalHoldSetGoalVoidsPendingHold(t *testing.T) {
-	t.Parallel()
-	sess := newGoalMethodSession(t)
-	defer sess.Close()
-	wireKickAndNotify(sess)
-
-	sess.mu.Lock()
-	sess.goalDependentsHeld = true
-	sess.mu.Unlock()
-
-	if _, err := sess.SetGoal(context.Background(), "new objective"); err != nil {
-		t.Fatalf("SetGoal: %v", err)
-	}
-	sess.mu.Lock()
-	held := sess.goalDependentsHeld
-	sess.mu.Unlock()
-	if held {
-		t.Fatal("SetGoal must clear a pending dependents hold (the new objective never waited)")
-	}
-}
+// --- Full drain-loop continuation and notification completion ---
 
 // TestGoalHoldContinuationWaitsOnRunningDelegate drives the full drain loop:
 // a communicate-only (no-progress) continuation turn with a running delegate
@@ -515,7 +454,7 @@ func TestGoalHoldSetGoalVoidsPendingHold(t *testing.T) {
 // hold, three such turns blocked the goal mid-wait.
 func TestGoalHoldContinuationWaitsOnRunningDelegate(t *testing.T) {
 	t.Parallel()
-	sess := newSession(t, withSteps(
+	sess, kicks := newDrainDelegateHoldSession(t,
 		func(req llm.Request) llm.Response {
 			return agenttest.ToolCallResponse(communicateCall("c1", "delegates still running"))
 		},
@@ -523,11 +462,7 @@ func TestGoalHoldContinuationWaitsOnRunningDelegate(t *testing.T) {
 			t.Fatalf("reached a second LLM call: a held goal must not drive another continuation while dependents run")
 			return llm.Response{}
 		},
-	))
-	attachDelegateController(t, sess)
-	seedSessionRunningDelegate(t, sess, "dlg_hold")
-
-	kicks := wireKickAndNotify(sess)
+	)
 	sess.getOrCreateGoalStore().Set("triage the fleet", time.Now())
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -550,18 +485,14 @@ func TestGoalHoldContinuationWaitsOnRunningDelegate(t *testing.T) {
 // re-arms the goal (kick) so the program continues when reports land.
 func TestGoalHoldNotificationTurnRearmsGoal(t *testing.T) {
 	t.Parallel()
-	sess := newSession(t, withSteps(
+	sess, kicks := newDrainDelegateHoldSession(t,
 		func(req llm.Request) llm.Response {
 			return agenttest.ToolCallResponse(communicateCall("c1", "waiting"))
 		},
 		func(req llm.Request) llm.Response {
 			return agenttest.ToolCallResponse(communicateCall("c2", "batch adjudicated"))
 		},
-	))
-	attachDelegateController(t, sess)
-	seedSessionRunningDelegate(t, sess, "dlg_hold")
-
-	kicks := wireKickAndNotify(sess)
+	)
 	sess.getOrCreateGoalStore().Set("triage the fleet", time.Now())
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -584,6 +515,8 @@ func TestGoalHoldNotificationTurnRearmsGoal(t *testing.T) {
 		t.Fatalf("goal status = %q, want active", snap.Status)
 	}
 }
+
+// --- Quiet yield while dependents run ---
 
 // TestGoalHoldQuietYieldParksActiveGoal pins that an explicit quiet yield
 // (communicate next="log_quietly_and_end_turn") parks an active goal
@@ -662,9 +595,7 @@ func TestGoalHoldQuietYieldParksActiveGoal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			stateDir := t.TempDir()
-			sess := newSession(t, withDir(t.TempDir()), withStateDir(stateDir), withSteps(tc.makeSteps(t)...))
-			kicks := wireKickAndNotify(sess)
-			seedRunningBackgroundJob(t, sess, "job_verify")
+			sess, kicks := newQuietYieldSession(t, stateDir, tc.makeSteps(t)...)
 			sess.getOrCreateGoalStore().Set("verify the patch", time.Now())
 			if tc.enqueueNotif {
 				sess.enqueueJobNotification(delivery.WatchNotification("job_prev", "output_match: done"))
@@ -711,7 +642,7 @@ func TestGoalHoldInterleavedNotificationQuietYieldDropsDeferredContinuation(t *t
 	t.Run("empty wake preserves hold until real loud notification resumes goal", func(t *testing.T) {
 		t.Parallel()
 		var sess *Session
-		sess = newSession(t, withDir(t.TempDir()), withSteps(
+		sess, kicks := newQuietYieldSession(t, "",
 			func(llm.Request) llm.Response {
 				return agenttest.ToolCallResponse(writeFileCall("w1", "work.txt", "step 1"))
 			},
@@ -725,9 +656,7 @@ func TestGoalHoldInterleavedNotificationQuietYieldDropsDeferredContinuation(t *t
 			func(llm.Request) llm.Response {
 				return agenttest.ToolCallResponse(communicateCall("c2", "real notification handled"))
 			},
-		))
-		kicks := wireKickAndNotify(sess)
-		seedRunningBackgroundJob(t, sess, "job_verify")
+		)
 		sess.getOrCreateGoalStore().Set("ship and verify", time.Now())
 
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -766,7 +695,7 @@ func TestGoalHoldInterleavedNotificationQuietYieldDropsDeferredContinuation(t *t
 	t.Run("empty wake kicks once dependents have drained", func(t *testing.T) {
 		t.Parallel()
 		var sess *Session
-		sess = newSession(t, withDir(t.TempDir()), withSteps(
+		sess, kicks := newQuietYieldSession(t, "",
 			func(llm.Request) llm.Response {
 				return agenttest.ToolCallResponse(writeFileCall("w1", "work.txt", "step 1"))
 			},
@@ -777,9 +706,7 @@ func TestGoalHoldInterleavedNotificationQuietYieldDropsDeferredContinuation(t *t
 			func(llm.Request) llm.Response {
 				return quietYieldResponse("q1", quietArgs)
 			},
-		))
-		kicks := wireKickAndNotify(sess)
-		seedRunningBackgroundJob(t, sess, "job_verify")
+		)
 		sess.getOrCreateGoalStore().Set("ship and verify", time.Now())
 
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -851,7 +778,7 @@ func TestGoalHoldInterleavedNotificationNormalReplyRearmsAfterQuietYield(t *test
 	t.Run("admitted loud notification reply clears hold and rearms", func(t *testing.T) {
 		t.Parallel()
 		var sess *Session
-		sess = newSession(t, withSteps(
+		sess, kicks := newQuietYieldSession(t, "",
 			func(llm.Request) llm.Response {
 				sess.enqueueJobNotification(delivery.WatchNotification("job_prev", "output_match: done"))
 				return quietYieldResponse("q1", quietArgs)
@@ -859,9 +786,7 @@ func TestGoalHoldInterleavedNotificationNormalReplyRearmsAfterQuietYield(t *test
 			func(llm.Request) llm.Response {
 				return agenttest.ToolCallResponse(communicateCall("c2", "handled notification, ready to continue"))
 			},
-		))
-		kicks := wireKickAndNotify(sess)
-		seedRunningBackgroundJob(t, sess, "job_verify")
+		)
 		sess.getOrCreateGoalStore().Set("verify and continue", time.Now())
 
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -878,7 +803,7 @@ func TestGoalHoldInterleavedNotificationNormalReplyRearmsAfterQuietYield(t *test
 	t.Run("filtered cleared-timer notification preserves hold", func(t *testing.T) {
 		t.Parallel()
 		var sess *Session
-		sess = newSession(t, withSteps(
+		sess, kicks := newQuietYieldSession(t, "",
 			func(llm.Request) llm.Response {
 				staleTick := delivery.WatchNotification("self", "timer")
 				staleTick.WatchID = "watch_cleared_timer"
@@ -889,9 +814,7 @@ func TestGoalHoldInterleavedNotificationNormalReplyRearmsAfterQuietYield(t *test
 				t.Fatalf("filtered cleared-timer notification must not admit a model turn")
 				return llm.Response{}
 			},
-		))
-		kicks := wireKickAndNotify(sess)
-		seedRunningBackgroundJob(t, sess, "job_verify")
+		)
 		sess.getOrCreateGoalStore().Set("verify and wait", time.Now())
 
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -905,6 +828,8 @@ func TestGoalHoldInterleavedNotificationNormalReplyRearmsAfterQuietYield(t *test
 		}
 	})
 }
+
+// --- External progress resets the streak ---
 
 // TestGoalExternalProgressResetsNoProgressStreak pins that real mutating work
 // performed inside a non-continuation turn (EntryNotification or
@@ -956,9 +881,7 @@ func TestGoalExternalProgressResetsNoProgressStreak(t *testing.T) {
 			steps = append(steps, func(llm.Request) llm.Response {
 				return quietYieldResponse("q1", quietArgs)
 			})
-			sess := newSession(t, withDir(t.TempDir()), withStateDir(stateDir), withSteps(steps...))
-			wireKickAndNotify(sess)
-			seedRunningBackgroundJob(t, sess, "job_verify")
+			sess, _ := newQuietYieldSession(t, stateDir, steps...)
 
 			store := sess.getOrCreateGoalStore()
 			now := time.Now()

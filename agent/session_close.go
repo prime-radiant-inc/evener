@@ -539,9 +539,7 @@ func (s *Session) closeTerminal(ctx context.Context, options closeOptions) {
 	}
 	s.announceSessionEnd(budgetCtx, emitEnd, turns)
 
-	if s.mcpMgr != nil {
-		s.mcpMgr.Close()
-	}
+	s.mcp.Close()
 	// The session directories go last: SessionEnd hooks and MCP servers above
 	// still use them, and bubblewrap refuses a missing bind source.
 	if options.cleanupEnv {
@@ -617,9 +615,7 @@ func (s *Session) releaseForRetirement(ctx context.Context, options closeOptions
 		s.cleanupEnvironmentAtClose()
 	}
 
-	if s.mcpMgr != nil {
-		s.mcpMgr.Close()
-	}
+	s.mcp.Close()
 	s.endOwnedCurrentScratch()
 
 	// The fault seam is evaluated only under the non-terminal policy, so a set
@@ -710,10 +706,8 @@ func (s *Session) beginClosing(forceTerminal, markClosed bool) (turns int, emitE
 		s.endTurnLocked() // dying turn's work counts and it ends now
 	}
 	s.closing = true
-	s.outerToolResultHistory.Clear()
-	for _, cancel := range s.hubWatchCancels {
-		cancel()
-	}
+	s.codeMode.ClearResultHistory()
+	s.hub.CancelAllWatchesLocked()
 	if markClosed {
 		s.state = SessionClosed
 	}
@@ -867,14 +861,7 @@ func (s *Session) closeOwnedArtifactStore() error {
 // descendant shutdown, or closes only this child session's warm worker in the
 // shared root pool.
 func (s *Session) closeCodeWorkerPool() {
-	if s.codeWorkerPool == nil {
-		return
-	}
-	if s.ownsCodeWorkerPool {
-		s.codeWorkerPool.Close()
-		return
-	}
-	s.codeWorkerPool.CloseSessionWorker(s.id)
+	s.codeMode.Close()
 }
 
 // cleanupEnvironmentAtClose kills any remaining child processes (SIGTERM → wait

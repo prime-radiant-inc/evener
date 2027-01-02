@@ -9,13 +9,217 @@ import (
 
 	"github.com/spf13/afero"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/notes"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/llm"
 )
+
+// ApplyAgentNote normalizes note with the whiteboard rule and stores it in
+// target, reporting the stored value and whether it changed.
+func ApplyAgentNote(target *string, note string) (stored string, changed bool) {
+	return notes.ApplyAgentNote(target, note)
+}
+
+// ApplySessionURLAdd validates rawURL and label, canonicalizes the URL against
+// cwd and the session's additional served roots (its retained artifacts and
+// scratch directories), and appends the entry to urls with a fresh id, addedBy
+// "agent" and addedAt. A re-add of an existing canonical URL updates that
+// entry's label and returns it with its id, addedBy and addedAt unchanged.
+func ApplySessionURLAdd(urls *[]schema.SessionURL, rawURL, label, cwd string, extraRoots []string, addedAt int64) (schema.SessionURL, error) {
+	return notes.ApplySessionURLAdd(urls, rawURL, label, cwd, extraRoots, addedAt)
+}
+
+// ApplySessionURLRemove deletes the entry with id from urls, reporting whether
+// one was found.
+func ApplySessionURLRemove(urls *[]schema.SessionURL, id string) bool {
+	return notes.ApplySessionURLRemove(urls, id)
+}
+
+type sessionNotesHost struct{ s *Session }
+
+func (s *Session) notesHost() notes.Host { return sessionNotesHost{s: s} }
+
+func (s *Session) notesDeps() notes.Deps {
+	return notes.Deps{
+		SessionID:              s.ID(),
+		NormalizeMutationError: NormalizeClientMutationError,
+		ApplyHumanNoteCommit:   applyHumanNoteCommit,
+	}
+}
+
+func (h sessionNotesHost) EnsureClientMutations() (*mutationstore.Store, error) {
+	if err := h.s.ensureClientMutationStore(); err != nil {
+		return nil, err
+	}
+	return h.s.clientMutations, nil
+}
+
+func (h sessionNotesHost) SaveMetaAtomically(mutate func() bool, rollback func()) error {
+	h.s.metaSaveMu.Lock()
+	defer h.s.metaSaveMu.Unlock()
+	h.s.mu.Lock()
+	save := mutate()
+	h.s.mu.Unlock()
+	if !save {
+		return nil
+	}
+	if fault := h.s.cfg.testOnly.notesAutoSaveFault; fault != nil {
+		if err := fault(); err != nil {
+			h.s.mu.Lock()
+			rollback()
+			h.s.mu.Unlock()
+			return err
+		}
+	}
+	if err := h.s.autoSaveMetaLocked(); err != nil {
+		h.s.mu.Lock()
+		rollback()
+		h.s.mu.Unlock()
+		return err
+	}
+	return nil
+}
+
+func (s *Session) committedHumanNote() string {
+	if s.clientMutations == nil {
+		return ""
+	}
+	if canonical := s.clientMutations.Committed().HumanNote; canonical != nil {
+		return *canonical
+	}
+	return ""
+}
+
+func (h sessionNotesHost) ReflectAndWakeSteering() {
+	h.s.reflectDurableClientSteering()
+	h.s.wakeForPendingSteering()
+}
+
+func (h sessionNotesHost) URLAddRoots() notes.URLAddRoots {
+	h.s.mu.Lock()
+	defer h.s.mu.Unlock()
+	return h.s.notesURLAddRootsLocked()
+}
+
+func (s *Session) notesURLAddRootsLocked() notes.URLAddRoots {
+	var roots notes.URLAddRoots
+	if s.env != nil {
+		roots.CWD = s.env.WorkingDirectory()
+		if le, ok := s.env.(*execenv.LocalExecutionEnvironment); ok {
+			if scratch := le.SessionScratchDir(); sandbox.SessionScratchDirOwned(scratch) {
+				roots.ExtraRoots = append(roots.ExtraRoots, scratch)
+			}
+		}
+	}
+	if artifactsDir, err := schema.SessionArtifactsDir(s.stateDir, s.id); err == nil {
+		roots.ExtraRoots = append(roots.ExtraRoots, artifactsDir)
+	}
+	roots.NowUnix = s.sclock().Now().UTC().Unix()
+	return roots
+}
+
+func (h sessionNotesHost) Emit(data events.EventData) { h.s.emit(data) }
+
+func (s *Session) publishNotesStandaloneCommit() {
+	s.notes.Lock()
+	defer s.notes.Unlock()
+	s.mu.Lock()
+	cut := s.notes.StagedLocked()
+	s.mu.Unlock()
+	s.notes.Commit(cut, nil)
+}
+
+// SetHumanNote atomically accepts the canonical whiteboard and its notification.
+func (s *Session) SetHumanNote(clientMutationID, note string) (appwire.NotesHumanSetResponse, error) {
+	return s.notes.SetHumanNote(s.notesHost(), s.notesDeps(), clientMutationID, note)
+}
+
+// RemoveSessionURL removes one URL list entry by id for the daemon's hub-side
+// urls/remove RPC, emitting EventUrlsUpdated with the same shape agent tools emit.
+func (s *Session) RemoveSessionURL(outerID, id string) (bool, error) {
+	return s.notes.RemoveSessionURL(s.notesHost(), s.notesDeps(), outerID, id)
+}
+
+// AddSessionURLForTest adds one URL list entry for tests outside package agent.
+func (s *Session) AddSessionURLForTest(rawURL, label string) (schema.SessionURL, error) {
+	s.mu.Lock()
+	roots := s.notesURLAddRootsLocked()
+	entry, err := s.notes.StageURLAddLocked(rawURL, label, roots)
+	s.mu.Unlock()
+	if err != nil {
+		return schema.SessionURL{}, err
+	}
+	s.publishNotesStandaloneCommit()
+	return entry, nil
+}
+
+// HumanNoteForTest reports the committed human note for tests outside package agent.
+func (s *Session) HumanNoteForTest() string {
+	human, _, _, _ := s.notesProjectionSnapshot()
+	return human
+}
+
+// SessionURLsForTest reports a copy of the session URL list for tests outside package agent.
+func (s *Session) SessionURLsForTest() []schema.SessionURL {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.notes.StagedURLsLocked()
+}
+
+func (s *Session) seedCommittedNotes() {
+	human := s.committedHumanNote()
+	s.mu.Lock()
+	cut := s.notes.StagedLocked()
+	s.mu.Unlock()
+	s.notes.Commit(cut, &human)
+}
+
+func (s *Session) notesLiveSnapshot() (human, agent string, urls []schema.SessionURL, everProjected bool) {
+	s.mu.Lock()
+	cut := s.notes.StagedLocked()
+	s.mu.Unlock()
+	human = s.committedHumanNote()
+	_, agent, urls, everProjected = cut.Values()
+	return human, agent, urls, everProjected
+}
+
+func (s *Session) notesProjectionSnapshot() (human, agent string, urls []schema.SessionURL, everProjected bool) {
+	if cut, ok := s.notes.Snapshot(); ok {
+		return cut.Values()
+	}
+	return s.notesLiveSnapshot()
+}
+
+func (s *Session) maybeAppendNotesContext() {
+	s.notes.Lock()
+	defer s.notes.Unlock()
+	block := notes.ContextBlock(s.notesProjectionSnapshot())
+	if block == "" {
+		return
+	}
+	modelBlock := replay.EscapeNotesContextBlock(block)
+	s.mu.Lock()
+	recorded := s.notes.RecordProjectionLocked(block)
+	s.mu.Unlock()
+	if !recorded {
+		return
+	}
+	s.notes.PublishProjected()
+	s.appendTurnWithTranscriptMessage(schema.TurnNotesContext, llm.UserMachinery(modelBlock), llm.UserMachinery(block))
+}
+
+func (s *Session) resetNotesProjectionAfterCompaction() {
+	s.mu.Lock()
+	s.notes.ResetAfterCompactionLocked()
+	s.mu.Unlock()
+}
 
 // ReadCanonicalHumanNote reads committed human-note authority without writing
 // or recovering the journal. present distinguishes an explicit clear from a
@@ -205,68 +409,3 @@ func SanitizeNoteTextForDisplay(text string) string { return runetrim.StripTextC
 // SanitizeURLValueForDisplay is the same rule for a single-token URL value: an
 // entry id and a URL never went through the note collapse, so every control goes.
 func SanitizeURLValueForDisplay(text string) string { return notes.StripDisplayControls(text) }
-
-// stageAgentNote writes the live store without publishing it. The mutator
-// holds notesUpdateMu and commits only after the metadata save succeeds.
-func (s *Session) stageAgentNote(note string) (stored string, changed bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.notes.StageAgentNote(note)
-}
-
-// addSessionURL validates url plus label, canonicalizes the URL, appends it to
-// the session list, and publishes the resulting committed notes cut. It is the
-// direct-commit entry point (AddSessionURLForTest and the notes tests); the
-// serialized notes mutators stage through stageSessionURLAdd and publish only
-// after their metadata save lands.
-func (s *Session) addSessionURL(rawURL, label string) (schema.SessionURL, error) {
-	entry, err := s.stageSessionURLAdd(rawURL, label)
-	if err != nil {
-		return schema.SessionURL{}, err
-	}
-	s.publishStandaloneNotesCommit()
-	return entry, nil
-}
-
-// stageSessionURLAdd is addSessionURL's live-store write alone: no
-// publication, for a mutator that owns the commit point. A re-add of an
-// existing canonical URL updates the label and returns the existing entry (id,
-// addedBy, addedAt unchanged). It performs no fetch. The mutator persists
-// (maybeAutoSave) and emits EventUrlsUpdated after a successful add.
-func (s *Session) stageSessionURLAdd(rawURL, label string) (schema.SessionURL, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	cwd := ""
-	var extraRoots []string
-	if s.env != nil {
-		cwd = s.env.WorkingDirectory()
-		if le, ok := s.env.(*execenv.LocalExecutionEnvironment); ok {
-			if scratch := le.SessionScratchDir(); sandbox.SessionScratchDirOwned(scratch) {
-				extraRoots = append(extraRoots, scratch)
-			}
-		}
-	}
-	if artifactsDir, err := schema.SessionArtifactsDir(s.stateDir, s.id); err == nil {
-		extraRoots = append(extraRoots, artifactsDir)
-	}
-	return s.notes.StageURLAdd(rawURL, label, cwd, extraRoots, s.sclock().Now().UTC().Unix())
-}
-
-// stageSessionURLRemove removes the entry from the live store without
-// publishing it. The mutator holds notesUpdateMu and owns the commit point.
-func (s *Session) stageSessionURLRemove(id string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.notes.StageURLRemove(id)
-}
-
-// publishStandaloneNotesCommit publishes the live store after a direct-commit
-// write by AddSessionURLForTest or the notes tests. The serialized mutators stage
-// their write and hold notesUpdateMu until their metadata save has published,
-// so taking the lock here serializes this publish with them and never publishes
-// a staged value.
-func (s *Session) publishStandaloneNotesCommit() {
-	s.notesUpdateMu.Lock()
-	defer s.notesUpdateMu.Unlock()
-	s.publishCommittedNotesLocked()
-}

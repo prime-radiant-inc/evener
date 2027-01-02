@@ -226,11 +226,9 @@ private struct MainSplit: View {
                 .safeAreaBar(edge: .top, spacing: 0) {
                     if collapsed { AlertBannerBar(app: app) }
                 }
-                .safeAreaBar(edge: .bottom, spacing: 0) {
-                    ConnectionLine(app: app, hub: hub)
-                }
         } detail: {
-            ConversationColumn(app: app, hub: hub, collapsed: collapsed)
+            ConversationColumn(app: app, hub: hub, collapsed: collapsed,
+                               showsConnection: collapsed || columns.wrappedValue == .detailOnly)
         }
         .navigationSplitViewStyle(.balanced)
     }
@@ -273,6 +271,7 @@ private struct ConversationColumn: View {
     /// Whether the split view shows one column at a time, so this column is
     /// either the whole window or off screen.
     let collapsed: Bool
+    let showsConnection: Bool
 
     /// This column's own share of the conversation it shows. Going back to
     /// the Board clears the selection first and slides the conversation away
@@ -328,7 +327,7 @@ private struct ConversationColumn: View {
     /// is not on screen to say it.
     private var topBar: some View {
         VStack(spacing: 0) {
-            if collapsed { ConnectionLine(app: app, hub: hub) }
+            if showsConnection { ConnectionLine(app: app, hub: hub) }
             AlertBannerBar(app: app)
         }
     }

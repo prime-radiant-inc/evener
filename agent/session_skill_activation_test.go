@@ -59,8 +59,8 @@ func TestSkillActivation_PrepareCurrentControlsAndExactSource(t *testing.T) {
 	dir := t.TempDir()
 	original := activationSource(t, dir, "", "opaque-initial-body")
 	prior := activationRecord(original, true)
-	s.skills = skill.Catalog{Entries: map[string]skill.Descriptor{original.CatalogName: original}}
-	s.skillLifecycle.Inventory[original.CatalogName] = schema.SkillInventoryEntry{Ordinary: &prior}
+	s.skills.SetDiscovery(skill.Catalog{Entries: map[string]skill.Descriptor{original.CatalogName: original}}, nil)
+	s.skills.Lifecycle().Inventory[original.CatalogName] = schema.SkillInventoryEntry{Ordinary: &prior}
 	// Discovery and the previous activation allow user invocation, but the current
 	// source denies it. Authorization never overrides CURRENT user-invocable.
 	activationSource(t, dir, "disable-model-invocation: true\nuser-invocable: false\n", "opaque-current-body")
@@ -93,7 +93,7 @@ func TestSkillActivation_PrepareCurrentControlsAndExactSource(t *testing.T) {
 		t.Fatal("preparation prematurely published activation")
 	}
 	replacement := activationSource(t, t.TempDir(), "disable-model-invocation: true\n", "opaque-replacement-body")
-	s.skills.Entries[original.CatalogName] = replacement
+	s.skills.Catalog().Entries[original.CatalogName] = replacement
 	_, err = s.prepareSkillActivations(context.Background(), []skillstate.Invocation{{Name: "alpha", Route: "model_tool"}})
 	requireActivationError(t, err, "policy_denied")
 	// Continuation is reconstructed from source, not the current collision winner.
@@ -124,8 +124,8 @@ func TestSkillActivation_PrepareFailureIsAtomic(t *testing.T) {
 			second := activationSource(t, t.TempDir(), "", "opaque-second")
 			second.CatalogName = "other:alpha"
 			prior := activationRecord(second, true)
-			s.skills = skill.Catalog{Entries: map[string]skill.Descriptor{first.CatalogName: first, second.CatalogName: second}}
-			s.skillLifecycle.Inventory[second.CatalogName] = schema.SkillInventoryEntry{Ordinary: &prior}
+			s.skills.SetDiscovery(skill.Catalog{Entries: map[string]skill.Descriptor{first.CatalogName: first, second.CatalogName: second}}, nil)
+			s.skills.Lifecycle().Inventory[second.CatalogName] = schema.SkillInventoryEntry{Ordinary: &prior}
 			before := s.Meta().Skills
 			if tc.contents == "" {
 				if err := os.Remove(second.Meta.SkillFile); err != nil {
@@ -147,15 +147,15 @@ func TestSkillActivation_PrepareFrozenAndLegacyDoNotAuthorize(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
 	d := activationSource(t, t.TempDir(), "disable-model-invocation: true\nuser-invocable: false\n", "opaque-frozen")
-	s.skills = skill.Catalog{Entries: map[string]skill.Descriptor{d.CatalogName: d}}
-	s.skillLifecycle.Inventory[d.CatalogName] = schema.SkillInventoryEntry{Preload: &schema.FrozenSkillPreload{Name: d.CatalogName, Source: d.Meta.SkillFile}}
+	s.skills.SetDiscovery(skill.Catalog{Entries: map[string]skill.Descriptor{d.CatalogName: d}}, nil)
+	s.skills.Lifecycle().Inventory[d.CatalogName] = schema.SkillInventoryEntry{Preload: &schema.FrozenSkillPreload{Name: d.CatalogName, Source: d.Meta.SkillFile}}
 	_, err := s.prepareSkillActivations(context.Background(), []skillstate.Invocation{{Name: "alpha", Route: "model_tool"}})
 	requireActivationError(t, err, "policy_denied")
 	batch, err := s.prepareSkillActivations(context.Background(), []skillstate.Invocation{{Name: "alpha", Route: "role_preload"}})
 	if err != nil || len(batch.Items) != 1 {
 		t.Fatalf("role preparation: %v", err)
 	}
-	if s.skillLifecycle.Inventory[d.CatalogName].Ordinary != nil {
+	if s.skills.Lifecycle().Inventory[d.CatalogName].Ordinary != nil {
 		t.Fatal("role preparation granted ordinary authorization")
 	}
 	legacy := schema.SkillContentIdentity{Name: d.CatalogName}
@@ -168,8 +168,8 @@ func TestSkillActivation_ContinuationWithoutCatalog(t *testing.T) {
 	s := newTestSession(t)
 	d := activationSource(t, t.TempDir(), "disable-model-invocation: true\n", "opaque-materialized-builtin")
 	prior := activationRecord(d, true)
-	s.skills = skill.Catalog{}
-	s.skillLifecycle.Inventory[d.CatalogName] = schema.SkillInventoryEntry{Ordinary: &prior}
+	s.skills.SetDiscovery(skill.Catalog{}, nil)
+	s.skills.Lifecycle().Inventory[d.CatalogName] = schema.SkillInventoryEntry{Ordinary: &prior}
 	s.stateDir = t.TempDir()
 	if err := s.saveMeta(); err != nil {
 		t.Fatal(err)
@@ -182,7 +182,7 @@ func TestSkillActivation_ContinuationWithoutCatalog(t *testing.T) {
 	defer restored.Close()
 	// The fixture source is outside every restored discovery root, like a
 	// formerly materialized builtin that is absent from the new catalog.
-	if _, err := restored.skills.ResolveExact(d.CatalogName); err == nil {
+	if _, err := restored.skills.Catalog().ResolveExact(d.CatalogName); err == nil {
 		t.Fatal("fixture unexpectedly rediscovered")
 	}
 	s = restored
@@ -203,7 +203,7 @@ func TestSkillActivation_ContinuationWithoutCatalog(t *testing.T) {
 func TestSkillActivation_PrepareUnknownAndCancelled(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	s.skills = skill.Catalog{}
+	s.skills.SetDiscovery(skill.Catalog{}, nil)
 	_, err := s.prepareSkillActivations(context.Background(), []skillstate.Invocation{{Name: "missing", Route: "model_tool"}})
 	requireActivationError(t, err, "source_missing")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -237,7 +237,7 @@ func TestSkillActivation_RecordTurnCopiesTypedState(t *testing.T) {
 	if got.Input.Names[0] != "scope:alpha" || got.Outcomes[0].Status != "already_present" || got.Outcomes[0].Activation.InvocationID != "inv-1" || got.Outcomes[0].PreviousIdentity.Source != "previous-source" || !got.Outcomes[0].PreviousControls.UserInvocable || got.Obligations[0].InvocationID != "inv-1" {
 		t.Fatalf("typed turn state aliased: %+v", got)
 	}
-	if len(s.skillLifecycle.Inventory) != 0 {
+	if len(s.skills.Lifecycle().Inventory) != 0 {
 		t.Fatal("recordTurn inferred inventory from provisional outcome")
 	}
 	s.Close()
@@ -261,7 +261,7 @@ func TestSkillActivation_PrepareReloadsRelaxedControls(t *testing.T) {
 	s := newTestSession(t)
 	dir := t.TempDir()
 	d := activationSource(t, dir, "disable-model-invocation: true\nuser-invocable: false\n", "opaque-hidden")
-	s.skills = skill.Catalog{Entries: map[string]skill.Descriptor{d.CatalogName: d}}
+	s.skills.SetDiscovery(skill.Catalog{Entries: map[string]skill.Descriptor{d.CatalogName: d}}, nil)
 	activationSource(t, dir, "", "opaque-relaxed")
 	for _, route := range []string{"user_selection", "model_tool"} {
 		batch, err := s.prepareSkillActivations(context.Background(), []skillstate.Invocation{{Name: "alpha", Route: route}})
@@ -269,12 +269,12 @@ func TestSkillActivation_PrepareReloadsRelaxedControls(t *testing.T) {
 			t.Fatalf("current relaxed controls not used for %s: %v", route, err)
 		}
 	}
-	if len(s.skillLifecycle.Inventory) != 0 {
+	if len(s.skills.Lifecycle().Inventory) != 0 {
 		t.Fatal("preparation granted authorization")
 	}
 }
 
-// --- Task 5: provider-boundary route tests -------------------------------
+// Provider-boundary route journeys.
 //
 // These tests drive the real session against a scripted provider adapter (the
 // only fake boundary) and assert on captured provider requests, typed turn
@@ -419,14 +419,14 @@ func skillTurnStates(s *Session) []schema.SkillTurnState {
 func lifecycleInventory(s *Session) map[string]schema.SkillInventoryEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.skillLifecycle.Clone().Inventory
+	return s.skills.Lifecycle().Clone().Inventory
 }
 
 // lifecycleObligations snapshots the session's outstanding delivery obligations.
 func lifecycleObligations(s *Session) []schema.SkillDeliveryObligation {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.skillLifecycle.Clone().Obligations
+	return s.skills.Lifecycle().Clone().Obligations
 }
 
 // requireOrdinaryActivation asserts the inventory's ordinary record for name
@@ -465,25 +465,12 @@ func requireOrdinaryActivation(t *testing.T, s *Session, name, source, route str
 
 func TestSkillActivation_Routes(t *testing.T) {
 	t.Parallel()
-	const fixtureHeader = "---\nname: opaque\ndescription: fixture\n---\n"
 
 	t.Run("tool", func(t *testing.T) {
 		t.Parallel()
-		root := skillFixtureRoot(t)
-		markGitRoot(t, root)
-		body := strings.Repeat("BODY_7f2a\n", 64)
-		writeSkillMD(t, root, "opaque", fixtureHeader+body)
-		source := filepath.Join(root, "skills", "opaque", "SKILL.md")
-		calls := 0
-		adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
-			calls++
-			if calls == 1 {
-				return agenttest.ToolCallResponse(useSkillCall("skill-1", "opaque"))
-			}
-			return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
-		}}
-		s := newSession(t, withAdapter(adapter), withDir(root),
-			withProfile(newAnthropicProfile("claude-test")))
+		root, body, source := newOpaqueSkillProject(t)
+		adapter := newSingleRoundSkillAdapter()
+		s := newAnthropicSkillSession(t, adapter, root)
 		collect := drainEvents(s)
 		if _, err := s.ProcessInput(context.Background(), "REQUEST_93d2", nil); err != nil {
 			t.Fatal(err)
@@ -521,16 +508,9 @@ func TestSkillActivation_Routes(t *testing.T) {
 
 	t.Run("slash", func(t *testing.T) {
 		t.Parallel()
-		root := skillFixtureRoot(t)
-		markGitRoot(t, root)
-		body := strings.Repeat("BODY_7f2a\n", 64)
-		writeSkillMD(t, root, "opaque", fixtureHeader+body)
-		source := filepath.Join(root, "skills", "opaque", "SKILL.md")
-		adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
-		}}
-		s := newSession(t, withAdapter(adapter), withDir(root),
-			withProfile(newAnthropicProfile("claude-test")))
+		root, body, source := newOpaqueSkillProject(t)
+		adapter := newCommunicateOnlySkillAdapter()
+		s := newAnthropicSkillSession(t, adapter, root)
 		collect := drainEvents(s)
 		if _, err := s.ProcessInput(context.Background(), "/opaque REQUEST_93d2", nil); err != nil {
 			t.Fatal(err)
@@ -574,17 +554,10 @@ func TestSkillActivation_Routes(t *testing.T) {
 
 	t.Run("preload", func(t *testing.T) {
 		t.Parallel()
-		root := skillFixtureRoot(t)
-		markGitRoot(t, root)
-		body := strings.Repeat("BODY_7f2a\n", 64)
-		writeSkillMD(t, root, "opaque", fixtureHeader+body)
-		source := filepath.Join(root, "skills", "opaque", "SKILL.md")
-		adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
-		}}
-		s := newSession(t, withAdapter(adapter), withDir(root), withStateDir(t.TempDir()),
-			withProfile(newAnthropicProfile("claude-test")))
-		s.pluginAgents["preload-role"] = plugin.Agent{
+		root, body, source := newOpaqueSkillProject(t)
+		adapter := newCommunicateOnlySkillAdapter()
+		s := newAnthropicSkillSession(t, adapter, root, withStateDir(t.TempDir()))
+		s.plugins.agents["preload-role"] = plugin.Agent{
 			Name: "preload-role", PluginName: "test", AllTools: true,
 			SystemPrompt: "preload role", Skills: []string{"opaque"},
 		}
@@ -649,13 +622,13 @@ func TestSkillActivation_Failure(t *testing.T) {
 		root := t.TempDir()
 		markGitRoot(t, root)
 		writeSkillMD(t, root, "opaque", fixtureHeader+"BODY_7f2a\n")
-		adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
-		}}
+		adapter := newCommunicateOnlySkillAdapter()
 		namerAdapter := &agenttest.ScriptedAdapter{Provider: "namer-spy", Responder: func(llm.Request) llm.Response {
 			return llm.Response{Message: llm.Assistant(`{"name":"Opaque Skill Attempt"}`)}
 		}}
-		s := newSession(t, withAdapter(adapter), withAdapter(namerAdapter), withDir(root), withStateDir(t.TempDir()),
+		s := newAnthropicSkillSession(t, adapter, root,
+			withAdapter(namerAdapter),
+			withStateDir(t.TempDir()),
 			withProfile(WithCheapModel(newAnthropicProfile("claude-test"), "namer-spy/namer")))
 		if err := os.Remove(filepath.Join(root, "skills", "opaque", "SKILL.md")); err != nil {
 			t.Fatal(err)
@@ -696,16 +669,8 @@ func TestSkillActivation_Failure(t *testing.T) {
 		root := t.TempDir()
 		markGitRoot(t, root)
 		writeSkillMD(t, root, "opaque", fixtureHeader+"BODY_7f2a\n")
-		calls := 0
-		adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
-			calls++
-			if calls == 1 {
-				return agenttest.ToolCallResponse(useSkillCall("skill-1", "opaque"))
-			}
-			return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
-		}}
-		s := newSession(t, withAdapter(adapter), withDir(root),
-			withProfile(newAnthropicProfile("claude-test")))
+		adapter := newSingleRoundSkillAdapter()
+		s := newAnthropicSkillSession(t, adapter, root)
 		if err := os.Remove(filepath.Join(root, "skills", "opaque", "SKILL.md")); err != nil {
 			t.Fatal(err)
 		}
@@ -757,11 +722,8 @@ func TestSkillActivation_Failure(t *testing.T) {
 		root := t.TempDir()
 		markGitRoot(t, root)
 		writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\nuser-invocable: false\n---\nBODY_7f2a\n")
-		adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
-		}}
-		s := newSession(t, withAdapter(adapter), withDir(root),
-			withProfile(newAnthropicProfile("claude-test")))
+		adapter := newCommunicateOnlySkillAdapter()
+		s := newAnthropicSkillSession(t, adapter, root)
 		collect := drainEvents(s)
 		_, err := s.ProcessInput(context.Background(), "/opaque REQUEST_93d2", nil)
 		s.Close()
@@ -784,11 +746,8 @@ func TestSkillActivation_Failure(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
 		markGitRoot(t, root)
-		adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
-		}}
-		s := newSession(t, withAdapter(adapter), withDir(root),
-			withProfile(newAnthropicProfile("claude-test")))
+		adapter := newCommunicateOnlySkillAdapter()
+		s := newAnthropicSkillSession(t, adapter, root)
 		collect := drainEvents(s)
 		if _, err := s.ProcessInput(context.Background(), "/nosuch REQUEST_93d2", nil); err != nil {
 			t.Fatal(err)
@@ -817,16 +776,8 @@ func TestSkillActivation_Failure(t *testing.T) {
 		// User-only skill: the model route requires disable-model-invocation:false
 		// or prior user authorization; this source has neither.
 		writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\ndisable-model-invocation: true\n---\nBODY_7f2a\n")
-		calls := 0
-		adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
-			calls++
-			if calls == 1 {
-				return agenttest.ToolCallResponse(useSkillCall("skill-1", "opaque"))
-			}
-			return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
-		}}
-		s := newSession(t, withAdapter(adapter), withDir(root),
-			withProfile(newAnthropicProfile("claude-test")))
+		adapter := newSingleRoundSkillAdapter()
+		s := newAnthropicSkillSession(t, adapter, root)
 		collect := drainEvents(s)
 		// A plain inline mention is ordinary prose, never a user_slash route.
 		if _, err := s.ProcessInput(context.Background(), "please apply /opaque here", nil); err != nil {
@@ -892,16 +843,8 @@ func TestSkillActivation_Resolution(t *testing.T) {
 		pluginDir := skillFixtureRoot(t)
 		writePluginSkill(t, pluginDir, "plug", "probe", "BODY_7f2a\n")
 		source := filepath.Join(pluginDir, "skills", "probe", "SKILL.md")
-		calls := 0
-		adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
-			calls++
-			if calls == 1 {
-				return agenttest.ToolCallResponse(useSkillCall("skill-1", "probe"))
-			}
-			return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
-		}}
-		s := newSession(t, withAdapter(adapter), withDir(root),
-			withProfile(newAnthropicProfile("claude-test")),
+		adapter := newSingleRoundNamedSkillAdapter("probe")
+		s := newAnthropicSkillSession(t, adapter, root,
 			withConfig(SessionConfig{MaxSubagentDepth: 1, PluginDirs: []string{pluginDir}}))
 		collect := drainEvents(s)
 		if _, err := s.ProcessInput(context.Background(), "REQUEST_93d2", nil); err != nil {
@@ -926,16 +869,8 @@ func TestSkillActivation_Resolution(t *testing.T) {
 		first, second := t.TempDir(), t.TempDir()
 		writePluginSkill(t, first, "alpha", "probe", "BODY_alpha\n")
 		writePluginSkill(t, second, "beta", "probe", "BODY_beta\n")
-		calls := 0
-		adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
-			calls++
-			if calls == 1 {
-				return agenttest.ToolCallResponse(useSkillCall("skill-1", "probe"))
-			}
-			return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
-		}}
-		s := newSession(t, withAdapter(adapter), withDir(root),
-			withProfile(newAnthropicProfile("claude-test")),
+		adapter := newSingleRoundNamedSkillAdapter("probe")
+		s := newAnthropicSkillSession(t, adapter, root,
 			withConfig(SessionConfig{MaxSubagentDepth: 1, PluginDirs: []string{first, second}}))
 		collect := drainEvents(s)
 		if _, err := s.ProcessInput(context.Background(), "REQUEST_93d2", nil); err != nil {
@@ -972,11 +907,8 @@ func TestSkillActivation_Resolution(t *testing.T) {
 		source := filepath.Join(root, "skills", "probe", "SKILL.md")
 		pluginDir := skillFixtureRoot(t)
 		writePluginSkill(t, pluginDir, "plug", "probe", "BODY_other\n")
-		adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
-		}}
-		s := newSession(t, withAdapter(adapter), withDir(root),
-			withProfile(newAnthropicProfile("claude-test")),
+		adapter := newCommunicateOnlySkillAdapter()
+		s := newAnthropicSkillSession(t, adapter, root,
 			withConfig(SessionConfig{MaxSubagentDepth: 1, PluginDirs: []string{pluginDir}}))
 		collect := drainEvents(s)
 		if _, err := s.ProcessInput(context.Background(), "/probe REQUEST_93d2", nil); err != nil {
@@ -999,12 +931,9 @@ func TestSkillActivation_Resolution(t *testing.T) {
 		root := skillFixtureRoot(t)
 		markGitRoot(t, root)
 		writeSkillMD(t, root, "review", "---\nname: review\ndescription: fixture\n---\nBODY_7f2a\n")
-		adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
-		}}
-		s := newSession(t, withAdapter(adapter), withDir(root),
-			withProfile(newAnthropicProfile("claude-test")))
-		s.pluginCommands = map[string]plugin.Command{
+		adapter := newCommunicateOnlySkillAdapter()
+		s := newAnthropicSkillSession(t, adapter, root)
+		s.plugins.commands = map[string]plugin.Command{
 			"review": {Name: "review", Body: "command $ARGUMENTS", Source: "project"},
 		}
 		collect := drainEvents(s)
@@ -1035,12 +964,9 @@ func TestSkillActivation_Resolution(t *testing.T) {
 		body := strings.Repeat("BODY_7f2a\n", 64)
 		writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\ndisable-model-invocation: true\n---\n"+body)
 		source := filepath.Join(root, "skills", "opaque", "SKILL.md")
-		adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
-		}}
-		s := newSession(t, withAdapter(adapter), withDir(root),
-			withProfile(newAnthropicProfile("claude-test")))
-		for _, d := range s.skills.ModelEntries() {
+		adapter := newCommunicateOnlySkillAdapter()
+		s := newAnthropicSkillSession(t, adapter, root)
+		for _, d := range s.skills.Catalog().ModelEntries() {
 			if d.CatalogName == "opaque" {
 				t.Fatal("hidden skill leaked into the advertised model catalog")
 			}
@@ -1063,15 +989,9 @@ func TestSkillActivation_Resolution(t *testing.T) {
 
 	t.Run("new_arguments_with_duplicate_bodies", func(t *testing.T) {
 		t.Parallel()
-		root := skillFixtureRoot(t)
-		markGitRoot(t, root)
-		body := strings.Repeat("BODY_7f2a\n", 64)
-		writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\n"+body)
-		adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
-		}}
-		s := newSession(t, withAdapter(adapter), withDir(root),
-			withProfile(newAnthropicProfile("claude-test")))
+		root, _, _ := newOpaqueSkillProject(t)
+		adapter := newCommunicateOnlySkillAdapter()
+		s := newAnthropicSkillSession(t, adapter, root)
 		collect := drainEvents(s)
 		if _, err := s.ProcessInput(context.Background(), "/opaque FIRST_ARGS", nil); err != nil {
 			t.Fatal(err)
@@ -1121,9 +1041,7 @@ func TestSkillActivation_RawRead(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	markGitRoot(t, root)
-	body := strings.Repeat("BODY_7f2a\n", 64)
-	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\n"+body)
-	source := filepath.Join(root, "skills", "opaque", "SKILL.md")
+	_, source := writeOpaqueSkill(t, root)
 	readFull, _ := json.Marshal(map[string]any{"file_path": source})
 	readPartial, _ := json.Marshal(map[string]any{"file_path": source, "limit": 2})
 	calls := 0
@@ -1138,8 +1056,7 @@ func TestSkillActivation_RawRead(t *testing.T) {
 			return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
 		}
 	}}
-	s := newSession(t, withAdapter(adapter), withDir(root),
-		withProfile(newAnthropicProfile("claude-test")))
+	s := newAnthropicSkillSession(t, adapter, root)
 	collect := drainEvents(s)
 	if _, err := s.ProcessInput(context.Background(), "REQUEST_93d2", nil); err != nil {
 		t.Fatal(err)

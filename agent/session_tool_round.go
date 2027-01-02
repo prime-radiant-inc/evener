@@ -7,10 +7,9 @@ import (
 	"sync"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/hooks"
-	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/toolexec"
@@ -359,21 +358,11 @@ func hasTerminalJobResult(calls []llm.ToolCallData, results []tool.ExecResult) b
 // caller the job carries on and will notify (a foreground runtime timeout
 // whose finalization failed replies failed/finalize_failed that way).
 func terminalJobResult(call llm.ToolCallData, result tool.ExecResult) (string, bool) {
-	if result.IsError || (call.Name != "job_status" && call.Name != "shell") {
+	job := codemode.ExtractSettledJob(call.Name, result)
+	if job == nil {
 		return "", false
 	}
-	var reply struct {
-		JobID  string `json:"job_id"`
-		Status string `json:"status"`
-		Mode   string `json:"mode"`
-	}
-	if err := json.Unmarshal(result.ToolState, &reply); err != nil || reply.JobID == "" || !jobstore.Status(reply.Status).IsTerminal() {
-		return "", false
-	}
-	if call.Name == "shell" && reply.Mode != string(shelltool.Foreground) {
-		return "", false
-	}
-	return reply.JobID, true
+	return job.JobID, true
 }
 
 func terminalJobResults(call llm.ToolCallData, result tool.ExecResult) []string {
@@ -381,7 +370,7 @@ func terminalJobResults(call llm.ToolCallData, result tool.ExecResult) []string 
 		return []string{jobID}
 	}
 	if call.Name == "run_code" {
-		return runCodeSettledJobIDs(result)
+		return codemode.RunCodeSettledJobIDs(result)
 	}
 	return nil
 }
@@ -502,9 +491,9 @@ func (s *Session) injectPostToolSteering(ctx context.Context, calls []llm.ToolCa
 
 		var warning string
 		if loop.Failure != nil {
-			warning = failureLoopIntervention(*loop.Failure)
+			warning = turn.FailureLoopIntervention(*loop.Failure)
 		} else {
-			warning = s.stuckEscalation(count)
+			warning = turn.StuckEscalation(count)
 		}
 		if abortErr := s.withResponseSideEffects(ctx, func() {
 			s.emit(events.LoopDetectionData{Message: warning})

@@ -27,6 +27,10 @@ struct ComposerStoreTests {
     let connection = FakeHubConnection()
     let persistence = InMemoryPersistence()
     let source = FakeThreadSource()
+    let editStorage = FlakyPersistence { value in
+        guard let draft = value as? ComposerDraft else { return false }
+        return draft.pendingSubmission == nil && Thread.isMainThread
+    }
 
     init() {
         // No handler answers, so the settle reads submits start fail and
@@ -37,10 +41,11 @@ struct ComposerStoreTests {
     @Test func aRestoredFileWaitsUntilTheSessionAcceptsFileInput() throws {
         source.thread = threadModel(status: ThreadStatusValue.active, queueDepth: 1)
         source.thread?.capabilities.fileInput = true
-        let (original, _) = try makeComposer()
+        let (original, _) = try makeComposer(using: editStorage)
         let file = try original.addAttachment(kind: .file, mediaType: "text/csv", data: Data([9]), name: "rows.csv")
+        original.flushDraft()
         source.thread?.capabilities.fileInput = false
-        let (reopened, _) = try makeComposer()
+        let (reopened, _) = try makeComposer(using: editStorage)
         #expect(!reopened.actions.send.isAvailable)
         #expect(!reopened.actions.steer.isAvailable)
         #expect(throws: ComposerSubmitError.unavailable) { try reopened.send() }
@@ -113,6 +118,19 @@ struct ComposerStoreTests {
         )
         let composer = ComposerStore(ref: testTarget.ref, runtime: runtime, source: source, persistence: persistence, draftKey: "draft:local:s1")
         return (composer, runtime)
+    }
+
+    @Test func typingSavesOffTheMainThreadAndSendClearsTheLatestDraft() async throws {
+        let (composer, _) = try makeComposer(using: editStorage)
+        try composer.setText("first", replacing: NSRange(location: 0, length: 0), typing: true)
+        try await settled("the typed draft reached storage") {
+            (try? editStorage.load(ComposerDraft.self, forKey: "draft:local:s1"))?.text == "first"
+        }
+        for i in 1...10 { try composer.setText("edit \(i)", typing: true) }
+        let sent = try composer.send()
+        #expect(sent.displayInput?.first?.text == "edit 10")
+        let (reopened, _) = try makeComposer(using: editStorage)
+        #expect(reopened.draft.isEmpty)
     }
 
     enum DraftSource: CaseIterable { case typed, earlierCopy, share }
@@ -238,9 +256,9 @@ struct ComposerStoreTests {
     }
 
     @Test func removingAnAttachmentTileRemovesOnlyItsOwnMarkedOccurrence() throws {
-        let (composer, _) = try makeComposer()
+        let (composer, _) = try makeComposer(using: editStorage)
         let prose = "🧪 [image 1] "
-        try composer.setText(prose)
+        try composer.setText(prose, typing: true)
         let first = try composer.addAttachment(kind: .image, mediaType: "image/png", data: Data([1]), name: "first.png",
                                                insertingAt: prose.startIndex..<prose.endIndex)
         #expect(composer.draft.text.hasPrefix(prose))
@@ -248,7 +266,8 @@ struct ComposerStoreTests {
         let second = try composer.addAttachment(kind: .image, mediaType: "image/png", data: Data([2]), name: "second.png",
                                                 insertingAt: current.startIndex..<current.startIndex)
         try composer.removeAttachment(marker: first.marker)
-        let (reopened, _) = try makeComposer()
+        composer.flushDraft()
+        let (reopened, _) = try makeComposer(using: editStorage)
         #expect(reopened.draft.text == "[image 2] " + prose + " ")
         #expect(reopened.draft.attachmentAnchors == [ComposerAttachmentAnchor(marker: second.marker, offset: 0)])
         let record = try reopened.send()
@@ -257,15 +276,18 @@ struct ComposerStoreTests {
     }
 
     @Test func quotingRepeatedSelectionsPreservesDraftAndSelectedWhitespaceOnReopen() throws {
-        let (composer, _) = try makeComposer()
+        let (composer, _) = try makeComposer(using: editStorage)
         let original = "Inspection  "
         let passage = "  print(\"☕️\")\n    return  "
-        try composer.setText(original)
+        try composer.setText(original, typing: true)
+        let file = try composer.addAttachment(kind: .file, mediaType: "text/plain", data: Data([1]), name: "a.txt")
         try composer.appendQuote(passage)
         try composer.appendQuote(passage)
         let quote = ">   print(\"☕️\")\n>     return  \n\n"
-        let (reopened, _) = try makeComposer()
+        composer.flushDraft()
+        let (reopened, _) = try makeComposer(using: editStorage)
         #expect(reopened.draft.text == original + "\n\n" + quote + quote)
+        #expect(reopened.draft.attachments == [file])
     }
 
     @Test func theDraftIsSavedAsThePersonTypesAndRestoredOnOpen() throws {
@@ -533,10 +555,9 @@ struct ComposerStoreTests {
         #expect(throws: ComposerSubmitError.attachments(.tooMany)) {
             try composer.addAttachment(kind: .image, mediaType: "image/png", data: Data([1]), name: nil)
         }
-        let (fresh, _) = try makeComposer()
-        try fresh.removeAttachment(marker: 1)
+        try composer.removeAttachment(marker: 1)
         #expect(throws: ComposerSubmitError.attachments(.tooLarge)) {
-            try fresh.addAttachment(kind: .image, mediaType: "image/png", data: Data(count: AttachmentLimits.maxImageBytes + 1), name: nil)
+            try composer.addAttachment(kind: .image, mediaType: "image/png", data: Data(count: AttachmentLimits.maxImageBytes + 1), name: nil)
         }
     }
 

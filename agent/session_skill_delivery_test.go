@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,16 +40,8 @@ func TestSkillDelivery_CompleteBody(t *testing.T) {
 	body := strings.Repeat("BODY_7f2a complete delivery line\n", 2000)
 	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\n"+body)
 	source := filepath.Join(root, "skills", "opaque", "SKILL.md")
-	calls := 0
-	adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
-		calls++
-		if calls == 1 {
-			return agenttest.ToolCallResponse(useSkillCall("skill-1", "opaque"))
-		}
-		return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
-	}}
-	s := newSession(t, withAdapter(adapter), withDir(root),
-		withProfile(newAnthropicProfile("claude-test")))
+	adapter := newSingleRoundSkillAdapter()
+	s := newAnthropicSkillSession(t, adapter, root)
 	if _, err := s.ProcessInput(context.Background(), "REQUEST_93d2", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -68,18 +59,9 @@ func TestSkillDelivery_ConfiguredOutputLimit(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	markGitRoot(t, root)
-	body := strings.Repeat("BODY_7f2a\n", 64)
-	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\n"+body)
-	calls := 0
-	adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
-		calls++
-		if calls == 1 {
-			return agenttest.ToolCallResponse(useSkillCall("skill-1", "opaque"))
-		}
-		return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
-	}}
-	s := newSession(t, withAdapter(adapter), withDir(root),
-		withProfile(newAnthropicProfile("claude-test")),
+	writeOpaqueSkill(t, root)
+	adapter := newSingleRoundSkillAdapter()
+	s := newAnthropicSkillSession(t, adapter, root,
 		withConfig(SessionConfig{
 			MaxSubagentDepth: 1,
 			ToolOutputLimits: map[string]schema.ToolOutputLimit{
@@ -140,17 +122,10 @@ func TestSkillDelivery_MandatoryBudgetFailure(t *testing.T) {
 	markGitRoot(t, root)
 	body := strings.Repeat("BODY_7f2a complete delivery line\n", 2000)
 	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\n"+body)
-	calls := 0
-	adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
-		calls++
-		if calls == 1 {
-			return agenttest.ToolCallResponse(useSkillCall("skill-1", "opaque"))
-		}
-		return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
-	}}
+	adapter := newSingleRoundSkillAdapter()
 	// The window admits the first request but not the complete activation.
 	profile := withContextWindow(newAnthropicProfile("claude-test"), 2000)
-	s := newSession(t, withAdapter(adapter), withDir(root), withProfile(profile))
+	s := newAnthropicSkillSession(t, adapter, root, withProfile(profile))
 	evs, stop := captureEvents(s)
 	_, err := s.ProcessInput(context.Background(), "REQUEST_93d2", nil)
 	stop()
@@ -180,19 +155,9 @@ func TestSkillDelivery_FailedReinvocationPreservesInventory(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	markGitRoot(t, root)
-	body := strings.Repeat("BODY_7f2a\n", 64)
-	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\n"+body)
-	source := filepath.Join(root, "skills", "opaque", "SKILL.md")
-	calls := 0
-	adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
-		calls++
-		if calls%2 == 1 {
-			return agenttest.ToolCallResponse(useSkillCall("skill-"+strconv.Itoa((calls+1)/2), "opaque"))
-		}
-		return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
-	}}
-	s := newSession(t, withAdapter(adapter), withDir(root),
-		withProfile(newAnthropicProfile("claude-test")))
+	_, source := writeOpaqueSkill(t, root)
+	adapter := newRepeatedSkillAdapter()
+	s := newAnthropicSkillSession(t, adapter, root)
 	evs, stop := captureEvents(s)
 	if _, err := s.ProcessInput(context.Background(), "REQUEST_93d2", nil); err != nil {
 		t.Fatal(err)
@@ -236,21 +201,9 @@ func TestSkillDelivery_FailedReinvocationPreservesInventory(t *testing.T) {
 // open once the source disables model invocation.
 func TestSkillDelivery_UserReinvocationRecordsAuthorization(t *testing.T) {
 	t.Parallel()
-	root := skillFixtureRoot(t)
-	markGitRoot(t, root)
-	body := strings.Repeat("BODY_7f2a\n", 64)
-	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\n"+body)
-	source := filepath.Join(root, "skills", "opaque", "SKILL.md")
-	calls := 0
-	adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
-		calls++
-		if calls == 1 {
-			return agenttest.ToolCallResponse(useSkillCall("skill-1", "opaque"))
-		}
-		return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
-	}}
-	s := newSession(t, withAdapter(adapter), withDir(root),
-		withProfile(newAnthropicProfile("claude-test")))
+	root, body, source := newOpaqueSkillProject(t)
+	adapter := newSingleRoundSkillAdapter()
+	s := newAnthropicSkillSession(t, adapter, root)
 	evs, stop := captureEvents(s)
 	// The model route activates without any user authorization.
 	if _, err := s.ProcessInput(context.Background(), "REQUEST_93d2", nil); err != nil {
@@ -293,21 +246,9 @@ func TestSkillDelivery_UserReinvocationRecordsAuthorization(t *testing.T) {
 // the dispatch still carries exactly one complete current body.
 func TestSkillDelivery_PreDispatchCompaction(t *testing.T) {
 	t.Parallel()
-	root := skillFixtureRoot(t)
-	markGitRoot(t, root)
-	body := strings.Repeat("BODY_7f2a\n", 64)
-	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\n"+body)
-	source := filepath.Join(root, "skills", "opaque", "SKILL.md")
-	calls := 0
-	adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
-		calls++
-		if calls == 1 {
-			return agenttest.ToolCallResponse(useSkillCall("skill-1", "opaque"))
-		}
-		return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
-	}}
-	s := newSession(t, withAdapter(adapter), withDir(root),
-		withProfile(newAnthropicProfile("claude-test")))
+	root, body, source := newOpaqueSkillProject(t)
+	adapter := newSingleRoundSkillAdapter()
+	s := newAnthropicSkillSession(t, adapter, root)
 	seedNumberedSessionHistory(t, s, 12)
 	// Fold after the activation's tool call executed, before the next dispatch.
 	var folded atomic.Bool
@@ -345,25 +286,8 @@ func TestSkillDelivery_PreDispatchCompaction(t *testing.T) {
 // provisional outcome is corrected without a second new-body event.
 func TestSkillDelivery_RevalidateAfterFold(t *testing.T) {
 	t.Parallel()
-	root := skillFixtureRoot(t)
-	markGitRoot(t, root)
-	body := strings.Repeat("BODY_7f2a\n", 64)
-	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\n"+body)
-	source := filepath.Join(root, "skills", "opaque", "SKILL.md")
-	calls := 0
-	adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
-		calls++
-		switch calls % 2 {
-		case 1:
-			return agenttest.ToolCallResponse(useSkillCall("skill-"+strconv.Itoa((calls+1)/2), "opaque"))
-		default:
-			return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
-		}
-	}}
-	s := newSession(t, withAdapter(adapter), withDir(root),
-		withProfile(newAnthropicProfile("claude-test")))
-	seedNumberedSessionHistory(t, s, 12)
-	s.contextMgr.PreserveRecentTurns = 2
+	root, body, source := newOpaqueSkillProject(t)
+	s, adapter := newRevalidationSkillSession(t, root)
 	evs, stop := captureEvents(s)
 	if _, err := s.ProcessInput(context.Background(), "REQUEST_93d2", nil); err != nil {
 		t.Fatal(err)
@@ -444,24 +368,9 @@ func TestSkillDelivery_RevalidateAfterFold(t *testing.T) {
 // notice, never a false already-present delivery of stale bytes.
 func TestSkillDelivery_ChangedSourceBeforeDispatch(t *testing.T) {
 	t.Parallel()
-	root := skillFixtureRoot(t)
-	markGitRoot(t, root)
-	oldBody := strings.Repeat("BODY_7f2a\n", 64)
-	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\n"+oldBody)
-	source := filepath.Join(root, "skills", "opaque", "SKILL.md")
+	root, _, source := newOpaqueSkillProject(t)
 	newBody := strings.Repeat("BODY_9c1e changed\n", 64)
-	calls := 0
-	adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
-		calls++
-		if calls%2 == 1 {
-			return agenttest.ToolCallResponse(useSkillCall("skill-"+strconv.Itoa((calls+1)/2), "opaque"))
-		}
-		return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
-	}}
-	s := newSession(t, withAdapter(adapter), withDir(root),
-		withProfile(newAnthropicProfile("claude-test")))
-	seedNumberedSessionHistory(t, s, 12)
-	s.contextMgr.PreserveRecentTurns = 2
+	s, adapter := newRevalidationSkillSession(t, root)
 	evs, stop := captureEvents(s)
 	if _, err := s.ProcessInput(context.Background(), "REQUEST_93d2", nil); err != nil {
 		t.Fatal(err)
@@ -522,24 +431,9 @@ func TestSkillDelivery_ChangedSourceBeforeDispatch(t *testing.T) {
 // outcome alone.
 func TestSkillDelivery_ChangedSourceRecordsPreviousProvenance(t *testing.T) {
 	t.Parallel()
-	root := skillFixtureRoot(t)
-	markGitRoot(t, root)
-	oldBody := strings.Repeat("BODY_7f2a\n", 64)
-	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\n"+oldBody)
-	source := filepath.Join(root, "skills", "opaque", "SKILL.md")
+	root, _, source := newOpaqueSkillProject(t)
 	newBody := strings.Repeat("BODY_9c1e changed\n", 64)
-	calls := 0
-	adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
-		calls++
-		if calls%2 == 1 {
-			return agenttest.ToolCallResponse(useSkillCall("skill-"+strconv.Itoa((calls+1)/2), "opaque"))
-		}
-		return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
-	}}
-	s := newSession(t, withAdapter(adapter), withDir(root),
-		withProfile(newAnthropicProfile("claude-test")))
-	seedNumberedSessionHistory(t, s, 12)
-	s.contextMgr.PreserveRecentTurns = 2
+	s, adapter := newRevalidationSkillSession(t, root)
 	evs, stop := captureEvents(s)
 	if _, err := s.ProcessInput(context.Background(), "REQUEST_93d2", nil); err != nil {
 		t.Fatal(err)
@@ -606,21 +500,8 @@ func TestSkillDelivery_DeletedSourceBeforeDispatch(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	markGitRoot(t, root)
-	body := strings.Repeat("BODY_7f2a\n", 64)
-	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\n"+body)
-	source := filepath.Join(root, "skills", "opaque", "SKILL.md")
-	calls := 0
-	adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
-		calls++
-		if calls%2 == 1 {
-			return agenttest.ToolCallResponse(useSkillCall("skill-"+strconv.Itoa((calls+1)/2), "opaque"))
-		}
-		return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
-	}}
-	s := newSession(t, withAdapter(adapter), withDir(root),
-		withProfile(newAnthropicProfile("claude-test")))
-	seedNumberedSessionHistory(t, s, 12)
-	s.contextMgr.PreserveRecentTurns = 2
+	_, source := writeOpaqueSkill(t, root)
+	s, adapter := newRevalidationSkillSession(t, root)
 	evs, stop := captureEvents(s)
 	if _, err := s.ProcessInput(context.Background(), "REQUEST_93d2", nil); err != nil {
 		t.Fatal(err)
@@ -691,11 +572,8 @@ func TestSkillDelivery_FailedReloadNotifiesNextDispatch(t *testing.T) {
 	root := t.TempDir()
 	markGitRoot(t, root)
 	missing := filepath.Join(root, "skills", "opaque", "SKILL.md")
-	adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
-		return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
-	}}
-	s := newSession(t, withAdapter(adapter), withDir(root),
-		withProfile(newAnthropicProfile("claude-test")))
+	adapter := newCommunicateOnlySkillAdapter()
+	s := newAnthropicSkillSession(t, adapter, root)
 	// The restored-window state: an obligation whose carrier never joined the
 	// retained history and whose source is gone. persistSkillToolObligations
 	// is the same seam the tool route records obligations through.
@@ -939,7 +817,7 @@ func TestSkillDelivery_RestoreRechecksAvailability(t *testing.T) {
 			t.Fatalf("capable resume plan status=%q, want already_present", status)
 		}
 		restored.mu.Lock()
-		revisionBefore := restored.skillLifecycle.Revision
+		revisionBefore := restored.skills.Lifecycle().Revision
 		restored.mu.Unlock()
 		evs, stop := captureEvents(restored)
 		before := len(adapter.Requests())
@@ -972,7 +850,7 @@ func TestSkillDelivery_RestoreRechecksAvailability(t *testing.T) {
 			}
 		}
 		restored.mu.Lock()
-		revisionAfter := restored.skillLifecycle.Revision
+		revisionAfter := restored.skills.Lifecycle().Revision
 		restored.mu.Unlock()
 		if revisionAfter == revisionBefore {
 			t.Fatal("capable resume did not commit the retained delivery")
@@ -1044,6 +922,18 @@ func TestSkillDelivery_DenialFinalizedBeforeLoopContinues(t *testing.T) {
 	}
 }
 
+// newRevalidationSkillSession starts the two-round provisional reinvocation
+// fixture: an embedded retained tail long enough for a real fold and a
+// scripted adapter that calls use_skill on each round.
+func newRevalidationSkillSession(t *testing.T, root string) (*Session, *agenttest.ScriptedAdapter) {
+	t.Helper()
+	adapter := newRepeatedSkillAdapter()
+	s := newAnthropicSkillSession(t, adapter, root)
+	seedNumberedSessionHistory(t, s, 12)
+	s.contextMgr.PreserveRecentTurns = 2
+	return s, adapter
+}
+
 // recordedSkillEnvelopes returns the complete skill envelopes carried by the
 // session's recorded history.
 func recordedSkillEnvelopes(t *testing.T, s *Session) []skillEnvelope {
@@ -1100,37 +990,22 @@ func requestCarriesRecordedDenial(t *testing.T, req llm.Request, s *Session, inv
 // complete body and no duplicate success event fires.
 func TestSkillDelivery_TransportRetry(t *testing.T) {
 	t.Parallel()
-	root := skillFixtureRoot(t)
-	markGitRoot(t, root)
-	body := strings.Repeat("BODY_7f2a\n", 64)
-	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\n"+body)
-	source := filepath.Join(root, "skills", "opaque", "SKILL.md")
-	calls := 0
+	root, body, source := newOpaqueSkillProject(t)
 	var failed atomic.Bool
 	dispatches := 0
-	adapter := &agenttest.ScriptedAdapter{
-		Provider: "anthropic",
-		Responder: func(llm.Request) llm.Response {
-			calls++
-			if calls == 1 {
-				return agenttest.ToolCallResponse(useSkillCall("skill-1", "opaque"))
-			}
-			return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
-		},
-		FaultResponder: func(llm.Request) error {
-			// FaultResponder runs before Responder for each dispatch; fail the
-			// first dispatch of the second round (the delivery commit's
-			// request), once.
-			dispatches++
-			if dispatches == 2 && !failed.Swap(true) {
-				return llm.ErrorFromHTTPStatus("anthropic", 429, "rate limited", nil, nil)
-			}
-			return nil
-		},
+	adapter := newSingleRoundSkillAdapter()
+	adapter.FaultResponder = func(llm.Request) error {
+		// FaultResponder runs before Responder for each dispatch; fail the
+		// first dispatch of the second round (the delivery commit's
+		// request), once.
+		dispatches++
+		if dispatches == 2 && !failed.Swap(true) {
+			return llm.ErrorFromHTTPStatus("anthropic", 429, "rate limited", nil, nil)
+		}
+		return nil
 	}
 	policy := llm.RetryPolicy{MaxRetries: 3, BaseDelay: time.Millisecond}
-	s := newSession(t, withAdapter(adapter), withDir(root),
-		withProfile(newAnthropicProfile("claude-test")),
+	s := newAnthropicSkillSession(t, adapter, root,
 		withConfig(SessionConfig{
 			MaxSubagentDepth: 1,
 			LLMRetryPolicy:   &policy,
@@ -1164,22 +1039,10 @@ func TestSkillDelivery_TransportRetry(t *testing.T) {
 // success.
 func TestSkillDelivery_SaveRestore(t *testing.T) {
 	t.Parallel()
-	root := skillFixtureRoot(t)
-	markGitRoot(t, root)
+	root, body, source := newOpaqueSkillProject(t)
 	stateDir := skillFixtureRoot(t)
-	body := strings.Repeat("BODY_7f2a\n", 64)
-	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\n"+body)
-	source := filepath.Join(root, "skills", "opaque", "SKILL.md")
-	calls := 0
-	adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
-		calls++
-		if calls == 1 {
-			return agenttest.ToolCallResponse(useSkillCall("skill-1", "opaque"))
-		}
-		return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
-	}}
-	s := newSession(t, withAdapter(adapter), withDir(root),
-		withProfile(newAnthropicProfile("claude-test")),
+	adapter := newSingleRoundSkillAdapter()
+	s := newAnthropicSkillSession(t, adapter, root,
 		withConfig(SessionConfig{MaxSubagentDepth: 1, StateDir: stateDir}))
 	if _, err := s.ProcessInput(context.Background(), "REQUEST_93d2", nil); err != nil {
 		t.Fatal(err)
@@ -1222,22 +1085,10 @@ func TestSkillDelivery_SaveRestore(t *testing.T) {
 // activation.
 func TestSkillDelivery_FrozenPlusOrdinary(t *testing.T) {
 	t.Parallel()
-	root := skillFixtureRoot(t)
-	markGitRoot(t, root)
-	body := strings.Repeat("BODY_7f2a\n", 64)
-	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\n"+body)
-	source := filepath.Join(root, "skills", "opaque", "SKILL.md")
-	calls := 0
-	adapter := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
-		calls++
-		if calls == 1 {
-			return agenttest.ToolCallResponse(useSkillCall("skill-1", "opaque"))
-		}
-		return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
-	}}
-	s := newSession(t, withAdapter(adapter), withDir(root), withStateDir(t.TempDir()),
-		withProfile(newAnthropicProfile("claude-test")))
-	s.pluginAgents["preload-role"] = plugin.Agent{
+	root, _, source := newOpaqueSkillProject(t)
+	adapter := newSingleRoundSkillAdapter()
+	s := newAnthropicSkillSession(t, adapter, root, withStateDir(t.TempDir()))
+	s.plugins.agents["preload-role"] = plugin.Agent{
 		Name: "preload-role", PluginName: "test", AllTools: true,
 		SystemPrompt: "preload role", Skills: []string{"opaque"},
 	}
@@ -1280,11 +1131,7 @@ func TestSkillDelivery_FrozenPlusOrdinary(t *testing.T) {
 // the switched request's actual shape before committing.
 func TestSkillDelivery_ProjectionModelSwitch(t *testing.T) {
 	t.Parallel()
-	root := skillFixtureRoot(t)
-	markGitRoot(t, root)
-	body := strings.Repeat("BODY_7f2a\n", 64)
-	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\n"+body)
-	source := filepath.Join(root, "skills", "opaque", "SKILL.md")
+	root, body, source := newOpaqueSkillProject(t)
 	primary := &agenttest.ScriptedAdapter{Provider: "anthropic", Responder: func(llm.Request) llm.Response {
 		return agenttest.ToolCallResponse(useSkillCall("skill-1", "opaque"))
 	}}
@@ -1294,8 +1141,8 @@ func TestSkillDelivery_ProjectionModelSwitch(t *testing.T) {
 	// A cross-provider SetModel resolves through the session resolver; without
 	// it the switch silently degrades to a same-instance WithModel and the
 	// committing dispatch never leaves the primary adapter.
-	s := newSession(t, withAdapter(primary), withAdapter(switched), withDir(root),
-		withProfile(newAnthropicProfile("claude-test")),
+	s := newAnthropicSkillSession(t, primary, root,
+		withAdapter(switched),
 		withConfig(SessionConfig{
 			ResolveProfile: func(ref string) (*provider.Profile, error) {
 				if prefix, model, ok := strings.Cut(ref, "/"); ok && prefix == "openai" {
@@ -1449,11 +1296,7 @@ func newContinuationSession(t *testing.T, adapter *skillContinuationAdapter, dir
 // same seam.
 func TestSkillDelivery_ResponsesContinuationPlanning(t *testing.T) {
 	t.Parallel()
-	root := skillFixtureRoot(t)
-	markGitRoot(t, root)
-	body := strings.Repeat("BODY_7f2a\n", 64)
-	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\n"+body)
-	source := filepath.Join(root, "skills", "opaque", "SKILL.md")
+	root, body, source := newOpaqueSkillProject(t)
 	adapter := &skillContinuationAdapter{}
 	s := newContinuationSession(t, adapter, root)
 	adapter.setSteps([]func(req llm.Request) (llm.Response, error){
@@ -1542,11 +1385,7 @@ func TestSkillDelivery_ResponsesContinuationPlanning(t *testing.T) {
 // commits against that rebuilt shape.
 func TestSkillDelivery_FullHistoryRecovery(t *testing.T) {
 	t.Parallel()
-	root := skillFixtureRoot(t)
-	markGitRoot(t, root)
-	body := strings.Repeat("BODY_7f2a\n", 64)
-	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\n"+body)
-	source := filepath.Join(root, "skills", "opaque", "SKILL.md")
+	root, body, source := newOpaqueSkillProject(t)
 	continuationErr := llm.ErrorFromHTTPStatus("openai", 404, "Previous response not found", map[string]any{
 		"error": map[string]any{
 			"code":    "previous_response_not_found",
@@ -1609,11 +1448,7 @@ func TestSkillDelivery_FullHistoryRecovery(t *testing.T) {
 // revalidated and committed through the same seam.
 func TestSkillDelivery_FallbackSmallerWindow(t *testing.T) {
 	t.Parallel()
-	root := skillFixtureRoot(t)
-	markGitRoot(t, root)
-	body := strings.Repeat("BODY_7f2a\n", 64)
-	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\n"+body)
-	source := filepath.Join(root, "skills", "opaque", "SKILL.md")
+	root, body, source := newOpaqueSkillProject(t)
 	permErr := llm.ErrorFromHTTPStatus("openai", 403, "primary denied", nil, nil)
 	// Round 0 must succeed on the primary (the use_skill call); the fault only
 	// strikes the committing dispatch, so the chain walks primary→fallback-b
@@ -1645,7 +1480,7 @@ func TestSkillDelivery_FallbackSmallerWindow(t *testing.T) {
 		t.Fatalf("window fixture broken: primary=%d fallback=%d", primaryProfile.ContextWindowSize(), fallbackProfile.ContextWindowSize())
 	}
 	policy := llm.RetryPolicy{MaxRetries: 2, BaseDelay: time.Millisecond}
-	s := newSession(t, withAdapter(adapter), withDir(root),
+	s := newAnthropicSkillSession(t, adapter, root,
 		withProfile(primaryProfile),
 		withConfig(SessionConfig{
 			MaxSubagentDepth: 1,
@@ -1702,8 +1537,7 @@ func TestSkillDelivery_FallbackSmallerWindow(t *testing.T) {
 // nothing left to reload it, and the model lost the skill's complete
 // instructions for the rest of the session.
 func TestSkillToolRound_CarrierNeverPrecedesItsDurableObligation(t *testing.T) {
-	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
+	s, _ := newStateDirSkillSession(t)
 	repair := breakSessionMetaPath(t, s)
 	defer repair()
 
@@ -1761,8 +1595,7 @@ func TestSkillToolRound_CarrierNeverPrecedesItsDurableObligation(t *testing.T) {
 // kept them, so a same-process retry saw no pending delivery and skipped the
 // revalidation the obligation exists to force.
 func TestSkillDelivery_CommitSaveFailureKeepsObligationsPending(t *testing.T) {
-	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
+	s, _ := newStateDirSkillSession(t)
 	identity := schema.SkillContentIdentity{
 		Name:         "opaque",
 		DeclaredName: "opaque",
@@ -1776,11 +1609,11 @@ func TestSkillDelivery_CommitSaveFailureKeepsObligationsPending(t *testing.T) {
 		Route:        "model_tool",
 	}
 	s.mu.Lock()
-	s.skillLifecycle.Obligations = append(s.skillLifecycle.Obligations, obligation)
-	entry := s.skillLifecycle.Inventory[identity.Name]
-	s.skillLifecycle.Inventory[identity.Name] = entry
-	s.skillLifecycle.Revision++
-	revision := s.skillLifecycle.Revision
+	s.skills.Lifecycle().Obligations = append(s.skills.Lifecycle().Obligations, obligation)
+	entry := s.skills.Lifecycle().Inventory[identity.Name]
+	s.skills.Lifecycle().Inventory[identity.Name] = entry
+	s.skills.Lifecycle().Revision++
+	revision := s.skills.Lifecycle().Revision
 	s.mu.Unlock()
 	if err := s.saveMeta(); err != nil {
 		t.Fatalf("seed the pending obligation: %v", err)
@@ -1799,8 +1632,8 @@ func TestSkillDelivery_CommitSaveFailureKeepsObligationsPending(t *testing.T) {
 		t.Fatalf("obligations after the failed save = %+v, want the pending obligation restored", got)
 	}
 	s.mu.Lock()
-	delivered := s.skillLifecycle.Inventory[identity.Name].Ordinary
-	after := s.skillLifecycle.Revision
+	delivered := s.skills.Lifecycle().Inventory[identity.Name].Ordinary
+	after := s.skills.Lifecycle().Revision
 	s.mu.Unlock()
 	if delivered != nil {
 		t.Fatalf("inventory kept an unpersisted delivery: %+v", delivered)
@@ -1816,8 +1649,7 @@ func TestSkillDelivery_CommitSaveFailureKeepsObligationsPending(t *testing.T) {
 // write must fail the round instead of appending the turn to live history and
 // reporting success.
 func TestSkillToolRound_CarrierWriteFailureIsVisible(t *testing.T) {
-	stateDir := t.TempDir()
-	s := newSession(t, withConfig(SessionConfig{StateDir: stateDir}))
+	s, _ := newStateDirSkillSession(t)
 
 	const callID = "call-tool-round-write-fail"
 	obligation := schema.SkillDeliveryObligation{
@@ -1892,12 +1724,12 @@ func TestSkillDelivery_SaveFailureNotificationReconciledAtRestore(t *testing.T) 
 		}, reloadSummaryResponder("SUMMARY_reconcile", nil))
 		old := plantOrdinaryRecord(t, s, root, "opaque", false)
 		s.mu.Lock()
-		s.skillLifecycle.Obligations = append(s.skillLifecycle.Obligations, schema.SkillDeliveryObligation{
+		s.skills.Lifecycle().Obligations = append(s.skills.Lifecycle().Obligations, schema.SkillDeliveryObligation{
 			InvocationID: "inv-reconcile",
 			Identity:     old,
 			Route:        "model_tool",
 		})
-		s.skillLifecycle.Revision++
+		s.skills.Lifecycle().Revision++
 		s.mu.Unlock()
 		if err := s.saveMeta(); err != nil {
 			t.Fatalf("persist the seeded pending obligation: %v", err)

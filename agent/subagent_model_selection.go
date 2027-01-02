@@ -7,10 +7,10 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
-	"primeradiant.com/evener/llm/registry"
 )
 
 type subagentModelSelection struct {
@@ -40,7 +40,7 @@ func (s *Session) selectSubagentModel(
 	agentType = strings.TrimSpace(agentType)
 	var agent *plugin.Agent
 	if agentType != "" {
-		a, ok := s.pluginAgents[agentType]
+		a, ok := s.plugins.agents[agentType]
 		if !ok {
 			return subagentModelSelection{}, fmt.Errorf("unknown plugin agent type: %s", agentType)
 		}
@@ -129,7 +129,7 @@ func (s *Session) resolvePluginAgentModel(
 	base *provider.Profile,
 	requested string,
 ) pluginAgentModelResolution {
-	ref, reason := resolvePluginAgentRef(s.client.Registry(), base, requested)
+	ref, reason := model.ResolvePluginAgentRef(s.client.Registry(), base, requested)
 	if reason != "" {
 		return pluginAgentModelResolution{reason: reason}
 	}
@@ -160,29 +160,4 @@ func (s *Session) resolvePluginAgentModel(
 		candidate = candidate.WithResolved(res)
 	}
 	return pluginAgentModelResolution{profile: candidate}
-}
-
-// resolvePluginAgentRef passes known instance prefixes to the session
-// resolver. For other IDs, prefer the current instance and then the first
-// ranked match. An unknown ID without a match is unavailable.
-func resolvePluginAgentRef(r *registry.Registry, base *provider.Profile, requested string) (ref, reason string) {
-	requested = strings.TrimSpace(requested)
-	if inst, _, ok := strings.Cut(requested, "/"); ok {
-		if _, known := r.Instance(inst); known {
-			return requested, ""
-		}
-	}
-	if r.ServesModel(base.ID(), requested) {
-		return requested, ""
-	}
-	refs := r.FindModel(requested)
-	for _, candidate := range refs {
-		if candidate.Instance == base.ID() {
-			return requested, ""
-		}
-	}
-	if len(refs) > 0 {
-		return refs[0].String(), ""
-	}
-	return "", "unavailable"
 }

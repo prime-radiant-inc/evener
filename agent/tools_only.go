@@ -269,13 +269,14 @@ func (s *Session) SyncExternalNotes(humanNote, agentNote string, urls []schema.S
 	if s == nil || !s.cfg.ToolsOnly {
 		return
 	}
-	s.notesUpdateMu.Lock()
-	defer s.notesUpdateMu.Unlock()
+	s.notes.Lock()
+	defer s.notes.Unlock()
 	s.mu.Lock()
-	s.notes.RestoreAgentNote(agentNote)
-	s.notes.RestoreURLs(urls)
+	s.notes.RestoreAgentNoteLocked(agentNote)
+	s.notes.RestoreURLsLocked(urls)
+	cut := s.notes.StagedLocked()
 	s.mu.Unlock()
-	s.commitNotesLocked(&humanNote)
+	s.notes.Commit(cut, &humanNote)
 }
 
 // SyncExternalSkills restores persisted skill activation inventory onto a
@@ -287,10 +288,7 @@ func (s *Session) SyncExternalSkills(skills *schema.SkillLifecycleSnapshot) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.skillLifecycle = skills.Clone()
-	if s.skillLifecycle.Inventory == nil {
-		s.skillLifecycle.Inventory = map[string]schema.SkillInventoryEntry{}
-	}
+	s.skills.SetExternalLifecycle(skills)
 }
 
 // SyncExternalHumanNote updates only the committed human whiteboard on a
@@ -299,26 +297,30 @@ func (s *Session) SyncExternalHumanNote(humanNote string) {
 	if s == nil || !s.cfg.ToolsOnly {
 		return
 	}
-	s.notesUpdateMu.Lock()
-	defer s.notesUpdateMu.Unlock()
-	s.commitNotesLocked(&humanNote)
+	s.notes.Lock()
+	defer s.notes.Unlock()
+	cut, _ := s.notes.Snapshot()
+	s.notes.Commit(cut, &humanNote)
 }
 
 // RunExternalURLRemove serializes an external AppWire URL removal against
-// ToolsOnly MCP notes/URL mutations under notesUpdateMu so neither side can
+// ToolsOnly MCP notes/URL mutations under notesRuntime.mu so neither side can
 // resurrect a deleted URL or clobber a concurrent agent update.
 func (s *Session) RunExternalURLRemove(id string, persist func() (bool, error)) (bool, error) {
 	if s == nil || !s.cfg.ToolsOnly {
 		return persist()
 	}
-	s.notesUpdateMu.Lock()
-	defer s.notesUpdateMu.Unlock()
+	s.notes.Lock()
+	defer s.notes.Unlock()
 	removed, err := persist()
 	if err != nil || !removed {
 		return removed, err
 	}
-	s.stageSessionURLRemove(id)
-	s.publishCommittedNotesLocked()
+	s.mu.Lock()
+	s.notes.StageURLRemoveLocked(id)
+	cut := s.notes.StagedLocked()
+	s.mu.Unlock()
+	s.notes.Commit(cut, nil)
 	return true, nil
 }
 
@@ -342,6 +344,35 @@ func ReconcileLostJobs(stateDir, sessionID string) error {
 	}
 	defer func() { _ = jm.closeStoreOnly() }()
 	return jm.reconcileLostJobs()
+}
+
+// resumeToolsOnly reloads a resumed ToolsOnly session's durable queues and
+// recovers its job and watch state once the job manager is wired. Steering
+// reloads before watch recovery, and lost jobs reconcile before watch end
+// notices name their target's outcome. A queue reload failure warns without
+// stopping recovery; every job or watch recovery failure stops construction.
+func (s *Session) resumeToolsOnly() error {
+	if steering, err := loadQueues(s.stateDir, s.id); err != nil {
+		s.emit(events.WarningData{Message: fmt.Sprintf("restore: queue reload failed: %v", err)})
+	} else {
+		s.inbox.ReplaceSteering(admission.DaemonSourced[ImageAttachment](steering))
+	}
+	if err := s.jobManager.reconcileLostJobs(); err != nil {
+		return fmt.Errorf("job reconcile: %w", err)
+	}
+	if err := s.jobManager.recoverForwardedTerminalEvents(); err != nil {
+		return fmt.Errorf("nested job recovery: %w", err)
+	}
+	if err := s.jobManager.noticeUnrestoredWatchEnds(); err != nil {
+		return fmt.Errorf("watch end notices: %w", err)
+	}
+	if err := s.jobManager.retryRestoredPendingWatchSends(); err != nil {
+		return fmt.Errorf("watch send retry: %w", err)
+	}
+	if err := s.jobManager.armPendingTerminalNotifications(); err != nil {
+		return fmt.Errorf("job notifications: %w", err)
+	}
+	return nil
 }
 
 type externalTurnIDKey struct{}

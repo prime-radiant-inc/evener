@@ -1,5 +1,9 @@
 package agent
 
+// Tests pinning attachment storage policy: generic attachments keep their
+// original names, and the uploads directory and its entries follow the
+// no-follow, mode and sweep contracts.
+
 import (
 	"bytes"
 	"crypto/sha256"
@@ -14,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/attachments"
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
 )
@@ -52,6 +57,108 @@ func TestStageClientMutationFiles_GenericAttachmentKeepsOriginalExtension(t *tes
 	}
 	if got, err := os.ReadFile(files[0].Path); err != nil || !bytes.Equal(got, data) {
 		t.Errorf("generic attachment bytes differ: err=%v len=%d", err, len(got))
+	}
+}
+
+// TestProcessInput_SymlinkedAttachmentPath_NotFollowed pins the write half of
+// the storage contract: a symlink planted at the sanitized attachment name must
+// not be followed or replaced — the canary it points at survives untouched,
+// and the bytes land at the SHA fallback, which the note announces.
+func TestProcessInput_SymlinkedAttachmentPath_NotFollowed(t *testing.T) {
+	t.Parallel()
+	sess, uploadsDir, png, img := newImagePersistenceSessionWithUploads(t)
+
+	primary := filepath.Join(uploadsDir, "shot.png")
+	canary := filepath.Join(t.TempDir(), "canary.txt")
+	if err := os.WriteFile(canary, []byte("canary"), 0o600); err != nil {
+		t.Fatalf("write canary: %v", err)
+	}
+	if err := os.Symlink(canary, primary); err != nil {
+		t.Fatalf("plant symlink: %v", err)
+	}
+
+	processImageInput(t, sess, "look at this", img)
+
+	if got, err := os.ReadFile(canary); err != nil || string(got) != "canary" {
+		t.Fatalf("canary was followed or disturbed: content=%q err=%v", got, err)
+	}
+	if info, err := os.Lstat(primary); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the planted symlink at %q was replaced: err=%v", primary, err)
+	}
+	wantPath := collisionPathFor(t, uploadsDir, "shot.png", png)
+	if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, png) {
+		t.Fatalf("attachment bytes not materialized at the SHA fallback %s: %v", wantPath, err)
+	}
+	turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
+	if !hasImagePart(turn.Message) {
+		t.Error("image must still ride the turn inline")
+	}
+	note, ok := findSystemNotificationPart(turn.Message)
+	if !ok || !strings.Contains(note, wantPath) {
+		t.Errorf("the SHA fallback path must be announced: note=%q want path %q", note, wantPath)
+	}
+}
+
+// TestProcessInput_PlantedAttachmentFile_NotReplaced pins the existing-entry
+// half: the sanitized name already holds DIFFERENT bytes (a planted file), so
+// the write must refuse to replace it, leave it untouched, and land at the SHA
+// fallback.
+func TestProcessInput_PlantedAttachmentFile_NotReplaced(t *testing.T) {
+	t.Parallel()
+	sess, uploadsDir, png, img := newImagePersistenceSessionWithUploads(t)
+
+	primary := filepath.Join(uploadsDir, "shot.png")
+	if err := os.WriteFile(primary, []byte("planted"), 0o644); err != nil {
+		t.Fatalf("plant file: %v", err)
+	}
+
+	processImageInput(t, sess, "look at this", img)
+
+	if got, err := os.ReadFile(primary); err != nil || string(got) != "planted" {
+		t.Fatalf("planted file was replaced: content=%q err=%v", got, err)
+	}
+	wantPath := collisionPathFor(t, uploadsDir, "shot.png", png)
+	if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, png) {
+		t.Fatalf("attachment bytes not materialized at the SHA fallback %s: %v", wantPath, err)
+	}
+	turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
+	note, ok := findSystemNotificationPart(turn.Message)
+	if !ok || !strings.Contains(note, wantPath) {
+		t.Errorf("the SHA fallback path must be announced: note=%q want path %q", note, wantPath)
+	}
+}
+
+// TestProcessInput_SameBytesSymlink_NotReused pins the dedupe half of the
+// refusal: a symlink at the sanitized name whose target holds the SAME bytes
+// must not satisfy the dedupe compare — the existing entry is not a regular
+// file, so the bytes land at the SHA fallback instead of announcing the
+// symlinked path as the attachment's storage.
+func TestProcessInput_SameBytesSymlink_NotReused(t *testing.T) {
+	t.Parallel()
+	sess, uploadsDir, png, img := newImagePersistenceSessionWithUploads(t)
+
+	primary := filepath.Join(uploadsDir, "shot.png")
+	target := filepath.Join(t.TempDir(), "twin.png")
+	if err := os.WriteFile(target, png, 0o600); err != nil {
+		t.Fatalf("write twin: %v", err)
+	}
+	if err := os.Symlink(target, primary); err != nil {
+		t.Fatalf("plant same-bytes symlink: %v", err)
+	}
+
+	processImageInput(t, sess, "look at this", img)
+
+	wantPath := collisionPathFor(t, uploadsDir, "shot.png", png)
+	turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
+	note, ok := findSystemNotificationPart(turn.Message)
+	if !ok || !strings.Contains(note, wantPath) {
+		t.Errorf("a same-bytes symlink must not satisfy dedupe; want the SHA fallback %q announced: note=%q", wantPath, note)
+	}
+	if strings.Contains(note, primary) {
+		t.Errorf("the symlinked path %q was announced as the attachment's storage", primary)
+	}
+	if got, err := os.ReadFile(wantPath); err != nil || !bytes.Equal(got, png) {
+		t.Fatalf("attachment bytes not materialized at the SHA fallback %s: %v", wantPath, err)
 	}
 }
 
@@ -185,6 +292,66 @@ func TestEnsureUploadsDirSweepDoesNotDeleteActiveStaging(t *testing.T) {
 	}
 	if got, err := os.ReadFile(filepath.Join(uploads, entries[0].Name())); err != nil || string(got) != "active" {
 		t.Fatalf("active staging bytes after the sweep: %q, %v", got, err)
+	}
+}
+
+// TestProcessInput_PlantedUploadsDirSymlink_Refused pins the store's
+// directory leaf to the same no-follow guarantee the attachment files have:
+// the uploads directory itself must be a real directory, so a symlink planted
+// at that path is refused instead of having bytes written through it.
+func TestProcessInput_PlantedUploadsDirSymlink_Refused(t *testing.T) {
+	t.Parallel()
+	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
+	scratch := sessionScratchDir(t, sess)
+	wantDir := filepath.Join(scratch, "uploads")
+	outside := t.TempDir()
+	if err := os.Chmod(outside, 0o777); err != nil {
+		t.Fatalf("Chmod outside: %v", err)
+	}
+	if err := os.Symlink(outside, wantDir); err != nil {
+		t.Fatalf("plant uploads-dir symlink: %v", err)
+	}
+	warnCh := collectWarnings(sess)
+
+	processPNGInput(t, sess, "look at this", "shot.png")
+
+	entries, err := os.ReadDir(outside)
+	if err != nil {
+		t.Fatalf("ReadDir outside: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("attachment bytes were written through the planted symlink: %v", entries)
+	}
+	if info, err := os.Stat(outside); err != nil {
+		t.Fatalf("Stat outside: %v", err)
+	} else if perm := info.Mode().Perm(); perm != 0o777 {
+		t.Errorf("the mode tightening reached the symlink target: mode = %o, want it untouched at 777", perm)
+	}
+	assertDegradedImageTurn(t, sess, warnCh, "uploads")
+}
+
+// TestProcessInput_TightensPreexistingUploadsDirMode pins the mode half of the
+// storage contract: MkdirAll's 0700 applies only at creation, so an uploads
+// directory that already exists with a wider mode (a buggy predecessor, a
+// restore) is tightened when the session writes into it — the attachments are
+// private to the session's user.
+func TestProcessInput_TightensPreexistingUploadsDirMode(t *testing.T) {
+	t.Parallel()
+	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
+	dir := expectedUploadsDir(t, sess)
+	if err := os.MkdirAll(dir, 0o777); err != nil {
+		t.Fatalf("MkdirAll pre-existing uploads dir: %v", err)
+	}
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatalf("Chmod: %v", err)
+	}
+
+	processPNGInput(t, sess, "look at this", "shot.png")
+
+	if info, err := os.Stat(dir); err != nil {
+		t.Fatalf("stat uploads dir: %v", err)
+	} else if perm := info.Mode().Perm(); perm != 0o700 {
+		t.Errorf("pre-existing uploads dir mode = %o, want 700 after a write into it", perm)
 	}
 }
 

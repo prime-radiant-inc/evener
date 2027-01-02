@@ -536,60 +536,42 @@ func apilogFileSize(t *testing.T, path string) int64 {
 	return info.Size()
 }
 
-func TestValidateAPILog_CleanWholeFileReportsNoProblems(t *testing.T) {
-	base, sid, _ := apilogFixture(t)
-	path := filepath.Join(stateHomeBucket(base, hash1), "sessions", sid+".api.jsonl")
-	wantSize := apilogFileSize(t, path)
-
-	res, err := ValidateAPILog(base, sid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !res.Clean {
-		t.Fatalf("expected a clean scan, got %+v", res)
-	}
-	if res.RecordsOK != 8 {
-		t.Fatalf("records_ok = %d, want 8 (4 attempts + 4 settlements)", res.RecordsOK)
-	}
-	if len(res.Problems) != 0 || res.ProblemCount != 0 || res.ProblemsTruncated {
-		t.Fatalf("expected no problems, got %+v", res.Problems)
-	}
-	if res.PartialTail != nil {
-		t.Fatalf("expected no partial tail, got %+v", res.PartialTail)
-	}
-	if res.FileSize != wantSize {
-		t.Fatalf("file_size = %d, want %d", res.FileSize, wantSize)
-	}
-	if res.SessionID != sid || res.APILogPath != path {
-		t.Fatalf("session_id/api_log_path = %q/%q, want %q/%q", res.SessionID, res.APILogPath, sid, path)
-	}
-}
-
-func TestValidateAPILog_EmptyAPILogIsClean(t *testing.T) {
-	base := t.TempDir()
-	bucket := stateHomeBucket(base, hash1)
-	writeRichSession(t, bucket, sidA, nil, nil, schema.SessionMeta{})
-	path := filepath.Join(bucket, "sessions", sidA+".api.jsonl")
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	res, err := ValidateAPILog(base, sidA)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !res.Clean || res.RecordsOK != 0 || res.FileSize != 0 || len(res.Problems) != 0 || res.PartialTail != nil {
-		t.Fatalf("empty API log validation = %+v, want a clean zero-record result", res)
-	}
-}
-
-func TestValidateAPILog_MissingAPILogFileErrors(t *testing.T) {
-	base := t.TempDir()
-	bucket := stateHomeBucket(base, hash1)
-	writeSession(t, bucket, sidA)
-	if _, err := ValidateAPILog(base, sidA); err == nil {
-		t.Fatal("ValidateAPILog accepted a session with no API log file")
-	}
+func TestValidateAPILog_CleanEmptyAndMissing(t *testing.T) {
+	t.Run("clean whole file", func(t *testing.T) {
+		base, sid, _ := apilogFixture(t)
+		path := filepath.Join(stateHomeBucket(base, hash1), "sessions", sid+".api.jsonl")
+		wantSize := apilogFileSize(t, path)
+		res, err := ValidateAPILog(base, sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !res.Clean || res.RecordsOK != 8 || len(res.Problems) != 0 || res.ProblemCount != 0 || res.ProblemsTruncated ||
+			res.PartialTail != nil || res.FileSize != wantSize || res.SessionID != sid || res.APILogPath != path {
+			t.Fatalf("clean API log validation = %+v, want clean 8 records size=%d path=%q", res, wantSize, path)
+		}
+	})
+	t.Run("empty file", func(t *testing.T) {
+		base := t.TempDir()
+		bucket := stateHomeBucket(base, hash1)
+		writeRichSession(t, bucket, sidA, nil, nil, schema.SessionMeta{})
+		if err := os.WriteFile(filepath.Join(bucket, "sessions", sidA+".api.jsonl"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res, err := ValidateAPILog(base, sidA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !res.Clean || res.RecordsOK != 0 || res.FileSize != 0 || len(res.Problems) != 0 || res.PartialTail != nil {
+			t.Fatalf("empty API log validation = %+v, want a clean zero-record result", res)
+		}
+	})
+	t.Run("missing file", func(t *testing.T) {
+		base := t.TempDir()
+		writeSession(t, stateHomeBucket(base, hash1), sidA)
+		if _, err := ValidateAPILog(base, sidA); err == nil {
+			t.Fatal("ValidateAPILog accepted a session with no API log file")
+		}
+	})
 }
 
 // TestValidateAPILog_ReportsInteriorCorruptionWithOffsetAndKeepsScanning
@@ -1670,5 +1652,366 @@ func TestAPIHealth_RefusalBoundsAndCategorySanitization(t *testing.T) {
 	}
 	if human := RenderAPIHealth(res); strings.Count(human, "\n") != 2 {
 		t.Fatalf("RenderAPIHealth broke two-line invariant on newline category:\n%s", human)
+	}
+}
+
+// TestAPILogExposesDisjointCacheWriteTiers pins issue #946 on the doctor
+// projection: the canonical record's disjoint 5-minute and 1-hour cache-write
+// usage must reach both the typed call rows and the session totals (the
+// `evener doctor apilog --json` surface), and must not be folded into cache
+// reads or uncached input.
+func TestAPILogExposesDisjointCacheWriteTiers(t *testing.T) {
+	base := t.TempDir()
+	bucket := stateHomeBucket(base, hash1)
+	attempt := doctorAttempt("ag_cache_write", 1, apilog.AttemptSuccess, 10, 100, 20, 30, 5, 0)
+	fiveMinute := 44
+	attempt.Response.Usage.CacheWriteTokens = &fiveMinute
+	oneHour := 17
+	attempt.Response.Usage.CacheWrite1hTokens = &oneHour
+	writeRichSession(t, bucket, sidA, nil, []apilog.APILogRecord{attempt, doctorSettlement(attempt, 1)}, schema.SessionMeta{})
+
+	result, err := APILog(context.Background(), base, sidA, APILogOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(result.Calls))
+	}
+	row := result.Calls[0]
+	if !hasIntValue(row.CacheWrite, fiveMinute) {
+		t.Errorf("row 5-minute cache write = %v, want %d", row.CacheWrite, fiveMinute)
+	}
+	if !hasIntValue(row.CacheWrite1h, oneHour) {
+		t.Errorf("row 1-hour cache write = %v, want %d", row.CacheWrite1h, oneHour)
+	}
+	if !hasIntValue(result.Totals.CacheWriteTokens, fiveMinute) {
+		t.Errorf("totals 5-minute cache write = %v, want %d", result.Totals.CacheWriteTokens, fiveMinute)
+	}
+	if !hasIntValue(result.Totals.CacheWrite1hTokens, oneHour) {
+		t.Errorf("totals 1-hour cache write = %v, want %d", result.Totals.CacheWrite1hTokens, oneHour)
+	}
+	// Disjointness: cache writes remain separate from cache reads and from
+	// the already-uncached input; neither is subtracted nor double-counted.
+	if !hasIntValue(row.CacheRead, 30) {
+		t.Errorf("row cache read = %v, want 30", row.CacheRead)
+	}
+	if !hasIntValue(row.UncachedInput, 100) {
+		t.Errorf("row uncached input = %v, want 100", row.UncachedInput)
+	}
+	if !hasIntValue(result.Totals.InputTokens, 100) {
+		t.Errorf("totals input = %v, want 100", result.Totals.InputTokens)
+	}
+	if !hasIntValue(result.Totals.CacheReadTokens, 30) {
+		t.Errorf("totals cache read = %v, want 30", result.Totals.CacheReadTokens)
+	}
+
+	// The JSON surface is what downstream accounting consumes; assert the
+	// fields are actually present (not just zero-valued) there.
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document struct {
+		Calls  []map[string]json.RawMessage `json:"calls"`
+		Totals map[string]json.RawMessage   `json:"totals"`
+	}
+	if err := json.Unmarshal(encoded, &document); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		field string
+		want  int
+	}{
+		{"cache_write_tokens", fiveMinute},
+		{"cache_write_1h_tokens", oneHour},
+	} {
+		if raw, ok := document.Calls[0][tc.field]; !ok {
+			t.Errorf("json call omitted %q: %s", tc.field, encoded)
+		} else if got := rawInt(t, raw); got != tc.want {
+			t.Errorf("json call %q = %d, want %d", tc.field, got, tc.want)
+		}
+		if raw, ok := document.Totals[tc.field]; !ok {
+			t.Errorf("json totals omitted %q: %s", tc.field, encoded)
+		} else if got := rawInt(t, raw); got != tc.want {
+			t.Errorf("json totals %q = %d, want %d", tc.field, got, tc.want)
+		}
+	}
+}
+
+func rawInt(t *testing.T, raw json.RawMessage) int {
+	t.Helper()
+	var got int
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("unmarshal %s: %v", raw, err)
+	}
+	return got
+}
+
+// syntheticZeroedResponsesSSE mirrors the affected Responses-API wire shape
+// pinned by llm/providers/responses/recompute_test.go: a function_call and
+// a text message item
+// arrive via response.output_item.done events, but the terminal
+// response.completed payload's "output" is empty. Pre-fix, this is exactly
+// the stored body shape whose TextLength/ToolCalls were recorded as zero.
+func syntheticZeroedResponsesSSE() string {
+	var b strings.Builder
+	write := func(event, data string) {
+		b.WriteString("event: ")
+		b.WriteString(event)
+		b.WriteString("\ndata: ")
+		b.WriteString(data)
+		b.WriteString("\n\n")
+	}
+	write("response.created", `{"type":"response.created","response":{"id":"resp_1"}}`)
+	write("response.output_item.added", `{"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_1","id":"item_1","name":"write_file"}}`)
+	write("response.function_call_arguments.delta", `{"type":"response.function_call_arguments.delta","call_id":"call_1","delta":"{\"path\":\"x\"}"}`)
+	write("response.output_item.done", `{"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_1","id":"item_1","name":"write_file","arguments":"{\"path\":\"x\"}"}}`)
+	write("response.output_text.delta", `{"type":"response.output_text.delta","delta":"Hello"}`)
+	write("response.output_item.done", `{"type":"response.output_item.done","item":{"type":"message","content":[{"type":"output_text","text":"Hello"}]}}`)
+	write("response.completed", `{"type":"response.completed","response":{"id":"resp_1","model":"gpt-5.2","output":[],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}}`)
+	return b.String()
+}
+
+// zeroedResponsesAttempt builds one successful api_attempt record recorded
+// as empty (TextLength=0, ToolCalls=0) whose stored response body is
+// syntheticZeroedResponsesSSE -- the historical-bug shape --recompute exists
+// to re-extract.
+func zeroedResponsesAttempt(group string) apilog.APIAttemptRecord {
+	return apilog.APIAttemptRecord{
+		Kind:             "api_attempt",
+		SchemaVersion:    1,
+		AttemptID:        identifier.MustNewAPIAttemptID(),
+		AttemptGroupID:   group,
+		AttemptIndex:     1,
+		Timestamp:        time.Date(2026, 8, 6, 12, 0, 0, 0, time.UTC),
+		LatencyMS:        900,
+		ProviderInstance: "openai-primary",
+		RequestModel:     "gpt-5.2",
+		Request: apilog.APIAttemptRequest{
+			Method:         "POST",
+			Endpoint:       "https://provider.test/v1/responses",
+			Body:           apilog.EncodeBody([]byte("{}")),
+			Model:          "gpt-5.2",
+			EndpointFamily: "openai_public",
+		},
+		Outcome: apilog.AttemptSuccess,
+		Response: &apilog.APIAttemptResponse{
+			StatusCode:    new(200),
+			Body:          apilog.EncodeBody([]byte(syntheticZeroedResponsesSSE())),
+			Model:         "gpt-5.2",
+			FinishReason:  "stop",
+			TextLength:    new(0),
+			ToolCallCount: new(0),
+			Usage: apilog.Usage{
+				InputTokens:  new(1),
+				OutputTokens: new(2),
+				TotalTokens:  new(3),
+			},
+		},
+	}
+}
+
+func TestAPILogRecomputeReExtractsZeroedResponsesRecord(t *testing.T) {
+	base := t.TempDir()
+	bucket := stateHomeBucket(base, hash1)
+	attempt := zeroedResponsesAttempt("ag_zeroed")
+	writeRichSession(t, bucket, sidA, nil, []apilog.APILogRecord{attempt, doctorSettlement(attempt, 1)}, schema.SessionMeta{})
+
+	// Without --recompute, the row and totals report the recorded zeros
+	// verbatim; recomputation must not run unbidden.
+	plain, err := APILog(context.Background(), base, sidA, APILogOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plain.Calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(plain.Calls))
+	}
+	if plain.Calls[0].RecomputedTextLength != nil || plain.Calls[0].RecomputedToolCalls != nil {
+		t.Fatalf("recomputed fields set without --recompute: %+v", plain.Calls[0])
+	}
+	if plain.Totals.RecomputedNonEmpty != 0 {
+		t.Fatalf("recomputed_nonempty = %d without --recompute, want 0", plain.Totals.RecomputedNonEmpty)
+	}
+
+	result, err := APILog(context.Background(), base, sidA, APILogOpts{Recompute: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(result.Calls))
+	}
+	row := result.Calls[0]
+	if row.TextLength == nil || *row.TextLength != 0 || row.ToolCalls == nil || *row.ToolCalls != 0 {
+		t.Fatalf("recorded counts changed by --recompute: text=%v tools=%v", row.TextLength, row.ToolCalls)
+	}
+	if row.RecomputedTextLength == nil || *row.RecomputedTextLength != len("Hello") {
+		t.Fatalf("recomputed text length = %v, want %d", row.RecomputedTextLength, len("Hello"))
+	}
+	if row.RecomputedToolCalls == nil || *row.RecomputedToolCalls != 1 {
+		t.Fatalf("recomputed tool calls = %v, want 1", row.RecomputedToolCalls)
+	}
+	if result.Totals.RecomputedNonEmpty != 1 {
+		t.Fatalf("totals.recomputed_nonempty = %d, want 1", result.Totals.RecomputedNonEmpty)
+	}
+
+	human := RenderAPILog(result, APILogOpts{Recompute: true})
+	if !strings.Contains(human, "recomputed_nonempty=1") {
+		t.Fatalf("summary omits recomputed_nonempty=1:\n%s", human)
+	}
+	if got := apilogHumanColumn(t, human, attempt.AttemptID, "recomputed_txt"); got != "5" {
+		t.Fatalf("recomputed_txt column = %q, want %q\n%s", got, "5", human)
+	}
+	if got := apilogHumanColumn(t, human, attempt.AttemptID, "recomputed_tools"); got != "1" {
+		t.Fatalf("recomputed_tools column = %q, want %q\n%s", got, "1", human)
+	}
+}
+
+// zeroedCompatChatAttempt builds a successful api_attempt recorded as empty
+// under the retired openai_compatible_chat_completions family, whose stored
+// body is an ordinary Chat Completions JSON response. Records like this are
+// what --recompute exists for: they were written before the settlement fix
+// and no new record will ever carry that family again.
+func zeroedCompatChatAttempt(group string) apilog.APIAttemptRecord {
+	const body = `{"id":"chatcmpl_1","model":"glm-5","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"Hello"}}]}`
+	return apilog.APIAttemptRecord{
+		Kind:             "api_attempt",
+		SchemaVersion:    1,
+		AttemptID:        identifier.MustNewAPIAttemptID(),
+		AttemptGroupID:   group,
+		AttemptIndex:     1,
+		Timestamp:        time.Date(2026, 8, 6, 12, 0, 0, 0, time.UTC),
+		LatencyMS:        700,
+		ProviderInstance: "compat-primary",
+		RequestModel:     "glm-5",
+		Request: apilog.APIAttemptRequest{
+			Method:         "POST",
+			Endpoint:       "https://provider.test/v1/chat/completions",
+			Body:           apilog.EncodeBody([]byte("{}")),
+			Model:          "glm-5",
+			EndpointFamily: "openai_compatible_chat_completions",
+		},
+		Outcome: apilog.AttemptSuccess,
+		Response: &apilog.APIAttemptResponse{
+			StatusCode:    new(200),
+			Body:          apilog.EncodeBody([]byte(body)),
+			Model:         "glm-5",
+			FinishReason:  "stop",
+			TextLength:    new(0),
+			ToolCallCount: new(0),
+		},
+	}
+}
+
+// TestAPILogRecomputeReExtractsRetiredCompatChatRecord pins that reading old
+// data still works after the flag day: the registry emits one chat family
+// now, but a log written before it carries the retired
+// openai_compatible_chat_completions family over the same wire shape, and
+// the merged chatcompletions extractor decodes it unchanged.
+func TestAPILogRecomputeReExtractsRetiredCompatChatRecord(t *testing.T) {
+	base := t.TempDir()
+	bucket := stateHomeBucket(base, hash1)
+	attempt := zeroedCompatChatAttempt("ag_zeroed_compat")
+	writeRichSession(t, bucket, sidA, nil, []apilog.APILogRecord{attempt, doctorSettlement(attempt, 1)}, schema.SessionMeta{})
+
+	result, err := APILog(context.Background(), base, sidA, APILogOpts{Recompute: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(result.Calls))
+	}
+	row := result.Calls[0]
+	if row.RecomputedTextLength == nil || *row.RecomputedTextLength != len("Hello") {
+		t.Fatalf("recomputed text length = %v, want %d", row.RecomputedTextLength, len("Hello"))
+	}
+	if result.Totals.RecomputedNonEmpty != 1 {
+		t.Fatalf("totals.recomputed_nonempty = %d, want 1", result.Totals.RecomputedNonEmpty)
+	}
+}
+
+func zeroedGoogleAttempt(group, family string, body string) apilog.APIAttemptRecord {
+	return apilog.APIAttemptRecord{
+		Kind:             "api_attempt",
+		SchemaVersion:    1,
+		AttemptID:        identifier.MustNewAPIAttemptID(),
+		AttemptGroupID:   group,
+		AttemptIndex:     1,
+		Timestamp:        time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC),
+		LatencyMS:        500,
+		ProviderInstance: "google",
+		RequestModel:     "gemini-4-neon",
+		Request: apilog.APIAttemptRequest{
+			Method:         "POST",
+			Endpoint:       "https://generativelanguage.googleapis.com/v1beta/interactions",
+			Body:           apilog.EncodeBody([]byte("{}")),
+			Model:          "gemini-4-neon",
+			EndpointFamily: family,
+		},
+		Outcome: apilog.AttemptSuccess,
+		Response: &apilog.APIAttemptResponse{
+			StatusCode:    new(200),
+			Body:          apilog.EncodeBody([]byte(body)),
+			Model:         "gemini-4-neon",
+			FinishReason:  "stop",
+			TextLength:    new(0),
+			ToolCallCount: new(0),
+		},
+	}
+}
+
+func TestAPILogRecompute_GoogleInteractionsAndMixedHistoricalSkip(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	bucket := stateHomeBucket(base, hash1)
+
+	interactionsJSON := `{"id":"int_1","model":"gemini-4-neon","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"Hello"}]},{"type":"function_call","id":"fc_1","name":"read_file","arguments":{"path":"a.go"}}]}`
+	interactionsSSE := "event: step.start\ndata: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\"}}\n\n" +
+		"event: step.delta\ndata: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"World\"}}\n\n" +
+		"event: step.stop\ndata: {\"event_type\":\"step.stop\",\"index\":0}\n\n" +
+		"event: interaction.completed\ndata: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_2\",\"status\":\"completed\"}}\n\n"
+	legacyJSON := `{"candidates":[{"content":{"parts":[{"text":"legacy"}]}}]}`
+	legacySSE := "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"legacy\"}]}}]}\n\n"
+	misfiledChoices := `{"id":"c1","choices":[{"message":{"content":"wrong"}}]}`
+	misfiledCandidates := `{"candidates":[{"content":{"parts":[{"text":"wrong"}]}}]}`
+
+	a1 := zeroedGoogleAttempt("ag_1", "google_interactions", interactionsJSON)
+	a2 := zeroedGoogleAttempt("ag_2", "google_interactions_stream", interactionsSSE)
+	a3 := zeroedGoogleAttempt("ag_3", "google_generate_content", legacyJSON)
+	a4 := zeroedGoogleAttempt("ag_4", "google_stream_generate_content", legacySSE)
+	a5 := zeroedGoogleAttempt("ag_5", "google_interactions", misfiledChoices)
+	a6 := zeroedGoogleAttempt("ag_6", "google_interactions", misfiledCandidates)
+
+	records := []apilog.APILogRecord{
+		a1, doctorSettlement(a1, 1),
+		a2, doctorSettlement(a2, 2),
+		a3, doctorSettlement(a3, 3),
+		a4, doctorSettlement(a4, 4),
+		a5, doctorSettlement(a5, 5),
+		a6, doctorSettlement(a6, 6),
+	}
+	writeRichSession(t, bucket, sidA, nil, records, schema.SessionMeta{})
+
+	result, err := APILog(context.Background(), base, sidA, APILogOpts{Recompute: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Calls) != 6 {
+		t.Fatalf("calls = %d, want 6", len(result.Calls))
+	}
+	if result.Calls[0].RecomputedTextLength == nil || *result.Calls[0].RecomputedTextLength != len("Hello") ||
+		result.Calls[0].RecomputedToolCalls == nil || *result.Calls[0].RecomputedToolCalls != 1 {
+		t.Fatalf("google_interactions JSON row = %+v", result.Calls[0])
+	}
+	if result.Calls[1].RecomputedTextLength == nil || *result.Calls[1].RecomputedTextLength != len("World") ||
+		result.Calls[1].RecomputedToolCalls == nil || *result.Calls[1].RecomputedToolCalls != 0 {
+		t.Fatalf("google_interactions_stream SSE row = %+v", result.Calls[1])
+	}
+	for i := 2; i < 6; i++ {
+		if result.Calls[i].RecomputedTextLength != nil || result.Calls[i].RecomputedToolCalls != nil {
+			t.Fatalf("row %d (%s) should not recompute: %+v", i, records[i*2].(apilog.APIAttemptRecord).Request.EndpointFamily, result.Calls[i])
+		}
+	}
+	if result.Totals.RecomputedNonEmpty != 2 {
+		t.Fatalf("recomputed_nonempty = %d, want 2", result.Totals.RecomputedNonEmpty)
 	}
 }

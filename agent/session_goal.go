@@ -3,17 +3,100 @@ package agent
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
+	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
+	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
+
+const (
+	goalProgressMaxShellSummaries    = 8
+	goalProgressMaxShellCommandRunes = 100
+)
+
+type sessionGoalHost struct {
+	s *Session
+}
+
+func (s *Session) goalHost() sessionGoalHost {
+	return sessionGoalHost{s: s}
+}
+
+func (s *Session) goalDeps() goal.Deps {
+	return goal.Deps{
+		Now:                       func() time.Time { return s.sclock().Now() },
+		BeforeInterventionPublish: s.cfg.testOnly.beforeGoalInterventionPublish,
+	}
+}
+
+func (h sessionGoalHost) Emit(data events.EventData) { h.s.emit(data) }
+
+func (h sessionGoalHost) AppendSteering(text string) {
+	h.s.appendTurn(schema.TurnSteering, llm.User(text))
+}
+
+func (h sessionGoalHost) HasWakePendingDependents() bool {
+	return h.s.hasWakePendingDependents()
+}
+
+func (h sessionGoalHost) HasRunnableUserInput() bool {
+	return h.s.hasRunnableUserInput()
+}
+
+func (h sessionGoalHost) HasInlineDrainableTerminalCompletion() bool {
+	return h.s.hasInlineDrainableTerminalCompletion()
+}
+
+func (h sessionGoalHost) PrepareProgressEval() (goal.ProgressEvalInput, error) {
+	if h.s.auxLLM == nil {
+		return goal.ProgressEvalInput{}, errors.New("goal progress evaluator: cheap caller unavailable")
+	}
+	if h.s.currentProfile() == nil {
+		return goal.ProgressEvalInput{}, errors.New("goal progress evaluator: profile unavailable")
+	}
+	h.s.mu.Lock()
+	hist := goal.ProgressHistoryTail(h.s.history)
+	h.s.mu.Unlock()
+	hydrated := h.s.hydration.HydrateTurnsBestEffort(h.s.TranscriptPath(), h.s.stateDir, hist)
+
+	var rt goal.ProgressRuntime
+	if h.s.jobManager != nil {
+		shells := h.s.jobManager.runningBackgroundShells()
+		if len(shells) > goalProgressMaxShellSummaries {
+			shells = shells[:goalProgressMaxShellSummaries]
+		}
+		if len(shells) > 0 {
+			rt.RunningBackgroundShells = make([]string, 0, len(shells))
+			for _, sh := range shells {
+				cmd := delivery.LimitWatchText(strings.Join(strings.Fields(sh.Command), " "), goalProgressMaxShellCommandRunes)
+				rt.RunningBackgroundShells = append(rt.RunningBackgroundShells, sh.ID+": "+cmd)
+			}
+		}
+	}
+	if h.s.delegateController != nil {
+		rt.RunningDelegates = h.s.delegateController.wakePendingDelegateCountFor(h.s, 0)
+	}
+	return goal.ProgressEvalInput{History: hydrated, Runtime: rt}, nil
+}
+
+func (h sessionGoalHost) CompleteProgressEval(ctx context.Context, req llm.Request) (string, error) {
+	profile := h.s.currentProfile()
+	if profile == nil {
+		return "", errors.New("goal progress evaluator: profile unavailable")
+	}
+	completion, err := h.s.auxLLM.Complete(h.s.apiLogContext(ctx), profile, singlecall.CompleteRequest{Request: req})
+	if err != nil {
+		return "", err
+	}
+	return completion.Response.Text(), nil
+}
 
 // SetKickFunc registers the callback an idle SetGoal uses to start the goal loop
 // immediately by feeding the first continuation prompt back into the serve loop's
@@ -24,175 +107,109 @@ func (s *Session) SetKickFunc(f func(prompt string)) {
 	s.kickFunc = f
 }
 
-// SetGoal sets the session's objective and starts (or arms) the goal loop. It
-// rejects an empty objective. The new goal is stored active, then under s.mu the
-// in-turn flag decides the start path: if a turn is already running (goalInTurn),
-// its drain-loop gate will pick the goal up after the current turn, so SetGoal
-// returns started=false; if the session is idle and a kick callback is wired,
-// SetGoal renders the first continuation prompt and kicks (outside the lock),
-// returning started=true. Holding s.mu across the goalInTurn read makes this
-// mutually exclusive with the gate's "clear flag + go idle" step (spec §7), so a
-// goal set as a turn ends can neither be dropped nor double-started.
-//
-// Arm, don't kick, while a question is pending (spec §5.3): a /goal issued
-// while the session has a genuinely unanswered ask_user question has no
-// in-flight turn for a drain-loop gate to back it, so without this check the
-// idle-kick branch below would drive a turn straight past the unanswered ask.
-// The goal is still stored active; it resumes at the first settle once the
-// reply resolves the ask. The hold checks the pending-ask set directly,
-// including while the session is processing.
+// SetGoal sets the session's objective and starts (or arms) the goal loop.
 func (s *Session) SetGoal(ctx context.Context, objective string) (started bool, err error) {
+	_ = ctx
 	release, admissionErr := s.beginRetirementMutation("autonomous")
 	if admissionErr != nil {
 		return false, admissionErr
 	}
 	defer release()
-	_ = ctx
-	objective = strings.TrimSpace(objective)
-	if objective == "" {
-		return false, errors.New("goal objective must not be empty")
+	objective, err = goal.ValidateObjective(objective)
+	if err != nil {
+		return false, err
 	}
-	store := s.getOrCreateGoalStore()
-	s.goalUpdateMu.Lock()
-
-	// Set the goal and read the in-turn flag and pending-ask set under s.mu so
-	// the write is mutually exclusive with the gate's "clear flag + settle" step
-	// (settleGoalOnIdle): a first goal set as a turn ends is then either kicked
-	// here (nothing pending) or picked up by the settle re-check (turn-tail
-	// window) — never stranded (spec §7). Pending questions are sampled
-	// directly under the held lock (not via the locking Session helpers).
+	s.goal.Lock()
 	s.mu.Lock()
-	store.Set(objective, s.sclock().Now())
-	inTurn := s.goalInTurn
+	inTurn, hold := s.goal.SetLocked(objective, s.sclock().Now())
 	kick := s.kickFunc
 	pendingAsk := s.questions.HasQuestions()
-	// An explicit objective is the partner's direction: it answers a
-	// send_and_await_answer pause, so clear that marker and the state it
-	// published. A pending ask_user question (including an unparseable
-	// restored ask round resting SessionAwaiting without awaitingAnswer)
-	// stays untouched.
 	if s.questions.ClearAwaitingAnswerIfNoQuestions() {
 		s.syncIdleBlockedLocked()
 		if s.state == SessionAwaiting {
 			s.setStateIfOpenLocked(SessionIdle)
 		}
 	}
-	// A fresh objective never waited on the old goal's dependents: void any
-	// pending hold so the settle cannot suppress this goal's kick with it.
-	s.goalDependentsHeld = false
-	holdActive, holdEpoch := s.setGoalParkedOnDependentsLocked(false)
-	var promptWarning string
-	if s.reg != nil {
-		s.rebuildToolDefsCache()
-		promptWarning, _ = s.refreshSystemPromptCache(s.env)
-	}
+	promptWarning := s.refreshGoalPromptCachesLocked()
 	s.mu.Unlock()
 	s.reportPromptRenderFailure(promptWarning)
-	s.emitCurrentGoalState()
-	s.goalUpdateMu.Unlock()
-	s.syncGoalHoldTimer(holdActive, holdEpoch)
-	// The caller's answer confirms the goal, and the kick acts on it: save it
-	// before either. maybeAutoSave takes s.mu itself.
+	s.goal.EmitCurrentState(s.goalHost())
+	s.goal.Unlock()
+	s.syncGoalHoldTimer(hold)
 	s.maybeAutoSave()
 
 	if inTurn || kick == nil || pendingAsk {
-		// A turn is running (its gate backs the goal), there is no way to kick an
-		// idle session, or a question is genuinely pending a reply; either way
-		// the caller cannot rely on an immediate start.
 		return false, nil
 	}
 	kick(goal.Render(objective))
 	return true, nil
 }
 
-// ClearGoal removes the session's goal. It takes the same s.mu coordination as
-// SetGoal so a clear landing exactly as the drain-loop gate arms cannot leak one
-// extra unwanted continuation: the gate's terminal "clear flag + go idle" step
-// and this clear are mutually exclusive on s.mu (spec §7).
+// ClearGoal removes the session's goal.
 func (s *Session) ClearGoal() error {
 	release, err := s.beginRetirementMutation("autonomous")
 	if err != nil {
 		return err
 	}
 	defer release()
-	s.goalUpdateMu.Lock()
+	s.goal.Lock()
 	s.mu.Lock()
-	s.getOrCreateGoalStore().Clear()
-	s.goalDependentsHeld = false
-	holdActive, holdEpoch := s.setGoalParkedOnDependentsLocked(false)
-	var promptWarning string
-	if s.reg != nil {
-		s.rebuildToolDefsCache()
-		promptWarning, _ = s.refreshSystemPromptCache(s.env)
-	}
+	hold := s.goal.ClearLocked()
+	promptWarning := s.refreshGoalPromptCachesLocked()
 	s.mu.Unlock()
 	s.reportPromptRenderFailure(promptWarning)
-	s.emitCurrentGoalState()
-	s.goalUpdateMu.Unlock()
-	s.syncGoalHoldTimer(holdActive, holdEpoch)
-	// Saved before the caller confirms it, or a crash brings the goal back.
+	s.goal.EmitCurrentState(s.goalHost())
+	s.goal.Unlock()
+	s.syncGoalHoldTimer(hold)
 	s.maybeAutoSave()
 	return nil
 }
 
-// GoalStatus reports the session's current /goal lifecycle state. The objective
-// is persisted and projected through Meta().Goal; this positional API remains
-// only for callers that need status and iteration count. ok is false when no
-// goal is set.
-func (s *Session) GoalStatus() (status string, iterations int, ok bool) {
-	snap, ok := s.getOrCreateGoalStore().Snapshot()
-	if !ok {
-		return "", 0, false
+func (s *Session) refreshGoalPromptCachesLocked() string {
+	if s.reg == nil {
+		return ""
 	}
-	return string(snap.Status), snap.Iterations, true
+	s.rebuildToolDefsCache()
+	promptWarning, _ := s.refreshSystemPromptCache(s.env)
+	return promptWarning
+}
+
+func (s *Session) syncGoalHoldTimer(hold goal.HoldTimerUpdate) {
+	if hold.Epoch != 0 {
+		s.jobManager.syncGoalHold(hold.Active, hold.Epoch)
+	}
+}
+
+func (s *Session) recordGoalEnded(snap goal.Snapshot) {
+	s.recordNotice(schema.NoticeInfo{
+		Kind:      schema.NoticeGoalEnded,
+		GoalEnded: &schema.GoalEndedNotice{Status: string(snap.Status), Reason: snap.StopReason, Iterations: snap.Iterations},
+	})
+	s.emit(events.GoalEndedData{
+		Status:     string(snap.Status),
+		Reason:     snap.StopReason,
+		Iterations: snap.Iterations,
+	})
+}
+
+// GoalStatus reports the session's current /goal lifecycle state.
+func (s *Session) GoalStatus() (status string, iterations int, ok bool) {
+	return s.goal.Status()
+}
+
+func (s *Session) getOrCreateGoalStore() *goal.Store {
+	return s.goal.Store()
 }
 
 func (s *Session) toolResultsMadeProgress(results []tool.ExecResult) bool {
 	return goal.ToolResultsMadeProgress(results, s.resultToolName(), s.reg, func() (*codemode.WorkspaceStore, string) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return s.codeWorkspace, s.lastCodeWorkspaceGenID
+		return s.codeMode.GoalWorkspaceSnapshot()
 	})
 }
 
-// hasWakePendingDependents reports whether the session owns work that is
-// guaranteed to deliver a future wake: a delegate in a non-terminal phase
-// (running/settling/stopping — a report or terminal notification is coming,
-// turn/drive budgets bound the run, and the quiet watchdog covers a silent
-// runner), an owned background shell whose automatic silence-reminder budget
-// still guarantees a future wake (or that is already transitioning to
-// terminal), or a running job covered by a progress-interval watch that is
-// still certain to deliver a tick (see watchGuaranteesFutureWakeLocked).
-// Dependents that can never wake the session on their own do NOT count: idle
-// delegates awaiting delegate_send, closed delegates, detached processes (kept
-// out of the job manager), non-background kept-sync shells, and silent
-// background jobs whose automatic silence reminders have capped out without a
-// progress watch that can still deliver a tick — holding on any of them would
-// park the goal with the no-progress breaker unreachable.
-// The goal gate's no-progress hold keys on this: waiting on a guaranteed wake
-// is not stalling, but holding on a dependent that will never deliver would
-// strand the goal the other way.
-//
-// Known residual windows, accepted and documented rather than closed: a
-// dependent that terminates between this read and the gate's fold (or the
-// settle's re-check) can cost one no-progress fold — with a pre-loaded streak
-// that can fire the breaker one turn before the already-armed report lands
-// (the report still arrives and the block is now transcript-visible). A
-// wedged delegate is covered: the quiet watchdog now repeats once per quiet
-// window while the delegate stays silent-and-running (see
-// delegateLiveState.quietNotifiedAt), so the hold parks the goal only between
-// wakes and the wedge keeps resurfacing to the user and model until the
-// delegate's own turn budget (or a hung-tool timeout) forces its terminal
-// notification. The hold also requires both serve-loop callbacks to be wired,
-// which only root daemon sessions are: delegate-child sessions are out of
-// scope (see the wiring note in armGoalContinuation).
-//
-// It takes delegate-controller and job-manager locks and must never be called
-// with goalUpdateMu or s.mu held (see the askPending lock-discipline comment
-// in SetGoal): callers compute it before taking either. Callers should also
-// keep it lazy — the delegate side is an O(len(c.durable)) early-exit scan
-// under the controller lock — computing it only on paths that can use the
-// answer.
+// hasWakePendingDependents reports whether the session owns work guaranteed to
+// deliver a future wake. It takes delegate-controller and job-manager locks and
+// must never be called with goal.Runtime.mu or s.mu held.
 func (s *Session) hasWakePendingDependents() bool {
 	if s == nil {
 		return false
@@ -205,44 +222,29 @@ func (s *Session) hasWakePendingDependents() bool {
 
 func (s *Session) resetGoalHandoff() {
 	s.mu.Lock()
-	s.goalHandoff = goal.Handoff{}
+	s.goal.ResetHandoffLocked()
 	s.mu.Unlock()
 }
 
-// noteGoalBoundary records the labeled exit the worker just took.
 func (s *Session) noteGoalBoundary(b goal.Boundary) {
 	s.mu.Lock()
-	s.goalHandoff.Boundary = b
+	s.goal.NoteBoundaryLocked(b)
 	s.mu.Unlock()
 }
 
-// armInlineGoalContinuation marks the drain's own scheduled continuation so
-// its admission may resume silently; external drives never carry it.
 func (s *Session) armInlineGoalContinuation() {
 	s.mu.Lock()
-	s.goalHandoff.Inline = true
+	s.goal.ArmInlineLocked()
 	s.mu.Unlock()
 }
 
-// takeGoalHandoff consumes the boundary label and inline marker; the
-// delivered generation stays for the next inline admission.
 func (s *Session) takeGoalHandoff() goal.Handoff {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.goalHandoff.Take()
+	return s.goal.TakeHandoffLocked()
 }
 
-func (s *Session) takeContinuationGoalIdentity() goal.Identity {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	id := s.contGoalIdentity
-	s.contGoalIdentity = goal.Identity{}
-	return id
-}
-
-func (s *Session) takeContinuationRunSignals() (stoodDown, loopDetected bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Session) takeContinuationRunSignalsLocked() (stoodDown, loopDetected bool) {
 	stoodDown = s.contStoodDown
 	s.contStoodDown = false
 	if s.contLoopTracked {
@@ -250,12 +252,6 @@ func (s *Session) takeContinuationRunSignals() (stoodDown, loopDetected bool) {
 		s.contLoopTracked = false
 	}
 	return stoodDown, loopDetected
-}
-
-func (s *Session) goalDependentsHeldNow() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.goalDependentsHeld
 }
 
 func (s *Session) hasRunnableUserInput() bool {
@@ -268,9 +264,6 @@ func (s *Session) hasRunnableUserInput() bool {
 	return s.hasPendingUserSteering()
 }
 
-// hasInlineDrainableNotification reports whether the inline drain loop will
-// run an EntryNotification turn ahead of goal work, excluding post-reply
-// completions that one-shot runs leave for the outer job drain.
 func (s *Session) hasInlineDrainableNotification() bool {
 	if s.hasAcceptedTerminalCommunicate() {
 		return false
@@ -278,10 +271,6 @@ func (s *Session) hasInlineDrainableNotification() bool {
 	return s.peekNotifications() > 0 || s.pendingRootDelegateAttention()
 }
 
-// hasInlineDrainableTerminalCompletion reports whether a terminal background
-// job completion or direct-delegate attention report is owed to the inline
-// drain (excluding routine watch progress ticks and post-reply one-shot
-// completions owned by the outer job drain).
 func (s *Session) hasInlineDrainableTerminalCompletion() bool {
 	if s.hasAcceptedTerminalCommunicate() {
 		return false
@@ -294,145 +283,60 @@ func (s *Session) hasInlineDrainableTerminalCompletion() bool {
 	return s.jobNotifs.Has(delivery.JobNotificationKindTerminal)
 }
 
-// evaluateDueGoalProgressAtContinuationStart runs any due cheap-model progress
-// evaluation ONCE at the start of an admitted continuation turn, under the
-// turn's own cancellation context while SessionProcessing and runningTurnID are
-// live (so Stop cancels it promptly, prior turn replies are already settled,
-// and user input / job notifications always run ahead of continuations).
-//
-// Returns (input, true, nil) to proceed into acceptContinuationInput,
-// ("", false, nil) to stand down cleanly (blocked, cleared, parked on
-// dependents, or higher-priority user input / notification arrived during the
-// check), or ("", false, ctx.Err()) when canceled so the turn unwinds through
-// the standard cancellation handler without applying a verdict.
-func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context, fallbackInput string, goalOrigin bool) (string, bool, error) {
-	store := s.getOrCreateGoalStore()
-	evalState, due := store.DueEvaluation()
-	s.mu.Lock()
-	s.goalHandoff.MarkDrive(goalOrigin, due, fallbackInput, evalState)
-	s.mu.Unlock()
-	if !due {
-		return fallbackInput, true, nil
-	}
-	if s.hasRunnableUserInput() {
-		return "", false, nil
-	}
-	verdict, evalErr := s.evaluateGoalProgress(ctx, evalState, evalState.LoopDetected)
-	if ctx.Err() != nil {
-		return "", false, ctx.Err()
-	}
-	if evalErr != nil {
-		verdict = goal.ProgressVerdict{Status: goal.ProgressUncertain}
-	}
-	if s.hasRunnableUserInput() || (verdict.Status == goal.ProgressStalled && s.hasInlineDrainableTerminalCompletion()) {
-		// Runnable user input (or a terminal job completion / direct-delegate
-		// report whose result could invalidate a stalled verdict) arrived while
-		// the classifier ran: leave EvalDue set without applying a pre-arrival
-		// verdict so the drain processes that arrival first and a later
-		// assessment sees its evidence.
-		return "", false, nil
-	}
-
-	s.goalUpdateMu.Lock()
-	curEval, curOK := store.EvaluationSnapshot()
-	if !curOK {
-		s.goalUpdateMu.Unlock()
-		s.reportGoalEnded()
-		return "", false, nil
-	}
-	if curEval.Generation != evalState.Generation {
-		// The live generation owns the verdict: the goal was replaced while
-		// evaluation ran, so drop the stale one; the admission renders the
-		// live goal for a recognized drive and keeps any supplied input.
-		s.goalUpdateMu.Unlock()
-		if s.hasRunnableUserInput() {
-			return "", false, nil
-		}
-		return fallbackInput, true, nil
-	}
-
-	snap, outcome := store.ApplyProgressAssessment(verdict, s.sclock().Now())
-	s.emitGoalUpdated(snap)
-	s.goalUpdateMu.Unlock()
-
-	switch outcome {
-	case goal.OutcomeWait:
-		s.mu.Lock()
-		canPark := s.kickFunc != nil && s.notifyFunc != nil
-		s.mu.Unlock()
-		if canPark && s.hasWakePendingDependents() {
-			s.goalUpdateMu.Lock()
-			waitEval, waitOK := store.EvaluationSnapshot()
-			sameGoal := waitOK && waitEval.Generation == evalState.Generation
-			if sameGoal {
-				s.markGoalDependentsHeld()
-			}
-			s.goalUpdateMu.Unlock()
-			if sameGoal {
-				s.maybeAutoSave()
-				return "", false, nil
-			}
-			if waitOK {
-				if s.hasRunnableUserInput() {
-					return "", false, nil
-				}
-				return fallbackInput, true, nil
-			}
-			return "", false, nil
-		}
-		s.maybeAutoSave()
-	case goal.OutcomeIntervene:
-		// First supported stall finding: surface specific evidence and next step
-		// to the working agent as durable steering before this recovery turn
-		// runs, and persist the intervention so a later assessment examines
-		// progress since this opportunity. Publish under the same serializer with
-		// a generation re-check, so a replacement never carries the old steering.
-		if hook := s.cfg.testOnly.beforeGoalInterventionPublish; hook != nil {
-			hook()
-		}
-		s.goalUpdateMu.Lock()
-		if pubEval, pubOK := store.EvaluationSnapshot(); pubOK && pubEval.Generation == evalState.Generation {
-			s.appendTurn(schema.TurnSteering, llm.User(goal.RenderStallIntervention(verdict)))
-		}
-		s.goalUpdateMu.Unlock()
-		s.maybeAutoSave()
-	case goal.OutcomeBlocked:
-		// Persistent impediment after the recovery opportunity: record the block
-		// durably in the transcript, emit EventGoalEnded once, and persist.
-		s.appendTurn(schema.TurnSteering, llm.User(goal.RenderBlockedSteering(snap.StopReason)))
-		s.reportGoalEnded()
-		s.maybeAutoSave()
-		return "", false, nil
-	default:
-		s.maybeAutoSave()
-	}
-
-	if s.hasRunnableUserInput() {
-		return "", false, nil
-	}
-	return fallbackInput, true, nil
+func (s *Session) evaluateGoalProgress(ctx context.Context, eval goal.EvalState, loopDetected bool) (goal.ProgressVerdict, error) {
+	return s.goal.EvaluateProgress(ctx, s.goalHost(), eval, loopDetected)
 }
 
-// armGoalContinuation runs in the drain-loop gate (on the turn goroutine) after
-// a turn completes. progressed reports whether the just-finished turn executed
-// a successful mutating tool call. It folds continuation cadence into the goal
-// store (setting EvalDue when a semantic progress check is owed) and never
-// invokes the classifier directly; any due evaluation runs at the start of the
-// next admitted continuation under that turn's cancellation context.
-//
-// It returns (renderedPrompt, true) to continue, or ("", false) when there is
-// nothing to drive right now: no goal is set, the goal is terminal (emitting
-// exactly one EventGoalEnded via the store's once-gate), or the wake-pending
-// hold parked the goal until a dependent's notification lands.
+func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context, fallbackInput string, goalOrigin bool) (string, bool, error) {
+	evalState, due := s.getOrCreateGoalStore().DueEvaluation()
+	s.mu.Lock()
+	s.goal.MarkDriveLocked(goalOrigin, due, fallbackInput, evalState)
+	wired := s.kickFunc != nil && s.notifyFunc != nil
+	s.mu.Unlock()
+
+	eff, err := s.goal.EvaluateDueProgressAtContinuationStart(ctx, s.goalDeps(), s.goalHost(), goal.DueProgressInput{
+		EvalState:     evalState,
+		Due:           due,
+		FallbackInput: fallbackInput,
+		Wired:         wired,
+	})
+	if err != nil {
+		return "", false, err
+	}
+	if eff.WaitCheckGeneration != 0 {
+		s.goal.Lock()
+		waitEval, waitOK := s.getOrCreateGoalStore().EvaluationSnapshot()
+		sameGoal := waitOK && waitEval.Generation == eff.WaitCheckGeneration
+		if sameGoal {
+			s.mu.Lock()
+			s.goal.SetDependentsHeldLocked(true)
+			s.mu.Unlock()
+		}
+		s.goal.Unlock()
+		if sameGoal {
+			s.maybeAutoSave()
+			return "", false, nil
+		}
+		if waitOK {
+			if s.hasRunnableUserInput() {
+				return "", false, nil
+			}
+			return fallbackInput, true, nil
+		}
+		return "", false, nil
+	}
+	if eff.Ended != nil {
+		s.recordGoalEnded(*eff.Ended)
+	}
+	if eff.AutoSave {
+		s.maybeAutoSave()
+	}
+	return eff.Input, eff.Proceed, nil
+}
+
 func (s *Session) armGoalContinuation(progressed, wasContinuation bool) (string, bool) {
-	// The dependent scan takes controller and job-manager locks before
-	// goalUpdateMu. SetGoal holds goalUpdateMu through event emission,
-	// which takes jobManager.mu after releasing Session.mu.
-	// Only an active goal on a wired session ending with a non-progressed
-	// continuation or an explicit quiet yield can hold, so sessions without an
-	// active goal (or unwired one-shot runs) skip the dependent scan entirely.
 	var hold goal.WakeHold
-	if preSnap, ok := s.getOrCreateGoalStore().Snapshot(); ok && preSnap.Status == goal.StatusActive {
+	if s.goal.IsActive() {
 		s.mu.Lock()
 		quietYield := s.quietBoundaryLocked()
 		wired := s.kickFunc != nil && s.notifyFunc != nil
@@ -443,144 +347,56 @@ func (s *Session) armGoalContinuation(progressed, wasContinuation bool) (string,
 			}
 		}
 	}
-	admittedGoalID := s.takeContinuationGoalIdentity()
-	stoodDown, loopDetected := s.takeContinuationRunSignals()
-
-	s.goalUpdateMu.Lock()
-	store := s.getOrCreateGoalStore()
-	snap, ok := store.Snapshot()
-	if !ok {
-		s.goalUpdateMu.Unlock()
-		return "", false // no goal
-	}
-	if snap.Status != goal.StatusActive {
-		s.goalUpdateMu.Unlock()
-		// Already terminal: update_goal complete/blocked set it this turn, or it
-		// finished on an earlier turn (a terminated goal lingers in the store until
-		// /goal clear, and the gate runs at every turn tail). reportGoalEnded emits
-		// exactly once via the store's once-gate, so the terminal report does not
-		// repeat on every subsequent turn.
-		s.reportGoalEnded()
-		return "", false
-	}
-	if stoodDown {
-		// This continuation stood down before admitting a model turn (parked on
-		// dependents by OutcomeWait or yielded to user input / notification that
-		// arrived during start-of-turn evaluation). Never fold a turn that did
-		// not run.
-		if s.goalDependentsHeldNow() {
-			s.goalUpdateMu.Unlock()
-			return "", false
-		}
-		s.goalUpdateMu.Unlock()
-		return goal.Render(snap.Objective), true
-	}
-	if hold == goal.HoldBeforeFold {
-		// Wake-pending hold without folding: either a non-continuation turn
-		// explicitly yielded quietly while wake-pending work runs, or a
-		// continuation made no mutating call while owned work is guaranteed to
-		// wake the session. Waiting on a guaranteed wake is not stalling, so no
-		// fold runs and no further continuation is armed; the notification
-		// machinery drives the session and settleGoalOnIdle honors the hold flag.
-		s.markGoalDependentsHeld()
-		s.goalUpdateMu.Unlock()
-		return "", false
-	}
-	if !wasContinuation {
-		s.goalUpdateMu.Unlock()
-		// A user (or other non-continuation) turn completed while a goal is active:
-		// resume the goal, but do NOT fold the user's own turn into the no-progress
-		// streak or the iteration count — only the goal's own continuation turns
-		// count toward those (/par #4).
-		return goal.Render(snap.Objective), true
-	}
-	if curBeforeFold, okBeforeFold := store.EvaluationSnapshot(); okBeforeFold && !admittedGoalID.Matches(curBeforeFold) {
-		// The goal was replaced while this continuation was running: do not fold
-		// the old goal's turn or loop signal into the new goal — let the drain
-		// start the new objective with fresh counters.
-		s.goalUpdateMu.Unlock()
-		return goal.Render(curBeforeFold.Objective), true
-	}
-	snap, stillActive := store.FoldContinuation(progressed, loopDetected, s.sclock().Now())
-	s.emitGoalUpdated(snap)
-	if !stillActive {
-		s.goalUpdateMu.Unlock()
-		s.reportGoalEnded()
-		return "", false
-	}
-	if hold == goal.HoldAfterFold {
-		// Progressed continuation that explicitly yielded quietly while wake-pending
-		// work runs: fold and persist the turn's progress above, then park the goal
-		// until a dependent wakes the session instead of immediately re-kicking.
-		s.markGoalDependentsHeld()
-		s.goalUpdateMu.Unlock()
-		s.maybeAutoSave()
-		return "", false
-	}
-	s.goalUpdateMu.Unlock()
-	s.maybeAutoSave()
-	return goal.Render(snap.Objective), true
-}
-
-// recordExternalGoalProgress clears an active goal's accumulated
-// NoProgressStreak when a non-continuation turn (such as EntryNotification or
-// EntryUserInput) finishes with a mutating tool call, without incrementing
-// Iterations or changing madeProgressOnce.
-func (s *Session) recordExternalGoalProgress() {
-	s.goalUpdateMu.Lock()
-	resetSnap, changed := s.getOrCreateGoalStore().ResetNoProgressStreak(s.sclock().Now())
-	if changed {
-		s.emitGoalUpdated(resetSnap)
-	}
-	s.goalUpdateMu.Unlock()
-	if changed {
-		s.maybeAutoSave()
-	}
-}
-
-// markGoalDependentsHeld records that the just-finished turn held its goal
-// continuation for wake-pending dependents so settleGoalOnIdle honors the hold.
-func (s *Session) markGoalDependentsHeld() {
 	s.mu.Lock()
-	s.goalDependentsHeld = true
+	admittedID := s.goal.TakeContIdentityLocked()
+	stoodDown, loopDetected := s.takeContinuationRunSignalsLocked()
 	s.mu.Unlock()
-}
 
-// setGoalParkedOnDependentsLocked updates goalParkedOnDependents and returns
-// the (active, epoch) pair to push into jobManager after releasing s.mu.
-// Returns epoch 0 when the state did not change. Caller must hold s.mu.
-func (s *Session) setGoalParkedOnDependentsLocked(parked bool) (bool, uint64) {
-	if s.goalParkedOnDependents == parked {
-		return parked, 0
+	s.goal.Lock()
+	s.mu.Lock()
+	dependentsHeld := s.goal.DependentsHeldLocked()
+	s.mu.Unlock()
+	eff := s.goal.ArmContinuationLocked(s.goalHost(), goal.ArmContinuationInput{
+		Progressed:      progressed,
+		WasContinuation: wasContinuation,
+		Hold:            hold,
+		AdmittedID:      admittedID,
+		StoodDown:       stoodDown,
+		LoopDetected:    loopDetected,
+		DependentsHeld:  dependentsHeld,
+		Now:             s.sclock().Now(),
+	})
+	if eff.MarkHeld {
+		s.mu.Lock()
+		s.goal.SetDependentsHeldLocked(true)
+		s.mu.Unlock()
 	}
-	s.goalParkedOnDependents = parked
-	s.goalHoldEpoch++
-	return parked, s.goalHoldEpoch
+	s.goal.Unlock()
+
+	if eff.Ended != nil {
+		s.recordGoalEnded(*eff.Ended)
+	}
+	if eff.AutoSave {
+		s.maybeAutoSave()
+	}
+	return eff.Prompt, eff.Continue
 }
 
-func (s *Session) syncGoalHoldTimer(active bool, epoch uint64) {
-	if epoch != 0 {
-		s.jobManager.syncGoalHold(active, epoch)
+func (s *Session) recordExternalGoalProgress() {
+	if s.goal.RecordExternalProgress(s.goalHost(), s.sclock().Now()) {
+		s.maybeAutoSave()
 	}
 }
 
-// clearGoalDependentsHoldOnAdmission releases any pending or parked dependents
-// hold once a real subsequent turn has been admitted (not on a filtered or
-// empty no-op notification wake that admits no turn).
 func (s *Session) clearGoalDependentsHoldOnAdmission() {
 	s.mu.Lock()
-	s.goalDependentsHeld = false
-	active, epoch := s.setGoalParkedOnDependentsLocked(false)
+	hold := s.goal.ClearDependentsHoldLocked()
 	s.mu.Unlock()
-	s.syncGoalHoldTimer(active, epoch)
+	s.syncGoalHoldTimer(hold)
 }
 
-// holdGoalForQuietYield parks an active goal for the idle settle when a turn
-// that skipped the goal gate (such as an EntryNotification turn) ended via an
-// explicit quiet yield while wake-pending dependents exist and both serve-loop
-// callbacks are wired. Returns true when the hold was armed.
 func (s *Session) holdGoalForQuietYield() bool {
-	if preSnap, ok := s.getOrCreateGoalStore().Snapshot(); !ok || preSnap.Status != goal.StatusActive {
+	if !s.goal.IsActive() {
 		return false
 	}
 	s.mu.Lock()
@@ -589,154 +405,76 @@ func (s *Session) holdGoalForQuietYield() bool {
 	if !canHold || !s.hasWakePendingDependents() {
 		return false
 	}
-	s.goalUpdateMu.Lock()
-	snap, ok := s.getOrCreateGoalStore().Snapshot()
-	if !ok || snap.Status != goal.StatusActive {
-		s.goalUpdateMu.Unlock()
-		return false
+	s.goal.Lock()
+	active := s.goal.IsActive()
+	if active {
+		s.mu.Lock()
+		s.goal.SetDependentsHeldLocked(true)
+		s.mu.Unlock()
 	}
-	s.markGoalDependentsHeld()
-	s.goalUpdateMu.Unlock()
-	return true
+	s.goal.Unlock()
+	return active
 }
 
-// reportGoalEnded emits the terminal EventGoalEnded report exactly once, via the
-// store's once-gate (TakeTerminalReport). It is safe to call on every gate stop
-// path and on repeated turns after the goal has already finished.
 func (s *Session) reportGoalEnded() {
-	if snap, ok := s.getOrCreateGoalStore().TakeTerminalReport(); ok {
-		s.emitGoalEnded(snap)
+	if snap, ok := s.goal.TakeTerminalReport(); ok {
+		s.recordGoalEnded(snap)
 	}
 }
 
-// settleGoalOnIdle runs at the drain loop's idle transition — including the
-// asking turn's own tail, where the "idle" transition actually rests
-// SessionAwaiting (this func runs regardless of which state the turn just
-// left behind). Under s.mu it clears the in-turn flag and, if an active goal
-// was set in the turn-tail window (after the gate's store read but before the
-// flag clear), captures the first continuation prompt so the goal is kicked
-// rather than stranded active-but-idle until the next user message (spec §7).
-// The kick is issued outside the lock. Mutually exclusive on s.mu with
-// SetGoal's "set goal + read flag", so the goal is kicked exactly once.
-//
-// Arm, don't kick, while a question is pending or a send_and_await_answer
-// reply waits on the partner (spec §5.3): goalInTurn still clears — the turn
-// genuinely finished — but the prompt is computed only when the pending-ask
-// set is empty and no answer pause waits, sampled directly under the held
-// lock (not via the locking Session helpers), so an active goal is left
-// armed in the store instead of being kicked past the human it waits on. The
-// normal resume fold (armGoalContinuation's non-continuation branch, folded at
-// the reply turn's own drain tail) picks it up once the reply resolves it.
-// This method reports whether it kicked a goal continuation.
 func (s *Session) settleGoalOnIdle() bool {
-	// Probe the hold flags first so the delegate-tree snapshot is paid only
-	// when a hold actually stands. Both flags can only transition true→false
-	// between the probe and the main section (the gate and turn-admission paths
-	// run on this same goroutine; SetGoal/ClearGoal only clear), so a false
-	// probe never misses a hold — and a true probe is re-read authoritatively
-	// below.
 	s.mu.Lock()
-	probe := s.goalDependentsHeld || s.goalParkedOnDependents
+	probe := s.goal.DependentsHoldActiveLocked()
 	s.mu.Unlock()
-	// Computed outside s.mu: the query takes delegate-controller and
-	// job-manager locks, which must never be acquired under s.mu.
 	wakePending := probe && s.hasWakePendingDependents()
+
 	s.mu.Lock()
-	s.goalInTurn = false
 	kick := s.kickFunc
-	// The same pause that suppresses an autonomous continuation for a pending
-	// question suppresses it for a send_and_await_answer reply: the model must
-	// not be driven past the partner it is waiting on.
-	waitingOnHuman := s.questions.HasPendingAskOrAnswer()
-	// Consume a pending per-turn hold while keeping goalParkedOnDependents live
-	// whenever wake-pending dependents still sustain the hold (so a redundant
-	// empty notification wake that admits no turn cannot undo the park).
-	// Recomputed now (not trusted from the gate's read) so a stale hold whose
-	// dependents already drained still kicks.
-	held := s.goalDependentsHeld || s.goalParkedOnDependents
-	s.goalDependentsHeld = false
-	// No kick while user steering is parked after a failed attempt
-	// (inbox.steeringParked): the continuation would drain the parked steer
-	// under its own turn id. The goal stays active; the settle after the
-	// carrier the next external wake runs kicks it.
-	parked := s.inbox.SteeringParkedNow(s.questions.HasQuestions())
-	var prompt string
-	var stayParked bool
-	if kick != nil && !waitingOnHuman && !parked {
-		if snap, ok := s.getOrCreateGoalStore().Snapshot(); ok && snap.Status == goal.StatusActive {
-			if held && wakePending {
-				stayParked = true
-			} else {
-				prompt = goal.Render(snap.Objective)
-			}
-		}
-	}
-	holdActive, holdEpoch := s.setGoalParkedOnDependentsLocked(stayParked)
+	eff := s.goal.SettleOnIdleLocked(goal.IdleSettleInput{
+		KickAvailable:  kick != nil,
+		WaitingOnHuman: s.questions.HasPendingAskOrAnswer(),
+		SteeringParked: s.inbox.SteeringParkedNow(s.questions.HasQuestions()),
+		WakePending:    wakePending,
+	})
 	s.mu.Unlock()
-	s.syncGoalHoldTimer(holdActive, holdEpoch)
-	if prompt != "" {
-		kick(prompt)
+	s.syncGoalHoldTimer(eff.Hold)
+	if eff.Prompt != "" {
+		kick(eff.Prompt)
 		return true
 	}
 	return false
 }
 
-// terminateGoalOnError transitions an active goal to blocked and emits its
-// terminal report when a turn ends in a system cancellation or error. It is a
-// no-op when there is no active goal, and — critically — when err is a genuine
-// user /interrupt: the goal stays active and resumes after the next completed
-// turn (spec §6). The discriminator is the interruptDrainConfig bool, not the
-// WithQueuedInputDrainOnInterruptHandler marker (which is installed on every turn ctx and
-// so discriminates nothing); a DeadlineExceeded or provider error routes the goal
-// to blocked while the session remains available for later input.
-//
-// Classifying is all this wants, so it asks the classifier. Building the drain
-// context is what announces a new turn to the host, and no turn is starting
-// here — a goal decision must not tell the daemon a turn began.
 func (s *Session) terminateGoalOnError(ctx context.Context, err error) {
-	store := s.getOrCreateGoalStore()
-	if snap, ok := store.Snapshot(); !ok || snap.Status != goal.StatusActive {
-		return
+	_, isUserInterrupt := interruptDrainConfig(ctx, err)
+	eff := s.goal.TerminateOnError(s.goalHost(), goal.TerminateInput{
+		Err:            err,
+		UserInterrupt:  isUserInterrupt,
+		RootShutdown:   goalRootShutdown(ctx, err),
+		AwaitingAnswer: s.AwaitingAnswer(),
+		Now:            s.sclock().Now(),
+	})
+	if eff.SteeringText != "" {
+		s.appendTurn(schema.TurnSteering, llm.User(eff.SteeringText))
 	}
-	if _, isUserInterrupt := interruptDrainConfig(ctx, err); isUserInterrupt {
-		return // genuine user interrupt: leave the goal active
+	if eff.Ended != nil {
+		s.recordGoalEnded(*eff.Ended)
 	}
-	if goalRootShutdown(ctx, err) {
-		// The root/daemon context is shutting down (e.g. a restart or deploy), not a
-		// genuine turn failure: leave the goal active so it resumes on the next load
-		// rather than being permanently blocked. This only matters now that A4
-		// persists terminal transitions (/par B3, surfaced once blocks are saved).
-		return
-	}
-	if s.AwaitingAnswer() {
-		// The goal is paused waiting on the partner's free-form answer; a
-		// failing background wake publishes its own failure without blocking
-		// the paused goal so answering resumes it.
-		return
-	}
-	if _, changed := s.setGoalTerminal(goal.StatusBlocked, err.Error()); changed {
-		// Record the block as a steering turn (user role, the channel the goal
-		// engine already speaks on): durable in the transcript and projected on
-		// reload. Without this a restored session shows a blocked goal whose
-		// transcript never says the goal stopped, and the only trace is the
-		// ephemeral EventGoalEnded plus whatever failed turn the caller emitted
-		// (provider recovery emits one; the generic lifecycle tail does not).
-		s.appendTurn(schema.TurnSteering, llm.User(fmt.Sprintf(
-			"[goal-blocked-on-error] Goal blocked after a turn failed: %s. The goal engine has stopped driving the objective; it resumes only via /goal clear or a new /goal.",
-			err.Error())))
-		s.reportGoalEnded()
-		// Persist the block: terminateGoalOnError runs after processOneInput's
-		// defer-save, so without this the goal is saved as still-active and would
-		// resume on restart (/par A4).
+	if eff.AutoSave {
 		s.maybeAutoSave()
 	}
 }
 
+func (s *Session) setGoalTerminal(status goal.Status, reason string) (goal.Snapshot, bool) {
+	return s.goal.SetTerminal(s.goalHost(), status, reason, s.sclock().Now())
+}
+
+func (s *Session) transitionGoalTerminal(status goal.Status, reason string) (goal.Snapshot, goal.SetTerminalResult) {
+	return s.goal.TransitionTerminal(s.goalHost(), status, reason, s.sclock().Now())
+}
+
 // goalRootShutdown reports whether err is a cancellation that came from the
-// root/daemon context being torn down (vs a genuine per-turn failure). On shutdown
-// an active goal must be left active so it survives the restart; only a real error
-// blocks it. The discriminator is the same queuedInputDrainConfig the queue uses:
-// its rootCtx being Done while err is a context.Canceled is the shutdown signature.
+// root/daemon context being torn down rather than a genuine per-turn failure.
 func goalRootShutdown(ctx context.Context, err error) bool {
 	if !errors.Is(err, context.Canceled) {
 		return false
@@ -746,63 +484,4 @@ func goalRootShutdown(ctx context.Context, err error) bool {
 		return false
 	}
 	return cfg.rootCtx.Err() != nil
-}
-
-// emitGoalEnded emits the terminal goal report from a snapshot. Every goal stop
-// path routes through here so the "told why it stopped" promise holds on each one.
-func (s *Session) emitGoalEnded(snap goal.Snapshot) {
-	s.recordNotice(schema.NoticeInfo{Kind: schema.NoticeGoalEnded, GoalEnded: &schema.GoalEndedNotice{Status: string(snap.Status), Reason: snap.StopReason, Iterations: snap.Iterations}})
-	s.emit(events.GoalEndedData{
-		Status:     string(snap.Status),
-		Reason:     snap.StopReason,
-		Iterations: snap.Iterations,
-	})
-}
-
-// goalStateData converts the internal goal snapshot into the public event
-// payload shared by every goal mutation boundary.
-func goalStateData(snap goal.Snapshot) events.GoalStateData {
-	return events.GoalStateData{
-		Objective:  snap.Objective,
-		Status:     string(snap.Status),
-		Iterations: snap.Iterations,
-	}
-}
-
-// emitGoalUpdated publishes one committed non-clear goal transition. Callers
-// invoke it only after the store mutation has released its own mutex.
-func (s *Session) emitGoalUpdated(snap goal.Snapshot) {
-	state := goalStateData(snap)
-	s.emit(events.GoalUpdatedData{Goal: &state})
-}
-
-// emitCurrentGoalState snapshots and publishes the current store state. A
-// missing snapshot deliberately carries a nil Goal so JSON encodes goal:null.
-// This helper must never be called while Session.mu is held because emit reads
-// session provenance through the same mutex.
-func (s *Session) emitCurrentGoalState() {
-	if snap, ok := s.getOrCreateGoalStore().Snapshot(); ok {
-		s.emitGoalUpdated(snap)
-		return
-	}
-	s.emit(events.GoalUpdatedData{Goal: nil})
-}
-
-// setGoalTerminal commits and announces a terminal transition as one ordered
-// unit. The goal store releases its own mutex before emission, and this helper
-// never takes Session.mu.
-func (s *Session) setGoalTerminal(status goal.Status, reason string) (goal.Snapshot, bool) {
-	snap, res := s.transitionGoalTerminal(status, reason)
-	return snap, res == goal.SetTerminalSuccess
-}
-
-func (s *Session) transitionGoalTerminal(status goal.Status, reason string) (goal.Snapshot, goal.SetTerminalResult) {
-	s.goalUpdateMu.Lock()
-	defer s.goalUpdateMu.Unlock()
-	store := s.getOrCreateGoalStore()
-	snap, res := store.TransitionTerminal(status, reason, s.sclock().Now())
-	if res == goal.SetTerminalSuccess {
-		s.emitGoalUpdated(snap)
-	}
-	return snap, res
 }

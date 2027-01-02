@@ -9,11 +9,107 @@ import (
 	"sync"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/mcp"
 	"primeradiant.com/evener/agent/internal/sessionlog"
+	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
+	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 )
+
+const coordinatorWorkflowPluginName = "coordinator-workflow"
+
+func exposedAgentCatalogKey(lp plugin.Instance, rawKey string, agent plugin.Agent) string {
+	if lp.Manifest.Name == coordinatorWorkflowPluginName {
+		return agent.Name
+	}
+	return rawKey
+}
+
+// pluginState groups plugin artifacts, slash commands, agents, base-layer MCP
+// configs, and load-time diagnostics owned by a Session.
+type pluginState struct {
+	loaded                []plugin.Instance
+	pendingEvents         []events.PluginLoadedData
+	commands              map[string]plugin.Command
+	agents                map[string]plugin.Agent
+	mcpConfigs            []mcpconfig.ServerConfig
+	unsupportedHookEvents map[plugin.HookEvent]bool
+}
+
+// initMCP discovers and connects to configured MCP servers through s.mcp.
+func (s *Session) initMCP() error {
+	env := s.currentEnv()
+	return s.mcp.Init(mcp.InitConfig{
+		Env:                         env,
+		ConfigFiles:                 s.cfg.mcpConfigFiles(env),
+		Inline:                      s.cfg.MCPInline,
+		PriorProjectEvidence:        s.cfg.StartupMCPProjectEvidence,
+		SandboxedWithoutLaunchTrust: s.mcpProjectLayerIsSandboxedWithoutLaunchTrust(env),
+		HostNetworkDisabled:         s.mcpHostNetworkDisabled(env),
+		ApproveProjectMCP:           s.cfg.ApproveProjectMCP,
+		StartupWarnings:             s.cfg.StartupWarnings,
+		PluginMCPConfigs:            s.plugins.mcpConfigs,
+		OAuthStoreRoot:              s.cfg.MCPOAuthStoreRoot,
+		HTTPClient:                  s.httpClient,
+		SandboxWrapper:              s.sandboxWrapper(),
+		Registry:                    s.reg,
+		OnReconnect: func(name string) {
+			s.emitDiagnosticWarning(mcp.ReconnectRecoveryWarning(name))
+		},
+	})
+}
+
+func (s *Session) mcpProjectLayerIsSandboxedWithoutLaunchTrust(env execenv.ExecutionEnvironment) bool {
+	if !s.isSubagentSession() {
+		return false
+	}
+	if !sandbox.ModeIsOff(s.cfg.Sandbox) {
+		return true
+	}
+	return delegatebox.SnapshotFromEnv(env) != nil
+}
+
+func (s *Session) mcpHostNetworkDisabled(env execenv.ExecutionEnvironment) bool {
+	if le, ok := env.(*execenv.LocalExecutionEnvironment); ok && le.Sandbox != nil && le.Sandbox.Enforced() {
+		return !le.Sandbox.Network
+	}
+	if s.cfg.SandboxNet != nil {
+		return !*s.cfg.SandboxNet
+	}
+	return false
+}
+
+// retryFailedMCP redials MCP servers whose initial connect failed and folds
+// tools that pass this session's tool policy into the live registry and caches.
+func (s *Session) retryFailedMCP(ctx context.Context) {
+	if s == nil || !s.mcp.HasManager() {
+		return
+	}
+	recovered := s.mcp.RetryFailed(ctx, s.reg)
+	if len(recovered) == 0 {
+		return
+	}
+	s.mu.Lock()
+	effective := effectiveChildToolCeiling(s.cfg.spawn.toolNameCeiling, s.cfg.spawn.ceilingReachabilityExcluded, s.reg)
+	notices := s.mcp.ApplyRecoveredTools(s.reg, recovered, func(name string) bool {
+		return s.hubToolDeniedAgainst(effective, name)
+	})
+	s.rebuildToolDefsCache()
+	promptWarning, _ := s.refreshSystemPromptCache(s.env) // already holding s.mu; currentEnv() would deadlock
+	s.mu.Unlock()
+	s.mcp.MarkRecovered()
+	s.reportPromptRenderFailure(promptWarning)
+	for _, notice := range notices {
+		s.emitDiagnosticWarning(notice)
+	}
+	if len(notices) > 0 {
+		s.emit(events.ToolInventoryData{Tools: s.sessionToolInfos()})
+	}
+}
 
 func (s *Session) applyAgentRolePromptOverride() {
 	if strings.TrimSpace(s.cfg.spawn.rolePromptOverride) != "" {
@@ -23,7 +119,7 @@ func (s *Session) applyAgentRolePromptOverride() {
 	if agentName == "" {
 		return
 	}
-	agent, ok := s.pluginAgents[agentName]
+	agent, ok := s.plugins.agents[agentName]
 	if !ok || agent.PluginName == "builtin" {
 		return
 	}
@@ -42,7 +138,7 @@ func (s *Session) initPlugins(sessionStartKind plugin.SessionStartKind, runSessi
 
 	plugins := s.loadPluginsFailSoft(s.cfg.PluginDirs)
 
-	s.plugins = plugins
+	s.plugins.loaded = plugins
 
 	runner := hooks.NewRunner(s.client, s.profile.Model())
 	runner.AdapterTimeout = s.providerAdapterTimeout()
@@ -71,10 +167,10 @@ func (s *Session) initPlugins(sessionStartKind plugin.SessionStartKind, runSessi
 		// reserved event evener does not fire yet gets a visible signal, not silence.
 		unsupported := make([]string, 0, len(p.UnsupportedHooks))
 		for event := range p.UnsupportedHooks {
-			if s.unsupportedPluginHookEvents == nil {
-				s.unsupportedPluginHookEvents = make(map[plugin.HookEvent]bool)
+			if s.plugins.unsupportedHookEvents == nil {
+				s.plugins.unsupportedHookEvents = make(map[plugin.HookEvent]bool)
 			}
-			s.unsupportedPluginHookEvents[event] = true
+			s.plugins.unsupportedHookEvents[event] = true
 			unsupported = append(unsupported, string(event))
 		}
 		slices.Sort(unsupported)
@@ -110,14 +206,14 @@ func (s *Session) initPlugins(sessionStartKind plugin.SessionStartKind, runSessi
 		// fires the Notification hook.
 		s.pendingHookWarnings = append(s.pendingHookWarnings, unsupportedHandlerTypeWarnings(p)...)
 
-		s.pluginMCPConfigs = append(s.pluginMCPConfigs, p.MCPConfigs...)
+		s.plugins.mcpConfigs = append(s.plugins.mcpConfigs, p.MCPConfigs...)
 		for _, w := range p.MCPConfigWarnings {
-			s.pendingMCPWarnings = append(s.pendingMCPWarnings, events.WarningData{
+			s.mcp.AppendPendingWarnings(events.WarningData{
 				Source: "mcp", Title: "MCP server unavailable", Message: w, PluginName: p.Manifest.Name,
 			})
 		}
 
-		s.pendingPluginEvents = append(s.pendingPluginEvents, events.PluginLoadedData{
+		s.plugins.pendingEvents = append(s.plugins.pendingEvents, events.PluginLoadedData{
 			Name:           p.Manifest.Name,
 			Dir:            p.Dir,
 			SkillCount:     len(p.Skills),
@@ -150,7 +246,7 @@ func (s *Session) initPlugins(sessionStartKind plugin.SessionStartKind, runSessi
 	s.installRunnerEventCallback(runner)
 	s.hookRunner = runner
 	// Merge plugin agents on top of built-in agents (plugin agents win on conflict).
-	maps.Copy(s.pluginAgents, allAgents)
+	maps.Copy(s.plugins.agents, allAgents)
 
 	if sessionStartKind == plugin.SessionStartKindResume {
 		s.deferSessionStartHooks(sessionStartKind)

@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/identifier"
@@ -285,12 +287,40 @@ func TestProjectRosterRefusedWhenPeerMessagingIsOff(t *testing.T) {
 		t.Fatalf("got %v, want a refusal", err)
 	}
 	// The listing is the gate's existing answer; the roster refuses alike.
-	_, err = o.localPeers(ctx, "local:caller", appwire.SessionPeersRequest{}, nil, nil)
+	_, err = o.localPeers(ctx, "local:caller", appwire.SessionPeersRequest{}, treeIndex{}, nil)
 	listing, ok := errors.AsType[appwire.WireError](err)
 	if !ok {
 		t.Fatalf("the listing answered %v with peer messaging off", err)
 	}
 	if roster.Code != listing.Code {
 		t.Fatalf("roster refused with code %d, want the listing's %d", roster.Code, listing.Code)
+	}
+}
+
+// Each session is keyed by the project the tree files it under: an indexed
+// session by its saved home directory, which survives a worktree it entered
+// and lost, and a session launched since the last index fold by the identity
+// its live entry carries. A session that resolves to none is left out.
+func TestRecordedSessionProjectsKeyEachSessionAsTheTreeDoes(t *testing.T) {
+	lost := "/gone/worktree"
+	home := identifier.Project{ID: "home-project", CanonicalPath: "/home/checkout"}
+	snapshot := navigationSnapshot{
+		metas: []schema.SessionMeta{{
+			ID: "indexed", WorktreePath: lost, WorktreeRestoreRoot: "/home/checkout",
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: lost},
+		}},
+		localProjects: map[string]identifier.Project{"/home/checkout": home},
+		live: []hubcore.LiveEntry{
+			{SessionID: "indexed", WorkingDir: lost},
+			{SessionID: "fresh", WorkingDir: "/fresh", Project: identifier.Project{ID: "fresh-project"}},
+			{SessionID: "unresolved", WorkingDir: "/nowhere"},
+		},
+	}
+
+	got := snapshot.recordedSessionProjects()
+
+	want := map[string]identifier.Project{"indexed": home, "fresh": {ID: "fresh-project"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("recorded projects = %v, want %v", got, want)
 	}
 }

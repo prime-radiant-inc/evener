@@ -819,7 +819,7 @@ func compileWireSchema(t *testing.T, schema map[string]any) *jsonschema.Schema {
 }
 
 // assertAllNodesTyped mirrors Codex Responses Lite's explicit-type check from
-// agent/session_tools_hub_provider_schema_test.go.
+// agent/session_tools_hub_schema_test.go.
 func assertAllNodesTyped(t *testing.T, schema map[string]any, path string) {
 	t.Helper()
 	if schema["type"] == nil {

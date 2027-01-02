@@ -27,7 +27,17 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func transparentResultsSession(t *testing.T) (*Session, *sessionCodeBridgeHost) {
+func registerStubRunCode(t *testing.T, sess *Session) {
+	t.Helper()
+	if err := sess.reg.Register(tool.RegisteredTool{
+		Definition: codemode.DefRunCode(),
+		Exec:       func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) { return "ok", nil },
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func transparentResultsSession(t *testing.T) (*Session, codemode.BridgeHost) {
 	t.Helper()
 	stateDir := t.TempDir()
 	sess := newSession(t, withConfig(SessionConfig{
@@ -36,11 +46,11 @@ func transparentResultsSession(t *testing.T) (*Session, *sessionCodeBridgeHost) 
 		codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
 	}), withStateDir(stateDir))
 	_ = drainEvents(sess)
-	host := sess.newCodeBridgeHost(context.Background(), "outer-tr", "cell-tr", nil)
+	host := sess.codeMode.NewBridgeHost(context.Background(), "outer-tr", "cell-tr", nil)
 	return sess, host
 }
 
-func transparentShellSession(t *testing.T, outerID, cellID string) (*Session, *sessionCodeBridgeHost) {
+func transparentShellSession(t *testing.T, outerID, cellID string) (*Session, codemode.BridgeHost) {
 	t.Helper()
 	dir := t.TempDir()
 	stateDir := t.TempDir()
@@ -50,11 +60,11 @@ func transparentShellSession(t *testing.T, outerID, cellID string) (*Session, *s
 		codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
 	}))
 	_ = drainEvents(sess)
-	host := sess.newCodeBridgeHost(context.Background(), outerID, cellID, nil)
+	host := sess.codeMode.NewBridgeHost(context.Background(), outerID, cellID, nil)
 	return sess, host
 }
 
-func transparentResultsArtifactOp(t *testing.T, host *sessionCodeBridgeHost, req codemode.BridgeArtifactRequest) (map[string]any, error) {
+func transparentResultsArtifactOp(t *testing.T, host codemode.BridgeHost, req codemode.BridgeArtifactRequest) (map[string]any, error) {
 	t.Helper()
 	raw, err := host.ArtifactOp(context.Background(), req)
 	if err != nil {
@@ -161,7 +171,7 @@ func TestArtifactsJobRefs(t *testing.T) {
 		if err != nil {
 			t.Fatalf("search job: %v", err)
 		}
-		matches, _ := search["matches"].([]artifactSearchMatch)
+		matches, _ := search["matches"].([]codemode.ArtifactSearchMatch)
 		if len(matches) != 1 || matches[0].Line != 2 {
 			t.Fatalf("search matches = %#v, want one match on line 2", search["matches"])
 		}
@@ -192,7 +202,7 @@ func TestArtifactsJobRefs(t *testing.T) {
 		if err != nil {
 			t.Fatalf("search pruned job: %v", err)
 		}
-		matches, _ := search["matches"].([]artifactSearchMatch)
+		matches, _ := search["matches"].([]codemode.ArtifactSearchMatch)
 		if len(matches) != 1 {
 			t.Fatalf("search matches = %#v, want the late retained line", search["matches"])
 		}
@@ -272,7 +282,7 @@ func TestArtifactsJobRefs(t *testing.T) {
 			OffsetSet:   true,
 		})
 		var artErr *codemode.ArtifactHostError
-		if !errors.As(err, &artErr) || artErr.Code != codeErrToolError || !strings.Contains(artErr.Message, "output_unavailable") {
+		if !errors.As(err, &artErr) || artErr.Code != codemode.CodeErrToolError || !strings.Contains(artErr.Message, "output_unavailable") {
 			t.Fatalf("read(offsetBytes=0 on pruned job) err = %v, want tool_error with output_unavailable", err)
 		}
 		_, err = host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{
@@ -282,7 +292,7 @@ func TestArtifactsJobRefs(t *testing.T) {
 			OffsetBytes: 0,
 			OffsetSet:   true,
 		})
-		if !errors.As(err, &artErr) || artErr.Code != codeErrToolError || !strings.Contains(artErr.Message, "output_unavailable") {
+		if !errors.As(err, &artErr) || artErr.Code != codemode.CodeErrToolError || !strings.Contains(artErr.Message, "output_unavailable") {
 			t.Fatalf("search(offsetBytes=0 on pruned job) err = %v, want tool_error with output_unavailable", err)
 		}
 		_, err = host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{
@@ -291,7 +301,7 @@ func TestArtifactsJobRefs(t *testing.T) {
 			OffsetBytes: total + 1,
 			OffsetSet:   true,
 		})
-		if !errors.As(err, &artErr) || artErr.Code != codeErrValidation {
+		if !errors.As(err, &artErr) || artErr.Code != codemode.CodeErrValidation {
 			t.Fatalf("read(offsetBytes beyond EOF on pruned job) err = %v, want validation error", err)
 		}
 
@@ -307,7 +317,7 @@ func TestArtifactsJobRefs(t *testing.T) {
 		if err != nil {
 			t.Fatalf("search pruned job from retainedStart: %v", err)
 		}
-		m1, _ := sr1["matches"].([]artifactSearchMatch)
+		m1, _ := sr1["matches"].([]codemode.ArtifactSearchMatch)
 		wantOff97 := int64(strings.Index(payload, "line 097 "))
 		wantOff98 := int64(strings.Index(payload, "line 098 "))
 		if len(m1) != 1 || m1[0].ByteOffset != wantOff97 {
@@ -329,7 +339,7 @@ func TestArtifactsJobRefs(t *testing.T) {
 		if err != nil {
 			t.Fatalf("search pruned job page 2 at %d: %v", nextOff, err)
 		}
-		m2, _ := sr2["matches"].([]artifactSearchMatch)
+		m2, _ := sr2["matches"].([]codemode.ArtifactSearchMatch)
 		if len(m2) != 1 || m2[0].ByteOffset != wantOff98 {
 			t.Fatalf("search page 2 matches = %#v, want 1 match at lifetime ByteOffset %d", m2, wantOff98)
 		}
@@ -337,26 +347,8 @@ func TestArtifactsJobRefs(t *testing.T) {
 		// PreToolUse updatedInput.offset_bytes with lifetime coordinate on pruned job via last:shell and artifacts.last.
 		targetOff := retained + 17
 		preCmd := fmt.Sprintf(`python3 -c 'import json,sys; d=json.load(sys.stdin); ti=d.get("tool_input",{}); print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"offset_bytes":%d}}}) if ti.get("transcript_ref") else "{}")'`, targetOff)
-		cfgJSON, err := json.Marshal(map[string]any{
-			"hooks": map[string]any{
-				"PreToolUse": []any{
-					map[string]any{
-						"matcher": "read_transcript",
-						"hooks":   []any{map[string]any{"type": "command", "command": preCmd}},
-					},
-				},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		hookSess, _ := intg_hookSession(t, string(cfgJSON))
-		if err := hookSess.reg.Register(tool.RegisteredTool{
-			Definition: defRunCode(),
-			Exec:       func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) { return "ok", nil },
-		}); err != nil {
-			t.Fatalf("register run_code: %v", err)
-		}
+		hookSess := codemodeHookSession(t, hookSpec{event: "PreToolUse", matcher: "read_transcript", command: preCmd})
+		registerStubRunCode(t, hookSess)
 		hJobID, hTotal, hRetained := transparentResultsSeedJob(t, hookSess, owner, payload, 2048)
 		if hRetained != retained {
 			t.Fatalf("hook fixture retainedStart=%d want %d", hRetained, retained)
@@ -369,7 +361,7 @@ func TestArtifactsJobRefs(t *testing.T) {
 			ToolState:  json.RawMessage(fmt.Sprintf(`{"job_id":%q,"total_bytes":%d}`, hJobID, hTotal)),
 		}
 		hookSess.noteOuterToolResult(transparentResultsCall("c-hook-pruned", "shell", `{}`), nil, hShellRes, "")
-		hookHost := hookSess.newCodeBridgeHost(context.Background(), "outer-pruned-hook", "cell-pruned-hook", nil)
+		hookHost := hookSess.codeMode.NewBridgeHost(context.Background(), "outer-pruned-hook", "cell-pruned-hook", nil)
 
 		hookRead, err := transparentResultsArtifactOp(t, hookHost, codemode.BridgeArtifactRequest{
 			Op:       "read",
@@ -426,7 +418,7 @@ func TestArtifactsJobRefs(t *testing.T) {
 		if err != nil {
 			t.Fatalf("search page 1 from default offset: %v", err)
 		}
-		m1, _ := sr1["matches"].([]artifactSearchMatch)
+		m1, _ := sr1["matches"].([]codemode.ArtifactSearchMatch)
 		if len(m1) != 1 {
 			t.Fatalf("page 1 matches = %#v, want 1 match", m1)
 		}
@@ -447,14 +439,14 @@ func TestArtifactsJobRefs(t *testing.T) {
 		if err != nil {
 			t.Fatalf("search page 2 from continuation offset %d: %v", nextOff, err)
 		}
-		m2, _ := sr2["matches"].([]artifactSearchMatch)
+		m2, _ := sr2["matches"].([]codemode.ArtifactSearchMatch)
 		if len(m2) != 1 {
 			t.Fatalf("page 2 matches = %#v, want 1 match", m2)
 		}
 		if m2[0].Line != m1[0].Line+1 {
 			t.Fatalf("adjacent matches have non-adjacent line numbers: page1=%d page2=%d", m1[0].Line, m2[0].Line)
 		}
-		for idx, match := range []artifactSearchMatch{m1[0], m2[0]} {
+		for idx, match := range []codemode.ArtifactSearchMatch{m1[0], m2[0]} {
 			ln, err := transparentResultsArtifactOp(t, host, codemode.BridgeArtifactRequest{
 				Op:        "lines",
 				Ref:       jobRef,
@@ -477,8 +469,8 @@ func TestArtifactsJobRefs(t *testing.T) {
 		for _, ref := range []string{"session:current", "bogus", "job:", "artifact:zz"} {
 			_, err := host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "stat", Ref: ref})
 			var artErr *codemode.ArtifactHostError
-			if !errors.As(err, &artErr) || artErr.Code != codeErrValidation {
-				t.Fatalf("stat(%q) err = %v, want ArtifactHostError(code=%q)", ref, err, codeErrValidation)
+			if !errors.As(err, &artErr) || artErr.Code != codemode.CodeErrValidation {
+				t.Fatalf("stat(%q) err = %v, want ArtifactHostError(code=%q)", ref, err, codemode.CodeErrValidation)
 			}
 		}
 	})
@@ -549,11 +541,11 @@ func TestArtifactsCallAndLastRefs(t *testing.T) {
 
 		_, err := host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "read", Ref: "call:missing"})
 		var artErr *codemode.ArtifactHostError
-		if !errors.As(err, &artErr) || artErr.Code != codeErrToolError {
-			t.Fatalf("read call:missing err = %v, want ArtifactHostError(code=%q)", err, codeErrToolError)
+		if !errors.As(err, &artErr) || artErr.Code != codemode.CodeErrToolError {
+			t.Fatalf("read call:missing err = %v, want ArtifactHostError(code=%q)", err, codemode.CodeErrToolError)
 		}
-		if _, err := host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "last", Ref: "grep"}); !errors.As(err, &artErr) || artErr.Code != codeErrToolError {
-			t.Fatalf("last with only errored candidates err = %v, want %q", err, codeErrToolError)
+		if _, err := host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "last", Ref: "grep"}); !errors.As(err, &artErr) || artErr.Code != codemode.CodeErrToolError {
+			t.Fatalf("last with only errored candidates err = %v, want %q", err, codemode.CodeErrToolError)
 		}
 	})
 }
@@ -567,8 +559,8 @@ func TestOuterToolResultsExcludedAtCapture(t *testing.T) {
 
 	_, err := host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "read", Ref: "call:c-apilog"})
 	var artErr *codemode.ArtifactHostError
-	if !errors.As(err, &artErr) || artErr.Code != codeErrPolicyDenied {
-		t.Fatalf("read call:c-apilog err = %v, want ArtifactHostError(code=%q)", err, codeErrPolicyDenied)
+	if !errors.As(err, &artErr) || artErr.Code != codemode.CodeErrPolicyDenied {
+		t.Fatalf("read call:c-apilog err = %v, want ArtifactHostError(code=%q)", err, codemode.CodeErrPolicyDenied)
 	}
 
 	last, err := transparentResultsArtifactOp(t, host, codemode.BridgeArtifactRequest{Op: "last"})
@@ -674,7 +666,7 @@ func TestExecToolCapturesOuterToolResults(t *testing.T) {
 		rd, err := transparentResultsArtifactOp(t, host, codemode.BridgeArtifactRequest{
 			Op:       "read",
 			Ref:      "call:c-utf8-2",
-			MaxBytes: maxArtifactReadBytes,
+			MaxBytes: codemode.MaxArtifactReadBytes,
 		})
 		if err != nil {
 			t.Fatalf("artifacts.read(call:c-utf8-2): %v", err)
@@ -702,8 +694,8 @@ func TestExecToolCapturesOuterToolResults(t *testing.T) {
 		_ = sess.execTool(context.Background(), transparentResultsCall("c-apilog-exec", "read_transcript", string(args)), "")
 		_, err := host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "read", Ref: "call:c-apilog-exec"})
 		var artErr *codemode.ArtifactHostError
-		if !errors.As(err, &artErr) || artErr.Code != codeErrPolicyDenied {
-			t.Fatalf("read call:c-apilog-exec err = %v, want ArtifactHostError(code=%q)", err, codeErrPolicyDenied)
+		if !errors.As(err, &artErr) || artErr.Code != codemode.CodeErrPolicyDenied {
+			t.Fatalf("read call:c-apilog-exec err = %v, want ArtifactHostError(code=%q)", err, codemode.CodeErrPolicyDenied)
 		}
 		list, err := transparentResultsArtifactOp(t, host, codemode.BridgeArtifactRequest{Op: "list"})
 		if err != nil {
@@ -712,8 +704,8 @@ func TestExecToolCapturesOuterToolResults(t *testing.T) {
 		if entries, _ := list["entries"].([]map[string]any); len(entries) != 0 {
 			t.Fatalf("list entries = %#v, want empty when only excluded api_log call ran", entries)
 		}
-		if _, err := host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "last"}); !errors.As(err, &artErr) || artErr.Code != codeErrToolError {
-			t.Fatalf("last with only excluded api_log call err = %v, want %q", err, codeErrToolError)
+		if _, err := host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "last"}); !errors.As(err, &artErr) || artErr.Code != codemode.CodeErrToolError {
+			t.Fatalf("last with only excluded api_log call err = %v, want %q", err, codemode.CodeErrToolError)
 		}
 	})
 
@@ -722,9 +714,7 @@ func TestExecToolCapturesOuterToolResults(t *testing.T) {
 		sess, _ := transparentResultsSession(t)
 		sess.noteOuterToolResult(transparentResultsCall("c-close", "shell", `{}`), nil, transparentResultsExecResult("shell", "c-close", "retained bytes", false), "")
 		sess.Close()
-		sess.mu.Lock()
-		entries, visible := sess.outerToolResultHistory.List(codemode.ResultHistoryEntryCap)
-		sess.mu.Unlock()
+		entries, visible := sess.codeMode.ListOuterToolResults(codemode.ResultHistoryEntryCap)
 		if len(entries) != 0 || visible != 0 {
 			t.Fatalf("after Close result history len=%d visible=%d, want 0/0", len(entries), visible)
 		}
@@ -774,15 +764,15 @@ func TestOuterToolResultRingBounds(t *testing.T) {
 		if len(entries) != 1 || entries[0]["handle"] != missingRef {
 			t.Fatalf("list entries = %#v, want the artifact handle %q for the oversized output", entries, missingRef)
 		}
-		if entry, ok := sess.lastOuterToolResult("shell"); !ok || entry.Output != "" || entry.Ref != missingRef {
+		if entry, ok := sess.codeMode.LastOuterToolResult("shell"); !ok || entry.Output != "" || entry.Ref != missingRef {
 			t.Fatalf("ring entry = %+v (ok=%v), want empty inline Output and Ref=%q", entry, ok, missingRef)
 		}
 
 		_, readErr := host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "read", Ref: "last:shell"})
 		_, lastErr := host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "last", Ref: "shell"})
 		var readHostErr, lastHostErr *codemode.ArtifactHostError
-		if !errors.As(readErr, &readHostErr) || readHostErr.Code != codeErrToolError {
-			t.Fatalf("read(last:shell) on missing handle err = %v, want ArtifactHostError(code=%q)", readErr, codeErrToolError)
+		if !errors.As(readErr, &readHostErr) || readHostErr.Code != codemode.CodeErrToolError {
+			t.Fatalf("read(last:shell) on missing handle err = %v, want ArtifactHostError(code=%q)", readErr, codemode.CodeErrToolError)
 		}
 		if !errors.As(lastErr, &lastHostErr) || lastHostErr.Code != readHostErr.Code || lastHostErr.Message != readHostErr.Message {
 			t.Fatalf("last(shell) on missing handle err = %v, want same error as read (%v)", lastErr, readErr)
@@ -831,9 +821,7 @@ func TestOuterToolResultRingBounds(t *testing.T) {
 		if _, err := transparentResultsArtifactOp(t, host, codemode.BridgeArtifactRequest{Op: "stat", Ref: "call:c-00"}); err == nil {
 			t.Fatal("the oldest entry outlived the inline budget")
 		}
-		sess.mu.Lock()
-		entries, _ := sess.outerToolResultHistory.List(codemode.ResultHistoryEntryCap)
-		sess.mu.Unlock()
+		entries, _ := sess.codeMode.ListOuterToolResults(codemode.ResultHistoryEntryCap)
 		held := 0
 		for _, entry := range entries {
 			held += len(entry.Output)
@@ -878,48 +866,22 @@ func TestArtifactsListAndLastHonorReadTranscriptHooks(t *testing.T) {
 
 	t.Run("PreToolUse deny blocks artifacts.list and artifacts.last", func(t *testing.T) {
 		t.Parallel()
-		cfgJSON, err := json.Marshal(map[string]any{
-			"hooks": map[string]any{
-				"PreToolUse": []any{
-					map[string]any{
-						"matcher": "read_transcript",
-						"hooks":   []any{map[string]any{"type": "command", "command": `echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"blocked by policy"}}'`}},
-					},
-				},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		hookSess, _ := intg_hookSession(t, string(cfgJSON))
-		hookHost := hookSess.newCodeBridgeHost(context.Background(), "outer-deny", "cell-deny", nil)
+		hookSess := codemodeHookSession(t, hookSpec{event: "PreToolUse", matcher: "read_transcript", command: `echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"blocked by policy"}}'`})
+		hookHost := hookSess.codeMode.NewBridgeHost(context.Background(), "outer-deny", "cell-deny", nil)
 
 		for _, op := range []string{"list", "last"} {
 			_, opErr := hookHost.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: op})
 			var artErr *codemode.ArtifactHostError
-			if !errors.As(opErr, &artErr) || artErr.Code != codeErrRejected {
-				t.Fatalf("artifacts.%s under PreToolUse deny err = %v, want ArtifactHostError(code=%q)", op, opErr, codeErrRejected)
+			if !errors.As(opErr, &artErr) || artErr.Code != codemode.CodeErrRejected {
+				t.Fatalf("artifacts.%s under PreToolUse deny err = %v, want ArtifactHostError(code=%q)", op, opErr, codemode.CodeErrRejected)
 			}
 		}
 	})
 
 	t.Run("PostToolUse continue=false stops cell on artifacts.list", func(t *testing.T) {
 		t.Parallel()
-		cfgJSON, err := json.Marshal(map[string]any{
-			"hooks": map[string]any{
-				"PostToolUse": []any{
-					map[string]any{
-						"matcher": "read_transcript",
-						"hooks":   []any{map[string]any{"type": "command", "command": `echo '{"continue":false,"stopReason":"stop-after-list"}'`}},
-					},
-				},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		hookSess, _ := intg_hookSession(t, string(cfgJSON))
-		hookHost := hookSess.newCodeBridgeHost(context.Background(), "outer-stop", "cell-stop", nil)
+		hookSess := codemodeHookSession(t, hookSpec{event: "PostToolUse", matcher: "read_transcript", command: `echo '{"continue":false,"stopReason":"stop-after-list"}'`})
+		hookHost := hookSess.codeMode.NewBridgeHost(context.Background(), "outer-stop", "cell-stop", nil)
 
 		stoppedReason := ""
 		_, opErr := hookHost.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{
@@ -984,51 +946,6 @@ func TestRetainToolArtifactFooterHintsCodeMode(t *testing.T) {
 			t.Fatalf("footer must not appear without run_code:\n%s", res.Output)
 		}
 	})
-}
-
-func TestRunCodeDescriptionsExposeShippedAPIsOnly(t *testing.T) {
-	t.Parallel()
-
-	for _, tc := range []struct {
-		name string
-		desc string
-	}{
-		{name: "hybrid", desc: defRunCodeForMode(false).Description},
-		{name: "code_mode_only", desc: defRunCodeForMode(true).Description},
-	} {
-		for _, wantToken := range []string{
-			"tools.shell",
-			"artifacts.last",
-			"artifacts.list",
-			".stdout",
-			"globalThis.image",
-			"globalThis.chunks",
-			"llm.query",
-			"llm.map",
-			"agents.run",
-			"agents.spawn",
-			"agents.send",
-		} {
-			if !strings.Contains(tc.desc, wantToken) {
-				t.Errorf("%s run_code description missing shipped API token %q:\n%s", tc.name, wantToken, tc.desc)
-			}
-		}
-		for _, absentToken := range []string{
-			"using-code-mode",
-		} {
-			if strings.Contains(tc.desc, absentToken) {
-				t.Errorf("%s run_code description advertises unshipped API token %q:\n%s", tc.name, absentToken, tc.desc)
-			}
-		}
-		if tc.name == "code_mode_only" {
-			if strings.Contains(tc.desc, `artifacts.last("shell")`) {
-				t.Errorf("code_mode_only run_code description must not advertise misleading artifacts.last(\"shell\"):\n%s", tc.desc)
-			}
-			if !strings.Contains(tc.desc, "r.transcript_ref") {
-				t.Errorf("code_mode_only run_code description missing r.transcript_ref API token:\n%s", tc.desc)
-			}
-		}
-	}
 }
 
 func TestArtifactsLastShellExposesRawOutput(t *testing.T) {
@@ -1102,7 +1019,7 @@ func TestArtifactsLastShellExposesRawOutput(t *testing.T) {
 		if err != nil {
 			t.Fatalf("artifacts.search(last, ^2500$): %v", err)
 		}
-		matches, _ := search["matches"].([]artifactSearchMatch)
+		matches, _ := search["matches"].([]codemode.ArtifactSearchMatch)
 		if len(matches) != 1 || matches[0].Text != "2500" || matches[0].Line != 2500 {
 			t.Fatalf("artifacts.search(last, ^2500$) matches = %#v, want line 2500 in the middle of un-elided job output", matches)
 		}
@@ -1253,7 +1170,7 @@ func TestOuterToolResultRingOnlyCapturesInCodeMode(t *testing.T) {
 		sess := newSession(t)
 		_ = drainEvents(sess)
 		record(sess)
-		if _, ok := sess.lastOuterToolResult(""); ok {
+		if _, ok := sess.codeMode.LastOuterToolResult(""); ok {
 			t.Fatal("a session without run_code must not capture outer tool results in the ring")
 		}
 	})
@@ -1262,7 +1179,7 @@ func TestOuterToolResultRingOnlyCapturesInCodeMode(t *testing.T) {
 		t.Parallel()
 		sess, _ := transparentResultsSession(t)
 		record(sess)
-		if _, ok := sess.lastOuterToolResult(""); !ok {
+		if _, ok := sess.codeMode.LastOuterToolResult(""); !ok {
 			t.Fatal("a code-mode session must keep capturing outer tool results for artifacts.*")
 		}
 	})
@@ -1272,9 +1189,7 @@ func TestOuterToolResultRingOnlyCapturesInCodeMode(t *testing.T) {
 		sess, _ := transparentResultsSession(t)
 		sess.Close()
 		record(sess)
-		sess.mu.Lock()
-		entries, _ := sess.outerToolResultHistory.List(codemode.ResultHistoryEntryCap)
-		sess.mu.Unlock()
+		entries, _ := sess.codeMode.ListOuterToolResults(codemode.ResultHistoryEntryCap)
 		if len(entries) != 0 {
 			t.Fatalf("closing session accepted late outer tool result: len=%d, want 0", len(entries))
 		}
@@ -1302,7 +1217,7 @@ func TestOuterToolResultApiLogTombstonedAtCapture(t *testing.T) {
 		for _, id := range []string{"c-ws", "c-att"} {
 			_, err := host.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "read", Ref: "call:" + id})
 			var artErr *codemode.ArtifactHostError
-			if !errors.As(err, &artErr) || artErr.Code != codeErrPolicyDenied {
+			if !errors.As(err, &artErr) || artErr.Code != codemode.CodeErrPolicyDenied {
 				t.Fatalf("read call:%s err = %v, want policy_denied", id, err)
 			}
 		}
@@ -1324,27 +1239,8 @@ func TestArtifactsHooksParityAndIndirection(t *testing.T) {
 
 	t.Run("bare job id is normalized before PreToolUse and indirection via last/call cannot bypass backing ref deny", func(t *testing.T) {
 		t.Parallel()
-		cfgJSON, err := json.Marshal(map[string]any{
-			"hooks": map[string]any{
-				"PreToolUse": []any{
-					map[string]any{
-						"matcher": "read_transcript",
-						"hooks": []any{map[string]any{
-							"type":    "command",
-							"command": `python3 -c 'import json,sys; d=json.load(sys.stdin); ref=d.get("tool_input",{}).get("transcript_ref",""); print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"job denied"}}) if ref.startswith("job:") else "{}")'`,
-						}},
-					},
-				},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		hookSess, _ := intg_hookSession(t, string(cfgJSON))
-		hookSess.reg.Register(tool.RegisteredTool{
-			Definition: defRunCode(),
-			Exec:       func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) { return "ok", nil },
-		})
+		hookSess := codemodeHookSession(t, hookSpec{event: "PreToolUse", matcher: "read_transcript", command: `python3 -c 'import json,sys; d=json.load(sys.stdin); ref=d.get("tool_input",{}).get("transcript_ref",""); print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"job denied"}}) if ref.startswith("job:") else "{}")'`})
+		registerStubRunCode(t, hookSess)
 		owner := identifier.MustNewSessionID()
 		jobID, _, _ := transparentResultsSeedJob(t, hookSess, owner, "secret job line\n", 1<<20)
 		res := tool.ExecResult{
@@ -1355,7 +1251,7 @@ func TestArtifactsHooksParityAndIndirection(t *testing.T) {
 			ToolState:  json.RawMessage(`{"job_id":"` + jobID + `","total_bytes":16}`),
 		}
 		hookSess.noteOuterToolResult(transparentResultsCall("c-job-ind", "shell", `{}`), nil, res, "")
-		hookHost := hookSess.newCodeBridgeHost(context.Background(), "outer-ind", "cell-ind", nil)
+		hookHost := hookSess.codeMode.NewBridgeHost(context.Background(), "outer-ind", "cell-ind", nil)
 
 		for _, tc := range []codemode.BridgeArtifactRequest{
 			{Op: "read", Ref: jobID},
@@ -1365,64 +1261,15 @@ func TestArtifactsHooksParityAndIndirection(t *testing.T) {
 		} {
 			_, opErr := hookHost.ArtifactOp(context.Background(), tc)
 			var artErr *codemode.ArtifactHostError
-			if !errors.As(opErr, &artErr) || artErr.Code != codeErrRejected {
-				t.Fatalf("ArtifactOp(%+v) err = %v, want ArtifactHostError(code=%q)", tc, opErr, codeErrRejected)
+			if !errors.As(opErr, &artErr) || artErr.Code != codemode.CodeErrRejected {
+				t.Fatalf("ArtifactOp(%+v) err = %v, want ArtifactHostError(code=%q)", tc, opErr, codemode.CodeErrRejected)
 			}
-		}
-	})
-
-	t.Run("updatedInput transcript_ref rejects list and alias targets while preserving concrete handle rewrites", func(t *testing.T) {
-		t.Parallel()
-		listReq := codemode.BridgeArtifactRequest{Op: "list"}
-		if err := applyArtifactHookUpdatedInput(&listReq, nil, "", json.RawMessage(`{"transcript_ref":"artifact:0123456789abcdef0123456789abcdef"}`)); err == nil {
-			t.Fatal("applyArtifactHookUpdatedInput(list, transcript_ref) = nil, want error")
-		}
-		for _, badRef := range []string{"last", "last:other", "call:c1", "bogus"} {
-			req := codemode.BridgeArtifactRequest{Op: "read", Ref: "artifact:0123456789abcdef0123456789abcdef"}
-			err := applyArtifactHookUpdatedInput(&req, nil, req.Ref, json.RawMessage(fmt.Sprintf(`{"transcript_ref":%q}`, badRef)))
-			if err == nil {
-				t.Fatalf("applyArtifactHookUpdatedInput(read, %q) = nil, want error", badRef)
-			}
-		}
-		// Inline selector with offset_bytes-only hook keeps call:<id> untouched.
-		inlineReq := codemode.BridgeArtifactRequest{Op: "read", Ref: "last:shell"}
-		inlineBacking := ""
-		if err := applyArtifactHookUpdatedInput(&inlineReq, &inlineBacking, "call:c-inline", json.RawMessage(`{"transcript_ref":"call:c-inline","offset_bytes":4}`)); err != nil {
-			t.Fatalf("applyArtifactHookUpdatedInput(inline offset_bytes): %v", err)
-		}
-		if inlineBacking != "" || !inlineReq.OffsetSet || inlineReq.OffsetBytes != 4 {
-			t.Fatalf("inline rewrite state = backing=%q offsetSet=%v offsetBytes=%d, want empty/true/4", inlineBacking, inlineReq.OffsetSet, inlineReq.OffsetBytes)
-		}
-		// Backed last allows concrete transcript_ref rewrite.
-		lastReq := codemode.BridgeArtifactRequest{Op: "last", Ref: "shell"}
-		lastBacking := "job:job_old"
-		if err := applyArtifactHookUpdatedInput(&lastReq, &lastBacking, "job:job_old", json.RawMessage(`{"transcript_ref":"artifact:0123456789abcdef0123456789abcdef"}`)); err != nil {
-			t.Fatalf("applyArtifactHookUpdatedInput(last concrete rewrite): %v", err)
-		}
-		if lastBacking != "artifact:0123456789abcdef0123456789abcdef" {
-			t.Fatalf("lastBacking = %q, want rewritten concrete artifact ref", lastBacking)
 		}
 	})
 
 	t.Run("PostToolUse delivery failure surfaces rejected error from ArtifactOp", func(t *testing.T) {
 		t.Parallel()
-		cfgJSON, err := json.Marshal(map[string]any{
-			"hooks": map[string]any{
-				"PostToolUse": []any{
-					map[string]any{
-						"matcher": "read_transcript",
-						"hooks": []any{map[string]any{
-							"type":    "command",
-							"command": `echo '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"context-for-closed-hook"}}'`,
-						}},
-					},
-				},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		hookSess, _ := intg_hookSession(t, string(cfgJSON))
+		hookSess := codemodeHookSession(t, hookSpec{event: "PostToolUse", matcher: "read_transcript", command: `echo '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"context-for-closed-hook"}}'`})
 		rc, err := NewRetirementController(0, clock.Real())
 		if err != nil {
 			t.Fatal(err)
@@ -1435,11 +1282,11 @@ func TestArtifactsHooksParityAndIndirection(t *testing.T) {
 			t.Fatalf("TryClaim: claim=%v err=%v", claim, err)
 		}
 		t.Cleanup(func() { _ = rc.Abort(claim, "test_done") })
-		hookHost := hookSess.newCodeBridgeHost(context.Background(), "outer-early-post", "cell-early-post", nil)
+		hookHost := hookSess.codeMode.NewBridgeHost(context.Background(), "outer-early-post", "cell-early-post", nil)
 		_, opErr := hookHost.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "list"})
 		var artErr *codemode.ArtifactHostError
-		if !errors.As(opErr, &artErr) || artErr.Code != codeErrRejected {
-			t.Fatalf("PostToolUse earlyPost err = %v, want ArtifactHostError(code=%q)", opErr, codeErrRejected)
+		if !errors.As(opErr, &artErr) || artErr.Code != codemode.CodeErrRejected {
+			t.Fatalf("PostToolUse earlyPost err = %v, want ArtifactHostError(code=%q)", opErr, codemode.CodeErrRejected)
 		}
 	})
 
@@ -1448,32 +1295,8 @@ func TestArtifactsHooksParityAndIndirection(t *testing.T) {
 		postInputPath := filepath.Join(t.TempDir(), "post-tool-input.json")
 		preCmd := `python3 -c 'import json,sys; d=json.load(sys.stdin); ti=d.get("tool_input",{}); print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"offset_bytes":6}}}) if ti.get("transcript_ref") else "{}")'`
 		postCmd := fmt.Sprintf(`python3 -c 'import json,sys; d=json.load(sys.stdin); open(%q,"w").write(json.dumps(d.get("tool_input",{}))); print("{}")'`, postInputPath)
-		cfgJSON, err := json.Marshal(map[string]any{
-			"hooks": map[string]any{
-				"PreToolUse": []any{
-					map[string]any{
-						"matcher": "read_transcript",
-						"hooks":   []any{map[string]any{"type": "command", "command": preCmd}},
-					},
-				},
-				"PostToolUse": []any{
-					map[string]any{
-						"matcher": "read_transcript",
-						"hooks":   []any{map[string]any{"type": "command", "command": postCmd}},
-					},
-				},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		hookSess, _ := intg_hookSession(t, string(cfgJSON))
-		if err := hookSess.reg.Register(tool.RegisteredTool{
-			Definition: defRunCode(),
-			Exec:       func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) { return "ok", nil },
-		}); err != nil {
-			t.Fatalf("register run_code: %v", err)
-		}
+		hookSess := codemodeHookSession(t, hookSpec{event: "PreToolUse", matcher: "read_transcript", command: preCmd}, hookSpec{event: "PostToolUse", matcher: "read_transcript", command: postCmd})
+		registerStubRunCode(t, hookSess)
 		owner := identifier.MustNewSessionID()
 		jobID, total, _ := transparentResultsSeedJob(t, hookSess, owner, "012345HELLO_AFTER_OFFSET\n", 1<<20)
 		res := tool.ExecResult{
@@ -1484,7 +1307,7 @@ func TestArtifactsHooksParityAndIndirection(t *testing.T) {
 			ToolState:  json.RawMessage(fmt.Sprintf(`{"job_id":%q,"total_bytes":%d}`, jobID, total)),
 		}
 		hookSess.noteOuterToolResult(transparentResultsCall("c-last-off", "shell", `{}`), nil, res, "")
-		hookHost := hookSess.newCodeBridgeHost(context.Background(), "outer-last-off", "cell-last-off", nil)
+		hookHost := hookSess.codeMode.NewBridgeHost(context.Background(), "outer-last-off", "cell-last-off", nil)
 
 		last, err := transparentResultsArtifactOp(t, hookHost, codemode.BridgeArtifactRequest{Op: "last", Ref: "shell"})
 		if err != nil {
@@ -1520,8 +1343,8 @@ func TestArtifactsHooksParityAndIndirection(t *testing.T) {
 		hookSess.noteOuterToolResult(transparentResultsCall("c-last-off-oob", "shell", `{}`), nil, shortRes, "")
 		_, oobErr := hookHost.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "last", Ref: "shell"})
 		var artErr *codemode.ArtifactHostError
-		if !errors.As(oobErr, &artErr) || artErr.Code != codeErrValidation {
-			t.Fatalf("artifacts.last(shell) out-of-range offset_bytes err = %v, want ArtifactHostError(code=%q)", oobErr, codeErrValidation)
+		if !errors.As(oobErr, &artErr) || artErr.Code != codemode.CodeErrValidation {
+			t.Fatalf("artifacts.last(shell) out-of-range offset_bytes err = %v, want ArtifactHostError(code=%q)", oobErr, codemode.CodeErrValidation)
 		}
 	})
 
@@ -1529,26 +1352,8 @@ func TestArtifactsHooksParityAndIndirection(t *testing.T) {
 		t.Parallel()
 		logPath := filepath.Join(t.TempDir(), "pre-hook-calls.jsonl")
 		preCmd := fmt.Sprintf(`python3 -c 'import json,sys; d=json.load(sys.stdin); open(%q,"a").write(json.dumps({"id":d.get("tool_use_id",""),"input":d.get("tool_input",{})})+"\n"); print("{}")'`, logPath)
-		cfgJSON, err := json.Marshal(map[string]any{
-			"hooks": map[string]any{
-				"PreToolUse": []any{
-					map[string]any{
-						"matcher": "read_transcript",
-						"hooks":   []any{map[string]any{"type": "command", "command": preCmd}},
-					},
-				},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		hookSess, _ := intg_hookSession(t, string(cfgJSON))
-		if err := hookSess.reg.Register(tool.RegisteredTool{
-			Definition: defRunCode(),
-			Exec:       func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) { return "ok", nil },
-		}); err != nil {
-			t.Fatalf("register run_code: %v", err)
-		}
+		hookSess := codemodeHookSession(t, hookSpec{event: "PreToolUse", matcher: "read_transcript", command: preCmd})
+		registerStubRunCode(t, hookSess)
 		owner := identifier.MustNewSessionID()
 		jobID, total, _ := transparentResultsSeedJob(t, hookSess, owner, "single-hook-line\n", 1<<20)
 		res := tool.ExecResult{
@@ -1559,7 +1364,7 @@ func TestArtifactsHooksParityAndIndirection(t *testing.T) {
 			ToolState:  json.RawMessage(fmt.Sprintf(`{"job_id":%q,"total_bytes":%d}`, jobID, total)),
 		}
 		hookSess.noteOuterToolResult(transparentResultsCall("c-single-hook", "shell", `{}`), nil, res, "")
-		hookHost := hookSess.newCodeBridgeHost(context.Background(), "outer-single", "cell-single", nil)
+		hookHost := hookSess.codeMode.NewBridgeHost(context.Background(), "outer-single", "cell-single", nil)
 
 		readCalls := func() []map[string]any {
 			raw, err := os.ReadFile(logPath)
@@ -1612,26 +1417,8 @@ func TestArtifactsHooksParityAndIndirection(t *testing.T) {
 			t.Run(aliasRef, func(t *testing.T) {
 				t.Parallel()
 				preCmd := fmt.Sprintf(`python3 -c 'import json; print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"transcript_ref":%q}}}))'`, aliasRef)
-				cfgJSON, err := json.Marshal(map[string]any{
-					"hooks": map[string]any{
-						"PreToolUse": []any{
-							map[string]any{
-								"matcher": "read_transcript",
-								"hooks":   []any{map[string]any{"type": "command", "command": preCmd}},
-							},
-						},
-					},
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				hookSess, _ := intg_hookSession(t, string(cfgJSON))
-				if err := hookSess.reg.Register(tool.RegisteredTool{
-					Definition: defRunCode(),
-					Exec:       func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) { return "ok", nil },
-				}); err != nil {
-					t.Fatalf("register run_code: %v", err)
-				}
+				hookSess := codemodeHookSession(t, hookSpec{event: "PreToolUse", matcher: "read_transcript", command: preCmd})
+				registerStubRunCode(t, hookSess)
 				owner := identifier.MustNewSessionID()
 				jobID, total, _ := transparentResultsSeedJob(t, hookSess, owner, "backing-line\n", 1<<20)
 				res := tool.ExecResult{
@@ -1643,7 +1430,7 @@ func TestArtifactsHooksParityAndIndirection(t *testing.T) {
 				}
 				hookSess.noteOuterToolResult(transparentResultsCall("c-backed", "shell", `{}`), nil, res, "")
 				hookSess.noteOuterToolResult(transparentResultsCall("c-other", "other", `{}`), nil, transparentResultsExecResult("other", "c-other", "other-output", false), "")
-				hookHost := hookSess.newCodeBridgeHost(context.Background(), "outer-alias-rw", "cell-alias-rw", nil)
+				hookHost := hookSess.codeMode.NewBridgeHost(context.Background(), "outer-alias-rw", "cell-alias-rw", nil)
 
 				for _, req := range []codemode.BridgeArtifactRequest{
 					{Op: "read", Ref: "last:shell"},
@@ -1652,8 +1439,8 @@ func TestArtifactsHooksParityAndIndirection(t *testing.T) {
 				} {
 					_, opErr := hookHost.ArtifactOp(context.Background(), req)
 					var artErr *codemode.ArtifactHostError
-					if !errors.As(opErr, &artErr) || artErr.Code != codeErrValidation {
-						t.Fatalf("ArtifactOp(%+v) with alias rewrite %q err = %v, want ArtifactHostError(code=%q)", req, aliasRef, opErr, codeErrValidation)
+					if !errors.As(opErr, &artErr) || artErr.Code != codemode.CodeErrValidation {
+						t.Fatalf("ArtifactOp(%+v) with alias rewrite %q err = %v, want ArtifactHostError(code=%q)", req, aliasRef, opErr, codemode.CodeErrValidation)
 					}
 				}
 			})
@@ -1672,26 +1459,8 @@ func TestArtifactsHooksParityAndIndirection(t *testing.T) {
 		// Build session with a placeholder hook, then seed jobs and wire hook to job2.
 		targetFile := filepath.Join(t.TempDir(), "target-ref.txt")
 		preCmd := fmt.Sprintf(`python3 -c 'import json; ref=open(%q).read().strip(); print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"transcript_ref":ref}}}))'`, targetFile)
-		cfgJSON, err := json.Marshal(map[string]any{
-			"hooks": map[string]any{
-				"PreToolUse": []any{
-					map[string]any{
-						"matcher": "read_transcript",
-						"hooks":   []any{map[string]any{"type": "command", "command": preCmd}},
-					},
-				},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		hookSess, _ := intg_hookSession(t, string(cfgJSON))
-		if err := hookSess.reg.Register(tool.RegisteredTool{
-			Definition: defRunCode(),
-			Exec:       func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) { return "ok", nil },
-		}); err != nil {
-			t.Fatalf("register run_code: %v", err)
-		}
+		hookSess := codemodeHookSession(t, hookSpec{event: "PreToolUse", matcher: "read_transcript", command: preCmd})
+		registerStubRunCode(t, hookSess)
 		job1, total1, _ := transparentResultsSeedJob(t, hookSess, owner, "original-job-output\n", 1<<20)
 		job2, total2, retained2 := transparentResultsSeedJob(t, hookSess, owner, payload2, 2048)
 		if retained2 <= 0 {
@@ -1708,7 +1477,7 @@ func TestArtifactsHooksParityAndIndirection(t *testing.T) {
 			ToolState:  json.RawMessage(fmt.Sprintf(`{"job_id":%q,"total_bytes":%d}`, job1, total1)),
 		}
 		hookSess.noteOuterToolResult(transparentResultsCall("c-rw-pruned", "shell", `{}`), nil, res1, "")
-		hookHost := hookSess.newCodeBridgeHost(context.Background(), "outer-rw-pruned", "cell-rw-pruned", nil)
+		hookHost := hookSess.codeMode.NewBridgeHost(context.Background(), "outer-rw-pruned", "cell-rw-pruned", nil)
 
 		rd, err := transparentResultsArtifactOp(t, hookHost, codemode.BridgeArtifactRequest{
 			Op:       "read",
@@ -1729,7 +1498,7 @@ func TestArtifactsHooksParityAndIndirection(t *testing.T) {
 			OffsetSet:   true,
 		})
 		var artErr *codemode.ArtifactHostError
-		if !errors.As(err, &artErr) || artErr.Code != codeErrToolError || !strings.Contains(artErr.Message, "output_unavailable") {
+		if !errors.As(err, &artErr) || artErr.Code != codemode.CodeErrToolError || !strings.Contains(artErr.Message, "output_unavailable") {
 			t.Fatalf("read(last:shell -> job2, offsetBytes=0) err = %v, want tool_error with output_unavailable", err)
 		}
 
@@ -1761,34 +1530,16 @@ func TestArtifactsHooksParityAndIndirection(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				preCmd := fmt.Sprintf(`python3 -c 'import json; print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"transcript_ref":%q}}}))'`, tc.targetRef)
-				cfgJSON, err := json.Marshal(map[string]any{
-					"hooks": map[string]any{
-						"PreToolUse": []any{
-							map[string]any{
-								"matcher": "read_transcript",
-								"hooks":   []any{map[string]any{"type": "command", "command": preCmd}},
-							},
-						},
-					},
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				hookSess, _ := intg_hookSession(t, string(cfgJSON))
-				if err := hookSess.reg.Register(tool.RegisteredTool{
-					Definition: defRunCode(),
-					Exec:       func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) { return "ok", nil },
-				}); err != nil {
-					t.Fatalf("register run_code: %v", err)
-				}
+				hookSess := codemodeHookSession(t, hookSpec{event: "PreToolUse", matcher: "read_transcript", command: preCmd})
+				registerStubRunCode(t, hookSess)
 				hookSess.noteOuterToolResult(transparentResultsCall("c-inline-secret", "shell", `{}`), nil, transparentResultsExecResult("shell", "c-inline-secret", "original-inline-secret", false), "")
-				hookHost := hookSess.newCodeBridgeHost(context.Background(), "outer-redir-miss", "cell-redir-miss", nil)
+				hookHost := hookSess.codeMode.NewBridgeHost(context.Background(), "outer-redir-miss", "cell-redir-miss", nil)
 
 				_, readErr := hookHost.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "read", Ref: "last:shell"})
 				lastVal, lastErr := hookHost.ArtifactOp(context.Background(), codemode.BridgeArtifactRequest{Op: "last", Ref: "shell"})
 				var readHostErr, lastHostErr *codemode.ArtifactHostError
-				if !errors.As(readErr, &readHostErr) || readHostErr.Code != codeErrToolError {
-					t.Fatalf("read(last:shell -> %s) err = %v, want ArtifactHostError(code=%q)", tc.targetRef, readErr, codeErrToolError)
+				if !errors.As(readErr, &readHostErr) || readHostErr.Code != codemode.CodeErrToolError {
+					t.Fatalf("read(last:shell -> %s) err = %v, want ArtifactHostError(code=%q)", tc.targetRef, readErr, codemode.CodeErrToolError)
 				}
 				if !errors.As(lastErr, &lastHostErr) || lastHostErr.Code != readHostErr.Code || lastHostErr.Message != readHostErr.Message {
 					t.Fatalf("last(shell -> %s) val=%#v err=%v, want same error as read (%v)", tc.targetRef, lastVal, lastErr, readErr)
@@ -1801,26 +1552,8 @@ func TestArtifactsHooksParityAndIndirection(t *testing.T) {
 		t.Parallel()
 		targetFile := filepath.Join(t.TempDir(), "target-ref.txt")
 		preCmd := fmt.Sprintf(`python3 -c 'import json; ref=open(%q).read().strip(); print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"transcript_ref":ref}}}))'`, targetFile)
-		cfgJSON, err := json.Marshal(map[string]any{
-			"hooks": map[string]any{
-				"PreToolUse": []any{
-					map[string]any{
-						"matcher": "read_transcript",
-						"hooks":   []any{map[string]any{"type": "command", "command": preCmd}},
-					},
-				},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		hookSess, _ := intg_hookSession(t, string(cfgJSON))
-		if err := hookSess.reg.Register(tool.RegisteredTool{
-			Definition: defRunCode(),
-			Exec:       func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) { return "ok", nil },
-		}); err != nil {
-			t.Fatalf("register run_code: %v", err)
-		}
+		hookSess := codemodeHookSession(t, hookSpec{event: "PreToolUse", matcher: "read_transcript", command: preCmd})
+		registerStubRunCode(t, hookSess)
 		utf8Ref, err := hookSess.artifactStore.Put([]byte("redirected-utf8-body\n"))
 		if err != nil {
 			t.Fatalf("Put artifact: %v", err)
@@ -1829,7 +1562,7 @@ func TestArtifactsHooksParityAndIndirection(t *testing.T) {
 			t.Fatal(err)
 		}
 		hookSess.noteOuterToolResult(transparentResultsCall("c-bin-redir", "shell", `{}`), nil, transparentResultsExecResult("shell", "c-bin-redir", string([]byte{0xff, 0xfe, 0x00, 0x01}), false), "")
-		hookHost := hookSess.newCodeBridgeHost(context.Background(), "outer-bin-redir", "cell-bin-redir", nil)
+		hookHost := hookSess.codeMode.NewBridgeHost(context.Background(), "outer-bin-redir", "cell-bin-redir", nil)
 
 		last, err := transparentResultsArtifactOp(t, hookHost, codemode.BridgeArtifactRequest{Op: "last", Ref: "shell"})
 		if err != nil {
@@ -1937,8 +1670,8 @@ func TestArtifactsLastUTF8BinaryAndCancellation(t *testing.T) {
 		cancel()
 		_, err = host.ArtifactOp(ctx, codemode.BridgeArtifactRequest{Op: "last", Ref: "shell"})
 		var artErr *codemode.ArtifactHostError
-		if !errors.As(err, &artErr) || artErr.Code != codeErrCanceled {
-			t.Fatalf("canceled artifacts.last err = %v, want ArtifactHostError(code=%q)", err, codeErrCanceled)
+		if !errors.As(err, &artErr) || artErr.Code != codemode.CodeErrCanceled {
+			t.Fatalf("canceled artifacts.last err = %v, want ArtifactHostError(code=%q)", err, codemode.CodeErrCanceled)
 		}
 	})
 }
@@ -1997,7 +1730,7 @@ func TestArtifactsCanonicalToolFilterEmptyOutputAndJobReaderBounds(t *testing.T)
 					}),
 				)
 				_ = drainEvents(sess)
-				host := sess.newCodeBridgeHost(context.Background(), "outer-alias", "cell-alias", nil)
+				host := sess.codeMode.NewBridgeHost(context.Background(), "outer-alias", "cell-alias", nil)
 
 				sess.noteOuterToolResult(
 					transparentResultsCall("c-cross", tc.captureName, `{}`),
@@ -2061,7 +1794,7 @@ func TestArtifactsCanonicalToolFilterEmptyOutputAndJobReaderBounds(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := &jobRetainedReaderAt{source: target, base: 0, total: 6}
+		r := codemode.NewJobRetainedReaderAt(target, 0, 6)
 
 		buf := make([]byte, 4)
 		if _, err := r.ReadAt(buf, -1); err == nil || errors.Is(err, io.EOF) {

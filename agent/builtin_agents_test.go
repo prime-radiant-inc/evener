@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/toolname"
+	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/identifier"
@@ -291,7 +292,7 @@ func TestSession_HasBuiltinExplorerAgent(t *testing.T) {
 	sess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("gpt-5")), withDir(dir), withConfig(SessionConfig{}))
 	defer sess.Close()
 
-	explorer, ok := sess.pluginAgents["explorer"]
+	explorer, ok := sess.plugins.agents["explorer"]
 	if !ok {
 		t.Fatal("session should have built-in 'explorer' agent")
 	}
@@ -309,7 +310,7 @@ func TestSession_DoesNotLoadWorkflowPluginByDefault(t *testing.T) {
 	sess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("gpt-5")), withDir(dir), withConfig(SessionConfig{}))
 	defer sess.Close()
 
-	if _, ok := sess.pluginAgents["reviewer"]; ok {
+	if _, ok := sess.plugins.agents["reviewer"]; ok {
 		t.Fatal("vanilla session should not load the coordinator workflow reviewer agent")
 	}
 }
@@ -326,7 +327,7 @@ func TestSession_LoadsWorkflowReviewerAgentFromConfiguredPlugin(t *testing.T) {
 	}
 	defer sess.Close()
 
-	reviewer, ok := sess.pluginAgents["reviewer"]
+	reviewer, ok := sess.plugins.agents["reviewer"]
 	if !ok {
 		t.Fatal("session should expose the configured coordinator workflow reviewer agent")
 	}
@@ -363,7 +364,7 @@ func TestSession_PluginAgentOverridesBuiltin(t *testing.T) {
 	}
 	defer sess.Close()
 
-	explorer, ok := sess.pluginAgents["explorer"]
+	explorer, ok := sess.plugins.agents["explorer"]
 	if !ok {
 		t.Fatal("expected explorer agent in session")
 	}
@@ -600,35 +601,6 @@ func TestSpawnAgent_ReasoningEffortApplied(t *testing.T) {
 	}
 }
 
-// --- stuck escalation ---
-
-// TestStuckEscalation_DoesNotChangeReasoningEffort: loop detection steers the
-// model, but it must not silently raise the session's reasoning effort. The
-// configured effort survives every detection tier.
-func TestStuckEscalation_DoesNotChangeReasoningEffort(t *testing.T) {
-	t.Parallel()
-	for _, effort := range []string{"", "low", "medium", "high", "max"} {
-		t.Run("effort="+effort, func(t *testing.T) {
-			t.Parallel()
-			dir := t.TempDir()
-			c := llm.NewClient()
-			c.Register(&fakeAdapter{name: "openai"})
-
-			sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{ReasoningEffort: effort}))
-			defer sess.Close()
-
-			for count := 1; count <= 3; count++ {
-				if msg := sess.stuckEscalation(count); msg == "" {
-					t.Fatalf("stuckEscalation(%d) returned no steering", count)
-				}
-				if got := sess.cfg.ReasoningEffort; got != effort {
-					t.Errorf("stuckEscalation(%d) changed ReasoningEffort from %q to %q", count, effort, got)
-				}
-			}
-		})
-	}
-}
-
 // --- reviewer agent is read-only ---
 
 func TestWorkflowPlugin_ReviewerIsReadOnly(t *testing.T) {
@@ -826,5 +798,80 @@ func TestBuiltinAgents_SubagentHasLeafCallbackTools(t *testing.T) {
 		if !found {
 			t.Errorf("subagent should have %s in tools, got: %v", tool, sub.Tools)
 		}
+	}
+}
+
+// TestCovBuiltinAgents covers builtinAgents and cloneBuiltinAgents.
+func TestCovBuiltinAgents(t *testing.T) {
+	t.Parallel()
+	// This exercises the cached path (sync.Once already fired by prior tests
+	// or by this call).
+	agents, err := builtinAgents()
+	if err != nil {
+		t.Fatalf("builtinAgents() error: %v", err)
+	}
+	if len(agents) == 0 {
+		t.Fatal("expected at least one builtin agent")
+	}
+	doctor, ok := agents["doctor"]
+	if !ok || len(doctor.Tools) == 0 || len(doctor.Skills) == 0 {
+		t.Fatalf("builtin doctor lacks mutable tools/skills fixture: %+v", doctor)
+	}
+	explorer, ok := agents["explorer"]
+	if !ok || len(explorer.Tasks) == 0 {
+		t.Fatalf("builtin explorer lacks mutable tasks fixture: %+v", explorer)
+	}
+	wantDoctorTool := doctor.Tools[0]
+	wantDoctorSkill := doctor.Skills[0]
+	wantExplorerTask := explorer.Tasks[0]
+	doctor.Tools[0] = "mutated-api-tool"
+	doctor.Skills[0] = "mutated-api-skill"
+	explorer.Tasks[0].Title = "mutated-api-task"
+	agents["doctor"] = doctor
+	agents["explorer"] = explorer
+
+	// Mutating the returned map and nested slices must not change the cached
+	// values returned by the API on its next call.
+	var cachedName string
+	for name := range agents {
+		cachedName = name
+		break
+	}
+	delete(agents, cachedName)
+	agents2, err := builtinAgents()
+	if err != nil {
+		t.Fatalf("second builtinAgents() error: %v", err)
+	}
+	if _, ok := agents2[cachedName]; !ok {
+		t.Fatalf("deleting %q from one result mutated the builtin cache", cachedName)
+	}
+	doctor2 := agents2["doctor"]
+	explorer2 := agents2["explorer"]
+	if doctor2.Tools[0] != wantDoctorTool || doctor2.Skills[0] != wantDoctorSkill || explorer2.Tasks[0] != wantExplorerTask {
+		t.Fatalf("builtinAgents returned cache-aliased nested values: doctor=%+v explorer task=%+v", doctor2, explorer2.Tasks[0])
+	}
+
+	// cloneBuiltinAgents must also copy every mutable slice in an Agent value.
+	source := map[string]plugin.Agent{
+		"worker": {
+			Name:   "worker",
+			Tools:  []string{"read_file", "exec_command"},
+			Skills: []string{"review", "testing"},
+			Tasks:  []taskpkg.TaskTemplate{{Title: "inspect", Prompt: "inspect code"}, {Title: "verify", Prompt: "run tests"}},
+		},
+	}
+	cloned := cloneBuiltinAgents(source)
+	worker := cloned["worker"]
+	worker.Tools[0] = "mutated-tool"
+	worker.Skills[0] = "mutated-skill"
+	worker.Tasks[0].Title = "mutated-task"
+	cloned["worker"] = worker
+	delete(cloned, "worker")
+	original := source["worker"]
+	if original.Tools[0] != "read_file" || original.Skills[0] != "review" || original.Tasks[0].Title != "inspect" {
+		t.Fatalf("clone shares mutable agent storage with source: source=%+v", original)
+	}
+	if _, ok := source["worker"]; !ok {
+		t.Fatal("deleting from clone changed source map")
 	}
 }

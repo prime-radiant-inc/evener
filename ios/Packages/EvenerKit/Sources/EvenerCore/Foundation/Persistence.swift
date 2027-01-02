@@ -26,6 +26,48 @@ public protocol Persistence: Sendable {
     func remove(forKey key: String) throws
 }
 
+/// One writer per open draft. Typing can replace a queued snapshot, but a
+/// write already in progress must finish before the next write or removal.
+@MainActor
+final class DraftWriter {
+    private let queue = DispatchQueue(label: "evener.draft", qos: .userInitiated)
+    private nonisolated let succeeded = Mutex(false)
+    private var pending: (item: DispatchWorkItem, completion: (Bool) -> Void)?
+    private var idleActions: [() -> Void] = []
+
+    func enqueue(_ write: @escaping @Sendable () throws -> Void, completion: @escaping (Bool) -> Void) {
+        pending?.item.cancel()
+        let item = DispatchWorkItem { @Sendable [self] in
+            let saved = (try? write()) != nil
+            succeeded.withLock { $0 = saved }
+        }
+        pending = (item, completion)
+        item.notify(queue: .main) { [weak self, weak item] in
+            guard let self, let item, pending?.item === item else { return }
+            flush()
+        }
+        queue.async(execute: item)
+    }
+
+    /// A replacement snapshot takes over responsibility for the same draft.
+    func whenIdle(_ action: @escaping () -> Void) {
+        guard pending != nil else { action(); return }
+        idleActions.append(action)
+    }
+
+    /// At a handoff the main actor needs both the durable record and the
+    /// outcome, even when the completion hasn't run on the main queue yet.
+    func flush() {
+        guard let pending else { return }
+        pending.item.wait()
+        self.pending = nil
+        pending.completion(succeeded.withLock { $0 })
+        let actions = idleActions
+        idleActions.removeAll()
+        for action in actions { action() }
+    }
+}
+
 /// Records as files in one directory, created on first save.
 ///
 /// Each record is one file named by the SHA-256 of its key, so any key is a

@@ -290,7 +290,16 @@ func TestTranscriptCatchupInstalled(t *testing.T) {
 		}
 		contents[schema.SessionTranscriptPath(dir, id)] = f.idle(dir, id, meta)
 	}
-	f.journal(a, ids[0], transcriptFamilyDelegateFixture{DelegateID: "worker", ChildID: ids[3]})
+	childLog := schema.SessionAPILogPath(b, ids[3])
+	if err := os.Remove(childLog); err != nil {
+		t.Fatal(err)
+	}
+	missing := identifier.MustNewSessionID()
+	events := transcriptFamilyCreations(ids[0],
+		transcriptFamilyDelegateFixture{DelegateID: "worker", ChildID: ids[3]},
+		transcriptFamilyDelegateFixture{DelegateID: "failed", ParentDelegateID: "worker", ChildID: missing},
+	)
+	f.journalEvents(a, ids[0], transcriptFamilyFailedStart(events))
 	f.longJournal(b, identifier.MustNewSessionID(), identifier.MustNewSessionID())
 	hubRoot := testfs.CanonicalTempDir(t)
 	web := f.webAt(hubRoot)
@@ -364,7 +373,14 @@ func TestTranscriptCatchupInstalled(t *testing.T) {
 	pass(1, 2, 4)
 	admit()
 	admit = nil
+	lock := web.lockForSession(missing)
+	lock.Lock()
+	pass(1, 2, 4)
+	lock.Unlock()
 	pass(0, 1, 2, 3, 4)
+	if _, err := os.Lstat(childLog); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected delegate API log: %v", err)
+	}
 	worker.close()
 	worker = transcriptCatchup{}
 	batch, err := worker.step(t.Context(), web)
@@ -373,6 +389,7 @@ func TestTranscriptCatchupInstalled(t *testing.T) {
 	}
 	t.Run("missing metadata lock", testTranscriptCatchupMissingMetadataLock)
 	t.Run("oversized record", testTranscriptCatchupOversizedRecord)
+	t.Run("growing journal", func(t *testing.T) { checkTranscriptFamilyDuringAppend(t, true) })
 	t.Run("retained family", func(t *testing.T) { checkTranscriptFamilyAfterDeletion(t, true) })
 	t.Run("timer", func(t *testing.T) { synctest.Test(t, testTranscriptCatchupTimer) })
 	t.Run("sidecars", func(t *testing.T) { testTranscriptCatchupSidecars(t, false) })

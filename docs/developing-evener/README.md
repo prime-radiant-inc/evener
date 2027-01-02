@@ -156,7 +156,9 @@ Swift by adding a row to `StringEnums` in `internal/appwiregen/enums.go`: the
 TypeScript generator emits its values as a runtime catalog and types every
 field of that Go type by the derived union, and the Swift generator
 (`internal/appwireswift`) emits an open enum. A Go string type that is a field
-type and has typed constants becomes a Swift open enum without a row. Client limits that mirror a Go constant are pinned by a test
+type and has typed constants becomes a Swift open enum without a row, and the
+JSON description (`internal/appwireschema`) lists those constants as its known
+values. Client limits that mirror a Go constant are pinned by a test
 that reads the Go source (`appwire-client/typescript/wireLimits.test.ts`)
 instead of being generated.
 

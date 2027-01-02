@@ -224,6 +224,38 @@ func TestGoalPersist_RestorePreservesStallIntervention(t *testing.T) {
 	}
 }
 
+// TestGoalRestoreOnlyActive pins /par #2: RestoreSessionFromMeta reloads only an
+// active goal. A complete/blocked goal is dropped — re-restoring it would re-emit
+// its terminal report (the once-gate resets on load) and leave a stale chip.
+func TestGoalRestoreOnlyActive(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	metaFor := func(status string) schema.SessionMeta {
+		return goalRestoreMeta("resume-goal", "finish the migration", status, now)
+	}
+
+	for _, status := range []string{string(goal.StatusComplete), string(goal.StatusBlocked)} {
+		sess, err := restoreGoalMetaSession(t, metaFor(status))
+		if err != nil {
+			t.Fatalf("RestoreSessionFromMeta(%s): %v", status, err)
+		}
+		if _, ok := sess.getOrCreateGoalStore().Snapshot(); ok {
+			t.Fatalf("a %s goal must not be restored (/par #2)", status)
+		}
+		sess.Close()
+	}
+
+	sess, err := restoreGoalMetaSession(t, metaFor(string(goal.StatusActive)))
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMeta(active): %v", err)
+	}
+	defer sess.Close()
+	snap, ok := sess.getOrCreateGoalStore().Snapshot()
+	if !ok || snap.Status != goal.StatusActive || snap.Objective != "finish the migration" {
+		t.Fatalf("active goal must be restored, got %+v ok=%v", snap, ok)
+	}
+}
+
 // TestGoalPersist_ConfirmedChangeSurvivesCrash loads the session a second time
 // from what is on disk when the change returns, without closing the first one:
 // a killed daemon gets no later chance to save.
@@ -269,9 +301,7 @@ func TestGoalPersist_ConfirmedChangeSurvivesCrash(t *testing.T) {
 			if err != nil {
 				t.Fatalf("LoadSessionMeta: %v", err)
 			}
-			c := llm.NewClient()
-			c.Register(&fakeAdapter{name: "openai"})
-			restored, err := RestoreSessionFromMeta(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), meta, t.TempDir())
+			restored, err := restoreGoalMetaSession(t, meta)
 			if err != nil {
 				t.Fatalf("RestoreSessionFromMeta: %v", err)
 			}
@@ -358,12 +388,7 @@ func TestGoalPersist_FailedSaveWarns(t *testing.T) {
 func newStateGoalSession(t *testing.T) (*Session, string, func()) {
 	t.Helper()
 	stateDir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{StateDir: stateDir})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	sess := newGoalTestSession(t, SessionConfig{StateDir: stateDir})
 	stop := drainEvents(sess)
 	return sess, stateDir, func() { sess.Close(); stop() }
 }
@@ -442,58 +467,10 @@ func TestGoalRootShutdownLeavesGoalActive(t *testing.T) {
 
 	// Simulate the daemon root context shutting down: rootCtx is canceled and the
 	// turn surfaces the resulting context.Canceled.
-	rootCtx, cancel := context.WithCancel(context.Background())
-	cancel()
-	turnCtx := WithQueuedInputDrainOnInterrupt(context.Background(), rootCtx)
-	sess.terminateGoalOnError(turnCtx, context.Canceled)
+	sess.terminateGoalOnError(goalRootShutdownTurn(), context.Canceled)
 
 	snap, ok := sess.getOrCreateGoalStore().Snapshot()
 	if !ok || snap.Status != goal.StatusActive {
 		t.Fatalf("on root shutdown the goal must stay active, got %+v ok=%v", snap, ok)
-	}
-}
-
-// TestGoalRestoreOnlyActive pins /par #2: RestoreSessionFromMeta reloads only an
-// active goal. A complete/blocked goal is dropped — re-restoring it would re-emit
-// its terminal report (the once-gate resets on load) and leave a stale chip.
-func TestGoalRestoreOnlyActive(t *testing.T) {
-	t.Parallel()
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-	now := time.Now()
-	metaFor := func(status string) schema.SessionMeta {
-		return schema.SessionMeta{
-			ID:        "resume-goal",
-			ProfileID: "openai",
-			Model:     "gpt-5.2",
-			Config:    (SessionConfig{}).toSnapshot(),
-			Goal: &schema.GoalSnapshot{
-				Objective: "finish the migration",
-				Status:    status,
-				CreatedAt: now,
-				UpdatedAt: now,
-			},
-		}
-	}
-
-	for _, status := range []string{string(goal.StatusComplete), string(goal.StatusBlocked)} {
-		sess, err := RestoreSessionFromMeta(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), metaFor(status), t.TempDir())
-		if err != nil {
-			t.Fatalf("RestoreSessionFromMeta(%s): %v", status, err)
-		}
-		if _, ok := sess.getOrCreateGoalStore().Snapshot(); ok {
-			t.Fatalf("a %s goal must not be restored (/par #2)", status)
-		}
-		sess.Close()
-	}
-
-	sess, err := RestoreSessionFromMeta(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), metaFor(string(goal.StatusActive)), t.TempDir())
-	if err != nil {
-		t.Fatalf("RestoreSessionFromMeta(active): %v", err)
-	}
-	defer sess.Close()
-	snap, ok := sess.getOrCreateGoalStore().Snapshot()
-	if !ok || snap.Status != goal.StatusActive || snap.Objective != "finish the migration" {
-		t.Fatalf("active goal must be restored, got %+v ok=%v", snap, ok)
 	}
 }

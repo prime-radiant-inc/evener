@@ -259,9 +259,11 @@ func (r *registry) addStruct(t reflect.Type) string {
 	if handwrittenSwiftNames[name] {
 		panic(fmt.Sprintf("appwireswift: %s would generate %s, which AppWireTypes declares by hand", appwiregen.TypeIdentity(t), name))
 	}
-	if handwrittenTypes[t] {
-		// The Swift type is written by hand, but the types its fields use
-		// are still generated.
+	if appwiregen.ValueDependentJSON[t] {
+		// The Swift type is written by hand under
+		// Sources/AppWireTypes/Handwritten. No type is emitted for it, but
+		// the types its fields use are, and the conformance corpus covers it
+		// with valid values.
 		r.byType[t] = name
 		r.fieldsOf(t)
 		return name
@@ -447,7 +449,7 @@ func (r *registry) fieldsOf(t reflect.Type) []fieldModel {
 	used := map[string]bool{}
 	var out []fieldModel
 	overrides := fieldOverrides[t]
-	for _, jf := range jsonFieldsWithExtras(t) {
+	for _, jf := range appwiregen.JSONFieldsWithExtras(t) {
 		if appwiregen.HasTagOption(jf.Opts, "string") {
 			panic(fmt.Sprintf("appwireswift: %s.%s uses the ,string tag option, which no Swift rule here models", appwiregen.TypeIdentity(t), jf.Field.Name))
 		}
@@ -484,6 +486,10 @@ func (r *registry) fieldsOf(t reflect.Type) []fieldModel {
 		case omitzero:
 			field.omit = omitZero
 		case omitempty && field.typ.kind != kindStruct && field.typ.kind != kindTime:
+			field.omit = omitEmpty
+		}
+		if appwiregen.OmittedOnlyWhenNil[t][jf.Name] {
+			field.optional = true
 			field.omit = omitEmpty
 		}
 		if override, ok := overrides[jf.Name]; ok {

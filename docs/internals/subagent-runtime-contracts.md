@@ -248,7 +248,7 @@ chooses before sandbox setup, worktree creation, and child startup.
    alone can still allow this explicit choice.
 3. With no explicit fallback, inherit the current profile.
 
-For a role preference, `resolvePluginAgentRef` passes a slash reference
+For a role preference, [model selection](../../agent/internal/model/selection.go) passes a slash reference
 with a known instance prefix to the session resolver. A slash can also
 belong to a model ID the current instance serves. See
 [profile resolution](../../agent/provider/profile.go) before assuming
@@ -309,10 +309,10 @@ for inheritance), plus `ResolvedProfileID` and `ResolvedModel`.
 target. Editing a role file does not rerun preference selection or
 replace the frozen prompt, preloads, tool ceiling, or task templates.
 
-Run the [selection tests](../../agent/subagent_model_selection_test.go)
+Run the [selection tests](../../agent/subagent_model_wire_test.go)
 for precedence, cross-instance resolution, upstream namespaces,
 listing failures, and exact membership. Keep the Kimi regression
-in [`TestSpawnAgent_PluginModelAvailability`](../../agent/plugin_agents_integration_test.go)
+in [`TestSpawnAgent_PluginModelAvailability`](../../agent/plugin_integration_test.go)
 when changing how the child receives the selected model.
 
 ## Lifecycle hooks (Claude-compatible subset)

@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/santhosh-tekuri/jsonschema/v5"
 )
 
 func editParamsForExplain() map[string]any {
@@ -887,4 +889,474 @@ func TestAsStringSlice(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Issue #4099: objectCandidateSatisfies judges a nested property through
+// candidateMatchesSchema, whose scalar path read only a schema's own keywords.
+// A property defined through a combining applicator (anyOf/oneOf/allOf/not/...)
+// was therefore reported as satisfied whatever the scalar value, so an object
+// candidate could be reported as satisfying a schema it does not. The walk
+// cannot evaluate an applicator for a scalar, so it refuses rather than
+// asserts, and the candidate declines.
+func TestObjectCandidateSatisfies_NestedScalarApplicator(t *testing.T) {
+	t.Parallel()
+	str := map[string]any{"type": "string"}
+	num := map[string]any{"type": "integer"}
+	// A nested object property the recursive check CAN evaluate: the fix must
+	// not turn this into a blanket refusal of anything with a nested shape.
+	nested := map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"x": num},
+	}
+	for _, tc := range []struct {
+		name  string
+		value any
+		prop  map[string]any
+		want  bool
+	}{
+		// Refused: an applicator the scalar path does not evaluate. The branch
+		// case is refused too: evaluating the branches would assert, and the
+		// package's direction is to refuse when unsure.
+		{"anyOf no branch matches", "x", map[string]any{"anyOf": []any{num}}, false},
+		{"anyOf a branch matches", 1, map[string]any{"anyOf": []any{num}}, false},
+		{"oneOf", "x", map[string]any{"oneOf": []any{num}}, false},
+		{"allOf", 5, map[string]any{"allOf": []any{str}}, false},
+		{"not", "x", map[string]any{"not": str}, false},
+		{"$ref", "x", map[string]any{"$ref": "#/defs/x"}, false},
+		{"pattern", "zzz", map[string]any{"pattern": "^a"}, false},
+		// Unchanged: a schema speaking only its own keywords is still judged.
+		{"own keyword matches", 1, num, true},
+		{"own keyword rejects", "x", num, false},
+		{"own numeric bound accepts", 7, map[string]any{"minimum": 5}, true},
+		{"own numeric bound rejects", 1, map[string]any{"minimum": 5}, false},
+		{"own const rejects a scalar", 1, map[string]any{"const": 2}, false},
+		{"own type rejects a scalar", "x", map[string]any{"type": "object"}, false},
+		// The own-keyword check must run before the container dispatch: the
+		// object walk does not read the candidate's own const.
+		{"own const rejects an object candidate", map[string]any{"x": 2}, map[string]any{"const": map[string]any{"x": 1}}, false},
+		// Unchanged: a container value keeps its recursive check.
+		{"nested object satisfies", map[string]any{"x": 1}, nested, true},
+		{"nested object rejects", map[string]any{"x": "no"}, nested, false},
+		{"object value with anyOf declines", map[string]any{}, map[string]any{"anyOf": []any{num}}, false},
+		{"array value with anyOf declines", []any{}, map[string]any{"anyOf": []any{num}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			schema := map[string]any{"properties": map[string]any{"a": tc.prop}}
+			got := objectCandidateSatisfies(map[string]any{"a": tc.value}, schema)
+			if got != tc.want {
+				t.Fatalf("objectCandidateSatisfies(a=%v) against %v = %v, want %v", tc.value, tc.prop, got, tc.want)
+			}
+		})
+	}
+}
+
+// taskListParams mirrors DefTaskList's parameters (this package must stay
+// dependency-free of agent/internal/tool, so the fixture is hand-built rather
+// than calling the real Def* function). tasks is the append-branch array,
+// updates the update-branch array; the real schema selects between them by
+// the action value in prose, not by a combinator — the handler enforces it.
+// The "For <action>:" description tags are what the branch detection keys on.
+// taskListParams is a SYNTHETIC action-enum schema shaped like the pre-rework
+// DefTaskList, kept because the branch machinery it exercises (actionTag
+// parsing, namedBranch enum membership, action-scoped arrays) still serves
+// manage_worktree and any MCP tool carrying a selector; task_list itself is
+// presence-based now and cannot produce these failures.
+func taskListParams() map[string]any {
+	return map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"action": map[string]any{
+				"type": "string",
+				"enum": []string{"view", "append", "update"},
+			},
+			"tasks": map[string]any{
+				"type":        "array",
+				"description": "For append: tasks to add. Each has a type, brief description (<10 words), a detailed prompt, and optional reasoning_effort.",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"type":             map[string]any{"type": "string", "enum": []string{"research", "implement", "verify", "fix"}},
+						"description":      map[string]any{"type": "string"},
+						"prompt":           map[string]any{"type": "string"},
+						"reasoning_effort": map[string]any{"type": "string"},
+					},
+					"required": []string{"type", "description", "prompt"},
+				},
+			},
+			"updates": map[string]any{
+				"type":        "array",
+				"description": "For update: list of {id, status} pairs with optional notes.",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"id":     map[string]any{"type": "integer"},
+						"status": map[string]any{"type": "string", "enum": []string{"open", "in_progress", "done", "cancelled"}},
+						"notes":  map[string]any{"type": "string"},
+					},
+					"required": []string{"id", "status"},
+				},
+			},
+		},
+		"required": []string{"action"},
+	}
+}
+
+// taskListUpdateArgs mirrors the exact failing call shape from live session
+// 034FsgXdyimiBvbubPlB4w (issue #626): action "update" with the update
+// entries placed in the append-branch "tasks" array. Schema validation fails
+// inside tasks[0] ("missing required type/description/prompt"), and the
+// explanation must name the branch that produced the requirement and show the
+// shape the caller's action actually uses — not the bare append-branch
+// required-list, which reads to an update caller as describing its own call.
+func taskListUpdateArgs() map[string]any {
+	return map[string]any{
+		"action": "update",
+		"tasks": []any{map[string]any{
+			"id":               float64(1),
+			"status":           "in_progress",
+			"notes":            "",
+			"reasoning_effort": "inherit",
+		}},
+	}
+}
+
+// Issue #626: a conditional sub-schema failure (tasks[0] applies to
+// action:"append") must not be presented as a plain missing-argument error.
+// The old message — missing required argument "type" in tasks[0] + the
+// append-branch required list + a top-level-only Example — sends an update
+// caller into an unrecoverable loop: following it (adding type/description/
+// prompt to tasks[0]) still fails, this time with the handler's "update
+// requires a non-empty 'updates' array", and the two errors alternate without
+// either ever stating the actual fix. The golden pins the full machine
+// contract: the branch attribution, the update-branch Example, and the
+// pointer to the array the caller's action actually takes.
+func TestExplainSchemaError_TaskListUpdateCallerGolden(t *testing.T) {
+	got := ExplainSchemaError("task_list", taskListParams(), taskListUpdateArgs(), "tasks/0", "")
+	want := "task_list: missing required argument \"type\" in tasks[0].\n" +
+		"Required arguments in tasks[0] for action \"append\": type (string), description (string), prompt (string).\n" +
+		"Example: {\"action\": \"update\", \"updates\": [{\"id\": 0, \"status\": \"...\"}]} " +
+		"Your action \"update\" takes \"updates\" (sent: tasks)."
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// The reverse misplacement (append caller sending the update array) gets the
+// mirror-image guidance: the update-branch requirement is attributed to
+// action "update", and the caller is pointed at "tasks".
+func TestExplainSchemaError_TaskListAppendCallerGolden(t *testing.T) {
+	args := map[string]any{
+		"action":  "append",
+		"updates": []any{map[string]any{"id": float64(1)}},
+	}
+	got := ExplainSchemaError("task_list", taskListParams(), args, "updates/0", "")
+	want := "task_list: missing required argument \"status\" in updates[0].\n" +
+		"Required arguments in updates[0] for action \"update\": id (integer), status (string).\n" +
+		"Example: {\"action\": \"append\", \"tasks\": [{\"description\": \"...\", \"prompt\": \"...\", \"type\": \"...\"}]} " +
+		"Your action \"append\" takes \"tasks\" (sent: updates)."
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// Issue #626 complaint 3 (round 2): a same-branch caller — correct usage,
+// append with a task missing prompt — must get the append-shaped Example,
+// not the action-only template that gives no usable branch context.
+func TestExplainSchemaError_SameBranchCallerGetsBranchExample(t *testing.T) {
+	args := map[string]any{
+		"action": "append",
+		"tasks": []any{map[string]any{
+			"type":        "implement",
+			"description": "d",
+		}},
+	}
+	got := ExplainSchemaError("task_list", taskListParams(), args, "tasks/0", "")
+	want := "task_list: missing required argument \"prompt\" in tasks[0].\n" +
+		"Required arguments in tasks[0]: type (string), description (string), prompt (string).\n" +
+		"Example: {\"action\": \"append\", \"tasks\": [{\"description\": \"...\", \"prompt\": \"...\", \"type\": \"...\"}]}"
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// Issue #626 round 2, finding 1: a present field inside the wrong branch's
+// array (a type error, not a missing field) must also carry the branch
+// attribution — the early return on the present-field path otherwise enters
+// the same unrecoverable loop one step later.
+func TestExplainSchemaError_PresentFieldInWrongBranchNamesBranch(t *testing.T) {
+	args := map[string]any{
+		"action": "update",
+		"tasks": []any{map[string]any{
+			"type":        123,
+			"description": "d",
+			"prompt":      "p",
+		}},
+	}
+	got := ExplainSchemaError("task_list", taskListParams(), args, "tasks/0/type", "type")
+	want := "task_list: argument \"tasks[0].type\" has the wrong type or value.\n" +
+		"Example: {\"action\": \"update\", \"updates\": [{\"id\": 0, \"status\": \"...\"}]} " +
+		"(this failure is in the array for action \"append\"; your action \"update\" takes \"updates\", not tasks)"
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// A constraint-keyword message on the present-field path (enum violation)
+// inside the wrong branch's array carries the branch tail too.
+func TestExplainSchemaError_ConstraintKeywordInWrongBranchGolden(t *testing.T) {
+	args := map[string]any{
+		"action": "update",
+		"tasks": []any{map[string]any{
+			"type":        "bogus",
+			"description": "d",
+			"prompt":      "p",
+		}},
+	}
+	got := ExplainSchemaError("task_list", taskListParams(), args, "tasks/0/type", "enum")
+	want := "task_list: argument \"tasks[0].type\" is not one of the allowed values: \"research\", \"implement\", \"verify\", \"fix\". Value is \"bogus\". " +
+		"(this failure is in the array for action \"append\"; your action \"update\" takes \"updates\", not tasks)"
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// A top-level tagged array supplied with the wrong type (a string instead of
+// an array) still gets the caller's own branch shape in the Example.
+func TestExplainSchemaError_TopLevelTaggedArrayWrongTypeGolden(t *testing.T) {
+	args := map[string]any{"action": "update", "tasks": "oops"}
+	got := ExplainSchemaError("task_list", taskListParams(), args, "tasks", "type")
+	want := "task_list: argument \"tasks\" has the wrong type or value.\n" +
+		"Example: {\"action\": \"update\", \"updates\": [{\"id\": 0, \"status\": \"...\"}]}"
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// Both action-scoped arrays sent: the failure still names the branch it
+// came from on both the missing-field and present-field paths (round 3
+// alignment — the two paths previously disagreed, with the present-field
+// path dropping the attribution entirely when the correct array was also
+// sent).
+func TestExplainSchemaError_BothArraysSentStillNamesBranch(t *testing.T) {
+	both := map[string]any{
+		"action":  "update",
+		"tasks":   []any{map[string]any{"id": 1, "status": "in_progress"}},
+		"updates": []any{map[string]any{"id": 2, "status": "done"}},
+	}
+	missingPath := ExplainSchemaError("task_list", taskListParams(), both, "tasks/0", "")
+	if !strings.Contains(missingPath, `for action "append"`) {
+		t.Fatalf("missing-field path dropped branch attribution when both arrays were sent: %q", missingPath)
+	}
+	// Present-field variant: type error in the wrong branch's array.
+	present := map[string]any{
+		"action":  "update",
+		"tasks":   []any{map[string]any{"type": 123, "description": "d", "prompt": "p"}},
+		"updates": []any{map[string]any{"id": 2, "status": "done"}},
+	}
+	presentPath := ExplainSchemaError("task_list", taskListParams(), present, "tasks/0/type", "type")
+	if !strings.Contains(presentPath, `array for action "append"`) {
+		t.Fatalf("present-field path dropped branch attribution when both arrays were sent: %q", presentPath)
+	}
+}
+
+// A prose "For X: ..." description whose X is not a member of the selector's
+// enum must not be treated as a branch tag (read_file's "For large files read
+// in slices: ..." style on an array-tagged property). The message falls back
+// to the generic form with no branch attribution.
+func TestExplainSchemaError_ProseTagOutsideEnumIsNotBranch(t *testing.T) {
+	params := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"action": map[string]any{"type": "string", "enum": []string{"view", "append", "update"}},
+			"slices": map[string]any{
+				"type":        "array",
+				"description": "For large files read in slices: line ranges.",
+				"items": map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"start": map[string]any{"type": "integer"}},
+					"required":   []string{"start"},
+				},
+			},
+		},
+		"required": []string{"action"},
+	}
+	args := map[string]any{"action": "view", "slices": []any{map[string]any{}}}
+	got := ExplainSchemaError("read_file", params, args, "slices/0", "")
+	// The guard this pins: the parsed tag "large files read in slices" is not
+	// in the selector's enum, so it must NOT be named as a branch. This
+	// assertion fails if the enum-membership check in namedBranch is removed
+	// (verified by experiment: disabling the guard produces branch
+	// attribution here).
+	if strings.Contains(got, "large files read in slices") {
+		t.Fatalf("prose tag outside the selector enum was treated as a branch: %q", got)
+	}
+	if strings.Contains(got, "for action") {
+		t.Fatalf("message must not attribute a branch when the tag is not an enum member: %q", got)
+	}
+	want := "read_file: missing required argument \"start\" in slices[0].\n" +
+		"Required arguments in slices[0]: start (integer).\n" +
+		"Example: {\"slices\": [{\"start\": 0}]}"
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// The branch detection runs on every explained schema error, including MCP
+// tool schemas where no action selector exists and it never fires. On such a
+// schema it must not allocate: the selector walk checks the required list
+// and enum for presence without materializing []string copies (finding #3
+// from the #626 review; round 3 extended this to the enum-membership check,
+// which now uses listContains instead of asStringSlice).
+func TestActionSelector_NoAllocationsOnSelectorlessSchema(t *testing.T) {
+	params := map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"file_path": map[string]any{"type": "string"}},
+		"required":   []string{"file_path"},
+	}
+	args := map[string]any{}
+	allocs := testing.AllocsPerRun(100, func() {
+		_, _ = actionSelector(params, args)
+	})
+	if allocs > 0 {
+		t.Fatalf("actionSelector allocated %v per run on a selector-less schema; want 0", allocs)
+	}
+}
+
+// The enum-membership check inside namedBranch must also be
+// allocation-free: a schema with a selector and a tagged property whose tag
+// is not in the enum (the guard's not-firing branch) walks the enum without
+// materializing a []string copy (round 3, finding E2).
+func TestNamedBranch_NoAllocationsWhenTagOutsideEnum(t *testing.T) {
+	params := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"action": map[string]any{"type": "string", "enum": []any{"view", "append", "update"}},
+			"slices": map[string]any{
+				"type":        "array",
+				"description": "For large files read in slices: line ranges.",
+			},
+		},
+		"required": []string{"action"},
+	}
+	args := map[string]any{}
+	// The container path must use the display form ("slices[0]", as
+	// resolveSchemaErrorContainer's formatPath renders it) — a JSON-Pointer
+	// form like "slices/0" parses as a single property name in
+	// pathRootProperty, finds no such property, and exits at the empty-tag
+	// check before the enum walk the test exists to measure.
+	allocs := testing.AllocsPerRun(100, func() {
+		_, _, _ = namedBranch(params, args, "slices[0]")
+	})
+	if allocs > 0 {
+		t.Fatalf("namedBranch allocated %v per run when the tag is outside the enum; want 0", allocs)
+	}
+}
+
+// Issue #622: constraintMessage reads the failing property's enum off the
+// container's TOP-LEVEL property. When the enum is narrowed inside an
+// anyOf/allOf branch (/anyOf/0/properties/sandbox/enum) that announces the
+// top-level list, which here literally contains the rejected value "off" —
+// the same misdirection as #621, but reached because a root anyOf/allOf keeps
+// its leaf keyword. The branch's own narrowed enum is the list that rejected
+// the value, so the message must render that.
+const branchEnumSchemaTemplate = `{
+	"type": "object",
+	"properties": {
+		"task": {"type": "string"},
+		"sandbox": {"type": "string", "enum": ["off", "read-only", "workspace-write", "restricted"]},
+		"sandbox_net": {"type": "boolean"}
+	},
+	"required": ["task"],
+	"COMBINATOR": [
+		{"required": ["sandbox", "sandbox_net"],
+		 "properties": {"sandbox": {"enum": ["read-only", "workspace-write", "restricted"]}}}
+	]
+}`
+
+// branchEnumValidate compiles the schema, validates with the real
+// santhosh-tekuri/jsonschema library (the registry's own path), and returns the
+// decoded schema, the deepest cause's instance location and keyword location —
+// the exact values offendingField and offendingKeywordLocation hand
+// ExplainSchemaError.
+func branchEnumValidate(t *testing.T, schemaJSON string, args map[string]any) (map[string]any, string, string) {
+	t.Helper()
+	c := jsonschema.NewCompiler()
+	if err := c.AddResource("mem://branch_enum.json", strings.NewReader(schemaJSON)); err != nil {
+		t.Fatalf("add resource: %v", err)
+	}
+	schema, err := c.Compile("mem://branch_enum.json")
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	var params map[string]any
+	if err := json.Unmarshal([]byte(schemaJSON), &params); err != nil {
+		t.Fatalf("decode schema: %v", err)
+	}
+	verr := schema.Validate(args)
+	if verr == nil {
+		t.Fatalf("schema unexpectedly accepted args %v", args)
+	}
+	var ve *jsonschema.ValidationError
+	if !errors.As(verr, &ve) {
+		t.Fatalf("not a validation error: %v", verr)
+	}
+	for len(ve.Causes) > 0 {
+		ve = ve.Causes[0]
+	}
+	return params, strings.Trim(ve.InstanceLocation, "/"), ve.KeywordLocation
+}
+
+// A branch-narrowed enum under a root anyOf/allOf must render the branch's own
+// allowed-values list, never the top-level list that contains the rejected
+// value (issue #622).
+func TestExplainSchemaError_BranchEnumReadsBranchSchema(t *testing.T) {
+	t.Parallel()
+	args := map[string]any{"task": "ping", "sandbox": "off", "sandbox_net": true}
+	for _, comb := range []string{"anyOf", "allOf"} {
+		t.Run(comb, func(t *testing.T) {
+			schemaJSON := strings.Replace(branchEnumSchemaTemplate, "COMBINATOR", comb, 1)
+			params, field, loc := branchEnumValidate(t, schemaJSON, args)
+			if field != "sandbox" {
+				t.Fatalf("offendingField = %q, want %q", field, "sandbox")
+			}
+			if loc != "/"+comb+"/0/properties/sandbox/enum" {
+				t.Fatalf("offendingKeywordLocation = %q, want the branch-level sandbox enum", loc)
+			}
+			msg := ExplainSchemaError("delegate", params, args, field, loc)
+			notMsg(t, msg, `"off", "read-only"`, "branch-level enum rendered the top-level sandbox enum that lists the rejected value")
+			wantMsg(t, msg, `is not one of the allowed values: "read-only", "workspace-write", "restricted"`, "message must render the branch's narrowed sandbox enum")
+		})
+	}
+}
+
+// A branch-narrowed `required` list is resolved from the branch's own schema,
+// so the missing-property message names the branch's property. The example
+// must not then be built from the container's top-level property — that shape
+// need not satisfy the branch, so copying it and re-sending still fails the
+// same arm (issue #622 review).
+const branchRequiredSchema = `{
+	"type": "object",
+	"properties": {"opts": {"type": "object", "properties": {"a": {"type": "string"}}}},
+	"required": ["opts"],
+	"allOf": [
+		{"properties": {"opts": {"required": ["b"], "properties": {"b": {"type": "string"}}}}}
+	]
+}`
+
+func TestExplainSchemaError_BranchRequiredOmitsUncheckedExample(t *testing.T) {
+	t.Parallel()
+	args := map[string]any{"opts": map[string]any{}}
+	params, field, loc := branchEnumValidate(t, branchRequiredSchema, args)
+	if field != "opts" {
+		t.Fatalf("offendingField = %q, want %q", field, "opts")
+	}
+	if loc != "/allOf/0/properties/opts/required" {
+		t.Fatalf("offendingKeywordLocation = %q, want the branch's required list", loc)
+	}
+	msg := ExplainSchemaError("probe_tool", params, args, field, loc)
+	wantMsg(t, msg, "missing required properties: opts.b", "message must name the branch's missing property")
+	notMsg(t, msg, "Example:", "message showed a top-level example that omits the property it just named missing")
 }

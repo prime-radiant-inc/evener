@@ -32,7 +32,7 @@ const (
 const (
 	// classifiedLockCountPin is the exact number of lock fields whose rule
 	// class is recorded.
-	classifiedLockCountPin = 35
+	classifiedLockCountPin = 36
 	// unclassifiedLockCountPin is the exact number of lock fields still waiting
 	// for a rule class. The count may go down in a change that lowers this pin;
 	// it never goes up.
@@ -64,38 +64,39 @@ const (
 // removed.
 var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	// Order rules.
-	{agentPackagePath, "Session", "mu"}:                    lockOrder, // under session serializers, jm.watchNotifyMu and sub.mu; before readFilesMu, executionAnnouncements.mu and subagentManager.mu
-	{agentPackagePath, "Session", "responseSideEffectsMu"}: lockOrder, // before mu, attentionMu, delegateDeliveryMu, notesUpdateMu, metaSaveMu, executionAnnouncements.mu, controller.mu, jm.mu and subagentManager.mu
-	{agentPackagePath, "Session", "delegateDeliveryMu"}:    lockOrder, // delegateDeliveryMu > mu, attentionMu and controller.mu
-	{agentPackagePath, "Session", "metaSaveMu"}:            lockOrder, // under responseSideEffectsMu, notesUpdateMu and modelSwitchPublishMu; before mu
-	{agentPackagePath, "Session", "goalUpdateMu"}:          lockOrder, // goalUpdateMu > mu and jm.mu
-	{agentPackagePath, "Session", "notesUpdateMu"}:         lockOrder, // notesUpdateMu > mu, attentionMu, metaSaveMu, executionAnnouncements.mu and jm.mu
-	{agentPackagePath, "Session", "queueEventsMu"}:         lockOrder, // queueEventsMu > queuePersistMu and mu
-	{agentPackagePath, "Session", "queuePersistMu"}:        lockOrder, // queuePersistMu then briefly mu; never the reverse
-	{agentPackagePath, "Session", "modelSwitchPublishMu"}:  lockOrder, // before mu, attentionMu, executionAnnouncements.mu, metaSaveMu and jm.mu; never under mu
-	{agentPackagePath, "jobManager", "mu"}:                 lockOrder, // watchNotifyMu > jm.mu; controller.mu > jm.mu; never under sub.mu
-	{agentPackagePath, "jobManager", "watchNotifyMu"}:      lockOrder, // watchNotifyMu > jm.mu and > the receiving session's pendingJobNotifsMu (forwarded watches)
-	{agentPackagePath, "delegateTreeController", "mu"}:     lockOrder, // subagentManager.mu > controller.mu > jm.mu
-	{agentPackagePath, "Session", "pendingJobNotifsMu"}:    lockOrder, // jm.watchNotifyMu > pendingJobNotifsMu for forwarded watches; never under sub.mu
-	{agentPackagePath, "Session", "readFilesMu"}:           lockOrder, // fold takes this leaf for writing under attentionMu and mu
-	{agentPackagePath, "Session", "attentionMu"}:           lockOrder, // before s.mu, controller.mu and jm.mu; descendant before root on retry; non-blocking readers use TryLock
-	{agentPackagePath, "subagentManager", "mu"}:            lockOrder, // under responseSideEffectsMu and s.mu on close; before controller.mu on reconstruction
-	{agentPackagePath, "subagent", "mu"}:                   lockOrder, // sub.mu > s.mu on notification drive; retirement releases the manager mutex before taking sub.mu
+	{agentPackagePath, "Session", "mu"}:                                     lockOrder, // under session serializers, jm.watchNotifyMu and sub.mu; before readFilesMu, executionAnnouncements.mu and subagentManager.mu
+	{agentPackagePath, "Session", "responseSideEffectsMu"}:                  lockOrder, // before mu, attentionMu, delegateDeliveryMu, notesRuntime.mu, metaSaveMu, executionAnnouncements.mu, controller.mu, jm.mu and subagentManager.mu
+	{agentPackagePath, "Session", "delegateDeliveryMu"}:                     lockOrder, // delegateDeliveryMu > mu, attentionMu and controller.mu
+	{agentPackagePath, "Session", "metaSaveMu"}:                             lockOrder, // under responseSideEffectsMu, notesRuntime.mu and modelSwitchPublishMu; before mu
+	{agentPackagePath + "/internal/goal", "Runtime", "mu"}:                  lockOrder, // goalRuntime.mu > mu and jm.mu
+	{agentPackagePath + "/internal/notes", "Runtime", "mu"}:                 lockOrder, // notesRuntime.mu > mu, attentionMu, metaSaveMu, executionAnnouncements.mu and jm.mu
+	{agentPackagePath + "/internal/admission", "Runtime", "queueEventsMu"}:  lockOrder, // queueEventsMu > queuePersistMu and mu
+	{agentPackagePath + "/internal/admission", "Runtime", "queuePersistMu"}: lockOrder, // queuePersistMu then briefly mu; never the reverse
+	{agentPackagePath, "Session", "modelSwitchPublishMu"}:                   lockOrder, // before mu, attentionMu, executionAnnouncements.mu, metaSaveMu and jm.mu; never under mu
+	{agentPackagePath, "jobManager", "mu"}:                                  lockOrder, // watchNotifyMu > jm.mu; controller.mu > jm.mu; never under sub.mu
+	{agentPackagePath, "jobManager", "watchNotifyMu"}:                       lockOrder, // watchNotifyMu > jm.mu and > the receiving session's pendingJobNotifsMu (forwarded watches)
+	{agentPackagePath, "delegateTreeController", "mu"}:                      lockOrder, // subagentManager.mu > controller.mu > jm.mu
+	{agentPackagePath, "Session", "pendingJobNotifsMu"}:                     lockOrder, // jm.watchNotifyMu > pendingJobNotifsMu for forwarded watches; never under sub.mu
+	{agentPackagePath, "Session", "readFilesMu"}:                            lockOrder, // fold takes this leaf for writing under attentionMu and mu
+	{agentPackagePath, "Session", "attentionMu"}:                            lockOrder, // before s.mu, controller.mu and jm.mu; descendant before root on retry; non-blocking readers use TryLock
+	{agentPackagePath, "subagentManager", "mu"}:                             lockOrder, // under responseSideEffectsMu and s.mu on close; before controller.mu on reconstruction
+	{agentPackagePath, "subagent", "mu"}:                                    lockOrder, // sub.mu > s.mu on notification drive; retirement releases the manager mutex before taking sub.mu
 
-	{agentPackagePath + "/internal/conversation", "ExecutionAnnouncements", "mu"}: lockOrder, // leaf under mu for sampling; under attentionMu, modelSwitchPublishMu, notesUpdateMu and responseSideEffectsMu for publication
+	{agentPackagePath + "/internal/conversation", "ExecutionAnnouncements", "mu"}: lockOrder, // leaf under mu for sampling; under attentionMu, modelSwitchPublishMu, notesRuntime.mu and responseSideEffectsMu for publication
 
 	// Exclusion rules.
-	{agentPackagePath, "Session", "delegateExclusionsMu"}:   lockExclusion, // nothing takes s.mu while held
-	{agentPackagePath, "Session", "evidenceProbesMu"}:       lockExclusion, // no other lock, I/O, emit, or channel wait under it
-	{agentPackagePath, "Session", "laneEvidenceMu"}:         lockExclusion, // leaf: nothing is taken under it
-	{agentPackagePath, "Session", "childCommittedSendMu"}:   lockExclusion, // leaf: nothing is taken under it
-	{agentPackagePath, "Session", "uploadsInitMu"}:          lockExclusion, // no staging while the sweep holds it
-	{agentPackagePath, "Session", "externalSessionStartMu"}: lockExclusion, // taken outside any worker lock
-	{agentPackagePath, "Session", "codeEscalationMu"}:       lockExclusion, // at most one pending escalation card per cell
-	{agentPackagePath, "Session", "memoryMu"}:               lockExclusion, // no host I/O under it; shared through the pre-read window
-	{agentPackagePath, "Session", "turnNameRetryMu"}:        lockExclusion, // never held across notify, which takes s.mu
-	{agentPackagePath, "Session", "releaseRetryMu"}:         lockExclusion, // never held across notify, which takes s.mu
+	{agentPackagePath + "/internal/mcp", "Runtime", "exclusionsMu"}: lockExclusion, // nothing takes s.mu while held
+	{agentPackagePath + "/internal/mcp", "Runtime", "probesMu"}:     lockExclusion, // no other lock, I/O, emit, or channel wait under it
+	{agentPackagePath, "Session", "laneEvidenceMu"}:                 lockExclusion, // leaf: nothing is taken under it
+	{agentPackagePath, "Session", "childCommittedSendMu"}:           lockExclusion, // leaf: nothing is taken under it
+	{agentPackagePath, "Session", "uploadsInitMu"}:                  lockExclusion, // no staging while the sweep holds it
+	{agentPackagePath, "Session", "externalSessionStartMu"}:         lockExclusion, // taken outside any worker lock
+	{agentPackagePath + "/internal/memoryview", "Runtime", "mu"}:    lockExclusion, // no host I/O under it; shared through the pre-read window
+	{agentPackagePath, "Session", "turnNameRetryMu"}:                lockExclusion, // never held across notify, which takes s.mu
+	{agentPackagePath, "Session", "releaseRetryMu"}:                 lockExclusion, // never held across notify, which takes s.mu
 
+	{agentPackagePath + "/internal/codemode", "Runtime", "escMu"}:           lockExclusion, // leaf exclusion: at most one pending escalation card per cell
+	{agentPackagePath + "/internal/codemode", "Runtime", "mu"}:              lockExclusion, // leaf lock: never calls back into host
 	{agentPackagePath + "/internal/supervision/children", "Drain", "Mutex"}: lockExclusion, // leaf: nothing is taken under it
 
 	// Mode rules.
@@ -108,22 +109,17 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 
 	// Unclassified locks, grouped by package path and owner type.
 	// primeradiant.com/evener/agent
-	{"primeradiant.com/evener/agent", "HeadlessClientMutationStore", "mu"}: lockUnclassified,
-	{"primeradiant.com/evener/agent", "NestedToolRequest", "EscalationMu"}: lockUnclassified,
-	{"primeradiant.com/evener/agent", "RetirementController", "mu"}:        lockUnclassified,
-	{"primeradiant.com/evener/agent", "delegateAttentionCauses", "mu"}:     lockUnclassified,
-	{"primeradiant.com/evener/agent", "delegateQuietWatchHost", "mu"}:      lockUnclassified,
-	{"primeradiant.com/evener/agent", "diskWait", "mu"}:                    lockUnclassified,
-	{"primeradiant.com/evener/agent", "driveTurn", "mu"}:                   lockUnclassified,
-	{"primeradiant.com/evener/agent", "inlineDelegateState", "mu"}:         lockUnclassified,
-	{"primeradiant.com/evener/agent", "jobManager", "watchActivityMu"}:     lockUnclassified,
-	{"primeradiant.com/evener/agent", "jobManager", "watchPersistMu"}:      lockUnclassified,
-	{"primeradiant.com/evener/agent", "nestedCallScheduler", "mu"}:         lockUnclassified,
-	{"primeradiant.com/evener/agent", "owedBootstrapRestore", "mu"}:        lockUnclassified,
-	{"primeradiant.com/evener/agent", "sessionActivityIndexes", "Mutex"}:   lockUnclassified,
-	{"primeradiant.com/evener/agent", "sessionCodeAgentHost", "mu"}:        lockUnclassified,
-	{"primeradiant.com/evener/agent", "shellEvidenceMemo", "mu"}:           lockUnclassified,
-	{"primeradiant.com/evener/agent", "treeCounter", "freedMu"}:            lockUnclassified,
+	{agentPackagePath + "/internal/admission", "HeadlessStore", "mu"}:    lockUnclassified,
+	{"primeradiant.com/evener/agent", "RetirementController", "mu"}:      lockUnclassified,
+	{"primeradiant.com/evener/agent", "delegateQuietWatchHost", "mu"}:    lockUnclassified,
+	{"primeradiant.com/evener/agent", "diskWait", "mu"}:                  lockUnclassified,
+	{"primeradiant.com/evener/agent", "driveTurn", "mu"}:                 lockUnclassified,
+	{"primeradiant.com/evener/agent", "inlineDelegateState", "mu"}:       lockUnclassified,
+	{"primeradiant.com/evener/agent", "jobManager", "watchActivityMu"}:   lockUnclassified,
+	{"primeradiant.com/evener/agent", "jobManager", "watchPersistMu"}:    lockUnclassified,
+	{"primeradiant.com/evener/agent", "owedBootstrapRestore", "mu"}:      lockUnclassified,
+	{"primeradiant.com/evener/agent", "sessionActivityIndexes", "Mutex"}: lockUnclassified,
+	{"primeradiant.com/evener/agent", "sessionCodeAgentHost", "mu"}:      lockUnclassified,
 	// primeradiant.com/evener/agent/acpdelegate
 	{"primeradiant.com/evener/agent/acpdelegate", "Controller", "closeMu"}: lockUnclassified,
 	{"primeradiant.com/evener/agent/acpdelegate", "Controller", "mu"}:      lockUnclassified,
@@ -144,27 +140,30 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	// primeradiant.com/evener/agent/internal/artifactstore
 	{"primeradiant.com/evener/agent/internal/artifactstore", "Store", "mu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/codemode
-	{"primeradiant.com/evener/agent/internal/codemode", "WorkerLease", "mu"}:           lockUnclassified,
-	{"primeradiant.com/evener/agent/internal/codemode", "WorkerPool", "mu"}:            lockUnclassified,
-	{"primeradiant.com/evener/agent/internal/codemode", "WorkspaceStore", "mu"}:        lockUnclassified,
-	{"primeradiant.com/evener/agent/internal/codemode", "pauseableTimer", "mu"}:        lockUnclassified,
-	{"primeradiant.com/evener/agent/internal/codemode", "cellRun", "hookStopReasonMu"}: lockUnclassified,
-	{"primeradiant.com/evener/agent/internal/codemode", "cellRun", "stateMu"}:          lockUnclassified,
-	{"primeradiant.com/evener/agent/internal/codemode", "workerEntry", "writeMu"}:      lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "NestedCallScheduler", "mu"}:         lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "NestedToolRequest", "EscalationMu"}: lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "WorkerLease", "mu"}:                 lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "WorkerPool", "mu"}:                  lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "WorkspaceStore", "mu"}:              lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "pauseableTimer", "mu"}:              lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "cellRun", "hookStopReasonMu"}:       lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "cellRun", "stateMu"}:                lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/codemode", "workerEntry", "writeMu"}:            lockUnclassified,
 	// primeradiant.com/evener/agent/internal/contextmgr
 	{"primeradiant.com/evener/agent/internal/contextmgr", "Manager", "mu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/delegatestore
 	{"primeradiant.com/evener/agent/internal/delegatestore", "Store", "mu"}: lockUnclassified,
+	// primeradiant.com/evener/agent/internal/delivery
+	{"primeradiant.com/evener/agent/internal/delivery", "DelegateAttentionCauses", "mu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/foldcache
 	{"primeradiant.com/evener/agent/internal/foldcache", "Cache", "mu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/goal
 	{"primeradiant.com/evener/agent/internal/goal", "Store", "mu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/jobstore
+	{"primeradiant.com/evener/agent/internal/jobstore", "LiveFold", "mu"}:      lockUnclassified,
 	{"primeradiant.com/evener/agent/internal/jobstore", "OutputStore", "mu"}:   lockUnclassified,
 	{"primeradiant.com/evener/agent/internal/jobstore", "Store", "mu"}:         lockUnclassified,
 	{"primeradiant.com/evener/agent/internal/jobstore", "journalWriter", "mu"}: lockUnclassified,
-	// primeradiant.com/evener/agent/internal/jobview
-	{"primeradiant.com/evener/agent/internal/jobview", "LiveFold", "mu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/mcp
 	{"primeradiant.com/evener/agent/internal/mcp", "authRefusalObserver", "mu"}: lockUnclassified,
 	{"primeradiant.com/evener/agent/internal/mcp", "conn", "mu"}:                lockUnclassified,
@@ -177,7 +176,10 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	// primeradiant.com/evener/agent/internal/singlecall
 	{"primeradiant.com/evener/agent/internal/singlecall", "auxState", "mu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/supervision
-	{"primeradiant.com/evener/agent/internal/supervision", "JobStatusPolls", "mu"}: lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/supervision", "JobStatusPolls", "mu"}:   lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/supervision", "TreeCounter", "freedMu"}: lockUnclassified,
+	// primeradiant.com/evener/agent/internal/supervision/delegatetree
+	{"primeradiant.com/evener/agent/internal/supervision/delegatetree", "ShellEvidenceMemo", "mu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/supervision/job
 	{"primeradiant.com/evener/agent/internal/supervision/job", "ShellReceipt", "mu"}:     lockUnclassified,
 	{"primeradiant.com/evener/agent/internal/supervision/job", "StartOnlyContext", "mu"}: lockUnclassified,

@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/bucketref"
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
@@ -25,7 +26,7 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
-func detailedStatusMCPServers(s *Session) []mcpconfig.ServerInfo { return s.mcpMgr.Servers() }
+func detailedStatusMCPServers(s *Session) []mcpconfig.ServerInfo { return s.mcp.ServerInfos() }
 
 // ToolInfo describes a registered tool and its source.
 type ToolInfo struct {
@@ -240,7 +241,7 @@ type DetailedStatus struct {
 }
 
 func (s *Session) mcpServerInfos() []mcpconfig.ServerInfo {
-	if s.mcpMgr == nil {
+	if !s.mcp.HasManager() {
 		return nil
 	}
 	return detailedStatusMCPServers(s)
@@ -275,7 +276,7 @@ func (s *Session) availableToolNamesLocked() map[string]bool {
 	}
 	resultTool := s.resultToolName()
 	for name := range s.reg.RegisteredNames() {
-		if !isCodeForbiddenTool(name, resultTool) {
+		if !codemode.IsForbiddenTool(name, resultTool) {
 			available[name] = true
 		}
 	}
@@ -320,13 +321,13 @@ func (s *Session) registeredToolInfos(servers []mcpconfig.ServerInfo) []ToolInfo
 // DetailedStatus builds a snapshot of the session's loaded tools, MCP servers,
 // skills, plugins, hooks, jobs, and public agent names.
 func (s *Session) DetailedStatus() DetailedStatus {
-	ds := DetailedStatus{Plugins: make([]PluginInfo, 0), Commands: make([]appwire.CommandDescriptor, 0, len(s.pluginCommands))}
+	ds := DetailedStatus{Plugins: make([]PluginInfo, 0), Commands: make([]appwire.CommandDescriptor, 0, len(s.plugins.commands))}
 	now := s.sclock().Now().UTC()
 	// Loaded winners, not a fresh filesystem scan: completion advertises exactly
 	// the inventory this session resolves when it consumes a selected name.
-	names := slices.Sorted(maps.Keys(s.pluginCommands))
+	names := slices.Sorted(maps.Keys(s.plugins.commands))
 	for _, name := range names {
-		cmd := s.pluginCommands[name]
+		cmd := s.plugins.commands[name]
 		ds.Commands = append(ds.Commands, appwire.CommandDescriptor{
 			Name: cmd.Name, PluginName: cmd.PluginName, Description: cmd.Description,
 			ArgumentHint: cmd.ArgumentHint, Source: cmd.Source,
@@ -339,7 +340,7 @@ func (s *Session) DetailedStatus() DetailedStatus {
 	// Inspection retains every winner; completion uses only the user view, and
 	// only for skills this session can actually load (a session without the
 	// memory save tools does not offer the gardening-memory completion).
-	ds.SkillCatalog = s.skills.InspectionEntries()
+	ds.SkillCatalog = s.skills.Catalog().InspectionEntries()
 	for _, descriptor := range ds.SkillCatalog {
 		if descriptor.Unavailable || !descriptor.Controls.UserInvocable || !s.skillAvailableToSession(descriptor.CatalogName) {
 			continue
@@ -348,10 +349,10 @@ func (s *Session) DetailedStatus() DetailedStatus {
 		meta.Name, meta.Dir, meta.SkillFile = descriptor.CatalogName, "", ""
 		ds.Skills = append(ds.Skills, meta)
 	}
-	ds.SkillDiagnostics = append([]skill.Diagnostic(nil), s.skills.Diagnostics...)
+	ds.SkillDiagnostics = append([]skill.Diagnostic(nil), s.skills.Catalog().Diagnostics...)
 
 	// Plugins.
-	for _, p := range s.plugins {
+	for _, p := range s.plugins.loaded {
 		hookCount := 0
 		for _, hooks := range p.Hooks {
 			hookCount += len(hooks)
@@ -381,7 +382,7 @@ func (s *Session) DetailedStatus() DetailedStatus {
 	}
 	// Append recognized-but-unsupported events (declared by plugins but not
 	// fired by evener). These have Count=0 and Tier="reserved-placeholder".
-	for event := range s.unsupportedPluginHookEvents {
+	for event := range s.plugins.unsupportedHookEvents {
 		ds.HookEvents = append(ds.HookEvents, HookEventStatus{
 			Event:     event,
 			Count:     0,
@@ -412,7 +413,7 @@ func (s *Session) DetailedStatus() DetailedStatus {
 	}
 
 	// Plugin agent names (sorted).
-	for name := range s.pluginAgents {
+	for name := range s.plugins.agents {
 		ds.Agents = append(ds.Agents, name)
 	}
 	slices.Sort(ds.Agents)
@@ -440,27 +441,27 @@ func SessionOwnsDelegate(ctx context.Context, stateDir, parentSessionID, childSe
 		return false, err
 	}
 	path := schema.SessionDelegateJournalPath(stateDir, rootID)
-	result, err := historicalDelegateFoldCache.Get(ctx, path, extendHistoricalDelegateFold)
+	result, err := historicalDelegateFoldCache.Load(ctx, path, scanDelegateJournal)
 	if err != nil {
 		return false, err
 	}
 	parentDelegateID := ""
 	parentFound := parentSessionID == rootID
 	if !parentFound {
-		for delegateID, aggregate := range result.Value.state {
+		for delegateID, aggregate := range result.State {
 			if aggregate != nil && aggregate.Descriptor.OwnerSessionID == rootID && aggregate.Descriptor.ChildSessionID == parentSessionID {
 				parentDelegateID, parentFound = delegateID, true
 				break
 			}
 		}
 	}
-	for _, aggregate := range result.Value.state {
+	for _, aggregate := range result.State {
 		if parentFound && aggregate != nil && aggregate.Descriptor.OwnerSessionID == rootID &&
 			aggregate.Descriptor.ChildSessionID == childSessionID && aggregate.Descriptor.ParentDelegateID == parentDelegateID {
 			return true, nil
 		}
 	}
-	if result.Value.tornTail {
+	if result.TornTail {
 		return false, fmt.Errorf("delegate ownership journal has an incomplete trailing batch: %s", path)
 	}
 	return false, nil
@@ -485,7 +486,7 @@ func SessionOwnedDelegateIDs(ctx context.Context, stateDir, sessionID string) ([
 		return nil, err
 	}
 	path := schema.SessionDelegateJournalPath(stateDir, rootID)
-	result, err := historicalDelegateFoldCache.Get(ctx, path, extendHistoricalDelegateFold)
+	result, err := historicalDelegateFoldCache.Load(ctx, path, scanDelegateJournal)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -496,8 +497,8 @@ func SessionOwnedDelegateIDs(ctx context.Context, stateDir, sessionID string) ([
 	// A killed daemon may leave an incomplete trailing batch; it is not replayed.
 	// Only rows the root owns count, so a row outside that ownership, and any
 	// row whose parentage runs through one, is in no session's subtree here.
-	rootOwned := make(delegatestore.State, len(result.Value.state))
-	for delegateID, aggregate := range result.Value.state {
+	rootOwned := make(delegatestore.State, len(result.State))
+	for delegateID, aggregate := range result.State {
 		if aggregate != nil && aggregate.Descriptor.OwnerSessionID == rootID {
 			rootOwned[delegateID] = aggregate
 		}

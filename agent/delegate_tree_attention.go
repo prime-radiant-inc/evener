@@ -432,7 +432,7 @@ func (c *delegateTreeController) appendAttentionResolvedLocked(delegateID string
 		return err
 	}
 	if !keepCauses {
-		c.attentionCauses.forget(ordered...)
+		c.attentionCauses.Forget(ordered...)
 	}
 	c.clearTransientAttentionIfResolvedLocked(delegateID)
 	return nil

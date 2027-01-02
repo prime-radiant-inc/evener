@@ -3,13 +3,13 @@
 package execenv
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
-
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/internal/testfs"
 )
@@ -99,9 +99,7 @@ func TestFdUnlinkedInconclusiveOnUnsearchableAncestor(t *testing.T) {
 	base := t.TempDir()
 	ancestor := filepath.Join(base, "ancestor")
 	captured := filepath.Join(ancestor, "captured")
-	if err := os.MkdirAll(captured, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	mkdirAll(t, captured)
 	f, err := os.Open(captured)
 	if err != nil {
 		t.Fatal(err)
@@ -195,5 +193,32 @@ func TestFdUnlinkedInconclusiveOnRenameInWindow(t *testing.T) {
 	fdUnlinkedPath = func(fd int) (string, error) { return renamed, nil }
 	if !fdUnlinked(int(f.Fd())) {
 		t.Error("fdUnlinked did not report a directory as dead after it was truly removed")
+	}
+}
+
+// macOS links have their own permissions, so a link can exist and still not be
+// readable. Its location is unknown even when its target is an ordinary file.
+func TestResolveUnderRootUnreadableLink(t *testing.T) {
+	root := t.TempDir()
+	docs := filepath.Join(root, "docs")
+	if err := os.Mkdir(docs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(docs, "plan.md"), "plan")
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(docs, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Fchmodat(unix.AT_FDCWD, link, 0, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Readlink(link); err == nil {
+		t.Skip("this user can read a mode-0 symlink")
+	}
+	env := NewLocalExecutionEnvironment(root)
+	for _, path := range []string{link, filepath.Join(link, "plan.md"), filepath.Join(link, "new.md")} {
+		if got, err := env.ResolveUnderRoot(path); !errors.Is(err, ErrUnresolvedPath) {
+			t.Errorf("ResolveUnderRoot(%q) = %q, %v; want ErrUnresolvedPath", path, got, err)
+		}
 	}
 }

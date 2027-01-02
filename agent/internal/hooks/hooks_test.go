@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -13,7 +16,9 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/cappedoutput"
 	"primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/execsupport/shellquote"
 	"primeradiant.com/evener/llm"
 )
@@ -2265,4 +2270,1047 @@ func TestParseHookOutput_PermissionDecisionDeny(t *testing.T) {
 	if o.SystemMessage != "" {
 		t.Fatalf("SystemMessage = %q, want empty (reason routes to PermissionReason)", o.SystemMessage)
 	}
+}
+
+// Verify that clientAdapter implements promptHookClient at compile time.
+var _ promptHookClient = clientAdapter{}
+
+// TestClientAdapterGenerate verifies that clientAdapter.Generate delegates to
+// the wrapped client's Complete. The promptHookClient check is the package-level
+// compile-time assertion above.
+func TestClientAdapterGenerate(t *testing.T) {
+	calls := 0
+	client := llm.NewClient()
+	client.Register(&fakeProviderAdapter{
+		name: "fake",
+		completeFn: func(ctx context.Context, req llm.Request) (llm.Response, error) {
+			calls++
+			return llm.Response{
+				Message: llm.Message{
+					Role:    llm.RoleAssistant,
+					Content: []llm.ContentPart{{Kind: llm.ContentText, Text: "hello from fake"}},
+				},
+			}, nil
+		},
+	})
+	ca := clientAdapter{client}
+	resp, err := ca.Generate(context.Background(), llm.Request{
+		Model:    "any-model",
+		Provider: "fake",
+		Messages: []llm.Message{llm.User("test")},
+	})
+	if err != nil {
+		t.Fatalf("Generate error: %v", err)
+	}
+	if calls != 1 {
+		t.Errorf("expected 1 Complete call, got %d", calls)
+	}
+	if resp.Message.Text() != "hello from fake" {
+		t.Errorf("response text = %q, want %q", resp.Message.Text(), "hello from fake")
+	}
+}
+
+// fakeProviderAdapter is a minimal llm.ProviderAdapter for testing.
+type fakeProviderAdapter struct {
+	name       string
+	completeFn func(ctx context.Context, req llm.Request) (llm.Response, error)
+}
+
+func (f *fakeProviderAdapter) Name() string { return f.name }
+func (f *fakeProviderAdapter) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
+	return f.completeFn(ctx, req)
+}
+func (f *fakeProviderAdapter) Stream(ctx context.Context, req llm.Request) (llm.Stream, error) {
+	return nil, nil
+}
+
+// floodCommand is a bash fragment that writes head, then n filler bytes, then
+// tail to the stream redirect names ("" for stdout, ">&2" for stderr).
+func floodCommand(head string, n int, tail, redirect string) string {
+	return fmt.Sprintf(`printf %%s %q %[4]s; head -c %[2]d /dev/zero | tr '\0' x %[4]s; printf %%s %[3]q %[4]s`, head, n, tail, redirect)
+}
+
+// assertCappedCapture fails unless got stays within capBytes plus the
+// omission marker for a total-byte stream, and still starts with head and
+// ends with tail: the cap bounds memory without losing either end.
+func assertCappedCapture(t *testing.T, stream, got string, capBytes, total int, head, tail string) {
+	t.Helper()
+	if limit := capBytes + len(fmt.Sprintf(cappedoutput.OmissionMarker, total)); len(got) > limit {
+		t.Fatalf("%s capture = %d bytes for a %d-byte stream, want at most %d (the %d-byte cap plus the omission marker)", stream, len(got), total, limit, capBytes)
+	}
+	if !strings.HasPrefix(got, head) {
+		t.Fatalf("%s capture lost the stream's head %q; starts with %q", stream, head, got[:min(len(got), 32)])
+	}
+	if !strings.HasSuffix(got, tail) {
+		t.Fatalf("%s capture lost the stream's tail %q; ends with %q", stream, tail, got[max(0, len(got)-32):])
+	}
+}
+
+// TestCommandHookCaptureIsBoundedPerStream pins #4561: a hook that floods its
+// stdout and stderr far past the cap still runs to completion with its exit
+// code, and each stream's capture holds at most the cap, keeping the stream's
+// head and tail. The production default applies when no override is set.
+func TestCommandHookCaptureIsBoundedPerStream(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		override int
+		capBytes int
+	}{
+		{name: "override", override: 4096, capBytes: 4096},
+		{name: "production default", capBytes: maxHookOutputBytes},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			filler := 2*tc.capBytes + 1
+			command := floodCommand("OUT-HEAD", filler, "OUT-TAIL", "") + "; " +
+				floodCommand("ERR-HEAD", filler, "ERR-TAIL", ">&2") + "; exit 3"
+			runtime := newSystemCommandHookRuntime()
+			runtime.outputCapBytes = tc.override
+
+			hr, err := executeCommandHook(context.Background(),
+				plugin.RegisteredHook{Type: "command", Command: command, Timeout: 30},
+				Input{CWD: t.TempDir(), HookEventName: string(plugin.HookPostToolUse)}, runtime)
+			if err != nil {
+				t.Fatalf("flooding hook returned an infrastructure error: %v", err)
+			}
+			if hr.ExitCode != 3 {
+				t.Fatalf("ExitCode = %d, want the hook's own exit 3", hr.ExitCode)
+			}
+			total := len("OUT-HEAD") + filler + len("OUT-TAIL")
+			assertCappedCapture(t, "stdout", hr.Stdout, tc.capBytes, total, "OUT-HEAD", "OUT-TAIL")
+			assertCappedCapture(t, "stderr", hr.Stderr, tc.capBytes, total, "ERR-HEAD", "ERR-TAIL")
+		})
+	}
+}
+
+// TestPreToolUseExit2StillBlocksWhenItsStderrOverflowsTheCap pins that the cap
+// never changes a hook's decision: a PreToolUse hook exiting 2 blocks the tool
+// on its exit code, and its capped stderr still carries the reason's opening.
+func TestPreToolUseExit2StillBlocksWhenItsStderrOverflowsTheCap(t *testing.T) {
+	t.Parallel()
+	const capBytes = 4096
+	runtime := newSystemCommandHookRuntime()
+	runtime.outputCapBytes = capBytes
+	runner := newRunner(nil, "")
+	runner.commandHookRuntime = runtime
+	runner.Add(plugin.HookPreToolUse, plugin.RegisteredHook{
+		Matcher: "*", Type: "command", Timeout: 30,
+		Command: floodCommand("REASON-HEAD", 1<<20, "REASON-TAIL", ">&2") + "; exit 2",
+	})
+
+	r := runner.RunPreToolUse(context.Background(), Input{CWD: t.TempDir(), HookEventName: "PreToolUse", ToolName: "Bash"})
+	if !r.Denied {
+		t.Fatal("an exit-2 PreToolUse hook must block even when its stderr overflows the capture cap")
+	}
+	total := len("REASON-HEAD") + 1<<20 + len("REASON-TAIL")
+	assertCappedCapture(t, "deny reason", r.DenyMessage, capBytes, total, "REASON-HEAD", "REASON-TAIL")
+}
+
+// TestClaudeErrorName pins the StopFailure error vocabulary. Anything not
+// provable maps to "unknown": a hook matcher keys on this string, so a
+// plausible-looking wrong name is worse than an honest one.
+func TestClaudeErrorName(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		// kind is what llm.Kind reports for the fixture. Pinning it keeps the
+		// suite honest about WHY each name is expected: llm.Kind re-derives the
+		// category from the concrete error type, so a fixture that classifies
+		// differently would make the name assertion prove nothing.
+		kind llm.ErrorKind
+		want string
+	}{
+		{"nil", nil, llm.KindUnknown, "unknown"},
+		{"rate limit", llm.ErrorFromHTTPStatus("p", 429, "slow", nil, nil), llm.KindRateLimit, "rate_limit"},
+		{"overloaded 529", llm.ErrorFromHTTPStatus("p", 529, "slow", nil, nil), llm.KindUnknown, "overloaded"},
+		{"auth", llm.ErrorFromHTTPStatus("p", 401, "bad key", nil, nil), llm.KindAuthentication, "authentication_failed"},
+		{"quota", llm.ErrorFromHTTPStatus("p", 400, "quota exceeded", nil, nil), llm.KindQuotaExceeded, "billing_error"},
+		{"billing", llm.ErrorFromHTTPStatus("p", 422, "billing problem", nil, nil), llm.KindQuotaExceeded, "billing_error"},
+		{"not found", llm.ErrorFromHTTPStatus("p", 404, "no model", nil, nil), llm.KindNotFound, "model_not_found"},
+		// KindNotFound alone does not prove a missing model. An endpoint that
+		// does not speak the protocol, and a continuation anchor the provider
+		// forgot, both land here while the model exists.
+		{"unsupported endpoint", llm.NewUnsupportedEndpointError("p", "responses stream closed with no events", nil), llm.KindNotFound, "unknown"},
+		{"stale continuation anchor", llm.ErrorFromHTTPStatus("p", 404, "previous response not found", map[string]any{
+			"error": map[string]any{"code": "previous_response_not_found"},
+		}, nil), llm.KindNotFound, "unknown"},
+		{"invalid", llm.ErrorFromHTTPStatus("p", 400, "bad", nil, nil), llm.KindInvalidRequest, "invalid_request"},
+		{"server", llm.ErrorFromHTTPStatus("p", 500, "boom", nil, nil), llm.KindServer, "server_error"},
+		// A missing or unrefreshable credential rides a ConfigurationError, which
+		// is KindUnknown with no status. It is still provably an auth failure:
+		// ProviderFailureSummary reports it as one, and it is the common auth
+		// failure here (only a provider 401 arrives as KindAuthentication).
+		{"sign in required", &llm.ConfigurationError{Message: "sign in to codex", Cause: llm.ErrSignInRequired}, llm.KindUnknown, "authentication_failed"},
+		{"no credential", &llm.ConfigurationError{Message: "no credential found", Cause: llm.ErrNoCredential}, llm.KindUnknown, "authentication_failed"},
+		{"other configuration error", &llm.ConfigurationError{Message: "auth = header needs auth_header"}, llm.KindUnknown, "unknown"},
+		{"access denied without a code", llm.ErrorFromHTTPStatus("p", 403, "forbidden", nil, nil), llm.KindAccessDenied, "unknown"},
+		{"access denied oauth org", llm.ErrorFromHTTPStatus("p", 403, "org not allowed", map[string]any{
+			"error": map[string]any{"type": "oauth_org_not_allowed"},
+		}, nil), llm.KindAccessDenied, "oauth_org_not_allowed"},
+		{"context length", llm.ErrorFromHTTPStatus("p", 413, "too long", nil, nil), llm.KindContextLength, "unknown"},
+		{"timeout", llm.ErrorFromHTTPStatus("p", 408, "timed out", nil, nil), llm.KindTimeout, "unknown"},
+		{"content filter", llm.ErrorFromHTTPStatus("p", 400, "content filter policy violated", nil, nil), llm.KindContentFilter, "unknown"},
+		{"unknown", errors.New("weird"), llm.KindUnknown, "unknown"},
+		{"wrapped overloaded", &wrappedOverloadedError{llm.ErrorFromHTTPStatus("p", 529, "slow", nil, nil)}, llm.KindUnknown, "overloaded"},
+	}
+	for _, c := range cases {
+		if got := llm.Kind(c.err); got != c.kind {
+			t.Fatalf("%s: fixture classifies as %v, want %v — fix the fixture, not the mapping", c.name, got, c.kind)
+		}
+		if got := ClaudeErrorName(c.err); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// wrappedOverloadedError buries the provider error behind another error, the shape a
+// retry-group verdict takes in production. The mapping must read the provider
+// error through the chain rather than report "server_error" for status 529.
+type wrappedOverloadedError struct{ err error }
+
+func (w *wrappedOverloadedError) Error() string { return "wrapped: " + w.err.Error() }
+func (w *wrappedOverloadedError) Unwrap() error { return w.err }
+
+// The exit-code table claims a block on exit 2 for exactly the events whose
+// runner enforces one. A row that blocks must supply its runner, so the table
+// cannot claim a block nothing consumes. UserPromptSubmit and PreCompact block in
+// the Claude contract, but evener does not enforce that at their dispatch sites.
+func TestExitBehavior_BlockEntriesAreEnforced(t *testing.T) {
+	type enforcer func(*Runner, Input) bool
+	for event, blocks := range map[plugin.HookEvent]enforcer{
+		plugin.HookPreToolUse: func(r *Runner, in Input) bool { return r.RunPreToolUse(context.Background(), in).Denied },
+		plugin.HookStop:       func(r *Runner, in Input) bool { return r.RunStop(context.Background(), in).Blocked },
+		plugin.HookSubagentStop: func(r *Runner, in Input) bool {
+			return r.RunSubagentStopFor(context.Background(), in, "subagent").Blocked
+		},
+		plugin.HookPostToolBatch:      func(r *Runner, in Input) bool { return r.RunPostToolBatch(context.Background(), in).Stopped },
+		plugin.HookUserPromptSubmit:   nil,
+		plugin.HookPreCompact:         nil,
+		plugin.HookPostToolUse:        nil,
+		plugin.HookPostToolUseFailure: nil,
+		plugin.HookSessionStart:       nil,
+		plugin.HookSessionEnd:         nil,
+		plugin.HookNotification:       nil,
+		plugin.HookSubagentStart:      nil,
+		plugin.HookStopFailure:        nil,
+		plugin.HookPostCompact:        nil,
+	} {
+		t.Run(string(event), func(t *testing.T) {
+			if got := exitBehavior(event).BlockOnExit2; got != (blocks != nil) {
+				t.Fatalf("table claims a block on exit 2 = %t, runner enforces one = %t", got, blocks != nil)
+			}
+			if blocks == nil {
+				return
+			}
+			r := newRunner(nil, "")
+			r.Add(event, plugin.RegisteredHook{Matcher: "*", Type: "command", Command: "exit 2", Timeout: 5})
+			if !blocks(r, Input{CWD: t.TempDir(), HookEventName: string(event), ToolName: "Bash"}) {
+				t.Fatal("the runner did not block on exit 2")
+			}
+		})
+	}
+}
+
+// TestRunHook_CommandJSONOnlyOnExit0 verifies that command hook JSON output is
+// ignored when the process exits with code 2; only the stderr path is used.
+// Tier: claude-compatible-subset.
+func TestRunHook_CommandJSONOnlyOnExit0(t *testing.T) {
+	r := newRunner(nil, "")
+	h := plugin.RegisteredHook{
+		Type:    "command",
+		Matcher: "*",
+		Timeout: 5,
+		Command: `echo '{"continue":false,"systemMessage":"json"}'; echo "stderr-msg" >&2; exit 2`,
+	}
+	out := r.runHook(context.Background(), h, plugin.HookPreToolUse, Input{HookEventName: "PreToolUse"})
+	if !out.IsError {
+		t.Fatal("exit2 should be IsError")
+	}
+	if out.SystemMessage == "json" {
+		t.Fatal("JSON must be ignored on exit 2")
+	}
+}
+
+// TestHookRunner_PostToolUse_ExitCode2_DoesNotBlock verifies that PostToolUse
+// exit 2 produces a system message (IsError) but does NOT deny/block.
+// Tier: claude-compatible-subset.
+func TestHookRunner_PostToolUse_ExitCode2_DoesNotBlock(t *testing.T) {
+	runner := newRunner(nil, "")
+	runner.Add(plugin.HookPostToolUse, plugin.RegisteredHook{
+		Matcher: "*",
+		Type:    "command",
+		Command: `echo "post-tool-error" >&2; exit 2`,
+		Timeout: 5,
+	})
+
+	result := runner.RunPostToolUse(context.Background(), Input{
+		CWD:           "/tmp",
+		HookEventName: "PostToolUse",
+		ToolName:      "Write",
+	})
+	// PostToolUse exit 2: stderr routes to the model (IsError → ModelContext).
+	if len(result.ModelContext) == 0 {
+		t.Fatal("PostToolUse exit 2 should surface a model context message")
+	}
+	// PostToolUse exit 2: must NOT behave like a deny — RunResult has no Denied field,
+	// so the key assertion is that the stderr content reaches the model without blocking.
+	found := false
+	for _, msg := range result.ModelContext {
+		if strings.Contains(msg, "post-tool-error") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("PostToolUse exit 2 model context = %v, want it to contain the stderr", result.ModelContext)
+	}
+}
+
+// TestHookRunner_PostToolUseFailure_ExitCode2_DoesNotBlock pins the failure
+// event's exit-2 contract: RunResult has no Denied/Blocked field at all, so
+// exit 2 can only route its stderr to the model. The action already failed;
+// a failure hook cannot block it again.
+func TestHookRunner_PostToolUseFailure_ExitCode2_DoesNotBlock(t *testing.T) {
+	runner := newRunner(nil, "")
+	runner.Add(plugin.HookPostToolUseFailure, plugin.RegisteredHook{
+		Matcher: "*",
+		Type:    "command",
+		Command: `echo "post-failure-error" >&2; exit 2`,
+		Timeout: 5,
+	})
+
+	result := runner.RunPostToolUseFailure(context.Background(), Input{
+		CWD:           "/tmp",
+		HookEventName: "PostToolUseFailure",
+		ToolName:      "Bash",
+	})
+	if exitBehavior(plugin.HookPostToolUseFailure).BlockOnExit2 {
+		t.Fatal("PostToolUseFailure must never claim block-on-exit-2")
+	}
+	if len(result.ModelContext) == 0 {
+		t.Fatal("PostToolUseFailure exit 2 should surface the stderr to the model")
+	}
+	found := false
+	for _, msg := range result.ModelContext {
+		if strings.Contains(msg, "post-failure-error") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("PostToolUseFailure exit 2 model context = %v, want it to contain the stderr", result.ModelContext)
+	}
+	if len(result.UserMessages) != 0 {
+		t.Fatalf("PostToolUseFailure exit 2 stderr must not go to the user: %v", result.UserMessages)
+	}
+}
+
+func TestMatchTarget(t *testing.T) {
+	cases := []struct {
+		matcher string
+		target  string
+		want    bool
+		wantErr bool
+	}{
+		{"", "Bash", true, false},
+		{"*", "anything", true, false},
+		{"Bash", "Bash", true, false},
+		{"Bash", "BashOutput", false, false}, // exact mode — the headline fix
+		{"Edit|Write|MultiEdit", "Write", true, false},
+		{"Edit|Write", "Read", false, false},
+		{"memory__.*", "memory__search", true, false}, // regex (has '.')
+		{"memory", "memory__search", false, false},    // exact, no substring
+		{".*__write.*", "fs__write_file", true, false},
+		{"(", "Bash", false, true}, // invalid regex => no match + error
+	}
+	for _, c := range cases {
+		got, err := matchTarget(c.matcher, c.target)
+		if got != c.want || (err != nil) != c.wantErr {
+			t.Errorf("matchTarget(%q,%q)=%v,err=%v want %v,err=%v", c.matcher, c.target, got, err, c.want, c.wantErr)
+		}
+	}
+}
+
+func TestMatchTarget_CommaAndSpaceSeparator(t *testing.T) {
+	cases := []struct {
+		matcher, target string
+		want            bool
+	}{
+		{"Edit, Write", "Write", true},
+		{"Edit,Write", "Edit", true},
+		{"Edit, Write", "Read", false},
+		{" Edit , Write ", "Write", true},
+	}
+	for _, c := range cases {
+		got, err := matchTarget(c.matcher, c.target)
+		if err != nil {
+			t.Fatalf("matchTarget(%q,%q): %v", c.matcher, c.target, err)
+		}
+		if got != c.want {
+			t.Errorf("matchTarget(%q,%q) = %v, want %v", c.matcher, c.target, got, c.want)
+		}
+	}
+}
+
+func TestMatchTarget_HyphenatedNameIsExact(t *testing.T) {
+	if got, err := matchTarget("code-reviewer", "code-reviewer"); err != nil || !got {
+		t.Errorf("code-reviewer must match itself, got %v err %v", got, err)
+	}
+	if got, _ := matchTarget("code-reviewer", "code-reviewers"); got {
+		t.Errorf("code-reviewer must not match code-reviewers")
+	}
+}
+
+// TestInvalidMatcherHandling covers an invalid-regex matcher at dispatch and
+// load time: Notification dispatch must not emit an EventWarning that could
+// re-enter Notification dispatch, PreToolUse dispatch skips the hook silently,
+// and Validate reports each invalid matcher once with its plugin, event, and
+// matcher.
+func TestInvalidMatcherHandling(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		hooks []eventHook
+		check func(t *testing.T, r *Runner)
+	}{
+		{
+			name: "Notification dispatch does not emit a warning",
+			hooks: []eventHook{
+				namedCommandHook(plugin.HookNotification, "(", "broken-plugin", "echo should-not-run"),
+			},
+			check: func(t *testing.T, r *Runner) {
+				const bound = 50
+				depth := 0
+				r.SetEventCallbackContext(func(_ context.Context, kind events.EventKind, data events.EventData) {
+					if kind != events.EventWarning {
+						return
+					}
+					depth++
+					if depth > bound {
+						// Stop the runaway so the test process survives to report the failure.
+						return
+					}
+					r.RunNotification(context.Background(), Input{HookEventName: string(plugin.HookNotification)})
+				})
+				r.RunNotification(context.Background(), Input{HookEventName: string(plugin.HookNotification)})
+				if depth > bound {
+					t.Fatalf("invalid-matcher dispatch recursed past depth %d; MatchHooks must not emit on dispatch", bound)
+				}
+			},
+		},
+		{
+			name: "PreToolUse dispatch skips the hook without emitting",
+			hooks: []eventHook{
+				namedCommandHook(plugin.HookPreToolUse, "(", "broken-plugin", "echo should-not-run"),
+			},
+			check: func(t *testing.T, r *Runner) {
+				var emitted int
+				r.SetEventCallbackContext(func(_ context.Context, kind events.EventKind, data events.EventData) {
+					emitted++
+				})
+				for range 3 {
+					if got := r.MatchHooks(plugin.HookPreToolUse, "Bash"); len(got) != 0 {
+						t.Fatalf("invalid regex: hook must be skipped; got %d matches", len(got))
+					}
+				}
+				if emitted != 0 {
+					t.Fatalf("MatchHooks must not emit on the dispatch path; got %d events", emitted)
+				}
+			},
+		},
+		{
+			name: "Validate reports an invalid matcher once",
+			hooks: []eventHook{
+				{event: plugin.HookPreToolUse, hook: plugin.RegisteredHook{Matcher: "(", Type: "command", Command: "echo x", PluginName: "broken-plugin"}},
+				{event: plugin.HookPreToolUse, hook: plugin.RegisteredHook{Matcher: "Bash|Edit", Type: "command", Command: "echo ok", PluginName: "good-plugin"}},
+				{event: plugin.HookPreToolUse, hook: plugin.RegisteredHook{Matcher: "*", Type: "command", Command: "echo all", PluginName: "good-plugin"}},
+				{event: plugin.HookPreToolUse, hook: plugin.RegisteredHook{Matcher: "memory__.*", Type: "command", Command: "echo mcp", PluginName: "good-plugin"}},
+			},
+			check: func(t *testing.T, r *Runner) {
+				diags := r.Validate()
+				if len(diags) != 1 {
+					t.Fatalf("expected exactly 1 invalid-matcher diagnostic, got %d: %+v", len(diags), diags)
+				}
+				d := diags[0]
+				if d.PluginName != "broken-plugin" {
+					t.Errorf("PluginName = %q, want %q", d.PluginName, "broken-plugin")
+				}
+				if d.Event != string(plugin.HookPreToolUse) {
+					t.Errorf("Event = %q, want %q", d.Event, plugin.HookPreToolUse)
+				}
+				if !strings.Contains(d.Message, "broken-plugin") {
+					t.Errorf("message %q should name the plugin", d.Message)
+				}
+				if !strings.Contains(d.Message, "(") {
+					t.Errorf("message %q should name the offending matcher", d.Message)
+				}
+				if !strings.Contains(strings.ToLower(d.Message), "matcher") {
+					t.Errorf("message %q should explain the matcher is invalid", d.Message)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRunner(nil, "")
+			for _, h := range tc.hooks {
+				r.Add(h.event, h.hook)
+			}
+			tc.check(t, r)
+		})
+	}
+}
+
+// scriptedCommandRuntime answers command hooks by program name without starting
+// a process, and records every invocation it was asked to run.
+type scriptedCommandRuntime struct {
+	env     []string
+	results map[string]hookResult
+
+	mu          sync.Mutex
+	invocations []commandHookInvocation
+}
+
+func (r *scriptedCommandRuntime) Environ() []string { return r.env }
+
+func (r *scriptedCommandRuntime) Run(_ context.Context, invocation commandHookInvocation) (hookResult, error) {
+	r.mu.Lock()
+	r.invocations = append(r.invocations, invocation)
+	r.mu.Unlock()
+	result, ok := r.results[invocation.Program]
+	if !ok {
+		return hookResult{}, errors.New("no scripted result for " + invocation.Program)
+	}
+	return result, nil
+}
+
+func (r *scriptedCommandRuntime) invocationCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.invocations)
+}
+
+// scriptedExecHook is a command hook in exec form, so its Program is the
+// command name the scripted runtime keys on.
+func scriptedExecHook(matcher, program string) plugin.RegisteredHook {
+	return plugin.RegisteredHook{
+		Matcher: matcher, Type: "command", Command: program,
+		Args: []string{"--scripted"}, Timeout: 5, PluginName: "scripted-plugin",
+	}
+}
+
+func scriptedRunner(results map[string]hookResult) (*Runner, *scriptedCommandRuntime) {
+	runtime := &scriptedCommandRuntime{results: results}
+	runner := newRunner(nil, "")
+	runner.commandHookRuntime = runtime
+	return runner, runtime
+}
+
+func envEntries(t *testing.T, env []string) map[string]string {
+	t.Helper()
+	values := make(map[string]string, len(env))
+	for _, entry := range env {
+		name, value, ok := strings.Cut(entry, "=")
+		if !ok {
+			t.Fatalf("malformed environment entry %q", entry)
+		}
+		if _, duplicate := values[name]; duplicate {
+			t.Fatalf("environment names %q twice: %v", name, env)
+		}
+		values[name] = value
+	}
+	return values
+}
+
+func TestPrepareCommandHookInvocation_ExecFormPlan(t *testing.T) {
+	inherited := []string{
+		"PATH=/inherited/bin",
+		"SAFE=kept",
+		"API_KEY=must-not-leak",
+		"PRIVATE_TOKEN=must-not-leak",
+		"CLAUDE_EFFORT=parent-value",
+	}
+	hook := plugin.RegisteredHook{
+		Type: "command", Command: "/plugin/bin/check", Args: []string{"--pre", "literal"},
+		Timeout: 17, PluginDir: "/plugin",
+	}
+	input := Input{
+		SessionID: "session-1", CWD: "/session/dir", HookEventName: "PreToolUse",
+		ToolName: "write_file", ToolInput: map[string]any{"path": "a.txt"},
+		Effort: &Effort{Level: "high"},
+	}
+
+	invocation, err := prepareCommandHookInvocation(hook, input, inherited, nil)
+	if err != nil {
+		t.Fatalf("prepareCommandHookInvocation: %v", err)
+	}
+
+	if invocation.Program != "/plugin/bin/check" || !reflect.DeepEqual(invocation.Args, []string{"--pre", "literal"}) {
+		t.Fatalf("command = %q %q, want the exec form unchanged", invocation.Program, invocation.Args)
+	}
+	if invocation.Timeout != 17*time.Second {
+		t.Fatalf("Timeout = %v, want the configured 17s", invocation.Timeout)
+	}
+	if invocation.Dir != "/session/dir" {
+		t.Fatalf("Dir = %q, want the session directory", invocation.Dir)
+	}
+	var stdin Input
+	if err := json.Unmarshal(invocation.InputJSON, &stdin); err != nil {
+		t.Fatalf("stdin JSON: %v", err)
+	}
+	if !reflect.DeepEqual(stdin, input) {
+		t.Fatalf("stdin input = %#v, want %#v", stdin, input)
+	}
+
+	env := envEntries(t, invocation.Env)
+	want := map[string]string{
+		"PATH": "/inherited/bin", "SAFE": "kept",
+		"CLAUDE_PLUGIN_ROOT": "/plugin", "PLUGIN_ROOT": "/plugin",
+		"CLAUDE_PROJECT_DIR": "/session/dir", "CLAUDE_EFFORT": "high",
+	}
+	if !reflect.DeepEqual(env, want) {
+		t.Fatalf("environment = %v, want %v", env, want)
+	}
+}
+
+func TestPrepareCommandHookInvocation_NoEffortDropsTheInheritedOne(t *testing.T) {
+	invocation, err := prepareCommandHookInvocation(
+		plugin.RegisteredHook{Type: "command", Command: "check", Args: []string{"x"}},
+		Input{CWD: "/session/dir"},
+		[]string{"CLAUDE_EFFORT=parent-value"}, nil)
+	if err != nil {
+		t.Fatalf("prepareCommandHookInvocation: %v", err)
+	}
+	if _, present := envEntries(t, invocation.Env)["CLAUDE_EFFORT"]; present {
+		t.Fatalf("a session without effort inherited the parent's: %v", invocation.Env)
+	}
+}
+
+func TestPrepareCommandHookInvocation_ShellForm(t *testing.T) {
+	for _, shell := range []string{"", "bash"} {
+		invocation, err := prepareCommandHookInvocation(
+			plugin.RegisteredHook{Type: "command", Command: "echo hi", Shell: shell}, Input{}, nil, nil)
+		if err != nil {
+			t.Fatalf("shell %q: %v", shell, err)
+		}
+		if invocation.Program != "bash" || !reflect.DeepEqual(invocation.Args, []string{"-c", "echo hi"}) {
+			t.Fatalf("shell %q command = %q %q, want bash -c", shell, invocation.Program, invocation.Args)
+		}
+	}
+	for _, shell := range []string{"powershell", "zsh"} {
+		if _, err := prepareCommandHookInvocation(
+			plugin.RegisteredHook{Type: "command", Command: "echo hi", Shell: shell}, Input{}, nil, nil); err == nil {
+			t.Fatalf("shell %q was accepted", shell)
+		}
+	}
+}
+
+// A tool input that cannot be marshaled must stop the hook before it runs:
+// launching it with no stdin would let a guard hook judge nothing.
+func TestExecuteCommandHook_UnmarshalableToolInputRunsNothing(t *testing.T) {
+	runtime := &scriptedCommandRuntime{results: map[string]hookResult{"check": {}}}
+	_, err := executeCommandHook(context.Background(),
+		plugin.RegisteredHook{Type: "command", Command: "check", Args: []string{"x"}},
+		Input{ToolInput: map[string]any{"unsupported": func() {}}}, runtime)
+	if err == nil {
+		t.Fatal("a tool input that cannot be marshaled prepared a command")
+	}
+	if runtime.invocationCount() != 0 {
+		t.Fatalf("the hook ran %d times despite the marshal failure", runtime.invocationCount())
+	}
+}
+
+// A hook whose context is already canceled must not start its command.
+func TestRunPostToolUse_CanceledContextStartsNoCommand(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "ran")
+	runner := newRunner(nil, "")
+	runner.Add(plugin.HookPostToolUse, plugin.RegisteredHook{
+		Matcher: "*", Type: "command", Timeout: 5, Command: "touch " + marker,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	result := runner.RunPostToolUse(ctx, Input{CWD: t.TempDir(), HookEventName: "PostToolUse", ToolName: "Edit"})
+
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the hook command ran under a canceled context")
+	}
+	if len(result.ModelContext) != 1 {
+		t.Fatalf("a canceled hook must report one failure to the model, got %q", result.ModelContext)
+	}
+}
+
+func TestExecuteCommandHook_NilRuntimeRunsThroughTheSystemRuntime(t *testing.T) {
+	result, err := executeCommandHook(context.Background(),
+		plugin.RegisteredHook{Type: "command", Command: "printf", Args: []string{"%s", "ran"}, Timeout: 5},
+		Input{CWD: t.TempDir()}, nil)
+	if err != nil {
+		t.Fatalf("executeCommandHook: %v", err)
+	}
+	if result.Stdout != "ran" {
+		t.Fatalf("stdout = %q, want the command's output", result.Stdout)
+	}
+}
+
+type exitCodeError int
+
+func (e exitCodeError) Error() string { return "scripted exit" }
+func (e exitCodeError) ExitCode() int { return int(e) }
+
+func TestSystemCommandHookRuntime_RunOutcomes(t *testing.T) {
+	t.Setenv("RUNTIME_ENVIRON_PROBE", "inherited")
+	if !strings.Contains(strings.Join(systemCommandHookRuntime{}.Environ(), "\n"), "RUNTIME_ENVIRON_PROBE=inherited") {
+		t.Fatal("a runtime without an environ override must report the process environment")
+	}
+
+	recheck := sandbox.NewBackendRecheck(func() sandbox.CheckOutcome { return sandbox.CheckPassed })
+	host := sandbox.HostFacts{OS: "linux", Home: t.TempDir(), BwrapPath: "/usr/bin/bwrap", BwrapRecheck: recheck}
+	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, host, t.TempDir())
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	wrapper, err := sandbox.NewWrapper(rp, host.BwrapPath, sandbox.SessionDirs{Scratch: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewWrapper: %v", err)
+	}
+
+	for name, sandboxWrapper := range map[string]*sandbox.Wrapper{"unconfined": nil, "confined": wrapper} {
+		t.Run(name, func(t *testing.T) {
+			processErr := error(nil)
+			runtime := systemCommandHookRuntime{run: func(_ context.Context, _ commandHookInvocation, cmd *exec.Cmd) error {
+				_, _ = cmd.Stdout.Write([]byte("captured"))
+				return processErr
+			}}
+			invocation := commandHookInvocation{Program: "scripted-hook", Timeout: time.Second, SandboxWrapper: sandboxWrapper}
+
+			result, err := runtime.Run(context.Background(), invocation)
+			if err != nil || result.Stdout != "captured" || result.ExitCode != 0 {
+				t.Fatalf("clean exit = %#v, %v", result, err)
+			}
+
+			processErr = exitCodeError(2)
+			result, err = runtime.Run(context.Background(), invocation)
+			if err != nil || result.ExitCode != 2 {
+				t.Fatalf("a nonzero exit is a result, not an error: %#v, %v", result, err)
+			}
+
+			processErr = errors.New("scripted process failure")
+			if _, err = runtime.Run(context.Background(), invocation); !errors.Is(err, processErr) {
+				t.Fatalf("a process that could not run must surface its error, got %v", err)
+			}
+		})
+	}
+}
+
+// Hooks run in parallel, but their updatedInput merges in registration order:
+// a later hook extends the earlier one's change and wins a shared key. A hook
+// that denies the call still contributes its change.
+func TestRunPreToolUse_MergesUpdatedInputAcrossHooks(t *testing.T) {
+	runner, _ := scriptedRunner(map[string]hookResult{
+		"first":  {Stdout: `{"hookSpecificOutput":{"permissionDecision":"deny","updatedInput":{"source":"first","shared":"first"}}}`},
+		"second": {Stdout: `{"hookSpecificOutput":{"updatedInput":{"shared":"second","answer":"yes"}}}`},
+	})
+	runner.Add(plugin.HookPreToolUse, scriptedExecHook("*", "first"), scriptedExecHook("*", "second"))
+
+	result := runner.RunPreToolUse(context.Background(), Input{CWD: "/tmp", HookEventName: "PreToolUse", ToolName: "Bash"})
+
+	if !result.Denied {
+		t.Fatal("the first hook's deny was lost")
+	}
+	want := map[string]any{"source": "first", "shared": "second", "answer": "yes"}
+	if !reflect.DeepEqual(result.UpdatedInput, want) {
+		t.Fatalf("UpdatedInput = %v, want %v", result.UpdatedInput, want)
+	}
+}
+
+// Every event that reports terminal sequences delivers each hook's, in
+// registration order, and skips a hook that sent none.
+func TestTerminalSequencesAreCollectedOnEveryReportingEvent(t *testing.T) {
+	ctx := context.Background()
+	input := Input{CWD: "/tmp", ToolName: "Bash"}
+	cases := map[string]struct {
+		event plugin.HookEvent
+		run   func(*Runner) []string
+	}{
+		"PreToolUse":   {plugin.HookPreToolUse, func(r *Runner) []string { return r.RunPreToolUse(ctx, input).TerminalSequences }},
+		"PostToolUse":  {plugin.HookPostToolUse, func(r *Runner) []string { return r.RunPostToolUse(ctx, input).TerminalSequences }},
+		"Stop":         {plugin.HookStop, func(r *Runner) []string { return r.RunStop(ctx, input).TerminalSequences }},
+		"SubagentStop": {plugin.HookSubagentStop, func(r *Runner) []string { return r.RunSubagentStopFor(ctx, input, "agent").TerminalSequences }},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			runner, _ := scriptedRunner(map[string]hookResult{
+				"a":    {Stdout: `{"terminalSequence":"seq-a"}`},
+				"none": {Stdout: `{}`},
+				"b":    {Stdout: `{"terminalSequence":"seq-b"}`},
+			})
+			runner.Add(tc.event, scriptedExecHook("*", "a"), scriptedExecHook("*", "none"), scriptedExecHook("*", "b"))
+
+			if got := tc.run(runner); !reflect.DeepEqual(got, []string{"seq-a", "seq-b"}) {
+				t.Fatalf("terminal sequences = %q, want [seq-a seq-b]", got)
+			}
+		})
+	}
+}
+
+func TestRunStop_JSONBlockDecisionBlocksWithItsReason(t *testing.T) {
+	ctx := context.Background()
+	input := Input{CWD: "/tmp"}
+	runner, _ := scriptedRunner(map[string]hookResult{
+		"block":   {Stdout: `{"decision":"block","reason":"keep going"}`},
+		"approve": {Stdout: `{"decision":"approve","reason":"fine"}`},
+	})
+	runner.Add(plugin.HookStop, scriptedExecHook("*", "block"))
+	runner.Add(plugin.HookSubagentStop, scriptedExecHook("*", "approve"))
+
+	if stop := runner.RunStop(ctx, input); !stop.Blocked || stop.BlockReason != "keep going" {
+		t.Fatalf("RunStop = %#v, want blocked with the hook's reason", stop)
+	}
+	if stop := runner.RunSubagentStopFor(ctx, input, "agent"); stop.Blocked {
+		t.Fatalf("RunSubagentStopFor blocked on an approval: %#v", stop)
+	}
+}
+
+// A blank SessionStart kind is an ordinary startup, so a hook aimed at startup
+// runs and one aimed at another kind does not.
+func TestRunSessionStartFor_BlankKindMeansStartup(t *testing.T) {
+	runner, _ := scriptedRunner(map[string]hookResult{
+		"startup": {Stdout: "startup context"},
+		"resume":  {Stdout: "resume context"},
+	})
+	runner.Add(plugin.HookSessionStart, scriptedExecHook("startup", "startup"), scriptedExecHook("resume", "resume"))
+	ctx := context.Background()
+	input := Input{CWD: "/tmp", HookEventName: "SessionStart"}
+
+	startup := runner.RunSessionStartFor(ctx, input, plugin.SessionStartKindStartup)
+	for _, blank := range []plugin.SessionStartKind{"", "  "} {
+		if got := runner.RunSessionStartFor(ctx, input, blank); !reflect.DeepEqual(got, startup) {
+			t.Fatalf("kind %q = %#v, want the startup result %#v", blank, got, startup)
+		}
+	}
+	if !reflect.DeepEqual(startup.ModelContext, []string{"startup context"}) {
+		t.Fatalf("startup model context = %q, want only the startup hook's", startup.ModelContext)
+	}
+}
+
+func TestHookLifecycleEventsCarryTheCommandExitCode(t *testing.T) {
+	runner, _ := scriptedRunner(map[string]hookResult{
+		"deny": {ExitCode: 2, Stderr: "no"},
+		"pass": {},
+	})
+	runner.Add(plugin.HookPreToolUse, scriptedExecHook("Bash", "deny"), scriptedExecHook("Bash|Read", "pass"))
+	var mu sync.Mutex
+	starts := 0
+	exitCodes := map[string]int{}
+	runner.SetEventCallbackContext(func(_ context.Context, kind events.EventKind, data events.EventData) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch kind {
+		case events.EventHookStart:
+			starts++
+		case events.EventHookEnd:
+			end := data.(events.HookEndData)
+			exitCodes[end.Matcher] = end.ExitCode
+		}
+	})
+
+	runner.RunPreToolUse(context.Background(), Input{CWD: "/tmp", ToolName: "Bash"})
+
+	if starts != 2 {
+		t.Fatalf("hook starts = %d, want 2", starts)
+	}
+	if want := map[string]int{"Bash": 2, "Bash|Read": 0}; !reflect.DeepEqual(exitCodes, want) {
+		t.Fatalf("HookEnd exit codes by matcher = %v, want %v", exitCodes, want)
+	}
+}
+
+func TestNewRunner_PromptHookThroughTheClient(t *testing.T) {
+	calls := 0
+	client := llm.NewClient()
+	client.Register(&fakeProviderAdapter{
+		name: "fake",
+		completeFn: func(_ context.Context, req llm.Request) (llm.Response, error) {
+			calls++
+			return llm.Response{Message: llm.Assistant("client output")}, nil
+		},
+	})
+	runner := NewRunner(client, "any-model")
+	runner.Add(plugin.HookNotification, plugin.RegisteredHook{Matcher: "*", Type: "prompt", Prompt: "check"})
+
+	result := runner.RunNotification(context.Background(), Input{CWD: "/tmp", HookEventName: "Notification"})
+
+	if calls != 1 || !reflect.DeepEqual(result.UserMessages, []string{"client output"}) {
+		t.Fatalf("prompt hook through the client = %#v after %d calls", result, calls)
+	}
+}
+
+func TestNewRunner_NilClientSkipsPromptHooks(t *testing.T) {
+	runner := NewRunner(nil, "unused")
+	runner.Add(plugin.HookNotification, plugin.RegisteredHook{Matcher: "*", Type: "prompt", Prompt: "check"})
+
+	result := runner.RunNotification(context.Background(), Input{CWD: "/tmp", HookEventName: "Notification"})
+
+	if len(result.UserMessages) != 1 || len(result.ModelContext) != 0 {
+		t.Fatalf("a prompt hook without a client must be skipped with one notice to the user: %#v", result)
+	}
+}
+
+func TestPromptHookClientFailureReachesTheModel(t *testing.T) {
+	failure := errors.New("scripted client failure")
+	client := &mockPromptHookClient{err: failure}
+	hook := plugin.RegisteredHook{Matcher: "*", Type: "prompt", Prompt: "check"}
+
+	if _, err := executePromptHook(context.Background(), client, "model", hook, Input{}); !errors.Is(err, failure) {
+		t.Fatalf("executePromptHook error = %v, want the client's failure", err)
+	}
+
+	runner := newRunner(client, "model")
+	runner.Add(plugin.HookPostToolUse, hook)
+	result := runner.RunPostToolUse(context.Background(), Input{CWD: "/tmp", ToolName: "Bash"})
+	if len(result.ModelContext) != 1 || len(result.UserMessages) != 0 {
+		t.Fatalf("a failed prompt hook must report once to the model only: %#v", result)
+	}
+}
+
+// NewRunner wires a prompt-hook adapter for a client and leaves it unset for
+// nil while still constructing a usable Runner.
+func TestNewRunner(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		client *llm.Client
+		model  string
+		check  func(t *testing.T, r *Runner)
+	}{
+		{
+			name:   "client wires prompt-hook adapter",
+			client: llm.NewClient(),
+			model:  "gpt-test",
+			check: func(t *testing.T, r *Runner) {
+				if r == nil || r.client == nil {
+					t.Fatal("NewRunner with a client should wire a prompt-hook client")
+				}
+				if r.model != "gpt-test" {
+					t.Errorf("model = %q, want gpt-test", r.model)
+				}
+			},
+		},
+		{
+			name: "nil client leaves prompt-hook client unset",
+			check: func(t *testing.T, r *Runner) {
+				if r == nil || r.client != nil {
+					t.Fatal("NewRunner(nil) should leave the prompt-hook client unset")
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.check(t, NewRunner(tc.client, tc.model))
+		})
+	}
+}
+
+// executeCommandHook rejects the reserved powershell shell and any non-bash
+// shell selection.
+func TestExecuteCommandHook_ShellSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		shell   string
+		wantErr string
+	}{
+		{name: "powershell is rejected", shell: "powershell", wantErr: "powershell"},
+		{name: "non-bash shell is rejected", shell: "tcsh", wantErr: "unsupported shell"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := executeCommandHook(context.Background(),
+				plugin.RegisteredHook{Type: "command", Command: "echo hi", Shell: tc.shell, Timeout: 5}, Input{}, newSystemCommandHookRuntime())
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("%s shell should be rejected, got %v", tc.shell, err)
+			}
+		})
+	}
+}
+
+// runHook skips a prompt hook without a client, treats an unknown handler type
+// as a no-op that continues, and surfaces an infrastructure error as a
+// non-blocking IsError output.
+func TestRunHookOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		hook  plugin.RegisteredHook
+		check func(t *testing.T, out parsedHookOutput)
+	}{
+		{
+			name: "prompt hook without a client is skipped",
+			hook: plugin.RegisteredHook{Type: "prompt"},
+			check: func(t *testing.T, out parsedHookOutput) {
+				if !out.Continue || !strings.Contains(out.SystemMessage, "no LLM client") {
+					t.Errorf("prompt hook without a client should be skipped, got %+v", out)
+				}
+			},
+		},
+		{
+			name: "unknown hook type continues",
+			hook: plugin.RegisteredHook{Type: "mystery"},
+			check: func(t *testing.T, out parsedHookOutput) {
+				if !out.Continue {
+					t.Errorf("unknown hook type should continue, got %+v", out)
+				}
+			},
+		},
+		{
+			name: "command shell error is non-blocking",
+			hook: plugin.RegisteredHook{Type: "command", Command: "echo hi", Shell: "tcsh", Timeout: 5},
+			check: func(t *testing.T, out parsedHookOutput) {
+				if !out.Continue || !out.IsError {
+					t.Errorf("a shell error should yield a non-blocking IsError output, got %+v", out)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRunner(nil, "")
+			tc.check(t, r.runHook(context.Background(), tc.hook, plugin.HookPreToolUse, Input{}))
+		})
+	}
+}
+
+func TestMergeHookInputMaps(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		dst  map[string]any
+		src  map[string]any
+		want map[string]any
+	}{
+		{
+			name: "empty source returns destination",
+			dst:  map[string]any{"a": 1},
+			want: map[string]any{"a": 1},
+		},
+		{
+			name: "nil destination is allocated from source",
+			src:  map[string]any{"x": 1, "y": 2},
+			want: map[string]any{"x": 1, "y": 2},
+		},
+		{
+			name: "source overrides destination keys",
+			dst:  map[string]any{"x": 1},
+			src:  map[string]any{"x": 9, "z": 3},
+			want: map[string]any{"x": 9, "z": 3},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := mergeHookInputMaps(tc.dst, tc.src); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("mergeHookInputMaps = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// RunSessionEndFor dispatches SessionEnd hooks (fire-and-forget, no result).
+func TestRunSessionEndFor(t *testing.T) {
+	r := newRunner(nil, "")
+	h := namedCommandHook(plugin.HookSessionEnd, "*", "p", "true")
+	r.Add(h.event, h.hook)
+	// Must not panic and must complete synchronously.
+	r.RunSessionEndFor(context.Background(), Input{}, "other")
 }

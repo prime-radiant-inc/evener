@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/model/vision"
 	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -45,7 +46,7 @@ func (s *Session) delegatableAgentNames() []string {
 	if allowance <= 0 || !s.canPromptDelegation() {
 		return nil
 	}
-	return slices.Sorted(maps.Keys(s.pluginAgents))
+	return slices.Sorted(maps.Keys(s.plugins.agents))
 }
 
 // availableAgentEntries is the <available_agents> input: what each role is for
@@ -63,7 +64,7 @@ func (s *Session) availableAgentEntries() []agentEntry {
 	names := s.delegatableAgentNames()
 	entries := make([]agentEntry, 0, len(names))
 	for _, name := range names {
-		agent := s.pluginAgents[name]
+		agent := s.plugins.agents[name]
 		entries = append(entries, agentEntry{
 			Name:        name,
 			Description: agent.Description,
@@ -94,7 +95,7 @@ func (s *Session) delegateCapabilityRoster() string {
 	parentReadOnly := parent.Mode == sandbox.ModeReadOnly || parent.WriteBlocked
 	capabilities := make([]string, 0, len(names))
 	for _, name := range names {
-		canonical := s.canonicalToolsForAgent(registered, s.pluginAgents[name])
+		canonical := s.canonicalToolsForAgent(registered, s.plugins.agents[name])
 		capabilities = append(capabilities, fmt.Sprintf("%s (%s)", name, s.roleCapabilitySummary(canonical, parentReadOnly)))
 	}
 	return strings.Join(capabilities, "; ")
@@ -104,47 +105,7 @@ func (s *Session) roleCapabilitySummary(canonical []string, parentReadOnly bool)
 	if len(canonical) == 0 {
 		return "none"
 	}
-	var hasDelegate, hasDoctor, hasWebFetch, hasWorktrees, hasNotes bool
-	var custom []string
-	trackCustom := len(s.coreToolNames) > 0
-	for _, tn := range canonical {
-		switch tn {
-		case "delegate":
-			hasDelegate = true
-		case "doctor_evener":
-			hasDoctor = true
-		case "web_fetch":
-			hasWebFetch = true
-		case "manage_worktree":
-			hasWorktrees = true
-		case "notes_agent_set", "notes_read":
-			hasNotes = true
-		}
-		if trackCustom && !s.coreToolNames[tn] {
-			custom = append(custom, tn)
-		}
-	}
-	tags := make([]string, 0, 6+len(custom))
-	if parentReadOnly || delegatebox.ReadOnlyScope(false, canonical) {
-		tags = append(tags, "read-only")
-	} else {
-		tags = append(tags, "read/write")
-	}
-	if hasDelegate {
-		tags = append(tags, "delegate")
-	}
-	if hasDoctor {
-		tags = append(tags, "doctor_evener")
-	}
-	if hasWebFetch {
-		tags = append(tags, "web_fetch")
-	}
-	if hasWorktrees {
-		tags = append(tags, "worktrees")
-	}
-	if hasNotes {
-		tags = append(tags, "notes")
-	}
+	tags, custom := delegatebox.RoleCapabilityTags(canonical, s.coreToolNames, parentReadOnly)
 	if len(custom) > 0 {
 		visible := s.providerVisibleToolNames(custom)
 		slices.Sort(visible)
@@ -381,8 +342,8 @@ func (s *Session) preloadRulesLocked() toolcatalog.PreloadRules {
 		ConfiguredPreloads: s.cfg.PreloadTools,
 		InteractiveRoot:    s.isInteractiveRoot(),
 		NativeMemoryTools:  nativeMemoryTools,
-		JobToolsPreloaded:  s.hubEnabled || s.cfg.spawn.parentWatchGranted,
-		PeerToolsPreloaded: s.hubEnabled,
+		JobToolsPreloaded:  s.hub.Enabled() || s.cfg.spawn.parentWatchGranted,
+		PeerToolsPreloaded: s.hub.Enabled(),
 	}
 }
 
@@ -429,7 +390,7 @@ func (s *Session) rebuildToolDefsCache() {
 // current profile, MCP tools, and registry state without installing it.
 // Caller holds s.mu.
 func (s *Session) composeToolAdvertisementLocked() ([]llm.ToolDefinition, map[string]llm.ToolDefinition) {
-	s.composeHubRegistry()
+	s.composeHubToolsLocked()
 	registered := s.reg.RegisteredNames()
 
 	// Profile tool definitions are canonical (e.g. "shell"); the registry is also
@@ -451,11 +412,11 @@ func (s *Session) composeToolAdvertisementLocked() ([]llm.ToolDefinition, map[st
 			// Composition writes the capability roster too, on every rebuild, so
 			// there is one writer of this schema and nothing left to re-decorate
 			// here.
-			if _, composed := s.hubOrdinary[td.Name]; s.hubEnabled && composed {
+			if s.hub.Enabled() && s.hub.HasOrdinary(td.Name) {
 				td = s.reg.Get(td.Name).Definition
 			}
 			if td.Name == "delegate" {
-				if !s.hubEnabled {
+				if !s.hub.Enabled() {
 					td = s.delegateToolDefinition()
 				}
 				// When no legal grant lets the child delegate, delegation_allowance has
@@ -469,12 +430,12 @@ func (s *Session) composeToolAdvertisementLocked() ([]llm.ToolDefinition, map[st
 				if !canGrantDelegation(s.delegationAllowance) {
 					td = withoutDelegateAllowance(td)
 				}
-				if !s.hubEnabled && s.delegationAllowance > 0 && s.reg != nil && s.reg.Get("delegate") != nil {
+				if !s.hub.Enabled() && s.delegationAllowance > 0 && s.reg != nil && s.reg.Get("delegate") != nil {
 					regTool := s.reg.Get("delegate")
 					regTool.Definition = td
 					// The registry executor validates calls against regTool.Schema.
 					// Remove the static enum from regTool's parameters so tests and runtime plugins
-					// can add agents dynamically to s.pluginAgents without failing schema validation.
+					// can add agents dynamically to s.plugins.agents without failing schema validation.
 					if paramsJSON, err := json.Marshal(td.Parameters); err == nil {
 						var regParams map[string]any
 						if err := json.Unmarshal(paramsJSON, &regParams); err == nil {
@@ -517,7 +478,8 @@ func (s *Session) composeToolAdvertisementLocked() ([]llm.ToolDefinition, map[st
 			included[wire.Name] = true
 		}
 	}
-	for _, td := range s.mcpTools {
+	mcpTools := s.mcp.ToolDefinitions()
+	for _, td := range mcpTools {
 		if registered[td.Name] && !included[td.Name] {
 			defs = append(defs, td)
 			included[td.Name] = true
@@ -554,9 +516,9 @@ func (s *Session) composeToolAdvertisementLocked() ([]llm.ToolDefinition, map[st
 		case "memory_read":
 			td = tool.MemoryDefinition(s.sessionReadFileDefinition(), "memory_read")
 		case "run_code":
-			td = defRunCodeForMode(s.isCodeModeOnlySurfaceLocked())
+			td = codemode.DefRunCodeForMode(s.isCodeModeOnlySurfaceLocked())
 		}
-		if s.hubEnabled && (td.Name == "job_list" || td.Name == "job_status") {
+		if s.hub.Enabled() && (td.Name == "job_list" || td.Name == "job_status") {
 			if mapped, ok := nameMap[td.Name]; ok {
 				td.Name = mapped
 			}
@@ -578,7 +540,7 @@ func (s *Session) composeToolAdvertisementLocked() ([]llm.ToolDefinition, map[st
 		// run_code (tools.<server>__<tool>) only when run_code is actually in
 		// the session's tool catalog, so a delegate whose tool ceiling excludes
 		// run_code keeps its authorized MCP tools directly callable.
-		defs = toolcatalog.WithoutMCPTools(defs, nameMap, s.mcpTools)
+		defs = toolcatalog.WithoutMCPTools(defs, nameMap, mcpTools)
 	}
 	// The registry holds what this session can call, by canonical name.
 	canMessageDelegates := s.reg.Get("delegate_send") != nil
@@ -630,13 +592,12 @@ func (s *Session) composeToolAdvertisementLocked() ([]llm.ToolDefinition, map[st
 // supplying the session's own facts to the rule. Caller holds s.mu or runs at
 // single-threaded init.
 func (s *Session) partitionsMCPIntoRunCodeForDefs(defs []llm.ToolDefinition, nameMap map[string]string) bool {
-	return toolcatalog.PartitionsMCPIntoRunCode(defs, nameMap, s.canRunCode(), s.effectiveToolMode(), s.mcpTools)
+	return toolcatalog.PartitionsMCPIntoRunCode(defs, nameMap, s.codeMode.CanRunCode(), s.effectiveToolMode(), s.mcp.ToolDefinitions())
 }
 
 func (s *Session) hasGoalConfigured() bool {
 	if s == nil {
 		return false
 	}
-	_, ok := s.getOrCreateGoalStore().Snapshot()
-	return ok
+	return s.goal.HasConfigured()
 }

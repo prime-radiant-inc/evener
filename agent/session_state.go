@@ -438,8 +438,8 @@ func (s *Session) metaWithNotes(human, agentNote string, urls []schema.SessionUR
 		parentID = s.restoredMetaParentSessionID
 	}
 	restoreRoot := ""
-	if s.worktreeRestoreEnv != nil {
-		restoreRoot = s.worktreeRestoreEnv.WorkingDirectory()
+	if restore := s.worktree.RestoreEnv(); restore != nil {
+		restoreRoot = restore.WorkingDirectory()
 	}
 	jobTreeRootSessionID := ""
 	jobTreeRevision := uint64(0)
@@ -482,7 +482,7 @@ func (s *Session) metaWithNotes(human, agentNote string, urls []schema.SessionUR
 			scratchTreeRootID = root
 		}
 	}
-	skills := s.skillLifecycle.Clone()
+	skills := s.skills.Lifecycle().Clone()
 	skills.PinnedNoteGen = s.pinnedNoteGen
 	contextWindow, contextWindowSource := budgetingWindow(s.profile)
 	fallbackPrompt := ""
@@ -533,8 +533,8 @@ func (s *Session) metaWithNotes(human, agentNote string, urls []schema.SessionUR
 		HumanNote:                human,
 		AgentNote:                agentNote,
 		SessionURLs:              append([]schema.SessionURL(nil), urls...),
-		WorktreePath:             s.worktreeCurrentPath,
-		WorktreeManaged:          s.worktreeCurrentManaged,
+		WorktreePath:             s.worktree.CurrentPath(),
+		WorktreeManaged:          s.worktree.CurrentManaged(),
 		WorktreeRestoreRoot:      restoreRoot,
 		WorkMillis:               s.workMillis,
 		LastTurnEndedAt:          s.lastTurnEndedAt,
@@ -718,7 +718,7 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 		// entries and repair insertions) before consulting journal provenance.
 		divergence = recovered.Divergence(divergence)
 	}
-	origins := clientMutationSteeringOrigins(s.clientMutations)
+	origins := conversation.ClientMutationSteeringOrigins(s.clientMutations)
 	if recovered.Turns == nil {
 		// Without a readable transcript there is no confirmed replacement for
 		// the live history. Preserve the existing pending-aware failure rule.
@@ -731,7 +731,7 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 		return
 	}
 	state, pending, isAskRound := admission.DeriveRestoredState(recovered.Turns, divergence, origins)
-	awaitingAnswer, awaitingAnswerTurnID := admission.DeriveRestoredAwaitingAnswer(restoredEntries, communicateToolMatcher(s.resultToolName()), s.fork.divergence, origins)
+	awaitingAnswer, awaitingAnswerTurnID := admission.DeriveRestoredAwaitingAnswer(restoredEntries, conversation.CommunicateToolMatcher(s.resultToolName()), s.fork.divergence, origins)
 	if awaitingAnswer {
 		state = SessionAwaiting
 	}

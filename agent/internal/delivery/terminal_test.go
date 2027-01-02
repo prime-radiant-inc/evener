@@ -354,7 +354,7 @@ func TestJobNotificationFromRecordFallsBackToJobProvenance(t *testing.T) {
 // fallback that used to live here put the raw command on the web card's
 // head line, where a failed job announced its invocation instead of its
 // purpose; identification-by-command stays with the jobs listing
-// (jobview.DisplayLabel). Intent — the caller's stated rationale — rides its
+// (jobstore.DisplayLabel). Intent — the caller's stated rationale — rides its
 // own field.
 func TestJobNotificationFromRecordLabelFields(t *testing.T) {
 	t.Parallel()
@@ -566,5 +566,17 @@ func TestFormatJobNotificationBlock_NonTimerWatchUnchanged(t *testing.T) {
 	block := FormatJobNotificationBlock(WatchNotification("", "progress_tick"), NotificationExcerpt{}, TranscriptReaderAbsent)
 	if !strings.Contains(notificationBody(t, block), "progress_tick") || strings.Contains(block, "watch_id=") {
 		t.Fatalf("non-timer watch block changed:\n%s", block)
+	}
+}
+
+// A token notification carries its own copy of the delivery's provenance.
+func TestWatchSendTokenNotificationCopiesProvenance(t *testing.T) {
+	state := jobstore.WatchSendState{
+		Key:        jobstore.WatchSendKey{ResolvedWatchedIdentity: "job_token"},
+		Provenance: provenance.WithWatch(nil, "watch_parent", "generation", "delivery", "S1", "job_token"),
+	}
+	note := WatchSendTokenNotification("child", state)
+	if note.Provenance == nil || note.Provenance == state.Provenance {
+		t.Fatalf("notification provenance = %p, want a distinct copy of %p", note.Provenance, state.Provenance)
 	}
 }

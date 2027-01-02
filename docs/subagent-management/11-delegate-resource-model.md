@@ -1027,7 +1027,7 @@ intermediate state: if it needs a packet while still running, FinishGeneration
 appends terminal_prepared and run_finished in one crash-atomic store batch.
 
 An attention run can finish without sending its parent another report.
-For example, a [timer watch](../../agent/delegate_own_timer_test.go)
+For example, a [timer watch](../../agent/delegate_intent_timer_test.go)
 can wake an idle delegate after it reports. The delegate can handle
 the notice quietly. Comparing text would discard legitimate, identical
 reports from different runs. Use the lease and the model's decision.
@@ -1052,7 +1052,7 @@ receives that report.
    prompt if enabled and still permitted. Quietly waiting on owned work
    can defer that prompt and the stop hook until after the drain.
 4. After joining admitted quiet work and handling bound attention, the
-   [controller](../../agent/delegate_tree_intents.go) checks the ready
+   [controller](../../agent/delegate_tree_finish.go) checks the ready
    ordinary claim, lease, trigger, explicit outcome, and unchanged
    requirement. A run error, a prepared terminal, a terminal already
    seen, or unresolved IDs on the live binding preclude this finish.
@@ -1074,7 +1074,7 @@ For other finishes, `FinishGeneration` follows these steps.
 2. Resolve stop precedence from current controller state.
 3. In `settling`, use the prepared packet. In `running`, keep the
    supplied packet. For example, a [`SubagentStart`
-   hook](../../agent/subagent_start_hook_test.go) returning `continue: false`
+   hook](../../agent/subagent_hooks_surface_test.go) returning `continue: false`
    can finish the run as `completed` with its stop reason in a `reported`
    packet. If a required packet is missing, synthesize a `terminal_error`.
    A completion missing its required packet fails with `missing_terminal`.
@@ -1164,17 +1164,14 @@ authentication, settlement-claim creation and fencing, finalization phase
 admission with stop-promotion arbitration, stop precedence and fallback
 selection, suppression, no-action eligibility, prepared-terminal outcome
 normalization, append-failure recovery latching, and the per-entry-point
-stale-lease policies (suppress, propagate, swallow) — live in one locked
-decision function, `reduceFinishIntent` in `agent/delegate_tree_intents.go`.
-The caller holds the controller mutex; the reducer acquires no locks,
-performs no journal I/O, and calls no Session methods (runtime
-pointer-identity comparison is the single permitted exception). Each
-finish-path wrapper method constructs a typed intent, reduces it, appends the
-returned journal batch, builds concrete mutation plans against post-append
-durable state from the returned effect descriptors, and applies the effects.
-Wrappers branch only on the reducer's decision; they never re-evaluate
-aggregate, live, or controller state and never assign outcomes or
-dispositions.
+stale-lease policies (suppress, propagate, swallow) — live in
+`agent/delegate_tree_finish.go` under the controller mutex, while the pure
+journal-batch construction (`BuildGenerationFinishBatch`, `StoppedFinishEvents`,
+`SettlementPreparedEvent`, `SupervisionDecision`) lives in
+`agent/internal/supervision/delegatetree/intents.go`. Entry points such as
+`BeginRunFinalization` and `FinishNoAction` evaluate controller state inline
+under the mutex before building and applying the journal batch and mutation
+plans.
 
 Start failures, live finishes, and recovery share the decisions for a
 stopped generation and for an outcome reconstructed from a prepared
@@ -1183,8 +1180,7 @@ Check `stoppedGenerationFinishEvent` and `settledGenerationFinish`
 before changing the outcome on any path.
 
 The differential lifecycle harness
-(`agent/delegate_lifecycle_differential_test.go` with its model in
-`agent/delegate_lifecycle_model_test.go`) gates this path: it drives
+(`agent/delegate_lifecycle_test.go`) gates this path: it drives
 randomized, deterministic operation sequences through the real controller
 and asserts cross-layer agreement between the controller, the durable
 journal, and an independent model after every operation, including across
@@ -1673,7 +1669,7 @@ If the queue resolution fails, the runtime warns, remembers the
 presented IDs in `attentionCov.awaitingResolution`, and retries the journal
 write before another drive. That protection lives in the process.
 After a crash the journal can still show an unresolved row. Test
-[the failed append and retry](../../agent/delegate_attention_consume_on_present_test.go)
+[the failed append and retry](../../agent/delegate_attention_delivery_test.go)
 separately from a failed start.
 
 Root consumption follows different rules. A successful root turn writes
@@ -1716,7 +1712,7 @@ Only the full check can authorize retirement.
 
 #### Restore after an interrupted delivery
 
-- For a cold [delegate status read](../../agent/jobs_activity_past.go),
+- For a cold [delegate status read](../../agent/jobs_activity.go),
   check eligible delegates for unheld journal rows. If none qualify,
   a native child can also have an older transcript ID absent from both
   journal sets. A missing transcript on this path adds a diagnostic.

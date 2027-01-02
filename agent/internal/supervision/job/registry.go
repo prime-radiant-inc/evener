@@ -6,7 +6,6 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision"
@@ -73,14 +72,10 @@ func (run *Run) IsTransitioningLocked() bool {
 	return run != nil && (run.Terminal != nil || run.Finalize != nil || run.StopStatus != "")
 }
 
-// TerminalJob is the terminal outcome of a run.
+// TerminalJob keeps the journaled outcome and progress through its delivery.
 type TerminalJob struct {
 	Status                       jobstore.Status
 	Reason                       string
-	ExhaustionBudget             string
-	ExhaustionLimit              int
-	ExitCode                     *int
-	EndedAt                      time.Time
 	OutputBytes                  int64
 	Generation                   string
 	Finished                     jobstore.Event
@@ -134,8 +129,9 @@ func (run *Run) CloseDoneWith(completion RunCompletion) {
 }
 
 // Registry tracks one manager's live runs and outstanding completions.
-// Callers hold the manager's lock throughout each operation, including
-// iteration, and release it before waiting. The zero value is ready to use.
+// Operations taking the manager's lock acquire it themselves. For all other
+// operations callers hold it throughout, including iteration, and release it
+// before waiting. The zero value is ready to use.
 type Registry struct {
 	runs      map[string]*Run
 	finishing []<-chan struct{}
@@ -155,6 +151,36 @@ func (r *Registry) Put(run *Run) {
 }
 
 func (r *Registry) Remove(id string) { delete(r.runs, id) }
+
+// Finalize joins an active attempt or claims the run and its durable outcome
+// together. Waiters share the result of the whole attempt, including delivery.
+func (r *Registry) Finalize(mu sync.Locker, jobID string, finish func(*Run, *TerminalJob) error) error {
+	mu.Lock()
+	run := r.Get(jobID)
+	if run == nil {
+		mu.Unlock()
+		return nil
+	}
+	if attempt := run.Finalize; attempt != nil {
+		mu.Unlock()
+		<-attempt.Done
+		return attempt.Err
+	}
+	attempt := &FinalizeAttempt{Done: make(chan struct{})}
+	run.Finalize = attempt
+	terminal := run.Terminal
+	mu.Unlock()
+
+	attempt.Err = finish(run, terminal)
+	close(attempt.Done)
+
+	mu.Lock()
+	if r.Get(jobID) == run && run.Finalize == attempt {
+		run.Finalize = nil
+	}
+	mu.Unlock()
+	return attempt.Err
+}
 
 // Finish removes the current run from live counts but keeps it visible to
 // teardown until the caller closes its output and notifies its owner.

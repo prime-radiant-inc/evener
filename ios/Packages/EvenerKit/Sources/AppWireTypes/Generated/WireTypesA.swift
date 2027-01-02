@@ -858,7 +858,7 @@ public struct AttentionChanged: Codable, Hashable, Sendable {
     /// question: the shape an older daemon reported for a turn that ended
     /// asking for a reply. The rest is informative rather than actionable — a
     /// plain reply and a finished turn both rest idle, and neither makes the
-    /// session needs_you (#2629). Additive: an older hub omits it, decoding as
+    /// session needs_you. Additive: an older hub omits it, decoding as
     /// false.
     public var needsResponse: Bool
     /// AwaitingAnswer is true while the agent rests awaiting the human's reply
@@ -1782,8 +1782,7 @@ public struct AuthStatusResponse: Codable, Hashable, Sendable {
     public var needsRefresh: Bool
     public var needsLogin: Bool
     /// RefreshRejected is true when the issuer permanently refused this
-    /// instance's stored refresh token (authopenai.RefreshRejected):
-    /// the access token may still be valid, but the session needs a fresh
+    /// instance's stored refresh token: the access token may still be valid, but the session needs a fresh
     /// sign-in before its next refresh. It is why NeedsLogin can be true for a
     /// record whose access token has not expired, so a client must not read
     /// NeedsLogin alone as "the access token expired".
@@ -1791,8 +1790,7 @@ public struct AuthStatusResponse: Codable, Hashable, Sendable {
     public var error: String
     /// ConfigRevision is this instance's effective credential-configuration
     /// revision: a stable, keyed MAC the host re-resolves from the same state a
-    /// credential write lands in (cmd/evener-hub/app_auth.go +
-    /// hubcore.CredentialConfigRevision). It is keyed with the hub-held secret
+    /// credential write lands in. It is keyed with the hub-held secret
     /// the endpoint fingerprints use, so a reader who can see it cannot recover a
     /// secret the covered destination carries - a base URL can hold one in its
     /// userinfo or query string, which this field must not expose. The remote

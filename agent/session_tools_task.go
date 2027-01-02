@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/internal/tasktool"
 	"primeradiant.com/evener/agent/internal/tool"
 	taskpkg "primeradiant.com/evener/agent/task"
@@ -236,7 +237,7 @@ func registerTaskTools(reg *tool.Registry, deps *toolDeps) error {
 				if mutation.ManualStartedID != 0 {
 					// Inside the task_list handler: the tool is registered by
 					// construction, so the steering may name it.
-					if err := deps.steer(formatCurrentTaskSteering(afterByID[mutation.ManualStartedID], true), events.SteeringKindCurrentTask); err != nil {
+					if err := deps.steer(sysmsg.FormatCurrentTaskSteering(afterByID[mutation.ManualStartedID], true), events.SteeringKindCurrentTask); err != nil {
 						postCommitErr = fmt.Errorf("post-commit current-task steering failed: %w", err)
 						postCommitAdvice = "The task update was committed, but the current-task reminder was not delivered; inspect the committed task state before choosing the next update."
 					}
@@ -248,7 +249,7 @@ func registerTaskTools(reg *tool.Registry, deps *toolDeps) error {
 					postCommitErr = fmt.Errorf("post-commit auto-advance failed: %w", mutation.AutoAdvanceErr)
 					postCommitAdvice = "The terminal update was committed, but the next-task update failed; inspect the committed task state and resolve the reported cause before choosing the next task update."
 				} else if mutation.AutoAdvancedID != 0 {
-					if err := deps.steer(formatCurrentTaskSteering(afterByID[mutation.AutoAdvancedID], true), events.SteeringKindCurrentTask); err != nil {
+					if err := deps.steer(sysmsg.FormatCurrentTaskSteering(afterByID[mutation.AutoAdvancedID], true), events.SteeringKindCurrentTask); err != nil {
 						postCommitErr = fmt.Errorf("post-commit auto-advance steering failed: %w", err)
 						postCommitAdvice = "The terminal update and auto-advance were committed, but the current-task reminder was not delivered; inspect the committed task state before choosing the next update."
 					}

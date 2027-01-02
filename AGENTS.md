@@ -56,7 +56,7 @@ Before changing `cmd/evener-hub/frontend` or `appwire-client/typescript`, read [
 
 ## Agent workflow budget
 
-- **Review.** Run `par` on the finished change before opening a PR (re-running up to 2 rounds on code until clean, or using the missing-tool substitute stack in [pr-shepherding.md](docs/developing-evener/pr-shepherding.md#pre-pr-quality-and-skills) when local tools are absent). After the PR is open, RoboRev is the review; skip reviewer fan-out on each round.
+- **Review.** Run `par` on the finished change before opening a PR. Stop when clean. Ask Jesse if Critical/Important findings remain after 5 total rounds on code. If local tools are absent, use the [substitute review stack](docs/developing-evener/pr-shepherding.md#pre-pr-quality-and-skills). After the PR is open, RoboRev is the review; skip reviewer fan-out on each round.
 - **Spec review.** A spec judged ready stays ready unless implementation reveals a defect in it. Three spec-review rounds without convergence go to Jesse.
 - **Duplicate delegates.** Check running delegates for one already working on the same question or commit before starting another.
 - **Polling and servers.** Avoid `sleep` and polling loops, and give any server or loop you start a time bound.

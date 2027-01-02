@@ -146,6 +146,9 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 	})
 	srv.SetNameFunc(func(name string) error { return live.session().Rename(name) })
 	srv.SetReasoningEffortFunc(func(effort string) error { return live.session().SetReasoningEffort(effort) })
+	// The setter accepts ladder-advertised levels outside the fixed tiers, so it
+	// needs the session's own ladder; resolved per call like the effort hook.
+	srv.SetReasoningEffortLevelsFunc(func() []string { return live.session().Profile().ReasoningEffortLevels() })
 	// Resolve the session per call like the model/effort hooks above: binding one
 	// session's method value here would pin the hook to the pre-thread/clear session.
 	srv.SetVisionModelFunc(func(v string) error { return live.session().SetVisionModel(v) })

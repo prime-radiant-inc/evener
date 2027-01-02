@@ -371,9 +371,18 @@ final class NewSessionTests: EvenerUITestCase {
     /// the rows they show, so at the larger text sizes a row further down
     /// does not exist until it is scrolled to.
     private func scrollUntilVisible(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        let keyboard = app.keyboards.firstMatch
         for _ in 0..<10 {
             if element.exists && element.isHittable { return }
-            app.swipeUp()
+            // The Duo keyboard frame excludes the suggestions above its keys.
+            if keyboardIsVisible(keyboard) {
+                let start = keyboard.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0))
+                    .withOffset(CGVector(dx: 0, dy: -80))
+                let end = start.withOffset(CGVector(dx: 0, dy: -120))
+                start.press(forDuration: 0.04, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.12)
+            } else {
+                app.swipeUp()
+            }
         }
         XCTAssertTrue(element.exists && element.isHittable, "never scrolled into view: \(element)", file: file, line: line)
     }

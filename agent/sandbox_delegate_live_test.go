@@ -138,7 +138,7 @@ func TestReadOnlyRoleDelegateUsesRealWriteBlockedBoundary(t *testing.T) {
 		parent.Close()
 		<-eventsDone
 	})
-	parent.pluginAgents["test:verifier"] = plugin.Agent{
+	parent.plugins.agents["test:verifier"] = plugin.Agent{
 		Name:         "verifier",
 		Description:  "Read-only verifier",
 		Model:        "inherit",

@@ -6,27 +6,38 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"primeradiant.com/evener/agent/internal/attentionfold"
-	"primeradiant.com/evener/agent/internal/delivery"
-
 	"github.com/spf13/afero"
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/bucketref"
+	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/supervision/children"
+	tool "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
+	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/execsupport/shellquote"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
@@ -825,4 +836,1128 @@ func claimSettledIdleSubtree(t *testing.T, tree *delegateTreeController, delegat
 		return false, "every member settled, so the release claim itself was refused"
 	})
 	return claim
+}
+
+// assertDelegateUnchanged fails unless delegateID is still at before's
+// generation with before's latest outcome.
+func assertDelegateUnchanged(t *testing.T, c *delegateTreeController, delegateID string, before delegatestore.Aggregate, why string) {
+	t.Helper()
+	after := delegateAggregateSnapshot(t, c, delegateID)
+	if after.Generation != before.Generation || !reflect.DeepEqual(after.LatestOutcome, before.LatestOutcome) {
+		t.Fatalf("%s changed the delegate: generation %d → %d, outcome %+v → %+v", why, before.Generation, after.Generation, before.LatestOutcome, after.LatestOutcome)
+	}
+}
+
+// sendTaken reports whether a delegate_send result took the send: it started
+// a generation, or (with a wait) the generation it started completed.
+func sendTaken(res tool.ExecResult) bool {
+	return !res.IsError && (strings.Contains(res.Output, "started") || strings.Contains(res.Output, "completed"))
+}
+
+// finishedDelegateStillFinalizing finishes a delegate's generation the way a
+// run's finalize tail does, up to (not including) its quiescence report.
+func finishedDelegateStillFinalizing(t *testing.T) (*delegateTreeController, delegateLease, *Session) {
+	t.Helper()
+	c, _ := newDelegateControllerTestHarness(t, 2, 2)
+	seedDelegateControllerIdle(t, c, "dlg_target", "")
+	runtime := &Session{}
+	return c, finishGenerationOn(t, c, runtime), runtime
+}
+
+// finishGenerationOn runs one generation of dlg_target on runtime through to
+// FinishGeneration, leaving it finalizing.
+func finishGenerationOn(t *testing.T, c *delegateTreeController, runtime *Session) delegateLease {
+	t.Helper()
+	reservation, err := c.ReserveStart(rootDelegateActor(c.rootSessionID), "dlg_target")
+	if err != nil {
+		t.Fatalf("ReserveStart: %v", err)
+	}
+	started, err := c.CommitStart(reservation)
+	if err != nil {
+		t.Fatalf("CommitStart: %v", err)
+	}
+	if err := c.AttachRuntime(started.lease, runtime); err != nil {
+		t.Fatalf("AttachRuntime: %v", err)
+	}
+	if _, err := c.AdmitStartInput(started.lease, func() error { return nil }); err != nil {
+		t.Fatalf("AdmitStartInput: %v", err)
+	}
+	if _, err := c.FinishGeneration(started.lease, delegateFinish{outcome: delegatestore.OutcomeCompleted, reason: "completed"}); err != nil {
+		t.Fatalf("FinishGeneration: %v", err)
+	}
+	return started.lease
+}
+
+// reportFinalizeTailDone reports lease's finished runtime quiesced, as the
+// child's finalize tail does when it is done, releasing the delegate for its
+// next start.
+func reportFinalizeTailDone(t *testing.T, c *delegateTreeController, lease delegateLease, runtime *Session) {
+	t.Helper()
+	if err := c.ReportFinalizationQuiesced(lease, runtime); err != nil {
+		t.Fatalf("ReportFinalizationQuiesced: %v", err)
+	}
+}
+
+func assertStartRefused(t *testing.T, c *delegateTreeController, delegateID, why string) {
+	t.Helper()
+	if _, err := c.ReserveStart(rootDelegateActor(c.rootSessionID), delegateID); !errors.Is(err, errDelegateTargetBusy) {
+		t.Fatalf("ReserveStart %s = %v, want target busy", why, err)
+	}
+}
+
+func assertStartAdmitted(t *testing.T, c *delegateTreeController, delegateID, why string) {
+	t.Helper()
+	reservation, err := c.ReserveStart(rootDelegateActor(c.rootSessionID), delegateID)
+	if err != nil {
+		t.Fatalf("ReserveStart %s: %v", why, err)
+	}
+	if err := c.AbortStart(reservation); err != nil {
+		t.Fatalf("AbortStart: %v", err)
+	}
+}
+
+// messagingAdapter scripts a root session and the delegates under it, each
+// from its own step list, so sessions running at the same time never race
+// for one script. The root is recognized by its session id. A delegate is
+// recognized by the first marker one of its user messages carries (its brief
+// names it) and keeps that script for the rest of its life. A step may block
+// on a channel the test controls: steps run outside the adapter's lock. An
+// unscripted request is answered with a plain final report.
+type messagingAdapter struct {
+	mu       sync.Mutex
+	rootID   string
+	markers  []string
+	scripts  map[string]*agenttest.Script[func(llm.Request) llm.Response]
+	sessions map[string]string
+	requests map[string][]llm.Request
+	arrived  chan struct{}
+}
+
+func newMessagingAdapter(markers ...string) *messagingAdapter {
+	return &messagingAdapter{
+		markers:  markers,
+		scripts:  make(map[string]*agenttest.Script[func(llm.Request) llm.Response]),
+		sessions: make(map[string]string),
+		requests: make(map[string][]llm.Request),
+		arrived:  make(chan struct{}, 1),
+	}
+}
+
+func (*messagingAdapter) Name() string { return "openai" }
+
+func (*messagingAdapter) Stream(context.Context, llm.Request) (llm.Stream, error) {
+	return nil, llm.ErrStreamUnsupported
+}
+
+// script appends steps to a script: "root", or one of the markers.
+func (a *messagingAdapter) script(key string, steps ...func(llm.Request) llm.Response) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	script := a.scripts[key]
+	if script == nil {
+		script = &agenttest.Script[func(llm.Request) llm.Response]{}
+		a.scripts[key] = script
+	}
+	script.Append(steps...)
+}
+
+func (a *messagingAdapter) requestsFor(key string) []llm.Request {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.requests[key])
+}
+
+// waitForRequests waits until key's script has answered at least n requests.
+func (a *messagingAdapter) waitForRequests(t *testing.T, key string, n int) []llm.Request {
+	t.Helper()
+	deadline := time.After(30 * time.Second)
+	for {
+		if requests := a.requestsFor(key); len(requests) >= n {
+			return requests
+		}
+		select {
+		case <-a.arrived:
+		case <-deadline:
+			t.Fatalf("%s made %d requests, want %d", key, len(a.requestsFor(key)), n)
+		}
+	}
+}
+
+func (a *messagingAdapter) keyLocked(req llm.Request) string {
+	if req.SessionID == a.rootID {
+		return "root"
+	}
+	if key, ok := a.sessions[req.SessionID]; ok {
+		return key
+	}
+	for _, msg := range req.Messages {
+		if msg.Role != llm.RoleUser {
+			continue
+		}
+		for _, marker := range a.markers {
+			if strings.Contains(msg.Text(), marker) {
+				a.sessions[req.SessionID] = marker
+				return marker
+			}
+		}
+	}
+	return ""
+}
+
+func (a *messagingAdapter) Complete(_ context.Context, req llm.Request) (llm.Response, error) {
+	a.mu.Lock()
+	key := a.keyLocked(req)
+	a.requests[key] = append(a.requests[key], req)
+	script := a.scripts[key]
+	a.mu.Unlock()
+	// Wake the request pollers before the step runs: a step may block on a
+	// gate the poller's assertion opens, so the signal must not wait for it.
+	select {
+	case a.arrived <- struct{}{}:
+	default:
+	}
+	response := agenttest.FinalResponse("done")
+	if script != nil {
+		if step, ok := script.Shift(); ok {
+			response = step(req)
+		}
+	}
+	response.Provider = a.Name()
+	response.Model = req.Model
+	return response, nil
+}
+
+// newMessagingRoot starts a root session answered by adapter. configure, when
+// set, adjusts the root's config first, for test-only hooks.
+func newMessagingRoot(t *testing.T, adapter *messagingAdapter, configure func(*SessionConfig)) *Session {
+	t.Helper()
+	return newMessagingRootIn(t, adapter, execenv.NewLocalExecutionEnvironment(t.TempDir()), configure)
+}
+
+// newMessagingRootIn is newMessagingRoot running in env, for a test that
+// stands in for the process launcher.
+func newMessagingRootIn(t *testing.T, adapter *messagingAdapter, env execenv.ExecutionEnvironment, configure func(*SessionConfig)) *Session {
+	t.Helper()
+	client := llm.NewClient()
+	client.Register(adapter)
+	cfg := SessionConfig{StateDir: t.TempDir()}
+	if configure != nil {
+		configure(&cfg)
+	}
+	cfg.testOnly = sharingHostProbe(cfg.testOnly)
+	sess, err := NewSession(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), env, cfg)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(sess.Close)
+	adapter.mu.Lock()
+	adapter.rootID = sess.ID()
+	adapter.mu.Unlock()
+	return sess
+}
+
+// delegateToolResponse is a model turn that starts one delegate with prompt.
+func delegateToolResponse(id, prompt string) llm.Response {
+	return delegateToolCall(id, map[string]any{"prompt": prompt})
+}
+
+// delegateToolResponseWithResultSchema starts one delegate whose final
+// report must match resultSchema.
+func delegateToolResponseWithResultSchema(id, prompt string, resultSchema map[string]any) llm.Response {
+	return delegateToolCall(id, map[string]any{"prompt": prompt, "result_schema": resultSchema})
+}
+
+func delegateToolCall(id string, arguments map[string]any) llm.Response {
+	args, _ := json.Marshal(arguments)
+	return agenttest.ToolCallResponse(llm.ToolCallData{ID: id, Name: "delegate", Arguments: args, Type: "function"})
+}
+
+// rootPendingAttention lists root's unresolved attention in transcript order,
+// read from its transcript the way restore reads it, or nil when the read
+// fails.
+func rootPendingAttention(root *Session) []string {
+	fold, err := attentionfold.Read(transcriptPath(root.stateDir, root.ID()), root.ID())
+	if err != nil {
+		return nil
+	}
+	return fold.PendingIDs()
+}
+
+// rootAttentionFold is root's attention fold, read from its transcript.
+func rootAttentionFold(t *testing.T, root *Session) attentionfold.Fold {
+	t.Helper()
+	fold, err := attentionfold.Read(transcriptPath(root.stateDir, root.ID()), root.ID())
+	if err != nil {
+		t.Fatalf("fold root attention: %v", err)
+	}
+	return fold
+}
+
+// updateResponse is a delegate's model turn that sends message to its parent
+// as an update: communicate(next="send_and_continue").
+func updateResponse(id, message string) llm.Response {
+	return agenttest.ToolCallResponse(communicateCallArgs(id, map[string]any{"content": message, "next": "send_and_continue"}))
+}
+
+// delegateSendResponse is a model turn that sends message to delegateID and
+// waits up to maxWaitMS for the generation it starts.
+func delegateSendResponse(id, delegateID, message string, maxWaitMS int) llm.Response {
+	args, _ := json.Marshal(map[string]any{"to": delegateID, "content": message, "max_wait_ms": maxWaitMS})
+	return agenttest.ToolCallResponse(llm.ToolCallData{ID: id, Name: "delegate_send", Arguments: args, Type: "function"})
+}
+
+// jobListResponse is a model turn that calls job_list: a tool round that
+// changes nothing, so the request after it is the turn's next model boundary.
+func jobListResponse(id string) llm.Response {
+	return agenttest.ToolCallResponse(llm.ToolCallData{ID: id, Name: "job_list", Arguments: json.RawMessage(`{}`), Type: "function"})
+}
+
+// requireSoleChildIdle waits until every other goroutine in the test's
+// synctest bubble is blocked, then asserts root has exactly one child session
+// and it is idle, and returns it.
+func requireSoleChildIdle(t *testing.T, root *Session) *Session {
+	t.Helper()
+	synctest.Wait()
+	children := root.subagents.sessions()
+	if len(children) != 1 {
+		t.Fatalf("root has %d child sessions once quiet, want 1", len(children))
+	}
+	if state := children[0].State(); state != SessionIdle {
+		t.Fatalf("the quiet child is %v, want idle", state)
+	}
+	return children[0]
+}
+
+// awaitSignal waits for ch to close. Scripted steps call it on provider
+// goroutines, so a hang is reported with Errorf, never Fatalf; waitForTestSignal
+// is the Fatalf form for the test goroutine.
+func awaitSignal(t *testing.T, ch <-chan struct{}, what string) {
+	select {
+	case <-ch:
+	case <-time.After(testwait.BudgetOrCeiling(t)):
+		t.Errorf("timed out waiting for %s", what)
+	}
+}
+
+// waitForRootAttention waits until root holds at least n unresolved
+// attention items and returns them in transcript order.
+func waitForRootAttention(t *testing.T, root *Session, n int) []string {
+	t.Helper()
+	var pending []string
+	testwait.Until(t, fmt.Sprintf("root to hold %d unresolved attention items", n), func() bool {
+		pending = rootPendingAttention(root)
+		return len(pending) >= n
+	})
+	return pending
+}
+
+// settleSendDelivery acknowledges the result a send's inline wait returned,
+// as the tool round that records the send's reply does, so the result is not
+// left admitted for the root's Close to wait out. A send that returned no
+// result has nothing to acknowledge.
+func settleSendDelivery(t *testing.T, root *Session, outcome delegateSendOutcome) {
+	t.Helper()
+	if outcome.commit == nil {
+		return
+	}
+	completed, err := completeDelegateDeliveryCommits(append(slices.Clone(outcome.earlierCommits), outcome.commit))
+	if err != nil {
+		t.Fatalf("acknowledge the send's result: %v", err)
+	}
+	for _, plans := range completed {
+		if err := root.executeDelegateMutationPlans(plans); err != nil {
+			t.Fatalf("execute the send's acknowledgement: %v", err)
+		}
+	}
+}
+
+var deferredHeadDelegateID = regexp.MustCompile(`dlg_[A-Za-z0-9_-]+`)
+
+func deferredHeadToolResults(messages []llm.Message) string {
+	var b strings.Builder
+	for _, m := range messages {
+		for _, p := range m.Content {
+			if p.ToolResult != nil {
+				fmt.Fprintln(&b, p.ToolResult.Content)
+			}
+		}
+	}
+	return b.String()
+}
+
+func lastToolResultText(messages []llm.Message) string {
+	for _, message := range slices.Backward(messages) {
+		for _, p := range message.Content {
+			if p.ToolResult != nil {
+				return fmt.Sprint(p.ToolResult.Content)
+			}
+		}
+	}
+	return ""
+}
+
+// executeDelegateTool runs one tool call as a session's tool round does, with
+// the call's id added to ctx. It never fails the test itself, so a test may
+// call it off its own goroutine.
+func executeDelegateTool(ctx context.Context, s *Session, id, name string, args map[string]any) tool.ExecResult {
+	// The arguments are plain maps of strings and numbers, which always
+	// marshal.
+	raw, _ := json.Marshal(args)
+	ctx = context.WithValue(ctx, ctxToolCallID, id)
+	return s.reg.ExecuteCall(ctx, s.currentEnv(), llm.ToolCallData{ID: id, Name: name, Arguments: raw})
+}
+
+// newRealDelegateRoot starts a root session against a real state directory and
+// workspace, with its provider answering every request with a final response.
+func newRealDelegateRoot(t *testing.T, clock *agenttest.FakeClock, configure func(*SessionConfig)) *Session {
+	t.Helper()
+	client := llm.NewClient()
+	client.Register(&agenttest.ScriptedAdapter{Provider: "openai", Responder: func(llm.Request) llm.Response {
+		return agenttest.FinalResponse("done")
+	}})
+	workspace := realTempDirForTest(t)
+	cfg := SessionConfig{
+		StateDir:         realTempDirForTest(t),
+		MaxSubagentDepth: 2,
+		ForceRealIO:      true,
+		testOnly: testConfig{
+			skipGitSnapshot:     true,
+			minimalSystemPrompt: true,
+			sandboxProber:       bwrapCapableProber(workspace),
+		},
+	}
+	if clock != nil {
+		cfg.clock = clock
+	}
+	if configure != nil {
+		configure(&cfg)
+	}
+	s, err := NewSession(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(workspace), cfg)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(s.Close)
+	return s
+}
+
+// createRealDelegate starts the first delegate through the root's tool and
+// returns its create receipt.
+func createRealDelegate(t *testing.T, s *Session, prompt, name string) delegateCreateResult {
+	t.Helper()
+	create := executeDelegateTool(context.Background(), s, "call_create", "delegate", map[string]any{"prompt": prompt, "name": name})
+	var receipt delegateCreateResult
+	if err := json.Unmarshal([]byte(create.Output), &receipt); err != nil || receipt.DelegateID == "" {
+		t.Fatalf("delegate receipt %q names no delegate: %v", create.Output, err)
+	}
+	return receipt
+}
+
+// finalizingDelegate is a stable delegate whose first generation is held
+// part-way through its finalize tail: its result is being handed to its
+// parent and the controller has not yet released the delegate for a start.
+// release lets it finish.
+type finalizingDelegate struct {
+	s          *Session
+	delegateID string
+	child      *subagent
+	release    func()
+}
+
+// holdDelegateFinalizing starts a delegate and holds its first generation in
+// that window: the parent's delivery hook runs while the tail announces the
+// generation, before it releases the finalization, so holding it there pins
+// the window with no timing.
+func holdDelegateFinalizing(t *testing.T) finalizingDelegate {
+	t.Helper()
+	return holdDelegateTail(t, holdAtResultDelivery)
+}
+
+// tailHoldPoint is where holdDelegateTail pins a delegate's finalize tail.
+type tailHoldPoint int
+
+const (
+	// holdAtResultDelivery pins the tail while it hands the result to the
+	// parent.
+	holdAtResultDelivery tailHoldPoint = iota
+	// holdBeforeAnnouncement pins the tail after the child stopped
+	// finalizing locally, before it announces anything.
+	holdBeforeAnnouncement
+)
+
+// holdDelegateTail starts a delegate and holds its first generation's
+// finalize tail at the given point, with no timing.
+func holdDelegateTail(t *testing.T, at tailHoldPoint) finalizingDelegate {
+	t.Helper()
+	held, hold := make(chan struct{}), make(chan struct{})
+	var holdOnce, releaseOnce sync.Once
+	var childMu sync.Mutex
+	var child *subagent
+	pin := func() {
+		holdOnce.Do(func() {
+			close(held)
+			<-hold
+		})
+	}
+	s := newRealDelegateRoot(t, nil, func(cfg *SessionConfig) {
+		cfg.testOnly.subagentAfterFinalStatePublish = func(a *subagent) {
+			childMu.Lock()
+			child = a
+			childMu.Unlock()
+		}
+		switch at {
+		case holdAtResultDelivery:
+			cfg.testOnly.delegateDeliveryClassified = func(*Session, bool) { pin() }
+		case holdBeforeAnnouncement:
+			cfg.testOnly.subagentBeforeGenerationAnnounced = func(*subagent) { pin() }
+		}
+	})
+	release := func() { releaseOnce.Do(func() { close(hold) }) }
+	// Cleanups run last-registered first: the held finalize path is let go
+	// before the session closes.
+	t.Cleanup(release)
+	receipt := createRealDelegate(t, s, "Find the race.", "settle-race")
+	select {
+	case <-held:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the delegate never reached its finalize path")
+	}
+	childMu.Lock()
+	defer childMu.Unlock()
+	return finalizingDelegate{s: s, delegateID: receipt.DelegateID, child: child, release: release}
+}
+
+// holdDelegateReleasedByTheController holds a delegate finalizing, with its
+// child published, and reports the tail done to the controller: the
+// controller admits a start while the child's own finalize tail is still
+// held. The caller defers release.
+func holdDelegateReleasedByTheController(t *testing.T) finalizingDelegate {
+	t.Helper()
+	held := holdDelegateFinalizing(t)
+	ready := false
+	defer func() {
+		if !ready {
+			held.release()
+		}
+	}()
+	if held.child == nil {
+		t.Fatal("the held delegate's child was never published")
+	}
+	lease := delegateLease{delegateID: held.delegateID, generation: delegateAggregateSnapshot(t, held.s.delegateController, held.delegateID).Generation}
+	reportFinalizeTailDone(t, held.s.delegateController, lease, held.child.sess)
+	ready = true
+	return held
+}
+
+func newRetirementDelegateController(t *testing.T) (*Session, *delegateTreeController, *RetirementController) {
+	t.Helper()
+	root := newQueuePersistTestSession(t, t.TempDir())
+	// These fixtures exercise whole-tree retirement and idle entrypoints over
+	// LIVE child runtimes; the per-delegate idle release is a separate subject
+	// with its own test, so keep the children deliberately warm here.
+	updateSessionTestConfig(root, func(cfg *testConfig) { cfg.disableDelegateIdleRelease = true })
+	c, err := NewRetirementController(0, clock.Real())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.AttachRoot(root); err != nil {
+		t.Fatal(err)
+	}
+	if root.delegateController == nil {
+		t.Fatal("root delegate controller is nil")
+	}
+	return root, root.delegateController, c
+}
+
+type retirementDelegateAdapter struct{ fakeAdapter }
+
+func (a *retirementDelegateAdapter) Complete(_ context.Context, req llm.Request) (llm.Response, error) {
+	response := communicateWithDefaultOutput("result-sentinel")
+	response.Provider, response.Model = a.name, req.Model
+	return response, nil
+}
+
+func retirementIdleDelegate(t *testing.T, root *Session) delegateResult {
+	t.Helper()
+	root.client.Register(&retirementDelegateAdapter{name: "openai"})
+	result := root.createDelegate(context.Background(), delegateArgs{Task: "idle-delegate-sentinel"})
+	if result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	retirementSettleDelegate(t, root, result)
+	return result
+}
+
+// retirementIdleDelegateWithTranscriptAttention appends one attention item to
+// a live idle delegate's transcript without opening it, so the transcript owes
+// the item while the controller holds no wake for it.
+func retirementIdleDelegateWithTranscriptAttention(t *testing.T, root *Session, attentionID, content string) delegateResult {
+	t.Helper()
+	d := retirementIdleDelegate(t, root)
+	sub := root.subagents.get(d.ChildSessionID)
+	if _, err := sub.sess.appendDelegateNotificationDurably(attentionID, content); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// retirementColdIdleDelegate creates a settled idle delegate, then reclaims
+// its runtime through production capacity reclamation including actual child
+// teardown, leaving a durable-only member.
+func retirementColdIdleDelegate(t *testing.T, root *Session, tree *delegateTreeController) delegateResult {
+	t.Helper()
+	d := retirementIdleDelegate(t, root)
+	if err := root.reclaimDelegateRuntimeCapacity(tree.maxRetainedTerminal); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// retirementRunnerCompletionTripwire bounds retirementSettleDelegate's wait for
+// a created delegate runner's first generation to finish: sub.done, closed at
+// the end of the stable-run finalize tail (subagents.go). That is the same close
+// point idleReleaseFirstGenerationTripwire documents, so the bound is shared
+// rather than duplicated. The retirement fixture does not set ForceRealIO, so
+// that comment's fsync detail does not apply here, but the span (model turn,
+// settlement, announcement, attention re-arm) and the bound do. No fixture
+// channel closes `done` and no production deadline precedes it: the launch adds
+// only cancellation over the caller's context and the fixture passes
+// context.Background().
+const retirementRunnerCompletionTripwire = idleReleaseFirstGenerationTripwire
+
+func retirementSettleDelegate(t *testing.T, root *Session, result delegateResult) {
+	t.Helper()
+	sub := root.subagents.get(result.ChildSessionID)
+	if sub == nil {
+		t.Fatal("created delegate missing from original manager")
+	}
+	sub.mu.Lock()
+	done := sub.done
+	sub.mu.Unlock()
+	select {
+	case <-done:
+	case <-time.After(retirementRunnerCompletionTripwire):
+		t.Fatal("delegate runner did not finish")
+	}
+	if _, err := root.ProcessInput(context.Background(), "settle-root-sentinel", nil); err != nil {
+		t.Fatal(err)
+	}
+	// The child's task and the settle turn each launched their session's async
+	// namer, which holds an "autonomous" retirement lease until it finishes and
+	// is joined by neither the run's done channel nor ProcessInput.
+	joinRetirementTreeEmitters(root)
+}
+
+// retirementModelBarrier parks exactly one provider call: the named session's
+// own turn model call. sessionID is that session's id, which every turn request
+// carries (Session.applyModelRequestMetadata) while the client's auxiliary calls
+// do not: initial-prompt session naming goes through llm.GenerateObject and
+// leaves SessionID empty, and a turn on any other session carries a different id.
+// Gating on the id — rather than on "the first call to arrive" — is what makes
+// entered mean the delegate's turn is parked; without it the async naming call
+// is often the first caller, the real turn has not dispatched, and the stop
+// cancels the run before it ever reaches the model, which mutates the delegate
+// store mid-assertion.
+type retirementModelBarrier struct {
+	retirementDelegateAdapter
+	sessionID string
+	once      sync.Once
+	entered   chan struct{}
+	resume    chan struct{}
+}
+
+func (a *retirementModelBarrier) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
+	if req.SessionID != a.sessionID {
+		return a.retirementDelegateAdapter.Complete(ctx, req)
+	}
+	a.once.Do(func() { close(a.entered); <-a.resume })
+	return a.retirementDelegateAdapter.Complete(ctx, req)
+}
+
+// retirementStartBlockedDelegateSend registers a model barrier for the
+// delegate's next turn and sends sentinel into it, leaving the turn parked
+// until the returned release runs.
+func retirementStartBlockedDelegateSend(t *testing.T, root *Session, d delegateResult, sentinel string) (*retirementModelBarrier, func()) {
+	t.Helper()
+	adapter := &retirementModelBarrier{name: "openai", sessionID: d.ChildSessionID, entered: make(chan struct{}), resume: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(adapter.resume) })
+	root.client.Register(adapter)
+	if result := (delegateRuntime{owner: root}).send(context.Background(), d.DelegateID, sentinel, 0).result; result.Err != nil {
+		release()
+		t.Fatal(result.Err)
+	}
+	return adapter, release
+}
+
+func retirementAwait(t *testing.T, ready <-chan struct{}) {
+	t.Helper()
+	testwait.Receive(t, "the external dependency barrier", ready)
+}
+
+// retirementColdClaimTripwire bounds each blocking wait in
+// retirementPauseColdClaim. The reach wait it bounds is NOT the rendezvous the
+// old inline comment claimed: it spans the claim's whole path to the target
+// member's metadata read — the controller lock, setRetirementFence and the tree
+// owner scan, the transcript folds and cold evidence of every member ordered
+// before the target, and the read itself — and the claim can instead return
+// before it ever reads. That early return is a state this barrier must name, not
+// time out: TryClaim refuses early while a lease is held or the controller is
+// not resident, setRetirementFence refuses on a leftover
+// fence, and retirementEvidence returns early when a cold member's evidence read
+// errors. At rest the read is reached in well
+// under a millisecond, so this is a hang guard, never a speed assertion, and 30s
+// matches this package's standing whole-operation tripwire for in-process work
+// (stallHandshakeTimeout, retirementCreateBarrierTripwire, stalledRefreshTripwire,
+// idleReleaseFirstGenerationTripwire).
+const retirementColdClaimTripwire = 30 * time.Second
+
+// A FIFO pauses the real cold metadata read after outer admission has closed.
+// No controller phase, scheduler or claim is forged by this barrier.
+func retirementPauseColdClaim(t *testing.T, c *RetirementController, path string) func() {
+	t.Helper()
+	if _, err := exec.LookPath("mkfifo"); err != nil {
+		t.Skip("cold filesystem barrier requires mkfifo")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, path+".original"); err != nil {
+		t.Fatal(err)
+	}
+	var restoreOnce sync.Once
+	restore := func() {
+		restoreOnce.Do(func() {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				t.Error(err)
+			}
+			if err := os.Rename(path+".original", path); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	if output, err := exec.Command("mkfifo", path).CombinedOutput(); err != nil {
+		restore()
+		t.Fatalf("mkfifo: %s %v", output, err)
+	}
+	type result struct {
+		claim *RetirementClaim
+		state RetirementSnapshot
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() { claim, state, err := c.TryClaim(true); done <- result{claim, state, err} }()
+	type opened struct {
+		f   *os.File
+		err error
+	}
+	writer := make(chan opened, 1)
+	go func() { f, err := os.OpenFile(path, os.O_WRONLY, 0600); writer <- opened{f, err} }()
+	// abandon releases the writer goroutine (so a failing wait leaks neither it
+	// nor the FIFO) and puts the real metadata file back.
+	abandon := func() {
+		guard, err := os.OpenFile(path, os.O_RDWR, 0600)
+		if err != nil {
+			// The FIFO is still linked here, so this is not a missing-file race:
+			// report it rather than leaving the writer goroutine parked.
+			t.Error(err)
+			restore()
+			return
+		}
+		select {
+		case w := <-writer:
+			if w.f != nil {
+				w.f.Close()
+			}
+		case <-time.After(retirementColdClaimTripwire):
+			t.Error("cold claim writer never paired with the guard reader")
+		}
+		if err := guard.Close(); err != nil {
+			t.Error(err)
+		}
+		restore()
+	}
+	var out opened
+	// Each arm names its state: the FIFO pairing means the claim reached the
+	// metadata read; the claim's own return means it never will; the tripwire
+	// means it has done neither.
+	select {
+	case out = <-writer:
+	case returned := <-done:
+		abandon()
+		if returned.claim != nil {
+			// The claim can only reach the read by opening the FIFO, so an
+			// admitted claim here means the read was skipped; abort it rather
+			// than leave the controller preparing.
+			c.Abort(returned.claim, "")
+		}
+		t.Fatalf("cold claim returned before reaching its metadata read (claim=%v err=%v phase=%q blockers=%+v): the fixture's FIFO never paired, so the claim did not read the cold member's metadata", returned.claim != nil, returned.err, returned.state.Phase, returned.state.Blockers)
+	case <-time.After(retirementColdClaimTripwire):
+		abandon()
+		t.Fatalf("cold claim did not reach metadata read within %s and has not returned: it is still inside its pre-read path", retirementColdClaimTripwire)
+	}
+	if out.err != nil {
+		restore()
+		t.Fatal(out.err)
+	}
+	finished := false
+	finish := func() {
+		if finished {
+			return
+		}
+		finished = true
+		// Every path that reaches this cleanup has a paired writer: the failing
+		// wait arms above Fatal before t.Cleanup(finish) is registered, and the
+		// callers only reach finish after the writer arm. The guard is defensive.
+		if out.f == nil {
+			return
+		}
+		if _, err := out.f.Write(data); err != nil {
+			t.Error(err)
+		}
+		if err := out.f.Close(); err != nil {
+			t.Error(err)
+		}
+		select {
+		case got := <-done:
+			if got.claim != nil {
+				c.Abort(got.claim, "")
+				t.Error("populated source admitted retirement")
+			}
+			if got.err != nil && !errors.Is(got.err, errDelegateTargetBusy) {
+				t.Error(got.err)
+			}
+		case <-time.After(retirementColdClaimTripwire):
+			t.Error("cold claim did not finish")
+		}
+		restore()
+	}
+	t.Cleanup(finish)
+	return finish
+}
+
+func retirementDelegateDurableState(t *testing.T, tree *delegateTreeController) []byte {
+	t.Helper()
+	tree.mu.Lock()
+	state, err := json.Marshal(tree.durable)
+	tree.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+// Test-only adapters and lifecycle fixtures for the delegate attention queue,
+// drive and reporting suites. Production code drives the queue through the
+// controller methods; these helpers keep unit tests that used to poke the
+// deleted wake maps reading and writing the same durable rows.
+
+// newAttentionDriveFixture builds the cold delegate fixture, scripts its
+// provider with steps, and restores the supervision root. Callers whose steps
+// reach the fixture or root predeclare both and assign the results; no step
+// runs during construction.
+func newAttentionDriveFixture(t *testing.T, steps ...func(llm.Request) llm.Response) (coldDelegateFixture, *Session) {
+	t.Helper()
+	fixture := newColdDelegateFixture(t, "")
+	fixture.adapter.setSteps(steps)
+	return fixture, restoreSupervisionRoot(t, fixture, nil)
+}
+
+// warmAttentionDelegate starts the fixture child's warm run through the served
+// root and waits for that run to quiesce, returning the child.
+func warmAttentionDelegate(t *testing.T, root *Session, fixture coldDelegateFixture) *subagent {
+	t.Helper()
+	sub := warmStableSupervisionDelegate(t, root, fixture)
+	waitForStableSupervisionRun(t, root, fixture.childID)
+	return sub
+}
+
+// attentionRunStarts counts the fixture delegate's generations its journal
+// records as started by attention.
+func attentionRunStarts(t *testing.T, fixture coldDelegateFixture) int {
+	t.Helper()
+	events, err := delegatestore.ReadEvents(delegateResourceStorePath(fixture.stateDir, fixture.meta.ID))
+	if err != nil {
+		t.Fatalf("read delegate journal: %v", err)
+	}
+	starts := 0
+	for _, event := range events {
+		if event.Kind == delegatestore.EventDelegateRunStarted && event.DelegateID == fixture.delegateID &&
+			event.RunStarted.Trigger == delegatestore.TriggerAttention {
+			starts++
+		}
+	}
+	return starts
+}
+
+func (c *delegateTreeController) noteDelegateAttentionForTest(delegateID, attentionID string) bool {
+	if c == nil || delegateID == "" || attentionID == "" {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.noteDelegateAttentionLockedForTest(delegateID, attentionID)
+}
+
+// noteDelegateAttentionLockedForTest is noteDelegateAttentionForTest for a
+// caller that already holds c.mu.
+func (c *delegateTreeController) noteDelegateAttentionLockedForTest(delegateID, attentionID string) bool {
+	if c == nil || delegateID == "" || attentionID == "" {
+		return false
+	}
+	if c.durable[delegateID] == nil {
+		return false
+	}
+	if c.delegateAttentionCommittedLocked(delegateID, attentionID) {
+		return false
+	}
+	if _, err := c.appendLocked(attentionQueuedEvent(delegateID, attentionID, true)); err != nil {
+		return false
+	}
+	c.resetDelegateAttentionAttemptsLocked(delegateID)
+	return true
+}
+
+// attentionWakeIDsForTest reads delegateID's durable queue IDs with the
+// controller lock held.
+func (c *delegateTreeController) attentionWakeIDsForTest(delegateID string) map[string]struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.delegateAttentionWakeIDsLocked(delegateID)
+}
+
+// attentionCommittedWakeIDsForTest reads the IDs whose durable row has already
+// published a wake.
+func (c *delegateTreeController) attentionCommittedWakeIDsForTest(delegateID string) map[string]struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	aggregate := c.durable[delegateID]
+	if aggregate == nil {
+		return nil
+	}
+	ids := make(map[string]struct{}, len(aggregate.PendingAttention))
+	for _, row := range aggregate.PendingAttention {
+		if row.Committed {
+			ids[row.AttentionID] = struct{}{}
+		}
+	}
+	return ids
+}
+
+// seedAttentionRowForTest appends one durable queue row through the journal, so
+// tests that used to seed delegateAttentionState.wakeIDs directly exercise the
+// same apply path production does.
+func (c *delegateTreeController) seedAttentionRowForTest(delegateID, attentionID string, committed bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, _ = c.appendLocked(attentionQueuedEvent(delegateID, attentionID, committed))
+}
+
+// failingRequestAdapter serves its fakeAdapter's script but fails the request
+// at index failAt (zero-based, counting every request) with err.
+type failingRequestAdapter struct {
+	*fakeAdapter
+	failAt int
+	err    error
+
+	callsMu sync.Mutex
+	calls   int
+}
+
+func (a *failingRequestAdapter) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
+	a.callsMu.Lock()
+	call := a.calls
+	a.calls++
+	a.callsMu.Unlock()
+	if call == a.failAt {
+		return llm.Response{}, a.err
+	}
+	return a.fakeAdapter.Complete(ctx, req)
+}
+
+const closeDrainCascadeBudget = 10 * time.Second
+
+// Only the publication window has ended. The parent stays live for teardown.
+func expiredPublicationCutoff(parent context.Context) context.Context {
+	cutoff, cancel := context.WithDeadline(parent, time.Now().Add(-time.Second))
+	cancel()
+	return cutoff
+}
+
+func armPartialHookWrite(t *testing.T, s *Session) {
+	t.Helper()
+	attachEnvironmentPoisoningWrite(t, s,
+		errors.New("injected partial transcript write"),
+		errors.New("injected transcript rollback failure"))
+}
+
+// Count actual command invocations independently of event delivery. Callers
+// that dispatch asynchronously must join the hooks before reading the count.
+func newCountingNotificationHook(t *testing.T) (*hooks.Runner, func() int) {
+	t.Helper()
+	dispatchLog := filepath.Join(t.TempDir(), "hook-dispatches")
+	runner := hooks.NewRunner(nil, "test-model")
+	runner.Add(plugin.HookNotification, plugin.RegisteredHook{
+		Matcher: "*",
+		Type:    "command",
+		Command: `printf 'hit\n' >> ` + shellquote.Literal(dispatchLog),
+		Timeout: 30,
+	})
+	return runner, func() int {
+		t.Helper()
+		data, readErr := os.ReadFile(dispatchLog)
+		if readErr != nil && !os.IsNotExist(readErr) {
+			t.Fatalf("read hook dispatch log: %v", readErr)
+		}
+		return strings.Count(string(data), "hit")
+	}
+}
+
+// publishCloseBudgetForTest publishes a close budget on s and returns it, so a
+// send observes a live cascade exactly as it would during Close.
+func publishCloseBudgetForTest(t *testing.T, s *Session, budget time.Duration) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	t.Cleanup(cancel)
+	s.shutdown.budgetMu.Lock()
+	s.shutdown.ctx = ctx
+	s.shutdown.budgetMu.Unlock()
+	t.Cleanup(func() {
+		s.shutdown.budgetMu.Lock()
+		s.shutdown.ctx = nil
+		s.shutdown.budgetMu.Unlock()
+	})
+	return ctx
+}
+
+type coldDelegateFixture struct {
+	meta       schema.SessionMeta
+	client     *llm.Client
+	profile    *provider.Profile
+	stateDir   string
+	workspace  string
+	adapter    *fakeAdapter
+	delegateID string
+	childID    string
+}
+
+func newBlockingColdDelegateRuntime(t *testing.T) (*Session, coldDelegateFixture, <-chan struct{}, chan struct{}) {
+	t.Helper()
+	fixture := newColdDelegateFixture(t, "")
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{func(llm.Request) llm.Response {
+		close(entered)
+		<-release
+		return agenttest.CommunicateResponse(true, "done")
+	}})
+	root, err := restoreDelegateResourceBootstrapSession(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir)
+	if err != nil {
+		t.Fatalf("restore root: %v", err)
+	}
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+		root.Close()
+	})
+	return root, fixture, entered, release
+}
+
+func newColdDelegateFixture(t *testing.T, sharedOwner string) coldDelegateFixture {
+	return newColdDelegateFixtureConfigured(t, sharedOwner, nil)
+}
+
+func newColdDelegateFixtureConfigured(t *testing.T, sharedOwner string, configure func(*delegatestore.Descriptor)) coldDelegateFixture {
+	t.Helper()
+	return newColdDelegateFixtureConfiguredInState(t, sharedOwner, realTempDirForTest(t), configure)
+}
+
+// newColdDelegateFixtureConfiguredInState builds the cold delegate fixture
+// with the parent session inside a caller-chosen state directory, so a test
+// can share one state root between the parent and the session that examines
+// it.
+func newColdDelegateFixtureConfiguredInState(t *testing.T, sharedOwner, stateDir string, configure func(*delegatestore.Descriptor)) coldDelegateFixture {
+	t.Helper()
+	meta, client, profile, _, workspace, adapter := closedDelegateResourceBootstrapFixtureInState(t, stateDir)
+	delegateID := identifier.MustNewDelegateID()
+	childID := identifier.MustNewSessionID()
+	config := meta.Config.Clone()
+	config.MaxToolRoundsPerInput = 17
+	config.ReasoningEffort = "high"
+	config.AgentName = "subagent"
+	config.ShareTasksWithChildren = sharedOwner != ""
+	ownerID := ""
+	if sharedOwner == "root" {
+		ownerID = meta.ID
+	} else if sharedOwner != "" {
+		ownerID = sharedOwner
+	}
+	descriptor := delegatestore.Descriptor{
+		ChildSessionID:                childID,
+		TranscriptRef:                 bucketref.RefFor("", childID),
+		OwnerSessionID:                meta.ID,
+		VisibleSessionID:              meta.ID,
+		Task:                          "resume from committed descriptor",
+		AgentType:                     "default",
+		ResolvedProfileID:             "openai",
+		ResolvedModel:                 "gpt-5.2",
+		FrozenRolePrompt:              defaultSubagentInstructions,
+		TaskTemplates:                 []taskpkg.TaskTemplate{{Title: "Frozen workflow", Prompt: "Use committed workflow"}},
+		ToolNameCeiling:               []string{"communicate"},
+		WorkingDir:                    workspace,
+		LocalEnvPolicy:                "default",
+		Config:                        config,
+		SharedTaskStoreOwnerSessionID: ownerID,
+		Resumable:                     true,
+	}
+	if configure != nil {
+		configure(&descriptor)
+	}
+	store, err := delegatestore.Open(delegateResourceStorePath(stateDir, meta.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := delegatestore.Fold(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = store.AppendBatch(state, []delegatestore.Event{{
+		Kind:       delegatestore.EventDelegateCreated,
+		TS:         time.Unix(1_700_000_200, 0).UTC(),
+		DelegateID: delegateID,
+		Created:    &delegatestore.DelegateCreated{Descriptor: descriptor},
+	}})
+	if closeErr := store.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	childMeta := meta
+	childMeta.ID = childID
+	childMeta.ParentSessionID = meta.ID
+	childMeta.IsSubagent = true
+	childMeta.Config.MaxToolRoundsPerInput = 999
+	childMeta.Config.ReasoningEffort = "low"
+	if err := schema.SaveSessionMeta(stateDir, childMeta); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := transcript.NewWriter(transcriptPath(stateDir, childID), transcript.Header{
+		SessionID:       childID,
+		ParentSessionID: meta.ID,
+		Task:            descriptor.Task,
+		ProfileID:       descriptor.ResolvedProfileID,
+		Model:           descriptor.ResolvedModel,
+		WorkingDir:      workspace,
+		Depth:           1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return coldDelegateFixture{meta: meta, client: client, profile: profile, stateDir: stateDir, workspace: workspace, adapter: adapter, delegateID: delegateID, childID: childID}
 }

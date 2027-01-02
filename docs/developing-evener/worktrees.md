@@ -37,8 +37,11 @@ still counts as successful if Git's progress output was cut short.
 For a delegate, [lane preparation](../../agent/internal/worktree/lane.go) uses
 the recorded main checkout when present and otherwise probes the lane.
 
-[Session](../../agent/session_worktree_state.go) checks for live work, controls
-when a delegate can resume, and owns the sandbox grants and environment swap.
+[Session](../../agent/session_worktree.go) checks for live work, controls
+when a delegate can resume, and supplies the sandbox policy and execution
+environment. For a new checkout outside the repository,
+[creation](../../agent/internal/worktree/creation.go) scopes any extra write
+access to that lane. The session runs the locked add and switches environments.
 Git evidence alone never authorizes removal. A listing belongs to one operation;
 a command that can change it invalidates the cached result.
 

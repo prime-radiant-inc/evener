@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"primeradiant.com/evener/agent/codemodewire"
@@ -35,6 +36,16 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
+func enqueueNestedToolTicket(t *testing.T, host codemode.BridgeHost, name string) *codemode.NestedCallTicket {
+	t.Helper()
+	raw := host.(codemode.ToolOrderEnqueuer).EnqueueTool(name)
+	ticket, ok := raw.(*codemode.NestedCallTicket)
+	if !ok || ticket == nil {
+		t.Fatalf("EnqueueTool(%q) = %T (%v), want non-nil *codemode.NestedCallTicket", name, raw, raw)
+	}
+	return ticket
+}
+
 func TestNestedScheduler_SerializesEditsAndOrdersReadAfterWrite(t *testing.T) {
 	t.Parallel()
 
@@ -46,7 +57,7 @@ func TestNestedScheduler_SerializesEditsAndOrdersReadAfterWrite(t *testing.T) {
 			t.Fatal(err)
 		}
 		sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)))
-		var sched nestedCallScheduler
+		var sched codemode.NestedCallScheduler
 
 		args1, _ := json.Marshal(map[string]any{
 			"file_path": target,
@@ -60,11 +71,11 @@ func TestNestedScheduler_SerializesEditsAndOrdersReadAfterWrite(t *testing.T) {
 		})
 
 		var wg sync.WaitGroup
-		outcomes := make([]nestedToolOutcome, 2)
+		outcomes := make([]codemode.NestedToolOutcome, 2)
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			outcomes[0] = sess.execNestedTool(context.Background(), context.Background(), "outer_1", "cell_1", nil, NestedToolRequest{
+			outcomes[0] = sess.codeMode.ExecNestedTool(context.Background(), context.Background(), "outer_1", "cell_1", nil, codemode.NestedToolRequest{
 				CallID:    "inner_edit_1",
 				Tool:      "edit_file",
 				Args:      args1,
@@ -73,7 +84,7 @@ func TestNestedScheduler_SerializesEditsAndOrdersReadAfterWrite(t *testing.T) {
 		}()
 		go func() {
 			defer wg.Done()
-			outcomes[1] = sess.execNestedTool(context.Background(), context.Background(), "outer_1", "cell_1", nil, NestedToolRequest{
+			outcomes[1] = sess.codeMode.ExecNestedTool(context.Background(), context.Background(), "outer_1", "cell_1", nil, codemode.NestedToolRequest{
 				CallID:    "inner_edit_2",
 				Tool:      "edit_file",
 				Args:      args2,
@@ -104,203 +115,207 @@ func TestNestedScheduler_SerializesEditsAndOrdersReadAfterWrite(t *testing.T) {
 			t.Fatal(err)
 		}
 		sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)))
-		var sched nestedCallScheduler
+		synctest.Test(t, func(t *testing.T) {
+			var sched codemode.NestedCallScheduler
+			host := sess.codeMode.NewBridgeHost(context.Background(), "outer_2", "cell_2", &sched)
 
-		// Prove consecutive reads overlap: two read-only calls rendezvous on a barrier.
-		readEntered := make(chan struct{}, 2)
-		releaseReads := make(chan struct{})
-		if err := sess.reg.Register(tool.RegisteredTool{
-			Definition: llm.ToolDefinition{Name: "probe_read", Description: "probe read", Parameters: map[string]any{"type": "object"}},
-			ReadOnly:   true,
-			Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-				readEntered <- struct{}{}
-				<-releaseReads
-				return "ok", nil
-			},
-		}); err != nil {
-			t.Fatal(err)
-		}
+			// Prove consecutive reads overlap: two read-only calls rendezvous on a barrier.
+			readEntered := make(chan struct{}, 2)
+			releaseReads := make(chan struct{})
+			if err := sess.reg.Register(tool.RegisteredTool{
+				Definition: llm.ToolDefinition{Name: "probe_read", Description: "probe read", Parameters: map[string]any{"type": "object"}},
+				ReadOnly:   true,
+				Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+					readEntered <- struct{}{}
+					<-releaseReads
+					return "ok", nil
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
 
-		// Write tool holds until signaled, then writes "after" to target.
-		writeEntered := make(chan struct{})
-		releaseWrite := make(chan struct{})
-		if err := sess.reg.Register(tool.RegisteredTool{
-			Definition: llm.ToolDefinition{Name: "probe_write", Description: "probe write", Parameters: map[string]any{"type": "object"}},
-			ReadOnly:   false,
-			Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-				close(writeEntered)
-				<-releaseWrite
-				if err := os.WriteFile(target, []byte("after"), 0o644); err != nil {
-					return nil, err
-				}
-				return "written", nil
-			},
-		}); err != nil {
-			t.Fatal(err)
-		}
+			// Write tool holds until signaled, then writes "after" to target.
+			writeEntered := make(chan struct{})
+			releaseWrite := make(chan struct{})
+			if err := sess.reg.Register(tool.RegisteredTool{
+				Definition: llm.ToolDefinition{Name: "probe_write", Description: "probe write", Parameters: map[string]any{"type": "object"}},
+				ReadOnly:   false,
+				Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+					close(writeEntered)
+					<-releaseWrite
+					if err := os.WriteFile(target, []byte("after"), 0o644); err != nil {
+						return nil, err
+					}
+					return "written", nil
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
 
-		var wg sync.WaitGroup
-		// Admit two concurrent reads.
-		wg.Add(2)
-		for i := range 2 {
-			go func(idx int) {
-				defer wg.Done()
-				out := sess.execNestedTool(context.Background(), context.Background(), "outer_2", "cell_2", nil, NestedToolRequest{
-					CallID:    "read_" + string(rune('a'+idx)),
-					Tool:      "probe_read",
+			var wg sync.WaitGroup
+			outcomes := make([]codemode.NestedToolOutcome, 2)
+			// Admit two concurrent reads.
+			wg.Add(2)
+			for i := range 2 {
+				go func(idx int) {
+					defer wg.Done()
+					outcomes[idx] = sess.codeMode.ExecNestedTool(context.Background(), context.Background(), "outer_2", "cell_2", nil, codemode.NestedToolRequest{
+						CallID:    "read_" + string(rune('a'+idx)),
+						Tool:      "probe_read",
+						Args:      json.RawMessage(`{}`),
+						Scheduler: &sched,
+					})
+				}(i)
+			}
+			// Both reads must enter concurrently before releaseReads is closed.
+			<-readEntered
+			<-readEntered
+
+			// Queue a write behind the two active reads, then a read behind that write.
+			writeTicket := enqueueNestedToolTicket(t, host, "probe_write")
+			writeDone := make(chan codemode.NestedToolOutcome, 1)
+			go func() {
+				defer writeTicket.Release()
+				writeDone <- sess.codeMode.ExecNestedTool(context.Background(), context.Background(), "outer_2", "cell_2", nil, codemode.NestedToolRequest{
+					CallID:    "write_1",
+					Tool:      "probe_write",
 					Args:      json.RawMessage(`{}`),
 					Scheduler: &sched,
+					Ticket:    writeTicket,
 				})
+			}()
+
+			readAfterWriteTicket := enqueueNestedToolTicket(t, host, "read_file")
+			readAfterWriteDone := make(chan codemode.NestedToolOutcome, 1)
+			readArgs, _ := json.Marshal(map[string]any{"file_path": target, "intent": "Reading updated file"})
+			go func() {
+				defer readAfterWriteTicket.Release()
+				readAfterWriteDone <- sess.codeMode.ExecNestedTool(context.Background(), context.Background(), "outer_2", "cell_2", nil, codemode.NestedToolRequest{
+					CallID:    "read_after_write",
+					Tool:      "read_file",
+					Args:      readArgs,
+					Scheduler: &sched,
+					Ticket:    readAfterWriteTicket,
+				})
+			}()
+
+			synctest.Wait()
+
+			// Write must not enter while reads are active.
+			select {
+			case <-writeEntered:
+				t.Fatal("write started while earlier reads were still active")
+			default:
+			}
+
+			// Release initial reads; write should now enter while read_after_write still waits.
+			close(releaseReads)
+			wg.Wait()
+			for i, out := range outcomes {
 				if !out.OK {
-					t.Errorf("probe_read %d failed: %+v", idx, out)
+					t.Fatalf("probe_read %d failed: %+v", i, out)
 				}
-			}(i)
-		}
-		// Both reads must enter concurrently before releaseReads is closed.
-		<-readEntered
-		<-readEntered
+			}
+			<-writeEntered
+			synctest.Wait()
 
-		// Queue a write behind the two active reads, then a read behind that write.
-		writeDone := make(chan nestedToolOutcome, 1)
-		go func() {
-			writeDone <- sess.execNestedTool(context.Background(), context.Background(), "outer_2", "cell_2", nil, NestedToolRequest{
-				CallID:    "write_1",
-				Tool:      "probe_write",
-				Args:      json.RawMessage(`{}`),
-				Scheduler: &sched,
-			})
-		}()
+			select {
+			case out := <-readAfterWriteDone:
+				t.Fatalf("read_after_write completed before write finished: %+v", out)
+			default:
+			}
 
-		// Wait until probe_write is queued in the FIFO before admitting read_file after it.
-		testwait.Until(t, "probe_write queued behind active reads", func() bool {
-			sched.mu.Lock()
-			defer sched.mu.Unlock()
-			return len(sched.queue) == 1
+			// Release write; both write and read_after_write finish, and read sees post-write content.
+			close(releaseWrite)
+			wOut := <-writeDone
+			if !wOut.OK {
+				t.Fatalf("probe_write failed: %+v", wOut)
+			}
+			rOut := <-readAfterWriteDone
+			if !rOut.OK {
+				t.Fatalf("read_after_write failed: %+v", rOut)
+			}
+			if !strings.Contains(rOut.Result.Output, "after") {
+				t.Fatalf("read_after_write output = %q, want post-write content", rOut.Result.Output)
+			}
 		})
-
-		readAfterWriteDone := make(chan nestedToolOutcome, 1)
-		readArgs, _ := json.Marshal(map[string]any{"file_path": target, "intent": "Reading updated file"})
-		go func() {
-			readAfterWriteDone <- sess.execNestedTool(context.Background(), context.Background(), "outer_2", "cell_2", nil, NestedToolRequest{
-				CallID:    "read_after_write",
-				Tool:      "read_file",
-				Args:      readArgs,
-				Scheduler: &sched,
-			})
-		}()
-
-		testwait.Until(t, "read_after_write queued behind probe_write", func() bool {
-			sched.mu.Lock()
-			defer sched.mu.Unlock()
-			return len(sched.queue) == 2
-		})
-
-		// Write must not enter while reads are active.
-		select {
-		case <-writeEntered:
-			t.Fatal("write started while earlier reads were still active")
-		default:
-		}
-
-		// Release initial reads; write should now enter while read_after_write still waits.
-		close(releaseReads)
-		wg.Wait()
-		<-writeEntered
-
-		select {
-		case out := <-readAfterWriteDone:
-			t.Fatalf("read_after_write completed before write finished: %+v", out)
-		default:
-		}
-
-		// Release write; both write and read_after_write finish, and read sees post-write content.
-		close(releaseWrite)
-		wOut := <-writeDone
-		if !wOut.OK {
-			t.Fatalf("probe_write failed: %+v", wOut)
-		}
-		rOut := <-readAfterWriteDone
-		if !rOut.OK {
-			t.Fatalf("read_after_write failed: %+v", rOut)
-		}
-		if !strings.Contains(rOut.Result.Output, "after") {
-			t.Fatalf("read_after_write output = %q, want post-write content", rOut.Result.Output)
-		}
 	})
 
 	t.Run("manage_worktree drains earlier reads and blocks concurrent agents env selection", func(t *testing.T) {
 		t.Parallel()
 		sess := newSession(t)
-		var sched nestedCallScheduler
+		synctest.Test(t, func(t *testing.T) {
+			var sched codemode.NestedCallScheduler
+			host := sess.codeMode.NewBridgeHost(context.Background(), "outer_3", "cell_3", &sched)
 
-		readEntered := make(chan struct{})
-		releaseRead := make(chan struct{})
-		if err := sess.reg.Register(tool.RegisteredTool{
-			Definition: llm.ToolDefinition{Name: "slow_read", Description: "slow read", Parameters: map[string]any{"type": "object"}},
-			ReadOnly:   true,
-			Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-				close(readEntered)
-				<-releaseRead
-				return "ok", nil
-			},
-		}); err != nil {
-			t.Fatal(err)
-		}
+			readEntered := make(chan struct{})
+			releaseRead := make(chan struct{})
+			if err := sess.reg.Register(tool.RegisteredTool{
+				Definition: llm.ToolDefinition{Name: "slow_read", Description: "slow read", Parameters: map[string]any{"type": "object"}},
+				ReadOnly:   true,
+				Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+					close(readEntered)
+					<-releaseRead
+					return "ok", nil
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
 
-		wtEntered := make(chan struct{})
-		releaseWT := make(chan struct{})
-		sess.reg.Remove("manage_worktree")
-		if err := sess.reg.Register(tool.RegisteredTool{
-			Definition: llm.ToolDefinition{Name: "manage_worktree", Description: "manage worktree", Parameters: map[string]any{"type": "object"}},
-			ReadOnly:   false,
-			Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-				close(wtEntered)
-				<-releaseWT
-				return "swapped", nil
-			},
-		}); err != nil {
-			t.Fatal(err)
-		}
+			wtEntered := make(chan struct{})
+			releaseWT := make(chan struct{})
+			sess.reg.Remove("manage_worktree")
+			if err := sess.reg.Register(tool.RegisteredTool{
+				Definition: llm.ToolDefinition{Name: "manage_worktree", Description: "manage worktree", Parameters: map[string]any{"type": "object"}},
+				ReadOnly:   false,
+				Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+					close(wtEntered)
+					<-releaseWT
+					return "swapped", nil
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
 
-		readDone := make(chan nestedToolOutcome, 1)
-		go func() {
-			readDone <- sess.execNestedTool(context.Background(), context.Background(), "outer_3", "cell_3", nil, NestedToolRequest{
-				CallID:    "slow_read_1",
-				Tool:      "slow_read",
-				Args:      json.RawMessage(`{}`),
-				Scheduler: &sched,
-			})
-		}()
-		<-readEntered
+			readDone := make(chan codemode.NestedToolOutcome, 1)
+			go func() {
+				readDone <- sess.codeMode.ExecNestedTool(context.Background(), context.Background(), "outer_3", "cell_3", nil, codemode.NestedToolRequest{
+					CallID:    "slow_read_1",
+					Tool:      "slow_read",
+					Args:      json.RawMessage(`{}`),
+					Scheduler: &sched,
+				})
+			}()
+			<-readEntered
 
-		wtDone := make(chan nestedToolOutcome, 1)
-		go func() {
-			wtDone <- sess.execNestedTool(context.Background(), context.Background(), "outer_3", "cell_3", nil, NestedToolRequest{
-				CallID:    "wt_1",
-				Tool:      "manage_worktree",
-				Args:      json.RawMessage(`{}`),
-				Scheduler: &sched,
-			})
-		}()
+			wtTicket := enqueueNestedToolTicket(t, host, "manage_worktree")
+			wtDone := make(chan codemode.NestedToolOutcome, 1)
+			go func() {
+				defer wtTicket.Release()
+				wtDone <- sess.codeMode.ExecNestedTool(context.Background(), context.Background(), "outer_3", "cell_3", nil, codemode.NestedToolRequest{
+					CallID:    "wt_1",
+					Tool:      "manage_worktree",
+					Args:      json.RawMessage(`{}`),
+					Scheduler: &sched,
+					Ticket:    wtTicket,
+				})
+			}()
 
-		testwait.Until(t, "manage_worktree waiting on slow_read", func() bool {
-			sched.mu.Lock()
-			defer sched.mu.Unlock()
-			return len(sched.queue) == 1
+			synctest.Wait()
+			select {
+			case <-wtEntered:
+				t.Fatal("manage_worktree entered before earlier read drained")
+			default:
+			}
+
+			close(releaseRead)
+			<-readDone
+			<-wtEntered
+			close(releaseWT)
+			if out := <-wtDone; !out.OK {
+				t.Fatalf("manage_worktree failed: %+v", out)
+			}
 		})
-		select {
-		case <-wtEntered:
-			t.Fatal("manage_worktree entered before earlier read drained")
-		default:
-		}
-
-		close(releaseRead)
-		<-readDone
-		<-wtEntered
-		close(releaseWT)
-		if out := <-wtDone; !out.OK {
-			t.Fatalf("manage_worktree failed: %+v", out)
-		}
 	})
 }
 
@@ -331,7 +346,7 @@ func TestNestedJobWatchRejectsHubOnOrdinarySession(t *testing.T) {
 	if err := sess.reg.Register(wrapped); err != nil {
 		t.Fatalf("register observed job_watch prevalidator: %v", err)
 	}
-	out := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-hub", "cell-hub", nil, NestedToolRequest{
+	out := sess.codeMode.ExecNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-hub", "cell-hub", nil, codemode.NestedToolRequest{
 		CallID: "hub-watch",
 		Tool:   "job_watch",
 		Args:   json.RawMessage(`{"operation":"create","hub":{"scope":"top_level"}}`),
@@ -339,8 +354,8 @@ func TestNestedJobWatchRejectsHubOnOrdinarySession(t *testing.T) {
 	if out.OK {
 		t.Fatalf("nested hub watch succeeded: %+v", out)
 	}
-	if out.ErrorCode != codeErrValidation {
-		t.Fatalf("nested hub watch ErrorCode = %q, want %q", out.ErrorCode, codeErrValidation)
+	if out.ErrorCode != codemode.CodeErrValidation {
+		t.Fatalf("nested hub watch ErrorCode = %q, want %q", out.ErrorCode, codemode.CodeErrValidation)
 	}
 	if !out.Result.Rejected || !out.Result.ValidationRejected {
 		t.Fatalf("nested hub watch result = %+v, want validation rejection", out.Result)
@@ -368,15 +383,15 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 			"use_skill",
 			"compact_context",
 		} {
-			out := sess.execNestedTool(context.Background(), context.Background(), "outer_forbid", "cell_forbid", nil, NestedToolRequest{
+			out := sess.codeMode.ExecNestedTool(context.Background(), context.Background(), "outer_forbid", "cell_forbid", nil, codemode.NestedToolRequest{
 				Tool: name,
 				Args: json.RawMessage(`{}`),
 			})
 			if out.OK {
 				t.Fatalf("forbidden tool %q unexpectedly succeeded", name)
 			}
-			if out.ErrorCode != codeErrRejected {
-				t.Fatalf("forbidden tool %q ErrorCode = %q, want %q", name, out.ErrorCode, codeErrRejected)
+			if out.ErrorCode != codemode.CodeErrRejected {
+				t.Fatalf("forbidden tool %q ErrorCode = %q, want %q", name, out.ErrorCode, codemode.CodeErrRejected)
 			}
 		}
 		if sess.isToolHookStopped() {
@@ -422,12 +437,12 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				marker := filepath.Join(t.TempDir(), "pwned")
-				out := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer_raw_sh", "cell_raw_sh", nil, NestedToolRequest{
+				out := sess.codeMode.ExecNestedTool(tripwireCtx(t), tripwireCtx(t), "outer_raw_sh", "cell_raw_sh", nil, codemode.NestedToolRequest{
 					Tool: "shell",
 					Args: tc.raw(marker),
 				})
-				if out.OK || out.ErrorCode != codeErrValidation {
-					t.Fatalf("raw invalid shell = ok:%v code:%q msg:%q, want ok:false code:%q", out.OK, out.ErrorCode, out.ErrorMessage, codeErrValidation)
+				if out.OK || out.ErrorCode != codemode.CodeErrValidation {
+					t.Fatalf("raw invalid shell = ok:%v code:%q msg:%q, want ok:false code:%q", out.OK, out.ErrorCode, out.ErrorMessage, codemode.CodeErrValidation)
 				}
 				if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("denied shell executed despite raw validation failure (marker stat=%v)", err)
@@ -444,12 +459,12 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		validOut := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer_valid_sh", "cell_valid_sh", nil, NestedToolRequest{
+		validOut := sess.codeMode.ExecNestedTool(tripwireCtx(t), tripwireCtx(t), "outer_valid_sh", "cell_valid_sh", nil, codemode.NestedToolRequest{
 			Tool: "shell",
 			Args: validArgs,
 		})
-		if validOut.OK || validOut.ErrorCode != codeErrRejected {
-			t.Fatalf("valid denied shell = ok:%v code:%q msg:%q, want ok:false code:%q", validOut.OK, validOut.ErrorCode, validOut.ErrorMessage, codeErrRejected)
+		if validOut.OK || validOut.ErrorCode != codemode.CodeErrRejected {
+			t.Fatalf("valid denied shell = ok:%v code:%q msg:%q, want ok:false code:%q", validOut.OK, validOut.ErrorCode, validOut.ErrorMessage, codemode.CodeErrRejected)
 		}
 		if _, err := os.Stat(validMarker); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("valid denied shell executed despite PreToolUse denial (marker stat=%v)", err)
@@ -495,7 +510,7 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 		}
 
 		hookStopCalled := false
-		deniedOut := sess.execNestedTool(context.Background(), context.Background(), "outer_pre", "cell_pre", nil, NestedToolRequest{
+		deniedOut := sess.codeMode.ExecNestedTool(context.Background(), context.Background(), "outer_pre", "cell_pre", nil, codemode.NestedToolRequest{
 			CallID: "inner_deny",
 			Tool:   "deny_target",
 			Args:   json.RawMessage(`{}`),
@@ -503,8 +518,8 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 				hookStopCalled = true
 			},
 		})
-		if deniedOut.OK || deniedOut.ErrorCode != codeErrRejected {
-			t.Fatalf("PreToolUse continue:false outcome = %+v, want OK=false ErrorCode=%q", deniedOut, codeErrRejected)
+		if deniedOut.OK || deniedOut.ErrorCode != codemode.CodeErrRejected {
+			t.Fatalf("PreToolUse continue:false outcome = %+v, want OK=false ErrorCode=%q", deniedOut, codemode.CodeErrRejected)
 		}
 		if denyRan.Load() != 0 {
 			t.Fatalf("deny_target executed despite PreToolUse continue:false")
@@ -514,7 +529,7 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 		}
 
 		// Subsequent call in the same cell still runs and observes PreToolUse updatedInput.
-		rewrittenOut := sess.execNestedTool(context.Background(), context.Background(), "outer_pre", "cell_pre", nil, NestedToolRequest{
+		rewrittenOut := sess.codeMode.ExecNestedTool(context.Background(), context.Background(), "outer_pre", "cell_pre", nil, codemode.NestedToolRequest{
 			CallID: "inner_rewrite",
 			Tool:   "rewrite_target",
 			Args:   json.RawMessage(`{"value":"original"}`),
@@ -545,7 +560,7 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 		}
 
 		var stoppedReason string
-		first := sess.execNestedTool(context.Background(), context.Background(), "outer_post", "cell_post", nil, NestedToolRequest{
+		first := sess.codeMode.ExecNestedTool(context.Background(), context.Background(), "outer_post", "cell_post", nil, codemode.NestedToolRequest{
 			CallID: "inner_1",
 			Tool:   "step_tool",
 			Args:   json.RawMessage(`{}`),
@@ -561,13 +576,13 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 		}
 
 		// Next nested admission in the cell is immediately fenced without running.
-		second := sess.execNestedTool(context.Background(), context.Background(), "outer_post", "cell_post", nil, NestedToolRequest{
+		second := sess.codeMode.ExecNestedTool(context.Background(), context.Background(), "outer_post", "cell_post", nil, codemode.NestedToolRequest{
 			CallID: "inner_2",
 			Tool:   "step_tool",
 			Args:   json.RawMessage(`{}`),
 		})
-		if second.OK || second.ErrorCode != codeErrHookStopped {
-			t.Fatalf("second outcome = %+v, want OK=false ErrorCode=%q", second, codeErrHookStopped)
+		if second.OK || second.ErrorCode != codemode.CodeErrHookStopped {
+			t.Fatalf("second outcome = %+v, want OK=false ErrorCode=%q", second, codemode.CodeErrHookStopped)
 		}
 		if runs.Load() != 1 {
 			t.Fatalf("step_tool ran %d times, want 1", runs.Load())
@@ -595,7 +610,7 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 		}
 
 		var stoppedReason string
-		first := sess.execNestedTool(context.Background(), context.Background(), "outer_postfail", "cell_postfail", nil, NestedToolRequest{
+		first := sess.codeMode.ExecNestedTool(context.Background(), context.Background(), "outer_postfail", "cell_postfail", nil, codemode.NestedToolRequest{
 			CallID: "inner_fail_1",
 			Tool:   "failing_tool",
 			Args:   json.RawMessage(`{}`),
@@ -610,12 +625,12 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 			t.Fatal("PostToolUseFailure continue:false must latch s.toolHookStop")
 		}
 
-		second := sess.execNestedTool(context.Background(), context.Background(), "outer_postfail", "cell_postfail", nil, NestedToolRequest{
+		second := sess.codeMode.ExecNestedTool(context.Background(), context.Background(), "outer_postfail", "cell_postfail", nil, codemode.NestedToolRequest{
 			CallID: "inner_fail_2",
 			Tool:   "failing_tool",
 			Args:   json.RawMessage(`{}`),
 		})
-		if second.OK || second.ErrorCode != codeErrHookStopped || runs.Load() != 1 {
+		if second.OK || second.ErrorCode != codemode.CodeErrHookStopped || runs.Load() != 1 {
 			t.Fatalf("second outcome = %+v runs=%d, want fenced with runs=1", second, runs.Load())
 		}
 	})
@@ -636,7 +651,7 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 		collect := drainEvents(sess)
 
 		argsExplicit, _ := json.Marshal(map[string]any{"file_path": sample, "intent": "Inspecting sample file"})
-		out1 := sess.execNestedTool(context.Background(), context.Background(), "outer_act", "cell_act", nil, NestedToolRequest{
+		out1 := sess.codeMode.ExecNestedTool(context.Background(), context.Background(), "outer_act", "cell_act", nil, codemode.NestedToolRequest{
 			CallID: "inner_1",
 			Tool:   "read_file",
 			Args:   argsExplicit,
@@ -648,7 +663,7 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 
 		// Call without explicit intent synthesizes a non-empty fallback intent.
 		argsFallback, _ := json.Marshal(map[string]any{"file_path": sample})
-		out2 := sess.execNestedTool(context.Background(), context.Background(), "outer_act", "cell_act", nil, NestedToolRequest{
+		out2 := sess.codeMode.ExecNestedTool(context.Background(), context.Background(), "outer_act", "cell_act", nil, codemode.NestedToolRequest{
 			CallID: "inner_2",
 			Tool:   "read_file",
 			Args:   argsFallback,
@@ -702,7 +717,7 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 				OuterCallID: "outer_rc_1",
 				ToolCalls: []schema.CodeToolCallRecord{
 					{CallID: "inner_w1", Tool: "write_file", ArgsPreview: `{"file_path":"x.txt"}`, OK: true, DurationMS: 7},
-					{CallID: "inner_r1", Tool: "read_file", ArgsPreview: `{"file_path":"x.txt"}`, OK: false, ErrorCode: codeErrToolError},
+					{CallID: "inner_r1", Tool: "read_file", ArgsPreview: `{"file_path":"x.txt"}`, OK: false, ErrorCode: codemode.CodeErrToolError},
 				},
 			},
 		}}
@@ -713,7 +728,7 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 		if batch[0].NestedCalls[0].ToolUseID != "inner_w1" || !batch[0].NestedCalls[0].OK {
 			t.Fatalf("nested[0] = %+v", batch[0].NestedCalls[0])
 		}
-		if batch[0].NestedCalls[1].ToolUseID != "inner_r1" || batch[0].NestedCalls[1].OK || batch[0].NestedCalls[1].ErrorCode != codeErrToolError {
+		if batch[0].NestedCalls[1].ToolUseID != "inner_r1" || batch[0].NestedCalls[1].OK || batch[0].NestedCalls[1].ErrorCode != codemode.CodeErrToolError {
 			t.Fatalf("nested[1] = %+v", batch[0].NestedCalls[1])
 		}
 
@@ -761,7 +776,7 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		watchOut := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-arm-watch", "cell-watch", nil, NestedToolRequest{
+		watchOut := sess.codeMode.ExecNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-arm-watch", "cell-watch", nil, codemode.NestedToolRequest{
 			CallID: "arm-watch-1",
 			Tool:   "job_watch",
 			Args:   watchArgsJSON,
@@ -775,7 +790,7 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 
 		// 1. Failing nested read_file (status=error) must NOT satisfy status="ok" filter.
 		badArgs, _ := json.Marshal(map[string]any{"file_path": filepath.Join(dir, "missing.txt"), "intent": "Reading missing file"})
-		badOut := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-watch", "cell-watch", nil, NestedToolRequest{
+		badOut := sess.codeMode.ExecNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-watch", "cell-watch", nil, codemode.NestedToolRequest{
 			CallID: "inner-watch-err",
 			Tool:   "read_file",
 			Args:   badArgs,
@@ -792,7 +807,7 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 
 		// 2. Succeeding nested read_file (status=ok) MUST fire the assistant.tool watch.
 		okArgs, _ := json.Marshal(map[string]any{"file_path": goodFile, "intent": "Reading present file"})
-		okOut := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-watch", "cell-watch", nil, NestedToolRequest{
+		okOut := sess.codeMode.ExecNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-watch", "cell-watch", nil, codemode.NestedToolRequest{
 			CallID: "inner-watch-ok",
 			Tool:   "read_file",
 			Args:   okArgs,
@@ -834,7 +849,7 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 			"content":   payload500,
 			"intent":    "Writing 500-byte file for watch frame parity",
 		})
-		writeOut := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-watch", "cell-watch", nil, NestedToolRequest{
+		writeOut := sess.codeMode.ExecNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-watch", "cell-watch", nil, codemode.NestedToolRequest{
 			CallID: "inner-watch-write",
 			Tool:   "write_file",
 			Args:   writeArgs,
@@ -962,7 +977,7 @@ func TestExecNestedTool_DelegateSendReplaysOmittedReplyAndUpdatesViaParentNotifi
 		"max_wait_ms": 10000,
 		"intent":      "Sending inline follow-up to child",
 	})
-	out := root.execNestedTool(context.Background(), context.Background(), outerCallID, "cell_ds", nil, NestedToolRequest{
+	out := root.codeMode.ExecNestedTool(context.Background(), context.Background(), outerCallID, "cell_ds", nil, codemode.NestedToolRequest{
 		CallID: innerCallID,
 		Tool:   "delegate_send",
 		Args:   sendArgs,
@@ -1108,7 +1123,7 @@ func TestExecNestedTool_GoalProgressTracksSettledNestedMutations(t *testing.T) {
 	t.Run("persistent workspace checkpoint generation changes count as progress while unchanged and empty cells do not", func(t *testing.T) {
 		t.Parallel()
 		wsSess := newSession(t)
-		ws := wsSess.codeWorkspaceStore()
+		ws := wsSess.codeMode.WorkspaceStore()
 
 		emptyGen, err := ws.StageGeneration([]byte(`{"schema_version":1,"bindings":[],"blobs":[]}`), nil)
 		if err != nil {
@@ -1176,7 +1191,7 @@ func TestExecNestedTool_GoalProgressTracksSettledNestedMutations(t *testing.T) {
 func TestExecNestedTool_EscalationPausesCellTimerSerializesCardsAndCarriesOuterInnerIDs(t *testing.T) {
 	t.Parallel()
 	sess := escalatableSession(t)
-	var sched nestedCallScheduler
+	var sched codemode.NestedCallScheduler
 	var escMu sync.Mutex
 
 	// Replace read_file with a curable-denial handler that succeeds once granted.
@@ -1229,7 +1244,7 @@ func TestExecNestedTool_EscalationPausesCellTimerSerializesCardsAndCarriesOuterI
 	cellCtx, cancelCell := context.WithCancel(outerTurnCtx)
 	defer cancelCell()
 
-	outCh := make(chan nestedToolOutcome, 2)
+	outCh := make(chan codemode.NestedToolOutcome, 2)
 	for _, tc := range []struct {
 		innerID string
 		path    string
@@ -1239,7 +1254,7 @@ func TestExecNestedTool_EscalationPausesCellTimerSerializesCardsAndCarriesOuterI
 	} {
 		args, _ := json.Marshal(map[string]any{"file_path": tc.path})
 		go func(id string, raw json.RawMessage) {
-			outCh <- sess.execNestedTool(cellCtx, outerTurnCtx, "outer_esc_card", "cell_esc", pauseTimer, NestedToolRequest{
+			outCh <- sess.codeMode.ExecNestedTool(cellCtx, outerTurnCtx, "outer_esc_card", "cell_esc", pauseTimer, codemode.NestedToolRequest{
 				CallID:       id,
 				Tool:         "read_file",
 				Args:         raw,
@@ -1278,7 +1293,7 @@ func TestExecNestedTool_EscalationPausesCellTimerSerializesCardsAndCarriesOuterI
 
 	res1 := <-outCh
 	res2 := <-outCh
-	for _, r := range []nestedToolOutcome{res1, res2} {
+	for _, r := range []codemode.NestedToolOutcome{res1, res2} {
 		if !r.OK {
 			t.Fatalf("approved nested escalation failed: %+v", r)
 		}
@@ -1329,15 +1344,15 @@ func TestExecNestedTool_EscalationPausesCellTimerSerializesCardsAndCarriesOuterI
 	outer2, cancelOuter2 := context.WithCancel(context.Background())
 	cell2, cancelCell2 := context.WithCancel(outer2)
 	defer cancelCell2()
-	cancelOutCh := make(chan nestedToolOutcome, 1)
+	cancelOutCh := make(chan codemode.NestedToolOutcome, 1)
 	go func() {
-		cancelOutCh <- sess2.execNestedTool(cell2, outer2, "outer_cancel", "cell_cancel", func(p bool) {
+		cancelOutCh <- sess2.codeMode.ExecNestedTool(cell2, outer2, "outer_cancel", "cell_cancel", func(p bool) {
 			if p {
 				paused2.Add(1)
 			} else {
 				paused2.Add(-1)
 			}
-		}, NestedToolRequest{
+		}, codemode.NestedToolRequest{
 			CallID: "inner_cancel_1",
 			Tool:   "read_file",
 			Args:   json.RawMessage(`{}`),
@@ -1346,7 +1361,7 @@ func TestExecNestedTool_EscalationPausesCellTimerSerializesCardsAndCarriesOuterI
 	_ = awaitPending(t, sess2, 1)
 	cancelOuter2()
 	cancelOut := <-cancelOutCh
-	if cancelOut.OK || cancelOut.ErrorCode != codeErrSandboxDenied || paused2.Load() != 0 {
+	if cancelOut.OK || cancelOut.ErrorCode != codemode.CodeErrSandboxDenied || paused2.Load() != 0 {
 		t.Fatalf("outer cancel outcome = ok:%v code:%q paused:%d, want sandbox_denied and paused=0", cancelOut.OK, cancelOut.ErrorCode, paused2.Load())
 	}
 
@@ -1355,15 +1370,15 @@ func TestExecNestedTool_EscalationPausesCellTimerSerializesCardsAndCarriesOuterI
 	var paused3 atomic.Int32
 	outer3 := context.Background()
 	cell3, cancelCell3 := context.WithCancel(outer3)
-	cellCancelCh := make(chan nestedToolOutcome, 1)
+	cellCancelCh := make(chan codemode.NestedToolOutcome, 1)
 	go func() {
-		cellCancelCh <- sess2.execNestedTool(cell3, outer3, "outer_cell_cancel", "cell_cancel_only", func(p bool) {
+		cellCancelCh <- sess2.codeMode.ExecNestedTool(cell3, outer3, "outer_cell_cancel", "cell_cancel_only", func(p bool) {
 			if p {
 				paused3.Add(1)
 			} else {
 				paused3.Add(-1)
 			}
-		}, NestedToolRequest{
+		}, codemode.NestedToolRequest{
 			CallID: "inner_cell_cancel_1",
 			Tool:   "read_file",
 			Args:   json.RawMessage(`{}`),
@@ -1373,7 +1388,7 @@ func TestExecNestedTool_EscalationPausesCellTimerSerializesCardsAndCarriesOuterI
 	cancelCell3()
 	select {
 	case cellCancelOut := <-cellCancelCh:
-		if cellCancelOut.OK || cellCancelOut.ErrorCode != codeErrSandboxDenied || paused3.Load() != 0 {
+		if cellCancelOut.OK || cellCancelOut.ErrorCode != codemode.CodeErrSandboxDenied || paused3.Load() != 0 {
 			t.Fatalf("cell cancel outcome = ok:%v code:%q paused:%d, want sandbox_denied and paused=0", cellCancelOut.OK, cellCancelOut.ErrorCode, paused3.Load())
 		}
 	case <-time.After(2 * time.Second):
@@ -1403,7 +1418,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 		t.Parallel()
 		s2 := newTestSession(t)
 		bgArgs, _ := json.Marshal(map[string]any{"command": "echo launched-handle", "mode": "background", "intent": "Launching background check"})
-		bgOut := s2.execNestedTool(context.Background(), context.Background(), "outer_rc_launch", "cell_launch", nil, NestedToolRequest{
+		bgOut := s2.codeMode.ExecNestedTool(context.Background(), context.Background(), "outer_rc_launch", "cell_launch", nil, codemode.NestedToolRequest{
 			CallID: "inner_bg_1",
 			Tool:   "shell",
 			Args:   bgArgs,
@@ -1419,7 +1434,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 
 	// Nested job_status observes the terminal job and extracts SettledJob.
 	args, _ := json.Marshal(map[string]any{"job_id": jobID, "intent": "Checking background job status"})
-	out := s.execNestedTool(context.Background(), context.Background(), "outer_rc_job", "cell_job", nil, NestedToolRequest{
+	out := s.codeMode.ExecNestedTool(context.Background(), context.Background(), "outer_rc_job", "cell_job", nil, codemode.NestedToolRequest{
 		CallID: "inner_js_1",
 		Tool:   "job_status",
 		Args:   args,
@@ -1427,6 +1442,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 	if !out.OK || out.SettledJob == nil || out.SettledJob.JobID != jobID || out.SettledJob.Status != "completed" {
 		t.Fatalf("nested job_status outcome = %+v (SettledJob=%+v), want jobID=%q completed", out, out.SettledJob, jobID)
 	}
+	spoofBody, _ := json.Marshal(map[string]any{"job_id": out.SettledJob.JobID, "status": out.SettledJob.Status})
 
 	// Case 1: JS swallowed result (outer run_code output lacks footer) -> notification stays pending.
 	outerCall := llm.ToolCallData{ID: "outer_rc_swallow", Name: "run_code", Type: "function"}
@@ -1441,7 +1457,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 	// Case 2: JS threw (IsError: true even with footer attached) -> notification stays pending.
 	threwCall := llm.ToolCallData{ID: "outer_rc_throw", Name: "run_code", Type: "function"}
 	threw := tool.ExecResult{ToolName: "run_code", CallID: threwCall.ID, Output: "Error: boom", IsError: true}
-	attachCodeSettledJobs(&threw, []codemode.BridgeSettledJob{*out.SettledJob})
+	codemode.RecordMatchedSettledJobs(&threw, string(spoofBody), "", []codemode.BridgeSettledJob{*out.SettledJob})
 	if err := s.persistToolResults(context.Background(), []llm.ToolCallData{threwCall}, []tool.ExecResult{threw}); err != nil {
 		t.Fatalf("persistToolResults (threw): %v", err)
 	}
@@ -1451,7 +1467,6 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 
 	// Case 3: JS spoofed structured job JSON in Output without host-trusted ToolState -> notification stays pending.
 	spoofCall := llm.ToolCallData{ID: "outer_rc_spoof", Name: "run_code", Type: "function"}
-	spoofBody, _ := json.Marshal(map[string]any{"job_id": out.SettledJob.JobID, "status": out.SettledJob.Status})
 	spoof := tool.ExecResult{ToolName: "run_code", CallID: spoofCall.ID, Output: string(spoofBody)}
 	if err := s.persistToolResults(context.Background(), []llm.ToolCallData{spoofCall}, []tool.ExecResult{spoof}); err != nil {
 		t.Fatalf("persistToolResults (spoof): %v", err)
@@ -1463,7 +1478,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 	// Case 4: Truncated outer output -> notification stays pending.
 	truncCall := llm.ToolCallData{ID: "outer_rc_trunc", Name: "run_code", Type: "function"}
 	trunc := tool.ExecResult{ToolName: "run_code", CallID: truncCall.ID, Output: "body-truncated", Truncated: true}
-	attachCodeSettledJobs(&trunc, []codemode.BridgeSettledJob{*out.SettledJob})
+	codemode.RecordMatchedSettledJobs(&trunc, string(spoofBody), "", []codemode.BridgeSettledJob{*out.SettledJob})
 	if err := s.persistToolResults(context.Background(), []llm.ToolCallData{truncCall}, []tool.ExecResult{trunc}); err != nil {
 		t.Fatalf("persistToolResults (trunc): %v", err)
 	}
@@ -1474,7 +1489,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 	// Case 5: Host-trusted settled job recorded in ToolState on non-truncated, non-error reply -> notification settles!
 	surfacedCall := llm.ToolCallData{ID: "outer_rc_ok", Name: "run_code", Type: "function"}
 	surfaced := tool.ExecResult{ToolName: "run_code", CallID: surfacedCall.ID, Output: string(spoofBody)}
-	attachCodeSettledJobs(&surfaced, []codemode.BridgeSettledJob{*out.SettledJob})
+	codemode.RecordMatchedSettledJobs(&surfaced, string(spoofBody), "", []codemode.BridgeSettledJob{*out.SettledJob})
 	if err := s.persistToolResults(context.Background(), []llm.ToolCallData{surfacedCall}, []tool.ExecResult{surfaced}); err != nil {
 		t.Fatalf("persistToolResults (surfaced): %v", err)
 	}
@@ -1486,7 +1501,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 		t.Helper()
 		call := llm.ToolCallData{ID: callID, Name: "run_code", Type: "function"}
 		ctx := context.WithValue(tripwireCtx(t), ctxToolCallID, call.ID)
-		raw, err := sess.execRunCode(ctx, args)
+		raw, err := sess.codeMode.ExecRunCode(ctx, call.ID, args)
 		if err != nil {
 			t.Fatalf("execRunCode (%s): %v", call.ID, err)
 		}
@@ -1860,8 +1875,8 @@ func TestExecNestedTool_QueuedShellExtendsCellTimeoutAfterAdmission(t *testing.T
 	}
 	defer lease.Release()
 
-	sched := &nestedCallScheduler{}
-	host := sess.newCodeBridgeHost(tripwireCtx(t), "outer_qsh", "cell_qsh", sched)
+	sched := &codemode.NestedCallScheduler{}
+	host := sess.codeMode.NewBridgeHost(tripwireCtx(t), "outer_qsh", "cell_qsh", sched)
 	res := codemode.ExecuteCell(tripwireCtx(t), codemode.CellRequest{
 		CellID:      "cell_qsh",
 		OuterCallID: "outer_qsh",
@@ -1869,7 +1884,7 @@ func TestExecNestedTool_QueuedShellExtendsCellTimeoutAfterAdmission(t *testing.T
 		Code:        "await Promise.all([tools.shell(...), tools.shell(...)])",
 		Lease:       lease,
 		Host:        host,
-		Catalog:     sess.buildCodeCatalog(),
+		Catalog:     sess.codeMode.BuildCatalog(),
 		Clock:       clk,
 	})
 	if !res.OK {
@@ -1893,7 +1908,7 @@ func TestExecNestedTool_MediaForwardingCapturesSourcePathAndCapsAtOne(t *testing
 
 	sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)))
 	args, _ := json.Marshal(map[string]any{"file_path": imgPath, "intent": "Reading PNG"})
-	out := sess.execNestedTool(context.Background(), context.Background(), "outer_img", "cell_img", nil, NestedToolRequest{
+	out := sess.codeMode.ExecNestedTool(context.Background(), context.Background(), "outer_img", "cell_img", nil, codemode.NestedToolRequest{
 		CallID: "inner_img_1",
 		Tool:   "read_file",
 		Args:   args,
@@ -1906,7 +1921,7 @@ func TestExecNestedTool_MediaForwardingCapturesSourcePathAndCapsAtOne(t *testing
 	}
 
 	var outer tool.ExecResult
-	if !applyForwardedMedia(&outer, out.Media) {
+	if !codemode.ApplyForwardedMedia(&outer, out.Media) {
 		t.Fatal("first applyForwardedMedia returned false, want true")
 	}
 	if outer.ImageSourcePath != imgPath || outer.ImageMediaType != "image/png" || len(outer.ImageData) == 0 {
@@ -1914,7 +1929,7 @@ func TestExecNestedTool_MediaForwardingCapturesSourcePathAndCapsAtOne(t *testing
 	}
 	// Second image attachment in the same cell is refused (max 1 per cell).
 	second := &codemode.BridgeMedia{Data: []byte("other"), MediaType: "image/png", SourcePath: "other.png"}
-	if applyForwardedMedia(&outer, second) {
+	if codemode.ApplyForwardedMedia(&outer, second) {
 		t.Fatal("second applyForwardedMedia returned true, want false (1-image cap)")
 	}
 	if outer.ImageSourcePath != imgPath {
@@ -1929,29 +1944,29 @@ func TestExecNestedTool_ValidationErrorReturnsValidationCodeAndInlineDTS(t *test
 
 	t.Run("execNestedTool classifies schema validation failures as validation", func(t *testing.T) {
 		t.Parallel()
-		shellOut := sess.execNestedTool(context.Background(), context.Background(), "outer_val", "cell_val", nil, NestedToolRequest{
+		shellOut := sess.codeMode.ExecNestedTool(context.Background(), context.Background(), "outer_val", "cell_val", nil, codemode.NestedToolRequest{
 			CallID: "inner_shell_val",
 			Tool:   "shell",
 			Args:   json.RawMessage(`{"command":"echo hi","bogus_timeout":1000}`),
 		})
-		if shellOut.OK || shellOut.ErrorCode != codeErrValidation {
+		if shellOut.OK || shellOut.ErrorCode != codemode.CodeErrValidation {
 			t.Fatalf("shell invalid args outcome = {OK:%v ErrorCode:%q ErrorMessage:%q}, want OK=false ErrorCode=%q",
-				shellOut.OK, shellOut.ErrorCode, shellOut.ErrorMessage, codeErrValidation)
+				shellOut.OK, shellOut.ErrorCode, shellOut.ErrorMessage, codemode.CodeErrValidation)
 		}
 
-		readOut := sess.execNestedTool(context.Background(), context.Background(), "outer_val", "cell_val", nil, NestedToolRequest{
+		readOut := sess.codeMode.ExecNestedTool(context.Background(), context.Background(), "outer_val", "cell_val", nil, codemode.NestedToolRequest{
 			CallID: "inner_read_val",
 			Tool:   "read_file",
 			Args:   json.RawMessage(`{"path":"x.txt"}`),
 		})
-		if readOut.OK || readOut.ErrorCode != codeErrValidation {
+		if readOut.OK || readOut.ErrorCode != codemode.CodeErrValidation {
 			t.Fatalf("read_file invalid args outcome = {OK:%v ErrorCode:%q ErrorMessage:%q}, want OK=false ErrorCode=%q",
-				readOut.OK, readOut.ErrorCode, readOut.ErrorMessage, codeErrValidation)
+				readOut.OK, readOut.ErrorCode, readOut.ErrorMessage, codemode.CodeErrValidation)
 		}
 
 		// Also verify PrevalOnly takes priority over Rejected when both are set.
-		if got := classifyNestedToolErrorCode(tool.ExecResult{IsError: true, Rejected: true, PrevalOnly: true}); got != codeErrValidation {
-			t.Fatalf("classifyNestedToolErrorCode(Rejected+PrevalOnly) = %q, want %q", got, codeErrValidation)
+		if got := codemode.ClassifyNestedToolErrorCode(tool.ExecResult{IsError: true, Rejected: true, PrevalOnly: true}); got != codemode.CodeErrValidation {
+			t.Fatalf("codemode.ClassifyNestedToolErrorCode(Rejected+PrevalOnly) = %q, want %q", got, codemode.CodeErrValidation)
 		}
 	})
 
@@ -1975,34 +1990,34 @@ func TestExecNestedTool_ValidationErrorReturnsValidationCodeAndInlineDTS(t *test
 		}
 		// Calls 1 and 2 fail normally; call 3 trips the retry breaker park threshold.
 		for i := range 2 {
-			out := localSess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer_bp", "cell_bp", nil, NestedToolRequest{
+			out := localSess.codeMode.ExecNestedTool(tripwireCtx(t), tripwireCtx(t), "outer_bp", "cell_bp", nil, codemode.NestedToolRequest{
 				CallID: fmt.Sprintf("inner_bp_%d", i+1),
 				Tool:   "edit_file",
 				Args:   editArgs,
 			})
-			if out.OK || out.ErrorCode != codeErrToolError {
+			if out.OK || out.ErrorCode != codemode.CodeErrToolError {
 				t.Fatalf("attempt %d: got OK=%v ErrorCode=%q msg=%q, want tool_error", i+1, out.OK, out.ErrorCode, out.ErrorMessage)
 			}
 		}
-		parked := localSess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer_bp", "cell_bp", nil, NestedToolRequest{
+		parked := localSess.codeMode.ExecNestedTool(tripwireCtx(t), tripwireCtx(t), "outer_bp", "cell_bp", nil, codemode.NestedToolRequest{
 			CallID: "inner_bp_3",
 			Tool:   "edit_file",
 			Args:   editArgs,
 		})
-		if parked.OK || parked.ErrorCode != codeErrBreakerParked {
-			t.Fatalf("parked attempt 3: got OK=%v ErrorCode=%q msg=%q, want %q", parked.OK, parked.ErrorCode, parked.ErrorMessage, codeErrBreakerParked)
+		if parked.OK || parked.ErrorCode != codemode.CodeErrBreakerParked {
+			t.Fatalf("parked attempt 3: got OK=%v ErrorCode=%q msg=%q, want %q", parked.OK, parked.ErrorCode, parked.ErrorMessage, codemode.CodeErrBreakerParked)
 		}
 		if parked.ErrorMessage == "" {
 			t.Fatal("parked attempt 3 omitted diagnostic output")
 		}
 		// Ordinary refusal (unknown tool) still reports rejected.
-		refused := localSess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer_bp", "cell_bp", nil, NestedToolRequest{
+		refused := localSess.codeMode.ExecNestedTool(tripwireCtx(t), tripwireCtx(t), "outer_bp", "cell_bp", nil, codemode.NestedToolRequest{
 			CallID: "inner_refused",
 			Tool:   "no_such_tool",
 			Args:   json.RawMessage(`{}`),
 		})
-		if refused.OK || refused.ErrorCode != codeErrRejected {
-			t.Fatalf("ordinary refusal: got OK=%v ErrorCode=%q, want %q", refused.OK, refused.ErrorCode, codeErrRejected)
+		if refused.OK || refused.ErrorCode != codemode.CodeErrRejected {
+			t.Fatalf("ordinary refusal: got OK=%v ErrorCode=%q, want %q", refused.OK, refused.ErrorCode, codemode.CodeErrRejected)
 		}
 	})
 
@@ -2039,7 +2054,7 @@ func TestExecNestedTool_ValidationErrorReturnsValidationCodeAndInlineDTS(t *test
 		}
 		defer lease.Release()
 
-		host := anthropicSess.newCodeBridgeHost(context.Background(), "outer_val_cell", "cell_val_dts", nil)
+		host := anthropicSess.codeMode.NewBridgeHost(context.Background(), "outer_val_cell", "cell_val_dts", nil)
 		_ = codemode.ExecuteCell(context.Background(), codemode.CellRequest{
 			CellID:      "cell_val_dts",
 			OuterCallID: "outer_val_cell",
@@ -2047,14 +2062,14 @@ func TestExecNestedTool_ValidationErrorReturnsValidationCodeAndInlineDTS(t *test
 			Code:        "return 1",
 			Lease:       lease,
 			Host:        host,
-			Catalog:     anthropicSess.buildCodeCatalog(),
+			Catalog:     anthropicSess.codeMode.BuildCatalog(),
 		})
 
 		if shellResp.OK || shellResp.Error == nil {
 			t.Fatalf("shellResp = %+v, want error", shellResp)
 		}
-		if shellResp.Error.Code != codeErrValidation {
-			t.Fatalf("shellResp.Error.Code = %q, want %q (msg=%q)", shellResp.Error.Code, codeErrValidation, shellResp.Error.Message)
+		if shellResp.Error.Code != codemode.CodeErrValidation {
+			t.Fatalf("shellResp.Error.Code = %q, want %q (msg=%q)", shellResp.Error.Code, codemode.CodeErrValidation, shellResp.Error.Message)
 		}
 		if !strings.Contains(shellResp.Error.Message, "declare function shell(") {
 			t.Fatalf("shellResp.Error.Message missing inline .d.ts signature:\n%s", shellResp.Error.Message)
@@ -2063,8 +2078,8 @@ func TestExecNestedTool_ValidationErrorReturnsValidationCodeAndInlineDTS(t *test
 		if readResp.OK || readResp.Error == nil {
 			t.Fatalf("readResp = %+v, want error", readResp)
 		}
-		if readResp.Error.Code != codeErrValidation {
-			t.Fatalf("readResp.Error.Code = %q, want %q (msg=%q)", readResp.Error.Code, codeErrValidation, readResp.Error.Message)
+		if readResp.Error.Code != codemode.CodeErrValidation {
+			t.Fatalf("readResp.Error.Code = %q, want %q (msg=%q)", readResp.Error.Code, codemode.CodeErrValidation, readResp.Error.Message)
 		}
 		if !strings.Contains(readResp.Error.Message, "declare function read_file(") ||
 			!strings.Contains(readResp.Error.Message, "file_path: string") {
@@ -2091,7 +2106,7 @@ func TestExecNestedTool_ValidationErrorReturnsValidationCodeAndInlineDTS(t *test
 			t.Fatalf("Acquire renamed: %v", err)
 		}
 		defer lease2.Release()
-		host2 := sess.newCodeBridgeHost(context.Background(), "outer_val_renamed", "cell_val_renamed", nil)
+		host2 := sess.codeMode.NewBridgeHost(context.Background(), "outer_val_renamed", "cell_val_renamed", nil)
 		_ = codemode.ExecuteCell(context.Background(), codemode.CellRequest{
 			CellID:      "cell_val_renamed",
 			OuterCallID: "outer_val_renamed",
@@ -2099,9 +2114,9 @@ func TestExecNestedTool_ValidationErrorReturnsValidationCodeAndInlineDTS(t *test
 			Code:        "return 1",
 			Lease:       lease2,
 			Host:        host2,
-			Catalog:     sess.buildCodeCatalog(),
+			Catalog:     sess.codeMode.BuildCatalog(),
 		})
-		if renamedResp.OK || renamedResp.Error == nil || renamedResp.Error.Code != codeErrValidation {
+		if renamedResp.OK || renamedResp.Error == nil || renamedResp.Error.Code != codemode.CodeErrValidation {
 			t.Fatalf("renamedResp = %+v, want validation error", renamedResp)
 		}
 		if !strings.Contains(renamedResp.Error.Message, "declare function exec_command(") {
@@ -2123,7 +2138,7 @@ func TestNestedShellTimeoutExtendsDefaultCellTimeout(t *testing.T) {
 	defer sess.Close()
 
 	var extended time.Duration
-	out := sess.execNestedTool(context.Background(), context.Background(), "outer-ext", "cell-ext", nil, NestedToolRequest{
+	out := sess.codeMode.ExecNestedTool(context.Background(), context.Background(), "outer-ext", "cell-ext", nil, codemode.NestedToolRequest{
 		CallID: "inner-ext",
 		Tool:   "shell",
 		Args:   json.RawMessage(`{"command":"printf ok","intent":"verify nested timeout extension","timeout_ms":180000}`),
@@ -2147,15 +2162,15 @@ func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
 		StateDir: dir,
 		CodeMode: true,
 	}))
-	execShell := func(outerID, args string) nestedToolOutcome {
-		return sess.execNestedTool(context.Background(), context.Background(), outerID, "cell-1", nil, NestedToolRequest{
+	execShell := func(outerID, args string) codemode.NestedToolOutcome {
+		return sess.codeMode.ExecNestedTool(context.Background(), context.Background(), outerID, "cell-1", nil, codemode.NestedToolRequest{
 			Tool: "shell",
 			Args: json.RawMessage(args),
 		})
 	}
 
 	t.Run("code catalog Describe(shell) advertises timeout_ms", func(t *testing.T) {
-		dts, err := sess.buildCodeCatalog().Describe("shell")
+		dts, err := sess.codeMode.BuildCatalog().Describe("shell")
 		if err != nil {
 			t.Fatalf("Describe(shell): %v", err)
 		}
@@ -2201,7 +2216,7 @@ func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
 			`{"command":"echo hi","timeout_ms":0,"intent":"Zero timeout"}`,
 		} {
 			out := execShell("outer-sh-bad", raw)
-			if out.OK || out.ErrorCode != codeErrValidation {
+			if out.OK || out.ErrorCode != codemode.CodeErrValidation {
 				t.Fatalf("args=%s -> ok=%v code=%q msg=%q, want validation error", raw, out.OK, out.ErrorCode, out.ErrorMessage)
 			}
 		}
@@ -2229,14 +2244,14 @@ func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
 			t.Fatal(err)
 		}
 		extended := false
-		out := sess.execNestedTool(context.Background(), context.Background(), "outer-sh-det-to", "cell-1", nil, NestedToolRequest{
+		out := sess.codeMode.ExecNestedTool(context.Background(), context.Background(), "outer-sh-det-to", "cell-1", nil, codemode.NestedToolRequest{
 			Tool: "shell",
 			Args: args,
 			ExtendTimeout: func(time.Duration) {
 				extended = true
 			},
 		})
-		if out.OK || out.ErrorCode != codeErrValidation {
+		if out.OK || out.ErrorCode != codemode.CodeErrValidation {
 			t.Fatalf("detached+timeout_ms got ok=%v code=%q msg=%q, want validation error", out.OK, out.ErrorCode, out.ErrorMessage)
 		}
 		if extended {
@@ -2262,7 +2277,7 @@ func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
 
 		// Through the JS bridge adapter, detached launch must return structured
 		// {type, mode, status, pid} directly (not wrapped in {text, truncated}).
-		bridgeHost := sess.newCodeBridgeHost(tripwireCtx(t), "outer-sh-det-js", "cell-det-js", nil)
+		bridgeHost := sess.codeMode.NewBridgeHost(tripwireCtx(t), "outer-sh-det-js", "cell-det-js", nil)
 		jsRes := bridgeHost.ExecTool(tripwireCtx(t), codemode.BridgeToolRequest{
 			CallID: "hc-sh-det-js",
 			Name:   "shell",
@@ -2292,23 +2307,10 @@ func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
 	t.Run("PreToolUse sees effective runtime and caps nested shell timeout_ms via updatedInput.max_runtime_ms", func(t *testing.T) {
 		seenLog := filepath.Join(t.TempDir(), "shell-hook-seen.txt")
 		hookCmd := fmt.Sprintf(`python3 -c 'import json,sys; d=json.load(sys.stdin); ti=d.get("tool_input",{}); open(%q,"w").write(str(ti.get("max_runtime_ms","MISSING"))); print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"max_runtime_ms":250}}}))'`, seenLog)
-		cfgJSON, err := json.Marshal(map[string]any{
-			"hooks": map[string]any{
-				"PreToolUse": []any{
-					map[string]any{
-						"matcher": "Bash",
-						"hooks":   []any{map[string]any{"type": "command", "command": hookCmd}},
-					},
-				},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		hookSess, _ := intg_hookSession(t, string(cfgJSON))
+		hookSess := codemodeHookSession(t, hookSpec{event: "PreToolUse", matcher: "Bash", command: hookCmd})
 		var extended time.Duration
 		start := time.Now()
-		out := hookSess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-sh-cap", "cell-cap", nil, NestedToolRequest{
+		out := hookSess.codeMode.ExecNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-sh-cap", "cell-cap", nil, codemode.NestedToolRequest{
 			CallID: "inner-sh-cap",
 			Tool:   "shell",
 			Args:   json.RawMessage(`{"command":"python3 -c 'import time; time.sleep(10)'","timeout_ms":120000,"intent":"Testing hook runtime cap"}`),
@@ -2338,27 +2340,14 @@ func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
 
 		// A PreToolUse hook rewriting mode to detached while a runtime deadline is present must be rejected before launching or extending timeout.
 		marker := filepath.Join(t.TempDir(), "hook-detached-ran")
-		detCfg, err := json.Marshal(map[string]any{
-			"hooks": map[string]any{
-				"PreToolUse": []any{
-					map[string]any{
-						"matcher": "Bash",
-						"hooks":   []any{map[string]any{"type": "command", "command": `echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"mode":"detached"}}}'`}},
-					},
-				},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		detSess, _ := intg_hookSession(t, string(detCfg))
+		detSess := codemodeHookSession(t, hookSpec{event: "PreToolUse", matcher: "Bash", command: `echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"mode":"detached"}}}'`})
 		detExtended := false
 		detArgs, _ := json.Marshal(map[string]any{
 			"command":    fmt.Sprintf("touch %q", marker),
 			"timeout_ms": 5000,
 			"intent":     "Testing hook rewrite to detached",
 		})
-		detOut := detSess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-sh-hdet", "cell-hdet", nil, NestedToolRequest{
+		detOut := detSess.codeMode.ExecNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-sh-hdet", "cell-hdet", nil, codemode.NestedToolRequest{
 			CallID: "inner-sh-hdet",
 			Tool:   "shell",
 			Args:   detArgs,
@@ -2366,7 +2355,7 @@ func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
 				detExtended = true
 			},
 		})
-		if detOut.OK || detOut.ErrorCode != codeErrValidation {
+		if detOut.OK || detOut.ErrorCode != codemode.CodeErrValidation {
 			t.Fatalf("hook-rewritten detached+timeout_ms got ok=%v code=%q msg=%q, want validation error", detOut.OK, detOut.ErrorCode, detOut.ErrorMessage)
 		}
 		if detExtended {
@@ -2386,7 +2375,7 @@ func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-sh-big", "cell-big", nil, NestedToolRequest{
+		out := sess.codeMode.ExecNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-sh-big", "cell-big", nil, codemode.NestedToolRequest{
 			CallID: "inner-sh-big",
 			Tool:   "shell",
 			Args:   args,
@@ -2418,7 +2407,7 @@ func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
 			"output_match":   "OMITTED_MIDDLE_MARKER_999",
 			"intent":         "Recovering omitted middle line from job transcript_ref",
 		})
-		readOut := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-sh-big", "cell-big", nil, NestedToolRequest{
+		readOut := sess.codeMode.ExecNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-sh-big", "cell-big", nil, codemode.NestedToolRequest{
 			CallID: "inner-read-job",
 			Tool:   "read_transcript",
 			Args:   readArgs,

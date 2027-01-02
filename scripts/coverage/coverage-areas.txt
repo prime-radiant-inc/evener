@@ -26,6 +26,7 @@ small-modules primeradiant.com/evener/invariant
 - primeradiant.com/evener/fuzz  # fuzzing toolkit
 - primeradiant.com/evener/internal/appwiredoc  # code generator
 - primeradiant.com/evener/internal/appwiregen  # code generator
+- primeradiant.com/evener/internal/appwireschema  # code generator
 - primeradiant.com/evener/internal/appwireswift  # code generator
 - primeradiant.com/evener/internal/appwirets  # code generator
 - primeradiant.com/evener/internal/devtool  # dev tooling

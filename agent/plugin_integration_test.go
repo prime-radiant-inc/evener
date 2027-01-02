@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -20,7 +21,11 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/skill"
+	"primeradiant.com/evener/internal/plugins"
+	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/registry"
 )
 
 // --- initPlugins tests ---
@@ -54,11 +59,11 @@ func TestInitPlugins_MergesEveryPlugin(t *testing.T) {
 		commands = append(commands, hook.Command)
 	}
 	for _, name := range []string{"plugin-a", "plugin-b"} {
-		if _, ok := sess.skills.Entries[name+":helper"]; !ok {
-			t.Errorf("session skills lack %s:helper: %v", name, keys(sess.skills.Entries))
+		if _, ok := sess.skills.Catalog().Entries[name+":helper"]; !ok {
+			t.Errorf("session skills lack %s:helper: %v", name, keys(sess.skills.Catalog().Entries))
 		}
-		if _, ok := sess.pluginAgents[name+":helper"]; !ok {
-			t.Errorf("session agents lack %s:helper: %v", name, keys(sess.pluginAgents))
+		if _, ok := sess.plugins.agents[name+":helper"]; !ok {
+			t.Errorf("session agents lack %s:helper: %v", name, keys(sess.plugins.agents))
 		}
 		if !slices.Contains(commands, "echo "+name) {
 			t.Errorf("session hooks lack %s's: %v", name, commands)
@@ -612,4 +617,1012 @@ func TestSession_PluginAgentsReachTheSystemPrompt(t *testing.T) {
 	if !strings.Contains(result, "PASS") {
 		t.Errorf("system prompt check failed: %s", result)
 	}
+}
+
+func TestSpawnAgent_UnknownPluginAgentType(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c := llm.NewClient()
+	c.Register(&fakeAdapter{
+		name: "openai",
+	})
+
+	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		StateDir:         t.TempDir(),
+		MaxSubagentDepth: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	// No pluginAgents registered, so any agent_type should fail
+	result := sess.createDelegate(context.Background(), delegateArgs{Task: "do something", AgentType: "nonexistent:agent"})
+	if result.Err == nil {
+		t.Fatal("expected error for unknown agent_type")
+	}
+	if result.DelegateID != "" {
+		t.Errorf("a refused create minted delegate %q", result.DelegateID)
+	}
+}
+
+func TestSpawnAgent_PluginAgentType_SystemPrompt(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c := llm.NewClient()
+
+	// Track what system prompt the subagent's LLM request uses
+	var subagentSystemPrompt string
+	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response {
+		// This is the subagent's first LLM call
+		for _, m := range req.Messages {
+			if m.Role == llm.RoleSystem {
+				subagentSystemPrompt = m.Text()
+			}
+		}
+		return llm.Response{
+			Message: llm.Assistant("done"),
+		}
+	})
+	c.Register(adapter)
+
+	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		StateDir:         t.TempDir(),
+		MaxSubagentDepth: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	// Register a plugin agent
+	sess.plugins.agents = map[string]plugin.Agent{
+		"my-plugin:reviewer": {
+			Name:         "reviewer",
+			Description:  "Code reviewer",
+			Model:        "inherit",
+			SystemPrompt: "You are a code review specialist. Focus on correctness.",
+			PluginName:   "my-plugin",
+		},
+	}
+
+	agentID := spawnRuntimeAgent(t, sess, delegateArgs{Task: "review this code", AgentType: "my-plugin:reviewer"})
+
+	// Wait for the subagent to complete
+	waitForRuntimeSubagent(t, sess, agentID)
+
+	// The subagent's system prompt should contain the plugin agent's system prompt
+	if !strings.Contains(subagentSystemPrompt, "code review specialist") {
+		t.Errorf("subagent system prompt should contain plugin agent prompt, got:\n%s", subagentSystemPrompt)
+	}
+}
+
+func TestSpawnAgent_PluginAgentType_Model(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name         string
+		agentKey     string
+		agentName    string
+		description  string
+		model        string
+		systemPrompt string
+		prompt       string
+		wantModel    string
+		wantPrefix   string
+	}{
+		{
+			name:         "override",
+			agentKey:     "my-plugin:fast-agent",
+			agentName:    "fast-agent",
+			description:  "Fast agent",
+			model:        "gpt-4.1-nano",
+			systemPrompt: "You are fast.",
+			prompt:       "do it fast",
+			wantModel:    "gpt-4.1-nano",
+			wantPrefix:   "",
+		},
+		{
+			name:         "inherit",
+			agentKey:     "my-plugin:helper",
+			agentName:    "helper",
+			description:  "Helper agent",
+			model:        "inherit",
+			systemPrompt: "You help.",
+			prompt:       "help me",
+			wantModel:    "gpt-5.2",
+			wantPrefix:   "parent model ",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			c := llm.NewClient()
+
+			var subagentModel string
+			// Built in place at each registration rather than copied from one
+			// value: fakeAdapter carries a sync.Mutex, and only the closure
+			// (which captures subagentModel) has to be shared between them.
+			steps := []func(req llm.Request) llm.Response{
+				func(req llm.Request) llm.Response {
+					subagentModel = req.Model
+					return llm.Response{Message: llm.Assistant("done")}
+				},
+			}
+			if tc.name == "override" {
+				lister := newFakeEnumerableAdapter("openai", "gpt-5.2", "gpt-4.1-nano")
+				lister.setSteps(steps)
+				// gpt-4.1-nano is a catalog row of the openai provider, so the
+				// registry can name an instance that serves it.
+				c = registryClient(t, map[string]registry.Provider{
+					"openai": {Base: "openai", APIKey: "k"},
+				}, lister)
+			} else {
+				c.Register(newFakeAdapter("openai", steps...))
+			}
+
+			sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+				StateDir:         t.TempDir(),
+				MaxSubagentDepth: 2,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sess.Close()
+
+			sess.plugins.agents = map[string]plugin.Agent{
+				tc.agentKey: {
+					Name:         tc.agentName,
+					Description:  tc.description,
+					Model:        tc.model,
+					SystemPrompt: tc.systemPrompt,
+					PluginName:   "my-plugin",
+				},
+			}
+
+			agentID := spawnRuntimeAgent(t, sess, delegateArgs{Task: tc.prompt, AgentType: tc.agentKey})
+			waitForRuntimeSubagent(t, sess, agentID)
+
+			// The subagent's LLM request should use the resolved model.
+			if subagentModel != tc.wantModel {
+				t.Errorf("subagent model = %q, want %s%q", subagentModel, tc.wantPrefix, tc.wantModel)
+			}
+		})
+	}
+}
+
+// TestSpawnAgent_PluginModelAvailability drives the plugin-agent model rule
+// end to end on an instance that serves some ids and not others: a served id is
+// taken as-is, and an id nothing serves warns and falls back to the explicit
+// override.
+func TestSpawnAgent_PluginModelAvailability(t *testing.T) {
+	t.Parallel()
+	const agentType = "my-plugin:reviewer"
+
+	spawn := func(t *testing.T, pluginModel string) (*Session, *fakeEnumerableAdapter) {
+		t.Helper()
+		dir := t.TempDir()
+		adapter := newFakeEnumerableAdapter("kimi-anthropic-api", "k3", "k3-turbo")
+		c := registryClient(t, map[string]registry.Provider{
+			"kimi-anthropic-api": {Base: "moonshotai", APIKey: "k", Models: modelRows("k3", "k3-turbo")},
+		}, adapter)
+
+		sess, err := NewSession(
+			c,
+			withTestSessionNamer(c, resolveTestProfile("kimi-anthropic-api", map[string]registry.Provider{
+				"kimi-anthropic-api": {Base: "moonshotai", APIKey: "k", Models: modelRows("k3", "k3-turbo")},
+			}, "k3")),
+			execenv.NewLocalExecutionEnvironment(dir),
+			SessionConfig{MaxSubagentDepth: 2, StateDir: t.TempDir()},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(sess.Close)
+
+		sess.plugins.agents = map[string]plugin.Agent{
+			agentType: {
+				Name:         "reviewer",
+				Model:        pluginModel,
+				SystemPrompt: "Review the code.",
+				PluginName:   "my-plugin",
+			},
+		}
+
+		agentID := spawnRuntimeAgent(t, sess, delegateArgs{Task: "review this", Model: "k3", AgentType: agentType})
+		waitForRuntimeSubagent(t, sess, agentID)
+		return sess, adapter
+	}
+
+	childModels := func(t *testing.T, adapter *fakeEnumerableAdapter) []string {
+		t.Helper()
+		requests := adapter.Requests()
+		if len(requests) == 0 {
+			t.Fatal("child made no provider request")
+		}
+		models := make([]string, 0, len(requests))
+		for _, req := range requests {
+			if req.Provider != "kimi-anthropic-api" {
+				t.Errorf("child request provider = %q, want kimi-anthropic-api", req.Provider)
+			}
+			models = append(models, req.Model)
+		}
+		return models
+	}
+
+	drainWarnings := func(sess *Session) []events.WarningData {
+		var warnings []events.WarningData
+		for {
+			select {
+			case ev := <-sess.Events():
+				if warning, ok := ev.Data.(events.WarningData); ok {
+					warnings = append(warnings, warning)
+				}
+			default:
+				return warnings
+			}
+		}
+	}
+
+	// Positive control: an id the session's own instance serves is taken
+	// without any fallback, so a resolver that answered "unavailable" for
+	// everything would fail here.
+	t.Run("served plugin model is taken", func(t *testing.T) {
+		t.Parallel()
+		sess, adapter := spawn(t, "k3-turbo")
+		for _, model := range childModels(t, adapter) {
+			if model != "k3-turbo" {
+				t.Errorf("child request model = %q, want the served plugin model k3-turbo", model)
+			}
+		}
+		if warnings := drainWarnings(sess); len(warnings) != 0 {
+			t.Fatalf("buffered warnings = %+v, want none for a served plugin model", warnings)
+		}
+	})
+
+	t.Run("unserved plugin model falls back to the explicit override", func(t *testing.T) {
+		t.Parallel()
+		sess, adapter := spawn(t, "sonnet")
+		for _, model := range childModels(t, adapter) {
+			if model != "k3" {
+				t.Errorf("child request model = %q, want the explicit override k3", model)
+			}
+		}
+		warnings := drainWarnings(sess)
+		if len(warnings) != 1 {
+			t.Fatalf("buffered warnings = %d, want 1: %+v", len(warnings), warnings)
+		}
+		for _, text := range []string{"my-plugin", agentType, "sonnet", "unavailable", "kimi-anthropic-api"} {
+			if !strings.Contains(warnings[0].Message, text) {
+				t.Errorf("warning %q does not contain %q", warnings[0].Message, text)
+			}
+		}
+	})
+}
+
+func TestSpawnAgent_AvailablePluginModelWins(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	adapter := newFakeEnumerableAdapter("anthropic", "claude-opus-4-6", "claude-sonnet-4-6")
+	c := registryClient(t, map[string]registry.Provider{
+		"anthropic": {Base: "anthropic", APIKey: "k", Models: map[string]registry.Model{
+			"claude-opus-4-6":   {},
+			"claude-sonnet-4-6": {},
+		}},
+	}, adapter)
+
+	sess, err := NewSession(
+		c,
+		withTestSessionNamer(c, newAnthropicProfile("claude-opus-4-6")),
+		execenv.NewLocalExecutionEnvironment(dir),
+		SessionConfig{MaxSubagentDepth: 2, StateDir: t.TempDir()},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	const agentType = "my-plugin:reviewer"
+	sess.plugins.agents = map[string]plugin.Agent{
+		agentType: {
+			Name:         "reviewer",
+			Model:        "claude-sonnet-4-6",
+			SystemPrompt: "Review the code.",
+			PluginName:   "my-plugin",
+		},
+	}
+
+	agentID := spawnRuntimeAgent(t, sess, delegateArgs{Task: "review this", Model: "claude-opus-4-6", AgentType: agentType})
+	waitForRuntimeSubagent(t, sess, agentID)
+
+	requests := adapter.Requests()
+	if len(requests) == 0 {
+		t.Fatal("child made no provider request")
+	}
+	for _, req := range requests {
+		if req.Provider != "anthropic" {
+			t.Errorf("child request provider = %q, want anthropic", req.Provider)
+		}
+		if req.Model != "claude-sonnet-4-6" {
+			t.Errorf("child request model = %q, want claude-sonnet-4-6", req.Model)
+		}
+	}
+}
+
+func TestSpawnAgent_PluginAgentType_RestrictsTools(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c := llm.NewClient()
+
+	var subagentToolNames []string
+	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response {
+		for _, td := range req.Tools {
+			subagentToolNames = append(subagentToolNames, td.Name)
+		}
+		return llm.Response{Message: llm.Assistant("done")}
+	})
+	c.Register(adapter)
+
+	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		StateDir:         t.TempDir(),
+		MaxSubagentDepth: 2,
+		testOnly:         testConfig{sandboxProber: bwrapCapableProber(dir)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	sess.plugins.agents = map[string]plugin.Agent{
+		"my-plugin:reader": {
+			Name:         "reader",
+			Description:  "Read-only agent",
+			Model:        "inherit",
+			Tools:        []string{"read_file", "grep"},
+			SystemPrompt: "You only read files.",
+			PluginName:   "my-plugin",
+		},
+	}
+
+	agentID := spawnRuntimeAgent(t, sess, delegateArgs{Task: "read the code", AgentType: "my-plugin:reader"})
+	waitForRuntimeSubagent(t, sess, agentID)
+
+	// The subagent should only have read_file, grep, the recovery reader required
+	// by those generically limited text tools, and the tools every subagent always
+	// keeps: task_list, compact_context, use_skill, job_list, job_status,
+	// job_stop, job_watch, and communicate.
+	allowed := map[string]bool{"read_file": true, "grep": true, "read_transcript": true, "task_list": true, "compact_context": true, "use_skill": true, "job_list": true, "job_status": true, "job_stop": true, "job_watch": true, "communicate": true}
+
+	// The allowlist uses canonical names. ToolDefinitions returns provider
+	// names, so check the registry before that mapping.
+	sub := sess.getSub(agentID)
+	if sub == nil {
+		t.Fatal("subagent not found")
+	}
+	regNames := sub.sess.reg.Names()
+	for _, name := range regNames {
+		if name == "tool_search" && sub.sess.hasDeferredToolsLocked() {
+			continue
+		}
+		if !allowed[name] {
+			t.Errorf("unexpected tool %q in restricted subagent (allowed: read_file, grep, read_transcript, task_list, compact_context, use_skill, job_list, job_status, job_stop, job_watch, communicate)", name)
+		}
+	}
+	// Ensure the allowed tools are present
+	for name := range allowed {
+		if sub.sess.reg.Get(name) == nil {
+			t.Errorf("expected tool %q to be present in restricted subagent", name)
+		}
+	}
+}
+
+func TestPluginAgentSummaryMatchesEffectiveToolCeiling(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c := llm.NewClient()
+	c.Register(&fakeAdapter{name: "openai"})
+
+	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		StateDir:         t.TempDir(),
+		MaxSubagentDepth: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	const connectedMCP = "plugin_superpowers_chrome_chrome__use_browser"
+	const disconnectedMCP = "plugin_offline_svc__missing"
+	if err := sess.reg.Register(tool.RegisteredTool{
+		Definition: llm.ToolDefinition{Name: connectedMCP, Description: "browser", Parameters: map[string]any{"type": "object", "properties": map[string]any{}}},
+		Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+			return "ok", nil
+		},
+	}); err != nil {
+		t.Fatalf("Register(%s): %v", connectedMCP, err)
+	}
+
+	parsed, err := plugin.ParseAgent([]byte(`---
+name: browser-user
+description: Browser analysis agent
+tools: Read, Grep, Glob, Skill, mcp__plugin_superpowers-chrome_chrome__use_browser, mcp__plugin_offline_svc__missing
+---
+Inspect browser content.
+`), "superpowers-chrome")
+	if err != nil {
+		t.Fatalf("ParseAgent: %v", err)
+	}
+	sess.plugins.agents["superpowers-chrome:browser-user"] = parsed
+
+	toolNames := sess.defaultToolNamesForAgent(parsed)
+	for _, want := range []string{"use_skill", connectedMCP, "read_transcript"} {
+		if !slices.Contains(toolNames, want) {
+			t.Errorf("defaultToolNamesForAgent = %v, missing %s", toolNames, want)
+		}
+	}
+	for _, unwanted := range []string{"Skill", "mcp__plugin_superpowers-chrome_chrome__use_browser", disconnectedMCP} {
+		if slices.Contains(toolNames, unwanted) {
+			t.Errorf("defaultToolNamesForAgent = %v, unexpectedly advertised %s", toolNames, unwanted)
+		}
+	}
+}
+
+func TestSpawnAgent_PluginAgentType_AllowanceGated(t *testing.T) {
+	t.Parallel()
+	coordinatorAgent := plugin.Agent{
+		Name:         "coordinator",
+		Description:  "Delegates to agents",
+		Model:        "inherit",
+		Tools:        []string{"read_file", "delegate"},
+		SystemPrompt: "You coordinate by delegating.",
+		PluginName:   "my-plugin",
+	}
+
+	// Case 1: allowance 0 (leaf session) — spawn must be rejected.
+	t.Run("rejected at allowance 0", func(t *testing.T) {
+		dir := t.TempDir()
+		c := llm.NewClient()
+		c.Register(&fakeAdapter{name: "openai"})
+
+		sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+			StateDir:         t.TempDir(),
+			MaxSubagentDepth: 1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sess.Close()
+
+		// Force allowance to 0 to simulate a leaf that cannot delegate.
+		sess.mu.Lock()
+		sess.delegationAllowance = 0
+		sess.mu.Unlock()
+
+		sess.plugins.agents = map[string]plugin.Agent{"my-plugin:coordinator": coordinatorAgent}
+
+		result := sess.createDelegate(context.Background(), delegateArgs{Task: "try to coordinate", AgentType: "my-plugin:coordinator"})
+		if result.Err == nil {
+			t.Fatal("expected delegation rejection at allowance 0")
+		}
+		if result.DelegateID != "" {
+			t.Errorf("a refused create minted delegate %q", result.DelegateID)
+		}
+	})
+
+	// Case 2: allowance > 0 (root session, MaxSubagentDepth 2) — spawn must succeed.
+	t.Run("spawnable at allowance > 0", func(t *testing.T) {
+		dir := t.TempDir()
+		c := llm.NewClient()
+		c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response {
+			return llm.Response{Message: llm.Assistant("done")}
+		}))
+
+		sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+			StateDir:         t.TempDir(),
+			MaxSubagentDepth: 2,
+			testOnly:         testConfig{sandboxProber: bwrapCapableProber(dir)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sess.Close()
+
+		sess.plugins.agents = map[string]plugin.Agent{"my-plugin:coordinator": coordinatorAgent}
+
+		agentID := spawnRuntimeAgent(t, sess, delegateArgs{Task: "try to coordinate", AgentType: "my-plugin:coordinator"})
+		waitForRuntimeSubagent(t, sess, agentID)
+	})
+}
+
+func TestSpawnAgent_PluginAgentType_InjectsSkillContent(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c := llm.NewClient()
+
+	var subagentSystemPrompt string
+	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response {
+		for _, m := range req.Messages {
+			if m.Role == llm.RoleSystem {
+				subagentSystemPrompt = m.Text()
+			}
+		}
+		return llm.Response{Message: llm.Assistant("done")}
+	})
+	c.Register(adapter)
+
+	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+		StateDir:         t.TempDir(),
+		MaxSubagentDepth: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	// Create a temp skill directory with a SKILL.md
+	skillDir := filepath.Join(dir, "skills", "test-skill")
+	os.MkdirAll(skillDir, 0755)
+	os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: test-skill\ndescription: A test skill\n---\nThis is the test skill body content for injection.\n"), 0644)
+
+	// Register the skill in the session's skills map
+	sess.skills.Catalog().Entries["test-skill"] = skill.Descriptor{CatalogName: "test-skill", Controls: skill.InvocationControls{UserInvocable: true}, Meta: skill.SkillMeta{
+		Name:        "test-skill",
+		Description: "A test skill",
+		Dir:         skillDir,
+		SkillFile:   filepath.Join(skillDir, "SKILL.md"),
+	}}
+
+	// Register a plugin agent that references this skill
+	sess.plugins.agents = map[string]plugin.Agent{
+		"my-plugin:test-eng": {
+			Name:         "test-eng",
+			Description:  "Test engineer",
+			Model:        "inherit",
+			Skills:       []string{"test-skill"},
+			SystemPrompt: "You are a test engineer.",
+			PluginName:   "my-plugin",
+		},
+	}
+
+	agentID := spawnRuntimeAgent(t, sess, delegateArgs{Task: "write tests", AgentType: "my-plugin:test-eng"})
+	waitForRuntimeSubagent(t, sess, agentID)
+
+	// The subagent's system prompt should contain the injected skill body
+	if !strings.Contains(subagentSystemPrompt, "test skill body content for injection") {
+		t.Errorf("subagent system prompt should contain skill body, got:\n%s", subagentSystemPrompt)
+	}
+	// Also should still contain the agent's own system prompt
+	if !strings.Contains(subagentSystemPrompt, "test engineer") {
+		t.Errorf("subagent system prompt should contain agent system prompt, got:\n%s", subagentSystemPrompt)
+	}
+}
+
+func TestCoordinatorWorkflowUsesDelegateSend(t *testing.T) {
+	t.Parallel()
+	coord := coordinatorWorkflowAgentForTest(t, "coordinator")
+	if !hasString(coord.Tools, "delegate_send") {
+		t.Fatalf("coordinator tools = %+v, want delegate_send", coord.Tools)
+	}
+	if hasString(coord.Tools, "job_send_message") {
+		t.Fatalf("coordinator tools = %+v, must not include removed job_send_message", coord.Tools)
+	}
+	if !strings.Contains(coord.SystemPrompt, "delegate_send") {
+		t.Fatalf("coordinator prompt should mention delegate_send:\n%s", coord.SystemPrompt)
+	}
+	if !strings.Contains(coord.SystemPrompt, "delegate_id") {
+		t.Fatalf("coordinator prompt should mention delegate_id follow-up:\n%s", coord.SystemPrompt)
+	}
+	if strings.Contains(coord.SystemPrompt, "job_send_message") {
+		t.Fatalf("coordinator prompt must not advertise removed job_send_message:\n%s", coord.SystemPrompt)
+	}
+}
+
+func TestPluginSelectionHistoricalSnapshotPreservesDirs(t *testing.T) {
+	t.Parallel()
+	const fixture = `{"max_tool_rounds_per_input":17,"plugin_dirs":["/historical/alpha","/historical/beta"]}`
+	var snapshot schema.ConfigSnapshot
+	if err := json.Unmarshal([]byte(fixture), &snapshot); err != nil {
+		t.Fatalf("decode historical snapshot: %v", err)
+	}
+	got := configFromSnapshot(snapshot).PluginDirs
+	want := []string{"/historical/alpha", "/historical/beta"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("historical PluginDirs = %v, want %v", got, want)
+	}
+}
+
+func TestPluginSelectionRestorePreservesPersistedDirs(t *testing.T) {
+	t.Parallel()
+	pluginDir := makePluginDir(t, "restore-selected")
+	stateDir := t.TempDir()
+	workDir := t.TempDir()
+	config := SessionConfig{
+		PluginDirs: []string{pluginDir},
+		StateDir:   stateDir,
+		testOnly:   testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+	}
+	client := llm.NewClient()
+	client.Register(&fakeAdapter{name: "openai"})
+	source, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(workDir), config)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	meta := source.Meta()
+	source.Close()
+
+	restoreClient := llm.NewClient()
+	restoreClient.Register(&fakeAdapter{name: "openai"})
+	restored, err := RestoreSessionFromMetaWithConfig(
+		restoreClient,
+		NewOpenAIProfile("gpt-5.2"),
+		execenv.NewLocalExecutionEnvironment(workDir),
+		meta,
+		RestoreSessionConfig{StateDir: stateDir, testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true}},
+	)
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	defer restored.Close()
+	if !slices.Equal(restored.cfg.PluginDirs, []string{pluginDir}) {
+		t.Fatalf("restored PluginDirs = %v, want [%q]", restored.cfg.PluginDirs, pluginDir)
+	}
+	status := restored.DetailedStatus()
+	if len(status.Plugins) != 1 || status.Plugins[0].Name != "restore-selected" {
+		t.Fatalf("restored plugins = %+v", status.Plugins)
+	}
+}
+
+func writePluginSelectionFixture(t *testing.T, dir, name, hookMarker, mcpServer, mcpMarker string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(dir, ".claude-plugin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"name":"` + name + `","hooks":{"SessionStart":[{"matcher":"startup","hooks":[{"type":"command","command":"touch ` + hookMarker + `"}]}]},"mcpServers":{"` + name + `-mcp":{"command":"` + mcpServer + `","args":["` + mcpMarker + `"]}}}`
+	if err := os.WriteFile(filepath.Join(dir, ".claude-plugin", "plugin.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "commands", "hello"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "commands", "hello.md"), []byte("hello command"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "agents", "reviewer.md"), []byte("---\nname: reviewer\ndescription: reviewer\n---\nReview"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "skills", "one"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "skills", "one", "SKILL.md"), []byte("---\nname: one\ndescription: one\n---\nSkill"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPluginSelectionExcludedContributionsDoNotInitialize(t *testing.T) {
+	workDir := t.TempDir()
+	selectedDir := filepath.Join(workDir, "selected")
+	excludedDir := filepath.Join(workDir, "excluded")
+	selectedHook := filepath.Join(workDir, "selected-hook-marker")
+	excludedHook := filepath.Join(workDir, "excluded-hook-marker")
+	selectedMCP := filepath.Join(workDir, "selected-mcp-marker")
+	excludedMCP := filepath.Join(workDir, "excluded-mcp-marker")
+	mcpServer := intg_buildMCPServer(t)
+	writePluginSelectionFixture(t, selectedDir, "selected", selectedHook, mcpServer, selectedMCP)
+	writePluginSelectionFixture(t, excludedDir, "excluded", excludedHook, mcpServer, excludedMCP)
+
+	resolution, err := plugins.NewManager(t.TempDir()).ResolveForLaunch(context.Background(), []string{selectedDir}, nil)
+	if err != nil {
+		t.Fatalf("ResolveForLaunch: %v", err)
+	}
+	if !slices.Equal(resolution.SelectedDirs, []string{selectedDir}) {
+		t.Fatalf("selected dirs = %v, want [%q]", resolution.SelectedDirs, selectedDir)
+	}
+
+	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response { return agenttest.FinalResponse("done") })
+	client := llm.NewClient()
+	client.Register(adapter)
+	sess, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(workDir), SessionConfig{
+		PluginDirs: resolution.SelectedDirs,
+		testOnly:   testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	ctx := context.Background()
+	if _, err := sess.ProcessInput(ctx, "finish", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	ds := sess.DetailedStatus()
+	if len(ds.Plugins) != 1 || ds.Plugins[0].Name != "selected" || ds.Plugins[0].SkillCount != 1 || ds.Plugins[0].AgentCount != 1 || ds.Plugins[0].HookCount != 1 || ds.Plugins[0].MCPCount != 1 {
+		t.Fatalf("loaded plugin status = %+v", ds.Plugins)
+	}
+	selectedSkill := false
+	for _, skill := range ds.Skills {
+		if skill.Name == "selected:one" {
+			selectedSkill = true
+		}
+		if skill.Name == "excluded:one" {
+			t.Fatalf("excluded skill initialized: %+v", ds.Skills)
+		}
+	}
+	if !selectedSkill {
+		t.Fatalf("selected skill missing from status: %+v", ds.Skills)
+	}
+	if !slices.Contains(ds.Agents, "selected:reviewer") {
+		t.Fatalf("selected agent missing from status: %+v", ds.Agents)
+	}
+	if slices.Contains(ds.Agents, "excluded:reviewer") {
+		t.Fatalf("excluded agent initialized: %+v", ds.Agents)
+	}
+	if _, ok := sess.plugins.commands["selected:hello"]; !ok {
+		t.Fatalf("selected command missing: %v", sess.plugins.commands)
+	}
+	if _, ok := sess.plugins.commands["excluded:hello"]; ok {
+		t.Fatalf("excluded command initialized: %v", sess.plugins.commands)
+	}
+	if !slices.Contains(intg_toolDefNames(sess.mcp.ToolDefinitions()), "plugin_selected_selected_mcp__echo") || sess.reg.Get("plugin_selected_selected_mcp__echo") == nil {
+		t.Fatalf("selected MCP tool missing: defs=%v registry=%v", intg_toolDefNames(sess.mcp.ToolDefinitions()), sess.reg.Names())
+	}
+	if slices.Contains(intg_toolDefNames(sess.mcp.ToolDefinitions()), "plugin_excluded_excluded_mcp__echo") || sess.reg.Get("plugin_excluded_excluded_mcp__echo") != nil {
+		t.Fatalf("excluded MCP tool initialized: defs=%v registry=%v", intg_toolDefNames(sess.mcp.ToolDefinitions()), sess.reg.Names())
+	}
+	if !slices.Contains(sess.cfg.PluginDirs, selectedDir) || slices.Contains(sess.cfg.PluginDirs, excludedDir) {
+		t.Fatalf("session PluginDirs = %v", sess.cfg.PluginDirs)
+	}
+	for _, cfg := range sess.plugins.mcpConfigs {
+		if strings.Contains(cfg.Command, excludedMCP) || slices.Contains(cfg.Args, excludedMCP) {
+			t.Fatalf("excluded MCP initialized: %+v", cfg)
+		}
+	}
+	roots := SessionInfraRoots(sess.cfg, sess.currentEnv())
+	if slices.Contains(roots, excludedDir) || slices.Contains(roots, filepath.Clean(excludedDir)) {
+		t.Fatalf("excluded sandbox infrastructure path initialized: %v", roots)
+	}
+	if _, err := os.Stat(excludedHook); !os.IsNotExist(err) {
+		t.Fatalf("excluded startup hook marker exists: %v", err)
+	}
+	if _, err := os.Stat(excludedMCP); !os.IsNotExist(err) {
+		t.Fatalf("excluded MCP marker exists: %v", err)
+	}
+	sess.Close()
+	var loaded []string
+	for ev := range sess.Events() {
+		if data, ok := ev.Data.(events.PluginLoadedData); ok {
+			loaded = append(loaded, data.Name)
+		}
+	}
+	if !slices.Equal(loaded, []string{"selected"}) {
+		t.Fatalf("plugin diagnostics = %v, want [selected]", loaded)
+	}
+}
+
+// makePluginDir creates a temp dir holding a minimal .claude-plugin/plugin.json
+// for the named plugin and returns its resolved absolute path.
+func makePluginDir(t *testing.T, name string) string {
+	t.Helper()
+	dir := testfs.CanonicalTempDir(t)
+	metaDir := filepath.Join(dir, ".claude-plugin")
+	if err := os.MkdirAll(metaDir, 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	manifest := `{"name": "` + name + `"}`
+	if err := os.WriteFile(filepath.Join(metaDir, "plugin.json"), []byte(manifest), 0644); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+	return dir
+}
+
+// keys returns the keys of m in unspecified order.
+func keys[V any](m map[string]V) []string {
+	ks := make([]string, 0, len(m))
+	for k := range m {
+		ks = append(ks, k)
+	}
+	return ks
+}
+
+// buildFullTestPlugin creates a plugin with every component kind in a temp
+// directory: manifest, skills, agents (with and without a tools restriction),
+// command hooks for SessionStart, PreToolUse and Stop, a stdio MCP server, and
+// a command.
+func buildFullTestPlugin(t *testing.T) string {
+	t.Helper()
+	dir := testfs.CanonicalTempDir(t)
+
+	mcpServerPath := intg_buildMCPServer(t)
+
+	// .claude-plugin/plugin.json
+	mkdir(t, dir, ".claude-plugin")
+	writeFile(t, dir, ".claude-plugin/plugin.json", `{
+		"name": "fixture-plugin",
+		"version": "2.0.0",
+		"description": "Full-featured fixture plugin",
+		"license": "MIT",
+		"keywords": ["test", "integration"]
+	}`)
+
+	// skills/math-helper/SKILL.md
+	mkdir(t, dir, "skills/math-helper")
+	writeFile(t, dir, "skills/math-helper/SKILL.md", `---
+name: math-helper
+description: Helps with math problems
+---
+# Math Helper
+Provide step-by-step solutions to math problems.`)
+
+	// skills/code-review/SKILL.md
+	mkdir(t, dir, "skills/code-review")
+	writeFile(t, dir, "skills/code-review/SKILL.md", `---
+name: code-review
+description: Reviews code for quality
+---
+# Code Review
+Check code for bugs and style issues.`)
+
+	// agents/analyzer.md (has tools restriction + explicit model)
+	mkdir(t, dir, "agents")
+	writeFile(t, dir, "agents/analyzer.md", `---
+name: analyzer
+description: Analyzes code structure
+model: inherit
+color: green
+tools:
+  - Read
+  - Grep
+  - Glob
+---
+You are a code analyzer. Read files and report findings.`)
+
+	// agents/writer.md (no tools restriction, no color — tests defaults)
+	writeFile(t, dir, "agents/writer.md", `---
+name: writer
+description: Writes documentation
+---
+You are a documentation writer.`)
+
+	// Hook scripts — written as files to avoid nested bash quoting issues.
+	mkdir(t, dir, "hooks/scripts")
+
+	writeFile(t, dir, "hooks/scripts/session-start.sh", `#!/bin/bash
+touch "$(dirname "$0")/session-started"
+echo '{"hookSpecificOutput":{"additionalContext":"Fixture plugin loaded."}}'
+`)
+	writeFile(t, dir, "hooks/scripts/pre-tool-use.sh", `#!/bin/bash
+input=$(cat)
+if echo "$input" | grep -q dangerous; then
+  echo "Blocked: dangerous path" >&2
+  exit 2
+fi
+exit 0
+`)
+	writeFile(t, dir, "hooks/scripts/stop.sh", `#!/bin/bash
+echo '{"decision":"approve"}'
+`)
+
+	// Make scripts executable
+	for _, script := range []string{"session-start.sh", "pre-tool-use.sh", "stop.sh"} {
+		if err := os.Chmod(filepath.Join(dir, "hooks", "scripts", script), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// hooks/hooks.json references scripts via $CLAUDE_PLUGIN_ROOT
+	writeFile(t, dir, "hooks/hooks.json", `{
+		"hooks": {
+			"SessionStart": [{
+				"matcher": "startup|resume",
+				"hooks": [{
+					"type": "command",
+					"command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/session-start.sh"
+				}]
+			}],
+			"PreToolUse": [{
+				"matcher": "Write|Edit",
+				"hooks": [{
+					"type": "command",
+					"command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pre-tool-use.sh"
+				}]
+			}],
+			"Stop": [{
+				"matcher": "*",
+				"hooks": [{
+					"type": "command",
+					"command": "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/stop.sh"
+				}]
+			}]
+		}
+	}`)
+
+	// .mcp.json — stdio MCP server
+	mcpJSON := fmt.Sprintf(`{
+		"mcpServers": {
+			"test-echo": {
+				"command": %q
+			}
+		}
+	}`, mcpServerPath)
+	writeFile(t, dir, ".mcp.json", mcpJSON)
+
+	// commands/greet.md — a Claude Code-shaped command file with no "name"
+	// field (the filename is authoritative; see agent/plugin/commands.go).
+	// It must load without error.
+	mkdir(t, dir, "commands")
+	writeFile(t, dir, "commands/greet.md", `---
+description: Greets the user
+---
+Say hello to the user.`)
+
+	return dir
+}
+
+func mkdir(t *testing.T, base string, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(base, path), 0755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeFile(t *testing.T, base, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(base, path), []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// newHookRunnerFromPlugin returns a hooks.Runner holding the plugin's hooks.
+func newHookRunnerFromPlugin(p plugin.Instance) *hooks.Runner {
+	runner := hooks.NewRunner(nil, "")
+	for event, eventHooks := range p.Hooks {
+		runner.Add(event, eventHooks...)
+	}
+	return runner
+}
+
+func skillNames(m map[string]skill.SkillMeta) []string {
+	names := make([]string, 0, len(m))
+	for k := range m {
+		names = append(names, k)
+	}
+	return names
+}
+
+func coordinatorWorkflowPluginDirForTest(t *testing.T) string {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("os.Getwd: %v", err)
+	}
+	return filepath.Join(wd, "..", "internal", "bundled", "plugins", "coordinator-workflow")
+}
+
+func coordinatorWorkflowSessionConfig(t *testing.T, cfg SessionConfig) SessionConfig {
+	t.Helper()
+	cfg.PluginDirs = append([]string{coordinatorWorkflowPluginDirForTest(t)}, cfg.PluginDirs...)
+	return cfg
+}
+
+func coordinatorWorkflowPublicAgentsForTest(t *testing.T) map[string]plugin.Agent {
+	t.Helper()
+	lp, err := plugin.Load(coordinatorWorkflowPluginDirForTest(t))
+	if err != nil {
+		t.Fatalf("plugin.Load(coordinator-workflow): %v", err)
+	}
+	agents := make(map[string]plugin.Agent, len(lp.Agents))
+	for _, agent := range lp.Agents {
+		agents[agent.Name] = agent
+	}
+	return agents
+}
+
+func coordinatorWorkflowAgentForTest(t *testing.T, name string) plugin.Agent {
+	t.Helper()
+	agents := coordinatorWorkflowPublicAgentsForTest(t)
+	agent, ok := agents[name]
+	if !ok {
+		t.Fatalf("missing coordinator-workflow agent %q", name)
+	}
+	return agent
 }

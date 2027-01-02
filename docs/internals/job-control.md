@@ -740,7 +740,7 @@ mode if the environment has no capability reporter.
   [environment swap](../../agent/session_env_swap.go). Read `s.env`
   directly while holding `s.mu`. A delegate uses its own environment.
 - [Prompt data](../../agent/session_prompts.go), the [code mode
-  summary](../../agent/session_tools_codemode.go), and drain guidance
+  summary](../../agent/internal/codemode/runtime.go), and drain guidance
   use that capability too. The system template omits the instruction
   when unavailable. `tools.describe("shell")` can still list `detached`
   because the nested parameters come from the full registry schema.
@@ -791,7 +791,7 @@ with a warning. It keeps unseen completions. A durable watch send
 can still reach a later turn.
 
 When the only remaining work consists of this session's live
-background shells, Evener checks for an [armed watch](../../agent/watch_send_rail.go)
+background shells, Evener checks for an [armed watch](../../agent/watch_send.go)
 on each job. Explicit background commands and foreground commands
 that crossed the wait limit both count. A progress tick leaves the
 watch eligible. A condition match or a cleared watch ends that
@@ -813,13 +813,13 @@ the drain. Cancellation and errors still lead to session cleanup.
 A persistent server has no one-shot escalation.
 
 Test [delivery and follow-up work](../../cmd/evener/run_drain_test.go),
-[unwatched jobs](../../agent/session_jobtree_drain_undisposed_test.go),
+[unwatched jobs](../../agent/session_jobtree_drain_liveness_test.go),
 and [fatal errors](../../cmd/evener/run_drain_error_test.go) with
 scripted providers and the real session tree.
 
 #### Quiet shell jobs
 
-[One timer per job manager](../../agent/job_long_running_reminder.go)
+[One timer per job manager](../../agent/jobs.go)
 covers live shells. The manager tracks when the goal parked in
 [`job.GoalHold`](../../agent/internal/supervision/job/reminder.go).
 Each run's `job.Reminders` tracks its own silence and goal check-ins.
@@ -855,7 +855,7 @@ timer and ends lost jobs as `runtime_lost`. It can still recover
 that pending attention. A live job blocks [idle retirement](../../agent/session_retirement_evidence.go)
 even after the last reminder.
 
-Use [fake-clock tests](../../agent/job_long_running_reminder_test.go)
+Use [fake-clock tests](../../agent/job_notify_consume_test.go)
 to check reset, cap, replacement, and goal wakes. Check the
 [client parser](../../appwire-client/typescript/steeringNotifications.ts)
 before changing the frame.
@@ -1155,7 +1155,7 @@ To observe shell completions on either session source, include
 `job.notification` in `events`. Recheck your target after registration
 and on every signal, even when the frame names another job.
 The watch skips earlier events and [keys pending frames by
-session](../../agent/watch_fire.go). A later completion can
+session](../../agent/watch_runtime.go). A later completion can
 replace one you haven't received yet.
 
 A [concrete shell source](../../agent/internal/supervision/watch/request.go) rejects
@@ -1267,7 +1267,7 @@ Practical observer guidance for agents:
 - Name the event, the fields to read, the action to take, and when
   to stop. A [tool frame](../../agent/internal/supervision/watch/frame.go) can include
   `call_id`, arguments, status, and an output or error excerpt.
-  [Stable delivery](../../agent/watch_send_rail.go) strips
+  [Stable delivery](../../agent/watch_send.go) strips
   `delivery_id` lines. Look up delivery IDs with `evener doctor watches`
   on the source. See the [triage exercise](../../test/scenarios/sidecar-test-triage-shell-frame.md).
 - A watch-origin observer delegate's terminal `communicate` (`next="send_and_end_turn"`) is delivered to the parent as that generation's owner notification; there is no separate observer-callback frame and no suppression of the owner notification. Other typed terminal notifications remain lifecycle confirmations, not additional watch frames. Clear long-lived session watches before continuing a free-form conversation when later acknowledgements should not themselves be observed.
@@ -1316,7 +1316,7 @@ identity replaces the existing watch and reports `replaced_existing=true`.
 **Timers are additive:** every timer create adds an independent watch, even with
 identical arguments. To replace a timer, clear its `watch_id` and create another.
 
-The [job manager](../../agent/watch_timers.go) guards each registration's
+The [job manager](../../agent/watch_runtime.go) guards each registration's
 [`watch.Clock`](../../agent/internal/supervision/watch/clock.go) under its lock.
 Condition deliveries never shift the cadence. If recording a one-shot's end
 fails after it fires, the manager retries only the end. The timer cannot fire

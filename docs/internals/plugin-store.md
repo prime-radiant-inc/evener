@@ -188,7 +188,7 @@ Startup and skill invocation take different paths.
   count (`len(p.Skills)`). A bad hook can leave skills readable.
   An absent directory can generate both a skill diagnostic and an uncoded
   plugin warning. Healthy sources and ordinary conversation can continue.
-- A [fresh invocation](../../agent/session_skill_source.go) with an
+- A [fresh invocation](../../agent/internal/skillstate/source.go) with an
   existing descriptor tries the recorded file first. Only a missing file
   (`fs.ErrNotExist`) for a qualified plugin skill with the expected
   `skills/<directory>/SKILL.md` layout permits another lookup. An
@@ -200,7 +200,7 @@ Startup and skill invocation take different paths.
   qualifies. No search across renamed marketplaces, network fetch, or
   package installation takes place.
 - Validate the replacement manifest name, rediscover the exact qualified
-  skill, and reparse its metadata. The [activation path](../../agent/session_skill_activation.go)
+  skill, and reparse its metadata. The [activation path](../../agent/internal/skillstate/activation.go)
   checks invocation controls and authorization against the loaded source.
   This recovers a read. It does not repair the saved selection, regenerate
   old bytes, or redirect other components. A continuation with an explicit
@@ -292,12 +292,12 @@ Run the affected cases using disposable roots and local Git fixtures.
   exercise saved, unsaved, and delegate selections across upgrade and
   GC. Verify the actual skill, hook, and companion file from A after
   B becomes current. Repeat across automatic migration and restart.
-- [Source tests](../../agent/session_skill_source_refresh_test.go)
+- [Source tests](../../agent/session_skill_restore_test.go)
   cover new paths, authorization, invalid files, and unavailable skills.
 - [Migration tests](../../internal/plugins/migration_preservation_test.go)
   exercise aliases, missing paths, ownership, and interrupted writes.
   [Metadata tests](../../internal/plugins/metadata_migration_test.go)
   exercise pointers, journal recovery, and retry.
-- [Sandbox tests](../../agent/sandbox/managed_content_clean_test.go)
+- [Sandbox tests](../../agent/sandbox/content_roots_test.go)
   check both backend policies and the user-skills walk. Native case
   and Unicode spelling tests need a suitable filesystem.

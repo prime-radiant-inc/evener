@@ -258,6 +258,29 @@ func TestWorktreeRemove_UnmanagedProvenanceRefused(t *testing.T) {
 	}
 }
 
+// force does not replace a missing record: a worktree without one is not
+// evener's to remove.
+func TestWorktreeRemove_ForceKeepsLaneWithoutSidecar(t *testing.T) {
+	t.Parallel()
+	h, _ := newWorktreeFaultSession(t)
+	const name = "sidecar-less"
+	path := h.createExitedLane(t, name)
+	if err := worktree.DeleteSidecar(h.metaDir(), name); err != nil {
+		t.Fatalf("delete sidecar fixture: %v", err)
+	}
+
+	out, err := h.exec(map[string]any{"operation": "remove", "name": name, "force": true, "delete_branch": true})
+	if err == nil {
+		t.Fatalf("forced sidecar-less removal = %#v, want a refusal", out)
+	}
+	if h.git.entry(path) == nil {
+		t.Fatal("refused removal took the lane")
+	}
+	if _, exists := h.git.branches[name]; !exists {
+		t.Fatalf("refused removal deleted branch %q", name)
+	}
+}
+
 // REAL git: the clean arm proves git really deregistered the worktree, and the
 // force_dirty arm proves evener actually passes git's force flag — the scripted
 // model's remove ignores force, so a converted force case would pass without it.
@@ -359,6 +382,116 @@ func TestWorktreeRemove_UntrackedDirtyRefusal(t *testing.T) {
 	}
 	if _, statErr := os.Stat(dirtyPath); statErr != nil {
 		t.Errorf("dirty-lane removed despite the refusal: %v", statErr)
+	}
+}
+
+// force_dirty is the consent that removes a lane with uncommitted changes, and a
+// session standing in that lane is returned to its root.
+func TestWorktreeRemove_ForceDirtyRemovesDirtyCurrentLane(t *testing.T) {
+	t.Parallel()
+	h, faults := newWorktreeFaultSession(t)
+	const name = "dirty-current"
+	path := scriptedCreate(t, h, name)
+	faults.dirty[path] = "?? uncommitted.txt\n"
+
+	out, err := h.exec(map[string]any{"operation": "remove", "name": name, "force_dirty": true, "delete_branch": true})
+	if err != nil {
+		t.Fatalf("forced dirty current removal: %v", err)
+	}
+	if out["branch_deleted"] != true || h.git.entry(path) != nil {
+		t.Fatalf("forced dirty removal = %#v, entry=%#v", out, h.git.entry(path))
+	}
+	h.requireNoSidecar(t, name)
+	h.requireAtRoot(t)
+}
+
+// A remove that is refused or fails keeps the lane, its branch and its sidecar,
+// and leaves the session where it was.
+func TestWorktreeRemove_RefusalLeavesLaneBranchAndSidecar(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		args      map[string]any
+		setup     func(h *scriptedWorktreeSession, f *worktreeFaults, name, path string)
+		check     func(h *scriptedWorktreeSession, path string)
+		noSidecar bool
+	}{
+		{
+			name: "lock listing fails",
+			setup: func(_ *scriptedWorktreeSession, f *worktreeFaults, _, _ string) {
+				f.listErr = errors.New("scripted remove list failure")
+			},
+		},
+		{
+			name:      "no sidecar and no force",
+			noSidecar: true,
+			setup: func(h *scriptedWorktreeSession, _ *worktreeFaults, name, _ string) {
+				if err := worktree.DeleteSidecar(h.metaDir(), name); err != nil {
+					h.t.Fatalf("delete sidecar fixture: %v", err)
+				}
+			},
+		},
+		{
+			name: "uncommitted changes",
+			setup: func(_ *scriptedWorktreeSession, f *worktreeFaults, _, path string) {
+				f.dirty[path] = "?? must-survive.txt\n"
+			},
+		},
+		{
+			name: "force does not bypass the uncommitted changes guard",
+			args: map[string]any{"force": true},
+			setup: func(_ *scriptedWorktreeSession, f *worktreeFaults, _, path string) {
+				f.dirty[path] = "?? must-survive.txt\n"
+			},
+		},
+		{
+			name: "own crash residue lock cannot be released",
+			setup: func(h *scriptedWorktreeSession, f *worktreeFaults, _, path string) {
+				h.setLock(path, worktree.FormatSessionMarker(h.s.id))
+				f.unlockErr[path] = errors.New("scripted residue unlock failure")
+			},
+			check: func(h *scriptedWorktreeSession, path string) { h.requireOwnLock(h.t, path) },
+		},
+		{
+			name: "git worktree remove fails",
+			setup: func(_ *scriptedWorktreeSession, f *worktreeFaults, _, path string) {
+				f.removeErr[path] = errors.New("scripted remove failure")
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, faults := newWorktreeFaultSession(t)
+			const name = "guarded"
+			path := h.createExitedLane(t, name)
+			tc.setup(h, faults, name, path)
+
+			args := map[string]any{"operation": "remove", "name": name, "delete_branch": true}
+			maps.Copy(args, tc.args)
+			if _, err := h.exec(args); err == nil {
+				t.Fatal("remove succeeded")
+			}
+			if h.git.entry(path) == nil {
+				t.Fatal("refused remove deregistered the lane")
+			}
+			if _, ok := h.git.branches[name]; !ok {
+				t.Fatal("refused remove deleted the branch")
+			}
+			if !tc.noSidecar {
+				sc, err := worktree.ReadSidecar(h.metaDir(), name)
+				if err != nil {
+					t.Fatalf("refused remove lost the sidecar: %v", err)
+				}
+				if sc.WorktreeRemoved {
+					t.Fatal("refused remove marked the sidecar removed")
+				}
+			}
+			if tc.check != nil {
+				tc.check(h, path)
+			}
+			h.requireAtRoot(t)
+		})
 	}
 }
 
@@ -474,6 +607,28 @@ func TestWorktreeRemove_DeleteBranchMergeTargetUnknownRefusesWithEvidence(t *tes
 	}
 }
 
+// A merge check that cannot answer never counts as merged: the branch and its
+// sidecar survive the failed remove.
+func TestWorktreeRemove_MergeCheckFailureKeepsBranchAndSidecar(t *testing.T) {
+	t.Parallel()
+	h, faults := newWorktreeFaultSession(t)
+	const name = "merge-error"
+	path := h.createExitedLane(t, name)
+	h.git.entry(path).head = "tip-merge-error"
+	h.git.branches[name] = "tip-merge-error"
+	faults.mergeMode = worktreeFaultMergeError
+
+	if _, err := h.exec(map[string]any{"operation": "remove", "name": name, "delete_branch": true}); err == nil {
+		t.Fatal("remove accepted a merge check failure")
+	}
+	if got := h.git.branches[name]; got != "tip-merge-error" {
+		t.Fatalf("merge check failure changed branch %q to %q", name, got)
+	}
+	if _, err := worktree.ReadSidecar(h.metaDir(), name); err != nil {
+		t.Fatalf("merge check failure lost the sidecar: %v", err)
+	}
+}
+
 // TestWorktreeRemove_DeleteSidecarFailsOnPermissionDenied covers step 10's
 // sidecar-deletion error branch (the branch-deleted arm): the metadata
 // directory is made read-only right before the merged-branch delete lands,
@@ -542,6 +697,37 @@ func TestWorktreeRemove_MarkSidecarRemovedFailsOnPermissionDenied(t *testing.T) 
 	}
 }
 
+// A remove whose sidecar bookkeeping fails reports the failure rather than
+// claiming the lane cleanly removed.
+func TestWorktreeRemove_SidecarBookkeepingFailureIsAnError(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name         string
+		deleteBranch bool
+		seams        worktreeTestSeams
+	}{
+		{"marking the sidecar removed", false, worktreeTestSeams{updateSidecar: func(string, string, func(*worktree.Sidecar)) error {
+			return errors.New("scripted update failure")
+		}}},
+		{"deleting the sidecar", true, worktreeTestSeams{deleteSidecar: func(string, string) error {
+			return errors.New("scripted delete failure")
+		}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, _ := newWorktreeFaultSession(t)
+			const name = "bookkeeping"
+			h.createExitedLane(t, name)
+			installWorktreeSeams(t, h.s, tc.seams)
+
+			if _, err := h.s.worktreeRemove(context.Background(), name, false, false, tc.deleteBranch); err == nil {
+				t.Fatal("remove accepted a sidecar bookkeeping failure")
+			}
+		})
+	}
+}
+
 // --- 5: delete_branch on an unmerged branch refuses with evidence, keeps the branch and sidecar ---
 
 // REAL git: the refusal needs a genuinely UNMERGED tip. The scripted model has
@@ -603,6 +789,40 @@ func TestWorktreeRemove_DeleteBranchUnmergedRefusesEvidenceSidecarKept(t *testin
 	}
 }
 
+// force is the consent that deletes a branch the merge gate would keep; without
+// it the branch of an unmerged lane survives the remove.
+func TestWorktreeRemove_ForceDeletesUnmergedBranch(t *testing.T) {
+	t.Parallel()
+	h, faults := newWorktreeFaultSession(t)
+	faults.mergeMode = worktreeFaultUnmerged
+
+	kept := h.createExitedLane(t, "unmerged")
+	h.git.entry(kept).head = "tip-unmerged"
+	h.git.branches["unmerged"] = "tip-unmerged"
+	out, err := h.exec(map[string]any{"operation": "remove", "name": "unmerged", "delete_branch": true})
+	if err != nil {
+		t.Fatalf("unmerged removal: %v", err)
+	}
+	if out["branch_deleted"] != false {
+		t.Fatalf("unmerged branch disposition = %#v, want kept", out)
+	}
+	if _, ok := h.git.branches["unmerged"]; !ok {
+		t.Fatal("unmerged branch was deleted without force")
+	}
+
+	forced := h.createExitedLane(t, "forced")
+	h.git.entry(forced).head = "tip-forced"
+	h.git.branches["forced"] = "tip-forced"
+	out, err = h.exec(map[string]any{"operation": "remove", "name": "forced", "force": true, "delete_branch": true})
+	if err != nil || out["branch_deleted"] != true {
+		t.Fatalf("forced branch deletion = (%#v, %v)", out, err)
+	}
+	if _, ok := h.git.branches["forced"]; ok {
+		t.Fatal("forced removal kept the branch")
+	}
+	h.requireNoSidecar(t, "forced")
+}
+
 // --- 6: detached-HEAD-review fixture — evener's own gate refuses where `-d` would succeed ---
 
 // REAL git: the trap only exists against real git — `branch -d` under a real
@@ -655,6 +875,159 @@ func TestWorktreeRemove_DetachedHeadReviewRefusesNeverInvokesLowercaseD(t *testi
 				t.Fatalf("git branch -d was invoked (must always be -D, gated): %q", line)
 			}
 		}
+	}
+}
+
+// Commits made on a detached HEAD have no ref, so removing the lane folder
+// leaves them unreferenced.
+func TestWorktreeRemove_DetachedHeadCommitsNeedForce(t *testing.T) {
+	t.Parallel()
+	// onBranch keeps a second ref on the commit, so removal loses nothing.
+	for _, tc := range []struct {
+		name     string
+		args     map[string]any
+		onBranch bool
+		removed  bool
+	}{
+		{name: "refused", args: map[string]any{}},
+		{name: "refused with delete_branch", args: map[string]any{"delete_branch": true}},
+		{name: "refused with force_dirty", args: map[string]any{"force_dirty": true}},
+		{name: "force discards", args: map[string]any{"force": true}, removed: true},
+		{name: "commit held by a branch", args: map[string]any{}, onBranch: true, removed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newWorktreeRepo(t)
+			lanePath, tip := r.commitDetachedLane(t)
+			if tc.onBranch {
+				wtGit(t, lanePath, "branch", "holder")
+			}
+
+			tc.args["name"] = "lane"
+			_, err := r.removeOp(t, tc.args)
+
+			if tc.removed {
+				if err != nil || worktree.CheckoutPresent(lanePath) {
+					t.Fatalf("remove: err=%v, lane present=%t, want removed", err, worktree.CheckoutPresent(lanePath))
+				}
+				return
+			}
+			if err == nil || !worktree.CheckoutPresent(lanePath) {
+				t.Fatalf("remove: err=%v, lane present=%t, want a refusal", err, worktree.CheckoutPresent(lanePath))
+			}
+			if got := strings.TrimSpace(wtGit(t, lanePath, "rev-parse", "HEAD")); got != tip {
+				t.Errorf("lane HEAD = %s, want %s", got, tip)
+			}
+			if !r.branchExists(t, "lane") {
+				t.Error("refusal deleted the lane branch")
+			}
+		})
+	}
+}
+
+// Forcing past detached-HEAD commits names the commit, so it can be recovered.
+func TestWorktreeRemove_ForceReportsDiscardedDetachedHead(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	_, tip := r.commitDetachedLane(t)
+
+	out, err := r.removeOp(t, map[string]any{"name": "lane", "force": true})
+	if err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if warning, _ := out["warning"].(string); !strings.Contains(warning, tip) {
+		t.Errorf("warning = %q, want the discarded HEAD %s", warning, tip)
+	}
+}
+
+// A lane with nothing for HEAD to lose is removable without force.
+func TestWorktreeRemove_NoHeadCommitToLose(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		args    map[string]any
+		prepare func(t *testing.T, lanePath string)
+	}{
+		{name: "unborn HEAD", args: map[string]any{}, prepare: func(t *testing.T, lanePath string) {
+			wtGit(t, lanePath, "switch", "--orphan", "empty")
+		}},
+		{name: "folder already gone", args: map[string]any{"force_dirty": true}, prepare: func(t *testing.T, lanePath string) {
+			if err := os.RemoveAll(lanePath); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newWorktreeRepo(t)
+			lanePath := r.createExitedLane(t)
+			tc.prepare(t, lanePath)
+			tc.args["name"] = "lane"
+
+			if _, err := r.removeOp(t, tc.args); err != nil {
+				t.Fatalf("remove: %v", err)
+			}
+		})
+	}
+}
+
+// createExitedLane creates the managed worktree "lane" and leaves it.
+func (r *wtRepo) createExitedLane(t *testing.T) string {
+	t.Helper()
+	created, err := r.create(t, map[string]any{"name": "lane"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := r.exitOp(t); err != nil {
+		t.Fatalf("exit: %v", err)
+	}
+	return created["path"].(string)
+}
+
+func (r *wtRepo) commitDetachedLane(t *testing.T) (path, tip string) {
+	t.Helper()
+	path = r.createExitedLane(t)
+	wtGit(t, path, "checkout", "--detach")
+	commitStableLaneChange(t, path)
+	return path, strings.TrimSpace(wtGit(t, path, "rev-parse", "HEAD"))
+}
+
+// With the folder moved away, the worktree record is the only thing holding the
+// commits, and removing the lane drops it.
+func TestWorktreeRemove_MissingFolderDetachedCommitsNeedForce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		force   bool
+		removed bool
+	}{
+		{name: "refused"},
+		{name: "force discards", force: true, removed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newWorktreeRepo(t)
+			lanePath, tip := r.commitDetachedLane(t)
+			if err := os.Rename(lanePath, lanePath+".moved"); err != nil {
+				t.Fatal(err)
+			}
+
+			out, err := r.removeOp(t, map[string]any{"name": "lane", "force_dirty": true, "force": tc.force})
+
+			recorded := strings.Contains(wtGit(t, r.mainRoot, "worktree", "list", "--porcelain"), "HEAD "+tip)
+			if tc.removed {
+				if err != nil || recorded {
+					t.Fatalf("remove: err=%v, record present=%t, want removed", err, recorded)
+				}
+				if warning, _ := out["warning"].(string); !strings.Contains(warning, tip) {
+					t.Errorf("warning = %q, want the discarded HEAD %s", warning, tip)
+				}
+				return
+			}
+			if err == nil || !recorded {
+				t.Fatalf("remove: err=%v, record present=%t, want a refusal", err, recorded)
+			}
+		})
 	}
 }
 
@@ -739,6 +1112,68 @@ func TestWorktreeRemove_OwnMarkerCrashResidueAutoUnlocksAndProceeds(t *testing.T
 	}
 	if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
 		t.Errorf("worktree survived remove of its own crash-residue lock: err=%v", statErr)
+	}
+}
+
+// A refused remove of the lane the session occupies leaves the session in it,
+// still holding its own lock unless another owner holds the lane.
+func TestWorktreeRemove_CurrentLaneRefusalKeepsSessionInIt(t *testing.T) {
+	t.Parallel()
+	const foreign = "evener:foreign-current"
+	cases := []struct {
+		name    string
+		args    map[string]any
+		setup   func(h *scriptedWorktreeSession, f *worktreeFaults, path string)
+		foreign bool
+	}{
+		{
+			name: "uncommitted changes",
+			setup: func(_ *scriptedWorktreeSession, f *worktreeFaults, path string) {
+				f.dirty[path] = "?? uncommitted.txt\n"
+			},
+		},
+		{
+			name: "force does not bypass the uncommitted changes guard",
+			args: map[string]any{"force": true},
+			setup: func(_ *scriptedWorktreeSession, f *worktreeFaults, path string) {
+				f.dirty[path] = "?? uncommitted.txt\n"
+			},
+		},
+		{
+			name:    "foreign lock",
+			foreign: true,
+			setup:   func(h *scriptedWorktreeSession, _ *worktreeFaults, path string) { h.setLock(path, foreign) },
+		},
+		{
+			name: "own lock cannot be released before the restore",
+			setup: func(_ *scriptedWorktreeSession, f *worktreeFaults, path string) {
+				f.unlockErr[path] = errors.New("scripted remove unlock failure")
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, faults := newWorktreeFaultSession(t)
+			const name = "current"
+			path := scriptedCreate(t, h, name)
+			tc.setup(h, faults, path)
+
+			args := map[string]any{"operation": "remove", "name": name}
+			maps.Copy(args, tc.args)
+			if _, err := h.exec(args); err == nil {
+				t.Fatal("remove of the current lane succeeded")
+			}
+			h.requireCurrent(t, path, true)
+			if tc.foreign {
+				h.requireForeignLock(t, path, foreign)
+			} else {
+				h.requireOwnLock(t, path)
+			}
+			if _, err := worktree.ReadSidecar(h.metaDir(), name); err != nil {
+				t.Fatalf("refused remove lost the sidecar: %v", err)
+			}
+		})
 	}
 }
 
@@ -966,7 +1401,7 @@ func TestWorktreeRemove_LiveWorkGuardRefusesViaStub(t *testing.T) {
 	// launch-workdir field (spec §5 remove step 4's "New plumbing"); this
 	// test exercises the guard CALL that Task 15 wires into the remove flow,
 	// not the real job-store scan.
-	r.s.worktreeLiveWorkStub = func(p string) []string {
+	r.s.worktree.Seams.LiveWorkStub = func(p string) []string {
 		if p == filepath.Clean(path) {
 			return []string{"job_abc123 (shell, running)"}
 		}
@@ -988,9 +1423,113 @@ func TestWorktreeRemove_LiveWorkGuardRefusesViaStub(t *testing.T) {
 	}
 
 	// Clearing the stub lets the same remove proceed.
-	r.s.worktreeLiveWorkStub = nil
+	r.s.worktree.Seams.LiveWorkStub = nil
 	if _, err := r.removeOp(t, map[string]any{"name": "lane"}); err != nil {
 		t.Fatalf("remove after clearing the stub: %v", err)
+	}
+}
+
+// A subagent whose session has no environment is never reported as live work.
+func TestWorktreeLiveWorkUnder_IgnoresSubagentWithoutEnvironment(t *testing.T) {
+	t.Parallel()
+	h, _ := newWorktreeFaultSession(t)
+	child := &Session{id: "no-environment-child"}
+	h.s.subagents.track(&subagent{id: child.id, sess: child})
+	t.Cleanup(func() { h.s.subagents.remove(child.id) })
+
+	if live := h.s.liveWorkUnder(h.root); len(live) != 0 {
+		t.Fatalf("live work = %v, want none", live)
+	}
+}
+
+func removalCandidate(t *testing.T) (*scriptedLaneRepo, string) {
+	t.Helper()
+	sr := newScriptedLaneRepo(t)
+	path := sr.addManagedLane(t, "lane")
+	return sr, path
+}
+
+// When more than one remove guard would refuse, the earlier one wins and the
+// later ones are never consulted: the lock check precedes the live-work scan,
+// which precedes provenance, which precedes the dirtiness probe. A refusal
+// leaves the lane in place.
+
+func TestWorktreeRemove_ForeignLockIsRefusedBeforeLiveWorkIsScanned(t *testing.T) {
+	t.Parallel()
+	sr, path := removalCandidate(t)
+	r := sr.wt()
+	sr.setLaneLock(t, path, worktree.FormatSessionMarker("01FOREIGNSESSIONID0000004"))
+
+	var scans atomic.Int32
+	r.s.worktree.Seams.LiveWorkStub = func(string) []string {
+		scans.Add(1)
+		return []string{"job_abc123 (shell, running)"}
+	}
+
+	if _, err := r.removeOp(t, map[string]any{"name": "lane"}); err == nil {
+		t.Fatal("remove of a foreign-locked, busy lane was not refused")
+	}
+	if got := scans.Load(); got != 0 {
+		t.Errorf("live-work scan ran %d times after the lock already refused", got)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("lane removed despite the refusal: %v", err)
+	}
+}
+
+func TestWorktreeRemove_LiveWorkIsRefusedBeforeTheDirtinessProbe(t *testing.T) {
+	t.Parallel()
+	sr, path := removalCandidate(t)
+	r := sr.wt()
+	r.s.worktree.Seams.LiveWorkStub = func(p string) []string {
+		if p == filepath.Clean(path) {
+			return []string{"job_abc123 (shell, running)"}
+		}
+		return nil
+	}
+
+	if _, err := r.removeOp(t, map[string]any{"name": "lane"}); err == nil {
+		t.Fatal("remove of a lane with live work was not refused")
+	}
+	if sr.sawGitCommand("-C", path, "status") {
+		t.Error("dirtiness probe ran after the live-work guard already refused")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("lane removed despite the refusal: %v", err)
+	}
+}
+
+func TestWorktreeRemove_MissingProvenanceIsRefusedBeforeTheDirtinessProbe(t *testing.T) {
+	t.Parallel()
+	sr, path := removalCandidate(t)
+	r := sr.wt()
+	metaDir := r.metaDir(t, r.canonicalMain(t))
+	if err := r.s.deleteWorktreeSidecar(metaDir, "lane"); err != nil {
+		t.Fatalf("delete sidecar: %v", err)
+	}
+
+	if _, err := r.removeOp(t, map[string]any{"name": "lane"}); err == nil {
+		t.Fatal("remove of a lane with no sidecar was not refused without force")
+	}
+	if sr.sawGitCommand("-C", path, "status") {
+		t.Error("dirtiness probe ran after the provenance guard already refused")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("lane removed despite the refusal: %v", err)
+	}
+}
+
+// The negative assertions above are only meaningful if a remove that passes
+// every guard does reach the dirtiness probe.
+func TestWorktreeRemove_ACleanRemoveReachesTheDirtinessProbe(t *testing.T) {
+	t.Parallel()
+	sr, path := removalCandidate(t)
+
+	if _, err := sr.wt().removeOp(t, map[string]any{"name": "lane"}); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if !sr.sawGitCommand("-C", path, "status") {
+		t.Error("dirtiness probe was not recorded for a remove that passed every guard")
 	}
 }
 
@@ -1313,5 +1852,185 @@ func TestWorktreeOps_DispatchWhileClosingIsRefusedAndRunsNoGit(t *testing.T) {
 
 	if got := calls.Load(); got != 0 {
 		t.Errorf("the refused operations ran %d git commands, want none", got)
+	}
+}
+
+// This file is the behavior surface for issue #4671: a session whose recorded
+// working directory (its "anchor") has been deleted out from under it. Each
+// test asserts behavior — a typed error, or a side effect that did or did not
+// happen — never copy.
+
+// anchorGoneRepo creates one live managed lane and then a second lane that the
+// session enters, and deletes the second lane's directory. The session is left
+// anchored at a path that no longer exists, while its restore environment still
+// names the live main root — exactly the state a `git worktree remove` from the
+// main checkout leaves a running session in. Returns the repo, the dead lane
+// path, and the still-live lane path.
+func anchorGoneRepo(t *testing.T) (r *wtRepo, dead, live string) {
+	t.Helper()
+	r = newWorktreeRepo(t)
+	liveRes, err := r.create(t, map[string]any{"name": "live-lane"})
+	if err != nil {
+		t.Fatalf("create live lane: %v", err)
+	}
+	live = liveRes["path"].(string)
+	deadRes, err := r.create(t, map[string]any{"name": "dead-lane"})
+	if err != nil {
+		t.Fatalf("create dead lane: %v", err)
+	}
+	dead = deadRes["path"].(string)
+	if got := r.s.currentEnv().WorkingDirectory(); filepath.Clean(got) != filepath.Clean(dead) {
+		t.Fatalf("session anchor = %q, want the dead lane %q", got, dead)
+	}
+	if err := os.RemoveAll(dead); err != nil {
+		t.Fatalf("delete dead lane directory: %v", err)
+	}
+	if _, statErr := os.Stat(dead); !os.IsNotExist(statErr) {
+		t.Fatalf("dead lane directory still present after removal: %v", statErr)
+	}
+	return r, dead, live
+}
+
+// T1: `list` must enumerate the lanes that exist without dying on the lstat of
+// a path that is gone.
+func TestWorktreeDeadAnchor_ListEnumeratesLiveLanes(t *testing.T) {
+	t.Parallel()
+	r, dead, live := anchorGoneRepo(t)
+
+	res, err := r.s.worktreeList(t.Context())
+	if err != nil {
+		t.Fatalf("worktreeList with a dead anchor = %v, want no error", err)
+	}
+	entries := res.Entries
+	if _, ok := worktreeEntryByPath(entries, live); !ok {
+		t.Fatalf("list did not report the live lane %q; entries = %+v", live, entries)
+	}
+	// The lane whose directory was removed with a bare delete stays in git's
+	// registry, so list reports it rather than dropping it silently, still
+	// carrying this session's lock (git does not mark a locked worktree prunable).
+	deadEntry, ok := worktreeEntryByPath(entries, dead)
+	if !ok {
+		t.Fatalf("list dropped the deleted lane %q entirely; entries = %+v", dead, entries)
+	}
+	if !deadEntry.Locked {
+		t.Fatalf("deleted lane %q reported unlocked; entries = %+v", dead, entries)
+	}
+}
+
+// worktreeEntryByPath finds the listed entry for path (cleaned comparison).
+func worktreeEntryByPath(entries []WorktreeListEntry, path string) (WorktreeListEntry, bool) {
+	for _, e := range entries {
+		if filepath.Clean(e.Path) == filepath.Clean(path) {
+			return e, true
+		}
+	}
+	return WorktreeListEntry{}, false
+}
+
+// The other mutating operations refuse with the same named error rather than
+// leaking the lstat (issue #4671: every operation names the dead path).
+func TestWorktreeDeadAnchor_MutatingOpsRefuseNamed(t *testing.T) {
+	t.Parallel()
+	r, dead, live := anchorGoneRepo(t)
+
+	check := func(op string, err error) {
+		t.Helper()
+		var gone *worktreeAnchorGoneError
+		if !errors.As(err, &gone) {
+			t.Fatalf("%s error = %v, want *worktreeAnchorGoneError", op, err)
+		}
+		if filepath.Clean(gone.Path) != filepath.Clean(dead) {
+			t.Fatalf("%s named path %q, want the dead lane %q", op, gone.Path, dead)
+		}
+	}
+	_, createErr := r.create(t, map[string]any{"name": "another"})
+	check("create", createErr)
+	_, removeErr := r.s.worktreeRemove(t.Context(), "live-lane", false, false, false)
+	check("remove", removeErr)
+	_, sweepErr := r.s.worktreeSweep(t.Context(), 0)
+	check("sweep", sweepErr)
+
+	// Each refusal aborts before touching anything: create made no lane, remove
+	// did not take the live lane, and the live lane is still on disk.
+	if _, statErr := os.Stat(r.managedPath(t, r.canonicalMain(t), "another")); !os.IsNotExist(statErr) {
+		t.Fatalf("refused create left a lane behind: %v", statErr)
+	}
+	if _, statErr := os.Stat(live); statErr != nil {
+		t.Fatalf("refused remove took the live lane: %v", statErr)
+	}
+}
+
+// T2: `switch` and `exit` must refuse with the named dead-anchor error, naming
+// the dead path, and must not move the session's environment.
+func TestWorktreeDeadAnchor_SwitchAndExitRefuseNamed(t *testing.T) {
+	t.Parallel()
+	r, dead, _ := anchorGoneRepo(t)
+
+	before := r.s.currentEnv().WorkingDirectory()
+
+	_, swErr := r.switchOp(t, map[string]any{"name": "live-lane"})
+	var swGone *worktreeAnchorGoneError
+	if !errors.As(swErr, &swGone) {
+		t.Fatalf("switch error = %v, want *worktreeAnchorGoneError", swErr)
+	}
+	if filepath.Clean(swGone.Path) != filepath.Clean(dead) {
+		t.Fatalf("switch named path %q, want the dead lane %q", swGone.Path, dead)
+	}
+	if got := r.s.currentEnv().WorkingDirectory(); filepath.Clean(got) != filepath.Clean(before) {
+		t.Fatalf("switch moved the environment to %q despite a dead anchor", got)
+	}
+
+	_, exErr := r.exitOp(t)
+	var exGone *worktreeAnchorGoneError
+	if !errors.As(exErr, &exGone) {
+		t.Fatalf("exit error = %v, want *worktreeAnchorGoneError", exErr)
+	}
+	if filepath.Clean(exGone.Path) != filepath.Clean(dead) {
+		t.Fatalf("exit named path %q, want the dead lane %q", exGone.Path, dead)
+	}
+	if r.s.worktree.RestoreEnv() == nil {
+		t.Fatal("exit cleared the restore env despite refusing")
+	}
+	if got := r.s.currentEnv().WorkingDirectory(); filepath.Clean(got) != filepath.Clean(before) {
+		t.Fatalf("exit moved the environment to %q despite a dead anchor", got)
+	}
+}
+
+// T4: a worktree-isolated delegate spawn must degrade to the named recovery
+// error, not the raw resolve-project lstat.
+func TestWorktreeDeadAnchor_IsolatedDelegateSpawnRefusesNamed(t *testing.T) {
+	t.Parallel()
+	r, dead, _ := anchorGoneRepo(t)
+
+	result := r.s.createDelegate(t.Context(), delegateArgs{Task: "isolated work", Isolation: "worktree"})
+	if result.Err == nil {
+		t.Fatal("isolated delegate spawn succeeded against a dead anchor")
+	}
+	var gone *worktreeAnchorGoneError
+	if !errors.As(result.Err, &gone) {
+		t.Fatalf("isolated spawn error = %v, want *worktreeAnchorGoneError", result.Err)
+	}
+	if filepath.Clean(gone.Path) != filepath.Clean(dead) {
+		t.Fatalf("isolated spawn named path %q, want the dead lane %q", gone.Path, dead)
+	}
+}
+
+// Preservation: with a live anchor, listing still works exactly as before.
+func TestWorktreeDeadAnchor_LiveAnchorListStillWorks(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	res, err := r.create(t, map[string]any{"name": "lane"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	path := res["path"].(string)
+
+	listRes, err := r.s.worktreeList(t.Context())
+	if err != nil {
+		t.Fatalf("worktreeList with a live anchor = %v, want no error", err)
+	}
+	entries := listRes.Entries
+	if _, ok := worktreeEntryByPath(entries, path); !ok {
+		t.Fatalf("list did not report the created lane %q; entries = %+v", path, entries)
 	}
 }

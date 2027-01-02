@@ -247,7 +247,7 @@ These apply to this run only. For saved settings, see [Configuration](configurat
 | `--model` | unset | model, as `provider/model` |
 | `--fast-cheap-model` | unset | model for side calls (naming, summarization, web fetch); `provider/model` or bare `model` |
 | `--vision-model` | session model | model that describes images: `off`, `provider/model` or `model` |
-| `--reasoning-effort` | unset | `minimal`, `low`, `medium`, `high`, `xhigh`, `max` or `none` |
+| `--reasoning-effort` | unset | `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `none`, or any level the chosen model advertises |
 | `--dir` | current directory | working directory |
 | `--worktree-dir` | under the state root | create managed worktrees under `<dir>/<project id>` for an absolute path, or inside the main checkout for a relative path |
 | `--timeout` | `0` | overall run timeout; `0` disables |

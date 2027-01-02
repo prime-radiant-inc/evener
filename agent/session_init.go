@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -17,17 +16,17 @@ import (
 	"primeradiant.com/evener/agent/envctx"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/conversation/branch"
-	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/hubtool"
 	"primeradiant.com/evener/agent/internal/installid"
 	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/modelavailability"
 	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/singlecall"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
@@ -183,25 +182,22 @@ func requireSessionDeps(client *llm.Client, profile *provider.Profile, env exece
 	return nil
 }
 
-// bindSpawnCounters returns the delegation allowance and tree-wide counters a
-// session starts with and mirrors the counters onto cfg.spawn, so
-// s.cfg.spawn.treeCounter always reflects the live counter. Root sessions
+// bindSpawnCounters returns the delegation allowance and tree-wide drive
+// counter a session starts with and mirrors the counter onto cfg.spawn, so
+// s.cfg.spawn.driveCounter always reflects the live counter. Root sessions
 // derive their allowance from the resolved MaxSubagentDepth and mint the
-// counters; children inherit the spawn carrier's.
-// prepareSubagentRun threads the pointers to children via subCfg := s.cfg, so
-// the mirror is what carries the root's minted counters down the tree.
-func (cfg *SessionConfig) bindSpawnCounters() (delegationAllowance int, tc, dc *treeCounter) {
+// counter; children inherit the spawn carrier's.
+// prepareSubagentRun threads the pointer to children via subCfg := s.cfg, so
+// the mirror is what carries the root's minted counter down the tree.
+func (cfg *SessionConfig) bindSpawnCounters() (delegationAllowance int, dc *supervision.TreeCounter) {
 	delegationAllowance = cfg.spawn.delegationAllowance
-	tc = cfg.spawn.treeCounter
 	dc = cfg.spawn.driveCounter
 	if cfg.spawn.parentSessionID == "" {
 		delegationAllowance = cfg.MaxSubagentDepth
-		tc = newTreeCounter(int64(cfg.MaxConcurrentDelegateTurns))
-		dc = newTreeCounter(defaultMaxConcurrentDriveTurns)
+		dc = supervision.NewTreeCounter(defaultMaxConcurrentDriveTurns)
 	}
-	cfg.spawn.treeCounter = tc
 	cfg.spawn.driveCounter = dc
-	return delegationAllowance, tc, dc
+	return delegationAllowance, dc
 }
 
 // bindJobActivityClock returns the clock ordering this session's job
@@ -346,11 +342,9 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		return nil, fmt.Errorf("env initialize: %w", err)
 	}
 	// Normalize before validating so a mixed-case level or disable alias is
-	// stored canonically rather than reaching a provider verbatim.
+	// stored canonically rather than reaching a provider verbatim; the ladder
+	// check follows the startup model resolution below.
 	cfg.ReasoningEffort = llm.NormalizeReasoningEffort(cfg.ReasoningEffort)
-	if err := llm.ValidateReasoningEffort(cfg.ReasoningEffort); err != nil {
-		return nil, err
-	}
 	// A durable delegate or an explicitly named root can attribute its
 	// startup listing to an existing ID. Fresh listings stay unattributed.
 	sessionID := strings.TrimSpace(cfg.spawn.sessionID)
@@ -393,6 +387,13 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		profile = resolvedProfile
 		selectedModels = listed
 	}
+	// The fixed vocabulary plus the model's ladder as the startup resolution
+	// settled it decides what is valid: a level only the live listing
+	// advertises (the Codex roster's supported_reasoning_levels) is accepted
+	// here, while a typo or another provider's level fails construction.
+	if err := llm.ValidateReasoningEffortForLadder(cfg.ReasoningEffort, profile.ReasoningEffortLevels()); err != nil {
+		return nil, err
+	}
 	cfg.applyDefaults()
 	if cfg.ToolsOnly && strings.TrimSpace(cfg.VisionModel) == "" {
 		// External ACP harnesses receive images natively over MCP and carry no
@@ -427,7 +428,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 			}
 		}
 	}()
-	delegationAllowance, tc, dc := cfg.bindSpawnCounters()
+	delegationAllowance, dc := cfg.bindSpawnCounters()
 	if !knownID {
 		sessionID, err = identifier.NewSessionID()
 		if err != nil {
@@ -459,7 +460,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	s := &Session{
 		id:                  sessionID,
 		lockTracer:          &locktrace.Tracer{},
-		skillLifecycle:      schema.SkillLifecycleSnapshot{Inventory: make(map[string]schema.SkillInventoryEntry)},
+		skills:              skillstate.NewRuntime(),
 		cfg:                 cfg,
 		descendantEvent:     cfg.spawn.descendantEvent,
 		transcriptRecorded:  descendantRecordedHook(cfg.spawn.descendantRecorded, sessionID),
@@ -468,7 +469,6 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		resolveProfile:      cfg.ResolveProfile,
 		depth:               cfg.spawn.depth,
 		delegationAllowance: delegationAllowance,
-		treeCounter:         tc,
 		driveCounter:        dc,
 		env:                 env,
 		clock:               cfg.clock,
@@ -476,7 +476,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		installID:           resolveInstallationID(cfg, cfg.StateDir),
 		state:               SessionIdle,
 		jobActivityClock:    jobClock,
-		hubWatchSignal:      make(chan struct{}),
+		hub:                 hubtool.NewRuntime(false),
 		stream:              newEventStream(256),
 		history:             []schema.Turn{},
 		announcements:       conversation.NewExecutionAnnouncements(),
@@ -485,11 +485,9 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		clientMutations:     clientMutations,
 		artifactStore:       store,
 		ownsArtifactStore:   ownsArtifactStore,
-		codeWorkerPool:      workerPool,
-		ownsCodeWorkerPool:  ownsCodeWorkerPool,
 		subscriberCountFn:   cfg.spawn.subscriberCount,
 	}
-	s.codeAgents = newSessionCodeAgentHost(s)
+	s.codeMode = newCodeModeRuntime(s, workerPool, ownsCodeWorkerPool)
 	if probedHostFacts != nil {
 		s.seedSandboxHostFacts(*probedHostFacts)
 	}
@@ -541,6 +539,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		}()
 	}
 	s.subagents = newSubagentManager(s.lockTracer)
+	s.admission.Init(s.admissionDeps())
 	s.nameLocks()
 	newJM := newJobManager
 	if cfg.testOnly.noSyncJobStore || testSpeedIO(cfg) {
@@ -563,25 +562,8 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	}()
 	s.wireJobManager(jm)
 	if s.cfg.ToolsOnly && s.cfg.ToolsOnlyResume {
-		if steering, err := loadQueues(s.stateDir, s.id); err != nil {
-			s.emit(events.WarningData{Message: fmt.Sprintf("restore: queue reload failed: %v", err)})
-		} else {
-			s.inbox.ReplaceSteering(admission.DaemonSourced[ImageAttachment](steering))
-		}
-		if err := jm.reconcileLostJobs(); err != nil {
-			return nil, fmt.Errorf("job reconcile: %w", err)
-		}
-		if err := jm.recoverForwardedTerminalEvents(); err != nil {
-			return nil, fmt.Errorf("nested job recovery: %w", err)
-		}
-		if err := jm.noticeUnrestoredWatchEnds(); err != nil {
-			return nil, fmt.Errorf("watch end notices: %w", err)
-		}
-		if err := jm.retryRestoredPendingWatchSends(); err != nil {
-			return nil, fmt.Errorf("watch send retry: %w", err)
-		}
-		if err := jm.armPendingTerminalNotifications(); err != nil {
-			return nil, fmt.Errorf("job notifications: %w", err)
+		if err := s.resumeToolsOnly(); err != nil {
+			return nil, err
 		}
 	}
 
@@ -604,8 +586,8 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	// live server connections; every error return below this point must close
 	// it rather than orphan those connections.
 	defer func() {
-		if !initComplete && s.mcpMgr != nil {
-			s.mcpMgr.Close()
+		if !initComplete {
+			s.mcp.Close()
 		}
 	}()
 
@@ -621,7 +603,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		// insert:parent_tasks placeholder unexpanded, and the later
 		// PopulateFromTemplates call in spawnAgent would be a no-op
 		// (tasks already exist).
-		if agent, ok := s.pluginAgents[agentName]; ok && len(agent.Tasks) > 0 {
+		if agent, ok := s.plugins.agents[agentName]; ok && len(agent.Tasks) > 0 {
 			store := s.getOrCreateTaskStore()
 			if err := store.PopulateFromTemplates(agent.Tasks, nil); err == nil {
 				// Announce the workflow the same way a delegate receives its plan:
@@ -662,32 +644,10 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 			s.recorder.CreateFailed(hdr)
 		}
 	}
+	if err := branch.RecordDelegateContext(tw, s.stateDir, s.fork.parentID, s.id, inheritedContext); err != nil {
+		return nil, err
+	}
 	if inheritedContext != nil {
-		if tw == nil {
-			return nil, errors.New("fork delegate context requires a writable child transcript")
-		}
-		for i, entry := range inheritedContext {
-			// The inherited context is conversation only, stripped of the
-			// parent's identity (branch.DelegateConversationEntries): the fresh child
-			// records it as its prelude.
-			rec, err := tw.Record(entry.Turn, transcript.RecordOptions{Door: transcript.DoorBuffered, Place: transcript.PlaceSession})
-			if err != nil {
-				_ = tw.Close()
-				return nil, fmt.Errorf("persist inherited delegate context: %w", err)
-			}
-			if rec.Recorded {
-				// Stored is not serialized, so the seed line carries no
-				// provenance; attach the write's range to the entry itself
-				// and the conversion below copies it onto the turn.
-				inheritedContext[i].Turn.Stored = &schema.TurnStored{Offset: rec.Offset, Length: rec.Length}
-			}
-		}
-		// The recorded displays must stay readable as this child's: pin them
-		// without seeding drafts, which only eligible authoring roots get.
-		if err := branch.InheritHTMLDisplays(s.stateDir, s.fork.parentID, s.id, inheritedContext, false); err != nil {
-			_ = tw.Close()
-			return nil, fmt.Errorf("pin inherited HTML displays: %w", err)
-		}
 		// Build the model-facing inherited prefix once, from the entries the
 		// seed writes recorded, then append the synthetic boundary. The
 		// boundary carries no range, so the sweep leaves it resident.
@@ -805,11 +765,6 @@ func (s *Session) hasConfiguredDelegateCapability() bool {
 // The Session struct fields (client, profile, env, cfg) must already be set.
 // Returns the prompt sources so the caller can emit events after SessionStart.
 func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, runSessionStartHooks bool, restoredPrompt string) ([]promptSource, error) {
-	// A failed render leaves prose in the cache, not a prompt, so the caller's
-	// resolution over two saved fields can land on either one. Clearing it here
-	// keeps the render below the only way such a session gets a prompt, and keeps
-	// the --system-prompt read asked for below.
-	restoredPrompt = schema.ValidSavedSystemPrompt(restoredPrompt)
 	s.auxLLM = singlecall.New(singlecall.Config{
 		Client:         s.client,
 		Profile:        s.currentProfile,
@@ -876,14 +831,11 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 	if err != nil {
 		return nil, fmt.Errorf("loading built-in agents: %w", err)
 	}
-	s.pluginAgents = builtins
+	s.plugins.agents = builtins
 
-	if s.cfg.SystemPromptFile != "" && !s.isSubagentSession() && restoredPrompt == "" {
-		b, err := os.ReadFile(s.cfg.SystemPromptFile)
-		if err != nil {
-			return nil, fmt.Errorf("reading system prompt override %s: %w", s.cfg.SystemPromptFile, err)
-		}
-		s.systemPromptOverride = string(b)
+	restoredPrompt, err = s.prepareLaunchSystemPrompt(restoredPrompt)
+	if err != nil {
+		return nil, err
 	}
 
 	// Select skills from manifests independently of full plugin component loading.
@@ -897,14 +849,14 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 		userSkillsDir = userdirs.UserSkills(userdirs.DefaultConfigRoot())
 		sources, diagnostics = plugin.SkillSources(s.cfg.PluginDirs)
 	}
-	s.skills = skill.Discover(s.currentEnv(), skill.DiscoverOptions{
+	catalog := skill.Discover(s.currentEnv(), skill.DiscoverOptions{
 		HomeDir:       home,
 		UserSkillsDir: userSkillsDir,
 		ExtraDirs:     s.cfg.SkillsDirs,
 		Plugins:       sources,
 	})
-	discovered := s.skills.Diagnostics
-	s.skills.Diagnostics = slices.Concat(diagnostics, discovered)
+	discovered := catalog.Diagnostics
+	catalog.Diagnostics = slices.Concat(diagnostics, discovered)
 	for _, diagnostic := range diagnostics {
 		// A plugin-manifest collision is between two plugin dirs that share a
 		// manifest name, not between skills. It stays in the diagnostics for
@@ -916,22 +868,23 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 		}
 		s.pendingHookWarnings = append(s.pendingHookWarnings, skillDiagnosticWarning(diagnostic))
 	}
-	s.skillCollisions = nil
+	var collisions map[string][]skill.Diagnostic
 	for _, diagnostic := range discovered {
 		// A collision is about which source an invocation resolves to, so it is
 		// reported when a genuine activation resolves that name, not at startup.
 		// Other diagnostics still describe discovery problems the user should
 		// see immediately.
 		if diagnostic.Category == "collision" {
-			if s.skillCollisions == nil {
-				s.skillCollisions = make(map[string][]skill.Diagnostic)
+			if collisions == nil {
+				collisions = make(map[string][]skill.Diagnostic)
 			}
-			s.skillCollisions[diagnostic.Name] = append(s.skillCollisions[diagnostic.Name], diagnostic)
+			collisions[diagnostic.Name] = append(collisions[diagnostic.Name], diagnostic)
 			continue
 		}
 		s.pendingHookWarnings = append(s.pendingHookWarnings, skillDiagnosticWarning(diagnostic))
 	}
-	s.pluginCommands = make(map[string]plugin.Command)
+	s.skills.SetDiscovery(catalog, collisions)
+	s.plugins.commands = make(map[string]plugin.Command)
 
 	// Initialize plugins (skills, agents, hooks). Plugin agents override builtins.
 	if err := s.restoreSideEffect("init_plugins", func() error { return s.initPlugins(sessionStartKind, runSessionStartHooks) }); err != nil {
@@ -944,7 +897,7 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 	// warnings join the same session-start queue as command frontmatter
 	// warnings.
 	evenerwide, cmdWarnings := plugin.DiscoverEvenerWideCommands(s.currentEnv())
-	s.pluginCommands = plugin.MergeCommands(s.plugins, evenerwide)
+	s.plugins.commands = plugin.MergeCommands(s.plugins.loaded, evenerwide)
 	s.pendingHookWarnings = append(s.pendingHookWarnings, cmdWarnings...)
 	s.applyAgentRolePromptOverride()
 
@@ -1013,7 +966,7 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 				// initMCP may already have live servers; the post-init cleanup
 				// defers in NewSession and RestoreSession run only after this
 				// function returns, so close them before returning the failure.
-				s.mcpMgr.Close()
+				s.mcp.Close()
 				return nil, err
 			}
 		} else {
@@ -1068,7 +1021,7 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 	// later hub state read can add or remove them. hubClient may still be nil
 	// at this point; it is transport, not authority.
 	s.mu.Lock()
-	s.hubEnabled = s.cfg.Manager
+	s.hub.SetEnabled(s.cfg.Manager)
 	s.mu.Unlock()
 
 	// Cache tool definitions and the rendered prompt. A render failure here is a
@@ -1091,29 +1044,7 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 	s.setRosterExclusion(s.probeCLIEvidenceFresh(startupFreshCtx, env))
 	cancelStartupFresh()
 	s.rebuildToolDefsCache()
-	warning, renderFailed := "", false
-	if restoredPrompt != "" {
-		s.cachedSystemPrompt, s.systemPromptFrozen = restoredPrompt, true
-		s.promptSourceLog = []promptSource{{Label: restoredSystemPromptLabel, Size: len(restoredPrompt)}}
-	} else {
-		// Load instruction docs only when rendering a fresh launch prompt.
-		path := workspace.PersonalDocPath(s.cfg.AgentsDocPath, UserDocFile)
-		docs, overflow := workspace.LoadInstructionDocs(s.currentEnv(), path, s.profile.ProjectDocFiles()...)
-		s.projectDocs = projectDocs(docs)
-		if overflow != nil {
-			s.projectDocsTruncated = true
-			// A truncated doc silently drops the tail of the user's standing
-			// instructions from the prompt. Buffer the diagnostic here and let
-			// emitSessionStartEnvelope release it after SESSION_START (#1048).
-			s.pendingInstructionWarnings = append(s.pendingInstructionWarnings, overflow.Warning(delivery.SanitizeWarningText))
-		}
-		warning, renderFailed = s.refreshSystemPromptCache(env)
-		// Nothing was frozen, so the header this session writes carries no prompt
-		// and meta is the only place a later successful render survives a restart.
-		if renderFailed {
-			s.persistFallbackPrompt = true
-		}
-	}
+	warning, renderFailed := s.installLaunchSystemPrompt(env, restoredPrompt)
 	if warning != "" {
 		s.pendingTranscriptWarnings = append(s.pendingTranscriptWarnings,
 			events.WarningData{Message: warning})

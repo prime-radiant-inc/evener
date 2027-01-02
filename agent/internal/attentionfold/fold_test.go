@@ -555,3 +555,13 @@ func TestValidateDelegateAttentionResolutions_ChainedReopenSupersedesAncestorCla
 		t.Fatalf("an id outside the chain claiming a fully superseded generation: %v", err)
 	}
 }
+
+func TestDelegateAttentionResolutionConstants(t *testing.T) {
+	t.Parallel()
+	if Consumed != "consumed" {
+		t.Fatalf("attentionfold.Consumed = %q", Consumed)
+	}
+	if Discarded != "discarded" {
+		t.Fatalf("attentionfold.Discarded = %q", Discarded)
+	}
+}

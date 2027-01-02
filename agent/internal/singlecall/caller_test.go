@@ -766,6 +766,7 @@ func TestCallerDefaultLowEffortWithoutUpscaling(t *testing.T) {
 		{name: "picks low when reasoning route lists no ladder", reasoning: true, levels: nil, want: "low"},
 		{name: "omits effort on non-reasoning route", reasoning: false, levels: nil, want: ""},
 		{name: "explicit effort overrides DefaultLowEffort", reasoning: true, levels: []string{"low", "medium", "high"}, explicit: "high", want: "high"},
+		{name: "ladder-advertised provider-only level is accepted", reasoning: true, levels: []string{"persistent", "low", "medium", "high"}, explicit: "persistent", want: "persistent"},
 	}
 
 	for _, tc := range cases {

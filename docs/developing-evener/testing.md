@@ -1712,7 +1712,7 @@ that is one path whose extension does NOT claim a PDF, read twice with different
 bytes (`TestReadFile_RealPDF_DetectedByItsBytes`).
 
 Know which layer reads the bytes. The environment's `ReadFile` returns them
-unparsed, so its round-trip test (`TestReadFile_PDF_ReturnsBase64`) passes on a
+unparsed, so its round-trip test (`TestReadFile_BinaryAndMedia/pdf`) passes on a
 file that is not a valid PDF. The `read_file` tool parses the document to count
 its pages (`pdfslice.SlicePDF`) and refuses a malformed one, and
 `tool.dispatchedResult` then exempts `application/pdf` from raster decoding,
@@ -1804,8 +1804,7 @@ something only git can produce:
 - `ResolveMainRepoRoot`'s structural walk and its git-binary fallback
 - concurrency that relies on git's own index/ref locking to serialize
 
-Use the **scripted** boundary (`scriptedLaneRepo` in
-`agent/worktree_scripted_lane_test.go`, or `scriptedWorktreeSession` in
+Use the **scripted** boundary (`scriptedLaneRepo` or `scriptedWorktreeSession` in
 `agent/session_tools_worktree_scripted_test.go`) when the subject is Evener's own
 behavior:
 

@@ -42,21 +42,24 @@ enum AttachmentSource: Sendable {
     }
 
     @concurrent
-    func prepared() async throws -> PreparedAttachment {
+    func prepared() async throws -> ComposerAttachment {
+        let prepared: PreparedAttachment
         switch self {
         case .photo(let item):
             guard let data = try await item.loadTransferable(type: Data.self) else {
                 throw AttachmentPreparationError.unreadable
             }
-            return try ImagePreparer.photo(data: data, name: nil)
+            prepared = try ImagePreparer.photo(data: data, name: nil)
         case .image(let image, let name):
             // PNG keeps a screenshot's text sharp; the preparer turns
             // anything too large into a JPEG.
             guard let data = image.pngData() else { throw AttachmentPreparationError.unreadable }
-            return try ImagePreparer.photo(data: data, name: name)
+            prepared = try ImagePreparer.photo(data: data, name: name)
         case .file(let url):
-            return try Self.file(at: url)
+            prepared = try Self.file(at: url)
         }
+        return ComposerAttachment(marker: 0, kind: prepared.kind, mediaType: prepared.mediaType,
+                                  data: prepared.data, name: prepared.name)
     }
 
     private static func file(at url: URL) throws -> PreparedAttachment {

@@ -3,9 +3,13 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"os"
@@ -14,404 +18,20 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/llm"
 )
-
-// delegateSnapshotWithPacket builds a delegateSnapshot carrying a terminal
-// packet with metadata, exercising the packet-projection branches of
-// projectStableActivityDelegate.
-func delegateSnapshotWithPacket(id, owner, child, task string, packet *delegatestore.TerminalPacket, outcome *delegatestore.Outcome) delegateSnapshot {
-	row := stableActivitySnapshot(id, owner, child, task)
-	row.latestPacket = packet
-	row.lastOutcome = outcome
-	return row
-}
-
-func TestActivityUsageFromCumulative(t *testing.T) {
-	t.Parallel()
-	if got := activityUsageFromCumulative(nil); got != nil {
-		t.Fatalf("nil usage = %+v, want nil", got)
-	}
-	zero := schema.CumulativeUsage{}
-	if got := activityUsageFromCumulative(&zero); got != nil {
-		t.Fatalf("zero usage = %+v, want nil", got)
-	}
-	usage := &schema.CumulativeUsage{InputTokens: 100, OutputTokens: 50, CacheReadTokens: 20, TotalTokens: 170}
-	got := activityUsageFromCumulative(usage)
-	if got == nil || got.InputTokens != 100 || got.OutputTokens != 50 || got.CacheReadTokens != 20 || got.TotalTokens != 170 {
-		t.Fatalf("usage = %+v, want %+v", got, usage)
-	}
-	if &got.InputTokens == &usage.InputTokens {
-		t.Fatal("returned pointer aliases input struct")
-	}
-}
-
-func TestActivityDelegateOutcome(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		outcome string
-		want    string
-	}{
-		{string(delegatestore.OutcomeFailed), "failure"},
-		{string(delegatestore.OutcomeExhausted), "failure"},
-		{string(delegatestore.OutcomeCompleted), "success"},
-		{string(delegatestore.OutcomeCancelled), "neutral"},
-		{string(delegatestore.OutcomeStopped), "neutral"},
-		{"unknown", ""},
-	} {
-		if got := activityDelegateOutcome(tc.outcome); got != tc.want {
-			t.Errorf("activityDelegateOutcome(%q) = %q, want %q", tc.outcome, got, tc.want)
-		}
-	}
-}
-
-func TestActivityBranchComplete(t *testing.T) {
-	t.Parallel()
-	if !activityBranchComplete(appwire.JobActivityBranchState{}) {
-		t.Error("empty branch should be complete")
-	}
-	if activityBranchComplete(appwire.JobActivityBranchState{Error: "boom"}) {
-		t.Error("branch with error should not be complete")
-	}
-	if activityBranchComplete(appwire.JobActivityBranchState{Truncated: true}) {
-		t.Error("truncated branch should not be complete")
-	}
-	if activityBranchComplete(appwire.JobActivityBranchState{Continuation: "abc"}) {
-		t.Error("branch with continuation should not be complete")
-	}
-}
-
-func TestActivitySessionLabel(t *testing.T) {
-	t.Parallel()
-	// Display name from SessionMeta takes priority.
-	meta := schema.SessionMeta{ID: "sid", Name: "My Session"}
-	if got := activitySessionLabel(meta); got != "My Session" {
-		t.Fatalf("label = %q, want display name", got)
-	}
-	// Falls back to ID when no display name.
-	meta = schema.SessionMeta{ID: "sid"}
-	if got := activitySessionLabel(meta); got != "sid" {
-		t.Fatalf("label = %q, want id", got)
-	}
-	// Falls back to ID when display name is whitespace.
-	meta = schema.SessionMeta{ID: "sid", Name: "  "}
-	if got := activitySessionLabel(meta); got != "sid" {
-		t.Fatalf("label = %q, want id for whitespace name", got)
-	}
-	// Empty meta has no label.
-	if got := activitySessionLabel(schema.SessionMeta{}); got != "" {
-		t.Fatalf("label = %q, want empty", got)
-	}
-}
-
-func TestSameActivityStateDir(t *testing.T) {
-	t.Parallel()
-	if !sameActivityStateDir("", "") {
-		t.Error("empty == empty should match")
-	}
-	if sameActivityStateDir("", "/a") {
-		t.Error("empty vs non-empty should not match")
-	}
-	if !sameActivityStateDir("/a/b", "/a/b") {
-		t.Error("same path should match")
-	}
-}
-
-func TestProjectStableActivityDelegate_TerminalPacketMetadata(t *testing.T) {
-	t.Parallel()
-	// A delegate with a terminal packet carrying valid metadata exercises the
-	// usage/worktree extraction paths.
-	resumable := false
-	valid := true
-	metadata, _ := json.Marshal(delegateTerminalPacketMetadata{
-		CumulativeUsage: &schema.CumulativeUsage{InputTokens: 200, OutputTokens: 30, TotalTokens: 230},
-		Worktree:        &delegateTerminalWorktreeReport{Path: "/wt", Branch: "br", HeadSHA: "abc", Ahead: 2, Dirty: true},
-	})
-	packet := &delegatestore.TerminalPacket{
-		Kind:                   "result",
-		Message:                json.RawMessage(`{}`),
-		StructuredResult:       json.RawMessage(`{"ok":true}`),
-		StructuredResultValid:  &valid,
-		StructuredResultReason: "validated",
-		Warnings:               []string{"w1"},
-		Metadata:               metadata,
-	}
-	outcome := &delegatestore.Outcome{
-		Status:           delegatestore.OutcomeCompleted,
-		Reason:           "done",
-		EndedAt:          time.Unix(100, 0).UTC(),
-		ExhaustionBudget: delegatestore.ExhaustionBudgetTurns,
-		ExhaustionLimit:  5,
-		Resumable:        &resumable,
-	}
-	row := delegateSnapshotWithPacket("dlg_1", "root", "child", "inspect", packet, outcome)
-	snap := activitySessionSnapshot{
-		SessionID: "root", Ref: "local:root", RootID: "root",
-		Delegates: map[string]delegateSnapshot{"dlg_1": row},
-		Children:  map[string]*activitySessionSnapshot{"child": {SessionID: "child", Ref: "local:child"}},
-	}
-	delegate := projectStableActivityDelegate(snap, row, newActivityBudget(), 0, nil, 0)
-	if delegate.Outcome != "completed" || delegate.Reason != "done" || !delegate.Terminal {
-		t.Fatalf("delegate outcome = %q reason=%q terminal=%v", delegate.Outcome, delegate.Reason, delegate.Terminal)
-	}
-	if delegate.RunEndedAt != "1970-01-01T00:01:40Z" {
-		t.Errorf("RunEndedAt = %q", delegate.RunEndedAt)
-	}
-	if delegate.ExhaustionBudget != "max_turns" || delegate.ExhaustionLimit != 5 {
-		t.Errorf("exhaustion = %q/%d", delegate.ExhaustionBudget, delegate.ExhaustionLimit)
-	}
-	if delegate.ExhaustionResumable == nil || *delegate.ExhaustionResumable != false {
-		t.Errorf("ExhaustionResumable = %v", delegate.ExhaustionResumable)
-	}
-	if delegate.PacketKind != "result" {
-		t.Errorf("PacketKind = %q", delegate.PacketKind)
-	}
-	if delegate.StructuredValid == nil || !*delegate.StructuredValid {
-		t.Errorf("StructuredValid = %v", delegate.StructuredValid)
-	}
-	if delegate.StructuredReason != "validated" {
-		t.Errorf("StructuredReason = %q", delegate.StructuredReason)
-	}
-	if len(delegate.Warnings) != 1 || delegate.Warnings[0] != "w1" {
-		t.Errorf("Warnings = %v", delegate.Warnings)
-	}
-	if delegate.Usage == nil || delegate.Usage.InputTokens != 200 || delegate.Usage.TotalTokens != 230 {
-		t.Errorf("Usage = %+v", delegate.Usage)
-	}
-	if delegate.Worktree == nil || delegate.Worktree.Path != "/wt" || delegate.Worktree.Branch != "br" || delegate.Worktree.Ahead != 2 || !delegate.Worktree.Dirty {
-		t.Errorf("Worktree = %+v", delegate.Worktree)
-	}
-}
-
-func TestProjectStableActivityDelegate_InvalidMetadata(t *testing.T) {
-	t.Parallel()
-	packet := &delegatestore.TerminalPacket{
-		Kind:     "result",
-		Metadata: json.RawMessage(`{not valid json`),
-	}
-	row := delegateSnapshotWithPacket("dlg_1", "root", "child", "inspect", packet, nil)
-	snap := activitySessionSnapshot{
-		SessionID: "root", Ref: "local:root", RootID: "root",
-		Delegates: map[string]delegateSnapshot{"dlg_1": row},
-	}
-	delegate := projectStableActivityDelegate(snap, row, newActivityBudget(), 0, nil, 0)
-	if delegate.Branch.Error == "" || !strings.Contains(delegate.Branch.Error, "metadata is invalid") {
-		t.Fatalf("expected invalid-metadata branch error, got %q", delegate.Branch.Error)
-	}
-	if len(delegate.Diagnostics) != 1 || delegate.Diagnostics[0] != "delegate terminal metadata is invalid" {
-		t.Errorf("Diagnostics = %v", delegate.Diagnostics)
-	}
-}
-
-func TestProjectStableActivityDelegate_ChildMismatchErrors(t *testing.T) {
-	t.Parallel()
-	row := stableActivitySnapshot("dlg_1", "root", "child", "inspect")
-	// Child loaded with wrong SessionID/Ref.
-	snap := activitySessionSnapshot{
-		SessionID: "root", Ref: "local:root", RootID: "root",
-		Delegates: map[string]delegateSnapshot{"dlg_1": row},
-		Children:  map[string]*activitySessionSnapshot{"child": {SessionID: "wrong", Ref: "local:wrong"}},
-	}
-	delegate := projectStableActivityDelegate(snap, row, newActivityBudget(), 0, nil, 0)
-	if delegate.Branch.Error == "" || !strings.Contains(delegate.Branch.Error, "child link does not match") {
-		t.Fatalf("expected mismatch error, got %q", delegate.Branch.Error)
-	}
-}
-
-func TestProjectStableActivityDelegate_ChildUnavailable(t *testing.T) {
-	t.Parallel()
-	row := stableActivitySnapshot("dlg_1", "root", "child", "inspect")
-	snap := activitySessionSnapshot{
-		SessionID: "root", Ref: "local:root", RootID: "root",
-		Delegates: map[string]delegateSnapshot{"dlg_1": row},
-		// No Children map entry for "child".
-	}
-	delegate := projectStableActivityDelegate(snap, row, newActivityBudget(), 0, nil, 0)
-	if delegate.Branch.Error == "" || !strings.Contains(delegate.Branch.Error, "unavailable") {
-		t.Fatalf("expected unavailable error, got %q", delegate.Branch.Error)
-	}
-}
-
-// TestProjectStableActivityDelegate_DepthTruncated asserts the shape the
-// depth bound reports: truncated, no continuation, and a diagnostic naming the
-// session to request. A token here would name that child as a fresh root at
-// position 0 — the page a direct request returns — while claiming generations
-// this page never loaded the child's journals to read.
-func TestProjectStableActivityDelegate_DepthTruncated(t *testing.T) {
-	t.Parallel()
-	row := stableActivitySnapshot("dlg_1", "root", "child", "inspect")
-	snap := activitySessionSnapshot{
-		SessionID: "root", Ref: "local:root", RootID: "root",
-		Delegates: map[string]delegateSnapshot{"dlg_1": row},
-		// Nothing under the bound is loaded, so there is no child entry.
-		Children: map[string]*activitySessionSnapshot{},
-	}
-	budget := newBoundedActivityBudget("root", time.Unix(1, 0).UTC(), 0)
-	// maxDepth is 32; depth 32 is the bound.
-	delegate := projectStableActivityDelegate(snap, row, budget, 32, nil, 0)
-	if !delegate.Branch.Truncated {
-		t.Fatalf("expected a truncated branch, got %+v", delegate.Branch)
-	}
-	if delegate.Branch.Continuation != "" {
-		t.Fatalf("branch offers a continuation (%q); the bound reports the session to request instead", delegate.Branch.Continuation)
-	}
-	if delegate.Branch.Error != "" {
-		t.Fatalf("branch error = %q, want none: the bound is not a failure", delegate.Branch.Error)
-	}
-	if len(delegate.Diagnostics) != 1 || !strings.Contains(delegate.Diagnostics[0], `"child"`) {
-		t.Fatalf("diagnostics = %q, want one naming the child session to request", delegate.Diagnostics)
-	}
-}
-
-func TestProjectStableActivityDelegate_MalformedChildLink(t *testing.T) {
-	t.Parallel()
-	// ChildSessionID present but TranscriptRef mismatch -> activityChildSessionForStable errors.
-	row := delegateSnapshot{
-		id:        "dlg_1",
-		lifecycle: delegateLifecycleIdle,
-		phase:     delegatestore.PhaseIdle,
-		descriptor: delegatestore.Descriptor{
-			ChildSessionID: "child",
-			TranscriptRef:  "local:other",
-			OwnerSessionID: "root",
-			Task:           "inspect",
-		},
-	}
-	snap := activitySessionSnapshot{
-		SessionID: "root", Ref: "local:root", RootID: "root",
-		Delegates: map[string]delegateSnapshot{"dlg_1": row},
-	}
-	delegate := projectStableActivityDelegate(snap, row, newActivityBudget(), 0, nil, 0)
-	if delegate.Branch.Error == "" {
-		t.Fatal("expected branch error for malformed child link")
-	}
-}
-
-func TestProjectStableActivityDelegate_ErrorFromParentSnapshot(t *testing.T) {
-	t.Parallel()
-	row := stableActivitySnapshot("dlg_1", "root", "child", "inspect")
-	snap := activitySessionSnapshot{
-		SessionID: "root", Ref: "local:root", RootID: "root",
-		Delegates: map[string]delegateSnapshot{"dlg_1": row},
-		Errors:    map[string]error{"child": errActivityHistoryUnavailable},
-	}
-	delegate := projectStableActivityDelegate(snap, row, newActivityBudget(), 0, nil, 0)
-	if delegate.Branch.Error != errActivityHistoryUnavailable.Error() {
-		t.Fatalf("branch error = %q, want %q", delegate.Branch.Error, errActivityHistoryUnavailable.Error())
-	}
-}
-
-func TestProjectStableActivityDelegate_OutcomeWithoutEndedAt(t *testing.T) {
-	t.Parallel()
-	outcome := &delegatestore.Outcome{Status: delegatestore.OutcomeFailed, Reason: "boom"}
-	row := delegateSnapshotWithPacket("dlg_1", "root", "child", "inspect", nil, outcome)
-	snap := activitySessionSnapshot{
-		SessionID: "root", Ref: "local:root", RootID: "root",
-		Delegates: map[string]delegateSnapshot{"dlg_1": row},
-		Children:  map[string]*activitySessionSnapshot{"child": {SessionID: "child", Ref: "local:child"}},
-	}
-	delegate := projectStableActivityDelegate(snap, row, newActivityBudget(), 0, nil, 0)
-	if delegate.RunEndedAt != "" {
-		t.Errorf("RunEndedAt = %q, want empty for zero EndedAt", delegate.RunEndedAt)
-	}
-	if delegate.Outcome != "failed" || !delegate.Terminal {
-		t.Errorf("outcome = %q terminal=%v", delegate.Outcome, delegate.Terminal)
-	}
-}
-
-func TestActivityConsumeWorkUnit(t *testing.T) {
-	t.Parallel()
-	// Unbounded budget always allows.
-	budget := newActivityBudget()
-	if !activityConsumeWorkUnit(budget, 1) {
-		t.Error("unbounded budget should allow work")
-	}
-	// Bounded budget at limit refuses.
-	bounded := newBoundedActivityBudget("root", time.Unix(1, 0).UTC(), 0)
-	bounded.usedWork = bounded.maxWorkUnits
-	if activityConsumeWorkUnit(bounded, 1) {
-		t.Error("budget at limit should refuse")
-	}
-	// Negative units clamp to 0.
-	bounded2 := newBoundedActivityBudget("root", time.Unix(1, 0).UTC(), 0)
-	if !activityConsumeWorkUnit(bounded2, -5) {
-		t.Error("negative units should clamp and succeed")
-	}
-}
-
-func TestAppendActivityPath(t *testing.T) {
-	t.Parallel()
-	got := appendActivityPath([]string{"a", "b"}, "dlg_1")
-	if !reflect.DeepEqual(got, []string{"a", "b", "dlg_1"}) {
-		t.Fatalf("path = %v", got)
-	}
-	// Empty delegateID doesn't append.
-	got = appendActivityPath([]string{"a"}, "")
-	if !reflect.DeepEqual(got, []string{"a"}) {
-		t.Fatalf("path = %v, want [a]", got)
-	}
-	// Nil path + empty id = empty slice.
-	got = appendActivityPath(nil, "")
-	if len(got) != 0 {
-		t.Fatalf("path = %v, want empty", got)
-	}
-}
-
-func TestAppendActivityBranchError(t *testing.T) {
-	t.Parallel()
-	var branch appwire.JobActivityBranchState
-	appendActivityBranchError(&branch, "first")
-	if branch.Error != "first" {
-		t.Fatalf("error = %q", branch.Error)
-	}
-	appendActivityBranchError(&branch, "second")
-	if branch.Error != "first; second" {
-		t.Fatalf("error = %q, want joined", branch.Error)
-	}
-	// Empty message is a no-op.
-	appendActivityBranchError(&branch, "  ")
-	if branch.Error != "first; second" {
-		t.Fatalf("error = %q, should be unchanged", branch.Error)
-	}
-	// First message empty is a no-op.
-	var b2 appwire.JobActivityBranchState
-	appendActivityBranchError(&b2, "  ")
-	if b2.Error != "" {
-		t.Fatalf("error = %q, want empty", b2.Error)
-	}
-}
-
-func TestRecomputeActivitySession(t *testing.T) {
-	t.Parallel()
-	// nil is a no-op.
-	recomputeActivitySession(nil)
-	// A session with a delegate child recomputes recursively.
-	child := &appwire.JobActivitySession{
-		SessionID: "child",
-		Entries:   []appwire.JobActivityEntry{{Kind: "shell", Job: new(appwire.JobActivityJob{JobID: "j1", Status: "running"})}},
-	}
-	root := &appwire.JobActivitySession{
-		SessionID: "root",
-		Entries:   []appwire.JobActivityEntry{{Kind: "delegate", Delegate: &appwire.JobActivityDelegate{Type: "delegate", Child: child}}},
-	}
-	recomputeActivitySession(root)
-	// The delegate (Type="delegate", non-terminal) counts as 1 active work
-	// unit, plus the child's 1 active shell job = 2 active total.
-	if root.Counts.Active != 2 {
-		t.Fatalf("root counts = %+v, want Active=2 (delegate + child)", root.Counts)
-	}
-	if child.Counts.Active != 1 {
-		t.Fatalf("child counts = %+v, want Active=1", child.Counts)
-	}
-}
 
 func TestTrimActivityTreeToFit(t *testing.T) {
 	t.Parallel()
@@ -469,20 +89,23 @@ func TestTrimActivityTreeToFit_TrimsExcessEntries(t *testing.T) {
 	}
 }
 
-// TestTrimActivityTreeToFit_SkipIsMeasuredWithTheTokenItCarries pins that a
-// page too tight even for the advanced position is recognised as such rather
-// than assumed to fit. Advancing past the skipped entry lengthens the
-// continuation, so a page weighed with the position it is leaving behind has
-// not been weighed at all. The advance still stands — a page the client can
-// never get past is worse than one a token's length over the limit — but the
-// overrun is now a measured, logged decision instead of an unnoticed one.
-func TestTrimActivityTreeToFit_SkipIsMeasuredWithTheTokenItCarries(t *testing.T) {
-	// Not parallel: this swaps the default logger to read what was reported
-	// and to keep the run's output pristine.
+// captureActivityLog swaps the default logger so a test can read what was
+// reported and keep the run's output pristine.
+func captureActivityLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
 	var logged bytes.Buffer
 	restore := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
 	t.Cleanup(func() { slog.SetDefault(restore) })
+	return &logged
+}
+
+// activityTreeWithSkippedEntryOverrun builds a page whose only entry cannot
+// fit and whose label leaves slack bytes beyond the entry-less page size.
+func activityTreeWithSkippedEntryOverrun(t *testing.T, slack int) appwire.JobActivityTree {
+	t.Helper()
+	// What the trim leaves behind once the page's only entry is gone: no
+	// entries, truncated, one continuation token.
 	shape := appwire.JobActivityTree{Root: appwire.JobActivitySession{
 		SessionID: "root", Ref: "local:root", Entries: []appwire.JobActivityEntry{},
 	}}
@@ -495,14 +118,28 @@ func TestTrimActivityTreeToFit_SkipIsMeasuredWithTheTokenItCarries(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Four bytes of slack: less than the advanced token itself costs.
-	label := strings.Repeat("p", activityMaxEncodedBytes-len(entryless)-4)
-	tree := appwire.JobActivityTree{Root: appwire.JobActivitySession{
+	label := strings.Repeat("p", activityMaxEncodedBytes-len(entryless)-slack)
+	return appwire.JobActivityTree{Root: appwire.JobActivitySession{
 		SessionID: "root", Ref: "local:root", Label: label,
 		Entries: []appwire.JobActivityEntry{{Kind: "shell", Job: new(appwire.JobActivityJob{
 			JobID: "job_huge", Description: strings.Repeat("h", activityMaxEncodedBytes),
 		})}},
 	}}
+}
+
+// TestTrimActivityTreeToFit_SkipIsMeasuredWithTheTokenItCarries pins that a
+// page too tight even for the advanced position is recognised as such rather
+// than assumed to fit. Advancing past the skipped entry lengthens the
+// continuation, so a page weighed with the position it is leaving behind has
+// not been weighed at all. The advance still stands — a page the client can
+// never get past is worse than one a token's length over the limit — but the
+// overrun is now a measured, logged decision instead of an unnoticed one.
+func TestTrimActivityTreeToFit_SkipIsMeasuredWithTheTokenItCarries(t *testing.T) {
+	// Not parallel: this swaps the default logger to read what was reported
+	// and to keep the run's output pristine.
+	logged := captureActivityLog(t)
+	// Four bytes of slack: less than the advanced token itself costs.
+	tree := activityTreeWithSkippedEntryOverrun(t, 4)
 
 	got, err := trimActivityTreeToFit(tree, "root", nil, 0, activityTrimResume{})
 	if err != nil {
@@ -569,33 +206,10 @@ func TestTrimActivityTreeToFit_SkipDiagnosticStaysInsideTheLimit(t *testing.T) {
 	// Not parallel: the silent tier warns through the default logger, which
 	// this test swaps out to keep the run's output pristine and to read what
 	// was reported.
-	var logged bytes.Buffer
-	restore := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
-	t.Cleanup(func() { slog.SetDefault(restore) })
-	// What the trim leaves behind once the page's only entry is gone: no
-	// entries, truncated, one continuation token.
-	shape := appwire.JobActivityTree{Root: appwire.JobActivitySession{
-		SessionID: "root", Ref: "local:root", Entries: []appwire.JobActivityEntry{},
-	}}
-	shape.Root.Branch.Truncated = true
-	shape.Root.Branch.Continuation = encodeActivityContinuation(activityContinuation{
-		Version: activityContinuationVersion, RootID: "root", SessionID: "root",
-	})
-	recomputeActivitySession(&shape.Root)
-	entryless, err := json.Marshal(shape)
-	if err != nil {
-		t.Fatal(err)
-	}
+	logged := captureActivityLog(t)
 	// Pad the label until that entry-less page sits just under the cap: room
 	// for the advanced token, none for the shortest sentence explaining it.
-	label := strings.Repeat("p", activityMaxEncodedBytes-len(entryless)-32)
-	tree := appwire.JobActivityTree{Root: appwire.JobActivitySession{
-		SessionID: "root", Ref: "local:root", Label: label,
-		Entries: []appwire.JobActivityEntry{{Kind: "shell", Job: new(appwire.JobActivityJob{
-			JobID: "job_huge", Description: strings.Repeat("h", activityMaxEncodedBytes),
-		})}},
-	}}
+	tree := activityTreeWithSkippedEntryOverrun(t, 32)
 
 	got, err := trimActivityTreeToFit(tree, "root", nil, 0, activityTrimResume{})
 	if err != nil {
@@ -633,20 +247,26 @@ func TestTrimActivityTrailingEntry_EmptyReturnsFalse(t *testing.T) {
 	}
 }
 
-func TestTrimActivityTrailingEntry_DelegateChildRecurses(t *testing.T) {
-	t.Parallel()
-	child := &appwire.JobActivitySession{
-		SessionID: "child",
-		Entries: []appwire.JobActivityEntry{
-			{Kind: "shell", Job: new(appwire.JobActivityJob{JobID: "j1"})},
-		},
+// activitySessionWithChildJobs builds a root whose delegate entry owns a
+// child session carrying the given shell jobs.
+func activitySessionWithChildJobs(jobIDs ...string) (*appwire.JobActivitySession, *appwire.JobActivitySession) {
+	entries := make([]appwire.JobActivityEntry, 0, len(jobIDs))
+	for _, id := range jobIDs {
+		entries = append(entries, appwire.JobActivityEntry{Kind: "shell", Job: new(appwire.JobActivityJob{JobID: id})})
 	}
+	child := &appwire.JobActivitySession{SessionID: "child", Entries: entries}
 	session := &appwire.JobActivitySession{
 		SessionID: "root",
 		Entries: []appwire.JobActivityEntry{
 			{Kind: "delegate", Delegate: &appwire.JobActivityDelegate{DelegateID: "dlg_1", Child: child}},
 		},
 	}
+	return session, child
+}
+
+func TestTrimActivityTrailingEntry_DelegateChildRecurses(t *testing.T) {
+	t.Parallel()
+	session, child := activitySessionWithChildJobs("j1")
 	if _, ok := trimActivityTrailingEntry(session, "root", nil, nil, 0, activityTrimResume{}); !ok {
 		t.Fatal("expected trailing entry to be trimmed")
 	}
@@ -675,18 +295,7 @@ func TestTrimActivityTrailingEntry_DelegateChildRecurses(t *testing.T) {
 // ancestors') get ITS OWN epoch embedded, not an ancestor's.
 func TestTrimActivityTrailingEntry_EmbedsEpochsInContinuation(t *testing.T) {
 	t.Parallel()
-	child := &appwire.JobActivitySession{
-		SessionID: "child",
-		Entries: []appwire.JobActivityEntry{
-			{Kind: "shell", Job: new(appwire.JobActivityJob{JobID: "j1"})},
-		},
-	}
-	session := &appwire.JobActivitySession{
-		SessionID: "root",
-		Entries: []appwire.JobActivityEntry{
-			{Kind: "delegate", Delegate: &appwire.JobActivityDelegate{DelegateID: "dlg_1", Child: child}},
-		},
-	}
+	session, child := activitySessionWithChildJobs("j1")
 	epochs := map[string]activitySessionEpochs{
 		"root":  {jobs: 7, delegates: 9},
 		"child": {jobs: 42, delegates: 9},
@@ -745,19 +354,7 @@ func TestMarkActivitySessionTruncated_EmbedsRevisionInContinuation(t *testing.T)
 // re-targets it delivers the entry.
 func TestTrimActivityTrailingEntry_MintsResumedSessionsOwnIndex(t *testing.T) {
 	t.Parallel()
-	child := &appwire.JobActivitySession{
-		SessionID: "child",
-		Entries: []appwire.JobActivityEntry{
-			{Kind: "shell", Job: new(appwire.JobActivityJob{JobID: "j1"})},
-			{Kind: "shell", Job: new(appwire.JobActivityJob{JobID: "j2"})},
-		},
-	}
-	session := &appwire.JobActivitySession{
-		SessionID: "root",
-		Entries: []appwire.JobActivityEntry{
-			{Kind: "delegate", Delegate: &appwire.JobActivityDelegate{DelegateID: "dlg_1", Child: child}},
-		},
-	}
+	session, child := activitySessionWithChildJobs("j1", "j2")
 	// The page resumed the child, one hop down, at its sixth entry: j1 and
 	// j2 are the child's entries 5 and 6.
 	resume := activityTrimResume{depth: 1, index: 5}
@@ -859,18 +456,7 @@ func TestCollectActivitySessionEpochs(t *testing.T) {
 // the root's would mint a zero the resume then compares against the child's.
 func TestTrimActivityTrailingEntry_MintsTheTrimmedSessionsOwnDelegatesEpoch(t *testing.T) {
 	t.Parallel()
-	child := &appwire.JobActivitySession{
-		SessionID: "child",
-		Entries: []appwire.JobActivityEntry{
-			{Kind: "shell", Job: new(appwire.JobActivityJob{JobID: "j1"})},
-		},
-	}
-	session := &appwire.JobActivitySession{
-		SessionID: "root",
-		Entries: []appwire.JobActivityEntry{
-			{Kind: "delegate", Delegate: &appwire.JobActivityDelegate{DelegateID: "dlg_1", Child: child}},
-		},
-	}
+	session, child := activitySessionWithChildJobs("j1")
 	// A live root: no generations of its own, above a child that has both.
 	epochs := map[string]activitySessionEpochs{
 		"root":  {},
@@ -937,104 +523,21 @@ func TestDecodeActivityContinuation_Malformed(t *testing.T) {
 	}
 }
 
-func TestProjectActivitySession_CycleDetected(t *testing.T) {
+func TestDecodeActivityContinuation_Validation(t *testing.T) {
 	t.Parallel()
-	// Two sessions that point at each other via children create a cycle that
-	// the budget's visiting set must catch.
-	a := &activitySessionSnapshot{SessionID: "a", Ref: "local:a"}
-	b := &activitySessionSnapshot{SessionID: "b", Ref: "local:b"}
-	a.Children = map[string]*activitySessionSnapshot{"b": b}
-	b.Children = map[string]*activitySessionSnapshot{"a": a}
-	// Both have delegates so the projection recurses into children.
-	a.Delegates = map[string]delegateSnapshot{"dlg_a": stableActivitySnapshot("dlg_a", "a", "b", "task")}
-	b.Delegates = map[string]delegateSnapshot{"dlg_b": stableActivitySnapshot("dlg_b", "b", "a", "task")}
-	got := projectActivitySession(*a, newActivityBudget())
-	// The cycle should produce a branch error on the second visit.
-	// At least the top-level session should have projected.
-	if got.SessionID != "a" {
-		t.Fatalf("session = %q, want a", got.SessionID)
+	valid := encodeActivityContinuation(activityContinuation{Version: activityContinuationVersion, RootID: "root", SessionID: "root", Path: []string{"dlg_1"}})
+	if got, err := decodeActivityContinuation(valid, "root"); err != nil || got.SessionID != "root" || !reflect.DeepEqual(got.Path, []string{"dlg_1"}) {
+		t.Fatalf("decode valid=(%+v,%v)", got, err)
 	}
-}
-
-func TestProjectActivitySession_UnsupportedJobType(t *testing.T) {
-	t.Parallel()
-	snap := activitySessionSnapshot{
-		SessionID: "root", Ref: "local:root",
-		Jobs: activityJobListFromEvents(t, jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "j1", Type: jobstore.JobType("unknown"), OwnerSessionID: "root"}),
-	}
-	got := projectActivitySession(snap, newActivityBudget())
-	if len(got.Entries) != 0 {
-		t.Fatalf("entries = %d, want 0 for unsupported type", len(got.Entries))
-	}
-	if got.Branch.Error == "" || !strings.Contains(got.Branch.Error, "unsupported type") {
-		t.Fatalf("branch error = %q, want unsupported type", got.Branch.Error)
-	}
-}
-
-func TestSnapshotPersistedRevision(t *testing.T) {
-	t.Parallel()
-	// nil snapshot returns 0.
-	if got := activitySnapshotPersistedRevision(nil, "root"); got != 0 {
-		t.Fatalf("nil snapshot = %d, want 0", got)
-	}
-	// Empty snapshot with empty root falls back to session ID.
-	snap := &activitySessionSnapshot{SessionID: "root", Revision: 5}
-	if got := activitySnapshotPersistedRevision(snap, ""); got != 5 {
-		t.Fatalf("revision = %d, want 5", got)
-	}
-	// Matching root returns max revision across nodes and delegates.
-	child := &activitySessionSnapshot{SessionID: "child", Revision: 10}
-	snap = &activitySessionSnapshot{
-		SessionID: "root", RootID: "root", Revision: 5,
-		Delegates: map[string]delegateSnapshot{
-			"dlg_1": {id: "dlg_1", revision: 8},
-		},
-		Children: map[string]*activitySessionSnapshot{"child": child},
-	}
-	if got := activitySnapshotPersistedRevision(snap, "root"); got != 10 {
-		t.Fatalf("revision = %d, want 10", got)
-	}
-	// Non-matching root node returns delegate revision only.
-	snap = &activitySessionSnapshot{
-		SessionID: "root", RootID: "other", Revision: 100,
-		Delegates: map[string]delegateSnapshot{
-			"dlg_1": {id: "dlg_1", revision: 3},
-		},
-	}
-	if got := activitySnapshotPersistedRevision(snap, "root"); got != 3 {
-		t.Fatalf("revision = %d, want 3 (delegate only, node root mismatch)", got)
-	}
-}
-
-func TestActivityFilterSnapshotToDelegate(t *testing.T) {
-	t.Parallel()
-	base := activitySessionSnapshot{
-		SessionID: "root", Ref: "local:root", RootID: "root", Revision: 7,
-		Jobs:        activityJobListFromEvents(t, jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "j1", Type: jobstore.JobShell, OwnerSessionID: "root"}),
-		Delegates:   map[string]delegateSnapshot{"dlg_1": stableActivitySnapshot("dlg_1", "root", "child", "task")},
-		Diagnostics: []string{"diag1"},
-	}
-	child := &activitySessionSnapshot{SessionID: "child", Ref: "local:child"}
-	filtered := activityFilterSnapshotToDelegate(base, "dlg_1", child)
-	if len(filtered.Delegates) != 1 || filtered.Delegates["dlg_1"].descriptor.ChildSessionID != "child" {
-		t.Fatalf("filtered stable delegates = %+v", filtered.Delegates)
-	}
-	if counts := filtered.Jobs.Counts(filtered.SessionID); counts.Shell+counts.Unsupported != 0 {
-		t.Fatalf("filtered jobs = %+v, want none (filtered to delegate only)", counts)
-	}
-	if len(filtered.Children) != 1 || filtered.Children["child"] != child {
-		t.Fatalf("filtered children = %+v, want the one child", filtered.Children)
-	}
-	if len(filtered.Diagnostics) != 1 || filtered.Diagnostics[0] != "diag1" {
-		t.Fatalf("diagnostics = %v", filtered.Diagnostics)
-	}
-	if filtered.SessionID != "root" || filtered.Revision != 7 {
-		t.Fatalf("filtered identity lost: %+v", filtered)
-	}
-	// Missing delegateID results in no stable delegates or children.
-	filtered2 := activityFilterSnapshotToDelegate(base, "dlg_missing", child)
-	if len(filtered2.Delegates) != 0 || len(filtered2.Children) != 0 {
-		t.Fatalf("missing delegate should produce empty maps")
+	for _, token := range []string{
+		strings.Repeat("a", 16*1024+1),
+		"%%%",
+		base64.RawURLEncoding.EncodeToString([]byte(`{"v":99,"root":"root","session":"root"}`)),
+		base64.RawURLEncoding.EncodeToString([]byte(`{"v":3,"root":"root","session":"root","path":["dlg_1","dlg_1"]}`)),
+	} {
+		if _, err := decodeActivityContinuation(token, "root"); err == nil {
+			t.Fatalf("invalid continuation accepted: %q", token)
+		}
 	}
 }
 
@@ -1132,42 +635,11 @@ func bumpFoldGeneration(t *testing.T, path string, observe func()) {
 func TestJobActivityTree_LiveRootChildContinuationSurvivesHistoricalEpochs(t *testing.T) {
 	t.Parallel()
 	stateDir := realTempDirForTest(t)
-	s := newSession(t,
-		withDir(stateDir),
-		withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}),
-	)
 	const delegateID = "dlg_live_epoch"
 	const childID = "childliveepoch"
-	descriptor := stableReadonlyDescriptor(s, delegateID)
-	descriptor.ChildSessionID = childID
-	descriptor.TranscriptRef = bucketref.RefFor("", childID)
-	started := time.Unix(10, 0).UTC()
-	finish := delegateFinishFromRun(delegateTerminalRunInputs{
-		result:                  "complete",
-		communicated:            true,
-		structuredResultPresent: true,
-		descriptor:              descriptor,
-		startedAt:               started,
-		latestActivityAt:        started.Add(time.Second),
-		endedAt:                 started.Add(2 * time.Second),
-	})
-	seedStableReadonlyFinish(t, s, delegateID, descriptor, started, finish, true)
-
-	// The child has exited: its activity loads through the fold caches the
-	// live root never touches.
-	childStarted := time.Unix(20, 0).UTC()
-	s1cov_writeJobLog(t, stateDir, childID, jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: childStarted, JobID: "job_child",
-		Type: jobstore.JobShell, OwnerSessionID: childID, VisibleToSession: childID,
-		StartedAt: &childStarted, Description: "child shell",
-	})
-	savePastActivityMetaWithTreeRevision(t, stateDir, childID, "Child", s.ID(), 0)
-
-	// Warm the delegate fold cache, then restamp that journal so the child's
-	// next historical read reports a nonzero generation.
-	if _, err := s.JobActivityTree(t.Context(), appwire.JobsListParams{}); err != nil {
-		t.Fatalf("warm the fold caches: %v", err)
-	}
+	s, _ := seedWarmLiveChildActivity(t, stateDir, delegateID, childID, time.Unix(10, 0).UTC(), time.Unix(20, 0).UTC())
+	// Restamp the delegate journal so the child's next historical read
+	// reports a nonzero generation.
 	bumpFoldGeneration(t, filepath.Join(jobsDir(stateDir, s.ID()), "delegates.jsonl"), func() {
 		if _, err := s.JobActivityTree(t.Context(), appwire.JobsListParams{}); err != nil {
 			t.Fatalf("observe the delegate journal gone: %v", err)
@@ -1184,15 +656,7 @@ func TestJobActivityTree_LiveRootChildContinuationSurvivesHistoricalEpochs(t *te
 	// What a page under this live root mints for the child: the child's own
 	// generations — the session the token targets is the one whose journals
 	// a resume folds — and the live revision.
-	token := encodeActivityContinuation(activityContinuation{
-		Version:        activityContinuationVersion,
-		RootID:         s.ID(),
-		SessionID:      childID,
-		Path:           []string{delegateID},
-		JobsEpoch:      childBase.snapshot.JobsEpoch,
-		DelegatesEpoch: childBase.snapshot.DelegatesEpoch,
-		Revision:       s.jobActivityClock.Revision(),
-	})
+	token := liveChildContinuationToken(s, delegateID, childID, childBase)
 	if _, err := s.JobActivityTree(t.Context(), appwire.JobsListParams{Continuation: token}); err != nil {
 		t.Fatalf("live root's own continuation into its untouched closed child was rejected: %v", err)
 	}
@@ -1207,50 +671,14 @@ func TestJobActivityTree_LiveRootChildContinuationSurvivesHistoricalEpochs(t *te
 func TestJobActivityTree_LiveRootChildContinuationRejectedAfterTheChildIsRewritten(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	s := newSession(t,
-		withDir(stateDir),
-		withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}),
-	)
 	const delegateID = "dlg_rewritten_child"
 	const childID = "childrewritten"
-	descriptor := stableReadonlyDescriptor(s, delegateID)
-	descriptor.ChildSessionID = childID
-	descriptor.TranscriptRef = bucketref.RefFor("", childID)
-	started := time.Unix(40, 0).UTC()
-	finish := delegateFinishFromRun(delegateTerminalRunInputs{
-		result:                  "complete",
-		communicated:            true,
-		structuredResultPresent: true,
-		descriptor:              descriptor,
-		startedAt:               started,
-		latestActivityAt:        started.Add(time.Second),
-		endedAt:                 started.Add(2 * time.Second),
-	})
-	seedStableReadonlyFinish(t, s, delegateID, descriptor, started, finish, true)
-	childStarted := time.Unix(50, 0).UTC()
-	childJobsPath := s1cov_writeJobLog(t, stateDir, childID, jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: childStarted, JobID: "job_child",
-		Type: jobstore.JobShell, OwnerSessionID: childID, VisibleToSession: childID,
-		StartedAt: &childStarted, Description: "child shell",
-	})
-	savePastActivityMetaWithTreeRevision(t, stateDir, childID, "Child", s.ID(), 0)
-
-	if _, err := s.JobActivityTree(t.Context(), appwire.JobsListParams{}); err != nil {
-		t.Fatalf("warm the fold caches: %v", err)
-	}
+	s, childJobsPath := seedWarmLiveChildActivity(t, stateDir, delegateID, childID, time.Unix(40, 0).UTC(), time.Unix(50, 0).UTC())
 	childBase, err := loadHistoricalActivityBase(stateDir, childID, true, newHistoricalActivityCache(context.Background(), s.ID()))
 	if err != nil {
 		t.Fatalf("load the child historically: %v", err)
 	}
-	token := encodeActivityContinuation(activityContinuation{
-		Version:        activityContinuationVersion,
-		RootID:         s.ID(),
-		SessionID:      childID,
-		Path:           []string{delegateID},
-		JobsEpoch:      childBase.snapshot.JobsEpoch,
-		DelegatesEpoch: childBase.snapshot.DelegatesEpoch,
-		Revision:       s.jobActivityClock.Revision(),
-	})
+	token := liveChildContinuationToken(s, delegateID, childID, childBase)
 
 	// The child's journal is replaced — the case a ResumeIndex is unsafe to
 	// apply across, and the one the root's clock never sees.
@@ -1270,13 +698,47 @@ func TestJobActivityTree_LiveRootChildContinuationRejectedAfterTheChildIsRewritt
 	}
 }
 
-// seedRetainedActivityDelegate seeds one finished, acknowledged delegate on a
-// live session, the shape a completed delegate leaves behind in the activity
-// tree.
-func seedRetainedActivityDelegate(t *testing.T, s *Session, delegateID string) {
+func seedWarmLiveChildActivity(t *testing.T, stateDir, delegateID, childID string, started, childStarted time.Time) (*Session, string) {
 	t.Helper()
+	s := newSession(t,
+		withDir(stateDir),
+		withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}),
+	)
 	descriptor := stableReadonlyDescriptor(s, delegateID)
-	started := time.Unix(30, 0).UTC()
+	descriptor.ChildSessionID = childID
+	descriptor.TranscriptRef = bucketref.RefFor("", childID)
+	seedFinishedActivityDelegate(t, s, delegateID, descriptor, started)
+
+	// The child has exited: its activity loads through the fold caches the
+	// live root never touches.
+	childJobsPath := s1cov_writeJobLog(t, stateDir, childID, jobstore.Event{
+		Kind: jobstore.EventJobStarted, TS: childStarted, JobID: "job_child",
+		Type: jobstore.JobShell, OwnerSessionID: childID, VisibleToSession: childID,
+		StartedAt: &childStarted, Description: "child shell",
+	})
+	savePastActivityMetaWithTreeRevision(t, stateDir, childID, "Child", s.ID(), 0)
+
+	// Warm the delegate fold cache so a later restamp moves the generation.
+	if _, err := s.JobActivityTree(t.Context(), appwire.JobsListParams{}); err != nil {
+		t.Fatalf("warm the fold caches: %v", err)
+	}
+	return s, childJobsPath
+}
+
+func liveChildContinuationToken(s *Session, delegateID, childID string, childBase activityLoadedBase) string {
+	return encodeActivityContinuation(activityContinuation{
+		Version:        activityContinuationVersion,
+		RootID:         s.ID(),
+		SessionID:      childID,
+		Path:           []string{delegateID},
+		JobsEpoch:      childBase.snapshot.JobsEpoch,
+		DelegatesEpoch: childBase.snapshot.DelegatesEpoch,
+		Revision:       s.jobActivityClock.Revision(),
+	})
+}
+
+func seedFinishedActivityDelegate(t *testing.T, s *Session, delegateID string, descriptor delegatestore.Descriptor, started time.Time) {
+	t.Helper()
 	finish := delegateFinishFromRun(delegateTerminalRunInputs{
 		result:                  "complete",
 		communicated:            true,
@@ -1287,6 +749,15 @@ func seedRetainedActivityDelegate(t *testing.T, s *Session, delegateID string) {
 		endedAt:                 started.Add(2 * time.Second),
 	})
 	seedStableReadonlyFinish(t, s, delegateID, descriptor, started, finish, true)
+}
+
+// seedRetainedActivityDelegate seeds one finished, acknowledged delegate on a
+// live session, the shape a completed delegate leaves behind in the activity
+// tree.
+func seedRetainedActivityDelegate(t *testing.T, s *Session, delegateID string) {
+	t.Helper()
+	descriptor := stableReadonlyDescriptor(s, delegateID)
+	seedFinishedActivityDelegate(t, s, delegateID, descriptor, time.Unix(30, 0).UTC())
 }
 
 // TestJobActivityTree_LiveContinuationRejectedAfterADelegateAppears pins that
@@ -1729,27 +1200,949 @@ func TestTrimActivityTreeToFit_CountsWhatAReplacedTokenGivesBack(t *testing.T) {
 	}
 }
 
-// TestProjectStableActivityDelegateCarriesNeedsAttention pins the second
-// producer of the shared dot's attention input: the activity tree's delegate
-// row carries the open run's NeedsAttention fact.
-func TestProjectStableActivityDelegateCarriesNeedsAttention(t *testing.T) {
+// TestValidateActivityRootRef_ProjectBoundary covers the projectID != "" path.
+func TestValidateActivityRootRef_ProjectBoundary(t *testing.T) {
 	t.Parallel()
-	row := delegateSnapshot{
-		id:             "dlg_attention",
-		descriptor:     delegatestore.Descriptor{ChildSessionID: "child", Task: "wait for the answer"},
-		phase:          delegatestore.PhaseRunning,
-		currentRunOpen: true,
-		needsAttention: true,
+	ref := "proj:projX:sess"
+	err := validateActivityRootRef(ref, "sess")
+	if err == nil {
+		t.Fatal("expected error for project boundary crossing")
 	}
-	snap := activitySessionSnapshot{
-		SessionID: "root",
-		Ref:       "local:root",
-		RootID:    "root",
-		Delegates: map[string]delegateSnapshot{row.id: row},
-		Children:  map[string]*activitySessionSnapshot{"child": {SessionID: "child", Ref: "local:child"}},
+}
+
+// TestValidateActivityRootRef_SessionMismatch covers the sessionID mismatch
+// path.
+func TestValidateActivityRootRef_SessionMismatch(t *testing.T) {
+	t.Parallel()
+	ref := bucketref.RefFor("", "other")
+	err := validateActivityRootRef(ref, "sess")
+	if err == nil {
+		t.Fatal("expected error for session mismatch")
 	}
-	delegate := projectStableActivityDelegate(snap, row, newActivityBudget(), 0, nil, 0)
-	if !delegate.NeedsAttention {
-		t.Fatal("JobActivityDelegate lost the delegate's NeedsAttention")
+}
+
+// TestLoadSessionJobActivityTree_BadRef covers the top-level ref validation
+// error.
+func TestLoadSessionJobActivityTree_BadRef(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	_, err := LoadSessionJobActivityTree(context.Background(), stateDir, "sess", appwire.JobsListParams{Ref: ":::"})
+	if err == nil {
+		t.Fatal("expected error for bad ref")
 	}
+}
+
+// TestLoadHistoricalActivityBase_RequiredChildMissing covers the required=true
+// path when the jobs file doesn't exist.
+func TestLoadHistoricalActivityBase_RequiredChildMissing(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	sessionID := "missingchild"
+	savePastActivityMeta(t, stateDir, sessionID, "Missing")
+	_, err := loadHistoricalActivityBase(stateDir, sessionID, true, newHistoricalActivityCache(context.Background(), ""))
+	if err == nil {
+		t.Fatal("expected error for required missing child session")
+	}
+}
+
+// TestLoadHistoricalActivityBase_StatError covers the non-NotExist stat error
+// path by making the jobs directory a regular file so the stat
+// fails with a non-IsNotExist error.
+func TestLoadHistoricalActivityBase_StatError(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	sessionID := "staterrchild"
+	savePastActivityMeta(t, stateDir, sessionID, "StatErr")
+	// Create a file at the jobs.jsonl path's parent directory location,
+	// then replace the directory with a file so Stat fails.
+	jobsPath := filepath.Join(jobsDir(stateDir, sessionID), "jobs.jsonl")
+	// Create the directory structure first.
+	if err := os.MkdirAll(filepath.Dir(jobsPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Replace the directory with a file so that Stat on jobs.jsonl fails
+	// because the parent is not a directory.
+	_ = os.Remove(filepath.Dir(jobsPath))
+	if err := os.WriteFile(filepath.Dir(jobsPath), []byte("blocker"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := loadHistoricalActivityBase(stateDir, sessionID, false, newHistoricalActivityCache(context.Background(), ""))
+	// The blocked directory would also hold the delegate journal, so an error
+	// alone does not say the job journal's own failure surfaced.
+	var pathErr *fs.PathError
+	if !errors.As(err, &pathErr) || pathErr.Path != jobsPath {
+		t.Fatalf("err = %v, want a path error naming %s", err, jobsPath)
+	}
+}
+
+// TestLoadHistoricalActivityBase_ReadEventsError covers the jobstore.ReadEvents
+// error path by writing a malformed jobs.jsonl.
+func TestLoadHistoricalActivityBase_ReadEventsError(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	sessionID := "readerrchild"
+	savePastActivityMeta(t, stateDir, sessionID, "ReadErr")
+	jobsPath := filepath.Join(jobsDir(stateDir, sessionID), "jobs.jsonl")
+	if err := os.MkdirAll(filepath.Dir(jobsPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Write malformed content that will fail ReadEvents.
+	if err := os.WriteFile(jobsPath, []byte("not valid jsonl\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := loadHistoricalActivityBase(stateDir, sessionID, false, newHistoricalActivityCache(context.Background(), ""))
+	if err == nil {
+		t.Fatal("expected error for malformed jobs.jsonl")
+	}
+}
+
+// TestLoadHistoricalActivityBase_StableActivityReadError covers the
+// delegatestore.ReadEventsWithDiagnostics error in loadHistoricalStableActivity
+// by writing a malformed delegates.jsonl.
+func TestLoadHistoricalActivityBase_StableActivityReadError(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	sessionID := "stablereaderr"
+	savePastActivityMeta(t, stateDir, sessionID, "StableReadErr")
+	writeOneHistoricalJob(t, stateDir, sessionID)
+	// Write a malformed delegates.jsonl at the root session's jobs dir.
+	dlgPath := filepath.Join(jobsDir(stateDir, sessionID), "delegates.jsonl")
+	if err := os.MkdirAll(filepath.Dir(dlgPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dlgPath, []byte("not valid jsonl\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := loadHistoricalActivityBase(stateDir, sessionID, false, newHistoricalActivityCache(context.Background(), ""))
+	if err == nil {
+		t.Fatal("expected error for malformed delegates.jsonl")
+	}
+}
+
+// TestLoadHistoricalActivityBase_StableActivityFoldError covers the
+// delegatestore.Fold error in loadHistoricalStableActivity
+// by writing a delegates.jsonl with an orphan event that fails folding.
+func TestLoadHistoricalActivityBase_StableActivityFoldError(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	sessionID := "stablefolderr"
+	savePastActivityMeta(t, stateDir, sessionID, "StableFoldErr")
+	writeOneHistoricalJob(t, stateDir, sessionID)
+	// Write a delegates.jsonl with a valid version header but an orphan
+	// finished event that will fail Fold.
+	dlgPath := filepath.Join(jobsDir(stateDir, sessionID), "delegates.jsonl")
+	if err := os.MkdirAll(filepath.Dir(dlgPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Write a valid header + a batch with an orphan event.
+	raw := []byte("{\"version\":1}\n{\"events\":[{\"kind\":\"delegate_run_finished\",\"delegate_id\":\"dlg_orphan\",\"run_finished\":{\"generation\":1,\"outcome\":{\"status\":\"completed\"}}}]\n")
+	if err := os.WriteFile(dlgPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := loadHistoricalActivityBase(stateDir, sessionID, false, newHistoricalActivityCache(context.Background(), ""))
+	if err == nil {
+		t.Fatal("expected fold error for orphan delegate event")
+	}
+}
+
+// TestLoadHistoricalStableActivityWithAttention_ReadError covers the
+// ReadEventsWithDiagnostics error in the WithAttention variant.
+func TestLoadHistoricalStableActivityWithAttention_ReadError(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	rootID := "attnreaderr"
+	// Write malformed delegates.jsonl.
+	dlgPath := filepath.Join(jobsDir(stateDir, rootID), "delegates.jsonl")
+	if err := os.MkdirAll(filepath.Dir(dlgPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dlgPath, []byte("not valid jsonl\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := loadHistoricalStableActivityWithAttention(context.Background(), stateDir, rootID, rootID)
+	if err == nil {
+		t.Fatal("expected error for malformed delegates.jsonl")
+	}
+}
+
+// TestLoadHistoricalStableActivityWithAttention_FoldError covers the Fold
+// error in the WithAttention variant.
+func TestLoadHistoricalStableActivityWithAttention_FoldError(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	rootID := "attnfolderr"
+	dlgPath := filepath.Join(jobsDir(stateDir, rootID), "delegates.jsonl")
+	if err := os.MkdirAll(filepath.Dir(dlgPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte("{\"version\":1}\n{\"events\":[{\"kind\":\"delegate_run_finished\",\"delegate_id\":\"dlg_orphan\",\"run_finished\":{\"generation\":1,\"outcome\":{\"status\":\"completed\"}}}]\n")
+	if err := os.WriteFile(dlgPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := loadHistoricalStableActivityWithAttention(context.Background(), stateDir, rootID, rootID)
+	if err == nil {
+		t.Fatal("expected fold error for orphan delegate event")
+	}
+}
+
+// TestLoadHistoricalStableActivityWithAttention_SkipNonMatching covers the
+// continue path for non-matching delegates.
+func TestLoadHistoricalStableActivityWithAttention_SkipNonMatching(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	rootID := "attnskiproot"
+	otherID := "attnskipother"
+	// Create delegates owned by a different session.
+	writePastDelegates(t, stateDir, rootID, pastStableDescriptor(otherID, "childskip", "skip me"))
+	rows, _, err := loadHistoricalStableActivityWithAttention(context.Background(), stateDir, rootID, rootID)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	// The delegate is owned by otherID, not rootID, so it should be skipped.
+	if len(rows) != 0 {
+		t.Fatalf("expected 0 rows, got %d: %+v", len(rows), rows)
+	}
+}
+
+// TestLoadHistoricalStableActivityWithAttention_UsesBoundedScan asserts
+// loadHistoricalStableActivityWithAttention -- reachable from the hub's
+// ThreadRead RPC via LoadSessionDelegateStatus -- reads delegates.jsonl
+// through scanDelegateJournal (delegatestore.ScanEventsFrom, ctx-aware
+// and, via historicalDelegateFoldCache, incremental), never the raw,
+// context-blind ReadEventsWithDiagnostics, and reads it exactly once per
+// call.
+func TestLoadHistoricalStableActivityWithAttention_UsesBoundedScan(t *testing.T) {
+	stateDir := t.TempDir()
+	rootID := "attnbounded"
+	writePastDelegates(t, stateDir, rootID, pastStableDescriptor(rootID, "childattnbounded", "task"))
+
+	var calls int32
+	original := scanDelegateJournal
+	scanDelegateJournal = func(ctx context.Context, path string, fromOffset int64, limits delegatestore.ScanLimits) ([]delegatestore.Event, int64, delegatestore.ReadDiagnostics, error) {
+		atomic.AddInt32(&calls, 1)
+		return original(ctx, path, fromOffset, limits)
+	}
+	defer func() { scanDelegateJournal = original }()
+
+	rows, _, err := loadHistoricalStableActivityWithAttention(context.Background(), stateDir, rootID, rootID)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("expected 1 row, got %d", len(rows))
+	}
+	if calls != 1 {
+		t.Fatalf("scanDelegateJournal called %d times, want 1", calls)
+	}
+}
+
+// TestLoadHistoricalStableActivityWithAttention_RespectsCancellation covers
+// the ctx half of the same finding: a canceled context must stop the scan
+// rather than being silently ignored the way the unbounded
+// context.Background()-only read was.
+func TestLoadHistoricalStableActivityWithAttention_RespectsCancellation(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	rootID := "attncancel"
+	writePastDelegates(t, stateDir, rootID, pastStableDescriptor(rootID, "childattncancel", "task"))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, _, err := loadHistoricalStableActivityWithAttention(ctx, stateDir, rootID, rootID)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want context.Canceled", err)
+	}
+}
+
+// TestLoadHistoricalStableActivityWithAttention_ChecksCancellationDuringAttentionLoop
+// asserts the attention-status loop that runs AFTER the delegate-journal
+// scan also checks ctx: unlike TestLoadHistoricalStableActivityWithAttention_UsesBoundedScan
+// above (which cancels before the call even starts, so it only proves the
+// delegate-journal scan itself is ctx-aware), this proves the loop can
+// read one transcript file per eligible delegate, so a root with many
+// delegates must still stop promptly on cancellation rather than working
+// through all of them. All 30 delegate-created events here land in a
+// single AppendBatch call, so they occupy one journal batch line (a
+// handful of ctx checks total to scan, regardless of delegate count) —
+// allow is set well past that fixed scan cost but far short of 30 loop
+// iterations, so cancellation is guaranteed to land inside the attention
+// loop, not the scan.
+func TestLoadHistoricalStableActivityWithAttention_ChecksCancellationDuringAttentionLoop(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	rootID := "attnloopcancel"
+	const delegateCount = 30
+	descriptors := make([]delegatestore.Descriptor, delegateCount)
+	for i := range descriptors {
+		descriptors[i] = pastStableDescriptor(rootID, fmt.Sprintf("childattnloopcancel%d", i), "task")
+	}
+	writePastDelegates(t, stateDir, rootID, descriptors...)
+	ctx := &agenttest.CountdownContext{Context: context.Background(), Allow: 10}
+
+	_, _, err := loadHistoricalStableActivityWithAttention(ctx, stateDir, rootID, rootID)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want context.Canceled", err)
+	}
+}
+
+// TestLoadHistoricalStableActivityWithAttention_TornTailDiagnostic covers the
+// torn tail diagnostic path in the WithAttention variant.
+func TestLoadHistoricalStableActivityWithAttention_TornTailDiagnostic(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	rootID := "attntorntail"
+	childID := "childtorntail"
+	writePastDelegates(t, stateDir, rootID, pastStableDescriptor(rootID, childID, "torn"))
+	// Append an unterminated batch to the delegates.jsonl to trigger torn tail.
+	dlgPath := filepath.Join(jobsDir(stateDir, rootID), "delegates.jsonl")
+	f, err := os.OpenFile(dlgPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"events":[{"kind`); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	_, diags, err := loadHistoricalStableActivityWithAttention(context.Background(), stateDir, rootID, rootID)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !slices.Contains(diags, "delegate_journal_torn_tail: ignored unterminated trailing batch") {
+		t.Fatalf("expected torn tail diagnostic, got %v", diags)
+	}
+}
+
+// TestLoadSessionJobActivityTree_ContinuationError covers the continuation
+// path error when buildActivityFullSnapshot fails.
+func TestLoadSessionJobActivityTree_ContinuationError(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	rootID := "continuerr"
+	// Set up minimal state so the initial snapshot loads but the continuation
+	// build fails. We need a valid root with meta but no jobs file.
+	savePastActivityMeta(t, stateDir, rootID, "Root")
+	// Call with a continuation param — buildActivityFullSnapshot will try to
+	// load the root's jobs and fail because there's no delegates.jsonl.
+	_, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: "some/continuation"})
+	if err == nil {
+		t.Fatalf("LoadSessionJobActivityTree with continuation: expected error, got nil")
+	}
+}
+
+// A session with neither jobs nor delegates still reports the tree revision its
+// own metadata records.
+func TestLoadSessionJobActivityTree_EmptySessionReportsItsRevision(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	rootID := "emptyrootrev"
+	savePastActivityMetaWithTreeRevision(t, stateDir, rootID, "EmptyRoot", "", 7)
+	tree, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if tree.Revision != 7 || len(tree.Root.Entries) != 0 {
+		t.Fatalf("tree = revision %d with %d entries, want revision 7 and none", tree.Revision, len(tree.Root.Entries))
+	}
+}
+
+// TestLoadHistoricalStableActivity_TornTailDiagnostic covers the torn tail
+// diagnostic path in the base variant.
+func TestLoadHistoricalStableActivity_TornTailDiagnostic(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	rootID := "basetorntail"
+	childID := "childbasetorn"
+	writePastDelegates(t, stateDir, rootID, pastStableDescriptor(rootID, childID, "torn"))
+	// Append an unterminated batch to trigger torn tail.
+	dlgPath := filepath.Join(jobsDir(stateDir, rootID), "delegates.jsonl")
+	f, err := os.OpenFile(dlgPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"events":[{"kind`); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	_, _, diags, err := loadHistoricalStableActivity(newHistoricalActivityCache(context.Background(), ""), stateDir, rootID, rootID)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !slices.Contains(diags, "delegate_journal_torn_tail: ignored unterminated trailing batch") {
+		t.Fatalf("expected torn tail diagnostic, got %v", diags)
+	}
+}
+
+func TestLoadHistoricalStableActivity_ReturnsADelegateRow(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	rootID := "nilaggroot"
+	writePastDelegates(t, stateDir, rootID, pastStableDescriptor(rootID, "childnilagg", "nil test"))
+	rows, _, _, err := loadHistoricalStableActivity(newHistoricalActivityCache(context.Background(), ""), stateDir, rootID, rootID)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("expected 1 row, got %d", len(rows))
+	}
+}
+
+// TestLoadHistoricalStableActivityWithAttention_AttentionTranscriptError
+// covers the delivery.DelegateTranscriptPathFromRef error in the WithAttention variant.
+func TestLoadHistoricalStableActivityWithAttention_AttentionTranscriptError(t *testing.T) {
+	stateDir := t.TempDir()
+	rootID := "attnreferr"
+	childID := "childattnref"
+	// Create a delegate with a bad transcript ref so
+	// delivery.DelegateTranscriptPathFromRef fails.
+	dlgPath := filepath.Join(jobsDir(stateDir, rootID), "delegates.jsonl")
+	if err := os.MkdirAll(filepath.Dir(dlgPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store, err := delegatestore.Open(dlgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := delegatestore.Fold(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Create a delegate with a bad transcript ref.
+	desc := pastStableDescriptor(rootID, childID, "bad ref")
+	desc.TranscriptRef = "proj:projX:sessionY"
+	_, _, err = store.AppendBatch(state, []delegatestore.Event{
+		{
+			Kind:       delegatestore.EventDelegateCreated,
+			DelegateID: "dlg_" + childID,
+			Created:    &delegatestore.DelegateCreated{Descriptor: desc},
+		},
+	})
+	if err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(schema.SessionsDir(stateDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(schema.SessionTranscriptPath(stateDir, childID), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = store.Close()
+
+	_, _, err = loadHistoricalStableActivityWithAttention(context.Background(), stateDir, rootID, rootID)
+	// Following the ref would look for a transcript that does not exist.
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("err = %v, want the ref into another project refused", err)
+	}
+}
+
+// TestLoadSessionJobActivityTree_PaginatesWithNoJobJournal pins that a
+// session with no jobs.jsonl at all can still be paged to the end. Its
+// delegates are entries like any other, and a page that trims them has to
+// hand back something the next request can use; refusing to mint over the
+// absent journal leaves everything past the first page unreachable forever,
+// since the journal is never going to appear.
+func TestLoadSessionJobActivityTree_PaginatesWithNoJobJournal(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	rootID := "nojobsroot"
+	_, want := seedAbsentJournalActivityRoot(t, stateDir, rootID, 12)
+
+	walkActivityDelegatesToExhaustion(t, stateDir, rootID, want)
+}
+
+// walkActivityDelegatesToExhaustion follows rootID's continuations until a
+// page mints none, and fails unless every delegate in want was delivered.
+func walkActivityDelegatesToExhaustion(t *testing.T, stateDir, rootID string, want []string) {
+	t.Helper()
+	delivered := map[string]bool{}
+	continuation := ""
+	for page := 1; ; page++ {
+		if page > 8 {
+			t.Fatalf("walked %d pages without exhausting the tree; delivered %d of %d delegates", page, len(delivered), len(want))
+		}
+		tree, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: continuation})
+		if err != nil {
+			t.Fatalf("page %d: %v", page, err)
+		}
+		for _, entry := range tree.Root.Entries {
+			if entry.Delegate != nil {
+				delivered[entry.Delegate.DelegateID] = true
+			}
+		}
+		next := tree.Root.Branch.Continuation
+		if next == "" {
+			if tree.Root.Branch.Truncated {
+				t.Fatalf("page %d is truncated but minted no continuation; diagnostics %q", page, tree.Root.Diagnostics)
+			}
+			break
+		}
+		if next == continuation {
+			t.Fatalf("page %d re-minted the continuation it was loaded with", page)
+		}
+		continuation = next
+	}
+	for _, id := range want {
+		if !delivered[id] {
+			t.Fatalf("delegate %q was never delivered across the walk", id)
+		}
+	}
+}
+
+// TestLoadSessionJobActivityTree_PaginatesAfterTheJobJournalIsDeleted pins
+// that a journal disappearing leaves the rest of the tree reachable. The
+// fold cache records a deletion by advancing the path's generation, and
+// advancing it again on every later look would refuse each page's own
+// continuation on the request that carries it: the walk would never move
+// past page two, and the delegates would be unreachable for good.
+func TestLoadSessionJobActivityTree_PaginatesAfterTheJobJournalIsDeleted(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	rootID := "deletedjobsroot"
+	rootJobsPath, want := seedAbsentJournalActivityRoot(t, stateDir, rootID, 12)
+	started := time.Unix(900, 0).UTC()
+	s1cov_writeJobLog(t, stateDir, rootID, jobstore.Event{
+		Kind: jobstore.EventJobStarted, TS: started, JobID: "job_root_a",
+		Type: jobstore.JobShell, OwnerSessionID: rootID, VisibleToSession: rootID, StartedAt: &started,
+	})
+	// Fold the journal while it is there, so its deletion is something the
+	// cache has to record rather than a path it never knew.
+	if _, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{}); err != nil {
+		t.Fatalf("warm the fold: %v", err)
+	}
+	if err := os.Remove(rootJobsPath); err != nil {
+		t.Fatal(err)
+	}
+
+	walkActivityDelegatesToExhaustion(t, stateDir, rootID, want)
+}
+
+// TestLoadSessionJobActivityTree_RefusesWhenJournalPresenceChanges pins what
+// a generation cannot say. An absent journal reports 0 and a journal folded
+// for the first time reports 0, so presence travels in the token beside the
+// generations and is compared the same way: a journal that appeared, or one
+// that went away, moves the entries the position counts against.
+func TestLoadSessionJobActivityTree_RefusesWhenJournalPresenceChanges(t *testing.T) {
+	t.Parallel()
+	t.Run("job journal appears after the mint", func(t *testing.T) {
+		stateDir := t.TempDir()
+		rootID := "appearsroot"
+		rootJobsPath, _ := seedAbsentJournalActivityRoot(t, stateDir, rootID, 12)
+		token := firstActivityContinuation(t, stateDir, rootID)
+
+		started := time.Unix(900, 0).UTC()
+		s1cov_writeJobLog(t, stateDir, rootID, jobstore.Event{
+			Kind: jobstore.EventJobStarted, TS: started, JobID: "job_root_a",
+			Type: jobstore.JobShell, OwnerSessionID: rootID, VisibleToSession: rootID, StartedAt: &started,
+		})
+		if _, err := os.Stat(rootJobsPath); err != nil {
+			t.Fatalf("stat %s: %v, want the journal present now", rootJobsPath, err)
+		}
+		if _, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: token}); err == nil {
+			t.Fatal("resumed a token minted before the job journal existed; its position counts delegates only, and jobs now render ahead of them")
+		}
+	})
+
+	t.Run("job journal goes away after the mint", func(t *testing.T) {
+		stateDir := t.TempDir()
+		rootID := "vanishesroot"
+		rootJobsPath, _ := seedAbsentJournalActivityRoot(t, stateDir, rootID, 12)
+		started := time.Unix(900, 0).UTC()
+		s1cov_writeJobLog(t, stateDir, rootID, jobstore.Event{
+			Kind: jobstore.EventJobStarted, TS: started, JobID: "job_root_a",
+			Type: jobstore.JobShell, OwnerSessionID: rootID, VisibleToSession: rootID, StartedAt: &started,
+		})
+		token := firstActivityContinuation(t, stateDir, rootID)
+
+		if err := os.Remove(rootJobsPath); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: token}); err == nil {
+			t.Fatal("resumed a token whose job journal has been deleted; the entries its position counts are gone with it")
+		}
+	})
+
+	t.Run("delegate journal goes away after the mint", func(t *testing.T) {
+		stateDir := t.TempDir()
+		rootID := "dlgvanishesroot"
+		seedAbsentJournalActivityRoot(t, stateDir, rootID, 12)
+		token := firstActivityContinuation(t, stateDir, rootID)
+
+		if err := os.Remove(filepath.Join(jobsDir(stateDir, rootID), "delegates.jsonl")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: token}); err == nil {
+			t.Fatal("resumed a token whose delegate journal has been deleted; every entry its position counts came from that journal")
+		}
+	})
+}
+
+// firstActivityContinuation returns the continuation the first, unpaged
+// request for rootID mints, failing the test when there is none.
+func firstActivityContinuation(t *testing.T, stateDir, rootID string) string {
+	t.Helper()
+	tree, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{})
+	if err != nil {
+		t.Fatalf("first page: %v", err)
+	}
+	if tree.Root.Branch.Continuation == "" {
+		t.Fatalf("the first page minted no continuation; truncated=%t diagnostics=%q", tree.Root.Branch.Truncated, tree.Root.Diagnostics)
+	}
+	return tree.Root.Branch.Continuation
+}
+
+// TestLoadSessionJobActivityTree_RefusesAResumeAfterTheDelegateJournalBecomesUnreadable
+// pins what the degraded read may and may not claim. A delegate journal with
+// a line no scanner will read is contained rather than fatal: the page is
+// served with an empty delegate set and a diagnostic. But the generation it
+// reports for that journal is invented — it read nothing — and reporting 0
+// makes it indistinguishable from a journal folded once and never rewritten,
+// so a continuation minted while the journal was readable is accepted against
+// a page whose delegate list is now empty, and its position counts entries
+// that are not there.
+func TestLoadSessionJobActivityTree_RefusesAResumeAfterTheDelegateJournalBecomesUnreadable(t *testing.T) {
+	stateDir := t.TempDir()
+	rootID := "unreadabledlgroot"
+	seedAbsentJournalActivityRoot(t, stateDir, rootID, 12)
+	token := firstActivityContinuation(t, stateDir, rootID)
+	cont, err := decodeActivityContinuation(token, rootID)
+	if err != nil {
+		t.Fatalf("decode the minted token: %v", err)
+	}
+	if cont.DelegatesEpoch != 0 {
+		t.Fatalf("minted delegates generation %d, want 0 -- this test is about a token that cannot be told apart from the degraded read's invented 0", cont.DelegatesEpoch)
+	}
+
+	// Something lands in the journal that the scanner refuses. The appended
+	// bytes are what make the fold look again; the scan override is what
+	// makes that look fail, standing in for a line past the reader's cap
+	// without writing one.
+	delegatesPath := filepath.Join(jobsDir(stateDir, rootID), "delegates.jsonl")
+	f, err := os.OpenFile(delegatesPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("{\"unreadable\":true}\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	original := scanDelegateJournal
+	scanDelegateJournal = func(context.Context, string, int64, delegatestore.ScanLimits) ([]delegatestore.Event, int64, delegatestore.ReadDiagnostics, error) {
+		return nil, 0, delegatestore.ReadDiagnostics{}, fmt.Errorf("delegates.jsonl line 13: %w", delegatestore.ErrLineTooLong)
+	}
+	defer func() { scanDelegateJournal = original }()
+
+	// The contained read still serves a page.
+	degraded, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{})
+	if err != nil {
+		t.Fatalf("a page over an unreadable delegate journal must still be served: %v", err)
+	}
+	found := false
+	for _, diagnostic := range degraded.Root.Diagnostics {
+		if strings.Contains(diagnostic, "delegate_journal_line_too_long") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("diagnostics %q, want one naming the unreadable journal", degraded.Root.Diagnostics)
+	}
+
+	// The resume is not.
+	if _, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: token}); err == nil {
+		t.Fatal("resumed a token minted while the delegate journal was readable; the page it resumes into has no delegates at all, so its position counts entries that are not there")
+	}
+}
+
+// TestLoadSessionJobActivityTree_PagesWithAnUnreadableDelegateJournal pins
+// that a session whose delegate journal cannot be read still pages to the
+// end. The unreadable state is stable — nothing is going to repair that
+// journal between two requests — so it is not a reason to refuse a resume,
+// and a mint that forgets to record it hands out a token this build then
+// refuses forever. The work-unit cutoff is the mint site the trim does not
+// exercise, so the fixture drives it: more shell jobs than the budget
+// renders.
+func TestLoadSessionJobActivityTree_PagesWithAnUnreadableDelegateJournal(t *testing.T) {
+	stateDir := t.TempDir()
+	rootID := "unreadablepagingroot"
+	started := time.Unix(1200, 0).UTC()
+	const jobCount = activityMaxWorkUnits + 120
+	events := make([]jobstore.Event, 0, jobCount)
+	for i := range jobCount {
+		ts := started.Add(time.Duration(i) * time.Second)
+		events = append(events, jobstore.Event{
+			Kind: jobstore.EventJobStarted, TS: ts, JobID: fmt.Sprintf("job_%04d", i),
+			Type: jobstore.JobShell, OwnerSessionID: rootID, VisibleToSession: rootID, StartedAt: &ts,
+		})
+	}
+	s1cov_writeJobLog(t, stateDir, rootID, events...)
+	savePastActivityMeta(t, stateDir, rootID, "Root")
+	writePastDelegates(t, stateDir, rootID, pastStableDescriptor(rootID, "unreadablepagingchild", "task"))
+	savePastActivityMetaWithTreeRevision(t, stateDir, "unreadablepagingchild", "Child", rootID, 0)
+
+	// Unreadable before the first page is built, and still unreadable when
+	// the next one asks: the state never changes across this walk.
+	original := scanDelegateJournal
+	scanDelegateJournal = func(context.Context, string, int64, delegatestore.ScanLimits) ([]delegatestore.Event, int64, delegatestore.ReadDiagnostics, error) {
+		return nil, 0, delegatestore.ReadDiagnostics{}, fmt.Errorf("delegates.jsonl line 1: %w", delegatestore.ErrLineTooLong)
+	}
+	defer func() { scanDelegateJournal = original }()
+
+	delivered := map[string]bool{}
+	continuation := ""
+	for page := 1; ; page++ {
+		if page > 6 {
+			t.Fatalf("walked %d pages without exhausting the tree; delivered %d of %d jobs", page, len(delivered), jobCount)
+		}
+		tree, err := LoadSessionJobActivityTree(context.Background(), stateDir, rootID, appwire.JobsListParams{Continuation: continuation})
+		if err != nil {
+			t.Fatalf("page %d: %v -- the delegate journal was unreadable when this token was minted and is unreadable still, so nothing about it changed", page, err)
+		}
+		for _, entry := range tree.Root.Entries {
+			if entry.Job != nil {
+				delivered[entry.Job.JobID] = true
+			}
+		}
+		next := tree.Root.Branch.Continuation
+		if next == "" {
+			if tree.Root.Branch.Truncated {
+				t.Fatalf("page %d is truncated but minted no continuation; diagnostics %q", page, tree.Root.Diagnostics)
+			}
+			break
+		}
+		if next == continuation {
+			t.Fatalf("page %d re-minted the continuation it was loaded with", page)
+		}
+		continuation = next
+	}
+	if len(delivered) != jobCount {
+		t.Fatalf("delivered %d jobs across the walk, want %d", len(delivered), jobCount)
+	}
+}
+
+// The journal commits a delegate before its child has a transcript, so a
+// process lost in between, or a full disk, leaves a created delegate with no
+// transcript file, or with one that has no complete header line. The file of a
+// child that ran can be lost later. That delegate owes only what the journal
+// queues, and its siblings and the roster stay readable. A transcript that has a
+// header and cannot be read is still an error: its attention is unknown, not
+// absent.
+func TestLoadSessionDelegateStatus_ChildWithoutTranscript(t *testing.T) {
+	t.Parallel()
+	const (
+		rootID      = "attnabsentroot"
+		absentID    = "childattnabsent"
+		siblingID   = "childattnsibling"
+		absentRow   = "dlg_attnabsent"
+		siblingRow  = "dlg_attnsibling"
+		attentionID = "delegate:owed"
+	)
+	seed := func(t *testing.T) string {
+		t.Helper()
+		stateDir := t.TempDir()
+		writePastDelegates(t, stateDir, rootID,
+			pastStableDescriptor(rootID, absentID, "never started"),
+			pastStableDescriptor(rootID, siblingID, "sibling"))
+		writer, err := transcript.OpenWriter(transcriptPath(stateDir, siblingID))
+		if err != nil {
+			t.Fatalf("open sibling transcript: %v", err)
+		}
+		turn := schema.NewTurn(schema.TurnSteering, llm.User("report"))
+		turn.AttentionID = attentionID
+		if _, err := writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
+			t.Fatalf("append sibling attention: %v", err)
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatalf("close sibling transcript: %v", err)
+		}
+		if err := os.Remove(transcriptPath(stateDir, absentID)); err != nil {
+			t.Fatalf("remove child transcript: %v", err)
+		}
+		return stateDir
+	}
+	load := func(t *testing.T, stateDir string) map[string]bool {
+		t.Helper()
+		status, _, err := LoadSessionDelegateStatus(t.Context(), stateDir, rootID, schema.SessionMeta{ID: rootID})
+		if err != nil {
+			t.Fatalf("load delegate status: %v", err)
+		}
+		attention := make(map[string]bool, len(status))
+		for _, row := range status {
+			attention[row.DelegateID] = row.NeedsAttention
+		}
+		return attention
+	}
+
+	for name, content := range map[string][]byte{
+		"no transcript":                nil,
+		"empty transcript":             {},
+		"header cut short":             []byte(`{"kind":"header","format_vers`),
+		"blank line, header cut short": []byte("\n" + `{"kind":"header"`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			stateDir := seed(t)
+			if content != nil {
+				if err := os.WriteFile(transcriptPath(stateDir, absentID), content, 0o600); err != nil {
+					t.Fatalf("write child transcript: %v", err)
+				}
+			}
+			got := load(t, stateDir)
+			want := map[string]bool{absentRow: false, siblingRow: true}
+			if !maps.Equal(got, want) {
+				t.Fatalf("needs attention by delegate = %v, want %v", got, want)
+			}
+		})
+	}
+
+	for name, ran := range map[string]func(t *testing.T, stateDir string){
+		"transcript lost after a report": func(t *testing.T, stateDir string) {
+			appendPastDelegateEvents(t, stateDir, rootID,
+				delegateControllerRunStartedEvent(absentRow, 1, delegatestore.TriggerInitial, time.Unix(10, 0).UTC()),
+				delegatestore.Event{
+					Kind:       delegatestore.EventDelegateRunFinished,
+					DelegateID: absentRow,
+					RunFinished: &delegatestore.RunFinished{
+						Generation:  1,
+						Outcome:     delegatestore.Outcome{Status: delegatestore.OutcomeCompleted, EndedAt: time.Unix(15, 0).UTC()},
+						Disposition: delegatestore.DispositionReported,
+						DeliveryID:  absentRow + "/delivery/1",
+						Packet:      &delegatestore.TerminalPacket{Kind: delegatestore.PacketReported, Message: json.RawMessage(`"done"`)},
+					},
+				})
+		},
+		"transcript lost after the child was saved": func(t *testing.T, stateDir string) {
+			savePastActivityMeta(t, stateDir, absentID, "saved")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			stateDir := seed(t)
+			ran(t, stateDir)
+			got := load(t, stateDir)
+			want := map[string]bool{absentRow: false, siblingRow: true}
+			if !maps.Equal(got, want) {
+				t.Fatalf("needs attention by delegate = %v, want %v", got, want)
+			}
+			status, _, err := LoadSessionDelegateStatus(t.Context(), stateDir, rootID, schema.SessionMeta{ID: rootID})
+			if err != nil {
+				t.Fatalf("load delegate status: %v", err)
+			}
+			for _, row := range status {
+				if lost := row.DelegateID == absentRow; lost != (len(row.Diagnostics) > 0) {
+					t.Errorf("diagnostics of %s = %q, want some for the lost transcript alone", row.DelegateID, row.Diagnostics)
+				}
+			}
+		})
+	}
+
+	t.Run("damaged header before records", func(t *testing.T) {
+		t.Parallel()
+		stateDir := seed(t)
+		records, err := os.ReadFile(transcriptPath(stateDir, siblingID))
+		if err != nil {
+			t.Fatalf("read sibling transcript: %v", err)
+		}
+		_, entries, _ := strings.Cut(string(records), "\n")
+		if entries == "" {
+			t.Fatal("the sibling transcript holds no record behind its header")
+		}
+		damaged := `{"kind":"header","format_vers` + "\n" + entries
+		if err := os.WriteFile(transcriptPath(stateDir, absentID), []byte(damaged), 0o600); err != nil {
+			t.Fatalf("damage child transcript: %v", err)
+		}
+		if _, _, err := LoadSessionDelegateStatus(t.Context(), stateDir, rootID, schema.SessionMeta{ID: rootID}); err == nil {
+			t.Fatal("a damaged transcript that holds records read as no attention owed")
+		}
+	})
+
+	t.Run("journal still queues attention", func(t *testing.T) {
+		t.Parallel()
+		stateDir := seed(t)
+		appendPastDelegateEvents(t, stateDir, rootID, attentionQueuedEvent(absentRow, attentionID, true))
+		if got := load(t, stateDir); !got[absentRow] {
+			t.Fatalf("needs attention by delegate = %v, want the queued row raised", got)
+		}
+	})
+
+	t.Run("unreadable transcript", func(t *testing.T) {
+		t.Parallel()
+		stateDir := seed(t)
+		if err := os.Mkdir(transcriptPath(stateDir, absentID), 0o755); err != nil {
+			t.Fatalf("block child transcript: %v", err)
+		}
+		if _, _, err := LoadSessionDelegateStatus(t.Context(), stateDir, rootID, schema.SessionMeta{ID: rootID}); err == nil {
+			t.Fatal("an unreadable transcript read as no attention owed")
+		}
+	})
+}
+
+// The historical status must read pending attention from the journal, not from
+// the child transcript alone: a child delegate's transcript keeps a report's
+// rendered message after the journal resolved it, so the transcript read would
+// report a settled report as owed forever. A row the journal never carried is
+// still a pre-upgrade row and still reads owed.
+func TestLoadHistoricalStableActivityWithAttention_JournalResolutionWinsOverTranscript(t *testing.T) {
+	t.Parallel()
+	const (
+		rootID      = "attnresolvedroot"
+		childID     = "childattnresolved"
+		delegateID  = "dlg_attnresolved"
+		presentedID = "delegate:presented"
+		legacyID    = "delegate:legacy-pending"
+	)
+	run := func(t *testing.T, attentionID string, journal []delegatestore.Event) map[string]delegateSnapshot {
+		t.Helper()
+		stateDir := t.TempDir()
+		writePastDelegates(t, stateDir, rootID, pastStableDescriptor(rootID, childID, "task"))
+		appendDelegateAttentionTurn(t, transcriptPath(stateDir, childID), childID, attentionID)
+		appendPastDelegateEvents(t, stateDir, rootID, journal...)
+		rows, _, err := loadHistoricalStableActivityWithAttention(context.Background(), stateDir, rootID, rootID)
+		if err != nil {
+			t.Fatalf("load historical activity: %v", err)
+		}
+		return rows
+	}
+	attentionEvent := func(kind delegatestore.EventKind) delegatestore.Event {
+		event := delegatestore.Event{Kind: kind, TS: time.Unix(10, 0).UTC(), DelegateID: delegateID}
+		switch kind {
+		case delegatestore.EventDelegateAttentionQueued:
+			event.AttentionQueued = &delegatestore.AttentionQueued{AttentionID: presentedID, Committed: true}
+		case delegatestore.EventDelegateAttentionResolved:
+			event.AttentionResolved = &delegatestore.AttentionResolved{AttentionID: presentedID}
+		}
+		return event
+	}
+
+	t.Run("journal resolved", func(t *testing.T) {
+		t.Parallel()
+		rows := run(t, presentedID, []delegatestore.Event{
+			attentionEvent(delegatestore.EventDelegateAttentionQueued),
+			attentionEvent(delegatestore.EventDelegateAttentionResolved),
+		})
+		row, ok := rows[delegateID]
+		if !ok {
+			t.Fatalf("delegate row missing from %v", rows)
+		}
+		if row.needsAttention {
+			t.Fatal("a journal-resolved report still read as owed attention")
+		}
+	})
+
+	t.Run("legacy unjournaled", func(t *testing.T) {
+		t.Parallel()
+		rows := run(t, legacyID, nil)
+		row, ok := rows[delegateID]
+		if !ok {
+			t.Fatalf("delegate row missing from %v", rows)
+		}
+		if !row.needsAttention {
+			t.Fatal("a genuinely unjournaled transcript row read as quiet")
+		}
+	})
 }

@@ -1,15 +1,27 @@
 package memoryview
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/filetool"
+	"primeradiant.com/evener/agent/internal/frontmatter"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/memorypages"
 	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
@@ -345,5 +357,617 @@ func TestRestoreSeedsObservedScopes(t *testing.T) {
 	text, _, _ := project(v, Projection{Scope: "personal", Status: "missing"})
 	if got := section(t, text); got.Kind != apptranscript.MemoryContextIndex || got.Index.State != "missing" {
 		t.Fatalf("observed scope's missing state was not announced: %+v", got)
+	}
+}
+
+type fakeHost struct {
+	root        string
+	projectID   string
+	sessionID   string
+	disabled    bool
+	saveEnabled bool
+	withSkill   bool
+	closing     bool
+	realBudget  bool
+	now         time.Time
+	beforeIO    func(scope, op string) error
+	appended    []llm.Message
+
+	mu   sync.Mutex
+	read map[string]bool
+}
+
+func newFakeHost(t *testing.T, projectID string) *fakeHost {
+	t.Helper()
+	return &fakeHost{
+		root:        t.TempDir(),
+		projectID:   projectID,
+		sessionID:   "test-session",
+		saveEnabled: true,
+		withSkill:   true,
+		now:         time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC),
+		read:        map[string]bool{},
+	}
+}
+
+type fixedNowClock struct {
+	clock.Clock
+	now time.Time
+}
+
+func (c fixedNowClock) Now() time.Time { return c.now }
+
+func (h *fakeHost) deps() Deps {
+	return Deps{
+		Disabled:   h.disabled || h.root == "",
+		StateRoot:  h.root,
+		ProjectID:  h.projectID,
+		SessionID:  h.sessionID,
+		Clock:      fixedNowClock{Clock: clock.Real(), now: h.now},
+		RealBudget: h.realBudget,
+		BeforeIO:   h.beforeIO,
+	}
+}
+func (h *fakeHost) ContextEnabled() bool                { return !h.disabled && h.root != "" }
+func (h *fakeHost) SaveInstructionsEnabled() bool       { return h.saveEnabled }
+func (h *fakeHost) GardeningSkillAvailable() bool       { return h.withSkill }
+func (h *fakeHost) ProviderToolName(n string) string    { return n }
+func (h *fakeHost) IsClosing() bool                     { return h.closing }
+func (h *fakeHost) AppendMemoryContext(msg llm.Message) { h.appended = append(h.appended, msg) }
+func (h *fakeHost) ownStamps() string {
+	return "updated: " + h.now.UTC().Format(time.DateOnly) + "\n" + frontmatter.YAMLField("by", h.sessionID)
+}
+func (h *fakeHost) wasRead(path string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.read[filepath.Clean(path)]
+}
+func (h *fakeHost) FileToolTracker(_ *execenv.LocalExecutionEnvironment) filetool.Tracker {
+	return filetool.Tracker{
+		TrackRead: func(path string) {
+			h.mu.Lock()
+			h.read[filepath.Clean(path)] = true
+			h.mu.Unlock()
+		},
+		TrackChange: func(string, bool) {},
+		ReadBeforeWriteWarning: func(path string) string {
+			if h.wasRead(path) {
+				return ""
+			}
+			return "WARNING: file was not read first\n"
+		},
+	}
+}
+
+func testSeedFile(t *testing.T, dir, rel, content string) string {
+	t.Helper()
+	path := filepath.Join(dir, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func newToolRegistry(t *testing.T, r *Runtime, h *fakeHost) *tool.Registry {
+	t.Helper()
+	reg := tool.NewRegistry()
+	if err := RegisterTools(reg, r, h, h.deps()); err != nil {
+		t.Fatal(err)
+	}
+	return reg
+}
+
+func execRegistered(t *testing.T, reg *tool.Registry, name string, args map[string]any) (string, error) {
+	t.Helper()
+	rt := reg.Get(name)
+	if rt == nil {
+		t.Fatalf("tool %s not registered", name)
+	}
+	out, err := rt.Exec(context.Background(), nil, args)
+	if tr, ok := out.(tool.TextResult); ok {
+		return tr.Output, err
+	}
+	return fmt.Sprint(out), err
+}
+
+func TestScopeRelativeTextAndErrors(t *testing.T) {
+	t.Parallel()
+	root := filepath.Join(string(filepath.Separator)+"state", "memory")
+	sep := string(filepath.Separator)
+	for in, want := range map[string]string{
+		"wrote 3 bytes to " + root + sep + "dir" + sep + "a.md": "wrote 3 bytes to dir" + sep + "a.md",
+		"is outside working directory \"" + root + "\"":         "is outside working directory \".\"",
+		"scope " + root: "scope .",
+		root + sep + "a.md and " + root + sep + "b.md":              "a.md and b.md",
+		root + "-2" + sep + "a.md":                                  root + "-2" + sep + "a.md",
+		root + "s":                                                  root + "s",
+		"x" + root + sep + "page.md":                                "x" + root + sep + "page.md",
+		"open " + root + "~archive" + sep + "note.md: no such file": "open " + root + "~archive" + sep + "note.md: no such file",
+		root + "+x":                            root + "+x",
+		root + ",x":                            root + ",x",
+		"open " + root + ": permission denied": "open .: permission denied",
+		root + sep + ":page.md":                ":page.md",
+		"wrote to " + root + sep + " page.md":  "wrote to  page.md",
+		"removed " + root + sep:                "removed .",
+		"(" + root + sep + "a.md)":             "(a.md)",
+		"no host path here":                    "no host path here",
+	} {
+		if got := ScopeRelativeText(root, in); got != want {
+			t.Errorf("ScopeRelativeText(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	h := newFakeHost(t, "fixture-project")
+	projRoot := filepath.Join(h.root, "projects", "fixture-project", "memory")
+	cause := errors.New("opaque cause")
+	exec := ScopeRelativeErrors(h.deps(), func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+		return "rg: " + filepath.Join(projRoot, "missing") + ": No such file", fmt.Errorf("searching %q: %w", projRoot, cause)
+	})
+	out, err := exec(context.Background(), nil, map[string]any{"scope": "project"})
+	if out != "rg: missing: No such file" || err == nil || err.Error() != `searching ".": opaque cause` || !errors.Is(err, cause) {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+}
+
+func TestPageSizeNoteRoundsUp(t *testing.T) {
+	t.Parallel()
+	for size, want := range map[int]string{PageSizeLimit + 1: "(5 KB)", 5 * 1024: "(5 KB)", 5*1024 + 1: "(6 KB)"} {
+		for _, withSkill := range []bool{true, false} {
+			note := PageSizeNote(size, withSkill)
+			if !strings.Contains(note, want) {
+				t.Errorf("PageSizeNote(%d, %t) = %q, want %s", size, withSkill, note, want)
+			}
+			if strings.Contains(note, "gardening-memory") != withSkill {
+				t.Errorf("PageSizeNote(%d, %t) skill link mismatch: %q", size, withSkill, note)
+			}
+		}
+	}
+}
+
+func TestWriteAndStampPages(t *testing.T) {
+	t.Parallel()
+	h := newFakeHost(t, "fixture-project")
+	var r Runtime
+	t.Cleanup(r.Close)
+	reg := newToolRegistry(t, &r, h)
+	scope := r.ScopeRoot(h.deps(), "personal")
+
+	// Write from fields, stamp, index line, replace.
+	out, err := execRegistered(t, reg, "memory_write", map[string]any{"scope": "personal", "file_path": "cents.md", "when": "When code handles money", "content": "# Money is integer cents\n\nMoney is integer cents.\n"})
+	if err != nil || strings.Contains(out, "\n\n") {
+		t.Fatalf("write: out=%q err=%v", out, err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(scope, "cents.md"))
+	want := "---\nwhen: When code handles money\n" + h.ownStamps() + "---\n\n# Money is integer cents\n\nMoney is integer cents.\n"
+	if string(raw) != want {
+		t.Fatalf("got %q\nwant %q", raw, want)
+	}
+	if page := memorypages.ParsePage("cents.md", raw, time.Time{}); !strings.HasPrefix(memorypages.IndexLine(page), "- [cents.md](cents.md) — When code handles money (updated ") || strings.Contains(page.Description, memorypages.NoDescription) {
+		t.Fatalf("unexpected page parse: %+v", page)
+	}
+	// Replace existing page.
+	if _, err := execRegistered(t, reg, "memory_write", map[string]any{"scope": "personal", "file_path": "cents.md", "when": "When w", "content": "# New\n"}); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := os.ReadFile(filepath.Join(scope, "cents.md")); string(raw) != "---\nwhen: When w\n"+h.ownStamps()+"---\n\n# New\n" {
+		t.Fatalf("replace got %q", raw)
+	}
+	// Refused field inputs leave no file.
+	if props := tool.DefMemoryWrite().Parameters["properties"].(map[string]any); len(props) != 4 {
+		t.Fatalf("DefMemoryWrite properties = %v, want 4 fields", props)
+	}
+	if req := tool.DefMemoryWrite().Parameters["required"].([]string); len(req) != 4 {
+		t.Fatalf("DefMemoryWrite required = %v, want 4 fields", req)
+	}
+	for _, args := range []map[string]any{
+		{"when": "w", "content": "---\ndescription: d\n---\n"},
+		{"when": " ", "content": "# T\nfact\n"},
+	} {
+		args["scope"], args["file_path"] = "personal", "refused.md"
+		if _, err := execRegistered(t, reg, "memory_write", args); err == nil {
+			t.Fatalf("%v accepted", args)
+		}
+		if _, err := os.Stat(filepath.Join(scope, "refused.md")); !os.IsNotExist(err) {
+			t.Fatalf("refused write left file: %v", err)
+		}
+	}
+	// Non-Markdown and dot paths pass through unstamped.
+	for _, rel := range []string{"notes.txt", ".drafts/x.md"} {
+		if _, err := execRegistered(t, reg, "memory_write", map[string]any{"scope": "personal", "file_path": rel, "when": "w", "content": "plain"}); err != nil {
+			t.Fatal(err)
+		}
+		if raw, _ := os.ReadFile(filepath.Join(scope, filepath.FromSlash(rel))); string(raw) != "---\nwhen: w\n---\n\nplain" {
+			t.Fatalf("%s stamped: %q", rel, raw)
+		}
+	}
+	// Failed edit stamps nothing.
+	before, _ := os.ReadFile(filepath.Join(scope, "cents.md"))
+	if _, err := execRegistered(t, reg, "memory_edit", map[string]any{"scope": "personal", "file_path": "cents.md", "edits": []any{map[string]any{"old_string": "absent", "new_string": "y"}}}); err == nil {
+		t.Fatal("edit of absent string succeeded")
+	}
+	if after, _ := os.ReadFile(filepath.Join(scope, "cents.md")); !bytes.Equal(after, before) {
+		t.Fatalf("failed edit changed page: %q", after)
+	}
+}
+
+func TestIndexAndControlCharPathsRefused(t *testing.T) {
+	t.Parallel()
+	h := newFakeHost(t, "")
+	var r Runtime
+	t.Cleanup(r.Close)
+	reg := newToolRegistry(t, &r, h)
+	scope := r.ScopeRoot(h.deps(), "personal")
+
+	for _, name := range []string{"MEMORY.md", "./MEMORY.md", "memory.md"} {
+		for toolName, args := range map[string]map[string]any{
+			"memory_write":  {"scope": "personal", "file_path": name, "when": "w", "content": "x"},
+			"memory_edit":   {"scope": "personal", "file_path": name, "edits": []any{map[string]any{"old_string": "x", "new_string": "y"}}},
+			"memory_delete": {"scope": "personal", "file_path": name},
+		} {
+			if _, err := execRegistered(t, reg, toolName, args); !errors.Is(err, ErrIndexGenerated) {
+				t.Fatalf("%s %s: err=%v, want ErrIndexGenerated", toolName, name, err)
+			}
+		}
+	}
+	if _, err := execRegistered(t, reg, "memory_write", map[string]any{"scope": "personal", "file_path": "sub/MEMORY.md", "when": "w", "content": "# Nested\n"}); err != nil {
+		t.Fatalf("sub/MEMORY.md refused: %v", err)
+	}
+
+	for name, searched := range map[string]string{
+		"bad\nname.md": `"bad\nname.md"`,
+		"dir\r/x.md":   `"dir\r/x.md"`,
+		"bell\a.txt":   `"bell\u0007.txt"`,
+		"del\x7f.md":   `"del\u007f.md"`,
+	} {
+		path := testSeedFile(t, scope, name, "x")
+		for toolName, args := range map[string]map[string]any{
+			"memory_write": {"scope": "personal", "file_path": name, "when": "w", "content": "y"},
+			"memory_edit":  {"scope": "personal", "file_path": name, "edits": []any{map[string]any{"old_string": "x", "new_string": "y"}}},
+		} {
+			if _, err := execRegistered(t, reg, toolName, args); !errors.Is(err, ErrPathControlCharacter) {
+				t.Fatalf("%s %q: err=%v, want ErrPathControlCharacter", toolName, name, err)
+			}
+		}
+		if raw, err := os.ReadFile(path); err != nil || string(raw) != "x" {
+			t.Fatalf("%q changed: %q %v", name, raw, err)
+		}
+		for mode, want := range map[string]string{"files_with_matches": searched, "content": searched + ":1:x", "count": searched + ":1"} {
+			if out, err := execRegistered(t, reg, "memory_search", map[string]any{"scope": "personal", "pattern": "^x$", "output_mode": mode}); err != nil || out != want {
+				t.Fatalf("search %s for %q: out=%q err=%v want=%q", mode, name, out, err, want)
+			}
+		}
+		if _, err := execRegistered(t, reg, "memory_delete", map[string]any{"scope": "personal", "file_path": name}); err != nil {
+			t.Fatalf("delete %q: %v", name, err)
+		}
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatalf("%q still present: %v", name, err)
+		}
+	}
+	if _, err := execRegistered(t, reg, "memory_write", map[string]any{"scope": "personal", "file_path": "tab\there.md", "when": "w", "content": "# Tabbed\n"}); err != nil {
+		t.Fatalf("tab refused: %v", err)
+	}
+}
+
+func TestEditFrontmatterNotesAndRepair(t *testing.T) {
+	t.Parallel()
+	h := newFakeHost(t, "")
+	var r Runtime
+	t.Cleanup(r.Close)
+	reg := newToolRegistry(t, &r, h)
+	scope := r.ScopeRoot(h.deps(), "personal")
+
+	t.Run("missing-when-notes", func(t *testing.T) {
+		testSeedFile(t, scope, "described.md", "---\ndescription: has one\n---\n# Described\nold\n")
+		testSeedFile(t, scope, "bare.md", "# Bare\nold\n")
+		testSeedFile(t, scope, "when.md", "---\nwhen: Writing a commit message\n---\n# When\nold\n")
+		for name, wantNote := range map[string]bool{"described.md": true, "bare.md": true, "when.md": false} {
+			out, err := execRegistered(t, reg, "memory_edit", map[string]any{"scope": "personal", "file_path": name, "edits": []any{map[string]any{"old_string": "old", "new_string": "new"}}})
+			if err != nil || strings.HasSuffix(out, MissingWhenNote) != wantNote {
+				t.Fatalf("%s: out=%q err=%v wantNote=%t", name, out, err, wantNote)
+			}
+		}
+		// Removing when: via edit triggers the missing-when note.
+		out, err := execRegistered(t, reg, "memory_edit", map[string]any{"scope": "personal", "file_path": "when.md", "edits": []any{map[string]any{"old_string": "when: Writing a commit message\n", "new_string": ""}}})
+		if err != nil || !strings.HasSuffix(out, MissingWhenNote) {
+			t.Fatalf("removed when: out=%q err=%v", out, err)
+		}
+	})
+
+	t.Run("unreadable-frontmatter-note", func(t *testing.T) {
+		for name, block := range map[string]string{
+			"flow.md":      "description: Fix: use cents\ntags: [money\n",
+			"other-key.md": "description: Fix: use cents\nsummary: Fix: use cents\n",
+			"indented.md":  "description: Fix: use cents\n  continued: here\n",
+		} {
+			testSeedFile(t, scope, name, "---\n"+block+"---\n# Cents\nold\n")
+			out, err := execRegistered(t, reg, "memory_edit", map[string]any{"scope": "personal", "file_path": name, "edits": []any{map[string]any{"old_string": "old", "new_string": "new"}}})
+			if err != nil || !strings.HasSuffix(out, UnreadableFrontmatterNote) {
+				t.Fatalf("%s: out=%q err=%v", name, out, err)
+			}
+			if raw, _ := os.ReadFile(filepath.Join(scope, name)); string(raw) != "---\n"+block+h.ownStamps()+"---\n# Cents\nnew\n" {
+				t.Fatalf("%s: frontmatter changed: %q", name, raw)
+			}
+		}
+	})
+
+	t.Run("repairs-unquoted-colons", func(t *testing.T) {
+		for name, tc := range map[string]struct{ block, want string }{
+			"inner-colon.md": {"description: like `shop: add Count`\nwhen: w\n", "description: 'like `shop: add Count`'\nwhen: w\n"},
+			"trailing.md":    {"description: Fix:\nwhen: w\n", "description: 'Fix:'\nwhen: w\n"},
+			"colon-tab.md":   {"description: a:\tb\nwhen: w\n", "description: \"a:\\tb\"\nwhen: w\n"},
+			"spaced-key.md":  {"description : a: b\nwhen: w\n", "description: 'a: b'\nwhen: w\n"},
+			"quoted-key.md":  {"description: d\n\"evidence\": a: b\nwhen: w\n", "description: d\nevidence: 'a: b'\nwhen: w\n"},
+			"indicator.md":   {"description: d\nevidence: `a.go`: line 3\nwhen: w\n", "description: d\nevidence: '`a.go`: line 3'\nwhen: w\n"},
+			"both.md": {
+				"description: Fix: use cents\ntags: [money]\nevidence: file: price.go\nwhen: w\n",
+				"description: 'Fix: use cents'\ntags: [money]\nevidence: 'file: price.go'\nwhen: w\n",
+			},
+			"when.md":        {"description: d\nwhen: Running `make: test`\n", "description: d\nwhen: 'Running `make: test`'\n"},
+			"quoted-kept.md": {"evidence: \"file: a.go\"\ndescription: a: b\nwhen: w\n", "evidence: \"file: a.go\"\ndescription: 'a: b'\nwhen: w\n"},
+		} {
+			testSeedFile(t, scope, name, "---\n"+tc.block+"---\n# Page\nold\n")
+			out, err := execRegistered(t, reg, "memory_edit", map[string]any{"scope": "personal", "file_path": name, "edits": []any{map[string]any{"old_string": "old", "new_string": "new"}}})
+			if err != nil || strings.Contains(out, "\n\n") {
+				t.Fatalf("%s: out=%q err=%v", name, out, err)
+			}
+			if raw, _ := os.ReadFile(filepath.Join(scope, name)); string(raw) != "---\n"+tc.want+h.ownStamps()+"---\n# Page\nnew\n" {
+				t.Fatalf("%s: got %q", name, raw)
+			}
+		}
+	})
+
+	t.Run("unextendable-and-crlf", func(t *testing.T) {
+		for name, body := range map[string]string{
+			"flow-closed.md": "---\n{description: Flow page, when: w}\n---\n# Flow\n",
+			"ended.md":       "---\ndescription: Ended page\nwhen: w\n...\n---\n# Ended\n",
+		} {
+			testSeedFile(t, scope, name, body)
+			out, err := execRegistered(t, reg, "memory_edit", map[string]any{"scope": "personal", "file_path": name, "edits": []any{map[string]any{"old_string": "#", "new_string": "##"}}})
+			if err != nil || strings.Contains(out, "\n\n") {
+				t.Fatalf("%s: out=%q err=%v", name, out, err)
+			}
+			if raw, err := os.ReadFile(filepath.Join(scope, name)); err != nil || string(raw) != strings.Replace(body, "#", "##", 1) {
+				t.Fatalf("%s: got %q %v", name, raw, err)
+			}
+		}
+		testSeedFile(t, scope, "crlf.md", "---\r\ndescription: Rule 7: whole numbers\r\n---\r\n# Rule\r\nold body\r\n")
+		out, err := execRegistered(t, reg, "memory_edit", map[string]any{"scope": "personal", "file_path": "crlf.md", "edits": []any{map[string]any{"old_string": "old body", "new_string": "new body"}}})
+		if err != nil || strings.Contains(out, "no description") || strings.Contains(out, "not valid YAML") {
+			t.Fatalf("crlf: out=%q err=%v", out, err)
+		}
+		want := "---\ndescription: 'Rule 7: whole numbers'\n" + h.ownStamps() + "---\n# Rule\nnew body\n"
+		if raw, _ := os.ReadFile(filepath.Join(scope, "crlf.md")); string(raw) != want {
+			t.Fatalf("crlf got %q\nwant %q", raw, want)
+		}
+	})
+}
+
+func TestReadRendersIndexAndLongPageNote(t *testing.T) {
+	t.Parallel()
+	h := newFakeHost(t, "")
+	var r Runtime
+	t.Cleanup(r.Close)
+	reg := newToolRegistry(t, &r, h)
+	scope := r.ScopeRoot(h.deps(), "personal")
+
+	if out, err := execRegistered(t, reg, "memory_read", map[string]any{"scope": "personal", "file_path": "MEMORY.md"}); err != nil || out != "This scope has no pages yet." {
+		t.Fatalf("empty index: out=%q err=%v", out, err)
+	}
+	for i := range 300 {
+		testSeedFile(t, scope, "p/"+string(rune('a'+i%26))+strings.Repeat("x", i/26)+".md", "---\ndescription: opaque page\ntags: [t]\nupdated: 2026-10-01\n---\n")
+	}
+	out, err := execRegistered(t, reg, "memory_read", map[string]any{"scope": "personal", "file_path": "MEMORY.md"})
+	if err != nil || !strings.HasPrefix(out, "1\tTags: t (300)\n") || strings.Count(out, "\n") != 301 {
+		t.Fatalf("full index: %d lines err=%v", strings.Count(out, "\n"), err)
+	}
+	sliced, err := execRegistered(t, reg, "memory_read", map[string]any{"scope": "personal", "file_path": "MEMORY.md", "offset": float64(1), "limit": float64(40)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, footer, ok := strings.Cut(sliced, "\n\n")
+	if !ok || strings.Count(body, "\n") != 39 || !strings.Contains(footer, "offset=41") || !strings.Contains(footer, "301") {
+		t.Fatalf("sliced footer mismatch: %q", sliced)
+	}
+	paged, err := execRegistered(t, reg, "memory_read", map[string]any{"scope": "personal", "file_path": "MEMORY.md", "offset": float64(300), "limit": float64(5)})
+	if err != nil || !strings.HasPrefix(paged, "300\t- [") || strings.Count(paged, "\n") != 2 {
+		t.Fatalf("paged: out=%q err=%v", paged, err)
+	}
+	for _, huge := range []map[string]any{
+		{"scope": "personal", "file_path": "MEMORY.md", "offset": float64(10), "limit": float64((1 << 63) - 1024)},
+		{"scope": "personal", "file_path": "MEMORY.md", "offset": float64(3 << 61), "limit": float64(3 << 61)},
+	} {
+		got, err := execRegistered(t, reg, "memory_read", huge)
+		if err != nil || strings.Contains(got, "offset=-") || strings.Contains(got, "MEMORY.md") {
+			t.Fatalf("huge bounds %v: out=%q err=%v", huge, got, err)
+		}
+	}
+	long := strings.Repeat("opaque-long-page-line\n", 230)
+	testSeedFile(t, scope, "long.md", long)
+	testSeedFile(t, scope, "short.md", "short\n")
+	for _, withSkill := range []bool{true, false} {
+		h.withSkill = withSkill
+		out, err := execRegistered(t, reg, "memory_read", map[string]any{"scope": "personal", "file_path": "long.md"})
+		if err != nil || !strings.HasSuffix(out, PageSizeNote(len(long), withSkill)) {
+			t.Fatalf("withSkill=%t missing size note: err=%v", withSkill, err)
+		}
+		shortOut, err := execRegistered(t, reg, "memory_read", map[string]any{"scope": "personal", "file_path": "short.md"})
+		if err != nil || strings.HasSuffix(shortOut, PageSizeNote(len("short\n"), withSkill)) {
+			t.Fatalf("short page unexpectedly got size note: out=%q err=%v", shortOut, err)
+		}
+	}
+}
+
+func TestDeleteSemantics(t *testing.T) {
+	t.Parallel()
+	for _, scope := range Scopes {
+		t.Run(scope, func(t *testing.T) {
+			t.Parallel()
+			h := newFakeHost(t, "fixture-project")
+			var r Runtime
+			t.Cleanup(r.Close)
+			reg := newToolRegistry(t, &r, h)
+			dir := r.ScopeRoot(h.deps(), scope)
+
+			// Idempotent on missing leaf and missing parent.
+			for _, rel := range []string{"page", "absent-parent/page"} {
+				if _, err := execRegistered(t, reg, "memory_delete", map[string]any{"scope": scope, "file_path": rel}); err != nil {
+					t.Fatalf("delete missing %s: %v", rel, err)
+				}
+			}
+			// Prunes emptied parent dirs while preserving non-empty and dotfile dirs.
+			for _, rel := range []string{"lone/nested/page.md", "kept/sub/page.md", "kept/other.md", "hidden/sub/page.md", "hidden/.keep", "top.md"} {
+				testSeedFile(t, dir, rel, "opaque")
+			}
+			for _, rel := range []string{"lone/nested/page.md", "kept/sub/page.md", "hidden/sub/page.md", "top.md"} {
+				if _, err := execRegistered(t, reg, "memory_delete", map[string]any{"scope": scope, "file_path": rel}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, rel := range []string{"lone", "kept/sub", "hidden/sub"} {
+				if _, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(rel))); !os.IsNotExist(err) {
+					t.Fatalf("empty dir %s remains: %v", rel, err)
+				}
+			}
+			if err := os.Mkdir(filepath.Join(dir, "empty"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := execRegistered(t, reg, "memory_delete", map[string]any{"scope": scope, "file_path": "empty/missing.md"}); err != nil {
+				t.Fatal(err)
+			}
+			for _, rel := range []string{".", "kept/other.md", "hidden/.keep", "empty"} {
+				if _, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(rel))); err != nil {
+					t.Fatalf("%s removed: %v", rel, err)
+				}
+			}
+			// Delete does not read an unreadable file or mark it read.
+			unreadable := testSeedFile(t, dir, "unreadable", "opaque")
+			if err := os.Chmod(unreadable, 0o000); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := execRegistered(t, reg, "memory_delete", map[string]any{"scope": scope, "file_path": "unreadable"}); err != nil {
+				t.Fatal(err)
+			}
+			if h.wasRead(unreadable) {
+				t.Fatal("delete tracked unreadable file as read")
+			}
+			if _, err := os.Lstat(unreadable); !os.IsNotExist(err) {
+				t.Fatalf("unreadable file remains: %v", err)
+			}
+		})
+	}
+}
+
+func TestSearchSkipsLegacyIndexAndFormatsPaths(t *testing.T) {
+	t.Parallel()
+	h := newFakeHost(t, "fixture-project")
+	h.saveEnabled = false
+	var r Runtime
+	t.Cleanup(r.Close)
+	reg := newToolRegistry(t, &r, h)
+	scope := r.ScopeRoot(h.deps(), "personal")
+
+	for name, body := range map[string]string{
+		"MEMORY.md":            "- [p](p.md) — opaque-needle\n",
+		"MEMORY.md-1-notes.md": "opaque-needle\n",
+		"memory.md-notes.md":   "opaque-needle\n",
+		"p.md":                 "---\ndescription: d\n---\nopaque-needle\n",
+		"sub/MEMORY.md":        "opaque-needle\n",
+	} {
+		testSeedFile(t, scope, name, body)
+	}
+	search := func(extra map[string]any) string {
+		t.Helper()
+		args := map[string]any{"scope": "personal", "pattern": "opaque-needle"}
+		maps.Copy(args, extra)
+		out, err := execRegistered(t, reg, "memory_search", args)
+		if err != nil {
+			t.Fatalf("%v: %v", extra, err)
+		}
+		return out
+	}
+	files := []string{"MEMORY.md-1-notes.md", "memory.md-notes.md", "p.md", filepath.Join("sub", "MEMORY.md")}
+	if got := strings.Split(search(map[string]any{"output_mode": "files_with_matches"}), "\n"); !slices.Equal(got, files) {
+		t.Fatalf("files: got %q, want %q", got, files)
+	}
+	if got := search(map[string]any{"output_mode": "count"}); got != strings.Join(files, ":1\n")+":1" {
+		t.Fatalf("count: %q", got)
+	}
+	if got := search(map[string]any{"output_mode": "content", "context_lines": float64(1)}); strings.Contains(got, "[p](p.md)") {
+		t.Fatalf("content leaked root index: %q", got)
+	}
+	capped := files[0] + "\n\n[results truncated at 1; narrow the path or glob_filter, or raise max_results]"
+	if got := search(map[string]any{"output_mode": "files_with_matches", "max_results": float64(1)}); got != capped {
+		t.Fatalf("capped: got %q, want %q", got, capped)
+	}
+	if got := search(map[string]any{"path": "MEMORY.md"}); got != "" {
+		t.Fatalf("root index search: %q", got)
+	}
+	if got := search(map[string]any{"path": "p.md", "output_mode": "files_with_matches"}); got != "p.md" {
+		t.Fatalf("named page search: %q", got)
+	}
+	for _, bad := range []map[string]any{{"pattern": "["}, {"glob_filter": "{a,b"}} {
+		args := map[string]any{"scope": "personal", "pattern": "opaque-needle", "path": "memory.md"}
+		maps.Copy(args, bad)
+		if _, err := execRegistered(t, reg, "memory_search", args); err == nil {
+			t.Fatalf("%v accepted over root index", bad)
+		}
+	}
+	if err := os.Remove(filepath.Join(scope, "MEMORY.md")); err != nil {
+		t.Fatal(err)
+	}
+	if got := search(map[string]any{"path": "Memory.md"}); got != "" {
+		t.Fatalf("missing root index search: %q", got)
+	}
+
+	// Quoted filename round-trip.
+	quoted := "sub\nquoted/page\n.md"
+	testSeedFile(t, scope, quoted, "opaque-quoted-hit\n")
+	for _, target := range []string{"sub\nquoted", quoted} {
+		out, err := execRegistered(t, reg, "memory_search", map[string]any{"scope": "personal", "path": target, "pattern": "opaque-quoted-hit", "output_mode": "files_with_matches"})
+		var got string
+		if err != nil || json.Unmarshal([]byte(out), &got) != nil || got != quoted {
+			t.Fatalf("quoted search path=%q: out=%q err=%v", target, out, err)
+		}
+		readOut, err := execRegistered(t, reg, "memory_read", map[string]any{"scope": "personal", "file_path": got})
+		if err != nil || !strings.Contains(readOut, "opaque-quoted-hit") {
+			t.Fatalf("read quoted result: out=%q err=%v", readOut, err)
+		}
+	}
+
+	// ReadIsMedia / RegisterTools disabled no-op.
+	if ReadIsMedia("note.md", "plain text") {
+		t.Fatal("plain text classified as media")
+	}
+	h.disabled = true
+	disabledReg := newToolRegistry(t, &r, h)
+	if len(disabledReg.RegisteredNames()) != 0 {
+		t.Fatalf("disabled registered tools: %v", disabledReg.RegisteredNames())
+	}
+}
+
+func TestRuntimeOpenCloseAndAppendGuards(t *testing.T) {
+	t.Parallel()
+	h := newFakeHost(t, "fixture-project")
+	var r Runtime
+	if _, err := r.OpenEnvironment(h, h.deps(), "unknown"); err == nil {
+		t.Fatal("unknown scope opened")
+	}
+	env, err := r.OpenEnvironment(h, h.deps(), "personal")
+	if err != nil || env == nil {
+		t.Fatalf("open personal: env=%v err=%v", env, err)
+	}
+	r.Close()
+	if stats := r.Stats(); stats.Envs != 0 || stats.Roots != 0 {
+		t.Fatalf("stats after Close: %+v", stats)
+	}
+	if _, err := r.OpenEnvironment(h, h.deps(), "personal"); err == nil {
+		t.Fatal("closed runtime reopened scope")
+	}
+	r.AppendContext(h, []ContextSection{func() string { t.Fatal("closed runtime ran section"); return "x" }})
+	if len(h.appended) != 0 {
+		t.Fatalf("closed runtime appended %d messages", len(h.appended))
 	}
 }

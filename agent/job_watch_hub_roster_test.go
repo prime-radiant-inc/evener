@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -1296,4 +1298,766 @@ func TestHubRosterWatchLargeSnapshotKeepsEntries(t *testing.T) {
 	if len(got) != 1 || len([]rune(got[0].TriggerReason)) > watch.TriggerMaxChars || len(rosterFrameEntries(t, got[0].Frame)) != 1 || rosterFrameEntries(t, got[0].Frame)[0].Ref != want.Ref {
 		t.Fatalf("oversized snapshot notification=%+v", got)
 	}
+}
+
+const testRosterSegmentRunes = 57344
+const testRosterDroppedRefs = 64
+
+func rosterJSONFieldForTest[T any](t *testing.T, fields map[string]json.RawMessage, key string) T {
+	t.Helper()
+	var value T
+	if raw, ok := fields[key]; ok {
+		if err := json.Unmarshal(raw, &value); err != nil {
+			t.Fatalf("roster field %s: %v", key, err)
+		}
+	}
+	return value
+}
+
+func rosterSegmentForTest(frame string) string {
+	var out strings.Builder
+	for line := range strings.SplitSeq(frame, "\n") {
+		if strings.HasPrefix(line, "roster_") || strings.HasPrefix(line, "recovery: ") {
+			out.WriteString(line)
+			out.WriteByte('\n')
+		}
+	}
+	return out.String()
+}
+
+func rosterDropForTest(t *testing.T, frame string) (int, []string) {
+	t.Helper()
+	count, err := strconv.Atoi(rosterFrameField(frame, "roster_dropped: "))
+	if err != nil {
+		t.Fatalf("missing structured dropped count: %v", err)
+	}
+	var refs []string
+	if err := json.Unmarshal([]byte(rosterFrameField(frame, "roster_dropped_refs: ")), &refs); err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) > testRosterDroppedRefs || len(refs) > count {
+		t.Fatalf("dropped=%d refs=%d", count, len(refs))
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(rosterFrameField(frame, "roster_recovery: ")), &fields); err != nil {
+		t.Fatal(err)
+	}
+	recovery := struct {
+		PerRef     []string
+		SmallFleet string
+		Unlisted   int
+	}{
+		PerRef:     rosterJSONFieldForTest[[]string](t, fields, "perRef"),
+		SmallFleet: rosterJSONFieldForTest[string](t, fields, "smallFleet"),
+		Unlisted:   rosterJSONFieldForTest[int](t, fields, "unlisted"),
+	}
+	if len(recovery.PerRef) != 2 || recovery.PerRef[0] != "job_status" || recovery.PerRef[1] != "read_transcript" || recovery.SmallFleet != "job_list" || recovery.Unlisted != count-len(refs) {
+		t.Fatalf("recovery ladder=%+v", recovery)
+	}
+	return count, refs
+}
+
+func TestHubRosterSegmentBoundsWholeEntriesAndCoalescing(t *testing.T) {
+	t.Parallel()
+	jm, id := rosterTestWatch(t)
+	makeBatch := func(prefix string) []appwire.RosterEvent {
+		rows := make([]appwire.RosterEvent, 180)
+		for i := range rows {
+			rows[i] = appwire.RosterEvent{Ref: fmt.Sprintf("remote:%s-%03d", prefix, i), ID: fmt.Sprintf("%s-%03d", prefix, i), Title: strings.Repeat("x", 500), Level: "needs_you", Kind: "needs_you"}
+		}
+		return rows
+	}
+	var inputDropped int
+	var previousKept int
+	var previous string
+	for i, prefix := range []string{"a", "b", "c"} {
+		rows := makeBatch(prefix)
+		soloJM, soloID := rosterTestWatch(t)
+		if err := soloJM.onHubRoster(soloID, rosterUpdate(1, i == 0, rows...)); err != nil {
+			t.Fatal(err)
+		}
+		soloEvents := rosterTestEvents(t, soloJM, soloID)
+		soloFrame := soloEvents[0].Frame
+		soloDropped, _ := rosterDropForTest(t, soloFrame)
+		soloKept := len(rosterFrameEntries(t, soloFrame))
+		if err := jm.onHubRoster(id, rosterUpdate(uint64(i+1), i == 0, rows...)); err != nil {
+			t.Fatal(err)
+		}
+		events := rosterTestEvents(t, jm, id)
+		frame := events[len(events)-1].Frame
+		if n := utf8.RuneCountInString(rosterSegmentForTest(frame)); n > testRosterSegmentRunes {
+			t.Fatalf("batch %d segment=%d runes", i, n)
+		}
+		kept := rosterFrameEntries(t, frame)
+		dropped, refs := rosterDropForTest(t, frame)
+		if i == 0 {
+			if dropped != len(rows)-len(kept) || len(refs) != testRosterDroppedRefs {
+				t.Fatalf("first dropped=%d kept=%d refs=%d", dropped, len(kept), len(refs))
+			}
+		} else {
+			// Every batch has disjoint refs. The already-truncated predecessor's
+			// missing entries must remain counted beside this merge's own drops.
+			wantDropped := inputDropped + soloDropped + previousKept + soloKept - len(kept)
+			if dropped != wantDropped {
+				t.Fatalf("merge dropped=%d want=%d", dropped, wantDropped)
+			}
+			if strings.Count(frame, "\nroster_recovery: ") != 1 {
+				t.Fatal("merge did not preserve exactly one recovery field")
+			}
+		}
+		if rosterFrameField(frame, "roster_resync: ") != "" {
+			t.Fatal("truncation recovery falsely became authoritative resync")
+		}
+		if i > 0 && previous != "" {
+			// The journal uses the real pending-send coalescer, not a test merger.
+			found := false
+			for _, row := range kept {
+				if strings.HasPrefix(row.Ref, "remote:a-") {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatal("coalescing discarded the predecessor population")
+			}
+		}
+		inputDropped = dropped
+		previousKept = len(kept)
+		previous = frame
+	}
+}
+
+func TestHubRosterSegmentMeasuresCompositeEncodings(t *testing.T) {
+	t.Parallel()
+	for _, form := range []string{"fresh", "mutation"} {
+		t.Run(form, func(t *testing.T) {
+			root := newMessagingRoot(t, newMessagingAdapter(), nil)
+			jm := root.jobManager
+			jm.enqueue = root.enqueueJobNotification
+			watch, err := jm.configureHubRosterWatch(t.Context(), "local:manager", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := watch.WatchID
+			complete, truncated := false, true
+			ask := appwire.AttentionEntry{Ref: "remote:asking-lane", RosterInstanceID: "instance-token", ID: "thread-token", Title: strings.Repeat("q", 200), Project: "/home/jesse/git/prime-radiant-inc/evener", Level: "needs_you", AskPending: true, AskBootGeneration: "100", AskRevision: 4, CompositeTotal: 11, CalllessCount: 2, AskPageable: true, PublishedAt: 1700000000123, PendingQuestion: &appwire.PendingQuestion{Question: strings.Repeat("q", 200), Options: []string{strings.Repeat("o", 80), strings.Repeat("p", 80)}, Count: 30, Complete: &complete, Truncated: &truncated}}
+			for i := range 11 {
+				turn := fmt.Sprintf("0123456789abcdefghijk%03d", i)
+				if form == "mutation" {
+					turn = fmt.Sprintf("turn_m%d", i)
+				}
+				ask.CompositeList = append(ask.CompositeList, appwire.PendingAskCall{TurnID: turn, CallID: fmt.Sprintf("call_%024d", i)})
+			}
+			ask.PendingQuestion.TurnID, ask.PendingQuestion.CallID = ask.CompositeList[0].TurnID, ask.CompositeList[0].CallID
+			for _, population := range []int{32, 256} {
+				rows := []appwire.RosterEvent{{AttentionEntry: ask, Kind: "needs_you"}}
+				for i := 1; i < population; i++ {
+					rows = append(rows, appwire.RosterEvent{Ref: fmt.Sprintf("local:%022d", i), ID: fmt.Sprintf("%022d", i), RosterInstanceID: fmt.Sprintf("%022d", i), Title: fmt.Sprintf("lane-%d", i), Project: "/home/jesse/git/prime-radiant-inc/evener", Level: "idle", PublishedAt: 1700000000123, Kind: "idle"})
+				}
+				if err := jm.onHubRoster(id, rosterUpdate(uint64(population), population == 32, rows...)); err != nil {
+					t.Fatal(err)
+				}
+				events := rosterTestEvents(t, jm, id)
+				frame := events[len(events)-1].Frame
+				segment := rosterSegmentForTest(frame)
+				body := strings.TrimSuffix(frame, segment)
+				if n := utf8.RuneCountInString(segment); n > testRosterSegmentRunes {
+					t.Fatalf("%d-row segment=%d", population, n)
+				}
+				if n := utf8.RuneCountInString(body); n > 4096 {
+					t.Fatalf("body=%d runes", n)
+				}
+				var rawRows []map[string]json.RawMessage
+				if err := json.Unmarshal([]byte(rosterFrameField(frame, "roster_events: ")), &rawRows); err != nil {
+					t.Fatal(err)
+				}
+				encodedRows := make([]struct {
+					CompositeList    []appwire.PendingAskCall
+					CompositeTotal   int
+					TruncatedList    bool
+					ListReason       string
+					CalllessCount    int
+					RosterInstanceID string
+					ID               string
+				}, len(rawRows))
+				for i, fields := range rawRows {
+					encodedRows[i].CompositeList = rosterJSONFieldForTest[[]appwire.PendingAskCall](t, fields, "compositeList")
+					encodedRows[i].CompositeTotal = rosterJSONFieldForTest[int](t, fields, "compositeTotal")
+					encodedRows[i].TruncatedList = rosterJSONFieldForTest[bool](t, fields, "truncatedList")
+					encodedRows[i].ListReason = rosterJSONFieldForTest[string](t, fields, "listReason")
+					encodedRows[i].CalllessCount = rosterJSONFieldForTest[int](t, fields, "calllessCount")
+					encodedRows[i].RosterInstanceID = rosterJSONFieldForTest[string](t, fields, "rosterInstanceId")
+					encodedRows[i].ID = rosterJSONFieldForTest[string](t, fields, "threadId")
+				}
+				if len(encodedRows) == 0 || len(encodedRows[0].CompositeList) != 10 || encodedRows[0].CompositeTotal != 11 || !encodedRows[0].TruncatedList || encodedRows[0].ListReason != "pageable" || encodedRows[0].CalllessCount != 2 || encodedRows[0].RosterInstanceID != "instance-token" || encodedRows[0].ID != "thread-token" {
+					t.Fatalf("asking payload=%+v", encodedRows)
+				}
+				for i, composite := range encodedRows[0].CompositeList {
+					if composite != ask.CompositeList[i] {
+						t.Fatalf("composite %d=%+v want=%+v", i, composite, ask.CompositeList[i])
+					}
+				}
+				delivered, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+				if len(delivered) != 1 {
+					t.Fatalf("model-visible deliveries=%d", len(delivered))
+				}
+				modelFrame := delivery.FormatJobNotificationBlock(delivered[0].Notification, delivery.NotificationExcerpt{}, delivery.TranscriptReaderAbsent)
+				if rosterSegmentForTest(modelFrame) != segment {
+					t.Fatal("notification formatting changed the bounded roster segment")
+				}
+				t.Logf("%s population=%d body=%d segment=%d fullFrameBytes=%d modelFrameBytes=%d kept=%d", form, population, utf8.RuneCountInString(body), utf8.RuneCountInString(segment), len([]byte(frame)), len([]byte(modelFrame)), len(encodedRows))
+			}
+		})
+	}
+}
+
+func equalRosterEvent(a, b appwire.RosterEvent) bool {
+	return a.Kind == b.Kind && appwire.EqualAttentionEntry(a.AttentionEntry, b.AttentionEntry)
+}
+
+func TestHubRosterWatchCarriesPendingAskSnapshot(t *testing.T) {
+	t.Parallel()
+	jm, id := rosterTestWatch(t)
+	complete, truncated := false, true
+	entry := appwire.AttentionEntry{Ref: "local:worker", ID: "thread-token", RosterInstanceID: "instance-token", Level: "needs_you", AskPending: true,
+		PendingQuestion:   &appwire.PendingQuestion{Question: "q-token", Count: 3, TurnID: "turn-token", CallID: "call-token", Complete: &complete, Truncated: &truncated},
+		AskBootGeneration: "boot-token", AskRevision: 4, CompositeList: []appwire.PendingAskCall{{TurnID: "turn-token", CallID: "call-token"}}, CompositeTotal: 2, CalllessCount: 1, AskPageable: true, PublishedAt: 1700000000123}
+	if err := jm.onHubRoster(id, rosterUpdate(1, true, appwire.RosterEvent{AttentionEntry: entry, Kind: "needs_you"})); err != nil {
+		t.Fatal(err)
+	}
+	sends := rosterTestEvents(t, jm, id)
+	if len(sends) != 1 {
+		t.Fatalf("pending sends=%d", len(sends))
+	}
+	rows := rosterFrameEntries(t, sends[0].Frame)
+	if len(rows) != 1 || !appwire.EqualAttentionEntry(rows[0].AttentionEntry, entry) {
+		t.Fatalf("frame lost ask snapshot: %+v", rows)
+	}
+}
+
+func TestHubRosterLegacyCallListDeclaresUnavailableRemainder(t *testing.T) {
+	t.Parallel()
+	var calls []appwire.PendingAskCall
+	for i := range appwire.MaxPendingAskComposites + 1 {
+		calls = append(calls, appwire.PendingAskCall{TurnID: "turn-legacy", CallID: "call-" + strconv.Itoa(i)})
+	}
+	legacy := map[string]any{"version": 1, "instanceId": "instance-legacy", "revision": uint64(3), "calls": calls}
+	raw, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pending appwire.PendingAskState
+	if err := json.Unmarshal(raw, &pending); err != nil {
+		t.Fatal(err)
+	}
+	if pending.CompositeTotal != 0 || pending.BootGeneration != "" || pending.CallsTruncated || len(pending.Calls) != appwire.MaxPendingAskComposites+1 {
+		t.Fatalf("fixture is not a legacy complete list: %+v", pending)
+	}
+	jm, id := rosterTestWatch(t)
+	entry := appwire.AttentionEntry{
+		Ref: "remote:old-daemon", ID: "thread-legacy", RosterInstanceID: "instance-legacy",
+		Level: "needs_you", AskPending: true, AskRevision: pending.Revision,
+		PendingQuestion: &appwire.PendingQuestion{Question: "question-token", Count: 2 * len(pending.Calls)},
+		CompositeList:   pending.Calls, CompositeTotal: pending.CompositeTotal,
+	}
+	if err := jm.onHubRoster(id, rosterUpdate(1, false, appwire.RosterEvent{AttentionEntry: entry, Kind: "needs_you"})); err != nil {
+		t.Fatal(err)
+	}
+	sends := rosterTestEvents(t, jm, id)
+	if len(sends) != 1 {
+		t.Fatalf("roster sends=%d, want 1", len(sends))
+	}
+	rows := rosterFrameEntries(t, sends[0].Frame)
+	var rawRows []map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(rosterFrameField(sends[0].Frame, "roster_events: ")), &rawRows); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("roster rows=%d, want 1", len(rows))
+	}
+	got := struct {
+		appwire.AttentionEntry
+		TruncatedList bool
+		ListReason    string
+	}{rows[0].AttentionEntry, rosterJSONFieldForTest[bool](t, rawRows[0], "truncatedList"), rosterJSONFieldForTest[string](t, rawRows[0], "listReason")}
+	if !reflect.DeepEqual(got.CompositeList, calls[:appwire.MaxPendingAskComposites]) || got.CompositeTotal != len(calls) || !got.TruncatedList || got.ListReason != "unavailable" || got.AskPageable {
+		t.Errorf("legacy remainder lost: total=%d calls=%d truncated=%v reason=%q pageable=%v", got.CompositeTotal, len(got.CompositeList), got.TruncatedList, got.ListReason, got.AskPageable)
+	}
+	if len(entry.CompositeList) != len(calls) || entry.CompositeTotal != 0 {
+		t.Errorf("frame changed its input: %+v", entry)
+	}
+}
+
+// supersededContext reports cancellation without making Done ready, so the
+// closed replacement subscription below is the only ready select case. A real
+// cancellation readies both, and select may land on either; this pins the
+// branch under test.
+type supersededContext struct {
+	context.Context
+	canceled atomic.Bool
+}
+
+func (c *supersededContext) Err() error {
+	if c.canceled.Load() {
+		return context.Canceled
+	}
+	return c.Context.Err()
+}
+
+// rosterSupersededPeer is the transport a re-registration has already
+// canceled: its rebind Watch reports the cancellation and returns a
+// subscription that closed without an initial snapshot, as watchRoster leaves
+// behind when its context ends.
+type rosterSupersededPeer struct {
+	*managerSetupCancelClient
+	life *supersededContext
+}
+
+func (p *rosterSupersededPeer) Watch(context.Context, appwire.SessionWatchRequest) (<-chan appwire.SessionWatchUpdate, error) {
+	p.life.canceled.Store(true)
+	closed := make(chan appwire.SessionWatchUpdate)
+	close(closed)
+	return closed, nil
+}
+
+// rosterLateBindPeer is the replacement transport a late-starting consumer
+// rebinds against. Its subscription carries the broker's fresh snapshot.
+type rosterLateBindPeer struct {
+	*managerSetupCancelClient
+	updates chan appwire.SessionWatchUpdate
+	watches atomic.Int32
+}
+
+func (p *rosterLateBindPeer) Watch(context.Context, appwire.SessionWatchRequest) (<-chan appwire.SessionWatchUpdate, error) {
+	p.watches.Add(1)
+	return p.updates, nil
+}
+
+// rosterBlockingStatePeer holds the consumer's binding check open so the
+// re-registration handoff can cancel the consumer while that read is in
+// flight.
+type rosterBlockingStatePeer struct {
+	*managerSetupCancelClient
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (p *rosterBlockingStatePeer) State(context.Context) (appwire.ManagerView, error) {
+	close(p.entered)
+	<-p.release
+	return p.view, nil
+}
+
+// rosterFirstBindingPeer answers the consumer's first binding check only after
+// the transport was replaced. Its own subscription must not serve the rebind.
+type rosterFirstBindingPeer struct {
+	*managerSetupCancelClient
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+	watches atomic.Int32
+}
+
+func (p *rosterFirstBindingPeer) State(context.Context) (appwire.ManagerView, error) {
+	p.once.Do(func() {
+		close(p.entered)
+		<-p.release
+	})
+	return p.view, nil
+}
+
+func (p *rosterFirstBindingPeer) Watch(context.Context, appwire.SessionWatchRequest) (<-chan appwire.SessionWatchUpdate, error) {
+	p.watches.Add(1)
+	closed := make(chan appwire.SessionWatchUpdate)
+	close(closed)
+	return closed, nil
+}
+
+// rosterFrameNotification drains exactly one model-visible roster frame.
+func rosterFrameNotification(t *testing.T, root *Session) deliverableJobNotification {
+	t.Helper()
+	var found []deliverableJobNotification
+	delivered, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
+	for _, n := range delivered {
+		if rosterFrameField(n.Notification.WatchSendFrame, "roster_events: ") != "" {
+			found = append(found, n)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("roster frames=%d, want one", len(found))
+	}
+	return found[0]
+}
+
+// newRosterWatchRoot creates a root session with a top-level roster watch on
+// the local manager.
+func newRosterWatchRoot(t *testing.T, configure func(*SessionConfig)) (*Session, *jobManager, string) {
+	t.Helper()
+	root := newMessagingRoot(t, newMessagingAdapter(), configure)
+	jm := root.jobManager
+	jm.enqueue = root.enqueueJobNotification
+	result, err := jm.configureHubRosterWatch(t.Context(), "local:manager", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root, jm, result.WatchID
+}
+
+// rosterDeliveryFixture registers a top-level roster watch that already
+// reported one worker, and leaves exactly one frame pending for the caller to
+// settle before the reconnect.
+func rosterDeliveryFixture(t *testing.T) (*Session, *jobManager, string, appwire.RosterEvent, appwire.RosterEvent) {
+	t.Helper()
+	root, jm, id := newRosterWatchRoot(t, func(cfg *SessionConfig) { cfg.Manager = true })
+	a := rosterEntry("local:a", "idle")
+	b := rosterEntry("local:b", "idle")
+	if err := jm.onHubRoster(id, rosterUpdate(1, true, a)); err != nil {
+		t.Fatal(err)
+	}
+	initial := rosterFrameNotification(t, root)
+	if err := initial.Watch.settle(); err != nil {
+		t.Fatal(err)
+	}
+	return root, jm, id, a, b
+}
+
+func currentHubSignal(s *Session) <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hub.WatchSignal()
+}
+
+type rosterRebindWatch struct {
+	root *Session
+	id   string
+}
+
+func newRosterRebindWatch(t *testing.T) rosterRebindWatch {
+	t.Helper()
+	root, _, id := newRosterWatchRoot(t, nil)
+	return rosterRebindWatch{root: root, id: id}
+}
+
+func (w rosterRebindWatch) deliver(t *testing.T, update appwire.SessionWatchUpdate) deliverableJobNotification {
+	t.Helper()
+	if err := w.root.jobManager.onHubRoster(w.id, update); err != nil {
+		t.Fatal(err)
+	}
+	delivered, _, _ := w.root.filterDeliverableJobNotifications(w.root.drainJobNotifications())
+	if len(delivered) != 1 {
+		t.Fatalf("delivered=%d, want one for roster update %+v", len(delivered), update.Roster)
+	}
+	return delivered[0]
+}
+
+func (w rosterRebindWatch) settleAndReset(t *testing.T, initial deliverableJobNotification) {
+	t.Helper()
+	if err := initial.Watch.settle(); err != nil {
+		t.Fatal(err)
+	}
+	w.root.jobManager.resetHubRosterRevision(w.id)
+}
+
+func (w rosterRebindWatch) retains(want ...appwire.RosterEvent) bool {
+	jm := w.root.jobManager
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	_, cfg, ok := jm.watchConfigByIDLocked(w.id)
+	if !ok || len(cfg.rosterBaseline) != len(want) {
+		return false
+	}
+	for _, entry := range want {
+		if !appwire.EqualAttentionEntry(cfg.rosterBaseline[entry.Ref], entry.AttentionEntry) {
+			return false
+		}
+	}
+	return true
+}
+
+func testHubRosterWatchRebindClearSameRef(t *testing.T, before, after appwire.RosterEvent) {
+	t.Helper()
+	watch := newRosterRebindWatch(t)
+	initial := watch.deliver(t, rosterUpdate(10, true, before))
+	watch.settleAndReset(t, initial)
+	encoded, err := json.Marshal(rosterUpdate(1, true, after))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reconnect appwire.SessionWatchUpdate
+	if err := json.Unmarshal(encoded, &reconnect); err != nil {
+		t.Fatal(err)
+	}
+	frame := watch.deliver(t, reconnect).Notification.WatchSendFrame
+	entries := rosterFrameEntries(t, frame)
+	if len(entries) != 1 || entries[0].Ref != after.Ref || entries[0].Level != "idle" || entries[0].Kind != "new" {
+		t.Errorf("rebind Clear entries=%+v, want only the replacement as new", entries)
+	}
+	if rosterFrameField(frame, "roster_initial: ") != "" {
+		t.Error("ordinary rebind delta carried authoritative initial marker")
+	}
+	if !watch.retains(after) {
+		t.Error("rebind baseline did not retain the replacement session identity")
+	}
+}
+
+func TestHubRosterWatchSettledRebindDeliversDelta(t *testing.T) {
+	t.Parallel()
+	watch := newRosterRebindWatch(t)
+	a, b := rosterEntry("local:a", "new"), rosterEntry("local:b", "new")
+	initial := watch.deliver(t, rosterUpdate(10, true, a, b))
+	watch.settleAndReset(t, initial)
+	b.Level, b.Kind = "error", "error"
+	delivered := watch.deliver(t, rosterUpdate(1, true, a, b))
+	frame := delivery.FormatJobNotificationBlock(delivered.Notification, delivery.NotificationExcerpt{}, delivery.TranscriptReaderAbsent)
+	entries := rosterFrameEntries(t, frame)
+	if len(entries) != 1 || !equalRosterEvent(entries[0], b) {
+		t.Fatalf("rebind entries=%+v, want only changed B=%+v", entries, b)
+	}
+	if !watch.retains(a, b) {
+		t.Fatal("rebind baseline lost unchanged A or changed B")
+	}
+	if rosterFrameField(frame, "roster_initial: ") != "" {
+		t.Fatalf("ordinary rebind delta carried authoritative initial marker: %s", frame)
+	}
+}
+
+func TestHubRosterWatchRebindDiscoversWorkingWorker(t *testing.T) {
+	t.Parallel()
+	watch := newRosterRebindWatch(t)
+	a := appwire.RosterEvent{Ref: "local:a", Level: "working", Kind: "idle"}
+	b := appwire.RosterEvent{Ref: "local:b", Level: "working", Kind: "idle"}
+	initial := watch.deliver(t, rosterUpdate(10, true, a))
+	if entries := rosterFrameEntries(t, initial.Notification.WatchSendFrame); len(entries) != 1 || !equalRosterEvent(entries[0], a) {
+		t.Fatalf("first snapshot changed broker event kind: %+v", entries)
+	}
+	watch.settleAndReset(t, initial)
+	frame := watch.deliver(t, rosterUpdate(1, true, a, b)).Notification.WatchSendFrame
+	entries := rosterFrameEntries(t, frame)
+	if len(entries) != 1 || entries[0].Ref != b.Ref || entries[0].Level != "working" || entries[0].Kind != "new" {
+		t.Errorf("rebind entries=%+v, want only B as new", entries)
+	}
+	if rosterFrameField(frame, "roster_initial: ") != "" {
+		t.Error("ordinary rebind delta carried authoritative initial marker")
+	}
+	if !watch.retains(a, b) {
+		t.Error("rebind baseline lost A or newly discovered B")
+	}
+}
+
+func TestHubRosterWatchRebindClearSameRef(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{"local", "remote"} {
+		t.Run(source, func(t *testing.T) {
+			before := appwire.RosterEvent{Ref: source + ":a", ID: "before-clear", Level: "idle", Kind: "idle"}
+			after := before
+			after.ID = "after-clear"
+			if source == "remote" {
+				before.ID, after.ID = before.Ref, after.Ref
+				before.RosterInstanceID, after.RosterInstanceID = "before-clear", "after-clear"
+			}
+			testHubRosterWatchRebindClearSameRef(t, before, after)
+		})
+	}
+}
+
+// A re-registration cancels the installed roster consumer. If the consumer is
+// waiting on its own rebind snapshot, the canceled subscription must not end
+// the durable watch: the replacement compares its fresh snapshot with the
+// baseline the watch already reported, so only a newly working worker is new
+// instead of the whole roster arriving again as an initial.
+func TestHubRosterWatchSupersededRebindKeepsWatch(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		root, jm, id, a, b := rosterDeliveryFixture(t)
+		base, cancel := context.WithCancel(t.Context())
+		life := &supersededContext{Context: base}
+		peer := &rosterSupersededPeer{
+			managerSetupCancelClient: &managerSetupCancelClient{view: appwire.ManagerView{Ref: "local:manager", InstanceID: "manager-instance", Manager: true}},
+			life:                     life,
+		}
+		root.SetHubClient(peer)
+		updates := make(chan appwire.SessionWatchUpdate)
+		done := make(chan struct{})
+		if !root.installHubWatchSubscription(jm, id, cancel, done) {
+			t.Fatal("roster subscription not installed")
+		}
+		go root.consumeHubWatch(life, id, appwire.SessionWatchRequest{Scope: "top_level"}, "local:manager", "manager-instance", currentHubSignal(root), updates, rosterUpdate(1, true, a), done)
+		// The consumer captured its binding and is waiting on the stream.
+		synctest.Wait()
+		// A replaced transport wakes the suspended consumer, which rebinds on
+		// its own rather than reporting the closed stream as an unexpected end.
+		root.HubBindingChanged()
+		close(updates)
+		// The consumer's rebind subscription is canceled and closed.
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Fatal("superseded consumer did not exit")
+		}
+		jm.mu.Lock()
+		_, cfg, live := jm.watchConfigByIDLocked(id)
+		retained := live && len(cfg.rosterBaseline) == 1 && appwire.EqualAttentionEntry(cfg.rosterBaseline[a.Ref], a.AttentionEntry)
+		jm.mu.Unlock()
+		if !retained {
+			t.Fatal("a superseded consumer ended the durable roster watch")
+		}
+		jm.resetHubRosterRevision(id)
+		if err := jm.onHubRoster(id, rosterUpdate(2, true, a, b)); err != nil {
+			t.Fatal(err)
+		}
+		got := rosterFrameNotification(t, root)
+		entries := rosterFrameEntries(t, got.Notification.WatchSendFrame)
+		if len(entries) != 1 || entries[0].Ref != b.Ref || entries[0].Kind != "new" {
+			t.Fatalf("reconnect roster entries=%+v, want only local:b as new", entries)
+		}
+		if rosterFrameField(got.Notification.WatchSendFrame, "roster_initial: ") != "" {
+			t.Fatalf("reconnect frame is a full initial, not a delta: %s", got.Notification.WatchSendFrame)
+		}
+	})
+}
+
+// A consumer goroutine can start after its transport was replaced. Its old
+// subscription then closes while the current binding is already installed.
+// That is a rebind, not a stream that ended on a healthy connection: ending
+// the watch here discards the roster baseline and re-reports every worker as
+// an initial.
+func TestHubRosterWatchLateConsumerKeepsWatch(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		root, jm, id, a, b := rosterDeliveryFixture(t)
+		base, cancel := context.WithCancel(t.Context())
+		rebound := make(chan appwire.SessionWatchUpdate, 1)
+		rebound <- rosterUpdate(2, true, a, b)
+		peer := &rosterLateBindPeer{
+			managerSetupCancelClient: &managerSetupCancelClient{view: appwire.ManagerView{Ref: "local:manager", InstanceID: "manager-instance", Manager: true}},
+			updates:                  rebound,
+		}
+		// The old subscription belongs to the binding installed now.
+		root.HubBindingChanged()
+		binding := currentHubSignal(root)
+		updates := make(chan appwire.SessionWatchUpdate)
+		close(updates)
+		done := make(chan struct{})
+		if !root.installHubWatchSubscription(jm, id, cancel, done) {
+			t.Fatal("roster subscription not installed")
+		}
+		// The transport is replaced before the consumer goroutine starts.
+		root.SetHubClient(peer)
+		if binding == currentHubSignal(root) {
+			t.Fatal("replacement did not install a new binding signal")
+		}
+		go root.consumeHubWatch(base, id, appwire.SessionWatchRequest{Scope: "top_level"}, "local:manager", "manager-instance", binding, updates, rosterUpdate(1, true, a), done)
+		synctest.Wait()
+		jm.mu.Lock()
+		_, cfg, live := jm.watchConfigByIDLocked(id)
+		retained := live && len(cfg.rosterBaseline) == 2 && appwire.EqualAttentionEntry(cfg.rosterBaseline[b.Ref], b.AttentionEntry)
+		jm.mu.Unlock()
+		if !retained {
+			t.Fatal("a late-starting consumer ended the durable roster watch")
+		}
+		got := rosterFrameNotification(t, root)
+		entries := rosterFrameEntries(t, got.Notification.WatchSendFrame)
+		if len(entries) != 1 || entries[0].Ref != b.Ref || entries[0].Kind != "new" {
+			t.Fatalf("late rebind roster entries=%+v, want only local:b as new", entries)
+		}
+		if rosterFrameField(got.Notification.WatchSendFrame, "roster_initial: ") != "" {
+			t.Fatalf("late rebind frame is a full initial, not a delta: %s", got.Notification.WatchSendFrame)
+		}
+	})
+}
+
+// A re-registration handoff cancels the installed consumer. If the consumer's
+// binding check answers after that cancellation, the consumer must not treat
+// the healthy answer as an ended subscription and delete the durable watch
+// the replacement is about to reuse.
+func TestHubRosterWatchSupersededStateEndKeepsWatch(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		root, jm, id, a, _ := rosterDeliveryFixture(t)
+		base, cancel := context.WithCancel(t.Context())
+		peer := &rosterBlockingStatePeer{
+			managerSetupCancelClient: &managerSetupCancelClient{view: appwire.ManagerView{Ref: "local:manager", InstanceID: "manager-instance", Manager: true}},
+			entered:                  make(chan struct{}),
+			release:                  make(chan struct{}),
+		}
+		root.SetHubClient(peer)
+		updates := make(chan appwire.SessionWatchUpdate)
+		close(updates)
+		done := make(chan struct{})
+		if !root.installHubWatchSubscription(jm, id, cancel, done) {
+			t.Fatal("roster subscription not installed")
+		}
+		go root.consumeHubWatch(base, id, appwire.SessionWatchRequest{Scope: "top_level"}, "local:manager", "manager-instance", currentHubSignal(root), updates, rosterUpdate(1, true, a), done)
+		// The consumer's state read is in flight when the handoff cancels it.
+		<-peer.entered
+		root.cancelHubWatch(id)
+		close(peer.release)
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Fatal("superseded consumer did not exit")
+		}
+		jm.mu.Lock()
+		_, cfg, live := jm.watchConfigByIDLocked(id)
+		retained := live && len(cfg.rosterBaseline) == 1 && appwire.EqualAttentionEntry(cfg.rosterBaseline[a.Ref], a.AttentionEntry)
+		jm.mu.Unlock()
+		if !retained {
+			t.Fatal("a superseded consumer ended the durable roster watch after its state read answered")
+		}
+	})
+}
+
+// A transport reconnect can land while the recovery loop's state check is in
+// flight. The check answers for the new binding while the loop's earlier
+// signal sample is stale. The consumer must retry against the new binding
+// instead of ending the watch and discarding its roster baseline.
+func TestHubRosterWatchReconnectDuringStateKeepsWatch(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		root, jm, id, a, b := rosterDeliveryFixture(t)
+		base, cancel := context.WithCancel(t.Context())
+		rebound := make(chan appwire.SessionWatchUpdate, 1)
+		rebound <- rosterUpdate(2, true, a, b)
+		first := &rosterFirstBindingPeer{
+			managerSetupCancelClient: &managerSetupCancelClient{view: appwire.ManagerView{Ref: "local:manager", InstanceID: "manager-instance", Manager: true}},
+			entered:                  make(chan struct{}),
+			release:                  make(chan struct{}),
+		}
+		fresh := &rosterLateBindPeer{
+			managerSetupCancelClient: &managerSetupCancelClient{view: appwire.ManagerView{Ref: "local:manager", InstanceID: "manager-instance", Manager: true}},
+			updates:                  rebound,
+		}
+		root.SetHubClient(first)
+		updates := make(chan appwire.SessionWatchUpdate)
+		close(updates)
+		done := make(chan struct{})
+		if !root.installHubWatchSubscription(jm, id, cancel, done) {
+			t.Fatal("roster subscription not installed")
+		}
+		go root.consumeHubWatch(base, id, appwire.SessionWatchRequest{Scope: "top_level"}, "local:manager", "manager-instance", currentHubSignal(root), updates, rosterUpdate(1, true, a), done)
+		// The state check is in flight when the transport reconnects.
+		<-first.entered
+		root.SetHubClient(fresh)
+		close(first.release)
+		synctest.Wait()
+		if got := first.watches.Load(); got != 0 {
+			t.Fatalf("the replaced binding served %d rebinds", got)
+		}
+		if got := fresh.watches.Load(); got != 1 {
+			t.Fatalf("replacement binding served %d rebinds, want one", got)
+		}
+		jm.mu.Lock()
+		_, cfg, live := jm.watchConfigByIDLocked(id)
+		retained := live && len(cfg.rosterBaseline) == 2 && appwire.EqualAttentionEntry(cfg.rosterBaseline[b.Ref], b.AttentionEntry)
+		jm.mu.Unlock()
+		if !retained {
+			t.Fatal("a reconnect during the state check ended the durable roster watch instead of recovering")
+		}
+		got := rosterFrameNotification(t, root)
+		entries := rosterFrameEntries(t, got.Notification.WatchSendFrame)
+		if len(entries) != 1 || entries[0].Ref != b.Ref || entries[0].Kind != "new" {
+			t.Fatalf("reconnect roster entries=%+v, want only local:b as new", entries)
+		}
+	})
 }

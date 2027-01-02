@@ -290,8 +290,8 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 		}
 	}()
 	if sendSpec != nil {
-		if slices.Contains(reservation.descriptor.ToolNameCeiling, "run_code") && s.codeWorkerPool != nil && s.codeWorkerPool.HasSpawnFn() {
-			rel, ok := s.codeWorkerPool.ReserveDescendantSlotFor(reservation.descriptor.ChildSessionID)
+		if slices.Contains(reservation.descriptor.ToolNameCeiling, "run_code") {
+			rel, ok := s.codeMode.ReserveDescendantSlot(reservation.descriptor.ChildSessionID)
 			if !ok {
 				return abortStart(errCodeWorkerHeadroomExhausted)
 			}
@@ -313,10 +313,18 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 		return failed(err)
 	}
 	sub, restored, finishRestore, err := runtime.restoreIdleForSend(started)
-	if err != nil {
-		return runtime.failStableSendStartAfterDispatch(ctx, started, delegateID, waiter, maxWaitMS, err, func() {
-			finishRestore(nil, err)
+	adopted := false
+	fail := func(cause error) delegateSendOutcome {
+		return runtime.failStableSendStartAfterDispatch(ctx, started, delegateID, waiter, maxWaitMS, cause, func() {
+			if adopted {
+				finishRestore(sub, nil)
+				return
+			}
+			finishRestore(nil, cause)
 		})
+	}
+	if err != nil {
+		return fail(err)
 	}
 	if restored {
 		candidate := sub
@@ -325,9 +333,7 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 		})
 		if trackErr != nil {
 			candidate.sess.discardRestoredCandidate()
-			return runtime.failStableSendStartAfterDispatch(ctx, started, delegateID, waiter, maxWaitMS, trackErr, func() {
-				finishRestore(nil, trackErr)
-			})
+			return fail(trackErr)
 		}
 		if !inserted {
 			candidate.sess.discardRestoredCandidate()
@@ -339,68 +345,19 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 		}
 	}
 	if sub == nil || sub.sess == nil {
-		cause := errors.New("delegate runtime is unavailable")
-		return runtime.failStableSendStartAfterDispatch(ctx, started, delegateID, waiter, maxWaitMS, cause, func() {
-			finishRestore(nil, cause)
-		})
+		return fail(errors.New("delegate runtime is unavailable"))
 	}
 	if !restored {
 		if err := s.delegateController.AttachRuntime(started.lease, sub.sess); err != nil {
-			return runtime.failStableSendStartAfterDispatch(ctx, started, delegateID, waiter, maxWaitMS, err, func() {
-				finishRestore(nil, err)
-			})
+			return fail(err)
 		}
 	}
-	// Hold the drive guard for the committed-start window, exactly as
-	// driveDelegateAttention does (#932/#940). CommitStart has already
-	// consumed the reservation, but sub.running stays false through the restored
-	// side effects and the start-input mutation plans (BeginStartInput,
-	// preseedInput, CompleteStartInput); the run goroutine only sets running at
-	// the far end of it. A wake-edge drive landing in that gap reads an idle
-	// child, and driveChildIfNotStopGated falls through to
-	// driveSubagentNotificationTurn, which launches a second, UNLEASED
-	// EntryNotification turn on the session this generation is about to run. The
-	// two turns then share one drain ladder and the queue pop (a destructive pop
-	// with no owner check) lets the unleased turn steal the run's queued input.
-	// sub.driving is the flag every other guard already reads as "a turn is in
-	// flight on this idle child"; it is handed to the run under the same sub.mu
-	// hold that sets running.
-	//
-	// A child the send didn't guard before the commit (restored cold, or a
-	// resident replaced since) takes its guard here; the id-keyed
-	// childCommittedSendStart claim covers it until then. Such a child is only
-	// found busy if another path installed it first, and that start is
-	// recorded as failed.
-	if sub != guarded {
-		if guarded != nil {
-			releaseDriveGuard(guarded)
-			guarded = nil
-		}
-		if !s.takeSendDriveGuard(sub) {
-			cause := busyBecause(delegateBusyConcurrentSend)
-			return runtime.failStableSendStartAfterDispatch(ctx, started, delegateID, waiter, maxWaitMS, cause, func() {
-				finishRestore(sub, nil)
-			})
-		}
-		guarded = sub
+	adopted = true
+	var cause error
+	guarded, cause = runtime.beginDelegateExecution(started, sub, restored, guarded, finishRestore)
+	if cause != nil {
+		return fail(cause)
 	}
-	bindDelegateActivity(sub.sess, s.delegateController, started.lease)
-	if restored {
-		if err := sub.sess.runDeferredRestoreSideEffects(); err != nil {
-			s.emit(delivery.WarningDataFromError("restored delegate side effects incomplete", err))
-		}
-	}
-	s.mu.Lock()
-	if s.closingOrClosedLocked() {
-		s.mu.Unlock()
-		cause := errors.New("session is closed")
-		return runtime.failStableSendStartAfterDispatch(ctx, started, delegateID, waiter, maxWaitMS, cause, func() {
-			finishRestore(sub, nil)
-		})
-	}
-	s.sendersWG.Add(1)
-	s.mu.Unlock()
-	finishRestore(sub, nil)
 	// A committed send releases the stop holds in the same store Apply that
 	// starts its generation, so every row a stop held is presentable again. A
 	// compaction that ran while the hold stood kept only unheld rows, so the
@@ -485,6 +442,66 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 	}
 	completeDelegateSendResult(&result, *resolution.packet, s.toolNameMap())
 	return inlineOutcome(result, resolution)
+}
+
+// beginDelegateExecution publishes a committed send start's adopted runtime to
+// its run. It takes the drive guard the run will own, binds the runtime's
+// activity, runs deferred restore side effects for a reconstructed runtime, and
+// joins the send to its owner's close before finishRestore publishes the
+// runtime. A failure returns the cause for the caller's post-dispatch cleanup
+// outcome and the guard it must release.
+func (runtime delegateRuntime) beginDelegateExecution(
+	started delegateStartCommit,
+	sub *subagent,
+	restored bool,
+	guarded *subagent,
+	finishRestore func(*subagent, error),
+) (*subagent, error) {
+	s := runtime.owner
+	// Hold the drive guard for the committed-start window, exactly as
+	// driveDelegateAttention does (#932/#940). CommitStart has already
+	// consumed the reservation, but sub.running stays false through the restored
+	// side effects and the start-input mutation plans (BeginStartInput,
+	// preseedInput, CompleteStartInput); the run goroutine only sets running at
+	// the far end of it. A wake-edge drive landing in that gap reads an idle
+	// child, and driveChildIfNotStopGated falls through to
+	// driveSubagentNotificationTurn, which launches a second, UNLEASED
+	// EntryNotification turn on the session this generation is about to run. The
+	// two turns then share one drain ladder and the queue pop (a destructive pop
+	// with no owner check) lets the unleased turn steal the run's queued input.
+	// sub.driving is the flag every other guard already reads as "a turn is in
+	// flight on this idle child"; it is handed to the run under the same sub.mu
+	// hold that sets running.
+	//
+	// A child the send didn't guard before the commit (restored cold, or a
+	// resident replaced since) takes its guard here; the id-keyed
+	// childCommittedSendStart claim covers it until then. Such a child is only
+	// found busy if another path installed it first, and that start is
+	// recorded as failed.
+	if sub != guarded {
+		if guarded != nil {
+			releaseDriveGuard(guarded)
+		}
+		if !s.takeSendDriveGuard(sub) {
+			return nil, busyBecause(delegateBusyConcurrentSend)
+		}
+		guarded = sub
+	}
+	bindDelegateActivity(sub.sess, s.delegateController, started.lease)
+	if restored {
+		if err := sub.sess.runDeferredRestoreSideEffects(); err != nil {
+			s.emit(delivery.WarningDataFromError("restored delegate side effects incomplete", err))
+		}
+	}
+	s.mu.Lock()
+	if s.closingOrClosedLocked() {
+		s.mu.Unlock()
+		return guarded, errors.New("session is closed")
+	}
+	s.sendersWG.Add(1)
+	s.mu.Unlock()
+	finishRestore(sub, nil)
+	return guarded, nil
 }
 
 // completeDelegateSendResult fills result as a send whose wait reached

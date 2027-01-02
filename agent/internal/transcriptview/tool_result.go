@@ -209,7 +209,7 @@ var jobResultKnownKeys = map[string]bool{
 	// delegateSendResult (agent/session_tools_jobs.go). Neither struct carries a
 	// job_id family member; a "delegate"/"delegate_send" result identifies
 	// itself via delegate_id alone (jobResult.effectiveJobID's fallback).
-	// TestJobResultKnownKeysCoversLiveDelegateShapes (transcript_render_job_test.go)
+	// TestJobResultKnownKeysCoversLiveDelegateShapes (transcript_views_test.go)
 	// walks both structs' real marshaled output and fails, naming the key, the
 	// next time either struct grows a field this allowlist doesn't know — issue #194.
 	"child_session_id":    true, // delegateCreateResult

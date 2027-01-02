@@ -70,7 +70,12 @@ func serveOwnerEntry(listener net.Listener, id, ref, cwd, stateDir, hubToken str
 	if listener.Addr().Network() == "unix" {
 		endpoint = rendezvous.UnixEndpoint(addr)
 	}
-	return rendezvous.Entry{PID: os.Getpid(), Address: addr, Protocol: appwire.ProtocolVersion, Endpoint: endpoint, SourceID: "local", ThreadID: id, SessionID: id, WorkspaceRef: ref, InstanceID: id, WorkingDir: cwd, StateDir: stateDir, HubToken: hubToken, StartedAt: time.Now().UTC(), SpawnedBy: spawnedBy}
+	return rendezvous.Entry{
+		PID: os.Getpid(), Address: addr, Protocol: appwire.ProtocolVersion, Endpoint: endpoint,
+		SourceID: "local", ThreadID: id, SessionID: id, WorkspaceRef: ref, InstanceID: id,
+		WorkingDir: cwd, StateDir: stateDir, HubToken: hubToken, StartedAt: time.Now().UTC(),
+		SpawnedBy: spawnedBy, CoordinatesTranscriptWrites: true,
+	}
 }
 
 func serveOwnerHTTP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, handler http.Handler, listener net.Listener, lifetime *daemonprocess.ListenerLifetime, drain func() error) error {

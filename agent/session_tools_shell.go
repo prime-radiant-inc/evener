@@ -179,10 +179,6 @@ func (s *Session) shellToolForDiagnostics(t *tool.RegisteredTool) *tool.Register
 	return &narrowed
 }
 
-func jsonCharLen(b []byte) int {
-	return len([]rune(string(b)))
-}
-
 func applyShellTimeoutPolicy(deps *toolDeps, args shelltool.Request) shelltool.Request {
 	if deps == nil || deps.cmdTimeouts == nil {
 		return args

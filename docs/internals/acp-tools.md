@@ -62,8 +62,9 @@ includes the agent note and link list.
 Keep agent-note and link changes under
 [`Store.UpdateMeta`](../../internal/acpbridge/store.go) with turn
 settlement and title updates. It compares a shallow copy before
-saving. [Replace the URL slice](../../agent/session_notes_apply.go)
-so a label edit cannot change both sides of that comparison.
+saving. [`ApplySessionURLAdd`](../../agent/session_notes.go)
+replaces the URL slice so a label edit cannot change both sides of that
+comparison.
 `urls_add` validates against the working directory and session
 artifacts. A new canonical URL gets a fresh ID and `addedBy` of
 `agent`. Adding the same URL again replaces its label and preserves
@@ -108,7 +109,7 @@ mutation tools. The schema omits `vision_prompt` and `pages`. A read
 refuses media recognized by the image and document parsers.
 
 A write needs `scope`, `file_path`, `when`, and `body`. Writes and
-edits [stamp](../../agent/session_tools_memory.go) eligible Markdown
+edits [stamp](../../agent/internal/memoryview/runtime.go) eligible Markdown
 pages with `updated` and `by`. Other files and some frontmatter,
 including flow mappings, can lack these fields.
 

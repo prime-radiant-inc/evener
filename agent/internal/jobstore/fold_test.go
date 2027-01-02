@@ -1,10 +1,21 @@
 package jobstore
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/provenance"
+	"primeradiant.com/evener/fuzz/aliascheck"
+	"primeradiant.com/evener/identifier"
 )
 
 func ev(kind EventKind, seq int64, jobID string, mut func(*Event)) Event {
@@ -532,5 +543,563 @@ func TestFoldStoresNotificationProvenanceFromPendingEvent(t *testing.T) {
 	}
 	if !provenance.ContainsWatch(rec.NotificationProvenance, "watch_A", "wg_1") {
 		t.Fatalf("notification provenance = %+v, want watch_A/wg_1", rec.NotificationProvenance)
+	}
+}
+
+// A registry row written before the snapshot carried a receiver still folds — to
+// an empty receiver, which is the truth about it, not to a dropped watch.
+func TestFoldWatchesToleratesRegistryRowWithoutConfigSnapshot(t *testing.T) {
+	t.Parallel()
+	events := []Event{{
+		Seq:     1,
+		Kind:    EventWatchRegistered,
+		WatchID: "w1",
+		Watch: &WatchEvent{
+			Generation:       "g1",
+			OwnerSessionID:   "02wMz5TxvEMoJEDTDGOTil",
+			VisibleSessionID: "02wMz5TxvEMoJEDTDGOTil",
+			Target:           "job_x",
+			ConfigHash:       "sha256:old",
+		},
+	}}
+	w := FoldWatches(events)["w1"]
+	if w == nil {
+		t.Fatalf("watch dropped from the fold of a snapshot-less row")
+	}
+	if w.ReceiverSessionID != "" || w.ReceiverDelegateID != "" {
+		t.Errorf("legacy row receiver = %q/%q, want both empty", w.ReceiverSessionID, w.ReceiverDelegateID)
+	}
+}
+
+func TestEventJSONRoundTrip(t *testing.T) {
+	ts := time.Date(2026, 6, 8, 12, 0, 0, 0, time.UTC)
+	e := Event{
+		Kind:        EventJobStarted,
+		Seq:         1,
+		TS:          ts,
+		JobID:       "job_X",
+		Type:        JobShell,
+		Command:     "make test",
+		Description: "run tests",
+		StartedAt:   &ts,
+	}
+	b, err := json.Marshal(e)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var got Event
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if got.Kind != EventJobStarted || got.JobID != "job_X" || got.Command != "make test" {
+		t.Errorf("round trip mismatch: %+v", got)
+	}
+	if got.Type != JobShell {
+		t.Errorf("Type: got %q, want %q", got.Type, JobShell)
+	}
+	if got.Description != "run tests" {
+		t.Errorf("Description: got %q, want %q", got.Description, "run tests")
+	}
+	if got.StartedAt == nil || !got.StartedAt.Equal(ts) {
+		t.Errorf("StartedAt: got %v, want %v", got.StartedAt, ts)
+	}
+	// Absent fields must stay absent in the wire form (omitempty).
+	if got.Status != "" {
+		t.Errorf("status should be empty, got %q", got.Status)
+	}
+}
+
+func TestWatchRegistryEventJSONRoundTrip(t *testing.T) {
+	raw := []byte(`{"kind":"watch_registered","watch_id":"watch_A","watch":{"generation":"wg_1","owner_session_id":"owner","visible_session_id":"owner","target":"job_1","send_to":"dlg_obs","config_hash":"hash_A"}}`)
+	var e Event
+	if err := json.Unmarshal(raw, &e); err != nil {
+		t.Fatalf("unmarshal watch event: %v", err)
+	}
+	if e.Kind != EventWatchRegistered || e.WatchID != "watch_A" || e.Watch == nil || e.Watch.SendTo != "dlg_obs" {
+		t.Fatalf("event = %+v, want watch registry payload", e)
+	}
+	out, err := json.Marshal(e)
+	if err != nil {
+		t.Fatalf("marshal watch event: %v", err)
+	}
+	if !bytes.Contains(out, []byte(`"watch_id":"watch_A"`)) || !bytes.Contains(out, []byte(`"send_to":"dlg_obs"`)) {
+		t.Fatalf("encoded watch event = %s", out)
+	}
+}
+
+func TestEventKindsAreStable(t *testing.T) {
+	want := map[EventKind]string{
+		EventJobStarted:               "job_started",
+		EventJobFinished:              "job_finished",
+		EventJobNotificationPending:   "job_notification_pending",
+		EventJobNotificationDelivered: "job_notification_delivered",
+		EventWatchSendPending:         "watch_send_pending",
+		EventWatchSendDelivered:       "watch_send_delivered",
+		EventWatchSendDropped:         "watch_send_dropped",
+		EventWatchSendEvicted:         "watch_send_evicted",
+		EventWatchRegistered:          "watch_registered",
+		EventWatchCleared:             "watch_cleared",
+	}
+	for k, s := range want {
+		if string(k) != s {
+			t.Errorf("event kind %v should serialize as %q", k, s)
+		}
+	}
+}
+
+func TestApplyPreservesTerminalAndWatchFold(t *testing.T) {
+	t.Parallel()
+	events := []Event{
+		{Seq: 1, Kind: EventJobStarted, JobID: "job_one", Type: JobShell},
+		{Seq: 2, Kind: EventJobFinished, JobID: "job_one", Status: StatusCompleted, TerminalGen: "first"},
+		{Seq: 3, Kind: EventJobFinished, JobID: "job_one", Status: StatusFailed, TerminalGen: "second"},
+		{Seq: 4, Kind: EventWatchRegistered, WatchID: "watch_one", Watch: &WatchEvent{Generation: "g", OwnerSessionID: "owner", VisibleSessionID: "owner", Target: "job_one", ConfigHash: "hash", Config: &WatchConfigSnapshot{ReceiverSessionID: "parent"}}},
+		{Seq: 5, Kind: EventWatchCleared, WatchID: "watch_one", Watch: &WatchEvent{Generation: "wrong", EndReason: "wrong"}},
+		{Seq: 6, Kind: EventWatchCleared, WatchID: "watch_one", Watch: &WatchEvent{Generation: "g", EndReason: "cleared"}},
+	}
+	jobs := make(map[string]*JobRecord)
+	watches := make(map[string]*WatchRecord)
+	for _, event := range events {
+		Apply(jobs, watches, event)
+	}
+	if jobs["job_one"].Status != StatusCompleted || jobs["job_one"].TerminalGen != "first" {
+		t.Fatalf("terminal authority regressed: %+v", jobs["job_one"])
+	}
+	if watch := watches["watch_one"]; watch.Active || watch.EndReason != "cleared" || watch.ReceiverSessionID != "parent" {
+		t.Fatalf("watch generation or receiver lost: %+v", watch)
+	}
+}
+
+func TestFoldTakesTheEndThatWasSeen(t *testing.T) {
+	started, ended := time.Unix(1, 0).UTC(), time.Unix(3, 0).UTC()
+	code := 0
+	start := Event{Kind: EventJobStarted, Seq: 1, JobID: "job", Type: JobShell, StartedAt: &started}
+	lost := Reconcile(map[string]*JobRecord{"job": {JobID: "job", Status: StatusRunning}}, nil, time.Unix(2, 0).UTC())[0]
+	lostNotice := Event{Kind: EventJobNotificationPending, JobID: "job", TerminalGen: lost.TerminalGen}
+	seen := Event{Kind: EventJobFinished, JobID: "job", Status: StatusCompleted, Reason: "exit_zero", ExitCode: &code, EndedAt: &ended, OutputBytes: 7, TerminalGen: "seen"}
+	seenNotice := Event{Kind: EventJobNotificationPending, JobID: "job", TerminalGen: "seen"}
+	number := func(seq int64, e Event) Event { e.Seq = seq; return e }
+
+	for _, test := range []struct {
+		name   string
+		events []Event
+		notify NotifyState
+	}{
+		{"after the lost one", []Event{start, number(2, lost), number(3, lostNotice), number(4, seen)}, NotifyNotArmed},
+		{"with its notice", []Event{start, number(2, lost), number(3, lostNotice), number(4, seen), number(5, seenNotice)}, NotifyPending},
+		{"with a repeated number", []Event{start, number(2, lost), number(3, lostNotice), number(2, seen), number(3, seenNotice)}, NotifyPending},
+		{"with a lower number", []Event{start, number(4, lost), number(5, lostNotice), number(2, seen), number(3, seenNotice)}, NotifyPending},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for name, record := range map[string]*JobRecord{
+				"whole journal": Fold(test.events)["job"],
+				"in file order": foldOrderedEvents(slices.Clone(test.events))["job"],
+			} {
+				if record.Status != StatusCompleted || record.Reason != "exit_zero" || record.ExitCode == nil || *record.ExitCode != 0 ||
+					record.OutputBytes != 7 || !record.EndedAt.Equal(ended) || record.TerminalGen != "seen" {
+					t.Errorf("%s: record = %+v, want the end that was seen", name, record)
+				}
+				if record.NotifyState != test.notify {
+					t.Errorf("%s: notice is %q, want %q", name, record.NotifyState, test.notify)
+				}
+			}
+		})
+	}
+}
+
+func TestFoldKeepsTheEndThatWasSeen(t *testing.T) {
+	first := Event{Kind: EventJobFinished, Seq: 2, JobID: "job", Status: StatusStopped, Reason: "cancelled", TerminalGen: "first"}
+	for name, later := range map[string]Event{
+		"a second end":     {Kind: EventJobFinished, Seq: 3, JobID: "job", Status: StatusCompleted, Reason: "exit_zero", TerminalGen: "second"},
+		"a lost one":       Reconcile(map[string]*JobRecord{"job": {JobID: "job", Status: StatusRunning}}, nil, time.Unix(2, 0).UTC())[0],
+		"an end of no use": {Kind: EventJobFinished, Seq: 3, JobID: "job", Status: StatusRunning, TerminalGen: "second"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			later.Seq = 3
+			start := Event{Kind: EventJobStarted, Seq: 1, JobID: "job", Type: JobShell}
+			if record := Fold([]Event{start, first, later})["job"]; record.TerminalGen != "first" || record.Status != StatusStopped {
+				t.Fatalf("record = %+v, want the first end", record)
+			}
+		})
+	}
+	lost := Reconcile(map[string]*JobRecord{"job": {JobID: "job", Status: StatusRunning}}, nil, time.Unix(2, 0).UTC())[0]
+	unfinished := Event{Kind: EventJobFinished, JobID: "job", Status: StatusRunning, TerminalGen: "second"}
+	if record := foldOrderedEvents([]Event{lost, unfinished})["job"]; record.TerminalGen != lost.TerminalGen || record.Status != StatusStopped {
+		t.Fatalf("record = %+v, want the lost end over one that names no end", record)
+	}
+}
+
+func TestJobRecordCloneSharesNoMutableState(t *testing.T) {
+	for depth := 2; depth <= 5; depth++ {
+		var rec JobRecord
+		aliascheck.Populate(reflect.ValueOf(&rec).Elem(), depth)
+
+		clone := rec.Clone()
+
+		if !reflect.DeepEqual(&rec, clone) {
+			t.Fatalf("depth %d: clone differs from its original", depth)
+		}
+		if shared := aliascheck.FindSharedStorage(reflect.ValueOf(&rec), reflect.ValueOf(clone), "JobRecord"); shared != "" {
+			t.Fatalf("depth %d: %s", depth, shared)
+		}
+	}
+}
+
+func TestJobRecordCloneOfNilIsNil(t *testing.T) {
+	var rec *JobRecord
+	if rec.Clone() != nil {
+		t.Fatal("nil record cloned to non-nil")
+	}
+}
+
+func TestNewTerminalGenerationUnique(t *testing.T) {
+	a := NewTerminalGeneration()
+	b := NewTerminalGeneration()
+	if a == "" || b == "" || a == b {
+		t.Errorf("terminal generations should be non-empty and unique: %q %q", a, b)
+	}
+	if len(a) != 22 || len(b) != 22 {
+		t.Fatalf("terminal generations should be 22 characters: %q %q", a, b)
+	}
+	if err := identifier.ValidateTerminalGeneration(a); err != nil {
+		t.Fatalf("terminal generation %q: %v", a, err)
+	}
+}
+
+func TestDedupeKeyComposition(t *testing.T) {
+	r := &JobRecord{JobID: "job_A", VisibleToSession: "S1", TerminalGen: "GEN1"}
+	k := r.DedupeKey()
+	if k != (DedupeKey{VisibleSessionID: "S1", JobID: "job_A", TerminalGen: "GEN1"}) {
+		t.Errorf("dedupe key = %+v", k)
+	}
+}
+
+func TestShouldDeliver(t *testing.T) {
+	cases := []struct {
+		state NotifyState
+		want  bool
+	}{
+		{NotifyNotArmed, false},
+		{NotifyPending, true},
+		{NotifyDelivered, false},
+	}
+	for _, c := range cases {
+		r := &JobRecord{NotifyState: c.state}
+		if got := ShouldDeliver(r); got != c.want {
+			t.Errorf("ShouldDeliver(%q) = %v, want %v", c.state, got, c.want)
+		}
+	}
+}
+
+func TestReconcileFinalizesLostRunningJobs(t *testing.T) {
+	now := time.Unix(100, 0).UTC()
+	recs := map[string]*JobRecord{
+		"job_live":   {JobID: "job_live", Status: StatusRunning, VisibleToSession: "S1"},
+		"job_lost_b": {JobID: "job_lost_b", Status: StatusRunning, VisibleToSession: "S1"},
+		"job_lost_a": {JobID: "job_lost_a", Status: StatusRunning, VisibleToSession: "S1"},
+		"job_done":   {JobID: "job_done", Status: StatusCompleted, VisibleToSession: "S1"},
+	}
+	live := map[string]bool{"job_live": true}
+
+	events := Reconcile(recs, live, now)
+
+	wantJobIDs := []string{"job_lost_a", "job_lost_b"}
+	if len(events) != len(wantJobIDs) {
+		t.Fatalf("expected %d reconcile events, got %d: %+v", len(wantJobIDs), len(events), events)
+	}
+	for i, wantJobID := range wantJobIDs {
+		e := events[i]
+		if e.JobID != wantJobID || e.Kind != EventJobFinished {
+			t.Errorf("event[%d] finalized wrong job: %+v", i, e)
+		}
+		if e.Status != StatusStopped || e.Reason != "runtime_lost" {
+			t.Errorf("event[%d] status/reason = %q/%q, want stopped/runtime_lost", i, e.Status, e.Reason)
+		}
+		if e.TerminalGen == "" {
+			t.Errorf("event[%d] must carry a minted terminal_generation", i)
+		}
+		if !e.TS.Equal(now) {
+			t.Errorf("event[%d] ts = %v, want %v", i, e.TS, now)
+		}
+		if e.EndedAt == nil || !e.EndedAt.Equal(now) {
+			t.Errorf("event[%d] ended_at = %v, want %v", i, e.EndedAt, now)
+		}
+	}
+	if events[0].TerminalGen == events[1].TerminalGen {
+		t.Errorf("each lost job must receive a distinct terminal_generation; both got %q", events[0].TerminalGen)
+	}
+}
+
+func TestReconcileIsIdempotentOnSecondPass(t *testing.T) {
+	now := time.Unix(100, 0).UTC()
+	recs := map[string]*JobRecord{
+		"job_lost": {JobID: "job_lost", Status: StatusRunning, VisibleToSession: "S1"},
+	}
+	live := map[string]bool{}
+
+	first := Reconcile(recs, live, now)
+	if len(first) != 1 {
+		t.Fatalf("expected first reconcile to return 1 event, got %d: %+v", len(first), first)
+	}
+	// Apply the first pass, then re-fold and reconcile again: no new events.
+	applyEvent(recs["job_lost"], first[0])
+	second := Reconcile(recs, live, now)
+	if len(second) != 0 {
+		t.Errorf("second reconcile should be a no-op, got %+v", second)
+	}
+}
+
+func TestGeneratedJobstoreIDsUseIdentifierDomains(t *testing.T) {
+	const owner = "02wMz5TxvEMoJEDTDGOTil"
+	tests := []struct {
+		name     string
+		newID    func() string
+		validate func(string) error
+		prefix   string
+	}{
+		{"job", func() string { return NewJobID(owner) }, identifier.ValidateJobID, "job_"},
+		{"watch", NewWatchID, identifier.ValidateWatchID, "watch_"},
+		{"watch generation", NewWatchGeneration, identifier.ValidateWatchGeneration, "wg_"},
+		{"watch delivery", NewWatchSendDeliveryID, identifier.ValidateWatchDeliveryID, "wd_"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := tt.newID()
+			if !strings.HasPrefix(got, tt.prefix) {
+				t.Fatalf("ID = %q, want prefix %s", got, tt.prefix)
+			}
+			if err := tt.validate(got); err != nil {
+				t.Fatalf("validate %q: %v", got, err)
+			}
+		})
+	}
+}
+
+// TestWatchSendState_TimestampsAlwaysShipOnWire locks in that CreatedAt and
+// UpdatedAt have no "omitempty" tag: encoding/json can never omit a struct
+// value regardless of the tag, so both keys ship even for the zero
+// time.Time. WatchSendState is purely internal durable job-store state (no
+// external wire consumer decodes for key absence), so the tag was already a
+// no-op lie.
+func TestWatchSendState_TimestampsAlwaysShipOnWire(t *testing.T) {
+	data, err := json.Marshal(WatchSendState{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(data)
+	if !strings.Contains(got, `"created_at":`) {
+		t.Errorf("expected created_at key present even for zero time.Time, got %s", got)
+	}
+	if !strings.Contains(got, `"updated_at":`) {
+		t.Errorf("expected updated_at key present even for zero time.Time, got %s", got)
+	}
+}
+
+// TestJobRecord_BackgroundAndPhaseStayOffTheWire keeps the JobRecord JSON
+// shape unchanged. An unmarked journal start carries no background evidence;
+// Phase remains live-only.
+func TestJobRecord_BackgroundAndPhaseStayOffTheWire(t *testing.T) {
+	start := time.Unix(1, 0).UTC()
+	folded := Fold([]Event{
+		ev(EventJobStarted, 1, "job_bg", func(e *Event) {
+			e.Type = JobShell
+			e.Command = "npm run dev"
+			e.OwnerSessionID = "S1"
+			e.VisibleToSession = "S1"
+			e.StartedAt = &start
+		}),
+	})["job_bg"]
+	if folded == nil {
+		t.Fatal("expected record for job_bg")
+	}
+	if folded.Background || folded.Phase != "" {
+		t.Fatalf("folded record claims background/phase the log never carried: %+v", folded)
+	}
+
+	live := *folded
+	live.Background = true
+	live.Phase = "process_running"
+	b, err := json.Marshal(live)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var wire map[string]any
+	if err := json.Unmarshal(b, &wire); err != nil {
+		t.Fatalf("unmarshal wire: %v", err)
+	}
+	if _, ok := wire["background"]; ok {
+		t.Errorf("background reached the wire: %s", b)
+	}
+	if _, ok := wire["phase"]; ok {
+		t.Errorf("phase reached the wire: %s", b)
+	}
+	if !live.Background || live.Phase != "process_running" {
+		t.Errorf("live record lost its in-memory background/phase: %+v", live)
+	}
+}
+
+func TestFoldBackgroundEvidenceSurvivesTerminal(t *testing.T) {
+	var start Event
+	if err := json.Unmarshal([]byte(`{"kind":"job_started","seq":1,"job_id":"bg","type":"shell","background":true}`), &start); err != nil {
+		t.Fatal(err)
+	}
+	finished := Event{Kind: EventJobFinished, Seq: 2, JobID: "bg", Status: StatusFailed, TerminalGen: "first"}
+	duplicateStart := Event{Kind: EventJobStarted, Seq: 3, JobID: "bg", Type: JobShell}
+	duplicateFinish := Event{Kind: EventJobFinished, Seq: 4, JobID: "bg", Status: StatusCompleted, TerminalGen: "duplicate"}
+	events := []Event{start, finished, duplicateStart, duplicateFinish}
+	assertRecord := func(t *testing.T, record *JobRecord) {
+		t.Helper()
+		if record == nil || !record.Background || record.Status != StatusFailed || record.TerminalGen != "first" {
+			t.Fatalf("fold lost background evidence or first terminal outcome: %+v", record)
+		}
+	}
+	t.Run("full fold", func(t *testing.T) { assertRecord(t, Fold(events)["bg"]) })
+	t.Run("incremental apply", func(t *testing.T) {
+		records := make(map[string]*JobRecord)
+		for _, event := range events {
+			Apply(records, nil, event)
+		}
+		assertRecord(t, records["bg"])
+	})
+	t.Run("event JSON round trip", func(t *testing.T) {
+		data, err := json.Marshal(start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var roundTrip Event
+		if err := json.Unmarshal(data, &roundTrip); err != nil {
+			t.Fatal(err)
+		}
+		assertRecord(t, Fold([]Event{roundTrip, finished})["bg"])
+	})
+	t.Run("unmarked history", func(t *testing.T) {
+		var unmarked Event
+		if err := json.Unmarshal([]byte(`{"kind":"job_started","seq":1,"job_id":"old","type":"shell"}`), &unmarked); err != nil {
+			t.Fatal(err)
+		}
+		if record := Fold([]Event{unmarked})["old"]; record == nil || record.Background {
+			t.Fatalf("unmarked history claimed background evidence: %+v", record)
+		}
+	})
+}
+
+func TestStatusIsTerminal(t *testing.T) {
+	terminal := []Status{StatusCompleted, StatusFailed, StatusCancelled, StatusStopped}
+	for _, s := range terminal {
+		if !s.IsTerminal() {
+			t.Errorf("Status %q should be terminal", s)
+		}
+	}
+	if StatusRunning.IsTerminal() {
+		t.Errorf("Status %q should not be terminal", StatusRunning)
+	}
+}
+
+func TestStatusIsTerminal_Exhausted(t *testing.T) {
+	if !StatusExhausted.IsTerminal() {
+		t.Fatal("exhausted status is not terminal")
+	}
+}
+
+func TestNewJobIDFormatAndUniqueness(t *testing.T) {
+	const owner = "02wMz5TxvEMoJEDTDGOTil"
+	a := NewJobID(owner)
+	b := NewJobID(owner)
+	if !strings.HasPrefix(a, "job_") {
+		t.Errorf("job id %q should start with job_", a)
+	}
+	if a == b {
+		t.Errorf("two job ids should differ: %q == %q", a, b)
+	}
+	if len(a) != len("job_")+22+1+12 {
+		t.Errorf("job id %q has unexpected length %d", a, len(a))
+	}
+}
+
+func TestJobTranscriptRef(t *testing.T) {
+	t.Parallel()
+	// Nil record.
+	if got := JobTranscriptRef(nil); got != "" {
+		t.Fatalf("nil: %q", got)
+	}
+	// Shell job.
+	if got := JobTranscriptRef(&JobRecord{Type: JobShell, JobID: "job_123"}); got != "job:job_123" {
+		t.Fatalf("shell: %q", got)
+	}
+	// Non-shell job.
+	if got := JobTranscriptRef(&JobRecord{Type: JobType("other"), JobID: "job_123"}); got != "" {
+		t.Fatalf("non-shell: %q", got)
+	}
+}
+
+func TestShellTranscriptRef(t *testing.T) {
+	t.Parallel()
+	if got := ShellTranscriptRef("job_abc"); got != "job:job_abc" {
+		t.Fatalf("ShellTranscriptRef = %q", got)
+	}
+}
+
+func TestRetirementReadyReadsOriginal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "jobs.jsonl")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if err := store.Append(Event{Kind: EventJobStarted, JobID: "job_A"}); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	if err := store.CheckRetirementReady(); err != nil {
+		t.Fatalf("ready store reported not ready: %v", err)
+	}
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{not-json\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.WriteFile(path, original, 0o644); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := store.CheckRetirementReady(); err == nil {
+		t.Fatal("readiness accepted a corrupt original journal")
+	}
+	if err := os.WriteFile(path, original, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CheckRetirementReady(); err != nil {
+		t.Fatalf("readiness did not recover after the original bytes were restored: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// failingReadFS is the filesystem fault seam for the sticky-read case: stat is
+// forwarded to the wrapped store so the store sees the real file identity, but
+// the read itself always fails. It stands in for an unreadable primary.
+type failingReadFS struct{ afero.Fs }
+
+func (f failingReadFS) Open(string) (afero.File, error) {
+	return nil, errors.New("injected read failure")
+}
+
+// TestRetirementReadySurfacesStickyReadFailure proves readiness reports an
+// unreadable primary instead of trusting the previously cached bytes.
+func TestRetirementReadySurfacesStickyReadFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "jobs.jsonl")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.Append(Event{Kind: EventJobStarted, JobID: "job_A"}); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	store.fs = failingReadFS{store.fs}
+	if err := store.CheckRetirementReady(); err == nil {
+		t.Fatal("readiness trusted cached bytes when the primary became unreadable")
 	}
 }

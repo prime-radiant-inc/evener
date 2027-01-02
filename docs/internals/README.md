@@ -9,6 +9,7 @@ For a plugin authoring example, see [Share a plugin through a marketplace](../pl
 Start with [architecture](architecture.md), or find the owner of a behavior in [the subsystem map](../product/subsystems.md).
 
 - **Agent runtime:** [job control](job-control.md), [result tools](result-tools.md), [delegates](subagent-runtime-contracts.md), [sandbox](sandbox-internals.md), [session naming](session-auto-naming.md)
+- **Files on disk:** what a [session](session-files.md) and the [hub](hub-files.md) read and write
 - **Models:** [providers, credentials and launch](llm-provider-config-and-launch.md), [OpenAI spend diagnostics](openai-spend-diagnostics.md)
 - [ACP tool calls](acp-tools.md) covers external harnesses, shared state, and memory audit records.
 - [Hub relay routing and recovery](hub-relay.md) covers shared connections, event delivery, and stalled reads.

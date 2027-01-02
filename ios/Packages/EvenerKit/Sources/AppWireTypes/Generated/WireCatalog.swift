@@ -211,7 +211,7 @@ extension WireMethod where Params == ThreadNameSetParams, Result == EmptyRespons
 }
 
 extension WireMethod where Params == ThreadReasoningEffortSetParams, Result == EmptyResponse {
-    /// Sets reasoning effort, normalizing and validating the value.
+    /// Sets reasoning effort, normalizing the value; validation accepts the tier vocabulary plus any level the session's model advertises.
     public static var threadReasoningEffortSet: WireMethod<ThreadReasoningEffortSetParams, EmptyResponse> { WireMethod<ThreadReasoningEffortSetParams, EmptyResponse>("thread/reasoning-effort/set") }
 }
 
@@ -486,7 +486,7 @@ extension WireMethod where Params == SessionPinUnpinParams, Result == SessionPin
 }
 
 extension WireMethod where Params == SessionSeenSetParams, Result == SessionSeenSetResponse {
-    /// Marks sessions seen through a hub or daemon timestamp the client showed (a row's turn end, or a session's last-moved time), or unread, on the hub (S4), and returns the committed navigation receipt. Live rows then carry unseen and seen_through from the hub's marker.
+    /// Marks sessions seen through a hub or daemon timestamp the client showed (a row's turn end, or a session's last-moved time), or unread, on the hub, and returns the committed navigation receipt. Live rows then carry unseen and seen_through from the hub's marker.
     public static var evenerSessionSeenSet: WireMethod<SessionSeenSetParams, SessionSeenSetResponse> { WireMethod<SessionSeenSetParams, SessionSeenSetResponse>("evener/session/seen/set") }
 }
 
@@ -501,12 +501,12 @@ extension WireMethod where Params == ArchivedListParams, Result == ArchivedListR
 }
 
 extension WireMethod where Params == ActivityReadParams, Result == ActivityReadResponse {
-    /// Reads the pulse meter (seven one-minute activity counts over the whole tree), running subagents, quiet time, the newest tool intent and when the tree last moved, of the hub's live top-level sessions and its attached hosts' (S5). A client polls it while a Board or session is on screen; it is never part of navigation.
+    /// Reads the pulse meter (seven one-minute activity counts over the whole tree), running subagents, quiet time, the newest tool intent and when the tree last moved, of the hub's live top-level sessions and its attached hosts'. A client polls it while a Board or session is on screen; it is never part of navigation.
     public static var evenerActivityRead: WireMethod<ActivityReadParams, ActivityReadResponse> { WireMethod<ActivityReadParams, ActivityReadResponse>("evener/activity/read") }
 }
 
 extension WireMethod where Params == NoParams, Result == NoticesListResponse {
-    /// Lists the hub's notices (S11): provider instances on this hub that need signing in again, hosts that are offline, and installed plugins that are broken, each with the live sessions it blocks when the hub can count them. evener/notices/changed announces every change.
+    /// Lists the hub's notices: provider instances on this hub that need signing in again, hosts that are offline, and installed plugins that are broken, each with the live sessions it blocks when the hub can count them. evener/notices/changed announces every change.
     public static var evenerNoticesList: WireMethod<NoParams, NoticesListResponse> { WireMethod<NoParams, NoticesListResponse>("evener/notices/list") }
 }
 
@@ -886,7 +886,7 @@ extension WireMethod where Params == NoParams, Result == SkillDirsResponse {
 }
 
 extension WireMethod where Params == SandboxEscalationResolveParams, Result == EmptyResponse {
-    /// Delivers a human's approve/deny decision for a pending sandbox-exemption escalation (M7); the daemon unblocks the waiting tool-exec goroutine, the hub relays.
+    /// Delivers a human's approve/deny decision for a pending sandbox-exemption escalation; the daemon unblocks the waiting tool-exec goroutine, the hub relays.
     public static var evenerSandboxEscalationResolve: WireMethod<SandboxEscalationResolveParams, EmptyResponse> { WireMethod<SandboxEscalationResolveParams, EmptyResponse>("evener/sandbox/escalation/resolve") }
 }
 
@@ -896,7 +896,7 @@ extension WireMethod where Params == ACPPermissionResolveParams, Result == Empty
 }
 
 extension WireMethod where Params == DelegateStopParams, Result == DelegateStopResponse {
-    /// Ends one subagent's current run at the user's request (S6): that subagent alone, while the subagents it started keep running; the root's daemon serves it, the hub relays. Answers stopping or notRunning.
+    /// Ends one subagent's current run at the user's request: that subagent alone, while the subagents it started keep running; the root's daemon serves it, the hub relays. Answers stopping or notRunning.
     public static var evenerDelegateStop: WireMethod<DelegateStopParams, DelegateStopResponse> { WireMethod<DelegateStopParams, DelegateStopResponse>("evener/delegate/stop") }
 }
 
@@ -906,12 +906,12 @@ extension WireMethod where Params == SessionStopRequest, Result == SessionStopRe
 }
 
 extension WireMethod where Params == HostRequestParams, Result == JSONValue {
-    /// Forwards one hub-scoped admin RPC to a named remote host's hub through the allow-listed proxy (component 07a); the result is the forwarded method's own result, verbatim — an opaque JSON object, not a wrapper, so a typed client must treat the result as unknown and cast it to the forwarded method's own result type (see HostForwardedResult).
+    /// Forwards one hub-scoped admin RPC to a named remote host's hub through the allow-listed proxy; the result is the forwarded method's own result, verbatim — an opaque JSON object, not a wrapper, so a typed client must treat the result as unknown and cast it to the forwarded method's own result type.
     public static var evenerHostRequest: WireMethod<HostRequestParams, JSONValue> { WireMethod<HostRequestParams, JSONValue>("evener/host/request") }
 }
 
 extension WireMethod where Params == HostAttachParams, Result == HostAttachResponse {
-    /// Explicitly attaches one configured remote host by name through the Ensure-backed dialing seam (component 06's Connect action); a mutation and the only browser-reachable attach trigger, idempotent while attached, returning the host's post-attach state.
+    /// Explicitly attaches one configured remote host by name, dialing it if needed; a mutation and the only browser-reachable attach trigger, idempotent while attached, returning the host's post-attach state.
     public static var evenerHostAttach: WireMethod<HostAttachParams, HostAttachResponse> { WireMethod<HostAttachParams, HostAttachResponse>("evener/host/attach") }
 }
 
@@ -946,7 +946,7 @@ extension WireMethod where Params == HostTeardownRetryParams, Result == EvenerHo
 }
 
 extension WireMethod where Params == HostTeardownRecoverParams, Result == HostTeardownRecoverResult {
-    /// Clears an open remnant whose pinned target is unresolvable, on an authenticated operator's audited teardown-verified-absent attestation: gate first, the safety checks immediately before the clearing write, the attestation recorded on the original receipt beside remnantResolvedAt, and a typed resolved-remnant record persisted in the same atomic write.
+    /// Clears an open remnant whose pinned target is unresolvable, on an authenticated operator's audited teardown-verified-absent attestation: gate first, the safety checks immediately before the clearing write, the attestation recorded on the original receipt with the time the remnant was resolved, and a typed resolved-remnant record persisted in the same atomic write.
     public static var evenerHostTeardownRecover: WireMethod<HostTeardownRecoverParams, HostTeardownRecoverResult> { WireMethod<HostTeardownRecoverParams, HostTeardownRecoverResult>("evener/host/teardown-recover") }
 }
 
@@ -956,12 +956,12 @@ extension WireMethod where Params == HostPlanParams, Result == EvenerHostPlanRes
 }
 
 extension WireMethod where Params == HostDeployParams, Result == HostDeployResponse {
-    /// Consumes a plan's confirmation token and starts the deploy operation it names: dedup-first on the client operation ID, then the token's single-use consume under the host gate after the running probe and under-gate re-resolution, and a durable pending operation record whose worker runs the 04b deploy path outside the RPC.
+    /// Consumes a plan's confirmation token and starts the deploy operation it names: dedup-first on the client operation ID, then the token's single-use consume under the host gate after the running probe and under-gate re-resolution, and a durable pending operation record whose worker runs the deploy outside the RPC.
     public static var evenerHostDeploy: WireMethod<HostDeployParams, HostDeployResponse> { WireMethod<HostDeployParams, HostDeployResponse>("evener/host/deploy") }
 }
 
 extension WireMethod where Params == HostRestartParams, Result == HostRestartResponse {
-    /// Starts a restart operation for one named host: dedup on the client operation ID and the intended (generation, incarnation id) pair, the gated under-gate re-resolution and terminal-operation scan, then a durable pending operation record whose worker runs the 04b restart path outside the RPC.
+    /// Starts a restart operation for one named host: dedup on the client operation ID and the intended (generation, incarnation id) pair, the gated under-gate re-resolution and terminal-operation scan, then a durable pending operation record whose worker runs the restart outside the RPC.
     public static var evenerHostRestart: WireMethod<HostRestartParams, HostRestartResponse> { WireMethod<HostRestartParams, HostRestartResponse>("evener/host/restart") }
 }
 
@@ -976,7 +976,7 @@ extension WireMethod where Params == HostRunningParams, Result == HostRunningRes
 }
 
 extension WireMethod where Params == HostPushCredentialsParams, Result == HostPushCredentialsResponse {
-    /// Copies the controller's local provider-instance keys to one named remote host (component 07c): each local store key is joined to the host's own instance by name (the lookup folds case), and the HOST's own spelling of the matched entry is what travels as Provider to evener/auth/status and evener/auth/apiKey/conditionalSet, the host classifies and writes its own store, and each entry reports added/updated/skipped/failed.
+    /// Copies the controller's local provider-instance keys to one named remote host: each local store key is joined to the host's own instance by name (the lookup folds case), and the HOST's own spelling of the matched entry is what travels as Provider to evener/auth/status and evener/auth/apiKey/conditionalSet, the host classifies and writes its own store, and each entry reports added/updated/skipped/failed.
     public static var evenerHostPushCredentials: WireMethod<HostPushCredentialsParams, HostPushCredentialsResponse> { WireMethod<HostPushCredentialsParams, HostPushCredentialsResponse>("evener/host/pushCredentials") }
 }
 
@@ -1001,12 +1001,12 @@ extension WireMethod where Params == HostProvisionRunParams, Result == HostProvi
 }
 
 extension WireMethod where Params == SessionImageParams, Result == SessionImageResponse {
-    /// Fetches one image out of the recipient hub's own local session state for the controller's host-qualified image routes (component 05): SHA addresses a replayed transcript image and Path a relative file in the session's current working directory, or an absolute file in that directory or its retained artifacts directory; the sha branch enforces the 8 MiB bound while scanning, and the media type is re-derived from the bytes. Never an HTTP route.
+    /// Fetches one image out of the recipient hub's own local session state for the controller's host-qualified image routes: SHA addresses a replayed transcript image and Path a relative file in the session's current working directory, or an absolute file in that directory or its retained artifacts directory; the sha branch enforces the 8 MiB bound while scanning, and the media type is re-derived from the bytes. Never an HTTP route.
     public static var evenerSessionImage: WireMethod<SessionImageParams, SessionImageResponse> { WireMethod<SessionImageParams, SessionImageResponse>("evener/session/image") }
 }
 
 extension WireMethod where Params == SessionDocumentParams, Result == SessionDocumentResponse {
-    /// Reads one document out of the recipient hub's own local session state for the controller's host-qualified /doc/file proxy (S7): the path is resolved inside the session's working directory by the local route's rule and refused as pathOutsideSession when it leads out; the answer is the file's first 512 KiB, its true size, the sha256 of the whole file (up to 16 MiB) and its modification time. Never an HTTP route.
+    /// Reads one document out of the recipient hub's own local session state for the controller's host-qualified /doc/file proxy: the path is resolved inside the session's working directory by the local route's rule and refused as pathOutsideSession when it leads out; the answer is the file's first 512 KiB, its true size, the sha256 of the whole file (up to 16 MiB) and its modification time. Never an HTTP route.
     public static var evenerSessionDocument: WireMethod<SessionDocumentParams, SessionDocumentResponse> { WireMethod<SessionDocumentParams, SessionDocumentResponse>("evener/session/document") }
 }
 
@@ -1186,12 +1186,12 @@ extension WireNotification where Params == UrlsUpdatedParams {
 }
 
 extension WireNotification where Params == SandboxEscalationRequested {
-    /// A harness-raised, human-gated sandbox-exemption approval card (M7); the tool-exec goroutine blocks until answered via `evener/sandbox/escalation/resolve`.
+    /// A harness-raised, human-gated sandbox-exemption approval card; the tool-exec goroutine blocks until answered via `evener/sandbox/escalation/resolve`.
     public static var evenerSandboxEscalationRequested: WireNotification<SandboxEscalationRequested> { WireNotification<SandboxEscalationRequested>("evener/sandbox/escalation/requested") }
 }
 
 extension WireNotification where Params == SandboxEscalationResolved {
-    /// A previously-raised sandbox escalation left the pending set — resolved, turn-interrupted, or cleared by session close (M7); every OTHER subscribed client clears its now-stale copy of the card.
+    /// A previously-raised sandbox escalation left the pending set — resolved, turn-interrupted, or cleared by session close; every OTHER subscribed client clears its now-stale copy of the card.
     public static var evenerSandboxEscalationResolved: WireNotification<SandboxEscalationResolved> { WireNotification<SandboxEscalationResolved>("evener/sandbox/escalation/resolved") }
 }
 
@@ -1221,7 +1221,7 @@ extension WireNotification where Params == AgentsDocResponse {
 }
 
 extension WireNotification where Params == HostNotificationParams {
-    /// Re-emits one host-owned config notification to the controller's browser clients tagged with the source host (component 07a); local notifications keep their unwrapped methods. This is the Go-side fan-out contract: the client-side unwrapping into host-scoped stores is component 07b, and no Go-side consumer exists here.
+    /// Re-emits one host-owned config notification to the controller's browser clients tagged with the source host; local notifications keep their unwrapped methods. The client unwraps it into state scoped to that host.
     public static var evenerHostNotification: WireNotification<HostNotificationParams> { WireNotification<HostNotificationParams>("evener/host/notification") }
 }
 

@@ -372,22 +372,23 @@ type Server struct {
 	// outer clientMutationId travels with it so the session can journal the
 	// outer mutation (success replays after the entry is gone; a reused ID
 	// with a different entry id conflicts without mutating).
-	urlsRemoveFunc         func(outerID, id string) (bool, error)
-	compactFunc            func(context.Context) error
-	clearFunc              func(context.Context, appwire.ThreadClearParams) error
-	clearJournal           threadClearJournalFile
-	modelFunc              func(provider, model string) error
-	visionModelFunc        func(string) error
-	nameFunc               func(string) error
-	reasoningEffortFunc    func(string) error
-	listModelsFunc         func(context.Context) ([]appwire.ModelDescriptor, error)
-	appSessionActivity     sessionActivityHooks
-	tasksFn                func() ([]appwire.Task, error)
-	clientMutationStatusFn func([]string) []appwire.MutationReceipt
-	jobsFn                 func(context.Context, appwire.JobsListParams) (any, error)
-	jobOutputFn            func(jobID string, beforeBytes *int64, maxBytes int64) (data appwire.JobOutputPage, found bool, err error)
-	jobGetFn               func(jobID string) (data appwire.JobActivityJob, found bool, err error)
-	shutdownFunc           func()
+	urlsRemoveFunc            func(outerID, id string) (bool, error)
+	compactFunc               func(context.Context) error
+	clearFunc                 func(context.Context, appwire.ThreadClearParams) error
+	clearJournal              threadClearJournalFile
+	modelFunc                 func(provider, model string) error
+	visionModelFunc           func(string) error
+	nameFunc                  func(string) error
+	reasoningEffortFunc       func(string) error
+	reasoningEffortLevelsFunc func() []string
+	listModelsFunc            func(context.Context) ([]appwire.ModelDescriptor, error)
+	appSessionActivity        sessionActivityHooks
+	tasksFn                   func() ([]appwire.Task, error)
+	clientMutationStatusFn    func([]string) []appwire.MutationReceipt
+	jobsFn                    func(context.Context, appwire.JobsListParams) (any, error)
+	jobOutputFn               func(jobID string, beforeBytes *int64, maxBytes int64) (data appwire.JobOutputPage, found bool, err error)
+	jobGetFn                  func(jobID string) (data appwire.JobActivityJob, found bool, err error)
+	shutdownFunc              func()
 	// preShutdownFunc runs synchronously, before the shutdown reply is written,
 	// to fence and drain the work the shutdown must not leave running.
 	preShutdownFunc          func()
@@ -768,6 +769,15 @@ func (s *Server) SetNameFunc(fn func(string) error) {
 func (s *Server) SetReasoningEffortFunc(fn func(string) error) {
 	s.mu.Lock()
 	s.reasoningEffortFunc = fn
+	s.mu.Unlock()
+}
+
+// SetReasoningEffortLevelsFunc sets the function returning the effort levels
+// the running session's model advertises. The effort setter accepts a level
+// outside the fixed tier vocabulary only while this function vouches for it.
+func (s *Server) SetReasoningEffortLevelsFunc(fn func() []string) {
+	s.mu.Lock()
+	s.reasoningEffortLevelsFunc = fn
 	s.mu.Unlock()
 }
 

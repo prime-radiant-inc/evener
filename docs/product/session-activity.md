@@ -188,8 +188,9 @@ needs no ask paging or fence. `needsResponse` can describe a legacy or remote
 `awaiting` frame without either pending fact; it does not make the row
 actionable.
 
-With [peer tools](session-input.md#messages-from-other-sessions), `job_list`
-with `peers` lists other running top-level sessions. Local sessions come first,
+With [peer tools](session-input.md#messages-from-other-sessions), the
+[peer listing tool](../../agent/session_tools_peers.go) serves `job_list` with
+`peers` and lists other running top-level sessions. Local sessions come first,
 then directly connected hubs by host name or controller hub ID. Within each hub,
 sessions sort by process start time, newest first, with ties broken by session
 ref. Search matches the text the rows show, including a row's repository. A page
@@ -734,6 +735,8 @@ to `reportPreview`. Each reaches its owner's transcript as its own
 `<delegate-notification kind="update">` row, which the browser renders as a
 "Delegate update" card and the phone as "<name> sent an update", with the
 delegate's message beneath.
+The [attention cause store](../../agent/internal/delivery/attention_causes.go)
+carries causal provenance across that hop.
 
 A running delegate's row carries `latestIntent`, the intent line of its newest
 in-flight tool call: the child session states the line when it launches the
@@ -793,7 +796,11 @@ The hold states the wait, not the drain's whole span. The drain also runs turns
 to handle a job completion, child update, or its own announcement, and during one the delegate
 is working: the hold is suspended for that turn and restored as the drain parks
 again, so a read in that window reports the work the delegate is doing instead
-of a wait it is not in.
+of a wait it is not in. The [drain progress](../../agent/internal/supervision/drain_progress.go)
+owns quiet-pass and wake bookkeeping, and
+[background escalation](../../agent/internal/supervision/background_escalation.go)
+owns per-set announcement counts and watch suppression; the session keeps its
+wake probes, lock lifetimes and turn effects.
 
 A subagent row's leading mark is the session status dot on every surface. On the
 web, `SubagentDot` keeps `StatusDot`'s turning alive ring on every open run
@@ -883,7 +890,7 @@ one work unit under the journal's record-size limit; cancellation is checked
 between events. These are input and work bounds, not a hard CPU or wall-clock
 deadline. A failed job-journal scan yields the remaining allowance because no
 accepted cursor reports its attempted usage; other sources continue on the next
-page. Healthy reads do not incur that extra continuation. See the [domain behavior tests](../../agent/session_activity_test.go)
+page. Healthy reads do not incur that extra continuation. See the [cold-read budget tests](../../agent/session_activity_paging_test.go)
 and the [job](../../agent/internal/jobstore/read_page.go) and
 [delegate](../../agent/internal/delegatestore/read_page.go) journal scanners.
 
@@ -1080,7 +1087,7 @@ so recovery can continue without accepting changed source data as cached history
 Confirmed absence, source replacement and corrupt terminated records retain
 their distinct missing, stale or unavailable results. The
 [source-incarnation checks](../../agent/internal/activityquery/source.go) and
-[public recovery tests](../../agent/session_activity_test.go) pin this boundary.
+[public recovery tests](../../agent/session_activity_paging_test.go) pin this boundary.
 
 A workspace alias can resolve to a replacement session. Resync fences pending
 responses, and a changed resolved session ID retires the former session's summary,
@@ -1221,9 +1228,9 @@ The log uses byte offsets. The two inventories have separate cursors.
   on `data.root` and on nested sessions. Send each token back as
   `continuation` with the original root ref. If the revision changes
   or the server rejects a stale token, start again at the root.
-  The [historical job cache](../../agent/internal/jobview/fold.go) folds new
+  The [historical job cache](../../agent/internal/jobstore/historical_fold.go) folds new
   records onto the last snapshot when the journal grows. The job manager's
-  [live reader](../../agent/internal/jobview/live.go) stops at the last committed
+  [live reader](../../agent/internal/jobstore/live.go) stops at the last committed
   byte. It rebuilds the snapshot if the journal generation changes and cancels
   a shared read only when its last waiter leaves.
 
@@ -1313,8 +1320,8 @@ clients. Older running daemons keep their work and require an explicit restart
 for current live reads. There is no tail-parser compatibility path.
 
 Test [explicit zero on the wire](../../appwire/job_output_page_test.go),
-[store boundaries](../../agent/internal/jobstore/output_page_test.go),
-[saved reads](../../agent/jobs_panel_page_test.go), and
+[store boundaries](../../agent/internal/jobstore/output_faults_test.go),
+[saved reads](../../agent/jobs_panel_test.go), and
 [hub routing](../../cmd/evener-hub/app_jobs_page_test.go).
 Use literal producer bytes, including a split character. For
 [reader recovery](../../cmd/evener-hub/frontend/src/panes/transcript/jobLogReader.test.ts),
@@ -1467,6 +1474,15 @@ identity comes from the thread type or the matching
 activity record. Settings holds the iPhone's transcript verbosity and the hub
 defaults.
 
+On iPhone, the Board keeps its rows during reconnect and restores the last
+saved Live and Needs you lists at launch. Under **All**, **Recent** fills
+gaps from saved titles until the new Board arrives. A title alone carries no
+activity or project membership. Opening it uses the same session route and
+draft as any other Board row. The time below the hub name records when the
+saved Board changed. Restoring it or starting a connection leaves that time
+alone. If the hub connects but the Board cannot refresh, a note above the
+rows explains the failure. You can still open conversations while it retries.
+
 The Swift client keeps its saved conversations current without views. A live
 Board session it follows in the background holds a share of the thread
 subscription lease keyed by the session's requested ref, the same membership
@@ -1480,8 +1496,8 @@ wakes them, and within each
 group a held session keeps its hold and free places go to the most recently
 active. It lets go when the session leaves Needs-you, Working and Waiting, after
 saving the final state, and every holder's subscription ends with the connection
-as before. A
-Recent session is read once through a share of the same lease, given up as soon
+as before. An
+Idle session is read once through a share of the same lease, given up as soon
 as the read lands, so the subscription a hub registers for a read of a session
 with a live relay ends unless a view holds it. Saved snapshots and Board
 marks belong to the session's ref and instance; an answer from another instance

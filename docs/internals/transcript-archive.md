@@ -30,9 +30,12 @@ Family discovery reads the entire journal snapshot, including wide records.
 It keeps relationship and outstanding delivery state and releases acknowledged
 or discarded deliveries. It checks ancestry iteratively and reuses verified
 chains. Every 4 MiB, discovery rests for 100 ms on the same open file, even
-within a record. A change
-during the scan discards the result for retry. Final ownership checks run
-without these pauses.
+within a record. If the journal grows, discovery takes one more end offset,
+folds the intervening batches and verifies the bytes through that offset against
+the digest of the records it decoded. It never chases later appends. A short
+read, a rewrite or an incomplete batch at either boundary discards the growing
+snapshot for retry. Before publication the worker rereads the target family's
+journal without pauses and requires it to stay unchanged.
 
 A completed local deletion explains a missing family member only when no
 live metadata conflicts with it. A surviving root still supplies the journal,
@@ -40,6 +43,15 @@ including links through deleted delegates. When deletion removes the root and
 its journal, the worker follows parent and job-tree references across project
 buckets and checks every surviving delegate together. Pending deletions,
 unexplained gaps and conflicting journal claims defer compression.
+
+The root commits a delegate ID before constructing its child. A missing
+native child can be a failed launch if the initial run ended in a terminal
+error and both the failed outcome and permanent closure say `construction_failed`.
+The worker requires a unique journal claim, no descendants or catalog
+references, no deletion record and no session artifacts or tombstone in
+any known project bucket. The worker still checks owners and reserves the
+child ID. It verifies the same identities and absences before publication.
+A child with installed history goes through the usual family and writer checks.
 
 Catalog entries are hints. Before replacing a file the worker checks the
 installed executable, family membership, process ownership, reservations and
@@ -52,9 +64,10 @@ missing `.meta.json.lock` in the existing sessions directory. It never replaces
 a lock or recreates session metadata. It yields to a busy writer and rechecks
 the family under both metadata writer locks before publication.
 
-A saved native fork can compress before its first send, when neither owner file
-exists. The worker verifies the fork metadata and reserves any existing API log.
-A native livelock without a matching API log defers compression.
+The worker reserves every existing API log in the family. It never creates a
+missing log. A native writer holds transcript admission even if its open log
+is unlinked. A held livelock defers compression, and ACP sessions require a
+livelock file even when idle.
 
 On Linux the worker checks for open writers with a read lease on direct ext,
 XFS and Btrfs mounts. A lease on a stacked filesystem may miss writers on the
@@ -64,12 +77,20 @@ without delaying work on other volumes. Unexpected inspection errors still
 trigger backoff.
 
 Each managed hub inventories surviving processes before its first conversion.
-New sessions and resumes must use the installed executable. For a surviving
-session server from another image, only histories last written strictly before
-its start can qualify. This excludes fresh sessions and clear successors. An
-explicit resume also protects any family containing the selected session ID,
-even after its locks disappear. Each wake drops exited processes and recomputes
-the cutoff. An ambiguous resume defers the pass. So does a surviving hub
+New sessions and resumes must use the installed executable. A surviving
+session server can advertise `coordinates_transcript_writes` in its rendezvous
+entry. The hub looks in the server's explicit absolute `--run-dir` when set,
+otherwise in its own run directory. It cannot resolve a relative override
+from another process's launch directory. It checks the PID and start time
+before relying on that capability and the normal transcript locks, regardless
+of build.
+
+For other session servers, the hub remembers explicit resume IDs and session
+IDs observed in registrations. Those families stay plain until the process
+exits, even if its registration and locks disappear. An unrelated history's
+age relative to the server does not matter. The hub cannot reconstruct earlier
+sessions hidden by a clear before it observed the server. A resume with an
+unresolved implicit target defers the pass. So does a surviving hub
 server from another executable: its launch environment cannot establish
 which `state_glob` it loaded, and its configuration may have changed since
 startup. `hub attach` is a client and does not block compression.

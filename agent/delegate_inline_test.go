@@ -75,7 +75,7 @@ func TestInlineDelegate_HubOnlyManagerRefusedIdenticallyToDirectDelegate(t *test
 	root.mu.Unlock()
 
 	// Verify fixture: hub-only Manager has ordinary branch disabled for delegate.
-	if root.hubOrdinaryAvailable("delegate") {
+	if root.hub.OrdinaryAvailable(root.profile.ToolDefinitions(), "delegate") {
 		t.Fatal("fixture error: expected hub-only Manager with ordinary delegate unavailable")
 	}
 
@@ -93,10 +93,10 @@ func TestInlineDelegate_HubOnlyManagerRefusedIdenticallyToDirectDelegate(t *test
 
 	// Inline delegate via codeAgents / runInlineDelegate must also be refused
 	// and spawn zero delegates.
-	if root.codeAgents == nil {
-		t.Fatal("expected root.codeAgents to be wired")
+	if root.codeMode.AgentHost() == nil {
+		t.Fatal("expected root.codeMode.AgentHost() to be wired")
 	}
-	_, err := root.codeAgents.Run(context.Background(), context.Background(), "outer-hub-1", "cell-hub-1", codemode.BridgeAgentRunRequest{
+	_, err := root.codeMode.AgentHost().Run(context.Background(), context.Background(), "outer-hub-1", "cell-hub-1", codemode.BridgeAgentRunRequest{
 		Prompt: "inline ordinary call",
 	})
 	if err == nil {
@@ -163,7 +163,7 @@ func TestInlineDelegate_PacketUpdateNeverLeaksL1WakeOrDeadlocks(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	res, err := root.codeAgents.Run(ctx, ctx, "outer-upd-1", "cell-upd-1", codemode.BridgeAgentRunRequest{
+	res, err := root.codeMode.AgentHost().Run(ctx, ctx, "outer-upd-1", "cell-upd-1", codemode.BridgeAgentRunRequest{
 		Prompt: "run two updates then report",
 		Schema: map[string]any{
 			"type": "object",
@@ -255,7 +255,7 @@ func TestInlineDelegate_AbortedCommitAfterSettleDismissesInlinePendingDelivery(t
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	res, err := root.codeAgents.Run(ctx, ctx, "outer-aborted-commit", "cell-aborted-commit", codemode.BridgeAgentRunRequest{
+	res, err := root.codeMode.AgentHost().Run(ctx, ctx, "outer-aborted-commit", "cell-aborted-commit", codemode.BridgeAgentRunRequest{
 		Prompt: "settle then abandon",
 	})
 	if err != nil {
@@ -269,7 +269,7 @@ func TestInlineDelegate_AbortedCommitAfterSettleDismissesInlinePendingDelivery(t
 	// Cell teardown skips the settled handle, so its commit stays queued for
 	// appendToolResults. Simulate the turn being interrupted before the tool
 	// round is persisted.
-	root.codeAgents.TeardownCell(context.Background(), "cell-aborted-commit")
+	root.codeMode.AgentHost().TeardownCell(context.Background(), "cell-aborted-commit")
 	root.abortDelegateDeliveryCommits()
 
 	agg := delegateAggregateSnapshot(t, root.delegateController, res.DelegateID)
@@ -318,21 +318,21 @@ func TestInlineDelegate_ParallelSpawnAbortAvoidsStopSlotBusyAndDeliveriesSelfDea
 	cellCtx, cancelCell := context.WithCancel(context.Background())
 	defer cancelCell()
 
-	spawnA, err := root.codeAgents.Spawn(cellCtx, context.Background(), outerCallID, cellID, codemode.BridgeAgentRunRequest{Prompt: "task A"})
+	spawnA, err := root.codeMode.AgentHost().Spawn(cellCtx, context.Background(), outerCallID, cellID, codemode.BridgeAgentRunRequest{Prompt: "task A"})
 	if err != nil {
 		t.Fatalf("spawn A: %v", err)
 	}
-	spawnB, err := root.codeAgents.Spawn(cellCtx, context.Background(), outerCallID, cellID, codemode.BridgeAgentRunRequest{Prompt: "task B"})
+	spawnB, err := root.codeMode.AgentHost().Spawn(cellCtx, context.Background(), outerCallID, cellID, codemode.BridgeAgentRunRequest{Prompt: "task B"})
 	if err != nil {
 		t.Fatalf("spawn B: %v", err)
 	}
-	spawnC, err := root.codeAgents.Spawn(cellCtx, context.Background(), outerCallID, cellID, codemode.BridgeAgentRunRequest{Prompt: "task C"})
+	spawnC, err := root.codeMode.AgentHost().Spawn(cellCtx, context.Background(), outerCallID, cellID, codemode.BridgeAgentRunRequest{Prompt: "task C"})
 	if err != nil {
 		t.Fatalf("spawn C: %v", err)
 	}
 
 	// Wait for child A to settle (queueing its commit under outerCallID).
-	resA, err := root.codeAgents.Wait(cellCtx, spawnA.ID)
+	resA, err := root.codeMode.AgentHost().Wait(cellCtx, spawnA.ID)
 	if err != nil {
 		t.Fatalf("wait A: %v", err)
 	}
@@ -349,7 +349,7 @@ func TestInlineDelegate_ParallelSpawnAbortAvoidsStopSlotBusyAndDeliveriesSelfDea
 	teardownDone := make(chan struct{})
 	go func() {
 		defer close(teardownDone)
-		root.codeAgents.TeardownCell(context.Background(), cellID)
+		root.codeMode.AgentHost().TeardownCell(context.Background(), cellID)
 	}()
 	select {
 	case <-teardownDone:
@@ -423,14 +423,14 @@ func TestInlineDelegate_AncestorStopDuringNestedInlineAgentDoesNotDeadlock(t *te
 				if child == nil {
 					return llm.Response{}, errors.New("child session pointer was not set")
 				}
-				if _, err := child.codeAgents.Spawn(ctx, ctx, "outer-nested", "cell-nested", codemode.BridgeAgentRunRequest{
+				if _, err := child.codeMode.AgentHost().Spawn(ctx, ctx, "outer-nested", "cell-nested", codemode.BridgeAgentRunRequest{
 					Prompt: "grandchild blocks until canceled",
 				}); err != nil {
 					return llm.Response{}, err
 				}
 				<-grandchildRunning
 				<-ancestorStopInstalled
-				child.codeAgents.TeardownCell(ctx, "cell-nested")
+				child.codeMode.AgentHost().TeardownCell(ctx, "cell-nested")
 				close(childTeardownDone)
 				return communicateOutputResponse("child-final", "child unwound", nil), nil
 			},
@@ -448,7 +448,7 @@ func TestInlineDelegate_AncestorStopDuringNestedInlineAgentDoesNotDeadlock(t *te
 	})
 
 	allowance := 1
-	childHandle, err := root.codeAgents.Spawn(context.Background(), context.Background(), "outer-root", "cell-root", codemode.BridgeAgentRunRequest{
+	childHandle, err := root.codeMode.AgentHost().Spawn(context.Background(), context.Background(), "outer-root", "cell-root", codemode.BridgeAgentRunRequest{
 		Prompt:              "child launches a nested inline agent and unwinds its cell",
 		DelegationAllowance: &allowance,
 	})
@@ -456,9 +456,9 @@ func TestInlineDelegate_AncestorStopDuringNestedInlineAgentDoesNotDeadlock(t *te
 		t.Fatalf("spawn child: %v", err)
 	}
 
-	host, ok := root.codeAgents.(*sessionCodeAgentHost)
+	host, ok := root.codeMode.AgentHost().(*sessionCodeAgentHost)
 	if !ok {
-		t.Fatalf("root code agent host = %T, want *sessionCodeAgentHost", root.codeAgents)
+		t.Fatalf("root code agent host = %T, want *sessionCodeAgentHost", root.codeMode.AgentHost())
 	}
 	host.mu.Lock()
 	stored := host.byID[childHandle.ID]
@@ -486,7 +486,7 @@ func TestInlineDelegate_AncestorStopDuringNestedInlineAgentDoesNotDeadlock(t *te
 	)
 	go func() {
 		defer close(stopDone)
-		stopResult, stopErr = root.codeAgents.Stop(context.Background(), childHandle.ID)
+		stopResult, stopErr = root.codeMode.AgentHost().Stop(context.Background(), childHandle.ID)
 	}()
 	testwait.Until(t, "ancestor stop installed over the child subtree", func() bool {
 		root.delegateController.mu.Lock()
@@ -574,7 +574,7 @@ func TestInlineDelegate_CompareAndStopRejectsStaleTeardownAfterDelegateSendReact
 	}
 	root := newInlineTestSession(t, ctxAdapter, nil)
 
-	res, err := root.codeAgents.Run(context.Background(), context.Background(), "outer-gen-1", "cell-gen-1", codemode.BridgeAgentRunRequest{
+	res, err := root.codeMode.AgentHost().Run(context.Background(), context.Background(), "outer-gen-1", "cell-gen-1", codemode.BridgeAgentRunRequest{
 		Prompt: "gen 1 inline",
 	})
 	if err != nil {
@@ -678,7 +678,7 @@ func TestInlineDelegate_WorktreeTeardownClosesResidentSessionAndPreservesDirtyEd
 	ctxAdapter.setRootID(r.s.ID())
 
 	// Spawn clean child in worktree.
-	cleanSpawn, err := r.s.codeAgents.Spawn(context.Background(), context.Background(), "outer-wt-1", "cell-wt-1", codemode.BridgeAgentRunRequest{
+	cleanSpawn, err := r.s.codeMode.AgentHost().Spawn(context.Background(), context.Background(), "outer-wt-1", "cell-wt-1", codemode.BridgeAgentRunRequest{
 		Prompt:    "clean worktree child",
 		Isolation: "worktree",
 	})
@@ -693,7 +693,7 @@ func TestInlineDelegate_WorktreeTeardownClosesResidentSessionAndPreservesDirtyEd
 	}
 
 	// Stop clean child: must close resident session AND remove the clean worktree.
-	cleanStopRaw, err := r.s.codeAgents.Stop(context.Background(), cleanSpawn.ID)
+	cleanStopRaw, err := r.s.codeMode.AgentHost().Stop(context.Background(), cleanSpawn.ID)
 	if err != nil {
 		t.Fatalf("stop clean worktree child: %v", err)
 	}
@@ -714,7 +714,7 @@ func TestInlineDelegate_WorktreeTeardownClosesResidentSessionAndPreservesDirtyEd
 	}
 
 	// Spawn dirty child in worktree, let it write dirty_sentinel.txt, then stop.
-	dirtySpawn, err := r.s.codeAgents.Spawn(context.Background(), context.Background(), "outer-wt-2", "cell-wt-2", codemode.BridgeAgentRunRequest{
+	dirtySpawn, err := r.s.codeMode.AgentHost().Spawn(context.Background(), context.Background(), "outer-wt-2", "cell-wt-2", codemode.BridgeAgentRunRequest{
 		Prompt:    "dirty worktree child",
 		Isolation: "worktree",
 	})
@@ -728,7 +728,7 @@ func TestInlineDelegate_WorktreeTeardownClosesResidentSessionAndPreservesDirtyEd
 		t.Fatalf("dirty_sentinel.txt missing in %s: %v", dirtyPath, err)
 	}
 
-	stopOut, err := r.s.codeAgents.Stop(context.Background(), dirtySpawn.ID)
+	stopOut, err := r.s.codeMode.AgentHost().Stop(context.Background(), dirtySpawn.ID)
 	if err != nil {
 		t.Fatalf("stop dirty worktree child: %v", err)
 	}
@@ -773,7 +773,7 @@ func TestInlineDelegate_ColdResumeRespectsRequestedTools(t *testing.T) {
 		t.Fatal("expected both CLI tools in the parent")
 	}
 	ctx := tripwireCtx(t)
-	res, err := root.codeAgents.Run(ctx, ctx, "outer", "cell", codemode.BridgeAgentRunRequest{
+	res, err := root.codeMode.AgentHost().Run(ctx, ctx, "outer", "cell", codemode.BridgeAgentRunRequest{
 		Prompt: "first", Tools: []string{"write_file", allowed},
 	})
 	if err != nil {
@@ -798,7 +798,7 @@ func TestInlineDelegate_ColdResumeRespectsRequestedTools(t *testing.T) {
 	// Both servers become reachable, but only one was requested.
 	writeInfraFile(t, filepath.Join(configHome, "evener", "mcp.json"),
 		`{"mcpServers":{"allowed":{"command":"`+bin+`"},"other":{"command":"`+bin+`"}}}`, 0o644)
-	_, err = root.codeAgents.Send(ctx, ctx, "outer", "cell", codemode.BridgeAgentSendRequest{
+	_, err = root.codeMode.AgentHost().Send(ctx, ctx, "outer", "cell", codemode.BridgeAgentSendRequest{
 		DelegateID: res.DelegateID, Message: "second",
 	})
 	if err != nil {
@@ -865,7 +865,7 @@ func TestInlineDelegate_DefaultRoleInheritsRunCodeAndMCPsAndOptsToolsEnforcesRea
 	}
 
 	// 1. Omitted agent_type -> "default", inherits run_code and MCP tools.
-	resDefault, err := root.codeAgents.Run(context.Background(), context.Background(), "outer-def-1", "cell-def-1", codemode.BridgeAgentRunRequest{
+	resDefault, err := root.codeMode.AgentHost().Run(context.Background(), context.Background(), "outer-def-1", "cell-def-1", codemode.BridgeAgentRunRequest{
 		Prompt: "check default role",
 	})
 	if err != nil {
@@ -883,7 +883,7 @@ func TestInlineDelegate_DefaultRoleInheritsRunCodeAndMCPsAndOptsToolsEnforcesRea
 	}
 
 	// 2. opts.tools narrowing to read-only tools enforces read-only sandbox floor.
-	resNarrow, err := root.codeAgents.Run(context.Background(), context.Background(), "outer-def-2", "cell-def-2", codemode.BridgeAgentRunRequest{
+	resNarrow, err := root.codeMode.AgentHost().Run(context.Background(), context.Background(), "outer-def-2", "cell-def-2", codemode.BridgeAgentRunRequest{
 		Prompt: "check narrowed read-only",
 		Tools:  []string{"read_file", "grep"},
 	})
@@ -904,10 +904,10 @@ func TestInlineDelegate_DefaultRoleInheritsRunCodeAndMCPsAndOptsToolsEnforcesRea
 	// 3. Bundled explorer includes [glob, grep, read_file, shell, run_code],
 	//    code_explorer is absent, and shell-less read-only narrowing with
 	//    run_code still enforces the read-only sandbox floor.
-	if _, exists := root.pluginAgents["code_explorer"]; exists {
+	if _, exists := root.plugins.agents["code_explorer"]; exists {
 		t.Fatal("retired code_explorer role unexpectedly present in bundled pluginAgents")
 	}
-	explorerRole, ok := root.pluginAgents["explorer"]
+	explorerRole, ok := root.plugins.agents["explorer"]
 	if !ok {
 		t.Fatal("bundled explorer role missing")
 	}
@@ -916,7 +916,7 @@ func TestInlineDelegate_DefaultRoleInheritsRunCodeAndMCPsAndOptsToolsEnforcesRea
 			t.Fatalf("bundled explorer tools missing %q: %v", want, explorerRole.Tools)
 		}
 	}
-	resReadOnlyCode, err := root.codeAgents.Run(context.Background(), context.Background(), "outer-def-3", "cell-def-3", codemode.BridgeAgentRunRequest{
+	resReadOnlyCode, err := root.codeMode.AgentHost().Run(context.Background(), context.Background(), "outer-def-3", "cell-def-3", codemode.BridgeAgentRunRequest{
 		Prompt: "strict shell-less read-only code audit",
 		Tools:  []string{"glob", "grep", "read_file", "list_dir", "run_code"},
 	})
@@ -938,7 +938,7 @@ func TestInlineDelegate_DefaultRoleInheritsRunCodeAndMCPsAndOptsToolsEnforcesRea
 		t.Fatalf("read-only code sandbox = %+v, want read-only", aggExp.Descriptor.Sandbox)
 	}
 
-	subagentRole, ok := root.pluginAgents["subagent"]
+	subagentRole, ok := root.plugins.agents["subagent"]
 	if !ok {
 		t.Fatal("bundled subagent role missing")
 	}
@@ -985,7 +985,7 @@ func TestInlineDelegate_ClosedSchemaRejectsExternalRefBeforeSpawn(t *testing.T) 
 	ctxAdapter := &inlineBlockingAdapter{}
 	root := newInlineTestSession(t, ctxAdapter, nil)
 
-	_, err := root.codeAgents.Run(context.Background(), context.Background(), "outer-schema-1", "cell-schema-1", codemode.BridgeAgentRunRequest{
+	_, err := root.codeMode.AgentHost().Run(context.Background(), context.Background(), "outer-schema-1", "cell-schema-1", codemode.BridgeAgentRunRequest{
 		Prompt: "bad schema",
 		Schema: map[string]any{
 			"$ref": "file:///etc/passwd",
@@ -1009,7 +1009,7 @@ func TestInlineDelegate_UnavailableSandboxControlReportsCapabilityError(t *testi
 		cfg.testOnly.sandboxProber = sandboxtest.FakeProber{Facts: sandbox.HostFacts{OS: "linux", Home: t.TempDir()}}
 	})
 
-	_, err := root.codeAgents.Run(context.Background(), context.Background(), "outer-sbx-1", "cell-sbx-1", codemode.BridgeAgentRunRequest{
+	_, err := root.codeMode.AgentHost().Run(context.Background(), context.Background(), "outer-sbx-1", "cell-sbx-1", codemode.BridgeAgentRunRequest{
 		Prompt:  "attempt unavailable sandbox control",
 		Sandbox: "read-only",
 	})
@@ -1050,7 +1050,7 @@ func TestInlineDelegate_MutatingChildSetsRecordMutated(t *testing.T) {
 	}
 	root := newInlineTestSession(t, ctxAdapter, nil)
 
-	resMut, err := root.codeAgents.Run(context.Background(), context.Background(), "outer-mut-1", "cell-mut-1", codemode.BridgeAgentRunRequest{
+	resMut, err := root.codeMode.AgentHost().Run(context.Background(), context.Background(), "outer-mut-1", "cell-mut-1", codemode.BridgeAgentRunRequest{
 		Prompt: "write a file",
 	})
 	if err != nil {
@@ -1063,7 +1063,7 @@ func TestInlineDelegate_MutatingChildSetsRecordMutated(t *testing.T) {
 		t.Fatal("mutating child must count as goal progress")
 	}
 
-	resRO, err := root.codeAgents.Run(context.Background(), context.Background(), "outer-mut-2", "cell-mut-2", codemode.BridgeAgentRunRequest{
+	resRO, err := root.codeMode.AgentHost().Run(context.Background(), context.Background(), "outer-mut-2", "cell-mut-2", codemode.BridgeAgentRunRequest{
 		Prompt: "read only",
 	})
 	if err != nil {
@@ -1199,7 +1199,7 @@ func TestInlineDelegate_TeardownStopErrorEmitsWarningAndActivity(t *testing.T) {
 
 	const outerCallID = "outer-td-err-1"
 	const cellID = "cell-td-err-1"
-	spawned, err := root.codeAgents.Spawn(context.Background(), context.Background(), outerCallID, cellID, codemode.BridgeAgentRunRequest{
+	spawned, err := root.codeMode.AgentHost().Spawn(context.Background(), context.Background(), outerCallID, cellID, codemode.BridgeAgentRunRequest{
 		Prompt: "block until stopped",
 	})
 	if err != nil {
@@ -1212,7 +1212,7 @@ func TestInlineDelegate_TeardownStopErrorEmitsWarningAndActivity(t *testing.T) {
 	root.delegateController.closing = true
 	root.delegateController.mu.Unlock()
 
-	root.codeAgents.TeardownCell(context.Background(), cellID)
+	root.codeMode.AgentHost().TeardownCell(context.Background(), cellID)
 
 	// Restore closing flag so t.Cleanup(root.Close) tears down the child cleanly.
 	root.delegateController.mu.Lock()
@@ -1324,7 +1324,7 @@ func TestInlineDelegate_SpawnHonorsTimeoutMS(t *testing.T) {
 	root := newInlineTestSession(t, adapter, func(cfg *SessionConfig) {
 		cfg.CodeMode = true
 	})
-	spawned, err := root.codeAgents.Spawn(tripwireCtx(t), tripwireCtx(t), "outer-spawn-to", "cell-spawn-to", codemode.BridgeAgentRunRequest{
+	spawned, err := root.codeMode.AgentHost().Spawn(tripwireCtx(t), tripwireCtx(t), "outer-spawn-to", "cell-spawn-to", codemode.BridgeAgentRunRequest{
 		Prompt:    "block forever",
 		TimeoutMS: 80,
 	})
@@ -1339,7 +1339,7 @@ func TestInlineDelegate_SpawnHonorsTimeoutMS(t *testing.T) {
 
 	waitDone := make(chan error, 1)
 	go func() {
-		_, waitErr := root.codeAgents.Wait(tripwireCtx(t), spawned.ID)
+		_, waitErr := root.codeMode.AgentHost().Wait(tripwireCtx(t), spawned.ID)
 		waitDone <- waitErr
 	}()
 	select {
@@ -1348,7 +1348,7 @@ func TestInlineDelegate_SpawnHonorsTimeoutMS(t *testing.T) {
 			t.Fatalf("Wait error = %v, want context.DeadlineExceeded", waitErr)
 		}
 	case <-time.After(3 * time.Second):
-		root.codeAgents.TeardownCell(context.Background(), "cell-spawn-to")
+		root.codeMode.AgentHost().TeardownCell(context.Background(), "cell-spawn-to")
 		t.Fatal("agents.wait hung past spawn timeout_ms=80")
 	}
 	select {
@@ -1448,7 +1448,7 @@ func TestInlineDelegate_PostHookStopOnSpawnFencesCell(t *testing.T) {
 		}
 		defer lease.Release()
 
-		host := root.newCodeBridgeHost(tripwireCtx(t), "outer-post-spawn", "cell-post-spawn", &nestedCallScheduler{})
+		host := root.codeMode.NewBridgeHost(tripwireCtx(t), "outer-post-spawn", "cell-post-spawn", &codemode.NestedCallScheduler{})
 		res := codemode.ExecuteCell(tripwireCtx(t), codemode.CellRequest{
 			CellID:    "cell-post-spawn",
 			CellGen:   1,
@@ -1460,7 +1460,7 @@ func TestInlineDelegate_PostHookStopOnSpawnFencesCell(t *testing.T) {
 		// run_code tears its cell down when the cell ends. The spawned child has
 		// nobody else to take its result, so without this the session's close
 		// would wait for that delivery until the stop's share of its budget is spent.
-		root.codeAgents.TeardownCell(tripwireCtx(t), "cell-post-spawn")
+		root.codeMode.AgentHost().TeardownCell(tripwireCtx(t), "cell-post-spawn")
 		if !res.HookStopped {
 			t.Fatalf("expected cell res.HookStopped=true after delegate PostToolUse continue:false, got status=%q ok=%v err=%q", res.Status, res.OK, res.ErrorMessage)
 		}
@@ -1509,7 +1509,7 @@ func TestInlineDelegate_PostHookStopOnSpawnFencesCell(t *testing.T) {
 			cfg.CodeMode = true
 			cfg.PluginDirs = []string{hookDir}
 		})
-		firstRes, err := root.codeAgents.Run(tripwireCtx(t), tripwireCtx(t), "outer-post-send", "cell-pre-send", codemode.BridgeAgentRunRequest{
+		firstRes, err := root.codeMode.AgentHost().Run(tripwireCtx(t), tripwireCtx(t), "outer-post-send", "cell-pre-send", codemode.BridgeAgentRunRequest{
 			Prompt: "first gen",
 		})
 		if err != nil {
@@ -1564,7 +1564,7 @@ func TestInlineDelegate_PostHookStopOnSpawnFencesCell(t *testing.T) {
 		}
 		defer lease.Release()
 
-		host := root.newCodeBridgeHost(tripwireCtx(t), "outer-post-send", "cell-post-send", &nestedCallScheduler{})
+		host := root.codeMode.NewBridgeHost(tripwireCtx(t), "outer-post-send", "cell-post-send", &codemode.NestedCallScheduler{})
 		res := codemode.ExecuteCell(tripwireCtx(t), codemode.CellRequest{
 			CellID:    "cell-post-send",
 			CellGen:   2,
@@ -1680,7 +1680,7 @@ func TestInlineDelegate_SpawnPausesCellTimerAcrossPostToolUseHook(t *testing.T) 
 	}
 	defer lease.Release()
 
-	host := root.newCodeBridgeHost(tripwireCtx(t), "outer-post-spawn-slow", "cell-post-spawn-slow", &nestedCallScheduler{})
+	host := root.codeMode.NewBridgeHost(tripwireCtx(t), "outer-post-spawn-slow", "cell-post-spawn-slow", &codemode.NestedCallScheduler{})
 	res := codemode.ExecuteCell(tripwireCtx(t), codemode.CellRequest{
 		CellID:    "cell-post-spawn-slow",
 		CellGen:   1,
@@ -1692,7 +1692,7 @@ func TestInlineDelegate_SpawnPausesCellTimerAcrossPostToolUseHook(t *testing.T) 
 	// The spawned child's completed turn has nobody left to take its delivery
 	// once the hook stops the cell, so tear the cell down before the session
 	// close would wait on it.
-	root.codeAgents.TeardownCell(tripwireCtx(t), "cell-post-spawn-slow")
+	root.codeMode.AgentHost().TeardownCell(tripwireCtx(t), "cell-post-spawn-slow")
 	if !res.HookStopped {
 		t.Fatalf("expected cell res.HookStopped=true after PostToolUse continue:false slower than the cell budget, got status=%q ok=%v err=%q", res.Status, res.OK, res.ErrorMessage)
 	}
@@ -1759,7 +1759,7 @@ func TestInlineDelegate_SendFollowUpIsInlineOnlyAndTornDownByTeardownCell(t *tes
 		}
 	}()
 
-	runRes, err := root.codeAgents.Run(tripwireCtx(t), tripwireCtx(t), "outer-send-1", "cell-send-1", codemode.BridgeAgentRunRequest{
+	runRes, err := root.codeMode.AgentHost().Run(tripwireCtx(t), tripwireCtx(t), "outer-send-1", "cell-send-1", codemode.BridgeAgentRunRequest{
 		Prompt: "first gen",
 	})
 	if err != nil {
@@ -1769,7 +1769,7 @@ func TestInlineDelegate_SendFollowUpIsInlineOnlyAndTornDownByTeardownCell(t *tes
 	sendCellCtx, cancelSendCell := context.WithCancel(tripwireCtx(t))
 	sendDone := make(chan error, 1)
 	go func() {
-		_, sendErr := root.codeAgents.Send(sendCellCtx, tripwireCtx(t), "outer-send-1", "cell-send-1", codemode.BridgeAgentSendRequest{
+		_, sendErr := root.codeMode.AgentHost().Send(sendCellCtx, tripwireCtx(t), "outer-send-1", "cell-send-1", codemode.BridgeAgentSendRequest{
 			DelegateID: runRes.DelegateID,
 			Message:    "second gen",
 		})
@@ -1792,7 +1792,7 @@ func TestInlineDelegate_SendFollowUpIsInlineOnlyAndTornDownByTeardownCell(t *tes
 	// Cancel cell wait and run TeardownCell: follow-up generation must be stopped cleanly.
 	cancelSendCell()
 	<-sendDone
-	root.codeAgents.TeardownCell(context.Background(), "cell-send-1")
+	root.codeMode.AgentHost().TeardownCell(context.Background(), "cell-send-1")
 	select {
 	case <-childStopped:
 	case <-time.After(5 * time.Second):
@@ -1838,7 +1838,7 @@ func newInlineBlockedFollowUp(t *testing.T, outerCallID, cellID string) *inlineB
 	root := newInlineTestSession(t, adapter, func(cfg *SessionConfig) {
 		cfg.CodeMode = true
 	})
-	runRes, err := root.codeAgents.Run(tripwireCtx(t), tripwireCtx(t), outerCallID, cellID, codemode.BridgeAgentRunRequest{
+	runRes, err := root.codeMode.AgentHost().Run(tripwireCtx(t), tripwireCtx(t), outerCallID, cellID, codemode.BridgeAgentRunRequest{
 		Prompt: "first gen",
 	})
 	if err != nil {
@@ -1869,7 +1869,7 @@ func TestInlineDelegate_SendTimeoutStopsFollowUpGeneration(t *testing.T) {
 		observed <- inlineWaitObservation{duration: duration, deadline: deadline}
 	}
 
-	_, sendErr := fixture.root.codeAgents.Send(tripwireCtx(t), tripwireCtx(t), outerCallID, cellID, codemode.BridgeAgentSendRequest{
+	_, sendErr := fixture.root.codeMode.AgentHost().Send(tripwireCtx(t), tripwireCtx(t), outerCallID, cellID, codemode.BridgeAgentSendRequest{
 		DelegateID: fixture.delegateID,
 		Message:    "second gen",
 		TimeoutMS:  timeoutMS,
@@ -1924,7 +1924,7 @@ func TestInlineDelegate_SendWaitCeiling(t *testing.T) {
 			defer cancelCell()
 			sendDone := make(chan error, 1)
 			go func() {
-				_, sendErr := fixture.root.codeAgents.Send(cellCtx, context.Background(), outerCallID, cellID, codemode.BridgeAgentSendRequest{
+				_, sendErr := fixture.root.codeMode.AgentHost().Send(cellCtx, context.Background(), outerCallID, cellID, codemode.BridgeAgentSendRequest{
 					DelegateID: fixture.delegateID,
 					Message:    "second gen",
 					TimeoutMS:  tc.timeoutMS,
@@ -1962,7 +1962,7 @@ func TestInlineDelegate_SendWaitCeiling(t *testing.T) {
 			case <-time.After(10 * time.Second):
 				t.Fatal("agents.send did not return when the cell context ended")
 			}
-			fixture.root.codeAgents.TeardownCell(context.Background(), cellID)
+			fixture.root.codeMode.AgentHost().TeardownCell(context.Background(), cellID)
 			select {
 			case <-fixture.childStopped:
 			case <-time.After(5 * time.Second):
@@ -1999,14 +1999,14 @@ func TestInlineDelegate_SendFailedFollowUpMarksHandleSettledForTeardown(t *testi
 
 	const outerCallID = "outer-send-failed"
 	const cellID = "cell-send-failed"
-	runRes, err := root.codeAgents.Run(tripwireCtx(t), tripwireCtx(t), outerCallID, cellID, codemode.BridgeAgentRunRequest{
+	runRes, err := root.codeMode.AgentHost().Run(tripwireCtx(t), tripwireCtx(t), outerCallID, cellID, codemode.BridgeAgentRunRequest{
 		Prompt: "first gen",
 	})
 	if err != nil {
 		t.Fatalf("agents.run: %v", err)
 	}
 
-	sendRes, sendErr := root.codeAgents.Send(tripwireCtx(t), tripwireCtx(t), outerCallID, cellID, codemode.BridgeAgentSendRequest{
+	sendRes, sendErr := root.codeMode.AgentHost().Send(tripwireCtx(t), tripwireCtx(t), outerCallID, cellID, codemode.BridgeAgentSendRequest{
 		DelegateID: runRes.DelegateID,
 		Message:    "second gen fails",
 	})
@@ -2018,7 +2018,7 @@ func TestInlineDelegate_SendFailedFollowUpMarksHandleSettledForTeardown(t *testi
 	defer cancelTeardown()
 	teardownDone := make(chan []string, 1)
 	go func() {
-		teardownDone <- root.codeAgents.TeardownCell(teardownCtx, cellID)
+		teardownDone <- root.codeMode.AgentHost().TeardownCell(teardownCtx, cellID)
 	}()
 	var tornDown []string
 	select {
@@ -2076,7 +2076,7 @@ func TestInlineDelegate_SendRejectsUnawaitedSpawnHandle(t *testing.T) {
 
 		const outerCallID = "outer-send-unawaited"
 		const cellID = "cell-send-unawaited"
-		spawned, err := root.codeAgents.Spawn(tripwireCtx(t), tripwireCtx(t), outerCallID, cellID, codemode.BridgeAgentRunRequest{
+		spawned, err := root.codeMode.AgentHost().Spawn(tripwireCtx(t), tripwireCtx(t), outerCallID, cellID, codemode.BridgeAgentRunRequest{
 			Prompt: "spawned but never awaited",
 		})
 		if err != nil {
@@ -2090,7 +2090,7 @@ func TestInlineDelegate_SendRejectsUnawaitedSpawnHandle(t *testing.T) {
 
 		sendCtx, cancelSend := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancelSend()
-		_, sendErr := root.codeAgents.Send(sendCtx, tripwireCtx(t), outerCallID, cellID, codemode.BridgeAgentSendRequest{
+		_, sendErr := root.codeMode.AgentHost().Send(sendCtx, tripwireCtx(t), outerCallID, cellID, codemode.BridgeAgentSendRequest{
 			DelegateID: spawned.ID,
 			Message:    "follow up",
 		})
@@ -2106,14 +2106,14 @@ func TestInlineDelegate_SendRejectsUnawaitedSpawnHandle(t *testing.T) {
 
 		// The handle still belongs to Wait/TeardownCell: awaiting it now
 		// consumes generation 1's delivery and settles the handle cleanly.
-		res, err := root.codeAgents.Wait(tripwireCtx(t), spawned.ID)
+		res, err := root.codeMode.AgentHost().Wait(tripwireCtx(t), spawned.ID)
 		if err != nil {
 			t.Fatalf("agents.wait after the refused send: %v", err)
 		}
 		if res.Status != string(jobstore.StatusCompleted) {
 			t.Fatalf("wait status = %q, want completed", res.Status)
 		}
-		if tornDown := root.codeAgents.TeardownCell(context.Background(), cellID); len(tornDown) != 0 {
+		if tornDown := root.codeMode.AgentHost().TeardownCell(context.Background(), cellID); len(tornDown) != 0 {
 			t.Fatalf("TeardownCell reported torn-down agents %v after awaiting the refused handle, want none", tornDown)
 		}
 	})
@@ -2135,13 +2135,13 @@ func TestInlineDelegate_SendRejectsUnawaitedSpawnHandle(t *testing.T) {
 		})
 		const outerCallID = "outer-same-cell"
 		const cellID = "cell-same-cell"
-		runRes, err := root.codeAgents.Run(tripwireCtx(t), tripwireCtx(t), outerCallID, cellID, codemode.BridgeAgentRunRequest{
+		runRes, err := root.codeMode.AgentHost().Run(tripwireCtx(t), tripwireCtx(t), outerCallID, cellID, codemode.BridgeAgentRunRequest{
 			Prompt: "first gen",
 		})
 		if err != nil {
 			t.Fatalf("agents.run: %v", err)
 		}
-		sendRes, err := root.codeAgents.Send(tripwireCtx(t), tripwireCtx(t), outerCallID, cellID, codemode.BridgeAgentSendRequest{
+		sendRes, err := root.codeMode.AgentHost().Send(tripwireCtx(t), tripwireCtx(t), outerCallID, cellID, codemode.BridgeAgentSendRequest{
 			DelegateID: runRes.DelegateID,
 			Message:    "second gen",
 		})
@@ -2156,7 +2156,7 @@ func TestInlineDelegate_SendRejectsUnawaitedSpawnHandle(t *testing.T) {
 				t.Fatalf("complete resumed delivery: %v", err)
 			}
 		}
-		if tornDown := root.codeAgents.TeardownCell(context.Background(), cellID); len(tornDown) != 0 {
+		if tornDown := root.codeMode.AgentHost().TeardownCell(context.Background(), cellID); len(tornDown) != 0 {
 			t.Fatalf("TeardownCell reported torn-down agents %v, want none", tornDown)
 		}
 	})
@@ -2176,7 +2176,7 @@ func TestInlineDelegate_SendRejectsUnawaitedSpawnHandle(t *testing.T) {
 		root := newInlineTestSession(t, adapter, func(cfg *SessionConfig) {
 			cfg.CodeMode = true
 		})
-		runRes, err := root.codeAgents.Run(tripwireCtx(t), tripwireCtx(t), "outer-earlier", "cell-earlier", codemode.BridgeAgentRunRequest{
+		runRes, err := root.codeMode.AgentHost().Run(tripwireCtx(t), tripwireCtx(t), "outer-earlier", "cell-earlier", codemode.BridgeAgentRunRequest{
 			Prompt: "first gen",
 		})
 		if err != nil {
@@ -2189,9 +2189,9 @@ func TestInlineDelegate_SendRejectsUnawaitedSpawnHandle(t *testing.T) {
 				t.Fatalf("complete generation 1 delivery: %v", err)
 			}
 		}
-		root.codeAgents.TeardownCell(context.Background(), "cell-earlier")
+		root.codeMode.AgentHost().TeardownCell(context.Background(), "cell-earlier")
 
-		sendRes, err := root.codeAgents.Send(tripwireCtx(t), tripwireCtx(t), "outer-later", "cell-later", codemode.BridgeAgentSendRequest{
+		sendRes, err := root.codeMode.AgentHost().Send(tripwireCtx(t), tripwireCtx(t), "outer-later", "cell-later", codemode.BridgeAgentSendRequest{
 			DelegateID: runRes.DelegateID,
 			Message:    "second gen",
 		})
@@ -2206,7 +2206,7 @@ func TestInlineDelegate_SendRejectsUnawaitedSpawnHandle(t *testing.T) {
 				t.Fatalf("complete resumed delivery: %v", err)
 			}
 		}
-		if tornDown := root.codeAgents.TeardownCell(context.Background(), "cell-later"); len(tornDown) != 0 {
+		if tornDown := root.codeMode.AgentHost().TeardownCell(context.Background(), "cell-later"); len(tornDown) != 0 {
 			t.Fatalf("TeardownCell reported torn-down agents %v, want none", tornDown)
 		}
 	})
@@ -2230,7 +2230,7 @@ func TestInlineDelegate_StopUnblocksConcurrentWaitWithoutHanging(t *testing.T) {
 		cfg.CodeMode = true
 	})
 
-	spawned, err := root.codeAgents.Spawn(tripwireCtx(t), tripwireCtx(t), "outer-stop-race", "cell-stop-race", codemode.BridgeAgentRunRequest{
+	spawned, err := root.codeMode.AgentHost().Spawn(tripwireCtx(t), tripwireCtx(t), "outer-stop-race", "cell-stop-race", codemode.BridgeAgentRunRequest{
 		Prompt: "slow child",
 	})
 	if err != nil {
@@ -2242,14 +2242,14 @@ func TestInlineDelegate_StopUnblocksConcurrentWaitWithoutHanging(t *testing.T) {
 	defer cancelWait()
 	waitDone := make(chan error, 1)
 	go func() {
-		_, waitErr := root.codeAgents.Wait(waitCtx, spawned.ID)
+		_, waitErr := root.codeMode.AgentHost().Wait(waitCtx, spawned.ID)
 		waitDone <- waitErr
 	}()
 
 	// Give Wait a brief moment to enter waitForDelegateInline, then stop the
 	// handle and cancel the cell context (matching Promise.race([h.wait(), sleep]) -> h.stop() -> cell exit).
 	time.Sleep(30 * time.Millisecond)
-	if _, err := root.codeAgents.Stop(tripwireCtx(t), spawned.ID); err != nil {
+	if _, err := root.codeMode.AgentHost().Stop(tripwireCtx(t), spawned.ID); err != nil {
 		t.Fatalf("agents.stop: %v", err)
 	}
 	cancelWait()
@@ -2287,7 +2287,7 @@ func TestInlineDelegate_ConcurrentWaitsShareSingleResult(t *testing.T) {
 	root := newInlineTestSession(t, adapter, func(cfg *SessionConfig) {
 		cfg.CodeMode = true
 	})
-	spawned, err := root.codeAgents.Spawn(tripwireCtx(t), tripwireCtx(t), "outer-share-1", "cell-share-1", codemode.BridgeAgentRunRequest{
+	spawned, err := root.codeMode.AgentHost().Spawn(tripwireCtx(t), tripwireCtx(t), "outer-share-1", "cell-share-1", codemode.BridgeAgentRunRequest{
 		Prompt: "parallel wait work",
 	})
 	if err != nil {
@@ -2301,11 +2301,11 @@ func TestInlineDelegate_ConcurrentWaitsShareSingleResult(t *testing.T) {
 	ch1 := make(chan waitOut, 1)
 	ch2 := make(chan waitOut, 1)
 	go func() {
-		r, e := root.codeAgents.Wait(tripwireCtx(t), spawned.ID)
+		r, e := root.codeMode.AgentHost().Wait(tripwireCtx(t), spawned.ID)
 		ch1 <- waitOut{r, e}
 	}()
 	go func() {
-		r, e := root.codeAgents.Wait(tripwireCtx(t), spawned.ID)
+		r, e := root.codeMode.AgentHost().Wait(tripwireCtx(t), spawned.ID)
 		ch2 <- waitOut{r, e}
 	}()
 

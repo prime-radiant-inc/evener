@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
@@ -183,6 +184,10 @@ func TestDelegateResourceCreate_PostCommitConstructionFailureClosesResumability(
 	if aggregate.NotResumableReason != "construction_failed" {
 		t.Fatalf("not-resumable reason = %q, want construction_failed", aggregate.NotResumableReason)
 	}
+	journal, err := ReadDelegateFamilyJournal(t.Context(), root.cfg.StateDir, root.ID())
+	if err != nil || journal.Torn || len(journal.Edges) != 1 || journal.Edges[0].DelegateID != result.DelegateID || !journal.Edges[0].InitialConstructionFailed {
+		t.Fatalf("failed construction on disk: %+v, %v", journal, err)
+	}
 }
 
 func TestDelegateResourceCreate_RegisteredPostCommitFailureRetainsStableIdentityWithinMinimumLimit(t *testing.T) {
@@ -217,7 +222,7 @@ func TestDelegateResourceCreate_RegisteredPostCommitFailureRetainsStableIdentity
 		t.Fatalf("registered post-commit failure returned transport error: %s", call.Output)
 	}
 	resultJSON := toolResultJSON(call)
-	if got := jsonCharLen(resultJSON); got > jobToolResultMinJSONChars {
+	if got := utf8.RuneCount(resultJSON); got > jobToolResultMinJSONChars {
 		t.Fatalf("registered post-commit result length = %d, want <= %d", got, jobToolResultMinJSONChars)
 	}
 	var result delegateCreateResult
@@ -264,7 +269,7 @@ func TestDelegateResourceCreate_RegisteredResultPreservesWorktreeAndModelFallbac
 	cfg := worktreeTestSessionConfig()
 	cfg.testOnly.minimalWorktreeToolRegistry = false
 	r := newWorktreeRepoWithConfig(t, cfg)
-	r.s.pluginAgents = map[string]plugin.Agent{
+	r.s.plugins.agents = map[string]plugin.Agent{
 		"reviewer": {
 			Name:       "reviewer",
 			Model:      "gpt-4.1-nano",
@@ -441,7 +446,7 @@ func TestDelegateResourceCreate_UsesFrozenDescriptorAfterCommit(t *testing.T) {
 	tools := []string{"read_file"}
 	skills := []string{"task6-frozen-skill"}
 	tasks := []taskpkg.TaskTemplate{{Title: "Frozen workflow", Prompt: frozenTask}}
-	root.pluginAgents[agentType] = plugin.Agent{
+	root.plugins.agents[agentType] = plugin.Agent{
 		Name:         "frozen-reviewer",
 		Description:  "Exercises committed delegate descriptors",
 		Model:        "inherit",
@@ -459,8 +464,8 @@ func TestDelegateResourceCreate_UsesFrozenDescriptorAfterCommit(t *testing.T) {
 	if err := os.WriteFile(mutatedSkillFile, []byte("---\nname: task6-mutated-skill\ndescription: mutated fixture\n---\n"+mutatedSkill), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	root.skills.Entries["task6-frozen-skill"] = skill.Descriptor{CatalogName: "task6-frozen-skill", Meta: skill.SkillMeta{Name: "task6-frozen-skill", SkillFile: frozenSkillFile}}
-	root.skills.Entries["task6-mutated-skill"] = skill.Descriptor{CatalogName: "task6-mutated-skill", Meta: skill.SkillMeta{Name: "task6-mutated-skill", SkillFile: mutatedSkillFile}}
+	root.skills.Catalog().Entries["task6-frozen-skill"] = skill.Descriptor{CatalogName: "task6-frozen-skill", Meta: skill.SkillMeta{Name: "task6-frozen-skill", SkillFile: frozenSkillFile}}
+	root.skills.Catalog().Entries["task6-mutated-skill"] = skill.Descriptor{CatalogName: "task6-mutated-skill", Meta: skill.SkillMeta{Name: "task6-mutated-skill", SkillFile: mutatedSkillFile}}
 	wantConfig.MaxTurns = 500
 	wantConfig.AgentName = "frozen-reviewer"
 	wantConfig.ReasoningEffort = "low"
@@ -487,12 +492,12 @@ func TestDelegateResourceCreate_UsesFrozenDescriptorAfterCommit(t *testing.T) {
 	root.delegateController.mu.Lock()
 	root.delegateController.emitUpdate = func(delegateUpdatePlan) {
 		mutateOnce.Do(func() {
-			mutated := root.pluginAgents[agentType]
+			mutated := root.plugins.agents[agentType]
 			mutated.Tools[0] = "shell"
 			mutated.Skills[0] = "task6-mutated-skill"
 			mutated.Tasks[0].Prompt = mutatedTask
-			root.pluginAgents[agentType] = mutated
-			root.skills.Entries["task6-frozen-skill"] = skill.Descriptor{CatalogName: "task6-frozen-skill", Meta: skill.SkillMeta{Name: "task6-frozen-skill", SkillFile: mutatedSkillFile}}
+			root.plugins.agents[agentType] = mutated
+			root.skills.Catalog().Entries["task6-frozen-skill"] = skill.Descriptor{CatalogName: "task6-frozen-skill", Meta: skill.SkillMeta{Name: "task6-frozen-skill", SkillFile: mutatedSkillFile}}
 			resultSchema["properties"] = map[string]any{"mutated": map[string]any{"type": "boolean"}}
 			root.mu.Lock()
 			root.cfg.ReasoningEffort = "high"
@@ -643,7 +648,7 @@ func TestDelegateResourceCreate_PreservesCompleteNamedAgentWorkflowAfterCommit(t
 		},
 	}
 	wantTemplates := append([]taskpkg.TaskTemplate(nil), templates...)
-	root.pluginAgents[agentType] = plugin.Agent{
+	root.plugins.agents[agentType] = plugin.Agent{
 		Name:         "complete-workflow",
 		Description:  "Exercises durable named-agent workflows",
 		Model:        "inherit",
@@ -657,7 +662,7 @@ func TestDelegateResourceCreate_PreservesCompleteNamedAgentWorkflowAfterCommit(t
 	root.delegateController.mu.Lock()
 	root.delegateController.emitUpdate = func(delegateUpdatePlan) {
 		mutateOnce.Do(func() {
-			mutated := root.pluginAgents[agentType]
+			mutated := root.plugins.agents[agentType]
 			for i := range mutated.Tasks {
 				mutated.Tasks[i] = taskpkg.TaskTemplate{
 					Title:           "MUTATED TITLE",
@@ -667,7 +672,7 @@ func TestDelegateResourceCreate_PreservesCompleteNamedAgentWorkflowAfterCommit(t
 					Insert:          "mutated_insert",
 				}
 			}
-			root.pluginAgents[agentType] = mutated
+			root.plugins.agents[agentType] = mutated
 		})
 	}
 	root.delegateController.mu.Unlock()
@@ -764,7 +769,7 @@ func TestDelegateResourceCreate_ToolCapabilityCeiling(t *testing.T) {
 		t.Cleanup(adapter.releaseRun)
 
 		const agentType = "task6-tool-ceiling-agent"
-		root.pluginAgents[agentType] = plugin.Agent{
+		root.plugins.agents[agentType] = plugin.Agent{
 			Name:         "tool-ceiling-agent",
 			Description:  "Freezes an explicit named-agent policy",
 			Model:        "inherit",
@@ -776,9 +781,9 @@ func TestDelegateResourceCreate_ToolCapabilityCeiling(t *testing.T) {
 		root.delegateController.mu.Lock()
 		root.delegateController.emitUpdate = func(delegateUpdatePlan) {
 			mutateOnce.Do(func() {
-				mutated := root.pluginAgents[agentType]
+				mutated := root.plugins.agents[agentType]
 				mutated.Tools[0] = "shell"
-				root.pluginAgents[agentType] = mutated
+				root.plugins.agents[agentType] = mutated
 				root.reg.Remove("read_file")
 			})
 		}

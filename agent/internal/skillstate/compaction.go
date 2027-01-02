@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -159,4 +160,41 @@ func CompletePublication(lifecycle *schema.SkillLifecycleSnapshot, receipt schem
 		lifecycle.PendingCompaction = nil
 		receipts(lifecycle).markDelivered(receipt.Operation.PublicationID)
 	}
+}
+
+// PendingCompactionSnapshot returns a detached copy of the operation owning
+// the current compaction cycle, or nil when none is outstanding. Caller holds
+// the session lock.
+func (r *Runtime) PendingCompactionSnapshot() *schema.SkillCompactionOperation {
+	if r.lifecycle.PendingCompaction == nil {
+		return nil
+	}
+	op := *r.lifecycle.PendingCompaction
+	op.Selection.Names = slices.Clone(op.Selection.Names)
+	return &op
+}
+
+// CapturableAutomaticCompaction returns a detached copy of the pending
+// AUTOMATIC operation the per-request fold may claim. Caller holds the session lock.
+func (r *Runtime) CapturableAutomaticCompaction() *schema.SkillCompactionOperation {
+	op := r.lifecycle.PendingCompaction
+	if op == nil || op.Origin != OriginAutomatic || op.Phase != PhasePending {
+		return nil
+	}
+	captured := *op
+	captured.Selection.Names = slices.Clone(op.Selection.Names)
+	return &captured
+}
+
+// EmitCompactionCancelNotice publishes the visible retirement notice for a
+// cancelled compaction operation.
+func EmitCompactionCancelNotice(host Host, op schema.SkillCompactionOperation, reason string) {
+	lostSelection := ""
+	if op.Selection.State != "absent" {
+		lostSelection = fmt.Sprintf("; its reload selection (%s) was discarded", op.Selection.State)
+	}
+	host.Emit(events.WarningData{
+		Message: fmt.Sprintf("compaction intent retired (generation %d, origin %s, reason %s)%s — retiring the intent does not undo any compaction that already ran",
+			op.Generation, op.Origin, reason, lostSelection),
+	})
 }

@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/supervision/delegatetree"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -38,6 +39,82 @@ type shellRuntimeLossEvidence struct {
 	pendingNotification []shellNotificationIdentity
 	terminalWatchJobIDs []string
 	unnotifiedTerminal  []shellNotificationIdentity
+}
+
+type shellEvidenceMemo = delegatetree.ShellEvidenceMemo
+
+func toCoreShellIDs(in []shellNotificationIdentity) []delegatetree.ShellNotificationIdentity {
+	out := make([]delegatetree.ShellNotificationIdentity, len(in))
+	for i, id := range in {
+		out[i] = delegatetree.ShellNotificationIdentity{JobID: id.jobID, TerminalGeneration: id.terminalGeneration}
+	}
+	return out
+}
+
+func fromCoreShellIDs(in []delegatetree.ShellNotificationIdentity) []shellNotificationIdentity {
+	out := make([]shellNotificationIdentity, len(in))
+	for i, id := range in {
+		out[i] = shellNotificationIdentity{jobID: id.JobID, terminalGeneration: id.TerminalGeneration}
+	}
+	return out
+}
+
+func repairStableShellAttentionForBootstrap(c *delegateTreeController) error {
+	if c == nil {
+		return errors.New("stable shell bootstrap controller is nil")
+	}
+	c.mu.Lock()
+	stateDir, now, open := c.stateDir, c.now, c.attentionOpen.OrDefault()
+	targets := make([]delegatetree.ShellAttentionBootstrapTarget, 0, len(c.durable))
+	for delegateID, aggregate := range c.durable {
+		if aggregate == nil || !aggregate.Resumable || aggregate.PendingStopSeq != 0 || aggregate.Phase == delegatestore.PhaseClosed {
+			continue
+		}
+		descriptor := cloneDelegateStartDescriptor(aggregate.Descriptor)
+		targets = append(targets, delegatetree.ShellAttentionBootstrapTarget{
+			DelegateID: delegateID,
+			Descriptor: descriptor,
+			StorePath:  filepath.Join(jobsDir(stateDir, descriptor.ChildSessionID), "jobs.jsonl"),
+		})
+	}
+	c.mu.Unlock()
+	return delegatetree.RepairStableShellAttentionForTargets(targets, stateDir, now, open)
+}
+
+func collectDelegateReconcileEvidence(stateDir string, requirements delegateReconcileRequirements) (delegateReconcileEvidence, error) {
+	raw, err := delegatetree.CollectReconcileEvidence(stateDir, delegatetree.ReconcileRequirements{
+		EvidenceVersion:      requirements.evidenceVersion,
+		StopRequestSeq:       requirements.stopRequestSeq,
+		ShellStores:          requirements.shellStores,
+		AttentionTranscripts: requirements.attentionTranscripts,
+		ShellEvidence:        requirements.shellEvidence,
+	}, attentionReader)
+	if err != nil {
+		return delegateReconcileEvidence{}, err
+	}
+	shells := make(map[string]shellRuntimeLossEvidence, len(raw.Shells))
+	for id, ev := range raw.Shells {
+		shells[id] = shellRuntimeLossEvidence{
+			runningJobIDs:       ev.RunningJobIDs,
+			pendingNotification: fromCoreShellIDs(ev.PendingNotification),
+			terminalWatchJobIDs: ev.TerminalWatchJobIDs,
+			unnotifiedTerminal:  fromCoreShellIDs(ev.UnnotifiedTerminal),
+		}
+	}
+	return delegateReconcileEvidence{evidenceVersion: raw.EvidenceVersion, stopRequestSeq: raw.StopRequestSeq, shells: shells, attention: raw.Attention}, nil
+}
+
+func executeDelegateShellRepair(plan delegateShellRepairPlan, now time.Time) error {
+	return delegatetree.ExecuteShellRepair(delegatetree.ShellRepairPlan{
+		DelegateID:          plan.delegateID,
+		StorePath:           plan.storePath,
+		RunningJobIDs:       plan.runningJobIDs,
+		PendingNotification: toCoreShellIDs(plan.pendingNotification),
+		TerminalWatchJobIDs: plan.terminalWatchJobIDs,
+		UnnotifiedTerminal:  toCoreShellIDs(plan.unnotifiedTerminal),
+		SuppressOwnerNotify: plan.suppressOwnerNotify,
+		OwnerRests:          plan.ownerRests,
+	}, now)
 }
 
 type delegateAttentionCleanupPlan struct {
@@ -200,16 +277,6 @@ func (c *delegateTreeController) owedAttentionStartsFromTranscripts() ([]delegat
 		}
 	}
 	return owed, nil
-}
-
-func delegateRunStartIndex(events []delegatestore.Event) map[delegateLease]delegatestore.RunTrigger {
-	index := make(map[delegateLease]delegatestore.RunTrigger)
-	for _, event := range events {
-		if event.RunStarted != nil {
-			index[delegateLease{delegateID: event.DelegateID, generation: event.RunStarted.Generation}] = event.RunStarted.Trigger
-		}
-	}
-	return index
 }
 
 func (c *delegateTreeController) ReconcileRequirements() delegateReconcileRequirements {
@@ -1241,21 +1308,6 @@ func (c *delegateTreeController) reconcileRuntimeLostFromEvidenceLocked() (deleg
 	return plans, nil
 }
 
-func delegateOpenRunOrder(events []delegatestore.Event, state delegatestore.State) []delegateLease {
-	order := make([]delegateLease, 0)
-	for _, event := range events {
-		if event.RunStarted == nil {
-			continue
-		}
-		aggregate := state[event.DelegateID]
-		if aggregate == nil || !aggregate.CurrentRunOpen || aggregate.Generation != event.RunStarted.Generation {
-			continue
-		}
-		order = append(order, delegateLease{delegateID: event.DelegateID, generation: event.RunStarted.Generation})
-	}
-	return order
-}
-
 func (c *delegateTreeController) restorePendingStop(events []delegatestore.Event) error {
 	var requestSeq uint64
 	for _, aggregate := range c.durable {
@@ -1270,21 +1322,9 @@ func (c *delegateTreeController) restorePendingStop(events []delegatestore.Event
 	if requestSeq == 0 {
 		return nil
 	}
-	targetID := ""
-	requestIndex := -1
-	for i, event := range events {
-		if event.Seq == requestSeq && event.Kind == delegatestore.EventDelegateSubtreeStopRequested && event.SubtreeStopRequested != nil {
-			targetID = event.SubtreeStopRequested.TargetDelegateID
-			requestIndex = i
-			break
-		}
-	}
-	if targetID == "" {
-		return fmt.Errorf("restore delegate stop %d without request event", requestSeq)
-	}
-	stateAtAdmission, err := delegatestore.Fold(events[:requestIndex])
+	targetID, stateAtAdmission, err := delegatestore.StopAdmission(events, requestSeq)
 	if err != nil {
-		return fmt.Errorf("restore delegate stop %d admission: %w", requestSeq, err)
+		return err
 	}
 	members := make(map[string]struct{})
 	for id, aggregate := range c.durable {

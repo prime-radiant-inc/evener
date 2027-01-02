@@ -13,7 +13,6 @@ import (
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delivery"
-	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/internal/turn"
@@ -21,7 +20,6 @@ import (
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
-	"primeradiant.com/evener/llm/registry"
 )
 
 var errBareTextWithoutResultTool = errors.New("model returned bare text without calling result tool")
@@ -57,42 +55,6 @@ func (e *googleInteractionSettlementError) Error() string {
 		return fmt.Sprintf("google interaction %q ended with status %q", e.InteractionID, e.Status)
 	}
 	return fmt.Sprintf("google interaction ended with status %q", e.Status)
-}
-
-func isGoogleNonAuthorizingTerminalSettlement(protocol string, finish llm.FinishReason) bool {
-	if protocol != registry.ProtocolGoogle {
-		return false
-	}
-	switch finish.Reason {
-	case llm.FinishReasonLength:
-		return finish.Raw == "incomplete" || finish.Raw == "budget_exceeded" || finish.Raw == "requires_continuation"
-	case llm.FinishReasonOther:
-		return finish.Raw == "cancelled"
-	default:
-		return false
-	}
-}
-
-func isGoogleNonAuthorizingStatus(protocol string, finish llm.FinishReason) bool {
-	if protocol != registry.ProtocolGoogle {
-		return false
-	}
-	return isGoogleNonAuthorizingTerminalSettlement(protocol, finish) || finish.Reason == llm.FinishReasonContentFilter
-}
-
-func stripToolCallsFromMessage(msg llm.Message) llm.Message {
-	if !slices.ContainsFunc(msg.Content, func(p llm.ContentPart) bool { return p.Kind == llm.ContentToolCall }) {
-		return msg
-	}
-	filtered := make([]llm.ContentPart, 0, len(msg.Content))
-	for _, p := range msg.Content {
-		if p.Kind == llm.ContentToolCall {
-			continue
-		}
-		filtered = append(filtered, p)
-	}
-	msg.Content = filtered
-	return msg
 }
 
 type bareTextWithoutResultToolError struct {
@@ -134,7 +96,7 @@ const maxHookStopReasonRunes = 160
 // scan keeps that true by construction rather than by trust, so the slice is
 // bounded by the number of worktree switches a session actually made.
 func (s *Session) recordAbandonedEnvironmentLocked(prior, next *execenv.LocalExecutionEnvironment) {
-	if prior == nil || prior == next || prior == s.worktreeRestoreEnv || sameEnvironment(prior, s.parentSharedEnv) {
+	if prior == nil || prior == next || prior == s.worktree.RestoreEnv() || sameEnvironment(prior, s.parentSharedEnv) {
 		return
 	}
 	if slices.Contains(s.abandonedEnvs, prior) {
@@ -172,7 +134,7 @@ func (s *Session) disposeAbandonedEnvironmentScratch() {
 // on it would reap the table a second time.
 func (s *Session) disposeParkedWorktreeEnvironmentScratch() {
 	s.mu.Lock()
-	parked := s.worktreeRestoreEnv
+	parked := s.worktree.RestoreEnv()
 	s.mu.Unlock()
 	if parked != nil {
 		_ = parked.EndSessionScratch()
@@ -233,9 +195,7 @@ func (s *Session) discardRestoredCandidate() {
 		// is kept for the session's next restore, a disposable one removed.
 		env := s.environmentOwnedAtTeardown()
 		endEnvironmentScratch(env)
-		if s.mcpMgr != nil {
-			s.mcpMgr.Close()
-		}
+		s.mcp.Close()
 		_ = s.closeAttachedTranscript()
 		s.announcements.Stop()
 		s.mu.Lock()
@@ -421,11 +381,11 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 	// (spec §7): while it is set, an idle kick is suppressed (the gate backs the
 	// goal); it is cleared as the last act of this call (the deferred clear below),
 	// mutually exclusive on s.mu with "set goal + read flag" and "clear goal".
-	s.goalInTurn = true
+	s.goal.SetInTurnLocked(true)
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
-		s.goalInTurn = false
+		s.goal.SetInTurnLocked(false)
 		s.mu.Unlock()
 		// The last act before going idle: a switch queued while this input ran
 		// whose moment already passed (the pick landed after the final turn
@@ -800,7 +760,14 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			}
 		}
 		hasQueued := queued.Runnable()
-		notificationsPending := false
+		drainInputs := admission.DrainInputs{
+			RanNotification:  ranKind == EntryNotification,
+			HaveDeferredCont: haveDeferredCont,
+			Queued:           hasQueued,
+			Awaiting:         awaiting,
+			AwaitingAnswer:   awaitingAnswer,
+			StartWaiting:     startWaiting,
+		}
 		// After a terminal communicate, notification work is left to the one-shot
 		// drain rather than run here: a completion the model was never shown is
 		// delivered there, so its reply REPLACES the run's answer instead of
@@ -808,8 +775,8 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// one-shot turn path is followed by DrainJobTree (cmd/evener run,
 		// drainForFinalization), and the drain's own turn gate reads the same
 		// two signals.
-		if !hasQueued && !awaiting && ranKind != EntryNotification {
-			notificationsPending = s.hasInlineDrainableNotification()
+		if drainInputs.ConsultsNotifications() {
+			drainInputs.NotificationsPending = s.hasInlineDrainableNotification()
 		}
 		// A hook stop (prompt continue:false, Stop continue:false, or a
 		// PostToolBatch/PostToolUse round stop) owns this input: no autonomous
@@ -817,19 +784,11 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// asks, and the active goal stay intact for the user to resume.
 		hookStoppedInput := s.hookStoppedTheInput() || s.stopHookReplacedReplyNow() || s.batchHookStoppedTurnNow()
 		steeringParked := s.steeringParkedNow()
-		action, skipGoalGate := admission.SelectDrainNextAction(admission.DrainInputs{
-			RanNotification:      ranKind == EntryNotification,
-			HaveDeferredCont:     haveDeferredCont,
-			Queued:               hasQueued,
-			NotificationsPending: notificationsPending,
-			Awaiting:             awaiting,
-			AwaitingAnswer:       awaitingAnswer,
-			SteeringParked:       steeringParked,
-			HookStoppedInput:     hookStoppedInput,
-			StartWaiting:         startWaiting,
-		})
+		drainInputs.HookStoppedInput = hookStoppedInput
+		drainInputs.SteeringParked = steeringParked
+		decision := admission.SelectDrainNextAction(drainInputs)
 
-		if action == admission.RunQueued {
+		if decision.Action == admission.RunQueued {
 			next = queued.Text
 			nextImages = queued.Images
 			processCtx = s.claimedInputContext(processCtx, queued)
@@ -837,14 +796,12 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			continue
 		}
 
-		canHoldQuietYield := !awaiting && !awaitingAnswer && !hookStoppedInput && !steeringParked
-
 		// News for a delegate takes no turn of this session, so it goes out here
 		// rather than through a notification input: that one waits behind a goal
 		// for as long as the goal keeps this input going, and its wake may have
 		// been turned away already. A notification input passed it on itself. A
 		// hook that stopped this input does not hold it back either.
-		if ranKind != EntryNotification && action != admission.RunNotification && !awaiting && !steeringParked && s.delegateAttentionWakeOwed() {
+		if decision.DriveDelegateAttention && s.delegateAttentionWakeOwed() {
 			s.drivePendingDelegateAttention()
 		}
 
@@ -857,7 +814,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		//
 		// The decided next continuation is DEFERRED (not run yet) so a pending
 		// notification can interleave ahead of it; it is then run inline below.
-		// skipGoalGate is true when the turn that just ran was a notification (a
+		// The goal gate is skipped when the turn that just ran was a notification (a
 		// notification must neither advance nor terminate the goal — it already folded
 		// at its own gate), while a continuation is already deferred (one fold per
 		// turn), or when the turn that just ran rests SessionAwaiting (spec §5.3: arm,
@@ -867,7 +824,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// because both are reached even when this fold is skipped). On a
 		// terminal/stop decision the gate emits the terminal report and leaves
 		// haveDeferredCont false, so we fall through to EventSessionEnd (idle).
-		if !skipGoalGate {
+		if !decision.SkipGoalGate {
 			// The gate's fold + prefetched progress assessment + terminal-report
 			// side effects happen here; the rendered prompt it returns is discarded
 			// because the inline-run site below re-renders the current objective
@@ -876,7 +833,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			if _, ok := s.armGoalContinuation(progressed, ranKind.isContinuation()); ok {
 				haveDeferredCont = true
 			}
-		} else if canHoldQuietYield && s.holdGoalForQuietYield() {
+		} else if decision.HoldGoalOnQuietYield && s.holdGoalForQuietYield() {
 			// A skipped-gate turn (such as an EntryNotification turn) explicitly
 			// yielded quietly while wake-pending dependents run: drop any stale
 			// deferred continuation and let settleGoalOnIdle park on the armed hold.
@@ -889,7 +846,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// acceptNotificationInput when the EntryNotification turn runs. After a
 		// notification turn this rung is skipped (selector gate) because notification
 		// work may have been requeued.
-		if action == admission.RunNotification {
+		if decision.Action == admission.RunNotification {
 			next = ""
 			nextImages = nil
 			nextKind = EntryNotification
@@ -899,7 +856,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// a question. Conversely, the fold or a quiet yield can leave no work
 		// even when admission allows it. Run inline so one-shot callers without
 		// an idle kick can advance the goal.
-		if haveDeferredCont && (action == admission.ArmGoalGate || action == admission.RunDeferredContInline) {
+		if haveDeferredCont && decision.RunContinuationInline {
 			haveDeferredCont = false
 			// Re-validate against the goal store before running: the user may have
 			// cleared (/goal clear) or retargeted (/goal <new>) the goal during the
@@ -1277,7 +1234,7 @@ func (s *Session) beginInputProcessing(ctx context.Context, run *turnRun) error 
 	preserveUpdate := run.kind != EntryUserInput && run.kind != EntryDelegateAttention
 	updated := s.comm.updated
 	s.comm = communicateResult{}
-	s.contGoalIdentity = goal.Identity{}
+	s.goal.ClearContIdentityLocked()
 	s.contStoodDown = false
 	s.contLoopBefore = s.loopDetectionCount
 	s.contLoopTracked = run.kind.isContinuation()
@@ -1809,21 +1766,20 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 	// Persist attachments before the turn is built so the message can name
 	// their durable paths (agent/attachment_persist.go).
 	images = s.persistInputImages(images)
+	var commandInput *schema.CommandInputRecord
+	var commandBodies []string
+	if selected := durableSkillSelectionFromContext(ctx); selected != nil {
+		commandInput = selected.CommandInput
+		commandBodies = selected.CommandBodies
+	}
 
 	var taskActor *schema.SessionActor
 	if queuedIdentity.ClientMutationID == "" {
 		if !preseededInput {
-			turn := schema.NewTurn(schema.TurnUserInput, buildSelectedUserInputMessage(input, images, s.modelFacingFiles(queuedIdentity.Files), skillInputNames(skillInput)))
+			turn := admission.BuildUserInputTurn(input, images, s.modelFacingFiles(queuedIdentity.Files), skillInput, commandInput, commandBodies)
 			turn.ConversationInputIDs = s.conversationInputIDs("")
 			if internal, _ := ctx.Value(internalTranscriptInputKey{}).(bool); !internal {
 				turn.Authorship = conversation.HumanTranscriptAuthorship()
-			}
-			if selected := durableSkillSelectionFromContext(ctx); selected != nil {
-				turn.CommandInput = selected.CommandInput
-				turn.Message = appendSelectedCommands(turn.Message, selected.CommandInput, selected.CommandBodies)
-			}
-			if skillInput != nil {
-				turn.SkillState = &schema.SkillTurnState{Input: skillInput}
 			}
 			if err := s.appendUserInputTurnRefusingPoison(turn); err != nil {
 				if returnErr := s.returnAcceptedUserTurn(queuedIdentity); returnErr != nil {
@@ -1833,23 +1789,16 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 			}
 		}
 	} else {
-		turn := schema.NewTurn(schema.TurnUserInput, buildSelectedUserInputMessage(input, images, s.modelFacingFiles(queuedIdentity.Files), skillInputNames(skillInput)))
+		turn := admission.BuildUserInputTurn(input, images, s.modelFacingFiles(queuedIdentity.Files), skillInput, commandInput, commandBodies)
 		turn.ConversationInputIDs = s.conversationInputIDs(queuedIdentity.ClientMutationID)
-		if selected := durableSkillSelectionFromContext(ctx); selected != nil {
-			turn.CommandInput = selected.CommandInput
-			turn.Message = appendSelectedCommands(turn.Message, selected.CommandInput, selected.CommandBodies)
-		}
 		turn.ClientMutationID = queuedIdentity.ClientMutationID
-		attachVoicePresentation(&turn, queuedIdentity.VoicePresentation, queuedIdentity.ClientMutationID)
+		conversation.AttachVoicePresentation(&turn, queuedIdentity.VoicePresentation, queuedIdentity.ClientMutationID)
 		turn.StableTurnID = queuedIdentity.StableTurnID
-		setInputAuthor(&turn, s.clientMutationActor(queuedIdentity.ClientMutationID))
+		conversation.SetInputAuthor(&turn, s.clientMutationActor(queuedIdentity.ClientMutationID))
 		if conversation.IsAgentAuthoredInput(turn) {
 			taskActor = turn.Actor
 		}
 		turn.Files = cloneAttachedFiles(queuedIdentity.Files)
-		if skillInput != nil {
-			turn.SkillState = &schema.SkillTurnState{Input: skillInput}
-		}
 		pending := s.clientMutations.Committed().PendingExecutions[queuedIdentity.ClientMutationID]
 		// A start or queued input whose attachment bytes vanished from the
 		// scratch fails here, before any turn records the missing path, and the
@@ -1860,7 +1809,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 			preAppendFailure = s.clientMutationPreAppendFailure(turn)
 		}
 		if preAppendFailure == nil {
-			preAppendFailure = missingScratchAttachment(queuedIdentity.Files)
+			preAppendFailure = admission.ValidateScratchAttachments(queuedIdentity.Files)
 		}
 		if (pending.Method == mutationstore.MethodStart || pending.Method == mutationstore.MethodQueue) && preAppendFailure != nil {
 			failure := preAppendFailure
@@ -1999,24 +1948,24 @@ func (s *Session) acceptContinuationInput(_ context.Context, input, stableTurnID
 
 	// Serialize the snapshot and this admission against SetGoal/ClearGoal so
 	// the typed delivery commits against the rendered generation.
-	s.goalUpdateMu.Lock()
+	s.goal.Lock()
 	eval, active := s.getOrCreateGoalStore().EvaluationSnapshot()
 	handoff := s.takeGoalHandoff()
 	input, silent, proceed := handoff.Resolve(eval, active, input)
 	if !proceed {
-		s.goalUpdateMu.Unlock()
+		s.goal.Unlock()
 		return false
 	}
 	if active {
 		id := eval.Identity()
 		s.mu.Lock()
-		s.contGoalIdentity = id
+		s.goal.SetContIdentityLocked(id)
 		s.mu.Unlock()
 	}
 	if silent {
 		// The delivered goal resumes at the cut: its full prompt is already in
 		// history, so no record or marker. Announce the real turn id.
-		s.goalUpdateMu.Unlock()
+		s.goal.Unlock()
 		s.emit(events.TurnStartedData{TurnID: stableTurnID, GoalResume: true})
 	} else {
 		// Surface a compact marker to the UI, not the full prompt (the appwire
@@ -2030,10 +1979,10 @@ func (s *Session) acceptContinuationInput(_ context.Context, input, stableTurnID
 		if active {
 			persisted := s.attachedTranscript() != nil
 			s.mu.Lock()
-			s.goalHandoff.RecordDelivery(handoff, eval, input, rec.Recorded || !persisted)
+			s.goal.RecordDeliveryLocked(handoff, eval, input, rec.Recorded || !persisted)
 			s.mu.Unlock()
 		}
-		s.goalUpdateMu.Unlock()
+		s.goal.Unlock()
 		s.emit(events.GoalContinuationData{Text: marker, StableTurnID: stableTurnID})
 	}
 

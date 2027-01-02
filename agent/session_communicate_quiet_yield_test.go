@@ -8,14 +8,18 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
-	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
@@ -69,39 +73,6 @@ func requireQuietToolResult(t *testing.T, s *Session, id string) {
 	var out map[string]any
 	if err := json.Unmarshal([]byte(fmt.Sprint(res.Content)), &out); err != nil || out["next"] != tool.CommunicateNextLogQuietlyAndEndTurn || out["quiet"] != true {
 		t.Fatalf("quiet tool output = %v, decode=%v, want next=%q quiet=true", res.Content, err, tool.CommunicateNextLogQuietlyAndEndTurn)
-	}
-}
-
-func TestCommunicateSchemaIsUniformAcrossRoles(t *testing.T) {
-	t.Parallel()
-	child := SessionConfig{}
-	child.spawn.depth = 1
-	child.spawn.parentSessionID = "parent-session"
-	for _, cfg := range []SessionConfig{{}, {NonInteractive: true}, child} {
-		s := newAskTestSession(t, cfg)
-		found := false
-		for _, def := range s.ToolDefinitions() {
-			if def.Name != "communicate" {
-				continue
-			}
-			found = true
-			props, _ := def.Parameters["properties"].(map[string]any)
-			if len(props) != 3 || props["content"] == nil || props["next"] == nil || props["output"] == nil {
-				t.Fatalf("advertised properties = %#v, want only content, next, output", props)
-			}
-			for key, want := range map[string]string{"content": "string", "next": "string", "output": "object"} {
-				prop, _ := props[key].(map[string]any)
-				if prop["type"] != want || (key == "next" && prop["default"] != tool.CommunicateNextSendAndEndTurn) {
-					t.Fatalf("property %s = %#v, want type %s and next default %q", key, prop, want, tool.CommunicateNextSendAndEndTurn)
-				}
-			}
-			if req, _ := def.Parameters["required"].([]string); len(req) != 1 || req[0] != "content" {
-				t.Fatalf("required = %#v, want [content]", def.Parameters["required"])
-			}
-		}
-		if !found {
-			t.Fatal("communicate not advertised")
-		}
 	}
 }
 
@@ -353,110 +324,6 @@ func installCommunicateStopHook(s *Session, response func() string) {
 	s.hookRunner = runner
 }
 
-func TestCommunicateCustomSchemaUsesPresenceNotTruthiness(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct{ typ, value string }{{"boolean", "false"}, {"integer", "0"}, {"null", "null"}} {
-		t.Run(tc.typ, func(t *testing.T) {
-			t.Parallel()
-			profile := WithCommunicateOutputSchema(NewOpenAIProfile("gpt-5.2"), map[string]any{"type": tc.typ})
-			adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
-				return quietYieldResponse("progress", `{"content":"working","next":"send_and_continue"}`)
-			}, func(llm.Request) llm.Response {
-				return quietYieldResponse("structured-only", `{"output":`+tc.value+`}`)
-			}, func(llm.Request) llm.Response {
-				return quietYieldResponse("final", `{"content":"done","output":`+tc.value+`}`)
-			})
-			s := newSession(t, withAdapter(adapter), withProfile(profile))
-			if reply, err := s.ProcessInput(tripwireCtx(t), "start", nil); err != nil || reply != "done" {
-				t.Fatalf("reply=%q, err=%v, want done", reply, err)
-			}
-			if communicateToolResult(t, s, "progress").IsError || !communicateToolResult(t, s, "structured-only").IsError || communicateToolResult(t, s, "final").IsError {
-				t.Fatal("omitted progress output and present final output must pass, and structured-only reply must fail")
-			}
-			if out, err := json.Marshal(s.communicateStructured()); err != nil || s.communicateStructured() == nil || string(out) != tc.value {
-				t.Fatalf("captured output=%s, err=%v, want present %s", out, err, tc.value)
-			}
-		})
-	}
-}
-
-func TestCommunicateExplicitDefaultOutputSchema(t *testing.T) {
-	t.Parallel()
-	defaultOutput := tool.DefCommunicate().Parameters["properties"].(map[string]any)["output"].(map[string]any)
-	for _, tc := range []struct {
-		name, args  string
-		wantError   bool
-		wantQuiet   bool
-		wantFinal   bool
-		wantOutput  string
-		copyBinding bool
-	}{
-		{name: "final without output", args: `{"content":"done"}`, wantError: true},
-		{name: "copied binding rejects final without output", args: `{"content":"done"}`, wantError: true, copyBinding: true},
-		{name: "progress without output", args: `{"content":"working","next":"send_and_continue"}`},
-		{name: "quiet notification", args: `{"content":"no action needed","next":"log_quietly_and_end_turn"}`, wantQuiet: true},
-		{name: "quiet with empty output object rejected under bound schema", args: `{"content":"no action needed","next":"log_quietly_and_end_turn","output":{}}`, wantError: true},
-		{name: "empty object rejected under bound schema", args: `{}`, wantError: true},
-		{name: "final with empty object", args: `{"content":"done","output":{}}`, wantFinal: true, wantOutput: `{}`},
-		{name: "missing top-level message rejected under bound schema", args: `{"output":{"message":"nested"}}`, wantError: true},
-		{name: "blank top-level message uses output.message", args: `{"content":"   ","output":{"message":"nested report","data":{"ok":true}}}`, wantFinal: true, wantOutput: `{"data":{"ok":true},"message":"nested report"}`},
-		{name: "blank top-level and blank output.message rejected", args: `{"content":"   ","output":{"message":"   "}}`, wantError: true},
-		{name: "output encoded as string", args: `{"content":"done","output":"{}"}`, wantError: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			profile := WithCommunicateOutputSchema(NewOpenAIProfile("gpt-5.2"), defaultOutput)
-			if tc.copyBinding {
-				profile = NewOpenAIProfile("gpt-5.2").WithCommunicateOverridesFrom(profile)
-			}
-			s := newSession(t, withProfile(profile))
-			ctx := context.WithValue(t.Context(), communicateEntryKindKey{}, EntryNotification)
-			res := s.execTool(ctx, rawCommunicateCall("explicit-default-schema", tc.args), "")
-			if res.IsError != tc.wantError {
-				t.Fatalf("IsError=%v, want %v; ToolState=%s", res.IsError, tc.wantError, res.ToolState)
-			}
-			if gotQuiet, gotFinal := s.quietlyYielded(), s.communicated(); gotQuiet != tc.wantQuiet || gotFinal != tc.wantFinal {
-				t.Fatalf("quiet=%v, final=%v; want quiet=%v, final=%v", gotQuiet, gotFinal, tc.wantQuiet, tc.wantFinal)
-			}
-			if tc.wantOutput != "" {
-				if got, err := json.Marshal(s.communicateStructured()); err != nil || string(got) != tc.wantOutput {
-					t.Fatalf("captured output=%s, err=%v, want %s", got, err, tc.wantOutput)
-				}
-			}
-		})
-	}
-}
-
-func TestCommunicateOptionalOutputEmitsNoRepairNotice(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		args string
-	}{
-		{name: "message only", args: `{"content":"done"}`},
-		{name: "progress without output", args: `{"content":"working","next":"send_and_continue"}`},
-		{name: "quiet log note", args: `{"content":"no action needed","next":"log_quietly_and_end_turn"}`},
-		{name: "partial default output", args: `{"content":"done","output":{"data":{"sum":1000}}}`},
-		{name: "empty default output", args: `{"content":"done","output":{}}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			s := newSession(t, withStateDir(t.TempDir()))
-			repairedCh := drainRepairedEvents(s)
-			if strings.Contains(tc.args, "log_quietly_and_end_turn") {
-				enqueueCompletedJobNotification(t, s, "notify-repair")
-			}
-			res := s.execTool(t.Context(), rawCommunicateCall("valid-"+tc.name, tc.args), "")
-			if res.IsError {
-				t.Fatalf("execTool(%s) failed: %s", tc.args, res.FullOutput)
-			}
-			s.Close()
-			if repaired := <-repairedCh; len(repaired) != 0 {
-				t.Fatalf("schema-valid communicate(%s) emitted spurious repair notice: %+v", tc.args, repaired)
-			}
-		})
-	}
-}
-
 func TestCommunicateQuietYieldPreservesInFlightClientSteering(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -586,202 +453,6 @@ func TestCommunicateQuietYieldAfterBlockedStopHookDoesNotAcceptBlockedReply(t *t
 			t.Fatalf("AcceptedCommunicateCallID = %q, want %q", acceptedID, "first-winner")
 		}
 	})
-}
-
-func TestRestoredLegacyPromptEmitsCommunicateContractDiffOnce(t *testing.T) {
-	t.Parallel()
-	legacyPrompt := "Legacy prompt fixture. Use communicate with end_turn=false for updates and communicate({}) to wait."
-	upgradedPrompt := "Upgraded prompt fixture. Use communicate with next=\"log_quietly_and_end_turn\" to end quietly."
-	legacyWhiteboardPrompt := "Prompt. Use communicate with next=\"log_quietly_and_end_turn\" to end quietly. Update notes_agent_set before reporting: a single `note` string holding the mission/progress line."
-	upgradedWhiteboardPrompt := "Prompt. Use communicate with next=\"log_quietly_and_end_turn\" to end quietly. Update notes_agent_set before reporting: a single `content` string holding the mission/progress line."
-
-	setupLegacySession := func(t *testing.T, stateDir string, prompt, resultTool string, withInitialTurn bool) string {
-		t.Helper()
-		seedToolName := resultTool
-		if seedToolName == "" {
-			seedToolName = tool.DefaultResultToolName
-		}
-		s := newSession(t, withDir(stateDir), withSteps(func(llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(llm.ToolCallData{
-				ID: "seed-call", Name: seedToolName, Arguments: json.RawMessage(`{"content":"seed","next":"send_and_end_turn"}`), Type: "function",
-			})
-		}), withConfig(SessionConfig{
-			StateDir:       stateDir,
-			ResultToolName: resultTool,
-			testOnly: testConfig{
-				skipGitSnapshot:     true,
-				minimalSystemPrompt: true,
-				noSyncJobStore:      true,
-				envProbes:           fixedEnvProbes(),
-			},
-		}))
-		if withInitialTurn {
-			if _, err := s.ProcessInput(tripwireCtx(t), "seed turn", nil); err != nil {
-				t.Fatalf("seed ProcessInput: %v", err)
-			}
-		}
-		id := s.ID()
-		s.Close()
-		rewriteLegacyForkHeader(t, stateDir, id, prompt)
-		meta, err := schema.LoadSessionMeta(stateDir, id)
-		if err != nil {
-			t.Fatalf("LoadSessionMeta: %v", err)
-		}
-		meta.LaunchSystemPrompt = ""
-		meta.LaunchEnvBaseline.CommunicateContract = ""
-		if !withInitialTurn {
-			meta.EnvContext = nil
-		}
-		if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
-			t.Fatalf("SaveSessionMeta: %v", err)
-		}
-		return id
-	}
-
-	for _, tc := range []struct {
-		name            string
-		prompt          string
-		resultTool      string
-		withInitialTurn bool
-		entryKind       EntryKind
-		wantDiff        bool
-	}{
-		{
-			name:            "legacy_user_input_emits_once_and_replays_silently",
-			prompt:          legacyPrompt,
-			withInitialTurn: true,
-			entryKind:       EntryUserInput,
-			wantDiff:        true,
-		},
-		{
-			name:            "legacy_notification_first_wake_emits_before_steering",
-			prompt:          legacyPrompt,
-			withInitialTurn: false,
-			entryKind:       EntryNotification,
-			wantDiff:        true,
-		},
-		{
-			name:            "legacy_custom_result_tool_named_respond",
-			prompt:          "Legacy prompt fixture. Call respond({}) when waiting.",
-			resultTool:      "respond",
-			withInitialTurn: true,
-			entryKind:       EntryUserInput,
-			wantDiff:        true,
-		},
-		{
-			name:            "legacy_whiteboard_note_emits_contract_diff",
-			prompt:          legacyWhiteboardPrompt,
-			withInitialTurn: true,
-			entryKind:       EntryUserInput,
-			wantDiff:        true,
-		},
-		{
-			name:            "upgraded_prompt_emits_no_contract_diff",
-			prompt:          upgradedPrompt,
-			withInitialTurn: true,
-			entryKind:       EntryUserInput,
-			wantDiff:        false,
-		},
-		{
-			name:            "upgraded_whiteboard_prompt_emits_no_contract_diff",
-			prompt:          upgradedWhiteboardPrompt,
-			withInitialTurn: true,
-			entryKind:       EntryUserInput,
-			wantDiff:        false,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			stateDir := t.TempDir()
-			id := setupLegacySession(t, stateDir, tc.prompt, tc.resultTool, tc.withInitialTurn)
-
-			toolName := tc.resultTool
-			if toolName == "" {
-				toolName = tool.DefaultResultToolName
-			}
-			finalResp := func(msg string) llm.Response {
-				return agenttest.ToolCallResponse(llm.ToolCallData{
-					ID:        "done-" + msg,
-					Name:      toolName,
-					Arguments: json.RawMessage(`{"content":` + mustJSONString(msg) + `,"next":"send_and_end_turn"}`),
-					Type:      "function",
-				})
-			}
-
-			r1 := restoreQueuePersistTestSessionWith(t, stateDir, id, RestoreSessionConfig{
-				testOnly: testConfig{
-					skipGitSnapshot: true,
-					noSyncJobStore:  true,
-					envProbes:       fixedEnvProbes(),
-				},
-			})
-			adapter1 := newFakeAdapter("openai", func(llm.Request) llm.Response { return finalResp("first") }, func(llm.Request) llm.Response { return finalResp("second") })
-			r1.client.Register(adapter1)
-			if tc.entryKind == EntryNotification {
-				enqueueCompletedJobNotification(t, r1, "job_legacy_restore")
-				if _, err := r1.ProcessInputKind(tripwireCtx(t), "", nil, EntryNotification); err != nil {
-					t.Fatalf("ProcessInputKind(notification): %v", err)
-				}
-			} else {
-				if _, err := r1.ProcessInput(tripwireCtx(t), "after restore", nil); err != nil {
-					t.Fatalf("ProcessInput(turn 1): %v", err)
-				}
-			}
-			reqs1 := adapter1.Requests()
-			if len(reqs1) != 1 {
-				t.Fatalf("restored turn 1 requests = %d, want 1", len(reqs1))
-			}
-			if gotSys := reqs1[0].Messages[0].Text(); gotSys != tc.prompt {
-				t.Fatalf("saved system prompt was altered (prefix cache broken):\ngot  %q\nwant %q", gotSys, tc.prompt)
-			}
-			contractCount := 0
-			for _, msg := range reqs1[0].Messages {
-				txt := msg.Text()
-				if strings.Contains(txt, "<environment_context>") && strings.Contains(txt, "communicate contract:") {
-					contractCount++
-					if !strings.Contains(txt, toolName) ||
-						!strings.Contains(txt, schema.CommunicateNextSendAndEndTurn) ||
-						!strings.Contains(txt, schema.CommunicateNextSendAndContinue) ||
-						!strings.Contains(txt, schema.CommunicateNextLogQuietlyAndEndTurn) {
-						t.Fatalf("contract diff missing result tool or next values:\n%s", txt)
-					}
-					if strings.Contains(tc.prompt, "notes_agent_set") && !strings.Contains(txt, `notes_agent_set uses required "content"`) {
-						t.Fatalf("contract diff missing whiteboard content guidance:\n%s", txt)
-					}
-				}
-			}
-			if want := map[bool]int{false: 0, true: 1}[tc.wantDiff]; contractCount != want {
-				t.Fatalf("first restored request contract diff count = %d, want %d", contractCount, want)
-			}
-			beforeSecondTurn := countEnvironmentTurns(r1)
-			if _, err := r1.ProcessInput(tripwireCtx(t), "follow up", nil); err != nil {
-				t.Fatalf("ProcessInput(turn 2): %v", err)
-			}
-			if countEnvironmentTurns(r1) != beforeSecondTurn {
-				t.Fatalf("second turn in same process re-emitted environment turn: before=%d after=%d", beforeSecondTurn, countEnvironmentTurns(r1))
-			}
-			r1.Close()
-
-			r2 := restoreQueuePersistTestSessionWith(t, stateDir, id, RestoreSessionConfig{
-				testOnly: testConfig{
-					skipGitSnapshot: true,
-					noSyncJobStore:  true,
-					envProbes:       fixedEnvProbes(),
-				},
-			})
-			adapter2 := newFakeAdapter("openai", func(llm.Request) llm.Response { return finalResp("third") })
-			r2.client.Register(adapter2)
-			defer r2.Close()
-			beforeSecondRestoreTurn := countEnvironmentTurns(r2)
-			if _, err := r2.ProcessInput(tripwireCtx(t), "after second restore", nil); err != nil {
-				t.Fatalf("ProcessInput(second restore): %v", err)
-			}
-			if countEnvironmentTurns(r2) != beforeSecondRestoreTurn {
-				t.Fatalf("second restore duplicated environment turn (ReplayBlock missed communicate contract): before=%d after=%d",
-					beforeSecondRestoreTurn, countEnvironmentTurns(r2))
-			}
-		})
-	}
 }
 
 func TestCommunicateQuietNoteNormalizationPreservesFullMessage(t *testing.T) {
@@ -1260,343 +931,6 @@ func TestQuietYieldAttentionNoActionNotLatchedAlongsideVisibleCommunicate(t *tes
 	}
 }
 
-func TestCommunicateBoundaryStateMachine(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		run  func(t *testing.T)
-	}{
-		{
-			name: "None -> Settled",
-			run: func(t *testing.T) {
-				s := newSession(t)
-				s.mu.Lock()
-				s.state = SessionProcessing
-				s.mu.Unlock()
-				s.beginCommunicateRound()
-				if !s.acceptCommunicateTerminal(t.Context(), "msg", "reply", "out", nil) {
-					t.Fatal("expected terminal communicate to be accepted")
-				}
-				if s.comm.phase != commBoundarySettled || !s.comm.roundVisible || !s.communicated() || !s.communicatedUnblocked() || s.quietlyYielded() {
-					t.Fatalf("after accept: comm=%+v", s.comm)
-				}
-				done, text, err := s.deliverIfCommunicated(t.Context(), false)
-				if err != nil || !done || text != "reply" {
-					t.Fatalf("deliverIfCommunicated = done:%v text:%q err:%v, want done=true reply=reply", done, text, err)
-				}
-				if s.comm.phase != commBoundarySettled || s.latestReport.phase != commBoundarySettled || s.State() != SessionIdle {
-					t.Fatalf("after deliver: phase=%v latest=%v state=%v", s.comm.phase, s.latestReport.phase, s.State())
-				}
-			},
-		},
-		{
-			name: "None -> StopPending -> Settled",
-			run: func(t *testing.T) {
-				s := newSession(t)
-				installCommunicateStopHook(s, func() string { return `{}` })
-				s.mu.Lock()
-				s.state = SessionProcessing
-				s.mu.Unlock()
-				s.beginCommunicateRound()
-				ctx := context.WithValue(t.Context(), ctxToolCallID, "call-pending")
-				if !s.acceptCommunicateTerminal(ctx, "msg", "reply", "out", nil) {
-					t.Fatal("expected terminal communicate to be accepted")
-				}
-				if s.comm.phase != commBoundaryStopPending || s.comm.stopPendingCallID != "call-pending" || s.latestReport.phase != commBoundaryNone {
-					t.Fatalf("after pending accept: comm=%+v latest=%+v", s.comm, s.latestReport)
-				}
-				done, text, err := s.deliverIfCommunicated(ctx, false)
-				if err != nil || !done || text != "reply" {
-					t.Fatalf("deliverIfCommunicated = done:%v text:%q err:%v", done, text, err)
-				}
-				if s.comm.phase != commBoundarySettled || s.latestReport.phase != commBoundarySettled || s.execution.acceptedCommunicateCallID != "call-pending" {
-					t.Fatalf("after settle: phase=%v latest=%v callID=%q", s.comm.phase, s.latestReport.phase, s.execution.acceptedCommunicateCallID)
-				}
-			},
-		},
-		{
-			name: "None -> StopPending -> StopBlocked -> RoundVisible -> Settled",
-			run: func(t *testing.T) {
-				s := newSession(t)
-				var calls atomic.Int32
-				installCommunicateStopHook(s, func() string {
-					if calls.Add(1) == 1 {
-						return `{"decision":"block","reason":"verify first"}`
-					}
-					return `{}`
-				})
-				s.mu.Lock()
-				s.state = SessionProcessing
-				s.mu.Unlock()
-				s.beginCommunicateRound()
-				if !s.acceptCommunicateTerminal(t.Context(), "first", "first", "", nil) {
-					t.Fatal("expected first terminal communicate to win")
-				}
-				if done, _, err := s.deliverIfCommunicated(t.Context(), false); err != nil || done {
-					t.Fatalf("round 1 deliverIfCommunicated = done:%v err:%v, want blocked", done, err)
-				}
-				s.beginCommunicateRound()
-				s.recordQuietYield()
-				if s.acceptCommunicateTerminal(t.Context(), "second", "second", "", nil) {
-					t.Fatal("competing visible communicate must lose to blocked first winner")
-				}
-				if s.comm.phase != commBoundaryStopBlocked || !s.comm.roundVisible || s.quietlyYielded() {
-					t.Fatalf("after competing visible call: comm=%+v", s.comm)
-				}
-				done, text, err := s.deliverIfCommunicated(t.Context(), false)
-				if err != nil || !done || text != "first" {
-					t.Fatalf("round 2 deliverIfCommunicated = done:%v text:%q err:%v, want first", done, text, err)
-				}
-				if s.comm.phase != commBoundarySettled || s.quietlyYielded() {
-					t.Fatalf("after settle: comm=%+v", s.comm)
-				}
-			},
-		},
-		{
-			name: "Quiet + batchBlocked cleared",
-			run: func(t *testing.T) {
-				s := newSession(t)
-				s.beginCommunicateRound()
-				s.recordQuietYield()
-				if !s.comm.roundQuiet || !s.quietlyYielded() {
-					t.Fatalf("after recordQuietYield: comm=%+v", s.comm)
-				}
-				s.clearQuietBoundaryForBatchStop()
-				if s.comm.phase != commBoundaryNone || s.comm.roundQuiet || s.quietlyYielded() {
-					t.Fatalf("after clearQuietBoundaryForBatchStop: comm=%+v", s.comm)
-				}
-			},
-		},
-		{
-			name: "canRecordAttentionNoAction is read-only, reportRequired quiet settle is no-op, and stale lease keeps SessionProcessing",
-			run: func(t *testing.T) {
-				s, c, lease := newAttentionDelegateTestSession(t, t.TempDir(), newFakeAdapter("openai"))
-				c.mu.Lock()
-				versionBefore := c.evidenceVersion
-				c.mu.Unlock()
-
-				eligible, err := c.canRecordAttentionNoAction(lease)
-				if err != nil || !eligible {
-					t.Fatalf("canRecordAttentionNoAction = %t, %v; want true, nil", eligible, err)
-				}
-				snap, err := c.completionSnapshot(lease)
-				if err != nil {
-					t.Fatalf("completionSnapshot: %v", err)
-				}
-				c.mu.Lock()
-				versionAfter := c.evidenceVersion
-				c.mu.Unlock()
-				if snap.outcome != children.NoOutcome || versionAfter != versionBefore {
-					t.Fatalf("read-only probe mutated state: outcome=%v version=%d->%d", snap.outcome, versionBefore, versionAfter)
-				}
-
-				// Escalated reportRequired delegate with quiet boundary: finishReplyBoundary
-				// rechecks via recordAttentionNoAction safely without latching outcome.
-				if err := c.escalateCompletionRequirement(lease); err != nil {
-					t.Fatalf("escalateCompletionRequirement: %v", err)
-				}
-				attnCtx := context.WithValue(
-					context.WithValue(t.Context(), delegateRunLeaseContextKey{}, lease),
-					communicateEntryKindKey{}, EntryDelegateAttention,
-				)
-				s.mu.Lock()
-				s.state = SessionProcessing
-				s.mu.Unlock()
-				s.beginCommunicateRound()
-				s.recordQuietYield()
-				done, _, err := s.finishReplyBoundary(attnCtx, SessionIdle, false, "", nil)
-				if err != nil || !done || s.State() != SessionIdle {
-					t.Fatalf("reportRequired quiet finishReplyBoundary = done:%t err:%v state:%v; want done, nil, idle", done, err, s.State())
-				}
-				snap, err = c.completionSnapshot(lease)
-				if err != nil || snap.outcome != children.NoOutcome {
-					t.Fatalf("reportRequired snapshot = %+v, err=%v; want outcome=None", snap, err)
-				}
-
-				s.mu.Lock()
-				s.state = SessionProcessing
-				s.mu.Unlock()
-				if _, err := c.FinishGeneration(lease, delegateFinish{outcome: delegatestore.OutcomeCancelled, reason: "stale"}); err != nil {
-					t.Fatalf("FinishGeneration: %v", err)
-				}
-				done, _, err = s.finishReplyBoundary(attnCtx, SessionIdle, false, "", nil)
-				if err == nil || done || s.State() != SessionProcessing {
-					t.Fatalf("stale finishReplyBoundary = done:%t err:%v state:%v; want error, done=false, state=processing", done, err, s.State())
-				}
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			tc.run(t)
-		})
-	}
-}
-
-func TestKeepingReportRestoresSettledReportWhenFollowUpAbortsBeforeStopSettles(t *testing.T) {
-	t.Parallel()
-	adapter := newFakeAdapter("openai",
-		func(llm.Request) llm.Response {
-			return quietYieldResponse("settled-call", `{"content":"settled report","output":{"message":"settled summary","data":{"version":1}}}`)
-		},
-		func(llm.Request) llm.Response {
-			return quietYieldResponse("aborted-call", `{"content":"aborted follow-up","output":{"message":"aborted summary","data":{"version":2}}}`)
-		},
-	)
-	s := newSession(t, withAdapter(adapter), withStateDir(t.TempDir()))
-	installCommunicateStopHook(s, func() string { return `{}` })
-
-	ctx := tripwireCtx(t)
-	const wantReply = `{"message":"settled summary","data":{"version":1},"artifacts":[]}`
-	reply, err := s.ProcessInput(ctx, "initial work", nil)
-	if err != nil || reply != wantReply {
-		t.Fatalf("initial ProcessInput = (%q, %v), want (%q, nil)", reply, err, wantReply)
-	}
-
-	execFault := errors.New("tool batch aborted before stop")
-	enqueueCompletedJobNotification(t, s, "followup-job")
-	faultCtx := context.WithValue(ctx, sessionLifecycleFaultsKey{}, map[string]error{"exec_tools": execFault})
-	res, err := s.keepingReport(s.ProcessInputKind)(faultCtx, "", nil, EntryNotification)
-	if !errors.Is(err, execFault) {
-		t.Fatalf("keepingReport err = %v, want preserved %v", err, execFault)
-	}
-	if res != wantReply {
-		t.Fatalf("keepingReport res = %q, want %q", res, wantReply)
-	}
-
-	inputs := delegateTerminalRunInputs{runErr: err}
-	inputs.captureCommunicateReport(s)
-	if !inputs.communicated || !inputs.structuredResultPresent || !errors.Is(inputs.runErr, execFault) {
-		t.Fatalf("captureCommunicateReport = communicated:%t structuredPresent:%t runErr:%v, want settled report and preserved error", inputs.communicated, inputs.structuredResultPresent, inputs.runErr)
-	}
-	gotStructured, marshalErr := json.Marshal(inputs.structuredResult)
-	if marshalErr != nil || string(gotStructured) != `{"data":{"version":1},"message":"settled summary"}` {
-		t.Fatalf("captured structuredResult = %s (err=%v), want prior settled output", gotStructured, marshalErr)
-	}
-}
-
-func TestStopHookContinuationPreservesOrInjectsInFlightSteer(t *testing.T) {
-	t.Parallel()
-	t.Run("stop_allows_after_check_leaves_steer_for_carrier", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		probePath := filepath.Join(dir, "check.txt")
-		if err := os.WriteFile(probePath, []byte("ok\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		var s *Session
-		steered := false
-		carrierSawSteer := make(chan struct{})
-		adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
-			return quietYieldResponse("draft-reply", `{"content":"draft reply"}`)
-		}, func(llm.Request) llm.Response {
-			if !steered {
-				steered = true
-				if _, err := s.AcceptClientMutationSteer(appwire.TurnSteerParams{
-					ClientMutationID: "steer-during-stop-check",
-					Input:            []appwire.InputItem{{Type: "text", Text: "STEER_DURING_STOP_CHECK"}},
-				}); err != nil {
-					t.Errorf("AcceptClientMutationSteer: %v", err)
-				}
-			}
-			return agenttest.ToolCallResponse(llm.ToolCallData{
-				ID:        "check-file",
-				Name:      "read_file",
-				Arguments: json.RawMessage(`{"file_path":` + mustJSONString(probePath) + `}`),
-				Type:      "function",
-			})
-		}, func(req llm.Request) llm.Response {
-			if requestContainsText(req, "STEER_DURING_STOP_CHECK") {
-				close(carrierSawSteer)
-			}
-			return quietYieldResponse("carrier-reply", `{"content":"handled steer"}`)
-		})
-		s = newSession(t, withDir(dir), withAdapter(adapter), withStateDir(t.TempDir()))
-		if err := s.ensureClientMutationStore(); err != nil {
-			t.Fatal(err)
-		}
-		var stopCalls atomic.Int32
-		installCommunicateStopHook(s, func() string {
-			if stopCalls.Add(1) == 1 {
-				return `{"decision":"block","reason":"read check.txt before finishing"}`
-			}
-			return `{}`
-		})
-
-		ctx := tripwireCtx(t)
-		if _, err := s.ProcessInput(ctx, "answer after checking", nil); err != nil {
-			t.Fatalf("ProcessInput: %v", err)
-		}
-		select {
-		case <-carrierSawSteer:
-		default:
-			t.Fatal("in-flight steer during Stop-hook check was consumed before Stop allowed the reply; carrier never ran")
-		}
-	})
-
-	t.Run("stop_blocks_again_injects_steer_into_next_round", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		probePath := filepath.Join(dir, "check.txt")
-		if err := os.WriteFile(probePath, []byte("ok\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		var s *Session
-		steered := false
-		nextRoundSawSteer := false
-		adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
-			return quietYieldResponse("draft-reply", `{"content":"draft reply"}`)
-		}, func(llm.Request) llm.Response {
-			if !steered {
-				steered = true
-				if _, err := s.AcceptClientMutationSteer(appwire.TurnSteerParams{
-					ClientMutationID: "steer-during-second-block",
-					Input:            []appwire.InputItem{{Type: "text", Text: "STEER_DURING_SECOND_BLOCK"}},
-				}); err != nil {
-					t.Errorf("AcceptClientMutationSteer: %v", err)
-				}
-			}
-			return agenttest.ToolCallResponse(llm.ToolCallData{
-				ID:        "check-file-1",
-				Name:      "read_file",
-				Arguments: json.RawMessage(`{"file_path":` + mustJSONString(probePath) + `}`),
-				Type:      "function",
-			})
-		}, func(req llm.Request) llm.Response {
-			nextRoundSawSteer = requestContainsText(req, "STEER_DURING_SECOND_BLOCK")
-			return agenttest.ToolCallResponse(llm.ToolCallData{
-				ID:        "check-file-2",
-				Name:      "read_file",
-				Arguments: json.RawMessage(`{"file_path":` + mustJSONString(probePath) + `}`),
-				Type:      "function",
-			})
-		})
-		s = newSession(t, withDir(dir), withAdapter(adapter), withStateDir(t.TempDir()))
-		if err := s.ensureClientMutationStore(); err != nil {
-			t.Fatal(err)
-		}
-		var stopCalls atomic.Int32
-		installCommunicateStopHook(s, func() string {
-			if stopCalls.Add(1) <= 2 {
-				return `{"decision":"block","reason":"keep checking"}`
-			}
-			return `{}`
-		})
-
-		ctx := tripwireCtx(t)
-		reply, err := s.ProcessInput(ctx, "answer after two checks", nil)
-		if err != nil {
-			t.Fatalf("ProcessInput: %v", err)
-		}
-		if !nextRoundSawSteer {
-			t.Fatal("when Stop blocked again, pending steer was not injected before the next model request")
-		}
-		if reply != "draft reply" {
-			t.Fatalf("reply = %q, want %q", reply, "draft reply")
-		}
-	})
-}
-
 func companionQuietResponse(id, text, args string) llm.Response {
 	call := rawCommunicateCall(id, args)
 	return llm.Response{Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
@@ -1978,5 +1312,664 @@ func TestQuietCompanionRuntimeRejectionStaysOutOfHistory(t *testing.T) {
 		if replies != 1 {
 			t.Errorf("agentMessages carrying the reply=%d, want 1 in %+v", replies, items)
 		}
+	}
+}
+
+func drainMutation(t *testing.T, sess *Session, revision uint64, text string) appwire.MutationReceipt {
+	t.Helper()
+	params := appwire.TurnDrainAsSteerParams{ClientMutationID: "cm-drain", ExpectedQueueRevision: revision}
+	if text != "" {
+		params.Input = []appwire.InputItem{{Type: "text", Text: text}}
+	}
+	drained, err := sess.AcceptClientMutationDrainAsSteer(params)
+	if err != nil {
+		t.Errorf("drain the queue: %v", err)
+	}
+	return drained.Receipt
+}
+
+func promoteMutation(t *testing.T, sess *Session, id string, index int, entryID string) appwire.MutationReceipt {
+	t.Helper()
+	promoted, err := sess.AcceptClientMutationPromoteQueuedAsSteer(appwire.TurnPromoteQueuedAsSteerParams{
+		ClientMutationID: id, Index: index, ExpectedEntryID: entryID,
+	})
+	if err != nil {
+		t.Errorf("promote %s: %v", entryID, err)
+	}
+	return promoted.Receipt
+}
+
+// A start can meet a turn that began as the person sent it. The message waits
+// for that turn and runs once, in the place it was accepted in.
+func TestAStartThatMeetsATurnRunsBehindIt(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a turn another client started", func(t *testing.T) {
+		t.Parallel()
+		var sess *Session
+		sess = newOrderTestSession(t, t.TempDir(), func(llm.Request) llm.Response {
+			queueOneMutation(t, sess, "cm-before", "before")
+			startMutation(t, sess, "start")
+			// Its answer was lost, so the client sends it again.
+			startMutation(t, sess, "start")
+			queueOneMutation(t, sess, "cm-after", "after")
+			return agenttest.FinalResponse("done")
+		})
+		startMutation(t, sess, "running")
+
+		runServeProbes(t, sess)
+		assertRanInOrder(t, sess, "running", "before", "start", "after")
+	})
+
+	t.Run("a turn the daemon began on its own", func(t *testing.T) {
+		t.Parallel()
+		var sess *Session
+		sess = newOrderTestSession(t, t.TempDir(), func(llm.Request) llm.Response {
+			startMutation(t, sess, "start")
+			return agenttest.FinalResponse("done")
+		})
+		enqueueCompletedJobNotification(t, sess, "finished-job")
+
+		if _, err := sess.ProcessInputKind(tripwireCtx(t), "", nil, EntryNotification); err != nil {
+			t.Fatalf("run the notification: %v", err)
+		}
+		runServeProbes(t, sess)
+		assertRanInOrder(t, sess, "start")
+	})
+
+	t.Run("a turn whose message is accepted and not yet taken", func(t *testing.T) {
+		t.Parallel()
+		sess := newOrderTestSession(t, t.TempDir(), nil)
+		startMutation(t, sess, "first")
+		first := sess.clientMutations.Snapshot().ActiveTurnID
+		startMutation(t, sess, "second")
+		if got := sess.clientMutations.Snapshot().ActiveTurnID; got == "" || got != first {
+			t.Fatalf("ActiveTurnID = %q, want the first message's turn %q", got, first)
+		}
+
+		runServeProbes(t, sess)
+		assertRanInOrder(t, sess, "first", "second")
+	})
+
+	t.Run("a turn of the same person's that a Stop ends", func(t *testing.T) {
+		t.Parallel()
+		sess := newOrderTestSession(t, t.TempDir(), nil)
+		running := runningStartTurn(t, sess, "cm-running", "running")
+		startMutation(t, sess, "start")
+		stopped, err := sess.InterruptClientMutation(tripwireCtx(t), appwire.TurnInterruptParams{ClientMutationID: "stop"}, func() {
+			if _, err := sess.completeClientMutationTurnWithState("cm-running", "interrupted"); err != nil {
+				t.Errorf("end the stopped turn: %v", err)
+			}
+		})
+		if err != nil || stopped.Receipt.TurnID != running {
+			t.Fatalf("stop ended turn %q: %v, want the running turn %q", stopped.Receipt.TurnID, err, running)
+		}
+
+		runServeProbes(t, sess)
+		assertRanInOrder(t, sess, "running", "start")
+	})
+
+	t.Run("after a crash", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		crashed := newOrderTestSession(t, dir, nil)
+		startMutation(t, crashed, "running")
+		if _, err := crashed.SimulateCrashMidExecutionForTest(); err != nil {
+			t.Fatalf("leave the turn running: %v", err)
+		}
+		startMutation(t, crashed, "start")
+		queueOneMutation(t, crashed, "cm-after", "after")
+		crashed.Close()
+
+		restored := resumeForMessage(t, dir, crashed.ID(), func(*Session) {})
+		startMutation(t, restored, "start")
+		runServeProbes(t, restored)
+		assertRanInOrder(t, restored, "running", "start", "after")
+	})
+}
+
+// What only a turn of its own at that moment can give is still refused.
+func TestAStartThatCannotWaitIsRefused(t *testing.T) {
+	t.Parallel()
+	composed := func(choice string) []appwire.InputItem {
+		return []appwire.InputItem{{Type: "text", Text: "[answers]\n1. [Deploy] → \"" + choice + "\""}}
+	}
+	notAccepted := func(t *testing.T, sess *Session, params appwire.TurnStartParams) appwire.WireError {
+		t.Helper()
+		before := sess.clientMutations.Snapshot()
+		_, err := sess.AcceptClientMutationStart(params)
+		wire, ok := errors.AsType[appwire.WireError](err)
+		if data, _ := wire.Data.(appwire.ErrorData); !ok || data.MutationOutcome != appwire.MutationOutcomeNotAccepted {
+			t.Fatalf("turn/start = %v, want a refusal that says it was not accepted", err)
+		}
+		after := sess.clientMutations.Snapshot()
+		if after.ActiveTurnID != before.ActiveTurnID || len(after.PendingExecutions) != len(before.PendingExecutions) {
+			t.Fatalf("the refused start left work behind: %+v", after.PendingExecutions)
+		}
+		return wire
+	}
+
+	t.Run("a run that needs a session at rest", func(t *testing.T) {
+		t.Parallel()
+		sess := newOrderTestSession(t, t.TempDir(), nil)
+		runningStartTurn(t, sess, "cm-running", "running")
+		wire := notAccepted(t, sess, appwire.TurnStartParams{
+			ClientMutationID: "cm-scheduled",
+			RequireIdle:      true,
+			Input:            []appwire.InputItem{{Type: "text", Text: "scheduled"}},
+		})
+		if data := wire.Data.(appwire.ErrorData); data.EvenerErrorInfo != appwire.ErrorTargetBusy {
+			t.Fatalf("refusal = %+v, want a busy target", data)
+		}
+	})
+
+	t.Run("a reply to a question whose answer already runs", func(t *testing.T) {
+		t.Parallel()
+		var sess *Session
+		asked := false
+		steps := answers(func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid()))
+		})
+		steps[1] = func(llm.Request) llm.Response {
+			notAccepted(t, sess, appwire.TurnStartParams{ClientMutationID: "cm-late", Input: composed("wait")})
+			// A message about something else is no reply.
+			startMutation(t, sess, "follow-up")
+			return agenttest.FinalResponse("done")
+		}
+		sess = newSession(t, withDir(t.TempDir()), withConfig(SessionConfig{}), withSteps(steps...))
+		sess.cfg.testOnly.afterCommunicateBoundary = func(s *Session) {
+			if asked {
+				return
+			}
+			asked = true
+			if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{ClientMutationID: "cm-first", Input: composed("now")}); err != nil {
+				t.Errorf("answer the question: %v", err)
+			}
+			notAccepted(t, s, appwire.TurnStartParams{ClientMutationID: "cm-second", Input: composed("wait")})
+		}
+		startMutation(t, sess, "asks")
+
+		runServeProbes(t, sess)
+		assertRanInOrder(t, sess, "asks", composed("now")[0].Text, "follow-up")
+	})
+
+	t.Run("a reply that names the question another message is about to answer", func(t *testing.T) {
+		t.Parallel()
+		sess := newOrderTestSession(t, t.TempDir(), nil)
+		sess.mu.Lock()
+		sess.questions.Replace([]admission.AskQuestion{{TurnID: "turn_old", CallID: "ask-old", Question: "Old question?"}})
+		sess.syncIdleBlockedLocked()
+		sess.mu.Unlock()
+		_, state := sess.PendingAskSnapshot()
+		startMutation(t, sess, "answer")
+		notAccepted(t, sess, appwire.TurnStartParams{
+			ClientMutationID:          "cm-second",
+			ExpectedAskRevision:       &state.Revision,
+			ExpectedAskBootGeneration: state.BootGeneration,
+			Input:                     []appwire.InputItem{{Type: "text", Text: "no"}},
+		})
+	})
+}
+
+// A question still open while the daemon runs a turn of its own takes the reply.
+func TestAReplyWaitsForATurnThatDoesNotAnswerIt(t *testing.T) {
+	t.Parallel()
+	sess := newOrderTestSession(t, t.TempDir(), nil)
+	serveSession(t, sess)
+	name, refusal := sess.mintRunningTurnID()
+	if refusal != turnNameMinted {
+		t.Fatalf("name the daemon's own turn: %v", refusal)
+	}
+	sess.mu.Lock()
+	sess.questions.Replace([]admission.AskQuestion{{TurnID: "turn_old", CallID: "ask-old", Question: "Old question?"}})
+	sess.syncIdleBlockedLocked()
+	sess.mu.Unlock()
+	if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
+		ClientMutationID: "cm-reply",
+		Input:            []appwire.InputItem{{Type: "text", Text: "[answers]\n1. [Old] → \"yes\""}},
+	}); err != nil {
+		t.Fatalf("answer the open question: %v", err)
+	}
+	if got := sess.clientMutations.Snapshot().ActiveTurnID; got != name {
+		t.Fatalf("ActiveTurnID = %q, want the daemon's turn %q", got, name)
+	}
+}
+
+// A drain requires the queue revision the client saw so a stale client never
+// steers messages queued since its snapshot. Once refreshed to the current
+// revision, the drain takes what waits.
+func TestADrainRejectsAStaleQueueRevisionAndAcceptsTheCurrentOne(t *testing.T) {
+	t.Parallel()
+
+	t.Run("after a turn took the head and another message arrived", func(t *testing.T) {
+		t.Parallel()
+		var sess *Session
+		seen := uint64(0)
+		sess = newOrderTestSession(t, t.TempDir(), func(llm.Request) llm.Response {
+			queueOneMutation(t, sess, "cm-unseen", "unseen")
+			if _, err := sess.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
+				ClientMutationID:      "cm-stale-drain",
+				ExpectedQueueRevision: seen,
+				Input:                 []appwire.InputItem{{Type: "text", Text: "draft"}},
+			}); !isClientMutationConflict(err) {
+				t.Errorf("stale drain = %v, want conflict", err)
+			}
+			current := sess.clientMutations.Snapshot().QueueRevision
+			receipt := drainMutation(t, sess, current, "draft")
+			if !slices.Equal(receipt.ConsumedClientMutationIDs, []string{"cm-waits", "cm-unseen"}) {
+				t.Errorf("the drain took %q, want the messages that still waited", receipt.ConsumedClientMutationIDs)
+			}
+			return agenttest.FinalResponse("done")
+		})
+		queueOneMutation(t, sess, "cm-runs", "runs")
+		queueOneMutation(t, sess, "cm-waits", "waits")
+		seen = sess.clientMutations.Snapshot().QueueRevision
+
+		runServeProbes(t, sess)
+		assertTurnsSaid(t, sess, []string{"runs"}, []string{"waits\n\nunseen\n\ndraft"})
+	})
+
+	t.Run("when nothing is left", func(t *testing.T) {
+		t.Parallel()
+		var sess *Session
+		seen := uint64(0)
+		sess = newOrderTestSession(t, t.TempDir(), func(llm.Request) llm.Response {
+			if _, err := sess.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
+				ClientMutationID:      "cm-stale-empty",
+				ExpectedQueueRevision: seen,
+			}); !isClientMutationConflict(err) {
+				t.Errorf("stale drain = %v, want conflict", err)
+			}
+			return agenttest.FinalResponse("done")
+		})
+		queueOneMutation(t, sess, "cm-runs", "runs")
+		seen = sess.clientMutations.Snapshot().QueueRevision
+
+		runServeProbes(t, sess)
+		assertTurnsSaid(t, sess, []string{"runs"})
+	})
+
+	t.Run("when nothing is left of what a Stop held", func(t *testing.T) {
+		t.Parallel()
+		sess := newOrderTestSession(t, t.TempDir(), nil)
+		steerMutation(t, sess, "steer")
+		queueOneMutation(t, sess, "cm-cancelled", "cancelled")
+		seen := sess.clientMutations.Snapshot().QueueRevision
+		if _, err := sess.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{ClientMutationID: "stop"}, func() {}); err != nil {
+			t.Fatalf("stop: %v", err)
+		}
+		if _, err := sess.AcceptClientMutationCancelQueued(appwire.TurnCancelQueuedParams{ClientMutationID: "cancel"}); err != nil {
+			t.Fatalf("cancel: %v", err)
+		}
+		if _, err := sess.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
+			ClientMutationID:      "cm-stale-held",
+			ExpectedQueueRevision: seen,
+		}); !isClientMutationConflict(err) {
+			t.Fatalf("stale drain = %v, want conflict", err)
+		}
+		if !sess.clientMutations.Committed().SteeringHeld {
+			t.Fatal("a refused stale drain released the steer the Stop parked")
+		}
+	})
+}
+
+// A promote names one message, wherever it stands now.
+func TestAPromoteFollowsItsMessage(t *testing.T) {
+	t.Parallel()
+	var sess *Session
+	var entries []string
+	sess = newOrderTestSession(t, t.TempDir(), func(llm.Request) llm.Response {
+		if receipt := promoteMutation(t, sess, "cm-taken", 0, entries[0]); receipt.ProjectionState != appwire.MutationProjectionRemoved || receipt.TurnID != "" || len(receipt.ConsumedClientMutationIDs) != 0 {
+			t.Errorf("receipt = %+v, want one that promises no turn", receipt)
+		}
+		if got := sess.QueueIDs(); !slices.Equal(got, entries[1:]) {
+			t.Errorf("queue = %q, want %q: another message went in place of the one that runs", got, entries[1:])
+		}
+		if receipt := promoteMutation(t, sess, "cm-moved", 2, entries[2]); !slices.Equal(receipt.ConsumedClientMutationIDs, []string{"cm-moved-up"}) {
+			t.Errorf("the promote took %q, want the message it names", receipt.ConsumedClientMutationIDs)
+		}
+		return agenttest.FinalResponse("done")
+	})
+	queueOneMutation(t, sess, "cm-runs", "runs")
+	queueOneMutation(t, sess, "cm-waits", "waits")
+	queueOneMutation(t, sess, "cm-moved-up", "moved up")
+	entries = sess.QueueIDs()
+
+	runServeProbes(t, sess)
+	assertTurnsSaid(t, sess, []string{"runs"}, []string{"waits", "moved up"})
+}
+
+// A cancel names one message, wherever it stands now, and takes no other one
+// in the place of a message that has started.
+func TestACancelFollowsItsMessage(t *testing.T) {
+	t.Parallel()
+	var sess *Session
+	var entries []string
+	cancelAt := func(id string, index int, entryID string) (appwire.TurnCancelQueuedResponse, error) {
+		return sess.AcceptClientMutationCancelQueued(appwire.TurnCancelQueuedParams{ClientMutationID: id, Index: index, ExpectedEntryID: entryID})
+	}
+	sess = newOrderTestSession(t, t.TempDir(), func(llm.Request) llm.Response {
+		if _, err := cancelAt("cm-started", 0, entries[0]); !isClientMutationConflict(err) {
+			t.Errorf("cancel of the message that runs = %v, want a conflict", err)
+		}
+		if got := sess.QueueIDs(); !slices.Equal(got, entries[1:]) {
+			t.Errorf("queue = %q, want %q: another message went in place of the one that runs", got, entries[1:])
+		}
+		if response, err := cancelAt("cm-moved", 2, entries[2]); err != nil || response.RemovedText != "moved up" {
+			t.Errorf("the cancel took %q (%v), want the message it names", response.RemovedText, err)
+		}
+		if _, err := cancelAt("cm-again", 1, entries[2]); !isClientMutationConflict(err) {
+			t.Errorf("cancel of a removed message = %v, want a conflict", err)
+		}
+		if response, err := cancelAt("cm-moved", 0, entries[2]); err != nil || response.RemovedText != "moved up" {
+			t.Errorf("the repeated cancel got %q (%v), want its first answer", response.RemovedText, err)
+		}
+		if response, err := cancelAt("cm-moved", 0, entries[1]); err == nil {
+			t.Errorf("a cancel of another message got %q, the answer of the first", response.RemovedText)
+		}
+		return agenttest.FinalResponse("done")
+	})
+	queueOneMutation(t, sess, "cm-runs", "runs")
+	queueOneMutation(t, sess, "cm-waits", "waits")
+	queueOneMutation(t, sess, "cm-moved-up", "moved up")
+	entries = sess.QueueIDs()
+
+	runServeProbes(t, sess)
+	assertTurnsSaid(t, sess, []string{"runs"}, []string{"waits"})
+}
+
+func TestHeadlessInputThatMeetsATurnIsAccepted(t *testing.T) {
+	t.Parallel()
+	actor := schema.SessionActor{Kind: "human"}
+	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
+	queue := func(text string) {
+		t.Helper()
+		if _, err := store.AcceptTurnQueue(appwire.TurnQueueParams{ClientMutationID: text, Input: headlessTextInput(text)}, actor); err != nil {
+			t.Fatalf("queue %q: %v", text, err)
+		}
+	}
+	claim := func(want string) HeadlessInputClaim {
+		t.Helper()
+		claimed, ok, err := store.ClaimNextTurn(false)
+		if err != nil || !ok || claimed.ClientMutationID != want {
+			t.Fatalf("claim = %+v ok=%t err=%v, want %q", claimed, ok, err, want)
+		}
+		if err := store.IncorporateClaim(claimed); err != nil {
+			t.Fatal(err)
+		}
+		return claimed
+	}
+	complete := func(claimed HeadlessInputClaim) {
+		t.Helper()
+		if err := store.CompleteTurn(claimed, "terminal"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	acceptHeadlessStart(t, store, "running", "running", false)
+	running := claim("running")
+	queue("before")
+	acceptHeadlessStart(t, store, "start", "start", false)
+	if _, err := store.AcceptTurnStart(appwire.TurnStartParams{ClientMutationID: "reply", Input: headlessTextInput("[answers]\n1. [Old] → \"yes\"")}, actor, false); !isClientMutationConflict(err) {
+		t.Fatalf("a reply beside a running turn = %v, want a conflict", err)
+	}
+	queue("after")
+	queue("last")
+	seen, _ := store.QueueProjection()
+	if claimed, ok, err := store.ClaimNextTurn(false); ok || err != nil {
+		t.Fatalf("claim beside the running turn = %+v %v, want none", claimed, err)
+	}
+	complete(running)
+	// The slot is free for a moment, and this start names it.
+	acceptHeadlessStart(t, store, "newest", "newest", false)
+	complete(claim("before"))
+	complete(claim("start"))
+
+	promoted, err := store.AcceptTurnPromoteQueuedAsSteer(appwire.TurnPromoteQueuedAsSteerParams{ClientMutationID: "gone", ExpectedEntryID: seen.IDs[0]}, actor)
+	if err != nil || promoted.Receipt.ProjectionState != appwire.MutationProjectionRemoved {
+		t.Fatalf("promote of the message that ran = %+v %v, want nothing to do", promoted.Receipt, err)
+	}
+	if _, err := store.AcceptTurnDrainAsSteer(appwire.TurnDrainAsSteerParams{ClientMutationID: "stale-drain", ExpectedQueueRevision: seen.Revision}, actor); !isClientMutationConflict(err) {
+		t.Fatalf("stale drain = %v, want a conflict", err)
+	}
+	current, _ := store.QueueProjection()
+	drained, err := store.AcceptTurnDrainAsSteer(appwire.TurnDrainAsSteerParams{ClientMutationID: "drain", ExpectedQueueRevision: current.Revision}, actor)
+	if err != nil || !slices.Equal(drained.Receipt.ConsumedClientMutationIDs, []string{"after", "last", "newest"}) {
+		t.Fatalf("drain = %+v %v, want the three messages that still waited", drained.Receipt, err)
+	}
+	steered := claim("drain")
+	if steered.Kind != HeadlessInputSteering || steered.Text != "after\n\nlast\n\nnewest" {
+		t.Fatalf("claim = %+v, want the drained messages in the order they were accepted", steered)
+	}
+	complete(steered)
+	if claimed, ok, err := store.ClaimNextTurn(false); ok || err != nil {
+		t.Fatalf("claim after the drained messages = %+v %v, want none", claimed, err)
+	}
+}
+
+func TestManagerRequestAllBranches(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, manager, ordinary string
+	}{
+		{"job_list", `{"hub":{"mode":"discovery"}}`, `{}`},
+		{"job_status", `{"hub":{"ref":"local:worker"}}`, `{"job_id":"job_worker"}`},
+		{"read_transcript", `{"hub":{"ref":"local:worker"}}`, `{"transcript_ref":"job:job_worker"}`},
+		{"model_list", `{"hub":{"host":"local"}}`, `{}`},
+		{"job_watch", `{"operation":"create","hub":{"ref":"local:worker","completion":true}}`, `{"operation":"create","source":"self","after_seconds":60}`},
+		{"delegate_send", `{"to":"local:worker","input_mode":"start","content":"sentinel","client_mutation_id":"m1","expected_instance_id":"i1"}`, `{"to":"dlg_worker","content":"sentinel"}`},
+		{"delegate", `{"prompt":"sentinel","hub":{"cwd":"/workspace","model":"fake/model","watch":{"events":[],"completion":true}}}`, `{"prompt":"sentinel"}`},
+		{"job_stop", `{"hub":{"mode":"shutdown","arguments":{"ref":"local:worker"}}}`, `{"job_id":"job_worker"}`},
+		{"session_control", `{"action":"rename","arguments":{"ref":"local:worker","name":"sentinel"}}`, ""},
+	}
+	for _, mode := range []string{"all", "read-only", "control-only", "none", "denied", "ordinary"} {
+		t.Run(mode, func(t *testing.T) {
+			allowed := []string(nil)
+			switch mode {
+			case "read-only":
+				allowed = []string{"communicate", "job_list", "job_status", "read_transcript"}
+			case "control-only":
+				allowed = []string{"communicate", "session_control"}
+			case "none":
+				allowed = []string{"communicate"}
+			}
+			adapter := newMessagingAdapter()
+			adapter.script("root", func(llm.Request) llm.Response { return agenttest.FinalResponse("capture") })
+			root := newManagerPromptRoot(t, adapter, func(cfg *SessionConfig) {
+				cfg.Manager = mode != "ordinary"
+				cfg.spawn.allowedToolNames = allowed
+				if mode == "denied" {
+					for _, tc := range cases {
+						cfg.spawn.deniedToolNames = append(cfg.spawn.deniedToolNames, tc.name)
+					}
+				}
+			})
+			if _, err := root.ProcessInput(t.Context(), "capture", nil); err != nil {
+				t.Fatal(err)
+			}
+			req := adapter.waitForRequests(t, "root", 1)[0]
+			if mode == "all" || mode == "ordinary" {
+				if !slices.ContainsFunc(req.Tools, func(td llm.ToolDefinition) bool { return td.Name == "exec_command" }) || slices.ContainsFunc(req.Tools, func(td llm.ToolDefinition) bool { return td.Name == "shell" }) {
+					t.Fatal("provider tool renaming changed")
+				}
+			}
+			promptBody := stripToolInventory(root.cachedSystemPrompt)
+			if strings.Contains(promptBody, "<agent-peer-message>") != (mode != "ordinary") {
+				t.Fatalf("mode %s: <agent-peer-message> frame tag presence = %t, want %t", mode, strings.Contains(promptBody, "<agent-peer-message>"), mode != "ordinary")
+			}
+			knownManagerTools := map[string]bool{}
+			for _, tc := range cases {
+				knownManagerTools[tc.name] = true
+			}
+			surface := root.reg.RegisteredNames()
+			for _, visible := range root.providerVisibleToolNames(root.reg.Names()) {
+				surface[visible] = true
+			}
+			for name, count := range toolMentionCounts(promptBody, knownManagerTools) {
+				if !surface[name] && count > mentionCapWithoutTheTool[name] {
+					t.Errorf("mode %s: prompt mentions unavailable tool %s (%d times)", mode, name, count)
+				}
+			}
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					index := slices.IndexFunc(req.Tools, func(td llm.ToolDefinition) bool { return td.Name == tc.name })
+					want := mode != "denied" && (allowed == nil || slices.Contains(allowed, tc.name)) && (mode != "ordinary" || tc.ordinary != "")
+					if (index >= 0) != want {
+						t.Fatalf("advertised=%t, want %t", index >= 0, want)
+					}
+					var params map[string]any
+					if index >= 0 && !root.isDeferredTool(tc.name) {
+						params = req.Tools[index].Parameters
+					} else if mode == "ordinary" && tc.ordinary != "" {
+						root.mu.Lock()
+						def, ok := root.deferredToolDefinitionLocked(tc.name)
+						root.mu.Unlock()
+						if !ok {
+							t.Fatalf("ordinary deferred schema missing for %s", tc.name)
+						}
+						params = def.Parameters
+					} else {
+						return
+					}
+					compiled := compileToolParameters(t, params)
+					validate := func(raw string) error {
+						var args map[string]any
+						if err := json.Unmarshal([]byte(raw), &args); err != nil {
+							t.Fatal(err)
+						}
+						args["intent"] = "sentinel"
+						return compiled.Validate(args)
+					}
+					if err := validate(tc.manager); mode != "ordinary" && err != nil {
+						t.Errorf("advertised schema rejects implemented Manager branch: %v", err)
+					} else if mode == "ordinary" && err == nil {
+						t.Error("ordinary request advertises Manager branch")
+					}
+					if tc.ordinary != "" {
+						// These directly registered reads are absent from the provider
+						// profile, so Manager composition offers only their hub branch.
+						ordinary := mode == "ordinary" || tc.name != "read_transcript" && tc.name != "model_list"
+						if err := validate(tc.ordinary); (err == nil) != ordinary {
+							t.Errorf("ordinary branch lost: %v", err)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+// newManagerPromptRoot fixes host-derived prompt inputs while retaining the real
+// Manager session lifecycle and request composition.
+func newManagerPromptRoot(t *testing.T, adapter *messagingAdapter, configure func(*SessionConfig)) *Session {
+	t.Helper()
+	return newMessagingRoot(t, adapter, func(cfg *SessionConfig) {
+		cfg.testOnly.environmentInfo = func(execenv.ExecutionEnvironment, clock.Clock) schema.EnvironmentInfo {
+			return schema.EnvironmentInfo{}
+		}
+		cfg.testOnly.sandboxProber = bwrapCapableProber(t.TempDir())
+		if configure != nil {
+			configure(cfg)
+		}
+	})
+}
+
+// An assistant response's agent message is its last text part: the transcript
+// shows each text part as its own agent message, the last one last. Reasoning,
+// redacted reasoning and tool call arguments are never part of it.
+func TestLastAgentText_IsTheLastTextPart(t *testing.T) {
+	t.Parallel()
+	message := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
+		{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Text: "private reasoning"}},
+		{Kind: llm.ContentText, Text: "Looking at the tests."},
+		{Kind: llm.ContentRedThinking, Thinking: &llm.ThinkingData{Redacted: true}},
+		{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "c1", Name: "shell", Arguments: []byte(`{"command":"cat secrets.env"}`)}},
+		{Kind: llm.ContentText, Text: "Three layouts are ready."},
+		{Kind: llm.ContentText, Text: "  \n "},
+	}}
+	if got := lastAgentText(message); got != "Three layouts are ready." {
+		t.Fatalf("lastAgentText = %q, want the last text part", got)
+	}
+	thinking := llm.Message{Content: []llm.ContentPart{{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Text: "only reasoning"}}}}
+	if got := lastAgentText(thinking); got != "" {
+		t.Fatalf("a response with no text reports %q", got)
+	}
+}
+
+// A message with no text to report leaves the session's last agent message
+// standing: noteAgentMessageLocked only overwrites it when the new text has
+// something to say, so a reasoning-only response or a blank communicate never
+// erases what the session finished with (S1d).
+func TestNoteAgentMessageLocked_BlankTextLeavesThePreviousMessageStanding(t *testing.T) {
+	t.Parallel()
+	sess := newSession(t)
+	sess.mu.Lock()
+	sess.noteAgentMessageLocked("Three layouts are ready for review.")
+	sess.noteAgentMessageLocked("   \n\t ")
+	got := sess.lastMessage
+	sess.mu.Unlock()
+	if got != "Three layouts are ready for review." {
+		t.Fatalf("lastMessage = %q, want the earlier message left standing", got)
+	}
+}
+
+// A turn's last agent message leaves its opening on the session as one line cut
+// to the wire's bound, and the turn's end persists it in the meta, so an ended
+// session and a restarted daemon still have it (S1d). The response's own text
+// before the delivered message, and its reasoning, are not what it ended with.
+func TestLastMessage_RecordsTheOpeningOfTheLastAgentMessage(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	report := "Three layouts are ready for review.\n\nI recommend B: " + strings.Repeat("it keeps the project first. ", 20)
+	sess := newSession(t, withConfig(SessionConfig{StateDir: dir}), withSteps(
+		func(llm.Request) llm.Response {
+			response := agenttest.CommunicateResponse(true, report)
+			response.Message.Content = append([]llm.ContentPart{
+				{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Text: "private reasoning"}},
+				{Kind: llm.ContentText, Text: "Writing the report now."},
+			}, response.Message.Content...)
+			return response
+		},
+	))
+	if got := sess.Meta().LastMessage; got != "" {
+		t.Fatalf("a session that has written nothing reports %q", got)
+	}
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "mock up three layouts", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	want := appwire.Excerpt(report, appwire.MaxMessageExcerptRunes)
+	if !strings.HasPrefix(want, "Three layouts are ready for review. I recommend B:") || utf8.RuneCountInString(want) > appwire.MaxMessageExcerptRunes {
+		t.Fatalf("the fixture's excerpt %q is not one bounded line", want)
+	}
+	if got := sess.Meta().LastMessage; got != want {
+		t.Fatalf("LastMessage = %q, want %q", got, want)
+	}
+	saved, err := schema.LoadSessionMeta(dir, sess.ID())
+	if err != nil || saved.LastMessage != want {
+		t.Fatalf("saved LastMessage = %q (%v), want %q", saved.LastMessage, err, want)
+	}
+}
+
+// A restored session keeps the opening of its last agent message, so its
+// Finished row still says what it finished with after a daemon restart (S1d).
+func TestLastMessage_SurvivesRestore(t *testing.T) {
+	t.Parallel()
+	c := llm.NewClient()
+	c.Register(&fakeAdapter{name: "openai"})
+	meta := schema.SessionMeta{
+		ID:          "01RESTORELASTMESSAGE0001",
+		ProfileID:   "openai",
+		Model:       "gpt-5.2",
+		CreatedAt:   time.Date(2026, 9, 27, 11, 0, 0, 0, time.UTC),
+		LastMessage: "Three layouts are ready for review.",
+	}
+	sess, err := RestoreSessionFromMeta(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), meta, "")
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMeta: %v", err)
+	}
+	defer sess.Close()
+	if got := sess.Meta().LastMessage; got != meta.LastMessage {
+		t.Fatalf("restored LastMessage = %q, want %q", got, meta.LastMessage)
 	}
 }

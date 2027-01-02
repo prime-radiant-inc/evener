@@ -15,24 +15,18 @@ import (
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent/internal/attentionfold"
-	"primeradiant.com/evener/agent/internal/model/replay"
-
 	"github.com/spf13/afero"
-
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
-	"primeradiant.com/evener/agent/internal/bucketref"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/model/replay"
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
-	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
-	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/execsupport/shellquote"
-	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
@@ -167,6 +161,45 @@ func TestDelegateResourceRuntime_RunningSendDoesNotStartSuccessor(t *testing.T) 
 	}
 	if generation := c.durable["dlg_target"].Generation; generation != 1 {
 		t.Fatalf("running send generation = %d, want 1", generation)
+	}
+}
+
+// A send without an owner or controller is refused before any delegate lookup.
+func TestDelegateRuntimeSend_NilOwner(t *testing.T) {
+	t.Parallel()
+	var runtime delegateRuntime
+	outcome := runtime.send(context.Background(), "dlg_1", "hello", 0)
+	if outcome.result.Err == nil {
+		t.Fatal("expected error for nil owner")
+	}
+}
+
+func TestDelegateRuntimeSend_NilController(t *testing.T) {
+	t.Parallel()
+	runtime := delegateRuntime{owner: &Session{}}
+	outcome := runtime.send(context.Background(), "dlg_1", "hello", 0)
+	if outcome.result.Err == nil {
+		t.Fatal("expected error for nil controller")
+	}
+}
+
+// A send that names no delegate or carries no message is refused as a malformed
+// request: it is not looked up as an unknown target and never wakes the delegate.
+func TestDelegateRuntimeSend_RefusesMissingArguments(t *testing.T) {
+	fixture := newColdDelegateFixture(t, "")
+	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("woken by an empty message") },
+	})
+	root := restoreSupervisionRoot(t, fixture, nil)
+	runtime := delegateRuntime{owner: root}
+	if err := runtime.send(context.Background(), "", "hello", 0).result.Err; err == nil || errors.Is(err, errDelegateNotControllable) {
+		t.Fatalf("send without a delegate id = %v, want a malformed-request refusal", err)
+	}
+	if err := runtime.send(context.Background(), fixture.delegateID, "", 0).result.Err; err == nil {
+		t.Fatal("send without a message was accepted")
+	}
+	if sub := root.subagents.get(fixture.childID); sub != nil {
+		t.Fatal("a refused send brought the delegate's runtime up")
 	}
 }
 
@@ -730,6 +763,131 @@ func TestDelegateResourceRuntime_ParentCloseDoesNotWaitForFailedInlineResult(t *
 	}
 	cancel()
 	<-sendDone
+}
+
+// A send failure publishes the adopted runtime to waiting rebuilders, while an
+// earlier restore failure publishes its cause.
+func TestDelegateSendFailurePublishesRestoredRuntimeAfterAdoption(t *testing.T) {
+	type restored struct {
+		sub *subagent
+		err error
+	}
+	t.Run("unadopted restore failure publishes the cause", func(t *testing.T) {
+		fixture := newColdDelegateFixture(t, "")
+		root, err := restoreDelegateResourceBootstrapSession(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir)
+		if err != nil {
+			t.Fatalf("restore root: %v", err)
+		}
+		defer root.Close()
+		wantErr := errors.New("injected cold restore failure")
+		entered := make(chan struct{})
+		releaseCtx, release := context.WithCancel(context.Background())
+		defer release()
+		root.cfg.testOnly.sessionInitFault = func(point string) error {
+			if point == "builtin_agents" {
+				close(entered)
+				<-releaseCtx.Done()
+				return wantErr
+			}
+			return nil
+		}
+		sendDone := make(chan delegateSendOutcome, 1)
+		go func() {
+			sendDone <- (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "unadopted failure", 0)
+		}()
+		select {
+		case <-entered:
+		case outcome := <-sendDone:
+			release()
+			t.Fatalf("send returned before reaching the restore failure hook: %+v", outcome.result)
+		case <-time.After(testwait.Budget(t)):
+			release()
+			t.Fatal("send neither reached the restore failure hook nor returned")
+		}
+		_, pending, leader, err := root.subagents.beginReconstruction(fixture.childID)
+		if err != nil || leader || pending == nil {
+			release()
+			t.Fatalf("join pending reconstruction = pending:%v leader:%v err:%v, want waiter", pending, leader, err)
+		}
+		waitDone := make(chan restored, 1)
+		go func() {
+			sub, waitErr := pending.Wait()
+			waitDone <- restored{sub: sub, err: waitErr}
+		}()
+		release()
+		outcome := testwait.Receive(t, "send failure outcome", sendDone)
+		got := testwait.Receive(t, "restore failure publication", waitDone)
+		if outcome.result.Err == nil || !errors.Is(outcome.result.Err, wantErr) {
+			t.Fatalf("send outcome error = %v, want restore failure", outcome.result.Err)
+		}
+		if got.sub != nil || !errors.Is(got.err, wantErr) {
+			t.Fatalf("waiter publication = child:%v err:%v, want restore failure", got.sub, got.err)
+		}
+	})
+	t.Run("adopted execution failure publishes the runtime", func(t *testing.T) {
+		fixture := newColdDelegateFixture(t, "")
+		root, err := restoreDelegateResourceBootstrapSession(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir)
+		if err != nil {
+			t.Fatalf("restore root: %v", err)
+		}
+		defer root.Close()
+		entered := make(chan struct{})
+		releaseCtx, release := context.WithCancel(context.Background())
+		defer release()
+		root.delegateRestoreBeforeSideEffects = func(*Session) {
+			close(entered)
+			<-releaseCtx.Done()
+		}
+		updateSessionTestConfig(root, func(cfg *testConfig) {
+			cfg.delegateSendChildResolved = func(sub *subagent) {
+				sub.mu.Lock()
+				sub.driving = true
+				sub.mu.Unlock()
+			}
+		})
+		sendDone := make(chan delegateSendOutcome, 1)
+		go func() {
+			sendDone <- (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "adopted failure", 0)
+		}()
+		select {
+		case <-entered:
+		case outcome := <-sendDone:
+			release()
+			t.Fatalf("send returned before reaching the adopted failure hook: %+v", outcome.result)
+		case <-time.After(testwait.Budget(t)):
+			release()
+			t.Fatal("send neither reached the adopted failure hook nor returned")
+		}
+		adopted := root.subagents.get(fixture.childID)
+		if adopted == nil || adopted.sess == nil {
+			release()
+			t.Fatal("restored runtime was not admitted before the failure")
+		}
+		defer func() {
+			adopted.mu.Lock()
+			adopted.driving = false
+			adopted.mu.Unlock()
+		}()
+		_, pending, leader, err := root.subagents.beginReconstruction(fixture.childID)
+		if err != nil || leader || pending == nil {
+			release()
+			t.Fatalf("join pending reconstruction = pending:%v leader:%v err:%v, want waiter", pending, leader, err)
+		}
+		waitDone := make(chan restored, 1)
+		go func() {
+			sub, waitErr := pending.Wait()
+			waitDone <- restored{sub: sub, err: waitErr}
+		}()
+		release()
+		outcome := testwait.Receive(t, "adopted failure send outcome", sendDone)
+		got := testwait.Receive(t, "adopted runtime publication", waitDone)
+		if outcome.result.Err == nil {
+			t.Fatal("adopted failure send reported no error")
+		}
+		if got.sub != adopted || got.err != nil {
+			t.Fatalf("waiter publication = child:%p err:%v, want adopted runtime", got.sub, got.err)
+		}
+	})
 }
 
 func TestDelegateResourceRuntime_ConcurrentIdleSendsStartOneGeneration(t *testing.T) {
@@ -2226,276 +2384,4 @@ func assertLastDelegateBatchKinds(t *testing.T, path string, want ...delegatesto
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("final delegate batch kinds = %v, want %v", got, want)
 	}
-}
-
-func TestDelegateResourceRuntime_ColdIdleUsesCommittedConfigTemplatesAndToolCeiling(t *testing.T) {
-	fixture := newColdDelegateFixture(t, "")
-	root, err := restoreDelegateResourceBootstrapSession(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir)
-	if err != nil {
-		t.Fatalf("restore root: %v", err)
-	}
-	defer root.Close()
-	reservation, err := root.delegateController.ReserveStart(rootDelegateActor(root.id), fixture.delegateID)
-	if err != nil {
-		t.Fatalf("ReserveStart: %v", err)
-	}
-	started, err := root.delegateController.CommitStart(reservation)
-	if err != nil {
-		t.Fatalf("CommitStart: %v", err)
-	}
-	defer func() {
-		_, _ = root.delegateController.FailCommittedRestart(started.lease, delegatePermanentStartFailure(errors.New("test complete"), "construction_failed"))
-	}()
-	sub, restored, err := (delegateRuntime{owner: root}).restoreIdle(started)
-	if err != nil {
-		t.Fatalf("restoreIdle: %v", err)
-	}
-	if !restored {
-		t.Fatal("cold idle delegate was reported retained")
-	}
-	defer sub.sess.discardRestoredCandidate()
-	if sub.sess.cfg.MaxToolRoundsPerInput != 17 || sub.sess.cfg.ReasoningEffort != "high" {
-		t.Fatalf("restored config = rounds:%d effort:%q", sub.sess.cfg.MaxToolRoundsPerInput, sub.sess.cfg.ReasoningEffort)
-	}
-	if got := sub.sess.reg.RegisteredNames(); len(got) != 1 || !got["communicate"] {
-		t.Fatalf("restored tools = %#v, want committed ceiling", got)
-	}
-	tasks := sub.sess.getOrCreateTaskStore().View()
-	if len(tasks) != 1 || tasks[0].Description != "Frozen workflow" || tasks[0].Prompt != "Use committed workflow" {
-		t.Fatalf("restored tasks = %#v", tasks)
-	}
-	if got := len(fixture.adapter.Requests()); got != 0 {
-		t.Fatalf("provider requests during cold construction = %d", got)
-	}
-}
-
-func TestDelegateResourceRuntime_ColdIdleInheritsLiveLifetimeContext(t *testing.T) {
-	fixture := newColdDelegateFixture(t, "")
-	root, err := restoreDelegateResourceBootstrapSession(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir)
-	if err != nil {
-		t.Fatalf("restore root: %v", err)
-	}
-	defer root.Close()
-	owner, cancelOwner := context.WithCancel(context.Background())
-	root.cfg.LifetimeContext = owner
-	reservation, err := root.delegateController.ReserveStart(rootDelegateActor(root.id), fixture.delegateID)
-	if err != nil {
-		t.Fatalf("ReserveStart: %v", err)
-	}
-	started, err := root.delegateController.CommitStart(reservation)
-	if err != nil {
-		t.Fatalf("CommitStart: %v", err)
-	}
-	defer func() {
-		_, _ = root.delegateController.FailCommittedRestart(started.lease, delegatePermanentStartFailure(errors.New("test complete"), "construction_failed"))
-	}()
-	sub, restored, err := (delegateRuntime{owner: root}).restoreIdle(started)
-	if err != nil {
-		t.Fatalf("restoreIdle: %v", err)
-	}
-	if !restored {
-		t.Fatal("cold idle delegate was reported retained")
-	}
-	defer sub.sess.discardRestoredCandidate()
-
-	cancelOwner()
-	select {
-	case <-sub.sess.sessionCtx.Done():
-	default:
-		t.Fatal("restored stable delegate outlived the live parent lifetime context")
-	}
-}
-
-func TestDelegateResourceRuntime_ColdIdleReusesExactSharedRootTaskStore(t *testing.T) {
-	fixture := newColdDelegateFixture(t, "root")
-	root, err := restoreDelegateResourceBootstrapSession(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir)
-	if err != nil {
-		t.Fatalf("restore root: %v", err)
-	}
-	defer root.Close()
-	want := root.getOrCreateTaskStore()
-	reservation, err := root.delegateController.ReserveStart(rootDelegateActor(root.id), fixture.delegateID)
-	if err != nil {
-		t.Fatalf("ReserveStart: %v", err)
-	}
-	started, err := root.delegateController.CommitStart(reservation)
-	if err != nil {
-		t.Fatalf("CommitStart: %v", err)
-	}
-	defer func() {
-		_, _ = root.delegateController.FailCommittedRestart(started.lease, delegatePermanentStartFailure(errors.New("test complete"), "construction_failed"))
-	}()
-	sub, _, err := (delegateRuntime{owner: root}).restoreIdle(started)
-	if err != nil {
-		t.Fatalf("restoreIdle: %v", err)
-	}
-	defer sub.sess.discardRestoredCandidate()
-	if got := sub.sess.getOrCreateTaskStore(); got != want {
-		t.Fatalf("shared TaskStore pointer = %p, want exact root pointer %p", got, want)
-	}
-	if !reflect.DeepEqual(sub.sess.getOrCreateTaskStore().View(), want.View()) {
-		t.Fatal("shared TaskStore history forked")
-	}
-}
-
-func TestDelegateResourceRuntime_ColdIdleUnavailableAncestorStoreFailsClosedProviderFree(t *testing.T) {
-	fixture := newColdDelegateFixture(t, "missing-owner")
-	root, err := restoreDelegateResourceBootstrapSession(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir)
-	if err != nil {
-		t.Fatalf("restore root: %v", err)
-	}
-	defer root.Close()
-	reservation, err := root.delegateController.ReserveStart(rootDelegateActor(root.id), fixture.delegateID)
-	if err != nil {
-		t.Fatalf("ReserveStart: %v", err)
-	}
-	started, err := root.delegateController.CommitStart(reservation)
-	if err != nil {
-		t.Fatalf("CommitStart: %v", err)
-	}
-	defer func() {
-		_, _ = root.delegateController.FailCommittedRestart(started.lease, delegatePermanentStartFailure(errors.New("test complete"), "construction_failed"))
-	}()
-	if _, _, err := (delegateRuntime{owner: root}).restoreIdle(started); err == nil {
-		t.Fatal("missing shared task-store owner was accepted")
-	}
-	if got := len(fixture.adapter.Requests()); got != 0 {
-		t.Fatalf("provider requests after failed owner resolution = %d", got)
-	}
-	if _, err := os.Stat(filepath.Join(fixture.stateDir, "tasks", "missing-owner.json")); !os.IsNotExist(err) {
-		t.Fatalf("missing owner task history was forked: %v", err)
-	}
-}
-
-type coldDelegateFixture struct {
-	meta       schema.SessionMeta
-	client     *llm.Client
-	profile    *provider.Profile
-	stateDir   string
-	workspace  string
-	adapter    *fakeAdapter
-	delegateID string
-	childID    string
-}
-
-func newBlockingColdDelegateRuntime(t *testing.T) (*Session, coldDelegateFixture, <-chan struct{}, chan struct{}) {
-	t.Helper()
-	fixture := newColdDelegateFixture(t, "")
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	fixture.adapter.setSteps([]func(llm.Request) llm.Response{func(llm.Request) llm.Response {
-		close(entered)
-		<-release
-		return agenttest.CommunicateResponse(true, "done")
-	}})
-	root, err := restoreDelegateResourceBootstrapSession(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir)
-	if err != nil {
-		t.Fatalf("restore root: %v", err)
-	}
-	t.Cleanup(func() {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
-		root.Close()
-	})
-	return root, fixture, entered, release
-}
-
-func newColdDelegateFixture(t *testing.T, sharedOwner string) coldDelegateFixture {
-	return newColdDelegateFixtureConfigured(t, sharedOwner, nil)
-}
-
-func newColdDelegateFixtureConfigured(t *testing.T, sharedOwner string, configure func(*delegatestore.Descriptor)) coldDelegateFixture {
-	t.Helper()
-	return newColdDelegateFixtureConfiguredInState(t, sharedOwner, realTempDirForTest(t), configure)
-}
-
-// newColdDelegateFixtureConfiguredInState builds the cold delegate fixture
-// with the parent session inside a caller-chosen state directory, so a test
-// can share one state root between the parent and the session that examines
-// it.
-func newColdDelegateFixtureConfiguredInState(t *testing.T, sharedOwner, stateDir string, configure func(*delegatestore.Descriptor)) coldDelegateFixture {
-	t.Helper()
-	meta, client, profile, _, workspace, adapter := closedDelegateResourceBootstrapFixtureInState(t, stateDir)
-	delegateID := identifier.MustNewDelegateID()
-	childID := identifier.MustNewSessionID()
-	config := meta.Config.Clone()
-	config.MaxToolRoundsPerInput = 17
-	config.ReasoningEffort = "high"
-	config.AgentName = "subagent"
-	config.ShareTasksWithChildren = sharedOwner != ""
-	ownerID := ""
-	if sharedOwner == "root" {
-		ownerID = meta.ID
-	} else if sharedOwner != "" {
-		ownerID = sharedOwner
-	}
-	descriptor := delegatestore.Descriptor{
-		ChildSessionID:                childID,
-		TranscriptRef:                 bucketref.RefFor("", childID),
-		OwnerSessionID:                meta.ID,
-		VisibleSessionID:              meta.ID,
-		Task:                          "resume from committed descriptor",
-		AgentType:                     "default",
-		ResolvedProfileID:             "openai",
-		ResolvedModel:                 "gpt-5.2",
-		FrozenRolePrompt:              defaultSubagentInstructions,
-		TaskTemplates:                 []taskpkg.TaskTemplate{{Title: "Frozen workflow", Prompt: "Use committed workflow"}},
-		ToolNameCeiling:               []string{"communicate"},
-		WorkingDir:                    workspace,
-		LocalEnvPolicy:                "default",
-		Config:                        config,
-		SharedTaskStoreOwnerSessionID: ownerID,
-		Resumable:                     true,
-	}
-	if configure != nil {
-		configure(&descriptor)
-	}
-	store, err := delegatestore.Open(delegateResourceStorePath(stateDir, meta.ID))
-	if err != nil {
-		t.Fatal(err)
-	}
-	state, err := delegatestore.Fold(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _, err = store.AppendBatch(state, []delegatestore.Event{{
-		Kind:       delegatestore.EventDelegateCreated,
-		TS:         time.Unix(1_700_000_200, 0).UTC(),
-		DelegateID: delegateID,
-		Created:    &delegatestore.DelegateCreated{Descriptor: descriptor},
-	}})
-	if closeErr := store.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	childMeta := meta
-	childMeta.ID = childID
-	childMeta.ParentSessionID = meta.ID
-	childMeta.IsSubagent = true
-	childMeta.Config.MaxToolRoundsPerInput = 999
-	childMeta.Config.ReasoningEffort = "low"
-	if err := schema.SaveSessionMeta(stateDir, childMeta); err != nil {
-		t.Fatal(err)
-	}
-	writer, err := transcript.NewWriter(transcriptPath(stateDir, childID), transcript.Header{
-		SessionID:       childID,
-		ParentSessionID: meta.ID,
-		Task:            descriptor.Task,
-		ProfileID:       descriptor.ResolvedProfileID,
-		Model:           descriptor.ResolvedModel,
-		WorkingDir:      workspace,
-		Depth:           1,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return coldDelegateFixture{meta: meta, client: client, profile: profile, stateDir: stateDir, workspace: workspace, adapter: adapter, delegateID: delegateID, childID: childID}
 }

@@ -118,11 +118,7 @@ type inlineDelegateState struct {
 	settled         bool
 	stopped         bool
 	aborted         bool
-	waiting         bool
-	waitDone        chan struct{}
-	waitErr         error
-	result          codemode.BridgeAgentResult
-	hasResult       bool
+	wait            codemode.AgentWait
 	commits         []*delegateToolResultCommit
 	hookStopped     bool
 	hookStopReason  string
@@ -158,7 +154,7 @@ func (s *Session) forwardInlineDelegateProgress(ctx context.Context, message str
 		return false
 	}
 	if owner != nil {
-		owner.emitCodeCallActivity(events.CodeCallActivityData{
+		owner.codeMode.EmitActivity(events.CodeCallActivityData{
 			OuterCallID:    outerCallID,
 			InnerCallID:    actor.lease.delegateID,
 			CellID:         cellID,
@@ -326,8 +322,8 @@ func (s *Session) runInlineDelegateWithOuterCtx(cellCtx, outerTurnCtx context.Co
 	return handle, nil
 }
 
-// sessionCodeAgentHost is the Session's canonical codeAgentHost wired into
-// Session.codeAgents for run_code cells.
+// sessionCodeAgentHost is the Session's canonical codemode.AgentHost wired
+// into Session.codeMode for run_code cells.
 type sessionCodeAgentHost struct {
 	session *Session
 	mu      sync.Mutex
@@ -583,7 +579,7 @@ func (h *sessionCodeAgentHost) emitAgentActivity(handle *InlineDelegateHandle, s
 	if h == nil || h.session == nil || handle == nil {
 		return
 	}
-	h.session.emitCodeCallActivity(events.CodeCallActivityData{
+	h.session.codeMode.EmitActivity(events.CodeCallActivityData{
 		OuterCallID:    handle.OuterCallID,
 		InnerCallID:    handle.DelegateID,
 		CellID:         handle.CellID,
@@ -652,8 +648,7 @@ func (h *sessionCodeAgentHost) Wait(ctx context.Context, id string) (codemode.Br
 	}
 	st := handle.state
 	st.mu.Lock()
-	if st.hasResult {
-		res := st.result
+	if res, hasResult, _ := st.wait.Outcome(); hasResult {
 		st.mu.Unlock()
 		return res, nil
 	}
@@ -661,7 +656,7 @@ func (h *sessionCodeAgentHost) Wait(ctx context.Context, id string) (codemode.Br
 		st.mu.Unlock()
 		return codemode.BridgeAgentResult{}, context.Canceled
 	}
-	if existingDone := st.waitDone; existingDone != nil {
+	if existingDone := st.wait.Active(); existingDone != nil {
 		// Another Wait call is already awaiting this handle's single delivery
 		// channel; share its outcome instead of double-reading waiter.resolution.
 		st.mu.Unlock()
@@ -671,9 +666,9 @@ func (h *sessionCodeAgentHost) Wait(ctx context.Context, id string) (codemode.Br
 		select {
 		case <-existingDone:
 			st.mu.Lock()
-			res, hasRes, wErr := st.result, st.hasResult, st.waitErr
+			res, hasResult, wErr := st.wait.Outcome()
 			st.mu.Unlock()
-			if hasRes {
+			if hasResult {
 				return res, nil
 			}
 			if wErr != nil {
@@ -685,23 +680,16 @@ func (h *sessionCodeAgentHost) Wait(ctx context.Context, id string) (codemode.Br
 		}
 	}
 	waiter := st.waiter
-	waitDone := make(chan struct{})
-	st.waitDone = waitDone
-	st.waitErr = nil
-	st.waiting = true
+	st.wait.Begin()
 	st.mu.Unlock()
 
 	var retRes codemode.BridgeAgentResult
 	var retErr error
 	defer func() {
 		st.mu.Lock()
-		st.waiting = false
-		if retErr != nil {
-			st.waitErr = retErr
-		}
-		st.waitDone = nil
+		wake := st.wait.Finish(retErr)
 		st.mu.Unlock()
-		close(waitDone)
+		close(wake)
 	}()
 
 	waitCtx := ctx
@@ -771,8 +759,7 @@ func (h *sessionCodeAgentHost) Wait(ctx context.Context, id string) (codemode.Br
 
 	res := h.buildBridgeAgentResult(handle, *resolution.packet, childSess)
 	st.mu.Lock()
-	st.result = res
-	st.hasResult = true
+	st.wait.Complete(res)
 	st.mu.Unlock()
 	retRes = res
 
@@ -950,7 +937,7 @@ func (h *sessionCodeAgentHost) withdrawAndAbortHandle(handle *InlineDelegateHand
 
 	st.mu.Lock()
 	waiter := st.waiter
-	waiting := st.waiting
+	waiting := st.wait.Active() != nil
 	commits := slices.Clone(st.commits)
 	st.commits = nil
 	st.mu.Unlock()

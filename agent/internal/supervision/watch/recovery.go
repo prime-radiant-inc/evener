@@ -197,3 +197,66 @@ func (snapshot BootstrapSnapshot) repairStore(storePath string) (err error) {
 	}
 	return nil
 }
+
+// FrameOrigin identifies the watch config a durable watch-send frame came
+// from. The generation is part of it because a replaced watch reuses neither id
+// nor generation, and a frame from a predecessor says nothing about its successor.
+type FrameOrigin struct {
+	WatchID    string
+	Generation string
+}
+
+// GenerationsThatSpoke folds the durable evidence that a watch put a frame on
+// its own channel: every persisted watch-send frame, pending or settled.
+func GenerationsThatSpoke(stored []jobstore.Event) map[FrameOrigin]bool {
+	spoke := make(map[FrameOrigin]bool)
+	for _, event := range stored {
+		if event.WatchSend == nil {
+			continue
+		}
+		spoke[FrameOrigin{WatchID: event.WatchSend.Key.WatchID, Generation: event.WatchSend.Key.WatchGeneration}] = true
+	}
+	return spoke
+}
+
+// ClearEventsForRecords builds sorted watch-cleared events for every active
+// watch record accepted by include.
+func ClearEventsForRecords(watches map[string]*jobstore.WatchRecord, ts time.Time, endReason string, include func(*jobstore.WatchRecord) bool) []jobstore.Event {
+	if len(watches) == 0 {
+		return nil
+	}
+	var watchIDs []string
+	for watchID, watch := range watches {
+		if watch == nil || !watch.Active || watch.Generation == "" || !include(watch) {
+			continue
+		}
+		watchIDs = append(watchIDs, watchID)
+	}
+	slices.Sort(watchIDs)
+	events := make([]jobstore.Event, 0, len(watchIDs))
+	for _, watchID := range watchIDs {
+		watch := watches[watchID]
+		events = append(events, jobstore.Event{
+			Kind:    jobstore.EventWatchCleared,
+			TS:      ts,
+			WatchID: watchID,
+			Watch: &jobstore.WatchEvent{
+				Generation: watch.Generation,
+				EndReason:  endReason,
+			},
+		})
+	}
+	return events
+}
+
+// ResolveSendTarget resolves the legacy watched send alias to the concrete job
+// identity so historical pending sends can still be folded, drained, or cleared.
+func ResolveSendTarget(target, watchedJobID string) (string, error) {
+	if target != Watched {
+		return target, nil
+	}
+	if watchedJobID == "" || IsSessionTarget(watchedJobID) {
+		return "", errors.New("watched_unresolved")
+	}
+	return watchedJobID, nil
+}
