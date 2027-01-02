@@ -1,16 +1,10 @@
 package agent
 
-// Tests pinning the fold publication transaction: every piece of coupled
-// state -- orphaned-tool-result repair, the paired boundary update, the
-// pinned note claim, compaction transcript entries, and
-// EventContextCompaction -- must commit inside, or in strict order with, the
-// locked history-publication section, never through an unlocked window of its
-// own.
-
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,19 +15,21 @@ import (
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent/internal/attentionfold"
-	"primeradiant.com/evener/agent/internal/delivery"
-	"primeradiant.com/evener/agent/internal/model/replay"
-
 	"github.com/spf13/afero"
-
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/model/replay"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/transcriptview"
+	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/fuzz/fault"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
@@ -2073,4 +2069,235 @@ func TestFoldPublication_DurablyRecordedTurnSurvivesRestartBeforeRewriteSync(t *
 // marker anywhere in a checkpoint does not identify the fold that wrote it.
 func isFoldSummaryText(text, marker string) bool {
 	return strings.HasPrefix(text, "[CONTEXT SUMMARY]") && strings.Contains(text, marker)
+}
+
+func TestTranscriptPublicationRetainedUnsyncedRecord(t *testing.T) {
+	t.Parallel()
+	plan := bytes.Repeat([]byte{1}, 128)
+	plan[12] = 0 // The first entry's Sync, after its successful Write.
+	w, err := transcript.NewWriterWithFS(fault.FS(afero.NewMemMapFs(), fault.FromBytes(plan)), "/session/transcript.jsonl", transcript.Header{SessionID: "retained-owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	s := &Session{id: "retained-owner"}
+	s.attachTranscript(w, nil)
+	var boundary int64
+	var state *appwire.ConversationProvenanceState
+	s.SetTranscriptPublishedFunc(func(length int64, next *appwire.ConversationProvenanceState) { boundary, state = length, next })
+	turn := schema.NewTurn(schema.TurnUserInput, llm.User("retained-input-231"))
+	turn.ConversationInputIDs = []string{"input-231"}
+	s.attentionMu.Lock()
+	rec, err := s.recordTranscriptLocked(turn, transcript.DoorBuffered, transcript.PlaceSession)
+	s.attentionMu.Unlock()
+	warnings := w.DrainWarnings()
+	if len(warnings) != 1 || !errors.Is(warnings[0], fault.ErrInjected) {
+		t.Fatalf("fixture did not trigger retained fsync failure: %v", warnings)
+	}
+	if err != nil || !rec.Recorded || boundary != rec.Offset+rec.Length || state == nil || !slices.Contains(state.AdmittedInputs, "input-231") {
+		t.Fatalf("retained record was not paired with adoption: rec=%+v state=%+v err=%v", rec, state, err)
+	}
+}
+
+func TestTranscriptPublicationSnapshotReuseAndCopies(t *testing.T) {
+	t.Parallel()
+	s, _ := newExecutionSession(t)
+	var state *appwire.ConversationProvenanceState
+	var boundary int64
+	s.SetTranscriptPublishedFunc(func(length int64, next *appwire.ConversationProvenanceState) { boundary, state = length, next })
+	seeded := state
+	if state == nil || boundary != s.TranscriptRecordedLength() {
+		t.Fatal("handoff was not seeded")
+	}
+	if err := s.writeTranscript(schema.NewTurn(schema.TurnHookCompleted, llm.User("publication-hook-191"))); err != nil {
+		t.Fatal(err)
+	}
+	if state != seeded {
+		t.Fatal("non-provenance record allocated a new graph")
+	}
+	turn := schema.NewTurn(schema.TurnUserInput, llm.User("publication-input-192"))
+	turn.ConversationInputIDs = []string{"input-192"}
+	if err := s.writeTranscript(turn); err != nil {
+		t.Fatal(err)
+	}
+	admitted := state
+	if state == seeded || boundary != s.TranscriptRecordedLength() {
+		t.Fatal("input adoption did not publish a new paired snapshot")
+	}
+	oldBoundary := boundary
+	copyTurn := schema.NewTurn(schema.TurnAssistant, llm.Assistant("fold-copy-193"))
+	ordinal := uint64(0)
+	copyTurn.OriginalOrdinal = &ordinal
+	copyTurn.ConversationProvenance = &schema.ConversationOutputProvenance{Version: 1, InstanceID: s.ID(), FrontierID: "copy-frontier", RequestID: "copy-request"}
+	copyTurn.ConversationFrontier = &schema.ConversationFrontier{ID: "copy-frontier", AddedInputs: []string{"input-192"}}
+	if err := s.writeTranscript(copyTurn); err != nil {
+		t.Fatal(err)
+	}
+	if state != admitted || boundary <= oldBoundary {
+		t.Fatal("fold copy changed provenance or failed to publish its bytes")
+	}
+	if len(seeded.AdmittedInputs) != 0 || len(seeded.Frontiers) != 0 {
+		t.Fatal("publication mutated an earlier snapshot")
+	}
+	// A failed append cannot complete another boundary or invent its frontier.
+	if err := s.attachedTranscript().Close(); err != nil {
+		t.Fatal(err)
+	}
+	oldBoundary = boundary
+	s.attentionMu.Lock()
+	rec, err := s.recordTranscriptLocked(turn, transcript.DoorSynced, transcript.PlaceSession)
+	s.attentionMu.Unlock()
+	if !errors.Is(err, transcript.ErrWriterClosed) || rec.Recorded || boundary != oldBoundary || state != admitted {
+		t.Fatalf("failed record published: rec=%+v err=%v", rec, err)
+	}
+}
+
+// A turn failure whose TURN_FAILURE entry is not recorded is not marked
+// recorded: only the live error shows it.
+func TestRoundEventsAnUnrecordedTurnFailureErrorIsNotMarkedRecorded(t *testing.T) {
+	s, adapter := newExecutionSession(t)
+	served := serveFailClosedSession(s)
+	refuseEntries(t, s, schema.TurnFailure)
+	adapter.Script(func(context.Context) (llm.Response, error) {
+		return llm.Response{}, llm.ErrorFromHTTPStatus("openai", 401, "bad key", nil, nil)
+	})
+	if _, err := s.ProcessInput(context.Background(), "fail", nil); err == nil {
+		t.Fatal("the failing request succeeded")
+	}
+	evs := served.settle(t, s)
+	if failures := entriesOfKind(transcriptTurnsOf(t, s), schema.TurnFailure); len(failures) != 0 {
+		t.Fatalf("setup: %d TURN_FAILURE entries recorded, want none", len(failures))
+	}
+	var errs []events.ErrorData
+	for _, ev := range evs {
+		if data, ok := ev.Data.(events.ErrorData); ok {
+			errs = append(errs, data)
+		}
+	}
+	if len(errs) != 1 || errs[0].Recorded {
+		t.Fatalf("error events = %+v, want one not marked recorded", errs)
+	}
+}
+
+// The fail-closed diagnostic is recorded nowhere: it is not marked recorded.
+func TestRoundEventsTheFailClosedDiagnosticIsNotMarkedRecorded(t *testing.T) {
+	s, _ := newFailClosedSession(t, func(point string) error {
+		if point == "new_transcript" {
+			return errors.New("disk full")
+		}
+		return nil
+	})
+	served := serveFailClosedSession(s)
+	if _, err := s.ProcessInput(context.Background(), "hello", nil); !errors.Is(err, ErrTranscriptFailedClosed) {
+		t.Fatalf("input on a failed-closed session = %v, want the fail-closed refusal", err)
+	}
+	evs := served.settle(t, s)
+	if failClosedDiagnostics(evs) != 1 {
+		t.Fatal("no fail-closed diagnostic")
+	}
+	for _, ev := range evs {
+		if data, ok := ev.Data.(events.ErrorData); ok && data.Recorded {
+			t.Fatalf("error %+v is marked recorded", data)
+		}
+	}
+}
+
+func timerTick(watchID string) delivery.JobNotification {
+	n := delivery.WatchNotification("", "repeat")
+	n.WatchID, n.Fires, n.IntervalSeconds = watchID, 1, 300
+	return n
+}
+
+func TestEnqueueJobNotification_TimerTicksFoldIntoOnePendingEntry(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	for i := range 3 {
+		tick := timerTick("w1")
+		// Each fire carries its own lineage; the fold must keep all of them,
+		// because the notification turn stamps the union of what it delivers.
+		tick.Provenance = provenance.WithWatch(nil, "w1", fmt.Sprintf("wg_%d", i), fmt.Sprintf("wd_%d", i), "session_1", "caller")
+		s.enqueueJobNotificationAndNotify(tick)
+	}
+	s.enqueueJobNotificationAndNotify(timerTick("w2"))
+	s.pendingJobNotifsMu.Lock()
+	pending := pendingJobNotifications(&s.jobNotifs)
+	s.pendingJobNotifsMu.Unlock()
+	if len(pending) != 2 || pending[0].WatchID != "w1" || pending[0].Fires != 3 || pending[1].Fires != 1 {
+		t.Fatalf("pending = %+v, want w1 folded to 3 fires and w2 separate", pending)
+	}
+	for i := range 3 {
+		if !provenance.ContainsWatch(pending[0].Provenance, "w1", fmt.Sprintf("wg_%d", i)) {
+			t.Fatalf("folded provenance = %+v, want the lineage of every folded tick (missing wg_%d)", pending[0].Provenance, i)
+		}
+	}
+}
+
+func TestRequeueJobNotifications_FoldsIntoPendingTick(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	s.enqueueJobNotificationAndNotify(timerTick("w1"))
+	drained := timerTick("w1")
+	drained.Fires = 2
+	s.requeueJobNotifications([]delivery.JobNotification{drained})
+	s.pendingJobNotifsMu.Lock()
+	pending := pendingJobNotifications(&s.jobNotifs)
+	s.pendingJobNotifsMu.Unlock()
+	if len(pending) != 1 || pending[0].Fires != 3 {
+		t.Fatalf("pending = %+v, want one entry with 3 fires", pending)
+	}
+}
+
+func TestRequeueJobNotifications_KeepsRequeuedBatchFirst(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	s.enqueueJobNotificationAndNotify(delivery.JobNotification{JobID: "job_pending"})
+	requeued := []delivery.JobNotification{
+		{JobID: "job_first"},
+		{JobID: "job_second"},
+	}
+	s.requeueJobNotifications(requeued)
+	s.pendingJobNotifsMu.Lock()
+	pending := pendingJobNotifications(&s.jobNotifs)
+	s.pendingJobNotifsMu.Unlock()
+	if len(pending) != 3 {
+		t.Fatalf("pending = %+v, want three entries", pending)
+	}
+	if pending[0].JobID != "job_first" || pending[1].JobID != "job_second" || pending[2].JobID != "job_pending" {
+		t.Fatalf("order = %q/%q/%q, want the requeued batch first, in order, ahead of what was pending",
+			pending[0].JobID, pending[1].JobID, pending[2].JobID)
+	}
+}
+
+func TestEnqueueJobNotification_NonTimerAppendsWithoutFolding(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	s.enqueueJobNotificationAndNotify(delivery.WatchNotification("", "progress_tick"))
+	s.enqueueJobNotificationAndNotify(delivery.WatchNotification("", "progress_tick"))
+	s.pendingJobNotifsMu.Lock()
+	n := len(pendingJobNotifications(&s.jobNotifs))
+	s.pendingJobNotifsMu.Unlock()
+	if n != 2 {
+		t.Fatalf("non-timer notifications must not fold: pending=%d", n)
+	}
+}
+
+func TestFilterDeliverableJobNotifications_DropsOrphanedTickKeepsTerminal(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	live, err := s.jobManager.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", RepeatSeconds: 300})
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphan := timerTick("w-gone")
+	fired := timerTick("w-fired")
+	fired.Reason, fired.Terminal = "after", true
+	survivors, _, _ := s.filterDeliverableJobNotifications([]delivery.JobNotification{timerTick(live.WatchID), orphan, fired})
+	if len(survivors) != 2 {
+		t.Fatalf("survivors = %+v, want the live tick and the terminal fire", survivors)
+	}
+	for _, d := range survivors {
+		if d.Notification.WatchID == "w-gone" {
+			t.Fatal("orphaned tick must be dropped before the batch gate")
+		}
+	}
 }
