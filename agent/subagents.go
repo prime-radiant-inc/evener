@@ -305,7 +305,7 @@ func (s *Session) environmentOwnedAtTeardown() execenv.ExecutionEnvironment {
 func (s *Session) ownedParkedWorktreeEnvironment() execenv.ExecutionEnvironment {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	parked := s.worktreeRestoreEnv
+	parked := s.worktree.RestoreEnv()
 	if parked == nil || sameEnvironment(parked, s.parentSharedEnv) {
 		return nil
 	}

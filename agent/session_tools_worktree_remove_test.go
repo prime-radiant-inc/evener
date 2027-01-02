@@ -1401,7 +1401,7 @@ func TestWorktreeRemove_LiveWorkGuardRefusesViaStub(t *testing.T) {
 	// launch-workdir field (spec §5 remove step 4's "New plumbing"); this
 	// test exercises the guard CALL that Task 15 wires into the remove flow,
 	// not the real job-store scan.
-	r.s.worktreeLiveWorkStub = func(p string) []string {
+	r.s.worktree.Seams.LiveWorkStub = func(p string) []string {
 		if p == filepath.Clean(path) {
 			return []string{"job_abc123 (shell, running)"}
 		}
@@ -1423,7 +1423,7 @@ func TestWorktreeRemove_LiveWorkGuardRefusesViaStub(t *testing.T) {
 	}
 
 	// Clearing the stub lets the same remove proceed.
-	r.s.worktreeLiveWorkStub = nil
+	r.s.worktree.Seams.LiveWorkStub = nil
 	if _, err := r.removeOp(t, map[string]any{"name": "lane"}); err != nil {
 		t.Fatalf("remove after clearing the stub: %v", err)
 	}
@@ -1461,7 +1461,7 @@ func TestWorktreeRemove_ForeignLockIsRefusedBeforeLiveWorkIsScanned(t *testing.T
 	sr.setLaneLock(t, path, worktree.FormatSessionMarker("01FOREIGNSESSIONID0000004"))
 
 	var scans atomic.Int32
-	r.s.worktreeLiveWorkStub = func(string) []string {
+	r.s.worktree.Seams.LiveWorkStub = func(string) []string {
 		scans.Add(1)
 		return []string{"job_abc123 (shell, running)"}
 	}
@@ -1481,7 +1481,7 @@ func TestWorktreeRemove_LiveWorkIsRefusedBeforeTheDirtinessProbe(t *testing.T) {
 	t.Parallel()
 	sr, path := removalCandidate(t)
 	r := sr.wt()
-	r.s.worktreeLiveWorkStub = func(p string) []string {
+	r.s.worktree.Seams.LiveWorkStub = func(p string) []string {
 		if p == filepath.Clean(path) {
 			return []string{"job_abc123 (shell, running)"}
 		}

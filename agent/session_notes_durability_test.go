@@ -126,7 +126,7 @@ func hasToolResultNamed(msgs []llm.Message, name string) bool {
 
 // agentNoteForTest reads the stored agent note under the session lock.
 func (s *Session) agentNoteForTest() string {
-	return s.notes.StagedAgentNote(s.notesHost())
+	return testNotesStagedAgentNote(s)
 }
 
 // nextNotesEvent returns the next NOTES_UPDATED or URLS_UPDATED event payload.
@@ -192,14 +192,56 @@ func newTestNotesSession(t *testing.T, cwd string) *Session {
 	return &Session{env: execenv.NewLocalExecutionEnvironment(cwd)}
 }
 
+func testNotesStagedAgentNote(s *Session) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.notes.StagedAgentNoteLocked()
+}
+
+func testNotesStageAgentNote(s *Session, note string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.notes.StageAgentNoteLocked(note)
+}
+
+func testNotesRemoveURL(s *Session, id string) bool {
+	s.mu.Lock()
+	removed := s.notes.StageURLRemoveLocked(id)
+	s.mu.Unlock()
+	if removed {
+		s.publishNotesStandaloneCommit()
+	}
+	return removed
+}
+
+func testNotesSnapshotAll(s *Session) (human, agent string, urls []schema.SessionURL) {
+	human, agent, urls, _ = s.notesProjectionSnapshot()
+	return human, agent, urls
+}
+
+func testNotesSnapshotNotes(s *Session) (human, agent string) {
+	human, agent, _ = testNotesSnapshotAll(s)
+	return human, agent
+}
+
+func testNotesContextBlock(s *Session) string {
+	return notes.ContextBlock(s.notesProjectionSnapshot())
+}
+
+func testNotesContextBlockForModel(s *Session) string {
+	return replay.EscapeNotesContextBlock(testNotesContextBlock(s))
+}
+
 // Direct store fixtures publish without a metadata save.
 func (s *Session) setAgentNote(note string) (stored string, changed bool) {
-	return s.notes.SetAgentNote(s.notesHost(), note)
+	stored, changed = testNotesStageAgentNote(s, note)
+	s.publishNotesStandaloneCommit()
+	return stored, changed
 }
 
 // sessionURLsForTest returns a copy of the session's URL list.
 func (s *Session) sessionURLsForTest() []schema.SessionURL {
-	return s.notes.StagedURLs(s.notesHost())
+	return s.SessionURLsForTest()
 }
 
 // drainNotesEvents clears the seeded mutations' events so a later assertion
@@ -221,7 +263,7 @@ var errParkedNotesSave = errors.New("injected meta save failure")
 
 func mustAddNotesURL(t *testing.T, s *Session, rawURL, label string) schema.SessionURL {
 	t.Helper()
-	entry, err := s.notes.AddURL(s.notesHost(), rawURL, label)
+	entry, err := s.AddSessionURLForTest(rawURL, label)
 	if err != nil {
 		t.Fatalf("AddURL(%q): %v", rawURL, err)
 	}
@@ -321,7 +363,7 @@ func parkNotesSave(t *testing.T, fault *func() error, mutate func() error) func(
 func readNotesReaders(t *testing.T, s *Session) (meta, snapshot notesCut, toolOutput string) {
 	t.Helper()
 	metaState := s.Meta()
-	human, agent, urls := s.notes.SnapshotAll(s.notesHost())
+	human, agent, urls := testNotesSnapshotAll(s)
 	meta = notesCut{
 		human: metaState.HumanNote,
 		agent: metaState.AgentNote,
@@ -473,7 +515,7 @@ func TestReadersSeeOnlyCommittedNotesWhileSaveIsParked(t *testing.T) {
 			if !ok || wire.Code != appwire.CodeInternalError || !hasData || data.MutationOutcome != appwire.MutationOutcomeUnknown || data.ClientMutationID != "tentative-human" {
 				t.Errorf("parked human-note mutation error = %+v, want an uncertain save", mutationErr)
 			}
-			if canonical, _ := s.notes.SnapshotNotes(s.notesHost()); canonical != want.human {
+			if canonical, _ := testNotesSnapshotNotes(s); canonical != want.human {
 				t.Errorf("canonical human note after rejected save = %q, want %q", canonical, want.human)
 			}
 			assertNotesRollback(t, s, want)
@@ -575,7 +617,7 @@ func TestNotesProjectionPublishesTheCommittedCutNotTheStagingStore(t *testing.T)
 
 	// Simulate a mutator that staged a value and has not saved it: this is the
 	// state a publish that read the live store would capture.
-	s.notes.StageAgentNote(s.notesHost(), "tentative agent note")
+	testNotesStageAgentNote(s, "tentative agent note")
 
 	s.maybeAppendNotesContext()
 
@@ -690,7 +732,7 @@ func TestNotesMetadataFailureCannotEscapeAutosave(t *testing.T) {
 						}
 						caller := i + 2
 						for caller < len(lines) && (strings.HasPrefix(lines[caller], "primeradiant.com/evener/agent/internal/locktrace.(*Mutex).") ||
-							strings.HasPrefix(lines[caller], "primeradiant.com/evener/agent.sessionNotesHost.LockMetaSave(")) {
+							strings.HasPrefix(lines[caller], "primeradiant.com/evener/agent.sessionNotesHost.SaveMetaAtomically(")) {
 							caller += 2
 						}
 						if caller < len(lines) && strings.HasPrefix(lines[caller], "primeradiant.com/evener/agent/internal/notes.(*Runtime)."+frame+"(") {
@@ -711,7 +753,7 @@ func TestNotesMetadataFailureCannotEscapeAutosave(t *testing.T) {
 			if !errors.Is(mutationErr, failure) {
 				t.Fatalf("mutation error = %v, want Rename failure", mutationErr)
 			}
-			_, liveNote, liveURLs := s.notes.SnapshotAll(s.notesHost())
+			_, liveNote, liveURLs := testNotesSnapshotAll(s)
 			if liveNote != before.AgentNote || !reflect.DeepEqual(liveURLs, before.SessionURLs) {
 				t.Fatalf("live rollback: note %q, URLs %+v; want note %q, URLs %+v", liveNote, liveURLs, before.AgentNote, before.SessionURLs)
 			}
@@ -744,7 +786,7 @@ func TestHumanNoteFenceRejectsWholeSave(t *testing.T) {
 	if _, err := s.SetHumanNote("save", "sentinel"); err == nil {
 		t.Fatal("save crossed the interrupt fence")
 	}
-	human, _ := s.notes.SnapshotNotes(s.notesHost())
+	human, _ := testNotesSnapshotNotes(s)
 	if human != "" {
 		t.Fatalf("refused save changed note to %q", human)
 	}
@@ -782,7 +824,7 @@ func TestHumanNoteAtomicDurability(t *testing.T) {
 			if disk.HumanNote == nil || *disk.HumanNote != want || len(disk.SteeringOrder) != count {
 				t.Fatalf("disk note/steering = %+v / %v; want %q / %d", disk.HumanNote, disk.SteeringOrder, want, count)
 			}
-			if live, _ := s.notes.SnapshotNotes(s.notesHost()); live != want {
+			if live, _ := testNotesSnapshotNotes(s); live != want {
 				t.Fatalf("live = %q, want %q", live, want)
 			}
 			if got := s.Meta().HumanNote; got != want {
@@ -798,7 +840,7 @@ func TestHumanNoteAtomicDurability(t *testing.T) {
 			if replay.Note != "new\nvalue" || replay.Receipt.Disposition != appwire.MutationDispositionReplayed {
 				t.Fatalf("replay = %+v", replay)
 			}
-			if live, _ := s.notes.SnapshotNotes(s.notesHost()); live != "latest" {
+			if live, _ := testNotesSnapshotNotes(s); live != "latest" {
 				t.Fatalf("retry reverted note: %q", live)
 			}
 			disk, err = mutationstore.Load(afero.NewOsFs(), s.stateDir, s.ID())
@@ -828,7 +870,7 @@ func TestHumanNoteRecoveryChecksEffectFence(t *testing.T) {
 	if _, err := s.SetHumanNote("save", "sentinel"); err == nil {
 		t.Fatal("recovery bypassed effect fence")
 	}
-	if human, _ := s.notes.SnapshotNotes(s.notesHost()); human != "" {
+	if human, _ := testNotesSnapshotNotes(s); human != "" {
 		t.Fatalf("refused recovery stored %q", human)
 	}
 	if len(store.Snapshot().SteeringOrder) != 0 {
@@ -871,10 +913,10 @@ func TestHumanNoteRestoreCanonicalFixtures(t *testing.T) {
 			if got := restored.Meta().HumanNote; got != note {
 				t.Fatalf("restored metadata = %q, want %q", got, note)
 			}
-			if got, _ := restored.notes.SnapshotNotes(restored.notesHost()); got != note {
+			if got, _ := testNotesSnapshotNotes(restored); got != note {
 				t.Fatalf("restored notes = %q, want %q", got, note)
 			}
-			context := restored.notes.ContextBlock(restored.notesHost())
+			context := testNotesContextBlock(restored)
 			if strings.Contains(context, "stale-sentinel") {
 				t.Fatal("model context includes stale metadata sentinel")
 			}
@@ -883,7 +925,7 @@ func TestHumanNoteRestoreCanonicalFixtures(t *testing.T) {
 			}
 			snapshot := restored.clientMutations.Snapshot()
 			*snapshot.HumanNote = "mutated copy"
-			if got, _ := restored.notes.SnapshotNotes(restored.notesHost()); got != note {
+			if got, _ := testNotesSnapshotNotes(restored); got != note {
 				t.Fatal("snapshot clone aliases canonical authority")
 			}
 		})
@@ -898,7 +940,7 @@ func TestSetHumanNoteRefusalDoesNotPublish(t *testing.T) {
 	if _, err := s.SetHumanNote("save", "note one"); !isHumanNoteConflict(err) {
 		t.Fatalf("refusal = %v", err)
 	}
-	if note, _ := s.notes.SnapshotNotes(s.notesHost()); note != "" {
+	if note, _ := testNotesSnapshotNotes(s); note != "" {
 		t.Fatalf("refused note = %q", note)
 	}
 	if len(s.clientMutations.Snapshot().SteeringOrder) != 0 {
@@ -925,7 +967,7 @@ func TestSetHumanNoteRejectedReplayKeepsNewer(t *testing.T) {
 	if _, err := s.SetHumanNote("save", "old"); !isHumanNoteConflict(err) {
 		t.Fatalf("rejected replay = %v", err)
 	}
-	if note, _ := s.notes.SnapshotNotes(s.notesHost()); note != "latest" {
+	if note, _ := testNotesSnapshotNotes(s); note != "latest" {
 		t.Fatalf("rejected retry changed note to %q", note)
 	}
 	if len(s.clientMutations.Snapshot().SteeringOrder) != 1 {
@@ -975,7 +1017,7 @@ func TestFailedNoteSaveRetryDelivers(t *testing.T) {
 	if _, err := s.SetHumanNote("save", "sentinel"); err == nil {
 		t.Fatal("missing fault")
 	}
-	if note, _ := s.notes.SnapshotNotes(s.notesHost()); note != "" {
+	if note, _ := testNotesSnapshotNotes(s); note != "" {
 		t.Fatalf("failed save stored %q", note)
 	}
 	if len(s.clientMutations.Snapshot().SteeringOrder) != 0 {
@@ -1033,7 +1075,7 @@ func TestHumanNoteRecordedResultSurvivesNewerWrites(t *testing.T) {
 				if replay.Note != original || replay.Receipt.Disposition != appwire.MutationDispositionReplayed {
 					t.Fatalf("replay = %+v", replay)
 				}
-				if note, _ := s.notes.SnapshotNotes(s.notesHost()); note != "D" {
+				if note, _ := testNotesSnapshotNotes(s); note != "D" {
 					t.Fatalf("retry reverted note to %q", note)
 				}
 				if len(s.clientMutations.Snapshot().SteeringOrder) != before {
@@ -1065,7 +1107,7 @@ func TestHumanNoteFailedRewritePreservesEarlierRecordedResult(t *testing.T) {
 	if replay.Note != "A" {
 		t.Fatalf("recorded response = %+v", replay)
 	}
-	if note, _ := s.notes.SnapshotNotes(s.notesHost()); note != "X" {
+	if note, _ := testNotesSnapshotNotes(s); note != "X" {
 		t.Fatalf("failed rewrite/retry changed note to %q", note)
 	}
 	if len(s.clientMutations.Snapshot().SteeringOrder) != 2 {
@@ -1174,7 +1216,7 @@ func TestSetHumanNoteJournalFaultRetryDeliversWithoutRewrite(t *testing.T) {
 	t.Parallel()
 	s := newDurableHumanNoteSession(t)
 	saveHumanNoteWithLostResponse(t, s, "save", " note\nvalue ")
-	if note, _ := s.notes.SnapshotNotes(s.notesHost()); note != "note\nvalue" {
+	if note, _ := testNotesSnapshotNotes(s); note != "note\nvalue" {
 		t.Fatalf("committed note = %q", note)
 	}
 	reloadHumanNoteStore(t, s)
@@ -1197,7 +1239,7 @@ func TestSetHumanNoteJournalFaultInterveningSaveKeepsNewer(t *testing.T) {
 	if replay.Note != "note A" {
 		t.Fatalf("recorded response = %+v", replay)
 	}
-	if note, _ := s.notes.SnapshotNotes(s.notesHost()); note != "note B" {
+	if note, _ := testNotesSnapshotNotes(s); note != "note B" {
 		t.Fatalf("retry reverted note to %q", note)
 	}
 	if len(s.clientMutations.Snapshot().SteeringOrder) != 2 {
@@ -1238,7 +1280,7 @@ func TestSetHumanNoteFreshIDAfterRefusal(t *testing.T) {
 	if _, err := s.SetHumanNote("first", "sentinel"); !isHumanNoteConflict(err) {
 		t.Fatalf("refusal = %v", err)
 	}
-	if note, _ := s.notes.SnapshotNotes(s.notesHost()); note != "" {
+	if note, _ := testNotesSnapshotNotes(s); note != "" {
 		t.Fatalf("refusal stored %q", note)
 	}
 	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error { snapshot.InterruptFence = nil; return nil }); err != nil {
@@ -1277,7 +1319,7 @@ func TestSetHumanNoteFreshIDDifferentValueKeepsNewer(t *testing.T) {
 	if response.Note != "A" {
 		t.Fatalf("new write = %+v", response)
 	}
-	if note, _ := s.notes.SnapshotNotes(s.notesHost()); note != "A" {
+	if note, _ := testNotesSnapshotNotes(s); note != "A" {
 		t.Fatalf("new write did not win: %q", note)
 	}
 	if len(s.clientMutations.Snapshot().SteeringOrder) != 3 {
@@ -1316,7 +1358,7 @@ func TestHumanNoteConcurrentSameValueNotifiesOnce(t *testing.T) {
 		t.Fatalf("same-value updates = %d", updates)
 	}
 	reloadHumanNoteStore(t, s)
-	if note, _ := s.notes.SnapshotNotes(s.notesHost()); note != "shared\nvalue" {
+	if note, _ := testNotesSnapshotNotes(s); note != "shared\nvalue" {
 		t.Fatalf("restored note = %q", note)
 	}
 	if len(s.clientMutations.Snapshot().SteeringOrder) != 1 {
@@ -1332,7 +1374,7 @@ func TestSetAgentNoteStoresSeparately(t *testing.T) {
 	if _, changed := s.setAgentNote("agent work"); !changed {
 		t.Fatalf("agent set not reported as change")
 	}
-	human, agent := s.notes.SnapshotNotes(s.notesHost())
+	human, agent := testNotesSnapshotNotes(s)
 	if human != "" || agent != "agent work" {
 		t.Fatalf("notes = %q, %q; want empty human, agent stored", human, agent)
 	}
@@ -1355,7 +1397,7 @@ func TestStoredNoteSurfacesCarryNoTerminalControls(t *testing.T) {
 		s := newNotesToolSession(t)
 		response := mustSetHumanNote(t, s, "outer-controls", payload)
 		assertNoControls(t, "stored human note", response.Note)
-		canonical, _ := s.notes.SnapshotNotes(s.notesHost())
+		canonical, _ := testNotesSnapshotNotes(s)
 		assertNoControls(t, "canonical human note", canonical)
 		queue := s.SteeringQueueSnapshot()
 		if len(queue) != 1 {
@@ -1390,7 +1432,7 @@ func TestStoredNoteSurfacesCarryNoTerminalControls(t *testing.T) {
 
 	t.Run("web URL", func(t *testing.T) {
 		s := newTestNotesSession(t, "/tmp/proj")
-		entry, err := s.notes.AddURL(s.notesHost(), "https://x.test/\x1b]0;owned\x07", "")
+		entry, err := s.AddSessionURLForTest("https://x.test/\x1b]0;owned\x07", "")
 		if err != nil {
 			// Rejecting the URL outright is an equally safe outcome; what must
 			// never happen is a stored value that carries the sequence.
@@ -1401,7 +1443,7 @@ func TestStoredNoteSurfacesCarryNoTerminalControls(t *testing.T) {
 
 	t.Run("file path", func(t *testing.T) {
 		s := newTestNotesSession(t, "/tmp/proj")
-		entry, err := s.notes.AddURL(s.notesHost(), "a\x1bb.md", "")
+		entry, err := s.AddSessionURLForTest("a\x1bb.md", "")
 		if err != nil {
 			return
 		}
@@ -1567,13 +1609,13 @@ func TestAddSessionURLDedupsCanonically(t *testing.T) {
 func TestAddSessionURLRejectsOverCapAndBadScheme(t *testing.T) {
 	t.Parallel()
 	s := newTestNotesSession(t, "/tmp/proj")
-	if _, err := s.notes.AddURL(s.notesHost(), "gopher://x.test/y", ""); err == nil {
+	if _, err := s.AddSessionURLForTest("gopher://x.test/y", ""); err == nil {
 		t.Fatalf("bad scheme accepted")
 	}
 	for i := range 50 {
 		mustAddNotesURL(t, s, fmt.Sprintf("https://x.test/%d", i), "")
 	}
-	if _, err := s.notes.AddURL(s.notesHost(), "https://x.test/overflow", ""); err == nil {
+	if _, err := s.AddSessionURLForTest("https://x.test/overflow", ""); err == nil {
 		t.Fatalf("51st URL accepted")
 	}
 }
@@ -1582,16 +1624,16 @@ func TestRemoveSessionURLByID(t *testing.T) {
 	t.Parallel()
 	s := newTestNotesSession(t, "/tmp/proj")
 	a := mustAddNotesURL(t, s, "https://x.test/y", "")
-	if !s.notes.RemoveURL(s.notesHost(), a.ID) {
+	if !testNotesRemoveURL(s, a.ID) {
 		t.Fatalf("remove of %q returned false", a.ID)
 	}
 	if len(s.sessionURLsForTest()) != 0 {
 		t.Fatalf("list not empty after remove")
 	}
-	if s.notes.RemoveURL(s.notesHost(), a.ID) {
+	if testNotesRemoveURL(s, a.ID) {
 		t.Fatalf("second remove returned true")
 	}
-	if s.notes.RemoveURL(s.notesHost(), "nonexistent") {
+	if testNotesRemoveURL(s, "nonexistent") {
 		t.Fatalf("remove of unknown id returned true")
 	}
 }
@@ -1643,7 +1685,7 @@ func TestSessionURLAddAcceptsServedRoots(t *testing.T) {
 		}
 	}
 	for _, raw := range []string{fileURL(outsidePath), fileURL(escape)} {
-		if got, err := s.notes.AddURL(s.notesHost(), raw, ""); err == nil {
+		if got, err := s.AddSessionURLForTest(raw, ""); err == nil {
 			t.Fatalf("add %q = %q; want refusal", raw, got.URL)
 		}
 	}
@@ -1668,7 +1710,7 @@ func TestSessionURLAddRefusesDisposableScratch(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw := (&url.URL{Scheme: "file", Path: target}).String()
-	if got, err := s.notes.AddURL(s.notesHost(), raw, ""); err == nil {
+	if got, err := s.AddSessionURLForTest(raw, ""); err == nil {
 		t.Fatalf("add %q = %q; want refusal for disposable scratch", raw, got.URL)
 	}
 }
@@ -1677,10 +1719,10 @@ func TestAddSessionURLRejectsOverLength(t *testing.T) {
 	t.Parallel()
 	s := newTestNotesSession(t, "/tmp/proj")
 	longURL := "https://x.test/" + strings.Repeat("a", 2048)
-	if _, err := s.notes.AddURL(s.notesHost(), longURL, ""); err == nil {
+	if _, err := s.AddSessionURLForTest(longURL, ""); err == nil {
 		t.Fatalf("over-length URL accepted")
 	}
-	if _, err := s.notes.AddURL(s.notesHost(), "https://x.test/ok", strings.Repeat("l", 281)); err == nil {
+	if _, err := s.AddSessionURLForTest("https://x.test/ok", strings.Repeat("l", 281)); err == nil {
 		t.Fatalf("over-length label accepted")
 	}
 }
@@ -1840,7 +1882,7 @@ func TestURLRemoveExistingTargetRecovery(t *testing.T) {
 		t.Run(boundary, func(t *testing.T) {
 			s := newDurableHumanNoteSession(t)
 			entry := mustAddNotesURL(t, s, "https://example.test/target", "target")
-			if err := s.notesHost().PersistMeta(); err != nil {
+			if err := s.autoSaveMeta(); err != nil {
 				t.Fatal(err)
 			}
 			fault := errors.New("removal interrupted")
@@ -1862,7 +1904,7 @@ func TestURLRemoveExistingTargetRecovery(t *testing.T) {
 			if boundary == "reservation" {
 				wantURLs = 1
 			}
-			if got := len(s.notes.StagedURLs(s.notesHost())); got != wantURLs {
+			if got := len(s.SessionURLsForTest()); got != wantURLs {
 				t.Fatalf("URLs at %s = %d, want %d", boundary, got, wantURLs)
 			}
 			disk, err := schema.LoadSessionMeta(s.stateDir, s.ID())
@@ -1873,14 +1915,16 @@ func TestURLRemoveExistingTargetRecovery(t *testing.T) {
 				t.Fatalf("durable URLs at %s = %+v, want %d entries", boundary, disk.SessionURLs, wantURLs)
 			}
 			s.notes.Lock()
-			s.notes.RestoreURLs(s.notesHost(), disk.SessionURLs)
+			s.mu.Lock()
+			s.notes.RestoreURLsLocked(disk.SessionURLs)
+			s.mu.Unlock()
 			s.notes.Unlock()
 			reloadHumanNoteStore(t, s)
 			for range 2 {
 				if removed, err := s.RemoveSessionURL("remove-existing", entry.ID); !removed || err != nil {
 					t.Fatalf("recovered removal = %v, %v; want success", removed, err)
 				}
-				if urls := s.notes.StagedURLs(s.notesHost()); len(urls) != 0 {
+				if urls := s.SessionURLsForTest(); len(urls) != 0 {
 					t.Fatalf("removed entry returned: %+v", urls)
 				}
 				reloadHumanNoteStore(t, s)

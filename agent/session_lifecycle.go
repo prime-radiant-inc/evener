@@ -96,7 +96,7 @@ const maxHookStopReasonRunes = 160
 // scan keeps that true by construction rather than by trust, so the slice is
 // bounded by the number of worktree switches a session actually made.
 func (s *Session) recordAbandonedEnvironmentLocked(prior, next *execenv.LocalExecutionEnvironment) {
-	if prior == nil || prior == next || prior == s.worktreeRestoreEnv || sameEnvironment(prior, s.parentSharedEnv) {
+	if prior == nil || prior == next || prior == s.worktree.RestoreEnv() || sameEnvironment(prior, s.parentSharedEnv) {
 		return
 	}
 	if slices.Contains(s.abandonedEnvs, prior) {
@@ -134,7 +134,7 @@ func (s *Session) disposeAbandonedEnvironmentScratch() {
 // on it would reap the table a second time.
 func (s *Session) disposeParkedWorktreeEnvironmentScratch() {
 	s.mu.Lock()
-	parked := s.worktreeRestoreEnv
+	parked := s.worktree.RestoreEnv()
 	s.mu.Unlock()
 	if parked != nil {
 		_ = parked.EndSessionScratch()

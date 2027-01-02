@@ -7,32 +7,45 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
 	"image/gif"
 	"image/png"
 	"math/rand"
+	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/pdfcpu/pdfcpu/pkg/api"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
-
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/filetool"
+	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/readhistory"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/apptranscript"
+	"primeradiant.com/evener/internal/testswap"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/providers/tokenauth"
+	"primeradiant.com/evener/llm/registry"
 )
 
 // readFileMediaImage returns the two-tone RGBA image read_file media fixtures
@@ -644,5 +657,1393 @@ func TestLiveToolResultImageMatchesItsReloadedProjection(t *testing.T) {
 	}
 	if reloaded[0] != want {
 		t.Fatalf("reloaded descriptor=%+v, live descriptor=%+v", reloaded[0], want)
+	}
+}
+
+// newFileAttachmentSession builds a session over a resolved restricted-sandbox
+// environment, with the scripted adapter returned so a test can inspect the
+// model requests.
+func newFileAttachmentSession(t *testing.T, stateDir string, policy sandbox.SandboxPolicy, steps ...func(req llm.Request) llm.Response) (*Session, *fakeAdapter) {
+	t.Helper()
+	return newSandboxedImagePersistenceSessionWithAdapter(t, stateDir, policy, steps...)
+}
+
+// collectEvents registers the session's lossless consumer, returning the
+// collected events once the drain has finished.
+func recordAttachmentEvents(t *testing.T, sess *Session) func() []events.SessionEvent {
+	t.Helper()
+	var mu sync.Mutex
+	var seen []events.SessionEvent
+	drained := make(chan struct{})
+	sess.ConsumeEventsLossless(func(ev events.SessionEvent) {
+		mu.Lock()
+		seen = append(seen, ev)
+		mu.Unlock()
+	}, func() { close(drained) })
+	return func() []events.SessionEvent {
+		sess.Close()
+		<-drained
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]events.SessionEvent(nil), seen...)
+	}
+}
+
+func readFileToolCall(id, path string) llm.Response {
+	return agenttest.ToolCallResponse(llm.ToolCallData{
+		ID:        id,
+		Name:      "read_file",
+		Arguments: []byte(`{"file_path":` + strconvQuote(path) + `}`),
+	})
+}
+
+func firstUserInputEvent(t *testing.T, seen []events.SessionEvent) (events.UserInputData, bool) {
+	t.Helper()
+	for _, ev := range seen {
+		if ev.Kind != events.EventUserInput {
+			continue
+		}
+		if data, ok := ev.Data.(events.UserInputData); ok {
+			return data, true
+		}
+	}
+	return events.UserInputData{}, false
+}
+
+func firstSteeringInjectedEvent(t *testing.T, seen []events.SessionEvent) (events.SteeringInjectedData, bool) {
+	t.Helper()
+	for _, ev := range seen {
+		if ev.Kind != events.EventSteeringInjected {
+			continue
+		}
+		if data, ok := ev.Data.(events.SteeringInjectedData); ok {
+			return data, true
+		}
+	}
+	return events.SteeringInjectedData{}, false
+}
+
+// attachmentManifestOf returns the machinery text part of the request's last
+// user message: the manifest the model actually reads.
+func attachmentManifestOf(t *testing.T, req llm.Request) string {
+	t.Helper()
+	for _, msg := range slices.Backward(req.Messages) {
+		if msg.Role != llm.RoleUser {
+			continue
+		}
+		if note, ok := findSystemNotificationPart(msg); ok {
+			return note
+		}
+	}
+	t.Fatalf("no user message carries an attachment manifest: %+v", req.Messages)
+	return ""
+}
+
+// manifestLineFor requires the manifest to have a line naming name that pairs
+// it with the marker number, media type, byte size and path. The pairing is
+// what the model needs to resolve the user's "attached file N" reference; the
+// line's wording is copy and is not pinned.
+func manifestLineFor(t *testing.T, note, name string, marker int, want ...string) {
+	t.Helper()
+	if !manifestLinePaired(note, name, marker, want...) {
+		t.Fatalf("manifest has no line pairing %q with marker %d and %v: %q", name, marker, want, note)
+	}
+}
+
+// manifestLinePaired reports whether some manifest line names name and both
+// carries every wanted field after the name and pairs the name with marker in
+// the label before it. Reading the marker from the label segment keeps a digit
+// inside the byte size or the stored path from standing in for it.
+func manifestLinePaired(note, name string, marker int, want ...string) bool {
+	for line := range strings.SplitSeq(note, "\n") {
+		idx := strings.Index(line, name)
+		if idx < 0 {
+			continue
+		}
+		if !labelPairsMarker(line[:idx], marker) {
+			continue
+		}
+		rest := line[idx:]
+		paired := true
+		for _, w := range want {
+			if !strings.Contains(rest, w) {
+				paired = false
+				break
+			}
+		}
+		if paired {
+			return true
+		}
+	}
+	return false
+}
+
+// labelPairsMarker reports whether the text before an attachment's name ends
+// with the marker number as its own token ("attached file 2:"), the shape a
+// composer reference like "attached file 2: report.csv" points at.
+func labelPairsMarker(label string, marker int) bool {
+	tokens := strings.Fields(label)
+	if len(tokens) == 0 {
+		return false
+	}
+	return strings.TrimSuffix(tokens[len(tokens)-1], ":") == strconv.Itoa(marker)
+}
+
+// TestManifestLinePairedRequiresTheMarkerLabel proves the assertion helper can
+// fail: a line without the label, or labelled with another marker, never
+// satisfies the pairing check, so the end-to-end test cannot pass on a digit
+// that came from the byte size or the path.
+func TestManifestLinePairedRequiresTheMarkerLabel(t *testing.T) {
+	t.Parallel()
+	const line = "attached file 3: notes.txt (text/plain, 9 bytes) at /scratch/uploads/notes.txt"
+	const wantPath = "/scratch/uploads/notes.txt"
+	if !manifestLinePaired(line, "notes.txt", 3, "text/plain", "9 bytes", wantPath) {
+		t.Fatal("a correctly paired line did not satisfy the pairing check")
+	}
+	if manifestLinePaired("notes.txt (text/plain, 9 bytes) at "+wantPath, "notes.txt", 3, "9 bytes", wantPath) {
+		t.Fatal("a line without the marker label satisfied the pairing check")
+	}
+	if manifestLinePaired(line, "notes.txt", 1, "9 bytes", wantPath) {
+		t.Fatal("a line labelled marker 3 satisfied marker 1")
+	}
+}
+
+// TestFileAttachmentsModelManifestPairsMarkersAndMetadata is the end-to-end
+// composer contract under a restricted sandbox: two different report.csv files
+// arrive with markers 1 and 2, the model's user message names both uploads
+// with their marker labels, MIME types and byte sizes, read_file returns
+// their exact contents, the recorded turn carries Turn.Files, the USER_INPUT
+// event carries the same files, and the transcript holds no raw file bytes.
+func TestFileAttachmentsModelManifestPairsMarkersAndMetadata(t *testing.T) {
+	t.Parallel()
+	firstData := []byte("alpha,1\nbeta,2\n")
+	secondData := []byte("gamma,3\n")
+	firstSize := strconv.Itoa(len(firstData)) + " bytes"
+	secondSize := strconv.Itoa(len(secondData)) + " bytes"
+
+	var paths []string
+	sess, adapter := newFileAttachmentSession(t, t.TempDir(), sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted},
+		func(llm.Request) llm.Response { return readFileToolCall("read-1", paths[0]) },
+		func(llm.Request) llm.Response { return readFileToolCall("read-2", paths[1]) },
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("compared") },
+	)
+	drained := recordAttachmentEvents(t, sess)
+
+	uploadsDir := expectedUploadsDir(t, sess)
+	paths = []string{
+		filepath.Join(uploadsDir, "report.csv"),
+		collisionPathFor(t, uploadsDir, "report.csv", secondData),
+	}
+
+	if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
+		ClientMutationID: "cm-files-manifest",
+		Input: []appwire.InputItem{
+			{Type: "text", Text: "Compare (attached file 1: report.csv) and (attached file 2: report.csv)"},
+			{Type: "file", Name: "report.csv", MediaType: "text/csv", Data: firstData, Metadata: map[string]string{"marker": "1"}},
+			{Type: "file", Name: "report.csv", MediaType: "text/csv", Data: secondData, Metadata: map[string]string{"marker": "2"}},
+		},
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationStart: %v", err)
+	}
+	if _, ran, err := sess.ProcessClientMutationStart(context.Background(), nil); err != nil || !ran {
+		t.Fatalf("ProcessClientMutationStart: ran=%v err=%v", ran, err)
+	}
+
+	requests := adapter.Requests()
+	if len(requests) < 3 {
+		t.Fatalf("provider requests = %d, want the model to read both uploads and finish", len(requests))
+	}
+	presented := attachmentManifestOf(t, requests[0])
+	manifestLineFor(t, presented, "report.csv", 1, "text/csv", firstSize, paths[0])
+	manifestLineFor(t, presented, "report.csv", 2, "text/csv", secondSize, paths[1])
+	if manifestLinePaired(presented, "report.csv", 2, paths[0]) {
+		t.Error("the manifest pairs marker 2 with the first upload's path")
+	}
+	if manifestLinePaired(presented, "report.csv", 1, paths[1]) {
+		t.Error("the manifest pairs marker 1 with the second upload's path")
+	}
+
+	turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
+	note, ok := findSystemNotificationPart(turn.Message)
+	if !ok {
+		t.Fatalf("user turn carries no attachment manifest: %+v", turn.Message.Content)
+	}
+	manifestLineFor(t, note, "report.csv", 1, "text/csv", firstSize, paths[0])
+	manifestLineFor(t, note, "report.csv", 2, "text/csv", secondSize, paths[1])
+	if len(turn.Files) != 2 {
+		t.Fatalf("turn.Files = %+v, want both uploads", turn.Files)
+	}
+	if turn.Files[0].Marker != 1 || turn.Files[1].Marker != 2 {
+		t.Errorf("turn.Files markers = %d,%d, want 1,2", turn.Files[0].Marker, turn.Files[1].Marker)
+	}
+
+	seen := drained()
+	input, ok := firstUserInputEvent(t, seen)
+	if !ok {
+		t.Fatal("no USER_INPUT event was published")
+	}
+	if len(input.Files) != 2 {
+		t.Fatalf("USER_INPUT event files = %+v, want both uploads", input.Files)
+	}
+
+	if got := requestToolResult(requests[1], "read-1"); !strings.Contains(got, "alpha,1") || !strings.Contains(got, "beta,2") {
+		t.Errorf("read_file result for the first upload = %q, want the exact file contents", got)
+	}
+	if got := requestToolResult(requests[2], "read-2"); !strings.Contains(got, "gamma,3") {
+		t.Errorf("read_file result for the second upload = %q, want the exact file contents", got)
+	}
+
+	transcriptPath := sess.TranscriptPath()
+	if transcriptPath == "" {
+		t.Fatal("session has no transcript path")
+	}
+	raw, err := os.ReadFile(transcriptPath)
+	if err != nil {
+		t.Fatalf("read transcript: %v", err)
+	}
+	for _, data := range [][]byte{firstData, secondData} {
+		if bytes.Contains(raw, data) {
+			t.Errorf("transcript holds raw attachment bytes %q", data)
+		}
+	}
+}
+
+// TestFileAttachmentsFileOnlyTurnStaysOutOfUserFacingText pins that a turn
+// carrying only an uploaded file records the attachment and projects no user
+// text: OriginalPrompt and the activity label fall back to the filename, never
+// to the machinery manifest.
+func TestFileAttachmentsFileOnlyTurnStaysOutOfUserFacingText(t *testing.T) {
+	t.Parallel()
+	sess, _ := newFileAttachmentSession(t, t.TempDir(), sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted},
+		func(llm.Request) llm.Response { return agenttest.FinalResponse("read it") },
+	)
+	if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
+		ClientMutationID: "cm-file-only",
+		Input: []appwire.InputItem{
+			{Type: "file", Name: "report.csv", MediaType: "text/csv", Data: []byte("only,file\n"), Metadata: map[string]string{"marker": "1"}},
+		},
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationStart: %v", err)
+	}
+	if _, ran, err := sess.ProcessClientMutationStart(context.Background(), nil); err != nil || !ran {
+		t.Fatalf("ProcessClientMutationStart: ran=%v err=%v", ran, err)
+	}
+
+	turn := lastTurnOfKind(t, sess, schema.TurnUserInput)
+	if len(turn.Files) != 1 {
+		t.Fatalf("turn.Files = %+v, want the single upload", turn.Files)
+	}
+	prompt := sess.extractOriginalPrompt()
+	if strings.Contains(prompt, llm.SystemNotificationOpenTag) {
+		t.Fatalf("OriginalPrompt leaked the machinery manifest: %q", prompt)
+	}
+	if !strings.Contains(prompt, "report.csv") {
+		t.Fatalf("OriginalPrompt = %q, want the uploaded filename", prompt)
+	}
+	label := liveActivitySessionLabel(sess)
+	if strings.Contains(label, llm.SystemNotificationOpenTag) {
+		t.Fatalf("activity label leaked the machinery manifest: %q", label)
+	}
+	if !strings.Contains(label, "report.csv") {
+		t.Fatalf("activity label = %q, want the uploaded filename", label)
+	}
+}
+
+// TestFileAttachmentsSteeringManifestPairsMarkers pins the steering half: a
+// steering input carrying a file records Turn.Files, publishes the file on the
+// STEERING_INJECTED event, and names its marker, path, MIME type and size in
+// the steering turn's model manifest.
+func TestFileAttachmentsSteeringManifestPairsMarkers(t *testing.T) {
+	t.Parallel()
+	sess := newTestSessionForEnvctx(t)
+	drained := recordAttachmentEvents(t, sess)
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "notes.txt")
+	data := []byte("steer me\n")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatalf("write attachment: %v", err)
+	}
+	msg := steeringMessage{
+		Text:   "see (attached file 3: notes.txt)",
+		Source: events.SteeringSourceUser,
+		Files: []schema.AttachedFile{{
+			Name:      "notes.txt",
+			MediaType: "text/plain",
+			Size:      int64(len(data)),
+			Path:      path,
+			Marker:    3,
+		}},
+	}
+	if got := sess.consumeSteeringMessage(msg); got != steeringDelivered {
+		t.Fatalf("consumeSteeringMessage = %v, want steeringDelivered", got)
+	}
+
+	turn := lastTurnOfKind(t, sess, schema.TurnSteering)
+	note, ok := findSystemNotificationPart(turn.Message)
+	if !ok {
+		t.Fatalf("steering turn carries no attachment manifest: %+v", turn.Message.Content)
+	}
+	manifestLineFor(t, note, "notes.txt", 3, "text/plain", "9 bytes", path)
+	if len(turn.Files) != 1 || turn.Files[0].Marker != 3 {
+		t.Fatalf("steering turn.Files = %+v, want the marked upload", turn.Files)
+	}
+
+	injected, ok := firstSteeringInjectedEvent(t, drained())
+	if !ok {
+		t.Fatal("no STEERING_INJECTED event was published")
+	}
+	if len(injected.Files) != 1 || injected.Files[0].Name != "notes.txt" {
+		t.Fatalf("STEERING_INJECTED files = %+v, want the upload", injected.Files)
+	}
+}
+
+// TestFileAttachmentsQueuedPreviewNamesFiles pins the queue strip's behavior:
+// a file-only queued entry renders a non-empty preview, the single-file and
+// multi-file previews differ, and text still takes precedence over a file
+// placeholder.
+func TestFileAttachmentsQueuedPreviewNamesFiles(t *testing.T) {
+	t.Parallel()
+	single := queuedInput{Files: []schema.AttachedFile{{Name: "one.csv"}}}.PreviewLine()
+	if single == "" {
+		t.Fatal("a file-only queued entry rendered a blank preview")
+	}
+	multiple := queuedInput{Files: []schema.AttachedFile{{Name: "one.csv"}, {Name: "two.csv"}}}.PreviewLine()
+	if multiple == "" {
+		t.Fatal("a two-file queued entry rendered a blank preview")
+	}
+	if single == multiple {
+		t.Errorf("single-file preview %q and two-file preview %q are identical, want distinct previews", single, multiple)
+	}
+	if got := (queuedInput{
+		Text:   "please review",
+		Images: []ImageAttachment{{MediaType: "image/png"}},
+		Files:  []schema.AttachedFile{{Name: "one.csv"}},
+	}).PreviewLine(); got != "please review" {
+		t.Errorf("text-plus-attachments preview = %q, want the text to win", got)
+	}
+	if got := (queuedInput{
+		Images: []ImageAttachment{{MediaType: "image/png"}},
+		Files:  []schema.AttachedFile{{Name: "one.csv"}},
+	}).PreviewLine(); got == "" {
+		t.Error("an image-plus-file queued entry rendered a blank preview")
+	}
+}
+
+// TestFileAttachmentsManifestDropsUnreadablePath pins the read promise: an
+// upload the session's file tools cannot read is still named (marker, name,
+// MIME, size) but without a path, so the model is never told to read a path
+// its own tools refuse.
+func TestFileAttachmentsManifestDropsUnreadablePath(t *testing.T) {
+	t.Parallel()
+	sess := newSandboxedImagePersistenceSession(t, t.TempDir(), sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, replyStep("ok"))
+	outside := filepath.Join(t.TempDir(), "outside.csv")
+	files := sess.modelFacingFiles([]schema.AttachedFile{{
+		Name:      "outside.csv",
+		MediaType: "text/csv",
+		Size:      4,
+		Path:      outside,
+		Marker:    1,
+	}})
+	if len(files) != 1 || files[0].Path != "" {
+		t.Fatalf("model-facing files = %+v, want the unreadable path cleared", files)
+	}
+	msg := admission.BuildUserInputMessage("", nil, files)
+	note, ok := findSystemNotificationPart(msg)
+	if !ok || !strings.Contains(note, "outside.csv") || strings.Contains(note, outside) {
+		t.Fatalf("manifest = %+v (found=%v), want the name without the unreadable path", msg, ok)
+	}
+
+	inside := filepath.Join(expectedUploadsDir(t, sess), "inside.csv")
+	if err := os.MkdirAll(filepath.Dir(inside), 0o700); err != nil {
+		t.Fatalf("MkdirAll uploads: %v", err)
+	}
+	if err := os.WriteFile(inside, []byte("data"), 0o600); err != nil {
+		t.Fatalf("write attachment: %v", err)
+	}
+	files = sess.modelFacingFiles([]schema.AttachedFile{{Name: "inside.csv", Path: inside}})
+	if len(files) != 1 || files[0].Path != inside {
+		t.Fatalf("model-facing files = %+v, want the scratch upload path kept", files)
+	}
+}
+
+// TestFileOnlySteerIsUserInitiatedForCopilot pins the Copilot initiator
+// contract: steering a tool-using turn with a file and no prose must send
+// X-Initiator: user (carrying a user-authored part beside the machinery
+// manifest), while keeping file-only transcript prose empty and preserving
+// X-Initiator: agent for pure tool continuations.
+func TestFileOnlySteerIsUserInitiatedForCopilot(t *testing.T) {
+	t.Parallel()
+	file := schema.AttachedFile{
+		Name:      "report.csv",
+		MediaType: "text/csv",
+		Size:      12,
+		Path:      "/tmp/evener-1000/scratch/a/s1/uploads/report.csv",
+		Marker:    1,
+	}
+	toolCall := schema.NewTurn(schema.TurnAssistant, llm.Message{
+		Role: llm.RoleAssistant,
+		Content: []llm.ContentPart{{
+			Kind:     llm.ContentToolCall,
+			ToolCall: &llm.ToolCallData{ID: "call_1", Name: "read_file", Arguments: json.RawMessage(`{}`)},
+		}},
+	})
+	toolResult := schema.NewTurn(schema.TurnToolResults, llm.Message{
+		Role: llm.RoleTool,
+		Content: []llm.ContentPart{{
+			Kind:       llm.ContentToolResult,
+			ToolResult: &llm.ToolResultData{ToolCallID: "call_1", Name: "read_file", Content: "ok"},
+		}},
+	})
+	fileSteer := schema.NewTurn(schema.TurnSteering, admission.BuildUserInputMessage("", nil, []schema.AttachedFile{file}))
+	fileSteer.Files = []schema.AttachedFile{file}
+
+	// Stored transcript prose stays empty for a file-only turn.
+	if got := apptranscript.UserFacingTextForTurn(fileSteer.Message, true); got != "" {
+		t.Fatalf("UserFacingTextForTurn(file-only steer) = %q, want empty", got)
+	}
+
+	copilot := &tokenauth.Copilot{}
+	checkInitiator := func(turns []schema.Turn, want string) {
+		t.Helper()
+		msgs := replay.Expand(turns, replay.Scope{})
+		httpReq, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://api.githubcopilot.com/chat/completions", nil)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		if err := copilot.PrepareRequest(context.Background(), httpReq, nil, llm.Request{Messages: msgs}, registry.Resolved{}); err != nil {
+			t.Fatalf("PrepareRequest: %v", err)
+		}
+		if got := httpReq.Header.Get("X-Initiator"); got != want {
+			t.Fatalf("X-Initiator = %q, want %q (messages=%+v)", got, want, msgs)
+		}
+	}
+
+	baseTurns := []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("inspect the repo")),
+		toolCall,
+		toolResult,
+	}
+	checkInitiator(baseTurns, "agent")
+	checkInitiator(append(slices.Clone(baseTurns), fileSteer), "user")
+
+	// The projected provider message must keep the manifest flagged as machinery
+	// while adding a user-authored non-machinery part.
+	projected := replay.Expand(append(slices.Clone(baseTurns), fileSteer), replay.Scope{})
+	last := projected[len(projected)-1]
+	var hasUserPart, hasMachineryManifest bool
+	for _, part := range last.Content {
+		if part.Kind == llm.ContentText && !part.Machinery && strings.TrimSpace(part.Text) != "" {
+			hasUserPart = true
+		}
+		if part.Kind == llm.ContentText && part.Machinery && strings.Contains(part.Text, "report.csv") {
+			hasMachineryManifest = true
+		}
+	}
+	if !hasUserPart || !hasMachineryManifest {
+		t.Fatalf("projected file-only steer parts = %+v, want both non-machinery user part and machinery manifest", last.Content)
+	}
+}
+
+// allocatedSessionScratch provisions the same per-session scratch directory
+// that the command layer exports, then returns it for calls through the real
+// file-tool registry. Calling ExecCommand is intentional: SessionScratchDir is
+// a reporting accessor and must not manufacture an authorization grant merely
+// because a caller asks for the path.
+func allocatedSessionScratch(t *testing.T, dir string) (*Session, *execenv.LocalExecutionEnvironment, string) {
+	t.Helper()
+	s := newSession(t, withDir(dir))
+	env, ok := s.env.(*execenv.LocalExecutionEnvironment)
+	if !ok {
+		t.Fatalf("session env type %T, want *LocalExecutionEnvironment", s.env)
+	}
+	if _, err := env.ExecCommand(context.Background(), "true", 1000, "", nil); err != nil {
+		t.Fatalf("allocate session scratch through real command path: %v", err)
+	}
+	scratch := env.SessionScratchDir()
+	if scratch == "" {
+		t.Fatal("real session did not report its allocated scratch directory")
+	}
+	t.Cleanup(func() {
+		// Session teardown intentionally retains scratch for human inspection;
+		// this fixture owns its allocation and must not leave test artifacts in
+		// the shared harness scratch root.
+		env.Cleanup()
+		_ = os.RemoveAll(scratch)
+	})
+	return s, env, scratch
+}
+
+func fileToolCall(t *testing.T, s *Session, name string, args any) toolExecResult {
+	t.Helper()
+	encoded, err := json.Marshal(args)
+	if err != nil {
+		t.Fatalf("marshal %s args: %v", name, err)
+	}
+	res := s3cov_exec(t, s, name, string(encoded))
+	return toolExecResult{isError: res.IsError, output: res.Output}
+}
+
+// toolExecResult keeps the assertions below independent of the registry's
+// provider-shaped result details while still using its real ExecuteCall path.
+type toolExecResult struct {
+	isError bool
+	output  string
+}
+
+func TestFileToolsAllowOwnAllocatedScratch(t *testing.T) {
+	t.Parallel()
+	workspace := t.TempDir()
+	s, _, scratch := allocatedSessionScratch(t, workspace)
+	target := filepath.Join(scratch, "probe.txt")
+
+	write := fileToolCall(t, s, "write_file", map[string]string{
+		"file_path": target,
+		"content":   "before\n",
+	})
+	if write.isError {
+		t.Fatalf("write_file must create a file in this session's allocated scratch: %s", write.output)
+	}
+
+	edit := fileToolCall(t, s, "edit_file", map[string]any{
+		"file_path": target,
+		"edits":     []any{map[string]any{"old_string": "before", "new_string": "after"}},
+	})
+	if edit.isError {
+		t.Fatalf("edit_file must edit a file in this session's allocated scratch: %s", edit.output)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("read edited scratch file: %v", err)
+	}
+	if string(got) != "after\n" {
+		t.Fatalf("edited scratch content = %q, want %q", got, "after\n")
+	}
+}
+
+func TestFileToolsWriteBlockedOffDenyUnallocatedAbsolutePaths(t *testing.T) {
+	t.Parallel()
+	workspace := t.TempDir()
+	s, env, scratch := allocatedSessionScratch(t, workspace)
+	policy, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeOff, WriteBlocked: true}, sandbox.HostFacts{OS: runtime.GOOS, Home: t.TempDir()}, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.Sandbox = &policy
+	ownWrite := fileToolCall(t, s, "write_file", map[string]string{"file_path": filepath.Join(scratch, "own.txt"), "content": "own scratch"})
+	if ownWrite.isError {
+		t.Fatalf("write-blocked own scratch write: %s", ownWrite.output)
+	}
+	otherRoot := t.TempDir()
+	otherEnv := execenv.NewLocalExecutionEnvironment(otherRoot)
+	if _, err := otherEnv.ExecCommand(context.Background(), "true", 1000, "", nil); err != nil {
+		t.Fatalf("allocate other session scratch: %v", err)
+	}
+	otherScratch := otherEnv.SessionScratchDir()
+	if otherScratch == "" || otherScratch == scratch {
+		t.Fatalf("other session scratch = %q, own = %q; want distinct allocated roots", otherScratch, scratch)
+	}
+	t.Cleanup(func() {
+		otherEnv.Cleanup()
+		_ = os.RemoveAll(otherScratch)
+	})
+	parentFixture, err := os.MkdirTemp(filepath.Dir(scratch), "issue-368-parent-*")
+	if err != nil {
+		t.Fatalf("create unallocated parent fixture: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(parentFixture) })
+
+	cases := []struct {
+		name   string
+		target string
+	}{
+		{name: "arbitrary", target: filepath.Join(t.TempDir(), "issue-368-arbitrary.txt")},
+		{name: "scratch-parent", target: filepath.Join(parentFixture, "issue-368-parent.txt")},
+		{name: "other-session", target: filepath.Join(otherScratch, "issue-368-other.txt")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			target := tc.target
+			write := fileToolCall(t, s, "write_file", map[string]string{
+				"file_path": target,
+				"content":   "must stay absent\n",
+			})
+			if !write.isError {
+				t.Fatalf("write_file unexpectedly allowed unallocated absolute path %q", target)
+			}
+			if _, err := os.Stat(target); !os.IsNotExist(err) {
+				t.Fatalf("denied write changed %q: stat err=%v", target, err)
+			}
+
+			if err := os.WriteFile(target, []byte("original\n"), 0o644); err != nil {
+				t.Fatalf("seed unallocated edit target: %v", err)
+			}
+			edit := fileToolCall(t, s, "edit_file", map[string]any{
+				"file_path": target,
+				"edits":     []any{map[string]any{"old_string": "original", "new_string": "must stay unchanged"}},
+			})
+			if !edit.isError {
+				t.Fatalf("edit_file unexpectedly allowed unallocated absolute path %q", target)
+			}
+			got, err := os.ReadFile(target)
+			if err != nil {
+				t.Fatalf("read denied edit target %q: %v", target, err)
+			}
+			if string(got) != "original\n" {
+				t.Fatalf("denied edit changed %q to %q", target, got)
+			}
+		})
+	}
+}
+
+func TestFileToolsDenySymlinkEscapeFromAllocatedScratch(t *testing.T) {
+	t.Parallel()
+	workspace := t.TempDir()
+	s, _, scratch := allocatedSessionScratch(t, workspace)
+	outside := t.TempDir()
+	link := filepath.Join(scratch, "escape")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatalf("create scratch escape symlink: %v", err)
+	}
+
+	writeTarget := filepath.Join(link, "write.txt")
+	write := fileToolCall(t, s, "write_file", map[string]string{
+		"file_path": writeTarget,
+		"content":   "must stay absent\n",
+	})
+	if !write.isError {
+		t.Fatalf("write_file followed scratch symlink to %q", outside)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "write.txt")); !os.IsNotExist(err) {
+		t.Fatalf("symlink-denied write changed outside target: stat err=%v", err)
+	}
+
+	editTarget := filepath.Join(outside, "edit.txt")
+	if err := os.WriteFile(editTarget, []byte("original\n"), 0o644); err != nil {
+		t.Fatalf("seed outside edit target: %v", err)
+	}
+	edit := fileToolCall(t, s, "edit_file", map[string]any{
+		"file_path": filepath.Join(link, "edit.txt"),
+		"edits":     []any{map[string]any{"old_string": "original", "new_string": "changed"}},
+	})
+	if !edit.isError {
+		t.Fatalf("edit_file followed scratch symlink to %q", outside)
+	}
+	got, err := os.ReadFile(editTarget)
+	if err != nil {
+		t.Fatalf("read outside edit target: %v", err)
+	}
+	if string(got) != "original\n" {
+		t.Fatalf("symlink-denied edit changed outside target to %q", got)
+	}
+}
+
+func TestFileToolsPinAllocatedScratchAcrossRootSwap(t *testing.T) {
+	t.Parallel()
+	workspace := t.TempDir()
+	s, _, scratch := allocatedSessionScratch(t, workspace)
+	first := filepath.Join(scratch, "first.txt")
+	write := fileToolCall(t, s, "write_file", map[string]string{
+		"file_path": first,
+		"content":   "before root swap\n",
+	})
+	if write.isError {
+		t.Fatalf("initial scratch write: %s", write.output)
+	}
+
+	moved := scratch + "-moved"
+	if err := os.Rename(scratch, moved); err != nil {
+		t.Fatalf("move allocated scratch root: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = os.Remove(scratch)
+		_ = os.RemoveAll(moved)
+	})
+	outside := t.TempDir()
+	if err := os.Symlink(outside, scratch); err != nil {
+		t.Fatalf("replace scratch root with symlink: %v", err)
+	}
+
+	second := fileToolCall(t, s, "write_file", map[string]string{
+		"file_path": filepath.Join(scratch, "after.txt"),
+		"content":   "must stay in pinned root\n",
+	})
+	if second.isError {
+		t.Fatalf("write through swapped scratch spelling: %s", second.output)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "after.txt")); !os.IsNotExist(err) {
+		t.Fatalf("root swap redirected write outside the allocated root: stat err=%v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(moved, "after.txt"))
+	if err != nil {
+		t.Fatalf("read pinned-root write: %v", err)
+	}
+	if string(got) != "must stay in pinned root\n" {
+		t.Fatalf("pinned-root content = %q", got)
+	}
+}
+
+func TestFileToolsSandboxOffAllowExternalPaths(t *testing.T) {
+	t.Parallel()
+	for _, explicit := range []bool{false, true} {
+		base := t.TempDir()
+		workspace := filepath.Join(base, "workspace")
+		if err := os.Mkdir(workspace, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		s, env, _ := allocatedSessionScratch(t, workspace)
+		if explicit {
+			env.Sandbox = &sandbox.ResolvedPolicy{Mode: sandbox.ModeOff}
+		}
+		for _, path := range []string{filepath.Join(base, "absolute.txt"), "../relative.txt"} {
+			write := fileToolCall(t, s, "write_file", map[string]string{"file_path": path, "content": "before\n"})
+			if write.isError {
+				t.Fatalf("off write %q: %s", path, write.output)
+			}
+			edit := fileToolCall(t, s, "edit_file", map[string]any{"file_path": path, "edits": []any{map[string]any{"old_string": "before", "new_string": "after"}}})
+			if edit.isError {
+				t.Fatalf("off edit %q: %s", path, edit.output)
+			}
+			abs := path
+			if !filepath.IsAbs(abs) {
+				abs = filepath.Join(workspace, path)
+			}
+			got, err := os.ReadFile(abs)
+			if err != nil || string(got) != "after\n" {
+				t.Fatalf("registry file %q = %q, %v", abs, got, err)
+			}
+		}
+	}
+}
+
+type recordingArtifactStore struct {
+	closeCount atomic.Int32
+	onClose    func()
+}
+
+type fakeArtifactStore struct {
+	puts   [][]byte
+	ref    string
+	putErr error
+}
+
+func newFakeArtifactStore() *fakeArtifactStore {
+	return &fakeArtifactStore{ref: "artifact:abc"}
+}
+
+func (s *fakeArtifactStore) Put(data []byte) (string, error) {
+	s.puts = append(s.puts, append([]byte(nil), data...))
+	if s.putErr != nil {
+		return "", s.putErr
+	}
+	return s.ref, nil
+}
+
+func (s *fakeArtifactStore) Open(string) (*os.File, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (s *fakeArtifactStore) Close() error { return nil }
+
+func (s *recordingArtifactStore) Put([]byte) (string, error) {
+	return "", errors.New("not implemented")
+}
+
+func (s *recordingArtifactStore) Open(string) (*os.File, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (s *recordingArtifactStore) Close() error {
+	s.closeCount.Add(1)
+	if s.onClose != nil {
+		s.onClose()
+	}
+	return nil
+}
+
+func installArtifactStoreFactory(t *testing.T, factory func() (artifactStore, error)) {
+	t.Helper()
+	testswap.Swap(t, &sessionArtifactStoreFactory, factory)
+}
+
+func installFailingArtifactStoreFactory(t *testing.T, err error) {
+	t.Helper()
+	installArtifactStoreFactory(t, func() (artifactStore, error) {
+		return nil, err
+	})
+}
+
+func installRecordingArtifactStore(t *testing.T) *recordingArtifactStore {
+	t.Helper()
+	store := &recordingArtifactStore{}
+	installArtifactStoreFactory(t, func() (artifactStore, error) {
+		return store, nil
+	})
+	return store
+}
+
+func replaceRootArtifactStore(t *testing.T, root *Session, store artifactStore) {
+	t.Helper()
+	if root.artifactStore == nil {
+		t.Fatal("root has no artifact store")
+	}
+	if err := root.artifactStore.Close(); err != nil {
+		t.Fatalf("close original root store: %v", err)
+	}
+	// Keep cfg.artifactStore nil deliberately: production child wiring must copy
+	// the Session field, not rely on a test-preloaded child config.
+	root.artifactStore = store
+	root.ownsArtifactStore = true
+}
+
+func newArtifactTestRoot(t *testing.T) *Session {
+	t.Helper()
+	return newSession(t,
+		withSteps(func(llm.Request) llm.Response { return agenttest.FinalResponse("child done") }),
+		withConfig(SessionConfig{
+			MaxSubagentDepth: 1,
+			StateDir:         t.TempDir(),
+			testOnly: testConfig{
+				skipGitSnapshot:     true,
+				minimalSystemPrompt: true,
+				noSyncJobStore:      true,
+			},
+		}),
+	)
+}
+
+func newRecordingArtifactRoot(t *testing.T) (*Session, *recordingArtifactStore) {
+	t.Helper()
+	root := newArtifactTestRoot(t)
+	store := &recordingArtifactStore{}
+	replaceRootArtifactStore(t, root, store)
+	return root, store
+}
+
+func spawnArtifactTestChild(t *testing.T, root *Session) *Session {
+	t.Helper()
+	childID := spawnRuntimeAgent(t, root, delegateArgs{Task: "child task"})
+	child := root.getSub(childID)
+	if child == nil || child.sess == nil {
+		t.Fatal("production child was not tracked")
+	}
+	return child.sess
+}
+
+func execArtifactTool(t *testing.T, toolName, callID string, exec func() (any, error), store artifactStore) (tool.ExecResult, events.ToolCallEndData) {
+	t.Helper()
+	sess, stop := imageToolSession(t, toolName, exec)
+	replaceRootArtifactStore(t, sess, store)
+	res := sess.execTool(context.Background(), llm.ToolCallData{ID: callID, Name: toolName, Arguments: []byte(`{}`)}, "")
+	return res, toolCallEndData(t, stop(), callID)
+}
+
+func artifactRestoreMeta(t *testing.T) schema.SessionMeta {
+	t.Helper()
+	id, err := identifier.NewSessionID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return schema.SessionMeta{ID: id, ProfileID: "openai", Model: "gpt-5.2"}
+}
+
+func artifactRestoreConfig(t *testing.T, stateDir string) RestoreSessionConfig {
+	t.Helper()
+	return RestoreSessionConfig{
+		StateDir: stateDir,
+		testOnly: testConfig{
+			skipGitSnapshot:     true,
+			minimalSystemPrompt: true,
+			noSyncJobStore:      true,
+		},
+		deferRestoreSideEffects: true,
+	}
+}
+
+func newArtifactTestClient() *llm.Client {
+	client := llm.NewClient()
+	client.Register(&fakeAdapter{name: "openai"})
+	return client
+}
+
+// A temp dir that is gone must not cost the session its retention when the
+// user cache dir can serve: the store tries the cache dir only after the temp
+// dir fails, which is what a dead inherited TMPDIR produces.
+func TestSessionArtifactStoreFallsBackPastADeadTempDir(t *testing.T) {
+	cache := t.TempDir()
+	testswap.Swap(t, &sessionArtifactStoreCacheDir, func() (string, error) { return cache, nil })
+	// The first base is the process temp dir; a dead TMPDIR makes it fail.
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "gone"))
+
+	store, err := newSessionArtifactStore()
+	if err != nil {
+		t.Fatalf("store with a usable cache dir: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	ref, err := store.Put([]byte("full output"))
+	if err != nil || ref == "" {
+		t.Fatalf("Put with fallback store = %q, %v", ref, err)
+	}
+}
+
+// A working temp dir must not consult the cache dir at all: the cache
+// filesystem may be slow or unavailable.
+func TestSessionArtifactStoreDoesNotTouchTheCacheDirWhenTheTempDirWorks(t *testing.T) {
+	consulted := false
+	testswap.Swap(t, &sessionArtifactStoreCacheDir, func() (string, error) {
+		consulted = true
+		return "", errors.New("must not be consulted")
+	})
+
+	store, err := newSessionArtifactStore()
+	if err != nil {
+		t.Fatalf("store from a working temp dir: %v", err)
+	}
+	store.Close()
+	if consulted {
+		t.Fatal("the cache dir was resolved although the process temp dir served")
+	}
+}
+
+// Every base failing is still an error, and it names both failures.
+func TestSessionArtifactStoreReportsEveryBaseFailure(t *testing.T) {
+	deadTemp := filepath.Join(t.TempDir(), "gone")
+	deadCache := filepath.Join(t.TempDir(), "also-gone")
+	t.Setenv("TMPDIR", deadTemp)
+	testswap.Swap(t, &sessionArtifactStoreCacheDir, func() (string, error) { return deadCache, nil })
+
+	store, err := newSessionArtifactStore()
+	if err == nil || store != nil {
+		t.Fatalf("store = %v, %v; want no store and an error", store, err)
+	}
+	for _, want := range []string{deadTemp, deadCache} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name the failed base %q", err, want)
+		}
+	}
+}
+
+// Full-output retention is best effort: Session already degrades when a Put
+// fails, appending retention_failed to the tool result. Creating the store is
+// the same kind of convenience, and must not turn a resumable session into a
+// restore failure — a vanished temp dir is the live example.
+func TestRestoreSurvivesArtifactStoreCreationFailure(t *testing.T) {
+	installFailingArtifactStoreFactory(t, errors.New("temp dir is gone"))
+	sess, err := RestoreSessionFromMetaWithConfig(
+		newArtifactTestClient(),
+		NewOpenAIProfile("gpt-5.2"),
+		execenv.NewLocalExecutionEnvironment(t.TempDir()),
+		artifactRestoreMeta(t),
+		artifactRestoreConfig(t, t.TempDir()),
+	)
+	if err != nil {
+		t.Fatalf("restore failed on artifact store creation: %v", err)
+	}
+	if sess.artifactStore != nil {
+		t.Fatal("session kept an artifact store the factory did not return")
+	}
+	sess.Close()
+}
+
+// The notice must reach the client, and it must arrive after SESSION_START:
+// a warning emitted during construction is lost for good. A fresh session
+// proves the same degradation path the restore uses.
+func TestArtifactStoreCreationFailureWarnsAfterSessionStart(t *testing.T) {
+	installFailingArtifactStoreFactory(t, errors.New("temp dir is gone"))
+	sess := newArtifactTestRoot(t)
+	if sess.artifactStore != nil {
+		t.Fatal("session kept an artifact store the factory did not return")
+	}
+	evs := transcriptWarningOrderingDrainAll(t, sess)
+
+	sessionStartIdx, warningIdx := -1, -1
+	for i, ev := range evs {
+		switch ev.Kind {
+		case events.EventSessionStart:
+			if sessionStartIdx == -1 {
+				sessionStartIdx = i
+			}
+		case events.EventWarning:
+			if w, ok := ev.Data.(events.WarningData); ok &&
+				w.Code == "artifact_store_unavailable" && warningIdx == -1 {
+				warningIdx = i
+			}
+		}
+	}
+	if sessionStartIdx == -1 {
+		t.Fatal("no SESSION_START on the stream")
+	}
+	if warningIdx == -1 {
+		t.Fatal("no artifact_store_unavailable warning on the stream")
+	}
+	if warningIdx <= sessionStartIdx {
+		t.Fatalf("warning (index %d) arrived before SESSION_START (index %d)", warningIdx, sessionStartIdx)
+	}
+}
+
+// A delegate must share its tree's store, including when the tree has none: a
+// delegate that minted its own would hand back artifact refs its root cannot
+// read, and its close would delete them while the root is still live.
+func TestDelegateInheritsADegradedRootsMissingStore(t *testing.T) {
+	installFailingArtifactStoreFactory(t, errors.New("temp dir is gone"))
+	root := newArtifactTestRoot(t)
+	if root.artifactStore != nil {
+		t.Fatal("root unexpectedly got a store")
+	}
+	// Storage recovers before the delegate starts; the delegate must still not
+	// take ownership of a store of its own.
+	installArtifactStoreFactory(t, func() (artifactStore, error) {
+		return newFakeArtifactStore(), nil
+	})
+
+	child := spawnArtifactTestChild(t, root)
+	if child.artifactStore != nil {
+		t.Fatal("delegate minted its own store under a degraded root")
+	}
+	root.Close()
+}
+
+func TestRetainToolArtifactUsesRecoverableOutput(t *testing.T) {
+	t.Parallel()
+	store := newFakeArtifactStore()
+	s := &Session{artifactStore: store}
+	res := tool.ExecResult{
+		Output:            "preview",
+		FullOutput:        "event",
+		RecoverableOutput: "model full",
+		Truncated:         true,
+	}
+
+	ref := s.retainToolArtifact(&res)
+
+	if ref != "artifact:abc" {
+		t.Fatalf("ref = %q, want artifact:abc", ref)
+	}
+	if len(store.puts) != 1 || string(store.puts[0]) != "model full" {
+		t.Fatalf("stored = %q, want exact recoverable output", store.puts)
+	}
+	if !strings.Contains(res.Output, "Full output: "+ref) {
+		t.Fatalf("output = %q, want artifact handle footer", res.Output)
+	}
+	if !strings.Contains(res.Output, `read_transcript(transcript_ref="artifact:abc")`) {
+		t.Fatalf("output = %q, want read_transcript instruction", res.Output)
+	}
+	if res.FullOutput != "event" {
+		t.Fatalf("FullOutput = %q, want event text unchanged", res.FullOutput)
+	}
+}
+
+func TestRetainToolArtifactWithNoStoreReportsFailure(t *testing.T) {
+	t.Parallel()
+	s := &Session{}
+	res := tool.ExecResult{
+		Output:            "preview",
+		RecoverableOutput: "model full",
+		Truncated:         true,
+	}
+
+	if ref := s.retainToolArtifact(&res); ref != "" {
+		t.Fatalf("ref = %q, want no handle with no store", ref)
+	}
+	if !strings.Contains(res.Output, "retention_failed") {
+		t.Fatalf("output = %q, want the reader told full output is missing", res.Output)
+	}
+}
+
+func TestRetainToolArtifactFailureIsAvailabilityNeutralAndPreservesError(t *testing.T) {
+	t.Parallel()
+	store := newFakeArtifactStore()
+	const sensitivePath = "/Users/operator/.evener/private/session-artifacts/model-output"
+	store.putErr = &os.PathError{
+		Op:   "write",
+		Path: sensitivePath,
+		Err:  errors.New("permission denied: storage detail secret=fixture"),
+	}
+	s := &Session{artifactStore: store}
+	res := tool.ExecResult{
+		Output:            "preview",
+		FullOutput:        "event error",
+		RecoverableOutput: "model error",
+		Truncated:         true,
+		IsError:           true,
+	}
+
+	ref := s.retainToolArtifact(&res)
+
+	if ref != "" {
+		t.Fatalf("ref = %q, want no handle after failed retention", ref)
+	}
+	if len(store.puts) != 1 {
+		t.Fatalf("Put called %d times after retention failure, want exactly once", len(store.puts))
+	}
+	if !res.IsError {
+		t.Fatal("retention failure cleared tool error state")
+	}
+	const wantOutput = "preview\n[retention_failed: full output could not be retained]"
+	if res.Output != wantOutput {
+		t.Fatalf("output = %q, want stable generic warning %q", res.Output, wantOutput)
+	}
+	for _, unavailableClaim := range []string{"artifact:", "event stream", "Full output:", "Read with:"} {
+		if strings.Contains(res.Output, unavailableClaim) {
+			t.Fatalf("output = %q, must not claim unavailable output via %q", res.Output, unavailableClaim)
+		}
+	}
+	for _, sensitiveDetail := range []string{sensitivePath, "permission denied", "storage detail", "secret=fixture"} {
+		if strings.Contains(res.Output, sensitiveDetail) {
+			t.Fatalf("output = %q leaked sensitive retention detail %q", res.Output, sensitiveDetail)
+		}
+	}
+	if res.FullOutput != "event error" {
+		t.Fatalf("FullOutput = %q, want original error event text", res.FullOutput)
+	}
+}
+
+func TestRetainToolArtifactLeavesUntruncatedResultAlone(t *testing.T) {
+	t.Parallel()
+	store := newFakeArtifactStore()
+	s := &Session{artifactStore: store}
+	res := tool.ExecResult{
+		Output:            "complete",
+		FullOutput:        "complete",
+		RecoverableOutput: "complete",
+	}
+
+	if ref := s.retainToolArtifact(&res); ref != "" {
+		t.Fatalf("ref = %q, want no handle for untruncated output", ref)
+	}
+	if len(store.puts) != 0 {
+		t.Fatalf("Put called %d times for untruncated output", len(store.puts))
+	}
+	if res.Output != "complete" {
+		t.Fatalf("Output = %q, want unchanged untruncated output", res.Output)
+	}
+}
+
+func TestRetainToolArtifactExecToolPublishesSplitTextResultHandle(t *testing.T) {
+	t.Parallel()
+	modelOutput := strings.Repeat("model text ", 2_001)
+	const eventOutput = "event-facing text remains complete and separate"
+	store := newFakeArtifactStore()
+	res, end := execArtifactTool(t, "retain_split", "call_split", func() (any, error) {
+		return tool.TextResult{Output: modelOutput, FullOutput: eventOutput}, nil
+	}, store)
+
+	if len(store.puts) != 1 {
+		t.Fatalf("Put called %d times, want once", len(store.puts))
+	}
+	if string(store.puts[0]) != modelOutput {
+		t.Fatalf("stored split output length = %d, want exact %d-byte model output", len(store.puts[0]), len(modelOutput))
+	}
+	if res.FullOutput != eventOutput || end.Output != eventOutput {
+		t.Fatalf("full outputs = result %q, event %q; want %q", res.FullOutput, end.Output, eventOutput)
+	}
+	if end.Error != "" {
+		t.Fatalf("event Error = %q for successful split result", end.Error)
+	}
+	if end.OutputRef != "artifact:abc" {
+		t.Fatalf("event OutputRef = %q, want artifact:abc", end.OutputRef)
+	}
+	if !strings.Contains(res.Output, "Full output: artifact:abc") {
+		t.Fatalf("model Output = %q, want artifact footer", res.Output)
+	}
+}
+
+func TestRetainToolArtifactExecToolPreservesErrorEvent(t *testing.T) {
+	t.Parallel()
+	errorOutput := "tool failed: " + strings.Repeat("error text ", 2_001)
+	store := newFakeArtifactStore()
+	res, end := execArtifactTool(t, "retain_error", "call_error", func() (any, error) {
+		return nil, errors.New(errorOutput)
+	}, store)
+
+	if !res.IsError {
+		t.Fatal("truncated error result lost IsError")
+	}
+	if len(store.puts) != 1 {
+		t.Fatalf("Put called %d times, want once", len(store.puts))
+	}
+	if string(store.puts[0]) != errorOutput {
+		t.Fatalf("stored error output length = %d, want exact %d bytes", len(store.puts[0]), len(errorOutput))
+	}
+	// The result keeps the whole error output; the end event carries a bounded
+	// excerpt plus the true byte count, so an accumulated tail wins and a cold
+	// slot still renders the head.
+	if res.FullOutput != errorOutput {
+		t.Fatalf("full error output changed: result length %d, want %d", len(res.FullOutput), len(errorOutput))
+	}
+	if got := len([]rune(end.Error)); got != events.ToolEndExcerptRunes {
+		t.Fatalf("end event carried %d runes, want the %d-rune excerpt", got, events.ToolEndExcerptRunes)
+	}
+	if !strings.HasPrefix(errorOutput, end.Error) {
+		t.Fatal("the excerpt is not the head of the error output")
+	}
+	if end.ErrorBytes != len(errorOutput) {
+		t.Fatalf("ErrorBytes=%d, want the true %d-byte length", end.ErrorBytes, len(errorOutput))
+	}
+	if end.Output != "" {
+		t.Fatalf("event Output = %q for error result", end.Output)
+	}
+	if end.OutputRef != "artifact:abc" {
+		t.Fatalf("event OutputRef = %q, want artifact:abc", end.OutputRef)
+	}
+}
+
+func TestRetainToolArtifactExecToolRetentionFailureOmitsOutputRef(t *testing.T) {
+	t.Parallel()
+	modelOutput := strings.Repeat("model text ", 2_001)
+	const eventOutput = "event-facing text"
+	store := newFakeArtifactStore()
+	store.putErr = errors.New("retention unavailable")
+	res, end := execArtifactTool(t, "retain_failure", "call_failure", func() (any, error) {
+		return tool.TextResult{Output: modelOutput, FullOutput: eventOutput}, nil
+	}, store)
+
+	if len(store.puts) != 1 {
+		t.Fatalf("Put called %d times after common-seam retention failure, want exactly once", len(store.puts))
+	}
+	if end.OutputRef != "" {
+		t.Fatalf("event OutputRef = %q after failed retention", end.OutputRef)
+	}
+	if end.Output != eventOutput || end.Error != "" {
+		t.Fatalf("event payload changed after retention failure: Output=%q Error=%q", end.Output, end.Error)
+	}
+	if !strings.Contains(res.Output, "retention_failed") || strings.Contains(res.Output, "artifact:") {
+		t.Fatalf("model Output = %q, want availability-neutral retention warning", res.Output)
+	}
+}
+
+func TestSessionArtifactStoreSharedByDescendantsOnly(t *testing.T) {
+	t.Parallel()
+	rootA := newArtifactTestRoot(t)
+	rootB := newArtifactTestRoot(t)
+	child := spawnArtifactTestChild(t, rootA)
+	if rootA.artifactStore != child.artifactStore {
+		t.Fatal("production child did not inherit store")
+	}
+	if rootA.artifactStore == rootB.artifactStore {
+		t.Fatal("independent roots shared store")
+	}
+	if !rootA.ownsArtifactStore || child.ownsArtifactStore {
+		t.Fatal("wrong ownership")
+	}
+}
+
+func TestSessionArtifactStoreChildCloseDoesNotCloseStore(t *testing.T) {
+	t.Parallel()
+	root, store := newRecordingArtifactRoot(t)
+	child := spawnArtifactTestChild(t, root)
+
+	child.Close()
+	if got := store.closeCount.Load(); got != 0 {
+		t.Fatalf("child close closed store %d times", got)
+	}
+	root.Close()
+	if got := store.closeCount.Load(); got != 1 {
+		t.Fatalf("root close count = %d, want 1", got)
+	}
+}
+
+func TestSessionArtifactStoreRootCascadeClosesTrackedChildFirstAndExactlyOnce(t *testing.T) {
+	t.Parallel()
+	root, store := newRecordingArtifactRoot(t)
+	child := spawnArtifactTestChild(t, root)
+	store.onClose = func() {
+		child.mu.Lock()
+		defer child.mu.Unlock()
+		if child.state != SessionClosed {
+			t.Errorf("store closed before tracked child shutdown: state=%s", child.state)
+		}
+	}
+
+	root.Close()
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			root.Close()
+		})
+	}
+	wg.Wait()
+	if got := store.closeCount.Load(); got != 1 {
+		t.Fatalf("repeated/concurrent root close count = %d, want 1", got)
+	}
+}
+
+func TestSessionArtifactStoreOwnedFreshConstructorFailureClosesStore(t *testing.T) {
+	store := installRecordingArtifactStore(t)
+	want := errors.New("new job manager fault")
+	_, err := NewSession(newArtifactTestClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{
+		MaxSubagentDepth: 1,
+		testOnly: testConfig{
+			skipGitSnapshot:     true,
+			minimalSystemPrompt: true,
+			noSyncJobStore:      true,
+			sessionInitFault: func(point string) error {
+				if point == "new_job_manager" {
+					return want
+				}
+				return nil
+			},
+		},
+	})
+	if !errors.Is(err, want) {
+		t.Fatalf("NewSession error = %v, want %v", err, want)
+	}
+	if got := store.closeCount.Load(); got != 1 {
+		t.Fatalf("fresh constructor failure close count = %d, want 1", got)
+	}
+}
+
+func TestSessionArtifactStoreOwnedRestoredConstructorFailureClosesStore(t *testing.T) {
+	store := installRecordingArtifactStore(t)
+	want := errors.New("restored job manager fault")
+	cfg := artifactRestoreConfig(t, t.TempDir())
+	cfg.testOnly.sessionInitFault = func(point string) error {
+		if point == "builtin_agents" {
+			return want
+		}
+		return nil
+	}
+	_, err := RestoreSessionFromMetaWithConfig(newArtifactTestClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), artifactRestoreMeta(t), cfg)
+	if !errors.Is(err, want) {
+		t.Fatalf("RestoreSession error = %v, want %v", err, want)
+	}
+	if got := store.closeCount.Load(); got != 1 {
+		t.Fatalf("restored constructor failure close count = %d, want 1", got)
+	}
+}
+
+func TestSessionArtifactStoreInheritedFreshConstructorFailurePreservesStore(t *testing.T) {
+	t.Parallel()
+	root, store := newRecordingArtifactRoot(t)
+	want := errors.New("child job manager fault")
+	root.cfg.testOnly.sessionInitFault = func(point string) error {
+		if point == "new_job_manager" {
+			return want
+		}
+		return nil
+	}
+
+	if res := root.createDelegate(context.Background(), delegateArgs{Task: "child task"}); !errors.Is(res.Err, want) {
+		t.Fatalf("production child constructor error = %v, want %v", res.Err, want)
+	}
+	if got := store.closeCount.Load(); got != 0 {
+		t.Fatalf("inherited store closed by failed child constructor %d times", got)
+	}
+	root.Close()
+	if got := store.closeCount.Load(); got != 1 {
+		t.Fatalf("root close count = %d, want 1", got)
+	}
+}
+
+func TestSessionArtifactStoreDiscardOwnedRestoredCandidateClosesStore(t *testing.T) {
+	store := installRecordingArtifactStore(t)
+	candidate, err := RestoreSessionFromMetaWithConfig(newArtifactTestClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), artifactRestoreMeta(t), artifactRestoreConfig(t, t.TempDir()))
+	if err != nil {
+		t.Fatalf("restore candidate: %v", err)
+	}
+	candidate.ownsEnv = true
+	candidate.discardRestoredCandidate()
+	if got := store.closeCount.Load(); got != 1 {
+		t.Fatalf("discard owned candidate close count = %d, want 1", got)
 	}
 }

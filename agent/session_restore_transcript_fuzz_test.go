@@ -418,9 +418,9 @@ func srspRestoreWorktree(t *testing.T, mode byte) {
 	}
 	h.s.mu.Lock()
 	h.s.env = local.WithWorkingDirectory(h.root)
-	h.s.worktreeCurrentPath = ""
-	h.s.worktreeCurrentManaged = false
-	h.s.worktreeRestoreEnv = nil
+	h.s.worktree.SetCurrent("", h.s.worktree.CurrentManaged())
+	h.s.worktree.SetCurrent(h.s.worktree.CurrentPath(), false)
+	h.s.worktree.Reset(h.s.worktree.CurrentPath(), h.s.worktree.CurrentManaged(), nil)
 	h.s.mu.Unlock()
 
 	meta := schema.SessionMeta{ID: h.s.ID(), WorktreePath: path, WorktreeRestoreRoot: h.root}
@@ -485,7 +485,7 @@ func srspRestoreWorktree(t *testing.T, mode byte) {
 		t.Fatalf("re-entered working directory = %q, want %q", got, path)
 	}
 	h.s.mu.Lock()
-	current, managed := h.s.worktreeCurrentPath, h.s.worktreeCurrentManaged
+	current, managed := h.s.worktree.CurrentPath(), h.s.worktree.CurrentManaged()
 	h.s.mu.Unlock()
 	if current != path || managed != meta.WorktreeManaged {
 		t.Fatalf("restored occupancy = (%q,%t), want (%q,%t)", current, managed, path, meta.WorktreeManaged)
@@ -515,9 +515,9 @@ func srspCloseWorktree(t *testing.T) {
 	entry.lockReason = ""
 	h.s.mu.Lock()
 	h.s.env = local.WithWorkingDirectory(path)
-	h.s.worktreeCurrentPath = ""
-	h.s.worktreeCurrentManaged = false
-	h.s.worktreeRestoreEnv = nil
+	h.s.worktree.SetCurrent("", h.s.worktree.CurrentManaged())
+	h.s.worktree.SetCurrent(h.s.worktree.CurrentPath(), false)
+	h.s.worktree.Reset(h.s.worktree.CurrentPath(), h.s.worktree.CurrentManaged(), nil)
 	h.s.mu.Unlock()
 	h.s.applyInitInsideWorktreeLock()
 	if got, want := entry.lockReason, worktree.FormatSessionMarker(h.s.ID()); got != want {
@@ -556,8 +556,8 @@ func srspInitWorktree(t *testing.T, mode byte) {
 	local := h.s.currentEnv().(*execenv.LocalExecutionEnvironment)
 	h.s.mu.Lock()
 	h.s.env = local.WithWorkingDirectory(path)
-	h.s.worktreeCurrentPath = ""
-	h.s.worktreeCurrentManaged = false
+	h.s.worktree.SetCurrent("", h.s.worktree.CurrentManaged())
+	h.s.worktree.SetCurrent(h.s.worktree.CurrentPath(), false)
 	h.s.mu.Unlock()
 	switch mode {
 	case 2:
@@ -573,11 +573,11 @@ func srspInitWorktree(t *testing.T, mode byte) {
 	case 6:
 		entry.lockReason = "evener:another-session"
 	case 7:
-		h.s.worktreeCurrentPath = path
+		h.s.worktree.SetCurrent(path, h.s.worktree.CurrentManaged())
 	}
 	h.s.applyInitInsideWorktreeLock()
-	if mode == 5 && h.s.worktreeCurrentPath != path {
-		t.Fatalf("own init lock was not adopted: %q, want %q", h.s.worktreeCurrentPath, path)
+	if mode == 5 && h.s.worktree.CurrentPath() != path {
+		t.Fatalf("own init lock was not adopted: %q, want %q", h.s.worktree.CurrentPath(), path)
 	}
 }
 

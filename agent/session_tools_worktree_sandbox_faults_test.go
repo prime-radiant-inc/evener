@@ -58,8 +58,8 @@ func TestWorktreeControlEnv_UnconfinableControlRefusesEveryOperation(t *testing.
 			active := h.s.currentEnv().(*execenv.LocalExecutionEnvironment)
 			lane := h.managedPath("lane")
 			h.s.mu.Lock()
-			h.s.worktreeRestoreEnv = active
-			h.s.worktreeCurrentPath = lane
+			h.s.worktree.Reset(h.s.worktree.CurrentPath(), h.s.worktree.CurrentManaged(), active)
+			h.s.worktree.SetCurrent(lane, h.s.worktree.CurrentManaged())
 			h.s.mu.Unlock()
 			_, err := h.s.worktreeExit(ctx)
 			return err

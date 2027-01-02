@@ -20,7 +20,7 @@ targets to sit in the package under test (they call unexported seams and their
 | SSE frame parser | `FuzzParseSSE` | `llm/sse_fuzz_test.go` |
 | AppWire frame decode | `FuzzMessageDecode` | `appwire/jsonrpc_fuzz_test.go` |
 | AppWire per-method params | `FuzzMethodParams` | `appwire/params_fuzz_test.go` |
-| Tool-arg decode+validate | `FuzzToolArgsValidate` | `agent/tool_args_fuzz_test.go` |
+| Tool-arg decode+validate | `FuzzToolArgsValidate` | `agent/session_tools_dispatch_fuzz_test.go` |
 
 ## Running
 

@@ -11,8 +11,8 @@ import delegateTreeRestoreGo from "../../agent/delegate_tree_restore.go?raw";
 import delegateTreeStartGo from "../../agent/delegate_tree_start.go?raw";
 import delegateStoreRecordGo from "../../agent/internal/delegatestore/record.go?raw";
 import delegateTreeIntentsGo from "../../agent/internal/supervision/delegatetree/intents.go?raw";
+import worktreeOccupantGo from "../../agent/internal/worktree/occupant.go?raw";
 import sessionBudgetGo from "../../agent/session_budget.go?raw";
-import sessionToolsWorktreeDisposeGo from "../../agent/session_tools_worktree_dispose.go?raw";
 import subagentsGo from "../../agent/subagents.go?raw";
 import type { ActivityDelegate } from "./activityData";
 import { parseActivityTree } from "./activityData";
@@ -354,10 +354,10 @@ test("says why a delegate isn't resumable in words", () => {
 // can write to not_resumable_reason has words here, so a new closure code
 // without a mapping fails this test instead of degrading to the generic phrase.
 test("has words for every not-resumable closure code the daemon writes", () => {
-  const sources = [delegateRuntimeGo, sessionToolsWorktreeDisposeGo];
+  const sources = [delegateRuntimeGo, worktreeOccupantGo];
   const codes = new Set(
     sources.flatMap((source) =>
-      [...source.matchAll(/(?:notResumable\w*|stableWorktreeDisposalReason)\s*=\s*"([a-z_]+)"/g)].map(
+      [...source.matchAll(/(?:notResumable\w*|[sS]tableWorktreeDisposalReason)\s*=\s*"([a-z_]+)"/g)].map(
         (match) => match[1],
       ),
     ),
